@@ -152,14 +152,14 @@
 //!   playing clip's rate without a jump in pose or events. [`AnimationLayers`] stacks up to four
 //!   masked override or additive clips over the base pose of a skinned character; [`fade_layer`] and
 //!   [`play_layer`] steer a layer by name (`ludion docs character-animation`, `ludion docs
-//!   animation-events`); a layer may name a blend,
-//!   steered by [`set_layer_params`], and fire events with `events: true`. [`blend_clocks`]
-//!   keeps the [`BlendClock`] phase (and each layer's [`LayerPhase`]) of a character whose
-//!   `Animation.clip` or layer clip names a blend space, so its footstep events fire once per
-//!   stride at any speed (`ludion docs animation-layers`). [`AnimGraph`] is a game's `static` table of
-//!   [`AnimState`]s and [`AnimEdge`]s (with an [`AnimGate`] each): [`AnimGraph::step`] crossfades and fades
-//!   layers on a transition only, recording the state in [`AnimGraphState`]. [`root_motion_delta`] reads a
-//!   clip's reserved `$root` track as this tick's [`RootMotion`] (travel, yaw, weight) for a motor to apply.
+//!   animation-events`); a layer may name a blend, steered by [`set_layer_params`], and fire events
+//!   with `events: true`. [`blend_clocks`] keeps the [`BlendClock`] phase (and each layer's
+//!   [`LayerPhase`]) of a character whose `Animation.clip` or layer clip names a blend space, so its
+//!   footstep events fire once per stride at any speed (`ludion docs animation-layers`).
+//!   [`AnimGraph`] is a game's `static` table of [`AnimState`]s and [`AnimEdge`]s (with an
+//!   [`AnimGate`] each): [`AnimGraph::step`] crossfades and fades layers on a transition only,
+//!   recording the state in [`AnimGraphState`]. [`root_motion_delta`] reads a clip's reserved
+//!   `$root` track as this tick's [`RootMotion`] (travel, yaw, weight) for a motor to apply.
 //! - **Ragdolls** — [`switch_to_ragdoll`] (or [`switch_to_ragdoll_with`], whose
 //!   [`LimitsFrom::Rest`] measures joint limits and targets from the rig rest pose) promotes a posed
 //!   `Mesh.shape: assembly` entity into one `rigid` body entity per part, joined by [`Joint`]s (fixed

@@ -5786,7 +5786,7 @@ impl Default for UiListItem {
 ///
 /// An entity may carry a [`Transform`] alongside `UiList`; it is ignored — screen space has no world
 /// placement.
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 pub struct UiList {
     /// Which canvas point (and block pivot) this list is placed at (default [`Anchor::TopLeft`]).
     #[serde(default)]
@@ -5889,6 +5889,55 @@ impl UiList {
     #[must_use]
     pub fn title_shown(&self) -> &str {
         self.title_resolved.as_deref().unwrap_or(&self.title)
+    }
+}
+
+/// The runtime-only `title_resolved` is not compared, as in [`UiListItem`]'s equality.
+impl PartialEq for UiList {
+    fn eq(&self, other: &Self) -> bool {
+        let UiList {
+            anchor,
+            offset,
+            title,
+            title_key,
+            items,
+            selected,
+            size,
+            line_spacing,
+            padding,
+            color,
+            selected_color,
+            disabled_color,
+            background,
+            order,
+            max_visible,
+            visible,
+            font,
+            group,
+            outline,
+            shadow,
+            title_resolved: _,
+        } = self;
+        *anchor == other.anchor
+            && *offset == other.offset
+            && *title == other.title
+            && *title_key == other.title_key
+            && *items == other.items
+            && *selected == other.selected
+            && *size == other.size
+            && *line_spacing == other.line_spacing
+            && *padding == other.padding
+            && *color == other.color
+            && *selected_color == other.selected_color
+            && *disabled_color == other.disabled_color
+            && *background == other.background
+            && *order == other.order
+            && *max_visible == other.max_visible
+            && *visible == other.visible
+            && *font == other.font
+            && *group == other.group
+            && *outline == other.outline
+            && *shadow == other.shadow
     }
 }
 
@@ -12290,6 +12339,34 @@ entities:
             UiRadialItem {
                 detail_key: Some("tool.axe.detail".to_string()),
                 ..wedge.clone()
+            }
+        );
+    }
+
+    #[test]
+    fn list_equality_ignores_the_resolved_title() {
+        let list = UiList {
+            title: "Paused".to_string(),
+            title_key: Some("menu.paused".to_string()),
+            ..UiList::default()
+        };
+        let resolved = UiList {
+            title_resolved: Some("Pause".to_string()),
+            ..list.clone()
+        };
+        assert_eq!(list, resolved);
+        assert_ne!(
+            list,
+            UiList {
+                title_key: None,
+                ..list.clone()
+            }
+        );
+        assert_ne!(
+            list,
+            UiList {
+                title: "Stopped".to_string(),
+                ..list.clone()
             }
         );
     }
