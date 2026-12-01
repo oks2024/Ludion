@@ -109,7 +109,7 @@ tracks:
 
 Playback applies `rotation`, `translation` and `scale` (a part scales about its pivot, and its
 children ride the scaled frame; a ragdoll switch ignores `scale`); a game that registers `animation_events` receives its `events` (`ludion docs
-character-animation`).
+animation-events`).
 There is no visibility channel. Canonical form is `format, kind, name, generated_from, duration, loop,
 events, tracks`, sorts tracks by target name, orders channels `rotation, translation, scale`, and
 writes `ease: linear` as the key's absence. An event block:
@@ -155,9 +155,9 @@ each pose is shown, default `1`, `>= 1`).
 - **The pose is visual-only, a hard line.** The pose is a pure function of `(clip, sim time)`
   derived at the render boundary and written back nowhere. The entity keeps its one `Transform` and
   collision footprint; pausing freezes the pose. No limb hitboxes. Once a game registers
-  `animation_events`, clip timing is sim input (`ludion docs character-animation`).
+  `animation_events`, clip timing is sim input (`ludion docs animation-events`).
 - **`hold: N` steps the pose** every `N` ticks ("on twos"); assemblies, prefab clips and flipbooks all
-  honour it. See `ludion docs character-animation` §Stepped playback.
+  honour it. See `ludion docs animation-events` §Stepped playback.
 - **Write the component only when the choice changes.** Re-stamping `started` every frame restarts
   the clip every frame (and churns the world hash for a `String` that did not change). The component
   is ordinary hashed sim state: it snapshots, and it rides a scene transition.
@@ -469,7 +469,8 @@ outside the mesh content hash, so nothing is re-uploaded to the GPU.
 ## Next
 
 - `ludion docs voxel-assemblies` — the model the clips address: parts, pivots, the humanoid names.
-- `ludion docs character-animation` — skinned characters: the skinned `kind: assembly` document, clips, `crossfade`, `AnimationEvents`.
+- `ludion docs character-animation` — skinned characters: the skinned `kind: assembly` document, clips, `crossfade`.
+- `ludion docs animation-events` — `AnimationEvents` and stepped playback.
 - `ludion docs sprite-animation` — the same `Animation` component over a `Sprite`'s atlas flipbook.
 - `ludion docs paired-actions` — the `kind: paired` document: two assemblies aligned, with events and contact gaps checked.
 - `ludion docs prefab-animation` — imported rigid node clips on a prefab instance.

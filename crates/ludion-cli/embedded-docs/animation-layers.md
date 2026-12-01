@@ -7,7 +7,7 @@ description: Masks, AnimationLayers, blend spaces and the AnimGraph state graph 
 Play a second clip over the base `Animation` on part of the body — carry a body over a run, aim over
 a walk, lean around a corner. Two pieces: a **mask** in the skinned `kind: assembly` document says which
 joints a layer touches, and an **`AnimationLayers`** component says which clip plays under which mask
-and how strongly. Base playback, crossfade and events stay in `ludion docs character-animation`.
+and how strongly. Base playback and crossfade stay in `ludion docs character-animation`, events in `ludion docs animation-events`.
 
 ## Masks
 
@@ -221,6 +221,8 @@ static GRAPH: AnimGraph<Pose, Inputs> = AnimGraph {
 
 ## Next
 
-- `ludion docs character-animation` — the base clip, crossfade, events and sockets.
+- `ludion docs character-animation` — the base clip and crossfade.
+- `ludion docs animation-events` — `AnimationEvents` and stepped playback.
+- `ludion docs character-sockets` — `ParentJoint` sockets.
 - `ludion docs voxel-animation` — layers on an assembly: part masks, override and additive rules.
 - `ludion docs components` — the `AnimationLayers` row.

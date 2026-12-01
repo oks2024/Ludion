@@ -53,7 +53,7 @@ The runnable version — a turret yawing on a moving platform, a prop grabbed by
 | a chain deeper than 64 | The entity reads as a root — `L1220` |
 | `reparent` that closes a loop | Refused, nothing changes — `L1224` |
 | `reparent` past depth 64 | Refused, nothing changes — `L1260` |
-| `ParentJoint` under a skinned `Parent` | `Transform` is local to the joint: sim reads compose its rest pose, the draw its posed pose (`ludion docs character-animation`); a non-skin parent `L1318`, an unknown joint `L1319` |
+| `ParentJoint` under a skinned `Parent` | `Transform` is local to the joint: sim reads compose its rest pose, the draw its posed pose (`ludion docs character-sockets`); a non-skin parent `L1318`, an unknown joint `L1319` |
 | `Visibility` on an ancestor | Folds by AND down `Parent`/`ParentJoint`: a hidden ancestor always wins, a part's own `visible: true` does not show it; `cast_shadows` folds the same way (`ludion docs presentation`) |
 | a scene whose links form a loop | `L1035` at load and `check-scene`; `scene.save` refuses to write one — `L1018` |
 
@@ -75,4 +75,4 @@ The runnable version — a turret yawing on a moving platform, a prop grabbed by
 - `ludion docs scene-transitions` — carrying a subtree across a switch.
 - `ludion docs debug-draw` — the `hierarchy` category.
 - `ludion docs wire-protocol` — `entity.reparent`, `query.entities` `world`, `entity.destroy` `descendants`.
-- `ludion docs character-animation` — sockets: `ParentJoint` on a skinned `Parent`.
+- `ludion docs character-sockets` — sockets: `ParentJoint` on a skinned `Parent`.

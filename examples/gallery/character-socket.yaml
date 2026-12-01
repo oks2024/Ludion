@@ -1,7 +1,7 @@
 # Feature: a prop rides a joint of a skinned character. Three mannequins play the same `run` cycle
 # at staggered `started` frames (0, 13, 27 of a 40-tick loop), each with a cube parented to its
 # `lower_arm_l` joint through `ParentJoint`. Rendered at tick 60 the row shows three phases of the cycle,
-# and the prop follows the left hand in each (`ludion docs character-animation`, Sockets).
+# and the prop follows the left hand in each (`ludion docs character-sockets`).
 format: 1
 name: character-socket - a prop held in the mannequin left hand across three run phases
 seed: 1

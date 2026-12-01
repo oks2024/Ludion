@@ -31,7 +31,8 @@ against each row below.
 - `ludion docs components-ui` — the screen-space UI components and world `Text`.
 - `ludion docs sprites` — the sprite layer's hub: document kinds, verbs, components, eight spokes.
 - `ludion docs particles` — `ParticleEmitter`: the analytic effect, its fields, and firing a burst.
-- `ludion docs character-animation` — skinned characters: `crossfade`, `AnimationEvents`, the cycle example.
+- `ludion docs character-animation` — skinned characters: `crossfade`, the cycle example.
+- `ludion docs animation-events` — `AnimationEvents` and stepped playback.
 - `ludion docs patterns` — `Volley`/`PatternPlayer`: bullet patterns as text.
 - `ludion docs path` — `kind: path`, `PathSampler`, `PathFollower`: moving platforms as text.
 - `ludion docs audio` — sound as frame-stamped events, verified in text.

@@ -832,7 +832,7 @@ enum Command {
         /// Under `--model`, show each `--clip`/`--crossfade` phase at the pose a game shows with
         /// `Animation.hold: N`: the phase snaps down to the last multiple of N ticks, so
         /// neighbouring phases can repeat a pose. 1 (the default) is every tick; 0 is `L1317`.
-        /// `ludion docs character-animation` § Stepped playback.
+        /// `ludion docs animation-events` § Stepped playback.
         #[arg(long, value_name = "N", conflicts_with_all = ["scene", "atlas", "sprite"])]
         hold: Option<u32>,
         /// Frame the `--model` sheet on one named part of a `.sculpt.yaml` model: every view is

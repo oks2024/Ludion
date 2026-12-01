@@ -89,5 +89,6 @@ blends:
 - `ludion docs prefabs` — the prefab file and `spawn_prefab`.
 - `ludion docs prefab-instances` — `overrides:` and instance entries.
 - `ludion docs voxel-animation` — strip flags and the clip document.
-- `ludion docs character-animation` — `crossfade`, `AnimationEvents`, skinned clips.
+- `ludion docs character-animation` — `crossfade`, skinned clips.
+- `ludion docs animation-events` — `AnimationEvents`.
 - `ludion docs blender-craft` — exporting animations from Blender.

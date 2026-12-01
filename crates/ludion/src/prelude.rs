@@ -151,8 +151,9 @@
 //!   deterministic order. Only the incoming clip of a crossfade emits. [`set_clip_speed`] changes a
 //!   playing clip's rate without a jump in pose or events. [`AnimationLayers`] stacks up to four
 //!   masked override or additive clips over the base pose of a skinned character; [`fade_layer`] and
-//!   [`play_layer`] steer a layer by name (`ludion docs character-animation`); a layer may name a
-//!   blend, steered by [`set_layer_params`], and fire events with `events: true`. [`blend_clocks`]
+//!   [`play_layer`] steer a layer by name (`ludion docs character-animation`, `ludion docs
+//!   animation-events`); a layer may name a blend,
+//!   steered by [`set_layer_params`], and fire events with `events: true`. [`blend_clocks`]
 //!   keeps the [`BlendClock`] phase (and each layer's [`LayerPhase`]) of a character whose
 //!   `Animation.clip` or layer clip names a blend space, so its footstep events fire once per
 //!   stride at any speed (`ludion docs animation-layers`). [`AnimGraph`] is a game's `static` table of
