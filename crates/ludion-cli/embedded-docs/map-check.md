@@ -49,7 +49,9 @@ blocks its world cells, and `colliders` counts them (`, prefab instances K (P pa
 there are any). A
 static `box` with no `Parent` is probed by its yaw-turned XZ rect when its top is above nav's
 `max_step` (0.4), and otherwise counts as floor. Other 3D and rigid colliders belong to the physics
-solver and are absent from the 2D index the probe uses: the summary says how many (`, U not probed`). A prefab that fails to expand is an error — the scene
+solver and are absent from the 2D index the probe uses: the summary says how many (`, U not probed`).
+A `sensor: true` collider (2D or 3D) is no obstacle: occupancy, reachability, the seal and `L1029`
+skip it, and the summary counts it (`, N sensors skipped`). A prefab that fails to expand is an error — the scene
 would not load either; the error is reported against the fragment that instances it. Reachability is
 a 4-connected BFS over the free samples, started at the free sample nearest `--anchor <entity name>`
 (else the first marker, else the grid centre) among its cell and the four beside it — an anchor

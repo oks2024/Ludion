@@ -1,0 +1,33 @@
+format: 1
+entities:
+  - name: zone
+    components:
+      Transform:
+        translation:
+          - 6.0
+          - 1.0
+          - 4.0
+      Collider:
+        shape:
+          box:
+            half_extents:
+              - 8.0
+              - 1.0
+              - 6.0
+        body: static
+        sensor: true
+  - name: pickup
+    components:
+      Transform:
+        translation:
+          - 7.0
+          - 0.0
+          - 3.0
+      Collider:
+        shape:
+          aabb:
+            half_extents:
+              - 0.9
+              - 0.9
+        body: static
+        sensor: true

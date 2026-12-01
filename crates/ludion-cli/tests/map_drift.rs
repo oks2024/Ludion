@@ -176,6 +176,26 @@ fn a_clean_scene_prefab_and_mirrored_prefab_pass() {
 }
 
 #[test]
+fn sensor_colliders_raise_no_warning_under_deny_warnings() {
+    let root = scratch(
+        "map-drift-sensors",
+        &[
+            (
+                "sensor-skip.map.yaml",
+                include_str!("fixtures/sensor-skip.map.yaml"),
+            ),
+            (
+                "sensor-skip-frag.yaml",
+                include_str!("fixtures/sensor-skip-frag.yaml"),
+            ),
+        ],
+    );
+    generate(&root, &["scenes/sensor-skip.map.yaml"]);
+    let output = ludion(&root, &["map-drift", "--deny-warnings"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+}
+
+#[test]
 fn an_edited_prefab_drifts_with_the_command_that_fixes_it() {
     let root = clean_project("map-drift-edited");
     let mx = root.join("scenes/rooms/room-mx.prefab.yaml");

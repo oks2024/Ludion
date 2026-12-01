@@ -1,0 +1,16 @@
+format: 1
+entities:
+  - name: zone
+    components:
+      Transform:
+        translation:
+          - 6.0
+          - 1.0
+          - 4.0
+  - name: pickup
+    components:
+      Transform:
+        translation:
+          - 7.0
+          - 0.0
+          - 3.0

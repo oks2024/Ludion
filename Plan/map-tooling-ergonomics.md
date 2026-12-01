@@ -8,6 +8,10 @@
 > "would spawn blocked." Generator emission stayed byte-identical (map-drift green); the two
 > historical `*.map-check.txt` evidence files were left untouched per decision 10.
 >
+> 2026-11-30 (external game request 0029): `map-check`, and so `map-drift`, skip `sensor: true`
+> colliders in occupancy, reachability, the seal and `L1029`; the summary appends
+> `, N sensors skipped` when N > 0. Test: `map_check_skips_sensor_colliders`.
+>
 > Original draft status (2026-07-22), kept for the record:
 >
 > Origin: the city-scale arc's measured agent-cost evaluation (2026-07-22), recorded as **M1-E in

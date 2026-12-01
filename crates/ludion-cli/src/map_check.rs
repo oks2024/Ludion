@@ -19,7 +19,8 @@
 //!    than a cell stays walkable; a cell is blocked when every one of its samples is. The probe
 //!    world is kept for the marker lints and the `--at` query. The walker resolves per map —
 //!    `--radius`/`--speed` → the kit's `probe:` block (the content's own numbers) → the built-in
-//!    defaults — and the header names each source.
+//!    defaults — and the header names each source. A `sensor: true` collider is no obstacle: the
+//!    probe skips it.
 //! 2. **Reachability** — a 4-connected BFS over free lattice samples from the free sample nearest the
 //!    `--anchor` (default: the first marker, else the grid centre); a cell is reached when any of its
 //!    samples is, and walkable cells it never reaches are sealed pockets, except the void beyond the
@@ -588,6 +589,20 @@ fn fold_static_boxes(mut scene: ExpandedScene) -> (ExpandedScene, usize) {
     (scene, folded)
 }
 
+fn is_sensor(collider: &Value) -> bool {
+    collider["sensor"] == Value::Bool(true)
+}
+
+/// A sensor is not an obstacle, so the probe copy loses every sensor collider.
+fn drop_sensors(mut scene: ExpandedScene) -> ExpandedScene {
+    for entity in &mut scene.scene.entities {
+        entity
+            .components
+            .retain(|(n, v)| n != "Collider" || !is_sensor(v));
+    }
+    scene
+}
+
 /// The static-collider occupancy of the generated scene as the game loads it: prefab instances
 /// expanded, `Parent` kept so a parented collider sits at its world pose. The probe world is kept
 /// for the marker lints and the `--at` query.
@@ -607,6 +622,8 @@ struct Probe {
     instance_parts: usize,
     /// Colliders the 2D index never holds (3D or rigid — the physics solver's).
     unprobed: usize,
+    /// Sensor colliders, left out of the probe.
+    sensors: usize,
 }
 
 impl Probe {
@@ -627,10 +644,12 @@ impl Probe {
             .filter_map(|e| e.components.iter().find(|(n, _)| n == "Collider"))
             .map(|(_, v)| v)
             .collect();
-        let stripped = placement::stripped(&expanded);
+        let sensors = colliders.iter().filter(|v| is_sensor(v)).count();
+        let stripped = drop_sensors(placement::stripped(&expanded));
         let (stripped, folded) = fold_static_boxes(stripped);
         let unprobed = colliders
             .iter()
+            .filter(|v| !is_sensor(v))
             .filter(|v| {
                 serde_json::from_value::<Collider>((**v).clone())
                     .map_or(true, |c| c.is_solver_owned())
@@ -648,6 +667,7 @@ impl Probe {
             instances: top_level().count(),
             instance_parts: top_level().map(|i| i.parts.len()).sum(),
             unprobed,
+            sensors,
         };
 
         let ids = instantiate_expanded(
@@ -2231,6 +2251,13 @@ fn print_summary(out: &mut String, r: &ReportInputs<'_>, unreachable: usize, out
         out.push_str(&format!(
             ", {} not probed (3D or rigid — the physics solver's)",
             probe.unprobed
+        ));
+    }
+    if probe.sensors > 0 {
+        out.push_str(&format!(
+            ", {} sensor{} skipped",
+            probe.sensors,
+            if probe.sensors == 1 { "" } else { "s" },
         ));
     }
     out.push_str("\n\n");

@@ -876,6 +876,32 @@ fn map_check_probes_static_box_walls_and_judges_low_boxes_floor() {
     }
 }
 
+/// A sensor is no obstacle. The two maps differ only in whether two fragment entities carry sensor
+/// colliders: a 3D box over the whole grid, tall enough to block if solid, and a 2D `aabb` on the
+/// `side-torch` marker. Apart from the collider count and its clause, the reports are identical.
+#[test]
+fn map_check_skips_sensor_colliders() {
+    let (status, out, err) = map_check("sensor-skip.map.yaml");
+    let (plain_status, plain_out, plain_err) = map_check("sensor-skip-plain.map.yaml");
+    assert!(
+        status.success() && plain_status.success(),
+        "{err}{plain_err}"
+    );
+    assert!(plain_out.contains("seal: sealed from "), "{plain_out}");
+    assert!(
+        !err.contains("L1029") && !err.contains("L1028"),
+        "a sensor raised a placement lint:\n{err}"
+    );
+    assert_eq!(err, plain_err);
+    assert!(out.contains(", 2 sensors skipped\n"), "{out}");
+    assert!(!out.contains("not probed"), "{out}");
+    let without_clause = out.replace("colliders 19, 2 sensors skipped\n", "colliders 17\n");
+    assert_eq!(
+        normalize_report(&without_clause),
+        normalize_report(&plain_out)
+    );
+}
+
 /// A prefab path that does not resolve is an expansion error in the *fragment* that instances it, so
 /// the diagnostic names that file and carries the fragment-local pointer, not the map and a pointer
 /// into the generated scene.
