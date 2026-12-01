@@ -80,6 +80,19 @@ its own radius on each bearing — a vision cone that reaches as far as sight do
 - **Absent or empty is the plain wedge**, as is a profile with every entry equal to `outer_radius`:
   the same pixels.
 
+## Drawing a true reach
+
+`zone_reach(world, guard, zone, class, bins, |point| visibility)` gives a sight zone's reach per
+bearing (`ludion docs perception`), or `None` if it cannot answer (see its rustdoc).
+
+- **Bearings** are the wedge's bins about the zone's horizontal facing `f`: turn the marker so local
+  +X lies on `f`, with `half_angle_deg` the zone's.
+- Pass the result to `OuterProfile::new`; set `outer_radius` to its largest entry.
+- **A superset**, overshooting by at most `ZONE_REACH_STEP_M` (0.25 m); a lit pool beyond shadow
+  counts. With no `visibility_clamp`, a bright spot past where the march ends is missed.
+- **Cost:** one closure call per step per bin, at the eye's height (it may sample another).
+  Read-only; ignores blockers (clip those).
+
 ## Rings
 
 `shape: { type: ring, radius: 3.0, thickness: 0.2 }` is a band ending at `radius` — a noise or

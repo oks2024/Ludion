@@ -232,6 +232,14 @@ bearing. The conventions:
   the plain wedge by construction on every GPU.
 - **Clip:** a `GroundMarkerClip` casts and caches out to `outer_radius` as before, then takes on each bin
   the nearer of the cast distance and the profiled reach, which `ground_marker_profile` returns too.
+- **The reach itself is `perception::zone_reach(world, perceiver, zone, target_class, bins, visibility)
+  -> Option<Vec<f32>>`**, so a game need not copy the engine's range rule. It marches each bearing of the
+  wedge's bins from the eye in `ZONE_REACH_STEP_M` (0.25 m) steps and keeps the farthest sample in
+  range, plus one step, capped at the zone's longest reach. It is read-only and hashed nowhere. The
+  differences from the external game's request: `zone` is the `u8` index into `Perceiver.sight`; the
+  caller supplies the visibility closure; the step is the documented constant; the result is a
+  `Vec<f32>` of `bins` reaches, which `OuterProfile::new` takes. It also answers `None` for a zone whose
+  longest reach is zero, since a zero entry is not a valid profile.
 
 ## Waves
 

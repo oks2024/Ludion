@@ -323,8 +323,8 @@ pub use patterns::{
 };
 pub use perception::{
     HeardNoise, Noise, NoiseId, NoiseRecord, PerceptionConfig, PerceptionResults, SightSample,
-    Stimulus, SurfaceNoise, emit_noise, forget, forget_all, perception_update, report_stimulus,
-    stimuli,
+    Stimulus, SurfaceNoise, ZONE_REACH_STEP_M, emit_noise, forget, forget_all, perception_update,
+    report_stimulus, stimuli, zone_reach,
 };
 pub use perception_check::{scene_perception_diagnostics, scene_perception_name_diagnostics};
 pub use perf_live::{

@@ -119,7 +119,7 @@
 //! - **Light exposure** — [`light_exposure`] answers how lit 1–16 points are from sim state, with the
 //!   renderer's falloff, cone and sky formulas and physics-ray shadows for casting lights
 //!   ([`ExposureQuery`], [`Exposure`]); `ludion docs light-exposure`.
-//! - **Perception** — sight for guards: `Engine::builder().perception(`[`PerceptionConfig`]`)` and [`perception_update`] scheduled after whatever moves them; a [`Perceiver`] with [`SightZone`]s sees every [`SightTarget`] (sample [`SightPoint`]s, a [`Require`] rule) and the tick's [`SightSample`]s are read from [`PerceptionResults`]; `memory:` keeps a [`StimulusRecord`] ghost per source, fed by sight and [`report_stimulus`]; hearing: a [`Perceiver`]'s `hearing:` and [`emit_noise`] queue a [`Noise`] that [`perception_update`] delivers as [`HeardNoise`], scaled by [`NoiseZone`] volumes (`ludion docs perception`).
+//! - **Perception** — sight for guards: `Engine::builder().perception(`[`PerceptionConfig`]`)` and [`perception_update`] scheduled after whatever moves them; a [`Perceiver`] with [`SightZone`]s sees every [`SightTarget`] (sample [`SightPoint`]s, a [`Require`] rule) and the tick's [`SightSample`]s are read from [`PerceptionResults`]; `memory:` keeps a [`StimulusRecord`] ghost per source, fed by sight and [`report_stimulus`]; hearing: a [`Perceiver`]'s `hearing:` and [`emit_noise`] queue a [`Noise`] that [`perception_update`] delivers as [`HeardNoise`], scaled by [`NoiseZone`] volumes; [`zone_reach`] (sampled every [`ZONE_REACH_STEP_M`]) answers how far a zone sees on each bearing, ready for a ground-marker wedge's [`OuterProfile`] of at most [`MAX_OUTER_PROFILE`] radii (`ludion docs perception`).
 //! - **Dialogue** — `Engine::builder().dialogue(`[`DialogueConfig`]`)`, [`dialogue_update`] scheduled after the systems that `say` a line (`ludion::dialogue`), [`DialogueEvents`] and the [`Subtitles`] on air (`ludion docs dialogue`).
 //! - **Sequences** — `Engine::builder().sequences()` seats the update, `ludion::sequences::play`/`skip`/`cancel` over a `kind: sequence` timeline, and the [`SequenceEvents`] it emits (`ludion docs sequences`).
 //! - **Navigation** — the opt-in walkability grid built from the static physics colliders:
@@ -332,6 +332,7 @@ pub use ludion_engine::RenderLayers;
 pub use ludion_engine::RenderView;
 pub use ludion_engine::SubtitleView;
 pub use ludion_engine::VoiceId;
+pub use ludion_engine::components::{MAX_OUTER_PROFILE, OuterProfile};
 pub use ludion_engine::ui::UiNav;
 pub use ludion_engine::{AimKind, RadialEvent, UiRadial, UiRadialItem, UiRadialNav};
 pub use ludion_engine::{BlendDepth, MeshBlend};
@@ -362,6 +363,7 @@ pub use ludion_engine::{PostProfile, ViewBackground, ViewShading};
 pub use ludion_engine::{ScreenEffect, ScreenEffectPreset, ScreenEffectTarget, ScreenMaskKind};
 pub use ludion_engine::{UiDash, UiLineCap, UiLineJoin, UiShape, UiShapeType, UiStroke};
 pub use ludion_engine::{VoiceFilter, VoiceSpatial};
+pub use ludion_engine::{ZONE_REACH_STEP_M, zone_reach};
 pub use ludion_scene::{PatrolDocument, PatrolLook, PatrolMode, PatrolPoint};
 
 pub use ludion_ecs::{

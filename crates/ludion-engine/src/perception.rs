@@ -22,9 +22,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use ludion_components::{
-    NoiseZone, NoiseZoneShape, PendingNoise, Perceiver, PerceiverMemory, PerceiverStatus,
-    PerceptionState, Require, Sense, SightSampleRecord, SightTarget, StimulusRecord, SweepShape,
-    ZoneSweep,
+    MAX_OUTER_PROFILE, NoiseZone, NoiseZoneShape, PendingNoise, Perceiver, PerceiverMemory,
+    PerceiverStatus, PerceptionState, Require, Sense, SightSampleRecord, SightTarget,
+    StimulusRecord, SweepShape, ZoneSweep,
 };
 use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
@@ -1982,6 +1982,147 @@ fn blockers(
     set.sort();
     set.dedup();
     set
+}
+
+/// The distance in metres between [`zone_reach`]'s samples along one bearing.
+pub const ZONE_REACH_STEP_M: f32 = 0.25;
+
+/// How far `perceiver`'s sight zone `zone` (an index into [`Perceiver::sight`]) reaches for a
+/// `target_class` target on each of `bins` bearings across its arc, given how visible such a target
+/// would be at any world point. [`OuterProfile::new`](ludion_components::OuterProfile::new) turns
+/// the result into a ground-marker wedge's `outer_profile`, with `outer_radius` the largest entry.
+///
+/// Bin `j` has the angle `a_j = -ha + j * 2ha / (bins - 1)` (`a_0 = 0` when `bins == 1`), with
+/// `ha` the zone's half-angle, and looks along `cos(a_j) * f + sin(a_j) * (f × Y)`: `f` is the
+/// zone's horizontal facing, this tick's [`PerceptionResults::zone_facing`] (sweep included) when
+/// there is one, else the entity's rotation and `look` without the sweep. These are the bins of a
+/// wedge whose marker rotation turns local +X onto `f`.
+///
+/// Each bearing is marched in [`ZONE_REACH_STEP_M`] steps from the eye, at the eye's height.
+/// `visibility` gets each sample's world position and answers a [`SightTarget::visibility`] there;
+/// it may look at another height, such as the chest of the target it stands for. The farthest
+/// sample in range wins, so a lit pool beyond shadow counts, and the entry is one step past it,
+/// within the zone's longest reach (`range * hi` of its `visibility_clamp`). With no clamp the
+/// longest reach starts at `range` and grows to `range * v` when a sample returns `v > 1`, so a
+/// bright spot that only lies past where the march ends is not found. A zone without
+/// `range_by_visibility` reaches `range` on every bearing and never calls `visibility`.
+///
+/// The result overshoots by at most a step. It holds one radius per bearing, so a dark gap between
+/// the eye and a lit pool reads as covered. Blockers and the zone's vertical angle are not
+/// considered. It costs one `visibility` call per step per bin, changes nothing, and is hashed
+/// nowhere, so gameplay and presentation may both call it.
+///
+/// `None` when `perceiver` has no enabled [`Perceiver`] or no pose, `zone` is out of range, the
+/// zone does not detect `target_class`, `bins` is not in `1..=`[`MAX_OUTER_PROFILE`], the facing
+/// is vertical, or the zone's longest reach is zero.
+///
+/// # Example
+/// ```
+/// use ludion_engine::{Engine, Name, ZONE_REACH_STEP_M, zone_reach};
+///
+/// const SCENE: &str = "\
+/// format: 1
+/// seed: 1
+/// entities:
+///   - name: guard
+///     components:
+///       Transform:
+///         translation:
+///           - 0.0
+///           - 0.0
+///           - 0.0
+///       Perceiver:
+///         sight:
+///           - range: 8.0
+///             half_angle_deg: 45.0
+///             range_by_visibility: true
+/// ";
+/// let mut engine = Engine::builder().build().unwrap();
+/// engine.load_inline_scene(SCENE).unwrap();
+/// let (guard, _) = engine.world_mut().query_ids::<(&Name,)>().next().unwrap();
+///
+/// let reach = zone_reach(engine.world(), guard, 0, "player", 3, |_point| 0.5).unwrap();
+/// // Half visibility reaches half of the 8 m range, plus at most one step.
+/// assert_eq!(reach, vec![4.0 + ZONE_REACH_STEP_M; 3]);
+/// ```
+pub fn zone_reach(
+    world: &World,
+    perceiver: EntityId,
+    zone: u8,
+    target_class: &str,
+    bins: u32,
+    mut visibility: impl FnMut([f32; 3]) -> f32,
+) -> Option<Vec<f32>> {
+    let p = world.get::<Perceiver>(perceiver).ok().flatten()?;
+    if !p.enabled {
+        return None;
+    }
+    let sight = p.sight.get(usize::from(zone))?;
+    let detected = sight.detects.is_empty() || sight.detects.iter().any(|c| c == target_class);
+    let bins = bins as usize;
+    if !detected || !(1..=MAX_OUTER_PROFILE).contains(&bins) {
+        return None;
+    }
+    let eye = pose(world, perceiver)?.with_eye(p.eye);
+    let facing = world
+        .resource::<PerceptionResults>()
+        .and_then(|results| results.zone_facing(perceiver, zone))
+        .unwrap_or_else(|| {
+            let forward = local_forward(p.look.yaw_deg, p.look.pitch_deg);
+            math::quat_rotate(eye.rotation, forward)
+        });
+    let flat = math::hypot(facing[0], facing[2]);
+    // A straight-down facing leaves rounding noise here, not an exact zero.
+    if flat.is_nan() || flat <= 1e-6 {
+        return None;
+    }
+    let (fx, fz) = (facing[0] / flat, facing[2] / flat);
+
+    let reach_at = |v: f32| {
+        effective_range(
+            sight.range,
+            v,
+            sight.range_by_visibility,
+            sight.visibility_clamp,
+        )
+    };
+    let longest = match sight.visibility_clamp {
+        _ if !sight.range_by_visibility => return Some(vec![sight.range; bins]),
+        Some([_, hi]) => sight.range * hi,
+        None => sight.range,
+    };
+    if !(longest.is_finite() && longest > 0.0) {
+        return None;
+    }
+    let half = sight.half_angle_deg * DEG_TO_RAD;
+    let entries = (0..bins).map(|j| {
+        let angle = if bins == 1 {
+            0.0
+        } else {
+            -half + j as f32 * (2.0 * half) / (bins - 1) as f32
+        };
+        let (sin, cos) = math::sin_cos(angle);
+        let dir = [cos * fx - sin * fz, 0.0, cos * fz + sin * fx];
+        let mut bound = longest;
+        let mut hit = 0.0;
+        for k in 1u32.. {
+            let r = k as f32 * ZONE_REACH_STEP_M;
+            if r > bound {
+                break;
+            }
+            let v = visibility(add(eye.origin, mul(dir, [r; 3])));
+            let reach = reach_at(v);
+            // An infinite visibility must not make the march endless.
+            if sight.visibility_clamp.is_none() && reach.is_finite() {
+                bound = bound.max(reach);
+            }
+            if r <= reach {
+                hit = r;
+            }
+        }
+        (hit + ZONE_REACH_STEP_M).min(bound)
+    });
+    Some(entries.collect())
 }
 
 /// `range`, scaled by `visibility` clamped to `clamp` (or floored at 0) when `by_visibility`.

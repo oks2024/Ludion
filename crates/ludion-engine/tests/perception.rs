@@ -10,7 +10,7 @@ use ludion_ecs::{SystemCtx, World};
 use ludion_engine::diagnostics::Diagnostics;
 use ludion_engine::{
     Engine, EngineBuilder, Name, Perceiver, PerceptionConfig, PerceptionResults, SightSample,
-    Transform, perception_update,
+    Transform, ZONE_REACH_STEP_M, perception_update, zone_reach,
 };
 
 const LAYERS: &str = "  layers:\n    - name: wall\n    - name: cover_low\n    - name: cover_high\n    - name: cover_overhead\n";
@@ -795,4 +795,158 @@ fn installing_perception_does_not_move_a_world_without_it() {
     let mut with = builder().build().unwrap();
     with.load_inline_scene(&plain_scene).unwrap();
     assert_eq!(trace(with), trace(plain));
+}
+
+// `zone_reach`: the bearing convention, the march and its refusals.
+
+/// A guard with one 8 m, 45° zone that scales with visibility under the clamp `[0.5, 1.3]`.
+const LIT_ZONE: &str = "name: z, range: 8.0, half_angle_deg: 45.0, range_by_visibility: true, visibility_clamp: [0.5, 1.3]";
+const EYE: [f32; 3] = [0.0, 1.6, 0.0];
+
+fn guard_engine(zone_text: &str, extra: &str, others: &[String]) -> Engine {
+    let mut entities = vec![perceiver(EYE, &zone(zone_text), extra)];
+    entities.extend_from_slice(others);
+    engine(&scene(&entities, &[]))
+}
+
+fn reach_of(engine: &mut Engine, bins: u32, visibility: impl FnMut([f32; 3]) -> f32) -> Vec<f32> {
+    let guard = find(engine, "guard");
+    zone_reach(engine.world(), guard, 0, "player", bins, visibility).expect("a reach")
+}
+
+#[test]
+fn zone_reach_of_a_zone_that_ignores_visibility_is_its_range() {
+    let mut engine = guard_engine("name: z, range: 7.3, half_angle_deg: 45.0", "", &[]);
+    let reach = reach_of(&mut engine, 9, |_| panic!("the closure is not called"));
+    assert_eq!(reach, vec![7.3; 9]);
+}
+
+#[test]
+fn zone_reach_under_uniform_visibility_overshoots_by_at_most_a_step() {
+    let mut engine = guard_engine(LIT_ZONE, "", &[]);
+    let mut farthest = 0.0f32;
+    let reach = reach_of(&mut engine, 5, |p| {
+        assert_eq!(p[1], EYE[1], "samples stay at the eye's height");
+        farthest = farthest.max(math::hypot(p[0], p[2]));
+        0.5
+    });
+    assert_eq!(reach.len(), 5);
+    for entry in reach {
+        assert!((4.0..=4.0 + ZONE_REACH_STEP_M).contains(&entry), "{entry}");
+    }
+    assert!(
+        farthest <= 8.0 * 1.3 + 1e-4,
+        "never past the bound: {farthest}"
+    );
+}
+
+#[test]
+fn zone_reach_keeps_a_lit_pool_beyond_shadow_on_the_bin_zero_side() {
+    let mut engine = guard_engine(LIT_ZONE, "", &[]);
+    // Facing -Z, the -half_angle edge is on the -X side.
+    let reach = reach_of(&mut engine, 5, |p| {
+        let r = math::hypot(p[0], p[2]);
+        let lit = p[0] < -0.6 * r && (6.0..=7.0).contains(&r);
+        if lit { 1.3 } else { 0.5 }
+    });
+    assert!(
+        (7.0..=7.0 + ZONE_REACH_STEP_M).contains(&reach[0]),
+        "{reach:?}"
+    );
+    assert!(reach[4] <= 4.0 + ZONE_REACH_STEP_M, "{reach:?}");
+}
+
+#[test]
+fn zone_reach_bins_match_a_ground_marker_wedge_turned_onto_the_facing() {
+    let mut engine = guard_engine(LIT_ZONE, "look: { yaw_deg: 30.0 }", &[]);
+    let mut first = None;
+    reach_of(&mut engine, 5, |p| {
+        first.get_or_insert(p);
+        0.5
+    });
+    let first = first.expect("sampled");
+    let direction = [0, 1, 2].map(|i| (first[i] - EYE[i]) / ZONE_REACH_STEP_M);
+
+    // Yaw 30 turns -Z to the left; the marker's rotation about Y turns local +X onto that.
+    let (sin, cos) = math::sin_cos(30f32.to_radians());
+    let facing = [-sin, 0.0, -cos];
+    let marker_yaw_deg = math::atan2(-facing[2], facing[0]).to_degrees();
+    let marker = math::euler_xyz_degrees_to_quat([0.0, marker_yaw_deg, 0.0]);
+    let onto = math::quat_rotate(marker, [1.0, 0.0, 0.0]);
+    let (edge_sin, edge_cos) = math::sin_cos(-45f32.to_radians());
+    let expected = math::quat_rotate(marker, [edge_cos, 0.0, edge_sin]);
+    for i in 0..3 {
+        assert!((onto[i] - facing[i]).abs() < 1e-5, "{onto:?}");
+        assert!(
+            (direction[i] - expected[i]).abs() < 1e-5,
+            "{direction:?} != {expected:?}"
+        );
+    }
+}
+
+#[test]
+fn zone_reach_refuses_what_it_cannot_answer() {
+    let bystander = entity("bystander", [1.0, 0.0, 0.0], "");
+    let decoys_only = format!("{LIT_ZONE}, detects: [decoy]");
+    let mut engine = guard_engine(&decoys_only, "", &[bystander]);
+    let guard = find(&mut engine, "guard");
+    let other = find(&mut engine, "bystander");
+    let ask =
+        |entity, zone, class, bins| zone_reach(engine.world(), entity, zone, class, bins, |_| 1.0);
+    assert!(ask(guard, 0, "decoy", 64).is_some());
+    assert_eq!(ask(guard, 0, "player", 5), None, "an undetected class");
+    assert_eq!(ask(guard, 0, "decoy", 0), None);
+    assert_eq!(ask(guard, 0, "decoy", 65), None);
+    assert_eq!(ask(guard, 1, "decoy", 5), None, "no such zone");
+    assert_eq!(ask(other, 0, "decoy", 5), None, "no Perceiver");
+
+    for (zone_text, extra, why) in [
+        (LIT_ZONE, "enabled: false", "a disabled perceiver"),
+        (LIT_ZONE, "look: { pitch_deg: 90.0 }", "a vertical facing"),
+        (
+            "name: z, range: 8.0, half_angle_deg: 45.0, range_by_visibility: true, visibility_clamp: [0.0, 0.0]",
+            "",
+            "a zone with no reach",
+        ),
+    ] {
+        let mut engine = guard_engine(zone_text, extra, &[]);
+        let guard = find(&mut engine, "guard");
+        let reach = zone_reach(engine.world(), guard, 0, "player", 5, |_| 1.0);
+        assert_eq!(reach, None, "{why}");
+    }
+}
+
+#[test]
+fn zone_reach_ends_with_no_clamp_even_at_infinite_visibility() {
+    let unclamped = "name: z, range: 4.0, half_angle_deg: 45.0, range_by_visibility: true";
+    let mut engine = guard_engine(unclamped, "", &[]);
+    let grown = reach_of(&mut engine, 1, |_| 2.0);
+    assert_eq!(grown, vec![8.0]);
+    let endless = reach_of(&mut engine, 1, |_| f32::INFINITY);
+    assert_eq!(endless, vec![4.0]);
+}
+
+#[test]
+fn a_target_one_step_inside_zone_reach_is_seen() {
+    let visibility = |p: [f32; 3]| if p[0] < 0.0 { 1.1 } else { 0.7 };
+    let yawed = "look: { yaw_deg: 20.0 }";
+    let mut empty = guard_engine(LIT_ZONE, yawed, &[]);
+    run(&mut empty, 3);
+    let bins = 5u32;
+    let reach = reach_of(&mut empty, bins, visibility);
+    let guard = find(&mut empty, "guard");
+    let f = results(&empty).zone_facing(guard, 0).expect("evaluated");
+    for (j, entry) in reach.iter().enumerate().take(4).skip(1) {
+        let angle = (-45.0 + j as f32 * 90.0 / (bins - 1) as f32).to_radians();
+        let (sin, cos) = math::sin_cos(angle);
+        let dir = [cos * f[0] - sin * f[2], cos * f[2] + sin * f[0]];
+        let r = entry - ZONE_REACH_STEP_M;
+        let at = [dir[0] * r, 0.0, dir[1] * r];
+        let seen_visibility = format!("visibility: {:?}", visibility([at[0], EYE[1], at[2]]));
+        let mark = target("mark", at, "player", &seen_visibility, &[(EYE, &[])]);
+        let mut engine = guard_engine(LIT_ZONE, yawed, &[mark]);
+        run(&mut engine, 3);
+        let seen = sample(&mut engine, 0, "mark").is_some_and(|s| s.visible);
+        assert!(seen, "bin {j} at {r} m of {reach:?}");
+    }
 }
