@@ -3,7 +3,7 @@
 # back on one side and bulges straight ahead, where a sight_blocker pillar inside the reach cuts it along
 # its shadow. The profile is cast at tick 0 from the static colliders (rays at height 0.9).
 format: 1
-name: "ground-marker-profile-clip - a profiled vision cone also clipped by a sight_blocker pillar"
+name: ground-marker-profile-clip - a profiled vision cone also clipped by a sight_blocker pillar
 physics:
   space: free
   layers:
