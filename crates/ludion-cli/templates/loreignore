@@ -1,0 +1,7 @@
+# Lore reads only this root file, so every rule in `.gitignore` is mirrored here by hand.
+# Build output and per-machine stores. Keep Cargo.lock committed (`ludion docs verify-loop`).
+/target
+.ludion/
+/generation/runs/
+/scenes/save/
+# Add every `[[import]] to` root from ludion.toml: `ludion sync` derives those trees.

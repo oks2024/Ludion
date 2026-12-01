@@ -29,7 +29,8 @@ than with this project — `L0009` says so.
 - `clippy.toml` — the sim-side determinism denylist your game code inherits.
 - `ludion.toml` — the project manifest: name, default scene (equal to `game()`'s `.default_scene`,
   `L0038`), `[ios]`, `[[import]]`, `[cook]`, `[audio]`; `ludion docs export`.
-- `.gitignore` — `target/` and the per-machine stores; add every `[[import]] to` root.
+- `.gitignore`, `.loreignore` — `target/` and the per-machine stores; add every `[[import]] to` root
+  to both (Lore reads only `.loreignore`).
 
 ## The loop
 

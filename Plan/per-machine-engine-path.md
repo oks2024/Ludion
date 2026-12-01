@@ -1,6 +1,6 @@
 # Plan: Per-machine engine location
 
-> **Shipped (W1) — verification in the Status section.** Driven by an external game's request: a
+> **Shipped (W1, W2) — verification in the Status section.** Driven by an external game's request: a
 > project scaffolded by `ludion new` committed an absolute engine path, so a second machine could not
 > build it. Game-facing doc: `ludion docs project-anatomy`.
 
@@ -71,9 +71,9 @@ root in `L0011`. Editor changes.
 - None required: the request's options (a) git/`[patch]` and (b) env var / path file were rejected
   under the autonomous-process ruling (decisions 1, 2, 5); the open question is answered by
   decision 8.
-- **Proposed — owner ruling owed:** `ludion new` also writes a `.loreignore` beside `.gitignore`
-  (both naming `.ludion/`), since Lore reads only `.loreignore` and a Lore-hosted project would
-  otherwise see the engine link. Not built.
+- **Accepted 2026-11-30 and shipped (W2):** `ludion new` also writes a `.loreignore` beside
+  `.gitignore` (both naming `.ludion/`), since Lore reads only `.loreignore` and a Lore-hosted
+  project would otherwise see the engine link.
 
 ## Status
 
@@ -82,3 +82,6 @@ in `crates/ludion-cli/tests/new.rs`, the docs section.
 
 W1 verified on macOS (2026-11-22). Voxel generators in a scaffolded project import `grid.mjs`
 through the link (`docs/voxel-generation.md`, `docs/project-anatomy.md`); no env var.
+
+W2 shipped: `ludion new` writes `.loreignore` beside `.gitignore`, both naming `.ludion/`; test in
+`crates/ludion-cli/tests/new.rs`; docs `project-anatomy`.

@@ -60,10 +60,15 @@ const TEMPLATES: &[TemplateFile] = &[
         rel_path: "ludion.toml",
         body: include_str!("../templates/ludion.toml"),
     },
-    // Stored without the dot: a real `templates/.gitignore` would apply to the template tree itself.
+    // Both ignore files are stored without the dot: a real `templates/.gitignore` or
+    // `templates/.loreignore` would apply to the template tree itself.
     TemplateFile {
         rel_path: ".gitignore",
         body: include_str!("../templates/gitignore"),
+    },
+    TemplateFile {
+        rel_path: ".loreignore",
+        body: include_str!("../templates/loreignore"),
     },
     TemplateFile {
         rel_path: "CLAUDE.md",

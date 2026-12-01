@@ -1,4 +1,5 @@
 # Build output and per-machine stores. Keep Cargo.lock committed (`ludion docs verify-loop`).
+# These rules are mirrored by hand in `.loreignore`.
 /target
 .ludion/
 /generation/runs/

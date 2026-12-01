@@ -167,6 +167,7 @@ fn new_scaffolds_the_expected_files() {
         "clippy.toml",
         "ludion.toml",
         ".gitignore",
+        ".loreignore",
         "CLAUDE.md",
         "LUDION-GUIDE.md",
         "src/main.rs",
@@ -186,12 +187,22 @@ fn new_scaffolds_the_expected_files() {
     }
     assert!(proj.join("goldens").is_dir(), "missing goldens/ directory");
 
-    // The lockfile stays committed: the ignore file holds the build output and the per-machine
+    // The lockfile stays committed: both ignore files hold the build output and the per-machine
     // stores, never `Cargo.lock`.
-    let ignore = read(".gitignore");
-    assert!(ignore.lines().any(|line| line == "/target"), "{ignore}");
-    assert!(ignore.lines().any(|line| line == ".ludion/"), "{ignore}");
-    assert!(!ignore.lines().any(|line| line == "Cargo.lock"), "{ignore}");
+    for name in [".gitignore", ".loreignore"] {
+        let ignore = read(name);
+        let has = |rule: &str| ignore.lines().any(|line| line == rule);
+        assert!(has("/target") && has(".ludion/"), "{name}:\n{ignore}");
+        assert!(!has("Cargo.lock"), "{name}:\n{ignore}");
+    }
+    let rules = |name: &str| -> Vec<String> {
+        read(name)
+            .lines()
+            .filter(|line| !line.starts_with('#'))
+            .map(str::to_owned)
+            .collect()
+    };
+    assert_eq!(rules(".gitignore"), rules(".loreignore"));
 
     // The three stage scenes (not `main.yaml` — its `Player` is not in the built-in registry) check
     // clean against the built-in component registry.
