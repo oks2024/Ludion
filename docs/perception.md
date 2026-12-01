@@ -12,7 +12,7 @@ guard's route is `ludion docs patrol`.
 
 1. `Engine::builder().perception(PerceptionConfig { classes: vec!["player".into()], ..Default::default() })`: the class names (at most 32), and the hearing settings below. `build` refuses a bad config with `L4220`.
 2. Schedule `.system("perception_update", perception_update)` **after whatever moves perceivers and targets**, and declare its queries: `.query::<(&Perceiver,)>().query::<(&SightTarget,)>().query::<(&StimulusRecord,)>()`.
-3. Read `world.resource::<PerceptionResults>()`: `sight(perceiver)` (a slice), `samples()`, `zone_facing(perceiver, zone)`. To draw how far a zone reaches on each bearing, `zone_reach(..)` (`ludion docs ground-telegraphs`).
+3. Read `world.resource::<PerceptionResults>()`: `sight(perceiver)` (a slice), `samples()`, `zone_facing(perceiver, zone)`. To draw how far a zone reaches on each bearing, `zone_reach(..)`, at most `ZONE_REACH_MAX_STEPS` (1024 m) per bearing (`ludion docs ground-telegraphs`).
 4. `ludion check-scene` validates both components; `ludion explain L1570` for a refusal.
 
 Results are rebuilt every tick, sorted `(perceiver, zone, target)`, identical at any thread count, and never hashed or snapshotted (carried samples, below, are). With no config the system does nothing, and a world without the components hashes byte-identically.

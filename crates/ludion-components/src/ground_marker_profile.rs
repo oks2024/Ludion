@@ -100,7 +100,9 @@ impl<'de> Deserialize<'de> for OuterProfile {
                             .radii
                             .get_mut(usize::from(profile.len))
                             .ok_or_else(|| {
-                                de::Error::custom("outer_profile holds at most 64 entries")
+                                de::Error::custom(format_args!(
+                                    "outer_profile holds at most {MAX_OUTER_PROFILE} entries"
+                                ))
                             })?;
                     *slot = radius;
                     profile.len += 1;

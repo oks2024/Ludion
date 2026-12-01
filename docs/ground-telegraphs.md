@@ -88,8 +88,10 @@ bearing (`ludion docs perception`), or `None` if it cannot answer (see its rustd
 - **Bearings** are the wedge's bins about the zone's horizontal facing `f`: turn the marker so local
   +X lies on `f`, with `half_angle_deg` the zone's.
 - Pass the result to `OuterProfile::new`; set `outer_radius` to its largest entry.
-- **A superset**, overshooting by at most `ZONE_REACH_STEP_M` (0.25 m); a lit pool beyond shadow
-  counts. With no `visibility_clamp`, a bright spot past where the march ends is missed.
+- **A superset at sample resolution:** every sampled point the zone sees is inside the reach; a lit
+  feature narrower than `ZONE_REACH_STEP_M` (0.25 m) can fall between samples. It overshoots by at
+  most a step; a lit pool beyond shadow counts. With no `visibility_clamp`, a bright spot past where
+  the march ends is missed.
 - **Cost:** one closure call per step per bin, at the eye's height (it may sample another).
   Read-only; ignores blockers (clip those).
 

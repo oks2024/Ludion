@@ -10,7 +10,7 @@ use ludion_ecs::{SystemCtx, World};
 use ludion_engine::diagnostics::Diagnostics;
 use ludion_engine::{
     Engine, EngineBuilder, Name, Perceiver, PerceptionConfig, PerceptionResults, SightSample,
-    Transform, ZONE_REACH_STEP_M, perception_update, zone_reach,
+    Transform, ZONE_REACH_MAX_STEPS, ZONE_REACH_STEP_M, perception_update, zone_reach,
 };
 
 const LAYERS: &str = "  layers:\n    - name: wall\n    - name: cover_low\n    - name: cover_high\n    - name: cover_overhead\n";
@@ -924,6 +924,17 @@ fn zone_reach_ends_with_no_clamp_even_at_infinite_visibility() {
     assert_eq!(grown, vec![8.0]);
     let endless = reach_of(&mut engine, 1, |_| f32::INFINITY);
     assert_eq!(endless, vec![4.0]);
+}
+
+#[test]
+fn zone_reach_with_no_clamp_stops_at_the_step_cap_under_a_huge_visibility() {
+    let unclamped = "name: z, range: 4.0, half_angle_deg: 45.0, range_by_visibility: true";
+    let mut engine = guard_engine(unclamped, "", &[]);
+    let reach = reach_of(&mut engine, 5, |_| 1e9);
+    let farthest = ZONE_REACH_MAX_STEPS as f32 * ZONE_REACH_STEP_M + ZONE_REACH_STEP_M;
+    for entry in reach {
+        assert!(entry > 0.0 && entry <= farthest, "{entry}");
+    }
 }
 
 #[test]

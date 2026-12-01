@@ -1987,6 +1987,9 @@ fn blockers(
 /// The distance in metres between [`zone_reach`]'s samples along one bearing.
 pub const ZONE_REACH_STEP_M: f32 = 0.25;
 
+/// The most samples [`zone_reach`] takes along one bearing: 1024 m of march.
+pub const ZONE_REACH_MAX_STEPS: u32 = 4096;
+
 /// How far `perceiver`'s sight zone `zone` (an index into [`Perceiver::sight`]) reaches for a
 /// `target_class` target on each of `bins` bearings across its arc, given how visible such a target
 /// would be at any world point. [`OuterProfile::new`](ludion_components::OuterProfile::new) turns
@@ -2004,13 +2007,16 @@ pub const ZONE_REACH_STEP_M: f32 = 0.25;
 /// sample in range wins, so a lit pool beyond shadow counts, and the entry is one step past it,
 /// within the zone's longest reach (`range * hi` of its `visibility_clamp`). With no clamp the
 /// longest reach starts at `range` and grows to `range * v` when a sample returns `v > 1`, so a
-/// bright spot that only lies past where the march ends is not found. A zone without
+/// bright spot that only lies past where the march ends is not found. Whatever `visibility`
+/// returns, the march takes at most [`ZONE_REACH_MAX_STEPS`] samples per bearing. A zone without
 /// `range_by_visibility` reaches `range` on every bearing and never calls `visibility`.
 ///
-/// The result overshoots by at most a step. It holds one radius per bearing, so a dark gap between
-/// the eye and a lit pool reads as covered. Blockers and the zone's vertical angle are not
-/// considered. It costs one `visibility` call per step per bin, changes nothing, and is hashed
-/// nowhere, so gameplay and presentation may both call it.
+/// The result overshoots by at most a step. Up to that cap it is a superset at sample resolution:
+/// every sampled point the zone sees lies inside the returned reach; a lit feature narrower than
+/// [`ZONE_REACH_STEP_M`] can fall between samples. It holds one radius per bearing, so a dark gap
+/// between the eye and a lit pool reads as covered. Blockers and the zone's vertical angle are
+/// not considered. It costs one `visibility` call per step per bin, changes nothing, and is
+/// hashed nowhere, so gameplay and presentation may both call it.
 ///
 /// `None` when `perceiver` has no enabled [`Perceiver`] or no pose, `zone` is out of range, the
 /// zone does not detect `target_class`, `bins` is not in `1..=`[`MAX_OUTER_PROFILE`], the facing
@@ -2105,7 +2111,7 @@ pub fn zone_reach(
         let dir = [cos * fx - sin * fz, 0.0, cos * fz + sin * fx];
         let mut bound = longest;
         let mut hit = 0.0;
-        for k in 1u32.. {
+        for k in 1..=ZONE_REACH_MAX_STEPS {
             let r = k as f32 * ZONE_REACH_STEP_M;
             if r > bound {
                 break;

@@ -363,7 +363,7 @@ pub use ludion_engine::{PostProfile, ViewBackground, ViewShading};
 pub use ludion_engine::{ScreenEffect, ScreenEffectPreset, ScreenEffectTarget, ScreenMaskKind};
 pub use ludion_engine::{UiDash, UiLineCap, UiLineJoin, UiShape, UiShapeType, UiStroke};
 pub use ludion_engine::{VoiceFilter, VoiceSpatial};
-pub use ludion_engine::{ZONE_REACH_STEP_M, zone_reach};
+pub use ludion_engine::{ZONE_REACH_MAX_STEPS, ZONE_REACH_STEP_M, zone_reach};
 pub use ludion_scene::{PatrolDocument, PatrolLook, PatrolMode, PatrolPoint};
 
 pub use ludion_ecs::{
