@@ -174,8 +174,24 @@ pub fn rain_cull_margin(rain: &RainData, pixel: f32) -> f32 {
     0.5 * speed * (rain.streak / 60.0).abs() + rain.drop_width.max(pixel * reach.max(1.0)) + 0.05
 }
 
-/// Whether tile `tile`'s box, grown by `margin`, touches the frustum of the inward planes `(n, d)`:
-/// the CPU twin of `rain.wgsl`'s tile test.
+/// Whether the box `[lo, hi]`, grown by `margin`, touches the frustum of the inward planes `(n, d)`:
+/// the CPU twin of `rain.wgsl::rain_in_frustum`.
+#[cfg(test)]
+pub(crate) fn rain_box_kept(
+    planes: &[ludion_core::math::glam::Vec4; 6],
+    lo: Vec3,
+    hi: Vec3,
+    margin: f32,
+) -> bool {
+    planes.iter().all(|p| {
+        let n = p.truncate();
+        let far = Vec3::select(n.cmpge(Vec3::ZERO), hi, lo);
+        n.dot(far) + p.w >= -margin
+    })
+}
+
+/// Whether tile `tile`'s box, grown by `margin`, touches the frustum: the CPU twin of `rain.wgsl`'s
+/// tile test.
 #[cfg(test)]
 pub(crate) fn rain_tile_kept(
     planes: &[ludion_core::math::glam::Vec4; 6],
@@ -184,12 +200,7 @@ pub(crate) fn rain_tile_kept(
     margin: f32,
 ) -> bool {
     let lo = tile.as_vec3() * cell;
-    let hi = lo + Vec3::splat(cell);
-    planes.iter().all(|p| {
-        let n = p.truncate();
-        let far = Vec3::select(n.cmpge(Vec3::ZERO), hi, lo);
-        n.dot(far) + p.w >= -margin
-    })
+    rain_box_kept(planes, lo, lo + Vec3::splat(cell), margin)
 }
 
 /// The world height of the surface a stored map `depth` means: the CPU twin of the shader's inverse.
@@ -710,6 +721,219 @@ mod tests {
             })
             .count() as u32;
         assert!(kept > 0 && kept * 2 <= total, "kept {kept} of {total}");
+    }
+
+    /// `rain.wgsl`'s splash column half-width and droplet launch speed.
+    const SPLASH_SPREAD: f32 = 0.3;
+    const SPLASH_DROP_SPEED: f32 = 1.2;
+
+    /// The world corners of one splash quad, `splash_vertex`'s arithmetic: part 0 is the ring, parts
+    /// 1-4 are droplets, with the hashed speed `vh` and `spin` given.
+    #[allow(clippy::too_many_arguments)]
+    fn splash_quad(
+        rain: &RainData,
+        origin: Vec2,
+        top: f32,
+        age: f32,
+        part: u32,
+        vh: f32,
+        spin: f32,
+        eye: Vec3,
+        forward: Option<Vec3>,
+        pixel: f32,
+    ) -> [Vec3; 4] {
+        const CORNERS: [(f32, f32); 4] = [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)];
+        let base = Vec3::new(origin.x, top, origin.y);
+        if part == 0 {
+            let half = 0.03 + (0.12 - 0.03) * age;
+            return CORNERS.map(|(x, y)| base + Vec3::new(x * half, 0.01, y * half));
+        }
+        let theta = std::f32::consts::TAU * (spin + (part - 1) as f32 / 4.0);
+        let tau = age * SPLASH_SLOT;
+        let vel = Vec3::new(
+            theta.cos() * vh,
+            SPLASH_DROP_SPEED - 9.81 * tau,
+            theta.sin() * vh,
+        );
+        let pos = base
+            + Vec3::new(
+                vel.x * tau,
+                SPLASH_DROP_SPEED * tau - 4.905 * tau * tau,
+                vel.z * tau,
+            );
+        let to_pos = pos - eye;
+        let view_dir = forward.unwrap_or(to_pos);
+        let axis = vel.normalize();
+        let side = axis.cross(view_dir);
+        let side = if side.length() > 1e-4 {
+            side / side.length()
+        } else {
+            Vec3::X
+        };
+        let dist = if forward.is_some() {
+            1.0
+        } else {
+            to_pos.length()
+        };
+        let width = rain.drop_width.max(pixel * dist);
+        let half_len = 0.5 * vel.length() * rain.streak / 60.0;
+        CORNERS.map(|(x, y)| pos + axis * (y * half_len) + side * (x * 0.5 * width))
+    }
+
+    /// The column box `splash_vertex` culls the splash at `origin` by.
+    fn splash_column(rain: &RainData, origin: Vec2, eye: Vec3) -> (Vec3, Vec3) {
+        let lo = Vec3::new(
+            origin.x - SPLASH_SPREAD,
+            eye.y + rain.height[0],
+            origin.y - SPLASH_SPREAD,
+        );
+        let hi = Vec3::new(
+            origin.x + SPLASH_SPREAD,
+            eye.y + rain.height[1] + RAIN_OCCLUDER_REACH,
+            origin.y + SPLASH_SPREAD,
+        );
+        (lo, hi)
+    }
+
+    #[test]
+    fn splash_cull_keeps_every_visible_splash() {
+        let shader = include_str!("shaders/rain.wgsl");
+        for (name, value) in [
+            ("SPLASH_SPREAD", SPLASH_SPREAD),
+            ("SPLASH_DROP_SPEED", SPLASH_DROP_SPEED),
+            ("SPLASH_SLOT", SPLASH_SLOT),
+            ("RAIN_OCCLUDER_REACH", RAIN_OCCLUDER_REACH),
+        ] {
+            let text = format!("const {name}: f32 = {value:?};");
+            assert!(shader.contains(&text), "the shader's copy: {text}");
+        }
+        // Culled splashes farther than this from the frustum are skipped: no quad strays so far from
+        // its column.
+        const NEAR: f32 = 1.0;
+        let eye = Vec3::new(3.7, 1.6, -9.2);
+        let windy = RainData {
+            wind: [6.0, 0.0, -3.0],
+            streak: 3.0,
+            drop_width: 0.03,
+            splash_rate: 1.0,
+            time_s: 811.3,
+            ..rain()
+        };
+        let still = RainData {
+            splash_rate: 1.0,
+            ..rain()
+        };
+        let perspective = Mat4::perspective_rh(50f32.to_radians(), 16.0 / 9.0, 0.1, 200.0);
+        let ortho = Mat4::orthographic_rh(-8.0, 8.0, -4.5, 4.5, 0.1, 60.0);
+        let mut checked = 0u32;
+        for r in [still, windy] {
+            let layout = splash_layout(&r, eye, 1.0);
+            let (low, high) = (
+                eye.y + r.height[0],
+                eye.y + r.height[1] + RAIN_OCCLUDER_REACH,
+            );
+            let tops = [
+                low,
+                eye.y - 1.6,
+                eye.y,
+                eye.y + r.height[1],
+                high - 30.0,
+                high,
+            ];
+            for (projection, is_ortho) in [(perspective, false), (ortho, true)] {
+                for yaw in 0..8 {
+                    for pitch in [-1.3f32, -0.35, 0.0, 0.6, 1.4] {
+                        let yaw = yaw as f32 * std::f32::consts::FRAC_PI_4 + 0.1;
+                        let forward = Vec3::new(
+                            yaw.sin() * pitch.cos(),
+                            pitch.sin(),
+                            -yaw.cos() * pitch.cos(),
+                        );
+                        let view_proj = projection * Mat4::look_to_rh(eye, forward, Vec3::Y);
+                        let planes = Frustum::from_view_proj(view_proj).planes();
+                        let pixel = 2.0 / (projection.y_axis.y.abs() * 1080.0);
+                        let margin = rain_cull_margin(&r, pixel);
+                        let ortho_forward = is_ortho.then_some(forward);
+                        // Half-cell steps put an origin on every cell's corners, edges and centre.
+                        for j in 0..=2 * layout.n {
+                            for i in 0..=2 * layout.n {
+                                let origin = (layout.base.as_vec2()
+                                    + Vec2::new(i as f32, j as f32) * 0.5)
+                                    * SPLASH_CELL;
+                                let (lo, hi) = splash_column(&r, origin, eye);
+                                if rain_box_kept(&planes, lo, hi, margin)
+                                    || !rain_box_kept(&planes, lo, hi, NEAR)
+                                {
+                                    continue;
+                                }
+                                checked += 1;
+                                let check = |top: f32, quad: [Vec3; 4]| {
+                                    for p in quad {
+                                        let c = view_proj * p.extend(1.0);
+                                        let inside = c.w > 0.0
+                                            && c.x.abs() <= c.w
+                                            && c.y.abs() <= c.w
+                                            && (0.0..=c.w).contains(&c.z);
+                                        assert!(
+                                            !inside,
+                                            "culled splash at {origin} top {top} shows {p}, \
+                                             forward {forward} ortho {is_ortho}"
+                                        );
+                                    }
+                                };
+                                for top in tops {
+                                    // 0.764 is the age at the droplets' apex.
+                                    for age in [0.0, 0.15, 0.3, 0.45, 0.6, 0.764, 0.9, 1.0] {
+                                        let quad = |part, vh, spin| {
+                                            splash_quad(
+                                                &r,
+                                                origin,
+                                                top,
+                                                age,
+                                                part,
+                                                vh,
+                                                spin,
+                                                eye,
+                                                ortho_forward,
+                                                pixel,
+                                            )
+                                        };
+                                        check(top, quad(0, 0.0, 0.0));
+                                        for part in 1..SPLASH_QUADS {
+                                            for spin in [0.0, 0.0625, 0.125, 0.1875] {
+                                                for vh in [0.45, 0.75] {
+                                                    check(top, quad(part, vh, spin));
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            checked > 1000,
+            "the sweep culls near the frustum: {checked}"
+        );
+
+        // A level default camera culls some of the block's cells.
+        let layout = splash_layout(&still, eye, 1.0);
+        let view_proj = perspective * Mat4::look_to_rh(eye, -Vec3::Z, Vec3::Y);
+        let planes = Frustum::from_view_proj(view_proj).planes();
+        let margin = rain_cull_margin(&still, 2.0 / (perspective.y_axis.y * 1080.0));
+        let total = layout.n * layout.n;
+        let kept = (0..total)
+            .filter(|&c| {
+                let cell = layout.base + IVec2::new((c % layout.n) as i32, (c / layout.n) as i32);
+                let origin = (cell.as_vec2() + Vec2::splat(0.5)) * SPLASH_CELL;
+                let (lo, hi) = splash_column(&still, origin, eye);
+                rain_box_kept(&planes, lo, hi, margin)
+            })
+            .count() as u32;
+        assert!(kept > 0 && kept < total, "kept {kept} of {total}");
     }
 
     /// The field is continuous across every cell edge: the 3x3 neighbourhood leaves no seam.
