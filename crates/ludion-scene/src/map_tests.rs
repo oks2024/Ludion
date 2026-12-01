@@ -2719,6 +2719,29 @@ fn marker_components_ride_the_first_sim_primitive_and_parts_follow_the_blocker()
 }
 
 #[test]
+fn marker_components_on_an_all_presentation_kind_are_l1042() {
+    let kit = parse_map_kit(
+        "format: 1\nkind: map-kit\ntiles: {}\nkinds:\n  banner:\n    - shape: cube\n      presentation: true\n",
+    )
+    .expect("the kit parses");
+    let marker = "bounds:\n  - 2\n  - 2\nmarkers:\n  - name: flag\n    kind: banner\n    x: 1.0\n    z: 1.0\n";
+    let bare = gen_parts(&kit, &part_map(marker));
+    assert!(bare.entities.iter().all(|e| e.presentation));
+
+    let tagged = part_map(&format!(
+        "{marker}    components:\n      Zone:\n        id: 7\n"
+    ));
+    let diagnostics = generate(&tagged, &kit, &[], &Registry::new()).unwrap_err();
+    let [d] = diagnostics.as_slice() else {
+        panic!("expected one diagnostic, got {diagnostics:?}");
+    };
+    assert_eq!(d.code, code::MAP_KIT_PRESENTATION);
+    assert_eq!(d.path.as_deref(), Some("/markers/0/components"));
+    assert!(d.message.contains("`banner`"), "{}", d.message);
+    assert!(d.help.is_some());
+}
+
+#[test]
 fn a_mirrored_map_keeps_a_parts_local_x_and_z_at_zero() {
     let mut map = part_map(
         "rows:\n  - \"T  \"\nmarkers:\n  - name: post\n    kind: lamp\n    x: 3.0\n    z: 1.0\n    rotation: 30.0\n",

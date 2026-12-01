@@ -2141,10 +2141,25 @@ fn emit_marker(
         return;
     };
 
-    let components_on = primitives
-        .iter()
-        .position(|prim| !prim.presentation)
-        .unwrap_or(0);
+    let first_sim = primitives.iter().position(|prim| !prim.presentation);
+    if first_sim.is_none() && !primitives.is_empty() && !marker.components.is_empty() {
+        diagnostics.push(
+            Diagnostic::new(
+                code::MAP_KIT_PRESENTATION,
+                format!(
+                    "marker {index} carries `components`, but every primitive of kind `{kind}` is \
+                     `presentation: true`, so they would land on a presentation entity sim systems \
+                     can't reach"
+                ),
+            )
+            .with_path(format!("{base}/components"))
+            .with_help(
+                "add a sim primitive to the kind (a `collider`, or a mesh without \
+                 `presentation: true`), or drop the marker's `components`",
+            ),
+        );
+    }
+    let components_on = first_sim.unwrap_or(0);
     let parent = collider_primitive(primitives);
     let mut parent_name = None;
     for prim_index in stack_order(primitives) {

@@ -156,7 +156,8 @@ A **collider-only** primitive (a `collider`, no mesh source) emits one unit-scal
 - A `static` part makes a collider-only or sibling parent `Static`; a parent that is a mesh carrying its own collider needs `static: true` itself.
 - Either of these, or `presentation` beside a `collider`, is `L1042`. A parent drawing its own mesh with a non-`box` collider also needs a non-zero `scale` (`L1022`).
 - A marker's `components:` go on the first **non-presentation** primitive; names still follow the written order.
-- A sim system cannot `spawn_map` such a room (`L0028`); spawn it from a host path.
+- A marker with `components:` whose kind is **all** presentation primitives is `L1042`: no sim entity would hold them.
+- A kit with presentation parts can't yet be spawned from a sim system (`L0028`), which is where a game that spawns rooms mid-run does it, for replay determinism. What works is a `generate-map` scene, or host-phase `spawn_map` outside a replayed sim.
 
 **Variants** pick per cell via a splitmix64 mix of `(seed, row, col)` — **independent per cell**, so
 editing one corner never reshuffles variants elsewhere.

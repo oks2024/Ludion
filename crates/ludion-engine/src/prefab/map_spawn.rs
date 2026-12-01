@@ -359,8 +359,11 @@ impl PrefabLibrary {
 /// recording, so a replay needs none of those files; the compiled room is cached per `(map, kit,
 /// seed, mirror)`, so only the first spawn of a combination pays for the compile. `asset.reload` of a
 /// map, kit or fragment the world holds drops the rooms that read it; live instances never change.
-/// A scene's `preload:` entry naming a `*.map.yaml` (or `*.kit.yaml`) warms them at load. Sim parts
-/// only: call it from a sim system.
+/// A scene's `preload:` entry naming a `*.map.yaml` (or `*.kit.yaml`) warms them at load.
+///
+/// A room of sim parts only is spawned from a sim system. A kit with `presentation: true` parts makes
+/// a room that mixes both phases, which a sim system cannot spawn (`L0028`): call it from the host
+/// phase, or load the scene `ludion generate-map` writes, which loads as any scene does.
 ///
 /// # Errors
 /// `L1406` if a path is absolute or leaves the content root, a file cannot be read, is not a `kind:

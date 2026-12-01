@@ -447,10 +447,7 @@ fn a_sim_system_cannot_spawn_a_prefab_with_presentation_parts() {
     let mut trace = Vec::new();
     step(&mut engine, 1, &mut trace);
     let outcome = engine.world().resource::<Outcome>().unwrap().0.clone();
-    assert_eq!(
-        outcome,
-        Some(Err(vec!["L0028".to_owned(), "L0028".to_owned()]))
-    );
+    assert_eq!(outcome, Some(Err(vec!["L0028".to_owned()])));
     assert_eq!(
         index(&mut engine).len(),
         before,
@@ -1100,7 +1097,7 @@ fn the_phase_of_the_spawn_must_match_the_flag_l0028() {
         let [Err(found)] = out.as_slice() else {
             panic!("expected one refusal, got {out:?}");
         };
-        assert_eq!(found.len(), 2, "{found:?}");
+        assert_eq!(found.len(), 1, "{found:?}");
         assert!(found.iter().all(|d| d.starts_with("L0028")), "{found:?}");
     }
     assert_eq!(

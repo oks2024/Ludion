@@ -241,11 +241,27 @@ entities:
     /// and the world is untouched.
     #[test]
     fn a_sim_system_cannot_instantiate_a_presentation_part() {
-        let registry = registry();
-        let group = group(
+        refused_from_sim(
             "format: 1\nentities:\n  - presentation: true\n    components: {}\n",
-            &registry,
+            0,
         );
+    }
+
+    /// One refusal for the whole spawn, however many entities cross, at the first that does.
+    #[test]
+    fn a_refused_mixed_spawn_is_one_l0028_at_the_first_presentation_entity() {
+        let part = "  - presentation: true\n    components: {}\n";
+        refused_from_sim(
+            &format!("format: 1\nentities:\n  - components: {{}}\n{part}{part}{part}"),
+            1,
+        );
+    }
+
+    /// Instantiates `source` from a sim system and asserts the single refusal at entity `first`,
+    /// with the world untouched.
+    fn refused_from_sim(source: &str, first: usize) {
+        let registry = registry();
+        let group = group(source, &registry);
         let mut world = World::new();
         world.spawn();
         let before = (
@@ -281,7 +297,7 @@ entities:
         assert_eq!(
             refused,
             [format!(
-                "{} /entities/0/presentation",
+                "{} /entities/{first}/presentation",
                 code::PRESENTATION_BOUNDARY
             )]
         );

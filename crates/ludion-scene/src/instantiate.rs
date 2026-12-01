@@ -135,6 +135,37 @@ fn is_reserved(registry: &Registry, component: &str) -> bool {
     registry.get(component).is_some_and(|info| info.reserved())
 }
 
+/// The one `L0028` for a spawn a system's phase refuses, pointing at the first refused entity.
+fn boundary_refusal(
+    entities: &[SceneEntity],
+    refuse_presentation: bool,
+    who: &str,
+    kind: &str,
+) -> Option<Diagnostic> {
+    let refused = |entity: &SceneEntity| entity.presentation == refuse_presentation;
+    let first = entities.iter().position(refused)?;
+    let count = entities.iter().filter(|entity| refused(entity)).count();
+    let noun = if count == 1 { "entity" } else { "entities" };
+    let help = if count == entities.len() {
+        format!(
+            "every entity here is {kind}: spawn them from a {kind} system, or from the host phase"
+        )
+    } else {
+        "the spawn mixes sim and presentation entities, so no system can make it: spawn it from \
+         the host phase outside a replayed sim, or (for a map) load the `generate-map` scene; \
+         only entities of one phase can be spawned by a system of that phase"
+            .to_owned()
+    };
+    Some(
+        Diagnostic::new(
+            code::PRESENTATION_BOUNDARY,
+            format!("{who} tried to spawn {count} {kind} {noun}; the boundary refuses the spawn"),
+        )
+        .with_path(format!("/entities/{first}/presentation"))
+        .with_help(help),
+    )
+}
+
 /// Spawns `entities` into `world`; see [`crate::instantiate_into`] for the API contract.
 pub(crate) fn instantiate_into(
     world: &mut World,
@@ -150,22 +181,7 @@ pub(crate) fn instantiate_into(
         Phase::Host => None,
     };
     if let Some((refuse_presentation, who, kind)) = refused {
-        for (index, entity) in entities.iter().enumerate() {
-            if entity.presentation == refuse_presentation {
-                diagnostics.push(
-                    Diagnostic::new(
-                        code::PRESENTATION_BOUNDARY,
-                        format!(
-                            "{who} instantiated a {kind} entity; the boundary refuses the spawn"
-                        ),
-                    )
-                    .with_path(format!("/entities/{index}/presentation"))
-                    .with_help(
-                        "instantiate from a host path, or from a system of the matching phase",
-                    ),
-                );
-            }
-        }
+        diagnostics.extend(boundary_refusal(entities, refuse_presentation, who, kind));
     }
     for (index, entity) in entities.iter().enumerate() {
         if entity.instance.is_some() {

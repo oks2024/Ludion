@@ -509,8 +509,9 @@ pub mod code {
     pub const MAP_DRIFT_FAULT: DiagnosticCode = DiagnosticCode::new("L1041");
 
     /// `L1042` — a map-kit `presentation: true` primitive that cannot be emitted: it carries a
-    /// `collider`, its tile expands in another mode than the collider primitive it rides, or it is
-    /// `static` under a mesh-carrying collider primitive that is not.
+    /// `collider`, its tile expands in another mode than the collider primitive it rides, it is
+    /// `static` under a mesh-carrying collider primitive that is not, or a marker's `components`
+    /// have no sim primitive of its kind to ride.
     pub const MAP_KIT_PRESENTATION: DiagnosticCode = DiagnosticCode::new("L1042");
 
     /// `L1101` — an asset file referenced by a scene could not be read (missing, a directory, or
@@ -4700,7 +4701,7 @@ Fix: the diagnostic's help names the file and the command. Usually `ludion gener
         explanation: "\
 A map-kit primitive with `presentation: true` cannot be emitted as written. Its mesh entities are
 presentation entities: drawn, never hashed or simulated. In a stack with a collider primitive each one
-is parented to the entity carrying that collider. Three cases are refused:
+is parented to the entity carrying that collider. Four cases are refused:
 
 - `presentation: true` together with a `collider`: the collider would block nothing. Fix: split it
   into a collider primitive and a mesh-only `presentation: true` primitive.
@@ -4710,8 +4711,13 @@ is parented to the entity carrying that collider. Three cases are refused:
 - A `static: true` presentation part under a mesh-carrying collider entity whose primitive is not
   `static`: a `Static` entity needs `Static` ancestors. Fix: add `static: true` to the collider
   primitive.
+- A map marker that carries `components` and names a kind whose primitives are all
+  `presentation: true`: the components would land on a presentation entity sim systems cannot reach.
+  Fix: add a sim primitive to the kind (a `collider`, or a mesh without `presentation: true`), or
+  drop the marker's `components`.
 
-The diagnostic's JSON Pointer names the kit primitive.",
+The diagnostic's JSON Pointer names the kit primitive, or the marker's `components` for the last
+case.",
     },
     CodeEntry {
         code: code::ASSET_FILE_IO,
