@@ -131,7 +131,8 @@ A **primitive** names one mesh source, or none for a collider-only blocker, and 
 | `y` | the vertical placement, and **where the game bakes its floor rule** — the engine never hardcodes one |
 | `scale` | `[x, y, z]` |
 | `name` | the generated entity's name stem |
-| `static` | `true` → the emitted mesh entities carry `Static: {}`; the `box` collider sibling never does. Tiles only — on a marker kind `L1022` |
+| `static` | `true` → the emitted mesh entities carry `Static: {}`; the `box` collider sibling only to parent a `static` part. Tiles only — on a marker kind `L1022` |
+| `presentation` | `true` → the emitted mesh entities are presentation entities (drawn, never hashed), parented to the stack's collider (below). Never beside `collider` |
 
 **Expansion mode**, chosen per primitive so one glyph can merge a floor slab *and* footprint-tile a
 wall piece:
@@ -148,6 +149,14 @@ wall piece:
 - **neither** — one unscaled prop per cell. A `base` primitive with `merge: false` emits this way instead of merging.
 
 A **collider-only** primitive (a `collider`, no mesh source) emits one unit-scale entity carrying its collider, any shape, no `-collider` sibling. `color`, `roughness`, `metallic`, `emissive`, `scale`, `variants` and `static` have no mesh to act on there: `L1022`.
+
+**Presentation parts.** The first primitive of a stack with a collider owns the **parent**: the entity carrying its `Collider` (the sibling, for a `box`). Each `presentation: true` primitive's entities are emitted after it with `Parent` naming it and a **local** `Transform` that keeps the written world pose (only Y and scale differ from the parent's). A stack with no collider leaves them roots. `map-check` sees the same colliders either way.
+
+- In a tile, a part needs the collider primitive's `merge` and `footprint`.
+- A `static` part makes a collider-only or sibling parent `Static`; a parent that is a mesh carrying its own collider needs `static: true` itself.
+- Either of these, or `presentation` beside a `collider`, is `L1042`. A parent drawing its own mesh with a non-`box` collider also needs a non-zero `scale` (`L1022`).
+- A marker's `components:` go on the first **non-presentation** primitive; names still follow the written order.
+- A sim system cannot `spawn_map` such a room (`L0028`); spawn it from a host path.
 
 **Variants** pick per cell via a splitmix64 mix of `(seed, row, col)` — **independent per cell**, so
 editing one corner never reshuffles variants elsewhere.
@@ -214,9 +223,11 @@ A game's CI line: `ludion map-drift --deny-warnings`, from the project root. Sce
   must sit at the default path, or the drift gate flags it as a moved copy.
 - **`kit:` and every `fragments:` entry resolve relative to the map file**, never to your current
   directory — so the loop runs identically from anywhere in the tree.
-- A marker's `components:` merge onto the **first** primitive's entity only. That is what makes a gate
-  one entity carrying both its `Mesh` and its `Gate`; a kind whose first primitive is decorative will
-  put your component on the decoration.
+- A marker's `components:` merge onto the **first** non-presentation primitive's entity only (the
+  first, if all are presentation). That is what makes a gate one entity carrying both its `Mesh` and
+  its `Gate`; a kind whose first primitive is decorative will put your component on the decoration.
+- **`--prefab` needs a sim part first:** a room whose first entity is a root presentation part, with
+  sim entities after it, is `L1036`. Give that stack a collider, or order a sim entity ahead of it.
 
 ## Next
 

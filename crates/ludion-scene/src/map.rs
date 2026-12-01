@@ -80,7 +80,8 @@ const PROBE_KEYS: [&str; 2] = ["radius", "speed"];
 const PRIMITIVE_KEYS: [&str; 9] = [
     "name", "shape", "voxel", "mesh", "color", "collider", "y", "scale", "variants",
 ];
-const PRIMITIVE_KEYS_EXTRA: [&str; 7] = [
+const PRIMITIVE_KEYS_EXTRA: [&str; 8] = [
+    "presentation",
     "merge",
     "footprint",
     "static",
@@ -460,8 +461,13 @@ pub struct KitPrimitive {
     pub merge: Option<bool>,
     /// `Some([w, h])` → runs of the glyph tile with one unscaled prop per `w × h`-cell footprint.
     pub footprint: Option<[u32; 2]>,
-    /// `true` → the emitted mesh entities carry `Static: {}` (never the `box` collider sibling).
+    /// `true` → the emitted mesh entities carry `Static: {}` (the `box` collider sibling only when
+    /// it parents a static presentation part).
     pub is_static: bool,
+    /// `true` → the emitted mesh entities are presentation entities, and in a stack with a collider
+    /// primitive each is a child of the entity carrying that collider, at an unchanged world pose.
+    /// Exclusive with `collider`.
+    pub presentation: bool,
 }
 
 impl Default for KitPrimitive {
@@ -481,6 +487,7 @@ impl Default for KitPrimitive {
             merge: None,
             footprint: None,
             is_static: false,
+            presentation: false,
         }
     }
 }
@@ -1223,6 +1230,15 @@ fn parse_primitive(
                 prim.is_static = expect_bool(&entry.node, &child("static"), "static", diagnostics)
                     .unwrap_or(false);
             }
+            "presentation" => {
+                prim.presentation = expect_bool(
+                    &entry.node,
+                    &child("presentation"),
+                    "presentation",
+                    diagnostics,
+                )
+                .unwrap_or(false);
+            }
             unknown => {
                 let mut valid: Vec<&'static str> = PRIMITIVE_KEYS.to_vec();
                 valid.extend_from_slice(&PRIMITIVE_KEYS_EXTRA);
@@ -1237,6 +1253,22 @@ fn parse_primitive(
         }
     }
     prim.mesh = mesh;
+    if prim.presentation && has_collider {
+        let who = prim.name.as_deref().unwrap_or(pointer);
+        diagnostics.push(
+            Diagnostic::new(
+                code::MAP_KIT_PRESENTATION,
+                format!(
+                    "primitive `{who}` sets both `presentation: true` and a `collider`: a \
+                     presentation entity is never simulated, so its collider would block nothing"
+                ),
+            )
+            .with_help(
+                "split it into a collider primitive and a mesh-only `presentation: true` primitive",
+            )
+            .with_path(format!("{pointer}/presentation")),
+        );
+    }
     if sources == 0 {
         if !has_collider {
             diagnostics.push(
@@ -1542,6 +1574,7 @@ pub fn generate_traced(
     }
 
     let fragment_count = entities.len();
+    let mut links = PartLinks::default();
 
     // Grid + marker passes only run when the grid is rectangular (a ragged grid has no
     // well-defined column count to place cells against).
@@ -1553,7 +1586,7 @@ pub fn generate_traced(
         // `glyph_at` past the rows would read as non-void to the base underlay.
         if map.frame().is_none() {
             let mut items: Vec<GridItem> = Vec::new();
-            emit_grid(&grid, kit, seed, &mut items, &mut diagnostics);
+            emit_grid(&grid, kit, seed, &mut items, &mut links, &mut diagnostics);
             items.sort_by_key(|item| (item.r0, item.c0, item.seq));
             for item in items {
                 for entity in item.entities {
@@ -1572,6 +1605,7 @@ pub fn generate_traced(
                 marker,
                 index,
                 &mut entities,
+                &mut links,
                 &mut diagnostics,
             );
             origins.resize(
@@ -1595,6 +1629,11 @@ pub fn generate_traced(
 
     if !diagnostics.is_empty() {
         return Err(diagnostics);
+    }
+
+    // After the mirror (parent and part reflect alike) and the collision check (names are unique).
+    if !links.pairs.is_empty() {
+        localize_presentation_parts(&mut entities, &links.pairs, &links.needs_static);
     }
 
     let pointers = origins.into_iter().map(|origin| origin.pointer).collect();
@@ -1679,6 +1718,80 @@ struct Origin {
     label: String,
 }
 
+/// The presentation parts the grid and marker passes emitted under a collider entity, by name.
+#[derive(Default)]
+struct PartLinks {
+    /// `(part, parent)`, the parent emitted before the part.
+    pairs: Vec<(String, String)>,
+    /// Parents of a `static` part, which must be `Static` themselves.
+    needs_static: Vec<String>,
+}
+
+impl PartLinks {
+    fn link(&mut self, prim: &KitPrimitive, part: &[SceneEntity], parent: &str) {
+        for name in part.iter().filter_map(|e| e.name.clone()) {
+            self.pairs.push((name, parent.to_string()));
+            if prim.is_static {
+                self.needs_static.push(parent.to_string());
+            }
+        }
+    }
+}
+
+/// The primitive of a stack whose entity parents the stack's presentation parts: the first with a
+/// collider.
+fn collider_primitive(primitives: &[KitPrimitive]) -> Option<usize> {
+    primitives.iter().position(|prim| prim.collider.is_some())
+}
+
+/// A stack's emission order: as written, except that under a collider primitive the presentation
+/// parts go last, so every part follows its parent.
+fn stack_order(primitives: &[KitPrimitive]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..primitives.len()).collect();
+    if collider_primitive(primitives).is_some() {
+        order.sort_by_key(|&i| primitives[i].presentation);
+    }
+    order
+}
+
+/// The name of the entity carrying the collider among one primitive's entities: a `box` sibling
+/// follows its mesh entity.
+fn collider_entity_name(entities: &[SceneEntity]) -> Option<&str> {
+    entities
+        .iter()
+        .rev()
+        .find(|e| e.components.iter().any(|(n, _)| n == "Collider"))
+        .and_then(|e| e.name.as_deref())
+}
+
+/// Expands one tile stack through `expand`, linking each presentation part to the collider entity
+/// at the same anchor cell.
+fn emit_stack(
+    primitives: &[KitPrimitive],
+    items: &mut Vec<GridItem>,
+    links: &mut PartLinks,
+    mut expand: impl FnMut(usize, &KitPrimitive, &mut Vec<GridItem>),
+) {
+    let parent = collider_primitive(primitives);
+    let mut anchors: StableMap<(usize, usize), String> = StableMap::new();
+    for prim_index in stack_order(primitives) {
+        let prim = &primitives[prim_index];
+        let start = items.len();
+        expand(prim_index, prim, items);
+        for item in &items[start..] {
+            if parent == Some(prim_index) {
+                if let Some(name) = collider_entity_name(&item.entities) {
+                    anchors.insert((item.r0, item.c0), name.to_string());
+                }
+            } else if prim.presentation
+                && let Some(name) = anchors.get(&(item.r0, item.c0))
+            {
+                links.link(prim, &item.entities, name);
+            }
+        }
+    }
+}
+
 /// The kit primitive a grid pass is expanding, to label what it emits.
 struct Source<'a> {
     glyph: &'a str,
@@ -1705,6 +1818,7 @@ fn emit_grid(
     kit: &MapKit,
     seed: u64,
     items: &mut Vec<GridItem>,
+    links: &mut PartLinks,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
     // Base underlay: the base glyph's primitives, rect-merged over all non-void cells.
@@ -1713,7 +1827,7 @@ fn emit_grid(
     {
         let mask = |r: usize, c: usize| grid.glyph_at(r, c) != Some(VOID_GLYPH);
         let glyph = base.to_string();
-        for (prim_index, prim) in primitives.iter().enumerate() {
+        emit_stack(primitives, items, links, |prim_index, prim, items| {
             let prefix = prim_prefix(prim, "floor", prim_index);
             let src = Source {
                 glyph: &glyph,
@@ -1724,7 +1838,7 @@ fn emit_grid(
             } else {
                 emit_per_cell(grid, prim, &prefix, seed, &mask, &src, items);
             }
-        }
+        });
     }
 
     // Each non-base, non-void glyph, in the kit's sorted-glyph order.
@@ -1736,7 +1850,7 @@ fn emit_grid(
             continue; // the base glyph contributes only the underlay.
         }
         let mask = |r: usize, c: usize| grid.glyph_at(r, c) == Some(glyph);
-        for (prim_index, prim) in primitives.iter().enumerate() {
+        emit_stack(primitives, items, links, |prim_index, prim, items| {
             let prefix = prim_prefix(prim, glyph_str, prim_index);
             let src = Source {
                 glyph: glyph_str,
@@ -1759,7 +1873,7 @@ fn emit_grid(
             } else {
                 emit_per_cell(grid, prim, &prefix, seed, &mask, &src, items);
             }
-        }
+        });
     }
 }
 
@@ -1966,7 +2080,9 @@ fn emit_per_cell(
 }
 
 /// Emits a marker's entities: one per kit primitive when a `kind` is set (the verbatim `components`
-/// merged onto the first), else a single entity carrying just the `Transform` and `components`.
+/// merged onto the first sim primitive, else the first), else a single entity carrying just the
+/// `Transform` and `components`.
+#[allow(clippy::too_many_arguments)]
 fn emit_marker(
     grid: &Grid,
     kit: &MapKit,
@@ -1974,6 +2090,7 @@ fn emit_marker(
     marker: &MapMarker,
     index: usize,
     entities: &mut Vec<SceneEntity>,
+    links: &mut PartLinks,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
     let base = format!("/markers/{index}");
@@ -2024,7 +2141,14 @@ fn emit_marker(
         return;
     };
 
-    for (prim_index, prim) in primitives.iter().enumerate() {
+    let components_on = primitives
+        .iter()
+        .position(|prim| !prim.presentation)
+        .unwrap_or(0);
+    let parent = collider_primitive(primitives);
+    let mut parent_name = None;
+    for prim_index in stack_order(primitives) {
+        let prim = &primitives[prim_index];
         let name = if prim_index == 0 {
             prefix.clone()
         } else {
@@ -2048,7 +2172,7 @@ fn emit_marker(
             }
             None => variant_pick(seed, row, col, prim.candidate_count()),
         };
-        let extra = if prim_index == 0 {
+        let extra = if prim_index == components_on {
             marker.components.as_slice()
         } else {
             &[]
@@ -2064,6 +2188,13 @@ fn emit_marker(
             prim.collider,
             extra,
         );
+        if parent == Some(prim_index) {
+            parent_name = collider_entity_name(&entity).map(str::to_string);
+        } else if prim.presentation
+            && let Some(parent_name) = &parent_name
+        {
+            links.link(prim, &entity, parent_name);
+        }
         entities.extend(entity);
     }
 }
@@ -2071,6 +2202,13 @@ fn emit_marker(
 // --- Entity/component construction -------------------------------------------------------------
 
 impl KitPrimitive {
+    /// Whether the entity carrying this primitive's collider is the drawn one. A collider-only
+    /// entity and a `box` sibling are bare transform nodes, which can take `Static` or any parent
+    /// scale without changing what is drawn.
+    fn mesh_carries_collider(&self) -> bool {
+        self.mesh.is_some() && !matches!(self.collider, Some(ColliderSpec::Box(_)))
+    }
+
     /// The number of mesh candidates (the primitive's own source plus its `variants`).
     fn candidate_count(&self) -> usize {
         1 + self.variants.len()
@@ -2148,7 +2286,7 @@ fn build_entity(
     }
     components.extend(extra.iter().cloned());
     let mut entities = vec![SceneEntity {
-        presentation: false,
+        presentation: prim.presentation,
         name: Some(name.to_string()),
         components,
         instance: None,
@@ -2230,6 +2368,73 @@ fn transform_value(center: [f64; 2], y: f64, rotation: f64, scale: [f64; 3]) -> 
         "rotation": [0.0, f32_exact(rotation), 0.0],
         "scale": [f32_exact(scale[0]), f32_exact(scale[1]), f32_exact(scale[2])],
     })
+}
+
+/// Parents each presentation part to its collider entity, rewriting the part's world `Transform` as
+/// the local one that keeps its pose. A stack shares its anchor's XZ centre and yaw, so only Y and
+/// scale differ and no rotation has to be undone.
+fn localize_presentation_parts(
+    entities: &mut [SceneEntity],
+    links: &[(String, String)],
+    needs_static: &[String],
+) {
+    let index: StableMap<String, usize> = entities
+        .iter()
+        .enumerate()
+        .filter_map(|(i, e)| e.name.clone().map(|name| (name, i)))
+        .collect();
+    let position = |name: &String| *index.get(name).expect("a linked entity was emitted");
+    for (part, parent) in links {
+        let (part, parent) = (position(part), position(parent));
+        let [own, base] = [part, parent].map(|i| EmittedPose::of(&entities[i]));
+        debug_assert_eq!(own.translation[0], base.translation[0]);
+        debug_assert_eq!(own.translation[2], base.translation[2]);
+        debug_assert_eq!(own.yaw, base.yaw);
+        let y = (own.translation[1] - base.translation[1]) / base.scale[1];
+        let scale: [f64; 3] = std::array::from_fn(|axis| own.scale[axis] / base.scale[axis]);
+        for (name, value) in &mut entities[part].components {
+            if name == "Transform" {
+                *value = transform_value([0.0, 0.0], y, 0.0, scale);
+            }
+        }
+        entities[part].components.push((
+            "Parent".to_string(),
+            json!({ "index": parent, "generation": 0 }),
+        ));
+    }
+    for parent in needs_static {
+        let components = &mut entities[position(parent)].components;
+        if components.iter().all(|(name, _)| name != "Static") {
+            components.push(("Static".to_string(), json!({})));
+        }
+    }
+}
+
+/// The numbers of an emitted `Transform`.
+struct EmittedPose {
+    translation: [f64; 3],
+    yaw: f64,
+    scale: [f64; 3],
+}
+
+impl EmittedPose {
+    fn of(entity: &SceneEntity) -> Self {
+        let transform = entity
+            .components
+            .iter()
+            .find(|(name, _)| name == "Transform")
+            .map(|(_, value)| value);
+        let number = |field: &str, axis: usize| {
+            transform
+                .and_then(|t| t[field][axis].as_f64())
+                .unwrap_or_default()
+        };
+        EmittedPose {
+            translation: std::array::from_fn(|axis| number("translation", axis)),
+            yaw: number("rotation", 1),
+            scale: std::array::from_fn(|axis| number("scale", axis)),
+        }
+    }
 }
 
 /// How a built-in world-space field reflects across the mirror plane.
@@ -2505,6 +2710,7 @@ fn validate_kit(kit: &MapKit, map: &MapDoc, diagnostics: &mut Vec<Diagnostic>) {
         }
         validate_primitive_list(primitives, &pointer, diagnostics);
         let is_base = base.is_some() && single_char(glyph) == base;
+        validate_presentation_parts(primitives, is_base, &pointer, diagnostics);
         for (i, prim) in primitives.iter().enumerate() {
             if prim.merges(is_base) {
                 validate_merged_collider(
@@ -2570,6 +2776,57 @@ fn validate_merged_collider(
     );
 }
 
+/// A tile's presentation parts must be able to ride its collider primitive: expanded in the same
+/// mode, so each has a parent at its anchor, and `static` only where that parent can be (`L1042`).
+fn validate_presentation_parts(
+    primitives: &[KitPrimitive],
+    is_base: bool,
+    pointer: &str,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    let Some(p) = collider_primitive(primitives) else {
+        return;
+    };
+    let parent = &primitives[p];
+    for (i, prim) in primitives.iter().enumerate() {
+        if !prim.presentation {
+            continue;
+        }
+        let who = prim
+            .name
+            .clone()
+            .unwrap_or_else(|| format!("{pointer}/{i}"));
+        if prim.merges(is_base) != parent.merges(is_base) || prim.footprint != parent.footprint {
+            diagnostics.push(
+                Diagnostic::new(
+                    code::MAP_KIT_PRESENTATION,
+                    format!(
+                        "presentation primitive `{who}` expands in another mode than the collider \
+                         primitive {p} it rides, so its parts would not line up with their parents"
+                    ),
+                )
+                .with_path(format!("{pointer}/{i}"))
+                .with_help(format!(
+                    "give it the same `merge` and `footprint` as primitive {p}"
+                )),
+            );
+        }
+        if prim.is_static && parent.mesh_carries_collider() && !parent.is_static {
+            diagnostics.push(
+                Diagnostic::new(
+                    code::MAP_KIT_PRESENTATION,
+                    format!(
+                        "presentation primitive `{who}` is `static`, but the collider primitive \
+                         {p} it rides is not, and a `Static` entity needs `Static` ancestors"
+                    ),
+                )
+                .with_path(format!("{pointer}/{i}/static"))
+                .with_help("add `static: true` to the collider primitive"),
+            );
+        }
+    }
+}
+
 fn validate_primitive_list(
     primitives: &[KitPrimitive],
     pointer: &str,
@@ -2583,6 +2840,21 @@ fn validate_primitive_list(
             )
             .with_path(pointer.to_string())
             .with_help("list at least one primitive, or remove the entry"),
+        );
+    }
+    // A presentation part's local transform divides by its parent's scale.
+    if let Some(i) = collider_primitive(primitives)
+        && primitives.iter().any(|prim| prim.presentation)
+        && primitives[i].mesh_carries_collider()
+        && primitives[i].scale.contains(&0.0)
+    {
+        diagnostics.push(
+            Diagnostic::new(
+                code::MAP_KIT_INVALID,
+                "a collider primitive that parents presentation parts has a zero `scale` axis",
+            )
+            .with_path(format!("{pointer}/{i}/scale"))
+            .with_help("give every axis a non-zero scale"),
         );
     }
     for (i, prim) in primitives.iter().enumerate() {

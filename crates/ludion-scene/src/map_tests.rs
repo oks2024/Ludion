@@ -2492,3 +2492,255 @@ fn a_kit_without_a_surface_emits_the_components_it_always_did() {
         .collect();
     assert_eq!(names, ["Transform", "Collider"]);
 }
+
+// --- Presentation parts -------------------------------------------------------------------------
+
+/// A `box` blocker with its drawn post, then a `static` presentation cap.
+const BOXED_TILE: &str = "    - name: post
+      shape: cube
+      y: 1.0
+      collider:
+        box:
+          - 0.5
+          - 1.0
+          - 0.5
+    - name: cap
+      shape: cube
+      y: 2.5
+      scale:
+        - 2.0
+        - 0.5
+        - 2.0
+      static: true
+      presentation: true
+";
+
+/// A kit with a `T` tile whose stack is the given list items, and a `lamp` kind: a presentation
+/// shade, then a collider-only blocker, then a sim bulb.
+fn part_kit(tile: &str) -> MapKit {
+    parse_map_kit(&format!(
+        "format: 1\nkind: map-kit\ntiles:\n  T:\n{tile}kinds:\n  lamp:\n    - shape: cube\n      y: 2.0\n      presentation: true\n    - collider:\n        box:\n          - 0.2\n          - 1.0\n          - 0.2\n    - shape: sphere\n      y: 1.0\n"
+    ))
+    .expect("the part kit parses")
+}
+
+fn part_map(tail: &str) -> MapDoc {
+    parse_map(&format!(
+        "format: 1\nkind: map\nkit: kit.yaml\ncell_size: 2.0\norigin:\n  - 0.0\n  - 0.0\n{tail}"
+    ))
+    .expect("the map parses")
+}
+
+fn gen_parts(kit: &MapKit, map: &MapDoc) -> Scene {
+    generate(map, kit, &[], &Registry::new()).expect("generates")
+}
+
+/// The one diagnostic of `code` from generating a one-cell `T` map against `tile`.
+fn part_error(tile: &str, code: ludion_core::diagnostics::DiagnosticCode) -> Diagnostic {
+    let map = part_map("rows:\n  - \"T\"\n");
+    let diagnostics = generate(&map, &part_kit(tile), &[], &Registry::new()).unwrap_err();
+    diagnostics
+        .into_iter()
+        .find(|d| d.code == code)
+        .unwrap_or_else(|| panic!("no {code:?} for {tile}"))
+}
+
+fn scale_of(entity: &SceneEntity) -> Value {
+    component(entity, "Transform")["scale"].clone()
+}
+
+#[test]
+fn presentation_false_generates_what_the_absent_key_does() {
+    let explicit = KIT.replace(
+        "      y: -0.1\n",
+        "      y: -0.1\n      presentation: false\n",
+    );
+    assert_ne!(explicit, KIT);
+    let explicit = parse_map_kit(&explicit).expect("the kit parses");
+    let map = parse_map(MIRROR_MAP).expect("the map parses");
+    assert_eq!(gen_parts(&explicit, &map), gen_parts(&kit(), &map));
+}
+
+#[test]
+fn a_presentation_primitive_with_a_collider_is_l1042_naming_it() {
+    let diagnostics = parse_map_kit(
+        "format: 1\nkind: map-kit\ntiles:\n  T:\n    - name: ghost\n      shape: cube\n      presentation: true\n      collider:\n        circle: 0.5\n",
+    )
+    .expect_err("refused");
+    let d = diagnostics
+        .iter()
+        .find(|d| d.code == code::MAP_KIT_PRESENTATION)
+        .expect("L1042");
+    assert_eq!(d.path.as_deref(), Some("/tiles/T/0/presentation"));
+    assert!(d.message.contains("`ghost`"), "{}", d.message);
+    assert!(d.help.is_some());
+}
+
+#[test]
+fn a_part_in_another_expansion_mode_than_its_collider_is_l1042() {
+    for mode in ["merge: true", "footprint:\n        - 1\n        - 1"] {
+        let d = part_error(
+            &format!(
+                "    - shape: cube\n      collider:\n        circle: 0.5\n    - name: trim\n      shape: cube\n      presentation: true\n      {mode}\n"
+            ),
+            code::MAP_KIT_PRESENTATION,
+        );
+        assert_eq!(d.path.as_deref(), Some("/tiles/T/1"), "{mode}");
+        assert!(d.message.contains("`trim`"), "{}", d.message);
+    }
+}
+
+#[test]
+fn a_static_part_under_a_drawn_non_static_collider_is_l1042() {
+    let d = part_error(
+        "    - shape: cube\n      collider:\n        circle: 0.5\n    - name: trim\n      shape: cube\n      static: true\n      presentation: true\n",
+        code::MAP_KIT_PRESENTATION,
+    );
+    assert_eq!(d.path.as_deref(), Some("/tiles/T/1/static"));
+    assert!(d.message.contains("`trim`"), "{}", d.message);
+    assert!(
+        d.help
+            .as_deref()
+            .is_some_and(|h| h.contains("static: true"))
+    );
+}
+
+#[test]
+fn a_zero_scale_parent_of_a_part_is_l1022() {
+    let d = part_error(
+        "    - shape: cube\n      scale:\n        - 1.0\n        - 0.0\n        - 1.0\n      collider:\n        circle: 0.5\n    - shape: cube\n      presentation: true\n",
+        code::MAP_KIT_INVALID,
+    );
+    assert_eq!(d.path.as_deref(), Some("/tiles/T/0/scale"));
+}
+
+#[test]
+fn an_unknown_primitive_key_suggests_presentation() {
+    let diagnostics = parse_map_kit(
+        "format: 1\nkind: map-kit\ntiles:\n  T:\n    - shape: cube\n      presentatio: true\n",
+    )
+    .expect_err("refused");
+    assert!(
+        diagnostics.iter().any(|d| d
+            .help
+            .as_deref()
+            .is_some_and(|h| h.contains("presentation"))),
+        "{diagnostics:?}"
+    );
+}
+
+#[test]
+fn a_box_blockers_parts_hang_off_the_sibling_which_turns_static() {
+    let scene = gen_parts(&part_kit(BOXED_TILE), &part_map("rows:\n  - \"T\"\n"));
+    assert_eq!(
+        names(&scene),
+        [
+            "post-r000-c000",
+            "post-r000-c000-collider",
+            "cap-p1-r000-c000"
+        ]
+    );
+    let sibling = entity(&scene, "post-r000-c000-collider");
+    assert!(!sibling.presentation && has_static(sibling));
+    assert!(!has_static(entity(&scene, "post-r000-c000")));
+    let cap = entity(&scene, "cap-p1-r000-c000");
+    assert!(cap.presentation && has_static(cap));
+    assert_eq!(parent_index(&scene, "cap-p1-r000-c000"), 1);
+    assert_eq!(translation(cap), [0.0, 1.5, 0.0]);
+    assert_eq!(scale_of(cap), serde_json::json!([2.0, 0.5, 2.0]));
+}
+
+#[test]
+fn a_part_written_before_its_collider_follows_it_at_every_anchor() {
+    let kit = part_kit(
+        "    - name: skin\n      shape: cube\n      y: 3.0\n      merge: true\n      presentation: true\n    - name: block\n      shape: cube\n      y: 1.0\n      scale:\n        - 2.0\n        - 4.0\n        - 2.0\n      merge: true\n      collider:\n        aabb:\n          - 1.0\n          - 1.0\n",
+    );
+    let scene = gen_parts(
+        &kit,
+        &part_map("rows:\n  - \"TT\"\n  - \"  \"\n  - \"T \"\n"),
+    );
+    assert_eq!(
+        names(&scene),
+        [
+            "block-p1-r000-c000-w02-h01",
+            "skin-r000-c000-w02-h01",
+            "block-p1-r002-c000-w01-h01",
+            "skin-r002-c000-w01-h01"
+        ]
+    );
+    for (part, parent) in [("skin-r000-c000-w02-h01", 0), ("skin-r002-c000-w01-h01", 2)] {
+        assert_eq!(parent_index(&scene, part), parent);
+        assert_eq!(translation(entity(&scene, part)), [0.0, 0.5, 0.0]);
+        // The parent grew with its rect, and so did the part: the ratio is the per-cell one.
+        assert_eq!(
+            scale_of(entity(&scene, part)),
+            serde_json::json!([0.5, 0.25, 0.5])
+        );
+    }
+}
+
+#[test]
+fn a_part_in_a_stack_without_a_collider_stays_a_root_at_its_world_transform() {
+    let kit = part_kit("    - shape: cube\n      y: 2.0\n      presentation: true\n");
+    let scene = gen_parts(&kit, &part_map("rows:\n  - \"T\"\n"));
+    let e = &scene.entities[0];
+    assert!(e.presentation);
+    assert!(e.components.iter().all(|(n, _)| n != "Parent"));
+    assert_eq!(translation(e), [1.0, 2.0, 1.0]);
+}
+
+#[test]
+fn marker_components_ride_the_first_sim_primitive_and_parts_follow_the_blocker() {
+    let map = part_map(
+        "bounds:\n  - 2\n  - 2\nmarkers:\n  - name: post\n    kind: lamp\n    x: 1.0\n    z: 1.0\n    rotation: 30.0\n    components:\n      Zone:\n        id: 7\n",
+    );
+    let scene = gen_parts(&part_kit("    - shape: cube\n"), &map);
+    // The shade keeps the plain marker name although it is emitted last.
+    assert_eq!(names(&scene), ["post-p1", "post-p2", "post"]);
+    let blocker = entity(&scene, "post-p1");
+    assert!(!blocker.presentation);
+    assert_eq!(component(blocker, "Zone")["id"], 7);
+    for name in ["post-p2", "post"] {
+        assert!(
+            entity(&scene, name)
+                .components
+                .iter()
+                .all(|(n, _)| n != "Zone")
+        );
+    }
+    let shade = entity(&scene, "post");
+    assert!(shade.presentation);
+    assert_eq!(parent_index(&scene, "post"), 0);
+    assert_eq!(translation(shade), [0.0, 2.0, 0.0]);
+    assert_eq!(
+        component(shade, "Transform")["rotation"],
+        serde_json::json!([0.0, 0.0, 0.0])
+    );
+}
+
+#[test]
+fn a_mirrored_map_keeps_a_parts_local_x_and_z_at_zero() {
+    let mut map = part_map(
+        "rows:\n  - \"T  \"\nmarkers:\n  - name: post\n    kind: lamp\n    x: 3.0\n    z: 1.0\n    rotation: 30.0\n",
+    );
+    MapOverrides {
+        mirror: Mirror::X,
+        ..MapOverrides::default()
+    }
+    .apply(&mut map);
+    let scene = gen_parts(&part_kit(BOXED_TILE), &map);
+    assert_eq!(
+        translation(entity(&scene, "post-r000-c000-collider")),
+        [5.0, 1.0, 1.0],
+    );
+    for name in ["cap-p1-r000-c000", "post"] {
+        let part = entity(&scene, name);
+        let local = translation(part);
+        assert_eq!([local[0], local[2]], [0.0, 0.0], "{name}");
+        assert_eq!(
+            component(part, "Transform")["rotation"],
+            serde_json::json!([0.0, 0.0, 0.0]),
+            "{name}"
+        );
+    }
+}

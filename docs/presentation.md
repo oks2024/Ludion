@@ -59,7 +59,8 @@ Crossing the boundary is `L0028`, in every direction:
 
 Static visuals stay out of the hash: a prop's prefab marks its parts `presentation: true`, or you place any
 prefab — an import included — with an instance entry's `presentation: true`; a prop that
-needs a `Collider` keeps that part sim, **first**, and parents its visual parts to it.
+needs a `Collider` keeps that part sim, **first**, and parents its visual parts to it. A map kit's
+`presentation: true` does this for generated props (`ludion docs map-authoring`).
 
 ```yaml
 # lamp.prefab.yaml

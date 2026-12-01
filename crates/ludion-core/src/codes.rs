@@ -508,6 +508,11 @@ pub mod code {
     /// leaking seal, a denied warning, an empty scan. Raised by `ludion-cli`.
     pub const MAP_DRIFT_FAULT: DiagnosticCode = DiagnosticCode::new("L1041");
 
+    /// `L1042` — a map-kit `presentation: true` primitive that cannot be emitted: it carries a
+    /// `collider`, its tile expands in another mode than the collider primitive it rides, or it is
+    /// `static` under a mesh-carrying collider primitive that is not.
+    pub const MAP_KIT_PRESENTATION: DiagnosticCode = DiagnosticCode::new("L1042");
+
     /// `L1101` — an asset file referenced by a scene could not be read (missing, a directory, or
     /// permission-denied). Raised by `ludion-assets` (wrapped with the offending component path by
     /// `ludion-engine`'s extract). The diagnostic suggests the nearest filename in the assets dir.
@@ -4687,6 +4692,26 @@ Fix: the diagnostic's help names the file and the command. Usually `ludion gener
 (default output) or `ludion generate-map <map> --out <file> [--kit <k>] [--seed <n>] [--mirror x|z]
 [--prefab]`, then commit the result. For a denied warning that is intended, add
 `--allow CODE[:PREFIX]`.",
+    },
+    CodeEntry {
+        code: code::MAP_KIT_PRESENTATION,
+        severity: Severity::Error,
+        title: "invalid presentation primitive",
+        explanation: "\
+A map-kit primitive with `presentation: true` cannot be emitted as written. Its mesh entities are
+presentation entities: drawn, never hashed or simulated. In a stack with a collider primitive each one
+is parented to the entity carrying that collider. Three cases are refused:
+
+- `presentation: true` together with a `collider`: the collider would block nothing. Fix: split it
+  into a collider primitive and a mesh-only `presentation: true` primitive.
+- In a tile, a presentation primitive whose expansion mode (`merge`, `footprint`) differs from the
+  collider primitive's, so its parts would not line up with the entities they ride. Fix: give both
+  the same `merge` and `footprint`.
+- A `static: true` presentation part under a mesh-carrying collider entity whose primitive is not
+  `static`: a `Static` entity needs `Static` ancestors. Fix: add `static: true` to the collider
+  primitive.
+
+The diagnostic's JSON Pointer names the kit primitive.",
     },
     CodeEntry {
         code: code::ASSET_FILE_IO,
@@ -14805,6 +14830,7 @@ mod tests {
         code::MAP_SCENE_DRIFT,
         code::MAP_EDGE_LEAK,
         code::MAP_DRIFT_FAULT,
+        code::MAP_KIT_PRESENTATION,
         code::ASSET_FILE_IO,
         code::ASSET_PNG_DECODE,
         code::WATCHER_START_FAILED,
