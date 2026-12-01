@@ -269,7 +269,7 @@ elements. This plan is the design of record. The fired triggers it answers: UI a
     origin): true when `d < 0` with a fill, or `|d| < w/2` with a stroke; a stroke-only kind is true when `d < 0` on its band.
     `ui_hit` tests a `UiShape` through `hud::post` the same way plus `clip_contains`. The SDF twin uses `ludion_core::math` only.
 
-**Proposed — owner ruling owed (W3b):** `type:` rather than `kind:`; the origin pivot for scale and rotation; the centred stroke;
+**Accepted by the owner (2026-11-30) (W3b):** `type:` rather than `kind:`; the origin pivot for scale and rotation; the centred stroke;
 `rounded_rect` centred on the origin; `ring`/`wedge`/`arc` defaulting to a full sweep; `fill` on `line`/`arc` as an error; no
 `sweep_deg` tween field (a game writes `sweep_deg`; trigger: a request for one). Request differences: `type:`;
 `polyline`/`polygon`/`dash` are W3c; `ring` and `wedge` stay two kinds with different radius fields though they draw the same sector.
@@ -290,7 +290,7 @@ elements. This plan is the design of record. The fired triggers it answers: UI a
     `WorldHash` and replay content hash do not move. `radial_hit` already tests the gapped sector and annulus the wedge draws.
     Group rotation turns a wedge about the wheel centre (the `Shape` arm of `rotate_into_group`).
 
-**Proposed — owner ruling owed (W6b):** no `disabled_fill`; `selected_fill` falling back to `fill`; the stroke on every wedge rather
+**Accepted by the owner (2026-11-30) (W6b):** no `disabled_fill`; `selected_fill` falling back to `fill`; the stroke on every wedge rather
 than a selected-only stroke; overlapping strokes at small gaps left to `gap_deg`. Request differences: none beyond the fallbacks.
 
 67. **`polygon { points: [[x, y], …] }`**: canvas units relative to the origin, +Y down, either winding. Filled in W3c-1; W3c-2 lets it
@@ -322,7 +322,7 @@ than a selected-only stroke; overlapping strokes at small gaps left to `gap_deg`
 73. **Hit.** `ui_shape_hit` and `ui_hit` treat a polygon as an even-odd point-in-polygon test on the deduplicated points in
     origin-relative px, after `unrotate`; `ui_hit` adds `clip_contains`. A degenerate polygon never hits.
 
-**Proposed — owner ruling owed (W3c-1):** the W3c-1/2/3 split; `L2305` as a once-per-entity warning rather than per change;
+**Accepted by the owner (2026-11-30) (W3c-1):** the W3c-1/2/3 split; `L2305` as a once-per-entity warning rather than per change;
 fewer than 3 points as a runtime warning, not a field error; the miter fringe capped at 2× (a 2× cap holds the miter for corners of
 60° and wider; sharper tips are cut back, so the GPU agreement test uses ~78° tips); a polygon stroke as `L1621` until W3c-2. Request differences: `type: polygon`; no stroke or dash yet; `polyline` is
 W3c-2.
@@ -355,7 +355,7 @@ W3c-2.
 80. **Tweens and groups.** Scale multiplies the points and `width_px`; opacity multiplies fill and stroke alpha; a colour tween
     replaces `fill` (the stroke colour on a stroke-only `polyline`, like `line`/`arc`).
 
-**Proposed — owner ruling owed (W3c-2):** miter as the default join; the fixed miter limit 4 (no field; trigger: a request);
+**Accepted by the owner (2026-11-30) (W3c-2):** miter as the default join; the fixed miter limit 4 (no field; trigger: a request);
 `polyline` `cap` reusing `UiLineCap`; the thin-stroke alpha rule; translucent self-crossings darkening; W3c-3 (dashes) kept
 separate. Request differences: `cap` on polyline (the request lists only `join`).
 
