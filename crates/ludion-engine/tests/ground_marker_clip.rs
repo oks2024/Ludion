@@ -10,9 +10,11 @@ use ludion_core::math::glam::Quat;
 use ludion_core::math::{cos, sin};
 use ludion_core::time::{SimTime, TickRate};
 use ludion_ecs::World;
+use ludion_engine::components::OuterProfile;
 use ludion_engine::{
-    Engine, Name, PerceptionConfig, PerceptionResults, ProfileQuery, QualityParams,
-    VisibilityProfile, extract_at, ground_marker_profile, perception_update, visibility_profile,
+    Engine, FrameSize, Name, PerceptionConfig, PerceptionResults, ProfileQuery, QualityParams,
+    VisibilityProfile, extract_at, ground_marker_profile, perception_update, render_scene,
+    visibility_profile,
 };
 use ludion_physics::{PhysicsWorld, QueryFilter};
 
@@ -303,4 +305,151 @@ fn sight_and_the_clip_agree_behind_a_wall() {
         at.iter().all(|&r| r < 8.0),
         "{at:?} ends before the target at 8"
     );
+}
+
+/// A 60° wedge of `outer_radius: 8` with `extra` appended to the shape block.
+fn wedge8(extra: &str) -> String {
+    format!(
+        "          type: wedge\n          half_angle_deg: 30.0\n          outer_radius: 8.0\n{extra}"
+    )
+}
+
+fn outer_profile(radii: &[f32]) -> String {
+    format!("          outer_profile:\n{}", seq(12, radii))
+}
+
+/// An unclipped marker of `shape` at the origin under a uniform `scale`.
+fn unclipped(shape: &str, scale: f32) -> String {
+    format!(
+        "  - name: marker\n    components:\n      Transform:\n        scale:\n{}      GroundMarker:\n        shape:\n{shape}",
+        seq(10, &[scale; 3])
+    )
+}
+
+#[test]
+fn a_profiled_wedge_packs_its_count_and_scaled_radii() {
+    let shape = wedge8(&outer_profile(&[4.0, 8.0, 3.0]));
+    let engine = engine(&[unclipped(&shape, 2.0)]);
+    let scene = extract(engine.world());
+    let ludion_renderer::GroundMarkerShape::Wedge {
+        outer_profile,
+        outer_radius,
+        ..
+    } = scene.ground_markers[0].shape
+    else {
+        panic!("a wedge");
+    };
+    assert_eq!(outer_radius, 16.0);
+    assert_eq!(outer_profile, Some(0));
+    assert_eq!(scene.ground_markers[0].clip, None);
+    assert_eq!(scene.ground_marker_profiles, [3.0, 8.0, 16.0, 6.0]);
+}
+
+#[test]
+fn radii_all_at_the_outer_radius_extract_as_no_profile() {
+    let equal = wedge8(&outer_profile(&[8.0; 9]));
+    for (with, without) in [
+        (unclipped(&equal, 1.5), unclipped(&wedge8(""), 1.5)),
+        (marker(&equal, CLIP, ""), marker(&wedge8(""), CLIP, "")),
+    ] {
+        let with = extract(engine(&[wall(), with]).world());
+        let without = extract(engine(&[wall(), without]).world());
+        assert_eq!(with.ground_markers, without.ground_markers);
+        assert_eq!(with.ground_marker_profiles, without.ground_marker_profiles);
+    }
+}
+
+/// With nothing in the way each bin is the profiled reach on its bearing; a wall nearer than that
+/// wins on its bearings. The game's read is what the draw packs.
+#[test]
+fn a_clip_takes_the_nearer_of_the_cast_and_the_profiled_reach() {
+    let radii = [8.0, 3.0, 8.0];
+    let shape = wedge8(&outer_profile(&radii));
+    let reach = OuterProfile::new(&radii).unwrap();
+    let half = 30.0_f32.to_radians();
+
+    // A collider out of reach, so the load primes a physics world to cast through.
+    let far = boxed("far", [50.0, 0.0, 0.0], [0.5, 2.0, 1.0], "sight_blocker");
+    let mut open = engine(&[far, marker(&shape, CLIP, "")]);
+    let p = profile(&mut open);
+    for (i, &r) in p.radii.iter().enumerate() {
+        assert_eq!(r, reach.radius_at(angle(&p, i), half), "bin {i}");
+    }
+    assert_eq!(p.partial, p.radii);
+
+    // `wall()` is the plane x = 5: past the profile on the middle bearings, short of it at the edges.
+    let mut walled = engine(&[wall(), marker(&shape, CLIP, "")]);
+    let p = profile(&mut walled);
+    let (mut at_wall, mut at_reach) = (0, 0);
+    for (i, &r) in p.radii.iter().enumerate() {
+        let a = angle(&p, i);
+        let (wall_at, reach_at) = (5.0 / cos(a), reach.radius_at(a, half));
+        if wall_at < reach_at {
+            assert!((r - wall_at).abs() < 1e-4, "bin {i}: {r} vs wall {wall_at}");
+            at_wall += 1;
+        } else {
+            assert!((r - reach_at).abs() < 1e-4, "bin {i}: {r} vs {reach_at}");
+            at_reach += 1;
+        }
+    }
+    assert!(
+        at_wall > 4 && at_reach > 4,
+        "{at_wall} walled, {at_reach} open"
+    );
+
+    let scene = extract(walled.world());
+    let drawn = scene.ground_markers[0];
+    let ludion_renderer::GroundMarkerShape::Wedge { outer_profile, .. } = drawn.shape else {
+        panic!("a wedge");
+    };
+    assert_eq!(outer_profile, Some(0));
+    assert_eq!(drawn.clip, Some(4), "after [count, three radii]");
+    let floats = &scene.ground_marker_profiles;
+    assert_eq!(floats[..4], [3.0, 8.0, 3.0, 8.0]);
+    assert_eq!(floats[8..72], p.radii[..]);
+    assert_eq!(floats[72..], p.partial[..]);
+}
+
+/// A scene seen from above: a floor and one two-zone wedge with a fill, `extra` appended to its
+/// shape block.
+fn drawn_wedge(extra: &str) -> String {
+    format!(
+        "format: 1\nseed: 1\nentities:\n  - name: camera\n    components:\n      Transform:\n        translation:\n{}        rotation:\n{}      Camera: {{}}\n  - name: floor\n    components:\n      Transform:\n        scale:\n{}      Mesh:\n        shape: plane\n  - name: marker\n    components:\n      Transform:\n        translation:\n{}      GroundMarker:\n        shape:\n{}          inner_radius: 4.0\n          inner_half_angle_deg: 15.0\n          fill: 0.6\n{extra}",
+        seq(10, &[0.0, 14.0, 0.0]),
+        seq(10, &[-90.0, 0.0, 0.0]),
+        seq(10, &[30.0, 1.0, 30.0]),
+        seq(10, &[-4.0, 0.0, 0.0]),
+        wedge8("")
+    )
+}
+
+/// Radii all at `outer_radius` draw the very bytes of a wedge with no profile; a profile that
+/// differs does not. Skips with no GPU.
+#[test]
+fn needs_gpu_an_equal_radii_profile_draws_the_plain_wedges_bytes() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("wedge-profile-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let render = |name: &str, extra: &str| {
+        let path = dir.join(format!("{name}.yaml"));
+        std::fs::write(&path, drawn_wedge(extra)).unwrap();
+        match render_scene(&path, FrameSize::native(160, 90), false) {
+            Ok(outcome) => Some(outcome.image.rgba),
+            Err(errors) if ludion_core::require_gpu::is_no_adapter(&errors) => {
+                eprintln!("SKIPPED: no GPU adapter available");
+                None
+            }
+            Err(errors) => panic!("render failed: {errors:?}"),
+        }
+    };
+    let Some(plain) = render("plain", "") else {
+        return;
+    };
+    let equal = render("equal", &outer_profile(&[8.0; 12])).unwrap();
+    assert!(
+        plain == equal,
+        "equal radii must draw the plain wedge's bytes"
+    );
+    let profiled = render("profiled", &outer_profile(&[3.0, 8.0, 3.0])).unwrap();
+    assert!(plain != profiled, "a profile must change the picture");
 }

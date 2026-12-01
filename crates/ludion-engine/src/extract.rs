@@ -2688,7 +2688,8 @@ fn extract_ground_markers(
         .filter_map(|&id| {
             let marker = get::<GroundMarker>(world, id)?;
             let pose = render_pose(world, poses, id);
-            let shape = scaled_shape(marker.shape, pose.scale()[0]);
+            let outer_profile = packed_outer_profile(&mut pass, marker.shape, pose.scale()[0]);
+            let shape = scaled_shape(marker.shape, pose.scale()[0], outer_profile);
             let clip = get::<crate::components::GroundMarkerClip>(world, id).and_then(|clip| {
                 pass.clip(
                     id,
@@ -2743,10 +2744,40 @@ fn flicker_seed(id: EntityId, now: SimTime) -> u32 {
     h & 0xFF_FFFF
 }
 
+/// Packs a wedge's `outer_profile` in final world units, returning its float offset. `None` for any
+/// other shape, for an absent profile, and for one whose every entry is bit-equal to `outer_radius`:
+/// that is the plain wedge, so it draws as one.
+fn packed_outer_profile(
+    pass: &mut crate::ground_marker_clip::ClipPass,
+    shape: GroundMarkerShape,
+    scale: f32,
+) -> Option<u32> {
+    let GroundMarkerShape::Wedge {
+        outer_radius,
+        outer_profile,
+        ..
+    } = shape
+    else {
+        return None;
+    };
+    let radii = outer_profile.as_slice();
+    if radii.iter().all(|r| r.to_bits() == outer_radius.to_bits()) {
+        return None;
+    }
+    let scale = scale.max(0.0);
+    let scaled: Vec<f32> = radii.iter().map(|r| r * scale).collect();
+    pass.outer_profile(&scaled)
+}
+
 /// A component shape in final world units: every length times `scale` (a wedge's angle and fill are
 /// not lengths and stay unscaled; its `fill` is clamped to `[0, 1]`). A negative scale has no
 /// meaningful footprint, so it clamps to `0.0` (an invisible shape) rather than mirroring geometry.
-fn scaled_shape(shape: GroundMarkerShape, scale: f32) -> ludion_renderer::GroundMarkerShape {
+/// `outer_profile` is where a wedge's already-scaled outer profile was packed.
+fn scaled_shape(
+    shape: GroundMarkerShape,
+    scale: f32,
+    outer_profile: Option<u32>,
+) -> ludion_renderer::GroundMarkerShape {
     let scale = scale.max(0.0);
     match shape {
         GroundMarkerShape::Disc { radius } => ludion_renderer::GroundMarkerShape::Disc {
@@ -2765,6 +2796,7 @@ fn scaled_shape(shape: GroundMarkerShape, scale: f32) -> ludion_renderer::Ground
             fill,
             grid_spacing,
             inner_half_angle_deg,
+            outer_profile: _,
         } => {
             let half_angle = half_angle_deg.to_radians();
             ludion_renderer::GroundMarkerShape::Wedge {
@@ -2774,6 +2806,7 @@ fn scaled_shape(shape: GroundMarkerShape, scale: f32) -> ludion_renderer::Ground
                 fill: fill.clamp(0.0, 1.0),
                 grid_spacing: grid_spacing * scale,
                 inner_half_angle: inner_half_angle_deg.map(|a| a.to_radians().min(half_angle)),
+                outer_profile,
             }
         }
         GroundMarkerShape::Ring {
@@ -2845,7 +2878,7 @@ fn extract_drop_shadows(
             let along_x = pose.quat() * Vec3::X;
             Some((
                 DropShadowInstance {
-                    shape: scaled_shape(shadow.shape, pose.scale()[0]),
+                    shape: scaled_shape(shadow.shape, pose.scale()[0], None),
                     anchor: Vec3::from(pose.translation()),
                     yaw: ludion_core::math::atan2(-along_x.z, along_x.x),
                     opacity: shadow.opacity,

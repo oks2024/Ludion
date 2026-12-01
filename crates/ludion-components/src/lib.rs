@@ -41,6 +41,7 @@ pub mod animation_layers;
 pub mod audio;
 pub mod blend_clock;
 pub mod ground_marker_clip;
+pub mod ground_marker_profile;
 pub mod ik_targets;
 pub mod lane;
 pub mod light_exposure;
@@ -78,6 +79,7 @@ pub use audio::{
 };
 pub use blend_clock::{BlendClock, LayerPhase};
 pub use ground_marker_clip::{GroundMarkerClip, MAX_CLIP_BINS, MIN_CLIP_BINS};
+pub use ground_marker_profile::{MAX_OUTER_PROFILE, OuterProfile};
 pub use ik_targets::{IkTarget, IkTargets, fade_ik_target, ik_target_weight, ik_target_weight_at};
 pub use lane::{LaneConstraint, LaneEnds};
 pub use light_exposure::{Combine, Facing, LightExposure, MAX_EXPOSURE_POINTS};
@@ -3000,6 +3002,8 @@ pub struct Residue {}
 /// wedge that cannot be drawn as authored is `L2113`.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq)]
 #[serde(tag = "type", rename_all = "snake_case")]
+// The wedge's profile is inline so a `GroundMarker` stays `Copy`; boxing it would end that.
+#[allow(clippy::large_enum_variant)]
 pub enum GroundMarkerShape {
     /// A filled circle centred on the entity — an area-of-effect or landing-point telegraph.
     Disc {
@@ -3044,6 +3048,14 @@ pub enum GroundMarkerShape {
         /// draws the single-zone wedge. The zone takes `GroundMarker.inner_color`. Not scaled.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         inner_half_angle_deg: Option<f32>,
+        /// A per-bearing outer radius: up to [`MAX_OUTER_PROFILE`] radii over bins spaced evenly
+        /// across the arc, the first and last on the two edges (the first at `-half_angle_deg`,
+        /// local `z < 0`), linearly interpolated between them. In world units, scaled by
+        /// `Transform.scale.x` like `outer_radius`, which stays the bound (and the drawn quad's
+        /// size): each entry is in `(0, outer_radius]` (`L2113`). `fill` becomes the fraction of
+        /// the local reach. Absent or empty (the default) is the plain wedge.
+        #[serde(default, skip_serializing_if = "OuterProfile::is_empty")]
+        outer_profile: OuterProfile,
     },
     /// An annulus centred on the entity — a noise-ring or footprint telegraph. Drawn as a band of
     /// `thickness` ending at `radius`, optionally broken into dashes, with an optional interior
@@ -3220,7 +3232,7 @@ impl SemanticValidate for GroundMarker {
     /// JSON Pointer relative to the component root (`/shape/radius`, `/shape/length`,
     /// `/shape/width`, `/shape/outer_radius`, `/shape/grid_spacing`), and a wedge that cannot be
     /// drawn as authored (`L2113`, pointers `/shape/half_angle_deg`, `/shape/inner_radius`,
-    /// `/shape/fill`). A degenerate footprint has no signed distance to evaluate, so it is a
+    /// `/shape/fill`, `/shape/outer_profile`, `/shape/outer_profile/{i}`). A degenerate footprint has no signed distance to evaluate, so it is a
     /// mis-authored marker rather than an invisible one. `color` is checked as an HDR colour
     /// (`L1263`).
     ///
@@ -3337,9 +3349,11 @@ fn style_diagnostics(value: &Value) -> Vec<Diagnostic> {
 }
 
 /// `L2113` for a wedge `shape` that cannot be drawn: `half_angle_deg` outside `(0, 180]`,
-/// `inner_radius` negative or not below `outer_radius`, `fill` outside `[0, 1]`. By field name,
-/// like [`shape_dimension_diagnostics`]; an absent `inner_radius` / `fill` reads as its default `0`,
-/// and the `inner_radius < outer_radius` check needs a numeric `outer_radius` to compare against.
+/// `inner_radius` negative or not below `outer_radius`, `fill` outside `[0, 1]`, an
+/// `outer_profile` over [`MAX_OUTER_PROFILE`] entries or with an entry that is non-finite, not
+/// positive or above `outer_radius`. By field name, like [`shape_dimension_diagnostics`]; an absent
+/// `inner_radius` / `fill` reads as its default `0`, and the checks against `outer_radius` need a
+/// numeric one to compare against.
 fn wedge_diagnostics(value: &Value) -> Vec<Diagnostic> {
     let Some(shape) = value.get("shape") else {
         return Vec::new();
@@ -3402,6 +3416,36 @@ fn wedge_diagnostics(value: &Value) -> Vec<Diagnostic> {
                 "an inner zone (`inner_half_angle_deg`) needs a positive `inner_radius` as its range",
                 "give `inner_radius` a value in (0, outer_radius), or remove `inner_half_angle_deg`",
             ));
+        }
+    }
+    if let Some(profile) = shape.get("outer_profile").and_then(Value::as_array) {
+        if profile.len() > MAX_OUTER_PROFILE {
+            out.push(
+                Diagnostic::new(
+                    code::GROUND_MARKER_WEDGE_INVALID,
+                    format!(
+                        "ground marker wedge `outer_profile` has {} entries; it holds at most \
+                         {MAX_OUTER_PROFILE}",
+                        profile.len()
+                    ),
+                )
+                .with_path("/shape/outer_profile")
+                .with_help("resample the profile to 64 or fewer bins spaced evenly across the arc"),
+            );
+        }
+        for (i, radius) in profile.iter().enumerate() {
+            let Some(radius) = as_stored_f32(radius) else {
+                continue;
+            };
+            if !(radius.is_finite() && radius > 0.0 && outer.is_none_or(|outer| radius <= outer)) {
+                out.push(invalid(
+                    &format!("outer_profile/{i}"),
+                    radius,
+                    "each entry is a radius in (0, outer_radius]",
+                    "give the entry a value in (0, outer_radius], or raise `outer_radius`, which \
+                     bounds the profile",
+                ));
+            }
         }
     }
     out
@@ -11332,6 +11376,7 @@ entities:
                 fill: 0.5,
                 grid_spacing: 2.0,
                 inner_half_angle_deg: None,
+                outer_profile: OuterProfile::default(),
             },
             color: [0.25, 1.6, 0.6, 0.9],
             inner_color: None,
@@ -11360,6 +11405,7 @@ entities:
                 fill: 0.0,
                 grid_spacing: 1.0,
                 inner_half_angle_deg: None,
+                outer_profile: OuterProfile::default(),
             }
         );
     }
@@ -11375,6 +11421,7 @@ entities:
                 fill: 0.0,
                 grid_spacing: 1.0,
                 inner_half_angle_deg: Some(15.0),
+                outer_profile: OuterProfile::default(),
             },
             color: [1.0; 4],
             inner_color: Some([1.0, 0.1, 0.1, 1.0]),
@@ -11437,6 +11484,7 @@ entities:
                 fill: 0.5,
                 grid_spacing: 1.0,
                 inner_half_angle_deg: None,
+                outer_profile: OuterProfile::default(),
             },
             ..GroundMarker::default()
         })
@@ -11450,6 +11498,88 @@ entities:
                 },
                 "color": [1.0, 1.0, 1.0, 1.0]
             })
+        );
+        // An authored empty list is the same wedge, and is not written back.
+        let mut authored = wedge.clone();
+        authored["shape"]["outer_profile"] = serde_json::json!([]);
+        let empty: GroundMarker = serde_json::from_value(authored).unwrap();
+        assert_eq!(serde_json::to_value(empty).unwrap(), wedge);
+    }
+
+    fn wedge_scene(profile: &str) -> String {
+        format!(
+            "format: 1\nentities:\n  - components:\n      GroundMarker:\n        shape:\n          type: wedge\n          half_angle_deg: 30.0\n          outer_radius: 7.0\n{profile}"
+        )
+    }
+
+    /// A profile round-trips through a scene's YAML list and canonical text; an absent one writes
+    /// no key.
+    #[test]
+    fn a_ground_marker_outer_profile_round_trips() {
+        let registry = builtin_registry();
+        let canonical = |text: &str| {
+            let scene = ludion_scene::check(text, &registry).expect("a valid scene");
+            ludion_scene::emit(&scene, &registry)
+        };
+        let written = canonical(&wedge_scene(
+            "          outer_profile:\n            - 4.0\n            - 7.0\n            - 2.5\n",
+        ));
+        assert!(written.contains("outer_profile:"), "{written}");
+        assert_eq!(canonical(&written), written);
+        let marker: GroundMarker = serde_json::from_value(serde_json::json!({
+            "shape": { "type": "wedge", "half_angle_deg": 30.0, "outer_radius": 7.0,
+                       "outer_profile": [4.0, 7.0, 2.5] },
+        }))
+        .unwrap();
+        let GroundMarkerShape::Wedge { outer_profile, .. } = marker.shape else {
+            panic!("a wedge");
+        };
+        assert_eq!(outer_profile.as_slice(), [4.0, 7.0, 2.5]);
+        assert!(!canonical(&wedge_scene("")).contains("outer_profile"));
+        assert!(
+            ludion_scene::check(&wedge_scene("          outer_profile: []\n"), &registry).is_ok()
+        );
+    }
+
+    /// Every bad profile is `L2113` at the list or at the entry.
+    #[test]
+    fn a_bad_ground_marker_outer_profile_is_l2113() {
+        let check = |profile: serde_json::Value| {
+            GroundMarker::validate_semantics(&serde_json::json!({
+                "shape": { "type": "wedge", "half_angle_deg": 30.0, "outer_radius": 7.0,
+                           "outer_profile": profile },
+            }))
+            .into_iter()
+            .map(|d| (d.code.to_string(), d.path.unwrap_or_default()))
+            .collect::<Vec<_>>()
+        };
+        let at = |path: &str| vec![("L2113".to_string(), path.to_string())];
+        assert!(check(serde_json::json!([4.0, 7.0, 0.5])).is_empty());
+        assert!(check(serde_json::json!(vec![7.0; MAX_OUTER_PROFILE])).is_empty());
+        assert_eq!(
+            check(serde_json::json!(vec![3.0; MAX_OUTER_PROFILE + 1])),
+            at("/shape/outer_profile")
+        );
+        // 1e39 is finite as written and infinite as the stored f32.
+        for bad in [0.0, -1.0, 7.5, 1e39] {
+            assert_eq!(
+                check(serde_json::json!([4.0, bad])),
+                at("/shape/outer_profile/1"),
+                "{bad}"
+            );
+        }
+        // A 65-entry list is schema-clean, so a scene reports the code and no schema error.
+        let long = format!(
+            "          outer_profile:\n{}",
+            "            - 3.0\n".repeat(MAX_OUTER_PROFILE + 1)
+        );
+        let diagnostics =
+            ludion_scene::check(&wedge_scene(&long), &builtin_registry()).unwrap_err();
+        assert!(
+            diagnostics.iter().all(|d| d.code.as_str() == "L2113"
+                && d.path.as_deref()
+                    == Some("/entities/0/components/GroundMarker/shape/outer_profile")),
+            "{diagnostics:?}"
         );
     }
 

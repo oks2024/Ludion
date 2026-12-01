@@ -1,0 +1,123 @@
+# Feature: GroundMarkerClip on a profiled wedge - on each bearing the cone ends at the nearer of the
+# `outer_profile` reach and the line-of-sight cast. A two-zone cone at the origin faces +X; its reach pulls
+# back on one side and bulges straight ahead, where a sight_blocker pillar inside the reach cuts it along
+# its shadow. The profile is cast at tick 0 from the static colliders (rays at height 0.9).
+format: 1
+name: "ground-marker-profile-clip - a profiled vision cone also clipped by a sight_blocker pillar"
+physics:
+  space: free
+  layers:
+    - name: sight_blocker
+entities:
+  - name: camera
+    components:
+      Transform:
+        translation:
+          - 5.5
+          - 20.0
+          - 13.0
+        rotation:
+          - -58.0
+          - 0.0
+          - 0.0
+      Camera:
+        projection:
+          type: perspective
+          fov_y_deg: 45.0
+  - name: key-light
+    components:
+      Transform:
+        translation:
+          - 0.0
+          - 12.0
+          - 4.0
+      PointLight:
+        color:
+          - 0.8
+          - 0.85
+          - 1.0
+        intensity: 2.0
+        range: 40.0
+  - name: ground
+    components:
+      Transform:
+        scale:
+          - 44.0
+          - 1.0
+          - 30.0
+      Mesh:
+        shape: plane
+        color:
+          - 0.05
+          - 0.06
+          - 0.08
+          - 1.0
+  - name: pillar
+    components:
+      Transform:
+        translation:
+          - 6.0
+          - 1.5
+          - 1.5
+        scale:
+          - 1.0
+          - 3.0
+          - 2.0
+      Mesh:
+        shape: cube
+        color:
+          - 0.35
+          - 0.37
+          - 0.42
+          - 1.0
+      Collider:
+        shape:
+          box:
+            half_extents:
+              - 0.5
+              - 1.5
+              - 1.0
+        body: static
+        layer: sight_blocker
+  - name: guard-cone
+    components:
+      Transform:
+        translation:
+          - 0.0
+          - 0.0
+          - 0.0
+      GroundMarker:
+        shape:
+          type: wedge
+          half_angle_deg: 40.0
+          outer_radius: 12.0
+          inner_radius: 5.0
+          fill: 0.0
+          grid_spacing: 1.0
+          inner_half_angle_deg: 15.0
+          outer_profile:
+            - 6.0
+            - 6.0
+            - 7.0
+            - 10.0
+            - 12.0
+            - 12.0
+            - 11.0
+            - 9.0
+            - 12.0
+        color:
+          - 0.25
+          - 1.6
+          - 0.6
+          - 0.9
+        inner_color:
+          - 2.0
+          - 0.4
+          - 0.15
+          - 0.9
+      GroundMarkerClip:
+        height: 0.9
+        bins: 128
+        layers:
+          - sight_blocker
+        partial_alpha: 0.35

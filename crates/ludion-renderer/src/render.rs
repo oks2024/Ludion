@@ -189,7 +189,8 @@ struct GroundMarkerInstanceRaw {
     /// A wedge's `(inner_half_angle or -1, 0, 0, 0)`; a ring's `(thickness, fill, dashes, 0)`;
     /// `(-1, 0, 0, 0)` for disc and segment.
     extra: [f32; 4],
-    /// `(profile float offset or -1, 0, 0, 0)`; the offset is below 2^24, an exact float integer.
+    /// `(clip profile offset or -1, wedge outer-profile offset or -1, 0, 0)`; both are float
+    /// offsets into the profile buffer, below 2^24, exact float integers.
     clip: [f32; 4],
 }
 
@@ -4018,6 +4019,10 @@ fn ground_marker_raws(markers: &[GroundMarkerInstance]) -> Vec<GroundMarkerInsta
         .iter()
         .map(|marker| {
             let (half_extent, radius) = marker.shape.rounded_box();
+            let outer_profile = match marker.shape {
+                crate::scene::GroundMarkerShape::Wedge { outer_profile, .. } => outer_profile,
+                _ => None,
+            };
             let (kind, wedge, extra) = match marker.shape {
                 crate::scene::GroundMarkerShape::Wedge {
                     half_angle,
@@ -4063,7 +4068,12 @@ fn ground_marker_raws(markers: &[GroundMarkerInstance]) -> Vec<GroundMarkerInsta
                     (marker.flicker_seed & 0xFF_FFFF) as f32,
                 ],
                 extra,
-                clip: [marker.clip.map_or(-1.0, |at| at as f32), 0.0, 0.0, 0.0],
+                clip: [
+                    marker.clip.map_or(-1.0, |at| at as f32),
+                    outer_profile.map_or(-1.0, |at| at as f32),
+                    0.0,
+                    0.0,
+                ],
             }
         })
         .collect()

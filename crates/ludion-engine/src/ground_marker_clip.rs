@@ -161,6 +161,36 @@ pub(crate) fn marker_arc(shape: GroundMarkerShape, scale: f32) -> Option<(f32, f
     })
 }
 
+/// Bounds a profiled wedge's cast by its outer profile: on each bin, the nearer of the cast distance
+/// and the profiled reach on that bearing. That equals a cast out to the profiled reach, so the cast
+/// (and its cache) stays at `outer_radius`. Every other shape is left alone.
+fn bound_by_outer_profile(shape: GroundMarkerShape, scale: f32, profile: &mut VisibilityProfile) {
+    let GroundMarkerShape::Wedge {
+        half_angle_deg,
+        outer_profile,
+        ..
+    } = shape
+    else {
+        return;
+    };
+    if outer_profile.is_empty() {
+        return;
+    }
+    let scale = scale.max(0.0);
+    let half = half_angle_deg.to_radians();
+    let bins = profile.radii.len() as f32;
+    for (i, (radius, partial)) in profile
+        .radii
+        .iter_mut()
+        .zip(&mut profile.partial)
+        .enumerate()
+    {
+        let angle = profile.arc_start + (i as f32 + 0.5) * profile.arc_span / bins;
+        *radius = radius.min(outer_profile.radius_at(angle, half) * scale);
+        *partial = partial.min(*radius);
+    }
+}
+
 /// The blocker and partial filters of `clip`: its layers (empty means every layer), static colliders
 /// only unless `dynamic`. The same construction the sight pass uses for a zone's blockers.
 pub(crate) fn clip_filters(clip: &GroundMarkerClip) -> (QueryFilter, Option<QueryFilter>) {
@@ -191,7 +221,8 @@ pub(crate) fn physics_of(world: &World) -> Option<&PhysicsWorld> {
 /// The profile of the clipped marker `id`, cast fresh from the world's current physics state (never
 /// cached), or `None` when `id` has no `GroundMarker` plus `GroundMarkerClip`, no pose, a segment
 /// shape or the world has no physics. Marker and clip are read as `extract` reads them, so the
-/// answer is the profile the renderer would draw.
+/// answer is the profile the renderer would draw; on a wedge with an `outer_profile` each bin is at
+/// most the profiled reach on its bearing.
 pub fn ground_marker_profile(
     world: &World,
     id: EntityId,
@@ -204,7 +235,7 @@ pub fn ground_marker_profile(
     let (blockers, partial) = clip_filters(clip);
     let rotation = Quat::from_array(pose.to_trs_lossy().rotation);
     let origin = (Vec3::from(pose.cols[3]) + Vec3::Y * clip.height).to_array();
-    Some(visibility_profile(
+    let cast = visibility_profile(
         physics,
         &ProfileQuery {
             origin,
@@ -217,7 +248,11 @@ pub fn ground_marker_profile(
             partial: partial.as_ref(),
             exclude: Some(hierarchy_root(world, id)),
         },
-    ))
+    );
+    Some(cast.map(|mut profile| {
+        bound_by_outer_profile(marker.shape, pose.lossy_scale()[0], &mut profile);
+        profile
+    }))
 }
 
 /// The memo of per-entity profiles held by the loader. An entry is reused while its key (the pose,
@@ -416,7 +451,7 @@ impl<'a> ClipPass<'a> {
             Some(cache) => cache.profile(id, key, rays, cast),
             None => cast(),
         };
-        let profile = match profile {
+        let mut profile = match profile {
             Ok(profile) => profile,
             Err(err) => {
                 degraded.push((
@@ -434,6 +469,7 @@ impl<'a> ClipPass<'a> {
                 return None;
             }
         };
+        bound_by_outer_profile(shape, scale, &mut profile);
         let offset = self.profiles.len();
         if offset + HEADER + 2 * bins as usize >= 1 << 24 {
             return None;
@@ -446,6 +482,18 @@ impl<'a> ClipPass<'a> {
         ]);
         self.profiles.extend_from_slice(&profile.radii);
         self.profiles.extend_from_slice(&profile.partial);
+        Some(offset as u32)
+    }
+
+    /// Packs a profiled wedge's world-unit outer radii as `[count, radii..]`, returning the float
+    /// offset, or `None` when the buffer is past the offsets a float lane holds exactly.
+    pub(crate) fn outer_profile(&mut self, radii: &[f32]) -> Option<u32> {
+        let offset = self.profiles.len();
+        if offset + 1 + radii.len() >= 1 << 24 {
+            return None;
+        }
+        self.profiles.push(radii.len() as f32);
+        self.profiles.extend_from_slice(radii);
         Some(offset as u32)
     }
 
@@ -464,6 +512,7 @@ mod tests {
 
     use ludion_core::math::cos;
 
+    use crate::components::{GroundMarker, GroundMarkerShape, OuterProfile};
     use crate::{Engine, Name, Transform};
 
     const HEAD: &str = "format: 1\nseed: 1\nphysics:\n  space: free\n  layers:\n    - name: sight_blocker\n    - name: low_cover\nentities:\n";
@@ -546,6 +595,38 @@ mod tests {
             "the move recast once"
         );
         assert_ne!(before.ground_marker_profiles, after.ground_marker_profiles);
+    }
+
+    /// The held cast is the one out to `outer_radius`, so a profile write reshapes the clip with no
+    /// new rays, and a later, longer profile is not stuck inside an earlier, shorter one.
+    #[test]
+    fn a_profile_write_rebounds_the_held_cast() {
+        let wedge = marker("m", [0.0; 3], 64, "").replace(
+            "type: disc\n          radius: 12.0\n",
+            "type: wedge\n          half_angle_deg: 30.0\n          outer_radius: 8.0\n          outer_profile:\n            - 2.0\n",
+        );
+        // A static collider out of reach, so the load primes a physics world to cast through.
+        let far = wall("far", [50.0, 0.0, 0.0], [0.5, 2.0, 1.0], "sight_blocker");
+        let mut engine = engine(&[wedge, far]);
+        let short = extract(&mut engine);
+        assert_eq!(engine.ground_marker_clip_rays(), 64);
+        let id = engine
+            .world_mut()
+            .query_ids::<(&Name,)>()
+            .next()
+            .map(|(id, _)| id)
+            .unwrap();
+        let mut written = *engine.world().get::<GroundMarker>(id).unwrap().unwrap();
+        let GroundMarkerShape::Wedge { outer_profile, .. } = &mut written.shape else {
+            panic!("a wedge");
+        };
+        *outer_profile = OuterProfile::new(&[6.0]).unwrap();
+        engine.world_mut().insert(id, written).unwrap();
+        let long = extract(&mut engine);
+        assert_eq!(engine.ground_marker_clip_rays(), 64, "no new cast");
+        // [count, radius], then the clip's four-float header, then its radii.
+        assert_eq!(short.ground_marker_profiles[6..70], [2.0; 64]);
+        assert_eq!(long.ground_marker_profiles[6..70], [6.0; 64]);
     }
 
     fn wall_id(engine: &mut Engine) -> ludion_core::ids::EntityId {

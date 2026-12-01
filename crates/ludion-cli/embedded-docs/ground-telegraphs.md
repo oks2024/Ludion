@@ -26,7 +26,8 @@ GroundMarker:
 ```
 
 `shape` is `type: disc { radius }`, `type: segment { length, width }` (local +X is the segment's
-length axis) or `type: wedge { half_angle_deg, outer_radius, inner_radius, fill, grid_spacing }`;
+length axis) or `type: wedge { half_angle_deg, outer_radius, inner_radius, fill, grid_spacing,
+outer_profile }`;
 `type: ring { radius, thickness, fill, dashes }`; `color` is linear RGBA. Default shape is a unit-radius disc, default color opaque
 white — an empty `GroundMarker: {}` draws something rather than nothing, the same posture as
 `Sprite`/`Mesh`. Every shape dimension must be strictly positive and finite: `L2106`.
@@ -60,6 +61,24 @@ white — an empty `GroundMarker: {}` draws something rather than nothing, the s
 `inner_half_angle_deg` on a wedge adds a narrower inner sector reaching `inner_radius`, outlined and
 tinted by `GroundMarker.inner_color` (default: `color`) with its interior at `style.inner_alpha`. It
 replaces the full-width inner arc. Absent, the wedge is the single-zone one, drawn identically.
+
+## Per-bearing reach: `outer_profile`
+
+`outer_profile: [4.0, 7.0, 7.0, 3.5]` on a wedge (a YAML list, at most 64 entries) gives the outer edge
+its own radius on each bearing — a vision cone that reaches as far as sight does there.
+
+- **Bins** are spaced evenly across the arc, the first and last on the two edges (the first at
+  `-half_angle_deg`, local `z < 0`), linearly interpolated; one entry is a constant. A bearing's angle
+  is `atan2(z, x)`. `OuterProfile::new(&radii)` and `radius_at` are the Rust form.
+- **`outer_radius` stays the bound:** every entry is in `(0, outer_radius]`. The grid arcs and spoke
+  count keep using it. Entries scale with `Transform.scale.x` like it.
+- The outline, radial edges and inner zone follow the profile (the zone never pokes past a short
+  bearing), and `fill` is the fraction of the **local** reach. One radius per bearing: a gap before a
+  farther lit patch draws as covered. Sharp corners can overshoot by a pixel or two.
+- **With a `GroundMarkerClip`**, each bearing takes the nearer of the cast and the profiled reach, and
+  `ground_marker_profile` returns the same. A profile write recasts nothing.
+- **Absent or empty is the plain wedge**, as is a profile with every entry equal to `outer_radius`:
+  the same pixels.
 
 ## Rings
 
@@ -128,6 +147,8 @@ GroundMarkerClip: { bins: 128, layers: [sight_blocker], partial_layers: [low_cov
   as other strictly-positive shape dimensions in the engine.
 - A wedge needs `half_angle_deg` in `(0, 180]`, `inner_radius` in `[0, outer_radius)` and `fill` in
   `[0, 1]`: `L2113`. A `DropShadow` authoring `type: wedge` is `L2113` too.
+- An `outer_profile` over 64 entries is `L2113` at `/shape/outer_profile`; an entry that is non-finite,
+  `<= 0` or above `outer_radius` is `L2113` at `/shape/outer_profile/<i>`.
 - A ring needs `thickness` in `(0, radius]` and `fill` in `[0, 1]`: `L2340`; a `DropShadow` authoring
   `type: ring` is `L2340` too. A `style` pixel width not positive, or an alpha/`flicker` outside `[0, 1]`:
   `L2341` at `/style/<field>`. An `inner_half_angle_deg` outside `(0, half_angle_deg]`, or without a

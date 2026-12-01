@@ -209,6 +209,30 @@ but the world has no physics, warning). `ground_marker_profile(world, id)` serve
 **13. Codes.** L2340–L2349 are taken for 0014: L2340 ring invalid, L2341 style invalid; L2342 clip
 invalid; L2343 clip with no physics (warning).
 
+### Request 0030
+
+**14. A per-bearing outer radius on the wedge.** `Wedge.outer_profile` is an optional list of outer radii
+over bins spaced evenly across the arc, linearly interpolated, which the outline, grid, fill and inner zone
+follow. An external game asked for it, to draw a vision cone at the range its sight reaches on each
+bearing. The conventions:
+
+- **Storage** is `OuterProfile`, a `[f32; 64]` plus a count, so `GroundMarker` stays `Copy`. In YAML it is a
+  list. An absent or empty list is the plain wedge and is omitted when the component serializes. At most 64
+  bins; more than 64 entries, or an entry that is non-finite, `<= 0` or above `outer_radius`, is `L2113`
+  (no new code; the schema carries no `maxItems`, so the code is reachable).
+- **Edge-anchored bins.** The first and last bins sit on the two edges, bin 0 on `-half_angle_deg`
+  (local `z < 0`). One entry is a constant. `outer_radius` stays the bound and the quad's size, the grid
+  arcs and spoke count keep using it, and `fill` is a fraction of the local reach.
+- **A superset shape is accepted:** a dark gap before a lit pool is drawn as covered, since a profile holds
+  one radius per bearing.
+- **Renderer.** The instance carries a float offset into the existing profile buffer, in the clip lane's
+  `y` (`-1` for none), where `[count, radii..]` are packed in world units. The inner zone is cut to the
+  profiled shape. The unprofiled shader path is arithmetically unchanged.
+- **Collapse rule:** a profile whose every entry is bit-equal to `outer_radius` packs nothing, so it is
+  the plain wedge by construction on every GPU.
+- **Clip:** a `GroundMarkerClip` casts and caches out to `outer_radius` as before, then takes on each bin
+  the nearer of the cast distance and the profiled reach, which `ground_marker_profile` returns too.
+
 ## Waves
 
 ### Wave 1 — `GroundMarker` component, conditional pass, Disc + Segment
@@ -264,6 +288,14 @@ replays and the protocol schema do not move. Request differences: an extract-tim
 scheduled system; a separate `GroundMarkerClip` component and no derived component; an exact cache key
 instead of an epsilon pose-skip; no `ground_marker_clip` profile key; L2343 repurposed (no physics);
 perception shares the function and filter construction but is not rewired to read profiles.
+
+### 0030 W1 — wedge outer profile (shipped 2026-12-01, mechanized)
+Design of record: decision 14. `OuterProfile` / `MAX_OUTER_PROFILE`, `GroundMarkerShape::Wedge::outer_profile`
+(a breaking change to exhaustive literals of the variant), the `L2113` cases, the packed profile and its
+shader path, the clip's nearer-per-bearing clamp, `docs/ground-telegraphs.md`, the gallery scenes
+`ground-marker-profile` and `ground-marker-profile-clip` (Windows goldens blessed on the RTX 3090; **the macOS
+goldens are owed** on the M4). Existing goldens, `WorldHash`, replays and the protocol schema do not move;
+the component schema snapshot does.
 
 ## Engine/game boundary
 

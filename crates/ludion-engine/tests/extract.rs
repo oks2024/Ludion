@@ -2262,6 +2262,7 @@ fn ground_marker_wedge_lengths_are_scaled_and_angle_and_fill_are_not() {
                     fill: 1.5,
                     grid_spacing: 0.5,
                     inner_half_angle_deg: None,
+                    outer_profile: Default::default(),
                 },
                 color: [1.0; 4],
                 ..GroundMarker::default()
@@ -2283,6 +2284,7 @@ fn ground_marker_wedge_lengths_are_scaled_and_angle_and_fill_are_not() {
             fill: 1.0,
             grid_spacing: 1.0,
             inner_half_angle: None,
+            outer_profile: None,
         },
     );
     assert_eq!(scene.ground_markers[0].inner_color, [1.0; 4]);
@@ -2357,6 +2359,7 @@ fn ground_marker_zone_style_and_flicker_seed_extract() {
                     fill: 0.0,
                     grid_spacing: 1.0,
                     inner_half_angle_deg: Some(90.0),
+                    outer_profile: Default::default(),
                 },
                 color: [1.0; 4],
                 inner_color: Some([1.0, 0.0, 0.0, 1.0]),

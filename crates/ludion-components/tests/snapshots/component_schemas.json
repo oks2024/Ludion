@@ -3834,6 +3834,14 @@
                 ],
                 "format": "float"
               },
+              "outer_profile": {
+                "description": "A per-bearing outer radius: up to [`MAX_OUTER_PROFILE`] radii over bins spaced evenly\nacross the arc, the first and last on the two edges (the first at `-half_angle_deg`,\nlocal `z < 0`), linearly interpolated between them. In world units, scaled by\n`Transform.scale.x` like `outer_radius`, which stays the bound (and the drawn quad's\nsize): each entry is in `(0, outer_radius]` (`L2113`). `fill` becomes the fraction of\nthe local reach. Absent or empty (the default) is the plain wedge.",
+                "type": "array",
+                "items": {
+                  "type": "number",
+                  "format": "float"
+                }
+              },
               "type": {
                 "type": "string",
                 "const": "wedge"
@@ -4209,6 +4217,14 @@
                   "null"
                 ],
                 "format": "float"
+              },
+              "outer_profile": {
+                "description": "A per-bearing outer radius: up to [`MAX_OUTER_PROFILE`] radii over bins spaced evenly\nacross the arc, the first and last on the two edges (the first at `-half_angle_deg`,\nlocal `z < 0`), linearly interpolated between them. In world units, scaled by\n`Transform.scale.x` like `outer_radius`, which stays the bound (and the drawn quad's\nsize): each entry is in `(0, outer_radius]` (`L2113`). `fill` becomes the fraction of\nthe local reach. Absent or empty (the default) is the plain wedge.",
+                "type": "array",
+                "items": {
+                  "type": "number",
+                  "format": "float"
+                }
               },
               "type": {
                 "type": "string",

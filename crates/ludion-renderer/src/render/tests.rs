@@ -13735,7 +13735,7 @@ fn a_ground_marker_ring_packs_its_lane() {
     assert_eq!(raws[0].shape, [0.0, 0.0, 4.0, 2.0]);
     assert_eq!(raws[0].wedge, [0.0; 4]);
     assert_eq!(raws[0].extra, [0.5, 1.0, 12.0, 0.0]);
-    assert_eq!(raws[0].clip, [-1.0, 0.0, 0.0, 0.0]);
+    assert_eq!(raws[0].clip, [-1.0, -1.0, 0.0, 0.0]);
 }
 
 /// A clipped marker packs its profile's float offset in lane 11, exactly.
@@ -13753,9 +13753,9 @@ fn a_ground_marker_clip_packs_its_profile_offset() {
         clip,
     };
     let raws = ground_marker_raws(&[marker(Some(0)), marker(Some(200)), marker(None)]);
-    assert_eq!(raws[0].clip, [0.0, 0.0, 0.0, 0.0]);
-    assert_eq!(raws[1].clip, [200.0, 0.0, 0.0, 0.0]);
-    assert_eq!(raws[2].clip, [-1.0, 0.0, 0.0, 0.0]);
+    assert_eq!(raws[0].clip, [0.0, -1.0, 0.0, 0.0]);
+    assert_eq!(raws[1].clip, [200.0, -1.0, 0.0, 0.0]);
+    assert_eq!(raws[2].clip, [-1.0, -1.0, 0.0, 0.0]);
 }
 
 /// The two-zone half-angle rides `extra.x`, `grid: none` packs a zero grid width, and the seed
@@ -13772,6 +13772,7 @@ fn a_ground_marker_packs_zones_grid_and_flicker() {
             fill: 0.0,
             grid_spacing: 1.0,
             inner_half_angle: Some(0.3),
+            outer_profile: None,
         },
         model: Mat4::IDENTITY,
         color: [1.0; 4],
@@ -13797,7 +13798,7 @@ fn a_ground_marker_packs_zones_grid_and_flicker() {
 fn a_ground_marker_wedge_packs_its_lane() {
     use crate::scene::{GroundMarkerInstance, GroundMarkerShape, GroundMarkerStyle};
 
-    let raws = ground_marker_raws(&[GroundMarkerInstance {
+    let marker = |outer_profile, clip| GroundMarkerInstance {
         shape: GroundMarkerShape::Wedge {
             half_angle: 0.5,
             inner_radius: 3.0,
@@ -13805,17 +13806,27 @@ fn a_ground_marker_wedge_packs_its_lane() {
             fill: 0.25,
             grid_spacing: 1.0,
             inner_half_angle: None,
+            outer_profile,
         },
         model: Mat4::IDENTITY,
         color: [0.25, 1.6, 0.6, 0.9],
         inner_color: [0.25, 1.6, 0.6, 0.9],
         style: GroundMarkerStyle::default(),
         flicker_seed: 0,
-        clip: None,
-    }]);
+        clip,
+    };
+    let raws = ground_marker_raws(&[
+        marker(None, None),
+        marker(Some(0), None),
+        marker(Some(140), Some(12)),
+    ]);
     assert_eq!(raws[0].shape, [0.0, 0.0, 7.0, 1.0]);
     assert_eq!(raws[0].wedge, [0.5, 3.0, 0.25, 1.0]);
     assert_eq!(raws[0].extra, [-1.0, 0.0, 0.0, 0.0]);
+    // The outer-profile offset rides the clip lane's `y`, beside the line-of-sight offset.
+    assert_eq!(raws[0].clip, [-1.0, -1.0, 0.0, 0.0]);
+    assert_eq!(raws[1].clip, [-1.0, 0.0, 0.0, 0.0]);
+    assert_eq!(raws[2].clip, [12.0, 140.0, 0.0, 0.0]);
 }
 
 /// A segment at least as wide as it is long degenerates to a disc of radius `length / 2` rather

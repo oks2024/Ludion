@@ -270,6 +270,11 @@ pub enum GroundMarkerShape {
         /// Half the opening angle of the narrower inner zone in **radians**, at most `half_angle`;
         /// `None` is the single-zone wedge. The zone's range is `inner_radius`.
         inner_half_angle: Option<f32>,
+        /// Float offset into [`RenderScene::ground_marker_profiles`] of a per-bearing outer radius,
+        /// packed `[count, r0, .. r(count-1)]` in final world units: bins spaced evenly across the
+        /// arc, the first on the `-half_angle` edge, linearly interpolated, each at most
+        /// `outer_radius` (which still sizes the quad and the grid). `None` is the plain wedge.
+        outer_profile: Option<u32>,
     },
     /// An annulus centred on the origin: a band of `thickness` ending at `radius`, optionally
     /// dashed, with an optional interior fill from the centre.
@@ -347,7 +352,7 @@ impl GroundMarkerShape {
     /// assert_eq!(
     ///     GroundMarkerShape::Wedge {
     ///         half_angle: 0.5, inner_radius: 3.0, outer_radius: 7.0, fill: 0.0, grid_spacing: 1.0,
-    ///         inner_half_angle: None,
+    ///         inner_half_angle: None, outer_profile: None,
     ///     }
     ///     .rounded_box(),
     ///     ([0.0, 0.0], 7.0),
@@ -2003,9 +2008,11 @@ pub struct RenderScene {
     /// the geometry standing on it and never paints over a character. Empty for a scene that authors
     /// none, which leaves the pass's recorded command stream exactly the pre-marker one.
     pub ground_markers: Vec<GroundMarkerInstance>,
-    /// The visibility profiles of the clipped markers, packed back to back. Each is a header
-    /// `[arc_start, arc_span, partial_alpha, bins]`, then `bins` radii, then `bins` partial radii;
-    /// [`GroundMarkerInstance::clip`] is the header's offset. Empty when no marker is clipped.
+    /// The markers' per-bearing floats, packed back to back. A clipped marker's visibility profile
+    /// is a header `[arc_start, arc_span, partial_alpha, bins]`, then `bins` radii, then `bins`
+    /// partial radii, at [`GroundMarkerInstance::clip`]; a profiled wedge's outer radii are
+    /// `[count, r0, .. r(count-1)]` at [`GroundMarkerShape::Wedge`]'s `outer_profile`. Empty when
+    /// no marker has either.
     pub ground_marker_profiles: Vec<f32>,
     /// The meshes drawn into the occluded-silhouette mask. Empty for a scene that authors none, which
     /// adds no pass and leaves the frame byte-identical.
