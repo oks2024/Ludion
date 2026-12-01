@@ -9,6 +9,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::Duration;
 
+/// The exported game's manifest name: digit-led, which Cargo refuses as a package name.
+const NAME: &str = "2048_export";
+
 /// The engine workspace root (`.../crates/ludion-cli` -> hop up two).
 fn engine_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -111,6 +114,9 @@ fn needs_gpu_windows_export_launches_from_another_directory() {
         .expect("read the editor's icon");
     fs::write(game.join("icon.ico"), &icon).unwrap();
     let mut manifest = fs::read_to_string(game.join("ludion.toml")).unwrap();
+    let scaffold_name = "name = \"smoke_export\"";
+    assert!(manifest.contains(scaffold_name), "{manifest}");
+    manifest = manifest.replace(scaffold_name, &format!("name = \"{NAME}\""));
     manifest.push_str("\n[windows]\nicon = \"icon.ico\"\n");
     fs::write(game.join("ludion.toml"), manifest).unwrap();
 
@@ -134,15 +140,13 @@ fn needs_gpu_windows_export_launches_from_another_directory() {
     );
     println!("{}", String::from_utf8_lossy(&export.stdout));
 
-    let exe = out.join("smoke_export.exe");
+    let exe_name = format!("{NAME}.exe");
+    let exe = out.join(&exe_name);
     assert!(exe.is_file());
     assert!(out.join("content/ludion.toml").is_file());
     assert!(out.join("content/scenes/main.yaml").is_file());
     let marker = fs::read_to_string(out.join(".ludion-export")).expect("read the marker");
-    assert!(
-        marker.lines().any(|line| line == "smoke_export.exe"),
-        "{marker}"
-    );
+    assert!(marker.lines().any(|line| line == exe_name), "{marker}");
 
     let bytes = fs::read(&exe).expect("read the player");
     let image = first_image(&icon);
@@ -153,10 +157,10 @@ fn needs_gpu_windows_export_launches_from_another_directory() {
     let zip = fs::read(base.join("out.zip")).expect("read the zip");
     let names = zip_names(&zip);
     for name in [
-        "smoke_export/smoke_export.exe",
-        "smoke_export/content/ludion.toml",
+        format!("{NAME}/{exe_name}"),
+        format!("{NAME}/content/ludion.toml"),
     ] {
-        assert!(names.iter().any(|entry| entry == name), "{names:?}");
+        assert!(names.contains(&name), "{names:?}");
     }
     println!(
         "exe {} bytes, zip {} bytes, {} zip entries",
@@ -169,7 +173,7 @@ fn needs_gpu_windows_export_launches_from_another_directory() {
     let appdata = base.join("appdata");
     fs::create_dir_all(&elsewhere).unwrap();
     fs::create_dir_all(&appdata).unwrap();
-    let log = appdata.join("smoke_export/player.log");
+    let log = appdata.join(NAME).join("player.log");
     {
         let mut player = Player::launch(&exe, &elsewhere, &appdata);
         let exited = player.exit_within(8);

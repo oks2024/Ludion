@@ -2,23 +2,49 @@
 #![windows_subsystem = "windows"]
 
 fn main() -> std::process::ExitCode {
-    let exe_dir = std::env::current_exe()
-        .ok()
-        .and_then(|exe| exe.parent().map(|dir| dir.to_path_buf()))
-        .unwrap_or_default();
-    let save = std::env::var_os("LOCALAPPDATA")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir)
-        .join("{{name}}");
-    let _ = std::fs::create_dir_all(&save);
+    let save = save_root();
     log_to(&save.join("player.log"));
     ludion::launch(
         game::game(),
         ludion::LaunchRoots {
-            content: exe_dir.join("content"),
+            content: exe_dir().join("content"),
             save,
         },
     )
+}
+
+/// The exe's directory with symlinks resolved, so a symlinked exe finds its own `content/`.
+fn exe_dir() -> std::path::PathBuf {
+    let Ok(exe) = std::env::current_exe() else {
+        return Default::default();
+    };
+    let exe = std::fs::canonicalize(&exe).map(plain).unwrap_or(exe);
+    exe.parent()
+        .map(|dir| dir.to_path_buf())
+        .unwrap_or_default()
+}
+
+/// `path` without the verbatim prefix of a drive path (`\\?\C:\…`), which would otherwise reach the
+/// engine's roots and diagnostics; any other path unchanged.
+fn plain(path: std::path::PathBuf) -> std::path::PathBuf {
+    path.to_str()
+        .and_then(|text| text.strip_prefix(r"\\?\"))
+        .filter(|rest| rest.as_bytes().get(1) == Some(&b':'))
+        .map(std::path::PathBuf::from)
+        .unwrap_or(path)
+}
+
+/// The save root, created: under `%LOCALAPPDATA%`, else under the temp directory, else the temp
+/// directory itself.
+fn save_root() -> std::path::PathBuf {
+    let temp = std::env::temp_dir();
+    std::env::var_os("LOCALAPPDATA")
+        .map(std::path::PathBuf::from)
+        .into_iter()
+        .chain([temp.clone()])
+        .map(|base| base.join({{name}}))
+        .find(|dir| std::fs::create_dir_all(dir).is_ok())
+        .unwrap_or(temp)
 }
 
 /// No console: routes std's stdout and stderr (the handle is re-read per write) into the log.

@@ -117,6 +117,8 @@ ludion export --target windows --out ../mygame-windows   # from the project dir
 - **The export owns the player.** It is a generated Cargo project in
   `<target>/ludion-export/<name>-windows/`, rewritten every export and seeded with the game's
   `Cargo.lock`. It builds with cargo's default release profile, not the game workspace's.
+- **The game builds with its default features off**, so code it gates behind its own defaults is not
+  in the player: gate it behind a feature the player turns on, or leave it ungated.
 - **It builds on a Windows host with the MSVC toolchain** (`L0022` otherwise).
   `--debug`, `--run`, `--replay` and app arguments are refused (`L0024`).
 - `--out` and the `.ludion-export` marker follow the rules above; the marker lists `<name>.exe`.

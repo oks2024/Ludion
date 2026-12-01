@@ -8,15 +8,18 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use ludion_assets::cooked::CookTarget;
-use ludion_core::codes::code::EXPORT_TOOLCHAIN_UNAVAILABLE;
+use ludion_core::codes::code::{
+    EXPORT_FLAGS_INVALID, EXPORT_TOOLCHAIN_UNAVAILABLE, MANIFEST_INVALID,
+};
 use ludion_core::diagnostics::Diagnostic;
+use ludion_core::paths;
 use ludion_engine::manifest;
 use serde_json::Value;
 
 use super::icon::load_icon;
 use super::zip::{bundle_files, write_zip};
 use super::{
-    Failure, bake_bundle_probes, canonical_project, check_boot_scene, create_parent,
+    Failure, MARKER, bake_bundle_probes, canonical_project, check_boot_scene, create_parent,
     executable_from_messages, export_failed, output_io, resolve_out, shipped_line, write_export,
     write_file,
 };
@@ -31,6 +34,7 @@ pub(super) fn export(out: &Path, project: &Path, zip: bool) -> Result<(), Failur
     // adds; `resolve_out` compares canonical paths.
     let project = plain(&canonical);
     let manifest = manifest::load(&project)?;
+    check_name(&manifest.name)?;
     let icon = manifest
         .windows
         .as_ref()
@@ -38,6 +42,7 @@ pub(super) fn export(out: &Path, project: &Path, zip: bool) -> Result<(), Failur
         .map(|icon| load_icon(&project, icon))
         .transpose()?;
     let out = plain(&resolve_out(out, &canonical)?);
+    let zip_path = zip.then(|| zip_target(&out)).transpose()?;
     host_check(&project)?;
     let cook = crate::cook::CookRequest {
         enabled: true,
@@ -81,10 +86,7 @@ pub(super) fn export(out: &Path, project: &Path, zip: bool) -> Result<(), Failur
         out.display(),
         bytes as f64 / 1e6
     );
-    if zip {
-        let mut zip_path = out.clone().into_os_string();
-        zip_path.push(".zip");
-        let zip_path = PathBuf::from(zip_path);
+    if let Some(zip_path) = zip_path {
         let files = bundle_files(&out, &exe)?;
         let bytes = write_zip(&out, &manifest.name, &files, &zip_path)?;
         println!(
@@ -94,6 +96,42 @@ pub(super) fn export(out: &Path, project: &Path, zip: bool) -> Result<(), Failur
         );
     }
     Ok(())
+}
+
+/// Refuses a manifest name Win32 reads as a device. `manifest::load` already limits the name to
+/// ASCII letters, digits, `_` and `-`.
+fn check_name(name: &str) -> Result<(), Diagnostic> {
+    if !paths::is_reserved_device(name) {
+        return Ok(());
+    }
+    Err(Diagnostic::new(
+        MANIFEST_INVALID,
+        format!(
+            "`name`: `{name}` is a reserved Windows device name; the exe and the save folder cannot \
+             use it"
+        ),
+    )
+    .with_help("rename the game in ludion.toml"))
+}
+
+/// `<out>.zip`. An existing one is replaced only when `out` is a previous export, so this runs
+/// before the export writes its own marker.
+fn zip_target(out: &Path) -> Result<PathBuf, Diagnostic> {
+    let mut zip = out.as_os_str().to_owned();
+    zip.push(".zip");
+    let zip = PathBuf::from(zip);
+    if zip.exists() && !out.join(MARKER).exists() {
+        return Err(Diagnostic::new(
+            EXPORT_FLAGS_INVALID,
+            format!(
+                "`--zip` would replace `{}`, and `{}` is not a previous export",
+                zip.display(),
+                out.display()
+            ),
+        )
+        .with_help("move or delete `<out>.zip`, or pick another `--out`"));
+    }
+    Ok(zip)
 }
 
 /// `path` without the verbatim prefix of a drive path (`\\?\C:\…`); any other path unchanged.
@@ -310,16 +348,15 @@ fn write_player(
             "move the project to a path Cargo's manifest can name",
         )
     })?;
-    // `{{name}}` first: the later values are paths and specs, which are not substituted again.
+    // The package first: the later values are paths and specs, which are not substituted again.
     let manifest = CARGO_TEMPLATE
-        .replace("{{name}}", name)
         .replace("{{package}}", &game.package)
         .replace("{{game_path}}", &toml_string(game_path))
         .replace("{{ludion_dep}}", &game.ludion_dep);
     write_file(&dir.join("Cargo.toml"), &manifest)?;
     write_file(
         &dir.join("main.rs"),
-        &MAIN_TEMPLATE.replace("{{name}}", name),
+        &MAIN_TEMPLATE.replace("{{name}}", &format!("{name:?}")),
     )?;
     write_file(&dir.join("build.rs"), BUILD_SCRIPT)?;
     let res = dir.join("icon.res");
@@ -524,22 +561,24 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         let game = read(dependency(json!({ "path": r"D:\engine\ludion" }))).unwrap();
         std::fs::write(root.join("icon.res"), "an earlier export's").unwrap();
-        write_player(&root, Path::new(r"D:\games\demo"), "demo", &game, None).unwrap();
+        write_player(&root, Path::new(r"D:\games\demo"), "2048", &game, None).unwrap();
         assert!(!root.join("icon.res").exists(), "a stale icon.res stayed");
         assert!(root.join("build.rs").is_file());
         let demo = Path::new(r"D:\games\demo");
-        write_player(&root, demo, "demo", &game, Some(b"res")).unwrap();
+        write_player(&root, demo, "2048", &game, Some(b"res")).unwrap();
         assert_eq!(std::fs::read(root.join("icon.res")).unwrap(), b"res");
         let manifest = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
         let main = std::fs::read_to_string(root.join("main.rs")).unwrap();
         assert!(!manifest.contains("{{") && !main.contains("{{name}}"));
+        assert!(!manifest.contains("2048"), "{manifest}");
         let manifest: toml::Table = toml::from_str(&manifest).unwrap();
-        assert_eq!(manifest["bin"][0]["name"].as_str(), Some("demo-player"));
+        assert_eq!(manifest["package"]["name"].as_str(), Some("ludion-player"));
+        assert_eq!(manifest["bin"][0]["name"].as_str(), Some("ludion-player"));
         assert_eq!(
             manifest["dependencies"]["game"]["path"].as_str(),
             Some(r"D:\games\demo")
         );
-        assert!(main.contains(r#".join("demo")"#), "{main}");
+        assert!(main.contains(r#".join("2048")"#), "{main}");
         let _ = std::fs::remove_dir_all(&root);
     }
 

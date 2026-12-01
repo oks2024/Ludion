@@ -3,7 +3,7 @@
 # The player builds with cargo's default release profile: this is a workspace of its own, so the
 # game workspace's `[profile.*]` tables do not reach it.
 [package]
-name = "{{name}}-player"
+name = "ludion-player"
 version = "0.0.0"
 edition = "2024"
 publish = false
@@ -12,9 +12,10 @@ build = "build.rs"
 # Standalone: it sits under the game's target directory.
 [workspace]
 
-# Not `{{name}}`: the player shares the game's target directory, where that name is the game's bin.
+# A fixed name: the player shares the game's target directory, so it must not take the game bin's
+# name, and Cargo refuses some project names (one starting with a digit or `-`).
 [[bin]]
-name = "{{name}}-player"
+name = "ludion-player"
 path = "main.rs"
 
 [dependencies]

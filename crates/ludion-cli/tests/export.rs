@@ -238,6 +238,39 @@ fn a_windows_export_refuses_a_folder_that_is_not_an_export() {
     assert!(out.join("notes.txt").exists());
 }
 
+#[test]
+fn a_windows_export_refuses_a_device_name_before_building() {
+    for name in ["con", "Com1"] {
+        let game = project(
+            &format!("export_windows_device_{name}"),
+            &format!("name = \"{name}\"\ndefault_scene = \"scenes/main.yaml\"\n"),
+        );
+        let out = game.parent().unwrap().join("out");
+        let output = export_windows(&game, &out, &[]);
+        assert!(!output.status.success(), "{name}");
+        let err = stderr(&output);
+        let reason = format!("`{name}` is a reserved Windows device name");
+        for part in ["L0023", reason.as_str(), "rename the game in ludion.toml"] {
+            assert!(err.contains(part), "no `{part}`: {err}");
+        }
+        assert!(!out.exists());
+    }
+}
+
+#[test]
+fn zip_does_not_replace_an_archive_no_export_wrote() {
+    let game = project("export_windows_zip_occupied", GOOD);
+    let out = game.parent().unwrap().join("out");
+    let zip = game.parent().unwrap().join("out.zip");
+    fs::write(&zip, "keep me").unwrap();
+    let output = export_windows(&game, &out, &["--zip"]);
+    assert!(!output.status.success());
+    let err = stderr(&output);
+    assert!(err.contains("L0024") && err.contains("out.zip"), "{err}");
+    assert_eq!(fs::read_to_string(&zip).unwrap(), "keep me");
+    assert!(!out.exists());
+}
+
 /// Past the manifest the outcome depends on the host (`L0022` off Windows, else the first build
 /// step, which this project has no crate for); on neither does it ask for `[ios]`.
 #[test]
