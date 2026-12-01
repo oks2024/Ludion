@@ -14,6 +14,8 @@
 // `shadowed` or `backlight` it takes `shade_billboard_shadowed`: one shadow tap per light and a forward-
 // scatter lobe.
 //
+// Tiles and splash cells outside the camera frustum drop out ahead of their hashes, map loads and shading.
+//
 // After the streaks the same draw carries the splash instances (`splash_vertex`): rings and droplets on
 // the tops the occlusion map finds, through the same fragment stages.
 //
@@ -49,6 +51,10 @@ struct RainParams {
     splash: vec4<f32>,
     // x = the shadowed flag (0 or 1), y = backlight, z = the medium's anisotropy `g`, w unused.
     shade: vec4<f32>,
+    // The camera frustum's inward planes `(n, d)`, taken from the frame's view-projection.
+    cull_planes: array<vec4<f32>, 6>,
+    // x = how far past a box the geometry drawn for it reaches (m), y = the cull flag (0 or 1), zw unused.
+    cull: vec4<f32>,
 };
 
 @group(3) @binding(0) var<uniform> rain: RainParams;
@@ -73,7 +79,32 @@ fn rain_shade(p: vec3<f32>, frag: vec2<f32>) -> vec3<f32> {
     return shade_two_sided(p, cam - p, frag);
 }
 
-fn rain_vertex(vi: u32, ii: u32) -> RainVert {
+const OFF_SCREEN = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+
+// Whether the box `[lo, hi]`, grown by the cull margin, touches the camera frustum. A culled instance's
+// quad lies wholly outside one plane, so it drew nothing. The CPU twin is `rain_tile_kept` (`rain.rs`).
+fn rain_in_frustum(lo: vec3<f32>, hi: vec3<f32>) -> bool {
+    if (rain.cull.y < 0.5) {
+        return true;
+    }
+    for (var p = 0; p < 6; p++) {
+        let plane = rain.cull_planes[p];
+        let far = select(lo, hi, plane.xyz >= vec3<f32>(0.0));
+        if (dot(plane.xyz, far) + plane.w < -rain.cull.x) {
+            return false;
+        }
+    }
+    return true;
+}
+
+fn culled_vert() -> RainVert {
+    var out: RainVert;
+    out.clip = OFF_SCREEN;
+    return out;
+}
+
+// `shade: false` leaves the colour unlit, for the transparent layer, which reads only alpha.
+fn rain_vertex(vi: u32, ii: u32, shade: bool) -> RainVert {
     let per_tile = rain.counts.z;
     let tile_index = ii / per_tile;
     let k = ii % per_tile;
@@ -83,6 +114,10 @@ fn rain_vertex(vi: u32, ii: u32) -> RainVert {
         i32(tile_index / (nxz * nxz)),
         i32((tile_index / nxz) % nxz),
     );
+    let tile_lo = vec3<f32>(tile) * rain.shape.x;
+    if (!rain_in_frustum(tile_lo, tile_lo + vec3<f32>(rain.shape.x))) {
+        return culled_vert();
+    }
 
     var h = pcg(rain.counts.w);
     h = pcg(h ^ bitcast<u32>(tile.x));
@@ -144,7 +179,7 @@ fn rain_vertex(vi: u32, ii: u32) -> RainVert {
     );
     out.local = corner;
     var rgb = rain.color.rgb;
-    if (rain.shape.w > 0.5) {
+    if (rain.shape.w > 0.5 && shade) {
         let c = camera.view_proj * vec4<f32>(pos, 1.0);
         let ndc = c.xy / max(abs(c.w), 1e-4);
         let frag = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5) / lights.grid.xy;
@@ -163,9 +198,12 @@ const SPLASH_CELL: f32 = 0.5;
 const SPLASH_SLOT: f32 = 0.16;
 const SPLASH_REACH: f32 = 12.0;
 const SPLASH_DROP_SPEED: f32 = 1.2;
-const OFF_SCREEN = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+// How far a splash's ring and droplet centres stray from its origin on x and z, rounded up (m).
+const SPLASH_SPREAD: f32 = 0.3;
+// How far above the band the occlusion map sees casters: `rain.rs::RAIN_OCCLUDER_REACH`.
+const RAIN_OCCLUDER_REACH: f32 = 64.0;
 
-fn splash_vertex(vi: u32, si: u32) -> RainVert {
+fn splash_vertex(vi: u32, si: u32, shade: bool) -> RainVert {
     let s = si / 5u;
     let part = si % 5u;
     let n = u32(rain.splash_grid.z);
@@ -184,9 +222,20 @@ fn splash_vertex(vi: u32, si: u32) -> RainVert {
         (f32(cell.y) + unit_hash(pcg(hs + 3u))) * SPLASH_CELL,
     );
 
+    // Out before the map loads and the shading: no splash this slot, past the fade, or the whole
+    // column its top can stand in is out of view.
+    let radius = rain.shape.z;
+    let cam = camera.cam_pos.xyz;
+    let reach = min(radius, SPLASH_REACH);
+    let fade = 1.0 - smoothstep(0.85 * reach, reach, length(o - cam.xz));
+    let column_lo = vec3<f32>(o.x - SPLASH_SPREAD, cam.y + rain.band.x, o.y - SPLASH_SPREAD);
+    let column_hi = vec3<f32>(o.x + SPLASH_SPREAD, cam.y + rain.band.y + RAIN_OCCLUDER_REACH, o.y + SPLASH_SPREAD);
+    if (!present || !(fade > 0.0) || !rain_in_frustum(column_lo, column_hi)) {
+        return culled_vert();
+    }
+
     // The top at the origin and one map texel along x and z: no splash off the map, over no caster, or
     // on a slope past 45 degrees.
-    let radius = rain.shape.z;
     let texel = 2.0 * radius / f32(textureDimensions(rain_occlusion).x);
     let c0 = occluder_top(rain.occ_view, rain_occlusion, vec3<f32>(o.x, 0.0, o.y));
     let cx = occluder_top(rain.occ_view, rain_occlusion, vec3<f32>(o.x + texel, 0.0, o.y));
@@ -196,9 +245,6 @@ fn splash_vertex(vi: u32, si: u32) -> RainVert {
     let flat_enough = abs(cx.x - c0.x) <= texel && abs(cz.x - c0.x) <= texel;
     let top = c0.x;
 
-    let cam = camera.cam_pos.xyz;
-    let reach = min(radius, SPLASH_REACH);
-    let fade = 1.0 - smoothstep(0.85 * reach, reach, length(o - cam.xz));
     let shown = present && on_map && flat_enough && fade > 0.0;
 
     let base = vec3<f32>(o.x, top, o.y);
@@ -236,7 +282,7 @@ fn splash_vertex(vi: u32, si: u32) -> RainVert {
     }
     out.clip = select(OFF_SCREEN, camera.view_proj * vec4<f32>(world, 1.0), shown);
     var rgb = rain.color.rgb;
-    if (rain.shape.w > 0.5 && shown) {
+    if (rain.shape.w > 0.5 && shown && shade) {
         let c = camera.view_proj * vec4<f32>(base, 1.0);
         let ndc = c.xy / max(abs(c.w), 1e-4);
         let frag = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5) / lights.grid.xy;
@@ -248,12 +294,12 @@ fn splash_vertex(vi: u32, si: u32) -> RainVert {
 }
 
 // Streak instances come first; the splash block follows at `splash_grid.w`.
-fn rain_dispatch(vi: u32, ii: u32) -> RainVert {
+fn rain_dispatch(vi: u32, ii: u32, shade: bool) -> RainVert {
     let first = u32(rain.splash_grid.w);
     if (ii >= first) {
-        return splash_vertex(vi, ii - first);
+        return splash_vertex(vi, ii - first, shade);
     }
-    return rain_vertex(vi, ii);
+    return rain_vertex(vi, ii, shade);
 }
 
 // A splash ring: a thin circle at 0.75 of the quad's half-size.
@@ -292,7 +338,7 @@ struct VsOut {
 
 @vertex
 fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VsOut {
-    let v = rain_dispatch(vi, ii);
+    let v = rain_dispatch(vi, ii, true);
     var out: VsOut;
     out.clip = v.clip;
     out.local = v.local;
@@ -320,7 +366,7 @@ struct DepthOut {
 
 @vertex
 fn vs_depth(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> DepthOut {
-    let v = rain_dispatch(vi, ii);
+    let v = rain_dispatch(vi, ii, false);
     var out: DepthOut;
     out.clip = v.clip;
     out.local = v.local;

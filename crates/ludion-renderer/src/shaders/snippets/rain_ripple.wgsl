@@ -6,13 +6,17 @@
 // World xz is tiled in cells of RIPPLE_CELL metres. Each cell sends one ring per RIPPLE_PERIOD seconds from
 // a hashed origin inside it. A ring is `sin(k (d - r)) / k` (`k = 2 pi / RIPPLE_WAVELENGTH`, so the crest
 // slope equals its amplitude) under a smooth window of half-width RIPPLE_WINDOW, faded by `(1 - age)^2`.
-// A ring reaches under a cell's width, so the 3x3 cells around a point hold every ring that touches it.
+// A ring reaches under a cell's width, so the 3x3 cells around a point hold every ring that touches it, and
+// on each axis the far neighbour only does when the point is within RIPPLE_REACH of that side: the loop
+// visits just those cells, in the 3x3 loop's order, so the sum keeps its bits.
 
 const RIPPLE_CELL: f32 = 0.35;
 const RIPPLE_PERIOD: f32 = 0.7;
 const RIPPLE_RADIUS: f32 = 0.16;
 const RIPPLE_WAVELENGTH: f32 = 0.05;
 const RIPPLE_WINDOW: f32 = 0.03;
+// RIPPLE_RADIUS + RIPPLE_WINDOW plus float slack; any larger value is still exact.
+const RIPPLE_REACH: f32 = RIPPLE_RADIUS + RIPPLE_WINDOW + 0.01;
 
 // One round of PCG: a cheap integer hash with good avalanche.
 fn pcg(v: u32) -> u32 {
@@ -31,8 +35,11 @@ fn ripple_slope(xz: vec2<f32>, time: f32, seed: u32) -> vec2<f32> {
     let cell = vec2<i32>(floor(xz / RIPPLE_CELL));
     let k = 6.283185307179586 / RIPPLE_WAVELENGTH;
     var sum = vec2<f32>(0.0);
-    for (var dj = -1; dj <= 1; dj++) {
-        for (var di = -1; di <= 1; di++) {
+    let o = xz - vec2<f32>(cell) * RIPPLE_CELL;
+    let lo = select(vec2<i32>(0), vec2<i32>(-1), o < vec2<f32>(RIPPLE_REACH));
+    let hi = select(vec2<i32>(0), vec2<i32>(1), o > vec2<f32>(RIPPLE_CELL - RIPPLE_REACH));
+    for (var dj = lo.y; dj <= hi.y; dj++) {
+        for (var di = lo.x; di <= hi.x; di++) {
             let i = cell.x + di;
             let j = cell.y + dj;
             var h = pcg(seed ^ 0x9e3779b9u);

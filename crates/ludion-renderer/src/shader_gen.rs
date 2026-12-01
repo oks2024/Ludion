@@ -1034,8 +1034,10 @@ pub struct RainParams {
     pub splash_grid: [i32; 4],
     pub splash: [f32; 4],
     pub shade: [f32; 4],
+    pub cull_planes: [[f32; 4]; 6],
+    pub cull: [f32; 4],
 }
-const _: () = assert!(core::mem::size_of::<RainParams>() == 224);
+const _: () = assert!(core::mem::size_of::<RainParams>() == 336);
 const _: () = assert!(core::mem::offset_of!(RainParams, base) == 0);
 const _: () = assert!(core::mem::offset_of!(RainParams, counts) == 16);
 const _: () = assert!(core::mem::offset_of!(RainParams, shape) == 32);
@@ -1047,6 +1049,8 @@ const _: () = assert!(core::mem::offset_of!(RainParams, occ_view) == 112);
 const _: () = assert!(core::mem::offset_of!(RainParams, splash_grid) == 176);
 const _: () = assert!(core::mem::offset_of!(RainParams, splash) == 192);
 const _: () = assert!(core::mem::offset_of!(RainParams, shade) == 208);
+const _: () = assert!(core::mem::offset_of!(RainParams, cull_planes) == 224);
+const _: () = assert!(core::mem::offset_of!(RainParams, cull) == 320);
 
 /// WGSL `struct RecvDraw`.
 ///
@@ -4186,7 +4190,7 @@ pub fn create_rain_rain_occlusion_bgl(device: &wgpu::Device) -> wgpu::BindGroupL
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
                     has_dynamic_offset: false,
-                    min_binding_size: wgpu::BufferSize::new(224),
+                    min_binding_size: wgpu::BufferSize::new(336),
                 },
                 count: None,
             },

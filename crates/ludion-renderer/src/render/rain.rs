@@ -6,9 +6,11 @@ use super::{
     RecordedPass, Renderer, SHADOW_VIEW_BINDING, SHADOW_VIEW_GROUP, SUN_GROUP, ShaderId,
     depth_state, init_buffer, module, premultiplied_blend, shader_gen, skin_bind_group,
 };
+use crate::cull::Frustum;
 use crate::graph::FrameSize;
 use crate::rain::{
-    RainData, occlusion_view, rain_draw_per_tile, rain_layout, splash_layout, splash_probability,
+    RainData, occlusion_view, rain_cull_margin, rain_draw_per_tile, rain_layout, splash_layout,
+    splash_probability,
 };
 use crate::scene::RenderScene;
 use ludion_core::math::glam::Vec3;
@@ -110,6 +112,9 @@ impl Renderer {
         let occlusion_view = occlusion_view(rain, scene.camera.position).to_cols_array_2d();
         let proj_y = scene.camera.projection.y_axis.y.abs().max(1e-6);
         let pixel = 2.0 / (proj_y * size.render.1.max(1) as f32);
+        // The matrix of the same scene's camera uniform, so each view culls by its own frustum.
+        let cull_planes = Frustum::from_view_proj(scene.depth_view_proj()).planes();
+        let culls = cull_planes.iter().all(|p| p.is_finite());
         let params = shader_gen::RainParams {
             base: [layout.base.x, layout.base.y, layout.base.z, 0],
             counts: [layout.n_xz, layout.n_y, layout.per_tile, rain.seed],
@@ -140,6 +145,13 @@ impl Renderer {
                 if rain.shadowed { 1.0 } else { 0.0 },
                 rain.backlight,
                 scene.post.unwrap_or_default().fog_anisotropy,
+                0.0,
+            ],
+            cull_planes: cull_planes.map(|p| p.to_array()),
+            cull: [
+                rain_cull_margin(rain, pixel),
+                if culls { 1.0 } else { 0.0 },
+                0.0,
                 0.0,
             ],
         };

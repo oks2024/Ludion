@@ -150,6 +150,48 @@ pub fn occlusion_view(rain: &RainData, cam: Vec3) -> Mat4 {
     proj * view
 }
 
+/// The rain's largest quad extent past the box its instance is culled by, in metres: half the longest
+/// streak, the widest pixel-floored width and a slack. `pixel` is the world size of one output pixel
+/// at distance 1. It also covers the splash droplets' quads, whose centres stay inside their column.
+pub fn rain_cull_margin(rain: &RainData, pixel: f32) -> f32 {
+    // A splash droplet never moves faster than this.
+    const SPLASH_QUAD_SPEED: f32 = 1.5;
+    let gust = 1.0 + rain.gust.abs();
+    let speed = Vec3::new(
+        rain.wind[0].abs() * gust,
+        rain.fall_speed[0].abs().max(rain.fall_speed[1].abs()),
+        rain.wind[2].abs() * gust,
+    )
+    .length()
+    .max(SPLASH_QUAD_SPEED);
+    // No drop or splash of the block is farther from the eye than this.
+    let across = (rain.radius + 2.0 * rain.cell) * std::f32::consts::SQRT_2;
+    let up = rain.height[0]
+        .abs()
+        .max(rain.height[1].abs() + RAIN_OCCLUDER_REACH)
+        + 2.0 * rain.cell;
+    let reach = Vec2::new(across, up).length();
+    0.5 * speed * (rain.streak / 60.0).abs() + rain.drop_width.max(pixel * reach.max(1.0)) + 0.05
+}
+
+/// Whether tile `tile`'s box, grown by `margin`, touches the frustum of the inward planes `(n, d)`:
+/// the CPU twin of `rain.wgsl`'s tile test.
+#[cfg(test)]
+pub(crate) fn rain_tile_kept(
+    planes: &[ludion_core::math::glam::Vec4; 6],
+    tile: IVec3,
+    cell: f32,
+    margin: f32,
+) -> bool {
+    let lo = tile.as_vec3() * cell;
+    let hi = lo + Vec3::splat(cell);
+    planes.iter().all(|p| {
+        let n = p.truncate();
+        let far = Vec3::select(n.cmpge(Vec3::ZERO), hi, lo);
+        n.dot(far) + p.w >= -margin
+    })
+}
+
 /// The world height of the surface a stored map `depth` means: the CPU twin of the shader's inverse.
 /// A straight-down orthographic depth is affine in height, so the matrix's `y` column and translation
 /// invert it with no unprojection.
@@ -192,19 +234,26 @@ pub const RIPPLE_RADIUS: f32 = 0.16;
 pub const RIPPLE_WAVELENGTH: f32 = 0.05;
 /// Half-width of the band around a ring's radius where it has any height, in metres.
 pub const RIPPLE_WINDOW: f32 = 0.03;
+/// How near a cell side a point must be for the neighbour past it to hold a ring that touches it:
+/// `RIPPLE_RADIUS + RIPPLE_WINDOW` plus float slack.
+const RIPPLE_REACH: f32 = RIPPLE_RADIUS + RIPPLE_WINDOW + 0.01;
 
 /// The slope of the ripple height field at world `xz`, `rain_ripple.wgsl`'s `ripple_slope`. Each cell of
 /// [`RIPPLE_CELL`] sends one ring per [`RIPPLE_PERIOD`] from a hashed origin inside it; the ring is
 /// `sin(k (d - r)) / k` (`k = 2 pi / RIPPLE_WAVELENGTH`, so its crest slope is the amplitude) under a smooth
 /// window of half-width [`RIPPLE_WINDOW`] and a `(1 - age)^2` fade. A ring reaches at most
 /// `RIPPLE_RADIUS + RIPPLE_WINDOW` from its origin, under a cell's width, so the 3x3 cells around a point
-/// hold every ring that touches it and the field has no seam. A pure function of `(xz, time, seed)`.
+/// hold every ring that touches it and the field has no seam; the loop visits only those whose ring can
+/// reach, in the 3x3 order. A pure function of `(xz, time, seed)`.
 pub fn ripple_slope(xz: Vec2, time: f32, seed: u32) -> Vec2 {
     let cell = (xz / RIPPLE_CELL).floor();
     let k = std::f32::consts::TAU / RIPPLE_WAVELENGTH;
     let mut sum = Vec2::ZERO;
-    for dj in -1..=1 {
-        for di in -1..=1 {
+    let o = xz - cell * RIPPLE_CELL;
+    let lo = |o: f32| if o < RIPPLE_REACH { -1 } else { 0 };
+    let hi = |o: f32| if o > RIPPLE_CELL - RIPPLE_REACH { 1 } else { 0 };
+    for dj in lo(o.y)..=hi(o.y) {
+        for di in lo(o.x)..=hi(o.x) {
             let i = cell.x as i32 + di;
             let j = cell.y as i32 + dj;
             let mut h = pcg(seed ^ 0x9e37_79b9);
@@ -338,6 +387,7 @@ pub fn drop_state(rain: &RainData, tile: IVec3, k: u32) -> (Vec3, Vec3) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cull::Frustum;
 
     /// One PCG round of 0, computed independently of this file.
     const PCG_OF_ZERO: u32 = 129_708_002;
@@ -469,6 +519,197 @@ mod tests {
             ripple_slope(Vec2::new(1.0, 2.0), 0.2, 1),
             ripple_slope(Vec2::new(1.0, 2.0), 0.2, 1)
         );
+    }
+
+    /// The whole neighbourhood: the reference the windowed loop must equal bit for bit.
+    fn ripple_slope_3x3(xz: Vec2, time: f32, seed: u32) -> Vec2 {
+        let cell = (xz / RIPPLE_CELL).floor();
+        let k = std::f32::consts::TAU / RIPPLE_WAVELENGTH;
+        let mut sum = Vec2::ZERO;
+        for dj in -1..=1 {
+            for di in -1..=1 {
+                let i = cell.x as i32 + di;
+                let j = cell.y as i32 + dj;
+                let mut h = pcg(seed ^ 0x9e37_79b9);
+                h = pcg(h ^ i as u32);
+                h = pcg(h ^ j as u32);
+                let phase = unit_hash(pcg(h.wrapping_add(1)));
+                let origin = Vec2::new(
+                    (i as f32 + unit_hash(pcg(h.wrapping_add(2)))) * RIPPLE_CELL,
+                    (j as f32 + unit_hash(pcg(h.wrapping_add(3)))) * RIPPLE_CELL,
+                );
+                let age = fract(time / RIPPLE_PERIOD + phase);
+                let delta = xz - origin;
+                let d = delta.length();
+                let x = d - age * RIPPLE_RADIUS;
+                let u = x / RIPPLE_WINDOW;
+                if u.abs() < 1.0 && d > 1.0e-6 {
+                    let window = (1.0 - u * u) * (1.0 - u * u);
+                    let fade = (1.0 - age) * (1.0 - age);
+                    let slope = ludion_core::math::cos(k * x) * window * fade;
+                    sum += delta / d * slope;
+                }
+            }
+        }
+        sum
+    }
+
+    #[test]
+    fn ripple_window_equals_the_full_neighbourhood() {
+        // A grid over a few cells on both sides of zero, near and far from the origin, plus points on
+        // and just beside every cell side and window threshold.
+        let mut axis: Vec<f32> = (0..150).map(|n| -0.74 + 0.00993 * n as f32).collect();
+        for cell in -3..4 {
+            for offset in [0.0, RIPPLE_REACH, RIPPLE_CELL - RIPPLE_REACH] {
+                let at = cell as f32 * RIPPLE_CELL + offset;
+                axis.extend([at - 1.0e-4, at, at + 1.0e-4]);
+            }
+        }
+        let mut lit = 0u32;
+        for origin in [Vec2::ZERO, Vec2::new(-213.4, 877.1)] {
+            for (time, seed) in [(0.0, 0), (0.31, 9), (1.77, 9), (12.5, 0xdead_beef)] {
+                for &z in &axis {
+                    for &x in &axis {
+                        let p = origin + Vec2::new(x, z);
+                        let a = ripple_slope(p, time, seed);
+                        let b = ripple_slope_3x3(p, time, seed);
+                        assert_eq!(
+                            a.to_array().map(f32::to_bits),
+                            b.to_array().map(f32::to_bits),
+                            "{p} t={time} seed={seed}: {a} vs {b}"
+                        );
+                        lit += u32::from(b != Vec2::ZERO);
+                    }
+                }
+            }
+        }
+        assert!(lit > 1000, "the points cross rings: {lit}");
+    }
+
+    /// The world corners and centre of one drop's quad, `rain_vertex`'s arithmetic.
+    fn drop_quad(
+        rain: &RainData,
+        tile: IVec3,
+        k: u32,
+        eye: Vec3,
+        forward: Option<Vec3>,
+        pixel: f32,
+    ) -> [Vec3; 5] {
+        let (pos, vel) = drop_state(rain, tile, k);
+        let to_pos = pos - eye;
+        let view_dir = forward.unwrap_or(to_pos);
+        let axis = vel.normalize();
+        let side = axis.cross(view_dir);
+        let side = if side.length() > 1e-4 {
+            side / side.length()
+        } else {
+            Vec3::X
+        };
+        let dist = if forward.is_some() {
+            1.0
+        } else {
+            to_pos.length()
+        };
+        let width = rain.drop_width.max(pixel * dist);
+        let half_len = 0.5 * vel.length() * rain.streak / 60.0;
+        let at = |x: f32, y: f32| pos + axis * (y * half_len) + side * (x * 0.5 * width);
+        [
+            pos,
+            at(-1.0, -1.0),
+            at(1.0, -1.0),
+            at(-1.0, 1.0),
+            at(1.0, 1.0),
+        ]
+    }
+
+    #[test]
+    fn tile_cull_keeps_every_visible_drop() {
+        assert!(
+            include_str!("shaders/rain.wgsl").contains(&format!(
+                "const RAIN_OCCLUDER_REACH: f32 = {RAIN_OCCLUDER_REACH:.1};"
+            )),
+            "the shader's copy of the occluder reach"
+        );
+        let eye = Vec3::new(3.7, 1.6, -9.2);
+        let windy = RainData {
+            wind: [6.0, 0.0, -3.0],
+            streak: 3.0,
+            drop_width: 0.03,
+            per_tile: 24,
+            time_s: 811.3,
+            ..rain()
+        };
+        let still = RainData {
+            per_tile: 24,
+            ..rain()
+        };
+        let perspective = Mat4::perspective_rh(50f32.to_radians(), 16.0 / 9.0, 0.1, 200.0);
+        let ortho = Mat4::orthographic_rh(-8.0, 8.0, -4.5, 4.5, 0.1, 60.0);
+        let mut visible = 0u32;
+        for r in [still, windy] {
+            let layout = rain_layout(&r, eye);
+            for (projection, is_ortho) in [(perspective, false), (ortho, true)] {
+                for yaw in 0..8 {
+                    for pitch in [-1.3f32, -0.35, 0.0, 0.6, 1.4] {
+                        let yaw = yaw as f32 * std::f32::consts::FRAC_PI_4 + 0.1;
+                        let forward = Vec3::new(
+                            yaw.sin() * pitch.cos(),
+                            pitch.sin(),
+                            -yaw.cos() * pitch.cos(),
+                        );
+                        let view_proj = projection * Mat4::look_to_rh(eye, forward, Vec3::Y);
+                        let planes = Frustum::from_view_proj(view_proj).planes();
+                        let pixel = 2.0 / (projection.y_axis.y.abs() * 1080.0);
+                        let margin = rain_cull_margin(&r, pixel);
+                        let ortho_forward = is_ortho.then_some(forward);
+                        for l in 0..layout.n_y as i32 {
+                            for j in 0..layout.n_xz as i32 {
+                                for i in 0..layout.n_xz as i32 {
+                                    let tile = layout.base + IVec3::new(i, l, j);
+                                    if rain_tile_kept(&planes, tile, r.cell, margin) {
+                                        continue;
+                                    }
+                                    for k in 0..r.per_tile {
+                                        for p in drop_quad(&r, tile, k, eye, ortho_forward, pixel) {
+                                            let c = view_proj * p.extend(1.0);
+                                            let inside = c.w > 0.0
+                                                && c.x.abs() <= c.w
+                                                && c.y.abs() <= c.w
+                                                && (0.0..=c.w).contains(&c.z);
+                                            assert!(!inside, "culled {tile} drop {k} shows {p}");
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        for l in 0..layout.n_y as i32 {
+                            let tile = layout.base + IVec3::new(layout.n_xz as i32 / 2, l, 0);
+                            for k in 0..r.per_tile {
+                                let c = view_proj * drop_position(&r, tile, k).extend(1.0);
+                                visible += u32::from(c.w > 0.0 && c.x.abs() <= c.w);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(visible > 0, "the sweep sees drops");
+
+        // A level default camera keeps under half the tiles.
+        let layout = rain_layout(&still, eye);
+        let view_proj = perspective * Mat4::look_to_rh(eye, -Vec3::Z, Vec3::Y);
+        let planes = Frustum::from_view_proj(view_proj).planes();
+        let margin = rain_cull_margin(&still, 2.0 / (perspective.y_axis.y * 1080.0));
+        let total = layout.n_xz * layout.n_xz * layout.n_y;
+        let kept = (0..total)
+            .filter(|&t| {
+                let n = layout.n_xz;
+                let tile = layout.base
+                    + IVec3::new((t % n) as i32, (t / (n * n)) as i32, ((t / n) % n) as i32);
+                rain_tile_kept(&planes, tile, still.cell, margin)
+            })
+            .count() as u32;
+        assert!(kept > 0 && kept * 2 <= total, "kept {kept} of {total}");
     }
 
     /// The field is continuous across every cell edge: the 3x3 neighbourhood leaves no seam.
