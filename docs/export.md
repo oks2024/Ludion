@@ -1,12 +1,12 @@
 ---
-description: ludion export: a game as an Xcode project for iOS or its simulator, the manifest keys
+description: ludion export: a game as an Xcode project for iOS or a Windows player, the manifest keys
 ---
 
-# Exporting to iOS
+# Exporting a game
 
-**Scope:** turning a game project into an Xcode project folder with `ludion export`. What the game
-hosts and how it starts is `ludion docs running`; the manifest's other fields are
-`ludion docs project-anatomy`.
+**Scope:** turning a game project into a shippable folder with `ludion export`: an Xcode project for
+iOS (every section but [Windows](#windows)) or a Windows player. What the game hosts and how it
+starts is `ludion docs running`; the manifest's other fields are `ludion docs project-anatomy`.
 
 ## The loop
 
@@ -91,6 +91,35 @@ everything else, including `build/` and Xcode's user data inside the project:
 - **The game's host binary builds and runs `--check-scene` before the iOS build.** A default scene
   that disagrees with the builder's (`L0038`), is missing or does not validate is refused on the
   desktop, not on the device. The project needs a `[[bin]]` (`ludion new` writes one).
+
+## Windows
+
+```
+ludion export --target windows --out ../mygame-windows   # from the project dir
+```
+
+| Path | Holds |
+| --- | --- |
+| `<name>.exe` | The release player, `ludion::launch` with the `window` feature and no console. |
+| `content/` | The same content as iOS's, with the cooked `desktop` maps; probes are baked at `full`. |
+
+- **Roots:** content is `content/` beside the exe, whatever the working directory. Saves go under
+  `%LOCALAPPDATA%\<name>` (the temp directory when unset).
+- **The log:** the player's stdout, stderr and panics go to `%LOCALAPPDATA%\<name>\player.log`,
+  rewritten each launch. A player that closes at once says why there.
+- **The game's library exports `pub fn game() -> EngineBuilder`** (`ludion new` writes it) and
+  depends on `ludion` by path or version.
+- **The listener follows the game's dependency.** One that enables `wire` (default features, or
+  listed) makes the player listen on loopback `127.0.0.1:9411`, as `ludion::launch` documents; the
+  export prints a note naming that `Cargo.toml`. A scaffold's (`default-features = false`) ships with
+  no listener.
+- **The export owns the player.** It is a generated Cargo project in
+  `<target>/ludion-export/<name>-windows/`, rewritten every export and seeded with the game's
+  `Cargo.lock`. It builds with cargo's default release profile, not the game workspace's.
+- **It builds on a Windows host with the MSVC toolchain** (`L0022` otherwise).
+  `--debug`, `--run`, `--replay` and app arguments are refused (`L0024`).
+- `--out` and the `.ludion-export` marker follow the rules above; the marker lists `<name>.exe`.
+  `[ios]` is not needed. There is no installer or icon yet.
 
 ## Gotchas
 

@@ -105,14 +105,16 @@ test-group = 'wall-clock'
 
 # `ludion-cli::new` runs `cargo test` over a freshly scaffolded project and `ludion-cli::dev` drives
 # the `ludion dev` hot-reload supervisor through several rebuilds; `ludion-cli::phase7` and
-# `ludion-mcp::integration` each `cargo build` a binary they then spawn. All four take cargo's build
-# lock. This entry precedes the GPU one on purpose: `new` and `phase7` also render, and the build
-# lock is the stricter constraint.
+# `ludion-mcp::integration` each `cargo build` a binary they then spawn, and the `#[ignore]`d
+# `ludion-cli::export_windows` builds a scaffold's release player. All take cargo's build lock. This
+# entry precedes the GPU one on purpose: `new`, `phase7` and `export_windows` also put a device up,
+# and the build lock is the stricter constraint.
 [[profile.default.overrides]]
 filter = """
     binary_id(=ludion-cli::dev)
   | binary_id(=ludion-cli::new)
   | binary_id(=ludion-cli::phase7)
+  | binary_id(=ludion-cli::export_windows)
   | binary_id(=ludion-mcp::integration)
 """
 test-group = 'cargo-build'

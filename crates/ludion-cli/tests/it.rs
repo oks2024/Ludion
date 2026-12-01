@@ -4,8 +4,9 @@
 //!
 //! A new test file must be declared below, or `scripts/lists-in-step.mjs` fails (with
 //! `autotests = false` an undeclared file would never compile). `dev`, `new` and `phase7` (the
-//! cargo-build group) and `profile_attach` (wall-clock deadlines) stay standalone binaries: under
-//! plain `cargo test` they would otherwise share a process with the GPU renders.
+//! cargo-build group, with the `#[ignore]`d `export_windows`) and `profile_attach` (wall-clock
+//! deadlines) stay standalone binaries: under plain `cargo test` they would otherwise share a
+//! process with the GPU renders.
 
 mod bake_probes;
 mod check_scene;

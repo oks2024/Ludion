@@ -1,6 +1,8 @@
-//! Implementation of `ludion export --target ios|ios-sim`.
+//! Implementation of `ludion export --target ios|ios-sim|windows`. The `windows` lane is
+//! [`windows`]; it shares the `--out` rules, the content selection, the marker and the probe bake
+//! with iOS.
 //!
-//! Emits a self-contained Xcode project folder for a Ludion game: the embedded template
+//! For iOS it emits a self-contained Xcode project folder for a Ludion game: the embedded template
 //! (`templates/ios/`) with its placeholders substituted, the game built as a static library, and the
 //! default scene's directory and every `[[import]]` tree (at its project-relative path, synced
 //! first) as bundle content. Plain Rust shelling out to `cargo` and `xcrun` — platform knowledge
@@ -18,6 +20,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 
 use clap::ValueEnum;
+use ludion_assets::cooked::CookTarget;
 use ludion_core::codes::code::{
     EXPORT_FAILED, EXPORT_FLAGS_INVALID, EXPORT_TOOLCHAIN_UNAVAILABLE, OUTPUT_IO,
     REFLECTION_PROBE_NOT_BUNDLED, SCENE_IO,
@@ -27,8 +30,10 @@ use ludion_core::diagnostics::Diagnostic;
 use ludion_engine::manifest::{self, Manifest};
 use ludion_engine::{ProbeBake, ProbeBakeReport, ProbeOutcome};
 
+mod windows;
+
 /// Marks a folder as ours, so a later export may overwrite it. Written before anything else.
-/// Lists the template files the export owns, one relative path per line.
+/// Lists the files the export's target owns, one relative path per line.
 const MARKER: &str = ".ludion-export";
 
 /// The default profile folder under the project root, which for the default scene is its directory.
@@ -36,10 +41,30 @@ const SAVE_DIR: &str = "save";
 
 /// A platform `ludion export` can target.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub enum IosTarget {
+pub enum ExportTarget {
     /// An iPhone or iPad.
     Ios,
     /// The iOS simulator on an Apple-silicon Mac.
+    IosSim,
+    /// A Windows player beside its content.
+    Windows,
+}
+
+impl ExportTarget {
+    /// The iOS half, `None` for a desktop target.
+    fn ios(self) -> Option<IosTarget> {
+        match self {
+            Self::Ios => Some(IosTarget::Ios),
+            Self::IosSim => Some(IosTarget::IosSim),
+            Self::Windows => None,
+        }
+    }
+}
+
+/// The iOS targets, which share the Xcode lane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum IosTarget {
+    Ios,
     IosSim,
 }
 
@@ -112,7 +137,7 @@ pub struct Options<'a> {
 ///
 /// Returns a non-zero exit for a flag combination, manifest or output folder it refuses, a missing
 /// toolchain (`L0022`), a failed build or simulator step, or a filesystem error.
-pub fn run(target: IosTarget, out: &Path, project: &Path, options: &Options) -> ExitCode {
+pub fn run(target: ExportTarget, out: &Path, project: &Path, options: &Options) -> ExitCode {
     match export(target, out, project, options) {
         Ok(()) => ExitCode::SUCCESS,
         Err(failure) => {
@@ -160,11 +185,26 @@ impl From<Diagnostic> for Failure {
 }
 
 /// The flag combinations that make no sense, before anything is read or built.
-fn check_flags(target: IosTarget, options: &Options) -> Result<(), Diagnostic> {
+fn check_flags(target: ExportTarget, options: &Options) -> Result<(), Diagnostic> {
     let refuse = |message: String, help: &str| {
         Err(Diagnostic::new(EXPORT_FLAGS_INVALID, message).with_help(help.to_string()))
     };
-    if options.run && target == IosTarget::Ios {
+    if target == ExportTarget::Windows {
+        let flags = [
+            (options.debug, "`--debug`"),
+            (options.run, "`--run`"),
+            (!options.replays.is_empty(), "`--replay`"),
+            (!options.app_args.is_empty(), "arguments after `--`"),
+        ];
+        return match flags.iter().find(|(given, _)| *given) {
+            Some((_, flag)) => refuse(
+                format!("`--target windows` ships the player only: it does not take {flag}"),
+                "`--debug`/`--run` are iOS-only; drop the flag",
+            ),
+            None => Ok(()),
+        };
+    }
+    if options.run && target == ExportTarget::Ios {
         return refuse(
             "`--run` supports `ios-sim` only".into(),
             "use `--target ios-sim --run`; for a device, open the exported project in Xcode",
@@ -210,16 +250,38 @@ fn check_flags(target: IosTarget, options: &Options) -> Result<(), Diagnostic> {
     Ok(())
 }
 
-fn export(target: IosTarget, out: &Path, project: &Path, options: &Options) -> Result<(), Failure> {
+fn export(
+    target: ExportTarget,
+    out: &Path,
+    project: &Path,
+    options: &Options,
+) -> Result<(), Failure> {
     check_flags(target, options)?;
-    let debug = options.debug;
-    let project = project.canonicalize().map_err(|err| {
+    match target.ios() {
+        Some(ios) => export_ios(ios, out, project, options),
+        None => windows::export(out, project),
+    }
+}
+
+/// `--project` as the absolute, symlink-free path [`resolve_out`] compares against.
+fn canonical_project(project: &Path) -> Result<PathBuf, Diagnostic> {
+    project.canonicalize().map_err(|err| {
         Diagnostic::new(
             SCENE_IO,
             format!("could not read `{}`: {err}", project.display()),
         )
         .with_help("check the project path (relative to the current directory) and permissions")
-    })?;
+    })
+}
+
+fn export_ios(
+    target: IosTarget,
+    out: &Path,
+    project: &Path,
+    options: &Options,
+) -> Result<(), Failure> {
+    let debug = options.debug;
+    let project = canonical_project(project)?;
     let manifest = manifest::load(&project)?;
     let substitutions = Substitutions {
         name: &manifest.name,
@@ -230,13 +292,13 @@ fn export(target: IosTarget, out: &Path, project: &Path, options: &Options) -> R
     toolchain(target)?;
     let cook = crate::cook::CookRequest {
         enabled: true,
-        extra_targets: vec![ludion_assets::cooked::CookTarget::Ios],
+        extra_targets: vec![CookTarget::Ios],
     };
     crate::sync::ensure_fresh(&project, &cook).map_err(Failure::Diagnostics)?;
     check_boot_scene(&project)?;
 
     let archive = build_staticlib(&project, target, debug)?;
-    let shipped = write_export(
+    let shipped = write_ios_export(
         &out,
         &project,
         &manifest,
@@ -244,33 +306,10 @@ fn export(target: IosTarget, out: &Path, project: &Path, options: &Options) -> R
         &archive,
         options.replays,
     )?;
-    let probes = bake_bundle_probes(&project, &manifest, &out.join("content"))?;
+    let quality = manifest.ios_quality()?.unwrap_or("full");
+    let probes = bake_bundle_probes(&project, &manifest, &out.join("content"), quality)?;
 
-    let mut line = format!(
-        "shipped {} cooked ios maps ({:.1} MB)",
-        shipped.maps,
-        shipped.bytes as f64 / 1e6
-    );
-    if probes.cubes > 0 {
-        line.push_str(&format!(
-            "; shipped {} probe cubes ({:.1} MB)",
-            probes.cubes,
-            probes.bytes as f64 / 1e6
-        ));
-    }
-    if shipped.uncooked > 0 {
-        line.push_str(&format!(
-            "; {} referenced maps not cooked load their PNG",
-            shipped.uncooked
-        ));
-    }
-    if shipped.unscanned > 0 {
-        line.push_str(&format!(
-            "; {} meshes could not be scanned, so their maps may be missing from the store",
-            shipped.unscanned
-        ));
-    }
-    println!("{line}");
+    println!("{}", shipped_line(&shipped, &probes, CookTarget::Ios));
     println!(
         "exported `{}` for {} to {}",
         manifest.name,
@@ -539,6 +578,7 @@ fn bake_bundle_probes(
     project: &Path,
     manifest: &Manifest,
     content_root: &Path,
+    quality: &str,
 ) -> Result<ProbesShipped, Failure> {
     let scene_dir = manifest
         .default_scene
@@ -548,8 +588,8 @@ fn bake_bundle_probes(
     if scenes.is_empty() {
         return Ok(ProbesShipped::default());
     }
-    // Explicit, so a developer's `LUDION_QUALITY` cannot leak in: the flag beats the environment.
-    let quality = manifest.ios_quality()?.unwrap_or("full");
+    // `quality` is passed even when it is the default, so a developer's `LUDION_QUALITY` cannot
+    // leak in: the flag beats the environment.
     let bin = build_host_bin(project)?;
     let mut baked = Vec::new();
     for scene in scenes {
@@ -691,13 +731,82 @@ fn executable_from_messages(stdout: &str) -> Option<PathBuf> {
         .next_back()
 }
 
-/// Lays the export folder down: the substituted template, the archive, the content, the marker.
-fn write_export(
+/// The export's closing summary of the maps and probes the content took.
+fn shipped_line(shipped: &Shipped, probes: &ProbesShipped, cook: CookTarget) -> String {
+    let mut line = format!(
+        "shipped {} cooked {} maps ({:.1} MB)",
+        shipped.maps,
+        cook.name(),
+        shipped.bytes as f64 / 1e6
+    );
+    if probes.cubes > 0 {
+        line.push_str(&format!(
+            "; shipped {} probe cubes ({:.1} MB)",
+            probes.cubes,
+            probes.bytes as f64 / 1e6
+        ));
+    }
+    if shipped.uncooked > 0 {
+        line.push_str(&format!(
+            "; {} referenced maps not cooked load their PNG",
+            shipped.uncooked
+        ));
+    }
+    if shipped.unscanned > 0 {
+        line.push_str(&format!(
+            "; {} meshes could not be scanned, so their maps may be missing from the store",
+            shipped.unscanned
+        ));
+    }
+    line
+}
+
+/// The iOS export folder: the substituted template and the archive, beside the shared content.
+fn write_ios_export(
     out: &Path,
     project: &Path,
     manifest: &Manifest,
     substitutions: &Substitutions,
     archive: &Path,
+    replays: &[PathBuf],
+) -> Result<Shipped, Diagnostic> {
+    let owned: Vec<String> = TEMPLATES
+        .iter()
+        .map(|t| substitutions.apply(t.rel_path))
+        .collect();
+    let write_owned = |out: &Path| {
+        for template in TEMPLATES {
+            write_file(
+                &out.join(substitutions.apply(template.rel_path)),
+                &substitutions.apply(template.body),
+            )?;
+        }
+        let archive_dst = out.join("Ludion/libgame.a");
+        create_parent(&archive_dst)?;
+        ludion_core::atomic::copy_atomic(archive, &archive_dst)
+            .map(|_| ())
+            .map_err(|err| output_io(format!("could not copy `{}`: {err}", archive.display())))
+    };
+    write_export(
+        out,
+        project,
+        manifest,
+        &owned,
+        write_owned,
+        CookTarget::Ios,
+        replays,
+    )
+}
+
+/// Lays an export folder down: the target's own files (`owned`, written by `write_owned`), the
+/// content with its `cook` maps, and the marker.
+fn write_export(
+    out: &Path,
+    project: &Path,
+    manifest: &Manifest,
+    owned: &[String],
+    write_owned: impl FnOnce(&Path) -> Result<(), Diagnostic>,
+    cook: CookTarget,
     replays: &[PathBuf],
 ) -> Result<Shipped, Diagnostic> {
     let scene_dir = manifest
@@ -715,13 +824,9 @@ fn write_export(
         ));
     }
 
-    let owned: Vec<String> = TEMPLATES
-        .iter()
-        .map(|t| substitutions.apply(t.rel_path))
-        .collect();
     let previous = read_marker(out)?;
     // A failure from here on leaves every file an earlier export wrote still listed.
-    let mut listed = owned.clone();
+    let mut listed = owned.to_vec();
     listed.extend(
         previous
             .iter()
@@ -731,17 +836,7 @@ fn write_export(
     listed.dedup();
     write_marker(out, &listed)?;
 
-    for template in TEMPLATES {
-        write_file(
-            &out.join(substitutions.apply(template.rel_path)),
-            &substitutions.apply(template.body),
-        )?;
-    }
-
-    let archive_dst = out.join("Ludion/libgame.a");
-    create_parent(&archive_dst)?;
-    ludion_core::atomic::copy_atomic(archive, &archive_dst)
-        .map_err(|err| output_io(format!("could not copy `{}`: {err}", archive.display())))?;
+    write_owned(out)?;
 
     let content_root = out.join("content");
     match std::fs::remove_dir_all(&content_root) {
@@ -805,7 +900,7 @@ fn write_export(
             copy_tree(&project.join(root), &content_root.join(root))?;
         }
     }
-    let shipped = ship_cooked(project, manifest, &content_root)?;
+    let shipped = ship_cooked(project, manifest, &content_root, cook)?;
     drop(locks);
     for replay in replays {
         let name = replay.file_name().expect("check_flags made it a file");
@@ -824,12 +919,12 @@ fn write_export(
             .map_err(|err| output_io(format!("could not copy `{}`: {err}", replay.display())))?;
     }
 
-    remove_stale(out, &previous, &owned);
-    write_marker(out, &owned)?;
+    remove_stale(out, &previous, owned);
+    write_marker(out, owned)?;
     Ok(shipped)
 }
 
-/// The template files an earlier export recorded; a missing marker lists none. A line that is
+/// The files an earlier export recorded; a missing marker lists none. A line that is
 /// absolute or leaves the folder is ignored, so an edited marker cannot reach outside it.
 fn read_marker(out: &Path) -> Result<Vec<PathBuf>, Diagnostic> {
     let text = match std::fs::read_to_string(out.join(MARKER)) {
@@ -911,7 +1006,7 @@ fn is_inside(path: &Path, dir: &Path) -> bool {
     })
 }
 
-/// What the bundle took from the `ios` cooked store.
+/// What the content took from the target's cooked store.
 #[derive(Debug, Default)]
 struct Shipped {
     maps: usize,
@@ -922,16 +1017,15 @@ struct Shipped {
     unscanned: usize,
 }
 
-/// Copies the `ios` store entries the import trees and `[cook] roots` reference into the bundle,
+/// Copies the `cook` store entries the import trees and `[cook] roots` reference into the bundle,
 /// beside the PNGs (the app's host finds the store from the bundled manifest). A missing entry is
 /// counted, not an error: that map falls back to its PNG.
 fn ship_cooked(
     project: &Path,
     manifest: &Manifest,
     content_root: &Path,
+    cook: CookTarget,
 ) -> Result<Shipped, Diagnostic> {
-    use ludion_assets::cooked::CookTarget;
-
     let mut shipped = Shipped::default();
     if manifest
         .cook
@@ -951,12 +1045,10 @@ fn ship_cooked(
         .iter()
         .map(|root| project.join(root))
         .collect();
-    let referenced = crate::cook::referenced_files(project, &trees, &roots, CookTarget::Ios);
+    let referenced = crate::cook::referenced_files(project, &trees, &roots, cook);
     shipped.unscanned = referenced.failed.len();
-    let store = crate::cook::store_dir(project, CookTarget::Ios);
-    let dst_dir = content_root
-        .join(".ludion/cooked")
-        .join(CookTarget::Ios.name());
+    let store = crate::cook::store_dir(project, cook);
+    let dst_dir = content_root.join(".ludion/cooked").join(cook.name());
     for name in &referenced.files {
         let src = store.join(name);
         let Ok(meta) = std::fs::metadata(&src) else {
@@ -1311,7 +1403,9 @@ mod tests {
         .unwrap();
         let manifest = manifest::load(&root).unwrap();
         // The project has no Cargo.toml: any build attempt would fail.
-        let shipped = bake_bundle_probes(&root, &manifest, &content).ok().unwrap();
+        let shipped = bake_bundle_probes(&root, &manifest, &content, "full")
+            .ok()
+            .unwrap();
         assert_eq!(shipped, ProbesShipped::default());
     }
 
@@ -1348,7 +1442,7 @@ mod tests {
             quality: "",
         };
 
-        write_export(&out, &project, &manifest, &substitutions, &archive, &[]).unwrap();
+        write_ios_export(&out, &project, &manifest, &substitutions, &archive, &[]).unwrap();
 
         assert!(out.join("content/scenes/main.yaml").is_file());
         assert!(out.join("content/ludion.toml").is_file());
@@ -1391,7 +1485,7 @@ mod tests {
             bundle_id: "dev.ludion.probe",
             quality: "",
         };
-        write_export(
+        write_ios_export(
             &root.join("out"),
             project,
             &manifest,
@@ -1567,7 +1661,7 @@ mod tests {
     /// A project whose `kit` mesh names two maps, with an `ios` store holding both (and a stale
     /// entry) and a `desktop` store entry. Returns the root, the project and the store file names.
     fn cooked_project(tag: &str, cook_table: &str) -> (PathBuf, PathBuf, [String; 2]) {
-        use ludion_assets::cooked::{ColorSpace, CookSettings, CookTarget, cook_key};
+        use ludion_assets::cooked::{ColorSpace, CookSettings, cook_key};
 
         let root = std::env::temp_dir().join(format!("ludion-export-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -1630,7 +1724,7 @@ mod tests {
             bundle_id: "dev.ludion.probe",
             quality: "",
         };
-        write_export(
+        write_ios_export(
             &root.join("out"),
             project,
             &manifest,
@@ -1745,7 +1839,8 @@ roots = [\"assets/derived\"]
         let (done, finished) = std::sync::mpsc::channel();
         std::thread::scope(|scope| {
             scope.spawn(|| {
-                let result = write_export(&out, &project, &manifest, &substitutions, &archive, &[]);
+                let result =
+                    write_ios_export(&out, &project, &manifest, &substitutions, &archive, &[]);
                 done.send(result.is_ok()).unwrap();
             });
             // The scene directory is copied just before the lock is taken, so once it exists the

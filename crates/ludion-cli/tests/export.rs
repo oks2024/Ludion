@@ -154,3 +154,73 @@ fn flag_refusals_run_before_anything_else() {
         stderr(&device)
     );
 }
+
+fn export_windows(project: &Path, out: &Path, extra: &[&str]) -> Output {
+    Command::new(ludion())
+        .args(["export", "--target", "windows", "--project"])
+        .arg(project)
+        .arg("--out")
+        .arg(out)
+        .args(extra)
+        .output()
+        .expect("run `ludion export --target windows`")
+}
+
+#[test]
+fn a_windows_export_refuses_the_ios_flags() {
+    let dir = scratch("export_windows_flags");
+    let out = dir.join("out");
+    let replay = dir.join("run.lrp");
+    fs::write(&replay, "x").unwrap();
+    let replay = replay.to_str().unwrap();
+    let cases: &[(&[&str], &str)] = &[
+        (&["--debug"], "--debug"),
+        (&["--run"], "--run"),
+        (&["--replay", replay], "--replay"),
+        (&["--", "--paused"], "arguments after `--`"),
+    ];
+    for (extra, expected) in cases {
+        let output = export_windows(&dir, &out, extra);
+        assert!(!output.status.success(), "{extra:?}");
+        let err = stderr(&output);
+        assert!(err.contains("L0024"), "{extra:?} lacks the code: {err}");
+        assert!(err.contains(expected), "{extra:?}: {err}");
+        assert!(!err.contains("L0023"), "{extra:?} read the manifest: {err}");
+    }
+    assert!(!out.exists());
+}
+
+#[test]
+fn a_windows_export_refuses_a_folder_that_is_not_an_export() {
+    let game = project("export_windows_occupied", GOOD);
+    let out = game.parent().unwrap().join("occupied");
+    fs::create_dir_all(&out).unwrap();
+    fs::write(out.join("notes.txt"), "keep me").unwrap();
+    let output = export_windows(&game, &out, &[]);
+    assert!(!output.status.success());
+    assert!(
+        stderr(&output).contains("not a previous export"),
+        "{}",
+        stderr(&output)
+    );
+    assert!(out.join("notes.txt").exists());
+}
+
+/// Past the manifest the outcome depends on the host (`L0022` off Windows, else the first build
+/// step, which this project has no crate for); on neither does it ask for `[ios]`.
+#[test]
+fn a_windows_export_needs_no_ios_table() {
+    let game = project(
+        "export_windows_no_ios",
+        "name = \"demo\"\ndefault_scene = \"scenes/main.yaml\"\n",
+    );
+    let out = game.parent().unwrap().join("out");
+    let output = export_windows(&game, &out, &[]);
+    assert!(!output.status.success());
+    let err = stderr(&output);
+    assert!(
+        !err.contains("L0023") && !err.contains("bundle_id"),
+        "{err}"
+    );
+    assert!(!out.exists());
+}

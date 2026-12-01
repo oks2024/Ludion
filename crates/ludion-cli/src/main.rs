@@ -1098,14 +1098,17 @@ enum Command {
         #[arg(long, conflicts_with = "name")]
         refresh_guide: bool,
     },
-    /// Export the game as an Xcode project folder for iOS: the embedded host template, the game built
-    /// as a static library, and the default scene's directory plus every `[[import]]` tree and
-    /// `[cook] roots` directory (synced first, at its project-relative path) as bundle content.
-    /// Reads the
+    /// Export the game: an Xcode project folder for iOS, or a Windows player. The iOS folder holds
+    /// the embedded host template, the game as a static library, and the default scene's directory
+    /// plus every `[[import]]` tree and `[cook] roots` directory (synced first, at its
+    /// project-relative path) as bundle content. Reads the
     /// project's `ludion.toml` (`name`, `default_scene`, and `[ios] bundle_id`); needs Xcode and the
     /// matching rustup target (`L0022` otherwise). A scene with reflection probes is baked into the
     /// bundle through the game binary's `--bake-probes` (`L1281` if an entry is missing). Prints the
     /// `xcodebuild` command that builds it.
+    ///
+    /// `--target windows` instead writes a release player (`<name>.exe`, no console, built on a Windows
+    /// host with MSVC) beside the same content; it takes none of `--debug`, `--run` or `--replay`.
     ///
     /// `--run` (simulator only) builds it, installs it on the first booted simulator (else boots an
     /// iPhone) and launches it, streaming the app's console until it exits; the app exits when its
@@ -1113,10 +1116,10 @@ enum Command {
     /// run.lrp` (with `--replay run.lrp`) prints the verdict on that console, read there. A simulator
     /// app is a Mac process, so its loopback `9411` contends with a desktop host on that port.
     Export {
-        /// The platform: `ios` (a device) or `ios-sim` (the simulator on an Apple-silicon Mac).
+        /// The platform: `ios`, `ios-sim`, or `windows` (a Windows player beside its content).
         #[arg(long, value_enum)]
-        target: export::IosTarget,
-        /// The folder to write the Xcode project into. It must be empty, new, or a previous export,
+        target: export::ExportTarget,
+        /// The folder to write the export into. It must be empty, new, or a previous export,
         /// and outside the project.
         #[arg(long)]
         out: PathBuf,

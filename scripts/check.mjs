@@ -32,7 +32,9 @@
 //                    canary (scratch crates under target/) + crates.io packaging (`cargo package`)
 //                    + a workspace doc build + the 1/2/8-thread hash-identity gate over the named
 //                    replay corpus (games/breakout/run.lrp at the root, games/vigil/{run,stress}.lrp
-//                    from games/vigil/) + vigil's triage-probe campaign
+//                    from games/vigil/) + the Windows export end to end
+//                    (crates/ludion-cli/tests/export_windows.rs, `--ignored`; skips itself off
+//                    Windows) + vigil's triage-probe campaign
 //                    (games/vigil/tests/probe.rs, `--ignored`) + the public-tree lane
 //                    (scripts/public-tree.mjs: the git-visible export, without vigil, built and
 //                    tested on its own — `no-gpu` nextest `--locked`, then oxlint, tsc, vitest)
@@ -137,7 +139,7 @@ async function pruneBloatedDeps(label) {
 // `path_flag_outside_repo_is_l0008` and `devdocs_outside_a_checkout_is_l0008_for_every_form`) need
 // scratch outside any checkout. Only these steps: build tools keep the real temp dir.
 const TEST_TEMP = path.join(os.tmpdir(), `ludion-check-${createHash('sha256').update(REPO_ROOT).digest('hex').slice(0, 8)}${SCOPED ? `-scope-${process.pid}` : ''}`);
-const TEST_TEMP_STEPS = new Set(['test', 'doctest', 'vigil-test', 'vigil-doctest', 'fps-gate', 'tauri-test', 'thread-identity', 'vigil-thread-identity', 'probe', 'public-tree', 'soak', 'mobile']);
+const TEST_TEMP_STEPS = new Set(['test', 'doctest', 'vigil-test', 'vigil-doctest', 'fps-gate', 'tauri-test', 'thread-identity', 'export-windows', 'vigil-thread-identity', 'probe', 'public-tree', 'soak', 'mobile']);
 const IS_WINDOWS = process.platform === 'win32';
 const EXE = IS_WINDOWS ? '.exe' : '';
 const VIGIL = 'games/vigil';
@@ -276,9 +278,9 @@ const NO_TESTS = scope ? ['--no-tests=pass'] : [];
 const runRust = scope ? Object.values(SCOPE_GATES).some(Boolean) : !frontendOnly;
 const runFrontend = scope ? scope.frontend : !rustOnly;
 const runSchema = scope ? scope.schema : !rustOnly && !frontendOnly;
-// The denylist canary, crates.io packaging, the doc build, the thread-identity gate and the probe
-// campaign all ride `--full`: none is part of the routine edit/verify loop. The last two are
-// `#[ignore]`d tests, so they cost nothing in the default lane.
+// The denylist canary, crates.io packaging, the doc build, the Windows export, the thread-identity
+// gate and the probe campaign all ride `--full`: none is part of the routine edit/verify loop. The
+// last three are `#[ignore]`d tests, so they cost nothing in the default lane.
 const runFullTail = values.full && runRust;
 // The hash soak: its own switch, not folded into `--full` — a full-clock replay driven twice is
 // 35-60 minutes on a laptop, well past even the `--full` lane's tail.
@@ -639,7 +641,9 @@ const docStep = {
 
 // The `#[ignore]`d campaigns, each one test binary run with `--ignored`. Each prefers nextest's
 // ignored-only filter (what CI uses) and falls back to a plain `cargo test --workspace --test <binary> -- --ignored`
-// (every member with a test binary of that name) when nextest is not installed. Mirror ci.yml's jobs of the same names.
+// (every member with a test binary of that name) when nextest is not installed. Mirror ci.yml's jobs of the same names
+// (`export-windows` has none).
+//   export-windows   `ludion export --target windows` over a scaffold, its player launched.
 //   thread-identity  the 1/2/8-thread hash-identity gate (Plan/deterministic-job-system.md J0): a
 //                    full `run.lrp` replay driven once per thread count, hashed every frame.
 //   probe            vigil's triage-probe campaign (a private plan): five
@@ -1090,6 +1094,8 @@ async function main() {
     results.push(await runStep(packageStep));
     results.push(await runStep(docStep));
     results.push(await ignoredStep('thread-identity', 'thread_identity'));
+    // No ci.yml lane: it launches the exported player's window, and hosted CI has no GPU.
+    results.push(await ignoredStep('export-windows', 'export_windows'));
     results.push(await ignoredStep('vigil-thread-identity', 'thread_identity', undefined, VIGIL));
     results.push(await ignoredStep('probe', 'probe', undefined, VIGIL));
     results.push(await runStep(publicTreeStep));
