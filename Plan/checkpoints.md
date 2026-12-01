@@ -290,3 +290,4 @@ scene text, and held slots refuse arming, `L4207`).
   editor's generated types move with the final re-record wave.
 - M4 (2026-11-22): the W4b medians are measured on the pinned Apple M4, recorded in `budgets/checkpoints-macos.toml`'s MEASURED line: capture 1.31 ms and restore 2.08 ms, against the 4 ms and 50 ms targets. The RTX 3090 box's medians are in `budgets/checkpoints-windows.toml`'s MEASURED line.
 - Request 0012 closed 2026-11-30 (game repo); anything still owed from it lives in the owed ledger.
+- W4b: capture optimized (request 0012, 3090 ≤ 3.0 ms): structured slots hold the raw solver bytes (base64 only when rendered), the solver writes one buffer recycled from the replaced slot; bench 3 runs on the RTX 3090 box, 8 threads, quiet: capture median 1.936 / 1.918 / 1.971 ms, restore 4.881 / 4.683 / 4.785 ms.

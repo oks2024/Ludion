@@ -155,6 +155,8 @@ pub(crate) struct CheckpointState {
     /// is disarmed, one `Option` test per operation. Host state, never hashed or snapshotted. Disk
     /// loads, persists and discards are not timed.
     pub(crate) timing: Option<Vec<CheckpointSample>>,
+    /// The solver buffer of the last replaced structured slot, so a recapture allocates nothing.
+    physics_spare: Vec<u8>,
 }
 
 /// What a restore request asks for; the last one in a frame wins.
@@ -624,6 +626,7 @@ impl Engine {
             disk_error: None,
             stamp: self.build_stamp(),
             timing: None,
+            physics_spare: Vec::new(),
         });
         self.install_checkpoints(StoreRow::Keep);
     }
@@ -904,10 +907,20 @@ impl Engine {
             self.report_checkpoint(format!("{name}@{}", frame.as_u64()), diagnostic.clone());
             return Err(diagnostic);
         }
-        match self.build_slot(name) {
+        let spare = self
+            .checkpoints
+            .as_mut()
+            .map(|state| std::mem::take(&mut state.physics_spare))
+            .unwrap_or_default();
+        match self.build_slot(name, spare) {
             Ok(slot) => {
-                if let Some(state) = self.checkpoints.as_mut() {
-                    state.slots.insert(name.to_string(), slot);
+                if let Some(state) = self.checkpoints.as_mut()
+                    && let Some(replaced) = state.slots.insert(name.to_string(), slot)
+                    && let SlotBody::Structured(body) = replaced.body
+                    && let Some(buffer) =
+                        Arc::into_inner(body).and_then(StructuredSnapshot::into_physics_buffer)
+                {
+                    state.physics_spare = buffer;
                 }
                 Ok(())
             }
@@ -940,8 +953,8 @@ impl Engine {
         }
     }
 
-    fn build_slot(&self, name: &str) -> Result<Slot, Diagnostic> {
-        let snapshot = crate::snapshot::capture_structured(self)?;
+    fn build_slot(&self, name: &str, physics_buffer: Vec<u8>) -> Result<Slot, Diagnostic> {
+        let snapshot = crate::snapshot::capture_structured(self, physics_buffer)?;
         let frame = self.frame();
         let clock = self
             .world()
@@ -1510,7 +1523,7 @@ entities:
                 .unwrap();
         }
 
-        let structured = crate::snapshot::capture_structured(&engine).unwrap();
+        let structured = crate::snapshot::capture_structured(&engine, Vec::new()).unwrap();
         let rendered = crate::snapshot::structured_document(&engine, &structured).unwrap();
         let captured = crate::snapshot::capture(&engine).unwrap();
         assert_eq!(rendered, captured);

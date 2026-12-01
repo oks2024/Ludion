@@ -1452,6 +1452,28 @@ impl PhysicsWorld {
     /// pending [`scale_time`](PhysicsWorld::scale_time) below `1.0` or a pending
     /// [`freeze`](PhysicsWorld::freeze) refuses the same way.
     pub fn to_bytes(&self) -> Result<Vec<u8>, PhysicsError> {
+        let mut out = Vec::new();
+        self.write_bytes(&mut out)?;
+        Ok(out)
+    }
+
+    /// [`to_bytes`](PhysicsWorld::to_bytes) into a caller's buffer: the bytes are equal, and `out`
+    /// is cleared first with its capacity reused, so a caller that recycles one buffer pays no
+    /// allocation.
+    ///
+    /// # Errors
+    /// As [`to_bytes`](PhysicsWorld::to_bytes); `out`'s contents are unspecified after an error.
+    ///
+    /// ```
+    /// use ludion_core::time::TickRate;
+    /// use ludion_physics::PhysicsWorld;
+    ///
+    /// let world = PhysicsWorld::new(TickRate::DEFAULT);
+    /// let mut buffer = Vec::new();
+    /// world.write_bytes(&mut buffer).unwrap();
+    /// assert_eq!(buffer, world.to_bytes().unwrap());
+    /// ```
+    pub fn write_bytes(&self, out: &mut Vec<u8>) -> Result<(), PhysicsError> {
         if !self.pending_impulses.is_empty() {
             return Err(PhysicsError::Encode(format!(
                 "{} impulse calls are queued but not applied; queue them from a system that runs \
@@ -1469,12 +1491,12 @@ impl PhysicsWorld {
         let pin = rapier3d::VERSION.as_bytes();
         let pin_len = u16::try_from(pin.len())
             .map_err(|_| PhysicsError::Encode("the solver pin name is too long".to_string()))?;
-        let mut bytes = Vec::with_capacity(10 + pin.len());
-        bytes.extend_from_slice(&PHYSICS_BLOB_MAGIC);
-        bytes.extend_from_slice(&PHYSICS_BLOB_VERSION.to_le_bytes());
-        bytes.extend_from_slice(&pin_len.to_le_bytes());
-        bytes.extend_from_slice(pin);
-        let body = bincode::serialize(&SnapshotRef {
+        out.clear();
+        out.extend_from_slice(&PHYSICS_BLOB_MAGIC);
+        out.extend_from_slice(&PHYSICS_BLOB_VERSION.to_le_bytes());
+        out.extend_from_slice(&pin_len.to_le_bytes());
+        out.extend_from_slice(pin);
+        let body = SnapshotRef {
             rapier: &self.rapier,
             table: &self.table,
             plane: self.plane.map(PlaneCode::from),
@@ -1491,10 +1513,8 @@ impl PhysicsWorld {
             despawned: &self.despawned,
             last_write_frame: self.last_write_frame,
             last_write_held: self.last_write_held,
-        })
-        .map_err(|why| PhysicsError::Encode(why.to_string()))?;
-        bytes.extend_from_slice(&body);
-        Ok(bytes)
+        };
+        bincode::serialize_into(out, &body).map_err(|why| PhysicsError::Encode(why.to_string()))
     }
 
     /// Rebuilds a world from [`to_bytes`](PhysicsWorld::to_bytes), stepping at `tick_rate`.
@@ -3716,6 +3736,14 @@ mod tests {
         assert_eq!(&bytes[..4], b"LPB1");
         let world = PhysicsWorld::from_bytes(&bytes, TickRate::DEFAULT).unwrap();
         assert_eq!(world.to_bytes().unwrap(), bytes);
+    }
+
+    #[test]
+    fn write_bytes_into_a_dirty_buffer_matches_to_bytes() {
+        let world = PhysicsWorld::new(TickRate::DEFAULT);
+        let mut buffer = vec![0xAB; 1 << 16];
+        world.write_bytes(&mut buffer).unwrap();
+        assert_eq!(buffer, world.to_bytes().unwrap());
     }
 
     #[test]

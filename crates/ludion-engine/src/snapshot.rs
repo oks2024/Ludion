@@ -116,6 +116,7 @@ use ludion_spatial::SpatialIndex;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
@@ -560,8 +561,8 @@ fn session_doc(engine: &Engine) -> Result<SnapshotDoc, Diagnostic> {
 
 /// The engine's state as a typed document, without the checkpoint store: a slot never nests
 /// another. With `components` false each entity list holds only the ids (`index`, `generation`) and
-/// an empty component map: the component values ride a column copy instead
-/// ([`capture_structured`]).
+/// an empty component map, and `physics` is `None`: the component values ride a column copy and the
+/// solver rides as raw bytes instead ([`capture_structured`]).
 fn capture_doc(engine: &Engine, components: bool) -> Result<SnapshotDoc, Diagnostic> {
     let (entities, presentation) = if components {
         (
@@ -593,7 +594,11 @@ fn capture_doc(engine: &Engine, components: bool) -> Result<SnapshotDoc, Diagnos
         scene: engine.scene_ref().cloned(),
         scene_name: engine.scene_name().map(str::to_string),
         profile: engine.emit_profile_text(),
-        physics: capture_physics(engine)?,
+        physics: if components {
+            capture_physics(engine)?
+        } else {
+            None
+        },
         scene_physics: engine.scene_physics().map(ScenePhysicsDoc::from),
         animation_walk: engine.world().resource::<AnimationWalk>().cloned(),
         spatial_index: engine.world().resource::<SpatialIndex>().map(|index| {
@@ -684,11 +689,13 @@ fn snapshot_value(doc: &SnapshotDoc) -> Result<Value, Diagnostic> {
 }
 
 /// An in-memory checkpoint body: the typed document with id-only entity lists, plus one column copy
-/// per registered component, aligned with `registry.iter()`. Nothing in it is JSON except the
-/// opaque solver and projectile bytes already inside the document.
+/// per registered component, aligned with `registry.iter()`, plus the solver bytes. Nothing in it is
+/// JSON except the opaque projectile bytes already inside the document.
 pub(crate) struct StructuredSnapshot {
     doc: SnapshotDoc,
     columns: Vec<Option<ColumnCopy>>,
+    /// The solver bytes, base64 only in the rendered document; `doc.physics` stays `None`.
+    physics: Option<Vec<u8>>,
     /// The document [`structured_document`] renders, kept once it succeeds: a recording renders
     /// each slot once, not at every keyframe.
     rendered: OnceLock<Arc<Value>>,
@@ -706,6 +713,11 @@ impl StructuredSnapshot {
         let doc = render()?;
         Ok(Arc::clone(self.rendered.get_or_init(|| doc)))
     }
+
+    /// The solver buffer, for a later capture to write into.
+    pub(crate) fn into_physics_buffer(self) -> Option<Vec<u8>> {
+        self.physics
+    }
 }
 
 impl std::fmt::Debug for StructuredSnapshot {
@@ -713,17 +725,23 @@ impl std::fmt::Debug for StructuredSnapshot {
         f.debug_struct("StructuredSnapshot")
             .field("frame", &self.doc.frame)
             .field("columns", &self.columns.iter().flatten().count())
+            .field("physics_bytes", &self.physics.as_ref().map(Vec::len))
             .finish()
     }
 }
 
 /// Captures the engine's state as a [`StructuredSnapshot`]. No component is serialized, so no value
-/// is inspected: a non-finite float surfaces when the slot is rendered as a document.
+/// is inspected: a non-finite float surfaces when the slot is rendered as a document. The solver is
+/// written into `physics_buffer`, reusing its capacity.
 ///
 /// # Errors
 /// A missing RNG resource (`L3008`) or a solver or projectile encode failure (`L3033`).
-pub(crate) fn capture_structured(engine: &Engine) -> Result<StructuredSnapshot, Diagnostic> {
+pub(crate) fn capture_structured(
+    engine: &Engine,
+    physics_buffer: Vec<u8>,
+) -> Result<StructuredSnapshot, Diagnostic> {
     let doc = capture_doc(engine, false)?;
+    let physics = physics_bytes(engine, physics_buffer)?;
     let columns = engine
         .registry()
         .iter()
@@ -732,6 +750,7 @@ pub(crate) fn capture_structured(engine: &Engine) -> Result<StructuredSnapshot, 
     Ok(StructuredSnapshot {
         doc,
         columns,
+        physics,
         rendered: OnceLock::new(),
     })
 }
@@ -751,6 +770,7 @@ pub(crate) fn structured_document(
     let mut world = rebuild_ids(&s.doc)?;
     install_columns(registry, &mut world, &s.columns)?;
     let mut doc = s.doc.clone();
+    doc.physics = s.physics.as_deref().map(base64::encode);
     doc.entities = entity_docs(registry, &world, world.entities())?;
     doc.presentation = entity_docs(registry, &world, world.presentation_entities())?;
     snapshot_value(&doc)
@@ -854,16 +874,25 @@ fn round_trips(entry: &ludion_spatial::Entry) -> bool {
 /// # Errors
 /// `L3033` if the solver state cannot be encoded.
 fn capture_physics(engine: &Engine) -> Result<Option<String>, Diagnostic> {
+    Ok(physics_bytes(engine, Vec::new())?.map(|bytes| base64::encode(&bytes)))
+}
+
+/// The live solver state written into `out` (see [`PhysicsWorld::write_bytes`]), or `None` when the
+/// session has no physics world.
+///
+/// # Errors
+/// `L3033` if the solver state cannot be encoded.
+fn physics_bytes(engine: &Engine, mut out: Vec<u8>) -> Result<Option<Vec<u8>>, Diagnostic> {
     let Some(physics) = engine.world().resource::<PhysicsWorld>() else {
         return Ok(None);
     };
-    let bytes = physics.to_bytes().map_err(|error| {
+    physics.write_bytes(&mut out).map_err(|error| {
         Diagnostic::new(
             code::PHYSICS_SNAPSHOT_INVALID,
             format!("physics snapshot could not be encoded: {error}"),
         )
     })?;
-    Ok(Some(base64::encode(bytes)))
+    Ok(Some(out))
 }
 
 /// The live pool as the snapshot's `projectiles` field.
@@ -947,38 +976,38 @@ fn restore_projectiles(
     ))))
 }
 
-/// Decodes a snapshot's `physics` field back into a solver state at `tick_rate`.
+/// The solver bytes of a snapshot document's `physics` field.
+///
+/// # Errors
+/// `L3033` if the text is not base64.
+fn decode_physics(blob: &str) -> Result<Vec<u8>, Diagnostic> {
+    base64::decode(blob).map_err(undecodable_physics)
+}
+
+/// Decodes a snapshot's solver bytes back into a solver state at `tick_rate`.
 ///
 /// The caller inserts the result into the freshly rebuilt world; an absent field inserts nothing,
 /// and since restore builds a new world from scratch, a session that *had* a solver and restores
 /// from a document without one is left with no bodies rather than stale ones.
 ///
 /// # Errors
-/// `L3033` if the text is not base64, or the bytes are not a state this build can read.
+/// `L3033` if the bytes are not a state this build can read.
 fn restore_physics(
-    blob: &str,
+    bytes: &[u8],
     tick_rate: ludion_core::time::TickRate,
 ) -> Result<PhysicsWorld, Diagnostic> {
-    let bytes = base64::decode(blob).map_err(|error| {
-        Diagnostic::new(
-            code::PHYSICS_SNAPSHOT_INVALID,
-            format!("physics snapshot could not be decoded: {error}"),
-        )
-        .with_help(concat!(
-            "the snapshot was written by a different rapier/bincode version or is corrupt; ",
-            "re-record it"
-        ))
-    })?;
-    PhysicsWorld::from_bytes(&bytes, tick_rate).map_err(|error| {
-        Diagnostic::new(
-            code::PHYSICS_SNAPSHOT_INVALID,
-            format!("physics snapshot could not be decoded: {error}"),
-        )
-        .with_help(concat!(
-            "the snapshot was written by a different rapier/bincode version or is corrupt; ",
-            "re-record it"
-        ))
-    })
+    PhysicsWorld::from_bytes(bytes, tick_rate).map_err(undecodable_physics)
+}
+
+fn undecodable_physics(error: impl std::fmt::Display) -> Diagnostic {
+    Diagnostic::new(
+        code::PHYSICS_SNAPSHOT_INVALID,
+        format!("physics snapshot could not be decoded: {error}"),
+    )
+    .with_help(concat!(
+        "the snapshot was written by a different rapier/bincode version or is corrupt; ",
+        "re-record it"
+    ))
 }
 
 /// Checks that the rebuilt allocator's live slots are exactly the snapshot's `entities` list, so a
@@ -1174,6 +1203,7 @@ pub(crate) fn restore_checkpoint(
             engine,
             s.doc.clone(),
             Some(&s.columns),
+            s.physics.as_deref(),
             RestoreMode::Checkpoint(slot),
         )
         .map(|_| ()),
@@ -1192,16 +1222,18 @@ fn restore_with(
         )
         .with_help("restore only from a document produced by this engine build's engine.snapshot")
     })?;
-    restore_decoded(engine, doc, None, mode)
+    restore_decoded(engine, doc, None, None, mode)
 }
 
 /// Installs a decoded snapshot. `columns` carries the component values of a structured slot
 /// (installed in bulk after the entities are rebuilt); `None` restores them from the document's
-/// per-entity maps. Everything is checked before the engine is touched.
+/// per-entity maps. `physics_bytes` is a structured slot's solver state, taking the place of the
+/// document's `physics` field. Everything is checked before the engine is touched.
 fn restore_decoded(
     engine: &mut Engine,
     mut doc: SnapshotDoc,
     columns: Option<&[Option<ColumnCopy>]>,
+    physics_bytes: Option<&[u8]>,
     mode: RestoreMode<'_>,
 ) -> Result<RestoreReport, Diagnostic> {
     let policy = match &mode {
@@ -1304,7 +1336,8 @@ fn restore_decoded(
 
     // Captured before `scene_physics` moves into `RestoredWorld` below: solver state with nothing
     // to install the write/step/mirror triple from means physics silently stops stepping.
-    let missing_settings = doc.physics.is_some() && scene_physics.is_none();
+    let missing_settings =
+        (physics_bytes.is_some() || doc.physics.is_some()) && scene_physics.is_none();
     if missing_settings && policy == DriftPolicy::Refuse {
         return Err(Diagnostic::new(
             code::RUN_SAVE_RESUME_REFUSED,
@@ -1406,8 +1439,13 @@ fn restore_decoded(
     // The solver rides as an ordinary world resource, so it goes in before the driver takes the
     // world; an absent field inserts nothing, and the world is new, so there is nothing stale to
     // remove.
-    if let Some(blob) = &doc.physics {
-        let mut physics = restore_physics(blob, tick_rate)?;
+    let blob = match (physics_bytes, &doc.physics) {
+        (Some(bytes), _) => Some(Cow::Borrowed(bytes)),
+        (None, Some(text)) => Some(Cow::Owned(decode_physics(text)?)),
+        (None, None) => None,
+    };
+    if let Some(blob) = blob {
+        let mut physics = restore_physics(&blob, tick_rate)?;
         // The side table the write refills each tick; a layer-table drift below can wake partners
         // before that, and the wake order follows the restored spawn ranks.
         physics.sync_spawn_ranks(&world);
