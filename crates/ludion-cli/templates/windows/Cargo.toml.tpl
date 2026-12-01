@@ -7,6 +7,7 @@ name = "{{name}}-player"
 version = "0.0.0"
 edition = "2024"
 publish = false
+build = "build.rs"
 
 # Standalone: it sits under the game's target directory.
 [workspace]

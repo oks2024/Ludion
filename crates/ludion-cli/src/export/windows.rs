@@ -13,6 +13,8 @@ use ludion_core::diagnostics::Diagnostic;
 use ludion_engine::manifest;
 use serde_json::Value;
 
+use super::icon::load_icon;
+use super::zip::{bundle_files, write_zip};
 use super::{
     Failure, bake_bundle_probes, canonical_project, check_boot_scene, create_parent,
     executable_from_messages, export_failed, output_io, resolve_out, shipped_line, write_export,
@@ -21,13 +23,20 @@ use super::{
 
 const CARGO_TEMPLATE: &str = include_str!("../../templates/windows/Cargo.toml.tpl");
 const MAIN_TEMPLATE: &str = include_str!("../../templates/windows/main.rs");
+const BUILD_SCRIPT: &str = include_str!("../../templates/windows/build.rs");
 
-pub(super) fn export(out: &Path, project: &Path) -> Result<(), Failure> {
+pub(super) fn export(out: &Path, project: &Path, zip: bool) -> Result<(), Failure> {
     let canonical = canonical_project(project)?;
     // Cargo, the game binary and diagnostics get the path without the `\\?\` prefix canonicalizing
     // adds; `resolve_out` compares canonical paths.
     let project = plain(&canonical);
     let manifest = manifest::load(&project)?;
+    let icon = manifest
+        .windows
+        .as_ref()
+        .and_then(|windows| windows.icon.as_deref())
+        .map(|icon| load_icon(&project, icon))
+        .transpose()?;
     let out = plain(&resolve_out(out, &canonical)?);
     host_check(&project)?;
     let cook = crate::cook::CookRequest {
@@ -41,7 +50,7 @@ pub(super) fn export(out: &Path, project: &Path) -> Result<(), Failure> {
     if let Some(wire) = game.wire {
         eprintln!("{}", wire_note(wire, &project.join("Cargo.toml")));
     }
-    let built = build_player(&project, &manifest.name, &game)?;
+    let built = build_player(&project, &manifest.name, &game, icon.as_deref())?;
 
     let exe = format!("{}.exe", manifest.name);
     let write_owned = |out: &Path| {
@@ -72,6 +81,18 @@ pub(super) fn export(out: &Path, project: &Path) -> Result<(), Failure> {
         out.display(),
         bytes as f64 / 1e6
     );
+    if zip {
+        let mut zip_path = out.clone().into_os_string();
+        zip_path.push(".zip");
+        let zip_path = PathBuf::from(zip_path);
+        let files = bundle_files(&out, &exe)?;
+        let bytes = write_zip(&out, &manifest.name, &files, &zip_path)?;
+        println!(
+            "zipped to {} ({:.1} MB)",
+            zip_path.display(),
+            bytes as f64 / 1e6
+        );
+    }
     Ok(())
 }
 
@@ -274,12 +295,14 @@ fn game_lockfile(project: &Path, workspace_root: &Path) -> Option<PathBuf> {
         .find(|lock| lock.is_file())
 }
 
-/// Writes the player project's `Cargo.toml` and `main.rs`, with the game's lockfile when it has one.
+/// Writes the player project's `Cargo.toml`, `main.rs` and `build.rs`, the icon's `icon.res` (or
+/// removes an earlier one), and the game's lockfile when it has one.
 fn write_player(
     dir: &Path,
     project: &Path,
     name: &str,
     game: &GameCrate,
+    icon: Option<&[u8]>,
 ) -> Result<(), Diagnostic> {
     let game_path = project.to_str().ok_or_else(|| {
         export_failed(
@@ -298,6 +321,21 @@ fn write_player(
         &dir.join("main.rs"),
         &MAIN_TEMPLATE.replace("{{name}}", name),
     )?;
+    write_file(&dir.join("build.rs"), BUILD_SCRIPT)?;
+    let res = dir.join("icon.res");
+    match icon {
+        Some(bytes) => ludion_core::atomic::write_atomic(&res, bytes)
+            .map_err(|err| output_io(format!("could not write `{}`: {err}", res.display())))?,
+        None => match std::fs::remove_file(&res) {
+            Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
+                return Err(output_io(format!(
+                    "could not remove `{}`: {err}",
+                    res.display()
+                )));
+            }
+            _ => {}
+        },
+    }
     if let Some(lock) = game_lockfile(project, &game.workspace_root) {
         ludion_core::atomic::copy_atomic(&lock, &dir.join("Cargo.lock"))
             .map_err(|err| output_io(format!("could not copy `{}`: {err}", lock.display())))?;
@@ -306,7 +344,12 @@ fn write_player(
 }
 
 /// Builds the player in release into the game's target directory and returns its executable.
-fn build_player(project: &Path, name: &str, game: &GameCrate) -> Result<PathBuf, Diagnostic> {
+fn build_player(
+    project: &Path,
+    name: &str,
+    game: &GameCrate,
+    icon: Option<&[u8]>,
+) -> Result<PathBuf, Diagnostic> {
     const HELP: &str = "the game's library must export `pub fn game() -> EngineBuilder` \
                         (`ludion new` writes it); cargo's errors are above";
     let dir = game
@@ -315,7 +358,7 @@ fn build_player(project: &Path, name: &str, game: &GameCrate) -> Result<PathBuf,
         .join(format!("{name}-windows"));
     std::fs::create_dir_all(&dir)
         .map_err(|err| output_io(format!("could not create `{}`: {err}", dir.display())))?;
-    write_player(&dir, project, name, game)?;
+    write_player(&dir, project, name, game, icon)?;
 
     let output = Command::new(cargo())
         .args(["build", "--release", "--manifest-path"])
@@ -480,7 +523,13 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let game = read(dependency(json!({ "path": r"D:\engine\ludion" }))).unwrap();
-        write_player(&root, Path::new(r"D:\games\demo"), "demo", &game).unwrap();
+        std::fs::write(root.join("icon.res"), "an earlier export's").unwrap();
+        write_player(&root, Path::new(r"D:\games\demo"), "demo", &game, None).unwrap();
+        assert!(!root.join("icon.res").exists(), "a stale icon.res stayed");
+        assert!(root.join("build.rs").is_file());
+        let demo = Path::new(r"D:\games\demo");
+        write_player(&root, demo, "demo", &game, Some(b"res")).unwrap();
+        assert_eq!(std::fs::read(root.join("icon.res")).unwrap(), b"res");
         let manifest = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
         let main = std::fs::read_to_string(root.join("main.rs")).unwrap();
         assert!(!manifest.contains("{{") && !main.contains("{{name}}"));

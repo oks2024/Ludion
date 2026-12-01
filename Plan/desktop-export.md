@@ -1,7 +1,7 @@
 # Plan: Desktop export — a Windows player beside its content
 
-> Status: **W1 mechanized (Neon Shroud request 0033): `ludion export --target windows` writes the
-> player, its content and the marker.** W2 is not built.
+> Status: **W1–W2 mechanized (Neon Shroud request 0033): `ludion export --target windows` writes the
+> player, its content and the marker, embeds `[windows] icon`, and `--zip` archives the folder.**
 
 ## Problem
 
@@ -42,6 +42,15 @@ content rule.
 9. **W1 refuses `--debug`, `--run` and `--replay` for Windows** (`L0024`): the export ships the player
    only.
 10. **The player ships at `full` quality**; there is no `[windows] quality` key.
+11. **The icon is a `.res` written in pure Rust** (`export/icon.rs`) from `[windows] icon`, and the
+    generated `build.rs` hands it to MSVC's `link.exe` as an input: no `rc.exe` to locate and no new
+    crate. ICO only, its image payloads copied as they are. Every icon problem is `L0023` naming the
+    key, refused before the host check and the build. An export without the key removes an earlier
+    `icon.res`.
+12. **`--zip` writes `<out>.zip`** (Windows only, `L0024` for iOS): the exe and `content/` under one
+    top folder `<name>/`, so unzipping never spills into the current folder. It is deterministic
+    (entries in name order, a fixed 1980-01-01 timestamp), deflated, without Zip64 (past its limits
+    the export is refused), and replaces an earlier archive atomically.
 
 ## Waves
 
@@ -60,8 +69,13 @@ content rule.
 
 ## Status
 
-- W1: mechanized. The shared export writer takes each target's own files and cooked target;
+- W1: shipped (Lore 2553). The shared export writer takes each target's own files and cooked target;
   `crates/ludion-cli/src/export/windows.rs` and `templates/windows/` hold the Windows lane. The end to
   end test (`tests/export_windows.rs`, in `check.mjs --full`; no hosted-CI lane, it needs a GPU) and
   exports of a fresh scaffold and `games/breakout` ran on the RTX 3090 box: both players opened their
   window from another directory and exited 0 on close.
+- W2: mechanized. `export/icon.rs` and `export/zip.rs` write the two formats,
+  `templates/windows/build.rs` links the icon. The end to end test exports a scaffold with the
+  editor's icon and `--zip`: the icon's first image is in the exe and the zip's central directory
+  names the exe and the content under `smoke_export/`. Human live smoke owed: the icon in Explorer
+  and the taskbar, and unzip-and-run on a clean machine.

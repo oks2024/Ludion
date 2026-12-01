@@ -83,6 +83,9 @@ base64 = "0.13"
 # APIs — no `unsafe` at the call sites.
 bytemuck = { version = "1", features = ["derive"] }
 clap = { version = "4", features = ["derive"] }
+# Raw deflate and CRC-32 for the zip `ludion export --zip` writes. Only `ludion-cli` names them.
+crc32fast = "1"
+flate2 = "1"
 # `libm`: glam's own trig (Quat::from_rotation_*, slerp, Vec2::from_angle) otherwise calls the platform libm, which differs across OSes.
 glam = { version = "0.30", features = ["serde", "libm"] }
 libm = "0.2"

@@ -30,7 +30,9 @@ use ludion_core::diagnostics::Diagnostic;
 use ludion_engine::manifest::{self, Manifest};
 use ludion_engine::{ProbeBake, ProbeBakeReport, ProbeOutcome};
 
+mod icon;
 mod windows;
+mod zip;
 
 /// Marks a folder as ours, so a later export may overwrite it. Written before anything else.
 /// Lists the files the export's target owns, one relative path per line.
@@ -131,6 +133,8 @@ pub struct Options<'a> {
     pub run: bool,
     /// Arguments the launched app receives.
     pub app_args: &'a [String],
+    /// Also write the exported folder as `<out>.zip` (Windows only).
+    pub zip: bool,
 }
 
 /// Runs `ludion export`.
@@ -204,6 +208,12 @@ fn check_flags(target: ExportTarget, options: &Options) -> Result<(), Diagnostic
             None => Ok(()),
         };
     }
+    if options.zip {
+        return refuse(
+            "`--zip` is for `--target windows` only: an iOS export is an Xcode project".into(),
+            "drop `--zip`",
+        );
+    }
     if options.run && target == ExportTarget::Ios {
         return refuse(
             "`--run` supports `ios-sim` only".into(),
@@ -259,7 +269,7 @@ fn export(
     check_flags(target, options)?;
     match target.ios() {
         Some(ios) => export_ios(ios, out, project, options),
-        None => windows::export(out, project),
+        None => windows::export(out, project, options.zip),
     }
 }
 

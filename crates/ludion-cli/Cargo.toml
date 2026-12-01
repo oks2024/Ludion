@@ -23,7 +23,10 @@ doc = false
 
 [dependencies]
 clap.workspace = true
+# `export --zip` writes the archive itself: raw deflate and each entry's CRC-32.
+crc32fast.workspace = true
 crossbeam-channel.workspace = true
+flate2.workspace = true
 # The facade owns the shared host lifecycle (`ludion::host_scene`, `serve`'s and `ludion::run`'s one
 # graceful teardown) and the shared profile report/budget-check wrappers. The facade is the crate
 # that already unites engine + server + window + audio behind a host, so the CLI's `serve`/`profile`

@@ -1141,6 +1141,10 @@ enum Command {
         /// ...), read from the bundle's content root. Needs `--run` and `--debug`.
         #[arg(last = true)]
         app_args: Vec<String>,
+        /// Also write `<out>.zip`: the exported folder under one top folder `<name>/`.
+        /// `--target windows` only.
+        #[arg(long)]
+        zip: bool,
     },
     /// Drive a scene for N frames and report median timings as JSON: sim per-system, GPU per-pass,
     /// and the frame total. Optionally check the medians against a TOML budget file (`--check`),
@@ -2726,6 +2730,7 @@ fn main() -> std::process::ExitCode {
             replays,
             run,
             app_args,
+            zip,
         } => export::run(
             target,
             &out,
@@ -2735,6 +2740,7 @@ fn main() -> std::process::ExitCode {
                 replays: &replays,
                 run,
                 app_args: &app_args,
+                zip,
             },
         ),
         Command::Dev {

@@ -18,6 +18,40 @@ fn engine_root() -> PathBuf {
         .to_path_buf()
 }
 
+fn u16_at(bytes: &[u8], at: usize) -> usize {
+    usize::from(u16::from_le_bytes(bytes[at..at + 2].try_into().unwrap()))
+}
+
+fn u32_at(bytes: &[u8], at: usize) -> usize {
+    u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize
+}
+
+/// The payload of an `.ico` file's first image.
+fn first_image(ico: &[u8]) -> &[u8] {
+    let (size, offset) = (u32_at(ico, 6 + 8), u32_at(ico, 6 + 12));
+    &ico[offset..offset + size]
+}
+
+/// The entry names in a zip's central directory.
+fn zip_names(zip: &[u8]) -> Vec<String> {
+    let end = zip.len() - 22;
+    assert_eq!(u32_at(zip, end), 0x0605_4b50, "no end of central directory");
+    let mut at = u32_at(zip, end + 16);
+    (0..u16_at(zip, end + 10))
+        .map(|_| {
+            assert_eq!(u32_at(zip, at), 0x0201_4b50, "a broken central record");
+            let (name, extra, comment) = (
+                u16_at(zip, at + 28),
+                u16_at(zip, at + 30),
+                u16_at(zip, at + 32),
+            );
+            let text = String::from_utf8(zip[at + 46..at + 46 + name].to_vec()).unwrap();
+            at += 46 + name + extra + comment;
+            text
+        })
+        .collect()
+}
+
 /// The launched player, killed when the test ends however it ends.
 struct Player(Child);
 
@@ -72,11 +106,19 @@ fn needs_gpu_windows_export_launches_from_another_directory() {
     let target_dir = std::env::var_os("CARGO_TARGET_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| engine_root().join("target"));
+    let game = base.join("smoke_export");
+    let icon = fs::read(engine_root().join("editor/app/src-tauri/icons/icon.ico"))
+        .expect("read the editor's icon");
+    fs::write(game.join("icon.ico"), &icon).unwrap();
+    let mut manifest = fs::read_to_string(game.join("ludion.toml")).unwrap();
+    manifest.push_str("\n[windows]\nicon = \"icon.ico\"\n");
+    fs::write(game.join("ludion.toml"), manifest).unwrap();
+
     let out = base.join("out");
     let export = Command::new(ludion)
-        .args(["export", "--target", "windows", "--out"])
+        .args(["export", "--target", "windows", "--zip", "--out"])
         .arg(&out)
-        .current_dir(base.join("smoke_export"))
+        .current_dir(&game)
         .env("CARGO_TARGET_DIR", &target_dir)
         .output()
         .expect("run `ludion export`");
@@ -100,6 +142,27 @@ fn needs_gpu_windows_export_launches_from_another_directory() {
     assert!(
         marker.lines().any(|line| line == "smoke_export.exe"),
         "{marker}"
+    );
+
+    let bytes = fs::read(&exe).expect("read the player");
+    let image = first_image(&icon);
+    assert!(
+        bytes.windows(image.len()).any(|window| window == image),
+        "the icon's first image is not in the player"
+    );
+    let zip = fs::read(base.join("out.zip")).expect("read the zip");
+    let names = zip_names(&zip);
+    for name in [
+        "smoke_export/smoke_export.exe",
+        "smoke_export/content/ludion.toml",
+    ] {
+        assert!(names.iter().any(|entry| entry == name), "{names:?}");
+    }
+    println!(
+        "exe {} bytes, zip {} bytes, {} zip entries",
+        bytes.len(),
+        zip.len(),
+        names.len()
     );
 
     let elsewhere = base.join("elsewhere");

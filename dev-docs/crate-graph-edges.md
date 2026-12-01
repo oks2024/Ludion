@@ -38,7 +38,7 @@ ludion-audio           → assets, core  [cpal, crossbeam-channel, lewton]
 ludion-camera          → core, ecs, scene  [schemars, serde, serde_json]
 ludion-cli             → ludion, assets{watch}, client, cook, core, ecs, engine, font{bake}, gen,
       import, mesh-edit, protocol, renderer, scene, sculpt, server, sim, spatial, sprite, testkit,
-      texgen, window  [clap, crossbeam-channel, serde, serde_json, toml]
+      texgen, window  [clap, crc32fast, crossbeam-channel, flate2, serde, serde_json, toml]
     dev: (none)  [png, tungstenite]
 ludion-client          → core, protocol  [serde_json, tungstenite]
     dev: engine, server  [qoi]

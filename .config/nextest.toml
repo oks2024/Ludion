@@ -103,6 +103,14 @@ filter = """
 """
 test-group = 'wall-clock'
 
+# The `#[ignore]`d Windows export e2e builds the engine in release, cold on a fresh target dir, on
+# top of a debug host build: past the default 10-minute ceiling on a loaded box, so it gets 40. It
+# precedes the cargo-build entry, which still groups it (that entry's `test-group` is a setting this
+# one leaves unset).
+[[profile.default.overrides]]
+filter = 'binary_id(=ludion-cli::export_windows)'
+slow-timeout = { period = "60s", terminate-after = 40 }
+
 # `ludion-cli::new` runs `cargo test` over a freshly scaffolded project and `ludion-cli::dev` drives
 # the `ludion dev` hot-reload supervisor through several rebuilds; `ludion-cli::phase7` and
 # `ludion-mcp::integration` each `cargo build` a binary they then spawn, and the `#[ignore]`d

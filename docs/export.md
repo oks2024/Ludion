@@ -52,6 +52,7 @@ attaches): `xcrun simctl io <udid> screenshot m.png` writes the portrait framebu
 | `[audio] voices_per_sound`, `voices_total` | Optional voice caps (defaults 4 and 64; `ludion docs audio`). The manifest ships in the app's content, so the app honours them. |
 | `[ios] bundle_id` | The app's identifier, `A-Z a-z 0-9 . -` only (`_` is refused). |
 | `[ios] quality` | Optional: the render quality preset the app ships with (`low`, `medium`, `high`, `full`; absent is `full`). A preset name only — no override file. |
+| `[windows] icon` | Optional: a project-relative `.ico`, the Windows player's app icon. |
 
 The export folder (`--out`; new, empty, or holding a previous export's `.ludion-export` marker,
 and never inside the project). The marker is written first and lists the template files the export
@@ -119,7 +120,13 @@ ludion export --target windows --out ../mygame-windows   # from the project dir
 - **It builds on a Windows host with the MSVC toolchain** (`L0022` otherwise).
   `--debug`, `--run`, `--replay` and app arguments are refused (`L0024`).
 - `--out` and the `.ludion-export` marker follow the rules above; the marker lists `<name>.exe`.
-  `[ios]` is not needed. There is no installer or icon yet.
+  `[ios]` is not needed. There is no installer.
+- **The icon:** `[windows] icon` is embedded in `<name>.exe`. ICO only (several sizes in one file;
+  PNG-compressed 256×256 entries are fine). A path that is absolute or leaves the project, a missing
+  file or a file that is not an ICO is `L0023`, before the build.
+- **`--zip`** (Windows only; `L0024` for iOS) also writes `<out>.zip`, replacing an earlier one: the
+  exe and `content/` under one top folder `<name>/`. The same files give the same bytes. No Zip64: a
+  file or archive over 4 GB, or over 65,535 files, is refused.
 
 ## Gotchas
 

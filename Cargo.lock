@@ -1717,7 +1717,9 @@ name = "ludion-cli"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "crc32fast",
  "crossbeam-channel",
+ "flate2",
  "ludion",
  "ludion-assets",
  "ludion-client",

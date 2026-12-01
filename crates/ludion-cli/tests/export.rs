@@ -191,6 +191,38 @@ fn a_windows_export_refuses_the_ios_flags() {
 }
 
 #[test]
+fn zip_is_refused_for_ios() {
+    let dir = scratch("export_zip_ios");
+    let output = export_with(&dir, &dir.join("out"), &["--zip"]);
+    assert!(!output.status.success());
+    let err = stderr(&output);
+    assert!(err.contains("L0024") && err.contains("--zip"), "{err}");
+    assert!(!err.contains("L0023"), "read the manifest: {err}");
+}
+
+/// The icon is read before the host check and the build, which this project has no crate for.
+#[test]
+fn a_windows_export_refuses_a_bad_icon_before_building() {
+    let game = project(
+        "export_windows_bad_icon",
+        "name = \"demo\"\ndefault_scene = \"scenes/main.yaml\"\n[windows]\nicon = \"app.ico\"\n",
+    );
+    let out = game.parent().unwrap().join("out");
+    let refused = |reason: &str| {
+        let output = export_windows(&game, &out, &[]);
+        assert!(!output.status.success());
+        let err = stderr(&output);
+        for part in ["L0023", "[windows] icon", "app.ico", reason] {
+            assert!(err.contains(part), "no `{part}`: {err}");
+        }
+        assert!(!out.exists());
+    };
+    refused("could not be read");
+    fs::write(game.join("app.ico"), b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR").unwrap();
+    refused("is not an ICO file");
+}
+
+#[test]
 fn a_windows_export_refuses_a_folder_that_is_not_an_export() {
     let game = project("export_windows_occupied", GOOD);
     let out = game.parent().unwrap().join("occupied");

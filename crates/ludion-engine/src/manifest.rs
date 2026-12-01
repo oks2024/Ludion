@@ -23,6 +23,8 @@ pub struct Manifest {
     pub default_scene: PathBuf,
     /// The `[ios]` table, needed only for an iOS export.
     pub ios: Option<IosSection>,
+    /// The `[windows]` table, read only by a Windows export.
+    pub windows: Option<WindowsSection>,
     /// The `[[import]]` tables `ludion sync` compiles into derived trees.
     #[serde(default, rename = "import")]
     pub imports: Vec<ImportSection>,
@@ -100,6 +102,14 @@ pub struct IosSection {
     pub quality: Option<String>,
 }
 
+/// The `[windows]` table.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WindowsSection {
+    /// The player's app icon: a project-relative `.ico` file.
+    pub icon: Option<PathBuf>,
+}
+
 /// Reads and parses `<project_dir>/ludion.toml`.
 ///
 /// # Errors
@@ -122,7 +132,8 @@ pub fn load(project_dir: &Path) -> Result<Manifest, Diagnostic> {
     let manifest: Manifest = toml::from_str(&text).map_err(|err| {
         invalid(
             format!("`{}` is not a valid manifest: {err}", path.display()),
-            "the keys are `name`, `default_scene`, the `[ios]` table's `bundle_id` and `quality`, and \
+            "the keys are `name`, `default_scene`, the `[ios]` table's `bundle_id` and `quality`, \
+             the `[windows]` table's `icon`, and \
              each `[[import]]` table's `from`, `to`, `max_texture_size` and `lod`, the `[cook]` table's \
              `targets`, `textures`, `meshes` and `roots`, and the `[audio]` table's `voices_per_sound` and \
              `voices_total`",
@@ -567,6 +578,19 @@ mod tests {
             parse("name = \"a\"\ndefault_scene = \"s/a.yaml\"\n[ios]\nbundle_id = \"a.b\"\n")
                 .unwrap();
         assert_eq!(none.ios_quality().unwrap(), None);
+    }
+
+    #[test]
+    fn the_windows_table_takes_only_an_icon() {
+        let base = "name = \"a\"\ndefault_scene = \"s/a.yaml\"\n[windows]\n";
+        let with = parse(&format!("{base}icon = \"art/app.ico\"\n")).unwrap();
+        assert_eq!(
+            with.windows.unwrap().icon,
+            Some(PathBuf::from("art/app.ico"))
+        );
+        assert_eq!(parse(base).unwrap().windows.unwrap().icon, None);
+        let err = parse(&format!("{base}quality = \"full\"\n")).unwrap_err();
+        assert_eq!(err.code, MANIFEST_INVALID);
     }
 
     #[test]
