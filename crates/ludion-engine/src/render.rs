@@ -615,7 +615,8 @@ fn extract_driver(
     locale: Option<&str>,
 ) -> Result<(RenderScene, Vec<&'static str>), Vec<Diagnostic>> {
     let project_root = path.parent().unwrap_or(Path::new("."));
-    if locale.is_some() || has_keyed_text(driver.world_mut()) {
+    // Without a `locale`, a bare host resolves strings only for a scene that carries a key.
+    if locale.is_some() || crate::localization::has_keys(driver.world()) {
         let world = driver.world_mut();
         crate::localization::install_content_docs(world, project_root);
         if let Some(tag) = locale {
@@ -748,17 +749,6 @@ pub fn render_sequence_preview(
         ended: run.ended,
         warnings: run.warnings,
     })
-}
-
-/// Whether any `UiText` or `Text` carries a localization key: the only scenes a bare host resolves
-/// strings for without being asked to.
-fn has_keyed_text(world: &mut World) -> bool {
-    world
-        .query_ids::<(&ludion_components::UiText,)>()
-        .any(|(_, (t,))| t.key.is_some())
-        || world
-            .query_ids::<(&ludion_components::Text,)>()
-            .any(|(_, (t,))| t.key.is_some())
 }
 
 #[cfg(test)]

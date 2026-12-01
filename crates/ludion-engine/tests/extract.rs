@@ -2519,6 +2519,7 @@ fn list_item(text: &str, enabled: bool) -> UiListItem {
     UiListItem {
         text: text.to_string(),
         enabled,
+        ..UiListItem::default()
     }
 }
 

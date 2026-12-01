@@ -544,7 +544,7 @@ pub struct UiListLayout {
 /// use ludion_engine::ui::ui_list_window;
 /// use ludion_font::FontFace;
 ///
-/// let item = |text: &str| UiListItem { text: text.to_string(), enabled: true };
+/// let item = |text: &str| UiListItem { text: text.to_string(), ..UiListItem::default() };
 /// let list = UiList {
 ///     items: (0..10).map(|i| item(&i.to_string())).collect(),
 ///     selected: 6,
@@ -567,9 +567,11 @@ pub fn ui_list_window(list: &UiList) -> Range<usize> {
     start..start + max_visible
 }
 
-/// The lines a [`UiList`] draws, in draw order: the `title` when it is non-empty, then one line per
-/// item **inside the drawn window** ([`ui_list_window`]). Measurement and [`extract`](crate::extract)
-/// both walk this, so a line can never be measured and not drawn.
+/// The lines a [`UiList`] draws, in draw order: the title when it is non-empty, then one line per
+/// item **inside the drawn window** ([`ui_list_window`]). Each is the shown string
+/// ([`UiList::title_shown`], `UiListItem::shown`), so a keyed list yields its resolved text.
+/// Measurement and [`extract`](crate::extract) both walk this, so a line can never be measured and
+/// not drawn.
 ///
 /// Each line comes with the index of the item it draws — `None` for the title — so a caller colouring
 /// a line by item state never re-derives the title offset or the window start.
@@ -586,7 +588,7 @@ pub fn ui_list_window(list: &UiList) -> Range<usize> {
 ///
 /// let list = UiList {
 ///     title: "WARES".to_string(),
-///     items: vec![UiListItem { text: "SALVE".to_string(), enabled: true }],
+///     items: vec![UiListItem { text: "SALVE".to_string(), ..UiListItem::default() }],
 ///     ..UiList::default()
 /// };
 /// assert_eq!(
@@ -597,13 +599,13 @@ pub fn ui_list_window(list: &UiList) -> Range<usize> {
 pub fn ui_list_lines(list: &UiList) -> impl Iterator<Item = (Option<usize>, &str)> {
     let window = ui_list_window(list);
     let start = window.start;
-    let title =
-        (!list.items.is_empty() && !list.title.is_empty()).then_some((None, list.title.as_str()));
+    let title = (!list.items.is_empty() && !list.title_shown().is_empty())
+        .then_some((None, list.title_shown()));
     title.into_iter().chain(
         list.items[window]
             .iter()
             .enumerate()
-            .map(move |(offset, item)| (Some(start + offset), item.text.as_str())),
+            .map(move |(offset, item)| (Some(start + offset), item.shown())),
     )
 }
 
@@ -619,7 +621,8 @@ pub(crate) fn list_line_layout<'f>(face: &'f FontFace, text: &str, size: f32) ->
 /// `0.0` the block measures exactly like one `UiText` holding the same lines. Padding is not part of
 /// this; it grows the background only ([`resolve_ui_list`]).
 ///
-/// An item is one row: its line breaks draw as spaces.
+/// An item is one row: its line breaks draw as spaces. A keyed list measures its resolved text, so
+/// the extent follows the active locale, as [`measure_ui_text`]'s does.
 ///
 /// Height counts only the lines actually drawn (the title plus [`ui_list_window`]'s items), but
 /// **width spans the title and every item**, windowed out or not — a panel that changed width as the
@@ -636,7 +639,7 @@ pub(crate) fn list_line_layout<'f>(face: &'f FontFace, text: &str, size: f32) ->
 /// use ludion_engine::ui::measure_ui_list;
 /// use ludion_font::FontFace;
 ///
-/// let item = |text: &str| UiListItem { text: text.to_string(), enabled: true };
+/// let item = |text: &str| UiListItem { text: text.to_string(), ..UiListItem::default() };
 /// let list = UiList {
 ///     title: "HI".to_string(),
 ///     items: vec![item("THERE"), item("YOU")],
@@ -666,12 +669,12 @@ fn measure_list<'f>(face: &'f FontFace, list: &UiList) -> MeasuredList<'f> {
         };
     }
     let window = ui_list_window(list);
-    let title = list_line_layout(face, &list.title, list.size);
+    let title = list_line_layout(face, list.title_shown(), list.size);
     let mut width = title.extent()[0];
     let mut title = Some(title);
     let mut items: Vec<Option<TextLayout<'f>>> = Vec::with_capacity(list.items.len());
     for (index, item) in list.items.iter().enumerate() {
-        let laid = list_line_layout(face, &item.text, list.size);
+        let laid = list_line_layout(face, item.shown(), list.size);
         width = width.max(laid.extent()[0]);
         items.push(window.contains(&index).then_some(laid));
     }
@@ -707,7 +710,7 @@ fn measure_list<'f>(face: &'f FontFace, list: &UiList) -> MeasuredList<'f> {
 /// use ludion_font::FontFace;
 ///
 /// let list = UiList {
-///     items: vec![UiListItem { text: "HI".to_string(), enabled: true }],
+///     items: vec![UiListItem { text: "HI".to_string(), ..UiListItem::default() }],
 ///     size: 10.0,
 ///     padding: 4.0,
 ///     ..UiList::default()
@@ -801,7 +804,7 @@ pub(crate) fn ui_list_draw(
 /// use ludion_engine::ui::list_hit;
 /// use ludion_font::FontFace;
 ///
-/// let item = |text: &str| UiListItem { text: text.to_string(), enabled: true };
+/// let item = |text: &str| UiListItem { text: text.to_string(), ..UiListItem::default() };
 /// let list = UiList {
 ///     items: vec![item("SALVE"), item("RELIC")],
 ///     size: 10.0,
@@ -1908,7 +1911,7 @@ mod tests {
     fn item(text: &str) -> UiListItem {
         UiListItem {
             text: text.to_string(),
-            enabled: true,
+            ..UiListItem::default()
         }
     }
 
@@ -1916,6 +1919,7 @@ mod tests {
         UiListItem {
             text: text.to_string(),
             enabled: false,
+            ..UiListItem::default()
         }
     }
 

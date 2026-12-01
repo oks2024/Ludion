@@ -426,7 +426,7 @@ fn text_and_list_children_move_with_the_group() {
     let list = |group: Option<EntityId>, order: i32| UiList {
         items: vec![UiListItem {
             text: "B".into(),
-            enabled: true,
+            ..UiListItem::default()
         }],
         order,
         group,
@@ -753,7 +753,7 @@ fn ui_hit_respects_the_clip_for_a_rect_text_and_list() {
         UiList {
             items: vec![UiListItem {
                 text: "B".into(),
-                enabled: true,
+                ..UiListItem::default()
             }],
             anchor: Anchor::Center,
             group: Some(g),

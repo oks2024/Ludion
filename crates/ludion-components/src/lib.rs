@@ -5690,23 +5690,73 @@ impl SemanticValidate for UiText {
 }
 
 /// One choice in a [`UiList`]: a line of text and whether the cursor may land on it.
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 pub struct UiListItem {
     /// The line's text (default `""`). Always one row; a line break draws as a space.
     #[serde(default)]
     pub text: String,
+    /// The string-table key (`kind: strings`) the shown line comes from, resolved in the active locale
+    /// (default none). The engine never writes `text`: it stays the authored fallback, and the
+    /// resolved string is the runtime-only `resolved` (read it through `shown`). Needs
+    /// `.localization()`; see `ludion docs localization`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
     /// Whether this item can be selected and activated (default `true`). A disabled item is drawn in
     /// [`UiList::disabled_color`] and skipped by [`UiList::navigate`] — the engine dims and skips, and
     /// knows nothing of *why* (affordability, prerequisites, and every other reason are game logic).
     #[serde(default = "yes")]
     pub enabled: bool,
+    /// Values for the `{name}` placeholders of the keyed string (default none). They are hashed and
+    /// snapshotted.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub args: std::collections::BTreeMap<String, String>,
+    /// The resolved string, written by the engine's `localize_text` while `key` is set. Never
+    /// serialized, hashed or snapshotted — a pure function of `key`, `args`, the locale and the docs.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub resolved: Option<String>,
+}
+
+impl UiListItem {
+    /// The line to draw: the engine-resolved string of a keyed item, else the authored `text`.
+    ///
+    /// ```
+    /// use ludion_components::UiListItem;
+    ///
+    /// let mut item = UiListItem { text: "Resume".into(), ..Default::default() };
+    /// assert_eq!(item.shown(), "Resume");
+    /// item.resolved = Some("Reprendre".into());
+    /// assert_eq!(item.shown(), "Reprendre");
+    /// ```
+    #[must_use]
+    pub fn shown(&self) -> &str {
+        self.resolved.as_deref().unwrap_or(&self.text)
+    }
+}
+
+/// The runtime-only resolved strings are not compared, so a game that rebuilds its items and writes
+/// them only when they differ is not rewriting a keyed item every frame.
+impl PartialEq for UiListItem {
+    fn eq(&self, other: &Self) -> bool {
+        let UiListItem {
+            text,
+            key,
+            enabled,
+            args,
+            resolved: _,
+        } = self;
+        *text == other.text && *key == other.key && *enabled == other.enabled && *args == other.args
+    }
 }
 
 impl Default for UiListItem {
     fn default() -> Self {
         UiListItem {
             text: String::new(),
+            key: None,
             enabled: true,
+            args: std::collections::BTreeMap::new(),
+            resolved: None,
         }
     }
 }
@@ -5748,6 +5798,12 @@ pub struct UiList {
     /// Always one row; a line break draws as a space.
     #[serde(default)]
     pub title: String,
+    /// The string-table key (`kind: strings`) the shown title comes from, resolved in the active
+    /// locale (default none). `title` stays the authored fallback, and the resolved string is the
+    /// runtime-only `title_resolved` (read it through `title_shown`). A title takes no arguments.
+    /// Needs `.localization()`; see `ludion docs localization`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title_key: Option<String>,
     /// The choices, top to bottom (default empty — an empty list draws nothing).
     #[serde(default)]
     pub items: Vec<UiListItem>,
@@ -5812,6 +5868,28 @@ pub struct UiList {
     /// A shadow drawn under every line's glyphs and outline (default none). Ink only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shadow: Option<TextShadow>,
+    /// The resolved title, written by the engine's `localize_text` while `title_key` is set. Never
+    /// serialized, hashed or snapshotted — a pure function of the key, the locale and the docs.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub title_resolved: Option<String>,
+}
+
+impl UiList {
+    /// The title to draw: the engine-resolved string of a keyed title, else the authored `title`.
+    ///
+    /// ```
+    /// use ludion_components::UiList;
+    ///
+    /// let mut menu = UiList { title: "Paused".into(), ..Default::default() };
+    /// assert_eq!(menu.title_shown(), "Paused");
+    /// menu.title_resolved = Some("Pause".into());
+    /// assert_eq!(menu.title_shown(), "Pause");
+    /// ```
+    #[must_use]
+    pub fn title_shown(&self) -> &str {
+        self.title_resolved.as_deref().unwrap_or(&self.title)
+    }
 }
 
 impl Default for UiList {
@@ -5820,6 +5898,7 @@ impl Default for UiList {
             anchor: Anchor::TopLeft,
             offset: [0.0, 0.0],
             title: String::new(),
+            title_key: None,
             items: Vec::new(),
             selected: 0,
             size: 24.0,
@@ -5836,6 +5915,7 @@ impl Default for UiList {
             group: None,
             outline: None,
             shadow: None,
+            title_resolved: None,
         }
     }
 }
@@ -5897,7 +5977,7 @@ fn ui_element_non_positive_size(value: f64, pointer: &str) -> Diagnostic {
 /// `extract()`; no system writes it back, and the entity keeps its one `Transform` and one
 /// collision footprint however its limbs move. Pausing freezes the pose for free, and a replay
 /// reproduces it because the only inputs are this component and the tick count. Once a game
-/// registers `animation_events`, clip timing is sim input (`ludion docs character-animation`).
+/// registers `animation_events`, clip timing is sim input (`ludion docs animation-events`).
 ///
 /// **Clip selection is game code.** There is no state machine: a movement system writes
 /// `clip: "walk"`, a combat system writes `clip: "attack"`, and a transition is a hard cut unless
@@ -12136,14 +12216,17 @@ entities:
             anchor: Anchor::Center,
             offset: [10.0, -20.0],
             title: "WARES".to_string(),
+            title_key: Some("shop.wares".to_string()),
             items: vec![
                 UiListItem {
                     text: "SALVE".to_string(),
                     enabled: true,
+                    ..UiListItem::default()
                 },
                 UiListItem {
                     text: "RELIC".to_string(),
                     enabled: false,
+                    ..UiListItem::default()
                 },
             ],
             selected: 1,
@@ -12164,9 +12247,137 @@ entities:
                 color: [0.0, 0.0, 0.0, 1.0],
             }),
             shadow: None,
+            title_resolved: None,
         };
         let json = serde_json::to_value(&list).unwrap();
         assert_eq!(serde_json::from_value::<UiList>(json).unwrap(), list);
+    }
+
+    /// The runtime-only resolved strings are outside equality, so a rebuilt item compares equal to
+    /// one the engine has resolved.
+    #[test]
+    fn list_and_radial_item_equality_ignores_resolved_strings() {
+        let item = UiListItem {
+            text: "Resume".to_string(),
+            key: Some("menu.resume".to_string()),
+            ..UiListItem::default()
+        };
+        let resolved = UiListItem {
+            resolved: Some("Reprendre".to_string()),
+            ..item.clone()
+        };
+        assert_eq!(item, resolved);
+        assert_ne!(
+            item,
+            UiListItem {
+                key: None,
+                ..item.clone()
+            }
+        );
+
+        let wedge = UiRadialItem {
+            key: Some("tool.axe".to_string()),
+            ..UiRadialItem::default()
+        };
+        let resolved = UiRadialItem {
+            resolved: Some("HACHE".to_string()),
+            detail_resolved: Some("3".to_string()),
+            ..wedge.clone()
+        };
+        assert_eq!(wedge, resolved);
+        assert_ne!(
+            wedge,
+            UiRadialItem {
+                detail_key: Some("tool.axe.detail".to_string()),
+                ..wedge.clone()
+            }
+        );
+    }
+
+    /// An unkeyed list and radial serialize as they did before keys existed.
+    #[test]
+    fn unkeyed_list_and_radial_serialize_unchanged() {
+        let item: UiListItem = serde_json::from_str(r#"{"text":"BUY","enabled":true}"#).unwrap();
+        assert_eq!(
+            serde_json::to_string(&item).unwrap(),
+            r#"{"text":"BUY","enabled":true}"#
+        );
+
+        let list = UiList {
+            title: "WARES".to_string(),
+            items: vec![item],
+            ..UiList::default()
+        };
+        let json = serde_json::to_string(&list).unwrap();
+        assert!(
+            json.contains(r#""title":"WARES","items":[{"text":"BUY","enabled":true}],"#),
+            "{json}"
+        );
+        assert!(!json.contains("title_"), "{json}");
+
+        let wedge = UiRadialItem {
+            text: "AXE".to_string(),
+            detail: Some("x3".to_string()),
+            ..UiRadialItem::default()
+        };
+        assert_eq!(
+            serde_json::to_string(&wedge).unwrap(),
+            r#"{"text":"AXE","detail":"x3"}"#
+        );
+        let radial = UiRadial {
+            items: vec![wedge],
+            ..UiRadial::default()
+        };
+        let json = serde_json::to_string(&radial).unwrap();
+        assert!(
+            json.contains(r#""items":[{"text":"AXE","detail":"x3"}]"#),
+            "{json}"
+        );
+    }
+
+    /// `key` and `args` round-trip; the resolved strings are never serialized.
+    #[test]
+    fn keyed_items_round_trip_and_drop_resolved_strings() {
+        let item = UiListItem {
+            text: "Coins {count}".to_string(),
+            key: Some("shop.coins".to_string()),
+            args: [("count".to_string(), "3".to_string())].into(),
+            resolved: Some("Pièces 3".to_string()),
+            ..UiListItem::default()
+        };
+        let json = serde_json::to_value(&item).unwrap();
+        assert!(json.get("resolved").is_none(), "{json}");
+        let back: UiListItem = serde_json::from_value(json).unwrap();
+        assert_eq!(back, item);
+        assert_eq!(back.args, item.args);
+        assert_eq!(back.resolved, None);
+
+        let list = UiList {
+            title_key: Some("shop.title".to_string()),
+            title_resolved: Some("Boutique".to_string()),
+            ..UiList::default()
+        };
+        let json = serde_json::to_value(&list).unwrap();
+        assert!(json.get("title_resolved").is_none(), "{json}");
+        let back: UiList = serde_json::from_value(json).unwrap();
+        assert_eq!(back.title_key, list.title_key);
+        assert_eq!(back.title_resolved, None);
+
+        let wedge = UiRadialItem {
+            key: Some("tool.axe".to_string()),
+            detail_key: Some("tool.axe.detail".to_string()),
+            args: [("count".to_string(), "3".to_string())].into(),
+            resolved: Some("HACHE".to_string()),
+            detail_resolved: Some("3 restants".to_string()),
+            ..UiRadialItem::default()
+        };
+        let json = serde_json::to_value(&wedge).unwrap();
+        assert!(json.get("resolved").is_none(), "{json}");
+        assert!(json.get("detail_resolved").is_none(), "{json}");
+        let back: UiRadialItem = serde_json::from_value(json).unwrap();
+        assert_eq!(back, wedge);
+        assert_eq!(back.resolved, None);
+        assert_eq!(back.detail_resolved, None);
     }
 
     /// An absent `outline` is not serialized; a bad one is `L1618` at its pointer, on both components.

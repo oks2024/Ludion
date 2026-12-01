@@ -128,7 +128,11 @@ impl UiList {
     /// use ludion_components::{UiList, UiListItem};
     /// use ludion_components::UiNav;
     ///
-    /// let item = |text: &str, enabled: bool| UiListItem { text: text.to_string(), enabled };
+    /// let item = |text: &str, enabled: bool| UiListItem {
+    ///     text: text.to_string(),
+    ///     enabled,
+    ///     ..UiListItem::default()
+    /// };
     /// let mut list = UiList {
     ///     items: vec![item("BUY", true), item("SOLD OUT", false), item("LEAVE", true)],
     ///     ..UiList::default()

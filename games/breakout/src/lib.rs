@@ -211,11 +211,11 @@ pub fn menu_input(world: &mut World, _ctx: &SystemCtx) {
                 list.items = vec![
                     UiListItem {
                         text: MENU_RESUME.to_string(),
-                        enabled: true,
+                        ..UiListItem::default()
                     },
                     UiListItem {
                         text: MENU_RESTART.to_string(),
-                        enabled: true,
+                        ..UiListItem::default()
                     },
                 ];
                 list.selected = 0;

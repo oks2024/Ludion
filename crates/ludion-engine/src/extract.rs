@@ -1289,8 +1289,8 @@ fn extract_inner(
                             UiInstance::Text {
                                 color,
                                 text: match item {
-                                    None => list.title.clone(),
-                                    Some(index) => list.items[index].text.clone(),
+                                    None => list.title_shown().to_owned(),
+                                    Some(index) => list.items[index].shown().to_owned(),
                                 },
                                 quads,
                                 font,
@@ -1334,7 +1334,7 @@ fn extract_inner(
                     radial
                         .items
                         .iter()
-                        .flat_map(|i| std::iter::once(i.text.as_str()).chain(i.detail.as_deref())),
+                        .flat_map(|i| std::iter::once(i.shown()).chain(i.detail_shown())),
                 );
                 let draws = resolve_faces(
                     FaceSite {

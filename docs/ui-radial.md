@@ -45,7 +45,7 @@ Runnable: `cargo run -p ludion --example ui_radial`.
 | `anchor`, `offset`, `group` | `top_left`, `[0,0]`, none | the box is `2 * radius_outer` square; the wheel centre is its centre |
 | `radius_inner`, `radius_outer` | `90`, `220` | canvas units; `0 <= inner < outer` |
 | `start_deg`, `gap_deg` | `0`, `2` | item 0's centre; empty degrees between sectors, `[0, 360/n)` |
-| `items` | empty | `text`, `detail`, `atlas`, `frame`, `enabled (true)`; at most 16 |
+| `items` | empty | `text`, `detail`, `atlas`, `frame`, `enabled (true)`; `key`, `detail_key`, `args` (`ludion docs localization`); at most 16 |
 | `selected`, `pointer` | none, `[0,0]` | hashed state; `navigate` writes only these two, only on change |
 | `deadzone`, `hysteresis_deg` | `0.45`, `6` | `[0, 1)`; `[0, 360/n)` |
 | `size`, `icon_size`, `font` | `24`, `48`, default face | label glyph height; icon edge; `fonts.yaml` face |

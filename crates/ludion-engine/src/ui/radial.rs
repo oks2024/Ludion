@@ -231,8 +231,8 @@ pub(crate) fn radial_draw(
                 });
             }
         };
-        line(&item.text, radial.size, [mx, my]);
-        if let Some(detail) = &item.detail {
+        line(item.shown(), radial.size, [mx, my]);
+        if let Some(detail) = item.detail_shown() {
             line(detail, 0.75 * radial.size, [mx, my + radial.size * scale]);
         }
     }

@@ -84,8 +84,8 @@
     snapshots and the editor's write path. A derived runtime field keeps text the source of truth (Pillar 4).
 29. **A keyed text on an engine without `.localization()`** draws its authored `text`; `L5139` warns once per engine, from the
     frame-boundary report. A `set_locale` to a tag with no strings table warns `L5140` once per tag and still applies.
-30. **Out of W3a:** keys on `UiList`/`UiRadial` (trigger: a menu that needs them); `check-scene` key checks and render-host
-    locales (W3b); text-size and language settings (request 0022 W3).
+30. **Out of W3a:** keys on `UiList`/`UiRadial` (trigger: a menu that needs them — met, decision 49); `check-scene` key
+    checks and render-host locales (W3b); text-size and language settings (request 0022 W3).
 31. **`fonts.yaml` `locales:` overrides.** An optional `locales: {tag: {name: path}}` section replaces a base `fonts:` name for
     one locale. Each name must be one `fonts:` defines, each path follows the base path rules (`L1253`, pointer
     `/locales/<tag>/<name>`). Resolution for `n = name or default`: the locale's override of `n`, the base `n`, the locale's
@@ -154,6 +154,14 @@
     ages; with no listener it is shown. A value not above 0, or on a non-`world` speaker, is `L1717`.
 48. **The gallery `subtitles` scene:** a discovered bare golden (no dialogue runs, so no panel) and the driven
     `subtitles-driven` golden (a radio line wrapped to two rows plus a ui line).
+49. **Keys on `UiList` and `UiRadial`** mirror decision 28. `UiList.title_key` and `UiListItem.key`/`args`;
+    `UiRadialItem.key`, `detail_key` and one `args` map for both lines. Each has a runtime-only resolved field read through
+    `title_shown`, `shown` and `detail_shown` (a `detail_key` with no authored `detail` still draws). Absent fields are not
+    serialized, so unkeyed widgets are byte-identical. **No title args:** a heading is static (trigger: a game heading with
+    a placeholder). **`UiListItem` and `UiRadialItem` compare without their resolved fields** (a hand-written `PartialEq`):
+    games rebuild items and write them only when they differ, and a derived eq would rewrite a keyed item every frame,
+    blanking its resolved string. `UiList` keeps the derived eq, since its title is not rebuilt per frame. One predicate,
+    `localization::has_keys`, says whether a world carries any key, for `L5139` and for the bare render hosts.
 
 
 Validation codes: `L1719` bad channel table or `dialogue_channels` without `dialogue` (build); `L1720` a line's voice does not
@@ -241,3 +249,9 @@ locale without a strings table (warning).
 - M4 (2026-11-22, Lore 2449 verified on the pinned Apple M4): the macOS twins of `subtitles`, `subtitles-driven`, `localization`, `localization-fr` and `font-fallback` are blessed (r2454).
 - Decision 30's language settings (request 0022 W3) shipped: the settings language drives the locale
   (`Plan/settings.md` decisions 18, 19).
+- Keys on UiList/UiRadial mechanized (R17; decision 49): `ludion-components` (`lib.rs`, `radial.rs`), the resolve passes
+  and `has_keys` in `localization/mod.rs`, the readers in `ui.rs`, `ui/radial.rs` and `extract.rs`, `render.rs`,
+  `scene_font_diagnostics` in `scene_check.rs`, the L1715/L5139 wording, `tests/localization.rs`,
+  `crates/ludion-cli/tests/check_scene_fonts.rs`, `docs/localization.md`, `docs/ui-list.md`, `docs/ui-radial.md`.
+  External break: an exhaustive `UiListItem { text, enabled }` literal needs `..UiListItem::default()` (one site in each
+  of four external games). Only the component schema snapshot moved: no protocol schema, golden or replay.

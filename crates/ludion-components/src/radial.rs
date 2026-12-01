@@ -20,14 +20,24 @@ pub const MAX_RADIAL_ITEMS: usize = 16;
 const DEGREES_PER_RADIAN: f32 = 57.295_78;
 
 /// One choice on a [`UiRadial`]: a label, an optional second line and icon, and whether it can be picked.
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 pub struct UiRadialItem {
     /// The label, drawn at the item's mid-radius (default `""`). Always one row.
     #[serde(default)]
     pub text: String,
+    /// The string-table key (`kind: strings`) the shown label comes from, resolved in the active
+    /// locale (default none). The engine never writes `text`: it stays the authored fallback, and the
+    /// resolved string is the runtime-only `resolved` (read it through `shown`). Needs
+    /// `.localization()`; see `ludion docs localization`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
     /// A smaller line under the label (default none).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    /// The string-table key the shown second line comes from (default none). `detail` stays the
+    /// authored fallback and may be absent; read the line through `detail_shown`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail_key: Option<String>,
     /// The atlas an icon is drawn from, relative to the content root (default none: no icon).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub atlas: Option<String>,
@@ -38,16 +48,94 @@ pub struct UiRadialItem {
     /// `disabled_color` and never selected by aim or step.
     #[serde(default = "crate::yes", skip_serializing_if = "crate::is_true")]
     pub enabled: bool,
+    /// Values for the `{name}` placeholders of both keyed lines (default none). They are hashed and
+    /// snapshotted.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub args: std::collections::BTreeMap<String, String>,
+    /// The resolved label, written by the engine's `localize_text` while `key` is set. Never
+    /// serialized, hashed or snapshotted — a pure function of `key`, `args`, the locale and the docs.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub resolved: Option<String>,
+    /// The resolved second line, as `resolved`, for `detail_key`.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub detail_resolved: Option<String>,
+}
+
+impl UiRadialItem {
+    /// The label to draw: the engine-resolved string of a keyed item, else the authored `text`.
+    ///
+    /// ```
+    /// use ludion_components::UiRadialItem;
+    ///
+    /// let mut item = UiRadialItem { text: "AXE".into(), ..Default::default() };
+    /// assert_eq!(item.shown(), "AXE");
+    /// item.resolved = Some("HACHE".into());
+    /// assert_eq!(item.shown(), "HACHE");
+    /// ```
+    #[must_use]
+    pub fn shown(&self) -> &str {
+        self.resolved.as_deref().unwrap_or(&self.text)
+    }
+
+    /// The second line to draw, if any: the resolved string of a `detail_key`, else the authored
+    /// `detail`.
+    ///
+    /// ```
+    /// use ludion_components::UiRadialItem;
+    ///
+    /// let mut item = UiRadialItem::default();
+    /// assert_eq!(item.detail_shown(), None);
+    /// item.detail_resolved = Some("3 left".into());
+    /// assert_eq!(item.detail_shown(), Some("3 left"));
+    /// ```
+    #[must_use]
+    pub fn detail_shown(&self) -> Option<&str> {
+        self.detail_resolved.as_deref().or(self.detail.as_deref())
+    }
+}
+
+/// The runtime-only resolved strings are not compared, so a game that rebuilds its items and writes
+/// them only when they differ is not rewriting a keyed item every frame.
+impl PartialEq for UiRadialItem {
+    fn eq(&self, other: &Self) -> bool {
+        let UiRadialItem {
+            text,
+            key,
+            detail,
+            detail_key,
+            atlas,
+            frame,
+            enabled,
+            args,
+            resolved: _,
+            detail_resolved: _,
+        } = self;
+        *text == other.text
+            && *key == other.key
+            && *detail == other.detail
+            && *detail_key == other.detail_key
+            && *atlas == other.atlas
+            && *frame == other.frame
+            && *enabled == other.enabled
+            && *args == other.args
+    }
 }
 
 impl Default for UiRadialItem {
     fn default() -> Self {
         UiRadialItem {
             text: String::new(),
+            key: None,
             detail: None,
+            detail_key: None,
             atlas: None,
             frame: None,
             enabled: true,
+            args: std::collections::BTreeMap::new(),
+            resolved: None,
+            detail_resolved: None,
         }
     }
 }
@@ -822,6 +910,7 @@ mod tests {
                 atlas: Some("icons.atlas.yaml".into()),
                 frame: Some("axe".into()),
                 enabled: false,
+                ..UiRadialItem::default()
             }],
             ..UiRadial::default()
         };

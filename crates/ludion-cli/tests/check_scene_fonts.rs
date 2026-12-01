@@ -222,6 +222,68 @@ fn a_key_missing_from_the_default_locale_is_l1715() {
 }
 
 #[test]
+fn a_missing_widget_key_is_l1715_at_its_own_pointer() {
+    let dir = keyed_root("widget-missing", None);
+    let output = check(
+        &dir,
+        "  - name: menu\n    components:\n      UiList:\n        items:\n          - text: A\n            key: menu.nope\n  - name: wheel\n    components:\n      UiRadial:\n        items:\n          - text: B\n            detail_key: tool.nope\n",
+    );
+    assert!(!output.status.success(), "stderr was: {}", stderr(&output));
+    let err = stderr(&output);
+    assert!(err.contains("L1715"), "stderr was: {err}");
+    assert!(
+        err.contains("/entities/0/components/UiList/items/0/key"),
+        "stderr was: {err}"
+    );
+    assert!(
+        err.contains("/entities/1/components/UiRadial/items/0/detail_key"),
+        "stderr was: {err}"
+    );
+}
+
+#[test]
+fn a_title_key_glyph_the_fr_face_lacks_warns_l1256_at_title_key() {
+    let dir = keyed_root("widget-glyph", None);
+    // The authored title has an uncovered char, which a keyed title never draws.
+    let output = check(
+        &dir,
+        "  - name: menu\n    components:\n      UiList:\n        title: \"\u{2603}\"\n        title_key: hud.start\n        font: body\n",
+    );
+    assert!(output.status.success(), "stderr was: {}", stderr(&output));
+    let err = stderr(&output);
+    assert!(err.contains("L1256"), "stderr was: {err}");
+    assert!(err.contains("in locale `fr`"), "stderr was: {err}");
+    assert!(
+        err.contains("/entities/0/components/UiList/title_key"),
+        "stderr was: {err}"
+    );
+    assert!(!err.contains('\u{2603}'), "stderr was: {err}");
+}
+
+#[test]
+fn an_unkeyed_list_is_checked_as_its_literals() {
+    let dir = keyed_root("widget-literal", None);
+    let output = check(
+        &dir,
+        "  - name: menu\n    components:\n      UiList:\n        title: \"\u{2603}\"\n        items:\n          - text: \"\u{2603}\"\n        font: body\n",
+    );
+    assert!(output.status.success(), "stderr was: {}", stderr(&output));
+    let err = stderr(&output);
+    assert!(
+        err.contains("/entities/0/components/UiList/title"),
+        "stderr was: {err}"
+    );
+    assert!(
+        err.contains("/entities/0/components/UiList/items/0/text"),
+        "stderr was: {err}"
+    );
+    assert!(
+        !err.contains("title_key") && !err.contains("L1715"),
+        "{err}"
+    );
+}
+
+#[test]
 fn a_locale_string_the_locales_face_lacks_warns_l1256_naming_the_locale() {
     let dir = keyed_root("keyed-glyph", None);
     let output = check(&dir, KEYED);

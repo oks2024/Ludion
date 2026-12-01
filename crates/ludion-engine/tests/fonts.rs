@@ -152,7 +152,7 @@ fn a_named_face_reaches_measurement() {
         size: 24.0,
         items: vec![UiListItem {
             text: "Wave To".to_string(),
-            enabled: true,
+            ..UiListItem::default()
         }],
         ..UiList::default()
     };
@@ -278,7 +278,7 @@ fn an_unknown_font_hits_like_the_default() {
         font: font.map(str::to_string),
         items: vec![UiListItem {
             text: "Wave To".to_string(),
-            enabled: true,
+            ..UiListItem::default()
         }],
         ..UiList::default()
     };
@@ -325,7 +325,7 @@ fn a_line_break_inside_a_ui_list_item_stays_on_its_row() {
 
     let item = |text: String| UiListItem {
         text,
-        enabled: true,
+        ..UiListItem::default()
     };
     for brk in ["\n", "\r\n", "\r"] {
         let list = UiList {

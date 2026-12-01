@@ -59,6 +59,7 @@ model and pivot rule; the canvas coordinate model, `UiRect` and `UiText` themsel
   `padding` grows `background` outward from the measured title+items block on all four sides without
   moving the text — width is the longest line's advance width (glyph count × `size` on the embedded face), height is
   `lines * size + (lines - 1) * line_spacing`.
+- To translate a list, give it `title_key` and each item `key`/`args`: `ludion docs localization`.
 - **An empty `items` vec draws nothing at all — background and title included**, the same convention
   as `UiText`'s empty string carried one step further. `visible: false` (default `true`) hides the
   whole list too, orthogonal to `items`: it is the authored way to keep a list that exists from the

@@ -1,11 +1,11 @@
 //! Localization (`ludion docs localization`): `kind: strings`, `kind: locales`, the active locale
-//! and keyed `UiText`/`Text`. Every test writes its docs to a fresh temp root.
+//! and keyed `UiText`/`Text`/`UiList`/`UiRadial`. Every test writes its docs to a fresh temp root.
 
 use std::path::{Path, PathBuf};
 
 use ludion_core::codes::code;
 use ludion_core::ids::EntityId;
-use ludion_engine::components::{Text, UiText};
+use ludion_engine::components::{Text, UiList, UiListItem, UiRadial, UiRadialItem, UiText};
 use ludion_engine::{Diagnostics, Engine, EngineBuilder, extract, localization};
 use ludion_protocol::command::{
     AssetReloadParams, EngineRestoreParams, SceneSaveParams, SimStepParams,
@@ -22,6 +22,10 @@ strings:
   hud.ammo: \"Ammo {count}\"
   hud.only_en: English only
   world.sign: Exit
+  menu.title: Paused
+  menu.resume: Resume
+  tool.axe: Axe
+  tool.axe.detail: \"{count} left\"
 ";
 
 const STRINGS_FR: &str = "format: 1
@@ -31,6 +35,10 @@ strings:
   hud.start: Demarrer le jeu
   hud.ammo: \"Munitions {count}\"
   world.sign: Sortie
+  menu.title: Pause
+  menu.resume: Reprendre
+  tool.axe: Hache
+  tool.axe.detail: \"{count} restants\"
 ";
 
 const SCENE: &str = "format: 1
@@ -588,4 +596,343 @@ fn a_font_table_without_a_default_skips_the_whole_table_check() {
         "  chain.missing: \"\u{2603}\"\n",
     );
     assert!(glyph_warnings(&root).is_empty());
+}
+
+const WIDGET_SCENE: &str = "format: 1
+seed: 1
+entities:
+  - name: menu
+    components:
+      UiList:
+        title: Paused (authored)
+        title_key: menu.title
+        items:
+          - text: Resume (authored)
+            key: menu.resume
+          - text: Plain
+          - text: Ammo (authored)
+            key: hud.ammo
+            args:
+              count: \"7\"
+          - key: hud.ammo
+  - name: wheel
+    components:
+      UiRadial:
+        items:
+          - text: AXE
+            key: tool.axe
+            detail_key: tool.axe.detail
+            args:
+              count: \"3\"
+          - text: Bow
+";
+
+fn the_list(engine: &mut Engine) -> (EntityId, UiList) {
+    engine
+        .world_mut()
+        .query_ids::<(&UiList,)>()
+        .map(|(id, (list,))| (id, list.clone()))
+        .min_by_key(|(id, _)| *id)
+        .unwrap()
+}
+
+fn the_radial(engine: &mut Engine) -> (EntityId, UiRadial) {
+    engine
+        .world_mut()
+        .query_ids::<(&UiRadial,)>()
+        .map(|(id, (radial,))| (id, radial.clone()))
+        .min_by_key(|(id, _)| *id)
+        .unwrap()
+}
+
+fn item_lines(list: &UiList) -> Vec<&str> {
+    list.items.iter().map(UiListItem::shown).collect()
+}
+
+fn drawn_texts(engine: &Engine, root: &Path) -> Vec<String> {
+    extract(
+        engine.world(),
+        (1920, 1080),
+        ludion_assets::AssetRoot::content(root),
+    )
+    .unwrap()
+    .ui
+    .iter()
+    .filter_map(|instance| match instance {
+        UiInstance::Text { text, .. } => Some(text.clone()),
+        _ => None,
+    })
+    .collect()
+}
+
+#[test]
+fn a_keyed_list_and_radial_resolve_and_follow_the_locale() {
+    let (mut engine, _root) = boot("widgets", WIDGET_SCENE);
+    tick(&mut engine);
+    let (_, list) = the_list(&mut engine);
+    assert_eq!(list.title_shown(), "Paused");
+    assert_eq!(list.title, "Paused (authored)");
+    assert_eq!(
+        item_lines(&list),
+        ["Resume", "Plain", "Ammo 7", "Ammo {count}"]
+    );
+    assert_eq!(list.items[0].text, "Resume (authored)");
+    assert_eq!(
+        reported(&engine, code::STRING_ARG_MISSING),
+        ["string_arg:hud.ammo/count"]
+    );
+    let (_, radial) = the_radial(&mut engine);
+    assert_eq!(radial.items[0].shown(), "Axe");
+    assert_eq!(radial.items[0].detail_shown(), Some("3 left"));
+    assert_eq!(radial.items[1].shown(), "Bow");
+    assert_eq!(radial.items[1].detail_shown(), None);
+
+    localization::set_locale(engine.world_mut(), "fr");
+    tick(&mut engine);
+    let (_, list) = the_list(&mut engine);
+    assert_eq!(list.title_shown(), "Pause");
+    assert_eq!(
+        item_lines(&list),
+        ["Reprendre", "Plain", "Munitions 7", "Munitions {count}"]
+    );
+    let (_, radial) = the_radial(&mut engine);
+    assert_eq!(radial.items[0].shown(), "Hache");
+    assert_eq!(radial.items[0].detail_shown(), Some("3 restants"));
+    // Measured over the French strings: "Munitions {count}" is the widest line.
+    let face = ludion_font::FontFace::embedded();
+    let widest = ludion_engine::ui::measure_ui_text(face, "Munitions {count}", list.size)[0];
+    assert_eq!(ludion_engine::ui::measure_ui_list(face, &list)[0], widest);
+}
+
+#[test]
+fn widget_keys_fall_back_and_a_cleared_key_restores_the_authored_text() {
+    let scene = "format: 1
+seed: 1
+entities:
+  - name: menu
+    components:
+      UiList:
+        title: Title (authored)
+        title_key: menu.title
+        items:
+          - key: hud.only_en
+          - text: Gone (authored)
+            key: no.such
+  - name: wheel
+    components:
+      UiRadial:
+        items:
+          - text: AXE
+            detail: Sharp
+            detail_key: hud.only_en
+";
+    let (mut engine, _root) = boot("widgets-fallback", scene);
+    localization::set_locale(engine.world_mut(), "fr");
+    for _ in 0..3 {
+        tick(&mut engine);
+    }
+    let (menu, list) = the_list(&mut engine);
+    assert_eq!(item_lines(&list), ["English only", "no.such"]);
+    assert_eq!(
+        reported(&engine, code::STRING_FELL_BACK),
+        ["string_fell_back:fr/hud.only_en"]
+    );
+    assert_eq!(
+        reported(&engine, code::STRING_MISSING),
+        ["string_missing:no.such"]
+    );
+    let (wheel, radial) = the_radial(&mut engine);
+    assert_eq!(radial.items[0].shown(), "AXE");
+    assert_eq!(radial.items[0].detail_shown(), Some("English only"));
+
+    {
+        let world = engine.world_mut();
+        let list = world.get_mut::<UiList>(menu).unwrap().unwrap();
+        list.title_key = None;
+        list.items[1].key = None;
+        let radial = world.get_mut::<UiRadial>(wheel).unwrap().unwrap();
+        radial.items[0].detail_key = None;
+    }
+    tick(&mut engine);
+    let (_, list) = the_list(&mut engine);
+    assert_eq!(list.title_resolved, None);
+    assert_eq!(list.title_shown(), "Title (authored)");
+    assert_eq!(item_lines(&list), ["English only", "Gone (authored)"]);
+    assert_eq!(list.items[1].resolved, None);
+    let (_, radial) = the_radial(&mut engine);
+    assert_eq!(radial.items[0].detail_resolved, None);
+    assert_eq!(radial.items[0].detail_shown(), Some("Sharp"));
+}
+
+#[test]
+fn a_keyed_widget_without_the_opt_in_draws_its_text_and_warns_once() {
+    let list = "format: 1
+entities:
+  - name: menu
+    components:
+      UiList:
+        items:
+          - text: Resume (authored)
+            key: menu.resume
+";
+    let title = "format: 1
+entities:
+  - name: menu
+    components:
+      UiList:
+        title: Paused (authored)
+        title_key: menu.title
+        items:
+          - text: Plain
+";
+    let radial = "format: 1
+entities:
+  - name: wheel
+    components:
+      UiRadial:
+        items:
+          - text: AXE (authored)
+            detail_key: tool.axe.detail
+";
+    for (name, scene, drawn) in [
+        ("no-opt-in-list", list, "Resume (authored)"),
+        ("no-opt-in-title", title, "Paused (authored)"),
+        ("no-opt-in-radial", radial, "AXE (authored)"),
+    ] {
+        let root = fresh_dir(name);
+        let mut engine = Engine::builder().project_root(&root).build().unwrap();
+        engine.load_inline_scene(scene).unwrap();
+        for _ in 0..3 {
+            tick(&mut engine);
+        }
+        assert_eq!(drawn_texts(&engine, &root)[0], drawn, "{name}");
+        assert_eq!(
+            reported(&engine, code::LOCALIZATION_NOT_ENABLED).len(),
+            1,
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn widget_resolved_strings_are_not_hashed() {
+    let (mut engine, _root) = boot("widgets-hash", WIDGET_SCENE);
+    tick(&mut engine);
+    let resolved = engine.world_hash().unwrap();
+    let (menu, _) = the_list(&mut engine);
+    let (wheel, _) = the_radial(&mut engine);
+    let world = engine.world_mut();
+    let list = world.get_mut::<UiList>(menu).unwrap().unwrap();
+    list.title_resolved = None;
+    for item in &mut list.items {
+        item.resolved = None;
+    }
+    let radial = world.get_mut::<UiRadial>(wheel).unwrap().unwrap();
+    for item in &mut radial.items {
+        item.resolved = None;
+        item.detail_resolved = None;
+    }
+    assert_eq!(engine.world_hash().unwrap(), resolved);
+}
+
+#[test]
+fn saving_widgets_under_fr_equals_saving_under_en() {
+    let (mut engine, root) = boot("widgets-save", WIDGET_SCENE);
+    tick(&mut engine);
+    let en = saved(&mut engine, &root, "out_en.yaml");
+    localization::set_locale(engine.world_mut(), "fr");
+    tick(&mut engine);
+    let fr = saved(&mut engine, &root, "out_fr.yaml");
+    assert_eq!(en, fr);
+    assert!(
+        en.contains("title_key: menu.title") && en.contains("detail_key: tool.axe.detail"),
+        "{en}"
+    );
+    assert!(en.contains("Resume (authored)"), "{en}");
+    assert!(!fr.contains("Reprendre") && !fr.contains("Hache"), "{fr}");
+}
+
+#[test]
+fn unkeyed_widgets_hash_the_same_with_and_without_localization() {
+    let scene = "format: 1
+seed: 1
+entities:
+  - name: menu
+    components:
+      UiList:
+        title: Shop
+        items:
+          - text: Buy
+  - name: wheel
+    components:
+      UiRadial:
+        items:
+          - text: AXE
+            detail: x3
+";
+    let root = fresh_dir("widgets-unkeyed");
+    let mut plain = Engine::builder().project_root(&root).build().unwrap();
+    plain.load_inline_scene(scene).unwrap();
+    let mut localized = game(&root).build().unwrap();
+    localized.load_inline_scene(scene).unwrap();
+    for _ in 0..3 {
+        tick(&mut plain);
+        tick(&mut localized);
+    }
+    assert_eq!(plain.world_hash().unwrap(), localized.world_hash().unwrap());
+}
+
+#[test]
+fn extract_draws_the_resolved_widget_strings() {
+    let (mut engine, root) = boot("widgets-extract", WIDGET_SCENE);
+    localization::set_locale(engine.world_mut(), "fr");
+    tick(&mut engine);
+    let drawn = drawn_texts(&engine, &root);
+    for want in [
+        "Pause",
+        "Reprendre",
+        "Plain",
+        "Munitions 7",
+        "Hache",
+        "3 restants",
+        "Bow",
+    ] {
+        assert!(drawn.iter().any(|text| text == want), "{want}: {drawn:?}");
+    }
+    assert!(
+        !drawn.iter().any(|text| text.contains("authored")),
+        "{drawn:?}"
+    );
+}
+
+/// A game that writes its rebuilt items only when they differ leaves resolved ones alone.
+#[test]
+fn rebuilt_items_compare_equal_after_resolution() {
+    let (mut engine, _root) = boot("widgets-rebuild", WIDGET_SCENE);
+    let (_, authored) = the_list(&mut engine);
+    let (_, authored_wheel) = the_radial(&mut engine);
+    let new_items: Vec<UiListItem> = authored
+        .items
+        .iter()
+        .map(|item| UiListItem {
+            resolved: None,
+            ..item.clone()
+        })
+        .collect();
+    let new_wheel: Vec<UiRadialItem> = authored_wheel
+        .items
+        .iter()
+        .map(|item| UiRadialItem {
+            resolved: None,
+            detail_resolved: None,
+            ..item.clone()
+        })
+        .collect();
+    tick(&mut engine);
+    let (_, list) = the_list(&mut engine);
+    assert!(list.items[0].resolved.is_some());
+    assert!(list.items == new_items);
+    let (_, radial) = the_radial(&mut engine);
+    assert!(radial.items[0].resolved.is_some());
+    assert!(radial.items == new_wheel);
 }

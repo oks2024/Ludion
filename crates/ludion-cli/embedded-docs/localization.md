@@ -1,11 +1,11 @@
 ---
-description: Localization: kind strings/locales, the active locale, keyed UiText/Text, fallbacks, args
+description: Localization: kind strings/locales, active locale, keyed UiText/Text/UiList/UiRadial, args
 ---
 
 # Localization (strings, locales, keyed text)
 
 **Scope:** string tables (`kind: strings`), the shipped-locale list (`kind: locales`), the active locale and
-`UiText`/`Text` with a `key`. Voiced and queued lines that use the same tables are `ludion docs dialogue`; faces and the
+keys on `UiText`, `Text`, `UiList` and `UiRadial`. Voiced and queued lines that use the same tables are `ludion docs dialogue`; faces and the
 `font` field are `ludion docs fonts`; the UI components are `ludion docs components-ui`.
 
 ## The loop
@@ -63,6 +63,34 @@ Lookup is the active locale, then the default locale (`L5132`, once per locale a
 once per key). A missing argument leaves `{name}` and warns `L5134` once. Text re-resolves every tick, so a strings doc
 hot reload (`asset.reload`) shows on the next tick.
 
+`UiList` and `UiRadial` resolve the same way, with the same fallbacks and warnings. A list takes `title_key` beside
+`title` (a title takes no `args`) and `key`/`args` on each item; a wheel item takes `key` beside `text`, `detail_key`
+beside `detail` (which may be absent), and one `args` map that fills both lines.
+
+```yaml
+      UiList:
+        title: Paused
+        title_key: menu.title
+        items:
+          - text: Resume
+            key: menu.resume
+          - text: "Ammo {count}"
+            key: hud.ammo
+            args:
+              count: "12"
+      UiRadial:
+        items:
+          - text: AXE
+            key: tool.axe
+            detail_key: tool.axe.left
+            args:
+              count: "3"
+```
+
+Read the lines through `UiList::title_shown`, `UiListItem::shown`, `UiRadialItem::shown` and `detail_shown`;
+`measure_ui_list` and `list_hit` do. Items have no `set_text_args`: build them with their `args`. Item equality
+ignores the resolved strings, so "build the items, write them only when they differ" stays quiet on keyed items.
+
 ## The active locale
 
 `LocaleState` is one lazily spawned entity, hashed and snapshotted, and skipped by `scene.save`: the locale is not saved into scenes. `localization::locale`
@@ -82,7 +110,8 @@ whose string has characters that locale's `default` face chain lacks (skipped wi
 
 A bare render host (`ludion render`, a `GoldenTest`, a gallery discovery run) has no engine builder, so it loads the
 content root's `kind: strings` and `kind: locales` docs itself and resolves keyed text before it extracts. A scene
-with no keyed `UiText`/`Text` skips this, so a malformed strings file beside it cannot break its render.
+with no key on a `UiText`, `Text`, `UiList` or `UiRadial` skips this, so a malformed strings file beside it cannot
+break its render.
 
 - `ludion render --scene <scene> --locale fr` renders in a locale; absent, the folder's default locale. It is refused
   with `--sweep`, a multi-value `--frames` strip and the model, sprite, atlas, font and paired modes.
@@ -93,16 +122,18 @@ with no keyed `UiText`/`Text` skips this, so a malformed strings file beside it 
 
 ## check-scene
 
-`ludion check-scene` loads the content root's `kind: strings` and `kind: locales` docs when the scene has a keyed `UiText`
-or `Text`. A key the default locale lacks is `L1715` (error, at `.../key`). Each locale's string, with `{placeholders}`
+`ludion check-scene` loads the content root's `kind: strings` and `kind: locales` docs when the scene has a key on a
+`UiText`, `Text`, `UiList` or `UiRadial`. A key the default locale lacks is `L1715` (error, at the key field:
+`.../key`, `.../title_key`, `.../items/0/key`, `.../items/0/detail_key`). Each locale's string, with `{placeholders}`
 removed, is checked against that locale's face: characters it lacks are `L1256` (warning) naming the locale. A locale
-without the key is checked with the default's string. Unkeyed text is checked once, against the base face.
+without the key is checked with the default's string. An unkeyed line is checked once, against the base face.
 
 ## Gotchas
 
 - A keyed text on an engine without `.localization()` draws its authored `text` and warns `L5139` once.
 - `localization::text` and `format_text` resolve a key for game code (a toast, a log line); they use the active locale.
-- Keys on `UiList` and `UiRadial` do not exist: resolve the string with `text` and write it to the item.
+- A system that writes list or wheel items after `localize_text` in the same tick draws the authored text of a changed
+  keyed item for that frame, as `set_text_args` does: call `.localization()` after the systems that write items.
 - A locale draws with the face the component names, or that locale's override (see Per-locale faces). Fallback chains
   do not exist: a locale whose characters its face lacks draws `.notdef` glyphs.
 - Plurals, gender, right-to-left and CJK shaping are not handled.

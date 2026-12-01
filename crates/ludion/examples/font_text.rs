@@ -67,7 +67,7 @@ fn main() -> ExitCode {
 
     let item = |text: &str| UiListItem {
         text: text.to_string(),
-        enabled: true,
+        ..UiListItem::default()
     };
     let list = UiList {
         font: Some("body".to_string()),

@@ -644,8 +644,8 @@ pub mod code {
     pub const DIALOGUE_DUPLICATE_SPEAKER: DiagnosticCode = DiagnosticCode::new("L1713");
     /// `L1714` — a dialogue line names a speaker no `kind: dialogue` doc defines.
     pub const DIALOGUE_UNKNOWN_SPEAKER: DiagnosticCode = DiagnosticCode::new("L1714");
-    /// `L1715` — a line `text` or speaker `name` key, or a `UiText`/`Text` `key`, is missing from the
-    /// default locale's strings.
+    /// `L1715` — a line `text` or speaker `name` key, or a text component's string key (`UiText`,
+    /// `Text`, `UiList`, `UiRadial`), is missing from the default locale's strings.
     pub const STRING_KEY_MISSING_DEFAULT: DiagnosticCode = DiagnosticCode::new("L1715");
     /// `L1716` — a translation uses different `{placeholders}` than the default locale's text. A
     /// warning.
@@ -3093,8 +3093,9 @@ pub mod code {
     /// `L5138` — a line's voice file did not read at all, so it is silent and lasts its reading
     /// time. A warning, once per path.
     pub const DIALOGUE_VOICE_UNREADABLE: DiagnosticCode = DiagnosticCode::new("L5138");
-    /// `L5139` — a `UiText` or `Text` has a `key`, but the engine did not opt in with `.localization()`,
-    /// so its authored `text` is drawn. A warning, once per engine.
+    /// `L5139` — a text component (`UiText`, `Text`, `UiList`, `UiRadial`) has a string key, but the
+    /// engine did not opt in with `.localization()`, so its authored text is drawn. A warning, once
+    /// per engine.
     pub const LOCALIZATION_NOT_ENABLED: DiagnosticCode = DiagnosticCode::new("L5139");
     /// `L5140` — `localization::set_locale` named a locale with no `kind: strings` table; keys fall
     /// back to the default locale. A warning, once per locale tag.
@@ -14102,10 +14103,12 @@ Fix: add the speaker under `speakers:`, or correct the id.",
         severity: Severity::Error,
         title: "a string key is missing from the default locale",
         explanation: "\
-A dialogue line `text`, a speaker `name` or a `UiText`/`Text` `key` is a string-table key, and the
-default locale has no text for it (pointer `dialogue/{doc path}/lines/{id}/text`, `.../speakers/{id}/name`
-or, in `check-scene`, `/entities/{n}/components/UiText/key`). The default locale is the fallback for
-every other one, so it must hold every key.
+A dialogue line `text`, a speaker `name` or a text component's key (`UiText`/`Text` `key`, a
+`UiList` `title_key` or item `key`, a `UiRadial` item `key` or `detail_key`) is a string-table key,
+and the default locale has no text for it (pointer `dialogue/{doc path}/lines/{id}/text`,
+`.../speakers/{id}/name` or, in `check-scene`, the key field itself, such as
+`/entities/{n}/components/UiList/items/{k}/key`). The default locale is the fallback for every
+other one, so it must hold every key.
 
 Fix: add the key to a `kind: strings` doc whose `locale` is the default locale (`kind: locales`, else `en`).",
     },
@@ -14295,11 +14298,11 @@ Fix: list the locale under `locales:` in the `kind: locales` doc, or correct the
         severity: Severity::Warning,
         title: "keyed text on an engine without localization",
         explanation: "\
-A `UiText` or `Text` has a `key`, but the engine did not opt in with `.localization()` (or
-`.dialogue()`), so nothing resolves it and the authored `text` is drawn. A warning, reported once
-per engine.
+A text component (`UiText`, `Text`, `UiList`, `UiRadial`) has a string key, but the engine did
+not opt in with `.localization()` (or `.dialogue()`), so nothing resolves it and the authored text
+is drawn. A warning, reported once per engine.
 
-Fix: add `.localization()` to the engine builder, or remove the `key`.",
+Fix: add `.localization()` to the engine builder, or remove the key.",
     },
     CodeEntry {
         code: code::LOCALE_WITHOUT_STRINGS,

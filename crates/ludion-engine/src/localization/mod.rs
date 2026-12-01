@@ -5,15 +5,17 @@
 //! [`EngineBuilder::dialogue`](crate::EngineBuilder::dialogue) implies). `kind: strings` holds one
 //! locale's key → text map, `kind: locales` names the default. The active locale is the hashed
 //! [`LocaleState`] component on one lazily spawned entity, so it rides snapshots and checkpoints;
-//! [`set_locale`] changes it. A [`UiText`] or
-//! [`Text`] with a `key` shows the key's string through the engine's
-//! `localize_text` system, which writes the runtime-only `resolved` field and **never** the authored
-//! `text` — a scene saved under any locale is byte-identical.
+//! [`set_locale`] changes it. A [`UiText`], [`Text`], [`UiList`] or [`UiRadial`] with a key shows
+//! the key's string through the engine's `localize_text` system, which writes the runtime-only
+//! resolved fields and **never** the authored strings — a scene saved under any locale is
+//! byte-identical.
 
 mod docs;
 mod strings;
 
-use ludion_components::{Text, UiText};
+use std::collections::BTreeMap;
+
+use ludion_components::{Text, UiList, UiRadial, UiText};
 use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
 use ludion_core::ids::EntityId;
@@ -180,21 +182,63 @@ pub fn set_text_args(world: &mut World, entity: EntityId, args: &[(&str, &str)])
     found
 }
 
-/// What one keyed (or formerly keyed) text needs resolved.
-struct Job {
-    id: EntityId,
+/// One keyable string: its key, the arguments that fill it, and what it currently resolves to.
+struct Line {
     key: Option<String>,
-    args: Vec<(String, String)>,
+    args: BTreeMap<String, String>,
     resolved: Option<String>,
 }
 
-fn args_of(args: &std::collections::BTreeMap<String, String>) -> Vec<(String, String)> {
-    args.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
+impl Line {
+    fn new(key: &Option<String>, args: &BTreeMap<String, String>, now: &Option<String>) -> Self {
+        Line {
+            key: key.clone(),
+            args: args.clone(),
+            resolved: now.clone(),
+        }
+    }
 }
 
-/// Resolves every keyed `UiText` and `Text` into its `resolved` field, in `EntityId` order (`UiText`
-/// first), and clears `resolved` where the key is gone. `text` is never written. A no-op without
-/// `.localization()`.
+/// What one keyed (or formerly keyed) `UiText` or `Text` needs resolved.
+struct Job {
+    id: EntityId,
+    line: Line,
+}
+
+/// A keyed (or formerly keyed) `UiList`: the title and one line per item.
+struct ListJob {
+    id: EntityId,
+    title: Line,
+    items: Vec<Line>,
+}
+
+/// A keyed (or formerly keyed) `UiRadial`: each item's label and second line.
+struct RadialJob {
+    id: EntityId,
+    items: Vec<(Line, Line)>,
+}
+
+/// The string `key` shows under the active locale with `args` filled in; none without a key.
+fn resolve(
+    world: &mut World,
+    key: Option<&str>,
+    args: &BTreeMap<String, String>,
+) -> Option<String> {
+    let key = key?;
+    let args: Vec<(&str, &str)> = args
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.as_str()))
+        .collect();
+    Some(render(world, key, &args))
+}
+
+fn resolve_line(world: &mut World, line: &Line) -> Option<String> {
+    resolve(world, line.key.as_deref(), &line.args)
+}
+
+/// Resolves every keyed `UiText`, `Text`, `UiList` and `UiRadial` into its runtime-only resolved
+/// fields, in that order and in `EntityId` order within each, and clears a resolved field where the
+/// key is gone. The authored strings are never written. A no-op without `.localization()`.
 pub fn localize_text(world: &mut World, _ctx: &SystemCtx) {
     resolve_pass(world);
 }
@@ -210,15 +254,13 @@ pub(crate) fn resolve_pass(world: &mut World) {
         .filter(|(_, (t,))| t.key.is_some() || t.resolved.is_some())
         .map(|(id, (t,))| Job {
             id,
-            key: t.key.clone(),
-            args: args_of(&t.args),
-            resolved: t.resolved.clone(),
+            line: Line::new(&t.key, &t.args, &t.resolved),
         })
         .collect();
     ui.sort_by_key(|job| job.id);
     for job in ui {
-        let next = resolved_for(world, &job);
-        if next != job.resolved
+        let next = resolve_line(world, &job.line);
+        if next != job.line.resolved
             && let Ok(Some(t)) = world.get_mut::<UiText>(job.id)
         {
             t.resolved = next;
@@ -229,51 +271,144 @@ pub(crate) fn resolve_pass(world: &mut World) {
         .filter(|(_, (t,))| t.key.is_some() || t.resolved.is_some())
         .map(|(id, (t,))| Job {
             id,
-            key: t.key.clone(),
-            args: args_of(&t.args),
-            resolved: t.resolved.clone(),
+            line: Line::new(&t.key, &t.args, &t.resolved),
         })
         .collect();
     texts.sort_by_key(|job| job.id);
     for job in texts {
-        let next = resolved_for(world, &job);
-        if next != job.resolved
+        let next = resolve_line(world, &job.line);
+        if next != job.line.resolved
             && let Ok(Some(t)) = world.get_mut::<Text>(job.id)
         {
             t.resolved = next;
         }
     }
+    resolve_lists(world);
+    resolve_radials(world);
 }
 
-fn resolved_for(world: &mut World, job: &Job) -> Option<String> {
-    let key = job.key.as_deref()?;
-    let args: Vec<(&str, &str)> = job
-        .args
-        .iter()
-        .map(|(name, value)| (name.as_str(), value.as_str()))
+fn resolve_lists(world: &mut World) {
+    let no_args = BTreeMap::new();
+    let mut lists: Vec<ListJob> = world
+        .query_ids::<(&UiList,)>()
+        .filter(|(_, (l,))| {
+            l.title_key.is_some()
+                || l.title_resolved.is_some()
+                || l.items
+                    .iter()
+                    .any(|item| item.key.is_some() || item.resolved.is_some())
+        })
+        .map(|(id, (l,))| ListJob {
+            id,
+            title: Line::new(&l.title_key, &no_args, &l.title_resolved),
+            items: l
+                .items
+                .iter()
+                .map(|item| Line::new(&item.key, &item.args, &item.resolved))
+                .collect(),
+        })
         .collect();
-    Some(render(world, key, &args))
+    lists.sort_by_key(|job| job.id);
+    for job in lists {
+        let title = resolve_line(world, &job.title);
+        let items: Vec<Option<String>> = job
+            .items
+            .iter()
+            .map(|line| resolve_line(world, line))
+            .collect();
+        let changed = title != job.title.resolved
+            || items
+                .iter()
+                .zip(&job.items)
+                .any(|(next, line)| *next != line.resolved);
+        if changed && let Ok(Some(list)) = world.get_mut::<UiList>(job.id) {
+            list.title_resolved = title;
+            for (item, next) in list.items.iter_mut().zip(items) {
+                item.resolved = next;
+            }
+        }
+    }
 }
 
-/// `L5139` once per engine when a keyed `UiText` or `Text` exists but the engine did not opt in to
-/// localization, so the authored `text` is what draws.
+fn resolve_radials(world: &mut World) {
+    let mut radials: Vec<RadialJob> = world
+        .query_ids::<(&UiRadial,)>()
+        .filter(|(_, (r,))| {
+            r.items.iter().any(|item| {
+                item.key.is_some()
+                    || item.detail_key.is_some()
+                    || item.resolved.is_some()
+                    || item.detail_resolved.is_some()
+            })
+        })
+        .map(|(id, (r,))| RadialJob {
+            id,
+            items: r
+                .items
+                .iter()
+                .map(|item| {
+                    (
+                        Line::new(&item.key, &item.args, &item.resolved),
+                        Line::new(&item.detail_key, &item.args, &item.detail_resolved),
+                    )
+                })
+                .collect(),
+        })
+        .collect();
+    radials.sort_by_key(|job| job.id);
+    for job in radials {
+        let items: Vec<(Option<String>, Option<String>)> = job
+            .items
+            .iter()
+            .map(|(label, detail)| (resolve_line(world, label), resolve_line(world, detail)))
+            .collect();
+        let changed = items
+            .iter()
+            .zip(&job.items)
+            .any(|((a, b), (label, detail))| *a != label.resolved || *b != detail.resolved);
+        if changed && let Ok(Some(radial)) = world.get_mut::<UiRadial>(job.id) {
+            for (item, (label, detail)) in radial.items.iter_mut().zip(items) {
+                item.resolved = label;
+                item.detail_resolved = detail;
+            }
+        }
+    }
+}
+
+fn any_component<T: ludion_ecs::Component>(world: &World, test: impl Fn(&T) -> bool) -> bool {
+    world
+        .entity_indices_with(std::any::TypeId::of::<T>())
+        .filter_map(|slot| world.live_id_at(slot))
+        .any(|id| world.get::<T>(id).ok().flatten().is_some_and(&test))
+}
+
+/// Whether any text component carries a localization key.
+pub(crate) fn has_keys(world: &World) -> bool {
+    any_component::<UiText>(world, |t| t.key.is_some())
+        || any_component::<Text>(world, |t| t.key.is_some())
+        || any_component::<UiList>(world, |l| {
+            l.title_key.is_some() || l.items.iter().any(|item| item.key.is_some())
+        })
+        || any_component::<UiRadial>(world, |r| {
+            r.items
+                .iter()
+                .any(|item| item.key.is_some() || item.detail_key.is_some())
+        })
+}
+
+/// `L5139` once per engine when a keyed text component exists but the engine did not opt in to
+/// localization, so the authored strings are what draw.
 pub(crate) fn report_unopted_keys(world: &mut World) {
     if world.resource::<LocalizationEnabled>().is_some() {
         return;
     }
-    let keyed = world
-        .query_ids::<(&UiText,)>()
-        .any(|(_, (t,))| t.key.is_some())
-        || world
-            .query_ids::<(&Text,)>()
-            .any(|(_, (t,))| t.key.is_some());
-    if keyed {
+    if has_keys(world) {
         crate::diagnostics::report_full(
             world,
             "localization_not_enabled",
             Diagnostic::new(
                 code::LOCALIZATION_NOT_ENABLED,
-                "a `UiText` or `Text` has a `key`, but the engine did not opt in to localization; its authored `text` is drawn",
+                "a text component (`UiText`, `Text`, `UiList`, `UiRadial`) has a string key, but the engine did not opt in to localization; its authored text is drawn",
             )
             .with_help("add `.localization()` to the engine builder; see `ludion docs localization`"),
         );

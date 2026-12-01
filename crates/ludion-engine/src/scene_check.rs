@@ -1447,38 +1447,36 @@ pub fn scene_font_diagnostics(project_root: &Path, scene: &Scene) -> Vec<Diagnos
     let mut strings: Option<ludion_ecs::World> = None;
     for (index, entity) in scene.entities.iter().enumerate() {
         for (name, value) in &entity.components {
-            let key = match name.as_str() {
-                "Text" | "UiText" => value.get("key").and_then(serde_json::Value::as_str),
-                _ => None,
+            let items = || {
+                value
+                    .get("items")
+                    .and_then(serde_json::Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .enumerate()
             };
-            let fields: Vec<(String, &str)> = match name.as_str() {
-                "Text" | "UiText" if key.is_some() => Vec::new(),
-                "Text" | "UiText" => text_field(value, "text", "text").into_iter().collect(),
+            let mut found = TextStrings::default();
+            match name.as_str() {
+                "Text" | "UiText" => found.take(value, "key", "text", ""),
                 "UiList" => {
-                    let mut fields: Vec<(String, &str)> =
-                        text_field(value, "title", "title").into_iter().collect();
-                    if let Some(items) = value.get("items").and_then(serde_json::Value::as_array) {
-                        for (k, item) in items.iter().enumerate() {
-                            fields.extend(text_field(item, "text", &format!("items/{k}/text")));
-                        }
+                    found.take(value, "title_key", "title", "");
+                    for (k, item) in items() {
+                        found.take(item, "key", "text", &format!("items/{k}/"));
                     }
-                    fields
                 }
                 "UiRadial" => {
-                    let mut fields: Vec<(String, &str)> = Vec::new();
-                    if let Some(items) = value.get("items").and_then(serde_json::Value::as_array) {
-                        for (k, item) in items.iter().enumerate() {
-                            fields.extend(text_field(item, "text", &format!("items/{k}/text")));
-                            fields.extend(text_field(item, "detail", &format!("items/{k}/detail")));
-                        }
+                    for (k, item) in items() {
+                        let prefix = format!("items/{k}/");
+                        found.take(item, "key", "text", &prefix);
+                        found.take(item, "detail_key", "detail", &prefix);
                     }
-                    fields
                 }
                 _ => continue,
-            };
+            }
+            let TextStrings { fields, keys } = found;
             let base = format!("/entities/{index}/components/{name}");
             let font = value.get("font").and_then(serde_json::Value::as_str);
-            if let Some(key) = key {
+            for (pointer, key) in keys {
                 let strings = strings.get_or_insert_with(|| {
                     let mut world = ludion_ecs::World::new();
                     crate::localization::install_content_docs(&mut world, project_root);
@@ -1491,7 +1489,7 @@ pub fn scene_font_diagnostics(project_root: &Path, scene: &Scene) -> Vec<Diagnos
                         component: name,
                         key,
                         font,
-                        base: &base,
+                        pointer: &format!("{base}/{pointer}"),
                     },
                     &mut diagnostics,
                 );
@@ -1720,12 +1718,32 @@ fn scene_preload_diagnostics(project_root: &Path, scene: &Scene) -> Vec<Diagnost
     found
 }
 
-/// A keyed `UiText`/`Text` as `scene_font_diagnostics` sees it.
+/// A text component's strings as `scene_font_diagnostics` sees them, each under its pointer suffix:
+/// the authored literals that draw, and the string-table keys that replace the rest.
+#[derive(Default)]
+struct TextStrings<'v> {
+    fields: Vec<(String, &'v str)>,
+    keys: Vec<(String, &'v str)>,
+}
+
+impl<'v> TextStrings<'v> {
+    /// One line of `value`: its `key_field` when authored, else its `literal` field.
+    fn take(&mut self, value: &'v serde_json::Value, key_field: &str, literal: &str, prefix: &str) {
+        match value.get(key_field).and_then(serde_json::Value::as_str) {
+            Some(key) => self.keys.push((format!("{prefix}{key_field}"), key)),
+            None => self
+                .fields
+                .extend(text_field(value, literal, &format!("{prefix}{literal}"))),
+        }
+    }
+}
+
+/// One string-table key a text component shows, with the pointer of its key field.
 struct KeyedText<'a> {
     component: &'a str,
     key: &'a str,
     font: Option<&'a str>,
-    base: &'a str,
+    pointer: &'a str,
 }
 
 /// `L1715` when the default locale lacks the key, then `L1256` per locale whose string (else the
@@ -1743,7 +1761,7 @@ fn keyed_text_diagnostics(
         component,
         key,
         font,
-        base,
+        pointer,
     } = keyed;
     let default = default_locale(strings);
     let default_text = string_in(strings, &default, key);
@@ -1755,7 +1773,7 @@ fn keyed_text_diagnostics(
                     "`{component}` shows the key `{key}`, which the default locale `{default}` has no string for"
                 ),
             )
-            .with_path(format!("{base}/key"))
+            .with_path(pointer)
             .with_help(format!(
                 "add `{key}` to a `kind: strings` doc written in `{default}`"
             )),
@@ -1778,7 +1796,7 @@ fn keyed_text_diagnostics(
             },
             &literals(template),
             format!("in locale `{locale}`, the text of key `{key}`"),
-            format!("{base}/key"),
+            pointer.to_owned(),
         ));
     }
 }
