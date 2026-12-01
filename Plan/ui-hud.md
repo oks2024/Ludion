@@ -389,7 +389,7 @@ separate. Request differences: `cap` on polyline (the request lists only `join`)
     on each run of `ui_dash_runs`; the gaps miss and the fill still hits. Group and tween scale multiply `dash` with `width_px`.
     Opacity and the colour tween act in `pre_shape` on the component, before the split, so every instance sees them.
 
-**Proposed — owner ruling owed (W3c-3):** the dash on `UiShape`, not inside `UiStroke`, so radial wedges take none; no dash
+**Accepted by the owner (2026-11-30) (W3c-3):** the dash on `UiShape`, not inside `UiStroke`, so radial wedges take none; no dash
 `offset`/phase field (marching ants; trigger: a request); the closed-path seam not joined; round joins on flattened analytic
 outlines; the 1024-dash cap with a solid fallback; facets under scale; gaps not hit. Request differences: none.
 
@@ -452,7 +452,7 @@ outlines; the 1024-dash cap with a solid fallback; facets under scale; gaps not 
 101. **Under `present_interpolation`** every anchor (main or view camera) still follows the newest tick until W7b —
     superseded by decisions 102–106.
 
-**Proposed — owner ruling owed (W7a):** flat field names (`distance_scale` rather than `distance.scale`, `rotate_toward` rather
+**Accepted by the owner (2026-11-30) (W7a):** flat field names (`distance_scale` rather than `distance.scale`, `rotate_toward` rather
 than `edge.rotate_toward`); the turn added to authored rotation; `distance_scale` pivoting on the projected point and scaling
 `offset`; `camera` meaning a `RenderView` camera placed in its showing rect's unrotated box, unclipped; `L2308` drawing nothing
 rather than falling back to the main camera. **BREAK**: `UiWorldAnchor` gains public fields, so an exhaustive struct literal stops
@@ -480,13 +480,13 @@ component schema snapshot moves. The `ui-world-anchor` gallery scene's golden is
     `ludion-renderer` (`ui_anchor.rs`); `ludion_engine::ui` re-exports both, so `ludion::math` and every path keep working and
     extract and blend share one arithmetic. `place_world_anchor` (viewport + canvas margin) stays in the engine and delegates.
 106. **Not blended:** the late-latched camera (`late_latch`): an anchor follows the blended, not the latched, rotation.
-    Trigger: visible anchor drift at a live sitting with `late_latch` on.
+    Trigger: visible anchor drift at a live sitting with `late_latch` on. Accepted by the owner (2026-11-30).
 
 **Status (W7b):** mechanized (renderer unit tests in `ui_anchor.rs`, engine tests in `tests/ui_anchor_blend.rs`). No schema, hash,
 golden or replay moved. Live look owed: a windowed `present_interpolation(true)` run at a low tick rate, a marker on a moving
 target under a panning camera and an edge-clamped `rotate_toward` arrow, no lead or jitter against the 3D scene.
 
-**Proposed — owner ruling owed (W5b):** the shadow turning and scaling with the text (decision 90); `softness` as a 0–1 fraction of
+**Accepted by the owner (2026-11-30) (W5b):** the shadow turning and scaling with the text (decision 90); `softness` as a 0–1 fraction of
 the field band, ignored with `L2307` on bitmap faces; the shadow as the union of fill and outline; the cross-run overlap
 (decision 91); no shadow on `UiRadial`, `SubtitleView` or world `Text`; an unrounded offset on bitmap faces. Request differences:
 the type name `TextShadow` (the request named only the field); `softness` is optional (default 0), and the request left its

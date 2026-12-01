@@ -1,6 +1,6 @@
 # In-memory checkpoints — capture and restore the world from a system
 
-> **Status:** Waves 1 and 2 mechanized (2026-11-18); W4a shipped (Lore 2450); W4b mechanized (measured medians owed); W3 shipped in R14; W5 (the wire verbs) shipped in R14 (T10-C2a); the W4b-3 profiler keys and `checkpoints` report section shipped in R14 (T10-C3). The Status section at the end
+> **Status:** Waves 1 and 2 mechanized (2026-11-18); W4a shipped (Lore 2450); W4b mechanized (medians measured on both pinned boxes); W3 shipped in R14; W5 (the wire verbs) shipped in R14 (T10-C2a); the W4b-3 profiler keys and `checkpoints` report section shipped in R14 (T10-C3). The Status section at the end
 > records what shipped as each wave closes.
 >
 > Neon Shroud request 0012 (`engine-requests/0012-in-memory-checkpoints.md`, filed 2026-11-17, audited
@@ -231,7 +231,7 @@ scene text, and held slots refuse arming, `L4207`).
   times whole calls and subtracts the frame before. No engine API, wire field or profiler key.
 - **W4b-2** Budget files `budgets/checkpoints-<os>.toml` with their own schema (`threads`, `capture_ms`,
   `restore_ms`), the image-stats / reflection-parity precedent; the ceilings are the request's fixed targets
-  (capture 4 ms, restore 50 ms), not 2x tripwires. Measured medians are owed to the pinned boxes.
+  (capture 4 ms, restore 50 ms), not 2x tripwires. Measured medians are in each file's MEASURED line.
 - **W4b-3** The `checkpoint_capture` / `checkpoint_restore` profiler keys and a `ProfileReport` `checkpoints`
   section (`CheckpointProfile`: per key `count`, `median_ms`, `max_ms`, `max_frame`) shipped in R14. They time the
   in-memory boundary capture and restore only (disk load, persist and discard are not timed), offline in `--profile`
@@ -274,7 +274,7 @@ scene text, and held slots refuse arming, `L4207`).
   `SlotBody`, `capture_structured`, `restore_decoded`); `Registry::register*` require `Clone`; decisions W4-1..7.
 - **W4b mechanized:** `checkpoint_bench.rs` (smoke test plus the ignored 5,001-entity bench),
   `budgets/checkpoints-{windows,macos}.toml` with the fixed targets, the corpus-test exclusion; the pinned
-  medians are owed to the RTX 3090 box and the M4; decisions W4b-1..4.
+  medians are in those files' MEASURED lines; decisions W4b-1..4.
 - **W3 shipped in R14 (T10-A1), except (c):** the `checkpoints` snapshot field (slots and `last_restore`), the
   store installed on `engine.restore`, a replay seek and a RunSave resume (`StoreRow`), the `L4206` keyframe
   skip and `L4207` arm refusal lifted and both codes retired, the slot-metadata and `GameClock` `WorldHash`
@@ -288,4 +288,5 @@ scene text, and held slots refuse arming, `L4207`).
   (`CheckpointRestore`, also for a game's `restore` and `load_disk`), `ai.describe` beside them; decisions
   W5-1..4. The protocol schema snapshot, `replay_schema_hash`, `replay_content_hash`, the replay corpus and the
   editor's generated types move with the final re-record wave.
-- M4 (2026-11-22): the W4b medians are measured on the pinned Apple M4, recorded in `budgets/checkpoints-macos.toml`'s MEASURED line: capture 1.31 ms and restore 2.08 ms, against the 4 ms and 50 ms targets. The RTX 3090 box's medians are still owed.
+- M4 (2026-11-22): the W4b medians are measured on the pinned Apple M4, recorded in `budgets/checkpoints-macos.toml`'s MEASURED line: capture 1.31 ms and restore 2.08 ms, against the 4 ms and 50 ms targets. The RTX 3090 box's medians are in `budgets/checkpoints-windows.toml`'s MEASURED line.
+- Request 0012 closed 2026-11-30 (game repo); anything still owed from it lives in the owed ledger.

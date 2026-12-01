@@ -72,7 +72,7 @@ decision and is not settled by this.
 - Accepted. The note in `Plan/post-process-pipeline.md` that this does not settle stylized outlines.
 - Accepted. 8 styles per frame.
 
-## Proposed — owner ruling owed (W2)
+## Accepted by the owner (2026-11-30) (W2)
 
 - Decision 8's screen anchoring of the pattern (not body-anchored).
 - Decision 9's seam: the inner band also traces where the body leaves cover.

@@ -320,6 +320,9 @@ when it died, so a knee switched at −40° has −40° as its zero. Request 000
 - A skinned rest-relative switch: `switch_skin_to_ragdoll` already switches at the rig rest pose.
 - Look-at, IK and ground placement in the switch pose.
 - Flipping the `LimitsFrom` default. (The `Joint` field change, folding `JointZero` into `Joint.zero`, shipped in R13.)
+- A ragdoll for presentation entities (an external game's request 0031): deferred (owner, 2026-11-30). Trigger: the
+  game's authored fall fails a human look in a takedown sitting, or a second game asks for unhashed ragdolls. Until then
+  the game's stopgap, an authored fall, stands.
 
 ## Risks
 

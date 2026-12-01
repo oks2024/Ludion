@@ -175,6 +175,8 @@ render-to-texture. Neon Shroud request 0017 asks for secondary views. W1 is the 
 
 ## Status — request 0017
 
+- Request 0017 closed 2026-11-30 (game repo); its owed items live in the owed ledger. The macOS golden and budget twins
+  that a wave below marks "Owed" are committed.
 - **W1:** mechanized. `RenderView` (`ludion-components`), `UiRect.view`, `L2370`–`L2374`, `Renderer::render_view` and
   `view_scene`, the 4-view budget, `ludion docs render-views`, and the gallery scene `render-view-radar` (blessed on the
   RTX 3090). A scene without a view keeps the same frame graph and bytes (`dump-graph` and the full gallery unchanged).
@@ -206,13 +208,12 @@ render-to-texture. Neon Shroud request 0017 asks for secondary views. W1 is the 
   `Budget.views` / `[views]` (`L4005`/`L4019`/`L4006`, no new code), and `budgets/pinned-rtx3090-render-views.toml` (`radar = 0.42`,
   measured 0.2139 / 0.2092 / 0.2064 ms on the RTX 3090, 2026-11-22). View-free scenes dump byte-identical output (`meshes`,
   `post-full`, `ui-hud`); the four view scenes differ only by the appended `views` key. No schema, replay, golden or hash
-  moved. API break: `Budget` gains a pub field. Owed: the macOS twin of the budget (M4) and the TeamCity step's
-  re-provisioning. W4b-2 and W4c are open.
+  moved. API break: `Budget` gains a pub field. W4b-2 and W4c are open.
 - **W4b-2:** mechanized. `BlendData.views` and `BlendData.layered` (`ludion-renderer`), `blend_camera`/`blend_items` factored out of
   `blend` and used for the main frame, each view camera and a layered frame's unfiltered source, `ViewTable.entities` and
   the extract fill of both (`ludion-engine`), docs `render-views` and `camera`. `NoInterpolate`/`PresentCuts` cut a view camera;
   `alpha >= 1` is still `next.clone()`. No `WorldHash`, replay, schema, `SnapshotDoc` or golden moved. API break: `BlendData` gains two
   pub fields (a struct literal needs `..Default::default()`; none found outside `crates/`). W4c is open.
 - M4 (2026-11-22, Lore 2449 verified on the pinned Apple M4): the macOS twins of `render-view-unlit`, `render-view-portrait` and `render-view-radar` are blessed (r2451); the full macOS gallery re-renders byte-identically.
-- M4 (2026-11-22): the macOS budget twin `budgets/pinned-apple-m4-render-views.toml` is measured on the pinned Apple M4: `view:radar` 1.09-1.10 ms, ceiling 2.2. Its TeamCity budgets-macos step is owed with the re-provision.
+- M4 (2026-11-22): the macOS budget twin `budgets/pinned-apple-m4-render-views.toml` is measured on the pinned Apple M4: `view:radar` 1.09-1.10 ms, ceiling 2.2.
 - **W4c** (R14, 2026-11-23): `render.screenshot {view}` and `render.bounds {view}` (decision 37; `BoundsCamera` in `bounds.rs`, `RenderBoundsParams` loses `Copy`). Moves the protocol schema hash and `replay_schema_hash`; no component schema, `WorldHash`, `SnapshotDoc` or golden moved.

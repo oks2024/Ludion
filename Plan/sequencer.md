@@ -1,6 +1,6 @@
 # Plan: Sequencer — `kind: sequence`, keyed tracks, skip
 
-> **Waves 1–3b, W4a and W4b mechanized — the document, `sequences::play`, seven tracks (transform and the audio voices, `music_crossfade` and `duck` keys included), skip, `holds_gameplay`, `wait: line_end`/`release`, the per-entity clock domain (`SequenceBound`), the camera-zone override, the built-in schedule seat, `ludion render --sequence`, `sequence_trace` and the `sequence-beat` gallery scene ship (its goldens owed on the pinned boxes); the wire is laid out below.**
+> **Waves 1–3b, W4a and W4b mechanized — the document, `sequences::play`, seven tracks (transform and the audio voices, `music_crossfade` and `duck` keys included), skip, `holds_gameplay`, `wait: line_end`/`release`, the per-entity clock domain (`SequenceBound`), the camera-zone override, the built-in schedule seat, `ludion render --sequence`, `sequence_trace` and the `sequence-beat` gallery scene ship (its goldens blessed on both pinned machines); the wire is laid out below.**
 > Driven by Neon Shroud request 0025 (sequencer / timeline). Game-facing doc: `ludion docs sequences`.
 
 ## Design decisions
@@ -209,7 +209,7 @@
 - **W3b (mechanized):** audio voices stopped on skip and cancel, `music_crossfade`, duck keys, the camera-zone override
   (decisions 31–36).
 - **W4a (mechanized):** built-in schedule placement and `ludion render --sequence --bind --at` (decisions 37–40).
-- **W4b (mechanized, blesses owed):** testkit `sequence_trace`, the `sequence-beat` gallery scene,
+- **W4b (mechanized):** testkit `sequence_trace`, the `sequence-beat` gallery scene,
   `sequences/demo.yaml`, three-tick `--sequence` render goldens (decisions 42–44).
 - **Wire (R14, shipped T10-C2b):** `sequence.play/seek/skip` (decisions 41, 45; a protocol schema move).
 
@@ -224,6 +224,7 @@
   2026-11-19), and `sequences::release` is a single latch taking a handle, not the request's `release(entity)`.
 - Accepted. `skippable` defaults to `true`.
 - Accepted. The API differs from the request (decision 4): free functions over `&mut World`, one entity per binding.
+- Accepted by the owner (2026-11-30): decisions 22 and 42 and W4a, as shipped.
 
 ## Status
 
@@ -247,6 +248,7 @@
 - W4b mechanized: `crates/ludion-testkit/src/{sequence,golden}.rs` (`sequence_trace`, `GoldenTest::with_sequence`),
   `tests/{sequence_beat,gallery,common/mod}.rs`, the `sequence-beat` scene, `sequences/demo.yaml`,
   `dialogue/sequence-beat.yaml`, two paths, `sequences/preview.rs` (a dialogue key no longer refuses the preview),
-  `docs/sequences.md`. Owed on the pinned boxes: `ludion test --dir examples/gallery --bless --filter
-  sequence-beat` (the bare scene) and `LUDION_BLESS=1 cargo nextest run -p ludion-testkit --test gallery -E
-  'test(/sequence_beat_at/)'` (three PNGs).
+  `docs/sequences.md`. The goldens are committed for both pinned machines; bless with `ludion test --dir
+  examples/gallery --bless --filter sequence-beat` (the bare scene) and `LUDION_BLESS=1 cargo nextest run -p
+  ludion-testkit --test gallery -E 'test(/sequence_beat_at/)'` (three PNGs).
+- Request 0025 closed 2026-11-30 (game repo); anything still owed from it lives in the owed ledger.
