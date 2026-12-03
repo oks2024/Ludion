@@ -2,11 +2,23 @@
 //! 1920 x 1080, on the bench config (the engine's nav defaults).
 //!
 //! **Pass check.** Each measured frame times, with one clock, `tick` (`advance_live`), `extract`
-//! (`extract_present_scene`) and `render` (`dump_timings_json` on the bench's own `Renderer`:
-//! prepare, submit and wait for the GPU). `serial` = tick + extract + render decides pass or fail:
-//! at least 99% of frames at or under 16.7 ms. `overlapped` = max(tick + extract, render) estimates
-//! a host that draws on a second thread; it is reported, never decides. The bench reports only: no
-//! pinned numbers exist yet, so a slow result never fails the test.
+//! (`extract_present_scene`) and `render`: one `render_frame` that prepares and records the frame,
+//! submits it once, and waits for the GPU. Textures, buffers and timing queries are reused from frame
+//! to frame, as a game's draw path reuses them. Per-pass timestamp writes are included; a game does
+//! not have those. Left out: reading the timestamps back, freeing the extracted scene, copying the
+//! picture to the window, waiting for the display, the presenter thread, input, sound and other
+//! programs.
+//!
+//! `serial` = tick + extract + render decides pass or fail: at least 99% of frames at or under
+//! 16.7 ms. `serial` waits for the GPU every frame, while a game lets the CPU and GPU overlap.
+//! `overlapped` = max(tick + extract, render) estimates that overlap only between the sim and render
+//! threads; it still adds render CPU and GPU time together. It is reported, never decides. The bench
+//! reports only: no pinned numbers exist yet, so a slow result never fails the test.
+//!
+//! **Old clock.** For comparison only, a second engine repeats the same ticks timed with
+//! `dump_timings_json`, which creates textures, buffers and queries on each frame, submits twice,
+//! waits twice and writes JSON. It runs after the pass check, never decides, and a world hash
+//! proves both clocks timed the same ticks.
 //!
 //! **Costs.** `profile_engine` on the same engine, then on a fighters-only-motors engine, read into a
 //! per-part table. `profile_engine` also hashes the world and extracts again every tick, so its
@@ -24,9 +36,13 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use ludion_core::diagnostics::Diagnostic;
 use ludion_core::par;
+use ludion_core::time::FrameIndex;
 use ludion_engine::{Engine, ProfileReport, profile_engine};
-use ludion_renderer::{FrameSize, Renderer};
+use ludion_renderer::{
+    FrameSinks, FrameSize, FrameTiming, Gpu, PassTimingRing, Renderer, StreamReadback,
+};
 use serde_json::{Value, json};
 
 use ludion_core::ids::EntityId;
@@ -37,7 +53,7 @@ use crate::crowd_scene::{
     FIGHT_WATCH, MARCH_MIN, MOST_FIGHTERS, fighters, fighters_with_target, in_view,
 };
 
-const SCHEMA_VERSION: u32 = 1;
+const SCHEMA_VERSION: u32 = 2;
 pub const WIDTH: u32 = 1920;
 pub const HEIGHT: u32 = 1080;
 pub const WARMUP_TICKS: usize = 1200;
@@ -49,10 +65,18 @@ const PROFILE_WARMUP: u64 = 60;
 pub const FRAME_MS: f64 = 16.7;
 /// The share of `serial` frames that must fit [`FRAME_MS`] to pass.
 const PASS_SHARE: f64 = 0.99;
-pub const LEAVES_OUT: &str = "serial times one tick, one extract and one render with its GPU wait, \
-    back to back; it leaves out showing the image on screen, waiting for the display, input, \
-    sound and other programs, and its render includes a small timestamp readback a game does not \
-    pay.";
+pub const LEAVES_OUT: &str = "serial times one tick, one extract, then one render that prepares and \
+    records the frame, submits it once and waits for the GPU, back to back, with textures, buffers \
+    and timing queries reused; its render includes per-pass timestamp writes a game does not have. \
+    It leaves out reading the timestamps back, freeing the extracted scene, copying the picture to \
+    the window, waiting for the display, the presenter thread, input, sound and other programs. \
+    serial waits for the GPU every frame, while a game lets the CPU and GPU overlap; overlapped \
+    estimates that only between the sim and render threads and still adds render CPU and GPU time \
+    together.";
+/// Why the old clock is reported beside the pass check.
+const OLD_CLOCK_WHY: &str = "dump_timings_json creates textures, buffers and queries on each \
+    frame, submits twice, waits twice and writes JSON, which a game does not do, so its times are \
+    shown for comparison only.";
 
 #[allow(clippy::disallowed_methods)]
 pub fn now() -> Instant {
@@ -168,7 +192,95 @@ pub fn xz(engine: &Engine, ids: &[EntityId]) -> Vec<[f32; 2]> {
         .collect()
 }
 
-pub fn frame(engine: &mut Engine, renderer: &Renderer, size: FrameSize, frames: &mut Frames) {
+/// The renderer and the rings a windowed game's draw path reuses every frame.
+pub struct GameClock {
+    gpu: Gpu,
+    pub renderer: Renderer,
+    size: FrameSize,
+    ring: StreamReadback<FrameIndex>,
+    timing: PassTimingRing<FrameIndex>,
+}
+
+impl GameClock {
+    pub fn new(size: FrameSize) -> Result<GameClock, Diagnostic> {
+        let gpu = Gpu::request()?;
+        let renderer = Renderer::from_gpu(gpu.share()?)?;
+        let ring = renderer.new_stream_readback(size)?;
+        let timing = renderer.new_pass_timing_ring();
+        Ok(GameClock {
+            gpu,
+            renderer,
+            size,
+            ring,
+            timing,
+        })
+    }
+
+    /// Renders with `engine`'s quality and anti-aliasing.
+    pub fn set_quality_of(&mut self, engine: &Engine) {
+        let setting = engine.quality();
+        self.renderer.set_quality(setting.quality, setting.params);
+        self.renderer.set_anti_aliasing(engine.anti_aliasing());
+    }
+
+    fn wait_for_gpu(&self) {
+        self.gpu
+            .device()
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("the GPU finishes");
+    }
+
+    /// The timing sample of the frame just rendered. The first collect submits its resolve, so a
+    /// wait lets the map land before the next one.
+    fn drain(&mut self) -> (FrameIndex, FrameTiming) {
+        for _ in 0..3 {
+            if let Some(sample) = self.renderer.collect_pass_timings(&mut self.timing) {
+                return sample;
+            }
+            self.wait_for_gpu();
+        }
+        panic!("no pass timing sample after three collects");
+    }
+}
+
+pub fn frame(engine: &mut Engine, clock: &mut GameClock, frames: &mut Frames) {
+    let start = now();
+    engine.advance_live();
+    let tick = ms(lap(start));
+    let start = now();
+    let (scene, _) = engine.extract_present_scene().expect("extracts");
+    let extract = ms(lap(start));
+    let stamp = engine.frame();
+    let start = now();
+    clock
+        .renderer
+        .render_frame(
+            &scene,
+            clock.size,
+            &mut clock.ring,
+            stamp,
+            Some(&mut clock.timing),
+            FrameSinks {
+                readback: false,
+                present: None,
+            },
+        )
+        .expect("renders");
+    clock.wait_for_gpu();
+    let render = ms(lap(start));
+    let (got, sample) = clock.drain();
+    assert_eq!(got, stamp, "the timing sample is this frame's");
+    if let Some(gpu) = sample.frame_gpu_time_ms {
+        frames.gpu.push(gpu);
+    }
+    frames.tick.push(tick);
+    frames.extract.push(extract);
+    frames.render.push(render);
+    frames.serial.push(tick + extract + render);
+    frames.overlapped.push((tick + extract).max(render));
+}
+
+fn frame_old_clock(engine: &mut Engine, renderer: &Renderer, size: FrameSize, frames: &mut Frames) {
     let start = now();
     engine.advance_live();
     let tick = ms(lap(start));
@@ -281,7 +393,7 @@ fn costs(report: &ProfileReport) -> Value {
 
 pub fn print_row(name: &str, samples: &[f64], with_share: bool) {
     if samples.is_empty() {
-        println!("  {name:<11} (none)");
+        println!("  {name:<14} (none)");
         return;
     }
     let s = stats(samples);
@@ -291,7 +403,7 @@ pub fn print_row(name: &str, samples: &[f64], with_share: bool) {
         String::new()
     };
     println!(
-        "  {name:<11} p50 {:>7.3}  p99 {:>7.3}  worst {:>7.3} ms{share}",
+        "  {name:<14} p50 {:>7.3}  p99 {:>7.3}  worst {:>7.3} ms{share}",
         s.p50, s.p99, s.worst
     );
 }
@@ -321,8 +433,9 @@ fn print_costs(label: &str, costs: &Value) {
 #[test]
 #[ignore = "release-mode GPU benchmark; run explicitly (see the module docs)"]
 fn needs_gpu_crowd_pass_check() {
-    let mut renderer = match Renderer::new() {
-        Ok(renderer) => renderer,
+    let size = FrameSize::native(WIDTH, HEIGHT);
+    let mut clock = match GameClock::new(size) {
+        Ok(clock) => clock,
         Err(d) if ludion_core::require_gpu::is_no_adapter(std::slice::from_ref(&d)) => {
             eprintln!("SKIPPED crowd_pass_check: no GPU adapter");
             return;
@@ -330,20 +443,17 @@ fn needs_gpu_crowd_pass_check() {
         Err(d) => panic!("renderer init failed: {d:?}"),
     };
     let threads = par::threads();
-    let size = FrameSize::native(WIDTH, HEIGHT);
 
-    let (frames, quality, all_report, fighters_report, (stalled, marching)) =
+    let (frames, old, quality, all_report, fighters_report, (stalled, marching)) =
         par::with_threads(threads, || {
             let config = CrowdConfig::bench(Motors::All).fighting();
             let mut engine = warm(config);
-            let setting = engine.quality().clone();
-            renderer.set_quality(setting.quality, setting.params);
-            renderer.set_anti_aliasing(engine.anti_aliasing());
-            let quality = setting.descriptor(engine.anti_aliasing());
+            clock.set_quality_of(&engine);
+            let quality = engine.quality().descriptor(engine.anti_aliasing());
 
             let mut uncounted = Frames::default();
             for _ in 0..UNCOUNTED_FRAMES {
-                frame(&mut engine, &renderer, size, &mut uncounted);
+                frame(&mut engine, &mut clock, &mut uncounted);
             }
             assert_fighting(&mut engine, "before measuring");
             let marching = marchers(&mut engine);
@@ -351,7 +461,7 @@ fn needs_gpu_crowd_pass_check() {
             let mut steps = vec![Vec::with_capacity(MEASURED_FRAMES); marching.len()];
             let mut frames = Frames::default();
             for _ in 0..MEASURED_FRAMES {
-                frame(&mut engine, &renderer, size, &mut frames);
+                frame(&mut engine, &mut clock, &mut frames);
                 let now = xz(&engine, &marching);
                 for ((path, a), b) in steps.iter_mut().zip(&last).zip(&now) {
                     let (dx, dz) = (b[0] - a[0], b[1] - a[1]);
@@ -360,6 +470,7 @@ fn needs_gpu_crowd_pass_check() {
                 last = now;
             }
             assert_fighting(&mut engine, "after measuring");
+            let measured_hash = engine.world_hash().expect("hashes the world");
             let stalled = (stalls(&steps), marching.len());
 
             let all_report = profile_engine(
@@ -377,7 +488,23 @@ fn needs_gpu_crowd_pass_check() {
                 PROFILE_WARMUP,
             )
             .expect("profiles the crowd");
-            (frames, quality, all_report, fighters_report, stalled)
+
+            let mut again = warm(config);
+            let mut old_uncounted = Frames::default();
+            for _ in 0..UNCOUNTED_FRAMES {
+                frame_old_clock(&mut again, &clock.renderer, size, &mut old_uncounted);
+            }
+            assert_fighting(&mut again, "before the old clock");
+            let mut old = Frames::default();
+            for _ in 0..MEASURED_FRAMES {
+                frame_old_clock(&mut again, &clock.renderer, size, &mut old);
+            }
+            assert_eq!(
+                again.world_hash().expect("hashes the world"),
+                measured_hash,
+                "the old clock timed the same ticks as the pass check"
+            );
+            (frames, old, quality, all_report, fighters_report, stalled)
         });
 
     let release = !cfg!(debug_assertions);
@@ -394,8 +521,8 @@ fn needs_gpu_crowd_pass_check() {
 
     println!(
         "crowd bench: {} ({}), {threads} threads, {}, {WIDTH}x{HEIGHT}, {MEASURED_FRAMES} frames",
-        renderer.adapter_name(),
-        renderer.adapter_backend(),
+        clock.renderer.adapter_name(),
+        clock.renderer.adapter_backend(),
         if release { "release" } else { "debug" },
     );
     print_row("serial", &frames.serial, true);
@@ -404,6 +531,13 @@ fn needs_gpu_crowd_pass_check() {
     print_row("extract", &frames.extract, false);
     print_row("render", &frames.render, false);
     print_row("gpu", &frames.gpu, false);
+    println!("  old clock (dump_timings_json; never decides):");
+    print_row("old serial", &old.serial, true);
+    print_row("old overlapped", &old.overlapped, true);
+    print_row("old tick", &old.tick, false);
+    print_row("old extract", &old.extract, false);
+    print_row("old render", &old.render, false);
+    print_row("old gpu", &old.gpu, false);
     println!(
         "  verdict: {verdict} ({:.2}% of serial frames <= {FRAME_MS} ms, {:.0}% needed)",
         serial.share * 100.0,
@@ -421,7 +555,7 @@ fn needs_gpu_crowd_pass_check() {
     let report = json!({
         "schema_version": SCHEMA_VERSION,
         "os": os,
-        "adapter": { "name": renderer.adapter_name(), "backend": renderer.adapter_backend() },
+        "adapter": { "name": clock.renderer.adapter_name(), "backend": clock.renderer.adapter_backend() },
         "threads": threads,
         "quality": quality,
         "build": if release { "release" } else { "debug" },
@@ -446,6 +580,16 @@ fn needs_gpu_crowd_pass_check() {
             "extract": stats_json(&frames.extract, false),
             "render": stats_json(&frames.render, false),
             "gpu": stats_json(&frames.gpu, false),
+        },
+        "old_clock": {
+            "decides": false,
+            "why": OLD_CLOCK_WHY,
+            "serial": stats_json(&old.serial, true),
+            "overlapped": stats_json(&old.overlapped, true),
+            "tick": stats_json(&old.tick, false),
+            "extract": stats_json(&old.extract, false),
+            "render": stats_json(&old.render, false),
+            "gpu": stats_json(&old.gpu, false),
         },
         "costs": { "all_motors": all_costs, "fighter_motors": fighters_costs },
         "reports": { "all_motors": all_report, "fighter_motors": fighters_report },
