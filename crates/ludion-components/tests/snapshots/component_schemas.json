@@ -4016,6 +4016,550 @@
       }
     }
   },
+  "Formation": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "Formation",
+    "description": "A unit's formation, on its `Group` entity: the slot layout its `GroupMember`s stand in, how far\napart, which way it faces, how it turns and how it closes gaps.\n\n```yaml\nFormation:\n  layout: { block: { files: 25 } }      # or { wedge: {} }, or { custom: { offsets: [[0, 0], [1.2, -1.4]] } }\n  spacing: [1.2, 1.4]                   # lateral, depth (metres)\n  facing_deg: 90\n  turn: { mode: in_place, rate_deg_s: 45, about_face_deg: 135 }   # or wheel\n  fill: { hold_s: 4.0, paused: false }\n```",
+    "type": "object",
+    "properties": {
+      "layout": {
+        "description": "Where the slots sit in the unit frame.",
+        "$ref": "#/$defs/FormationLayout"
+      },
+      "spacing": {
+        "description": "Slot spacing in metres: lateral, depth (default `[1.2, 1.4]`).",
+        "type": "array",
+        "items": {
+          "type": "number",
+          "format": "float"
+        },
+        "minItems": 2,
+        "maxItems": 2,
+        "default": [
+          1.2000000476837158,
+          1.399999976158142
+        ]
+      },
+      "facing_deg": {
+        "description": "The unit's facing in degrees about +y (default `0`).",
+        "type": "number",
+        "format": "float",
+        "default": 0.0
+      },
+      "turn": {
+        "description": "How the unit turns (default: in place, 45°/s, about-face above 135°).",
+        "$ref": "#/$defs/FormationTurn",
+        "default": {
+          "mode": "in_place",
+          "rate_deg_s": 45.0,
+          "about_face_deg": 135.0
+        }
+      },
+      "fill": {
+        "description": "How gaps hold and fill (default: held 4 s, not paused).",
+        "$ref": "#/$defs/FormationFill",
+        "default": {
+          "hold_s": 4.0,
+          "paused": false
+        }
+      }
+    },
+    "additionalProperties": false,
+    "required": [
+      "layout"
+    ],
+    "$defs": {
+      "FormationLayout": {
+        "description": "A [`Formation`]'s slot layout.\n\n**Every variant carries a doc comment** so `schemars` emits the `oneOf` a schema-driven form\nrenders as a choice.",
+        "oneOf": [
+          {
+            "description": "Ranks of `files` slots each; a partial rear rank is centred.",
+            "type": "object",
+            "properties": {
+              "block": {
+                "$ref": "#/$defs/FormationBlock"
+              }
+            },
+            "required": [
+              "block"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "description": "Rank `r` holds `2r + 1` slots, the point at the front.",
+            "type": "object",
+            "properties": {
+              "wedge": {
+                "$ref": "#/$defs/FormationWedge"
+              }
+            },
+            "required": [
+              "wedge"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "description": "Hand-placed slot offsets in the unit frame.",
+            "type": "object",
+            "properties": {
+              "custom": {
+                "$ref": "#/$defs/FormationCustom"
+              }
+            },
+            "required": [
+              "custom"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "FormationBlock": {
+        "description": "A block layout.",
+        "type": "object",
+        "properties": {
+          "files": {
+            "description": "Slots per rank (at least 1).",
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "files"
+        ]
+      },
+      "FormationWedge": {
+        "description": "A wedge layout; it has no parameters.",
+        "type": "object",
+        "additionalProperties": false
+      },
+      "FormationCustom": {
+        "description": "A custom layout.",
+        "type": "object",
+        "properties": {
+          "offsets": {
+            "description": "Slot offsets `[x, z]` in metres in the unit frame (x right, z forward); 1 to 256 of them.",
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "number",
+                "format": "float"
+              },
+              "minItems": 2,
+              "maxItems": 2
+            }
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "offsets"
+        ]
+      },
+      "FormationTurn": {
+        "description": "How a [`Formation`] turns.",
+        "type": "object",
+        "properties": {
+          "mode": {
+            "description": "Where the slot frame pivots (default `in_place`).",
+            "$ref": "#/$defs/TurnMode",
+            "default": "in_place"
+          },
+          "rate_deg_s": {
+            "description": "The slot frame's turn rate in degrees per second (default `45`).",
+            "type": "number",
+            "format": "float",
+            "default": 45.0
+          },
+          "about_face_deg": {
+            "description": "A facing change above this many degrees reassigns slots instead of turning (default `135`).",
+            "type": "number",
+            "format": "float",
+            "default": 135.0
+          }
+        },
+        "additionalProperties": false
+      },
+      "TurnMode": {
+        "description": "Where a turning [`Formation`]'s slot frame pivots.",
+        "oneOf": [
+          {
+            "description": "About the slots' centroid.",
+            "type": "string",
+            "const": "in_place"
+          },
+          {
+            "description": "About the inside flank, which stands still.",
+            "type": "string",
+            "const": "wheel"
+          }
+        ]
+      },
+      "FormationFill": {
+        "description": "How a [`Formation`]'s gaps hold and fill.",
+        "type": "object",
+        "properties": {
+          "hold_s": {
+            "description": "Seconds a gap stays open before the rank behind steps up (default `4.0`).",
+            "type": "number",
+            "format": "float",
+            "default": 4.0
+          },
+          "paused": {
+            "description": "While `true`, every gap stays open (default `false`).",
+            "type": "boolean",
+            "default": false
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "FormationSlot": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "FormationSlot",
+    "description": "A member's slot in its unit's [`Formation`]. Engine-written; a game reads it.",
+    "type": "object",
+    "properties": {
+      "slot": {
+        "description": "The slot index; `None` when unassigned (past the slot count).",
+        "type": [
+          "integer",
+          "null"
+        ],
+        "format": "uint32",
+        "minimum": 0,
+        "default": null
+      },
+      "at": {
+        "description": "The slot's world point this tick; the member's own position when `Unassigned`.",
+        "type": "array",
+        "items": {
+          "type": "number",
+          "format": "float"
+        },
+        "minItems": 3,
+        "maxItems": 3,
+        "default": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "status": {
+        "description": "Where the member stands relative to its slot.",
+        "$ref": "#/$defs/SlotStatus",
+        "default": "in_slot"
+      },
+      "rejoin": {
+        "description": "Waypoints of a rejoin route to the slot; empty when none.",
+        "type": "array",
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "float"
+          },
+          "minItems": 3,
+          "maxItems": 3
+        },
+        "default": []
+      },
+      "rejoin_index": {
+        "description": "The next waypoint in `rejoin`.",
+        "type": "integer",
+        "format": "uint32",
+        "minimum": 0,
+        "default": 0
+      },
+      "rejoin_goal": {
+        "description": "The slot point the current rejoin route (or strand) was planned for; `None` when neither.",
+        "type": [
+          "array",
+          "null"
+        ],
+        "items": {
+          "type": "number",
+          "format": "float"
+        },
+        "minItems": 3,
+        "maxItems": 3,
+        "default": null
+      }
+    },
+    "$defs": {
+      "SlotStatus": {
+        "description": "Where a member stands relative to its [`FormationSlot`].",
+        "oneOf": [
+          {
+            "description": "Steering to its slot's world point.",
+            "type": "string",
+            "const": "in_slot"
+          },
+          {
+            "description": "Stepping up into a gap ahead.",
+            "type": "string",
+            "const": "closing"
+          },
+          {
+            "description": "Following the unit's trail.",
+            "type": "string",
+            "const": "trail"
+          },
+          {
+            "description": "Walking a rejoin route back to its slot.",
+            "type": "string",
+            "const": "rejoining"
+          },
+          {
+            "description": "Its slot is unreachable; it stands.",
+            "type": "string",
+            "const": "stranded"
+          },
+          {
+            "description": "No slot: the layout is full or cannot be built. It stands where it is and keeps avoidance;\nit does not seek.",
+            "type": "string",
+            "const": "unassigned"
+          }
+        ]
+      }
+    }
+  },
+  "FormationState": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "FormationState",
+    "description": "A unit's slot frame and slot records. Engine-written; a game reads it.",
+    "type": "object",
+    "properties": {
+      "layout": {
+        "description": "The layout the last solve used; `None` before first sight.",
+        "anyOf": [
+          {
+            "$ref": "#/$defs/FormationLayout"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "spacing": {
+        "description": "The spacing the last solve used.",
+        "type": "array",
+        "items": {
+          "type": "number",
+          "format": "float"
+        },
+        "minItems": 2,
+        "maxItems": 2,
+        "default": [
+          0.0,
+          0.0
+        ]
+      },
+      "width": {
+        "description": "A narrowing override in files; `None` uses the layout's own width.",
+        "type": [
+          "integer",
+          "null"
+        ],
+        "format": "uint32",
+        "minimum": 0,
+        "default": null
+      },
+      "heading_deg": {
+        "description": "The slot frame's current facing in degrees.",
+        "type": "number",
+        "format": "float",
+        "default": 0.0
+      },
+      "origin": {
+        "description": "The slot frame's front-centre in world space.",
+        "type": "array",
+        "items": {
+          "type": "number",
+          "format": "float"
+        },
+        "minItems": 3,
+        "maxItems": 3,
+        "default": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "anchor": {
+        "description": "The unit entity's world translation at the last step; the frame follows the anchor's motion\nby this delta.",
+        "type": "array",
+        "items": {
+          "type": "number",
+          "format": "float"
+        },
+        "minItems": 3,
+        "maxItems": 3,
+        "default": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "slots": {
+        "description": "One record per slot, in slot order.",
+        "type": "array",
+        "items": {
+          "$ref": "#/$defs/FormationSlotRecord"
+        },
+        "x-entity-ref-collection": true,
+        "default": []
+      }
+    },
+    "$defs": {
+      "FormationLayout": {
+        "description": "A [`Formation`]'s slot layout.\n\n**Every variant carries a doc comment** so `schemars` emits the `oneOf` a schema-driven form\nrenders as a choice.",
+        "oneOf": [
+          {
+            "description": "Ranks of `files` slots each; a partial rear rank is centred.",
+            "type": "object",
+            "properties": {
+              "block": {
+                "$ref": "#/$defs/FormationBlock"
+              }
+            },
+            "required": [
+              "block"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "description": "Rank `r` holds `2r + 1` slots, the point at the front.",
+            "type": "object",
+            "properties": {
+              "wedge": {
+                "$ref": "#/$defs/FormationWedge"
+              }
+            },
+            "required": [
+              "wedge"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "description": "Hand-placed slot offsets in the unit frame.",
+            "type": "object",
+            "properties": {
+              "custom": {
+                "$ref": "#/$defs/FormationCustom"
+              }
+            },
+            "required": [
+              "custom"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "FormationBlock": {
+        "description": "A block layout.",
+        "type": "object",
+        "properties": {
+          "files": {
+            "description": "Slots per rank (at least 1).",
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "files"
+        ]
+      },
+      "FormationWedge": {
+        "description": "A wedge layout; it has no parameters.",
+        "type": "object",
+        "additionalProperties": false
+      },
+      "FormationCustom": {
+        "description": "A custom layout.",
+        "type": "object",
+        "properties": {
+          "offsets": {
+            "description": "Slot offsets `[x, z]` in metres in the unit frame (x right, z forward); 1 to 256 of them.",
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "number",
+                "format": "float"
+              },
+              "minItems": 2,
+              "maxItems": 2
+            }
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "offsets"
+        ]
+      },
+      "FormationSlotRecord": {
+        "description": "One slot of a [`FormationState`]: held by a member, a held gap, or vacant (neither set).",
+        "type": "object",
+        "properties": {
+          "offset": {
+            "description": "The slot's offset `[x, z]` in the unit frame.",
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "float"
+            },
+            "minItems": 2,
+            "maxItems": 2,
+            "default": [
+              0.0,
+              0.0
+            ]
+          },
+          "member": {
+            "description": "The member holding the slot.",
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "index": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "generation": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "index",
+              "generation"
+            ],
+            "x-entity-ref": {
+              "allow_self": false
+            },
+            "default": null
+          },
+          "gap_opened": {
+            "description": "The gameplay tick a held gap opened.",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint64",
+            "minimum": 0,
+            "default": null
+          }
+        }
+      }
+    }
+  },
   "GiDynamic": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "GiDynamic",

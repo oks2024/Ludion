@@ -98,6 +98,8 @@ pub mod embed;
 // The one module in the workspace that holds `unsafe`: the C ABI a native host links against.
 #[allow(unsafe_code)]
 pub mod ffi;
+/// Unit formations: the opt-in `Formation` components and their registration.
+pub mod formations;
 mod host;
 pub mod math;
 pub mod prelude;

@@ -42,7 +42,7 @@ ludion-cli             → ludion, assets{watch}, client, cook, core, ecs, engin
     dev: (none)  [png, tungstenite]
 ludion-client          → core, protocol  [serde_json, tungstenite]
     dev: engine, server  [qoi]
-ludion-components      → camera, core, ecs, physics, scene, sim, spatial  [schemars, serde,
+ludion-components      → camera, core, ecs, physics, scene, sim, slots, spatial  [schemars, serde,
       serde_json]
 ludion-cook            → assets, core  [ctt-astcenc, intel_tex_2, ktx2]
     dev: (none)  [texture2ddecoder]
@@ -50,8 +50,8 @@ ludion-core            → (none)  [glam, libm, rayon-core, schemars, serde, ser
 ludion-ecs             → core  [erased-serde, schemars, serde, serde_json]
     dev: (none)  [schemars, serde, serde_json]
 ludion-engine          → ai, assets, camera, components, core, ecs, font, nav, physics, projectiles,
-      protocol, renderer, scene, sculpt, sim, spatial, sprite  [base64, crossbeam-channel, schemars,
-      serde, serde_json, toml, wgpu, xxhash-rust]
+      protocol, renderer, scene, sculpt, sim, slots, spatial, sprite  [base64, crossbeam-channel,
+      schemars, serde, serde_json, toml, wgpu, xxhash-rust]
     dev: cook, testkit  [png, proptest]
 ludion-font            → assets(bake), core, scene  [harfrust(bake), skrifa(bake)]
     dev: assets
@@ -84,6 +84,7 @@ ludion-server          → assets{watch}, core, engine, protocol  [crossbeam-cha
 ludion-shader-bindgen  → core  [naga]
 ludion-sim             → core, ecs  [erased-serde, schemars, serde, serde_json, xxhash-rust]
     dev: protocol  [proptest]
+ludion-slots           → core
 ludion-spatial         → core, ecs  [schemars, serde, serde_json]
     dev: sim
 ludion-sprite          → assets, core, scene
@@ -115,7 +116,7 @@ font/bake       ← cli
 
 no wgpu in the tree: ai, assets, audio, camera, client, components, cook, core, ecs, font, gen,
       import, mcp, mesh-edit, nav, physics, projectiles, protocol, scene, sculpt, shader-bindgen,
-      sim, spatial, sprite, texgen
+      sim, slots, spatial, sprite, texgen
 ```
 <!-- end generated -->
 

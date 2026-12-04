@@ -40,6 +40,7 @@ pub mod anim_graph_state;
 pub mod animation_layers;
 pub mod audio;
 pub mod blend_clock;
+pub mod formation;
 pub mod ground_marker_clip;
 pub mod ground_marker_profile;
 pub mod ik_targets;
@@ -79,6 +80,11 @@ pub use audio::{
     ListenerOrientation, ReverbPreset,
 };
 pub use blend_clock::{BlendClock, LayerPhase};
+pub use formation::{
+    Formation, FormationBlock, FormationCustom, FormationFill, FormationLayout, FormationSlot,
+    FormationSlotRecord, FormationState, FormationTurn, FormationWedge, SlotStatus, TurnMode,
+    register_formation_components,
+};
 pub use ground_marker_clip::{GroundMarkerClip, MAX_CLIP_BINS, MIN_CLIP_BINS};
 pub use ground_marker_profile::{MAX_OUTER_PROFILE, OuterProfile};
 pub use ik_targets::{IkTarget, IkTargets, fade_ik_target, ik_target_weight, ik_target_weight_at};

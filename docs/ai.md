@@ -156,3 +156,5 @@ the wire; `machines` is `[]` while no machine has ticked.
 ## Next
 
 `ludion docs game-clock`, `ludion docs components`, `ludion explain L4120`.
+
+`ludion docs formations` — a `Group` as a formation unit, its members walking to slots.

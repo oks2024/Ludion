@@ -60,6 +60,8 @@ mod font_draw;
 mod font_layout_parity;
 mod font_reload;
 mod fonts;
+mod formation;
+mod formation_steer;
 mod gallery_assembly_layers;
 mod game_clock;
 mod game_time_scale;

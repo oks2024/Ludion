@@ -142,6 +142,7 @@ export const CRATES = {
   'crates/ludion-server': 'permissive',
   'crates/ludion-shader-bindgen': 'permissive',
   'crates/ludion-sim': 'sim',
+  'crates/ludion-slots': 'sim',
   'crates/ludion-spatial': 'sim',
   'crates/ludion-sprite': 'sim',
   'crates/ludion-texgen': 'sim',

@@ -71,6 +71,7 @@ pub mod extract_observer;
 mod field_diff;
 mod font_sheet;
 pub mod fonts;
+pub mod formation;
 mod game_clock;
 mod ground_marker_clip;
 pub mod hierarchy;
@@ -238,6 +239,7 @@ pub use extract::set_clip_speed;
 pub use extract::{check_atlas_reference, extract, extract_at, mesh_grid_cell};
 pub use font_sheet::render_font_sheet;
 pub use fonts::FontLibrary;
+pub use formation::{formation_gaps, formation_slot_world, formation_step};
 pub use ground_marker_clip::{
     GroundMarkerClip, ProfileQuery, VisibilityProfile, ground_marker_profile, visibility_profile,
 };

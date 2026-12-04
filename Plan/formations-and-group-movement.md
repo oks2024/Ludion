@@ -110,8 +110,8 @@ What exists does not reach it:
 10. **Held gaps survive a solve; joiners never steal them.** In a reassignment each held gap enters
     the solver as a **phantom member** at its gap's position; the slot the phantom wins becomes the
     gap, its opening tick kept — narrowing, reform and about-face cannot erase a gap the game is
-    holding. A joiner is not a trigger: it takes the nearest gap whose hold has expired, else a new
-    slot appended behind the rear rank; never a held gap.
+    holding. A joiner is not a trigger: it takes the nearest expired gap, else the nearest dropped
+    (vacant) slot, else a new slot appended behind the rear rank.
 
 ### Turning, steering, cohesion
 
@@ -138,6 +138,17 @@ What exists does not reach it:
     the anchor has waited `cohesion_timeout_s` (default 5 s) it advances anyway until cohesion is
     regained, so a pinned or stuck member never freezes the unit. The wait start is a hashed
     `waiting_since` tick in `NavGroupRoute`, so a restore resumes the same countdown.
+27. **Settled members give way to closing mates.** Members walk at full speed, so near slots
+    fill first and a full rank becomes a wall whose gaps (spacing − 2 radii: 0.4 m at the default
+    0.4 m radius) a later member cannot pass under shared ORCA avoidance — the squared-distance
+    assignment is crossing-free only for synchronised arrival. So between two members of one unit,
+    an `in_slot` member takes the whole avoidance toward a `closing`/`rejoining`/`trail` mate
+    without a `NavGoal`, and that mate ignores it; every other pair keeps the priority rule. No
+    tunable, no hashed state: the roles are read from start-of-tick `FormationSlot.status`.
+    Rejected: synchronised arrival (timing state, breaks under a moving frame and joiners),
+    rank-ordered arrival (a second ordering rule), a rank-crossing assignment cost (the solve
+    precedes any fill). Test: 100 members form each layout at the default radius within the time
+    `formation_steer.rs` states, equal at 1, 2 and 8 threads.
 
 ### Large-grid routing (ludion-nav)
 
@@ -159,6 +170,8 @@ What exists does not reach it:
       a corridor instead of hugging corners. The result is pulled only through segments whose nodes
       keep at least the raw path's clearance — a taut string-pulled line would narrow the block at
       every corner and put half of it in a wall.
+    - **Refinement (C3a research):** the pull threshold is `min(raw span clearance, need)`, so a
+      route through a wide area may still cut bends.
 17. **The coarse layer: sectors, regions, directed portals (C3b).**
     - Sectors of `sector_cells` × `sector_cells` cells (default 32). Inside a sector, **regions** are
       the connected components over **mutual** links (a↔b both present); layers fall out — a bridge
@@ -395,7 +408,10 @@ Each subtask is ~1–2 crates with its own green `check.mjs --scope`.
 - **A chokepoint lock shared across nav classes** of one side — trigger: mixed-class armies.
 - **Mixed classes in one formation** — trigger: cavalry. A group plans on its first member's class.
 - **Flying groups** — trigger: a game asks.
+- **A stranded member of a stationary unit replans only when its slot's cell changes**; a periodic
+  retry is a leftover (trigger: a game reports members stuck after an obstacle clears).
 
 ## Status
 
 - Design written 2026-12-04; two design-review rounds folded in the same day; not started.
+- C2 (C2a–C2e) mechanized 2026-12-04: `ludion-slots`, the formation components and opt-in registration, `formation_step`, the `nav_steer` member branch (direct seek, one rejoin route, `stranded`), settled members give way (decision 27), `ludion docs formations` and `examples/formation_turn` (its test proves 1/2/8-thread trace parity); C3–C4 not started.

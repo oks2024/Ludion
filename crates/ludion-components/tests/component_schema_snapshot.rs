@@ -1,5 +1,5 @@
 //! Pins every built-in component's JSON Schema (what `engine.describe` serves) to a committed
-//! snapshot.
+//! snapshot, opt-in sets (`register_formation_components`) included.
 //!
 //! The editor reads component shapes by hand (`editor/app/src/editor/component-shapes.test.ts`
 //! checks them against this file), so a schema change that is not re-blessed fails here instead of
@@ -16,7 +16,9 @@ const SNAPSHOT: &str = include_str!("snapshots/component_schemas.json");
 
 #[test]
 fn component_schemas_match_committed_snapshot() {
-    let registry = ludion_components::builtin_registry();
+    let mut registry = ludion_components::builtin_registry();
+    ludion_components::register_formation_components(&mut registry)
+        .expect("the formation components register beside the built-ins");
     let schemas: BTreeMap<&str, &serde_json::Value> = registry
         .iter()
         .map(|info| (info.name(), info.schema()))

@@ -785,6 +785,7 @@ dependencies = [
  "ludion-physics",
  "ludion-scene",
  "ludion-sim",
+ "ludion-slots",
  "ludion-spatial",
  "schemars",
  "serde",
@@ -835,6 +836,7 @@ dependencies = [
  "ludion-scene",
  "ludion-sculpt",
  "ludion-sim",
+ "ludion-slots",
  "ludion-spatial",
  "ludion-sprite",
  "schemars",
@@ -1043,6 +1045,13 @@ dependencies = [
  "serde",
  "serde_json",
  "xxhash-rust",
+]
+
+[[package]]
+name = "ludion-slots"
+version = "0.1.0"
+dependencies = [
+ "ludion-core",
 ]
 
 [[package]]

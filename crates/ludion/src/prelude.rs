@@ -183,6 +183,8 @@
 //!   along a [`MeleeArc`] ([`MeleePose`] places it); [`melee_step`] sweeps every swing between
 //!   ticks so a fast blade never tunnels, and [`MeleeSwingState::new_hits`] lists this tick's
 //!   [`MeleeHit`]s in sweep order, each target once per swing (`ludion docs melee-hit-shapes`).
+//! - **Formations** — not in the prelude: `ludion::formations` (opt in with
+//!   `ludion::formations::register`, schedule `formation_step`; `ludion docs formations`).
 //! - **Camera rig** — [`CameraRig`] on the camera entity follows a target with springs and look-ahead
 //!   in its [`TrackRig`] mode, sits rigidly on it with game-written look in [`FirstPersonRig`] mode,
 //!   orbits it on a boom in [`ChaseRig`] (look-driven) or [`FollowRig`] (fixed angles) mode

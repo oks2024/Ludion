@@ -17,6 +17,7 @@ ludion-spatial = { path = "../ludion-spatial", version = "0.1.0" }
 ludion-physics = { path = "../ludion-physics", version = "0.1.0" }
 ludion-camera = { path = "../ludion-camera", version = "0.1.0" }
 ludion-sim = { path = "../ludion-sim", version = "0.1.0" }
+ludion-slots = { path = "../ludion-slots", version = "0.1.0" }
 serde.workspace = true
 serde_json.workspace = true
 schemars.workspace = true

@@ -28,6 +28,7 @@ ludion-spatial = { path = "../ludion-spatial", version = "0.1.0" }
 ludion-ai = { path = "../ludion-ai", version = "0.1.0" }
 ludion-nav = { path = "../ludion-nav", version = "0.1.0" }
 ludion-projectiles = { path = "../ludion-projectiles", version = "0.1.0" }
+ludion-slots = { path = "../ludion-slots", version = "0.1.0" }
 # Unconditional, never a cargo feature: three seams need it — the `PhysicsPose` impl on `Transform`,
 # the snapshot's `physics` field, and (with the joint commands) `dispatch.rs`'s exhaustive match,
 # which is the protocol parity gate. A command that exists only under a feature is an endpoint some

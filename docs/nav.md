@@ -237,6 +237,7 @@ NavAgent:
   previous `NavSteering.velocity`. An agent with no `avoidance` is dodged fully; separation still applies to it.
 - **Priority:** equal `priority` shares the avoidance (half each); the higher one keeps its course and the lower
   takes it all. `radius` defaults to the agent's class radius, so a forklift keeps its larger berth.
+- **Formation members** override priority between unit-mates: a settled one gives way fully (`ludion docs formations`).
 - **Grid and blockers:** an avoided velocity is kept only if a one-cell walk along it stays on the class grid (a
   `block` blocker included); otherwise the agent takes its seek. An agent `at_link` or `at_blocker` stands still.
 - **Right-hand bias:** with neighbours in range the preferred velocity is nudged 1% to the agent's right, so an
@@ -322,6 +323,7 @@ Two trace channels answer "what was this agent's route doing on tick N, and why 
 - `--debug-draw nav` (`nav:grid`, `nav:routes`, `nav:flow`, `nav:links`, `nav:blockers`) draws the class grids, routes, flow arrows, link arcs and blocker boxes: `ludion docs debug-draw`.
 - `ludion docs spatial-3d` — the index separation reads.
 - `ludion docs patrol` — guards that walk `kind: patrol` routes as nav legs.
+- `ludion docs formations` — formation members steer straight to their slots, no flow field; settled members give way.
 - `ludion docs components` — the `NavAgent`, `NavSteering`, `NavGoal` and `NavRoute` rows.
 - `cargo run -p ludion --example nav_path` — a wall between an agent and its goal.
 - `cargo run -p ludion --example nav_link` — a ladder between two floors.

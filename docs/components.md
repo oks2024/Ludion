@@ -159,6 +159,7 @@ naming any field shaped like an entity id that is left unmarked.
 - `ludion docs components-fx` — `Sprite`/`Tilemap`/`ParticleEmitter`/`Volley`/`PatternPlayer`/`PathFollower`/`Animation`/`AudioEmitter`: content and effect components.
 - `ludion docs motor` — `CharacterMotor`/`SurfaceVelocity`; `ludion docs lane` — `LaneConstraint`; `ludion docs camera` — `CameraRig`.
 - `ludion docs ai` — `Mind`/`Group`/`GroupMember`: agent state machines and squads (a game registers its own machine).
+- `ludion docs formations` — `Formation`/`FormationSlot`/`FormationState`: opt-in unit formations.
 - `ludion docs systems` — the system contract and the determinism rules.
 - `ludion docs scene-format` — the strict-YAML scene document.
 - `ludion docs materials` — the three material scalars.

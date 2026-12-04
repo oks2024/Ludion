@@ -2434,6 +2434,32 @@ pub mod code {
     /// sweeps or reports a hit. A lint raised once, at runtime, after a tick.
     pub const MELEE_STEP_NOT_RUN: DiagnosticCode = DiagnosticCode::new("L1763");
 
+    /// `L1770` — a `Formation` is unusable as authored: a block with 0 files, a custom layout with no
+    /// offsets or more than `MAX_SLOTS`, a non-finite number, a non-positive spacing or turn angle,
+    /// or a negative gap hold.
+    pub const FORMATION_INVALID: DiagnosticCode = DiagnosticCode::new("L1770");
+
+    /// `L1772` — a hand-authored `FormationSlot` or `FormationState` holds a non-finite number or an
+    /// index or count out of range.
+    pub const FORMATION_STATE_INVALID: DiagnosticCode = DiagnosticCode::new("L1772");
+
+    /// `L1773` — the world holds a `Formation` but the schedule never ran `formation_step`, so no
+    /// member gets a slot. A lint raised once, at runtime, after a tick.
+    pub const FORMATION_STEP_NOT_RUN: DiagnosticCode = DiagnosticCode::new("L1773");
+
+    /// `L4400` — warning: a formation has more members than slots; the members past the slot count
+    /// stand where they are with status `unassigned`.
+    pub const FORMATION_UNASSIGNED: DiagnosticCode = DiagnosticCode::new("L4400");
+
+    /// `L4401` — warning: a `Formation` sits on an entity with no `Group`, or a formation member
+    /// has no `NavAgent`.
+    pub const FORMATION_SETUP_INVALID: DiagnosticCode = DiagnosticCode::new("L4401");
+
+    /// `L4404` — warning: a formation member cannot reach its slot (no route, or only one through a
+    /// `NavLink` or an `interact` blocker); it stands until the slot moves to another cell or the
+    /// way opens.
+    pub const FORMATION_MEMBER_STRANDED: DiagnosticCode = DiagnosticCode::new("L4404");
+
     /// `L2392` — more than four `ScreenEffect`s are applied; the extras (highest `order`, then highest
     /// entity id) are dropped.
     pub const SCREEN_EFFECT_CAP: DiagnosticCode = DiagnosticCode::new("L2392");
@@ -14753,6 +14779,91 @@ that reads hits:
 Known limit: a wrapper that calls `melee_step` only behind its own guard, such as a menu state,
 warns until its first call.",
     },
+    CodeEntry {
+        code: code::FORMATION_INVALID,
+        severity: Severity::Error,
+        title: "invalid formation",
+        explanation: "\
+A `Formation` cannot lay out slots as authored. The message's path names the field: a `block`
+layout has `files: 0`; a `custom` layout's `offsets` is empty or longer than `MAX_SLOTS` (256, a
+hard ceiling); a number under `layout`, `spacing`, `facing_deg`, `turn` or `fill` is not finite; a
+`spacing` component, `turn.rate_deg_s` or `turn.about_face_deg` is not positive; or
+`fill.hold_s` is negative.
+
+Fix: give a block 1 or more files, list 1 to 256 custom offsets (split a larger unit into several
+formations), give every number a finite value, make spacing and turn angles positive, and set
+`hold_s` to 0 or more. See `ludion docs formations`.",
+    },
+    CodeEntry {
+        code: code::FORMATION_STATE_INVALID,
+        severity: Severity::Error,
+        title: "invalid formation state",
+        explanation: "\
+A hand-authored `FormationSlot` or `FormationState` (both engine-written) holds a value the
+engine never writes. The message's path names the field: a number is not finite; a `slot` index
+is `MAX_SLOTS` (256) or more; `rejoin_index` is past the end of `rejoin`; `slots` holds more than
+256 records; `width` is 0; a slot record has both a `member` and a `gap_opened`; or a `spacing`
+component is not positive while `layout` is set.
+
+Fix: remove the component and let the engine write it, or correct the named field. See
+`ludion docs formations`.",
+    },
+    CodeEntry {
+        code: code::FORMATION_STEP_NOT_RUN,
+        severity: Severity::Warning,
+        title: "formation_step never ran",
+        explanation: "\
+The world holds a `Formation` but the schedule never ran `formation_step`, so no member gets a
+slot and no `FormationSlot` is written. Raised once, after a tick, in a world with game systems.
+
+Fix: register it on the `EngineBuilder` after `nav_update` and before `nav_steer` and the game's
+mover:
+
+  .system(\"formation_step\", formation_step)
+
+The schedule order is `nav_update` → `formation_step` → `nav_steer` → the mover.
+
+Known limit: a wrapper that calls `formation_step` only behind its own guard, such as a menu
+state, warns until its first call. See `ludion docs formations`.",
+    },
+    CodeEntry {
+        code: code::FORMATION_UNASSIGNED,
+        severity: Severity::Warning,
+        title: "formation members without a slot",
+        explanation: "\
+A formation has more members than slots: a custom layout lists fewer offsets than the unit has
+members, or a block or wedge unit's members and held gaps passed `MAX_SLOTS` (256). The members
+past the slot count get `FormationSlot { slot: None, status: unassigned }` and stand where they
+are: they keep avoidance but seek nothing. Raised once per unit and unassigned count.
+
+Fix: give the unit fewer members, list more custom offsets, or split the unit into several
+formations. See `ludion docs formations`.",
+    },
+    CodeEntry {
+        code: code::FORMATION_SETUP_INVALID,
+        severity: Severity::Warning,
+        title: "formation set up incompletely",
+        explanation: "\
+`formation_step` found a `Formation` on an entity with no `Group` (the unit is skipped), or a
+`GroupMember` of a formation unit with no `NavAgent` (it still gets a slot, but nothing steers it
+there). Raised once per entity.
+
+Fix: add `Group` to the unit entity, and a `NavAgent` to every member. See
+`ludion docs formations`.",
+    },
+    CodeEntry {
+        code: code::FORMATION_MEMBER_STRANDED,
+        severity: Severity::Warning,
+        title: "formation member stranded",
+        explanation: "\
+A walking formation member cannot reach its slot: the straight line to it is blocked and no route
+exists within the planner's expansion cap, or the only way back uses a `NavLink` or an `interact`
+blocker (a rejoin route never crosses either). It stands `stranded` until its slot moves to another
+cell or the straight line to it opens. Raised once per strand.
+
+Fix: move the unit, clear the way, or remove the member from the group. See
+`ludion docs formations`.",
+    },
 ];
 
 /// Codes that once existed and are gone from [`CODES`], each with why. A retired code is never
@@ -15344,6 +15455,12 @@ mod tests {
         code::SCREEN_EFFECT_INVALID_TARGET,
         code::MELEE_SWING_INVALID,
         code::MELEE_STEP_NOT_RUN,
+        code::FORMATION_INVALID,
+        code::FORMATION_STATE_INVALID,
+        code::FORMATION_STEP_NOT_RUN,
+        code::FORMATION_UNASSIGNED,
+        code::FORMATION_SETUP_INVALID,
+        code::FORMATION_MEMBER_STRANDED,
         code::SCREEN_EFFECT_CAP,
         code::RENDER_GOLDEN_MISSING,
         code::RENDER_IMAGE_DIMENSION_MISMATCH,
@@ -15799,6 +15916,10 @@ mod tests {
             code::MELEE_SWEEP_FAILED,
             code::MELEE_SUBSTEP_CAP,
             code::MELEE_STEP_NOT_RUN,
+            code::FORMATION_STEP_NOT_RUN,
+            code::FORMATION_UNASSIGNED,
+            code::FORMATION_SETUP_INVALID,
+            code::FORMATION_MEMBER_STRANDED,
         ];
         let registered: Vec<DiagnosticCode> = CODES
             .iter()

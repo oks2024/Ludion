@@ -1,0 +1,13 @@
+[package]
+name = "ludion-slots"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Formation slots for the Ludion game engine: block, wedge and custom layouts, exact deterministic assignment of agents to slots, and a slot table with gap hold, fill and joiner rules."
+keywords = ["ludion", "formation", "assignment", "determinism", "game-engine"]
+categories = ["game-engines", "simulation"]
+
+[dependencies]
+ludion-core = { path = "../ludion-core", version = "0.1.0" }

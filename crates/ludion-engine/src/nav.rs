@@ -25,10 +25,11 @@
 //! the derived link table every call; routes plan across it, and a walker that reaches a link start stops
 //! with `NavRoute.status = at_link` until the game calls [`nav_link_done`]. The engine never moves the body.
 
+use ludion_ai::GroupMember;
 use ludion_components::nav_route::{NavGoal, NavReplan, NavRoute, NavRouteStatus};
 use ludion_components::{
-    NavAgent, NavBlocker, NavBlockerMode, NavBlockerShape, NavLink, NavObstacle, NavObstacleState,
-    NavSteering,
+    FormationSlot, NavAgent, NavBlocker, NavBlockerMode, NavBlockerShape, NavLink, NavObstacle,
+    NavObstacleState, NavSteering, SlotStatus,
 };
 use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
@@ -1420,6 +1421,61 @@ struct Steer {
     velocity: [f32; 3],
     /// The avoidance radius: `avoidance.radius`, else the class radius (0 for an unknown class).
     radius: f32,
+    /// The agent's formation slot, when it is a formation member.
+    slot: Option<FormationSlot>,
+    /// How a walking member steers this tick, from the plan phase.
+    member: MemberMode,
+    /// The plan phase changed `slot`'s status or rejoin route: store it.
+    slot_write: bool,
+    /// The member's unit, from `GroupMember.group`; `None` for a non-member.
+    unit: Option<EntityId>,
+    /// The member's role toward its unit-mates' avoidance, set after the plan phase.
+    mate: Option<Mate>,
+}
+
+/// How a walking formation member steers this tick.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum MemberMode {
+    /// Seek the slot's world point in a straight line.
+    Direct,
+    /// Walk the stored `FormationSlot.rejoin` route.
+    Rejoin,
+    /// Stand still: stranded, unassigned, no grid, or no plan budget left this tick.
+    Stand,
+}
+
+/// A member that became stranded this tick, reported once the `Nav` resource is back.
+struct Stranded {
+    entity: EntityId,
+    at: [f32; 3],
+}
+
+/// What [`steer_one`] decides for one agent.
+struct SteerOut {
+    velocity: [f32; 3],
+    advance: Option<Advance>,
+    /// A rejoining member's next `rejoin_index`.
+    rejoin_index: Option<u32>,
+}
+
+/// A formation member's role toward its unit-mates' avoidance.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Mate {
+    unit: EntityId,
+    role: MateRole,
+}
+
+/// Where a formation member stands toward its slot, for the give-way rule.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum MateRole {
+    /// `in_slot`.
+    Settled,
+    /// Still closing on (or rejoining) its slot.
+    Transit,
+    /// `stranded`: plain priority avoidance toward slotted mates.
+    Stranded,
+    /// No slot: gives way fully to every slotted mate.
+    Unassigned,
 }
 
 /// One walking agent as its neighbours' avoidance sees it: start-of-tick state only.
@@ -1428,6 +1484,7 @@ struct AvoidBody {
     velocity: [f32; 2],
     has_avoidance: bool,
     priority: u32,
+    mate: Option<Mate>,
 }
 
 /// One enabled [`NavObstacle`] as avoiding agents see it: its pose and last-step motion.
@@ -1684,6 +1741,83 @@ fn plan_route(
     })
 }
 
+/// The serial plan phase for one walking formation member (`steer.slot` is `Some`): picks its
+/// [`MemberMode`] from hashed state and the current grid, planning a rejoin route to the slot while the
+/// per-tick `budget` lasts. Returns the member when it has just become stranded.
+fn member_plan(
+    grid: &NavGrid,
+    table: &LinkTable,
+    steer: &mut Steer,
+    budget: &mut u32,
+) -> Option<Stranded> {
+    let pos = steer.pos;
+    let slot = steer.slot.as_mut()?;
+    if slot.status == SlotStatus::Unassigned {
+        steer.member = MemberMode::Stand;
+        return None;
+    }
+    // Test the line to the slot's node centre: a point exactly on a cell edge can fail `walkable_line`,
+    // and `at` lies inside the centre's own cell.
+    let direct = grid
+        .node_at(slot.at)
+        .is_some_and(|node| walkable_line(grid, pos, grid.node_pos(node)));
+    if direct {
+        steer.member = MemberMode::Direct;
+        if matches!(slot.status, SlotStatus::Rejoining | SlotStatus::Stranded) {
+            slot.status = SlotStatus::Closing;
+            slot.rejoin.clear();
+            slot.rejoin_index = 0;
+            slot.rejoin_goal = None;
+            steer.slot_write = true;
+        }
+        return None;
+    }
+    let same_goal = slot
+        .rejoin_goal
+        .is_some_and(|g| grid.cell_of(g) == grid.cell_of(slot.at));
+    if slot.status == SlotStatus::Rejoining
+        && same_goal
+        && (slot.rejoin_index as usize) < slot.rejoin.len()
+    {
+        steer.member = MemberMode::Rejoin;
+        return None;
+    }
+    steer.member = MemberMode::Stand;
+    if slot.status == SlotStatus::Stranded && same_goal {
+        return None;
+    }
+    if *budget == 0 {
+        return None;
+    }
+    *budget -= 1;
+    let path = plan(
+        grid,
+        table,
+        &PathRequest {
+            partial: false,
+            ..PathRequest::new(pos, slot.at)
+        },
+        false,
+    );
+    steer.slot_write = true;
+    slot.rejoin_goal = Some(slot.at);
+    if path.status != PathStatus::Unreachable && path.links.is_empty() && path.blockers.is_empty() {
+        slot.status = SlotStatus::Rejoining;
+        slot.rejoin_index = 1.min(path.waypoints.len().saturating_sub(1)) as u32;
+        slot.rejoin = path.waypoints;
+        steer.member = MemberMode::Rejoin;
+        return None;
+    }
+    let was_stranded = slot.status == SlotStatus::Stranded;
+    slot.status = SlotStatus::Stranded;
+    slot.rejoin.clear();
+    slot.rejoin_index = 0;
+    (!was_stranded).then_some(Stranded {
+        entity: steer.entity,
+        at: slot.at,
+    })
+}
+
 /// Writes every [`NavAgent`]'s desired velocity into its [`NavSteering`], in ascending entity order.
 ///
 /// A walker follows the shared flow field toward its target (one field per target cell, whatever
@@ -1704,6 +1838,17 @@ fn plan_route(
 /// `goal.at` in 3D and gets no route. A route is planned again when the goal moves to another cell or,
 /// under `replan: on_change`, when the leg being walked is no longer walkable; it never depends on the
 /// grid's rebuild count, so a restored world resumes its route.
+///
+/// A formation member — an agent with a [`FormationSlot`] and no `NavGoal` (a goal still wins) — steers to
+/// its slot's point `at` in place of `target`, and never builds a flow field. A walking member seeks `at`
+/// directly while the straight line to it is walkable; otherwise it walks one rejoin route to the slot
+/// (`FormationSlot.rejoin`, planned under the same `max_path_requests_per_tick` budget, status `rejoining`)
+/// and, when none exists without a link or blocker, stands `stranded` and reports `L4404` once per strand,
+/// planning again only when the slot moves to another cell. Every member seek must pass a one-cell walk on
+/// the class grid, or it is zeroed. A flying member seeks `at` in 3D. An `unassigned` member (no slot)
+/// seeks nothing and stands, still in avoidance. Under avoidance, a settled member
+/// (`in_slot`) gives way fully to a unit-mate still closing on its slot, which does not avoid it, and
+/// an unassigned member gives way fully to its unit's slotted members.
 ///
 /// Each agent is a pure function of the state at the start of the tick (neighbour centres come
 /// frozen from the index), computed over [`ludion_core::par`], so the result is identical at any
@@ -1746,6 +1891,14 @@ pub fn nav_steer(world: &mut World, ctx: &SystemCtx) {
                     .and_then(|(nav, c)| nav.classes.get(c))
                     .map_or(0.0, |c| c.radius)
             });
+            let slot = world
+                .has::<FormationSlot>(entity)
+                .then(|| world.get::<FormationSlot>(entity).ok().flatten().cloned())
+                .flatten();
+            let unit = slot
+                .as_ref()
+                .and_then(|_| world.get::<GroupMember>(entity).ok().flatten())
+                .and_then(|g| g.group);
             Some(Steer {
                 entity,
                 agent,
@@ -1761,6 +1914,11 @@ pub fn nav_steer(world: &mut World, ctx: &SystemCtx) {
                     .flatten()
                     .map_or([0.0; 3], |s| s.velocity),
                 radius,
+                slot,
+                member: MemberMode::Stand,
+                slot_write: false,
+                unit,
+                mate: None,
             })
         })
         .collect();
@@ -1778,6 +1936,7 @@ pub fn nav_steer(world: &mut World, ctx: &SystemCtx) {
         .is_some()
         .then(|| ctx.frame.as_u64());
     let mut plan_logs: Vec<NavPlanLog> = Vec::new();
+    let mut stranded: Vec<Stranded> = Vec::new();
     let mut nav = world.remove_resource::<Nav>();
     if let Some(nav) = nav.as_mut() {
         let mut budget = nav.config.max_path_requests_per_tick;
@@ -1793,6 +1952,10 @@ pub fn nav_steer(world: &mut World, ctx: &SystemCtx) {
                 plan_logs.extend(plan_route(grid, table, steer, goal, &mut budget, tick));
                 continue;
             }
+            if steer.slot.is_some() {
+                stranded.extend(member_plan(grid, table, steer, &mut budget));
+                continue;
+            }
             steer.node = grid.node_at(steer.agent.target);
             if let Some(node) = steer.node {
                 cache.field(grid, node);
@@ -1803,6 +1966,20 @@ pub fn nav_steer(world: &mut World, ctx: &SystemCtx) {
         && let Some(sink) = world.resource_mut::<NavTrace>()
     {
         sink.plans.append(&mut plan_logs);
+    }
+    for steer in steers.iter_mut().filter(|s| s.unit.is_some()) {
+        steer.mate = match (&steer.slot, steer.goal, steer.agent.flying, steer.unit) {
+            (Some(slot), None, false, Some(unit)) => Some(Mate {
+                unit,
+                role: match slot.status {
+                    SlotStatus::InSlot => MateRole::Settled,
+                    SlotStatus::Stranded => MateRole::Stranded,
+                    SlotStatus::Unassigned => MateRole::Unassigned,
+                    _ => MateRole::Transit,
+                },
+            }),
+            _ => None,
+        };
     }
 
     let empty;
@@ -1841,6 +2018,7 @@ pub fn nav_steer(world: &mut World, ctx: &SystemCtx) {
                             velocity: [s.velocity[0], s.velocity[2]],
                             has_avoidance: s.agent.avoidance.is_some(),
                             priority: s.agent.avoidance.map_or(0, |a| a.priority),
+                            mate: s.mate,
                         },
                     )
                 })
@@ -1872,17 +2050,19 @@ pub fn nav_steer(world: &mut World, ctx: &SystemCtx) {
                     &mut avoid_scratch,
                 )
             })
-            .collect::<Vec<([f32; 3], Option<Advance>)>>()
+            .collect::<Vec<SteerOut>>()
     });
 
-    for (steer, (velocity, advance)) in steers.iter_mut().zip(chunks.into_iter().flatten()) {
+    for (steer, out) in steers.iter_mut().zip(chunks.into_iter().flatten()) {
+        let velocity = out.velocity;
         match world.get_mut::<NavSteering>(steer.entity) {
             Ok(Some(out)) => out.velocity = velocity,
             _ => {
                 let _ = world.insert(steer.entity, NavSteering { velocity });
             }
         }
-        write_route(world, steer, advance);
+        write_route(world, steer, out.advance);
+        write_slot(world, steer, out.rejoin_index);
     }
     let names = nav.as_ref().map(|n| n.config.class_names());
     if let Some(mut nav) = nav {
@@ -1890,6 +2070,29 @@ pub fn nav_steer(world: &mut World, ctx: &SystemCtx) {
             cache.end_frame();
         }
         world.insert_resource(nav);
+    }
+    for strand in stranded {
+        let key = format!(
+            "{}:{}",
+            offender_key(world, strand.entity),
+            ctx.frame.as_u64()
+        );
+        let [x, y, z] = strand.at;
+        report_full(
+            world,
+            key,
+            Diagnostic::new(
+                code::FORMATION_MEMBER_STRANDED,
+                format!(
+                    "formation member {:?} cannot reach its slot at [{x}, {y}, {z}], so it stands",
+                    strand.entity
+                ),
+            )
+            .with_path("/components/FormationSlot/status")
+            .with_help(
+                "move the unit, clear the way, or remove the member from the group; `ludion explain L4404`",
+            ),
+        );
     }
     for steer in steers
         .iter()
@@ -2023,6 +2226,30 @@ fn write_route(world: &mut World, steer: &mut Steer, advance: Option<Advance>) {
     }
 }
 
+/// Stores a member's [`FormationSlot`] status and rejoin route when the plan phase or its steering changed
+/// them; `slot` and `at` stay `formation_step`'s.
+fn write_slot(world: &mut World, steer: &mut Steer, rejoin_index: Option<u32>) {
+    let Some(slot) = steer.slot.as_mut() else {
+        return;
+    };
+    let mut store = steer.slot_write;
+    if let Some(index) = rejoin_index
+        && index != slot.rejoin_index
+    {
+        slot.rejoin_index = index;
+        store = true;
+    }
+    if !store {
+        return;
+    }
+    if let Ok(Some(out)) = world.get_mut::<FormationSlot>(steer.entity) {
+        out.status = slot.status;
+        out.rejoin.clone_from(&slot.rejoin);
+        out.rejoin_index = slot.rejoin_index;
+        out.rejoin_goal = slot.rejoin_goal;
+    }
+}
+
 /// Reads every [`NavObstacle`] pose (ascending entity, enabled or not) into its [`NavObstacleState`] and returns
 /// the enabled ones. Velocity is the motion since the last tick, zero on the first.
 fn update_obstacles(world: &mut World, ctx: &SystemCtx) -> Vec<ObstacleBody> {
@@ -2063,6 +2290,30 @@ fn update_obstacles(world: &mut World, ctx: &SystemCtx) -> Vec<ObstacleBody> {
     out
 }
 
+/// The share of the avoidance `me` takes toward `body`: within one unit, an unassigned member gives
+/// way fully to a slotted mate and a settled member to a transiting mate (each ignored by the other);
+/// otherwise the higher priority keeps its course.
+fn responsibility(me: Option<Mate>, priority: u32, body: &AvoidBody) -> f32 {
+    if let (Some(me), Some(other)) = (me, body.mate)
+        && me.unit == other.unit
+    {
+        use MateRole::{Settled, Transit, Unassigned};
+        match (me.role, other.role) {
+            (Unassigned, Unassigned) => {}
+            (Unassigned, _) | (Settled, Transit) => return 1.0,
+            (_, Unassigned) | (Transit, Settled) => return 0.0,
+            _ => {}
+        }
+    }
+    if !body.has_avoidance || body.priority > priority {
+        1.0
+    } else if body.priority == priority {
+        0.5
+    } else {
+        0.0
+    }
+}
+
 fn steer_one(
     steer: &Steer,
     view: Option<&ClassView>,
@@ -2070,24 +2321,44 @@ fn steer_one(
     avoid: Option<&AvoidTable>,
     scratch: &mut Vec<Neighbor>,
     avoid_scratch: &mut AvoidScratch,
-) -> ([f32; 3], Option<Advance>) {
+) -> SteerOut {
     let Steer {
         entity, agent, pos, ..
     } = steer;
     // A walker of an unknown class stands still.
     if !agent.flying && steer.class.is_none() {
-        return ([0.0; 3], None);
+        return SteerOut {
+            velocity: [0.0; 3],
+            advance: None,
+            rejoin_index: None,
+        };
     }
     let grid = view.and_then(|v| v.grid);
     let table = view.map(|v| v.table);
     let cache = view.map(|v| v.cache);
     let mut advance = None;
-    let mut velocity = if agent.flying {
-        let target = steer.goal.map_or(agent.target, |g| g.at);
+    let mut rejoin_index = None;
+    let unassigned = steer.goal.is_none()
+        && steer
+            .slot
+            .as_ref()
+            .is_some_and(|s| s.status == SlotStatus::Unassigned);
+    let mut velocity = if unassigned {
+        [0.0; 3]
+    } else if agent.flying {
+        let target = steer
+            .goal
+            .map(|g| g.at)
+            .or(steer.slot.as_ref().map(|s| s.at))
+            .unwrap_or(agent.target);
         seek_flying(agent, target, *pos)
     } else if steer.goal.is_some() {
         let (velocity, adv) = seek_routed(steer, grid, table, view.map(|v| v.blockers));
         advance = adv;
+        velocity
+    } else if let Some(slot) = &steer.slot {
+        let (velocity, index) = seek_member(steer, slot, grid);
+        rejoin_index = index;
         velocity
     } else {
         seek_walking(steer, grid, cache)
@@ -2122,13 +2393,7 @@ fn steer_one(
             if (n.center[1] - pos[1]).abs() > height {
                 continue;
             }
-            let responsibility = if !body.has_avoidance || body.priority > avoidance.priority {
-                1.0
-            } else if body.priority == avoidance.priority {
-                0.5
-            } else {
-                0.0
-            };
+            let responsibility = responsibility(steer.mate, avoidance.priority, body);
             avoid_scratch.neighbors.push(AvoidNeighbor {
                 position: [n.center[0], n.center[2]],
                 velocity: body.velocity,
@@ -2200,7 +2465,58 @@ fn steer_one(
             *v += p * agent.separation_strength;
         }
     }
-    (velocity, advance)
+    SteerOut {
+        velocity,
+        advance,
+        rejoin_index,
+    }
+}
+
+/// A walking formation member's seek under its [`MemberMode`], checked by a one-cell walk on the grid (a
+/// failed check stands it still). Returns the velocity and, while rejoining, the route's next index.
+fn seek_member(
+    steer: &Steer,
+    slot: &FormationSlot,
+    grid: Option<&NavGrid>,
+) -> ([f32; 3], Option<u32>) {
+    let Some(grid) = grid else {
+        return ([0.0; 3], None);
+    };
+    let (agent, pos) = (&steer.agent, steer.pos);
+    let offset = |p: [f32; 3]| [p[0] - pos[0], p[2] - pos[2]];
+    let dist = |o: [f32; 2]| sqrt(o[0] * o[0] + o[1] * o[1]);
+    let seek = |target: [f32; 3]| -> Option<[f32; 3]> {
+        let o = offset(target);
+        let d = dist(o);
+        if d <= agent.arrive_radius || d <= 0.0 {
+            return Some([0.0; 3]);
+        }
+        let dir = [o[0] / d, o[1] / d];
+        let step = grid.params().cell_size;
+        let ahead = [pos[0] + dir[0] * step, pos[1], pos[2] + dir[1] * step];
+        walkable_line(grid, pos, ahead).then_some([dir[0] * agent.speed, 0.0, dir[1] * agent.speed])
+    };
+    match steer.member {
+        MemberMode::Stand => ([0.0; 3], None),
+        // The plan phase found the line to the slot's node centre walkable; when the line to `at` itself
+        // clips a blocked cell, the centre's line is the one to walk.
+        MemberMode::Direct => {
+            let velocity = seek(slot.at)
+                .or_else(|| grid.node_at(slot.at).and_then(|n| seek(grid.node_pos(n))))
+                .unwrap_or([0.0; 3]);
+            (velocity, None)
+        }
+        MemberMode::Rejoin => {
+            let pass = agent.arrive_radius.max(0.5 * grid.params().cell_size);
+            let mut at = slot.rejoin_index as usize;
+            while at < slot.rejoin.len() && dist(offset(slot.rejoin[at])) <= pass {
+                at += 1;
+            }
+            // Past the last waypoint the member heads for the slot itself; the next tick goes direct.
+            let target = slot.rejoin.get(at).copied().unwrap_or(slot.at);
+            (seek(target).unwrap_or([0.0; 3]), Some(at as u32))
+        }
+    }
 }
 
 /// A routed walker seeks the waypoint it is on, advancing past the ones it reaches; only a `following`
@@ -2412,7 +2728,7 @@ fn flow_targets(world: &World, nav: &Nav, k: usize) -> Vec<NodeId> {
     };
     let mut targets: Vec<NodeId> = world
         .entities()
-        .filter(|id| !world.has::<NavGoal>(*id))
+        .filter(|id| !world.has::<NavGoal>(*id) && !world.has::<FormationSlot>(*id))
         .filter_map(|id| {
             let agent = world.get::<NavAgent>(id).ok().flatten()?;
             (!agent.flying && nav.config.class_index(&agent.class) == Some(k))
@@ -2776,4 +3092,101 @@ pub(crate) fn debug_present(world: &World) -> Vec<&'static str> {
         present.push(NAV);
     }
     present
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AvoidBody, Mate, MateRole, responsibility};
+    use ludion_core::ids::EntityId;
+
+    fn mate(unit: u32, settled: bool) -> Option<Mate> {
+        role(
+            unit,
+            if settled {
+                MateRole::Settled
+            } else {
+                MateRole::Transit
+            },
+        )
+    }
+
+    fn role(unit: u32, role: MateRole) -> Option<Mate> {
+        Some(Mate {
+            unit: EntityId::new(unit, 0),
+            role,
+        })
+    }
+
+    fn body(mate: Option<Mate>, priority: u32) -> AvoidBody {
+        AvoidBody {
+            radius: 0.4,
+            velocity: [0.0; 2],
+            has_avoidance: true,
+            priority,
+            mate,
+        }
+    }
+
+    #[test]
+    fn a_settled_member_gives_way_to_a_transiting_mate_and_every_other_pair_uses_priority() {
+        assert_eq!(
+            responsibility(mate(1, true), 0, &body(mate(1, false), 0)),
+            1.0
+        );
+        assert_eq!(
+            responsibility(mate(1, false), 0, &body(mate(1, true), 0)),
+            0.0
+        );
+        assert_eq!(
+            responsibility(mate(1, true), 0, &body(mate(1, true), 0)),
+            0.5
+        );
+        assert_eq!(
+            responsibility(mate(1, false), 0, &body(mate(1, false), 0)),
+            0.5
+        );
+        assert_eq!(
+            responsibility(mate(1, true), 0, &body(mate(2, false), 0)),
+            0.5
+        );
+        assert_eq!(
+            responsibility(mate(1, false), 0, &body(mate(2, true), 0)),
+            0.5
+        );
+        assert_eq!(responsibility(None, 0, &body(mate(1, false), 0)), 0.5);
+        assert_eq!(responsibility(None, 0, &body(None, 1)), 1.0);
+        assert_eq!(responsibility(None, 1, &body(None, 0)), 0.0);
+        assert_eq!(responsibility(mate(1, false), 1, &body(None, 0)), 0.0);
+    }
+
+    #[test]
+    fn an_unassigned_member_gives_way_fully_to_every_slotted_mate_of_its_unit() {
+        let unassigned = role(1, MateRole::Unassigned);
+        for slotted in [MateRole::Settled, MateRole::Transit, MateRole::Stranded] {
+            assert_eq!(
+                responsibility(unassigned, 0, &body(role(1, slotted), 0)),
+                1.0
+            );
+            assert_eq!(
+                responsibility(role(1, slotted), 0, &body(unassigned, 0)),
+                0.0
+            );
+            assert_eq!(
+                responsibility(unassigned, 0, &body(role(2, slotted), 0)),
+                0.5
+            );
+            assert_eq!(
+                responsibility(role(2, slotted), 0, &body(unassigned, 0)),
+                0.5
+            );
+        }
+        assert_eq!(responsibility(unassigned, 0, &body(unassigned, 0)), 0.5);
+        assert_eq!(responsibility(unassigned, 0, &body(None, 1)), 1.0);
+        assert_eq!(responsibility(unassigned, 1, &body(None, 0)), 0.0);
+        assert_eq!(responsibility(None, 0, &body(unassigned, 0)), 0.5);
+        assert_eq!(
+            responsibility(role(1, MateRole::Stranded), 0, &body(mate(1, true), 0)),
+            0.5
+        );
+    }
 }

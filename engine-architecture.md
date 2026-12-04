@@ -39,6 +39,7 @@ ludion-assets        → core            CPU-only asset data, content hashes, no
 ludion-sim           → core, ecs       tick loop driver, input events, run-state, WorldHash
 ludion-projectiles   → core, physics, spatial
                                        pooled 3D projectiles: SoA pool, swept step, hit events
+ludion-slots         → core            formation slots: layouts, exact assignment, gap and joiner rules
 ludion-render-graph  → core  [wgpu]    virtual resources, pass scheduling, transient aliasing,
                                        dump-graph / dump-timings JSON
 ludion-renderer      → core, render-graph, assets [wgpu]
