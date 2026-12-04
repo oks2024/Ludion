@@ -280,7 +280,7 @@ impl LivePerf {
 
     /// The observer to attach to the coming tick, cleared of the last one's spans.
     pub(crate) fn begin_frame(&mut self) -> &mut dyn ScheduleObserver {
-        self.observer.frame.clear();
+        self.observer.reset();
         &mut self.observer
     }
 

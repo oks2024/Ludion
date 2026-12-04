@@ -7,7 +7,9 @@
 //! composites, and what each leaves out, are defined once on `WholeFrameProfile`. The verdict is
 //! `check_budget` with `whole_frame_p99_ms = 16.7`: at least 99% of serial frames at or under
 //! 16.7 ms (nearest rank). `overlapped` is reported, never decides, and a failed verdict never
-//! fails the test.
+//! fails the test. The tick is split on the same clock into its systems plus the time before,
+//! between and after them; `profile_engine`'s costs stay a separate run. Render is split into
+//! prepare, encode, queue submit, wait (what the CPU still waits on the GPU after submit) and other.
 //!
 //! **Stalls.** An untimed twin engine repeats the same ticks and tracks how far each marcher walks;
 //! a world hash proves it ran the ticks the pass check timed.
@@ -49,7 +51,7 @@ use crate::crowd_scene::{
     FIGHT_WATCH, MARCH_MIN, MOST_FIGHTERS, fighters, fighters_with_target, in_view,
 };
 
-const SCHEMA_VERSION: u32 = 3;
+const SCHEMA_VERSION: u32 = 4;
 pub const WIDTH: u32 = 1920;
 pub const HEIGHT: u32 = 1080;
 pub const WARMUP_TICKS: usize = 1200;
@@ -126,24 +128,85 @@ pub fn whole_frame_json(whole: &WholeFrameProfile) -> Value {
         "tick": stats_json(&whole.tick_ms),
         "extract": stats_json(&whole.extract_ms),
         "render": stats_json(&whole.render_ms),
+        "tick_split": tick_split_json(whole),
+        "render_split": {
+            "prepare": stats_json(&whole.render_prepare_ms),
+            "encode": stats_json(&whole.render_encode_ms),
+            "queue_submit": stats_json(&whole.render_queue_submit_ms),
+            "wait": stats_json(&whole.render_wait_ms),
+            "other": stats_json(&whole.render_other_ms()),
+        },
     })
+}
+
+/// Every system's tick time and the remainder around them; no threshold.
+fn tick_split_json(whole: &WholeFrameProfile) -> Value {
+    let systems: Vec<Value> = whole
+        .system_names
+        .iter()
+        .zip(&whole.system_ms)
+        .map(|(name, row)| {
+            let s = stats(row);
+            json!({ "name": name, "p50_ms": s.p50, "p99_ms": s.p99, "worst_ms": s.worst })
+        })
+        .collect();
+    json!({
+        "systems": systems,
+        "systems_sum": stats_json(&systems_sum_ms(whole)),
+        "before_systems": stats_json(&whole.before_systems_ms),
+        "between_systems": stats_json(&whole.between_systems_ms),
+        "after_systems": stats_json(&whole.after_systems_ms),
+        "unattributed": stats_json(&whole.unattributed_ms()),
+    })
+}
+
+/// Per-frame sum of every system's tick time.
+fn systems_sum_ms(whole: &WholeFrameProfile) -> Vec<f64> {
+    (0..whole.tick_ms.len())
+        .map(|f| whole.system_ms.iter().map(|row| row[f]).sum())
+        .collect()
+}
+
+/// The tick's split: systems at p50 >= 0.05 ms or p99 >= 0.2 ms, worst p99 first, then the sum
+/// of every system and the remainder.
+fn print_tick_split(whole: &WholeFrameProfile) {
+    println!("  tick split");
+    let mut shown: Vec<(&str, &[f64], f64)> = whole
+        .system_names
+        .iter()
+        .zip(&whole.system_ms)
+        .filter(|(_, row)| !row.is_empty())
+        .filter_map(|(name, row)| {
+            let s = stats(row);
+            (s.p50 >= 0.05 || s.p99 >= 0.2).then_some((name.as_str(), row.as_slice(), s.p99))
+        })
+        .collect();
+    shown.sort_by(|a, b| b.2.total_cmp(&a.2));
+    for (name, row, _) in shown {
+        print_row(&format!("  {name}"), row);
+    }
+    print_row("  systems sum", &systems_sum_ms(whole));
+    print_row("  before", &whole.before_systems_ms);
+    print_row("  between", &whole.between_systems_ms);
+    print_row("  after", &whole.after_systems_ms);
+    print_row("  unattributed", &whole.unattributed_ms());
 }
 
 fn print_row(name: &str, samples: &[f64]) {
     if samples.is_empty() {
-        println!("  {name:<14} (none)");
+        println!("  {name:<26} (none)");
         return;
     }
     let s = stats(samples);
     println!(
-        "  {name:<14} p50 {:>7.3}  p99 {:>7.3}  worst {:>7.3} ms",
+        "  {name:<26} p50 {:>7.3}  p99 {:>7.3}  worst {:>7.3} ms",
         s.p50, s.p99, s.worst
     );
 }
 
 fn print_composite(name: &str, c: &CompositeTiming, share: f64) {
     println!(
-        "  {name:<14} med {:>7.3}  p99 {:>7.3}  worst {:>7.3} ms (frame {})  <=16.7 ms {:.2}%",
+        "  {name:<26} med {:>7.3}  p99 {:>7.3}  worst {:>7.3} ms (frame {})  <=16.7 ms {:.2}%",
         c.median_ms,
         c.tail.p99_ms,
         c.tail.max_ms,
@@ -152,7 +215,7 @@ fn print_composite(name: &str, c: &CompositeTiming, share: f64) {
     );
 }
 
-/// The whole frame's rows: both composites, then tick, extract and render.
+/// The whole frame's rows: both composites, then tick, extract and render, each split.
 pub fn print_whole_frame(whole: &WholeFrameProfile) {
     print_composite(
         "serial",
@@ -165,8 +228,14 @@ pub fn print_whole_frame(whole: &WholeFrameProfile) {
         WholeFrameProfile::share_within(&whole.overlapped_ms(), FRAME_MS),
     );
     print_row("tick", &whole.tick_ms);
+    print_tick_split(whole);
     print_row("extract", &whole.extract_ms);
     print_row("render", &whole.render_ms);
+    print_row("  prepare", &whole.render_prepare_ms);
+    print_row("  encode", &whole.render_encode_ms);
+    print_row("  queue submit", &whole.render_queue_submit_ms);
+    print_row("  wait", &whole.render_wait_ms);
+    print_row("  other", &whole.render_other_ms());
 }
 
 /// Fails the bench when the scene is not the fight it claims to measure.

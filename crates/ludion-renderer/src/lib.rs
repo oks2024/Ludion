@@ -170,6 +170,6 @@ pub use viewmodel::{ViewmodelData, ViewmodelLocal, ViewmodelParticle, compose_vi
 // pass-timing ring, or attach a window surface, without also depending on `ludion-render-graph`
 // directly.
 pub use ludion_render_graph::{
-    FrameSinks, FrameTiming, Gpu, PassTiming, PassTimingRing, PresentSize, PresentTarget,
-    RenderedImage, StreamReadback,
+    FrameSegments, FrameSinks, FrameTiming, Gpu, PassTiming, PassTimingRing, PresentSize,
+    PresentTarget, RenderedImage, StreamReadback,
 };

@@ -210,6 +210,10 @@ pub struct ProfileReport {
 /// - Both leave out freeing the scene, the window copy, the display wait, the presenter, input,
 ///   audio and other programs.
 /// - The loop runs after the report's other sections, on later ticks.
+///
+/// The tick is split on the same clock: tick = the sum of `system_ms` +
+/// [`unattributed_ms`](Self::unattributed_ms), up to rounding. Render is split too: render =
+/// prepare + encode + queue_submit + wait + [`render_other_ms`](Self::render_other_ms).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WholeFrameProfile {
     /// The produced-frame index (`engine.frame()` after the tick) of each sample, ascending.
@@ -220,6 +224,34 @@ pub struct WholeFrameProfile {
     pub extract_ms: Vec<f64>,
     /// Per-frame render wall time including the GPU wait, in milliseconds.
     pub render_ms: Vec<f64>,
+    /// The tick's systems, in first-run order.
+    #[serde(default)]
+    pub system_names: Vec<String>,
+    /// Per-system tick wall time: one row per name, one entry per frame, `0.0` where it did not run.
+    #[serde(default)]
+    pub system_ms: Vec<Vec<f64>>,
+    /// Per-frame tick start to the first system's start; the whole tick when no system ran.
+    #[serde(default)]
+    pub before_systems_ms: Vec<f64>,
+    /// Per-frame schedule time between one system's end and the next one's start, summed.
+    #[serde(default)]
+    pub between_systems_ms: Vec<f64>,
+    /// Per-frame last system's end to the tick's end.
+    #[serde(default)]
+    pub after_systems_ms: Vec<f64>,
+    /// Per-frame render call minus the graph's own total: graph build, schedule and
+    /// `prepare_frame`, uploads included.
+    #[serde(default)]
+    pub render_prepare_ms: Vec<f64>,
+    /// Per-frame physical allocation + pass recording.
+    #[serde(default)]
+    pub render_encode_ms: Vec<f64>,
+    /// Per-frame `encoder.finish()` + `queue.submit`.
+    #[serde(default)]
+    pub render_queue_submit_ms: Vec<f64>,
+    /// Per-frame GPU wait after the render call (`wait_idle`).
+    #[serde(default)]
+    pub render_wait_ms: Vec<f64>,
     /// The serial composite: tick + extract + render.
     pub serial: CompositeTiming,
     /// The overlapped composite: max(tick + extract, render).
@@ -253,6 +285,31 @@ impl WholeFrameProfile {
             .zip(&self.extract_ms)
             .zip(&self.render_ms)
             .map(|((tick, extract), render)| (tick + extract).max(*render))
+            .collect()
+    }
+
+    /// Per-frame tick time outside every system: before + between + after.
+    pub fn unattributed_ms(&self) -> Vec<f64> {
+        self.before_systems_ms
+            .iter()
+            .zip(&self.between_systems_ms)
+            .zip(&self.after_systems_ms)
+            .map(|((before, between), after)| before + between + after)
+            .collect()
+    }
+
+    /// Per-frame render time outside the four render columns: render − prepare − encode −
+    /// queue_submit − wait.
+    pub fn render_other_ms(&self) -> Vec<f64> {
+        self.render_ms
+            .iter()
+            .zip(&self.render_prepare_ms)
+            .zip(&self.render_encode_ms)
+            .zip(&self.render_queue_submit_ms)
+            .zip(&self.render_wait_ms)
+            .map(|((((render, prepare), encode), submit), wait)| {
+                render - prepare - encode - submit - wait
+            })
             .collect()
     }
 
@@ -1149,6 +1206,15 @@ mod tests {
             tick_ms: vec![1.0, 2.0, 0.5],
             extract_ms: vec![0.5, 1.0, 0.5],
             render_ms: vec![2.0, 1.0, 4.0],
+            system_names: vec!["bump".to_string()],
+            system_ms: vec![vec![0.5, 1.5, 0.0]],
+            before_systems_ms: vec![0.25, 0.25, 0.5],
+            between_systems_ms: vec![0.0, 0.0, 0.0],
+            after_systems_ms: vec![0.25, 0.25, 0.0],
+            render_prepare_ms: vec![0.5, 0.25, 1.0],
+            render_encode_ms: vec![0.25, 0.25, 0.5],
+            render_queue_submit_ms: vec![0.25, 0.0, 0.5],
+            render_wait_ms: vec![0.5, 0.25, 1.5],
             serial: CompositeTiming {
                 median_ms: 0.0,
                 tail: tail.clone(),
@@ -1172,6 +1238,8 @@ mod tests {
         let overlapped = profile.overlapped_ms();
         assert_eq!(WholeFrameProfile::share_within(&overlapped, 3.0), 2.0 / 3.0);
         assert_eq!(WholeFrameProfile::share_within(&[], 100.0), 0.0);
+        assert_eq!(profile.unattributed_ms(), vec![0.5, 0.5, 0.5]);
+        assert_eq!(profile.render_other_ms(), vec![0.5, 0.25, 0.5]);
     }
 
     #[test]

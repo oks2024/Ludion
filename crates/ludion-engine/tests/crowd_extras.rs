@@ -42,7 +42,7 @@ use crate::crowd_bench::{
 use crate::crowd_driver::{CrowdConfig, Motors, builder, scene};
 use crate::crowd_scene::in_view;
 
-const SCHEMA_VERSION: u32 = 3;
+const SCHEMA_VERSION: u32 = 4;
 const MEASURED_FRAMES: usize = 600;
 const PROFILE_FRAMES: u64 = 120;
 const PROFILE_WARMUP: u64 = 10;

@@ -75,7 +75,7 @@ pub use execute::{
 pub use graph::{BufferDecl, PassDecl, PassId, PassKind, RenderGraph, ResourceDecl, ResourceKind};
 pub use pass_timing::PassTimingRing;
 pub use present::{PresentOutcome, PresentSize, PresentTarget};
-pub use readback::{FrameSinks, StreamReadback};
+pub use readback::{FrameSegments, FrameSinks, StreamReadback};
 pub use resource::{
     BufferDesc, BufferId, BufferUsage, Extent2d, ResourceId, TextureDesc, TextureFormat,
     TextureUsage,

@@ -274,35 +274,63 @@ struct SubmitTrace {
     /// call stalls.
     occupancy: [u64; RING_DEPTH + 1],
     segments: [SegmentStats; SEGMENT_NAMES.len()],
+    /// One call's segments, in ms; a segment that fires twice in a call is summed.
+    last: [f64; SEGMENT_NAMES.len()],
+    /// Whether the stderr summaries are written: the env arm prints, the programmatic arm does not.
+    prints: bool,
 }
 
 impl SubmitTrace {
-    fn from_env() -> Option<Box<SubmitTrace>> {
-        let armed =
-            std::env::var(SUBMIT_TRACE_ENV).is_ok_and(|value| !value.is_empty() && value != "0");
-        armed.then(|| {
-            Box::new(SubmitTrace {
-                frames: 0,
-                frames_since_report: 0,
-                stalls: 0,
-                occupancy: [0; RING_DEPTH + 1],
-                segments: [SegmentStats::default(); SEGMENT_NAMES.len()],
-            })
+    fn new(prints: bool) -> Box<SubmitTrace> {
+        Box::new(SubmitTrace {
+            frames: 0,
+            frames_since_report: 0,
+            stalls: 0,
+            occupancy: [0; RING_DEPTH + 1],
+            segments: [SegmentStats::default(); SEGMENT_NAMES.len()],
+            last: [0.0; SEGMENT_NAMES.len()],
+            prints,
         })
     }
 
+    fn from_env() -> Option<Box<SubmitTrace>> {
+        let armed =
+            std::env::var(SUBMIT_TRACE_ENV).is_ok_and(|value| !value.is_empty() && value != "0");
+        armed.then(|| SubmitTrace::new(true))
+    }
+
+    /// Opens one `render_frame` call: the per-call readout starts from zero.
+    fn begin_call(&mut self) {
+        self.last = [0.0; SEGMENT_NAMES.len()];
+    }
+
     fn record(&mut self, segment: Segment, ms: f64) {
+        self.last[segment as usize] += ms;
         let stat = &mut self.segments[segment as usize];
         stat.calls += 1;
         stat.total_ms += ms;
         stat.max_ms = stat.max_ms.max(ms);
     }
 
+    /// The most recent call's segments.
+    fn last_segments(&self) -> FrameSegments {
+        let ms = |segment: Segment| self.last[segment as usize];
+        FrameSegments {
+            stall_ms: ms(Segment::StallPoll) + ms(Segment::StallUnpad),
+            allocate_ms: ms(Segment::Allocate),
+            record_ms: ms(Segment::Record),
+            queue_submit_ms: ms(Segment::Submit),
+            present_ms: ms(Segment::Present),
+            collect_ms: ms(Segment::CollectPoll) + ms(Segment::CollectUnpad),
+            total_ms: ms(Segment::Total),
+        }
+    }
+
     /// Closes one `render_streamed` call, emitting the periodic summary when the interval is up.
     fn frame_done(&mut self) {
         self.frames += 1;
         self.frames_since_report += 1;
-        if self.frames_since_report >= SUBMIT_TRACE_REPORT_INTERVAL {
+        if self.prints && self.frames_since_report >= SUBMIT_TRACE_REPORT_INTERVAL {
             self.report("periodic");
             self.frames_since_report = 0;
         }
@@ -311,7 +339,7 @@ impl SubmitTrace {
     /// Emits the one-line greppable summary this trace exists to produce: per segment, mean/max ms
     /// and the number of calls that contributed.
     fn report(&self, reason: &str) {
-        if self.frames == 0 {
+        if !self.prints || self.frames == 0 {
             return;
         }
         let mut segments = String::new();
@@ -349,6 +377,26 @@ impl Drop for SubmitTrace {
     fn drop(&mut self) {
         self.report("exit");
     }
+}
+
+/// One [`Gpu::render_frame`] call's segments, in milliseconds: the per-call breakdown of the live
+/// profiler's `submit` span. A segment that did not fire in the call reads `0.0`.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct FrameSegments {
+    /// The ring-full stall: `StallPoll` + `StallUnpad`.
+    pub stall_ms: f64,
+    /// `Allocate`: every physical texture the graph declares.
+    pub allocate_ms: f64,
+    /// `Record`: CPU pass recording.
+    pub record_ms: f64,
+    /// `Submit`: `queue.submit`, with `encoder.finish()` on the no-readback path.
+    pub queue_submit_ms: f64,
+    /// `Present`: the in-process present blit.
+    pub present_ms: f64,
+    /// The ordinary collect: `CollectPoll` + `CollectUnpad`.
+    pub collect_ms: f64,
+    /// `Total`: the whole call.
+    pub total_ms: f64,
 }
 
 /// A persistent 3-deep ring of staging buffers for pipelined, non-stalling readback (live streaming).
@@ -496,6 +544,21 @@ impl<S> StreamReadback<S> {
     /// first.
     pub fn last_output(&self) -> Option<&wgpu::Texture> {
         self.last_output.as_ref()
+    }
+
+    /// Arms the per-segment trace without its stderr summaries, so
+    /// [`last_segments`](StreamReadback::last_segments) reads each call's breakdown. A trace the
+    /// `LUDION_SUBMIT_TRACE` env already armed is kept, and still prints. A disarmed ring reads no
+    /// clock.
+    pub fn arm_segments(&mut self) {
+        if self.trace.is_none() {
+            self.trace = Some(SubmitTrace::new(false));
+        }
+    }
+
+    /// The most recent `render_frame` call's segments; `None` while the trace is disarmed.
+    pub fn last_segments(&self) -> Option<FrameSegments> {
+        self.trace.as_ref().map(|trace| trace.last_segments())
     }
 
     /// Whether the per-segment trace is armed — the one test a disarmed run pays.
@@ -748,6 +811,7 @@ impl Gpu {
         let total = Watch::start(traced);
         let occupancy = ring.slots.pending.len();
         if let Some(trace) = ring.trace.as_mut() {
+            trace.begin_call();
             trace.occupancy[occupancy.min(RING_DEPTH)] += 1;
         }
 
@@ -1011,5 +1075,66 @@ mod tests {
         assert_eq!(take(&mut slots, &mut released).unwrap(), None);
         assert!(released.is_empty());
         assert_eq!(slots.pending.len(), 1);
+    }
+
+    struct ClearEachPass;
+
+    impl PassRecorder for ClearEachPass {
+        fn record(&self, pass: &mut crate::execute::RecordedPass<'_>) {
+            let _ = pass.begin_clear(wgpu::Color::BLUE);
+        }
+    }
+
+    #[test]
+    fn needs_gpu_armed_ring_reads_one_calls_segments() {
+        let gpu = match Gpu::request() {
+            Ok(gpu) => gpu,
+            Err(diagnostic) => {
+                ludion_core::require_gpu::skip_no_adapter(true);
+                eprintln!("SKIPPED: no GPU adapter available: {diagnostic}");
+                return;
+            }
+        };
+        let (graph, output) = crate::build_graph(64, 32);
+        let scheduled = crate::schedule(&graph).unwrap();
+        let mut ring = gpu.new_stream_readback::<u32>(&scheduled, output);
+        // Disarmed unless the env armed it.
+        if ring.trace.is_none() {
+            assert_eq!(ring.last_segments(), None);
+        }
+        ring.arm_segments();
+        let sinks = || FrameSinks {
+            readback: false,
+            present: None,
+        };
+        for frame in 0..2 {
+            gpu.render_frame(
+                &scheduled,
+                output,
+                &ClearEachPass,
+                &mut ring,
+                frame,
+                None,
+                sinks(),
+            )
+            .unwrap();
+        }
+        let segments = ring.last_segments().expect("an armed ring reads segments");
+        for ms in [
+            segments.stall_ms,
+            segments.allocate_ms,
+            segments.record_ms,
+            segments.queue_submit_ms,
+            segments.present_ms,
+            segments.collect_ms,
+            segments.total_ms,
+        ] {
+            assert!(ms.is_finite() && ms >= 0.0, "{segments:?}");
+        }
+        assert!(segments.total_ms > 0.0, "{segments:?}");
+        assert!(
+            segments.total_ms >= segments.record_ms + segments.queue_submit_ms,
+            "{segments:?}"
+        );
     }
 }

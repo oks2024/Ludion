@@ -133,13 +133,18 @@ tail's `max_frame` is the position among the repeated renders of one extracted f
 
 **The whole frame (offline only).** `profile_whole_frame` is opt-in (`ProfileOptions::whole_frame`,
 `--whole-frame`, or a budget naming `whole_frame_p99_ms`); when on, it runs last in
-`profile_engine_with`, on its own warmup + N ticks: tick (`advance_live`), extract at 1920x1080, one
+`profile_engine_with`, on its own warmup + N ticks: tick (`advance_live_observed`), extract at 1920x1080, one
 `render_frame` with a reused readback ring and no timestamp writes, then `Renderer::wait_idle`. `ProfileReport.whole_frame` keeps
 the columns and two composites: **serial** = tick + extract + render (what `whole_frame_p99_ms`
 gates) and **overlapped** = max(tick + extract, render), informational. Both are defined only on
 `WholeFrameProfile` (`serial_ms`, `overlapped_ms`), whose doc lists what each leaves out. Running
 last leaves every other section's numbers unchanged; off, the run ticks exactly as before. Absent
 live, on replay, without an adapter and when not requested (each a distinct `L4036` reason).
+The observed tick fills `system_names`/`system_ms` and the before, between and after remainder
+columns, tick = systems + `unattributed_ms`; with no hash and no extra extract it subtracts on the
+frame clock, unlike `sim.systems`. The `render_*` columns split render into prepare (derived: the
+call minus the graph's `Total` segment), encode (allocate + record), queue submit and the GPU wait;
+`render_other_ms` is the remainder.
 The field is serialized but `#[schemars(skip)]`, so neither schema hash moved and the generated TS
 lacks it; folding it into the schema is owed to the next owner-approved re-record round.
 

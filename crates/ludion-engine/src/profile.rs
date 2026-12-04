@@ -38,7 +38,7 @@ use ludion_protocol::perf::{
     ExposureProfile, ExtractPhaseTiming, ExtractProfile, LoadProfile, LodRadiusProfile,
     ProfileSamples, SkinProfile,
 };
-use ludion_renderer::{CullViewCount, FrameSinks, LodRadii, MeterReading};
+use ludion_renderer::{CullViewCount, FrameSegments, FrameSinks, LodRadii, MeterReading};
 use ludion_sim::RunState;
 use serde::Deserialize;
 
@@ -489,6 +489,23 @@ impl LoadObserver for LoadClock {
 pub(crate) struct TimingObserver {
     started: Option<Instant>,
     pub(crate) frame: Vec<(&'static str, Duration)>,
+    /// The first system's start this frame.
+    pub(crate) first_before: Option<Instant>,
+    /// The last system's end this frame.
+    pub(crate) last_after: Option<Instant>,
+    /// The schedule's own time between one system's end and the next one's start, summed.
+    pub(crate) between: Duration,
+}
+
+impl TimingObserver {
+    /// Clears the last frame's spans and stamps.
+    pub(crate) fn reset(&mut self) {
+        self.started = None;
+        self.frame.clear();
+        self.first_before = None;
+        self.last_after = None;
+        self.between = Duration::ZERO;
+    }
 }
 
 impl ScheduleObserver for TimingObserver {
@@ -496,14 +513,21 @@ impl ScheduleObserver for TimingObserver {
     // observation, output-only — it never enters sim state, so the WorldHash is provably unaffected.
     #[allow(clippy::disallowed_methods)]
     fn before_system(&mut self, _name: &'static str) {
-        self.started = Some(Instant::now());
+        let now = Instant::now();
+        match self.last_after {
+            Some(last) => self.between += now - last,
+            None => self.first_before = Some(now),
+        }
+        self.started = Some(now);
     }
 
     // Sanctioned wall-clock site, as in `before_system`: observation only.
     #[allow(clippy::disallowed_methods)]
     fn after_system(&mut self, name: &'static str) {
-        let elapsed = self.started.take().map(|s| s.elapsed()).unwrap_or_default();
+        let now = Instant::now();
+        let elapsed = self.started.take().map(|s| now - s).unwrap_or_default();
         self.frame.push((name, elapsed));
+        self.last_after = Some(now);
     }
 }
 
@@ -570,7 +594,7 @@ fn profile_sim(
     let mut observer = TimingObserver::default();
 
     for _ in 0..warmup {
-        observer.frame.clear();
+        observer.reset();
         engine.advance_observed(&mut observer);
         // Warmed too: the first extract pays every asset cache miss in the scene.
         let _ = measure_sequential(engine);
@@ -588,7 +612,7 @@ fn profile_sim(
     engine.set_checkpoint_timing(true);
 
     for _ in 0..frames {
-        observer.frame.clear();
+        observer.reset();
         let start = Instant::now();
         engine.advance_observed(&mut observer);
         frame_totals.push(start.elapsed());
@@ -1069,7 +1093,7 @@ impl DriveHook for ReplayProfile {
             return Ok(false);
         }
 
-        self.observer.frame.clear();
+        self.observer.reset();
         let start = Instant::now();
         engine.step_ticks_observed(1, &mut self.observer);
         let elapsed = start.elapsed();
@@ -1391,6 +1415,10 @@ fn profile_gpu(
 /// [`profile_engine_with`] calls it last when [`ProfileOptions::whole_frame`] is set, so its ticks
 /// follow every other section's. What the two composites leave out is on [`WholeFrameProfile`].
 ///
+/// The tick runs observed, split into its systems plus the time before, between and after them; the
+/// observer costs two clock reads per system. Render is split into prepare, encode, queue submit
+/// and wait from the ring's per-call segments.
+///
 /// # Errors
 /// `L1101`/`L2101`… if the world cannot be extracted, `L2004`/`L2005` for a GPU device failure,
 /// `L2011` if the device is lost while a frame is awaited.
@@ -1421,15 +1449,20 @@ pub fn profile_whole_frame(
         Err(diag) if diag.code == code::RENDER_NO_ADAPTER => return Ok(None),
         Err(diag) => return Err(diag),
     };
+    ring.arm_segments();
 
     let mut frame_indices: Vec<u64> = Vec::new();
     let mut tick_ms: Vec<f64> = Vec::new();
     let mut extract_ms: Vec<f64> = Vec::new();
     let mut render_ms: Vec<f64> = Vec::new();
+    let mut split = FrameSplit::default();
+    let mut observer = TimingObserver::default();
     for position in 0..warmup + frames {
-        let start = Instant::now();
-        engine.advance_live();
-        let tick = start.elapsed();
+        observer.reset();
+        let tick_start = Instant::now();
+        engine.advance_live_observed(&mut observer);
+        let tick_end = Instant::now();
+        let tick = tick_end - tick_start;
         let frame = engine.frame();
         let start = Instant::now();
         let scene = engine
@@ -1449,13 +1482,17 @@ pub fn profile_whole_frame(
                 present: None,
             },
         )?;
+        let mid = Instant::now();
         renderer.wait_idle()?;
-        let render = start.elapsed();
+        let end = Instant::now();
+        let render = end - start;
         if position >= warmup {
             frame_indices.push(frame.as_u64());
             tick_ms.push(duration_ms(tick));
             extract_ms.push(duration_ms(extract));
             render_ms.push(duration_ms(render));
+            split.push(frame.as_u64(), &observer, tick_start, tick_end);
+            split.push_render(mid - start, end - mid, ring.last_segments());
         }
     }
     Ok(Some(reduce_whole_frame(
@@ -1463,7 +1500,56 @@ pub fn profile_whole_frame(
         tick_ms,
         extract_ms,
         render_ms,
+        split,
     )))
+}
+
+/// The whole frame's split columns: the tick's per-system times and the remainder around them, and
+/// the render's parts.
+#[derive(Default)]
+struct FrameSplit {
+    systems: SystemColumns,
+    before_ms: Vec<f64>,
+    between_ms: Vec<f64>,
+    after_ms: Vec<f64>,
+    render_prepare_ms: Vec<f64>,
+    render_encode_ms: Vec<f64>,
+    render_queue_submit_ms: Vec<f64>,
+    render_wait_ms: Vec<f64>,
+}
+
+impl FrameSplit {
+    /// Files one observed tick spanning `start..end`. A name run twice in one tick is summed, so the
+    /// systems plus the remainder equal the tick exactly.
+    fn push(&mut self, frame: u64, observer: &TimingObserver, start: Instant, end: Instant) {
+        let mut folded: Vec<(&'static str, Duration)> = Vec::new();
+        for &(name, duration) in &observer.frame {
+            match folded.iter_mut().find(|(known, _)| *known == name) {
+                Some((_, total)) => *total += duration,
+                None => folded.push((name, duration)),
+            }
+        }
+        self.systems.push(frame, &folded);
+        let (before, between, after) = match (observer.first_before, observer.last_after) {
+            (Some(first), Some(last)) => (first - start, observer.between, end - last),
+            _ => (end - start, Duration::ZERO, Duration::ZERO),
+        };
+        self.before_ms.push(duration_ms(before));
+        self.between_ms.push(duration_ms(between));
+        self.after_ms.push(duration_ms(after));
+    }
+
+    /// Files one render: the `render_frame` call, the GPU wait after it, and the call's segments
+    /// (all zero when the ring read none). Prepare is the call minus the graph's own total.
+    fn push_render(&mut self, call: Duration, wait: Duration, segments: Option<FrameSegments>) {
+        let segments = segments.unwrap_or_default();
+        self.render_prepare_ms
+            .push((duration_ms(call) - segments.total_ms).max(0.0));
+        self.render_encode_ms
+            .push(segments.allocate_ms + segments.record_ms);
+        self.render_queue_submit_ms.push(segments.queue_submit_ms);
+        self.render_wait_ms.push(duration_ms(wait));
+    }
 }
 
 /// Builds a [`WholeFrameProfile`] from its columns, its composites reduced from the profile's own
@@ -1473,6 +1559,7 @@ fn reduce_whole_frame(
     tick_ms: Vec<f64>,
     extract_ms: Vec<f64>,
     render_ms: Vec<f64>,
+    split: FrameSplit,
 ) -> WholeFrameProfile {
     let empty = CompositeTiming {
         median_ms: 0.0,
@@ -1482,11 +1569,26 @@ fn reduce_whole_frame(
             p99_ms: 0.0,
         },
     };
+    let system_ms = split.systems.dense_ms(&frames);
     let mut profile = WholeFrameProfile {
         frames,
         tick_ms,
         extract_ms,
         render_ms,
+        system_names: split
+            .systems
+            .names
+            .iter()
+            .map(|name| (*name).to_string())
+            .collect(),
+        system_ms,
+        before_systems_ms: split.before_ms,
+        between_systems_ms: split.between_ms,
+        after_systems_ms: split.after_ms,
+        render_prepare_ms: split.render_prepare_ms,
+        render_encode_ms: split.render_encode_ms,
+        render_queue_submit_ms: split.render_queue_submit_ms,
+        render_wait_ms: split.render_wait_ms,
         serial: empty.clone(),
         overlapped: empty,
     };
@@ -2612,7 +2714,7 @@ mod tests {
         assert!(load.docs_ms.is_finite() && load.docs_ms >= 0.0);
         let mut observer = TimingObserver::default();
         for _ in 0..50 {
-            observer.frame.clear();
+            observer.reset();
             observed.advance_observed(&mut observer);
         }
         let observed_hash = observed.world_hash().unwrap();
@@ -2622,6 +2724,31 @@ mod tests {
             "attaching the schedule observer must not perturb the WorldHash"
         );
         // And the hook actually saw the system each tick.
+        assert!(observer.frame.iter().any(|(name, _)| *name == "bump"));
+    }
+
+    #[test]
+    fn advance_live_observed_does_not_change_world_hash() {
+        let mut plain = counter_engine();
+        plain.load_inline_scene(SCENE).unwrap();
+        for _ in 0..50 {
+            plain.advance_live();
+        }
+        let plain_hash = plain.world_hash().unwrap();
+
+        let mut observed = counter_engine();
+        observed.load_inline_scene(SCENE).unwrap();
+        let mut observer = TimingObserver::default();
+        for _ in 0..50 {
+            observer.reset();
+            observed.advance_live_observed(&mut observer);
+        }
+        let observed_hash = observed.world_hash().unwrap();
+
+        assert_eq!(
+            plain_hash, observed_hash,
+            "the observed live tick must not perturb the WorldHash"
+        );
         assert!(observer.frame.iter().any(|(name, _)| *name == "bump"));
     }
 
@@ -3564,6 +3691,7 @@ entities:
             vec![1.0, 3.0, 1.0, 0.5],
             vec![1.0, 1.0, 1.0, 0.5],
             vec![1.0, 1.0, 3.0, 4.0],
+            FrameSplit::default(),
         );
         // Serial 3, 5, 5, 5 — tied maxima at frames 11..=13; overlapped 2, 4, 3, 4.
         assert_eq!(profile.serial.median_ms, 5.0);
@@ -3602,6 +3730,42 @@ entities:
         for (serial, overlapped) in whole.serial_ms().iter().zip(whole.overlapped_ms()) {
             assert!(*serial >= overlapped);
         }
+        assert!(whole.system_names.iter().any(|name| name == "bump"));
+        assert_eq!(whole.system_ms.len(), whole.system_names.len());
+        for column in whole.system_ms.iter().chain([
+            &whole.before_systems_ms,
+            &whole.between_systems_ms,
+            &whole.after_systems_ms,
+        ]) {
+            assert_eq!(column.len(), 20);
+            assert!(column.iter().all(|ms| ms.is_finite() && *ms >= 0.0));
+        }
+        let unattributed = whole.unattributed_ms();
+        for (f, tick) in whole.tick_ms.iter().enumerate() {
+            let systems: f64 = whole.system_ms.iter().map(|row| row[f]).sum();
+            assert!(
+                (systems + unattributed[f] - tick).abs() < 1e-6,
+                "frame {f}: {systems} + {} != {tick}",
+                unattributed[f]
+            );
+        }
+        for column in [
+            &whole.render_prepare_ms,
+            &whole.render_encode_ms,
+            &whole.render_queue_submit_ms,
+            &whole.render_wait_ms,
+        ] {
+            assert_eq!(column.len(), 20);
+            assert!(column.iter().all(|ms| ms.is_finite() && *ms >= 0.0));
+        }
+        for f in 0..20 {
+            let parts = whole.render_prepare_ms[f]
+                + whole.render_encode_ms[f]
+                + whole.render_queue_submit_ms[f]
+                + whole.render_wait_ms[f];
+            assert!(parts <= whole.render_ms[f] + 1e-6, "frame {f}");
+        }
+        assert!(whole.render_other_ms().iter().all(|ms| *ms >= -1e-6));
     }
 
     #[test]
@@ -4371,6 +4535,7 @@ entities:
                 vec![1.0; 100],
                 vec![0.5; 100],
                 render_ms,
+                FrameSplit::default(),
             )),
             ..sample_report()
         }

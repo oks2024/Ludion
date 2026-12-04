@@ -2126,6 +2126,29 @@ impl Engine {
         ran
     }
 
+    /// The same tick as [`advance_live`](Engine::advance_live) with `observer` attached to the
+    /// schedule; observation only, so the [`WorldHash`](Engine::world_hash) after it is
+    /// bit-identical.
+    ///
+    /// Under playback, a [`TickObserver`] or the armed live profiler it falls back to an unobserved
+    /// `advance_live`: the observer then sees no system.
+    pub(crate) fn advance_live_observed(
+        &mut self,
+        observer: &mut dyn ludion_ecs::ScheduleObserver,
+    ) -> bool {
+        if self.playback.is_some() || self.tick_observer.is_some() || self.perf.is_some() {
+            return self.advance_live();
+        }
+        self.before_tick();
+        let frame = self.driver.frame();
+        let was_running = self.driver.run_state() == RunState::Running;
+        let ran = self.driver.advance_observed(observer);
+        if ran {
+            self.finish_live_tick(frame, was_running);
+        }
+        ran
+    }
+
     /// The frame-boundary work a *live* tick performs once the driver has advanced: the shared
     /// drains, then batching the tick into an active recording.
     fn finish_live_tick(&mut self, frame: FrameIndex, was_running: bool) {

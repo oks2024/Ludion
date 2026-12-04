@@ -314,3 +314,4 @@ frame-streaming encode figures re-measured against today's 3×-scale plaza.
 - **No hash moved.** The field is serialized but `#[schemars(skip)]`, so the schema and replay schema
   hashes are unchanged (the latter now pinned by `replay_schema_hash_is_pinned`), and the generated
   TS lacks it. **Owed:** fold into the schema at the next owner-approved re-record round.
+- **Tick and render splits** (the crowd request that followed): the whole-frame loop splits its tick into systems plus a before/between/after remainder and its render into prepare/encode/queue submit/wait; findings and ranked fixes in `Plan/crowd-frame-cost.md`.

@@ -1,0 +1,166 @@
+# Plan: the crowd frame's cost — findings and ranked fixes
+
+> Status: **findings recorded 2026-12-04; no fix started.** An external game's request (the
+> 2,000-soldier crowd frame misses 60 fps on the pinned RTX 3090) asked the engine to explain the
+> rest of the frame. The measurement it needed shipped first:
+> - the whole-frame loop's tick is split into its systems plus a before, between and after
+>   remainder;
+> - its render is split into prepare, encode, queue submit, wait and other;
+> - both are on one clock (`WholeFrameProfile`, `dev-docs/profiling.md`).
+>
+> This file records what those splits show and the ranked fix list. Fixes are scheduled from it, one
+> subtask each.
+
+## How it was measured
+
+- **Bench:** `cargo test -p ludion-engine --release --test it -- crowd_bench --ignored --nocapture`.
+  Two runs, one at a time.
+- **Engine:** Lore 2576 plus the split instrumentation (uncommitted at measurement).
+- **Settings:** RTX 3090, Vulkan, 8 threads (`LUDION_THREADS` unset), quality full, 1920 x 1080,
+  1200 warmup ticks, 1200 measured frames.
+- **Box state for both runs** (label: *loaded-desktop*):
+  - CPU load 3–8% before each run, and no cargo or rustc running;
+  - GPU 22–30% busy and at P5 (690 MHz) before each run, from another resident GPU user (an image
+    generator and desktop apps);
+  - 1.8 GB of VRAM in use.
+
+  Numbers from this box state are comparable with each other. They are not comparable with a quiet
+  box.
+- **Per-frame columns** come from `profile_whole_frame`. The per-system samples used for phase
+  correlation come from the same bench's `profile_engine` report. That report also hashes the world
+  every tick (about 10.7 ms) and extracts a second time, so only its per-system columns are used.
+
+## Headline (p50 / p99 ms; run 1 | run 2)
+
+| row | run 1 | run 2 |
+|---|---|---|
+| serial (gated) | 20.33 / 26.95 | 20.79 / 27.73 |
+| overlapped | 13.96 / 20.58 (61.8% within 16.7) | 14.44 / 20.90 (61.6%) |
+| tick | 11.66 / 18.20 | 12.05 / 18.35 |
+| ↳ crowd_move (motors) | 6.59 / 8.23 | 6.60 / 8.69 |
+| ↳ nav_steer | 1.78 / 7.10 | 1.82 / 7.33 |
+| ↳ physics_write + physics_step | 0.88 + 0.62 | 0.89 + 0.62 |
+| ↳ nav_update, crowd_fight, spatial3d_rebuild | 0.39, 0.39, 0.24 | 0.39, 0.39, 0.24 |
+| ↳ unattributed (before / between / after) | 0.34 / 0.46 (0.003 / 0.001 / 0.34) | 0.36 / 0.50 |
+| extract | 2.28 / 2.54 | 2.29 / 2.61 |
+| render | 5.61 / 7.48 | 5.68 / 7.64 |
+| ↳ prepare (CPU) | 2.73 / 3.09 | 2.76 / 3.18 |
+| ↳ encode + queue submit | 0.15 + 0.29 | 0.16 + 0.30 |
+| ↳ wait (GPU) | 2.35 / 4.25 | 2.35 / 4.25 |
+| ↳ other | 0.002 | 0.002 |
+| GPU frame span (timestamps, separate loop) | 0.74 / 0.82 | 0.77 / 0.83 |
+
+Verdict fail on both runs (0% of serial frames within 16.7 ms). 7 of 1,500 marchers stalled in each
+run. The crowd-motors budget passed.
+
+## Findings
+
+1. **The rest of the tick is small.**
+   - Outside every system the tick spends 0.34–0.36 ms p50 and 0.46–0.50 ms p99. Almost all of it
+     comes after the last system. By code reading that is the frame counter, compaction and the
+     frame-boundary drains (`Engine::drain_frame_boundary`); the after column is not yet split. Before the first system and between systems is about 5 µs.
+   - The named parts already covered the tick: the systems sum to 11.3 ms p50 against a 11.7 ms
+     tick. The apparent gap came from comparing a hashing `profile_engine` run with the frame clock.
+   - The tick p99 is set by the planning bursts in finding 2, layered on the motors' own tail.
+2. **The path-and-steer p99 is a route-planning burst, as hypothesized.**
+   - The bench's `crowd_march` switches one column every 24 ticks: 20 columns × 24 = the 480-tick
+     period. That column's marchers get new goal cells together.
+   - `nav_steer` plans those routes serially, in ascending entity order, at most
+     `max_path_requests_per_tick` = 8 per tick (`plan_route`, `crates/ludion-engine/src/nav.rs`).
+   - Grouping frames by `tick % 24`, `nav_steer` medians 5.9–6.4 ms on phases 0–5 (a burst can run
+     to phase 11), against 1.6–1.9 ms on phases 13–23. That is identical with fighter-only motors,
+     and both runs agree.
+   - Plans per tick were not counted. Assuming the cap of 8 is reached, each A* plan costs an
+     estimated 0.55 ms, a burst is 6–12 ticks of 8 plans, and a quarter of all
+     ticks carry about +4.3 ms. That is the p99.
+   - On the M4 it may simply be cheaper per plan; this was not measured here.
+3. **Extract (2.3 ms) is mostly meshes and skin.**
+   - `meshes` 0.92, `skin` 0.60, `place` 0.26, `poses` 0.12, `ui` 0.11, `lights` 0.09, and 0.10
+     outside any phase.
+   - Skin samples all 2,000 palettes every frame (about 23,000 joints), with none reused or shared,
+     because each soldier's clip phase differs.
+4. **Render is CPU prepare plus a GPU wait several times the GPU frame span.**
+   - Prepare (graph build, schedule, `prepare_frame`: per-frame buffers, bone palette, light
+     clusters, cache resolves) is 2.7 ms of CPU.
+   - Encode and submit are about 0.45 ms together.
+   - The wait after submit is 2.35 ms p50 and 4.25 ms p99. The passes' own timestamp span is
+     0.74–0.83 ms.
+   - The difference (about 1.6 ms) is queue latency the passes do not cover. Candidate causes, none
+     tested:
+     - the GPU sits at idle clocks (P5) because the serial loop leaves it idle most of each frame;
+     - the other resident GPU user time-slices the queue;
+     - upload copies execute before the first pass.
+   - The earlier render p50 of about 3.5 ms (Lore 2566) came from the bench's previous clock. That
+     clock used its own `Renderer` and `extract_present_scene`. Lore 2568 replaced it with
+     `profile_whole_frame` (the engine's renderer, `extract_render_scene`). Render numbers across
+     that change are not comparable.
+5. **The tick p99 moving from 18.1 to 20.2 ms between Lore 2564 and 2566 was not code.** 2565 changed
+   only the bench tests, and 2566 was a notebook. The same 2566 runs gave about 20.3 ms on the old
+   clock too, so it is most likely box state (not re-measured). At 2576 the tick is 11.7 / 18.2 ms, after the motor work of Lore
+   2573 and 2575.
+
+**Arithmetic for the bar:**
+- The serial composite cannot reach 16.7 ms by fixing the outliers: its *median* is 20.3 ms, of which
+  tick 11.7, extract 2.3 and render 5.6.
+- Overlapped is at 62% within. Its p99 (about 20.6) is tick + extract on burst frames.
+- Removing the planning bursts alone should bring the overlapped p99 near 16–17 ms.
+- Which count decides is still the game's open question.
+
+## Ranked fixes
+
+Wins are estimates for this box state and the 8-thread bench. "Lane B" is the concurrent
+formations and group-movement work (`Plan/formations-and-group-movement.md`), which owns
+`crates/ludion-nav`, `nav_group_step` and the member branch of `nav_steer`.
+
+1. **Plan routes in parallel inside `nav_steer`.**
+   - How: keep the serial, ascending-entity budget pick, run the picked `plan()` calls over
+     `ludion_core::par`, and write the routes back in entity order.
+   - Win: burst ticks drop from about 6 to about 2.3 ms at 8 threads, so roughly −4 ms tick p99 and
+     −4 ms on both composites' p99.
+   - Files: `crates/ludion-engine/src/nav.rs` (`nav_steer`'s plan loop, `plan_route`).
+   - Determinism: low. Each plan is a pure function of the grid and the request, and the order of the
+     budget and write-back is unchanged, so hashes stay identical at any thread count. Gate it with the
+     nav thread-identity tests.
+   - **Collides with lane B** (the same loop holds `member_plan`, and `nav_group_step` plans serially
+     by the same rule). Sequence it after lane B lands, or fold it into lane B.
+   - Alternative or complement: the game moves its columns to lane B's `NavGroup`, one route per group
+     instead of 100 per column. That is lane B's work, and its stated budget is ≤ 1.0 ms per tick for
+     20 groups of 100.
+2. **Motors (`crowd_move`, 6.6 ms p50).** The largest single cost; request 0005 owns it. Listed for
+   rank only.
+3. **Split `prepare_frame`, then trim it.**
+   - First a non-fencing CPU seam in the renderer. `FrameObserver` fences per phase and would distort
+     the clock, and `ludion-renderer` may not read a clock, so the observer must own it.
+   - Then reuse the per-frame buffers (bone palette, instance and cluster buffers) instead of
+     recreating them.
+   - Win: an estimated 1–2 ms of render CPU (unknown until split).
+   - Files: `crates/ludion-renderer/src/render.rs` (`prepare_frame_with`),
+     `crates/ludion-renderer/src/frame_observer.rs`, and the whole-frame columns in
+     `crates/ludion-engine/src/profile.rs`.
+   - Determinism: none on the sim. Goldens must stay byte-identical.
+   - No lane B collision.
+4. **Explain the GPU wait.**
+   - Time the GPU frame span inside the whole-frame loop (a timestamp ring on `render_frame`, as the
+     2565 clock did) and record the P-state per run.
+   - Then decide between a measurement fix (report queue latency separately) and an engine fix
+     (overlap upload copies, keep the GPU fed).
+   - Win: up to about 1.5 ms of serial render. It may be box state, not code.
+   - Files: `crates/ludion-engine/src/profile.rs`, `crates/ludion-render-graph/src/readback.rs`.
+   - Determinism: none. No lane B collision.
+5. **Extract meshes and skin.**
+   - Parallelize the `meshes` phase over `ludion_core::par` in entity order. Let skin share palettes
+     between instances on the same clip and quantized phase. That one is a look change, so it needs
+     the owner's word.
+   - Win: about 0.5–1 ms.
+   - Files: `crates/ludion-engine/src/extract.rs`.
+   - Determinism: none on the sim; the order of extracted instances must stay stable for goldens.
+   - No lane B collision.
+6. **Frame-boundary drains (0.35 ms after the last system).** Profile `drain_frame_boundary`'s steps
+   if the bar ends up within half a millisecond.
+   - Files: `crates/ludion-engine/src/engine.rs`.
+   - Determinism: medium, because the drains order hashed work. No lane B collision.
+
+## Open
+
+- Which count decides, serial or overlapped, is the game's choice (request open question).
+- The M4 twin of this measurement is owed (pinned macOS box).
