@@ -1194,6 +1194,11 @@ enum Command {
         /// set, so either source builds a trace on its own.
         #[arg(long)]
         perfetto: Option<PathBuf>,
+        /// Also measure the whole frame a game pays (tick, extract, render with a GPU wait), the
+        /// report's `whole_frame` section. A `--check` budget naming `whole_frame_p99_ms` turns it
+        /// on without this flag. Offline only (conflicts with `--attach`).
+        #[arg(long, conflicts_with = "attach")]
+        whole_frame: bool,
     },
     /// The designer's hot-reload loop. Run from a game's project directory: it watches `src/`,
     /// rebuilds on every change, and restarts the running game with its state snapshotted across the
@@ -2700,6 +2705,7 @@ fn main() -> std::process::ExitCode {
             scale,
             aa,
             perfetto,
+            whole_frame,
         } => match attach {
             Some(url) => profile::run_attach(
                 &url,
@@ -2719,6 +2725,7 @@ fn main() -> std::process::ExitCode {
                     aa,
                     perfetto.as_deref(),
                     quality,
+                    whole_frame,
                 )
             }
         },

@@ -123,6 +123,13 @@ The per-file catalogue (one entry per calibration scene and per-OS twin, with me
   unobserved host) is `L4025`, never a quiet pass. A no-adapter run's `load` lacks the render phases
   and is not gated for it. Vigil's district files are checked by hand, like E6, and measure the shipped `cooked` axis
   (`--textures cooked`, after a `ludion sync`); a report with texture `decoded` > 0 measured source.
+- **Whole-frame key: `whole_frame_p99_ms`.** It gates `whole_frame.serial.tail.p99_ms`, the serial
+  composite (tick + extract + render with a GPU wait per frame). A fixed-deadline ceiling (16.7 ms at
+  60 Hz, legitimate as E6's `frame_total_ms` is) or about 2x a release p99. It needs an adapter and an
+  offline or game `--profile` run, where the whole frame is opt-in (`ProfileOptions::whole_frame`,
+  `--whole-frame`, or a budget naming `whole_frame_p99_ms`, so this key turns it on); any other
+  report is `L4036`. Only serial is gateable. A share rule
+  "at least 99% of frames at or under N ms" *is* this key (nearest rank), so there is no share key.
 
 ## Gotchas
 

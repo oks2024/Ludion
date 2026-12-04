@@ -1,6 +1,6 @@
 //! Implementation of
 //! `ludion profile --scene <FILE> --frames N [--json <out>] [--check <budget.toml>] [--scale F]
-//! [--perfetto <out>]`, and its live counterpart
+//! [--perfetto <out>] [--whole-frame]`, and its live counterpart
 //! `ludion profile --attach <ws-url> [--frames N] [--json <out>] [--check <budget.toml>]
 //! [--perfetto <out>]`.
 //!
@@ -18,10 +18,13 @@
 //! reduced-quality measurement against a budget calibrated on the full one.
 //!
 //! With `--check`, the report is compared against a TOML budget file: optional `frame_total_ms`,
-//! `post_total_ms`, `cluster_build_ms`, `extract_ms`, `load_total_ms`, `gpu_frame_ms` and
-//! `gpu_frame_max_ms` scalars, and `[systems]`,
+//! `post_total_ms`, `cluster_build_ms`, `extract_ms`, `load_total_ms`, `gpu_frame_ms`,
+//! `gpu_frame_max_ms` and `whole_frame_p99_ms` scalars, and `[systems]`,
 //! `[passes]` and `[post_groups]` tables of millisecond ceilings. `load_total_ms` gates the report's
-//! single-run load total and is `L4025` on a report with no load section (an `--attach` capture).
+//! single-run load total and is `L4025` on a report with no load section (an `--attach` capture);
+//! `whole_frame_p99_ms` gates the whole frame's serial p99 and is `L4036` without that section.
+//! The whole frame is measured only offline and only when asked: `--whole-frame`, or a `--check`
+//! budget that names `whole_frame_p99_ms` (see [`ludion::wants_whole_frame`]).
 //! Only the offline path measures the cluster build, so a `cluster_build_ms` line is skipped rather
 //! than failed on an `--attach` capture; `extract_ms`
 //! has no such gap — both the offline driver and an attach capture carry an `extract` sequential
@@ -42,11 +45,11 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use ludion::{check_budget_report, profile_report_json};
+use ludion::{check_budget_report, profile_report_json, wants_whole_frame};
 use ludion_client::Client;
 use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
-use ludion_engine::{ProfileReport, RenderScale, warmup_for};
+use ludion_engine::{ProfileOptions, ProfileReport, RenderScale, warmup_for};
 use ludion_protocol::perf::{MAX_CAPTURE_WALL_SECONDS, ProfileCaptureParams};
 use ludion_protocol::{Command, ResponseBody};
 
@@ -65,6 +68,7 @@ pub fn run(
     anti_aliasing: Option<ludion_engine::AntiAliasing>,
     perfetto_out: Option<&Path>,
     quality: ludion_engine::QualitySetting,
+    whole_frame: bool,
 ) -> ExitCode {
     let scale = match scale.map(RenderScale::new).transpose() {
         Ok(scale) => scale,
@@ -80,6 +84,9 @@ pub fn run(
         scale,
         anti_aliasing,
         quality,
+        ProfileOptions {
+            whole_frame: wants_whole_frame(check, whole_frame),
+        },
     ) {
         Ok(report) => report,
         Err(diagnostics) => {

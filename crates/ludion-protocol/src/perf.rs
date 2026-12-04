@@ -183,9 +183,88 @@ pub struct ProfileReport {
     /// when the window captured nothing and restored nothing. Filled offline and by a live capture.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checkpoints: Option<CheckpointProfile>,
+    /// The whole frame a game pays, once per frame: tick, extract, one render and a GPU wait.
+    /// Filled by the **offline** driver when an adapter exists and the run opts in
+    /// (`ProfileOptions::whole_frame`, `--whole-frame`, or a budget naming `whole_frame_p99_ms`);
+    /// absent for a live capture, a replay profile, a run with no adapter and a run that did not opt
+    /// in. It sits outside the typed schema (`#[schemars(skip)]`), so
+    /// neither the schema hash nor the replay schema hash covers it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub whole_frame: Option<WholeFrameProfile>,
     /// The measured frames' raw per-frame columns, present when the request asked for them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub samples: Option<ProfileSamples>,
+}
+
+/// The whole frame of the offline driver's last loop, per frame and as two composites.
+///
+/// Each measured frame ticks, extracts, renders once with reused resources and waits for the GPU.
+/// `render_ms` is the render call plus that wait. [`serial_ms`](Self::serial_ms) and
+/// [`overlapped_ms`](Self::overlapped_ms) are the one definition of the composites; what each
+/// leaves out:
+///
+/// - **Serial** waits for the GPU every frame, while a game overlaps CPU and GPU work.
+/// - **Overlapped** estimates only the sim/render-thread overlap, and still adds render CPU time to
+///   GPU time.
+/// - Both leave out freeing the scene, the window copy, the display wait, the presenter, input,
+///   audio and other programs.
+/// - The loop runs after the report's other sections, on later ticks.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WholeFrameProfile {
+    /// The produced-frame index (`engine.frame()` after the tick) of each sample, ascending.
+    pub frames: Vec<u64>,
+    /// Per-frame tick wall time, in milliseconds.
+    pub tick_ms: Vec<f64>,
+    /// Per-frame render-scene extraction wall time, in milliseconds.
+    pub extract_ms: Vec<f64>,
+    /// Per-frame render wall time including the GPU wait, in milliseconds.
+    pub render_ms: Vec<f64>,
+    /// The serial composite: tick + extract + render.
+    pub serial: CompositeTiming,
+    /// The overlapped composite: max(tick + extract, render).
+    pub overlapped: CompositeTiming,
+}
+
+/// One composite's median and tail over the measured frames.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CompositeTiming {
+    /// Median wall time, in milliseconds.
+    pub median_ms: f64,
+    /// The worst frame and the 99th percentile.
+    pub tail: TimingTail,
+}
+
+impl WholeFrameProfile {
+    /// Per-frame serial composite: tick + extract + render.
+    pub fn serial_ms(&self) -> Vec<f64> {
+        self.tick_ms
+            .iter()
+            .zip(&self.extract_ms)
+            .zip(&self.render_ms)
+            .map(|((tick, extract), render)| tick + extract + render)
+            .collect()
+    }
+
+    /// Per-frame overlapped composite: max(tick + extract, render).
+    pub fn overlapped_ms(&self) -> Vec<f64> {
+        self.tick_ms
+            .iter()
+            .zip(&self.extract_ms)
+            .zip(&self.render_ms)
+            .map(|((tick, extract), render)| (tick + extract).max(*render))
+            .collect()
+    }
+
+    /// The share of `column`'s frames at most `limit_ms`, for [`serial_ms`](Self::serial_ms) or
+    /// [`overlapped_ms`](Self::overlapped_ms); `0.0` with no frames.
+    pub fn share_within(column: &[f64], limit_ms: f64) -> f64 {
+        if column.is_empty() {
+            return 0.0;
+        }
+        let within = column.iter().filter(|ms| **ms <= limit_ms).count();
+        within as f64 / column.len() as f64
+    }
 }
 
 /// Skin posing inside extract: wall time of the `Skin` phase and the per-extract work counters.
@@ -906,6 +985,7 @@ impl ProfileWindowData {
             assembly: self.assembly,
             exposure: self.exposure,
             checkpoints: self.checkpoints,
+            whole_frame: None,
             samples: include_samples.then_some(self.samples),
         }
     }
@@ -1055,6 +1135,61 @@ mod tests {
                 .unwrap()
                 .extract
                 .is_none()
+        );
+    }
+
+    fn whole_frame() -> WholeFrameProfile {
+        let tail = TimingTail {
+            max_ms: 0.0,
+            max_frame: 0,
+            p99_ms: 0.0,
+        };
+        WholeFrameProfile {
+            frames: vec![1, 2, 3],
+            tick_ms: vec![1.0, 2.0, 0.5],
+            extract_ms: vec![0.5, 1.0, 0.5],
+            render_ms: vec![2.0, 1.0, 4.0],
+            serial: CompositeTiming {
+                median_ms: 0.0,
+                tail: tail.clone(),
+            },
+            overlapped: CompositeTiming {
+                median_ms: 0.0,
+                tail,
+            },
+        }
+    }
+
+    #[test]
+    fn whole_frame_composites_and_share() {
+        let profile = whole_frame();
+        assert_eq!(profile.serial_ms(), vec![3.5, 4.0, 5.0]);
+        assert_eq!(profile.overlapped_ms(), vec![2.0, 3.0, 4.0]);
+        let serial = profile.serial_ms();
+        assert_eq!(WholeFrameProfile::share_within(&serial, 4.0), 2.0 / 3.0);
+        assert_eq!(WholeFrameProfile::share_within(&serial, 3.0), 0.0);
+        assert_eq!(WholeFrameProfile::share_within(&serial, 5.0), 1.0);
+        let overlapped = profile.overlapped_ms();
+        assert_eq!(WholeFrameProfile::share_within(&overlapped, 3.0), 2.0 / 3.0);
+        assert_eq!(WholeFrameProfile::share_within(&[], 100.0), 0.0);
+    }
+
+    #[test]
+    fn whole_frame_section_round_trips_and_is_optional() {
+        let mut report = window().into_report("scene".to_string(), false);
+        assert!(report.whole_frame.is_none());
+        assert!(
+            serde_json::to_value(&report)
+                .unwrap()
+                .get("whole_frame")
+                .is_none()
+        );
+        report.whole_frame = Some(whole_frame());
+        let json = serde_json::to_value(&report).unwrap();
+        assert_eq!(json["whole_frame"]["render_ms"][2], 4.0);
+        assert_eq!(
+            serde_json::from_value::<ProfileReport>(json).unwrap(),
+            report
         );
     }
 

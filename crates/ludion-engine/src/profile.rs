@@ -38,7 +38,7 @@ use ludion_protocol::perf::{
     ExposureProfile, ExtractPhaseTiming, ExtractProfile, LoadProfile, LodRadiusProfile,
     ProfileSamples, SkinProfile,
 };
-use ludion_renderer::{CullViewCount, LodRadii, MeterReading};
+use ludion_renderer::{CullViewCount, FrameSinks, LodRadii, MeterReading};
 use ludion_sim::RunState;
 use serde::Deserialize;
 
@@ -60,9 +60,9 @@ const PROFILE_SIZE: (u32, u32) = (1920, 1080);
 // offline driver writes, so they live in `ludion-protocol` and are re-exported here (and from the
 // crate root) — one shape, two producers, no parallel definition to drift.
 pub use ludion_protocol::perf::{
-    ClusterProfile, DecalProfile, GpuProfile, LocalShadowProfile, PassTiming, ProfileReport,
-    QualityProfile, SimProfile, SunCascadeProfile, SunCascadeSliceProfile, SystemTiming,
-    TimingTail,
+    ClusterProfile, CompositeTiming, DecalProfile, GpuProfile, LocalShadowProfile, PassTiming,
+    ProfileReport, QualityProfile, SimProfile, SunCascadeProfile, SunCascadeSliceProfile,
+    SystemTiming, TimingTail, WholeFrameProfile,
 };
 
 /// Profiles the scene at `path`: warmup, then `frames` measured frames, returning the median report.
@@ -96,7 +96,8 @@ pub use ludion_protocol::perf::{
 /// // adapterless host the GPU section reports `available: false`; the sim section is always
 /// // measured.
 /// let quality = ludion_engine::QualitySetting::default();
-/// let report = profile_scene(Path::new("scenes/main.yaml"), 60, 5, None, None, quality)?;
+/// let options = ludion_engine::ProfileOptions::default();
+/// let report = profile_scene(Path::new("scenes/main.yaml"), 60, 5, None, None, quality, options)?;
 /// println!("frame total: {} ms", report.sim.frame_total_median_ms);
 /// # Ok::<(), Vec<ludion_core::diagnostics::Diagnostic>>(())
 /// ```
@@ -107,6 +108,7 @@ pub fn profile_scene(
     scale: Option<ludion_renderer::RenderScale>,
     anti_aliasing: Option<ludion_renderer::AntiAliasing>,
     quality: crate::QualitySetting,
+    options: ProfileOptions,
 ) -> Result<ProfileReport, Vec<Diagnostic>> {
     let root = path.parent().unwrap_or_else(|| Path::new("."));
     let mut engine = Engine::with_project_root(root);
@@ -129,7 +131,13 @@ pub fn profile_scene(
     engine.observe_load();
     engine.load_inline_scene(&source)?;
 
-    profile_engine(&mut engine, path.display().to_string(), frames, warmup)
+    profile_engine_with(
+        &mut engine,
+        path.display().to_string(),
+        frames,
+        warmup,
+        options,
+    )
 }
 
 /// Profiles an already-constructed, scene-loaded [`Engine`]: warmup, then `frames` measured frames,
@@ -162,6 +170,44 @@ pub fn profile_engine(
     frames: u64,
     warmup: u64,
 ) -> Result<ProfileReport, Vec<Diagnostic>> {
+    profile_engine_with(engine, scene, frames, warmup, ProfileOptions::default())
+}
+
+/// Optional sections of a profile run, each off by default.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ProfileOptions {
+    /// Run [`profile_whole_frame`] after every other section and fill
+    /// [`ProfileReport::whole_frame`]. Its ticks follow the other sections', so a caller that counts
+    /// ticks after the profile sees more of them when this is on.
+    pub whole_frame: bool,
+}
+
+/// [`profile_engine`] with its optional sections chosen by `options`: the one profile loop, which
+/// `profile_engine` calls with [`ProfileOptions::default`].
+///
+/// # Errors
+/// As [`profile_engine`].
+///
+/// # Example
+/// ```no_run
+/// use ludion_engine::{profile_engine_with, Engine, ProfileOptions};
+///
+/// let mut engine = Engine::new();
+/// engine.load_inline_scene("format: 1\nentities: []\n").unwrap();
+/// let options = ProfileOptions { whole_frame: true };
+/// let report = profile_engine_with(&mut engine, "inline".to_string(), 60, 5, options)?;
+/// if let Some(whole) = &report.whole_frame {
+///     println!("serial median: {} ms", whole.serial.median_ms);
+/// }
+/// # Ok::<(), Vec<ludion_core::diagnostics::Diagnostic>>(())
+/// ```
+pub fn profile_engine_with(
+    engine: &mut Engine,
+    scene: String,
+    frames: u64,
+    warmup: u64,
+    options: ProfileOptions,
+) -> Result<ProfileReport, Vec<Diagnostic>> {
     if frames == 0 {
         return Err(vec![
             Diagnostic::new(
@@ -178,6 +224,11 @@ pub fn profile_engine(
     let sun_cascades = profile_sun_cascades(engine).map_err(|d| vec![d])?;
     let decals = profile_decals(engine).map_err(|d| vec![d])?;
     let (gpu, culling, exposure) = profile_gpu(engine, frames, warmup).map_err(|d| vec![d])?;
+    let whole_frame = if options.whole_frame {
+        profile_whole_frame(engine, frames, warmup).map_err(|d| vec![d])?
+    } else {
+        None
+    };
 
     Ok(ProfileReport {
         scene,
@@ -204,6 +255,7 @@ pub fn profile_engine(
         assembly: sections.assembly,
         exposure,
         checkpoints: sections.checkpoints,
+        whole_frame,
         samples: Some(samples),
     })
 }
@@ -977,6 +1029,7 @@ pub(crate) fn profile_replay_engine(
         assembly: None,
         exposure: None,
         checkpoints: reduce_checkpoints(&in_window),
+        whole_frame: None,
         samples: Some(samples),
     };
     Ok((report, engine))
@@ -1331,6 +1384,128 @@ fn profile_gpu(
     Ok((gpu, culling, exposure))
 }
 
+/// Measures the whole frame a game pays, `warmup` discarded then `frames` measured: tick, extract,
+/// one render with reused resources, and a GPU wait, per frame. `None` (never an error) when there
+/// is no adapter.
+///
+/// [`profile_engine_with`] calls it last when [`ProfileOptions::whole_frame`] is set, so its ticks
+/// follow every other section's. What the two composites leave out is on [`WholeFrameProfile`].
+///
+/// # Errors
+/// `L1101`/`L2101`… if the world cannot be extracted, `L2004`/`L2005` for a GPU device failure,
+/// `L2011` if the device is lost while a frame is awaited.
+///
+/// # Example
+/// ```no_run
+/// use ludion_engine::{profile_whole_frame, Engine};
+///
+/// let mut engine = Engine::new();
+/// engine.load_inline_scene("format: 1\nentities: []\n").unwrap();
+/// if let Some(whole) = profile_whole_frame(&mut engine, 60, 5)? {
+///     println!("serial median: {} ms", whole.serial.median_ms);
+/// }
+/// # Ok::<(), ludion_core::diagnostics::Diagnostic>(())
+/// ```
+// Sanctioned wall-clock site (see the module docs): the clock brackets ticks, extracts and renders
+// and never feeds a tick.
+#[allow(clippy::disallowed_methods)]
+pub fn profile_whole_frame(
+    engine: &mut Engine,
+    frames: u64,
+    warmup: u64,
+) -> Result<Option<WholeFrameProfile>, Diagnostic> {
+    let (width, height) = PROFILE_SIZE;
+    let size = engine.frame_size(width, height)?;
+    let mut ring = match engine.renderer() {
+        Ok(renderer) => renderer.new_stream_readback(size)?,
+        Err(diag) if diag.code == code::RENDER_NO_ADAPTER => return Ok(None),
+        Err(diag) => return Err(diag),
+    };
+
+    let mut frame_indices: Vec<u64> = Vec::new();
+    let mut tick_ms: Vec<f64> = Vec::new();
+    let mut extract_ms: Vec<f64> = Vec::new();
+    let mut render_ms: Vec<f64> = Vec::new();
+    for position in 0..warmup + frames {
+        let start = Instant::now();
+        engine.advance_live();
+        let tick = start.elapsed();
+        let frame = engine.frame();
+        let start = Instant::now();
+        let scene = engine
+            .extract_render_scene(width, height)
+            .map_err(collapse)?;
+        let extract = start.elapsed();
+        let renderer = engine.renderer()?;
+        let start = Instant::now();
+        renderer.render_frame(
+            &scene,
+            size,
+            &mut ring,
+            frame,
+            None,
+            FrameSinks {
+                readback: false,
+                present: None,
+            },
+        )?;
+        renderer.wait_idle()?;
+        let render = start.elapsed();
+        if position >= warmup {
+            frame_indices.push(frame.as_u64());
+            tick_ms.push(duration_ms(tick));
+            extract_ms.push(duration_ms(extract));
+            render_ms.push(duration_ms(render));
+        }
+    }
+    Ok(Some(reduce_whole_frame(
+        frame_indices,
+        tick_ms,
+        extract_ms,
+        render_ms,
+    )))
+}
+
+/// Builds a [`WholeFrameProfile`] from its columns, its composites reduced from the profile's own
+/// [`serial_ms`](WholeFrameProfile::serial_ms) and [`overlapped_ms`](WholeFrameProfile::overlapped_ms).
+fn reduce_whole_frame(
+    frames: Vec<u64>,
+    tick_ms: Vec<f64>,
+    extract_ms: Vec<f64>,
+    render_ms: Vec<f64>,
+) -> WholeFrameProfile {
+    let empty = CompositeTiming {
+        median_ms: 0.0,
+        tail: TimingTail {
+            max_ms: 0.0,
+            max_frame: 0,
+            p99_ms: 0.0,
+        },
+    };
+    let mut profile = WholeFrameProfile {
+        frames,
+        tick_ms,
+        extract_ms,
+        render_ms,
+        serial: empty.clone(),
+        overlapped: empty,
+    };
+    let composite = |mut column: Vec<f64>, frames: &[u64]| -> Option<CompositeTiming> {
+        let tail = tail(&column, frames)?;
+        Some(CompositeTiming {
+            median_ms: median_f64(&mut column),
+            tail,
+        })
+    };
+    if let Some(serial) = composite(profile.serial_ms(), &profile.frames) {
+        profile.serial = serial;
+    }
+    if let Some(overlapped) = composite(profile.overlapped_ms(), &profile.frames) {
+        profile.overlapped = overlapped;
+    }
+    profile
+}
+
 /// The `exposure` section over the metered readings of the measured renders: medians, and how many
 /// readings sat on the authored range's end. `None` when nothing was metered (a manual-exposure
 /// scene).
@@ -1543,6 +1718,12 @@ pub struct Budget {
     /// `GpuProfile::frame_tail`, which a live capture carries too; a report without one is `L4019`.
     #[serde(default)]
     pub gpu_frame_max_ms: Option<f64>,
+    /// Ceiling on the whole frame's serial p99, in milliseconds: tick + extract + render with a GPU
+    /// wait, per frame (see [`WholeFrameProfile`]). The overlapped composite is never gated. A
+    /// report with no `whole_frame` section (a live capture, `--profile-replay`, no adapter) is
+    /// `L4036`.
+    #[serde(default)]
+    pub whole_frame_p99_ms: Option<f64>,
     /// Per-system median ceilings, keyed by system name.
     #[serde(default)]
     pub systems: BTreeMap<String, f64>,
@@ -1854,6 +2035,8 @@ fn measured_sum(report: &ProfileReport, members: &[&str]) -> Option<(f64, usize)
 /// untimed) is `L4019` — the skips above are per-scene, never per-machine.
 /// `gpu_frame_ms` and `gpu_frame_max_ms` check the frame-spanning GPU time and its tail; a report
 /// without a span (also a backend that cannot prove one queue timeline) is `L4019` too.
+/// `whole_frame_p99_ms` checks the whole frame's serial p99 and names the worst frame; a report with
+/// no `whole_frame` section is `L4036` rather than a skip, for `load_total_ms`'s reason.
 ///
 /// - **`[views]`**: a `RenderView` name, checked against the report's `view:<name>` span row. Over the
 ///   ceiling is `L4005`; a row with a `null` or `0.0` median is `L4019`; a name with no row while the
@@ -1989,6 +2172,23 @@ pub fn check_budget(report: &ProfileReport, budget: &Budget) -> Vec<Diagnostic> 
             tail.max_ms,
             limit,
         ));
+    }
+
+    match (budget.whole_frame_p99_ms, &report.whole_frame) {
+        (Some(limit), Some(whole)) if whole.serial.tail.p99_ms > limit => {
+            let t = &whole.serial.tail;
+            over.push(exceeded(
+                &format!(
+                    "whole frame, serial: tick + extract + render (worst {:.3} ms at frame {})",
+                    t.max_ms, t.max_frame
+                ),
+                "p99",
+                t.p99_ms,
+                limit,
+            ));
+        }
+        (Some(_), None) => over.push(whole_frame_unmeasured(report)),
+        _ => {}
     }
 
     for (name, &limit) in &budget.passes {
@@ -2163,6 +2363,36 @@ fn load_unmeasured() -> Diagnostic {
     )
 }
 
+/// Builds the `L4036` for a budget that gates the whole frame against a report without that section.
+fn whole_frame_unmeasured(report: &ProfileReport) -> Diagnostic {
+    let why = whole_frame_absence(report);
+    Diagnostic::new(
+        code::BUDGET_WHOLE_FRAME_UNMEASURED,
+        format!(
+            "budget gates `whole_frame_p99_ms` but the report has no whole_frame section: {why}"
+        ),
+    )
+    .with_help(
+        "measure with `ludion profile --scene … --whole-frame` or a game's `--profile … \
+         --whole-frame` on the pinned box the budget was calibrated on",
+    )
+}
+
+/// Why `report` has no whole-frame section. The offline driver always fills the CPU-side `cluster`
+/// section, so its absence marks a replay profile (which fills sim tails) or a live capture.
+fn whole_frame_absence(report: &ProfileReport) -> &'static str {
+    if report.cluster.is_none() && report.sim.frame_total_tail.is_some() {
+        "this report is a replay profile (`--profile-replay`), which measures the sim only"
+    } else if report.cluster.is_none() {
+        "this report is a live capture (or predates the section)"
+    } else if !report.gpu.available {
+        "no GPU adapter was available"
+    } else {
+        "the run did not measure the whole frame; pass `--whole-frame`, or let `--check` / \
+         `--profile-check` turn it on by naming `whole_frame_p99_ms`"
+    }
+}
+
 /// Builds one `L4006` for a budget key matching no producible name, naming the nearest known name
 /// (registration order, or the fixed pass order) as the likely fix if one is close enough to plausibly
 /// be a typo or a stale rename.
@@ -2209,7 +2439,7 @@ fn budget_invalid(path: &Path, detail: String) -> Diagnostic {
     )
     .with_help(
         "a budget is TOML: optional `frame_total_ms`, `frame_total_max_ms`, `post_total_ms`, \
-         `cluster_build_ms`, `extract_ms`, `load_total_ms`, `gpu_frame_ms` and `gpu_frame_max_ms` scalars, and `[systems]`, \
+         `cluster_build_ms`, `extract_ms`, `load_total_ms`, `gpu_frame_ms`, `gpu_frame_max_ms` and `whole_frame_p99_ms` scalars, and `[systems]`, \
          `[systems_max]`, `[passes]`, `[post_groups]` and `[views]` tables of millisecond ceilings — see \
          `ludion explain L4004`",
     )
@@ -2990,6 +3220,7 @@ entities:
             assembly: None,
             exposure: None,
             checkpoints: None,
+            whole_frame: None,
             samples: None,
         };
 
@@ -3324,6 +3555,61 @@ entities:
         }
         // Still absent: the offline driver delivers no frames, so it never measures transport.
         assert!(report.transport.is_none());
+    }
+
+    #[test]
+    fn whole_frame_reduces_composites_and_tails() {
+        let profile = reduce_whole_frame(
+            vec![10, 11, 12, 13],
+            vec![1.0, 3.0, 1.0, 0.5],
+            vec![1.0, 1.0, 1.0, 0.5],
+            vec![1.0, 1.0, 3.0, 4.0],
+        );
+        // Serial 3, 5, 5, 5 — tied maxima at frames 11..=13; overlapped 2, 4, 3, 4.
+        assert_eq!(profile.serial.median_ms, 5.0);
+        assert_eq!(profile.serial.tail.max_ms, 5.0);
+        assert_eq!(profile.serial.tail.max_frame, 11);
+        assert_eq!(profile.serial.tail.p99_ms, 5.0);
+        assert_eq!(profile.overlapped.median_ms, 3.5);
+        assert_eq!(profile.overlapped.tail.max_ms, 4.0);
+        assert_eq!(profile.overlapped.tail.max_frame, 11);
+        // Nearest rank: ceil(0.99·4) = 4th smallest.
+        assert_eq!(profile.overlapped.tail.p99_ms, 4.0);
+        assert_eq!(profile.frames, vec![10, 11, 12, 13]);
+    }
+
+    #[test]
+    fn needs_gpu_profile_engine_fills_the_whole_frame() {
+        let mut engine = counter_engine();
+        engine.load_inline_scene(SCENE).unwrap();
+        let options = ProfileOptions { whole_frame: true };
+        let report =
+            profile_engine_with(&mut engine, "inline".to_string(), 20, 2, options).unwrap();
+
+        if !report.gpu.available {
+            assert!(report.whole_frame.is_none());
+            return;
+        }
+        let whole = report
+            .whole_frame
+            .expect("an adapter fills the whole frame");
+        assert_eq!(whole.frames.len(), 20);
+        assert!(whole.frames.windows(2).all(|pair| pair[0] < pair[1]));
+        for column in [&whole.tick_ms, &whole.extract_ms, &whole.render_ms] {
+            assert_eq!(column.len(), 20);
+            assert!(column.iter().all(|ms| ms.is_finite() && *ms >= 0.0));
+        }
+        for (serial, overlapped) in whole.serial_ms().iter().zip(whole.overlapped_ms()) {
+            assert!(*serial >= overlapped);
+        }
+    }
+
+    #[test]
+    fn needs_gpu_profile_engine_leaves_the_whole_frame_off_by_default() {
+        let mut engine = counter_engine();
+        engine.load_inline_scene(SCENE).unwrap();
+        let report = profile_engine(&mut engine, "inline".to_string(), 20, 2).unwrap();
+        assert!(report.whole_frame.is_none());
     }
 
     /// The report says what its GPU numbers were paid for, and it reads that off the host that was
@@ -3869,6 +4155,7 @@ entities:
             assembly: None,
             exposure: None,
             checkpoints: None,
+            whole_frame: None,
             samples: None,
         }
     }
@@ -4071,6 +4358,128 @@ entities:
         let over = check_budget(&sample_report(), &budget);
         assert_eq!(over.len(), 1, "{over:?}");
         assert_eq!(over[0].code, code::BUDGET_LOAD_UNMEASURED);
+    }
+
+    /// [`sample_report`] plus a whole-frame section over frames 1..=100: tick 1.0, extract 0.5 and
+    /// `render(frame)` ms.
+    fn whole_frame_report(render: impl Fn(u64) -> f64) -> ProfileReport {
+        let frames: Vec<u64> = (1..=100).collect();
+        let render_ms = frames.iter().map(|&frame| render(frame)).collect();
+        ProfileReport {
+            whole_frame: Some(reduce_whole_frame(
+                frames,
+                vec![1.0; 100],
+                vec![0.5; 100],
+                render_ms,
+            )),
+            ..sample_report()
+        }
+    }
+
+    fn whole_frame_budget(limit: f64) -> Budget {
+        Budget {
+            whole_frame_p99_ms: Some(limit),
+            ..Budget::default()
+        }
+    }
+
+    #[test]
+    fn whole_frame_p99_over_the_ceiling_is_l4005_naming_the_worst_frame() {
+        let report = whole_frame_report(|frame| if frame.is_multiple_of(50) { 30.0 } else { 2.0 });
+        let over = check_budget(&report, &whole_frame_budget(16.7));
+        assert_eq!(over.len(), 1, "{over:?}");
+        assert_eq!(over[0].code, code::BUDGET_EXCEEDED);
+        for needle in ["whole frame", "p99", "at frame 50"] {
+            assert!(over[0].message.contains(needle), "{}", over[0].message);
+        }
+    }
+
+    #[test]
+    fn whole_frame_p99_under_the_ceiling_passes() {
+        let report = whole_frame_report(|_| 2.0);
+        assert!(check_budget(&report, &whole_frame_budget(16.7)).is_empty());
+    }
+
+    /// Checks `report` against a whole-frame budget and returns its one `L4036` message.
+    fn whole_frame_unmeasured_message(report: &ProfileReport) -> String {
+        let over = check_budget(report, &whole_frame_budget(16.7));
+        assert_eq!(over.len(), 1, "{over:?}");
+        assert_eq!(over[0].code, code::BUDGET_WHOLE_FRAME_UNMEASURED);
+        over[0].message.clone()
+    }
+
+    #[test]
+    fn whole_frame_line_against_a_live_capture_is_l4036_naming_live() {
+        let message = whole_frame_unmeasured_message(&sample_report());
+        assert!(message.contains("live capture"), "{message}");
+        assert!(check_budget(&sample_report(), &Budget::default()).is_empty());
+    }
+
+    #[test]
+    fn whole_frame_line_against_a_replay_profile_is_l4036_naming_replay() {
+        let mut replay = sample_report();
+        replay.sim.frame_total_tail = Some(TimingTail {
+            max_ms: 0.9,
+            max_frame: 7,
+            p99_ms: 0.8,
+        });
+        let message = whole_frame_unmeasured_message(&replay);
+        assert!(message.contains("--profile-replay"), "{message}");
+    }
+
+    #[test]
+    fn whole_frame_line_against_an_adapterless_run_is_l4036_naming_the_adapter() {
+        let mut adapterless = clustered_report(0.2);
+        adapterless.gpu.available = false;
+        let message = whole_frame_unmeasured_message(&adapterless);
+        assert!(message.contains("no GPU adapter"), "{message}");
+    }
+
+    #[test]
+    fn whole_frame_line_against_an_unrequested_run_is_l4036_naming_the_flag() {
+        let message = whole_frame_unmeasured_message(&clustered_report(0.2));
+        assert!(message.contains("--whole-frame"), "{message}");
+    }
+
+    #[test]
+    fn whole_frame_p99_parses_from_toml() {
+        let budget: Budget = toml::from_str("whole_frame_p99_ms = 16.7").expect("parses");
+        assert_eq!(budget.whole_frame_p99_ms, Some(16.7));
+    }
+
+    /// Sleeps 25 ms on every frame whose index is a multiple of 50. A sleep is a lower bound, so
+    /// the slow frames are always slow.
+    // Sanctioned wall-clock site: a test system that only waits.
+    #[allow(clippy::disallowed_methods)]
+    fn slow_every_50(_world: &mut World, ctx: &ludion_ecs::SystemCtx) {
+        if ctx.frame.as_u64().is_multiple_of(50) {
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
+
+    #[test]
+    fn needs_gpu_whole_frame_budget_catches_a_slow_frame_every_50() {
+        let mut slow = counter_builder()
+            .system("slow_every_50", slow_every_50)
+            .build()
+            .unwrap();
+        slow.load_inline_scene(SCENE).unwrap();
+        let options = ProfileOptions { whole_frame: true };
+        let report = profile_engine_with(&mut slow, "inline".to_string(), 100, 5, options).unwrap();
+        let over = check_budget(&report, &whole_frame_budget(16.7));
+        assert_eq!(over.len(), 1, "{over:?}");
+        if !report.gpu.available {
+            assert_eq!(over[0].code, code::BUDGET_WHOLE_FRAME_UNMEASURED);
+            return;
+        }
+        assert_eq!(over[0].code, code::BUDGET_EXCEEDED, "{}", over[0].message);
+
+        let mut plain = counter_engine();
+        plain.load_inline_scene(SCENE).unwrap();
+        let report =
+            profile_engine_with(&mut plain, "inline".to_string(), 100, 5, options).unwrap();
+        let over = check_budget(&report, &whole_frame_budget(1000.0));
+        assert!(over.is_empty(), "{over:?}");
     }
 
     #[test]
@@ -4895,6 +5304,7 @@ gpu_frame_max_ms = 9.5
         assert_eq!(report.scene, "run");
         assert!(!report.gpu.available);
         assert!(report.cluster.is_none());
+        assert!(report.whole_frame.is_none());
         let samples = report.samples.as_ref().unwrap();
         assert_eq!(samples.frames, vec![3, 4, 5, 6, 7]);
 

@@ -1,28 +1,20 @@
 //! The crowd fight bench: 500 fighters swinging in front of the close camera while 1,500 march, at
 //! 1920 x 1080, on the bench config (the engine's nav defaults).
 //!
-//! **Pass check.** Each measured frame times, with one clock, `tick` (`advance_live`), `extract`
-//! (`extract_present_scene`) and `render`: one `render_frame` that prepares and records the frame,
-//! submits it once, and waits for the GPU. Textures, buffers and timing queries are reused from frame
-//! to frame, as a game's draw path reuses them. Per-pass timestamp writes are included; a game does
-//! not have those. Left out: reading the timestamps back, freeing the extracted scene, copying the
-//! picture to the window, waiting for the display, the presenter thread, input, sound and other
-//! programs.
+//! **Pass check.** `profile_whole_frame` times each frame the way a game draws it: `tick`
+//! (`advance_live`), `extract` (the scene at 1920 x 1080) and `render`, one `render_frame` with
+//! reused textures and buffers, no timestamp writes, and a GPU wait. Its `serial` and `overlapped`
+//! composites, and what each leaves out, are defined once on `WholeFrameProfile`. The verdict is
+//! `check_budget` with `whole_frame_p99_ms = 16.7`: at least 99% of serial frames at or under
+//! 16.7 ms (nearest rank). `overlapped` is reported, never decides. The bench reports only: no
+//! pinned numbers exist yet, so a slow result never fails the test.
 //!
-//! `serial` = tick + extract + render decides pass or fail: at least 99% of frames at or under
-//! 16.7 ms. `serial` waits for the GPU every frame, while a game lets the CPU and GPU overlap.
-//! `overlapped` = max(tick + extract, render) estimates that overlap only between the sim and render
-//! threads; it still adds render CPU and GPU time together. It is reported, never decides. The bench
-//! reports only: no pinned numbers exist yet, so a slow result never fails the test.
-//!
-//! **Old clock.** For comparison only, a second engine repeats the same ticks timed with
-//! `dump_timings_json`, which creates textures, buffers and queries on each frame, submits twice,
-//! waits twice and writes JSON. It runs after the pass check, never decides, and a world hash
-//! proves both clocks timed the same ticks.
+//! **Stalls.** An untimed twin engine repeats the same ticks and tracks how far each marcher walks;
+//! a world hash proves it ran the ticks the pass check timed.
 //!
 //! **Costs.** `profile_engine` on the same engine, then on a fighters-only-motors engine, read into a
-//! per-part table. `profile_engine` also hashes the world and extracts again every tick, so its
-//! numbers never feed the pass check.
+//! per-part table; the GPU frame cost is the report's frame span. `profile_engine` also hashes the
+//! world and extracts again every tick, so its sim numbers never feed the pass check.
 //!
 //! Prints a short table and writes `target/crowd-bench-<os>.json`. Ignored by default; run it
 //! explicitly, in release, on each pinned machine:
@@ -34,15 +26,15 @@
 //! The wall-clock spans are observation-only and never feed sim state.
 
 use std::path::Path;
-use std::time::{Duration, Instant};
 
+use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
 use ludion_core::par;
-use ludion_core::time::FrameIndex;
-use ludion_engine::{Engine, ProfileReport, profile_engine};
-use ludion_renderer::{
-    FrameSinks, FrameSize, FrameTiming, Gpu, PassTimingRing, Renderer, StreamReadback,
+use ludion_engine::{
+    Budget, CompositeTiming, Engine, ProfileReport, WholeFrameProfile, check_budget,
+    profile_engine, profile_whole_frame,
 };
+use ludion_renderer::{Gpu, Renderer};
 use serde_json::{Value, json};
 
 use ludion_core::ids::EntityId;
@@ -53,7 +45,7 @@ use crate::crowd_scene::{
     FIGHT_WATCH, MARCH_MIN, MOST_FIGHTERS, fighters, fighters_with_target, in_view,
 };
 
-const SCHEMA_VERSION: u32 = 2;
+const SCHEMA_VERSION: u32 = 3;
 pub const WIDTH: u32 = 1920;
 pub const HEIGHT: u32 = 1080;
 pub const WARMUP_TICKS: usize = 1200;
@@ -61,43 +53,26 @@ pub const UNCOUNTED_FRAMES: usize = 30;
 const MEASURED_FRAMES: usize = 1200;
 const PROFILE_FRAMES: u64 = 600;
 const PROFILE_WARMUP: u64 = 60;
-/// A 60 Hz frame, in milliseconds.
+/// A 60 Hz frame, in milliseconds: the pass check's `whole_frame_p99_ms`.
 pub const FRAME_MS: f64 = 16.7;
-/// The share of `serial` frames that must fit [`FRAME_MS`] to pass.
-const PASS_SHARE: f64 = 0.99;
-pub const LEAVES_OUT: &str = "serial times one tick, one extract, then one render that prepares and \
-    records the frame, submits it once and waits for the GPU, back to back, with textures, buffers \
-    and timing queries reused; its render includes per-pass timestamp writes a game does not have. \
-    It leaves out reading the timestamps back, freeing the extracted scene, copying the picture to \
-    the window, waiting for the display, the presenter thread, input, sound and other programs. \
-    serial waits for the GPU every frame, while a game lets the CPU and GPU overlap; overlapped \
-    estimates that only between the sim and render threads and still adds render CPU and GPU time \
-    together.";
-/// Why the old clock is reported beside the pass check.
-const OLD_CLOCK_WHY: &str = "dump_timings_json creates textures, buffers and queries on each \
-    frame, submits twice, waits twice and writes JSON, which a game does not do, so its times are \
-    shown for comparison only.";
+/// What the composites leave out, as the JSON says it; `WholeFrameProfile`'s doc is the authority.
+pub const LEAVES_OUT: &str = "serial = tick + extract + render, waiting for the GPU every frame, \
+    while a game overlaps CPU and GPU work; overlapped = max(tick + extract, render) estimates only \
+    the sim/render-thread overlap and still adds render CPU and GPU time. Both leave out freeing the \
+    scene, the window copy, the display wait, the presenter, input, audio and other programs \
+    (WholeFrameProfile).";
 
-#[allow(clippy::disallowed_methods)]
-pub fn now() -> Instant {
-    Instant::now()
+/// The adapter's name and backend; `L2003` with no adapter.
+pub fn adapter() -> Result<Value, Diagnostic> {
+    let renderer = Renderer::from_gpu(Gpu::request()?.share()?)?;
+    Ok(json!({ "name": renderer.adapter_name(), "backend": renderer.adapter_backend() }))
 }
 
-#[allow(clippy::disallowed_methods)]
-pub fn lap(start: Instant) -> Duration {
-    start.elapsed()
-}
-
-pub fn ms(d: Duration) -> f64 {
-    d.as_secs_f64() * 1_000.0
-}
-
-/// p50, p99 (nearest rank), worst, and the share at or under [`FRAME_MS`].
+/// p50, p99 (nearest rank, as `TimingTail`) and worst of one column.
 pub struct Stats {
     pub p50: f64,
     pub p99: f64,
     pub worst: f64,
-    pub share: f64,
 }
 
 /// The nearest-rank percentile: the `ceil(p * n)`-th smallest.
@@ -113,32 +88,81 @@ pub fn stats(samples: &[f64]) -> Stats {
         p50: percentile(&sorted, 0.5),
         p99: percentile(&sorted, 0.99),
         worst: *sorted.last().expect("at least one sample"),
-        share: sorted.iter().filter(|&&v| v <= FRAME_MS).count() as f64 / sorted.len() as f64,
     }
 }
 
-pub fn stats_json(samples: &[f64], with_share: bool) -> Value {
+fn stats_json(samples: &[f64]) -> Value {
     if samples.is_empty() {
         return Value::Null;
     }
     let s = stats(samples);
-    let mut out =
-        json!({ "p50_ms": s.p50, "p99_ms": s.p99, "worst_ms": s.worst, "n": samples.len() });
-    if with_share {
-        out["share_within_16_7_ms"] = json!(s.share);
-    }
-    out
+    json!({ "p50_ms": s.p50, "p99_ms": s.p99, "worst_ms": s.worst, "n": samples.len() })
 }
 
-/// One measured frame's spans.
-#[derive(Default)]
-pub struct Frames {
-    pub tick: Vec<f64>,
-    pub extract: Vec<f64>,
-    pub render: Vec<f64>,
-    pub gpu: Vec<f64>,
-    pub serial: Vec<f64>,
-    pub overlapped: Vec<f64>,
+/// A composite read straight off the profile, with its share at or under [`FRAME_MS`].
+fn composite_json(c: &CompositeTiming, share: f64, n: usize) -> Value {
+    json!({
+        "median_ms": c.median_ms,
+        "p99_ms": c.tail.p99_ms,
+        "worst_ms": c.tail.max_ms,
+        "worst_frame": c.tail.max_frame,
+        "n": n,
+        "share_within_16_7_ms": share,
+    })
+}
+
+/// The whole frame's composites and columns, as the bench JSON carries them.
+pub fn whole_frame_json(whole: &WholeFrameProfile) -> Value {
+    let serial_share = WholeFrameProfile::share_within(&whole.serial_ms(), FRAME_MS);
+    let overlapped_share = WholeFrameProfile::share_within(&whole.overlapped_ms(), FRAME_MS);
+    let n = whole.frames.len();
+    json!({
+        "serial": composite_json(&whole.serial, serial_share, n),
+        "overlapped": composite_json(&whole.overlapped, overlapped_share, n),
+        "tick": stats_json(&whole.tick_ms),
+        "extract": stats_json(&whole.extract_ms),
+        "render": stats_json(&whole.render_ms),
+    })
+}
+
+fn print_row(name: &str, samples: &[f64]) {
+    if samples.is_empty() {
+        println!("  {name:<14} (none)");
+        return;
+    }
+    let s = stats(samples);
+    println!(
+        "  {name:<14} p50 {:>7.3}  p99 {:>7.3}  worst {:>7.3} ms",
+        s.p50, s.p99, s.worst
+    );
+}
+
+fn print_composite(name: &str, c: &CompositeTiming, share: f64) {
+    println!(
+        "  {name:<14} med {:>7.3}  p99 {:>7.3}  worst {:>7.3} ms (frame {})  <=16.7 ms {:.2}%",
+        c.median_ms,
+        c.tail.p99_ms,
+        c.tail.max_ms,
+        c.tail.max_frame,
+        share * 100.0
+    );
+}
+
+/// The whole frame's rows: both composites, then tick, extract and render.
+pub fn print_whole_frame(whole: &WholeFrameProfile) {
+    print_composite(
+        "serial",
+        &whole.serial,
+        WholeFrameProfile::share_within(&whole.serial_ms(), FRAME_MS),
+    );
+    print_composite(
+        "overlapped",
+        &whole.overlapped,
+        WholeFrameProfile::share_within(&whole.overlapped_ms(), FRAME_MS),
+    );
+    print_row("tick", &whole.tick_ms);
+    print_row("extract", &whole.extract_ms);
+    print_row("render", &whole.render_ms);
 }
 
 /// Fails the bench when the scene is not the fight it claims to measure.
@@ -190,117 +214,6 @@ pub fn xz(engine: &Engine, ids: &[EntityId]) -> Vec<[f32; 2]> {
             [t[0], t[2]]
         })
         .collect()
-}
-
-/// The renderer and the rings a windowed game's draw path reuses every frame.
-pub struct GameClock {
-    gpu: Gpu,
-    pub renderer: Renderer,
-    size: FrameSize,
-    ring: StreamReadback<FrameIndex>,
-    timing: PassTimingRing<FrameIndex>,
-}
-
-impl GameClock {
-    pub fn new(size: FrameSize) -> Result<GameClock, Diagnostic> {
-        let gpu = Gpu::request()?;
-        let renderer = Renderer::from_gpu(gpu.share()?)?;
-        let ring = renderer.new_stream_readback(size)?;
-        let timing = renderer.new_pass_timing_ring();
-        Ok(GameClock {
-            gpu,
-            renderer,
-            size,
-            ring,
-            timing,
-        })
-    }
-
-    /// Renders with `engine`'s quality and anti-aliasing.
-    pub fn set_quality_of(&mut self, engine: &Engine) {
-        let setting = engine.quality();
-        self.renderer.set_quality(setting.quality, setting.params);
-        self.renderer.set_anti_aliasing(engine.anti_aliasing());
-    }
-
-    fn wait_for_gpu(&self) {
-        self.gpu
-            .device()
-            .poll(wgpu::PollType::wait_indefinitely())
-            .expect("the GPU finishes");
-    }
-
-    /// The timing sample of the frame just rendered. The first collect submits its resolve, so a
-    /// wait lets the map land before the next one.
-    fn drain(&mut self) -> (FrameIndex, FrameTiming) {
-        for _ in 0..3 {
-            if let Some(sample) = self.renderer.collect_pass_timings(&mut self.timing) {
-                return sample;
-            }
-            self.wait_for_gpu();
-        }
-        panic!("no pass timing sample after three collects");
-    }
-}
-
-pub fn frame(engine: &mut Engine, clock: &mut GameClock, frames: &mut Frames) {
-    let start = now();
-    engine.advance_live();
-    let tick = ms(lap(start));
-    let start = now();
-    let (scene, _) = engine.extract_present_scene().expect("extracts");
-    let extract = ms(lap(start));
-    let stamp = engine.frame();
-    let start = now();
-    clock
-        .renderer
-        .render_frame(
-            &scene,
-            clock.size,
-            &mut clock.ring,
-            stamp,
-            Some(&mut clock.timing),
-            FrameSinks {
-                readback: false,
-                present: None,
-            },
-        )
-        .expect("renders");
-    clock.wait_for_gpu();
-    let render = ms(lap(start));
-    let (got, sample) = clock.drain();
-    assert_eq!(got, stamp, "the timing sample is this frame's");
-    if let Some(gpu) = sample.frame_gpu_time_ms {
-        frames.gpu.push(gpu);
-    }
-    frames.tick.push(tick);
-    frames.extract.push(extract);
-    frames.render.push(render);
-    frames.serial.push(tick + extract + render);
-    frames.overlapped.push((tick + extract).max(render));
-}
-
-fn frame_old_clock(engine: &mut Engine, renderer: &Renderer, size: FrameSize, frames: &mut Frames) {
-    let start = now();
-    engine.advance_live();
-    let tick = ms(lap(start));
-    let start = now();
-    let (scene, _) = engine.extract_present_scene().expect("extracts");
-    let extract = ms(lap(start));
-    let start = now();
-    let timings = renderer
-        .dump_timings_json(&scene, size)
-        .expect("renders with timings");
-    let render = ms(lap(start));
-    let timings: Value = serde_json::from_str(&timings).expect("timings JSON");
-    if let Some(gpu) = timings.get("frame_gpu_time_ms").and_then(Value::as_f64) {
-        frames.gpu.push(gpu);
-    }
-    frames.tick.push(tick);
-    frames.extract.push(extract);
-    frames.render.push(render);
-    frames.serial.push(tick + extract + render);
-    frames.overlapped.push((tick + extract).max(render));
 }
 
 fn warm(config: CrowdConfig) -> Engine {
@@ -391,23 +304,6 @@ fn costs(report: &ProfileReport) -> Value {
     })
 }
 
-pub fn print_row(name: &str, samples: &[f64], with_share: bool) {
-    if samples.is_empty() {
-        println!("  {name:<14} (none)");
-        return;
-    }
-    let s = stats(samples);
-    let share = if with_share {
-        format!("  <=16.7 ms {:.2}%", s.share * 100.0)
-    } else {
-        String::new()
-    };
-    println!(
-        "  {name:<14} p50 {:>7.3}  p99 {:>7.3}  worst {:>7.3} ms{share}",
-        s.p50, s.p99, s.worst
-    );
-}
-
 fn print_costs(label: &str, costs: &Value) {
     println!("  costs, {label} (median / p99 ms):");
     for key in ["pathfinding_and_steering", "motors", "physics", "fighting"] {
@@ -433,9 +329,8 @@ fn print_costs(label: &str, costs: &Value) {
 #[test]
 #[ignore = "release-mode GPU benchmark; run explicitly (see the module docs)"]
 fn needs_gpu_crowd_pass_check() {
-    let size = FrameSize::native(WIDTH, HEIGHT);
-    let mut clock = match GameClock::new(size) {
-        Ok(clock) => clock,
+    let adapter = match adapter() {
+        Ok(adapter) => adapter,
         Err(d) if ludion_core::require_gpu::is_no_adapter(std::slice::from_ref(&d)) => {
             eprintln!("SKIPPED crowd_pass_check: no GPU adapter");
             return;
@@ -444,33 +339,41 @@ fn needs_gpu_crowd_pass_check() {
     };
     let threads = par::threads();
 
-    let (frames, old, quality, all_report, fighters_report, (stalled, marching)) =
+    let (whole, quality, all_report, fighters_report, (stalled, marching)) =
         par::with_threads(threads, || {
             let config = CrowdConfig::bench(Motors::All).fighting();
             let mut engine = warm(config);
-            clock.set_quality_of(&engine);
             let quality = engine.quality().descriptor(engine.anti_aliasing());
+            let whole =
+                profile_whole_frame(&mut engine, MEASURED_FRAMES as u64, UNCOUNTED_FRAMES as u64)
+                    .expect("times the crowd")
+                    .expect("an adapter renders the crowd");
+            assert_fighting(&mut engine, "after measuring");
+            let measured_hash = engine.world_hash().expect("hashes the world");
 
-            let mut uncounted = Frames::default();
+            // Stalls on an untimed twin: ticks are deterministic, so it walks the same frames.
+            let mut twin = warm(config);
             for _ in 0..UNCOUNTED_FRAMES {
-                frame(&mut engine, &mut clock, &mut uncounted);
+                twin.advance_live();
             }
-            assert_fighting(&mut engine, "before measuring");
-            let marching = marchers(&mut engine);
-            let mut last = xz(&engine, &marching);
+            assert_fighting(&mut twin, "before measuring");
+            let marching = marchers(&mut twin);
+            let mut last = xz(&twin, &marching);
             let mut steps = vec![Vec::with_capacity(MEASURED_FRAMES); marching.len()];
-            let mut frames = Frames::default();
             for _ in 0..MEASURED_FRAMES {
-                frame(&mut engine, &mut clock, &mut frames);
-                let now = xz(&engine, &marching);
+                twin.advance_live();
+                let now = xz(&twin, &marching);
                 for ((path, a), b) in steps.iter_mut().zip(&last).zip(&now) {
                     let (dx, dz) = (b[0] - a[0], b[1] - a[1]);
                     path.push(ludion_core::math::sqrt(dx * dx + dz * dz));
                 }
                 last = now;
             }
-            assert_fighting(&mut engine, "after measuring");
-            let measured_hash = engine.world_hash().expect("hashes the world");
+            assert_eq!(
+                twin.world_hash().expect("hashes the world"),
+                measured_hash,
+                "the stall twin ran the ticks the pass check timed"
+            );
             let stalled = (stalls(&steps), marching.len());
 
             let all_report = profile_engine(
@@ -488,30 +391,24 @@ fn needs_gpu_crowd_pass_check() {
                 PROFILE_WARMUP,
             )
             .expect("profiles the crowd");
-
-            let mut again = warm(config);
-            let mut old_uncounted = Frames::default();
-            for _ in 0..UNCOUNTED_FRAMES {
-                frame_old_clock(&mut again, &clock.renderer, size, &mut old_uncounted);
-            }
-            assert_fighting(&mut again, "before the old clock");
-            let mut old = Frames::default();
-            for _ in 0..MEASURED_FRAMES {
-                frame_old_clock(&mut again, &clock.renderer, size, &mut old);
-            }
-            assert_eq!(
-                again.world_hash().expect("hashes the world"),
-                measured_hash,
-                "the old clock timed the same ticks as the pass check"
-            );
-            (frames, old, quality, all_report, fighters_report, stalled)
+            (whole, quality, all_report, fighters_report, stalled)
         });
 
     let release = !cfg!(debug_assertions);
-    let serial = stats(&frames.serial);
+    let budget = Budget {
+        whole_frame_p99_ms: Some(FRAME_MS),
+        ..Budget::default()
+    };
+    let mut verdict_report = all_report.clone();
+    verdict_report.whole_frame = Some(whole.clone());
+    let over = check_budget(&verdict_report, &budget);
+    assert!(
+        over.iter().all(|d| d.code == code::BUDGET_EXCEEDED),
+        "the pass check measured the whole frame: {over:?}"
+    );
     let verdict = if !release {
         "not valid: debug build"
-    } else if serial.share >= PASS_SHARE {
+    } else if over.is_empty() {
         "pass"
     } else {
         "fail"
@@ -521,28 +418,18 @@ fn needs_gpu_crowd_pass_check() {
 
     println!(
         "crowd bench: {} ({}), {threads} threads, {}, {WIDTH}x{HEIGHT}, {MEASURED_FRAMES} frames",
-        clock.renderer.adapter_name(),
-        clock.renderer.adapter_backend(),
+        adapter["name"].as_str().unwrap_or_default(),
+        adapter["backend"].as_str().unwrap_or_default(),
         if release { "release" } else { "debug" },
     );
-    print_row("serial", &frames.serial, true);
-    print_row("overlapped", &frames.overlapped, true);
-    print_row("tick", &frames.tick, false);
-    print_row("extract", &frames.extract, false);
-    print_row("render", &frames.render, false);
-    print_row("gpu", &frames.gpu, false);
-    println!("  old clock (dump_timings_json; never decides):");
-    print_row("old serial", &old.serial, true);
-    print_row("old overlapped", &old.overlapped, true);
-    print_row("old tick", &old.tick, false);
-    print_row("old extract", &old.extract, false);
-    print_row("old render", &old.render, false);
-    print_row("old gpu", &old.gpu, false);
+    print_whole_frame(&whole);
     println!(
-        "  verdict: {verdict} ({:.2}% of serial frames <= {FRAME_MS} ms, {:.0}% needed)",
-        serial.share * 100.0,
-        PASS_SHARE * 100.0
+        "  verdict: {verdict} (whole_frame_p99_ms = {FRAME_MS}; {:.2}% of serial frames <= {FRAME_MS} ms)",
+        WholeFrameProfile::share_within(&whole.serial_ms(), FRAME_MS) * 100.0,
     );
+    for d in &over {
+        println!("    {}: {}", d.code, d.message);
+    }
     println!(
         "  stalls: {stalled} of {marching} marchers walked {MARCH_MIN} m or less in some \
          {FIGHT_WATCH}-frame window"
@@ -555,7 +442,7 @@ fn needs_gpu_crowd_pass_check() {
     let report = json!({
         "schema_version": SCHEMA_VERSION,
         "os": os,
-        "adapter": { "name": clock.renderer.adapter_name(), "backend": clock.renderer.adapter_backend() },
+        "adapter": adapter,
         "threads": threads,
         "quality": quality,
         "build": if release { "release" } else { "debug" },
@@ -569,27 +456,13 @@ fn needs_gpu_crowd_pass_check() {
         },
         "pass_check": {
             "verdict": verdict,
+            "budget": { "whole_frame_p99_ms": FRAME_MS },
+            "diagnostics": over.iter().map(|d| json!({ "code": d.code.to_string(), "message": d.message })).collect::<Vec<_>>(),
             "stalled_marchers": stalled,
             "marchers": marching,
             "stall_rule": format!("{MARCH_MIN} m or less in some {FIGHT_WATCH}-frame window of the measured frames"),
             "limit_ms": FRAME_MS,
-            "share_needed": PASS_SHARE,
-            "serial": stats_json(&frames.serial, true),
-            "overlapped": stats_json(&frames.overlapped, true),
-            "tick": stats_json(&frames.tick, false),
-            "extract": stats_json(&frames.extract, false),
-            "render": stats_json(&frames.render, false),
-            "gpu": stats_json(&frames.gpu, false),
-        },
-        "old_clock": {
-            "decides": false,
-            "why": OLD_CLOCK_WHY,
-            "serial": stats_json(&old.serial, true),
-            "overlapped": stats_json(&old.overlapped, true),
-            "tick": stats_json(&old.tick, false),
-            "extract": stats_json(&old.extract, false),
-            "render": stats_json(&old.render, false),
-            "gpu": stats_json(&old.gpu, false),
+            "whole_frame": whole_frame_json(&whole),
         },
         "costs": { "all_motors": all_costs, "fighter_motors": fighters_costs },
         "reports": { "all_motors": all_report, "fighter_motors": fighters_report },

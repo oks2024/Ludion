@@ -41,7 +41,9 @@ within 5 s is reported as `L4022` and the host exits non-zero. Peers attach to t
   name. Add **`--profile-check <BUDGET.toml>`** to gate on a budget (an optional `threads` worker count, refused on mismatch with `L4020`; an optional `frame_total_ms`, a
   `[systems]` table, a `[passes]` table and a `[views]` table (a `RenderView`'s GPU span, keyed by its name) of millisecond ceilings, plus `load_total_ms` for the
   scene-load wall time; `frame_total_max_ms` and a `[systems_max]` table gate the worst frame
-  instead of the median; `gpu_frame_ms` and `gpu_frame_max_ms` gate the GPU frame the same way): any
+  instead of the median; `gpu_frame_ms` and `gpu_frame_max_ms` gate the GPU frame the same way;
+  `whole_frame_p99_ms` gates the p99 of tick + extract + render with a GPU wait, `L4036` without an adapter; the
+  whole frame is opt-in: `--whole-frame` measures it, and a budget naming the key turns it on): any
   over-budget line is an `L4005` and the process exits non-zero. Measure in `--release`; a debug build's numbers are not
   comparable to a release-calibrated budget.
   **Read the GPU frame from `gpu.frame_median_ms` (with `gpu.frame_tail`), never from the pass sum.**

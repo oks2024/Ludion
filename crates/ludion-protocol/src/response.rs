@@ -796,6 +796,7 @@ mod tests {
                 assembly: None,
                 exposure: None,
                 checkpoints: None,
+                whole_frame: None,
                 samples: None,
             }),
         };

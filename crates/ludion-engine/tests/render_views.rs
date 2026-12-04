@@ -571,6 +571,7 @@ fn needs_gpu_profile_scene_times_each_view_after_the_main_passes() {
             None,
             None,
             ludion_engine::QualitySetting::full(),
+            ludion_engine::ProfileOptions::default(),
         )
         .expect("the scene profiles")
     };

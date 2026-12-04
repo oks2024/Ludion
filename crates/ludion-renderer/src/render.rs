@@ -1616,6 +1616,28 @@ impl Renderer {
         self.gpu.new_pass_timing_ring()
     }
 
+    /// Blocks until the GPU has finished every submitted command — the wait a timed whole frame
+    /// ends on.
+    ///
+    /// # Errors
+    /// `L2011` when the wait fails: the device was lost.
+    pub fn wait_idle(&self) -> Result<(), Diagnostic> {
+        self.gpu
+            .device()
+            .poll(wgpu::PollType::wait_indefinitely())
+            .map(drop)
+            .map_err(|error| {
+                Diagnostic::new(
+                    ludion_core::codes::code::RENDER_DEVICE_LOST,
+                    format!("the GPU device was lost while waiting for idle ({error})"),
+                )
+                .with_help(
+                    "the GPU device was lost (driver reset/TDR, sleep, removed eGPU); restart the \
+                     host — recovery is not supported",
+                )
+            })
+    }
+
     /// Non-blocking-drains the oldest completed per-pass timing sample from `ring`, or `None` while
     /// it is still in flight — the timing counterpart of [`collect_streamed`](Renderer::collect_streamed).
     ///

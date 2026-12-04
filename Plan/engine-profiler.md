@@ -299,3 +299,18 @@ of the exit criterion: a profiled run's `WorldHash` sequence and its recorded `.
 to an unprofiled one's. **Docs:** the `profiling` topic (three layers, two capture surfaces, the arming
 rule, the two determinism proofs, the gotchas), the editor's `performance` persona, and the
 frame-streaming encode figures re-measured against today's 3×-scale plaza.
+
+## Results (2026-12-04): the whole frame and its budget key (an external game's request 0024)
+
+- **`ProfileReport.whole_frame`** (offline only, filled when an adapter exists): `profile_whole_frame`
+  is opt-in (`ProfileOptions::whole_frame`, `--whole-frame`, or a budget naming
+  `whole_frame_p99_ms`), runs last in `profile_engine_with` and times tick, extract, one
+  `render_frame` with reused resources and no timestamp writes, and `Renderer::wait_idle`, per frame. The composites are defined once, on
+  `WholeFrameProfile`: **serial** = tick + extract + render, gated; **overlapped** = max(tick +
+  extract, render), informational.
+- **`whole_frame_p99_ms`** gates the serial p99 (`L4005`, worst frame named); a report without the
+  section is **`L4036`**, never a skip. The crowd benches time with `profile_whole_frame` and take
+  their verdict from this key; their own clock is gone.
+- **No hash moved.** The field is serialized but `#[schemars(skip)]`, so the schema and replay schema
+  hashes are unchanged (the latter now pinned by `replay_schema_hash_is_pinned`), and the generated
+  TS lacks it. **Owed:** fold into the schema at the next owner-approved re-record round.

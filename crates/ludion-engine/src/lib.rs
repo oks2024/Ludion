@@ -354,9 +354,10 @@ pub use probe_bake::{
 pub use probe_check::scene_probe_diagnostics;
 pub use probe_dump::{DumpedProbe, ProbeDumpOutcome, render_probe_dump};
 pub use profile::{
-    Budget, GpuProfile, PassTiming, ProfileReport, QualityProfile, SEQUENTIAL_NAMES, SimProfile,
-    SystemTiming, TimingTail, check_budget, load_budget, profile_engine, profile_replay,
-    profile_scene, warmup_for,
+    Budget, CompositeTiming, GpuProfile, PassTiming, ProfileOptions, ProfileReport, QualityProfile,
+    SEQUENTIAL_NAMES, SimProfile, SystemTiming, TimingTail, WholeFrameProfile, check_budget,
+    load_budget, profile_engine, profile_engine_with, profile_replay, profile_scene,
+    profile_whole_frame, warmup_for,
 };
 pub use projectile_draw::{ProjectileLook, ProjectileVisual, ProjectileVisuals};
 pub use projectiles::{ProjectileConfig, Projectiles, projectiles_step, spawn_projectile};

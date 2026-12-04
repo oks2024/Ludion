@@ -49,6 +49,22 @@ fn schema_matches_committed_snapshot() {
     );
 }
 
+/// The committed replay schema hash (16 hex digits).
+const EXPECTED_REPLAY_SCHEMA_HASH: &str = "2ac1d3a0bf3117bf";
+
+/// Every committed `.lrp` is stamped with this hash and refused with `L3010` once it moves, so it
+/// moves only in an owner-approved re-record round. A wire field that must ship before that round
+/// stays outside the typed schema with `#[schemars(skip)]` (`Plan/game-time-scale.md` decision 9).
+#[test]
+fn replay_schema_hash_is_pinned() {
+    let hash = schema::replay_schema_hash().to_string();
+    assert_eq!(
+        hash, EXPECTED_REPLAY_SCHEMA_HASH,
+        "replay schema hash changed; every committed replay now fails L3010. Revert the schema \
+         change, or set EXPECTED_REPLAY_SCHEMA_HASH = \"{hash}\" only in an owner-approved re-record round",
+    );
+}
+
 #[test]
 fn schema_hash_is_the_hash_of_the_committed_document() {
     // Independent of BLESS: the announced hash must be exactly the digest of the committed bytes, so

@@ -79,7 +79,11 @@ unavailable, no `cluster`); the per-frame series is the report's `samples`. Budg
 `frame_total_max_ms` and `[systems_max]` (`L4005`, statistic `max`, frame named), skipped when the
 report has no tail. `gpu_frame_ms` / `gpu_frame_max_ms` gate `gpu.frame_median_ms` / `frame_tail`; a
 report with no span is `L4019`, not a skip. `load_total_ms` gates the one-sample `load.total_ms`, which only a fresh offline or
-game `--profile` run carries; a report without it is `L4025`, not a skip.
+game `--profile` run carries; a report without it is `L4025`, not a skip. `whole_frame_p99_ms` gates
+`whole_frame.serial.tail.p99_ms` (tick + extract + render with a GPU wait, `WholeFrameProfile`), which
+only an offline or game `--profile` run with an adapter fills, and only opt-in
+(`ProfileOptions::whole_frame`, `--whole-frame`, or a budget naming `whole_frame_p99_ms`); without
+the section it is `L4036`, naming why.
 
 **Live: the `profile` channel and `profile.capture`.** Subscribing to `Channel::Profile` arms the
 engine; every `PROFILE_WINDOW_FRAMES` (60) sim frames a window closes and is published as

@@ -77,8 +77,16 @@ impl Drop for Scratch {
 }
 
 fn requested_and_views(path: &Path) -> (u64, u64, u64, u64) {
-    let report = ludion_engine::profile_scene(path, 1, 0, None, None, QualitySetting::full())
-        .expect("the scene profiles");
+    let report = ludion_engine::profile_scene(
+        path,
+        1,
+        0,
+        None,
+        None,
+        QualitySetting::full(),
+        ludion_engine::ProfileOptions::default(),
+    )
+    .expect("the scene profiles");
     let panel = report.local_shadows.expect("a local-shadow panel");
     (panel.requested, panel.granted, panel.skipped, panel.views)
 }

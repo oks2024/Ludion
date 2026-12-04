@@ -3021,6 +3021,11 @@ pub mod code {
     /// once per (group, pose).
     pub const POSE_BLEND_POSE_MISSING: DiagnosticCode = DiagnosticCode::new("L4035");
 
+    /// `L4036` — a budget file gates `whole_frame_p99_ms` but the profile report has no `whole_frame`
+    /// section: a live capture, `--profile-replay`, or a run with no GPU adapter. Raised by
+    /// `ludion-engine`'s budget check — a gate that measured nothing must not read as a pass.
+    pub const BUDGET_WHOLE_FRAME_UNMEASURED: DiagnosticCode = DiagnosticCode::new("L4036");
+
     /// `L4250` — a `light_exposure` query is malformed: no points, more than 16, a non-finite point
     /// (`/points/<i>`), or a `Normal` facing that is zero or non-finite (`/facing`). An error
     /// returned to the caller, never a panic.
@@ -13074,7 +13079,7 @@ A profile budget file could not be read, or its contents are not valid budget TO
 
 `ludion profile --check <budget.toml>` compares the measured medians against a budget file:
 optional `frame_total_ms`, `frame_total_max_ms`, `post_total_ms`, `cluster_build_ms`,
-`extract_ms` and `load_total_ms` scalars, a `[systems]` table of per-system ceilings, a `[systems_max]` table of
+`extract_ms`, `load_total_ms` and `whole_frame_p99_ms` scalars, a `[systems]` table of per-system ceilings, a `[systems_max]` table of
 per-system worst-frame ceilings, a `[passes]` table of per-GPU-pass ceilings, and a
 `[post_groups]` table of per-effect ceilings. Every value is a number of milliseconds.
 
@@ -13084,6 +13089,7 @@ per-system worst-frame ceilings, a `[passes]` table of per-GPU-pass ceilings, an
   cluster_build_ms = 0.3
   extract_ms       = 0.5
   load_total_ms    = 5000.0
+  whole_frame_p99_ms = 16.7
 
   [systems]
   move_paddle = 0.20
@@ -13108,7 +13114,9 @@ failed when the report carries no cluster section, which is every live (`--attac
 scales with visual population rather than draw cost — and unlike `cluster_build_ms` it is checked
 wherever the report carries an `extract` sequential timing, which is both the offline driver and a
 live capture. `load_total_ms` is checked against the report's `load` section (one run's total load
-wall time, not a median), and is `L4025` when the report has none.
+wall time, not a median), and is `L4025` when the report has none. `whole_frame_p99_ms` is
+checked against the whole frame's serial p99 (tick + extract + render with a GPU wait, per frame),
+which only the offline driver measures, and is `L4036` when the report has no `whole_frame` section.
 
 `frame_total_max_ms` and `[systems_max]` budget the *worst* frame rather than the median — the
 spike a median hides. They check a report's tail (`max_ms`), which a `--profile-replay` run and
@@ -13130,7 +13138,8 @@ the TOML at the reported position to match the shape above.",
 A measured timing exceeded the ceiling its budget file set for it.
 
 `ludion profile --check` raises one of these per over-budget line — a system, a GPU pass, a
-post-process effect group, the frame total, the post total, the cluster build, or the load total —
+post-process effect group, the frame total, the post total, the cluster build, the load total, or
+the whole-frame serial p99 —
 naming the measured value and the ceiling it crossed, and exits non-zero. Budgets are
 release-profile, pinned-hardware regression tripwires with generous headroom (about twice the
 observed median); crossing one means the timing genuinely regressed, not that the machine was busy.
@@ -13855,6 +13864,24 @@ change.
 
 Fix: add the pose to the parts' `JointPoses.poses`, correct the `PoseBlend.pose` spelling, or check
 that the parts reach the root through `group:` or `SkinBone.skin`.",
+    },
+    CodeEntry {
+        code: code::BUDGET_WHOLE_FRAME_UNMEASURED,
+        severity: Severity::Error,
+        title: "profile budget gates the whole frame but the report has no whole_frame section",
+        explanation: "A budget file sets `whole_frame_p99_ms`, but the profile report carries no `whole_frame` section:
+this run never measured the whole frame. Only the offline driver (`ludion profile --scene` or a
+game's `--profile`) measures it, only when a GPU adapter exists, and only when the run asks for it:
+the whole-frame loop is opt-in. A live `--attach` capture, a `--profile-replay` run, a run with no
+adapter and a run that did not opt in carry none; the message names which. Nothing measured cannot
+be over budget, so without this error the check would exit 0 with the whole-frame line silently
+unchecked — a green gate that gated nothing.
+
+Fix: measure with `ludion profile --scene <scene>` or a game's `--profile` on the pinned box the
+budget was calibrated on, and check that report. Either turns the loop on with `--whole-frame`, or
+on its own when its `--check` / `--profile-check` budget names `whole_frame_p99_ms`; a library
+caller passes `ProfileOptions { whole_frame: true }` to `profile_engine_with`. Or remove
+`whole_frame_p99_ms` from a budget that is applied to live captures or replays.",
     },
     CodeEntry {
         code: code::LIGHT_EXPOSURE_INVALID,
@@ -15438,6 +15465,7 @@ mod tests {
         code::PROJECTILE_LOOK_ASSET,
         code::PHYSICS_SCALE_UNGATED,
         code::POSE_BLEND_POSE_MISSING,
+        code::BUDGET_WHOLE_FRAME_UNMEASURED,
         code::LIGHT_EXPOSURE_INVALID,
         code::LIGHT_EXPOSURE_PRESENTATION_LIGHT,
         code::LIGHT_EXPOSURE_OCCLUDERS_UNMATCHED,

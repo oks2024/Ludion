@@ -222,9 +222,15 @@ pub(crate) struct RunArgs {
     /// of per-system median and worst-frame ceilings, a `[passes]` table, and `load_total_ms`, all in
     /// milliseconds). Any over-budget line is an `L4005` and the process exits non-zero; an invalid
     /// budget file is `L4004`. The `max` keys are skipped when the report carries no tail;
-    /// `load_total_ms` is `L4025` when it carries no load section (`--profile-replay`).
+    /// `load_total_ms` is `L4025` when it carries no load section (`--profile-replay`), and
+    /// `whole_frame_p99_ms` is `L4036` when it carries no whole-frame section.
     #[arg(long, value_name = "BUDGET", requires = "profile_mode")]
     profile_check: Option<PathBuf>,
+    /// With `--profile`, also measure the whole frame a game pays (tick, extract, render with a GPU
+    /// wait), the report's `whole_frame` section. A `--profile-check` budget naming
+    /// `whole_frame_p99_ms` turns it on without this flag.
+    #[arg(long, requires = "profile")]
+    whole_frame: bool,
     /// Instead of hosting, validate this game's registered data-doc kinds (`EngineBuilder::doc_kind`)
     /// against the resolved scene's content root and exit — no server, no GPU. CI-able as a plain
     /// `cargo run -p <game> -- --check-docs` (Phase 15 / E4, `Plan/phase-15-data-docs.md` decision 7).
@@ -408,8 +414,8 @@ pub(crate) struct RunArgs {
 /// cleanly — flushing any armed recording.
 ///
 /// Three arguments divert from hosting entirely. `--profile <N>` (optionally with
-/// `--profile-check <BUDGET.toml>`) drives the scene headless for a warmup then `N` measured frames
-/// **with the game's own systems running**, prints one [`ludion_engine::ProfileReport`] JSON, and
+/// `--profile-check <BUDGET.toml>` and `--whole-frame`) drives the scene headless for a warmup then
+/// `N` measured frames **with the game's own systems running**, prints one [`ludion_engine::ProfileReport`] JSON, and
 /// exits — the in-process twin of `ludion profile`, sharing its
 /// [`profile_engine`](ludion_engine::profile_engine) driver and budget checker. `--check-docs`
 /// (mutually exclusive with `--profile`) validates every doc kind the game registered with
@@ -738,6 +744,7 @@ pub(crate) fn run_short_circuit(
             &scene,
             frames,
             args.profile_check.as_deref(),
+            args.whole_frame,
             quality,
             args.aa,
             args.textures
@@ -1548,11 +1555,13 @@ fn load_summary(load: &ludion_protocol::perf::LoadProfile) -> String {
 /// machinery are exactly `ludion profile`'s; only the built-in-vs-game registry differs, which is the
 /// whole point (a game's systems now appear in the report).
 #[cfg(feature = "wire")]
+#[allow(clippy::too_many_arguments)]
 fn run_profile(
     builder: EngineBuilder,
     scene: &Path,
     frames: u64,
     check: Option<&Path>,
+    whole_frame: bool,
     quality: ludion_engine::QualitySetting,
     anti_aliasing: Option<ludion_engine::AntiAliasing>,
     textures: TextureSource,
@@ -1571,11 +1580,15 @@ fn run_profile(
     engine.set_textures(textures);
 
     let warmup = ludion_engine::warmup_for(frames);
-    let report = match ludion_engine::profile_engine(
+    let options = ludion_engine::ProfileOptions {
+        whole_frame: wants_whole_frame(check, whole_frame),
+    };
+    let report = match ludion_engine::profile_engine_with(
         &mut engine,
         scene.display().to_string(),
         frames,
         warmup,
+        options,
     ) {
         Ok(report) => report,
         Err(diagnostics) => return report_diagnostics(scene, &diagnostics),
@@ -1643,6 +1656,16 @@ pub fn profile_report_json(report: &ludion_engine::ProfileReport) -> String {
         .expect("the profile report is plain data and always serializes");
     json.push('\n');
     json
+}
+
+/// Whether a profile run should measure the whole frame: `flag` (`--whole-frame`) asks for it, and so
+/// does a budget at `check` that gates `whole_frame_p99_ms`. A budget that cannot be read or parsed
+/// answers `false` here; the budget check reports its `L4004` after the run.
+#[cfg(feature = "wire")]
+pub fn wants_whole_frame(check: Option<&Path>, flag: bool) -> bool {
+    flag || check.is_some_and(|path| {
+        ludion_engine::load_budget(path).is_ok_and(|budget| budget.whole_frame_p99_ms.is_some())
+    })
 }
 
 /// Loads the TOML budget at `budget_path`, checks `report` against it, reports every over-budget line
@@ -2644,6 +2667,7 @@ mod budget_quality_tests {
             assembly: None,
             exposure: None,
             checkpoints: None,
+            whole_frame: None,
             samples: None,
         }
     }
