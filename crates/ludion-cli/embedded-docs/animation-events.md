@@ -43,3 +43,4 @@ stepped playback (`hold`). The skinned assembly document, clips and `crossfade` 
 - `ludion docs character-sockets` — `ParentJoint` on a skinned `Parent`.
 - `ludion docs voxel-animation` — the clip format, `events` and `ease: step` keys.
 - `ludion docs components` — the `Animation` component's fields and defaults.
+- `ludion docs melee-hit-shapes` — start or stop a `MeleeSwing` from a clip event.

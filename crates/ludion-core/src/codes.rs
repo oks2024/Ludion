@@ -99,6 +99,14 @@ pub mod code {
     /// Raised by `ludion-cli`.
     pub const NEW_ENGINE_LINK_FAILED: DiagnosticCode = DiagnosticCode::new("L4393");
 
+    /// `L4394` — warning: `melee_step` could not sweep a swing (an unknown layer or an unusable
+    /// shape); that swing reports no hits.
+    pub const MELEE_SWEEP_FAILED: DiagnosticCode = DiagnosticCode::new("L4394");
+
+    /// `L4395` — warning: a melee swing's tick needed more sub-steps than `MELEE_MAX_SUBSTEPS`, so
+    /// its sweep may skip past targets thinner than the achieved deviation.
+    pub const MELEE_SUBSTEP_CAP: DiagnosticCode = DiagnosticCode::new("L4395");
+
     /// `L0012` — `ludion dev` was run from a directory that is not a runnable game project (no
     /// `Cargo.toml`, or one with no binary target to host). Raised by `ludion-cli` (`ludion dev`).
     pub const DEV_NOT_A_GAME: DiagnosticCode = DiagnosticCode::new("L0012");
@@ -2417,6 +2425,14 @@ pub mod code {
     /// `L1761` — a `ScreenEffect` region target is unusable: a non-positive or non-finite size, or a
     /// non-finite offset.
     pub const SCREEN_EFFECT_INVALID_TARGET: DiagnosticCode = DiagnosticCode::new("L1761");
+
+    /// `L1762` — a `MeleeSwing` is unusable as authored: an unsupported shape, a non-finite number,
+    /// a zero arc axis, `ticks: 0` or an empty layer name.
+    pub const MELEE_SWING_INVALID: DiagnosticCode = DiagnosticCode::new("L1762");
+
+    /// `L1763` — the world holds a `MeleeSwing` but the schedule never ran `melee_step`, so no swing
+    /// sweeps or reports a hit. A lint raised once, at runtime, after a tick.
+    pub const MELEE_STEP_NOT_RUN: DiagnosticCode = DiagnosticCode::new("L1763");
 
     /// `L2392` — more than four `ScreenEffect`s are applied; the extras (highest `order`, then highest
     /// entity id) are dropped.
@@ -14655,6 +14671,61 @@ Saving the world there would replace that asset with a scene, so nothing was wri
 
 Fix: pick another destination. To change a prefab from the world, use `prefab.apply`.",
     },
+    CodeEntry {
+        code: code::MELEE_SWING_INVALID,
+        severity: Severity::Error,
+        title: "invalid melee swing",
+        explanation: "\
+A `MeleeSwing` cannot be swept as authored. The message's path names the field: `shape` is not a
+sphere, box, capsule or cylinder; a number in `offset`, `rotation`, the shape or the arc is not
+finite; the arc's `axis` is zero; the arc's `ticks` is 0; or an `include` or `ignore` layer name
+is empty.
+
+Fix: use one of the four solid shapes, give every number a finite value, give `axis` a non-zero
+direction, set `ticks` to 1 or more, and name each layer.",
+    },
+    CodeEntry {
+        code: code::MELEE_SWEEP_FAILED,
+        severity: Severity::Warning,
+        title: "melee swing could not be swept",
+        explanation: "\
+`melee_step` could not sweep a `MeleeSwing`, so that swing reports no hits. It is raised once per
+swing id. Two cases share this code: an `include` or `ignore` layer is not declared in the scene's
+`physics.layers`; or physics refused the swing's shape. A world with no physics yet is not a fault:
+the swing advances and strikes nothing.
+
+Fix: declare the layer (or correct its name), or use a sphere, box, capsule or cylinder with
+positive sizes. The swing sweeps again from its next swing id.",
+    },
+    CodeEntry {
+        code: code::MELEE_SUBSTEP_CAP,
+        severity: Severity::Warning,
+        title: "melee swing sweep capped",
+        explanation: "\
+One tick of a `MeleeSwing` moves the weapon shape so far that `melee_step` would need more
+sub-steps than its cap (`MELEE_MAX_SUBSTEPS`, 64) to keep the swept volume within half the shape's
+thickness of the true rotating sweep. The sweep still runs at the cap, but its deviation is larger,
+so a thin target between sub-steps can be missed. Raised once per swing id; the message gives the
+achieved deviation in metres against half the thickness.
+
+Fix: spread the swing over more `ticks`, use a thicker shape, or swing a smaller arc.",
+    },
+    CodeEntry {
+        code: code::MELEE_STEP_NOT_RUN,
+        severity: Severity::Warning,
+        title: "melee_step never ran",
+        explanation: "\
+The world holds a `MeleeSwing` but the schedule never ran `melee_step`, so no swing sweeps and
+`MeleeSwingState::new_hits()` stays empty. Raised once, after a tick, in a world with game systems.
+
+Fix: register it on the `EngineBuilder` after the system that starts swings and before the one
+that reads hits:
+
+  .system(\"melee_step\", melee_step)
+
+Known limit: a wrapper that calls `melee_step` only behind its own guard, such as a menu state,
+warns until its first call.",
+    },
 ];
 
 /// Codes that once existed and are gone from [`CODES`], each with why. A retired code is never
@@ -15244,6 +15315,8 @@ mod tests {
         code::CUBE_LUT_UNSUPPORTED,
         code::POST_PROCESS_INVALID_METERING,
         code::SCREEN_EFFECT_INVALID_TARGET,
+        code::MELEE_SWING_INVALID,
+        code::MELEE_STEP_NOT_RUN,
         code::SCREEN_EFFECT_CAP,
         code::RENDER_GOLDEN_MISSING,
         code::RENDER_IMAGE_DIMENSION_MISMATCH,
@@ -15426,6 +15499,8 @@ mod tests {
         code::PAIRED_NOT_PLAYING,
         code::ANIM_GRAPH_STATE_INVALID,
         code::ANIM_GRAPH_INVALID,
+        code::MELEE_SWEEP_FAILED,
+        code::MELEE_SUBSTEP_CAP,
     ];
 
     #[test]
@@ -15693,6 +15768,9 @@ mod tests {
             code::SEQUENCE_KEY_DEGRADED,
             code::PAIRED_LOCKSTEP_BROKEN,
             code::SERVER_EVENTS_DROPPED,
+            code::MELEE_SWEEP_FAILED,
+            code::MELEE_SUBSTEP_CAP,
+            code::MELEE_STEP_NOT_RUN,
         ];
         let registered: Vec<DiagnosticCode> = CODES
             .iter()

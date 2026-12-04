@@ -49,3 +49,4 @@ document, clips and `crossfade` are owned by `ludion docs character-animation`; 
 - `ludion docs animation-events` — `AnimationEvents` and stepped playback.
 - `ludion docs hierarchy` — `Parent` and `ParentJoint` rules.
 - `ludion docs voxel-assemblies` — sockets on a voxel assembly's parts.
+- `ludion docs melee-hit-shapes` — melee sweeps follow a hand-authored arc, not the drawn joint.

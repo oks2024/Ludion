@@ -2232,6 +2232,7 @@ impl Engine {
             game_systems,
         );
         crate::patterns::report_unrun_patterns(self.driver.world_mut(), game_systems);
+        crate::melee::report_unrun_melee(self.driver.world_mut(), game_systems);
         crate::projectiles::report_unrun_step(self.driver.world_mut(), game_systems);
         crate::fonts::report_font_faults(self.driver.world_mut());
         crate::localization::report_unopted_keys(self.driver.world_mut());

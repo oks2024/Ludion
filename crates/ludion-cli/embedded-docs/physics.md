@@ -214,3 +214,4 @@ its `Collider` changes, reported once per offender. Rapier mapping: `ludion devd
 - `ludion docs physics-time-scale` — `scale_time`, `freeze`, hit-stop.
 - `ludion docs physics-scale` — the gated scales, the horde shape, `L4034`.
 - `ludion docs projectiles` — pooled 3D shots swept against physics and the `spatial3d` index.
+- `ludion docs melee-hit-shapes` — a weapon shape swept along an arc, each target struck once per swing.

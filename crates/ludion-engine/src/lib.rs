@@ -84,6 +84,7 @@ pub mod live;
 mod load_observer;
 pub mod localization;
 pub mod manifest;
+mod melee;
 mod mesh_asset;
 mod mesh_check;
 pub mod model_sheet;
@@ -279,6 +280,10 @@ pub use ludion_scene::{
     PathDocument, PathFrame, PathInterpolation, PathMetric, PathSampler, check_path,
 };
 pub use ludion_sim::WorldHash;
+pub use melee::{
+    MELEE_MAX_SUBSTEPS, MeleeArc, MeleeFrame, MeleeHit, MeleePose, MeleeSweep, MeleeSwing,
+    MeleeSwingState, arc_local_pose, local_pose, melee_step, sweep_tick,
+};
 pub use mesh_check::scene_mesh_asset_diagnostics;
 pub use model_sheet::{
     BlendSweepSpec, ClipCrossfade, ClipOutcome, CrossfadeSpec, DEFAULT_CROSSFADE_PHASES, IkSpec,

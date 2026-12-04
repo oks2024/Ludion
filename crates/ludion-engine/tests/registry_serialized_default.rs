@@ -25,6 +25,14 @@ fn fixtures(name: &str) -> Vec<Value> {
         "PoseBlend" => vec![json!({ "pose": "a", "weight": 0.0 })],
         "ParentJoint" => vec![json!({ "joint": "j" })],
         "IgnoreCollisions" => vec![json!({ "with": [entity_ref()] })],
+        "MeleeSwing" => vec![json!({
+            "shape": { "sphere": { "radius": 0.5 } },
+            "pose": { "arc": { "from_deg": -90.0, "to_deg": 90.0, "ticks": 4 } },
+        })],
+        "MeleeSwingState" => vec![
+            json!({}),
+            json!({ "struck": [{ "entity": entity_ref(), "fraction": 0.5 }], "new_hits": 1 }),
+        ],
         "NavBlocker" => vec![
             json!({}),
             json!({ "shape": { "box": { "half_extents": half3 } } }),

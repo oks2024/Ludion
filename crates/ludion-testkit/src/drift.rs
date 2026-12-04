@@ -86,6 +86,10 @@ fn probe_seed(name: &str) -> Value {
         }),
         "NoiseZone" => json!({ "shape": { "sphere": { "radius": 1.0 } } }),
         "AudioZone" => json!({ "shape": { "sphere": { "radius": 1.0 } } }),
+        "MeleeSwing" => json!({
+            "shape": { "sphere": { "radius": 1.0 } },
+            "pose": { "arc": { "from_deg": 0.0, "to_deg": 0.0, "ticks": 1 } },
+        }),
         "PairedAction" => json!({
             "document": "d", "action": "a", "role": "r",
             "reference": { "index": 0, "generation": 0 }, "started": 0,

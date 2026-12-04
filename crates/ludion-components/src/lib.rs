@@ -45,6 +45,7 @@ pub mod ground_marker_profile;
 pub mod ik_targets;
 pub mod lane;
 pub mod light_exposure;
+pub mod melee;
 pub mod mesh_blend;
 pub mod nav_avoid;
 pub mod nav_blocker;
@@ -83,6 +84,7 @@ pub use ground_marker_profile::{MAX_OUTER_PROFILE, OuterProfile};
 pub use ik_targets::{IkTarget, IkTargets, fade_ik_target, ik_target_weight, ik_target_weight_at};
 pub use lane::{LaneConstraint, LaneEnds};
 pub use light_exposure::{Combine, Facing, LightExposure, MAX_EXPOSURE_POINTS};
+pub use melee::{MeleeArc, MeleeHit, MeleePose, MeleeSwing, MeleeSwingState};
 pub use mesh_blend::{BlendDepth, MeshBlend};
 pub use nav_avoid::{NAV_AVOIDANCE_MAX_NEIGHBORS, NavAvoidance, NavObstacle, NavObstacleState};
 pub use nav_blocker::{NavBlocker, NavBlockerMode, NavBlockerShape};
@@ -7420,6 +7422,14 @@ pub fn builtin_registry() -> Registry {
     registry
         .register::<RainOccluder>("RainOccluder")
         .expect("unique");
+    // A melee swing and its engine-written progress, appended after `RainOccluder`: read and
+    // written by the game-scheduled `melee_step`.
+    registry
+        .register_validated::<MeleeSwing>("MeleeSwing")
+        .expect("unique");
+    registry
+        .register::<MeleeSwingState>("MeleeSwingState")
+        .expect("unique");
     // Read only by a sim system: physics, path_follow, camera_rig, pose_blend.
     for name in SIM_ONLY_COMPONENTS {
         registry.mark_sim_only(name).expect("registered above");
@@ -7986,12 +7996,14 @@ mod tests {
                 "SubtitleView",
                 "PostProfile",
                 "RainOccluder",
+                "MeleeSwing",
+                "MeleeSwingState",
             ]
         );
         assert_eq!(
             registry.len(),
-            97,
-            "appending `RainOccluder` grows the registry to 97"
+            99,
+            "appending `MeleeSwing` and `MeleeSwingState` grows the registry to 99"
         );
     }
 
@@ -12766,6 +12778,14 @@ entities:
             ),
             (
                 "Collider",
+                vec![
+                    "/shape/compound/parts/*/shape/mesh/path".into(),
+                    "/shape/mesh/path".into(),
+                ],
+            ),
+            // Inherited from `Shape`; a `MeleeSwing` mesh shape is rejected as `L1762`.
+            (
+                "MeleeSwing",
                 vec![
                     "/shape/compound/parts/*/shape/mesh/path".into(),
                     "/shape/mesh/path".into(),

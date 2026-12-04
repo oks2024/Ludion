@@ -5111,6 +5111,650 @@
       }
     }
   },
+  "MeleeSwing": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "MeleeSwing",
+    "description": "A melee swing in progress: the weapon `shape` the engine's `melee_step` sweeps through the\nattacker's pose every tick, reporting each struck entity once per [`swing`](MeleeSwing::swing).\n\nInserting it starts a swing (even under the id of the swing it replaces), changing `swing`\nrestarts it, removing it stops it. The shape sits\nat `offset` with orientation `rotation` in the pose frame at angle 0; the [`pose`](MeleeSwing::pose)\nmoves that frame relative to the attacker's world transform.\n\n```yaml\nMeleeSwing:\n  swing: 1\n  shape:\n    capsule: { half_height: 0.6, radius: 0.1 }\n  offset: [0.0, 1.0, 1.0]\n  rotation: [90.0, 0.0, 0.0]\n  pose:\n    arc: { from_deg: -90.0, to_deg: 90.0, ticks: 6 }\n  include: [enemy]\n```",
+    "type": "object",
+    "properties": {
+      "swing": {
+        "description": "The swing id; a change restarts the swing and forgets who it struck (default `0`).",
+        "type": "integer",
+        "format": "uint32",
+        "minimum": 0,
+        "default": 0
+      },
+      "shape": {
+        "description": "The weapon shape: `sphere`, `box`, `capsule` or `cylinder` only.",
+        "$ref": "#/$defs/Shape"
+      },
+      "offset": {
+        "description": "The shape's centre in the pose frame at angle 0, in metres (default `[0, 0, 0]`).",
+        "type": "array",
+        "items": {
+          "type": "number",
+          "format": "float"
+        },
+        "minItems": 3,
+        "maxItems": 3,
+        "default": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "rotation": {
+        "description": "The shape's orientation in that frame: Euler XYZ in degrees, as `Transform` (default\n`[0, 0, 0]`).",
+        "type": "array",
+        "items": {
+          "type": "number",
+          "format": "float"
+        },
+        "minItems": 3,
+        "maxItems": 3,
+        "default": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "pose": {
+        "description": "Where the pose frame is at each moment of the swing.",
+        "$ref": "#/$defs/MeleePose"
+      },
+      "include": {
+        "description": "When non-empty, only colliders on these layers are struck (default `[]`: every layer).",
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "default": []
+      },
+      "ignore": {
+        "description": "Colliders on these layers are never struck (default `[]`).",
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "default": []
+      },
+      "sensors": {
+        "description": "Whether sensor colliders can be struck too (default `false`: solid colliders only).",
+        "type": "boolean"
+      },
+      "started": {
+        "description": "Engine-written by `melee_step` once the swing has started; leave it `false` when building\na swing. A swing inserted with `false` always starts fresh, even under a running id.",
+        "type": "boolean"
+      }
+    },
+    "additionalProperties": false,
+    "required": [
+      "shape",
+      "pose"
+    ],
+    "$defs": {
+      "Shape": {
+        "description": "A collision shape, in-plane (2D, on [`Plane`](crate::Plane); x/z by default) or 3D.\n\nSerialized with serde's external tagging (a one-key map whose key is the snake_case variant\nname), mirroring the engine's `MeshSource`:\n\n```yaml\nshape:\n  circle:\n    radius: 0.5\nshape:\n  aabb:\n    half_extents:\n      - 0.5\n      - 0.5\nshape:\n  sphere:\n    radius: 0.5\nshape:\n  box:\n    half_extents:\n      - 0.5\n      - 0.5\n      - 0.5\nshape:\n  capsule:\n    half_height: 0.5\n    radius: 0.25\nshape:\n  cylinder:\n    half_height: 0.5\n    radius: 0.25\nshape:\n  convex:\n    points:\n      - [0.0, 0.0, 0.0]\n      - [1.0, 0.0, 0.0]\n      - [0.0, 1.0, 0.0]\n      - [0.0, 0.0, 1.0]\nshape:\n  heightfield:\n    rows: 2\n    cols: 2\n    heights: [0.0, 0.0, 0.0, 0.0]\n    scale: [1.0, 1.0, 1.0]\nshape:\n  compound:\n    parts:\n      - shape:\n          box:\n            half_extents: [0.5, 0.5, 0.5]\n      - shape:\n          sphere:\n            radius: 0.25\n        translation: [0.0, -0.75, 0.0]\n        rotation: [0.0, 0.0, 0.0]   # Euler XYZ, degrees\n```\n\n`circle` and `aabb` are the in-plane forms — `half_extents` is a 2-vector on the two in-plane\naxes, there is no off-plane extent, because `ludion-spatial`'s own collision is 2D\n([`spatial::rebuild`](crate::spatial::rebuild) indexes only these two). `sphere`, `box`,\n`capsule`, `cylinder` (axis along up, like `capsule`), `convex` (hand-authored points, or the\n8-corner part-bounds box `switch_to_ragdoll` writes; no hull generator), `heightfield`,\n`compound` and `mesh` are 3D shapes for `ludion-physics`'s rigid bodies\n([`is_3d`](Shape::is_3d)); `ludion-spatial` carries them as pure data and never queries against\nthem itself. Every size must be a strictly positive, finite number as an `f32` (`L1116`; a\nnegative one is additionally rejected by the schema as `L1014`); `convex`'s `points` must\nenclose a volume (`L1181`) and `heightfield`'s `rows`/`cols`/`heights` must describe a\nconsistent grid (`L1182`). A `compound` is one body, one collider and one mass spread over its\nparts by volume, so its centre of mass may sit off the entity origin; its parts are\n`sphere`/`box`/`capsule`/`cylinder`/`convex` only, and an empty `parts`, a nested `compound`, a\n`heightfield`, `circle` or `aabb` part, or a part `translation`/`rotation` beyond `f32` range is\n`L1189`. A `mesh` is the triangles of a `kind: mesh` document at `path` (content-root relative),\nfor level geometry: `static` or `kinematic` only (`L1211` on `rigid`), a blank `path` is\n`L1212`, and a mesh is never a `compound` part.",
+        "oneOf": [
+          {
+            "description": "A circle of the given radius, centered on the collider's in-plane position.",
+            "type": "object",
+            "properties": {
+              "circle": {
+                "type": "object",
+                "properties": {
+                  "radius": {
+                    "description": "Radius in world units (must be `> 0`; default `0.5`).",
+                    "type": "number",
+                    "format": "float",
+                    "minimum": 0.0,
+                    "default": 0.5
+                  }
+                }
+              }
+            },
+            "required": [
+              "circle"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "description": "An axis-aligned box with half-extents on the two in-plane axes ([`Plane`](crate::Plane);\nx/z by default) about the collider's position.",
+            "type": "object",
+            "properties": {
+              "aabb": {
+                "type": "object",
+                "properties": {
+                  "half_extents": {
+                    "description": "Half-extents on the two in-plane axes, in world units (each must be `> 0`; default\n`[0.5, 0.5]`).",
+                    "type": "array",
+                    "items": {
+                      "type": "number",
+                      "format": "float"
+                    },
+                    "minItems": 2,
+                    "maxItems": 2,
+                    "default": [
+                      0.5,
+                      0.5
+                    ]
+                  }
+                }
+              }
+            },
+            "required": [
+              "aabb"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "description": "A 3D sphere of the given radius, centered on the collider's position.",
+            "type": "object",
+            "properties": {
+              "sphere": {
+                "type": "object",
+                "properties": {
+                  "radius": {
+                    "description": "Radius in world units (must be `> 0`; default `0.5`).",
+                    "type": "number",
+                    "format": "float",
+                    "minimum": 0.0,
+                    "default": 0.5
+                  }
+                }
+              }
+            },
+            "required": [
+              "sphere"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "description": "An axis-aligned 3D box with half-extents on all three axes about the collider's position.",
+            "type": "object",
+            "properties": {
+              "box": {
+                "type": "object",
+                "properties": {
+                  "half_extents": {
+                    "description": "Half-extents on all three axes, in world units (each must be `> 0`; default\n`[0.5, 0.5, 0.5]`).",
+                    "type": "array",
+                    "items": {
+                      "type": "number",
+                      "format": "float"
+                    },
+                    "minItems": 3,
+                    "maxItems": 3,
+                    "default": [
+                      0.5,
+                      0.5,
+                      0.5
+                    ]
+                  }
+                }
+              }
+            },
+            "required": [
+              "box"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "description": "A capsule: a cylinder of `half_height` capped with hemispheres of `radius`, its axis along\nthe collider's up axis.",
+            "type": "object",
+            "properties": {
+              "capsule": {
+                "type": "object",
+                "properties": {
+                  "half_height": {
+                    "description": "Half the cylinder segment's length, in world units, excluding the end caps (must be\n`> 0`; default `0.5`).",
+                    "type": "number",
+                    "format": "float",
+                    "minimum": 0.0,
+                    "default": 0.5
+                  },
+                  "radius": {
+                    "description": "The cap and cylinder radius, in world units (must be `> 0`; default `0.5`).",
+                    "type": "number",
+                    "format": "float",
+                    "minimum": 0.0,
+                    "default": 0.5
+                  }
+                }
+              }
+            },
+            "required": [
+              "capsule"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "description": "A cylinder: flat ends of `radius`, `2 * half_height` long, its axis along the collider's up\naxis.",
+            "type": "object",
+            "properties": {
+              "cylinder": {
+                "type": "object",
+                "properties": {
+                  "half_height": {
+                    "description": "Half the cylinder's length, in world units (must be `> 0`; default `0.5`).",
+                    "type": "number",
+                    "format": "float",
+                    "minimum": 0.0,
+                    "default": 0.5
+                  },
+                  "radius": {
+                    "description": "The end-cap radius, in world units (must be `> 0`; default `0.5`).",
+                    "type": "number",
+                    "format": "float",
+                    "minimum": 0.0,
+                    "default": 0.5
+                  }
+                }
+              }
+            },
+            "required": [
+              "cylinder"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "description": "A convex hull over `points` — hand-authored scene data, or the 8-corner part-bounds box\n`switch_to_ragdoll` writes; no hull generator.",
+            "type": "object",
+            "properties": {
+              "convex": {
+                "type": "object",
+                "properties": {
+                  "points": {
+                    "description": "The hull's points, in the collider's local space.",
+                    "type": "array",
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "number",
+                        "format": "float"
+                      },
+                      "minItems": 3,
+                      "maxItems": 3
+                    },
+                    "default": []
+                  }
+                }
+              }
+            },
+            "required": [
+              "convex"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "description": "A regular grid of heights, `rows` by `cols`, scaled by `scale`.",
+            "type": "object",
+            "properties": {
+              "heightfield": {
+                "type": "object",
+                "properties": {
+                  "rows": {
+                    "description": "The number of rows in the height grid.",
+                    "type": "integer",
+                    "format": "uint32",
+                    "minimum": 0,
+                    "default": 0
+                  },
+                  "cols": {
+                    "description": "The number of columns in the height grid.",
+                    "type": "integer",
+                    "format": "uint32",
+                    "minimum": 0,
+                    "default": 0
+                  },
+                  "heights": {
+                    "description": "The grid's heights, row-major, `rows * cols` of them.",
+                    "type": "array",
+                    "items": {
+                      "type": "number",
+                      "format": "float"
+                    },
+                    "default": []
+                  },
+                  "scale": {
+                    "description": "Per-axis scale applied to the grid (each must be `> 0`; default `[1.0, 1.0, 1.0]`).",
+                    "type": "array",
+                    "items": {
+                      "type": "number",
+                      "format": "float"
+                    },
+                    "minItems": 3,
+                    "maxItems": 3,
+                    "default": [
+                      1.0,
+                      1.0,
+                      1.0
+                    ]
+                  }
+                }
+              }
+            },
+            "required": [
+              "heightfield"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "description": "Several shapes rigidly joined into one collider: one body, one mass (spread over the parts\nby volume), a centre of mass that comes from the geometry.",
+            "type": "object",
+            "properties": {
+              "compound": {
+                "type": "object",
+                "properties": {
+                  "parts": {
+                    "description": "The parts, in authored order (at least one; no nested `compound`, `heightfield`,\n`mesh`, `circle` or `aabb`).",
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/$defs/CompoundPart"
+                    },
+                    "default": []
+                  }
+                }
+              }
+            },
+            "required": [
+              "compound"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "description": "The triangles of a `kind: mesh` document, for level geometry: a trimesh with its internal\nedges fixed, on a `static` or `kinematic` body only (`L1211` on `rigid`).\n\n```yaml\n- Collider:\n    shape:\n      mesh:\n        path: meshes/floor.mesh.yaml\n    body: static\n```",
+            "type": "object",
+            "properties": {
+              "mesh": {
+                "type": "object",
+                "properties": {
+                  "path": {
+                    "description": "The mesh document, relative to the content root (the same path as `Mesh.shape: { asset }`).",
+                    "type": "string",
+                    "x-asset-path": true,
+                    "default": ""
+                  }
+                }
+              }
+            },
+            "required": [
+              "mesh"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "CompoundPart": {
+        "description": "One part of a [`Shape::Compound`]: a shape placed relative to the collider's origin.",
+        "type": "object",
+        "properties": {
+          "shape": {
+            "description": "The part's shape: `sphere`, `box`, `capsule`, `cylinder` or `convex` (never a `mesh`).",
+            "$ref": "#/$defs/Shape"
+          },
+          "translation": {
+            "description": "The part's offset from the collider's origin, in the collider's local space (default\n`[0, 0, 0]`).",
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "float"
+            },
+            "minItems": 3,
+            "maxItems": 3,
+            "default": [
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          "rotation": {
+            "description": "The part's rotation: Euler XYZ in degrees, as `Transform` (default `[0, 0, 0]`).",
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "float"
+            },
+            "minItems": 3,
+            "maxItems": 3,
+            "default": [
+              0.0,
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "required": [
+          "shape"
+        ]
+      },
+      "MeleePose": {
+        "description": "Where a [`MeleeSwing`]'s pose frame is during the swing.\n\n**Every variant carries a doc comment** so `schemars` emits the `oneOf` a schema-driven form\nrenders as a choice.",
+        "oneOf": [
+          {
+            "description": "A hand-authored arc: the frame turns about `axis` through `pivot`, from `from_deg` to\n`to_deg`, linearly over `ticks`.",
+            "type": "object",
+            "properties": {
+              "arc": {
+                "$ref": "#/$defs/MeleeArc"
+              }
+            },
+            "required": [
+              "arc"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "MeleeArc": {
+        "description": "A hand-authored swing arc in the attacker's local space.",
+        "type": "object",
+        "properties": {
+          "from_deg": {
+            "description": "The angle at the swing's start, in degrees.",
+            "type": "number",
+            "format": "float"
+          },
+          "to_deg": {
+            "description": "The angle at the swing's end, in degrees.",
+            "type": "number",
+            "format": "float"
+          },
+          "ticks": {
+            "description": "The swing's length in ticks (at least 1); the angle is linear in swing time.",
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "axis": {
+            "description": "The turn axis in the attacker's local space; normalised at use (default `[0, 1, 0]`).",
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "float"
+            },
+            "minItems": 3,
+            "maxItems": 3,
+            "default": [
+              0.0,
+              1.0,
+              0.0
+            ]
+          },
+          "pivot": {
+            "description": "The point the frame turns about, in the attacker's local space (default `[0, 0, 0]`).",
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "float"
+            },
+            "minItems": 3,
+            "maxItems": 3,
+            "default": [
+              0.0,
+              0.0,
+              0.0
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "from_deg",
+          "to_deg",
+          "ticks"
+        ]
+      }
+    }
+  },
+  "MeleeSwingState": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "MeleeSwingState",
+    "description": "What `melee_step` writes beside a [`MeleeSwing`]: the swing's progress and who it struck.\nEngine-written; a game reads it.",
+    "type": "object",
+    "properties": {
+      "swing": {
+        "description": "The swing id this state belongs to.",
+        "type": "integer",
+        "format": "uint32",
+        "minimum": 0,
+        "default": 0
+      },
+      "elapsed": {
+        "description": "Swing time in ticks, fractional under a game time scale.",
+        "type": "number",
+        "format": "float",
+        "default": 0.0
+      },
+      "attacker_translation": {
+        "description": "The attacker's world translation at the last tick.",
+        "type": "array",
+        "items": {
+          "type": "number",
+          "format": "float"
+        },
+        "minItems": 3,
+        "maxItems": 3,
+        "default": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "attacker_rotation": {
+        "description": "The attacker's world rotation (`[x, y, z, w]`) at the last tick.",
+        "type": "array",
+        "items": {
+          "type": "number",
+          "format": "float"
+        },
+        "minItems": 4,
+        "maxItems": 4,
+        "default": [
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "struck": {
+        "description": "Every entity this swing struck, in report order.",
+        "type": "array",
+        "items": {
+          "$ref": "#/$defs/MeleeHit"
+        },
+        "x-entity-ref-collection": true,
+        "default": []
+      },
+      "new_hits": {
+        "description": "How many entries at the end of `struck` were struck this tick.",
+        "type": "integer",
+        "format": "uint32",
+        "minimum": 0,
+        "default": 0
+      },
+      "faulted": {
+        "description": "Whether an `L4394` was reported for this swing; it then sweeps nothing.",
+        "type": "boolean",
+        "default": false
+      },
+      "started_frame": {
+        "description": "The sim frame this start of the swing began on; part of its diagnostic keys.",
+        "type": "integer",
+        "format": "uint64",
+        "minimum": 0,
+        "default": 0
+      }
+    },
+    "$defs": {
+      "MeleeHit": {
+        "description": "One entity a swing struck.",
+        "type": "object",
+        "properties": {
+          "entity": {
+            "description": "The struck entity; `None` once it is gone from a saved and reloaded world (a snapshot\nrestore keeps the dead id, which no longer resolves).",
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "index": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "generation": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "index",
+              "generation"
+            ],
+            "x-entity-ref": {
+              "allow_self": false
+            },
+            "default": null
+          },
+          "fraction": {
+            "description": "Where along that tick's sweep the contact happened, from 0 to 1.",
+            "type": "number",
+            "format": "float",
+            "default": 0.0
+          },
+          "point": {
+            "description": "The contact point in world space.",
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "float"
+            },
+            "minItems": 3,
+            "maxItems": 3,
+            "default": [
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          "normal": {
+            "description": "The contact normal in world space.",
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "float"
+            },
+            "minItems": 3,
+            "maxItems": 3,
+            "default": [
+              0.0,
+              0.0,
+              0.0
+            ]
+          }
+        }
+      }
+    }
+  },
   "Mesh": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Mesh",
