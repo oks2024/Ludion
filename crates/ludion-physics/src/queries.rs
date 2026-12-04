@@ -13,6 +13,7 @@ use rapier3d::prelude::{
 };
 
 use crate::motor::Gather;
+use crate::motor::sweep::{Target, target};
 use crate::surface_tag::SurfaceId;
 use crate::sweep::SweepFilter;
 use crate::world::{
@@ -499,11 +500,13 @@ impl PhysicsWorld {
             max_distance,
             &filter,
             None,
+            false,
         )
     }
 
     /// [`shape_cast`](PhysicsWorld::shape_cast) past the input checks and the layer names: builds
-    /// `shape` and casts it with the resolved `filter`.
+    /// `shape` and casts it with the resolved `filter`; `clip_large_boxes` as in
+    /// [`shape_hits`](PhysicsWorld::shape_hits).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn shape_cast_resolved(
         &self,
@@ -514,6 +517,7 @@ impl PhysicsWorld {
         max_distance: f32,
         filter: &SweepFilter,
         gather: Option<&Gather>,
+        clip_large_boxes: bool,
     ) -> Result<Vec<QueryHit>, PhysicsError> {
         let built = self.query_shape(shape)?;
         Ok(self.shape_hits(
@@ -524,12 +528,15 @@ impl PhysicsWorld {
             max_distance,
             filter,
             gather,
+            clip_large_boxes,
         ))
     }
 
     /// [`shape_cast`](PhysicsWorld::shape_cast) past the input checks, with the filter resolved,
     /// `unit_dir` normalized and `query_shape` already built (a motor builds each of its capsules
-    /// once per solve).
+    /// once per solve). `clip_large_boxes` casts against only the part of a large cuboid near the
+    /// sweep ([`motor::sweep::target`](crate::motor::sweep::target)), as the motor's casts and its
+    /// prop-push casts do; a hit on a clip face (a deep overlap) is redone against the whole box.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn shape_hits(
         &self,
@@ -540,6 +547,7 @@ impl PhysicsWorld {
         max_distance: f32,
         filter: &SweepFilter,
         gather: Option<&Gather>,
+        clip_large_boxes: bool,
     ) -> Vec<QueryHit> {
         let start = to_pose(translation, rotation);
         let end = to_pose(advance(translation, unit_dir, max_distance), rotation);
@@ -554,17 +562,39 @@ impl PhysicsWorld {
             if filter.drops(self, entity, collider) {
                 return;
             }
-            let pose = collider.position();
-            let Ok(Some(hit)) = pipeline.dispatcher.cast_shapes(
-                &pose.inv_mul(&start),
-                pose.rotation.inverse() * to_vector(unit_dir),
-                collider.shape(),
-                query_shape,
-                options,
-            ) else {
+            let target = if clip_large_boxes {
+                target(collider, &swept)
+            } else {
+                Target::Whole(collider.shape(), *collider.position())
+            };
+            if let Target::Clear = target {
+                return;
+            }
+            let query = |target: &Target| {
+                let pose = target.pose();
+                let hit = pipeline
+                    .dispatcher
+                    .cast_shapes(
+                        &pose.inv_mul(&start),
+                        pose.rotation.inverse() * to_vector(unit_dir),
+                        target.shape(),
+                        query_shape,
+                        options,
+                    )
+                    .ok()
+                    .flatten()?;
+                Some((pose, hit))
+            };
+            let Some((pose, hit)) = query(&target).and_then(|(pose, hit)| {
+                if target.on_clip_face(hit.witness1) {
+                    query(&Target::Whole(collider.shape(), *collider.position()))
+                } else {
+                    Some((pose, hit))
+                }
+            }) else {
                 return;
             };
-            let hit = hit.transform1_by(pose);
+            let hit = hit.transform1_by(&pose);
             let point = from_vector(hit.witness1);
             hits.push(QueryHit {
                 entity,
@@ -819,6 +849,7 @@ impl ShapeQueries<'_> {
             max_distance,
             &self.filter,
             Some(&self.gather),
+            false,
         ))
     }
 

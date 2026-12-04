@@ -317,9 +317,6 @@ pub const MOST_FIGHTERS: usize = 450;
 pub const MOST_IN_VIEW: usize = 650;
 /// A marching soldier that walks [`MARCH_MIN`] or less while the fighters are watched has stalled.
 pub const MARCH_MIN: f32 = 0.5;
-/// The stalls allowed: with motors, a few marchers stop for about 100-170 ticks while steered at
-/// full speed, and `move_characters` reports no error and no wall for them. The cause is not known.
-const MOST_STALLS: usize = 10;
 /// How far most marching soldiers must walk while the fighters are watched.
 const MARCH_FAR: f32 = 3.0;
 const MOST_MARCHERS: usize = 1350;
@@ -520,9 +517,9 @@ fn the_fighters_fight_in_view_while_the_rest_march() {
         marchers.len()
     );
     assert!(
-        idle.len() <= MOST_STALLS,
-        "{} of {} marching soldiers walked {MARCH_MIN} m or less in {FIGHT_WATCH} ticks, over \
-         {MOST_STALLS} (first: {:?})",
+        idle.is_empty(),
+        "{} of {} marching soldiers walked {MARCH_MIN} m or less in {FIGHT_WATCH} ticks; a \
+         marcher steered at full speed never stops (first: {:?})",
         idle.len(),
         marchers.len(),
         &idle[..idle.len().min(8)]

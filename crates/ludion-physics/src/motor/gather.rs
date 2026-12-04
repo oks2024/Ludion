@@ -339,9 +339,11 @@ mod tests {
             let identity = [0.0, 0.0, 0.0, 1.0];
 
             let hits = |g: Option<&Gather>| {
-                physics.shape_hits(&*shape, at, identity, direction, length, &filter, g)
+                physics.shape_hits(&*shape, at, identity, direction, length, &filter, g, true)
             };
-            let swept = physics.shape_hits(&*shape, at, identity, direction, length, &filter, None);
+            let swept = physics.shape_hits(
+                &*shape, at, identity, direction, length, &filter, None, true,
+            );
             assert_eq!(bits(&hits(Some(&gather))), bits(&swept));
 
             let rays = physics.ray_hits(at, direction, length, &filter, Some(&gather));

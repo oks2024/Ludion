@@ -13,7 +13,7 @@ mod resize;
 mod shape;
 mod surface;
 mod suspend;
-mod sweep;
+pub(crate) mod sweep;
 mod turn;
 
 pub use batch::move_characters;

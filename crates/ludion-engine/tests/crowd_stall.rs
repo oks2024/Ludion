@@ -1,6 +1,7 @@
-//! The motor stall check: whether the marchers that stop in the crowd fight stop again in a small
-//! scene, and which one change makes a stall appear or disappear. It reports what each run showed;
-//! it changes no engine code.
+//! The motor stall check: whether any marcher stops in the crowd fight or in a small scene, and
+//! what each run showed. Parry's capsule-versus-cuboid answers lose precision on a large box, so
+//! the motor's queries clip a cuboid over 16 m half-extent to the part near the capsule;
+//! `crowd_stall_one_motor_walks` holds the first stalled pose walking.
 //!
 //! - **One soldier.** Runs the crowd fight (`CrowdConfig::check(Motors::All).fighting()`) for 1,400
 //!   ticks and finds every marcher that walks 0.5 m or less in some 96-tick window from tick 100.
@@ -584,7 +585,7 @@ fn bits(v: [f32; 3]) -> Vec<String> {
 fn crowd_stall_check() {
     let release = !cfg!(debug_assertions);
     println!(
-        "crowd stall check ({}); not a pass check, and it names no cause",
+        "crowd stall check ({}); not a pass check",
         if release {
             "release"
         } else {
@@ -689,7 +690,7 @@ fn crowd_stall_check() {
         "schema_version": SCHEMA_VERSION,
         "os": os,
         "build": if release { "release" } else { "debug" },
-        "status": "separate from the pass check; reports what each run showed, names no cause",
+        "status": "separate from the pass check; reports what each run showed",
         "stall_rule": format!("{MARCH_MIN} m or less in some {FIGHT_WATCH}-tick window"),
         "crowd": {
             "config": "check(All).fighting()",
@@ -725,12 +726,12 @@ const STALL_AT: [u32; 3] = [0x4293_57ed, 0x3c23_d68e, 0x4243_42bb];
 const STALL_YAW: u32 = 0xc333_4120;
 const STALL_MOVE: [u32; 3] = [0x3a63_2554, 0xbdcc_cccd, 0x3d88_8595];
 
-/// One motor on the crowd's floor at the first stalled marcher's spot, with a default motor state,
-/// is asked every tick for that marcher's displacement (about 4 m/s, 0.1 m down). It moves 0 m in
-/// 120 ticks: each `MoveReport` says grounded, no wall, not stuck, `moved` zero on x and z.
+/// One motor on the crowd's 512 m box floor at the first stalled marcher's spot, with a default
+/// motor state, is asked every tick for that marcher's displacement (about 4 m/s, 0.1 m down). It
+/// walks the full 8 m in 120 ticks, past the large-cuboid query error the motor's clip guards
+/// against.
 #[test]
-#[ignore = "shows the stall; run with the stall check (see the module docs)"]
-fn crowd_stall_one_motor_stands_still() {
+fn crowd_stall_one_motor_walks() {
     let saved = Saved {
         id: EntityId::new(0, 0),
         window: 0,
@@ -746,7 +747,7 @@ fn crowd_stall_one_motor_stands_still() {
     let r = replay(&saved, false, Floor::Box, PUSH, SPEED);
     let moved: f32 = r.steps.iter().sum();
     assert!(
-        moved <= MARCH_MIN,
-        "the motor walked {moved} m in {REPLAY_TICKS} ticks: the stall no longer shows"
+        moved >= 7.5,
+        "the motor walked {moved} m of 8 in {REPLAY_TICKS} ticks: it stalls on the large box floor"
     );
 }
