@@ -3,7 +3,10 @@
 mod common;
 
 use common::*;
-use ludion_nav::{FlowField, NEIGHBORS, NavGrid, NodeId};
+use ludion_nav::{
+    Clearance, CoarseScratch, ColumnSource, FloorSample, FlowField, NEIGHBORS, NavGrid, NavOverlay,
+    NodeId, PathOptions, PathStatus, SectorGraph,
+};
 
 /// 8x1 strip: flat at 0 for i<2, a 30° ramp over i=2..6 rising 2.3 m total, flat at 2.3 for i>=6.
 fn ramp_source() -> impl ludion_nav::ColumnSource {
@@ -120,4 +123,139 @@ fn rebuild_region_equals_a_fresh_build() {
     assert!(grid.generation() > before);
     assert_same(&grid, &NavGrid::build(params(6, 6), &src));
     assert_eq!(grid.node_count(), 35);
+}
+
+/// Map A of the build-stamp cases: open ground split by a wall with a gap.
+fn map_a(i: u32, j: u32, out: &mut Vec<FloorSample>) {
+    if !(i == 20 && j < 40) {
+        out.push(flat(0.0));
+    }
+}
+
+/// Map B: another wall, and a deck that changes the node count.
+fn map_b(i: u32, j: u32, out: &mut Vec<FloorSample>) {
+    if j == 30 && i > 8 {
+        return;
+    }
+    out.push(flat(0.0));
+    if (40..=45).contains(&i) && (5..=10).contains(&j) {
+        out.push(flat(3.0));
+    }
+}
+
+/// `src` with every column of `cells` emptied.
+fn without(
+    src: fn(u32, u32, &mut Vec<FloorSample>),
+    cells: ([u32; 2], [u32; 2]),
+) -> impl ColumnSource {
+    FnSource(move |i, j, out| {
+        let (min, max) = cells;
+        if !(min[0] <= i && i <= max[0] && min[1] <= j && j <= max[1]) {
+            src(i, j, out);
+        }
+    })
+}
+
+/// Updates clearance and sector graph built on another grid to `grid` and checks both equal a fresh
+/// computation on `grid`, and that the stale graph refused to plan before the update.
+fn check_layers_follow(c: &mut Clearance, g: &mut SectorGraph, grid: &NavGrid) {
+    let from = grid.node_at(at(2, 2, 0.0)).unwrap();
+    let to = grid.node_at(at(60, 60, 0.0)).unwrap();
+    let (opts, mut scratch) = (PathOptions::default(), CoarseScratch::default());
+    let stale = g.plan(grid, from, to, &opts, &mut scratch);
+    assert_eq!((stale.status, stale.expanded), (PathStatus::Unreachable, 0));
+    assert!(
+        !c.update(grid),
+        "another grid's clearance is recomputed in full"
+    );
+    assert!(!g.update(grid), "another grid's graph is rebuilt in full");
+    assert_eq!(*c, Clearance::compute(grid, 8));
+    assert_eq!(*g, SectorGraph::build(grid, 16));
+    assert_eq!((c.stamp(), g.stamp()), (grid.stamp(), grid.stamp()));
+    let plan = g.plan(grid, from, to, &opts, &mut scratch);
+    assert_eq!(plan.status, PathStatus::Complete);
+}
+
+#[test]
+fn layers_built_on_one_grid_recompute_in_full_on_a_freshly_built_other_grid() {
+    let a = NavGrid::build(params(64, 64), &FnSource(map_a));
+    let (mut c, mut g) = (Clearance::compute(&a, 8), SectorGraph::build(&a, 16));
+    let b = NavGrid::build(params(64, 64), &FnSource(map_b));
+    assert_eq!(a.generation(), b.generation());
+    assert_ne!(a.stamp(), b.stamp());
+    check_layers_follow(&mut c, &mut g, &b);
+}
+
+#[test]
+fn layers_recompute_in_full_on_another_grid_edited_to_their_generation() {
+    // Layers at generation 1 against a grid at 2, and at 2 against a grid at 2.
+    for edits_on_a in [0, 1] {
+        let mut a = NavGrid::build(params(64, 64), &FnSource(map_a));
+        let (mut c, mut g) = (Clearance::compute(&a, 8), SectorGraph::build(&a, 16));
+        if edits_on_a == 1 {
+            let wall = ([30, 10], [30, 20]);
+            a.rebuild_region(&without(map_a, wall), wall.0, wall.1);
+            assert!(c.update(&a) && g.update(&a));
+        }
+        let mut b = NavGrid::build(params(64, 64), &FnSource(map_b));
+        let wall = ([50, 40], [50, 50]);
+        b.rebuild_region(&without(map_b, wall), wall.0, wall.1);
+        assert_eq!(b.generation(), 2);
+        assert_ne!(a.stamp(), b.stamp());
+        check_layers_follow(&mut c, &mut g, &b);
+    }
+}
+
+#[test]
+fn a_box_rebuild_that_moves_nodes_between_columns_drops_the_overlay() {
+    let ground = |_i: u32, _j: u32, out: &mut Vec<FloorSample>| out.push(flat(0.0));
+    let mut grid = NavGrid::build(params(64, 64), &FnSource(ground));
+    // Row-major, (30, 11) lies between the column that gains a node and the one that loses it.
+    let mut overlay = NavOverlay::new(grid.node_count());
+    overlay.block(grid.node_at(at(30, 11, 0.0)).unwrap().0);
+    assert!(grid.set_overlay(Some(overlay)));
+    let mut c = Clearance::compute(&grid, 8);
+    let mut g = SectorGraph::build(&grid, 16);
+    let before = (grid.node_count(), grid.generation());
+    let edit = FnSource(|i, j, out: &mut Vec<FloorSample>| match (i, j) {
+        (10, 10) => {
+            out.push(flat(0.0));
+            out.push(flat(3.0));
+        }
+        (12, 12) => {}
+        _ => out.push(flat(0.0)),
+    });
+    grid.rebuild_region(&edit, [10, 10], [12, 12]);
+    assert_eq!(grid.node_count(), before.0, "the total node count holds");
+    assert!(
+        !grid.has_overlay(),
+        "renumbered marks are dropped, never shifted"
+    );
+    for (i, j) in [(29, 11), (30, 11), (31, 11)] {
+        assert!(!grid.is_blocked(grid.node_at(at(i, j, 0.0)).unwrap()));
+    }
+    assert_eq!(grid.generation(), before.1 + 1);
+    c.update(&grid);
+    g.update(&grid);
+    assert_eq!(c, Clearance::compute(&grid, 8));
+    assert_eq!(g, SectorGraph::build(&grid, 16));
+}
+
+#[test]
+fn a_box_rebuild_that_keeps_every_column_count_keeps_the_overlay() {
+    let ground = |_i: u32, _j: u32, out: &mut Vec<FloorSample>| out.push(flat(0.0));
+    let mut grid = NavGrid::build(params(64, 64), &FnSource(ground));
+    let mut overlay = NavOverlay::new(grid.node_count());
+    let marked = grid.node_at(at(30, 11, 0.0)).unwrap();
+    overlay.block(marked.0);
+    assert!(grid.set_overlay(Some(overlay)));
+    let raised = FnSource(|i, j, out: &mut Vec<FloorSample>| {
+        out.push(flat(if (10..=12).contains(&i) && (10..=12).contains(&j) {
+            0.2
+        } else {
+            0.0
+        }))
+    });
+    grid.rebuild_region(&raised, [10, 10], [12, 12]);
+    assert!(grid.has_overlay() && grid.is_blocked(marked));
 }

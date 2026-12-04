@@ -7,6 +7,7 @@ use std::collections::BinaryHeap;
 
 use ludion_core::math::sqrt;
 
+use crate::clearance::Clearance;
 use crate::field::FlowField;
 use crate::grid::{NEIGHBORS, NO_LINK, NavGrid, NodeId};
 use crate::links::NavLinks;
@@ -61,10 +62,10 @@ pub struct PathResult {
 
 /// An open-set entry ordered by `(f, node, g)` so pop order is fully pinned.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Open {
-    f: f32,
-    g: f32,
-    node: u32,
+pub(crate) struct Open {
+    pub(crate) f: f32,
+    pub(crate) g: f32,
+    pub(crate) node: u32,
 }
 impl Eq for Open {}
 impl Ord for Open {
@@ -82,7 +83,7 @@ impl PartialOrd for Open {
 }
 
 /// Octile distance between two nodes' columns; never exceeds the cost of any link path between them.
-fn octile(grid: &NavGrid, a: u32, b: u32) -> f32 {
+pub(crate) fn octile(grid: &NavGrid, a: u32, b: u32) -> f32 {
     let ((ai, aj), (bi, bj)) = (grid.node_column(a), grid.node_column(b));
     let dx = ai.abs_diff(bi) as f32;
     let dz = aj.abs_diff(bj) as f32;
@@ -323,6 +324,18 @@ struct WalkTrace {
 /// node's link for each step. `None` when `from` is off the grid or a point is not finite; a `to` off the
 /// grid is a walk that fails at the grid's edge.
 fn walk_trace(grid: &NavGrid, start: NodeId, from: [f32; 3], to: [f32; 3]) -> Option<WalkTrace> {
+    walk_trace_with(grid, start, from, to, |_| true)
+}
+
+/// [`walk_trace`] that also asks `accept` about each node it steps into; a `false` ends the walk like a
+/// missing link.
+fn walk_trace_with(
+    grid: &NavGrid,
+    start: NodeId,
+    from: [f32; 3],
+    to: [f32; 3],
+    mut accept: impl FnMut(NodeId) -> bool,
+) -> Option<WalkTrace> {
     if !from.iter().chain(to.iter()).all(|c| c.is_finite()) {
         return None;
     }
@@ -369,11 +382,23 @@ fn walk_trace(grid: &NavGrid, start: NodeId, from: [f32; 3], to: [f32; 3]) -> Op
                 complete: true,
             });
         }
-        let t = tx.min(tz);
-        let (mx, mz) = if tx == tz {
+        let (mut mx, mut mz) = if tx == tz {
             (true, true)
         } else {
             (tx < tz, tz < tx)
+        };
+        // Never step an axis already at its target: a corner `to` puts both crossings at t = 1, and the
+        // diagonal would skip the target cell.
+        mx &= ci != ei;
+        mz &= cj != ej;
+        if !mx && !mz {
+            mx = ci != ei;
+            mz = !mx;
+        }
+        let t = match (mx, mz) {
+            (true, false) => tx,
+            (false, true) => tz,
+            _ => tx.min(tz),
         };
         let (di, dj) = (if mx { sx } else { 0 }, if mz { sz } else { 0 });
         if mx {
@@ -394,7 +419,7 @@ fn walk_trace(grid: &NavGrid, start: NodeId, from: [f32; 3], to: [f32; 3]) -> Op
             });
         };
         // A line never walks into an `interact` region from outside: the crossing is its own leg.
-        if grid.stop_tag(next).is_some() && grid.stop_tag(node).is_none() {
+        if (grid.stop_tag(next).is_some() && grid.stop_tag(node).is_none()) || !accept(next) {
             return Some(WalkTrace {
                 node,
                 t: t.clamp(0.0, 1.0),
@@ -467,15 +492,33 @@ pub fn walkable_line(grid: &NavGrid, from: [f32; 3], to: [f32; 3]) -> bool {
 /// Reduces a node path to the waypoints a straight-line walker needs: greedily extends each leg while
 /// [`walkable_line`] holds, and always keeps the first and last node. Points are node positions.
 pub fn string_pull(grid: &NavGrid, nodes: &[NodeId]) -> Vec<[f32; 3]> {
+    pull_run(grid, nodes, None)
+}
+
+/// The greedy pull of [`string_pull`]. With `keep = Some((clearance, need))` a leg `anchor → j` is also
+/// refused when it steps into a node whose clearance is below `min(need, the raw nodes' minimum over
+/// anchor..=j)`, so a pulled leg never hugs a wall closer than the raw path did (or than `need`).
+fn pull_run(grid: &NavGrid, nodes: &[NodeId], keep: Option<(&Clearance, f32)>) -> Vec<[f32; 3]> {
     let Some(&first) = nodes.first() else {
         return Vec::new();
     };
     let last = nodes.len() - 1;
     let mut out = vec![grid.node_pos(first)];
     let (mut anchor, mut j) = (0usize, 1usize);
+    let mut raw_min = keep.map_or(0.0, |(c, _)| c.get(nodes[0]));
     while j <= last {
         let (a, b) = (grid.node_pos(nodes[anchor]), grid.node_pos(nodes[j]));
-        if walk(grid, nodes[anchor], a, b) == Some(nodes[j]) {
+        let reached = match keep {
+            None => walk(grid, nodes[anchor], a, b),
+            Some((clearance, need)) => {
+                raw_min = raw_min.min(clearance.get(nodes[j]));
+                let threshold = raw_min.min(need);
+                walk_trace_with(grid, nodes[anchor], a, b, |n| clearance.get(n) >= threshold)
+                    .filter(|w| w.complete)
+                    .map(|w| w.node)
+            }
+        };
+        if reached == Some(nodes[j]) {
             j += 1;
             continue;
         }
@@ -483,6 +526,9 @@ pub fn string_pull(grid: &NavGrid, nodes: &[NodeId]) -> Vec<[f32; 3]> {
         out.push(grid.node_pos(nodes[k]));
         anchor = k;
         j = k + 1;
+        if let Some((clearance, _)) = keep {
+            raw_min = clearance.get(nodes[k]);
+        }
     }
     if anchor != last {
         out.push(grid.node_pos(nodes[last]));
@@ -514,14 +560,24 @@ pub struct PulledPath {
 /// [`NodeMark::Stop`](crate::NodeMark::Stop) node, so a pulled leg never crosses a stop region. A link step is
 /// never also a stop. With no stop marks `links` and `points` equal [`string_pull_linked`]'s.
 pub fn string_pull_marked(grid: &NavGrid, path: &PathResult) -> PulledPath {
-    let mut splits: Vec<(usize, Option<u32>, Option<u32>)> = path
-        .links
+    pull_split(grid, &path.nodes, &path.links, None)
+}
+
+/// Splits `nodes` at each link step of `links` and at each entry into a stop region, and pulls every run
+/// with [`pull_run`].
+pub(crate) fn pull_split(
+    grid: &NavGrid,
+    nodes: &[NodeId],
+    links: &[(u32, u32)],
+    keep: Option<(&Clearance, f32)>,
+) -> PulledPath {
+    let mut splits: Vec<(usize, Option<u32>, Option<u32>)> = links
         .iter()
         .map(|&(i, t)| (i as usize, Some(t), None))
         .collect();
     if grid.has_overlay() {
-        for (k, pair) in path.nodes.windows(2).enumerate() {
-            let is_link = path.links.iter().any(|&(i, _)| i as usize == k);
+        for (k, pair) in nodes.windows(2).enumerate() {
+            let is_link = links.iter().any(|&(i, _)| i as usize == k);
             if !is_link
                 && grid.stop_tag(pair[0]).is_none()
                 && let Some(tag) = grid.stop_tag(pair[1])
@@ -538,7 +594,7 @@ pub fn string_pull_marked(grid: &NavGrid, path: &PathResult) -> PulledPath {
     };
     let mut from = 0usize;
     for (i, link, stop) in splits {
-        out.points.extend(string_pull(grid, &path.nodes[from..=i]));
+        out.points.extend(pull_run(grid, &nodes[from..=i], keep));
         let at = out.points.len() as u32 - 1;
         if let Some(tag) = link {
             out.links.push((at, tag));
@@ -548,7 +604,7 @@ pub fn string_pull_marked(grid: &NavGrid, path: &PathResult) -> PulledPath {
         }
         from = i + 1;
     }
-    out.points.extend(string_pull(grid, &path.nodes[from..]));
+    out.points.extend(pull_run(grid, &nodes[from..], keep));
     out
 }
 

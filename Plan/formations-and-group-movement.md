@@ -170,8 +170,16 @@ What exists does not reach it:
       a corridor instead of hugging corners. The result is pulled only through segments whose nodes
       keep at least the raw path's clearance — a taut string-pulled line would narrow the block at
       every corner and put half of it in a wall.
-    - **Refinement (C3a research):** the pull threshold is `min(raw span clearance, need)`, so a
-      route through a wide area may still cut bends.
+    - **Clearance-keeping pull (C3a):** while a leg `anchor → j` extends, the pull keeps the running
+      minimum clearance of the raw nodes `anchor..=j` (reset when the anchor moves) and accepts the leg
+      only if every node it steps into has clearance ≥ `min(that minimum, need)`. With `need ≤ 0` the
+      threshold is 0 and the pull equals `string_pull`. The cap at `need` is deliberate: a group needs
+      only its own width, and without it a route down a wide corridor's medial line could never cut a
+      bend.
+    - **Deficit cost (C3a):** entering a node costs `deficit_cost × max(0, need − clearance) × step
+      length in cells` extra; the term is never negative, so the octile heuristic stays admissible, and
+      it is skipped without a clearance or with `need ≤ 0`. `deficit_cost` is a query field; its
+      default and its `NavConfig` home are settled in C3c.
 17. **The coarse layer: sectors, regions, directed portals (C3b).**
     - Sectors of `sector_cells` × `sector_cells` cells (default 32). Inside a sector, **regions** are
       the connected components over **mutual** links (a↔b both present); layers fall out — a bridge
@@ -184,7 +192,15 @@ What exists does not reach it:
       `Stop` marks stay walkable in the coarse graph; a refined window records them as blocker
       waypoints and the group halts `at_blocker` there, `NavRoute`'s rule.
     - **Chokepoints** are derived once per class from `Clearance`: connected sets of medial nodes
-      (clearance not below any neighbour's) whose clearance is under `chokepoint_width / 2`. Each gets a
+      (no linked node clearer by half a cell or more — a strict "not below any neighbour" broke the
+      line at junction centres and corridor mouths, where a √2 − 1 ≈ 0.41-cell diagonal bump appears,
+      while wall and bank slopes rise a full cell per cell and stay non-medial) whose clearance is under
+      `half = chokepoint_width / 2`. A set's ends are its **contacts**, the mouths onto the wide side: a
+      set node linked to a non-set node at least as clear, from which a walk of at most
+      `ceil(half / cell_size) + 2` link steps over non-set nodes reaches clearance ≥ `half` (the wide
+      side sits about `half` beyond where the medial line ends, so a set node never touches it
+      directly). Connected contacts form one exit; a set with fewer than two exits (an alcove) is no
+      chokepoint. Each gets a
       canonical id — the (cell, layer rank) of its first node in that order — and its world entry and
       exit points; every group reads the same chokepoint, so locks agree (decision 19). A medial set
       with more than two ends (a narrow junction) is split at its junction nodes into two-ended
@@ -195,7 +211,10 @@ What exists does not reach it:
       `find_path_window`. The next window is refined when the anchor enters the current one's last sector.
     - **Rebuild:** after a region rebuild or an overlay change, the dirty sectors plus their eight
       neighbours are re-derived, the rest reused by (cell, rank) key; chokepoints are recomputed in full
-      (a linear pass over narrow medial nodes). A test pins partial rebuild = full build, including a
+      (a linear pass over narrow medial nodes). The dirty boxes come from `NavGrid`'s change log — the
+      last 16 changes (region rebuilds with their old column counts, overlay diffs); when the log has
+      rolled past the coarse layer's generation, or the grid was built afresh, the update falls back to
+      a full build. A test pins partial rebuild = full build, including a
       rebuild that changes the node count (a bridge added) — the continuous-run-equals-restore guarantee.
     - **When built:** at load — the first `nav_update` of a world whose scene carries a `NavGroup`
       builds it for that group's class; a group added later builds it on its class's next
@@ -311,6 +330,13 @@ What exists does not reach it:
       default, so existing scenes re-emit byte-identically.
     - A world with no `Formation`/`NavGroup` steers and hashes as before: the member branch is gated
       on `FormationSlot`. No replay, trace or golden moves; a wave that finds otherwise stops and reports.
+    - One deliberate output change outside the member branch, a bug fix: the line walk under
+      `walkable_line` and `line_exit` (C3a) no longer steps an axis already at its target, so a segment
+      whose `to` lies exactly on a cell corner, approached along a diagonal, now walks into `to`'s cell
+      instead of skipping it — `walkable_line` and `line_exit` answer differently in exactly that case.
+      `string_pull` is unaffected (its legs join cell centres; a seeded corpus test pins it equal to the
+      pre-fix pull), and the full check moved no replay or hash lane, so the fix is replay-neutral on the
+      committed corpus.
 
 ### Codes
 
@@ -415,3 +441,4 @@ Each subtask is ~1–2 crates with its own green `check.mjs --scope`.
 
 - Design written 2026-12-04; two design-review rounds folded in the same day; not started.
 - C2 (C2a–C2e) mechanized 2026-12-04: `ludion-slots`, the formation components and opt-in registration, `formation_step`, the `nav_steer` member branch (direct seek, one rejoin route, `stranded`), settled members give way (decision 27), `ludion docs formations` and `examples/formation_turn` (its test proves 1/2/8-thread trace parity); C3–C4 not started.
+- C3a+C3b mechanized 2026-12-04 (`ludion-nav`): `Clearance`, `find_path_window` + `WindowScratch`, the deficit cost, the clearance-keeping pull, `SectorGraph` (regions, directed portals, partial `update`), the coarse query, `Chokepoints`, the `NavGrid` change log, the sector bench; C3c–C4 not started.

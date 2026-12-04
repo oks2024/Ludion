@@ -6,6 +6,11 @@
 //! node; a [`FlowCache`] keeps one field per target node, so every agent chasing the same cell shares it.
 //! [`find_path`] is point-to-point A* over the same links, with [`string_pull`] and [`walkable_line`] cutting a
 //! node path to waypoints; [`find_path_linked`] also crosses [`NavLinks`], the off-mesh edges (ladders, vaults).
+//! [`Clearance`] holds each node's capped distance to the nearest wall or drop, and [`find_path_window`] is A*
+//! confined to a cell rectangle over reused arrays that can charge for squeezing below a clearance.
+//! [`SectorGraph`] cuts the grid into sectors of regions joined by portals, with the costs across each sector;
+//! [`SectorGraph::plan`] routes a group across them and [`SectorGraph::refine_window`] refines the route's start.
+//! [`Chokepoints`] finds the narrow passages of one agent width from the clearance.
 //!
 //! # Boundary
 //!
@@ -48,14 +53,22 @@
 
 mod avoid;
 mod cache;
+mod choke;
+mod clearance;
+mod coarse;
 mod field;
 mod grid;
 mod links;
 mod overlay;
 mod path;
+mod sector;
+mod window;
 
 pub use avoid::{AvoidAgent, AvoidNeighbor, OrcaLine, avoid_velocity};
 pub use cache::FlowCache;
+pub use choke::{Chokepoint, Chokepoints};
+pub use clearance::Clearance;
+pub use coarse::{CoarsePlan, CoarseScratch, WindowPlan};
 pub use field::FlowField;
 pub use grid::{ColumnSource, FloorSample, GridParams, NEIGHBORS, NO_LINK, NavGrid, NodeId};
 pub use links::{LinkEdge, NavLinks, OffMeshLink};
@@ -64,4 +77,8 @@ pub use path::{
     PathOptions, PathResult, PathStatus, PulledPath, find_path, find_path_linked, line_exit,
     nearest_node, reachable_within, string_pull, string_pull_linked, string_pull_marked,
     walkable_line,
+};
+pub use sector::{NodeKey, Portal, RegionEdge, Sector, SectorGraph};
+pub use window::{
+    CellRect, WindowPath, WindowQuery, WindowScratch, find_path_window, string_pull_window,
 };

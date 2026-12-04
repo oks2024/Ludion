@@ -81,6 +81,90 @@ pub struct NavGrid {
     base_cost: Vec<[f32; 8]>,
     overlay: Option<NavOverlay>,
     generation: u64,
+    stamp: u64,
+    changes: Vec<(u64, u64, GridChange)>,
+}
+
+/// Logged changes kept for derived layers; older ones force a full rebuild.
+const CHANGE_LOG: usize = 16;
+
+/// One grid change, logged so derived layers can map old node ids without a stored layout.
+#[derive(Clone, Debug)]
+pub(crate) enum GridChange {
+    /// [`NavGrid::rebuild_region`] over the clamped inclusive box; `old_counts` holds each box column's
+    /// node count before the rebuild, row-major. Columns outside the box kept their nodes, in order.
+    Region {
+        min: [u32; 2],
+        max: [u32; 2],
+        old_counts: Vec<u32>,
+    },
+    /// Overlay marks changed only on nodes inside the inclusive box; no node was renumbered.
+    Overlay { min: [u32; 2], max: [u32; 2] },
+}
+
+impl GridChange {
+    fn bounds(&self) -> ([u32; 2], [u32; 2]) {
+        match self {
+            GridChange::Region { min, max, .. } | GridChange::Overlay { min, max } => (*min, *max),
+        }
+    }
+}
+
+fn contains((min, max): ([u32; 2], [u32; 2]), i: u32, j: u32) -> bool {
+    i >= min[0] && i <= max[0] && j >= min[1] && j <= max[1]
+}
+
+/// The non-empty inclusive `(min, max)` boxes of `changes`, in log order.
+pub(crate) fn dirty_boxes(changes: &[&GridChange]) -> Vec<([u32; 2], [u32; 2])> {
+    changes
+        .iter()
+        .map(|c| c.bounds())
+        .filter(|(min, max)| min[0] <= max[0] && min[1] <= max[1])
+        .collect()
+}
+
+/// The node count column `(i, j)` had before `changes` (oldest first), given its current count `now`: the
+/// earliest region rebuild covering it recorded it, and an uncovered column never changed.
+pub(crate) fn old_count(changes: &[&GridChange], i: u32, j: u32, now: u32) -> u32 {
+    for c in changes {
+        if let GridChange::Region {
+            min,
+            max,
+            old_counts,
+        } = c
+            && contains((*min, *max), i, j)
+        {
+            let w = max[0] - min[0] + 1;
+            return old_counts[((j - min[1]) * w + (i - min[0])) as usize];
+        }
+    }
+    now
+}
+
+/// Folds `v` into the running stamp `h`.
+fn mix(h: u64, v: u64) -> u64 {
+    (h.rotate_left(5) ^ v).wrapping_mul(0x517c_c1b7_2722_0a95)
+}
+
+fn mix_sample(h: u64, f: &FloorSample) -> u64 {
+    let h = mix(
+        h,
+        u64::from(f.y.to_bits()) << 32 | u64::from(f.headroom.to_bits()),
+    );
+    let h = mix(
+        h,
+        u64::from(f.normal[0].to_bits()) << 32 | u64::from(f.normal[1].to_bits()),
+    );
+    mix(h, u64::from(f.normal[2].to_bits()))
+}
+
+fn mark_bits(m: NodeMark) -> u64 {
+    match m {
+        NodeMark::None => 0,
+        NodeMark::Cost(c) => 1 << 32 | u64::from(c.to_bits()),
+        NodeMark::Stop(t) => 2 << 32 | u64::from(t),
+        NodeMark::Block => 3 << 32,
+    }
 }
 
 fn tan_of(normal_y: f32) -> f32 {
@@ -105,6 +189,8 @@ impl NavGrid {
             base_cost: Vec::new(),
             overlay: None,
             generation: 0,
+            stamp: 0,
+            changes: Vec::new(),
         };
         let ncol = grid.column_count();
         grid.col_sample_start.reserve(ncol + 1);
@@ -115,15 +201,59 @@ impl NavGrid {
         }
         grid.derive();
         grid.generation = 1;
+        let p = &grid.params;
+        let mut h = 0x4c55_4449_4f4e_6e76;
+        for v in [
+            p.origin[0].to_bits(),
+            p.origin[1].to_bits(),
+            p.cell_size.to_bits(),
+            p.nx,
+            p.nz,
+            p.agent_height.to_bits(),
+            p.max_step.to_bits(),
+            p.max_slope_deg.to_bits(),
+        ] {
+            h = mix(h, u64::from(v));
+        }
+        for &start in &grid.col_sample_start {
+            h = mix(h, u64::from(start));
+        }
+        for f in &grid.samples {
+            h = mix_sample(h, f);
+        }
+        grid.stamp = h;
         grid
     }
 
     /// Re-samples the columns in the inclusive cell box `min..=max` (clamped to the grid), then
-    /// re-derives. Sampling is the expensive part; deriving is cheap and keeps one code path.
+    /// re-derives. Sampling is the expensive part; deriving is cheap and keeps one code path. The
+    /// overlay is dropped when any box column's node count changed, since that renumbers nodes.
     pub fn rebuild_region(&mut self, src: &impl ColumnSource, min: [u32; 2], max: [u32; 2]) {
         let (nx, nz) = (self.params.nx, self.params.nz);
+        let before = self.stamp;
+        self.stamp = mix(
+            mix(self.stamp, 1),
+            u64::from(min[0]) << 32 | u64::from(min[1]),
+        );
+        let mut region = GridChange::Region {
+            min,
+            max,
+            old_counts: Vec::new(),
+        };
         if nx > 0 && nz > 0 {
             let max = [max[0].min(nx - 1), max[1].min(nz - 1)];
+            let mut old_counts = Vec::new();
+            for j in min[1]..=max[1] {
+                for i in min[0]..=max[0] {
+                    old_counts.push(self.column_nodes(i, j).len() as u32);
+                }
+            }
+            self.stamp = mix(self.stamp, u64::from(max[0]) << 32 | u64::from(max[1]));
+            region = GridChange::Region {
+                min,
+                max,
+                old_counts,
+            };
             let old_start = std::mem::take(&mut self.col_sample_start);
             let old_samples = std::mem::take(&mut self.samples);
             let ncol = self.column_count();
@@ -132,7 +262,12 @@ impl NavGrid {
             for c in 0..ncol {
                 let (i, j) = (c as u32 % nx, c as u32 / nx);
                 if i >= min[0] && i <= max[0] && j >= min[1] && j <= max[1] {
+                    let from = self.samples.len();
                     self.sample_column(src, c);
+                    self.stamp = mix(self.stamp, (self.samples.len() - from) as u64);
+                    for f in &self.samples[from..] {
+                        self.stamp = mix_sample(self.stamp, f);
+                    }
                 } else {
                     let run = old_start[c] as usize..old_start[c + 1] as usize;
                     self.samples.extend_from_slice(&old_samples[run]);
@@ -140,8 +275,86 @@ impl NavGrid {
                 self.col_sample_start.push(self.samples.len() as u32);
             }
         }
+        let marked = self
+            .overlay
+            .as_ref()
+            .map(|o| self.marks_box(|n| o.mark(n) != NodeMark::None));
         self.derive();
+        if let GridChange::Region {
+            min,
+            max,
+            old_counts,
+        } = &region
+            && self.overlay.is_some()
+        {
+            let w = max[0] - min[0] + 1;
+            let moved = (min[1]..=max[1]).any(|j| {
+                (min[0]..=max[0]).any(|i| {
+                    let k = ((j - min[1]) * w + (i - min[0])) as usize;
+                    self.column_nodes(i, j).len() as u32 != old_counts[k]
+                })
+            });
+            if moved {
+                self.overlay = None;
+                self.apply_overlay();
+            }
+        }
         self.generation += 1;
+        self.log(before, region);
+        if let Some((min, max)) = marked.filter(|_| self.overlay.is_none()) {
+            self.log(before, GridChange::Overlay { min, max });
+        }
+    }
+
+    /// Appends a change at the current generation, with the stamp the grid had before it, dropping whole
+    /// old generations past the cap.
+    fn log(&mut self, before: u64, change: GridChange) {
+        self.changes.push((self.generation, before, change));
+        while self.changes.len() > CHANGE_LOG {
+            let oldest = self.changes[0].0;
+            self.changes.retain(|(g, _, _)| *g != oldest);
+        }
+    }
+
+    /// The inclusive cell box of the nodes for which `pick` holds; the whole grid when none does.
+    fn marks_box(&self, pick: impl Fn(u32) -> bool) -> ([u32; 2], [u32; 2]) {
+        let mut b: Option<([u32; 2], [u32; 2])> = None;
+        for n in 0..self.node_count() as u32 {
+            if pick(n) {
+                let (i, j) = self.node_column(n);
+                b = Some(match b {
+                    None => ([i, j], [i, j]),
+                    Some((lo, hi)) => ([lo[0].min(i), lo[1].min(j)], [hi[0].max(i), hi[1].max(j)]),
+                });
+            }
+        }
+        let (nx, nz) = (self.params.nx, self.params.nz);
+        b.unwrap_or(([0, 0], [nx.saturating_sub(1), nz.saturating_sub(1)]))
+    }
+
+    /// The changes after `(generation, stamp)`, oldest first, or `None` when this grid never stood at that
+    /// pair (another build, or other edits since a common build) or the log no longer holds them all.
+    pub(crate) fn changes_since(
+        &self,
+        generation: u64,
+        stamp: u64,
+    ) -> Option<impl Iterator<Item = &GridChange>> {
+        let complete = if generation == self.generation {
+            stamp == self.stamp
+        } else {
+            generation < self.generation
+                && self
+                    .changes
+                    .iter()
+                    .find(|(g, _, _)| *g == generation + 1)
+                    .is_some_and(|(_, before, _)| *before == stamp)
+        };
+        complete.then(|| {
+            self.changes
+                .iter()
+                .filter(move |(g, _, _)| *g > generation)
+                .map(|(_, _, c)| c)
+        })
     }
 
     fn column_count(&self) -> usize {
@@ -290,9 +503,37 @@ impl NavGrid {
         if overlay == self.overlay {
             return false;
         }
+        let changed = {
+            let (old, new) = (&self.overlay, &overlay);
+            let mark = |o: &Option<NavOverlay>, n| o.as_ref().map_or(NodeMark::None, |o| o.mark(n));
+            self.marks_box(|n| mark(old, n) != mark(new, n))
+        };
+        let before = self.stamp;
+        self.stamp = mix(
+            mix(
+                mix(self.stamp, 2),
+                u64::from(changed.0[0]) << 32 | u64::from(changed.0[1]),
+            ),
+            u64::from(changed.1[0]) << 32 | u64::from(changed.1[1]),
+        );
+        for j in changed.0[1]..=changed.1[1] {
+            for i in changed.0[0]..=changed.1[0] {
+                for n in self.column_nodes(i, j) {
+                    let m = overlay.as_ref().map_or(NodeMark::None, |o| o.mark(n));
+                    self.stamp = mix(self.stamp, mark_bits(m));
+                }
+            }
+        }
         self.overlay = overlay;
         self.apply_overlay();
         self.generation += 1;
+        self.log(
+            before,
+            GridChange::Overlay {
+                min: changed.0,
+                max: changed.1,
+            },
+        );
         true
     }
 
@@ -331,9 +572,18 @@ impl NavGrid {
         }
     }
 
-    /// Bumps on every build and rebuild; a cache keyed by it knows when to drop its fields.
+    /// Bumps on every rebuild and overlay change, and restarts at 1 on [`build`](NavGrid::build), so two
+    /// grids can share a generation: a derived layer matches a grid only when both its generation and
+    /// its [`stamp`](NavGrid::stamp) agree.
     pub fn generation(&self) -> u64 {
         self.generation
+    }
+
+    /// A deterministic fingerprint of the grid's history: the built samples and parameters, then each
+    /// rebuilt box's samples and each overlay change's marks. Equal stamps mean the same history. Derived
+    /// state, never hashed into the world.
+    pub fn stamp(&self) -> u64 {
+        self.stamp
     }
 
     /// The grid parameters.

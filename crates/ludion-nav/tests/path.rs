@@ -3,9 +3,10 @@
 mod common;
 
 use common::*;
+use ludion_core::rng::DeterministicRng;
 use ludion_nav::{
-    ColumnSource, FlowField, NavGrid, NodeId, PathOptions, PathStatus, find_path, line_exit,
-    nearest_node, reachable_within, string_pull, walkable_line,
+    ColumnSource, FlowField, NEIGHBORS, NavGrid, NodeId, PathOptions, PathStatus, find_path,
+    line_exit, nearest_node, reachable_within, string_pull, walkable_line,
 };
 
 /// 32x32 ground with two walls, an unreachable ledge, and a deck at y=1.5 reached by a ramp.
@@ -288,4 +289,180 @@ fn reachable_within_follows_walking_distance_not_euclid() {
     assert!(!near.contains(&behind));
     assert!(near.contains(&grid.node_at(at(8, 8, 0.0)).unwrap()));
     assert!(reachable_within(&grid, start, 1000.0).contains(&behind));
+}
+
+#[test]
+fn a_line_ending_on_a_cell_corner_reaches_its_cell() {
+    let grid = NavGrid::build(params(8, 8), &FnSource(|_i, _j, out| out.push(flat(0.0))));
+    let corner = [3.0, 0.0, 3.0];
+    for from in [
+        [5.5, 0.0, 0.5],
+        [0.5, 0.0, 5.5],
+        [0.5, 0.0, 0.5],
+        [5.5, 0.0, 5.5],
+    ] {
+        assert!(walkable_line(&grid, from, corner), "{from:?}");
+        assert_eq!(line_exit(&grid, from, corner), None, "{from:?}");
+    }
+
+    // A wall on the corner's cell still stops the walk.
+    let walled = NavGrid::build(
+        params(8, 8),
+        &FnSource(|i, j, out| {
+            if (i, j) != (3, 3) {
+                out.push(flat(0.0));
+            }
+        }),
+    );
+    for from in [[5.5, 0.0, 0.5], [0.5, 0.0, 5.5]] {
+        assert!(!walkable_line(&walled, from, corner), "{from:?}");
+        assert!(line_exit(&walled, from, corner).is_some(), "{from:?}");
+    }
+}
+
+/// `walkable_line`'s cell walk as it was before the corner guard (no overlay, so no stop check): the node
+/// reached in `to`'s column.
+fn pre_guard_walk(grid: &NavGrid, start: NodeId, from: [f32; 3], to: [f32; 3]) -> Option<NodeId> {
+    let p = grid.params();
+    let cs = p.cell_size;
+    let (ux, uz) = ((from[0] - p.origin[0]) / cs, (from[2] - p.origin[1]) / cs);
+    let (dx, dz) = ((to[0] - from[0]) / cs, (to[2] - from[2]) / cs);
+    let (ei, ej) = (
+        ((to[0] - p.origin[0]) / cs).floor() as i64,
+        ((to[2] - p.origin[1]) / cs).floor() as i64,
+    );
+    let (ci, cj) = grid.cell_of(from)?;
+    let (mut ci, mut cj) = (i64::from(ci), i64::from(cj));
+    let step = |d: f32| if d > 0.0 { 1i64 } else { -1 };
+    let (sx, sz) = (step(dx), step(dz));
+    let t_max = |u: f32, c: i64, s: i64, d: f32| {
+        if d == 0.0 {
+            f32::INFINITY
+        } else {
+            let edge = if s > 0 { c as f32 + 1.0 } else { c as f32 };
+            (edge - u) / d
+        }
+    };
+    let (mut tx, mut tz) = (t_max(ux, ci, sx, dx), t_max(uz, cj, sz, dz));
+    let inv = |d: f32| {
+        if d == 0.0 {
+            f32::INFINITY
+        } else {
+            1.0 / d.abs()
+        }
+    };
+    let (ddx, ddz) = (inv(dx), inv(dz));
+    let mut node = start;
+    for _ in 0..ci.abs_diff(ei) + cj.abs_diff(ej) + 1 {
+        if (ci, cj) == (ei, ej) {
+            return Some(node);
+        }
+        let (mx, mz) = if tx == tz {
+            (true, true)
+        } else {
+            (tx < tz, tz < tx)
+        };
+        let (di, dj) = (if mx { sx } else { 0 }, if mz { sz } else { 0 });
+        if mx {
+            tx += ddx;
+        }
+        if mz {
+            tz += ddz;
+        }
+        let dir = NEIGHBORS
+            .iter()
+            .position(|(o, _)| *o == (di as i32, dj as i32))?;
+        node = grid.link(node, dir)?;
+        ci += di;
+        cj += dj;
+    }
+    ((ci, cj) == (ei, ej)).then_some(node)
+}
+
+/// `string_pull` over [`pre_guard_walk`].
+fn pre_guard_pull(grid: &NavGrid, nodes: &[NodeId]) -> Vec<[f32; 3]> {
+    let Some(&first) = nodes.first() else {
+        return Vec::new();
+    };
+    let last = nodes.len() - 1;
+    let mut out = vec![grid.node_pos(first)];
+    let (mut anchor, mut j) = (0usize, 1usize);
+    while j <= last {
+        let (a, b) = (grid.node_pos(nodes[anchor]), grid.node_pos(nodes[j]));
+        if pre_guard_walk(grid, nodes[anchor], a, b) == Some(nodes[j]) {
+            j += 1;
+            continue;
+        }
+        let k = (j - 1).max(anchor + 1);
+        out.push(grid.node_pos(nodes[k]));
+        anchor = k;
+        j = k + 1;
+    }
+    if anchor != last {
+        out.push(grid.node_pos(nodes[last]));
+    }
+    out
+}
+
+/// A seeded 32x32 grid of holes, raised steps and decks.
+fn random_grid(rng: &mut DeterministicRng) -> NavGrid {
+    let kinds: Vec<u32> = (0..32 * 32).map(|_| rng.gen_range_u32(0..20)).collect();
+    NavGrid::build(
+        params(32, 32),
+        &FnSource(move |i, j, out| match kinds[(j * 32 + i) as usize] {
+            0..=2 => {}
+            3 => out.push(flat(0.3)),
+            4 => {
+                out.push(flat(0.0));
+                out.push(flat(2.5));
+            }
+            _ => out.push(flat(0.0)),
+        }),
+    )
+}
+
+/// Whether `p` lies exactly on a cell corner, the one case the corner guard changes.
+fn on_corner(p: [f32; 3]) -> bool {
+    p[0].fract() == 0.0 && p[2].fract() == 0.0
+}
+
+#[test]
+fn the_corner_guard_changes_no_pull_and_no_line_off_cell_corners() {
+    let mut rng = DeterministicRng::new(0xC0_2E2);
+    let opts = PathOptions::default();
+    let (mut pulls, mut lines) = (0, 0);
+    for _ in 0..8 {
+        let grid = random_grid(&mut rng);
+        let n = grid.node_count() as u32;
+        for _ in 0..60 {
+            let (from, to) = (rng.gen_range_u32(0..n), rng.gen_range_u32(0..n));
+            let path = find_path(&grid, NodeId(from), NodeId(to), &opts);
+            if path.nodes.len() >= 2 {
+                pulls += 1;
+                assert_eq!(
+                    string_pull(&grid, &path.nodes),
+                    pre_guard_pull(&grid, &path.nodes)
+                );
+            }
+        }
+        for _ in 0..400 {
+            let mut point = || [rng.next_f32() * 32.0, 0.0, rng.next_f32() * 32.0];
+            let (from, to) = (point(), point());
+            assert!(!on_corner(to), "the corpus holds no corner target");
+            let Some(start) = grid.node_at(from) else {
+                continue;
+            };
+            let (from, to) = (
+                [from[0], grid.node_pos(start)[1], from[2]],
+                [to[0], 0.0, to[2]],
+            );
+            lines += 1;
+            assert_eq!(
+                walkable_line(&grid, from, to),
+                pre_guard_walk(&grid, start, from, to).is_some(),
+                "{from:?} -> {to:?}"
+            );
+        }
+    }
+    assert!(pulls > 300 && lines > 2000, "{pulls} pulls, {lines} lines");
 }
