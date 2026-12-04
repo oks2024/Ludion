@@ -1,0 +1,401 @@
+# Plan: Formations and group movement
+
+> **Not started — design, reviewed once.** Driven by an external game's requests 0001 (formations)
+> and 0002 (group movement over large navigation grids), designed together because 0002 moves a
+> whole formation; request 0025 (attack places around a target) is the next consumer of the
+> slot-assignment core. Game-facing docs to come: `ludion docs formations`, `ludion docs group-movement`.
+
+## Problem
+
+The game fields about 2,000 soldiers in 20 units of about 100, ordered to move, attack, hold or follow
+the hero, in a line, column or spear wall with a width and facing, across a river valley with two
+bridges, hills and woods. A gap the hero cuts in a line must stay visibly open a while: a formation
+that refills at once erases the game's best moment.
+
+What exists does not reach it:
+
+- `Group`/`GroupMember`/`GroupRoster` (`ludion-ai`) say who belongs together, not where anyone stands.
+- `NavGoal` plans one full A* per agent, 8 a tick (`max_path_requests_per_tick`), stopping at 20,000
+  expansions — 2,000 soldiers wait 250 ticks, and a 1 km route on a 1 m grid comes back partial.
+  `find_path` also allocates three whole-grid arrays per call.
+- A flow field is a whole-grid array per target cell: 2,000 slot targets on a 512 × 512 grid is about
+  6 GB, and beyond `flow_radius` (48 m) a walker seeks in a straight line — into the river.
+- The crowd test (`crates/ludion-engine/tests/crowd_driver.rs`) fakes a unit with one `NavGoal` per
+  soldier at "the unit's stopping point plus its offset". Nothing keeps the shape through a turn, a
+  loss or a bridge.
+
+## Design decisions
+
+### Ownership and crate homes
+
+1. **The engine owns both: slots (0001) and unit movement (0002), as two systems that compose but do
+   not require each other.** A formation without a route holds or follows its unit entity's
+   `Transform` (the game moves it, or it stands); a routed group without a formation still works —
+   its members are a one-slot-per-member block. Answers 0001's first open question.
+2. **Crate homes, each by an existing boundary rule:**
+   - **`ludion-slots` (new, pure, sim tier, depends on `ludion-core` only).** Layout → slot offsets,
+     the assignment solver, the gap and fill rules. No ECS, no serde, no nav — `ludion-nav`'s relation
+     to its components. Its own crate because 0025's attack rings reuse it with neither machines nor grids.
+   - **`ludion-nav`** gains the derived large-grid layer: `Clearance`, a window-local search, and
+     `SectorGraph` with chokepoints (decisions 14–16). Pure, no serde, never hashed.
+   - **`ludion-components`** holds the registered serde components (`Formation`, `FormationSlot`,
+     `FormationState`, `NavGroup`, `NavGroupRoute`) and their `SemanticValidate`, as for
+     `NavAgent`/`NavRoute` and `MeleeSwing`. It does not depend on `ludion-ai`, and does not need to.
+   - **`ludion-engine`** hosts the systems: new `src/formation.rs` (`formation_step`) and
+     `src/nav_group.rs` (`nav_group_step`), plus a member branch in `nav_steer` (`src/nav.rs` is
+     2,800 lines — nothing beyond the branch goes in it).
+3. **Membership is `GroupMember` — no second membership component.** A `Formation` and a `NavGroup`
+   sit on a `Group` entity; members are the entities whose `GroupMember.group` names it.
+   `formation_step` buckets every `GroupMember` **once per tick** (one serial query, sorted by
+   `(group, entity)`), never calling `ludion_ai::members` per unit (it takes `&mut World`, rescans
+   every member, and orders by `role`). Formations use one order: ascending entity id; `role` is the
+   game's and does not place anyone.
+4. **Registration is an explicit opt-in, never a default.** `ludion::formations::register(r)` (in
+   `EngineBuilder::components`) registers `Group`, `GroupMember` and `GroupRoster` if absent —
+   `register_machine`'s `get("Group")` guard — then the five new components. Registering `Group` by
+   default would move registration order, so scene key order and `WorldHash` would shift for every
+   game that registers a machine later (`ludion-ecs` registry order). Games that do not opt in see
+   no change.
+5. **No protocol command.** Game-written `Formation`, `NavGroup`; engine-written `FormationSlot`,
+   `FormationState`, `NavGroupRoute` — reachable over the wire through the existing component
+   commands (Pillar 2 parity by construction, the `MeleeSwing`/`MeleeSwingState` pattern). Game
+   queries (`formation_slot_world`, `formation_gaps`) are plain functions over `&World`, like `nav_path`.
+
+### Layouts and assignment
+
+6. **Three layout kinds: `block`, `wedge`, `custom`.** A line and a column are blocks of different
+   width — the game design gives them no other geometric difference, and one obvious way beats two
+   names for one shape (Pillar 6). A spear wall is a block whose meaning is the game's.
+
+   ```yaml
+   Formation:
+     layout: { block: { files: 25 } }      # or { wedge: {} }, or { custom: { offsets: [[0, 0], [1.2, -1.4]] } }
+     spacing: [1.2, 1.4]                   # lateral, depth (metres)
+     facing_deg: 90
+     turn: { mode: in_place, rate_deg_s: 45, about_face_deg: 135 }   # or wheel
+     fill: { hold_s: 4.0, paused: false }
+   ```
+
+   - **Unit frame:** origin at the **front-centre** (the point a route leads), +z forward along
+     `facing`, +x right. Slot `0` is front-left; slots run rank-major, front rank first, left to right.
+   - **`block { files }`:** `ranks = ceil(slots / files)`; a partial rear rank is centred.
+     **`wedge`:** rank `r` holds `2r + 1` files, tip forward. **`custom { offsets }`:** exactly those
+     slots; members beyond them are unassigned and keep pace with the anchor (`L4400`, once per change).
+   - At most `MAX_SLOTS = 256` per formation (a hard ceiling like `MAX_COLUMNS`, named in `L1770`);
+     members past it are unassigned with `L4400`.
+7. **One assignment rule: minimum total squared distance, solved exactly, in the unit frame.**
+   Positions are transformed into the unit frame and quantized to integer centimetres; the cost is
+   the `i64` squared distance; a Jonker–Volgenant shortest-augmenting-path solver takes members in
+   ascending entity id and slots in index order. Integer costs make the optimum exact and the
+   tie-break a pure function of that order (ties to the lower id), with no float or thread
+   dependence. O(n³) worst case, ~1e6 steps at 100; the C4 bench states it. Rejected: projection
+   sort (crosses soldiers on wedges and 0025's rings); greedy nearest (order-dependent).
+8. **Stability: a member keeps its slot.** The solver runs only on a **reassignment trigger**: first
+   sight, a layout change (kind, `files`, spacing, offsets), a narrowing or reform (decision 13), or
+   a facing change above `turn.about_face_deg`. The trigger compares the authored `Formation` against
+   a copy in `FormationState` (hashed) — the ECS has no change signal, the `MeleeSwing.started` lesson.
+   Losses go through the gap rule; joiners through decision 10.
+9. **Gaps hold, then fill by file.** A member that leaves (despawned, or `GroupMember.group` changed)
+   leaves a **gap**, stamped with the gameplay tick. It stays open while `game_time < opened + hold_s`
+   or while `fill.paused` (the game holds every gap as long as it wants). Then the member one rank
+   behind in the same file steps in, and the hole moves back rank by rank, one step a tick; a hole
+   that reaches the rear rank is dropped (the rear thins, never re-centres). A file with no one
+   behind fills from the nearest occupied rear slot by index; `custom` fills from the next higher
+   index. The "behind" relation is a per-layout table in `ludion-slots`.
+   - `formation_gaps(world, unit) -> Vec<([f32; 3], u64)>` gives the open gaps' world points and
+     opening ticks, so the game can send friends through ("nearby friends push in").
+   - **Engaged members keep their slot.** A member carrying a `NavGoal` is the game's to steer (a
+     soldier fighting the hero); its slot is reserved, not a gap. Opening a gap is the game removing
+     the member or despawning it.
+10. **Held gaps survive a solve; joiners never steal them.** In a reassignment each held gap enters
+    the solver as a **phantom member** at its gap's position; the slot the phantom wins becomes the
+    gap, its opening tick kept — narrowing, reform and about-face cannot erase a gap the game is
+    holding. A joiner is not a trigger: it takes the nearest gap whose hold has expired, else a new
+    slot appended behind the rear rank; never a held gap.
+
+### Turning, steering, cohesion
+
+11. **Turning rotates the slot frame at `turn.rate_deg_s`; members walk to the rotating slots.**
+    `in_place` rotates about the slots' centroid; `wheel` pivots about the inside flank, which stands
+    still. A moving group's heading follows its route tangent at the same rate, about the
+    front-centre. Above `about_face_deg` the change is a reassignment instead (the rear rank becomes
+    the front; nobody walks through the unit). Angles go through `ludion_core::math`.
+12. **Members steer to their slot's world point, not to the unit** — 0001's second open question.
+    `formation_step` writes `FormationSlot.at` each tick; `nav_steer`'s member branch (decision 21)
+    seeks it directly when `walkable_line` to it holds, otherwise follows the trail (decision 20).
+    A formation **without** a `NavGroup` has no trail: a member whose line to its slot is blocked gets
+    one capped route to the slot, planned under `max_path_requests_per_tick` and stored in
+    `FormationSlot.rejoin`; if that comes back unreachable it stands, `FormationSlot.status:
+    stranded`, and reports `L4404` once per strand.
+13. **Narrowing is a temporary width, applied as a reassignment.** `FormationState.width` (files)
+    overrides `files` while set; the game edits `files` for its own orders, group movement sets the
+    width ahead of a chokepoint (decision 19) and restores it once the rear rank has left the span.
+    The solver gives the funnel order for free: nearest to the new slots first, so the front-centre
+    enters first and the wings fall in behind.
+14. **Cohesion paces the anchor, with an escape.** The anchor advances only while at least
+    `NavGroup.cohesion` (default 0.8) of the **counted** members stand within one spacing diagonal of
+    their slot; engaged members (a `NavGoal`) and rejoining members (decision 20) are not counted. If
+    the anchor has waited `cohesion_timeout_s` (default 5 s) it advances anyway until cohesion is
+    regained, so a pinned or stuck member never freezes the unit. The wait start is a hashed
+    `waiting_since` tick in `NavGroupRoute`, so a restore resumes the same countdown.
+
+### Large-grid routing (ludion-nav)
+
+15. **Node ids are not stable; nothing durable keys on them.** `NavGrid::derive` renumbers every node
+    on any rebuild (`rebuild_region` included), and a `Block` overlay mark removes only a node's
+    in-links. So:
+    - Derived coarse data that outlives a derive is keyed by **(cell index, layer rank in the column)**,
+      which a derive that does not touch that column preserves. The node → region lookup is a
+      transient per-node array rebuilt in one linear pass after every derive.
+    - Hashed state (`NavGroupRoute`) stores world coordinates only, as `NavRoute` does.
+16. **Window-local search and clearance (C3a).**
+    - **`Clearance`**: per node, the link-walk distance to the nearest node missing a link, capped at
+      one sector edge (`sector_cells` cells) so a local change reaches at most its neighbour sectors.
+    - **`find_path_window(grid, from, to, rect, clearance_need, scratch)`**: A* restricted to a cell
+      rectangle, its arrays sized to the rectangle (cell offset × layer rank) and kept in a reusable
+      `WindowScratch` — no whole-grid allocation per call (`find_path` allocates three node-count
+      arrays, ~12 MB at 1M nodes). It is **clearance-aware**: a node whose clearance is below
+      `clearance_need` costs extra per metre of deficit, so a group's route runs down the middle of
+      a corridor instead of hugging corners. The result is pulled only through segments whose nodes
+      keep at least the raw path's clearance — a taut string-pulled line would narrow the block at
+      every corner and put half of it in a wall.
+17. **The coarse layer: sectors, regions, directed portals (C3b).**
+    - Sectors of `sector_cells` × `sector_cells` cells (default 32). Inside a sector, **regions** are
+      the connected components over **mutual** links (a↔b both present); layers fall out — a bridge
+      deck and the bank under it are different regions.
+    - A **portal** is a maximal run of links crossing a sector edge between two regions, one per
+      direction: the coarse graph is **directed**, since links are (one-way drops, `Block` marks).
+      Portal-to-portal costs inside a region come from one bounded directed Dijkstra per portal.
+      A one-way link between two regions **inside** a sector (a drop off a ledge) is a directed
+      intra-sector region → region edge, so the coarse graph never loses a connection the grid has.
+      `Stop` marks stay walkable in the coarse graph; a refined window records them as blocker
+      waypoints and the group halts `at_blocker` there, `NavRoute`'s rule.
+    - **Chokepoints** are derived once per class from `Clearance`: connected sets of medial nodes
+      (clearance not below any neighbour's) whose clearance is under `chokepoint_width / 2`. Each gets a
+      canonical id — the (cell, layer rank) of its first node in that order — and its world entry and
+      exit points; every group reads the same chokepoint, so locks agree (decision 19). A medial set
+      with more than two ends (a narrow junction) is split at its junction nodes into two-ended
+      pieces, each its own chokepoint. Ids are per class; a lock shared across classes of one side
+      is out of scope.
+    - **Query:** start and goal connect to their regions' portals; directed A* over the portal graph;
+      then refine one window (the next `group_window_sectors` sectors, default 3) with
+      `find_path_window`. The next window is refined when the anchor enters the current one's last sector.
+    - **Rebuild:** after a region rebuild or an overlay change, the dirty sectors plus their eight
+      neighbours are re-derived, the rest reused by (cell, rank) key; chokepoints are recomputed in full
+      (a linear pass over narrow medial nodes). A test pins partial rebuild = full build, including a
+      rebuild that changes the node count (a bridge added) — the continuous-run-equals-restore guarantee.
+    - **When built:** at load — the first `nav_update` of a world whose scene carries a `NavGroup`
+      builds it for that group's class; a group added later builds it on its class's next
+      `nav_update`. A world with no group pays nothing, at load or at restore.
+18. **Stated limits** (target map **1024 × 1024 cells at 1 m**, one class; provisional, P3; the grid
+    ceiling stays `MAX_COLUMNS`). Release figures on the pinned machines; the C4 bench measures them,
+    the budget entry follows the pinned runs.
+
+    | Item | Limit at the target map |
+    | --- | --- |
+    | Coarse layer + clearance + chokepoints, per class | ≤ 16 MB |
+    | Coarse layer full build (also paid on every restore of a world with groups) | ≤ 250 ms |
+    | One group plan: coarse search + first window | ≤ 1.5 ms, no whole-grid allocation |
+    | Group plans per tick | `max_group_plans_per_tick`, default 4 |
+    | `nav_group_step` + `formation_step`, 20 groups of 100, steady march | ≤ 1.0 ms |
+    | Per-group hashed route | ≤ 16 KB |
+
+    **Restore cost** (request 0010's concern): the coarse build is added to the grid re-sample a
+    restore already pays. Keeping derived `Nav` across a restore whose static colliders are unchanged
+    belongs to 0010's plan; this plan only states the figure.
+
+### Group movement (engine)
+
+19. **One route per group, walked by a virtual anchor; friendly chokepoint locks.** `NavGroup` on the unit:
+
+    ```yaml
+    NavGroup:
+      goal: { at: [120.0, 0.0, -40.0] }     # or { entity: <hero> }
+      speed: 3.5
+      stop_distance: 0.0                   # a followed entity: stop this far short
+      facing_deg: 0                        # optional: turn to it on arrival
+      narrow: auto                         # or off
+      narrow_margin: 0.8                   # metres kept clear at each side in a narrow span
+      cohesion: 0.8                        # share of counted members in place before the anchor advances
+      cohesion_timeout_s: 5.0
+      rejoin_distance: 24.0                # farther than this from the trail: plan a rejoin route
+      queue_setback: 10.0                  # metres before a chokepoint a queued group waits
+      side: 0                              # game-defined; locks are shared within one side
+    ```
+
+    **Every number is a text tunable**: these, `Formation`'s, and new `NavConfig` fields
+    (`max_group_plans_per_tick` 4, `sector_cells` 32, `group_window_sectors` 3, `chokepoint_width`
+    8 m). Only hard ceilings (`MAX_SLOTS`) stay constants.
+
+    - `nav_group_step` plans serially, ascending entity, under the budget (the rest wait in `planning`),
+      and advances the anchor along the refined waypoints at `speed`, paced by cohesion. It writes
+      `NavGroupRoute` (hashed): coarse portal points and refined waypoints in world coordinates, the
+      trail tail (decision 20), `index`, anchor position and heading, `status` (`planning`,
+      `following`, `queued`, `at_blocker`, `arrived`, `unreachable`), and for each chokepoint on the
+      route its canonical id as a world point with its entry/exit waypoint indices and `queued_since`.
+    - **Chokepoints:** before one, the group narrows (decision 13) to
+      `floor((chokepoint width − 2 · narrow_margin) / spacing[0])` files, at least 1. A chokepoint is
+      **one direction at a time among groups of the same `side`**: the first to reach its approach
+      (`queued_since`, then entity id) holds it; same-direction groups follow in a train; an opposing
+      friendly group waits `queue_setback` metres before the entry — clear of the mouth, so the
+      holder's column can leave — in `queued` until the holder's rear rank is out. **Occupancy
+      beats stamps:** a group whose anchor or rear rank is inside the span holds it whatever the
+      stamps say (two groups inside from opposite ends cannot happen after the first tick; if a
+      restore or edit produces it, the lower `queued_since` then entity id keeps going and the other
+      backs out to its setback). A replan keeps `queued_since` when the new route's chokepoint has
+      the same world point, so re-routing never loses a group its place in the queue. **Groups of
+      different sides never queue for each other**: enemies meeting on a bridge is combat, the game's
+      to resolve; the engine keeps steering both. The lock is recomputed each tick from the groups'
+      hashed stamps — no resource holds queue state, so a restore needs nothing extra.
+20. **Members follow the trail.** `NavGroupRoute` keeps the passed waypoints back to at least the
+    formation's depth behind the anchor (more while narrowed: the column is longer), so the rear of a
+    column always has a trail. A member seeks its slot when `walkable_line` to it holds; else the
+    nearest trail point ahead of its own projection onto the trail, when `walkable_line` to that holds;
+    else — or when farther than `rejoin_distance` — it **rejoins**: one capped `find_path_window` to
+    that trail point, under the existing `max_path_requests_per_tick`, stored in
+    `FormationSlot.rejoin` (hashed waypoints). If the way back leaves the window, the rejoin retries
+    once through the coarse search (portal path, then a window toward the trail point); if that
+    fails the member stands `stranded` with `L4404`. `FormationSlot.status` (`in_slot`, `closing`,
+    `trail`, `rejoining`, `stranded`) is readable by the game. No member reads a flow field.
+21. **The member branch in `nav_steer`.** In the serial phase it comes **before** the per-target
+    flow-field build (`steer.node = grid.node_at(target); cache.field(…)`), so members never create a
+    field — otherwise every slot cell would get one. Precedence: `NavGoal` > formation slot >
+    `NavAgent.target`. Every member's seek velocity is **grid-checked** (a one-cell walk along it must
+    stay on the class grid, as the avoided velocity already is), avoidance or not — the plain seek is
+    not checked today, so without this the river claim would not hold; a failed check falls to the
+    trail seek. ORCA is unchanged; static-edge ORCA stays out of scope (`Plan/nav.md`'s trigger), and
+    the C4 scenario asserts no member stands on a node-less cell, the trigger's detector.
+22. **Replanning mirrors `NavRoute`'s `plan_reason`.** A group route is planned again for: `new`,
+    `retry` (budget), `goal_moved` (goal in another region), `window_blocked` (a leg of the current
+    window no longer walkable — a bridge closed mid-march), `blocker_closed`, and `chokepoint_moved`
+    (a stored chokepoint id no longer exists after a rebuild). Re-planning runs the coarse search and
+    re-refines from the anchor only. A test closes one bridge mid-crossing and the group re-routes to
+    the other.
+23. **Moving goals.** For `goal: { entity }` the goal point is read each tick; a despawned goal stops
+    the group with `L4403`. Inside its region: the final leg is adjusted only if `walkable_line` from
+    the previous waypoint to the new goal holds (a region is not convex), else the last window is
+    re-refined. In another region: `goal_moved`. `stop_distance` keeps a following unit behind the hero.
+
+### Determinism, hashing, scheduling
+
+24. **Thread-invariant by construction.** `formation_step` maps over units (ascending entity) with
+    `par::par_map_chunks`, each a pure function of start-of-tick state, written back in order; the
+    solver and fill rules are sequential per unit. `nav_group_step` plans serially, then advances
+    anchors per group in parallel. Coarse-layer derivation runs per sector over `ludion_core::par`,
+    merged in sector order. Gap time is gameplay time, so a held clock holds the gaps.
+25. **Schedule:** `spatial3d_rebuild` → `nav_update` → `nav_group_step` → `formation_step` →
+    `nav_steer` → the game's mover. `L1773` (once) when a `Formation` or `NavGroup` exists and its
+    system never ran — `L1763`'s pattern.
+26. **Hash and schema impact.**
+    - Component schemas: the five new types join only registries that opt in (decision 4); the
+      component schema snapshot is re-blessed for them. No default registration, so no existing
+      game's registration order, scene key order or `WorldHash` moves.
+    - Protocol schema hash (`crates/ludion-protocol/tests/schema_snapshot.rs`): unchanged — no
+      command, no wire type; `NavConfig` is not a protocol type (C3c confirms before landing).
+    - `NavConfig`'s new fields: `NAV_KEY_ORDER` in `crates/ludion-scene/src/nav_block.rs` and its
+      pinned engine test grow; `ludion-scene`'s `nav_schema()` and the `NavConfig` entry in the
+      `component_schemas.json` snapshot are re-blessed; the scene emitter omits each field at its
+      default, so existing scenes re-emit byte-identically.
+    - A world with no `Formation`/`NavGroup` steers and hashes as before: the member branch is gated
+      on `FormationSlot`. No replay, trace or golden moves; a wave that finds otherwise stops and reports.
+
+### Codes
+
+| Code | Raised by | Meaning |
+| --- | --- | --- |
+| `L1770` | `Formation` validate | `files` 0, spacing, `rate_deg_s` or `about_face_deg` not positive finite, `custom` empty or above `MAX_SLOTS`, non-finite offset or facing, negative `hold_s` |
+| `L1771` | `NavGroup` validate | non-finite goal; `speed`, `rejoin_distance` not positive; negative `stop_distance`, `narrow_margin`, `queue_setback`, `cohesion_timeout_s`; `cohesion` outside 0..=1. New `NavConfig` fields join `L4032` |
+| `L1772` | state validate | a hand-authored `FormationSlot`/`FormationState`/`NavGroupRoute` with a non-finite value or an index out of range |
+| `L1773` | runtime, once | `Formation` or `NavGroup` present, its system never scheduled |
+| `L4400` | `formation_step` | members past the slot count are unassigned |
+| `L4401` | `formation_step` | a `Formation` on an entity with no `Group`, or a member with no `NavAgent` |
+| `L4402` | `nav_group_step` | no route to the goal (`unreachable`), naming the goal and the class |
+| `L4403` | `nav_group_step` | the goal entity is gone; the group stops |
+| `L4404` | `formation_step` / member branch | a member cannot reach its slot or the trail (no route, coarse retry failed); it stands `stranded` |
+
+The next free in each band as of this writing; a wave re-checks `codes.rs` before taking them.
+
+## Open product questions
+
+None blocks C2. The picks were accepted as provisional on 2026-12-04, pending the owner's
+confirmation; every number they name is a text tunable.
+
+- **P1 — Gap hold:** 4 s, then file cascade from behind; `paused` holds indefinitely.
+- **P2 — An engaged soldier's slot:** reserved while it carries a `NavGoal`; the game opens a gap by
+  removing the member.
+- **P3 — Map size:** 1024 × 1024 m at 1 m cells is the stated-limit target; a larger battle re-runs
+  the C4 bench, not the design.
+- **P4 — Opposing units at a chokepoint:** one direction at a time, FIFO, **friendly groups only**;
+  enemies meeting is combat. Side-by-side opposing columns on a wide bridge is a later wave if play asks.
+- **P5 — Cohesion:** a unit waits below 80% in place, with a 5 s timeout.
+
+## Waves
+
+Each subtask is ~1–2 crates with its own green `check.mjs --scope`.
+
+- **C2 — Formations** (no route; the anchor is the unit's `Transform`).
+  - **C2a `ludion-slots`:** the crate — layouts, offsets, the integer JV solver with phantoms, gap
+    hold/fill and joiner rules, `MAX_SLOTS`; tests: offsets per layout, optimality against brute force
+    on small cases, ties by id, stability under losses, cascade, phantoms keep held gaps through a
+    solve, joiners skip held gaps, 256-slot solve time. Workspace, crate-graph doc, determinism denylist.
+  - **C2b components and registration:** `Formation`, `FormationSlot`, `FormationState` in
+    `ludion-components` with `L1770`/`L1772`; `ludion::formations::register`; tests: validation
+    pointers, a game registering a machine before and after the opt-in keeps its order; schema re-bless.
+  - **C2c `formation_step` and the member branch:** triggers, turning (both modes, about-face),
+    gaps and joiners, the one-pass bucketing, `L4400`/`L4401`/`L4404`/`L1773`; the `nav_steer` branch
+    (before the field build, grid-checked direct seek, the no-trail capped route to the slot). Tests: 100 members form each layout, turn, lose 20 and
+    fill, hold a gap through a narrowing, no overlap at rest, no flow field created, a member behind a wall
+    routes to its slot and one walled off stands `stranded`; traces and
+    `WorldHash` equal at 1, 2 and 8 threads and across a mid-turn restore.
+  - **C2d docs:** `ludion docs formations`, `examples/formation_turn.rs`, prelude exports, pointers in
+    `ai` and `components`; the embedded-docs mirror.
+- **C3 — Group movement.**
+  - **C3a window search and clearance (`ludion-nav`):** `Clearance`, `find_path_window` with
+    `WindowScratch`, clearance cost and clearance-keeping pull; tests: equals `find_path` cost without
+    a clearance need, no allocation after warm-up, centre-of-corridor routes, a node-count-changing
+    rebuild.
+  - **C3b sector graph (`ludion-nav`):** regions over mutual links, directed portals, intra costs,
+    chokepoints with canonical ids, partial rebuild by (cell, rank); tests: bridge deck and bank are
+    separate regions, a one-way drop yields one direction both across a sector edge and between two
+    regions inside one sector, a three-ended narrow junction splits, partial = full build (node count
+    changed included), coarse+window cost within a stated tolerance of full A* on small maps.
+  - **C3c `nav_group_step`:** `NavGroup`, `NavGroupRoute` (`L1771`), the `NavConfig` fields with
+    `NAV_KEY_ORDER`, emitter and its pinned test, `nav_schema()` and the `component_schemas.json` snapshot; coarse build in `nav_update`; planning budget,
+    replan reasons, moving goals, cohesion with timeout, `at_blocker`, `L4402`/`L4403`. Tests: around
+    a wall, following a moving entity across regions without a per-tick full plan, a closed bridge
+    re-routes, cohesion timeout with a pinned member (restored mid-wait), 1/2/8 threads, restore mid-route.
+  - **C3d trail and rejoin:** the trail tail, the member branch's trail seek and rejoin routes;
+    tests: a long column's rear keeps a trail, a knocked-away member rejoins, a rejoin leaving the window
+    goes through the coarse retry, an unreachable one is `stranded`, nobody enters a node-less cell.
+  - **C3e chokepoints:** narrowing and reform at chokepoints, the friendly lock, trains, setback;
+    tests: two friendly groups from opposite banks both cross, two in one direction train, two enemy
+    groups meet without queueing, a held gap survives the narrowing, a group inside the span keeps it
+    against an earlier stamp, a replan through the same chokepoint keeps its queue place.
+  - **C3f docs:** `ludion docs group-movement`, `examples/group_bridge.rs`, `ludion docs nav` pointers.
+- **C4 — Scale.**
+  - **C4a scenario:** a test-built 1024 × 1024 m map with a river, two bridges, hills and woods; 20
+    units of 100 (two sides) cross to separate goals, two following a moving entity. Asserts: one
+    coarse plan per group plus window refinements; no member on a node-less cell; all arrive;
+    `WorldHash` and traces equal at 1, 2 and 8 threads and across a restore mid-crossing.
+  - **C4b bench:** ignored release bench (`tests/formation_bench.rs`): coarse build time (also as
+    paid by a restore) and memory, plan p50/p99, per-tick `nav_group_step` + `formation_step` +
+    `nav_steer` at 1 and default threads, solve time at 100 and 256; JSON to
+    `target/formation-bench-<os>.json`. Pinned runs owed; the budget entry follows them.
+
+## Out of scope (triggers recorded)
+
+- **Battle meaning** of formations (bonuses, courage, the spear wall's front) — the game's.
+- **Terrain** (request 0004, parked): the scenario builds its valley from static colliders.
+- **Static-edge ORCA lines** — `Plan/nav.md`'s trigger stands (decision 21).
+- **Attack places (0025)** — its own plan; it reuses `ludion-slots` (a ring layout, the solver,
+  release rules) and is not built here.
+- **Keeping derived `Nav` across a restore** — request 0010's plan.
+- **Links (ladders) inside group routes** — trigger: a formation that must climb; portals cross
+  ordinary links only.
+- **A chokepoint lock shared across nav classes** of one side — trigger: mixed-class armies.
+- **Mixed classes in one formation** — trigger: cavalry. A group plans on its first member's class.
+- **Flying groups** — trigger: a game asks.
+
+## Status
+
+- Design written 2026-12-04; two design-review rounds folded in the same day; not started.
