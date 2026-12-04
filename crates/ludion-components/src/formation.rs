@@ -470,7 +470,11 @@ fn invalid(code: DiagnosticCode, message: String, pointer: String, help: &str) -
         .with_help(help.to_string())
 }
 
-/// Registers [`Formation`], [`FormationSlot`] and [`FormationState`], in that order, all sim-only.
+/// Registers [`Formation`], [`FormationSlot`], [`FormationState`], [`NavGroup`] and
+/// [`NavGroupRoute`], in that order, all sim-only.
+///
+/// [`NavGroup`]: crate::NavGroup
+/// [`NavGroupRoute`]: crate::NavGroupRoute
 ///
 /// Opt-in: never part of [`builtin_registry`](crate::builtin_registry), so a game that does not
 /// call it keeps its registration order and world hash. Games call it through
@@ -479,7 +483,15 @@ pub fn register_formation_components(registry: &mut Registry) -> Result<(), Diag
     registry.register_validated::<Formation>("Formation")?;
     registry.register_validated::<FormationSlot>("FormationSlot")?;
     registry.register_validated::<FormationState>("FormationState")?;
-    for name in ["Formation", "FormationSlot", "FormationState"] {
+    registry.register_validated::<crate::NavGroup>("NavGroup")?;
+    registry.register_validated::<crate::NavGroupRoute>("NavGroupRoute")?;
+    for name in [
+        "Formation",
+        "FormationSlot",
+        "FormationState",
+        "NavGroup",
+        "NavGroupRoute",
+    ] {
         registry.mark_sim_only(name)?;
     }
     Ok(())
@@ -715,11 +727,20 @@ mod tests {
     }
 
     #[test]
-    fn registration_appends_the_three_sim_only() {
+    fn registration_appends_the_five_sim_only() {
         let mut registry = Registry::new();
         register_formation_components(&mut registry).unwrap();
         let names: Vec<&str> = registry.iter().map(|info| info.name()).collect();
-        assert_eq!(names, ["Formation", "FormationSlot", "FormationState"]);
+        assert_eq!(
+            names,
+            [
+                "Formation",
+                "FormationSlot",
+                "FormationState",
+                "NavGroup",
+                "NavGroupRoute"
+            ]
+        );
         assert!(registry.iter().all(|info| info.sim_only()));
     }
 }

@@ -2439,12 +2439,18 @@ pub mod code {
     /// or a negative gap hold.
     pub const FORMATION_INVALID: DiagnosticCode = DiagnosticCode::new("L1770");
 
-    /// `L1772` — a hand-authored `FormationSlot` or `FormationState` holds a non-finite number or an
-    /// index or count out of range.
+    /// `L1771` — a `NavGroup` is unusable as authored: a non-finite number, a `goal` with neither or
+    /// both of `at` and `entity`, a non-positive `speed` or `rejoin_distance`, a negative distance,
+    /// margin or timeout, or a `cohesion` outside `0..=1`.
+    pub const NAV_GROUP_INVALID: DiagnosticCode = DiagnosticCode::new("L1771");
+
+    /// `L1772` — a hand-authored `FormationSlot`, `FormationState` or `NavGroupRoute` holds a
+    /// non-finite number or an index or count out of range.
     pub const FORMATION_STATE_INVALID: DiagnosticCode = DiagnosticCode::new("L1772");
 
     /// `L1773` — the world holds a `Formation` but the schedule never ran `formation_step`, so no
-    /// member gets a slot. A lint raised once, at runtime, after a tick.
+    /// member gets a slot, or a `NavGroup` but never ran `nav_group_step`, so the unit never routes.
+    /// A lint raised once per system, at runtime, after a tick.
     pub const FORMATION_STEP_NOT_RUN: DiagnosticCode = DiagnosticCode::new("L1773");
 
     /// `L4400` — warning: a formation has more members than slots; the members past the slot count
@@ -2459,6 +2465,14 @@ pub mod code {
     /// `NavLink` or an `interact` blocker); it stands until the slot moves to another cell or the
     /// way opens.
     pub const FORMATION_MEMBER_STRANDED: DiagnosticCode = DiagnosticCode::new("L4404");
+
+    /// `L4402` — warning: a `NavGroup`'s goal is unreachable for its unit's nav class; the unit
+    /// stands `unreachable` until the goal moves to another cell.
+    pub const NAV_GROUP_UNREACHABLE: DiagnosticCode = DiagnosticCode::new("L4402");
+
+    /// `L4403` — warning: a `NavGroup`'s goal entity no longer exists; the unit stands
+    /// `unreachable` until the goal moves to another cell.
+    pub const NAV_GROUP_GOAL_LOST: DiagnosticCode = DiagnosticCode::new("L4403");
 
     /// `L2392` — more than four `ScreenEffect`s are applied; the extras (highest `order`, then highest
     /// entity id) are dropped.
@@ -13834,7 +13848,11 @@ A `NavConfig` cannot build a walkability grid. The message names the field:
 - `nx` and `nz` must be at least 1, and `nx * nz` at most 4194304;
 - `y_min` must be below `y_max`;
 - `max_slope_deg` must be in `(0, 90)`;
-- `max_path_requests_per_tick` must be at least 1;
+- `max_path_requests_per_tick`, `max_group_plans_per_tick` and `group_window_sectors` must be at
+  least 1;
+- `sector_cells` must be in `1..=256`;
+- `chokepoint_width` must be finite and positive;
+- `deficit_cost` must be finite and at least 0;
 - `ignore_layers` must name layers declared in the scene's `physics.layers`, and no name may be
   empty.
 
@@ -14795,15 +14813,30 @@ formations), give every number a finite value, make spacing and turn angles posi
 `hold_s` to 0 or more. See `ludion docs formations`.",
     },
     CodeEntry {
+        code: code::NAV_GROUP_INVALID,
+        severity: Severity::Error,
+        title: "invalid nav group",
+        explanation: "A `NavGroup` cannot route its unit as authored. The message's path names the field: a number is
+not finite; `goal` has neither or both of `at` and `entity`; `speed` or `rejoin_distance` is not
+positive; `stop_distance`, `narrow_margin`, `queue_setback` or `cohesion_timeout_s` is negative;
+or `cohesion` is outside `0..=1`.
+
+Fix: give `goal` exactly one of `at: [x, y, z]` or `entity: <id>`, give every number a finite
+value, make `speed` and `rejoin_distance` positive, the distances, margin and timeout 0 or more,
+and `cohesion` a fraction from 0 to 1. See `ludion docs formations`.",
+    },
+    CodeEntry {
         code: code::FORMATION_STATE_INVALID,
         severity: Severity::Error,
         title: "invalid formation state",
         explanation: "\
-A hand-authored `FormationSlot` or `FormationState` (both engine-written) holds a value the
-engine never writes. The message's path names the field: a number is not finite; a `slot` index
-is `MAX_SLOTS` (256) or more; `rejoin_index` is past the end of `rejoin`; `slots` holds more than
-256 records; `width` is 0; a slot record has both a `member` and a `gap_opened`; or a `spacing`
-component is not positive while `layout` is set.
+A hand-authored `FormationSlot`, `FormationState` or `NavGroupRoute` (all engine-written) holds
+a value the engine never writes. The message's path names the field: a number is not finite; a
+`slot` index is `MAX_SLOTS` (256) or more; `rejoin_index` is past the end of `rejoin`; `slots`
+holds more than 256 records; `width` is 0; a slot record has both a `member` and a `gap_opened`;
+a `spacing` component is not positive while `layout` is set; or, on a `NavGroupRoute`, `index` is
+past the end of `waypoints`, a `blockers` entry is not below the waypoint count, or a chokepoint's
+`entry` is after its `exit` or its `exit` is not below the waypoint count.
 
 Fix: remove the component and let the engine write it, or correct the named field. See
 `ludion docs formations`.",
@@ -14811,20 +14844,24 @@ Fix: remove the component and let the engine write it, or correct the named fiel
     CodeEntry {
         code: code::FORMATION_STEP_NOT_RUN,
         severity: Severity::Warning,
-        title: "formation_step never ran",
+        title: "formation_step or nav_group_step never ran",
         explanation: "\
 The world holds a `Formation` but the schedule never ran `formation_step`, so no member gets a
-slot and no `FormationSlot` is written. Raised once, after a tick, in a world with game systems.
+slot and no `FormationSlot` is written; or it holds a `NavGroup` but never ran `nav_group_step`,
+so the unit never plans or walks a group route. Raised once per system, after a tick, in a world
+with game systems.
 
-Fix: register it on the `EngineBuilder` after `nav_update` and before `nav_steer` and the game's
-mover:
+Fix: register the missing system on the `EngineBuilder` after `nav_update` and before
+`nav_steer` and the game's mover:
 
+  .system(\"nav_group_step\", nav_group_step)
   .system(\"formation_step\", formation_step)
 
-The schedule order is `nav_update` → `formation_step` → `nav_steer` → the mover.
+The schedule order is `nav_update` → `nav_group_step` → `formation_step` → `nav_steer` → the
+mover.
 
-Known limit: a wrapper that calls `formation_step` only behind its own guard, such as a menu
-state, warns until its first call. See `ludion docs formations`.",
+Known limit: a wrapper that calls either system only behind its own guard, such as a menu state,
+warns until its first call. See `ludion docs formations`.",
     },
     CodeEntry {
         code: code::FORMATION_UNASSIGNED,
@@ -14863,6 +14900,31 @@ cell or the straight line to it opens. Raised once per strand.
 
 Fix: move the unit, clear the way, or remove the member from the group. See
 `ludion docs formations`.",
+    },
+    CodeEntry {
+        code: code::NAV_GROUP_UNREACHABLE,
+        severity: Severity::Warning,
+        title: "nav group goal unreachable",
+        explanation: "\
+`nav_group_step` found no route over the sector graph from a `NavGroup` unit to its goal for the
+unit's nav class (the class of its first `GroupMember` with a `NavAgent`): the goal or the unit is
+off the walkable grid, or no portal chain connects them. The unit's `NavGroupRoute` stands
+`unreachable` until the goal moves to another cell. Raised once per strand.
+
+Fix: move the goal onto walkable ground connected to the unit, open the way, or check the class's
+size against the map's narrowest passage. See `ludion docs formations`.",
+    },
+    CodeEntry {
+        code: code::NAV_GROUP_GOAL_LOST,
+        severity: Severity::Warning,
+        title: "nav group goal entity lost",
+        explanation: "\
+A `NavGroup`'s `goal.entity` names an entity that no longer exists (it was despawned) or has no
+world transform, so `nav_group_step` has nothing to route to. The unit's `NavGroupRoute` stands
+`unreachable` and plans nothing until the goal moves to another cell. Raised once per unit.
+
+Fix: give the `NavGroup` a new goal (another entity, or a point with `at`), or remove the
+`NavGroup`. See `ludion docs formations`.",
     },
 ];
 
@@ -15456,11 +15518,14 @@ mod tests {
         code::MELEE_SWING_INVALID,
         code::MELEE_STEP_NOT_RUN,
         code::FORMATION_INVALID,
+        code::NAV_GROUP_INVALID,
         code::FORMATION_STATE_INVALID,
         code::FORMATION_STEP_NOT_RUN,
         code::FORMATION_UNASSIGNED,
         code::FORMATION_SETUP_INVALID,
         code::FORMATION_MEMBER_STRANDED,
+        code::NAV_GROUP_UNREACHABLE,
+        code::NAV_GROUP_GOAL_LOST,
         code::SCREEN_EFFECT_CAP,
         code::RENDER_GOLDEN_MISSING,
         code::RENDER_IMAGE_DIMENSION_MISMATCH,
@@ -15920,6 +15985,8 @@ mod tests {
             code::FORMATION_UNASSIGNED,
             code::FORMATION_SETUP_INVALID,
             code::FORMATION_MEMBER_STRANDED,
+            code::NAV_GROUP_UNREACHABLE,
+            code::NAV_GROUP_GOAL_LOST,
         ];
         let registered: Vec<DiagnosticCode> = CODES
             .iter()

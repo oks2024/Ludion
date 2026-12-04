@@ -48,6 +48,11 @@ Engine::builder()
 | `flow_radius` | `48` | finite, `> 0`; how far a field reaches from its target |
 | `ignore_layers` | `[]` | names declared in `physics.layers`, none empty (Rust type `LayerSet`; text is a list) |
 | `max_path_requests_per_tick` | `8` | `>= 1`; routes `nav_steer` plans per tick |
+| `max_group_plans_per_tick` | `4` | `>= 1`; group routes `nav_group_step` plans per tick |
+| `sector_cells` | `32` | in `1..=256`; the coarse layer's sector edge in cells, also the clearance cap |
+| `group_window_sectors` | `3` | `>= 1`; sectors one refined group-route window spans |
+| `chokepoint_width` | `8` | finite, `> 0`; metres below which a medial span is a chokepoint |
+| `deficit_cost` | `1` | finite, `>= 0`; extra cost per metre of clearance deficit per cell, so group routes keep to corridor centres |
 
 A bad value is `L4032` with a JSON Pointer to the field; `ludion explain L4032`.
 

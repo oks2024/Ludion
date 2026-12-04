@@ -92,6 +92,7 @@ pub mod model_sheet;
 mod motor;
 mod nav;
 mod nav_blockers;
+mod nav_group;
 mod paired;
 mod paired_doc;
 mod paired_sheet;
@@ -306,6 +307,7 @@ pub use nav::{
     Nav, NavClass, NavConfig, NavPath, PathRequest, nav_distance, nav_link_done, nav_path,
     nav_project, nav_random_point, nav_raycast, nav_reachable, nav_steer, nav_update,
 };
+pub use nav_group::nav_group_step;
 pub use paired::{
     PairedFit, PairedMotion, PairedRoleFit, Warp, abort_paired, paired_fit, paired_motion,
     paired_update, start_paired,

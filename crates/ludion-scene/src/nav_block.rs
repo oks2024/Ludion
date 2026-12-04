@@ -10,7 +10,7 @@ use crate::parse::node_to_value;
 use crate::yaml::{Node, NodeValue};
 
 /// `NavConfig`'s field names in declaration order (pinned by a `ludion-engine` test).
-pub const NAV_KEY_ORDER: [&str; 14] = [
+pub const NAV_KEY_ORDER: [&str; 19] = [
     "origin",
     "cell_size",
     "nx",
@@ -24,6 +24,11 @@ pub const NAV_KEY_ORDER: [&str; 14] = [
     "flow_radius",
     "ignore_layers",
     "max_path_requests_per_tick",
+    "max_group_plans_per_tick",
+    "sector_cells",
+    "group_window_sectors",
+    "chokepoint_width",
+    "deficit_cost",
     "classes",
 ];
 

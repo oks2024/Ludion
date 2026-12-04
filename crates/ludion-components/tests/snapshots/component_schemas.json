@@ -7281,6 +7281,397 @@
       }
     }
   },
+  "NavGroup": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "NavGroup",
+    "description": "A unit's group goal, on its `Group` entity: the whole unit routes there as one, its members\nfollowing their slots behind a virtual anchor.\n\n```yaml\nNavGroup:\n  goal: { at: [120.0, 0.0, -40.0] }     # or { entity: <hero> }\n  speed: 3.5\n  stop_distance: 0.0                   # a followed entity: stop this far short\n  facing_deg: 0                        # optional: turn to it on arrival\n  narrow: auto                         # or off\n  narrow_margin: 0.8                   # metres kept clear at each side in a narrow span\n  cohesion: 0.8                        # share of counted members in place before the anchor advances\n  cohesion_timeout_s: 5.0\n  rejoin_distance: 24.0                # farther than this from the trail: plan a rejoin route\n  queue_setback: 10.0                  # metres before a chokepoint a queued group waits\n  side: 0                              # game-defined; locks are shared within one side\n```",
+    "type": "object",
+    "properties": {
+      "goal": {
+        "description": "Where the unit routes to: a point or an entity, exactly one.",
+        "$ref": "#/$defs/NavGroupGoal"
+      },
+      "speed": {
+        "description": "The anchor's walking speed in metres per second (default `3.5`).",
+        "type": "number",
+        "format": "float",
+        "default": 3.5
+      },
+      "stop_distance": {
+        "description": "How far short of a followed entity the unit stops, in metres (default `0`).",
+        "type": "number",
+        "format": "float",
+        "default": 0.0
+      },
+      "facing_deg": {
+        "description": "The facing in degrees the unit turns to on arrival (default none: keep the route's heading).",
+        "type": [
+          "number",
+          "null"
+        ],
+        "format": "float"
+      },
+      "narrow": {
+        "description": "Whether the unit narrows before a chokepoint (default `auto`).",
+        "$ref": "#/$defs/NarrowMode",
+        "default": "auto"
+      },
+      "narrow_margin": {
+        "description": "Metres kept clear at each side in a narrow span (default `0.8`).",
+        "type": "number",
+        "format": "float",
+        "default": 0.800000011920929
+      },
+      "cohesion": {
+        "description": "Share of counted members in place before the anchor advances, `0..=1` (default `0.8`).",
+        "type": "number",
+        "format": "float",
+        "default": 0.800000011920929
+      },
+      "cohesion_timeout_s": {
+        "description": "Seconds the anchor waits for cohesion before it advances anyway (default `5.0`).",
+        "type": "number",
+        "format": "float",
+        "default": 5.0
+      },
+      "rejoin_distance": {
+        "description": "A member farther than this many metres from the trail plans a rejoin route (default `24.0`).",
+        "type": "number",
+        "format": "float",
+        "default": 24.0
+      },
+      "queue_setback": {
+        "description": "Metres before a chokepoint's entry a queued group waits (default `10.0`).",
+        "type": "number",
+        "format": "float",
+        "default": 10.0
+      },
+      "side": {
+        "description": "Game-defined side; chokepoint locks are shared within one side (default `0`).",
+        "type": "integer",
+        "format": "uint32",
+        "minimum": 0,
+        "default": 0
+      }
+    },
+    "additionalProperties": false,
+    "required": [
+      "goal"
+    ],
+    "$defs": {
+      "NavGroupGoal": {
+        "description": "A [`NavGroup`]'s goal: exactly one of `at` or `entity`.",
+        "type": "object",
+        "properties": {
+          "at": {
+            "description": "A world point.",
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "number",
+              "format": "float"
+            },
+            "minItems": 3,
+            "maxItems": 3
+          },
+          "entity": {
+            "description": "An entity to follow.",
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "index": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "generation": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "index",
+              "generation"
+            ],
+            "x-entity-ref": {
+              "allow_self": false
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "NarrowMode": {
+        "description": "Whether a [`NavGroup`] narrows before a chokepoint.",
+        "oneOf": [
+          {
+            "description": "Narrow to the chokepoint's width, then restore once the rear rank has left the span.",
+            "type": "string",
+            "const": "auto"
+          },
+          {
+            "description": "Keep the formation's width.",
+            "type": "string",
+            "const": "off"
+          }
+        ]
+      }
+    }
+  },
+  "NavGroupRoute": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "NavGroupRoute",
+    "description": "The route `nav_group_step` plans and walks for a [`NavGroup`]. **Written by `nav_group_step`**:\na game reads it and never inserts one. It is hashed sim state, in world coordinates only, so a\nrestored world resumes the route it was on.",
+    "type": "object",
+    "properties": {
+      "goal": {
+        "description": "The goal point last planned for.",
+        "type": "array",
+        "items": {
+          "type": "number",
+          "format": "float"
+        },
+        "minItems": 3,
+        "maxItems": 3,
+        "default": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "status": {
+        "description": "Where the route is in its life.",
+        "$ref": "#/$defs/GroupRouteStatus",
+        "default": "planning"
+      },
+      "portals": {
+        "description": "The coarse route's portals not yet refined, in order: each portal's representative link as\nsource then target node position, a pair that maps back to one portal on the current graph.",
+        "type": "array",
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "float"
+            },
+            "minItems": 3,
+            "maxItems": 3
+          },
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "default": []
+      },
+      "waypoints": {
+        "description": "The refined window, start first.",
+        "type": "array",
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "float"
+          },
+          "minItems": 3,
+          "maxItems": 3
+        },
+        "default": []
+      },
+      "index": {
+        "description": "The waypoint the anchor walks to.",
+        "type": "integer",
+        "format": "uint32",
+        "minimum": 0,
+        "default": 0
+      },
+      "final_window": {
+        "description": "The waypoints end at the goal, not at a window edge.",
+        "type": "boolean",
+        "default": false
+      },
+      "blockers": {
+        "description": "Waypoint indices whose next leg enters an `interact` [`NavBlocker`](crate::NavBlocker), as\n[`NavRoute::blockers`](crate::NavRoute::blockers).",
+        "type": "array",
+        "items": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "default": []
+      },
+      "blocker": {
+        "description": "The blocker being waited at; set only while `status` is `at_blocker`.",
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "index": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "generation": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "index",
+          "generation"
+        ],
+        "x-entity-ref": {
+          "allow_self": false
+        },
+        "default": null
+      },
+      "anchor": {
+        "description": "The virtual anchor's world position.",
+        "type": "array",
+        "items": {
+          "type": "number",
+          "format": "float"
+        },
+        "minItems": 3,
+        "maxItems": 3,
+        "default": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "heading_deg": {
+        "description": "The anchor's heading in degrees (the formation frame: 0 faces +z, 90 faces +x).",
+        "type": "number",
+        "format": "float",
+        "default": 0.0
+      },
+      "waiting_since": {
+        "description": "The gameplay frame the current cohesion wait began; `None` when not waiting.",
+        "type": [
+          "integer",
+          "null"
+        ],
+        "format": "uint64",
+        "minimum": 0,
+        "default": null
+      },
+      "trail": {
+        "description": "Passed waypoints kept behind the anchor, oldest first.",
+        "type": "array",
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "float"
+          },
+          "minItems": 3,
+          "maxItems": 3
+        },
+        "default": []
+      },
+      "chokepoints": {
+        "description": "The chokepoints on the route, in route order.",
+        "type": "array",
+        "items": {
+          "$ref": "#/$defs/RouteChokepoint"
+        },
+        "default": []
+      },
+      "planning_since": {
+        "description": "The gameplay frame the route first wanted a plan or window it has not had yet; `None`\nwhen it wants none. The oldest waiter is served first under the per-tick plan budget.",
+        "type": [
+          "integer",
+          "null"
+        ],
+        "format": "uint64",
+        "minimum": 0
+      }
+    },
+    "$defs": {
+      "GroupRouteStatus": {
+        "description": "Where a [`NavGroupRoute`] is in its life.\n\n**Every variant carries a doc comment** so `schemars` emits the `oneOf` a schema-driven form\nrenders as a choice.",
+        "oneOf": [
+          {
+            "description": "Not planned yet: waiting for the per-tick group plan budget; the anchor stands.",
+            "type": "string",
+            "const": "planning"
+          },
+          {
+            "description": "The anchor walks toward `waypoints[index]`.",
+            "type": "string",
+            "const": "following"
+          },
+          {
+            "description": "Waiting `queue_setback` before a chokepoint another group of the same side holds.",
+            "type": "string",
+            "const": "queued"
+          },
+          {
+            "description": "Stopped before an `interact` blocker; `blocker` names it.",
+            "type": "string",
+            "const": "at_blocker"
+          },
+          {
+            "description": "The anchor reached the goal.",
+            "type": "string",
+            "const": "arrived"
+          },
+          {
+            "description": "No route to the goal; the anchor stands until the goal changes.",
+            "type": "string",
+            "const": "unreachable"
+          }
+        ]
+      },
+      "RouteChokepoint": {
+        "description": "One chokepoint on a [`NavGroupRoute`].",
+        "type": "object",
+        "properties": {
+          "id": {
+            "description": "The chokepoint's canonical id: its id node's world point.",
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "float"
+            },
+            "minItems": 3,
+            "maxItems": 3,
+            "default": [
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          "entry": {
+            "description": "The waypoint index before the route enters the span.",
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0,
+            "default": 0
+          },
+          "exit": {
+            "description": "The waypoint index after the route leaves the span.",
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0,
+            "default": 0
+          },
+          "queued_since": {
+            "description": "The gameplay frame the group reached the chokepoint's approach; `None` before.",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint64",
+            "minimum": 0,
+            "default": null
+          }
+        }
+      }
+    }
+  },
   "NavLink": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "NavLink",

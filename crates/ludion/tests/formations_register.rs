@@ -50,7 +50,9 @@ fn machine_then_formations_appends_formations_last() {
             "GuardMind",
             "Formation",
             "FormationSlot",
-            "FormationState"
+            "FormationState",
+            "NavGroup",
+            "NavGroupRoute"
         ]
     );
 }
@@ -70,6 +72,8 @@ fn formations_then_machine_appends_the_mind_last() {
             "Formation",
             "FormationSlot",
             "FormationState",
+            "NavGroup",
+            "NavGroupRoute",
             "GuardMind"
         ]
     );

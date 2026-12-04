@@ -2,8 +2,9 @@
 //! and writes where that slot stands in the world (`Plan/formations-and-group-movement.md`).
 //!
 //! **What it does.** Each tick, per unit (a `Group` entity carrying a [`Formation`]): the slot frame
-//! follows the unit entity's motion (its world translation is the anchor; its rotation is ignored,
-//! the facing is `Formation.facing_deg`), members who left open gaps, and the slots are solved again
+//! follows the unit entity's motion (its world translation is the anchor and `Formation.facing_deg`
+//! the facing; with a [`NavGroupRoute`] on the unit, the route's anchor and heading instead; the
+//! entity's rotation is ignored), members who left open gaps, and the slots are solved again
 //! on first sight, a layout, width or spacing change, or an about-face. Otherwise joiners take an
 //! expired gap, a vacant slot or a new slot behind the rear; the gap cascade steps one rank per tick;
 //! and the frame turns toward the facing at `turn.rate_deg_s`, in place or wheeling about the inside
@@ -32,7 +33,7 @@ use ludion_slots::{AssignScratch, SlotState, SlotTable};
 
 use crate::components::{
     Formation, FormationBlock, FormationLayout, FormationSlot, FormationSlotRecord, FormationState,
-    NavAgent, SlotStatus, TurnMode, register_formation_components,
+    NavAgent, NavGroupRoute, SlotStatus, TurnMode, register_formation_components,
 };
 use crate::diagnostics::{offender_key, report};
 use crate::hierarchy::world_transform;
@@ -46,8 +47,8 @@ const SNAP_DEG: f32 = 1e-4;
 const DEG_TO_RAD: f32 = core::f32::consts::PI / 180.0;
 
 /// Registers `Group`, `GroupMember` and `GroupRoster` if absent, then `Formation`,
-/// `FormationSlot` and `FormationState`. Fits [`EngineBuilder::components`]; a second call errs
-/// `L0005` (the name is taken).
+/// `FormationSlot`, `FormationState`, `NavGroup` and `NavGroupRoute`. Fits
+/// [`EngineBuilder::components`]; a second call errs `L0005` (the name is taken).
 ///
 /// ```
 /// let mut registry = ludion_ecs::Registry::new();
@@ -112,6 +113,8 @@ struct Job {
     formation: Formation,
     state: FormationState,
     anchor: [f32; 3],
+    /// The facing the slot frame turns toward.
+    facing: f32,
     /// `(member, world position)`, ascending member.
     members: Vec<(EntityId, [f32; 3])>,
     now: u64,
@@ -293,13 +296,18 @@ fn plan_jobs(world: &mut World, ctx: &SystemCtx) -> Vec<Job> {
             .flatten()
             .cloned()
             .unwrap_or_default();
+        let route = world.get::<NavGroupRoute>(unit).ok().flatten();
+        let (anchor, facing) = route.map_or((pose.trs.translation, formation.facing_deg), |r| {
+            (r.anchor, r.heading_deg)
+        });
         jobs.push(Job {
             unit,
+            facing,
             hold: hold_s_to_ticks(formation.fill.hold_s),
             turn_step: formation.turn.rate_deg_s * ctx.game_dt,
             formation,
             state,
-            anchor: pose.trs.translation,
+            anchor,
             members: placed,
             now,
         });
@@ -414,7 +422,7 @@ fn step_unit(job: &Job, scratch: &mut AssignScratch) -> UnitOutcome {
     let mut frame = if first {
         Frame {
             origin: job.anchor,
-            heading: f.facing_deg,
+            heading: job.facing,
         }
     } else {
         let mut origin = state.origin;
@@ -449,7 +457,7 @@ fn step_unit(job: &Job, scratch: &mut AssignScratch) -> UnitOutcome {
         }
     }
 
-    let about_face = !first && wrap(f.facing_deg - frame.heading).abs() > f.turn.about_face_deg;
+    let about_face = !first && wrap(job.facing - frame.heading).abs() > f.turn.about_face_deg;
     let trigger = first
         || state.layout.as_ref() != Some(&effective)
         || state.spacing != f.spacing
@@ -469,9 +477,9 @@ fn step_unit(job: &Job, scratch: &mut AssignScratch) -> UnitOutcome {
             .map(|(slot, opened)| (opened, old.to_world(table.offsets()[slot as usize])))
             .collect();
         if first {
-            frame.heading = f.facing_deg;
+            frame.heading = job.facing;
         } else if about_face {
-            frame.heading = f.facing_deg;
+            frame.heading = job.facing;
             let count = (job.members.len() + gaps.len()).min(ludion_slots::MAX_SLOTS);
             if !table.offsets().is_empty()
                 && let Ok(fresh) = SlotTable::build(&layout, f.spacing, count)
@@ -510,7 +518,7 @@ fn step_unit(job: &Job, scratch: &mut AssignScratch) -> UnitOutcome {
     table.fill_step(job.now, job.hold, f.fill.paused);
 
     if !about_face && !first {
-        let delta = wrap(f.facing_deg - frame.heading).clamp(-job.turn_step, job.turn_step);
+        let delta = wrap(job.facing - frame.heading).clamp(-job.turn_step, job.turn_step);
         if delta != 0.0 {
             let pivot = match f.turn.mode {
                 TurnMode::InPlace => centroid(table.offsets()),
@@ -520,8 +528,8 @@ fn step_unit(job: &Job, scratch: &mut AssignScratch) -> UnitOutcome {
             frame.heading += delta;
             frame.pin(pivot, at);
         }
-        if wrap(f.facing_deg - frame.heading).abs() <= SNAP_DEG {
-            frame.heading = f.facing_deg;
+        if wrap(job.facing - frame.heading).abs() <= SNAP_DEG {
+            frame.heading = job.facing;
         }
     }
     state.origin = frame.origin;

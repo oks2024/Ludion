@@ -381,7 +381,7 @@ fn an_unknown_ignore_layer_is_reported_once_and_keeps_the_grid_empty() {
 
 #[test]
 fn a_bad_config_names_its_field() {
-    let cases: [(&str, NavConfig); 13] = [
+    let cases: [(&str, NavConfig); 21] = [
         (
             "/origin/1",
             NavConfig {
@@ -465,6 +465,62 @@ fn a_bad_config_names_its_field() {
             "/max_path_requests_per_tick",
             NavConfig {
                 max_path_requests_per_tick: 0,
+                ..config()
+            },
+        ),
+        (
+            "/max_group_plans_per_tick",
+            NavConfig {
+                max_group_plans_per_tick: 0,
+                ..config()
+            },
+        ),
+        (
+            "/sector_cells",
+            NavConfig {
+                sector_cells: 0,
+                ..config()
+            },
+        ),
+        (
+            "/sector_cells",
+            NavConfig {
+                sector_cells: 257,
+                ..config()
+            },
+        ),
+        (
+            "/group_window_sectors",
+            NavConfig {
+                group_window_sectors: 0,
+                ..config()
+            },
+        ),
+        (
+            "/chokepoint_width",
+            NavConfig {
+                chokepoint_width: 0.0,
+                ..config()
+            },
+        ),
+        (
+            "/chokepoint_width",
+            NavConfig {
+                chokepoint_width: f32::NAN,
+                ..config()
+            },
+        ),
+        (
+            "/deficit_cost",
+            NavConfig {
+                deficit_cost: -0.5,
+                ..config()
+            },
+        ),
+        (
+            "/deficit_cost",
+            NavConfig {
+                deficit_cost: f32::INFINITY,
                 ..config()
             },
         ),

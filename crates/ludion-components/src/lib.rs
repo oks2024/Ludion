@@ -50,6 +50,7 @@ pub mod melee;
 pub mod mesh_blend;
 pub mod nav_avoid;
 pub mod nav_blocker;
+pub mod nav_group;
 pub mod nav_link;
 pub mod nav_route;
 pub mod occluded_silhouette;
@@ -94,6 +95,9 @@ pub use melee::{MeleeArc, MeleeHit, MeleePose, MeleeSwing, MeleeSwingState};
 pub use mesh_blend::{BlendDepth, MeshBlend};
 pub use nav_avoid::{NAV_AVOIDANCE_MAX_NEIGHBORS, NavAvoidance, NavObstacle, NavObstacleState};
 pub use nav_blocker::{NavBlocker, NavBlockerMode, NavBlockerShape};
+pub use nav_group::{
+    GroupRouteStatus, NarrowMode, NavGroup, NavGroupGoal, NavGroupRoute, RouteChokepoint,
+};
 pub use nav_link::NavLink;
 pub use nav_route::{NavGoal, NavReplan, NavRoute, NavRouteStatus};
 pub use occluded_silhouette::{

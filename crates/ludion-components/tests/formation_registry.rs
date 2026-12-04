@@ -1,10 +1,16 @@
-//! The opt-in formation components serialize into their own schema through the registry, are
+//! The opt-in formation and group-route components serialize into their own schema through the registry, are
 //! sim-only, and are absent from `builtin_registry()`.
 
 use ludion_ecs::World;
 use serde_json::{Value, json};
 
-const NAMES: [&str; 3] = ["Formation", "FormationSlot", "FormationState"];
+const NAMES: [&str; 5] = [
+    "Formation",
+    "FormationSlot",
+    "FormationState",
+    "NavGroup",
+    "NavGroupRoute",
+];
 
 fn fixtures(name: &str) -> Vec<Value> {
     let entity_ref = json!({ "index": 0, "generation": 0 });
@@ -29,6 +35,28 @@ fn fixtures(name: &str) -> Vec<Value> {
                     { "offset": [0.0, 0.0], "member": entity_ref },
                     { "offset": [1.2, -1.4], "gap_opened": 12 },
                 ],
+            }),
+        ],
+        "NavGroup" => vec![
+            json!({ "goal": { "at": [12.0, 0.0, -4.0] } }),
+            json!({ "goal": { "entity": entity_ref }, "stop_distance": 2.0, "facing_deg": 90.0,
+                    "narrow": "off", "side": 1 }),
+        ],
+        "NavGroupRoute" => vec![
+            json!({}),
+            json!({
+                "goal": [12.0, 0.0, -4.0],
+                "status": "at_blocker",
+                "portals": [[[3.5, 0.0, 0.5], [4.5, 0.0, 0.5]]],
+                "waypoints": [[0.5, 0.0, 0.5], [2.5, 0.0, 0.5], [3.5, 0.0, 0.5]],
+                "index": 1,
+                "blockers": [1],
+                "blocker": entity_ref,
+                "anchor": [1.0, 0.0, 0.5],
+                "heading_deg": 90.0,
+                "waiting_since": 40,
+                "trail": [[0.5, 0.0, 0.5]],
+                "chokepoints": [{ "id": [2.5, 0.0, 0.5], "entry": 1, "exit": 2, "queued_since": 30 }],
             }),
         ],
         other => panic!("no fixture for {other}"),

@@ -28,8 +28,8 @@
 use ludion_ai::GroupMember;
 use ludion_components::nav_route::{NavGoal, NavReplan, NavRoute, NavRouteStatus};
 use ludion_components::{
-    FormationSlot, NavAgent, NavBlocker, NavBlockerMode, NavBlockerShape, NavLink, NavObstacle,
-    NavObstacleState, NavSteering, SlotStatus,
+    FormationSlot, NavAgent, NavBlocker, NavBlockerMode, NavBlockerShape, NavGroup, NavLink,
+    NavObstacle, NavObstacleState, NavSteering, SlotStatus,
 };
 use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
@@ -39,9 +39,10 @@ use ludion_core::par;
 use ludion_core::rng::DeterministicRng;
 use ludion_ecs::{SystemCtx, World};
 use ludion_nav::{
-    AvoidAgent, AvoidNeighbor, ColumnSource, FloorSample, FlowCache, GridParams, NavGrid, NavLinks,
-    NodeId, NodeMark, OffMeshLink, OrcaLine, PathOptions, PathStatus, avoid_velocity,
-    find_path_linked, line_exit, nearest_node, reachable_within, string_pull_marked, walkable_line,
+    AvoidAgent, AvoidNeighbor, Chokepoints, Clearance, CoarseScratch, ColumnSource, FloorSample,
+    FlowCache, GridParams, NavGrid, NavLinks, NodeId, NodeMark, OffMeshLink, OrcaLine, PathOptions,
+    PathStatus, SectorGraph, WindowScratch, avoid_velocity, find_path_linked, line_exit,
+    nearest_node, reachable_within, string_pull_marked, walkable_line,
 };
 use ludion_physics::{LayerSet, PhysicsError, PhysicsWorld, QueryFilter, StaticBody};
 use ludion_renderer::DebugSegment;
@@ -143,6 +144,23 @@ pub struct NavConfig {
     /// tick (default `8`, at least `1`).
     #[serde(default = "default_max_path_requests")]
     pub max_path_requests_per_tick: u32,
+    /// Most group routes `nav_group_step` plans per tick (default `4`, at least `1`).
+    #[serde(default = "default_max_group_plans")]
+    pub max_group_plans_per_tick: u32,
+    /// The coarse layer's sector edge in cells; also the clearance cap (default `32`, `1..=256`).
+    #[serde(default = "default_sector_cells")]
+    pub sector_cells: u32,
+    /// How many sectors one refined group-route window spans (default `3`, at least `1`).
+    #[serde(default = "default_group_window_sectors")]
+    pub group_window_sectors: u32,
+    /// Medial spans narrower than this many metres are chokepoints (default `8.0`, positive).
+    #[serde(default = "default_chokepoint_width")]
+    pub chokepoint_width: f32,
+    /// Extra cost per metre of clearance deficit per cell stepped (default `1.0`, at least `0`): one
+    /// metre of deficit costs one cell, so group routes run down corridor centres and prefer wider
+    /// bridges without leaving the distance-led choice.
+    #[serde(default = "default_deficit_cost")]
+    pub deficit_cost: f32,
     /// Agent classes, one grid each (default none: one class named `""` from `agent_radius`,
     /// `agent_height`, `max_step` and `max_slope_deg`, which are ignored when this is set). At most 8.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -151,6 +169,26 @@ pub struct NavConfig {
 
 fn default_max_path_requests() -> u32 {
     8
+}
+
+fn default_max_group_plans() -> u32 {
+    4
+}
+
+fn default_sector_cells() -> u32 {
+    32
+}
+
+fn default_group_window_sectors() -> u32 {
+    3
+}
+
+fn default_chokepoint_width() -> f32 {
+    8.0
+}
+
+fn default_deficit_cost() -> f32 {
+    1.0
 }
 
 impl Default for NavConfig {
@@ -169,6 +207,11 @@ impl Default for NavConfig {
             flow_radius: 48.0,
             ignore_layers: LayerSet::default(),
             max_path_requests_per_tick: default_max_path_requests(),
+            max_group_plans_per_tick: default_max_group_plans(),
+            sector_cells: default_sector_cells(),
+            group_window_sectors: default_group_window_sectors(),
+            chokepoint_width: default_chokepoint_width(),
+            deficit_cost: default_deficit_cost(),
             classes: Vec::new(),
         }
     }
@@ -180,7 +223,9 @@ impl NavConfig {
     /// # Errors
     /// `L4032` if a value is not finite, a size or radius is not positive, the grid has no columns
     /// or more than 4194304, `y_min >= y_max`, the slope is outside `(0, 90)`, a layer name is
-    /// empty, `max_path_requests_per_tick` is 0, or `classes` has more than 8 entries, an empty or
+    /// empty, `max_path_requests_per_tick`, `max_group_plans_per_tick` or `group_window_sectors` is
+    /// 0, `sector_cells` is outside `1..=256`, `chokepoint_width` is not a positive finite number,
+    /// `deficit_cost` is negative or not finite, or `classes` has more than 8 entries, an empty or
     /// repeated name, or a class value out of range (paths `/classes/{i}/...`).
     pub fn validate(&self) -> Result<(), Diagnostic> {
         let invalid = invalid_config;
@@ -268,6 +313,52 @@ impl NavConfig {
                 "nav `max_path_requests_per_tick` is 0, so no route could ever be planned"
                     .to_string(),
                 "use at least 1; the default is 8",
+            ));
+        }
+        if self.max_group_plans_per_tick == 0 {
+            return Err(invalid(
+                "/max_group_plans_per_tick",
+                "nav `max_group_plans_per_tick` is 0, so no group route could ever be planned"
+                    .to_string(),
+                "use at least 1; the default is 4",
+            ));
+        }
+        if !(1..=256).contains(&self.sector_cells) {
+            return Err(invalid(
+                "/sector_cells",
+                format!(
+                    "nav `sector_cells` is {}, outside 1..=256",
+                    self.sector_cells
+                ),
+                "use a sector edge of 1 to 256 cells; the default is 32",
+            ));
+        }
+        if self.group_window_sectors == 0 {
+            return Err(invalid(
+                "/group_window_sectors",
+                "nav `group_window_sectors` is 0, so a group route window spans nothing"
+                    .to_string(),
+                "use at least 1; the default is 3",
+            ));
+        }
+        if !self.chokepoint_width.is_finite() || self.chokepoint_width <= 0.0 {
+            return Err(invalid(
+                "/chokepoint_width",
+                format!(
+                    "nav `chokepoint_width` is {}, not a positive finite number",
+                    self.chokepoint_width
+                ),
+                "use a width above zero, in metres; the default is 8.0",
+            ));
+        }
+        if !self.deficit_cost.is_finite() || self.deficit_cost < 0.0 {
+            return Err(invalid(
+                "/deficit_cost",
+                format!(
+                    "nav `deficit_cost` is {}, not a finite number >= 0",
+                    self.deficit_cost
+                ),
+                "use 0 or more; the default is 1.0",
             ));
         }
         if self.classes.len() > MAX_CLASSES {
@@ -409,6 +500,53 @@ pub struct Nav {
     cells: Vec<[u32; 2]>,
     tables: Vec<LinkTable>,
     blocker_tables: Vec<BlockerTable>,
+    coarse: Vec<Option<Coarse>>,
+    group_plans: u64,
+    group_windows: u64,
+}
+
+/// One class's coarse layer for group routes: clearance, the sector graph, chokepoints and the search
+/// scratch. Derived from the grid, never hashed or snapshotted; built by [`nav_update`] only while a
+/// `NavGroup` exists, and kept current by each layer's own `update` against the grid's stamp.
+pub(crate) struct Coarse {
+    pub(crate) clearance: Clearance,
+    pub(crate) graph: SectorGraph,
+    pub(crate) chokepoints: Chokepoints,
+    pub(crate) plan: CoarseScratch,
+    pub(crate) window: WindowScratch,
+}
+
+impl Coarse {
+    fn build(grid: &NavGrid, config: &NavConfig) -> Self {
+        let clearance = Clearance::compute(grid, config.sector_cells);
+        let chokepoints = Chokepoints::compute(grid, &clearance, config.chokepoint_width);
+        Self {
+            graph: SectorGraph::build(grid, config.sector_cells),
+            clearance,
+            chokepoints,
+            plan: CoarseScratch::default(),
+            window: WindowScratch::default(),
+        }
+    }
+
+    /// Brings every layer up to date with `grid`; chokepoints are recomputed whole when stale.
+    fn update(&mut self, grid: &NavGrid, config: &NavConfig) {
+        self.clearance.update(grid);
+        self.graph.update(grid);
+        if self.chokepoints.generation() != grid.generation()
+            || self.chokepoints.stamp() != grid.stamp()
+        {
+            self.chokepoints = Chokepoints::compute(grid, &self.clearance, config.chokepoint_width);
+        }
+    }
+
+    fn is_current(&self, grid: &NavGrid) -> bool {
+        let at =
+            |generation: u64, stamp: u64| (generation, stamp) == (grid.generation(), grid.stamp());
+        at(self.clearance.generation(), self.clearance.stamp())
+            && at(self.graph.generation(), self.graph.stamp())
+            && at(self.chokepoints.generation(), self.chokepoints.stamp())
+    }
 }
 
 /// One enabled `NavLink` as the table holds it; its index in [`LinkTable::entries`] is the edge's tag.
@@ -454,6 +592,9 @@ impl Nav {
                 .collect(),
             tables: classes.iter().map(|_| LinkTable::default()).collect(),
             blocker_tables: classes.iter().map(|_| BlockerTable::default()).collect(),
+            coarse: classes.iter().map(|_| None).collect(),
+            group_plans: 0,
+            group_windows: 0,
             classes,
             config,
             grids: Vec::new(),
@@ -522,6 +663,8 @@ impl Nav {
         self.tables.resize_with(n, LinkTable::default);
         self.blocker_tables.clear();
         self.blocker_tables.resize_with(n, BlockerTable::default);
+        self.coarse.clear();
+        self.coarse.resize_with(n, || None);
         self.config = config;
         self.full_rebuild = true;
         Ok(())
@@ -536,6 +679,103 @@ impl Nav {
     /// How many times the grid was built or rebuilt.
     pub fn rebuilds(&self) -> u64 {
         self.rebuilds
+    }
+
+    /// The sector graph of the class called `class` (`""` is the first); `None` for an unknown class or
+    /// while no `NavGroup` has asked for that class's coarse layer.
+    pub fn sector_graph(&self, class: &str) -> Option<&SectorGraph> {
+        self.coarse
+            .get(self.config.class_index(class)?)?
+            .as_ref()
+            .map(|c| &c.graph)
+    }
+
+    /// How many coarse group-route searches `nav_group_step` has run.
+    pub fn group_plans(&self) -> u64 {
+        self.group_plans
+    }
+
+    /// How many group-route windows `nav_group_step` has refined.
+    pub fn group_windows(&self) -> u64 {
+        self.group_windows
+    }
+
+    /// Class `class`'s grid and coarse layer, when both exist.
+    pub(crate) fn group_layer(&mut self, class: usize) -> Option<(&NavGrid, &mut Coarse)> {
+        Some((
+            self.grids.get(class)?,
+            self.coarse.get_mut(class)?.as_mut()?,
+        ))
+    }
+
+    /// The class index of a class name (`""` is the first).
+    pub(crate) fn class_of(&self, name: &str) -> Option<usize> {
+        self.config.class_index(name)
+    }
+
+    /// The `interact` blocker entity behind stop tag `tag` on class `class`'s grid.
+    pub(crate) fn blocker_entity(&self, class: usize, tag: u32) -> Option<EntityId> {
+        self.blocker_tables
+            .get(class)?
+            .entries
+            .get(tag as usize)
+            .copied()
+    }
+
+    /// Counts a coarse group-route search.
+    pub(crate) fn count_group_plan(&mut self) {
+        self.group_plans += 1;
+    }
+
+    /// Counts a group-route window refinement.
+    pub(crate) fn count_group_window(&mut self) {
+        self.group_windows += 1;
+    }
+}
+
+/// The nav class a `NavGroup` unit routes as: that of its first `GroupMember` (ascending) with a
+/// [`NavAgent`]; `0` when it has none or names an unknown class.
+pub(crate) fn group_class(world: &mut World, nav: &Nav, unit: EntityId) -> usize {
+    world
+        .query_ids::<(&GroupMember, &NavAgent)>()
+        .filter(|(_, (member, _))| member.group == Some(unit))
+        .min_by_key(|(id, _)| *id)
+        .and_then(|(_, (_, agent))| nav.class_of(&agent.class))
+        .unwrap_or(0)
+}
+
+/// Builds or updates the coarse layer of every class a `NavGroup` unit routes as, after the grids and
+/// their overlays are final for this tick, so each layer updates once against the final grid.
+fn update_coarse(world: &mut World, nav: &mut Nav) {
+    if world.component_count::<NavGroup>() == 0 || nav.grids.len() != nav.classes.len() {
+        return;
+    }
+    let units: Vec<EntityId> = world
+        .query_ids::<(&NavGroup,)>()
+        .map(|(unit, _)| unit)
+        .collect();
+    let mut demanded: Vec<usize> = units
+        .into_iter()
+        .map(|unit| group_class(world, nav, unit))
+        .collect();
+    demanded.sort_unstable();
+    demanded.dedup();
+    let Nav {
+        config,
+        grids,
+        coarse,
+        ..
+    } = nav;
+    for class in demanded {
+        let grid = &grids[class];
+        match &mut coarse[class] {
+            Some(layer) => layer.update(grid, config),
+            slot @ None => *slot = Some(Coarse::build(grid, config)),
+        }
+        debug_assert!(
+            coarse[class].as_ref().is_some_and(|c| c.is_current(grid)),
+            "a coarse layer stands at the grid's generation and stamp after its update"
+        );
     }
 }
 
@@ -792,6 +1032,7 @@ fn run(world: &mut World, primed: bool) {
             nav.blocker_tables = blocker_tables;
             let (tables, unsnapped, unknown) = build_links(world, &nav.grids, &nav.classes);
             nav.tables = tables;
+            update_coarse(world, &mut nav);
             (unsnapped, unknown, unknown_blockers)
         } else {
             (Vec::new(), Vec::new(), Vec::new())
@@ -1756,11 +1997,7 @@ fn member_plan(
         steer.member = MemberMode::Stand;
         return None;
     }
-    // Test the line to the slot's node centre: a point exactly on a cell edge can fail `walkable_line`,
-    // and `at` lies inside the centre's own cell.
-    let direct = grid
-        .node_at(slot.at)
-        .is_some_and(|node| walkable_line(grid, pos, grid.node_pos(node)));
+    let direct = walkable_line(grid, pos, slot.at);
     if direct {
         steer.member = MemberMode::Direct;
         if matches!(slot.status, SlotStatus::Rejoining | SlotStatus::Stranded) {

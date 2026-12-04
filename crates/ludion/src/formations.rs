@@ -1,6 +1,7 @@
 //! Unit formations (`Plan/formations-and-group-movement.md`): a `Group` entity carries a
 //! [`Formation`], its `GroupMember`s stand in its slots, and the engine writes [`FormationSlot`]
-//! per member and [`FormationState`] per unit.
+//! per member and [`FormationState`] per unit; a [`NavGroup`] routes the unit as one and the
+//! engine writes its [`NavGroupRoute`].
 //!
 //! The components are an explicit opt-in, never part of the built-in registry: registering them
 //! (and `Group`, which they sit on) by default would move registration order, and with it scene key
@@ -19,8 +20,10 @@
 
 pub use ludion_engine::components::{
     Formation, FormationBlock, FormationCustom, FormationFill, FormationLayout, FormationSlot,
-    FormationSlotRecord, FormationState, FormationTurn, FormationWedge, SlotStatus, TurnMode,
+    FormationSlotRecord, FormationState, FormationTurn, FormationWedge, GroupRouteStatus,
+    NarrowMode, NavGroup, NavGroupGoal, NavGroupRoute, RouteChokepoint, SlotStatus, TurnMode,
 };
 pub use ludion_engine::formation::{
     formation_gaps, formation_slot_world, formation_step, register,
 };
+pub use ludion_engine::nav_group_step;
