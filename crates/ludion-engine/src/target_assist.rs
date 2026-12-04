@@ -133,7 +133,10 @@ fn choose_all(world: &World, heroes: &[(EntityId, TargetAssist)]) -> Vec<Outcome
         candidates.extend(handles.iter().filter_map(|&handle| {
             let id = handle.as_entity().filter(|&id| world.is_alive(id))?;
             let (position, _) = pose(world, id)?;
-            Some(Candidate { handle, position })
+            position
+                .iter()
+                .all(|c| c.is_finite())
+                .then_some(Candidate { handle, position })
         }));
         if candidates.len() > assist.max_candidates as usize {
             candidates.sort_by(|a, b| {

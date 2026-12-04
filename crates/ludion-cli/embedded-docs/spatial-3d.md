@@ -92,3 +92,4 @@ index.k_nearest(origin, 2, 50.0, &filter, &mut near);
 - `ludion docs systems` — the system contract and schedule order.
 - `ludion docs projectiles` — pooled 3D shots swept against physics and the `spatial3d` index.
 - `ludion docs nav` — walkability grid, shared flow fields and `NavAgent` steering (feeds the motor).
+- `ludion docs target-assist` — pick an attack target per hero from the index's candidates.

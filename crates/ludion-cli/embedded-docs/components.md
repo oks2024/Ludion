@@ -160,6 +160,7 @@ naming any field shaped like an entity id that is left unmarked.
 - `ludion docs motor` — `CharacterMotor`/`SurfaceVelocity`; `ludion docs lane` — `LaneConstraint`; `ludion docs camera` — `CameraRig`.
 - `ludion docs ai` — `Mind`/`Group`/`GroupMember`: agent state machines and squads (a game registers its own machine).
 - `ludion docs formations` — `Formation`/`FormationSlot`/`FormationState`: opt-in unit formations.
+- `ludion docs target-assist` — `TargetAssist`/`TargetAssistInput`/`TargetAssistState`: opt-in per-hero target help.
 - `ludion docs systems` — the system contract and the determinism rules.
 - `ludion docs scene-format` — the strict-YAML scene document.
 - `ludion docs materials` — the three material scalars.

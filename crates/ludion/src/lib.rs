@@ -105,6 +105,8 @@ pub mod math;
 pub mod prelude;
 #[cfg(feature = "window")]
 mod present;
+/// Target help: the opt-in target assist components, step and turn helper.
+pub mod target_assist;
 pub mod touch;
 #[cfg(feature = "wire")]
 mod usage;

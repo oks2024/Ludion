@@ -643,3 +643,19 @@ fn blocked_floor_does_not_hide_targets() {
     assert_eq!(state(&engine, at_feet).target, Some(side));
     assert_ne!(state(&engine, me).target, Some(hidden));
 }
+
+#[test]
+fn non_finite_candidate_is_skipped() {
+    let mut engine = engine_in(NO_WALL);
+    let world = engine.world_mut();
+    let broken = target(world, at_yaw(0.0, 3.0));
+    let other = target(world, at_yaw(20.0, 3.0));
+    let me = hero(world, [0.0; 3], TargetAssist::default());
+    world
+        .get_mut::<Transform>(broken)
+        .unwrap()
+        .unwrap()
+        .translation = [f32::NAN, 1.0, -3.0];
+    run(&mut engine, 2);
+    assert_eq!(state(&engine, me).target, Some(other));
+}
