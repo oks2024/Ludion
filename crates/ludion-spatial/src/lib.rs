@@ -15,6 +15,9 @@
 //! caller-fed spheres and boxes (overlap, k-nearest, first-hit swept-sphere cast), independent of
 //! [`Collider`] and the ground plane.
 //!
+//! [`target`] chooses, keeps and switches an attack target among caller-supplied candidates and turns
+//! a yaw toward it; pure and deterministic.
+//!
 //! # Boundary
 //!
 //! This crate sits beside `ludion-sim` on the CPU-only sim side and depends only on `ludion-core`
@@ -42,6 +45,7 @@ mod plane;
 mod pose_blend;
 pub mod spatial;
 pub mod spatial3d;
+pub mod target;
 mod velocity;
 
 pub use collider::{
