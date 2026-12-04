@@ -116,6 +116,8 @@ overlap hit has the shape's centre as `point` and a zero `normal`).
   lerp of the tick-end poses.
 - **Deterministic order.** Attackers go in ascending entity order and each tick's new hits in
   `(fraction, entity)` order: the same on any thread count and after `engine.restore`.
+- **Attackers sweep in parallel.** One BVH walk and one shape build per attacker per tick; results
+  are thread-count invariant.
 - **The gameplay clock drives the swing.** Swing time advances by `game_dt / dt` ticks: a held clock
   freezes it (no sweep), a time scale advances it fractionally (`ludion docs physics-time-scale`).
 - **Socket swings make clip timing sim input.** The joint pose is read at the exact gameplay

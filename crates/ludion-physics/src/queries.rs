@@ -8,7 +8,9 @@ use ludion_spatial::Shape;
 use rapier3d::parry::query::RayCast as _;
 use rapier3d::parry::query::ShapeCastOptions;
 use rapier3d::parry::shape::Shape as ParryShape;
-use rapier3d::prelude::{Aabb, Ball, BoundingVolume, Collider, Pose, Ray, RayIntersection};
+use rapier3d::prelude::{
+    Aabb, Ball, BoundingVolume, Collider, Pose, Ray, RayIntersection, SharedShape,
+};
 
 use crate::motor::Gather;
 use crate::surface_tag::SurfaceId;
@@ -455,6 +457,9 @@ impl PhysicsWorld {
     /// (a degenerate `convex` hull, a malformed `heightfield` grid) is [`PhysicsError::QueryShape`],
     /// checked before any candidate is gathered so a bad shape errors even in an empty world.
     ///
+    /// For many casts of one shape with one filter in one region, prepare them once with
+    /// [`shape_queries`](PhysicsWorld::shape_queries): same results, one shape build and one BVH walk.
+    ///
     /// # Example
     /// ```
     /// use ludion_core::time::TickRate;
@@ -510,11 +515,9 @@ impl PhysicsWorld {
         filter: &SweepFilter,
         gather: Option<&Gather>,
     ) -> Result<Vec<QueryHit>, PhysicsError> {
-        reject_composite(shape)?;
-        let built = shape_builder(shape, self.plane, None)
-            .map_err(|(code, reason)| PhysicsError::QueryShape { code, reason })?;
+        let built = self.query_shape(shape)?;
         Ok(self.shape_hits(
-            &*built.shape,
+            &*built,
             translation,
             rotation,
             unit_dir,
@@ -610,21 +613,107 @@ impl PhysicsWorld {
         check_finite("translation", &translation)?;
         check_rotation(rotation)?;
         let drops = self.sweep_filter(filter)?;
+        let built = self.query_shape(shape)?;
+        Ok(self.overlap_hits(&*built, translation, rotation, &drops, None))
+    }
+
+    /// `shape` built as a query shape: [`PhysicsError::QueryInput`] for a composite,
+    /// [`PhysicsError::QueryShape`] for one the solver cannot build.
+    fn query_shape(&self, shape: &Shape) -> Result<SharedShape, PhysicsError> {
         reject_composite(shape)?;
-        let built = shape_builder(shape, self.plane, None)
-            .map_err(|(code, reason)| PhysicsError::QueryShape { code, reason })?;
+        shape_builder(shape, self.plane, None)
+            .map(|built| built.shape)
+            .map_err(|(code, reason)| PhysicsError::QueryShape { code, reason })
+    }
+
+    /// [`overlap`](PhysicsWorld::overlap) past the input checks, with the filter resolved and
+    /// `query_shape` built: rapier's `intersect_shape` test, over `gather` when it covers the
+    /// shape's box (the gather has already applied `drops`).
+    fn overlap_hits(
+        &self,
+        query_shape: &dyn ParryShape,
+        translation: [f32; 3],
+        rotation: [f32; 4],
+        drops: &SweepFilter,
+        gather: Option<&Gather>,
+    ) -> Vec<EntityId> {
         let start = to_pose(translation, rotation);
-        let mut entities: Vec<EntityId> = self
-            .rapier
-            .query_pipeline()
-            .intersect_shape(start, &*built.shape)
-            .filter_map(|(_, collider)| {
-                let entity = entity_from_bits(collider.user_data);
-                (!drops.drops(self, entity, collider)).then_some(entity)
-            })
-            .collect();
+        let shape_aabb = query_shape.compute_aabb(&start);
+        let pipeline = self.rapier.query_pipeline();
+        let mut entities: Vec<EntityId> = match gather.filter(|g| g.covers(&shape_aabb)) {
+            Some(gather) => self
+                .gathered(gather, |leaf| leaf.intersects(&shape_aabb))
+                .filter(|collider| {
+                    let pos12 = start.inv_mul(collider.position());
+                    pipeline
+                        .dispatcher
+                        .intersection_test(&pos12, query_shape, collider.shape())
+                        == Ok(true)
+                })
+                .map(|collider| entity_from_bits(collider.user_data))
+                .collect(),
+            None => pipeline
+                .intersect_shape(start, query_shape)
+                .filter_map(|(_, collider)| {
+                    let entity = entity_from_bits(collider.user_data);
+                    (!drops.drops(self, entity, collider)).then_some(entity)
+                })
+                .collect(),
+        };
         entities.sort_unstable();
-        Ok(entities)
+        entities
+    }
+
+    /// Prepares many [`shape_cast`](PhysicsWorld::shape_cast)s and
+    /// [`overlap`](PhysicsWorld::overlap)s of one `shape` with one `filter` inside one region: the
+    /// shape is built and the filter resolved once, and one BVH walk gathers the colliders inside
+    /// `bounds_min..bounds_max`. Every query then returns exactly what the unprepared one would; a
+    /// query reaching outside the bounds walks the BVH as the unprepared one does, so the bounds
+    /// set speed, never results.
+    ///
+    /// # Errors
+    /// The layer-name [`PhysicsError::QueryInput`], the composite-shape `QueryInput` and the
+    /// [`PhysicsError::QueryShape`] that `shape_cast` reports for this shape and filter, in the
+    /// same order.
+    ///
+    /// # Example
+    /// ```
+    /// use ludion_core::time::TickRate;
+    /// use ludion_physics::{PhysicsWorld, QueryFilter};
+    /// use ludion_spatial::Shape;
+    ///
+    /// let world = PhysicsWorld::new(TickRate::DEFAULT);
+    /// let sphere = Shape::Sphere { radius: 0.5 };
+    /// let queries = world
+    ///     .shape_queries(&sphere, &QueryFilter::new(), [-1.0; 3], [11.0, 1.0, 1.0])
+    ///     .unwrap();
+    /// for step in 0..10 {
+    ///     let at = [step as f32, 0.0, 0.0];
+    ///     let hits = queries
+    ///         .shape_cast(at, [0.0, 0.0, 0.0, 1.0], [1.0, 0.0, 0.0], 1.0)
+    ///         .unwrap();
+    ///     assert!(hits.is_empty());
+    /// }
+    /// ```
+    pub fn shape_queries(
+        &self,
+        shape: &Shape,
+        filter: &QueryFilter,
+        bounds_min: [f32; 3],
+        bounds_max: [f32; 3],
+    ) -> Result<ShapeQueries<'_>, PhysicsError> {
+        let filter = self.sweep_filter(filter)?;
+        let shape = self.query_shape(shape)?;
+        let gather = self.gather(
+            Aabb::new(to_vector(bounds_min), to_vector(bounds_max)),
+            &filter,
+        );
+        Ok(ShapeQueries {
+            world: self,
+            shape,
+            filter,
+            gather,
+        })
     }
 
     /// Every collider within `max_distance` of `point`, ranked by distance to its *surface* rather
@@ -697,6 +786,60 @@ impl PhysicsWorld {
                 .then(a.entity.cmp(&b.entity))
         });
         Ok(hits)
+    }
+}
+
+/// One shape and one filter, prepared for many casts and overlaps in one region
+/// ([`PhysicsWorld::shape_queries`]).
+pub struct ShapeQueries<'w> {
+    world: &'w PhysicsWorld,
+    shape: SharedShape,
+    filter: SweepFilter,
+    gather: Gather,
+}
+
+impl ShapeQueries<'_> {
+    /// [`PhysicsWorld::shape_cast`] of the prepared shape with the prepared filter.
+    ///
+    /// # Errors
+    /// The same pose, direction and distance [`PhysicsError::QueryInput`]s as `shape_cast`.
+    pub fn shape_cast(
+        &self,
+        translation: [f32; 3],
+        rotation: [f32; 4],
+        direction: [f32; 3],
+        max_distance: f32,
+    ) -> Result<Vec<QueryHit>, PhysicsError> {
+        let unit_dir = check_cast(translation, rotation, direction, max_distance)?;
+        Ok(self.world.shape_hits(
+            &*self.shape,
+            translation,
+            rotation,
+            unit_dir,
+            max_distance,
+            &self.filter,
+            Some(&self.gather),
+        ))
+    }
+
+    /// [`PhysicsWorld::overlap`] of the prepared shape with the prepared filter.
+    ///
+    /// # Errors
+    /// The same pose [`PhysicsError::QueryInput`]s as `overlap`.
+    pub fn overlap(
+        &self,
+        translation: [f32; 3],
+        rotation: [f32; 4],
+    ) -> Result<Vec<EntityId>, PhysicsError> {
+        check_finite("translation", &translation)?;
+        check_rotation(rotation)?;
+        Ok(self.world.overlap_hits(
+            &*self.shape,
+            translation,
+            rotation,
+            &self.filter,
+            Some(&self.gather),
+        ))
     }
 }
 

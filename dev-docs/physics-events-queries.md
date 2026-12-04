@@ -81,6 +81,16 @@ to bound the distance the same way `max_distance` bounds `ray_cast`. `overlap` c
 `L1181`/`L1182` a scene-authored collider would get. Each function sorts its own output after
 collecting; none of rapier's iteration orders is exposed.
 
+`PhysicsWorld::shape_queries` prepares many `shape_cast`s and `overlap`s of one shape: the shape is
+built and the filter resolved once, and the motor's `Gather` (`motor/gather.rs`) walks the BVH once
+over the caller's bounds, dropping filtered colliders up front. A query whose box the gather covers
+scans its leaves with the leaf test rapier's traversal applies; one that leaves it takes the BVH
+path. The gather keeps BVH DFS order restricted to the box, the same relative order the BVH path
+yields, so `sort_hits`' unstable sort sees the same sequence and returns identical bits. The gathered
+`overlap` mirrors `intersect_shape` (shape AABB, then `intersection_test`); `overlap` and
+`ShapeQueries::overlap` share one body, as `shape_cast` and `ShapeQueries::shape_cast` share
+`shape_hits`.
+
 Each takes a `QueryFilter`. `PhysicsWorld::query_drops` (`world.rs`) resolves its ignored layer names
 before any candidate is gathered, so a bad name errors even in an empty world, and reads each hit's
 layer from the wrapper's own table row (`source.layer`), never from rapier's groups, whose builder

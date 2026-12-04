@@ -182,7 +182,7 @@ tick is visible only after the step that follows. The two casts return every hit
 layers — `ludion docs collision-layers`; sensors are skipped unless the filter calls `include_sensors()`) and
 reports errors rather than an empty result: a non-finite or negative input, a `rotation` that is not
 a unit quaternion, or a query shape the solver cannot build, is
-`Err(PhysicsError::QueryInput | QueryShape)`. `only_fixed()` keeps static colliders only. A straight-down `ray_cast` through a `heightfield` vertex or cell
+`Err(PhysicsError::QueryInput | QueryShape)`. `only_fixed()` keeps static colliders only. For many casts and overlaps of one shape in one region, `shape_queries(&shape, &filter, min, max)` builds the shape and resolves the filter once and walks the BVH once; every `ShapeQueries::shape_cast`/`overlap` returns exactly what the unprepared query would. A straight-down `ray_cast` through a `heightfield` vertex or cell
 edge always hits; a slanted ray lying exactly in a grid plane can miss at a shared edge or vertex.
 Every hit carries `surface: Option<SurfaceId>` (`SurfaceTag`, else `physics.default_surface`; `ludion docs collision`); `surface_of(entity)` answers the same for a `ContactEvent`'s entities. A `SurfaceOverlay` containing a hit's point wins first: `surface_at(entity, point)` resolves one point and `surface_under(point, reach, &filter)` answers "what is under here" (overlay, else a downward ray).
 

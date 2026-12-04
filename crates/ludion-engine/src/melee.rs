@@ -18,9 +18,10 @@
 //! `&mut MeleeSwingState` — the set a game declares for the query-drift gate. A socket swing on a
 //! character also reads `&Animation`, `&AnimationLayers` and `&BlendClock` on its skin; a game with
 //! socket swings declares those too, and registers `blend_clocks` **before** `melee_step`: a socket
-//! reads a blend's phase as standing at this tick's instant. Attackers go in ascending entity
-//! order and each tick's new hits in `(fraction, entity)` order, so the result is the same on any
-//! thread count and after a restore.
+//! reads a blend's phase as standing at this tick's instant. Attackers sweep in parallel chunks
+//! (`World::par_join_fold`), their results merged in ascending entity order, and each tick's new
+//! hits come in `(fraction, entity)` order, so the result is the same on any thread count and
+//! after a restore. Each attacker-tick builds its shape and walks the BVH once.
 //!
 //! **Physics.** The sweep reads the [`PhysicsWorld`] as of the last completed step (physics runs
 //! after the game's systems), as projectiles do: a world with no [`PhysicsWorld`] yet (the first
@@ -74,7 +75,7 @@ use ludion_core::math::{
 };
 use ludion_core::time::{GameTime, Q16_PER_TICK, TickRate};
 use ludion_ecs::{ChildMap, SystemCtx, World};
-use ludion_physics::{PhysicsError, PhysicsWorld, QueryFilter};
+use ludion_physics::{PhysicsError, PhysicsWorld, QueryFilter, ShapeQueries};
 use ludion_spatial::Shape;
 
 pub use ludion_components::melee::{
@@ -307,32 +308,31 @@ impl MeleeSweep {
     /// The number of sub-steps this tick is cut into (the module's step rule), and whether
     /// `MELEE_MAX_SUBSTEPS` capped it.
     pub fn substeps(&self, swing: &MeleeSwing, source: &PoseSource<'_>) -> (u32, bool) {
-        let Some((thickness, _)) = shape_sizes(&swing.shape) else {
-            return (1, false);
-        };
-        let steps = (self.bound(swing, source) / (0.5 * thickness)).ceil();
-        if steps.is_nan() {
-            return (MELEE_MAX_SUBSTEPS, true);
-        }
-        // Saturating float-to-int cast: an infinite step count caps at the maximum.
-        let steps = (steps as u32).max(1);
-        (steps.min(MELEE_MAX_SUBSTEPS), steps > MELEE_MAX_SUBSTEPS)
+        steps_for(swing, self.bound(swing, source))
     }
 
     /// `B`, a bound in metres on how far any point of the shape travels this tick (the module's
     /// step rule) — for a socket, an estimate from probes; `0` for an unsweepable shape.
     pub fn bound(&self, swing: &MeleeSwing, source: &PoseSource<'_>) -> f32 {
+        self.probed_bound(swing, source).0
+    }
+
+    /// [`bound`](MeleeSweep::bound), with the socket probe poses it was estimated from (none for
+    /// an arc or an unsweepable shape).
+    fn probed_bound(&self, swing: &MeleeSwing, source: &PoseSource<'_>) -> (f32, Vec<MeleeFrame>) {
         let Some((_, bound_r)) = shape_sizes(&swing.shape) else {
-            return 0.0;
+            return (0.0, Vec::new());
         };
         let arc = match source {
             PoseSource::Arc(arc) => arc,
             PoseSource::Socket(_) => {
+                let probes: Vec<MeleeFrame> = (0..=SOCKET_PROBES)
+                    .map(|k| self.world_pose(swing, source, k as f32 / SOCKET_PROBES as f32))
+                    .collect();
                 let mut travel = 0.0;
                 let mut turn = 0.0;
-                let mut previous = self.world_pose(swing, source, 0.0);
-                for k in 1..=SOCKET_PROBES {
-                    let next = self.world_pose(swing, source, k as f32 / SOCKET_PROBES as f32);
+                for pair in probes.windows(2) {
+                    let (previous, next) = (pair[0], pair[1]);
                     let step = [
                         next.translation[0] - previous.translation[0],
                         next.translation[1] - previous.translation[1],
@@ -340,9 +340,8 @@ impl MeleeSweep {
                     ];
                     travel += sqrt(dot3(step, step));
                     turn += attacker_turn(previous.rotation, next.rotation);
-                    previous = next;
                 }
-                return travel + bound_r * turn;
+                return (travel + bound_r * turn, probes);
             }
         };
         let (pivot, swing_turn) = (
@@ -350,8 +349,59 @@ impl MeleeSweep {
             (arc_angle(arc, self.s1) - arc_angle(arc, self.s0)).abs(),
         );
         let reach = sqrt(dot3(pivot, pivot)) + sqrt(dot3(swing.offset, swing.offset)) + bound_r;
-        reach * (swing_turn + attacker_turn(self.frame0.rotation, self.frame1.rotation))
+        let bound =
+            reach * (swing_turn + attacker_turn(self.frame0.rotation, self.frame1.rotation));
+        (bound, Vec::new())
     }
+
+    /// This tick's plan: the step rule's count and bound, and the world pose at every sub-step
+    /// boundary. A socket's probe at `j / 8` is reused for sub-step boundary `k / N` whenever the
+    /// two are the same rational, so the same `f32` `u` and the same pose bits.
+    fn plan(&self, swing: &MeleeSwing, source: &PoseSource<'_>) -> TickPlan {
+        let (bound, probes) = self.probed_bound(swing, source);
+        let (steps, capped) = steps_for(swing, bound);
+        let poses = (0..=steps)
+            .map(|k| {
+                let probe = (k * SOCKET_PROBES)
+                    .is_multiple_of(steps)
+                    .then(|| probes.get((k * SOCKET_PROBES / steps) as usize))
+                    .flatten();
+                match probe {
+                    Some(&pose) => pose,
+                    None => self.world_pose(swing, source, k as f32 / steps as f32),
+                }
+            })
+            .collect();
+        TickPlan {
+            steps,
+            capped,
+            bound,
+            poses,
+        }
+    }
+}
+
+/// One attacker-tick's sweep, planned once: `poses[k]` is the world pose at `u = k / steps`.
+struct TickPlan {
+    steps: u32,
+    capped: bool,
+    bound: f32,
+    poses: Vec<MeleeFrame>,
+}
+
+/// The step rule's sub-step count for a travel bound `bound`, and whether `MELEE_MAX_SUBSTEPS`
+/// capped it; one step for an unsweepable shape.
+fn steps_for(swing: &MeleeSwing, bound: f32) -> (u32, bool) {
+    let Some((thickness, _)) = shape_sizes(&swing.shape) else {
+        return (1, false);
+    };
+    let steps = (bound / (0.5 * thickness)).ceil();
+    if steps.is_nan() {
+        return (MELEE_MAX_SUBSTEPS, true);
+    }
+    // Saturating float-to-int cast: an infinite step count caps at the maximum.
+    let steps = (steps as u32).max(1);
+    (steps.min(MELEE_MAX_SUBSTEPS), steps > MELEE_MAX_SUBSTEPS)
 }
 
 /// `(thickness, bounding radius)` of a sweepable shape; `None` for any other.
@@ -386,11 +436,47 @@ pub fn sweep_tick(
     sweep: &MeleeSweep,
     filter: &QueryFilter,
 ) -> Result<Vec<MeleeHit>, PhysicsError> {
-    let (steps, _) = sweep.substeps(swing, source);
+    sweep_with_plan(physics, swing, &sweep.plan(swing, source), filter)
+}
+
+/// [`sweep_tick`] over a planned tick: one shape build, one filter resolution and one BVH walk
+/// over the box every sub-step's query lies in.
+fn sweep_with_plan(
+    physics: &PhysicsWorld,
+    swing: &MeleeSwing,
+    plan: &TickPlan,
+    filter: &QueryFilter,
+) -> Result<Vec<MeleeHit>, PhysicsError> {
+    let (min, max) = plan_bounds(swing, plan);
+    let queries = physics.shape_queries(&swing.shape, filter, min, max)?;
+    sweep_planned(&queries, plan)
+}
+
+/// The box around every sub-step's shape: each pose's centre `± (bound_r · 1.001 + 1e-3)`. A
+/// query that still leaves it walks the BVH, so the box sets speed, never results.
+fn plan_bounds(swing: &MeleeSwing, plan: &TickPlan) -> ([f32; 3], [f32; 3]) {
+    let reach = shape_sizes(&swing.shape).map_or(0.0, |(_, bound_r)| bound_r * 1.001 + 1e-3);
+    let mut min = [f32::INFINITY; 3];
+    let mut max = [f32::NEG_INFINITY; 3];
+    for pose in &plan.poses {
+        for i in 0..3 {
+            min[i] = min[i].min(pose.translation[i] - reach);
+            max[i] = max[i].max(pose.translation[i] + reach);
+        }
+    }
+    (min, max)
+}
+
+/// Every hit across the plan's sub-steps, each entity once at its first contact, sorted
+/// `(fraction, entity)`.
+fn sweep_planned(
+    queries: &ShapeQueries<'_>,
+    plan: &TickPlan,
+) -> Result<Vec<MeleeHit>, PhysicsError> {
+    let steps = plan.steps;
     let mut hits: Vec<MeleeHit> = Vec::new();
-    let mut start = sweep.world_pose(swing, source, 0.0);
     for k in 0..steps {
-        let end = sweep.world_pose(swing, source, (k + 1) as f32 / steps as f32);
+        let (start, end) = (plan.poses[k as usize], plan.poses[k as usize + 1]);
         let chord = [
             end.translation[0] - start.translation[0],
             end.translation[1] - start.translation[1],
@@ -398,8 +484,8 @@ pub fn sweep_tick(
         ];
         let length = sqrt(dot3(chord, chord));
         let step_hits: Vec<MeleeHit> = if length < MIN_CHORD {
-            physics
-                .overlap(&swing.shape, start.translation, start.rotation, filter)?
+            queries
+                .overlap(start.translation, start.rotation)?
                 .into_iter()
                 .map(|entity| MeleeHit {
                     entity: Some(entity),
@@ -409,15 +495,8 @@ pub fn sweep_tick(
                 })
                 .collect()
         } else {
-            physics
-                .shape_cast(
-                    &swing.shape,
-                    start.translation,
-                    start.rotation,
-                    chord,
-                    length,
-                    filter,
-                )?
+            queries
+                .shape_cast(start.translation, start.rotation, chord, length)?
                 .into_iter()
                 .map(|hit| MeleeHit {
                     entity: Some(hit.entity),
@@ -432,7 +511,6 @@ pub fn sweep_tick(
                 hits.push(hit);
             }
         }
-        start = end;
     }
     hits.sort_by(|a, b| {
         a.fraction
@@ -475,6 +553,46 @@ pub(crate) fn report_unrun_melee(world: &mut World, game_systems: bool) {
     );
 }
 
+/// The sub-steps the last [`melee_step`] swept, over every attacker. Observation only, for
+/// benches: a resource, so never hashed or snapshotted.
+#[doc(hidden)]
+#[derive(Default, Clone, Copy, Debug)]
+pub struct MeleeStepCounters {
+    /// `Σ N` over the attackers whose sweep ran (the insertion tick's overlap counts as one); a
+    /// faulted or idle attacker counts zero.
+    pub substeps: u64,
+}
+
+/// Attackers per `par_join_fold` chunk: a tuning knob, not part of the determinism contract.
+/// Outcomes merge in ascending entity order with no float reduction across attackers, so results
+/// are the same at any thread count and chunk size.
+const MELEE_PAR_CHUNK: usize = 8;
+
+/// One attacker's tick as the serial pre-pass leaves it: its state already advanced to this
+/// tick's end, and the sweep still to make, if any.
+struct Job {
+    attacker: EntityId,
+    state: MeleeSwingState,
+    sweep: Option<JobSweep>,
+}
+
+struct JobSweep {
+    sweep: MeleeSweep,
+    /// The attacker's world transform this tick.
+    attacker_world: Trs,
+    /// The swing time this tick ends at before the end-of-swing clamp.
+    end: f32,
+}
+
+/// One sweeping attacker's result from the parallel region.
+struct Outcome {
+    attacker: EntityId,
+    state: MeleeSwingState,
+    fault: Option<(String, String)>,
+    cap: Option<(String, String)>,
+    substeps: u32,
+}
+
 /// Advances every [`MeleeSwing`] one tick and records its new hits on [`MeleeSwingState`], in
 /// ascending entity order (the module docs have the rest).
 pub fn melee_step(world: &mut World, ctx: &SystemCtx) {
@@ -491,6 +609,65 @@ pub fn melee_step(world: &mut World, ctx: &SystemCtx) {
         }
     }
 
+    let (jobs, started) = plan_jobs(world, ctx);
+    let read: &World = world;
+    let children = jobs
+        .iter()
+        .any(|job| job.sweep.is_some())
+        .then(|| ChildMap::build(read));
+    let outcomes = read.par_join_fold::<(&MeleeSwing,), Vec<Outcome>, Vec<Outcome>>(
+        MELEE_PAR_CHUNK,
+        |rows| {
+            rows.filter_map(|(attacker, (swing,))| {
+                let index = jobs
+                    .binary_search_by_key(&attacker, |job| job.attacker)
+                    .ok()?;
+                let job = &jobs[index];
+                let swept = job.sweep.as_ref()?;
+                Some(sweep_job(read, ctx, children.as_ref(), job, swept, swing))
+            })
+            .collect()
+        },
+        Vec::new(),
+        |mut all, mut chunk| {
+            all.append(&mut chunk);
+            all
+        },
+    );
+
+    let mut faults: Vec<(String, String)> = Vec::new();
+    let mut capped: Vec<(String, String)> = Vec::new();
+    let mut substeps: u64 = 0;
+    let mut outcomes = outcomes.into_iter().peekable();
+    for job in jobs {
+        let state = match outcomes.next_if(|outcome| outcome.attacker == job.attacker) {
+            Some(outcome) => {
+                faults.extend(outcome.fault);
+                capped.extend(outcome.cap);
+                substeps += u64::from(outcome.substeps);
+                outcome.state
+            }
+            None => job.state,
+        };
+        let _ = world.insert(job.attacker, state);
+    }
+    for attacker in started {
+        if let Ok(Some(swing)) = world.get_mut::<MeleeSwing>(attacker) {
+            swing.started = true;
+        }
+    }
+    for (key, message) in faults {
+        report(world, code::MELEE_SWEEP_FAILED, key, message);
+    }
+    for (key, message) in capped {
+        report(world, code::MELEE_SUBSTEP_CAP, key, message);
+    }
+    world.insert_resource(MeleeStepCounters { substeps });
+}
+
+/// The serial pre-pass: every attacker's state advanced to this tick's end and its sweep, in
+/// ascending entity order, and the attackers whose `started` flag to set.
+fn plan_jobs(world: &mut World, ctx: &SystemCtx) -> (Vec<Job>, Vec<EntityId>) {
     let swings: Vec<(EntityId, MeleeSwing)> = world
         .query_ids::<(&MeleeSwing,)>()
         .map(|(id, (swing,))| (id, swing.clone()))
@@ -501,11 +678,8 @@ pub fn melee_step(world: &mut World, ctx: &SystemCtx) {
         0.0
     };
 
-    let mut faults: Vec<(String, String)> = Vec::new();
-    let mut capped: Vec<(String, String)> = Vec::new();
     let mut started: Vec<EntityId> = Vec::new();
-    let mut children: Option<ChildMap> = None;
-    let mut updates: Vec<(EntityId, MeleeSwingState)> = Vec::with_capacity(swings.len());
+    let mut jobs: Vec<Job> = Vec::with_capacity(swings.len());
     for (attacker, swing) in swings {
         let previous = world
             .get_mut::<MeleeSwingState>(attacker)
@@ -515,7 +689,11 @@ pub fn melee_step(world: &mut World, ctx: &SystemCtx) {
         let Some(pose) = world_transform(world, attacker) else {
             if let Some(mut state) = previous {
                 state.new_hits = 0;
-                updates.push((attacker, state));
+                jobs.push(Job {
+                    attacker,
+                    state,
+                    sweep: None,
+                });
             }
             continue;
         };
@@ -553,8 +731,8 @@ pub fn melee_step(world: &mut World, ctx: &SystemCtx) {
                 s0 + advance,
             )
         };
-        if (s1 > s0 || (fresh && advance > 0.0)) && !state.faulted {
-            let sweep = MeleeSweep {
+        let sweep = ((s1 > s0 || (fresh && advance > 0.0)) && !state.faulted).then_some(JobSweep {
+            sweep: MeleeSweep {
                 frame0: MeleeFrame {
                     translation: state.attacker_translation,
                     rotation: state.attacker_rotation,
@@ -562,82 +740,100 @@ pub fn melee_step(world: &mut World, ctx: &SystemCtx) {
                 frame1: current,
                 s0,
                 s1,
-            };
-            let rig = socket_rig_of(world, attacker, &swing);
-            let source = match rig.as_ref().map_err(SocketMiss::clone).and_then(|rig| {
-                pose_source(world, ctx, attacker, &pose.trs, &swing, rig.as_ref(), end)
-            }) {
-                Ok(source) => source,
-                Err(miss) => {
-                    state.faulted = true;
-                    faults.push((
-                        format!("{attacker}/{}@{}/socket", swing.swing, state.started_frame),
-                        format!(
-                            "MeleeSwing on {attacker} (swing {}) could not be swept: {}; it \
-                             strikes nothing until its swing id changes ({})",
-                            swing.swing,
-                            miss.message(),
-                            miss.help()
-                        ),
-                    ));
-                    state.elapsed = s1;
-                    state.attacker_translation = current.translation;
-                    state.attacker_rotation = current.rotation;
-                    updates.push((attacker, state));
-                    continue;
-                }
-            };
-            if let Some(message) = cap_message(attacker, &swing, &source, &sweep) {
-                capped.push((
-                    format!("{attacker}/{}@{}/cap", swing.swing, state.started_frame),
-                    message,
-                ));
-            }
-            let subtree = children
-                .get_or_insert_with(|| ChildMap::build(world))
-                .descendants(attacker);
-            match sweep_swing(world, attacker, &subtree, &swing, &source, &sweep) {
-                Ok(hits) => {
-                    let fresh: Vec<MeleeHit> = hits
-                        .into_iter()
-                        .filter(|hit| hit.entity.is_none_or(|e| !state.struck_entity(e)))
-                        .collect();
-                    state.new_hits = fresh.len() as u32;
-                    state.struck.extend(fresh);
-                }
-                Err(reason) => {
-                    state.faulted = true;
-                    faults.push((
-                        format!("{attacker}/{}@{}", swing.swing, state.started_frame),
-                        format!(
-                            "MeleeSwing on {attacker} (swing {}) could not be swept: {reason}; \
-                             it strikes nothing until its swing id changes",
-                            swing.swing
-                        ),
-                    ));
-                }
-            }
-        }
+            },
+            attacker_world: pose.trs,
+            end,
+        });
         state.elapsed = s1;
         state.attacker_translation = current.translation;
         state.attacker_rotation = current.rotation;
-        updates.push((attacker, state));
+        jobs.push(Job {
+            attacker,
+            state,
+            sweep,
+        });
     }
+    (jobs, started)
+}
 
-    for (attacker, state) in updates {
-        let _ = world.insert(attacker, state);
-    }
-    for attacker in started {
-        if let Ok(Some(swing)) = world.get_mut::<MeleeSwing>(attacker) {
-            swing.started = true;
+/// One attacker's sweep, read-only against `world`: the rig, the pose source, the tick plan, the
+/// cap message and the hits.
+fn sweep_job(
+    world: &World,
+    ctx: &SystemCtx,
+    children: Option<&ChildMap>,
+    job: &Job,
+    swept: &JobSweep,
+    swing: &MeleeSwing,
+) -> Outcome {
+    let attacker = job.attacker;
+    let mut outcome = Outcome {
+        attacker,
+        state: job.state.clone(),
+        fault: None,
+        cap: None,
+        substeps: 0,
+    };
+    let state = &mut outcome.state;
+    let rig = socket_rig_of(world, attacker, swing);
+    let source = match rig.as_ref().map_err(SocketMiss::clone).and_then(|rig| {
+        pose_source(
+            world,
+            ctx,
+            attacker,
+            &swept.attacker_world,
+            swing,
+            rig.as_ref(),
+            swept.end,
+        )
+    }) {
+        Ok(source) => source,
+        Err(miss) => {
+            state.faulted = true;
+            outcome.fault = Some((
+                format!("{attacker}/{}@{}/socket", swing.swing, state.started_frame),
+                format!(
+                    "MeleeSwing on {attacker} (swing {}) could not be swept: {}; it strikes \
+                     nothing until its swing id changes ({})",
+                    swing.swing,
+                    miss.message(),
+                    miss.help()
+                ),
+            ));
+            return outcome;
+        }
+    };
+    let plan = swept.sweep.plan(swing, &source);
+    outcome.cap = cap_message(attacker, swing, &plan).map(|message| {
+        (
+            format!("{attacker}/{}@{}/cap", swing.swing, state.started_frame),
+            message,
+        )
+    });
+    let subtree = children.map_or_else(Vec::new, |children| children.descendants(attacker));
+    match sweep_swing(world, attacker, &subtree, swing, &plan) {
+        Ok(hits) => {
+            let fresh: Vec<MeleeHit> = hits
+                .into_iter()
+                .filter(|hit| hit.entity.is_none_or(|e| !state.struck_entity(e)))
+                .collect();
+            state.new_hits = fresh.len() as u32;
+            state.struck.extend(fresh);
+            outcome.substeps = plan.steps;
+        }
+        Err(reason) => {
+            state.faulted = true;
+            outcome.fault = Some((
+                format!("{attacker}/{}@{}", swing.swing, state.started_frame),
+                format!(
+                    "MeleeSwing on {attacker} (swing {}) could not be swept: {reason}; it \
+                     strikes nothing until its swing id changes",
+                    swing.swing
+                ),
+            ));
         }
     }
-    for (key, message) in faults {
-        report(world, code::MELEE_SWEEP_FAILED, key, message);
-    }
-    for (key, message) in capped {
-        report(world, code::MELEE_SUBSTEP_CAP, key, message);
-    }
+    outcome
 }
 
 /// `swing`'s socket rig for this tick, resolved once per attacker (see [`socket_rig`]); `None` for
@@ -700,15 +896,10 @@ fn pose_source<'a>(
 }
 
 /// The `L4395` message when `MELEE_MAX_SUBSTEPS` caps this tick's sweep, or `None`.
-fn cap_message(
-    attacker: EntityId,
-    swing: &MeleeSwing,
-    source: &PoseSource<'_>,
-    sweep: &MeleeSweep,
-) -> Option<String> {
-    let (steps, true) = sweep.substeps(swing, source) else {
+fn cap_message(attacker: EntityId, swing: &MeleeSwing, plan: &TickPlan) -> Option<String> {
+    if !plan.capped {
         return None;
-    };
+    }
     let (thickness, _) = shape_sizes(&swing.shape)?;
     Some(format!(
         "MeleeSwing on {attacker} (swing {}) needs more than {MELEE_MAX_SUBSTEPS} sub-steps in one \
@@ -716,19 +907,18 @@ fn cap_message(
          ({:.3} m), so thin targets can be missed; spread it over more `ticks`, use a thicker \
          shape, or swing a smaller arc",
         swing.swing,
-        sweep.bound(swing, source) / steps as f32,
+        plan.bound / plan.steps as f32,
         0.5 * thickness
     ))
 }
 
-/// One attacker's tick, or why it could not be swept.
+/// One attacker's planned tick, or why it could not be swept.
 fn sweep_swing(
     world: &World,
     attacker: EntityId,
     subtree: &[EntityId],
     swing: &MeleeSwing,
-    source: &PoseSource<'_>,
-    sweep: &MeleeSweep,
+    plan: &TickPlan,
 ) -> Result<Vec<MeleeHit>, String> {
     if shape_sizes(&swing.shape).is_none() {
         return Err("its shape is not a sphere, box, capsule or cylinder".to_string());
@@ -746,7 +936,7 @@ fn sweep_swing(
     if swing.sensors {
         filter = filter.include_sensors();
     }
-    sweep_tick(physics, swing, source, sweep, &filter).map_err(|error| error.to_string())
+    sweep_with_plan(physics, swing, plan, &filter).map_err(|error| error.to_string())
 }
 
 #[cfg(test)]
@@ -935,9 +1125,10 @@ mod tests {
         };
         let attacker = EntityId::new(0, 0);
         let (narrow, wide) = (swing(0.0, 10.0, 1), swing(-90.0, 90.0, 1));
-        assert_eq!(cap_message(attacker, &narrow, &src(&narrow), &sweep), None);
+        let plan = |swing: &MeleeSwing| sweep.plan(swing, &src(swing));
+        assert_eq!(cap_message(attacker, &narrow, &plan(&narrow)), None);
         // B = 1.1·π over 64 sub-steps: 0.054 m against 0.050 m.
-        let message = cap_message(attacker, &wide, &src(&wide), &sweep).unwrap();
+        let message = cap_message(attacker, &wide, &plan(&wide)).unwrap();
         assert!(message.contains("0.054 m"), "{message}");
         assert!(message.contains("(0.050 m)"), "{message}");
         assert!(message.contains("more `ticks`"), "{message}");

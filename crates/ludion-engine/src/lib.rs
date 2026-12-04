@@ -281,9 +281,9 @@ pub use ludion_scene::{
 };
 pub use ludion_sim::WorldHash;
 pub use melee::{
-    MELEE_MAX_SUBSTEPS, MeleeArc, MeleeFrame, MeleeHit, MeleePose, MeleeSocket, MeleeSweep,
-    MeleeSwing, MeleeSwingState, PoseSource, SocketSampler, arc_local_pose, local_pose, melee_step,
-    sweep_tick,
+    MELEE_MAX_SUBSTEPS, MeleeArc, MeleeFrame, MeleeHit, MeleePose, MeleeSocket, MeleeStepCounters,
+    MeleeSweep, MeleeSwing, MeleeSwingState, PoseSource, SocketSampler, arc_local_pose, local_pose,
+    melee_step, sweep_tick,
 };
 pub use mesh_check::scene_mesh_asset_diagnostics;
 pub use model_sheet::{

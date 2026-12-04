@@ -88,6 +88,7 @@ mod local_shadow_fade;
 mod localization;
 mod map_spawn_wire;
 mod melee;
+mod melee_bench;
 mod mesh_collider;
 mod mesh_grid;
 mod model_sheet;

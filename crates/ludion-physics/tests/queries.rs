@@ -1096,3 +1096,203 @@ fn closest_points_reject_bad_input() {
         assert!(matches!(err, PhysicsError::QueryInput(_)), "{err:?}");
     }
 }
+
+// Prepared shape queries (`shape_queries`) against the unprepared ones.
+
+/// Spheres with a distance tie, a box, a two-part compound whose parts tie, a sensor and a
+/// `props` collider, along +X.
+fn prepared_world() -> (World, [EntityId; 7]) {
+    let mut world = World::new();
+    let mut spawn = |at: [f32; 3], shape: Shape, layer: Option<&str>, sensor: bool| {
+        let entity = world.spawn();
+        world.insert(entity, TestPose::at(at)).unwrap();
+        let collider = Collider {
+            shape,
+            body: Body::new_static(),
+            layer: layer.map(str::to_string),
+            sensor,
+        };
+        world.insert(entity, collider).unwrap();
+        entity
+    };
+    let ball = |radius: f32| Shape::Sphere { radius };
+    let upper = spawn([3.0, 0.6, 0.0], ball(0.4), None, false);
+    let lower = spawn([3.0, -0.6, 0.0], ball(0.4), None, false);
+    let block = spawn(
+        [6.0, 0.0, 0.0],
+        Shape::Box {
+            half_extents: [0.5, 0.8, 0.5],
+        },
+        None,
+        false,
+    );
+    let part = |y: f32| ludion_spatial::CompoundPart {
+        shape: ball(0.3),
+        translation: [0.0, y, 0.0],
+        rotation: [0.0; 3],
+    };
+    let pair = spawn(
+        [9.0, 0.0, 0.0],
+        Shape::Compound {
+            parts: vec![part(0.5), part(-0.5)],
+        },
+        None,
+        false,
+    );
+    let zone = spawn([12.0, 0.0, 0.0], ball(0.6), None, true);
+    let prop = spawn([15.0, 0.0, 0.0], ball(0.6), Some("props"), false);
+    let behind = spawn([-4.0, 0.0, 0.0], ball(0.6), None, false);
+    let mut schedule = Schedule::new();
+    let table = CollisionLayers::new(vec!["default".into(), "props".into()], vec![0, 0]);
+    install::<TestPose, NoParent>(
+        &mut schedule,
+        PhysicsSettings {
+            layers: Some(table),
+            ..PhysicsSettings::new(PhysicsSpace::Free)
+        },
+    );
+    tick(&mut world, &mut schedule, 0);
+    (world, [upper, lower, block, pair, zone, prop, behind])
+}
+
+#[test]
+fn prepared_queries_equal_the_unprepared_ones_inside_and_outside_their_bounds() {
+    let (world, [upper, ..]) = prepared_world();
+    let physics = physics(&world);
+    let shapes = [
+        (Shape::Sphere { radius: 0.3 }, [0.0; 3]),
+        (
+            Shape::Capsule {
+                half_height: 0.5,
+                radius: 0.1,
+            },
+            [90.0, 0.0, 0.0],
+        ),
+        (
+            Shape::Box {
+                half_extents: [0.2, 0.6, 0.1],
+            },
+            [0.0, 30.0, 10.0],
+        ),
+    ];
+    let filters = [
+        QueryFilter::new(),
+        QueryFilter::new().include_sensors(),
+        QueryFilter::new().ignore_layer("props"),
+        QueryFilter::new().exclude(upper).include_sensors(),
+    ];
+    let (mut casts, mut struck, mut overlapping) = (0, 0, 0);
+    for (shape, euler) in &shapes {
+        let rotation = euler_xyz_degrees_to_quat(*euler);
+        for filter in &filters {
+            // The bounds hold the first two targets; later casts leave them for the BVH path.
+            let prepared = physics
+                .shape_queries(shape, filter, [-1.0, -2.0, -2.0], [7.0, 2.0, 2.0])
+                .unwrap();
+            for k in 0..32 {
+                let at = [-0.5 + 0.5 * k as f32, 0.05 * (k % 5) as f32 - 0.1, 0.0];
+                let direction = [1.0, 0.02 * (k % 3) as f32, 0.0];
+                for length in [0.5, 2.5, 20.0] {
+                    let want = physics
+                        .shape_cast(shape, at, rotation, direction, length, filter)
+                        .unwrap();
+                    let got = prepared
+                        .shape_cast(at, rotation, direction, length)
+                        .unwrap();
+                    assert_eq!(got, want, "{shape:?} at {at:?} for {length}");
+                    casts += 1;
+                    struck += want.len();
+                }
+                let want = physics.overlap(shape, at, rotation, filter).unwrap();
+                let got = prepared.overlap(at, rotation).unwrap();
+                assert_eq!(got, want, "{shape:?} overlapping at {at:?}");
+                overlapping += want.len();
+            }
+        }
+    }
+    assert!(
+        casts > 1000 && struck > 1000,
+        "{casts} casts, {struck} hits"
+    );
+    assert!(overlapping > 50, "{overlapping} overlaps");
+}
+
+#[test]
+fn prepared_queries_tie_break_like_the_unprepared_ones() {
+    let (world, [upper, lower, _, pair, ..]) = prepared_world();
+    let physics = physics(&world);
+    let sphere = Shape::Sphere { radius: 0.2 };
+    let identity = [0.0, 0.0, 0.0, 1.0];
+    let filter = QueryFilter::new();
+    let prepared = physics
+        .shape_queries(&sphere, &filter, [-1.0; 3], [11.0, 1.0, 1.0])
+        .unwrap();
+    let hits = prepared
+        .shape_cast([0.0; 3], identity, [1.0, 0.0, 0.0], 10.0)
+        .unwrap();
+    assert_eq!(
+        hits,
+        physics
+            .shape_cast(&sphere, [0.0; 3], identity, [1.0, 0.0, 0.0], 10.0, &filter)
+            .unwrap()
+    );
+    let entities: Vec<EntityId> = hits.iter().map(|h| h.entity).collect();
+    assert_eq!(&entities[..2], [upper, lower], "the tie in entity order");
+    assert!(entities.contains(&pair), "{hits:?}");
+}
+
+#[test]
+fn preparing_reports_the_errors_shape_cast_reports() {
+    let (world, _) = prepared_world();
+    let physics = physics(&world);
+    let sphere = Shape::Sphere { radius: 0.5 };
+    let identity = [0.0, 0.0, 0.0, 1.0];
+    let cast = |shape: &Shape, filter: &QueryFilter| {
+        physics
+            .shape_cast(shape, [0.0; 3], identity, [1.0, 0.0, 0.0], 1.0, filter)
+            .unwrap_err()
+    };
+    let prepare = |shape: &Shape, filter: &QueryFilter| {
+        physics
+            .shape_queries(shape, filter, [-1.0; 3], [1.0; 3])
+            .err()
+            .expect("an error")
+    };
+    let typo = QueryFilter::new().ignore_layer("prop");
+    assert_eq!(prepare(&sphere, &typo), cast(&sphere, &typo));
+    let compound = Shape::Compound {
+        parts: vec![ludion_spatial::CompoundPart {
+            shape: sphere.clone(),
+            translation: [0.0; 3],
+            rotation: [0.0; 3],
+        }],
+    };
+    let all = QueryFilter::new();
+    assert_eq!(prepare(&compound, &all), cast(&compound, &all));
+    assert!(matches!(
+        prepare(&compound, &typo),
+        PhysicsError::QueryInput(message) if message.contains("prop")
+    ));
+    let degenerate = Shape::Convex {
+        points: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]],
+    };
+    assert_eq!(prepare(&degenerate, &all), cast(&degenerate, &all));
+    let prepared = physics
+        .shape_queries(&sphere, &all, [-1.0; 3], [1.0; 3])
+        .unwrap();
+    assert_eq!(
+        prepared.shape_cast([f32::NAN, 0.0, 0.0], identity, [1.0, 0.0, 0.0], 1.0),
+        physics.shape_cast(
+            &sphere,
+            [f32::NAN, 0.0, 0.0],
+            identity,
+            [1.0, 0.0, 0.0],
+            1.0,
+            &all
+        )
+    );
+    assert_eq!(
+        prepared.overlap([0.0; 3], [0.0; 4]),
+        physics.overlap(&sphere, [0.0; 3], [0.0; 4], &all)
+    );
+}

@@ -209,7 +209,7 @@ pub use motor::{
     set_character_posture, suspend_character, teleport_character, turn_character,
 };
 pub use pose::PhysicsPose;
-pub use queries::{PointHit, QueryFilter, QueryHit};
+pub use queries::{PointHit, QueryFilter, QueryHit, ShapeQueries};
 pub use sensors::{ExitCause, SensorEvent, SensorPhase};
 pub use surface_tag::{
     CellSurfaces, MAX_SURFACES, PartSurface, SurfaceId, SurfaceOverlay, SurfacePart, SurfaceTable,

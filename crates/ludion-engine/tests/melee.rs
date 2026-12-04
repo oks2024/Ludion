@@ -167,7 +167,7 @@ fn builder_reading(socket_reads: bool) -> EngineBuilder {
 }
 
 /// A static sphere collider entity.
-fn sphere(name: &str, at: [f32; 3], radius: f32, layer: Option<&str>) -> String {
+pub(crate) fn sphere(name: &str, at: [f32; 3], radius: f32, layer: Option<&str>) -> String {
     let layer = layer.map_or(String::new(), |l| format!("        layer: {l}\n"));
     format!(
         "  - name: {name}
@@ -370,6 +370,40 @@ fn hits_come_in_sweep_order_and_ties_in_entity_order() {
     );
     assert_eq!(hits[1].fraction, hits[2].fraction);
     assert!(hits[0].fraction < hits[1].fraction && hits[2].fraction < hits[3].fraction);
+}
+
+#[test]
+fn an_arc_sweeps_a_line_of_ten_and_strikes_all_ten() {
+    // Ten soldiers on the line z = 2, x from −1.5 to 1.5 (−37° to 37° about +Y), declared right to
+    // left so entity order runs against sweep order. Tick poses sit at −60°, −20°, 20° and 60°.
+    let xs: Vec<f32> = (0..10).map(|i| -1.5 + i as f32 / 3.0).collect();
+    let targets: Vec<String> = xs
+        .iter()
+        .enumerate()
+        .rev()
+        .map(|(i, &x)| sphere(&format!("s{i}"), [x, 0.0, 2.0], 0.1, None))
+        .collect();
+    let mut engine = engine_with(&targets, order(blade(-60.0, 60.0, 3)));
+    run(&mut engine, START + 4);
+    let hits = log(&engine);
+    let line: Vec<u32> = (0..10).map(|i| index(&engine, &format!("s{i}"))).collect();
+    assert_eq!(
+        struck(&engine),
+        line,
+        "all ten, each once, in sweep order: {hits:?}"
+    );
+    let frames: std::collections::BTreeSet<u64> = hits.iter().map(|hit| hit.frame).collect();
+    assert!(
+        frames.len() >= 3,
+        "the hits span the swing's ticks: {hits:?}"
+    );
+    assert!(
+        hits.iter()
+            .any(|hit| hit.fraction > 0.0 && hit.fraction < 1.0),
+        "some soldiers fall between tick poses: {hits:?}"
+    );
+    run(&mut engine, 6);
+    assert_eq!(log(&engine), hits, "no repeat once the swing is done");
 }
 
 #[test]
@@ -962,14 +996,14 @@ fn a_struck_ref_follows_its_target_through_scene_save_and_load() {
 
 // ---- Socket swings: a shape riding a skin joint's clip pose ----
 
-const SOCKET_JOINT: &str = "lower_arm_l";
+pub(crate) const SOCKET_JOINT: &str = "lower_arm_l";
 
 fn gallery() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/gallery")
 }
 
 /// A scratch copy of the gallery mannequin and a voxel figure; `spin_speed` retimes `spin`.
-fn socket_project(name: &str, spin_speed: Option<f32>) -> PathBuf {
+pub(crate) fn socket_project(name: &str, spin_speed: Option<f32>) -> PathBuf {
     let dir =
         std::env::temp_dir().join(format!("ludion-melee-socket-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -1627,4 +1661,234 @@ fn a_swing_started_with_its_clip_sweeps_the_clips_first_and_last_ticks() {
     );
     assert!(state(&engine).unwrap().finished(TICKS as u32));
     let _ = std::fs::remove_dir_all(&root);
+}
+
+// ---- Crowd hash oracles ----
+
+/// The crowd's sorted `L4394` and `L4395` keys.
+fn crowd_keys(engine: &Engine) -> Vec<String> {
+    let mut keys = reported(engine, code::MELEE_SWEEP_FAILED);
+    keys.extend(reported(engine, code::MELEE_SUBSTEP_CAP));
+    keys.sort_unstable();
+    keys
+}
+
+/// Every attacker's logged hits, in entity order.
+fn crowd_hits(engine: &Engine) -> usize {
+    let world = engine.world();
+    world
+        .entities()
+        .filter_map(|id| world.get::<HitLog>(id).ok().flatten())
+        .map(|log| log.hits.len())
+        .sum()
+}
+
+/// Walks every `walker*` 0.3 m along +X and turns it 20° about +Y per tick from `START`.
+fn crowd_walk(world: &mut World, ctx: &SystemCtx) {
+    if ctx.frame.as_u64() < START {
+        return;
+    }
+    let walkers: Vec<EntityId> = world
+        .entities()
+        .filter(|&id| {
+            world
+                .get::<Name>(id)
+                .ok()
+                .flatten()
+                .is_some_and(|n| n.0.starts_with("walker"))
+        })
+        .collect();
+    for id in walkers {
+        let transform = world.get_mut::<Transform>(id).unwrap().unwrap();
+        transform.translation[0] += 0.3;
+        transform.rotation[1] += 20.0;
+    }
+}
+
+const CROWD_ARC: usize = 48;
+
+fn crowd_arc_name(i: usize) -> String {
+    if i % 6 == 1 {
+        format!("walker{i}")
+    } else {
+        format!("a{i}")
+    }
+}
+
+fn crowd_spot(i: usize) -> [f32; 3] {
+    [(i % 8) as f32 * 12.0, 0.0, (i / 8) as f32 * 12.0]
+}
+
+fn crowd_offset(base: [f32; 3], at: [f32; 3]) -> [f32; 3] {
+    [base[0] + at[0], base[1] + at[1], base[2] + at[2]]
+}
+
+/// 48 arc attackers (six `MELEE_PAR_CHUNK`s), each with its own sphere and three targets: one
+/// inside pose(0), one on an `enemy` layer, one mid-arc. Every sixth walks and turns; `a7` ignores
+/// an unknown layer (`L4394`); `a13` swings a full turn in one tick (`L4395`); every third restarts.
+fn crowd_arc_engine() -> Engine {
+    let mut text = String::from(
+        "format: 1
+seed: 3
+physics:
+  space: free
+  layers:
+    - name: enemy
+    - name: debris
+entities:
+",
+    );
+    for i in 0..CROWD_ARC {
+        text.push_str(&sphere(&crowd_arc_name(i), crowd_spot(i), 1.8, None));
+    }
+    for i in 0..CROWD_ARC {
+        let base = crowd_spot(i);
+        let mid = -60.0 + (i % 7) as f32 * 20.0;
+        text.push_str(&sphere(
+            &format!("c{i}_0"),
+            crowd_offset(base, on_arc(-90.0)),
+            0.1,
+            None,
+        ));
+        text.push_str(&sphere(
+            &format!("c{i}_1"),
+            crowd_offset(base, on_arc(mid)),
+            0.1,
+            Some("enemy"),
+        ));
+        text.push_str(&sphere(
+            &format!("c{i}_2"),
+            crowd_offset(base, on_arc(75.0)),
+            0.1,
+            Some("debris"),
+        ));
+    }
+    let mut engine = builder()
+        .system("crowd_walk", crowd_walk)
+        .build()
+        .expect("boots");
+    engine.load_inline_scene(&text).unwrap();
+    for i in 0..CROWD_ARC {
+        let mut swing = blade(-90.0, 90.0, 4 + (i % 5) as u32);
+        if i % 4 == 3 {
+            swing.include = LayerSet::from(vec!["enemy".to_string()]);
+        }
+        if i == 7 {
+            swing.ignore = LayerSet::from(vec!["nope".to_string()]);
+        }
+        if i == 13 {
+            swing = blade(-180.0, 180.0, 1);
+        }
+        let mut swing_order = order(swing);
+        swing_order.start = START + (i % 4) as u64;
+        if i % 3 == 0 {
+            swing_order.restart = swing_order.start + 4;
+        }
+        let attacker = named(engine.world(), &crowd_arc_name(i));
+        engine.world_mut().insert(attacker, swing_order).unwrap();
+    }
+    engine
+}
+
+/// The arc crowd's final `WorldHash`, recorded on the engine before `melee_step` fanned out: the
+/// pre-fan-out oracle. A deliberately hash-moving change re-pins it.
+const CROWD_ARC_HASH: u64 = 17680171455377856391;
+
+#[test]
+fn a_crowd_of_arc_swings_keeps_its_hash_trace() {
+    let runs: Vec<(Vec<u64>, Vec<String>, usize)> = [1, 2, 8]
+        .into_iter()
+        .map(|n| {
+            ludion_core::par::with_threads(n, || {
+                let mut engine = crowd_arc_engine();
+                let hashes = trace(&mut engine, START + 14);
+                (hashes, crowd_keys(&engine), crowd_hits(&engine))
+            })
+        })
+        .collect();
+    assert_eq!(runs[0], runs[1], "1 vs 2 threads");
+    assert_eq!(runs[0], runs[2], "1 vs 8 threads");
+    let (hashes, keys, hits) = &runs[0];
+    assert_eq!(*hits, 132, "the crowd's hits");
+    assert_eq!(*hashes.last().unwrap(), CROWD_ARC_HASH, "{keys:?} {hits}");
+    assert_eq!(
+        keys,
+        &["e13v0/1@4/cap", "e7v0/1@6"],
+        "the crowd's L4394/L4395 keys"
+    );
+}
+
+const CROWD_SOCKET: usize = 12;
+
+/// 12 mannequins, each starting `spin` and a socket swing together on a staggered tick, with
+/// targets on its joint's path; `m5` names an unknown joint (`L4394`).
+fn crowd_socket_engine(root: &Path, spots: &[[f32; 3]]) -> Engine {
+    let mut text = String::from("format: 1\nseed: 3\nphysics:\n  space: free\nentities:\n");
+    for i in 0..CROWD_SOCKET {
+        let [x, y, z] = crowd_spot(i);
+        text.push_str(&format!(
+            "  - name: m{i}
+    components:
+      Transform:
+        translation:
+          - {x:?}
+          - {y:?}
+          - {z:?}
+      Mesh:
+        shape:
+          assembly: characters/mannequin.assembly.yaml
+"
+        ));
+    }
+    for i in 0..CROWD_SOCKET {
+        for (k, &spot) in spots.iter().enumerate() {
+            text.push_str(&sphere(
+                &format!("s{i}_{k}"),
+                crowd_offset(crowd_spot(i), spot),
+                0.02,
+                None,
+            ));
+        }
+    }
+    let mut engine = clocked_builder(root, true).build().expect("boots");
+    engine.load_inline_scene(&text).unwrap();
+    for i in 0..CROWD_SOCKET {
+        let joint = if i == 5 { "nope" } else { SOCKET_JOINT };
+        let mut swing_order = order(socket_swing(joint, None, 16 + (i % 3) as u32 * 2));
+        swing_order.start = START + (i % 6) as u64;
+        let attacker = named(engine.world(), &format!("m{i}"));
+        engine.world_mut().insert(attacker, swing_order).unwrap();
+    }
+    engine
+}
+
+/// The socket crowd's final `WorldHash`, recorded on the engine before `melee_step` fanned out:
+/// the pre-fan-out oracle. A deliberately hash-moving change re-pins it.
+const CROWD_SOCKET_HASH: u64 = 13127815495370969679;
+
+#[test]
+fn a_crowd_of_socket_swings_keeps_its_hash_trace() {
+    let root = socket_project("crowd", None);
+    let (_, spots) = socket_targets(&root, &[5, 8, 11, 14]);
+    let runs: Vec<(Vec<u64>, Vec<String>, usize)> = [1, 2, 8]
+        .into_iter()
+        .map(|n| {
+            ludion_core::par::with_threads(n, || {
+                let mut engine = crowd_socket_engine(&root, &spots);
+                let hashes = trace(&mut engine, START + 24);
+                (hashes, crowd_keys(&engine), crowd_hits(&engine))
+            })
+        })
+        .collect();
+    let _ = std::fs::remove_dir_all(&root);
+    assert_eq!(runs[0], runs[1], "1 vs 2 threads");
+    assert_eq!(runs[0], runs[2], "1 vs 8 threads");
+    let (hashes, keys, hits) = &runs[0];
+    assert_eq!(*hits, 44, "the crowd's hits");
+    assert_eq!(
+        *hashes.last().unwrap(),
+        CROWD_SOCKET_HASH,
+        "{keys:?} {hits}"
+    );
+    assert_eq!(keys, &["e5v0/1@8/socket"], "the crowd's L4394 keys");
 }
