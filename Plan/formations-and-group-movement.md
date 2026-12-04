@@ -133,8 +133,9 @@ What exists does not reach it:
     The solver gives the funnel order for free: nearest to the new slots first, so the front-centre
     enters first and the wings fall in behind.
 14. **Cohesion paces the anchor, with an escape.** The anchor advances only while at least
-    `NavGroup.cohesion` (default 0.8) of the **counted** members stand within one spacing diagonal of
-    their slot; engaged members (a `NavGoal`) and rejoining members (decision 20) are not counted. If
+    `NavGroup.cohesion` (default 0.8) of the **counted** members are **in place**: `in_slot` and within
+    `hypot(spacing)` of their slot, so a `trail` member is not in place. Counted means slotted, not
+    `rejoining` (decision 20) or `unassigned`, and no `NavGoal` (engaged). If
     the anchor has waited `cohesion_timeout_s` (default 5 s) it advances anyway until cohesion is
     regained, so a pinned or stuck member never freezes the unit. The wait start is a hashed
     `waiting_since` tick in `NavGroupRoute`, so a restore resumes the same countdown.
@@ -208,7 +209,15 @@ What exists does not reach it:
       is out of scope.
     - **Query:** start and goal connect to their regions' portals; directed A* over the portal graph;
       then refine one window (the next `group_window_sectors` sectors, default 3) with
-      `find_path_window`. The next window is refined when the anchor enters the current one's last sector.
+      `find_path_window`. One coarse plan per route: the route stores the portals not yet refined as
+      their representative link's endpoint pair (world points), and the next window is refined from
+      them when the anchor enters the current one's last sector, with no new coarse search.
+    - **A chokepoint's span on a route** is its medial run plus a **corridor**: the narrow nodes within
+      `ceil(half / cell_size)` BFS steps of the centre line, claimed in chokepoint order
+      (`Chokepoints::span_at`), so a route off the centre line still finds the span. A run that
+      never touches the centre line counts only if it **crosses**: its nodes projected onto the line
+      between the two ends (`t`) reach both the first and the last quarter, so a walk along a bank past
+      a mouth does not count. An end cut by the window inside the middle half counts as mid-span.
     - **Rebuild:** after a region rebuild or an overlay change, the dirty sectors plus their eight
       neighbours are re-derived, the rest reused by (cell, rank) key; chokepoints are recomputed in full
       (a linear pass over narrow medial nodes). The dirty boxes come from `NavGrid`'s change log — the
@@ -259,23 +268,41 @@ What exists does not reach it:
     (`max_group_plans_per_tick` 4, `sector_cells` 32, `group_window_sectors` 3, `chokepoint_width`
     8 m). Only hard ceilings (`MAX_SLOTS`) stay constants.
 
-    - `nav_group_step` plans serially, ascending entity, under the budget (the rest wait in `planning`),
+    - `nav_group_step` plans serially in (`planning_since`, entity) order — oldest waiter first —
+      under the budget (the rest wait in `planning`),
       and advances the anchor along the refined waypoints at `speed`, paced by cohesion. It writes
       `NavGroupRoute` (hashed): coarse portal points and refined waypoints in world coordinates, the
       trail tail (decision 20), `index`, anchor position and heading, `status` (`planning`,
       `following`, `queued`, `at_blocker`, `arrived`, `unreachable`), and for each chokepoint on the
       route its canonical id as a world point with its entry/exit waypoint indices and `queued_since`.
-    - **Chokepoints:** before one, the group narrows (decision 13) to
-      `floor((chokepoint width − 2 · narrow_margin) / spacing[0])` files, at least 1. A chokepoint is
-      **one direction at a time among groups of the same `side`**: the first to reach its approach
-      (`queued_since`, then entity id) holds it; same-direction groups follow in a train; an opposing
-      friendly group waits `queue_setback` metres before the entry — clear of the mouth, so the
-      holder's column can leave — in `queued` until the holder's rear rank is out. **Occupancy
-      beats stamps:** a group whose anchor or rear rank is inside the span holds it whatever the
-      stamps say (two groups inside from opposite ends cannot happen after the first tick; if a
-      restore or edit produces it, the lower `queued_since` then entity id keeps going and the other
-      backs out to its setback). A replan keeps `queued_since` when the new route's chokepoint has
-      the same world point, so re-routing never loses a group its place in the queue. **Groups of
+    - **The chokepoint record:** `from_end` is the crossing direction of the run (the end nearer the
+      entry); `width = 2 · min_clearance + cell_size` over the span; `phase` (`ahead`, `inside`,
+      `leaving`) is measured along the route to `enter_at` and `leave_at`, the points where the route
+      enters and leaves the span; `left_m` is the distance walked since `leaving`; the record is
+      released `keep` metres past `leave_at` (`keep` = slot depth + two rank spacings, the trail
+      length); `granted` marks a span the lock pass granted, kept until release.
+    - **Narrowing** (decision 13): a unit wider than the span allows lays **any** layout out as a
+      temporary block of `narrow_files = floor((width − 2 · narrow_margin) / spacing[0])` files, at
+      least 1, from its approach until release; a hand-set `FormationState.width` on a unit without a
+      route also lays any layout out as a block.
+    - **Chains:** a unit's spans whose gap along the route is under `queue_setback + keep` form a
+      chain, stamped at the first one's approach and requested and held as one, all or nothing — so
+      when one span is released the next is already at its approach, and two opposite units cannot
+      each hold one span of a narrow T or a short plaza and wait for the other. A window is lengthened
+      by up to two sectors so it never ends inside a span or cuts a chain; a run of spans longer than
+      that can still be cut, the known limit.
+    - **Locks:** a chokepoint is **one direction at a time among groups of the same `side`**. A
+      request (a fresh chain, or the ungranted suffix a new window or goal joined to a held chain) is
+      granted unless, on one of its ungranted spans, a unit going the other way holds the span or
+      waits at its approach with a smaller (`queued_since`, entity) key; a span joined after a grant
+      wins its own grant. Same-direction groups follow in a train; an opposing friendly group waits
+      `queue_setback` metres before the entry — clear of the mouth, so the holder's column can leave —
+      in `queued` until the holder releases. **Occupancy beats stamps:** a group inside or leaving a
+      span holds it whatever the stamps say. **Leftover:** two opposite occupants (only after an edit,
+      or a chain longer than a lengthened window) — the later key stands `queued` until the other
+      releases; it does not back out. A replan keeps `queued_since` when the new route's chokepoint has
+      the same world point, so re-routing never loses a group its place in the queue; a reversal inside
+      a span keeps it occupied as `leaving` until the unit walks `keep` past it. **Groups of
       different sides never queue for each other**: enemies meeting on a bridge is combat, the game's
       to resolve; the engine keeps steering both. The lock is recomputed each tick from the groups'
       hashed stamps — no resource holds queue state, so a restore needs nothing extra.
@@ -289,6 +316,10 @@ What exists does not reach it:
     once through the coarse search (portal path, then a window toward the trail point); if that
     fails the member stands `stranded` with `L4404`. `FormationSlot.status` (`in_slot`, `closing`,
     `trail`, `rejoining`, `stranded`) is readable by the game. No member reads a flow field.
+    **Trail start:** a refined window's waypoint 0 (the anchor's own start) never enters the trail,
+    except as the first point of a route whose trail is empty when the anchor first moves; trimming
+    never drops the newest point. **Order:** `nav_steer`'s serial phase plans in two passes, `NavGoal`
+    routes first and member rejoins after, so rejoins never starve goal routes of the path budget.
 21. **The member branch in `nav_steer`.** In the serial phase it comes **before** the per-target
     flow-field build (`steer.node = grid.node_at(target); cache.field(…)`), so members never create a
     field — otherwise every slot cell would get one. Precedence: `NavGoal` > formation slot >
@@ -297,12 +328,21 @@ What exists does not reach it:
     not checked today, so without this the river claim would not hold; a failed check falls to the
     trail seek. ORCA is unchanged; static-edge ORCA stays out of scope (`Plan/nav.md`'s trigger), and
     the C4 scenario asserts no member stands on a node-less cell, the trigger's detector.
+    **Escape first:** a member standing on a `Block` node (a blocker dropped on it) walks to the
+    nearest open node before anything else steers it — a capped deterministic search over
+    floor-geometry steps (links into blocked nodes are cut), kept while it is still a live escape
+    and replanned otherwise. It stops strictly under half a cell from the open node, so a member on
+    the shared edge keeps stepping. A member whose slot lies under the blocker then strands (`L4404`).
 22. **Replanning mirrors `NavRoute`'s `plan_reason`.** A group route is planned again for: `new`,
     `retry` (budget), `goal_moved` (goal in another region), `window_blocked` (a leg of the current
     window no longer walkable — a bridge closed mid-march), `blocker_closed`, and `chokepoint_moved`
     (a stored chokepoint id no longer exists after a rebuild). Re-planning runs the coarse search and
     re-refines from the anchor only. A test closes one bridge mid-crossing and the group re-routes to
-    the other.
+    the other. **Mid-span back-out:** a replan whose anchor stands on a blocked node starts from the
+    newest walkable trail point; the anchor jumps back there, the trail is cut at that point (members
+    past the closure rejoin round it) and its occupancy of the closed span drops. An `unreachable`
+    route replans when its goal changes cell (an off-grid goal plans once). A goal entity that
+    vanishes sets `goal_lost` with `L4403`; one that resolves again replans as `goal_moved`.
 23. **Moving goals.** For `goal: { entity }` the goal point is read each tick; a despawned goal stops
     the group with `L4403`. Inside its region: the final leg is adjusted only if `walkable_line` from
     the previous waypoint to the new goal holds (a region is not convex), else the last window is
@@ -325,9 +365,10 @@ What exists does not reach it:
     - Protocol schema hash (`crates/ludion-protocol/tests/schema_snapshot.rs`): unchanged — no
       command, no wire type; `NavConfig` is not a protocol type (C3c confirms before landing).
     - `NavConfig`'s new fields: `NAV_KEY_ORDER` in `crates/ludion-scene/src/nav_block.rs` and its
-      pinned engine test grow; `ludion-scene`'s `nav_schema()` and the `NavConfig` entry in the
-      `component_schemas.json` snapshot are re-blessed; the scene emitter omits each field at its
-      default, so existing scenes re-emit byte-identically.
+      pinned engine test (`crates/ludion-engine/src/scene_nav.rs`, the key order of `NavConfig`'s
+      schema) grow, and `ludion-scene`'s `nav_schema()` is built from that order; `NavConfig` has no
+      entry in the `component_schemas.json` snapshot, so nothing is re-blessed for it. The scene
+      emitter omits each field at its default, so existing scenes re-emit byte-identically.
     - A world with no `Formation`/`NavGroup` steers and hashes as before: the member branch is gated
       on `FormationSlot`. No replay, trace or golden moves; a wave that finds otherwise stops and reports.
     - One deliberate output change outside the member branch, a bug fix: the line walk under
@@ -441,4 +482,4 @@ Each subtask is ~1–2 crates with its own green `check.mjs --scope`.
 
 - Design written 2026-12-04; two design-review rounds folded in the same day; not started.
 - C2 (C2a–C2e) mechanized 2026-12-04: `ludion-slots`, the formation components and opt-in registration, `formation_step`, the `nav_steer` member branch (direct seek, one rejoin route, `stranded`), settled members give way (decision 27), `ludion docs formations` and `examples/formation_turn` (its test proves 1/2/8-thread trace parity); C3–C4 not started.
-- C3a+C3b mechanized 2026-12-04 (`ludion-nav`): `Clearance`, `find_path_window` + `WindowScratch`, the deficit cost, the clearance-keeping pull, `SectorGraph` (regions, directed portals, partial `update`), the coarse query, `Chokepoints`, the `NavGrid` change log, the sector bench; C3c–C4 not started.
+- C3 (C3a–C3f) mechanized 2026-12-04: in `ludion-nav`, `Clearance`, `find_path_window` + `WindowScratch`, the deficit cost, the clearance-keeping pull, `SectorGraph` (regions, directed portals, partial `update`), the coarse query, `Chokepoints` + corridor `span_at`, the `NavGrid` change log, the sector bench; in the engine, `nav_group_step`, `NavGroup`/`NavGroupRoute`, trail + rejoin, member escape, chokepoint chains, locks + narrowing, back-out, `ludion docs group-movement`, `examples/group_bridge` (its test proves 1/2/8-thread trace parity); C4 not started. Open: a member whose slot lies under a blocker strands (`L4404`).

@@ -2589,6 +2589,89 @@ fn a_stale_rejoin_under_a_dropped_blocker_is_replaced_by_an_escape() {
 }
 
 #[test]
+fn a_member_on_the_edge_of_a_closure_steps_onto_the_open_node() {
+    let mut engine = engine_with(&[floor()]);
+    let at = [32.0, 0.0, 20.0];
+    let (unit, members) = spawn_formed(
+        engine.world_mut(),
+        at,
+        crate::formation::formation_of(five_files()),
+        serde_json::json!({ "goal": { "at": at }, "speed": 3.0 }),
+        10,
+        4.0,
+    );
+    assert!(walk_until_arrived(&mut engine, unit, 600, |_, _| {}));
+    assert!(settle(&mut engine, &members, 1200, |_| {}));
+    let (c, h) = ([20.0, 0.5, 34.0], [2.0, 1.5, 2.0]);
+    spawn_blocker(engine.world_mut(), c, h);
+    engine.advance_live();
+    // The point on the edge a blocked node shares with the open node beside it, on the blocked
+    // node's side of the grid's rounding, and that open node.
+    let cell = nav(&engine).grid().unwrap().params().cell_size;
+    let (edge, open) = {
+        let grid = nav(&engine).grid().unwrap();
+        let row = grid.node_pos(grid.node_at(c).unwrap());
+        let mut found = None;
+        for k in -8..=8 {
+            let p = [row[0] + k as f32 * cell, row[1], row[2]];
+            let (Some(a), Some(b)) = (grid.node_at(p), grid.node_at([p[0] + cell, p[1], p[2]]))
+            else {
+                continue;
+            };
+            if grid.is_blocked(a) == grid.is_blocked(b) {
+                continue;
+            }
+            let (pa, pb) = (grid.node_pos(a), grid.node_pos(b));
+            let mid = [0.5 * (pa[0] + pb[0]), pa[1], pa[2]];
+            if grid.node_at(mid).is_some_and(|n| grid.is_blocked(n)) {
+                let open = if grid.is_blocked(a) { pb } else { pa };
+                found = Some((mid, open));
+                break;
+            }
+        }
+        found.expect("a blocked node beside an open one, the edge rounding to the blocked one")
+    };
+    // Close the open node's two neighbours along the edge, so the escape's one open node is the
+    // one across the edge, half a cell away.
+    for dz in [-cell, cell] {
+        spawn_blocker(
+            engine.world_mut(),
+            [open[0], 0.5, open[2] + dz],
+            [0.45 * cell, 1.5, 0.45 * cell],
+        );
+    }
+    engine.advance_live();
+    {
+        let grid = nav(&engine).grid().unwrap();
+        let closed = |p: [f32; 3]| grid.node_at(p).is_some_and(|n| grid.is_blocked(n));
+        assert!(!closed(open) && closed([open[0], 0.0, open[2] - cell]));
+        assert!(closed([open[0], 0.0, open[2] + cell]));
+    }
+    let member = members[0];
+    engine
+        .world_mut()
+        .get_mut::<NavAgent>(member)
+        .unwrap()
+        .unwrap()
+        .arrive_radius = 0.8;
+    teleport(&mut engine, member, edge);
+    let mut off = false;
+    for _ in 0..30 {
+        engine.advance_live();
+        if !on_blocked_node(&engine, position(&engine, member)) {
+            off = true;
+            break;
+        }
+    }
+    assert!(
+        off,
+        "the member steps off the shared edge onto the open node: {:?} {:?}",
+        position(&engine, member),
+        slot(&engine, member)
+    );
+}
+
+#[test]
 fn a_used_up_escape_never_walks_deeper_into_the_closure() {
     let mut engine = engine_with(&[floor()]);
     let at = [32.0, 0.0, 20.0];

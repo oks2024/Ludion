@@ -3130,9 +3130,10 @@ fn seek_member(
     let escaping =
         steer.member == MemberMode::Rejoin && grid.node_at(pos).is_some_and(|n| grid.is_blocked(n));
     // `arrive_radius` can exceed half a cell, which would stop an escaping member short of the open
-    // node, still on the blocked one.
+    // node, still on the blocked one; strictly under half a cell, so a member on the edge the two
+    // nodes share keeps stepping.
     let arrive = if escaping {
-        agent.arrive_radius.min(0.5 * grid.params().cell_size)
+        agent.arrive_radius.min(0.49 * grid.params().cell_size)
     } else {
         agent.arrive_radius
     };

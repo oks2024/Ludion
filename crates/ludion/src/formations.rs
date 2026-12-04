@@ -17,6 +17,8 @@
 //! In a game: `Engine::builder().components(ludion::formations::register)`, then schedule
 //! `nav_update` → [`formation_step`] → `nav_steer` → the game's mover. The guide is
 //! `ludion docs formations`; the runnable game is `cargo run -p ludion --example formation_turn`.
+//! A routed unit adds [`nav_group_step`] before [`formation_step`]: the guide is
+//! `ludion docs group-movement`, the runnable game `cargo run -p ludion --example group_bridge`.
 
 pub use ludion_engine::components::{
     ChokepointPhase, Formation, FormationBlock, FormationCustom, FormationFill, FormationLayout,

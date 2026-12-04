@@ -541,7 +541,8 @@ fn group_reason(
 /// moves the anchor onto that node too. A chokepoint already on the route keeps its `queued_since`
 /// (its queue place); unless the anchor moved, one crossed from the same end also keeps its phase,
 /// `left_m` and grant (a reversal starts afresh), and a chokepoint the anchor is inside or leaving
-/// that the new window lacks stays as a `leaving` record at waypoint 0.
+/// that the new window lacks from the same end stays as a `leaving` record at waypoint 0 — so a
+/// reversal inside a span keeps occupying it until the unit has walked `keep` past it.
 fn apply_window(route: &mut NavGroupRoute, mut window: WindowOut, snap_anchor: bool) {
     if let Some(first) = window.waypoints.first_mut() {
         *first = window.start;
@@ -551,7 +552,12 @@ fn apply_window(route: &mut NavGroupRoute, mut window: WindowOut, snap_anchor: b
         route.anchor = window.start;
     }
     for c in &mut window.chokepoints {
-        if let Some(old) = route.chokepoints.iter().find(|old| old.id == c.id) {
+        let same_end = route
+            .chokepoints
+            .iter()
+            .find(|old| old.id == c.id && old.from_end == c.from_end);
+        if let Some(old) = same_end.or_else(|| route.chokepoints.iter().find(|old| old.id == c.id))
+        {
             c.queued_since = old.queued_since;
             if !moved && old.from_end == c.from_end {
                 c.phase = old.phase;
@@ -566,7 +572,10 @@ fn apply_window(route: &mut NavGroupRoute, mut window: WindowOut, snap_anchor: b
             .iter()
             .filter(|old| {
                 old.phase != ChokepointPhase::Ahead
-                    && !window.chokepoints.iter().any(|c| c.id == old.id)
+                    && !window
+                        .chokepoints
+                        .iter()
+                        .any(|c| c.id == old.id && c.from_end == old.from_end)
             })
             .map(|old| RouteChokepoint {
                 entry: 0,
@@ -1843,13 +1852,39 @@ mod tests {
             chokepoints: vec![reversed],
         };
         apply_window(&mut route, window, false);
-        let [c] = route.chokepoints.as_slice() else {
-            panic!("one record: {:?}", route.chokepoints);
+        let [left, c] = route.chokepoints.as_slice() else {
+            panic!("two records: {:?}", route.chokepoints);
         };
         assert_eq!(c.queued_since, Some(7), "the queue place is kept");
         assert_eq!(c.from_end, 1);
         assert_eq!(c.phase, ChokepointPhase::Ahead);
         assert_eq!(c.left_m, 0.0);
         assert!(!c.granted, "the other direction's grant is not inherited");
+        // The span the unit turned round in stays occupied until it walks `keep` past it.
+        assert_eq!(left.from_end, 0);
+        assert_eq!(left.phase, ChokepointPhase::Leaving);
+        assert_eq!((left.entry, left.exit), (0, 0));
+        assert_eq!(left.left_m, 1.5);
+        assert!(left.granted);
+        assert!(held(&route, left));
+
+        // The lock pass counts it as held: a unit queued behind it, crossing from the old end's
+        // opposite side, is denied however old its request.
+        let mut turned = pending(1, &[0.0], 0.0, Vec::new());
+        turned.route = route;
+        let crossing = pending(
+            2,
+            &[0.0, 10.0, 40.0],
+            0.0,
+            vec![RouteChokepoint {
+                queued_since: Some(0),
+                ..record(id, [1.0, 5.0], [0, 1], 1, ChokepointPhase::Ahead)
+            }],
+        );
+        let mut units = [turned, crossing];
+        let holds = chokepoint_locks(&mut units, 100);
+        assert_eq!(holds[1], Some(0.0), "{:?}", units[1].route);
+        assert_eq!(units[1].route.status, GroupRouteStatus::Queued);
+        assert!(!units[1].route.chokepoints[0].granted);
     }
 }

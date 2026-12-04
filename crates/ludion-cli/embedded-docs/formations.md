@@ -22,7 +22,9 @@ onto their slots. Groups and members come from `ludion docs ai`; agents, grids a
    carries `GroupMember { group: Some(unit) }` + `NavAgent` (+ `SpatialVolume` on the agent's
    `neighbor_layers` for avoidance neighbours). Missing pieces are `L4401`.
 4. **Command it.** Move the unit's `Transform` to march, set `facing_deg` to turn, change `layout`
-   or `spacing` to re-form, remove a member's `GroupMember` (or despawn it) to open a gap.
+   or `spacing` to re-form, remove a member's `GroupMember` (or despawn it) to open a gap. A
+   `NavGroup` on the unit replaces moving its `Transform`: the route's anchor and heading drive the
+   slot frame (`ludion docs group-movement`).
 5. **Read it.** `FormationSlot` on each member; `formation_slot_world(world, unit, slot)` and
    `formation_gaps(world, unit)` (each open gap's world point and opening tick) from the state.
 6. **Check the text:** `ludion check-scene <scene>` validates an authored `Formation` (`L1770`).
@@ -90,7 +92,7 @@ up to `MAX_SLOTS` (256); a custom layout has exactly its list's slots.
 | --- | --- |
 | `in_slot` | within half the smaller spacing of its slot |
 | `closing` | farther; walking straight to its slot (after a re-solve, a turn, a step-up) |
-| `trail` | reserved: the engine never writes it, and `formation_step` replaces it with `in_slot` or `closing` |
+| `trail` | a member of a routed unit whose slot line is blocked, following the unit's trail (`ludion docs group-movement`) |
 | `rejoining` | walking a rejoin route around something to its slot |
 | `stranded` | no way to its slot; it stands (`L4404`) |
 | `unassigned` | no slot: the layout is full or cannot be built; it stands where it is, keeps avoidance, seeks nothing (`L4400`) |
@@ -157,6 +159,7 @@ holding a value the engine never writes is `L1772`.
 ## Next
 
 - `ludion docs ai` — `Group`, `GroupMember` and the machines that order a unit.
+- `ludion docs group-movement` — `NavGroup`: route a unit across the map, trails, chokepoints.
 - `ludion docs nav` — `NavAgent`, the class grid, `NavGoal` routes and `avoidance`.
 - `ludion docs spatial-3d` — the index avoidance neighbours come from.
 - `ludion docs components` — the component reference.

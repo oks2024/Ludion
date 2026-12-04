@@ -329,6 +329,7 @@ Two trace channels answer "what was this agent's route doing on tick N, and why 
 - `ludion docs spatial-3d` — the index separation reads.
 - `ludion docs patrol` — guards that walk `kind: patrol` routes as nav legs.
 - `ludion docs formations` — formation members steer straight to their slots, no flow field; settled members give way.
+- `ludion docs group-movement` — a formed unit routed as one over the sector graph; the group `NavConfig` rows serve it.
 - `ludion docs components` — the `NavAgent`, `NavSteering`, `NavGoal` and `NavRoute` rows.
 - `cargo run -p ludion --example nav_path` — a wall between an agent and its goal.
 - `cargo run -p ludion --example nav_link` — a ladder between two floors.
