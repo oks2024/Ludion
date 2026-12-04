@@ -8,8 +8,8 @@ description: Catalogue of budgets/ files: calibration scene, gated keys and meas
 
 ## Layout
 
-The `*-particles-stress`, `*-physics-stress`, `*-shmup-stress` and `*-sprite-stress` families and
-vigil's E6 pair carry `threads = 8`; the rest state no worker count.
+The `*-particles-stress`, `*-physics-stress`, `*-shmup-stress` and `*-sprite-stress` families,
+`pinned-rtx3090-crowd-motors.toml` and vigil's E6 pair carry `threads = 8`; the rest state no worker count.
 
 - `budgets/pinned-rtx3090.toml` / `budgets/pinned-apple-m4.toml` — the engine's own tripwire,
   calibrated on `examples/gallery/lights.yaml` (no `PostProcess`, so it renders the shipped
@@ -80,6 +80,11 @@ vigil's E6 pair carry `threads = 8`; the rest state no worker count.
   through `platform_budget`) on a primed 2,000-body jointed town. `[systems_max] physics_step` 12.0 and
   `frame_total_max_ms` 16.667 are the request's fixed targets; the medians are ~2x. Tick-1 step: RTX 3090 box 6.5-9.9 ms
   (2026-11-14), M4 3.36-3.67 ms (2026-11-22).
+- `budgets/pinned-rtx3090-crowd-motors.toml` — the character-motor crowd's, checked by `crowd_bench.rs`
+  (`crowd_bench::needs_gpu_crowd_pass_check`, ignored; it reads the host's `pinned-<box>-crowd-motors.toml`
+  through `platform_budget`) on `CrowdConfig::bench(Motors::All).fighting()`: 2,000 motors moved by one
+  `move_characters` batch a tick, `threads = 8`, gating `[systems] crowd_move`. Provisional: measured
+  2026-12-04 on a loaded box. Its Apple M4 twin `pinned-apple-m4-crowd-motors.toml` is owed.
 - `budgets/image-stats-windows.toml` / `budgets/image-stats-macos.toml` — a different instrument:
   not timing ceilings but per-golden defect ceilings (`banding_score`, `edge_aliasing`,
   `clipped_low`, `clipped_high`), checked with `ludion image-stats --check`. Per-OS because the two

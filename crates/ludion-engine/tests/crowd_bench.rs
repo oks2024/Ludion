@@ -6,8 +6,8 @@
 //! reused textures and buffers, no timestamp writes, and a GPU wait. Its `serial` and `overlapped`
 //! composites, and what each leaves out, are defined once on `WholeFrameProfile`. The verdict is
 //! `check_budget` with `whole_frame_p99_ms = 16.7`: at least 99% of serial frames at or under
-//! 16.7 ms (nearest rank). `overlapped` is reported, never decides. The bench reports only: no
-//! pinned numbers exist yet, so a slow result never fails the test.
+//! 16.7 ms (nearest rank). `overlapped` is reported, never decides, and a failed verdict never
+//! fails the test.
 //!
 //! **Stalls.** An untimed twin engine repeats the same ticks and tracks how far each marcher walks;
 //! a world hash proves it ran the ticks the pass check timed.
@@ -15,6 +15,9 @@
 //! **Costs.** `profile_engine` on the same engine, then on a fighters-only-motors engine, read into a
 //! per-part table; the GPU frame cost is the report's frame span. `profile_engine` also hashes the
 //! world and extracts again every tick, so its sim numbers never feed the pass check.
+//!
+//! **Motor budget.** The all-motors report is checked against `budgets/pinned-<box>-crowd-motors.toml`
+//! when the platform is pinned and the file exists; over it fails the test.
 //!
 //! Prints a short table and writes `target/crowd-bench-<os>.json`. Ignored by default; run it
 //! explicitly, in release, on each pinned machine:
@@ -40,6 +43,7 @@ use serde_json::{Value, json};
 use ludion_core::ids::EntityId;
 use ludion_engine::Transform;
 
+use crate::bench_rows::platform_budget;
 use crate::crowd_driver::{CrowdConfig, Motors, build, soldiers};
 use crate::crowd_scene::{
     FIGHT_WATCH, MARCH_MIN, MOST_FIGHTERS, fighters, fighters_with_target, in_view,
@@ -477,4 +481,21 @@ fn needs_gpu_crowd_pass_check() {
     )
     .expect("writes the bench report");
     println!("  wrote {}", path.display());
+
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../budgets");
+    let Ok(platform) = ludion_testkit::platform_dir() else {
+        println!("  no pinned platform here; the motor budget check is skipped");
+        return;
+    };
+    let Some(budget) = platform_budget(&dir, platform, "crowd-motors") else {
+        println!("  no crowd-motors budget for {platform}; the motor budget check is skipped");
+        return;
+    };
+    assert_eq!(
+        all_report.sim.threads, budget.threads,
+        "the motor budget was calibrated at another thread count (L4020)"
+    );
+    let over = check_budget(&all_report, &budget);
+    assert!(over.is_empty(), "over the crowd-motors budget: {over:?}");
+    println!("  motor budget: pass");
 }

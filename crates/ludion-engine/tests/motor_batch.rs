@@ -129,10 +129,30 @@ fn serial_walk(world: &mut World, ctx: &SystemCtx) {
     }
 }
 
+/// The serial walk's moves plus an entity with no motor at index 5 and a repeat of the first motor
+/// at the end: the batch reports both and moves neither, so its hashes still equal the serial walk's.
 fn batch_walk(world: &mut World, ctx: &SystemCtx) {
-    let moves = crowd_moves(world, ctx.frame.as_u64());
+    let mut moves = crowd_moves(world, ctx.frame.as_u64());
+    let posed: Vec<EntityId> = world
+        .query_ids::<(&Transform,)>()
+        .map(|(id, _)| id)
+        .collect();
+    let motorless = posed
+        .into_iter()
+        .filter(|id| !matches!(world.get::<CharacterMotor>(*id), Ok(Some(_))))
+        .min()
+        .expect("the scene has solids");
+    let first = moves[0].0;
+    moves.insert(5, (motorless, [0.0, -0.1, 0.0]));
+    moves.push((first, [0.5, 0.0, 0.0]));
     let mut out = vec![Err(MotorError::NoPhysicsWorld); moves.len()];
     move_characters(world, &moves, &mut out);
+    if world.resource::<PhysicsWorld>().is_none() {
+        return;
+    }
+    assert!(matches!(out[5], Err(MotorError::NoMotor(id)) if id == motorless));
+    assert!(matches!(out[moves.len() - 1], Err(MotorError::DuplicateInBatch(id)) if id == first));
+    assert_eq!(out.iter().filter(|r| r.is_err()).count(), 2);
 }
 
 fn engine(tag: &str, scene: &str, system: fn(&mut World, &SystemCtx)) -> Engine {

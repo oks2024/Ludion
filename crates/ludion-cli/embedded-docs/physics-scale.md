@@ -36,6 +36,8 @@ The settle bench (`cargo test -p ludion-engine --release --features physics-prof
 
 Motor casts dominate a character crowd, not contacts. Move many motors per tick with `move_characters` (`ludion docs motor`, "Batch moves"): the casts run in parallel and the result does not depend on the thread count.
 
+**Cost.** The crowd bench's 2,000-motor fight costs about 27 ms of motor step a tick at 1 thread and 8.5 ms at 8 threads (RTX 3090 box, release, render running beside it). Of the solve, the exact-normal contact queries take about half, capsule casts about a fifth and depenetration contacts about a seventh.
+
 **Pair prefilter.** Kinematic–kinematic and kinematic–static pairs never reach the contact graph, so a motor's capsule adds no contact pairs and no narrow-phase work (it still costs broad-phase work and its own casts). `PhysicsWorld::contact_pair_census` counts tracked and touching pairs per body-kind pairing: read it to see where pairs come from before blaming the solver.
 
 **Converged crowds.** A motor's move walks its neighbourhood once and answers its casts and contact queries from that short list, so the cost no longer multiplies by the number of queries; it is still the colliders near the motor, including ones its layer ignores (each costs a bitmask test, not an exact test), so a crowd piled into one spot costs more per motor than a dispersed one and the cost follows local density. The bench's converged arm measures it.

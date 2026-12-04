@@ -1,7 +1,7 @@
 //! [`move_character`]: depenetration, collide-and-slide, ground probe and ceiling for a
 //! [`CharacterMotor`](crate::CharacterMotor).
 
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 use std::rc::Rc;
 
 use ludion_core::ids::EntityId;
@@ -555,6 +555,22 @@ pub(super) struct Solver<'a> {
     /// The capsule's rotation: identity for an upright motor, the yawed lying rotation otherwise.
     rotation: [f32; 4],
     lying: Option<LyingAxis>,
+    /// The entity a [`without`](Self::without) solver ignores beyond the motor's own filter.
+    excluded: Option<EntityId>,
+    /// `refine` re-queries the same feet within a solve: its contact lists, by everything the query
+    /// reads.
+    refined: RefCell<Vec<(RefineKey, Rc<[Contact]>)>>,
+}
+
+/// Everything a `refine` contact query depends on within one solve, as bits.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct RefineKey {
+    feet: [u32; 3],
+    radius: u32,
+    half_height: u32,
+    rotation: [u32; 4],
+    margin: u32,
+    excluded: Option<EntityId>,
 }
 
 /// A lying capsule's axis in the world: the facing, the centre's offset ahead of the feet and the
@@ -617,6 +633,8 @@ impl<'a> Solver<'a> {
                 offset: lying.offset,
                 half_segment: lying.half_segment(),
             }),
+            excluded: None,
+            refined: RefCell::default(),
         }
     }
 
@@ -763,16 +781,38 @@ impl<'a> Solver<'a> {
         fallback: [f32; 3],
     ) -> [f32; 3] {
         let margin = 2.0 * self.skin + 1e-3;
-        self.physics
-            .capsule_contacts(
-                &*self.wide,
-                self.center(feet),
-                self.rotation,
-                margin / 2.0,
-                &self.filter,
-                self.gathered(),
-            )
-            .into_iter()
+        let capsule = self.wide.as_capsule().expect("the wide shape is a capsule");
+        let key = RefineKey {
+            feet: feet.map(f32::to_bits),
+            radius: capsule.radius.to_bits(),
+            half_height: capsule.half_height().to_bits(),
+            rotation: self.rotation.map(f32::to_bits),
+            margin: margin.to_bits(),
+            excluded: self.excluded,
+        };
+        let memo = self
+            .refined
+            .borrow()
+            .iter()
+            .find(|(at, _)| *at == key)
+            .map(|(_, contacts)| Rc::clone(contacts));
+        let contacts = memo.unwrap_or_else(|| {
+            let contacts: Rc<[Contact]> = self
+                .physics
+                .capsule_contacts(
+                    &*self.wide,
+                    self.center(feet),
+                    self.rotation,
+                    margin / 2.0,
+                    &self.filter,
+                    self.gathered(),
+                )
+                .into();
+            self.refined.borrow_mut().push((key, Rc::clone(&contacts)));
+            contacts
+        });
+        contacts
+            .iter()
             .find(|contact| {
                 contact.entity == entity && len(sub(contact.point, point)) <= self.radius / 4.0
             })
@@ -965,6 +1005,8 @@ impl<'a> Solver<'a> {
             shape: self.shape.clone(),
             inflated: self.inflated.clone(),
             wide: self.wide.clone(),
+            excluded: Some(entity),
+            refined: RefCell::default(),
             ..*self
         }
     }

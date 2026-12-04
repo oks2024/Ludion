@@ -1,0 +1,21 @@
+# Crowd motor budget — pinned RTX 3090, 1920x1080, release. PROVISIONAL.
+#
+# A single-box calibration of 2026-12-04, one bench run; the Apple M4 twin
+# (`pinned-apple-m4-crowd-motors.toml`) is owed and must be measured on that box, never derived.
+#
+# Regression tripwire, NOT a performance goal: the ceiling is roughly twice the median measured by
+# `crowd_bench::needs_gpu_crowd_pass_check` (`cargo test -p ludion-engine --release --test it --
+# crowd_bench::needs_gpu_crowd_pass_check --ignored --nocapture`), which checks this file against
+# its "all motors" report: `CrowdConfig::bench(Motors::All).fighting()`, 2,000 motors moved by one
+# `move_characters` batch a tick. All values are milliseconds. Re-calibrate deliberately — `ludion
+# explain L4005`.
+#
+# MEASURED 2026-12-04 on 8 sim threads, loaded box (ComfyUI resident): `crowd_move` median 8.51 ms,
+# p99 9.57 ms. Re-measure on a quiet box before this stops being provisional.
+
+# Sim worker count of the measurement; a report at another count is refused (L4020).
+threads = 8
+
+[systems]
+# The crowd's motor step: prepare, the parallel solve and the serial apply. Median 8.51; ceiling ~2x.
+crowd_move = 17.0

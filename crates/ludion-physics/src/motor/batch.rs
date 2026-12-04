@@ -6,6 +6,7 @@ use ludion_core::par;
 use ludion_ecs::World;
 use ludion_spatial::ParentPose;
 
+use super::component::PlatformPose;
 use super::mover::{Outcome, Prepared, Solver, apply, platform_after, prepare};
 use super::report::{MotorError, MoveReport};
 use crate::pose::PhysicsPose;
@@ -19,7 +20,7 @@ struct Slot {
     index: usize,
     entity: EntityId,
     prepared: Prepared,
-    outcome: Option<Outcome>,
+    solved: Option<(Outcome, Option<PlatformPose>)>,
 }
 
 /// Moves every `(entity, displacement)` in `moves` as [`move_character`](crate::move_character)
@@ -69,54 +70,64 @@ pub fn move_characters<P: PhysicsPose, R: ParentPose>(
     );
 
     let mut seen = StableSet::new();
-    let mut slots = Vec::with_capacity(moves.len());
+    let mut unique = Vec::with_capacity(moves.len());
     for (index, &(entity, displacement)) in moves.iter().enumerate() {
-        if !seen.insert(entity) {
+        if seen.insert(entity) {
+            unique.push((index, entity, displacement));
+        } else {
             out[index] = Err(MotorError::DuplicateInBatch(entity));
-            continue;
         }
-        match prepare::<P, R>(world, entity, displacement) {
+    }
+
+    let shared: &World = world;
+    let prepared = par::par_map_chunks(&unique, MOTOR_CHUNK, |_, chunk| {
+        chunk
+            .iter()
+            .map(|&(_, entity, displacement)| prepare::<P, R>(shared, entity, displacement))
+            .collect::<Vec<_>>()
+    });
+    let mut slots = Vec::with_capacity(unique.len());
+    for (&(index, entity, _), prepared) in unique.iter().zip(prepared.into_iter().flatten()) {
+        match prepared {
             Ok(prepared) => slots.push(Slot {
                 index,
                 entity,
                 prepared,
-                outcome: None,
+                solved: None,
             }),
             Err(error) => out[index] = Err(error),
         }
     }
 
-    let platforms: Vec<_> = {
-        let Some(physics) = world.resource::<PhysicsWorld>() else {
+    {
+        let Some(physics) = shared.resource::<PhysicsWorld>() else {
             return;
         };
         par::par_chunks(&mut slots, MOTOR_CHUNK, |_, chunk| {
             for slot in chunk {
                 let prepared = &slot.prepared;
-                slot.outcome = Some(
-                    Solver::new(world, physics, slot.entity, &prepared.checked, prepared.yaw)
-                        .solve(
-                            prepared.feet,
-                            prepared.displacement,
-                            prepared.was_grounded,
-                            None,
-                            prepared.carry.as_ref(),
-                        ),
+                let outcome = Solver::new(
+                    shared,
+                    physics,
+                    slot.entity,
+                    &prepared.checked,
+                    prepared.yaw,
+                )
+                .solve(
+                    prepared.feet,
+                    prepared.displacement,
+                    prepared.was_grounded,
+                    None,
+                    prepared.carry.as_ref(),
                 );
+                let platform_now = platform_after::<P, R>(shared, physics, &outcome);
+                slot.solved = Some((outcome, platform_now));
             }
         });
-        slots
-            .iter()
-            .map(|slot| {
-                slot.outcome
-                    .as_ref()
-                    .and_then(|outcome| platform_after::<P, R>(world, physics, outcome))
-            })
-            .collect()
-    };
+    }
 
-    for (slot, platform_now) in slots.into_iter().zip(platforms) {
-        if let Some(outcome) = slot.outcome {
+    for slot in slots {
+        if let Some((outcome, platform_now)) = slot.solved {
             out[slot.index] = Ok(apply::<P>(
                 world,
                 slot.entity,
