@@ -12115,6 +12115,197 @@
       }
     }
   },
+  "TargetAssist": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "TargetAssist",
+    "description": "Target help on an attacker: which candidates count, how they score, how long a pick is kept,\nand which physics layers hide a candidate.\n\n```yaml\nTargetAssist:\n  max_distance: 4.0        # metres, 3D\n  max_angle_deg: 60.0      # half-angle of the aim cone\n  candidate_layers: 1      # a spatial3d layer mask\n  blocked_by: [wall]       # physics layers; empty means no view test\n```",
+    "type": "object",
+    "properties": {
+      "max_distance": {
+        "description": "The 3D reach in metres, inclusive (default `4.0`).",
+        "type": "number",
+        "format": "float",
+        "default": 4.0
+      },
+      "max_angle_deg": {
+        "description": "The half-angle of the aim cone in degrees, in (0, 180] (default `60.0`).",
+        "type": "number",
+        "format": "float",
+        "default": 60.0
+      },
+      "angle_weight": {
+        "description": "The weight of the angle off aim in the score (default `1.0`).",
+        "type": "number",
+        "format": "float",
+        "default": 1.0
+      },
+      "distance_weight": {
+        "description": "The weight of the distance in the score (default `0.5`).",
+        "type": "number",
+        "format": "float",
+        "default": 0.5
+      },
+      "keep_margin": {
+        "description": "The score bonus of the kept target (default `0.25`).",
+        "type": "number",
+        "format": "float",
+        "default": 0.25
+      },
+      "keep_angle_slack_deg": {
+        "description": "Degrees added to `max_angle_deg` for the kept target's cone only (default `10.0`).",
+        "type": "number",
+        "format": "float",
+        "default": 10.0
+      },
+      "keep_distance_slack": {
+        "description": "Metres added to `max_distance` for the kept target's range only (default `0.5`).",
+        "type": "number",
+        "format": "float",
+        "default": 0.5
+      },
+      "max_view_checks": {
+        "description": "The most view rays one tick casts, in 1 to 64 (default `3`).",
+        "type": "integer",
+        "format": "uint32",
+        "minimum": 0,
+        "default": 3
+      },
+      "max_candidates": {
+        "description": "A safety cap on candidates scored per hero per tick; over it, the nearest are kept. In 1 to\n4096 (default `256`).",
+        "type": "integer",
+        "format": "uint32",
+        "minimum": 0,
+        "default": 256
+      },
+      "candidate_layers": {
+        "description": "The `spatial3d` layer mask a candidate's `SpatialVolume` must share (default `1`).",
+        "type": "integer",
+        "format": "uint32",
+        "minimum": 0,
+        "default": 1
+      },
+      "blocked_by": {
+        "description": "Physics layers that hide a candidate; empty means no view test.",
+        "$ref": "#/$defs/LayerSet",
+        "default": []
+      },
+      "eye_height": {
+        "description": "The view ray starts this far above the attacker's origin (default `1.0`).",
+        "type": "number",
+        "format": "float",
+        "default": 1.0
+      },
+      "target_height": {
+        "description": "Height above the target's index centre that the clear-view ray aims at (default `1.0`).",
+        "type": "number",
+        "format": "float",
+        "default": 1.0
+      }
+    },
+    "additionalProperties": false,
+    "$defs": {
+      "LayerSet": {
+        "description": "An ordered list of layer names, in the author's order (never sorted, so a scene's text does not\nchurn). Serializes as a plain list of strings.\n\n```\nuse ludion_physics::LayerSet;\n\nlet set = LayerSet::from(vec![\"light_occluder\".to_string()]);\nassert_eq!(set.as_slice(), [\"light_occluder\"]);\nassert!(!set.is_empty());\nassert_eq!(serde_json::to_string(&set).unwrap(), r#\"[\"light_occluder\"]\"#);\n```",
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  "TargetAssistInput": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "TargetAssistInput",
+    "description": "The attacker's aim and switch request for this tick. Game-written; `switch` is cleared by the\nengine once read.",
+    "type": "object",
+    "properties": {
+      "stick": {
+        "description": "The stick as a world x/z direction; `None` aims along the facing.",
+        "type": [
+          "array",
+          "null"
+        ],
+        "items": {
+          "type": "number",
+          "format": "float"
+        },
+        "minItems": 2,
+        "maxItems": 2,
+        "default": null
+      },
+      "switch": {
+        "description": "A one-shot request to step to the next target on one side.",
+        "anyOf": [
+          {
+            "$ref": "#/$defs/TargetSwitch"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      }
+    },
+    "additionalProperties": false,
+    "$defs": {
+      "TargetSwitch": {
+        "description": "Which way a [`TargetAssistInput::switch`] steps.",
+        "oneOf": [
+          {
+            "description": "Toward the next target counter-clockwise, seen from above.",
+            "type": "string",
+            "const": "left"
+          },
+          {
+            "description": "Toward the next target clockwise, seen from above.",
+            "type": "string",
+            "const": "right"
+          }
+        ]
+      }
+    }
+  },
+  "TargetAssistState": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "TargetAssistState",
+    "description": "The attacker's current target. Engine-written; a game reads it.",
+    "type": "object",
+    "properties": {
+      "target": {
+        "description": "The picked target; `None` when nothing qualifies.",
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "index": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "generation": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "index",
+          "generation"
+        ],
+        "x-entity-ref": {
+          "allow_self": false
+        },
+        "default": null
+      },
+      "view_checks": {
+        "description": "How many view checks the last tick made.",
+        "type": "integer",
+        "format": "uint32",
+        "minimum": 0,
+        "default": 0
+      }
+    },
+    "additionalProperties": false
+  },
   "Text": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Text",

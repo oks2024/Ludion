@@ -67,6 +67,7 @@ pub mod render_layers;
 pub mod render_view;
 pub mod screen_effect;
 pub mod subtitle;
+pub mod target_assist;
 pub mod ui;
 pub mod ui_shape;
 pub mod validators;
@@ -127,6 +128,10 @@ pub use screen_effect::{
     screen_effect_target_problems,
 };
 pub use subtitle::{Channel, SubtitleView};
+pub use target_assist::{
+    TargetAssist, TargetAssistInput, TargetAssistState, TargetSwitch,
+    register_target_assist_components,
+};
 pub use ui::{
     TextOutline, TextShadow, UiAnchorBehind, UiAnchorShow, UiClipShape, UiClock, UiEase, UiGroup,
     UiNav, UiSlice, UiSliceCenter, UiTween, UiTweenField, UiTweenRepeat, UiTweenTrack,

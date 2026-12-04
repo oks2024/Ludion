@@ -208,6 +208,7 @@ mod static_scene;
 mod surface_gallery;
 mod sweep;
 mod system_panic;
+mod target_assist;
 mod tick_observer;
 mod tilemap;
 mod trace;

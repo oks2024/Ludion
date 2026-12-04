@@ -1993,6 +1993,11 @@ pub mod code {
 
     /// `L1339` — a `SpatialVolume` has a non-positive or non-finite size, or no layer bit.
     pub const SPATIAL_VOLUME_INVALID: DiagnosticCode = DiagnosticCode::new("L1339");
+    /// `L1345` — a `TargetAssist` field is out of range, or its `blocked_by` names an undeclared
+    /// physics layer.
+    pub const TARGET_ASSIST_INVALID: DiagnosticCode = DiagnosticCode::new("L1345");
+    /// `L1346` — `target_assist_step` ran but the world has no `Index3d` resource.
+    pub const TARGET_ASSIST_NO_INDEX: DiagnosticCode = DiagnosticCode::new("L1346");
     /// `L1340` — a `NavAgent` has a non-finite or negative field, or too many separation neighbours.
     pub const NAV_AGENT_INVALID: DiagnosticCode = DiagnosticCode::new("L1340");
 
@@ -9968,6 +9973,34 @@ refused.
 Fix: give the radius and every half extent a value above 0, and set at least one bit in `layers`.",
     },
     CodeEntry {
+        code: code::TARGET_ASSIST_INVALID,
+        severity: Severity::Error,
+        title: "a target assist is invalid",
+        explanation: "\
+A `TargetAssist` field is out of range (pointer `/entities/{i}/components/TargetAssist/{field}`):
+`max_distance` must be finite and above 0, `max_angle_deg` in (0, 180], `angle_weight`,
+`distance_weight`, `keep_margin`, `keep_angle_slack_deg` and `keep_distance_slack` finite and 0 or
+more, `max_view_checks` in 1 to 64, `max_candidates` in 1 to 4096, `candidate_layers` non-zero, and
+`eye_height` and `target_height` finite. A scene with one is refused.
+
+At runtime, a `blocked_by` that names a layer not declared in `physics.layers` is reported once per
+entity, and that entity gets no target (`TargetAssistState { target: None }`).
+
+Fix: write a value in range, or omit the field to take its default; declare the layer in
+`physics.layers`, or remove it from `blocked_by`.",
+    },
+    CodeEntry {
+        code: code::TARGET_ASSIST_NO_INDEX,
+        severity: Severity::Warning,
+        title: "target assist ran without a spatial index",
+        explanation: "\
+`target_assist_step` ran while an entity has a `TargetAssist`, but the world has no `Index3d`
+resource, so no candidate can be found and every pick is skipped. Raised once.
+
+Fix: schedule `spatial3d::rebuild::<Transform, TransformHierarchy>` before `target_assist_step`,
+and give the candidates a `SpatialVolume`.",
+    },
+    CodeEntry {
         code: code::NAV_AGENT_INVALID,
         severity: Severity::Error,
         title: "a nav agent is invalid",
@@ -15391,6 +15424,8 @@ mod tests {
         code::VIEWMODEL_LENS_NOT_ON_CAMERA,
         code::VIEWMODEL_LENS_INVALID,
         code::SPATIAL_VOLUME_INVALID,
+        code::TARGET_ASSIST_INVALID,
+        code::TARGET_ASSIST_NO_INDEX,
         code::NAV_AGENT_INVALID,
         code::NAV_ROUTE_INVALID,
         code::NAV_GOAL_INVALID,
@@ -15890,6 +15925,7 @@ mod tests {
             code::CAMERA_OFFSET_FOV_CLAMPED,
             code::VIEWMODEL_NO_CAMERA,
             code::VIEWMODEL_LENS_NOT_ON_CAMERA,
+            code::TARGET_ASSIST_NO_INDEX,
             code::PERCEPTION_NAME_UNKNOWN,
             code::STIMULUS_REPORT_INVALID,
             code::PERCEPTION_DEFERRED,

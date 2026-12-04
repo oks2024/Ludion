@@ -155,6 +155,7 @@ mod sprite_sheet;
 mod static_check;
 mod static_scene;
 pub mod sweep;
+pub mod target_assist;
 mod tick_observer;
 mod trace;
 pub mod transition;
@@ -430,6 +431,7 @@ pub use sweep::{
     FrameCell, FrameStripOutcome, MAX_SWEEP_CELLS, SweepCell, SweepOutcome, render_frame_strip,
     render_sweep_sheet,
 };
+pub use target_assist::target_assist_step;
 pub use tick_observer::TickObserver;
 pub use trace::{
     AiStatesRecord, AiTransitionRecord, ForgetTraceRecord, GroundRecord, LaneRecord, MotorRecord,
