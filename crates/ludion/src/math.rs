@@ -271,6 +271,16 @@ pub fn world_to_pixel(
         far,
         viewport,
     )?;
+    clip_to_pixel(view_proj, point, viewport)
+}
+
+/// The pixel `point` projects to through a built `view_proj`, or `None` at or behind the camera
+/// plane: [`world_to_pixel`] past the matrix, shared with `box_select` so both agree bit for bit.
+pub(crate) fn clip_to_pixel(
+    view_proj: Mat4,
+    point: [f32; 3],
+    viewport: (u32, u32),
+) -> Option<[f32; 2]> {
     let clip = view_proj * Vec3::from_array(point).extend(1.0);
     if !clip.is_finite() || clip.w <= 1e-6 {
         return None;
@@ -365,7 +375,7 @@ pub fn ray_ground_plane(ray: &Ray) -> Option<[f32; 2]> {
 
 /// Builds the view·projection matrix, or `None` on a degenerate viewport/projection. Shared by
 /// [`camera_ray`] and its round-trip parity test — the one place the deterministic camera is assembled.
-fn view_proj_matrix(
+pub(crate) fn view_proj_matrix(
     cam_translation: [f32; 3],
     cam_rotation_deg: [f32; 3],
     projection: Projection,
@@ -387,7 +397,7 @@ fn view_proj_matrix(
 
 /// The view and projection matrices of the deterministic camera, or `None` on a degenerate
 /// viewport/projection: [`view_proj_matrix`] and [`world_anchor`] build on it.
-fn view_and_projection(
+pub(crate) fn view_and_projection(
     cam_translation: [f32; 3],
     cam_rotation_deg: [f32; 3],
     projection: Projection,

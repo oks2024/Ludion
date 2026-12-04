@@ -5,7 +5,7 @@ description: SpatialVolume and the 3D broadphase — layered sphere/box queries,
 # Spatial 3D: a deterministic broadphase for hitscan and area queries
 
 **Scope:** the `spatial3d` module of `ludion-spatial`: `SpatialVolume`, `L1339`, scheduling
-`rebuild`, `Index3d` and its four queries. It sits beside the 2D `Collider` grid
+`rebuild`, `Index3d`, its queries and box selection. It sits beside the 2D `Collider` grid
 (`ludion docs collision`); it is not the physics world (`ludion docs physics`).
 
 ## What it is
@@ -45,6 +45,9 @@ All take a `Filter` and clear the output buffer you pass; none allocates once th
 - `k_nearest(point, k, max_radius, ..)` → `Neighbor { handle, distance_sq, center }`, ordered by
   `(distance_sq, handle)`, measured to each item's centre, `max_radius` inclusive.
 - `cast(origin, delta, radius, ..)` → the first `CastHit`, minimum by `(t, handle)`; radius 0 is a segment.
+- `centers_in_frustum(frustum, .., accept, ..)` → `Handle`s whose centre is in a `Frustum` and that
+  `accept` keeps, sorted; the prune is conservative, `accept` is the exact test. Box selection below
+  is built on it.
 
 A non-finite probe or a negative radius finds nothing. Queries are `&self`, so they fan out over
 `ludion_core::par`; an indexed query is a pure function of the index.
@@ -66,6 +69,33 @@ within a build.
 vector from the item toward the probe. A box face gives exactly an axis (`[-1, 0, 0]`, never
 `[-0.99999, ..]`); an edge or corner gives the unit direction from that edge or corner to the probe
 centre. A shooter that carries a volume starts inside it: exclude it, or every cast is `t = 0`.
+
+## Box selection
+
+`ludion::box_select::select_in_screen_rect(index, camera, rect, filter, out)` fills `out` with the
+handles whose **centre** projects inside a dragged rectangle, sorted by handle. `rect` is a
+`ScreenRect` in render-target pixels (origin top-left, `+Y` down, the space of
+`mouse().position()`); build it with `ScreenRect::from_drag(start, end)`, and a backward drag is the
+same rectangle. `ScreenCamera` holds the camera exactly as `ludion::math::world_to_pixel` takes it.
+
+- Edges are inclusive: a zero-area click rectangle selects an item exactly on it.
+- Behind the camera is out. A perspective camera drops such points itself; for an orthographic
+  camera the query also requires the centre in front of the camera plane, since `world_to_pixel`
+  projects points behind an orthographic eye.
+- The result equals checking every centre with `world_to_pixel` (plus the in-front rule for an
+  orthographic camera): the final test shares its code path. A degenerate camera or a non-finite
+  rectangle selects nothing.
+- A unit half in the rectangle with its centre outside is not selected.
+
+Hills and walls are the game's second pass: cast one physics ray per selected unit from the camera
+eye to its centre against the blocking layers and drop the units it hides, as `ludion docs
+target-assist` does for clear view. The example does this for a perspective tactical camera:
+`cargo run -p ludion --example box_select`.
+
+Measured over 2,000 units (indicative, unpinned M5): a full-screen selection takes about 0.043 ms against
+0.11 ms for a `world_to_pixel` loop, and a rectangle over about 5% of the screen 0.007–0.009 ms.
+Building the camera matrix once is most of the full-screen win; the BVH prune pays off on small
+rectangles, and alone does not beat projecting every centre when most of the field is selected.
 
 ## Limits
 

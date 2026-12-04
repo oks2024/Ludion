@@ -22,9 +22,9 @@ it needs only the guide chapter.
 - `crates/ludion-spatial/tests/conformance.rs` — double-run bit-identity, the brute-force O(n²) oracle (set AND order), tie-break cases.
 - `crates/ludion-spatial/tests/slide.rs` — `move_and_slide` behavior/edge cases, its oracle, the two-run `WorldHash`-trace test (dev-dep on `ludion-sim`).
 - `crates/ludion-spatial/tests/e6_bench.rs` — the ignored release-mode E6 microbench (run explicitly; asserts the recorded 1.5 ms sub-budget).
-- `crates/ludion-spatial/src/spatial3d/` — the 3D index: `mod.rs` (types, `build`), `query.rs` (the four queries), `narrow.rs` (shape math), `volume.rs` (`SpatialVolume`, `L1339`), `system.rs` (`rebuild`, `push_entity_volumes`), `tests.rs`.
+- `crates/ludion-spatial/src/spatial3d/` — the 3D index: `mod.rs` (types, `build`), `query.rs` (the five queries), `frustum.rs` (`Frustum`, the conservative plane prune), `narrow.rs` (shape math), `volume.rs` (`SpatialVolume`, `L1339`), `system.rs` (`rebuild`, `push_entity_volumes`), `tests.rs`.
 - `crates/ludion-spatial/src/target.rs`, `crates/ludion-spatial/tests/target.rs` — target help: `choose` (stick/facing aim, score, keep margin, lazy clear view), `switch`, `turn_toward`; pure, caller scratch.
-- `crates/ludion-spatial/tests/spatial3d_hash.rs`, `crates/ludion-spatial/tests/spatial3d_bench.rs` — the thread-count identity gate; the ignored release microbench (asserts its recorded sub-budget, reports the casts' parallel and separate-index arms).
+- `crates/ludion-spatial/tests/spatial3d_hash.rs`, `crates/ludion-spatial/tests/spatial3d_bench.rs`, `crates/ludion-spatial/tests/spatial3d_frustum_bench.rs` — the thread-count identity gate; the ignored release microbenches (each asserts its recorded sub-budget; the first reports the casts' parallel and separate-index arms, the second the frustum query against brute force).
 - `crates/ludion-spatial/clippy.toml` — strict determinism denylist (see `determinism`).
 
 ## Rules

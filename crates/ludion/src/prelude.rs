@@ -111,6 +111,7 @@
 //!   game registers `spatial3d::rebuild::<Transform, TransformHierarchy>` as a system, then queries
 //!   the `Index3d` resource (`overlap_sphere`, `overlap_aabb`, `k_nearest`, `cast`) with a layer
 //!   `Filter`. [`WorldPosition`] is the seam a custom position component implements.
+//!   Box selection over the index is [`crate::box_select`].
 //! - **Projectiles** — the opt-in pool of swept 3D shots: `Engine::builder().projectiles(`
 //!   [`ProjectileConfig`]`)`, [`projectiles_step`] scheduled after `spatial3d_rebuild`, shots fired
 //!   with [`spawn_projectile`] (a [`projectiles::ProjectileDesc`]), and the tick's

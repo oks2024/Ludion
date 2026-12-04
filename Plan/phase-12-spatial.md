@@ -324,6 +324,22 @@
     inflated cell walk for long casts); rapier's query pipeline (bodies only, allocates per call);
     amending decisions 1–9.
 
+11. **Box selection by centre point (external game request 0018) — provisional, owner to confirm.**
+    `ludion::box_select::select_in_screen_rect` returns the `spatial3d` handles whose **centre**
+    projects inside a dragged screen rectangle, sorted by handle and layer-filtered, for perspective
+    and orthographic cameras. A conservative `Frustum` prune over the BVH
+    (`Index3d::centers_in_frustum`, built from the rectangle through the view-projection) feeds an
+    exact final test that shares `world_to_pixel`'s code path (`clip_to_pixel` over one matrix built
+    once), so the result equals a `world_to_pixel` check of every centre bit for bit. Edges are
+    inclusive and a backward drag is the same rectangle. Behind the camera is out: a perspective
+    camera drops such points itself; an orthographic one adds a view-space `z < 0` plane and test,
+    because `world_to_pixel` projects points behind an orthographic eye (`world_to_pixel` is
+    unchanged). Hills are the game's second pass, one physics ray per selected unit.
+
+    *Rejected:* volume overlap with the frustum (selects half-visible units and disagrees with what
+    `world_to_pixel` shows the player); the hill test inside the query (it would need physics in
+    `ludion-spatial`).
+
 ## Status
 
 - **Wave 1 landed 2026-07-13.** One amendment to decision 2, forced by the crate-graph rule the
@@ -396,6 +412,13 @@
   5,000 swept casts 2.55 ms serial, 0.48 ms over `par_chunks`; 500 k-nearest 0.64 ms; serial
   frame sum 3.57 ms against the inline `SPATIAL3D_BUDGET_MS = 11`. Pinned M4/3090 runs are owed
  .
+
+- **Box selection (decision 11) landed 2026-12-04** (external game request 0018).
+  `Frustum` + `Index3d::centers_in_frustum` in `ludion-spatial`; `ludion::box_select` on top, equal
+  to a `world_to_pixel` loop over 2,000 units for both cameras, exact edges included. Example
+  `box_select` (the hill second pass); docs in `ludion docs spatial-3d`. Figures (indicative,
+  unpinned M5) over 2,000 units: full screen 0.043 ms against 0.11 ms for the `world_to_pixel` loop, a ~5% rectangle
+  0.007–0.009 ms; inline `BOX_SELECT_BUDGET_MS = 0.13`, pinned runs owed.
 
 ## Waves
 

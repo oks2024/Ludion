@@ -3,7 +3,7 @@
 use std::cmp::Ordering;
 
 use super::narrow::{self, V3};
-use super::{CastHit, Filter, Handle, Index3d, Neighbor, STACK, Volume};
+use super::{CastHit, Filter, Frustum, Handle, Index3d, Item, Neighbor, STACK, Volume};
 
 /// `(a_distance, a_handle) < (b_distance, b_handle)` in the pinned total order.
 fn key_less(a: (f32, Handle), b: (f32, Handle)) -> bool {
@@ -46,6 +46,49 @@ impl Index3d {
             return;
         }
         self.overlap_volume(&Volume::Aabb { min, max }, filter, out);
+    }
+
+    /// Handles of items whose [`Volume::center`] lies in `frustum` and that `accept` keeps, sorted
+    /// by handle. The prune is conservative: `accept` sees every item the planes might hold (and a
+    /// few more), so the result equals filtering every item through `accept` whenever `accept`
+    /// only keeps centres inside the frustum. Clears `out` first.
+    pub fn centers_in_frustum(
+        &self,
+        frustum: &Frustum,
+        filter: &Filter,
+        mut accept: impl FnMut(&Item) -> bool,
+        out: &mut Vec<Handle>,
+    ) {
+        out.clear();
+        if self.nodes.is_empty() {
+            return;
+        }
+        let mut stack = [0u32; STACK];
+        let mut sp = 1;
+        while sp > 0 {
+            sp -= 1;
+            let index = stack[sp];
+            let node = &self.nodes[index as usize];
+            if node.layers & filter.layers == 0 || frustum.box_clearly_out(node.min, node.max) {
+                continue;
+            }
+            if node.count > 0 {
+                let range = node.first as usize..(node.first + node.count) as usize;
+                for item in &self.items[range] {
+                    if filter.passes(item)
+                        && !frustum.point_clearly_out(item.volume.center())
+                        && accept(item)
+                    {
+                        out.push(item.handle);
+                    }
+                }
+            } else {
+                stack[sp] = node.first;
+                stack[sp + 1] = index + 1;
+                sp += 2;
+            }
+        }
+        out.sort_unstable();
     }
 
     fn overlap_volume(&self, probe: &Volume, filter: &Filter, out: &mut Vec<Handle>) {

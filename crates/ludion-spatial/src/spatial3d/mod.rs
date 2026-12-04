@@ -6,9 +6,10 @@
 //! code, then handle) and splits the sorted range at its midpoint, so the tree and every query
 //! result are a pure function of the item *set*, never of push order or thread count. Queries are
 //! `&self`: [`overlap_sphere`](Index3d::overlap_sphere), [`overlap_aabb`](Index3d::overlap_aabb),
-//! [`k_nearest`](Index3d::k_nearest) and the first-hit [`cast`](Index3d::cast) (a segment at
-//! radius 0, a swept sphere above). Each takes a [`Filter`] and fills a caller buffer without
-//! allocating once the buffer has grown.
+//! [`k_nearest`](Index3d::k_nearest), the first-hit [`cast`](Index3d::cast) (a segment at
+//! radius 0, a swept sphere above) and [`centers_in_frustum`](Index3d::centers_in_frustum) (a
+//! conservative [`Frustum`] prune before a caller's exact test). Each takes a [`Filter`] and fills
+//! a caller buffer without allocating once the buffer has grown.
 //!
 //! ```
 //! use ludion_spatial::spatial3d::{Filter, Handle, Index3d, Item, Volume};
@@ -26,6 +27,7 @@
 //! assert_eq!(hit.normal, [-1.0, 0.0, 0.0]);
 //! ```
 
+mod frustum;
 mod narrow;
 mod query;
 mod system;
@@ -33,6 +35,7 @@ mod system;
 mod tests;
 mod volume;
 
+pub use frustum::Frustum;
 pub use system::{push_entity_volumes, rebuild};
 pub use volume::{SpatialVolume, VolumeShape};
 
