@@ -73,6 +73,8 @@ run. The crowd-motors budget passed.
    - Plans per tick were not counted. Assuming the cap of 8 is reached, each A* plan costs an
      estimated 0.55 ms, a burst is 6–12 ticks of 8 plans, and a quarter of all
      ticks carry about +4.3 ms. That is the p99.
+   - Group routes add their own share: window lengthening can cost up to 3 window searches per
+     unit of the group-plan budget (`max_group_plans_per_tick`).
    - On the M4 it may simply be cheaper per plan; this was not measured here.
 3. **Extract (2.3 ms) is mostly meshes and skin.**
    - `meshes` 0.92, `skin` 0.60, `place` 0.26, `poses` 0.12, `ui` 0.11, `lights` 0.09, and 0.10

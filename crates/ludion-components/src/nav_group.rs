@@ -146,6 +146,12 @@ pub struct NavGroupRoute {
     /// when it wants none. The oldest waiter is served first under the per-tick plan budget.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub planning_since: Option<u64>,
+    /// The goal entity vanished (`L4403`); the next plan clears it.
+    #[serde(default, skip_serializing_if = "crate::is_false")]
+    pub goal_lost: bool,
+    /// The files the unit narrows to for a chokepoint; `None` keeps its own layout.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub narrow_files: Option<u32>,
 }
 
 /// One chokepoint on a [`NavGroupRoute`].
@@ -160,6 +166,37 @@ pub struct RouteChokepoint {
     pub exit: u32,
     /// The gameplay frame the group reached the chokepoint's approach; `None` before.
     pub queued_since: Option<u64>,
+    /// The direction: the index (0 or 1) of the chokepoint end nearer the route's entry waypoint.
+    pub from_end: u32,
+    /// The passage width estimate in metres; it underestimates by at most one cell.
+    pub width: f32,
+    /// Where the unit's anchor is relative to the span.
+    pub phase: ChokepointPhase,
+    /// Metres the anchor walked since the phase became `leaving`.
+    pub left_m: f32,
+    /// Where the route enters the span, on the leg from waypoint `entry`.
+    pub enter_at: [f32; 3],
+    /// Where the route leaves the span, on the leg into waypoint `exit`.
+    pub leave_at: [f32; 3],
+    /// The lock was granted for this span; set by the lock pass, kept until release.
+    #[serde(skip_serializing_if = "crate::is_false")]
+    pub granted: bool,
+}
+
+/// Where a unit's anchor is relative to a [`RouteChokepoint`]'s span.
+///
+/// **Every variant carries a doc comment** so `schemars` emits the `oneOf` a schema-driven form
+/// renders as a choice.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ChokepointPhase {
+    /// The anchor has not passed the entry yet.
+    #[default]
+    Ahead,
+    /// The anchor passed the entry.
+    Inside,
+    /// The anchor passed the exit; the rear may still be in the span.
+    Leaving,
 }
 
 /// Where a [`NavGroupRoute`] is in its life.
@@ -257,7 +294,7 @@ impl SemanticValidate for NavGroup {
 impl SemanticValidate for NavGroupRoute {
     /// `L1772` for a non-finite number, an `index` past `waypoints`, a `blockers` entry not below
     /// the waypoint count, or a chokepoint whose `entry` is after its `exit` or whose `exit` is not
-    /// below the waypoint count, each at its JSON Pointer.
+    /// below the waypoint count (unchecked while `waypoints` is empty), each at its JSON Pointer.
     fn validate_semantics(value: &Value) -> Vec<Diagnostic> {
         let mut out = Vec::new();
         non_finite_numbers(
@@ -297,7 +334,8 @@ impl SemanticValidate for NavGroupRoute {
                 ));
             }
         }
-        for (n, chokepoint) in entries("chokepoints") {
+        // A planning route keeps its chokepoint records without waypoints.
+        for (n, chokepoint) in entries("chokepoints").filter(|_| len > 0) {
             let index = |field| chokepoint.get(field).and_then(Value::as_u64).unwrap_or(0);
             let (entry, exit) = (index("entry"), index("exit"));
             if entry > exit {
@@ -542,8 +580,17 @@ mod tests {
                 entry: 1,
                 exit: 2,
                 queued_since: None,
+                from_end: 1,
+                width: 3.5,
+                phase: ChokepointPhase::Leaving,
+                left_m: 2.25,
+                enter_at: [2.0, 0.0, 0.5],
+                leave_at: [3.0, 0.0, 0.5],
+                granted: true,
             }],
             planning_since: Some(11),
+            goal_lost: true,
+            narrow_files: Some(2),
         };
         let value = serde_json::to_value(&route).unwrap();
         assert!(route_paths(&value).is_empty());
@@ -581,5 +628,23 @@ mod tests {
         );
         let at_end = json!({ "waypoints": [[0.0, 0.0, 0.0]], "index": 1 });
         assert!(route_paths(&at_end).is_empty());
+    }
+
+    #[test]
+    fn a_planning_route_keeps_its_chokepoints_without_waypoints() {
+        let planning = json!({
+            "status": "planning",
+            "chokepoints": [
+                { "id": [0.0, 0.0, 0.0], "entry": 3, "exit": 5, "phase": "inside", "queued_since": 4 },
+            ],
+        });
+        assert!(route_paths(&planning).is_empty());
+        let route: NavGroupRoute = serde_json::from_value(planning).unwrap();
+        assert_eq!(route.chokepoints[0].phase, ChokepointPhase::Inside);
+        let reversed = json!({
+            "waypoints": [[0.0, 0.0, 0.0]],
+            "chokepoints": [{ "id": [0.0, 0.0, 0.0], "entry": 3, "exit": 5 }],
+        });
+        assert_eq!(route_paths(&reversed), ["/chokepoints/0/exit"]);
     }
 }

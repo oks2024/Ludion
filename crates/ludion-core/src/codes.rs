@@ -2471,7 +2471,7 @@ pub mod code {
     pub const NAV_GROUP_UNREACHABLE: DiagnosticCode = DiagnosticCode::new("L4402");
 
     /// `L4403` — warning: a `NavGroup`'s goal entity no longer exists; the unit stands
-    /// `unreachable` until the goal moves to another cell.
+    /// `unreachable` until its goal resolves again.
     pub const NAV_GROUP_GOAL_LOST: DiagnosticCode = DiagnosticCode::new("L4403");
 
     /// `L2392` — more than four `ScreenEffect`s are applied; the extras (highest `order`, then highest
@@ -14921,7 +14921,8 @@ size against the map's narrowest passage. See `ludion docs formations`.",
         explanation: "\
 A `NavGroup`'s `goal.entity` names an entity that no longer exists (it was despawned) or has no
 world transform, so `nav_group_step` has nothing to route to. The unit's `NavGroupRoute` stands
-`unreachable` and plans nothing until the goal moves to another cell. Raised once per unit.
+`unreachable` and plans nothing until its goal resolves again, then plans anew. Raised once per
+unit.
 
 Fix: give the `NavGroup` a new goal (another entity, or a point with `at`), or remove the
 `NavGroup`. See `ludion docs formations`.",

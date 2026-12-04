@@ -189,7 +189,8 @@ pub struct FormationState {
     pub layout: Option<FormationLayout>,
     /// The spacing the last solve used.
     pub spacing: [f32; 2],
-    /// A narrowing override in files; `None` uses the layout's own width.
+    /// A narrowing override in files: the unit lays out as a block of this many files; `None` uses
+    /// its own layout.
     pub width: Option<u32>,
     /// The slot frame's current facing in degrees.
     pub heading_deg: f32,

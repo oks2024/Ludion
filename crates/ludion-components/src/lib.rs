@@ -96,7 +96,8 @@ pub use mesh_blend::{BlendDepth, MeshBlend};
 pub use nav_avoid::{NAV_AVOIDANCE_MAX_NEIGHBORS, NavAvoidance, NavObstacle, NavObstacleState};
 pub use nav_blocker::{NavBlocker, NavBlockerMode, NavBlockerShape};
 pub use nav_group::{
-    GroupRouteStatus, NarrowMode, NavGroup, NavGroupGoal, NavGroupRoute, RouteChokepoint,
+    ChokepointPhase, GroupRouteStatus, NarrowMode, NavGroup, NavGroupGoal, NavGroupRoute,
+    RouteChokepoint,
 };
 pub use nav_link::NavLink;
 pub use nav_route::{NavGoal, NavReplan, NavRoute, NavRouteStatus};

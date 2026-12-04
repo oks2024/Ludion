@@ -5,11 +5,13 @@
 //! follows the unit entity's motion (its world translation is the anchor and `Formation.facing_deg`
 //! the facing; with a [`NavGroupRoute`] on the unit, the route's anchor and heading instead; the
 //! entity's rotation is ignored), members who left open gaps, and the slots are solved again
-//! on first sight, a layout, width or spacing change, or an about-face. Otherwise joiners take an
-//! expired gap, a vacant slot or a new slot behind the rear; the gap cascade steps one rank per tick;
-//! and the frame turns toward the facing at `turn.rate_deg_s`, in place or wheeling about the inside
-//! flank. The result is [`FormationSlot`] on each member (`at`, the slot's world point) and
-//! [`FormationState`] on the unit, from which [`formation_slot_world`] and [`formation_gaps`] read.
+//! on first sight, a layout, width or spacing change, or an about-face; a width override (a
+//! [`NavGroupRoute`]'s `narrow_files`) lays any layout out as a block of that many files, and its
+//! release reforms the unit's own layout. Otherwise joiners take an expired gap, a vacant slot or a
+//! new slot behind the rear; the gap cascade steps one rank per tick; and the frame turns toward
+//! the facing at `turn.rate_deg_s`, in place or wheeling about the inside flank. The result is
+//! [`FormationSlot`] on each member (`at`, the slot's world point) and [`FormationState`] on the
+//! unit, from which [`formation_slot_world`] and [`formation_gaps`] read.
 //!
 //! **Scheduling.** A game registers the components with [`register`] and schedules `nav_update` →
 //! `formation_step` → `nav_steer` → its mover. It reads `&Formation`, `&GroupMember`, `&Transform`
@@ -113,6 +115,9 @@ struct Job {
     formation: Formation,
     state: FormationState,
     anchor: [f32; 3],
+    /// The route's narrowing override in files (`NavGroupRoute::narrow_files`); `None` without a
+    /// route, which keeps `FormationState::width` as it is.
+    narrow: Option<Option<u32>>,
     /// The facing the slot frame turns toward.
     facing: f32,
     /// `(member, world position)`, ascending member.
@@ -300,6 +305,7 @@ fn plan_jobs(world: &mut World, ctx: &SystemCtx) -> Vec<Job> {
         let (anchor, facing) = route.map_or((pose.trs.translation, formation.facing_deg), |r| {
             (r.anchor, r.heading_deg)
         });
+        let narrow = route.map(|r| r.narrow_files);
         jobs.push(Job {
             unit,
             facing,
@@ -308,6 +314,7 @@ fn plan_jobs(world: &mut World, ctx: &SystemCtx) -> Vec<Job> {
             formation,
             state,
             anchor,
+            narrow,
             members: placed,
             now,
         });
@@ -435,12 +442,13 @@ fn step_unit(job: &Job, scratch: &mut AssignScratch) -> UnitOutcome {
         }
     };
     state.anchor = job.anchor;
+    if let Some(narrow) = job.narrow {
+        state.width = narrow;
+    }
 
-    let effective = match (&f.layout, state.width) {
-        (FormationLayout::Block(_), Some(files)) => {
-            FormationLayout::Block(FormationBlock { files })
-        }
-        (layout, _) => layout.clone(),
+    let effective = match state.width {
+        Some(files) => FormationLayout::Block(FormationBlock { files }),
+        None => f.layout.clone(),
     };
     let keys: Vec<u64> = job.members.iter().map(|&(m, _)| member_key(m)).collect();
     if let Some(table) = table.as_mut() {

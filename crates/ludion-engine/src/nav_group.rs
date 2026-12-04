@@ -15,18 +15,44 @@
 //! remaining leg of the window is no longer walkable (`window_blocked`), the next blocker stop's
 //! region is now `Block` (`blocker_closed`), or a stored portal or chokepoint no longer exists after
 //! a rebuild (`chokepoint_moved`); an `unreachable` route plans again only when its goal moves to
-//! another cell. Plans and window refinements share `max_group_plans_per_tick`, served oldest waiter
-//! first (the hashed `planning_since` frame, then entity); a unit over it waits in `planning`, or
-//! walks on to its window's end and waits there.
+//! another cell. A replan whose anchor stands on a blocked node starts from the newest walkable
+//! point of its trail: the anchor jumps back there and the trail past it is dropped, so members
+//! beyond the closure rejoin around it. Plans and window refinements share
+//! `max_group_plans_per_tick`, served oldest waiter first (the hashed `planning_since` frame, then
+//! entity); a unit over it waits in `planning`, or walks on to its window's end and waits there.
 //!
 //! **Pacing.** The anchor advances only while `cohesion` of the counted members (slotted, not
 //! `rejoining` or `unassigned`, no `NavGoal`) stand `in_slot` within one spacing diagonal of their
 //! slot; after `cohesion_timeout_s` of waiting (the hashed `waiting_since` frame) it advances anyway
 //! until cohesion is regained. A goal entity is followed each tick: inside its region the last
 //! waypoint moves with it, or the final window is refined again; a lost goal entity stands the unit
-//! `unreachable` (`L4403`). The anchor stops `at_blocker` before an `interact` blocker until its
-//! region is no longer a stop, stops `stop_distance` short of the goal, and turns to `facing_deg` on
-//! arrival. `formation_step` lays the slots around the anchor at its heading.
+//! `unreachable` (`L4403`, the hashed `goal_lost`) until the goal resolves again, which plans anew.
+//! The anchor stops `at_blocker` before an `interact` blocker until its region is no longer a stop,
+//! stops `stop_distance` short of the goal, and turns to `facing_deg` on arrival. `formation_step`
+//! lays the slots around the anchor at its heading.
+//!
+//! **Trail.** Each waypoint the anchor passes goes onto `trail`, trimmed from the front to the
+//! slot depth plus two rank spacings behind the anchor; members off their slot line follow
+//! `trail + [anchor]` (`nav_steer`).
+//!
+//! **Chokepoints.** Each window records the chokepoints it crosses with their direction
+//! (`from_end`) and width. A unit within `queue_setback` plus one rank spacing of a chokepoint's
+//! entry is at its approach. Consecutive spans whose gap along the route is under `queue_setback`
+//! plus the trail length form a chain, stamped (`queued_since`) and requested as one, so two units
+//! crossing two spans in opposite directions cannot each hold one and wait for the other. A window
+//! is lengthened, by up to two sectors, so it does not end inside a span or within that distance
+//! past its last one, and never cuts a chain short (a longer run of spans can still be cut). Among
+//! units of one `side`, a chokepoint carries one direction at a time: a chain's spans not yet
+//! granted (a fresh chain, or one a new window or goal joined to a held chain) are granted unless,
+//! on any of them, a unit going the other way holds that span or waits at the approach with an
+//! earlier `(queued_since, entity)`; units going the same way train through. A denied unit walks to `queue_setback` before the entry
+//! and stands `queued`; a replan keeps its `queued_since`. A unit wider than the span allows
+//! (`narrow: auto`, less `narrow_margin` each side) sets `narrow_files`, and `formation_step` lays
+//! it out as a block of that many files; each record is released, and the unit reforms, once the
+//! anchor has walked the trail length past the exit, or at once when the anchor jumps back out of
+//! a span closed under it (a unit queued on the far side may then enter up to the blocker). An
+//! `unreachable` unit does not walk, so it holds the spans it stands in until its goal changes.
+//! Different sides never queue.
 //!
 //! **Scheduling.** `spatial3d_rebuild` → `nav_update` → `nav_group_step` → `formation_step` →
 //! `nav_steer` → the game's mover. It reads `&NavGroup`, `&GroupMember`, `&NavAgent`,
@@ -52,8 +78,8 @@ use ludion_nav::{
 };
 
 use crate::components::{
-    Formation, FormationSlot, FormationState, GroupRouteStatus, NavGoal, NavGroup, NavGroupRoute,
-    RouteChokepoint, SlotStatus,
+    ChokepointPhase, Formation, FormationSlot, FormationState, GroupRouteStatus, NarrowMode,
+    NavGoal, NavGroup, NavGroupRoute, RouteChokepoint, SlotStatus,
 };
 use crate::diagnostics::{offender_key, report, report_full};
 use crate::hierarchy::world_transform;
@@ -128,14 +154,15 @@ pub(crate) struct GroupPlan {
 }
 
 /// Plans a group route from `from` to `goal` on `grid` for a unit needing `need` metres of
-/// clearance: the coarse search over the sector graph, then the first window refined. No world
-/// access.
+/// clearance: the coarse search over the sector graph, then the first window refined (lengthened
+/// to `horizon` past its last span, as [`refine`]). No world access.
 pub(crate) fn plan_group(
     grid: &NavGrid,
     coarse: &mut Coarse,
     from: [f32; 3],
     goal: [f32; 3],
     need: f32,
+    horizon: f32,
     config: &NavConfig,
 ) -> GroupPlan {
     let unreachable = GroupPlan {
@@ -158,7 +185,7 @@ pub(crate) fn plan_group(
         return unreachable;
     }
     let ids = coarse.plan.portals().to_vec();
-    let window = refine(grid, coarse, start, end, &ids, need, config);
+    let window = refine(grid, coarse, start, end, &ids, need, horizon, config);
     if window.status != PathStatus::Complete {
         return unreachable;
     }
@@ -170,7 +197,10 @@ pub(crate) fn plan_group(
 }
 
 /// Refines the window of a coarse route starting at `from` over `portal_ids`, toward `to`, with the
-/// clearance-deficit cost. No world access.
+/// clearance-deficit cost. A window that is not the last is lengthened by a sector, at most twice,
+/// while it ends inside a span or within `horizon` along the route past its last span's end, so it
+/// never cuts a chain of spans short. No world access.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn refine(
     grid: &NavGrid,
     coarse: &mut Coarse,
@@ -178,6 +208,7 @@ pub(crate) fn refine(
     to: NodeId,
     portal_ids: &[u32],
     need: f32,
+    horizon: f32,
     config: &NavConfig,
 ) -> WindowOut {
     let Coarse {
@@ -197,17 +228,49 @@ pub(crate) fn refine(
             ..PathOptions::default()
         },
     };
-    let window = graph.refine_window(
-        grid,
-        from,
-        to,
-        portal_ids,
-        config.group_window_sectors,
-        &query,
-        scratch,
-    );
-    let path = scratch.path();
-    let points = window.pulled.points;
+    let mut sectors = config.group_window_sectors;
+    loop {
+        let window = graph.refine_window(grid, from, to, portal_ids, sectors, &query, scratch);
+        let path = scratch.path();
+        let points = window.pulled.points;
+        let found = window_records(grid, graph, chokepoints, path, &points, from);
+        let final_window = window.goal == to;
+        let cut = !final_window
+            && window.path.status == PathStatus::Complete
+            && points.len() >= 2
+            && (path
+                .last()
+                .is_some_and(|&n| chokepoints.span_at(grid, n).is_some())
+                || found.last().is_some_and(|r| {
+                    let last = points.len() - 1;
+                    route_between(&points, leave_leg(r), r.leave_at, last - 1, points[last])
+                        < horizon
+                }));
+        if cut && sectors < config.group_window_sectors + 2 {
+            sectors += 1;
+            continue;
+        }
+        return WindowOut {
+            status: window.path.status,
+            start: grid.node_pos(from),
+            blockers: window.pulled.stops.iter().map(|&(at, _)| at).collect(),
+            final_window,
+            consumed: window.consumed,
+            chokepoints: found,
+            waypoints: points,
+        };
+    }
+}
+
+/// The chokepoints a refined window's `path` crosses, located on its pulled `points`.
+fn window_records(
+    grid: &NavGrid,
+    graph: &SectorGraph,
+    chokepoints: &ludion_nav::Chokepoints,
+    path: &[NodeId],
+    points: &[[f32; 3]],
+    from: NodeId,
+) -> Vec<RouteChokepoint> {
     // The node index in `path` of each pulled point: the pull emits a subsequence of the path.
     let mut at_node = Vec::with_capacity(points.len());
     let mut cursor = 0usize;
@@ -220,37 +283,111 @@ pub(crate) fn refine(
     let mut found = Vec::new();
     let mut i = 0usize;
     while i < path.len() {
-        let Some(c) = chokepoints.chokepoint_at(grid, path[i]) else {
+        let Some(c) = chokepoints.span_at(grid, path[i]) else {
             i += 1;
             continue;
         };
         let start = i;
-        while i < path.len() && chokepoints.chokepoint_at(grid, path[i]) == Some(c) {
+        while i < path.len() && chokepoints.span_at(grid, path[i]) == Some(c) {
             i += 1;
         }
         let end = i - 1;
+        let record = &chokepoints.list()[c];
+        let cut = [start == 0, end + 1 == path.len()];
+        if !crosses(grid, chokepoints, record, &path[start..=end], cut) {
+            continue;
+        }
         let entry = at_node.iter().rposition(|&n| n < start).unwrap_or(0);
         let exit = at_node
             .iter()
             .position(|&n| n > end)
             .unwrap_or(at_node.len().saturating_sub(1));
-        if let Some(id) = graph.node_of(grid, chokepoints.list()[c].id) {
+        if let Some(id) = graph.node_of(grid, record.id) {
+            let at = points.get(entry).copied().unwrap_or(grid.node_pos(from));
+            // The direction is the way the run crosses the span, so a window that starts or ends
+            // inside it agrees with one that crosses it whole; a one-node run takes the end nearer
+            // the entry waypoint.
+            let (first, last) = (grid.node_pos(path[start]), grid.node_pos(path[end]));
+            let [e0, e1] = record.end_points;
+            let along =
+                (e1[0] - e0[0]) * (last[0] - first[0]) + (e1[2] - e0[2]) * (last[2] - first[2]);
+            let from_end = if along != 0.0 {
+                u32::from(along < 0.0)
+            } else {
+                u32::from(planar(e1, at) < planar(e0, at))
+            };
+            let leg = |k: usize| {
+                let a = points.get(k).copied().unwrap_or(at);
+                (a, points.get(k + 1).copied().unwrap_or(a))
+            };
+            let (a, b) = leg(entry);
+            let enter_at = project(grid.node_pos(path[start]), a, b);
+            let (a, b) = leg(exit.saturating_sub(1));
+            let leave_at = project(grid.node_pos(path[end]), a, b);
             found.push(RouteChokepoint {
                 id: grid.node_pos(id),
                 entry: entry as u32,
                 exit: exit as u32,
-                queued_since: None,
+                from_end,
+                // Clearance is a link-walk distance with edge nodes at 0, so this underestimates
+                // the passage by at most one cell.
+                width: 2.0 * record.min_clearance + grid.params().cell_size,
+                enter_at,
+                leave_at,
+                ..RouteChokepoint::default()
             });
         }
     }
-    WindowOut {
-        status: window.path.status,
-        start: grid.node_pos(from),
-        blockers: window.pulled.stops.iter().map(|&(at, _)| at).collect(),
-        final_window: window.goal == to,
-        consumed: window.consumed,
-        chokepoints: found,
-        waypoints: points,
+    found
+}
+
+/// Whether a run of path nodes in a chokepoint's span counts as crossing it: it touches the centre
+/// line, or, off it, its nodes projected onto the line between the two ends (`t`) reach both the
+/// first and the last quarter, so a route along a bank past a mouth does not count. An end `cut` by
+/// the window's first or last path node with `t` strictly inside the middle half stands for
+/// mid-span: the run then counts when its other end reaches an end quarter (or is mid-span too). A
+/// cut end anywhere else (at a mouth, or beyond it) counts as uncut, so a window that starts at the
+/// mouth or ends just past the far one still records a whole crossing. A span with coincident ends
+/// (one node) counts whenever the run touches it.
+fn crosses(
+    grid: &NavGrid,
+    chokepoints: &ludion_nav::Chokepoints,
+    record: &ludion_nav::Chokepoint,
+    run: &[NodeId],
+    cut: [bool; 2],
+) -> bool {
+    if run
+        .iter()
+        .any(|&n| chokepoints.chokepoint_at(grid, n).is_some())
+    {
+        return true;
+    }
+    let [e0, e1] = record.end_points;
+    let (dx, dz) = (e1[0] - e0[0], e1[2] - e0[2]);
+    let len2 = dx * dx + dz * dz;
+    if len2 <= 0.0 {
+        return true;
+    }
+    let t = |n: NodeId| {
+        let p = grid.node_pos(n);
+        ((p[0] - e0[0]) * dx + (p[2] - e0[2]) * dz) / len2
+    };
+    let middle = |n: NodeId| {
+        let t = t(n);
+        t > 0.25 && t < 0.75
+    };
+    let ends = [run[0], run[run.len() - 1]];
+    let mid = [cut[0] && middle(ends[0]), cut[1] && middle(ends[1])];
+    match mid {
+        [true, true] => true,
+        [true, false] => !middle(ends[1]),
+        [false, true] => !middle(ends[0]),
+        [false, false] => {
+            let (lo, hi) = run.iter().fold((f32::MAX, f32::MIN), |(lo, hi), &n| {
+                (lo.min(t(n)), hi.max(t(n)))
+            });
+            lo <= 0.25 && hi >= 0.75
+        }
     }
 }
 
@@ -301,19 +438,36 @@ fn portal_ids(grid: &NavGrid, graph: &SectorGraph, route: &NavGroupRoute) -> Opt
 
 /// Whether every stored chokepoint id still names a chokepoint of the current layer.
 fn chokepoints_hold(grid: &NavGrid, coarse: &Coarse, route: &NavGroupRoute) -> bool {
+    // A `leaving` record is behind the anchor: the route no longer depends on it.
     route.chokepoints.iter().all(|c| {
-        grid.node_at(c.id).is_some_and(|n| {
-            coarse
-                .chokepoints
-                .chokepoint_at(grid, n)
-                .is_some_and(|i| coarse.chokepoints.list()[i].id == coarse.graph.node_key(grid, n))
-        })
+        c.phase == ChokepointPhase::Leaving
+            || grid.node_at(c.id).is_some_and(|n| {
+                coarse.chokepoints.chokepoint_at(grid, n).is_some_and(|i| {
+                    coarse.chokepoints.list()[i].id == coarse.graph.node_key(grid, n)
+                })
+            })
     })
 }
 
 /// `(sector, region)` of the node nearest `p`.
 fn region_near(grid: &NavGrid, graph: &SectorGraph, p: [f32; 3]) -> Option<(u32, u32)> {
     nearest_node(grid, p, 2.0 * grid.params().cell_size).map(|n| graph.region_of(grid, n))
+}
+
+/// Where a replan starts: the anchor, or, when the anchor's node is gone or blocked, the newest
+/// trail point on a walkable node (with its index in `trail`: the anchor jumps back there). With no
+/// such point, the anchor.
+fn plan_start(grid: &NavGrid, route: &NavGroupRoute) -> ([f32; 3], Option<usize>) {
+    let walkable = |n: NodeId| grid.mark(n) != NodeMark::Block;
+    let snap = 2.0 * grid.params().cell_size;
+    if nearest_node(grid, route.anchor, snap).is_some_and(walkable) {
+        return (route.anchor, None);
+    }
+    route
+        .trail
+        .iter()
+        .rposition(|&p| grid.node_at(p).is_some_and(walkable))
+        .map_or((route.anchor, None), |k| (route.trail[k], Some(k)))
 }
 
 /// Whether a remaining leg of the window (from the one being walked) is no longer walkable.
@@ -355,6 +509,10 @@ fn group_reason(
     if route.status == GroupRouteStatus::Planning {
         return Some(GroupReason::Retry);
     }
+    // A goal entity that vanished and now resolves again plans anew, whatever cell it is in.
+    if route.goal_lost {
+        return Some(GroupReason::GoalMoved);
+    }
     // An unreachable route plans again once its goal changes cell (a goal off the grid has no
     // cell, and two such goals count as the same), so a goal reassigned nearby is tried again.
     if route.status == GroupRouteStatus::Unreachable {
@@ -379,22 +537,45 @@ fn group_reason(
     }
 }
 
-/// Writes a refined window onto `route`, starting at the node it was searched from; keeps the
-/// `queued_since` of a chokepoint already on the route. `snap_anchor` moves the anchor onto that
-/// node too.
+/// Writes a refined window onto `route`, starting at the node it was searched from. `snap_anchor`
+/// moves the anchor onto that node too. A chokepoint already on the route keeps its `queued_since`
+/// (its queue place); unless the anchor moved, one crossed from the same end also keeps its phase,
+/// `left_m` and grant (a reversal starts afresh), and a chokepoint the anchor is inside or leaving
+/// that the new window lacks stays as a `leaving` record at waypoint 0.
 fn apply_window(route: &mut NavGroupRoute, mut window: WindowOut, snap_anchor: bool) {
     if let Some(first) = window.waypoints.first_mut() {
         *first = window.start;
     }
+    let moved = snap_anchor && window.start != route.anchor;
     if snap_anchor {
         route.anchor = window.start;
     }
     for c in &mut window.chokepoints {
-        c.queued_since = route
+        if let Some(old) = route.chokepoints.iter().find(|old| old.id == c.id) {
+            c.queued_since = old.queued_since;
+            if !moved && old.from_end == c.from_end {
+                c.phase = old.phase;
+                c.left_m = old.left_m;
+                c.granted = old.granted;
+            }
+        }
+    }
+    if !moved {
+        let carried: Vec<RouteChokepoint> = route
             .chokepoints
             .iter()
-            .find(|old| old.id == c.id)
-            .and_then(|old| old.queued_since);
+            .filter(|old| {
+                old.phase != ChokepointPhase::Ahead
+                    && !window.chokepoints.iter().any(|c| c.id == old.id)
+            })
+            .map(|old| RouteChokepoint {
+                entry: 0,
+                exit: 0,
+                phase: ChokepointPhase::Leaving,
+                ..old.clone()
+            })
+            .collect();
+        window.chokepoints.splice(0..0, carried);
     }
     // A window that opens on a blocker stop must stop there, not walk past it.
     route.index = if window.blockers.first() == Some(&0) {
@@ -409,15 +590,32 @@ fn apply_window(route: &mut NavGroupRoute, mut window: WindowOut, snap_anchor: b
     route.status = GroupRouteStatus::Following;
 }
 
-/// A route waiting for plan budget: the anchor stands where it is.
+/// A route waiting for plan budget: the anchor stands where it is, keeping its chokepoint records
+/// (its queue places and what it occupies).
 fn clear_for_planning(route: &mut NavGroupRoute) {
     route.status = GroupRouteStatus::Planning;
     route.waypoints.clear();
     route.blockers.clear();
     route.portals.clear();
-    route.chokepoints.clear();
     route.index = 0;
     route.final_window = false;
+}
+
+/// A route with no way to its goal: it stands, and keeps holding each chokepoint it is inside or
+/// leaving (as `leaving`, since it stands there) until its goal changes; the spans ahead are
+/// dropped.
+fn stand_unreachable(route: &mut NavGroupRoute) {
+    clear_for_planning(route);
+    route
+        .chokepoints
+        .retain(|c| c.phase != ChokepointPhase::Ahead);
+    for c in &mut route.chokepoints {
+        c.phase = ChokepointPhase::Leaving;
+        c.entry = 0;
+        c.exit = 0;
+    }
+    route.narrow_files = None;
+    route.status = GroupRouteStatus::Unreachable;
 }
 
 /// One unit's planning input, gathered before the `Nav` resource is taken.
@@ -430,6 +628,13 @@ struct UnitIn {
     pos: [f32; 3],
     heading: f32,
     need: f32,
+    /// The slot frame's depth: the spread of the slots' `offset[1]` (0 without slots).
+    depth: f32,
+    /// The formation's `[lateral, depth]` spacing.
+    spacing: [f32; 2],
+    /// The slot frame's width: the spread of the slots' `offset[0]` plus one file spacing (0
+    /// without a formation state).
+    width_m: f32,
     route: Option<NavGroupRoute>,
     /// Whether enough counted members stand at their slots (or none is counted).
     cohesive: bool,
@@ -466,6 +671,11 @@ struct Walk {
     cohesive: bool,
     now: u64,
     timeout: u64,
+    /// The trail length kept behind the anchor (and walked past a chokepoint's exit before its
+    /// record is released): the slot depth plus two rank spacings.
+    keep: f32,
+    /// How far a `queued` anchor may still walk toward its setback point; `None` when not held.
+    hold: Option<f32>,
     /// The `interact` blocker entity behind each of `route.blockers`, `None` once it is no stop.
     stops: Vec<Option<EntityId>>,
 }
@@ -545,12 +755,21 @@ pub fn nav_group_step(world: &mut World, ctx: &SystemCtx) {
         let Some(goal) = unit.goal else {
             // The goal entity is gone: stand until the goal changes.
             if route.status != GroupRouteStatus::Unreachable {
-                clear_for_planning(&mut route);
-                route.status = GroupRouteStatus::Unreachable;
+                stand_unreachable(&mut route);
             }
             route.planning_since = None;
+            route.goal_lost = true;
             lost.push(unit.unit);
-            walks.push(walk_of(&unit, route, Vec::new(), now, ticks, ctx.game_dt));
+            // It still enters the lock pass: it holds the spans it stands in.
+            let goal = route.goal;
+            pending.push(Pending {
+                unit,
+                route,
+                goal,
+                need: None,
+                planned: false,
+                refined: false,
+            });
             continue;
         };
         let Some((grid, coarse)) = nav.group_layer(unit.class) else {
@@ -563,6 +782,7 @@ pub fn nav_group_step(world: &mut World, ctx: &SystemCtx) {
             && matches!(
                 route.status,
                 GroupRouteStatus::Following
+                    | GroupRouteStatus::Queued
                     | GroupRouteStatus::AtBlocker
                     | GroupRouteStatus::Arrived
             )
@@ -627,20 +847,31 @@ pub fn nav_group_step(world: &mut World, ctx: &SystemCtx) {
         p.route.planning_since = None;
         let route = &mut p.route;
         let snap = 2.0 * grid.params().cell_size;
+        let horizon = p.unit.group.queue_setback + keep_of(&p.unit);
         match need {
             Need::Plan(reason) => {
                 p.planned = true;
-                let plan = plan_group(grid, coarse, route.anchor, p.goal, p.unit.need, &config);
+                route.goal_lost = false;
+                let (from, jumped_to) = if reason == GroupReason::New {
+                    (route.anchor, None)
+                } else {
+                    plan_start(grid, route)
+                };
+                let plan = plan_group(grid, coarse, from, p.goal, p.unit.need, horizon, &config);
                 route.portals = plan.portals;
                 match plan.window {
                     Some(window) => {
-                        let snap_anchor =
-                            reason == GroupReason::New || grid.node_at(route.anchor).is_none();
+                        let snap_anchor = jumped_to.is_some()
+                            || reason == GroupReason::New
+                            || grid.node_at(route.anchor).is_none();
                         apply_window(route, window, snap_anchor);
+                        // The trail past the point jumped back to runs over the closure.
+                        if let Some(k) = jumped_to {
+                            route.trail.truncate(k + 1);
+                        }
                     }
                     None => {
-                        clear_for_planning(route);
-                        route.status = GroupRouteStatus::Unreachable;
+                        stand_unreachable(route);
                         strands.push((p.unit.unit, p.goal, p.unit.class));
                     }
                 }
@@ -651,7 +882,7 @@ pub fn nav_group_step(world: &mut World, ctx: &SystemCtx) {
                     nearest_node(grid, route.anchor, snap),
                     nearest_node(grid, p.goal, snap),
                 ) {
-                    let window = refine(grid, coarse, from, to, &[], p.unit.need, &config);
+                    let window = refine(grid, coarse, from, to, &[], p.unit.need, horizon, &config);
                     if window.status == PathStatus::Complete {
                         route.goal = p.goal;
                         apply_window(route, window, false);
@@ -667,7 +898,8 @@ pub fn nav_group_step(world: &mut World, ctx: &SystemCtx) {
                     nearest_node(grid, route.anchor, snap),
                     nearest_node(grid, route.goal, snap),
                 ) {
-                    let window = refine(grid, coarse, from, to, &ids, p.unit.need, &config);
+                    let window =
+                        refine(grid, coarse, from, to, &ids, p.unit.need, horizon, &config);
                     if window.status == PathStatus::Complete {
                         let consumed = window.consumed.min(route.portals.len());
                         route.portals.drain(..consumed);
@@ -682,20 +914,22 @@ pub fn nav_group_step(world: &mut World, ctx: &SystemCtx) {
         }
     }
     strands.sort_unstable_by_key(|&(unit, _, _)| unit);
+    let holds = chokepoint_locks(&mut pending, now);
 
-    for p in pending {
-        let Some((grid, _)) = nav.group_layer(p.unit.class) else {
-            continue;
+    for (p, hold) in pending.into_iter().zip(holds) {
+        let stops = match nav.group_layer(p.unit.class) {
+            Some((grid, _)) => p
+                .route
+                .blockers
+                .iter()
+                .map(|&i| {
+                    let node = grid.node_at(*p.route.waypoints.get(i as usize + 1)?)?;
+                    grid.stop_tag(node)
+                })
+                .collect::<Vec<_>>(),
+            // Only a lost goal reaches here without a layer: it has no blockers.
+            None => Vec::new(),
         };
-        let stops = p
-            .route
-            .blockers
-            .iter()
-            .map(|&i| {
-                let node = grid.node_at(*p.route.waypoints.get(i as usize + 1)?)?;
-                grid.stop_tag(node)
-            })
-            .collect::<Vec<_>>();
         if p.planned {
             nav.count_group_plan();
         }
@@ -706,7 +940,9 @@ pub fn nav_group_step(world: &mut World, ctx: &SystemCtx) {
             .into_iter()
             .map(|tag| nav.blocker_entity(p.unit.class, tag?))
             .collect();
-        walks.push(walk_of(&p.unit, p.route, stops, now, ticks, ctx.game_dt));
+        let mut walk = walk_of(&p.unit, p.route, stops, now, ticks, ctx.game_dt);
+        walk.hold = hold;
+        walks.push(walk);
     }
     walks.sort_unstable_by_key(|w| w.unit);
     world.insert_resource(nav);
@@ -758,6 +994,295 @@ pub fn nav_group_step(world: &mut World, ctx: &SystemCtx) {
     }
 }
 
+/// Signed planar metres along the route from the anchor to `point`, which lies on leg `k` (from
+/// waypoint `k` to `k + 1`); negative once the anchor is past it.
+fn along_to(route: &NavGroupRoute, k: usize, point: [f32; 3]) -> f32 {
+    let wp = &route.waypoints;
+    if wp.is_empty() {
+        return 0.0;
+    }
+    let k = k.min(wp.len() - 1);
+    let index = (route.index as usize).min(wp.len() - 1);
+    let leg = index.saturating_sub(1);
+    if leg < k {
+        planar(route.anchor, wp[index])
+            + wp[index..=k]
+                .windows(2)
+                .map(|w| planar(w[0], w[1]))
+                .sum::<f32>()
+            + planar(wp[k], point)
+    } else if leg == k {
+        // Signed along the leg: a window refined without snapping the anchor starts at the node
+        // nearest it, so the anchor may stand just behind waypoint `k`.
+        let next = wp.get(k + 1).copied().unwrap_or(wp[k]);
+        let (dx, dz) = (next[0] - wp[k][0], next[2] - wp[k][2]);
+        let len = sqrt(dx * dx + dz * dz);
+        if len > 0.0 {
+            let at = |p: [f32; 3]| ((p[0] - wp[k][0]) * dx + (p[2] - wp[k][2]) * dz) / len;
+            at(point) - at(route.anchor)
+        } else {
+            planar(wp[k], point) - planar(wp[k], route.anchor)
+        }
+    } else {
+        -planar(route.anchor, point)
+    }
+}
+
+/// Planar metres along the route from the anchor to where `record`'s span begins; 0 once passed.
+fn d_entry(route: &NavGroupRoute, record: &RouteChokepoint) -> f32 {
+    along_to(route, record.entry as usize, record.enter_at).max(0.0)
+}
+
+/// Whether `record` is at its approach: still ahead, within `queue_setback` plus one rank spacing
+/// of the entry, on a walking route.
+fn at_approach(unit: &UnitIn, route: &NavGroupRoute, record: &RouteChokepoint) -> bool {
+    record.phase == ChokepointPhase::Ahead
+        && !route.waypoints.is_empty()
+        && matches!(
+            route.status,
+            GroupRouteStatus::Following | GroupRouteStatus::Queued | GroupRouteStatus::AtBlocker
+        )
+        && d_entry(route, record) <= unit.group.queue_setback + unit.spacing[1]
+}
+
+/// Whether `record` holds its chokepoint: the anchor is inside or leaving it on a live route, or
+/// stands in it `unreachable`.
+fn occupying(route: &NavGroupRoute, record: &RouteChokepoint) -> bool {
+    record.phase != ChokepointPhase::Ahead && may_hold(route)
+}
+
+/// Whether `record` holds its span in the lock pass: occupied, or granted and not yet entered.
+fn held(route: &NavGroupRoute, record: &RouteChokepoint) -> bool {
+    (record.phase != ChokepointPhase::Ahead || record.granted) && may_hold(route)
+}
+
+/// Whether a route in its status keeps the spans it holds.
+fn may_hold(route: &NavGroupRoute) -> bool {
+    matches!(
+        route.status,
+        GroupRouteStatus::Following
+            | GroupRouteStatus::Queued
+            | GroupRouteStatus::AtBlocker
+            | GroupRouteStatus::Planning
+            | GroupRouteStatus::Unreachable
+    )
+}
+
+/// Whether `record` is a span its unit has not been granted yet.
+fn ungranted(record: &RouteChokepoint) -> bool {
+    record.phase == ChokepointPhase::Ahead && !record.granted
+}
+
+/// The trail length kept behind the anchor, and walked past a chokepoint's exit before its record
+/// is released: the slot depth plus two rank spacings.
+fn keep_of(unit: &UnitIn) -> f32 {
+    unit.depth + 2.0 * unit.spacing[1]
+}
+
+/// Planar metres along the waypoints `wp` from `a` on leg `leg_a` to `b` on leg `leg_b` (leg `k`
+/// runs from waypoint `k` to `k + 1`), without the anchor.
+fn route_between(wp: &[[f32; 3]], leg_a: usize, a: [f32; 3], leg_b: usize, b: [f32; 3]) -> f32 {
+    if leg_b <= leg_a || wp.len() < 2 {
+        return planar(a, b);
+    }
+    let last = wp.len() - 1;
+    let (from, to) = ((leg_a + 1).min(last), leg_b.min(last));
+    planar(a, wp[from])
+        + wp[from..=to]
+            .windows(2)
+            .map(|w| planar(w[0], w[1]))
+            .sum::<f32>()
+        + planar(wp[to], b)
+}
+
+/// The leg `record`'s span ends on.
+fn leave_leg(record: &RouteChokepoint) -> usize {
+    (record.exit as usize).saturating_sub(1)
+}
+
+/// Whether `record`'s `leave_at` lies on the current waypoints (a record carried over from an
+/// earlier window, or kept by an unreachable route, does not).
+fn leaves_on_route(route: &NavGroupRoute, record: &RouteChokepoint) -> bool {
+    let wp = &route.waypoints;
+    let leg = leave_leg(record);
+    leg + 1 < wp.len()
+        && planar(
+            project(record.leave_at, wp[leg], wp[leg + 1]),
+            record.leave_at,
+        ) < 1e-3
+}
+
+/// Planar metres along the route from where `prev`'s span ends to where `next`'s begins.
+fn span_gap(route: &NavGroupRoute, prev: &RouteChokepoint, next: &RouteChokepoint) -> f32 {
+    if leaves_on_route(route, prev) {
+        route_between(
+            &route.waypoints,
+            leave_leg(prev),
+            prev.leave_at,
+            next.entry as usize,
+            next.enter_at,
+        )
+    } else {
+        prev.left_m + d_entry(route, next)
+    }
+}
+
+/// The route's chains, as index ranges into `route.chokepoints`: each starts at a record that is
+/// held or at its approach and takes in each following record whose span begins less than
+/// `queue_setback` plus the trail length past the previous one's end, so that when one record is
+/// released the next is already at its approach. A chain is requested and held as one.
+fn chains(unit: &UnitIn, route: &NavGroupRoute) -> Vec<core::ops::Range<usize>> {
+    let records = &route.chokepoints;
+    let reach = unit.group.queue_setback + keep_of(unit);
+    let mut out = Vec::new();
+    let mut k = 0;
+    while k < records.len() {
+        let r = &records[k];
+        if !(occupying(route, r) || at_approach(unit, route, r)) {
+            k += 1;
+            continue;
+        }
+        let mut end = k + 1;
+        while end < records.len() && span_gap(route, &records[end - 1], &records[end]) < reach {
+            end += 1;
+        }
+        out.push(k..end);
+        k = end;
+    }
+    out
+}
+
+/// Whether `chain`'s first record still ahead is at its approach.
+fn chain_at_approach(
+    unit: &UnitIn,
+    route: &NavGroupRoute,
+    chain: &core::ops::Range<usize>,
+) -> bool {
+    route.chokepoints[chain.clone()]
+        .iter()
+        .find(|r| r.phase == ChokepointPhase::Ahead)
+        .is_some_and(|r| at_approach(unit, route, r))
+}
+
+/// The chokepoint locks, serial over the routes after planning: stamps each chain at its approach,
+/// grants or queues each unit's request, and sets `narrow_files`. Returns how far each `queued` unit
+/// may still walk. Units of one `side` share a chokepoint one direction at a time; different sides
+/// never interact.
+fn chokepoint_locks(pending: &mut [Pending], now: u64) -> Vec<Option<f32>> {
+    // (side, id bits, from_end, chain key (queued_since, unit), record held, pending index)
+    type Entry = (u32, [u32; 3], u32, (u64, EntityId), bool, usize);
+    // Per unit, its chains with their key.
+    type Chain = (core::ops::Range<usize>, (u64, EntityId));
+    let bits = |id: [f32; 3]| id.map(f32::to_bits);
+    let mut entries: Vec<Entry> = Vec::new();
+    let mut unit_chains: Vec<Vec<Chain>> = Vec::with_capacity(pending.len());
+    for (i, p) in pending.iter_mut().enumerate() {
+        let mut own = Vec::new();
+        for chain in chains(&p.unit, &p.route) {
+            if chain_at_approach(&p.unit, &p.route, &chain) {
+                for r in &mut p.route.chokepoints[chain.clone()] {
+                    r.queued_since.get_or_insert(now);
+                }
+            }
+            let records = &p.route.chokepoints[chain.clone()];
+            let since = records.iter().filter_map(|r| r.queued_since).min();
+            let key = (since.unwrap_or(now), p.unit.unit);
+            for r in records {
+                let held = held(&p.route, r);
+                entries.push((p.unit.group.side, bits(r.id), r.from_end, key, held, i));
+            }
+            own.push((chain, key));
+        }
+        unit_chains.push(own);
+    }
+    entries.sort_unstable();
+    let same = |side: u32, id: [u32; 3]| {
+        let lo = entries.partition_point(|e| (e.0, e.1) < (side, id));
+        let hi = entries.partition_point(|e| (e.0, e.1) <= (side, id));
+        &entries[lo..hi]
+    };
+    let mut holds = vec![None; pending.len()];
+    for (i, p) in pending.iter_mut().enumerate() {
+        let side = p.unit.group.side;
+        let mut hold: Option<f32> = None;
+        let live = matches!(
+            p.route.status,
+            GroupRouteStatus::Following | GroupRouteStatus::Queued | GroupRouteStatus::AtBlocker
+        );
+        // The request is the first chain with spans not yet granted (a fresh chain, or the
+        // unentered suffix of a held one); those spans are granted together or not at all.
+        let request = unit_chains[i]
+            .iter()
+            .find(|(chain, _)| p.route.chokepoints[chain.clone()].iter().any(ungranted))
+            .filter(|_| live);
+        if let Some((chain, key)) = request {
+            let records = &p.route.chokepoints[chain.clone()];
+            let denied = records.iter().filter(|r| ungranted(r)).any(|r| {
+                same(side, bits(r.id))
+                    .iter()
+                    .any(|e| e.5 != i && e.2 != r.from_end && (e.4 || e.3 < *key))
+            });
+            if denied {
+                let first = records.iter().find(|r| ungranted(r));
+                let d = first.map_or(0.0, |r| d_entry(&p.route, r));
+                hold = Some((d - p.unit.group.queue_setback).max(0.0));
+            } else {
+                for r in &mut p.route.chokepoints[chain.clone()] {
+                    r.granted = true;
+                }
+            }
+        }
+        // Two opposite held spans arise only from an edit, or from a chain longer than a
+        // lengthened window: the chain with the later key stands until the other releases
+        // (backing it out is not modelled).
+        if live {
+            let clash = unit_chains[i].iter().any(|(chain, key)| {
+                p.route.chokepoints[chain.clone()]
+                    .iter()
+                    .filter(|r| held(&p.route, r))
+                    .any(|r| {
+                        same(side, bits(r.id))
+                            .iter()
+                            .any(|e| e.5 != i && e.4 && e.2 != r.from_end && e.3 < *key)
+                    })
+            });
+            if clash {
+                hold = Some(0.0);
+            }
+        }
+        if hold.is_some() {
+            p.route.status = GroupRouteStatus::Queued;
+        } else if p.route.status == GroupRouteStatus::Queued {
+            p.route.status = GroupRouteStatus::Following;
+        }
+        holds[i] = hold;
+        p.route.narrow_files = narrow_files(&p.unit, &p.route);
+    }
+    holds
+}
+
+/// The files a unit narrows to: with `narrow: auto` and a chokepoint at its approach or held, the
+/// files the narrowest such span allows, once the unit is wider than that span allows (and kept
+/// until the span is released, so a narrowed unit does not reform early).
+fn narrow_files(unit: &UnitIn, route: &NavGroupRoute) -> Option<u32> {
+    if unit.group.narrow == NarrowMode::Off {
+        return None;
+    }
+    let margin = 2.0 * unit.group.narrow_margin;
+    let spans = route
+        .chokepoints
+        .iter()
+        .filter(|r| at_approach(unit, route, r) || occupying(route, r));
+    let mut files: Option<u32> = None;
+    let mut too_wide = false;
+    for r in spans {
+        let n = ((r.width - margin) / unit.spacing[0]).floor().max(1.0) as u32;
+        files = Some(files.map_or(n, |f| f.min(n)));
+        too_wide |= unit.width_m > r.width - margin;
+    }
+    files.filter(|_| route.narrow_files.is_some() || too_wide)
+}
+
 fn walk_of(
     unit: &UnitIn,
     route: NavGroupRoute,
@@ -775,6 +1300,8 @@ fn walk_of(
         cohesive: unit.cohesive,
         now,
         timeout: ticks(unit.group.cohesion_timeout_s),
+        keep: keep_of(unit),
+        hold: None,
         stops,
     }
 }
@@ -819,11 +1346,27 @@ fn gather(world: &mut World, nav: &Nav, groups: Vec<(EntityId, NavGroup)>) -> Ve
                 .map(|r| r.offset[0].abs())
                 .fold(0.0, f32::max)
         });
+        let depth = state.map_or(0.0, |s| {
+            let (lo, hi) = s.slots.iter().fold((f32::MAX, f32::MIN), |(lo, hi), r| {
+                (lo.min(r.offset[1]), hi.max(r.offset[1]))
+            });
+            if s.slots.is_empty() { 0.0 } else { hi - lo }
+        });
         let formation = world.get::<Formation>(unit).ok().flatten();
         let heading = state
             .map(|s| s.heading_deg)
             .unwrap_or_else(|| formation.map_or(0.0, |f| f.facing_deg));
         let spacing = formation.map_or([1.2, 1.4], |f| f.spacing);
+        let width_m = state.map_or(0.0, |s| {
+            let (lo, hi) = s.slots.iter().fold((f32::MAX, f32::MIN), |(lo, hi), r| {
+                (lo.min(r.offset[0]), hi.max(r.offset[0]))
+            });
+            if s.slots.is_empty() {
+                0.0
+            } else {
+                hi - lo + spacing[0]
+            }
+        });
         let reach = sqrt(spacing[0] * spacing[0] + spacing[1] * spacing[1]);
         let start = members.partition_point(|&(u, _)| u < unit);
         let end = members.partition_point(|&(u, _)| u <= unit);
@@ -859,6 +1402,9 @@ fn gather(world: &mut World, nav: &Nav, groups: Vec<(EntityId, NavGroup)>) -> Ve
             pos: pose.trs.translation,
             heading,
             need,
+            depth,
+            spacing,
+            width_m,
             route,
             cohesive,
         });
@@ -881,6 +1427,21 @@ fn next_window_due(grid: &NavGrid, graph: &SectorGraph, route: &NavGroupRoute) -
     region_near(grid, graph, route.anchor).is_some_and(|(s, _)| s == graph.portal(id).from_sector)
 }
 
+/// Drops trail points from the front while the polyline `trail[1..] + [anchor]` is still `keep`
+/// metres long (planar).
+fn trim_trail(route: &mut NavGroupRoute, keep: f32) {
+    let n = route.trail.len();
+    // `suffix[k]`: the planar length from trail point `k` to the anchor (point `n`).
+    let mut suffix = vec![0.0f32; n + 1];
+    for k in (0..n).rev() {
+        let next = route.trail.get(k + 1).copied().unwrap_or(route.anchor);
+        let (dx, dz) = (next[0] - route.trail[k][0], next[2] - route.trail[k][2]);
+        suffix[k] = suffix[k + 1] + sqrt(dx * dx + dz * dz);
+    }
+    let drop = (0..n).take_while(|&k| suffix[k + 1] >= keep).count();
+    route.trail.drain(..drop);
+}
+
 /// One unit's walk this tick: a blocker stop holds or resumes, cohesion holds the anchor (until its
 /// timeout), then the anchor walks.
 fn advance(walk: &Walk) -> NavGroupRoute {
@@ -901,7 +1462,7 @@ fn advance(walk: &Walk) -> NavGroupRoute {
             route.status = GroupRouteStatus::Following;
             route.blocker = None;
         }
-        GroupRouteStatus::Following => {}
+        GroupRouteStatus::Following | GroupRouteStatus::Queued => {}
         _ => return route,
     }
     if walk.cohesive {
@@ -912,7 +1473,10 @@ fn advance(walk: &Walk) -> NavGroupRoute {
             return route;
         }
     }
-    walk_along(&mut route, walk.step, walk.stop_distance, &stop_at);
+    let step = walk.hold.map_or(walk.step, |hold| walk.step.min(hold));
+    let walked = walk_along(&mut route, step, walk.stop_distance, &stop_at);
+    pass_chokepoints(&mut route, walked, walk.keep);
+    trim_trail(&mut route, walk.keep);
     if route.status == GroupRouteStatus::Arrived
         && let Some(facing) = walk.facing
     {
@@ -924,19 +1488,18 @@ fn advance(walk: &Walk) -> NavGroupRoute {
 /// Walks the anchor `step` metres along the waypoints (horizontal distance, height interpolated). It
 /// stops `at_blocker` on reaching a blocker waypoint whose region is still a stop; on the final
 /// window it is `arrived` once within `stop_distance` of the last waypoint, measured along the route.
+/// Each waypoint passed goes onto the trail; a refined window's waypoint 0 never does, except as the
+/// start of a route whose trail is still empty when the anchor first moves. Returns the metres
+/// walked.
 fn walk_along(
     route: &mut NavGroupRoute,
     step: f32,
     stop_distance: f32,
     stop_at: &dyn Fn(&NavGroupRoute, usize) -> Option<EntityId>,
-) {
+) -> f32 {
     if route.waypoints.is_empty() {
-        return;
+        return 0.0;
     }
-    let planar = |a: [f32; 3], b: [f32; 3]| {
-        let (dx, dz) = (b[0] - a[0], b[2] - a[2]);
-        sqrt(dx * dx + dz * dz)
-    };
     let last = route.waypoints.len() - 1;
     let mut index = (route.index as usize).min(last);
     let mut left = step.max(0.0);
@@ -953,6 +1516,9 @@ fn walk_along(
             arrives = true;
         }
     }
+    let total = left;
+    let start = route.anchor;
+    let first_move = route.trail.is_empty();
     let mut anchor = route.anchor;
     loop {
         let target = route.waypoints[index];
@@ -970,10 +1536,13 @@ fn walk_along(
                 route.index = index as u32;
                 route.status = GroupRouteStatus::AtBlocker;
                 route.blocker = Some(entity);
-                return;
+                return total - left;
             }
             if index == last {
                 break;
+            }
+            if index > 0 {
+                route.trail.push(target);
             }
             index += 1;
         } else {
@@ -981,12 +1550,306 @@ fn walk_along(
             for (a, b) in anchor.iter_mut().zip(target) {
                 *a += (b - *a) * t;
             }
+            left = 0.0;
             break;
         }
+    }
+    if first_move && anchor != start {
+        route.trail.insert(0, route.waypoints[0]);
     }
     route.anchor = anchor;
     route.index = index as u32;
     if arrives {
         route.status = GroupRouteStatus::Arrived;
+    }
+    total - left
+}
+
+/// Moves each chokepoint record's phase on from the anchor's waypoint index, adds the metres walked
+/// to every record already `leaving`, and releases from the front the `leaving` records walked
+/// `keep` metres past their exit.
+fn pass_chokepoints(route: &mut NavGroupRoute, walked: f32, keep: f32) {
+    for k in 0..route.chokepoints.len() {
+        let record = &route.chokepoints[k];
+        let mut phase = record.phase;
+        if phase == ChokepointPhase::Ahead
+            && along_to(route, record.entry as usize, record.enter_at) <= 0.0
+        {
+            phase = ChokepointPhase::Inside;
+        }
+        let leave_leg = (record.exit as usize).saturating_sub(1);
+        if phase == ChokepointPhase::Inside && along_to(route, leave_leg, record.leave_at) <= 0.0 {
+            phase = ChokepointPhase::Leaving;
+        }
+        let record = &mut route.chokepoints[k];
+        if record.phase == ChokepointPhase::Leaving {
+            record.left_m += walked;
+        }
+        record.phase = phase;
+    }
+    let released = route
+        .chokepoints
+        .iter()
+        .take_while(|c| c.phase == ChokepointPhase::Leaving && c.left_m >= keep)
+        .count();
+    route.chokepoints.drain(..released);
+}
+
+/// The closest point to `p` on the segment `a`–`b`, planar, its height interpolated.
+fn project(p: [f32; 3], a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    let (dx, dz) = (b[0] - a[0], b[2] - a[2]);
+    let len2 = dx * dx + dz * dz;
+    if len2 <= 0.0 {
+        return a;
+    }
+    let t = (((p[0] - a[0]) * dx + (p[2] - a[2]) * dz) / len2).clamp(0.0, 1.0);
+    [a[0] + dx * t, a[1] + (b[1] - a[1]) * t, a[2] + dz * t]
+}
+
+/// The planar distance between two points.
+fn planar(a: [f32; 3], b: [f32; 3]) -> f32 {
+    let (dx, dz) = (b[0] - a[0], b[2] - a[2]);
+    sqrt(dx * dx + dz * dz)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ludion_nav::{Chokepoint, Chokepoints, Clearance, ColumnSource, FloorSample, GridParams};
+
+    /// `ludion-nav`'s narrow T: three rooms joined by a 4-cell corridor across and a 4-cell stem.
+    struct NarrowT;
+
+    impl ColumnSource for NarrowT {
+        fn column(&self, i: u32, j: u32, _center: [f32; 2], out: &mut Vec<FloorSample>) {
+            let room =
+                |x: (u32, u32), z: (u32, u32)| (x.0..=x.1).contains(&i) && (z.0..=z.1).contains(&j);
+            let across = (20..=75).contains(&i) && (30..=33).contains(&j);
+            let down = (46..=49).contains(&i) && (34..=59).contains(&j);
+            if room((0, 19), (22, 41))
+                || room((76, 95), (22, 41))
+                || room((38, 57), (60, 79))
+                || across
+                || down
+            {
+                out.push(FloorSample {
+                    y: 0.0,
+                    normal: [0.0, 1.0, 0.0],
+                    headroom: f32::INFINITY,
+                });
+            }
+        }
+    }
+
+    fn narrow_t() -> (NavGrid, Chokepoints) {
+        let params = GridParams {
+            origin: [0.0, 0.0],
+            cell_size: 1.0,
+            nx: 96,
+            nz: 80,
+            agent_height: 1.8,
+            max_step: 0.4,
+            max_slope_deg: 45.0,
+        };
+        let grid = NavGrid::build(params, &NarrowT);
+        let chokepoints = Chokepoints::compute(&grid, &Clearance::compute(&grid, 16), 8.0);
+        (grid, chokepoints)
+    }
+
+    fn nodes(grid: &NavGrid, points: &[[f32; 2]]) -> Vec<NodeId> {
+        points
+            .iter()
+            .map(|&[x, z]| grid.node_at([x, 0.0, z]).expect("a floor node"))
+            .collect()
+    }
+
+    #[test]
+    fn a_window_starting_past_the_mouth_records_the_whole_crossing() {
+        let (grid, chokepoints) = narrow_t();
+        let stem = chokepoints
+            .list()
+            .iter()
+            .find(|c| c.end_points[0][0] == c.end_points[1][0])
+            .expect("the stem");
+        // From the room just outside the stem's mouth (t > 1) down its west edge, off the centre
+        // line, to the junction; the window's first node cuts the run.
+        let mut points = vec![[47.5, 63.5]];
+        points.extend((34..=62).rev().map(|z| [46.5, z as f32 + 0.5]));
+        let run = nodes(&grid, &points);
+        assert!(
+            run.iter()
+                .all(|&n| chokepoints.chokepoint_at(&grid, n).is_none()
+                    && chokepoints.span_at(&grid, n).is_some()),
+            "the run is in the span, off its centre line"
+        );
+        assert!(crosses(&grid, &chokepoints, stem, &run, [true, false]));
+    }
+
+    #[test]
+    fn a_one_node_gate_counts_when_touched() {
+        let (grid, chokepoints) = narrow_t();
+        let stem = &chokepoints.list()[0];
+        let gate = Chokepoint {
+            end_points: [stem.end_points[0]; 2],
+            ..stem.clone()
+        };
+        let run = nodes(&grid, &[[46.5, 50.5]]);
+        assert!(chokepoints.chokepoint_at(&grid, run[0]).is_none());
+        assert!(crosses(&grid, &chokepoints, &gate, &run, [false, false]));
+    }
+
+    const FIRST: [f32; 3] = [5.0, 0.0, 1.0];
+    const SECOND: [f32; 3] = [15.0, 0.0, 1.0];
+
+    fn x(at: f32) -> [f32; 3] {
+        [at, 0.0, 0.0]
+    }
+
+    /// A unit walking `+x` along `waypoints` from `anchor`, with `records`.
+    fn pending(
+        unit: u32,
+        waypoints: &[f32],
+        anchor: f32,
+        records: Vec<RouteChokepoint>,
+    ) -> Pending {
+        let route = NavGroupRoute {
+            anchor: x(anchor),
+            waypoints: waypoints.iter().map(|&w| x(w)).collect(),
+            index: 1,
+            chokepoints: records,
+            status: GroupRouteStatus::Following,
+            ..NavGroupRoute::default()
+        };
+        Pending {
+            unit: UnitIn {
+                unit: EntityId::new(unit, 0),
+                group: serde_json::from_value(serde_json::json!({ "goal": { "at": x(40.0) } }))
+                    .unwrap(),
+                class: 0,
+                goal: Some(x(40.0)),
+                pos: route.anchor,
+                heading: 0.0,
+                need: 0.0,
+                depth: 0.0,
+                spacing: [1.0, 1.0],
+                width_m: 0.0,
+                route: None,
+                cohesive: true,
+            },
+            goal: x(40.0),
+            route,
+            need: None,
+            planned: false,
+            refined: false,
+        }
+    }
+
+    fn record(
+        id: [f32; 3],
+        span: [f32; 2],
+        legs: [u32; 2],
+        from_end: u32,
+        phase: ChokepointPhase,
+    ) -> RouteChokepoint {
+        RouteChokepoint {
+            id,
+            entry: legs[0],
+            exit: legs[1],
+            from_end,
+            width: 4.0,
+            phase,
+            enter_at: x(span[0]),
+            leave_at: x(span[1]),
+            granted: phase != ChokepointPhase::Ahead,
+            ..RouteChokepoint::default()
+        }
+    }
+
+    /// Unit 1 is inside the first span and holds it; the second span, 4 m on, joined its chain
+    /// after the grant and is not granted yet.
+    fn joined_after_the_grant() -> Pending {
+        pending(
+            1,
+            &[0.0, 10.0, 20.0, 40.0],
+            6.0,
+            vec![
+                record(FIRST, [2.0, 8.0], [0, 1], 0, ChokepointPhase::Inside),
+                record(SECOND, [12.0, 18.0], [1, 2], 0, ChokepointPhase::Ahead),
+            ],
+        )
+    }
+
+    #[test]
+    fn a_suffix_joined_after_the_grant_is_denied_against_opposite_traffic() {
+        // Unit 2 walks the second span the other way (its waypoints run `-x`, so `from_end` 1).
+        let mut opposite = pending(2, &[30.0, 0.0], 16.0, Vec::new());
+        opposite.route.chokepoints = vec![RouteChokepoint {
+            enter_at: x(18.0),
+            leave_at: x(12.0),
+            ..record(SECOND, [18.0, 12.0], [0, 1], 1, ChokepointPhase::Inside)
+        }];
+        let mut units = [joined_after_the_grant(), opposite];
+        let holds = chokepoint_locks(&mut units, 100);
+        assert_eq!(holds[0], Some(0.0), "{:?}", units[0].route);
+        assert_eq!(units[0].route.status, GroupRouteStatus::Queued);
+        assert!(!units[0].route.chokepoints[1].granted);
+        assert_eq!(holds[1], None, "the occupant walks on");
+        assert_eq!(units[1].route.status, GroupRouteStatus::Following);
+    }
+
+    #[test]
+    fn a_suffix_joined_after_the_grant_is_granted_with_no_opposite_traffic() {
+        let mut units = [joined_after_the_grant()];
+        let holds = chokepoint_locks(&mut units, 100);
+        assert_eq!(holds[0], None);
+        assert_eq!(units[0].route.status, GroupRouteStatus::Following);
+        assert!(
+            units[0].route.chokepoints.iter().all(|r| r.granted),
+            "{:?}",
+            units[0].route.chokepoints
+        );
+    }
+
+    #[test]
+    fn a_reversal_inside_a_span_keeps_its_queue_place_but_starts_afresh() {
+        let id = [10.5, 0.0, 20.5];
+        let old = RouteChokepoint {
+            id,
+            queued_since: Some(7),
+            from_end: 0,
+            phase: ChokepointPhase::Inside,
+            left_m: 1.5,
+            granted: true,
+            ..RouteChokepoint::default()
+        };
+        let mut route = NavGroupRoute {
+            chokepoints: vec![old],
+            ..NavGroupRoute::default()
+        };
+        let reversed = RouteChokepoint {
+            id,
+            entry: 1,
+            exit: 3,
+            from_end: 1,
+            ..RouteChokepoint::default()
+        };
+        let window = WindowOut {
+            status: PathStatus::Complete,
+            start: route.anchor,
+            waypoints: vec![[0.0; 3], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0], [3.0, 0.0, 0.0]],
+            blockers: Vec::new(),
+            final_window: true,
+            consumed: 0,
+            chokepoints: vec![reversed],
+        };
+        apply_window(&mut route, window, false);
+        let [c] = route.chokepoints.as_slice() else {
+            panic!("one record: {:?}", route.chokepoints);
+        };
+        assert_eq!(c.queued_since, Some(7), "the queue place is kept");
+        assert_eq!(c.from_end, 1);
+        assert_eq!(c.phase, ChokepointPhase::Ahead);
+        assert_eq!(c.left_m, 0.0);
+        assert!(!c.granted, "the other direction's grant is not inherited");
     }
 }

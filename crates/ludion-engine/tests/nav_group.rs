@@ -1,7 +1,8 @@
 //! `nav_group_step` plans one coarse route per `NavGroup` unit and walks it window by window with a
 //! virtual anchor: around a wall, across the other bridge when one is blocked, onto a rebuilt map,
 //! not at all to an unreachable goal (`L4402`). Traces match across thread counts and a mid-route
-//! snapshot/restore; a world without `NavGroup` builds no coarse layer.
+//! snapshot/restore; a world without `NavGroup` builds no coarse layer. At a chokepoint, units of
+//! one side take turns by direction, train the same way, narrow to a block and reform after.
 //!
 //! Units are spawned in code on a 64 x 64 m floor in 16-cell sectors, windows two sectors wide; the
 //! schedule is `spatial3d_rebuild` → `nav_update` → `nav_group_step` → `formation_step` →
@@ -1019,5 +1020,1631 @@ fn the_plan_wait_order_survives_a_restore() {
         trace(&mut resumed, 30),
         continuous[10..],
         "the restored run serves in the same order"
+    );
+}
+
+// ---- Trail, trail seek and rejoin routes ----
+
+use ludion_engine::components::{FormationSlot, FormationState, NavGoal, SlotStatus};
+
+/// The planar length of `trail + [anchor]`.
+fn trail_length(r: &NavGroupRoute) -> f32 {
+    let points: Vec<[f32; 3]> = r.trail.iter().copied().chain([r.anchor]).collect();
+    points.windows(2).map(|w| planar(w[0], w[1])).sum()
+}
+
+fn slot_depth(engine: &Engine, unit: EntityId) -> f32 {
+    let state = engine
+        .world()
+        .get::<FormationState>(unit)
+        .unwrap()
+        .cloned()
+        .unwrap();
+    let (lo, hi) = state
+        .slots
+        .iter()
+        .fold((f32::MAX, f32::MIN), |(lo, hi), r| {
+            (lo.min(r.offset[1]), hi.max(r.offset[1]))
+        });
+    hi - lo
+}
+
+fn teleport(engine: &mut Engine, id: EntityId, to: [f32; 3]) {
+    engine
+        .world_mut()
+        .get_mut::<Transform>(id)
+        .unwrap()
+        .unwrap()
+        .translation = to;
+}
+
+/// Ticks until every member is `in_slot` on its slot (at most `limit`); calls `each` per tick.
+fn settle(
+    engine: &mut Engine,
+    members: &[EntityId],
+    limit: usize,
+    mut each: impl FnMut(&Engine),
+) -> bool {
+    for _ in 0..limit {
+        engine.advance_live();
+        each(engine);
+        if members.iter().all(|&m| {
+            let s = slot(engine, m);
+            s.status == SlotStatus::InSlot && planar(position(engine, m), s.at) < 0.5
+        }) {
+            return true;
+        }
+    }
+    false
+}
+
+/// A block of `x 16..64`, `z 0..40` the route from the south-west turns east around.
+fn corner() -> Vec<Block> {
+    vec![floor(), wall(16.0, 0.0, 64.0, 40.0)]
+}
+
+#[test]
+fn a_column_round_a_corner_keeps_its_trail_and_its_rear_follows_it() {
+    let mut engine = engine_with(&corner());
+    let goal = [52.0, 0.0, 52.0];
+    let (unit, members) = spawn_formed(
+        engine.world_mut(),
+        [8.0, 0.0, 16.0],
+        crate::formation::block(5),
+        serde_json::json!({ "goal": { "at": goal }, "speed": 3.0 }),
+        50,
+        4.0,
+    );
+    let mut walked = 0.0f32;
+    let mut last: Option<[f32; 3]> = None;
+    let mut trailed = false;
+    let mut checked = 0;
+    let arrived = walk_until_arrived(&mut engine, unit, 4000, |engine, r| {
+        let grid = nav(engine).grid().unwrap();
+        for &m in &members {
+            let p = position(engine, m);
+            let on_grid = grid.node_at(p).is_some()
+                || grid
+                    .cell_of(p)
+                    .is_some_and(|(i, j)| !grid.column_nodes(i, j).is_empty());
+            assert!(on_grid, "{m:?} stands on a cell without a node at {p:?}");
+            trailed |= slot(engine, m).status == SlotStatus::Trail;
+        }
+        walked += last.map_or(0.0, |l| planar(l, r.anchor));
+        last = Some(r.anchor);
+        let depth = slot_depth(engine, unit);
+        if walked >= depth {
+            assert!(
+                trail_length(r) >= depth,
+                "the trail is {} m behind the anchor, the column {depth} m deep: {r:?}",
+                trail_length(r)
+            );
+            checked += 1;
+        }
+    });
+    assert!(arrived, "{:?}", route(&engine, unit));
+    assert!(checked > 100);
+    assert!(trailed, "a rear member follows the trail at the corner");
+    assert!(settle(&mut engine, &members, 1200, |_| {}));
+}
+
+/// A unit routed north along `x = 32` to `z = 40` past a wall at `x 36..38`, `z 16..52`, settled.
+fn settled_by_a_wall() -> (Engine, EntityId, Vec<EntityId>) {
+    let mut engine = engine_with(&[floor(), wall(36.0, 16.0, 38.0, 52.0)]);
+    let (unit, members) = spawn_formed(
+        engine.world_mut(),
+        [32.0, 0.0, 12.0],
+        crate::formation::block(3),
+        serde_json::json!({ "goal": { "at": [32.0, 0.0, 40.0] }, "speed": 3.0 }),
+        9,
+        4.0,
+    );
+    assert!(walk_until_arrived(&mut engine, unit, 2000, |_, _| {}));
+    assert!(settle(&mut engine, &members, 1200, |_| {}));
+    (engine, unit, members)
+}
+
+#[test]
+fn a_member_knocked_behind_a_wall_rejoins_and_returns_to_its_slot() {
+    let (mut engine, _, members) = settled_by_a_wall();
+    let knocked = members[4];
+    teleport(&mut engine, knocked, [41.0, 0.0, 34.0]);
+    let mut rejoined = false;
+    assert!(settle(&mut engine, &members, 1500, |engine| {
+        rejoined |= slot(engine, knocked).status == SlotStatus::Rejoining;
+    }));
+    assert!(rejoined, "it walked a rejoin route");
+    assert_eq!(reported(&engine, code::FORMATION_MEMBER_STRANDED), 0);
+}
+
+#[test]
+fn a_rejoin_beyond_the_window_rect_goes_through_the_coarse_search() {
+    // A wall over x 0..58 at z 28..30: the way round is far east of the member and the unit.
+    let mut engine = engine_with(&[floor(), wall(0.0, 28.0, 58.0, 30.0)]);
+    let (unit, members) = spawn_formed(
+        engine.world_mut(),
+        [8.0, 0.0, 6.0],
+        crate::formation::block(3),
+        serde_json::json!({ "goal": { "at": [8.0, 0.0, 22.0] }, "speed": 3.0 }),
+        9,
+        4.0,
+    );
+    assert!(walk_until_arrived(&mut engine, unit, 2000, |_, _| {}));
+    assert!(settle(&mut engine, &members, 1200, |_| {}));
+    let knocked = members[4];
+    teleport(&mut engine, knocked, [8.0, 0.0, 34.0]);
+    // The rect around both ends grown by a sector stops at x = 25.
+    let mut beyond = false;
+    assert!(settle(&mut engine, &members, 3000, |engine| {
+        beyond |= slot(engine, knocked).rejoin.iter().any(|p| p[0] > 25.0);
+    }));
+    assert!(beyond, "the rejoin route reaches past the window rect");
+}
+
+#[test]
+fn a_member_in_a_walled_pocket_stands_stranded_and_reports_once() {
+    let mut blocks = vec![floor(), wall(36.0, 16.0, 38.0, 52.0)];
+    blocks.push(wall(48.0, 48.0, 64.0, 50.0));
+    blocks.push(wall(48.0, 62.0, 64.0, 64.0));
+    blocks.push(wall(48.0, 50.0, 50.0, 62.0));
+    blocks.push(wall(62.0, 50.0, 64.0, 62.0));
+    let mut engine = engine_with(&blocks);
+    let (unit, members) = spawn_formed(
+        engine.world_mut(),
+        [32.0, 0.0, 12.0],
+        crate::formation::block(3),
+        serde_json::json!({ "goal": { "at": [32.0, 0.0, 40.0] }, "speed": 3.0 }),
+        9,
+        4.0,
+    );
+    assert!(walk_until_arrived(&mut engine, unit, 2000, |_, _| {}));
+    let pocketed = members[4];
+    teleport(&mut engine, pocketed, [56.0, 0.0, 56.0]);
+    for _ in 0..120 {
+        engine.advance_live();
+    }
+    assert_eq!(slot(&engine, pocketed).status, SlotStatus::Stranded);
+    assert_eq!(reported(&engine, code::FORMATION_MEMBER_STRANDED), 1);
+}
+
+#[test]
+fn a_lost_goal_retargeted_in_the_same_cell_plans_again() {
+    let mut engine = engine_with(&[floor()]);
+    let world = engine.world_mut();
+    let spawn_at = |world: &mut World, at: [f32; 3]| {
+        let id = world.spawn();
+        world
+            .insert(
+                id,
+                Transform {
+                    translation: at,
+                    ..Transform::default()
+                },
+            )
+            .unwrap();
+        id
+    };
+    let target = spawn_at(world, [40.2, 0.0, 40.2]);
+    let unit = spawn_at(world, [8.0, 0.0, 8.0]);
+    let group = serde_json::json!({
+        "goal": { "entity": { "index": target.index(), "generation": target.generation() } },
+    });
+    world
+        .insert(unit, serde_json::from_value::<NavGroup>(group).unwrap())
+        .unwrap();
+    for _ in 0..10 {
+        engine.advance_live();
+    }
+    engine.world_mut().despawn(target).unwrap();
+    for _ in 0..20 {
+        engine.advance_live();
+    }
+    let stood = route(&engine, unit);
+    assert_eq!(stood.status, GroupRouteStatus::Unreachable);
+    assert!(stood.goal_lost);
+    let next = spawn_at(engine.world_mut(), [40.7, 0.0, 40.7]);
+    engine
+        .world_mut()
+        .get_mut::<NavGroup>(unit)
+        .unwrap()
+        .unwrap()
+        .goal
+        .entity = Some(next);
+    assert!(walk_until_arrived(&mut engine, unit, 1500, |_, _| {}));
+    assert!(!route(&engine, unit).goal_lost);
+    assert_eq!(reported(&engine, code::NAV_GROUP_GOAL_LOST), 1);
+}
+
+/// Moves every `Formation` unit without a `NavGroup` 1 m along x each tick, back and forth over
+/// `x 16..48`, so its slots change cell every tick.
+fn unit_shuttle(world: &mut World, _: &ludion_ecs::SystemCtx) {
+    let ids: Vec<EntityId> = world
+        .query_ids::<(&ludion_engine::components::Formation,)>()
+        .map(|(id, _)| id)
+        .collect();
+    for id in ids {
+        if world.has::<NavGroup>(id) {
+            continue;
+        }
+        let t = world.get_mut::<Transform>(id).unwrap().unwrap();
+        // The fractional part of z carries the direction: .0 east, .5 west.
+        let west = t.translation[2].fract() > 0.25;
+        let x = t.translation[0] + if west { -1.0 } else { 1.0 };
+        t.translation[0] = x;
+        if x >= 48.0 {
+            t.translation[2] = t.translation[2].floor() + 0.5;
+        } else if x <= 16.0 {
+            t.translation[2] = t.translation[2].floor();
+        }
+    }
+}
+
+#[test]
+fn goal_routes_are_not_starved_by_member_rejoins() {
+    let mut engine = Engine::builder()
+        .components(formation::register)
+        .nav(NavConfig {
+            max_path_requests_per_tick: 8,
+            ..config()
+        })
+        .system(
+            "spatial3d_rebuild",
+            spatial3d::rebuild::<Transform, TransformHierarchy>,
+        )
+        .system("nav_update", nav_update)
+        .system("unit_shuttle", unit_shuttle)
+        .system("formation_step", formation_step)
+        .system("nav_steer", nav_steer)
+        .system("mover", mover)
+        .build()
+        .expect("boots");
+    // A wall over x 0..60 at z 30..32; the members stand south of it, their slots north.
+    engine
+        .load_inline_scene(&scene(&[floor(), wall(0.0, 30.0, 60.0, 32.0)]))
+        .unwrap();
+    let world = engine.world_mut();
+    let unit = world.spawn();
+    world
+        .insert(
+            unit,
+            Transform {
+                translation: [16.0, 0.0, 44.0],
+                ..Transform::default()
+            },
+        )
+        .unwrap();
+    world.insert(unit, Group::default()).unwrap();
+    world.insert(unit, crate::formation::block(6)).unwrap();
+    for i in 0..30 {
+        let id = world.spawn();
+        let at = [
+            4.0 + (i % 10) as f32 * 2.0,
+            0.0,
+            10.0 + (i / 10) as f32 * 2.0,
+        ];
+        world
+            .insert(
+                id,
+                Transform {
+                    translation: at,
+                    ..Transform::default()
+                },
+            )
+            .unwrap();
+        world
+            .insert(
+                id,
+                GroupMember {
+                    group: Some(unit),
+                    role: 0,
+                },
+            )
+            .unwrap();
+        world.insert(id, member_agent(0.5)).unwrap();
+    }
+    for _ in 0..10 {
+        engine.advance_live();
+    }
+    let world = engine.world_mut();
+    let walkers: Vec<EntityId> = (0..3)
+        .map(|k| {
+            let id = world.spawn();
+            world
+                .insert(
+                    id,
+                    Transform {
+                        translation: [40.0 + 4.0 * k as f32, 0.0, 4.0],
+                        ..Transform::default()
+                    },
+                )
+                .unwrap();
+            world.insert(id, member_agent(4.0)).unwrap();
+            world
+                .insert(
+                    id,
+                    NavGoal {
+                        at: [40.0 + 4.0 * k as f32, 0.0, 20.0],
+                        ..NavGoal::default()
+                    },
+                )
+                .unwrap();
+            id
+        })
+        .collect();
+    for _ in 0..2 {
+        engine.advance_live();
+    }
+    for &w in &walkers {
+        let r = engine
+            .world()
+            .get::<ludion_engine::components::NavRoute>(w)
+            .unwrap()
+            .cloned();
+        assert_eq!(
+            r.map(|r| r.status),
+            Some(ludion_engine::components::NavRouteStatus::Following),
+            "{w:?} has a route within 2 ticks"
+        );
+    }
+}
+
+/// The settled unit of [`settled_by_a_wall`] with one member knocked behind the wall.
+fn knocked_unit() -> Engine {
+    let (mut engine, _, members) = settled_by_a_wall();
+    teleport(&mut engine, members[4], [41.0, 0.0, 34.0]);
+    engine
+}
+
+#[test]
+fn rejoins_are_the_same_at_any_thread_count_and_across_a_restore() {
+    let one = par::with_threads(1, || trace(&mut knocked_unit(), 120));
+    let two = par::with_threads(2, || trace(&mut knocked_unit(), 120));
+    let eight = par::with_threads(8, || trace(&mut knocked_unit(), 120));
+    assert_eq!(one, two);
+    assert_eq!(one, eight);
+    let mut first = knocked_unit();
+    trace(&mut first, 20);
+    assert!(
+        first
+            .world_mut()
+            .query_ids::<(&FormationSlot,)>()
+            .any(|(_, (s,))| s.status == SlotStatus::Rejoining),
+        "mid-rejoin at the snapshot"
+    );
+    let snapshot = snapshot_of(&mut first);
+    let mut resumed = knocked_unit();
+    resumed
+        .execute(Command::EngineRestore(EngineRestoreParams { snapshot }))
+        .unwrap();
+    assert_eq!(trace(&mut resumed, 100), one[20..]);
+}
+
+// ---- Chokepoints: locks, trains, narrowing and reform ----
+
+use ludion_engine::components::{ChokepointPhase, FormationBlock, FormationWedge, RouteChokepoint};
+use ludion_engine::formation_gaps;
+
+/// A river over `z 26..38` crossed by two 6 m wide, 12 m long bridges at `x 13..19` and `x 45..51`.
+fn long_bridges() -> Vec<Block> {
+    vec![
+        floor(),
+        wall(0.0, 26.0, 13.0, 38.0),
+        wall(19.0, 26.0, 45.0, 38.0),
+        wall(51.0, 26.0, 64.0, 38.0),
+    ]
+}
+
+/// The bank side of the west bridge's south and north approaches.
+const SOUTH: [f32; 3] = [16.0, 0.0, 6.0];
+const NORTH: [f32; 3] = [16.0, 0.0, 60.0];
+
+/// A formed unit of `members` members crossing the long bridges from `at` to `goal`.
+fn crosser(
+    engine: &mut Engine,
+    at: [f32; 3],
+    goal: [f32; 3],
+    layout: FormationLayout,
+    members: usize,
+    side: u32,
+) -> (EntityId, Vec<EntityId>) {
+    spawn_formed(
+        engine.world_mut(),
+        at,
+        crate::formation::formation_of(layout),
+        serde_json::json!({ "goal": { "at": goal }, "speed": 3.0, "side": side }),
+        members,
+        4.0,
+    )
+}
+
+fn five_files() -> FormationLayout {
+    FormationLayout::Block(FormationBlock { files: 5 })
+}
+
+/// The route's record of the west bridge (`x` of its id below 32), if any.
+fn west(r: &NavGroupRoute) -> Option<&RouteChokepoint> {
+    r.chokepoints.iter().find(|c| c.id[0] < 32.0)
+}
+
+fn occupies(r: &NavGroupRoute) -> Option<&RouteChokepoint> {
+    west(r).filter(|c| c.phase != ChokepointPhase::Ahead)
+}
+
+fn status(engine: &Engine, unit: EntityId) -> GroupRouteStatus {
+    route(engine, unit).status
+}
+
+fn formation_state(engine: &Engine, unit: EntityId) -> FormationState {
+    engine
+        .world()
+        .get::<FormationState>(unit)
+        .unwrap()
+        .cloned()
+        .unwrap()
+}
+
+/// Ticks until every unit is `arrived` (at most `limit`), calling `each` after every tick.
+fn run_until_arrived(
+    engine: &mut Engine,
+    units: &[EntityId],
+    limit: usize,
+    mut each: impl FnMut(&mut Engine),
+) -> bool {
+    for _ in 0..limit {
+        engine.advance_live();
+        each(engine);
+        if units.iter().all(|&u| {
+            engine
+                .world()
+                .get::<NavGroupRoute>(u)
+                .unwrap()
+                .is_some_and(|r| r.status == GroupRouteStatus::Arrived)
+        }) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Asserts the route through the west bridge records it as a chokepoint.
+fn assert_records_the_bridge(engine: &mut Engine, unit: EntityId) {
+    for _ in 0..5 {
+        engine.advance_live();
+    }
+    let r = route(engine, unit);
+    let record = west(&r).unwrap_or_else(|| panic!("the route records the west bridge: {r:?}"));
+    assert_eq!(record.width, 5.0, "{record:?}");
+}
+
+/// Two units of one side meeting at the west bridge from opposite banks.
+fn opposite_banks(side_b: u32) -> (Engine, EntityId, EntityId) {
+    let mut engine = engine_with(&long_bridges());
+    let (a, _) = crosser(&mut engine, [16.0, 0.0, 10.0], NORTH, five_files(), 10, 0);
+    let (b, _) = crosser(
+        &mut engine,
+        [16.0, 0.0, 62.0],
+        SOUTH,
+        five_files(),
+        10,
+        side_b,
+    );
+    assert_records_the_bridge(&mut engine, a);
+    assert_records_the_bridge(&mut engine, b);
+    (engine, a, b)
+}
+
+#[test]
+fn opposite_banks_take_the_bridge_one_direction_at_a_time() {
+    let (mut engine, a, b) = opposite_banks(0);
+    let mut queued = false;
+    let mut nearest = f32::MAX;
+    let arrived = run_until_arrived(&mut engine, &[a, b], 8000, |engine| {
+        let (ra, rb) = (route(engine, a), route(engine, b));
+        if let (Some(ca), Some(cb)) = (occupies(&ra), occupies(&rb)) {
+            assert_eq!(
+                ca.from_end, cb.from_end,
+                "both inside, opposite ways: {ra:?} {rb:?}"
+            );
+        }
+        if rb.status == GroupRouteStatus::Queued {
+            queued = true;
+            let record = west(&rb).expect("queued for the west bridge");
+            let short = planar(rb.anchor, record.enter_at);
+            assert!(
+                short >= 10.0 - 0.5,
+                "queued {short} m short of the entry: {rb:?}"
+            );
+            nearest = nearest.min(short);
+        }
+    });
+    assert!(queued, "the later unit queues");
+    assert!(
+        (nearest - 10.0).abs() < 0.5,
+        "the queued unit stands about queue_setback short of the entry: {nearest} m"
+    );
+    assert!(arrived, "{:?} {:?}", route(&engine, a), route(&engine, b));
+}
+
+#[test]
+fn units_going_the_same_way_train_through() {
+    let mut engine = engine_with(&long_bridges());
+    let (a, _) = crosser(
+        &mut engine,
+        [16.0, 0.0, 14.0],
+        [16.0, 0.0, 58.0],
+        five_files(),
+        10,
+        0,
+    );
+    let (b, _) = crosser(
+        &mut engine,
+        [16.0, 0.0, 6.0],
+        [16.0, 0.0, 48.0],
+        five_files(),
+        10,
+        0,
+    );
+    assert_records_the_bridge(&mut engine, a);
+    assert_records_the_bridge(&mut engine, b);
+    let mut both = false;
+    let arrived = run_until_arrived(&mut engine, &[a, b], 8000, |engine| {
+        let (ra, rb) = (route(engine, a), route(engine, b));
+        assert_ne!(ra.status, GroupRouteStatus::Queued, "{ra:?}");
+        assert_ne!(rb.status, GroupRouteStatus::Queued, "{rb:?}");
+        both |= occupies(&ra).is_some() && occupies(&rb).is_some();
+    });
+    assert!(both, "both units hold the bridge at once");
+    assert!(arrived, "{:?} {:?}", route(&engine, a), route(&engine, b));
+}
+
+#[test]
+fn different_sides_never_queue() {
+    let (mut engine, a, b) = opposite_banks(1);
+    let (mut a_crossed, mut b_crossed) = (false, false);
+    let arrived = run_until_arrived(&mut engine, &[a, b], 8000, |engine| {
+        let (ra, rb) = (route(engine, a), route(engine, b));
+        assert_ne!(ra.status, GroupRouteStatus::Queued, "{ra:?}");
+        assert_ne!(rb.status, GroupRouteStatus::Queued, "{rb:?}");
+        a_crossed |= ra.anchor[2] > 38.0;
+        b_crossed |= rb.anchor[2] < 26.0;
+    });
+    assert!(a_crossed && b_crossed, "both anchors cross");
+    eprintln!("different sides: both arrived = {arrived}");
+}
+
+/// Runs a lone unit over the west bridge, checking its narrowing mid-span and its reform after.
+fn narrows_and_reforms(layout: FormationLayout, members: usize) {
+    let mut engine = engine_with(&long_bridges());
+    let (unit, ids) = crosser(
+        &mut engine,
+        [16.0, 0.0, 8.0],
+        NORTH,
+        layout.clone(),
+        members,
+        0,
+    );
+    assert_records_the_bridge(&mut engine, unit);
+    let mut narrowed = false;
+    let mut released = false;
+    let arrived = run_until_arrived(&mut engine, &[unit], 6000, |engine| {
+        let r = route(engine, unit);
+        let state = formation_state(engine, unit);
+        if r.chokepoints.is_empty() && narrowed {
+            released = true;
+        }
+        if occupies(&r).is_some_and(|c| c.phase == ChokepointPhase::Inside) {
+            assert_eq!(state.width, Some(2), "{r:?}");
+            assert_eq!(
+                state.layout,
+                Some(FormationLayout::Block(FormationBlock { files: 2 }))
+            );
+            narrowed = true;
+        }
+    });
+    assert!(narrowed && released);
+    assert!(arrived, "{:?}", route(&engine, unit));
+    assert!(
+        settle(&mut engine, &ids, 2000, |_| {}),
+        "every member back in its slot"
+    );
+    let state = formation_state(&engine, unit);
+    assert_eq!(state.width, None);
+    assert_eq!(state.layout, Some(layout));
+}
+
+#[test]
+fn a_block_narrows_for_the_bridge_and_reforms_after() {
+    narrows_and_reforms(five_files(), 10);
+}
+
+#[test]
+fn a_wedge_narrows_to_a_block_for_the_bridge_and_reforms_after() {
+    narrows_and_reforms(FormationLayout::Wedge(FormationWedge {}), 15);
+}
+
+#[test]
+fn a_held_gap_survives_the_narrowing() {
+    let mut engine = engine_with(&long_bridges());
+    let mut f = crate::formation::formation_of(five_files());
+    f.fill.paused = true;
+    let (unit, ids) = spawn_formed(
+        engine.world_mut(),
+        [16.0, 0.0, 4.0],
+        f,
+        serde_json::json!({ "goal": { "at": NORTH }, "speed": 3.0 }),
+        10,
+        4.0,
+    );
+    assert_records_the_bridge(&mut engine, unit);
+    assert!(
+        west(&route(&engine, unit)).is_some_and(|c| c.queued_since.is_none()),
+        "before the approach"
+    );
+    engine.world_mut().remove::<GroupMember>(ids[0]).unwrap();
+    engine.advance_live();
+    let gaps = formation_gaps(engine.world(), unit);
+    assert_eq!(gaps.len(), 1);
+    let opened = gaps[0].1;
+    let mut narrowed = false;
+    for _ in 0..3000 {
+        engine.advance_live();
+        if formation_state(&engine, unit).width.is_some() {
+            narrowed = true;
+            let gaps = formation_gaps(engine.world(), unit);
+            assert!(
+                gaps.iter().any(|g| g.1 == opened),
+                "the gap is held: {gaps:?}"
+            );
+            break;
+        }
+    }
+    assert!(narrowed);
+}
+
+/// Runs until `b` is queued while `a` is inside the west bridge.
+fn b_queued_behind_a(engine: &mut Engine, a: EntityId, b: EntityId) {
+    for _ in 0..4000 {
+        engine.advance_live();
+        if status(engine, b) == GroupRouteStatus::Queued && occupies(&route(engine, a)).is_some() {
+            return;
+        }
+    }
+    panic!(
+        "b never queued behind a: {:?} {:?}",
+        route(engine, a),
+        route(engine, b)
+    );
+}
+
+#[test]
+fn occupancy_beats_an_earlier_stamp() {
+    let (mut engine, a, b) = opposite_banks(0);
+    b_queued_behind_a(&mut engine, a, b);
+    {
+        let r = engine
+            .world_mut()
+            .get_mut::<NavGroupRoute>(b)
+            .unwrap()
+            .unwrap();
+        let record = r.chokepoints.iter_mut().find(|c| c.id[0] < 32.0).unwrap();
+        record.queued_since = Some(0);
+    }
+    let mut released = false;
+    for _ in 0..4000 {
+        engine.advance_live();
+        let held = occupies(&route(&engine, a)).is_some();
+        if !held {
+            released = true;
+            break;
+        }
+        assert_eq!(
+            status(&engine, b),
+            GroupRouteStatus::Queued,
+            "{:?}",
+            route(&engine, b)
+        );
+        assert_eq!(west(&route(&engine, b)).unwrap().queued_since, Some(0));
+    }
+    assert!(released, "a releases the bridge");
+    assert!(run_until_arrived(&mut engine, &[a, b], 8000, |_| {}));
+}
+
+/// A goal on the south bank in another sector than [`SOUTH`]; its route down the bridge keeps to
+/// the bridge's centre line, so it records the bridge.
+const REPLANNED: [f32; 3] = [24.0, 0.0, 20.0];
+
+#[test]
+fn a_replan_keeps_its_queue_place() {
+    let (mut engine, a, b) = opposite_banks(0);
+    b_queued_behind_a(&mut engine, a, b);
+    let stamp = west(&route(&engine, b)).unwrap().queued_since;
+    assert!(stamp.is_some());
+    let plans = nav(&engine).group_plans();
+    engine
+        .world_mut()
+        .get_mut::<NavGroup>(b)
+        .unwrap()
+        .unwrap()
+        .goal
+        .at = Some(REPLANNED);
+    engine.advance_live();
+    assert_eq!(nav(&engine).group_plans(), plans + 1, "one replan");
+    let r = route(&engine, b);
+    assert_eq!(r.goal, REPLANNED, "{r:?}");
+    assert_eq!(
+        west(&r).expect("the route records the bridge").queued_since,
+        stamp,
+        "{r:?}"
+    );
+    assert_eq!(r.status, GroupRouteStatus::Queued, "{r:?}");
+}
+
+// ---- A bridge closed under the anchor; chokepoint traces ----
+
+/// Walks `unit` north over the west bridge, closes the bridge from half a cell behind the anchor to
+/// the north mouth once the anchor is mid-span, and checks the unit backs out and crosses the east
+/// bridge with one replan and no `L4402`.
+fn reroutes_off_a_closed_bridge(engine: &mut Engine, unit: EntityId) {
+    assert_records_the_bridge(engine, unit);
+    let mut closed = false;
+    let mut checked_records = false;
+    let mut east = false;
+    let arrived = run_until_arrived(engine, &[unit], 8000, |engine| {
+        let r = route(engine, unit);
+        if !closed && r.anchor[2] >= 32.0 {
+            assert!(r.anchor[0] < 20.0, "on the west bridge: {r:?}");
+            let from = r.anchor[2] - 0.5;
+            spawn_blocker(
+                engine.world_mut(),
+                [16.0, 0.5, 0.5 * (from + 38.0)],
+                [3.0, 1.5, 0.5 * (38.0 - from)],
+            );
+            closed = true;
+            return;
+        }
+        if closed {
+            let grid = nav(engine).grid().unwrap();
+            if let Some(n) = grid.node_at(r.anchor) {
+                assert_ne!(
+                    grid.mark(n),
+                    ludion_nav::NodeMark::Block,
+                    "the anchor stands on a blocked node: {r:?}"
+                );
+            }
+            if !checked_records && nav(engine).group_plans() == 2 {
+                assert!(
+                    r.chokepoints
+                        .iter()
+                        .all(|c| c.phase == ChokepointPhase::Ahead),
+                    "the backed-out route's records start ahead: {r:?}"
+                );
+                checked_records = true;
+            }
+            east |= (26.0..=38.0).contains(&r.anchor[2]) && r.anchor[0] > 44.0;
+        }
+    });
+    assert!(closed && checked_records);
+    assert!(east, "crosses the east bridge: {:?}", route(engine, unit));
+    assert!(arrived, "{:?}", route(engine, unit));
+    assert_eq!(nav(engine).group_plans(), 2, "one replan");
+    assert_eq!(reported(engine, code::NAV_GROUP_UNREACHABLE), 0);
+}
+
+#[test]
+fn a_bridge_closed_under_the_anchor_backs_the_unit_out_to_the_other_bridge() {
+    let mut engine = engine_with(&long_bridges());
+    let (unit, members) = crosser(&mut engine, [16.0, 0.0, 8.0], NORTH, five_files(), 10, 0);
+    reroutes_off_a_closed_bridge(&mut engine, unit);
+    assert!(
+        settle(&mut engine, &members, 2000, |_| {}),
+        "every member back in its slot"
+    );
+}
+
+#[test]
+fn a_unit_without_members_backs_out_of_a_closed_bridge_too() {
+    let mut engine = engine_with(&long_bridges());
+    let unit = spawn_unit(engine.world_mut(), [16.0, 0.0, 8.0], NORTH);
+    reroutes_off_a_closed_bridge(&mut engine, unit);
+}
+
+/// Per tick: the world hash, and each unit's route status, anchor, chokepoint stamps and phases,
+/// and formation width.
+fn chokepoint_trace(engine: &mut Engine, units: &[EntityId], ticks: usize) -> Vec<String> {
+    (0..ticks)
+        .map(|_| {
+            engine.advance_live();
+            let mut line = format!("{}", engine.world_hash().unwrap().as_u64());
+            for &u in units {
+                let r = route(engine, u);
+                let records: Vec<_> = r
+                    .chokepoints
+                    .iter()
+                    .map(|c| (c.queued_since, c.phase))
+                    .collect();
+                let width = formation_state(engine, u).width;
+                line += &format!(" | {:?} {:?} {records:?} {width:?}", r.status, r.anchor);
+            }
+            line
+        })
+        .collect()
+}
+
+#[test]
+fn chokepoint_locks_are_the_same_at_any_thread_count_and_across_a_restore() {
+    const TICKS: usize = 900;
+    let run = || {
+        let (mut engine, a, b) = opposite_banks(0);
+        chokepoint_trace(&mut engine, &[a, b], TICKS)
+    };
+    let one = par::with_threads(1, run);
+    assert_eq!(one, par::with_threads(2, run));
+    assert_eq!(one, par::with_threads(8, run));
+
+    let (mut first, a, b) = opposite_banks(0);
+    let mut at = 0;
+    while status(&first, b) != GroupRouteStatus::Queued {
+        chokepoint_trace(&mut first, &[a, b], 1);
+        at += 1;
+        assert!(at < TICKS, "b queues within the trace");
+    }
+    let snapshot = snapshot_of(&mut first);
+    let (mut resumed, ra, rb) = opposite_banks(0);
+    assert_eq!((ra, rb), (a, b));
+    resumed
+        .execute(Command::EngineRestore(EngineRestoreParams { snapshot }))
+        .unwrap();
+    assert_eq!(
+        status(&resumed, b),
+        GroupRouteStatus::Queued,
+        "restored while queued"
+    );
+    assert_eq!(
+        chokepoint_trace(&mut resumed, &[a, b], TICKS - at),
+        one[at..]
+    );
+}
+
+// ---- Off-centre crossings ----
+
+/// A river over `z 26..38` crossed by one 3 m wide, 12 m long bridge at `x 15..18`.
+fn narrow_bridge() -> Vec<Block> {
+    vec![
+        floor(),
+        wall(0.0, 26.0, 15.0, 38.0),
+        wall(18.0, 26.0, 64.0, 38.0),
+    ]
+}
+
+/// The engine's chokepoints for its grid, computed as `nav_group_step`'s coarse layer does.
+fn chokepoints_of(engine: &Engine) -> (ludion_nav::NavGrid, ludion_nav::Chokepoints) {
+    let grid = nav(engine).grid().unwrap().clone();
+    let clearance = ludion_nav::Clearance::compute(&grid, SECTOR_CELLS);
+    let chokepoints =
+        ludion_nav::Chokepoints::compute(&grid, &clearance, config().chokepoint_width);
+    (grid, chokepoints)
+}
+
+/// The nodes under the route's legs, sampled every quarter metre.
+fn nodes_under(grid: &ludion_nav::NavGrid, r: &NavGroupRoute) -> Vec<ludion_nav::NodeId> {
+    let mut out = Vec::new();
+    for w in r.waypoints.windows(2) {
+        let steps = (planar(w[0], w[1]) * 4.0).ceil().max(1.0) as usize;
+        for k in 0..=steps {
+            let t = k as f32 / steps as f32;
+            let p = [
+                w[0][0] + (w[1][0] - w[0][0]) * t,
+                0.0,
+                w[0][2] + (w[1][2] - w[0][2]) * t,
+            ];
+            out.extend(grid.node_at(p));
+        }
+    }
+    out
+}
+
+/// Whether the route's legs pass a node of a chokepoint's span that is off its centre line.
+fn passes_off_centre(engine: &Engine, r: &NavGroupRoute) -> bool {
+    let (grid, chokepoints) = chokepoints_of(engine);
+    nodes_under(&grid, r).into_iter().any(|n| {
+        chokepoints.chokepoint_at(&grid, n).is_none() && chokepoints.span_at(&grid, n).is_some()
+    })
+}
+
+#[test]
+fn an_off_centre_crossing_records_the_chokepoint_and_queues_the_other_way() {
+    let mut engine = engine_with(&narrow_bridge());
+    let a = spawn_unit(engine.world_mut(), [4.0, 0.0, 8.0], [28.0, 0.0, 60.0]);
+    let b = spawn_unit(engine.world_mut(), [28.0, 0.0, 62.0], [4.0, 0.0, 4.0]);
+    engine.advance_live();
+    let (mut a_recorded, mut a_off_centre, mut b_queued) = (false, false, false);
+    let mut b_early = false;
+    let arrived = run_until_arrived(&mut engine, &[a, b], 4000, |engine| {
+        let (ra, rb) = (route(engine, a), route(engine, b));
+        if (24.0..=40.0).contains(&ra.anchor[2]) {
+            a_recorded |= !ra.chokepoints.is_empty();
+            a_off_centre |= passes_off_centre(engine, &ra);
+        }
+        if let (Some(ca), Some(cb)) = (
+            ra.chokepoints
+                .first()
+                .filter(|c| c.phase != ChokepointPhase::Ahead),
+            rb.chokepoints
+                .first()
+                .filter(|c| c.phase != ChokepointPhase::Ahead),
+        ) {
+            assert_eq!(
+                ca.from_end, cb.from_end,
+                "both inside, opposite ways: {ra:?} {rb:?}"
+            );
+        }
+        b_queued |= rb.status == GroupRouteStatus::Queued;
+        b_early |= rb
+            .chokepoints
+            .first()
+            .is_some_and(|c| rb.anchor[2] > c.enter_at[2]);
+    });
+    assert!(
+        b_early,
+        "b records the bridge before its anchor reaches the entry"
+    );
+    assert!(a_off_centre, "the path runs along the bridge's edge");
+    assert!(a_recorded, "the off-centre crossing records the bridge");
+    assert!(b_queued, "the opposite unit queues behind it");
+    assert!(arrived, "{:?} {:?}", route(&engine, a), route(&engine, b));
+}
+
+#[test]
+fn a_unit_walking_past_the_mouth_records_no_chokepoint() {
+    let mut engine = engine_with(&narrow_bridge());
+    let unit = spawn_unit(engine.world_mut(), [2.0, 0.0, 24.5], [40.0, 0.0, 24.5]);
+    let mut off_centre = false;
+    let arrived = walk_until_arrived(&mut engine, unit, 4000, |engine, r| {
+        assert!(r.chokepoints.is_empty(), "{r:?}");
+        off_centre |= passes_off_centre(engine, r);
+    });
+    assert!(
+        off_centre,
+        "the path passes the bridge's corridor at its mouth"
+    );
+    assert!(arrived, "{:?}", route(&engine, unit));
+}
+
+// ---- Consecutive spans, back-outs and unreachable occupants ----
+
+fn engine_over(blocks: &[Block], nx: u32, nz: u32) -> Engine {
+    let mut engine = Engine::builder()
+        .components(formation::register)
+        .nav(NavConfig { nx, nz, ..config() })
+        .system(
+            "spatial3d_rebuild",
+            spatial3d::rebuild::<Transform, TransformHierarchy>,
+        )
+        .system("nav_update", nav_update)
+        .system("nav_group_step", nav_group_step)
+        .system("formation_step", formation_step)
+        .system("nav_steer", nav_steer)
+        .system("mover", mover)
+        .build()
+        .expect("boots");
+    engine.load_inline_scene(&scene(blocks)).unwrap();
+    engine
+}
+
+/// `ludion-nav`'s narrow T on a 96 x 80 m floor: a left room (`x 0..20`, `z 22..42`), a right room
+/// (`x 76..96`) and a bottom room (`x 38..58`, `z 60..80`), joined by a 4 m corridor across
+/// (`z 30..34`) and a 4 m stem down from it (`x 46..50`).
+fn narrow_t() -> Vec<Block> {
+    vec![
+        block([48.0, -0.5, 40.0], [48.0, 0.5, 40.0]),
+        wall(0.0, 0.0, 96.0, 22.0),
+        wall(20.0, 22.0, 76.0, 30.0),
+        wall(20.0, 34.0, 46.0, 42.0),
+        wall(50.0, 34.0, 76.0, 42.0),
+        wall(0.0, 42.0, 46.0, 60.0),
+        wall(50.0, 42.0, 96.0, 60.0),
+        wall(0.0, 60.0, 38.0, 80.0),
+        wall(58.0, 60.0, 96.0, 80.0),
+    ]
+}
+
+/// Two rivers: one over `z 20..28` with a 6 m bridge at `x 13..19`, a 10 m plaza over `z 28..38`
+/// (wide enough not to be narrow itself), and one over `z 38..46` with a 6 m bridge at `x 21..27`.
+fn two_bridges() -> Vec<Block> {
+    vec![
+        floor(),
+        wall(0.0, 20.0, 13.0, 28.0),
+        wall(19.0, 20.0, 64.0, 28.0),
+        wall(0.0, 38.0, 21.0, 46.0),
+        wall(27.0, 38.0, 64.0, 46.0),
+    ]
+}
+
+/// What [`opposite_through_two_spans`] saw.
+#[derive(Debug)]
+struct TwoSpans {
+    /// Per unit, whether its route ever held two records of different spans at once.
+    two_records: [bool; 2],
+    queued: bool,
+    /// New windows lying in more sectors than `group_window_sectors`: lengthened so as not to cut
+    /// a chain of spans.
+    lengthened: u32,
+    /// The largest gap between two recorded spans less the reach that chains them (negative when
+    /// every pair chains).
+    widest_gap: f32,
+    arrived: bool,
+}
+
+impl Default for TwoSpans {
+    fn default() -> Self {
+        Self {
+            two_records: [false; 2],
+            queued: false,
+            lengthened: 0,
+            widest_gap: f32::MIN,
+            arrived: false,
+        }
+    }
+}
+
+/// `NavGroup.queue_setback`'s default.
+const QUEUE_SETBACK: f32 = 10.0;
+
+/// Planar metres along `wp` from where `a`'s span ends to where `b`'s begins.
+fn along_waypoints(wp: &[[f32; 3]], a: &RouteChokepoint, b: &RouteChokepoint) -> f32 {
+    let (leg_a, leg_b) = ((a.exit as usize).saturating_sub(1), b.entry as usize);
+    if leg_b <= leg_a {
+        return planar(a.leave_at, b.enter_at);
+    }
+    let mut d = planar(a.leave_at, wp[leg_a + 1]);
+    for k in leg_a + 1..leg_b {
+        d += planar(wp[k], wp[k + 1]);
+    }
+    d + planar(wp[leg_b], b.enter_at)
+}
+
+/// How many sectors the nodes under the route's window lie in.
+fn window_sectors(engine: &Engine, r: &NavGroupRoute) -> usize {
+    let nav = nav(engine);
+    let (Some(grid), Some(graph)) = (nav.grid(), nav.sector_graph("")) else {
+        return 0;
+    };
+    let mut sectors: Vec<u32> = nodes_under(grid, r)
+        .into_iter()
+        .map(|n| graph.region_of(grid, n).0)
+        .collect();
+    sectors.sort_unstable();
+    sectors.dedup();
+    sectors.len()
+}
+
+/// Runs two opposite units of one side to their goals, asserting they never occupy one span in
+/// opposite directions at once.
+fn opposite_through_two_spans(engine: &mut Engine, units: [EntityId; 2], limit: usize) -> TwoSpans {
+    let mut seen = TwoSpans::default();
+    for _ in 0..5 {
+        engine.advance_live();
+    }
+    let mut before: Vec<NavGroupRoute> = units.iter().map(|&u| route(engine, u)).collect();
+    for r in &before {
+        if window_sectors(engine, r) > config().group_window_sectors as usize {
+            seen.lengthened += 1;
+        }
+    }
+    seen.arrived = run_until_arrived(engine, &units, limit, |engine| {
+        let now: Vec<NavGroupRoute> = units.iter().map(|&u| route(engine, u)).collect();
+        for k in 0..2 {
+            let records = &now[k].chokepoints;
+            for w in records.windows(2) {
+                if w[0].id == w[1].id || w[0].phase != ChokepointPhase::Ahead {
+                    continue;
+                }
+                seen.two_records[k] = true;
+                // The gap from the first span's end to the second's start, along the waypoints,
+                // against the reach that chains them at the unit's current (narrowed) depth.
+                let gap = along_waypoints(&now[k].waypoints, &w[0], &w[1]);
+                let keep = slot_depth(engine, units[k]) + 2.0 * crate::formation::SPACING[1];
+                seen.widest_gap = seen.widest_gap.max(gap - (QUEUE_SETBACK + keep));
+            }
+            seen.queued |= now[k].status == GroupRouteStatus::Queued;
+            if now[k].waypoints != before[k].waypoints
+                && window_sectors(engine, &now[k]) > config().group_window_sectors as usize
+            {
+                seen.lengthened += 1;
+            }
+        }
+        // An arrived route holds no span.
+        let held = |r: &NavGroupRoute| {
+            r.chokepoints
+                .iter()
+                .filter(|c| {
+                    c.phase != ChokepointPhase::Ahead && r.status != GroupRouteStatus::Arrived
+                })
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        for ca in held(&now[0]).iter() {
+            for cb in held(&now[1]).iter() {
+                assert!(
+                    ca.id != cb.id || ca.from_end == cb.from_end,
+                    "both occupy one span, opposite ways: {:?} {:?}",
+                    now[0],
+                    now[1]
+                );
+            }
+        }
+        before = now;
+    });
+    seen
+}
+
+fn assert_two_spans(seen: &TwoSpans, engine: &Engine, units: [EntityId; 2]) {
+    eprintln!("{seen:?}");
+    assert!(
+        seen.two_records[0] && seen.two_records[1],
+        "both routes record two spans: {seen:?}"
+    );
+    assert!(seen.queued, "one unit queues");
+    assert!(seen.widest_gap < 0.0, "the two spans chain: {seen:?}");
+    assert!(seen.lengthened > 0, "a window was lengthened: {seen:?}");
+    assert!(
+        seen.arrived,
+        "both arrive: {:?} {:?}",
+        route(engine, units[0]),
+        route(engine, units[1])
+    );
+}
+
+#[test]
+fn opposite_units_through_a_narrow_t_do_not_deadlock() {
+    let mut engine = engine_over(&narrow_t(), 96, 80);
+    let (left, bottom) = ([10.0, 0.0, 32.0], [48.0, 0.0, 72.0]);
+    let (a, _) = crosser(&mut engine, left, bottom, five_files(), 10, 0);
+    let (b, _) = crosser(&mut engine, bottom, left, five_files(), 10, 0);
+    let seen = opposite_through_two_spans(&mut engine, [a, b], 12000);
+    assert_two_spans(&seen, &engine, [a, b]);
+}
+
+#[test]
+fn opposite_units_over_two_bridges_and_a_short_plaza_do_not_deadlock() {
+    let mut engine = engine_with(&two_bridges());
+    for _ in 0..5 {
+        engine.advance_live();
+    }
+    let (_, chokepoints) = chokepoints_of(&engine);
+    assert_eq!(
+        chokepoints.list().len(),
+        2,
+        "the bridges are separate chokepoints: {:?}",
+        chokepoints.list()
+    );
+    let (south, north) = ([16.0, 0.0, 6.0], [24.0, 0.0, 58.0]);
+    let (a, _) = crosser(&mut engine, south, north, five_files(), 10, 0);
+    let (b, _) = crosser(&mut engine, north, south, five_files(), 10, 0);
+    let seen = opposite_through_two_spans(&mut engine, [a, b], 12000);
+    assert_two_spans(&seen, &engine, [a, b]);
+}
+
+/// The route's record of the narrow T's stem (its span reaches below the corridor), if any.
+fn stem(r: &NavGroupRoute) -> Option<RouteChokepoint> {
+    r.chokepoints
+        .iter()
+        .find(|c| c.enter_at[2].max(c.leave_at[2]) > 40.0)
+        .cloned()
+}
+
+fn holds(r: &NavGroupRoute, c: &RouteChokepoint) -> bool {
+    c.phase != ChokepointPhase::Ahead && r.status != GroupRouteStatus::Arrived
+}
+
+/// A crosses the T's corridor left to right; C comes up the stem toward the right room, the same
+/// way as A on the right arm. With A's anchor at the junction and C inside the stem, A's goal
+/// moves to the bottom room: A's held chain gains the stem, which C holds the other way.
+#[test]
+fn a_unit_retargeted_at_the_junction_waits_for_the_arm_held_the_other_way() {
+    let mut engine = engine_over(&narrow_t(), 96, 80);
+    let (left, right, bottom) = ([10.0, 0.0, 32.0], [86.0, 0.0, 32.0], [48.0, 0.0, 72.0]);
+    let (a, _) = crosser(&mut engine, left, right, five_files(), 10, 0);
+    let (c, _) = crosser(&mut engine, bottom, bottom, five_files(), 10, 0);
+    let set_goal = |engine: &mut Engine, unit: EntityId, at: [f32; 3]| {
+        engine
+            .world_mut()
+            .get_mut::<NavGroup>(unit)
+            .unwrap()
+            .unwrap()
+            .goal
+            .at = Some(at);
+    };
+    for _ in 0..5 {
+        engine.advance_live();
+    }
+    let (mut c_sent, mut retargeted) = (false, false);
+    let (mut queued, mut c_released, mut a_entered) = (false, false, false);
+    let arrived = run_until_arrived(&mut engine, &[a, c], 12000, |engine| {
+        let (ra, rc) = (route(engine, a), route(engine, c));
+        if !c_sent {
+            if ra.anchor[0] > 26.0 {
+                set_goal(engine, c, right);
+                c_sent = true;
+            }
+            return;
+        }
+        let c_stem = stem(&rc).filter(|s| holds(&rc, s));
+        if !retargeted {
+            let at_junction = (44.0..=50.0).contains(&ra.anchor[0]);
+            let holds_left = ra
+                .chokepoints
+                .iter()
+                .any(|r| r.enter_at[0].min(r.leave_at[0]) < 40.0 && holds(&ra, r));
+            if at_junction
+                && holds_left
+                && c_stem
+                    .as_ref()
+                    .is_some_and(|s| s.phase == ChokepointPhase::Inside)
+            {
+                set_goal(engine, a, bottom);
+                retargeted = true;
+            }
+            assert!(
+                ra.anchor[0] < 52.0,
+                "A passed the junction before C held the stem: {rc:?}"
+            );
+            return;
+        }
+        let a_stem = stem(&ra).filter(|s| holds(&ra, s));
+        if let (Some(sa), Some(sc)) = (&a_stem, &c_stem) {
+            assert_eq!(
+                sa.from_end, sc.from_end,
+                "both hold the stem, opposite ways: {ra:?} {rc:?}"
+            );
+        }
+        queued |= ra.status == GroupRouteStatus::Queued && c_stem.is_some();
+        c_released |= stem(&rc).is_none();
+        if a_stem.is_some() {
+            assert!(
+                c_released,
+                "A entered the stem before C released it: {ra:?} {rc:?}"
+            );
+            a_entered = true;
+        }
+    });
+    assert!(
+        retargeted,
+        "A was retargeted at the junction: {:?}",
+        route(&engine, a)
+    );
+    assert!(queued, "A queued for the stem");
+    assert!(a_entered, "A entered the stem after C released it");
+    assert!(
+        arrived,
+        "both arrive: {:?} {:?}",
+        route(&engine, a),
+        route(&engine, c)
+    );
+}
+
+/// Ticks per second of the engine's fixed step.
+const TICK_HZ: f32 = 60.0;
+
+#[test]
+fn a_jump_back_drops_the_trail_over_the_closure_and_members_past_it_rejoin() {
+    let mut engine = engine_with(&long_bridges());
+    let (unit, members) = crosser(&mut engine, [16.0, 0.0, 8.0], NORTH, five_files(), 10, 0);
+    assert_records_the_bridge(&mut engine, unit);
+    let timeout = (5.0 * TICK_HZ) as usize;
+    let (mut closed, mut east) = (false, false);
+    let (mut still, mut longest) = (0usize, 0usize);
+    let mut last_anchor = route(&engine, unit).anchor;
+    let arrived = run_until_arrived(&mut engine, &[unit], 8000, |engine| {
+        let r = route(engine, unit);
+        // The blocker's north edge lies behind the anchor's node centre by less than the agent
+        // radius, so it blocks that node; front-rank members stand past the edge.
+        let centre = r.anchor[2].floor() + 0.5;
+        if !closed && r.anchor[2] >= 32.0 && r.anchor[2] >= centre {
+            assert!(r.anchor[0] < 20.0, "on the west bridge: {r:?}");
+            let edge = centre - 0.3;
+            let beyond = members
+                .iter()
+                .filter(|&&m| position(engine, m)[2] > edge)
+                .count();
+            if beyond == 0 {
+                return;
+            }
+            spawn_blocker(
+                engine.world_mut(),
+                [16.0, 0.5, 0.5 * (26.0 + edge)],
+                [3.0, 1.5, 0.5 * (edge - 26.0)],
+            );
+            closed = true;
+            return;
+        }
+        if !closed {
+            return;
+        }
+        let grid = nav(engine).grid().unwrap();
+        if nav(engine).group_plans() >= 2 {
+            for &p in &r.trail {
+                if let Some(n) = grid.node_at(p) {
+                    assert_ne!(
+                        grid.mark(n),
+                        ludion_nav::NodeMark::Block,
+                        "a trail point on the closure: {r:?}"
+                    );
+                }
+            }
+        }
+        if r.status == GroupRouteStatus::Following && r.anchor == last_anchor {
+            still += 1;
+            longest = longest.max(still);
+        } else {
+            still = 0;
+        }
+        last_anchor = r.anchor;
+        east |= (26.0..=38.0).contains(&r.anchor[2]) && r.anchor[0] > 44.0;
+    });
+    assert!(closed, "the bridge closed behind the first ranks");
+    assert!(east, "crosses the east bridge: {:?}", route(&engine, unit));
+    assert!(arrived, "{:?}", route(&engine, unit));
+    assert!(
+        longest <= timeout + 1,
+        "the anchor paused {longest} ticks, over the cohesion timeout"
+    );
+    assert!(
+        settle(&mut engine, &members, 3000, |_| {}),
+        "every member back in its slot"
+    );
+    assert_eq!(reported(&engine, code::FORMATION_MEMBER_STRANDED), 0);
+}
+
+#[test]
+fn an_unreachable_unit_inside_a_span_keeps_holding_it() {
+    let mut engine = engine_with(&long_bridges());
+    let world = engine.world_mut();
+    let marker = world.spawn();
+    world
+        .insert(
+            marker,
+            Transform {
+                translation: NORTH,
+                ..Transform::default()
+            },
+        )
+        .unwrap();
+    let (a, _) = spawn_formed(
+        engine.world_mut(),
+        [16.0, 0.0, 14.0],
+        crate::formation::formation_of(five_files()),
+        serde_json::json!({
+            "goal": { "entity": { "index": marker.index(), "generation": marker.generation() } },
+            "speed": 3.0,
+        }),
+        10,
+        4.0,
+    );
+    let (b, _) = crosser(&mut engine, [16.0, 0.0, 62.0], SOUTH, five_files(), 10, 0);
+    assert_records_the_bridge(&mut engine, a);
+    let mut lost = false;
+    for _ in 0..4000 {
+        engine.advance_live();
+        let ra = route(&engine, a);
+        // The goal is lost once b waits behind a, a inside the span.
+        if occupies(&ra).is_some_and(|c| c.phase == ChokepointPhase::Inside)
+            && status(&engine, b) == GroupRouteStatus::Queued
+        {
+            engine.world_mut().despawn(marker).unwrap();
+            lost = true;
+            break;
+        }
+    }
+    assert!(lost, "a entered the west bridge with b queued behind it");
+    let mut stood = false;
+    for _ in 0..900 {
+        engine.advance_live();
+        let ra = route(&engine, a);
+        if ra.status != GroupRouteStatus::Unreachable {
+            assert!(!stood, "a stays unreachable: {ra:?}");
+            continue;
+        }
+        stood = true;
+        let record = west(&ra).unwrap_or_else(|| panic!("a keeps the bridge: {ra:?}"));
+        assert_eq!(record.phase, ChokepointPhase::Leaving, "{ra:?}");
+        let rb = route(&engine, b);
+        assert_eq!(rb.status, GroupRouteStatus::Queued, "{rb:?}");
+    }
+    assert!(stood, "a stands unreachable: {:?}", route(&engine, a));
+    assert_eq!(reported(&engine, code::NAV_GROUP_GOAL_LOST), 1);
+}
+
+#[test]
+fn members_under_a_dropped_blocker_walk_off_it() {
+    let mut engine = engine_with(&[floor()]);
+    let at = [32.0, 0.0, 20.0];
+    let (unit, members) = spawn_formed(
+        engine.world_mut(),
+        at,
+        crate::formation::formation_of(five_files()),
+        serde_json::json!({ "goal": { "at": at }, "speed": 3.0 }),
+        10,
+        4.0,
+    );
+    assert!(walk_until_arrived(&mut engine, unit, 600, |_, _| {}));
+    assert!(settle(&mut engine, &members, 1200, |_| {}));
+    let anchor = route(&engine, unit).anchor;
+    // Over the front rank and a little ahead of it.
+    spawn_blocker(
+        engine.world_mut(),
+        [anchor[0], 0.5, anchor[2] - 0.2],
+        [4.0, 1.5, 0.8],
+    );
+    let rejoins = |engine: &Engine| -> Vec<Vec<[f32; 3]>> {
+        members.iter().map(|&m| slot(engine, m).rejoin).collect()
+    };
+    let mut last = rejoins(&engine);
+    let mut writes = vec![0usize; members.len()];
+    engine.advance_live();
+    let blocked = |engine: &Engine, m: EntityId| {
+        let grid = nav(engine).grid().unwrap();
+        grid.node_at(position(engine, m))
+            .is_some_and(|n| grid.is_blocked(n))
+    };
+    let on_block = |engine: &Engine| members.iter().filter(|&&m| blocked(engine, m)).count();
+    assert!(on_block(&engine) > 0, "the blocker covers some members");
+    let mut count_writes = |engine: &Engine, last: &mut Vec<Vec<[f32; 3]>>| {
+        let now = rejoins(engine);
+        for (k, &m) in members.iter().enumerate() {
+            if blocked(engine, m) && now[k] != last[k] {
+                writes[k] += 1;
+            }
+        }
+        *last = now;
+    };
+    count_writes(&engine, &mut last);
+    // Members whose slots lie under the blocker strand once off it (their slot is unreachable);
+    // the escape itself is what this checks.
+    let mut walked_off = false;
+    for _ in 0..600 {
+        engine.advance_live();
+        count_writes(&engine, &mut last);
+        if on_block(&engine) == 0 {
+            walked_off = true;
+            break;
+        }
+    }
+    assert!(walked_off, "every member walked off the blocked nodes");
+    assert!(
+        writes.iter().all(|&w| w <= 1),
+        "each escape's rejoin is written once, not every tick: {writes:?}"
+    );
+}
+
+/// The node `p` stands on is closed by a blocker.
+fn on_blocked_node(engine: &Engine, p: [f32; 3]) -> bool {
+    let grid = nav(engine).grid().unwrap();
+    grid.node_at(p).is_some_and(|n| grid.is_blocked(n))
+}
+
+#[test]
+fn a_stale_rejoin_under_a_dropped_blocker_is_replaced_by_an_escape() {
+    let (mut engine, _, members) = settled_by_a_wall();
+    let knocked = members[4];
+    teleport(&mut engine, knocked, [41.0, 0.0, 34.0]);
+    // Mid-rejoin: a few ticks into a route around one end of the wall.
+    let mut ticks_rejoining = 0;
+    for _ in 0..300 {
+        engine.advance_live();
+        let s = slot(&engine, knocked);
+        if s.status == SlotStatus::Rejoining && s.rejoin_index >= 1 {
+            ticks_rejoining += 1;
+            if ticks_rejoining == 10 {
+                break;
+            }
+        }
+    }
+    assert_eq!(ticks_rejoining, 10, "{:?}", slot(&engine, knocked));
+    let stale = slot(&engine, knocked).rejoin;
+    let south = stale.iter().any(|p| p[2] < 16.0);
+    assert!(
+        south != stale.iter().any(|p| p[2] > 52.0),
+        "the rejoin rounds one end of the wall: {stale:?}"
+    );
+    let p = position(&engine, knocked);
+    // A closure east of the wall from just past the member to beyond the wall's end its rejoin
+    // rounds: the near edge is a metre on the side away from that end.
+    let (near, far) = if south {
+        (p[2] + 1.0, 8.0)
+    } else {
+        (p[2] - 1.0, 60.0)
+    };
+    let (z0, z1) = (near.min(far), near.max(far));
+    spawn_blocker(
+        engine.world_mut(),
+        [51.0, 0.5, 0.5 * (z0 + z1)],
+        [13.0, 1.5, 0.5 * (z1 - z0)],
+    );
+    let beyond = |q: [f32; 3]| if south { q[2] < near } else { q[2] > near };
+    let mut escaped = None;
+    for tick in 0..900 {
+        engine.advance_live();
+        let q = position(&engine, knocked);
+        let s = slot(&engine, knocked);
+        if tick == 0 {
+            assert_ne!(s.rejoin, stale, "the stale rejoin is replaced, not kept");
+        }
+        let closed = on_blocked_node(&engine, q);
+        assert!(
+            closed || !beyond(q),
+            "tick {tick}: {q:?} stands past the closure (near edge z {near}): {s:?}"
+        );
+        if !closed && escaped.is_none() {
+            escaped = Some(q);
+        }
+    }
+    let escaped = escaped.expect("the member walked off the closure");
+    assert!(!beyond(escaped), "it escaped to the near side: {escaped:?}");
+    assert_eq!(
+        reported(&engine, code::FORMATION_MEMBER_STRANDED),
+        0,
+        "the slot is reachable round the other end of the wall"
+    );
+}
+
+#[test]
+fn a_used_up_escape_never_walks_deeper_into_the_closure() {
+    let mut engine = engine_with(&[floor()]);
+    let at = [32.0, 0.0, 20.0];
+    let (unit, members) = spawn_formed(
+        engine.world_mut(),
+        at,
+        crate::formation::formation_of(five_files()),
+        serde_json::json!({ "goal": { "at": at }, "speed": 3.0 }),
+        10,
+        4.0,
+    );
+    assert!(walk_until_arrived(&mut engine, unit, 600, |_, _| {}));
+    assert!(settle(&mut engine, &members, 1200, |_| {}));
+    // Settled at the default radius; the wide one is what the escape is tested with.
+    for &m in &members {
+        engine
+            .world_mut()
+            .get_mut::<NavAgent>(m)
+            .unwrap()
+            .unwrap()
+            .arrive_radius = 0.8;
+    }
+    let anchor = route(&engine, unit).anchor;
+    let (c, h) = ([anchor[0], 0.5, anchor[2] - 0.2], [4.0, 1.5, 0.8]);
+    spawn_blocker(engine.world_mut(), c, h);
+    // How far a node centre lies inside the blocker's footprint, in metres from its nearest edge.
+    let depth = |engine: &Engine, q: [f32; 3]| {
+        let grid = nav(engine).grid().unwrap();
+        let n = grid.node_pos(grid.node_at(q).unwrap());
+        (n[0] - (c[0] - h[0]))
+            .min(c[0] + h[0] - n[0])
+            .min(n[2] - (c[2] - h[2]))
+            .min(c[2] + h[2] - n[2])
+    };
+    let mut last: Vec<Option<f32>> = vec![None; members.len()];
+    let mut covered = false;
+    for tick in 0..600 {
+        engine.advance_live();
+        for (k, &m) in members.iter().enumerate() {
+            let q = position(&engine, m);
+            let now = on_blocked_node(&engine, q).then(|| depth(&engine, q));
+            covered |= now.is_some();
+            if let (Some(before), Some(now)) = (last[k], now) {
+                assert!(
+                    now <= before,
+                    "tick {tick}: {m:?} walked deeper into the closure ({before} -> {now}) at \
+                     {q:?}: {:?}",
+                    slot(&engine, m)
+                );
+            }
+            last[k] = now;
+        }
+    }
+    assert!(covered, "the blocker covers some members");
+    assert!(
+        last.iter().all(Option::is_none),
+        "every member walked off the blocked nodes: {last:?}"
     );
 }

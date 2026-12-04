@@ -19,9 +19,10 @@
 //! `ludion docs formations`; the runnable game is `cargo run -p ludion --example formation_turn`.
 
 pub use ludion_engine::components::{
-    Formation, FormationBlock, FormationCustom, FormationFill, FormationLayout, FormationSlot,
-    FormationSlotRecord, FormationState, FormationTurn, FormationWedge, GroupRouteStatus,
-    NarrowMode, NavGroup, NavGroupGoal, NavGroupRoute, RouteChokepoint, SlotStatus, TurnMode,
+    ChokepointPhase, Formation, FormationBlock, FormationCustom, FormationFill, FormationLayout,
+    FormationSlot, FormationSlotRecord, FormationState, FormationTurn, FormationWedge,
+    GroupRouteStatus, NarrowMode, NavGroup, NavGroupGoal, NavGroupRoute, RouteChokepoint,
+    SlotStatus, TurnMode,
 };
 pub use ludion_engine::formation::{
     formation_gaps, formation_slot_world, formation_step, register,

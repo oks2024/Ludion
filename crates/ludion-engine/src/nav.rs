@@ -28,8 +28,8 @@
 use ludion_ai::GroupMember;
 use ludion_components::nav_route::{NavGoal, NavReplan, NavRoute, NavRouteStatus};
 use ludion_components::{
-    FormationSlot, NavAgent, NavBlocker, NavBlockerMode, NavBlockerShape, NavGroup, NavLink,
-    NavObstacle, NavObstacleState, NavSteering, SlotStatus,
+    FormationSlot, NavAgent, NavBlocker, NavBlockerMode, NavBlockerShape, NavGroup, NavGroupRoute,
+    NavLink, NavObstacle, NavObstacleState, NavSteering, SlotStatus,
 };
 use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
@@ -39,10 +39,11 @@ use ludion_core::par;
 use ludion_core::rng::DeterministicRng;
 use ludion_ecs::{SystemCtx, World};
 use ludion_nav::{
-    AvoidAgent, AvoidNeighbor, Chokepoints, Clearance, CoarseScratch, ColumnSource, FloorSample,
-    FlowCache, GridParams, NavGrid, NavLinks, NodeId, NodeMark, OffMeshLink, OrcaLine, PathOptions,
-    PathStatus, SectorGraph, WindowScratch, avoid_velocity, find_path_linked, line_exit,
-    nearest_node, reachable_within, string_pull_marked, walkable_line,
+    AvoidAgent, AvoidNeighbor, CellRect, Chokepoints, Clearance, CoarseScratch, ColumnSource,
+    FloorSample, FlowCache, GridParams, NavGrid, NavLinks, NodeId, NodeMark, OffMeshLink, OrcaLine,
+    PathOptions, PathStatus, SectorGraph, WindowQuery, WindowScratch, avoid_velocity,
+    find_path_linked, find_path_window, line_exit, nearest_node, reachable_within,
+    string_pull_marked, string_pull_window, walkable_line,
 };
 use ludion_physics::{LayerSet, PhysicsError, PhysicsWorld, QueryFilter, StaticBody};
 use ludion_renderer::DebugSegment;
@@ -647,6 +648,16 @@ impl Nav {
 
     fn split_class(&mut self, i: usize) -> (Option<&NavGrid>, &mut FlowCache, &LinkTable) {
         (self.grids.get(i), &mut self.caches[i], &self.tables[i])
+    }
+
+    /// Class `i`'s grid, link table and coarse layer (`None` while no `NavGroup` asked for it), for
+    /// member rejoin plans.
+    fn member_parts(&mut self, i: usize) -> (Option<&NavGrid>, &LinkTable, Option<&mut Coarse>) {
+        (
+            self.grids.get(i),
+            &self.tables[i],
+            self.coarse.get_mut(i).and_then(Option::as_mut),
+        )
     }
 
     /// Replaces the config and schedules a full rebuild at the next [`nav_update`].
@@ -1672,6 +1683,8 @@ struct Steer {
     unit: Option<EntityId>,
     /// The member's role toward its unit-mates' avoidance, set after the plan phase.
     mate: Option<Mate>,
+    /// The trail point a `trail` member seeks.
+    trail_target: [f32; 3],
 }
 
 /// How a walking formation member steers this tick.
@@ -1681,6 +1694,8 @@ enum MemberMode {
     Direct,
     /// Walk the stored `FormationSlot.rejoin` route.
     Rejoin,
+    /// Seek `Steer::trail_target`, the unit's trail point ahead of the member.
+    Trail,
     /// Stand still: stranded, unassigned, no grid, or no plan budget left this tick.
     Stand,
 }
@@ -1982,12 +1997,199 @@ fn plan_route(
     })
 }
 
+/// A routed unit's trail as its members see it: the passed waypoints then the anchor.
+struct UnitTrail {
+    unit: EntityId,
+    points: Vec<[f32; 3]>,
+    rejoin_distance: f32,
+}
+
+/// The trail of every unit with both a [`NavGroup`] and a [`NavGroupRoute`], by ascending unit.
+fn unit_trails(world: &mut World) -> Vec<UnitTrail> {
+    let mut out: Vec<UnitTrail> = world
+        .query_ids::<(&NavGroupRoute, &NavGroup)>()
+        .map(|(unit, (route, group))| UnitTrail {
+            unit,
+            points: route.trail.iter().copied().chain([route.anchor]).collect(),
+            rejoin_distance: group.rejoin_distance,
+        })
+        .collect();
+    out.sort_unstable_by_key(|t| t.unit);
+    out
+}
+
+/// The sizes a member's rejoin route plans with: `sector_cells` and `group_window_sectors`.
+#[derive(Clone, Copy)]
+struct RejoinSizes {
+    sector_cells: u32,
+    window_sectors: u32,
+    /// The most nodes an escape off a blocked node visits: `(2 · chokepoint_width / cell_size)²`.
+    escape_nodes: usize,
+}
+
+/// The node of column `(i, j)` (when on the grid) whose floor is within `max_step` of height `y`,
+/// the lowest such.
+fn floor_within_step(grid: &NavGrid, i: i64, j: i64, y: f32) -> Option<NodeId> {
+    let p = grid.params();
+    if i < 0 || j < 0 || i >= i64::from(p.nx) || j >= i64::from(p.nz) {
+        return None;
+    }
+    grid.column_nodes(i as u32, j as u32)
+        .map(NodeId)
+        .find(|&n| (grid.node_pos(n)[1] - y).abs() <= p.max_step)
+}
+
+/// Whether node `to` is one escape step from node `from`: an adjacent column, within `max_step` in
+/// height, and on a diagonal both orthogonal columns hold a floor within `max_step` too, so no wall
+/// corner is cut. `NavGrid::set_overlay` cuts every link into a `Block` node, so this column geometry
+/// is the only way a member walks out of a closure.
+fn escape_step(grid: &NavGrid, from: NodeId, to: NodeId) -> bool {
+    let (a, b) = (grid.node_pos(from), grid.node_pos(to));
+    let (Some((i, j)), Some((bi, bj))) = (grid.cell_of(a), grid.cell_of(b)) else {
+        return false;
+    };
+    let (i, j, bi, bj) = (i64::from(i), i64::from(j), i64::from(bi), i64::from(bj));
+    let (di, dj) = (bi - i, bj - j);
+    if di.abs() > 1 || dj.abs() > 1 || (di == 0 && dj == 0) {
+        return false;
+    }
+    (b[1] - a[1]).abs() <= grid.params().max_step
+        && (di == 0
+            || dj == 0
+            || (floor_within_step(grid, bi, j, a[1]).is_some()
+                && floor_within_step(grid, i, bj, a[1]).is_some()))
+}
+
+/// The floor nodes one [`escape_step`] from `n`, one per neighbouring column (its lowest floor within
+/// `max_step`), ascending.
+fn floor_neighbors(grid: &NavGrid, n: NodeId, out: &mut Vec<NodeId>) {
+    out.clear();
+    let p = grid.node_pos(n);
+    let Some((i, j)) = grid.cell_of(p) else {
+        return;
+    };
+    let (i, j) = (i64::from(i), i64::from(j));
+    for ((di, dj), _) in ludion_nav::NEIGHBORS {
+        let (di, dj) = (i64::from(di), i64::from(dj));
+        out.extend(
+            floor_within_step(grid, i + di, j + dj, p[1]).filter(|&m| escape_step(grid, n, m)),
+        );
+    }
+    out.sort_unstable();
+}
+
+/// Whether `slot`'s rejoin is a live escape for a member at `pos` (on a blocked node): it is
+/// rejoining with waypoints left, its goal is the route's last point and on an open node, every point
+/// left is a node position, all but the last on blocked nodes, and each leg from the member's own
+/// node on is one [`escape_step`]. An ordinary string-pulled rejoin or a used-up escape fails, so the
+/// member plans a fresh escape instead of walking through the closure.
+fn live_escape(grid: &NavGrid, pos: [f32; 3], slot: &FormationSlot) -> bool {
+    let index = slot.rejoin_index as usize;
+    if slot.status != SlotStatus::Rejoining || index >= slot.rejoin.len() {
+        return false;
+    }
+    let Some(&last) = slot.rejoin.last() else {
+        return false;
+    };
+    if slot.rejoin_goal != Some(last) {
+        return false;
+    }
+    let Some(mut at) = grid.node_at(pos) else {
+        return false;
+    };
+    let left = &slot.rejoin[index..];
+    for (k, &p) in left.iter().enumerate() {
+        let Some(n) = grid.node_at(p).filter(|&n| grid.node_pos(n) == p) else {
+            return false;
+        };
+        let open_end = k + 1 == left.len();
+        if grid.is_blocked(n) == open_end {
+            return false;
+        }
+        // The member may already stand on the first node left (it advances on reaching it).
+        if !(k == 0 && n == at || escape_step(grid, at, n)) {
+            return false;
+        }
+        at = n;
+    }
+    true
+}
+
+/// Whether a member standing on a blocked node may step from `pos` to `ahead`: `ahead`'s column holds
+/// a floor within `max_step`, and a diagonal step has floor in both orthogonal columns too (the
+/// [`floor_neighbors`] rule; links into blocked nodes are cut).
+fn floor_step(grid: &NavGrid, pos: [f32; 3], ahead: [f32; 3]) -> bool {
+    let (Some((i, j)), Some((ai, aj))) = (grid.cell_of(pos), grid.cell_of(ahead)) else {
+        return false;
+    };
+    let (i, j, ai, aj) = (i64::from(i), i64::from(j), i64::from(ai), i64::from(aj));
+    let y = pos[1];
+    floor_within_step(grid, ai, aj, y).is_some()
+        && (i == ai
+            || j == aj
+            || (floor_within_step(grid, ai, j, y).is_some()
+                && floor_within_step(grid, i, aj, y).is_some()))
+}
+
+/// The way off blocked node `from` to the nearest unblocked node: a breadth-first walk over
+/// [`floor_neighbors`] through blocked nodes only, each layer in ascending node order, visiting at most
+/// `cap` nodes; the nearest layer's smallest unblocked node wins. Returns the nodes after `from`.
+fn escape_path(grid: &NavGrid, from: NodeId, cap: usize) -> Option<Vec<NodeId>> {
+    // (node, the node it was reached from), sorted by node.
+    let mut seen: Vec<(NodeId, NodeId)> = vec![(from, from)];
+    let mut frontier = vec![from];
+    let mut around = Vec::new();
+    while !frontier.is_empty() {
+        let mut next = Vec::new();
+        let mut found: Option<NodeId> = None;
+        for &n in &frontier {
+            floor_neighbors(grid, n, &mut around);
+            for &m in &around {
+                let Err(k) = seen.binary_search_by_key(&m, |e| e.0) else {
+                    continue;
+                };
+                if seen.len() >= cap {
+                    return None;
+                }
+                seen.insert(k, (m, n));
+                if grid.is_blocked(m) {
+                    next.push(m);
+                } else {
+                    found = Some(found.map_or(m, |f| f.min(m)));
+                }
+            }
+        }
+        if let Some(escape) = found {
+            let mut path = vec![escape];
+            let mut at = escape;
+            loop {
+                let k = seen.binary_search_by_key(&at, |e| e.0).ok()?;
+                let parent = seen[k].1;
+                if parent == from {
+                    break;
+                }
+                path.push(parent);
+                at = parent;
+            }
+            path.reverse();
+            return Some(path);
+        }
+        next.sort_unstable();
+        frontier = next;
+    }
+    None
+}
+
 /// The serial plan phase for one walking formation member (`steer.slot` is `Some`): picks its
-/// [`MemberMode`] from hashed state and the current grid, planning a rejoin route to the slot while the
-/// per-tick `budget` lasts. Returns the member when it has just become stranded.
+/// [`MemberMode`] from hashed state and the current grid, planning a rejoin route while the per-tick
+/// `budget` lasts. A member of a unit with a `trail` rejoins the trail point ahead of it; any other
+/// rejoins its slot. Returns the member when it has just become stranded.
 fn member_plan(
     grid: &NavGrid,
     table: &LinkTable,
+    coarse: Option<&mut Coarse>,
+    trail: Option<&UnitTrail>,
+    sizes: RejoinSizes,
     steer: &mut Steer,
     budget: &mut u32,
 ) -> Option<Stranded> {
@@ -1997,21 +2199,64 @@ fn member_plan(
         steer.member = MemberMode::Stand;
         return None;
     }
+    // A member on a blocked node walks off it first, as a rejoin with no path budget; from there it
+    // plans as usual. Only a live escape is kept; any other rejoin is replaced by a fresh escape.
+    if let Some(here) = grid.node_at(pos).filter(|&n| grid.is_blocked(n)) {
+        if live_escape(grid, pos, slot) {
+            steer.member = MemberMode::Rejoin;
+            return None;
+        }
+        if let Some(path) = escape_path(grid, here, sizes.escape_nodes) {
+            let escape = grid.node_pos(path[path.len() - 1]);
+            let rejoin: Vec<[f32; 3]> = core::iter::once(pos)
+                .chain(path.iter().map(|&n| grid.node_pos(n)))
+                .collect();
+            if slot.status != SlotStatus::Rejoining
+                || slot.rejoin != rejoin
+                || slot.rejoin_goal != Some(escape)
+            {
+                slot.status = SlotStatus::Rejoining;
+                slot.rejoin = rejoin;
+                slot.rejoin_index = 1;
+                slot.rejoin_goal = Some(escape);
+                steer.slot_write = true;
+            }
+            steer.member = MemberMode::Rejoin;
+            return None;
+        }
+    }
     let direct = walkable_line(grid, pos, slot.at);
     if direct {
         steer.member = MemberMode::Direct;
         if matches!(slot.status, SlotStatus::Rejoining | SlotStatus::Stranded) {
             slot.status = SlotStatus::Closing;
-            slot.rejoin.clear();
-            slot.rejoin_index = 0;
-            slot.rejoin_goal = None;
+            clear_rejoin(slot);
             steer.slot_write = true;
         }
         return None;
     }
+    let target = match trail {
+        Some(trail) => {
+            let (ahead, off) = trail_ahead(&trail.points, pos);
+            if off <= trail.rejoin_distance && walkable_line(grid, pos, ahead) {
+                steer.member = MemberMode::Trail;
+                steer.trail_target = ahead;
+                if slot.status != SlotStatus::Trail {
+                    if matches!(slot.status, SlotStatus::Rejoining | SlotStatus::Stranded) {
+                        clear_rejoin(slot);
+                    }
+                    slot.status = SlotStatus::Trail;
+                    steer.slot_write = true;
+                }
+                return None;
+            }
+            ahead
+        }
+        None => slot.at,
+    };
     let same_goal = slot
         .rejoin_goal
-        .is_some_and(|g| grid.cell_of(g) == grid.cell_of(slot.at));
+        .is_some_and(|g| grid.cell_of(g) == grid.cell_of(target));
     if slot.status == SlotStatus::Rejoining
         && same_goal
         && (slot.rejoin_index as usize) < slot.rejoin.len()
@@ -2027,21 +2272,30 @@ fn member_plan(
         return None;
     }
     *budget -= 1;
-    let path = plan(
-        grid,
-        table,
-        &PathRequest {
-            partial: false,
-            ..PathRequest::new(pos, slot.at)
-        },
-        false,
-    );
+    let points = match (trail, coarse) {
+        (Some(_), Some(coarse)) => trail_rejoin(grid, coarse, pos, target, sizes),
+        _ => {
+            let path = plan(
+                grid,
+                table,
+                &PathRequest {
+                    partial: false,
+                    ..PathRequest::new(pos, target)
+                },
+                false,
+            );
+            (path.status != PathStatus::Unreachable
+                && path.links.is_empty()
+                && path.blockers.is_empty())
+            .then_some(path.waypoints)
+        }
+    };
     steer.slot_write = true;
-    slot.rejoin_goal = Some(slot.at);
-    if path.status != PathStatus::Unreachable && path.links.is_empty() && path.blockers.is_empty() {
+    slot.rejoin_goal = Some(target);
+    if let Some(points) = points {
         slot.status = SlotStatus::Rejoining;
-        slot.rejoin_index = 1.min(path.waypoints.len().saturating_sub(1)) as u32;
-        slot.rejoin = path.waypoints;
+        slot.rejoin_index = 1.min(points.len().saturating_sub(1)) as u32;
+        slot.rejoin = points;
         steer.member = MemberMode::Rejoin;
         return None;
     }
@@ -2053,6 +2307,110 @@ fn member_plan(
         entity: steer.entity,
         at: slot.at,
     })
+}
+
+fn clear_rejoin(slot: &mut FormationSlot) {
+    slot.rejoin.clear();
+    slot.rejoin_index = 0;
+    slot.rejoin_goal = None;
+}
+
+/// The trail vertex ahead of `pos` and `pos`'s planar distance to the trail: `pos` projects onto the
+/// closest segment (ties to the earlier one), and the vertex ending it is ahead. A one-point trail
+/// is its own answer.
+fn trail_ahead(points: &[[f32; 3]], pos: [f32; 3]) -> ([f32; 3], f32) {
+    let planar = |a: [f32; 3], b: [f32; 3]| {
+        let (dx, dz) = (b[0] - a[0], b[2] - a[2]);
+        sqrt(dx * dx + dz * dz)
+    };
+    let mut best = (
+        points[points.len() - 1],
+        planar(pos, points[points.len() - 1]),
+    );
+    let mut best_d = f32::INFINITY;
+    for w in points.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        let (ex, ez) = (b[0] - a[0], b[2] - a[2]);
+        let len2 = ex * ex + ez * ez;
+        let t = if len2 > 0.0 {
+            (((pos[0] - a[0]) * ex + (pos[2] - a[2]) * ez) / len2).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let d = planar(pos, [a[0] + ex * t, 0.0, a[2] + ez * t]);
+        if d < best_d {
+            best_d = d;
+            best = (b, d);
+        }
+    }
+    best
+}
+
+/// The cell rect around the columns of `a` and `b`, grown by `grow` cells and clamped to the grid.
+fn rejoin_rect(grid: &NavGrid, a: [f32; 3], b: [f32; 3], grow: u32) -> Option<CellRect> {
+    let ((ai, aj), (bi, bj)) = (grid.cell_of(a)?, grid.cell_of(b)?);
+    let p = grid.params();
+    Some(CellRect {
+        min: [
+            ai.min(bi).saturating_sub(grow),
+            aj.min(bj).saturating_sub(grow),
+        ],
+        max: [
+            (ai.max(bi) + grow).min(p.nx.saturating_sub(1)),
+            (aj.max(bj) + grow).min(p.nz.saturating_sub(1)),
+        ],
+    })
+}
+
+/// A member's rejoin route from `pos` to the trail point `to`: a window search in the rect around
+/// both grown by a sector, else the coarse search and its first window (whose points may end at the
+/// window's edge). `None` when neither completes or the way enters a blocker.
+fn trail_rejoin(
+    grid: &NavGrid,
+    coarse: &mut Coarse,
+    pos: [f32; 3],
+    to: [f32; 3],
+    sizes: RejoinSizes,
+) -> Option<Vec<[f32; 3]>> {
+    let (from, end) = (grid.node_at(pos)?, grid.node_at(to)?);
+    let opts = PathOptions {
+        partial: false,
+        ..PathOptions::default()
+    };
+    let query = WindowQuery {
+        rect: rejoin_rect(grid, pos, to, sizes.sector_cells)?,
+        clearance: None,
+        clearance_need: 0.0,
+        deficit_cost: 0.0,
+        opts,
+    };
+    if find_path_window(grid, from, end, &query, &mut coarse.window).status == PathStatus::Complete
+    {
+        let pulled = string_pull_window(grid, coarse.window.path(), None);
+        return pulled.stops.is_empty().then_some(pulled.points);
+    }
+    let plan = coarse
+        .graph
+        .plan(grid, from, end, &query.opts, &mut coarse.plan);
+    if plan.status != PathStatus::Complete {
+        return None;
+    }
+    let portals = coarse.plan.portals().to_vec();
+    let query = WindowQuery {
+        rect: CellRect::whole(grid),
+        ..query
+    };
+    let window = coarse.graph.refine_window(
+        grid,
+        from,
+        end,
+        &portals,
+        sizes.window_sectors,
+        &query,
+        &mut coarse.window,
+    );
+    (window.path.status == PathStatus::Complete && window.pulled.stops.is_empty())
+        .then_some(window.pulled.points)
 }
 
 /// Writes every [`NavAgent`]'s desired velocity into its [`NavSteering`], in ascending entity order.
@@ -2071,7 +2429,7 @@ fn member_plan(
 ///
 /// An agent that also carries a [`NavGoal`] takes precedence over `target`: a walker plans a route to
 /// `goal.at` (serially, ascending entity, at most `max_path_requests_per_tick` per tick; the rest wait in
-/// `planning`) and walks it waypoint by waypoint, writing the [`NavRoute`] component; a flyer seeks
+/// `planning`; goal routes take the budget first, then member rejoins) and walks it waypoint by waypoint, writing the [`NavRoute`] component; a flyer seeks
 /// `goal.at` in 3D and gets no route. A route is planned again when the goal moves to another cell or,
 /// under `replan: on_change`, when the leg being walked is no longer walkable; it never depends on the
 /// grid's rebuild count, so a restored world resumes its route.
@@ -2081,7 +2439,12 @@ fn member_plan(
 /// directly while the straight line to it is walkable; otherwise it walks one rejoin route to the slot
 /// (`FormationSlot.rejoin`, planned under the same `max_path_requests_per_tick` budget, status `rejoining`)
 /// and, when none exists without a link or blocker, stands `stranded` and reports `L4404` once per strand,
-/// planning again only when the slot moves to another cell. Every member seek must pass a one-cell walk on
+/// planning again only when the slot moves to another cell. A member standing on a node a
+/// `NavBlocker` blocks first walks to the nearest unblocked node (`rejoining`, no path budget; a
+/// bounded search over neighbouring floor), then plans as usual; with none near it stands `stranded`. A member of a unit with a `NavGroup` route
+/// rejoins the unit's trail instead: within `rejoin_distance` of the trail with a walkable line to the
+/// trail point ahead of it, it seeks that point (`trail`); otherwise its rejoin route goes to that
+/// point, a window search around both ends grown by a sector, else the coarse search's first window. Every member seek must pass a one-cell walk on
 /// the class grid, or it is zeroed. A flying member seeks `at` in 3D. An `unassigned` member (no slot)
 /// seeks nothing and stands, still in avoidance. Under avoidance, a settled member
 /// (`in_slot`) gives way fully to a unit-mate still closing on its slot, which does not avoid it, and
@@ -2156,6 +2519,7 @@ pub fn nav_steer(world: &mut World, ctx: &SystemCtx) {
                 slot_write: false,
                 unit,
                 mate: None,
+                trail_target: [0.0; 3],
             })
         })
         .collect();
@@ -2174,25 +2538,64 @@ pub fn nav_steer(world: &mut World, ctx: &SystemCtx) {
         .then(|| ctx.frame.as_u64());
     let mut plan_logs: Vec<NavPlanLog> = Vec::new();
     let mut stranded: Vec<Stranded> = Vec::new();
+    let trails = if steers.iter().any(|s| s.unit.is_some()) {
+        unit_trails(world)
+    } else {
+        Vec::new()
+    };
     let mut nav = world.remove_resource::<Nav>();
     if let Some(nav) = nav.as_mut() {
         let mut budget = nav.config.max_path_requests_per_tick;
+        let escape_side = (2.0 * nav.config.chokepoint_width / nav.config.cell_size).ceil();
+        let sizes = RejoinSizes {
+            sector_cells: nav.config.sector_cells,
+            window_sectors: nav.config.group_window_sectors,
+            escape_nodes: (escape_side * escape_side) as usize,
+        };
+        // Goal routes take the budget first, so member rejoins never starve them.
         for steer in steers.iter_mut().filter(|s| !s.agent.flying) {
-            let Some(class) = steer.class else {
+            let (Some(class), Some(goal)) = (steer.class, steer.goal) else {
                 continue;
             };
-            let (grid, cache, table) = nav.split_class(class);
+            let (grid, _, table) = nav.split_class(class);
             let Some(grid) = grid else {
                 continue;
             };
-            if let Some(goal) = steer.goal {
-                plan_logs.extend(plan_route(grid, table, steer, goal, &mut budget, tick));
+            plan_logs.extend(plan_route(grid, table, steer, goal, &mut budget, tick));
+        }
+        for steer in steers
+            .iter_mut()
+            .filter(|s| !s.agent.flying && s.goal.is_none())
+        {
+            let Some(class) = steer.class else {
                 continue;
-            }
+            };
             if steer.slot.is_some() {
-                stranded.extend(member_plan(grid, table, steer, &mut budget));
+                let (grid, table, coarse) = nav.member_parts(class);
+                let Some(grid) = grid else {
+                    continue;
+                };
+                let trail = steer.unit.and_then(|unit| {
+                    trails
+                        .binary_search_by_key(&unit, |t| t.unit)
+                        .ok()
+                        .map(|i| &trails[i])
+                });
+                stranded.extend(member_plan(
+                    grid,
+                    table,
+                    coarse,
+                    trail,
+                    sizes,
+                    steer,
+                    &mut budget,
+                ));
                 continue;
             }
+            let (grid, cache, _) = nav.split_class(class);
+            let Some(grid) = grid else {
+                continue;
+            };
             steer.node = grid.node_at(steer.agent.target);
             if let Some(node) = steer.node {
                 cache.field(grid, node);
@@ -2722,21 +3125,37 @@ fn seek_member(
     let (agent, pos) = (&steer.agent, steer.pos);
     let offset = |p: [f32; 3]| [p[0] - pos[0], p[2] - pos[2]];
     let dist = |o: [f32; 2]| sqrt(o[0] * o[0] + o[1] * o[1]);
+    // A rejoining member on a blocked node is walking off it: links into blocked nodes are cut, so
+    // its one-cell check is the floor-geometry step instead.
+    let escaping =
+        steer.member == MemberMode::Rejoin && grid.node_at(pos).is_some_and(|n| grid.is_blocked(n));
+    // `arrive_radius` can exceed half a cell, which would stop an escaping member short of the open
+    // node, still on the blocked one.
+    let arrive = if escaping {
+        agent.arrive_radius.min(0.5 * grid.params().cell_size)
+    } else {
+        agent.arrive_radius
+    };
     let seek = |target: [f32; 3]| -> Option<[f32; 3]> {
         let o = offset(target);
         let d = dist(o);
-        if d <= agent.arrive_radius || d <= 0.0 {
+        if d <= arrive || d <= 0.0 {
             return Some([0.0; 3]);
         }
         let dir = [o[0] / d, o[1] / d];
         let step = grid.params().cell_size;
         let ahead = [pos[0] + dir[0] * step, pos[1], pos[2] + dir[1] * step];
-        walkable_line(grid, pos, ahead).then_some([dir[0] * agent.speed, 0.0, dir[1] * agent.speed])
+        let walkable = if escaping {
+            floor_step(grid, pos, ahead)
+        } else {
+            walkable_line(grid, pos, ahead)
+        };
+        walkable.then_some([dir[0] * agent.speed, 0.0, dir[1] * agent.speed])
     };
     match steer.member {
         MemberMode::Stand => ([0.0; 3], None),
-        // The plan phase found the line to the slot's node centre walkable; when the line to `at` itself
-        // clips a blocked cell, the centre's line is the one to walk.
+        // The plan phase found the line to `at` walkable; when the one-cell check toward `at` still
+        // fails, the slot's node centre is the one to walk to.
         MemberMode::Direct => {
             let velocity = seek(slot.at)
                 .or_else(|| grid.node_at(slot.at).and_then(|n| seek(grid.node_pos(n))))
@@ -2744,15 +3163,28 @@ fn seek_member(
             (velocity, None)
         }
         MemberMode::Rejoin => {
-            let pass = agent.arrive_radius.max(0.5 * grid.params().cell_size);
+            // An escaping member stands on the open node before anything else steers it: it never
+            // passes the escape's last point, nor falls through to the slot.
+            let (pass, end) = if escaping {
+                (
+                    0.5 * grid.params().cell_size,
+                    slot.rejoin.len().saturating_sub(1),
+                )
+            } else {
+                (
+                    agent.arrive_radius.max(0.5 * grid.params().cell_size),
+                    slot.rejoin.len(),
+                )
+            };
             let mut at = slot.rejoin_index as usize;
-            while at < slot.rejoin.len() && dist(offset(slot.rejoin[at])) <= pass {
+            while at < end && dist(offset(slot.rejoin[at])) <= pass {
                 at += 1;
             }
             // Past the last waypoint the member heads for the slot itself; the next tick goes direct.
             let target = slot.rejoin.get(at).copied().unwrap_or(slot.at);
             (seek(target).unwrap_or([0.0; 3]), Some(at as u32))
         }
+        MemberMode::Trail => (seek(steer.trail_target).unwrap_or([0.0; 3]), None),
     }
 }
 

@@ -64,11 +64,17 @@ pub struct Chokepoint {
 /// assert_eq!(chokepoints.list().len(), 1);
 /// let mid = grid.node_at([20.5, 0.0, 7.5]).unwrap();
 /// assert_eq!(chokepoints.chokepoint_at(&grid, mid), Some(0));
+/// // A node at the strip's edge is off the centre line, but in the chokepoint's corridor.
+/// let edge = grid.node_at([20.5, 0.0, 6.5]).unwrap();
+/// assert_eq!(chokepoints.chokepoint_at(&grid, edge), None);
+/// assert_eq!(chokepoints.span_at(&grid, edge), Some(0));
 /// ```
 #[derive(Clone, Debug, PartialEq)]
 pub struct Chokepoints {
     list: Vec<Chokepoint>,
     lookup: Vec<(NodeKey, u32)>,
+    /// The narrow nodes off the centre lines, each with the chokepoint whose span holds it.
+    corridor: Vec<(NodeKey, u32)>,
     width: f32,
     generation: u64,
     stamp: u64,
@@ -262,9 +268,11 @@ impl Chokepoints {
             lookup.extend(nodes.iter().map(|&a| (key_of(grid, a), k as u32)));
         }
         lookup.sort_unstable();
+        let corridor = corridor(grid, &clr, half, &found, &mut adj);
         Chokepoints {
             list: found.into_iter().map(|(c, _)| c).collect(),
             lookup,
+            corridor,
             width: chokepoint_width,
             generation: grid.generation(),
             stamp: grid.stamp(),
@@ -283,6 +291,18 @@ impl Chokepoints {
             .binary_search_by_key(&key, |&(k, _)| k)
             .ok()
             .map(|i| self.lookup[i].1 as usize)
+    }
+
+    /// The index of the chokepoint whose span holds node `n`: its centre line first, then the narrow
+    /// nodes beside it (its corridor).
+    pub fn span_at(&self, grid: &NavGrid, n: NodeId) -> Option<usize> {
+        self.chokepoint_at(grid, n).or_else(|| {
+            let key = key_of(grid, n.0);
+            self.corridor
+                .binary_search_by_key(&key, |&(k, _)| k)
+                .ok()
+                .map(|i| self.corridor[i].1 as usize)
+        })
     }
 
     /// The agent width the chokepoints were found for, in metres.
@@ -305,7 +325,51 @@ impl Chokepoints {
     pub fn heap_bytes(&self) -> usize {
         self.list.capacity() * size_of::<Chokepoint>()
             + self.lookup.capacity() * size_of::<(NodeKey, u32)>()
+            + self.corridor.capacity() * size_of::<(NodeKey, u32)>()
     }
+}
+
+/// The corridor of every chokepoint in `found` (sorted by id): a breadth-first walk seeded with each
+/// chokepoint's centre-line nodes, in chokepoint order then ascending node, over narrow nodes (clearance
+/// below `half`) not yet claimed, at most `ceil(half / cell_size)` steps. The first chokepoint to reach a
+/// node claims it. Returns the claimed off-centre nodes, sorted by key.
+fn corridor(
+    grid: &NavGrid,
+    clr: &impl Fn(u32) -> f32,
+    half: f32,
+    found: &[(Chokepoint, Vec<u32>)],
+    adj: &mut Vec<u32>,
+) -> Vec<(NodeKey, u32)> {
+    let steps = (half / grid.params().cell_size).ceil() as u32;
+    let mut owner = vec![UNSET; grid.node_count()];
+    let mut queue = VecDeque::new();
+    for (k, (_, nodes)) in found.iter().enumerate() {
+        let mut seeds = nodes.clone();
+        seeds.sort_unstable();
+        for a in seeds {
+            if owner[a as usize] == UNSET {
+                owner[a as usize] = k as u32;
+                queue.push_back((a, 0u32));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    while let Some((a, d)) = queue.pop_front() {
+        if d == steps {
+            continue;
+        }
+        let k = owner[a as usize];
+        adjacent(grid, a, adj);
+        for &b in adj.iter() {
+            if owner[b as usize] == UNSET && clr(b) < half {
+                owner[b as usize] = k;
+                out.push((key_of(grid, b), k));
+                queue.push_back((b, d + 1));
+            }
+        }
+    }
+    out.sort_unstable();
+    out
 }
 
 /// A chokepoint over `nodes` (ascending) with end nodes `ends`.

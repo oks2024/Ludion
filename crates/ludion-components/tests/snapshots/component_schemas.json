@@ -4359,7 +4359,7 @@
         ]
       },
       "width": {
-        "description": "A narrowing override in files; `None` uses the layout's own width.",
+        "description": "A narrowing override in files: the unit lays out as a block of this many files; `None` uses\nits own layout.",
         "type": [
           "integer",
           "null"
@@ -7587,6 +7587,19 @@
         ],
         "format": "uint64",
         "minimum": 0
+      },
+      "goal_lost": {
+        "description": "The goal entity vanished (`L4403`); the next plan clears it.",
+        "type": "boolean"
+      },
+      "narrow_files": {
+        "description": "The files the unit narrows to for a chokepoint; `None` keeps its own layout.",
+        "type": [
+          "integer",
+          "null"
+        ],
+        "format": "uint32",
+        "minimum": 0
       }
     },
     "$defs": {
@@ -7667,8 +7680,86 @@
             "format": "uint64",
             "minimum": 0,
             "default": null
+          },
+          "from_end": {
+            "description": "The direction: the index (0 or 1) of the chokepoint end nearer the route's entry waypoint.",
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0,
+            "default": 0
+          },
+          "width": {
+            "description": "The passage width estimate in metres; it underestimates by at most one cell.",
+            "type": "number",
+            "format": "float",
+            "default": 0.0
+          },
+          "phase": {
+            "description": "Where the unit's anchor is relative to the span.",
+            "$ref": "#/$defs/ChokepointPhase",
+            "default": "ahead"
+          },
+          "left_m": {
+            "description": "Metres the anchor walked since the phase became `leaving`.",
+            "type": "number",
+            "format": "float",
+            "default": 0.0
+          },
+          "enter_at": {
+            "description": "Where the route enters the span, on the leg from waypoint `entry`.",
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "float"
+            },
+            "minItems": 3,
+            "maxItems": 3,
+            "default": [
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          "leave_at": {
+            "description": "Where the route leaves the span, on the leg into waypoint `exit`.",
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "float"
+            },
+            "minItems": 3,
+            "maxItems": 3,
+            "default": [
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          "granted": {
+            "description": "The lock was granted for this span; set by the lock pass, kept until release.",
+            "type": "boolean"
           }
         }
+      },
+      "ChokepointPhase": {
+        "description": "Where a unit's anchor is relative to a [`RouteChokepoint`]'s span.\n\n**Every variant carries a doc comment** so `schemars` emits the `oneOf` a schema-driven form\nrenders as a choice.",
+        "oneOf": [
+          {
+            "description": "The anchor has not passed the entry yet.",
+            "type": "string",
+            "const": "ahead"
+          },
+          {
+            "description": "The anchor passed the entry.",
+            "type": "string",
+            "const": "inside"
+          },
+          {
+            "description": "The anchor passed the exit; the rear may still be in the span.",
+            "type": "string",
+            "const": "leaving"
+          }
+        ]
       }
     }
   },
