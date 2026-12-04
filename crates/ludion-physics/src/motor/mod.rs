@@ -2,6 +2,7 @@
 //! the `move_character` that drives it.
 
 mod batch;
+pub(crate) mod capsule_box;
 mod carry;
 mod component;
 mod gather;

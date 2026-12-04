@@ -203,7 +203,7 @@ Category `motor` (`DebugCategories::parse("motor")`), drawn only by `ludion_engi
 - **A moveset that sums `stepped` per call** under-counts a slow climb; sum across ticks.
 - **Not modelled:** carry from `rigid` supports, surface velocity on dynamic bodies, curved belts (straight segments only), airborne step-up, platform pitch and roll (only yaw carries).
 - **Removing `CharacterMotor` is not a suspend:** the settings and state are lost; use `suspend_character`.
-- **A large box is queried near the capsule:** a box collider over 16 m half-extent (32 m size) is queried as its part within the query's bounds plus 1 m, because parry's capsule-versus-box answers lose precision on large boxes. Clipped: the motor's own casts and contacts and its prop-push casts; a deep overlap whose answer lands on a clip face falls back to the whole box. Not clipped: the public `shape_cast` and every other public query, compound colliders, round cuboids, meshes and heightfields.
+- **Capsule against box is exact:** the motor's own casts, contacts and prop-push casts answer a capsule or ball against a box collider in closed form, exact on any box size. A box or convex prop's push cast against a box over 16 m half-extent is still clipped to the query's bounds plus 1 m, because parry loses precision on large boxes; a deep overlap whose answer lands on a clip face falls back to the whole box. Every other shape pair, the public `shape_cast` and every other public query, round cuboids, compound colliders, meshes and heightfields go through parry unclipped.
 - **Reports are unhashed**: `PhysicsWorld::last_move_report` keeps each motor's last one for tools and the trace; the pose and `CharacterMotorState` are the hashed result.
 
 ## Next

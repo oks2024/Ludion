@@ -7,13 +7,13 @@ use ludion_core::math::sqrt;
 use ludion_spatial::Shape;
 use rapier3d::parry::query::RayCast as _;
 use rapier3d::parry::query::ShapeCastOptions;
-use rapier3d::parry::shape::Shape as ParryShape;
+use rapier3d::parry::shape::{Cuboid, Shape as ParryShape};
 use rapier3d::prelude::{
-    Aabb, Ball, BoundingVolume, Collider, Pose, Ray, RayIntersection, SharedShape,
+    Aabb, Ball, BoundingVolume, Collider, Pose, Ray, RayIntersection, SharedShape, Vector,
 };
 
 use crate::motor::Gather;
-use crate::motor::sweep::{Target, target};
+use crate::motor::capsule_box::{self, LocalHit, QuerySegment};
 use crate::surface_tag::SurfaceId;
 use crate::sweep::SweepFilter;
 use crate::world::{
@@ -505,7 +505,7 @@ impl PhysicsWorld {
     }
 
     /// [`shape_cast`](PhysicsWorld::shape_cast) past the input checks and the layer names: builds
-    /// `shape` and casts it with the resolved `filter`; `clip_large_boxes` as in
+    /// `shape` and casts it with the resolved `filter`; `exact_boxes` as in
     /// [`shape_hits`](PhysicsWorld::shape_hits).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn shape_cast_resolved(
@@ -517,7 +517,7 @@ impl PhysicsWorld {
         max_distance: f32,
         filter: &SweepFilter,
         gather: Option<&Gather>,
-        clip_large_boxes: bool,
+        exact_boxes: bool,
     ) -> Result<Vec<QueryHit>, PhysicsError> {
         let built = self.query_shape(shape)?;
         Ok(self.shape_hits(
@@ -528,15 +528,16 @@ impl PhysicsWorld {
             max_distance,
             filter,
             gather,
-            clip_large_boxes,
+            exact_boxes,
         ))
     }
 
     /// [`shape_cast`](PhysicsWorld::shape_cast) past the input checks, with the filter resolved,
     /// `unit_dir` normalized and `query_shape` already built (a motor builds each of its capsules
-    /// once per solve). `clip_large_boxes` casts against only the part of a large cuboid near the
-    /// sweep ([`motor::sweep::target`](crate::motor::sweep::target)), as the motor's casts and its
-    /// prop-push casts do; a hit on a clip face (a deep overlap) is redone against the whole box.
+    /// once per solve). `exact_boxes`, set by the motor's casts and its prop-push casts, answers a
+    /// capsule or ball against a cuboid in closed form ([`capsule_box`]) and casts any other shape
+    /// against only the part of a large cuboid near the sweep ([`target`]); public queries leave
+    /// it off and go through parry.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn shape_hits(
         &self,
@@ -547,7 +548,7 @@ impl PhysicsWorld {
         max_distance: f32,
         filter: &SweepFilter,
         gather: Option<&Gather>,
-        clip_large_boxes: bool,
+        exact_boxes: bool,
     ) -> Vec<QueryHit> {
         let start = to_pose(translation, rotation);
         let end = to_pose(advance(translation, unit_dir, max_distance), rotation);
@@ -555,6 +556,7 @@ impl PhysicsWorld {
             .compute_aabb(&start)
             .merged(&query_shape.compute_aabb(&end));
         let options = ShapeCastOptions::with_max_time_of_impact(max_distance);
+        let segment = exact_boxes.then(|| QuerySegment::of(query_shape)).flatten();
         let pipeline = self.rapier.query_pipeline();
         let mut hits = Vec::new();
         self.visit(gather, swept, |collider| {
@@ -562,45 +564,62 @@ impl PhysicsWorld {
             if filter.drops(self, entity, collider) {
                 return;
             }
-            let target = if clip_large_boxes {
-                target(collider, &swept)
-            } else {
-                Target::Whole(collider.shape(), *collider.position())
-            };
-            if let Target::Clear = target {
-                return;
-            }
-            let query = |target: &Target| {
-                let pose = target.pose();
-                let hit = pipeline
-                    .dispatcher
-                    .cast_shapes(
-                        &pose.inv_mul(&start),
+            let found = match (collider.shape().as_cuboid(), segment) {
+                (Some(cuboid), Some(segment)) => {
+                    let pose = *collider.position();
+                    let (p0, p1) = segment.posed(&pose.inv_mul(&start));
+                    capsule_box::cast(
+                        cuboid.half_extents,
+                        p0,
+                        p1,
+                        segment.radius,
                         pose.rotation.inverse() * to_vector(unit_dir),
-                        target.shape(),
-                        query_shape,
-                        options,
+                        max_distance,
                     )
-                    .ok()
-                    .flatten()?;
-                Some((pose, hit))
-            };
-            let Some((pose, hit)) = query(&target).and_then(|(pose, hit)| {
-                if target.on_clip_face(hit.witness1) {
-                    query(&Target::Whole(collider.shape(), *collider.position()))
-                } else {
-                    Some((pose, hit))
+                    .map(|hit| (pose, hit))
                 }
-            }) else {
+                _ => {
+                    let target = if exact_boxes {
+                        target(collider, &swept)
+                    } else {
+                        Target::Whole(collider.shape(), *collider.position())
+                    };
+                    if let Target::Clear = target {
+                        return;
+                    }
+                    let query = |target: &Target| {
+                        let pose = target.pose();
+                        let hit = pipeline
+                            .dispatcher
+                            .cast_shapes(
+                                &pose.inv_mul(&start),
+                                pose.rotation.inverse() * to_vector(unit_dir),
+                                target.shape(),
+                                query_shape,
+                                options,
+                            )
+                            .ok()
+                            .flatten()?;
+                        Some((pose, LocalHit::from(hit)))
+                    };
+                    query(&target).and_then(|(pose, hit)| {
+                        if target.on_clip_face(hit.witness) {
+                            query(&Target::Whole(collider.shape(), *collider.position()))
+                        } else {
+                            Some((pose, hit))
+                        }
+                    })
+                }
+            };
+            let Some((pose, hit)) = found else {
                 return;
             };
-            let hit = hit.transform1_by(&pose);
-            let point = from_vector(hit.witness1);
+            let point = from_vector(pose * hit.witness);
             hits.push(QueryHit {
                 entity,
-                distance: hit.time_of_impact,
+                distance: hit.toi,
                 point,
-                normal: from_vector(hit.normal1),
+                normal: from_vector(pose.rotation * hit.normal),
                 surface: self.surface_at(entity, point),
             });
         });
@@ -817,6 +836,85 @@ impl PhysicsWorld {
         });
         Ok(hits)
     }
+}
+
+/// The largest half-extent above which a prop's push cast meets only the part of a cuboid near
+/// it: a box or convex prop has no exact query against a cuboid, and parry's GJK error grows with
+/// the box (32 m tiles measure clean).
+const CLIP_ABOVE: f32 = 16.0;
+
+/// How far past the query's bounds a clipped cuboid reaches, so its faces near the prop are real.
+const CLIP_MARGIN: f32 = 1.0;
+
+/// The shape and pose a prop's push cast uses for one collider.
+enum Target<'a> {
+    Whole(&'a dyn ParryShape, Pose),
+    Clipped(Cuboid, Pose, ClipFaces),
+    /// The collider lies outside the query's bounds: no contact is possible.
+    Clear,
+}
+
+/// Per axis, whether the clipped cuboid's low and high faces are clip faces rather than the
+/// collider's own.
+#[derive(Clone, Copy, Debug)]
+struct ClipFaces([[bool; 2]; 3]);
+
+impl Target<'_> {
+    fn shape(&self) -> &dyn ParryShape {
+        match self {
+            Target::Whole(shape, _) => *shape,
+            Target::Clipped(cuboid, ..) => cuboid,
+            Target::Clear => unreachable!("a clear target is skipped before its shape is read"),
+        }
+    }
+
+    fn pose(&self) -> Pose {
+        match self {
+            Target::Whole(_, pose) | Target::Clipped(_, pose, _) => *pose,
+            Target::Clear => unreachable!("a clear target is skipped before its pose is read"),
+        }
+    }
+
+    /// Whether `local` (a witness in the target's own frame) lies on a clip face: a deep overlap
+    /// can be nearer a clip face than a real one, and that answer is not the collider's.
+    fn on_clip_face(&self, local: Vector) -> bool {
+        let Target::Clipped(cuboid, _, ClipFaces(faces)) = self else {
+            return false;
+        };
+        let half = cuboid.half_extents;
+        (0..3).any(|i| {
+            let near = half[i] - CLIP_MARGIN / 2.0;
+            (faces[i][0] && local[i] <= -near) || (faces[i][1] && local[i] >= near)
+        })
+    }
+}
+
+/// What a prop's push cast should test against `collider`, given the cast's world bounds
+/// `region`: a cuboid larger than [`CLIP_ABOVE`] is clipped to `region` (plus [`CLIP_MARGIN`]),
+/// which is geometrically identical there and numerically a small box; any other collider is
+/// whole.
+fn target<'a>(collider: &'a Collider, region: &Aabb) -> Target<'a> {
+    let pose = *collider.position();
+    let Some(cuboid) = collider.shape().as_cuboid() else {
+        return Target::Whole(collider.shape(), pose);
+    };
+    let he = cuboid.half_extents;
+    if he.max_element() <= CLIP_ABOVE {
+        return Target::Whole(collider.shape(), pose);
+    }
+    let local = region.transform_by(&pose.inverse()).loosened(CLIP_MARGIN);
+    let lo = local.mins.max(-he);
+    let hi = local.maxs.min(he);
+    if lo.cmpgt(hi).any() {
+        return Target::Clear;
+    }
+    let centre = pose.translation + pose.rotation * ((lo + hi) * 0.5);
+    let faces = ClipFaces([0, 1, 2].map(|i| [lo[i] > -he[i], hi[i] < he[i]]));
+    Target::Clipped(
+        Cuboid::new((hi - lo) * 0.5),
+        Pose::from_parts(centre, pose.rotation),
+        faces,
+    )
 }
 
 /// One shape and one filter, prepared for many casts and overlaps in one region

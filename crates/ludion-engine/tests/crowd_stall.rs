@@ -1,10 +1,11 @@
 //! The motor stall check: whether any marcher stops in the crowd fight or in a small scene, and
-//! what each run showed. Parry's capsule-versus-cuboid answers lose precision on a large box, so
-//! the motor's queries clip a cuboid over 16 m half-extent to the part near the capsule;
+//! what each run showed. Parry's capsule-versus-cuboid answers lost precision on a large box and
+//! stalled motors; the motor now answers that pair in closed form, and
 //! `crowd_stall_one_motor_walks` holds the first stalled pose walking.
 //!
-//! - **One soldier.** Runs the crowd fight (`CrowdConfig::check(Motors::All).fighting()`) for 1,400
-//!   ticks and finds every marcher that walks 0.5 m or less in some 96-tick window from tick 100.
+//! - **One soldier.** Runs a crowd fight for 1,400 ticks — the check config
+//!   (`CrowdConfig::check(Motors::All).fighting()`, `crowd_stall_check`) or the crowd bench's
+//!   (`CrowdConfig::bench(Motors::All).fighting()`, `crowd_stall_bench_check`) — and finds every marcher that walks 0.5 m or less in some 96-tick window from tick 100.
 //!   For the earliest, it saves the `Transform`, `CharacterMotorState` and requested displacement
 //!   from just before it stops, then replays that one move for 120 ticks on a one-motor scene with
 //!   the crowd's floor, physics block and motor, with and without the saved motor state.
@@ -13,7 +14,8 @@
 //!   and where on the floor they walk. A stall is 0.5 m or less in 96 ticks; windows near a turn
 //!   are skipped.
 //!
-//! Prints a table and writes `target/crowd-stall-<os>.json`. CPU only; ignored by default. Run it in
+//! Prints a table and writes `target/crowd-stall-<os>.json` (`crowd-stall-bench-<os>.json` for the
+//! bench config). CPU only; ignored by default. Run it in
 //! release:
 //!
 //! ```text
@@ -26,17 +28,21 @@ use ludion_components::{Name, NavSteering};
 use ludion_core::ids::EntityId;
 use ludion_ecs::{SystemCtx, World};
 use ludion_engine::{Engine, Transform, move_characters};
-use ludion_physics::{CharacterMotor, CharacterMotorState, MotorError, MoveReport};
+use ludion_physics::{CharacterMotor, CharacterMotorState, MotorError, MoveReport, PhysicsWorld};
 use serde_json::{Value, json};
 
-use crate::crowd_bench::{marchers, xz};
+use crate::crowd_bench::{WARMUP_TICKS, marchers, xz};
 use crate::crowd_driver::{CrowdConfig, MAP, Motors, builder, scene};
 use crate::crowd_scene::{FIGHT_WATCH, MARCH_MIN};
 
 const SCHEMA_VERSION: u32 = 1;
-/// The crowd run that finds the stalls, and the first tick a window may start on.
+/// The check config's crowd run that finds the stalls, and the first tick a window may start on;
+/// the bench config watches the crowd bench's measured frames instead.
 const TRACE_TICKS: usize = 1400;
 const WATCH_FROM: usize = 100;
+const BENCH_MEASURED: usize = 1200;
+/// Asked speeds under this, in m/s, count as the navigation standing the marcher still.
+const STANDING: f32 = 0.1;
 /// A tick that moves a soldier less than this counts as stopped.
 const STOPPED: f32 = 0.005;
 /// The crowd's downward push per tick, in metres.
@@ -184,8 +190,7 @@ fn watch(world: &mut World, ctx: &SystemCtx) {
     }
 }
 
-fn crowd() -> Engine {
-    let config = CrowdConfig::check(Motors::All).fighting();
+fn crowd(config: CrowdConfig) -> Engine {
     let mut engine = builder(config)
         .system("stall_watch", watch)
         .build()
@@ -206,18 +211,101 @@ struct Saved {
     displacement: [f32; 3],
 }
 
-/// Every stalled marcher (id, first window start), and the earliest one's saved state.
-fn trace_crowd() -> (Vec<(EntityId, usize)>, usize, Option<Saved>) {
-    let mut engine = crowd();
+/// One marcher's tick: the speed its navigation asked for and what its move report saw.
+#[derive(Clone, Copy, Default)]
+struct Seen {
+    asked: f32,
+    wall_motors: u8,
+    wall_others: u8,
+}
+
+fn seen(engine: &Engine, ids: &[EntityId]) -> Vec<Seen> {
+    let world = engine.world();
+    let physics = world.resource::<PhysicsWorld>();
+    ids.iter()
+        .map(|&id| {
+            let asked = world
+                .get::<NavSteering>(id)
+                .ok()
+                .flatten()
+                .map_or(0.0, |s| length([0.0, 0.0], [s.velocity[0], s.velocity[2]]));
+            let mut out = Seen {
+                asked,
+                ..Seen::default()
+            };
+            if let Some((_, report)) = physics.and_then(|p| p.last_move_report(id)) {
+                for wall in &report.walls {
+                    let motor = world
+                        .get::<CharacterMotor>(wall.entity)
+                        .ok()
+                        .flatten()
+                        .is_some();
+                    if motor {
+                        out.wall_motors = out.wall_motors.saturating_add(1);
+                    } else {
+                        out.wall_others = out.wall_others.saturating_add(1);
+                    }
+                }
+            }
+            out
+        })
+        .collect()
+}
+
+/// A stalled marcher's class over its stall window: navigation standing it still, blocked by
+/// walls or other motors, or a motor stall (asked to walk, nothing in its way, not moving).
+fn classify(window: &[Seen]) -> String {
+    let standing = window.iter().filter(|s| s.asked < STANDING).count();
+    let walking: Vec<&Seen> = window.iter().filter(|s| s.asked >= STANDING).collect();
+    let blocked = walking
+        .iter()
+        .filter(|s| s.wall_motors + s.wall_others > 0)
+        .count();
+    let motors = walking
+        .iter()
+        .map(|s| u32::from(s.wall_motors))
+        .sum::<u32>();
+    let others = walking
+        .iter()
+        .map(|s| u32::from(s.wall_others))
+        .sum::<u32>();
+    let class = if standing * 2 >= window.len() {
+        "not asked (navigation stands it)"
+    } else if blocked * 2 >= walking.len() {
+        "blocked (walls or motors in its way)"
+    } else {
+        "motor stall (asked, nothing in its way)"
+    };
+    format!(
+        "{class}: {standing} of {} ticks standing, {blocked} walking ticks blocked, wall hits {motors} motor / {others} other",
+        window.len()
+    )
+}
+
+/// A stalled marcher: its id, first window start, class and position at the window's start.
+type Stalled = (EntityId, usize, String, [f32; 2]);
+
+/// Every stalled marcher in `ticks` of the crowd run, windows from `watch_from`, and the earliest
+/// one's saved state.
+fn trace_crowd(
+    config: CrowdConfig,
+    watch_from: usize,
+    ticks: usize,
+) -> (Vec<Stalled>, usize, Option<Saved>) {
+    let mut engine = crowd(config);
     let ids = marchers(&mut engine);
     let mut last = xz(&engine, &ids);
-    let mut steps = vec![Vec::with_capacity(TRACE_TICKS); ids.len()];
-    let mut track = Vec::with_capacity(TRACE_TICKS);
-    for _ in 0..TRACE_TICKS {
+    let mut steps = vec![Vec::with_capacity(ticks); ids.len()];
+    let mut seens = vec![Vec::with_capacity(ticks); ids.len()];
+    let mut track = Vec::with_capacity(ticks);
+    for _ in 0..ticks {
         engine.advance_live();
         let now = xz(&engine, &ids);
         for ((path, a), b) in steps.iter_mut().zip(&last).zip(&now) {
             path.push(length(*a, *b));
+        }
+        for (column, s) in seens.iter_mut().zip(seen(&engine, &ids)) {
+            column.push(s);
         }
         track.push(now.clone());
         last = now;
@@ -228,11 +316,18 @@ fn trace_crowd() -> (Vec<(EntityId, usize)>, usize, Option<Saved>) {
         .zip(&steps)
         .enumerate()
         .filter_map(|(i, (&id, path))| {
-            first_stall(path, WATCH_FROM - 1, |_| false).map(|a| (id, a + 1, i))
+            first_stall(path, watch_from - 1, |_| false).map(|a| (id, a + 1, i))
         })
         .collect();
     stalled.sort_by_key(|&(id, window, _)| (window, id));
     let marching = ids.len();
+    let classes: Vec<Stalled> = stalled
+        .iter()
+        .map(|&(id, window, i)| {
+            let class = classify(&seens[i][window - 1..window - 1 + FIGHT_WATCH]);
+            (id, window, class, track[window - 1][i])
+        })
+        .collect();
     let Some(&(id, window, i)) = stalled.first() else {
         return (Vec::new(), marching, None);
     };
@@ -241,7 +336,7 @@ fn trace_crowd() -> (Vec<(EntityId, usize)>, usize, Option<Saved>) {
         .unwrap_or(window);
 
     // A second run up to the tick before the stop, then that tick for its displacement.
-    let mut engine = crowd();
+    let mut engine = crowd(config);
     for _ in 0..stop_tick - 1 {
         engine.advance_live();
     }
@@ -281,11 +376,7 @@ fn trace_crowd() -> (Vec<(EntityId, usize)>, usize, Option<Saved>) {
         state,
         displacement,
     };
-    (
-        stalled.into_iter().map(|(id, w, _)| (id, w)).collect(),
-        marching,
-        Some(saved),
-    )
+    (classes, marching, Some(saved))
 }
 
 /// The one-motor replay's input and its reports.
@@ -583,9 +674,33 @@ fn bits(v: [f32; 3]) -> Vec<String> {
 #[test]
 #[ignore = "release-mode CPU run of several thousand ticks; run explicitly (see the module docs)"]
 fn crowd_stall_check() {
+    stall_check(
+        CrowdConfig::check(Motors::All).fighting(),
+        "check(All).fighting()",
+        "crowd-stall",
+        WATCH_FROM,
+        TRACE_TICKS,
+    );
+}
+
+#[test]
+#[ignore = "release-mode CPU run of several thousand ticks; run explicitly (see the module docs)"]
+fn crowd_stall_bench_check() {
+    stall_check(
+        CrowdConfig::bench(Motors::All).fighting(),
+        "bench(All).fighting()",
+        "crowd-stall-bench",
+        WARMUP_TICKS,
+        WARMUP_TICKS + BENCH_MEASURED,
+    );
+}
+
+/// The stall check on the crowd run of `config` (`label` in the report) over `ticks`, windows
+/// starting from `watch_from`, written to `target/<file>-<os>.json`.
+fn stall_check(config: CrowdConfig, label: &str, file: &str, watch_from: usize, ticks: usize) {
     let release = !cfg!(debug_assertions);
     println!(
-        "crowd stall check ({}); not a pass check",
+        "crowd stall check, {label} ({}); not a pass check",
         if release {
             "release"
         } else {
@@ -593,12 +708,15 @@ fn crowd_stall_check() {
         }
     );
 
-    let (stalled, marching, saved) = trace_crowd();
+    let (stalled, marching, saved) = trace_crowd(config, watch_from, ticks);
     println!(
         "  crowd: {} of {marching} marchers walk {MARCH_MIN} m or less in some {FIGHT_WATCH}-tick \
-         window from tick {WATCH_FROM} to {TRACE_TICKS}",
+         window from tick {watch_from} to {ticks}",
         stalled.len()
     );
+    for (id, window, class, at) in &stalled {
+        println!("    {id:?} from tick {window} at {at:?}: {class}");
+    }
     let mut one = json!({ "found": false });
     if let Some(saved) = &saved {
         println!(
@@ -693,11 +811,11 @@ fn crowd_stall_check() {
         "status": "separate from the pass check; reports what each run showed",
         "stall_rule": format!("{MARCH_MIN} m or less in some {FIGHT_WATCH}-tick window"),
         "crowd": {
-            "config": "check(All).fighting()",
-            "ticks": TRACE_TICKS,
-            "watch_from_tick": WATCH_FROM,
+            "config": label,
+            "ticks": ticks,
+            "watch_from_tick": watch_from,
             "marchers": marching,
-            "stalled": stalled.iter().map(|(id, w)| json!({ "entity": format!("{id:?}"), "window_start_tick": w })).collect::<Vec<_>>(),
+            "stalled": stalled.iter().map(|(id, w, class, at)| json!({ "entity": format!("{id:?}"), "window_start_tick": w, "class": class, "at_xz": at })).collect::<Vec<_>>(),
         },
         "one_soldier": one,
         "many_soldiers": {
@@ -711,7 +829,7 @@ fn crowd_stall_check() {
     });
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../target")
-        .join(format!("crowd-stall-{os}.json"));
+        .join(format!("{file}-{os}.json"));
     std::fs::write(
         &path,
         serde_json::to_string_pretty(&report).expect("serializes"),
@@ -728,8 +846,7 @@ const STALL_MOVE: [u32; 3] = [0x3a63_2554, 0xbdcc_cccd, 0x3d88_8595];
 
 /// One motor on the crowd's 512 m box floor at the first stalled marcher's spot, with a default
 /// motor state, is asked every tick for that marcher's displacement (about 4 m/s, 0.1 m down). It
-/// walks the full 8 m in 120 ticks, past the large-cuboid query error the motor's clip guards
-/// against.
+/// walks the full 8 m in 120 ticks: the large box floor's queries are exact.
 #[test]
 fn crowd_stall_one_motor_walks() {
     let saved = Saved {
