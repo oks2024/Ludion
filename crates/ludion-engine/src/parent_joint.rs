@@ -15,7 +15,7 @@ use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
 use ludion_core::ids::EntityId;
 use ludion_core::math::Trs;
-use ludion_core::math::glam::{DMat4, Mat4, Vec3};
+use ludion_core::math::glam::{DMat4, DQuat, DVec3, Mat4, Vec3};
 use ludion_core::suggest;
 use ludion_core::time::{GameClock, GameTime, SimTime};
 use ludion_ecs::{Parent, Phase, World};
@@ -26,7 +26,11 @@ use crate::assembly_body::{AssemblyBody, body_of};
 use crate::assembly_mesh::AssemblyData;
 use crate::character::CharacterData;
 use crate::components::{Mesh, MeshSource, ParentJoint, SkinBone};
+use crate::extract::{
+    LayerPose, PoseFade, PoseSide, character_pose, layer_poses_into, sampled_joint_channels,
+};
 use crate::hierarchy::{WorldPose, world_affine};
+use crate::sequences::bound::rebased_instant;
 use crate::skin_bone::{load_mesh_joints, named, skinned_mesh_path};
 
 /// Every `L1318`/`L1319` a scene's `ParentJoint` entities raise, collected across the whole scene
@@ -202,7 +206,7 @@ pub(crate) struct SkinRests {
 
 /// What the presentation read of a posed joint needs beyond the rest table: the skin's decoded
 /// joints (what the asset cache decodes) and its character, when it is one.
-struct SkinPoseData {
+pub(crate) struct SkinPoseData {
     joints: Vec<SkinJoint>,
     character: Option<Arc<CharacterData>>,
 }
@@ -494,6 +498,240 @@ pub fn posed_joint_world(
     Ok(Some(pose_of(&affine)))
 }
 
+/// Why a melee socket's joint cannot be posed in the sim: each is an `L4394` for the swing.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum SocketMiss {
+    /// The skin entity is dead or has no `Transform`.
+    NoSkin,
+    /// The skin has no `Mesh`, or its mesh is not an `asset` with `joints:` or a skinned assembly.
+    NotSkinned,
+    /// The skin is a voxel assembly, whose parts are not posed in the sim.
+    VoxelAssembly,
+    /// No joint of the skin has this name; `help` names the nearest one.
+    UnknownJoint { joint: String, help: String },
+}
+
+impl SocketMiss {
+    fn unknown(joint: &str, joints: &[SkinJoint]) -> Self {
+        let names = joints.iter().map(|j| j.name.as_str());
+        let help = match suggest::nearest(joint, names.clone()) {
+            Some(candidate) => format!("nearest match is `{candidate}`"),
+            None => format!(
+                "this skin's joints are: {}",
+                names.collect::<Vec<_>>().join(", ")
+            ),
+        };
+        SocketMiss::UnknownJoint {
+            joint: joint.to_string(),
+            help,
+        }
+    }
+
+    /// What is wrong, as a clause after "could not be swept: ".
+    pub(crate) fn message(&self) -> String {
+        match self {
+            SocketMiss::NoSkin => "its socket skin is dead or has no `Transform`".to_string(),
+            SocketMiss::NotSkinned => "its socket skin has no `Mesh`, or the mesh is not an \
+                                       `asset` with `joints:` or a skinned `assembly`"
+                .to_string(),
+            SocketMiss::VoxelAssembly => "its socket skin is a voxel assembly".to_string(),
+            SocketMiss::UnknownJoint { joint, .. } => {
+                format!("its socket joint `{joint}` is not a joint of the skin")
+            }
+        }
+    }
+
+    /// The likely fix.
+    pub(crate) fn help(&self) -> String {
+        match self {
+            SocketMiss::NoSkin => {
+                "point `socket.skin` at a live entity with a `Transform`, or omit it to use the \
+                 attacker"
+                    .to_string()
+            }
+            SocketMiss::NotSkinned => "point `socket.skin` at the entity carrying the skinned \
+                                       `Mesh`, normally the attacker's mesh child"
+                .to_string(),
+            SocketMiss::VoxelAssembly => {
+                "voxel-assembly parts are not a socket source; use an `arc` pose".to_string()
+            }
+            SocketMiss::UnknownJoint { help, .. } => help.clone(),
+        }
+    }
+}
+
+/// A melee socket's joint resolved once per tick: the skin's decoded joints and character, and the
+/// chain from the root to the joint, root first. [`pose_chain`] samples it at any instant without a
+/// lookup, a lock or an allocation.
+pub(crate) struct SocketRig {
+    data: Arc<SkinPoseData>,
+    chain: Vec<usize>,
+}
+
+/// Resolves `joint` on skin `skin` for [`pose_chain`]: one [`SkinRests`] lock, the joint lookup and
+/// the chain walk. Every [`SocketMiss`] arises here. `Mesh` is read unrecorded.
+pub(crate) fn socket_rig(
+    world: &World,
+    skin: EntityId,
+    joint: &str,
+) -> Result<SocketRig, SocketMiss> {
+    if !world.is_alive(skin) {
+        return Err(SocketMiss::NoSkin);
+    }
+    let mesh = world
+        .get_unrecorded::<Mesh>(skin)
+        .ok()
+        .flatten()
+        .ok_or(SocketMiss::NotSkinned)?;
+    let rests = world
+        .resource::<SkinRests>()
+        .ok_or(SocketMiss::NotSkinned)?;
+    if let MeshSource::Assembly(rel) = &mesh.shape
+        && rests.body(rel) == Some(AssemblyBody::Voxel)
+    {
+        return Err(SocketMiss::VoxelAssembly);
+    }
+    let data = rests.pose_data(&mesh.shape).ok_or(SocketMiss::NotSkinned)?;
+    let joints = &data.joints;
+    let index = joints
+        .iter()
+        .position(|j| j.name == joint)
+        .ok_or_else(|| SocketMiss::unknown(joint, joints))?;
+    // Joints are parent-first, so a parent index below its child's ends the walk.
+    let mut chain = vec![index];
+    while let Some(parent) = joints[chain[chain.len() - 1]].parent {
+        let parent = parent as usize;
+        if parent >= chain[chain.len() - 1] {
+            break;
+        }
+        chain.push(parent);
+    }
+    chain.reverse();
+    Ok(SocketRig { data, chain })
+}
+
+/// The rig's joint model transform in skin `skin`'s space at gameplay instant `instant`, as the sim
+/// reads it for a melee socket: the skin's character `Animation` clip or blend, crossfade and
+/// `AnimationLayers` sampled at the exact instant (rebased to the skin's sequence binding; `hold`
+/// is presentation-only and not applied), each joint the pose does not sample at its rest. A skin
+/// with no `Animation` returns the rest pose. `SkinBone` followers are presentation-driven and
+/// ignored. `clock_at` is the rebased instant the skin's `BlendClock` phases stand at: this tick's
+/// instant once `blend_clocks` has run. `layers` is scratch, reused across samples.
+///
+/// The chain composes in scalar `f64` (`DMat4`) and narrows only at the end, the cross-arch-safe
+/// recipe [`SkinRests`] uses for rests, so the answer is bit-exact on every platform. The pose reads
+/// record `&Animation`, `&AnimationLayers` and `&BlendClock`.
+pub(crate) fn pose_chain<'a>(
+    world: &World,
+    skin: EntityId,
+    rig: &'a SocketRig,
+    instant: GameTime,
+    clock_at: GameTime,
+    layers: &mut Vec<LayerPose<'a>>,
+) -> Trs {
+    let joints = &rig.data.joints;
+    let now = rebased_instant(world, skin, instant);
+    let (pose, fade) = match rig.data.character.as_deref() {
+        Some(character) => {
+            layer_poses_into(world, skin, character, joints.len(), now, clock_at, layers);
+            character_pose(world, skin, character, now, clock_at)
+        }
+        None => {
+            layers.clear();
+            (PoseSide::EMPTY, None)
+        }
+    };
+    let pose = pose.bound(joints.len());
+    let fade = fade.map(|fade| PoseFade {
+        from: fade.from.bound(joints.len()),
+        weight: fade.weight,
+    });
+
+    let widen3 = |v: Vec3| DVec3::new(f64::from(v.x), f64::from(v.y), f64::from(v.z));
+    let mut model = DMat4::IDENTITY;
+    for &at in &rig.chain {
+        let joint = &joints[at];
+        let sampled =
+            sampled_joint_channels(joint, at, &pose, fade.as_ref(), layers).unwrap_or_default();
+        let rest_q = joint.rest_rotation;
+        let rotation = sampled.rotation.map_or_else(
+            || {
+                DQuat::from_xyzw(
+                    f64::from(rest_q.x),
+                    f64::from(rest_q.y),
+                    f64::from(rest_q.z),
+                    f64::from(rest_q.w),
+                )
+            },
+            |q| DQuat::from_xyzw(q[0], q[1], q[2], q[3]),
+        );
+        let local = DMat4::from_scale_rotation_translation(
+            sampled
+                .scale
+                .map_or_else(|| widen3(joint.rest_scale), DVec3::from),
+            rotation,
+            sampled
+                .translation
+                .map_or_else(|| widen3(joint.rest_translation), DVec3::from),
+        );
+        model *= local;
+    }
+    let (scale, rotation, translation) = model.to_scale_rotation_translation();
+    Trs {
+        translation: [
+            translation.x as f32,
+            translation.y as f32,
+            translation.z as f32,
+        ],
+        rotation: [
+            rotation.x as f32,
+            rotation.y as f32,
+            rotation.z as f32,
+            rotation.w as f32,
+        ],
+        scale: [scale.x as f32, scale.y as f32, scale.z as f32],
+    }
+}
+
+/// [`socket_rig`] then [`pose_chain`]: one sample of `joint` on `skin`.
+pub(crate) fn sim_posed_joint(
+    world: &World,
+    skin: EntityId,
+    joint: &str,
+    instant: GameTime,
+    clock_at: GameTime,
+) -> Result<Trs, SocketMiss> {
+    let rig = socket_rig(world, skin, joint)?;
+    Ok(pose_chain(
+        world,
+        skin,
+        &rig,
+        instant,
+        clock_at,
+        &mut Vec::new(),
+    ))
+}
+
+/// Test probe: [`sim_posed_joint`] at sim time `now` with the `BlendClock` phases standing at sim
+/// time `clock_at`, both mapped through the world's `GameClock` as [`posed_joint_world`] maps them
+/// (`clock_at` then rebased as the sim rebases it); `None` for any miss.
+#[doc(hidden)]
+pub fn sim_posed_joint_probe(
+    world: &World,
+    skin: EntityId,
+    joint: &str,
+    now: SimTime,
+    clock_at: SimTime,
+) -> Option<Trs> {
+    let game = |at: SimTime| {
+        world
+            .resource::<GameClock>()
+            .map_or_else(|| GameTime::from(at), |clock| clock.game_instant(at))
+    };
+    let clock_at = rebased_instant(world, skin, game(clock_at));
+    sim_posed_joint(world, skin, joint, game(now), clock_at).ok()
+}
+
 /// The world pose of `part`'s pivot frame on assembly entity `entity`: its world transform times the
 /// part's final drawn placement (clip or blend, crossfade, layers, IK) times its pivot, the level a
 /// socket child draws at. `None` for any miss.
@@ -748,6 +986,32 @@ pub(crate) mod tests {
             )
             .unwrap();
         child
+    }
+
+    #[test]
+    fn the_sim_joint_read_rests_without_a_clip_and_names_the_nearest_joint_on_a_miss() {
+        let dir = rig_dir("sim-read");
+        let mut world = World::new();
+        let (skin, child) = skin_and_child(&mut world, "child");
+        install(&mut world, &dir);
+        let now = GameTime::from(SimTime::from_ticks(0, ludion_core::time::TickRate::DEFAULT));
+        let posed = sim_posed_joint(&world, skin, "child", now, now).unwrap();
+        let rest = joint_rest(&world, child).unwrap();
+        assert_eq!(posed.translation, rest.translation);
+        for i in 0..4 {
+            assert!(
+                (posed.rotation[i] - rest.rotation[i]).abs() < 1e-6,
+                "{posed:?}"
+            );
+        }
+        let miss = sim_posed_joint(&world, skin, "chlid", now, now).unwrap_err();
+        assert_eq!(miss.help(), "nearest match is `child`");
+        assert!(miss.message().contains("`chlid`"), "{}", miss.message());
+        assert_eq!(
+            sim_posed_joint(&world, child, "child", now, now),
+            Err(SocketMiss::NotSkinned)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

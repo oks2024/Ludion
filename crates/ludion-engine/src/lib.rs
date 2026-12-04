@@ -281,8 +281,9 @@ pub use ludion_scene::{
 };
 pub use ludion_sim::WorldHash;
 pub use melee::{
-    MELEE_MAX_SUBSTEPS, MeleeArc, MeleeFrame, MeleeHit, MeleePose, MeleeSweep, MeleeSwing,
-    MeleeSwingState, arc_local_pose, local_pose, melee_step, sweep_tick,
+    MELEE_MAX_SUBSTEPS, MeleeArc, MeleeFrame, MeleeHit, MeleePose, MeleeSocket, MeleeSweep,
+    MeleeSwing, MeleeSwingState, PoseSource, SocketSampler, arc_local_pose, local_pose, melee_step,
+    sweep_tick,
 };
 pub use mesh_check::scene_mesh_asset_diagnostics;
 pub use model_sheet::{
@@ -312,7 +313,7 @@ pub use paired_sheet::{
     MAX_PAIRED_STRIP, MIN_PAIRED_STRIP, PairedPhase, PairedSheetOutcome, PairedSheetRequest,
     render_paired_sheet,
 };
-pub use parent_joint::{posed_joint_world, scene_parent_joint_diagnostics};
+pub use parent_joint::{posed_joint_world, scene_parent_joint_diagnostics, sim_posed_joint_probe};
 pub use path_follow::{
     FollowerMotion, PathFollower, PathMode, PathOrient, path_follow, path_follower_motion,
 };

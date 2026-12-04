@@ -85,8 +85,8 @@ pub fn game() -> EngineBuilder {
 }
 
 /// The hero at the origin; four dummies on the blade's 2 m circle at −30°, 0°, 30° and 60°
-/// (0° is +Z, +90° is +X). None sits in tick 0's −80°..−53° sweep: physics has not stepped then,
-/// so that sweep sees no colliders.
+/// (0° is +Z, +90° is +X). Tick 0 only tests the blade's first pose at −80°, before physics has
+/// stepped; the blade turns through the dummies on ticks 1–6.
 const SCENE: &str = "\
 format: 1
 seed: 1
@@ -168,8 +168,8 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
     engine.world_mut().insert_resource(Score::default());
-    // Six swing ticks, and two more to show a finished swing strikes nothing.
-    for _ in 0..8 {
+    // The insertion tick, six swing ticks, and two more to show a finished swing strikes nothing.
+    for _ in 0..9 {
         engine.advance_live();
     }
 

@@ -5,14 +5,22 @@
 //! (the struck list is forgotten); removing it stops it, and `melee_step` removes the
 //! [`MeleeSwingState`] with it. `melee_step` sets the swing's `started` flag on its first tick: a
 //! fresh swing (`started: false`) always starts over, even when it replaces a running one under the
-//! same id, while a clone of the running swing (`started: true`) continues it. After the pose's `ticks` the swing is
+//! same id, while a clone of the running swing (`started: true`) continues it. Swing time is
+//! anchored at the insertion tick `N`: that tick sweeps no swing time, only an overlap test at
+//! pose(0) (when the clock advances), which strikes what the shape starts inside; each later tick
+//! sweeps on from there. A swing therefore covers gameplay instants `[N, N + ticks]`, aligned with
+//! a clip started on the same tick. After the pose's `ticks` the swing is
 //! [`finished`](MeleeSwingState::finished) and sweeps nothing more; a game removes it or bumps the id.
 //!
 //! **Scheduling.** `melee_step` is a `pub fn` a game registers in its own schedule: after the system
 //! that starts swings, before the one that reads [`MeleeSwingState::new_hits`]. It reads
 //! `&MeleeSwing` and `&Transform` and writes `&mut MeleeSwing` (its `started` flag) and
-//! `&mut MeleeSwingState` — the set a game declares for the query-drift gate. Attackers go in ascending entity order and each tick's new hits in
-//! `(fraction, entity)` order, so the result is the same on any thread count and after a restore.
+//! `&mut MeleeSwingState` — the set a game declares for the query-drift gate. A socket swing on a
+//! character also reads `&Animation`, `&AnimationLayers` and `&BlendClock` on its skin; a game with
+//! socket swings declares those too, and registers `blend_clocks` **before** `melee_step`: a socket
+//! reads a blend's phase as standing at this tick's instant. Attackers go in ascending entity
+//! order and each tick's new hits in `(fraction, entity)` order, so the result is the same on any
+//! thread count and after a restore.
 //!
 //! **Physics.** The sweep reads the [`PhysicsWorld`] as of the last completed step (physics runs
 //! after the game's systems), as projectiles do: a world with no [`PhysicsWorld`] yet (the first
@@ -25,9 +33,23 @@
 //! **Gameplay clock.** Swing time advances by `game_dt / dt` ticks: a held clock freezes the swing
 //! (no sweep; the attacker frame still follows the entity), a time scale advances it fractionally.
 //!
+//! **Socket source.** A [`MeleePose::Socket`] swing's frame is a skin joint's clip pose, read in the
+//! sim by [`crate::parent_joint::pose_chain`] (scalar `f64`, no `hold`, `SkinBone` followers
+//! ignored). Its rig (joint lookup and chain) is resolved once per attacker per tick, and the tick's
+//! [`PoseSource`] samples it with no lookup or allocation: `rel ∘ joint ∘ (offset, rotation)`,
+//! `rel` the skin's world pose in the attacker frame at this tick (the attacker's scale alone when
+//! the skin is the attacker), so the skin is taken as rigid on the attacker within a tick. Swing
+//! time `s` maps to the exact gameplay instant `game_instant − round((s0 + advance − s) · 65536)`
+//! Q16 ticks, so every sub-step samples the clip at its own instant rather than lerping end poses;
+//! a blend's phase extrapolates back from this tick's `BlendClock` value.
+//! A dead or untransformed skin, one with no skinned mesh, a voxel assembly or an unknown joint
+//! reports `L4394` once per start of a swing (found when the rig resolves) and the swing strikes
+//! nothing. Retiming a clip a socket follows moves the hits and so the `WorldHash`.
+//!
 //! **Step rule.** A tick sweeps the pose from last tick's (attacker frame and swing time) to this
-//! tick's. The world pose `W(u)`, `u ∈ [0, 1]`, lerps the attacker translation, slerps its rotation
-//! (a constant turn rate) and evaluates the swing pose at the lerped swing time. Physics casts only straight segments, so
+//! tick's; on the insertion tick both ends are the current frame at swing time 0. The world pose
+//! `W(u)`, `u ∈ [0, 1]`, lerps the attacker translation, slerps its rotation (a constant turn rate)
+//! and evaluates the swing pose at the lerped swing time. Physics casts only straight segments, so
 //! the tick is cut into `N` sub-steps: sub-step `k` casts the shape at `W(k/N)`'s rotation along the
 //! straight chord to `W((k+1)/N)`'s translation. With
 //! `thickness` the shape's smallest half-size (sphere and capsule `radius`, box smallest half-extent,
@@ -36,24 +58,34 @@
 //! `B = reach·(|θ1 − θ0| + φ)` a bound on how far any point of the shape travels,
 //! `N = clamp(ceil(B / (thickness / 2)), 1, MELEE_MAX_SUBSTEPS)`. The swept volume then deviates from
 //! the true rotating sweep by at most `B / N` — half the shape's thickness unless `N` is capped,
-//! which reports `L4395` once per start of a swing. A
+//! which reports `L4395` once per start of a swing. A socket's `B` has no closed form: it is
+//! estimated from the world pose at eight equal intervals of `u`, `Σ|Δcentre| + bound_r · Σ φ(Δrot)`,
+//! and a clip that curves sharply between probes can exceed the half-thickness bound. A
 //! sub-step whose chord is shorter than `1e-6` (a pure spin about the shape's centre) is an overlap
 //! test at `W(k/N)` instead. A hit's `fraction` is `(k + distance / |chord|) / N`; an overlap hit
 //! has distance 0, its point the shape's centre and a zero normal.
 
+use std::cell::RefCell;
+
 use ludion_core::codes::code;
 use ludion_core::ids::EntityId;
 use ludion_core::math::{
-    acos, euler_xyz_degrees_to_quat, quat_mul, quat_rotate, sin, sin_cos, sqrt,
+    Trs, acos, euler_xyz_degrees_to_quat, quat_mul, quat_rotate, sin, sin_cos, sqrt,
 };
+use ludion_core::time::{GameTime, Q16_PER_TICK, TickRate};
 use ludion_ecs::{ChildMap, SystemCtx, World};
 use ludion_physics::{PhysicsError, PhysicsWorld, QueryFilter};
 use ludion_spatial::Shape;
 
-pub use ludion_components::melee::{MeleeArc, MeleeHit, MeleePose, MeleeSwing, MeleeSwingState};
+pub use ludion_components::melee::{
+    MeleeArc, MeleeHit, MeleePose, MeleeSocket, MeleeSwing, MeleeSwingState,
+};
 
 use crate::diagnostics::report;
+use crate::extract::LayerPose;
 use crate::hierarchy::world_transform;
+use crate::parent_joint::{SocketMiss, SocketRig, pose_chain, socket_rig};
+use crate::sequences::bound::rebased_instant;
 
 /// The most sub-steps one tick's sweep is cut into (see the module's step rule).
 pub const MELEE_MAX_SUBSTEPS: u32 = 64;
@@ -63,13 +95,74 @@ const MIN_CHORD: f32 = 1e-6;
 
 const DEG_TO_RAD: f32 = core::f32::consts::PI / 180.0;
 
+/// The probes the socket step rule samples one tick's world pose at, as intervals of `u`.
+const SOCKET_PROBES: u32 = 8;
+
+/// Where a swing's pose frame comes from this tick, resolved once per attacker per tick.
+pub enum PoseSource<'a> {
+    /// A hand-authored arc.
+    Arc(&'a MeleeArc),
+    /// A skin joint's clip pose, sampled in the sim.
+    Socket(SocketSampler<'a>),
+}
+
+/// A socket swing's joint read for one tick: the skin, its resolved rig, `rel` (the skin's world
+/// pose in the attacker frame at this tick), and the anchor mapping swing time to the gameplay
+/// instant.
+pub struct SocketSampler<'a> {
+    world: &'a World,
+    skin: EntityId,
+    rig: &'a SocketRig,
+    /// Scratch for the skin's layer poses, reused by every sample.
+    layers: RefCell<Vec<LayerPose<'a>>>,
+    rel: Trs,
+    /// `ctx.game_instant` in Q16 ticks: the instant at swing time `end`.
+    instant_q16: u64,
+    /// The rebased instant the skin's `BlendClock` phases stand at: this tick's.
+    clock_at: GameTime,
+    /// The swing time this tick ends at before the end-of-swing clamp: `s0 + advance`, or `s0` on
+    /// the insertion tick.
+    end: f32,
+    rate: TickRate,
+}
+
+impl SocketSampler<'_> {
+    /// The gameplay instant at swing time `s`: `game_instant − round((end − s) · 65536)` in Q16.
+    fn instant(&self, s: f32) -> GameTime {
+        let back = (f64::from(self.end - s) * Q16_PER_TICK as f64)
+            .round()
+            .max(0.0);
+        GameTime::from_q16(self.instant_q16.saturating_sub(back as u64), self.rate)
+    }
+
+    /// `rel ∘ joint ∘ (offset, rotation)`.
+    fn local_pose(&self, swing: &MeleeSwing, s: f32) -> ([f32; 3], [f32; 4]) {
+        let joint = pose_chain(
+            self.world,
+            self.skin,
+            self.rig,
+            self.instant(s),
+            self.clock_at,
+            &mut self.layers.borrow_mut(),
+        );
+        let shape = Trs {
+            translation: swing.offset,
+            rotation: euler_xyz_degrees_to_quat(swing.rotation),
+            scale: [1.0; 3],
+        };
+        let posed = self.rel.mul_trs(&joint.mul_trs(&shape));
+        (posed.translation, normalize(posed.rotation))
+    }
+}
+
 /// The shape's centre and orientation in the attacker's local space at swing time `s` ticks.
 ///
-/// The [`MeleePose`] match is the pose-source seam: every variant returns the same pair, and the
+/// The [`PoseSource`] match is the pose-source seam: every variant returns the same pair, and the
 /// sweep never knows which one produced it.
-pub fn local_pose(swing: &MeleeSwing, s: f32) -> ([f32; 3], [f32; 4]) {
-    match &swing.pose {
-        MeleePose::Arc(arc) => arc_local_pose(swing, arc, s),
+pub fn local_pose(swing: &MeleeSwing, source: &PoseSource<'_>, s: f32) -> ([f32; 3], [f32; 4]) {
+    match source {
+        PoseSource::Arc(arc) => arc_local_pose(swing, arc, s),
+        PoseSource::Socket(sampler) => sampler.local_pose(swing, s),
     }
 }
 
@@ -195,10 +288,11 @@ pub struct MeleeSweep {
 
 impl MeleeSweep {
     /// The shape's world pose at sweep parameter `u ∈ [0, 1]`.
-    pub fn world_pose(&self, swing: &MeleeSwing, u: f32) -> MeleeFrame {
+    pub fn world_pose(&self, swing: &MeleeSwing, source: &PoseSource<'_>, u: f32) -> MeleeFrame {
         let frame_rotation = slerp(self.frame0.rotation, self.frame1.rotation, u);
         let frame_translation = lerp3(self.frame0.translation, self.frame1.translation, u);
-        let (local_position, local_rotation) = local_pose(swing, self.s0 + (self.s1 - self.s0) * u);
+        let (local_position, local_rotation) =
+            local_pose(swing, source, self.s0 + (self.s1 - self.s0) * u);
         let offset = quat_rotate(frame_rotation, local_position);
         MeleeFrame {
             translation: [
@@ -212,11 +306,11 @@ impl MeleeSweep {
 
     /// The number of sub-steps this tick is cut into (the module's step rule), and whether
     /// `MELEE_MAX_SUBSTEPS` capped it.
-    pub fn substeps(&self, swing: &MeleeSwing) -> (u32, bool) {
+    pub fn substeps(&self, swing: &MeleeSwing, source: &PoseSource<'_>) -> (u32, bool) {
         let Some((thickness, _)) = shape_sizes(&swing.shape) else {
             return (1, false);
         };
-        let steps = (self.bound(swing) / (0.5 * thickness)).ceil();
+        let steps = (self.bound(swing, source) / (0.5 * thickness)).ceil();
         if steps.is_nan() {
             return (MELEE_MAX_SUBSTEPS, true);
         }
@@ -226,17 +320,35 @@ impl MeleeSweep {
     }
 
     /// `B`, a bound in metres on how far any point of the shape travels this tick (the module's
-    /// step rule); `0` for an unsweepable shape.
-    pub fn bound(&self, swing: &MeleeSwing) -> f32 {
+    /// step rule) — for a socket, an estimate from probes; `0` for an unsweepable shape.
+    pub fn bound(&self, swing: &MeleeSwing, source: &PoseSource<'_>) -> f32 {
         let Some((_, bound_r)) = shape_sizes(&swing.shape) else {
             return 0.0;
         };
-        let (pivot, swing_turn) = match &swing.pose {
-            MeleePose::Arc(arc) => (
-                arc.pivot,
-                (arc_angle(arc, self.s1) - arc_angle(arc, self.s0)).abs(),
-            ),
+        let arc = match source {
+            PoseSource::Arc(arc) => arc,
+            PoseSource::Socket(_) => {
+                let mut travel = 0.0;
+                let mut turn = 0.0;
+                let mut previous = self.world_pose(swing, source, 0.0);
+                for k in 1..=SOCKET_PROBES {
+                    let next = self.world_pose(swing, source, k as f32 / SOCKET_PROBES as f32);
+                    let step = [
+                        next.translation[0] - previous.translation[0],
+                        next.translation[1] - previous.translation[1],
+                        next.translation[2] - previous.translation[2],
+                    ];
+                    travel += sqrt(dot3(step, step));
+                    turn += attacker_turn(previous.rotation, next.rotation);
+                    previous = next;
+                }
+                return travel + bound_r * turn;
+            }
         };
+        let (pivot, swing_turn) = (
+            arc.pivot,
+            (arc_angle(arc, self.s1) - arc_angle(arc, self.s0)).abs(),
+        );
         let reach = sqrt(dot3(pivot, pivot)) + sqrt(dot3(swing.offset, swing.offset)) + bound_r;
         reach * (swing_turn + attacker_turn(self.frame0.rotation, self.frame1.rotation))
     }
@@ -270,14 +382,15 @@ fn shape_sizes(shape: &Shape) -> Option<(f32, f32)> {
 pub fn sweep_tick(
     physics: &PhysicsWorld,
     swing: &MeleeSwing,
+    source: &PoseSource<'_>,
     sweep: &MeleeSweep,
     filter: &QueryFilter,
 ) -> Result<Vec<MeleeHit>, PhysicsError> {
-    let (steps, _) = sweep.substeps(swing);
+    let (steps, _) = sweep.substeps(swing, source);
     let mut hits: Vec<MeleeHit> = Vec::new();
-    let mut start = sweep.world_pose(swing, 0.0);
+    let mut start = sweep.world_pose(swing, source, 0.0);
     for k in 0..steps {
-        let end = sweep.world_pose(swing, (k + 1) as f32 / steps as f32);
+        let end = sweep.world_pose(swing, source, (k + 1) as f32 / steps as f32);
         let chord = [
             end.translation[0] - start.translation[0],
             end.translation[1] - start.translation[1],
@@ -410,8 +523,10 @@ pub fn melee_step(world: &mut World, ctx: &SystemCtx) {
             translation: pose.trs.translation,
             rotation: normalize(pose.trs.rotation),
         };
+        let fresh =
+            !matches!(&previous, Some(state) if swing.started && state.swing == swing.swing);
         let mut state = match previous {
-            Some(state) if swing.started && state.swing == swing.swing => state,
+            Some(state) if !fresh => state,
             _ => MeleeSwingState {
                 swing: swing.swing,
                 elapsed: 0.0,
@@ -427,9 +542,18 @@ pub fn melee_step(world: &mut World, ctx: &SystemCtx) {
             started.push(attacker);
         }
         state.new_hits = 0;
+        // The insertion tick sweeps nothing in swing time — at most the overlap at pose(0) — so a
+        // swing covers instants `[N, N + ticks]`, aligned with a clip started on its tick.
         let s0 = state.elapsed;
-        let s1 = (s0 + advance).min(swing.duration_ticks() as f32).max(s0);
-        if s1 > s0 && !state.faulted {
+        let (s1, end) = if fresh {
+            (s0, s0)
+        } else {
+            (
+                (s0 + advance).min(swing.duration_ticks() as f32).max(s0),
+                s0 + advance,
+            )
+        };
+        if (s1 > s0 || (fresh && advance > 0.0)) && !state.faulted {
             let sweep = MeleeSweep {
                 frame0: MeleeFrame {
                     translation: state.attacker_translation,
@@ -439,7 +563,31 @@ pub fn melee_step(world: &mut World, ctx: &SystemCtx) {
                 s0,
                 s1,
             };
-            if let Some(message) = cap_message(attacker, &swing, &sweep) {
+            let rig = socket_rig_of(world, attacker, &swing);
+            let source = match rig.as_ref().map_err(SocketMiss::clone).and_then(|rig| {
+                pose_source(world, ctx, attacker, &pose.trs, &swing, rig.as_ref(), end)
+            }) {
+                Ok(source) => source,
+                Err(miss) => {
+                    state.faulted = true;
+                    faults.push((
+                        format!("{attacker}/{}@{}/socket", swing.swing, state.started_frame),
+                        format!(
+                            "MeleeSwing on {attacker} (swing {}) could not be swept: {}; it \
+                             strikes nothing until its swing id changes ({})",
+                            swing.swing,
+                            miss.message(),
+                            miss.help()
+                        ),
+                    ));
+                    state.elapsed = s1;
+                    state.attacker_translation = current.translation;
+                    state.attacker_rotation = current.rotation;
+                    updates.push((attacker, state));
+                    continue;
+                }
+            };
+            if let Some(message) = cap_message(attacker, &swing, &source, &sweep) {
                 capped.push((
                     format!("{attacker}/{}@{}/cap", swing.swing, state.started_frame),
                     message,
@@ -448,7 +596,7 @@ pub fn melee_step(world: &mut World, ctx: &SystemCtx) {
             let subtree = children
                 .get_or_insert_with(|| ChildMap::build(world))
                 .descendants(attacker);
-            match sweep_swing(world, attacker, &subtree, &swing, &sweep) {
+            match sweep_swing(world, attacker, &subtree, &swing, &source, &sweep) {
                 Ok(hits) => {
                     let fresh: Vec<MeleeHit> = hits
                         .into_iter()
@@ -492,9 +640,73 @@ pub fn melee_step(world: &mut World, ctx: &SystemCtx) {
     }
 }
 
+/// `swing`'s socket rig for this tick, resolved once per attacker (see [`socket_rig`]); `None` for
+/// an arc. Every [`SocketMiss`] but a skin with no `Transform` surfaces here, before the sweep.
+fn socket_rig_of(
+    world: &World,
+    attacker: EntityId,
+    swing: &MeleeSwing,
+) -> Result<Option<SocketRig>, SocketMiss> {
+    match &swing.pose {
+        MeleePose::Arc(_) => Ok(None),
+        MeleePose::Socket(socket) => {
+            socket_rig(world, socket.skin.unwrap_or(attacker), &socket.joint).map(Some)
+        }
+    }
+}
+
+/// Resolves `swing`'s pose source for this tick over its resolved `rig` (a socket's); `end` is the
+/// swing time this tick ends at before the end-of-swing clamp.
+fn pose_source<'a>(
+    world: &'a World,
+    ctx: &SystemCtx,
+    attacker: EntityId,
+    attacker_world: &Trs,
+    swing: &'a MeleeSwing,
+    rig: Option<&'a SocketRig>,
+    end: f32,
+) -> Result<PoseSource<'a>, SocketMiss> {
+    let (socket, rig) = match (&swing.pose, rig) {
+        (MeleePose::Socket(socket), Some(rig)) => (socket, rig),
+        (MeleePose::Arc(arc), _) => return Ok(PoseSource::Arc(arc)),
+        (MeleePose::Socket(_), None) => return Err(SocketMiss::NotSkinned),
+    };
+    let skin = socket.skin.unwrap_or(attacker);
+    let rel = if skin == attacker {
+        Trs {
+            scale: attacker_world.scale,
+            ..Trs::IDENTITY
+        }
+    } else {
+        let skin_world = world_transform(world, skin).ok_or(SocketMiss::NoSkin)?.trs;
+        let frame = Trs {
+            translation: attacker_world.translation,
+            rotation: normalize(attacker_world.rotation),
+            scale: [1.0; 3],
+        };
+        frame.localize(&skin_world)
+    };
+    Ok(PoseSource::Socket(SocketSampler {
+        world,
+        skin,
+        rig,
+        layers: RefCell::new(Vec::new()),
+        rel,
+        instant_q16: ctx.game_instant.as_q16(),
+        clock_at: rebased_instant(world, skin, ctx.game_instant),
+        end,
+        rate: ctx.game_instant.rate(),
+    }))
+}
+
 /// The `L4395` message when `MELEE_MAX_SUBSTEPS` caps this tick's sweep, or `None`.
-fn cap_message(attacker: EntityId, swing: &MeleeSwing, sweep: &MeleeSweep) -> Option<String> {
-    let (steps, true) = sweep.substeps(swing) else {
+fn cap_message(
+    attacker: EntityId,
+    swing: &MeleeSwing,
+    source: &PoseSource<'_>,
+    sweep: &MeleeSweep,
+) -> Option<String> {
+    let (steps, true) = sweep.substeps(swing, source) else {
         return None;
     };
     let (thickness, _) = shape_sizes(&swing.shape)?;
@@ -504,7 +716,7 @@ fn cap_message(attacker: EntityId, swing: &MeleeSwing, sweep: &MeleeSweep) -> Op
          ({:.3} m), so thin targets can be missed; spread it over more `ticks`, use a thicker \
          shape, or swing a smaller arc",
         swing.swing,
-        sweep.bound(swing) / steps as f32,
+        sweep.bound(swing, source) / steps as f32,
         0.5 * thickness
     ))
 }
@@ -515,6 +727,7 @@ fn sweep_swing(
     attacker: EntityId,
     subtree: &[EntityId],
     swing: &MeleeSwing,
+    source: &PoseSource<'_>,
     sweep: &MeleeSweep,
 ) -> Result<Vec<MeleeHit>, String> {
     if shape_sizes(&swing.shape).is_none() {
@@ -533,7 +746,7 @@ fn sweep_swing(
     if swing.sensors {
         filter = filter.include_sensors();
     }
-    sweep_tick(physics, swing, sweep, &filter).map_err(|error| error.to_string())
+    sweep_tick(physics, swing, source, sweep, &filter).map_err(|error| error.to_string())
 }
 
 #[cfg(test)]
@@ -561,8 +774,14 @@ mod tests {
     }
 
     fn arc(swing: &MeleeSwing) -> &MeleeArc {
-        let MeleePose::Arc(arc) = &swing.pose;
+        let MeleePose::Arc(arc) = &swing.pose else {
+            unreachable!("an arc swing");
+        };
         arc
+    }
+
+    fn src(swing: &MeleeSwing) -> PoseSource<'_> {
+        PoseSource::Arc(arc(swing))
     }
 
     fn near(a: [f32; 3], b: [f32; 3]) -> bool {
@@ -591,7 +810,9 @@ mod tests {
     #[test]
     fn the_pivot_moves_the_turn_centre_and_rotation_composes() {
         let mut swing = swing(0.0, 180.0, 1);
-        let MeleePose::Arc(arc_mut) = &mut swing.pose;
+        let MeleePose::Arc(arc_mut) = &mut swing.pose else {
+            unreachable!("an arc swing");
+        };
         arc_mut.pivot = [0.0, 1.0, 0.0];
         swing.rotation = [90.0, 0.0, 0.0];
         let (end, rotation) = arc_local_pose(&swing, arc(&swing), 1.0);
@@ -606,7 +827,9 @@ mod tests {
     #[test]
     fn a_zero_axis_turns_nothing() {
         let mut swing = swing(0.0, 90.0, 1);
-        let MeleePose::Arc(arc_mut) = &mut swing.pose;
+        let MeleePose::Arc(arc_mut) = &mut swing.pose else {
+            unreachable!("an arc swing");
+        };
         arc_mut.axis = [0.0; 3];
         let (end, rotation) = arc_local_pose(&swing, arc(&swing), 1.0);
         assert_eq!(end, [0.0, 0.0, 1.0]);
@@ -628,14 +851,14 @@ mod tests {
             s1: 1.0,
         };
         assert!(near(
-            sweep.world_pose(&swing, 0.0).translation,
+            sweep.world_pose(&swing, &src(&swing), 0.0).translation,
             [0.0, 0.0, 1.0]
         ));
         assert!(near(
-            sweep.world_pose(&swing, 1.0).translation,
+            sweep.world_pose(&swing, &src(&swing), 1.0).translation,
             [3.0, 0.0, 0.0]
         ));
-        let half = sweep.world_pose(&swing, 0.5).translation;
+        let half = sweep.world_pose(&swing, &src(&swing), 0.5).translation;
         let s = core::f32::consts::FRAC_1_SQRT_2;
         assert!(near(half, [1.0 + s, 0.0, s]), "{half:?}");
     }
@@ -650,13 +873,16 @@ mod tests {
             s0: 0.0,
             s1: 1.0,
         };
-        assert_eq!(sweep.substeps(&wide), (MELEE_MAX_SUBSTEPS, true));
+        assert_eq!(
+            sweep.substeps(&wide, &src(&wide)),
+            (MELEE_MAX_SUBSTEPS, true)
+        );
         // A 10° turn: B = 1.1·0.1745 = 0.192 → ceil(3.84) = 4.
         let narrow = swing(0.0, 10.0, 1);
-        assert_eq!(sweep.substeps(&narrow), (4, false));
+        assert_eq!(sweep.substeps(&narrow, &src(&narrow)), (4, false));
         // No turn at all is one step.
         let none = swing(0.0, 0.0, 1);
-        assert_eq!(sweep.substeps(&none), (1, false));
+        assert_eq!(sweep.substeps(&none, &src(&none)), (1, false));
         // The attacker's own turn counts exactly: φ = π/2, B = 1.1·π/2 = 1.728 → ceil(34.56) = 35.
         let turning = MeleeSweep {
             frame1: MeleeFrame {
@@ -665,7 +891,7 @@ mod tests {
             },
             ..sweep
         };
-        assert_eq!(turning.substeps(&none), (35, false));
+        assert_eq!(turning.substeps(&none, &src(&none)), (35, false));
     }
 
     #[test]
@@ -684,7 +910,7 @@ mod tests {
         };
         for (u, deg) in [(0.25, 42.5_f32), (0.5, 85.0)] {
             let (sin, cos) = sin_cos(deg * DEG_TO_RAD);
-            let at = sweep.world_pose(&swing, u).translation;
+            let at = sweep.world_pose(&swing, &src(&swing), u).translation;
             assert!(near(at, [sin, 0.0, cos]), "u = {u}: {at:?}");
         }
         // Nearly parallel frames take the nlerp path and stay unit.
@@ -695,7 +921,7 @@ mod tests {
             },
             ..sweep
         };
-        let q = tiny.world_pose(&swing, 0.5).rotation;
+        let q = tiny.world_pose(&swing, &src(&swing), 0.5).rotation;
         assert!((dot4(q, q) - 1.0).abs() < 1e-6, "{q:?}");
     }
 
@@ -708,9 +934,10 @@ mod tests {
             s1: 1.0,
         };
         let attacker = EntityId::new(0, 0);
-        assert_eq!(cap_message(attacker, &swing(0.0, 10.0, 1), &sweep), None);
+        let (narrow, wide) = (swing(0.0, 10.0, 1), swing(-90.0, 90.0, 1));
+        assert_eq!(cap_message(attacker, &narrow, &src(&narrow), &sweep), None);
         // B = 1.1·π over 64 sub-steps: 0.054 m against 0.050 m.
-        let message = cap_message(attacker, &swing(-90.0, 90.0, 1), &sweep).unwrap();
+        let message = cap_message(attacker, &wide, &src(&wide), &sweep).unwrap();
         assert!(message.contains("0.054 m"), "{message}");
         assert!(message.contains("(0.050 m)"), "{message}");
         assert!(message.contains("more `ticks`"), "{message}");

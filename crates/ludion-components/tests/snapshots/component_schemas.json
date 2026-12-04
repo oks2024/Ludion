@@ -5114,7 +5114,7 @@
   "MeleeSwing": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "MeleeSwing",
-    "description": "A melee swing in progress: the weapon `shape` the engine's `melee_step` sweeps through the\nattacker's pose every tick, reporting each struck entity once per [`swing`](MeleeSwing::swing).\n\nInserting it starts a swing (even under the id of the swing it replaces), changing `swing`\nrestarts it, removing it stops it. The shape sits\nat `offset` with orientation `rotation` in the pose frame at angle 0; the [`pose`](MeleeSwing::pose)\nmoves that frame relative to the attacker's world transform.\n\n```yaml\nMeleeSwing:\n  swing: 1\n  shape:\n    capsule: { half_height: 0.6, radius: 0.1 }\n  offset: [0.0, 1.0, 1.0]\n  rotation: [90.0, 0.0, 0.0]\n  pose:\n    arc: { from_deg: -90.0, to_deg: 90.0, ticks: 6 }\n  include: [enemy]\n```",
+    "description": "A melee swing in progress: the weapon `shape` the engine's `melee_step` sweeps through the\nattacker's pose every tick, reporting each struck entity once per [`swing`](MeleeSwing::swing).\n\nInserting it starts a swing (even under the id of the swing it replaces), changing `swing`\nrestarts it, removing it stops it. The shape sits\nat `offset` with orientation `rotation` in the pose frame at angle 0; the [`pose`](MeleeSwing::pose)\nmoves that frame relative to the attacker's world transform. Under a\n[`socket`](MeleePose::Socket) pose the frame is the joint's, so `offset` and `rotation` are in\nthe joint frame.\n\n```yaml\nMeleeSwing:\n  swing: 1\n  shape:\n    capsule: { half_height: 0.6, radius: 0.1 }\n  offset: [0.0, 1.0, 1.0]\n  rotation: [90.0, 0.0, 0.0]\n  pose:\n    arc: { from_deg: -90.0, to_deg: 90.0, ticks: 6 }\n  include: [enemy]\n```",
     "type": "object",
     "properties": {
       "swing": {
@@ -5543,6 +5543,19 @@
               "arc"
             ],
             "additionalProperties": false
+          },
+          {
+            "description": "A skin joint's clip pose: the frame follows `joint` of the `skin` entity's animated\nskeleton, sampled in the sim at every sub-step, for `ticks`.",
+            "type": "object",
+            "properties": {
+              "socket": {
+                "$ref": "#/$defs/MeleeSocket"
+              }
+            },
+            "required": [
+              "socket"
+            ],
+            "additionalProperties": false
           }
         ]
       },
@@ -5601,6 +5614,51 @@
         "required": [
           "from_deg",
           "to_deg",
+          "ticks"
+        ]
+      },
+      "MeleeSocket": {
+        "description": "A swing frame that follows a skin joint's clip pose.",
+        "type": "object",
+        "properties": {
+          "skin": {
+            "description": "The entity whose skin carries the joint, normally the attacker's mesh child (default:\nthe attacker itself).",
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "index": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "generation": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "index",
+              "generation"
+            ],
+            "x-entity-ref": {
+              "allow_self": false
+            }
+          },
+          "joint": {
+            "description": "The joint's name in the skin's skeleton.",
+            "type": "string"
+          },
+          "ticks": {
+            "description": "The swing's length in ticks (at least 1); the game picks the clip window it covers.",
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "joint",
           "ticks"
         ]
       }

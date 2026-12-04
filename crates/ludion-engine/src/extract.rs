@@ -4762,11 +4762,12 @@ pub(crate) fn skin_palette(
     out: &mut Vec<Mat4>,
 ) -> PalettePath {
     let held_now = held_for(world, skin, now);
+    let clock_at = floor_instant(held_now);
     let (pose, crossfade) = character.map_or((PoseSide::EMPTY, None), |data| {
-        character_pose(world, skin, data, held_now)
+        character_pose(world, skin, data, held_now, clock_at)
     });
     let layers = character.map_or_else(Vec::new, |data| {
-        layer_poses(world, skin, data, joints.len(), held_now)
+        layer_poses(world, skin, data, joints.len(), held_now, clock_at)
     });
     match followed {
         Some(followed) if !followed.is_empty() => {
@@ -5397,20 +5398,7 @@ pub(crate) fn sampled_palette_sides(
     });
     let fade = fade.as_ref();
     for (index, joint) in joints.iter().enumerate() {
-        let sampled = match fade {
-            None => pose.sample(index, joint),
-            Some(fade) => blended_joint_pose(
-                joint,
-                fade.from.sample(index, joint),
-                pose.sample(index, joint),
-                fade.weight,
-            ),
-        };
-        let sampled = if layers.is_empty() {
-            sampled
-        } else {
-            layered_joint_pose(joint, index, sampled, layers).or(sampled)
-        };
+        let sampled = sampled_joint_channels(joint, index, &pose, fade, layers);
         let local = match sampled {
             None => joint.rest_local,
             Some(pose) => Mat4::from_scale_rotation_translation(
@@ -5429,6 +5417,33 @@ pub(crate) fn sampled_palette_sides(
         };
         out.push(model * joint.inverse_bind);
         posed_model.push(model);
+    }
+}
+
+/// Joint `index`'s sampled channels from `pose`, crossfaded from `fade` and with `layers` composed
+/// over it, or `None` when nothing samples the joint (it then keeps its rest channels). The sides
+/// must already be bound to the skin's joint count. Plain `f64` over `ludion_scene` math, so the
+/// render path and the sim's melee sockets read the same channels.
+pub(crate) fn sampled_joint_channels(
+    joint: &SkinJoint,
+    index: usize,
+    pose: &PoseSide<'_>,
+    fade: Option<&PoseFade<'_>>,
+    layers: &[LayerPose<'_>],
+) -> Option<ludion_scene::PartPose> {
+    let sampled = match fade {
+        None => pose.sample(index, joint),
+        Some(fade) => blended_joint_pose(
+            joint,
+            fade.from.sample(index, joint),
+            pose.sample(index, joint),
+            fade.weight,
+        ),
+    };
+    if layers.is_empty() {
+        sampled
+    } else {
+        layered_joint_pose(joint, index, sampled, layers).or(sampled)
     }
 }
 
@@ -5478,7 +5493,7 @@ impl<'a> PoseSide<'a> {
 
     /// The side without any sampler bound to a different joint count than `targets` (stale after a
     /// reload that changed the skin).
-    fn bound(self, targets: usize) -> Self {
+    pub(crate) fn bound(self, targets: usize) -> Self {
         PoseSide {
             entries: self
                 .entries
@@ -5585,85 +5600,104 @@ pub(crate) struct LayerPose<'a> {
 /// The layers of `id`'s `AnimationLayers` that act at `now` (the held time the base pose reads), in
 /// list order. A layer with no weight, an unbound clip or an unknown mask is skipped silently, as a
 /// base `Animation` naming an unbound clip is. Empty — without allocating — when the entity has no
-/// `AnimationLayers`.
+/// `AnimationLayers`. `clock_at` is the instant the `BlendClock` phases stand at
+/// ([`blend_fraction`]).
 pub(crate) fn layer_poses<'a>(
     world: &World,
     id: EntityId,
     data: &'a CharacterData,
     joint_count: usize,
     now: GameTime,
+    clock_at: GameTime,
 ) -> Vec<LayerPose<'a>> {
+    let mut out = Vec::new();
+    layer_poses_into(world, id, data, joint_count, now, clock_at, &mut out);
+    out
+}
+
+/// [`layer_poses`] into `out`, cleared first: a caller sampling many instants reuses one buffer.
+pub(crate) fn layer_poses_into<'a>(
+    world: &World,
+    id: EntityId,
+    data: &'a CharacterData,
+    joint_count: usize,
+    now: GameTime,
+    clock_at: GameTime,
+    out: &mut Vec<LayerPose<'a>>,
+) {
+    out.clear();
     let Some(stack) = get::<AnimationLayers>(world, id) else {
-        return Vec::new();
+        return;
     };
-    // A layer blend's phase reads its `BlendClock.layers` entry, advanced by the fraction of a tick
-    // `now` is past the clock's tick, else the stateless `elapsed * rate`.
+    // A layer blend's phase reads its `BlendClock.layers` entry, advanced by the signed time `now`
+    // is past `clock_at`, else the stateless `elapsed * rate`.
     let clock = get::<BlendClock>(world, id);
-    let fraction =
-        now.ticks_since(FrameIndex::new(now.ticks_floor())) * now.rate().seconds_per_tick();
-    stack
-        .layers
-        .iter()
-        .take(ludion_components::animation_layers::MAX_ANIMATION_LAYERS)
-        .filter_map(|layer| {
-            let weight = f64::from(layer_weight_at(layer, now));
-            if weight <= 0.0 || weight.is_nan() {
-                return None;
-            }
-            let pose = if let Some(binding) = data.clip(&layer.clip) {
-                let elapsed = clock_elapsed(now, layer.started, layer.speed, None) * binding.speed;
-                PoseSide::single(Some((
-                    &binding.sampler,
-                    ludion_scene::clip_phase(&binding.clip, elapsed),
-                )))
-            } else {
-                let blend = data.blend(&layer.clip)?;
-                let rate = crate::blend_clock::blend_rate(blend, layer.params);
-                let live = clock.and_then(|c| {
-                    c.layers.iter().find(|entry| {
-                        entry.name == layer.name
-                            && entry.blend == layer.clip
-                            && entry.started == layer.started
-                    })
-                });
-                let phase = live.map_or_else(
-                    || crate::blend_clock::layer_fallback_phase(blend, layer, now),
-                    |entry| entry.phase + rate * f64::from(layer.speed) * fraction,
-                );
-                let mut entries = [None; 3];
-                for (slot, (index, weight)) in
-                    entries.iter_mut().zip(blend.weights(layer.params).iter())
-                {
-                    let point = &blend.points[usize::from(index)];
-                    *slot = Some((
-                        &data.clips[point.clip].sampler,
-                        blend.point_time(index, phase),
-                        weight,
-                    ));
+    let fraction = blend_fraction(now, clock_at);
+    out.extend(
+        stack
+            .layers
+            .iter()
+            .take(ludion_components::animation_layers::MAX_ANIMATION_LAYERS)
+            .filter_map(|layer| {
+                let weight = f64::from(layer_weight_at(layer, now));
+                if weight <= 0.0 || weight.is_nan() {
+                    return None;
                 }
-                PoseSide::weighted(entries)
-            }
-            .bound(joint_count);
-            let mask = match layer.mask.as_str() {
-                "" => None,
-                name => Some(data.mask(name)?),
-            };
-            let reference = match layer.mode {
-                LayerMode::Additive if !layer.reference.is_empty() => {
-                    PoseSide::single(Some((&data.clip(&layer.reference)?.sampler, 0.0)))
-                        .bound(joint_count)
+                let pose = if let Some(binding) = data.clip(&layer.clip) {
+                    let elapsed =
+                        clock_elapsed(now, layer.started, layer.speed, None) * binding.speed;
+                    PoseSide::single(Some((
+                        &binding.sampler,
+                        ludion_scene::clip_phase(&binding.clip, elapsed),
+                    )))
+                } else {
+                    let blend = data.blend(&layer.clip)?;
+                    let rate = crate::blend_clock::blend_rate(blend, layer.params);
+                    let live = clock.and_then(|c| {
+                        c.layers.iter().find(|entry| {
+                            entry.name == layer.name
+                                && entry.blend == layer.clip
+                                && entry.started == layer.started
+                        })
+                    });
+                    let phase = live.map_or_else(
+                        || crate::blend_clock::layer_fallback_phase(blend, layer, now),
+                        |entry| entry.phase + rate * f64::from(layer.speed) * fraction,
+                    );
+                    let mut entries = [None; 3];
+                    for (slot, (index, weight)) in
+                        entries.iter_mut().zip(blend.weights(layer.params).iter())
+                    {
+                        let point = &blend.points[usize::from(index)];
+                        *slot = Some((
+                            &data.clips[point.clip].sampler,
+                            blend.point_time(index, phase),
+                            weight,
+                        ));
+                    }
+                    PoseSide::weighted(entries)
                 }
-                _ => pose.at_zero(),
-            };
-            Some(LayerPose {
-                pose,
-                reference,
-                mask,
-                mode: layer.mode,
-                weight,
-            })
-        })
-        .collect()
+                .bound(joint_count);
+                let mask = match layer.mask.as_str() {
+                    "" => None,
+                    name => Some(data.mask(name)?),
+                };
+                let reference = match layer.mode {
+                    LayerMode::Additive if !layer.reference.is_empty() => {
+                        PoseSide::single(Some((&data.clip(&layer.reference)?.sampler, 0.0)))
+                            .bound(joint_count)
+                    }
+                    _ => pose.at_zero(),
+                };
+                Some(LayerPose {
+                    pose,
+                    reference,
+                    mask,
+                    mode: layer.mode,
+                    weight,
+                })
+            }),
+    );
 }
 
 /// One joint's channels after `layers` compose over its `base` sample, or `None` when no layer
@@ -6889,23 +6923,38 @@ pub(crate) fn fade_weight(animation: &Animation, now: GameTime) -> Option<f64> {
     (weight < 1.0).then_some(weight)
 }
 
+/// The seconds `now` is past `clock_at`, the instant a `BlendClock` phase stands at: negative when
+/// `now` is earlier. `blend_clocks` integrates linearly at the tick's rate, so a phase extrapolates
+/// either way. Extract reads after a step, where the phase stands at `now`'s floor tick
+/// ([`floor_instant`]); the sim reads inside a tick, where it stands at the tick's instant.
+pub(crate) fn blend_fraction(now: GameTime, clock_at: GameTime) -> f64 {
+    let delta = i128::from(now.as_q16()) - i128::from(clock_at.as_q16());
+    delta as f64 / Q16_PER_TICK as f64 * now.rate().seconds_per_tick()
+}
+
+/// `now` floored to its whole tick: the instant the `BlendClock` phases stand at in extract.
+pub(crate) fn floor_instant(now: GameTime) -> GameTime {
+    GameTime::from_q16(now.ticks_floor() * Q16_PER_TICK, now.rate())
+}
+
 /// The clip an entity's [`Animation`] selects on a character, with the clip time to sample it at —
 /// or `None`, meaning the rest pose. [`animation_pose`]'s twin, silent on every miss for the same
-/// reason; the character's per-clip overlay speed multiplies `Animation.speed`.
+/// reason; the character's per-clip overlay speed multiplies `Animation.speed`. `clock_at` is the
+/// instant the `BlendClock` phases stand at ([`blend_fraction`]).
 pub(crate) fn character_pose<'a>(
     world: &World,
     id: EntityId,
     data: &'a CharacterData,
     now: GameTime,
+    clock_at: GameTime,
 ) -> (PoseSide<'a>, Option<PoseFade<'a>>) {
     let Some(animation) = get::<Animation>(world, id) else {
         return (PoseSide::EMPTY, None);
     };
-    // A blend's phase reads the entity's `BlendClock` (advanced by the fraction of a tick `now` is
-    // past the clock's tick), else the stateless `elapsed * rate`.
+    // A blend's phase reads the entity's `BlendClock` (advanced by the signed time `now` is past
+    // `clock_at`), else the stateless `elapsed * rate`.
     let clock = get::<BlendClock>(world, id);
-    let fraction =
-        now.ticks_since(FrameIndex::new(now.ticks_floor())) * now.rate().seconds_per_tick();
+    let fraction = blend_fraction(now, clock_at);
     let side = |name: &str, elapsed: f64, phase: Option<(f64, f32)>| {
         if let Some(binding) = data.clip(name) {
             return PoseSide::single(Some((

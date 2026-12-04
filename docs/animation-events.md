@@ -21,6 +21,8 @@ stepped playback (`hold`). The skinned assembly document, clips and `crossfade` 
 - **Consuming events makes clip timing sim input.** A retimed or re-imported clip moves the
   `WorldHash` and a replay's recorded run, and a replay root must hold the model files (`clips/`,
   `characters/`, the mesh) — a root without them plays no clip.
+- **A `MeleeSwing` socket does too.** `pose: socket:` reads the joint's clip pose in the sim at the
+  exact instant, `hold` ignored there as well (`ludion docs melee-hit-shapes`).
 - Write `Animation` only when the choice changes, stamped with `ctx.game_frame`, never `ctx.frame`
   (a held gameplay clock restarts the clip late).
 

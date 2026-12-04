@@ -16,7 +16,9 @@ use serde_json::Value;
 /// Inserting it starts a swing (even under the id of the swing it replaces), changing `swing`
 /// restarts it, removing it stops it. The shape sits
 /// at `offset` with orientation `rotation` in the pose frame at angle 0; the [`pose`](MeleeSwing::pose)
-/// moves that frame relative to the attacker's world transform.
+/// moves that frame relative to the attacker's world transform. Under a
+/// [`socket`](MeleePose::Socket) pose the frame is the joint's, so `offset` and `rotation` are in
+/// the joint frame.
 ///
 /// ```yaml
 /// MeleeSwing:
@@ -72,6 +74,7 @@ impl MeleeSwing {
     pub fn duration_ticks(&self) -> u32 {
         match &self.pose {
             MeleePose::Arc(arc) => arc.ticks,
+            MeleePose::Socket(socket) => socket.ticks,
         }
     }
 }
@@ -86,6 +89,24 @@ pub enum MeleePose {
     /// A hand-authored arc: the frame turns about `axis` through `pivot`, from `from_deg` to
     /// `to_deg`, linearly over `ticks`.
     Arc(MeleeArc),
+    /// A skin joint's clip pose: the frame follows `joint` of the `skin` entity's animated
+    /// skeleton, sampled in the sim at every sub-step, for `ticks`.
+    Socket(MeleeSocket),
+}
+
+/// A swing frame that follows a skin joint's clip pose.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct MeleeSocket {
+    /// The entity whose skin carries the joint, normally the attacker's mesh child (default:
+    /// the attacker itself).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<ludion_ecs::EntityRefSchema>")]
+    pub skin: Option<EntityId>,
+    /// The joint's name in the skin's skeleton.
+    pub joint: String,
+    /// The swing's length in ticks (at least 1); the game picks the clip window it covers.
+    pub ticks: u32,
 }
 
 /// A hand-authored swing arc in the attacker's local space.
@@ -171,8 +192,8 @@ pub struct MeleeHit {
 const SWEEPABLE_SHAPES: [&str; 4] = ["sphere", "box", "capsule", "cylinder"];
 
 impl SemanticValidate for MeleeSwing {
-    /// `L1762` for an unsweepable shape, a non-finite number, a zero arc axis, `ticks: 0` or an
-    /// empty layer name, each at its JSON Pointer.
+    /// `L1762` for an unsweepable shape, a non-finite number, a zero arc axis, `ticks: 0`, an
+    /// empty socket joint or an empty layer name, each at its JSON Pointer.
     fn validate_semantics(value: &Value) -> Vec<Diagnostic> {
         let mut out = Vec::new();
         if let Some(kind) = value
@@ -209,6 +230,22 @@ impl SemanticValidate for MeleeSwing {
                     "MeleeSwing arc `axis` is zero".to_string(),
                     "/pose/arc/axis".to_string(),
                     "give the axis a non-zero direction, e.g. [0, 1, 0]",
+                ));
+            }
+        }
+        if let Some(socket) = value.get("pose").and_then(|pose| pose.get("socket")) {
+            if socket.get("ticks").and_then(Value::as_u64) == Some(0) {
+                out.push(melee_swing_invalid(
+                    "MeleeSwing socket `ticks` is 0".to_string(),
+                    "/pose/socket/ticks".to_string(),
+                    "give the socket swing 1 or more ticks",
+                ));
+            }
+            if socket.get("joint").and_then(Value::as_str) == Some("") {
+                out.push(melee_swing_invalid(
+                    "MeleeSwing socket `joint` is empty".to_string(),
+                    "/pose/socket/joint".to_string(),
+                    "name a joint of the skin's skeleton, e.g. `hand_r`",
                 ));
             }
         }
@@ -295,7 +332,9 @@ mod tests {
         assert!(paths(&valid()).is_empty());
         let swing: MeleeSwing = serde_json::from_value(valid()).unwrap();
         assert_eq!(swing.duration_ticks(), 6);
-        let MeleePose::Arc(arc) = &swing.pose;
+        let MeleePose::Arc(arc) = &swing.pose else {
+            panic!("an arc pose");
+        };
         assert_eq!(arc.axis, [0.0, 1.0, 0.0]);
         assert_eq!(arc.pivot, [0.0, 0.0, 0.0]);
     }
@@ -362,6 +401,38 @@ mod tests {
         let mut found = paths(&value);
         found.sort();
         assert_eq!(found, ["/pose/arc/axis", "/pose/arc/ticks"]);
+    }
+
+    fn socket() -> Value {
+        let mut value = valid();
+        value["pose"] = json!({ "socket": { "joint": "lower_arm_l", "ticks": 4 } });
+        value
+    }
+
+    #[test]
+    fn a_valid_socket_passes_and_omits_a_default_skin() {
+        assert!(paths(&socket()).is_empty());
+        let swing: MeleeSwing = serde_json::from_value(socket()).unwrap();
+        assert_eq!(swing.duration_ticks(), 4);
+        let MeleePose::Socket(socket) = &swing.pose else {
+            panic!("a socket pose");
+        };
+        assert_eq!(socket.skin, None);
+        assert_eq!(socket.joint, "lower_arm_l");
+        let value = serde_json::to_value(&swing).unwrap();
+        assert!(value["pose"]["socket"].get("skin").is_none());
+        let back: MeleeSwing = serde_json::from_value(value).unwrap();
+        assert_eq!(back, swing);
+    }
+
+    #[test]
+    fn zero_socket_ticks_and_an_empty_joint_are_rejected() {
+        let mut value = socket();
+        value["pose"]["socket"]["ticks"] = json!(0);
+        value["pose"]["socket"]["joint"] = json!("");
+        let mut found = paths(&value);
+        found.sort();
+        assert_eq!(found, ["/pose/socket/joint", "/pose/socket/ticks"]);
     }
 
     #[test]

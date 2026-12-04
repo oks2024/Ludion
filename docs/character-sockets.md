@@ -27,7 +27,9 @@ document, clips and `crossfade` are owned by `ludion docs character-animation`; 
   the crossfade, the held tick of `hold` and any `SkinBone` followers — and the child's descendants ride on it.
   The sim reads the rest pose from the skin's committed mesh document under the project root; without it
   (an engine with no root, or a missing mesh) the child composes as a plain `Parent`, so its sim results
-  and hashes differ.
+  and hashes differ. One exception: a `MeleeSwing` with `pose: socket:` reads the joint's **clip** pose in
+  the sim (`hold` and `SkinBone` followers ignored), which makes that clip's timing sim input
+  (`ludion docs melee-hit-shapes`).
 - A voxel assembly is a socket parent too, `joint` naming a part (frame = its pivot; sim reads use its rest
   frame, the draw its animated pose): `ludion docs voxel-assemblies` §Sockets on parts.
 - Under present interpolation the socket child and its subtree take the skin's blend key, so the prop
@@ -49,4 +51,4 @@ document, clips and `crossfade` are owned by `ludion docs character-animation`; 
 - `ludion docs animation-events` — `AnimationEvents` and stepped playback.
 - `ludion docs hierarchy` — `Parent` and `ParentJoint` rules.
 - `ludion docs voxel-assemblies` — sockets on a voxel assembly's parts.
-- `ludion docs melee-hit-shapes` — melee sweeps follow a hand-authored arc, not the drawn joint.
+- `ludion docs melee-hit-shapes` — melee sweeps along a hand-authored arc or a joint's clip pose (`socket`).

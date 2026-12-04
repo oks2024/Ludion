@@ -28,9 +28,15 @@ blade is, and sim reads see the rest pose, not the drawn one.
    a swing after `melee_step` and inserts a new one before the next would otherwise continue the old
    state: `MeleeSwing.started` is an engine-written flag (serialized only when true) that
    `melee_step` sets on first sight. A fresh component (`started: false`) always restarts, even
-   under the same id; a clone of the running one continues.
-4. **The sweep follows the rotation by bounded sub-stepping.** Each tick sweeps the pose from its
-   value last tick to this tick: the attacker frame is interpolated (translation lerp, rotation
+   under the same id; a clone of the running one continues. Swing time is anchored at the
+   insertion tick `N`, for arcs and sockets alike: that tick sweeps no swing time (`s0 = s1 = 0`),
+   only an overlap test at pose(0) when the clock advances, which strikes what the shape starts
+   inside. A swing therefore covers gameplay instants `[N, N + ticks]`, aligned with a clip started
+   on the same tick; an arc's motion runs on ticks `N + 1 … N + ticks`. A fresh swing on a held
+   tick does nothing; its first advancing tick sweeps from pose(0).
+4. **The sweep follows the rotation by bounded sub-stepping.** Each tick after the insertion tick
+   sweeps swing time `s0 → min(s0 + advance, ticks)`, the pose from its value last tick to this
+   tick: the attacker frame is interpolated (translation lerp, rotation
    slerp at a constant angular rate, written component-wise over `ludion_core::math`; nlerp's rate
    peaks mid-interval and would break the bound below under large turns) and composed with the pose source at the interpolated swing time. The tick is split into
    `N` sub-steps; each casts the shape along the straight chord between consecutive sub-poses at the
@@ -50,12 +56,12 @@ blade is, and sim reads see the rest pose, not the drawn one.
    matching the query default. No second filter vocabulary.
 8. **Shapes:** sphere, box, capsule, cylinder — each has a thickness the step rule can use. Compound,
    convex, mesh and in-plane shapes are refused at document time.
-9. **Pose source: hand-authored arcs, plus an opt-in socket that follows a clip joint — provisional,
-   owner to confirm.** The first source is `MeleePose::Arc`: from/to angle, duration in ticks, an
-   attacker-local axis and pivot, the shape's offset and rotation at angle zero. A socket source
-   sampled sim-side from a clip would make clip retiming a replay-moving change and needs an
-   exception to the rest-pose rule for sim reads; it joins as a second `MeleePose` variant feeding the
-   same sweep.
+9. **Pose source: hand-authored arcs, plus an opt-in socket that follows a clip joint — the socket
+   has shipped; the owner's confirmation is still owed.** The first source is `MeleePose::Arc`:
+   from/to angle, duration in ticks, an attacker-local axis and pivot, the shape's offset and
+   rotation at angle zero. The socket, `MeleePose::Socket` (decision 13), samples a clip sim-side:
+   clip retiming becomes a replay-moving change, and the socket is the one exception to the
+   rest-pose rule for sim reads. It feeds the same sweep.
 10. **Gameplay time.** Swing time advances by `game_dt / dt` ticks: a held game clock freezes swings,
     a time scale slows them.
 11. **Sequential first.** Attackers sweep in ascending entity order on one thread; a fan-out over
@@ -67,6 +73,31 @@ blade is, and sim reads see the rest pose, not the drawn one.
     schedule that never ran `melee_step` warns once; a sweep held to the sub-step cap warns once per
     swing. "Once per swing" means once per start: the warning keys carry the frame the swing started
     on, so a fresh swing re-inserted under the same id warns again.
+13. **The socket pose source.** `MeleePose::Socket { skin, joint, ticks }`: `skin` defaults to the
+    attacker, `ticks` is the swing's length (the game picks the clip window), and the swing's
+    `offset`/`rotation` sit in the joint frame. At swing time `s` the local pose is
+    `rel ∘ joint_model(instant(s)) ∘ (offset, rotation)`. `rel` is the skin's world pose in the
+    attacker frame at this tick, or the attacker's scale alone when the skin is the attacker. The skin
+    is taken as rigid on the attacker within a tick. `joint_model` composes the chain from the root in
+    scalar `f64` and narrows once, so it is bit-exact across architectures. Every joint takes the
+    channels the render path samples: clip or blend, crossfade, `AnimationLayers`, through one shared
+    per-joint sampler. A joint nothing samples takes its rest. `hold` is not applied and `SkinBone`
+    followers are ignored, because both are presentation. Each sub-step maps its swing time to the
+    exact gameplay instant `game_instant − round((s0 + advance − s) · 65536)` Q16 (`s0` on the
+    insertion tick, so `instant(0)` is this tick's). It does not lerp the
+    tick-end poses, because a clip can turn about 90° in one tick. The step rule's `B` has no closed form
+    here: it is estimated from the world pose at 8 equal steps (`Σ|Δcentre| + bound_r · Σ φ`). A clip
+    that curves sharply between probes can therefore exceed the half-thickness bound; the docs'
+    Gotchas say so. A dead or untransformed skin, no skinned mesh, a voxel assembly or an unknown joint
+    (help: the nearest joint) reuses `L4394`, once per start of a swing. Each arises when the rig
+    resolves, before the sweep: once per attacker per tick, one `SkinRests` lock, the joint lookup
+    and the root-first chain; every sub-step then samples that rig with no lookup, lock or
+    allocation. Document time adds only `ticks: 0` and an empty `joint` to `L1762`. The pose reads
+    record `&Animation`, `&AnimationLayers` and `&BlendClock`, which a game declares. A blend's phase
+    is read relative to the instant its `BlendClock` stands at, by the signed time from it: extract
+    reads after a step, where the clock stands at the floor tick; the sim reads inside the tick,
+    where `blend_clocks` has already advanced it to this tick's instant, so a sub-step extrapolates
+    backward at the tick's rate. The order is pinned: `blend_clocks` runs **before** `melee_step`.
 
 ## Phasing
 
@@ -74,9 +105,11 @@ blade is, and sim reads see the rest pose, not the drawn one.
   tunnelling, once per swing, order, filtering, thread invariance, snapshot/restore and lifecycle.
 - **02 — Docs and example:** a `ludion docs` topic, a runnable example, the prelude export.
 - **03 — Scale:** a bench of many fighters swinging at once; the external game's scenario test.
-- **Later, on the owner's word:** the socket pose source (decision 9).
+- **04 — Socket pose:** the socket pose source (decisions 9 and 13).
 
 ## Status
 
 - **01 core** — MeleeSwing/MeleeSwingState, the arc pose, melee_step's sub-stepped sweep, L1762/L4394; tests for tunnelling, once per swing, order, layers, 1/2/8 threads, restore, held clock.
 - **02 docs and example** — `ludion docs melee-hit-shapes`, `examples/melee_arc.rs`, the facade smoke test, the prelude export, `L1763` for a `MeleeSwing` with no `melee_step`; a world with no physics yet sweeps empty instead of reporting `L4394`.
+- **04 socket pose** — `MeleePose::Socket`, the sim joint read (`f64` chain, exact instant per sub-step, no `hold`), the 8-probe step estimate, socket misses on `L4394`, `L1762` for `ticks: 0` and an empty joint; render's per-joint sampler factored out and shared; tests for the draw cross-check, tunnelling, 1/2/8 threads, restore, retimed clip, `hold` and a held clock, misses and the drift gate; component schemas re-blessed (protocol hash unchanged). Leftovers: no cheaper distant-crowd animation path (request 0012 parked; every skinned instance is sampled every extract); no document-time check of the socket joint.
+- **05 review fixes** — the blend phase reference (`clock_at`, a signed fraction; continuous socket poses across ticks on a blend with an override layer), swing time anchored at the insertion tick for arcs and sockets (decisions 3, 4: an arc's motion now starts and finishes one tick later; the pose(0) overlap strikes what it starts inside), the socket rig resolved once per attacker per tick, the pinned `blend_clocks` → `melee_step` order, docs Gotchas for phantom chords and `asset.reload`; render unchanged. Leftover: `asset.reload` does not invalidate the sim's clip and skin cache (`SkinRests`), so a socket reads the old clip until the world is rebuilt. No lint or warning yet when `melee_step` is scheduled before `blend_clocks`.

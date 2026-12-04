@@ -9,12 +9,14 @@
 
 use ludion_core::codes::code;
 use ludion_core::ids::EntityId;
-use ludion_core::time::GameClock;
+use ludion_core::math::Trs;
+use ludion_core::time::{GameClock, SimTime, TickRate};
 use ludion_ecs::{SystemCtx, World};
 use ludion_engine::diagnostics::Diagnostics;
 use ludion_engine::{
-    Engine, EngineBuilder, MeleeArc, MeleePose, MeleeSwing, MeleeSwingState, Name, Transform,
-    melee_step,
+    Animation, AnimationLayers, BlendClock, Engine, EngineBuilder, MeleeArc, MeleePose,
+    MeleeSocket, MeleeSwing, MeleeSwingState, Mesh, Name, PrefabInstance, Transform, blend_clocks,
+    melee_step, posed_joint_world, sim_posed_joint_probe,
 };
 use ludion_physics::LayerSet;
 use ludion_protocol::command::{EngineRestoreParams, SimStepParams};
@@ -23,6 +25,7 @@ use ludion_spatial::Shape;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::path::{Path, PathBuf};
 
 /// The swing a game would start, and when: `start` inserts it, `restart` bumps its id, `stop`
 /// removes it, `reinsert` removes it after `melee_step` and inserts a fresh copy the next tick,
@@ -124,7 +127,12 @@ fn read_hits(world: &mut World, ctx: &SystemCtx) {
 }
 
 fn builder() -> EngineBuilder {
-    Engine::builder()
+    builder_reading(false)
+}
+
+/// The test schedule; `socket_reads` adds the pose reads a socket swing on a character makes.
+fn builder_reading(socket_reads: bool) -> EngineBuilder {
+    let builder = Engine::builder()
         .components(|reg| {
             reg.register::<SwingOrder>("SwingOrder")?;
             reg.register::<HitLog>("HitLog")?;
@@ -139,7 +147,16 @@ fn builder() -> EngineBuilder {
         .query::<(&MeleeSwing,)>()
         .query::<(&mut MeleeSwing,)>()
         .query::<(&mut MeleeSwingState,)>()
-        .query::<(&Transform,)>()
+        .query::<(&Transform,)>();
+    let builder = if socket_reads {
+        builder
+            .query::<(&Animation,)>()
+            .query::<(&AnimationLayers,)>()
+            .query::<(&BlendClock,)>()
+    } else {
+        builder
+    };
+    builder
         .system("remove_swing", remove_swing)
         .query::<(&SwingOrder,)>()
         .query::<(&mut MeleeSwing,)>()
@@ -411,16 +428,21 @@ fn an_unknown_layer_reports_l4394_once_and_strikes_nothing() {
 
 #[test]
 fn a_swing_started_before_physics_strikes_later_targets_without_a_fault() {
-    // Tick 0 sweeps -90..-45 before physics has stepped: `early` is never seen, `late` is.
+    // Tick 0's pose(0) overlap runs before physics has stepped, so `early`, which the blade starts
+    // inside, is first seen on tick 1's sweep from that pose; `late` follows.
     let targets = [
-        sphere("early", on_arc(-70.0), 0.1, None),
+        sphere("early", on_arc(-90.0), 0.1, None),
         sphere("late", on_arc(20.0), 0.1, None),
     ];
     let mut at_zero = order(blade(-90.0, 90.0, 4));
     at_zero.start = 0;
     let mut engine = engine_with(&targets, at_zero);
     run(&mut engine, 8);
-    assert_eq!(struck(&engine), [index(&engine, "late")]);
+    assert_eq!(
+        struck(&engine),
+        [index(&engine, "early"), index(&engine, "late")]
+    );
+    assert_eq!(log(&engine)[0].frame, 1, "{:?}", log(&engine));
     assert!(!state(&engine).unwrap().faulted);
     let failed = engine
         .world()
@@ -935,5 +957,674 @@ fn a_struck_ref_follows_its_target_through_scene_save_and_load() {
     let foe_after = named(fresh.world(), "foe");
     assert_ne!(foe_after, foe_before, "the reload moved the target");
     assert_eq!(state(&fresh).unwrap().struck[0].entity, Some(foe_after));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+// ---- Socket swings: a shape riding a skin joint's clip pose ----
+
+const SOCKET_JOINT: &str = "lower_arm_l";
+
+fn gallery() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/gallery")
+}
+
+/// A scratch copy of the gallery mannequin and a voxel figure; `spin_speed` retimes `spin`.
+fn socket_project(name: &str, spin_speed: Option<f32>) -> PathBuf {
+    let dir =
+        std::env::temp_dir().join(format!("ludion-melee-socket-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for sub in ["characters", "meshes", "clips", "voxels/parts"] {
+        std::fs::create_dir_all(dir.join(sub)).unwrap();
+    }
+    for file in [
+        "characters/mannequin.assembly.yaml",
+        "meshes/skin-mannequin.mesh.yaml",
+        "clips/idle.anim.yaml",
+        "clips/jump.anim.yaml",
+        "clips/run.anim.yaml",
+        "clips/spin.anim.yaml",
+        "voxels/figure.assembly.yaml",
+        "voxels/parts/torso.part.yaml",
+        "voxels/parts/head.part.yaml",
+        "voxels/parts/arm.part.yaml",
+    ] {
+        std::fs::copy(gallery().join(file), dir.join(file)).unwrap();
+    }
+    if let Some(speed) = spin_speed {
+        let path = dir.join("characters/mannequin.assembly.yaml");
+        let text = std::fs::read_to_string(&path).unwrap();
+        let from = "  spin: \"../clips/spin.anim.yaml\"";
+        assert!(text.contains(from), "the mannequin binds spin plainly");
+        let to = format!("  spin:\n    clip: \"../clips/spin.anim.yaml\"\n    speed: {speed:?}");
+        std::fs::write(&path, text.replace(from, &to)).unwrap();
+    }
+    dir
+}
+
+/// The mannequin as the attacker at the origin, playing `spin` (with `animation_extra` lines),
+/// plus `targets`.
+fn socket_scene(animation_extra: &str, targets: &[String]) -> String {
+    let mut text = format!(
+        "format: 1
+seed: 3
+physics:
+  space: free
+entities:
+  - name: attacker
+    components:
+      Transform: {{}}
+      Mesh:
+        shape:
+          assembly: characters/mannequin.assembly.yaml
+      Animation:
+        clip: spin
+{animation_extra}"
+    );
+    for target in targets {
+        text.push_str(target);
+    }
+    text
+}
+
+/// A small sphere riding `joint`, over `ticks`.
+fn socket_swing(joint: &str, skin: Option<EntityId>, ticks: u32) -> MeleeSwing {
+    MeleeSwing {
+        swing: 1,
+        shape: Shape::Sphere { radius: 0.02 },
+        offset: [0.0; 3],
+        rotation: [0.0; 3],
+        pose: MeleePose::Socket(MeleeSocket {
+            skin,
+            joint: joint.to_string(),
+            ticks,
+        }),
+        include: LayerSet::default(),
+        ignore: LayerSet::default(),
+        sensors: false,
+        started: false,
+    }
+}
+
+fn socket_engine(root: &Path, scene: &str, order: SwingOrder) -> Engine {
+    let mut engine = builder_reading(true)
+        .project_root(root)
+        .build()
+        .expect("boots");
+    engine.load_inline_scene(scene).unwrap();
+    let attacker = named(engine.world(), "attacker");
+    engine.world_mut().insert(attacker, order).unwrap();
+    engine
+}
+
+fn at(tick: u64) -> SimTime {
+    SimTime::from_ticks(tick, TickRate::DEFAULT)
+}
+
+/// The joint's world position at whole tick `tick`, as the sim reads it (the skin sits at the
+/// origin, unrotated).
+fn joint_at(engine: &Engine, tick: u64) -> [f32; 3] {
+    let skin = named(engine.world(), "attacker");
+    sim_posed_joint_probe(engine.world(), skin, SOCKET_JOINT, at(tick), at(tick))
+        .expect("the joint resolves")
+        .translation
+}
+
+fn midpoint(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [0, 1, 2].map(|i| 0.5 * (a[i] + b[i]))
+}
+
+fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
+    let d = [0, 1, 2].map(|i| a[i] - b[i]);
+    (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
+}
+
+/// Target spheres (radius 0.02) at the chord midpoints of the joint's whole-tick positions
+/// `(k, k + 1)`, for each `k` in `ticks`.
+fn socket_targets(root: &Path, ticks: &[u64]) -> (Vec<String>, Vec<[f32; 3]>) {
+    let probe = socket_engine(
+        root,
+        &socket_scene("", &[]),
+        order(socket_swing(SOCKET_JOINT, None, 20)),
+    );
+    let spots: Vec<[f32; 3]> = ticks
+        .iter()
+        .map(|&k| midpoint(joint_at(&probe, k), joint_at(&probe, k + 1)))
+        .collect();
+    let targets = spots
+        .iter()
+        .enumerate()
+        .map(|(i, &spot)| sphere(&format!("t{i}"), spot, 0.02, None))
+        .collect();
+    (targets, spots)
+}
+
+#[test]
+fn the_sim_joint_read_matches_the_drawn_joint() {
+    let root = socket_project("read", None);
+    let engine = socket_engine(
+        &root,
+        &socket_scene("        hold: 1\n", &[]),
+        order(socket_swing(SOCKET_JOINT, None, 20)),
+    );
+    let skin = named(engine.world(), "attacker");
+    for tick in [0, 5, 8, 9, 13, 20, 30] {
+        let sim =
+            sim_posed_joint_probe(engine.world(), skin, SOCKET_JOINT, at(tick), at(tick)).unwrap();
+        let drawn = posed_joint_world(engine.world(), skin, SOCKET_JOINT, at(tick))
+            .unwrap()
+            .unwrap()
+            .trs;
+        for i in 0..3 {
+            assert!(
+                (sim.translation[i] - drawn.translation[i]).abs() < 1e-4,
+                "tick {tick}: {sim:?} vs {drawn:?}"
+            );
+        }
+        let dot: f32 = (0..4).map(|i| sim.rotation[i] * drawn.rotation[i]).sum();
+        assert!(
+            (dot.abs() - 1.0).abs() < 1e-4,
+            "tick {tick}: {sim:?} vs {drawn:?}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_target_between_a_sockets_tick_poses_is_struck_once_mid_sweep() {
+    let root = socket_project("tunnel", None);
+    let (targets, spots) = socket_targets(&root, &[8]);
+    let mut engine = socket_engine(
+        &root,
+        &socket_scene("", &targets),
+        order(socket_swing(SOCKET_JOINT, None, 20)),
+    );
+    // No whole-tick pose overlaps it: only the swept path between ticks 8 and 9 reaches it.
+    for tick in 0..40 {
+        assert!(
+            distance(joint_at(&engine, tick), spots[0]) > 0.045,
+            "the pose at tick {tick} overlaps"
+        );
+    }
+    run(&mut engine, START + 22);
+    let hits = log(&engine);
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    assert_eq!(hits[0].entity, index(&engine, "t0"));
+    assert!(
+        hits[0].fraction > 0.0 && hits[0].fraction < 1.0,
+        "{:?}",
+        hits[0]
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Four targets along the spin's path, struck over several ticks.
+fn socket_spread(root: &Path) -> (Vec<String>, SwingOrder) {
+    let (targets, _) = socket_targets(root, &[5, 8, 11, 14]);
+    (targets, order(socket_swing(SOCKET_JOINT, None, 20)))
+}
+
+#[test]
+fn socket_hash_traces_are_identical_at_1_2_8_threads() {
+    let root = socket_project("threads", None);
+    let traces: Vec<(Vec<u64>, Vec<Logged>)> = [1, 2, 8]
+        .into_iter()
+        .map(|n| {
+            ludion_core::par::with_threads(n, || {
+                let (targets, swing_order) = socket_spread(&root);
+                let mut engine = socket_engine(&root, &socket_scene("", &targets), swing_order);
+                let hashes = trace(&mut engine, START + 22);
+                (hashes, log(&engine))
+            })
+        })
+        .collect();
+    assert_eq!(
+        traces[0].1.len(),
+        4,
+        "every target struck: {:?}",
+        traces[0].1
+    );
+    assert_eq!(traces[0], traces[1], "1 vs 2 threads");
+    assert_eq!(traces[0], traces[2], "1 vs 8 threads");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_restore_mid_socket_swing_continues_the_same_trace_without_re_reporting() {
+    let root = socket_project("restore", None);
+    let (targets, swing_order) = socket_spread(&root);
+    let scene = socket_scene("", &targets);
+    let mut straight = socket_engine(&root, &scene, swing_order.clone());
+    let whole = trace(&mut straight, START + 22);
+
+    let mut first = socket_engine(&root, &scene, swing_order);
+    let split = START as usize + 7;
+    let head = trace(&mut first, split as u64);
+    assert_eq!(head, whole[..split]);
+    let before = log(&first);
+    assert!(
+        !before.is_empty() && before.len() < 4,
+        "mid-swing: {before:?}"
+    );
+    let snapshot = snapshot_of(&mut first);
+
+    let mut restored = builder_reading(true)
+        .project_root(&root)
+        .build()
+        .expect("boots");
+    restored
+        .execute(Command::EngineRestore(EngineRestoreParams { snapshot }))
+        .expect("restores");
+    let tail = trace(&mut restored, (whole.len() - split) as u64);
+    assert_eq!(tail, whole[split..], "the restored run matches");
+    assert_eq!(log(&restored), log(&straight));
+    let mut entities = struck(&restored);
+    entities.sort_unstable();
+    entities.dedup();
+    assert_eq!(entities.len(), 4, "no target re-reported");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn retiming_the_followed_clip_moves_the_hash() {
+    let plain = socket_project("plain", None);
+    let retimed = socket_project("retimed", Some(1.5));
+    let (targets, swing_order) = socket_spread(&plain);
+    let run_in = |root: &Path| {
+        let mut engine = socket_engine(root, &socket_scene("", &targets), swing_order.clone());
+        let hashes = trace(&mut engine, START + 22);
+        (hashes, log(&engine))
+    };
+    let (plain_hashes, plain_log) = run_in(&plain);
+    let (retimed_hashes, retimed_log) = run_in(&retimed);
+    assert!(!plain_log.is_empty() && !retimed_log.is_empty());
+    assert_ne!(plain_log, retimed_log, "the hits follow the clip's timing");
+    assert_ne!(
+        plain_hashes, retimed_hashes,
+        "clip timing is sim input for a socket swing"
+    );
+    let _ = std::fs::remove_dir_all(&plain);
+    let _ = std::fs::remove_dir_all(&retimed);
+}
+
+#[test]
+fn hold_is_ignored_and_a_held_clock_freezes_a_socket_swing() {
+    let root = socket_project("hold", None);
+    let (targets, swing_order) = socket_spread(&root);
+    let hits_with = |extra: &str, swing_order: SwingOrder| {
+        let mut engine = socket_engine(&root, &socket_scene(extra, &targets), swing_order);
+        let elapsed: Vec<f32> = (0..START + 25)
+            .map(|_| {
+                engine.advance_live();
+                state(&engine).map_or(0.0, |s| s.elapsed)
+            })
+            .collect();
+        (log(&engine), elapsed)
+    };
+    let (stepped, _) = hits_with("        hold: 5\n", swing_order.clone());
+    let (smooth, free) = hits_with("        hold: 1\n", swing_order.clone());
+    assert_eq!(smooth.len(), 4, "{smooth:?}");
+    assert_eq!(
+        stepped, smooth,
+        "the sim samples the exact instant, never the hold grid"
+    );
+
+    let mut held_order = swing_order;
+    held_order.hold_from = START + 2;
+    held_order.hold_to = START + 5;
+    let (held_hits, held) = hits_with("", held_order);
+    let frozen = held
+        .windows(2)
+        .filter(|w| w[0] == w[1] && w[0] > 0.0 && w[0] < 20.0)
+        .count();
+    assert_eq!(frozen, 3, "three held ticks: {held:?}");
+    let finished_at = |trace: &[f32]| trace.iter().position(|&e| e == 20.0).unwrap();
+    assert_eq!(
+        finished_at(&held),
+        finished_at(&free) + 3,
+        "{free:?} {held:?}"
+    );
+    let shape = |hits: &[Logged]| {
+        hits.iter()
+            .map(|h| (h.entity, h.fraction))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        shape(&held_hits),
+        shape(&smooth),
+        "the frozen clip resumes on the same path"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn socket_misses_report_l4394_once_and_strike_nothing() {
+    let root = socket_project("misses", None);
+    let (targets, _) = socket_targets(&root, &[5, 8, 11, 14]);
+    let bare = "  - name: bare
+    components:
+      Transform: {}
+"
+    .to_string();
+    let figure = "  - name: figure
+    components:
+      Transform: {}
+      Mesh:
+        shape:
+          assembly: voxels/figure.assembly.yaml
+"
+    .to_string();
+    let mut all = targets.clone();
+    all.push(bare);
+    all.push(figure);
+    let scene = socket_scene("", &all);
+    for case in ["unknown joint", "no mesh", "voxel assembly", "dead skin"] {
+        let probe = socket_engine(&root, &scene, order(socket_swing(SOCKET_JOINT, None, 20)));
+        let swing = match case {
+            "unknown joint" => socket_swing("lower_arm_k", None, 20),
+            "no mesh" => socket_swing(SOCKET_JOINT, Some(named(probe.world(), "bare")), 20),
+            "voxel assembly" => socket_swing("arm_l", Some(named(probe.world(), "figure")), 20),
+            _ => socket_swing(SOCKET_JOINT, Some(EntityId::new(999, 0)), 20),
+        };
+        let mut engine = socket_engine(&root, &scene, order(swing));
+        run(&mut engine, START + 22);
+        assert!(log(&engine).is_empty(), "{case}: {:?}", log(&engine));
+        let failed = reported(&engine, code::MELEE_SWEEP_FAILED);
+        assert_eq!(failed.len(), 1, "{case}: {failed:?}");
+        assert!(failed[0].ends_with("/socket"), "{case}: {failed:?}");
+        let state = state(&engine).unwrap();
+        assert!(state.faulted, "{case}");
+        assert!(
+            state.finished(20),
+            "{case}: a faulted swing still runs its course"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn the_socket_reads_pass_the_drift_gate_when_declared() {
+    let root = socket_project("drift", None);
+    let (targets, swing_order) = socket_spread(&root);
+    let mut engine = socket_engine(&root, &socket_scene("", &targets), swing_order);
+    let report = ludion_engine::check_query_drift_with(&mut engine, |e| {
+        e.execute(Command::SimStep(SimStepParams {
+            ticks: START + 8,
+            hash: false,
+        }))
+        .map(|_| ())
+    })
+    .unwrap();
+    assert!(report.is_clean(), "{report}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+// ---- Swing time anchored at the insertion tick ----
+
+#[test]
+fn a_target_inside_the_arcs_first_pose_is_struck_on_the_insertion_tick() {
+    let targets = [sphere("start", on_arc(-90.0), 0.1, None)];
+    let mut engine = engine_with(&targets, order(blade(-90.0, 90.0, 6)));
+    run(&mut engine, START + 1);
+    let hits = log(&engine);
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    assert_eq!(hits[0].entity, index(&engine, "start"));
+    assert_eq!(hits[0].frame, START, "the insertion tick");
+    assert_eq!(hits[0].fraction, 0.0, "the overlap at pose(0)");
+    assert_eq!(state(&engine).unwrap().elapsed, 0.0);
+}
+
+/// Inserts `spin` from this tick and the order's swing together, on the order's `start` frame.
+fn start_clip_and_swing(world: &mut World, ctx: &SystemCtx) {
+    let frame = ctx.frame.as_u64();
+    for (id, order) in orders(world) {
+        if frame == order.start {
+            let clip = Animation {
+                clip: "spin".to_string(),
+                started: ctx.game_frame,
+                ..Animation::default()
+            };
+            world.insert(id, clip).unwrap();
+            world.insert(id, order.swing.clone()).unwrap();
+        }
+    }
+}
+
+/// A socket game: `blend_clocks` before `melee_step`, swings started by `start_swing`, or with
+/// their clip by [`start_clip_and_swing`] when `with_clip`.
+fn clocked_builder(root: &Path, with_clip: bool) -> EngineBuilder {
+    let builder = Engine::builder().project_root(root).components(|reg| {
+        reg.register::<SwingOrder>("SwingOrder")?;
+        reg.register::<HitLog>("HitLog")?;
+        Ok(())
+    });
+    let builder = if with_clip {
+        builder
+            .system("start_clip_and_swing", start_clip_and_swing)
+            .query::<(&SwingOrder,)>()
+            .query::<(&mut Animation,)>()
+            .query::<(&mut MeleeSwing,)>()
+    } else {
+        builder
+            .system("start_swing", start_swing)
+            .query::<(&SwingOrder,)>()
+            .query::<(&mut MeleeSwing,)>()
+    };
+    builder
+        .system("blend_clocks", blend_clocks)
+        .query::<(&Animation, &Mesh)>()
+        .query::<(&Animation, &PrefabInstance)>()
+        .query::<(&mut BlendClock,)>()
+        .system("melee_step", melee_step)
+        .query::<(&MeleeSwing,)>()
+        .query::<(&mut MeleeSwing,)>()
+        .query::<(&mut MeleeSwingState,)>()
+        .query::<(&Transform,)>()
+        .query::<(&Animation,)>()
+        .query::<(&AnimationLayers,)>()
+        .query::<(&BlendClock,)>()
+        .system("read_hits", read_hits)
+        .query::<(&MeleeSwingState,)>()
+        .query::<(&HitLog,)>()
+        .query::<(&mut HitLog,)>()
+}
+
+/// The mannequin with a `locomotion` blend and an `arm` mask from the left upper arm down.
+const FIGHTER: &str = "\
+format: 1
+kind: assembly
+name: fighter
+mesh: \"../meshes/skin-mannequin.mesh.yaml\"
+clips:
+  idle:
+    clip: \"../clips/idle.anim.yaml\"
+    events:
+      - t: 0.5
+        name: foot_l
+  walk:
+    clip: \"../clips/run.anim.yaml\"
+    speed: 0.6
+    events:
+      - t: 0.2
+        name: foot_l
+  run:
+    clip: \"../clips/run.anim.yaml\"
+    speed: 1.2
+    events:
+      - t: 0.2
+        name: foot_l
+  spin: \"../clips/spin.anim.yaml\"
+blends:
+  locomotion:
+    sync: foot_l
+    points:
+      - clip: idle
+        at: 0.0
+      - clip: walk
+        at: 2.0
+      - clip: run
+        at: 5.0
+masks:
+  arm:
+    joints:
+      - upper_arm_l
+    descendants: true
+";
+
+const FIGHTER_SCENE: &str = "format: 1
+seed: 3
+physics:
+  space: free
+entities:
+  - name: attacker
+    components:
+      Transform: {}
+      Mesh:
+        shape:
+          assembly: characters/fighter.assembly.yaml
+      Animation:
+        clip: locomotion
+        params:
+          - 3.0
+          - 0.0
+      AnimationLayers:
+        layers:
+          - name: swing
+            clip: spin
+            mask: arm
+            weight: 0.6
+";
+
+fn close_trs(a: &Trs, b: &Trs, tolerance: f32) -> bool {
+    let dot: f32 = (0..4).map(|i| a.rotation[i] * b.rotation[i]).sum();
+    (0..3).all(|i| (a.translation[i] - b.translation[i]).abs() < tolerance)
+        && (dot.abs() - 1.0).abs() < tolerance
+}
+
+#[test]
+fn a_socket_pose_is_continuous_across_ticks_on_a_blend_with_a_layer() {
+    let root = socket_project("blend", None);
+    std::fs::write(root.join("characters/fighter.assembly.yaml"), FIGHTER).unwrap();
+    let mut engine = clocked_builder(&root, false).build().expect("boots");
+    engine.load_inline_scene(FIGHTER_SCENE).unwrap();
+    let skin = named(engine.world(), "attacker");
+    engine
+        .world_mut()
+        .insert(skin, order(socket_swing(SOCKET_JOINT, None, 20)))
+        .unwrap();
+    run(&mut engine, START + 2);
+    let mut moved = false;
+    for tick in START + 1..START + 4 {
+        // The phase stands at `tick`: tick's sweep ends here (u = 1)...
+        let end = sim_posed_joint_probe(engine.world(), skin, SOCKET_JOINT, at(tick), at(tick))
+            .expect("the joint resolves");
+        let drawn = posed_joint_world(engine.world(), skin, SOCKET_JOINT, at(tick))
+            .unwrap()
+            .unwrap()
+            .trs;
+        assert!(
+            close_trs(&end, &drawn, 1e-4),
+            "tick {tick}: {end:?} vs drawn {drawn:?}"
+        );
+        run(&mut engine, 1);
+        // ...and tick + 1's starts at the same instant (u = 0), its phase standing one tick on.
+        let start =
+            sim_posed_joint_probe(engine.world(), skin, SOCKET_JOINT, at(tick), at(tick + 1))
+                .expect("the joint resolves");
+        assert!(
+            close_trs(&start, &end, 1e-5),
+            "tick {tick}: {start:?} vs {end:?}"
+        );
+        let next = sim_posed_joint_probe(
+            engine.world(),
+            skin,
+            SOCKET_JOINT,
+            at(tick + 1),
+            at(tick + 1),
+        )
+        .unwrap();
+        moved |= !close_trs(&next, &end, 1e-3);
+    }
+    assert!(moved, "the blend and layer move the joint");
+    assert!(
+        engine.world().get::<BlendClock>(skin).unwrap().is_some(),
+        "the blend runs on its clock"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The scene of [`socket_scene`] with no `Animation`: the game starts the clip.
+fn clipless_socket_scene(targets: &[String]) -> String {
+    let mut text = String::from(
+        "format: 1
+seed: 3
+physics:
+  space: free
+entities:
+  - name: attacker
+    components:
+      Transform: {}
+      Mesh:
+        shape:
+          assembly: characters/mannequin.assembly.yaml
+",
+    );
+    for target in targets {
+        text.push_str(target);
+    }
+    text
+}
+
+#[test]
+fn a_swing_started_with_its_clip_sweeps_the_clips_first_and_last_ticks() {
+    const TICKS: u64 = 12;
+    let root = socket_project("together", None);
+    // Clip times are ticks since the clip started. `last` sits on the chord of the clip's last
+    // tick of motion; the first tick barely moves, so `first` sits just past its end pose, on the
+    // line from its start pose: only a sweep that advances reaches it.
+    let (mut targets, spots) = socket_targets(&root, &[TICKS - 1]);
+    let probe = socket_engine(
+        &root,
+        &socket_scene("", &[]),
+        order(socket_swing(SOCKET_JOINT, None, 20)),
+    );
+    for end in [TICKS - 1, TICKS] {
+        let gap = distance(joint_at(&probe, end), spots[0]);
+        assert!(gap > 0.045, "the pose at clip tick {end} overlaps ({gap})");
+    }
+    let (j0, j1) = (joint_at(&probe, 0), joint_at(&probe, 1));
+    let step = distance(j0, j1);
+    let first = [0, 1, 2].map(|i| j1[i] + (j1[i] - j0[i]) / step * 0.03);
+    assert!(
+        distance(j0, first) > 0.042,
+        "pose(0) reaches `first`: {step}"
+    );
+    targets.push(sphere("first", first, 0.02, None));
+    let mut engine = clocked_builder(&root, true).build().expect("boots");
+    engine
+        .load_inline_scene(&clipless_socket_scene(&targets))
+        .unwrap();
+    let attacker = named(engine.world(), "attacker");
+    engine
+        .world_mut()
+        .insert(
+            attacker,
+            order(socket_swing(SOCKET_JOINT, None, TICKS as u32)),
+        )
+        .unwrap();
+    run(&mut engine, START + 1);
+    assert_eq!(state(&engine).unwrap().elapsed, 0.0, "the insertion tick");
+    assert!(log(&engine).is_empty(), "{:?}", log(&engine));
+    run(&mut engine, TICKS + 2);
+    let hits = log(&engine);
+    let frames: Vec<(u32, u64)> = hits.iter().map(|hit| (hit.entity, hit.frame)).collect();
+    assert_eq!(
+        frames,
+        [
+            (index(&engine, "first"), START + 1),
+            (index(&engine, "t0"), START + TICKS)
+        ],
+        "{hits:?}"
+    );
+    assert!(state(&engine).unwrap().finished(TICKS as u32));
     let _ = std::fs::remove_dir_all(&root);
 }
