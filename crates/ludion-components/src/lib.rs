@@ -133,9 +133,10 @@ pub use target_assist::{
     register_target_assist_components,
 };
 pub use ui::{
-    TextOutline, TextShadow, UiAnchorBehind, UiAnchorShow, UiClipShape, UiClock, UiEase, UiGroup,
-    UiLayout, UiLayoutDirection, UiLayoutFit, UiNav, UiSlice, UiSliceCenter, UiSlot, UiTween,
-    UiTweenField, UiTweenRepeat, UiTweenTrack, UiWorldAnchor,
+    TextOutline, TextShadow, UiAnchorBehind, UiAnchorShow, UiClipShape, UiClock, UiEase, UiFocus,
+    UiFocusDir, UiFocusGroup, UiFocusNav, UiFocusState, UiFocusable, UiGroup, UiLayout,
+    UiLayoutDirection, UiLayoutFit, UiNav, UiSlice, UiSliceCenter, UiSlot, UiTween, UiTweenField,
+    UiTweenRepeat, UiTweenTrack, UiWorldAnchor,
 };
 pub use ui_shape::{UiDash, UiLineCap, UiLineJoin, UiShape, UiShapeType, UiStroke};
 
@@ -7452,6 +7453,22 @@ pub fn builtin_registry() -> Registry {
         .expect("unique");
     // A laid-out child's slot order, appended after `UiLayout`: read by extract and `ui_hit`.
     registry.register::<UiSlot>("UiSlot").expect("unique");
+    // A focus item marker, appended after `UiSlot`: read by `ui_focus_step`.
+    registry
+        .register::<UiFocusable>("UiFocusable")
+        .expect("unique");
+    // A focus panel over a `UiLayout`, appended after `UiFocusable`: read and written by `ui_focus_step`.
+    registry
+        .register::<UiFocusGroup>("UiFocusGroup")
+        .expect("unique");
+    // A focus cursor's tunables, appended after `UiFocusGroup`: read by `ui_focus_step`.
+    registry
+        .register_validated::<UiFocus>("UiFocus")
+        .expect("unique");
+    // A focus cursor's engine-written state, appended after `UiFocus`: written by `ui_focus_step`.
+    registry
+        .register::<UiFocusState>("UiFocusState")
+        .expect("unique");
     // Read only by a sim system: physics, path_follow, camera_rig, pose_blend.
     for name in SIM_ONLY_COMPONENTS {
         registry.mark_sim_only(name).expect("registered above");
@@ -8022,12 +8039,16 @@ mod tests {
                 "MeleeSwingState",
                 "UiLayout",
                 "UiSlot",
+                "UiFocusable",
+                "UiFocusGroup",
+                "UiFocus",
+                "UiFocusState",
             ]
         );
         assert_eq!(
             registry.len(),
-            101,
-            "appending `UiSlot` grows the registry to 101"
+            105,
+            "appending the four focus components grows the registry to 105"
         );
     }
 
@@ -12741,6 +12762,8 @@ entities:
             ),
             ("UiGroup", vec![("/group", false, true, true)]),
             ("UiShape", vec![("/group", false, true, true)]),
+            ("UiFocusGroup", vec![("/last", false, true, true)]),
+            ("UiFocusState", vec![("/focused", false, true, true)]),
         ] {
             let info = registry.get(component).expect("registered");
             let fields: Vec<(&str, bool, bool, bool)> = info

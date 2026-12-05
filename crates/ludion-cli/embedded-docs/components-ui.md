@@ -22,6 +22,10 @@ are `ludion docs screen-ui` and `ludion docs ui-list`.
 | `UiGroup` | `anchor`/`offset`/`size` (as `UiRect`), `scale` (`1`, `>0`), `rotation` (`0`, degrees clockwise about the box centre, composed onto descendants and the clip), `opacity` (`1`, `0..=1`), `visible` (`true`), `group: Option<EntityId>`, `clip` (`none`/`rect`/`circle`/`rounded_rect: {corner_radius}`, cuts descendants to the box; a negative radius is `L1614`, a third clipping group in a chain `L2303`) — draws nothing; `UiRect`/`UiText`/`UiList`/`UiGroup` with `group: <ref>` anchor in its box and take its scale, opacity and visibility; `UiRect.fill_group` covers the box. A bad `scale`/`opacity` is `L1614`, a cycle `L1615`, a chain past 8 `L1616`, an ignored field `L1617`, an unresolved group `L2302`. See `ludion docs ui-groups` |
 | `UiLayout` | beside a `UiGroup`: `direction` (`column`/`row`/`grid`), `columns` (`1`), `gap` (`0`), `padding` (`0`), `fit` (`none`/`width`/`height`/`both`), `scroll` (`0`) — places the group's direct children in slots; a bad number or `columns: 0` on a `grid` is `L1623`, no `UiGroup` `L1617`. See `ludion docs ui-layout` |
 | `UiSlot` | on a laid-out child: `order` (`0`) — lower takes an earlier slot, ties by entity id; no effect outside a laid-out group. See `ludion docs ui-layout` |
+| `UiFocusGroup` | beside a `UiGroup` + `UiLayout`: `order` (`0`, panels sort by it then entity id), `last` (engine-written) — makes the layout a focus panel; missing either is `L1625`. See `ludion docs ui-focus` |
+| `UiFocusable` | `{}` on a laid-out child of a `UiFocusGroup` panel — an item the focus can reach; anywhere else `L1625`. See `ludion docs ui-focus` |
+| `UiFocus` | one cursor: `repeat_delay` (`0.4` s), `repeat_interval` (`0.1` s), `deadzone` (`0.5`); bad values `L1624`. Moved only by the game's `ui_focus_step` call. See `ludion docs ui-focus` |
+| `UiFocusState` | engine-written beside `UiFocus`: `focused`, the held direction and its tick count — hashed; read `focused` to style the highlight. See `ludion docs ui-focus` |
 | `Text` | `text: String` (`""`), `size: f32` (`1.0`), `color: [f32;4]` (white; RGB `>=0`, alpha `0..=1`: `L1263`), `font: Option<String>` (as `UiText`), `key`/`args` (as `UiText`; `ludion docs localization`) |
 
 **World `Text` draws on top of the scene with no depth test, in scene order** — a wall in front of a label does not hide it, and two overlapping labels stack by entity order, not by distance. Fog, beams and DoF use the label's own distance, so a label seen through a wall is fogged as far as it actually is.
@@ -37,4 +41,5 @@ are `ludion docs screen-ui` and `ludion docs ui-list`.
 - `ludion docs ui-tweens`, `ludion docs ui-world-anchor` — HUD motion components.
 - `ludion docs ui-groups` — `UiGroup` and the `group` field.
 - `ludion docs ui-layout` — `UiLayout`: columns, rows, grids, fit and scroll.
+- `ludion docs ui-focus` — one controller cursor across `UiFocusGroup` panels.
 - `ludion docs fonts` — baked faces and the `font` field.

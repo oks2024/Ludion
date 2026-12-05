@@ -12558,6 +12558,152 @@
       }
     }
   },
+  "UiFocus": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "UiFocus",
+    "description": "A focus cursor's tunables: the held-direction repeat and the stick deadzone. One entity with\n`UiFocus` is one cursor; the engine writes its [`UiFocusState`] beside it.\n\n```yaml\ncomponents:\n  UiFocus: { repeat_delay: 0.4, repeat_interval: 0.1, deadzone: 0.5 }\n```\n\n```\nuse ludion_components::UiFocus;\n\nlet focus: UiFocus = serde_json::from_value(serde_json::json!({})).unwrap();\nassert_eq!(focus, UiFocus::default());\nassert_eq!(focus.repeat_delay, 0.4);\n```",
+    "type": "object",
+    "properties": {
+      "repeat_delay": {
+        "description": "Seconds a direction is held before it repeats, finite and `>= 0` (default `0.4`).",
+        "type": "number",
+        "format": "float",
+        "default": 0.4000000059604645
+      },
+      "repeat_interval": {
+        "description": "Seconds between repeats once repeating, finite and `> 0` (default `0.1`).",
+        "type": "number",
+        "format": "float",
+        "default": 0.10000000149011612
+      },
+      "deadzone": {
+        "description": "Stick magnitude below which the stick is ignored, in `[0, 1)` (default `0.5`).",
+        "type": "number",
+        "format": "float",
+        "default": 0.5
+      }
+    }
+  },
+  "UiFocusGroup": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "UiFocusGroup",
+    "description": "Makes a [`UiLayout`] a focus panel: its [`UiFocusable`] laid-out children are its items, in slot\norder. Panels are ordered by `order`, then entity id. Needs `UiGroup` + `UiLayout` on the same\nentity (`L1625`).\n\n```yaml\ncomponents:\n  UiGroup: { size: [900, 400], clip: rect }\n  UiLayout: { direction: grid, columns: 6 }\n  UiFocusGroup: { order: 1 }\n```\n\n```\nuse ludion_components::UiFocusGroup;\n\nlet panel: UiFocusGroup = serde_json::from_value(serde_json::json!({})).unwrap();\nassert_eq!(panel, UiFocusGroup::default());\nassert_eq!(panel.last, None);\n```",
+    "type": "object",
+    "properties": {
+      "order": {
+        "description": "Sort key among panels, negative allowed (default `0`).",
+        "type": "integer",
+        "format": "int32"
+      },
+      "last": {
+        "description": "The item focused when the focus last left this panel; entering lands there while it is still\nan item (default none). Engine-written.",
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "index": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "generation": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "index",
+          "generation"
+        ],
+        "x-entity-ref": {
+          "allow_self": false
+        }
+      }
+    }
+  },
+  "UiFocusState": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "UiFocusState",
+    "description": "What the engine writes beside a [`UiFocus`]: the focused item and the held-direction repeat\nlatch. Hashed sim state, so a rerun and a snapshot restore repeat identically. Engine-written; a\ngame reads `focused` to style the highlight.\n\n```\nuse ludion_components::UiFocusState;\n\nlet state: UiFocusState = serde_json::from_value(serde_json::json!({})).unwrap();\nassert_eq!(state, UiFocusState::default());\n```",
+    "type": "object",
+    "properties": {
+      "focused": {
+        "description": "The focused item, or a focused `UiList` (default none).",
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "index": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "generation": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "index",
+          "generation"
+        ],
+        "x-entity-ref": {
+          "allow_self": false
+        }
+      },
+      "held": {
+        "description": "The direction held on the last call (default none).",
+        "anyOf": [
+          {
+            "$ref": "#/$defs/UiFocusDir"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "held_ticks": {
+        "description": "Ticks the direction has been held since it first fired (default `0`).",
+        "type": "integer",
+        "format": "uint32",
+        "minimum": 0
+      }
+    },
+    "$defs": {
+      "UiFocusDir": {
+        "description": "A focus direction, on screen: `up` is toward the top.",
+        "oneOf": [
+          {
+            "description": "Toward the top of the screen.",
+            "type": "string",
+            "const": "up"
+          },
+          {
+            "description": "Toward the bottom of the screen.",
+            "type": "string",
+            "const": "down"
+          },
+          {
+            "description": "Toward the left of the screen.",
+            "type": "string",
+            "const": "left"
+          },
+          {
+            "description": "Toward the right of the screen.",
+            "type": "string",
+            "const": "right"
+          }
+        ]
+      }
+    }
+  },
+  "UiFocusable": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "UiFocusable",
+    "description": "Marks a laid-out child of a [`UiFocusGroup`] panel as an item the focus can reach. Anywhere else\nit has no effect (`L1625`).\n\n```yaml\ncomponents:\n  UiGroup: { group: 12, size: [140, 180] }\n  UiFocusable: {}\n```\n\n```\nuse ludion_components::UiFocusable;\n\nlet item: UiFocusable = serde_json::from_value(serde_json::json!({})).unwrap();\nassert_eq!(item, UiFocusable {});\n```",
+    "type": "object",
+    "properties": {}
+  },
   "UiGroup": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "UiGroup",

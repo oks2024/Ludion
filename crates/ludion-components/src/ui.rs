@@ -111,6 +111,130 @@ impl UiNav {
     }
 }
 
+/// One tick's focus intent across several panels, fed to `ui_focus_step`.
+///
+/// The directions are **levels** (held this tick): the step's repeat latch turns a held direction
+/// into one move now and repeats after `UiFocus.repeat_delay`. `stick` is the raw left stick (`+y`
+/// up), read past `UiFocus.deadzone` when no direction is held. The group and activation fields are
+/// **edges** (pressed this tick). Built by [`UiFocusNav::from_input`] under the engine's fixed
+/// bindings, by [`UiFocusNav::from_actions`] from the action layer, or by hand.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct UiFocusNav {
+    /// Up is held.
+    pub up: bool,
+    /// Down is held.
+    pub down: bool,
+    /// Left is held.
+    pub left: bool,
+    /// Right is held.
+    pub right: bool,
+    /// The left stick, `[x, y]` with `+y` up.
+    pub stick: [f32; 2],
+    /// Move to the next panel, wrapping.
+    pub next_group: bool,
+    /// Move to the previous panel, wrapping.
+    pub prev_group: bool,
+    /// Activate the focused item.
+    pub activate: bool,
+    /// Leave this menu; the step ignores it, the game acts on it.
+    pub back: bool,
+}
+
+impl UiFocusNav {
+    /// Reads this tick's focus intent under the engine's default bindings: the arrows and the d-pad
+    /// held are the directions, the left stick is `stick`, `Tab` (without `Shift`) or
+    /// `RightShoulder` pressed is `next_group`, `Shift+Tab` or `LeftShoulder` pressed is
+    /// `prev_group`, and `activate`/`back` are [`UiNav::from_input`]'s.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use ludion_components::UiFocusNav;
+    /// use ludion_sim::{InputEvent, InputState, Key};
+    ///
+    /// let mut input = InputState::default();
+    /// input.begin_tick();
+    /// input.apply(InputEvent::KeyDown { key: Key::Right });
+    /// assert!(UiFocusNav::from_input(&input).right);
+    ///
+    /// input.begin_tick(); // still held: a level, so still set
+    /// assert!(UiFocusNav::from_input(&input).right);
+    /// ```
+    pub fn from_input(input: &InputState) -> Self {
+        let pad = input.gamepad();
+        let tab = input.was_pressed(Key::Tab);
+        let shift = input.is_held(Key::Shift);
+        let nav = UiNav::from_input(input);
+        UiFocusNav {
+            up: input.is_held(Key::Up) || pad.is_held(GamepadButton::DpadUp),
+            down: input.is_held(Key::Down) || pad.is_held(GamepadButton::DpadDown),
+            left: input.is_held(Key::Left) || pad.is_held(GamepadButton::DpadLeft),
+            right: input.is_held(Key::Right) || pad.is_held(GamepadButton::DpadRight),
+            stick: pad.left_stick(),
+            next_group: (tab && !shift) || pad.was_pressed(GamepadButton::RightShoulder),
+            prev_group: (tab && shift) || pad.was_pressed(GamepadButton::LeftShoulder),
+            activate: nav.activate,
+            back: nav.back,
+        }
+    }
+
+    /// Reads this tick's focus intent from the action layer, so a player's rebinds reach it.
+    ///
+    /// The directions read [`held`](Actions::held) of `ui_prev` (up), `ui_next` (down), `ui_left`
+    /// and `ui_right`; the edges read [`pressed`](Actions::pressed) of `ui_next_group`,
+    /// `ui_prev_group`, `ui_activate` and `ui_back`. A field whose action the map does not define
+    /// keeps [`from_input`](UiFocusNav::from_input)'s value; `stick` always comes from the input.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use ludion_components::UiFocusNav;
+    /// use ludion_core::time::TickRate;
+    /// use ludion_sim::actions::{ActionMap, Actions, InputActionsDoc};
+    /// use ludion_sim::{InputEvent, InputState, Key};
+    ///
+    /// let doc: InputActionsDoc = serde_json::from_value(serde_json::json!({
+    ///     "actions": { "ui_right": { "kind": "button", "bindings": [{ "key": "D" }] } }
+    /// })).unwrap();
+    /// let mut actions = Actions::new(ActionMap::compile(&doc, TickRate::DEFAULT).unwrap());
+    /// let mut input = InputState::default();
+    /// input.begin_tick();
+    /// input.apply(InputEvent::KeyDown { key: Key::D });
+    /// actions.resolve(&input);
+    /// assert!(UiFocusNav::from_actions(&actions, &input).right);
+    /// ```
+    pub fn from_actions(actions: &Actions, input: &InputState) -> Self {
+        let default = Self::from_input(input);
+        let level = |name: &'static str, fallback: bool| {
+            let name = ActionName::new(name);
+            if actions.contains(name) {
+                actions.held(name)
+            } else {
+                fallback
+            }
+        };
+        let edge = |name: &'static str, fallback: bool| {
+            let name = ActionName::new(name);
+            if actions.contains(name) {
+                actions.pressed(name)
+            } else {
+                fallback
+            }
+        };
+        UiFocusNav {
+            up: level("ui_prev", default.up),
+            down: level("ui_next", default.down),
+            left: level("ui_left", default.left),
+            right: level("ui_right", default.right),
+            stick: default.stick,
+            next_group: edge("ui_next_group", default.next_group),
+            prev_group: edge("ui_prev_group", default.prev_group),
+            activate: edge("ui_activate", default.activate),
+            back: edge("ui_back", default.back),
+        }
+    }
+}
+
 impl UiList {
     /// Applies one frame's [`UiNav`] to the cursor and reports an activation.
     ///
@@ -734,6 +858,170 @@ pub struct UiSlot {
     pub order: i32,
 }
 
+/// Marks a laid-out child of a [`UiFocusGroup`] panel as an item the focus can reach. Anywhere else
+/// it has no effect (`L1625`).
+///
+/// ```yaml
+/// components:
+///   UiGroup: { group: 12, size: [140, 180] }
+///   UiFocusable: {}
+/// ```
+///
+/// ```
+/// use ludion_components::UiFocusable;
+///
+/// let item: UiFocusable = serde_json::from_value(serde_json::json!({})).unwrap();
+/// assert_eq!(item, UiFocusable {});
+/// ```
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, Default, PartialEq, Eq)]
+// A zero-field struct's derived schema omits `properties`, and the unknown-field check only fires
+// when it is present; forcing the empty map keeps `UiFocusable: { x: 1 }` an ordinary `L1014`.
+#[schemars(extend("properties" = serde_json::json!({})))]
+pub struct UiFocusable {}
+
+/// Makes a [`UiLayout`] a focus panel: its [`UiFocusable`] laid-out children are its items, in slot
+/// order. Panels are ordered by `order`, then entity id. Needs `UiGroup` + `UiLayout` on the same
+/// entity (`L1625`).
+///
+/// ```yaml
+/// components:
+///   UiGroup: { size: [900, 400], clip: rect }
+///   UiLayout: { direction: grid, columns: 6 }
+///   UiFocusGroup: { order: 1 }
+/// ```
+///
+/// ```
+/// use ludion_components::UiFocusGroup;
+///
+/// let panel: UiFocusGroup = serde_json::from_value(serde_json::json!({})).unwrap();
+/// assert_eq!(panel, UiFocusGroup::default());
+/// assert_eq!(panel.last, None);
+/// ```
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UiFocusGroup {
+    /// Sort key among panels, negative allowed (default `0`).
+    #[serde(default, skip_serializing_if = "is_zero_i32")]
+    pub order: i32,
+    /// The item focused when the focus last left this panel; entering lands there while it is still
+    /// an item (default none). Engine-written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<ludion_ecs::EntityRefSchema>")]
+    pub last: Option<EntityId>,
+}
+
+/// A focus cursor's tunables: the held-direction repeat and the stick deadzone. One entity with
+/// `UiFocus` is one cursor; the engine writes its [`UiFocusState`] beside it.
+///
+/// ```yaml
+/// components:
+///   UiFocus: { repeat_delay: 0.4, repeat_interval: 0.1, deadzone: 0.5 }
+/// ```
+///
+/// ```
+/// use ludion_components::UiFocus;
+///
+/// let focus: UiFocus = serde_json::from_value(serde_json::json!({})).unwrap();
+/// assert_eq!(focus, UiFocus::default());
+/// assert_eq!(focus.repeat_delay, 0.4);
+/// ```
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq)]
+#[serde(default)]
+pub struct UiFocus {
+    /// Seconds a direction is held before it repeats, finite and `>= 0` (default `0.4`).
+    pub repeat_delay: f32,
+    /// Seconds between repeats once repeating, finite and `> 0` (default `0.1`).
+    pub repeat_interval: f32,
+    /// Stick magnitude below which the stick is ignored, in `[0, 1)` (default `0.5`).
+    pub deadzone: f32,
+}
+
+impl Default for UiFocus {
+    fn default() -> Self {
+        UiFocus {
+            repeat_delay: 0.4,
+            repeat_interval: 0.1,
+            deadzone: 0.5,
+        }
+    }
+}
+
+impl SemanticValidate for UiFocus {
+    /// Rejects a non-finite or negative `repeat_delay`, a `repeat_interval` that is not finite and
+    /// above 0, and a `deadzone` outside `[0, 1)` (`L1624`, `/repeat_delay`, `/repeat_interval`,
+    /// `/deadzone`).
+    fn validate_semantics(value: &Value) -> Vec<Diagnostic> {
+        let mut out = Vec::new();
+        let mut reject = |pointer: &str, what: &str| {
+            out.push(
+                Diagnostic::new(code::UI_FOCUS_INVALID, what.to_string())
+                    .with_path(pointer)
+                    .with_help("fix the field; `ludion explain L1624`"),
+            );
+        };
+        let number = |field: &str| value.get(field).and_then(Value::as_f64).map(engine_number);
+        if let Some(delay) = number("repeat_delay")
+            && !(delay.is_finite() && delay >= 0.0)
+        {
+            reject(
+                "/repeat_delay",
+                "the `UiFocus` repeat_delay must be finite and at least 0",
+            );
+        }
+        if let Some(interval) = number("repeat_interval")
+            && !(interval.is_finite() && interval > 0.0)
+        {
+            reject(
+                "/repeat_interval",
+                "the `UiFocus` repeat_interval must be finite and above 0",
+            );
+        }
+        if let Some(deadzone) = number("deadzone")
+            && !(deadzone.is_finite() && (0.0..1.0).contains(&deadzone))
+        {
+            reject("/deadzone", "the `UiFocus` deadzone must be in [0, 1)");
+        }
+        out
+    }
+}
+
+/// What the engine writes beside a [`UiFocus`]: the focused item and the held-direction repeat
+/// latch. Hashed sim state, so a rerun and a snapshot restore repeat identically. Engine-written; a
+/// game reads `focused` to style the highlight.
+///
+/// ```
+/// use ludion_components::UiFocusState;
+///
+/// let state: UiFocusState = serde_json::from_value(serde_json::json!({})).unwrap();
+/// assert_eq!(state, UiFocusState::default());
+/// ```
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UiFocusState {
+    /// The focused item, or a focused `UiList` (default none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<ludion_ecs::EntityRefSchema>")]
+    pub focused: Option<EntityId>,
+    /// The direction held on the last call (default none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held: Option<UiFocusDir>,
+    /// Ticks the direction has been held since it first fired (default `0`).
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub held_ticks: u32,
+}
+
+/// A focus direction, on screen: `up` is toward the top.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum UiFocusDir {
+    /// Toward the top of the screen.
+    Up,
+    /// Toward the bottom of the screen.
+    Down,
+    /// Toward the left of the screen.
+    Left,
+    /// Toward the right of the screen.
+    Right,
+}
+
 /// The arrangement of a [`UiLayout`]'s slots.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -982,6 +1270,14 @@ pub(crate) fn validate_rotation(value: &Value, out: &mut Vec<Diagnostic>) {
 
 fn is_zero_f32(value: &f32) -> bool {
     value.to_bits() == 0.0f32.to_bits()
+}
+
+fn is_zero_i32(value: &i32) -> bool {
+    *value == 0
+}
+
+fn is_zero_u32(value: &u32) -> bool {
+    *value == 0
 }
 
 fn is_default_center(value: &UiSliceCenter) -> bool {
@@ -1564,6 +1860,132 @@ mod tests {
         input.apply(InputEvent::KeyDown { key: Key::Escape });
         actions.resolve(&input);
         assert!(!UiNav::from_actions(&actions, &input).back);
+    }
+
+    #[test]
+    fn focus_components_round_trip_and_skip_defaults() {
+        let focus: UiFocus = serde_json::from_value(json!({})).unwrap();
+        assert_eq!(focus, UiFocus::default());
+        let group: UiFocusGroup = serde_json::from_value(json!({})).unwrap();
+        assert_eq!(serde_json::to_value(group).unwrap(), json!({}));
+        let state: UiFocusState = serde_json::from_value(json!({})).unwrap();
+        assert_eq!(serde_json::to_value(state).unwrap(), json!({}));
+        let full = json!({
+            "focused": { "index": 7, "generation": 0 }, "held": "left", "held_ticks": 3
+        });
+        let parsed: UiFocusState = serde_json::from_value(full.clone()).unwrap();
+        assert_eq!(parsed.held, Some(UiFocusDir::Left));
+        assert_eq!(serde_json::to_value(parsed).unwrap(), full);
+        let item: UiFocusable = serde_json::from_value(json!({})).unwrap();
+        assert_eq!(serde_json::to_value(item).unwrap(), json!({}));
+        assert!(UiFocus::validate_semantics(&json!({})).is_empty());
+    }
+
+    #[test]
+    fn focus_bad_numbers_are_l1624() {
+        let cases = [
+            ("repeat_delay", json!(-0.1)),
+            ("repeat_delay", json!(1e300)),
+            ("repeat_interval", json!(0.0)),
+            ("repeat_interval", json!(-1.0)),
+            ("deadzone", json!(1.0)),
+            ("deadzone", json!(-0.1)),
+        ];
+        for (field, bad) in cases {
+            let value = json!({ field: bad });
+            let out = UiFocus::validate_semantics(&value);
+            assert_eq!(pointers(&out, "L1624"), [format!("/{field}")], "{value}");
+        }
+        let ok = json!({ "repeat_delay": 0.0, "repeat_interval": 0.01, "deadzone": 0.99 });
+        assert!(UiFocus::validate_semantics(&ok).is_empty());
+    }
+
+    #[test]
+    fn focus_nav_shift_tab_is_prev_not_next() {
+        use ludion_sim::InputEvent;
+
+        let mut input = InputState::default();
+        input.begin_tick();
+        input.apply(InputEvent::KeyDown { key: Key::Tab });
+        let nav = UiFocusNav::from_input(&input);
+        assert!(nav.next_group && !nav.prev_group);
+
+        let mut input = InputState::default();
+        input.begin_tick();
+        input.apply(InputEvent::KeyDown { key: Key::Shift });
+        input.apply(InputEvent::KeyDown { key: Key::Tab });
+        let nav = UiFocusNav::from_input(&input);
+        assert!(nav.prev_group && !nav.next_group);
+
+        let mut input = InputState::default();
+        input.begin_tick();
+        input.apply(InputEvent::GamepadButtonDown {
+            button: GamepadButton::LeftShoulder,
+        });
+        assert!(UiFocusNav::from_input(&input).prev_group);
+    }
+
+    #[test]
+    fn focus_nav_directions_are_levels_and_edges_are_edges() {
+        use ludion_sim::{GamepadAxis, InputEvent};
+
+        let mut input = InputState::default();
+        input.begin_tick();
+        input.apply(InputEvent::GamepadButtonDown {
+            button: GamepadButton::DpadLeft,
+        });
+        input.apply(InputEvent::KeyDown { key: Key::Enter });
+        input.apply(InputEvent::GamepadAxis {
+            axis: GamepadAxis::LeftStickX,
+            value: 0.75,
+        });
+        let first = UiFocusNav::from_input(&input);
+        assert!(first.left && first.activate);
+        assert_eq!(first.stick[0], 0.75);
+        input.begin_tick();
+        let second = UiFocusNav::from_input(&input);
+        assert!(
+            second.left,
+            "a held direction is a level on the second tick"
+        );
+        assert!(!second.activate, "activate is an edge");
+    }
+
+    #[test]
+    fn focus_nav_from_actions_falls_back_per_field() {
+        use ludion_core::time::TickRate;
+        use ludion_sim::InputEvent;
+        use ludion_sim::actions::{ActionMap, InputActionsDoc};
+
+        let doc: InputActionsDoc = serde_json::from_value(json!({
+            "actions": {
+                "ui_right": { "kind": "button", "bindings": [{ "key": "D" }] },
+                "ui_next_group": { "kind": "button", "bindings": [{ "key": "E" }] }
+            }
+        }))
+        .unwrap();
+        let mut actions = Actions::new(ActionMap::compile(&doc, TickRate::DEFAULT).unwrap());
+        let mut input = InputState::default();
+        input.begin_tick();
+        input.apply(InputEvent::KeyDown { key: Key::D });
+        input.apply(InputEvent::KeyDown { key: Key::E });
+        input.apply(InputEvent::KeyDown { key: Key::Up });
+        actions.resolve(&input);
+        let nav = UiFocusNav::from_actions(&actions, &input);
+        assert!(nav.right && nav.next_group, "the rebound keys read");
+        assert!(nav.up, "an undefined `ui_prev` falls back to the Up key");
+        input.begin_tick();
+        actions.resolve(&input);
+        let nav = UiFocusNav::from_actions(&actions, &input);
+        assert!(nav.right, "`ui_right` is read as held");
+        assert!(!nav.next_group, "`ui_next_group` is read as pressed");
+
+        // Tab is the default only while `ui_next_group` is undefined.
+        let mut input = InputState::default();
+        input.begin_tick();
+        input.apply(InputEvent::KeyDown { key: Key::Tab });
+        actions.resolve(&input);
+        assert!(!UiFocusNav::from_actions(&actions, &input).next_group);
     }
 
     fn tween(track: Value) -> Value {

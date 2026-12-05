@@ -2124,6 +2124,12 @@ pub mod code {
     pub const UI_TEXT_SHADOW_INVALID: DiagnosticCode = DiagnosticCode::new("L1622");
     /// `L1623` — a `UiLayout` has a non-finite or negative `gap` or `padding`, a non-finite `scroll`, or `columns: 0` on a grid.
     pub const UI_LAYOUT_INVALID: DiagnosticCode = DiagnosticCode::new("L1623");
+    /// `L1624` — a `UiFocus` has a non-finite or negative `repeat_delay`, a `repeat_interval` that is not above 0, or a `deadzone` outside `[0, 1)`.
+    pub const UI_FOCUS_INVALID: DiagnosticCode = DiagnosticCode::new("L1624");
+    /// `L1625` — a `UiFocusGroup` without `UiGroup` + `UiLayout`, or a `UiFocusable` that is not a laid-out child of a focus group; skipped.
+    pub const UI_FOCUS_IGNORED: DiagnosticCode = DiagnosticCode::new("L1625");
+    /// `L1626` — `ui_focus_step` ran for a presentation cursor from a sim system, where its panels are invisible; nothing moved.
+    pub const UI_FOCUS_PHASE: DiagnosticCode = DiagnosticCode::new("L1626");
     /// `L2302` — a UI element's `group` could not be resolved; drawn ungrouped.
     pub const UI_GROUP_UNRESOLVED: DiagnosticCode = DiagnosticCode::new("L2302");
     /// `L2303` — more than two clipping groups in a UI element's chain; the outer ones are dropped.
@@ -10678,6 +10684,45 @@ Fix: give `gap` and `padding` finite canvas units of 0 or more, `scroll` a finit
 the content when applied), and a grid at least 1 column.",
     },
     CodeEntry {
+        code: code::UI_FOCUS_INVALID,
+        severity: Severity::Error,
+        title: "a UiFocus is invalid",
+        explanation: "\
+A `UiFocus` has a `repeat_delay` that is not finite or is below 0 (pointer
+`/entities/{i}/components/UiFocus/repeat_delay`), a `repeat_interval` that is not finite or not above 0
+(`.../UiFocus/repeat_interval`), or a `deadzone` that is not finite or is outside `[0, 1)`
+(`.../UiFocus/deadzone`). A scene with one is refused.
+
+Fix: give `repeat_delay` seconds of 0 or more, `repeat_interval` seconds above 0, and `deadzone` a stick
+magnitude from 0 up to, but not including, 1.",
+    },
+    CodeEntry {
+        code: code::UI_FOCUS_IGNORED,
+        severity: Severity::Warning,
+        title: "a UI focus component has no effect",
+        explanation: "\
+A `UiFocusGroup` sits on an entity without both `UiGroup` and `UiLayout` (pointer
+`/entities/{i}/components/UiFocusGroup`), or a `UiFocusable` is not a laid-out child of an entity
+carrying `UiFocusGroup` — none of its `UiRect`, `UiText`, `UiList` or `UiGroup` `group` fields names one,
+or its only such element is a `fill` or `fill_group` rect (`/entities/{i}/components/UiFocusable`). The
+component is skipped: focus never reaches it.
+
+Fix: give the panel entity `UiGroup` and `UiLayout` beside `UiFocusGroup`; point the item's `group` at a
+panel, or remove `UiFocusable`.",
+    },
+    CodeEntry {
+        code: code::UI_FOCUS_PHASE,
+        severity: Severity::Warning,
+        title: "a presentation focus cursor was stepped from a sim system",
+        explanation: "\
+`ui_focus_step` ran for a cursor that is a presentation entity while the world is in the sim phase. A
+cursor only sees panels of its own kind, and presentation entities are invisible to a sim system, so
+the step returns `None` and writes nothing: the menu never moves. Raised once.
+
+Fix: call `ui_focus_step` for a presentation cursor from a presentation system, or make the menu
+(cursor, panels and items) sim entities.",
+    },
+    CodeEntry {
         code: code::UI_GROUP_UNRESOLVED,
         severity: Severity::Warning,
         title: "a UI element's group could not be resolved",
@@ -15495,6 +15540,9 @@ mod tests {
         code::UI_SHAPE_INVALID,
         code::UI_TEXT_SHADOW_INVALID,
         code::UI_LAYOUT_INVALID,
+        code::UI_FOCUS_INVALID,
+        code::UI_FOCUS_IGNORED,
+        code::UI_FOCUS_PHASE,
         code::UI_GROUP_UNRESOLVED,
         code::UI_CLIP_NESTING,
         code::UI_TEXT_OUTLINE_CLAMPED,
@@ -15964,6 +16012,8 @@ mod tests {
             code::UI_RECT_SAMPLING_IGNORED,
             code::UI_SLICE_CLAMPED,
             code::UI_GROUP_IGNORED,
+            code::UI_FOCUS_IGNORED,
+            code::UI_FOCUS_PHASE,
             code::UI_GROUP_UNRESOLVED,
             code::UI_CLIP_NESTING,
             code::UI_TEXT_OUTLINE_CLAMPED,

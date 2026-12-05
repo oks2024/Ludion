@@ -84,7 +84,7 @@ diagnostic, outside a laid-out group. *Rejected:* the draw `order` field as the 
 order).
 
 **L7. Validation.** `UiLayout` is registered validated, and `UiSlot` (L6) is appended after it, last in the registry: a non-finite or negative `gap` or
-`padding`, a non-finite `scroll`, or `columns: 0` on a grid is one new error code, `L1623` (`UI_LAYOUT_INVALID`); `L1624`–`L1626` are reserved for focus and pointer.
+`padding`, a non-finite `scroll`, or `columns: 0` on a grid is one new error code, `L1623` (`UI_LAYOUT_INVALID`); `L1624`–`L1626` are focus and `L1627` is reserved for pointer.
 A `UiLayout` on an entity without `UiGroup` has no effect: the existing warning `L1617`, its explanation
 widened.
 
@@ -92,12 +92,51 @@ widened.
 Appending a component moves no existing `WorldHash`, replay or golden; the component schema snapshot and
 the pinned registry order are append-only. No protocol command, so the wire schema hash does not move.
 
-**F1–F4 (chunk 2, settled at its planning).** Focus is per item: a `UiFocusable` marker on a focusable
-element, groups ordered for moving between panels, the focused item one engine-held cursor. Directions
-move within a layout by its geometry, then across groups by order. A held direction repeats at a fixed
-delay and rate; a stick past a deadzone is a held direction. Scroll follows focus: focusing a slot
-writes the smallest `scroll` that shows it. Activation stays a return value (`Plan/ui-widgets.md`
-decision 4). `UiList` keeps its own cursor and joins as one focusable item.
+**F1 (provisional, owner to confirm). Four appended components; focus needs a layout.**
+`UiFocusable {}` marks a laid-out child as an item. `UiFocusGroup { order: i32, last: Option<EntityId> }`
+on an entity carrying `UiGroup` + `UiLayout` makes that layout a panel; its focusable direct laid-out
+children are its items, in slot order. `UiFocus { repeat_delay: 0.4, repeat_interval: 0.1, deadzone: 0.5 }`
+(seconds, seconds, stick magnitude) holds a cursor's tunables; `UiFocusState { focused, held, held_ticks }`
+is what the engine writes beside it — the `MeleeSwing`/`MeleeSwingState` split, so the authored part never
+churns. An entity with `UiFocus` is one cursor; two cursors (split screen) are two entities. A `UiFocusable`
+that is not a laid-out child of a `UiFocusGroup`, or a `UiFocusGroup` without `UiGroup` + `UiLayout`, is
+the warning `L1625` (`UI_FOCUS_IGNORED`) and is skipped; bad `UiFocus` numbers are `L1624`
+(`UI_FOCUS_INVALID`). `L1627` stays reserved for chunk 3. *Rejected:* focus on hand-placed elements (a
+second geometry source; wrap them in a layout); a focus `order` field (the slot order already is one);
+an engine-registered focus system (`Plan/ui-widgets.md` decision 4 — the game calls the step).
+
+**F2 (provisional). One step the game calls; directions by geometry, then by panel order.**
+`ui_focus_step(world, cursor, nav, rate) -> Option<UiActivation>` runs once per tick from a game system.
+`UiFocusNav` carries held levels `up`/`down`/`left`/`right`, the raw `stick`, and edges `next_group`,
+`prev_group`, `activate`, `back`; `from_input` binds arrows, d-pad, left stick, `Tab`/`Shift+Tab`,
+shoulders, `Enter`/`Space`/`South`, `Escape`/`East`; `from_actions` reads `ui_prev`/`ui_next` (up/down,
+the `UiList` names), `ui_left`, `ui_right`, `ui_next_group`, `ui_prev_group`, `ui_activate`, `ui_back`,
+falling back per field. Inside a panel a direction picks the item whose unscrolled slot centre lies
+strictly that way with the least `along + 2 × across` distance (canvas units; ties → earlier slot).
+With none, right/down move to the next live panel by `(order, id)`, left/up to the previous, no wrap;
+`next_group`/`prev_group` wrap. Entering a panel lands on its `last` if still an item, else its first.
+A panel is live while it and every ancestor group are `visible` and it has an item. Panel geometry never
+reaches across panels, so the result does not depend on the render extent (host state, never hashed).
+A focus that died, stopped being an item or left a live panel is repaired to the first live panel's entry
+item. A cursor only sees panels and items of its own kind (sim or presentation entities), so a hashed
+`UiFocusState` never names a presentation id; a presentation cursor stepped from a sim system, where its
+panels are invisible, is the warning `L1626` (`UI_FOCUS_PHASE`), once, and moves nothing. *Rejected:* cross-panel geometry (needs a viewport in sim, or a reference canvas that disagrees
+with what is drawn at 21:9).
+
+**F3 (provisional). The repeat latch is hashed sim state.** A direction resolves from the levels
+(up, down, left, right priority; opposite pairs cancel) else the stick past `deadzone` (dominant axis,
+ties vertical; stick `+y` is up). A new direction fires at once; held, it fires again at
+`repeat_delay` ticks and every `repeat_interval` after (seconds → ticks round half up, minimum 1, as
+input actions). `held`/`held_ticks` live in `UiFocusState`, so a rerun and a snapshot restore repeat
+identically; nothing is written while nothing changes.
+
+**F4 (provisional). Scroll follows focus; activation is a return value; `UiList` is one item.**
+On every focus change the step writes the panel's `UiLayout.scroll` to the smallest value that shows the
+focused slot whole (its start when larger than the view), clamped, only when it differs — the one writer
+of focus-driven scroll; a game's wheel writes the same field. `activate` returns `UiActivation { item,
+index }`. A focused `UiList` keeps its own cursor: up/down (repeat included) go to `UiList::navigate`, so
+they never leave the list; left/right and the group edges leave it; `activate` returns the list's
+`navigate` result as `index` (none on a disabled item). `back` is the game's.
 
 **R1 (chunk 3, settled at its planning).** One engine query answers "is the pointer over drawn UI"
 (the topmost hit through `ui_hit`, clip and scroll respected) and a per-frame flag marks a press on UI

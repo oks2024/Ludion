@@ -34,6 +34,7 @@
 //! then `top_left * scale` and `element_size * scale` give the pixel-space rect.
 
 pub(crate) mod dash;
+pub(crate) mod focus;
 pub(crate) mod group;
 pub(crate) mod hit;
 pub mod hud;
@@ -47,9 +48,10 @@ pub(crate) mod subtitle;
 use std::borrow::Cow;
 use std::ops::Range;
 
+pub use focus::{UiActivation, ui_focus_step};
 pub use hit::ui_hit;
 pub use layout::{UiLayoutResult, ui_layout};
-pub use ludion_components::ui::UiNav;
+pub use ludion_components::ui::{UiFocusNav, UiNav};
 pub use radial::{RadialItemLayout, RadialLayout, radial_hit, radial_layout};
 pub use shape::ui_shape_hit;
 

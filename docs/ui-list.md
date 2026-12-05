@@ -126,7 +126,7 @@ model and pivot rule; the canvas coordinate model, `UiRect` and `UiText` themsel
   `GamepadButton::South` activates the item under the cursor, and `Key::Escape`/`GamepadButton::East`
   sets `back` (leave the menu; `navigate` ignores it, the game acts on it). It reads **discrete edges
   only** (`was_pressed`, never `is_held`) — one press is one step, and a held direction does not
-  repeat. A game wanting different keys builds a `UiNav { prev, next, activate, back }` by hand (the
+  repeat under `UiNav`; `ludion docs ui-focus` repeats. A game wanting different keys builds a `UiNav { prev, next, activate, back }` by hand (the
   fields are public), or defines the reserved actions `ui_prev`, `ui_next`, `ui_activate` and
   `ui_back` in its input map and calls `UiNav::from_actions(&actions, input)`: each field reads its
   action's `pressed`, and a field whose action is undefined keeps the `from_input` default, so a
@@ -138,7 +138,8 @@ model and pivot rule; the canvas coordinate model, `UiRect` and `UiText` themsel
 - **Exactly one list is navigated per frame — the engine has no focus manager.** There is no group
   id, no tab order, and no engine-owned system anywhere in a game's schedule: the game's own phase
   state decides which `UiList` is the live one, and calls `navigate` on that entity only. Two
-  simultaneously-navigable lists on one screen is out of scope for `UiList` as shipped.
+  simultaneously-navigable lists on one screen is out of scope for `UiList` as shipped. To move one
+  cursor across several panels, `ludion docs ui-focus`: a focused list keeps its own cursor.
 - **Write only on change — this is the rule, not a suggestion.** `items` is variable-length data
   inside a hashed component: rebuilding it from fresh `String`s every frame churns the `WorldHash`
   for no reason, even while the menu just sits there. Build `items` when the menu's *content*

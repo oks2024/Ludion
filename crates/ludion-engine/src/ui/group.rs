@@ -571,7 +571,7 @@ pub fn scene_ui_group_diagnostics(scene: &Scene) -> Vec<Diagnostic> {
 }
 
 /// The scene index a component's `group` field names, if it has one.
-fn reference(component: &serde_json::Value) -> Option<usize> {
+pub(crate) fn reference(component: &serde_json::Value) -> Option<usize> {
     let index = component.get("group")?.get("index")?.as_u64()?;
     usize::try_from(index).ok()
 }

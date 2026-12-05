@@ -62,10 +62,11 @@ The grid is 904 × 768 (6 × 140 + 5 × 8 + 24 wide); at 1920×1080 card 23 draw
 - A grid cell is the largest child on each axis, so one oversized card widens every column.
 - A size `UiTween` on a laid-out card grows it past its slot over its neighbours: slots use authored sizes and the layout does not reflow.
 - `fit` replaces only the fitted axis; on the other axis `UiGroup.size` (and its size tween) still holds, and a `column` stretches its slots across it.
-- No focus or stick navigation, and no flex grow/shrink/wrap: slots are packed, never distributed.
+- No flex grow/shrink/wrap: slots are packed, never distributed. Controller focus and stick navigation across laid-out panels are `ludion docs ui-focus`.
 
 ## Next
 
 - `ludion docs ui-groups` — the group box, clip and hit-testing.
 - `ludion docs screen-ui` — anchors, the canvas, `order`.
+- `ludion docs ui-focus` — a controller cursor across laid-out panels, with scroll following focus.
 - `crates/ludion/examples/ui_layout.rs` — the card grid and order menu, printed at 16:9 and 21:9.
