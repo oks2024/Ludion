@@ -32,6 +32,7 @@
 //! ```
 
 mod ai;
+pub mod ai_levels;
 mod anim_graph;
 mod animation_events;
 mod assembly_body;
@@ -166,6 +167,7 @@ mod voxel_mesh;
 mod voxel_sheet;
 mod voxelizer;
 
+pub use ai_levels::ai_levels_step;
 pub use anim_graph::{AnimEdge, AnimGate, AnimGraph, AnimState};
 pub use animation_events::{AnimationEvents, ClipEvent, animation_events};
 pub use assembly_mesh::{

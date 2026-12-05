@@ -100,6 +100,18 @@
     `period_ticks: 0` loads and runs as 1, with the `L4125` warning on the agent's first dispatch. `ai.describe` is untouched (a field
     would move the protocol schema): the level is the component; `ai_states` lines gain `level` and
     `updated` for rated agents only. What sets the levels (distance bands, focus) is not decided here; a level driver is separate work.
+20. **The level driver: `AiFocus`, `AiLevels`, `ai_levels_step`.** The bands live in an `AiLevels`
+    component on one director entity, every field defaulted and omitted when default, because a
+    scene is the declarative text a designer tunes; a Rust-built config (as `PerceptionConfig`)
+    cannot ride a scene. Heroes are `AiFocus` entities read at their sim pose, never the camera, so
+    the driver stays inside hashed state. It lives in `ludion-components` and `ludion-engine`, not
+    `ludion-ai`, which cannot see `Transform`, the hierarchy or `Perceiver` (the target assist
+    shape: opt-in registration, never in the built-in registry). The current band is read back
+    from the agent's `AiRate` (`full` near, `reduced` at `mid_period_ticks` mid, else far), so
+    hysteresis needs no extra hashed state; writes happen only on change. Serial in ascending id
+    with squared `f32` distances: a few heroes over 2,000 agents is cheap, below any chunking
+    benefit (the bench measures it), and thread-invariant by construction. Out-of-range bands are `L4127` (the
+    scene is refused); a second director is `L4128`, the lowest id drives.
 
 ## Waves
 

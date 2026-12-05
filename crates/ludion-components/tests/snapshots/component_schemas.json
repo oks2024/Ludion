@@ -1,4 +1,61 @@
 {
+  "AiFocus": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "AiFocus",
+    "description": "Marks a hero: an entity whose distance sets the update level of every `AiRate` agent around\nit. Authored `AiFocus: {}`; a field-less flag, so any extra field raises the ordinary `L1014`.",
+    "type": "object",
+    "properties": {}
+  },
+  "AiLevels": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "AiLevels",
+    "description": "The distance bands of the AI level driver, on one director entity. Every field is optional;\nthe defaults are shown:\n\n```yaml\nAiLevels:\n  near_m: 20                          # closer than this to a hero: full\n  mid_m: 60                           # closer than this: reduced at mid_period_ticks\n  hysteresis_m: 4                     # a band is left only this far past its edge\n  mid_period_ticks: 4\n  far_period_ticks: 8                 # beyond mid_m: group_only, or reduced at this period\n  perceiver_period_ticks: [1, 4, 8]   # optional, absent by default: near, mid, far\n```",
+    "type": "object",
+    "properties": {
+      "near_m": {
+        "description": "Metres from the nearest hero inside which an agent runs `full` (default `20`, at most\n[`MAX_DISTANCE_M`]).",
+        "type": "number",
+        "format": "float"
+      },
+      "mid_m": {
+        "description": "Metres from the nearest hero inside which an agent runs `reduced` at `mid_period_ticks`\n(default `60`, at least `near_m`, at most [`MAX_DISTANCE_M`]).",
+        "type": "number",
+        "format": "float"
+      },
+      "hysteresis_m": {
+        "description": "Metres past a band's edge an agent must go before it leaves that band (default `4`).",
+        "type": "number",
+        "format": "float"
+      },
+      "mid_period_ticks": {
+        "description": "The `reduced` period of the mid band (default `4`, at least 1).",
+        "type": "integer",
+        "format": "uint32",
+        "minimum": 0
+      },
+      "far_period_ticks": {
+        "description": "The `reduced` period of the far band for an agent in no live group (default `8`, at least 1).",
+        "type": "integer",
+        "format": "uint32",
+        "minimum": 0
+      },
+      "perceiver_period_ticks": {
+        "description": "When set, the near, mid and far band also write `Perceiver.period_ticks` (each at least 1);\n`mid_period_ticks` and `far_period_ticks` must then differ.",
+        "type": [
+          "array",
+          "null"
+        ],
+        "items": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "minItems": 3,
+        "maxItems": 3
+      }
+    },
+    "additionalProperties": false
+  },
   "AnimGraphState": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "AnimGraphState",

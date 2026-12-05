@@ -182,6 +182,7 @@ Perceiver:
 - **Carried samples.** A perceiver not evaluated this tick keeps its last samples, with their old `evaluated_tick`, in `results.sight(..)`. `zone_facing` is current every tick (it costs no rays).
 - **Counts.** `results.rays_cast()` (re-casts included) and `results.deferred()` (due, not served, sorted); `engine.describe` shows them under `perception`.
 - **`L4221`** (warning, once): a perceiver has waited over four periods for a turn. Raise the budget or the `period_ticks` of idle guards.
+- **Driven periods.** `AiLevels.perceiver_period_ticks` sets `period_ticks` by distance to the nearest hero (`ludion docs ai`, Level driver).
 - **Hashed state.** Carried samples are `SightSampleRecord` entities, one per `(perceiver, zone, target)`, and `PerceiverStatus { evaluated_tick }` rides the perceiver. They exist only for a perceiver with `period_ticks > 1`, or for every perceiver when a budget is set, and despawn with it. A world with neither hashes as before.
 
 ## Cover recipe

@@ -36,6 +36,7 @@ use ludion_spatial::{
     Velocity, WorldPosition,
 };
 
+pub mod ai_levels;
 pub mod anim_graph_state;
 pub mod animation_layers;
 pub mod audio;
@@ -72,6 +73,7 @@ pub mod ui;
 pub mod ui_shape;
 pub mod validators;
 
+pub use ai_levels::{AiFocus, AiLevels, register_ai_levels_components};
 pub use anim_graph_state::AnimGraphState;
 pub use animation_layers::{
     AnimationLayer, AnimationLayers, LayerMode, fade_layer, layer_weight, layer_weight_at,

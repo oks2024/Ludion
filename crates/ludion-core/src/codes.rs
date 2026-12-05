@@ -2902,6 +2902,16 @@ pub mod code {
     /// `reduced`. Queued by `ludion-ai`'s `ai_tick`, reported by `ludion-engine`.
     pub const AI_RATE_NO_GROUP: DiagnosticCode = DiagnosticCode::new("L4126");
 
+    /// `L4127` — an `AiLevels` field is out of range (a non-positive `near_m`, a `mid_m` below
+    /// `near_m`, a `near_m` or `mid_m` above 1e6, a negative `hysteresis_m`, a period of 0, a
+    /// non-finite number, equal mid and far periods with `perceiver_period_ticks`). Raised by
+    /// `ludion-components`' validator; the scene is refused.
+    pub const AI_LEVELS_INVALID: DiagnosticCode = DiagnosticCode::new("L4127");
+
+    /// `L4128` — a world holds more than one `AiLevels`; the lowest entity id drives and the rest are
+    /// ignored. Reported once by `ludion-engine`'s `ai_levels_step`.
+    pub const AI_LEVELS_DUPLICATE: DiagnosticCode = DiagnosticCode::new("L4128");
+
     /// `L4008` — a render-time scene override (`ludion render --set <json-pointer>=<value>`) could
     /// not be applied: a malformed spec, a pointer that does not resolve in the scene document, or a
     /// scene-level field given a value it cannot hold. Raised by `ludion-scene`'s override layer,
@@ -7814,6 +7824,31 @@ thinking to its squad's mind, but the agent has no `GroupMember` naming a live `
 never update, it runs as `reduced` (every `period_ticks`) until it joins a group.
 
 Fix: give the agent a `GroupMember` pointing at a live `Group`, or set `level: reduced`.",
+    },
+    CodeEntry {
+        code: code::AI_LEVELS_INVALID,
+        severity: Severity::Error,
+        title: "an AI level driver's bands are out of range",
+        explanation: "\
+An `AiLevels` component, the director of `ai_levels_step`, has a field it cannot drive bands with.
+Each case names the field with a JSON Pointer: `near_m` must be finite, above 0 and at most 1e6
+(metres, so a squared edge stays finite), `mid_m` finite, at least `near_m` and at most 1e6,
+`hysteresis_m` finite and 0 or more, and `mid_period_ticks`, `far_period_ticks` and every entry of
+`perceiver_period_ticks` 1 or more. With `perceiver_period_ticks` set, `far_period_ticks` must
+differ from `mid_period_ticks`: the driver reads a far agent at the mid period back as mid, so its
+`Perceiver` period would flip at the mid edge without hysteresis. The scene is refused.
+
+Fix: correct the named field, or omit it to take its default.",
+    },
+    CodeEntry {
+        code: code::AI_LEVELS_DUPLICATE,
+        severity: Severity::Warning,
+        title: "a world has more than one AI level driver",
+        explanation: "\
+`ai_levels_step` found more than one entity with `AiLevels`. One director sets the bands for the
+whole world: the lowest entity id drives and the others are ignored. Raised once.
+
+Fix: keep a single `AiLevels` entity, or remove the extra ones.",
     },
     CodeEntry {
         code: code::JOINT_MOTOR_INVALID,
@@ -15764,6 +15799,8 @@ mod tests {
         code::AI_STATE_NOT_LISTED,
         code::AI_RATE_INVALID,
         code::AI_RATE_NO_GROUP,
+        code::AI_LEVELS_INVALID,
+        code::AI_LEVELS_DUPLICATE,
         code::SCENE_OVERRIDE_INVALID,
         code::STATS_THRESHOLD_FILE_INVALID,
         code::STATS_THRESHOLD_EXCEEDED,
@@ -16011,6 +16048,7 @@ mod tests {
             code::AI_STATE_NOT_LISTED,
             code::AI_RATE_INVALID,
             code::AI_RATE_NO_GROUP,
+            code::AI_LEVELS_DUPLICATE,
             code::PAIRED_CONTACT_GAP,
             code::IMPORT_SKIN_UNWEIGHTED,
             code::IMPORT_EXTENSION_IGNORED,

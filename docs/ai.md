@@ -91,6 +91,36 @@ it; start, `enter`/`exit` and events run every tick (an event is handled the tic
   rated, until its first update) are written only while the agent has an `AiRate`, so an unrated
   world hashes as before. Describe shows no level: read the `AiRate` component.
 
+### Level driver
+
+`ludion::ai_levels` writes every agent's `AiRate` from its distance to the nearest hero. Register it
+(`.components(ludion::ai_levels::register)`), mark each hero `AiFocus: {}` (a sim entity with a pose,
+never the camera) and put one director in the scene:
+
+```yaml
+AiLevels:              # every field optional; defaults shown
+  near_m: 20
+  mid_m: 60
+  hysteresis_m: 4
+  mid_period_ticks: 4
+  far_period_ticks: 8
+  perceiver_period_ticks: [1, 4, 8]   # optional, absent by default: near, mid, far
+```
+
+- Bands (3D distance to the nearest `AiFocus`): under `near_m` → `full`; under `mid_m` → `reduced`
+  at `mid_period_ticks`; beyond → `group_only` for a member of a live `Group`, else `reduced` at
+  `far_period_ticks`. `full` and `group_only` keep the agent's own `period_ticks`. No hero: all far.
+- Hysteresis: a band is entered only inside its edge and left only `hysteresis_m` past it, so an
+  agent on an edge never flaps. The current band is read back from the `AiRate` (`reduced` at
+  `mid_period_ticks` is mid), so the driver keeps no state; when `mid_period_ticks ==
+  far_period_ticks`, mid and far look the same for a non-member, which is harmless — allowed only
+  without `perceiver_period_ticks` (with it, `L4127`: the `Perceiver` period would flap).
+- Schedule `… movers → ai_levels_step → ai_tick::<M>`: a band change applies the same tick.
+- With `perceiver_period_ticks`, the band also writes the agent's `Perceiver.period_ticks`.
+- Writes happen only on change. A world without `AiLevels` is untouched. An out-of-range field
+  (including `near_m`/`mid_m` above 1e6) is `L4127` (the scene is refused); a second `AiLevels`
+  is `L4128` (warning, once; the lowest id drives).
+
 ## Rules
 
 - **Time is gameplay time.** `Timer`, `Cooldown`, `Cx::time_in` read `ctx.game_time`; they freeze
