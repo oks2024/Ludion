@@ -131,6 +131,7 @@ cargo run -p ludion-testkit --example character_cycle -- --scene examples/galler
 - `ludion docs animation-events` — `AnimationEvents` and stepped playback.
 - `ludion docs character-sockets` — `ParentJoint` on a skinned `Parent`.
 - `ludion docs animation-layers` — bone masks and masked override/additive layers over the base clip.
+- `ludion docs skinned-ik` — two-bone `ik:` chains (feet, hands) solved over the clip.
 - `ludion docs hierarchy` — `Parent` and `ParentJoint` rules.
 - `ludion docs voxel-animation` — clip strips and rigid assemblies.
 - `ludion docs components` — the `Animation` component's fields and defaults.

@@ -1,6 +1,6 @@
 # Plan: Animation layers — bone masks, layers, blend spaces, IK, root motion and a state-graph helper
 
-> Status: **B10 (skinned two-bone IK: `ik:` `chain` entries on skinned assemblies, solved in `skin_palette`, L1675–L1677) mechanized (2026-12-05).** **A3b (the prefab `BlendClock`, prefab blend and layer events, `render --model <prefab> --blend/--layer`, its gallery golden) mechanized (2026-11-27); the macOS twin of `prefab-layers.png` is owed to the M4.** **A3a (prefab-part masks, layers and blends, in extract and `check-scene`) mechanized (2026-11-27).** **W6b-2b (the glTF importer writes `$root`) mechanized (2026-11-27).** **W6b-2a (root motion on skinned assemblies and prefab roots, on the entity's clock) mechanized (2026-11-27).** **W6b-1 (blend root motion, tooling) mechanized (2026-11-26).** **W1, W2a, W2b (sim), A1, A2, W2c, W2d, W4a and W4b mechanized (2026-11-18); W4c (entity targets) mechanized (2026-11-21); part sockets and W5a (ground feet) mechanized (2026-11-19); W3 mechanized (2026-11-20); W5b bench mechanized (2026-11-21; the measurement and the budget files are owed); W6a (root motion) mechanized (2026-11-21); the macOS twins of the W2d goldens, of `humanoid-look-yaw-limit-strip.png` and of `assembly-ground.png` are owed to the M4.** Driver: Neon Shroud request 0007
+> Status: **B10 (skinned two-bone IK: `ik:` `chain` entries on skinned assemblies, solved in `skin_palette`, L1675–L1677) mechanized (2026-12-05); the feet mannequin, example and `skinned-ik` docs mechanized (2026-12-05).** **A3b (the prefab `BlendClock`, prefab blend and layer events, `render --model <prefab> --blend/--layer`, its gallery golden) mechanized (2026-11-27); the macOS twin of `prefab-layers.png` is owed to the M4.** **A3a (prefab-part masks, layers and blends, in extract and `check-scene`) mechanized (2026-11-27).** **W6b-2b (the glTF importer writes `$root`) mechanized (2026-11-27).** **W6b-2a (root motion on skinned assemblies and prefab roots, on the entity's clock) mechanized (2026-11-27).** **W6b-1 (blend root motion, tooling) mechanized (2026-11-26).** **W1, W2a, W2b (sim), A1, A2, W2c, W2d, W4a and W4b mechanized (2026-11-18); W4c (entity targets) mechanized (2026-11-21); part sockets and W5a (ground feet) mechanized (2026-11-19); W3 mechanized (2026-11-20); W5b bench mechanized (2026-11-21; the measurement and the budget files are owed); W6a (root motion) mechanized (2026-11-21); the macOS twins of the W2d goldens, of `humanoid-look-yaw-limit-strip.png` and of `assembly-ground.png` are owed to the M4.** Driver: Neon Shroud request 0007
 > (`engine-requests/0007-animation-layers-blendspaces-ik.md`, filed 2026-11-17, audited at engine r2369).
 > It lifts the deferrals `Plan/animation-clips.md` §Non-goals recorded, each with a fired trigger. The
 > design below was written from the tree on 2026-11-18, so re-grep before editing.
@@ -297,9 +297,14 @@ before. Registering `blend_clocks` now needs a `(&Animation, &PrefabInstance)` q
 | `crates/ludion-engine/src/assembly_ik.rs` | the voxel solver's knee, swing, turn and target blocks factored out unchanged (`hinge_turn`, `swing_turn`, `rotation_about`, `target_point`) |
 | `crates/ludion-engine/src/skin_ik.rs`, `extract.rs` | `skin_ik_goals` and `apply_skin_ik`, run in `skin_palette` after clip, crossfade and layers |
 | `crates/ludion-scene/tests/assembly_roundtrip.rs`, `crates/ludion-engine/tests/skin_ik.rs` | shape and body errors; neutrality, reach over a clip and at rest, 1/2/8-thread bits, hash inertness |
+| `crates/ludion-import/tests/fixtures/skin-mannequin.py`, `skin-mannequin-feet.py`, `skin-mannequin-feet.glb` | `SKIN_MANNEQUIN_FEET`: `foot_l`/`foot_r` under the lower legs (13 joints), sphere feet; the base build is unchanged |
+| `examples/gallery/meshes/skin-mannequin-feet.mesh.yaml`, `crates/ludion-cli/tests/import.rs` | the feet mesh, a straight copy of a fresh import, and its drift test |
+| `examples/gallery/characters/mannequin-feet.assembly.yaml` | `idle`, `run`, a `leg_l`/`leg_r` chain each with hinge `[1, 0, 0]`, `bend: -1` (the knee flexes toward the facing) |
+| `crates/ludion/examples/skinned_foot_ik.rs`, `crates/ludion/tests/skinned_foot_ik.rs` | the mannequin on a 15° slope, both feet placed by `IkTargets`; on target, knee forward, rest without targets, rerun bits |
+| `docs/skinned-ik.md` + `embedded-docs/` mirror; `voxel-animation`, `animation-layers`, `components-fx`, `character-animation` | the `skinned-ik` spoke and its pointers |
 
-No WorldHash, replay, wire-schema or golden moved; no committed scene gains `ik:`. The bench, example, docs topic
-and gallery scene are a follow-up.
+No WorldHash, replay, wire-schema or golden moved; no committed scene gains `ik:`. The bench and the C1 review
+fixes, then the slope gallery scene, are follow-ups.
 
 ## Trigger
 
@@ -658,7 +663,9 @@ share one driver shape.
     rest pose it bends reports the sampled path. Only chains with a set, weight > 0 point or entity target solve
     (the game clears targets for distant soldiers; no engine LOD knob). A `SkinBone`-followed skin ignores `ik:`.
     Look-at, per-chain limits and `ground` stay refused on skins. `L1675` an unknown joint, `L1676` not a parent
-    chain, `L1677` an entry kind that does not fit the body.
+    chain, `L1677` an entry kind that does not fit the body. IK is extract-only, so a sim-side socket read
+    (`pose_chain`, melee shapes) inside a solved chain sees the unbent pose; root a chain at the limb's own upper
+    joint.
 
 ## Waves
 

@@ -1,0 +1,30 @@
+format: 1
+kind: assembly
+name: mannequin-feet
+mesh: "../meshes/skin-mannequin-feet.mesh.yaml"
+clips:
+  idle: "../clips/idle.anim.yaml"
+  run: "../clips/run.anim.yaml"
+ik:
+  leg_l:
+    chain:
+      - upper_leg_l
+      - lower_leg_l
+      - foot_l
+    hinge:
+      axis:
+        - 1.0
+        - 0.0
+        - 0.0
+      bend: -1
+  leg_r:
+    chain:
+      - upper_leg_r
+      - lower_leg_r
+      - foot_r
+    hinge:
+      axis:
+        - 1.0
+        - 0.0
+        - 0.0
+      bend: -1

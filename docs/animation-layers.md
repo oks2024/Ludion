@@ -215,7 +215,7 @@ static GRAPH: AnimGraph<Pose, Inputs> = AnimGraph {
   An assembly takes layers, plain or blend, with its own `masks:` (`ludion docs voxel-animation`);
   `ludion render --model --blend/--layer` previews both and `check-scene` lists them.
 - A layer raises no `AnimationEvents` unless it sets `events: true`.
-- IK over assembly parts (`ik:`, `IkTargets`) is separate, solved after layers: `ludion docs voxel-animation` §IK (`render --model --look/--ik` previews it).
+- IK (`ik:`, `IkTargets`) is separate, solved after layers: over assembly parts `ludion docs voxel-animation` §IK (`render --model --look/--ik` previews it), over skin joints `ludion docs skinned-ik`.
 - `ParentJoint` sockets and `posed_joint_world` read the layered pose.
 - Root motion is the base's `$root` tracks only, a blend's points at their weights; layers contribute none (`ludion docs voxel-animation` §Root motion).
 
@@ -226,3 +226,4 @@ static GRAPH: AnimGraph<Pose, Inputs> = AnimGraph {
 - `ludion docs character-sockets` — `ParentJoint` sockets.
 - `ludion docs voxel-animation` — layers on an assembly: part masks, override and additive rules.
 - `ludion docs components` — the `AnimationLayers` row.
+- `ludion docs skinned-ik` — `ik:` chains on a skinned assembly, solved after layers.

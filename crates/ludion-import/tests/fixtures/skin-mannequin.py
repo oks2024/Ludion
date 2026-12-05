@@ -9,6 +9,8 @@ The figure faces Blender +Y (Ludion -Z), so its left side is Blender -X.
 Run headless:  <pinned blender> -b --factory-startup --python skin-mannequin.py -- skin-mannequin.glb
 Run over MCP:  set sys.argv = ["blender", "--", "<out.glb>"], then exec this file.
 skin-mannequin-clips.py reuses the build above (SKIN_MANNEQUIN_BUILD_ONLY skips the export).
+skin-mannequin-feet.py sets SKIN_MANNEQUIN_FEET: a foot_l/foot_r bone under each lower leg (13 bones), a
+sphere foot on each, and every datablock named skin-mannequin-feet.
 """
 import bpy
 
@@ -20,6 +22,9 @@ import sys
 
 from mathutils import Vector
 
+FEET = globals().get("SKIN_MANNEQUIN_FEET", False)
+NAME = "skin-mannequin-feet" if FEET else "skin-mannequin"
+
 if bpy.app.background:
     bpy.ops.wm.read_factory_settings(use_empty=True)
 else:
@@ -30,7 +35,7 @@ else:
         bpy.data.collections.remove(coll)
 
 scene = bpy.context.scene
-scene.name = "skin-mannequin"
+scene.name = NAME
 export = bpy.data.collections.new("export")
 scene.collection.children.link(export)
 
@@ -55,8 +60,8 @@ def side_points(sign):
 SIDES = {"l": side_points(-1.0), "r": side_points(1.0)}
 
 # ---- armature ---------------------------------------------------------------------------------
-arm_data = bpy.data.armatures.new("skin-mannequin-rig")
-arm = bpy.data.objects.new("skin-mannequin-rig", arm_data)
+arm_data = bpy.data.armatures.new(f"{NAME}-rig")
+arm = bpy.data.objects.new(f"{NAME}-rig", arm_data)
 export.objects.link(arm)
 bpy.context.view_layer.objects.active = arm
 bpy.ops.object.mode_set(mode="EDIT")
@@ -82,6 +87,10 @@ for s in ("l", "r"):
     p = SIDES[s]
     bone(f"upper_leg_{s}", p["hip"], p["knee"], "pelvis")
     bone(f"lower_leg_{s}", p["knee"], p["ankle"], f"upper_leg_{s}", True)
+if FEET:
+    for s in ("l", "r"):
+        p = SIDES[s]
+        bone(f"foot_{s}", p["ankle"], p["ankle"] + Vector((0.0, 0.08, 0.0)), f"lower_leg_{s}", True)
 BONE_NAMES = list(bones)
 bpy.ops.object.mode_set(mode="OBJECT")
 
@@ -163,13 +172,18 @@ for s in ("l", "r"):
     p = SIDES[s]
     up, lo = f"upper_leg_{s}", f"lower_leg_{s}"
     down = Vector((0.0, 0.0, -1.0))
+    ends = [blend(lo, f"foot_{s}"), {f"foot_{s}": 1.0}] if FEET else [{lo: 1.0}, {lo: 1.0}]
     tube([p["hip"] - down * 0.03, p["hip"], (p["hip"] + p["knee"]) / 2, p["knee"],
           (p["knee"] + p["ankle"]) / 2, p["ankle"], p["ankle"] + down * 0.04],
          [0.06, 0.06, 0.055, 0.045, 0.042, 0.038, 0.04],
-         [blend("pelvis", up), {up: 1.0}, {up: 1.0}, blend(up, lo), {lo: 1.0}, {lo: 1.0}, {lo: 1.0}],
+         [blend("pelvis", up), {up: 1.0}, {up: 1.0}, blend(up, lo), {lo: 1.0}] + ends,
          sides=6)
+if FEET:
+    # A forward foot cannot be a tube: tube() spans its rings with Y x tangent, zero along Y.
+    for s in ("l", "r"):
+        sphere(SIDES[s]["ankle"] + Vector((0.0, 0.04, -0.01)), 0.04, segs=6, rings=4, w={f"foot_{s}": 1.0})
 
-mesh = bpy.data.meshes.new("skin-mannequin")
+mesh = bpy.data.meshes.new(NAME)
 mesh.from_pydata(verts, [], faces)
 mesh.shade_smooth()
 
@@ -182,7 +196,7 @@ bsdf.inputs["Roughness"].default_value = 0.8
 bsdf.inputs["Alpha"].default_value = 1.0
 mesh.materials.append(mat)
 
-obj = bpy.data.objects.new("skin-mannequin", mesh)
+obj = bpy.data.objects.new(NAME, mesh)
 export.objects.link(obj)
 obj.parent = arm
 groups = {name: obj.vertex_groups.new(name=name) for name in BONE_NAMES}
@@ -193,7 +207,7 @@ mod = obj.modifiers.new("rig", "ARMATURE")
 mod.object = arm
 
 tris = sum(len(p.vertices) - 2 for p in mesh.polygons)
-print(f"skin-mannequin: {len(verts)} vertices, {tris} triangles, {len(BONE_NAMES)} bones")
+print(f"{NAME}: {len(verts)} vertices, {tris} triangles, {len(BONE_NAMES)} bones")
 
 # ---- export ----------------------------------------------------------------------------------
 if not globals().get("SKIN_MANNEQUIN_BUILD_ONLY", False):
@@ -233,4 +247,4 @@ if not globals().get("SKIN_MANNEQUIN_BUILD_ONLY", False):
         export_draco_mesh_compression_enable=False,
         export_meshopt_compression_enable=False,
     )
-    print(f"skin-mannequin: wrote {argv[0]}")
+    print(f"{NAME}: wrote {argv[0]}")

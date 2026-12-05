@@ -868,6 +868,36 @@ fn the_committed_gallery_skin_mannequin_mesh_matches_a_fresh_import() {
     );
 }
 
+/// `examples/gallery/meshes/skin-mannequin-feet.mesh.yaml` (the `skinned_foot_ik` example's mesh) is
+/// a straight copy of a fresh `skin-mannequin-feet.glb` import, byte for byte.
+#[test]
+fn the_committed_gallery_skin_mannequin_feet_mesh_matches_a_fresh_import() {
+    let glb = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../ludion-import/tests/fixtures/skin-mannequin-feet.glb");
+    let out = scratch("skin-mannequin-feet-gallery-drift");
+    let output = run_ludion(&[
+        "import",
+        glb.to_str().unwrap(),
+        "--out",
+        out.to_str().unwrap(),
+    ]);
+    assert!(
+        output.status.success() && output.stderr.is_empty(),
+        "import must be clean, stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let fresh = std::fs::read_to_string(out.join("meshes/skin-mannequin-feet.mesh.yaml"))
+        .expect("the fresh import's mesh asset");
+    let committed = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/gallery/meshes/skin-mannequin-feet.mesh.yaml");
+    let committed = std::fs::read_to_string(&committed).expect("the committed gallery mesh asset");
+    assert_eq!(
+        fresh, committed,
+        "examples/gallery/meshes/skin-mannequin-feet.mesh.yaml has drifted from a fresh import of \
+         skin-mannequin-feet.glb; re-copy the fresh import's meshes/skin-mannequin-feet.mesh.yaml over it"
+    );
+}
+
 /// The committed LOD chain under `examples/gallery/meshes/lod/` (the `lod-hall` scene's asset) is
 /// a straight copy of a fresh `--lod 0.3:0.5 --lod 0.12:0.2` import of `skin-mannequin.glb`.
 #[test]

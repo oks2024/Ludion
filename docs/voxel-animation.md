@@ -341,7 +341,8 @@ ik:
   target out of reach leaves the limb straight or folded, aimed at it (no pole vector). `weight` blends from
   the animated pose to the solved one.
 - No `IkTargets`, no matching entry or weight 0 poses byte for byte as without IK. Not in the ragdoll
-  switch or skinned `kind: assembly` skins; the model sheet solves it only for `--look`/`--ik`.
+  switch; the model sheet solves it only for `--look`/`--ik`. Chains on a skinned `kind: assembly`:
+  `ludion docs skinned-ik`.
 - `check-scene <assembly>` lists each entry: `ik hand_r: chain upper-arm-r -> lower-arm-r, effector [..],
   hinge [..] bend +1` (the hinge the solver uses, a defaulted one included) and `ik look: look-at head_look,
   forward [..], yaw ±70, pitch ±40`. `--json` adds `"ik"` only when there are entries.
