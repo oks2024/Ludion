@@ -2127,3 +2127,81 @@ fn needs_gpu_sequence_beat_at_45_matches_committed_golden_at_exactly_one() {
 fn needs_gpu_sequence_beat_at_160_matches_committed_golden_at_exactly_one() {
     check_sequence_beat_at(common::SEQUENCE_GOLDEN_TICKS[2]);
 }
+
+/// The built-in registry plus the opt-in `Trail`.
+fn trail_registry() -> ludion_ecs::Registry {
+    let mut registry = ludion_engine::builtin_registry();
+    ludion_engine::trail::register(&mut registry).expect("Trail registers");
+    registry
+}
+
+/// Turns the entity named `pivot` to its swing yaw at this tick's gameplay instant: −80° to 80° and
+/// back at 480° per second, the copyable `weapon_trail` example's swing.
+fn swing_pivot(world: &mut ludion_ecs::World, ctx: &ludion_ecs::SystemCtx) {
+    let travel = (ctx.game_time.seconds() * 480.0) % 320.0;
+    let yaw = (travel.min(320.0 - travel) - 80.0) as f32;
+    let pivot = world.entities().find(|&id| {
+        world
+            .get::<ludion_engine::Name>(id)
+            .ok()
+            .flatten()
+            .is_some_and(|n| n.0 == "pivot")
+    });
+    if let Some(transform) =
+        pivot.and_then(|id| world.component_mut::<ludion_engine::Transform>(id))
+    {
+        transform.rotation[1] = yaw;
+    }
+}
+
+/// The weapon-trail scene's engine: `Trail` registered, so its frame-boundary sampler runs, and the
+/// pivot swung by [`swing_pivot`].
+fn weapon_trail_builder() -> ludion_engine::EngineBuilder {
+    ludion_engine::Engine::builder()
+        .components(ludion_engine::trail::register)
+        .system("swing_pivot", swing_pivot)
+        .query::<(&ludion_engine::Name,)>()
+        .query::<(&mut ludion_engine::Transform,)>()
+}
+
+/// `trails/weapon-trail.yaml` at tick 14, mid-swing, through [`weapon_trail_builder`]. The scene
+/// lives outside top-level discovery, whose built-in registry refuses `Trail`, and its goldens
+/// have their own root: until the first bless that set is empty, so [`GoldenTest::check`] skips
+/// loudly instead of failing `L2201` on a pinned box.
+fn weapon_trail_test() -> GoldenTest {
+    let trails = gallery_dir().join("trails");
+    let mut test = GoldenTest::in_set(
+        trails.join("weapon-trail.yaml"),
+        trails.join("goldens"),
+        "weapon-trail",
+    )
+    .with_registry(trail_registry)
+    .with_builder(weapon_trail_builder)
+    .with_frames(14);
+    test.ssim_threshold = 1.0;
+    test
+}
+
+/// The weapon-trail scene validates against the trail registry and is refused by the built-in one
+/// (`L1013`), the reason it is not a discovered gallery scene.
+#[test]
+fn weapon_trail_scene_needs_the_opt_in_registry() {
+    let source =
+        std::fs::read_to_string(gallery_dir().join("trails").join("weapon-trail.yaml")).unwrap();
+    ludion_scene::check(&source, &trail_registry()).expect("validates with Trail registered");
+    let refused = ludion_scene::check(&source, &ludion_engine::builtin_registry())
+        .expect_err("the built-in registry has no Trail");
+    assert!(
+        refused
+            .iter()
+            .any(|d| d.code == ludion_core::codes::code::SCENE_UNKNOWN_COMPONENT),
+        "{refused:?}"
+    );
+}
+
+/// The weapon-trail golden: compared at exactly SSIM 1.0 on the pinned tier once blessed
+/// (`LUDION_BLESS`); a loud skip while its golden set is empty.
+#[test]
+fn needs_gpu_weapon_trail_matches_its_golden_once_blessed() {
+    weapon_trail_test().check(&scratch_dir("weapon_trail_out"));
+}

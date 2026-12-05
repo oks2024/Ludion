@@ -1,6 +1,6 @@
 # Plan: Weapon trail
 
-> **S1 and S2 shipped; S3 open.** Driven by an external game's request 0021: a blade swing needs the
+> **S1–S3 shipped; the gallery goldens are owed.** Driven by an external game's request 0021: a blade swing needs the
 > fading ribbon it sweeps, drawn where the melee sweep hits.
 
 ## Problem
@@ -119,4 +119,12 @@ on the weapon, each tick's band kept for a short life and fading out.
   a half-way blend puts the head exactly between the ticks, alpha 1 and a held clock change
   nothing; medium carried and refused out of range. Component schema snapshot re-blessed (`Trail`
   only). No golden, replay, protocol schema or budget moved.
-- **S3 example, docs, gallery** — open.
+- **S3 shipped; goldens owed** — the `ludion::trail` facade module; the `weapon_trail` example and
+  its test (both blades extract a strip reaching one sample past `life`, slow motion packs more
+  points, a rerun is bit-identical, removing the `Trail`s leaves the hash of a world without them:
+  the component is hashed, its history is not); the `ludion docs weapon-trails` topic with pointers
+  from `particles` and `character-sockets`. Gallery: `examples/gallery/trails/weapon-trail.yaml`, a
+  plain-`Parent` sword the golden test's builder swings, rendered at tick 14. It sits outside
+  directory discovery (whose built-in registry refuses `Trail` with `L1013`) and its goldens have
+  their own root, `examples/gallery/trails/goldens/<os>/`, which skips loudly until blessed; the
+  RTX 3090 and M4 blesses are owed. No replay, protocol schema or budget moved.

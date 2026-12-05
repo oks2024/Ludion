@@ -14,7 +14,12 @@ fn example(path: &str) -> PathBuf {
 
 #[test]
 fn gallery_scenes_respell_nothing_on_save() {
-    assert_saves_respell_nothing(&example("gallery"), &["."], Engine::builder());
+    // `trails/weapon-trail.yaml` names the opt-in `Trail`.
+    assert_saves_respell_nothing(
+        &example("gallery"),
+        &["."],
+        Engine::builder().components(ludion_engine::trail::register),
+    );
 }
 
 #[test]

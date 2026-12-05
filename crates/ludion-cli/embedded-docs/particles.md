@@ -96,7 +96,8 @@ axis-aligned box of half-extents `extent`; `disc` releases uniformly across a di
   `space: world` option and none is coming (world-anchored weather is `Rain`, `ludion docs weather`) — a trail behind a moving object is a fresh burst emitter
   (or a re-stamped `started` on a small `duration`) placed at the object's position each time a
   segment is due, left to finish its own `life`, then reaped by a countdown-`f32` despawn like a
-  `GroundMarker` warmup.
+  `GroundMarker` warmup. A band swept between two points of a weapon is `Trail`, not particles
+  (`ludion docs weapon-trails`).
 - **`started` is a stamp, not a trigger — write it once, when the choice happens.** A burst releases
   its particles at `started` and is spent one `life`-max later, so firing an effect is a single write
   of the *current gameplay frame* (`ctx.game_frame`, never `ctx.frame`; over the wire, the
@@ -204,3 +205,4 @@ outside needs `Environment.ambient` low (ambient lights every mote equally). See
 - `ludion docs post-processing` — the bloom chain an HDR particle colour feeds.
 - `ludion devdocs profiling` — where `extract_ms` and a profile capture come from.
 - `ludion docs game-clock` — `GameClock`, and freezing an emitter's live window on demand.
+- `ludion docs weapon-trails` — `Trail`, the ribbon a blade sweeps between two sockets.

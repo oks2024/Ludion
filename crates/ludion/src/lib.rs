@@ -111,6 +111,8 @@ mod present;
 /// Target help: the opt-in target assist components, step and turn helper.
 pub mod target_assist;
 pub mod touch;
+/// Weapon trails: the opt-in `Trail` component and its sample history.
+pub mod trail;
 #[cfg(feature = "wire")]
 mod usage;
 

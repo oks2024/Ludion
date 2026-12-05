@@ -52,3 +52,4 @@ document, clips and `crossfade` are owned by `ludion docs character-animation`; 
 - `ludion docs hierarchy` — `Parent` and `ParentJoint` rules.
 - `ludion docs voxel-assemblies` — sockets on a voxel assembly's parts.
 - `ludion docs melee-hit-shapes` — melee sweeps along a hand-authored arc or a joint's clip pose (`socket`).
+- `ludion docs weapon-trails` — `Trail`, the fading ribbon between a tip and a base socket.
