@@ -131,7 +131,7 @@ fn spawn_static(world: &mut World, at: [f32; 3], half_extents: [f32; 3]) -> Enti
     id
 }
 
-fn spawn_blocker(world: &mut World, at: [f32; 3], half_extents: [f32; 3]) -> EntityId {
+pub(crate) fn spawn_blocker(world: &mut World, at: [f32; 3], half_extents: [f32; 3]) -> EntityId {
     let id = world.spawn();
     world
         .insert(
@@ -2026,6 +2026,68 @@ fn a_follower_retargeted_onto_the_bridge_records_it() {
 fn a_follower_behind_a_moving_goal_keeps_advancing_its_windows() {
     let hero_z = follow_onto_a_held_bridge([16.0, 0.0, 4.0], [16.0, 0.0, 18.0]);
     assert!(hero_z < 32.0, "recorded with the hero at z {hero_z}");
+}
+
+/// F's first window is final and reaches the hero's sector from its own; once the hero moves, the
+/// window toward it is refined without portals and cannot leave F's sector, so F replans the coarse
+/// route instead of standing on a one-waypoint window at its anchor.
+#[test]
+fn a_follower_whose_moved_goal_leaves_its_sector_replans_instead_of_standing() {
+    let mut engine = builder()
+        .system("hero_north", hero_north)
+        .system("nav_group_step", nav_group_step)
+        .system("formation_step", formation_step)
+        .system("nav_steer", nav_steer)
+        .system("mover", mover)
+        .build()
+        .expect("boots");
+    engine.load_inline_scene(&scene(&long_bridges())).unwrap();
+    let world = engine.world_mut();
+    let hero = world.spawn();
+    world
+        .insert(
+            hero,
+            Transform {
+                translation: [16.0, 0.0, 18.0],
+                ..Transform::default()
+            },
+        )
+        .unwrap();
+    let group = serde_json::json!({
+        "goal": { "entity": { "index": hero.index(), "generation": hero.generation() } },
+        "speed": 3.0,
+        "stop_distance": 4.0,
+    });
+    let (f, _) = spawn_formed(
+        world,
+        [16.0, 0.0, 4.0],
+        crate::formation::formation_of(five_files()),
+        group,
+        10,
+        4.0,
+    );
+    for _ in 0..60 {
+        if has_route(&engine, f) && !route(&engine, f).waypoints.is_empty() {
+            break;
+        }
+        engine.advance_live();
+    }
+    assert!(route(&engine, f).final_window, "{:?}", route(&engine, f));
+    let plans = nav(&engine).group_plans();
+    while position(&engine, hero)[2] < 31.0 {
+        engine.advance_live();
+        let r = route(&engine, f);
+        assert!(
+            r.final_window || r.waypoints.len() >= 2 || r.status == GroupRouteStatus::Planning,
+            "F stands on a one-waypoint window with the hero at z {}: {r:?}",
+            position(&engine, hero)[2]
+        );
+    }
+    assert!(
+        nav(&engine).group_plans() > plans,
+        "the goal leaving the window's reach is a coarse replan"
+    );
+    assert!(route(&engine, f).anchor[2] > 10.0, "F keeps walking");
 }
 
 /// `b` queued behind `a` on the west bridge, then edited to stand 3 m inside the span from its north

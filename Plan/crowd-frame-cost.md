@@ -9,7 +9,7 @@
 > - both are on one clock (`WholeFrameProfile`, `dev-docs/profiling.md`).
 >
 > This file records what those splits show and the ranked fix list. Fixes are scheduled from it, one
-> subtask each.
+> subtask each; the formation bench's ranked follow-ups have their own section.
 
 ## How it was measured
 
@@ -161,6 +161,74 @@ formations and group-movement work (`Plan/formations-and-group-movement.md`), wh
    if the bar ends up within half a millisecond.
    - Files: `crates/ludion-engine/src/engine.rs`.
    - Determinism: medium, because the drains order hashed work. No lane B collision.
+
+## Formation bench follow-ups (A3, request 0007)
+
+Measured by `crates/ludion-engine/tests/formation_bench.rs` on the 1024 m river valley (20 units of
+100) on the pinned RTX 3090, 8 threads. Every group plan is searched once: its window is pre-sized
+when two more sectors hold a node of a span (`Coarse.span_sectors`, rebuilt with the chokepoints).
+
+1. **Blocker close/reopen spike.** `nav_update` 61 / 46 ms against 1.14 steady;
+   `Chokepoints::compute` is ~15 ms of that and the span-sector index ~10 ms (a clearance-filtered
+   scan of the 1M nodes).
+   - Files: `crates/ludion-nav/src/choke.rs`, `Coarse::update` in `crates/ludion-engine/src/nav.rs`.
+   - Win: make the chokepoint recompute partial (region-scoped), like the sector graph's.
+   - Determinism: medium. The partial list must equal a whole recompute, ids and order included.
+2. **256-slot about-face solve, 13.9 ms** (100 slots: 0.90).
+   - Files: `crates/ludion-slots`, `formation_step` in `crates/ludion-engine/src/formation.rs`.
+   - Win: an incremental re-solve, or a mirrored assignment on an about-face.
+   - Determinism: low. The assignment must stay a pure function of slots and agents.
+3. **Restore re-pays the coarse build, ~190 ms** (`nav_update` 544 vs 355 ms).
+   - Files: `crates/ludion-engine/src/nav.rs` (`Coarse::build`, the restore path).
+   - Win: snapshot the derived layer, or build it lazily across ticks.
+   - Determinism: medium. A restored world must plan exactly as the uninterrupted one.
+4. **Resume the A\* across window lengthenings** (option C).
+   - Files: `crates/ludion-nav/src/coarse.rs` (`refine_window`), `refine` in
+     `crates/ludion-engine/src/nav_group.rs`.
+   - Win: removes the remaining loop cost; a byte-identical alternative to pre-sizing. The bench's
+     plans no longer lengthen, so it is worth little now.
+   - Determinism: low, if the resumed search is byte-identical to a fresh one at the longer window.
+5. **A follower holding a span paces at its hero.** Should it give up the span, or fast-cross it?
+   - Provisional decision P12: a follower holding a span crosses it at its own speed, `stop_distance`
+     suspended until its rear leaves the span (not built).
+   - In the 256 m check scale a follower crossing behind its hero holds a bridge ~1,600 ticks while
+     both directions queue (arrival 5,373 against 3,344 when a stall bug kept it back).
+   - The follow path can spend one coarse plan per tick while the goal outruns a final window
+     (bounded by `max_group_plans_per_tick`).
+
+### Decision-18 limits owed
+
+`formation_bench.rs` lists them in `OWED`: a breach prints `OWED (decision 18, ...)` and does not
+fail, a pass fails until the name is removed, and the JSON marks the limit `"owed": true`. The limit
+constants are unchanged.
+
+- **`plan_p99`: group plan own-cost p99 1.5 ms.** Measured 1.784 and 1.740 ms in two runs (max 1.905,
+  1.778); crossing p99 1.905 / 1.778, same bank 0.355 / 0.294 ms. It was 4.95 ms before the span
+  index.
+  - Attribution (a timer probe over the 200 sampled plans, p50 / p99 ms, deficit cost on | off):
+
+    | part | before the index, on | before, off | after the index, on | after, off |
+    |---|---|---|---|---|
+    | `plan_group` | 0.65 / 4.86 | 0.33 / 2.06 | 0.73 / 1.82 | 0.27 / 1.62 |
+    | coarse search | 0.18 / 0.25 | 0.19 / 0.25 | 0.16 / 0.23 | 0.17 / 0.24 |
+    | `reaches_span` | 0.030 / 0.073 | 0.031 / 0.053 | 0.001 / 0.001 | 0.001 / 0.001 |
+    | `find_path_window` | 0.38 / 4.51 | 0.05 / 1.71 | 0.55 / 1.56 | 0.04 / 1.38 |
+    | `string_pull_window` | 0.020 / 0.095 | 0.016 / 0.095 | 0.018 / 0.050 | 0.017 / 0.051 |
+    | window searches | 1 / 3 | 1 / 3 | 1 / 1 | 1 / 1 |
+    | expanded nodes | 2,832 / 25,200 | 179 / 10,188 | 3,425 / 9,659 | 179 / 7,704 |
+    | records, cut, portals, apply | < 0.04 | < 0.04 | < 0.02 | < 0.03 |
+    | lock pass, anchor walk | 0.002 / 0.004, 0.036 / 0.095 | same | same | same |
+
+    The tail was 42 crossing plans searched three times: the id-node pre-size missed spans whose
+    narrow nodes reach the window while their id node lies beyond it. What is left is one A* over a
+    five-sector box, and the deficit cost multiplies its expansions by ~2.5 on the river bank.
+  - Tried: pre-sizing the window (done, kept); a corridor mask on the window (no win, reverted); the
+    span-coverage index (kept, 4.95 → ~1.8 ms).
+  - Remaining options, ranked:
+    1. A portal-directed heuristic for the window A*, so the deficit cost stops flooding the bank.
+    2. The deficit cost precomputed per node in scratch, or dropped: off, the p99 is ~1.6 ms (a
+       behaviour change).
+    3. Restate the limit for a crossing plan: one A* over a five-sector box costs ~1.4 ms here.
 
 ## Open
 

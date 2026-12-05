@@ -41,7 +41,8 @@
 //! plus the trail length form a chain, stamped (`queued_since`) and requested as one, so two units
 //! crossing two spans in opposite directions cannot each hold one and wait for the other. A window
 //! is lengthened, by up to two sectors, so it does not end inside a span or within that distance
-//! past its last one, and never cuts a chain short (a longer run of spans can still be cut). Among
+//! past its last one, and never cuts a chain short (a longer run of spans can still be cut); a
+//! window whose two-sector-longer box holds a span is searched once at that length. Among
 //! units of one `side`, a chokepoint carries one direction at a time: a chain's spans not yet
 //! granted (a fresh chain, or one a new window or goal joined to a held chain) are granted unless,
 //! on any of them, a unit going the other way holds that span or waits at the approach with an
@@ -145,6 +146,9 @@ pub(crate) struct WindowOut {
     /// Portals of the query the window covers.
     pub(crate) consumed: usize,
     pub(crate) chokepoints: Vec<RouteChokepoint>,
+    /// The window searches it took; read by tests.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) searches: u32,
 }
 
 /// A coarse plan and its first window.
@@ -201,7 +205,8 @@ pub(crate) fn plan_group(
 /// Refines the window of a coarse route starting at `from` over `portal_ids`, toward `to`, with the
 /// clearance-deficit cost. A window that is not the last is lengthened by a sector, at most twice,
 /// while it ends inside a span or within `horizon` along the route past its last span's end, so it
-/// never cuts a chain of spans short. No world access.
+/// never cuts a chain of spans short; a window whose two-sector-longer box holds a span is searched
+/// once at that length. No world access.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn refine(
     grid: &NavGrid,
@@ -217,6 +222,7 @@ pub(crate) fn refine(
         clearance,
         graph,
         chokepoints,
+        span_sectors,
         window: scratch,
         ..
     } = coarse;
@@ -230,9 +236,16 @@ pub(crate) fn refine(
             ..PathOptions::default()
         },
     };
-    let mut sectors = config.group_window_sectors;
+    let base = config.group_window_sectors;
+    let mut sectors = if reaches_span(grid, graph, span_sectors, from, portal_ids, base + 2) {
+        base + 2
+    } else {
+        base
+    };
+    let mut searches = 0;
     loop {
         let window = graph.refine_window(grid, from, to, portal_ids, sectors, &query, scratch);
+        searches += 1;
         let path = scratch.path();
         let points = window.pulled.points;
         let final_window = window.goal == to;
@@ -260,8 +273,48 @@ pub(crate) fn refine(
             consumed: window.consumed,
             chokepoints: found,
             waypoints: points,
+            searches,
         };
     }
+}
+
+/// The sectors `SectorGraph::refine_window` chooses for a window of `limit` sectors from `from`
+/// over `portal_ids`.
+fn window_sectors(
+    graph: &SectorGraph,
+    grid: &NavGrid,
+    from: NodeId,
+    portal_ids: &[u32],
+    limit: u32,
+) -> Vec<u32> {
+    let limit = limit.max(1) as usize;
+    let mut chosen = vec![graph.region_of(grid, from).0];
+    for &id in portal_ids {
+        let t = graph.portal(id).to_sector;
+        if chosen.contains(&t) {
+            continue;
+        }
+        if chosen.len() == limit {
+            break;
+        }
+        chosen.push(t);
+    }
+    chosen
+}
+
+/// Whether a window of `limit` sectors from `from` over `portal_ids` holds a node of a chokepoint's
+/// span, by `span_sectors` (sorted, as `Coarse` keeps it).
+fn reaches_span(
+    grid: &NavGrid,
+    graph: &SectorGraph,
+    span_sectors: &[u32],
+    from: NodeId,
+    portal_ids: &[u32],
+    limit: u32,
+) -> bool {
+    window_sectors(graph, grid, from, portal_ids, limit)
+        .iter()
+        .any(|s| span_sectors.binary_search(s).is_ok())
 }
 
 /// The chokepoints a refined window's `path` crosses, located on its pulled `points`. In the
@@ -997,7 +1050,9 @@ pub fn nav_group_step(world: &mut World, ctx: &SystemCtx) {
                     nearest_node(grid, p.goal, snap),
                 ) {
                     let window = refine(grid, coarse, from, to, &[], p.unit.need, horizon, &config);
-                    if window.status == PathStatus::Complete {
+                    // Without portals a window reaches the goal only inside its first sector; a
+                    // goal beyond it needs a coarse plan, not a window standing at the anchor.
+                    if window.status == PathStatus::Complete && window.final_window {
                         route.goal = p.goal;
                         apply_window(route, window, false);
                     } else {
@@ -1832,6 +1887,116 @@ mod tests {
         assert!(crosses(&grid, &chokepoints, &gate, &run, [false, false]));
     }
 
+    /// A 16-cell-wide strip, one 16-cell sector tall, narrowed to a 4-cell corridor over x 40..76.
+    struct Strip;
+
+    impl ColumnSource for Strip {
+        fn column(&self, i: u32, j: u32, _center: [f32; 2], out: &mut Vec<FloorSample>) {
+            if !(40..76).contains(&i) || (6..=9).contains(&j) {
+                out.push(FloorSample {
+                    y: 0.0,
+                    normal: [0.0, 1.0, 0.0],
+                    headroom: f32::INFINITY,
+                });
+            }
+        }
+    }
+
+    #[test]
+    fn a_window_whose_extended_box_holds_a_span_is_searched_once() {
+        let config = NavConfig {
+            sector_cells: 16,
+            ..NavConfig::default()
+        };
+        let params = GridParams {
+            origin: [0.0, 0.0],
+            cell_size: 1.0,
+            nx: 192,
+            nz: 16,
+            agent_height: 1.8,
+            max_step: 0.4,
+            max_slope_deg: 45.0,
+        };
+        let grid = NavGrid::build(params, &Strip);
+        let clearance = Clearance::compute(&grid, config.sector_cells);
+        let graph = SectorGraph::build(&grid, config.sector_cells);
+        let chokepoints = Chokepoints::compute(&grid, &clearance, config.chokepoint_width);
+        let mut coarse = Coarse {
+            span_sectors: crate::nav::span_sectors(&grid, &graph, &clearance, &chokepoints),
+            graph,
+            chokepoints,
+            clearance,
+            plan: Default::default(),
+            window: Default::default(),
+        };
+        assert_eq!(
+            coarse.chokepoints.list().len(),
+            1,
+            "the corridor is the one span"
+        );
+        let at = |x: f32| [x, 0.0, 8.5];
+
+        // The base window (sectors 0..3) ends inside the corridor; the loop would lengthen it twice.
+        let plan = plan_group(&grid, &mut coarse, at(2.5), at(188.5), 1.0, 0.0, &config);
+        let window = plan.window.expect("reachable");
+        assert_eq!(window.searches, 1);
+        // The same records as the loop's last search, at base + 2 sectors.
+        let start = grid.node_at(at(2.5)).unwrap();
+        let end = grid.node_at(at(188.5)).unwrap();
+        coarse
+            .graph
+            .plan(&grid, start, end, &PathOptions::default(), &mut coarse.plan);
+        let ids = coarse.plan.portals().to_vec();
+        let query = WindowQuery {
+            rect: ludion_nav::CellRect::whole(&grid),
+            clearance: Some(&coarse.clearance),
+            clearance_need: 1.0,
+            deficit_cost: config.deficit_cost,
+            opts: PathOptions {
+                partial: false,
+                ..PathOptions::default()
+            },
+        };
+        let sectors = config.group_window_sectors + 2;
+        let long = (coarse.graph).refine_window(
+            &grid,
+            start,
+            end,
+            &ids,
+            sectors,
+            &query,
+            &mut coarse.window,
+        );
+        let points = long.pulled.points;
+        let path = coarse.window.path();
+        let records = window_records(
+            &grid,
+            &coarse.graph,
+            &coarse.chokepoints,
+            path,
+            &points,
+            start,
+            false,
+        );
+        assert_eq!(window.waypoints, points);
+        assert_eq!(window.chokepoints, records);
+        assert_eq!(records.len(), 1, "the window crosses the corridor whole");
+        assert!(points.last().unwrap()[0] > 76.0);
+
+        // The corridor's narrow nodes reach past its far end, so its span holds sectors 2..=5.
+        assert_eq!(coarse.span_sectors, [2, 3, 4, 5]);
+        // From sector 6 the window reaching x 144 holds no span node: one search at the base.
+        let far = plan_group(&grid, &mut coarse, at(98.5), at(188.5), 1.0, 0.0, &config);
+        let far = far.window.expect("reachable");
+        assert_eq!(far.searches, 1);
+        assert!(far.chokepoints.is_empty());
+        assert!(
+            far.waypoints.last().unwrap()[0] <= 144.5,
+            "{:?}",
+            far.waypoints.last()
+        );
+    }
+
     const FIRST: [f32; 3] = [5.0, 0.0, 1.0];
     const SECOND: [f32; 3] = [15.0, 0.0, 1.0];
 
@@ -1975,6 +2140,7 @@ mod tests {
             final_window: true,
             consumed: 0,
             chokepoints: vec![reversed],
+            searches: 1,
         };
         apply_window(&mut route, window, false);
         let [left, c] = route.chokepoints.as_slice() else {

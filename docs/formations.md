@@ -125,8 +125,10 @@ holding a value the engine never writes is `L1772`.
 - **Engaged members.** A member with a `NavGoal` is steered by its goal, not its slot; it keeps the
   slot, which is reserved rather than a gap. Remove the goal and it walks back.
 - **Steering.** `nav_steer` seeks `FormationSlot.at` directly while the straight line is walkable;
-  members never build a flow field. Each seek must pass a one-cell walk on the class grid, or it
-  steps toward its own node centre (then the previous rejoin waypoint) instead. A blocked line plans
+  members never build a flow field. Each seek must pass a one-cell walk on the class grid; when it
+  does not, a rejoining or trailing member steps toward the slot's node centre (then the previous rejoin
+  waypoint) instead. A `direct` seek keeps its own node-centre step, and an escaping member gets no
+  fallback. A blocked line plans
   one rejoin route under `NavConfig.max_path_requests_per_tick` (`rejoining`); a rejoin with no
   half-cell progress for 2 s is planned again. With no route, the member stands `stranded` and reports `L4404` once per strand,
   planning again only when its slot moves to another cell. A flying member seeks `at` in 3D.

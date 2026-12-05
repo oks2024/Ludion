@@ -62,16 +62,16 @@ const FILL_WITHIN: usize = 120;
 
 /// The sizes of one scenario.
 #[derive(Clone, Copy)]
-struct Scale {
+pub(crate) struct Scale {
     /// The map's side in metres.
-    map: f32,
+    pub(crate) map: f32,
     /// The river's width in metres.
     river: f32,
     /// The west edge of each bridge: side 0 owns the first, side 1 the second.
     bridges: [f32; 2],
-    files: u32,
-    members: usize,
-    units_per_side: usize,
+    pub(crate) files: u32,
+    pub(crate) members: usize,
+    pub(crate) units_per_side: usize,
     /// How far a start lies back from its bank, and a goal past the far bank.
     back: f32,
     hills: usize,
@@ -88,7 +88,7 @@ struct Scale {
     arrive_within: usize,
     /// How long after the last arrival every member must be in its slot.
     settle: usize,
-    seed: u64,
+    pub(crate) seed: u64,
 }
 
 impl Scale {
@@ -105,15 +105,15 @@ impl Scale {
             hills: 12,
             woods: 6,
             bend_hill: 4.0,
-            limit: 6_000,
-            // Measured: 3,328.
-            arrive_within: 4_200,
+            limit: 8_000,
+            // Measured: 5,373; the old bound relied on a follower stall bug.
+            arrive_within: 6_800,
             settle: 120,
             seed: 7,
         }
     }
 
-    fn full() -> Self {
+    pub(crate) fn full() -> Self {
         Scale {
             map: 1024.0,
             river: 40.0,
@@ -129,8 +129,8 @@ impl Scale {
             // One 8 m bridge per side carries ten 100-member units one at a time, each narrowed to four
             // files and releasing the span only once its rear is off it: about 1,500 ticks a unit.
             limit: 30_000,
-            // Measured: 20,014.
-            arrive_within: 25_600,
+            // Measured: 15,249.
+            arrive_within: 19_100,
             // Measured 129 ticks after the last arrival: a slot swap untangles slowly.
             settle: 240,
             seed: 7,
@@ -138,12 +138,12 @@ impl Scale {
     }
 
     /// The river's south and north edges in z.
-    fn banks(&self) -> (f32, f32) {
+    pub(crate) fn banks(&self) -> (f32, f32) {
         let mid = 0.5 * self.map;
         (mid - 0.5 * self.river, mid + 0.5 * self.river)
     }
 
-    fn bridge_x(&self, side: usize) -> f32 {
+    pub(crate) fn bridge_x(&self, side: usize) -> f32 {
         self.bridges[side] + 0.5 * BRIDGE_WIDTH
     }
 
@@ -157,7 +157,7 @@ impl Scale {
 
     /// Every unit's start and goal, in spawn order: side, then direction (south bank first), then
     /// row. A north-bank row is shifted half a step east, so no two points coincide.
-    fn placements(&self) -> Vec<Placement> {
+    pub(crate) fn placements(&self) -> Vec<Placement> {
         let (south, north) = self.banks();
         let rows = self.units_per_side / 2;
         let mut out = Vec::new();
@@ -182,19 +182,19 @@ impl Scale {
     }
 }
 
-struct Placement {
-    side: usize,
-    start: [f32; 3],
-    goal: [f32; 3],
+pub(crate) struct Placement {
+    pub(crate) side: usize,
+    pub(crate) start: [f32; 3],
+    pub(crate) goal: [f32; 3],
     /// Follows its side's hero instead of walking to `goal`.
-    follower: bool,
+    pub(crate) follower: bool,
 }
 
 /// The seeded LCG of `ludion-nav`'s sector bench.
-struct Lcg(u64);
+pub(crate) struct Lcg(pub(crate) u64);
 
 impl Lcg {
-    fn next(&mut self) -> u32 {
+    pub(crate) fn next(&mut self) -> u32 {
         self.0 = self
             .0
             .wrapping_mul(6364136223846793005)
@@ -203,7 +203,7 @@ impl Lcg {
     }
 
     /// Uniform in `lo..hi`.
-    fn range(&mut self, lo: f32, hi: f32) -> f32 {
+    pub(crate) fn range(&mut self, lo: f32, hi: f32) -> f32 {
         lo + (hi - lo) * (self.next() as f32 / (1u64 << 31) as f32)
     }
 }
@@ -248,7 +248,7 @@ const APART: f32 = 10.0;
 /// The valley: two banks with the river between them as a gap with no floor, two flat decks
 /// across it, one hill on purpose between each side's last south row and its bridge, then hills
 /// and woods at seeded spots.
-fn valley(scale: &Scale, seed: u64) -> Vec<Block> {
+pub(crate) fn valley(scale: &Scale, seed: u64) -> Vec<Block> {
     let size = scale.map;
     let (south, north) = scale.banks();
     let mut blocks = vec![
@@ -318,7 +318,9 @@ fn valley(scale: &Scale, seed: u64) -> Vec<Block> {
 }
 
 /// Walks each hero, the goal entity of a `NavGroup`, north at `HERO_SPEED` until `stop` z.
-fn hero_walker(stop: f32) -> impl Fn(&mut World, &ludion_ecs::SystemCtx) + Send + Sync + 'static {
+pub(crate) fn hero_walker(
+    stop: f32,
+) -> impl Fn(&mut World, &ludion_ecs::SystemCtx) + Send + Sync + 'static {
     move |world, ctx| {
         let mut heroes: Vec<EntityId> = world
             .query_ids::<(&NavGroup,)>()
@@ -335,14 +337,14 @@ fn hero_walker(stop: f32) -> impl Fn(&mut World, &ludion_ecs::SystemCtx) + Send 
 }
 
 /// The scenario's entities, in spawn order.
-struct Army {
-    heroes: [EntityId; 2],
-    units: Vec<EntityId>,
+pub(crate) struct Army {
+    pub(crate) heroes: [EntityId; 2],
+    pub(crate) units: Vec<EntityId>,
     /// Each unit's members in spawn order.
-    members: Vec<Vec<EntityId>>,
-    sides: Vec<usize>,
+    pub(crate) members: Vec<Vec<EntityId>>,
+    pub(crate) sides: Vec<usize>,
     /// Indices into `units` of each side's follower.
-    followers: [usize; 2],
+    pub(crate) followers: [usize; 2],
 }
 
 fn spawn_at(world: &mut World, at: [f32; 3]) -> EntityId {
@@ -424,26 +426,54 @@ fn spawn_unit(
     (unit, members)
 }
 
-fn scenario(scale: &Scale) -> (Engine, Army) {
-    let mut engine = Engine::builder()
+pub(crate) fn scenario(scale: &Scale) -> (Engine, Army) {
+    scenario_with(scale, scenario_nav(scale), None, |_, system| system)
+}
+
+/// The scenario's nav config: one cell per metre over the map.
+pub(crate) fn scenario_nav(scale: &Scale) -> NavConfig {
+    NavConfig {
+        nx: scale.map as u32,
+        nz: scale.map as u32,
+        origin: [0.0, 0.0],
+        y_min: -2.0,
+        y_max: 8.0,
+        ..NavConfig::default()
+    }
+}
+
+pub(crate) type SystemFn = Box<dyn Fn(&mut World, &ludion_ecs::SystemCtx) + Send + Sync>;
+
+/// [`scenario`] with `nav`, an optional system run just before `nav_group_step`, and `wrap` applied
+/// to `nav_update`, `nav_group_step`, `formation_step` and `nav_steer` by name, e.g. to time them.
+pub(crate) fn scenario_with(
+    scale: &Scale,
+    nav: NavConfig,
+    before_groups: Option<SystemFn>,
+    wrap: impl Fn(&'static str, SystemFn) -> SystemFn,
+) -> (Engine, Army) {
+    let mut builder = Engine::builder()
         .components(formation::register)
-        .nav(NavConfig {
-            nx: scale.map as u32,
-            nz: scale.map as u32,
-            origin: [0.0, 0.0],
-            y_min: -2.0,
-            y_max: 8.0,
-            ..NavConfig::default()
-        })
+        .nav(nav)
         .system(
             "spatial3d_rebuild",
             spatial3d::rebuild::<Transform, TransformHierarchy>,
         )
-        .system("nav_update", nav_update)
-        .system("hero_walker", hero_walker(scale.hero_stop()))
-        .system("nav_group_step", nav_group_step)
-        .system("formation_step", formation_step)
-        .system("nav_steer", nav_steer)
+        .system("nav_update", wrap("nav_update", Box::new(nav_update)))
+        .system("hero_walker", hero_walker(scale.hero_stop()));
+    if let Some(system) = before_groups {
+        builder = builder.system("before_groups", system);
+    }
+    let mut engine = builder
+        .system(
+            "nav_group_step",
+            wrap("nav_group_step", Box::new(nav_group_step)),
+        )
+        .system(
+            "formation_step",
+            wrap("formation_step", Box::new(formation_step)),
+        )
+        .system("nav_steer", wrap("nav_steer", Box::new(nav_steer)))
         .system("mover", mover)
         .build()
         .expect("boots");
@@ -755,7 +785,9 @@ fn cross(scale: &Scale) -> Crossing {
     let units = army.units.len() as u64;
     let plans = nav(&engine).group_plans();
     let windows = nav(&engine).group_windows();
-    let bound = units + region_changes[0] + region_changes[1];
+    // Each goal sector change may cost its replan plus one follow escalation (a final window that
+    // cannot reach the moved goal). The factor 2 holds empirically for seed 7; it is not guaranteed.
+    let bound = units + 2 * (region_changes[0] + region_changes[1]);
     assert!(
         units < plans && plans <= bound,
         "{plans} plans: one per unit, at least one follower replan, at most {bound}"

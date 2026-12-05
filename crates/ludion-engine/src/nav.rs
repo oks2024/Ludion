@@ -514,6 +514,9 @@ pub(crate) struct Coarse {
     pub(crate) clearance: Clearance,
     pub(crate) graph: SectorGraph,
     pub(crate) chokepoints: Chokepoints,
+    /// The sorted, distinct sectors holding a node of a chokepoint's span; rebuilt with
+    /// `chokepoints`.
+    pub(crate) span_sectors: Vec<u32>,
     pub(crate) plan: CoarseScratch,
     pub(crate) window: WindowScratch,
 }
@@ -522,8 +525,10 @@ impl Coarse {
     fn build(grid: &NavGrid, config: &NavConfig) -> Self {
         let clearance = Clearance::compute(grid, config.sector_cells);
         let chokepoints = Chokepoints::compute(grid, &clearance, config.chokepoint_width);
+        let graph = SectorGraph::build(grid, config.sector_cells);
         Self {
-            graph: SectorGraph::build(grid, config.sector_cells),
+            span_sectors: span_sectors(grid, &graph, &clearance, &chokepoints),
+            graph,
             clearance,
             chokepoints,
             plan: CoarseScratch::default(),
@@ -539,6 +544,7 @@ impl Coarse {
             || self.chokepoints.stamp() != grid.stamp()
         {
             self.chokepoints = Chokepoints::compute(grid, &self.clearance, config.chokepoint_width);
+            self.span_sectors = span_sectors(grid, &self.graph, &self.clearance, &self.chokepoints);
         }
     }
 
@@ -549,6 +555,29 @@ impl Coarse {
             && at(self.graph.generation(), self.graph.stamp())
             && at(self.chokepoints.generation(), self.chokepoints.stamp())
     }
+}
+
+/// The sorted, distinct sectors holding a node of a span in `chokepoints`, computed from
+/// `clearance`. Every span node is narrower than half the chokepoint width, so wider nodes are
+/// skipped before the span lookup.
+pub(crate) fn span_sectors(
+    grid: &NavGrid,
+    graph: &SectorGraph,
+    clearance: &Clearance,
+    chokepoints: &Chokepoints,
+) -> Vec<u32> {
+    if chokepoints.list().is_empty() {
+        return Vec::new();
+    }
+    let half = chokepoints.width() / 2.0;
+    let mut sectors: Vec<u32> = (0..grid.node_count() as u32)
+        .map(NodeId)
+        .filter(|&n| clearance.get(n) < half && chokepoints.span_at(grid, n).is_some())
+        .map(|n| graph.region_of(grid, n).0)
+        .collect();
+    sectors.sort_unstable();
+    sectors.dedup();
+    sectors
 }
 
 /// One enabled `NavLink` as the table holds it; its index in [`LinkTable::entries`] is the edge's tag.
@@ -3921,8 +3950,75 @@ pub(crate) fn debug_present(world: &World) -> Vec<&'static str> {
 
 #[cfg(test)]
 mod tests {
-    use super::{AvoidBody, Mate, MateRole, pairs_from, responsibility};
+    use super::{AvoidBody, Coarse, Mate, MateRole, NavConfig, pairs_from, responsibility};
     use ludion_core::ids::EntityId;
+    use ludion_nav::{ColumnSource, FloorSample, GridParams, NavGrid, NavOverlay, NodeId};
+
+    /// Open ground with two walls, each crossed by one corridor.
+    struct TwoCorridors;
+
+    impl ColumnSource for TwoCorridors {
+        fn column(&self, i: u32, j: u32, _center: [f32; 2], out: &mut Vec<FloorSample>) {
+            let wall = (40..76).contains(&i) || (120..140).contains(&i);
+            if !wall || (6..=9).contains(&j) {
+                out.push(FloorSample {
+                    y: 0.0,
+                    normal: [0.0, 1.0, 0.0],
+                    headroom: f32::INFINITY,
+                });
+            }
+        }
+    }
+
+    /// The sectors holding a span node, by a fresh scan of every node.
+    fn scanned(grid: &NavGrid, coarse: &Coarse) -> Vec<u32> {
+        let set: std::collections::BTreeSet<u32> = (0..grid.node_count() as u32)
+            .map(NodeId)
+            .filter(|&n| coarse.chokepoints.span_at(grid, n).is_some())
+            .map(|n| coarse.graph.region_of(grid, n).0)
+            .collect();
+        set.into_iter().collect()
+    }
+
+    #[test]
+    fn the_span_sector_index_matches_a_fresh_scan_after_a_build_and_a_blocker_update() {
+        let config = NavConfig {
+            sector_cells: 16,
+            ..NavConfig::default()
+        };
+        let params = GridParams {
+            origin: [0.0, 0.0],
+            cell_size: 1.0,
+            nx: 192,
+            nz: 16,
+            agent_height: 1.8,
+            max_step: 0.4,
+            max_slope_deg: 45.0,
+        };
+        let mut grid = NavGrid::build(params, &TwoCorridors);
+        let mut coarse = Coarse::build(&grid, &config);
+        let built = coarse.span_sectors.clone();
+        assert_eq!(built, scanned(&grid, &coarse));
+        // A span's narrow nodes reach past its corridor's far end.
+        assert_eq!(built, [2, 3, 4, 5, 7, 8, 9]);
+
+        // A blocker across the second corridor.
+        let mut overlay = NavOverlay::new(grid.node_count());
+        for j in 6..=9 {
+            for n in grid.column_nodes(130, j) {
+                overlay.block(n);
+            }
+        }
+        assert!(grid.set_overlay(Some(overlay)));
+        coarse.update(&grid, &config);
+        assert!(coarse.is_current(&grid));
+        assert_eq!(coarse.span_sectors, scanned(&grid, &coarse));
+        assert_eq!(
+            coarse.span_sectors,
+            [2, 3, 4, 5],
+            "the blocked corridor's sectors leave the index"
+        );
+    }
 
     #[test]
     fn of_two_units_yielding_to_each_other_only_the_later_yields() {

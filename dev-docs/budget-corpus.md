@@ -9,7 +9,7 @@ description: Catalogue of budgets/ files: calibration scene, gated keys and meas
 ## Layout
 
 The `*-particles-stress`, `*-physics-stress`, `*-shmup-stress` and `*-sprite-stress` families,
-`pinned-rtx3090-crowd-motors.toml` and vigil's E6 pair carry `threads = 8`; the rest state no worker count.
+`pinned-rtx3090-crowd-motors.toml`, `pinned-rtx3090-formations.toml` and vigil's E6 pair carry `threads = 8`; the rest state no worker count.
 
 - `budgets/pinned-rtx3090.toml` / `budgets/pinned-apple-m4.toml` — the engine's own tripwire,
   calibrated on `examples/gallery/lights.yaml` (no `PostProcess`, so it renders the shipped
@@ -85,6 +85,14 @@ The `*-particles-stress`, `*-physics-stress`, `*-shmup-stress` and `*-sprite-str
   through `platform_budget`) on `CrowdConfig::bench(Motors::All).fighting()`: 2,000 motors moved by one
   `move_characters` batch a tick, `threads = 8`, gating `[systems] crowd_move`. Provisional: measured
   2026-12-04 on a loaded box. Its Apple M4 twin `pinned-apple-m4-crowd-motors.toml` is owed.
+- `budgets/pinned-rtx3090-formations.toml` — formations and group movement, checked by
+  `formation_bench.rs` (`formation_bench::needs_gpu_formation_bench`, ignored; it reads the host's
+  `pinned-<box>-formations.toml` through `platform_budget`) on the full 1024 m river valley of
+  `formation_scenario` (20 units of 100) with one group plan a tick: `threads = 8`, gating `[systems]`
+  `nav_group_step`, `formation_step`, `nav_steer` and `[systems_max] nav_group_step` (a planning tick).
+  Provisional: measured 2026-12-04 on a quiet box. Its Apple M4 twin is owed. Decision 18's other
+  limits (coarse build and heap, the plan's own-cost p99, step sum, route size) are the bench's
+  inline asserts.
 - `budgets/image-stats-windows.toml` / `budgets/image-stats-macos.toml` — a different instrument:
   not timing ceilings but per-golden defect ceilings (`banding_score`, `edge_aliasing`,
   `clipped_low`, `clipped_high`), checked with `ludion image-stats --check`. Per-OS because the two

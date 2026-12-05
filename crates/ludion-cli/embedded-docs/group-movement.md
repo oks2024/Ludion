@@ -120,7 +120,8 @@ block width the unit is narrowed to, `None` when it keeps its layout.
   walks to `queue_setback` before the entry and stands `queued`; a replan keeps its queue place.
   Units of different sides never queue for each other. A queued unit's members give way fully to the
   members of a same-side unit holding a span it waits for, and those ignore them, so a column leaving
-  the span passes a queue standing on its exit.
+  the span passes a queue standing on its exit. When two queued units each hold a span the other
+  waits for, only the later `(queued_since, entity)` key gives way.
 - **Narrowing.** With `narrow: auto`, a unit wider than the span allows (less `narrow_margin` each
   side) lays any layout out as a block of `narrow_files` files before it, and reforms once the rear
   has left: each record is released `keep` metres past its exit.
@@ -154,6 +155,9 @@ block width the unit is narrowed to, `None` when it keeps its layout.
   may narrow one file more than the gap needs.
 - **`narrow: off` keeps the layout**; a unit wider than the span then relies on member avoidance to
   squeeze through.
+- **A straggler's stall replan waits while its unit queues.** A rejoining member of a unit that
+  gives way to a span's holder never counts as stalled, so a far straggler wedged against a corner
+  waits until the queue ends; the delay is bounded by the queue time.
 - **A member whose slot lies under a blocker strands** (`L4404`) once it has escaped the blocked
   node; it plans again when its slot moves to another cell.
 

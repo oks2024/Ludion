@@ -138,7 +138,8 @@ What exists does not reach it:
     `rejoining` (decision 20) or `unassigned`, and no `NavGoal` (engaged). If
     the anchor has waited `cohesion_timeout_s` (default 5 s) it advances anyway until cohesion is
     regained, so a pinned or stuck member never freezes the unit. The wait start is a hashed
-    `waiting_since` tick in `NavGroupRoute`, so a restore resumes the same countdown.
+    `waiting_since` tick in `NavGroupRoute`, so a restore resumes the same countdown. No cohesion
+    hold while the unit holds a granted span (inside or leaving).
 27. **Settled members give way to closing mates.** Members walk at full speed, so near slots
     fill first and a full rank becomes a wall whose gaps (spacing − 2 radii: 0.4 m at the default
     0.4 m radius) a later member cannot pass under shared ORCA avoidance — the squared-distance
@@ -146,6 +147,8 @@ What exists does not reach it:
     an `in_slot` member takes the whole avoidance toward a `closing`/`rejoining`/`trail` mate
     without a `NavGoal`, and that mate ignores it; every other pair keeps the priority rule. No
     tunable, no hashed state: the roles are read from start-of-tick `FormationSlot.status`.
+    Members of a queued unit yield fully to same-side members of the unit holding the span; of a
+    mutual pair only the later key yields.
     Rejected: synchronised arrival (timing state, breaks under a moving frame and joiners),
     rank-ordered arrival (a second ordering rule), a rank-crossing assignment cost (the solve
     precedes any fill). Test: 100 members form each layout at the default radius within the time
@@ -244,6 +247,13 @@ What exists does not reach it:
     **Restore cost** (request 0010's concern): the coarse build is added to the grid re-sample a
     restore already pays. Keeping derived `Nav` across a restore whose static colliders are unchanged
     belongs to 0010's plan; this plan only states the figure.
+
+    **Measured** (pinned RTX 3090, release, 8 threads, `formation_bench`; one run): coarse build in
+    engine 224 ms (restore 367 ms; direct 185 ms, 533 ms on one thread); heap 9.4 MB; group plan own
+    cost p50 0.55 ms, p99 1.76 ms (crossing 1.80, same bank 0.26); `nav_group_step` +
+    `formation_step` median 0.99 ms (1.07 on one thread); largest route 786 bytes; slot solve at 100
+    members 0.51 ms p50. The plan own-cost p99 breaches 1.5 ms: that limit is **owed** (attribution
+    and ranked options in `Plan/crowd-frame-cost.md`, Decision-18 limits owed).
 
 ### Group movement (engine)
 
@@ -483,3 +493,4 @@ Each subtask is ~1–2 crates with its own green `check.mjs --scope`.
 - Design written 2026-12-04; two design-review rounds folded in the same day; not started.
 - C2 (C2a–C2e) mechanized 2026-12-04: `ludion-slots`, the formation components and opt-in registration, `formation_step`, the `nav_steer` member branch (direct seek, one rejoin route, `stranded`), settled members give way (decision 27), `ludion docs formations` and `examples/formation_turn` (its test proves 1/2/8-thread trace parity); C3–C4 not started.
 - C3 (C3a–C3f) mechanized 2026-12-04: in `ludion-nav`, `Clearance`, `find_path_window` + `WindowScratch`, the deficit cost, the clearance-keeping pull, `SectorGraph` (regions, directed portals, partial `update`), the coarse query, `Chokepoints` + corridor `span_at`, the `NavGrid` change log, the sector bench; in the engine, `nav_group_step`, `NavGroup`/`NavGroupRoute`, trail + rejoin, member escape, chokepoint chains, locks + narrowing, back-out, `ludion docs group-movement`, `examples/group_bridge` (its test proves 1/2/8-thread trace parity); C4 not started. Open: a member whose slot lies under a blocker strands (`L4404`).
+- C4 (C4a–C4b) mechanized 2026-12-05: `tests/formation_scenario.rs` (256 m check scale in the default suite: 1/2/8-thread parity, restore mid-crossing, rejoin starvation; ignored full 1024 m, 20 × 100: arrival bound, one coarse plan per group, no member on a node-less cell, 1/8-thread and restore trace equality), the scenario's fixes (moving-goal span records, setback jump, same-side give-way, rejoin fallbacks and replan), `tests/formation_bench.rs` (decision-18 limits as release asserts, `OWED` list), `budgets/pinned-rtx3090-formations.toml` (provisional). Owed: plan own-cost p99 (1.76 vs 1.5 ms), the M4 bench + budget twin, the full scenario on the M4.
