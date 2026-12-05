@@ -47,6 +47,10 @@ pub struct BlendData {
     pub drop_shadows: Vec<Option<EntityId>>,
     /// Keys parallel to [`RenderScene::decals`].
     pub decals: Vec<Option<EntityId>>,
+    /// Keys parallel to [`RenderScene::trails`]: the entity carrying each `Trail`, never a skin.
+    /// A strip pairs with the previous tick's strip of the same key; a snapped or unpaired one takes
+    /// the newer tick.
+    pub trails: Vec<Option<EntityId>>,
     /// Instance keys for the leading [`RenderScene::particles`] (the emitters'; pool billboards
     /// follow them unkeyed), ascending; empty when uncollected. An unsorted list, or one longer
     /// than the scene's particles, is treated as unkeyed.
@@ -146,11 +150,12 @@ pub struct CameraBlend {
 /// pose to the pose interpolated (scale and translation lerped, rotation slerped) between the two
 /// ticks; a snapped, newly spawned, unmoved or degenerate key gets no delta. A particle or bullet
 /// found in both ticks by [`InstanceKey`] is lerped between its two samples; a birth or death takes
-/// the newer tick. Everything not pose-driven comes from `next`. A keyed list whose length differs
-/// from its scene list is treated as unkeyed. Each secondary view's camera blends like the main
-/// camera when the previous tick holds the same key (a perspective field of view lerps, an
-/// orthographic projection takes the newer tick); a layered frame's source scene blends when both
-/// ticks are layered.
+/// the newer tick. A trail strip found in both ticks by its key has its head pair lerped between the
+/// two ticks' newest samples and its older samples aged back to the blended instant. Everything not
+/// pose-driven comes from `next`. A keyed list whose length differs from its scene list is treated
+/// as unkeyed. Each secondary view's camera blends like the main camera when the previous tick
+/// holds the same key (a perspective field of view lerps, an orthographic projection takes the
+/// newer tick); a layered frame's source scene blends when both ticks are layered.
 ///
 /// ```
 /// use ludion_renderer::{BlendData, RenderScene, blend};
@@ -177,6 +182,7 @@ pub fn blend(
             && prev.bullets.is_empty()
             && prev.projectiles.is_empty()
             && prev.ui_anchors.is_empty()
+            && prev.trails.is_empty()
             && prev.views.iter().all(Option::is_none))
     {
         return next.clone();
@@ -368,6 +374,24 @@ fn blend_items(
         if let Some(d) = delta(key) {
             inst.box_to_world = d * inst.box_to_world;
             inst.world_to_box = inst.box_to_world.inverse();
+        }
+    }
+    let prev_trails: Vec<(EntityId, &crate::scene::TrailStrip)> =
+        keys(&prev_keys.trails, prev_scene.trails.len())
+            .zip(&prev_scene.trails)
+            .filter_map(|(key, strip)| Some((key?, strip)))
+            .collect();
+    for (strip, key) in out
+        .trails
+        .iter_mut()
+        .zip(keys(&next_keys.trails, next.trails.len()))
+    {
+        let Some(key) = key else { continue };
+        if poses.next.snaps.binary_search(&key).is_ok() {
+            continue;
+        }
+        if let Some((_, prev)) = prev_trails.iter().find(|(k, _)| *k == key) {
+            crate::trail::blend_strip(prev, strip, alpha);
         }
     }
 

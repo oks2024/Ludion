@@ -12571,6 +12571,107 @@
       }
     }
   },
+  "Trail": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "Trail",
+    "description": "A ribbon swept between two socket entities, `tip` and `base` — a weapon trail. Usually each is\na socket parented to the weapon's joint with `Parent` + `ParentJoint`; any entity with a\n`Transform` works. Optional fields show their defaults:\n\n```yaml\nTrail:\n  tip:\n    index: 3\n    generation: 0\n  base:\n    index: 4\n    generation: 0\n  life: 0.15     # seconds of gameplay time a sample stays visible, (0, 2]\n  color:         # linear HDR RGBA; alpha fades to 0 over `life`\n    - 1.0\n    - 1.0\n    - 1.0\n    - 1.0\n  blend: additive\n  medium: 1.0    # scale on the medium's optical depth to the ribbon, [0, 1]\n```\n\nDrawn only: the engine samples the two sockets once per tick into a history that is no\n`WorldHash` term and is never snapshotted, so the trail is empty after a scene load or\n`engine.restore`. Samples are stamped with gameplay time, so slow motion stretches the trail\nand a held clock freezes it. The socket pose is the melee socket's (the clip-posed joint): a\n`hold` or a `SkinBone` follower is not applied.",
+    "type": "object",
+    "properties": {
+      "tip": {
+        "description": "The socket at the blade's tip.",
+        "type": "object",
+        "properties": {
+          "index": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "generation": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "index",
+          "generation"
+        ],
+        "x-entity-ref": {
+          "allow_self": false
+        }
+      },
+      "base": {
+        "description": "The socket at the blade's base.",
+        "type": "object",
+        "properties": {
+          "index": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "generation": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "index",
+          "generation"
+        ],
+        "x-entity-ref": {
+          "allow_self": false
+        }
+      },
+      "life": {
+        "description": "Seconds of gameplay time a sample stays visible (default `0.15`, above 0, at most\n[`TRAIL_MAX_LIFE`]).",
+        "type": "number",
+        "format": "float"
+      },
+      "color": {
+        "description": "Linear HDR RGBA at the head (default opaque white); channels may exceed 1 for bloom, alpha\nis at most 1.",
+        "type": "array",
+        "items": {
+          "type": "number",
+          "format": "float"
+        },
+        "minItems": 4,
+        "maxItems": 4
+      },
+      "blend": {
+        "description": "How the ribbon reaches the frame buffer (default `additive`).",
+        "$ref": "#/$defs/ParticleBlend"
+      },
+      "medium": {
+        "description": "Scale in `[0, 1]` on the medium's optical depth along the view ray to this ribbon (default\nnone, meaning `1.0`, today's look): `0` shows no air between the eye and the ribbon.",
+        "type": [
+          "number",
+          "null"
+        ],
+        "format": "float",
+        "minimum": 0.0,
+        "maximum": 1.0
+      }
+    },
+    "additionalProperties": false,
+    "required": [
+      "tip",
+      "base"
+    ],
+    "$defs": {
+      "ParticleBlend": {
+        "description": "How a particle's colour reaches the frame buffer.\n\nDoc comments on both variants, for [`EmitShape`]'s reason.",
+        "oneOf": [
+          {
+            "description": "Ordinary alpha blending: the particle's alpha is its coverage, so a stack of them settles\ntoward the topmost colour. Smoke, dust, debris.",
+            "type": "string",
+            "const": "alpha"
+          },
+          {
+            "description": "Additive: the particle only ever brightens what is behind it, and a stack of them blows out.\nSparks, embers, glows.",
+            "type": "string",
+            "const": "additive"
+          }
+        ]
+      }
+    }
+  },
   "Transform": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Transform",

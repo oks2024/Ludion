@@ -1967,6 +1967,7 @@ fn extract_inner(
         viewmodel_camera.map(|cam| (&viewmodel_frame, crate::viewmodel::camera_frame(world, cam))),
         collect.then_some(&mut particle_keys),
     );
+    let (trails, trail_ids) = crate::trail::extract_trails(world, &ids, &visibility, now);
     assets.extract_end(ExtractPhase::Particles);
     assets.extract_begin(ExtractPhase::Lights);
     let lights = extract_lights(placed.lights);
@@ -2025,6 +2026,7 @@ fn extract_inner(
         debug_lines: Vec::new(),
         debug_view: None,
         particles,
+        trails,
         lights,
         spot_lights,
         probes,
@@ -2123,6 +2125,7 @@ fn extract_inner(
         ground_markers: ground_marker_ids.clone(),
         drop_shadows: drop_shadow_ids.clone(),
         decals: decal_ids.clone(),
+        trails: trail_ids,
         particles: particle_keys.clone(),
         bullets: bullet_keys,
     });
@@ -2187,6 +2190,8 @@ struct BlendKeys {
     ground_markers: Vec<EntityId>,
     drop_shadows: Vec<EntityId>,
     decals: Vec<EntityId>,
+    /// Layer filters keep every trail, so no remap touches these.
+    trails: Vec<EntityId>,
     particles: Vec<InstanceKey>,
     bullets: Vec<(InstanceKey, u32)>,
     projectiles: Vec<(u64, ProjectileItem)>,
@@ -2278,6 +2283,8 @@ fn fill_keys(blend: &mut BlendData, world: &World, keys: BlendKeys) -> BTreeSet<
     blend.ground_markers = some(keys.ground_markers);
     blend.drop_shadows = some(keys.drop_shadows);
     blend.decals = some(keys.decals);
+    // A strip pairs with its own trail's previous strip, never through a shared skin key.
+    blend.trails = keys.trails.into_iter().map(Some).collect();
     let instance_owners: BTreeSet<EntityId> = keys
         .particles
         .iter()
@@ -2343,6 +2350,7 @@ fn fill_blend(
             .iter()
             .copied()
             .chain(instance_owners)
+            .chain(blend.trails.iter().flatten().copied())
             .chain(camera_key)
             .chain(views.iter().map(|&(entity, _)| entity))
             .chain(blend.ui_anchors.iter().map(|a| a.target)),

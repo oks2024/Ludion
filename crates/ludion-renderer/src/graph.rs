@@ -1169,6 +1169,7 @@ impl PostChain {
             transparent_cover: !scene.sprites.is_empty()
                 || !scene.particles.is_empty()
                 || !scene.texts.is_empty()
+                || !scene.trails.is_empty()
                 || !scene.blended.is_empty()
                 || scene.rain.is_some(),
             fog: scene.post.is_some_and(|post| post.fog_density > 0.0),
@@ -6970,6 +6971,28 @@ mod tests {
         assert!(PostChain::for_scene(&scene).mesh_medium);
         scene.meshes[1].medium = 1.0;
         assert!(!PostChain::for_scene(&scene).mesh_medium, "every mesh at 1");
+    }
+
+    /// A weapon trail alone is a transparent cover: under fog it schedules `transparent_depth`.
+    #[test]
+    fn a_trail_under_fog_schedules_the_transparent_layer() {
+        let mut scene = RenderScene::empty((64, 64));
+        scene.post = Some(crate::scene::PostData {
+            fog_density: 0.05,
+            ..crate::scene::PostData::default()
+        });
+        assert!(!PostChain::for_scene(&scene).transparent_depth_scheduled());
+        scene.trails = vec![crate::scene::TrailStrip {
+            points: Vec::new(),
+            time: 0.0,
+            life: 0.15,
+            color: [1.0; 4],
+            additive: true,
+            medium: 1.0,
+        }];
+        let chain = PostChain::for_scene(&scene);
+        assert!(chain.transparent_cover);
+        assert!(chain.transparent_depth_scheduled());
     }
 
     /// Off, the graph has no `scene_medium`, the scene pass writes three targets and `composite` reads

@@ -159,6 +159,7 @@ pub mod sweep;
 pub mod target_assist;
 mod tick_observer;
 mod trace;
+pub mod trail;
 pub mod transition;
 pub mod ui;
 mod viewmodel;

@@ -69,6 +69,7 @@ pub mod render_view;
 pub mod screen_effect;
 pub mod subtitle;
 pub mod target_assist;
+pub mod trail;
 pub mod ui;
 pub mod ui_shape;
 pub mod validators;
@@ -134,6 +135,7 @@ pub use target_assist::{
     TargetAssist, TargetAssistInput, TargetAssistState, TargetSwitch,
     register_target_assist_components,
 };
+pub use trail::{TRAIL_MAX_LIFE, TRAIL_MAX_SAMPLES, Trail, register_trail_components};
 pub use ui::{
     TextOutline, TextShadow, UiAnchorBehind, UiAnchorShow, UiClipShape, UiClock, UiEase, UiFocus,
     UiFocusDir, UiFocusGroup, UiFocusNav, UiFocusState, UiFocusable, UiGroup, UiLayout,

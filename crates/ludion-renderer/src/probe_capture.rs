@@ -59,6 +59,7 @@ pub(crate) fn face_scene(scene: &RenderScene, position: Vec3, face: u32) -> Rend
     out.prewarm.clear();
     out.sprites.clear();
     out.particles.clear();
+    out.trails.clear();
     out.texts.clear();
     out.ground_markers.clear();
     out.ground_marker_profiles.clear();

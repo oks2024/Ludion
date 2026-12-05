@@ -64,7 +64,7 @@ pub(crate) fn parent_of(world: &World, entity: EntityId) -> Option<Parent> {
 }
 
 /// The entity's ancestors, root first and ending with the entity, plus the fault that cut the walk.
-fn chain(world: &World, entity: EntityId) -> (Vec<EntityId>, Option<HierarchyFault>) {
+pub(crate) fn chain(world: &World, entity: EntityId) -> (Vec<EntityId>, Option<HierarchyFault>) {
     let mut up = vec![entity];
     let mut current = entity;
     let mut fault = None;

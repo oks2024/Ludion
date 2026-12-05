@@ -221,6 +221,39 @@ pub struct ParticleInstance {
     pub medium: f32,
 }
 
+/// One sample of a weapon trail's band: the two socket points and their age.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TrailPoint {
+    /// The tip socket's world point.
+    pub tip: [f32; 3],
+    /// The base socket's world point.
+    pub base: [f32; 3],
+    /// Seconds of gameplay time since the sample, at the strip's [`time`](TrailStrip::time).
+    pub age: f32,
+}
+
+/// One weapon trail: its samples, newest first, through the first one at least `life` old. The
+/// renderer fades each point's alpha from `color[3]` at age 0 to 0 at `life`, clips the band to a
+/// pair lerped to exactly `age == life`, and expands consecutive pairs into two triangles each; a
+/// strip with fewer than two drawable points draws nothing.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TrailStrip {
+    /// The samples, newest first, ages ascending.
+    pub points: Vec<TrailPoint>,
+    /// The gameplay instant the ages are measured at, in seconds. Present interpolation shifts the
+    /// ages by the gameplay time between two ticks' strips, so a held clock moves nothing.
+    pub time: f64,
+    /// Seconds of gameplay time a sample stays visible.
+    pub life: f32,
+    /// Linear RGBA at age 0, HDR-capable, straight alpha; the shader premultiplies.
+    pub color: [f32; 4],
+    /// Additive: the shader forces the output alpha to zero under the premultiplied blend.
+    pub additive: bool,
+    /// Scale in `[0, 1]` on the medium's optical depth to this ribbon's pixels; `1.0` renders
+    /// today's frame.
+    pub medium: f32,
+}
+
 /// The world-space Y offset every ground marker is lifted by, so a marker lying on a floor never
 /// z-fights the geometry it marks.
 ///
@@ -2036,6 +2069,11 @@ pub struct RenderScene {
     /// scene that authors none, which leaves the pass's recorded command stream exactly the
     /// pre-particle one.
     pub particles: Vec<ParticleInstance>,
+    /// Weapon-trail ribbons in ascending-`EntityId` extract order. Drawn in the scene pass after
+    /// the particles and before the world-space text; the renderer sorts a copy back-to-front by
+    /// each strip's head depth, this list itself is never reordered. Empty for a scene that authors
+    /// none, which leaves the pass's recorded command stream exactly the pre-trail one.
+    pub trails: Vec<TrailStrip>,
     /// Dynamic point lights — **all** of them, uncapped: the renderer uploads the whole list to a
     /// storage buffer and clusters it (`Plan/clustered-forward.md`). The order is load-bearing:
     /// `ludion-engine`'s ascending-`EntityId` extract order is the per-fragment float summation
@@ -2135,6 +2173,7 @@ impl RenderScene {
             debug_lines: Vec::new(),
             debug_view: None,
             particles: Vec::new(),
+            trails: Vec::new(),
             lights: Vec::new(),
             spot_lights: Vec::new(),
             probes: Vec::new(),

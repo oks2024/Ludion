@@ -2335,6 +2335,15 @@ pub mod code {
     /// `DropShadow` semantic validators, at scene-check / `component.set` time.
     pub const GROUND_MARKER_WEDGE_INVALID: DiagnosticCode = DiagnosticCode::new("L2113");
 
+    /// `L2114` — a `Trail` is not drawable as authored: `life` non-finite, not above 0 or above
+    /// 2 s, a `color` channel non-finite or negative or an alpha above 1, or `tip` and `base`
+    /// naming the same entity. Raised by `ludion-components`' validator; the scene is refused.
+    pub const TRAIL_INVALID: DiagnosticCode = DiagnosticCode::new("L2114");
+
+    /// `L2115` — a `Trail`'s `tip` or `base` entity is dead or has no `Transform`; the trail skips
+    /// that tick's sample. Reported once per trail and socket by `ludion-engine`'s trail sampler.
+    pub const TRAIL_SOCKET_MISSING: DiagnosticCode = DiagnosticCode::new("L2115");
+
     /// `L2340` — a `GroundMarker` ring is not drawable as authored: `thickness` above `radius`, or
     /// `fill` outside `[0, 1]`; or a `DropShadow` authors `type: ring`. Raised by `ludion-components`'
     /// `GroundMarker` and `DropShadow` semantic validators.
@@ -11631,6 +11640,40 @@ shape on a `DropShadow`.
       shape: { type: wedge, half_angle_deg: 30.0, outer_radius: 7.0, inner_radius: 3.0, fill: 0.5 }",
     },
     CodeEntry {
+        code: code::TRAIL_INVALID,
+        severity: Severity::Error,
+        title: "a Trail is not drawable as authored",
+        explanation: "\
+A `Trail` component, the ribbon swept between two socket entities, has a field it cannot draw.
+Each case names the field with a JSON Pointer: `life` must be finite, above 0 and at most 2
+seconds; every `color` channel must be finite and 0 or more (linear HDR, so above 1 is allowed
+for bloom), with alpha at most 1; `tip` and `base` must be two different entities, since one
+point sweeps no band. The scene is refused.
+
+Fix: correct the named field, or omit `life`, `color` or `blend` to take its default.
+
+    Trail:
+      tip:
+        index: 3
+        generation: 0
+      base:
+        index: 4
+        generation: 0
+      life: 0.15",
+    },
+    CodeEntry {
+        code: code::TRAIL_SOCKET_MISSING,
+        severity: Severity::Warning,
+        title: "a Trail socket is missing",
+        explanation: "\
+The trail sampler read a `Trail` whose `tip` or `base` entity is dead or has no `Transform`, so it
+has no point to sample. The trail skips the tick and keeps the history it has; it resumes once
+both sockets resolve again. Raised once per trail and socket.
+
+Fix: point `tip` and `base` at live entities with a `Transform`, usually two sockets parented to
+the weapon's joint with `Parent` and `ParentJoint`, or remove the `Trail` with its weapon.",
+    },
+    CodeEntry {
         code: code::GROUND_MARKER_RING_INVALID,
         severity: Severity::Error,
         title: "GroundMarker ring is not drawable",
@@ -15673,6 +15716,8 @@ mod tests {
         code::GI_VOLUME_EMPTY,
         code::DECAL_INVALID_ANGLE_FADE,
         code::GROUND_MARKER_WEDGE_INVALID,
+        code::TRAIL_INVALID,
+        code::TRAIL_SOCKET_MISSING,
         code::GROUND_MARKER_RING_INVALID,
         code::GROUND_MARKER_STYLE_INVALID,
         code::GROUND_MARKER_CLIP_INVALID,
@@ -16122,6 +16167,7 @@ mod tests {
             code::VOXEL_LOD_EMPTY_LEVEL,
             code::VOLLEY_INVALID,
             code::RENDER_PLACEMENT_NON_FINITE,
+            code::TRAIL_SOCKET_MISSING,
             code::GROUND_MARKER_CLIP_NO_PHYSICS,
             code::OCCLUDED_SILHOUETTE_ON_VIEWMODEL,
             code::OCCLUDED_SILHOUETTE_STYLE_LIMIT,

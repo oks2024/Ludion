@@ -65,8 +65,8 @@ use crate::quality::{Quality, QualityParams};
 use crate::scene::{
     DebugSegment, DecalMaps, DropShadowInstance, FontDraw, GroundMarkerInstance, MapImage,
     MeshData, MeshShape, MeshTexture, MeshTextures, ParticleInstance, PostData, RenderScene,
-    SpriteInstance, TextureImage, TextureWrap, TonemapOperator, UiClip, UiClipBox, UiInstance,
-    UiRotation, UiShapeGeometry, UiShapeStroke,
+    SpriteInstance, TextureImage, TextureWrap, TonemapOperator, TrailStrip, UiClip, UiClipBox,
+    UiInstance, UiRotation, UiShapeGeometry, UiShapeStroke,
 };
 use crate::screen_effect::{ScreenEffectData, effect_params, ui_segments};
 use crate::shader_reload::{
@@ -234,6 +234,18 @@ struct TextVertexRaw {
     uv: [f32; 2],
     color: [f32; 4],
     sdf: f32,
+}
+
+/// One weapon-trail triangle-list vertex: world position, straight linear RGBA, `additive` (`1.0`
+/// withholds the output alpha under the premultiplied blend) and the medium scale. Matches
+/// `trail.wgsl`'s `VsIn`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
+struct TrailVertexRaw {
+    position: [f32; 3],
+    color: [f32; 4],
+    additive: f32,
+    medium: f32,
 }
 
 /// One screen-space UI rect instance: a pixel-space rect `[x, y, w, h]` (top-left origin, +Y down),
@@ -2540,6 +2552,7 @@ impl Renderer {
         let debug_line_draw = self.build_debug_line_draw(scene, device);
         let sprite_draws = self.build_sprite_draws(scene, device, &textures);
         let particle_draw = self.build_particle_draw(scene, device);
+        let trail_draw = build_trail_draw(scene, device);
         let rain_draw = self.build_rain_draw(scene, size, device);
         let wet = chain
             .rain
@@ -2640,6 +2653,7 @@ impl Renderer {
             debug_line_draw,
             sprite_draws,
             particle_draw,
+            trail_draw,
             rain_draw,
             wet,
             text_draws,
@@ -4203,6 +4217,72 @@ fn particle_raws_split(
     (raws, start)
 }
 
+/// The scene's weapon trails as one non-instanced triangle-list draw: alpha and additive share the
+/// pipeline, the choice riding on each vertex.
+struct TrailDraw {
+    verts: wgpu::Buffer,
+    count: u32,
+}
+
+/// The trail draw, or `None` for a scene with no strip — the pass then records exactly the
+/// pre-trail command stream.
+fn build_trail_draw(scene: &RenderScene, device: &wgpu::Device) -> Option<TrailDraw> {
+    let raws = trail_raws(&scene.camera.view, &scene.trails);
+    if raws.is_empty() {
+        return None;
+    }
+    Some(TrailDraw {
+        verts: init_buffer(
+            device,
+            wgpu::BufferUsages::VERTEX,
+            bytemuck::cast_slice(&raws),
+        ),
+        count: raws.len() as u32,
+    })
+}
+
+/// Expands each strip's band ([`crate::trail::strip_vertices`]), sorts the bands back-to-front by
+/// the view depth of each head pair's midpoint (ties by scene order, `total_cmp` as
+/// [`particle_order`]) and writes each as a triangle list: points `k` and `k + 1` give
+/// `(tip_k, base_k, tip_k1)` and `(base_k, base_k1, tip_k1)`.
+fn trail_raws(view: &Mat4, strips: &[TrailStrip]) -> Vec<TrailVertexRaw> {
+    let bands: Vec<Vec<crate::trail::TrailVertex>> = strips
+        .iter()
+        .map(|strip| {
+            let mut band = Vec::new();
+            crate::trail::strip_vertices(strip, &mut band);
+            band
+        })
+        .collect();
+    let mut keyed: Vec<(f32, usize)> = bands
+        .iter()
+        .enumerate()
+        .filter(|(_, band)| band.len() >= 4)
+        .map(|(i, band)| {
+            let head =
+                (Vec3::from_array(band[0].position) + Vec3::from_array(band[1].position)) * 0.5;
+            (view_depth(view, head), i)
+        })
+        .collect();
+    keyed.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    let mut raws = Vec::new();
+    for (_, i) in keyed {
+        let strip = &strips[i];
+        let additive = if strip.additive { 1.0 } else { 0.0 };
+        let raw = |v: &crate::trail::TrailVertex| TrailVertexRaw {
+            position: v.position,
+            color: v.color,
+            additive,
+            medium: strip.medium,
+        };
+        for pair in bands[i].windows(4).step_by(2) {
+            let [tip, base, tip1, base1] = [&pair[0], &pair[1], &pair[2], &pair[3]];
+            raws.extend([tip, base, tip1, base, base1, tip1].map(raw));
+        }
+    }
+    raws
+}
+
 /// A text batch's draw order: `0..count` cut into consecutive spans, each flagged soft when it lies in
 /// one of the ascending, disjoint `soft` ranges (the soft-shadow twin draws those).
 fn text_draw_spans(count: u32, soft: &[std::ops::Range<u32>]) -> Vec<(std::ops::Range<u32>, bool)> {
@@ -4488,6 +4568,9 @@ struct FrameRecorder<'a> {
     /// The scene's particles, already sorted back-to-front, or `None` when it carries none — in
     /// which case the scene pass binds no particle pipeline and issues no particle draw.
     particle_draw: Option<ParticleDraw>,
+    /// The scene's weapon trails, already sorted back-to-front and expanded to a triangle list, or
+    /// `None` when it carries none — in which case the scene pass binds no trail pipeline.
+    trail_draw: Option<TrailDraw>,
     rain_draw: Option<rain::RainDraw>,
     /// The scene pass's wetness inputs, present when the graph schedules the `rain_occlusion` map
     /// (its last read of the scene pass).
@@ -6533,6 +6616,14 @@ impl FrameRecorder<'_> {
             }
         }
 
+        // Weapon trails: after the particles, before the text, under the particles' depth policy.
+        if let Some(trails) = &self.trail_draw {
+            rp.set_pipeline(self.r.pipeline(ShaderId::Trail));
+            rp.set_bind_group(CAMERA_GROUP, &self.camera_bg, &[]);
+            rp.set_vertex_buffer(0, trails.verts.slice(..));
+            rp.draw(0..trails.count, 0..1);
+        }
+
         // Text.
         for text in &self.text_draws {
             rp.set_pipeline(self.r.pipeline(ShaderId::Text));
@@ -6592,6 +6683,13 @@ impl FrameRecorder<'_> {
             // The world's own distance only: a gun-layer particle must not stand in for the world
             // behind it.
             rp.draw(0..6, 0..particles.viewmodel_start);
+        }
+
+        if let Some(trails) = &self.trail_draw {
+            rp.set_pipeline(self.r.transparent_depth_pipeline(ShaderId::Trail, format));
+            rp.set_bind_group(CAMERA_GROUP, &self.camera_bg, &[]);
+            rp.set_vertex_buffer(0, trails.verts.slice(..));
+            rp.draw(0..trails.count, 0..1);
         }
 
         for text in &self.text_draws {
@@ -8315,6 +8413,7 @@ pub(crate) enum ShaderId {
     SmaaBlend,
     SilhouetteMask,
     Rain,
+    Trail,
 }
 
 /// Everything about one shader that is a constant: its file name, its compiled-in body, the shared
@@ -8340,7 +8439,7 @@ struct ShaderDesc {
 }
 
 /// The number of renderer shaders — the length of [`SHADERS`] and of `Renderer::pipelines`.
-const SHADER_COUNT: usize = 50;
+const SHADER_COUNT: usize = 51;
 
 /// The per-shader registry, indexed by [`ShaderId`].
 ///
@@ -8911,6 +9010,13 @@ const SHADERS: [ShaderDesc; SHADER_COUNT] = [
             Some(LayoutId::Sun),
             Some(LayoutId::Rain),
         ],
+    },
+    ShaderDesc {
+        id: ShaderId::Trail,
+        file_name: "trail.wgsl",
+        body: include_str!("shaders/trail.wgsl"),
+        snippets: &[Snippet::Camera, Snippet::TransparentLayer],
+        layouts: &[Some(LayoutId::Camera)],
     },
 ];
 
@@ -9656,6 +9762,7 @@ fn build_pipeline(
         ShaderId::Particle => build_particle_pipeline(device, label, src, &layout),
         ShaderId::Text => build_text_pipeline(device, label, src, &layout),
         ShaderId::Rain => rain::build_rain_pipeline(device, label, src, &layout),
+        ShaderId::Trail => build_trail_pipeline(device, label, src, &layout),
         // The AO, shaft and depth-of-field chains work in `Rgba16Float` like the bloom chain: a
         // half-float target keeps their intermediates linear and filterable with no new graph texture
         // format, where the only 8-bit format the graph offers is sRGB-encoded and would be outright
@@ -9873,6 +9980,15 @@ fn layer_draw(id: ShaderId) -> Option<LayerDraw<'static>> {
             buffer: None,
             depth_compare: wgpu::CompareFunction::LessEqual,
         },
+        ShaderId::Trail => LayerDraw {
+            vertex_entry: "vs_depth",
+            buffer: Some(wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<TrailVertexRaw>() as u64,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &TRAIL_VERTEX_ATTRS,
+            }),
+            depth_compare: wgpu::CompareFunction::LessEqual,
+        },
         _ => return None,
     })
 }
@@ -9953,6 +10069,9 @@ const PARTICLE_INSTANCE_ATTRS: [wgpu::VertexAttribute; 7] = wgpu::vertex_attr_ar
 /// Text per-vertex attributes (`TextVertexRaw`: position/uv/color/sdf), locations 0-3.
 const TEXT_VERTEX_ATTRS: [wgpu::VertexAttribute; 4] =
     wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 2 => Float32x4, 3 => Float32];
+/// Trail per-vertex attributes (`TrailVertexRaw`: position/color/additive/medium), locations 0-3.
+const TRAIL_VERTEX_ATTRS: [wgpu::VertexAttribute; 4] =
+    wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x4, 2 => Float32, 3 => Float32];
 /// UI-rect per-instance attributes (`UiRectInstanceRaw`: rect/color/uv-sub-rect/clip a, b, r, t/rot),
 /// locations 0-7.
 /// UI-shape per-instance attributes (`UiShapeInstanceRaw`: rect, three kind rows, fill, stroke colour,
@@ -10464,6 +10583,51 @@ fn build_text_pipeline(
         }),
         primitive: wgpu::PrimitiveState::default(),
         depth_stencil: Some(depth_state(false, wgpu::CompareFunction::Always)),
+        multisample: wgpu::MultisampleState::default(),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+/// The weapon-trail pipeline: a non-instanced triangle list under the particles' premultiplied
+/// blend (the additive choice rides on the vertex), `LessEqual` with no depth write, two-sided
+/// because a swept band is seen from both faces.
+fn build_trail_pipeline(
+    device: &wgpu::Device,
+    label: &str,
+    src: &str,
+    layout: &wgpu::PipelineLayout,
+) -> wgpu::RenderPipeline {
+    let shader = module(device, label, src);
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(label),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs_main"),
+            buffers: &[Some(wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<TrailVertexRaw>() as u64,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &TRAIL_VERTEX_ATTRS,
+            })],
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some("fs_main"),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: HDR_FORMAT,
+                blend: Some(premultiplied_blend()),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        }),
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            cull_mode: None,
+            ..wgpu::PrimitiveState::default()
+        },
+        depth_stencil: Some(depth_state(false, wgpu::CompareFunction::LessEqual)),
         multisample: wgpu::MultisampleState::default(),
         multiview_mask: None,
         cache: None,

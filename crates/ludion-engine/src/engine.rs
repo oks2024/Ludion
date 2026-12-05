@@ -2203,6 +2203,8 @@ impl Engine {
         self.refresh_occlusion(frame);
         self.sync_audio_zones(frame);
         self.sync_audio_emitters(frame);
+        let now = self.driver.time();
+        crate::trail::sample_trails(self.driver.world_mut(), now);
         self.sync_attached_voices(frame);
         self.sync_ducks(frame);
         self.drain_profile(frame);

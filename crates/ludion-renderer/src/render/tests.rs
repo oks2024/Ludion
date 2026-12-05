@@ -13954,6 +13954,81 @@ fn needs_gpu_particles_draw_and_are_deterministic() {
     );
 }
 
+/// A strip of `points` samples one tick apart at depth `z`, the newest at `x = 0`; `life` reaches
+/// the last sample exactly, so its band has `points` pairs fading to 0.
+fn trail_strip(z: f32, points: usize, additive: bool) -> TrailStrip {
+    let tick = 1.0 / 60.0;
+    TrailStrip {
+        points: (0..points)
+            .map(|k| crate::scene::TrailPoint {
+                tip: [k as f32, 1.0, z],
+                base: [k as f32, 0.0, z],
+                age: k as f32 * tick,
+            })
+            .collect(),
+        time: 0.0,
+        life: (points - 1) as f32 * tick,
+        color: [1.0; 4],
+        additive,
+        medium: 1.0,
+    }
+}
+
+/// Strips pack farthest head first, ties by scene order, whatever the extract order.
+#[test]
+fn trail_strips_pack_farthest_first() {
+    let view = Mat4::IDENTITY;
+    let strips = [
+        trail_strip(-1.0, 2, false),
+        trail_strip(-9.0, 2, true),
+        trail_strip(-1.0, 2, true),
+    ];
+    let raws = trail_raws(&view, &strips);
+    assert_eq!(raws.len(), 3 * 6);
+    let order: Vec<(f32, f32)> = raws
+        .chunks(6)
+        .map(|tri| (tri[0].position[2], tri[0].additive))
+        .collect();
+    assert_eq!(order, [(-9.0, 1.0), (-1.0, 0.0), (-1.0, 1.0)]);
+}
+
+/// A 3-point strip is two quads, each `(tip_k, base_k, tip_k1)` then `(base_k, base_k1, tip_k1)`;
+/// no strip packs nothing.
+#[test]
+fn a_trail_strip_expands_to_a_triangle_list() {
+    let view = Mat4::IDENTITY;
+    let strip = TrailStrip {
+        medium: 0.25,
+        ..trail_strip(-2.0, 3, false)
+    };
+    let raws = trail_raws(&view, std::slice::from_ref(&strip));
+    assert_eq!(raws.len(), 12);
+    let mut band = Vec::new();
+    crate::trail::strip_vertices(&strip, &mut band);
+    let at = |i: usize| band[i].position;
+    let expected = [
+        at(0),
+        at(1),
+        at(2),
+        at(1),
+        at(3),
+        at(2),
+        at(2),
+        at(3),
+        at(4),
+        at(3),
+        at(5),
+        at(4),
+    ];
+    let got: Vec<[f32; 3]> = raws.iter().map(|r| r.position).collect();
+    assert_eq!(got, expected);
+    assert_eq!(raws[0].color, [1.0; 4]);
+    assert!(raws.iter().all(|r| r.additive == 0.0));
+    assert!(raws.iter().all(|r| r.medium == 0.25));
+    assert!(trail_raws(&view, &[]).is_empty());
+    assert!(trail_raws(&view, &RenderScene::empty((320, 200)).trails).is_empty());
+}
+
 /// **A particle-free scene packs no instances**, which is what `build_particle_draw` turns into
 /// no buffer, no pipeline bound and no draw — stated where it can be checked without an adapter.
 #[test]

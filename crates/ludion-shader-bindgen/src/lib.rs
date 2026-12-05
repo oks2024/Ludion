@@ -112,6 +112,7 @@ pub const RENDERER_SHADERS: &[&str] = &[
     "ssr_trace.wgsl",
     "text.wgsl",
     "threshold.wgsl",
+    "trail.wgsl",
     "ui_polygon.wgsl",
     "ui_rect.wgsl",
     "ui_shape.wgsl",
@@ -465,6 +466,7 @@ pub const COMPOSITIONS: &[(&str, &[&str])] = &[
         ],
     ),
     ("threshold.wgsl", &["fullscreen_vs.wgsl", "hdr.wgsl"]),
+    ("trail.wgsl", &["camera.wgsl", "transparent_layer.wgsl"]),
     (
         "upscale.wgsl",
         &[

@@ -130,6 +130,7 @@ pub(crate) fn world_key(
         debug_lines: _,
         debug_view: _,
         particles: _,
+        trails: _,
         texts: _,
         ui: _,
         probes: _,

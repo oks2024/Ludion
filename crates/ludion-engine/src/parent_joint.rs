@@ -732,6 +732,50 @@ pub fn sim_posed_joint_probe(
     sim_posed_joint(world, skin, joint, game(now), clock_at).ok()
 }
 
+/// `entity`'s world origin at gameplay instant `instant`, as a melee socket reads it: the
+/// [`world_affine`] fold with each `ParentJoint` level at the joint's clip pose
+/// ([`sim_posed_joint`], `BlendClock` phases at this instant), its rest pose on any
+/// [`SocketMiss`] (a voxel assembly included). `None` iff `entity` has no `Transform`.
+pub(crate) fn posed_point(world: &World, entity: EntityId, instant: GameTime) -> Option<[f32; 3]> {
+    let local = |id| {
+        world
+            .get::<crate::components::Transform>(id)
+            .ok()
+            .flatten()
+            .map(crate::hierarchy::level_trs)
+    };
+    local(entity)?;
+    let (ids, _) = crate::hierarchy::chain(world, entity);
+    let mut acc: Option<ludion_core::math::Affine3> = None;
+    let mut fold = |level: Trs| {
+        let level = level.to_affine();
+        acc = Some(acc.map_or(level, |parent| parent.mul_affine(&level)));
+    };
+    for (at, id) in ids.iter().enumerate() {
+        if at > 0
+            && let Some(rest) = joint_rest(world, *id)
+        {
+            fold(posed_joint_level(world, *id, instant).unwrap_or(rest));
+        }
+        if let Some(level) = local(*id) {
+            fold(level);
+        }
+    }
+    acc.map(|affine| affine.transform_point([0.0; 3]))
+}
+
+/// The clip pose of `node`'s `ParentJoint` joint on its parent skin at `instant`; `None` on a miss.
+fn posed_joint_level(world: &World, node: EntityId, instant: GameTime) -> Option<Trs> {
+    let joint = world.get_unrecorded::<ParentJoint>(node).ok().flatten()?;
+    let Parent(skin) = world
+        .get_unrecorded::<Parent>(node)
+        .ok()
+        .flatten()
+        .copied()?;
+    let clock_at = rebased_instant(world, skin, instant);
+    sim_posed_joint(world, skin, &joint.joint, instant, clock_at).ok()
+}
+
 /// The world pose of `part`'s pivot frame on assembly entity `entity`: its world transform times the
 /// part's final drawn placement (clip or blend, crossfade, layers, IK) times its pivot, the level a
 /// socket child draws at. `None` for any miss.
@@ -1011,6 +1055,51 @@ pub(crate) mod tests {
             sim_posed_joint(&world, child, "child", now, now),
             Err(SocketMiss::NotSkinned)
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_posed_point_composes_the_sim_joint_with_the_local_transform() {
+        let dir = rig_dir("posed-point");
+        let mut world = World::new();
+        let (skin, child) = skin_and_child(&mut world, "child");
+        install(&mut world, &dir);
+        let rate = ludion_core::time::TickRate::DEFAULT;
+        let now = GameTime::from(SimTime::from_ticks(5, rate));
+        let point = posed_point(&world, child, now).unwrap();
+
+        let joint = sim_posed_joint_probe(
+            &world,
+            skin,
+            "child",
+            SimTime::from_ticks(5, rate),
+            SimTime::from_ticks(5, rate),
+        )
+        .unwrap();
+        let local = world.get::<Transform>(child).unwrap().copied().unwrap();
+        let composed = world_affine(&world, skin)
+            .unwrap()
+            .mul_affine(&joint.to_affine())
+            .mul_affine(&crate::hierarchy::level_trs(&local).to_affine())
+            .transform_point([0.0; 3]);
+        assert_eq!(point, composed);
+
+        let rest = world_affine(&world, child)
+            .unwrap()
+            .transform_point([0.0; 3]);
+        for i in 0..3 {
+            assert!((point[i] - rest[i]).abs() < 1e-5, "{point:?} vs {rest:?}");
+        }
+        assert_eq!(
+            posed_point(&world, skin, now),
+            Some(
+                world_affine(&world, skin)
+                    .unwrap()
+                    .transform_point([0.0; 3])
+            )
+        );
+        let bare = world.spawn();
+        assert_eq!(posed_point(&world, bare, now), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

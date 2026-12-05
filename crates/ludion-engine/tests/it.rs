@@ -218,6 +218,7 @@ mod target_assist;
 mod tick_observer;
 mod tilemap;
 mod trace;
+mod trail;
 mod transition;
 mod transition_replay;
 mod transition_residue;
