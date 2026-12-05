@@ -853,7 +853,7 @@ fn needs_gpu_gun_pixels_take_no_ao_ssr_or_dof() {
 
 /// A close wall with a bright additive flash at camera-local z −0.5, behind the wall's face in
 /// world depth. The flash is listed in the lens data, so it draws through the gun's depth slice.
-fn flash_scene() -> RenderScene {
+pub(super) fn flash_scene() -> RenderScene {
     let mut scene = gun_scene();
     scene
         .meshes
@@ -888,7 +888,7 @@ fn flash_scene() -> RenderScene {
 }
 
 /// [`flash_scene`] with the flash removed but the lens kept, so the world's depth remap matches.
-fn without_flash(scene: &RenderScene) -> RenderScene {
+pub(super) fn without_flash(scene: &RenderScene) -> RenderScene {
     let mut off = scene.clone();
     off.particles.clear();
     off.viewmodel.as_mut().unwrap().particles.clear();

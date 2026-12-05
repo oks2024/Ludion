@@ -219,7 +219,9 @@ pub struct ParticleInstance {
     /// Scale in `[0, 1]` on the medium's optical depth to this quad's pixels; `1.0` renders today's
     /// frame.
     pub medium: f32,
-    /// Index into [`RenderScene::textures`], or `None` for the analytic disc.
+    /// Index into [`RenderScene::textures`], or `None` for the analytic disc. A textured particle
+    /// draws its [`uv`](Self::uv) cell in place of the disc, the texel alpha its coverage;
+    /// [`softness`](Self::softness) is ignored.
     pub texture: Option<usize>,
     /// The sub-rectangle of the texture this particle samples, `[u0, v0, u1, v1]` top-left origin
     /// (the [`SpriteInstance::uv`] convention); [`FULL_UV`](Self::FULL_UV) without a flipbook.

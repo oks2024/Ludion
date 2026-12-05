@@ -973,6 +973,10 @@ pub struct PostChain {
     /// `transparent_depth` read the lighting tail, as for a shadowed rain, so its centre takes the shadow
     /// taps. `false` keeps a particle frame's graph as it was. It is content, so `masked` keeps it.
     pub particles_shadowed: bool,
+    /// Some world particle has a `soft` fade distance (a viewmodel particle never fades): `scene_depth`
+    /// gains `CopySrc` so the transparents pass can copy it into a sampleable depth the fade reads.
+    /// `false` keeps a particle frame's graph as it was. It is content, so `masked` keeps it.
+    pub particles_soft: bool,
     /// The scene has probes: the [`pass::PROBE_RELIGHT`] compute pass is added before `reflections`,
     /// writing the `probe_live` transient (`MAX_PROBES`×6, `Rgba32Float`: one row per cube axis) that `reflections` reads
     /// as its last input. `false` leaves the graph with neither the pass nor the resource, which is
@@ -1191,6 +1195,7 @@ impl PostChain {
                 && scene.rain.is_some(),
             rain_shadowed: scene.rain.is_some_and(|r| r.lit && r.shadowed),
             particles_shadowed: scene.particles.iter().any(|p| p.shadowed && !p.viewmodel),
+            particles_soft: scene.particles.iter().any(|p| p.soft > 0.0 && !p.viewmodel),
         }
     }
 
@@ -1520,8 +1525,9 @@ pub fn build_frame_graph(size: FrameSize, chain: PostChain) -> (RenderGraph, Res
     // target it pairs with). Sampleable — not attachment-only — because `composite` reads it for
     // fog, and any pass reading scene depth needs the `TextureBinding` usage on this resource.
     let mut scene_depth_desc = TextureDesc::sampled_depth(render_w, render_h);
-    if chain.blend_nearest {
-        // A `nearest` blended group copies it into a scratch depth.
+    if chain.blend_nearest || chain.particles_soft {
+        // A `nearest` blended group copies it into a scratch depth, a soft particle into the depth
+        // its fade samples.
         scene_depth_desc.usages.push(TextureUsage::CopySrc);
     }
     let scene_depth = graph.transient("scene_depth", scene_depth_desc);
@@ -3025,6 +3031,8 @@ mod tests {
                 rain_shadowed: bits & 1 != 0,
                 // Content too: no quality switch removes a particle's shadow taps.
                 particles_shadowed: bits & 1 != 0,
+                // Content too: no quality switch removes a particle's soft fade.
+                particles_soft: bits & 1 != 0,
                 // Content too: no quality switch removes a blended mesh.
                 blended: bits & 1 != 0,
                 blend_nearest: bits & 1 != 0,

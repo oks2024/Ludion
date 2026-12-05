@@ -337,6 +337,7 @@ pub const COMPOSITIONS: &[(&str, &[&str])] = &[
             "soft_falloff.wgsl",
             "shadow_bindings.wgsl",
             "billboard_shadowed.wgsl",
+            "world_from_depth.wgsl",
         ],
     ),
     (

@@ -23,6 +23,7 @@ mod shaft_layer;
 mod silhouette;
 mod skin_bounds;
 mod static_batch;
+mod textured_particles;
 mod transparent_dof;
 mod transparent_medium;
 mod viewmodel;
@@ -12254,8 +12255,11 @@ fn ssr_trace_texels(
 /// The transparent layer of `scene`, read back from a harness graph that makes it an output:
 /// each texel as `[distance × coverage, coverage]`.
 fn layer_texels(renderer: &Renderer, scene: &RenderScene, size: FrameSize) -> Vec<[f32; 2]> {
-    let (graph, layer) =
-        crate::graph::build_transparent_depth_graph(size, scene.blended.iter().any(|b| b.nearest));
+    let chain = crate::graph::PostChain::for_scene(scene);
+    let (graph, layer) = crate::graph::build_transparent_depth_graph(
+        size,
+        chain.blend_nearest || chain.particles_soft,
+    );
     let recorder = renderer.prepare_frame(scene, size, None).unwrap();
     let copy = renderer
         .gpu
@@ -13971,7 +13975,7 @@ fn viewmodel_particles_pack_after_the_world_ones() {
         particle(Vec3::new(0.0, 0.0, -1.0), 1.0, [1.0; 4], 0.0),
         particle(Vec3::new(0.0, 0.0, -9.0), 2.0, [1.0; 4], 0.0),
     ];
-    let (raws, start) = particle_raws_split(&view, &world);
+    let (raws, _, start) = particle_raws_split(&view, &world);
     let bytes = |raws: &[ParticleInstanceRaw]| bytemuck::cast_slice::<_, u8>(raws).to_vec();
     assert_eq!(bytes(&raws), bytes(&particle_raws(&view, &world)));
     assert_eq!(start, world.len());
@@ -13988,7 +13992,7 @@ fn viewmodel_particles_pack_after_the_world_ones() {
         },
         world[1],
     ];
-    let (raws, start) = particle_raws_split(&view, &mixed);
+    let (raws, _, start) = particle_raws_split(&view, &mixed);
     let sizes: Vec<f32> = raws.iter().map(|r| r.params[0]).collect();
     assert_eq!((start, sizes), (2, vec![2.0, 1.0, 4.0, 3.0]));
     mixed.retain(|p| !p.viewmodel);

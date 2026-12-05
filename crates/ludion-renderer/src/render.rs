@@ -112,10 +112,11 @@ use crate::shader_gen::{
     ENV_BINDING, ENV_GROUP, ENV_SAMP_BINDING, EnvParams, IRRADIANCE_TEX_BINDING,
     LIGHT_LIST_BINDING, LIGHTS_BINDING, LIGHTS_GROUP, MATERIAL_ALPHA_MASK, MATERIAL_BASE_COLOR,
     MATERIAL_DOUBLE_SIDED, MATERIAL_EMISSIVE, MATERIAL_GROUP, MATERIAL_METALLIC_ROUGHNESS,
-    MATERIAL_NORMAL, MATERIAL_OCCLUSION, MeshMaterial, PROFILES_BINDING, PROFILES_GROUP,
-    RECT_TEX_GROUP, ResolveParams, SHADOW_VIEW_BINDING, SHADOW_VIEW_GROUP, SKY_GROUP,
-    SPRITE_TEX_GROUP, SRC_TEX_GROUP, SUN_GROUP, Sky, Sun, UI_GROUP, Ui, UpsampleParams,
-    UpscaleParams,
+    MATERIAL_NORMAL, MATERIAL_OCCLUSION, MeshMaterial, PARTICLE_DEPTH_BINDING,
+    PARTICLE_SAMPLER_BINDING, PARTICLE_TEX_BINDING, PARTICLE_TEX_GROUP, PARTICLE_VIEW_BINDING,
+    PROFILES_BINDING, PROFILES_GROUP, ParticleView, RECT_TEX_GROUP, ResolveParams,
+    SHADOW_VIEW_BINDING, SHADOW_VIEW_GROUP, SKY_GROUP, SPRITE_TEX_GROUP, SRC_TEX_GROUP, SUN_GROUP,
+    Sky, Sun, UI_GROUP, Ui, UpsampleParams, UpscaleParams,
 };
 // The clustered-forward light payload: the light array, the header uniform and the per-cell index
 // tables (`Plan/clustered-forward.md`). The renderer's job with them is upload and bind; which
@@ -219,6 +220,11 @@ struct ParticleInstanceRaw {
     /// `(streak.xyz, shadowed)` at `@location(6)`: the world streak vector (zero for a disc) and
     /// `1.0` for a lit particle that takes shadow taps.
     motion: [f32; 4],
+    /// The sampled sheet cell `[u0, v0, u1, v1]` at `@location(7)`.
+    uv: [f32; 4],
+    /// `(textured, soft, 0, 0)` at `@location(8)`: `1.0` for a textured particle, and the
+    /// soft-fade distance in metres.
+    extra: [f32; 4],
 }
 
 /// One end of a debug line. Matches `debug_line.wgsl`'s `VsIn`.
@@ -606,6 +612,11 @@ pub struct Renderer {
     /// The depth a `blend_depth: nearest` group draws against, sized as `scene_depth` and allocated on the
     /// first `nearest` group of the first frame that has one; a frame without one never allocates it.
     scratch_depth_cache: RefCell<Option<(wgpu::Extent3d, wgpu::Texture)>>,
+    /// The copy of `scene_depth` a soft particle's fade samples, sized as `scene_depth` and allocated
+    /// on the first frame with a soft particle; a frame without one binds the fallback shadow map.
+    soft_depth_cache: RefCell<Option<(wgpu::Extent3d, wgpu::Texture)>>,
+    /// The zero `ParticleView` a frame without a soft particle binds; its fade never reads it.
+    fallback_particle_view: wgpu::Buffer,
     /// The cube-array view the reflections pass binds when no probe was captured; never sampled.
     fallback_probe_cubes: wgpu::TextureView,
     /// The zero probe list and the one-word cluster mask every mesh draw but a blended one binds at
@@ -808,6 +819,11 @@ impl Renderer {
         let fallback_receivers = receivers_1x1(device);
         let fallback_hdr = hdr_1x1(device);
         let fallback_lut = lut_1x1(device);
+        let fallback_particle_view = init_buffer(
+            device,
+            wgpu::BufferUsages::UNIFORM,
+            bytemuck::bytes_of(&ParticleView::zeroed()),
+        );
         let fallback_probe_cubes = crate::probe_shade::fallback_cubes(device);
         let fallback_probe_list = init_buffer(
             device,
@@ -898,6 +914,8 @@ impl Renderer {
             fallback_lut,
             lut_cache: RefCell::new(None),
             scratch_depth_cache: RefCell::new(None),
+            soft_depth_cache: RefCell::new(None),
+            fallback_particle_view,
             fallback_probe_cubes,
             fallback_probe_list,
             fallback_probe_mask,
@@ -1268,6 +1286,32 @@ impl Renderer {
             pipelines.transparent_depth.as_ref()
         };
         twin.unwrap_or_else(|| panic!("{} has no transparent layer twin", id.label()))
+    }
+
+    /// The particle pipeline for `variant`: the scene pass's, or the transparent layer twin for the
+    /// layer `format`.
+    fn particle_pipeline(
+        &self,
+        variant: ParticleVariant,
+        layer: Option<ludion_render_graph::TextureFormat>,
+    ) -> &wgpu::RenderPipeline {
+        let Some(index) = ParticleVariant::OTHERS.iter().position(|v| *v == variant) else {
+            return match layer {
+                Some(format) => self.transparent_depth_pipeline(ShaderId::Particle, format),
+                None => self.pipeline(ShaderId::Particle),
+            };
+        };
+        let variants = self.pipelines[ShaderId::Particle as usize]
+            .particle
+            .as_ref()
+            .expect("the particle shader builds its variants");
+        match layer {
+            Some(ludion_render_graph::TextureFormat::Rgba16Float) => {
+                &variants.transparent_medium[index]
+            }
+            Some(_) => &variants.transparent_depth[index],
+            None => &variants.main[index],
+        }
     }
 
     /// A hash of the shader code a probe capture runs: every registry shader as composed now (so a
@@ -2627,7 +2671,13 @@ impl Renderer {
         let ground_marker_draw = self.build_ground_marker_draw(scene, device);
         let debug_line_draw = self.build_debug_line_draw(scene, device);
         let sprite_draws = self.build_sprite_draws(scene, device, &textures);
-        let particle_draw = self.build_particle_draw(scene, device);
+        let particle_draw = self.build_particle_draw(
+            scene,
+            device,
+            &textures,
+            chain.particles_soft.then_some(size.render),
+            view_proj.inverse(),
+        );
         let trail_draw = build_trail_draw(scene, device);
         let rain_draw = self.build_rain_draw(scene, size, device);
         let wet = chain
@@ -3276,16 +3326,78 @@ impl Renderer {
     /// on: no buffer, no pipeline bound and no draw issued, so a particle-free scene's recorded
     /// command stream is exactly the pre-particle one.
     ///
-    /// One buffer and one draw for the whole list, alpha and additive alike — the additive flag is
-    /// per instance rather than per pipeline, so the sort never has to be split.
+    /// One buffer for the whole list, alpha and additive alike — the additive flag is per instance
+    /// rather than per pipeline, so the sort never has to be split. Draws are runs of the sorted
+    /// order sharing a texture and a soft flag ([`particle_runs`]); bind groups are cached per
+    /// texture as [`Renderer::build_sprite_draws`] does.
+    ///
+    /// `soft_extent` is the render extent when a world particle fades softly: every group then binds
+    /// the soft depth copy of that extent, which the transparents pass fills. `inv_view_proj` is the
+    /// inverse of the depth-remapped view-projection the scene depth is written with.
     fn build_particle_draw(
         &self,
         scene: &RenderScene,
         device: &wgpu::Device,
+        textures: &[GpuTexture],
+        soft_extent: Option<(u32, u32)>,
+        inv_view_proj: Mat4,
     ) -> Option<ParticleDraw> {
-        let (raws, viewmodel_start) = particle_raws_split(&scene.camera.view, &scene.particles);
+        let (raws, texs, viewmodel_start) =
+            particle_raws_split(&scene.camera.view, &scene.particles);
         if raws.is_empty() {
             return None;
+        }
+        let soft_depth = soft_extent.map(|(width, height)| {
+            self.soft_depth(
+                device,
+                wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+            )
+        });
+        let soft_view = soft_depth
+            .as_ref()
+            .map(|t| t.create_view(&wgpu::TextureViewDescriptor::default()));
+        let depth_view = soft_view.as_ref().unwrap_or(&self.fallback_shadow.view);
+        let view_buf = match soft_extent {
+            Some(_) => init_buffer(
+                device,
+                wgpu::BufferUsages::UNIFORM,
+                bytemuck::bytes_of(&ParticleView {
+                    inv_view_proj: inv_view_proj.to_cols_array_2d(),
+                }),
+            ),
+            None => self.fallback_particle_view.clone(),
+        };
+        let softs: Vec<bool> = raws.iter().map(|raw| raw.extra[1] > 0.0).collect();
+        let mut groups: Vec<(Option<usize>, wgpu::BindGroup)> = Vec::new();
+        let mut runs = Vec::new();
+        for (range, tex, variant) in particle_runs(&texs, &softs, viewmodel_start) {
+            let tex_bg = match groups.iter().find(|(key, _)| *key == tex) {
+                Some((_, group)) => group.clone(),
+                None => {
+                    let (view, linear) = match tex {
+                        Some(idx) => (&textures[idx].view, scene.textures[idx].filter_linear),
+                        None => (&self.white.view, false),
+                    };
+                    let sampler = if linear {
+                        &self.linear_sampler
+                    } else {
+                        &self.nearest_sampler
+                    };
+                    let group =
+                        self.particle_bind_group(device, view, sampler, depth_view, &view_buf);
+                    groups.push((tex, group.clone()));
+                    group
+                }
+            };
+            runs.push(ParticleRun {
+                range,
+                tex_bg,
+                variant,
+            });
         }
         Some(ParticleDraw {
             instances: init_buffer(
@@ -3293,8 +3405,9 @@ impl Renderer {
                 wgpu::BufferUsages::VERTEX,
                 bytemuck::cast_slice(&raws),
             ),
-            count: raws.len() as u32,
+            runs,
             viewmodel_start: viewmodel_start as u32,
+            soft_depth,
         })
     }
 
@@ -3594,6 +3707,40 @@ impl Renderer {
                 wgpu::BindGroupEntry {
                     binding: 1,
                     resource: wgpu::BindingResource::Sampler(sampler),
+                },
+            ],
+        })
+    }
+
+    /// The particle group-3 bind group: the sheet texture and its sampler, then the depth the soft
+    /// fade samples and the [`ParticleView`] uniform that decodes it.
+    fn particle_bind_group(
+        &self,
+        device: &wgpu::Device,
+        view: &wgpu::TextureView,
+        sampler: &wgpu::Sampler,
+        depth_view: &wgpu::TextureView,
+        view_buf: &wgpu::Buffer,
+    ) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("ludion particle bind group"),
+            layout: self.layouts.get(LayoutId::ParticleTex),
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: PARTICLE_TEX_BINDING,
+                    resource: wgpu::BindingResource::TextureView(view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: PARTICLE_SAMPLER_BINDING,
+                    resource: wgpu::BindingResource::Sampler(sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: PARTICLE_DEPTH_BINDING,
+                    resource: wgpu::BindingResource::TextureView(depth_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: PARTICLE_VIEW_BINDING,
+                    resource: view_buf.as_entire_binding(),
                 },
             ],
         })
@@ -4193,14 +4340,52 @@ fn ground_marker_raws(markers: &[GroundMarkerInstance]) -> Vec<GroundMarkerInsta
         .collect()
 }
 
-/// The scene's particles as one instanced draw — one buffer, one `draw`, because they share a
-/// pipeline, carry no texture to batch by, and put the additive/alpha choice on the instance.
+/// The scene's particles as one instance buffer drawn in runs. The additive/alpha choice rides on
+/// the instance, so a run breaks only where the sorted order changes texture, soft flag (each a
+/// pipeline variant) or crosses into the viewmodel layer.
 struct ParticleDraw {
     instances: wgpu::Buffer,
-    count: u32,
-    /// Instances `viewmodel_start..count` are viewmodel-layer particles, drawn through the lens
-    /// camera group after the world's; `count` when there are none.
+    /// Consecutive instance ranges covering the buffer in order.
+    runs: Vec<ParticleRun>,
+    /// Instances from `viewmodel_start` on are viewmodel-layer particles, drawn through the lens
+    /// camera group after the world's; the instance count when there are none.
     viewmodel_start: u32,
+    /// The soft fade's depth, which the transparents pass fills from `scene_depth` before it opens;
+    /// `None` when no world particle fades softly.
+    soft_depth: Option<wgpu::Texture>,
+}
+
+/// One texture's consecutive particles sharing a pipeline variant: an untextured run binds the white
+/// texture.
+struct ParticleRun {
+    range: std::ops::Range<u32>,
+    tex_bg: wgpu::BindGroup,
+    variant: ParticleVariant,
+}
+
+/// Cuts the sorted particle order into draw runs: a run breaks where the texture or the soft flag
+/// changes, and at the viewmodel boundary. Each run carries its texture and pipeline variant.
+fn particle_runs(
+    texs: &[Option<usize>],
+    softs: &[bool],
+    viewmodel_start: usize,
+) -> Vec<(std::ops::Range<u32>, Option<usize>, ParticleVariant)> {
+    let mut runs = Vec::new();
+    let mut start = 0;
+    while start < texs.len() {
+        let key = (texs[start], softs[start]);
+        let mut end = start + 1;
+        while end < texs.len() && (texs[end], softs[end]) == key && end != viewmodel_start {
+            end += 1;
+        }
+        let variant = ParticleVariant {
+            textured: key.0.is_some(),
+            soft: key.1,
+        };
+        runs.push((start as u32..end as u32, key.0, variant));
+        start = end;
+    }
+    runs
 }
 
 /// The draw order of `sprites` under `view`: `layer` first (a higher layer draws in front), then
@@ -4242,18 +4427,31 @@ fn particle_order(view: &Mat4, particles: &[ParticleInstance]) -> Vec<usize> {
     keyed.into_iter().map(|(_, i)| i).collect()
 }
 
-/// Sorts particles back-to-front and packs them into their upload form.
+/// [`particle_raws_textured`] without the textures.
+#[cfg(test)]
+fn particle_raws(view: &Mat4, particles: &[ParticleInstance]) -> Vec<ParticleInstanceRaw> {
+    particle_raws_textured(view, particles)
+        .into_iter()
+        .map(|(raw, _)| raw)
+        .collect()
+}
+
+/// Sorts particles back-to-front and packs them into their upload form, each beside its texture so
+/// draws can be cut into runs.
 ///
 /// A free function rather than a [`Renderer`] method for the reason [`ground_marker_raws`] is one:
 /// it needs no GPU, an empty slice packs to an empty vector — which is what
 /// [`Renderer::build_particle_draw`] turns into no draw at all — and the sort is then testable
 /// without an adapter.
-fn particle_raws(view: &Mat4, particles: &[ParticleInstance]) -> Vec<ParticleInstanceRaw> {
+fn particle_raws_textured(
+    view: &Mat4,
+    particles: &[ParticleInstance],
+) -> Vec<(ParticleInstanceRaw, Option<usize>)> {
     particle_order(view, particles)
         .into_iter()
         .map(|i| {
             let p = &particles[i];
-            ParticleInstanceRaw {
+            let raw = ParticleInstanceRaw {
                 center: p.center.to_array(),
                 right: p.right.to_array(),
                 up: p.up.to_array(),
@@ -4271,28 +4469,41 @@ fn particle_raws(view: &Mat4, particles: &[ParticleInstance]) -> Vec<ParticleIns
                     p.streak.z,
                     if p.shadowed { 1.0 } else { 0.0 },
                 ],
-            }
+                uv: p.uv,
+                extra: [
+                    if p.texture.is_some() { 1.0 } else { 0.0 },
+                    // A viewmodel particle draws through the lens depth slice and never fades.
+                    if p.viewmodel { 0.0 } else { p.soft },
+                    0.0,
+                    0.0,
+                ],
+            };
+            (raw, p.texture)
         })
         .collect()
 }
 
-/// [`particle_raws`] with the viewmodel-layer particles packed after the world's, each list sorted
-/// back-to-front on its own, and the index where the viewmodel ones start. A scene with no flagged
-/// particle packs exactly [`particle_raws`] and starts them at `len`.
+/// [`particle_raws_textured`] with the viewmodel-layer particles packed after the world's, each
+/// list sorted back-to-front on its own, split into raws and textures, and the index where the
+/// viewmodel ones start. A scene with no flagged particle packs exactly the unsplit list and starts
+/// them at `len`.
 fn particle_raws_split(
     view: &Mat4,
     particles: &[ParticleInstance],
-) -> (Vec<ParticleInstanceRaw>, usize) {
-    if !particles.iter().any(|p| p.viewmodel) {
-        let raws = particle_raws(view, particles);
-        let len = raws.len();
-        return (raws, len);
-    }
-    let (gun, world): (Vec<_>, Vec<_>) = particles.iter().copied().partition(|p| p.viewmodel);
-    let mut raws = particle_raws(view, &world);
-    let start = raws.len();
-    raws.extend(particle_raws(view, &gun));
-    (raws, start)
+) -> (Vec<ParticleInstanceRaw>, Vec<Option<usize>>, usize) {
+    let (packed, start) = if particles.iter().any(|p| p.viewmodel) {
+        let (gun, world): (Vec<_>, Vec<_>) = particles.iter().copied().partition(|p| p.viewmodel);
+        let mut packed = particle_raws_textured(view, &world);
+        let start = packed.len();
+        packed.extend(particle_raws_textured(view, &gun));
+        (packed, start)
+    } else {
+        let packed = particle_raws_textured(view, particles);
+        let len = packed.len();
+        (packed, len)
+    };
+    let (raws, texs) = packed.into_iter().unzip();
+    (raws, texs, start)
 }
 
 /// The scene's weapon trails as one non-instanced triangle-list draw: alpha and additive share the
@@ -6628,6 +6839,31 @@ impl FrameRecorder<'_> {
             .expect("the transparents pass declares a depth attachment");
         let target = pass.colors()[0].view;
 
+        // A soft particle samples a copy of the scene depth, taken before the pass opens it; nothing
+        // here writes `scene_depth`, so the copy also serves `transparent_depth`.
+        if let Some(soft) = self
+            .particle_draw
+            .as_ref()
+            .and_then(|p| p.soft_depth.as_ref())
+        {
+            let size = depth_view.texture().size();
+            pass.encoder.copy_texture_to_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: depth_view.texture(),
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::TexelCopyTextureInfo {
+                    texture: soft,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                size,
+            );
+        }
+
         // A `blend_depth: nearest` group breaks this pass, so `record_blended` may hand back a reopened one.
         let main = blended::MainPass {
             label: "transparents",
@@ -6674,23 +6910,40 @@ impl FrameRecorder<'_> {
         // Particles: after the sprites, before the text. They are emitted *by* the characters the
         // sprites draw, so they read over them; text is a label and stays legible on top of both.
         // Depth-tested against the opaque meshes and never depth-written, so the whole back-to-front
-        // sorted list composites in one draw.
+        // sorted list composites in order, one draw per texture run.
         if let Some(particles) = &self.particle_draw {
             let sun_bg = self.transparent_sun_group(pass.device, pass.inputs);
-            rp.set_pipeline(self.r.pipeline(ShaderId::Particle));
+            let mut bound = ParticleVariant::PLAIN;
+            rp.set_pipeline(self.r.particle_pipeline(bound, None));
             rp.set_bind_group(CAMERA_GROUP, &self.camera_bg, &[]);
             rp.set_bind_group(LIGHTS_GROUP, &self.lights_bg, &[]);
             rp.set_bind_group(SUN_GROUP, &sun_bg, &[]);
             rp.set_vertex_buffer(0, particles.instances.slice(..));
-            rp.draw(0..6, 0..particles.viewmodel_start);
+            let (world, gun) = particles.runs.split_at(
+                particles
+                    .runs
+                    .partition_point(|run| run.range.end <= particles.viewmodel_start),
+            );
+            for run in world {
+                if run.variant != bound {
+                    bound = run.variant;
+                    rp.set_pipeline(self.r.particle_pipeline(bound, None));
+                }
+                rp.set_bind_group(PARTICLE_TEX_GROUP, &run.tex_bg, &[]);
+                rp.draw(0..6, run.range.clone());
+            }
             // The gun's particles draw last through the lens and depth slice, so a flash is never
             // clipped by a close wall.
-            if let (true, Some(lens_bg)) = (
-                particles.viewmodel_start < particles.count,
-                &self.viewmodel_camera_bg,
-            ) {
+            if let (false, Some(lens_bg)) = (gun.is_empty(), &self.viewmodel_camera_bg) {
                 rp.set_bind_group(CAMERA_GROUP, lens_bg, &[]);
-                rp.draw(0..6, particles.viewmodel_start..particles.count);
+                for run in gun {
+                    if run.variant != bound {
+                        bound = run.variant;
+                        rp.set_pipeline(self.r.particle_pipeline(bound, None));
+                    }
+                    rp.set_bind_group(PARTICLE_TEX_GROUP, &run.tex_bg, &[]);
+                    rp.draw(0..6, run.range.clone());
+                }
             }
         }
 
@@ -6750,17 +7003,26 @@ impl FrameRecorder<'_> {
 
         if let Some(particles) = &self.particle_draw {
             let sun_bg = self.transparent_sun_group(pass.device, pass.inputs);
-            rp.set_pipeline(
-                self.r
-                    .transparent_depth_pipeline(ShaderId::Particle, format),
-            );
+            let mut bound = ParticleVariant::PLAIN;
+            rp.set_pipeline(self.r.particle_pipeline(bound, Some(format)));
             rp.set_bind_group(CAMERA_GROUP, &self.camera_bg, &[]);
             rp.set_bind_group(LIGHTS_GROUP, &self.lights_bg, &[]);
             rp.set_bind_group(SUN_GROUP, &sun_bg, &[]);
             rp.set_vertex_buffer(0, particles.instances.slice(..));
             // The world's own distance only: a gun-layer particle must not stand in for the world
             // behind it.
-            rp.draw(0..6, 0..particles.viewmodel_start);
+            for run in particles
+                .runs
+                .iter()
+                .take_while(|run| run.range.end <= particles.viewmodel_start)
+            {
+                if run.variant != bound {
+                    bound = run.variant;
+                    rp.set_pipeline(self.r.particle_pipeline(bound, Some(format)));
+                }
+                rp.set_bind_group(PARTICLE_TEX_GROUP, &run.tex_bg, &[]);
+                rp.draw(0..6, run.range.clone());
+            }
         }
 
         if let Some(trails) = &self.trail_draw {
@@ -8237,6 +8499,25 @@ fn unit_f32_to_f16_bits(v: f32) -> u16 {
 }
 
 impl Renderer {
+    /// The soft particle depth of `size`, a sampled [`DEPTH_FORMAT`] copy target for `scene_depth`.
+    fn soft_depth(&self, device: &wgpu::Device, size: wgpu::Extent3d) -> wgpu::Texture {
+        let mut cache = self.soft_depth_cache.borrow_mut();
+        if cache.as_ref().is_none_or(|(cached, _)| *cached != size) {
+            let texture = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("soft particle depth"),
+                size,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: DEPTH_FORMAT,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            *cache = Some((size, texture));
+        }
+        cache.as_ref().expect("just filled").1.clone()
+    }
+
     /// The scratch depth of `size`, a [`DEPTH_FORMAT`] attachment and copy target; its contents are
     /// whatever the last `nearest` group left, so a user copies `scene_depth` in first.
     fn scratch_depth(&self, device: &wgpu::Device, size: wgpu::Extent3d) -> wgpu::Texture {
@@ -8645,7 +8926,8 @@ const SHADERS: [ShaderDesc; SHADER_COUNT] = [
         body: include_str!("shaders/particle.wgsl"),
         // The camera to billboard against and the sprite's light rule, which a lit instance runs
         // once per centre in the vertex stage; an unlit instance never reads the light set. A
-        // shadowed one also takes the shadow taps, so the sun group rides at 2.
+        // shadowed one also takes the shadow taps, so the sun group rides at 2. The sheet texture
+        // and the soft fade's scene depth ride at 3.
         snippets: &[
             Snippet::Camera,
             Snippet::TransparentLayer,
@@ -8656,11 +8938,13 @@ const SHADERS: [ShaderDesc; SHADER_COUNT] = [
             Snippet::SoftFalloff,
             Snippet::ShadowBindings,
             Snippet::BillboardShadowed,
+            Snippet::WorldFromDepth,
         ],
         layouts: &[
             Some(LayoutId::Camera),
             Some(LayoutId::Lights),
             Some(LayoutId::Sun),
+            Some(LayoutId::ParticleTex),
         ],
     },
     ShaderDesc {
@@ -9403,6 +9687,7 @@ enum LayoutId {
     Sky,
     ShadowView,
     SpriteTex,
+    ParticleTex,
     Atlas,
     Rect,
     Src,
@@ -9462,7 +9747,7 @@ enum LayoutId {
 }
 
 /// The number of bind group layouts — the length of [`LAYOUTS`] and of [`Layouts`].
-const LAYOUT_COUNT: usize = 52;
+const LAYOUT_COUNT: usize = 53;
 
 /// One row of the layout registry: a [`LayoutId`] and the generated constructor that builds it.
 struct LayoutDesc {
@@ -9510,6 +9795,10 @@ const LAYOUTS: [LayoutDesc; LAYOUT_COUNT] = [
     LayoutDesc {
         id: LayoutId::SpriteTex,
         create: shader_gen::create_sprite_tex_sprite_sampler_bgl,
+    },
+    LayoutDesc {
+        id: LayoutId::ParticleTex,
+        create: shader_gen::create_particle_tex_particle_sampler_particle_depth_particle_view_bgl,
     },
     LayoutDesc {
         id: LayoutId::Atlas,
@@ -9739,6 +10028,9 @@ struct ShaderPipelines {
     /// [`transparent_depth`](ShaderPipelines::transparent_depth)'s `Rgba16Float` twin, which also writes the
     /// weighted medium scale to blue; drawn only when the layer carries it.
     transparent_medium: Option<wgpu::RenderPipeline>,
+    /// The particle shader's textured and soft variants of `main` and both layer twins (which are
+    /// the plain variant).
+    particle: Option<ParticleVariants>,
 }
 
 impl ShaderPipelines {
@@ -9802,6 +10094,7 @@ fn build_pipeline(
             hdr: None,
             transparent_depth: None,
             transparent_medium: None,
+            particle: None,
         }
     };
     let main = match id {
@@ -9837,7 +10130,9 @@ fn build_pipeline(
         ShaderId::Sky => build_sky_pipeline(device, label, src, &layout),
         ShaderId::GroundMarker => build_ground_marker_pipeline(device, label, src, &layout),
         ShaderId::Sprite => build_sprite_pipeline(device, label, src, &layout),
-        ShaderId::Particle => build_particle_pipeline(device, label, src, &layout),
+        ShaderId::Particle => {
+            build_particle_pipeline(device, label, src, &layout, ParticleVariant::PLAIN)
+        }
         ShaderId::Text => build_text_pipeline(device, label, src, &layout),
         ShaderId::Rain => rain::build_rain_pipeline(device, label, src, &layout),
         ShaderId::Trail => build_trail_pipeline(device, label, src, &layout),
@@ -9906,6 +10201,7 @@ fn build_pipeline(
                 hdr: None,
                 transparent_depth: None,
                 transparent_medium: None,
+                particle: None,
             };
         }
         ShaderId::DebugLine => build_debug_line_pipeline(device, label, src, &layout),
@@ -9926,6 +10222,7 @@ fn build_pipeline(
                 hdr: None,
                 transparent_depth: None,
                 transparent_medium: None,
+                particle: None,
             };
         }
         ShaderId::SsrBlend => build_reflections_pipeline(device, label, src, &layout),
@@ -9959,6 +10256,7 @@ fn build_pipeline(
                 hdr: None,
                 transparent_depth: None,
                 transparent_medium: None,
+                particle: None,
             };
         }
         ShaderId::Projector => {
@@ -9979,6 +10277,7 @@ fn build_pipeline(
                 hdr: None,
                 transparent_depth: None,
                 transparent_medium: None,
+                particle: None,
             };
         }
     };
@@ -10007,6 +10306,7 @@ fn build_pipeline(
                 &layout,
                 draw,
                 wgpu::TextureFormat::Rg16Float,
+                &[],
             )
         }),
         transparent_medium: layer_draw(id).map(|draw| {
@@ -10017,8 +10317,11 @@ fn build_pipeline(
                 &layout,
                 draw,
                 wgpu::TextureFormat::Rgba16Float,
+                &[],
             )
         }),
+        particle: matches!(id, ShaderId::Particle)
+            .then(|| ParticleVariants::build(device, label, src, &layout)),
     }
 }
 
@@ -10141,9 +10444,9 @@ const GROUND_MARKER_INSTANCE_ATTRS: [wgpu::VertexAttribute; 12] = wgpu::vertex_a
 /// flags lane, the hit-flash lane, the tiling/scroll lane, and the medium scale), locations 0-8.
 const SPRITE_INSTANCE_ATTRS: [wgpu::VertexAttribute; 9] = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Float32x4, 4 => Float32x4, 5 => Uint32, 6 => Float32x4, 7 => Float32x4, 8 => Float32];
 /// Particle per-instance attributes (`ParticleInstanceRaw`: center/right/up/color, then the
-/// `(size, softness, additive, lit)` lane, the medium scale and the `(streak, shadowed)` motion lane),
-/// locations 0-6.
-const PARTICLE_INSTANCE_ATTRS: [wgpu::VertexAttribute; 7] = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Float32x4, 4 => Float32x4, 5 => Float32, 6 => Float32x4];
+/// `(size, softness, additive, lit)` lane, the medium scale, the `(streak, shadowed)` motion lane,
+/// the sheet cell and the `(textured, soft)` lane), locations 0-8.
+const PARTICLE_INSTANCE_ATTRS: [wgpu::VertexAttribute; 9] = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Float32x4, 4 => Float32x4, 5 => Float32, 6 => Float32x4, 7 => Float32x4, 8 => Float32x4];
 /// Text per-vertex attributes (`TextVertexRaw`: position/uv/color/sdf), locations 0-3.
 const TEXT_VERTEX_ATTRS: [wgpu::VertexAttribute; 4] =
     wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 2 => Float32x4, 3 => Float32];
@@ -10588,6 +10891,79 @@ fn build_sprite_pipeline(
     })
 }
 
+/// A particle pipeline variant: which of the shader's `TEXTURED` and `SOFT` overrides are on. The
+/// plain variant runs exactly the untextured disc code.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ParticleVariant {
+    textured: bool,
+    soft: bool,
+}
+
+impl ParticleVariant {
+    const PLAIN: Self = Self {
+        textured: false,
+        soft: false,
+    };
+    /// The three non-plain variants, in [`ParticleVariants`] order.
+    const OTHERS: [Self; 3] = [
+        Self {
+            textured: true,
+            soft: false,
+        },
+        Self {
+            textured: false,
+            soft: true,
+        },
+        Self {
+            textured: true,
+            soft: true,
+        },
+    ];
+
+    fn constants(self) -> &'static [(&'static str, f64)] {
+        match (self.textured, self.soft) {
+            (false, false) => &[],
+            (true, false) => &[("TEXTURED", 1.0)],
+            (false, true) => &[("SOFT", 1.0)],
+            (true, true) => &[("TEXTURED", 1.0), ("SOFT", 1.0)],
+        }
+    }
+}
+
+/// The particle shader's non-plain variants for each of its three targets, indexed as
+/// [`ParticleVariant::OTHERS`].
+struct ParticleVariants {
+    main: [wgpu::RenderPipeline; 3],
+    transparent_depth: [wgpu::RenderPipeline; 3],
+    transparent_medium: [wgpu::RenderPipeline; 3],
+}
+
+impl ParticleVariants {
+    fn build(device: &wgpu::Device, label: &str, src: &str, layout: &wgpu::PipelineLayout) -> Self {
+        let shader = module(device, label, src);
+        let layer = |format, variant: ParticleVariant| {
+            build_layer_pipeline_with(
+                device,
+                label,
+                &shader,
+                layout,
+                layer_draw(ShaderId::Particle).expect("the particle shader has layer twins"),
+                format,
+                variant.constants(),
+            )
+        };
+        Self {
+            main: ParticleVariant::OTHERS.map(|variant| {
+                build_particle_pipeline_with(device, label, &shader, layout, variant)
+            }),
+            transparent_depth: ParticleVariant::OTHERS
+                .map(|variant| layer(wgpu::TextureFormat::Rg16Float, variant)),
+            transparent_medium: ParticleVariant::OTHERS
+                .map(|variant| layer(wgpu::TextureFormat::Rgba16Float, variant)),
+        }
+    }
+}
+
 /// `LessEqual` with no write is the sprite pass's depth policy: a particle is occluded by the
 /// geometry in front of it and occludes nothing itself, so the whole sorted list blends in one draw.
 /// Two-sided (no culling), because a camera-facing disc has no meaningful back.
@@ -10596,13 +10972,24 @@ fn build_particle_pipeline(
     label: &str,
     src: &str,
     layout: &wgpu::PipelineLayout,
+    variant: ParticleVariant,
 ) -> wgpu::RenderPipeline {
     let shader = module(device, label, src);
+    build_particle_pipeline_with(device, label, &shader, layout, variant)
+}
+
+fn build_particle_pipeline_with(
+    device: &wgpu::Device,
+    label: &str,
+    shader: &wgpu::ShaderModule,
+    layout: &wgpu::PipelineLayout,
+    variant: ParticleVariant,
+) -> wgpu::RenderPipeline {
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(label),
         layout: Some(layout),
         vertex: wgpu::VertexState {
-            module: &shader,
+            module: shader,
             entry_point: Some("vs_main"),
             buffers: &[Some(wgpu::VertexBufferLayout {
                 array_stride: std::mem::size_of::<ParticleInstanceRaw>() as u64,
@@ -10612,14 +10999,17 @@ fn build_particle_pipeline(
             compilation_options: wgpu::PipelineCompilationOptions::default(),
         },
         fragment: Some(wgpu::FragmentState {
-            module: &shader,
+            module: shader,
             entry_point: Some("fs_main"),
             targets: &[Some(wgpu::ColorTargetState {
                 format: HDR_FORMAT,
                 blend: Some(premultiplied_blend()),
                 write_mask: wgpu::ColorWrites::ALL,
             })],
-            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            compilation_options: wgpu::PipelineCompilationOptions {
+                constants: variant.constants(),
+                ..Default::default()
+            },
         }),
         primitive: wgpu::PrimitiveState::default(),
         depth_stencil: Some(depth_state(false, wgpu::CompareFunction::LessEqual)),
@@ -10731,19 +11121,32 @@ fn build_layer_pipeline(
     layout: &wgpu::PipelineLayout,
     draw: LayerDraw<'_>,
     format: wgpu::TextureFormat,
+    constants: &[(&str, f64)],
 ) -> wgpu::RenderPipeline {
     let shader = module(device, label, src);
+    build_layer_pipeline_with(device, label, &shader, layout, draw, format, constants)
+}
+
+fn build_layer_pipeline_with(
+    device: &wgpu::Device,
+    label: &str,
+    shader: &wgpu::ShaderModule,
+    layout: &wgpu::PipelineLayout,
+    draw: LayerDraw<'_>,
+    format: wgpu::TextureFormat,
+    constants: &[(&str, f64)],
+) -> wgpu::RenderPipeline {
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(label),
         layout: Some(layout),
         vertex: wgpu::VertexState {
-            module: &shader,
+            module: shader,
             entry_point: Some(draw.vertex_entry),
             buffers: &draw.buffer.map(Some).into_iter().collect::<Vec<_>>(),
             compilation_options: wgpu::PipelineCompilationOptions::default(),
         },
         fragment: Some(wgpu::FragmentState {
-            module: &shader,
+            module: shader,
             entry_point: Some("fs_depth"),
             targets: &[Some(wgpu::ColorTargetState {
                 format,
@@ -10754,7 +11157,10 @@ fn build_layer_pipeline(
                     wgpu::ColorWrites::RED | wgpu::ColorWrites::GREEN
                 },
             })],
-            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            compilation_options: wgpu::PipelineCompilationOptions {
+                constants,
+                ..Default::default()
+            },
         }),
         primitive: wgpu::PrimitiveState::default(),
         depth_stencil: Some(depth_state(false, draw.depth_compare)),

@@ -5484,6 +5484,7 @@ gpu_frame_max_ms = 9.5
             rain_view: false,
             rain_shadowed: false,
             particles_shadowed: false,
+            particles_soft: false,
             blended: false,
             blend_nearest: false,
             aa: ludion_renderer::AntiAliasing::Off,

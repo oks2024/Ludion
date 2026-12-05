@@ -900,6 +900,17 @@ const _: () = assert!(core::mem::offset_of!(MeterParams, viewmodel_slice) == 20)
 const _: () = assert!(core::mem::offset_of!(MeterParams, pad0) == 24);
 const _: () = assert!(core::mem::offset_of!(MeterParams, pad1) == 28);
 
+/// WGSL `struct ParticleView`.
+///
+/// Declared in `particle.wgsl`.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub struct ParticleView {
+    pub inv_view_proj: [[f32; 4]; 4],
+}
+const _: () = assert!(core::mem::size_of::<ParticleView>() == 64);
+const _: () = assert!(core::mem::offset_of!(ParticleView, inv_view_proj) == 0);
+
 /// WGSL `struct PrefilterParams`.
 ///
 /// Declared in `ibl.wgsl`.
@@ -2503,9 +2514,17 @@ pub const LIGHT_SHADOW_BINDING: u32 = 5;
 pub const IRRADIANCE_TEX_GROUP: u32 = 3;
 pub const IRRADIANCE_TEX_BINDING: u32 = 0;
 
+/// `particle_tex` — `@group(3) @binding(0)`, in `particle.wgsl`.
+pub const PARTICLE_TEX_GROUP: u32 = 3;
+pub const PARTICLE_TEX_BINDING: u32 = 0;
+
 /// `rain` — `@group(3) @binding(0)`, in `rain.wgsl`.
 pub const RAIN_GROUP: u32 = 3;
 pub const RAIN_BINDING: u32 = 0;
+
+/// `particle_sampler` — `@group(3) @binding(1)`, in `particle.wgsl`.
+pub const PARTICLE_SAMPLER_GROUP: u32 = 3;
+pub const PARTICLE_SAMPLER_BINDING: u32 = 1;
 
 /// `rain_occlusion` — `@group(3) @binding(1)`, in `rain.wgsl`.
 pub const RAIN_OCCLUSION_GROUP: u32 = 3;
@@ -2515,9 +2534,17 @@ pub const RAIN_OCCLUSION_BINDING: u32 = 1;
 pub const ENV_BRDF_LUT_GROUP: u32 = 3;
 pub const ENV_BRDF_LUT_BINDING: u32 = 2;
 
+/// `particle_depth` — `@group(3) @binding(2)`, in `particle.wgsl`.
+pub const PARTICLE_DEPTH_GROUP: u32 = 3;
+pub const PARTICLE_DEPTH_BINDING: u32 = 2;
+
 /// `env_samp` — `@group(3) @binding(3)`, in `decal_lit.wgsl`, `mesh.wgsl`.
 pub const ENV_SAMP_GROUP: u32 = 3;
 pub const ENV_SAMP_BINDING: u32 = 3;
+
+/// `particle_view` — `@group(3) @binding(3)`, in `particle.wgsl`.
+pub const PARTICLE_VIEW_GROUP: u32 = 3;
+pub const PARTICLE_VIEW_BINDING: u32 = 3;
 
 /// `env` — `@group(3) @binding(4)`, in `decal_lit.wgsl`, `mesh.wgsl`.
 pub const ENV_GROUP: u32 = 3;
@@ -3968,6 +3995,53 @@ pub fn create_lsdbg_atlas_lsdbg_bgl(device: &wgpu::Device) -> wgpu::BindGroupLay
                     ty: wgpu::BufferBindingType::Uniform,
                     has_dynamic_offset: false,
                     min_binding_size: wgpu::BufferSize::new(1040),
+                },
+                count: None,
+            },
+        ],
+    })
+}
+
+/// Bind group layout `particle_tex_particle_sampler_particle_depth_particle_view` (@group 3), from `particle.wgsl`.
+pub fn create_particle_tex_particle_sampler_particle_depth_particle_view_bgl(
+    device: &wgpu::Device,
+) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("particle_tex_particle_sampler_particle_depth_particle_view"),
+        entries: &[
+            wgpu::BindGroupLayoutEntry {
+                binding: PARTICLE_TEX_BINDING,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: PARTICLE_SAMPLER_BINDING,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: PARTICLE_DEPTH_BINDING,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Depth,
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: PARTICLE_VIEW_BINDING,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: wgpu::BufferSize::new(64),
                 },
                 count: None,
             },
@@ -5540,6 +5614,8 @@ pub const PARTICLE_VS_DEPTH_INPUTS: &[(u32, wgpu::VertexFormat)] = &[
     (4, wgpu::VertexFormat::Float32x4),
     (5, wgpu::VertexFormat::Float32),
     (6, wgpu::VertexFormat::Float32x4),
+    (7, wgpu::VertexFormat::Float32x4),
+    (8, wgpu::VertexFormat::Float32x4),
 ];
 
 /// `particle.wgsl`'s `vs_main` `@location` inputs, in location order.
@@ -5551,6 +5627,8 @@ pub const PARTICLE_VS_MAIN_INPUTS: &[(u32, wgpu::VertexFormat)] = &[
     (4, wgpu::VertexFormat::Float32x4),
     (5, wgpu::VertexFormat::Float32),
     (6, wgpu::VertexFormat::Float32x4),
+    (7, wgpu::VertexFormat::Float32x4),
+    (8, wgpu::VertexFormat::Float32x4),
 ];
 
 /// `prepass.wgsl`'s `vs_main` `@location` inputs, in location order.
