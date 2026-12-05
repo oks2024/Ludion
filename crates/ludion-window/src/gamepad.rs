@@ -2,18 +2,19 @@
 //! `keymap.rs`/`mouse.rs`: hand-built event `Value`s, no dependency on `ludion_sim`.
 //!
 //! `gilrs` names buttons/axes after the SDL game-controller model, which the engine's
-//! `GamepadButton`/`GamepadAxis` (Plan/phase-13-input.md decision 1) already mirrors, with one
-//! naming wrinkle: `gilrs` reports the analog triggers *twice* — as a digital `Button::LeftTrigger2`/
-//! `RightTrigger2` (pressed past a threshold) and as a continuous `Axis::LeftZ`/`RightZ`. The engine's
-//! vocabulary takes each trigger as an axis (`GamepadAxis::LeftTrigger`/`RightTrigger`, level
-//! `[0, 1]`) and synthesises its own `GamepadButton::LeftTrigger`/`RightTrigger` from that axis at
-//! `TRIGGER_THRESHOLD`, so gilrs's digital trigger buttons (its own threshold) are deliberately
-//! unmapped here — one source per trigger. `Button::LeftTrigger`/
-//! `RightTrigger` (the *shoulder* buttons, SDL `LB`/`RB`) map to `"left_shoulder"`/`"right_shoulder"`
-//! instead, which is the standard gilrs/SDL naming (shoulder = `Trigger`, analog trigger =
-//! `Trigger2`). `Axis::DPadX`/`DPadY` (a hat reported as an axis pair on some backends) are also
-//! unmapped: the engine has no d-pad axis, only d-pad buttons, and the button path is what every
-//! platform this crate targets (XInput on Windows, IOKit on macOS) actually reports.
+//! `GamepadButton`/`GamepadAxis` (Plan/phase-13-input.md decision 1) already mirrors. The engine takes
+//! each analog trigger as an axis (`GamepadAxis::LeftTrigger`/`RightTrigger`, level `[0, 1]`), but
+//! gilrs 0.11 reports it as a button: XInput and WGI on Windows, and IOKit on macOS (Sim
+//! Brake/Accelerator, `gilrs-core` `platform/macos/io_kit.rs`), map it to `Button::LeftTrigger2`/
+//! `RightTrigger2` and send its level as `ButtonChanged`. A mapping that names the trigger `leftz`/
+//! `rightz` sends `Axis::LeftZ`/`RightZ` instead. Both sources write the one trigger axis, last sample
+//! wins. gilrs's own `ButtonPressed`/`Released` for the trigger buttons (its threshold) are dropped:
+//! the sim synthesises `GamepadButton::LeftTrigger`/`RightTrigger` from the axis at
+//! `TRIGGER_THRESHOLD`. `Button::LeftTrigger`/`RightTrigger` (the *shoulder* buttons, SDL `LB`/`RB`)
+//! map to `"left_shoulder"`/`"right_shoulder"`, the standard gilrs/SDL naming (shoulder = `Trigger`,
+//! analog trigger = `Trigger2`). `Axis::DPadX`/`DPadY` (a hat reported as an axis pair on some
+//! backends) are unmapped: the engine has no d-pad axis, only d-pad buttons, and the button path is
+//! what every platform this crate targets actually reports.
 //!
 //! Only the first connected pad is forwarded (a settled out-of-scope, `Plan/phase-13-input.md`); the
 //! poll loop in `lib.rs` owns which pad that is, and announces it with `gamepad_connected` and its
@@ -23,8 +24,8 @@
 use gilrs::{Axis, Button};
 
 /// Maps a `gilrs` axis to the engine's abstract axis name, or `None` for an axis the engine's vocabulary
-/// has no name for (`LeftZ`/`RightZ` are handled by the caller as triggers via [`clamp_axis_value`],
-/// not through this map; `DPadX`/`DPadY`/`Unknown` have no engine equivalent).
+/// has no name for (`DPadX`/`DPadY`/`Unknown`). `LeftZ`/`RightZ` are one of the two trigger sources
+/// (see the module docs).
 fn axis_name(axis: Axis) -> Option<&'static str> {
     match axis {
         Axis::LeftStickX => Some("left_stick_x"),
@@ -37,19 +38,22 @@ fn axis_name(axis: Axis) -> Option<&'static str> {
     }
 }
 
-/// Clamps a raw axis sample to the wire's documented range: sticks to `[-1, 1]`, triggers
-/// (`LeftZ`/`RightZ`) to `[0, 1]` — defensive, since driver/platform normalization is not guaranteed
-/// exact at the extremes.
+/// Clamps a raw axis sample to the wire's documented range: sticks to `[-1, 1]`, triggers to `[0, 1]`
+/// — defensive, since driver/platform normalization is not guaranteed exact at the extremes.
 fn clamp_axis_value(axis: Axis, value: f32) -> f32 {
     match axis {
-        Axis::LeftZ | Axis::RightZ => value.clamp(0.0, 1.0),
+        Axis::LeftZ | Axis::RightZ => clamp_trigger(value),
         _ => value.clamp(-1.0, 1.0),
     }
 }
 
+fn clamp_trigger(value: f32) -> f32 {
+    value.clamp(0.0, 1.0)
+}
+
 /// Maps a `gilrs` button to the engine's abstract button name, or `None` for one with no engine
-/// equivalent (`C`, `Z`, `Mode`, the analog trigger buttons `LeftTrigger2`/`RightTrigger2`, which the
-/// engine synthesises from the axis — see the module docs — and `Unknown`).
+/// equivalent (`C`, `Z`, `Mode`, `Unknown`) and for the analog trigger buttons `LeftTrigger2`/
+/// `RightTrigger2`, whose digital edges the engine synthesises from the trigger axis (module docs).
 fn button_name(button: Button) -> Option<&'static str> {
     match button {
         Button::South => Some("south"),
@@ -78,6 +82,17 @@ fn button_name(button: Button) -> Option<&'static str> {
 /// The engine axis name and the clamped value for a `gilrs` axis sample, or `None` for an unmapped axis.
 fn axis_sample(axis: Axis, value: f32) -> Option<(&'static str, f32)> {
     Some((axis_name(axis)?, clamp_axis_value(axis, value)))
+}
+
+/// The engine trigger axis name and the clamped level for a `gilrs` `ButtonChanged` of an analog
+/// trigger button, or `None` for any other button (digital buttons go through Pressed/Released).
+fn trigger_sample(button: Button, value: f32) -> Option<(&'static str, f32)> {
+    let name = match button {
+        Button::LeftTrigger2 => "left_trigger",
+        Button::RightTrigger2 => "right_trigger",
+        _ => return None,
+    };
+    Some((name, clamp_trigger(value)))
 }
 
 /// The `input.inject` event `Value` for an axis level, in the Wave 1 pinned shape.
@@ -132,11 +147,11 @@ impl PadHeld {
         match *event {
             gilrs::EventType::AxisChanged(axis, value, _) => {
                 let (name, clamped) = axis_sample(axis, value)?;
-                match self.axes.iter_mut().find(|(n, _)| *n == name) {
-                    Some(slot) => slot.1 = clamped,
-                    None => self.axes.push((name, clamped)),
-                }
-                Some(axis_value(name, clamped))
+                Some(self.record_axis(name, clamped))
+            }
+            gilrs::EventType::ButtonChanged(button, value, _) => {
+                let (name, clamped) = trigger_sample(button, value)?;
+                Some(self.record_axis(name, clamped))
             }
             gilrs::EventType::ButtonPressed(button, _) => {
                 let name = button_name(button)?;
@@ -152,6 +167,15 @@ impl PadHeld {
             }
             _ => None,
         }
+    }
+
+    /// Records `value` as the axis's last level and returns its event.
+    fn record_axis(&mut self, name: &'static str, value: f32) -> serde_json::Value {
+        match self.axes.iter_mut().find(|(n, _)| *n == name) {
+            Some(slot) => slot.1 = value,
+            None => self.axes.push((name, value)),
+        }
+        axis_value(name, value)
     }
 
     /// A zero for every axis last forwarded non-zero (fixed vocabulary order), then a `button_up` per
@@ -235,15 +259,19 @@ mod tests {
         PadHeld::default().forward(&EventType::ButtonReleased(button, code()))
     }
 
+    fn trigger(button: Button, value: f32) -> EventType {
+        EventType::ButtonChanged(button, value, code())
+    }
+
     fn zero(name: &str) -> serde_json::Value {
         axis_value(name, 0.0)
     }
 
-    /// A pad holding stick X full right, the right trigger at 0.8 and South.
+    /// A pad holding stick X full right, the right trigger at 0.8 (as Windows reports it) and South.
     fn busy_pad() -> PadHeld {
         let mut held = PadHeld::default();
         held.forward(&axis(Axis::LeftStickX, 1.0));
-        held.forward(&axis(Axis::RightZ, 0.8));
+        held.forward(&trigger(Button::RightTrigger2, 0.8));
         held.forward(&EventType::ButtonPressed(Button::South, code()));
         held
     }
@@ -325,16 +353,69 @@ mod tests {
     }
 
     #[test]
-    fn trigger_buttons_are_never_forwarded_or_released() {
+    fn trigger_button_edges_are_never_forwarded_or_released() {
         let mut held = PadHeld::default();
         assert_eq!(
             held.forward(&EventType::ButtonPressed(Button::RightTrigger2, code())),
+            None
+        );
+        assert_eq!(
+            held.forward(&EventType::ButtonReleased(Button::LeftTrigger2, code())),
             None
         );
         held.forward(&axis(Axis::LeftZ, 1.0));
         let out = held.release();
         assert_eq!(out, vec![zero("left_trigger")]);
         assert!(out.iter().all(|e| e["kind"] == "gamepad_axis"));
+    }
+
+    #[test]
+    fn a_trigger_button_change_forwards_the_trigger_axis() {
+        assert_eq!(
+            PadHeld::default().forward(&trigger(Button::LeftTrigger2, 0.8)),
+            Some(serde_json::json!({
+                "kind": "gamepad_axis",
+                "axis": "left_trigger",
+                "value_bits": 0.8f32.to_bits(),
+            }))
+        );
+        for (raw, clamped) in [(1.3, 1.0f32), (-0.2, 0.0)] {
+            assert_eq!(
+                PadHeld::default().forward(&trigger(Button::RightTrigger2, raw)),
+                Some(axis_value("right_trigger", clamped)),
+                "{raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_non_trigger_button_change_forwards_nothing() {
+        let mut held = PadHeld::default();
+        assert_eq!(held.forward(&trigger(Button::South, 1.0)), None);
+        assert!(held.release().is_empty());
+    }
+
+    #[test]
+    fn a_trigger_pulled_by_button_change_is_zeroed_on_unplug() {
+        let mut held = PadHeld::default();
+        held.forward(&trigger(Button::LeftTrigger2, 0.6));
+        let mut primary = Some(1);
+        assert_eq!(
+            on_disconnect(&mut primary, 1, &mut held, [], family_of),
+            vec![zero("left_trigger"), disconnected_value()]
+        );
+    }
+
+    #[test]
+    fn both_trigger_sources_share_one_slot_last_sample_wins() {
+        let mut held = PadHeld::default();
+        held.forward(&axis(Axis::LeftZ, 0.9));
+        held.forward(&trigger(Button::LeftTrigger2, 0.0));
+        assert!(held.release().is_empty());
+
+        held.forward(&trigger(Button::LeftTrigger2, 0.9));
+        held.forward(&axis(Axis::LeftZ, 0.4));
+        assert_eq!(held.axes, vec![("left_trigger", 0.4)]);
     }
 
     #[test]
@@ -422,9 +503,9 @@ mod tests {
     }
 
     #[test]
-    fn analog_trigger_buttons_and_unknown_are_unmapped() {
-        // The digital trigger-button events are dropped; the axis events (Axis::LeftZ/RightZ) carry
-        // the trigger's value instead (see the module docs).
+    fn trigger_button_edges_and_unknown_are_unmapped() {
+        // gilrs's digital trigger edges are dropped; the trigger's level arrives as ButtonChanged or
+        // Axis::LeftZ/RightZ (module docs).
         assert_eq!(button_down_event(Button::LeftTrigger2), None);
         assert_eq!(button_down_event(Button::RightTrigger2), None);
         assert_eq!(button_down_event(Button::Mode), None);
