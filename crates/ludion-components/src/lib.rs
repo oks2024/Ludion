@@ -39,6 +39,7 @@ use ludion_spatial::{
 pub mod ai_levels;
 pub mod anim_graph_state;
 pub mod animation_layers;
+pub mod attack_places;
 pub mod audio;
 pub mod blend_clock;
 pub mod formation;
@@ -79,6 +80,9 @@ pub use anim_graph_state::AnimGraphState;
 pub use animation_layers::{
     AnimationLayer, AnimationLayers, LayerMode, fade_layer, layer_weight, layer_weight_at,
     play_layer, set_layer_params,
+};
+pub use attack_places::{
+    AttackPlaces, AttackRing, AttackState, Attacker, register_attack_places_components,
 };
 pub use audio::{
     AudioListener, AudioZone, AudioZoneBed, AudioZoneBusGains, AudioZoneReverb, AudioZoneShape,

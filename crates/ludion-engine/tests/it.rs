@@ -21,6 +21,7 @@ mod assembly_ik;
 mod assembly_layers;
 mod assembly_socket;
 mod asset_root_confinement;
+mod attack_places;
 mod audio;
 mod audio_occlusion;
 mod audio_zones;

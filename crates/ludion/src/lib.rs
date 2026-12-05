@@ -96,6 +96,7 @@
 
 /// AI update levels by distance: the opt-in `AiFocus`/`AiLevels` components and their driver.
 pub mod ai_levels;
+pub mod attack_places;
 pub mod box_select;
 pub mod embed;
 // The one module in the workspace that holds `unsafe`: the C ABI a native host links against.

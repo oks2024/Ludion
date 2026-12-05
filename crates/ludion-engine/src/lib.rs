@@ -39,6 +39,7 @@ mod assembly_body;
 mod assembly_ik;
 mod assembly_mesh;
 mod asset_cache;
+pub mod attack_places;
 pub mod audio;
 mod audio_occlusion;
 mod audio_zones;
@@ -177,6 +178,7 @@ pub use assembly_mesh::{
     MeshedAssemblyDocuments, load as load_assembly,
     load_meshed_documents as load_assembly_meshed_documents, mesh_assembly,
 };
+pub use attack_places::attack_places_step;
 pub use audio::{
     AudioCategory, AudioDistance, AudioEvent, AudioLogEntry, AudioMessage, AudioPan, AudioQueue,
     Bus, CategoryGains, DUCK_FLOOR_DB, DuckRule, LoopId, MixLayer, VoiceFilter, VoiceId,

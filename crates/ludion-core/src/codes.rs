@@ -2945,6 +2945,15 @@ pub mod code {
     /// ignored. Reported once by `ludion-engine`'s `ai_levels_step`.
     pub const AI_LEVELS_DUPLICATE: DiagnosticCode = DiagnosticCode::new("L4128");
 
+    /// `L4129` — an `AttackPlaces` ring is out of range (a `radius` that is not finite, above 0 and
+    /// at most 1e6, or a `count` outside 1..=256). Raised by `ludion-components`' validator; the
+    /// scene is refused.
+    pub const ATTACK_PLACES_INVALID: DiagnosticCode = DiagnosticCode::new("L4129");
+
+    /// `L4130` — an `Attacker` names an entity without `AttackPlaces`; the attacker stays idle.
+    /// Reported once by `ludion-engine`'s `attack_places_step`.
+    pub const ATTACK_TARGET_MISSING_PLACES: DiagnosticCode = DiagnosticCode::new("L4130");
+
     /// `L4008` — a render-time scene override (`ludion render --set <json-pointer>=<value>`) could
     /// not be applied: a malformed spec, a pointer that does not resolve in the scene document, or a
     /// scene-level field given a value it cannot hold. Raised by `ludion-scene`'s override layer,
@@ -7882,6 +7891,30 @@ Fix: correct the named field, or omit it to take its default.",
 whole world: the lowest entity id drives and the others are ignored. Raised once.
 
 Fix: keep a single `AiLevels` entity, or remove the extra ones.",
+    },
+    CodeEntry {
+        code: code::ATTACK_PLACES_INVALID,
+        severity: Severity::Error,
+        title: "an attack ring is out of range",
+        explanation: "\
+An `AttackPlaces` component, on a target that attackers queue around, has a ring that holds no
+places. Each case names the field with a JSON Pointer: `ring.radius` must be finite, above 0 and
+at most 1e6 (metres), and `ring.count` from 1 to 256 places. A `limit` above `count` is legal:
+the effective limit is the smaller of the two. The scene is refused.
+
+Fix: correct the named field, or omit it to take its default (`radius: 1.5`, `count: 8`).",
+    },
+    CodeEntry {
+        code: code::ATTACK_TARGET_MISSING_PLACES,
+        severity: Severity::Warning,
+        title: "an attacker names an entity without AttackPlaces",
+        explanation: "\
+`attack_places_step` found an `Attacker` whose `target` is a live entity that has no
+`AttackPlaces`, so there is no ring to take a place on. The attacker stays idle (no state, place
+or point) until its target gains `AttackPlaces` or it names another target. Raised once.
+
+Fix: give the target an `AttackPlaces` component, or point `Attacker.target` at an entity that has
+one.",
     },
     CodeEntry {
         code: code::JOINT_MOTOR_INVALID,
@@ -15967,6 +16000,8 @@ mod tests {
         code::AI_RATE_NO_GROUP,
         code::AI_LEVELS_INVALID,
         code::AI_LEVELS_DUPLICATE,
+        code::ATTACK_PLACES_INVALID,
+        code::ATTACK_TARGET_MISSING_PLACES,
         code::SCENE_OVERRIDE_INVALID,
         code::STATS_THRESHOLD_FILE_INVALID,
         code::STATS_THRESHOLD_EXCEEDED,
@@ -16215,6 +16250,7 @@ mod tests {
             code::AI_RATE_INVALID,
             code::AI_RATE_NO_GROUP,
             code::AI_LEVELS_DUPLICATE,
+            code::ATTACK_TARGET_MISSING_PLACES,
             code::PAIRED_CONTACT_GAP,
             code::IMPORT_SKIN_UNWEIGHTED,
             code::IMPORT_EXTENSION_IGNORED,

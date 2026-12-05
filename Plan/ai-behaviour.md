@@ -141,6 +141,35 @@
     slotted or a `NavGroup` unit without one. Bench (`nav_bench::crowd_steering_gated`, 500 agents,
     three in four `reduced` at period 4), indicative (unpinned M5 laptop, release, 2026-12-05):
     `nav_steer` 0.228 → 0.135 ms at one thread, 0.129 → 0.109 ms at eight; pinned figures are owed.
+22. **Attack places: `AttackPlaces`, `Attacker`, `attack_places_step`** (Vanguard request 0025).
+    A target carries `AttackPlaces { limit, ring { radius, count } }`; an attacker carries
+    `Attacker { target }` plus runtime fields the step alone writes (`state`, `place`, `point`,
+    `holding`, `since`), each omitted when default. Intent is the component: claim by setting
+    `target`, release by clearing it or removing `Attacker`, switch by writing another id. There
+    are no claim or release calls (Pillar 6, one way), and as with `GroupMember` the attacker is
+    what is scanned, so a despawned holder frees its place with no bookkeeping and nothing goes
+    stale; no protocol command is added and the wire schema does not move.
+
+    Resolution, per target in ascending id, effective limit `min(limit, count)`: a new or
+    switched intent starts `refused` at `since = now`; a place past `count` or doubly held is lost
+    (the higher id refuses). Refused attackers, in `(since, id)` order, take the free place nearest
+    their bearing (largest dot product, ties to the lower index) and wait there; a held place never
+    moves while its holder walks. Over the limit, the latest admitted (largest `(since, id)`) is
+    demoted to waiting, keeping its place; under it, waiters are promoted FIFO by `(since, id)`.
+    Holders get the place's world point; refused attackers get none.
+
+    Like decision 20 it lives in `ludion-components` and `ludion-engine`, not `ludion-ai`, which
+    cannot see `Transform` or the hierarchy (the AiLevels shape: opt-in registration, never in the
+    built-in registry). Schedule: `movers → attack_places_step → ai_levels_step → ai_tick::<M> →
+    nav_steer`, so minds read the tick's results and can steer to `point` the same tick; an intent
+    a mind writes resolves on the next tick. Serial, sorted, written only on change. An
+    out-of-range ring is `L4129` (scene refused); an attacker naming an entity without
+    `AttackPlaces` is `L4130`, once, and stays idle.
+
+    Open question from the request: should places respect walls and other soldiers? Provisional
+    **P18** (pick A): places are plain ring points with no nav coupling; a game projects an
+    off-mesh point itself (`nav.nearest`), so the step needs no navmesh and stays a pure function of
+    positions and intents.
 
 ## Waves
 
