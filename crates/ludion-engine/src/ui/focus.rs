@@ -35,11 +35,11 @@ pub struct UiActivation {
 }
 
 /// One live panel, read before any write.
-struct Panel {
-    id: EntityId,
+pub(crate) struct Panel {
+    pub(crate) id: EntityId,
     last: Option<EntityId>,
     /// The panel's items, in slot order.
-    items: Vec<EntityId>,
+    pub(crate) items: Vec<EntityId>,
     /// Each item's slot `[x, y, w, h]` with the scroll undone, relative to the group box.
     rects: Vec<[f32; 4]>,
     /// The scroll axis: 0 for `row`, 1 for `column` and `grid`.
@@ -244,11 +244,43 @@ fn write_list(world: &mut World, item: EntityId, list: UiList, original: &UiList
     }
 }
 
-fn locate(panels: &[Panel], item: EntityId) -> Option<(usize, usize)> {
+pub(crate) fn locate(panels: &[Panel], item: EntityId) -> Option<(usize, usize)> {
     panels
         .iter()
         .enumerate()
         .find_map(|(p, panel)| panel.index_of(item).map(|i| (p, i)))
+}
+
+/// Moves `cursor`'s focus to `item` for the pointer (`Plan/ui-panels.md` P5): a no-op without
+/// [`UiFocus`] or when `item` is already focused. Keeps the repeat latch, records the panel focus
+/// leaves in its [`UiFocusGroup::last`], and never writes scroll — the item is under the pointer.
+pub(crate) fn focus_item(world: &mut World, cursor: EntityId, item: EntityId, panels: &[Panel]) {
+    if world.get::<UiFocus>(cursor).ok().flatten().is_none() {
+        return;
+    }
+    let before = world.get::<UiFocusState>(cursor).ok().flatten().copied();
+    let mut state = before.unwrap_or_default();
+    if state.focused == Some(item) {
+        return;
+    }
+    let from = state
+        .focused
+        .and_then(|old| locate(panels, old).map(|(p, _)| (p, old)));
+    let to = locate(panels, item).map(|(p, _)| p);
+    if let Some((from, old)) = from
+        && Some(from) != to
+        && let Ok(Some(group)) = world.get_mut::<UiFocusGroup>(panels[from].id)
+        && group.last != Some(old)
+    {
+        group.last = Some(old);
+    }
+    state.focused = Some(item);
+    match world.get_mut::<UiFocusState>(cursor) {
+        Ok(Some(written)) => *written = state,
+        _ => {
+            let _ = world.insert(cursor, state);
+        }
+    }
 }
 
 /// `L1626`, once per session.
@@ -268,7 +300,7 @@ fn report_phase(world: &mut World) {
 
 /// Every live panel with at least one item, in `(order, id)` order: the presentation panels for a
 /// presentation cursor, else the sim panels.
-fn collect_panels(world: &World, rate: TickRate, presentation: bool) -> Vec<Panel> {
+pub(crate) fn collect_panels(world: &World, rate: TickRate, presentation: bool) -> Vec<Panel> {
     let entities: Vec<EntityId> = if presentation {
         world.presentation_entities().collect()
     } else {

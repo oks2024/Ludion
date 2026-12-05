@@ -83,7 +83,7 @@ Nothing runs unless the game calls the step: no engine system moves focus. `crat
 - **A `UiList` is one item.** Focused, it keeps its own cursor: up/down (repeat included) go to its `navigate` and never leave the list; left/right and the group edges leave it; `activate` returns the list's index as `UiActivation.index` (none on a disabled entry). Any other item activates with `index: None`.
 - **Highlight is the game's job.** Read `UiFocusState.focused` and write the styles only when it changes (keep the last-styled id in a game component on the cursor); writing every tick churns the world hash and any diff.
 - Every write (`UiFocusState`, `UiFocusGroup.last`, `UiLayout.scroll`, a list's `selected`) happens only on change, so an idle menu leaves the hash untouched. Two cursors are two `UiFocus` entities, each stepped by its own call.
-- **Sim or presentation.** A cursor only sees panels of its own kind: a sim cursor the sim panels, a presentation cursor the presentation panels, and a panel's child of the other kind is not an item. Build the whole menu (cursor, panels, items) from one kind. Step a presentation cursor from a `presentation_system`: from a sim system its panels are invisible, so the step reports `L1626` once and moves nothing.
+- **Sim or presentation.** A cursor only sees panels of its own kind: a sim cursor the sim panels, a presentation cursor the presentation panels, and a panel's child of the other kind is not an item. Build the whole menu (cursor, panels, items) from one kind. Step a sim cursor from a sim system and a presentation cursor from a `presentation_system`: from a sim system its panels are invisible, so the step reports `L1626` once and moves nothing.
 - `L1624` is a bad `UiFocus` number at its JSON Pointer. `L1625` warns on a `UiFocusGroup` without both `UiGroup` and `UiLayout`, and on a `UiFocusable` that is not a laid-out child of a `UiFocusGroup` (a `fill`/`fill_group` backdrop is not laid out); both are skipped.
 
 ## Gotchas
@@ -94,11 +94,12 @@ Nothing runs unless the game calls the step: no engine system moves focus. `crat
 - Calling the step twice in one tick advances the latch twice: a held direction then repeats at double speed.
 - **Unreachable items.** An item whose element is `UiWorldAnchor`'d, has an empty `UiText`, or is `visible: false` is never reached; the cursor skips it silently.
 - **A `UiList` gets its own panel.** Beside other items, its up/down never leave it, so items above or below it in a column are unreachable by direction; put it alone in a panel and cross with left/right or the group edges.
-- The pointer is not focus: hovering or clicking an item does not move `UiFocusState.focused`.
+- `ui_focus_step` reads no mouse: hover and click focus come from `ui_pointer_step` (`ludion docs ui-pointer`).
 
 ## Next
 
 - `ludion docs ui-layout` — the panels: slots, fit, scroll and clip.
 - `ludion docs ui-list` — `UiList`, the item a focused list hands its cursor to.
+- `ludion docs ui-pointer` — the mouse over the same panels: hover, click, and a consumed flag.
 - `ludion docs input` — action maps and rebinding.
 - `ludion docs components-ui` — every UI component in one table.

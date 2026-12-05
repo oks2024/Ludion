@@ -2130,6 +2130,8 @@ pub mod code {
     pub const UI_FOCUS_IGNORED: DiagnosticCode = DiagnosticCode::new("L1625");
     /// `L1626` — `ui_focus_step` ran for a presentation cursor from a sim system, where its panels are invisible; nothing moved.
     pub const UI_FOCUS_PHASE: DiagnosticCode = DiagnosticCode::new("L1626");
+    /// `L1627` — `ui_pointer_step` could not see what it routes from the sim phase: a presentation cursor (nothing routed), or world-anchored UI with no sim `Camera` (those elements skipped).
+    pub const UI_POINTER_PHASE: DiagnosticCode = DiagnosticCode::new("L1627");
     /// `L2302` — a UI element's `group` could not be resolved; drawn ungrouped.
     pub const UI_GROUP_UNRESOLVED: DiagnosticCode = DiagnosticCode::new("L2302");
     /// `L2303` — more than two clipping groups in a UI element's chain; the outer ones are dropped.
@@ -10723,6 +10725,24 @@ Fix: call `ui_focus_step` for a presentation cursor from a presentation system, 
 (cursor, panels and items) sim entities.",
     },
     CodeEntry {
+        code: code::UI_POINTER_PHASE,
+        severity: Severity::Warning,
+        title: "a pointer cursor cannot see what it routes from the sim phase",
+        explanation: "\
+Presentation entities are invisible to a sim system, so a sim-phase `ui_pointer_step` misses them in two
+cases, each raised once:
+
+- The cursor is a presentation entity. A cursor only routes over UI of its own kind, so the step returns
+  the default result and writes nothing: the pointer neither hovers nor clicks.
+- The cursor is a sim entity, world-anchored UI exists (a `UiWorldAnchor` on a sim entity) and the only
+  `Camera` is a presentation entity, or there is none. A sim cursor places world-anchored elements with
+  a sim camera only, since hashed state never reads a presentation row; without one those elements are
+  skipped. Screen-anchored UI routes as usual.
+
+Fix: put the `Camera` on a sim entity, or make the menu (cursor, panels and elements) presentation
+entities and call `ui_pointer_step` from a presentation system.",
+    },
+    CodeEntry {
         code: code::UI_GROUP_UNRESOLVED,
         severity: Severity::Warning,
         title: "a UI element's group could not be resolved",
@@ -15543,6 +15563,7 @@ mod tests {
         code::UI_FOCUS_INVALID,
         code::UI_FOCUS_IGNORED,
         code::UI_FOCUS_PHASE,
+        code::UI_POINTER_PHASE,
         code::UI_GROUP_UNRESOLVED,
         code::UI_CLIP_NESTING,
         code::UI_TEXT_OUTLINE_CLAMPED,
@@ -16014,6 +16035,7 @@ mod tests {
             code::UI_GROUP_IGNORED,
             code::UI_FOCUS_IGNORED,
             code::UI_FOCUS_PHASE,
+            code::UI_POINTER_PHASE,
             code::UI_GROUP_UNRESOLVED,
             code::UI_CLIP_NESTING,
             code::UI_TEXT_OUTLINE_CLAMPED,

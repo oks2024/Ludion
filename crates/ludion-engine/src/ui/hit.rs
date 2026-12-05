@@ -1,25 +1,30 @@
 //! [`ui_hit`]: whether a pixel is over a screen-space UI element as `extract` draws it
-//! (`Plan/ui-hud.md` decision 30).
+//! (`Plan/ui-hud.md` decision 30), and [`ui_pick`]: the topmost one (`Plan/ui-panels.md` P1).
 //!
 //! It runs the same per-element path as `extract` — `pre_*`, the emitted rows, [`hud::post`] — on a
 //! one-element list, then tests the cursor against the bounding box of what `post` left and the
 //! clip it stamped, so tweens, world anchors, group affines, visibility and clips cannot diverge
 //! from what is drawn.
 
+use std::borrow::Cow;
+
 use ludion_core::diagnostics::Diagnostic;
 use ludion_core::ids::EntityId;
-use ludion_core::time::{GameClock, GameTime, SimTime};
+use ludion_core::math::glam::Mat4;
+use ludion_core::time::{GameClock, GameTime, SimTime, TickRate};
 use ludion_ecs::World;
 use ludion_renderer::{SpriteInstance, UiClip, UiInstance, UiRotation};
 
 use super::group::{UiGroups, clip_contains, cos_sin};
 use super::hud::{self, Grouping, HudElement, HudFrame, UiEntry};
+use super::pointer::element_group;
 use super::shape::path_contains;
 use super::shape::{shape_contains, shape_instances};
 use super::{radial_hit, radial_layout, ui_list_draw, ui_text_draw};
-use crate::components::{Anchor, UiList, UiRadial, UiRect, UiShape, UiText};
+use crate::components::{Anchor, UiList, UiRadial, UiRect, UiShape, UiText, UiWorldAnchor};
 use crate::fonts::FontLibrary;
 use crate::hierarchy::WorldAffines;
+use ludion_font::FontFace;
 
 /// Whether `cursor` (render-target pixels, top-left origin, `+Y` down) is over the UI element on
 /// `entity` as [`extract`](crate::extract) draws it at `now`: the group delta, tweens, world anchor,
@@ -65,172 +70,45 @@ pub fn ui_hit(
     if !world.is_alive(entity) || !cursor.iter().all(|c| c.is_finite()) {
         return false;
     }
-    let ids: Vec<EntityId> = world
-        .entities()
-        .chain(world.presentation_entities())
-        .collect();
-    let Ok(camera) = crate::extract::resolve_camera(world, &ids, viewport, None) else {
-        return false;
-    };
-    let game_now = world
-        .resource::<GameClock>()
-        .map_or_else(|| GameTime::from(now), |clock| clock.game_instant(now));
-    let fonts = world.resource::<FontLibrary>();
-    let locale = fonts
-        .filter(|library| library.has_locale_overrides())
-        .map(|_| crate::localization::active_locale(world));
-    let frame = HudFrame {
-        world,
-        view: camera.view,
-        projection: camera.projection,
-        viewport,
-        real_frame: now.ticks(),
-        game_frame: game_now.ticks_floor(),
-        rate: now.rate(),
-        anchor_views: Default::default(),
-        anchor_record: None,
-        fonts,
-        locale: locale.as_deref(),
-    };
-    let face = |name: Option<&str>| hud::face_of(fonts, name, locale.as_deref());
-    let mut probe = Probe {
-        frame,
-        entity,
-        cursor,
-        poses: WorldAffines::new(),
-        groups: UiGroups::default(),
-        // Extract reports every degraded warning; a hit test only needs the geometry.
-        degraded: Vec::new(),
-    };
+    HitScene::new(world, viewport, now, None)
+        .is_some_and(|mut scene| scene.hit(entity, cursor).is_some())
+}
 
-    if let Some(rect) = world.get::<UiRect>(entity).ok().flatten()
-        && rect.visible
-    {
-        let rect = hud::pre_rect(&probe.frame, entity, rect, &mut probe.degraded);
-        let rect_px = hud::rect_box(
-            &probe.frame,
-            &mut probe.poses,
-            &mut probe.groups,
-            &rect,
-            &mut probe.degraded,
-        );
-        let row = UiInstance::Rect {
-            rect_px,
-            texture: None,
-            color: rect.color,
-            uv: SpriteInstance::FULL_UV,
-            clip: UiClip::NONE,
-            view: None,
-            rotation: UiRotation::NONE,
-        };
-        let element = HudElement::Rect { fill: rect.fill };
-        if probe.hit(
-            element,
-            rect.anchor,
-            rect.group,
-            rect.fill_group,
-            rect.rotation,
-            row,
-        ) {
-            return true;
-        }
-    }
-    if let Some(text) = world.get::<UiText>(entity).ok().flatten()
-        && text.visible
-    {
-        let text = hud::pre_text(&probe.frame, entity, text, &mut probe.degraded);
-        let row = UiInstance::Text {
-            color: text.color,
-            text: String::new(),
-            quads: ui_text_draw(face(text.font.as_deref()), &text, viewport),
-            font: None,
-            clip: UiClip::NONE,
-            outline: None,
-            shadow: None,
-            rotation: UiRotation::NONE,
-        };
-        if probe.hit(
-            HudElement::Text,
-            text.anchor,
-            text.group,
-            false,
-            text.rotation,
-            row,
-        ) {
-            return true;
-        }
-    }
-    if let Some(list) = world.get::<UiList>(entity).ok().flatten()
-        && list.visible
-        && !list.items.is_empty()
-    {
-        let list = hud::pre_list(&probe.frame, entity, list, &mut probe.degraded);
-        let (layout, _) = ui_list_draw(face(list.font.as_deref()), &list, viewport);
-        let row = UiInstance::Rect {
-            rect_px: layout.background_px,
-            texture: None,
-            color: list.background,
-            uv: SpriteInstance::FULL_UV,
-            clip: UiClip::NONE,
-            view: None,
-            rotation: UiRotation::NONE,
-        };
-        if probe.hit(HudElement::List, list.anchor, list.group, false, 0.0, row) {
-            return true;
-        }
-    }
-    if let Some(shape) = world.get::<UiShape>(entity).ok().flatten()
-        && shape.visible
-    {
-        let shape = hud::pre_shape(&probe.frame, entity, shape, &mut probe.degraded);
-        if let Ok(rows) = shape_instances(&shape, viewport) {
-            for row in rows.rows {
-                if probe.hit(
-                    HudElement::Shape,
-                    shape.anchor,
-                    shape.group,
-                    false,
-                    shape.rotation,
-                    row,
-                ) {
-                    return true;
-                }
-            }
-        }
-    }
-    if let Some(radial) = world.get::<UiRadial>(entity).ok().flatten()
-        && radial.visible
-        && !radial.items.is_empty()
-    {
-        hud::pre_radial(&probe.frame, entity, &mut probe.degraded);
-        // Ungrouped, the wheel is its sectors; grouped, the box the group places and clips.
-        if radial.group.is_none() {
-            return radial_hit(radial, viewport, cursor).is_some();
-        }
-        let layout = radial_layout(radial, viewport);
-        let [cx, cy] = layout.center_px;
-        let r = layout.radius_outer_px;
-        let row = UiInstance::Rect {
-            rect_px: [cx - r, cy - r, 2.0 * r, 2.0 * r],
-            texture: None,
-            color: radial.color,
-            uv: SpriteInstance::FULL_UV,
-            clip: UiClip::NONE,
-            view: None,
-            rotation: UiRotation::NONE,
-        };
-        if probe.hit(
-            HudElement::Radial,
-            radial.anchor,
-            radial.group,
-            false,
-            0.0,
-            row,
-        ) {
-            return true;
-        }
-    }
-    false
+/// The topmost screen-space UI element under `cursor` (render-target pixels) as
+/// [`extract`](crate::extract) draws it at `now`: among the entities [`ui_hit`] is true for, the one
+/// drawn last — the greatest `(order, EntityId)`, where an entity's `order` is the greatest `order`
+/// of its UI components under the cursor. Every visible element counts, sim and presentation alike
+/// (only sim elements are visible from a sim system);
+/// an overlay that must not block the pointer is hidden with `visible: false`.
+///
+/// `None` over empty screen, for a non-finite cursor or when the camera does not resolve. One call
+/// resolves the camera, fonts and group layouts once, so it costs one pass over the entities.
+///
+/// # Example
+///
+/// ```
+/// use ludion_core::time::{SimTime, TickRate};
+/// use ludion_ecs::World;
+/// use ludion_engine::components::UiRect;
+/// use ludion_engine::ui::ui_pick;
+///
+/// let mut world = World::new();
+/// let below = world.spawn();
+/// world.insert(below, UiRect::default()).unwrap();
+/// let above = world.spawn();
+/// world.insert(above, UiRect { order: 1, ..UiRect::default() }).unwrap();
+///
+/// let now = SimTime::from_ticks(0, TickRate::DEFAULT);
+/// assert_eq!(ui_pick(&world, (1920, 1080), [50.0, 50.0], now), Some(above));
+/// assert_eq!(ui_pick(&world, (1920, 1080), [900.0, 900.0], now), None);
+/// ```
+pub fn ui_pick(
+    world: &World,
+    viewport: (u32, u32),
+    cursor: [f32; 2],
+    now: SimTime,
+) -> Option<EntityId> {
+    HitScene::new(world, viewport, now, None)?.pick(None, cursor)
 }
 
 /// `pivot + R(−radians)(p − pivot)`; `p` itself for an unrotated instance.
@@ -244,33 +122,367 @@ fn unrotate(p: [f32; 2], rotation: &UiRotation) -> [f32; 2] {
     [px + c * dx + s * dy, py - s * dx + c * dy]
 }
 
-/// The state one [`ui_hit`] walk shares across the entity's UI components.
-struct Probe<'w> {
-    frame: HudFrame<'w>,
-    entity: EntityId,
-    cursor: [f32; 2],
+/// What every hit test in one query shares: the camera, fonts and locale, the resolved group
+/// transforms with their layout memo, and the world poses. Built once per query and never kept across
+/// a world write.
+pub(crate) struct HitScene<'w> {
+    base: FrameBase<'w>,
     poses: WorldAffines,
     groups: UiGroups,
+    // Extract reports every degraded warning; a hit test only needs the geometry.
     degraded: Vec<(String, Diagnostic)>,
+    /// A sim cursor without a sim camera: world-anchored elements are never hit.
+    skip_anchored: bool,
 }
 
-impl Probe<'_> {
-    /// Runs `row` through [`hud::post`] as the entity's only emitted instance, then tests the cursor
-    /// against what is left: its bounding box (half-open) and its clip.
-    fn hit(
+/// The owned inputs of the [`HudFrame`] every test runs under; the locale is owned, so the frame is
+/// lent out per test.
+struct FrameBase<'w> {
+    world: &'w World,
+    view: Mat4,
+    projection: Mat4,
+    viewport: (u32, u32),
+    real_frame: u64,
+    game_frame: u64,
+    rate: TickRate,
+    fonts: Option<&'w FontLibrary>,
+    locale: Option<String>,
+}
+
+impl FrameBase<'_> {
+    fn frame(&self) -> HudFrame<'_> {
+        HudFrame {
+            world: self.world,
+            view: self.view,
+            projection: self.projection,
+            viewport: self.viewport,
+            real_frame: self.real_frame,
+            game_frame: self.game_frame,
+            rate: self.rate,
+            anchor_views: Default::default(),
+            anchor_record: None,
+            fonts: self.fonts,
+            locale: self.locale.as_deref(),
+        }
+    }
+
+    fn face(&self, name: Option<&str>) -> &FontFace {
+        hud::face_of(self.fonts, name, self.locale.as_deref())
+    }
+}
+
+impl<'w> HitScene<'w> {
+    /// `None` when the world's camera does not resolve. `kind` is [`pick`](Self::pick)'s: a sim
+    /// cursor (`Some(false)`) resolves only sim cameras, so hashed state never reads a presentation
+    /// row, and without one it skips world-anchored elements.
+    pub(crate) fn new(
+        world: &'w World,
+        viewport: (u32, u32),
+        now: SimTime,
+        kind: Option<bool>,
+    ) -> Option<Self> {
+        let ids: Vec<EntityId> = match kind {
+            Some(false) => world.entities().collect(),
+            None | Some(true) => world
+                .entities()
+                .chain(world.presentation_entities())
+                .collect(),
+        };
+        let camera = crate::extract::resolve_camera(world, &ids, viewport, None).ok()?;
+        let skip_anchored = kind == Some(false)
+            && crate::extract::single_camera(world, &ids)
+                .ok()
+                .flatten()
+                .is_none();
+        let game_now = world
+            .resource::<GameClock>()
+            .map_or_else(|| GameTime::from(now), |clock| clock.game_instant(now));
+        let fonts = world.resource::<FontLibrary>();
+        let locale = fonts
+            .filter(|library| library.has_locale_overrides())
+            .map(|_| crate::localization::active_locale(world));
+        Some(HitScene {
+            base: FrameBase {
+                world,
+                view: camera.view,
+                projection: camera.projection,
+                viewport,
+                real_frame: now.ticks(),
+                game_frame: game_now.ticks_floor(),
+                rate: now.rate(),
+                fonts,
+                locale,
+            },
+            poses: WorldAffines::new(),
+            groups: UiGroups::default(),
+            degraded: Vec::new(),
+            skip_anchored,
+        })
+    }
+
+    /// World-anchored elements are skipped: a sim cursor with no sim `Camera`.
+    pub(crate) fn skips_anchored(&self) -> bool {
+        self.skip_anchored
+    }
+
+    /// The entity carries a `UiWorldAnchor`, or its group chain is placed by one.
+    fn world_anchored(&mut self, entity: EntityId) -> bool {
+        let world = self.base.world;
+        if world.has::<UiWorldAnchor>(entity) {
+            return true;
+        }
+        let Some(group) = element_group(world, entity) else {
+            return false;
+        };
+        let frame = self.base.frame();
+        self.groups
+            .resolve(&frame, &mut self.poses, group, &mut self.degraded)
+            .is_some_and(|xf| xf.anchor.is_some())
+    }
+
+    /// The greatest `order` among `entity`'s UI components under `cursor`, or `None` when none is.
+    /// The caller has checked that `entity` is alive and `cursor` finite.
+    pub(crate) fn hit(&mut self, entity: EntityId, cursor: [f32; 2]) -> Option<i32> {
+        if self.skip_anchored && self.world_anchored(entity) {
+            return None;
+        }
+        let world = self.base.world;
+        let viewport = self.base.viewport;
+        let mut best: Option<i32> = None;
+        let mut take = |order: i32| best = Some(best.map_or(order, |b| b.max(order)));
+
+        if let Some(rect) = world.get::<UiRect>(entity).ok().flatten()
+            && rect.visible
+        {
+            let frame = self.base.frame();
+            let rect = hud::pre_rect(&frame, entity, rect, &mut self.degraded);
+            let rect_px = hud::rect_box(
+                &frame,
+                &mut self.poses,
+                &mut self.groups,
+                &rect,
+                &mut self.degraded,
+            );
+            let row = UiInstance::Rect {
+                rect_px,
+                texture: None,
+                color: rect.color,
+                uv: SpriteInstance::FULL_UV,
+                clip: UiClip::NONE,
+                view: None,
+                rotation: UiRotation::NONE,
+            };
+            let element = HudElement::Rect { fill: rect.fill };
+            let entries = self.place(
+                entity,
+                element,
+                (rect.anchor, rect.group, rect.fill_group, rect.rotation),
+                row,
+            );
+            if contains(&entries, cursor) {
+                take(rect.order);
+            }
+        }
+        if let Some(text) = world.get::<UiText>(entity).ok().flatten()
+            && text.visible
+        {
+            let text = hud::pre_text(&self.base.frame(), entity, text, &mut self.degraded);
+            let row = UiInstance::Text {
+                color: text.color,
+                text: String::new(),
+                quads: ui_text_draw(self.base.face(text.font.as_deref()), &text, viewport),
+                font: None,
+                clip: UiClip::NONE,
+                outline: None,
+                shadow: None,
+                rotation: UiRotation::NONE,
+            };
+            let entries = self.place(
+                entity,
+                HudElement::Text,
+                (text.anchor, text.group, false, text.rotation),
+                row,
+            );
+            if contains(&entries, cursor) {
+                take(text.order);
+            }
+        }
+        if let Some(list) = world.get::<UiList>(entity).ok().flatten()
+            && list.visible
+            && !list.items.is_empty()
+        {
+            let (list, entries, _) = self.place_list(entity, list);
+            if contains(&entries, cursor) {
+                take(list.order);
+            }
+        }
+        if let Some(shape) = world.get::<UiShape>(entity).ok().flatten()
+            && shape.visible
+        {
+            let shape = hud::pre_shape(&self.base.frame(), entity, shape, &mut self.degraded);
+            if let Ok(rows) = shape_instances(&shape, viewport) {
+                for row in rows.rows {
+                    let entries = self.place(
+                        entity,
+                        HudElement::Shape,
+                        (shape.anchor, shape.group, false, shape.rotation),
+                        row,
+                    );
+                    if contains(&entries, cursor) {
+                        take(shape.order);
+                        break;
+                    }
+                }
+            }
+        }
+        if let Some(radial) = world.get::<UiRadial>(entity).ok().flatten()
+            && radial.visible
+            && !radial.items.is_empty()
+        {
+            hud::pre_radial(&self.base.frame(), entity, &mut self.degraded);
+            // Ungrouped, the wheel is its sectors; grouped, the box the group places and clips.
+            if radial.group.is_none() {
+                if radial_hit(radial, viewport, cursor).is_some() {
+                    take(radial.order);
+                }
+            } else {
+                let layout = radial_layout(radial, viewport);
+                let [cx, cy] = layout.center_px;
+                let r = layout.radius_outer_px;
+                let row = UiInstance::Rect {
+                    rect_px: [cx - r, cy - r, 2.0 * r, 2.0 * r],
+                    texture: None,
+                    color: radial.color,
+                    uv: SpriteInstance::FULL_UV,
+                    clip: UiClip::NONE,
+                    view: None,
+                    rotation: UiRotation::NONE,
+                };
+                let entries = self.place(
+                    entity,
+                    HudElement::Radial,
+                    (radial.anchor, radial.group, false, 0.0),
+                    row,
+                );
+                if contains(&entries, cursor) {
+                    take(radial.order);
+                }
+            }
+        }
+        best
+    }
+
+    /// The line of `entity`'s `UiList` under `cursor`, grouped or not, as [`list_hit`](super::list_hit)
+    /// answers it for the list as drawn: the cursor maps from the placed panel back onto the
+    /// unplaced one. `None` off the list, outside its clip, or over the title or a gap.
+    pub(crate) fn list_line(&mut self, entity: EntityId, cursor: [f32; 2]) -> Option<u32> {
+        if !cursor.iter().all(|c| c.is_finite()) {
+            return None;
+        }
+        let list = self.base.world.get::<UiList>(entity).ok().flatten()?;
+        if !list.visible || list.items.is_empty() {
+            return None;
+        }
+        let (list, entries, bg) = self.place_list(entity, list);
+        if !contains(&entries, cursor) {
+            return None;
+        }
+        let b = hud::bounds(&entries)?;
+        let width = b[2] - b[0];
+        if width <= 0.0 {
+            return None;
+        }
+        let rotation = match &entries[0].2 {
+            UiInstance::Rect { rotation, .. }
+            | UiInstance::Text { rotation, .. }
+            | UiInstance::Shape { rotation, .. }
+            | UiInstance::Polygon { rotation, .. } => *rotation,
+        };
+        let [x, y] = unrotate(cursor, &rotation);
+        let s = bg[2] / width;
+        let p = [bg[0] + (x - b[0]) * s, bg[1] + (y - b[1]) * s];
+        super::list_hit(
+            self.base.face(list.font.as_deref()),
+            &list,
+            self.base.viewport,
+            p,
+        )
+    }
+
+    /// The topmost element under `cursor`, as [`ui_pick`]: over both kinds for `None`, over the
+    /// presentation entities for `Some(true)`, over the sim entities for `Some(false)`.
+    pub(crate) fn pick(&mut self, kind: Option<bool>, cursor: [f32; 2]) -> Option<EntityId> {
+        if !cursor.iter().all(|c| c.is_finite()) {
+            return None;
+        }
+        let world = self.base.world;
+        let ids: Vec<EntityId> = match kind {
+            None => world
+                .entities()
+                .chain(world.presentation_entities())
+                .collect(),
+            Some(true) => world.presentation_entities().collect(),
+            Some(false) => world.entities().collect(),
+        };
+        let mut best: Option<(i32, EntityId)> = None;
+        for id in ids {
+            if !has_ui(world, id) {
+                continue;
+            }
+            if let Some(order) = self.hit(id, cursor)
+                && best.is_none_or(|b| (order, id) > b)
+            {
+                best = Some((order, id));
+            }
+        }
+        best.map(|(_, id)| id)
+    }
+
+    /// The tweened list, its background row after [`hud::post`], and the unplaced background box.
+    fn place_list<'l>(
         &mut self,
+        entity: EntityId,
+        list: &'l UiList,
+    ) -> (Cow<'l, UiList>, Vec<UiEntry>, [f32; 4]) {
+        let list = hud::pre_list(&self.base.frame(), entity, list, &mut self.degraded);
+        let (layout, _) = ui_list_draw(
+            self.base.face(list.font.as_deref()),
+            &list,
+            self.base.viewport,
+        );
+        let row = UiInstance::Rect {
+            rect_px: layout.background_px,
+            texture: None,
+            color: list.background,
+            uv: SpriteInstance::FULL_UV,
+            clip: UiClip::NONE,
+            view: None,
+            rotation: UiRotation::NONE,
+        };
+        let entries = self.place(
+            entity,
+            HudElement::List,
+            (list.anchor, list.group, false, 0.0),
+            row,
+        );
+        (list, entries, layout.background_px)
+    }
+
+    /// Runs `row` through [`hud::post`] as the entity's only emitted instance; `placing` is the
+    /// element's `(anchor, group, fill_group, rotation_deg)`.
+    fn place(
+        &mut self,
+        entity: EntityId,
         element: HudElement,
-        anchor: Anchor,
-        group: Option<EntityId>,
-        fill_group: bool,
-        rotation_deg: f32,
+        placing: (Anchor, Option<EntityId>, bool, f32),
         row: UiInstance,
-    ) -> bool {
-        let mut entries: Vec<UiEntry> = vec![(0, self.entity, row)];
+    ) -> Vec<UiEntry> {
+        let (anchor, group, fill_group, rotation_deg) = placing;
+        let mut entries: Vec<UiEntry> = vec![(0, entity, row)];
         hud::post(
-            &self.frame,
+            &self.base.frame(),
             &mut self.poses,
-            self.entity,
+            entity,
             element,
             anchor,
             &mut entries,
@@ -283,54 +495,69 @@ impl Probe<'_> {
                 degraded: &mut self.degraded,
             },
         );
-        let Some(b) = hud::bounds(&entries) else {
-            return false;
-        };
-        if let UiInstance::Shape {
-            origin_px,
-            geometry,
-            fill,
-            stroke,
-            clip,
-            rotation,
-        } = &entries[0].2
-        {
-            // The origin is the pivot, so the cursor turns back about it and the SDF takes it relative.
-            let [x, y] = unrotate(self.cursor, rotation);
-            return shape_contains(
-                geometry,
-                fill.is_some(),
-                stroke.map(|s| s.width_px),
-                [x - origin_px[0], y - origin_px[1]],
-            ) && clip_contains(clip, self.cursor);
-        }
-        if let UiInstance::Polygon {
-            origin_px,
-            points,
-            closed,
-            fill,
-            stroke,
-            clip,
-            rotation,
-            ..
-        } = &entries[0].2
-        {
-            let [x, y] = unrotate(self.cursor, rotation);
-            return path_contains(
-                points,
-                *closed,
-                fill.is_some(),
-                stroke.as_ref(),
-                [x - origin_px[0], y - origin_px[1]],
-            ) && clip_contains(clip, self.cursor);
-        }
-        let (UiInstance::Rect { clip, rotation, .. }
-        | UiInstance::Text { clip, rotation, .. }
-        | UiInstance::Shape { clip, rotation, .. }
-        | UiInstance::Polygon { clip, rotation, .. }) = &entries[0].2;
-        // The geometry is axis-aligned and the draw turns it about the pivot, so the cursor turns
-        // back the other way before the bounds test (decision 52).
-        let [x, y] = unrotate(self.cursor, rotation);
-        x >= b[0] && x < b[2] && y >= b[1] && y < b[3] && clip_contains(clip, self.cursor)
+        entries
     }
+}
+
+/// Whether `id` holds a UI component a hit test reads.
+fn has_ui(world: &World, id: EntityId) -> bool {
+    world.get::<UiRect>(id).ok().flatten().is_some()
+        || world.get::<UiText>(id).ok().flatten().is_some()
+        || world.get::<UiList>(id).ok().flatten().is_some()
+        || world.get::<UiShape>(id).ok().flatten().is_some()
+        || world.get::<UiRadial>(id).ok().flatten().is_some()
+}
+
+/// Tests the cursor against what [`hud::post`] left of one row: its bounding box (half-open) and its
+/// clip.
+fn contains(entries: &[UiEntry], cursor: [f32; 2]) -> bool {
+    let Some(b) = hud::bounds(entries) else {
+        return false;
+    };
+    if let UiInstance::Shape {
+        origin_px,
+        geometry,
+        fill,
+        stroke,
+        clip,
+        rotation,
+    } = &entries[0].2
+    {
+        // The origin is the pivot, so the cursor turns back about it and the SDF takes it relative.
+        let [x, y] = unrotate(cursor, rotation);
+        return shape_contains(
+            geometry,
+            fill.is_some(),
+            stroke.map(|s| s.width_px),
+            [x - origin_px[0], y - origin_px[1]],
+        ) && clip_contains(clip, cursor);
+    }
+    if let UiInstance::Polygon {
+        origin_px,
+        points,
+        closed,
+        fill,
+        stroke,
+        clip,
+        rotation,
+        ..
+    } = &entries[0].2
+    {
+        let [x, y] = unrotate(cursor, rotation);
+        return path_contains(
+            points,
+            *closed,
+            fill.is_some(),
+            stroke.as_ref(),
+            [x - origin_px[0], y - origin_px[1]],
+        ) && clip_contains(clip, cursor);
+    }
+    let (UiInstance::Rect { clip, rotation, .. }
+    | UiInstance::Text { clip, rotation, .. }
+    | UiInstance::Shape { clip, rotation, .. }
+    | UiInstance::Polygon { clip, rotation, .. }) = &entries[0].2;
+    // The geometry is axis-aligned and the draw turns it about the pivot, so the cursor turns
+    // back the other way before the bounds test (decision 52).
+    let [x, y] = unrotate(cursor, rotation);
+    x >= b[0] && x < b[2] && y >= b[1] && y < b[3] && clip_contains(clip, cursor)
 }

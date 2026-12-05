@@ -69,4 +69,5 @@ The grid is 904 × 768 (6 × 140 + 5 × 8 + 24 wide); at 1920×1080 card 23 draw
 - `ludion docs ui-groups` — the group box, clip and hit-testing.
 - `ludion docs screen-ui` — anchors, the canvas, `order`.
 - `ludion docs ui-focus` — a controller cursor across laid-out panels, with scroll following focus.
+- `ludion docs ui-pointer` — the mouse over laid-out panels: topmost hit, clicks, a consumed flag.
 - `crates/ludion/examples/ui_layout.rs` — the card grid and order menu, printed at 16:9 and 21:9.

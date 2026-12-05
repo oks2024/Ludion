@@ -49,7 +49,8 @@
 //! clipped, the point-in-rect above no longer matches what is drawn: [`ui_hit`] takes the world, the
 //! entity, the viewport, the cursor and the sim time, and answers over the element as `extract` draws
 //! it (group delta, tweens, world anchor, group affine, visibility and the clip). It reads the world
-//! and is not part of the sim's hashed state.
+//! and is not part of the sim's hashed state. [`ui_pick`] returns the topmost element under a cursor,
+//! in one pass over the entities.
 //!
 //! A rotated `UiRect` (`rotation` in degrees, clockwise on screen, about its centre) is hit-tested
 //! with [`ui_point_in`], and [`ui_rect_corners`] gives its four drawn corners; both use
@@ -122,7 +123,8 @@ pub use ludion_engine::ui::{
     canvas_anchor_px, group_delta, list_hit, measure_ui_list, measure_ui_text, nine_slice,
     place_world_anchor, place_world_anchor_in, radial_hit, radial_layout, resolve_ui_list,
     resolve_ui_rect, resolve_ui_rect_of, resolve_ui_text, sub_uv, ui_hit, ui_layout,
-    ui_list_window, ui_point_in, ui_rect_corners, ui_shape_hit, ui_tween_sample, wrap_ui_text,
+    ui_list_window, ui_pick, ui_point_in, ui_rect_corners, ui_shape_hit, ui_tween_sample,
+    wrap_ui_text,
 };
 pub use ludion_engine::{ModelCamera, ModelView, fit_distance_for_aspect, model_camera};
 

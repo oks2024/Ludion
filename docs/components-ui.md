@@ -26,6 +26,7 @@ are `ludion docs screen-ui` and `ludion docs ui-list`.
 | `UiFocusable` | `{}` on a laid-out child of a `UiFocusGroup` panel — an item the focus can reach; anywhere else `L1625`. See `ludion docs ui-focus` |
 | `UiFocus` | one cursor: `repeat_delay` (`0.4` s), `repeat_interval` (`0.1` s), `deadzone` (`0.5`); bad values `L1624`. Moved only by the game's `ui_focus_step` call. See `ludion docs ui-focus` |
 | `UiFocusState` | engine-written beside `UiFocus`: `focused`, the held direction and its tick count — hashed; read `focused` to style the highlight. See `ludion docs ui-focus` |
+| `UiPointerState` | engine-written on a pointer cursor by `ui_pointer_step`: `hovered`, `item`, `line`, `press`, `consumed` — hashed; a world pick skips the pointer while `consumed`. See `ludion docs ui-pointer` |
 | `Text` | `text: String` (`""`), `size: f32` (`1.0`), `color: [f32;4]` (white; RGB `>=0`, alpha `0..=1`: `L1263`), `font: Option<String>` (as `UiText`), `key`/`args` (as `UiText`; `ludion docs localization`) |
 
 **World `Text` draws on top of the scene with no depth test, in scene order** — a wall in front of a label does not hide it, and two overlapping labels stack by entity order, not by distance. Fog, beams and DoF use the label's own distance, so a label seen through a wall is fogged as far as it actually is.
@@ -42,4 +43,5 @@ are `ludion docs screen-ui` and `ludion docs ui-list`.
 - `ludion docs ui-groups` — `UiGroup` and the `group` field.
 - `ludion docs ui-layout` — `UiLayout`: columns, rows, grids, fit and scroll.
 - `ludion docs ui-focus` — one controller cursor across `UiFocusGroup` panels.
+- `ludion docs ui-pointer` — the mouse over those panels: topmost hit, clicks, a consumed flag.
 - `ludion docs fonts` — baked faces and the `font` field.

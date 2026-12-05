@@ -1,8 +1,10 @@
 # Plan: UI panels — layout on `UiGroup`, focus across panels, UI-consumed pointer
 
 > Status: **Chunk 1a mechanized** (the `UiLayout` component, its validation and the pure layout function); **1b mechanized** (extract and `ui_hit` place children in their slots, `UiSlot` order, docs topic `ui-layout`, example `ui_layout`).
-> Chunk 2 (focus) and
-> chunk 3 (pointer routing) not started. **Decision P11 is provisional — the owner has not confirmed it.**
+> **Chunk 2 mechanized** (focus: F1–F4, docs `ui-focus`, example `ui_focus`). **Chunk 3a mechanized**
+> (`ui_pick` over one shared hit scene, `UiPointerState`, `ui_pointer_step`, `L1627`; P1–P6); **3b
+> mechanized** (facade, docs topic `ui-pointer`, example `ui_pointer`).
+> **Decision P11 is provisional — the owner has not confirmed it.**
 >
 > Owed: a gallery scene for ui-panels and its Windows/macOS goldens (a 24-card grid and an order menu
 > at 16:9 and 21:9). No gallery scene or golden ships before a pinned machine can bless it; layout is
@@ -138,15 +140,44 @@ index }`. A focused `UiList` keeps its own cursor: up/down (repeat included) go 
 they never leave the list; left/right and the group edges leave it; `activate` returns the list's
 `navigate` result as `index` (none on a disabled item). `back` is the game's.
 
-**R1 (chunk 3, settled at its planning).** One engine query answers "is the pointer over drawn UI"
-(the topmost hit through `ui_hit`, clip and scroll respected) and a per-frame flag marks a press on UI
-as consumed, so world picking skips it. No UI event queue.
+**P1 (provisional). `ui_pick(world, viewport, cursor, now) -> Option<EntityId>`** — the topmost drawn
+screen-space element under `cursor`: among entities `ui_hit` is true for, the greatest `(order, id)`
+(extract's draw key), an entity's `order` the max of its UI components that hit. Every visible element
+counts; an overlay that must not block the pointer is hidden with `visible: false`. *Rejected:* an
+opt-out component (trigger: a drawn overlay that must pass clicks). It reads both kinds; the step
+routes over one.
+
+**P2 (provisional). One hit scene per call.** `ui_hit` and `ui_pick` share one `HitScene` (camera,
+fonts, locale, groups with their layout memo, poses) built once, so they cannot disagree and a pick
+costs one pass over the entities, not one memo per element.
+
+**P3 (provisional). `UiPointerState` (appended, hashed, engine-written)** on the cursor: `hovered`,
+`item` (its focus item), `line` (the hovered `UiList` line), `press` (the element at press, while
+held), `consumed`. Every id is of the cursor's kind. Driven by recorded input (mouse px and the render
+extent), so reruns and restores agree.
+
+**P4 (provisional). `ui_pointer_step(world, cursor, UiPointer, now) -> UiPointerResult`**, once per
+tick before the game's world pick. A cursor routes only over UI of its own kind, as focus does; a
+presentation cursor stepped from a sim system is `L1627` (once) and writes nothing; a sim cursor places
+world-anchored elements with a sim camera only; without one they are skipped and `L1627` reports it
+(once, when such elements exist). `UiPointer::from_input`
+reads the left button. `consumed = hovered || press || (released && pressed-on)`: a drag that started on
+UI stays UI's through its release tick. A non-finite position hits nothing.
+
+**P5 (provisional). Focus.** An element's item is itself or the first group up its `group` chain that
+is an item of a live panel. With `UiFocus` on the cursor, focus moves when the hovered item changes and
+on a press (a resting mouse never re-steals it), never writing scroll; a hovered enabled line of the
+focused `UiList` becomes its `selected` when the hovered line changes and on a press.
+
+**P6 (provisional). Activation on release over the pressed item** returns `UiActivation { item, index }`
+(`index` the released-on `UiList` line; a disabled line activates nothing). Works without `UiFocus`.
+*Rejected:* activation on press (no cancel by dragging off), a UI event queue.
 
 ## Amendment to `Plan/ui-widgets.md`
 
 Its Deferred entries "Widget tree / layout engine", "Engine-side focus across several live lists",
 "Analog-stick navigation" and "Input routing / a UI event queue" point here: the layout and focus
-triggers fired, the widget tree stays refused (P11), input routing becomes one consumed flag (R1).
+triggers fired, the widget tree stays refused (P11), input routing becomes one consumed flag (P4).
 
 ## Chunks
 
@@ -156,7 +187,7 @@ triggers fired, the widget tree stays refused (P11), input routing becomes one c
 - **1b — draw and hit.** Extract places children in their slots (fit, nesting, clip), `ui_hit` agrees,
   docs topic `ui-layout`, an example.
 - **2 — focus.** F1–F4, scripted pad and keyboard tests reaching every item.
-- **3 — pointer.** R1 and an example where a card click does not select the ground.
+- **3 — pointer.** P1–P6 and an example where a card click does not select the ground.
 
 ## Deferred / non-goals
 

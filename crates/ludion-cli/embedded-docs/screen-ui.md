@@ -155,8 +155,8 @@ fn drive_hp_bar(world: &mut World, _ctx: &SystemCtx) {
 The complete, runnable version — a full drain-and-drive HUD with a "GAME OVER" label — is the
 `hud_bar` example (`cargo run -p ludion --example hud_bar`).
 
-**Mouse hit-testing.** There is no input routing to UI — no click-on-button dispatch — so a game
-hit-tests by hand with the same anchor math the renderer draws with, re-exported as
+**Mouse hit-testing.** Panels: `ludion docs ui-pointer` routes the mouse (topmost hit, focus,
+a consumed flag). One element: hit-test by hand with the renderer's anchor math,
 `math::resolve_ui_rect` (or `math::resolve_ui_rect_of(&rect, viewport)`, which takes the `UiRect`
 itself and honours `fill`):
 

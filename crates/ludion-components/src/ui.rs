@@ -7,7 +7,7 @@ use ludion_core::ids::EntityId;
 use ludion_core::number::engine_number;
 use ludion_ecs::SemanticValidate;
 use ludion_sim::actions::{ActionName, Actions};
-use ludion_sim::{GamepadButton, InputState, Key};
+use ludion_sim::{GamepadButton, InputState, Key, MouseButton};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -231,6 +231,49 @@ impl UiFocusNav {
             prev_group: edge("ui_prev_group", default.prev_group),
             activate: edge("ui_activate", default.activate),
             back: edge("ui_back", default.back),
+        }
+    }
+}
+
+/// One tick's mouse, fed to `ui_pointer_step`: the position in render-target pixels, the extent it
+/// is measured against, and the left button's edges and level.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct UiPointer {
+    /// The pointer, render-target pixels, top-left origin, `+Y` down.
+    pub position: [f32; 2],
+    /// The render extent `position` is measured in.
+    pub viewport: (u32, u32),
+    /// The button went down this tick.
+    pub pressed: bool,
+    /// The button is down.
+    pub held: bool,
+    /// The button came up this tick.
+    pub released: bool,
+}
+
+impl UiPointer {
+    /// Reads this tick's pointer: the mouse position and [`MouseButton::Left`].
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use ludion_components::UiPointer;
+    /// use ludion_sim::{InputEvent, InputState, MouseButton};
+    ///
+    /// let mut input = InputState::default();
+    /// input.begin_tick();
+    /// input.apply(InputEvent::MouseDown { button: MouseButton::Left });
+    /// let pointer = UiPointer::from_input(&input, (1920, 1080));
+    /// assert!(pointer.pressed && pointer.held && !pointer.released);
+    /// ```
+    pub fn from_input(input: &InputState, viewport: (u32, u32)) -> Self {
+        let mouse = input.mouse();
+        UiPointer {
+            position: mouse.position(),
+            viewport,
+            pressed: mouse.was_pressed(MouseButton::Left),
+            held: mouse.is_held(MouseButton::Left),
+            released: mouse.was_released(MouseButton::Left),
         }
     }
 }
@@ -1006,6 +1049,43 @@ pub struct UiFocusState {
     /// Ticks the direction has been held since it first fired (default `0`).
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub held_ticks: u32,
+}
+
+/// What `ui_pointer_step` writes on a pointer cursor: the element under the pointer, its focus
+/// item and `UiList` line, the element the button went down on, and whether UI took the pointer this
+/// tick. Hashed sim state driven by recorded input, so a rerun and a snapshot restore repeat
+/// identically. Engine-written; a game reads `consumed` to skip its world pick.
+///
+/// ```yaml
+/// UiPointerState: { hovered: 12, item: 12, consumed: true }
+/// ```
+///
+/// ```
+/// use ludion_components::UiPointerState;
+///
+/// let state: UiPointerState = serde_json::from_value(serde_json::json!({})).unwrap();
+/// assert_eq!(state, UiPointerState::default());
+/// ```
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UiPointerState {
+    /// The topmost element under the pointer (default none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<ludion_ecs::EntityRefSchema>")]
+    pub hovered: Option<EntityId>,
+    /// The focus item `hovered` belongs to (default none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<ludion_ecs::EntityRefSchema>")]
+    pub item: Option<EntityId>,
+    /// The hovered `UiList` line (default none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<u32>,
+    /// The topmost element when the button went down, while it is held (default none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<ludion_ecs::EntityRefSchema>")]
+    pub press: Option<EntityId>,
+    /// UI took the pointer this tick, so world picking skips it (default `false`).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub consumed: bool,
 }
 
 /// A focus direction, on screen: `up` is toward the top.
@@ -1879,6 +1959,60 @@ mod tests {
         let item: UiFocusable = serde_json::from_value(json!({})).unwrap();
         assert_eq!(serde_json::to_value(item).unwrap(), json!({}));
         assert!(UiFocus::validate_semantics(&json!({})).is_empty());
+    }
+
+    #[test]
+    fn pointer_state_round_trips_and_skips_defaults() {
+        let state: UiPointerState = serde_json::from_value(json!({})).unwrap();
+        assert_eq!(state, UiPointerState::default());
+        assert_eq!(serde_json::to_value(state).unwrap(), json!({}));
+        let full = json!({
+            "hovered": { "index": 4, "generation": 0 },
+            "item": { "index": 3, "generation": 0 },
+            "line": 2,
+            "press": { "index": 4, "generation": 0 },
+            "consumed": true
+        });
+        let parsed: UiPointerState = serde_json::from_value(full.clone()).unwrap();
+        assert!(parsed.consumed);
+        assert_eq!(parsed.line, Some(2));
+        assert_eq!(serde_json::to_value(parsed).unwrap(), full);
+    }
+
+    #[test]
+    fn pointer_from_input_reads_left_button_edges_and_level() {
+        use ludion_sim::{InputEvent, MouseButton};
+
+        let mut input = InputState::default();
+        input.begin_tick();
+        input.apply(InputEvent::MouseMove {
+            position: [12.0, 34.0],
+        });
+        input.apply(InputEvent::MouseDown {
+            button: MouseButton::Left,
+        });
+        let down = UiPointer::from_input(&input, (1920, 1080));
+        assert_eq!(down.position, [12.0, 34.0]);
+        assert_eq!(down.viewport, (1920, 1080));
+        assert!(down.pressed && down.held && !down.released);
+
+        input.begin_tick();
+        let held = UiPointer::from_input(&input, (1920, 1080));
+        assert!(!held.pressed && held.held && !held.released);
+
+        input.begin_tick();
+        input.apply(InputEvent::MouseUp {
+            button: MouseButton::Left,
+        });
+        let up = UiPointer::from_input(&input, (1920, 1080));
+        assert!(!up.pressed && !up.held && up.released);
+
+        input.begin_tick();
+        input.apply(InputEvent::MouseDown {
+            button: MouseButton::Right,
+        });
+        let right = UiPointer::from_input(&input, (1920, 1080));
+        assert!(!right.pressed && !right.held && !right.released);
     }
 
     #[test]

@@ -226,6 +226,7 @@ mod ui_group;
 mod ui_hud;
 mod ui_layout;
 mod ui_list_nav;
+mod ui_pointer;
 mod ui_radial;
 mod ui_shape;
 mod ui_slice;

@@ -13325,6 +13325,99 @@
       }
     }
   },
+  "UiPointerState": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "UiPointerState",
+    "description": "What `ui_pointer_step` writes on a pointer cursor: the element under the pointer, its focus\nitem and `UiList` line, the element the button went down on, and whether UI took the pointer this\ntick. Hashed sim state driven by recorded input, so a rerun and a snapshot restore repeat\nidentically. Engine-written; a game reads `consumed` to skip its world pick.\n\n```yaml\nUiPointerState: { hovered: 12, item: 12, consumed: true }\n```\n\n```\nuse ludion_components::UiPointerState;\n\nlet state: UiPointerState = serde_json::from_value(serde_json::json!({})).unwrap();\nassert_eq!(state, UiPointerState::default());\n```",
+    "type": "object",
+    "properties": {
+      "hovered": {
+        "description": "The topmost element under the pointer (default none).",
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "index": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "generation": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "index",
+          "generation"
+        ],
+        "x-entity-ref": {
+          "allow_self": false
+        }
+      },
+      "item": {
+        "description": "The focus item `hovered` belongs to (default none).",
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "index": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "generation": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "index",
+          "generation"
+        ],
+        "x-entity-ref": {
+          "allow_self": false
+        }
+      },
+      "line": {
+        "description": "The hovered `UiList` line (default none).",
+        "type": [
+          "integer",
+          "null"
+        ],
+        "format": "uint32",
+        "minimum": 0
+      },
+      "press": {
+        "description": "The topmost element when the button went down, while it is held (default none).",
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "index": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "generation": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "index",
+          "generation"
+        ],
+        "x-entity-ref": {
+          "allow_self": false
+        }
+      },
+      "consumed": {
+        "description": "UI took the pointer this tick, so world picking skips it (default `false`).",
+        "type": "boolean"
+      }
+    }
+  },
   "UiRadial": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "UiRadial",

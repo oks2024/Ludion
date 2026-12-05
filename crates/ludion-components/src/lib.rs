@@ -135,8 +135,8 @@ pub use target_assist::{
 pub use ui::{
     TextOutline, TextShadow, UiAnchorBehind, UiAnchorShow, UiClipShape, UiClock, UiEase, UiFocus,
     UiFocusDir, UiFocusGroup, UiFocusNav, UiFocusState, UiFocusable, UiGroup, UiLayout,
-    UiLayoutDirection, UiLayoutFit, UiNav, UiSlice, UiSliceCenter, UiSlot, UiTween, UiTweenField,
-    UiTweenRepeat, UiTweenTrack, UiWorldAnchor,
+    UiLayoutDirection, UiLayoutFit, UiNav, UiPointer, UiPointerState, UiSlice, UiSliceCenter,
+    UiSlot, UiTween, UiTweenField, UiTweenRepeat, UiTweenTrack, UiWorldAnchor,
 };
 pub use ui_shape::{UiDash, UiLineCap, UiLineJoin, UiShape, UiShapeType, UiStroke};
 
@@ -7469,6 +7469,10 @@ pub fn builtin_registry() -> Registry {
     registry
         .register::<UiFocusState>("UiFocusState")
         .expect("unique");
+    // A pointer cursor's engine-written state, appended after `UiFocusState`: written by `ui_pointer_step`.
+    registry
+        .register::<UiPointerState>("UiPointerState")
+        .expect("unique");
     // Read only by a sim system: physics, path_follow, camera_rig, pose_blend.
     for name in SIM_ONLY_COMPONENTS {
         registry.mark_sim_only(name).expect("registered above");
@@ -8043,12 +8047,13 @@ mod tests {
                 "UiFocusGroup",
                 "UiFocus",
                 "UiFocusState",
+                "UiPointerState",
             ]
         );
         assert_eq!(
             registry.len(),
-            105,
-            "appending the four focus components grows the registry to 105"
+            106,
+            "appending the pointer state grows the registry to 106"
         );
     }
 
@@ -12764,6 +12769,14 @@ entities:
             ("UiShape", vec![("/group", false, true, true)]),
             ("UiFocusGroup", vec![("/last", false, true, true)]),
             ("UiFocusState", vec![("/focused", false, true, true)]),
+            (
+                "UiPointerState",
+                vec![
+                    ("/hovered", false, true, true),
+                    ("/item", false, true, true),
+                    ("/press", false, true, true),
+                ],
+            ),
         ] {
             let info = registry.get(component).expect("registered");
             let fields: Vec<(&str, bool, bool, bool)> = info

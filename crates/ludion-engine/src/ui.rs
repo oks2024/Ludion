@@ -40,6 +40,7 @@ pub(crate) mod hit;
 pub mod hud;
 pub(crate) mod layout;
 pub(crate) mod layout_draw;
+pub(crate) mod pointer;
 pub(crate) mod polygon;
 pub(crate) mod radial;
 pub(crate) mod shape;
@@ -49,9 +50,10 @@ use std::borrow::Cow;
 use std::ops::Range;
 
 pub use focus::{UiActivation, ui_focus_step};
-pub use hit::ui_hit;
+pub use hit::{ui_hit, ui_pick};
 pub use layout::{UiLayoutResult, ui_layout};
-pub use ludion_components::ui::{UiFocusNav, UiNav};
+pub use ludion_components::ui::{UiFocusNav, UiNav, UiPointer};
+pub use pointer::{UiPointerResult, ui_pointer_step};
 pub use radial::{RadialItemLayout, RadialLayout, radial_hit, radial_layout};
 pub use shape::ui_shape_hit;
 

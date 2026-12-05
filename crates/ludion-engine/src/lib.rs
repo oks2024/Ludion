@@ -208,9 +208,9 @@ pub use components::{
     Require, Residue, SightPoint, SightTarget, SightZone, SkinBone, SpotLight, Sprite, SpriteBlend,
     Static, Text, TextOutline, TextShadow, TileAppearance, Tilemap, Transform, UiAnchorBehind,
     UiAnchorShow, UiClipShape, UiClock, UiEase, UiFocus, UiFocusDir, UiFocusGroup, UiFocusState,
-    UiFocusable, UiGroup, UiLayout, UiLayoutDirection, UiLayoutFit, UiList, UiListItem, UiRect,
-    UiSlot, UiText, UiTween, UiTweenField, UiTweenRepeat, UiTweenTrack, UiWorldAnchor, Viewmodel,
-    ViewmodelLens, Visibility, builtin_registry, crossfade,
+    UiFocusable, UiGroup, UiLayout, UiLayoutDirection, UiLayoutFit, UiList, UiListItem,
+    UiPointerState, UiRect, UiSlot, UiText, UiTween, UiTweenField, UiTweenRepeat, UiTweenTrack,
+    UiWorldAnchor, Viewmodel, ViewmodelLens, Visibility, builtin_registry, crossfade,
 };
 pub use components::{AnimGraphState, PoseSnapshot, SnapshotPart};
 pub use components::{
