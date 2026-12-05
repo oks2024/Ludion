@@ -6,16 +6,32 @@
 //! - **Reach.** A point target puts the end joint's origin on it, over a clip and at rest.
 //! - **Threads.** 200 targeted figures pose the same palette bits and hash at 1, 2 and 8 threads.
 //! - **Hash.** The `ik:` key is extract-only: the world hash does not see it.
+//! - **Followed.** A skin a `SkinBone` part follows ignores `ik:` and its targets.
+//! - **Socket.** A `ParentJoint` socket on a solved joint rides the bent pose, at rest.
+//! - **Feet crowd.** 200 feet mannequins with both legs targeted pose the same bits and hash at 1
+//!   and 8 threads; an ignored benchmark times the `Skin` phase on 2,000 running figures with foot
+//!   targets off and on, at 1 and 8 threads, CPU only and unpinned (no inline budget):
 //!
-//! The fixture is the gallery's skin mannequin and its `run` clip, in a scratch directory; the
-//! chain is the left arm `[torso, upper_arm_l, lower_arm_l]` (the mannequin has no foot joint).
+//! ```text
+//! cargo test -p ludion-engine --release --test it -- skin_ik_bench --ignored --nocapture
+//! ```
+//!
+//! The arm fixture is the gallery's skin mannequin and its `run` clip, in a scratch directory; its
+//! chain is the left arm `[torso, upper_arm_l, lower_arm_l]`. The feet tests use the gallery's
+//! `mannequin-feet` assembly in place, with its `leg_l` and `leg_r` chains.
 
 use std::path::{Path, PathBuf};
 
+use ludion_components::{Mesh, ParentJoint, Transform};
+use ludion_core::ids::EntityId;
 use ludion_core::math::glam::{Mat4, Vec3};
+use ludion_core::time::{SimTime, TickRate};
+use ludion_ecs::Parent;
 use ludion_engine::Engine;
 use ludion_protocol::{Command, command};
 use ludion_renderer::RenderScene;
+
+use crate::skin_pose::{ITERATIONS, ROUNDS, SkinClock, median};
 
 const IK: &str = "ik:
   arm_l:
@@ -280,4 +296,193 @@ fn the_ik_key_does_not_move_the_world_hash() {
     assert_eq!(hash(&with_ik), hash(&without));
     let _ = std::fs::remove_dir_all(&with_ik);
     let _ = std::fs::remove_dir_all(&without);
+}
+
+const FEET: &str = "characters/mannequin-feet.assembly.yaml";
+
+/// [`figure`] on the feet mannequin.
+fn feet_figure(index: usize, at: [f32; 3], animated: bool, targets: &str) -> String {
+    figure(index, at, animated, targets).replace("models/mannequin.assembly.yaml", FEET)
+}
+
+fn gallery_engine(text: &str) -> Engine {
+    let mut engine = Engine::builder()
+        .project_root(gallery())
+        .build()
+        .expect("boots");
+    engine.load_inline_scene(text).expect("the scene loads");
+    engine
+}
+
+fn now(engine: &Engine) -> SimTime {
+    SimTime::from_ticks(engine.frame().as_u64(), TickRate::DEFAULT)
+}
+
+fn posed_world(engine: &Engine, skin: EntityId, joint: &str) -> Vec3 {
+    let pose = ludion_engine::posed_joint_world(engine.world(), skin, joint, now(engine))
+        .expect("a host read")
+        .expect("the skin has the joint");
+    Vec3::from(pose.trs.translation)
+}
+
+fn first_figure(engine: &Engine) -> EntityId {
+    let world = engine.world();
+    world
+        .entities()
+        .find(|&id| world.has::<Mesh>(id))
+        .expect("a figure")
+}
+
+/// The left and right ankle origins of an untargeted feet mannequin at rest at the origin.
+fn rest_ankles() -> [Vec3; 2] {
+    let mut engine = gallery_engine(&scene(&[feet_figure(0, [0.0; 3], false, "")]));
+    step(&mut engine, 1);
+    let figure = first_figure(&engine);
+    [
+        posed_world(&engine, figure, "foot_l"),
+        posed_world(&engine, figure, "foot_r"),
+    ]
+}
+
+/// A skin a `SkinBone` part follows poses from the part: `ik:` and a live target change no bit.
+#[test]
+fn a_skin_bone_followed_skin_ignores_ik() {
+    let [ankle_l, _] = rest_ankles();
+    let target = (ankle_l + Vec3::new(0.0, 0.05, 0.0)).to_array();
+    let part = "  - name: shin\n    components:\n      SkinBone:\n        skin:\n          index: 0\n          generation: 0\n        bone: lower_leg_l\n";
+    let run = |targets: &str| {
+        let mut engine = gallery_engine(&format!(
+            "{}{part}",
+            scene(&[feet_figure(0, [0.0; 3], false, targets)])
+        ));
+        let mut frames = Vec::new();
+        for _ in 0..3 {
+            step(&mut engine, 2);
+            frames.push(palette_bits(&extract(&mut engine)));
+        }
+        frames
+    };
+    assert!(
+        run("") == run(&point_target("leg_l", target, 1.0)),
+        "a followed skin's palette moved with an IK target"
+    );
+}
+
+/// At rest, a `ParentJoint` socket on `foot_l` lands on the solved foot, not the rest one.
+#[test]
+fn a_socket_on_a_solved_joint_reads_the_ik_pose_at_rest() {
+    let [ankle_l, _] = rest_ankles();
+    let target = (ankle_l + Vec3::new(0.0, 0.05, 0.0)).to_array();
+    let socket = |targets: &str| {
+        let mut engine = gallery_engine(&scene(&[feet_figure(0, [0.0; 3], false, targets)]));
+        let figure = first_figure(&engine);
+        let world = engine.world_mut();
+        let prop = world.spawn();
+        world.insert(prop, Parent(figure)).unwrap();
+        world
+            .insert(
+                prop,
+                ParentJoint {
+                    joint: "foot_l".into(),
+                },
+            )
+            .unwrap();
+        world.insert(prop, Transform::default()).unwrap();
+        world.insert(prop, Mesh::default()).unwrap();
+        step(&mut engine, 3);
+        let scene = extract(&mut engine);
+        let prop_model = scene
+            .meshes
+            .iter()
+            .find(|m| m.bone_offset == 0)
+            .expect("the socket prop draws")
+            .model;
+        (
+            prop_model.transform_point3(Vec3::ZERO),
+            posed_world(&engine, figure, "foot_l"),
+        )
+    };
+    let (solved, foot) = socket(&point_target("leg_l", target, 1.0));
+    assert!(
+        (solved - foot).length() < 1e-5,
+        "socket {solved:?} vs posed foot {foot:?}"
+    );
+    let (rest, _) = socket("");
+    assert!(
+        (solved - rest).length() > 1e-3,
+        "the target did not move the socket: {solved:?} vs {rest:?}"
+    );
+}
+
+/// `count` feet mannequins on a 50-wide grid at 1.5 m, all playing `run`; with `targeted`, each
+/// leg aims at its rest ankle lifted by a per-figure height in [0, 0.06] m.
+fn feet_crowd(count: usize, targeted: bool) -> Engine {
+    let ankles = rest_ankles();
+    let figures: Vec<String> = (0..count)
+        .map(|i| {
+            let at = [(i % 50) as f32 * 1.5, 0.0, (i / 50) as f32 * 1.5];
+            let targets = if targeted {
+                let lift = Vec3::new(at[0], (i % 7) as f32 * 0.01, at[2]);
+                point_target("leg_l", (ankles[0] + lift).to_array(), 1.0)
+                    + &point_target("leg_r", (ankles[1] + lift).to_array(), 1.0)
+            } else {
+                String::new()
+            };
+            feet_figure(i, at, true, &targets)
+        })
+        .collect();
+    gallery_engine(&scene(&figures))
+}
+
+#[test]
+fn the_feet_crowd_poses_the_same_bits_at_1_and_8_threads() {
+    let run = |threads: usize| {
+        ludion_core::par::with_threads(threads, || {
+            let mut engine = feet_crowd(200, true);
+            let mut frames = Vec::new();
+            for _ in 0..4 {
+                step(&mut engine, 3);
+                frames.push(palette_bits(&extract(&mut engine)));
+            }
+            (frames, engine.world_hash().unwrap())
+        })
+    };
+    assert!(
+        run(1) == run(8),
+        "palettes or hash differ between 1 and 8 threads"
+    );
+}
+
+/// The `Skin`-phase median of one engine, best of [`ROUNDS`].
+fn skin_phase_ms(mut engine: Engine) -> f64 {
+    let clock = SkinClock::default();
+    engine.set_extract_observer(Some(Box::new(clock.clone())));
+    step(&mut engine, 60);
+    let mut best = f64::INFINITY;
+    for _ in 0..ROUNDS {
+        let mut samples = Vec::new();
+        for _ in 0..ITERATIONS {
+            step(&mut engine, 1);
+            engine.extract_present_scene().expect("extracts");
+            let mut clock = clock.0.lock().unwrap();
+            samples.push(std::mem::take(&mut clock.skin).as_secs_f64() * 1_000.0);
+        }
+        best = best.min(median(&mut samples));
+    }
+    best
+}
+
+#[test]
+#[ignore = "release-mode benchmark; run explicitly"]
+fn skin_ik_bench() {
+    for threads in [1, 8] {
+        ludion_core::par::with_threads(threads, || {
+            let off = skin_phase_ms(feet_crowd(2_000, false));
+            let on = skin_phase_ms(feet_crowd(2_000, true));
+            println!(
+                "skin ik T={threads}: 2000 figures, Skin off {off:.3} ms, on {on:.3} ms, foot IK {:.3} ms (best of {ROUNDS} rounds)",
+                on - off
+            );
+        });
+    }
 }

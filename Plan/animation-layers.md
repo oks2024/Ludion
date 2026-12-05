@@ -302,9 +302,16 @@ before. Registering `blend_clocks` now needs a `(&Animation, &PrefabInstance)` q
 | `examples/gallery/characters/mannequin-feet.assembly.yaml` | `idle`, `run`, a `leg_l`/`leg_r` chain each with hinge `[1, 0, 0]`, `bend: -1` (the knee flexes toward the facing) |
 | `crates/ludion/examples/skinned_foot_ik.rs`, `crates/ludion/tests/skinned_foot_ik.rs` | the mannequin on a 15° slope, both feet placed by `IkTargets`; on target, knee forward, rest without targets, rerun bits |
 | `docs/skinned-ik.md` + `embedded-docs/` mirror; `voxel-animation`, `animation-layers`, `components-fx`, `character-animation` | the `skinned-ik` spoke and its pointers |
+| `crates/ludion-engine/src/extract.rs` | `skin_palette` resolves no IK goals on a `SkinBone`-followed skin |
+| `crates/ludion-engine/tests/skin_ik.rs` | a followed skin ignores `ik:`; a `ParentJoint` socket on `foot_l` reads the solved pose at rest; 200 targeted feet mannequins pose the same bits and hash at 1 and 8 threads; the ignored `skin_ik_bench` (2,000 running figures, foot targets off vs on, 1 and 8 threads) |
+| `crates/ludion-engine/tests/skin_pose.rs` | `SkinClock`, `median`, `ROUNDS`, `ITERATIONS` shared with the IK bench |
 
-No WorldHash, replay, wire-schema or golden moved; no committed scene gains `ik:`. The bench and the C1 review
-fixes, then the slope gallery scene, are follow-ups.
+Bench figures (M5, unpinned): the `Skin` phase over 2,000 running figures costs 0.64 ms more with both
+feet targeted at 1 thread (0.99 → 1.63 ms) and 0.08 ms more at 8 (0.26 → 0.34 ms); reusing the solver's
+two per-skin flag vectors saved about 2.5 % at 1 thread and was not kept. The pinned measurement is owed.
+
+No WorldHash, replay, wire-schema or golden moved; no committed scene gains `ik:`. The slope gallery
+scene is a follow-up.
 
 ## Trigger
 

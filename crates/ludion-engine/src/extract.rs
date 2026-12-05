@@ -4805,9 +4805,13 @@ pub(crate) fn skin_palette(
     let layers = character.map_or_else(Vec::new, |data| {
         layer_poses(world, skin, data, joints.len(), held_now, clock_at)
     });
-    let ik_goals = character.map_or_else(Vec::new, |data| {
-        crate::skin_ik::skin_ik_goals(world, skin, &data.ik, skin_model, held_now)
-    });
+    let followed_skin = followed.is_some_and(|f| !f.is_empty());
+    let ik_goals = match character {
+        Some(data) if !followed_skin => {
+            crate::skin_ik::skin_ik_goals(world, skin, &data.ik, skin_model, held_now)
+        }
+        _ => Vec::new(),
+    };
     let solve_ik = |scratch: &mut Vec<Mat4>, out: &mut Vec<Mat4>| {
         if let Some(data) = character {
             let start = out.len() - joints.len();
@@ -4815,7 +4819,7 @@ pub(crate) fn skin_palette(
         }
     };
     match followed {
-        Some(followed) if !followed.is_empty() => {
+        Some(followed) if followed_skin => {
             posed_palette(joints, skin_model, followed, scratch, out);
             PalettePath::Followed
         }

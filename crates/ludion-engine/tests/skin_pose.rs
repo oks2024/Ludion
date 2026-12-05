@@ -199,14 +199,14 @@ fn sockets_do_not_change_the_skin_palettes() {
 }
 
 #[derive(Default)]
-struct Clock {
+pub(crate) struct Clock {
     open: Option<Instant>,
-    skin: Duration,
+    pub(crate) skin: Duration,
     poses: Duration,
 }
 
 #[derive(Clone, Default)]
-struct SkinClock(Arc<Mutex<Clock>>);
+pub(crate) struct SkinClock(pub(crate) Arc<Mutex<Clock>>);
 
 #[allow(clippy::disallowed_methods)]
 fn now() -> Instant {
@@ -239,10 +239,10 @@ impl ExtractObserver for SkinClock {
     }
 }
 
-const ROUNDS: usize = 5;
-const ITERATIONS: usize = 120;
+pub(crate) const ROUNDS: usize = 5;
+pub(crate) const ITERATIONS: usize = 120;
 
-fn median(samples: &mut [f64]) -> f64 {
+pub(crate) fn median(samples: &mut [f64]) -> f64 {
     samples.sort_by(f64::total_cmp);
     samples[samples.len() / 2]
 }
