@@ -100,28 +100,37 @@ block width the unit is narrowed to, `None` when it keeps its layout.
 - **Cohesion.** The anchor advances only while `cohesion` of the counted members are in place.
   Counted: slotted, not `rejoining` or `unassigned`, no `NavGoal`. In place: `in_slot` and within
   `hypot(spacing)` of its slot. After `cohesion_timeout_s` of waiting it advances anyway until
-  cohesion is regained.
+  cohesion is regained, except while the unit holds a granted span it is inside or leaving: then the
+  anchor walks on, so a column never freezes on a bridge.
 - **Trail and rejoin.** A member whose slot line is blocked follows `trail + [anchor]`; one farther
   than `rejoin_distance` from it, or with no walkable line to it, plans one rejoin route (member
   statuses: `ludion docs formations`). A member on a `Block` node first escapes to the nearest open
-  node. Goal routes plan before member rejoins.
+  node. Goal routes plan before member rejoins. A rejoin that makes no half-cell progress for 2 s is
+  planned again; a member yielding to a span's holder does not count as stalled.
 - **Chokepoints.** A narrow passage (under `NavConfig.chokepoint_width`) on the route is a span. A
   unit within `queue_setback` plus one rank spacing of a span's entry is at its approach and stamps
   `queued_since`. Spans whose gap along the route is under `queue_setback + keep` form a **chain**,
   requested and held as one, all or nothing, so two opposite units cannot each hold one span and
-  wait for the other. A window is lengthened by up to two sectors so it never cuts a chain.
+  wait for the other. A window is lengthened by up to two sectors so it rarely cuts a chain; a run
+  longer than two extra sectors can be cut.
 - **The grant.** Among units of one `side`, a span carries one direction at a time: a request is
   granted unless, on one of its spans, a unit going the other way holds it or waits at its approach
   with an earlier `(queued_since, entity)`. A span joined to a held chain after the grant (a new
   window or goal) must win its own grant. Units going the same way train through. A denied unit
   walks to `queue_setback` before the entry and stands `queued`; a replan keeps its queue place.
-  Units of different sides never queue for each other.
+  Units of different sides never queue for each other. A queued unit's members give way fully to the
+  members of a same-side unit holding a span it waits for, and those ignore them, so a column leaving
+  the span passes a queue standing on its exit.
 - **Narrowing.** With `narrow: auto`, a unit wider than the span allows (less `narrow_margin` each
   side) lays any layout out as a block of `narrow_files` files before it, and reforms once the rear
   has left: each record is released `keep` metres past its exit.
 - **A closed span backs the unit out.** A blocker closing under the anchor jumps it back to its
   newest walkable trail point, the trail is cut there, the route replans and its occupancy drops;
   members past the closure rejoin round it.
+- **An ungranted unit inside a span backs out.** A unit queued inside a span it was never granted
+  (a mid-span edit) jumps back along its trail to `queue_setback` behind the entry, or to its oldest
+  trail point outside the span, replans and queues there. With no trail point outside the span, it
+  stands.
 - **An `unreachable` unit inside a span keeps holding it** until its goal changes: it stands there.
 - **Reversing inside a span** keeps the queue place; the span stays occupied as `leaving` until the
   unit has walked `keep` past it, and the new direction asks for its own grant.
@@ -139,7 +148,8 @@ block width the unit is narrowed to, `None` when it keeps its layout.
 - **A span off the centre line counts only if the route crosses it.** A walk along a bank past a
   bridge's mouth does not queue.
 - **Two opposite units inside one span** (only after an edit, or a run of spans longer than a
-  lengthened window): the later stands `queued` until the other leaves; it is not backed out.
+  lengthened window): the later stands `queued` until the other leaves when both hold a grant; an
+  ungranted intruder backs out (Rules).
 - **The passage width is estimated from clearance** and can read up to one cell narrow, so a unit
   may narrow one file more than the gap needs.
 - **`narrow: off` keeps the layout**; a unit wider than the span then relies on member avoidance to

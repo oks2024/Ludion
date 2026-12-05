@@ -69,6 +69,7 @@ fn mover(world: &mut World, ctx: &SystemCtx) {
 
 /// A unit's group goal: walk to `at` with every other field at its default.
 fn route_to(at: [f32; 3]) -> NavGroup {
+    // The defaults, spelled out.
     NavGroup {
         goal: NavGroupGoal {
             at: Some(at),

@@ -23,8 +23,8 @@
 //!
 //! **Pacing.** The anchor advances only while `cohesion` of the counted members (slotted, not
 //! `rejoining` or `unassigned`, no `NavGoal`) stand `in_slot` within one spacing diagonal of their
-//! slot; after `cohesion_timeout_s` of waiting (the hashed `waiting_since` frame) it advances anyway
-//! until cohesion is regained. A goal entity is followed each tick: inside its region the last
+//! slot, except while it holds a granted span it is in or leaving; after `cohesion_timeout_s` of
+//! waiting (the hashed `waiting_since` frame) it advances anyway until cohesion is regained. A goal entity is followed each tick: inside its region the last
 //! waypoint moves with it, or the final window is refined again; a lost goal entity stands the unit
 //! `unreachable` (`L4403`, the hashed `goal_lost`) until the goal resolves again, which plans anew.
 //! The anchor stops `at_blocker` before an `interact` blocker until its region is no longer a stop,
@@ -130,6 +130,8 @@ enum GroupReason {
     WindowBlocked,
     BlockerClosed,
     ChokepointMoved,
+    /// Queued inside a span it was never granted: walk back out along the trail.
+    BackOut,
 }
 
 /// One refined window, in world coordinates.
@@ -233,8 +235,8 @@ pub(crate) fn refine(
         let window = graph.refine_window(grid, from, to, portal_ids, sectors, &query, scratch);
         let path = scratch.path();
         let points = window.pulled.points;
-        let found = window_records(grid, graph, chokepoints, path, &points, from);
         let final_window = window.goal == to;
+        let found = window_records(grid, graph, chokepoints, path, &points, from, final_window);
         let cut = !final_window
             && window.path.status == PathStatus::Complete
             && points.len() >= 2
@@ -262,7 +264,9 @@ pub(crate) fn refine(
     }
 }
 
-/// The chokepoints a refined window's `path` crosses, located on its pulled `points`.
+/// The chokepoints a refined window's `path` crosses, located on its pulled `points`. In the
+/// `final_window`, a run that reaches the path's last node counts as crossing: the goal lies in the
+/// span, so the unit enters it.
 fn window_records(
     grid: &NavGrid,
     graph: &SectorGraph,
@@ -270,6 +274,7 @@ fn window_records(
     path: &[NodeId],
     points: &[[f32; 3]],
     from: NodeId,
+    final_window: bool,
 ) -> Vec<RouteChokepoint> {
     // The node index in `path` of each pulled point: the pull emits a subsequence of the path.
     let mut at_node = Vec::with_capacity(points.len());
@@ -294,7 +299,8 @@ fn window_records(
         let end = i - 1;
         let record = &chokepoints.list()[c];
         let cut = [start == 0, end + 1 == path.len()];
-        if !crosses(grid, chokepoints, record, &path[start..=end], cut) {
+        let goal_inside = final_window && cut[1];
+        if !goal_inside && !crosses(grid, chokepoints, record, &path[start..=end], cut) {
             continue;
         }
         let entry = at_node.iter().rposition(|&n| n < start).unwrap_or(0);
@@ -496,12 +502,86 @@ fn blocker_closed(grid: &NavGrid, route: &NavGroupRoute) -> bool {
         .is_some_and(|n| grid.mark(n) == NodeMark::Block)
 }
 
+/// The `route.trail` index a unit queued inside a span it was never granted backs out to: the
+/// newest walkable trail point outside that span at least `setback` back along the trail from where
+/// the trail enters it, else the oldest trail point outside it. `None` when the route has no such
+/// span, or no trail point lies outside it.
+fn backout_point(
+    grid: &NavGrid,
+    chokepoints: &ludion_nav::Chokepoints,
+    route: &NavGroupRoute,
+    setback: f32,
+) -> Option<usize> {
+    let record = route
+        .chokepoints
+        .iter()
+        .find(|r| r.phase != ChokepointPhase::Ahead && !r.granted)?;
+    let span = grid
+        .node_at(record.id)
+        .and_then(|n| chokepoints.span_at(grid, n))?;
+    let inside = |p: [f32; 3]| {
+        grid.node_at(p)
+            .is_some_and(|n| chokepoints.span_at(grid, n) == Some(span))
+    };
+    let trail = &route.trail;
+    let oldest = trail.iter().position(|&p| !inside(p))?;
+    // Walking back from where the trail enters the span (the anchor when no trail point is in it).
+    let enters = (0..trail.len()).find(|&k| inside(trail[k]));
+    let mut at = enters.unwrap_or(trail.len());
+    let mut back = 0.0;
+    let mut prev = enters.map_or(route.anchor, |k| trail[k]);
+    while at > 0 {
+        at -= 1;
+        back += planar(prev, trail[at]);
+        prev = trail[at];
+        let walkable = grid
+            .node_at(trail[at])
+            .is_some_and(|n| grid.mark(n) != NodeMark::Block);
+        if back >= setback && walkable && !inside(trail[at]) {
+            return Some(at);
+        }
+    }
+    Some(oldest)
+}
+
+/// Whether every span the leg `a` to `b` touches is one `route` already records, so moving its last
+/// waypoint along the leg needs no new record. Sampled every half cell.
+fn leg_spans_recorded(
+    grid: &NavGrid,
+    coarse: &Coarse,
+    route: &NavGroupRoute,
+    a: [f32; 3],
+    b: [f32; 3],
+) -> bool {
+    let (dx, dz) = (b[0] - a[0], b[2] - a[2]);
+    let steps = (sqrt(dx * dx + dz * dz) / (0.5 * grid.params().cell_size)).ceil() as usize;
+    let steps = steps.max(1);
+    (0..=steps).all(|k| {
+        let t = k as f32 / steps as f32;
+        let p = [a[0] + dx * t, a[1] + (b[1] - a[1]) * t, a[2] + dz * t];
+        let Some(c) = grid
+            .node_at(p)
+            .and_then(|n| coarse.chokepoints.span_at(grid, n))
+        else {
+            return true;
+        };
+        coarse
+            .graph
+            .node_of(grid, coarse.chokepoints.list()[c].id)
+            .is_none_or(|id| {
+                let id = grid.node_pos(id);
+                route.chokepoints.iter().any(|r| r.id == id)
+            })
+    })
+}
+
 /// Why `route` must be planned again for `goal`; `None` when it stands.
 fn group_reason(
     grid: &NavGrid,
     coarse: &Coarse,
     route: Option<&NavGroupRoute>,
     goal: [f32; 3],
+    setback: f32,
 ) -> Option<GroupReason> {
     let Some(route) = route else {
         return Some(GroupReason::New);
@@ -517,6 +597,11 @@ fn group_reason(
     // cell, and two such goals count as the same), so a goal reassigned nearby is tried again.
     if route.status == GroupRouteStatus::Unreachable {
         return (grid.cell_of(goal) != grid.cell_of(route.goal)).then_some(GroupReason::GoalMoved);
+    }
+    if route.status == GroupRouteStatus::Queued
+        && backout_point(grid, &coarse.chokepoints, route, setback).is_some()
+    {
+        return Some(GroupReason::BackOut);
     }
     if region_near(grid, &coarse.graph, goal) != region_near(grid, &coarse.graph, route.goal) {
         return Some(GroupReason::GoalMoved);
@@ -784,7 +869,13 @@ pub fn nav_group_step(world: &mut World, ctx: &SystemCtx) {
         let Some((grid, coarse)) = nav.group_layer(unit.class) else {
             continue;
         };
-        let need = if let Some(reason) = group_reason(grid, coarse, unit.route.as_ref(), goal) {
+        let need = if let Some(reason) = group_reason(
+            grid,
+            coarse,
+            unit.route.as_ref(),
+            goal,
+            unit.group.queue_setback,
+        ) {
             route.goal = goal;
             Some(Need::Plan(reason))
         } else if route.goal != goal
@@ -796,12 +887,20 @@ pub fn nav_group_step(world: &mut World, ctx: &SystemCtx) {
                     | GroupRouteStatus::Arrived
             )
         {
-            // The goal moved inside its region: follow it without a coarse plan.
+            // The goal moved inside its region: follow it without a coarse plan. A window short of
+            // the goal still advances when due, or a goal moving every tick would freeze it.
             if !route.final_window {
                 route.goal = goal;
-                None
+                next_window_due(grid, &coarse.graph, &route).then_some(Need::NextWindow)
             } else if route.waypoints.len() >= 2
                 && walkable_line(grid, route.waypoints[route.waypoints.len() - 2], goal)
+                && leg_spans_recorded(
+                    grid,
+                    coarse,
+                    &route,
+                    route.waypoints[route.waypoints.len() - 2],
+                    goal,
+                )
             {
                 route.goal = goal;
                 if let Some(last) = route.waypoints.last_mut() {
@@ -861,10 +960,16 @@ pub fn nav_group_step(world: &mut World, ctx: &SystemCtx) {
             Need::Plan(reason) => {
                 p.planned = true;
                 route.goal_lost = false;
-                let (from, jumped_to) = if reason == GroupReason::New {
-                    (route.anchor, None)
-                } else {
-                    plan_start(grid, route)
+                // A back-out that waited for budget comes back as a `Retry`, still inside the span.
+                let backout = matches!(reason, GroupReason::BackOut | GroupReason::Retry)
+                    .then(|| {
+                        backout_point(grid, &coarse.chokepoints, route, p.unit.group.queue_setback)
+                    })
+                    .flatten();
+                let (from, jumped_to) = match (reason, backout) {
+                    (GroupReason::New, _) => (route.anchor, None),
+                    (_, Some(k)) => (route.trail[k], Some(k)),
+                    _ => plan_start(grid, route),
                 };
                 let plan = plan_group(grid, coarse, from, p.goal, p.unit.need, horizon, &config);
                 route.portals = plan.portals;
@@ -1061,7 +1166,7 @@ fn occupying(route: &NavGroupRoute, record: &RouteChokepoint) -> bool {
 }
 
 /// Whether `record` holds its span in the lock pass: occupied, or granted and not yet entered.
-fn held(route: &NavGroupRoute, record: &RouteChokepoint) -> bool {
+pub(crate) fn held(route: &NavGroupRoute, record: &RouteChokepoint) -> bool {
     (record.phase != ChokepointPhase::Ahead || record.granted) && may_hold(route)
 }
 
@@ -1178,8 +1283,8 @@ fn chain_at_approach(
 /// may still walk. Units of one `side` share a chokepoint one direction at a time; different sides
 /// never interact.
 fn chokepoint_locks(pending: &mut [Pending], now: u64) -> Vec<Option<f32>> {
-    // (side, id bits, from_end, chain key (queued_since, unit), record held, pending index)
-    type Entry = (u32, [u32; 3], u32, (u64, EntityId), bool, usize);
+    // (side, id bits, from_end, chain key (queued_since, unit), record held, granted, pending index)
+    type Entry = (u32, [u32; 3], u32, (u64, EntityId), bool, bool, usize);
     // Per unit, its chains with their key.
     type Chain = (core::ops::Range<usize>, (u64, EntityId));
     let bits = |id: [f32; 3]| id.map(f32::to_bits);
@@ -1198,7 +1303,15 @@ fn chokepoint_locks(pending: &mut [Pending], now: u64) -> Vec<Option<f32>> {
             let key = (since.unwrap_or(now), p.unit.unit);
             for r in records {
                 let held = held(&p.route, r);
-                entries.push((p.unit.group.side, bits(r.id), r.from_end, key, held, i));
+                entries.push((
+                    p.unit.group.side,
+                    bits(r.id),
+                    r.from_end,
+                    key,
+                    held,
+                    r.granted,
+                    i,
+                ));
             }
             own.push((chain, key));
         }
@@ -1229,7 +1342,7 @@ fn chokepoint_locks(pending: &mut [Pending], now: u64) -> Vec<Option<f32>> {
             let denied = records.iter().filter(|r| ungranted(r)).any(|r| {
                 same(side, bits(r.id))
                     .iter()
-                    .any(|e| e.5 != i && e.2 != r.from_end && (e.4 || e.3 < *key))
+                    .any(|e| e.6 != i && e.2 != r.from_end && (e.4 || e.3 < *key))
             });
             if denied {
                 let first = records.iter().find(|r| ungranted(r));
@@ -1242,17 +1355,24 @@ fn chokepoint_locks(pending: &mut [Pending], now: u64) -> Vec<Option<f32>> {
             }
         }
         // Two opposite held spans arise only from an edit, or from a chain longer than a
-        // lengthened window: the chain with the later key stands until the other releases
-        // (backing it out is not modelled).
+        // lengthened window: a granted record beats an ungranted one, else the chain with the
+        // later key stands until the other releases (keys can invert, as `apply_window` merges
+        // `queued_since` by id across directions). A unit inside a span it was never granted
+        // backs out along its trail (`BackOut`); with no trail outside the span it stands, which
+        // cannot deadlock: the lock never stops a granted holder for it, and the holder only
+        // passes the stander physically.
         if live {
             let clash = unit_chains[i].iter().any(|(chain, key)| {
                 p.route.chokepoints[chain.clone()]
                     .iter()
                     .filter(|r| held(&p.route, r))
                     .any(|r| {
-                        same(side, bits(r.id))
-                            .iter()
-                            .any(|e| e.5 != i && e.4 && e.2 != r.from_end && e.3 < *key)
+                        same(side, bits(r.id)).iter().any(|e| {
+                            e.6 != i
+                                && e.4
+                                && e.2 != r.from_end
+                                && ((e.5 && !r.granted) || (e.5 == r.granted && e.3 < *key))
+                        })
                     })
             });
             if clash {
@@ -1474,7 +1594,12 @@ fn advance(walk: &Walk) -> NavGroupRoute {
         GroupRouteStatus::Following | GroupRouteStatus::Queued => {}
         _ => return route,
     }
-    if walk.cohesive {
+    // A unit in or leaving a span it was granted walks on: its column must clear the span.
+    let clearing = route
+        .chokepoints
+        .iter()
+        .any(|r| r.granted && r.phase != ChokepointPhase::Ahead);
+    if walk.cohesive || clearing {
         route.waiting_since = None;
     } else {
         let since = *route.waiting_since.get_or_insert(walk.now);

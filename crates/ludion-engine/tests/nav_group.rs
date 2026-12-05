@@ -46,7 +46,7 @@ fn wall(x0: f32, z0: f32, x1: f32, z1: f32) -> Block {
     )
 }
 
-fn config() -> NavConfig {
+pub(crate) fn config() -> NavConfig {
     NavConfig {
         y_min: -2.0,
         y_max: 8.0,
@@ -57,9 +57,13 @@ fn config() -> NavConfig {
 }
 
 fn builder() -> ludion_engine::EngineBuilder {
+    builder_with(config())
+}
+
+fn builder_with(nav: NavConfig) -> ludion_engine::EngineBuilder {
     Engine::builder()
         .components(formation::register)
-        .nav(config())
+        .nav(nav)
         .system(
             "spatial3d_rebuild",
             spatial3d::rebuild::<Transform, TransformHierarchy>,
@@ -68,7 +72,11 @@ fn builder() -> ludion_engine::EngineBuilder {
 }
 
 fn engine_with(blocks: &[Block]) -> Engine {
-    let mut engine = builder()
+    engine_with_nav(blocks, config())
+}
+
+fn engine_with_nav(blocks: &[Block], nav: NavConfig) -> Engine {
+    let mut engine = builder_with(nav)
         .system("nav_group_step", nav_group_step)
         .system("formation_step", formation_step)
         .system("nav_steer", nav_steer)
@@ -146,7 +154,7 @@ fn spawn_blocker(world: &mut World, at: [f32; 3], half_extents: [f32; 3]) -> Ent
     id
 }
 
-fn route(engine: &Engine, unit: EntityId) -> NavGroupRoute {
+pub(crate) fn route(engine: &Engine, unit: EntityId) -> NavGroupRoute {
     engine
         .world()
         .get::<NavGroupRoute>(unit)
@@ -155,7 +163,7 @@ fn route(engine: &Engine, unit: EntityId) -> NavGroupRoute {
         .expect("the unit has a route")
 }
 
-fn nav(engine: &Engine) -> &Nav {
+pub(crate) fn nav(engine: &Engine) -> &Nav {
     engine.world().resource::<Nav>().unwrap()
 }
 
@@ -179,7 +187,7 @@ fn walk_until_arrived(
     false
 }
 
-fn planar(a: [f32; 3], b: [f32; 3]) -> f32 {
+pub(crate) fn planar(a: [f32; 3], b: [f32; 3]) -> f32 {
     let (dx, dz) = (a[0] - b[0], a[2] - b[2]);
     ludion_core::math::sqrt(dx * dx + dz * dz)
 }
@@ -456,7 +464,7 @@ fn a_region_rebuild_and_a_blocker_change_in_one_tick_leave_the_layer_as_a_fresh_
 
 // ---- Pacing, moving goals, blockers and the formation on the anchor ----
 
-fn member_agent(speed: f32) -> NavAgent {
+pub(crate) fn member_agent(speed: f32) -> NavAgent {
     NavAgent {
         speed,
         arrive_radius: 0.1,
@@ -533,7 +541,7 @@ fn spawn_formed(
     (unit, ids)
 }
 
-fn position(engine: &Engine, id: EntityId) -> [f32; 3] {
+pub(crate) fn position(engine: &Engine, id: EntityId) -> [f32; 3] {
     engine
         .world()
         .get::<Transform>(id)
@@ -542,7 +550,7 @@ fn position(engine: &Engine, id: EntityId) -> [f32; 3] {
         .translation
 }
 
-fn slot(engine: &Engine, id: EntityId) -> ludion_engine::components::FormationSlot {
+pub(crate) fn slot(engine: &Engine, id: EntityId) -> ludion_engine::components::FormationSlot {
     engine
         .world()
         .get::<ludion_engine::components::FormationSlot>(id)
@@ -1257,7 +1265,7 @@ fn a_lost_goal_retargeted_in_the_same_cell_plans_again() {
 
 /// Moves every `Formation` unit without a `NavGroup` 1 m along x each tick, back and forth over
 /// `x 16..48`, so its slots change cell every tick.
-fn unit_shuttle(world: &mut World, _: &ludion_ecs::SystemCtx) {
+pub(crate) fn unit_shuttle(world: &mut World, _: &ludion_ecs::SystemCtx) {
     let ids: Vec<EntityId> = world
         .query_ids::<(&ludion_engine::components::Formation,)>()
         .map(|(id, _)| id)
@@ -1474,7 +1482,7 @@ fn status(engine: &Engine, unit: EntityId) -> GroupRouteStatus {
     route(engine, unit).status
 }
 
-fn formation_state(engine: &Engine, unit: EntityId) -> FormationState {
+pub(crate) fn formation_state(engine: &Engine, unit: EntityId) -> FormationState {
     engine
         .world()
         .get::<FormationState>(unit)
@@ -1484,7 +1492,7 @@ fn formation_state(engine: &Engine, unit: EntityId) -> FormationState {
 }
 
 /// Ticks until every unit is `arrived` (at most `limit`), calling `each` after every tick.
-fn run_until_arrived(
+pub(crate) fn run_until_arrived(
     engine: &mut Engine,
     units: &[EntityId],
     limit: usize,
@@ -1518,7 +1526,11 @@ fn assert_records_the_bridge(engine: &mut Engine, unit: EntityId) {
 
 /// Two units of one side meeting at the west bridge from opposite banks.
 fn opposite_banks(side_b: u32) -> (Engine, EntityId, EntityId) {
-    let mut engine = engine_with(&long_bridges());
+    opposite_banks_on(engine_with(&long_bridges()), side_b)
+}
+
+/// [`opposite_banks`] on `engine`, a scene of [`long_bridges`].
+fn opposite_banks_on(mut engine: Engine, side_b: u32) -> (Engine, EntityId, EntityId) {
     let (a, _) = crosser(&mut engine, [16.0, 0.0, 10.0], NORTH, five_files(), 10, 0);
     let (b, _) = crosser(
         &mut engine,
@@ -1850,7 +1862,11 @@ fn a_unit_without_members_backs_out_of_a_closed_bridge_too() {
 
 /// Per tick: the world hash, and each unit's route status, anchor, chokepoint stamps and phases,
 /// and formation width.
-fn chokepoint_trace(engine: &mut Engine, units: &[EntityId], ticks: usize) -> Vec<String> {
+pub(crate) fn chokepoint_trace(
+    engine: &mut Engine,
+    units: &[EntityId],
+    ticks: usize,
+) -> Vec<String> {
     (0..ticks)
         .map(|_| {
             engine.advance_live();
@@ -1902,6 +1918,608 @@ fn chokepoint_locks_are_the_same_at_any_thread_count_and_across_a_restore() {
     assert_eq!(
         chokepoint_trace(&mut resumed, &[a, b], TICKS - at),
         one[at..]
+    );
+}
+
+// ---- Followers into a held span, and ungranted occupants ----
+
+/// Walks each `NavGroup`'s goal entity north at 2.5 m/s until z 50: a function of its `Transform`.
+fn hero_north(world: &mut World, ctx: &ludion_ecs::SystemCtx) {
+    let mut heroes: Vec<EntityId> = world
+        .query_ids::<(&NavGroup,)>()
+        .filter_map(|(_, (g,))| g.goal.entity)
+        .collect();
+    heroes.sort_unstable();
+    heroes.dedup();
+    for id in heroes {
+        if let Ok(Some(t)) = world.get_mut::<Transform>(id) {
+            t.translation[2] = (t.translation[2] + 2.5 * ctx.dt).min(50.0);
+        }
+    }
+}
+
+/// A follower F at `f_at` and its hero at `hero_at` appear once A holds the west bridge southbound;
+/// the hero walks north over it. Asserts F never stands on the bridge ungranted, records it before
+/// its anchor passes z 26, queues, and that both arrive. Returns the hero's z when F first records
+/// the bridge.
+fn follow_onto_a_held_bridge(f_at: [f32; 3], hero_at: [f32; 3]) -> f32 {
+    let mut engine = builder()
+        .system("hero_north", hero_north)
+        .system("nav_group_step", nav_group_step)
+        .system("formation_step", formation_step)
+        .system("nav_steer", nav_steer)
+        .system("mover", mover)
+        .build()
+        .expect("boots");
+    engine.load_inline_scene(&scene(&long_bridges())).unwrap();
+    let (a, _) = crosser(&mut engine, NORTH, SOUTH, five_files(), 10, 0);
+    let mut ticks = 0;
+    while !has_route(&engine, a) || occupies(&route(&engine, a)).is_none() {
+        engine.advance_live();
+        ticks += 1;
+        assert!(ticks < 4000, "a enters the bridge: {:?}", route(&engine, a));
+    }
+    let world = engine.world_mut();
+    let hero = world.spawn();
+    world
+        .insert(
+            hero,
+            Transform {
+                translation: hero_at,
+                ..Transform::default()
+            },
+        )
+        .unwrap();
+    let group = serde_json::json!({
+        "goal": { "entity": { "index": hero.index(), "generation": hero.generation() } },
+        "speed": 3.0,
+        "stop_distance": 4.0,
+        "side": 0,
+    });
+    let (f, _) = spawn_formed(
+        world,
+        f_at,
+        crate::formation::formation_of(five_files()),
+        group,
+        10,
+        4.0,
+    );
+    let mut recorded_at: Option<f32> = None;
+    let mut queued = false;
+    let arrived = run_until_arrived(&mut engine, &[a, f], 8000, |engine| {
+        let Some(r) = engine.world().get::<NavGroupRoute>(f).unwrap().cloned() else {
+            return;
+        };
+        if let Some(c) = west(&r) {
+            assert!(
+                c.phase == ChokepointPhase::Ahead || c.granted,
+                "the follower is on the bridge ungranted: {r:?}"
+            );
+            recorded_at.get_or_insert(position(engine, hero)[2]);
+        }
+        if r.anchor[2] > 26.0 {
+            assert!(
+                recorded_at.is_some(),
+                "the follower records the bridge before entering: {r:?}"
+            );
+        }
+        queued |= r.status == GroupRouteStatus::Queued;
+    });
+    assert!(queued, "the follower queues behind the holder");
+    assert!(arrived, "{:?} {:?}", route(&engine, a), route(&engine, f));
+    recorded_at.expect("the follower records the bridge")
+}
+
+/// F starts in the hero's sector (z 16..32, with the deck's south half), so its window is final
+/// from the start, and the hero walking onto the deck moves its last leg into the span.
+#[test]
+fn a_follower_retargeted_onto_the_bridge_records_it() {
+    let hero_z = follow_onto_a_held_bridge([16.0, 0.0, 17.0], [16.0, 0.0, 21.0]);
+    // A goal just inside the span's mouth already records it.
+    assert!(hero_z < 23.0, "recorded with the hero at z {hero_z}");
+}
+
+/// F starts a sector behind its hero, so its window ends at a portal while the goal moves every
+/// tick: the next window still comes, and F records the bridge before the hero crosses the sector
+/// edge at z 32.
+#[test]
+fn a_follower_behind_a_moving_goal_keeps_advancing_its_windows() {
+    let hero_z = follow_onto_a_held_bridge([16.0, 0.0, 4.0], [16.0, 0.0, 18.0]);
+    assert!(hero_z < 32.0, "recorded with the hero at z {hero_z}");
+}
+
+/// `b` queued behind `a` on the west bridge, then edited to stand 3 m inside the span from its north
+/// entry with its record `inside` and not granted; `clear_trail` also drops its trail.
+fn ungranted_occupant(clear_trail: bool) -> (Engine, EntityId, EntityId) {
+    ungranted_occupant_on(engine_with(&long_bridges()), clear_trail)
+}
+
+/// [`ungranted_occupant`] on `engine`, a scene of [`long_bridges`].
+fn ungranted_occupant_on(engine: Engine, clear_trail: bool) -> (Engine, EntityId, EntityId) {
+    let (mut engine, a, b) = opposite_banks_on(engine, 0);
+    b_queued_behind_a(&mut engine, a, b);
+    let r = engine
+        .world_mut()
+        .get_mut::<NavGroupRoute>(b)
+        .unwrap()
+        .unwrap();
+    let record = r.chokepoints.iter_mut().find(|c| c.id[0] < 32.0).unwrap();
+    record.phase = ChokepointPhase::Inside;
+    record.granted = false;
+    let entry = record.enter_at;
+    r.anchor = [entry[0], entry[1], entry[2] - 3.0];
+    if clear_trail {
+        r.trail.clear();
+    }
+    (engine, a, b)
+}
+
+#[test]
+fn an_ungranted_occupant_backs_out_behind_the_entry() {
+    let (mut engine, a, b) = ungranted_occupant(false);
+    for _ in 0..3 {
+        engine.advance_live();
+    }
+    let r = route(&engine, b);
+    assert!(
+        matches!(
+            r.status,
+            GroupRouteStatus::Following | GroupRouteStatus::Queued
+        ),
+        "{r:?}"
+    );
+    assert!(r.anchor[2] > 38.0, "backed out north of the span: {r:?}");
+    assert_eq!(west(&r).unwrap().phase, ChokepointPhase::Ahead, "{r:?}");
+    let mut released = false;
+    let arrived = run_until_arrived(&mut engine, &[a, b], 8000, |engine| {
+        released |= occupies(&route(engine, a)).is_none();
+        if !released {
+            let r = route(engine, b);
+            assert!(
+                occupies(&r).is_none(),
+                "b re-enters before a releases: {r:?}"
+            );
+        }
+    });
+    assert!(released);
+    assert!(arrived, "{:?} {:?}", route(&engine, a), route(&engine, b));
+}
+
+/// The back-out waits a tick for the plan budget (`planning`), and still backs out after.
+#[test]
+fn an_ungranted_occupant_starved_of_the_plan_budget_still_backs_out() {
+    let budget_of_one = NavConfig {
+        max_group_plans_per_tick: 1,
+        ..config()
+    };
+    let (mut engine, _, b) =
+        ungranted_occupant_on(engine_with_nav(&long_bridges(), budget_of_one), false);
+    // A distant unit that has waited longer takes this tick's plan.
+    let world = engine.world_mut();
+    let waiter = spawn_unit(world, [56.0, 0.0, 6.0], [56.0, 0.0, 12.0]);
+    let waiting = NavGroupRoute {
+        goal: [56.0, 0.0, 12.0],
+        anchor: [56.0, 0.0, 6.0],
+        status: GroupRouteStatus::Planning,
+        planning_since: Some(0),
+        ..NavGroupRoute::default()
+    };
+    world.insert(waiter, waiting).unwrap();
+    engine.advance_live();
+    assert_eq!(status(&engine, b), GroupRouteStatus::Planning);
+    assert_ne!(status(&engine, waiter), GroupRouteStatus::Planning);
+    // The next tick's plan is the one that backs out.
+    engine.advance_live();
+    let r = route(&engine, b);
+    assert!(r.anchor[2] > 38.0, "backed out north of the span: {r:?}");
+    assert_eq!(west(&r).unwrap().phase, ChokepointPhase::Ahead, "{r:?}");
+}
+
+#[test]
+fn an_ungranted_occupant_without_trail_stands() {
+    let (mut engine, a, b) = ungranted_occupant(true);
+    let anchor = route(&engine, b).anchor;
+    let plans = nav(&engine).group_plans();
+    let mut ticks = 0;
+    while occupies(&route(&engine, a)).is_some() {
+        engine.advance_live();
+        ticks += 1;
+        assert!(ticks < 4000, "a releases the bridge");
+        if occupies(&route(&engine, a)).is_none() {
+            break;
+        }
+        let r = route(&engine, b);
+        assert_eq!(r.status, GroupRouteStatus::Queued, "{r:?}");
+        assert_eq!(r.anchor, anchor, "b stands inside: {r:?}");
+        assert_eq!(
+            nav(&engine).group_plans(),
+            plans,
+            "no replan while it waits"
+        );
+    }
+    assert!(run_until_arrived(&mut engine, &[a, b], 8000, |_| {}));
+}
+
+#[test]
+fn a_granted_holder_never_stands_for_an_ungranted_intruder_with_an_older_stamp() {
+    let (mut engine, a, b) = ungranted_occupant(true);
+    {
+        let r = engine
+            .world_mut()
+            .get_mut::<NavGroupRoute>(b)
+            .unwrap()
+            .unwrap();
+        r.chokepoints
+            .iter_mut()
+            .find(|c| c.id[0] < 32.0)
+            .unwrap()
+            .queued_since = Some(0);
+    }
+    let mut ticks = 0;
+    while occupies(&route(&engine, a)).is_some() {
+        engine.advance_live();
+        ticks += 1;
+        assert!(ticks < 4000, "a leaves the bridge");
+        let ra = route(&engine, a);
+        if occupies(&ra).is_some() {
+            assert_ne!(
+                ra.status,
+                GroupRouteStatus::Queued,
+                "a stands for b: {ra:?}"
+            );
+        }
+    }
+    assert!(run_until_arrived(&mut engine, &[a, b], 8000, |_| {}));
+}
+
+/// The members of `unit`, by ascending id.
+fn members_of(engine: &mut Engine, unit: EntityId) -> Vec<EntityId> {
+    let mut ids: Vec<EntityId> = engine
+        .world_mut()
+        .query_ids::<(&GroupMember,)>()
+        .filter(|(_, (m,))| m.group == Some(unit))
+        .map(|(id, _)| id)
+        .collect();
+    ids.sort_unstable();
+    ids
+}
+
+#[test]
+fn a_unit_in_a_granted_span_walks_on_without_cohesion() {
+    let (mut engine, a, _) = opposite_banks(0);
+    let mut ticks = 0;
+    while occupies(&route(&engine, a)).is_none() {
+        engine.advance_live();
+        ticks += 1;
+        assert!(ticks < 4000, "a enters the bridge");
+    }
+    // Six of its ten members stop where they stand, so cohesion fails.
+    for m in members_of(&mut engine, a).into_iter().take(6) {
+        engine
+            .world_mut()
+            .get_mut::<NavAgent>(m)
+            .unwrap()
+            .unwrap()
+            .speed = 0.0;
+    }
+    let mut last = route(&engine, a).anchor;
+    let mut clearing = 0;
+    loop {
+        engine.advance_live();
+        let r = route(&engine, a);
+        let Some(c) = west(&r).filter(|c| c.granted && c.phase != ChokepointPhase::Ahead) else {
+            break;
+        };
+        assert_ne!(r.anchor, last, "the anchor walks on in the span: {c:?}");
+        assert_eq!(r.waiting_since, None, "{r:?}");
+        last = r.anchor;
+        clearing += 1;
+        assert!(clearing < 4000, "a releases the bridge");
+    }
+    assert!(clearing > 60, "{clearing} ticks in or leaving the span");
+    let waits = (0..120).any(|_| {
+        engine.advance_live();
+        route(&engine, a).waiting_since.is_some()
+    });
+    assert!(waits, "past the span the anchor waits for cohesion again");
+}
+
+/// A crossing the west bridge southward, then B (40 members) spawned behind its exit, queueing.
+fn holders_column_and_queue() -> (Engine, EntityId, EntityId) {
+    let mut engine = engine_with(&long_bridges());
+    // A crosses south to a goal behind B's queue point, on the line along x 16.
+    let (a, _) = crosser(&mut engine, NORTH, [16.0, 0.0, 10.0], five_files(), 20, 0);
+    let mut ticks = 0;
+    while !has_route(&engine, a) || occupies(&route(&engine, a)).is_none() {
+        engine.advance_live();
+        ticks += 1;
+        assert!(ticks < 4000, "a enters the bridge");
+    }
+    // B queues 2 m before the entry, its column as wide as the deck and across A's exit.
+    let (b, _) = spawn_formed(
+        engine.world_mut(),
+        [16.0, 0.0, 12.0],
+        crate::formation::formation_of(five_files()),
+        serde_json::json!({
+            "goal": { "at": NORTH },
+            "speed": 3.0,
+            "queue_setback": 2.0,
+            "side": 0,
+        }),
+        40,
+        4.0,
+    );
+    (engine, a, b)
+}
+
+#[test]
+fn a_queued_unit_lets_the_holders_column_out() {
+    let (mut engine, a, b) = holders_column_and_queue();
+    let mut queued = false;
+    let mut out = 0;
+    let arrived = run_until_arrived(&mut engine, &[a], 8000, |engine| {
+        out += 1;
+        queued |= engine
+            .world()
+            .get::<NavGroupRoute>(b)
+            .unwrap()
+            .is_some_and(|r| r.status == GroupRouteStatus::Queued);
+    });
+    assert!(queued, "b queues behind a");
+    assert!(arrived, "{:?}", route(&engine, a));
+    let members = members_of(&mut engine, a);
+    let settled = |engine: &Engine| {
+        members.iter().all(|&m| {
+            let s = slot(engine, m);
+            s.status == SlotStatus::InSlot && planar(position(engine, m), s.at) <= 1.0
+        })
+    };
+    while !settled(&engine) {
+        engine.advance_live();
+        out += 1;
+        assert!(out < 8000, "a's column settles");
+    }
+    // Measured: 620 ticks; 909 when B's members do not give way.
+    assert!(
+        out <= 760,
+        "a's column settles {out} ticks after b appeared"
+    );
+}
+
+/// B's last member is knocked across the river and cannot walk (speed 0) while B queues for A: its
+/// rejoin makes no progress, yet it is never planned again while B yields to A, nor in the first
+/// stall window after.
+#[test]
+fn a_member_yielding_to_the_holders_column_never_takes_the_stall_replan() {
+    const STALL_TICKS: usize = 120; // 2 s at 60 Hz
+    let (mut engine, a, b) = holders_column_and_queue();
+    // A slower holder keeps B queued for longer than the stall window.
+    engine
+        .world_mut()
+        .get_mut::<NavGroup>(a)
+        .unwrap()
+        .unwrap()
+        .speed = 1.5;
+    let knocked = *members_of(&mut engine, b).last().unwrap();
+    let half_cell = 0.5 * nav(&engine).grid().unwrap().params().cell_size;
+    let mut ticks = 0;
+    while !has_route(&engine, b) || status(&engine, b) != GroupRouteStatus::Queued {
+        engine.advance_live();
+        ticks += 1;
+        assert!(ticks < 4000, "b queues");
+    }
+    teleport(&mut engine, knocked, [8.0, 0.0, 44.0]);
+    engine
+        .world_mut()
+        .get_mut::<NavAgent>(knocked)
+        .unwrap()
+        .unwrap()
+        .speed = 0.0;
+    // A stall replan keeps the goal's cell and plans the rejoin again: a new route, or the same one
+    // with its progress window restarted although the member has not moved.
+    let cell =
+        |engine: &Engine, p: Option<[f32; 3]>| p.and_then(|p| nav(engine).grid()?.cell_of(p));
+    let replanned = |engine: &Engine, was: &FormationSlot, now: &FormationSlot| {
+        let window_restarted = was.stall.is_some_and(|w| {
+            now.stall != Some(w) && planar(position(engine, knocked), w.at) <= half_cell
+        });
+        was.status == SlotStatus::Rejoining
+            && cell(engine, was.rejoin_goal) == cell(engine, now.rejoin_goal)
+            && (now.rejoin != was.rejoin || window_restarted)
+    };
+    let mut was = slot(&engine, knocked);
+    let (mut yielding, mut after) = (0, 0);
+    while after < STALL_TICKS {
+        engine.advance_live();
+        let now = slot(&engine, knocked);
+        assert!(
+            !replanned(&engine, &was, &now),
+            "replanned: {was:?} -> {now:?}"
+        );
+        if after == 0 && status(&engine, b) == GroupRouteStatus::Queued {
+            yielding += usize::from(now.status == SlotStatus::Rejoining);
+        } else {
+            after += 1;
+        }
+        was = now;
+        assert!(yielding + after < 8000, "b stops queueing");
+    }
+    assert!(
+        yielding > STALL_TICKS,
+        "the member rejoins {yielding} ticks while b queues"
+    );
+}
+
+use ludion_engine::NavSteering;
+
+#[test]
+fn a_rejoin_pushed_off_its_leg_at_a_corner_reaches_its_slot() {
+    // A box over x 10..20, z 0..20: its north-west corner is (10, 20).
+    let mut engine = engine_with(&[floor(), wall(10.0, 0.0, 20.0, 20.0)]);
+    let world = engine.world_mut();
+    let unit = world.spawn();
+    world
+        .insert(
+            unit,
+            Transform {
+                translation: [13.0, 0.0, 26.0],
+                ..Transform::default()
+            },
+        )
+        .unwrap();
+    world.insert(unit, Group::default()).unwrap();
+    world.insert(unit, crate::formation::block(1)).unwrap();
+    let m = world.spawn();
+    world
+        .insert(
+            m,
+            Transform {
+                translation: [9.5, 0.0, 16.5],
+                ..Transform::default()
+            },
+        )
+        .unwrap();
+    world
+        .insert(
+            m,
+            GroupMember {
+                group: Some(unit),
+                role: 0,
+            },
+        )
+        .unwrap();
+    world.insert(m, member_agent(2.0)).unwrap();
+    let mut ticks = 0;
+    while engine
+        .world()
+        .get::<FormationSlot>(m)
+        .unwrap()
+        .is_none_or(|s| s.status != SlotStatus::Rejoining)
+    {
+        engine.advance_live();
+        ticks += 1;
+        assert!(
+            ticks < 20,
+            "{:?}",
+            engine.world().get::<FormationSlot>(m).unwrap()
+        );
+    }
+    // The rejoin of the scenario's stall: from the member's node centre, a string-pulled leg to a
+    // waypoint one column east and past the corner; avoidance has pushed the member 0.45 m east.
+    let at = slot(&engine, m).at;
+    let leg = [[9.5, 0.0, 16.5], [10.5, 0.0, 24.5], at];
+    {
+        let grid = nav(&engine).grid().unwrap();
+        assert!(
+            ludion_nav::walkable_line(grid, leg[0], leg[1]),
+            "the leg is walkable from the node centre"
+        );
+        assert!(
+            !ludion_nav::walkable_line(grid, [9.95, 0.0, 16.5], leg[1]),
+            "but not from the pushed member"
+        );
+    }
+    let s = engine
+        .world_mut()
+        .get_mut::<FormationSlot>(m)
+        .unwrap()
+        .unwrap();
+    s.rejoin = leg.to_vec();
+    s.rejoin_index = 1;
+    s.rejoin_goal = Some(at);
+    teleport(&mut engine, m, [9.95, 0.0, 16.5]);
+    let mut still = 0;
+    for _ in 0..600 {
+        engine.advance_live();
+        let v = engine
+            .world()
+            .get::<NavSteering>(m)
+            .unwrap()
+            .unwrap()
+            .velocity;
+        if slot(&engine, m).status == SlotStatus::Rejoining && v == [0.0; 3] {
+            still += 1;
+            // The seek fallback keeps it walking; without it, it stands until the stall replan.
+            assert!(still <= 2, "stood {still} ticks while rejoining");
+        } else {
+            still = 0;
+        }
+        if slot(&engine, m).status == SlotStatus::InSlot {
+            return;
+        }
+    }
+    panic!(
+        "not in its slot: {:?} at {:?}",
+        slot(&engine, m),
+        position(&engine, m)
+    );
+}
+
+/// `REJOIN_STALL_S` (2 s) at the 60 Hz tick.
+const STALL_TICKS: u64 = 120;
+
+#[test]
+fn a_rejoin_whose_leg_is_walled_off_replans_after_the_stall_timeout() {
+    let mut engine = knocked_unit();
+    let knocked = loop {
+        engine.advance_live();
+        if let Some(k) = engine
+            .world_mut()
+            .query_ids::<(&FormationSlot,)>()
+            .find(|(_, (s,))| s.status == SlotStatus::Rejoining)
+            .map(|(id, _)| id)
+        {
+            break k;
+        }
+    };
+    for _ in 0..10 {
+        engine.advance_live();
+    }
+    // A wall across the current leg, 2 m ahead of the member.
+    let walled = slot(&engine, knocked);
+    let p = position(&engine, knocked);
+    let to = walled.rejoin[walled.rejoin_index as usize];
+    let d = planar(p, to);
+    let ahead = [
+        p[0] + (to[0] - p[0]) / d * 2.5,
+        1.0,
+        p[2] + (to[2] - p[2]) / d * 2.5,
+    ];
+    spawn_static(engine.world_mut(), ahead, [2.0, 1.0, 2.0]);
+    let mut stopped: Option<u64> = None;
+    let mut replanned = false;
+    for t in 0..1500u64 {
+        engine.advance_live();
+        let s = slot(&engine, knocked);
+        let v = engine
+            .world()
+            .get::<NavSteering>(knocked)
+            .unwrap()
+            .unwrap()
+            .velocity;
+        if !replanned && s.rejoin != walled.rejoin {
+            let since = stopped.expect("the member stopped before replanning");
+            assert!(
+                t - since <= STALL_TICKS + 5,
+                "replanned {} ticks after stopping",
+                t - since
+            );
+            replanned = true;
+        }
+        if !replanned {
+            if v == [0.0; 3] {
+                stopped.get_or_insert(t);
+            } else {
+                stopped = None;
+            }
+        }
+        if replanned && s.status == SlotStatus::InSlot {
+            return;
+        }
+    }
+    panic!(
+        "replanned {replanned}, not in its slot: {:?}",
+        slot(&engine, knocked)
     );
 }
 
@@ -2561,7 +3179,8 @@ fn a_stale_rejoin_under_a_dropped_blocker_is_replaced_by_an_escape() {
         [51.0, 0.5, 0.5 * (z0 + z1)],
         [13.0, 1.5, 0.5 * (z1 - z0)],
     );
-    let beyond = |q: [f32; 3]| if south { q[2] < near } else { q[2] > near };
+    // The closure lies east of the wall: west of it, the member is on its way home.
+    let beyond = |q: [f32; 3]| q[0] > 38.0 && if south { q[2] < near } else { q[2] > near };
     let mut escaped = None;
     for tick in 0..900 {
         engine.advance_live();
@@ -2579,6 +3198,11 @@ fn a_stale_rejoin_under_a_dropped_blocker_is_replaced_by_an_escape() {
             escaped = Some(q);
         }
     }
+    assert_eq!(
+        slot(&engine, knocked).status,
+        SlotStatus::InSlot,
+        "it reaches its slot round the other end of the wall"
+    );
     let escaped = escaped.expect("the member walked off the closure");
     assert!(!beyond(escaped), "it escaped to the near side: {escaped:?}");
     assert_eq!(

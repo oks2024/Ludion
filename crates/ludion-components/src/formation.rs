@@ -159,6 +159,20 @@ pub struct FormationSlot {
     pub rejoin_index: u32,
     /// The slot point the current rejoin route (or strand) was planned for; `None` when neither.
     pub rejoin_goal: Option<[f32; 3]>,
+    /// A kept rejoin's progress window; `None` when not rejoining.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stall: Option<RejoinStall>,
+}
+
+/// Where a rejoining member stood when its progress window began, and the gameplay frame then.
+/// Engine-written: a rejoin with no half-cell progress for two seconds is planned again.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Default)]
+#[serde(default)]
+pub struct RejoinStall {
+    /// The member's position when the window began.
+    pub at: [f32; 3],
+    /// The gameplay frame the window began.
+    pub since: u64,
 }
 
 /// Where a member stands relative to its [`FormationSlot`].

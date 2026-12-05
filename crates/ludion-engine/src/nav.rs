@@ -28,8 +28,9 @@
 use ludion_ai::GroupMember;
 use ludion_components::nav_route::{NavGoal, NavReplan, NavRoute, NavRouteStatus};
 use ludion_components::{
-    FormationSlot, NavAgent, NavBlocker, NavBlockerMode, NavBlockerShape, NavGroup, NavGroupRoute,
-    NavLink, NavObstacle, NavObstacleState, NavSteering, SlotStatus,
+    FormationSlot, GroupRouteStatus, NavAgent, NavBlocker, NavBlockerMode, NavBlockerShape,
+    NavGroup, NavGroupRoute, NavLink, NavObstacle, NavObstacleState, NavSteering, RejoinStall,
+    SlotStatus,
 };
 use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
@@ -2018,6 +2019,63 @@ fn unit_trails(world: &mut World) -> Vec<UnitTrail> {
     out
 }
 
+/// Sorted `(queued, holder)` unit pairs: both of one `side`, the first `queued`, the second holding
+/// a span the first also records. The queued unit's members give way to the holder's.
+fn yield_pairs(world: &mut World) -> Vec<(EntityId, EntityId)> {
+    let units: Vec<YieldUnit> = world
+        .query_ids::<(&NavGroupRoute, &NavGroup)>()
+        .map(|(unit, (route, group))| {
+            let records = route.chokepoints.iter().map(|r| r.id).collect();
+            let holds = route
+                .chokepoints
+                .iter()
+                .filter(|r| crate::nav_group::held(route, r))
+                .map(|r| r.id)
+                .collect();
+            let queued = route.status == GroupRouteStatus::Queued;
+            let key = route
+                .chokepoints
+                .iter()
+                .filter_map(|r| r.queued_since)
+                .min()
+                .unwrap_or(u64::MAX);
+            (unit, group.side, queued, key, records, holds)
+        })
+        .collect();
+    pairs_from(&units)
+}
+
+/// Per unit: its id, side, whether it is queued, its oldest `queued_since` (`u64::MAX` when none),
+/// the spans it records and the spans it holds.
+type YieldUnit = (EntityId, u32, bool, u64, Vec<[f32; 3]>, Vec<[f32; 3]>);
+
+/// [`yield_pairs`] over plain unit rows. When two units would yield to each other, only the later
+/// one (by the lock pass's chain-key order: oldest stamp, then unit id) yields.
+fn pairs_from(units: &[YieldUnit]) -> Vec<(EntityId, EntityId)> {
+    let mut out = Vec::new();
+    for (queued, side, is_queued, _, records, _) in units {
+        if !is_queued {
+            continue;
+        }
+        for (holder, other_side, _, _, _, holds) in units {
+            if holder != queued && other_side == side && holds.iter().any(|h| records.contains(h)) {
+                out.push((*queued, *holder));
+            }
+        }
+    }
+    out.sort_unstable();
+    let key = |unit: EntityId| {
+        units
+            .iter()
+            .find(|u| u.0 == unit)
+            .map(|u| (u.3, unit))
+            .expect("a pair names known units")
+    };
+    let mutual = out.clone();
+    out.retain(|&(q, h)| !(mutual.binary_search(&(h, q)).is_ok() && key(q) < key(h)));
+    out
+}
+
 /// The sizes a member's rejoin route plans with: `sector_cells` and `group_window_sectors`.
 #[derive(Clone, Copy)]
 struct RejoinSizes {
@@ -2025,7 +2083,16 @@ struct RejoinSizes {
     window_sectors: u32,
     /// The most nodes an escape off a blocked node visits: `(2 · chokepoint_width / cell_size)²`.
     escape_nodes: usize,
+    /// The gameplay frame this tick.
+    now: u64,
+    /// [`REJOIN_STALL_S`] in ticks; 0 disables the stall replan.
+    stall_ticks: u64,
 }
+
+/// A kept rejoin with no half-cell progress for this long is planned again. Half a cell in 2 s is
+/// 0.25 m/s, far below any walking member's speed; give-way pauses in avoidance last well under it;
+/// a false positive costs one budgeted replan. A liveness timeout, not a tunable.
+const REJOIN_STALL_S: f32 = 2.0;
 
 /// The node of column `(i, j)` (when on the grid) whose floor is within `max_step` of height `y`,
 /// the lowest such.
@@ -2183,13 +2250,16 @@ fn escape_path(grid: &NavGrid, from: NodeId, cap: usize) -> Option<Vec<NodeId>> 
 /// The serial plan phase for one walking formation member (`steer.slot` is `Some`): picks its
 /// [`MemberMode`] from hashed state and the current grid, planning a rejoin route while the per-tick
 /// `budget` lasts. A member of a unit with a `trail` rejoins the trail point ahead of it; any other
-/// rejoins its slot. Returns the member when it has just become stranded.
+/// rejoins its slot. A member whose unit is `yielding` to a span's holder keeps no stall window, so
+/// it never takes the stall replan. Returns the member when it has just become stranded.
+#[allow(clippy::too_many_arguments)]
 fn member_plan(
     grid: &NavGrid,
     table: &LinkTable,
     coarse: Option<&mut Coarse>,
     trail: Option<&UnitTrail>,
     sizes: RejoinSizes,
+    yielding: bool,
     steer: &mut Steer,
     budget: &mut u32,
 ) -> Option<Stranded> {
@@ -2219,6 +2289,7 @@ fn member_plan(
                 slot.rejoin = rejoin;
                 slot.rejoin_index = 1;
                 slot.rejoin_goal = Some(escape);
+                slot.stall = None;
                 steer.slot_write = true;
             }
             steer.member = MemberMode::Rejoin;
@@ -2254,6 +2325,7 @@ fn member_plan(
         }
         None => slot.at,
     };
+    // The same-cell check is the staleness rule: a rejoin planned for another cell is planned again.
     let same_goal = slot
         .rejoin_goal
         .is_some_and(|g| grid.cell_of(g) == grid.cell_of(target));
@@ -2261,8 +2333,42 @@ fn member_plan(
         && same_goal
         && (slot.rejoin_index as usize) < slot.rejoin.len()
     {
-        steer.member = MemberMode::Rejoin;
-        return None;
+        let moved = |at: [f32; 3]| {
+            let (dx, dz) = (pos[0] - at[0], pos[2] - at[2]);
+            sqrt(dx * dx + dz * dz) > 0.5 * grid.params().cell_size
+        };
+        // A member giving way to a span's holder has no window: one opens when the yield ends.
+        if yielding {
+            if slot.stall.take().is_some() {
+                steer.slot_write = true;
+            }
+            steer.member = MemberMode::Rejoin;
+            return None;
+        }
+        match slot.stall {
+            Some(stall)
+                if !moved(stall.at)
+                    && sizes.stall_ticks > 0
+                    && sizes.now.saturating_sub(stall.since) >= sizes.stall_ticks =>
+            {
+                // No progress for the whole window: plan afresh from here.
+                clear_rejoin(slot);
+                steer.slot_write = true;
+            }
+            Some(stall) if !moved(stall.at) => {
+                steer.member = MemberMode::Rejoin;
+                return None;
+            }
+            _ => {
+                slot.stall = Some(RejoinStall {
+                    at: pos,
+                    since: sizes.now,
+                });
+                steer.slot_write = true;
+                steer.member = MemberMode::Rejoin;
+                return None;
+            }
+        }
     }
     steer.member = MemberMode::Stand;
     if slot.status == SlotStatus::Stranded && same_goal {
@@ -2292,6 +2398,7 @@ fn member_plan(
     };
     steer.slot_write = true;
     slot.rejoin_goal = Some(target);
+    slot.stall = None;
     if let Some(points) = points {
         slot.status = SlotStatus::Rejoining;
         slot.rejoin_index = 1.min(points.len().saturating_sub(1)) as u32;
@@ -2313,6 +2420,7 @@ fn clear_rejoin(slot: &mut FormationSlot) {
     slot.rejoin.clear();
     slot.rejoin_index = 0;
     slot.rejoin_goal = None;
+    slot.stall = None;
 }
 
 /// The trail vertex ahead of `pos` and `pos`'s planar distance to the trail: `pos` projects onto the
@@ -2439,7 +2547,8 @@ fn trail_rejoin(
 /// directly while the straight line to it is walkable; otherwise it walks one rejoin route to the slot
 /// (`FormationSlot.rejoin`, planned under the same `max_path_requests_per_tick` budget, status `rejoining`)
 /// and, when none exists without a link or blocker, stands `stranded` and reports `L4404` once per strand,
-/// planning again only when the slot moves to another cell. A member standing on a node a
+/// planning again only when the slot moves to another cell; a rejoin that makes no half-cell progress
+/// for 2 s is planned again. A member standing on a node a
 /// `NavBlocker` blocks first walks to the nearest unblocked node (`rejoining`, no path budget; a
 /// bounded search over neighbouring floor), then plans as usual; with none near it stands `stranded`. A member of a unit with a `NavGroup` route
 /// rejoins the unit's trail instead: within `rejoin_distance` of the trail with a walkable line to the
@@ -2538,10 +2647,10 @@ pub fn nav_steer(world: &mut World, ctx: &SystemCtx) {
         .then(|| ctx.frame.as_u64());
     let mut plan_logs: Vec<NavPlanLog> = Vec::new();
     let mut stranded: Vec<Stranded> = Vec::new();
-    let trails = if steers.iter().any(|s| s.unit.is_some()) {
-        unit_trails(world)
+    let (trails, yields) = if steers.iter().any(|s| s.unit.is_some()) {
+        (unit_trails(world), yield_pairs(world))
     } else {
-        Vec::new()
+        (Vec::new(), Vec::new())
     };
     let mut nav = world.remove_resource::<Nav>();
     if let Some(nav) = nav.as_mut() {
@@ -2551,6 +2660,12 @@ pub fn nav_steer(world: &mut World, ctx: &SystemCtx) {
             sector_cells: nav.config.sector_cells,
             window_sectors: nav.config.group_window_sectors,
             escape_nodes: (escape_side * escape_side) as usize,
+            now: ctx.game_frame.as_u64(),
+            stall_ticks: if ctx.dt > 0.0 {
+                (REJOIN_STALL_S / ctx.dt).round() as u64
+            } else {
+                0
+            },
         };
         // Goal routes take the budget first, so member rejoins never starve them.
         for steer in steers.iter_mut().filter(|s| !s.agent.flying) {
@@ -2581,12 +2696,16 @@ pub fn nav_steer(world: &mut World, ctx: &SystemCtx) {
                         .ok()
                         .map(|i| &trails[i])
                 });
+                let yielding = steer
+                    .unit
+                    .is_some_and(|u| yields.binary_search_by_key(&u, |p| p.0).is_ok());
                 stranded.extend(member_plan(
                     grid,
                     table,
                     coarse,
                     trail,
                     sizes,
+                    yielding,
                     steer,
                     &mut budget,
                 ));
@@ -2686,6 +2805,7 @@ pub fn nav_steer(world: &mut World, ctx: &SystemCtx) {
                     view,
                     index,
                     avoid_table.as_ref(),
+                    &yields,
                     &mut scratch,
                     &mut avoid_scratch,
                 )
@@ -2887,6 +3007,7 @@ fn write_slot(world: &mut World, steer: &mut Steer, rejoin_index: Option<u32>) {
         out.rejoin.clone_from(&slot.rejoin);
         out.rejoin_index = slot.rejoin_index;
         out.rejoin_goal = slot.rejoin_goal;
+        out.stall = slot.stall;
     }
 }
 
@@ -2930,10 +3051,27 @@ fn update_obstacles(world: &mut World, ctx: &SystemCtx) -> Vec<ObstacleBody> {
     out
 }
 
-/// The share of the avoidance `me` takes toward `body`: within one unit, an unassigned member gives
-/// way fully to a slotted mate and a settled member to a transiting mate (each ignored by the other);
-/// otherwise the higher priority keeps its course.
-fn responsibility(me: Option<Mate>, priority: u32, body: &AvoidBody) -> f32 {
+/// The share of the avoidance `me` takes toward `body`: a member of a queued unit gives way fully to
+/// a member of a unit holding a span it waits for (`yields`, from [`yield_pairs`]), whatever either
+/// member's role, unassigned included, and is ignored by it; within one unit, an unassigned member
+/// gives way fully to a slotted mate and a settled member to a transiting mate (each ignored by the
+/// other); otherwise the higher priority keeps its course.
+fn responsibility(
+    me: Option<Mate>,
+    priority: u32,
+    body: &AvoidBody,
+    yields: &[(EntityId, EntityId)],
+) -> f32 {
+    if let (Some(me), Some(other)) = (me, body.mate)
+        && me.unit != other.unit
+    {
+        if yields.binary_search(&(me.unit, other.unit)).is_ok() {
+            return 1.0;
+        }
+        if yields.binary_search(&(other.unit, me.unit)).is_ok() {
+            return 0.0;
+        }
+    }
     if let (Some(me), Some(other)) = (me, body.mate)
         && me.unit == other.unit
     {
@@ -2959,6 +3097,7 @@ fn steer_one(
     view: Option<&ClassView>,
     index: &Index3d,
     avoid: Option<&AvoidTable>,
+    yields: &[(EntityId, EntityId)],
     scratch: &mut Vec<Neighbor>,
     avoid_scratch: &mut AvoidScratch,
 ) -> SteerOut {
@@ -3033,7 +3172,7 @@ fn steer_one(
             if (n.center[1] - pos[1]).abs() > height {
                 continue;
             }
-            let responsibility = responsibility(steer.mate, avoidance.priority, body);
+            let responsibility = responsibility(steer.mate, avoidance.priority, body, yields);
             avoid_scratch.neighbors.push(AvoidNeighbor {
                 position: [n.center[0], n.center[2]],
                 velocity: body.velocity,
@@ -3153,6 +3292,7 @@ fn seek_member(
         };
         walkable.then_some([dir[0] * agent.speed, 0.0, dir[1] * agent.speed])
     };
+    let here = grid.node_at(pos).map(|n| grid.node_pos(n));
     match steer.member {
         MemberMode::Stand => ([0.0; 3], None),
         // The plan phase found the line to `at` walkable; when the one-cell check toward `at` still
@@ -3183,9 +3323,24 @@ fn seek_member(
             }
             // Past the last waypoint the member heads for the slot itself; the next tick goes direct.
             let target = slot.rejoin.get(at).copied().unwrap_or(slot.at);
-            (seek(target).unwrap_or([0.0; 3]), Some(at as u32))
+            // Avoidance can push a member off a leg string-pulled from a node centre, so its one-cell
+            // check fails at a corner: it steps back to its node centre, then the previous waypoint.
+            let velocity = seek(target)
+                .or_else(|| (!escaping).then(|| here.and_then(seek)).flatten())
+                .or_else(|| {
+                    (!escaping && at > 0)
+                        .then(|| slot.rejoin.get(at - 1).copied().and_then(seek))
+                        .flatten()
+                })
+                .unwrap_or([0.0; 3]);
+            (velocity, Some(at as u32))
         }
-        MemberMode::Trail => (seek(steer.trail_target).unwrap_or([0.0; 3]), None),
+        MemberMode::Trail => (
+            seek(steer.trail_target)
+                .or_else(|| here.and_then(seek))
+                .unwrap_or([0.0; 3]),
+            None,
+        ),
     }
 }
 
@@ -3766,8 +3921,33 @@ pub(crate) fn debug_present(world: &World) -> Vec<&'static str> {
 
 #[cfg(test)]
 mod tests {
-    use super::{AvoidBody, Mate, MateRole, responsibility};
+    use super::{AvoidBody, Mate, MateRole, pairs_from, responsibility};
     use ludion_core::ids::EntityId;
+
+    #[test]
+    fn of_two_units_yielding_to_each_other_only_the_later_yields() {
+        let (a, b) = (EntityId::new(1, 0), EntityId::new(2, 0));
+        let (s, t) = ([1.0, 0.0, 1.0], [2.0, 0.0, 2.0]);
+        // Both queued; A holds S and records T, B holds T and records S.
+        let rows = |key_a, key_b| {
+            vec![
+                (a, 0, true, key_a, vec![s, t], vec![s]),
+                (b, 0, true, key_b, vec![s, t], vec![t]),
+            ]
+        };
+        assert_eq!(pairs_from(&rows(5, 9)), vec![(b, a)], "b is later");
+        assert_eq!(pairs_from(&rows(9, 5)), vec![(a, b)], "a is later");
+        assert_eq!(
+            pairs_from(&rows(7, 7)),
+            vec![(b, a)],
+            "equal stamps: the higher id is later"
+        );
+        assert_eq!(
+            pairs_from(&rows(u64::MAX, 3)),
+            vec![(a, b)],
+            "no stamp is latest"
+        );
+    }
 
     fn mate(unit: u32, settled: bool) -> Option<Mate> {
         role(
@@ -3800,33 +3980,33 @@ mod tests {
     #[test]
     fn a_settled_member_gives_way_to_a_transiting_mate_and_every_other_pair_uses_priority() {
         assert_eq!(
-            responsibility(mate(1, true), 0, &body(mate(1, false), 0)),
+            responsibility(mate(1, true), 0, &body(mate(1, false), 0), &[]),
             1.0
         );
         assert_eq!(
-            responsibility(mate(1, false), 0, &body(mate(1, true), 0)),
+            responsibility(mate(1, false), 0, &body(mate(1, true), 0), &[]),
             0.0
         );
         assert_eq!(
-            responsibility(mate(1, true), 0, &body(mate(1, true), 0)),
+            responsibility(mate(1, true), 0, &body(mate(1, true), 0), &[]),
             0.5
         );
         assert_eq!(
-            responsibility(mate(1, false), 0, &body(mate(1, false), 0)),
+            responsibility(mate(1, false), 0, &body(mate(1, false), 0), &[]),
             0.5
         );
         assert_eq!(
-            responsibility(mate(1, true), 0, &body(mate(2, false), 0)),
+            responsibility(mate(1, true), 0, &body(mate(2, false), 0), &[]),
             0.5
         );
         assert_eq!(
-            responsibility(mate(1, false), 0, &body(mate(2, true), 0)),
+            responsibility(mate(1, false), 0, &body(mate(2, true), 0), &[]),
             0.5
         );
-        assert_eq!(responsibility(None, 0, &body(mate(1, false), 0)), 0.5);
-        assert_eq!(responsibility(None, 0, &body(None, 1)), 1.0);
-        assert_eq!(responsibility(None, 1, &body(None, 0)), 0.0);
-        assert_eq!(responsibility(mate(1, false), 1, &body(None, 0)), 0.0);
+        assert_eq!(responsibility(None, 0, &body(mate(1, false), 0), &[]), 0.5);
+        assert_eq!(responsibility(None, 0, &body(None, 1), &[]), 1.0);
+        assert_eq!(responsibility(None, 1, &body(None, 0), &[]), 0.0);
+        assert_eq!(responsibility(mate(1, false), 1, &body(None, 0), &[]), 0.0);
     }
 
     #[test]
@@ -3834,29 +4014,77 @@ mod tests {
         let unassigned = role(1, MateRole::Unassigned);
         for slotted in [MateRole::Settled, MateRole::Transit, MateRole::Stranded] {
             assert_eq!(
-                responsibility(unassigned, 0, &body(role(1, slotted), 0)),
+                responsibility(unassigned, 0, &body(role(1, slotted), 0), &[]),
                 1.0
             );
             assert_eq!(
-                responsibility(role(1, slotted), 0, &body(unassigned, 0)),
+                responsibility(role(1, slotted), 0, &body(unassigned, 0), &[]),
                 0.0
             );
             assert_eq!(
-                responsibility(unassigned, 0, &body(role(2, slotted), 0)),
+                responsibility(unassigned, 0, &body(role(2, slotted), 0), &[]),
                 0.5
             );
             assert_eq!(
-                responsibility(role(2, slotted), 0, &body(unassigned, 0)),
+                responsibility(role(2, slotted), 0, &body(unassigned, 0), &[]),
                 0.5
             );
         }
-        assert_eq!(responsibility(unassigned, 0, &body(unassigned, 0)), 0.5);
-        assert_eq!(responsibility(unassigned, 0, &body(None, 1)), 1.0);
-        assert_eq!(responsibility(unassigned, 1, &body(None, 0)), 0.0);
-        assert_eq!(responsibility(None, 0, &body(unassigned, 0)), 0.5);
         assert_eq!(
-            responsibility(role(1, MateRole::Stranded), 0, &body(mate(1, true), 0)),
+            responsibility(unassigned, 0, &body(unassigned, 0), &[]),
             0.5
+        );
+        assert_eq!(responsibility(unassigned, 0, &body(None, 1), &[]), 1.0);
+        assert_eq!(responsibility(unassigned, 1, &body(None, 0), &[]), 0.0);
+        assert_eq!(responsibility(None, 0, &body(unassigned, 0), &[]), 0.5);
+        assert_eq!(
+            responsibility(role(1, MateRole::Stranded), 0, &body(mate(1, true), 0), &[]),
+            0.5
+        );
+    }
+
+    #[test]
+    fn a_queued_member_gives_way_to_a_holder_of_its_span() {
+        let (queued, holder) = (EntityId::new(1, 0), EntityId::new(2, 0));
+        let yields = [(queued, holder)];
+        for (mine, theirs) in [(true, false), (false, true), (true, true), (false, false)] {
+            assert_eq!(
+                responsibility(mate(1, mine), 0, &body(mate(2, theirs), 1), &yields),
+                1.0,
+                "the queued member yields fully"
+            );
+            assert_eq!(
+                responsibility(mate(2, theirs), 1, &body(mate(1, mine), 0), &yields),
+                0.0,
+                "the holder's member ignores it"
+            );
+        }
+        let unassigned = role(1, MateRole::Unassigned);
+        assert_eq!(
+            responsibility(unassigned, 0, &body(mate(2, true), 0), &yields),
+            1.0
+        );
+        assert_eq!(
+            responsibility(mate(2, true), 0, &body(unassigned, 0), &yields),
+            0.0
+        );
+        // Units not paired keep plain priority, both ways round.
+        assert_eq!(
+            responsibility(mate(3, true), 0, &body(mate(2, false), 0), &yields),
+            0.5
+        );
+        assert_eq!(
+            responsibility(mate(2, false), 0, &body(mate(3, true), 1), &yields),
+            1.0
+        );
+        // Mates of one unit keep decision 27.
+        assert_eq!(
+            responsibility(mate(1, true), 0, &body(mate(1, false), 0), &yields),
+            1.0
+        );
+        assert_eq!(
+            responsibility(mate(1, false), 0, &body(mate(1, true), 0), &yields),
+            0.0
         );
     }
 }

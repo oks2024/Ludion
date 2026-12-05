@@ -87,6 +87,7 @@ up to `MAX_SLOTS` (256); a custom layout has exactly its list's slots.
 | `at` | the slot's world point this tick; the member's own position when `unassigned` |
 | `status` | below |
 | `rejoin`, `rejoin_index`, `rejoin_goal` | the rejoin route's waypoints, the next one, and the slot point it was planned for |
+| `stall` | a kept rejoin's progress window (`at`, `since`); absent when not rejoining. Engine-written |
 
 | `status` | Meaning |
 | --- | --- |
@@ -124,9 +125,10 @@ holding a value the engine never writes is `L1772`.
 - **Engaged members.** A member with a `NavGoal` is steered by its goal, not its slot; it keeps the
   slot, which is reserved rather than a gap. Remove the goal and it walks back.
 - **Steering.** `nav_steer` seeks `FormationSlot.at` directly while the straight line is walkable;
-  members never build a flow field. Each seek must pass a one-cell walk on the class grid, or it is
-  zeroed. A blocked line plans one rejoin route under `NavConfig.max_path_requests_per_tick`
-  (`rejoining`); with none, the member stands `stranded` and reports `L4404` once per strand,
+  members never build a flow field. Each seek must pass a one-cell walk on the class grid, or it
+  steps toward its own node centre (then the previous rejoin waypoint) instead. A blocked line plans
+  one rejoin route under `NavConfig.max_path_requests_per_tick` (`rejoining`); a rejoin with no
+  half-cell progress for 2 s is planned again. With no route, the member stands `stranded` and reports `L4404` once per strand,
   planning again only when its slot moves to another cell. A flying member seeks `at` in 3D.
 - **Settled members give way.** With `NavAgent.avoidance`, a member `in_slot` takes the whole
   avoidance toward a unit-mate still on its way (`closing` or `rejoining`, no `NavGoal`),

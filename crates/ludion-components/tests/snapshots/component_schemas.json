@@ -4286,6 +4286,17 @@
         "minItems": 3,
         "maxItems": 3,
         "default": null
+      },
+      "stall": {
+        "description": "A kept rejoin's progress window; `None` when not rejoining.",
+        "anyOf": [
+          {
+            "$ref": "#/$defs/RejoinStall"
+          },
+          {
+            "type": "null"
+          }
+        ]
       }
     },
     "$defs": {
@@ -4323,6 +4334,34 @@
             "const": "unassigned"
           }
         ]
+      },
+      "RejoinStall": {
+        "description": "Where a rejoining member stood when its progress window began, and the gameplay frame then.\nEngine-written: a rejoin with no half-cell progress for two seconds is planned again.",
+        "type": "object",
+        "properties": {
+          "at": {
+            "description": "The member's position when the window began.",
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "float"
+            },
+            "minItems": 3,
+            "maxItems": 3,
+            "default": [
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          "since": {
+            "description": "The gameplay frame the window began.",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0,
+            "default": 0
+          }
+        }
       }
     }
   },

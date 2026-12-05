@@ -84,8 +84,8 @@ pub use audio::{
 pub use blend_clock::{BlendClock, LayerPhase};
 pub use formation::{
     Formation, FormationBlock, FormationCustom, FormationFill, FormationLayout, FormationSlot,
-    FormationSlotRecord, FormationState, FormationTurn, FormationWedge, SlotStatus, TurnMode,
-    register_formation_components,
+    FormationSlotRecord, FormationState, FormationTurn, FormationWedge, RejoinStall, SlotStatus,
+    TurnMode, register_formation_components,
 };
 pub use ground_marker_clip::{GroundMarkerClip, MAX_CLIP_BINS, MIN_CLIP_BINS};
 pub use ground_marker_profile::{MAX_OUTER_PROFILE, OuterProfile};
