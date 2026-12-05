@@ -87,6 +87,7 @@ it; start, `enter`/`exit` and events run every tick (an event is handled the tic
   `timer.expired_within(cx.ctx, cx.ticks_since_update())` sees a deadline that fell between two
   updates exactly once. `Timer::expired` and `Cooldown::ready` are level tests and never miss one.
 - `period_ticks: 0` loads and runs as 1, with the `L4125` warning on the agent's first dispatch.
+- `nav_steer` steers a rated agent at the same cadence; `ludion docs nav`.
 - `Mind.updated` (the tick of the last update) and `Mind.rated` (the tick it was first dispatched
   rated, until its first update) are written only while the agent has an `AiRate`, so an unrated
   world hashes as before. Describe shows no level: read the `AiRate` component.

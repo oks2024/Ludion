@@ -108,8 +108,11 @@ impl Default for AiRate {
 
 /// Whether a rated agent of entity `index` updates at `now`, given the tick of its last update:
 /// once per tick at most, on its phase tick, or as soon as `period` ticks have passed since the
-/// last one (a level change or a scaled clock can skip the phase tick).
-pub(crate) fn due(period: u32, index: u32, now: u64, updated: Option<u64>) -> bool {
+/// last one (a level change or a scaled clock can skip the phase tick). `period` 0 runs as 1.
+///
+/// The one cadence rule: `ai_tick` gates `update` callbacks with it and the engine's `nav_steer`
+/// gates a rated agent's steering with it, so a mind and its legs share the phase tick.
+pub fn due(period: u32, index: u32, now: u64, updated: Option<u64>) -> bool {
     let p = u64::from(period.max(1));
     updated != Some(now)
         && (now % p == u64::from(index) % p || updated.is_some_and(|u| now.saturating_sub(u) >= p))

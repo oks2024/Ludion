@@ -8117,7 +8117,7 @@
   "NavSteering": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "NavSteering",
-    "description": "The desired velocity `nav_steer` computed for a [`NavAgent`] this tick, in metres per second:\nthe seek toward its target plus separation. The game's mover reads it and moves the entity;\nnothing else applies it. Defaults to zero.\n\n```yaml\ncomponents:\n  NavSteering: {}\n```",
+    "description": "The desired velocity `nav_steer` computed for a [`NavAgent`] this tick, in metres per second:\nthe seek toward its target plus separation. The game's mover reads it and moves the entity;\nnothing else applies it. Defaults to zero. An agent with a non-`full` `AiRate` is steered only\non its cadence and coasts at its last velocity between steers.\n\n```yaml\ncomponents:\n  NavSteering: {}\n```",
     "type": "object",
     "properties": {
       "velocity": {
@@ -8129,6 +8129,15 @@
         },
         "minItems": 3,
         "maxItems": 3
+      },
+      "steered": {
+        "description": "The gameplay tick `nav_steer` last steered an agent with a non-`full` `AiRate`; `None`\notherwise.",
+        "type": [
+          "integer",
+          "null"
+        ],
+        "format": "uint64",
+        "minimum": 0
       }
     }
   },

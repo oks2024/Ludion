@@ -25,12 +25,12 @@
 //! the derived link table every call; routes plan across it, and a walker that reaches a link start stops
 //! with `NavRoute.status = at_link` until the game calls [`nav_link_done`]. The engine never moves the body.
 
-use ludion_ai::GroupMember;
+use ludion_ai::{AiLevel, AiRate, GroupMember, rate_due};
 use ludion_components::nav_route::{NavGoal, NavReplan, NavRoute, NavRouteStatus};
 use ludion_components::{
-    FormationSlot, GroupRouteStatus, NavAgent, NavBlocker, NavBlockerMode, NavBlockerShape,
-    NavGroup, NavGroupRoute, NavLink, NavObstacle, NavObstacleState, NavSteering, RejoinStall,
-    SlotStatus,
+    Formation, FormationSlot, GroupRouteStatus, NavAgent, NavBlocker, NavBlockerMode,
+    NavBlockerShape, NavGroup, NavGroupRoute, NavLink, NavObstacle, NavObstacleState, NavSteering,
+    RejoinStall, SlotStatus,
 };
 use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
@@ -1715,6 +1715,12 @@ struct Steer {
     mate: Option<Mate>,
     /// The trail point a `trail` member seeks.
     trail_target: [f32; 3],
+    /// The agent's `AiRate.period_ticks` when its steering is gated; `None` steers every tick.
+    gate: Option<u32>,
+    /// The stored `NavSteering.steered`: the gameplay tick of its last gated steer.
+    stamp: Option<u64>,
+    /// Whether the agent is planned and steered this tick; a gated agent off its phase coasts.
+    due: bool,
 }
 
 /// How a walking formation member steers this tick.
@@ -2593,6 +2599,12 @@ fn trail_rejoin(
 /// thread count. **Schedule it** `spatial3d_rebuild` → [`nav_update`] → `nav_steer` → the game's
 /// mover. An agent with no world pose is skipped. A no-op for a game with no [`NavAgent`].
 ///
+/// An agent whose `AiRate` is `reduced` or `group_only` is planned and steered only on its cadence
+/// (`ludion_ai::rate_due` over the gameplay tick, the rule `ai_tick` uses), or off-phase when its next
+/// point is within one period's travel; between steers it keeps its `NavSteering.velocity` and the
+/// gameplay tick of its last steer is stored in `NavSteering.steered`. Formation members and members
+/// of a `NavGroup` or `Formation` unit steer every tick whatever their rate.
+///
 /// # Example
 /// ```
 /// use ludion_engine::{Engine, NavConfig, nav_steer, nav_update};
@@ -2637,6 +2649,13 @@ pub fn nav_steer(world: &mut World, ctx: &SystemCtx) {
                 .as_ref()
                 .and_then(|_| world.get::<GroupMember>(entity).ok().flatten())
                 .and_then(|g| g.group);
+            let gate = world
+                .get::<AiRate>(entity)
+                .ok()
+                .flatten()
+                .filter(|rate| rate.level != AiLevel::Full && !steer_exempt(world, entity, &slot))
+                .map(|rate| rate.period_ticks);
+            let stored = world.get::<NavSteering>(entity).ok().flatten().copied();
             Some(Steer {
                 entity,
                 agent,
@@ -2646,11 +2665,7 @@ pub fn nav_steer(world: &mut World, ctx: &SystemCtx) {
                 goal: world.get::<NavGoal>(entity).ok().flatten().copied(),
                 route: world.get::<NavRoute>(entity).ok().flatten().cloned(),
                 route_write: RouteWrite::Keep,
-                velocity: world
-                    .get::<NavSteering>(entity)
-                    .ok()
-                    .flatten()
-                    .map_or([0.0; 3], |s| s.velocity),
+                velocity: stored.map_or([0.0; 3], |s| s.velocity),
                 radius,
                 slot,
                 member: MemberMode::Stand,
@@ -2658,6 +2673,9 @@ pub fn nav_steer(world: &mut World, ctx: &SystemCtx) {
                 unit,
                 mate: None,
                 trail_target: [0.0; 3],
+                gate,
+                stamp: stored.and_then(|s| s.steered),
+                due: true,
             })
         })
         .collect();
@@ -2668,6 +2686,16 @@ pub fn nav_steer(world: &mut World, ctx: &SystemCtx) {
     {
         steer.route = None;
         steer.route_write = RouteWrite::Remove;
+    }
+    let now = ctx.game_time.ticks();
+    let nav_ref = world.resource::<Nav>();
+    for steer in &mut steers {
+        if let Some(period) = steer.gate {
+            let grid = nav_ref.zip(steer.class).and_then(|(n, c)| n.grids.get(c));
+            steer.due = steer.stamp.is_none()
+                || rate_due(period, steer.entity.index(), now, steer.stamp)
+                || wake(steer, grid, period, ctx.dt);
+        }
     }
 
     let tick = world
@@ -2697,7 +2725,7 @@ pub fn nav_steer(world: &mut World, ctx: &SystemCtx) {
             },
         };
         // Goal routes take the budget first, so member rejoins never starve them.
-        for steer in steers.iter_mut().filter(|s| !s.agent.flying) {
+        for steer in steers.iter_mut().filter(|s| !s.agent.flying && s.due) {
             let (Some(class), Some(goal)) = (steer.class, steer.goal) else {
                 continue;
             };
@@ -2709,7 +2737,7 @@ pub fn nav_steer(world: &mut World, ctx: &SystemCtx) {
         }
         for steer in steers
             .iter_mut()
-            .filter(|s| !s.agent.flying && s.goal.is_none())
+            .filter(|s| !s.agent.flying && s.goal.is_none() && s.due)
         {
             let Some(class) = steer.class else {
                 continue;
@@ -2822,12 +2850,14 @@ pub fn nav_steer(world: &mut World, ctx: &SystemCtx) {
                 dt: ctx.dt.max(1e-4),
             }
         });
-    let chunks = par::par_map_chunks(&steers, STEER_CHUNK, |_, chunk| {
+    let due_ix: Vec<usize> = (0..steers.len()).filter(|&i| steers[i].due).collect();
+    let chunks = par::par_map_chunks(&due_ix, STEER_CHUNK, |_, chunk| {
         let mut scratch: Vec<Neighbor> = Vec::new();
         let mut avoid_scratch = AvoidScratch::default();
         chunk
             .iter()
-            .map(|steer| {
+            .map(|&i| {
+                let steer = &steers[i];
                 let view = steer.class.and_then(|c| views.get(c));
                 steer_one(
                     steer,
@@ -2842,12 +2872,24 @@ pub fn nav_steer(world: &mut World, ctx: &SystemCtx) {
             .collect::<Vec<SteerOut>>()
     });
 
-    for (steer, out) in steers.iter_mut().zip(chunks.into_iter().flatten()) {
+    let mut outs = due_ix
+        .into_iter()
+        .zip(chunks.into_iter().flatten())
+        .peekable();
+    for (i, steer) in steers.iter_mut().enumerate() {
+        let Some((_, out)) = outs.next_if(|(j, _)| *j == i) else {
+            write_route(world, steer, None);
+            continue;
+        };
         let velocity = out.velocity;
+        let steered = steer.gate.map(|_| now);
         match world.get_mut::<NavSteering>(steer.entity) {
-            Ok(Some(out)) => out.velocity = velocity,
+            Ok(Some(out)) => {
+                out.velocity = velocity;
+                out.steered = steered;
+            }
             _ => {
-                let _ = world.insert(steer.entity, NavSteering { velocity });
+                let _ = world.insert(steer.entity, NavSteering { velocity, steered });
             }
         }
         write_route(world, steer, out.advance);
@@ -3465,6 +3507,57 @@ fn seek_routed(
         [o[0] / d * agent.speed, 0.0, o[1] / d * agent.speed],
         advance,
     )
+}
+
+/// Whether a gated agent is exempt from its `AiRate`: a formation member, or a member of a movement unit
+/// (a live group entity with a `NavGroup` or `Formation`). Members are coupled every tick through
+/// slot status, rejoin stall timers and mate yields.
+fn steer_exempt(world: &World, entity: EntityId, slot: &Option<FormationSlot>) -> bool {
+    slot.is_some()
+        || world
+            .get::<GroupMember>(entity)
+            .ok()
+            .flatten()
+            .and_then(|m| m.group)
+            .is_some_and(|g| world.has::<NavGroup>(g) || world.has::<Formation>(g))
+}
+
+/// Whether an off-phase gated agent must steer anyway: its next point is within the distance it covers in
+/// one period (plus the arrive radius), so coasting could overshoot a corner or orbit its target. A goal
+/// walker wakes to plan at once when it has no route yet, its route is retrying, or its goal moved to
+/// another cell (`plan_reason`'s test, so a goal nudged within a cell every tick does not wake it).
+fn wake(steer: &Steer, grid: Option<&NavGrid>, period: u32, dt: f32) -> bool {
+    let agent = &steer.agent;
+    let reach = agent.arrive_radius + agent.speed * period.max(1) as f32 * dt;
+    let pos = steer.pos;
+    let next = if agent.flying {
+        steer
+            .goal
+            .map(|g| g.at)
+            .or(steer.slot.as_ref().map(|s| s.at))
+            .unwrap_or(agent.target)
+    } else if let Some(goal) = &steer.goal {
+        let Some(route) = &steer.route else {
+            return true;
+        };
+        let goal_moved = grid.is_some_and(|g| g.cell_of(goal.at) != g.cell_of(route.goal));
+        if route.status == NavRouteStatus::Planning || goal_moved {
+            return true;
+        }
+        if route.status != NavRouteStatus::Following {
+            return false;
+        }
+        let Some(last) = route.waypoints.len().checked_sub(1) else {
+            return false;
+        };
+        route.waypoints[(route.index as usize).min(last)]
+    } else {
+        agent.target
+    };
+    let dx = next[0] - pos[0];
+    let dy = if agent.flying { next[1] - pos[1] } else { 0.0 };
+    let dz = next[2] - pos[2];
+    dx * dx + dy * dy + dz * dz <= reach * reach
 }
 
 fn seek_flying(agent: &NavAgent, target: [f32; 3], pos: [f32; 3]) -> [f32; 3] {

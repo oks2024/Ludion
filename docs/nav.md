@@ -309,6 +309,22 @@ Two trace channels answer "what was this agent's route doing on tick N, and why 
 - Within a tick, `nav` lines (ascending entity) precede `nav_states` lines (ascending entity). Tracing
   is opt-in and moves no hash. `nav_path` queries from game code are not traced.
 
+## Update rates
+
+An agent with a `reduced` or `group_only` `AiRate` (`ludion docs ai`) is planned and steered on the
+same cadence as its mind: on its phase tick (`now % period_ticks == entity index % period_ticks`), or
+once `period_ticks` have passed since its last steer, and at once when newly gated (spawned or
+switched from `full`). In between it coasts at its last `NavSteering.velocity` and plans no route;
+neighbours still avoid it at that velocity. It also steers off-phase when its next point (route
+waypoint, target, or a flyer's goal) is within `arrive_radius + speed * period_ticks * dt`, so it
+turns corners and arrives, and when its route is retrying or its goal moved to another cell. When its
+goal is removed it coasts until its phase (or a wake). A gated agent whose goal tracks a moving
+target wakes on every cell change, so chasers steer at near full rate. `NavSteering.steered` holds the gameplay
+tick of its last steer (absent at `full` or without `AiRate`, so those worlds hash as before).
+Formation and group members steer every tick; a member cadence is a follow-up. A member here has a
+`FormationSlot` or a `GroupMember.group` with a `NavGroup` or `Formation`; a plain AI `Group` member
+is gated.
+
 ## Gotchas
 
 - A target whose cell has no node (within `agent_radius` of a wall, off the grid) gives walkers the

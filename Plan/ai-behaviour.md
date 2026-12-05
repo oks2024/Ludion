@@ -117,6 +117,30 @@
     `ai_tick` 0.633 ms/tick all `full` against 0.334 ms/tick for 500 `full` + 1,000 `reduced`
     (period 4) + 500 `group_only` in 20 squads (1.89×), and `ai_levels_step` alone 0.077 ms/tick
     over 2,000 agents and two heroes; the pinned figures are owed.
+21. **Steering follows the agent's `AiRate`.** `full` or absent steers every tick, unchanged;
+    `reduced` and `group_only` steer at `period_ticks` (a `group_only` body still needs legs; its
+    squad thinks for it, not its steering). Nav raises no `L4125`/`L4126` (those are `ai_tick`'s).
+    The clock and stagger are `ai_tick`'s: `ludion_ai::rate_due` over `ctx.game_time.ticks()`, one
+    rule in one place, so a goal set by a mind on its phase tick is steered that tick. The last
+    gated steer is stamped in `NavSteering.steered`, written only for gated agents (cleared back to
+    absent otherwise), so a world without `AiRate` hashes as before; the catch-up bounds the gap by
+    the period, and an unstamped gated agent (just spawned, or switched from `full`) steers at once.
+    Off-phase, a *turn wake* steers an agent whose next point (route waypoint while `following`, a
+    goal walker without a route, a flow walker's target, a flyer's goal/slot/target) is within
+    `arrive_radius + speed * period * dt`, so coasting never overshoots a corner or orbits the
+    arrive radius; a routed walker also wakes when its route is retrying or its goal moved to
+    another cell (`plan_reason`'s cell test, so a chased goal nudged within a cell does not wake it
+    every tick). Two reduced avoiders at period 8 pass head-on without an avoidance wake. Off-phase agents plan nothing (no path budget, no flow field) and keep their
+    velocity; they stay in the avoidance table at that velocity, so neighbours avoid them, though
+    they do not avoid back until their next steer. Formation and group members steer every tick; a
+    member cadence is a follow-up. Exempt: an agent with a `FormationSlot`, or whose
+    `GroupMember.group` is a live entity with a `NavGroup` or `Formation` (a plain AI `Group` is
+    gated). Members are coupled per tick (the rejoin stall timer, slot status read by the anchor's
+    cohesion pacing and span grants, mate yields that assume reciprocal avoidance), and every coupled
+    agent holds a slot once `formation_step` runs; the unit clause covers a member before it is
+    slotted or a `NavGroup` unit without one. Bench (`nav_bench::crowd_steering_gated`, 500 agents,
+    three in four `reduced` at period 4), indicative (unpinned M5 laptop, release, 2026-12-05):
+    `nav_steer` 0.228 → 0.135 ms at one thread, 0.129 → 0.109 ms at eight; pinned figures are owed.
 
 ## Waves
 
@@ -185,3 +209,7 @@
   member, opt-in, instead of a count on `Group` (decision 17). The ai-squad fixture and every pinned
   artifact are unmoved. A roster stamped at tick 0 is not refreshed until tick 1 (`seen` defaults to 0).
 - M4 (2026-11-22, Lore 2449 verified on the pinned Apple M4): the ai-squad fixture matches its committed `WorldHash` trace on the M4.
+- **Steer cadence shipped** (decision 21; Vanguard request 0011): `nav_steer` gates rated agents by
+  `ludion_ai::rate_due` with a turn wake, `NavSteering.steered`, members exempt; tests in
+  `crates/ludion-engine/tests/nav_cadence.rs`, the ignored `crowd_steering_gated` bench. Component
+  schema snapshot additive; no replay, golden, protocol schema or budget moved.

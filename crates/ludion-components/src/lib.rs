@@ -4718,7 +4718,8 @@ impl SemanticValidate for NavAgent {
 
 /// The desired velocity `nav_steer` computed for a [`NavAgent`] this tick, in metres per second:
 /// the seek toward its target plus separation. The game's mover reads it and moves the entity;
-/// nothing else applies it. Defaults to zero.
+/// nothing else applies it. Defaults to zero. An agent with a non-`full` `AiRate` is steered only
+/// on its cadence and coasts at its last velocity between steers.
 ///
 /// ```yaml
 /// components:
@@ -4729,6 +4730,10 @@ pub struct NavSteering {
     /// Desired velocity, world axes (default zero).
     #[serde(default, skip_serializing_if = "is_zero_vec3")]
     pub velocity: [f32; 3],
+    /// The gameplay tick `nav_steer` last steered an agent with a non-`full` `AiRate`; `None`
+    /// otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steered: Option<u64>,
 }
 
 impl SemanticValidate for Text {

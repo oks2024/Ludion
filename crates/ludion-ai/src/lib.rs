@@ -68,7 +68,7 @@ pub use faults::{AiFault, AiFaults};
 pub use group::{Group, GroupMember, GroupRoster, members};
 pub use machine::{Cx, Machine, Step};
 pub use mind::{Mind, active_path, register_machine, send};
-pub use rate::{AiLevel, AiRate};
+pub use rate::{AiLevel, AiRate, due as rate_due};
 pub use tick::{MAX_TRANSITIONS_PER_TICK, ai_tick};
 pub use timer::{Cooldown, Timer};
 pub use trace::{

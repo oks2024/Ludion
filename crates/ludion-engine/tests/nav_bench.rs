@@ -1,6 +1,6 @@
 //! The navigation benchmarks: 100 and 500 agents chasing a target across a 64 x 64 m room with a
-//! ramp, one flow-field compute, the grid's full and region rebuilds, and 100 / 500
-//! `CharacterMotor`s fed by `NavSteering`.
+//! ramp (also with three in four agents steered at a `reduced` `AiRate`), one flow-field compute,
+//! the grid's full and region rebuilds, and 100 / 500 `CharacterMotor`s fed by `NavSteering`.
 //!
 //! Ignored by default so CI stays fast; run it explicitly, in release:
 //!
@@ -16,6 +16,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use ludion_ai::{AiLevel, AiRate};
 use ludion_core::ids::EntityId;
 use ludion_core::par;
 use ludion_ecs::{SystemCtx, World};
@@ -191,6 +192,11 @@ fn computes(engine: &mut Engine) -> u64 {
 }
 
 fn run_arm(n: usize, threads: usize, motors: bool) -> Arm {
+    run_arm_with(n, threads, motors, false)
+}
+
+/// `gated` rates three in four agents `reduced` at period 4.
+fn run_arm_with(n: usize, threads: usize, motors: bool, gated: bool) -> Arm {
     par::with_threads(threads, || {
         let laps = Laps::default();
         let mut config = config();
@@ -198,6 +204,7 @@ fn run_arm(n: usize, threads: usize, motors: bool) -> Arm {
             config.ignore_layers = ludion_physics::LayerSet::from(vec!["agents".to_string()]);
         }
         let builder: EngineBuilder = Engine::builder()
+            .components(|reg| reg.register::<AiRate>("AiRate"))
             .system(
                 "spatial3d_rebuild",
                 spatial3d::rebuild::<Transform, TransformHierarchy>,
@@ -216,6 +223,23 @@ fn run_arm(n: usize, threads: usize, motors: bool) -> Arm {
         };
         let mut engine = builder.build().expect("boots");
         engine.load_inline_scene(&crowd_scene(n, motors)).unwrap();
+        if gated {
+            let world = engine.world_mut();
+            let mut ids: Vec<EntityId> = world
+                .query_ids::<(&NavAgent,)>()
+                .map(|(id, _)| id)
+                .collect();
+            ids.sort();
+            let reduced = AiRate {
+                level: AiLevel::Reduced,
+                period_ticks: 4,
+            };
+            for (i, id) in ids.into_iter().enumerate() {
+                if i % 4 != 0 {
+                    world.insert(id, reduced.clone()).unwrap();
+                }
+            }
+        }
 
         let mut hashes = Vec::new();
         let mut ticks = Vec::new();
@@ -293,6 +317,23 @@ fn crowd_steering() {
         median < NAV_STEER_BUDGET_MS,
         "nav_steer {median:.3} ms exceeds the {NAV_STEER_BUDGET_MS} ms sub-budget"
     );
+}
+
+/// 500 agents ungated against three in four `reduced` at period 4; prints only.
+#[test]
+#[ignore = "benchmark: run explicitly in release with --ignored --nocapture"]
+fn crowd_steering_gated() {
+    let auto = par::auto_threads();
+    for threads in [1, auto] {
+        let full = run_arm_with(500, threads, false, false);
+        let gated = run_arm_with(500, threads, false, true);
+        println!(
+            "nav_steer 500 agents, {threads:>2} threads: ungated median {:.3} ms, 3/4 reduced p=4 \
+             median {:.3} ms",
+            median_ms(&full.system),
+            median_ms(&gated.system),
+        );
+    }
 }
 
 #[test]
