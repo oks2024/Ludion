@@ -21,19 +21,27 @@
 //! ([`live_window`]), never the history. An endless emitter's window admits **negative** indices,
 //! which is what puts an authored ambient plume in steady state at frame 0 with no warm-up.
 
+use std::any::TypeId;
 use std::ops::Range;
+use std::sync::Arc;
 
+use ludion_assets::AssetRoot;
+use ludion_core::collections::StableMap;
+use ludion_core::diagnostics::Diagnostic;
 use ludion_core::ids::EntityId;
 use ludion_core::math::glam::{Mat4, Quat, Vec3};
 use ludion_core::math::{cos, exp_m1 as expm1, powf, sin, sqrt};
 use ludion_core::rng::DeterministicRng;
 use ludion_core::time::{FrameIndex, GameTime};
-use ludion_renderer::ParticleInstance;
+use ludion_ecs::World;
+use ludion_renderer::{ParticleInstance, TextureImage};
 
 use crate::components::{
-    EmitShape, PARTICLE_MAX_LIVE_PER_EMITTER, ParticleBlend, ParticleEmitter, Transform,
+    EmitShape, PARTICLE_MAX_LIVE_PER_EMITTER, ParticleBlend, ParticleEmitter, ParticleFlipbook,
+    ParticleFlipbookMode, Transform,
 };
-use crate::extract::rotation_quat;
+use crate::extract::{SceneAssets, TextureSite, resolve_texture, rotation_quat};
+use crate::hierarchy::FrameVisibility;
 
 /// How many phases one [`Motion`] may hold.
 ///
@@ -712,6 +720,23 @@ impl EmitterContext {
             Vec3::ZERO
         };
 
+        let uv = match &self.emitter.flipbook {
+            Some(flipbook) => {
+                // Age in seconds is `num / den`, kept undivided so the frame divides once.
+                let (num, den) = match stream {
+                    Stream::Continuous(i) => {
+                        (self.ticks * rate - i as f64 * self.hz, self.hz * rate)
+                    }
+                    Stream::Burst(_) => (self.ticks, self.hz),
+                };
+                frame_uv(
+                    flipbook,
+                    flipbook_frame(flipbook, num, den, f64::from(life)),
+                )
+            }
+            None => ParticleInstance::FULL_UV,
+        };
+
         let phase = (age / life).clamp(0.0, 1.0);
         let mut color = [0.0f32; 4];
         for (channel, slot) in color.iter_mut().enumerate() {
@@ -734,8 +759,104 @@ impl EmitterContext {
             streak,
             viewmodel: false,
             medium: self.emitter.medium.unwrap_or(1.0),
+            texture: None,
+            uv,
+            soft: self.emitter.soft.unwrap_or(0.0),
         })
     }
+}
+
+/// Each visible textured emitter's index into the frame's `textures`, loading what this extract has
+/// not seen yet. A missing file is the sprite policy: `L1101` at the emitter's `/texture`, and the
+/// extract fails. A scene without a textured emitter does no IO and adds no texture.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn resolve_textures(
+    world: &World,
+    ids: &[EntityId],
+    visibility: &FrameVisibility,
+    project_root: AssetRoot<'_>,
+    assets: &mut dyn SceneAssets,
+    textures: &mut Vec<Arc<TextureImage>>,
+    path_index: &mut StableMap<String, usize>,
+    errors: &mut Vec<Diagnostic>,
+) -> StableMap<EntityId, usize> {
+    let mut out = StableMap::new();
+    // `ids` is ascending by slot, so an emitter's scene index is one binary search away.
+    for slot in world.entity_indices_with(TypeId::of::<ParticleEmitter>()) {
+        let Ok(index) = ids.binary_search_by_key(&slot, |id| id.index()) else {
+            continue;
+        };
+        let id = ids[index];
+        if visibility.hidden(id) {
+            continue;
+        }
+        let Some(rel) = world
+            .get::<ParticleEmitter>(id)
+            .ok()
+            .flatten()
+            .and_then(|emitter| emitter.texture.as_deref())
+        else {
+            continue;
+        };
+        if let Some(texture) = resolve_texture(
+            project_root,
+            rel,
+            TextureSite::ParticleEmitter(index),
+            assets,
+            textures,
+            path_index,
+            errors,
+        ) {
+            out.insert(id, texture);
+        }
+    }
+    out
+}
+
+/// The flipbook frame a particle shows `num / den` seconds after its release, `life` seconds
+/// being its drawn life.
+///
+/// The age stays an undivided fraction and each frame count is one product chain over **one**
+/// division (the [`ludion_scene::clip_eval::flipbook_frame`] exactness rule), so a frame boundary
+/// that lands on a tick is exact. `loop` wraps at `columns × rows`; `life` plays once and holds
+/// the last frame. Degenerate inputs give frame 0.
+pub(crate) fn flipbook_frame(flipbook: &ParticleFlipbook, num: f64, den: f64, life: f64) -> u64 {
+    let n = u64::from(flipbook.columns.max(1)) * u64::from(flipbook.rows.max(1));
+    if !num.is_finite() || num < 0.0 || !den.is_finite() || den <= 0.0 {
+        return 0;
+    }
+    let frames = match flipbook.mode {
+        ParticleFlipbookMode::Loop => {
+            let fps = f64::from(flipbook.fps.unwrap_or(0.0));
+            if !fps.is_finite() || fps <= 0.0 {
+                return 0;
+            }
+            num * fps / den
+        }
+        ParticleFlipbookMode::Life => num * n as f64 / (life * den),
+    };
+    if !frames.is_finite() || frames < 0.0 {
+        return 0;
+    }
+    let frame = frames.floor() as u64;
+    match flipbook.mode {
+        ParticleFlipbookMode::Loop => frame % n,
+        ParticleFlipbookMode::Life => frame.min(n - 1),
+    }
+}
+
+/// The `[u0, v0, u1, v1]` cell of `frame` in a row-major sheet, top-left origin.
+pub(crate) fn frame_uv(flipbook: &ParticleFlipbook, frame: u64) -> [f32; 4] {
+    let columns = u64::from(flipbook.columns.max(1));
+    let rows = u64::from(flipbook.rows.max(1));
+    let (col, row) = (frame % columns, (frame / columns).min(rows - 1));
+    let (c, r) = (columns as f32, rows as f32);
+    [
+        col as f32 / c,
+        row as f32 / r,
+        (col + 1) as f32 / c,
+        (row + 1) as f32 / r,
+    ]
 }
 
 /// A direction uniformly distributed over the spherical cap of half-angle `acos(1 − cone)` about
@@ -1339,6 +1460,186 @@ mod tests {
             evaluate(&unlit, &transform, at(90), 1.0, BASIS).all(|p| !p.shadowed),
             "shadowed without lit is inert"
         );
+    }
+
+    fn sheet(
+        columns: u32,
+        rows: u32,
+        fps: Option<f32>,
+        mode: ParticleFlipbookMode,
+    ) -> ParticleFlipbook {
+        ParticleFlipbook {
+            columns,
+            rows,
+            fps,
+            mode,
+        }
+    }
+
+    /// `loop` advances `fps` frames per second of age and wraps at `columns × rows`: at 8 fps on a
+    /// 2×2 sheet, 0.5 s (5 / 10) is frame 4 → 0, 0.375 s frame 3.
+    #[test]
+    fn loop_frames_advance_at_fps_and_wrap() {
+        let book = sheet(2, 2, Some(8.0), ParticleFlipbookMode::Loop);
+        assert_eq!(flipbook_frame(&book, 0.0, 10.0, 100.0), 0);
+        assert_eq!(flipbook_frame(&book, 1.25, 10.0, 100.0), 1);
+        assert_eq!(flipbook_frame(&book, 3.75, 10.0, 100.0), 3);
+        assert_eq!(flipbook_frame(&book, 5.0, 10.0, 100.0), 0, "wraps past n");
+        assert_eq!(flipbook_frame(&book, 6.25, 10.0, 100.0), 1);
+        let no_fps = sheet(2, 2, None, ParticleFlipbookMode::Loop);
+        assert_eq!(flipbook_frame(&no_fps, 6.25, 10.0, 100.0), 0);
+        assert_eq!(flipbook_frame(&book, f64::NAN, 10.0, 100.0), 0);
+        assert_eq!(flipbook_frame(&book, -1.0, 10.0, 100.0), 0);
+        assert_eq!(flipbook_frame(&book, 6.25, 0.0, 100.0), 0);
+    }
+
+    /// `life` plays the sheet once: frame 0 at release, the last just before death, never past it.
+    #[test]
+    fn life_frames_play_once_over_the_life() {
+        let book = sheet(4, 2, None, ParticleFlipbookMode::Life);
+        assert_eq!(flipbook_frame(&book, 0.0, 60.0, 2.0), 0);
+        assert_eq!(flipbook_frame(&book, 15.0, 60.0, 2.0), 1);
+        assert_eq!(flipbook_frame(&book, 119.999, 60.0, 2.0), 7);
+        assert_eq!(flipbook_frame(&book, 120.0, 60.0, 2.0), 7);
+        assert_eq!(flipbook_frame(&book, 1e9, 60.0, 2.0), 7);
+        assert_eq!(flipbook_frame(&book, 15.0, 60.0, 0.0), 0);
+    }
+
+    /// A 4×2 sheet is row-major from the top-left: frame 5 is column 1 of the second row.
+    #[test]
+    fn frame_uv_lays_out_a_row_major_grid() {
+        let book = sheet(4, 2, Some(1.0), ParticleFlipbookMode::Loop);
+        assert_eq!(frame_uv(&book, 0), [0.0, 0.0, 0.25, 0.5]);
+        assert_eq!(frame_uv(&book, 5), [0.25, 0.5, 0.5, 1.0]);
+        assert_eq!(frame_uv(&book, 7), [0.75, 0.5, 1.0, 1.0]);
+    }
+
+    /// A frame boundary that lands on a tick is exact: at 60 Hz and 15 fps a burst particle turns
+    /// to frame 1 on tick 4, not a tick late from rounding.
+    #[test]
+    fn a_frame_boundary_on_a_tick_is_exact() {
+        assert_eq!(TickRate::DEFAULT.hz(), 60);
+        let emitter = ParticleEmitter {
+            rate: 0.0,
+            burst: 1,
+            life: [1.0, 1.0],
+            texture: Some("fx/sheet.png".to_string()),
+            flipbook: Some(sheet(4, 1, Some(15.0), ParticleFlipbookMode::Loop)),
+            ..ParticleEmitter::default()
+        };
+        let uv_at = |tick| {
+            let drawn: Vec<_> =
+                evaluate(&emitter, &Transform::default(), at(tick), 1.0, BASIS).collect();
+            assert_eq!(drawn.len(), 1);
+            drawn[0].uv
+        };
+        assert_eq!(uv_at(3), [0.0, 0.0, 0.25, 1.0]);
+        assert_eq!(uv_at(4), [0.25, 0.0, 0.5, 1.0]);
+        assert_eq!(uv_at(8), [0.5, 0.0, 0.75, 1.0]);
+
+        // A continuous particle at 30 Hz, rate 1 and 15 fps: tick 246 is 8.2 s, exactly frame 123.
+        // Dividing the age first and the frame count again lands a hair under, on 122.
+        let long = sheet(256, 1, Some(15.0), ParticleFlipbookMode::Loop);
+        let (hz, rate, i) = (f64::from(TickRate::hz_of(30).hz()), 1.0, 0.0);
+        assert_eq!(
+            flipbook_frame(&long, 246.0 * rate - i * hz, hz * rate, 10.0),
+            123
+        );
+    }
+
+    /// Frame selection matches exact rational arithmetic across rates, frame rates and indices.
+    /// `rate` and `fps` are doubled so every quantity is an integer: with `N = tick·2rate − 2i·hz`
+    /// the age is `N / (hz·2rate)` seconds.
+    #[test]
+    fn frame_selection_matches_exact_arithmetic() {
+        let mut mismatches = Vec::new();
+        for hz in [30_u64, 60] {
+            for rate2 in [2_u64, 6, 15] {
+                let rate = rate2 as f64 / 2.0;
+                for i in [0_u64, 1, 3, 7, 20] {
+                    for tick in 0_u64..600 {
+                        let exact_num = i128::from(tick * rate2) - i128::from(2 * i * hz);
+                        if exact_num < 0 {
+                            continue;
+                        }
+                        let n_exact = exact_num as u128;
+                        let num = tick as f64 * rate - i as f64 * hz as f64;
+                        let den = hz as f64 * rate;
+                        for fps2 in [14_u64, 24, 30, 48] {
+                            let book =
+                                sheet(1000, 1, Some(fps2 as f32 / 2.0), ParticleFlipbookMode::Loop);
+                            let exact = (n_exact * u128::from(fps2) / u128::from(2 * hz * rate2))
+                                as u64
+                                % 1000;
+                            let got = flipbook_frame(&book, num, den, 1.0);
+                            if got != exact {
+                                mismatches.push(("loop", hz, rate2, fps2, i, tick, got, exact));
+                            }
+                        }
+                        for life in [1_u64, 2, 3, 5] {
+                            let book = sheet(7, 3, None, ParticleFlipbookMode::Life);
+                            let exact =
+                                (n_exact * 21 / u128::from(life * hz * rate2)).min(20) as u64;
+                            let got = flipbook_frame(&book, num, den, life as f64);
+                            if got != exact {
+                                mismatches.push(("life", hz, rate2, life, i, tick, got, exact));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            mismatches.is_empty(),
+            "{} mismatches, first {:?}",
+            mismatches.len(),
+            mismatches.first()
+        );
+    }
+
+    /// Without a flipbook a particle samples the whole texture and has no soft fade; texture,
+    /// flipbook and soft change only the `uv` and `soft` lanes — no RNG draw moves.
+    #[test]
+    fn texture_flipbook_soft_change_only_the_uv_and_soft_lanes() {
+        let base = ParticleEmitter {
+            shape: EmitShape::Sphere,
+            burst: 7,
+            gravity: 9.0,
+            ..endless()
+        };
+        let transform = Transform::default();
+        let plain: Vec<_> = evaluate(&base, &transform, at(90), 1.0, BASIS).collect();
+        assert!(!plain.is_empty());
+        assert!(
+            plain
+                .iter()
+                .all(|p| p.uv == ParticleInstance::FULL_UV && p.soft == 0.0 && p.texture.is_none())
+        );
+
+        let textured = ParticleEmitter {
+            texture: Some("fx/sheet.png".to_string()),
+            flipbook: Some(sheet(4, 2, Some(12.0), ParticleFlipbookMode::Loop)),
+            soft: Some(0.5),
+            ..base
+        };
+        let drawn: Vec<_> = evaluate(&textured, &transform, at(90), 1.0, BASIS).collect();
+        assert_eq!(drawn.len(), plain.len());
+        assert!(drawn.iter().any(|p| p.uv != ParticleInstance::FULL_UV));
+        for (t, p) in drawn.iter().zip(&plain) {
+            assert_eq!(t.soft, 0.5);
+            assert_eq!(
+                t.texture, None,
+                "extract, not the evaluator, fills the texture"
+            );
+            assert_eq!(
+                ParticleInstance {
+                    uv: ParticleInstance::FULL_UV,
+                    soft: 0.0,
+                    ..*t
+                },
+                *p
+            );
+        }
     }
 
     fn endless() -> ParticleEmitter {

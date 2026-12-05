@@ -2344,6 +2344,18 @@ pub mod code {
     /// that tick's sample. Reported once per trail and socket by `ludion-engine`'s trail sampler.
     pub const TRAIL_SOCKET_MISSING: DiagnosticCode = DiagnosticCode::new("L2115");
 
+    /// `L2116` — a `ParticleEmitter`'s `flipbook` has no `fps` in `loop` mode, or an `fps` that is
+    /// not a finite number above zero. Raised by `ludion-components`' validator; the scene is refused.
+    pub const PARTICLE_FLIPBOOK_INVALID: DiagnosticCode = DiagnosticCode::new("L2116");
+
+    /// `L2117` — a `ParticleEmitter`'s `soft` fade distance is not a finite number above zero.
+    /// Raised by `ludion-components`' validator; the scene is refused.
+    pub const PARTICLE_SOFT_INVALID: DiagnosticCode = DiagnosticCode::new("L2117");
+
+    /// `L2118` — a `ParticleEmitter` authors a `flipbook` without a `texture`. Raised by
+    /// `ludion-components`' validator; the scene is refused.
+    pub const PARTICLE_FLIPBOOK_NEEDS_TEXTURE: DiagnosticCode = DiagnosticCode::new("L2118");
+
     /// `L2340` — a `GroundMarker` ring is not drawable as authored: `thickness` above `radius`, or
     /// `fill` outside `[0, 1]`; or a `DropShadow` authors `type: ring`. Raised by `ludion-components`'
     /// `GroundMarker` and `DropShadow` semantic validators.
@@ -11674,6 +11686,54 @@ Fix: point `tip` and `base` at live entities with a `Transform`, usually two soc
 the weapon's joint with `Parent` and `ParentJoint`, or remove the `Trail` with its weapon.",
     },
     CodeEntry {
+        code: code::PARTICLE_FLIPBOOK_INVALID,
+        severity: Severity::Error,
+        title: "a ParticleEmitter flipbook has no usable fps",
+        explanation: "\
+A `ParticleEmitter`'s `flipbook` cannot pick a frame: in `loop` mode (the default) it has no
+`fps`, or its `fps` is not a finite number above zero. A looping sheet advances `fps` frames per
+second of each particle's age, so it needs a rate; `mode: life` plays the sheet once over each
+particle's life and ignores `fps`. The JSON Pointer names `/flipbook/fps`. The scene is refused.
+
+Fix: give the flipbook an `fps` above 0, or set `mode: life`.
+
+    ParticleEmitter:
+      texture: fx/smoke.png
+      flipbook: { columns: 4, rows: 2, fps: 12.0 }",
+    },
+    CodeEntry {
+        code: code::PARTICLE_SOFT_INVALID,
+        severity: Severity::Error,
+        title: "a ParticleEmitter soft distance is not valid",
+        explanation: "\
+A `ParticleEmitter`'s `soft` field, the distance in metres over which a particle fades out as it
+nears opaque geometry, is not a finite number above zero. A zero or negative distance fades
+nothing, so the field is refused rather than silently ignored; omit it to turn the fade off. The
+JSON Pointer names `/soft`. The scene is refused.
+
+Fix: give `soft` a distance above 0, or remove it.
+
+    ParticleEmitter:
+      texture: fx/smoke.png
+      soft: 0.5",
+    },
+    CodeEntry {
+        code: code::PARTICLE_FLIPBOOK_NEEDS_TEXTURE,
+        severity: Severity::Error,
+        title: "a ParticleEmitter flipbook has no texture",
+        explanation: "\
+A `ParticleEmitter` authors a `flipbook` but no `texture`. A flipbook reads its frames as a grid
+of the emitter's texture, so without one there is nothing to animate. The JSON Pointer names
+`/flipbook`. The scene is refused. A `texture` path whose file does not exist is the loader's
+`L1101` instead.
+
+Fix: add a `texture` naming the sprite sheet, or remove the `flipbook`.
+
+    ParticleEmitter:
+      texture: fx/smoke.png
+      flipbook: { columns: 4, rows: 2, mode: life }",
+    },
+    CodeEntry {
         code: code::GROUND_MARKER_RING_INVALID,
         severity: Severity::Error,
         title: "GroundMarker ring is not drawable",
@@ -15718,6 +15778,9 @@ mod tests {
         code::GROUND_MARKER_WEDGE_INVALID,
         code::TRAIL_INVALID,
         code::TRAIL_SOCKET_MISSING,
+        code::PARTICLE_FLIPBOOK_INVALID,
+        code::PARTICLE_SOFT_INVALID,
+        code::PARTICLE_FLIPBOOK_NEEDS_TEXTURE,
         code::GROUND_MARKER_RING_INVALID,
         code::GROUND_MARKER_STYLE_INVALID,
         code::GROUND_MARKER_CLIP_INVALID,

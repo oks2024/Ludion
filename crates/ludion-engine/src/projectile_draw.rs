@@ -659,6 +659,9 @@ pub(crate) fn extract_projectiles(
                     streak: Vec3::ZERO,
                     viewmodel: false,
                     medium: visual.medium,
+                    texture: None,
+                    uv: ParticleInstance::FULL_UV,
+                    soft: 0.0,
                 });
             }
         }

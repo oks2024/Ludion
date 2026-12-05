@@ -199,6 +199,9 @@ mod tests {
             streak: Vec3::ZERO,
             viewmodel: true,
             medium: 1.0,
+            texture: None,
+            uv: ParticleInstance::FULL_UV,
+            soft: 0.0,
         });
         scene.camera.view = camera_model.inverse();
         scene.camera.position = camera_model.w_axis.truncate();

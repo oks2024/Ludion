@@ -8731,6 +8731,37 @@
         "format": "float",
         "minimum": 0.0,
         "maximum": 1.0
+      },
+      "texture": {
+        "description": "A texture drawn on each particle instead of the analytic disc (relative to the content root;\ndefault none). Drawn only, never hashed beyond the authored value.",
+        "type": [
+          "string",
+          "null"
+        ],
+        "x-asset-path": true
+      },
+      "flipbook": {
+        "description": "Reads `texture` as a sheet of animation frames (default none). Needs `texture` (`L2118`).",
+        "anyOf": [
+          {
+            "$ref": "#/$defs/ParticleFlipbook"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "soft": {
+        "description": "Soft-particle fade distance in metres, unscaled by `Transform.scale` (default none — off): a\nparticle fades out where it comes within this distance of opaque geometry. Finite and above\nzero (`L2117`).",
+        "type": [
+          "number",
+          "null"
+        ],
+        "format": "float",
+        "x-ui-range": [
+          0.0,
+          2.0
+        ]
       }
     },
     "$defs": {
@@ -8771,6 +8802,58 @@
             "description": "Additive: the particle only ever brightens what is behind it, and a stack of them blows out.\nSparks, embers, glows.",
             "type": "string",
             "const": "additive"
+          }
+        ]
+      },
+      "ParticleFlipbook": {
+        "description": "A particle texture read as a grid of `columns × rows` frames, row-major from the top-left.\nDrawn only: the frame is chosen from each particle's age on the gameplay clock, never stored.",
+        "type": "object",
+        "properties": {
+          "columns": {
+            "description": "Frames across the sheet.",
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 1,
+            "maximum": 64
+          },
+          "rows": {
+            "description": "Frames down the sheet.",
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 1,
+            "maximum": 64
+          },
+          "fps": {
+            "description": "Frames per second, required with `mode: loop`, finite and above zero (`L2116`); accepted and\nignored with `mode: life`.",
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "float"
+          },
+          "mode": {
+            "description": "How the frames advance (default `loop`).",
+            "$ref": "#/$defs/ParticleFlipbookMode",
+            "default": "loop"
+          }
+        },
+        "required": [
+          "columns",
+          "rows"
+        ]
+      },
+      "ParticleFlipbookMode": {
+        "description": "How a [`ParticleFlipbook`] steps through its frames.\n\nDoc comments on both variants, for [`EmitShape`]'s reason.",
+        "oneOf": [
+          {
+            "description": "Cycles the sheet at `fps` frames per second from each particle's release, wrapping.",
+            "type": "string",
+            "const": "loop"
+          },
+          {
+            "description": "Plays the sheet once over each particle's own life: first frame at release, last before death.",
+            "type": "string",
+            "const": "life"
           }
         ]
       }

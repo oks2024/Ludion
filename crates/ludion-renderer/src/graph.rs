@@ -6681,6 +6681,9 @@ mod tests {
             streak: glam::Vec3::ZERO,
             viewmodel: false,
             medium: 1.0,
+            texture: None,
+            uv: crate::scene::ParticleInstance::FULL_UV,
+            soft: 0.0,
         }
     }
 

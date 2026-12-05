@@ -13956,6 +13956,9 @@ fn particle(center: Vec3, size: f32, color: [f32; 4], softness: f32) -> Particle
         streak: Vec3::ZERO,
         viewmodel: false,
         medium: 1.0,
+        texture: None,
+        uv: ParticleInstance::FULL_UV,
+        soft: 0.0,
     }
 }
 

@@ -6442,6 +6442,38 @@ pub enum ParticleBlend {
     Additive,
 }
 
+/// How a [`ParticleFlipbook`] steps through its frames.
+///
+/// Doc comments on both variants, for [`EmitShape`]'s reason.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ParticleFlipbookMode {
+    /// Cycles the sheet at `fps` frames per second from each particle's release, wrapping.
+    #[default]
+    Loop,
+    /// Plays the sheet once over each particle's own life: first frame at release, last before death.
+    Life,
+}
+
+/// A particle texture read as a grid of `columns × rows` frames, row-major from the top-left.
+/// Drawn only: the frame is chosen from each particle's age on the gameplay clock, never stored.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+pub struct ParticleFlipbook {
+    /// Frames across the sheet.
+    #[schemars(range(min = 1, max = 64))]
+    pub columns: u32,
+    /// Frames down the sheet.
+    #[schemars(range(min = 1, max = 64))]
+    pub rows: u32,
+    /// Frames per second, required with `mode: loop`, finite and above zero (`L2116`); accepted and
+    /// ignored with `mode: life`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fps: Option<f32>,
+    /// How the frames advance (default `loop`).
+    #[serde(default)]
+    pub mode: ParticleFlipbookMode,
+}
+
 /// The most live particles one emitter may hold at once.
 ///
 /// The live set is `rate × life[1] + burst` particles, and *all* of it is iterated on every
@@ -6594,6 +6626,20 @@ pub struct ParticleEmitter {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 0.0, max = 1.0))]
     pub medium: Option<f32>,
+    /// A texture drawn on each particle instead of the analytic disc (relative to the content root;
+    /// default none). Drawn only, never hashed beyond the authored value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<ludion_ecs::AssetPathSchema>")]
+    pub texture: Option<String>,
+    /// Reads `texture` as a sheet of animation frames (default none). Needs `texture` (`L2118`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flipbook: Option<ParticleFlipbook>,
+    /// Soft-particle fade distance in metres, unscaled by `Transform.scale` (default none — off): a
+    /// particle fades out where it comes within this distance of opaque geometry. Finite and above
+    /// zero (`L2117`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("x-ui-range" = [0.0, 2.0]))]
+    pub soft: Option<f32>,
 }
 
 impl Default for ParticleEmitter {
@@ -6622,6 +6668,9 @@ impl Default for ParticleEmitter {
             stretch: 0.0,
             seed: 0,
             medium: None,
+            texture: None,
+            flipbook: None,
+            soft: None,
         }
     }
 }
@@ -6736,8 +6785,74 @@ impl SemanticValidate for ParticleEmitter {
             ));
         }
 
+        if let Some(flipbook) = value.get("flipbook") {
+            if value.get("texture").is_none_or(Value::is_null) && !flipbook.is_null() {
+                out.push(particle_flipbook_needs_texture("/flipbook"));
+            }
+            // `life` mode ignores `fps`, so any value there is accepted.
+            let looping = flipbook.get("mode").and_then(Value::as_str) != Some("life");
+            match flipbook.get("fps").filter(|v| !v.is_null()) {
+                _ if !looping => {}
+                None if flipbook.is_object() => {
+                    out.push(particle_flipbook_invalid(None, "/flipbook/fps"));
+                }
+                Some(fps) => {
+                    let fps = as_stored_f32(fps);
+                    if fps.is_none_or(|fps| !fps.is_finite() || fps <= 0.0) {
+                        out.push(particle_flipbook_invalid(fps, "/flipbook/fps"));
+                    }
+                }
+                None => {}
+            }
+        }
+        if let Some(soft) = value.get("soft").and_then(as_stored_f32)
+            && (!soft.is_finite() || soft <= 0.0)
+        {
+            out.push(particle_soft_invalid(soft, "/soft"));
+        }
+
         out
     }
+}
+
+/// `L2116` — a `ParticleEmitter` flipbook's `fps` is missing in `loop` mode, or is not a finite
+/// number above zero.
+fn particle_flipbook_invalid(fps: Option<f64>, pointer: &str) -> Diagnostic {
+    let message = match fps {
+        None => "ParticleEmitter flipbook in `loop` mode has no `fps`; a looping sheet needs a \
+                 frame rate"
+            .to_string(),
+        Some(fps) => format!(
+            "ParticleEmitter flipbook fps {fps} is not valid; it must be a finite number above zero"
+        ),
+    };
+    Diagnostic::new(code::PARTICLE_FLIPBOOK_INVALID, message)
+        .with_path(pointer.to_string())
+        .with_help("give the flipbook an fps above 0, or set mode: life to play it once per life")
+}
+
+/// `L2117` — a `ParticleEmitter`'s `soft` fade distance is not a finite number above zero.
+fn particle_soft_invalid(soft: f64, pointer: &str) -> Diagnostic {
+    Diagnostic::new(
+        code::PARTICLE_SOFT_INVALID,
+        format!(
+            "ParticleEmitter soft {soft} is not valid; the fade distance in metres must be a \
+             finite number above zero"
+        ),
+    )
+    .with_path(pointer.to_string())
+    .with_help("give soft a distance above 0 (0.5 is a good start), or remove it to turn it off")
+}
+
+/// `L2118` — a `ParticleEmitter` authors a `flipbook` without a `texture` to read it from.
+fn particle_flipbook_needs_texture(pointer: &str) -> Diagnostic {
+    Diagnostic::new(
+        code::PARTICLE_FLIPBOOK_NEEDS_TEXTURE,
+        "ParticleEmitter has a flipbook but no texture; a flipbook reads its frames from the \
+         emitter's texture",
+    )
+    .with_path(pointer.to_string())
+    .with_help("add a texture: path to the sprite sheet, or remove the flipbook")
 }
 
 /// Pushes an `L2107` if `value` is present and is not a finite, non-negative number.
@@ -9342,6 +9457,158 @@ mod tests {
         }
         let value = serde_json::to_value(ParticleEmitter::default()).unwrap();
         assert!(value.get("medium").is_none());
+    }
+
+    /// `texture`, `flipbook` and `soft` write no key when absent, so every existing emitter's
+    /// canonical text and hash are unmoved; a full emitter round-trips and `mode` is a bare string.
+    #[test]
+    fn particle_texture_flipbook_soft_are_absent_by_default_and_round_trip() {
+        let json = serde_json::to_value(ParticleEmitter::default()).unwrap();
+        for key in ["texture", "flipbook", "soft"] {
+            assert!(json.get(key).is_none(), "{key} serialized at its default");
+        }
+        assert_eq!(
+            serde_json::from_value::<ParticleEmitter>(serde_json::json!({})).unwrap(),
+            ParticleEmitter::default()
+        );
+        let emitter = ParticleEmitter {
+            texture: Some("fx/smoke.png".to_string()),
+            flipbook: Some(ParticleFlipbook {
+                columns: 4,
+                rows: 2,
+                fps: Some(12.0),
+                mode: ParticleFlipbookMode::Life,
+            }),
+            soft: Some(0.5),
+            ..ParticleEmitter::default()
+        };
+        let json = serde_json::to_value(&emitter).unwrap();
+        assert_eq!(json["flipbook"]["mode"], serde_json::json!("life"));
+        assert_eq!(json["texture"], serde_json::json!("fx/smoke.png"));
+        assert_eq!(
+            serde_json::from_value::<ParticleEmitter>(json).unwrap(),
+            emitter
+        );
+        let bare: ParticleFlipbook =
+            serde_json::from_value(serde_json::json!({ "columns": 2, "rows": 2, "fps": 8.0 }))
+                .unwrap();
+        assert_eq!(bare.mode, ParticleFlipbookMode::Loop);
+        assert!(serde_json::to_value(&bare).unwrap().get("fps").is_some());
+    }
+
+    /// A looping flipbook without `fps`, or with a zero or overflowing one, is `L2116` at
+    /// `/flipbook/fps`; any `fps` with `mode: life` is accepted, even a zero or negative one.
+    #[test]
+    fn a_bad_particle_flipbook_fps_is_l2116() {
+        refused_with(
+            "ParticleEmitter",
+            "        texture: fx/smoke.png\n        flipbook:\n          columns: 4\n          rows: 2\n",
+            "L2116",
+            "/flipbook/fps",
+        );
+        refused_with(
+            "ParticleEmitter",
+            "        texture: fx/smoke.png\n        flipbook:\n          columns: 4\n          rows: 2\n          fps: 0.0\n",
+            "L2116",
+            "/flipbook/fps",
+        );
+        let out = ParticleEmitter::validate_semantics(&serde_json::json!({
+            "texture": "fx/smoke.png",
+            "flipbook": { "columns": 4, "rows": 2, "fps": 1e300 }
+        }));
+        assert!(
+            out.iter()
+                .any(|d| d.code.as_str() == "L2116" && d.path.as_deref() == Some("/flipbook/fps")),
+            "expected an L2116 at /flipbook/fps: {out:?}"
+        );
+        assert!(
+            refusals(
+                "ParticleEmitter",
+                "        texture: fx/smoke.png\n        flipbook:\n          columns: 4\n          rows: 2\n          mode: life\n",
+            )
+            .is_empty()
+        );
+        assert!(
+            refusals(
+                "ParticleEmitter",
+                "        texture: fx/smoke.png\n        \
+                 flipbook:\n          columns: 4\n          rows: 2\n          fps: 3.0\n          mode: life\n",
+            )
+            .is_empty()
+        );
+        for fps in ["0.0", "-3.0"] {
+            let out = refusals(
+                "ParticleEmitter",
+                &format!(
+                    "        texture: fx/smoke.png\n        flipbook:\n          columns: 4\n          \
+                     rows: 2\n          fps: {fps}\n          mode: life\n"
+                ),
+            );
+            assert!(out.is_empty(), "fps {fps} with mode: life: {out:?}");
+        }
+        assert!(ludion_core::codes::explain("L2116").is_some());
+    }
+
+    /// A flipbook with no `texture` to read is `L2118` at `/flipbook`.
+    #[test]
+    fn a_particle_flipbook_without_texture_is_l2118() {
+        refused_with(
+            "ParticleEmitter",
+            "        flipbook:\n          columns: 4\n          rows: 2\n          fps: 12.0\n",
+            "L2118",
+            "/flipbook",
+        );
+        assert!(ludion_core::codes::explain("L2118").is_some());
+    }
+
+    /// A zero, negative or overflowing `soft` is `L2117` at `/soft`.
+    #[test]
+    fn a_bad_particle_soft_is_l2117() {
+        for bad in ["0.0", "-1.0"] {
+            refused_with(
+                "ParticleEmitter",
+                &format!("        soft: {bad}\n"),
+                "L2117",
+                "/soft",
+            );
+        }
+        let out = ParticleEmitter::validate_semantics(&serde_json::json!({ "soft": 1e300 }));
+        assert!(
+            out.iter()
+                .any(|d| d.code.as_str() == "L2117" && d.path.as_deref() == Some("/soft")),
+            "expected an L2117 at /soft: {out:?}"
+        );
+        assert!(ludion_core::codes::explain("L2117").is_some());
+    }
+
+    /// `columns`/`rows` outside `[1, 64]` are the schema's `L1014`, reported at `/flipbook`.
+    #[test]
+    fn particle_flipbook_grid_out_of_range_is_l1014() {
+        refused_with(
+            "ParticleEmitter",
+            "        texture: fx/smoke.png\n        flipbook:\n          columns: 0\n          rows: 2\n          fps: 8.0\n",
+            "L1014",
+            "/flipbook",
+        );
+        refused_with(
+            "ParticleEmitter",
+            "        texture: fx/smoke.png\n        flipbook:\n          columns: 4\n          rows: 65\n          fps: 8.0\n",
+            "L1014",
+            "/flipbook",
+        );
+    }
+
+    /// A textured, flipbooked, soft emitter validates clean through the real scene checker.
+    #[test]
+    fn good_textured_particle_emitter_validates_in_a_scene() {
+        assert!(
+            refusals(
+                "ParticleEmitter",
+                "        texture: fx/smoke.png\n        \
+                 flipbook:\n          columns: 4\n          rows: 2\n          fps: 12.0\n          mode: loop\n        soft: 0.5\n",
+            )
+            .is_empty()
+        );
     }
 
     /// A non-finite `wrap` (YAML `.nan`, `.inf`, `-.inf`) is refused as `L1009` at the field.
@@ -12821,6 +13088,7 @@ entities:
                 vec!["/legend/*/atlas".into(), "/legend/*/texture".into()],
             ),
             ("UiRect", vec!["/atlas".into(), "/texture".into()]),
+            ("ParticleEmitter", vec!["/texture".into()]),
             ("PostProcess", vec!["/lut/path".into()]),
             ("AudioEmitter", vec!["/sound".into()]),
             ("PathFollower", vec!["/path".into()]),

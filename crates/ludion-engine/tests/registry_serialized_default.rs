@@ -165,6 +165,11 @@ fn fixtures(name: &str) -> Vec<Value> {
         "ParticleEmitter" => vec![
             json!({}),
             json!({ "lit": true, "shadowed": true, "stretch": 1.5 }),
+            json!({
+                "texture": "fx/smoke.png",
+                "flipbook": { "columns": 4, "rows": 2, "fps": 12.0 },
+                "soft": 0.5
+            }),
         ],
         "Decal" => vec![json!({}), json!({ "blend": "coat", "ripples": 0.5 })],
         "RainOccluder" => vec![json!({}), json!({ "occludes": false })],

@@ -219,6 +219,18 @@ pub struct ParticleInstance {
     /// Scale in `[0, 1]` on the medium's optical depth to this quad's pixels; `1.0` renders today's
     /// frame.
     pub medium: f32,
+    /// Index into [`RenderScene::textures`], or `None` for the analytic disc.
+    pub texture: Option<usize>,
+    /// The sub-rectangle of the texture this particle samples, `[u0, v0, u1, v1]` top-left origin
+    /// (the [`SpriteInstance::uv`] convention); [`FULL_UV`](Self::FULL_UV) without a flipbook.
+    pub uv: [f32; 4],
+    /// Soft-particle fade distance in metres; `0.0` is off.
+    pub soft: f32,
+}
+
+impl ParticleInstance {
+    /// The whole texture.
+    pub const FULL_UV: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
 }
 
 /// One sample of a weapon trail's band: the two socket points and their age.

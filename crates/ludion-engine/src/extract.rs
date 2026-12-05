@@ -986,6 +986,16 @@ fn extract_inner(
         &mut sprites,
         collect.then_some(&mut bullet_keys),
     );
+    let particle_textures = particles::resolve_textures(
+        world,
+        &ids,
+        &visibility,
+        project_root,
+        assets,
+        &mut textures,
+        &mut path_index,
+        &mut errors,
+    );
     // Volley bullets carry no entity key: they blend by instance key (`bullet_keys`).
     sprite_keys.resize(if collect { sprites.len() } else { 0 }, None);
     // The pixel snap below drops the blend keys; the layer masks still need each sprite's owner.
@@ -1964,6 +1974,7 @@ fn extract_inner(
         &ids,
         &visibility,
         &mut poses,
+        &particle_textures,
         now,
         particle_density,
         CameraBasis::from_view(camera.view),
@@ -3082,6 +3093,7 @@ fn extract_particles(
     ids: &[EntityId],
     visibility: &FrameVisibility,
     poses: &mut WorldAffines,
+    textures: &StableMap<EntityId, usize>,
     now: GameTime,
     particle_density: f32,
     basis: CameraBasis,
@@ -3100,6 +3112,7 @@ fn extract_particles(
             continue;
         };
         let pose = render_pose(world, poses, id);
+        let texture = textures.get(&id).copied();
         live += particles::live_bound(emitter, now, particle_density);
         // A viewmodel emitter simulates in the first-person camera's frame, so its particles are
         // camera-local and `compose_viewmodel` places them on the drawn camera.
@@ -3114,8 +3127,9 @@ fn extract_particles(
                 crate::viewmodel::camera_local(inverse, pose.model()),
                 local_basis,
                 true,
+                texture,
             )),
-            None => emitters.push((id, emitter, pose.transform(), basis, false)),
+            None => emitters.push((id, emitter, pose.transform(), basis, false, texture)),
         }
     }
 
@@ -3125,10 +3139,11 @@ fn extract_particles(
             par::par_map_chunks(&emitters, PARTICLE_PAR_CHUNK, |_, chunk| {
                 chunk
                     .iter()
-                    .flat_map(|(id, emitter, transform, basis, gun)| {
+                    .flat_map(|(id, emitter, transform, basis, gun, texture)| {
                         particles::evaluate_keyed(emitter, transform, now, particle_density, *basis)
                             .map(|(stream, mut p)| {
                                 p.viewmodel = *gun;
+                                p.texture = *texture;
                                 p.shadowed &= !*gun;
                                 (particles::instance_key(*id, emitter.started, stream), p)
                             })
@@ -3153,10 +3168,11 @@ fn extract_particles(
         par::par_map_chunks(&emitters, PARTICLE_PAR_CHUNK, |_, chunk| {
             chunk
                 .iter()
-                .flat_map(|(_, emitter, transform, basis, gun)| {
+                .flat_map(|(_, emitter, transform, basis, gun, texture)| {
                     particles::evaluate(emitter, transform, now, particle_density, *basis).map(
                         |mut p| {
                             p.viewmodel = *gun;
+                            p.texture = *texture;
                             p.shadowed &= !*gun;
                             p
                         },
@@ -3967,6 +3983,8 @@ pub(crate) enum TextureSite {
     Volley(usize),
     /// A text component's `font`: the atlas image of the face the name resolves to.
     Font(usize, &'static str),
+    /// A `ParticleEmitter`'s `texture` field.
+    ParticleEmitter(usize),
 }
 
 impl TextureSite {
@@ -3990,6 +4008,9 @@ impl TextureSite {
             TextureSite::Volley(index) => format!("/entities/{index}/components/Volley"),
             TextureSite::Font(index, component) => {
                 format!("/entities/{index}/components/{component}")
+            }
+            TextureSite::ParticleEmitter(index) => {
+                format!("/entities/{index}/components/ParticleEmitter")
             }
         }
     }
@@ -6577,7 +6598,7 @@ fn resolve_font(
 /// the [`AssetCache`], which hands every extract the same allocation); `path_index` still
 /// dedups within one extract so a texture shared by several sprites is one entry in the
 /// `RenderScene`.
-fn resolve_texture(
+pub(crate) fn resolve_texture(
     project_root: AssetRoot<'_>,
     rel: &str,
     site: TextureSite,
