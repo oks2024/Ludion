@@ -271,10 +271,20 @@ when two more sectors hold a node of a span (`Coarse.span_sectors`, rebuilt with
      on the span. An arrived point goal past the exit holds nothing, as before: holding by `left_m`
      there deadlocked a narrowed column parked with its rear on the span. Check-scale arrival stays
      5,391.
+   - **A goal that steps back behind its follower is reached, not walked back to** (D5a). With
+     `stop_distance` 0, a hero jittering just past an exit walked its follower back and forth, and
+     each step added to `left_m`, releasing the span with the column still on it. While P12 is active
+     (it holds a span it is in or leaving) the follower now stands `arrived` when its last waypoint
+     is behind it on the leg; on the open road it still walks back. A span it is leaving never
+     narrows it again once it has reformed, so its layout does not flip. Check-scale arrival stays
+     5,391.
    - **Open (owner).** An `unreachable` hold after the hero despawns is never re-checked: if its
      members walk off the span, the record stays held until the goal changes (the physical release
      runs only for `arrived` followers). A point goal parked just past the exit with its rear on the
-     deck still releases the span early (pre-existing, accepted).
+     deck still releases the span early (pre-existing, accepted). An arrived follower that reforms
+     wide and then reopens to `following` stays wide with its rear on a narrow span until `left_m`
+     reaches `keep`: P17 accepted this while arrived, and D5a extends it to walking. Owed: a test
+     that members stay on walkable cells there.
 
 ### Decision-18 limits owed
 

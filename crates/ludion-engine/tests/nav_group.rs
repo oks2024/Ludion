@@ -2597,6 +2597,18 @@ fn a_follower_whose_hero_turns_back_keeps_its_lock_until_it_clears() {
         "{:?}",
         route(&engine, other)
     );
+    for _ in 0..600 {
+        engine.advance_live();
+        if let Ok(Some(t)) = engine.world_mut().get_mut::<Transform>(hero) {
+            t.translation[2] = 10.0;
+        }
+    }
+    let gap = planar(route(&engine, f).anchor, position(&engine, hero));
+    assert!(
+        gap < 1.0,
+        "the follower follows its hero back south: {gap} m, {:?}",
+        route(&engine, f)
+    );
 }
 
 /// The follower narrows onto the bridge; its hero parks 3 m past the span's exit (z 41.5) and stays.
@@ -2618,10 +2630,25 @@ fn a_follower_parked_behind_its_hero_past_the_exit_releases_the_span() {
         assert!(ticks < 1500, "the follower enters the span");
     }
     let (other, _) = crosser(&mut engine, NORTH, SOUTH, five_files(), 10, 0);
-    let mut narrowed = false;
+    let members = members_of(&mut engine, f);
+    let on_span = |p: [f32; 3]| (13.0..=19.0).contains(&p[0]) && (22.5..=41.5).contains(&p[2]);
+    let (mut narrowed, mut granted) = (false, false);
     let arrived = run_until_arrived(&mut engine, &[other], 4000, |engine| {
         park(engine);
         narrowed |= route(engine, f).narrow_files == Some(2);
+        let granted_now = engine
+            .world()
+            .get::<NavGroupRoute>(other)
+            .unwrap()
+            .is_some_and(|r| west(r).is_some_and(|c| c.granted));
+        if !granted && granted_now {
+            granted = true;
+            assert!(
+                !members.iter().any(|&m| on_span(position(engine, m))),
+                "the far unit is granted with a follower member on the span: {:?}",
+                route(engine, f)
+            );
+        }
     });
     assert!(narrowed, "the follower narrows to two files");
     assert_eq!(status(&engine, f), GroupRouteStatus::Arrived);
@@ -2631,6 +2658,170 @@ fn a_follower_parked_behind_its_hero_past_the_exit_releases_the_span() {
         route(&engine, other),
         route(&engine, f)
     );
+}
+
+/// The hero jitters half a metre either side of a point 1.5 m past the span's exit, four ticks each
+/// way, for 600 ticks, then walks on. The follower, arriving and reopening behind it, does not flip
+/// its narrowing tick to tick, and the far-bank unit is granted once the column is off the span.
+#[test]
+fn a_follower_behind_a_hero_jittering_past_the_exit_keeps_the_span_until_its_column_clears() {
+    let (mut engine, f, hero) = follower_behind_a_hero(FOLLOW_STOP);
+    let mut ticks = 0;
+    while !has_route(&engine, f) || occupies(&route(&engine, f)).is_none() {
+        engine.advance_live();
+        ticks += 1;
+        assert!(ticks < 1500, "the follower enters the span");
+    }
+    while position(&engine, hero)[2] < 43.0 {
+        engine.advance_live();
+        ticks += 1;
+        assert!(ticks < 3000, "the hero reaches the jitter point");
+    }
+    let (other, _) = crosser(&mut engine, NORTH, SOUTH, five_files(), 10, 0);
+    let members = members_of(&mut engine, f);
+    let on_span = |p: [f32; 3]| (13.0..=19.0).contains(&p[0]) && (22.5..=41.5).contains(&p[2]);
+    let (mut tick, mut changes, mut granted) = (0u32, 0u32, false);
+    let mut files = route(&engine, f).narrow_files;
+    let arrived = run_until_arrived(&mut engine, &[other], 6000, |engine| {
+        tick += 1;
+        if tick <= 600 {
+            let z = if (tick / 4) % 2 == 0 { 43.5 } else { 42.5 };
+            if let Ok(Some(t)) = engine.world_mut().get_mut::<Transform>(hero) {
+                t.translation[2] = z;
+            }
+            let now = route(engine, f).narrow_files;
+            changes += u32::from(now != files);
+            files = now;
+        }
+        let granted_now = engine
+            .world()
+            .get::<NavGroupRoute>(other)
+            .unwrap()
+            .is_some_and(|r| west(r).is_some_and(|c| c.granted));
+        if !granted && granted_now {
+            granted = true;
+            assert!(
+                !members.iter().any(|&m| on_span(position(engine, m))),
+                "the far unit is granted with a follower member on the span at tick {tick}: {:?} members {:?}",
+                route(engine, f),
+                members
+                    .iter()
+                    .map(|&m| position(engine, m))
+                    .collect::<Vec<_>>()
+            );
+        }
+    });
+    assert!(
+        changes <= 2,
+        "the follower's narrowing flips {changes} times in 600 ticks"
+    );
+    assert!(granted && arrived, "{:?}", route(&engine, other));
+}
+
+/// Sets `hero`'s z after `hero_north` ran, for a test that drives the hero itself.
+fn place_hero(engine: &mut Engine, hero: EntityId, z: f32) {
+    if let Ok(Some(t)) = engine.world_mut().get_mut::<Transform>(hero) {
+        t.translation[2] = z;
+    }
+}
+
+/// The follower is on the deck holding the bridge (P12 active) when its hero walks back past it and
+/// away to the south bank: the follower turns and follows it there, `stop_distance` short.
+#[test]
+fn a_follower_on_a_span_turns_and_follows_a_hero_walking_back_past_it() {
+    let (mut engine, f, hero) = follower_behind_a_hero(FOLLOW_STOP);
+    let mut ticks = 0;
+    while !has_route(&engine, f) || route(&engine, f).anchor[2] < 28.0 {
+        engine.advance_live();
+        ticks += 1;
+        assert!(ticks < 1500, "the follower walks onto the deck");
+    }
+    assert!(
+        occupies(&route(&engine, f)).is_some(),
+        "the follower holds the span"
+    );
+    let start = route(&engine, f).anchor[2];
+    let mut z = position(&engine, hero)[2];
+    for _ in 0..1500 {
+        engine.advance_live();
+        z = (z - 2.5 / 60.0).max(6.0);
+        place_hero(&mut engine, hero, z);
+    }
+    let r = route(&engine, f);
+    let gap = planar(r.anchor, position(&engine, hero));
+    assert!(
+        r.anchor[2] < start - 10.0 && gap < FOLLOW_STOP + 0.5,
+        "the follower follows its hero back south (from z {start}): gap {gap}, {r:?}"
+    );
+}
+
+/// On the open road, with no span held, a hero stepping back behind its follower is followed as
+/// before: the follower walks back to it.
+#[test]
+fn a_follower_on_the_open_road_walks_back_to_a_hero_stepping_behind_it() {
+    let (mut engine, f, hero) = follower_behind_a_hero(0.0);
+    let mut ticks = 0;
+    loop {
+        engine.advance_live();
+        place_hero(&mut engine, hero, 18.0);
+        ticks += 1;
+        if has_route(&engine, f) && status(&engine, f) == GroupRouteStatus::Arrived {
+            break;
+        }
+        assert!(
+            ticks < 1500,
+            "the follower reaches its hero: {:?}",
+            route(&engine, f)
+        );
+    }
+    assert!(occupies(&route(&engine, f)).is_none(), "no span is held");
+    for _ in 0..120 {
+        engine.advance_live();
+        place_hero(&mut engine, hero, 16.0);
+    }
+    let r = route(&engine, f);
+    assert!(
+        planar(r.anchor, position(&engine, hero)) < 0.5,
+        "the follower walks back to its hero: {r:?}"
+    );
+}
+
+/// The follower is mid-deck, inside the span it was granted, when its hero walks back past it and
+/// stops on the near bank just short of the entry, in the same sector, so nothing replans. The
+/// follower still walks off the deck after it, and the far-bank unit is granted.
+#[test]
+fn a_follower_inside_a_span_walks_off_after_a_hero_stopping_behind_it() {
+    let (mut engine, f, hero) = follower_behind_a_hero(FOLLOW_STOP);
+    let mut ticks = 0;
+    while !has_route(&engine, f) || route(&engine, f).anchor[2] < 30.0 {
+        engine.advance_live();
+        ticks += 1;
+        assert!(ticks < 1500, "the follower walks onto the deck");
+    }
+    assert_eq!(
+        occupies(&route(&engine, f)).map(|c| c.phase),
+        Some(ChokepointPhase::Inside),
+        "the follower is inside the span"
+    );
+    let (other, _) = crosser(&mut engine, NORTH, SOUTH, five_files(), 10, 0);
+    let mut z = position(&engine, hero)[2];
+    let (mut off_deck, mut granted) = (false, false);
+    let arrived = run_until_arrived(&mut engine, &[other], 6000, |engine| {
+        z = (z - 2.5 / 60.0).max(20.0);
+        place_hero(engine, hero, z);
+        off_deck |= route(engine, f).anchor[2] < 26.0;
+        granted |= engine
+            .world()
+            .get::<NavGroupRoute>(other)
+            .unwrap()
+            .is_some_and(|r| west(r).is_some_and(|c| c.granted));
+    });
+    assert!(
+        off_deck,
+        "the follower leaves the deck: {:?}",
+        route(&engine, f)
+    );
+    assert!(granted && arrived, "{:?}", route(&engine, other));
 }
 
 /// `b` queued behind `a` on the west bridge, then edited to stand 3 m inside the span from its north

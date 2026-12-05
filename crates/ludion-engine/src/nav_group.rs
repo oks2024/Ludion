@@ -882,6 +882,8 @@ struct Walk {
     route: NavGroupRoute,
     step: f32,
     stop_distance: f32,
+    /// P12 is active: the unit follows an entity and is in or leaving a span it was granted.
+    clearing: bool,
     facing: Option<f32>,
     cohesive: bool,
     now: u64,
@@ -1542,16 +1544,17 @@ fn chokepoint_locks(pending: &mut [Pending], now: u64) -> Vec<Option<f32>> {
 /// files the narrowest such span allows, once the unit is wider than that span allows (and kept
 /// until the span is released, so a narrowed unit does not reform early). An `arrived` unit reforms
 /// off a span it is leaving: it holds that span only while a member stands on it, and narrowed its
-/// column would stay on it.
+/// column would stay on it. A span it is leaving never narrows a unit again, so a follower arriving
+/// and walking on behind a jittering goal does not flip its layout.
 fn narrow_files(unit: &UnitIn, route: &NavGroupRoute) -> Option<u32> {
     if unit.group.narrow == NarrowMode::Off {
         return None;
     }
     let margin = 2.0 * unit.group.narrow_margin;
     let spans = route.chokepoints.iter().filter(|r| {
-        let parked_past =
-            route.status == GroupRouteStatus::Arrived && r.phase == ChokepointPhase::Leaving;
-        at_approach(unit, route, r) || (occupying(route, r, follows(unit)) && !parked_past)
+        let keeps = r.phase != ChokepointPhase::Leaving
+            || (route.status != GroupRouteStatus::Arrived && route.narrow_files.is_some());
+        at_approach(unit, route, r) || (occupying(route, r, follows(unit)) && keeps)
     });
     let mut files: Option<u32> = None;
     let mut too_wide = false;
@@ -1572,7 +1575,8 @@ fn walk_of(
     game_dt: f32,
 ) -> Walk {
     // P12: a follower holding a span walks up to its hero, so it releases the span lock sooner.
-    let stop_distance = if unit.group.goal.entity.is_some() && clearing_span(&route) {
+    let clearing = unit.group.goal.entity.is_some() && clearing_span(&route);
+    let stop_distance = if clearing {
         0.0
     } else {
         unit.group.stop_distance
@@ -1582,6 +1586,7 @@ fn walk_of(
         route,
         step: unit.group.speed * game_dt,
         stop_distance,
+        clearing,
         facing: unit.group.facing_deg,
         cohesive: unit.cohesive,
         now,
@@ -1784,7 +1789,13 @@ fn advance(walk: &Walk) -> NavGroupRoute {
         }
     }
     let step = walk.hold.map_or(walk.step, |hold| walk.step.min(hold));
-    let walked = walk_along(&mut route, step, walk.stop_distance, &stop_at);
+    let walked = walk_along(
+        &mut route,
+        step,
+        walk.stop_distance,
+        walk.clearing,
+        &stop_at,
+    );
     pass_chokepoints(&mut route, walked, walk.keep, walk.goal_span);
     trim_trail(&mut route, walk.keep);
     if route.status == GroupRouteStatus::Arrived
@@ -1797,14 +1808,15 @@ fn advance(walk: &Walk) -> NavGroupRoute {
 
 /// Walks the anchor `step` metres along the waypoints (horizontal distance, height interpolated). It
 /// stops `at_blocker` on reaching a blocker waypoint whose region is still a stop; on the final
-/// window it is `arrived` once within `stop_distance` of the last waypoint, measured along the route.
-/// Each waypoint passed goes onto the trail; a refined window's waypoint 0 never does, except as the
-/// start of a route whose trail is still empty when the anchor first moves. Returns the metres
-/// walked.
+/// window it is `arrived` once within `stop_distance` of the last waypoint, measured along the route,
+/// or at once, while `clearing`, when that waypoint lies behind the anchor on its leg. Each waypoint
+/// passed goes onto the trail; a refined window's waypoint 0 never does, except as the start of a
+/// route whose trail is still empty when the anchor first moves. Returns the metres walked.
 fn walk_along(
     route: &mut NavGroupRoute,
     step: f32,
     stop_distance: f32,
+    clearing: bool,
     stop_at: &dyn Fn(&NavGroupRoute, usize) -> Option<EntityId>,
 ) -> f32 {
     if route.waypoints.is_empty() {
@@ -1812,6 +1824,17 @@ fn walk_along(
     }
     let last = route.waypoints.len() - 1;
     let mut index = (route.index as usize).min(last);
+    // While `clearing`, a goal that stepped back behind the anchor on its last leg is reached, not
+    // walked back to, so a record's `left_m` grows only with progress past its exit.
+    if clearing
+        && route.final_window
+        && index == last
+        && last > 0
+        && along_to(route, last - 1, route.waypoints[last]) <= 0.0
+    {
+        route.status = GroupRouteStatus::Arrived;
+        return 0.0;
+    }
     let mut left = step.max(0.0);
     let mut arrives = false;
     if route.final_window {

@@ -144,7 +144,8 @@ block width the unit is narrowed to, `None` when it keeps its layout.
   its record `inside`, so a unit parked on the deck holds the span until it walks off. A unit
   following an entity also holds a span it is `leaving` while it stands, reforming to its own
   layout, until neither its anchor nor any member is on the span. An arrived point goal past the
-  exit holds nothing.
+  exit holds nothing. So an entity parked within its follower's formation depth of a span's end
+  holds that span, through the follower, for as long as it stands there.
 - **Reversing inside a span** keeps the queue place; the span stays occupied as `leaving` until the
   unit has walked `keep` past it, and the new direction asks for its own grant.
 - **Deterministic.** Planning and locks are serial in `(planning_since, entity)` order from hashed
