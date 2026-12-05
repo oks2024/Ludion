@@ -1589,6 +1589,7 @@ fn run_profile(
     let warmup = ludion_engine::warmup_for(frames);
     let options = ludion_engine::ProfileOptions {
         whole_frame: wants_whole_frame(check, whole_frame),
+        ..ludion_engine::ProfileOptions::default()
     };
     let report = match ludion_engine::profile_engine_with(
         &mut engine,

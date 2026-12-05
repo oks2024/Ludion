@@ -3,13 +3,18 @@
 //!
 //! **Pass check.** `profile_whole_frame` times each frame the way a game draws it: `tick`
 //! (`advance_live`), `extract` (the scene at 1920 x 1080) and `render`, one `render_frame` with
-//! reused textures and buffers, no timestamp writes, and a GPU wait. Its `serial` and `overlapped`
-//! composites, and what each leaves out, are defined once on `WholeFrameProfile`. The verdict is
-//! `check_budget` with `whole_frame_p99_ms = 16.7`: at least 99% of serial frames at or under
-//! 16.7 ms (nearest rank). `overlapped` is reported, never decides, and a failed verdict never
+//! reused textures and buffers and a GPU wait; with span timing on, every second frame also writes
+//! pass timestamps, and comparing the halves' wait shows the timestamps' cost. Its `serial` and
+//! `overlapped` composites, over the untimed frames only, and what each leaves out, are defined once
+//! on `WholeFrameProfile`. The verdict is `check_budget` with `whole_frame_p99_ms = 16.7`: at least
+//! 99% of untimed serial frames at or under 16.7 ms (nearest rank). `overlapped` is reported, never decides, and a failed verdict never
 //! fails the test. The tick is split on the same clock into its systems plus the time before,
 //! between and after them; `profile_engine`'s costs stay a separate run. Render is split into
-//! prepare, encode, queue submit, wait (what the CPU still waits on the GPU after submit) and other.
+//! prepare, encode, queue submit, wait (what the CPU still waits on the GPU after submit) and other;
+//! prepare into its named phases, and a timed frame's wait into its GPU span and the queue latency
+//! no pass covers. `nvidia-smi`, where it runs, samples the GPU's P-state and clocks once idle and
+//! every 250 ms through the whole-frame loop, its warmup frames included. That power state is recorded as `gpu_state`: read it
+//! before comparing two runs, since a different P-state moves wait and span.
 //!
 //! **Stalls.** An untimed twin engine repeats the same ticks and tracks how far each marcher walks;
 //! a world hash proves it ran the ticks the pass check timed.
@@ -31,6 +36,8 @@
 //! The wall-clock spans are observation-only and never feed sim state.
 
 use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::thread::JoinHandle;
 
 use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
@@ -51,7 +58,7 @@ use crate::crowd_scene::{
     FIGHT_WATCH, MARCH_MIN, MOST_FIGHTERS, fighters, fighters_with_target, in_view,
 };
 
-const SCHEMA_VERSION: u32 = 4;
+const SCHEMA_VERSION: u32 = 5;
 pub const WIDTH: u32 = 1920;
 pub const HEIGHT: u32 = 1080;
 pub const WARMUP_TICKS: usize = 1200;
@@ -119,9 +126,10 @@ fn composite_json(c: &CompositeTiming, share: f64, n: usize) -> Value {
 
 /// The whole frame's composites and columns, as the bench JSON carries them.
 pub fn whole_frame_json(whole: &WholeFrameProfile) -> Value {
+    // The composites read untimed frames only, so `n` counts those.
     let serial_share = WholeFrameProfile::share_within(&whole.serial_ms(), FRAME_MS);
     let overlapped_share = WholeFrameProfile::share_within(&whole.overlapped_ms(), FRAME_MS);
-    let n = whole.frames.len();
+    let n = whole.serial_ms().len();
     json!({
         "serial": composite_json(&whole.serial, serial_share, n),
         "overlapped": composite_json(&whole.overlapped, overlapped_share, n),
@@ -135,8 +143,44 @@ pub fn whole_frame_json(whole: &WholeFrameProfile) -> Value {
             "queue_submit": stats_json(&whole.render_queue_submit_ms),
             "wait": stats_json(&whole.render_wait_ms),
             "other": stats_json(&whole.render_other_ms()),
+            "prepare_phases": prepare_phases_json(whole),
+            "prepare_other": stats_json(&whole.prepare_unattributed_ms()),
+            "wait_untimed": stats_json(&wait_by_timing(whole, false)),
+            "wait_timed": stats_json(&wait_by_timing(whole, true)),
+            "gpu_span": stats_json(&somes(&whole.render_gpu_span_ms)),
+            "queue_latency": stats_json(&somes(&whole.render_queue_latency_ms())),
         },
     })
+}
+
+/// Every prepare phase's time; no threshold.
+fn prepare_phases_json(whole: &WholeFrameProfile) -> Value {
+    whole
+        .prepare_phase_names
+        .iter()
+        .zip(&whole.prepare_phase_ms)
+        .filter(|(_, row)| !row.is_empty())
+        .map(|(name, row)| {
+            let s = stats(row);
+            json!({ "name": name, "p50_ms": s.p50, "p99_ms": s.p99, "worst_ms": s.worst })
+        })
+        .collect()
+}
+
+/// The wait of the frames that wrote timestamps or of the others.
+fn wait_by_timing(whole: &WholeFrameProfile, timed: bool) -> Vec<f64> {
+    whole
+        .render_wait_ms
+        .iter()
+        .enumerate()
+        .filter(|(f, _)| whole.timed.get(*f).copied().unwrap_or(false) == timed)
+        .map(|(_, ms)| *ms)
+        .collect()
+}
+
+/// The sampled entries of an optional column.
+fn somes(column: &[Option<f64>]) -> Vec<f64> {
+    column.iter().flatten().copied().collect()
 }
 
 /// Every system's tick time and the remainder around them; no threshold.
@@ -192,6 +236,26 @@ fn print_tick_split(whole: &WholeFrameProfile) {
     print_row("  unattributed", &whole.unattributed_ms());
 }
 
+/// The prepare split: phases at p50 >= 0.02 ms or p99 >= 0.1 ms, worst p99 first, then the
+/// prepare time outside them.
+fn print_prepare_split(whole: &WholeFrameProfile) {
+    let mut shown: Vec<(&str, &[f64], f64)> = whole
+        .prepare_phase_names
+        .iter()
+        .zip(&whole.prepare_phase_ms)
+        .filter(|(_, row)| !row.is_empty())
+        .filter_map(|(name, row)| {
+            let s = stats(row);
+            (s.p50 >= 0.02 || s.p99 >= 0.1).then_some((name.as_str(), row.as_slice(), s.p99))
+        })
+        .collect();
+    shown.sort_by(|a, b| b.2.total_cmp(&a.2));
+    for (name, row, _) in shown {
+        print_row(&format!("    {name}"), row);
+    }
+    print_row("    prepare other", &whole.prepare_unattributed_ms());
+}
+
 fn print_row(name: &str, samples: &[f64]) {
     if samples.is_empty() {
         println!("  {name:<26} (none)");
@@ -232,10 +296,161 @@ pub fn print_whole_frame(whole: &WholeFrameProfile) {
     print_row("extract", &whole.extract_ms);
     print_row("render", &whole.render_ms);
     print_row("  prepare", &whole.render_prepare_ms);
+    print_prepare_split(whole);
     print_row("  encode", &whole.render_encode_ms);
     print_row("  queue submit", &whole.render_queue_submit_ms);
     print_row("  wait", &whole.render_wait_ms);
+    print_row("    wait (untimed frames)", &wait_by_timing(whole, false));
+    print_row("    wait (timed frames)", &wait_by_timing(whole, true));
+    print_row("    gpu span", &somes(&whole.render_gpu_span_ms));
+    print_row(
+        "    queue latency",
+        &somes(&whole.render_queue_latency_ms()),
+    );
     print_row("  other", &whole.render_other_ms());
+}
+
+/// The `nvidia-smi` query the GPU state sampler runs: P-state, graphics and memory clocks (MHz),
+/// utilization (%) and memory used (MiB).
+const GPU_QUERY: [&str; 2] = [
+    "--query-gpu=pstate,clocks.gr,clocks.mem,utilization.gpu,memory.used",
+    "--format=csv,noheader,nounits",
+];
+
+/// A running `nvidia-smi` sampler. Dropping it kills and reaps the child on every exit path; its
+/// stdout is read on a thread so a full pipe never blocks the sampler or the bench.
+struct GpuSampler {
+    child: Option<Child>,
+    reader: Option<JoinHandle<Vec<String>>>,
+}
+
+impl GpuSampler {
+    /// Starts sampling every 250 ms; `None` when `nvidia-smi` cannot be spawned.
+    fn start() -> Option<Self> {
+        let mut child = Command::new("nvidia-smi")
+            .args(GPU_QUERY)
+            .arg("-lms")
+            .arg("250")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()?;
+        let stdout = child.stdout.take()?;
+        let reader = std::thread::spawn(move || {
+            use std::io::BufRead;
+            std::io::BufReader::new(stdout)
+                .lines()
+                .map_while(Result::ok)
+                .collect()
+        });
+        Some(Self {
+            child: Some(child),
+            reader: Some(reader),
+        })
+    }
+
+    /// Stops the sampler and returns every line it printed.
+    fn finish(mut self) -> Vec<String> {
+        self.stop();
+        self.reader
+            .take()
+            .and_then(|reader| reader.join().ok())
+            .unwrap_or_default()
+    }
+
+    fn stop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+impl Drop for GpuSampler {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// One idle `nvidia-smi` sample; empty when it cannot run.
+fn gpu_state_once() -> Vec<String> {
+    Command::new("nvidia-smi")
+        .args(GPU_QUERY)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .map(|out| {
+            String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// min, p50 and max of one sampled column; null when empty.
+fn range_json(values: &[f64]) -> Value {
+    if values.is_empty() {
+        return Value::Null;
+    }
+    let s = stats(values);
+    let min = values.iter().copied().fold(f64::INFINITY, f64::min);
+    json!({ "min": min, "p50": s.p50, "max": s.worst })
+}
+
+/// The sampled GPU state: P-state counts and clock, utilization and memory ranges; null with no
+/// parsable line.
+fn gpu_state_json(lines: &[String]) -> Value {
+    let mut pstates: std::collections::BTreeMap<String, usize> = Default::default();
+    let mut columns: [Vec<f64>; 4] = Default::default();
+    let mut samples = 0;
+    for line in lines {
+        let fields: Vec<&str> = line.split(',').map(str::trim).collect();
+        let Some((pstate, rest)) = fields.split_first() else {
+            continue;
+        };
+        if !pstate.starts_with('P') {
+            continue;
+        }
+        samples += 1;
+        *pstates.entry((*pstate).to_owned()).or_default() += 1;
+        for (column, field) in columns.iter_mut().zip(rest) {
+            if let Ok(value) = field.parse::<f64>() {
+                column.push(value);
+            }
+        }
+    }
+    if samples == 0 {
+        return Value::Null;
+    }
+    let [graphics, memory, utilization, used] = &columns;
+    json!({
+        "samples": samples,
+        "pstates": pstates,
+        "graphics_mhz": range_json(graphics),
+        "memory_mhz": range_json(memory),
+        "utilization_pct": range_json(utilization),
+        "memory_used_mib": range_json(used),
+    })
+}
+
+/// One printed line for a [`gpu_state_json`] value.
+fn print_gpu_state(label: &str, state: &Value) {
+    if state.is_null() {
+        println!("  {label}: not sampled");
+        return;
+    }
+    println!(
+        "  {label}: {} samples, pstates {}, graphics {} MHz, memory {} MHz, utilization {} %",
+        state["samples"],
+        state["pstates"],
+        state["graphics_mhz"],
+        state["memory_mhz"],
+        state["utilization_pct"],
+    );
 }
 
 /// Fails the bench when the scene is not the fight it claims to measure.
@@ -412,15 +627,24 @@ fn needs_gpu_crowd_pass_check() {
     };
     let threads = par::threads();
 
-    let (whole, quality, all_report, fighters_report, (stalled, marching)) =
+    let (whole, quality, all_report, fighters_report, (stalled, marching), (gpu_idle, gpu_state)) =
         par::with_threads(threads, || {
+            let gpu_idle = gpu_state_json(&gpu_state_once());
             let config = CrowdConfig::bench(Motors::All).fighting();
             let mut engine = warm(config);
             let quality = engine.quality().descriptor(engine.anti_aliasing());
-            let whole =
-                profile_whole_frame(&mut engine, MEASURED_FRAMES as u64, UNCOUNTED_FRAMES as u64)
-                    .expect("times the crowd")
-                    .expect("an adapter renders the crowd");
+            let sampler = GpuSampler::start();
+            // Span timing on: alternate frames give the GPU span; the composites and the verdict
+            // read the untimed frames only.
+            let whole = profile_whole_frame(
+                &mut engine,
+                MEASURED_FRAMES as u64,
+                UNCOUNTED_FRAMES as u64,
+                true,
+            )
+            .expect("times the crowd")
+            .expect("an adapter renders the crowd");
+            let gpu_state = gpu_state_json(&sampler.map(GpuSampler::finish).unwrap_or_default());
             assert_fighting(&mut engine, "after measuring");
             let measured_hash = engine.world_hash().expect("hashes the world");
 
@@ -464,7 +688,14 @@ fn needs_gpu_crowd_pass_check() {
                 PROFILE_WARMUP,
             )
             .expect("profiles the crowd");
-            (whole, quality, all_report, fighters_report, stalled)
+            (
+                whole,
+                quality,
+                all_report,
+                fighters_report,
+                stalled,
+                (gpu_idle, gpu_state),
+            )
         });
 
     let release = !cfg!(debug_assertions);
@@ -496,6 +727,8 @@ fn needs_gpu_crowd_pass_check() {
         if release { "release" } else { "debug" },
     );
     print_whole_frame(&whole);
+    print_gpu_state("gpu state, idle", &gpu_idle);
+    print_gpu_state("gpu state", &gpu_state);
     println!(
         "  verdict: {verdict} (whole_frame_p99_ms = {FRAME_MS}; {:.2}% of serial frames <= {FRAME_MS} ms)",
         WholeFrameProfile::share_within(&whole.serial_ms(), FRAME_MS) * 100.0,
@@ -537,6 +770,8 @@ fn needs_gpu_crowd_pass_check() {
             "limit_ms": FRAME_MS,
             "whole_frame": whole_frame_json(&whole),
         },
+        "gpu_state_idle": gpu_idle,
+        "gpu_state": gpu_state,
         "costs": { "all_motors": all_costs, "fighter_motors": fighters_costs },
         "reports": { "all_motors": all_report, "fighter_motors": fighters_report },
         "serial_leaves_out": LEAVES_OUT,

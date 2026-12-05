@@ -180,6 +180,9 @@ pub struct ProfileOptions {
     /// [`ProfileReport::whole_frame`]. Its ticks follow the other sections', so a caller that counts
     /// ticks after the profile sees more of them when this is on.
     pub whole_frame: bool,
+    /// With `whole_frame`, time every second frame's GPU passes for the span and queue-latency
+    /// columns; those frames are left out of the composites a budget reads.
+    pub whole_frame_gpu_span: bool,
 }
 
 /// [`profile_engine`] with its optional sections chosen by `options`: the one profile loop, which
@@ -194,7 +197,10 @@ pub struct ProfileOptions {
 ///
 /// let mut engine = Engine::new();
 /// engine.load_inline_scene("format: 1\nentities: []\n").unwrap();
-/// let options = ProfileOptions { whole_frame: true };
+/// let options = ProfileOptions {
+///     whole_frame: true,
+///     ..ProfileOptions::default()
+/// };
 /// let report = profile_engine_with(&mut engine, "inline".to_string(), 60, 5, options)?;
 /// if let Some(whole) = &report.whole_frame {
 ///     println!("serial median: {} ms", whole.serial.median_ms);
@@ -225,7 +231,8 @@ pub fn profile_engine_with(
     let decals = profile_decals(engine).map_err(|d| vec![d])?;
     let (gpu, culling, exposure) = profile_gpu(engine, frames, warmup).map_err(|d| vec![d])?;
     let whole_frame = if options.whole_frame {
-        profile_whole_frame(engine, frames, warmup).map_err(|d| vec![d])?
+        profile_whole_frame(engine, frames, warmup, options.whole_frame_gpu_span)
+            .map_err(|d| vec![d])?
     } else {
         None
     };
@@ -395,6 +402,10 @@ pub(crate) struct SpanClock {
 }
 
 impl ludion_renderer::FrameObserver for SpanClock {
+    fn fences(&self) -> bool {
+        true
+    }
+
     // Sanctioned wall-clock site (see the module docs).
     #[allow(clippy::disallowed_methods)]
     fn begin(&mut self, phase: ludion_renderer::FramePhase) {
@@ -410,6 +421,54 @@ impl ludion_renderer::FrameObserver for SpanClock {
             && let Some(start) = self.started.take()
         {
             self.spans.push(start.elapsed());
+        }
+    }
+}
+
+/// A non-fencing [`ludion_renderer::FrameObserver`] that accumulates the wall time of each
+/// top-level preparation phase of one frame, indexed in [`FramePhase::ALL`] order. A nested phase
+/// (`ProbeBake` inside `Views`) is not timed on its own, so no time is counted twice.
+///
+/// [`FramePhase::ALL`]: ludion_renderer::FramePhase::ALL
+#[derive(Default)]
+pub(crate) struct PrepareClock {
+    depth: usize,
+    started: Option<Instant>,
+    pub(crate) phases: [Duration; ludion_renderer::FramePhase::ALL.len()],
+}
+
+impl PrepareClock {
+    /// Clears the accumulated phases for the next frame.
+    pub(crate) fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    fn ordinal(phase: ludion_renderer::FramePhase) -> usize {
+        ludion_renderer::FramePhase::ALL
+            .iter()
+            .position(|p| *p == phase)
+            .expect("ALL lists every phase")
+    }
+}
+
+impl ludion_renderer::FrameObserver for PrepareClock {
+    // Sanctioned wall-clock site (see the module docs).
+    #[allow(clippy::disallowed_methods)]
+    fn begin(&mut self, _phase: ludion_renderer::FramePhase) {
+        if self.depth == 0 {
+            self.started = Some(Instant::now());
+        }
+        self.depth += 1;
+    }
+
+    // Sanctioned wall-clock site (see the module docs).
+    #[allow(clippy::disallowed_methods)]
+    fn end(&mut self, phase: ludion_renderer::FramePhase) {
+        self.depth = self.depth.saturating_sub(1);
+        if self.depth == 0
+            && let Some(start) = self.started.take()
+        {
+            self.phases[Self::ordinal(phase)] += start.elapsed();
         }
     }
 }
@@ -1417,7 +1476,12 @@ fn profile_gpu(
 ///
 /// The tick runs observed, split into its systems plus the time before, between and after them; the
 /// observer costs two clock reads per system. Render is split into prepare, encode, queue submit
-/// and wait from the ring's per-call segments.
+/// and wait from the ring's per-call segments; prepare further into its named phases by a
+/// non-fencing [`FrameObserver`](ludion_renderer::FrameObserver), which changes nothing the frame
+/// waits on. With `gpu_span` off no frame writes timestamps. With it on, every second frame (odd
+/// positions counted from the first measured frame) writes pass timestamps, collected after the
+/// frame's bracket, so its GPU span splits the wait; those frames are marked in
+/// [`WholeFrameProfile::timed`] and left out of the composites.
 ///
 /// # Errors
 /// `L1101`/`L2101`… if the world cannot be extracted, `L2004`/`L2005` for a GPU device failure,
@@ -1429,7 +1493,7 @@ fn profile_gpu(
 ///
 /// let mut engine = Engine::new();
 /// engine.load_inline_scene("format: 1\nentities: []\n").unwrap();
-/// if let Some(whole) = profile_whole_frame(&mut engine, 60, 5)? {
+/// if let Some(whole) = profile_whole_frame(&mut engine, 60, 5, false)? {
 ///     println!("serial median: {} ms", whole.serial.median_ms);
 /// }
 /// # Ok::<(), ludion_core::diagnostics::Diagnostic>(())
@@ -1441,6 +1505,7 @@ pub fn profile_whole_frame(
     engine: &mut Engine,
     frames: u64,
     warmup: u64,
+    gpu_span: bool,
 ) -> Result<Option<WholeFrameProfile>, Diagnostic> {
     let (width, height) = PROFILE_SIZE;
     let size = engine.frame_size(width, height)?;
@@ -1457,8 +1522,11 @@ pub fn profile_whole_frame(
     let mut render_ms: Vec<f64> = Vec::new();
     let mut split = FrameSplit::default();
     let mut observer = TimingObserver::default();
+    let mut clock = PrepareClock::default();
+    let mut timing_ring = engine.renderer()?.new_pass_timing_ring();
     for position in 0..warmup + frames {
         observer.reset();
+        clock.reset();
         let tick_start = Instant::now();
         engine.advance_live_observed(&mut observer);
         let tick_end = Instant::now();
@@ -1470,22 +1538,42 @@ pub fn profile_whole_frame(
             .map_err(collapse)?;
         let extract = start.elapsed();
         let renderer = engine.renderer()?;
+        // Every second frame, odd positions counted from the first measured one, writes timestamps.
+        let timed = gpu_span && (position + warmup) % 2 == 1;
         let start = Instant::now();
         renderer.render_frame(
             &scene,
             size,
             &mut ring,
             frame,
-            None,
+            timed.then_some(&mut timing_ring),
             FrameSinks {
                 readback: false,
                 present: None,
             },
+            Some(&mut clock),
         )?;
         let mid = Instant::now();
         renderer.wait_idle()?;
         let end = Instant::now();
         let render = end - start;
+        if timed {
+            // Outside every timed span: resolve and map the sample, then drain what is ready.
+            // Samples arrive late by design, so each is filed by its stamp.
+            let mut sample = renderer.collect_pass_timings(&mut timing_ring);
+            renderer.wait_idle()?;
+            loop {
+                if let Some((stamp, timing)) = sample
+                    && let Some(span) = timing.frame_gpu_time_ms
+                {
+                    split.render_gpu_span.insert(stamp.as_u64(), span);
+                }
+                sample = renderer.collect_pass_timings(&mut timing_ring);
+                if sample.is_none() {
+                    break;
+                }
+            }
+        }
         if position >= warmup {
             frame_indices.push(frame.as_u64());
             tick_ms.push(duration_ms(tick));
@@ -1493,6 +1581,8 @@ pub fn profile_whole_frame(
             render_ms.push(duration_ms(render));
             split.push(frame.as_u64(), &observer, tick_start, tick_end);
             split.push_render(mid - start, end - mid, ring.last_segments());
+            split.push_prepare(&clock);
+            split.timed.push(timed);
         }
     }
     Ok(Some(reduce_whole_frame(
@@ -1516,9 +1606,22 @@ struct FrameSplit {
     render_encode_ms: Vec<f64>,
     render_queue_submit_ms: Vec<f64>,
     render_wait_ms: Vec<f64>,
+    /// One row per [`FramePhase::ALL`](ludion_renderer::FramePhase::ALL) phase, one entry per frame.
+    prepare_phase_ms: [Vec<f64>; ludion_renderer::FramePhase::ALL.len()],
+    /// Each timed frame's GPU span, by frame stamp.
+    render_gpu_span: BTreeMap<u64, f64>,
+    /// Per frame: whether it wrote pass timestamps.
+    timed: Vec<bool>,
 }
 
 impl FrameSplit {
+    /// Files one render's prepare phases from `clock`.
+    fn push_prepare(&mut self, clock: &PrepareClock) {
+        for (row, phase) in self.prepare_phase_ms.iter_mut().zip(clock.phases) {
+            row.push(duration_ms(phase));
+        }
+    }
+
     /// Files one observed tick spanning `start..end`. A name run twice in one tick is summed, so the
     /// systems plus the remainder equal the tick exactly.
     fn push(&mut self, frame: u64, observer: &TimingObserver, start: Instant, end: Instant) {
@@ -1570,6 +1673,10 @@ fn reduce_whole_frame(
         },
     };
     let system_ms = split.systems.dense_ms(&frames);
+    let render_gpu_span_ms = frames
+        .iter()
+        .map(|frame| split.render_gpu_span.get(frame).copied())
+        .collect();
     let mut profile = WholeFrameProfile {
         frames,
         tick_ms,
@@ -1589,6 +1696,13 @@ fn reduce_whole_frame(
         render_encode_ms: split.render_encode_ms,
         render_queue_submit_ms: split.render_queue_submit_ms,
         render_wait_ms: split.render_wait_ms,
+        prepare_phase_names: ludion_renderer::FramePhase::ALL
+            .iter()
+            .map(|phase| phase.name().to_string())
+            .collect(),
+        prepare_phase_ms: split.prepare_phase_ms.into(),
+        render_gpu_span_ms,
+        timed: split.timed,
         serial: empty.clone(),
         overlapped: empty,
     };
@@ -1599,10 +1713,11 @@ fn reduce_whole_frame(
             tail,
         })
     };
-    if let Some(serial) = composite(profile.serial_ms(), &profile.frames) {
+    let untimed = profile.untimed_frames();
+    if let Some(serial) = composite(profile.serial_ms(), &untimed) {
         profile.serial = serial;
     }
-    if let Some(overlapped) = composite(profile.overlapped_ms(), &profile.frames) {
+    if let Some(overlapped) = composite(profile.overlapped_ms(), &untimed) {
         profile.overlapped = overlapped;
     }
     profile
@@ -3704,13 +3819,34 @@ entities:
         // Nearest rank: ceil(0.99·4) = 4th smallest.
         assert_eq!(profile.overlapped.tail.p99_ms, 4.0);
         assert_eq!(profile.frames, vec![10, 11, 12, 13]);
+
+        // Timed frames 11 and 13 leave the composites: serial 3, 5 at frames 10, 12.
+        let split = FrameSplit {
+            timed: vec![false, true, false, true],
+            ..FrameSplit::default()
+        };
+        let profile = reduce_whole_frame(
+            vec![10, 11, 12, 13],
+            vec![1.0, 3.0, 1.0, 0.5],
+            vec![1.0, 1.0, 1.0, 0.5],
+            vec![1.0, 1.0, 3.0, 4.0],
+            split,
+        );
+        assert_eq!(profile.serial.tail.max_frame, 12);
+        assert_eq!(profile.serial.tail.p99_ms, 5.0);
+        assert_eq!(profile.serial.median_ms, 4.0);
+        assert_eq!(profile.overlapped.tail.max_ms, 3.0);
+        assert_eq!(profile.overlapped.tail.max_frame, 12);
     }
 
     #[test]
     fn needs_gpu_profile_engine_fills_the_whole_frame() {
         let mut engine = counter_engine();
         engine.load_inline_scene(SCENE).unwrap();
-        let options = ProfileOptions { whole_frame: true };
+        let options = ProfileOptions {
+            whole_frame: true,
+            ..ProfileOptions::default()
+        };
         let report =
             profile_engine_with(&mut engine, "inline".to_string(), 20, 2, options).unwrap();
 
@@ -3766,6 +3902,58 @@ entities:
             assert!(parts <= whole.render_ms[f] + 1e-6, "frame {f}");
         }
         assert!(whole.render_other_ms().iter().all(|ms| *ms >= -1e-6));
+        assert_eq!(
+            whole.prepare_phase_names.len(),
+            ludion_renderer::FramePhase::ALL.len()
+        );
+        assert_eq!(
+            whole.prepare_phase_ms.len(),
+            whole.prepare_phase_names.len()
+        );
+        for row in &whole.prepare_phase_ms {
+            assert_eq!(row.len(), 20);
+            assert!(row.iter().all(|ms| ms.is_finite() && *ms >= 0.0));
+        }
+        for f in 0..20 {
+            let phases: f64 = whole.prepare_phase_ms.iter().map(|row| row[f]).sum();
+            assert!(
+                phases <= whole.render_prepare_ms[f] + 1e-3,
+                "frame {f}: phases {phases} > prepare {}",
+                whole.render_prepare_ms[f]
+            );
+        }
+        // Span timing off by default: no frame writes timestamps, the composites cover every frame.
+        assert_eq!(whole.render_gpu_span_ms.len(), 20);
+        assert!(whole.render_gpu_span_ms.iter().all(Option::is_none));
+        assert_eq!(whole.timed, vec![false; 20]);
+        assert_eq!(whole.serial_ms().len(), 20);
+        assert_eq!(whole.overlapped_ms().len(), 20);
+
+        let options = ProfileOptions {
+            whole_frame: true,
+            whole_frame_gpu_span: true,
+        };
+        let report =
+            profile_engine_with(&mut engine, "inline".to_string(), 20, 2, options).unwrap();
+        let whole = report
+            .whole_frame
+            .expect("an adapter fills the whole frame");
+        let expected: Vec<bool> = (0..20).map(|position| position % 2 == 1).collect();
+        assert_eq!(whole.timed, expected, "only odd positions write timestamps");
+        for (span, timed) in whole.render_gpu_span_ms.iter().zip(&whole.timed) {
+            assert!(*timed || span.is_none());
+        }
+        let untimed: Vec<u64> = whole.frames.iter().step_by(2).copied().collect();
+        assert_eq!(whole.untimed_frames(), untimed);
+        assert_eq!(whole.serial_ms().len(), 10);
+        assert_eq!(whole.overlapped_ms().len(), 10);
+        assert!(untimed.contains(&whole.serial.tail.max_frame));
+        assert!(untimed.contains(&whole.overlapped.tail.max_frame));
+        let worst = whole
+            .serial_ms()
+            .into_iter()
+            .fold(f64::NEG_INFINITY, f64::max);
+        assert_eq!(whole.serial.tail.max_ms, worst);
     }
 
     #[test]
@@ -4629,7 +4817,10 @@ entities:
             .build()
             .unwrap();
         slow.load_inline_scene(SCENE).unwrap();
-        let options = ProfileOptions { whole_frame: true };
+        let options = ProfileOptions {
+            whole_frame: true,
+            ..ProfileOptions::default()
+        };
         let report = profile_engine_with(&mut slow, "inline".to_string(), 100, 5, options).unwrap();
         let over = check_budget(&report, &whole_frame_budget(16.7));
         assert_eq!(over.len(), 1, "{over:?}");

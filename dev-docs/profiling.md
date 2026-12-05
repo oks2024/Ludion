@@ -134,7 +134,9 @@ tail's `max_frame` is the position among the repeated renders of one extracted f
 **The whole frame (offline only).** `profile_whole_frame` is opt-in (`ProfileOptions::whole_frame`,
 `--whole-frame`, or a budget naming `whole_frame_p99_ms`); when on, it runs last in
 `profile_engine_with`, on its own warmup + N ticks: tick (`advance_live_observed`), extract at 1920x1080, one
-`render_frame` with a reused readback ring and no timestamp writes, then `Renderer::wait_idle`. `ProfileReport.whole_frame` keeps
+`render_frame` with a reused readback ring, then `Renderer::wait_idle`; every second frame (odd
+measured positions) also writes pass timestamps, collected after its bracket, so the untimed half is
+the plain frame. `ProfileReport.whole_frame` keeps
 the columns and two composites: **serial** = tick + extract + render (what `whole_frame_p99_ms`
 gates) and **overlapped** = max(tick + extract, render), informational. Both are defined only on
 `WholeFrameProfile` (`serial_ms`, `overlapped_ms`), whose doc lists what each leaves out. Running
@@ -144,7 +146,12 @@ The observed tick fills `system_names`/`system_ms` and the before, between and a
 columns, tick = systems + `unattributed_ms`; with no hash and no extra extract it subtracts on the
 frame clock, unlike `sim.systems`. The `render_*` columns split render into prepare (derived: the
 call minus the graph's `Total` segment), encode (allocate + record), queue submit and the GPU wait;
-`render_other_ms` is the remainder.
+`render_other_ms` is the remainder. Prepare splits further into `prepare_phase_names`/`prepare_phase_ms`
+(`graph`, `views`, … `draws`, `FramePhase::ALL` order) from a non-fencing `FrameObserver`
+(`fences() == false`: GPU phases do not poll, CPU phases never do, so the frame waits on nothing
+new); the remainder is `prepare_unattributed_ms`. `render_gpu_span_ms` is a timed frame's pass span
+(`None` untimed or lost), and `render_queue_latency_ms` = wait − span is the wait no pass covers: GPU
+start latency, copies queued before the first pass and completion signalling.
 The field is serialized but `#[schemars(skip)]`, so neither schema hash moved and the generated TS
 lacks it; folding it into the schema is owed to the next owner-approved re-record round.
 

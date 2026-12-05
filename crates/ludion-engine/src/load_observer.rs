@@ -39,26 +39,44 @@ pub(crate) enum LoadPhase {
 }
 
 /// Adapts a [`LoadObserver`] to the renderer's [`FrameObserver`], mapping the renderer's phases onto
-/// the load phases.
+/// the load phases. The CPU phases have no load phase and are ignored.
 pub(crate) struct FrameLoadObserver<'a>(pub(crate) &'a mut dyn LoadObserver);
 
 impl FrameLoadObserver<'_> {
-    fn map(phase: FramePhase) -> LoadPhase {
+    fn map(phase: FramePhase) -> Option<LoadPhase> {
         match phase {
-            FramePhase::Upload => LoadPhase::GpuUpload,
-            FramePhase::GiBake => LoadPhase::GiBake,
-            FramePhase::ProbeBake => LoadPhase::ProbeBake,
+            FramePhase::Upload => Some(LoadPhase::GpuUpload),
+            FramePhase::GiBake => Some(LoadPhase::GiBake),
+            FramePhase::ProbeBake => Some(LoadPhase::ProbeBake),
+            FramePhase::Graph
+            | FramePhase::Views
+            | FramePhase::Palette
+            | FramePhase::Lights
+            | FramePhase::Sun
+            | FramePhase::Statics
+            | FramePhase::Batch
+            | FramePhase::PassInputs
+            | FramePhase::Cull
+            | FramePhase::Draws => None,
         }
     }
 }
 
 impl FrameObserver for FrameLoadObserver<'_> {
+    fn fences(&self) -> bool {
+        true
+    }
+
     fn begin(&mut self, phase: FramePhase) {
-        self.0.begin(Self::map(phase));
+        if let Some(phase) = Self::map(phase) {
+            self.0.begin(phase);
+        }
     }
 
     fn end(&mut self, phase: FramePhase) {
-        self.0.end(Self::map(phase));
+        if let Some(phase) = Self::map(phase) {
+            self.0.end(phase);
+        }
     }
 }
 

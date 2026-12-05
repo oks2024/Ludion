@@ -78,6 +78,7 @@ mod projector;
 mod quality;
 pub mod rain;
 mod render;
+mod reused_buffer;
 mod scatter;
 mod scene;
 mod screen_effect;

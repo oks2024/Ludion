@@ -175,9 +175,14 @@ struct Measured {
 }
 
 fn measure(engine: &mut Engine, label: &str) -> Measured {
-    let whole = profile_whole_frame(engine, MEASURED_FRAMES as u64, UNCOUNTED_FRAMES as u64)
-        .expect("times the crowd")
-        .expect("an adapter renders the crowd");
+    let whole = profile_whole_frame(
+        engine,
+        MEASURED_FRAMES as u64,
+        UNCOUNTED_FRAMES as u64,
+        false,
+    )
+    .expect("times the crowd")
+    .expect("an adapter renders the crowd");
     let (fighters_in_view, soldiers_in_view) = in_view(engine);
     let report = profile_engine(engine, label.into(), PROFILE_FRAMES, PROFILE_WARMUP)
         .expect("profiles the crowd");

@@ -16,6 +16,7 @@ use wgpu::util::DeviceExt;
 use crate::cull::{Aabb, CullBoundsRaw, Frustum, LodView, bounds_slot};
 use crate::graph::CullShape;
 use crate::render::{MeshInstanceRaw, StaticCopy, StaticSlice};
+use crate::reused_buffer::ReusedBuffer;
 use crate::scene::MeshInstance;
 use crate::shader_gen::{self, CullBucket, CullItem, CullParams, CullView};
 
@@ -276,11 +277,14 @@ pub(crate) struct WorldCullInput<'a> {
     pub(crate) static_items: Option<&'a wgpu::Buffer>,
     /// Where the item copies of the static runs are queued.
     pub(crate) copies: &'a mut Vec<StaticCopy>,
+    /// A main frame's persistent items buffer; `None` writes a fresh one.
+    pub(crate) reuse: Option<&'a ReusedBuffer>,
 }
 
 /// Prepares the cull over the frame's world draws, one bucket each, in packing order.
 pub(crate) fn world_cull(
     device: &wgpu::Device,
+    queue: &wgpu::Queue,
     pipelines: &CullPipelines,
     input: WorldCullInput<'_>,
 ) -> CullFrame {
@@ -298,25 +302,22 @@ pub(crate) fn world_cull(
         shape,
         static_items,
         copies,
+        reuse,
     } = input;
     // One item per instance, bucket after bucket: the dynamic items are written here, after each
     // bucket's static run, which the frame copies in from the persistent items.
     let total: u32 = buckets.iter().map(|b| b.count).sum();
     let item_bytes = std::mem::size_of::<CullItem>();
-    let items_buf = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("cull items"),
-        size: (u64::from(total) * item_bytes as u64).max(16),
-        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-        mapped_at_creation: true,
-    });
     let (mut dynamic, mut dynamic_casters) = (0u32, 0u32);
-    {
-        let mut mapped = items_buf
-            .slice(..)
-            .get_mapped_range_mut()
-            .expect("a freshly mapped_at_creation buffer is always mappable");
+    // Every item slot is written: a bucket's static lead with zeros (its GPU copy lands over them),
+    // then its dynamic items. Buckets are packed back to back from 0, so this covers `0..total`.
+    let mut fill = |mut mapped: wgpu::WriteOnly<'_, [u8]>| {
         for (b, bucket) in buckets.iter().enumerate() {
             let lead = bucket.statics.map_or(0, |s| s.count) as usize;
+            let first = bucket.first as usize;
+            mapped
+                .slice(first * item_bytes..(first + lead) * item_bytes)
+                .fill(0);
             for (k, &src) in bucket.sources[lead..].iter().enumerate() {
                 let (src, at) = (src as usize, bucket.first as usize + lead + k);
                 let item = cull_item(
@@ -332,8 +333,28 @@ pub(crate) fn world_cull(
                     .copy_from_slice(bytemuck::bytes_of(&item));
             }
         }
-    }
-    items_buf.unmap();
+    };
+    let len = u64::from(total) * item_bytes as u64;
+    let items_buf = match reuse {
+        Some(reused) => reused.write(device, queue, len, fill),
+        None => {
+            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("cull items"),
+                size: len.max(16),
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: true,
+            });
+            fill(
+                buffer
+                    .slice(..)
+                    .get_mapped_range_mut()
+                    .expect("a freshly mapped_at_creation buffer is always mappable")
+                    .slice(..),
+            );
+            buffer.unmap();
+            buffer
+        }
+    };
     if let Some(src) = static_items {
         for bucket in buckets {
             if let Some(slice) = bucket.statics {

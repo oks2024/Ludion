@@ -6989,7 +6989,7 @@ impl Engine {
             present: None,
         };
         let span = timing.is_some().then(Span::start);
-        let collected = renderer.render_frame(&scene, size, ring, frame, timing, sinks);
+        let collected = renderer.render_frame(&scene, size, ring, frame, timing, sinks, None);
         let submit_ms = span.map(Span::ms);
         if let Some(perf) = self.perf.as_mut() {
             perf.record_render(frame, extract_ms, submit_ms);

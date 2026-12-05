@@ -86,6 +86,7 @@ pub fn run(
         quality,
         ProfileOptions {
             whole_frame: wants_whole_frame(check, whole_frame),
+            ..ProfileOptions::default()
         },
     ) {
         Ok(report) => report,

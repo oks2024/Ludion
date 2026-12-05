@@ -620,7 +620,8 @@ fn bucketing_asset_instances_preserves_the_refiltered_draw_order() {
     ];
     let asset_count = 4; // index 3 is registered but unreferenced: an empty bucket
 
-    let bucketed = bucket_asset_instances(&scene, 0, asset_count, &[], false, false).0;
+    let mirrors: Vec<bool> = scene.meshes.iter().map(|m| is_mirrored(&m.model)).collect();
+    let bucketed = bucket_asset_instances(&scene, 0, asset_count, &[], &mirrors, false, false).0;
     let refiltered = bucket_asset_instances_by_refiltering(&scene, asset_count);
     assert_eq!(bucketed.len(), refiltered.len());
     for (index, (new, old)) in bucketed.iter().zip(refiltered.iter()).enumerate() {
@@ -3239,6 +3240,91 @@ fn needs_gpu_bone_palette_deforms_skinned_instances_and_unskinned_never_reads_it
         blended.rgba, translated.rgba,
         "a two-bone blend toward the same net translation must render bit-identically",
     );
+}
+
+/// The reused per-frame buffers' larger scene: a blended skin quad, two static instances (one
+/// mirrored) leading three skinned dynamics (one mirrored) over a four-bone palette.
+fn reuse_scene_large() -> RenderScene {
+    let d = Vec3::new(0.25, 0.125, 0.0);
+    let placed = |x: f32, y: f32, mirror: f32| {
+        Mat4::from_translation(Vec3::new(x, y, 0.0))
+            * Mat4::from_scale(Vec3::new(0.25 * mirror, 0.25, 0.25))
+    };
+    let mut scene = RenderScene::empty((96, 96));
+    scene
+        .mesh_assets
+        .push(Arc::new(skin_quad([0.5, 0.5, 0.0, 0.0], [0, 1, 0, 0], 2)));
+    scene.meshes = vec![
+        skin_instance(placed(-0.6, 0.5, 1.0), 0),
+        skin_instance(placed(0.6, 0.5, -1.0), 0),
+        skin_instance(placed(-0.6, -0.5, 1.0), 1),
+        skin_instance(placed(0.0, -0.5, 1.0), 3),
+        skin_instance(placed(0.6, -0.5, -1.0), 1),
+    ];
+    scene.bone_palette = vec![
+        Mat4::IDENTITY,
+        Mat4::from_translation(d * 2.0),
+        Mat4::from_translation(-d),
+        Mat4::from_translation(d * 4.0),
+    ];
+    scene.statics = crate::scene::StaticRange::of(&scene.meshes[..2], &scene.mesh_assets[..1]);
+    scene
+}
+
+/// The smaller scene: one unskinned instance, no palette, no statics.
+fn reuse_scene_small() -> RenderScene {
+    let mut scene = RenderScene::empty((96, 96));
+    scene
+        .mesh_assets
+        .push(Arc::new(skin_quad([1.0, 0.0, 0.0, 0.0], [0, 0, 0, 0], 1)));
+    scene.meshes = vec![skin_instance(Mat4::from_scale(Vec3::splat(0.5)), 0)];
+    scene
+}
+
+/// **Reused frame buffers carry no stale bytes.** One renderer streams the large scene, the small one
+/// and the large one again (shrink, then regrow into the held buffers), and another streams small then
+/// large (a grow on the very next main frame); every frame equals a fresh renderer's render of its
+/// scene. Skips with no GPU.
+#[test]
+fn needs_gpu_reused_frame_buffers_match_fresh_renders_across_shrink_and_grow() {
+    let name = "reused_frame_buffers_match_fresh_renders_across_shrink_and_grow";
+    let size = FrameSize::native(96, 96);
+    let (large, small) = (reuse_scene_large(), reuse_scene_small());
+    let fresh = |scene: &RenderScene| {
+        skip_or_renderer(name).map(|r| r.render(scene, size).expect("fresh render").rgba)
+    };
+    let (Some(want_large), Some(want_small)) = (fresh(&large), fresh(&small)) else {
+        return;
+    };
+    assert_ne!(want_large, want_small, "the two scenes must differ");
+    for sequence in [vec![&large, &small, &large], vec![&small, &large]] {
+        let Some(renderer) = skip_or_renderer(name) else {
+            return;
+        };
+        let mut ring = renderer.new_stream_readback(size).expect("ring");
+        for (i, scene) in sequence.into_iter().enumerate() {
+            let want = if std::ptr::eq(scene, &large) {
+                &want_large
+            } else {
+                &want_small
+            };
+            let mut frames: Vec<(FrameIndex, RenderedImage)> = renderer
+                .render_streamed(scene, size, &mut ring, FrameIndex(i as u64), None)
+                .expect("streamed frame")
+                .into_iter()
+                .collect();
+            renderer.wait_idle().expect("idle");
+            while let Some(frame) = renderer.collect_streamed(&mut ring).expect("collect") {
+                frames.push(frame);
+            }
+            assert_eq!(frames.len(), 1, "frame {i} comes back once");
+            assert_eq!(frames[0].0, FrameIndex(i as u64));
+            assert!(
+                frames[0].1.rgba == *want,
+                "frame {i} differs from a fresh renderer's render of its scene"
+            );
+        }
+    }
 }
 
 /// A lit, non-emissive instance of asset 0 with its own normal matrix.
@@ -14406,4 +14492,71 @@ fn zero_brightness_keeps_the_compensation_bits_and_one_ev_doubles() {
         }
         assert_eq!(compensated(exposure, 0.0, 1.0), exposure * 2.0);
     }
+}
+
+/// Records every phase event; never fences.
+#[derive(Default)]
+struct PhaseLog(Vec<(bool, FramePhase)>);
+
+impl FrameObserver for PhaseLog {
+    fn begin(&mut self, phase: FramePhase) {
+        self.0.push((true, phase));
+    }
+    fn end(&mut self, phase: FramePhase) {
+        self.0.push((false, phase));
+    }
+}
+
+/// A non-fencing observer through `render_frame` sees every top-level phase begun and ended once,
+/// in `FramePhase::ALL` order, balanced, with `ProbeBake` (if any) only inside `Views`.
+#[test]
+fn needs_gpu_render_frame_reports_prepare_phases_in_order() {
+    let Some(renderer) = renderer_or_skip("needs_gpu_render_frame_reports_prepare_phases_in_order")
+    else {
+        return;
+    };
+    let size = FrameSize::native(64, 64);
+    let scene = RenderScene::empty((64, 64));
+    let mut ring = renderer.new_stream_readback(size).expect("ring");
+    let mut log = PhaseLog::default();
+    renderer
+        .render_frame(
+            &scene,
+            size,
+            &mut ring,
+            FrameIndex(0),
+            None,
+            FrameSinks {
+                readback: false,
+                present: None,
+            },
+            Some(&mut log),
+        )
+        .expect("frame");
+
+    let mut stack: Vec<FramePhase> = Vec::new();
+    let mut top_level: Vec<FramePhase> = Vec::new();
+    for &(begin, phase) in &log.0 {
+        if begin {
+            if phase == FramePhase::ProbeBake {
+                assert_eq!(
+                    stack.last(),
+                    Some(&FramePhase::Views),
+                    "probe bake nests in views"
+                );
+            } else {
+                assert!(stack.is_empty(), "{phase:?} begins inside {stack:?}");
+                top_level.push(phase);
+            }
+            stack.push(phase);
+        } else {
+            assert_eq!(stack.pop(), Some(phase), "unbalanced end of {phase:?}");
+        }
+    }
+    assert!(stack.is_empty(), "unended phases: {stack:?}");
+    let expected: Vec<FramePhase> = FramePhase::ALL
+        .into_iter()
+        .filter(|phase| *phase != FramePhase::ProbeBake)
+        .collect();
+    assert_eq!(top_level, expected);
 }

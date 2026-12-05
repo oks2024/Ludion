@@ -213,7 +213,13 @@ pub struct ProfileReport {
 ///
 /// The tick is split on the same clock: tick = the sum of `system_ms` +
 /// [`unattributed_ms`](Self::unattributed_ms), up to rounding. Render is split too: render =
-/// prepare + encode + queue_submit + wait + [`render_other_ms`](Self::render_other_ms).
+/// prepare + encode + queue_submit + wait + [`render_other_ms`](Self::render_other_ms). Prepare
+/// splits into its phases + [`prepare_unattributed_ms`](Self::prepare_unattributed_ms), and on a
+/// timed frame wait splits into the GPU span + [`render_queue_latency_ms`](Self::render_queue_latency_ms).
+///
+/// A frame that wrote pass timestamps (marked in [`timed`](Self::timed), only when the run opted into
+/// GPU spans) feeds only the GPU span and queue latency: the composites, their tails and the shares
+/// read untimed frames only, so the gated numbers measure the plain frame.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WholeFrameProfile {
     /// The produced-frame index (`engine.frame()` after the tick) of each sample, ascending.
@@ -252,6 +258,21 @@ pub struct WholeFrameProfile {
     /// Per-frame GPU wait after the render call (`wait_idle`).
     #[serde(default)]
     pub render_wait_ms: Vec<f64>,
+    /// Prepare's named phases, in the order a frame runs them (`graph` first).
+    #[serde(default)]
+    pub prepare_phase_names: Vec<String>,
+    /// Per-phase prepare wall time: one row per name, one entry per frame. A nested phase's time is
+    /// inside its parent's row and its own row stays `0.0`.
+    #[serde(default)]
+    pub prepare_phase_ms: Vec<Vec<f64>>,
+    /// Per-frame GPU span (earliest pass start to latest pass end), `None` on a frame that wrote no
+    /// timestamps or whose sample was lost.
+    #[serde(default)]
+    pub render_gpu_span_ms: Vec<Option<f64>>,
+    /// Per-frame: whether the frame wrote pass timestamps. Empty (or all `false`) when the run did
+    /// not opt into GPU spans; with it on, every second frame is timed.
+    #[serde(default)]
+    pub timed: Vec<bool>,
     /// The serial composite: tick + extract + render.
     pub serial: CompositeTiming,
     /// The overlapped composite: max(tick + extract, render).
@@ -268,23 +289,39 @@ pub struct CompositeTiming {
 }
 
 impl WholeFrameProfile {
-    /// Per-frame serial composite: tick + extract + render.
-    pub fn serial_ms(&self) -> Vec<f64> {
-        self.tick_ms
+    /// Whether frame position `frame` wrote no pass timestamps.
+    fn untimed(&self, frame: usize) -> bool {
+        !self.timed.get(frame).copied().unwrap_or(false)
+    }
+
+    /// The untimed frames' indices, in the order of [`serial_ms`](Self::serial_ms).
+    pub fn untimed_frames(&self) -> Vec<u64> {
+        self.frames
             .iter()
-            .zip(&self.extract_ms)
-            .zip(&self.render_ms)
-            .map(|((tick, extract), render)| tick + extract + render)
+            .enumerate()
+            .filter(|(frame, _)| self.untimed(*frame))
+            .map(|(_, index)| *index)
             .collect()
     }
 
-    /// Per-frame overlapped composite: max(tick + extract, render).
+    /// Per untimed frame serial composite: tick + extract + render.
+    pub fn serial_ms(&self) -> Vec<f64> {
+        self.composite(|tick_extract, render| tick_extract + render)
+    }
+
+    /// Per untimed frame overlapped composite: max(tick + extract, render).
     pub fn overlapped_ms(&self) -> Vec<f64> {
+        self.composite(f64::max)
+    }
+
+    fn composite(&self, combine: impl Fn(f64, f64) -> f64) -> Vec<f64> {
         self.tick_ms
             .iter()
             .zip(&self.extract_ms)
             .zip(&self.render_ms)
-            .map(|((tick, extract), render)| (tick + extract).max(*render))
+            .enumerate()
+            .filter(|(frame, _)| self.untimed(*frame))
+            .map(|(_, ((tick, extract), render))| combine(tick + extract, *render))
             .collect()
     }
 
@@ -309,6 +346,41 @@ impl WholeFrameProfile {
             .zip(&self.render_wait_ms)
             .map(|((((render, prepare), encode), submit), wait)| {
                 render - prepare - encode - submit - wait
+            })
+            .collect()
+    }
+
+    /// Per-frame prepare time outside every phase row: prepare − the sum of
+    /// [`prepare_phase_ms`](Self::prepare_phase_ms).
+    pub fn prepare_unattributed_ms(&self) -> Vec<f64> {
+        self.render_prepare_ms
+            .iter()
+            .enumerate()
+            .map(|(frame, prepare)| {
+                let phases: f64 = self
+                    .prepare_phase_ms
+                    .iter()
+                    .filter_map(|row| row.get(frame))
+                    .sum();
+                prepare - phases
+            })
+            .collect()
+    }
+
+    /// Per-frame wait no pass covers: wait − GPU span, `None` where no span was sampled. It holds
+    /// the GPU's start latency, the copies queued before the first pass, and completion signalling.
+    /// Clamped at `0.0`: the span and the wait read different clocks, so skew can put the span past
+    /// a short wait.
+    pub fn render_queue_latency_ms(&self) -> Vec<Option<f64>> {
+        self.render_wait_ms
+            .iter()
+            .enumerate()
+            .map(|(frame, wait)| {
+                self.render_gpu_span_ms
+                    .get(frame)
+                    .copied()
+                    .flatten()
+                    .map(|span| (wait - span).max(0.0))
             })
             .collect()
     }
@@ -1215,6 +1287,10 @@ mod tests {
             render_encode_ms: vec![0.25, 0.25, 0.5],
             render_queue_submit_ms: vec![0.25, 0.0, 0.5],
             render_wait_ms: vec![0.5, 0.25, 1.5],
+            prepare_phase_names: vec!["graph".to_string(), "draws".to_string()],
+            prepare_phase_ms: vec![vec![0.125, 0.0, 0.25], vec![0.25, 0.125, 0.5]],
+            render_gpu_span_ms: vec![None, Some(0.125), None],
+            timed: Vec::new(),
             serial: CompositeTiming {
                 median_ms: 0.0,
                 tail: tail.clone(),
@@ -1240,6 +1316,37 @@ mod tests {
         assert_eq!(WholeFrameProfile::share_within(&[], 100.0), 0.0);
         assert_eq!(profile.unattributed_ms(), vec![0.5, 0.5, 0.5]);
         assert_eq!(profile.render_other_ms(), vec![0.5, 0.25, 0.5]);
+        assert_eq!(profile.prepare_unattributed_ms(), vec![0.125, 0.125, 0.25]);
+        assert_eq!(
+            profile.render_queue_latency_ms(),
+            vec![None, Some(0.125), None]
+        );
+        assert_eq!(profile.untimed_frames(), vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn whole_frame_composites_skip_timed_frames() {
+        let mut profile = whole_frame();
+        profile.timed = vec![false, true, false];
+        assert_eq!(profile.serial_ms(), vec![3.5, 5.0]);
+        assert_eq!(profile.overlapped_ms(), vec![2.0, 4.0]);
+        assert_eq!(profile.untimed_frames(), vec![1, 3]);
+        assert_eq!(
+            WholeFrameProfile::share_within(&profile.serial_ms(), 4.0),
+            0.5
+        );
+        // The per-frame columns keep every frame; only the composites filter.
+        assert_eq!(profile.unattributed_ms().len(), 3);
+        assert_eq!(
+            profile.render_queue_latency_ms(),
+            vec![None, Some(0.125), None]
+        );
+        // A span past its wait (clock skew) clamps the latency at zero.
+        profile.render_gpu_span_ms[1] = Some(1.0);
+        assert_eq!(
+            profile.render_queue_latency_ms(),
+            vec![None, Some(0.0), None]
+        );
     }
 
     #[test]

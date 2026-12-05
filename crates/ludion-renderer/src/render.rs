@@ -40,7 +40,7 @@ use crate::cull::{
 };
 use crate::cull_stats::{CullStatsRing, CullViewCount, SampleMeta};
 use crate::exposure_readback::{MeterReading, MeterRing};
-use crate::frame_observer::{FrameObserver, FramePhase};
+use crate::frame_observer::{FrameObserver, FramePhase, begin_phase, end_phase};
 use crate::gi_bake::{BakeInput, GiBake, GiReadback, ResolvedGi, scaled_lattice, static_lights};
 use crate::gi_inject::{GiInject, GiInjectFrame, InjectInput};
 use crate::gpu_cull::{
@@ -62,6 +62,7 @@ use crate::projector::{
     occlusion_view, only_ranges, pack_decals, projector_instance, receiver_union,
 };
 use crate::quality::{Quality, QualityParams};
+use crate::reused_buffer::ReusedBuffer;
 use crate::scene::{
     DebugSegment, DecalMaps, DropShadowInstance, FontDraw, GroundMarkerInstance, MapImage,
     MeshData, MeshShape, MeshTexture, MeshTextures, ParticleInstance, PostData, RenderScene,
@@ -84,7 +85,8 @@ use mesh_batch::{
 };
 #[cfg(test)]
 use mesh_batch::{
-    bucket_asset_instances, instance_fade, instance_flash, instance_material, instance_normal_lanes,
+    bucket_asset_instances, instance_fade, instance_flash, instance_material,
+    instance_normal_lanes, is_mirrored,
 };
 use mesh_pipeline::{
     CascadeViewTwins, SceneTwins, build_mesh_capture_pipeline, build_mesh_medium_pipeline,
@@ -633,6 +635,11 @@ pub struct Renderer {
     /// The scene's statics kept on the GPU between frames, keyed by `scene.statics.key`; dropped by a
     /// main frame whose scene has none.
     static_gpu: RefCell<Option<StaticGpu>>,
+    /// The main frame's bone palette, packed mesh instances and cull items, rewritten in place each
+    /// main frame; a derived frame (`CacheEviction::Keep`) allocates its own.
+    frame_palette: ReusedBuffer,
+    frame_instances: ReusedBuffer,
+    frame_cull_items: ReusedBuffer,
     /// What the last frame's static update did, for tests.
     last_static_update: Cell<StaticUpdate>,
     /// Uploaded mesh material maps, keyed on `(`[`TextureImage::hash`]`, sRGB)` — the same
@@ -901,6 +908,17 @@ impl Renderer {
             mesh_asset_cache: RefCell::new(HashMap::new()),
             cull_bounds_table: RefCell::new(None),
             static_gpu: RefCell::new(None),
+            frame_palette: ReusedBuffer::new("bone palette", wgpu::BufferUsages::STORAGE),
+            frame_instances: ReusedBuffer::new(
+                "ludion frame buffer",
+                wgpu::BufferUsages::VERTEX
+                    | wgpu::BufferUsages::STORAGE
+                    | wgpu::BufferUsages::COPY_DST,
+            ),
+            frame_cull_items: ReusedBuffer::new(
+                "cull items",
+                wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            ),
             last_static_update: Cell::new(StaticUpdate::Quiet),
             mesh_texture_cache: RefCell::new(HashMap::new()),
             uploads: Cell::new(GpuUploads::default()),
@@ -1562,9 +1580,9 @@ impl Renderer {
         self.gpu.execute(&scheduled, output, &recorder)
     }
 
-    /// [`render`](Renderer::render), reporting the frame's upload and GI bake phases to `observer`.
+    /// [`render`](Renderer::render), reporting the frame's preparation phases to `observer`.
     ///
-    /// The observed frame fences after each phase, so the GPU time of an upload or a bake is
+    /// A fencing observer's frame fences after each GPU phase, so the GPU time of an upload or a bake is
     /// attributed to it instead of to the readback wait; the pixels are identical to `render`'s.
     ///
     /// # Errors
@@ -1576,6 +1594,9 @@ impl Renderer {
     ///
     /// struct Count(u32);
     /// impl FrameObserver for Count {
+    ///     fn fences(&self) -> bool {
+    ///         true
+    ///     }
     ///     fn begin(&mut self, _: FramePhase) {}
     ///     fn end(&mut self, _: FramePhase) {
     ///         self.0 += 1;
@@ -1693,6 +1714,7 @@ impl Renderer {
                 readback: true,
                 present: None,
             },
+            None,
         )
     }
 
@@ -1710,6 +1732,10 @@ impl Renderer {
     /// to schedule — it never does — `L2005` on a readback failure, `L2007` if the present target's
     /// surface fails permanently, or `L2010`/`L2011` if the GPU rejected the work or the device was
     /// lost.
+    ///
+    /// `observer` receives the frame's preparation phases, [`FramePhase::Graph`] first (see
+    /// [`FrameObserver`]); `None` submits exactly what an unobserved frame does.
+    #[allow(clippy::too_many_arguments)]
     pub fn render_frame(
         &self,
         scene: &RenderScene,
@@ -1718,11 +1744,15 @@ impl Renderer {
         stamp: FrameIndex,
         timing: Option<&mut PassTimingRing<FrameIndex>>,
         sinks: FrameSinks<'_>,
+        mut observer: Option<&mut dyn FrameObserver>,
     ) -> Result<Option<(FrameIndex, RenderedImage)>, Diagnostic> {
         let size = size.validate()?;
+        begin_phase(&mut observer, FramePhase::Graph);
         let (graph, output) = build_frame_graph(size, self.frame_chain(scene));
-        let scheduled = schedule(&graph)?;
-        let recorder = self.prepare_frame(scene, size, None)?;
+        let scheduled = schedule(&graph);
+        end_phase(&mut observer, FramePhase::Graph);
+        let scheduled = scheduled?;
+        let recorder = self.prepare_frame(scene, size, observer)?;
         self.gpu
             .render_frame(&scheduled, output, &recorder, ring, stamp, timing, sinks)
     }
@@ -1866,9 +1896,9 @@ impl Renderer {
         }
     }
 
-    /// Runs `work`, bracketed as `phase` for an observer. Observed, the device is fenced before the
-    /// phase ends so the GPU time of what `work` submitted is attributed to it; unobserved, `work`
-    /// runs as is.
+    /// Runs the GPU phase `work`, bracketed as `phase` for an observer. When the observer
+    /// [`fences`](FrameObserver::fences), the device is fenced before the phase ends so the GPU time
+    /// of what `work` submitted is attributed to it; otherwise, and unobserved, `work` runs as is.
     pub(crate) fn observed_phase<T>(
         &self,
         observer: &mut Option<&mut dyn FrameObserver>,
@@ -1880,8 +1910,10 @@ impl Renderer {
         };
         observer.begin(phase);
         let out = work();
-        // A lost device surfaces at execute, as it does unobserved.
-        let _ = self.gpu.device().poll(wgpu::PollType::wait_indefinitely());
+        if observer.fences() {
+            // A lost device surfaces at execute, as it does unobserved.
+            let _ = self.gpu.device().poll(wgpu::PollType::wait_indefinitely());
+        }
         observer.end(phase);
         out
     }
@@ -1998,11 +2030,13 @@ impl Renderer {
     /// along because the resolve pass needs the render extent its source was drawn at, which a
     /// `RecordedPass` (which knows only its own target) cannot tell it.
     ///
-    /// The per-frame uniform, instance and light buffers are allocated fresh each frame; they are not
-    /// pooled until a profile shows the allocation cost.
+    /// A main frame writes its bone palette, packed mesh instances and cull items in place into three
+    /// grow-only [`ReusedBuffer`]s; a derived frame ([`CacheEviction::Keep`]: probe faces, views)
+    /// allocates its own, since two recorders sharing one buffer before either submits would both
+    /// read the last write. Every other per-frame buffer is allocated fresh each frame.
     ///
-    /// An `observer` brackets the upload and GI bake work, fencing after each (see
-    /// [`FrameObserver`]); `None` leaves the frame exactly as it was.
+    /// An `observer` brackets each preparation phase, fencing after the GPU ones when it
+    /// [`fences`](FrameObserver::fences); `None` leaves the frame exactly as it was.
     ///
     /// # Errors
     /// `L2010` / `L2011` if a live probe capture met a GPU fault.
@@ -2033,12 +2067,20 @@ impl Renderer {
         chain: PostChain,
     ) -> Result<FrameRecorder<'_>, Diagnostic> {
         let device = self.gpu.device();
-        self.probes.resolve(self, scene, &mut observer)?;
-        let view_targets = if scene.views.is_empty() {
-            Vec::new()
-        } else {
-            views::render_views(self, scene)?
-        };
+        begin_phase(&mut observer, FramePhase::Views);
+        let views = self
+            .probes
+            .resolve(self, scene, &mut observer)
+            .and_then(|()| {
+                if scene.views.is_empty() {
+                    Ok(Vec::new())
+                } else {
+                    views::render_views(self, scene)
+                }
+            });
+        end_phase(&mut observer, FramePhase::Views);
+        let view_targets = views?;
+        begin_phase(&mut observer, FramePhase::Palette);
         // Camera uniform.
         let view_proj = scene.depth_view_proj();
         let camera_raw = Camera {
@@ -2057,14 +2099,30 @@ impl Renderer {
         // entries start at offset 1 (`bone_offset == 0`, unskinned, never reads entry 0 or any other),
         // then the scene's own model-space bone matrices, column-major to match WGSL's `mat4x4` layout
         // exactly (`Mat4::to_cols_array`).
-        let palette: Vec<[f32; 16]> = std::iter::once(Mat4::IDENTITY.to_cols_array())
-            .chain(scene.bone_palette.iter().map(Mat4::to_cols_array))
-            .collect();
-        let bone_palette_buf = init_buffer(
-            device,
-            wgpu::BufferUsages::STORAGE,
-            bytemuck::cast_slice(&palette),
-        );
+        // Only a main frame rewrites the reused buffers: it is prepared and submitted before the next
+        // main frame's prepare, and its derived frames (views, probe faces) finish before these writes.
+        let reuse_frame_buffers = matches!(eviction, CacheEviction::Evict);
+        let bone_palette_buf = if reuse_frame_buffers {
+            let matrix = std::mem::size_of::<[f32; 16]>();
+            let len = (1 + scene.bone_palette.len()) * matrix;
+            self.frame_palette
+                .write(device, self.gpu.queue(), len as u64, |mut view| {
+                    let matrices = std::iter::once(&Mat4::IDENTITY).chain(&scene.bone_palette);
+                    for (k, m) in matrices.enumerate() {
+                        view.slice(k * matrix..(k + 1) * matrix)
+                            .copy_from_slice(bytemuck::bytes_of(&m.to_cols_array()));
+                    }
+                })
+        } else {
+            let palette: Vec<[f32; 16]> = std::iter::once(Mat4::IDENTITY.to_cols_array())
+                .chain(scene.bone_palette.iter().map(Mat4::to_cols_array))
+                .collect();
+            init_buffer(
+                device,
+                wgpu::BufferUsages::STORAGE,
+                bytemuck::cast_slice(&palette),
+            )
+        };
         let camera_skin_bg = skin_bind_group(
             device,
             self.layouts.get(LayoutId::CameraSkin),
@@ -2095,7 +2153,9 @@ impl Renderer {
                 (Some(skin), Some(plain))
             })
             .unwrap_or((None, None));
+        end_phase(&mut observer, FramePhase::Palette);
 
+        begin_phase(&mut observer, FramePhase::Lights);
         // The clustered light group: the header uniform + the three storage buffers. Recreated per
         // frame like every other per-frame upload — light population, positions and the cell tables
         // all change frame to frame, so there is nothing to persist.
@@ -2109,7 +2169,9 @@ impl Renderer {
         let cluster_build = self.cluster_build.get();
         let lights_raw = build_lights(scene, size.render, cluster_build);
         let lights_bg = lights_bind_group(device, self.layouts.get(LayoutId::Lights), &lights_raw);
+        end_phase(&mut observer, FramePhase::Lights);
 
+        begin_phase(&mut observer, FramePhase::Sun);
         // Sun uniform (mesh group 2). Zeroed for a sunless scene — `Sun.color` is then zero and the
         // mesh shader's sun term vanishes (no shader permutation, `Plan/shadow-mapping.md` decision 6
         // / constraint 6). The same buffer feeds the shadow pass's `ShadowView` (its first 64 bytes
@@ -2145,6 +2207,7 @@ impl Renderer {
             wgpu::BufferUsages::UNIFORM,
             bytemuck::bytes_of(&sun_raw),
         );
+        end_phase(&mut observer, FramePhase::Sun);
 
         // Resolve each unique texture the scene references through the content-hash cache: upload on a
         // miss, reuse the cached GPU texture on a hit (see [`Renderer::texture_cache`]).
@@ -2181,7 +2244,9 @@ impl Renderer {
                 (textures, mesh_assets, cull_bounds_buf, resolved_env, sky_bg)
             });
 
+        begin_phase(&mut observer, FramePhase::Statics);
         self.resolve_statics(scene, &mesh_assets, eviction);
+        end_phase(&mut observer, FramePhase::Statics);
 
         // The voxelizer's grid, uploaded to its content-hash-cached holder (`voxel_bake.rs`), then
         // the sky-visibility bake that traces it (`gi_bake.rs`). `scene.voxel` is `None` for every
@@ -2280,6 +2345,7 @@ impl Renderer {
             bounce: scene.gi.as_ref().map_or(0.0, |gi| gi.bounce),
         };
 
+        begin_phase(&mut observer, FramePhase::Batch);
         // The static runs reach the frame's packed buffers by GPU copy; the dynamics are written here.
         let mut static_copies: Vec<StaticCopy> = Vec::new();
         let (batch, static_items) = {
@@ -2288,9 +2354,11 @@ impl Renderer {
             let batch = build_mesh_batch(
                 scene,
                 device,
+                self.gpu.queue(),
                 &mesh_assets,
                 held.as_deref(),
                 &mut static_copies,
+                reuse_frame_buffers.then_some(&self.frame_instances),
             );
             let items = held.map(|gpu| {
                 if gpu.remap(&batch.static_buckets, self.gpu.queue())
@@ -2319,6 +2387,8 @@ impl Renderer {
         } else {
             (Vec::new(), Vec::new())
         };
+        end_phase(&mut observer, FramePhase::Batch);
+        begin_phase(&mut observer, FramePhase::PassInputs);
         let silhouette_lanes = silhouette::composite_lanes(scene, size.render.1, chain.silhouette);
         // The reflections pass's probes: the ranked list and its cell masks, with the sky's
         // intensity when an `Environment` exists.
@@ -2399,6 +2469,8 @@ impl Renderer {
                 .is_none_or(|plan| !plan.views.is_empty()),
             "the graph schedules local_shadow exactly when a light is granted a view",
         );
+        end_phase(&mut observer, FramePhase::PassInputs);
+        begin_phase(&mut observer, FramePhase::Cull);
         // Only the cull reads the bounds; a frame without one draws its casters directly.
         let (caster_bounds, caster_lod_radii) = if chain.cull.is_some() {
             let asset_bounds: Vec<AssetBounds> = mesh_assets
@@ -2510,6 +2582,7 @@ impl Renderer {
                     .collect();
                 world_cull(
                     device,
+                    self.gpu.queue(),
                     &self.cull_pipelines,
                     WorldCullInput {
                         instances,
@@ -2525,6 +2598,7 @@ impl Renderer {
                         shape,
                         static_items: static_items.as_ref(),
                         copies: &mut static_copies,
+                        reuse: reuse_frame_buffers.then_some(&self.frame_cull_items),
                     },
                 )
             });
@@ -2532,6 +2606,8 @@ impl Renderer {
         if let Some(copies) = StaticCopy::encode(device, &static_copies) {
             self.gpu.queue().submit(Some(copies));
         }
+        end_phase(&mut observer, FramePhase::Cull);
+        begin_phase(&mut observer, FramePhase::Draws);
         let casts = caster_flags(&scene.meshes, |m| m.cast_shadows);
         let rain_casts = caster_flags(&scene.meshes, |m| m.rain_occluder);
         let (local_views, light_shadow) = local_shadow_tables(
@@ -2573,7 +2649,7 @@ impl Renderer {
 
         let (lut_view, lut_params) = self.lut_view(scene);
 
-        Ok(FrameRecorder {
+        let recorder = FrameRecorder {
             r: self,
             size,
             camera_bg,
@@ -2659,7 +2735,9 @@ impl Renderer {
             text_draws,
             ui_batches,
             screen_effects,
-        })
+        };
+        end_phase(&mut observer, FramePhase::Draws);
+        Ok(recorder)
     }
 
     /// Packs the scene's decals for both decal passes and resolves each batch's maps from the mesh-map

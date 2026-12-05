@@ -14147,7 +14147,7 @@ unchecked — a green gate that gated nothing.
 Fix: measure with `ludion profile --scene <scene>` or a game's `--profile` on the pinned box the
 budget was calibrated on, and check that report. Either turns the loop on with `--whole-frame`, or
 on its own when its `--check` / `--profile-check` budget names `whole_frame_p99_ms`; a library
-caller passes `ProfileOptions { whole_frame: true }` to `profile_engine_with`. Or remove
+caller passes `ProfileOptions { whole_frame: true, ..Default::default() }` to `profile_engine_with`. Or remove
 `whole_frame_p99_ms` from a budget that is applied to live captures or replays.",
     },
     CodeEntry {

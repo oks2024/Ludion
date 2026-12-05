@@ -7,6 +7,7 @@ use ludion_core::math::glam::{Mat3, Mat4, Vec3};
 use super::static_batch::{RunKey, StaticCopy, StaticGpu, StaticSlice};
 use super::{CasterPipeline, MeshAssetGpu, MeshVariant};
 use crate::cull::{Aabb, AssetBounds, local_bounds};
+use crate::reused_buffer::ReusedBuffer;
 use crate::scene::{MeshInstance, MeshShape, RenderScene};
 use bytemuck::{Pod, Zeroable};
 
@@ -200,6 +201,7 @@ pub(super) fn instance_raw(m: &MeshInstance, lane_bounds: &[AssetBounds]) -> Mes
 /// Buckets every [`MeshShape::Asset`] instance in `scene` by its asset index, in scene order, into
 /// `asset_count` buckets — one linear pass instead of one filter pass per asset — keeping only the
 /// instances whose [`is_mirrored`] equals `mirrored` and whose viewmodel flag equals `viewmodel`.
+/// `mirrors` holds [`is_mirrored`] of each instance from `from` on.
 ///
 /// Instances whose index is out of range are dropped: the caller has no GPU mesh to draw them with.
 /// Only instances from scene index `from` on are bucketed: the statics before it come from their
@@ -212,6 +214,7 @@ pub(super) fn bucket_asset_instances(
     from: usize,
     asset_count: usize,
     asset_bounds: &[AssetBounds],
+    mirrors: &[bool],
     mirrored: bool,
     viewmodel: bool,
 ) -> (Vec<Vec<MeshInstanceRaw>>, Vec<Vec<u32>>) {
@@ -221,7 +224,7 @@ pub(super) fn bucket_asset_instances(
         let MeshShape::Asset(index) = m.shape else {
             continue;
         };
-        if is_mirrored(&m.model) != mirrored || m.viewmodel != viewmodel {
+        if mirrors[scene_index - from] != mirrored || m.viewmodel != viewmodel {
             continue;
         }
         let Some(bucket) = buckets.get_mut(index) else {
@@ -305,16 +308,25 @@ fn static_lead(statics: Option<&StaticGpu>, key: RunKey) -> (Option<StaticSlice>
 /// The leading `statics` meshes of the scene come from their persistent run: each world draw's static
 /// run is queued as a GPU copy into `copies` and only the dynamic instances are written here, after
 /// it. Without `statics` every instance is written, and the buffer holds the same bytes.
+///
+/// With `reuse` (a main frame) the instances are written into that persistent buffer, which may be
+/// larger than they need; without it into a fresh one.
 pub(super) fn build_mesh_batch(
     scene: &RenderScene,
     device: &wgpu::Device,
+    queue: &wgpu::Queue,
     meshes: &[MeshAssetGpu],
     statics: Option<&StaticGpu>,
     copies: &mut Vec<StaticCopy>,
+    reuse: Option<&ReusedBuffer>,
 ) -> MeshBatch {
     let from = statics.map_or(0, StaticGpu::count);
-    let prims = pending_primitives(scene, from, statics);
-    let assets = pending_assets(scene, from, meshes, statics);
+    let mirrors: Vec<bool> = scene.meshes[from..]
+        .iter()
+        .map(|m| is_mirrored(&m.model))
+        .collect();
+    let prims = pending_primitives(scene, from, &mirrors, statics);
+    let assets = pending_assets(scene, from, &mirrors, meshes, statics);
 
     let mut total = 0u32;
     let mut bucket = 0u32;
@@ -345,35 +357,47 @@ pub(super) fn build_mesh_batch(
             asset_slot[i] = place(&a.draw);
         }
     }
-    let instances = (total > 0).then(|| {
-        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("ludion frame buffer"),
-            size: u64::from(total) * std::mem::size_of::<MeshInstanceRaw>() as u64,
-            usage: wgpu::BufferUsages::VERTEX
-                | wgpu::BufferUsages::STORAGE
-                | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: true,
-        });
-        {
-            let mut mapped = buffer
-                .slice(..)
-                .get_mapped_range_mut()
-                .expect("a freshly mapped_at_creation buffer is always mappable");
-            let stride = std::mem::size_of::<MeshInstanceRaw>();
-            let mut write = |draw: &Pending, first: u32| {
-                let at = (first + draw.statics.map_or(0, |s| s.count)) as usize * stride;
-                let bytes: &[u8] = bytemuck::cast_slice(&draw.raws);
-                mapped.slice(at..at + bytes.len()).copy_from_slice(bytes);
-            };
-            for (p, &(first, _)) in prims.iter().zip(&prim_slot) {
-                write(&p.draw, first);
-            }
-            for (a, &(first, _)) in assets.iter().zip(&asset_slot) {
-                write(&a.draw, first);
-            }
+    // Every slot is written: a static run's lead with zeros (its GPU copy lands over them), then the
+    // dynamic raws after it. Draws are packed back to back, so this covers the whole range.
+    let fill = |mut view: wgpu::WriteOnly<'_, [u8]>| {
+        let stride = std::mem::size_of::<MeshInstanceRaw>();
+        let mut write = |draw: &Pending, first: u32| {
+            let lead = draw.statics.map_or(0, |s| s.count);
+            let start = first as usize * stride;
+            let at = (first + lead) as usize * stride;
+            view.slice(start..at).fill(0);
+            let bytes: &[u8] = bytemuck::cast_slice(&draw.raws);
+            view.slice(at..at + bytes.len()).copy_from_slice(bytes);
+        };
+        for (p, &(first, _)) in prims.iter().zip(&prim_slot) {
+            write(&p.draw, first);
         }
-        buffer.unmap();
-        buffer
+        for (a, &(first, _)) in assets.iter().zip(&asset_slot) {
+            write(&a.draw, first);
+        }
+    };
+    let len = u64::from(total) * std::mem::size_of::<MeshInstanceRaw>() as u64;
+    let instances = (total > 0).then(|| match reuse {
+        Some(reused) => reused.write(device, queue, len, fill),
+        None => {
+            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("ludion frame buffer"),
+                size: len,
+                usage: wgpu::BufferUsages::VERTEX
+                    | wgpu::BufferUsages::STORAGE
+                    | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: true,
+            });
+            fill(
+                buffer
+                    .slice(..)
+                    .get_mapped_range_mut()
+                    .expect("a freshly mapped_at_creation buffer is always mappable")
+                    .slice(..),
+            );
+            buffer.unmap();
+            buffer
+        }
     });
     let mut static_buckets = vec![0u32; statics.map_or(0, StaticGpu::run_count)];
     if let (Some(gpu), Some(buffer)) = (statics, instances.as_ref()) {
@@ -438,6 +462,7 @@ pub(super) fn build_mesh_batch(
 fn pending_primitives(
     scene: &RenderScene,
     from: usize,
+    mirrors: &[bool],
     statics: Option<&StaticGpu>,
 ) -> Vec<PrimPending> {
     let mut out = Vec::new();
@@ -457,8 +482,8 @@ fn pending_primitives(
             .iter()
             .enumerate()
             .skip(from)
-            .filter(|(_, m)| {
-                m.shape == shape && is_mirrored(&m.model) == mirrored && m.viewmodel == viewmodel
+            .filter(|&(i, m)| {
+                m.shape == shape && mirrors[i - from] == mirrored && m.viewmodel == viewmodel
             })
             .map(|(i, m)| (i as u32, instance_raw(m, &[])))
             .unzip();
@@ -486,6 +511,7 @@ fn pending_primitives(
 fn pending_assets(
     scene: &RenderScene,
     from: usize,
+    mirrors: &[bool],
     meshes: &[MeshAssetGpu],
     statics: Option<&StaticGpu>,
 ) -> Vec<AssetPending> {
@@ -497,6 +523,7 @@ fn pending_assets(
             from,
             meshes.len(),
             &asset_bounds,
+            mirrors,
             mirrored,
             viewmodel,
         );
