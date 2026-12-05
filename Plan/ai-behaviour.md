@@ -111,7 +111,12 @@
     hysteresis needs no extra hashed state; writes happen only on change. Serial in ascending id
     with squared `f32` distances: a few heroes over 2,000 agents is cheap, below any chunking
     benefit (the bench measures it), and thread-invariant by construction. Out-of-range bands are `L4127` (the
-    scene is refused); a second director is `L4128`, the lowest id drives.
+    scene is refused); a second director is `L4128`, the lowest id drives. The copyable example is
+    `crates/ludion/examples/ai_crowd_levels.rs`. The bench (`crates/ludion-engine/tests/ai_levels_bench.rs`,
+    2,000 minds of 200 xorshift rounds each) measured, indicative (unpinned M5 Pro laptop, release):
+    `ai_tick` 0.633 ms/tick all `full` against 0.334 ms/tick for 500 `full` + 1,000 `reduced`
+    (period 4) + 500 `group_only` in 20 squads (1.89×), and `ai_levels_step` alone 0.077 ms/tick
+    over 2,000 agents and two heroes; the pinned figures are owed.
 
 ## Waves
 

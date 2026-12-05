@@ -111,15 +111,18 @@ AiLevels:              # every field optional; defaults shown
   at `mid_period_ticks`; beyond → `group_only` for a member of a live `Group`, else `reduced` at
   `far_period_ticks`. `full` and `group_only` keep the agent's own `period_ticks`. No hero: all far.
 - Hysteresis: a band is entered only inside its edge and left only `hysteresis_m` past it, so an
-  agent on an edge never flaps. The current band is read back from the `AiRate` (`reduced` at
-  `mid_period_ticks` is mid), so the driver keeps no state; when `mid_period_ticks ==
-  far_period_ticks`, mid and far look the same for a non-member, which is harmless — allowed only
-  without `perceiver_period_ticks` (with it, `L4127`: the `Perceiver` period would flap).
+  agent on an edge never flaps (a huge `hysteresis_m` pins agents in the band they reached). The
+  current band is read back from the `AiRate` (`reduced` at `mid_period_ticks` is mid), so the
+  driver keeps no state; when `mid_period_ticks == far_period_ticks`, mid and far look the same for
+  a non-member, which is harmless — allowed only without `perceiver_period_ticks` (with it,
+  `L4127`: the `Perceiver` period would flap).
 - Schedule `… movers → ai_levels_step → ai_tick::<M>`: a band change applies the same tick.
 - With `perceiver_period_ticks`, the band also writes the agent's `Perceiver.period_ticks`.
 - Writes happen only on change. A world without `AiLevels` is untouched. An out-of-range field
   (including `near_m`/`mid_m` above 1e6) is `L4127` (the scene is refused); a second `AiLevels`
   is `L4128` (warning, once; the lowest id drives).
+- Run it: `cargo run -p ludion --example ai_crowd_levels` (two heroes cross 196 soldiers). The
+  bench: `cargo test -p ludion-engine --release --test it -- ai_levels_bench --ignored --nocapture`.
 
 ## Rules
 

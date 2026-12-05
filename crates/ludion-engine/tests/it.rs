@@ -5,6 +5,7 @@
 
 mod ai;
 mod ai_levels;
+mod ai_levels_bench;
 mod ai_rate;
 mod allocator_restore;
 mod anim_graph;
