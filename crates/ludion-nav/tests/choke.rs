@@ -5,7 +5,9 @@
 mod common;
 
 use common::*;
-use ludion_nav::{Chokepoints, Clearance, ColumnSource, FloorSample, NavGrid, NavOverlay};
+use ludion_nav::{
+    Chokepoints, Clearance, ColumnSource, FloorSample, NavGrid, NavOverlay, NodeId, NodeKey,
+};
 
 /// 64 x 48 open banks with a no-node river on rows 18..=29, crossed by a deck over columns `deck`.
 fn river(deck: std::ops::RangeInclusive<u32>) -> impl ColumnSource {
@@ -95,6 +97,26 @@ fn a_narrow_t_between_three_rooms_is_three_chokepoints() {
     }
     rooms.sort_unstable();
     assert_eq!(rooms, [0, 1, 2]);
+
+    // `span_keys` names exactly the nodes `span_at` holds.
+    let mut keys: Vec<NodeKey> = c.span_keys().collect();
+    keys.sort_unstable();
+    let mut scanned = Vec::new();
+    for j in 0..80 {
+        for i in 0..96 {
+            for n in grid.column_nodes(i, j) {
+                if c.span_at(&grid, NodeId(n)).is_some() {
+                    let rank = n - grid.column_nodes(i, j).start;
+                    scanned.push(NodeKey {
+                        cell: j * 96 + i,
+                        rank,
+                    });
+                }
+            }
+        }
+    }
+    assert!(!scanned.is_empty());
+    assert_eq!(keys, scanned);
 }
 
 #[test]

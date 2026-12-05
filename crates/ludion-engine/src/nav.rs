@@ -42,8 +42,8 @@ use ludion_ecs::{SystemCtx, World};
 use ludion_nav::{
     AvoidAgent, AvoidNeighbor, CellRect, Chokepoints, Clearance, CoarseScratch, ColumnSource,
     FloorSample, FlowCache, GridParams, NavGrid, NavLinks, NodeId, NodeMark, OffMeshLink, OrcaLine,
-    PathOptions, PathStatus, SectorGraph, WindowQuery, WindowScratch, avoid_velocity,
-    find_path_linked, find_path_window, line_exit, nearest_node, reachable_within,
+    PathOptions, PathScratch, PathStatus, SectorGraph, WindowQuery, WindowScratch, avoid_velocity,
+    find_path_linked_with, find_path_window, line_exit, nearest_node, reachable_within,
     string_pull_marked, string_pull_window, walkable_line,
 };
 use ludion_physics::{LayerSet, PhysicsError, PhysicsWorld, QueryFilter, StaticBody};
@@ -59,6 +59,9 @@ use crate::nav_blockers::{BlockerTable, build_blockers};
 
 /// Agents per parallel steering chunk.
 const STEER_CHUNK: usize = 64;
+/// Goal-route plans per parallel chunk: each is a whole A*, and a tick holds at most
+/// `max_path_requests_per_tick` of them.
+const ROUTE_PLAN_CHUNK: usize = 1;
 /// Floors a column keeps at most (a down-walk stops here).
 const MAX_COLUMN_LAYERS: usize = 32;
 /// Columns per parallel chunk.
@@ -503,8 +506,14 @@ pub struct Nav {
     tables: Vec<LinkTable>,
     blocker_tables: Vec<BlockerTable>,
     coarse: Vec<Option<Coarse>>,
+    coarse_builds: u64,
+    /// A departed world's grid and coarse layer per class, adopted by the first coarse build of a class
+    /// whose freshly sampled grid has the same content.
+    inherited: Vec<Option<(NavGrid, Coarse)>>,
     group_plans: u64,
     group_windows: u64,
+    /// `nav_steer`'s goal-route scratch, slot `i` for the tick's job `i`; derived, never carried over.
+    route_scratch: Vec<PathScratch>,
 }
 
 /// One class's coarse layer for group routes: clearance, the sector graph, chokepoints and the search
@@ -527,7 +536,7 @@ impl Coarse {
         let chokepoints = Chokepoints::compute(grid, &clearance, config.chokepoint_width);
         let graph = SectorGraph::build(grid, config.sector_cells);
         Self {
-            span_sectors: span_sectors(grid, &graph, &clearance, &chokepoints),
+            span_sectors: span_sectors(grid, &graph, &chokepoints),
             graph,
             clearance,
             chokepoints,
@@ -536,15 +545,16 @@ impl Coarse {
         }
     }
 
-    /// Brings every layer up to date with `grid`; chokepoints are recomputed whole when stale.
-    fn update(&mut self, grid: &NavGrid, config: &NavConfig) {
+    /// Brings every layer up to date with `grid`; stale chokepoints are updated partially, which
+    /// equals a whole compute.
+    fn update(&mut self, grid: &NavGrid) {
         self.clearance.update(grid);
         self.graph.update(grid);
         if self.chokepoints.generation() != grid.generation()
             || self.chokepoints.stamp() != grid.stamp()
         {
-            self.chokepoints = Chokepoints::compute(grid, &self.clearance, config.chokepoint_width);
-            self.span_sectors = span_sectors(grid, &self.graph, &self.clearance, &self.chokepoints);
+            self.chokepoints.update(grid, &self.clearance);
+            self.span_sectors = span_sectors(grid, &self.graph, &self.chokepoints);
         }
     }
 
@@ -557,23 +567,17 @@ impl Coarse {
     }
 }
 
-/// The sorted, distinct sectors holding a node of a span in `chokepoints`, computed from
-/// `clearance`. Every span node is narrower than half the chokepoint width, so wider nodes are
-/// skipped before the span lookup.
+/// The sorted, distinct sectors holding a node of a span in `chokepoints`, from the spans' own keys:
+/// a key's `cell` is its node's column, so no node is looked up.
 pub(crate) fn span_sectors(
     grid: &NavGrid,
     graph: &SectorGraph,
-    clearance: &Clearance,
     chokepoints: &Chokepoints,
 ) -> Vec<u32> {
-    if chokepoints.list().is_empty() {
-        return Vec::new();
-    }
-    let half = chokepoints.width() / 2.0;
-    let mut sectors: Vec<u32> = (0..grid.node_count() as u32)
-        .map(NodeId)
-        .filter(|&n| clearance.get(n) < half && chokepoints.span_at(grid, n).is_some())
-        .map(|n| graph.region_of(grid, n).0)
+    let nx = grid.params().nx;
+    let mut sectors: Vec<u32> = chokepoints
+        .span_keys()
+        .map(|k| graph.sector_of_cell(k.cell % nx, k.cell / nx))
         .collect();
     sectors.sort_unstable();
     sectors.dedup();
@@ -624,8 +628,11 @@ impl Nav {
             tables: classes.iter().map(|_| LinkTable::default()).collect(),
             blocker_tables: classes.iter().map(|_| BlockerTable::default()).collect(),
             coarse: classes.iter().map(|_| None).collect(),
+            coarse_builds: 0,
+            inherited: Vec::new(),
             group_plans: 0,
             group_windows: 0,
+            route_scratch: Vec::new(),
             classes,
             config,
             grids: Vec::new(),
@@ -722,6 +729,25 @@ impl Nav {
         self.rebuilds
     }
 
+    /// How many times a class's coarse layer was built from scratch.
+    pub fn coarse_builds(&self) -> u64 {
+        self.coarse_builds
+    }
+
+    /// Keeps `departed`'s grids and coarse layers for the first [`nav_update`] to adopt where the freshly
+    /// sampled grid has the same content; a no-op once grids exist or when the configs differ.
+    pub(crate) fn inherit(&mut self, departed: Nav) {
+        if !self.grids.is_empty() || departed.config != self.config {
+            return;
+        }
+        let mut grids = departed.grids.into_iter();
+        self.inherited = departed
+            .coarse
+            .into_iter()
+            .map(|coarse| grids.next().zip(coarse))
+            .collect();
+    }
+
     /// The sector graph of the class called `class` (`""` is the first); `None` for an unknown class or
     /// while no `NavGroup` has asked for that class's coarse layer.
     pub fn sector_graph(&self, class: &str) -> Option<&SectorGraph> {
@@ -805,14 +831,27 @@ fn update_coarse(world: &mut World, nav: &mut Nav) {
         config,
         grids,
         coarse,
+        coarse_builds,
+        inherited,
         ..
     } = nav;
     for class in demanded {
-        let grid = &grids[class];
         match &mut coarse[class] {
-            Some(layer) => layer.update(grid, config),
-            slot @ None => *slot = Some(Coarse::build(grid, config)),
+            Some(layer) => layer.update(&grids[class]),
+            slot @ None => match inherited.get_mut(class).and_then(Option::take) {
+                Some((old_grid, old_coarse))
+                    if old_coarse.is_current(&old_grid) && old_grid.same_content(&grids[class]) =>
+                {
+                    grids[class] = old_grid;
+                    *slot = Some(old_coarse);
+                }
+                _ => {
+                    *slot = Some(Coarse::build(&grids[class], config));
+                    *coarse_builds += 1;
+                }
+            },
         }
+        let grid = &grids[class];
         debug_assert!(
             coarse[class].as_ref().is_some_and(|c| c.is_current(grid)),
             "a coarse layer stands at the grid's generation and stamp after its update"
@@ -1074,6 +1113,7 @@ fn run(world: &mut World, primed: bool) {
             let (tables, unsnapped, unknown) = build_links(world, &nav.grids, &nav.classes);
             nav.tables = tables;
             update_coarse(world, &mut nav);
+            nav.inherited.clear();
             (unsnapped, unknown, unknown_blockers)
         } else {
             (Vec::new(), Vec::new(), Vec::new())
@@ -1470,14 +1510,20 @@ fn project(grid: &NavGrid, p: [f32; 3], node: NodeId) -> [f32; 3] {
 }
 
 /// Plans `req` over `grid`: the one planner `nav_path` and routed steering share.
-fn plan(grid: &NavGrid, table: &LinkTable, req: &PathRequest, project_start: bool) -> NavPath {
+fn plan(
+    grid: &NavGrid,
+    table: &LinkTable,
+    req: &PathRequest,
+    project_start: bool,
+    scratch: &mut PathScratch,
+) -> NavPath {
     let (Some(start), Some(goal)) = (
         nearest_node(grid, req.from, req.snap_radius),
         nearest_node(grid, req.to, req.snap_radius),
     ) else {
         return NavPath::unreachable(0);
     };
-    let found = find_path_linked(
+    let found = find_path_linked_with(
         grid,
         &table.links,
         start,
@@ -1487,6 +1533,7 @@ fn plan(grid: &NavGrid, table: &LinkTable, req: &PathRequest, project_start: boo
             max_expanded: req.max_expanded,
             partial: req.partial,
         },
+        scratch,
     );
     if found.status == PathStatus::Unreachable {
         return NavPath::unreachable(found.expanded);
@@ -1539,7 +1586,7 @@ fn plan(grid: &NavGrid, table: &LinkTable, req: &PathRequest, project_start: boo
 pub fn nav_path(world: &World, req: &PathRequest) -> Result<NavPath, Diagnostic> {
     let (grid, table) = nav_class(world, &req.class)?;
     check_request(req)?;
-    Ok(plan(grid, table, req, true))
+    Ok(plan(grid, table, req, true, &mut PathScratch::default()))
 }
 
 /// The walking distance in metres from `from` to `to` along the grid, or `None` when the goal cannot be
@@ -1952,17 +1999,22 @@ fn plan_reason(
     }
 }
 
-/// The serial plan phase for one routed walker: decides from hashed state and the current grid whether
-/// the route needs planning, and plans it while the per-tick `budget` lasts. Returns the attempt's log
-/// when a plan was needed and `tick` is `Some` (tracing).
-fn plan_route(
+/// A routed walker whose route needs planning this tick: why, and whether the budget covered it.
+struct Pick {
+    reason: PlanReason,
+    planned: bool,
+}
+
+/// The serial pick for one routed walker: decides from hashed state and the current grid whether the
+/// route needs planning (a goal that moved inside its cell is followed without one), and spends the
+/// per-tick `budget` on it while it lasts.
+fn pick_route(
     grid: &NavGrid,
     table: &LinkTable,
     steer: &mut Steer,
     goal: NavGoal,
     budget: &mut u32,
-    tick: Option<u64>,
-) -> Option<NavPlanLog> {
+) -> Option<Pick> {
     let reason = plan_reason(grid, table, steer.route.as_ref(), &goal);
     let Some(reason) = reason else {
         if let Some(route) = steer.route.as_mut()
@@ -1985,14 +2037,29 @@ fn plan_route(
         }
         return None;
     };
+    let planned = *budget > 0;
+    if planned {
+        *budget -= 1;
+    }
+    Some(Pick { reason, planned })
+}
+
+/// The serial write-back for one picked walker: stores its route from `path` (`None` when the plan
+/// was deferred, so the route waits in `planning`). Returns the attempt's log when `tick` is `Some`
+/// (tracing).
+fn apply_route(
+    steer: &mut Steer,
+    goal: NavGoal,
+    reason: PlanReason,
+    path: Option<NavPath>,
+    tick: Option<u64>,
+) -> Option<NavPlanLog> {
     let mut route = NavRoute {
         goal: goal.at,
         ..NavRoute::default()
     };
     let mut outcome = None;
-    if *budget > 0 {
-        *budget -= 1;
-        let path = plan(grid, table, &PathRequest::new(steer.pos, goal.at), false);
+    if let Some(path) = path {
         if tick.is_some() {
             outcome = Some(PlanOutcome {
                 status: path.status,
@@ -2424,6 +2491,7 @@ fn member_plan(
                     ..PathRequest::new(pos, target)
                 },
                 false,
+                &mut PathScratch::default(),
             );
             (path.status != PathStatus::Unreachable
                 && path.links.is_empty()
@@ -2571,11 +2639,13 @@ fn trail_rejoin(
 /// otherwise the seek stands. An agent at a link or blocker does not avoid.
 ///
 /// An agent that also carries a [`NavGoal`] takes precedence over `target`: a walker plans a route to
-/// `goal.at` (serially, ascending entity, at most `max_path_requests_per_tick` per tick; the rest wait in
-/// `planning`; goal routes take the budget first, then member rejoins) and walks it waypoint by waypoint, writing the [`NavRoute`] component; a flyer seeks
-/// `goal.at` in 3D and gets no route. A route is planned again when the goal moves to another cell or,
-/// under `replan: on_change`, when the leg being walked is no longer walkable; it never depends on the
-/// grid's rebuild count, so a restored world resumes its route.
+/// `goal.at` (picked serially in ascending entity order and planned in parallel, identical at any
+/// thread count; at most `max_path_requests_per_tick` per tick; the rest wait in `planning`; goal
+/// routes take the budget first, then member rejoins) and walks it waypoint by waypoint, writing the
+/// [`NavRoute`] component; a flyer seeks `goal.at` in 3D and gets no route. A route is planned again
+/// when the goal moves to another cell or, under `replan: on_change`, when the leg being walked is no
+/// longer walkable; it never depends on the grid's rebuild count, so a restored world resumes its
+/// route.
 ///
 /// A formation member — an agent with a [`FormationSlot`] and no `NavGoal` (a goal still wins) — steers to
 /// its slot's point `at` in place of `target`, and never builds a flow field. A walking member seeks `at`
@@ -2724,16 +2794,63 @@ pub fn nav_steer(world: &mut World, ctx: &SystemCtx) {
                 0
             },
         };
-        // Goal routes take the budget first, so member rejoins never starve them.
-        for steer in steers.iter_mut().filter(|s| !s.agent.flying && s.due) {
+        // Goal routes take the budget first, so member rejoins never starve them. The pick and the
+        // write-back run serially in ascending entity order; only the pure `plan` calls run in parallel.
+        let mut picks: Vec<(usize, NavGoal, Pick)> = Vec::new();
+        let mut jobs: Vec<(usize, [f32; 3], [f32; 3])> = Vec::new();
+        for (i, steer) in steers.iter_mut().enumerate() {
+            if steer.agent.flying || !steer.due {
+                continue;
+            }
             let (Some(class), Some(goal)) = (steer.class, steer.goal) else {
                 continue;
             };
-            let (grid, _, table) = nav.split_class(class);
-            let Some(grid) = grid else {
+            let Some(grid) = nav.grids.get(class) else {
                 continue;
             };
-            plan_logs.extend(plan_route(grid, table, steer, goal, &mut budget, tick));
+            let Some(pick) = pick_route(grid, &nav.tables[class], steer, goal, &mut budget) else {
+                continue;
+            };
+            if pick.planned {
+                jobs.push((class, steer.pos, goal.at));
+            }
+            picks.push((i, goal, pick));
+        }
+        // Job `i` plans with scratch slot `i`, whatever thread runs it.
+        let mut pool = std::mem::take(&mut nav.route_scratch);
+        if pool.len() < jobs.len() {
+            pool.resize_with(jobs.len(), PathScratch::default);
+        }
+        let spare = pool.split_off(jobs.len());
+        let mut work: Vec<_> = jobs
+            .into_iter()
+            .zip(pool)
+            .map(|(job, scratch)| (job, scratch, None))
+            .collect();
+        let (grids, tables) = (&nav.grids, &nav.tables);
+        par::par_chunks(&mut work, ROUTE_PLAN_CHUNK, |_, chunk| {
+            for ((class, from, to), scratch, path) in chunk {
+                *path = Some(plan(
+                    &grids[*class],
+                    &tables[*class],
+                    &PathRequest::new(*from, *to),
+                    false,
+                    scratch,
+                ));
+            }
+        });
+        let mut pool = Vec::with_capacity(work.len() + spare.len());
+        let mut paths = Vec::with_capacity(work.len());
+        for (_, scratch, path) in work {
+            pool.push(scratch);
+            paths.push(path);
+        }
+        pool.extend(spare);
+        nav.route_scratch = pool;
+        let mut paths = paths.into_iter().flatten();
+        for (i, goal, pick) in picks {
+            let path = if pick.planned { paths.next() } else { None };
+            plan_logs.extend(apply_route(&mut steers[i], goal, pick.reason, path, tick));
         }
         for steer in steers
             .iter_mut()
@@ -4045,7 +4162,9 @@ pub(crate) fn debug_present(world: &World) -> Vec<&'static str> {
 mod tests {
     use super::{AvoidBody, Coarse, Mate, MateRole, NavConfig, pairs_from, responsibility};
     use ludion_core::ids::EntityId;
-    use ludion_nav::{ColumnSource, FloorSample, GridParams, NavGrid, NavOverlay, NodeId};
+    use ludion_nav::{
+        Chokepoints, ColumnSource, FloorSample, GridParams, NavGrid, NavOverlay, NodeId,
+    };
 
     /// Open ground with two walls, each crossed by one corridor.
     struct TwoCorridors;
@@ -4073,8 +4192,23 @@ mod tests {
         set.into_iter().collect()
     }
 
+    /// [`TwoCorridors`] with its first corridor walled shut.
+    struct FirstWalled;
+
+    impl ColumnSource for FirstWalled {
+        fn column(&self, i: u32, j: u32, center: [f32; 2], out: &mut Vec<FloorSample>) {
+            if !(40..76).contains(&i) {
+                TwoCorridors.column(i, j, center, out);
+            }
+        }
+    }
+
+    fn fresh(grid: &NavGrid, coarse: &Coarse, config: &NavConfig) -> Chokepoints {
+        Chokepoints::compute(grid, &coarse.clearance, config.chokepoint_width)
+    }
+
     #[test]
-    fn the_span_sector_index_matches_a_fresh_scan_after_a_build_and_a_blocker_update() {
+    fn the_span_index_and_chokepoints_match_a_fresh_scan_after_a_close_a_reopen_and_a_rebuild() {
         let config = NavConfig {
             sector_cells: 16,
             ..NavConfig::default()
@@ -4103,13 +4237,180 @@ mod tests {
             }
         }
         assert!(grid.set_overlay(Some(overlay)));
-        coarse.update(&grid, &config);
+        coarse.update(&grid);
         assert!(coarse.is_current(&grid));
+        assert_eq!(coarse.chokepoints, fresh(&grid, &coarse, &config));
         assert_eq!(coarse.span_sectors, scanned(&grid, &coarse));
         assert_eq!(
             coarse.span_sectors,
             [2, 3, 4, 5],
             "the blocked corridor's sectors leave the index"
+        );
+
+        // Reopened.
+        assert!(grid.set_overlay(None));
+        coarse.update(&grid);
+        assert!(coarse.is_current(&grid));
+        assert_eq!(coarse.chokepoints, fresh(&grid, &coarse, &config));
+        assert_eq!(coarse.span_sectors, built);
+
+        // A wall rebuilt across the first corridor.
+        grid.rebuild_region(&FirstWalled, [50, 6], [50, 9]);
+        coarse.update(&grid);
+        assert!(coarse.is_current(&grid));
+        assert_eq!(coarse.chokepoints, fresh(&grid, &coarse, &config));
+        assert_eq!(coarse.span_sectors, scanned(&grid, &coarse));
+        assert_eq!(
+            coarse.span_sectors,
+            [7, 8, 9],
+            "the walled corridor's sectors leave the index"
+        );
+    }
+
+    /// A seeded generator; no dependency.
+    struct Lcg(u64);
+
+    impl Lcg {
+        fn below(&mut self, n: u32) -> u32 {
+            self.0 = self
+                .0
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (self.0 >> 33) as u32 % n
+        }
+    }
+
+    const SIDE: u32 = 96;
+
+    /// Open cells of a 96 x 96 map: wide rooms left, right and bottom, joined by three narrow corridors,
+    /// the middle one a T with a branch down to the bottom room.
+    struct Maze(Vec<bool>);
+
+    impl Maze {
+        fn new() -> Maze {
+            let open = |i: u32, j: u32| {
+                let span = |r: std::ops::RangeInclusive<u32>, x: u32| r.contains(&x);
+                let left = i <= 23 && j <= 79;
+                let right = i >= 72 && j <= 79;
+                let bottom = span(30..=65, i) && j >= 80;
+                let top = span(24..=71, i) && span(10..=13, j);
+                let thin = span(24..=71, i) && span(30..=31, j);
+                let middle = span(24..=71, i) && span(46..=49, j);
+                let down = span(46..=49, i) && span(50..=79, j);
+                left || right || bottom || top || thin || middle || down
+            };
+            Maze((0..SIDE * SIDE).map(|c| open(c % SIDE, c / SIDE)).collect())
+        }
+
+        fn fill(&mut self, min: [u32; 2], max: [u32; 2], open: bool) {
+            for j in min[1]..=max[1] {
+                for i in min[0]..=max[0] {
+                    self.0[(j * SIDE + i) as usize] = open;
+                }
+            }
+        }
+    }
+
+    impl ColumnSource for Maze {
+        fn column(&self, i: u32, j: u32, _center: [f32; 2], out: &mut Vec<FloorSample>) {
+            if self.0[(j * SIDE + i) as usize] {
+                out.push(FloorSample {
+                    y: 0.0,
+                    normal: [0.0, 1.0, 0.0],
+                    headroom: f32::INFINITY,
+                });
+            }
+        }
+    }
+
+    #[test]
+    fn the_span_index_and_chokepoints_match_a_fresh_scan_over_random_blockers_and_rebuilds() {
+        // Blocker boxes: across each corridor, the T's arms, the border and open rooms.
+        const BOXES: [([u32; 2], [u32; 2]); 8] = [
+            ([40, 10], [41, 13]),
+            ([50, 30], [50, 31]),
+            ([44, 46], [45, 49]),
+            ([60, 46], [62, 49]),
+            ([46, 60], [49, 61]),
+            ([0, 0], [3, 3]),
+            ([80, 40], [85, 45]),
+            ([20, 44], [27, 51]),
+        ];
+        // Walls rebuilt across corridors, toggled now and then.
+        const WALLS: [([u32; 2], [u32; 2]); 3] = [
+            ([30, 10], [30, 13]),
+            ([47, 66], [48, 66]),
+            ([66, 30], [66, 31]),
+        ];
+        let config = NavConfig {
+            sector_cells: 16,
+            ..NavConfig::default()
+        };
+        let params = GridParams {
+            origin: [0.0, 0.0],
+            cell_size: 1.0,
+            nx: SIDE,
+            nz: SIDE,
+            agent_height: 1.8,
+            max_step: 0.4,
+            max_slope_deg: 45.0,
+        };
+        let mut maze = Maze::new();
+        let mut grid = NavGrid::build(params, &maze);
+        let mut coarse = Coarse::build(&grid, &config);
+        assert_eq!(coarse.span_sectors, scanned(&grid, &coarse));
+        assert!(!coarse.span_sectors.is_empty());
+        let mut rng = Lcg(0x5eed);
+        let (mut on, mut walled) = ([false; BOXES.len()], [false; WALLS.len()]);
+        let (mut grew, mut shrank, mut reopened) = (false, false, false);
+        for iteration in 0..120 {
+            if iteration % 7 == 6 {
+                let w = rng.below(WALLS.len() as u32) as usize;
+                walled[w] = !walled[w];
+                let (min, max) = WALLS[w];
+                maze.fill(min, max, !walled[w]);
+                grid.rebuild_region(&maze, min, max);
+            }
+            if iteration % 20 == 19 {
+                on = [false; BOXES.len()];
+            } else {
+                for _ in 0..1 + rng.below(3) {
+                    let b = rng.below(BOXES.len() as u32) as usize;
+                    on[b] = !on[b];
+                }
+            }
+            let mut overlay = NavOverlay::new(grid.node_count());
+            for (&(min, max), _) in BOXES.iter().zip(on).filter(|&(_, on)| on) {
+                for j in min[1]..=max[1] {
+                    for i in min[0]..=max[0] {
+                        for n in grid.column_nodes(i, j) {
+                            overlay.block(n);
+                        }
+                    }
+                }
+            }
+            grid.set_overlay(Some(overlay));
+
+            let before = coarse.span_sectors.clone();
+            coarse.update(&grid);
+            assert!(coarse.is_current(&grid));
+            assert_eq!(
+                coarse.chokepoints,
+                fresh(&grid, &coarse, &config),
+                "iteration {iteration}"
+            );
+            assert_eq!(
+                coarse.span_sectors,
+                scanned(&grid, &coarse),
+                "iteration {iteration}"
+            );
+            grew |= coarse.span_sectors.iter().any(|s| !before.contains(s));
+            shrank |= before.iter().any(|s| !coarse.span_sectors.contains(s));
+            reopened |= on.iter().all(|&b| !b);
+        }
+        assert!(
+            grew && shrank && reopened,
+            "grew {grew}, shrank {shrank}, reopened {reopened}"
         );
     }
 

@@ -1,11 +1,14 @@
 //! The navigation benchmarks: 100 and 500 agents chasing a target across a 64 x 64 m room with a
 //! ramp (also with three in four agents steered at a `reduced` `AiRate`), one flow-field compute,
-//! the grid's full and region rebuilds, and 100 / 500 `CharacterMotor`s fed by `NavSteering`.
+//! the grid's full and region rebuilds, 100 / 500 `CharacterMotor`s fed by `NavSteering`, and
+//! `route_plan_burst`: 200 routed walkers in a 96 x 96 m serpentine whose goals keep the per-tick
+//! plan budget full.
 //!
 //! Ignored by default so CI stays fast; run it explicitly, in release:
 //!
 //! ```text
 //! cargo test -p ludion-engine --release --test it -- nav_bench --ignored --nocapture
+//! cargo test -p ludion-engine --release --test it -- nav_bench::route_plan_burst --ignored --nocapture
 //! ```
 //!
 //! There is deliberately no `budgets/*.toml` entry: those files gate `ProfileReport` keys produced
@@ -21,13 +24,13 @@ use ludion_core::ids::EntityId;
 use ludion_core::par;
 use ludion_ecs::{SystemCtx, World};
 use ludion_engine::{
-    Engine, EngineBuilder, Nav, NavAgent, NavConfig, NavSteering, Transform, TransformHierarchy,
-    move_character, nav_steer, nav_update,
+    Engine, EngineBuilder, Nav, NavAgent, NavConfig, NavGoal, NavSteering, Transform,
+    TransformHierarchy, move_character, nav_steer, nav_update,
 };
 use ludion_nav::FlowField;
 use ludion_spatial::{Body, Collider, Shape, spatial3d};
 
-use crate::nav::{Block, agent, block, mover, scene, scene_with_layers, target_yaml};
+use crate::nav::{Block, agent, block, mover, scene, scene_with_layers, seq, target_yaml};
 
 /// Median `nav_steer` time per tick, in milliseconds, for 500 agents at one thread. About 3x the
 /// release median (0.169 ms at 1 thread, 0.102 ms at 8; 100 agents 0.029 / 0.041 ms) on an unpinned
@@ -76,6 +79,14 @@ fn median_ms(samples: &[Duration]) -> f64 {
 
 fn max_ms(samples: &[Duration]) -> f64 {
     samples.iter().copied().max().map_or(0.0, ms)
+}
+
+fn p99_ms(samples: &[Duration]) -> f64 {
+    let mut s = samples.to_vec();
+    s.sort_unstable();
+    s.get((s.len() * 99).div_ceil(100).saturating_sub(1))
+        .copied()
+        .map_or(0.0, ms)
 }
 
 /// A 64 x 64 m low floor, a 2 m deck from x = 44 and a 30-degree ramp 8 m wide joining them, with
@@ -481,4 +492,114 @@ fn motor_crowd() {
         median < MOTOR_BUDGET_MS,
         "motor_mover {median:.3} ms exceeds the {MOTOR_BUDGET_MS} ms sub-budget"
     );
+}
+
+const BURST_WALKERS: usize = 200;
+/// Ticks between two goal moves for one walker; walkers are staggered across it by index.
+const BURST_PERIOD: u64 = 24;
+
+/// A 96 x 96 m floor cut by seven walls 88 m long, open at alternate ends, so a route from the
+/// bottom strip to the top one snakes the whole room.
+fn serpentine() -> Vec<Block> {
+    let mut blocks = vec![block([48.0, -0.5, 48.0], [48.0, 0.5, 48.0])];
+    for k in 1..8 {
+        let x = if k % 2 == 1 { 44.0 } else { 52.0 };
+        blocks.push(block([x, 1.5, 12.0 * k as f32], [44.0, 1.5, 0.5]));
+    }
+    blocks
+}
+
+fn serpentine_config() -> NavConfig {
+    NavConfig {
+        nx: 96,
+        nz: 96,
+        y_min: -2.0,
+        y_max: 8.0,
+        ..NavConfig::default()
+    }
+}
+
+/// Walker `i`'s goal in the top strip: it moves one cell along x every `BURST_PERIOD` ticks, the
+/// walkers with the same `i % BURST_PERIOD` together, so about eight goals move each tick.
+fn burst_goal(i: usize, frame: u64) -> [f32; 3] {
+    let epoch = (frame + (i as u64 % BURST_PERIOD)) / BURST_PERIOD;
+    [4.5 + ((i as u64 * 7 + epoch) % 88) as f32, 0.0, 90.5]
+}
+
+fn move_burst_goals(world: &mut World, ctx: &SystemCtx) {
+    let mut ids: Vec<EntityId> = world.query_ids::<(&NavGoal,)>().map(|(id, _)| id).collect();
+    ids.sort();
+    for (i, id) in ids.into_iter().enumerate() {
+        let at = burst_goal(i, ctx.frame.0);
+        let goal = world.get_mut::<NavGoal>(id).unwrap().unwrap();
+        if goal.at != at {
+            goal.at = at;
+        }
+    }
+}
+
+fn burst_scene() -> String {
+    let mut out = scene(&serpentine());
+    let fields = "        neighbor_layers: 0\n        speed: 6.0\n";
+    for i in 0..BURST_WALKERS {
+        let at = [
+            2.0 + 2.2 * (i % 40) as f32,
+            0.0,
+            2.0 + 2.0 * (i / 40) as f32,
+        ];
+        out += &agent(i, at, fields);
+        out += &format!("      NavGoal:\n        at:\n{}", seq(burst_goal(i, 0), 10));
+    }
+    out
+}
+
+/// `nav_steer` laps and per-tick hashes for the burst scene at `threads`.
+fn run_burst(threads: usize) -> (Vec<u64>, Vec<Duration>) {
+    par::with_threads(threads, || {
+        let laps = Laps::default();
+        let mut engine = Engine::builder()
+            .system(
+                "spatial3d_rebuild",
+                spatial3d::rebuild::<Transform, TransformHierarchy>,
+            )
+            .nav(serpentine_config())
+            .system("nav_update", nav_update)
+            .system("move_burst_goals", move_burst_goals)
+            .system("nav_steer", timed(&laps, nav_steer))
+            .system("mover", mover)
+            .build()
+            .expect("boots");
+        engine.load_inline_scene(&burst_scene()).unwrap();
+        let hashes = (0..WARMUP + MEASURED)
+            .map(|_| {
+                engine.advance_live();
+                engine.world_hash().unwrap().as_u64()
+            })
+            .collect();
+        let system = laps.lock().unwrap()[WARMUP..].to_vec();
+        (hashes, system)
+    })
+}
+
+/// Goal-route plan bursts: every tick spends the full plan budget on long serpentine routes. Prints
+/// only.
+#[test]
+#[ignore = "benchmark: run explicitly in release with --ignored --nocapture"]
+fn route_plan_burst() {
+    let auto = par::auto_threads();
+    let (one, one_laps) = run_burst(1);
+    let (many, many_laps) = run_burst(auto);
+    assert_eq!(
+        one, many,
+        "route_plan_burst: WorldHash traces differ between 1 and {auto} threads"
+    );
+    for (threads, laps) in [(1, &one_laps), (auto, &many_laps)] {
+        println!(
+            "nav_steer route burst, {BURST_WALKERS} walkers, {threads:>2} threads: median {:.3} ms, \
+             p99 {:.3} ms (max {:.3})",
+            median_ms(laps),
+            p99_ms(laps),
+            max_ms(laps),
+        );
+    }
 }

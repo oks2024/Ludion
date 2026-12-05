@@ -537,6 +537,61 @@ impl NavGrid {
         true
     }
 
+    /// Whether both grids hold the same content bit for bit: parameters, samples, nodes, links and
+    /// overlay, with every `f32` compared by its bits (so `-0.0` differs from `0.0`). History —
+    /// [`generation`](NavGrid::generation), [`stamp`](NavGrid::stamp) and the change log — is ignored.
+    pub fn same_content(&self, other: &NavGrid) -> bool {
+        fn bits(a: &[f32], b: &[f32]) -> bool {
+            a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.to_bits() == y.to_bits())
+        }
+        fn bits8(a: &[[f32; 8]], b: &[[f32; 8]]) -> bool {
+            a.len() == b.len() && a.iter().zip(b).all(|(x, y)| bits(x, y))
+        }
+        let (p, q) = (&self.params, &other.params);
+        let params = bits(
+            &[
+                p.origin[0],
+                p.origin[1],
+                p.cell_size,
+                p.agent_height,
+                p.max_step,
+                p.max_slope_deg,
+            ],
+            &[
+                q.origin[0],
+                q.origin[1],
+                q.cell_size,
+                q.agent_height,
+                q.max_step,
+                q.max_slope_deg,
+            ],
+        ) && (p.nx, p.nz) == (q.nx, q.nz);
+        let samples = self.samples.len() == other.samples.len()
+            && self.samples.iter().zip(&other.samples).all(|(a, b)| {
+                bits(
+                    &[a.y, a.normal[0], a.normal[1], a.normal[2], a.headroom],
+                    &[b.y, b.normal[0], b.normal[1], b.normal[2], b.headroom],
+                )
+            });
+        let overlay = match (&self.overlay, &other.overlay) {
+            (None, None) => true,
+            (Some(a), Some(b)) => a.same_bits(b),
+            _ => false,
+        };
+        params
+            && samples
+            && overlay
+            && self.col_sample_start == other.col_sample_start
+            && self.col_node_start == other.col_node_start
+            && self.node_cell == other.node_cell
+            && self.links == other.links
+            && self.base_links == other.base_links
+            && bits(&self.node_y, &other.node_y)
+            && bits(&self.node_normal_y, &other.node_normal_y)
+            && bits8(&self.link_cost, &other.link_cost)
+            && bits8(&self.base_cost, &other.base_cost)
+    }
+
     /// Whether an overlay is installed.
     pub fn has_overlay(&self) -> bool {
         self.overlay.is_some()

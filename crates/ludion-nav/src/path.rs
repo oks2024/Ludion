@@ -174,6 +174,92 @@ pub fn find_path_linked(
     to: NodeId,
     opts: &PathOptions,
 ) -> PathResult {
+    find_path_linked_with(grid, links, from, to, opts, &mut PathScratch::default())
+}
+
+/// The arrays of [`find_path_linked_with`], kept between searches so a warm search does not allocate. Each
+/// node's entries count only when stamped with the current search's epoch, so a search touches only the
+/// nodes it visits.
+#[derive(Debug, Default)]
+pub struct PathScratch {
+    stamp: Vec<u32>,
+    epoch: u32,
+    g: Vec<f32>,
+    parent: Vec<u32>,
+    via: Vec<u32>,
+    heap: BinaryHeap<Reverse<Open>>,
+}
+
+impl PathScratch {
+    /// Starts a search over `n` nodes: grows the arrays if needed and invalidates every entry.
+    fn begin(&mut self, n: usize) {
+        if self.stamp.len() < n {
+            self.stamp.resize(n, 0);
+            self.g.resize(n, f32::INFINITY);
+            self.parent.resize(n, NO_LINK);
+            self.via.resize(n, NO_LINK);
+        }
+        self.epoch = self.epoch.wrapping_add(1);
+        if self.epoch == 0 {
+            self.stamp.fill(0);
+            self.epoch = 1;
+        }
+        self.heap.clear();
+    }
+
+    fn g(&self, i: u32) -> f32 {
+        let i = i as usize;
+        if self.stamp[i] == self.epoch {
+            self.g[i]
+        } else {
+            f32::INFINITY
+        }
+    }
+
+    fn parent(&self, i: u32) -> u32 {
+        let i = i as usize;
+        if self.stamp[i] == self.epoch {
+            self.parent[i]
+        } else {
+            NO_LINK
+        }
+    }
+
+    fn via(&self, i: u32) -> u32 {
+        let i = i as usize;
+        if self.stamp[i] == self.epoch {
+            self.via[i]
+        } else {
+            NO_LINK
+        }
+    }
+
+    fn set(&mut self, i: u32, g: f32, parent: u32, via: u32) {
+        let i = i as usize;
+        self.stamp[i] = self.epoch;
+        self.g[i] = g;
+        self.parent[i] = parent;
+        self.via[i] = via;
+    }
+
+    #[cfg(test)]
+    fn with_epoch(epoch: u32) -> PathScratch {
+        PathScratch {
+            epoch,
+            ..PathScratch::default()
+        }
+    }
+}
+
+/// [`find_path_linked`] reusing `scratch`'s arrays; the result is identical whatever `scratch` held before.
+pub fn find_path_linked_with(
+    grid: &NavGrid,
+    links: &NavLinks,
+    from: NodeId,
+    to: NodeId,
+    opts: &PathOptions,
+    scratch: &mut PathScratch,
+) -> PathResult {
     let h_of = |a: u32, b: u32| {
         if links.is_empty() {
             octile(grid, a, b)
@@ -202,12 +288,10 @@ pub fn find_path_linked(
         };
     }
 
-    let mut g = vec![f32::INFINITY; n];
-    let mut parent = vec![NO_LINK; n];
-    let mut via = vec![NO_LINK; n];
-    let mut heap = BinaryHeap::new();
-    g[from.0 as usize] = 0.0;
-    heap.push(Reverse(Open {
+    let s = scratch;
+    s.begin(n);
+    s.set(from.0, 0.0, NO_LINK, NO_LINK);
+    s.heap.push(Reverse(Open {
         f: h_of(from.0, to.0),
         g: 0.0,
         node: from.0,
@@ -216,8 +300,8 @@ pub fn find_path_linked(
     // (heuristic to goal, g, node) of the best expanded node so far.
     let mut best = (f32::INFINITY, f32::INFINITY, from.0);
     let mut reached = false;
-    while let Some(Reverse(open)) = heap.pop() {
-        if open.g > g[open.node as usize] {
+    while let Some(Reverse(open)) = s.heap.pop() {
+        if open.g > s.g(open.node) {
             continue;
         }
         if open.node == to.0 {
@@ -242,13 +326,11 @@ pub fn find_path_linked(
                 continue;
             }
             let ng = open.g + costs[dir];
-            if ng > opts.max_cost || ng >= g[l as usize] {
+            if ng > opts.max_cost || ng >= s.g(l) {
                 continue;
             }
-            g[l as usize] = ng;
-            parent[l as usize] = open.node;
-            via[l as usize] = NO_LINK;
-            heap.push(Reverse(Open {
+            s.set(l, ng, open.node, NO_LINK);
+            s.heap.push(Reverse(Open {
                 f: ng + h_of(l, to.0),
                 g: ng,
                 node: l,
@@ -260,13 +342,11 @@ pub fn find_path_linked(
                 continue;
             }
             let ng = open.g + edge.cost + grid.entry_cost(open.node, l);
-            if ng > opts.max_cost || ng >= g[l as usize] {
+            if ng > opts.max_cost || ng >= s.g(l) {
                 continue;
             }
-            g[l as usize] = ng;
-            parent[l as usize] = open.node;
-            via[l as usize] = edge.tag;
-            heap.push(Reverse(Open {
+            s.set(l, ng, open.node, edge.tag);
+            s.heap.push(Reverse(Open {
                 f: ng + h_of(l, to.0),
                 g: ng,
                 node: l,
@@ -282,12 +362,12 @@ pub fn find_path_linked(
         return unreachable(expanded);
     };
     let mut nodes = vec![NodeId(end)];
-    let mut tags = vec![via[end as usize]];
+    let mut tags = vec![s.via(end)];
     let mut at = end;
-    while parent[at as usize] != NO_LINK {
-        at = parent[at as usize];
+    while s.parent(at) != NO_LINK {
+        at = s.parent(at);
         nodes.push(NodeId(at));
-        tags.push(via[at as usize]);
+        tags.push(s.via(at));
     }
     nodes.reverse();
     tags.reverse();
@@ -305,7 +385,7 @@ pub fn find_path_linked(
         } else {
             PathStatus::Partial
         },
-        cost: g[end as usize],
+        cost: s.g(end),
         nodes,
         expanded,
         links: crossed,
@@ -638,4 +718,51 @@ pub fn nearest_node(grid: &NavGrid, p: [f32; 3], max_dist: f32) -> Option<NodeId
         }
     }
     best.map(|(_, n)| NodeId(n))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::grid::{ColumnSource, FloorSample, GridParams};
+
+    struct Walled;
+    impl ColumnSource for Walled {
+        fn column(&self, i: u32, j: u32, _c: [f32; 2], out: &mut Vec<FloorSample>) {
+            if i != 5 || j == 7 {
+                out.push(FloorSample {
+                    y: 0.0,
+                    normal: [0.0, 1.0, 0.0],
+                    headroom: f32::INFINITY,
+                });
+            }
+        }
+    }
+
+    #[test]
+    fn a_scratch_stays_exact_across_an_epoch_wrap() {
+        let params = GridParams {
+            origin: [0.0, 0.0],
+            cell_size: 1.0,
+            nx: 12,
+            nz: 8,
+            agent_height: 1.8,
+            max_step: 0.3,
+            max_slope_deg: 45.0,
+        };
+        let grid = NavGrid::build(params, &Walled);
+        let links = NavLinks::default();
+        let n = grid.node_count() as u32;
+        let mut scratch = PathScratch::with_epoch(u32::MAX - 2);
+        for k in 0..8u32 {
+            let (from, to) = (NodeId((k * 7) % n), NodeId((n - 1 - k * 5) % n));
+            let opts = PathOptions {
+                partial: k.is_multiple_of(2),
+                ..PathOptions::default()
+            };
+            let want = find_path_linked(&grid, &links, from, to, &opts);
+            let got = find_path_linked_with(&grid, &links, from, to, &opts, &mut scratch);
+            assert_eq!(got, want, "search {k}, epoch {}", scratch.epoch);
+        }
+        assert!(scratch.epoch < 8, "the epoch wrapped: {}", scratch.epoch);
+    }
 }

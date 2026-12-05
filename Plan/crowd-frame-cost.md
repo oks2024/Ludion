@@ -1,6 +1,10 @@
 # Plan: the crowd frame's cost — findings and ranked fixes
 
-> Status: **findings recorded 2026-12-04; no fix started.** An external game's request (the
+> Status: **findings recorded 2026-12-04; fixes started 2026-12-05.** Shipped so far: parallel
+> goal-route planning in `nav_steer` with a reused per-worker A\* scratch (ranked fix 1); a restore
+> or checkpoint that adopts the departing coarse layer when the grid is unchanged (formation
+> follow-up 3); and the partial chokepoint update wired into `Coarse::update`, with the span-sector
+> index derived from the chokepoints' own keys (formation follow-up 1). An external game's request (the
 > 2,000-soldier crowd frame misses 60 fps on the pinned RTX 3090) asked the engine to explain the
 > rest of the frame. The measurement it needed shipped first:
 > - the whole-frame loop's tick is split into its systems plus a before, between and after
@@ -114,7 +118,14 @@ Wins are estimates for this box state and the 8-thread bench. "Lane B" is the co
 formations and group-movement work (`Plan/formations-and-group-movement.md`), which owns
 `crates/ludion-nav`, `nav_group_step` and the member branch of `nav_steer`.
 
-1. **Plan routes in parallel inside `nav_steer`.**
+1. **Plan routes in parallel inside `nav_steer`.** **Shipped.**
+   - Built: goal-route plans are picked serially, as before, then planned in parallel, and each
+     job slot reuses a stamped A\* scratch. Every plan used to allocate three whole-grid arrays,
+     and that was the real burst cost: a crowd plan expands at most ~170 nodes.
+   - Result: `crowd_bench` `nav_steer` p99 7.10 → 2.20 ms on the pinned RTX 3090 (CPU quiet, GPU
+     at P8), parallel planning and scratch reuse together, not measured separately. Results are
+     identical at any thread count, pinned by a test.
+   - The analysis below is the pre-fix record.
    - How: keep the serial, ascending-entity budget pick, run the picked `plan()` calls over
      `ludion_core::par`, and write the routes back in entity order.
    - Win: burst ticks drop from about 6 to about 2.3 ms at 8 threads, so roughly −4 ms tick p99 and
@@ -171,15 +182,21 @@ Measured by `crates/ludion-engine/tests/formation_bench.rs` on the 1024 m river 
 100) on the pinned RTX 3090, 8 threads. Every group plan is searched once: its window is pre-sized
 when two more sectors hold a node of a span (`Coarse.span_sectors`, rebuilt with the chokepoints).
 
-1. **Blocker close/reopen spike.** `nav_update` 61 / 46 ms against 1.14 steady;
+1. **Blocker close/reopen spike.** **Shipped.** `nav_update` 61 / 46 ms against 1.14 steady;
    `Chokepoints::compute` is ~15 ms of that and the span-sector index ~10 ms (a clearance-filtered
    scan of the 1M nodes).
    - Files: `crates/ludion-nav/src/choke.rs`, `Coarse::update` in `crates/ludion-engine/src/nav.rs`.
    - Win: make the chokepoint recompute partial (region-scoped), like the sector graph's.
    - Determinism: medium. The partial list must equal a whole recompute, ids and order included.
-   - Built, not yet wired: `Chokepoints::update(grid, clearance)` recomputes the sets near the
-     grid's changes and equals `compute` exactly (randomized test with merges, splits and id
-     shifts); after a bridge close 21.4 → 8.8 ms. `Coarse::update` still calls `compute`.
+   - Built: `Chokepoints::update(grid, clearance)` recomputes the sets near the grid's changes and
+     equals `compute` exactly (randomized test with merges, splits and id shifts); after a bridge
+     close 21.4 → 8.8 ms. `Coarse::update` calls it in place of `compute`. The span-sector index
+     no longer scans the grid: it maps the chokepoints' own span keys (`Chokepoints::span_keys`,
+     centre lines and corridors) to their sectors. Both are exact, so no plan, route, hash or
+     replay moves; a randomized test toggles blockers and rebuilt walls on a map with corridors and
+     a T and checks both against a fresh compute and a full scan after every update.
+   - Result on the pinned RTX 3090 (`formation_bench`, one run): `nav_update` close 61 → 41.5 ms,
+     reopen 46 → 25.9 ms, steady 1.27 ms.
 2. **256-slot about-face solve, 13.9 ms** (100 slots: 0.90).
    - Files: `crates/ludion-slots`, `formation_step` in `crates/ludion-engine/src/formation.rs`.
    - Shipped (option A, exact restructure): `assign` fills an `n × m` cost matrix once per call
@@ -208,7 +225,13 @@ when two more sectors hold a node of a span (`Coarse.span_sectors`, rebuilt with
      `crates/ludion/tests/formation_turn.rs`. An external game's replays that contain an
      about-face would move.
    - Determinism: the assignment stays a pure function of slots and agents.
-3. **Restore re-pays the coarse build, ~190 ms** (`nav_update` 544 vs 355 ms).
+3. **Restore re-pays the coarse build, ~190 ms** (`nav_update` 544 vs 355 ms). **Shipped.**
+   - Built: an in-process restore or checkpoint adopts the departing coarse layer when the
+     re-sampled grid is bitwise identical and the layer is current against it. Restore
+     `nav_update` with groups 555 → 376 ms (grid only: 351 / 346 ms).
+   - The bench's `restore_coarse_ms` column mostly measures restore work outside navigation; read
+     the `nav_update` pair instead.
+   - Still open: a restore across processes, and the grid re-sample itself.
    - Files: `crates/ludion-engine/src/nav.rs` (`Coarse::build`, the restore path).
    - Win: snapshot the derived layer, or build it lazily across ticks.
    - Determinism: medium. A restored world must plan exactly as the uninterrupted one.
@@ -264,3 +287,6 @@ constants are unchanged.
 
 - Which count decides, serial or overlapped, is the game's choice (request open question).
 - The M4 twin of this measurement is owed (pinned macOS box).
+- The remaining callers that plan with a fresh whole-grid scratch: `nav_path`, `nav_distance`,
+  `nav_reachable`, and member rejoins through `plan()`.
+- Group plans still run serially; planning them in parallel needs a per-worker coarse scratch.

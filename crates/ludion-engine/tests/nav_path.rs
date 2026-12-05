@@ -3,12 +3,14 @@
 use ludion_core::codes::code;
 use ludion_core::ids::EntityId;
 use ludion_core::par;
+use ludion_ecs::{SystemCtx, World};
 use ludion_engine::{
-    Engine, NavGoal, NavRoute, NavRouteStatus, PathRequest, PathStatus, Transform, nav_distance,
-    nav_path, nav_project, nav_reachable,
+    Engine, NavGoal, NavRoute, NavRouteStatus, PathRequest, PathStatus, TraceChannel, Transform,
+    nav_distance, nav_path, nav_project, nav_reachable,
 };
 use ludion_protocol::Command;
 use ludion_protocol::command::EngineRestoreParams;
+use ludion_sim::InputScript;
 
 use crate::nav::{
     Block, add_wall, agent, block, config, grid, ground, mover, run, scene, seq, snapshot_of,
@@ -392,4 +394,139 @@ fn an_agent_with_only_a_target_gets_no_route() {
         .unwrap();
     run(&mut engine, 20);
     assert!(routes(&mut engine).is_empty());
+}
+
+/// The last `WorldHash` of the burst run.
+const BURST_HASH: u64 = 0xe34d_ef01_393f_b022; // recorded before the parallel plan phase
+/// FNV-1a over the burst run's ordered `nav` plan records.
+const BURST_PLAN_LOG: u64 = 0x65fe_2f80_2958_db40; // recorded before the parallel plan phase
+const BURST_TICKS: usize = 120;
+const SWAP_FRAME: u64 = 40;
+
+/// The burst game: at `SWAP_FRAME` every goal mirrors across z = 12, so all routes plan again.
+fn goal_swap(world: &mut World, ctx: &SystemCtx) {
+    if ctx.frame.0 != SWAP_FRAME {
+        return;
+    }
+    let ids: Vec<EntityId> = world.query_ids::<(&NavGoal,)>().map(|(id, _)| id).collect();
+    for id in ids {
+        let goal = &mut world.get_mut::<NavGoal>(id).unwrap().unwrap().at;
+        goal[2] = 24.0 - goal[2];
+    }
+}
+
+/// Thirty walkers on the left behind two staggered walls; a7's goal is on a 1 m ledge with no ramp
+/// (`Partial`) and a19's is off the grid (`Unreachable`).
+fn burst_engine() -> Engine {
+    let mut engine = steering_builder()
+        .nav(config())
+        .system("mover", mover)
+        .system("goal_swap", goal_swap)
+        .build()
+        .expect("boots");
+    let mut yaml = scene(&[
+        ground(),
+        wall(WALL),
+        wall([15.5, 1.5, 4.0]),
+        wall([15.5, 1.5, 20.0]),
+        block([21.0, 0.5, 12.0], [1.5, 0.5, 1.5]),
+    ]);
+    for n in 0..30 {
+        let at = [1.5 + 1.2 * (n % 5) as f32, 0.0, 2.5 + 3.8 * (n / 5) as f32];
+        let goal = match n {
+            7 => [21.0, 1.0, 12.5],
+            19 => [12.0, 0.0, 60.0],
+            _ => [17.0 + 0.5 * (n % 3) as f32, 0.0, 1.5 + 0.7 * n as f32],
+        };
+        yaml += &routed(n, at, goal, "");
+    }
+    engine.load_inline_scene(&yaml).unwrap();
+    engine
+}
+
+fn fnv1a(lines: &[String]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for line in lines {
+        for b in line.bytes().chain([b'\n']) {
+            h = (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    h
+}
+
+/// The burst run's `nav` plan records, in order, as JSON lines.
+fn burst_plan_log() -> Vec<String> {
+    let records = ludion_engine::trace(
+        &mut burst_engine(),
+        &InputScript::new(),
+        BURST_TICKS as u64,
+        &[TraceChannel::Nav],
+    )
+    .unwrap();
+    records
+        .iter()
+        .map(|r| serde_json::to_value(r).unwrap())
+        .filter(|v| v["channel"] == "nav")
+        .map(|v| v.to_string())
+        .collect()
+}
+
+fn planning(engine: &mut Engine) -> (usize, usize) {
+    let all = routes(engine);
+    let waiting = all
+        .iter()
+        .filter(|(_, r)| r.status == NavRouteStatus::Planning)
+        .count();
+    (all.len(), waiting)
+}
+
+#[test]
+fn route_plan_bursts_are_identical_at_any_thread_count_and_unchanged() {
+    // Both bursts happen: most walkers wait on the first tick, and again after the goals swap.
+    let mut engine = burst_engine();
+    let mut first = (0, 0);
+    for _ in 0..6 {
+        run(&mut engine, 1);
+        first = planning(&mut engine);
+        if first.0 > 0 {
+            break;
+        }
+    }
+    assert_eq!(first, (30, 22), "8 planned, 22 deferred on the first tick");
+    let mut swapped = 0;
+    for i in 0..SWAP_FRAME + 10 {
+        run(&mut engine, 1);
+        if i == 30 {
+            assert_eq!(planning(&mut engine).1, 0, "the first burst drained");
+        }
+        if i > 30 {
+            swapped = swapped.max(planning(&mut engine).1);
+        }
+    }
+    assert!(swapped > 0, "the goal swap deferred plans again");
+    let statuses: Vec<_> = routes(&mut engine).into_iter().map(|(_, r)| r).collect();
+    assert!(statuses[7].partial, "{:?}", statuses[7]);
+    assert_eq!(statuses[19].status, NavRouteStatus::Unreachable);
+
+    let one = par::with_threads(1, || trace(&mut burst_engine(), BURST_TICKS));
+    let two = par::with_threads(2, || trace(&mut burst_engine(), BURST_TICKS));
+    let eight = par::with_threads(8, || trace(&mut burst_engine(), BURST_TICKS));
+    assert_eq!(one, two);
+    assert_eq!(one, eight);
+    assert_eq!(
+        one[BURST_TICKS - 1],
+        BURST_HASH,
+        "the last hash moved: {:#x}",
+        one[BURST_TICKS - 1]
+    );
+
+    let log = par::with_threads(1, burst_plan_log);
+    assert_eq!(log, par::with_threads(8, burst_plan_log));
+    assert!(log.len() > 60, "two bursts of plans: {}", log.len());
+    assert_eq!(
+        fnv1a(&log),
+        BURST_PLAN_LOG,
+        "the plan log moved: {:#x}",
+        fnv1a(&log)
+    );
 }

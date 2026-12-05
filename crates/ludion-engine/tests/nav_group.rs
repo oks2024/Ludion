@@ -375,6 +375,116 @@ fn group_routes_are_the_same_at_any_thread_count_and_across_a_restore() {
     );
 }
 
+/// How a restore of `two_units` at tick 60 is staged.
+#[derive(Clone, Copy)]
+enum RestoreInto {
+    /// The same engine, run on to tick 240 first.
+    SameEngine,
+    /// The same engine, with a blocker spawned after the snapshot so the departing grid differs.
+    SameEngineGridChanged,
+    /// A freshly booted engine.
+    FreshEngine,
+}
+
+/// Restores `two_units` at tick 60 as `into` says, then returns the coarse builds after the first
+/// restored tick and the 180-tick trace from tick 61.
+fn restored_trace(into: RestoreInto) -> (u64, Vec<u64>) {
+    let (mut first, _) = two_units();
+    trace(&mut first, 60);
+    let snapshot = snapshot_of(&mut first);
+    let mut target = match into {
+        RestoreInto::SameEngine => {
+            trace(&mut first, 180);
+            first
+        }
+        RestoreInto::SameEngineGridChanged => {
+            spawn_blocker(first.world_mut(), [40.0, 0.5, 12.0], [3.0, 1.5, 3.0]);
+            trace(&mut first, 180);
+            assert!(nav(&first).grid().unwrap().has_overlay());
+            first
+        }
+        RestoreInto::FreshEngine => two_units().0,
+    };
+    target
+        .execute(Command::EngineRestore(EngineRestoreParams { snapshot }))
+        .unwrap();
+    let mut hashes = trace(&mut target, 1);
+    let builds = nav(&target).coarse_builds();
+    hashes.extend(trace(&mut target, 179));
+    (builds, hashes)
+}
+
+/// At 1 and 8 threads, a restore staged as `into` builds `builds` coarse layers on its first tick and
+/// then matches the uninterrupted run from tick 61.
+fn check_restore(into: RestoreInto, builds: u64) {
+    for threads in [1, 8] {
+        par::with_threads(threads, || {
+            let uninterrupted = trace(&mut two_units().0, 240);
+            let (built, hashes) = restored_trace(into);
+            assert_eq!(built, builds, "coarse builds at {threads} threads");
+            assert_eq!(
+                hashes,
+                uninterrupted[60..],
+                "the restored run matches from tick 61 at {threads} threads"
+            );
+        });
+    }
+}
+
+#[test]
+fn a_restore_on_the_same_engine_reuses_the_coarse_layer() {
+    check_restore(RestoreInto::SameEngine, 0);
+}
+
+#[test]
+fn a_restore_onto_a_changed_grid_builds_the_coarse_layer() {
+    check_restore(RestoreInto::SameEngineGridChanged, 1);
+}
+
+#[test]
+fn a_restore_into_a_fresh_engine_builds_the_coarse_layer() {
+    check_restore(RestoreInto::FreshEngine, 1);
+}
+
+/// A departing layer that stopped updating when its last `NavGroup` left is stale even where the grid
+/// came back to the snapshot's content, so the restore builds afresh.
+#[test]
+fn a_restore_builds_the_coarse_layer_when_the_departing_one_missed_updates() {
+    par::with_threads(1, || {
+        let uninterrupted = trace(&mut two_units().0, 240);
+        let (mut first, units) = two_units();
+        trace(&mut first, 60);
+        let snapshot = snapshot_of(&mut first);
+        for unit in units {
+            first.world_mut().despawn(unit).unwrap();
+        }
+        let blocker = spawn_blocker(first.world_mut(), [40.0, 0.5, 12.0], [3.0, 1.5, 3.0]);
+        trace(&mut first, 3);
+        assert!(nav(&first).grid().unwrap().has_overlay());
+        first.world_mut().despawn(blocker).unwrap();
+        trace(&mut first, 3);
+        assert!(
+            !nav(&first).grid().unwrap().has_overlay(),
+            "the grid content is back to the snapshot's"
+        );
+        first
+            .execute(Command::EngineRestore(EngineRestoreParams { snapshot }))
+            .unwrap();
+        let mut hashes = trace(&mut first, 1);
+        assert_eq!(
+            nav(&first).coarse_builds(),
+            1,
+            "the stale layer is not adopted"
+        );
+        hashes.extend(trace(&mut first, 179));
+        assert_eq!(
+            hashes,
+            uninterrupted[60..],
+            "the restored run matches from tick 61"
+        );
+    });
+}
+
 #[test]
 fn formations_without_a_nav_group_build_no_coarse_layer() {
     let mut engine = engine_with(&[floor()]);

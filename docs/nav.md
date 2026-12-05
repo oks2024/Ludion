@@ -74,7 +74,8 @@ what `nav_steer` writes each tick.
   rooms assembled at runtime need nothing extra. `request_full_rebuild` after a change the diff
   cannot see (a `physics.layers` edit); `set_config` rebuilds too.
 - **Derived state.** The grid and the fields never enter `WorldHash` or a snapshot; a restore
-  re-samples. Walkers hold still (zero velocity) until the grid exists.
+  re-samples. An in-process restore keeps the group-route coarse layer when the re-sampled grid is
+  identical to the departing one, so only the sampling is paid again. Walkers hold still (zero velocity) until the grid exists.
 - **One shared field per target cell**: 100 agents chasing one target are one compute, redone only
   when the target changes cell or the grid changes.
 - **Walkers** follow the field gradient; where a cell has no direction they head straight at the

@@ -59,6 +59,20 @@ impl NavOverlay {
         self.marks.get(n as usize).copied().unwrap_or_default()
     }
 
+    /// Whether both overlays hold the same marks bit for bit: a cost compares by its `f32` bits.
+    pub(crate) fn same_bits(&self, other: &NavOverlay) -> bool {
+        self.marked == other.marked
+            && self.marks.len() == other.marks.len()
+            && self
+                .marks
+                .iter()
+                .zip(&other.marks)
+                .all(|(a, b)| match (a, b) {
+                    (NodeMark::Cost(x), NodeMark::Cost(y)) => x.to_bits() == y.to_bits(),
+                    _ => a == b,
+                })
+    }
+
     /// Blocks node `n`: it beats every other mark.
     pub fn block(&mut self, n: u32) {
         if let Some(m) = self.marks.get_mut(n as usize) {

@@ -259,3 +259,51 @@ fn a_box_rebuild_that_keeps_every_column_count_keeps_the_overlay() {
     grid.rebuild_region(&raised, [10, 10], [12, 12]);
     assert!(grid.has_overlay() && grid.is_blocked(marked));
 }
+
+#[test]
+fn two_builds_of_one_source_have_the_same_content() {
+    let a = NavGrid::build(params(6, 6), &ramp_source());
+    let b = NavGrid::build(params(6, 6), &ramp_source());
+    assert!(a.same_content(&b));
+}
+
+#[test]
+fn a_different_overlay_mark_is_different_content() {
+    let src = FnSource(|_i, _j, out| out.push(flat(0.0)));
+    let mut a = NavGrid::build(params(4, 4), &src);
+    let mut b = NavGrid::build(params(4, 4), &src);
+    let mut overlay = NavOverlay::new(a.node_count());
+    overlay.cost(5, 2.0);
+    assert!(a.set_overlay(Some(overlay.clone())));
+    assert!(!a.same_content(&b), "an overlay against none");
+    overlay.cost(5, 3.0);
+    assert!(b.set_overlay(Some(overlay)));
+    assert!(!a.same_content(&b), "cost 2 against cost 3");
+}
+
+#[test]
+fn a_region_rebuild_that_restores_a_column_has_the_same_content() {
+    use std::cell::Cell;
+    let wall = Cell::new(false);
+    let src = FnSource(|i, j, out| {
+        if !(wall.get() && i == 3 && j == 2) {
+            out.push(flat(0.0));
+        }
+    });
+    let fresh = NavGrid::build(params(6, 6), &src);
+    let mut grid = NavGrid::build(params(6, 6), &src);
+    wall.set(true);
+    grid.rebuild_region(&src, [2, 1], [4, 3]);
+    assert!(!grid.same_content(&fresh));
+    wall.set(false);
+    grid.rebuild_region(&src, [2, 1], [4, 3]);
+    assert!(grid.generation() != fresh.generation());
+    assert!(grid.same_content(&fresh));
+}
+
+#[test]
+fn a_negative_zero_height_is_different_content() {
+    let pos = NavGrid::build(params(3, 3), &FnSource(|_i, _j, out| out.push(flat(0.0))));
+    let neg = NavGrid::build(params(3, 3), &FnSource(|_i, _j, out| out.push(flat(-0.0))));
+    assert!(!pos.same_content(&neg));
+}

@@ -456,6 +456,11 @@ impl Chokepoints {
         })
     }
 
+    /// The keys of every node in a span — centre lines, then corridors — each list ascending.
+    pub fn span_keys(&self) -> impl Iterator<Item = NodeKey> + '_ {
+        self.lookup.iter().chain(&self.corridor).map(|&(k, _)| k)
+    }
+
     /// The agent width the chokepoints were found for, in metres.
     pub fn width(&self) -> f32 {
         self.width

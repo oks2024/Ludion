@@ -9337,6 +9337,13 @@ impl Engine {
                 }
             }
         }
+        // The derived nav layer survives a restore only where the re-sampled grid is identical.
+        let departed_nav = match kind {
+            Rebuild::Restore { .. } | Rebuild::Checkpoint { .. } => {
+                self.driver.world_mut().remove_resource::<crate::Nav>()
+            }
+            Rebuild::Load { .. } | Rebuild::Switch { .. } => None,
+        };
         self.driver = driver;
         if matches!(kind, Rebuild::Load { .. } | Rebuild::Restore { .. }) {
             self.frame_timeline += 1;
@@ -9370,6 +9377,11 @@ impl Engine {
         self.install_prefab_prewarm();
         self.install_projectiles();
         self.install_nav();
+        if let Some(departed) = departed_nav
+            && let Some(nav) = self.driver.world_mut().resource_mut::<crate::Nav>()
+        {
+            nav.inherit(departed);
+        }
         self.install_perception();
         self.install_localization();
         self.install_dialogue();

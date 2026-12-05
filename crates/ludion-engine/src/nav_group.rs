@@ -1922,7 +1922,7 @@ mod tests {
         let graph = SectorGraph::build(&grid, config.sector_cells);
         let chokepoints = Chokepoints::compute(&grid, &clearance, config.chokepoint_width);
         let mut coarse = Coarse {
-            span_sectors: crate::nav::span_sectors(&grid, &graph, &clearance, &chokepoints),
+            span_sectors: crate::nav::span_sectors(&grid, &graph, &chokepoints),
             graph,
             chokepoints,
             clearance,
