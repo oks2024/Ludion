@@ -242,12 +242,39 @@ when two more sectors hold a node of a span (`Coarse.span_sectors`, rebuilt with
      plans no longer lengthen, so it is worth little now.
    - Determinism: low, if the resumed search is byte-identical to a fresh one at the longer window.
 5. **A follower holding a span paces at its hero.** Should it give up the span, or fast-cross it?
-   - Provisional decision P12: a follower holding a span crosses it at its own speed, `stop_distance`
-     suspended until its rear leaves the span (not built).
+   **Shipped.**
+   - P12 is built, Driver-confirmed: a unit with a goal entity that holds a granted span it is in or
+     leaving walks with `stop_distance` 0, so it closes on its hero but never passes it (the route
+     still ends at the hero); once the span is released, `stop_distance` applies again and it waits
+     in place, with no back-off. A hero that dawdles on the span still holds the unit behind it
+     (accepted). An external game's replays with an entity-goal unit holding a span move their
+     `WorldHash`. Check-scale arrival 5,373 → 5,391, all from follow-up 6; P12 does not change it
+     (5,391 with or without P12), since its follower is not held back by `stop_distance` there.
    - In the 256 m check scale a follower crossing behind its hero holds a bridge ~1,600 ticks while
      both directions queue (arrival 5,373 against 3,344 when a stall bug kept it back).
    - The follow path can spend one coarse plan per tick while the goal outruns a final window
-     (bounded by `max_group_plans_per_tick`).
+     (bounded by `max_group_plans_per_tick`). Not built.
+6. **A unit whose goal moves while it is mid-span lost its lock.** **Shipped.** The bug happens with
+   P12 off. With the goal inside a span, the final window records it cut at the goal; the
+   goal-follow path then moved only the last waypoint, so the record's `leave_at` stayed where the
+   goal had been, and the record was released mid-span, letting the other direction in. That path
+   now re-derives `leave_at` from the span's last node on the new last leg, so a `NavGroup` unit
+   whose goal moves while it is mid-span keeps its lock until its rear clears. An external game's
+   replays of that case move their `WorldHash`; check-scale arrival 5,373 → 5,391, a move from this
+   fix, not from P12.
+   - **P17 (provisional): an `arrived` unit holds the span it stands in.** An arrived route held
+     nothing, so a follower that reached its stopped hero on the deck (any `stop_distance`), or a
+     point goal parked on a span, let the other direction in over its column. A record cut at a goal
+     inside its span now stays `inside`, and an arrived route holds it. An arrived entity follower
+     also holds a span it is `leaving` until neither its anchor nor any member stands on it (its
+     `left_m` stops growing on arrival), and reforms off it, so a narrowed column cannot keep itself
+     on the span. An arrived point goal past the exit holds nothing, as before: holding by `left_m`
+     there deadlocked a narrowed column parked with its rear on the span. Check-scale arrival stays
+     5,391.
+   - **Open (owner).** An `unreachable` hold after the hero despawns is never re-checked: if its
+     members walk off the span, the record stays held until the goal changes (the physical release
+     runs only for `arrived` followers). A point goal parked just past the exit with its rear on the
+     deck still releases the span early (pre-existing, accepted).
 
 ### Decision-18 limits owed
 
@@ -275,13 +302,27 @@ constants are unchanged.
     The tail was 42 crossing plans searched three times: the id-node pre-size missed spans whose
     narrow nodes reach the window while their id node lies beyond it. What is left is one A* over a
     five-sector box, and the deficit cost multiplies its expansions by ~2.5 on the river bank.
+  - Shipped: path-identical window A* constant cut. `find_path_window` takes one column lookup per
+    expansion and derives each neighbour's column from the step; same arithmetic and heap order,
+    checked bit for bit against the previous search over 600 randomized cases
+    (`tests/window_identity.rs`). Two back-to-back A/B pairs on the pinned RTX 3090, another change
+    to `nav_group.rs` in the tree: plan p99 1.92–1.94 → 1.70–1.74 ms, window crossing p99
+    1.32–1.37 → 1.27 ms, expansions identical (crossing p99 7,704). Both pairs were taken on a
+    shared box (a concurrent save or test run); the conclusion, ~0.2 ms over, holds in both.
   - Tried: pre-sizing the window (done, kept); a corridor mask on the window (no win, reverted); the
-    span-coverage index (kept, 4.95 → ~1.8 ms).
-  - Remaining options, ranked:
+    span-coverage index (kept, 4.95 → ~1.8 ms); the window A* constant cut (kept: ~7 % on the window,
+    ~12 % on plan p99, still ~0.2 ms over). `plan_p99` stays owed at ~1.70 ms; restating the limit
+    (option 3) was not taken.
+  - Remaining options, ranked (owner follow-ups):
     1. A portal-directed heuristic for the window A*, so the deficit cost stops flooding the bank.
+       Gain unmeasured, perhaps ~2x fewer bank expansions. It changes pop order and tie choices, so
+       it moves group routes in any world with `deficit_cost > 0`: the `nav_group.rs` and
+       `formation_scenario.rs` tests (check-scale bounds), `sector_bench` and `window.rs`'s deficit
+       test; no committed replay; an external game's `NavGroup` replays.
     2. The deficit cost precomputed per node in scratch, or dropped: off, the p99 is ~1.6 ms (a
        behaviour change).
     3. Restate the limit for a crossing plan: one A* over a five-sector box costs ~1.4 ms here.
+       Not taken.
 
 ## Open
 
@@ -290,3 +331,6 @@ constants are unchanged.
 - The remaining callers that plan with a fresh whole-grid scratch: `nav_path`, `nav_distance`,
   `nav_reachable`, and member rejoins through `plan()`.
 - Group plans still run serially; planning them in parallel needs a per-worker coarse scratch.
+- Owner follow-up: name the holder a `queued` unit waits for (`NavGroupRoute.queued_behind`). Today it
+  is read from the routes (`ludion docs group-movement`); a field appends to the component schema
+  and moves `WorldHash`.

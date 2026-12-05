@@ -53,7 +53,7 @@ arrive.
 | --- | --- | --- |
 | `goal` | required | exactly one of `at: [x, y, z]` or `entity: <id>` |
 | `speed` | `3.5` | `> 0`; the anchor's metres per second |
-| `stop_distance` | `0` | `>= 0`; metres short of a followed entity the unit stops |
+| `stop_distance` | `0` | `>= 0`; metres short of a followed entity the unit stops; suspended while the unit, following an entity, holds a granted span it is in or leaving |
 | `facing_deg` | none | the facing turned to on arrival; none keeps the route's heading |
 | `narrow` | `auto` | `auto` narrows before a chokepoint; `off` keeps the layout |
 | `narrow_margin` | `0.8` | `>= 0`; metres kept clear at each side in a narrow span |
@@ -94,9 +94,12 @@ block width the unit is narrowed to, `None` when it keeps its layout.
   longer walkable, the next blocker stop's region turns `Block`, or a stored portal or chokepoint is
   gone after a rebuild. An `unreachable` route replans when its goal changes cell.
 - **Moving goals.** A followed entity is tracked each tick: inside its region the last waypoint moves
-  with it, else the final window is refined again; the unit stays `stop_distance` behind it. A goal
-  entity that vanishes stands the unit `unreachable` with `goal_lost` (`L4403`); one that resolves
-  again replans.
+  with it, else the final window is refined again; the unit stays `stop_distance` behind it. While
+  it holds a granted span it is in or leaving, it walks up to the entity (never past it) to clear
+  the span sooner; once the span is released it waits in place until the entity is `stop_distance`
+  away again. A dawdling entity on the span still holds the unit behind it. A goal entity that
+  vanishes stands the unit `unreachable` with `goal_lost` (`L4403`); one that resolves again
+  replans.
 - **Cohesion.** The anchor advances only while `cohesion` of the counted members are in place.
   Counted: slotted, not `rejoining` or `unassigned`, no `NavGoal`. In place: `in_slot` and within
   `hypot(spacing)` of its slot. After `cohesion_timeout_s` of waiting it advances anyway until
@@ -122,6 +125,10 @@ block width the unit is narrowed to, `None` when it keeps its layout.
   members of a same-side unit holding a span it waits for, and those ignore them, so a column leaving
   the span passes a queue standing on its exit. When two queued units each hold a span the other
   waits for, only the later `(queued_since, entity)` key gives way.
+- **Who a `queued` unit waits for.** Read every unit with `query.entities`,
+  `{"filter": ["NavGroupRoute"], "include": ["NavGroup", "NavGroupRoute"]}`: the holder has the same
+  `side`, a `chokepoints` record with the same `id` and the other `from_end`, and that record
+  `granted` or `inside`/`leaving` (an `arrived` holder stands on the span).
 - **Narrowing.** With `narrow: auto`, a unit wider than the span allows (less `narrow_margin` each
   side) lays any layout out as a block of `narrow_files` files before it, and reforms once the rear
   has left: each record is released `keep` metres past its exit.
@@ -133,6 +140,11 @@ block width the unit is narrowed to, `None` when it keeps its layout.
   trail point outside the span, replans and queues there. With no trail point outside the span, it
   stands.
 - **An `unreachable` unit inside a span keeps holding it** until its goal changes: it stands there.
+- **An `arrived` unit holds the span it stands in** (P17, provisional). A goal inside a span keeps
+  its record `inside`, so a unit parked on the deck holds the span until it walks off. A unit
+  following an entity also holds a span it is `leaving` while it stands, reforming to its own
+  layout, until neither its anchor nor any member is on the span. An arrived point goal past the
+  exit holds nothing.
 - **Reversing inside a span** keeps the queue place; the span stays occupied as `leaving` until the
   unit has walked `keep` past it, and the new direction asks for its own grant.
 - **Deterministic.** Planning and locks are serial in `(planning_since, entity)` order from hashed

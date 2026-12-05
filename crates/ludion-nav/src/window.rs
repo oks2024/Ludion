@@ -6,7 +6,7 @@ use std::collections::BinaryHeap;
 
 use crate::clearance::Clearance;
 use crate::grid::{NEIGHBORS, NO_LINK, NavGrid, NodeId};
-use crate::path::{Open, PathOptions, PathStatus, PulledPath, octile, pull_split};
+use crate::path::{Open, PathOptions, PathStatus, PulledPath, octile_cols, pull_split};
 
 /// An inclusive rectangle of grid cells, the [`NavGrid::rebuild_region`] convention.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,7 +66,12 @@ impl WindowScratch {
 
     /// The rect-local index of node `n`, whose column lies in the rect starting at row `j0`.
     fn local(&self, grid: &NavGrid, j0: u32, n: u32) -> usize {
-        let r = (grid.node_column(n).1 - j0) as usize;
+        self.local_in_row(grid.node_column(n).1 - j0, n)
+    }
+
+    /// The rect-local index of node `n`, whose column lies on rect row `r` (`j - j0`).
+    fn local_in_row(&self, r: u32, n: u32) -> usize {
+        let r = r as usize;
         (self.row_base[r] + (n - self.row_first[r])) as usize
     }
 }
@@ -181,10 +186,12 @@ pub fn find_path_window(
         .clearance
         .filter(|_| q.clearance_need > 0.0)
         .map(|c| (c, q.clearance_need, q.deficit_cost));
+    let to_col = grid.node_column(to.0);
+    let cell = p.cell_size;
     let from_local = scratch.local(grid, j0, from.0);
     scratch.g[from_local] = 0.0;
     scratch.heap.push(Reverse(Open {
-        f: octile(grid, from.0, to.0),
+        f: octile_cols(grid.node_column(from.0), to_col, cell),
         g: 0.0,
         node: from.0,
     }));
@@ -192,8 +199,12 @@ pub fn find_path_window(
     // (heuristic to goal, g, node) of the best expanded node so far.
     let mut best = (f32::INFINITY, f32::INFINITY, from.0);
     let mut reached = false;
+    // Grid links never leave the neighbouring column, so a neighbour's column is the popped node's
+    // plus the step: one column lookup per pop instead of one per neighbour.
+    let (si0, sj0, si1, sj1) = (i0 as i32, j0 as i32, i1 as i32, j1 as i32);
     while let Some(Reverse(open)) = scratch.heap.pop() {
-        if open.g > scratch.g[scratch.local(grid, j0, open.node)] {
+        let (ci, cj) = grid.node_column(open.node);
+        if open.g > scratch.g[scratch.local_in_row(cj - j0, open.node)] {
             continue;
         }
         if open.node == to.0 {
@@ -204,7 +215,7 @@ pub fn find_path_window(
             break;
         }
         expanded += 1;
-        let h = octile(grid, open.node, to.0);
+        let h = octile_cols((ci, cj), to_col, cell);
         if (h, open.g, open.node)
             .partial_cmp(&best)
             .is_some_and(|o| o == Ordering::Less)
@@ -212,24 +223,30 @@ pub fn find_path_window(
             best = (h, open.g, open.node);
         }
         let (steps, costs) = (grid.raw_links(open.node), grid.raw_costs(open.node));
-        for dir in 0..NEIGHBORS.len() {
+        for (dir, &((di, dj), w)) in NEIGHBORS.iter().enumerate() {
             let l = steps[dir];
-            if l == NO_LINK || !rect.contains(grid.node_column(l)) {
+            if l == NO_LINK {
                 continue;
             }
+            let (ni, nj) = (ci as i32 + di, cj as i32 + dj);
+            if ni < si0 || ni > si1 || nj < sj0 || nj > sj1 {
+                continue;
+            }
+            let (ni, nj) = (ni as u32, nj as u32);
+            debug_assert_eq!(grid.node_column(l), (ni, nj));
             let mut ng = open.g + costs[dir];
             if let Some((clearance, need, per_metre)) = deficit {
                 let short = (need - clearance.get(NodeId(l))).max(0.0);
-                ng += per_metre * short * NEIGHBORS[dir].1;
+                ng += per_metre * short * w;
             }
-            let ll = scratch.local(grid, j0, l);
+            let ll = scratch.local_in_row(nj - j0, l);
             if ng > opts.max_cost || ng >= scratch.g[ll] {
                 continue;
             }
             scratch.g[ll] = ng;
             scratch.parent[ll] = open.node;
             scratch.heap.push(Reverse(Open {
-                f: ng + octile(grid, l, to.0),
+                f: ng + octile_cols((ni, nj), to_col, cell),
                 g: ng,
                 node: l,
             }));

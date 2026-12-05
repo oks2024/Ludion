@@ -84,11 +84,19 @@ impl PartialOrd for Open {
 
 /// Octile distance between two nodes' columns; never exceeds the cost of any link path between them.
 pub(crate) fn octile(grid: &NavGrid, a: u32, b: u32) -> f32 {
-    let ((ai, aj), (bi, bj)) = (grid.node_column(a), grid.node_column(b));
+    octile_cols(
+        grid.node_column(a),
+        grid.node_column(b),
+        grid.params().cell_size,
+    )
+}
+
+/// [`octile`] between two `(i, j)` columns.
+pub(crate) fn octile_cols((ai, aj): (u32, u32), (bi, bj): (u32, u32), cell_size: f32) -> f32 {
     let dx = ai.abs_diff(bi) as f32;
     let dz = aj.abs_diff(bj) as f32;
     let (hi, lo) = if dx > dz { (dx, dz) } else { (dz, dx) };
-    (hi + (SQRT_2 - 1.0) * lo) * grid.params().cell_size
+    (hi + (SQRT_2 - 1.0) * lo) * cell_size
 }
 
 /// Horizontal distance between two nodes' column centres; admissible when off-mesh links cost at least the

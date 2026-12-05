@@ -106,7 +106,7 @@ impl Scale {
             woods: 6,
             bend_hill: 4.0,
             limit: 8_000,
-            // Measured: 5,373; the old bound relied on a follower stall bug.
+            // Measured: 5,391; the old bound relied on a follower stall bug.
             arrive_within: 6_800,
             settle: 120,
             seed: 7,

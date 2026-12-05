@@ -2131,7 +2131,7 @@ fn yield_pairs(world: &mut World) -> Vec<(EntityId, EntityId)> {
             let holds = route
                 .chokepoints
                 .iter()
-                .filter(|r| crate::nav_group::held(route, r))
+                .filter(|r| crate::nav_group::held(route, r, group.goal.entity.is_some()))
                 .map(|r| r.id)
                 .collect();
             let queued = route.status == GroupRouteStatus::Queued;
