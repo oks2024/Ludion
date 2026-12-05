@@ -1,6 +1,6 @@
 # Plan: Animation layers — bone masks, layers, blend spaces, IK, root motion and a state-graph helper
 
-> Status: **B10 (skinned two-bone IK: `ik:` `chain` entries on skinned assemblies, solved in `skin_palette`, L1675–L1677) mechanized (2026-12-05); the feet mannequin, example and `skinned-ik` docs mechanized (2026-12-05).** **A3b (the prefab `BlendClock`, prefab blend and layer events, `render --model <prefab> --blend/--layer`, its gallery golden) mechanized (2026-11-27); the macOS twin of `prefab-layers.png` is owed to the M4.** **A3a (prefab-part masks, layers and blends, in extract and `check-scene`) mechanized (2026-11-27).** **W6b-2b (the glTF importer writes `$root`) mechanized (2026-11-27).** **W6b-2a (root motion on skinned assemblies and prefab roots, on the entity's clock) mechanized (2026-11-27).** **W6b-1 (blend root motion, tooling) mechanized (2026-11-26).** **W1, W2a, W2b (sim), A1, A2, W2c, W2d, W4a and W4b mechanized (2026-11-18); W4c (entity targets) mechanized (2026-11-21); part sockets and W5a (ground feet) mechanized (2026-11-19); W3 mechanized (2026-11-20); W5b bench mechanized (2026-11-21; the measurement and the budget files are owed); W6a (root motion) mechanized (2026-11-21); the macOS twins of the W2d goldens, of `humanoid-look-yaw-limit-strip.png` and of `assembly-ground.png` are owed to the M4.** Driver: Neon Shroud request 0007
+> Status: **B10 (skinned two-bone IK: `ik:` `chain` entries on skinned assemblies, solved in `skin_palette`, L1675–L1677) mechanized (2026-12-05); the feet mannequin, example and `skinned-ik` docs mechanized (2026-12-05); `skinned-ik-slope` mechanized (2026-12-05), its Windows golden blessed in the commit after the scene's, its macOS golden owed to the M4.** **A3b (the prefab `BlendClock`, prefab blend and layer events, `render --model <prefab> --blend/--layer`, its gallery golden) mechanized (2026-11-27); the macOS twin of `prefab-layers.png` is owed to the M4.** **A3a (prefab-part masks, layers and blends, in extract and `check-scene`) mechanized (2026-11-27).** **W6b-2b (the glTF importer writes `$root`) mechanized (2026-11-27).** **W6b-2a (root motion on skinned assemblies and prefab roots, on the entity's clock) mechanized (2026-11-27).** **W6b-1 (blend root motion, tooling) mechanized (2026-11-26).** **W1, W2a, W2b (sim), A1, A2, W2c, W2d, W4a and W4b mechanized (2026-11-18); W4c (entity targets) mechanized (2026-11-21); part sockets and W5a (ground feet) mechanized (2026-11-19); W3 mechanized (2026-11-20); W5b bench mechanized (2026-11-21; the measurement and the budget files are owed); W6a (root motion) mechanized (2026-11-21); the macOS twins of the W2d goldens, of `humanoid-look-yaw-limit-strip.png` and of `assembly-ground.png` are owed to the M4.** Driver: Neon Shroud request 0007
 > (`engine-requests/0007-animation-layers-blendspaces-ik.md`, filed 2026-11-17, audited at engine r2369).
 > It lifts the deferrals `Plan/animation-clips.md` §Non-goals recorded, each with a fired trigger. The
 > design below was written from the tree on 2026-11-18, so re-grep before editing.
@@ -305,13 +305,15 @@ before. Registering `blend_clocks` now needs a `(&Animation, &PrefabInstance)` q
 | `crates/ludion-engine/src/extract.rs` | `skin_palette` resolves no IK goals on a `SkinBone`-followed skin |
 | `crates/ludion-engine/tests/skin_ik.rs` | a followed skin ignores `ik:`; a `ParentJoint` socket on `foot_l` reads the solved pose at rest; 200 targeted feet mannequins pose the same bits and hash at 1 and 8 threads; the ignored `skin_ik_bench` (2,000 running figures, foot targets off vs on, 1 and 8 threads) |
 | `crates/ludion-engine/tests/skin_pose.rs` | `SkinClock`, `median`, `ROUNDS`, `ITERATIONS` shared with the IK bench |
+| `examples/gallery/skinned-ik-slope.yaml`, `goldens/manifest.json`, `crates/ludion-engine/tests/skin_ik.rs` | the acceptance golden: the feet mannequin planted across a 30° ramp by scene `IkTargets` beside an untargeted twin standing at its higher foot's ground (30 frames); the test plants both feet within 1e-3 m of the ramp read from its `Transform` and checks one of the twin's feet is over 0.05 m off it |
 
 Bench figures (M5, unpinned): the `Skin` phase over 2,000 running figures costs 0.64 ms more with both
 feet targeted at 1 thread (0.99 → 1.63 ms) and 0.08 ms more at 8 (0.26 → 0.34 ms); reusing the solver's
 two per-skin flag vectors saved about 2.5 % at 1 thread and was not kept. The pinned measurement is owed.
 
-No WorldHash, replay, wire-schema or golden moved; no committed scene gains `ik:`. The slope gallery
-scene is a follow-up.
+No WorldHash, replay, wire-schema or existing golden moved; no committed scene gains `ik:`. The
+`skinned-ik-slope` Windows golden is blessed in the commit after the scene's. The `skinned-ik-slope` macOS
+golden is owed to the M4.
 
 ## Trigger
 

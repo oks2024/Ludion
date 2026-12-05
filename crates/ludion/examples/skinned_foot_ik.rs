@@ -54,21 +54,32 @@ entities:
 
 /// The figure's hips sit at x ∓ this, left foot at −x (the figure faces −Z).
 pub const HIP_X: f32 = 0.08;
-/// The ankle joint (each chain's effector) stands this far above the sole at rest.
-pub const ANKLE_HEIGHT: f32 = 0.04;
+/// The ankle joint (each chain's effector) stands this far above the sole's lowest point on flat
+/// ground. On a slope a round foot needs `FOOT_RADIUS * (1 / cos θ - 1)` more; [`ankle_y`] adds it.
+pub const ANKLE_HEIGHT: f32 = 0.05;
+/// The radius of the mannequin's round foot.
+pub const FOOT_RADIUS: f32 = 0.04;
 /// Lowering the figure this much past the lower foot keeps that leg off full extension, the
 /// straight-limb edge where the solver has no knee direction to bend.
 pub const KNEE_SLACK: f32 = 0.01;
 /// tan 15°.
 const SLOPE: f32 = 0.267_949_2;
+/// cos 15°.
+const SLOPE_COS: f32 = 0.965_925_8;
 
 /// The ground height at `x`: a 15° slope rising along +X. The stand-in for a game's ground ray.
 pub fn slope_y(x: f32) -> f32 {
     x * SLOPE
 }
 
+/// The ankle target over ground at `ground_y`: ankle height plus the slope's extra clearance for
+/// a round foot.
+pub fn ankle_y(ground_y: f32) -> f32 {
+    ground_y + ANKLE_HEIGHT + FOOT_RADIUS * (1.0 / SLOPE_COS - 1.0)
+}
+
 /// The figure's `Transform` lowers so the lower foot's ground is reachable, then writes one
-/// `IkTargets` point per leg: the ground under each hip, raised to ankle height.
+/// `IkTargets` point per leg: the ground under each hip, raised by [`ankle_y`].
 ///
 /// # Panics
 /// `figure` has no `Transform`.
@@ -88,7 +99,7 @@ pub fn place_feet(engine: &mut Engine, figure: EntityId) {
         ("leg_r", x + HIP_X, ground[1]),
     ] {
         let target = IkTarget {
-            point: Some([hip_x, ground_y + ANKLE_HEIGHT, z]),
+            point: Some([hip_x, ankle_y(ground_y), z]),
             weight: 1.0,
             ..IkTarget::default()
         };
@@ -161,7 +172,7 @@ fn main() -> ExitCode {
         .translation[0];
     let mut missed = false;
     for (joint, hip_x) in [("foot_l", x - HIP_X), ("foot_r", x + HIP_X)] {
-        let target = [hip_x, slope_y(hip_x) + ANKLE_HEIGHT, 0.0];
+        let target = [hip_x, ankle_y(slope_y(hip_x)), 0.0];
         let foot = joint_world(&engine, figure, joint);
         let miss = (0..3)
             .map(|i| (foot[i] - target[i]).abs())

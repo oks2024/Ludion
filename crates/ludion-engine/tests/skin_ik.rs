@@ -22,7 +22,7 @@
 
 use std::path::{Path, PathBuf};
 
-use ludion_components::{Mesh, ParentJoint, Transform};
+use ludion_components::{Mesh, Name, ParentJoint, Transform};
 use ludion_core::ids::EntityId;
 use ludion_core::math::glam::{Mat4, Vec3};
 use ludion_core::time::{SimTime, TickRate};
@@ -485,4 +485,65 @@ fn skin_ik_bench() {
             );
         });
     }
+}
+
+/// The gallery's `skinned-ik-slope` scene: the targeted figure's ankles sit at the round sole's
+/// clearance over the ramp under each foot; the untargeted one's do not.
+#[test]
+fn the_slope_gallery_scene_validates_and_plants_both_feet() {
+    /// The foot sphere's centre sits this far below the ankle.
+    const SPHERE_DROP: f32 = 0.01;
+    const FOOT_RADIUS: f32 = 0.04;
+    let text = std::fs::read_to_string(gallery().join("skinned-ik-slope.yaml")).unwrap();
+    let mut engine = Engine::with_project_root(gallery());
+    engine
+        .load_inline_scene(&text)
+        .expect("the scene validates");
+    step(&mut engine, 30);
+    let named = |name: &str| {
+        let world = engine.world();
+        world
+            .entities()
+            .find(|&id| matches!(world.get::<Name>(id), Ok(Some(n)) if n.0 == name))
+            .unwrap_or_else(|| panic!("the scene names {name}"))
+    };
+    let ramp = *engine
+        .world()
+        .get::<Transform>(named("ramp"))
+        .unwrap()
+        .unwrap();
+    // A sphere touches a plane tilted by θ at `r / cos θ` below its centre.
+    let clearance =
+        SPHERE_DROP + FOOT_RADIUS / ludion_core::math::cos(ramp.rotation[2].to_radians());
+    let miss = |figure: EntityId, joint: &str| {
+        let foot = posed_world(&engine, figure, joint);
+        foot.y - (ramp_surface_y(&ramp, foot.x, foot.z) + clearance)
+    };
+    let planted = named("planted");
+    for joint in ["foot_l", "foot_r"] {
+        let miss = miss(planted, joint);
+        assert!(
+            miss.abs() < 1e-3,
+            "planted {joint} misses the ramp by {miss}"
+        );
+    }
+    let unplanted = named("unplanted");
+    let off = [miss(unplanted, "foot_l"), miss(unplanted, "foot_r")];
+    assert!(
+        off.iter().any(|m| m.abs() > 0.05),
+        "the untargeted figure's feet sit on the ramp too: {off:?}"
+    );
+    let scene = extract(&mut engine);
+    let skinned = scene.meshes.iter().filter(|m| m.bone_offset != 0).count();
+    assert_eq!(skinned, 2, "both figures draw skinned");
+}
+
+/// The height at `(x, z)` of the top face of a unit cube posed by `ramp`.
+fn ramp_surface_y(ramp: &Transform, x: f32, z: f32) -> f32 {
+    let rotation = ludion_core::math::glam::Quat::from_array(
+        ludion_core::math::euler_xyz_degrees_to_quat(ramp.rotation),
+    );
+    let normal = rotation * Vec3::Y;
+    let center = Vec3::from(ramp.translation) + rotation * Vec3::new(0.0, ramp.scale[1] * 0.5, 0.0);
+    center.y - (normal.x * (x - center.x) + normal.z * (z - center.z)) / normal.y
 }

@@ -9,7 +9,7 @@
 #[allow(dead_code)]
 mod example;
 
-use example::{ANKLE_HEIGHT, HIP_X, build, joint_world, named, place_feet, slope_y};
+use example::{ANKLE_HEIGHT, HIP_X, ankle_y, build, joint_world, named, place_feet, slope_y};
 use ludion::prelude::*;
 
 fn planted() -> (Engine, EntityId) {
@@ -35,7 +35,7 @@ fn both_feet_land_on_their_targets_while_idle_plays() {
     for _ in 0..6 {
         stepped(&mut engine, 5);
         for (joint, hip_x) in [("foot_l", -HIP_X), ("foot_r", HIP_X)] {
-            let target = [hip_x, slope_y(hip_x) + ANKLE_HEIGHT, 0.0];
+            let target = [hip_x, ankle_y(slope_y(hip_x)), 0.0];
             let foot = joint_world(&engine, figure, joint);
             assert!(
                 distance(foot, target) <= 1e-3,

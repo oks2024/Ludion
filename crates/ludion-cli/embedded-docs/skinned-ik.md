@@ -16,6 +16,8 @@ clip under it is `ludion docs character-animation`.
 
 `cargo run -p ludion --example skinned_foot_ik` stands the gallery's feet mannequin
 (`characters/mannequin-feet.assembly.yaml`) on a 15° slope, both feet within 1e-3 m of their targets.
+The gallery scene `skinned-ik-slope.yaml` plants the same way on a 30° ramp, with scene `IkTargets`,
+beside an untargeted twin whose downhill foot floats.
 
 ## Format
 

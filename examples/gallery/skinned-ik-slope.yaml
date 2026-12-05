@@ -1,0 +1,117 @@
+# Feature: skinned foot IK (`ludion docs skinned-ik`). The feet mannequin declares `ik:` chains on
+# both legs; `IkTargets` names a world point per foot. Both figures play `idle` across a 30 degree
+# ramp, seen from the front. The downhill figure, `planted`, is lowered by its lower foot's drop and
+# targets the ankle height over the ramp under each hip: both soles meet the slope and the uphill
+# knee bends forward. The uphill figure, `unplanted`, has no targets and stands at its higher foot's
+# ground: its downhill foot floats off the ramp.
+format: 1
+name: skinned-ik-slope - feet planted on a ramp by IkTargets
+seed: 1
+entities:
+  - name: camera
+    components:
+      Transform:
+        translation:
+          - -1.3
+          - 0.6
+          - -2.4
+        rotation:
+          - -3.0
+          - -150.0
+          - 0.0
+      Camera:
+        projection:
+          type: perspective
+          fov_y_deg: 40.0
+  - name: key-light
+    components:
+      Transform:
+        translation:
+          - -1.5
+          - 3.5
+          - -4.5
+      PointLight:
+        color:
+          - 1.0
+          - 0.96
+          - 0.9
+        intensity: 5.0
+        range: 24.0
+  - name: floor
+    components:
+      Transform:
+        translation:
+          - 0.0
+          - -0.5
+          - 0.0
+        scale:
+          - 6.0
+          - 1.0
+          - 4.0
+      Mesh:
+        shape: cube
+        color:
+          - 0.3
+          - 0.32
+          - 0.6
+          - 1.0
+  - name: ramp
+    components:
+      Transform:
+        translation:
+          - 0.0
+          - 0.03
+          - 0.0
+        rotation:
+          - 0.0
+          - 0.0
+          - 30.0
+        scale:
+          - 1.8
+          - 0.6
+          - 0.8
+      Mesh:
+        shape: cube
+        color:
+          - 0.4
+          - 0.6
+          - 0.5
+          - 1.0
+  - name: planted
+    components:
+      Transform:
+        translation:
+          - -0.4
+          - 0.08928201
+          - 0.0
+      Mesh:
+        shape:
+          assembly: characters/mannequin-feet.assembly.yaml
+      Animation:
+        clip: idle
+      IkTargets:
+        targets:
+          leg_l:
+            point:
+              - -0.48000002
+              - 0.15547007
+              - 0.0
+            weight: 1.0
+          leg_r:
+            point:
+              - -0.32
+              - 0.2478461
+              - 0.0
+            weight: 1.0
+  - name: unplanted
+    components:
+      Transform:
+        translation:
+          - 0.4
+          - 0.6535383
+          - 0.0
+      Mesh:
+        shape:
+          assembly: characters/mannequin-feet.assembly.yaml
+      Animation:
+        clip: idle

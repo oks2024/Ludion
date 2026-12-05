@@ -21,5 +21,6 @@
   "rain-shadows": { "frames": 12 },
   "rain-camera-move": { "frames": 12 },
   "rain-heavy": { "frames": 12 },
-  "particles-shadowed": { "frames": 12 }
+  "particles-shadowed": { "frames": 12 },
+  "skinned-ik-slope": { "frames": 30 }
 }
