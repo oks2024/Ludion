@@ -16,8 +16,8 @@ use ludion_scene::{
     AnimationDocument, AssemblyClip, AssemblyDocument, AssemblyJoint, AssemblyJointKind,
     AssemblyPartEntry, PaletteEntry, PartDocument, assembly_assembled_grid, assembly_overlap_lint,
     assembly_parent_indices, assembly_part_voxel, check_animation, check_assembly,
-    check_assembly_mesh_clips, check_assembly_parts, emit_assembly, parse_assembly,
-    validate_assembly,
+    check_assembly_ik_joints, check_assembly_mesh_clips, check_assembly_parts, emit_assembly,
+    parse_assembly, validate_assembly,
 };
 use proptest::prelude::*;
 #[path = "support/deterministic.rs"]
@@ -2094,14 +2094,114 @@ fn kind_character_is_exactly_l1246() {
 }
 
 #[test]
-fn mesh_with_parts_or_ik_is_l1137() {
+fn mesh_with_parts_is_l1137_and_a_skinned_look_at_is_l1677() {
     let with_parts = format!("{SKINNED}size:\n  - 1\n  - 1\n  - 1\npalette: {{}}\nparts: []\n");
     let errors = parse_assembly(&with_parts).expect_err("both bodies");
     assert!(has(&errors, "L1137", "/mesh"), "{errors:?}");
 
-    let with_ik = format!("{SKINNED}ik:\n  arm:\n    kind: look_at\n");
-    let errors = parse_assembly(&with_ik).expect_err("ik binds parts");
-    assert!(has(&errors, "L1137", "/ik"), "{errors:?}");
+    let with_look = format!("{SKINNED}ik:\n  look:\n    aim: head\n");
+    let doc = parse_assembly(&with_look).expect("well-shaped");
+    let errors = validate_assembly(&doc);
+    assert!(has(&errors, "L1677", "/ik/look"), "{errors:?}");
+}
+
+const SKIN_CHAIN: &str = "ik:\n  leg_l:\n    chain:\n      - upper_leg_l\n      - lower_leg_l\n      - foot_l\n    hinge:\n      axis:\n        - 1.0\n        - 0.0\n        - 0.0\n      bend: 1\n";
+
+const LEG_SKIN: [(&str, Option<u32>); 4] = [
+    ("hips", None),
+    ("upper_leg_l", Some(0)),
+    ("lower_leg_l", Some(1)),
+    ("foot_l", Some(2)),
+];
+
+fn skinned_chain(joints: [&str; 3]) -> String {
+    SKINNED.to_string()
+        + &SKIN_CHAIN
+            .replace("upper_leg_l", joints[0])
+            .replace("lower_leg_l", joints[1])
+            .replace("foot_l", joints[2])
+}
+
+#[test]
+fn a_skinned_chain_parses_validates_and_round_trips() {
+    let source = skinned_chain(["upper_leg_l", "lower_leg_l", "foot_l"]);
+    let doc = check_assembly(&source).expect("valid");
+    assert_eq!(doc.ik.len(), 1);
+    assert_eq!(emit_assembly(&doc), source);
+    assert!(check_assembly_ik_joints(&doc, &LEG_SKIN).is_empty());
+}
+
+#[test]
+fn a_chain_on_a_voxel_assembly_is_l1677() {
+    let doc = parse_assembly(&format!("{ASSEMBLY_WITH_CLIP}{SKIN_CHAIN}")).expect("well-shaped");
+    assert!(has(&validate_assembly(&doc), "L1677", "/ik/leg_l"));
+}
+
+#[test]
+fn a_part_chain_on_a_skinned_assembly_is_l1677() {
+    let source = format!(
+        "{SKINNED}ik:\n  arm:\n    parts:\n      - a\n      - b\n    effector:\n      - 0.0\n      - 0.0\n      - 0.0\n"
+    );
+    let doc = parse_assembly(&source).expect("well-shaped");
+    assert!(has(&validate_assembly(&doc), "L1677", "/ik/arm"));
+}
+
+#[test]
+fn skinned_chain_shape_errors_are_l1137() {
+    let no_hinge = format!("{SKINNED}ik:\n  leg_l:\n    chain:\n      - a\n      - b\n      - c\n");
+    let errors = parse_assembly(&no_hinge).expect_err("no hinge");
+    assert!(has(&errors, "L1137", "/ik/leg_l"), "{errors:?}");
+
+    let two = SKINNED.to_string() + &SKIN_CHAIN.replace("      - foot_l\n", "");
+    let errors = parse_assembly(&two).expect_err("two names");
+    assert!(has(&errors, "L1137", "/ik/leg_l/chain"), "{errors:?}");
+
+    let four = SKINNED.to_string()
+        + &SKIN_CHAIN.replace("      - foot_l\n", "      - foot_l\n      - toe_l\n");
+    let errors = parse_assembly(&four).expect_err("four names");
+    assert!(has(&errors, "L1137", "/ik/leg_l/chain"), "{errors:?}");
+
+    let zero = SKINNED.to_string() + &SKIN_CHAIN.replace("        - 1.0\n", "        - 0.0\n");
+    let errors = parse_assembly(&zero).expect_err("zero axis");
+    assert!(has(&errors, "L1137", "/ik/leg_l/hinge/axis"), "{errors:?}");
+
+    let with_effector = SKINNED.to_string()
+        + &SKIN_CHAIN.replace(
+            "    hinge:\n",
+            "    effector:\n      - 0.0\n      - 0.0\n      - 0.0\n    hinge:\n",
+        );
+    let errors = parse_assembly(&with_effector).expect_err("effector on a skinned chain");
+    assert!(has(&errors, "L1137", "/ik/leg_l/effector"), "{errors:?}");
+
+    let errors = parse_assembly(&format!(
+        "{SKINNED}{SKIN_CHAIN}ground:\n  max_adjust: 3.0\n"
+    ))
+    .expect_err("ground stays refused on a skin");
+    assert!(has(&errors, "L1137", "/ground"), "{errors:?}");
+}
+
+#[test]
+fn an_unknown_chain_joint_is_l1675_with_the_nearest() {
+    let doc =
+        check_assembly(&skinned_chain(["upper_leg_l", "lower_leg_k", "foot_l"])).expect("valid");
+    let errors = check_assembly_ik_joints(&doc, &LEG_SKIN);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(has(&errors, "L1675", "/ik/leg_l/chain/1"));
+    assert!(
+        errors[0]
+            .help
+            .as_deref()
+            .is_some_and(|help| help.contains("`lower_leg_l`")),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn a_chain_that_skips_a_link_is_l1676() {
+    let doc = check_assembly(&skinned_chain(["hips", "lower_leg_l", "foot_l"])).expect("valid");
+    let errors = check_assembly_ik_joints(&doc, &LEG_SKIN);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(has(&errors, "L1676", "/ik/leg_l/chain"));
 }
 
 #[test]

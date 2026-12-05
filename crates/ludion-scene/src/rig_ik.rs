@@ -1,6 +1,7 @@
 //! An assembly's `ik:` key: named two-part chains and look-ats over rigid parts
-//! (`Plan/animation-layers.md` decisions 36–37). A chain bends two parts toward a target by a
-//! closed-form solve; a look-at turns a part mask toward a direction. Targets arrive at run time
+//! (`Plan/animation-layers.md` decisions 36–37), and two-bone joint chains over a skin (decision
+//! 77). A chain bends two parts (or three joints) toward a target by a closed-form solve; a
+//! look-at turns a part mask toward a direction. Targets arrive at run time
 //! through the `IkTargets` component, so this document holds only the rig.
 //!
 //! Structure and shape are `L1137`; the cross checks against parts, masks and joints are `L1138`
@@ -17,8 +18,9 @@ use crate::fields::parse_number;
 use crate::scalar::{format_float, scalar_string};
 use crate::yaml::{self, MapEntry, NodeValue, pointer_token};
 
-const IK_ENTRY_KEYS: [&str; 7] = [
+const IK_ENTRY_KEYS: [&str; 8] = [
     "parts",
+    "chain",
     "effector",
     "hinge",
     "ground",
@@ -60,6 +62,14 @@ pub enum IkKind {
         /// Whether the effector is placed on the static ground under it (needs the document's
         /// top-level `ground:` block).
         ground: bool,
+    },
+    /// A skinned assembly's two-bone chain over three skin joints, each the parent of the next.
+    /// The effector is `joints[2]`'s origin; the hinge axis is in `joints[0]`'s local frame.
+    JointChain {
+        /// The upper, lower and end joint names.
+        joints: [String; 3],
+        /// The authored hinge; a skin has no `joints:` hinge or naming convention to fall back to.
+        hinge: IkHinge,
     },
     /// A look-at: the `aim` mask's parts turn together so `forward` faces the target.
     LookAt {
@@ -219,17 +229,18 @@ fn parse_entry(sub: &MapEntry, pointer: &str, diagnostics: &mut Vec<Diagnostic>)
     let NodeValue::Mapping(fields) = &sub.node.value else {
         diagnostics.push(structure(
             format!(
-                "an `ik` entry must be a mapping with `parts` or `aim`, found {} (line {})",
+                "an `ik` entry must be a mapping with `parts`, `chain` or `aim`, found {} (line {})",
                 sub.node.value.type_phrase(),
                 sub.node.line
             ),
             pointer,
-            "a chain has `parts` and `effector`; a look-at has `aim`",
+            "a chain has `parts` and `effector`; a skinned chain has `chain`; a look-at has `aim`",
         ));
         return None;
     };
     let before = diagnostics.len();
     let mut parts = None;
+    let mut chain = None;
     let mut effector = None;
     let mut hinge = None;
     let mut ground = None;
@@ -240,6 +251,7 @@ fn parse_entry(sub: &MapEntry, pointer: &str, diagnostics: &mut Vec<Diagnostic>)
         let field_pointer = format!("{pointer}/{}", field.key);
         match field.key.as_str() {
             "parts" => parts = parse_parts(&field.node, &field_pointer, diagnostics),
+            "chain" => chain = parse_chain(&field.node, &field_pointer, diagnostics),
             "effector" => {
                 effector = parse_vec3(&field.node, &field_pointer, "effector", false, diagnostics);
             }
@@ -283,9 +295,10 @@ fn parse_entry(sub: &MapEntry, pointer: &str, diagnostics: &mut Vec<Diagnostic>)
         return None;
     }
     let is_chain = fields.iter().any(|f| f.key == "parts");
+    let is_joint_chain = fields.iter().any(|f| f.key == "chain");
     let is_look = fields.iter().any(|f| f.key == "aim");
-    match (is_chain, is_look) {
-        (true, false) => {
+    match (is_chain, is_joint_chain, is_look) {
+        (true, false, false) => {
             for (key, present) in [
                 ("forward", forward.is_some()),
                 ("limits_deg", limits.is_some()),
@@ -316,7 +329,39 @@ fn parse_entry(sub: &MapEntry, pointer: &str, diagnostics: &mut Vec<Diagnostic>)
                 ground: ground.unwrap_or(false),
             })
         }
-        (false, true) => {
+        (false, true, false) => {
+            for (key, present) in [
+                ("effector", effector.is_some()),
+                ("ground", ground.is_some()),
+                ("forward", forward.is_some()),
+                ("limits_deg", limits.is_some()),
+            ] {
+                if present {
+                    diagnostics.push(structure(
+                        format!("a skinned `chain` entry cannot have `{key}`"),
+                        &format!("{pointer}/{key}"),
+                        "a skinned chain has only `chain` and `hinge`; its effector is the third \
+                         joint's origin",
+                    ));
+                }
+            }
+            let Some(hinge) = hinge else {
+                diagnostics.push(structure(
+                    "a `chain` entry needs a `hinge`".to_string(),
+                    pointer,
+                    "add the flex axis in the first joint's frame and the bend side:\n    hinge:\n      axis:\n        - 1.0\n        - 0.0\n        - 0.0\n      bend: 1",
+                ));
+                return None;
+            };
+            if diagnostics.len() != before {
+                return None;
+            }
+            Some(IkKind::JointChain {
+                joints: chain?,
+                hinge,
+            })
+        }
+        (false, false, true) => {
             for (key, present) in [
                 ("effector", effector.is_some()),
                 ("hinge", hinge.is_some()),
@@ -339,15 +384,21 @@ fn parse_entry(sub: &MapEntry, pointer: &str, diagnostics: &mut Vec<Diagnostic>)
                 limits_deg: limits.unwrap_or(DEFAULT_LOOK_LIMITS_DEG),
             })
         }
+        (false, false, false) => {
+            diagnostics.push(structure(
+                "an `ik` entry has none of `parts`, `chain` and `aim`".to_string(),
+                pointer,
+                "a chain has `parts` and `effector`; a skinned chain has `chain`; a look-at has \
+                 `aim`; an entry is exactly one",
+            ));
+            None
+        }
         _ => {
             diagnostics.push(structure(
-                if is_chain {
-                    "an `ik` entry has both `parts` and `aim`".to_string()
-                } else {
-                    "an `ik` entry has neither `parts` nor `aim`".to_string()
-                },
+                "an `ik` entry has more than one of `parts`, `chain` and `aim`".to_string(),
                 pointer,
-                "a chain has `parts` and `effector`; a look-at has `aim`; an entry is exactly one",
+                "a chain has `parts` and `effector`; a skinned chain has `chain`; a look-at has \
+                 `aim`; an entry is exactly one",
             ));
             None
         }
@@ -396,6 +447,50 @@ fn parse_parts(
     let lower = names.pop()?;
     let upper = names.pop()?;
     Some([upper, lower])
+}
+
+fn parse_chain(
+    node: &yaml::Node,
+    pointer: &str,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Option<[String; 3]> {
+    let NodeValue::Sequence(items) = &node.value else {
+        diagnostics.push(structure(
+            format!(
+                "`chain` must be a sequence of three joint names, found {} (line {})",
+                node.value.type_phrase(),
+                node.line
+            ),
+            pointer,
+            "write the upper, lower and end joint:\n      chain:\n        - upper_leg_l\n        - lower_leg_l\n        - foot_l",
+        ));
+        return None;
+    };
+    if items.len() != 3 {
+        diagnostics.push(structure(
+            format!(
+                "a chain names exactly three joints: upper, lower, end; found {}",
+                items.len()
+            ),
+            pointer,
+            "name the upper joint, its child, and that child's child, e.g. `[upper_leg_l, lower_leg_l, foot_l]`",
+        ));
+        return None;
+    }
+    let mut names = Vec::with_capacity(3);
+    for (index, item) in items.iter().enumerate() {
+        names.push(envelope::expect_string(
+            item,
+            &format!("{pointer}/{index}"),
+            "a joint name",
+            code::ASSEMBLY_DOCUMENT_STRUCTURE,
+            diagnostics,
+        )?);
+    }
+    let end = names.pop()?;
+    let lower = names.pop()?;
+    let upper = names.pop()?;
+    Some([upper, lower, end])
 }
 
 /// Parses three numbers. `non_zero` also requires the vector be non-zero (a direction); both
@@ -595,8 +690,10 @@ fn parse_limits(
 }
 
 /// The `ik` cross checks (`L1138`): parts exist and chain, an aim names a mask, and a chain
-/// without a `hinge:` has a hinge to take.
+/// without a `hinge:` has a hinge to take. An entry kind that does not fit the body is `L1677`;
+/// a skinned chain's joints are checked against the mesh by [`check_ik_joints`].
 pub(crate) fn validate_ik(doc: &AssemblyDocument, diagnostics: &mut Vec<Diagnostic>) {
+    let skinned = doc.mesh.is_some();
     let part_names: Vec<&str> = doc.parts.iter().map(|p| p.name.as_str()).collect();
     for entry in &doc.ik {
         let pointer = format!("/ik/{}", pointer_token(&entry.name));
@@ -610,7 +707,12 @@ pub(crate) fn validate_ik(doc: &AssemblyDocument, diagnostics: &mut Vec<Diagnost
                 .with_help("name the entry the way `IkTargets` targets it — `hand_r`, `look`"),
             );
         }
+        if let Some(diagnostic) = wrong_body(skinned, entry, &pointer) {
+            diagnostics.push(diagnostic);
+            continue;
+        }
         match &entry.kind {
+            IkKind::JointChain { .. } => {}
             IkKind::Chain {
                 parts,
                 effector: _,
@@ -697,6 +799,102 @@ pub(crate) fn validate_ik(doc: &AssemblyDocument, diagnostics: &mut Vec<Diagnost
     }
 }
 
+/// `L1677` when `entry`'s kind does not fit the body: a joint `chain` on a voxel assembly, or a
+/// part chain or look-at on a skinned one.
+fn wrong_body(skinned: bool, entry: &IkEntry, pointer: &str) -> Option<Diagnostic> {
+    let (message, help) = match (&entry.kind, skinned) {
+        (IkKind::JointChain { .. }, false) => (
+            format!(
+                "the `ik` entry `{}` is a joint `chain`, which only a skinned assembly (`mesh`) may have",
+                entry.name
+            ),
+            "on a voxel assembly name two parts with `parts` and an `effector`",
+        ),
+        (IkKind::Chain { .. }, true) => (
+            format!(
+                "the `ik` entry `{}` is a part chain (`parts`), but a skinned assembly has no parts",
+                entry.name
+            ),
+            "name three skin joints instead: `chain: [upper, lower, end]` with a `hinge`",
+        ),
+        (IkKind::LookAt { .. }, true) => (
+            format!(
+                "the `ik` entry `{}` is a look-at (`aim`), which a skinned assembly cannot have",
+                entry.name
+            ),
+            "look-at is voxel-only; remove the entry",
+        ),
+        _ => return None,
+    };
+    Some(
+        Diagnostic::new(code::IK_ENTRY_WRONG_BODY, message)
+            .with_path(pointer.to_string())
+            .with_help(help),
+    )
+}
+
+/// Checks a skinned assembly's `chain` entries against its mesh's skin, given as `(name, parent)`
+/// per joint in skin order: every joint exists (`L1675`) and each is the parent of the next
+/// (`L1676`). Entries of other kinds are skipped.
+pub(crate) fn check_ik_joints(
+    doc: &AssemblyDocument,
+    skin: &[(&str, Option<u32>)],
+) -> Vec<Diagnostic> {
+    let names: Vec<&str> = skin.iter().map(|(name, _)| *name).collect();
+    let mut diagnostics = Vec::new();
+    for entry in &doc.ik {
+        let IkKind::JointChain { joints, .. } = &entry.kind else {
+            continue;
+        };
+        let pointer = format!("/ik/{}", pointer_token(&entry.name));
+        let mut indices = [0usize; 3];
+        let mut known = true;
+        for (slot, joint) in joints.iter().enumerate() {
+            match names.iter().position(|name| name == joint) {
+                Some(index) => indices[slot] = index,
+                None => {
+                    known = false;
+                    let help = match suggest::nearest(joint, names.iter().copied()) {
+                        Some(candidate) => format!("nearest joint is `{candidate}`"),
+                        None => "name a joint of the assembly's mesh".to_string(),
+                    };
+                    diagnostics.push(
+                        Diagnostic::new(
+                            code::IK_CHAIN_UNKNOWN_JOINT,
+                            format!(
+                                "the `ik` chain `{}` names `{joint}`, which is not a joint of the \
+                                 assembly's mesh",
+                                entry.name
+                            ),
+                        )
+                        .with_path(format!("{pointer}/chain/{slot}"))
+                        .with_help(help),
+                    );
+                }
+            }
+        }
+        if !known {
+            continue;
+        }
+        let parent_of = |index: usize| skin[index].1.map(|p| p as usize);
+        if parent_of(indices[1]) != Some(indices[0]) || parent_of(indices[2]) != Some(indices[1]) {
+            diagnostics.push(
+                Diagnostic::new(
+                    code::IK_CHAIN_NOT_A_PARENT_CHAIN,
+                    format!(
+                        "the `ik` chain `{}` is not a parent chain: `{}` must be the parent of `{}`, \
+                         and `{}` the parent of `{}`",
+                        entry.name, joints[0], joints[1], joints[1], joints[2]
+                    ),
+                )
+                .with_path(format!("{pointer}/chain"))
+                .with_help("list three consecutive joints of one limb, parent first"),
+            );
+        }
+    }
+    diagnostics
+}
+
 fn unknown_name(
     entry: &str,
     noun: &str,
@@ -777,6 +975,17 @@ pub(crate) fn emit_ik(out: &mut String, entries: &[IkEntry]) {
                 if *ground {
                     out.push_str("    ground: true\n");
                 }
+            }
+            IkKind::JointChain { joints, hinge } => {
+                out.push_str("    chain:\n");
+                for joint in joints {
+                    out.push_str("      - ");
+                    out.push_str(&scalar_string(joint));
+                    out.push('\n');
+                }
+                out.push_str("    hinge:\n");
+                emit_vec3(out, "      axis:\n", "        - ", &hinge.axis);
+                out.push_str(&format!("      bend: {}\n", hinge.bend));
             }
             IkKind::LookAt {
                 aim,
@@ -860,6 +1069,19 @@ mod tests {
         assert_eq!(parsed.ik.len(), 2);
         assert_eq!(emit(&parsed), source);
         assert!(errors(&source).is_empty());
+    }
+
+    #[test]
+    fn a_skinned_joint_chain_round_trips() {
+        let source = "format: 1\nkind: assembly\nmesh: m.mesh.yaml\nik:\n  leg_l:\n    chain:\n      - upper_leg_l\n      - lower_leg_l\n      - foot_l\n    hinge:\n      axis:\n        - 1.0\n        - 0.0\n        - 0.0\n      bend: -1\n";
+        let parsed = parse(source).expect("parses");
+        assert!(matches!(
+            &parsed.ik[0].kind,
+            super::IkKind::JointChain { joints, hinge }
+                if joints[2] == "foot_l" && hinge.bend == -1
+        ));
+        assert_eq!(emit(&parsed), source);
+        assert!(validate(&parsed).is_empty());
     }
 
     #[test]

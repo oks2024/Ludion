@@ -16,7 +16,7 @@
 use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
 use ludion_core::math::glam::Vec3;
-use ludion_scene::{AnimationDocument, AnimationEvent, AssemblyDocument};
+use ludion_scene::{AnimationDocument, AnimationEvent, AssemblyDocument, IkKind};
 
 use crate::assembly_mesh::read_clip;
 use crate::asset_cache::SourceFiles;
@@ -55,6 +55,22 @@ pub struct CharacterData {
     pub masks: Vec<CharacterMaskData>,
     /// The blend spaces, sorted by name, each resolved against the bound clips.
     pub blends: Vec<BlendSpaceData>,
+    /// The `ik:` joint chains, sorted by name, each resolved to skin joint indices.
+    pub ik: Vec<CharacterIkChain>,
+}
+
+/// One `ik:` two-bone chain resolved against the mesh's skin (`Plan/animation-layers.md`
+/// decision 77): `IkTargets` drives it by `name`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CharacterIkChain {
+    /// The `ik:` entry name an `IkTargets` target selects by.
+    pub name: String,
+    /// The upper, lower and end skin joint indices, each the parent of the next.
+    pub joints: [u32; 3],
+    /// The hinge axis in the upper joint's local frame (not normalized).
+    pub axis: [f64; 3],
+    /// `1.0` or `-1.0`: the bend side.
+    pub bend: f64,
 }
 
 /// One bone mask resolved against the mesh's joints (`Plan/animation-layers.md` decision 1).
@@ -158,10 +174,43 @@ pub(crate) fn load_with_sources(
     if !diagnostics.is_empty() {
         return Err(diagnostics);
     }
+    let skin: Vec<(&str, Option<u32>)> = mesh_joints
+        .iter()
+        .flatten()
+        .map(|joint| (joint.name.as_str(), joint.parent))
+        .collect();
     let cross = ludion_scene::check_assembly_mesh_clips(&doc, &clips, &joints);
     if !cross.is_empty() {
         return Err(cross);
     }
+    let cross = ludion_scene::check_assembly_ik_joints(&doc, &skin);
+    if !cross.is_empty() {
+        return Err(cross);
+    }
+    let ik = doc
+        .ik
+        .iter()
+        .filter_map(|entry| {
+            let IkKind::JointChain {
+                joints: names,
+                hinge,
+            } = &entry.kind
+            else {
+                return None;
+            };
+            let index = |name: &str| {
+                skin.iter()
+                    .position(|(joint, _)| *joint == name)
+                    .map(|i| i as u32)
+            };
+            Some(CharacterIkChain {
+                name: entry.name.clone(),
+                joints: [index(&names[0])?, index(&names[1])?, index(&names[2])?],
+                axis: hinge.axis,
+                bend: f64::from(hinge.bend),
+            })
+        })
+        .collect();
 
     let clips: Vec<CharacterClipData> = doc
         .clips
@@ -179,11 +228,6 @@ pub(crate) fn load_with_sources(
             },
             clip,
         })
-        .collect();
-    let skin: Vec<(&str, Option<u32>)> = mesh_joints
-        .iter()
-        .flatten()
-        .map(|joint| (joint.name.as_str(), joint.parent))
         .collect();
     let masks = doc
         .masks
@@ -209,6 +253,7 @@ pub(crate) fn load_with_sources(
             clips,
             masks,
             blends,
+            ik,
         },
         sources,
     ))

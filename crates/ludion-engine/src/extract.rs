@@ -4778,7 +4778,9 @@ fn transform_matrix(xform: &Transform) -> Mat4 {
 /// Appends skin `skin`'s bone-palette entries for this frame to `out`: the `SkinBone` followers'
 /// pose when `followed` names any ([`posed_palette`]), else its character's `Animation` clip and
 /// crossfade at the held `now` ([`sampled_palette`]), else each joint's precomposed rest entry.
-/// Returns the path taken; `scratch` holds the joints' posed model matrices unless it was
+/// Then each `ik:` chain with an active `IkTargets` goal bends the sampled or rest pose
+/// ([`crate::skin_ik`]); a rest pose it bends reports [`PalettePath::Sampled`], and a followed skin
+/// ignores `ik:`. Returns the path taken; `scratch` holds the joints' posed model matrices unless it was
 /// [`PalettePath::Rest`]. The `Skin` block and the socket pre-pass both call it, and a skin poses
 /// once per extract: a socketed skin in the pre-pass ([`pose_each`]), whose palette `pose_skins`
 /// then copies, any other in `pose_skins`. A socket child and the skin it rides therefore can never
@@ -4803,17 +4805,39 @@ pub(crate) fn skin_palette(
     let layers = character.map_or_else(Vec::new, |data| {
         layer_poses(world, skin, data, joints.len(), held_now, clock_at)
     });
+    let ik_goals = character.map_or_else(Vec::new, |data| {
+        crate::skin_ik::skin_ik_goals(world, skin, &data.ik, skin_model, held_now)
+    });
+    let solve_ik = |scratch: &mut Vec<Mat4>, out: &mut Vec<Mat4>| {
+        if let Some(data) = character {
+            let start = out.len() - joints.len();
+            crate::skin_ik::apply_skin_ik(joints, &data.ik, &ik_goals, scratch, &mut out[start..]);
+        }
+    };
     match followed {
         Some(followed) if !followed.is_empty() => {
             posed_palette(joints, skin_model, followed, scratch, out);
             PalettePath::Followed
         }
-        _ if pose.is_empty() && crossfade.is_none() && layers.is_empty() => {
+        _ if pose.is_empty() && crossfade.is_none() && layers.is_empty() && ik_goals.is_empty() => {
             out.extend(joints.iter().map(|joint| joint.rest));
             PalettePath::Rest
         }
+        _ if pose.is_empty() && crossfade.is_none() && layers.is_empty() => {
+            rest_models(joints, scratch);
+            out.extend(joints.iter().map(|joint| joint.rest));
+            solve_ik(scratch, out);
+            PalettePath::Sampled {
+                fading: false,
+                layers: 0,
+                blend_extra: 0,
+            }
+        }
         _ => {
             sampled_palette_sides(joints, pose, crossfade.as_ref(), &layers, scratch, out);
+            if !ik_goals.is_empty() {
+                solve_ik(scratch, out);
+            }
             PalettePath::Sampled {
                 fading: crossfade.is_some(),
                 layers: layers.len() as u8,
@@ -4824,6 +4848,19 @@ pub(crate) fn skin_palette(
                     as u8,
             }
         }
+    }
+}
+
+/// Fills `posed_model` (cleared on entry) with each joint's rest model matrix, composing
+/// `rest_local` down the parents.
+fn rest_models(joints: &[SkinJoint], posed_model: &mut Vec<Mat4>) {
+    posed_model.clear();
+    for joint in joints {
+        let model = match joint.parent {
+            Some(parent) => posed_model[parent as usize] * joint.rest_local,
+            None => joint.rest_local,
+        };
+        posed_model.push(model);
     }
 }
 
@@ -10463,6 +10500,7 @@ mod tests {
                 clips: Vec::new(),
                 masks: Vec::new(),
                 blends: Vec::new(),
+                ik: Vec::new(),
             })
         }
 

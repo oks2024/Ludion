@@ -1460,6 +1460,18 @@ pub mod code {
     /// Pointed into `/masks` or `/blends`.
     pub const PREFAB_RIG_INVALID: DiagnosticCode = DiagnosticCode::new("L1674");
 
+    /// `L1675` — a skinned assembly's `ik` `chain` names a joint its mesh's skin does not have.
+    /// Pointed at `/ik/<name>/chain/<i>`.
+    pub const IK_CHAIN_UNKNOWN_JOINT: DiagnosticCode = DiagnosticCode::new("L1675");
+
+    /// `L1676` — a skinned assembly's `ik` `chain` is not a parent chain: `chain[1]`'s parent is not
+    /// `chain[0]`, or `chain[2]`'s parent is not `chain[1]`. Pointed at `/ik/<name>/chain`.
+    pub const IK_CHAIN_NOT_A_PARENT_CHAIN: DiagnosticCode = DiagnosticCode::new("L1676");
+
+    /// `L1677` — an `ik` entry's kind does not fit the assembly's body: a joint `chain` on a voxel
+    /// assembly, or a part chain (`parts`) or look-at (`aim`) on a skinned one. Pointed at `/ik/<name>`.
+    pub const IK_ENTRY_WRONG_BODY: DiagnosticCode = DiagnosticCode::new("L1677");
+
     /// `L1201` — a glTF input could not be read or parsed: the file is unreadable, or its bytes are
     /// not a valid `.gltf`/`.glb` document (bad JSON, a failed structural validation, or a buffer/
     /// image source that could not be resolved), or its data is malformed (a non-finite number, an
@@ -8295,6 +8307,49 @@ Pointed into `/masks/<name>` or `/blends/<name>`.
 
 Fix: name only the prefab's own named, non-instance parts in a mask, and build each blend from bound,
 looping clips.",
+    },
+    CodeEntry {
+        code: code::IK_CHAIN_UNKNOWN_JOINT,
+        severity: Severity::Error,
+        title: "an ik chain names a joint the skin does not have",
+        explanation: "\
+A skinned assembly (`mesh:` set) declares an `ik` entry whose `chain` lists a joint name that is not
+a joint of the mesh's skin. A skinned chain names three skin joints: upper, lower and end.
+
+Pointed at `/ik/<name>/chain/<i>`, with the nearest joint name when one is close.
+
+Fix: name joints of the mesh's skin (`ludion check-scene --bounds` on the mesh lists them).",
+    },
+    CodeEntry {
+        code: code::IK_CHAIN_NOT_A_PARENT_CHAIN,
+        severity: Severity::Error,
+        title: "an ik chain's joints are not a parent chain",
+        explanation: "\
+A skinned assembly's `ik` `chain: [a, b, c]` must follow the skeleton: `b`'s parent is `a` and `c`'s
+parent is `b`. The two-bone solver bends at `b` and swings at `a`, so the three joints must be
+consecutive links of one limb.
+
+Pointed at `/ik/<name>/chain`.
+
+Fix: list three consecutive joints, parent first, e.g. `[upper_leg_l, lower_leg_l, foot_l]`.",
+    },
+    CodeEntry {
+        code: code::IK_ENTRY_WRONG_BODY,
+        severity: Severity::Error,
+        title: "an ik entry's kind does not fit the assembly's body",
+        explanation: "\
+An `ik` entry's kind is not supported on this assembly's body. One of:
+
+  - a joint `chain` on a voxel assembly (no `mesh:`): voxel chains name parts with `parts` and
+    `effector`;
+  - a part chain (`parts`) on a skinned assembly (`mesh:` set): skinned chains name joints with
+    `chain`;
+  - a look-at (`aim`) on a skinned assembly: look-at is voxel-only.
+
+Pointed at `/ik/<name>`.
+
+Fix: on a skinned assembly write `chain: [upper, lower, end]` with a `hinge`; on a voxel assembly
+write `parts: [upper, lower]` with an `effector`.",
     },
     CodeEntry {
         code: code::IMPORT_INVALID_GLTF,
@@ -15546,6 +15601,9 @@ mod tests {
         code::ANIMATION_LAYERS_ON_SKIN_BONE_SKIN,
         code::IK_TARGET_INVALID,
         code::PREFAB_RIG_INVALID,
+        code::IK_CHAIN_UNKNOWN_JOINT,
+        code::IK_CHAIN_NOT_A_PARENT_CHAIN,
+        code::IK_ENTRY_WRONG_BODY,
         code::IMPORT_INVALID_GLTF,
         code::IMPORT_UNSUPPORTED_FEATURE,
         code::IMPORT_OUTPUT_IO,

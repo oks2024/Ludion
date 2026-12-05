@@ -584,6 +584,7 @@ fn resolve_ik(
         .iter()
         .filter_map(|entry| {
             let kind = match &entry.kind {
+                IkKind::JointChain { .. } => return None,
                 IkKind::Chain {
                     parts: names,
                     effector,

@@ -252,7 +252,8 @@ pub struct AssemblyDocument {
     /// Optional human-readable model name.
     pub name: Option<String>,
     /// The skinned mesh document's path, relative to the assembly file. `Some` makes this a
-    /// skinned assembly: no `size`, `palette` or `parts`, and no `joints`, `ik` or `ground`.
+    /// skinned assembly: no `size`, `palette` or `parts`, no `joints` or `ground`, and `ik` holds
+    /// only joint `chain` entries.
     pub mesh: Option<String>,
     /// The assembled bounding grid in cells, rest pose: `[x, y, z]`.
     pub size: [u32; 3],
@@ -328,7 +329,6 @@ pub(crate) fn parse(source: &str) -> Result<AssemblyDocument, Vec<Diagnostic>> {
     let mut parts_seen = false;
     let mut mesh_seen = false;
     let mut joints_seen = false;
-    let mut ik_seen = false;
     let mut ground_seen = false;
 
     for entry in &entries {
@@ -427,7 +427,6 @@ pub(crate) fn parse(source: &str) -> Result<AssemblyDocument, Vec<Diagnostic>> {
                     parse_blends(entry, code::ASSEMBLY_DOCUMENT_STRUCTURE, &mut diagnostics);
             }
             "ik" => {
-                ik_seen = true;
                 doc.ik = parse_ik(entry, &mut diagnostics);
             }
             "ground" => {
@@ -474,15 +473,10 @@ pub(crate) fn parse(source: &str) -> Result<AssemblyDocument, Vec<Diagnostic>> {
                  through a prefab's `$skin`",
             ),
             (
-                ik_seen,
-                "ik",
-                "`ik` chains bind voxel parts; a skinned assembly has no parts",
-            ),
-            (
                 ground_seen,
                 "ground",
-                "`ground` bounds `ik` chains, which bind voxel parts; a skinned assembly has no \
-                 parts",
+                "`ground` bounds voxel `ik` chains; a skinned assembly's `chain` entries do not \
+                 ground",
             ),
         ] {
             if seen {
@@ -1466,9 +1460,7 @@ pub(crate) fn validate(doc: &AssemblyDocument) -> Vec<Diagnostic> {
         code::ASSEMBLY_DATA_CONSISTENCY,
         &mut diagnostics,
     );
-    if doc.mesh.is_none() {
-        validate_ik(doc, &mut diagnostics);
-    }
+    validate_ik(doc, &mut diagnostics);
     diagnostics
 }
 

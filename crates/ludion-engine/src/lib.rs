@@ -150,6 +150,7 @@ mod settings;
 mod shutdown;
 mod silhouette;
 mod skin_bone;
+mod skin_ik;
 mod skin_ragdoll;
 mod snapshot;
 mod sprite_sheet;
@@ -192,8 +193,8 @@ pub use blend_space::{BlendPointData, BlendSpaceData};
 pub use builder::{CursorMode, EngineBuilder};
 pub use camera_zone::camera_occluders;
 pub use character::{
-    CharacterClipData, CharacterData, CharacterMaskData, ClipContact, JointHeight, contact_heights,
-    load as load_character,
+    CharacterClipData, CharacterData, CharacterIkChain, CharacterMaskData, ClipContact,
+    JointHeight, contact_heights, load as load_character,
 };
 pub use checkpoints::{CheckpointConfig, CheckpointInfo, Checkpoints, RestoreOutcome};
 pub use commands::sim::step_in_batches;

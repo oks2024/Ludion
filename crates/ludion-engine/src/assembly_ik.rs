@@ -11,7 +11,7 @@
 //! The goals arrive already resolved ([`assembly_ik_goals`]): a world target in the assembly frame
 //! and a weight `k` in `(0, 1]`.
 
-use ludion_components::{IkTargets, ik_target_weight_at};
+use ludion_components::{IkTarget, IkTargets, ik_target_weight_at};
 use ludion_core::ids::EntityId;
 use ludion_core::math::f64::{acos, asin, atan2, cos, sin, sqrt};
 use ludion_core::math::glam::{Mat3, Mat4, Vec3, Vec4};
@@ -21,8 +21,8 @@ use ludion_physics::QueryFilter;
 
 use crate::assembly_mesh::{AssemblyData, AssemblyIkKind};
 
-type V3 = [f64; 3];
-type Quat = [f64; 4];
+pub(crate) type V3 = [f64; 3];
+pub(crate) type Quat = [f64; 4];
 
 const IDENTITY: Quat = [0.0, 0.0, 0.0, 1.0];
 const NEG_Z: V3 = [0.0, 0.0, -1.0];
@@ -82,15 +82,11 @@ pub(crate) fn assembly_ik_goals(
         if weight.is_nan() || weight <= 0.0 {
             continue;
         }
-        let aim = if let Some(point) = target.point {
-            IkAim::Point(to_assembly(point.map(f64::from)))
-        } else if let Some(target_id) = target.entity {
-            let Some(affine) = crate::hierarchy::world_affine(world, target_id) else {
+        let aim = if target.point.is_some() || target.entity.is_some() {
+            let Some(point) = target_point(world, target, to_assembly) else {
                 continue;
             };
-            IkAim::Point(to_assembly(
-                affine.transform_point(target.offset).map(f64::from),
-            ))
+            IkAim::Point(point)
         } else if let Some(look) = target.direction {
             if matches!(ik.kind, AssemblyIkKind::Chain { .. }) {
                 continue;
@@ -109,6 +105,25 @@ pub(crate) fn assembly_ik_goals(
         });
     }
     goals
+}
+
+/// A `point` target, or an `entity` target's world position plus `offset`, through `to_local`.
+/// `None` for a direction target or a null, dead or `Transform`-less entity.
+pub(crate) fn target_point(
+    world: &World,
+    target: &IkTarget,
+    to_local: impl Fn(V3) -> V3,
+) -> Option<V3> {
+    if let Some(point) = target.point {
+        Some(to_local(point.map(f64::from)))
+    } else if let Some(target_id) = target.entity {
+        let affine = crate::hierarchy::world_affine(world, target_id)?;
+        Some(to_local(
+            affine.transform_point(target.offset).map(f64::from),
+        ))
+    } else {
+        None
+    }
 }
 
 /// Poses `placed` (one `(model, normal)` pair per part, assembly frame) toward `goals`: every
@@ -367,38 +382,79 @@ fn chain(
     let pb = point_of(&placed[b].0, data.parts[b].pivot);
     let effector = effector.map(|c| c as f32);
     let e = point_of(&placed[b].0, effector);
+    let h = normalized(rotate_mat3(&placed[a].1, axis));
+    if let Some(q) = hinge_turn(pa, pb, e, h, bend, limits, target, k) {
+        turn_subtree(data, placed, b, pb, q);
+    }
+    let e = point_of(&placed[b].0, effector);
+    if let Some(swing) = swing_turn(pa, e, target, k) {
+        turn_subtree(data, placed, a, pa, swing);
+    }
+}
+
+/// The knee turn of a two-bone chain: the rotation about the hinge `h` (unit, at `pb`) that sets
+/// the effector `e`'s distance from the upper pivot `pa` to reach `target`, scaled by `k`. `None`
+/// when either bone lies along the hinge.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn hinge_turn(
+    pa: V3,
+    pb: V3,
+    e: V3,
+    h: V3,
+    bend: f64,
+    limits: Option<[f64; 2]>,
+    target: V3,
+    k: f64,
+) -> Option<Quat> {
     let u = sub(pa, pb);
     let v = sub(e, pb);
-    let h = normalized(rotate_mat3(&placed[a].1, axis));
     let (u_par, v_par) = (dot(u, h), dot(v, h));
     let u_perp = sub(u, scale(h, u_par));
     let v_perp = sub(v, scale(h, v_par));
     let (u_len, v_len) = (length(u_perp), length(v_perp));
-    if u_len * v_len >= 1e-9 {
-        let from = scale(u_perp, -1.0);
-        let psi = atan2(dot(h, cross(from, v_perp)), dot(from, v_perp));
-        let d = length(sub(target, pa));
-        let cos_star =
-            (d * d - dot(u, u) - dot(v, v) + 2.0 * u_par * v_par) / (2.0 * u_len * v_len);
-        let mut star = bend * acos(cos_star.clamp(-1.0, 1.0));
-        if let Some([lo, hi]) = limits {
-            star = star.clamp(lo.to_radians(), hi.to_radians());
-        }
-        let turn = k * (star - psi);
-        turn_subtree(data, placed, b, pb, axis_angle(h, turn));
+    if u_len * v_len < 1e-9 {
+        return None;
     }
-    let e = point_of(&placed[b].0, effector);
+    let from = scale(u_perp, -1.0);
+    let psi = atan2(dot(h, cross(from, v_perp)), dot(from, v_perp));
+    let d = length(sub(target, pa));
+    let cos_star = (d * d - dot(u, u) - dot(v, v) + 2.0 * u_par * v_par) / (2.0 * u_len * v_len);
+    let mut star = bend * acos(cos_star.clamp(-1.0, 1.0));
+    if let Some([lo, hi]) = limits {
+        star = star.clamp(lo.to_radians(), hi.to_radians());
+    }
+    let turn = k * (star - psi);
+    Some(axis_angle(h, turn))
+}
+
+/// The swing of a two-bone chain: the rotation about the upper pivot `pa` that points the
+/// effector `e` at `target`, scaled by `k`. `None` when either sits on `pa`.
+pub(crate) fn swing_turn(pa: V3, e: V3, target: V3, k: f64) -> Option<Quat> {
     let want = sub(target, pa);
     let have = sub(e, pa);
     if length(want) < 1e-9 || length(have) < 1e-9 {
-        return;
+        return None;
     }
-    let swing = ludion_scene::slerp(IDENTITY, arc(normalized(have), normalized(want)), k);
-    turn_subtree(data, placed, a, pa, swing);
+    Some(ludion_scene::slerp(
+        IDENTITY,
+        arc(normalized(have), normalized(want)),
+        k,
+    ))
 }
 
 /// Pre-multiplies `T(c) · R(q) · T(−c)` onto part `root` and every descendant of it.
 fn turn_subtree(data: &AssemblyData, placed: &mut [(Mat4, Mat3)], root: usize, c: V3, q: Quat) {
+    let (about, rotation) = rotation_about(c, q);
+    for (i, pair) in placed.iter_mut().enumerate() {
+        if is_in_subtree(data, i, root) {
+            pair.0 = about * pair.0;
+            pair.1 = rotation * pair.1;
+        }
+    }
+}
+
+/// `T(c) · R(q) · T(−c)` as an `f32` affine matrix, and `R(q)` alone.
+pub(crate) fn rotation_about(c: V3, q: Quat) -> (Mat4, Mat3) {
     let r = quat_to_rows(q);
     let moved_c = [dot(r[0], c), dot(r[1], c), dot(r[2], c)];
     let t = sub(c, moved_c);
@@ -413,12 +469,7 @@ fn turn_subtree(data: &AssemblyData, placed: &mut [(Mat4, Mat3)], root: usize, c
         glam_col(r, 2, 0.0),
         Vec4::new(t[0] as f32, t[1] as f32, t[2] as f32, 1.0),
     );
-    for (i, pair) in placed.iter_mut().enumerate() {
-        if is_in_subtree(data, i, root) {
-            pair.0 = about * pair.0;
-            pair.1 = rotation * pair.1;
-        }
-    }
+    (about, rotation)
 }
 
 fn glam_col(rows: [V3; 3], column: usize, w: f32) -> Vec4 {
@@ -483,7 +534,7 @@ fn length(a: V3) -> f64 {
     sqrt(dot(a, a))
 }
 
-fn normalized(a: V3) -> V3 {
+pub(crate) fn normalized(a: V3) -> V3 {
     let len = length(a);
     if len == 0.0 { a } else { scale(a, 1.0 / len) }
 }
@@ -499,7 +550,7 @@ fn point_of(m: &Mat4, p: [f32; 3]) -> V3 {
     ]
 }
 
-fn rotate_mat3(m: &Mat3, v: V3) -> V3 {
+pub(crate) fn rotate_mat3(m: &Mat3, v: V3) -> V3 {
     let c = m.to_cols_array().map(f64::from);
     [
         c[0] * v[0] + c[3] * v[1] + c[6] * v[2],

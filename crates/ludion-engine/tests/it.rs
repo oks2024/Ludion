@@ -201,6 +201,7 @@ mod settings_groups;
 mod settle_bench;
 mod shutdown;
 mod skin_bone;
+mod skin_ik;
 mod skin_pose;
 mod skin_ragdoll;
 mod socket_pose;

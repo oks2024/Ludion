@@ -2286,6 +2286,33 @@ pub fn check_assembly_mesh_clips(
     assembly::check_mesh_clips(doc, clips, joints)
 }
 
+/// Checks a skinned assembly's `ik` `chain` entries against its mesh's skin: every named joint
+/// exists (`L1675`, naming the nearest joint) and each is the parent of the next (`L1676`).
+///
+/// `skin` is the mesh's joints in skin order as `(name, parent index)`. Entries of other kinds are
+/// skipped ([`check_assembly`] already refuses them on a skin). Pure and IO-free; every diagnostic
+/// points into the *assembly* document.
+///
+/// # Example
+/// ```
+/// use ludion_scene::{check_assembly, check_assembly_ik_joints};
+///
+/// let assembly = check_assembly(
+///     "format: 1\nkind: assembly\nmesh: goblin.mesh.yaml\nik:\n  leg_l:\n    chain:\n      - hip\n      - knee\n      - foot\n    hinge:\n      axis:\n        - 1.0\n        - 0.0\n        - 0.0\n      bend: 1\n",
+/// )
+/// .unwrap();
+/// let skin = [("hip", None), ("knee", Some(0)), ("foot", Some(1))];
+/// assert!(check_assembly_ik_joints(&assembly, &skin).is_empty());
+/// let broken = [("hip", None), ("knee", Some(0)), ("foot", Some(0))];
+/// assert_eq!(check_assembly_ik_joints(&assembly, &broken)[0].code.as_str(), "L1676");
+/// ```
+pub fn check_assembly_ik_joints(
+    doc: &AssemblyDocument,
+    skin: &[(&str, Option<u32>)],
+) -> Vec<Diagnostic> {
+    rig_ik::check_ik_joints(doc, skin)
+}
+
 /// The voxel document the engine meshes for one part of an assembly: the assembly's palette over
 /// that part's own grid, named by the part entry.
 ///

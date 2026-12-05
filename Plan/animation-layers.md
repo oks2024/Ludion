@@ -1,6 +1,6 @@
 # Plan: Animation layers — bone masks, layers, blend spaces, IK, root motion and a state-graph helper
 
-> Status: **A3b (the prefab `BlendClock`, prefab blend and layer events, `render --model <prefab> --blend/--layer`, its gallery golden) mechanized (2026-11-27); the macOS twin of `prefab-layers.png` is owed to the M4.** **A3a (prefab-part masks, layers and blends, in extract and `check-scene`) mechanized (2026-11-27).** **W6b-2b (the glTF importer writes `$root`) mechanized (2026-11-27).** **W6b-2a (root motion on skinned assemblies and prefab roots, on the entity's clock) mechanized (2026-11-27).** **W6b-1 (blend root motion, tooling) mechanized (2026-11-26).** **W1, W2a, W2b (sim), A1, A2, W2c, W2d, W4a and W4b mechanized (2026-11-18); W4c (entity targets) mechanized (2026-11-21); part sockets and W5a (ground feet) mechanized (2026-11-19); W3 mechanized (2026-11-20); W5b bench mechanized (2026-11-21; the measurement and the budget files are owed); W6a (root motion) mechanized (2026-11-21); the macOS twins of the W2d goldens, of `humanoid-look-yaw-limit-strip.png` and of `assembly-ground.png` are owed to the M4.** Driver: Neon Shroud request 0007
+> Status: **B10 (skinned two-bone IK: `ik:` `chain` entries on skinned assemblies, solved in `skin_palette`, L1675–L1677) mechanized (2026-12-05).** **A3b (the prefab `BlendClock`, prefab blend and layer events, `render --model <prefab> --blend/--layer`, its gallery golden) mechanized (2026-11-27); the macOS twin of `prefab-layers.png` is owed to the M4.** **A3a (prefab-part masks, layers and blends, in extract and `check-scene`) mechanized (2026-11-27).** **W6b-2b (the glTF importer writes `$root`) mechanized (2026-11-27).** **W6b-2a (root motion on skinned assemblies and prefab roots, on the entity's clock) mechanized (2026-11-27).** **W6b-1 (blend root motion, tooling) mechanized (2026-11-26).** **W1, W2a, W2b (sim), A1, A2, W2c, W2d, W4a and W4b mechanized (2026-11-18); W4c (entity targets) mechanized (2026-11-21); part sockets and W5a (ground feet) mechanized (2026-11-19); W3 mechanized (2026-11-20); W5b bench mechanized (2026-11-21; the measurement and the budget files are owed); W6a (root motion) mechanized (2026-11-21); the macOS twins of the W2d goldens, of `humanoid-look-yaw-limit-strip.png` and of `assembly-ground.png` are owed to the M4.** Driver: Neon Shroud request 0007
 > (`engine-requests/0007-animation-layers-blendspaces-ik.md`, filed 2026-11-17, audited at engine r2369).
 > It lifts the deferrals `Plan/animation-clips.md` §Non-goals recorded, each with a fired trigger. The
 > design below was written from the tree on 2026-11-18, so re-grep before editing.
@@ -286,6 +286,20 @@ layers or blends pose as before.
 
 No component, wire schema, replay or other golden moved, and a world without a prefab blend or layer hashes as
 before. Registering `blend_clocks` now needs a `(&Animation, &PrefabInstance)` query declaration (decision 76).
+
+### B10 — skinned two-bone IK
+
+| file | role |
+|---|---|
+| `crates/ludion-core/src/codes.rs` | `L1675` unknown chain joint, `L1676` not a parent chain, `L1677` entry kind wrong for the body |
+| `crates/ludion-scene/src/rig_ik.rs`, `assembly.rs`, `lib.rs` | `IkKind::JointChain` (`chain` + required `hinge`): parse, emit, body rules; `check_assembly_ik_joints` |
+| `crates/ludion-engine/src/character.rs` | `CharacterData.ik`: each chain's joint indices, hinge axis and bend, checked at load |
+| `crates/ludion-engine/src/assembly_ik.rs` | the voxel solver's knee, swing, turn and target blocks factored out unchanged (`hinge_turn`, `swing_turn`, `rotation_about`, `target_point`) |
+| `crates/ludion-engine/src/skin_ik.rs`, `extract.rs` | `skin_ik_goals` and `apply_skin_ik`, run in `skin_palette` after clip, crossfade and layers |
+| `crates/ludion-scene/tests/assembly_roundtrip.rs`, `crates/ludion-engine/tests/skin_ik.rs` | shape and body errors; neutrality, reach over a clip and at rest, 1/2/8-thread bits, hash inertness |
+
+No WorldHash, replay, wire-schema or golden moved; no committed scene gains `ik:`. The bench, example, docs topic
+and gallery scene are a follow-up.
 
 ## Trigger
 
@@ -637,6 +651,14 @@ share one driver shape.
     stateless, and a prefab phase reports no gap analysis.
 76. **The declared-query break** (A3b). `blend_clocks` now reads `(&Animation, &PrefabInstance)`, so every game
     registering it declares that query (`L1126` otherwise), under the 2026-11-19 BREAK ruling.
+77. **(Vanguard P16) Skinned `ik:` chains** (B10). A skinned assembly uses the same `ik:` key and `IkTargets`: an
+    entry `chain: [a, b, c]` names three skin joints, each the parent of the next, with a required
+    `hinge {axis, bend}` (the voxel shape; the axis in `a`'s frame), and the effector is `c`'s origin. It is solved
+    in `skin_palette` after clip, crossfade and layers and before the palette, so sockets read the solved pose; a
+    rest pose it bends reports the sampled path. Only chains with a set, weight > 0 point or entity target solve
+    (the game clears targets for distant soldiers; no engine LOD knob). A `SkinBone`-followed skin ignores `ik:`.
+    Look-at, per-chain limits and `ground` stay refused on skins. `L1675` an unknown joint, `L1676` not a parent
+    chain, `L1677` an entry kind that does not fit the body.
 
 ## Waves
 
