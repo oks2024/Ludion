@@ -222,6 +222,7 @@ mod ui_anchor_blend;
 mod ui_clip_draw;
 mod ui_group;
 mod ui_hud;
+mod ui_layout;
 mod ui_list_nav;
 mod ui_radial;
 mod ui_shape;

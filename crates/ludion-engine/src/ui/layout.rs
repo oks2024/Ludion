@@ -1,0 +1,396 @@
+//! `UiLayout` (`Plan/ui-panels.md` L2–L5): a pure function from a layout, the group's size and its
+//! children's sizes to one slot per child, in canvas units relative to the group box's top-left.
+//! Column, row and grid slots pack from the box inset by `padding`, `gap` apart; `fit` replaces the
+//! group's size by content + 2 × padding on its axes; `scroll` is clamped to the overflow along the
+//! scroll axis, and each slot reports whether it overlaps the box. Bad numbers count as 0, so the
+//! function never fails; the validator reports them (`L1623`). The scene check reports a `UiLayout`
+//! without a `UiGroup` (`L1617`).
+
+use ludion_components::ui::{UiLayout, UiLayoutDirection};
+use ludion_core::codes::code;
+use ludion_core::diagnostics::Diagnostic;
+use ludion_scene::Scene;
+
+/// What [`ui_layout`] returns, in canvas units.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UiLayoutResult {
+    /// The group's effective size `[w, h]`: content + 2 × padding on a fitted axis, the given size
+    /// otherwise.
+    pub size: [f32; 2],
+    /// The slots' extent, padding excluded.
+    pub content: [f32; 2],
+    /// The scroll applied, clamped to `[0, max_scroll]`.
+    pub scroll: f32,
+    /// How far the content overflows the inner box along the scroll axis (0 when it fits).
+    pub max_scroll: f32,
+    /// One `[x, y, w, h]` per child, in input order, relative to the group box's top-left, scroll
+    /// applied.
+    pub slots: Vec<[f32; 4]>,
+    /// Per slot, whether it overlaps the group box `[0, 0, size]` with positive area — what
+    /// `clip: rect` keeps. A slot touching an edge from outside is out.
+    pub in_view: Vec<bool>,
+}
+
+/// Lays out `children` (each `[w, h]`, in order) inside a group of `group_size` by `layout`. Extract
+/// and [`ui_hit`](crate::ui::ui_hit) call it for every group carrying a `UiLayout` and place the
+/// group's children in the slots it returns.
+///
+/// # Example
+///
+/// ```
+/// use ludion_engine::components::{UiLayout, UiLayoutFit};
+/// use ludion_engine::ui::ui_layout;
+///
+/// let menu = UiLayout { gap: 4.0, padding: 12.0, fit: UiLayoutFit::Both, ..UiLayout::default() };
+/// let result = ui_layout(&menu, [0.0, 0.0], &[[200.0, 40.0], [280.0, 40.0], [120.0, 40.0]]);
+/// assert_eq!(result.size, [304.0, 152.0]);
+/// assert_eq!(result.slots[1], [12.0, 56.0, 280.0, 40.0]);
+/// assert!(result.in_view.iter().all(|&shown| shown));
+/// ```
+pub fn ui_layout(layout: &UiLayout, group_size: [f32; 2], children: &[[f32; 2]]) -> UiLayoutResult {
+    let p = clean(layout.padding);
+    let g = clean(layout.gap);
+    let columns = layout.columns.max(1) as usize;
+    let sizes: Vec<[f32; 2]> = children
+        .iter()
+        .map(|size| [clean(size[0]), clean(size[1])])
+        .collect();
+    let n = sizes.len();
+    let gaps = n.saturating_sub(1) as f32 * g;
+    let max_of = |axis: usize| sizes.iter().fold(0.0f32, |most, size| most.max(size[axis]));
+    let sum_of = |axis: usize| sizes.iter().fold(0.0f32, |sum, size| sum + size[axis]);
+    let cell = [max_of(0), max_of(1)];
+    let content = match (layout.direction, n) {
+        (_, 0) => [0.0, 0.0],
+        (UiLayoutDirection::Column, _) => [cell[0], sum_of(1) + gaps],
+        (UiLayoutDirection::Row, _) => [sum_of(0) + gaps, cell[1]],
+        (UiLayoutDirection::Grid, _) => {
+            let cols = columns.min(n);
+            let rows = n.div_ceil(columns);
+            [
+                cols as f32 * cell[0] + (cols - 1) as f32 * g,
+                rows as f32 * cell[1] + (rows - 1) as f32 * g,
+            ]
+        }
+    };
+    let size = [
+        if layout.fit.fits_x() {
+            content[0] + 2.0 * p
+        } else {
+            clean(group_size[0])
+        },
+        if layout.fit.fits_y() {
+            content[1] + 2.0 * p
+        } else {
+            clean(group_size[1])
+        },
+    ];
+    let inner = [(size[0] - 2.0 * p).max(0.0), (size[1] - 2.0 * p).max(0.0)];
+    let axis = usize::from(layout.direction != UiLayoutDirection::Row);
+    let max_scroll = (content[axis] - inner[axis]).max(0.0);
+    let requested = if layout.scroll.is_finite() {
+        layout.scroll
+    } else {
+        0.0
+    };
+    let scroll = requested.max(0.0).min(max_scroll);
+
+    let mut slots = Vec::with_capacity(n);
+    let mut run = 0.0f32;
+    for (i, child) in sizes.iter().enumerate() {
+        let slot = match layout.direction {
+            UiLayoutDirection::Column => [p, p + run - scroll, inner[0], child[1]],
+            UiLayoutDirection::Row => [p + run - scroll, p, child[0], inner[1]],
+            UiLayoutDirection::Grid => {
+                let (c, r) = ((i % columns) as f32, (i / columns) as f32);
+                [
+                    p + c * (cell[0] + g),
+                    p + r * (cell[1] + g) - scroll,
+                    cell[0],
+                    cell[1],
+                ]
+            }
+        };
+        run = run + child[axis] + g;
+        slots.push(slot);
+    }
+    let in_view = slots
+        .iter()
+        .map(|&[x, y, w, h]| x < size[0] && x + w > 0.0 && y < size[1] && y + h > 0.0)
+        .collect();
+    UiLayoutResult {
+        size,
+        content,
+        scroll,
+        max_scroll,
+        slots,
+        in_view,
+    }
+}
+
+/// A finite positive number, else 0.
+fn clean(value: f32) -> f32 {
+    if value.is_finite() && value > 0.0 {
+        value
+    } else {
+        0.0
+    }
+}
+
+/// `L1617` for every `UiLayout` on an entity without a `UiGroup`, at
+/// `/entities/{i}/components/UiLayout`.
+pub(crate) fn scene_ui_layout_diagnostics(scene: &Scene) -> Vec<Diagnostic> {
+    let mut out = Vec::new();
+    for (i, entity) in scene.entities.iter().enumerate() {
+        let has = |component: &str| entity.components.iter().any(|(n, _)| n == component);
+        if has("UiLayout") && !has("UiGroup") {
+            out.push(
+                Diagnostic::new(
+                    code::UI_GROUP_IGNORED,
+                    "this `UiLayout` has no effect: its entity has no `UiGroup` to lay out"
+                        .to_string(),
+                )
+                .with_path(format!("/entities/{i}/components/UiLayout"))
+                .with_help("add a `UiGroup` or remove the `UiLayout`; `ludion explain L1617`"),
+            );
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::components::Anchor;
+    use crate::ui::resolve_ui_rect;
+    use ludion_components::ui::UiLayoutFit;
+
+    fn layout(
+        direction: UiLayoutDirection,
+        columns: u32,
+        gap: f32,
+        padding: f32,
+        fit: UiLayoutFit,
+    ) -> UiLayout {
+        UiLayout {
+            direction,
+            columns,
+            gap,
+            padding,
+            fit,
+            scroll: 0.0,
+        }
+    }
+
+    fn scrolled(mut layout: UiLayout, scroll: f32) -> UiLayout {
+        layout.scroll = scroll;
+        layout
+    }
+
+    fn overlaps(a: [f32; 4], b: [f32; 4]) -> bool {
+        a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3]
+    }
+
+    fn inside(rect: [f32; 4], viewport: (u32, u32)) -> bool {
+        rect[0] >= 0.0
+            && rect[1] >= 0.0
+            && rect[0] + rect[2] <= viewport.0 as f32
+            && rect[1] + rect[3] <= viewport.1 as f32
+    }
+
+    #[test]
+    fn card_grid_and_order_menu_hold_their_corners_across_aspects() {
+        let grid = ui_layout(
+            &layout(UiLayoutDirection::Grid, 6, 8.0, 12.0, UiLayoutFit::Both),
+            [0.0, 0.0],
+            &[[140.0, 180.0]; 24],
+        );
+        assert_eq!(grid.size, [904.0, 768.0]);
+        assert_eq!(grid.content, [880.0, 744.0]);
+        assert_eq!(grid.slots[0], [12.0, 12.0, 140.0, 180.0]);
+        assert_eq!(grid.slots[23], [752.0, 576.0, 140.0, 180.0]);
+        assert!(grid.in_view.iter().all(|&shown| shown));
+
+        let menu = ui_layout(
+            &layout(UiLayoutDirection::Column, 1, 4.0, 12.0, UiLayoutFit::Both),
+            [0.0, 0.0],
+            &[[280.0, 48.0]; 5],
+        );
+        assert_eq!(menu.size, [304.0, 280.0]);
+        assert_eq!(menu.slots[4], [12.0, 220.0, 280.0, 48.0]);
+
+        for (viewport, menu_x) in [((1920, 1080), 1592.0), ((2520, 1080), 2192.0)] {
+            let grid_px = resolve_ui_rect(Anchor::TopLeft, [24.0, 24.0], grid.size, viewport);
+            let menu_px = resolve_ui_rect(Anchor::BottomRight, [-24.0, -24.0], menu.size, viewport);
+            assert_eq!(grid_px, [24.0, 24.0, 904.0, 768.0], "{viewport:?}");
+            assert_eq!(menu_px, [menu_x, 776.0, 304.0, 280.0], "{viewport:?}");
+            let card = grid.slots[23];
+            assert_eq!(
+                [grid_px[0] + card[0], grid_px[1] + card[1], card[2], card[3]],
+                [776.0, 600.0, 140.0, 180.0]
+            );
+            assert!(inside(grid_px, viewport) && inside(menu_px, viewport));
+            assert!(!overlaps(grid_px, menu_px));
+        }
+
+        let viewport = (3840, 2160);
+        let grid_px = resolve_ui_rect(Anchor::TopLeft, [24.0, 24.0], grid.size, viewport);
+        let menu_px = resolve_ui_rect(Anchor::BottomRight, [-24.0, -24.0], menu.size, viewport);
+        assert_eq!(grid_px, [48.0, 48.0, 1808.0, 1536.0]);
+        assert_eq!(menu_px, [3184.0, 1552.0, 608.0, 560.0]);
+        assert!(inside(grid_px, viewport) && inside(menu_px, viewport));
+        assert!(!overlaps(grid_px, menu_px));
+    }
+
+    #[test]
+    fn a_fixed_width_column_stretches_slots_across_the_inner_width() {
+        let result = ui_layout(
+            &layout(UiLayoutDirection::Column, 1, 4.0, 12.0, UiLayoutFit::Height),
+            [400.0, 100.0],
+            &[[120.0, 48.0], [280.0, 48.0]],
+        );
+        assert_eq!(result.size, [400.0, 124.0]);
+        assert_eq!(
+            result.slots,
+            [[12.0, 12.0, 376.0, 48.0], [12.0, 64.0, 376.0, 48.0]]
+        );
+    }
+
+    #[test]
+    fn scroll_is_clamped_and_slots_outside_the_box_are_out_of_view() {
+        let base = layout(UiLayoutDirection::Column, 1, 10.0, 10.0, UiLayoutFit::None);
+        let children = [[280.0, 40.0]; 10];
+        let result = ui_layout(&scrolled(base.clone(), 100.0), [300.0, 200.0], &children);
+        assert_eq!(result.content, [280.0, 490.0]);
+        assert_eq!(result.max_scroll, 310.0);
+        assert_eq!(result.scroll, 100.0);
+        for (slot, y, shown) in [
+            (0, -90.0, false),
+            (1, -40.0, false),
+            (2, 10.0, true),
+            (4, 110.0, true),
+            (5, 160.0, true),
+            (6, 210.0, false),
+        ] {
+            assert_eq!(result.slots[slot][1], y, "slot {slot}");
+            assert_eq!(result.in_view[slot], shown, "slot {slot}");
+        }
+
+        let far = ui_layout(&scrolled(base.clone(), 1000.0), [300.0, 200.0], &children);
+        assert_eq!(far.scroll, 310.0);
+        assert_eq!(far.slots[9], [10.0, 150.0, 280.0, 40.0]);
+        for bad in [-5.0, f32::NAN] {
+            let result = ui_layout(&scrolled(base.clone(), bad), [300.0, 200.0], &children);
+            assert_eq!(result.scroll, 0.0, "{bad}");
+        }
+
+        let fitted = UiLayout {
+            fit: UiLayoutFit::Height,
+            ..scrolled(base, 100.0)
+        };
+        let result = ui_layout(&fitted, [300.0, 200.0], &children);
+        assert_eq!(result.max_scroll, 0.0);
+        assert_eq!(result.scroll, 0.0);
+    }
+
+    #[test]
+    fn fit_sizes_a_row_to_its_content_and_a_row_scrolls_along_x() {
+        let children = [[50.0, 20.0], [70.0, 30.0], [30.0, 10.0]];
+        let row = |fit| layout(UiLayoutDirection::Row, 1, 5.0, 4.0, fit);
+
+        let wide = ui_layout(&row(UiLayoutFit::Width), [100.0, 100.0], &children);
+        assert_eq!(wide.size, [168.0, 100.0]);
+        assert_eq!(
+            wide.slots,
+            [
+                [4.0, 4.0, 50.0, 92.0],
+                [59.0, 4.0, 70.0, 92.0],
+                [134.0, 4.0, 30.0, 92.0]
+            ]
+        );
+
+        let both = ui_layout(&row(UiLayoutFit::Both), [100.0, 100.0], &children);
+        assert_eq!(both.size, [168.0, 38.0]);
+        assert!(both.slots.iter().all(|slot| slot[3] == 30.0));
+
+        let tall = ui_layout(
+            &scrolled(row(UiLayoutFit::Height), 20.0),
+            [100.0, 50.0],
+            &children,
+        );
+        assert_eq!(tall.max_scroll, 68.0);
+        assert_eq!(tall.scroll, 20.0);
+        assert_eq!(tall.slots[0][0], -16.0);
+    }
+
+    #[test]
+    fn edges_no_children_partial_rows_mixed_cells_and_bad_numbers() {
+        let empty = ui_layout(
+            &layout(UiLayoutDirection::Column, 1, 4.0, 6.0, UiLayoutFit::Both),
+            [100.0, 100.0],
+            &[],
+        );
+        assert_eq!(empty.size, [12.0, 12.0]);
+        assert_eq!(empty.content, [0.0, 0.0]);
+        assert!(empty.slots.is_empty() && empty.in_view.is_empty());
+
+        let seven = ui_layout(
+            &layout(UiLayoutDirection::Grid, 3, 0.0, 0.0, UiLayoutFit::Both),
+            [0.0, 0.0],
+            &[[10.0, 10.0]; 7],
+        );
+        assert_eq!(seven.content, [30.0, 30.0]);
+        assert_eq!(seven.slots[6], [0.0, 20.0, 10.0, 10.0]);
+
+        let mixed = ui_layout(
+            &layout(UiLayoutDirection::Grid, 2, 2.0, 0.0, UiLayoutFit::Both),
+            [0.0, 0.0],
+            &[[10.0, 40.0], [30.0, 5.0], [20.0, 20.0]],
+        );
+        assert_eq!(mixed.content, [62.0, 82.0]);
+        assert_eq!(
+            mixed.slots,
+            [
+                [0.0, 0.0, 30.0, 40.0],
+                [32.0, 0.0, 30.0, 40.0],
+                [0.0, 42.0, 30.0, 40.0]
+            ]
+        );
+
+        let children = [[10.0, 10.0], [20.0, 20.0]];
+        let zero = ui_layout(
+            &layout(UiLayoutDirection::Grid, 0, 0.0, 0.0, UiLayoutFit::Both),
+            [0.0, 0.0],
+            &children,
+        );
+        let one = ui_layout(
+            &layout(UiLayoutDirection::Grid, 1, 0.0, 0.0, UiLayoutFit::Both),
+            [0.0, 0.0],
+            &children,
+        );
+        assert_eq!(zero, one);
+
+        let clean = ui_layout(
+            &layout(UiLayoutDirection::Column, 1, 0.0, 0.0, UiLayoutFit::Both),
+            [0.0, 0.0],
+            &[[0.0, 0.0], [10.0, 20.0], [0.0, 0.0]],
+        );
+        for bad in [-3.0, f32::NAN, f32::INFINITY] {
+            let dirty = ui_layout(
+                &layout(UiLayoutDirection::Column, 1, bad, bad, UiLayoutFit::Both),
+                [bad, bad],
+                &[[bad, -1.0], [10.0, 20.0], [f32::NAN, bad]],
+            );
+            assert_eq!(dirty, clean, "{bad}");
+        }
+
+        let ordered = ui_layout(
+            &layout(UiLayoutDirection::Column, 1, 0.0, 0.0, UiLayoutFit::Both),
+            [0.0, 0.0],
+            &[[5.0, 30.0], [5.0, 10.0], [5.0, 20.0]],
+        );
+        let ys: Vec<f32> = ordered.slots.iter().map(|slot| slot[1]).collect();
+        assert_eq!(ys, [0.0, 30.0, 40.0]);
+        assert_eq!(ordered.slots[0][3], 30.0);
+    }
+}

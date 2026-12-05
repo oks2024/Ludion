@@ -1,0 +1,127 @@
+# Plan: UI panels — layout on `UiGroup`, focus across panels, UI-consumed pointer
+
+> Status: **Chunk 1a mechanized** (the `UiLayout` component, its validation and the pure layout function); **1b mechanized** (extract and `ui_hit` place children in their slots, `UiSlot` order, docs topic `ui-layout`, example `ui_layout`).
+> Chunk 2 (focus) and
+> chunk 3 (pointer routing) not started. **Decision P11 is provisional — the owner has not confirmed it.**
+>
+> Owed: a gallery scene for ui-panels and its Windows/macOS goldens (a 24-card grid and an order menu
+> at 16:9 and 21:9). No gallery scene or golden ships before a pinned machine can bless it; layout is
+> proven meanwhile by exact numeric rect tests and CPU asserts on extract and `ui_hit`.
+
+Asked for by an external game: many panels (a grid of unit cards, order menus), fully playable with a
+controller or with keyboard and mouse, and a click on UI that does not also reach the world.
+
+## Why
+
+`Plan/ui-widgets.md` deferred three things with written triggers, and all three have fired:
+
+- **Layout engine** — trigger "an inventory grid". A panel of 24 unit cards is that grid; today every card
+  is placed by hand with anchor and offset arithmetic, and nothing re-flows when the count changes.
+- **Focus across several live lists** — trigger "one screen with two simultaneously navigable lists". The
+  card grid and the order menu are both live on one screen.
+- **Input routing** — `ludion docs screen-ui` says "there is no input routing to UI": a click on a card also
+  selects the ground unless the game filters world clicks itself.
+
+`UiGroup` (`Plan/ui-hud.md` decisions 18–26) already is a container: a box, nesting up to 8 deep, a clip,
+opacity, visibility, tweens. What it lacks is a way to place its children for them.
+
+## Decisions
+
+**P11 (provisional, owner to confirm). No retained widget tree; layout is one component on `UiGroup`.**
+A `UiLayout` component on an entity that carries a `UiGroup` arranges that group's direct children. The
+children stay the existing components (`UiRect`, `UiText`, `UiList`, `UiRadial`, `UiShape`, nested
+`UiGroup`); a card is a nested `UiGroup`. *Rejected:* (a) a retained widget tree with its own node types —
+a second way to say what `UiGroup` + `group` refs already say (Pillar 6), hidden from the editor's
+generic inspector; (b) flexbox — grow/shrink/basis/wrap/align-self is a large surface nothing here needs;
+(c) layout fields on `UiGroup` itself — every existing group would carry them, and a serde-defaulted
+field on a hashed component moves every scene's `WorldHash` (the `UiText.wrap_width` lesson).
+
+**L1. `UiLayout` fields.** `direction: row | column | grid` (default `column`); `columns: u32` (grid only,
+default 1, at least 1); `gap: f32` (canvas units between slots on both axes, default 0); `padding: f32`
+(uniform inset of the group box, default 0); `fit: none | width | height | both` (default `none`);
+`scroll: f32` (canvas units along the scroll axis, default 0). `columns`, `fit` and `scroll` are skipped
+when default. *Rejected:* per-side padding and separate row/column gaps (no consumer); a `scroll:
+vertical` mode switch (the axis follows from `direction`, so a mode is a second spelling).
+
+**L2. Layout is a pure function of content and screen size.**
+`ui_layout(&UiLayout, group_size, child_sizes) -> UiLayoutResult` in canvas units, relative to the group
+box's top-left. No state, no system, no frame-to-frame memory; extract calls it every frame. Screen size
+enters only through the group's own anchor resolve (a fixed canvas-unit box pinned to an anchor).
+
+**L3. Slots.** The inner box is the group box inset by `padding`. `column`: slot `i` spans the inner width
+and the child's height, stacked with `gap`. `row`: the transpose. `grid`: uniform cells of the largest
+child width × largest child height, filled row-major `columns` wide. Content packs from the inner box's
+top-left; centring a whole panel is done by `fit` plus the group's anchor. A child resolves inside its
+slot exactly as it would inside a group box (`group_delta` against the slot), so the child's own anchor
+aligns it within the slot. A card that needs a background filling its slot is a nested `UiGroup` with a
+`fill_group` rect inside. *Rejected:* an `align`/`justify` field (the child's anchor already says it).
+
+**L4. Fit.** On a fitted axis the group's effective size is content + 2 × padding and replaces `UiGroup.size`
+for that axis, so an anchored panel stays pinned as its content grows. Nested layouts resolve deepest
+first (chains are at most 8).
+
+**L5. Scroll.** The scroll axis is x for `row`, y for `column` and `grid`. The applied scroll is `scroll`
+clamped to `[0, max(0, content − inner)]` (a non-finite value counts as 0) — clamped when applied, never a
+diagnostic, like `UiList.selected`. Overflow is cut by the group's existing `clip`; under a clipping group a
+slot that does not overlap the group box is not drawn and not hit (focus skips it too). Without a clip,
+every slot draws. *Rejected:* a
+scroll state component (the offset is one number the game or the focus step writes).
+
+**L6. Which children, in what order.** A direct child is an entity whose `UiRect`, `UiText`, `UiList` or
+`UiGroup` names this group in `group`; an entity carrying several of them (a `UiRect` and a `UiText`) is one
+slot, sized by the component-wise maximum of those elements. Sizes are authored, never tweened, so a
+pop-in does not reflow its neighbours: a rect's `size`, a text's drawn block, a list's text block (its
+background inflates past the slot by `padding`), a group's `size` or its fitted size. Order is
+`(UiSlot.order, EntityId)` ascending, an absent `UiSlot` counting as `0`: entity ids follow scene file
+order, but a runtime spawn reuses the last freed index, so id order alone puts a respawned card mid-list. A child that draws nothing —
+`visible: false`, empty text, an empty list — takes no slot and no gap. Not laid out, and placed against
+the group box as before: an entity with a `fill` or `fill_group` rect naming this group (a `fill_group`
+rect is the panel's backdrop; its text naming another laid-out group still takes a slot there), one with a `UiWorldAnchor`, and `UiShape`/`UiRadial` elements (wrap them in a card group).
+`UiSlot { order: i32 }` is its own component, appended after `UiLayout`, not a field on
+`UiRect`/`UiText`/`UiList`/`UiGroup`: a defaulted field on a hashed component moves every scene's
+`WorldHash` and the replay corpus, an appended component moves nothing. It has no effect, and no
+diagnostic, outside a laid-out group. *Rejected:* the draw `order` field as the sort key (it means draw
+order).
+
+**L7. Validation.** `UiLayout` is registered validated, and `UiSlot` (L6) is appended after it, last in the registry: a non-finite or negative `gap` or
+`padding`, a non-finite `scroll`, or `columns: 0` on a grid is one new error code, `L1623` (`UI_LAYOUT_INVALID`); `L1624`–`L1626` are reserved for focus and pointer.
+A `UiLayout` on an entity without `UiGroup` has no effect: the existing warning `L1617`, its explanation
+widened.
+
+**L8. Determinism and hashes.** Pure `f32` arithmetic, sequential sums in child order, no transcendentals.
+Appending a component moves no existing `WorldHash`, replay or golden; the component schema snapshot and
+the pinned registry order are append-only. No protocol command, so the wire schema hash does not move.
+
+**F1–F4 (chunk 2, settled at its planning).** Focus is per item: a `UiFocusable` marker on a focusable
+element, groups ordered for moving between panels, the focused item one engine-held cursor. Directions
+move within a layout by its geometry, then across groups by order. A held direction repeats at a fixed
+delay and rate; a stick past a deadzone is a held direction. Scroll follows focus: focusing a slot
+writes the smallest `scroll` that shows it. Activation stays a return value (`Plan/ui-widgets.md`
+decision 4). `UiList` keeps its own cursor and joins as one focusable item.
+
+**R1 (chunk 3, settled at its planning).** One engine query answers "is the pointer over drawn UI"
+(the topmost hit through `ui_hit`, clip and scroll respected) and a per-frame flag marks a press on UI
+as consumed, so world picking skips it. No UI event queue.
+
+## Amendment to `Plan/ui-widgets.md`
+
+Its Deferred entries "Widget tree / layout engine", "Engine-side focus across several live lists",
+"Analog-stick navigation" and "Input routing / a UI event queue" point here: the layout and focus
+triggers fired, the widget tree stays refused (P11), input routing becomes one consumed flag (R1).
+
+## Chunks
+
+- **1a — component and pure layout.** `UiLayout`, its validator and code, the `L1617` widening, the
+  scene check, `ui_layout` with numeric tests: 16:9 and 21:9, a 24-card grid, an order-menu column,
+  scroll and clip, fit.
+- **1b — draw and hit.** Extract places children in their slots (fit, nesting, clip), `ui_hit` agrees,
+  docs topic `ui-layout`, an example.
+- **2 — focus.** F1–F4, scripted pad and keyboard tests reaching every item.
+- **3 — pointer.** R1 and an example where a card click does not select the ground.
+
+## Deferred / non-goals
+
+- Flex grow/shrink, wrapping rows of mixed sizes, per-child alignment fields — trigger: a screen the
+  three directions plus child anchors cannot express.
+- Scroll bars and inertial scrolling — trigger: a sitting judging scroll unreadable without a cue.
+- Gallery scene and goldens — owed (Status).

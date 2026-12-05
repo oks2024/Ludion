@@ -1042,6 +1042,8 @@ fn extract_inner(
         rate: sim_now.rate(),
         anchor_views: Default::default(),
         anchor_record: blend.is_some().then(Default::default),
+        fonts: Some(&fonts),
+        locale,
     };
     let mut groups = ui::group::UiGroups::default();
     let mut view_table = crate::secondary_view::extract_views(

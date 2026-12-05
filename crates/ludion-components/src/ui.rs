@@ -666,6 +666,168 @@ impl SemanticValidate for UiGroup {
     }
 }
 
+/// Arranges the direct children of the [`UiGroup`] on the same entity in a column, a row or a grid.
+/// Slots pack from the top-left of the group box inset by `padding`, `gap` apart; a child resolves
+/// inside its slot as it would inside a group box, so its own anchor aligns it there. `fit` sizes the
+/// group to its content on the chosen axes, and `scroll` offsets the slots along the scroll axis (x
+/// for `row`, y for `column` and `grid`); the group's `clip` cuts the overflow. Without a `UiGroup`
+/// on the entity it has no effect (`L1617`). Extract and `ui_hit` place the group's children by it
+/// every frame, so what draws and what hits share one slot.
+///
+/// ```yaml
+/// components:
+///   UiGroup: { anchor: top_left, offset: [24, 24], size: [400, 400], clip: rect }
+///   UiLayout: { direction: grid, columns: 6, gap: 8, padding: 12, fit: both }
+/// ```
+///
+/// ```
+/// use ludion_components::{UiLayout, UiLayoutDirection};
+///
+/// let layout: UiLayout = serde_json::from_value(serde_json::json!({})).unwrap();
+/// assert_eq!(layout, UiLayout::default());
+/// assert_eq!(layout.direction, UiLayoutDirection::Column);
+/// assert_eq!(layout.columns, 1);
+/// ```
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+pub struct UiLayout {
+    /// How slots are arranged (default `column`).
+    #[serde(default)]
+    pub direction: UiLayoutDirection,
+    /// Cells per row of a `grid`, at least 1 (default `1`); ignored by `row` and `column`.
+    #[serde(default = "crate::one_u32", skip_serializing_if = "crate::is_one_u32")]
+    pub columns: u32,
+    /// Canvas units between neighbouring slots on both axes, finite and `>= 0` (default `0`).
+    #[serde(default)]
+    pub gap: f32,
+    /// Uniform inset of the group box before the first slot, finite and `>= 0` (default `0`).
+    #[serde(default)]
+    pub padding: f32,
+    /// The axes on which the group's size becomes content + 2 × `padding`, replacing
+    /// `UiGroup.size` there (default `none`).
+    #[serde(default, skip_serializing_if = "UiLayoutFit::is_none")]
+    pub fit: UiLayoutFit,
+    /// Canvas units the slots move back along the scroll axis, clamped to
+    /// `[0, max(0, content − inner)]` when applied (default `0`).
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub scroll: f32,
+}
+
+/// The place of a laid-out child among its [`UiLayout`] siblings: lower `order` takes an earlier
+/// slot, and equal orders (an absent `UiSlot` counts as `0`) fall back to ascending entity id.
+/// Outside a laid-out group it has no effect.
+///
+/// ```yaml
+/// components:
+///   UiSlot: { order: 3 }
+/// ```
+///
+/// ```
+/// use ludion_components::UiSlot;
+///
+/// let slot: UiSlot = serde_json::from_value(serde_json::json!({})).unwrap();
+/// assert_eq!(slot.order, 0);
+/// ```
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UiSlot {
+    /// Sort key among the group's children, negative allowed (default `0`).
+    #[serde(default)]
+    pub order: i32,
+}
+
+/// The arrangement of a [`UiLayout`]'s slots.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum UiLayoutDirection {
+    /// Left to right; each slot spans the inner height and the child's width.
+    Row,
+    /// Top to bottom; each slot spans the inner width and the child's height.
+    #[default]
+    Column,
+    /// Uniform cells of the largest child width × height, filled row-major `columns` wide.
+    Grid,
+}
+
+/// The axes on which a [`UiLayout`] sizes its group to the content.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum UiLayoutFit {
+    /// The group keeps `UiGroup.size` on both axes.
+    #[default]
+    None,
+    /// The width follows the content.
+    Width,
+    /// The height follows the content.
+    Height,
+    /// Both axes follow the content.
+    Both,
+}
+
+impl UiLayoutFit {
+    /// Whether this is [`UiLayoutFit::None`].
+    pub fn is_none(&self) -> bool {
+        matches!(self, UiLayoutFit::None)
+    }
+
+    /// Whether the width follows the content.
+    pub fn fits_x(&self) -> bool {
+        matches!(self, UiLayoutFit::Width | UiLayoutFit::Both)
+    }
+
+    /// Whether the height follows the content.
+    pub fn fits_y(&self) -> bool {
+        matches!(self, UiLayoutFit::Height | UiLayoutFit::Both)
+    }
+}
+
+impl Default for UiLayout {
+    fn default() -> Self {
+        UiLayout {
+            direction: UiLayoutDirection::Column,
+            columns: 1,
+            gap: 0.0,
+            padding: 0.0,
+            fit: UiLayoutFit::None,
+            scroll: 0.0,
+        }
+    }
+}
+
+impl SemanticValidate for UiLayout {
+    /// Rejects a `gap` or `padding` that is non-finite or negative, a non-finite `scroll`, and
+    /// `columns: 0` on a `grid` (`L1623`, `/gap`, `/padding`, `/scroll`, `/columns`).
+    fn validate_semantics(value: &Value) -> Vec<Diagnostic> {
+        let mut out = Vec::new();
+        let mut reject = |pointer: &str, what: &str| {
+            out.push(
+                Diagnostic::new(code::UI_LAYOUT_INVALID, what.to_string())
+                    .with_path(pointer)
+                    .with_help("fix the field; `ludion explain L1623`"),
+            );
+        };
+        let number = |field: &str| value.get(field).and_then(Value::as_f64).map(engine_number);
+        for field in ["gap", "padding"] {
+            if let Some(extent) = number(field)
+                && !(extent.is_finite() && extent >= 0.0)
+            {
+                reject(
+                    &format!("/{field}"),
+                    &format!("the `UiLayout` {field} must be finite and at least 0"),
+                );
+            }
+        }
+        if let Some(scroll) = number("scroll")
+            && !scroll.is_finite()
+        {
+            reject("/scroll", "the `UiLayout` scroll must be finite");
+        }
+        let grid = value.get("direction").and_then(Value::as_str) == Some("grid");
+        if grid && value.get("columns").and_then(Value::as_u64) == Some(0) {
+            reject("/columns", "a `UiLayout` grid needs at least 1 column");
+        }
+        out
+    }
+}
+
 /// An outline drawn under the glyphs of a [`UiText`](crate::UiText) or [`UiList`]. A `width` of `0`,
 /// or a `color` alpha of `0`, draws nothing.
 ///
@@ -1184,6 +1346,56 @@ mod tests {
         }
         let ok = json!({ "clip": { "rounded_rect": { "corner_radius": 0.0 } } });
         assert!(UiGroup::validate_semantics(&ok).is_empty());
+    }
+
+    #[test]
+    fn layout_round_trips_and_skips_defaults() {
+        let empty: UiLayout = serde_json::from_value(json!({})).unwrap();
+        assert_eq!(empty, UiLayout::default());
+        assert_eq!(
+            serde_json::to_value(&empty).unwrap(),
+            json!({ "direction": "column", "gap": 0.0, "padding": 0.0 })
+        );
+        let full = json!({
+            "direction": "grid", "columns": 6, "gap": 8.0, "padding": 12.0,
+            "fit": "both", "scroll": 40.0
+        });
+        let parsed: UiLayout = serde_json::from_value(full.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&parsed).unwrap(), full);
+        assert!(UiLayout::validate_semantics(&full).is_empty());
+        assert!(UiLayout::validate_semantics(&json!({})).is_empty());
+    }
+
+    #[test]
+    fn layout_gap_and_padding_are_l1623() {
+        for field in ["gap", "padding"] {
+            for bad in [json!(-1.0), json!(1e300)] {
+                let value = json!({ field: bad });
+                let out = UiLayout::validate_semantics(&value);
+                assert_eq!(pointers(&out, "L1623"), [format!("/{field}")], "{value}");
+            }
+            assert!(UiLayout::validate_semantics(&json!({ field: 0.0 })).is_empty());
+        }
+    }
+
+    #[test]
+    fn layout_non_finite_scroll_is_l1623() {
+        let out = UiLayout::validate_semantics(&json!({ "scroll": 1e300 }));
+        assert_eq!(pointers(&out, "L1623"), ["/scroll"]);
+        assert!(UiLayout::validate_semantics(&json!({ "scroll": -50.0 })).is_empty());
+    }
+
+    #[test]
+    fn layout_zero_columns_is_l1623_only_on_a_grid() {
+        let out = UiLayout::validate_semantics(&json!({ "direction": "grid", "columns": 0 }));
+        assert_eq!(pointers(&out, "L1623"), ["/columns"]);
+        for value in [
+            json!({ "columns": 0 }),
+            json!({ "direction": "column", "columns": 0 }),
+            json!({ "direction": "row", "columns": 0 }),
+        ] {
+            assert!(UiLayout::validate_semantics(&value).is_empty(), "{value}");
+        }
     }
 
     #[test]

@@ -12702,6 +12702,93 @@
       }
     }
   },
+  "UiLayout": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "UiLayout",
+    "description": "Arranges the direct children of the [`UiGroup`] on the same entity in a column, a row or a grid.\nSlots pack from the top-left of the group box inset by `padding`, `gap` apart; a child resolves\ninside its slot as it would inside a group box, so its own anchor aligns it there. `fit` sizes the\ngroup to its content on the chosen axes, and `scroll` offsets the slots along the scroll axis (x\nfor `row`, y for `column` and `grid`); the group's `clip` cuts the overflow. Without a `UiGroup`\non the entity it has no effect (`L1617`). Extract and `ui_hit` place the group's children by it\nevery frame, so what draws and what hits share one slot.\n\n```yaml\ncomponents:\n  UiGroup: { anchor: top_left, offset: [24, 24], size: [400, 400], clip: rect }\n  UiLayout: { direction: grid, columns: 6, gap: 8, padding: 12, fit: both }\n```\n\n```\nuse ludion_components::{UiLayout, UiLayoutDirection};\n\nlet layout: UiLayout = serde_json::from_value(serde_json::json!({})).unwrap();\nassert_eq!(layout, UiLayout::default());\nassert_eq!(layout.direction, UiLayoutDirection::Column);\nassert_eq!(layout.columns, 1);\n```",
+    "type": "object",
+    "properties": {
+      "direction": {
+        "description": "How slots are arranged (default `column`).",
+        "$ref": "#/$defs/UiLayoutDirection",
+        "default": "column"
+      },
+      "columns": {
+        "description": "Cells per row of a `grid`, at least 1 (default `1`); ignored by `row` and `column`.",
+        "type": "integer",
+        "format": "uint32",
+        "minimum": 0
+      },
+      "gap": {
+        "description": "Canvas units between neighbouring slots on both axes, finite and `>= 0` (default `0`).",
+        "type": "number",
+        "format": "float",
+        "default": 0.0
+      },
+      "padding": {
+        "description": "Uniform inset of the group box before the first slot, finite and `>= 0` (default `0`).",
+        "type": "number",
+        "format": "float",
+        "default": 0.0
+      },
+      "fit": {
+        "description": "The axes on which the group's size becomes content + 2 × `padding`, replacing\n`UiGroup.size` there (default `none`).",
+        "$ref": "#/$defs/UiLayoutFit"
+      },
+      "scroll": {
+        "description": "Canvas units the slots move back along the scroll axis, clamped to\n`[0, max(0, content − inner)]` when applied (default `0`).",
+        "type": "number",
+        "format": "float"
+      }
+    },
+    "$defs": {
+      "UiLayoutDirection": {
+        "description": "The arrangement of a [`UiLayout`]'s slots.",
+        "oneOf": [
+          {
+            "description": "Left to right; each slot spans the inner height and the child's width.",
+            "type": "string",
+            "const": "row"
+          },
+          {
+            "description": "Top to bottom; each slot spans the inner width and the child's height.",
+            "type": "string",
+            "const": "column"
+          },
+          {
+            "description": "Uniform cells of the largest child width × height, filled row-major `columns` wide.",
+            "type": "string",
+            "const": "grid"
+          }
+        ]
+      },
+      "UiLayoutFit": {
+        "description": "The axes on which a [`UiLayout`] sizes its group to the content.",
+        "oneOf": [
+          {
+            "description": "The group keeps `UiGroup.size` on both axes.",
+            "type": "string",
+            "const": "none"
+          },
+          {
+            "description": "The width follows the content.",
+            "type": "string",
+            "const": "width"
+          },
+          {
+            "description": "The height follows the content.",
+            "type": "string",
+            "const": "height"
+          },
+          {
+            "description": "Both axes follow the content.",
+            "type": "string",
+            "const": "both"
+          }
+        ]
+      }
+    }
+  },
   "UiList": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "UiList",
@@ -14212,6 +14299,20 @@
           "on",
           "off"
         ]
+      }
+    }
+  },
+  "UiSlot": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "UiSlot",
+    "description": "The place of a laid-out child among its [`UiLayout`] siblings: lower `order` takes an earlier\nslot, and equal orders (an absent `UiSlot` counts as `0`) fall back to ascending entity id.\nOutside a laid-out group it has no effect.\n\n```yaml\ncomponents:\n  UiSlot: { order: 3 }\n```\n\n```\nuse ludion_components::UiSlot;\n\nlet slot: UiSlot = serde_json::from_value(serde_json::json!({})).unwrap();\nassert_eq!(slot.order, 0);\n```",
+    "type": "object",
+    "properties": {
+      "order": {
+        "description": "Sort key among the group's children, negative allowed (default `0`).",
+        "type": "integer",
+        "format": "int32",
+        "default": 0
       }
     }
   },

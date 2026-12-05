@@ -37,6 +37,8 @@ pub(crate) mod dash;
 pub(crate) mod group;
 pub(crate) mod hit;
 pub mod hud;
+pub(crate) mod layout;
+pub(crate) mod layout_draw;
 pub(crate) mod polygon;
 pub(crate) mod radial;
 pub(crate) mod shape;
@@ -46,6 +48,7 @@ use std::borrow::Cow;
 use std::ops::Range;
 
 pub use hit::ui_hit;
+pub use layout::{UiLayoutResult, ui_layout};
 pub use ludion_components::ui::UiNav;
 pub use radial::{RadialItemLayout, RadialLayout, radial_hit, radial_layout};
 pub use shape::ui_shape_hit;
@@ -298,6 +301,11 @@ fn joined_lines(laid: &TextLayout<'_>) -> String {
         .map(|i| laid.line_text(i))
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// The canvas-unit extent of the block a `UiText` draws: the same `layout()` as [`ui_text_block`].
+pub(crate) fn ui_text_extent(face: &FontFace, text: &UiText) -> [f32; 2] {
+    layout(face, text.shown(), text.size, text.wrap_width).extent()
 }
 
 /// The one layout a `UiText` draws: wrapped to `wrap_width`, its block anchored and resolved to pixels.

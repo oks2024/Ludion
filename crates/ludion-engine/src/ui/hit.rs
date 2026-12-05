@@ -16,7 +16,7 @@ use super::group::{UiGroups, clip_contains, cos_sin};
 use super::hud::{self, Grouping, HudElement, HudFrame, UiEntry};
 use super::shape::path_contains;
 use super::shape::{shape_contains, shape_instances};
-use super::{FontFace, radial_hit, radial_layout, ui_list_draw, ui_text_draw};
+use super::{radial_hit, radial_layout, ui_list_draw, ui_text_draw};
 use crate::components::{Anchor, UiList, UiRadial, UiRect, UiShape, UiText};
 use crate::fonts::FontLibrary;
 use crate::hierarchy::WorldAffines;
@@ -75,6 +75,10 @@ pub fn ui_hit(
     let game_now = world
         .resource::<GameClock>()
         .map_or_else(|| GameTime::from(now), |clock| clock.game_instant(now));
+    let fonts = world.resource::<FontLibrary>();
+    let locale = fonts
+        .filter(|library| library.has_locale_overrides())
+        .map(|_| crate::localization::active_locale(world));
     let frame = HudFrame {
         world,
         view: camera.view,
@@ -85,12 +89,10 @@ pub fn ui_hit(
         rate: now.rate(),
         anchor_views: Default::default(),
         anchor_record: None,
+        fonts,
+        locale: locale.as_deref(),
     };
-    let fonts = world.resource::<FontLibrary>();
-    let locale = fonts
-        .filter(|library| library.has_locale_overrides())
-        .map(|_| crate::localization::active_locale(world));
-    let face = |name: Option<&str>| face_of(fonts, name, locale.as_deref());
+    let face = |name: Option<&str>| hud::face_of(fonts, name, locale.as_deref());
     let mut probe = Probe {
         frame,
         entity,
@@ -229,17 +231,6 @@ pub fn ui_hit(
         }
     }
     false
-}
-
-fn face_of<'a>(
-    fonts: Option<&'a FontLibrary>,
-    name: Option<&str>,
-    locale: Option<&str>,
-) -> &'a FontFace {
-    match fonts {
-        Some(library) => library.face(name, locale),
-        None => FontFace::embedded(),
-    }
 }
 
 /// `pivot + R(−radians)(p − pivot)`; `p` itself for an unrotated instance.

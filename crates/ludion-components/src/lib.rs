@@ -134,8 +134,8 @@ pub use target_assist::{
 };
 pub use ui::{
     TextOutline, TextShadow, UiAnchorBehind, UiAnchorShow, UiClipShape, UiClock, UiEase, UiGroup,
-    UiNav, UiSlice, UiSliceCenter, UiTween, UiTweenField, UiTweenRepeat, UiTweenTrack,
-    UiWorldAnchor,
+    UiLayout, UiLayoutDirection, UiLayoutFit, UiNav, UiSlice, UiSliceCenter, UiSlot, UiTween,
+    UiTweenField, UiTweenRepeat, UiTweenTrack, UiWorldAnchor,
 };
 pub use ui_shape::{UiDash, UiLineCap, UiLineJoin, UiShape, UiShapeType, UiStroke};
 
@@ -7446,6 +7446,12 @@ pub fn builtin_registry() -> Registry {
     registry
         .register::<MeleeSwingState>("MeleeSwingState")
         .expect("unique");
+    // A layout over a `UiGroup`'s direct children, appended after `MeleeSwingState`: read by extract.
+    registry
+        .register_validated::<UiLayout>("UiLayout")
+        .expect("unique");
+    // A laid-out child's slot order, appended after `UiLayout`: read by extract and `ui_hit`.
+    registry.register::<UiSlot>("UiSlot").expect("unique");
     // Read only by a sim system: physics, path_follow, camera_rig, pose_blend.
     for name in SIM_ONLY_COMPONENTS {
         registry.mark_sim_only(name).expect("registered above");
@@ -8014,12 +8020,14 @@ mod tests {
                 "RainOccluder",
                 "MeleeSwing",
                 "MeleeSwingState",
+                "UiLayout",
+                "UiSlot",
             ]
         );
         assert_eq!(
             registry.len(),
-            99,
-            "appending `MeleeSwing` and `MeleeSwingState` grows the registry to 99"
+            101,
+            "appending `UiSlot` grows the registry to 101"
         );
     }
 

@@ -2110,7 +2110,7 @@ pub mod code {
     pub const UI_GROUP_CYCLE: DiagnosticCode = DiagnosticCode::new("L1615");
     /// `L1616` — a `group` chain is deeper than the limit.
     pub const UI_GROUP_TOO_DEEP: DiagnosticCode = DiagnosticCode::new("L1616");
-    /// `L1617` — a `group`, `fill_group` or `fill` combination that has no effect.
+    /// `L1617` — a `group`, `fill_group` or `fill` combination that has no effect, or a `UiLayout` without a `UiGroup`.
     pub const UI_GROUP_IGNORED: DiagnosticCode = DiagnosticCode::new("L1617");
     /// `L1618` — a `UiText` or `UiList` `outline` has a non-finite or negative width, or a non-finite colour.
     pub const UI_TEXT_OUTLINE_INVALID: DiagnosticCode = DiagnosticCode::new("L1618");
@@ -2122,6 +2122,8 @@ pub mod code {
     pub const UI_SHAPE_INVALID: DiagnosticCode = DiagnosticCode::new("L1621");
     /// `L1622` — a `UiText` or `UiList` `shadow` has a non-finite offset or colour, or a softness that is non-finite or outside `[0, 1]`.
     pub const UI_TEXT_SHADOW_INVALID: DiagnosticCode = DiagnosticCode::new("L1622");
+    /// `L1623` — a `UiLayout` has a non-finite or negative `gap` or `padding`, a non-finite `scroll`, or `columns: 0` on a grid.
+    pub const UI_LAYOUT_INVALID: DiagnosticCode = DiagnosticCode::new("L1623");
     /// `L2302` — a UI element's `group` could not be resolved; drawn ungrouped.
     pub const UI_GROUP_UNRESOLVED: DiagnosticCode = DiagnosticCode::new("L2302");
     /// `L2303` — more than two clipping groups in a UI element's chain; the outer ones are dropped.
@@ -10592,9 +10594,11 @@ Fix: flatten the nesting to 8 groups or fewer.",
         explanation: "\
 A `UiRect` has `fill_group: true` without a `group` (pointer
 `/entities/{i}/components/UiRect/fill_group`), or has `fill: true` beside `group` or `fill_group`
-(`fill` wins and the group fields are ignored).
+(`fill` wins and the group fields are ignored). A `UiLayout` on an entity without a `UiGroup` has no
+effect (pointer `/entities/{i}/components/UiLayout`).
 
-Fix: set `group`, or drop `fill_group`; keep either `fill` or the group fields.",
+Fix: set `group`, or drop `fill_group`; keep either `fill` or the group fields; add a `UiGroup` beside a
+`UiLayout`, or remove the `UiLayout`.",
     },
     CodeEntry {
         code: code::UI_TEXT_OUTLINE_INVALID,
@@ -10659,6 +10663,19 @@ A scene with one is refused.
 
 Fix: give `offset` finite canvas units, `color` finite linear straight RGBA, and `softness` a value from
 0 (hard) to 1 (the widest blur the face's field allows).",
+    },
+    CodeEntry {
+        code: code::UI_LAYOUT_INVALID,
+        severity: Severity::Error,
+        title: "a UiLayout is invalid",
+        explanation: "\
+A `UiLayout` has a `gap` or `padding` that is not finite or is below 0 (pointer
+`/entities/{i}/components/UiLayout/gap`, `.../UiLayout/padding`), a `scroll` that is not finite
+(`.../UiLayout/scroll`), or `columns: 0` with `direction: grid` (`.../UiLayout/columns`). A scene with
+one is refused.
+
+Fix: give `gap` and `padding` finite canvas units of 0 or more, `scroll` a finite value (it is clamped to
+the content when applied), and a grid at least 1 column.",
     },
     CodeEntry {
         code: code::UI_GROUP_UNRESOLVED,
@@ -15477,6 +15494,7 @@ mod tests {
         code::UI_ROTATION_INVALID,
         code::UI_SHAPE_INVALID,
         code::UI_TEXT_SHADOW_INVALID,
+        code::UI_LAYOUT_INVALID,
         code::UI_GROUP_UNRESOLVED,
         code::UI_CLIP_NESTING,
         code::UI_TEXT_OUTLINE_CLAMPED,

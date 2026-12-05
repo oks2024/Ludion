@@ -29,7 +29,9 @@ use super::{
     place_world_anchor, place_world_anchor_in, sub_uv, ui_tween_sample,
 };
 use crate::components::{Anchor, UiList, UiRect, UiShape, UiShapeType, UiText};
+use crate::fonts::FontLibrary;
 use crate::hierarchy::WorldAffines;
+use ludion_font::FontFace;
 
 /// One `(order, entity, instance)` row of `extract`'s UI list, before the final sort.
 pub(crate) type UiEntry = (i32, EntityId, UiInstance);
@@ -51,6 +53,11 @@ pub(crate) struct HudFrame<'w> {
     pub anchor_views: BTreeMap<EntityId, AnchorView>,
     /// Filled while resolving anchors when the extract collects blend data; `None` otherwise.
     pub anchor_record: Option<std::cell::RefCell<AnchorRecord>>,
+    /// The library text draws with (`None`: the embedded face), so a layout measures text with the
+    /// face it is drawn in.
+    pub fonts: Option<&'w FontLibrary>,
+    /// The locale `fonts` resolves faces under.
+    pub locale: Option<&'w str>,
 }
 
 /// The side table [`BlendData::ui`](ludion_renderer::BlendData::ui) and `ui_anchors` come from: which
@@ -125,7 +132,11 @@ pub(crate) fn anchor_views(
             && !rect.fill_group
             && let Some(xf) = groups.resolve(frame, poses, group, &mut scratch)
         {
-            let delta = group_delta(rect.anchor, xf.box_px, frame.viewport);
+            let delta = group_delta(
+                rect.anchor,
+                groups.child_box(group, id, &xf),
+                frame.viewport,
+            );
             box_px[0] += delta[0];
             box_px[1] += delta[1];
         }
@@ -662,11 +673,13 @@ pub(crate) fn post(
     let authored_rotation = grouping.rotation_deg;
     let group_xf = resolve_grouping(frame, poses, id, element, &mut grouping);
     if let Some((xf, in_box)) = &group_xf {
-        if !xf.visible {
+        let group = grouping.group.expect("a resolved grouping names its group");
+        if !xf.visible || grouping.groups.culled(group, id) {
             return entries.truncate(start);
         }
         if !in_box {
-            let delta = group_delta(anchor, xf.box_px, frame.viewport);
+            let slot = grouping.groups.child_box(group, id, xf);
+            let delta = group_delta(anchor, slot, frame.viewport);
             transform_instances(&mut entries[start..], [0.0, 0.0], 1.0, delta);
         }
     }
@@ -1029,6 +1042,19 @@ fn placement(
     Some((placed, alpha, record))
 }
 
+/// The face an element's `font` names: the world's `FontLibrary` under `locale`, else the embedded
+/// face.
+pub(crate) fn face_of<'a>(
+    fonts: Option<&'a FontLibrary>,
+    name: Option<&str>,
+    locale: Option<&str>,
+) -> &'a FontFace {
+    match fonts {
+        Some(library) => library.face(name, locale),
+        None => FontFace::embedded(),
+    }
+}
+
 /// The pixel box a rect resolves to, before `post`: its canvas rect, or the group's box for a
 /// `fill_group` rect (a group that cannot resolve leaves the canvas rect, and `post` reports it).
 pub(crate) fn rect_box(
@@ -1318,6 +1344,8 @@ mod tests {
             rate: TickRate::DEFAULT,
             anchor_views: Default::default(),
             anchor_record: None,
+            fonts: None,
+            locale: None,
         };
         let mut rows = vec![rect(100.0, 100.0, 40.0, 20.0)];
         let (mut groups, mut degraded) = (UiGroups::default(), Vec::new());
@@ -1493,6 +1521,8 @@ mod tests {
             rate: TickRate::DEFAULT,
             anchor_views: Default::default(),
             anchor_record: None,
+            fonts: None,
+            locale: None,
         };
         let mut rows = vec![shape_row([300.0, 200.0])];
         let (mut groups, mut degraded) = (UiGroups::default(), Vec::new());
@@ -1551,6 +1581,8 @@ mod tests {
             rate: TickRate::DEFAULT,
             anchor_views: Default::default(),
             anchor_record: None,
+            fonts: None,
+            locale: None,
         };
         let (mut entries, mut degraded) = (Vec::new(), Vec::new());
         emit_rect(

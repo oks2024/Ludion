@@ -320,14 +320,14 @@ here may be justified by an editor need, and no editor-private surface appears i
 
 - **Widget tree / layout engine (flex, grid, nesting)** — trigger: a screen provably not one vertical
   stack *and* not expressible as several anchored lists (an inventory grid; a loadout pick if it
-  must read as three side-by-side cards).
+  must read as three side-by-side cards). Trigger fired, see `Plan/ui-panels.md`.
 - **Per-item rich content (icons, portraits, sub-rects)** — trigger: content whose meaning is lost as
   text. Until then: a separate anchored `UiRect` driven from `selected`.
 - **Engine-side focus across several live lists** (tab order, focus stack) — trigger: one screen with
-  two simultaneously navigable lists.
+  two simultaneously navigable lists. Trigger fired, see `Plan/ui-panels.md`.
 - **Action mapping / rebindable menu keys** — resolved by `UiNav::from_actions`; see `Plan/input-actions.md`.
 - **Analog-stick navigation** (needs a repeat latch, i.e. hidden state) — trigger: a sitting judging
-  d-pad-only navigation wrong.
+  d-pad-only navigation wrong. Trigger fired, see `Plan/ui-panels.md`.
 - **Nine-slice / theming / UI animation** — `UiRect.texture` already stretches; trigger: authored
   frame art that visibly breaks when stretched, or a screen whose reveal must animate. Trigger fired, see `Plan/ui-hud.md`.
 - **Clipping / scissor rects** — Wave 2's window is index-based; trigger: content that must be cut
@@ -335,7 +335,7 @@ here may be justified by an editor need, and no editor-private surface appears i
 - **Proportional or larger fonts** — the 8×8 uppercase atlas stays the one text surface engine-wide;
   trigger unchanged.
 - **Input routing / a UI event queue** — the game reads a return value; trigger: three or more
-  distinct widget kinds needing dispatch, which this plan is designed never to reach.
+  distinct widget kinds needing dispatch, which this plan is designed never to reach. Trigger fired, see `Plan/ui-panels.md`.
 
 ## Risks / open questions
 

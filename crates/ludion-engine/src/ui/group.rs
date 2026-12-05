@@ -8,7 +8,7 @@
 
 use std::collections::BTreeMap;
 
-use ludion_components::ui::{UiClipShape, UiGroup, UiWorldAnchor};
+use ludion_components::ui::{UiClipShape, UiGroup, UiLayout, UiWorldAnchor};
 use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
 use ludion_core::ids::EntityId;
@@ -17,7 +17,9 @@ use ludion_renderer::{UiClip, UiClipBox};
 use ludion_scene::Scene;
 
 use super::hud::{HudFrame, pre_group, world_anchor_delta};
-use super::{canvas_anchor_px, group_delta, pixel_scale, resolve_ui_rect};
+use super::layout::UiLayoutResult;
+use super::layout_draw::LayoutMemo;
+use super::{canvas_anchor_px, group_delta, pixel_scale, resolve_ui_rect, ui_layout};
 use crate::hierarchy::WorldAffines;
 
 /// The most groups one element may sit inside.
@@ -62,11 +64,13 @@ pub(crate) struct GroupXf {
 }
 
 /// One extract's memo of resolved groups (`None`: not a live, acyclic `UiGroup` chain within the
-/// depth limit).
+/// depth limit), and the slots of laid-out children (`Plan/ui-panels.md` L3–L6).
 #[derive(Default)]
 pub(crate) struct UiGroups {
     memo: BTreeMap<EntityId, Option<GroupXf>>,
     chain: Vec<EntityId>,
+    /// Built on the first group carrying a `UiLayout`; `None` keeps every child on the group box.
+    layouts: Option<LayoutMemo>,
 }
 
 impl UiGroups {
@@ -113,14 +117,88 @@ impl UiGroups {
             return None;
         }
         let mut parent = base;
+        let layouts_on = frame.world.component_count::<UiLayout>() > 0;
         for at in std::mem::take(&mut self.chain).into_iter().rev() {
             let group = group_of(frame.world, at).expect("walked above");
-            let xf = compose(frame, poses, at, group, parent, degraded);
+            let slot = group.group.map(|outer| (outer, at));
+            let place = Place {
+                slot: slot.and_then(|key| self.layouts.as_ref()?.slots.get(&key).copied()),
+                culled: slot.is_some_and(|key| {
+                    self.layouts
+                        .as_ref()
+                        .is_some_and(|m| m.culled.contains(&key))
+                }),
+            };
+            let own = if layouts_on {
+                frame.world.get::<UiLayout>(at).ok().flatten()
+            } else {
+                None
+            };
+            let children = own.map(|layout| {
+                let memo = self
+                    .layouts
+                    .get_or_insert_with(|| LayoutMemo::new(frame.world));
+                (layout, memo.child_sizes(frame, at))
+            });
+            let sizes: Vec<[f32; 2]> = children
+                .iter()
+                .flat_map(|(_, children)| children.iter().map(|(_, size)| *size))
+                .collect();
+            let laid = children
+                .as_ref()
+                .map(|(layout, _)| (*layout, sizes.as_slice()));
+            let (xf, result) = compose(frame, poses, at, group, parent, place, laid, degraded);
+            if let (Some(result), Some((_, children)), Some(memo)) =
+                (result, &children, self.layouts.as_mut())
+            {
+                let ps = pixel_scale(frame.viewport);
+                let clips = group.clip != UiClipShape::None;
+                for ((child, _), (s, shown)) in children
+                    .iter()
+                    .zip(result.slots.iter().zip(&result.in_view))
+                {
+                    let slot_px = [
+                        xf.box_px[0] + s[0] * ps,
+                        xf.box_px[1] + s[1] * ps,
+                        s[2] * ps,
+                        s[3] * ps,
+                    ];
+                    memo.slots.insert((at, *child), slot_px);
+                    if clips && !shown {
+                        memo.culled.insert((at, *child));
+                    }
+                }
+            }
             self.memo.insert(at, Some(xf));
             parent = Some(xf);
         }
         parent
     }
+
+    /// The box `child` resolves against inside `group`: its slot when `group` lays it out, else the
+    /// group's box.
+    pub(crate) fn child_box(&self, group: EntityId, child: EntityId, xf: &GroupXf) -> [f32; 4] {
+        self.layouts
+            .as_ref()
+            .and_then(|memo| memo.slots.get(&(group, child)).copied())
+            .unwrap_or(xf.box_px)
+    }
+
+    /// Whether `group` clips and lays `child` out in a slot outside its box, so it neither draws nor
+    /// hits.
+    pub(crate) fn culled(&self, group: EntityId, child: EntityId) -> bool {
+        self.layouts
+            .as_ref()
+            .is_some_and(|memo| memo.culled.contains(&(group, child)))
+    }
+}
+
+/// Where a nested group sits in its parent: the slot box when the parent lays it out, and whether
+/// the parent's clip culls that slot.
+#[derive(Clone, Copy, Default)]
+struct Place {
+    slot: Option<[f32; 4]>,
+    culled: bool,
 }
 
 fn group_of(world: &World, id: EntityId) -> Option<&UiGroup> {
@@ -131,23 +209,43 @@ fn group_of(world: &World, id: EntityId) -> Option<&UiGroup> {
     }
 }
 
+/// Composes group `id` onto `parent`. With `laid` (its `UiLayout` and its children's sizes) a
+/// fitted axis takes the content size, and the layout comes back for the caller to place slots.
+#[allow(clippy::too_many_arguments)]
 fn compose(
     frame: &HudFrame<'_>,
     poses: &mut WorldAffines,
     id: EntityId,
     group: &UiGroup,
     parent: Option<GroupXf>,
+    place: Place,
+    laid: Option<(&UiLayout, &[[f32; 2]])>,
     degraded: &mut Vec<(String, Diagnostic)>,
-) -> GroupXf {
+) -> (GroupXf, Option<UiLayoutResult>) {
     let motion = pre_group(frame, id, group, degraded);
-    let mut box_px = resolve_ui_rect(group.anchor, motion.offset, motion.size, frame.viewport);
+    let mut size = motion.size;
+    let result = laid.map(|(layout, sizes)| {
+        let result = ui_layout(layout, motion.size, sizes);
+        if layout.fit.fits_x() {
+            size[0] = result.size[0];
+        }
+        if layout.fit.fits_y() {
+            size[1] = result.size[1];
+        }
+        result
+    });
+    let mut box_px = resolve_ui_rect(group.anchor, motion.offset, size, frame.viewport);
     if let Some(outer) = &parent {
-        let delta = group_delta(group.anchor, outer.box_px, frame.viewport);
+        let delta = group_delta(
+            group.anchor,
+            place.slot.unwrap_or(outer.box_px),
+            frame.viewport,
+        );
         box_px[0] += delta[0];
         box_px[1] += delta[1];
     }
     let mut opacity = motion.opacity;
-    let mut visible = group.visible;
+    let mut visible = group.visible && !place.culled;
     let mut anchor_scale = 1.0;
     let mut anchor_turn_deg = 0.0;
     let mut anchored = None;
@@ -246,7 +344,7 @@ fn compose(
         composed_offset,
         degraded,
     );
-    GroupXf {
+    let xf = GroupXf {
         box_px,
         scale: composed_scale,
         rotation: composed_rotation,
@@ -256,7 +354,8 @@ fn compose(
         depth: outer.depth + 1,
         clip,
         anchor: anchored.or(outer.anchor),
-    }
+    };
+    (xf, result)
 }
 
 /// The clip a group gives its descendants: its own box (under its composed affine) in front of the
@@ -497,6 +596,8 @@ mod tests {
             rate: TickRate::DEFAULT,
             anchor_views: Default::default(),
             anchor_record: None,
+            fonts: None,
+            locale: None,
         }
     }
 

@@ -58,5 +58,6 @@ components:
 ## See also
 
 - `ludion docs screen-ui` — the canvas, anchors and `order`.
+- `ludion docs ui-layout` — a group that places its children in a column, row or grid.
 - `ludion docs ui-tweens`, `ludion docs ui-world-anchor` — HUD motion.
 - `crates/ludion/examples/ui_groups.rs` — a radar group with a pop-in tween.

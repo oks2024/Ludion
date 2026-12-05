@@ -118,11 +118,11 @@
 
 pub use ludion_core::math::*;
 pub use ludion_engine::ui::{
-    FontFace, NineSlice, RadialItemLayout, RadialLayout, WorldAnchorPlacement, canvas_anchor_px,
-    group_delta, list_hit, measure_ui_list, measure_ui_text, nine_slice, place_world_anchor,
-    place_world_anchor_in, radial_hit, radial_layout, resolve_ui_list, resolve_ui_rect,
-    resolve_ui_rect_of, resolve_ui_text, sub_uv, ui_hit, ui_list_window, ui_point_in,
-    ui_rect_corners, ui_shape_hit, ui_tween_sample, wrap_ui_text,
+    FontFace, NineSlice, RadialItemLayout, RadialLayout, UiLayoutResult, WorldAnchorPlacement,
+    canvas_anchor_px, group_delta, list_hit, measure_ui_list, measure_ui_text, nine_slice,
+    place_world_anchor, place_world_anchor_in, radial_hit, radial_layout, resolve_ui_list,
+    resolve_ui_rect, resolve_ui_rect_of, resolve_ui_text, sub_uv, ui_hit, ui_layout,
+    ui_list_window, ui_point_in, ui_rect_corners, ui_shape_hit, ui_tween_sample, wrap_ui_text,
 };
 pub use ludion_engine::{ModelCamera, ModelView, fit_distance_for_aspect, model_camera};
 
