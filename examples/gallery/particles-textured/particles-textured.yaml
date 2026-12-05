@@ -1,0 +1,137 @@
+# Feature: textured, flipbooked, soft particles. Two endless emitters, each in steady state at frame
+# 0, sample their own sheet (sheets/*.png: straight alpha, the texel alpha is coverage). Dust motes
+# drift low over the ground on a 4x2 `loop` sheet at 6 fps, so each mote's grain cycles as it ages,
+# and `soft` fades them where they meet the floor instead of cutting a hard line. A smoke column
+# plays a 4x4 sheet once over each puff's life (`life`, no fps): puffs grow and thin as they rise,
+# also soft against the ground. Look for: grain cycling, dust fading into the ground, smoke puffs
+# growing and thinning, no hard quad edges. This scene lives in its own folder with its own goldens
+# root, outside top-level gallery discovery, until its first pinned bless.
+format: 1
+name: "particles-textured - ParticleEmitter: loop flipbook dust, life flipbook smoke, soft fade"
+entities:
+  - name: camera
+    components:
+      Transform:
+        translation:
+          - 0.0
+          - 3.0
+          - 9.0
+        rotation:
+          - -9.0
+          - 0.0
+          - 0.0
+      Camera:
+        projection:
+          type: perspective
+          fov_y_deg: 45.0
+  - name: key-light
+    components:
+      Transform:
+        translation:
+          - 0.0
+          - 8.0
+          - 9.0
+      PointLight:
+        color:
+          - 1.0
+          - 0.96
+          - 0.9
+        intensity: 3.0
+        range: 26.0
+  - name: ground
+    components:
+      Transform:
+        scale:
+          - 20.0
+          - 1.0
+          - 20.0
+      Mesh:
+        shape: plane
+        color:
+          - 0.12
+          - 0.13
+          - 0.16
+          - 1.0
+  - name: dust
+    components:
+      Transform:
+        translation:
+          - -2.4
+          - 0.15
+          - 0.0
+      ParticleEmitter:
+        shape: disc
+        extent:
+          - 2.2
+          - 0.0
+          - 0.0
+        rate: 24.0
+        life:
+          - 2.5
+          - 3.5
+        speed:
+          - 0.05
+          - 0.25
+        spread_deg: 60.0
+        drag: 0.5
+        start_size: 0.7
+        end_size: 0.9
+        start_color:
+          - 0.62
+          - 0.5
+          - 0.36
+          - 0.9
+        end_color:
+          - 0.5
+          - 0.4
+          - 0.3
+          - 0.0
+        seed: 41
+        texture: sheets/dust.png
+        flipbook:
+          columns: 4
+          rows: 2
+          fps: 6.0
+        soft: 0.4
+  - name: smoke
+    components:
+      Transform:
+        translation:
+          - 2.6
+          - 0.2
+          - 0.0
+      ParticleEmitter:
+        shape: sphere
+        extent:
+          - 0.3
+          - 0.3
+          - 0.3
+        rate: 14.0
+        life:
+          - 2.2
+          - 3.0
+        speed:
+          - 0.5
+          - 0.9
+        spread_deg: 12.0
+        gravity: -0.8
+        drag: 0.3
+        start_size: 0.6
+        end_size: 2.0
+        start_color:
+          - 0.6
+          - 0.6
+          - 0.64
+          - 0.85
+        end_color:
+          - 0.35
+          - 0.36
+          - 0.4
+          - 0.0
+        seed: 43
+        texture: sheets/smoke.png
+        flipbook:
+          columns: 4
+          rows: 4
+          mode: life
+        soft: 0.5

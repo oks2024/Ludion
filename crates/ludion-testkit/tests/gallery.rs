@@ -2205,3 +2205,48 @@ fn weapon_trail_scene_needs_the_opt_in_registry() {
 fn needs_gpu_weapon_trail_matches_its_golden_once_blessed() {
     weapon_trail_test().check(&scratch_dir("weapon_trail_out"));
 }
+
+/// `particles-textured/particles-textured.yaml` at frame 30. The scene lives outside top-level
+/// discovery with its own goldens root, the weapon-trail precedent: until the first bless that set
+/// is empty, so [`GoldenTest::check`] skips loudly instead of failing `L2201` on a pinned box.
+fn particles_textured_test() -> GoldenTest {
+    let dir = gallery_dir().join("particles-textured");
+    let mut test = GoldenTest::in_set(
+        dir.join("particles-textured.yaml"),
+        dir.join("goldens"),
+        "particles-textured",
+    )
+    .with_frames(30);
+    test.ssim_threshold = 1.0;
+    test
+}
+
+/// The textured-particles scene resolves both sheets against its folder on any machine: two
+/// textures in the extracted scene, every particle textured and soft (no `L1101`).
+#[test]
+fn particles_textured_scene_resolves_its_sheets() {
+    let dir = gallery_dir().join("particles-textured");
+    let source = std::fs::read_to_string(dir.join("particles-textured.yaml")).unwrap();
+    let mut engine = ludion_engine::Engine::builder()
+        .project_root(&dir)
+        .build()
+        .expect("the engine builds");
+    engine.load_inline_scene(&source).expect("the scene loads");
+    for _ in 0..5 {
+        engine.advance_live();
+    }
+    let (scene, _) = engine.extract_present_scene().expect("the sheets resolve");
+    assert_eq!(scene.textures.len(), 2, "one texture per sheet");
+    assert!(!scene.particles.is_empty());
+    for particle in &scene.particles {
+        assert!(particle.texture.is_some(), "{particle:?}");
+        assert!(particle.soft > 0.0, "{particle:?}");
+    }
+}
+
+/// The textured-particles golden: compared at exactly SSIM 1.0 on the pinned tier once blessed
+/// (`LUDION_BLESS`); a loud skip while its golden set is empty.
+#[test]
+fn needs_gpu_particles_textured_matches_its_golden_once_blessed() {
+    particles_textured_test().check(&scratch_dir("particles_textured_out"));
+}

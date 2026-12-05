@@ -1,6 +1,7 @@
 # Plan: Particles — a stateless engine emitter and its editor surface
 
 > Status: **Wave 4 COMPLETE (2026-09-06) — the plan's mechanized half is in the tree; what remains is the pinned-box measurements and the human sittings.**
+> **2026-12-05 log — textured particles (Vanguard 0022).** `ParticleEmitter.texture`, `.flipbook` (`loop` at `fps` or `life`, frame picked from gameplay age at draw time) and `.soft` ship as drawn-only fields (L2116–L2118, L1101 for a missing sheet), drawn by textured and soft pipeline variants of the one particle shader; decision 13. The `textured_particles` example, `ludion docs particle-textures` and the gallery folder `examples/gallery/particles-textured/`; the pinned first bless and the plain-variant re-check are owed.
 > **2026-11-22 log — shadowed and stretched particles (Neon Shroud 0018 W4b).** `ParticleEmitter.shadowed` (lit particles take the sun and granted local-light shadow taps) and `.stretch` (a capsule along the world velocity) ship, both omitted from the text at their defaults; the two deferrals above fired. `Plan/rain-and-wet.md` D32–D34; the gallery scene `particles-shadowed`.
 > **2026-11-02 log — lit particles (Clockout 0037).** `ParticleEmitter.lit` (serde-default false, omitted from text when false, so no hash, snapshot or replay moved): a lit particle's colour is albedo × the light at its centre, the lit sprite's rule (`snippets/billboard_light.wgsl`, one definition shared with `sprite.wgsl`), shaded once per centre in the vertex stage. Gallery `particles-lit`, `docs/particles.md`. Decision 5 amended below.
 > **2026-09-13 log — the held gameplay clock (shmup request 22).** `GameClock` (`ludion_core::time`, in the prelude) is the resource a game holds each frozen frame; the driver folds it at tick start and `SystemCtx` carries `game_frame`/`game_time`/`game_dt`. The kernel stays pure: `extract_inner` reads the clock once and passes gameplay time down, so emitters, flipbooks, clips and volleys freeze together. Snapshotted (the `rng` precedent, omitted when unheld), never a `WorldHash` term, held = 0 the identity — no scene, replay, hash or snapshot moved. `ludion docs game-clock` owns the rules; `crates/ludion-engine/tests/game_clock.rs` is the instrument.
@@ -497,6 +498,14 @@ prelude and `docs/components.md` row point at it. The `ludion-docs` skill writes
    W1 next; then `Plan/projectile-patterns.md`, whose budget gate and sprite W4's measurement are one
    reference-box run.
 
+**13. One texture or flipbook sheet per emitter (Vanguard P15).** `texture` loads through the
+existing texture path with the sprite policy (a missing file is `L1101`); there is no shared particle
+atlas — one obvious way, nothing new to pack or drift (Pillar 6). `flipbook` reads the sheet as an
+equal `columns × rows` grid, `mode: loop` at `fps` or `life` once per particle. Drawn only: the frame
+comes from the particle's gameplay age at extract, never stored, so no `WorldHash` term. `soft` is a
+pipeline variant that copies scene depth only on frames with a soft world particle. Rejected: atlas
+regions (gutter and packing, and a second path beside the loose PNG).
+
 ## Waves
 
 ### Wave 1 — the engine: component, evaluator, draw, instrument, docs
@@ -600,9 +609,7 @@ prelude and `docs/components.md` row point at it. The `ludion-docs` skill writes
 
 ## Deferred / non-goals
 
-- **Textured / atlas-frame particles** — trigger: `Plan/sprite-engine.md` Wave 1 lands its atlas;
-  `ParticleEmitter.texture`/`frame` arrive as additive serde-defaulted fields then (only scenes
-  carrying emitters re-record).
+- **Textured particles** — shipped as decision 13; atlas frames stay out (one sheet per emitter).
 - **A `kind: effect` preset document** — trigger: one effect authored on three or more entity kinds
   in the reference game, or the Game Designer view wanting a doc form for it.
 - **World-space emission from a moving emitter** (decision 2) — trigger: a sitting judging the

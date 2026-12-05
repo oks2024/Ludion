@@ -67,6 +67,9 @@ ParticleEmitter:
   stretch: 0.0                       # >0: a capsule along the world velocity, core length stretch x |v| / 60 m (default 0 = disc, >= 0: L1014; omitted when 0)
   seed: 101                          # names this emitter's random stream (default 0)
   medium: 1.0                        # fog medium scale, [0,1] (default 1.0; L1014; `ludion docs atmosphere`)
+  # texture: fx/smoke.png           # a PNG drawn instead of the disc (default none; `ludion docs particle-textures`)
+  # flipbook: ...                    # read the texture as a frame grid (default none; `ludion docs particle-textures`)
+  # soft: 0.5                        # fade near opaque geometry, metres (default none; `ludion docs particle-textures`)
 ```
 
 An empty `ParticleEmitter: {}` is a live, endless white plume — every field defaults to something
@@ -98,6 +101,8 @@ axis-aligned box of half-extents `extent`; `disc` releases uniformly across a di
   segment is due, left to finish its own `life`, then reaped by a countdown-`f32` despawn like a
   `GroundMarker` warmup. A band swept between two points of a weapon is `Trail`, not particles
   (`ludion docs weapon-trails`).
+- **A sheet instead of the disc:** `texture`, `flipbook` and `soft` — layout, frame rules and limits
+  in `ludion docs particle-textures`.
 - **`started` is a stamp, not a trigger — write it once, when the choice happens.** A burst releases
   its particles at `started` and is spent one `life`-max later, so firing an effect is a single write
   of the *current gameplay frame* (`ctx.game_frame`, never `ctx.frame`; over the wire, the
@@ -206,3 +211,4 @@ outside needs `Environment.ambient` low (ambient lights every mote equally). See
 - `ludion devdocs profiling` — where `extract_ms` and a profile capture come from.
 - `ludion docs game-clock` — `GameClock`, and freezing an emitter's live window on demand.
 - `ludion docs weapon-trails` — `Trail`, the ribbon a blade sweeps between two sockets.
+- `ludion docs particle-textures` — `texture`, `flipbook` and `soft`: sheet particles.
