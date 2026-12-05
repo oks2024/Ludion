@@ -10,6 +10,7 @@ use crate::faults::fault;
 use crate::group::{self, Group, GroupMember};
 use crate::machine::{Cx, Machine, Step};
 use crate::mind::{self, Mind, active_path, overflow_fault, path_to};
+use crate::rate::{self, AiLevel, AiRate};
 use crate::trace::{AiCause, AiRecord, AiState, AiTrace, AiTransition, path_names, roster_upsert};
 
 /// The most transitions one agent makes in one tick (its start excluded). A machine that flips
@@ -35,6 +36,12 @@ pub const MAX_TRANSITIONS_PER_TICK: u32 = 8;
 ///    than [`MAX_TRANSITIONS_PER_TICK`] raises `L4120` and the agent holds its state for the tick.
 /// 5. **Sends** — a send to the running agent lands in its own inbox for the next tick; a send to an
 ///    agent that has not run yet this tick is seen this tick, one that has run, the next.
+/// 6. **Levels** — an agent with an [`AiRate`] runs step 3 only when due: `full` every tick,
+///    `reduced` on the ticks where `now % period_ticks == entity index % period_ticks` or once
+///    `period_ticks` have passed since its last update, `group_only` never while its `GroupMember`
+///    names a live `Group` (as `reduced` otherwise, `L4126`); a gated level updates at most once per
+///    gameplay tick. Start, `enter`/`exit` and events are never gated. The rate is read as the
+///    agent's turn comes.
 ///
 /// Agents spawned during the tick start on the next one. Inside a callback the agent's own `Mind`
 /// and blackboard are out of the world: use [`Cx::bb`](crate::Cx::bb).
@@ -49,9 +56,9 @@ pub fn ai_tick<M: Machine>(world: &mut World, ctx: &SystemCtx) {
         .map_or((false, false), |t| (t.transitions, t.states));
     let agents: Vec<EntityId> = world.query_ids::<(&Mind<M>,)>().map(|(id, _)| id).collect();
     for agent in agents {
-        run_agent::<M>(world, ctx, agent, transitions);
+        let rated = run_agent::<M>(world, ctx, agent, transitions);
         if states {
-            record_state::<M>(world, ctx, agent);
+            record_state::<M>(world, ctx, agent, rated);
         }
     }
 }
@@ -74,7 +81,12 @@ fn deliver_member_left<M: Machine>(world: &mut World, now: u64) {
     }
 }
 
-fn record_state<M: Machine>(world: &mut World, ctx: &SystemCtx, agent: EntityId) {
+fn record_state<M: Machine>(
+    world: &mut World,
+    ctx: &SystemCtx,
+    agent: EntityId,
+    rated: Option<(AiLevel, bool)>,
+) {
     if !world.is_alive(agent) || world.component::<Mind<M>>(agent).is_none() {
         return;
     }
@@ -85,6 +97,8 @@ fn record_state<M: Machine>(world: &mut World, ctx: &SystemCtx, agent: EntityId)
             entity: agent,
             machine: M::NAME,
             path,
+            level: rated.map(|(level, _)| level.as_str()),
+            updated: rated.map(|(_, updated)| updated),
         }));
     }
 }
@@ -107,13 +121,19 @@ fn has_blackboard<M: Machine>() -> bool {
     TypeId::of::<M::Blackboard>() != TypeId::of::<()>()
 }
 
-fn run_agent<M: Machine>(world: &mut World, ctx: &SystemCtx, agent: EntityId, tracing: bool) {
+/// Runs one agent; returns its rate level and whether its update walk ran, `None` without an
+/// [`AiRate`] (or when it did not run at all).
+fn run_agent<M: Machine>(
+    world: &mut World,
+    ctx: &SystemCtx,
+    agent: EntityId,
+    tracing: bool,
+) -> Option<(AiLevel, bool)> {
     if !world.is_alive(agent) {
-        return;
+        return None;
     }
-    let Some(mut mind) = world.component_mut::<Mind<M>>(agent).map(std::mem::take) else {
-        return;
-    };
+    let rate = world.component::<AiRate>(agent).cloned();
+    let mut mind = world.component_mut::<Mind<M>>(agent).map(std::mem::take)?;
     let mut bb = M::Blackboard::default();
     if has_blackboard::<M>() {
         if world.component::<M::Blackboard>(agent).is_none() {
@@ -123,7 +143,22 @@ fn run_agent<M: Machine>(world: &mut World, ctx: &SystemCtx, agent: EntityId, tr
             bb = std::mem::take(stored);
         }
     }
+    let names_group = world
+        .component::<GroupMember>(agent)
+        .is_some_and(|m| m.group.is_some());
     let group = resolve_group(world, agent, M::NAME);
+    let now = ctx.game_time.ticks();
+    let due = rate
+        .as_ref()
+        .is_none_or(|r| rate_due::<M>(world, agent, r, group, names_group, now, mind.updated));
+    if rate.is_some() && mind.updated.is_none() && mind.rated.is_none() {
+        mind.rated = Some(now);
+    }
+    let since_update = match (&rate, mind.updated, mind.rated) {
+        (Some(_), Some(u), _) => now.saturating_sub(u),
+        (Some(_), None, Some(r)) => now.saturating_sub(r) + 1,
+        _ => ctx.game_frames_crossed(),
+    };
 
     let mut cx = Cx::<M> {
         world,
@@ -138,14 +173,22 @@ fn run_agent<M: Machine>(world: &mut World, ctx: &SystemCtx, agent: EntityId, tr
         capped: false,
         tracing,
         cause: None,
+        since_update,
     };
-    drive(&mut cx, &mut mind);
+    let updated = drive(&mut cx, &mut mind, due);
 
     let Cx {
         active, own_inbox, ..
     } = cx;
     mind.state = active.last().map_or(mind.state, |(s, _)| *s);
     mind.entered = active.iter().map(|(_, tick)| *tick).collect();
+    if rate.is_none() {
+        mind.updated = None;
+        mind.rated = None;
+    } else if updated {
+        mind.updated = Some(now);
+        mind.rated = None;
+    }
     let mut overflowed = false;
     for event in own_inbox {
         overflowed |= mind.push(event);
@@ -160,6 +203,48 @@ fn run_agent<M: Machine>(world: &mut World, ctx: &SystemCtx, agent: EntityId, tr
         if overflowed {
             overflow_fault::<M>(world, agent);
         }
+    }
+    rate.map(|r| (r.level, updated))
+}
+
+/// Whether a rated agent's update walk runs at `now`; queues `L4125` for a zero period and `L4126`
+/// for `group_only` with no `GroupMember` naming a group (a dead one already raised `L4122`).
+fn rate_due<M: Machine>(
+    world: &mut World,
+    agent: EntityId,
+    rate: &AiRate,
+    group: Option<EntityId>,
+    names_group: bool,
+    now: u64,
+    updated: Option<u64>,
+) -> bool {
+    if rate.period_ticks == 0 {
+        fault(
+            world,
+            agent,
+            code::AI_RATE_INVALID,
+            "its `AiRate.period_ticks` is 0; it updates every tick (as 1)",
+        );
+    }
+    match rate.level {
+        AiLevel::Full => true,
+        AiLevel::GroupOnly if group.is_some() => false,
+        AiLevel::GroupOnly => {
+            if !names_group {
+                fault(
+                    world,
+                    agent,
+                    code::AI_RATE_NO_GROUP,
+                    format!(
+                        "its `AiRate` is `group_only` but it has no live `Group`; its `{}Mind` \
+                         updates as `reduced`",
+                        M::NAME
+                    ),
+                );
+            }
+            rate::due(rate.period_ticks, agent.index(), now, updated)
+        }
+        AiLevel::Reduced => rate::due(rate.period_ticks, agent.index(), now, updated),
     }
 }
 
@@ -180,14 +265,15 @@ fn resolve_group(world: &mut World, agent: EntityId, name: &str) -> Option<Entit
     None
 }
 
-fn drive<M: Machine>(cx: &mut Cx<'_, M>, mind: &mut Mind<M>) {
+/// Returns whether the update walk ran.
+fn drive<M: Machine>(cx: &mut Cx<'_, M>, mind: &mut Mind<M>, due: bool) -> bool {
     start(cx, mind);
     settle(cx);
 
     let events = std::mem::take(&mut mind.inbox);
     for event in &events {
         if !cx.world.is_alive(cx.agent) {
-            return;
+            return false;
         }
         let step = walk(cx, |cx, s| M::on_event(cx, s, event));
         if cx.tracing {
@@ -197,14 +283,15 @@ fn drive<M: Machine>(cx: &mut Cx<'_, M>, mind: &mut Mind<M>) {
         }
         apply(cx, step);
     }
-    if !cx.world.is_alive(cx.agent) {
-        return;
+    if !due || !cx.world.is_alive(cx.agent) {
+        return false;
     }
     let step = walk(cx, |cx, s| M::update(cx, s));
     if cx.tracing {
         cx.cause = Some(AiCause::Update);
     }
     apply(cx, step);
+    true
 }
 
 /// Rebuilds the active stack from the mind and, for an unstarted one, enters it.

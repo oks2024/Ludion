@@ -55,6 +55,11 @@ pub struct AiState {
     pub machine: &'static str,
     /// The active path, root first.
     pub path: Vec<String>,
+    /// The agent's [`AiRate`](crate::AiRate) level (`"full"`, `"reduced"`, `"group_only"`);
+    /// `None` without one.
+    pub level: Option<&'static str>,
+    /// Whether the `update` walk ran this tick; `None` without an `AiRate`.
+    pub updated: Option<bool>,
 }
 
 /// A recorded line: a transition or an agent's per-tick state.

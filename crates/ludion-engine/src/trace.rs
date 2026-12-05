@@ -388,6 +388,12 @@ pub struct AiStatesRecord {
     pub machine: &'static str,
     /// The active path, root first.
     pub path: Vec<String>,
+    /// The agent's `AiRate` level; omitted without one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub level: Option<&'static str>,
+    /// Whether its `update` walk ran this tick; omitted without an `AiRate`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub updated: Option<bool>,
 }
 
 /// One route plan `nav_steer` attempted: the `nav` channel.
@@ -689,6 +695,8 @@ fn ai_records(world: &World, records: Vec<AiRecord>, out: &mut Vec<TraceRecord>)
                 entity: label(world, s.entity),
                 machine: s.machine,
                 path: s.path,
+                level: s.level,
+                updated: s.updated,
             }),
         });
     }

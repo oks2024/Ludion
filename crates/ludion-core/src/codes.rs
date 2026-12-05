@@ -2894,6 +2894,14 @@ pub mod code {
     /// `ludion-ai`, reported by `ludion-engine`.
     pub const AI_STATE_NOT_LISTED: DiagnosticCode = DiagnosticCode::new("L4124");
 
+    /// `L4125` — an `AiRate`'s `period_ticks` is 0; it runs as 1. Queued by `ludion-ai`'s `ai_tick`,
+    /// reported by `ludion-engine`.
+    pub const AI_RATE_INVALID: DiagnosticCode = DiagnosticCode::new("L4125");
+
+    /// `L4126` — an agent's `AiRate` is `group_only` but the agent has no live `Group`; it runs as
+    /// `reduced`. Queued by `ludion-ai`'s `ai_tick`, reported by `ludion-engine`.
+    pub const AI_RATE_NO_GROUP: DiagnosticCode = DiagnosticCode::new("L4126");
+
     /// `L4008` — a render-time scene override (`ludion render --set <json-pointer>=<value>`) could
     /// not be applied: a malformed spec, a pointer that does not resolve in the scene document, or a
     /// scene-level field given a value it cannot hold. Raised by `ludion-scene`'s override layer,
@@ -7784,6 +7792,28 @@ A `Mind`'s authored `state` is not one of its machine's `ALL`. Only a hand-edite
 restored snapshot from an older build can hold such a value. The agent starts from `ROOT` instead.
 
 Fix: author a state the enum still has, or add it to `ALL`.",
+    },
+    CodeEntry {
+        code: code::AI_RATE_INVALID,
+        severity: Severity::Warning,
+        title: "an AI update rate has a period of 0 ticks",
+        explanation: "\
+An agent's `AiRate.period_ticks` is 0. A `reduced` agent runs its `update` callbacks once every
+`period_ticks` gameplay ticks, so 0 names no rate, at any level. The scene still loads: the agent
+runs as 1 (every tick) and raises this once, on its first dispatch.
+
+Fix: give `period_ticks` a value of 1 or more (4 is the default).",
+    },
+    CodeEntry {
+        code: code::AI_RATE_NO_GROUP,
+        severity: Severity::Warning,
+        title: "a group-only agent has no group",
+        explanation: "\
+An agent's `AiRate.level` is `group_only`, which skips its own `update` callbacks and leaves the
+thinking to its squad's mind, but the agent has no `GroupMember` naming a live `Group`. Rather than
+never update, it runs as `reduced` (every `period_ticks`) until it joins a group.
+
+Fix: give the agent a `GroupMember` pointing at a live `Group`, or set `level: reduced`.",
     },
     CodeEntry {
         code: code::JOINT_MOTOR_INVALID,
@@ -15732,6 +15762,8 @@ mod tests {
         code::AI_GROUP_MISSING,
         code::AI_SEND_NO_MIND,
         code::AI_STATE_NOT_LISTED,
+        code::AI_RATE_INVALID,
+        code::AI_RATE_NO_GROUP,
         code::SCENE_OVERRIDE_INVALID,
         code::STATS_THRESHOLD_FILE_INVALID,
         code::STATS_THRESHOLD_EXCEEDED,
@@ -15977,6 +16009,8 @@ mod tests {
             code::AI_GROUP_MISSING,
             code::AI_SEND_NO_MIND,
             code::AI_STATE_NOT_LISTED,
+            code::AI_RATE_INVALID,
+            code::AI_RATE_NO_GROUP,
             code::PAIRED_CONTACT_GAP,
             code::IMPORT_SKIN_UNWEIGHTED,
             code::IMPORT_EXTENSION_IGNORED,

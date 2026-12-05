@@ -86,6 +86,20 @@
 18. **`Machine::member_left` builds the game's event.** The defaulted trait fn
     `member_left(member: Option<EntityId>) -> Option<Self::Event>` returns `None` to send nothing. A
     `None` member is a departure seen only after a save, carry or restore nulled the dead entity.
+19. **Per-agent update levels.** An `AiRate { level, period_ticks }` component on an agent gates only the
+    `update` walk of every mind on it: `full` (every tick), `reduced` (every `period_ticks`, default 4),
+    `group_only` (never while its `GroupMember` names a live `Group`; as `reduced` with `L4126`
+    otherwise). Start, `enter`/`exit` and events run every tick (owner ruling 2026-12-05): an event is
+    handled the tick it arrives. A gated agent updates when `now % p == index % p` (staggered by entity
+    index, like perception's `is_due`) or once `p` ticks have passed since its last update, at most once
+    per gameplay tick, so a level change neither bunches the load nor starves an agent. The stamp
+    `Mind.updated` (and `Mind.rated`, the tick a rated agent was first dispatched, until its first
+    update) is written only while the agent has an `AiRate` and cleared otherwise, so an unrated
+    world hashes, traces and snapshots byte-identically to before. Callbacks read the gap as
+    `Cx::ticks_since_update`; `Timer::expired_within` sees a deadline between two updates once.
+    `period_ticks: 0` loads and runs as 1, with the `L4125` warning on the agent's first dispatch. `ai.describe` is untouched (a field
+    would move the protocol schema): the level is the component; `ai_states` lines gain `level` and
+    `updated` for rated agents only. What sets the levels (distance bands, focus) is not decided here; a level driver is separate work.
 
 ## Waves
 

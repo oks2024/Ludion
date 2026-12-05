@@ -47,6 +47,7 @@ fn machine_then_formations_appends_formations_last() {
             "Group",
             "GroupMember",
             "GroupRoster",
+            "AiRate",
             "GuardMind",
             "Formation",
             "FormationSlot",
@@ -74,6 +75,7 @@ fn formations_then_machine_appends_the_mind_last() {
             "FormationState",
             "NavGroup",
             "NavGroupRoute",
+            "AiRate",
             "GuardMind"
         ]
     );

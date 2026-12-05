@@ -4,6 +4,7 @@
 //! Filter one file with `cargo nextest run -p ludion-engine --test it -E 'test(/^stem::/)'`.
 
 mod ai;
+mod ai_rate;
 mod allocator_restore;
 mod anim_graph;
 mod animation_events;

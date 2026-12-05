@@ -13,7 +13,7 @@ use ludion_ecs::World;
 pub struct AiFault {
     /// The offending entity (the agent, or the target of a refused send).
     pub entity: EntityId,
-    /// The registered code: `L4120`–`L4124`.
+    /// The registered code: `L4120`–`L4126`.
     pub code: DiagnosticCode,
     /// What happened, in terms a level designer can act on. It does not name `entity`: the drain
     /// prefixes the entity's name.

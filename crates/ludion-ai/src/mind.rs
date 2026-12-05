@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::faults::fault;
 use crate::group::{Group, GroupMember, GroupRoster};
 use crate::machine::Machine;
+use crate::rate::AiRate;
 
 fn root<M: Machine>() -> M {
     M::ROOT
@@ -37,6 +38,14 @@ pub struct Mind<M: Machine> {
     /// How many events overflowed the inbox since the agent was created.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub dropped: u32,
+    /// The gameplay tick of the last `update` walk; written only while the agent has an
+    /// [`AiRate`], `None` otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated: Option<u64>,
+    /// The gameplay tick the agent was first dispatched with an [`AiRate`], until its first
+    /// `update` walk; `None` otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rated: Option<u64>,
 }
 
 fn is_zero(n: &u32) -> bool {
@@ -50,6 +59,8 @@ impl<M: Machine> Default for Mind<M> {
             entered: Vec::new(),
             inbox: Vec::new(),
             dropped: 0,
+            updated: None,
+            rated: None,
         }
     }
 }
@@ -183,8 +194,8 @@ fn refuse(code: ludion_core::diagnostics::DiagnosticCode, message: String) -> Di
     Diagnostic::new(code, message)
 }
 
-/// Checks the machine's tables and registers `Mind<M>` as `"{NAME}Mind"`, plus
-/// [`Group`] and [`GroupMember`] when no machine has yet.
+/// Checks the machine's tables and registers `Mind<M>` as `"{NAME}Mind"`, plus [`Group`],
+/// [`GroupMember`], [`GroupRoster`] and [`AiRate`] when no machine has yet.
 ///
 /// # Errors
 ///
@@ -211,6 +222,7 @@ fn refuse(code: ludion_core::diagnostics::DiagnosticCode, message: String) -> Di
 /// let mut registry = ludion_ecs::Registry::new();
 /// register_machine::<S>(&mut registry).unwrap();
 /// assert!(registry.get("GuardMind").is_some() && registry.get("Group").is_some());
+/// assert!(registry.get("AiRate").is_some());
 /// ```
 pub fn register_machine<M: Machine>(registry: &mut Registry) -> Result<(), Diagnostic> {
     validate::<M>()?;
@@ -219,6 +231,9 @@ pub fn register_machine<M: Machine>(registry: &mut Registry) -> Result<(), Diagn
         registry.register::<Group>("Group")?;
         registry.register::<GroupMember>("GroupMember")?;
         registry.register::<GroupRoster>("GroupRoster")?;
+    }
+    if registry.get("AiRate").is_none() {
+        registry.register::<AiRate>("AiRate")?;
     }
     registry.register::<Mind<M>>(&format!("{}Mind", M::NAME))
 }

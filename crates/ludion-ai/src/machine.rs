@@ -132,6 +132,7 @@ pub struct Cx<'a, M: Machine> {
     pub(crate) capped: bool,
     pub(crate) tracing: bool,
     pub(crate) cause: Option<AiCause>,
+    pub(crate) since_update: u64,
 }
 
 impl<M: Machine> Cx<'_, M> {
@@ -166,6 +167,36 @@ impl<M: Machine> Cx<'_, M> {
                 self.send(member, event.clone());
             }
         }
+    }
+
+    /// Gameplay ticks since this agent's last `update` walk: `now - updated` for an agent with an
+    /// [`AiRate`](crate::AiRate) that has updated, `now - rated + 1` before its first update (`rated`
+    /// the tick it was first dispatched rated), otherwise the ticks this frame crossed (1 at an
+    /// unscaled clock). Pair it with [`Timer::expired_within`](crate::Timer::expired_within) so a
+    /// reduced agent sees a deadline that fell between two updates.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// # use ludion_ai::{Cx, Machine, Step};
+    /// # use schemars::JsonSchema;
+    /// # use serde::{Deserialize, Serialize};
+    /// # #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+    /// # enum S { Root }
+    /// impl Machine for S {
+    ///     # type Blackboard = (); type Event = ();
+    ///     # const NAME: &'static str = "S";
+    ///     # const ROOT: Self = S::Root;
+    ///     # const ALL: &'static [Self] = &[S::Root];
+    ///     # fn parent(_: Self) -> Option<Self> { None }
+    ///     fn update(cx: &mut Cx<'_, Self>, _: Self) -> Step<Self> {
+    ///         let _hunger = cx.ticks_since_update() as f32 * 0.01; // integrate over the gap
+    ///         Step::Stay
+    ///     }
+    /// }
+    /// ```
+    pub fn ticks_since_update(&self) -> u64 {
+        self.since_update
     }
 
     /// Requests a move to `target`, applied once the running callback returns. Valid in `enter`

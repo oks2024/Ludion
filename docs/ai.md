@@ -12,7 +12,7 @@ read see `ludion docs game-clock`; for registering components, `ludion docs comp
 
 1. Write an enum that `impl Machine` (the hierarchy is its `parent` fn, the callbacks are plain fns).
 2. Register it once: `EngineBuilder::components(|r| ludion::ai::register_machine::<Guard>(r))`, plus
-   your blackboard type if it is not `()`. This registers `GuardMind`, `Group`, `GroupMember` and `GroupRoster`.
+   your blackboard type if it is not `()`. This registers `GuardMind`, `Group`, `GroupMember`, `GroupRoster` and `AiRate`.
 3. Schedule `ai_tick::<Guard>` once: `.system("guard_ai", ludion::ai::ai_tick::<Guard>)`, after the
    systems that `send` events and before the ones that read the state.
 4. Give entities `GuardMind: {}` (starts at `ROOT`) or `GuardMind: { state: Alert }`.
@@ -28,9 +28,10 @@ parent chain that misses `ROOT`), `L1511` (`initial(s)` not a child of `s`).
 | `Machine::Blackboard` | per-agent component, `Default`; `()` stores nothing |
 | `Machine::Event` | what `send` carries; an entity ref in it must be `Option<EntityId>` (see Rules) |
 | `Step` | `Stay`, `Go(s)`, `Restart(s)` |
-| `Timer { deadline }` | one-shot, gameplay ticks; `start(ctx, secs)`, `expired`, `just_expired`, `remaining` |
+| `Timer { deadline }` | one-shot, gameplay ticks; `start(ctx, secs)`, `expired`, `just_expired`, `expired_within`, `remaining` |
 | `Cooldown { ready_at }` | reusable gate; `trigger(ctx, secs)`, `ready` |
 | `Group { kind }`, `GroupMember { group, role }` | squads; `members(world, group)` sorts by `(role, entity)` |
+| `AiRate { level, period_ticks }` | update level: `full` (default), `reduced`, `group_only`; period 4 (see Update levels) |
 | `GroupRoster` | opt-in on a group entity: remembers the membership so departures reach the rest (`Machine::member_left`) |
 
 Consts: `LEAF_FIRST` (default root first), `INBOX_CAPACITY` (16).
@@ -66,6 +67,29 @@ remaining member with this machine receives it in `(role, entity)` order, handle
 sends nothing. The argument is `None` when the member was despawned across a save, a carry or a restore
 before the departure was seen. Joins are not reported, and a fresh roster (empty) reports nothing. Two
 machines on one group share one refresh per tick. A group without `GroupRoster` behaves as before.
+
+## Update levels
+
+`AiRate: { level: reduced, period_ticks: 4 }` on an agent gates only the `update` walk of every mind on
+it; start, `enter`/`exit` and events run every tick (an event is handled the tick it arrives).
+
+- `full` (or no `AiRate`): every tick, as before. `reduced`: on the ticks where
+  `now % period_ticks == entity index % period_ticks` (staggered), or as soon as `period_ticks` have
+  passed since the last update, so a level change never starves an agent; at most once per gameplay
+  tick. `group_only`: never while its `GroupMember.group` is a live `Group` (the group entity's own
+  mind runs as usual); without one it runs as `reduced` and raises `L4126` (a `GroupMember` naming a
+  dead group raises only `L4122`).
+- An unstarted mind starts on its first tick at every level; its first `reduced` update waits for its phase.
+- A level written by an earlier system applies this tick; one written from a callback, the next.
+- `cx.ticks_since_update()` is the gap since the last update (1 at full rate): integrate over it.
+  Before a rated agent's first update it counts from the tick it was first dispatched with its
+  `AiRate`, inclusive (a reduced agent rated at tick 0 that first updates at 3 sees 4).
+  `timer.expired_within(cx.ctx, cx.ticks_since_update())` sees a deadline that fell between two
+  updates exactly once. `Timer::expired` and `Cooldown::ready` are level tests and never miss one.
+- `period_ticks: 0` loads and runs as 1, with the `L4125` warning on the agent's first dispatch.
+- `Mind.updated` (the tick of the last update) and `Mind.rated` (the tick it was first dispatched
+  rated, until its first update) are written only while the agent has an `AiRate`, so an unrated
+  world hashes as before. Describe shows no level: read the `AiRate` component.
 
 ## Rules
 
@@ -131,6 +155,9 @@ impl Machine for Guard {
 {"channel":"ai_states","tick":10,"entity":"leader","machine":"Guard","path":["Root","Investigate"]}
 ```
 
+An agent with an `AiRate` adds `"level":"reduced","updated":false` to its `ai_states` lines (`updated`:
+whether its update walk ran that tick).
+
 - `ai`: one line per transition, `from`/`to` the active path (empty `from` for a start; `from == to`
   for a `Restart`). `cause` is `start`, `event:<Name>` (the variant name; `event` holds the payload as
   JSON), `update`, or `chain` (a `cx.go` from `enter`/`exit`, or a transition after the start). A no-op `Go` and a capped
@@ -151,7 +178,9 @@ the wire; `machines` is `[]` while no machine has ticked.
 
 - Register the blackboard yourself; `register_machine` registers only the mind and the squad
   components. An unregistered blackboard works but is not hashed or snapshotted.
-- A faulting agent keeps running; faults arrive as diagnostics (`L4120`–`L4124`), once per entity.
+- A faulting agent keeps running; faults arrive as diagnostics (`L4120`–`L4126`), once per entity.
+- A `reduced` callback that tests `timer.just_expired` misses deadlines between updates: use
+  `expired_within` with `ticks_since_update`.
 
 ## Next
 

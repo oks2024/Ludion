@@ -5,14 +5,16 @@
 //! hierarchy, its callbacks plain Rust), registers it with [`register_machine`], and schedules
 //! [`ai_tick`] once. Each agent carries a [`Mind`]; [`Timer`] and [`Cooldown`] count whole gameplay frames;
 //! [`Group`] and [`GroupMember`] make squads whose members can be sent events with [`send`] or
-//! [`Cx::broadcast`]. `ludion docs ai` is the guide.
+//! [`Cx::broadcast`]; [`AiRate`] runs an agent's `update` callbacks less often. `ludion docs ai` is
+//! the guide.
 //!
 //! # Boundary
 //!
 //! Sim tier: no `HashMap`, no wall clock, no threads; time is `ctx.game_time`, so everything holds
-//! under a paused game. Only [`Mind`], [`Group`] and [`GroupMember`] (and the game's blackboard) are
-//! components, and nothing registers until a game calls [`register_machine`]. Runtime faults queue in
-//! [`AiFaults`] for the engine to report; this crate cannot see its `Diagnostics`.
+//! under a paused game. Only [`Mind`], [`Group`], [`GroupMember`], [`GroupRoster`] and [`AiRate`]
+//! (and the game's blackboard) are components, and nothing registers until a game calls
+//! [`register_machine`]. Runtime faults queue in [`AiFaults`] for the engine to report; this crate
+//! cannot see its `Diagnostics`.
 //!
 //! # Example
 //!
@@ -57,6 +59,7 @@ mod faults;
 mod group;
 mod machine;
 mod mind;
+mod rate;
 mod tick;
 mod timer;
 mod trace;
@@ -65,6 +68,7 @@ pub use faults::{AiFault, AiFaults};
 pub use group::{Group, GroupMember, GroupRoster, members};
 pub use machine::{Cx, Machine, Step};
 pub use mind::{Mind, active_path, register_machine, send};
+pub use rate::{AiLevel, AiRate};
 pub use tick::{MAX_TRANSITIONS_PER_TICK, ai_tick};
 pub use timer::{Cooldown, Timer};
 pub use trace::{

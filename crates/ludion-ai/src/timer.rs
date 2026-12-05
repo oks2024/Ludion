@@ -79,6 +79,30 @@ impl Timer {
         ctx.game_frames_crossed() > 0 && self.deadline == Some(now(ctx))
     }
 
+    /// Whether the deadline fell within the last `ticks` gameplay ticks, this one included: true on
+    /// exactly one update of an agent that updates every `ticks`. Pass
+    /// [`Cx::ticks_since_update`](crate::Cx::ticks_since_update). `1` acts as
+    /// [`just_expired`](Timer::just_expired) on an unscaled clock; `0` is always false.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use ludion_ai::Timer;
+    /// use ludion_core::time::{FrameIndex, TickRate};
+    /// use ludion_ecs::SystemCtx;
+    ///
+    /// let at = |frame| SystemCtx::new(FrameIndex::new(frame), TickRate::DEFAULT);
+    /// let mut timer = Timer::default();
+    /// timer.start_ticks(&at(0), 10);
+    /// // An agent updating every 4 ticks looks at 8 and 12: the deadline lies between.
+    /// assert!(!timer.expired_within(&at(8), 4) && timer.expired_within(&at(12), 4));
+    /// assert!(!timer.expired_within(&at(16), 4));
+    /// ```
+    pub fn expired_within(&self, ctx: &SystemCtx, ticks: u64) -> bool {
+        let now = now(ctx);
+        self.deadline.is_some_and(|d| d <= now && now - d < ticks)
+    }
+
     /// Gameplay ticks left; `0` once expired or when stopped.
     pub fn remaining_ticks(&self, ctx: &SystemCtx) -> u64 {
         self.deadline.map_or(0, |d| d.saturating_sub(now(ctx)))
