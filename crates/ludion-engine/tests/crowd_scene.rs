@@ -254,6 +254,25 @@ fn crowd_hashes_are_thread_count_invariant() {
     assert_eq!(one, eight, "the 1-thread and 8-thread crowd traces diverge");
 }
 
+/// 2,000 skinned soldiers go through the mesh build; the extracted scene is the same at any
+/// thread count, bone offsets and instance order included.
+#[test]
+fn crowd_extract_is_thread_count_invariant() {
+    let mut engine = build(CrowdConfig::check(Motors::All));
+    step(&mut engine, 3);
+    let [one, two, eight] = [1, 2, 8]
+        .map(|n| par::with_threads(n, || engine.extract_present_scene().expect("extracts")));
+    assert!(one.0.meshes.len() >= SOLDIERS);
+    assert!(
+        one == two,
+        "the 1-thread and 2-thread crowd extracts diverge"
+    );
+    assert!(
+        one == eight,
+        "the 1-thread and 8-thread crowd extracts diverge"
+    );
+}
+
 fn snapshot_of(engine: &mut Engine) -> Value {
     match engine.execute(Command::EngineSnapshot).unwrap().body {
         ResponseBody::Snapshot { snapshot } => snapshot,

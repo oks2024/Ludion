@@ -388,3 +388,72 @@ fn an_absent_blend_depth_round_trips_with_no_key() {
             .is_none()
     );
 }
+
+/// 300 meshes of every source the mesh loop routes (voxel assembly parts, primitives, blended,
+/// hidden, a `lit: false` and a `blend_depth: nearest` opaque one), one per entity in turn.
+fn mixed_meshes(extra: &str) -> String {
+    let mut entities = String::new();
+    for i in 0..300 {
+        let mesh = match i % 6 {
+            0 => "        shape:\n          assembly: voxels/figure.assembly.yaml\n",
+            1 => "        shape: cube\n",
+            2 => "        shape: cube\n        blend: alpha\n",
+            3 => "        shape: cube\n      Visibility:\n        visible: false\n",
+            4 => "        shape: cube\n        lit: false\n",
+            _ => "        shape: cube\n        blend_depth: nearest\n",
+        };
+        entities.push_str(&format!(
+            "  - name: m{i}\n    components:\n      Transform:\n        translation:\n          - {x}.0\n          - 0.0\n          - {z}.0\n      Mesh:\n{mesh}",
+            x = i % 20,
+            z = i / 20,
+        ));
+    }
+    document(&(entities + extra))
+}
+
+/// The mesh build extracts the same scene, blend data and diagnostics at 1, 2 and 8 threads.
+#[test]
+fn a_mixed_mesh_extract_is_thread_count_invariant() {
+    let runs = [1, 2, 8].map(|n| {
+        ludion_core::par::with_threads(n, || {
+            let mut engine = gallery_engine(&mixed_meshes(""));
+            engine.advance_live();
+            let extracted = engine.extract_present_scene().expect("extracts");
+            let codes = [code::MESH_LIT_ON_OPAQUE, code::MESH_BLEND_DEPTH_ON_OPAQUE].map(|c| {
+                engine
+                    .world()
+                    .resource::<Diagnostics>()
+                    .map_or_else(Vec::new, |d| d.reported(c).map(str::to_string).collect())
+            });
+            (extracted, codes)
+        })
+    });
+    assert_eq!(runs[0].0.0.blended.len(), 50, "one per `blend: alpha` cube");
+    assert!(
+        runs[0].0.0.meshes.len() > 150,
+        "assembly parts and opaque cubes"
+    );
+    assert_eq!(runs[0].1[0].len(), 50, "one L2361 per lit: false entity");
+    assert!(runs[0] == runs[1], "1 vs 2 threads");
+    assert!(runs[0] == runs[2], "1 vs 8 threads");
+}
+
+/// Load errors keep their order and pointers at any thread count.
+#[test]
+fn mixed_mesh_load_errors_are_thread_count_invariant() {
+    let missing = asset("missing", "missing", "") + &asset("missing2", "absent", "");
+    let runs = [1, 2, 8].map(|n| {
+        ludion_core::par::with_threads(n, || {
+            let engine = gallery_engine(&mixed_meshes(&missing));
+            ludion_engine::extract(
+                engine.world(),
+                (320, 180),
+                ludion_assets::AssetRoot::content(engine.project_root()),
+            )
+            .expect_err("two meshes are missing")
+        })
+    });
+    assert_eq!(runs[0].len(), 2, "{:?}", runs[0]);
+    assert_eq!(runs[0], runs[1], "1 vs 2 threads");
+    assert_eq!(runs[0], runs[2], "1 vs 8 threads");
+}

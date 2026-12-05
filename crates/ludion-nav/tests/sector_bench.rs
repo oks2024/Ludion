@@ -1,7 +1,8 @@
 //! The sector bench: a 1024 x 1024 m map at 1 m cells, a 40 m river across it with two 8 m bridges, and
 //! scattered hills and woods. Times the grid build, the clearance, the sector graph at the machine's thread
-//! count and at one thread, 200 group routes across the river (coarse plan plus the first window), and one
-//! partial rebuild closing a bridge, and the chokepoints; states the heap bytes of the graph, clearance and
+//! count and at one thread, 200 group routes across the river (coarse plan plus the first window), the
+//! chokepoints, and one partial rebuild closing a bridge with the clearance and chokepoint updates after it
+//! (the chokepoints also in full, which the update must equal); states the heap bytes of the graph, clearance and
 //! chokepoints against decision 18's 16 MB. Prints a summary and writes
 //! `target/sector-bench-<os>.json`. Times are observation-only (no assert); every route must be complete.
 //! Ignored by default; run it explicitly, in release:
@@ -138,10 +139,10 @@ fn sector_bench() {
     let mut grid = NavGrid::build(params(N, N), &open);
     let grid_ms = ms(t);
     let t = now();
-    let clearance = Clearance::compute(&grid, 32);
+    let mut clearance = Clearance::compute(&grid, 32);
     let clearance_ms = ms(t);
     let t = now();
-    let chokepoints = Chokepoints::compute(&grid, &clearance, CHOKE_WIDTH);
+    let mut chokepoints = Chokepoints::compute(&grid, &clearance, CHOKE_WIDTH);
     let choke_ms = ms(t);
     let threads = par::threads();
     let t = now();
@@ -186,6 +187,20 @@ fn sector_bench() {
     let t = now();
     graph.update(&grid);
     let rebuild_ms = ms(t);
+    let t = now();
+    clearance.update(&grid);
+    let clearance_update_ms = ms(t);
+    let t = now();
+    let partial = chokepoints.update(&grid, &clearance);
+    let choke_update_ms = ms(t);
+    let t = now();
+    let whole = Chokepoints::compute(&grid, &clearance, CHOKE_WIDTH);
+    let choke_close_full_ms = ms(t);
+    assert!(
+        partial,
+        "closing one bridge updates the chokepoints in part"
+    );
+    assert_eq!(chokepoints, whole);
 
     let (graph_bytes, clearance_bytes) = (graph.heap_bytes(), clearance.heap_bytes());
     let choke_bytes = chokepoints.heap_bytes();
@@ -214,6 +229,10 @@ fn sector_bench() {
         mb(choke_bytes)
     );
     println!("  rebuild 16x16 bridge {rebuild_ms:>9.3} ms");
+    println!("  clearance update     {clearance_update_ms:>9.3} ms after the close");
+    println!(
+        "  chokepoints update   {choke_update_ms:>9.3} ms after the close, {choke_close_full_ms:.3} ms in full"
+    );
     println!(
         "  heap total           {:>9.2} MB of {HEAP_LIMIT_MB} MB (graph + clearance + chokepoints)",
         mb(total_bytes)
@@ -245,7 +264,10 @@ fn sector_bench() {
   "plan_p50_ms": {p50},
   "plan_p99_ms": {p99},
   "plan_max_ms": {max},
-  "rebuild_region_16x16_ms": {rebuild_ms}
+  "rebuild_region_16x16_ms": {rebuild_ms},
+  "clearance_update_ms": {clearance_update_ms},
+  "choke_update_ms": {choke_update_ms},
+  "choke_close_full_ms": {choke_close_full_ms}
 }}
 "#,
         build = if release { "release" } else { "debug" },

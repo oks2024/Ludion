@@ -14,10 +14,13 @@ pub struct AssignScratch {
     agents: Vec<[i64; 2]>,
     u: Vec<i64>,
     v: Vec<i64>,
+    /// `n × m` squared distances, row-major by agent.
+    cost: Vec<i64>,
     p: Vec<usize>,
     way: Vec<usize>,
     minv: Vec<i64>,
     used: Vec<bool>,
+    mark: Vec<i64>,
 }
 
 pub(crate) fn quantize(p: [f32; 2]) -> [i64; 2] {
@@ -56,42 +59,60 @@ pub fn assign(
     reset(&mut s.p, m + 1, 0);
     reset(&mut s.way, m + 1, 0);
 
+    s.cost.clear();
+    for &a in &s.agents {
+        s.cost.extend(s.slots.iter().map(|&b| dist2(a, b)));
+    }
+
     // Shortest augmenting paths with row/column potentials, rows and columns 1-based.
+    //
+    // A row's potential updates are deferred: `shift` sums the row's deltas so far, `minv` holds the
+    // reduced cost plus `shift`, and `mark[j]` is `shift` when column `j` was used. Everything stays
+    // integer, so this takes exactly the steps (and the lowest-`j` tie choices) of updating every
+    // column each step. Costs are below 2^51 (`CLAMP_CM`) and `shift` never exceeds the row's final
+    // potential increase, so nothing nears `i64` overflow; `INF` is never shifted.
     for i in 1..=n {
         s.p[0] = i;
         let mut j0 = 0;
+        let mut shift = 0i64;
         reset(&mut s.minv, m + 1, INF);
         reset(&mut s.used, m + 1, false);
+        reset(&mut s.mark, m + 1, 0);
+        s.used[0] = true;
         loop {
-            s.used[j0] = true;
             let i0 = s.p[j0];
-            let mut delta = INF;
+            // Exact: row `i0` was matched to `j0`, whose deferred updates begin at this `shift`.
+            let base = shift - s.u[i0];
+            let row = &s.cost[(i0 - 1) * m..i0 * m];
+            let mut best = INF;
             let mut j1 = 0;
             for j in 1..=m {
                 if s.used[j] {
                     continue;
                 }
-                let cur = dist2(s.agents[i0 - 1], s.slots[j - 1]) - s.u[i0] - s.v[j];
+                let cur = row[j - 1] - s.v[j] + base;
                 if cur < s.minv[j] {
                     s.minv[j] = cur;
                     s.way[j] = j0;
                 }
-                if s.minv[j] < delta {
-                    delta = s.minv[j];
+                if s.minv[j] < best {
+                    best = s.minv[j];
                     j1 = j;
                 }
             }
-            for j in 0..=m {
-                if s.used[j] {
-                    s.u[s.p[j]] += delta;
-                    s.v[j] -= delta;
-                } else {
-                    s.minv[j] -= delta;
-                }
-            }
+            shift = best;
+            s.used[j1] = true;
+            s.mark[j1] = shift;
             j0 = j1;
             if s.p[j0] == 0 {
                 break;
+            }
+        }
+        for j in 0..=m {
+            if s.used[j] {
+                let delta = shift - s.mark[j];
+                s.u[s.p[j]] += delta;
+                s.v[j] -= delta;
             }
         }
         loop {

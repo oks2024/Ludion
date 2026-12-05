@@ -157,6 +157,9 @@ formations and group-movement work (`Plan/formations-and-group-movement.md`), wh
    - Files: `crates/ludion-engine/src/extract.rs`.
    - Determinism: none on the sim; the order of extracted instances must stay stable for goldens.
    - No lane B collision.
+   - Shipped (meshes): a per-extract loader memo (successful loads only) in the serial meshes loop;
+     extract p50 / p99 2.40 / 3.15 → 1.95 / 2.22 ms, meshes 1.00 → 0.61 ms. A parallel mesh build was
+     measured no faster and worse at p99, so it was not kept. Skin sharing remains the owner's call.
 6. **Frame-boundary drains (0.35 ms after the last system).** Profile `drain_frame_boundary`'s steps
    if the bar ends up within half a millisecond.
    - Files: `crates/ludion-engine/src/engine.rs`.
@@ -174,10 +177,37 @@ when two more sectors hold a node of a span (`Coarse.span_sectors`, rebuilt with
    - Files: `crates/ludion-nav/src/choke.rs`, `Coarse::update` in `crates/ludion-engine/src/nav.rs`.
    - Win: make the chokepoint recompute partial (region-scoped), like the sector graph's.
    - Determinism: medium. The partial list must equal a whole recompute, ids and order included.
+   - Built, not yet wired: `Chokepoints::update(grid, clearance)` recomputes the sets near the
+     grid's changes and equals `compute` exactly (randomized test with merges, splits and id
+     shifts); after a bridge close 21.4 → 8.8 ms. `Coarse::update` still calls `compute`.
 2. **256-slot about-face solve, 13.9 ms** (100 slots: 0.90).
    - Files: `crates/ludion-slots`, `formation_step` in `crates/ludion-engine/src/formation.rs`.
-   - Win: an incremental re-solve, or a mirrored assignment on an about-face.
-   - Determinism: low. The assignment must stay a pure function of slots and agents.
+   - Shipped (option A, exact restructure): `assign` fills an `n × m` cost matrix once per call
+     and defers each row's potential updates to the row's end, so a Dijkstra step makes one pass
+     over the columns instead of two. All arithmetic is integer and ties still go to the lowest
+     column, so every assignment is identical to the previous solver's;
+     `crates/ludion-slots/tests/assign.rs` checks that against a copy of the previous solver over
+     scatters, about-faces, mirrors, tie-heavy grids and clamped extremes. No hash, replay or golden
+     moves. An unused-column list was tried on top and measured slower, so it is not built.
+   - Measured by `assign_bench` in that file (release, median of 25 warm solves, on the reference
+     box with other work running, so indicative): 256 about-face 5.9 ms, 256 scatter 2.1 ms, 100
+     about-face 0.39 ms, 100 scatter 0.17 ms. The previous `assign` measured 14.5, 4.7, 0.93 and
+     0.36 ms in the same harness. The test's copy of the previous solver keeps its working vectors
+     local rather than in the scratch and runs faster than the shipped one did (9.6, 3.3, 0.61,
+     0.27 ms), so the new solver is 1.6× that copy and about 2.4× the previous `assign`.
+   - Not built, ranked for the owner. Either would move the world hash of any world whose formation
+     about-faces:
+     1. **Mirrored assignment on an about-face.** O(n), but once members are off their slots it is
+        no longer the min-cost result.
+     2. **Warm-started re-solve** from the previous tick's potentials. Still min cost, but the tie
+        choice can differ from a cold solve.
+
+     In this repository no committed replay, golden or pinned `WorldHash` involves formations. The
+     tests that would re-run are `tests/formation.rs`, `formation_scenario.rs`,
+     `formation_steer.rs`, `nav_group.rs` and `formation_bench.rs` in `ludion-engine`, and
+     `crates/ludion/tests/formation_turn.rs`. An external game's replays that contain an
+     about-face would move.
+   - Determinism: the assignment stays a pure function of slots and agents.
 3. **Restore re-pays the coarse build, ~190 ms** (`nav_update` 544 vs 355 ms).
    - Files: `crates/ludion-engine/src/nav.rs` (`Coarse::build`, the restore path).
    - Win: snapshot the derived layer, or build it lazily across ticks.

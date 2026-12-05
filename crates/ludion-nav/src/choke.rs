@@ -2,9 +2,9 @@
 
 use std::collections::VecDeque;
 
-use crate::clearance::Clearance;
-use crate::grid::{NEIGHBORS, NO_LINK, NavGrid, NodeId, OPPOSITE};
-use crate::sector::{NodeKey, key_of};
+use crate::clearance::{Box2, Clearance, in_box};
+use crate::grid::{GridChange, NEIGHBORS, NO_LINK, NavGrid, NodeId, OPPOSITE, dirty_boxes};
+use crate::sector::{NodeKey, id_of, key_of};
 
 const UNSET: u32 = u32::MAX;
 
@@ -23,8 +23,8 @@ pub struct Chokepoint {
     pub min_clearance: f32,
 }
 
-/// The chokepoints of a grid for agents needing `width` metres, sorted by id. Derived state: recompute it
-/// in full after any grid or clearance change.
+/// The chokepoints of a grid for agents needing `width` metres, sorted by id. Derived state: after any
+/// grid change, bring the clearance up to date and then call [`update`](Chokepoints::update).
 ///
 /// With `half = width / 2`, a node is *narrow* when its clearance is below `half`, and *medial* when no
 /// node it links to is clearer by half a cell or more: that tolerates the √2 diagonal bump at junctions
@@ -76,6 +76,10 @@ pub struct Chokepoints {
     /// The narrow nodes off the centre lines, each with the chokepoint whose span holds it.
     corridor: Vec<(NodeKey, u32)>,
     width: f32,
+    /// The grid's shape and the clearance's cap these were found on, for [`update`](Chokepoints::update).
+    nx: u32,
+    nz: u32,
+    cap_cells: u32,
     generation: u64,
     stamp: u64,
 }
@@ -176,107 +180,254 @@ fn components(grid: &NavGrid, members: &[u32], adj: &mut Vec<u32>) -> Vec<Vec<u3
     out
 }
 
-impl Chokepoints {
-    /// Finds the chokepoints of `grid` for agents needing `chokepoint_width` metres, from `clearance`
-    /// computed on the same grid with a cap of at least half the width.
-    pub fn compute(grid: &NavGrid, clearance: &Clearance, chokepoint_width: f32) -> Chokepoints {
-        let half = chokepoint_width / 2.0;
-        debug_assert!(
-            clearance.cap() >= half,
-            "a clearance cap below half the width reads every capped node as wide"
-        );
-        let n = grid.node_count();
-        let clr = |x: u32| clearance.get(NodeId(x));
-        let steps = (half / grid.params().cell_size).ceil() as u32 + 2;
+/// What one search for chokepoints reads: the grid, the clearance and the width.
+struct Search<'a> {
+    grid: &'a NavGrid,
+    clearance: &'a Clearance,
+    half: f32,
+}
 
-        let candidate = |a: u32| {
-            let c = clr(a);
-            c < half
-                && grid
-                    .raw_links(a)
-                    .iter()
-                    .all(|&l| l == NO_LINK || clr(l) - c < 0.5 * grid.params().cell_size)
-        };
-        let mut set_of = vec![UNSET; n];
-        let mut sets: Vec<Vec<u32>> = Vec::new();
-        let mut adj = Vec::new();
-        let mut stack = Vec::new();
-        for seed in 0..n as u32 {
-            if set_of[seed as usize] != UNSET || !candidate(seed) {
-                continue;
-            }
-            let s = sets.len() as u32;
-            let mut nodes = vec![seed];
-            set_of[seed as usize] = s;
-            stack.push(seed);
-            while let Some(a) = stack.pop() {
-                adjacent(grid, a, &mut adj);
-                for &b in &adj {
-                    if set_of[b as usize] == UNSET && candidate(b) {
-                        set_of[b as usize] = s;
-                        nodes.push(b);
-                        stack.push(b);
-                    }
+impl Search<'_> {
+    fn clr(&self, x: u32) -> f32 {
+        self.clearance.get(NodeId(x))
+    }
+
+    /// Narrow and medial.
+    fn candidate(&self, a: u32) -> bool {
+        let c = self.clr(a);
+        c < self.half
+            && self
+                .grid
+                .raw_links(a)
+                .iter()
+                .all(|&l| l == NO_LINK || self.clr(l) - c < 0.5 * self.grid.params().cell_size)
+    }
+
+    /// Floods the set of candidate `seed` (not yet in a set) as set `s`; its nodes, ascending.
+    fn flood(&self, seed: u32, s: u32, set_of: &mut [u32], adj: &mut Vec<u32>) -> Vec<u32> {
+        let mut nodes = vec![seed];
+        let mut stack = vec![seed];
+        set_of[seed as usize] = s;
+        while let Some(a) = stack.pop() {
+            adjacent(self.grid, a, adj);
+            for &b in adj.iter() {
+                if set_of[b as usize] == UNSET && self.candidate(b) {
+                    set_of[b as usize] = s;
+                    nodes.push(b);
+                    stack.push(b);
                 }
             }
-            nodes.sort_unstable();
-            sets.push(nodes);
         }
+        nodes.sort_unstable();
+        nodes
+    }
 
-        let mut reach = Reach {
-            steps,
-            half,
-            stamp: vec![0; n],
+    fn reach(&self) -> Reach {
+        Reach {
+            steps: self.steps(),
+            half: self.half,
+            stamp: vec![0; self.grid.node_count()],
             now: 0,
             queue: VecDeque::new(),
             adj: Vec::new(),
-        };
-        let mut found: Vec<(Chokepoint, Vec<u32>)> = Vec::new();
-        for (s, nodes) in sets.iter().enumerate() {
-            let s = s as u32;
-            let mut contacts = Vec::new();
-            for &a in nodes {
-                adjacent(grid, a, &mut adj);
-                let outside: Vec<u32> = adj
-                    .iter()
-                    .copied()
-                    .filter(|&m| set_of[m as usize] != s && clr(m) >= clr(a))
-                    .collect();
-                if outside
-                    .into_iter()
-                    .any(|m| reach.reaches_wide(grid, &clr, &set_of, s, m))
-                {
-                    contacts.push(a);
-                }
-            }
-            let exits = components(grid, &contacts, &mut adj);
-            match exits.len() {
-                0 | 1 => {}
-                2 => found.push(chokepoint(
-                    grid,
-                    &clr,
-                    nodes.clone(),
-                    [exits[0][0], exits[1][0]],
-                )),
-                _ => split_junction(grid, &clr, nodes, &exits, &mut adj, &mut found),
+        }
+    }
+
+    /// The link steps a contact's walk may take outside its set.
+    fn steps(&self) -> u32 {
+        (self.half / self.grid.params().cell_size).ceil() as u32 + 2
+    }
+
+    /// The chokepoints of set `s` over `nodes`: its contacts, their exits, then one chokepoint for two
+    /// exits or a junction split for more.
+    fn set_chokepoints(
+        &self,
+        s: u32,
+        nodes: &[u32],
+        set_of: &[u32],
+        reach: &mut Reach,
+        adj: &mut Vec<u32>,
+        found: &mut Vec<(Chokepoint, Vec<u32>)>,
+    ) {
+        let (grid, clr) = (self.grid, |x: u32| self.clr(x));
+        let mut contacts = Vec::new();
+        for &a in nodes {
+            adjacent(grid, a, adj);
+            let outside: Vec<u32> = adj
+                .iter()
+                .copied()
+                .filter(|&m| set_of[m as usize] != s && clr(m) >= clr(a))
+                .collect();
+            if outside
+                .into_iter()
+                .any(|m| reach.reaches_wide(grid, &clr, set_of, s, m))
+            {
+                contacts.push(a);
             }
         }
+        let exits = components(grid, &contacts, adj);
+        match exits.len() {
+            0 | 1 => {}
+            2 => found.push(chokepoint(
+                grid,
+                &clr,
+                nodes.to_vec(),
+                [exits[0][0], exits[1][0]],
+            )),
+            _ => split_junction(grid, &clr, nodes, &exits, adj, found),
+        }
+    }
 
+    /// The chokepoints of `found`, sorted by id, with their lookup and corridors.
+    fn finish(
+        &self,
+        mut found: Vec<(Chokepoint, Vec<u32>)>,
+        width: f32,
+        adj: &mut Vec<u32>,
+    ) -> Chokepoints {
+        let grid = self.grid;
         found.sort_by_key(|(c, _)| c.id);
         let mut lookup = Vec::new();
         for (k, (_, nodes)) in found.iter().enumerate() {
             lookup.extend(nodes.iter().map(|&a| (key_of(grid, a), k as u32)));
         }
         lookup.sort_unstable();
-        let corridor = corridor(grid, &clr, half, &found, &mut adj);
+        let corridor = corridor(grid, &|x: u32| self.clr(x), self.half, &found, adj);
         Chokepoints {
             list: found.into_iter().map(|(c, _)| c).collect(),
             lookup,
             corridor,
-            width: chokepoint_width,
+            width,
+            nx: grid.params().nx,
+            nz: grid.params().nz,
+            cap_cells: self.clearance.cap_cells(),
             generation: grid.generation(),
             stamp: grid.stamp(),
         }
+    }
+}
+
+impl Chokepoints {
+    /// Finds the chokepoints of `grid` for agents needing `chokepoint_width` metres, from `clearance`
+    /// computed on the same grid with a cap of at least half the width.
+    pub fn compute(grid: &NavGrid, clearance: &Clearance, chokepoint_width: f32) -> Chokepoints {
+        let search = Search {
+            grid,
+            clearance,
+            half: chokepoint_width / 2.0,
+        };
+        debug_assert!(
+            clearance.cap() >= search.half,
+            "a clearance cap below half the width reads every capped node as wide"
+        );
+        let n = grid.node_count();
+        let mut set_of = vec![UNSET; n];
+        let mut sets: Vec<Vec<u32>> = Vec::new();
+        let mut adj = Vec::new();
+        for seed in 0..n as u32 {
+            if set_of[seed as usize] == UNSET && search.candidate(seed) {
+                sets.push(search.flood(seed, sets.len() as u32, &mut set_of, &mut adj));
+            }
+        }
+        let mut reach = search.reach();
+        let mut found = Vec::new();
+        for (s, nodes) in sets.iter().enumerate() {
+            search.set_chokepoints(s as u32, nodes, &set_of, &mut reach, &mut adj, &mut found);
+        }
+        search.finish(found, chokepoint_width, &mut adj)
+    }
+
+    /// Brings the chokepoints up to date with `grid` and `clearance` after any run of
+    /// [`NavGrid::rebuild_region`] and [`NavGrid::set_overlay`] calls; equals
+    /// [`compute`](Chokepoints::compute) at the same width, ids, order, lookup and corridors included.
+    /// Bring `clearance` up to date first ([`Clearance::update`]). Only the sets within reach of the
+    /// changed cells are found again; every other chokepoint is kept. Returns whether that partial path
+    /// ran. A clearance not current with `grid`, a clearance of another cap, a grid of another shape,
+    /// any other grid, or more changes than the grid keeps a log of, is computed afresh (`false`). Up-to-
+    /// date chokepoints are left as they are (`false`).
+    pub fn update(&mut self, grid: &NavGrid, clearance: &Clearance) -> bool {
+        if self.generation == grid.generation() && self.stamp == grid.stamp() {
+            return false;
+        }
+        let p = grid.params();
+        let current =
+            clearance.generation() == grid.generation() && clearance.stamp() == grid.stamp();
+        let changes: Option<Vec<&GridChange>> = grid
+            .changes_since(self.generation, self.stamp)
+            .map(Iterator::collect);
+        let Some(changes) = changes.filter(|_| {
+            current
+                && p.nx == self.nx
+                && p.nz == self.nz
+                && clearance.cap_cells() == self.cap_cells
+                && p.nx > 0
+                && p.nz > 0
+        }) else {
+            *self = Chokepoints::compute(grid, clearance, self.width);
+            return false;
+        };
+        let search = Search {
+            grid,
+            clearance,
+            half: self.width / 2.0,
+        };
+        // Clearance moves within `cap_cells + 2` cells of a change and candidacy reads one link further;
+        // a set with no node another `steps + 3` cells out walks, and so contacts, as before.
+        let by = clearance
+            .cap_cells()
+            .saturating_add(search.steps())
+            .saturating_add(6);
+        let grow = |r: [u32; 2], n: u32| {
+            [
+                r[0].saturating_sub(by).min(n - 1),
+                r[1].saturating_add(by).min(n - 1),
+            ]
+        };
+        let region: Vec<Box2> = dirty_boxes(&changes)
+            .iter()
+            .map(|(min, max)| (grow([min[0], max[0]], p.nx), grow([min[1], max[1]], p.nz)))
+            .collect();
+        let in_region = |cell: (u32, u32)| region.iter().any(|&b| in_box(b, cell));
+
+        let mut set_of = vec![UNSET; grid.node_count()];
+        let mut sets: Vec<Vec<u32>> = Vec::new();
+        let mut adj = Vec::new();
+        for &([i0, i1], [j0, j1]) in &region {
+            for j in j0..=j1 {
+                for i in i0..=i1 {
+                    for seed in grid.column_nodes(i, j) {
+                        if set_of[seed as usize] == UNSET && search.candidate(seed) {
+                            sets.push(search.flood(seed, sets.len() as u32, &mut set_of, &mut adj));
+                        }
+                    }
+                }
+            }
+        }
+        let mut reach = search.reach();
+        let mut found = Vec::new();
+        for (s, nodes) in sets.iter().enumerate() {
+            search.set_chokepoints(s as u32, nodes, &set_of, &mut reach, &mut adj, &mut found);
+        }
+
+        // Keep every old chokepoint with no node in the region or in a set found again; outside the
+        // region its columns are unchanged, so its keys still name its nodes.
+        let mut old_nodes: Vec<Vec<NodeKey>> = vec![Vec::new(); self.list.len()];
+        for &(key, k) in &self.lookup {
+            old_nodes[k as usize].push(key);
+        }
+        for (old, keys) in std::mem::take(&mut self.list).into_iter().zip(old_nodes) {
+            let column = |key: NodeKey| (key.cell % p.nx, key.cell / p.nx);
+            if keys.iter().any(|&key| in_region(column(key))) {
+                continue;
+            }
+            let nodes: Vec<u32> = keys.iter().map(|&key| id_of(grid, key)).collect();
+            if nodes.iter().any(|&a| set_of[a as usize] != UNSET) {
+                continue;
+            }
+            found.push((old, nodes));
+        }
+        *self = search.finish(found, self.width, &mut adj);
+        true
     }
 
     /// The chokepoints, sorted by id.

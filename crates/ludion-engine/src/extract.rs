@@ -1592,6 +1592,7 @@ fn extract_inner(
     let mut skin_jobs: Vec<SkinJob> = Vec::new();
     let mut skin_joints = 0usize;
     let mut inherit = MeshInherit::default();
+    let mut memo = LoaderMemo::default();
     // Blended instances, outside `meshes`; `blend_route` numbers their owning entities consecutively.
     let mut blended: Vec<BlendedMesh> = Vec::new();
     // The owning entity of each `blended` entry, parallel to it (layer masks).
@@ -1645,12 +1646,12 @@ fn extract_inner(
             // A skinned assembly draws its mesh, deduplicated by the mesh path so a plain `asset`
             // of the same mesh shares the one upload.
             PlacedMeshSource::Assembly(rel)
-                if assets.assembly_body(rel) == Ok(AssemblyBody::Skinned) =>
+                if memo.assembly_body(assets, rel) == Ok(AssemblyBody::Skinned) =>
             {
                 let pointer = mesh
                     .site
                     .shape_pointer(mesh.index, MeshKind::Character.shape_field());
-                match assets.character(rel) {
+                match memo.character(assets, rel) {
                     Ok(data) => {
                         let shape = resolve_mesh(
                             &data.mesh,
@@ -1684,6 +1685,7 @@ fn extract_inner(
                     mesh.site,
                     "assembly",
                     assets,
+                    &mut memo,
                     &mut mesh_assets,
                     &mut assembly_part_base,
                     &mut errors,
@@ -1757,6 +1759,7 @@ fn extract_inner(
                 mesh.index,
                 mesh.site,
                 assets,
+                &mut memo,
                 &mut mesh_assets,
                 &mut assembly_part_base,
                 &mut errors,
@@ -6705,6 +6708,56 @@ impl MeshKind {
     }
 }
 
+/// The loader's `Ok` answers within one extract, by path, so a crowd of one model asks the loader
+/// once a frame rather than once an instance. A failure is never kept: every mesh referencing a
+/// broken path asks again and reports at its own pointer. Local to one extract, so a reload between
+/// frames is seen.
+#[derive(Default)]
+struct LoaderMemo {
+    bodies: StableMap<String, AssemblyBody>,
+    characters: StableMap<String, Arc<CharacterData>>,
+    assemblies: StableMap<String, Arc<AssemblyData>>,
+}
+
+impl LoaderMemo {
+    fn assembly_body(
+        &mut self,
+        assets: &mut dyn SceneAssets,
+        rel: &str,
+    ) -> Result<AssemblyBody, Vec<Diagnostic>> {
+        memoized(&mut self.bodies, rel, || assets.assembly_body(rel))
+    }
+
+    fn character(
+        &mut self,
+        assets: &mut dyn SceneAssets,
+        rel: &str,
+    ) -> Result<Arc<CharacterData>, Vec<Diagnostic>> {
+        memoized(&mut self.characters, rel, || assets.character(rel))
+    }
+
+    fn assembly(
+        &mut self,
+        assets: &mut dyn SceneAssets,
+        rel: &str,
+    ) -> Result<Arc<AssemblyData>, Vec<Diagnostic>> {
+        memoized(&mut self.assemblies, rel, || assets.assembly(rel))
+    }
+}
+
+fn memoized<T: Clone>(
+    map: &mut StableMap<String, T>,
+    rel: &str,
+    load: impl FnOnce() -> Result<T, Vec<Diagnostic>>,
+) -> Result<T, Vec<Diagnostic>> {
+    if let Some(value) = map.as_inner().get(rel) {
+        return Ok(value.clone());
+    }
+    let value = load()?;
+    map.insert(rel.to_string(), value.clone());
+    Ok(value)
+}
+
 /// Loads (or reuses) the mesh-like document at `rel` and returns its `mesh_assets` index, or records
 /// the document diagnostic(s) — re-pointed at the referencing `Mesh` component — and returns `None`.
 /// Mirrors [`resolve_texture`]: `path_index` dedups so a document shared by several `Mesh` components
@@ -6757,11 +6810,12 @@ fn resolve_assembly(
     site: MeshSite,
     pointer_field: &str,
     assets: &mut dyn SceneAssets,
+    memo: &mut LoaderMemo,
     mesh_assets: &mut Vec<Arc<MeshData>>,
     part_base: &mut StableMap<String, usize>,
     errors: &mut Vec<Diagnostic>,
 ) -> Option<(Arc<AssemblyData>, usize)> {
-    let data = match assets.assembly(rel) {
+    let data = match memo.assembly(assets, rel) {
         Ok(data) => data,
         Err(diagnostics) => {
             let pointer = site.shape_pointer(index, pointer_field);
@@ -6800,6 +6854,7 @@ fn resolve_assembly_part(
     index: usize,
     site: MeshSite,
     assets: &mut dyn SceneAssets,
+    memo: &mut LoaderMemo,
     mesh_assets: &mut Vec<Arc<MeshData>>,
     part_base: &mut StableMap<String, usize>,
     errors: &mut Vec<Diagnostic>,
@@ -6810,6 +6865,7 @@ fn resolve_assembly_part(
         site,
         "assembly_part/assembly",
         assets,
+        memo,
         mesh_assets,
         part_base,
         errors,
