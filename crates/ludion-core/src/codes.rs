@@ -2954,6 +2954,10 @@ pub mod code {
     /// Reported once by `ludion-engine`'s `attack_places_step`.
     pub const ATTACK_TARGET_MISSING_PLACES: DiagnosticCode = DiagnosticCode::new("L4130");
 
+    /// `L4131` — an entity with `AttackPlaces` has no pose, so its attackers go idle. Reported once
+    /// by `ludion-engine`'s `attack_places_step`.
+    pub const ATTACK_TARGET_NO_POSE: DiagnosticCode = DiagnosticCode::new("L4131");
+
     /// `L4008` — a render-time scene override (`ludion render --set <json-pointer>=<value>`) could
     /// not be applied: a malformed spec, a pointer that does not resolve in the scene document, or a
     /// scene-level field given a value it cannot hold. Raised by `ludion-scene`'s override layer,
@@ -7915,6 +7919,17 @@ or point) until its target gains `AttackPlaces` or it names another target. Rais
 
 Fix: give the target an `AttackPlaces` component, or point `Attacker.target` at an entity that has
 one.",
+    },
+    CodeEntry {
+        code: code::ATTACK_TARGET_NO_POSE,
+        severity: Severity::Warning,
+        title: "an attack target has no pose",
+        explanation: "\
+`attack_places_step` cannot place a ring around an entity that has `AttackPlaces` but no
+`Transform`. Its attackers go idle (no state, place or point) and lose their queue position; they
+queue afresh once the target has a pose. Raised once.
+
+Fix: give the target a `Transform`, or remove its `AttackPlaces`.",
     },
     CodeEntry {
         code: code::JOINT_MOTOR_INVALID,
@@ -16002,6 +16017,7 @@ mod tests {
         code::AI_LEVELS_DUPLICATE,
         code::ATTACK_PLACES_INVALID,
         code::ATTACK_TARGET_MISSING_PLACES,
+        code::ATTACK_TARGET_NO_POSE,
         code::SCENE_OVERRIDE_INVALID,
         code::STATS_THRESHOLD_FILE_INVALID,
         code::STATS_THRESHOLD_EXCEEDED,
@@ -16251,6 +16267,7 @@ mod tests {
             code::AI_RATE_NO_GROUP,
             code::AI_LEVELS_DUPLICATE,
             code::ATTACK_TARGET_MISSING_PLACES,
+            code::ATTACK_TARGET_NO_POSE,
             code::PAIRED_CONTACT_GAP,
             code::IMPORT_SKIN_UNWEIGHTED,
             code::IMPORT_EXTENSION_IGNORED,

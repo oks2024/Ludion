@@ -141,7 +141,7 @@
     slotted or a `NavGroup` unit without one. Bench (`nav_bench::crowd_steering_gated`, 500 agents,
     three in four `reduced` at period 4), indicative (unpinned M5 laptop, release, 2026-12-05):
     `nav_steer` 0.228 → 0.135 ms at one thread, 0.129 → 0.109 ms at eight; pinned figures are owed.
-22. **Attack places: `AttackPlaces`, `Attacker`, `attack_places_step`** (Vanguard request 0025).
+22. **Attack places: `AttackPlaces`, `Attacker`, `attack_places_step`** (asked for by an external game).
     A target carries `AttackPlaces { limit, ring { radius, count } }`; an attacker carries
     `Attacker { target }` plus runtime fields the step alone writes (`state`, `place`, `point`,
     `holding`, `since`), each omitted when default. Intent is the component: claim by setting
@@ -164,12 +164,19 @@
     nav_steer`, so minds read the tick's results and can steer to `point` the same tick; an intent
     a mind writes resolves on the next tick. Serial, sorted, written only on change. An
     out-of-range ring is `L4129` (scene refused); an attacker naming an entity without
-    `AttackPlaces` is `L4130`, once, and stays idle.
+    `AttackPlaces` is `L4130`, once, and stays idle; a target with `AttackPlaces` but no pose is
+    `L4131`, once, and its attackers go idle.
 
     Open question from the request: should places respect walls and other soldiers? Provisional
     **P18** (pick A): places are plain ring points with no nav coupling; a game projects an
-    off-mesh point itself (`nav.nearest`), so the step needs no navmesh and stays a pure function of
+    off-mesh point itself (`nav_project`), so the step needs no navmesh and stays a pure function of
     positions and intents.
+
+    Bench (`cargo test -p ludion-engine --release --test it -- attack_places_bench --ignored
+    --nocapture`, 2,000 moving attackers over 4 targets, rings of 16, limits cycling 2 → 8 → 4,
+    churn every 100 ticks), indicative (unpinned M5 laptop, release, 2026-12-05):
+    `attack_places_step` 0.066 ms/tick (serial; thread count does not apply); pinned figures are
+    owed.
 
 ## Waves
 
@@ -242,3 +249,9 @@
   `ludion_ai::rate_due` with a turn wake, `NavSteering.steered`, members exempt; tests in
   `crates/ludion-engine/tests/nav_cadence.rs`, the ignored `crowd_steering_gated` bench. Component
   schema snapshot additive; no replay, golden, protocol schema or budget moved.
+- **Attack places shipped** (decision 22; asked for by an external game): `attack_places_step` over
+  `AttackPlaces` and `Attacker`, `L4129`–`L4131`; tests in `crates/ludion-engine/tests/attack_places.rs`
+  and the `attack_places` example with its test (`crates/ludion/tests/attack_places.rs`: limits held,
+  raised and lowered, a fallen attacker's turn passing FIFO, independent targets, identical traces at
+  1 and 8 threads and across a restore), `ludion docs attack-places`, the ignored
+  `attack_places_bench`. No replay, golden, protocol schema or budget moved.

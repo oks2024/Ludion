@@ -21,7 +21,8 @@
 //!    `since = now`.
 //!
 //! Holders get `point`, the world point of their place; refused attackers get none. An attacker
-//! whose target is gone, absent, or carries no `AttackPlaces` (`L4130`, once) is reset to idle.
+//! whose target is gone, absent, or carries no `AttackPlaces` (`L4130`, once) is reset to idle,
+//! as are the attackers of a target with no pose (`L4131`, once).
 //!
 //! **Scheduling.** A game registers the components with [`register`] and schedules
 //! `… movers → attack_places_step → ai_levels_step → ai_tick::<M> → nav_steer`. Minds read this
@@ -120,6 +121,7 @@ fn resolve(world: &mut World, target: EntityId, members: &[EntityId], now: u64) 
         return;
     };
     let Some(centre) = world_transform(world, target).map(|pose| pose.trs.translation) else {
+        report_no_pose(world, target);
         for &id in members {
             write(world, id, idle(Some(target)));
         }
@@ -167,7 +169,11 @@ fn resolve(world: &mut World, target: EntityId, members: &[EntityId], now: u64) 
         .filter(|&s| slots[s].state == AttackState::Refused)
         .collect();
     refused.sort_by_key(|&s| slots[s].key());
+    let mut free = taken.iter().filter(|&&t| !t).count();
     for s in refused {
+        if free == 0 {
+            break;
+        }
         let at = world_transform(world, slots[s].id).map_or(centre, |pose| pose.trs.translation);
         let (dx, dz) = (at[0] - centre[0], at[2] - centre[2]);
         let mut best: Option<(u32, f32)> = None;
@@ -182,6 +188,7 @@ fn resolve(world: &mut World, target: EntityId, members: &[EntityId], now: u64) 
         }
         if let Some((i, _)) = best {
             taken[i as usize] = true;
+            free -= 1;
             slots[s].state = AttackState::Waiting;
             slots[s].place = Some(i);
         }
@@ -267,6 +274,23 @@ fn report_missing_places(world: &mut World, attacker: EntityId, target: EntityId
         format!(
             "{named}'s `Attacker` names {target}, which has no `AttackPlaces`; the attacker stays \
              idle: give {target} an `AttackPlaces`, or point the attacker at a target that has one"
+        ),
+    );
+}
+
+/// `L4131`, once: a target with `AttackPlaces` has no pose to place its ring around.
+fn report_no_pose(world: &mut World, target: EntityId) {
+    if is_latched(world, code::ATTACK_TARGET_NO_POSE, "attack_places_step") {
+        return;
+    }
+    let target = crate::scene_physics::entity_label(world, target);
+    report(
+        world,
+        code::ATTACK_TARGET_NO_POSE,
+        "attack_places_step",
+        format!(
+            "{target} has `AttackPlaces` but no pose, so its ring has no centre; its attackers stay \
+             idle until it has one: give {target} a `Transform`, or remove its `AttackPlaces`"
         ),
     );
 }

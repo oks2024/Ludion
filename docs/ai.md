@@ -223,3 +223,5 @@ the wire; `machines` is `[]` while no machine has ticked.
 `ludion docs formations` — a `Group` as a formation unit, its members walking to slots.
 
 `ludion docs group-movement` — a formed unit routed to a goal as one, through chokepoints.
+
+`ludion docs attack-places` — who attacks a target now and where the rest wait on its ring.

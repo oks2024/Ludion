@@ -178,5 +178,6 @@ block width the unit is narrowed to, `None` when it keeps its layout.
 - `ludion docs formations` — slots, layouts, member statuses and steering.
 - `ludion docs nav` — grids, blockers, `avoidance` and the group `NavConfig` rows.
 - `ludion docs ai` — `Group`, `GroupMember` and the machines that give a unit its goal.
+- `ludion docs attack-places` — who attacks a target now and where the rest wait on its ring.
 - `cargo run -p ludion --example group_bridge` — two units through one bridge.
 - `ludion explain L4402` — an unreachable group goal.

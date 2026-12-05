@@ -731,3 +731,135 @@ fn a_world_without_attack_places_hashes_the_same_with_and_without_the_step() {
         .collect();
     assert_eq!(runs[0], runs[1]);
 }
+
+fn set_target(engine: &mut Engine, e: EntityId, t: Option<EntityId>) {
+    engine
+        .world_mut()
+        .component_mut::<Attacker>(e)
+        .unwrap()
+        .target = t;
+}
+
+#[test]
+fn an_earlier_wait_beats_a_lower_id() {
+    let mut engine = boot();
+    let world = engine.world_mut();
+    let t = target(world, [0.0; 3], places(1, 1.0, 1));
+    let h = attacker(world, [3.0, 0.0, 0.0], t);
+    let lo = attacker(world, [3.0, 0.0, 0.0], t);
+    let hi = attacker(world, [3.0, 0.0, 0.0], t);
+    assert!(lo < hi);
+    set_target(&mut engine, lo, None);
+    set_target(&mut engine, hi, None);
+    run(&mut engine, 1);
+    assert_eq!(get(&engine, h).state, AttackState::Attacking);
+
+    set_target(&mut engine, hi, Some(t));
+    run(&mut engine, 2);
+    set_target(&mut engine, lo, Some(t));
+    run(&mut engine, 2);
+    let (a_lo, a_hi) = (get(&engine, lo), get(&engine, hi));
+    assert_eq!(a_lo.state, AttackState::Refused);
+    assert_eq!(a_hi.state, AttackState::Refused);
+    assert!(a_hi.since < a_lo.since, "{a_hi:?} {a_lo:?}");
+
+    engine.world_mut().despawn(h).unwrap();
+    run(&mut engine, 1);
+    let a_hi = get(&engine, hi);
+    assert_eq!(a_hi.state, AttackState::Attacking);
+    assert_eq!(a_hi.place, Some(0));
+    assert_eq!(get(&engine, lo).state, AttackState::Refused);
+}
+
+/// The world point at `radius` on the bearing of place `i` of an `n`-place ring around the origin.
+fn on_place(i: u32, n: u32, radius: f32) -> [f32; 3] {
+    let theta = core::f32::consts::TAU * i as f32 / n as f32;
+    [radius * cos(theta), 0.0, radius * sin(theta)]
+}
+
+fn set_count(engine: &mut Engine, t: EntityId, count: u32) {
+    engine
+        .world_mut()
+        .component_mut::<AttackPlaces>(t)
+        .unwrap()
+        .ring
+        .count = count;
+}
+
+#[test]
+fn shrinking_the_ring_refuses_the_holders_of_dropped_places() {
+    let mut engine = boot();
+    let world = engine.world_mut();
+    let t = target(world, [0.0; 3], places(2, 1.5, 8));
+    let ids: Vec<EntityId> = (4..8)
+        .chain(0..4)
+        .map(|i| attacker(world, on_place(i, 8, 5.0), t))
+        .collect();
+    run(&mut engine, 2);
+    for (k, &e) in ids.iter().enumerate() {
+        assert_eq!(get(&engine, e).place, Some(((k + 4) % 8) as u32), "{e:?}");
+    }
+    assert_eq!(
+        in_state(&engine, &ids, AttackState::Attacking),
+        ids[..2].to_vec(),
+        "the earliest admitted sit on dropped places"
+    );
+    let kept: Vec<Option<u32>> = ids[4..].iter().map(|&e| get(&engine, e).place).collect();
+
+    set_count(&mut engine, t, 4);
+    run(&mut engine, 1);
+    for &e in &ids[..4] {
+        let a = get(&engine, e);
+        assert_eq!(a.state, AttackState::Refused, "{e:?}");
+        assert_eq!(a.point, None);
+    }
+    let now: Vec<Option<u32>> = ids[4..].iter().map(|&e| get(&engine, e).place).collect();
+    assert_eq!(now, kept, "the remaining holders keep their places");
+    assert_eq!(
+        in_state(&engine, &ids, AttackState::Attacking),
+        ids[4..6].to_vec(),
+        "promoted in (since, id) order"
+    );
+    assert_counts(&engine, &ids, [2, 2, 4]);
+}
+
+#[test]
+fn a_ring_of_0_places_refuses_everyone_and_restoring_it_reseats() {
+    let mut engine = boot();
+    let (t, ids) = crowd_of(&mut engine, 12, 2, 8);
+    run(&mut engine, 3);
+    assert_counts(&engine, &ids, [2, 6, 4]);
+    set_count(&mut engine, t, 0);
+    run(&mut engine, 1);
+    assert_counts(&engine, &ids, [0, 0, 12]);
+    set_count(&mut engine, t, 8);
+    run(&mut engine, 1);
+    assert_counts(&engine, &ids, [2, 6, 4]);
+}
+
+#[test]
+fn a_target_without_a_pose_idles_its_attackers_and_reports_l4131_once() {
+    let mut engine = boot();
+    let (t, ids) = crowd_of(&mut engine, 6, 2, 4);
+    run(&mut engine, 3);
+    let before = ids.iter().map(|&e| get(&engine, e).since).max().unwrap();
+    let pose = engine.world_mut().remove::<Transform>(t).unwrap().unwrap();
+    run(&mut engine, 4);
+    for &e in &ids {
+        assert_eq!(
+            get(&engine, e),
+            Attacker {
+                target: Some(t),
+                ..Attacker::default()
+            }
+        );
+    }
+    assert_eq!(reported(&engine, code::ATTACK_TARGET_NO_POSE), 1);
+
+    engine.world_mut().insert(t, pose).unwrap();
+    run(&mut engine, 1);
+    assert_counts(&engine, &ids, [2, 2, 2]);
+    for &e in &ids {
+        assert!(get(&engine, e).since > before, "{e:?} requeued afresh");
+    }
+}
