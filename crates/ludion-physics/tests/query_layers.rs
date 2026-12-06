@@ -396,6 +396,109 @@ fn the_static_query_fingerprint_sees_layer_edits_only() {
     );
 }
 
+/// A sim with two statics, the second's collider edited by `edit` before the first tick.
+fn two_statics(edit: impl Fn(&mut World, EntityId)) -> Sim {
+    let mut sim = Sim::new();
+    spawn(
+        &mut sim.world,
+        [0.0, 0.0, 0.0],
+        Body::new_static(),
+        "wall",
+        None,
+    );
+    let pillar = spawn(
+        &mut sim.world,
+        [3.0, 0.0, 0.0],
+        Body::new_static(),
+        "wall",
+        None,
+    );
+    edit(&mut sim.world, pillar);
+    sim.run(2);
+    sim
+}
+
+#[test]
+fn statics_match_sees_a_shape_edit_the_fingerprint_misses() {
+    let same = |_: &mut World, _: EntityId| {};
+    assert!(
+        two_statics(same)
+            .physics()
+            .statics_match(two_statics(same).physics()),
+        "two builds of one static set match"
+    );
+
+    // A box and a cylinder of one AABB share pose and handle.
+    let cylinder = |world: &mut World, e: EntityId| {
+        world.get_mut::<Collider>(e).unwrap().unwrap().shape = Shape::Cylinder {
+            half_height: 0.5,
+            radius: 0.5,
+        };
+    };
+    let (boxed, round) = (two_statics(same), two_statics(cylinder));
+    assert_eq!(
+        boxed.physics().static_query_fingerprint(),
+        round.physics().static_query_fingerprint(),
+        "the fingerprint is blind to the shape"
+    );
+    assert!(!boxed.physics().statics_match(round.physics()));
+
+    let moved = two_statics(|world, e| {
+        world.get_mut::<TestPose>(e).unwrap().unwrap().translation = [3.0, 0.0, 1.0];
+    });
+    assert!(!boxed.physics().statics_match(moved.physics()), "moved");
+
+    let relayered = two_statics(|world, e| {
+        world.get_mut::<Collider>(e).unwrap().unwrap().layer = Some("cover_low".to_string());
+    });
+    assert!(
+        !boxed.physics().statics_match(relayered.physics()),
+        "re-layered"
+    );
+}
+
+#[test]
+fn statics_match_sees_a_query_mask_a_sensor_flag_and_heightfield_data() {
+    let boxed = two_statics(|_, _| {});
+
+    let masked = two_statics(|world, e| {
+        world.insert(e, query_layers(&["cover_low"])).unwrap();
+    });
+    assert!(
+        !boxed.physics().statics_match(masked.physics()),
+        "query mask"
+    );
+
+    let sensor = two_statics(|world, e| {
+        world.get_mut::<Collider>(e).unwrap().unwrap().sensor = true;
+    });
+    assert!(
+        !boxed.physics().statics_match(sensor.physics()),
+        "sensor flag"
+    );
+
+    // Two grids with one extent and one top height: only the samples between differ.
+    let heightfield = |heights: [f32; 4]| {
+        two_statics(move |world, e| {
+            world.get_mut::<Collider>(e).unwrap().unwrap().shape = Shape::Heightfield {
+                rows: 2,
+                cols: 2,
+                heights: heights.to_vec(),
+                scale: [1.0; 3],
+            };
+        })
+    };
+    let (flat, ridge) = (
+        heightfield([0.0, 0.0, 0.0, 1.0]),
+        heightfield([0.0, 1.0, 1.0, 1.0]),
+    );
+    assert!(flat.physics().statics_match(flat.physics()));
+    assert!(
+        !flat.physics().statics_match(ridge.physics()),
+        "heightfield data"
+    );
+}
+
 /// A 24-box pile on a floor, half of it tagged when `tagged`; returns the poses, contacts and blob.
 fn pile(tagged: bool, edit_at: Option<u64>) -> (Vec<[u32; 7]>, Vec<ContactEvent>, Vec<u8>) {
     let mut sim = Sim::new();

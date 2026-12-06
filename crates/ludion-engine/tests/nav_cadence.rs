@@ -11,8 +11,8 @@ use ludion_core::ids::EntityId;
 use ludion_ecs::World;
 use ludion_engine::components::{Formation, FormationCustom, FormationLayout, NavGroup};
 use ludion_engine::{
-    Engine, NavAgent, NavAvoidance, NavConfig, NavGoal, NavRoute, NavRouteStatus, NavSteering,
-    Transform, TransformHierarchy, formation, formation_step, nav_steer, nav_update,
+    CheckpointConfig, Engine, NavAgent, NavAvoidance, NavConfig, NavGoal, NavRoute, NavRouteStatus,
+    NavSteering, Transform, TransformHierarchy, formation, formation_step, nav_steer, nav_update,
 };
 use ludion_protocol::Command;
 use ludion_protocol::command::EngineRestoreParams;
@@ -46,6 +46,7 @@ fn builder(with_formation: bool) -> ludion_engine::EngineBuilder {
             max_path_requests_per_tick: 8,
             ..NavConfig::default()
         })
+        .checkpoints(CheckpointConfig::default())
         .system(
             "spatial3d_rebuild",
             spatial3d::rebuild::<Transform, TransformHierarchy>,
@@ -674,4 +675,9 @@ fn snapshot_restore_mid_run_continues_bit_identically() {
         .execute(Command::EngineRestore(EngineRestoreParams { snapshot }))
         .unwrap();
     assert_eq!(trace(&mut restored, 90), reference);
+}
+
+#[test]
+fn a_carried_nav_steers_rated_agents_as_a_fresh_one() {
+    crate::nav_checkpoint::assert_carry_matches_fresh(booted, 53, 88, |_| {}, |_| {});
 }

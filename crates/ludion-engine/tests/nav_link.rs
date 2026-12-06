@@ -7,8 +7,8 @@ use ludion_core::par;
 use ludion_ecs::{SystemCtx, World};
 use ludion_engine::diagnostics::Diagnostics;
 use ludion_engine::{
-    Engine, NavLink, NavRoute, NavRouteStatus, NavSteering, PathRequest, PathStatus, Transform,
-    nav_link_done, nav_path, nav_reachable,
+    CheckpointConfig, Engine, NavLink, NavRoute, NavRouteStatus, NavSteering, PathRequest,
+    PathStatus, Transform, nav_link_done, nav_path, nav_reachable,
 };
 use ludion_protocol::Command;
 use ludion_protocol::command::EngineRestoreParams;
@@ -63,6 +63,7 @@ fn climber(world: &mut World, ctx: &SystemCtx) {
 fn build(yaml: &str) -> Engine {
     let mut engine = steering_builder()
         .nav(config())
+        .checkpoints(CheckpointConfig::default())
         .system("mover", mover)
         .system("climber", climber)
         .build()
@@ -256,4 +257,17 @@ fn a_restore_mid_at_link_rejoins_the_uninterrupted_run() {
         .execute(Command::EngineRestore(EngineRestoreParams { snapshot }))
         .unwrap();
     assert_eq!(trace(&mut resumed, 120), whole[110..]);
+}
+
+#[test]
+fn a_carried_nav_climbs_a_link_as_a_fresh_one() {
+    // Captured after the climb: `climber` keys on the absolute frame, which a restore never
+    // rewinds, so a capture before `CLIMB_FRAME` would climb at once after the restore.
+    crate::nav_checkpoint::assert_carry_matches_fresh(
+        linked_crowd,
+        CLIMB_FRAME as usize + 5,
+        80,
+        |engine| assert_eq!(route(engine).status, NavRouteStatus::Following),
+        |_| {},
+    );
 }

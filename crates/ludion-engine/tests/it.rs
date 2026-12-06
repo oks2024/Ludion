@@ -107,6 +107,7 @@ mod nav_avoidance;
 mod nav_bench;
 mod nav_blocker;
 mod nav_cadence;
+mod nav_checkpoint;
 mod nav_class;
 mod nav_group;
 mod nav_link;

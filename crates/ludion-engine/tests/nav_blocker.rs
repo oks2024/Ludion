@@ -5,8 +5,8 @@
 use ludion_core::codes::code;
 use ludion_core::par;
 use ludion_engine::{
-    Engine, Nav, NavBlocker, NavBlockerMode, NavClass, NavConfig, NavRoute, NavRouteStatus,
-    NavSteering, PathRequest, PathStatus, Transform, nav_path, nav_reachable,
+    CheckpointConfig, Engine, Nav, NavBlocker, NavBlockerMode, NavClass, NavConfig, NavRoute,
+    NavRouteStatus, NavSteering, PathRequest, PathStatus, Transform, nav_path, nav_reachable,
 };
 use ludion_nav::{NEIGHBORS, NodeId};
 use ludion_protocol::Command;
@@ -54,6 +54,7 @@ fn walker(n: usize, at: [f32; 3], goal: [f32; 3], class: &str) -> String {
 fn build_with(config: NavConfig, yaml: &str) -> Engine {
     let mut engine = steering_builder()
         .nav(config)
+        .checkpoints(CheckpointConfig::default())
         .system("mover", mover)
         .build()
         .expect("boots");
@@ -391,6 +392,18 @@ fn a_restore_mid_wait_rejoins_the_uninterrupted_run() {
         .execute(Command::EngineRestore(EngineRestoreParams { snapshot }))
         .unwrap();
     assert_eq!(trace(&mut resumed, 50), whole[110..]);
+}
+
+#[test]
+fn a_carried_nav_follows_a_toggled_blocker_as_a_fresh_one() {
+    // Captured while the walkers wait at the closed door; the door opens before the restore.
+    crate::nav_checkpoint::assert_carry_matches_fresh(
+        crowd,
+        100,
+        50,
+        |engine| assert_eq!(route(engine).status, NavRouteStatus::AtBlocker),
+        |engine| edit_door(engine, |b| b.enabled = false),
+    );
 }
 
 #[test]

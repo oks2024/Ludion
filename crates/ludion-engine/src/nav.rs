@@ -4,8 +4,9 @@
 //! A game opts in with `Engine::builder().nav(config)` and schedules
 //! `.system("nav_update", nav_update)` before the systems that read the grid. The engine installs a
 //! [`Nav`] resource at every world build, empty until the first `nav_update`. The grid and its
-//! [`FlowCache`] are derived state: not hashed, not snapshotted. A restored world gets a fresh
-//! [`Nav`], whose first update re-samples the restored physics.
+//! [`FlowCache`] are derived state: not hashed, not snapshotted. A checkpoint restore keeps the
+//! [`Nav`] while the statics (shapes included), layer table and config are unchanged; any other
+//! restore gets a fresh one, whose first update re-samples the restored physics.
 //!
 //! Each column is sampled by physics queries against static colliders only: a down-walk of ray
 //! casts finds the floors, an upward ray measures headroom, and a capsule overlap of the agent's
@@ -724,12 +725,14 @@ impl Nav {
         self.full_rebuild = true;
     }
 
-    /// How many times the grid was built or rebuilt.
+    /// How many times the grid was built or rebuilt. A checkpoint restore that keeps the nav keeps
+    /// the count.
     pub fn rebuilds(&self) -> u64 {
         self.rebuilds
     }
 
-    /// How many times a class's coarse layer was built from scratch.
+    /// How many times a class's coarse layer was built from scratch. A checkpoint restore that
+    /// keeps the nav keeps the count.
     pub fn coarse_builds(&self) -> u64 {
         self.coarse_builds
     }
@@ -748,6 +751,13 @@ impl Nav {
             .collect();
     }
 
+    /// This nav with the scratch that is never carried over cleared, for a world that keeps it.
+    pub(crate) fn carried(mut self) -> Self {
+        self.route_scratch.clear();
+        self.inherited.clear();
+        self
+    }
+
     /// The sector graph of the class called `class` (`""` is the first); `None` for an unknown class or
     /// while no `NavGroup` has asked for that class's coarse layer.
     pub fn sector_graph(&self, class: &str) -> Option<&SectorGraph> {
@@ -757,12 +767,14 @@ impl Nav {
             .map(|c| &c.graph)
     }
 
-    /// How many coarse group-route searches `nav_group_step` has run.
+    /// How many coarse group-route searches `nav_group_step` has run. A checkpoint restore that
+    /// keeps the nav keeps the count.
     pub fn group_plans(&self) -> u64 {
         self.group_plans
     }
 
-    /// How many group-route windows `nav_group_step` has refined.
+    /// How many group-route windows `nav_group_step` has refined. A checkpoint restore that keeps
+    /// the nav keeps the count.
     pub fn group_windows(&self) -> u64 {
         self.group_windows
     }

@@ -18,8 +18,8 @@ use ludion_engine::components::{
     NavGroupRoute,
 };
 use ludion_engine::{
-    Engine, Nav, NavAgent, NavConfig, Transform, TransformHierarchy, formation, formation_step,
-    nav_group_step, nav_steer, nav_update,
+    CheckpointConfig, Engine, Nav, NavAgent, NavConfig, Transform, TransformHierarchy, formation,
+    formation_step, nav_group_step, nav_steer, nav_update,
 };
 use ludion_nav::SectorGraph;
 use ludion_protocol::Command;
@@ -64,6 +64,7 @@ fn builder_with(nav: NavConfig) -> ludion_engine::EngineBuilder {
     Engine::builder()
         .components(formation::register)
         .nav(nav)
+        .checkpoints(CheckpointConfig::default())
         .system(
             "spatial3d_rebuild",
             spatial3d::rebuild::<Transform, TransformHierarchy>,
@@ -372,6 +373,24 @@ fn group_routes_are_the_same_at_any_thread_count_and_across_a_restore() {
         trace(&mut resumed, 180),
         one[60..],
         "the restored run matches from tick 61"
+    );
+}
+
+#[test]
+fn a_carried_nav_keeps_its_coarse_layer_and_routes_as_a_fresh_one() {
+    let coarse = std::cell::Cell::new(0);
+    let engine = crate::nav_checkpoint::assert_carry_matches_fresh(
+        || two_units().0,
+        40,
+        120,
+        |engine| coarse.set(nav(engine).coarse_builds()),
+        |_| {},
+    );
+    assert!(coarse.get() > 0, "the units built a coarse layer");
+    assert_eq!(
+        nav(&engine).coarse_builds(),
+        coarse.get(),
+        "the carried restore kept the coarse layer"
     );
 }
 

@@ -4765,6 +4765,27 @@ impl Engine {
         }
     }
 
+    /// Whether `departed`'s grid is still what sampling `restored` would give: the nav config, the
+    /// layer table that resolves its ignored layers and every static collider (shape, pose, layers,
+    /// flags) are all unchanged. A restore drops a runtime `set_config`, so a differing config never carries.
+    fn nav_carries(
+        &self,
+        departed: &crate::Nav,
+        restored: &World,
+        restored_physics: Option<&ScenePhysics>,
+    ) -> bool {
+        use ludion_physics::PhysicsWorld;
+        self.nav_config.as_ref() == Some(departed.config())
+            && self.scene_physics.as_ref() == restored_physics
+            && matches!(
+                (
+                    self.driver.world().resource::<PhysicsWorld>(),
+                    restored.resource::<PhysicsWorld>(),
+                ),
+                (Some(a), Some(b)) if a.statics_match(b)
+            )
+    }
+
     /// Installs [`Actions`](ludion_sim::Actions) compiled from the loaded `kind: input-actions`
     /// document unless the world already holds one (a `carry_resource` moved it across a switch).
     /// Called after every world (re)build, once the doc stores are in; a no-op for a game that did
@@ -9333,6 +9354,22 @@ impl Engine {
         // inside the session, like a restart): a `scene.load` is a fresh session and a `restore`
         // reinstalls from a snapshot that never held them. Both worlds are alive here — the
         // departing one is dropped by the swap.
+        // Nav and the font library are taken out first so a game-registered carrier finds nothing to
+        // move: on a checkpoint restore their content gates alone decide whether they survive. The
+        // derived nav layer survives a restore only where the re-sampled grid is identical.
+        let departed_nav = match kind {
+            Rebuild::Restore { .. } | Rebuild::Checkpoint { .. } => {
+                self.driver.world_mut().remove_resource::<crate::Nav>()
+            }
+            Rebuild::Load { .. } | Rebuild::Switch { .. } => None,
+        };
+        let departed_fonts = match kind {
+            Rebuild::Checkpoint { .. } => self
+                .driver
+                .world_mut()
+                .remove_resource::<crate::FontLibrary>(),
+            _ => None,
+        };
         if matches!(kind, Rebuild::Switch { .. } | Rebuild::Checkpoint { .. }) {
             for carry in &self.resource_carriers {
                 carry(self.driver.world_mut(), driver.world_mut());
@@ -9364,13 +9401,12 @@ impl Engine {
                 }
             }
         }
-        // The derived nav layer survives a restore only where the re-sampled grid is identical.
-        let departed_nav = match kind {
-            Rebuild::Restore { .. } | Rebuild::Checkpoint { .. } => {
-                self.driver.world_mut().remove_resource::<crate::Nav>()
-            }
-            Rebuild::Load { .. } | Rebuild::Switch { .. } => None,
-        };
+        // A checkpoint restore that changes nothing the grid is sampled from keeps the whole nav,
+        // warm caches included; the comparison walks every static, so only this row pays for it.
+        let carry_nav = matches!(kind, Rebuild::Checkpoint { .. })
+            && departed_nav.as_ref().is_some_and(|departed| {
+                self.nav_carries(departed, driver.world(), scene_physics.as_ref())
+            });
         self.restore_end(RestorePhase::Carry);
         self.restore_begin(RestorePhase::Swap);
         self.driver = driver;
@@ -9407,12 +9443,23 @@ impl Engine {
         self.install_probe_refreeze();
         self.install_prefab_prewarm();
         self.install_projectiles();
-        self.install_nav();
-        if let Some(departed) = departed_nav
-            && let Some(nav) = self.driver.world_mut().resource_mut::<crate::Nav>()
-        {
-            nav.inherit(departed);
+        self.restore_end(RestorePhase::Install);
+        self.restore_begin(RestorePhase::Nav);
+        match departed_nav {
+            Some(departed) if carry_nav => {
+                self.driver.world_mut().insert_resource(departed.carried());
+            }
+            departed => {
+                self.install_nav();
+                if let Some(departed) = departed
+                    && let Some(nav) = self.driver.world_mut().resource_mut::<crate::Nav>()
+                {
+                    nav.inherit(departed);
+                }
+            }
         }
+        self.restore_end(RestorePhase::Nav);
+        self.restore_begin(RestorePhase::Services);
         self.install_perception();
         self.install_localization();
         self.install_dialogue();
@@ -9468,13 +9515,29 @@ impl Engine {
         }
         self.install_render_extent();
         self.install_plane();
-        self.restore_end(RestorePhase::Install);
-        self.restore_begin(RestorePhase::Libraries);
+        self.restore_end(RestorePhase::Services);
+        self.restore_begin(RestorePhase::AnimationLibrary);
         self.install_animation_library();
+        self.restore_end(RestorePhase::AnimationLibrary);
+        self.restore_begin(RestorePhase::PairedLibrary);
         self.install_paired_library();
+        self.restore_end(RestorePhase::PairedLibrary);
+        self.restore_begin(RestorePhase::SkinRests);
         self.install_skin_rests();
+        self.restore_end(RestorePhase::SkinRests);
+        self.restore_begin(RestorePhase::PathLibrary);
         self.install_path_library();
-        self.install_font_library();
+        self.restore_end(RestorePhase::PathLibrary);
+        self.restore_begin(RestorePhase::FontLibrary);
+        // A checkpoint restore keeps a byte-identical font table instead of re-parsing it.
+        match departed_fonts {
+            Some(fonts) if fonts.is_current(AssetRoot::content(&self.project_root)) => {
+                self.driver.world_mut().insert_resource(fonts);
+            }
+            _ => self.install_font_library(),
+        }
+        self.restore_end(RestorePhase::FontLibrary);
+        self.restore_begin(RestorePhase::PrefabLibrary);
         if self.replay_prefab_text.is_some()
             && !matches!(kind, Rebuild::Switch { restart: true, .. })
         {
@@ -9496,9 +9559,13 @@ impl Engine {
                 library.place(root, placement);
             }
         }
+        self.restore_end(RestorePhase::PrefabLibrary);
+        self.restore_begin(RestorePhase::ColliderMeshes);
         self.install_collider_meshes();
+        self.restore_end(RestorePhase::ColliderMeshes);
+        self.restore_begin(RestorePhase::MeshSurfaces);
         ludion_physics::sync_mesh_surfaces(self.driver.world_mut());
-        self.restore_end(RestorePhase::Libraries);
+        self.restore_end(RestorePhase::MeshSurfaces);
         self.restore_begin(RestorePhase::Session);
         // Session, after the audio queue: its blanket loop stop is logged there, and a load or restore
         // clears the logs. A load starts a clean stream a replay regenerates from frame 0; a restore

@@ -5,8 +5,8 @@ use ludion_core::ids::EntityId;
 use ludion_core::par;
 use ludion_ecs::{SystemCtx, World};
 use ludion_engine::{
-    Engine, NavGoal, NavRoute, NavRouteStatus, PathRequest, PathStatus, TraceChannel, Transform,
-    nav_distance, nav_path, nav_project, nav_reachable,
+    CheckpointConfig, Engine, NavGoal, NavRoute, NavRouteStatus, PathRequest, PathStatus,
+    TraceChannel, Transform, nav_distance, nav_path, nav_project, nav_reachable,
 };
 use ludion_protocol::Command;
 use ludion_protocol::command::EngineRestoreParams;
@@ -420,6 +420,7 @@ fn goal_swap(world: &mut World, ctx: &SystemCtx) {
 fn burst_engine() -> Engine {
     let mut engine = steering_builder()
         .nav(config())
+        .checkpoints(CheckpointConfig::default())
         .system("mover", mover)
         .system("goal_swap", goal_swap)
         .build()
@@ -528,5 +529,21 @@ fn route_plan_bursts_are_identical_at_any_thread_count_and_unchanged() {
         BURST_PLAN_LOG,
         "the plan log moved: {:#x}",
         fnv1a(&log)
+    );
+}
+
+#[test]
+fn a_carried_nav_serves_deferred_routes_as_a_fresh_one() {
+    // Captured two ticks after the goal swap (frame 40), with routes in flight and most of them deferred.
+    crate::nav_checkpoint::assert_carry_matches_fresh(
+        burst_engine,
+        39,
+        80,
+        |engine| {
+            run(engine, 2);
+            let (routed, waiting) = planning(engine);
+            assert!(routed > 0 && waiting > 0, "{waiting} of {routed} planning");
+        },
+        |_| {},
     );
 }

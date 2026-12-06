@@ -58,6 +58,11 @@ struct Inner {
     /// One entry per base name that has a `fallback` and per locale (`None` for the base table),
     /// sorted by `(locale, name)`.
     chains: Vec<((Option<String>, String), Chained)>,
+    /// The content hash of the `fonts.yaml` this was built from; `None` when it was absent or
+    /// unreadable.
+    table_hash: Option<u64>,
+    /// The content hash of each face document read, by path (`None` on a read error).
+    face_hashes: Vec<(String, Option<u64>)>,
 }
 
 /// The loaded font table of a content root. Cloning is cheap, so a game system can clone it out of
@@ -78,9 +83,12 @@ impl FontLibrary {
                 inner: Arc::new(inner),
             };
         }
-        let source = match std::fs::read_to_string(&table_path) {
-            Ok(source) => source,
-            Err(error) => {
+        let source = match std::fs::read(&table_path).map(|bytes| {
+            inner.table_hash = Some(ludion_assets::content_hash(&bytes));
+            String::from_utf8(bytes).map_err(std::io::Error::other)
+        }) {
+            Ok(Ok(source)) => source,
+            Ok(Err(error)) | Err(error) => {
                 inner.table_fault = Some(fault(
                     FONTS_FILE,
                     &format!("cannot read: {error}"),
@@ -101,10 +109,11 @@ impl FontLibrary {
                     .collect();
                 paths.sort_unstable();
                 paths.dedup();
-                inner.faces = paths
-                    .into_iter()
-                    .map(|path| (path.to_string(), load_face(root, path)))
-                    .collect();
+                for path in paths {
+                    let (face, hash) = load_face(root, path);
+                    inner.faces.push((path.to_string(), face));
+                    inner.face_hashes.push((path.to_string(), hash));
+                }
                 inner.chains = build_chains(&table, &inner.faces);
                 inner.table = Some(table);
             }
@@ -120,6 +129,32 @@ impl FontLibrary {
         FontLibrary {
             inner: Arc::new(inner),
         }
+    }
+
+    /// Whether the sources this library was built from are byte-identical under `root` now: the
+    /// table and every face document it read. Re-reads and hashes; parses nothing.
+    pub(crate) fn is_current(&self, root: ludion_assets::AssetRoot<'_>) -> bool {
+        let table_path = root.dir().join(FONTS_FILE);
+        let table_now = if table_path.is_file() {
+            std::fs::read(&table_path)
+                .ok()
+                .map(|bytes| ludion_assets::content_hash(&bytes))
+        } else {
+            None
+        };
+        table_now == self.inner.table_hash
+            && self.inner.face_hashes.iter().all(|(path, hash)| {
+                ludion_assets::load_bytes(root, path)
+                    .ok()
+                    .map(|asset| asset.hash)
+                    == *hash
+            })
+    }
+
+    /// Whether both handles are the same load.
+    #[cfg(test)]
+    pub(crate) fn same_load(&self, other: &FontLibrary) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner)
     }
 
     /// The face for `name` under `locale`; `None` is the table's `default` entry. Resolution order:
@@ -402,21 +437,29 @@ fn fault(file: &str, why: &str, checked: Vec<Diagnostic>) -> Diagnostic {
     diagnostic
 }
 
-fn load_face(root: ludion_assets::AssetRoot<'_>, path: &str) -> Result<Loaded, Diagnostic> {
-    let source = ludion_assets::load_bytes(root, path)
-        .map_err(|d| fault(path, &d.message, Vec::new()))
-        .and_then(|asset| {
-            String::from_utf8(asset.bytes)
-                .map_err(|error| fault(path, &format!("cannot read: {error}"), Vec::new()))
-        })?;
-    let doc = ludion_scene::check_font(&source).map_err(|d| fault(path, "", d))?;
-    let image_path = ludion_core::paths::sibling(path, &doc.image);
-    let face = FontFace::new(doc).map_err(|d| fault(path, "", d))?;
-    Ok(Loaded {
-        face,
-        doc_path: path.to_string(),
-        image_path,
-    })
+/// The face at `path` and the content hash of its document (`None` when it could not be read).
+fn load_face(
+    root: ludion_assets::AssetRoot<'_>,
+    path: &str,
+) -> (Result<Loaded, Diagnostic>, Option<u64>) {
+    let asset = match ludion_assets::load_bytes(root, path) {
+        Ok(asset) => asset,
+        Err(d) => return (Err(fault(path, &d.message, Vec::new())), None),
+    };
+    let hash = Some(asset.hash);
+    let parsed = String::from_utf8(asset.bytes)
+        .map_err(|error| fault(path, &format!("cannot read: {error}"), Vec::new()))
+        .and_then(|source| {
+            let doc = ludion_scene::check_font(&source).map_err(|d| fault(path, "", d))?;
+            let image_path = ludion_core::paths::sibling(path, &doc.image);
+            let face = FontFace::new(doc).map_err(|d| fault(path, "", d))?;
+            Ok(Loaded {
+                face,
+                doc_path: path.to_string(),
+                image_path,
+            })
+        });
+    (parsed, hash)
 }
 
 /// Reports each library fault (`L1255`, or `L1253` for a malformed table) and each `font` name a component uses that the table lacks

@@ -3,7 +3,7 @@
 > **Status:** Waves 1 and 2 mechanized (2026-11-18); W4a shipped (Lore 2450); W4b mechanized (medians measured on both pinned boxes); W3 shipped in R14; W5 (the wire verbs) shipped in R14 (T10-C2a); the W4b-3 profiler keys and `checkpoints` report section shipped in R14 (T10-C3). The Status section at the end
 > records what shipped as each wave closes.
 >
-> Neon Shroud request 0012 (`engine-requests/0012-in-memory-checkpoints.md`, filed 2026-11-17, audited
+> An external game's request 0012 (`engine-requests/0012-in-memory-checkpoints.md`, filed 2026-11-17, audited
 > at engine r2369). The request's §2 table is the semantics of record (below); its §1–§4 and §7 are what
 > Wave 1 ships. Siblings: `Plan/sector-state-persistence.md` decisions 8–9 (residue regenerates in
 > replays), `Plan/phase-16-profile.md` decision 7 (a restore installs the snapshot's profile), the
@@ -106,7 +106,7 @@ rebuild.
 Presentation: the rebuild's audio stop and the `present_epoch` cut apply; camera rig state is restored.
 No new camera API (request 0010 and the mixer, 0023, own theirs).
 
-## Diagnostics (Neon Shroud 0012 range L4200–L4219 / L1560–L1569)
+## Diagnostics (an external game's 0012 range L4200–L4219 / L1560–L1569)
 
 `L1560` config invalid (`max_slots` 0 or > 64) · `L4200` no such slot (outcome `Refused`) · `L4201` slots
 full (never evicts) · `L4202` invalid name (empty, over 64 chars, outside `[A-Za-z0-9_.-]`) · `L4203`
@@ -291,3 +291,4 @@ scene text, and held slots refuse arming, `L4207`).
 - M4 (2026-11-22): the W4b medians are measured on the pinned Apple M4, recorded in `budgets/checkpoints-macos.toml`'s MEASURED line: capture 1.31 ms and restore 2.08 ms, against the 4 ms and 50 ms targets. The RTX 3090 box's medians are in `budgets/checkpoints-windows.toml`'s MEASURED line.
 - Request 0012 closed 2026-11-30 (game repo); anything still owed from it lives in the owed ledger.
 - W4b: capture optimized (request 0012, 3090 ≤ 3.0 ms): structured slots hold the raw solver bytes (base64 only when rendered), the solver writes one buffer recycled from the replaced slot; bench 3 runs on the RTX 3090 box, 8 threads, quiet: capture median 1.936 / 1.918 / 1.971 ms, restore 4.881 / 4.683 / 4.785 ms.
+- 2026-12-06 crowd restore cost (external game request 0010): a clock-free `RestoreObserver` attributes a restore's phases (bench-only); a restore now carries the font table and the navigation grid when their inputs are unchanged. On the pinned RTX 3090 (release, 8 threads, 2,000 fighting soldiers) the restore median fell from 28.8 to about 8.2 ms and the post-restore tick delta from 81.5 to about 2.4-3.2 ms. `budgets/checkpoints-windows.toml` gains a provisional `[crowd]` tripwire (capture 6, restore 17, post-restore 7 ms), gated by the bench. The M4 figure and a quiet-box re-measure are owed.

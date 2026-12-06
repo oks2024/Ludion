@@ -468,3 +468,128 @@ fn a_table_without_fallback_builds_no_chain() {
     );
     assert!(chain_docs(&FontLibrary::default(), "body", None).is_empty());
 }
+
+const BARE_SCENE: &str = "format: 1\nname: fonts\nseed: 1\nentities: []\n";
+
+fn engine_over(dir: &Path) -> crate::Engine {
+    let mut engine = crate::Engine::builder()
+        .project_root(dir)
+        .checkpoints(crate::CheckpointConfig::default())
+        .build()
+        .expect("boots");
+    engine.load_inline_scene(BARE_SCENE).expect("scene loads");
+    engine
+}
+
+fn library_of(engine: &crate::Engine) -> FontLibrary {
+    engine
+        .world()
+        .resource::<FontLibrary>()
+        .expect("a font library is installed")
+        .clone()
+}
+
+fn checkpoints(engine: &mut crate::Engine) -> &mut crate::Checkpoints {
+    engine
+        .world_mut()
+        .resource_mut::<crate::Checkpoints>()
+        .expect("checkpoints are enabled")
+}
+
+/// The sim frame of the last restore, if it was a successful one.
+fn restored_frame(engine: &mut crate::Engine) -> Option<u64> {
+    match checkpoints(engine).last_restore() {
+        Some(crate::RestoreOutcome::Restored { name, frame }) if name == "cp" => {
+            Some(frame.as_u64())
+        }
+        _ => None,
+    }
+}
+
+/// Captures, ticks, then restores, leaving the engine on the restored world. Asserts the restore
+/// ran: each capture is at a later frame than the last, so a stale outcome cannot satisfy it.
+fn capture_and_restore(engine: &mut crate::Engine) {
+    let previous = restored_frame(engine);
+    checkpoints(engine).capture("cp");
+    engine.advance_live();
+    engine.advance_live();
+    checkpoints(engine).restore("cp");
+    engine.advance_live();
+    let now = restored_frame(engine).expect("the checkpoint restore ran");
+    assert!(
+        previous.is_none_or(|previous| now > previous),
+        "the restore outcome is a new one"
+    );
+}
+
+#[test]
+fn a_checkpoint_restore_keeps_an_unchanged_font_library() {
+    let dir = scratch("carry-unchanged");
+    copy_face(&dir, "inter");
+    table(&dir, "  default: fonts/inter.font.yaml\n");
+    let mut engine = engine_over(&dir);
+    let before = library_of(&engine);
+    capture_and_restore(&mut engine);
+    assert!(before.same_load(&library_of(&engine)));
+}
+
+#[test]
+fn a_checkpoint_restore_reloads_after_the_table_is_edited() {
+    let dir = scratch("carry-table-edit");
+    copy_face(&dir, "inter");
+    copy_face(&dir, "silkscreen");
+    table(&dir, "  default: fonts/inter.font.yaml\n");
+    let mut engine = engine_over(&dir);
+    let before = library_of(&engine);
+    assert!(!before.contains("pixel"));
+    table(
+        &dir,
+        "  default: fonts/inter.font.yaml\n  pixel: fonts/silkscreen.font.yaml\n",
+    );
+    capture_and_restore(&mut engine);
+    let after = library_of(&engine);
+    assert!(!before.same_load(&after));
+    assert!(after.contains("pixel"));
+}
+
+#[test]
+fn a_checkpoint_restore_reloads_after_a_face_document_is_edited() {
+    let dir = scratch("carry-face-edit");
+    copy_face(&dir, "inter");
+    table(&dir, "  default: fonts/inter.font.yaml\n");
+    let mut engine = engine_over(&dir);
+    let before = library_of(&engine);
+    let path = dir.join("fonts/inter.font.yaml");
+    let mut doc = std::fs::read_to_string(&path).unwrap();
+    doc.push_str("# edited\n");
+    std::fs::write(&path, doc).unwrap();
+    capture_and_restore(&mut engine);
+    assert!(!before.same_load(&library_of(&engine)));
+}
+
+#[test]
+fn a_checkpoint_restore_reloads_when_the_table_appears_or_vanishes() {
+    let dir = scratch("carry-table-appears");
+    copy_face(&dir, "inter");
+    let mut engine = engine_over(&dir);
+    let before = library_of(&engine);
+    table(&dir, "  default: fonts/inter.font.yaml\n");
+    capture_and_restore(&mut engine);
+    let appeared = library_of(&engine);
+    assert!(!before.same_load(&appeared));
+    assert!(appeared.table_state() == TableState::Loaded);
+    std::fs::remove_file(dir.join("fonts.yaml")).unwrap();
+    capture_and_restore(&mut engine);
+    assert!(!appeared.same_load(&library_of(&engine)));
+}
+
+#[test]
+fn a_scene_load_builds_a_fresh_font_library() {
+    let dir = scratch("carry-load");
+    copy_face(&dir, "inter");
+    table(&dir, "  default: fonts/inter.font.yaml\n");
+    let mut engine = engine_over(&dir);
+    let before = library_of(&engine);
+    engine.load_inline_scene(BARE_SCENE).expect("scene loads");
+    assert!(!before.same_load(&library_of(&engine)));
+}

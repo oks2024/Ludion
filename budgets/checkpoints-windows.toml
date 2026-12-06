@@ -6,7 +6,7 @@
 #
 #   cargo test -p ludion-engine --release --test it -- checkpoint_bench --ignored --nocapture
 #
-# Fixed targets from Neon Shroud request 0012 §6 (capture <= 4 ms, restore <= 50 ms), not 2x tripwires.
+# Fixed targets from an external game's request 0012 §6 (capture <= 4 ms, restore <= 50 ms), not 2x tripwires.
 # Own schema (`threads`, `capture_ms`, `restore_ms`), not a `Budget`. All values are milliseconds.
 #
 # MEASURED 2026-11-30 (pinned RTX 3090 / 5950X box, release, 8 threads, quiet box, 3 runs x 40 cycles):
@@ -15,3 +15,16 @@
 threads = 8
 capture_ms = 4.0
 restore_ms = 50.0
+
+# Crowd arm: 2,000 fighting soldiers, all motors, 1,200-tick warm-up. A provisional ~2x-median
+# tripwire, not a fixed target. MEASURED 2026-12-06 (pinned RTX 3090 / 5950X, release, 8 threads,
+# GPU P8, 3 runs x 40 cycles):
+#   capture median 2.713 ms, restore median 8.206 / 8.246 / 8.204 ms,
+#   post-restore tick delta median 3.157 / 2.411 / 2.723 ms (plain crowd frame ~11.3 ms).
+# Before the font and nav carry: restore 28.789 ms, post-restore delta 81.466 ms.
+# Re-measure on a quiet box before this stops being provisional; the M4 twin is owed.
+[crowd]
+status = "provisional"
+capture_ms = 6.0
+restore_ms = 17.0
+post_restore_ms = 7.0

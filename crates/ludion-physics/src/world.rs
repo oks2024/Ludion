@@ -1101,7 +1101,8 @@ impl PhysicsWorld {
     /// A fingerprint of everything a static-only visibility query reads from the statics: each
     /// [`static_bodies`](PhysicsWorld::static_bodies) revision (handle and pose), its entity,
     /// collision-group memberships, query-only mask and sensor flag. A moved, added, removed or
-    /// re-layered static changes it; an untouched world does not.
+    /// re-layered static changes it; an untouched world does not. It does not see a shape edit
+    /// that keeps the handle; use [`statics_match`](PhysicsWorld::statics_match) across worlds.
     ///
     /// # Example
     /// ```
@@ -1128,6 +1129,51 @@ impl PhysicsWorld {
             fold(u64::from(collider.is_sensor()));
         }
         h
+    }
+
+    /// Whether `other` holds exactly the same statics as `self`: every input a static-only query
+    /// reads, shape included, which [`static_query_fingerprint`](PhysicsWorld::static_query_fingerprint)
+    /// does not see. For two worlds that may not share a history (one rebuilt from a snapshot, one
+    /// built from files), where equal handles do not imply equal colliders.
+    ///
+    /// The rows must agree in order and, per row, in entity, collider handle, pose (bit-equal),
+    /// authored `Collider`, mesh hash, memberships, query mask and sensor flag.
+    ///
+    /// # Example
+    /// ```
+    /// use ludion_core::time::TickRate;
+    /// use ludion_physics::PhysicsWorld;
+    ///
+    /// let world = PhysicsWorld::new(TickRate::DEFAULT);
+    /// assert!(world.statics_match(&world));
+    /// ```
+    pub fn statics_match(&self, other: &PhysicsWorld) -> bool {
+        fn rows(world: &PhysicsWorld) -> Vec<(&BodyEntry, &RapierCollider, [u32; 7])> {
+            world
+                .table
+                .iter()
+                .filter(|entry| entry.kind == BodyKind::Fixed)
+                .filter_map(|entry| {
+                    let collider = world.rapier.colliders.get(entry.collider)?;
+                    let pose = world.rapier.bodies.get(entry.body)?.position();
+                    let (t, r) = (pose.translation, pose.rotation);
+                    let bits = [t.x, t.y, t.z, r.x, r.y, r.z, r.w].map(f32::to_bits);
+                    Some((entry, collider, bits))
+                })
+                .collect()
+        }
+        let (mine, theirs) = (rows(self), rows(other));
+        mine.len() == theirs.len()
+            && mine.iter().zip(&theirs).all(|(a, b)| {
+                a.0.entity == b.0.entity
+                    && a.0.collider == b.0.collider
+                    && a.2 == b.2
+                    && a.0.source == b.0.source
+                    && a.0.mesh_hash == b.0.mesh_hash
+                    && a.1.collision_groups().memberships == b.1.collision_groups().memberships
+                    && self.query_mask(a.0.entity) == other.query_mask(b.0.entity)
+                    && a.1.is_sensor() == b.1.is_sensor()
+            })
     }
 
     /// The parry shape `entity`'s collider was built as, or `None` if it has no body.

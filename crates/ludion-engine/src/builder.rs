@@ -1085,7 +1085,8 @@ impl EngineBuilder {
     ///
     /// Registrations accumulate; one type registered twice moves once (the second mover finds
     /// nothing). The value moves verbatim — no serialization, so `T` needs no derive beyond `Send +
-    /// Sync`.
+    /// Sync`. On a checkpoint restore [`Nav`](crate::Nav) and the font library are decided by their
+    /// content gate, not by a carrier.
     ///
     /// # Example
     /// ```

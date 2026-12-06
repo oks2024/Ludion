@@ -40,7 +40,7 @@ layer measures is `frame-streaming`; the determinism guarantees the profiler mus
   names (re-hashing their files first, `AssetCache::retain_referenced`); `reused` counts them, and `ludion_engine::gpu_uploads` shows what the load re-uploaded to the GPU (cache misses only). The one-shot `extract`/`extract_at` paths use
   the same prefetched cache, with no observer attached.
 - `crates/ludion-engine/src/restore_observer.rs` — `RestoreObserver`, the clock-free seam a
-  checkpoint restore reports its 16 phases through (`RestorePhase`, set with the `#[doc(hidden)]`
+  checkpoint restore reports its 25 phases through (`RestorePhase`, set with the `#[doc(hidden)]`
   `Engine::set_restore_observer`). Bench-only: no report field, wire field or engine clock; the
   `checkpoint_bench` test (`tests/checkpoint_bench.rs`) implements it and prints the breakdown.
 - `crates/ludion-engine/src/perf_live.rs` — the **live** profiler: `LivePerf`, `FrameSample`,

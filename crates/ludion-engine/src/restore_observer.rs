@@ -43,10 +43,29 @@ pub enum RestorePhase {
     Carry,
     /// The driver swap: the departing world's drop.
     Swap,
-    /// The engine resource installs through `install_plane`.
+    /// The engine resource installs from `frame_timeline` through `install_projectiles`.
     Install,
-    /// The library installs, `install_animation_library` through `sync_mesh_surfaces`.
-    Libraries,
+    /// The carried nav's insert on a checkpoint restore that keeps it, else `install_nav` and the
+    /// departed nav's inherit, which drops its caches.
+    Nav,
+    /// The service installs, `install_perception` through `install_plane`.
+    Services,
+    /// `install_animation_library`.
+    AnimationLibrary,
+    /// `install_paired_library`.
+    PairedLibrary,
+    /// `install_skin_rests`.
+    SkinRests,
+    /// `install_path_library`.
+    PathLibrary,
+    /// `install_font_library`, or the carried library's currency check.
+    FontLibrary,
+    /// The replay epoch bump, the prefab library match and `place`.
+    PrefabLibrary,
+    /// `install_collider_meshes`.
+    ColliderMeshes,
+    /// `sync_mesh_surfaces`.
+    MeshSurfaces,
     /// The session match through the profile install.
     Session,
     /// The rest of `commit_world`.
@@ -55,7 +74,7 @@ pub enum RestorePhase {
 
 impl RestorePhase {
     /// Every phase, in restore path order.
-    pub const ALL: [RestorePhase; 16] = [
+    pub const ALL: [RestorePhase; 25] = [
         RestorePhase::Lookup,
         RestorePhase::DocClone,
         RestorePhase::Decode,
@@ -69,7 +88,16 @@ impl RestorePhase {
         RestorePhase::Carry,
         RestorePhase::Swap,
         RestorePhase::Install,
-        RestorePhase::Libraries,
+        RestorePhase::Nav,
+        RestorePhase::Services,
+        RestorePhase::AnimationLibrary,
+        RestorePhase::PairedLibrary,
+        RestorePhase::SkinRests,
+        RestorePhase::PathLibrary,
+        RestorePhase::FontLibrary,
+        RestorePhase::PrefabLibrary,
+        RestorePhase::ColliderMeshes,
+        RestorePhase::MeshSurfaces,
         RestorePhase::Session,
         RestorePhase::Finish,
     ];
@@ -90,7 +118,16 @@ impl RestorePhase {
             RestorePhase::Carry => "carry",
             RestorePhase::Swap => "swap",
             RestorePhase::Install => "install",
-            RestorePhase::Libraries => "libraries",
+            RestorePhase::Nav => "nav",
+            RestorePhase::Services => "services",
+            RestorePhase::AnimationLibrary => "animation_library",
+            RestorePhase::PairedLibrary => "paired_library",
+            RestorePhase::SkinRests => "skin_rests",
+            RestorePhase::PathLibrary => "path_library",
+            RestorePhase::FontLibrary => "font_library",
+            RestorePhase::PrefabLibrary => "prefab_library",
+            RestorePhase::ColliderMeshes => "collider_meshes",
+            RestorePhase::MeshSurfaces => "mesh_surfaces",
             RestorePhase::Session => "session",
             RestorePhase::Finish => "finish",
         }

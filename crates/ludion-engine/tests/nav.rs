@@ -98,13 +98,13 @@ pub(crate) fn grid(engine: &Engine) -> &NavGrid {
 }
 
 /// The grid after the two ticks it takes to see the physics world.
-fn built(config: NavConfig, blocks: &[Block]) -> NavGrid {
+pub(crate) fn built(config: NavConfig, blocks: &[Block]) -> NavGrid {
     let mut engine = engine(config, blocks);
     run(&mut engine, 2);
     grid(&engine).clone()
 }
 
-fn assert_same(a: &NavGrid, b: &NavGrid) {
+pub(crate) fn assert_same(a: &NavGrid, b: &NavGrid) {
     assert_eq!(a.params(), b.params());
     assert_eq!(a.node_count(), b.node_count());
     for n in (0..a.node_count() as u32).map(NodeId) {
@@ -129,7 +129,7 @@ fn near(y: Option<f32>, want: f32) -> bool {
 }
 
 /// A lower floor, a 2 m deck from x = 14, and a 30-degree ramp 4 cells wide joining them.
-fn ramp_room() -> Vec<Block> {
+pub(crate) fn ramp_room() -> Vec<Block> {
     vec![
         ground(),
         block([19.0, 1.5, 12.0], [5.0, 0.5, 12.0]),
@@ -552,7 +552,7 @@ pub(crate) fn target_yaml(target: [f32; 3]) -> String {
 }
 
 /// Thirty walkers on the low floor, all heading for the deck.
-fn crowd(blocks: &[Block]) -> String {
+pub(crate) fn crowd(blocks: &[Block]) -> String {
     let mut out = scene(blocks);
     let fields = format!(
         "        speed: 6.0\n        neighbor_layers: 2\n{}",

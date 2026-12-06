@@ -6,7 +6,7 @@
 #
 #   cargo test -p ludion-engine --release --test it -- checkpoint_bench --ignored --nocapture
 #
-# Fixed targets from Neon Shroud request 0012 §6 (capture <= 4 ms, restore <= 50 ms), not 2x tripwires.
+# Fixed targets from an external game's request 0012 §6 (capture <= 4 ms, restore <= 50 ms), not 2x tripwires.
 # Own schema (`threads`, `capture_ms`, `restore_ms`), not a `Budget`. All values are milliseconds.
 #
 # MEASURED 2026-11-22 (pinned Apple M4 mac mini, release, 8 threads, quiet box, three runs of 40 cycles):
