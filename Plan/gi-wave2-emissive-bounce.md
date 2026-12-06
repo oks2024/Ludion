@@ -23,6 +23,21 @@
 > **Amendment (2026-12-06):** the bake rotates each probe's ray set about +Y by a hash of its index and filters
 > the finished volumes with a wall-aware 3x3x3 tent (two passes), so a small bright emitter bakes as a
 > soft wash and the mottle above is gone at higher `bounce`. Request 0035 part B; `gi-bounce-bright`.
+> Cause, from M5 evidence: every probe traced the same 64 directions, so a small bright emitter lit
+> only the probes on fixed spokes; 256 rays only dimmed the blocks, and a blur alone left blobs. On the
+> look-dev repro at bounce 5 (worst isolated probe / leak into a sealed dark shell): neither
+> 13.0/0.925, filter only 1.69/0.100, both 2.19/0.047.
+> **Image-stats re-calibration (P22, provisional, owner to confirm; pinned RTX 3090, 2026-12-06):**
+> `banding_score` rose on the smoothed goldens: gi-interior 0.1941 → 0.2411, gi-inject-stress
+> 0.1784 → 0.2031, new gi-bounce-bright 0.2154. This is the metric, not visible banding. A port of
+> `banding_score` reproduces the scores exactly. The output dither is intact on the GI pixels: about
+> half of adjacent pixels differ in the worst tiles, before and after. The smoothed bounce gives
+> shallower, wider gradients: gi-interior's worst tile went from 47 to 15 luma levels, and the
+> shallow-pixel share went from 0.57 to 0.79 of the frame, so each 1-LSB plateau scores closer to the
+> metric's run target. Contrast-stretched crops show smooth gradients with no contours where the old
+> goldens showed probe blobs. Ceilings were reset by `budgets/image-stats-windows.toml`'s own rule
+> (measured + 0.02), and gi-interior's edge_aliasing was tightened to 0.8772. The macOS twin is owed
+> to the M4.
 >
 > One line, so the sections below can be read against it: **the same probe lattice, the same
 > single compute dispatch, the same one march per ray — the march now reports *what it hit*, and

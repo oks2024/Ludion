@@ -58,13 +58,20 @@ edge_aliasing = 0.9736   # 0.9535 (was 0.9574)
 banding_score = 0.3138   # 0.2938 (was 0.8532)
 edge_aliasing = 0.9892   # 0.9691 (was 0.9593)
 
+# Request 0035 part B (P22, provisional): the smoothed GI bake turns probe blocks into shallow
+# gradients, and the banding metric counts their 1-LSB plateaus; no visible contours, dither intact
+# (Plan/gi-wave2-emissive-bounce.md). Re-measured on the pinned RTX 3090, 2026-12-06.
+[images."gi-bounce-bright.png"]
+banding_score = 0.2354   # 0.2154 measured 2026-12-06 (first entry; 0035 B, P22)
+edge_aliasing = 0.9307   # 0.9107
+
 [images."gi-inject-stress.png"]
-banding_score = 0.1984   # 0.1784 measured 2026-09-07 (first entry; the golden is byte-identical since 2026-08-08)
+banding_score = 0.2231   # 0.2031 measured 2026-12-06 (0035 B, P22; 0.1784 on 2026-09-07)
 edge_aliasing = 0.0200   # 0.0000 — a probe-lattice interior with no hard edge in frame
 
 [images."gi-interior.png"]
-banding_score = 0.2141   # 0.1941 measured 2026-09-07 (0.2039 on 2026-08-07; the golden moved post-W3′/W4)
-edge_aliasing = 0.8995   # 0.8795 (0.8791 on 2026-08-07)
+banding_score = 0.2611   # 0.2411 measured 2026-12-06 (0035 B, P22; 0.1941 on 2026-09-07)
+edge_aliasing = 0.8772   # 0.8572 measured 2026-12-06 (0.8795 on 2026-09-07)
 
 [images."lantern-sheet.png"]
 banding_score = 0.2892   # 0.2692 (was 0.8144)
