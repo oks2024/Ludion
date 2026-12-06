@@ -605,7 +605,7 @@ M4 run is owed.
 
 Render prepare staged every static slot (zero-filled under its GPU copy) in the instance and cull-item
 uploads. With statics held it now writes only the dynamic spans, and the cull-shape, medium and caster
-scans read a summary kept in `StaticRange`; placement's held-static merge uses a cursor, not a search
+scans read a summary kept in `StaticRange`; `EntityList::with_any_except` merges the held statics with a cursor, not a search
 per entity. The static prefix copy in extract remains. On the pinned RTX 3090 (every arm at P8), p50
 change at 20,000 `Static` cubes against the `0` arm: extract +0.72 ms, of which the prefix copy in the
 `meshes` phase is +0.66; render +0.14 ms (was +4.12). Serial median 20.71 → 21.89 ms. The M4 run is

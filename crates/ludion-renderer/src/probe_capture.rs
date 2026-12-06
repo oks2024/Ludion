@@ -588,7 +588,7 @@ pub(crate) mod tests {
         let world = mesh(MeshShape::Cube, Mat4::IDENTITY, [1.0; 4], [1.0, 0.0, 1.0]);
         let mut gun = world;
         gun.viewmodel = true;
-        scene.meshes = vec![world, gun];
+        scene.meshes = vec![world, gun].into();
         scene.viewmodel = Some(crate::viewmodel::ViewmodelData {
             fov_y_deg: 55.0,
             near: 0.01,
@@ -741,7 +741,8 @@ pub(crate) mod tests {
                 [0.1, 0.8, 0.2, 1.0],
                 [0.6, 0.0, 0.0],
             ),
-        ];
+        ]
+        .into();
         scene.probes = vec![probe_at(1, Vec3::new(0.0, 1.5, 0.0))];
         scene
     }
@@ -810,7 +811,8 @@ pub(crate) mod tests {
             at(Vec3::new(-4.0, 0.0, 0.0), [0.0, 1.0, 0.0, 1.0]),
             at(Vec3::new(0.0, 0.0, 4.0), [0.0, 0.0, 1.0, 1.0]),
             at(Vec3::new(0.0, 0.0, -4.0), [1.0, 1.0, 0.0, 1.0]),
-        ];
+        ]
+        .into();
         scene.probes = vec![probe_at(1, Vec3::ZERO)];
         resolve(&r, &scene);
         let cubes = r.probes.cubes().expect("captured");

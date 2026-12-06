@@ -25,7 +25,7 @@ fn placed(mut mesh: MeshInstance, shape: MeshShape, x: f32, mirrored: bool) -> M
 
 /// Marks the leading `k` meshes static, over the leading `a` assets.
 fn statics(scene: &mut RenderScene, k: usize, a: usize) {
-    scene.statics = StaticRange::of(&scene.meshes[..k], &scene.mesh_assets[..a]);
+    scene.statics = StaticRange::of(&scene.meshes.slice(..k), &scene.mesh_assets[..a]);
 }
 
 /// The same scene with no static marker.
@@ -83,7 +83,7 @@ fn static_scene(cubes: bool) -> (RenderScene, usize) {
     if cubes {
         meshes.push(placed(base, MeshShape::Cube, -4.5, false));
     }
-    scene.meshes = meshes;
+    scene.meshes = meshes.into();
     statics(&mut scene, k, 1);
     (scene, k)
 }
@@ -212,7 +212,7 @@ fn needs_gpu_the_static_buffers_patch_rebuild_and_remap() {
         2.0,
         true,
     );
-    scene.meshes.insert(k, plane);
+    scene.meshes.make_owned().insert(k, plane);
     k += 1;
     statics(&mut scene, k, 1);
     check(&scene, StaticUpdate::Rebuilt, "a static in a new bucket");

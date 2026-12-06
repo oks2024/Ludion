@@ -477,7 +477,7 @@ pub(super) fn visible_world(scene: &RenderScene) -> (usize, usize) {
         .iter()
         .map(|m| AssetBounds::of_mesh(m))
         .collect();
-    let bounds = instance_bounds(&scene.meshes, &assets, &scene.bone_palette);
+    let bounds = instance_bounds(&scene.meshes.slice(..), &assets, &scene.bone_palette);
     let frustum = Frustum::from_view_proj(scene.depth_view_proj());
     let visible = cull(&bounds, &CullVolume::Frustum(frustum));
     let world = scene.meshes.iter().filter(|m| !m.viewmodel).count();
@@ -622,7 +622,7 @@ fn shadow_culls(renderer: &Renderer, scene: &RenderScene) -> (usize, usize) {
         .iter()
         .map(|m| AssetBounds::of_mesh(m))
         .collect();
-    let bounds = instance_bounds(&scene.meshes, &assets, &scene.bone_palette);
+    let bounds = instance_bounds(&scene.meshes.slice(..), &assets, &scene.bone_palette);
     let dropped = |kept: usize| scene.meshes.len() - kept;
     let cascade = recorder.sun_cascades.as_ref().map_or(0, |fit| {
         crate::sun_cascade::sun_cascade_casters(fit, &bounds)
@@ -767,7 +767,7 @@ fn needs_gpu_views_past_the_cull_capacity_draw_directly_and_change_nothing() {
     // The same scene with its first half marked static reads the same bytes through the static buffers.
     renderer.set_frustum_culling(true);
     let mut marked = scene.clone();
-    marked.statics = crate::scene::StaticRange::of(&scene.meshes[..8192], &[]);
+    marked.statics = crate::scene::StaticRange::of(&scene.meshes.slice(..8192), &[]);
     let with_statics = renderer
         .render(&marked, size)
         .expect("capped static render");
@@ -789,7 +789,7 @@ pub(super) fn oracle_counts(
         .iter()
         .map(|m| AssetBounds::of_mesh(m))
         .collect();
-    let bounds = instance_bounds(&scene.meshes, &assets, &scene.bone_palette);
+    let bounds = instance_bounds(&scene.meshes.slice(..), &assets, &scene.bone_palette);
     let tested =
         |i: usize| !scene.meshes[i].viewmodel && (!casters_only || scene.meshes[i].cast_shadows);
     let total = (0..scene.meshes.len()).filter(|&i| tested(i)).count() as u32;
@@ -883,7 +883,7 @@ fn oracle_skinned(scene: &RenderScene, volume: &CullVolume, casters_only: bool) 
         .iter()
         .map(|m| AssetBounds::of_mesh(m))
         .collect();
-    let bounds = instance_bounds(&scene.meshes, &assets, &scene.bone_palette);
+    let bounds = instance_bounds(&scene.meshes.slice(..), &assets, &scene.bone_palette);
     cull(&bounds, volume)
         .iter()
         .map(|&i| &scene.meshes[i as usize])
@@ -1334,7 +1334,7 @@ fn lod_scene(chained: bool) -> RenderScene {
     scene.camera.view = lod_camera().view;
     scene.camera.projection = lod_camera().projection;
     scene.camera.position = Vec3::ZERO;
-    scene.meshes = lod_row(24);
+    scene.meshes = lod_row(24).into();
     scene.sun = Some(test_sun(
         Vec3::new(0.4, -1.0, 0.3),
         Vec3::new(3.0, 3.0, 3.0),
@@ -1531,7 +1531,7 @@ fn needs_gpu_cull_stats_sum_each_views_levels() {
         .iter()
         .map(|m| AssetBounds::of_mesh(m))
         .collect();
-    let bounds = instance_bounds(&scene.meshes, &assets, &scene.bone_palette);
+    let bounds = instance_bounds(&scene.meshes.slice(..), &assets, &scene.bone_palette);
     let sun = Frustum::from_view_proj(scene.sun.as_ref().unwrap().light_space);
     let kept = cull(&bounds, &CullVolume::Frustum(sun))
         .into_iter()

@@ -2043,7 +2043,7 @@ fn extract_inner(
         textures,
         mesh_assets,
         statics: static_flat.range,
-        meshes,
+        meshes: meshes.into(),
         blended,
         sprites,
         ground_markers,

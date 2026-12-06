@@ -83,6 +83,7 @@ mod scatter;
 mod scene;
 mod screen_effect;
 mod shader_reload;
+mod shared_prefix;
 mod ssr_pyramid;
 mod ssr_trace;
 mod sun_cascade;
@@ -160,6 +161,7 @@ pub use scene::{
 pub use scene::{UiPathJoin, UiPathStroke};
 pub use screen_effect::{MAX_SCREEN_EFFECTS, ScreenEffectData, ScreenMask};
 pub use shader_reload::{check_shader_reload, is_renderer_shader};
+pub use shared_prefix::SharedPrefix;
 pub use sun_cascade::{
     SUN_CASCADE_BIAS_TEXEL, SUN_CASCADE_LAMBDA, SUN_CASCADE_MIN_TILE, SunCascade, SunCascadeStat,
     SunCascadeStats, SunCascades, fit_sun_cascades, sun_atlas_grid, sun_atlas_tile,

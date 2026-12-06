@@ -11,7 +11,7 @@ fn streak_scene(w: u32, h: u32) -> RenderScene {
     let mut scene = RenderScene::empty((w, h));
     scene.camera = origin_camera(w, h);
     scene.ambient = [0.0, 0.0, 0.0];
-    scene.meshes = vec![film_box(SOURCE, Vec3::splat(1.0), [6.0, 6.0, 6.0])];
+    scene.meshes = vec![film_box(SOURCE, Vec3::splat(1.0), [6.0, 6.0, 6.0])].into();
     scene
 }
 

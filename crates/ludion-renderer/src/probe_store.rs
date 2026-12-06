@@ -774,7 +774,7 @@ mod tests {
         let mut scene = lit_scene();
         scene.probes.clear();
         scene.mesh_assets = vec![Arc::new(skinned_asset(11)), Arc::new(skinned_asset(12))];
-        for (i, mesh) in scene.meshes[1..3].iter_mut().enumerate() {
+        for (i, mesh) in scene.meshes.iter_mut().skip(1).take(2).enumerate() {
             mesh.shape = MeshShape::Asset(i);
             mesh.bone_offset = 1 + i as u32;
         }
@@ -835,7 +835,8 @@ mod tests {
         use crate::scene::StaticRange;
         let mut f = fixture();
         let base = key_of(&f);
-        let range = |f: &Fixture| StaticRange::of(&f.scene.meshes[..1], &f.scene.mesh_assets[..1]);
+        let range =
+            |f: &Fixture| StaticRange::of(&f.scene.meshes.slice(..1), &f.scene.mesh_assets[..1]);
         f.scene.statics = range(&f);
         assert_eq!(key_of(&f), base, "marking a prefix static leaves the key");
         f.scene.meshes[0].model *= Mat4::from_translation(Vec3::X);
@@ -852,7 +853,7 @@ mod tests {
         let mut f = fixture();
         f.scene.meshes.reverse();
         f.scene.mesh_assets.reverse();
-        for mesh in &mut f.scene.meshes {
+        for mesh in f.scene.meshes.iter_mut() {
             if let MeshShape::Asset(i) = mesh.shape {
                 mesh.shape = MeshShape::Asset(1 - i);
             }

@@ -220,7 +220,8 @@ pub(super) fn bucket_asset_instances(
 ) -> (Vec<Vec<MeshInstanceRaw>>, Vec<Vec<u32>>) {
     let mut buckets: Vec<Vec<MeshInstanceRaw>> = vec![Vec::new(); asset_count];
     let mut sources: Vec<Vec<u32>> = vec![Vec::new(); asset_count];
-    for (scene_index, m) in scene.meshes.iter().enumerate().skip(from) {
+    for (k, m) in scene.meshes.slice(from..).iter().enumerate() {
+        let scene_index = from + k;
         let MeshShape::Asset(index) = m.shape else {
             continue;
         };
@@ -321,7 +322,9 @@ pub(super) fn build_mesh_batch(
     reuse: Option<&ReusedBuffer>,
 ) -> MeshBatch {
     let from = statics.map_or(0, StaticGpu::count);
-    let mirrors: Vec<bool> = scene.meshes[from..]
+    let mirrors: Vec<bool> = scene
+        .meshes
+        .slice(from..)
         .iter()
         .map(|m| is_mirrored(&m.model))
         .collect();
@@ -503,13 +506,13 @@ fn pending_primitives(
         };
         let (dynamic, raws): (Vec<u32>, Vec<MeshInstanceRaw>) = scene
             .meshes
+            .slice(from..)
             .iter()
             .enumerate()
-            .skip(from)
-            .filter(|&(i, m)| {
-                m.shape == shape && mirrors[i - from] == mirrored && m.viewmodel == viewmodel
+            .filter(|&(k, m)| {
+                m.shape == shape && mirrors[k] == mirrored && m.viewmodel == viewmodel
             })
-            .map(|(i, m)| (i as u32, instance_raw(m, &[])))
+            .map(|(k, m)| ((from + k) as u32, instance_raw(m, &[])))
             .unzip();
         if raws.is_empty() && lead.is_none() {
             continue;

@@ -85,7 +85,7 @@ fn needs_gpu_a_gun_inside_a_wall_draws_whole() {
     assert!(is_gun(centre), "the gun is clipped by the wall: {centre:?}");
 
     let mut world = scene.clone();
-    world.meshes.last_mut().unwrap().viewmodel = false;
+    world.meshes.make_owned().last_mut().unwrap().viewmodel = false;
     world.viewmodel = None;
     let world = renderer.render(&world, size).expect("world");
     let centre = rgb_at(&world, PX / 2, PX / 2);
@@ -194,7 +194,7 @@ fn needs_gpu_fog_and_dof_on_the_world_are_unchanged_by_the_gun() {
 fn lit_gun_at(scene: &mut RenderScene, local: Mat4) {
     add_gun_at(scene, local);
     scene.ambient = [0.0; 3];
-    scene.meshes.last_mut().unwrap().material = [1.0, 0.0, 0.0];
+    scene.meshes.make_owned().last_mut().unwrap().material = [1.0, 0.0, 0.0];
 }
 
 fn lit_gun(scene: &mut RenderScene) {
@@ -431,7 +431,7 @@ fn needs_gpu_a_wall_does_not_shadow_the_gun() {
     wall.model = Mat4::from_translation(Vec3::new(0.0, 0.0, -0.25))
         * Mat4::from_scale(Vec3::new(4.0, 4.0, 0.05));
     wall.material = [1.0, 0.0, 0.0];
-    walled.meshes.insert(0, wall);
+    walled.meshes.make_owned().insert(0, wall);
     walled.viewmodel.as_mut().unwrap().locals[0].mesh += 1;
 
     let with_wall = renderer.render(&walled, size).expect("wall");
@@ -467,7 +467,7 @@ fn needs_gpu_an_eye_in_shadow_darkens_the_whole_gun() {
     let mut blocked = scene.clone();
     let mut occluder = slab(sun_side * 0.3, 0.2, SLAB_COLOR);
     occluder.material = [1.0, 0.0, 0.0];
-    blocked.meshes.insert(0, occluder);
+    blocked.meshes.make_owned().insert(0, occluder);
     blocked.viewmodel.as_mut().unwrap().locals[0].mesh += 1;
 
     let lit = renderer.render(&scene, size).expect("lit");
@@ -517,7 +517,7 @@ fn needs_gpu_world_shadows_are_unchanged_by_the_gun() {
         Vec3::splat(0.8),
         [0.8, 0.3, 0.2, 1.0],
     );
-    scene.meshes = vec![floor, caster];
+    scene.meshes = vec![floor, caster].into();
     let mut spot = spot_light(
         Vec3::new(-1.5, 1.5, -1.0),
         Vec3::new(0.5, -1.0, -1.0),
@@ -595,8 +595,8 @@ fn creased_world(scene: &mut RenderScene) {
     floor.model = Mat4::from_translation(Vec3::new(0.0, -0.5, -1.0))
         * Mat4::from_scale(Vec3::new(8.0, 0.1, 8.0));
     floor.material = [1.0, 0.0, 0.0];
-    scene.meshes.insert(0, wall);
-    scene.meshes.insert(1, floor);
+    scene.meshes.make_owned().insert(0, wall);
+    scene.meshes.make_owned().insert(1, floor);
     if let Some(vm) = scene.viewmodel.as_mut() {
         for l in &mut vm.locals {
             l.mesh += 2;
@@ -609,7 +609,7 @@ fn creased_pair(post: PostData) -> (RenderScene, RenderScene) {
     let mut scene = gun_scene();
     add_gun(&mut scene);
     creased_world(&mut scene);
-    scene.meshes.last_mut().unwrap().material = [1.0, 0.0, 0.0];
+    scene.meshes.make_owned().last_mut().unwrap().material = [1.0, 0.0, 0.0];
     let mut off = without_gun(&scene);
     scene.post = Some(post);
     off.post = Some(post);
@@ -681,8 +681,8 @@ fn mirror_world(scene: &mut RenderScene, gun_y: f32) {
     floor.model = Mat4::from_translation(Vec3::new(0.0, -1.1, -3.0))
         * Mat4::from_scale(Vec3::new(10.0, 0.2, 10.0));
     floor.material = [0.05, 1.0, 0.0];
-    scene.meshes.insert(0, wall);
-    scene.meshes.insert(1, floor);
+    scene.meshes.make_owned().insert(0, wall);
+    scene.meshes.make_owned().insert(1, floor);
     let vm = scene.viewmodel.as_mut().expect("a gun");
     for l in &mut vm.locals {
         l.mesh += 2;
@@ -767,7 +767,7 @@ fn dof_pair() -> (RenderScene, RenderScene) {
     let (mut scene, _) = creased_pair(post);
     let mut cube = slab(Vec3::new(-0.2, 0.0, -0.6), 0.2, [0.9, 0.1, 0.1]);
     cube.cast_shadows = false;
-    scene.meshes.insert(0, cube);
+    scene.meshes.make_owned().insert(0, cube);
     if let Some(vm) = scene.viewmodel.as_mut() {
         for l in &mut vm.locals {
             l.mesh += 1;

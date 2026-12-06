@@ -234,7 +234,7 @@ pub fn lod_radii(scene: &RenderScene) -> Vec<LodRadii> {
         .iter()
         .map(|mesh| AssetBounds::of_mesh(mesh))
         .collect();
-    let bounds = instance_bounds(&scene.meshes, &assets, &scene.bone_palette);
+    let bounds = instance_bounds(&scene.meshes.slice(..), &assets, &scene.bone_palette);
     let mut out: Vec<LodRadii> = Vec::new();
     for (mesh, bound) in scene.meshes.iter().zip(&bounds) {
         let (MeshShape::Asset(i), Some(b), false) = (mesh.shape, bound, mesh.viewmodel) else {
@@ -600,7 +600,7 @@ pub fn cull_marks(
         .iter()
         .map(|mesh| AssetBounds::of_mesh(mesh))
         .collect();
-    let bounds = instance_bounds(&scene.meshes, &assets, &scene.bone_palette);
+    let bounds = instance_bounds(&scene.meshes.slice(..), &assets, &scene.bone_palette);
     let lod_view = LodView::of_camera(
         scene.cull_camera.as_ref().unwrap_or(&scene.camera),
         scene.lod.bias + quality_lod_bias,
@@ -837,7 +837,7 @@ mod tests {
         let mut scene = RenderScene::empty((160, 90));
         scene.camera.view = Mat4::look_at_rh(Vec3::ZERO, -Vec3::Z, Vec3::Y);
         scene.camera.projection = Mat4::perspective_rh(90.0_f32.to_radians(), 1.0, 1.0, 100.0);
-        scene.meshes = meshes;
+        scene.meshes = meshes.into();
         scene
     }
 
@@ -1238,7 +1238,7 @@ mod tests {
         };
         let thresholds = [0.2, 0.1];
         let assets = [AssetBounds::of_mesh(&scene.mesh_assets[0])];
-        let bound = instance_bounds(&scene.meshes[..1], &assets, &scene.bone_palette)[0];
+        let bound = instance_bounds(&scene.meshes.slice(..1), &assets, &scene.bone_palette)[0];
         let level = instance_level(
             bound,
             skinned_lod_radius(&scene.meshes[0], &assets),

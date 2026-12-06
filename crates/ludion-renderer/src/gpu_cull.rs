@@ -19,6 +19,7 @@ use crate::render::{MeshInstanceRaw, StaticCopy, StaticSlice};
 use crate::reused_buffer::ReusedBuffer;
 use crate::scene::MeshInstance;
 use crate::shader_gen::{self, CullBucket, CullItem, CullParams, CullView};
+use crate::shared_prefix::SharedPrefix;
 
 pub(crate) use crate::shader_gen::{SLOT_ALWAYS, SLOT_OVERRIDE};
 
@@ -257,12 +258,12 @@ impl Chain {
 /// What [`world_cull`] reads.
 pub(crate) struct WorldCullInput<'a> {
     pub(crate) instances: &'a wgpu::Buffer,
-    pub(crate) meshes: &'a [MeshInstance],
+    pub(crate) meshes: &'a SharedPrefix<MeshInstance>,
     /// The leading `meshes` that are static: `bounds` and `lod_radii` start after them.
     pub(crate) static_count: usize,
-    /// `cull::instance_bounds` of `meshes[static_count..]`.
+    /// `cull::instance_bounds` of `meshes.slice(static_count..)`.
     pub(crate) bounds: &'a [Option<Aabb>],
-    /// `cull::instance_lod_radii` of `meshes[static_count..]`.
+    /// `cull::instance_lod_radii` of `meshes.slice(static_count..)`.
     pub(crate) lod_radii: &'a [f32],
     pub(crate) buckets: &'a [WorldBucket<'a>],
     /// The views in order: the camera (the one view-projection its uniform uses), then the shadow views.

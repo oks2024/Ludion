@@ -75,6 +75,7 @@ use crate::screen_effect::{ScreenEffectData, effect_params, ui_segments};
 use crate::shader_reload::{
     ReloadTarget, build_ibl, build_mipgen, classify, pipeline_incompatible, validate_wgsl,
 };
+use crate::shared_prefix::SharedPrefix;
 use crate::smaa_lut;
 use crate::sun_cascade::{
     SUN_CASCADE_BIAS_TEXEL, SunCascades, fit_sun_cascades, sun_atlas_grid, sun_atlas_tile,
@@ -2592,11 +2593,11 @@ impl Renderer {
                 .collect();
             (
                 instance_bounds(
-                    &scene.meshes[static_count..],
+                    &scene.meshes.slice(static_count..),
                     &asset_bounds,
                     &scene.bone_palette,
                 ),
-                instance_lod_radii(&scene.meshes[static_count..], &asset_bounds),
+                instance_lod_radii(&scene.meshes.slice(static_count..), &asset_bounds),
             )
         } else {
             (Vec::new(), Vec::new())
@@ -4715,12 +4716,12 @@ pub(crate) struct GiStrengths {
 /// The leading `statics` instances are summarised by `statics_fail` (some static fails `flag`), so
 /// only the tail is scanned unless a flag per mesh is needed.
 fn caster_flags(
-    meshes: &[crate::MeshInstance],
+    meshes: &SharedPrefix<crate::MeshInstance>,
     statics_fail: bool,
     statics: usize,
     flag: impl Fn(&crate::MeshInstance) -> bool,
 ) -> Vec<bool> {
-    let all = !statics_fail && meshes[statics..].iter().all(&flag);
+    let all = !statics_fail && meshes.slice(statics..).iter().all(&flag);
     debug_assert_eq!(
         all,
         meshes.iter().all(&flag),

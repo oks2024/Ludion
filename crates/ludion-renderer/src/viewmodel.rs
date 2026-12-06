@@ -338,6 +338,37 @@ mod tests {
         assert_ne!(out.meshes[0].model, next.meshes[0].model);
     }
 
+    /// A scene whose leading meshes are a shared prefix (the statics of a quiet frame) keeps pointing
+    /// at it through blending and composing: neither copies the prefix.
+    #[test]
+    fn blending_and_composing_never_copy_a_shared_prefix() {
+        let statics: std::sync::Arc<[MeshInstance]> = {
+            let mut s = scene(Mat4::IDENTITY);
+            s.meshes[0].viewmodel = false;
+            std::sync::Arc::from(vec![s.meshes[0], s.meshes[0]])
+        };
+        let split = |model| {
+            let mut s = scene(model);
+            s.meshes = crate::SharedPrefix::with_shared(statics.clone(), vec![s.meshes[0]]);
+            s.viewmodel.as_mut().unwrap().locals[0].mesh = 2;
+            compose_viewmodel(&mut s, model);
+            assert!(s.meshes.shares(&statics));
+            s
+        };
+        let keyed = |model| BlendData {
+            meshes: vec![None; 3],
+            ..data(model)
+        };
+        let (p, n) = (camera_model(0.0, 0.0), camera_model(2.0, 0.4));
+        let (prev, next) = (split(p), split(n));
+        let out = blend(&prev, &keyed(p), &next, &keyed(n), 0.5);
+        assert!(out.meshes.shares(&statics), "the blend copied the prefix");
+        assert!(prev.meshes.shares(&statics) && next.meshes.shares(&statics));
+        assert_eq!(out.meshes.slice(..2), statics.to_vec());
+        let blended = out.camera.view.inverse();
+        assert!(out.meshes[2].model.abs_diff_eq(blended * local(), 1e-5));
+    }
+
     /// `scene(model)` with the gun's camera-local translation set to `x` along X, composed.
     fn scene_with_local_x(model: Mat4, x: f32) -> RenderScene {
         let mut s = scene(model);

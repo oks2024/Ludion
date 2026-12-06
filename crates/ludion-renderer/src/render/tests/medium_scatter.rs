@@ -307,7 +307,7 @@ const CLEAR: (u32, u32) = (110, 64);
 
 fn pillar_scene() -> RenderScene {
     let mut scene = scatter_scene();
-    scene.meshes = vec![pillar(Vec3::new(1.5, 0.0, -9.0), Vec3::new(0.3, 6.0, 6.0))];
+    scene.meshes = vec![pillar(Vec3::new(1.5, 0.0, -9.0), Vec3::new(0.3, 6.0, 6.0))].into();
     scene
 }
 
@@ -457,7 +457,8 @@ fn needs_gpu_cube_faces_cover_every_direction() {
         Vec3::new(0.0, 0.0, -3.0),
     ]
     .map(|c| pillar(c, Vec3::new(0.6, 6.0, 0.6)))
-    .to_vec();
+    .to_vec()
+    .into();
     scene.lights = vec![PointLightData {
         shadow: shadow_data(),
         ..point(Vec3::ZERO, Vec3::splat(4.0), 10.0, 1.0)
@@ -514,7 +515,7 @@ fn gi_scene(grid: &Arc<WorldVoxelGrid>, gi: Option<(f32, f32)>) -> RenderScene {
     let eye = Vec3::new(4.0, 4.0, 4.0);
     scene.camera.view = Mat4::look_at_rh(eye, eye - Vec3::Z, Vec3::Y);
     scene.camera.position = eye;
-    scene.meshes = vec![slab(Vec3::new(4.0, 4.0, 0.0), 3.0, [0.0; 3])];
+    scene.meshes = vec![slab(Vec3::new(4.0, 4.0, 0.0), 3.0, [0.0; 3])].into();
     scene.post = Some(PostData {
         fog_density: GI_SIGMA,
         fog_color: [0.5; 3],

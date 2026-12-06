@@ -259,6 +259,8 @@ fn posed_at(engine: &Engine, tick: u64) -> Vec<MeshInstance> {
     )
     .expect("the fixture world extracts")
     .meshes
+    .slice(..)
+    .into_owned()
 }
 
 /// The sim half of decision 2, both ways at once: the per-frame `WorldHash` trace and the recorded

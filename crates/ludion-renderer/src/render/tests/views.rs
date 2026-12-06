@@ -21,7 +21,7 @@ fn scene() -> RenderScene {
     };
     scene.ambient = [0.0; 3];
     scene.post = Some(exact_post());
-    scene.meshes = vec![slab(Vec3::new(0.0, 0.0, -5.0), 2.0, [1.0, 0.0, 0.0])];
+    scene.meshes = vec![slab(Vec3::new(0.0, 0.0, -5.0), 2.0, [1.0, 0.0, 0.0])].into();
     scene.views = vec![RenderViewData {
         name: "feed".into(),
         size: (VIEW_PX, VIEW_PX),
@@ -428,7 +428,7 @@ const BACKDROP: [f32; 3] = [0.0, 0.25, 0.0];
 /// and the view looks at it, unlit when asked, over a flat colour.
 fn look_scene(unlit: bool) -> RenderScene {
     let mut scene = scene();
-    scene.meshes = vec![slab(Vec3::new(0.0, 0.0, -5.0), 2.0, ALBEDO)];
+    scene.meshes = vec![slab(Vec3::new(0.0, 0.0, -5.0), 2.0, ALBEDO)].into();
     scene.meshes[0].material = [1.0, 0.0, 0.0];
     scene.lights = vec![crate::scene::PointLightData {
         position: Vec3::new(0.0, 1.0, -3.0),

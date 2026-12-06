@@ -796,7 +796,7 @@ fn cull_shape(scene: &RenderScene, shadow_views: usize) -> Option<CullShape> {
             .unwrap_or(0)
     };
     // The static prefix is never a viewmodel and is summarised in `StaticRange`; only the tail is walked.
-    let tail = &scene.meshes[scene.statics.count..];
+    let tail = &scene.meshes.slice(scene.statics.count..);
     let world = scene.statics.count + tail.iter().filter(|m| !m.viewmodel).count();
     let chain = scene.statics.lod_chain.max(chain_of(tail));
     debug_assert_eq!(
@@ -806,7 +806,7 @@ fn cull_shape(scene: &RenderScene, shadow_views: usize) -> Option<CullShape> {
     );
     debug_assert_eq!(
         chain,
-        chain_of(&scene.meshes),
+        chain_of(&scene.meshes.slice(..)),
         "the static summary matches a full scan"
     );
     let shape = CullShape::for_counts(
@@ -1193,7 +1193,9 @@ impl PostChain {
             fog: scene.post.is_some_and(|post| post.fog_density > 0.0),
             mesh_medium: medium && {
                 let thin = scene.statics.some_thin_medium
-                    || scene.meshes[scene.statics.count..]
+                    || scene
+                        .meshes
+                        .slice(scene.statics.count..)
                         .iter()
                         .any(|m| m.medium < 1.0);
                 debug_assert_eq!(
@@ -6999,7 +7001,7 @@ mod tests {
             ..crate::scene::PostData::default()
         };
         let mut scene = RenderScene::empty((64, 64));
-        scene.meshes = vec![cull_mesh(false), cull_mesh(false)];
+        scene.meshes = vec![cull_mesh(false), cull_mesh(false)].into();
         scene.meshes[1].medium = 0.0;
         assert!(!PostChain::for_scene(&scene).mesh_medium, "no post");
         scene.post = Some(crate::scene::PostData::default());

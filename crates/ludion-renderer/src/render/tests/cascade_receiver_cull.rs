@@ -88,7 +88,7 @@ fn casters(scene: &RenderScene, fit: &SunCascades, reference: bool) -> Vec<Vec<u
             cascade.caster_space = cascade.light_space;
         }
     }
-    let bounds = instance_bounds(&scene.meshes, &[], &scene.bone_palette);
+    let bounds = instance_bounds(&scene.meshes.slice(..), &[], &scene.bone_palette);
     crate::sun_cascade::sun_cascade_casters(&fit, &bounds)
 }
 

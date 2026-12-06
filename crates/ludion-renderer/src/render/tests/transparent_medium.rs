@@ -157,7 +157,7 @@ fn needs_gpu_an_exempt_half_covering_sprite_over_a_fogged_mesh_lands_between() {
     };
     let scene_of = |medium: f32| {
         let mut scene = fog_scene(PX, PX);
-        scene.meshes = vec![slab(Vec3::new(0.0, 0.0, -40.0), 24.0, SLAB_COLOR)];
+        scene.meshes = vec![slab(Vec3::new(0.0, 0.0, -40.0), 24.0, SLAB_COLOR)].into();
         let mut sprite = sized_sprite(
             Vec3::new(0.0, 0.0, -20.0),
             24.0,

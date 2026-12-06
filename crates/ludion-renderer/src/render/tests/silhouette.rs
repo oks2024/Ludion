@@ -33,7 +33,7 @@ fn scene(
     scene.camera = origin_camera(PX, PX);
     scene.ambient = [0.0; 3];
     scene.post = Some(exact_post());
-    scene.meshes = meshes;
+    scene.meshes = meshes.into();
     scene.silhouettes = Silhouettes {
         styles,
         meshes: tagged

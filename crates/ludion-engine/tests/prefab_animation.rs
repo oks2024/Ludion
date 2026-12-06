@@ -143,6 +143,8 @@ fn posed_at(engine: &Engine, tick: u64) -> Vec<MeshInstance> {
     )
     .expect("the fixture world extracts")
     .meshes
+    .slice(..)
+    .into_owned()
 }
 
 /// The lid's turn about +X in degrees, read off its model matrix (the hinge's base sits at the

@@ -937,7 +937,14 @@ entities:
 
     fn frozen_meshes(engine: &mut Engine) -> Vec<ludion_renderer::MeshInstance> {
         let scene = engine.extract_render_scene(64, 64).expect("extract");
-        scene.probe_world.as_ref().unwrap().scene().meshes.clone()
+        scene
+            .probe_world
+            .as_ref()
+            .unwrap()
+            .scene()
+            .meshes
+            .slice(..)
+            .into_owned()
     }
 
     #[test]

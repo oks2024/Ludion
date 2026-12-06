@@ -1307,7 +1307,7 @@ slices:
         assert!(r.dot(q).abs() > 0.99999);
         let centre = bounds_centre(&scene.mesh_assets[0]);
         assert!(centre != Vec3::ZERO, "an off-centre asset");
-        for mesh in &scene.meshes[1..] {
+        for mesh in scene.meshes.slice(1..).iter() {
             let at = mesh.model.transform_point3(centre);
             assert!((at - Vec3::new(1.0, 2.0, 0.0)).length() < 1e-5, "{at:?}");
         }
@@ -1489,7 +1489,7 @@ slices:
         let (s, r, _) = m.model.to_scale_rotation_translation();
         assert!((s - Vec3::new(0.1, 0.2, 0.3)).abs().max_element() < 1e-5);
         assert!(r.dot(q).abs() > 0.99999);
-        for mesh in &scene.meshes[1..] {
+        for mesh in scene.meshes.slice(1..).iter() {
             let at = mesh.model.transform_point3(centre);
             assert!((at - Vec3::new(1.0, 2.0, 0.0)).length() < 1e-5, "{at:?}");
         }

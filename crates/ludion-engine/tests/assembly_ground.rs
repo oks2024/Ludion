@@ -135,7 +135,12 @@ fn extract(engine: &Engine, root: &Path, tick: u64) -> ludion_renderer::RenderSc
 
 fn parts_of(engine: &Engine, root: &Path, tick: u64) -> Vec<Mat4> {
     let scene = extract(engine, root, tick);
-    scene.meshes[..PARTS].iter().map(|m| m.model).collect()
+    scene
+        .meshes
+        .slice(..PARTS)
+        .iter()
+        .map(|m| m.model)
+        .collect()
 }
 
 /// A foot's effector in its lower part's mesh frame.

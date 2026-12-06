@@ -30,7 +30,7 @@ fn patch(luminance: f32, post: PostData, view: Option<DebugView>) -> RenderScene
     let mut scene = RenderScene::empty(SIZE);
     scene.camera = origin_camera(SIZE.0, SIZE.1);
     scene.ambient = [0.0; 3];
-    scene.meshes = vec![film_box(PATCH, Vec3::new(8.0, 8.0, 0.5), [luminance; 3])];
+    scene.meshes = vec![film_box(PATCH, Vec3::new(8.0, 8.0, 0.5), [luminance; 3])].into();
     scene.post = Some(post);
     scene.debug_view = view;
     scene

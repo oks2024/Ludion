@@ -265,7 +265,7 @@ impl StaticGpu {
         {
             return StaticUpdate::Quiet;
         }
-        let (runs, raws, mut items) = build(&scene.meshes[..range.count], assets);
+        let (runs, raws, mut items) = build(&scene.meshes.slice(..range.count), assets);
         if let Some(gpu) = slot.as_mut()
             && layout_eq(&gpu.runs, &runs)
         {

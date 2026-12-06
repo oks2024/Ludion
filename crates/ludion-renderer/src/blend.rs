@@ -295,12 +295,16 @@ fn blend_items(
     let delta =
         |key: Option<EntityId>| -> Option<Mat4> { delta_for(poses.prev, poses.next, key?, alpha) };
 
-    for (inst, key) in out
-        .meshes
-        .iter_mut()
-        .zip(keys(&next_keys.meshes, next.meshes.len()))
-    {
-        if let Some(d) = delta(key) {
+    // The shared leading meshes are statics, which are unkeyed: only the owned tail moves.
+    let (shared, tail) = out.meshes.tail_mut();
+    let mesh_keys: &[Option<EntityId>] = if next_keys.meshes.len() == next.meshes.len() {
+        debug_assert!(next_keys.meshes[..shared].iter().all(Option::is_none));
+        &next_keys.meshes[shared..]
+    } else {
+        &[]
+    };
+    for (i, inst) in tail.iter_mut().enumerate() {
+        if let Some(d) = delta(mesh_keys.get(i).copied().flatten()) {
             inst.model = d * inst.model;
             let d3 = Mat3::from_mat4(d);
             if d3.determinant().abs() > DET_EPS {

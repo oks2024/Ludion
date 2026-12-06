@@ -1852,7 +1852,7 @@ fn a_visibility_free_world_extracts_unchanged() {
     assert_eq!(a.meshes.len(), c.meshes.len());
     assert!(c.meshes.iter().all(|m| !m.cast_shadows));
     let mut recast = c.clone();
-    for mesh in &mut recast.meshes {
+    for mesh in recast.meshes.iter_mut() {
         mesh.cast_shadows = true;
         mesh.rain_occluder = true;
     }
@@ -4039,7 +4039,7 @@ fn wrap_reaches_the_mesh_instance_for_a_mesh_and_assembly_parts() {
         (scene.meshes[1].wrap, scene.meshes[1].scatter_color),
         (0.6, [1.0, 0.3, 0.2])
     );
-    for part in &scene.meshes[2..] {
+    for part in scene.meshes.slice(2..).iter() {
         assert_eq!((part.wrap, part.scatter_color), (0.4, [0.2, 0.9, 0.2]));
     }
 }
@@ -4087,7 +4087,7 @@ fn rim_reaches_the_mesh_instance_for_a_mesh_and_assembly_parts() {
     assert_eq!(scene.meshes.len(), 4, "one plain, one rimmed, two parts");
     assert_eq!(scene.meshes[0].rim, [0.0; 4]);
     assert_eq!(scene.meshes[1].rim, [2.0, 1.0, 0.5, 4.0]);
-    for part in &scene.meshes[2..] {
+    for part in scene.meshes.slice(2..).iter() {
         assert_eq!(part.rim, [2.0, 1.0, 0.5, 4.0]);
     }
 }

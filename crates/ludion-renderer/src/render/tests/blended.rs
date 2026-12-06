@@ -15,7 +15,7 @@ fn scene(meshes: Vec<MeshInstance>, blended: Vec<BlendedMesh>) -> RenderScene {
     scene.camera = origin_camera(PX, PX);
     scene.ambient = [0.0; 3];
     scene.post = Some(exact_post());
-    scene.meshes = meshes;
+    scene.meshes = meshes.into();
     scene.blended = blended;
     scene
 }
@@ -433,7 +433,7 @@ fn probe_room(floor_blended: bool) -> RenderScene {
     wall.model = Mat4::from_translation(Vec3::new(0.0, 4.0, -6.1))
         * Mat4::from_scale(Vec3::new(30.0, 8.0, 0.2));
     wall.material = [1.0, 0.0, 4.0];
-    scene.meshes = vec![wall];
+    scene.meshes = vec![wall].into();
     if floor_blended {
         scene.blended = vec![blended_of(floor)];
     } else {

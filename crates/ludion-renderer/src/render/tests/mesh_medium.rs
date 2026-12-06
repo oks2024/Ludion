@@ -31,7 +31,7 @@ fn twin_scene(left: f32, right: f32) -> RenderScene {
     let mut b = slab(Vec3::new(4.0, 0.0, -30.0), 4.0, SLAB_COLOR);
     a.medium = left;
     b.medium = right;
-    scene.meshes = vec![a, b];
+    scene.meshes = vec![a, b].into();
     scene.post = Some(fog_post());
     scene
 }

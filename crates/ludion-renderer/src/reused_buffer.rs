@@ -59,7 +59,8 @@ impl ReusedBuffer {
     /// Writes only the given `(offset, bytes)` spans of `0..len` and returns a handle to the buffer,
     /// grown by the same rule as [`write`](Self::write). Every other byte of `0..len` is **left as it
     /// was**: the caller guarantees a GPU copy covers each before any pass reads it. Offsets and span
-    /// lengths must be multiples of 4; a `len` of 0 writes 16 zero bytes like `write`.
+    /// lengths must be multiples of 4; a `len` of 0 writes 16 zero bytes like `write`. Adjacent spans
+    /// (the next offset is the previous end) are staged as one write.
     pub(crate) fn write_spans<'a>(
         &self,
         device: &wgpu::Device,
@@ -72,15 +73,46 @@ impl ReusedBuffer {
             queue.write_buffer(&buffer, 0, &[0; 16]);
             return buffer;
         }
+        // Adjacent spans coalesce into one staged write per run.
+        let mut run: Option<(u64, u64, Vec<&[u8]>)> = None;
+        let flush = |(start, run_len, parts): (u64, u64, Vec<&[u8]>)| {
+            let mut view = queue
+                .write_buffer_with(
+                    &buffer,
+                    start,
+                    wgpu::BufferSize::new(run_len).expect("a run holds at least one byte"),
+                )
+                .expect("the run lies inside the held buffer, which carries COPY_DST");
+            let mut at = 0;
+            for part in parts {
+                let end = at + part.len() as u64;
+                view.slice(at as usize..end as usize).copy_from_slice(part);
+                at = end;
+            }
+        };
         for (offset, bytes) in spans {
             debug_assert!(
                 offset % 4 == 0 && bytes.len() % 4 == 0,
                 "a span is 4-byte aligned"
             );
             debug_assert!(offset + bytes.len() as u64 <= len, "a span lies inside len");
-            if !bytes.is_empty() {
-                queue.write_buffer(&buffer, offset, bytes);
+            if bytes.is_empty() {
+                continue;
             }
+            match &mut run {
+                Some((start, run_len, parts)) if *start + *run_len == offset => {
+                    *run_len += bytes.len() as u64;
+                    parts.push(bytes);
+                }
+                _ => {
+                    if let Some(done) = run.replace((offset, bytes.len() as u64, vec![bytes])) {
+                        flush(done);
+                    }
+                }
+            }
+        }
+        if let Some(done) = run {
+            flush(done);
         }
         buffer
     }
@@ -185,7 +217,7 @@ mod tests {
         assert_eq!(read_back(device, queue, &empty, 16), vec![0; 16]);
     }
 
-    /// `write_spans` replaces only its spans; every other byte keeps the earlier write.
+    /// `write_spans` replaces only its spans (adjacent ones as one run); every other byte keeps the earlier write.
     #[test]
     fn needs_gpu_write_spans_leaves_the_bytes_outside_its_spans_untouched() {
         let r = match Renderer::new() {
@@ -201,16 +233,22 @@ mod tests {
         let old = pattern(400, 1);
         reused.write(device, queue, 400, |mut view| view.copy_from_slice(&old));
 
-        let (a, b) = (pattern(40, 9), pattern(16, 5));
+        let (a, b, c) = (pattern(40, 9), pattern(16, 5), pattern(16, 3));
         let buffer = reused.write_spans(
             device,
             queue,
             400,
-            [(8u64, a.as_slice()), (200, b.as_slice()), (300, &[][..])],
+            [
+                (8u64, a.as_slice()),
+                (200, b.as_slice()),
+                (216, c.as_slice()),
+                (300, &[][..]),
+            ],
         );
         let mut expected = old;
         expected[8..48].copy_from_slice(&a);
         expected[200..216].copy_from_slice(&b);
+        expected[216..232].copy_from_slice(&c);
         assert_eq!(read_back(device, queue, &buffer, 400), expected);
     }
 }

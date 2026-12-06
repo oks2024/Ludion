@@ -16,6 +16,7 @@ use ludion_core::math::glam::{Mat3, Mat4, Quat, Vec3};
 use ludion_font::GlyphQuad;
 
 use crate::probe::ProbeData;
+use crate::shared_prefix::SharedPrefix;
 
 /// The engine's historical flat-ambient term (linear RGB) — the small constant light added to every
 /// lit surface when a scene declares no [`EnvironmentData`]. One source of truth for both the
@@ -1777,7 +1778,11 @@ pub struct LodSettings {
 /// from `Static` entities, in ascending entity order. `key` is a content hash of those instances
 /// and of those assets' content hashes, so a consumer keyed on the static set compares one `u64`
 /// instead of walking every instance. The default is no statics.
+///
+/// Built only by [`StaticRange::of`] or `Default`, so its summary fields always agree with its
+/// instances.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[non_exhaustive]
 pub struct StaticRange {
     /// Leading entries of [`RenderScene::meshes`] that are static.
     pub count: usize,
@@ -2064,7 +2069,7 @@ pub struct RenderScene {
     /// default for a scene with no `Static`.
     pub statics: StaticRange,
     /// Low-poly meshes.
-    pub meshes: Vec<MeshInstance>,
+    pub meshes: SharedPrefix<MeshInstance>,
     /// Blended meshes, in extract order (ascending entity, then part). Drawn in `transparents` after
     /// the ground markers, back to front per group. Empty for a scene that authors none, which leaves
     /// the frame graph and pixels as before.
@@ -2198,7 +2203,7 @@ impl RenderScene {
             mesh_assets: Vec::new(),
             prewarm: Vec::new(),
             statics: StaticRange::default(),
-            meshes: Vec::new(),
+            meshes: SharedPrefix::default(),
             blended: Vec::new(),
             sprites: Vec::new(),
             ground_markers: Vec::new(),

@@ -388,7 +388,8 @@ pub fn sun_cascade_stats(
         .iter()
         .map(|asset| AssetBounds::of_mesh(asset))
         .collect();
-    let caster_bounds = instance_bounds(&scene.meshes, &asset_bounds, &scene.bone_palette);
+    let caster_bounds =
+        instance_bounds(&scene.meshes.slice(..), &asset_bounds, &scene.bone_palette);
     let casters = sun_cascade_casters(&fit, &caster_bounds);
     SunCascadeStats {
         authored,
@@ -921,7 +922,8 @@ mod tests {
         let mut scene = scene_with(Some(config(4, 100.0, None)));
         scene.meshes = [-2.0, -10.0, -30.0, -80.0]
             .map(|z| cube(Mat4::from_translation(Vec3::new(0.0, 0.0, z))))
-            .to_vec();
+            .to_vec()
+            .into();
         let stats = sun_cascade_stats(&scene, &Quality::FULL, &QualityParams::FULL);
         let fit = fit(&scene, &QualityParams::FULL, false);
         assert_eq!((stats.authored, stats.count), (4, fit.count));
@@ -938,7 +940,7 @@ mod tests {
                 assert!(stat.far > stat.near);
             }
         }
-        let bounds = instance_bounds(&scene.meshes, &[], &[]);
+        let bounds = instance_bounds(&scene.meshes.slice(..), &[], &[]);
         let want = sun_cascade_casters(&fit, &bounds);
         let got: Vec<u32> = stats.cascades.iter().map(|s| s.casters).collect();
         assert_eq!(got, want.iter().map(|k| k.len() as u32).collect::<Vec<_>>());

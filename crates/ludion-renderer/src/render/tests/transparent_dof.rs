@@ -81,7 +81,8 @@ fn checker_scene(distance: f32, focus: f32, wall: Option<f32>, alpha: f32) -> Re
             Vec3::new(0.0, 0.0, -(wall + 30.0)),
             60.0,
             [0.25, 0.5, 0.25],
-        )];
+        )]
+        .into();
     }
     scene
 }
@@ -158,7 +159,7 @@ fn needs_gpu_an_in_focus_sprite_with_fog_off_is_byte_identical_to_dof_off() {
     let (w, h) = (64u32, 64u32);
     let mut on = fog_scene(w, h);
     on.camera = ortho_fog_camera();
-    on.meshes = vec![slab(Vec3::new(0.0, 0.0, -60.0), 20.0, SLAB_COLOR)];
+    on.meshes = vec![slab(Vec3::new(0.0, 0.0, -60.0), 20.0, SLAB_COLOR)].into();
     on.post = Some(coc_post(COC_DOF, 8.0));
     on.sprites = vec![sized_sprite(
         Vec3::new(0.0, 0.0, -8.0),
@@ -253,7 +254,7 @@ fn needs_gpu_a_sprite_straddling_the_horizon_has_no_coc_seam() {
         return;
     };
     let mut on = ortho_checker_scene(None);
-    on.meshes = vec![slab(Vec3::new(0.0, -30.0, -60.0), 60.0, [0.25, 0.5, 0.25])];
+    on.meshes = vec![slab(Vec3::new(0.0, -30.0, -60.0), 60.0, [0.25, 0.5, 0.25])].into();
     let size = FrameSize::native(COC_PX, COC_PX);
     let rect = sprite_rect(&on, disc_px(COC_PX) + 1);
     let a = renderer.render(&on, size).expect("on");
@@ -276,7 +277,7 @@ fn needs_gpu_a_near_sprite_blurs_past_its_silhouette() {
         return;
     };
     let mut on = fog_scene(COC_PX, COC_PX);
-    on.meshes = vec![slab(Vec3::new(0.0, 0.0, -40.0), 60.0, [0.0, 0.0, 0.0])];
+    on.meshes = vec![slab(Vec3::new(0.0, 0.0, -40.0), 60.0, [0.0, 0.0, 0.0])].into();
     on.post = Some(coc_post(COC_DOF, 10.0));
     on.sprites = vec![sized_sprite(
         Vec3::new(0.0, 0.0, -5.0),
@@ -352,7 +353,7 @@ fn needs_gpu_in_focus_particles_and_world_text_stay_clear_of_the_background_blur
     let mut base = fog_scene(COC_PX, COC_PX);
     base.camera = ortho_fog_camera();
     base.camera.projection = Mat4::orthographic_rh(-8.0, 8.0, -8.0, 8.0, 0.1, 1000.0);
-    base.meshes = vec![slab(Vec3::new(0.0, 0.0, -90.0), 60.0, [0.25, 0.5, 0.25])];
+    base.meshes = vec![slab(Vec3::new(0.0, 0.0, -90.0), 60.0, [0.25, 0.5, 0.25])].into();
     base.post = Some(coc_post(COC_DOF, 10.0));
     let mut particles = base.clone();
     particles.particles = vec![particle(
@@ -407,7 +408,8 @@ fn needs_gpu_an_uncovered_block_is_byte_identical_with_the_layer_on() {
     bare.meshes = vec![
         slab(Vec3::new(-10.0, 0.0, -45.0), 10.0, SLAB_COLOR),
         slab(Vec3::new(12.0, 2.0, -45.0), 12.0, [0.25, 0.5, 0.25]),
-    ];
+    ]
+    .into();
     bare.post = Some(coc_post(COC_DOF, 10.0));
     let mut with = bare.clone();
     with.sprites = vec![sized_sprite(
@@ -441,7 +443,7 @@ fn needs_gpu_an_uncovered_block_is_byte_identical_with_the_layer_on() {
 #[test]
 fn needs_gpu_a_streamed_dof_flip_leaves_the_image_untouched() {
     let mut bare = fog_scene(COC_PX, COC_PX);
-    bare.meshes = vec![slab(Vec3::new(0.0, 0.0, -90.0), 60.0, [0.25, 0.5, 0.25])];
+    bare.meshes = vec![slab(Vec3::new(0.0, 0.0, -90.0), 60.0, [0.25, 0.5, 0.25])].into();
     bare.post = Some(coc_post(COC_DOF, 10.0));
     let mut with = bare.clone();
     with.sprites = vec![sized_sprite(
@@ -573,7 +575,7 @@ fn mirror_floor_gallery() -> (FrameSize, RenderScene) {
         ),
         None,
     );
-    scene.meshes = vec![floor, wall, ball, block];
+    scene.meshes = vec![floor, wall, ball, block].into();
     (size, scene)
 }
 
@@ -710,7 +712,7 @@ fn needs_gpu_ssr_trace_hits_a_box_in_a_mirror_floor() {
     floor.material = [0.02, 1.0, 0.0];
     let mut red_box = cube(Vec3::new(0.0, 0.5, 0.0), Vec3::ONE, [1.0, 0.0, 0.0, 1.0]);
     red_box.material = [0.5, 0.0, 1.0];
-    scene.meshes = vec![floor, red_box];
+    scene.meshes = vec![floor, red_box].into();
 
     let (tw, th, texels) = ssr_trace_texels(&renderer, &scene, size);
     let texel = |x: u32, y: u32| texels[(y * tw + x) as usize];
@@ -1044,7 +1046,8 @@ fn needs_gpu_a_non_finite_scene_texel_never_darkens_the_bloom() {
             Vec3::new(0.0, 0.0, -12.0),
             Vec3::new(40.0, 40.0, 0.5),
             [0.2; 3],
-        )];
+        )]
+        .into();
         scene.sprites = vec![crate::scene::SpriteInstance {
             center: centre,
             right: Vec3::new(half, 0.0, 0.0),
@@ -1115,7 +1118,8 @@ fn ca_scene(w: u32, h: u32) -> RenderScene {
     scene.meshes = vec![
         film_box(CA_PLANE, Vec3::new(1.0, 24.0, 1.0), [0.9, 0.9, 0.9]),
         film_box(CA_BAR, Vec3::new(0.6, 24.0, 1.0), [0.9, 0.9, 0.9]),
-    ];
+    ]
+    .into();
     scene
 }
 
@@ -1242,7 +1246,7 @@ fn halation_scene(w: u32, h: u32) -> RenderScene {
     let mut scene = RenderScene::empty((w, h));
     scene.camera = origin_camera(w, h);
     scene.ambient = [0.0, 0.0, 0.0];
-    scene.meshes = vec![film_box(HALATION_SOURCE, Vec3::splat(1.0), [6.0, 6.0, 6.0])];
+    scene.meshes = vec![film_box(HALATION_SOURCE, Vec3::splat(1.0), [6.0, 6.0, 6.0])].into();
     scene
 }
 
@@ -1346,7 +1350,8 @@ pub(super) fn grain_scene(w: u32, h: u32) -> RenderScene {
         Vec3::new(0.0, 0.0, -10.0),
         Vec3::new(24.0, 24.0, 1.0),
         [0.35, 0.35, 0.35],
-    )];
+    )]
+    .into();
     scene
 }
 

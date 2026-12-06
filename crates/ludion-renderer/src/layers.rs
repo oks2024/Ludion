@@ -3,6 +3,7 @@
 //! No GPU here; `ludion docs render-views` is the guide.
 
 use crate::scene::{DecalReceivers, ProbeWorld, RenderScene, StaticRange};
+use crate::shared_prefix::SharedPrefix;
 
 /// The bit of the `default` layer: the layer an item is in when it names none.
 pub const DEFAULT_LAYER_BIT: u32 = 1;
@@ -149,24 +150,30 @@ impl LayerMasks {
 
 /// Retains the items of `list` marked in `keep`, in order, and returns each old index's new one.
 fn retain_by<T>(list: &mut Vec<T>, keep: &[bool]) -> Vec<Option<u32>> {
-    assert_eq!(
-        list.len(),
-        keep.len(),
-        "a layer filter is parallel to its list"
-    );
+    let remap = keep_remap(list.len(), keep);
+    let mut flags = keep.iter();
+    list.retain(|_| flags.next().copied().unwrap_or(true));
+    remap
+}
+
+/// [`retain_by`] for a list with a shared prefix, which is copied only if a shared item is dropped.
+fn retain_shared<T: Clone>(list: &mut SharedPrefix<T>, keep: &[bool]) -> Vec<Option<u32>> {
+    let remap = keep_remap(list.len(), keep);
+    list.retain_mask(keep);
+    remap
+}
+
+fn keep_remap(len: usize, keep: &[bool]) -> Vec<Option<u32>> {
+    assert_eq!(len, keep.len(), "a layer filter is parallel to its list");
     let mut next = 0u32;
-    let remap = keep
-        .iter()
+    keep.iter()
         .map(|&kept| {
             kept.then(|| {
                 next += 1;
                 next - 1
             })
         })
-        .collect();
-    let mut flags = keep.iter();
-    list.retain(|_| flags.next().copied().unwrap_or(true));
-    remap
+        .collect()
 }
 
 fn mapped(remap: &[Option<u32>], index: u32) -> Option<u32> {
@@ -190,7 +197,7 @@ impl RenderScene {
         let statics = self.statics;
         let static_dropped = keep.meshes.iter().take(statics.count).any(|&kept| !kept);
         let remap = Remap {
-            meshes: retain_by(&mut self.meshes, &keep.meshes),
+            meshes: retain_shared(&mut self.meshes, &keep.meshes),
             blended: retain_by(&mut self.blended, &keep.blended),
             sprites: retain_by(&mut self.sprites, &keep.sprites),
             ground_markers: retain_by(&mut self.ground_markers, &keep.ground_markers),
@@ -203,8 +210,10 @@ impl RenderScene {
         };
         if static_dropped {
             let kept = keep.meshes[..statics.count].iter().filter(|&&k| k).count();
-            self.statics =
-                StaticRange::of(&self.meshes[..kept], &self.mesh_assets[..statics.assets]);
+            self.statics = StaticRange::of(
+                &self.meshes.slice(..kept),
+                &self.mesh_assets[..statics.assets],
+            );
         }
         self.remap_references(&remap);
         remap
@@ -375,7 +384,7 @@ mod tests {
     fn scene_with_four_meshes() -> (RenderScene, LayerMasks) {
         let mut scene = RenderScene::empty((64, 64));
         scene.meshes = (0..4).map(|i| mesh(i as f32)).collect();
-        scene.statics = StaticRange::of(&scene.meshes[..2], &[]);
+        scene.statics = StaticRange::of(&scene.meshes.slice(..2), &[]);
         let masks = LayerMasks {
             main: DEFAULT_LAYER_BIT,
             meshes: vec![DEFAULT_LAYER_BIT, RADAR, DEFAULT_LAYER_BIT, RADAR],
@@ -470,7 +479,10 @@ mod tests {
         let (mut scene, masks) = scene_with_four_meshes();
         scene.retain(&masks.keep(DEFAULT_LAYER_BIT));
         assert_eq!(scene.statics.count, 1);
-        assert_eq!(scene.statics, StaticRange::of(&scene.meshes[..1], &[]));
+        assert_eq!(
+            scene.statics,
+            StaticRange::of(&scene.meshes.slice(..1), &[])
+        );
         assert_ne!(scene.statics.key, before.key);
     }
 
@@ -682,7 +694,7 @@ mod tests {
         let mut scene = RenderScene::empty((64, 64));
         let mut gun = mesh(0.0);
         gun.viewmodel = true;
-        scene.meshes = vec![gun, mesh(5.0)];
+        scene.meshes = vec![gun, mesh(5.0)].into();
         scene.decals = vec![decal(DecalReceivers::Only(vec![1]))];
         let scene = with_view(scene, u32::MAX);
         let view = view_scene(&scene, 0);
@@ -693,7 +705,7 @@ mod tests {
 
     fn lit_scene_with_view(edit: impl FnOnce(&mut RenderViewData)) -> RenderScene {
         let mut scene = RenderScene::empty((64, 64));
-        scene.meshes = vec![mesh(0.0)];
+        scene.meshes = vec![mesh(0.0)].into();
         scene.lights = vec![point(0.0)];
         scene.sun = Some(sun());
         scene.ambient = [0.1; 3];

@@ -234,7 +234,7 @@ fn slab_scene() -> RenderScene {
     let mut scene = bare_scene();
     let mut wall = slab(Vec3::new(0.0, 0.0, -6.0), 2.0, SLAB_COLOR);
     wall.cast_shadows = false;
-    scene.meshes = vec![wall];
+    scene.meshes = vec![wall].into();
     scene
 }
 
@@ -394,7 +394,7 @@ fn needs_gpu_the_layer_twin_takes_the_soft_fade() {
     let mut scene = own_fog_scene(SIDE, SIDE, 0.03);
     let mut wall = slab(Vec3::new(0.0, 0.0, -6.0), 2.0, SLAB_COLOR);
     wall.cast_shadows = false;
-    scene.meshes = vec![wall];
+    scene.meshes = vec![wall].into();
     let bare = centre(&renderer, &scene);
     scene.particles = vec![soft_particle(-4.9, 0.0)];
     let hard_frame = centre(&renderer, &scene);

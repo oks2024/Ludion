@@ -291,7 +291,7 @@ fn needs_gpu_a_non_caster_roof_does_not_occlude() {
 /// The rain flag list is empty when every instance occludes, and one entry per mesh otherwise.
 #[test]
 fn rain_casts_are_empty_when_every_instance_occludes() {
-    let mut meshes = vec![slab(Vec3::ZERO, 1.0, [0.3; 3]); 3];
+    let mut meshes: crate::SharedPrefix<_> = vec![slab(Vec3::ZERO, 1.0, [0.3; 3]); 3].into();
     assert!(caster_flags(&meshes, false, 0, |m| m.rain_occluder).is_empty());
     meshes[1].rain_occluder = false;
     assert_eq!(
@@ -624,7 +624,7 @@ fn needs_gpu_wetness_glosses_a_rough_surface() {
         let mut floor = ground(20.0);
         floor.color = [1.0; 4];
         floor.material = [0.7, metallic, 0.0];
-        scene.meshes = vec![floor];
+        scene.meshes = vec![floor].into();
         scene.sun = Some(test_sun(
             Vec3::new(0.0, -0.5, -0.866),
             Vec3::splat(0.4),
@@ -850,7 +850,7 @@ fn needs_gpu_porosity_zero_still_glosses() {
         floor.color = [1.0; 4];
         floor.material = [0.7, 0.0, 0.0];
         floor.porosity = 0.0;
-        scene.meshes = vec![floor];
+        scene.meshes = vec![floor].into();
         scene.sun = Some(test_sun(
             Vec3::new(0.0, -0.5, -0.866),
             Vec3::splat(0.4),
@@ -1075,7 +1075,7 @@ fn splash_scene(
     scene.camera = camera;
     scene.ambient = [0.3; 3];
     scene.post = Some(exact_post());
-    scene.meshes = meshes;
+    scene.meshes = meshes.into();
     scene.rain = Some(rain);
     scene
 }

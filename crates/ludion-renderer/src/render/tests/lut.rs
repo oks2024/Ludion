@@ -14,7 +14,7 @@ fn patch_scene(w: u32, h: u32, color: [f32; 3]) -> RenderScene {
     let mut scene = RenderScene::empty((w, h));
     scene.camera = origin_camera(w, h);
     scene.ambient = [0.0, 0.0, 0.0];
-    scene.meshes = vec![film_box(PATCH, Vec3::new(8.0, 8.0, 0.5), color)];
+    scene.meshes = vec![film_box(PATCH, Vec3::new(8.0, 8.0, 0.5), color)].into();
     scene.post = Some(PostData {
         exposure: 1.0,
         tonemap: TonemapOperator::None,

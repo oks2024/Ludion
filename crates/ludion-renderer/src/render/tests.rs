@@ -620,7 +620,8 @@ fn bucketing_asset_instances_preserves_the_refiltered_draw_order() {
         asset(0, 3.0),
         asset(9, 4.0), // out of range: no GPU mesh, dropped by both implementations
         asset(2, 5.0),
-    ];
+    ]
+    .into();
     let asset_count = 4; // index 3 is registered but unreferenced: an empty bucket
 
     let mirrors: Vec<bool> = scene.meshes.iter().map(|m| is_mirrored(&m.model)).collect();
@@ -1606,7 +1607,8 @@ fn needs_gpu_sun_changes_pixels_and_is_deterministic() {
             Vec3::splat(1.5),
             [0.8, 0.2, 0.2, 1.0],
         ),
-    ];
+    ]
+    .into();
 
     let sunless = renderer
         .render(&scene, FrameSize::native(w, h))
@@ -1655,7 +1657,7 @@ fn needs_gpu_sun_angular_radius_widens_the_specular_highlight() {
     let mut mirror = ground(20.0);
     mirror.color = [1.0, 1.0, 1.0, 1.0];
     mirror.material = [0.05, 1.0, 0.0];
-    scene.meshes = vec![mirror];
+    scene.meshes = vec![mirror].into();
     let mut sun = test_sun(Vec3::new(0.0, -0.5, -0.866), Vec3::splat(2.0e-5), 0.002);
     let stats = |renderer: &Renderer, scene: &RenderScene| {
         let img = renderer.render(scene, size).expect("render");
@@ -1736,7 +1738,8 @@ fn penumbra_scene(
             Vec3::new(20.0, 0.1, 20.0),
             [0.8; 4],
         ),
-    ];
+    ]
+    .into();
     let (slab_x, _) = project_pixel(&scene, Vec3::new(edge, height + 0.05, 0.0), (w, h));
     (scene, slab_x + 3)
 }
@@ -1826,7 +1829,8 @@ fn grazing_scene(
     scene.meshes = vec![
         ground(60.0),
         cube(Vec3::new(-2.0, 0.5, 0.0), Vec3::ONE, [0.8; 4]),
-    ];
+    ]
+    .into();
     // The sun ray from a point meets the ground `y / -dir.y` along it: the cube top's far edge, and
     // the cube centre's shadow, deep inside the umbra.
     let at_ground = |from: Vec3| from + dir * (from.y / -dir.y);
@@ -2091,7 +2095,7 @@ fn needs_gpu_environment_ambient_lights_a_mesh_under_ibl() {
     let mut scene = agreement_scene(w, h);
     scene.sun = None;
     scene.post = Some(exact_post());
-    scene.meshes = vec![ground(40.0)];
+    scene.meshes = vec![ground(40.0)].into();
     scene.environment = Some(crate::scene::EnvironmentData {
         sky_zenith: [0.0; 3],
         sky_horizon: [0.0; 3],
@@ -2156,7 +2160,8 @@ fn needs_gpu_a_lit_sprite_takes_the_sun_unshadowed() {
         Vec3::new(0.0, 0.0, 1.0),
         Vec3::splat(8.0),
         [0.5, 0.5, 0.5, 1.0],
-    )];
+    )]
+    .into();
 
     let probe = (w / 2, h / 2);
     let sunless = renderer.render(&scene, size).expect("sunless frame");
@@ -2236,7 +2241,8 @@ fn needs_gpu_environment_ibl_changes_pixels_and_prefilter_is_deterministic() {
             viewmodel: false,
             rim: [0.0; 4],
         },
-    ];
+    ]
+    .into();
 
     let without = r1
         .render(&scene, FrameSize::native(w, h))
@@ -2335,7 +2341,7 @@ fn needs_gpu_reflections_mask_the_sky() {
         [0.8; 4],
     );
     metal_box.material = [0.5, 1.0, 0.0];
-    scene.meshes = vec![metal_box];
+    scene.meshes = vec![metal_box].into();
     let with_box = renderer.render(&scene, size).expect("box render");
 
     assert_ne!(
@@ -2366,9 +2372,9 @@ fn needs_gpu_a_full_flash_hides_the_reflection() {
     let mut scene = RenderScene::empty((w, h));
     scene.post = Some(exact_post());
     scene.environment = Some(vivid_env(1.0));
-    scene.meshes = vec![reflective_sphere([0.05, 1.0, 0.0], 1.0)];
+    scene.meshes = vec![reflective_sphere([0.05, 1.0, 0.0], 1.0)].into();
     let mirror = renderer.render(&scene, size).expect("mirror render");
-    scene.meshes = vec![reflective_sphere([0.9, 0.0, 0.0], 1.0)];
+    scene.meshes = vec![reflective_sphere([0.9, 0.0, 0.0], 1.0)].into();
     let rough = renderer.render(&scene, size).expect("rough render");
     assert_eq!(
         pixel(&mirror, w / 2, h / 2),
@@ -2448,9 +2454,9 @@ fn needs_gpu_wrap_zero_ignores_the_scatter_colour() {
     };
     let size = FrameSize::native(64, 64);
     let mut scene = wrap_scene(true);
-    scene.meshes = vec![wrap_sphere(0.0, [1.0; 3], true)];
+    scene.meshes = vec![wrap_sphere(0.0, [1.0; 3], true)].into();
     let white = renderer.render(&scene, size).expect("white");
-    scene.meshes = vec![wrap_sphere(0.0, [1.0, 0.2, 0.1], true)];
+    scene.meshes = vec![wrap_sphere(0.0, [1.0, 0.2, 0.1], true)].into();
     let red = renderer.render(&scene, size).expect("red");
     assert_eq!(white.rgba, red.rgba);
 }
@@ -2465,7 +2471,7 @@ fn needs_gpu_wrap_softens_the_terminator() {
     let size = FrameSize::native(64, 64);
     let mut scene = wrap_scene(true);
     let at = |scene: &mut RenderScene, mesh: MeshInstance| {
-        scene.meshes = vec![mesh];
+        scene.meshes = vec![mesh].into();
         let img = renderer.render(scene, size).expect("render");
         luma(&img, WRAP_BAND_PIXEL.0, WRAP_BAND_PIXEL.1)
     };
@@ -2493,9 +2499,9 @@ fn needs_gpu_wrap_scatter_colour_follows_the_total_diffuse_formula() {
     };
     let size = FrameSize::native(64, 64);
     let mut scene = wrap_scene(true);
-    scene.meshes = vec![wrap_sphere(1.0, [1.0, 0.0, 0.0], true)];
+    scene.meshes = vec![wrap_sphere(1.0, [1.0, 0.0, 0.0], true)].into();
     let tinted = renderer.render(&scene, size).expect("tinted");
-    scene.meshes = vec![wrap_sphere(0.0, [1.0; 3], true)];
+    scene.meshes = vec![wrap_sphere(0.0, [1.0; 3], true)].into();
     let plain = renderer.render(&scene, size).expect("plain");
     let band = rgb_at(&tinted, WRAP_BAND_PIXEL.0, WRAP_BAND_PIXEL.1);
     // Past the terminator at wrap 1 the total diffuse per channel is `x * mix(scatter, 1, x)`
@@ -2542,7 +2548,7 @@ fn needs_gpu_wrap_lanes_leave_normals_unchanged_under_non_uniform_scale() {
         let render = |wrap: f32| {
             let mut scene = wrap_scene(true);
             scene.ambient = [0.05; 3];
-            scene.meshes = vec![wrap_mesh(shape, squash, wrap, [0.2, 0.5, 1.0], true)];
+            scene.meshes = vec![wrap_mesh(shape, squash, wrap, [0.2, 0.5, 1.0], true)].into();
             renderer.render(&scene, size).expect("render")
         };
         let plain = render(0.0);
@@ -2605,9 +2611,9 @@ fn needs_gpu_wrap_band_has_no_shadow_acne_or_notch() {
                 }
             };
             let mut scene = wrap_light_scene(kind);
-            scene.meshes = vec![make(true)];
+            scene.meshes = vec![make(true)].into();
             let casting = renderer.render(&scene, size).expect("casting");
-            scene.meshes = vec![make(false)];
+            scene.meshes = vec![make(false)].into();
             let free = renderer.render(&scene, size).expect("non-casting");
             let gap = max_channel_diff(&casting, &free, 8..56, 8..56);
             assert!(
@@ -2641,7 +2647,7 @@ fn needs_gpu_wrap_band_is_shadowed_by_a_distant_caster() {
         Vec3::new(0.5, 10.0, 10.0),
         [0.5; 4],
     );
-    scene.meshes = vec![wrap_sphere(1.0, [1.0; 3], false), wall];
+    scene.meshes = vec![wrap_sphere(1.0, [1.0; 3], false), wall].into();
     let img = renderer.render(&scene, size).expect("render");
     let l = luma(&img, WRAP_BAND_PIXEL.0, WRAP_BAND_PIXEL.1);
     assert!(
@@ -2661,7 +2667,7 @@ fn needs_gpu_metal_reflects_the_sky() {
     let size = FrameSize::native(w, h);
     let mut scene = RenderScene::empty((w, h));
     scene.post = Some(exact_post());
-    scene.meshes = vec![reflective_sphere([0.05, 1.0, 0.0], 0.0)];
+    scene.meshes = vec![reflective_sphere([0.05, 1.0, 0.0], 0.0)].into();
     scene.environment = Some(vivid_env(1.0));
     let lit = renderer.render(&scene, size).expect("reflecting render");
     scene.environment = Some(vivid_env(0.0));
@@ -2738,7 +2744,7 @@ fn needs_gpu_ortho_specular_is_uniform_on_a_flat_plane() {
     let mut plane = ground(50.0);
     plane.material = [0.15, 0.0, 0.0];
     plane.color = [0.02, 0.02, 0.02, 1.0];
-    scene.meshes = vec![plane];
+    scene.meshes = vec![plane].into();
     let image = renderer
         .render(&scene, FrameSize::native(w, h))
         .expect("ortho specular render");
@@ -2783,7 +2789,7 @@ fn needs_gpu_ortho_sky_reflection_is_uniform_on_a_flat_plane() {
     scene.camera = ortho_camera(Vec3::new(0.0, 6.0, 6.0), Vec3::ZERO, 8.0, 1.0);
     let mut plane = ground(50.0);
     plane.material = [0.2, 1.0, 0.0];
-    scene.meshes = vec![plane];
+    scene.meshes = vec![plane].into();
     let image = renderer
         .render(&scene, FrameSize::native(w, h))
         .expect("ortho metal render");
@@ -2817,7 +2823,7 @@ fn needs_gpu_ortho_ssr_reflects_along_one_direction() {
         [1.0, 0.0, 0.0, 1.0],
     );
     wall.material = [0.5, 0.0, 1.0];
-    scene.meshes = vec![floor, wall];
+    scene.meshes = vec![floor, wall].into();
     let chain = PostChain {
         ssr: Some(QualityParams::FULL.ssr_scale),
         ..PostChain::for_scene(&scene).masked(&renderer.quality, &renderer.quality_params)
@@ -2872,7 +2878,7 @@ fn needs_gpu_occluder_shadows_the_receiver() {
         0.002,
     ));
 
-    scene.meshes = vec![ground(20.0)];
+    scene.meshes = vec![ground(20.0)].into();
     let lit = renderer
         .render(&scene, FrameSize::native(w, h))
         .expect("lit render");
@@ -2885,7 +2891,8 @@ fn needs_gpu_occluder_shadows_the_receiver() {
             Vec3::new(40.0, 0.4, 40.0),
             [0.4, 0.4, 0.4, 1.0],
         ),
-    ];
+    ]
+    .into();
     let shadowed = renderer
         .render(&scene, FrameSize::native(w, h))
         .expect("shadowed render");
@@ -2924,7 +2931,7 @@ fn needs_gpu_a_ground_marker_draws_bounded_and_occluded() {
         projection: Mat4::perspective_rh(60.0_f32.to_radians(), w as f32 / h as f32, 0.1, 100.0),
         position: eye,
     };
-    scene.meshes = vec![ground(20.0)];
+    scene.meshes = vec![ground(20.0)].into();
     let bare = renderer.render(&scene, size).expect("marker-free render");
 
     // A disc well inside the frame: at this framing the visible half-extent on the floor is
@@ -2973,7 +2980,7 @@ fn needs_gpu_a_ground_marker_draws_bounded_and_occluded() {
         Vec3::new(8.0, 1.0, 8.0),
         [0.5, 0.5, 0.55, 1.0],
     );
-    scene.meshes = vec![ground(20.0), slab];
+    scene.meshes = vec![ground(20.0), slab].into();
     let covered_marked = renderer
         .render(&scene, size)
         .expect("covered marked render");
@@ -2985,7 +2992,7 @@ fn needs_gpu_a_ground_marker_draws_bounded_and_occluded() {
     );
 
     // (d) determinism: the same marked scene twice.
-    scene.meshes = vec![ground(20.0)];
+    scene.meshes = vec![ground(20.0)].into();
     scene
         .ground_markers
         .push(crate::scene::GroundMarkerInstance {
@@ -3055,7 +3062,7 @@ fn needs_gpu_fade_dithers_deterministically_and_gates_by_height() {
         .render(&scene, FrameSize::native(w, h))
         .expect("background (no cube) render");
 
-    scene.meshes = vec![make(1.0, -f32::MAX)];
+    scene.meshes = vec![make(1.0, -f32::MAX)].into();
     let solid = renderer
         .render(&scene, FrameSize::native(w, h))
         .expect("solid render");
@@ -3064,7 +3071,7 @@ fn needs_gpu_fade_dithers_deterministically_and_gates_by_height() {
         "a solid (fade 1.0) cube must be visible"
     );
 
-    scene.meshes = vec![make(0.0, -f32::MAX)];
+    scene.meshes = vec![make(0.0, -f32::MAX)].into();
     let faded = renderer
         .render(&scene, FrameSize::native(w, h))
         .expect("fully-faded render");
@@ -3074,7 +3081,7 @@ fn needs_gpu_fade_dithers_deterministically_and_gates_by_height() {
     );
 
     // height_min at the cube's mid-height (y = 0) with fade 0.0: only the upper half fades.
-    scene.meshes = vec![make(0.0, 0.0)];
+    scene.meshes = vec![make(0.0, 0.0)].into();
     let gated = renderer
         .render(&scene, FrameSize::native(w, h))
         .expect("height-gated render");
@@ -3087,7 +3094,7 @@ fn needs_gpu_fade_dithers_deterministically_and_gates_by_height() {
         "height_min must keep the lower half opaque (≠ background)"
     );
 
-    scene.meshes = vec![make(0.5, -f32::MAX)];
+    scene.meshes = vec![make(0.5, -f32::MAX)].into();
     let a = renderer
         .render(&scene, FrameSize::native(w, h))
         .expect("partial-fade render a");
@@ -3189,15 +3196,15 @@ fn needs_gpu_bone_palette_deforms_skinned_instances_and_unskinned_never_reads_it
     scene
         .mesh_assets
         .push(Arc::new(skin_quad([1.0, 0.0, 0.0, 0.0], [0, 0, 0, 0], 1)));
-    scene.meshes = vec![skin_instance(Mat4::IDENTITY, 0)];
+    scene.meshes = vec![skin_instance(Mat4::IDENTITY, 0)].into();
     let undeformed = renderer.render(&scene, size).expect("undeformed render");
 
-    scene.meshes = vec![skin_instance(Mat4::IDENTITY, 1)];
+    scene.meshes = vec![skin_instance(Mat4::IDENTITY, 1)].into();
     scene.bone_palette = vec![Mat4::from_translation(d)];
     let skinned = renderer.render(&scene, size).expect("skinned render");
 
     scene.bone_palette = Vec::new();
-    scene.meshes = vec![skin_instance(Mat4::from_translation(d), 0)];
+    scene.meshes = vec![skin_instance(Mat4::from_translation(d), 0)].into();
     let translated = renderer.render(&scene, size).expect("translated render");
 
     assert_eq!(
@@ -3211,7 +3218,7 @@ fn needs_gpu_bone_palette_deforms_skinned_instances_and_unskinned_never_reads_it
 
     // (b) `bone_offset == 0` never reads the palette: a garbage entry (never selected, since this
     // instance's offset is 0) renders byte-identical to an empty palette.
-    scene.meshes = vec![skin_instance(Mat4::IDENTITY, 0)];
+    scene.meshes = vec![skin_instance(Mat4::IDENTITY, 0)].into();
     scene.bone_palette = vec![Mat4::from_scale(Vec3::ZERO)];
     let garbage_unread = renderer
         .render(&scene, size)
@@ -3234,7 +3241,7 @@ fn needs_gpu_bone_palette_deforms_skinned_instances_and_unskinned_never_reads_it
     blended_scene
         .mesh_assets
         .push(Arc::new(skin_quad([0.5, 0.5, 0.0, 0.0], [0, 1, 0, 0], 2)));
-    blended_scene.meshes = vec![skin_instance(Mat4::IDENTITY, 1)];
+    blended_scene.meshes = vec![skin_instance(Mat4::IDENTITY, 1)].into();
     blended_scene.bone_palette = vec![Mat4::IDENTITY, Mat4::from_translation(d * 2.0)];
     let blended = renderer
         .render(&blended_scene, size)
@@ -3263,14 +3270,16 @@ fn reuse_scene_large() -> RenderScene {
         skin_instance(placed(-0.6, -0.5, 1.0), 1),
         skin_instance(placed(0.0, -0.5, 1.0), 3),
         skin_instance(placed(0.6, -0.5, -1.0), 1),
-    ];
+    ]
+    .into();
     scene.bone_palette = vec![
         Mat4::IDENTITY,
         Mat4::from_translation(d * 2.0),
         Mat4::from_translation(-d),
         Mat4::from_translation(d * 4.0),
     ];
-    scene.statics = crate::scene::StaticRange::of(&scene.meshes[..2], &scene.mesh_assets[..1]);
+    scene.statics =
+        crate::scene::StaticRange::of(&scene.meshes.slice(..2), &scene.mesh_assets[..1]);
     scene
 }
 
@@ -3280,7 +3289,7 @@ fn reuse_scene_small() -> RenderScene {
     scene
         .mesh_assets
         .push(Arc::new(skin_quad([1.0, 0.0, 0.0, 0.0], [0, 0, 0, 0], 1)));
-    scene.meshes = vec![skin_instance(Mat4::from_scale(Vec3::splat(0.5)), 0)];
+    scene.meshes = vec![skin_instance(Mat4::from_scale(Vec3::splat(0.5)), 0)].into();
     scene
 }
 
@@ -3369,7 +3378,7 @@ fn render_quad(
     scene.post = Some(exact_post());
     scene.sun = Some(test_sun(Vec3::NEG_Z, Vec3::ONE, 0.002));
     scene.mesh_assets.push(Arc::new(quad));
-    scene.meshes = vec![instance];
+    scene.meshes = vec![instance].into();
     scene.bone_palette = palette;
     renderer
         .render(&scene, FrameSize::native(96, 96))
@@ -3523,7 +3532,8 @@ fn flat_diamond_scene(w: u32, h: u32) -> RenderScene {
         rain_occluder: true,
         viewmodel: false,
         rim: [0.0; 4],
-    }];
+    }]
+    .into();
     scene
 }
 
@@ -3808,7 +3818,8 @@ fn known_hdr_scene(w: u32, h: u32, color: [f32; 3]) -> RenderScene {
         rain_occluder: true,
         viewmodel: false,
         rim: [0.0; 4],
-    }];
+    }]
+    .into();
     scene
 }
 
@@ -4833,7 +4844,8 @@ fn fog_scene(w: u32, h: u32) -> RenderScene {
     scene.meshes = vec![
         slab(Vec3::new(-1.5, 0.0, -8.0), 2.0, SLAB_COLOR),
         slab(Vec3::new(11.25, 0.0, -60.0), 15.0, SLAB_COLOR),
-    ];
+    ]
+    .into();
     scene
 }
 
@@ -5000,7 +5012,8 @@ fn needs_gpu_height_fog_buries_the_low_slab_and_spares_the_high_one() {
     scene.meshes = vec![
         slab(Vec3::new(0.0, -3.0, -20.0), 4.0, SLAB_COLOR),
         slab(Vec3::new(0.0, 3.0, -20.0), 4.0, SLAB_COLOR),
-    ];
+    ]
+    .into();
     let (low_px, high_px) = ((32u32, 40u32), (32u32, 23u32));
 
     let at = |density: f32, falloff: f32| {
@@ -5055,7 +5068,7 @@ fn needs_gpu_height_fog_buries_the_low_slab_and_spares_the_high_one() {
 fn flat_frame_scene(w: u32, h: u32) -> RenderScene {
     let mut scene = RenderScene::empty((w, h));
     scene.ambient = [0.0, 0.0, 0.0];
-    scene.meshes = vec![slab(Vec3::new(0.0, 0.0, -20.0), 40.0, [0.5, 0.5, 0.5])];
+    scene.meshes = vec![slab(Vec3::new(0.0, 0.0, -20.0), 40.0, [0.5, 0.5, 0.5])].into();
     scene
 }
 
@@ -5209,7 +5222,7 @@ fn ao_scene(w: u32, h: u32, ambient: [f32; 3], emissive: f32, light: bool) -> Re
             [0.8, 0.8, 0.8, 1.0],
         )
     };
-    scene.meshes = vec![floor, wall(-1.25), wall(1.25)];
+    scene.meshes = vec![floor, wall(-1.25), wall(1.25)].into();
     if light {
         scene.lights = vec![crate::scene::PointLightData {
             position: Vec3::new(0.0, 4.0, 0.0),
@@ -5725,7 +5738,7 @@ fn mirror_scene_with(
             m.normal_matrix = Mat3::from_mat4(flip) * m.normal_matrix;
         }
     }
-    scene.meshes = vec![ground(20.0)];
+    scene.meshes = vec![ground(20.0)].into();
     scene.meshes.extend(instances);
     scene
 }
@@ -5876,7 +5889,7 @@ fn sheet_scene(w: u32, h: u32, back: bool, asset: MeshData) -> RenderScene {
     scene.mesh_assets.push(Arc::new(asset));
     let mut instance = skin_instance(Mat4::IDENTITY, 0);
     instance.material = [1.0, 0.0, 0.0];
-    scene.meshes = vec![instance];
+    scene.meshes = vec![instance].into();
     scene
 }
 
@@ -5986,7 +5999,7 @@ fn cutout_scene(w: u32, h: u32, ssao: bool, plane: MeshData) -> RenderScene {
     scene.mesh_assets.push(Arc::new(plane));
     let mut instance = skin_instance(Mat4::from_translation(Vec3::new(0.0, 1.0, 0.0)), 0);
     instance.material = [1.0, 0.0, 0.0];
-    scene.meshes = vec![ground(20.0), instance];
+    scene.meshes = vec![ground(20.0), instance].into();
     scene
 }
 
@@ -6132,7 +6145,7 @@ fn cutout_sun_scene(w: u32, h: u32, cascades: bool) -> RenderScene {
         });
     }
     scene.sun = Some(sun);
-    scene.meshes = vec![ground(20.0)];
+    scene.meshes = vec![ground(20.0)].into();
     scene
 }
 
@@ -6920,7 +6933,7 @@ fn shafts_scene(w: u32, h: u32) -> RenderScene {
             [0.35, 0.35, 0.4, 1.0],
         )
     };
-    scene.meshes = vec![slab(-5.5), slab(5.5)];
+    scene.meshes = vec![slab(-5.5), slab(5.5)].into();
     scene
 }
 
@@ -7719,7 +7732,7 @@ fn render_sun_atlas(
         .expect("the frame renders");
     // The CPU oracle: the GPU cull keeps the casters this lists per cascade.
     let casters = recorder.sun_cascades.as_ref().map_or_else(Vec::new, |fit| {
-        let bounds = instance_bounds(&scene.meshes, &[], &scene.bone_palette);
+        let bounds = instance_bounds(&scene.meshes.slice(..), &[], &scene.bone_palette);
         crate::sun_cascade::sun_cascade_casters(fit, &bounds)
     });
     (read_depth32(renderer, &copy), extent, casters)
@@ -8671,7 +8684,7 @@ fn local_receive_scene(w: u32, h: u32) -> RenderScene {
         ),
         position: eye,
     };
-    scene.meshes = vec![ground(80.0)];
+    scene.meshes = vec![ground(80.0)].into();
     // Bloom would spread a lit neighbour into a shadowed pixel and blur the comparisons.
     scene.post = Some(crate::scene::PostData {
         bloom_strength: 0.0,
@@ -9093,7 +9106,7 @@ fn shadow_camera_scene(w: u32, h: u32, slab: Option<bool>) -> RenderScene {
         projection: Mat4::perspective_rh(60.0_f32.to_radians(), w as f32 / h as f32, 0.1, 100.0),
         position: eye,
     };
-    scene.meshes = vec![ground(20.0)];
+    scene.meshes = vec![ground(20.0)].into();
     if let Some(cast) = slab {
         let mut slab = cube(
             Vec3::new(0.0, 8.0, 16.0),
@@ -10815,7 +10828,8 @@ fn height_beam_scene(w: u32, h: u32) -> RenderScene {
         // The ceiling, with a four-unit gap at z ∈ [-2, 2].
         dark_box(Vec3::new(0.0, 16.0, -11.0), Vec3::new(40.0, 1.0, 18.0)),
         dark_box(Vec3::new(0.0, 16.0, 11.0), Vec3::new(40.0, 1.0, 18.0)),
-    ];
+    ]
+    .into();
     scene
 }
 
@@ -10915,7 +10929,7 @@ fn agreement_scene(w: u32, h: u32) -> RenderScene {
         0.002,
     ));
     // Top face at y = 0, wide and deep enough that the centre of the frame lands well inside it.
-    scene.meshes = vec![slab(Vec3::new(0.0, -30.0, -25.0), 60.0, [0.0, 0.0, 0.0])];
+    scene.meshes = vec![slab(Vec3::new(0.0, -30.0, -25.0), 60.0, [0.0, 0.0, 0.0])].into();
     scene
 }
 
@@ -11048,7 +11062,8 @@ fn sky_haze_scene(w: u32, h: u32) -> RenderScene {
     scene.meshes = vec![dark_box(
         Vec3::new(0.0, 0.0, -40.0),
         Vec3::new(200.0, 200.0, 1.0),
-    )];
+    )]
+    .into();
     scene
 }
 
@@ -11582,7 +11597,7 @@ fn needs_gpu_a_mirror_highlight_is_clamped_below_half_float_overflow() {
     let mut mirror = ground(50.0);
     mirror.color = [1.0; 4];
     mirror.material = [0.0, 1.0, 0.0];
-    scene.meshes = vec![mirror];
+    scene.meshes = vec![mirror].into();
     let sun_power = 4.0_f32;
     scene.sun = Some(test_sun(Vec3::NEG_Y, Vec3::splat(sun_power), 0.0));
     let exposure = 1.0 / 131_072.0;
@@ -11654,7 +11669,7 @@ fn needs_gpu_a_reflection_over_a_bright_surface_reads_the_ceiling() {
     let mut mirror = ground(50.0);
     mirror.color = [1.0; 4];
     mirror.material = [0.0, 1.0, 0.0];
-    scene.meshes = vec![mirror];
+    scene.meshes = vec![mirror].into();
     scene.sun = Some(test_sun(Vec3::NEG_Y, Vec3::splat(4.0), 0.0));
     scene.environment = Some(crate::scene::EnvironmentData {
         sky_zenith: [40_000.0; 3],
@@ -11820,7 +11835,7 @@ fn needs_gpu_ssr_above_the_fade_band_leaves_the_frame_untouched() {
             [0.8; 4],
         );
         metal_box.material = [0.8, 1.0, 0.0];
-        scene.meshes = vec![metal_box];
+        scene.meshes = vec![metal_box].into();
 
         let plain = renderer.render(&scene, size).expect("plain render");
         scene.post = Some(PostData {
@@ -11870,7 +11885,7 @@ fn needs_gpu_ssr_reflects_a_box_in_a_mirror_floor() {
     floor.material = [0.02, 1.0, 0.0];
     let mut red_box = cube(Vec3::new(0.0, 0.5, 0.0), Vec3::ONE, [1.0, 0.0, 0.0, 1.0]);
     red_box.material = [0.5, 0.0, 1.0];
-    scene.meshes = vec![floor, red_box];
+    scene.meshes = vec![floor, red_box].into();
 
     let off = renderer.render(&scene, size).expect("sky-only render");
     scene.post = Some(PostData {
@@ -11943,7 +11958,7 @@ fn needs_gpu_ssr_reflects_a_metal_box_with_its_fill() {
     floor.material = [0.02, 1.0, 0.0];
     let mut metal_box = cube(Vec3::new(0.0, 0.5, 0.0), Vec3::ONE, [0.9, 0.9, 0.9, 1.0]);
     metal_box.material = [0.1, 1.0, 0.0];
-    scene.meshes = vec![floor, metal_box];
+    scene.meshes = vec![floor, metal_box].into();
     let chain = PostChain {
         ssr: Some(QualityParams::FULL.ssr_scale),
         ..PostChain::for_scene(&scene).masked(&renderer.quality, &renderer.quality_params)
@@ -12021,7 +12036,7 @@ fn ssr_view_frame_at(
     floor.material = [0.02, 1.0, 0.0];
     let mut red_box = cube(Vec3::new(0.0, 0.5, 0.0), Vec3::ONE, [1.0, 0.0, 0.0, 1.0]);
     red_box.material = [0.5, 0.0, 1.0];
-    scene.meshes = vec![floor, red_box];
+    scene.meshes = vec![floor, red_box].into();
     let image = renderer.render(&scene, size).expect("render");
     (image, scene)
 }
@@ -12180,7 +12195,7 @@ fn needs_gpu_authored_ssr_reflects_through_the_real_path() {
     floor.material = [0.02, 1.0, 0.0];
     let mut red_box = cube(Vec3::new(0.0, 0.5, 0.0), Vec3::ONE, [1.0, 0.0, 0.0, 1.0]);
     red_box.material = [0.5, 0.0, 1.0];
-    scene.meshes = vec![floor, red_box];
+    scene.meshes = vec![floor, red_box].into();
     let with_ssr = |renderer: &Renderer, scene: &mut RenderScene, ssr: f32| {
         scene.post = Some(PostData {
             ssr,
@@ -12425,7 +12440,8 @@ fn needs_gpu_the_layer_target_holds_distance_and_coverage() {
         Vec3::new(0.0, 0.0, -3.0),
         Vec3::new(8.0, 8.0, 0.5),
         [0.5, 0.5, 0.5, 1.0],
-    )];
+    )]
+    .into();
     let behind_text = layer_texels(&renderer, &scene, size)
         .iter()
         .filter(|texel| texel[1] > 0.0)
@@ -12502,7 +12518,8 @@ fn needs_gpu_a_frame_after_a_transparent_is_byte_identical_to_one_that_never_had
         Vec3::new(0.0, 0.0, -9.0),
         Vec3::splat(6.0),
         [0.5, 0.5, 0.5, 1.0],
-    )];
+    )]
+    .into();
     let mut with_sprite = bare.clone();
     with_sprite.sprites = vec![layer_sprite(
         Vec3::new(0.0, 0.0, -5.0),
@@ -12602,7 +12619,8 @@ fn needs_gpu_a_sprite_is_fogged_the_same_over_a_wall_and_over_the_sky() {
         Vec3::new(0.0, 0.0, -60.0),
         40.0,
         [0.0625, 0.5, 0.0625],
-    )];
+    )]
+    .into();
     let over_sky = renderer.render(&sky, size).expect("sky frame");
     let over_wall = renderer.render(&wall, size).expect("wall frame");
     let mut worst = 0;
@@ -12630,7 +12648,7 @@ fn needs_gpu_a_sprite_straddling_the_horizon_has_no_fog_seam() {
     };
     let (w, h) = (64u32, 64u32);
     let mut scene = own_fog_scene(w, h, 0.03);
-    scene.meshes = vec![slab(Vec3::new(0.0, -30.0, -60.0), 60.0, SLAB_COLOR)];
+    scene.meshes = vec![slab(Vec3::new(0.0, -30.0, -60.0), 60.0, SLAB_COLOR)].into();
     scene.sprites = vec![sized_sprite(
         Vec3::new(0.0, 0.0, -5.0),
         3.0,
@@ -12693,7 +12711,7 @@ fn needs_gpu_a_soft_sprite_is_continuous_over_a_fog_edge() {
     let size = FrameSize::native(w, h);
     let (density, alpha) = (0.03_f32, 0.5_f32);
     let mut bare = own_fog_scene(w, h, density);
-    bare.meshes = vec![slab(Vec3::new(0.0, -30.0, -60.0), 60.0, SLAB_COLOR)];
+    bare.meshes = vec![slab(Vec3::new(0.0, -30.0, -60.0), 60.0, SLAB_COLOR)].into();
     let mut soft = bare.clone();
     soft.sprites = vec![sized_sprite(
         Vec3::new(0.0, 0.0, -5.0),
@@ -12782,7 +12800,8 @@ fn needs_gpu_particles_and_world_text_are_fogged_at_their_own_distance() {
             Vec3::new(0.0, 0.0, -60.0),
             40.0,
             [0.0625, 0.5, 0.0625],
-        )];
+        )]
+        .into();
         let interior = covered_pixels(&layer_texels(&renderer, &scene, size), w);
         assert!(!interior.is_empty(), "{what} covers some pixels outright");
         let over_sky = renderer.render(&scene, size).expect("sky frame");
@@ -12810,7 +12829,7 @@ fn needs_gpu_a_black_additive_texel_claims_no_fog() {
     let (w, h) = (64u32, 64u32);
     let size = FrameSize::native(w, h);
     let mut bare = own_fog_scene(w, h, 0.03);
-    bare.meshes = vec![slab(Vec3::new(0.0, 0.0, -60.0), 40.0, SLAB_COLOR)];
+    bare.meshes = vec![slab(Vec3::new(0.0, 0.0, -60.0), 40.0, SLAB_COLOR)].into();
     let mut black = bare.clone();
     black.sprites = vec![sized_sprite(
         Vec3::new(0.0, 0.0, -5.0),
@@ -12880,7 +12899,7 @@ fn needs_gpu_pixels_a_transparent_misses_are_untouched() {
     let (w, h) = (64u32, 64u32);
     let size = FrameSize::native(w, h);
     let mut bare = own_fog_scene(w, h, 0.03);
-    bare.meshes = vec![slab(Vec3::new(0.0, 0.0, -60.0), 40.0, SLAB_COLOR)];
+    bare.meshes = vec![slab(Vec3::new(0.0, 0.0, -60.0), 40.0, SLAB_COLOR)].into();
     let mut with = bare.clone();
     with.sprites = vec![sized_sprite(
         Vec3::new(0.0, 0.0, -5.0),
@@ -12915,7 +12934,7 @@ fn needs_gpu_pixels_a_transparent_misses_are_untouched() {
 fn needs_gpu_a_streamed_flip_leaves_the_image_untouched() {
     let (w, h) = (64u32, 64u32);
     let mut bare = own_fog_scene(w, h, 0.03);
-    bare.meshes = vec![slab(Vec3::new(0.0, 0.0, -60.0), 40.0, SLAB_COLOR)];
+    bare.meshes = vec![slab(Vec3::new(0.0, 0.0, -60.0), 40.0, SLAB_COLOR)].into();
     let mut with = bare.clone();
     with.sprites = vec![sized_sprite(
         Vec3::new(0.0, 0.0, -5.0),
@@ -13014,7 +13033,7 @@ fn needs_gpu_ortho_fog_does_not_fan() {
     let size = FrameSize::native(w, h);
     let mut scene = own_fog_scene(w, h, 0.03);
     scene.camera = ortho_fog_camera();
-    scene.meshes = vec![slab(Vec3::new(0.0, 0.0, -60.0), 100.0, SLAB_COLOR)];
+    scene.meshes = vec![slab(Vec3::new(0.0, 0.0, -60.0), 100.0, SLAB_COLOR)].into();
     let spread = |image: &RenderedImage, pixels: &[(u32, u32)]| {
         let first = rgb_at(image, pixels[0].0, pixels[0].1);
         pixels
@@ -13066,7 +13085,7 @@ fn needs_gpu_an_ortho_sprite_and_a_wall_at_one_distance_fog_alike() {
     let (w, h) = (64u32, 64u32);
     let mut scene = own_fog_scene(w, h, 0.03);
     scene.camera = ortho_fog_camera();
-    scene.meshes = vec![slab(Vec3::new(-17.5, 0.0, -32.5), 25.0, SLAB_COLOR)];
+    scene.meshes = vec![slab(Vec3::new(-17.5, 0.0, -32.5), 25.0, SLAB_COLOR)].into();
     scene.sprites = vec![sized_sprite(
         Vec3::new(10.0, 0.0, -20.0),
         8.0,
@@ -13151,7 +13170,7 @@ fn needs_gpu_lights_past_the_old_cap_light_their_own_patches_and_leave_the_rest_
         ),
         position,
     };
-    scene.meshes = vec![ground(60.0)];
+    scene.meshes = vec![ground(60.0)].into();
 
     // Sixteen lights crowded within a couple of units of the origin — the old cap's whole budget.
     let mut lights: Vec<crate::scene::PointLightData> = (0..16)
@@ -13273,7 +13292,8 @@ fn needs_gpu_every_light_population_renders_including_none_at_all() {
     scene.meshes = vec![
         ground(20.0),
         cube(Vec3::new(0.0, 1.0, 0.0), Vec3::splat(1.5), [0.8; 4]),
-    ];
+    ]
+    .into();
 
     for count in [0usize, 1, 16, 17, 64, 200] {
         scene.lights = (0..count)
@@ -13394,7 +13414,7 @@ fn needs_gpu_the_culled_build_renders_byte_identically_to_the_degenerate_oracle(
         scene.camera = camera;
         // Enough geometry that both lit consumers are exercised: meshes for `mesh.wgsl`'s
         // `shade` and a billboard for `sprite.wgsl`'s `shade_two_sided`.
-        scene.meshes = vec![ground(50.0)];
+        scene.meshes = vec![ground(50.0)].into();
         for i in 0..8 {
             let a = i as f32 * (std::f32::consts::TAU / 8.0);
             scene.meshes.push(cube(
@@ -13567,7 +13587,7 @@ fn needs_gpu_a_spot_lights_its_pool_and_nothing_outside_its_cone() {
         ),
         position: eye,
     };
-    scene.meshes = vec![ground(60.0)];
+    scene.meshes = vec![ground(60.0)].into();
     let unlit = renderer.render(&scene, size).expect("spot-free render");
 
     // Apex 10 up, outer 20°: the pool's rim is ~3.6 from the axis. (8, 0, 0) is 12.8 from the
@@ -13948,7 +13968,7 @@ fn an_over_wide_segment_degenerates_to_a_disc() {
 fn particle_scene(w: u32, h: u32) -> RenderScene {
     let mut scene = RenderScene::empty((w, h));
     scene.ambient = [0.35, 0.35, 0.4];
-    scene.meshes = vec![ground(20.0)];
+    scene.meshes = vec![ground(20.0)].into();
     scene
 }
 

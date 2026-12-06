@@ -18,7 +18,7 @@ fn lit_scene() -> RenderScene {
     let mut scene = own_fog_scene(SIDE, SIDE, DENSITY);
     let mut wall = slab(Vec3::new(0.0, 0.0, -20.0), 60.0, SLAB_COLOR);
     wall.cast_shadows = false;
-    scene.meshes = vec![wall];
+    scene.meshes = vec![wall].into();
     scene.ambient = [0.0; 3];
     scene.lights = vec![point_light(
         Vec3::new(0.0, 0.0, -3.0),
@@ -238,7 +238,7 @@ fn needs_gpu_fog_reads_the_right_layer_texel_at_any_render_scale() {
         return;
     };
     let mut scene = own_fog_scene(SIDE, SIDE, DENSITY);
-    scene.meshes = vec![slab(Vec3::new(0.0, 0.0, -60.0), 90.0, SLAB_COLOR)];
+    scene.meshes = vec![slab(Vec3::new(0.0, 0.0, -60.0), 90.0, SLAB_COLOR)].into();
     scene.sprites = vec![sized_sprite(
         Vec3::new(0.0, 0.0, -5.0),
         3.0,

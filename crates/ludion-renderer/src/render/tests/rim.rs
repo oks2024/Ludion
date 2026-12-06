@@ -22,7 +22,7 @@ fn sphere_scene(d: f32, color: [f32; 3], emissive: f32, rim: [f32; 4]) -> Render
     sphere.shape = MeshShape::Sphere;
     sphere.material = [1.0, 0.0, emissive];
     sphere.rim = rim;
-    scene.meshes = vec![sphere];
+    scene.meshes = vec![sphere].into();
     scene
 }
 
@@ -110,7 +110,7 @@ fn needs_gpu_a_skinned_instance_rims_like_its_unskinned_twin() {
         };
         item.color = [0.25, 0.25, 0.25, 1.0];
         item.rim = rim;
-        scene.meshes = vec![item];
+        scene.meshes = vec![item].into();
         scene
     };
     let rim = [0.5, 0.0, 0.0, 1.0];

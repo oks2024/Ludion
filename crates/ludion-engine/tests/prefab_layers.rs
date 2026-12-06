@@ -153,6 +153,8 @@ fn posed_at(engine: &Engine, tick: u64) -> Vec<MeshInstance> {
     )
     .expect("the fixture world extracts")
     .meshes
+    .slice(..)
+    .into_owned()
 }
 
 /// `part`'s matrix of instance `index`, relative to its parent part.
