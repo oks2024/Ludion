@@ -9,13 +9,13 @@
 > work ran ahead of it. Texture maps and IBL stay behind the original trigger. **Human gate PASSED
 > 2026-07-17** — user looked at the sun-shadows result and confirmed shadows are working. **Open:**
 > the two macOS re-blesses (`sun-shadows.png` new, `ui-hud-1080.png` re-bless) queued for the next
-> mac session. **Decision 8 (Clockout 0006) mechanized 2026-10-29:** the `DropShadow` component, the
+> mac session. **Decision 8 (an external game's request 0006) mechanized 2026-10-29:** the `DropShadow` component, the
 > `drop_shadow_occlusion` and `projector` passes and the `drop-shadow` gallery golden; the macOS twin is owed.
-> **Clockout 0007 (local-light shadows) mechanized 2026-10-30 at Lore r1780–r1790** (decision 1 fired, 3 and 6
+> **An external game's request 0007 (local-light shadows) mechanized 2026-10-30 at Lore r1780–r1790** (decision 1 fired, 3 and 6
 > extended, 9–11 new; replays re-pinned to the new wire hash at r1788); the macOS golden twin is owed, and the darkness look gate is the game's.
-> **Clockout 0011 (sun cascades) mechanized 2026-10-30 at Lore r1792–r1800** (decisions 1, 3, 4, 6 amended; 12–17 new);
+> **An external game's request 0011 (sun cascades) mechanized 2026-10-30 at Lore r1792–r1800** (decisions 1, 3, 4, 6 amended; 12–17 new);
 > the replays are re-pinned to the new wire hash at r1798, review fixes at r1800. The macOS twins, the M4 GPU tests and the iOS/Metal build are owed.
-> **Clockout 0034 (local-light shadow distance fade) mechanized 2026-11-02 at Lore r2009:** `shadow_distance`/`shadow_fade` on `PointLight`/`SpotLight`, `L1322`/`L1323`, strength in `LocalView.params.w`; decisions 9, 11 amended; wire hash and goldens unmoved; the M4 run of the GPU sweep test is owed.
+> **An external game's request 0034 (local-light shadow distance fade) mechanized 2026-11-02 at Lore r2009:** `shadow_distance`/`shadow_fade` on `PointLight`/`SpotLight`, `L1322`/`L1323`, strength in `LocalView.params.w`; decisions 9, 11 amended; wire hash and goldens unmoved; the M4 run of the GPU sweep test is owed.
 
 ## Goal
 
@@ -57,7 +57,7 @@ opt in to camera-fitted cascades (decisions 12–17); the anchored box stays the
 1. **Sun only.** New `DirectionalLight` component; one 2048² `Depth32Float` orthographic shadow
    map, PCF 3×3 via a comparison sampler, consumed by `mesh.wgsl` only. Point-light shadows
    (cube maps, array textures) got a recorded trigger, first content where the sun can't sell
-   the scene; it **fired** with Clockout request 0007 (approved 2026-10-28), spots included
+   the scene; it **fired** with an external game's request 0007 (approved 2026-10-28), spots included
    (decisions 9–11). The map may instead be up to 4 cascades in one 2D atlas, each a `shadow_map_size` tile (decision 13). Sprites/billboards receiving shadows: recorded
    extension, decided if the HD-2D grounding visibly suffers at M6 (amending Phase 11's
    "sprites stay Lambert" is a deliberate act, not a default).
@@ -66,7 +66,7 @@ opt in to camera-fitted cascades (decisions 12–17); the anchored box stays the
    3090 with committed diff reports; sunless scenes are *expected* byte-identical (+0.0
    contributions) but this is verified, not assumed. macOS re-bless queued for the next mac
    session. No shader permutations — one shading model (roadmap decision 8).
-   *Amended 2026-10-30 (owner approval 2026-10-29, Clockout 0010): the caster pass gains a `shadow_cutout` variant whose fragment stage binds the asset's material, and a cull-none variant, selected per draw by `draw_casters` for every caster pass. The shading model stays one (flag bits plus pipeline state, like the mirrored twin), so roadmap decision 8 holds.*
+   *Amended 2026-10-30 (owner approval 2026-10-29, an external game's request 0010): the caster pass gains a `shadow_cutout` variant whose fragment stage binds the asset's material, and a cull-none variant, selected per draw by `draw_casters` for every caster pass. The shading model stays one (flag bits plus pipeline state, like the mirrored twin), so roadmap decision 8 holds.*
 3. **The sun never touches the shared `Lights` layout.** Sun params (direction, color·intensity,
    light-space matrix) + shadow map + comparison sampler live in a new mesh-only bind group
    (group 2) fed by a new `sun.wgsl` snippet or mesh-local declarations (Wave 3 picks, guided
@@ -93,7 +93,7 @@ opt in to camera-fitted cascades (decisions 12–17); the anchored box stays the
    quality toggle masks it. With cascades the same pass and transient hold a larger atlas (decision 13).
 7. **Trigger bookkeeping**: shadow mapping leaves the textured-PBR trigger bundle; texture
    maps + IBL remain behind it (`roadmap-voxel-mesh-pbr.md` amended in Wave 5).
-8. **A drop shadow is a projection, not a light** (Clockout request 0006, approved 2026-10-28).
+8. **A drop shadow is a projection, not a light** (an external game's request 0006, approved 2026-10-28).
    The `DropShadow` component, the conditional `drop_shadow_occlusion` pass and the renderer's generic
    `projector` pass sit beside the sun:
    - It does not touch the shared `Lights` layout or the sun's mesh group 2, so decision 3 holds and
@@ -102,7 +102,7 @@ opt in to camera-fitted cascades (decisions 12–17); the anchored box stays the
    - It does not move decision 1's light-shadow trigger in either direction. Light shadows are
      request 0007's scope.
    - It is exempt from the `shadows` quality knob.
-   - The drop shadow's screen pass is the renderer's generic projector pass, which Clockout request
+   - The drop shadow's screen pass is the renderer's generic projector pass, which an external game's request
      0012's decals extend; the first-surface occlusion stays a drop-shadow stage, keyed per projector
      instance (amendment A1, approved 2026-10-29). Shipped: the projector family gained decal clients
      (multiply, add) and a second slot, `decals_lit`, before `reflections` for lit decals. Order: lit decals,
@@ -110,7 +110,7 @@ opt in to camera-fitted cascades (decisions 12–17); the anchored box stays the
 
    *Why:* a readability cue must not depend on the scene having a sun, on where the sun points, or
    on the machine's quality.
-9. **Local-light shadows are opt-in under a camera-ranked caster budget** (Clockout request 0007).
+9. **Local-light shadows are opt-in under a camera-ranked caster budget** (an external game's request 0007).
    `cast_shadows` on `PointLight` and `SpotLight`. Each frame, candidates are the opted-in lights whose
    cluster footprint touches the camera frustum (a light past its `shadow_distance` is not a candidate), ranked by `max(0, |camera − centre| − radius)`, ties
    to light-list order. They are granted whole sets of tiles from an 8×8-cell atlas: a spot a 2×2
@@ -125,12 +125,12 @@ opt in to camera-fitted cascades (decisions 12–17); the anchored box stays the
     *Why:* a slower machine never changes which lamps cast.
 11. **The open questions, settled.** Six cube faces in the atlas (paraboloids bend straight edges); a
     spot wider than 60° takes the omni path (authoring never fails); no hysteresis, and an opt-in per-light distance
-    fade (Clockout 0034: its level has 365 lamps and casts from 84 to stay in budget; a stateless fade
+    fade (an external game's request 0034: its level has 365 lamps and casts from 84 to stay in budget; a stateless fade
     keeps the reason for rejecting hysteresis, no history between frames; per light only, decision 10
     stands, no quality axis scales the distance); no static
-    caching; distance rank; per-view CPU culling in the `cull` module, which Clockout request 0011 reuses.
+    caching; distance rank; per-view CPU culling in the `cull` module, which an external game's request 0011 reuses.
     Out of scope kept: sprites, fog, GI.
-12. **An opt-in camera fit sits beside the explicit box** (Clockout request 0011, amendment 1). `cascades`,
+12. **An opt-in camera fit sits beside the explicit box** (an external game's request 0011, amendment 1). `cascades`,
     `shadow_distance` and `cascade_splits` on `DirectionalLight`; absent, the anchored box is byte-identical.
 
     *Why:* the fit follows the camera, not the scene, and snapping removes the wobble, so both of decision 4's
@@ -166,7 +166,7 @@ opt in to camera-fitted cascades (decisions 12–17); the anchored box stays the
   it yet (consumed next wave, same feature — the no-dead-fields rule is satisfied at feature
   close, per Phase 11's own wave split). Exit: component round-trips scene YAML byte-stably,
   WorldHash unmoved for existing scenes, goldens byte-identical.
-- **Wave 3 — Shadow pass + sun shading (THE pixel-moving wave).** *Amended 2026-10-30 (owner approval 2026-10-29, Clockout 0010): the caster pass later gained `shadow_cutout.wgsl` and a cull-none variant (decision 2).* New depth-only `shadow.wgsl`
+- **Wave 3 — Shadow pass + sun shading (THE pixel-moving wave).** *Amended 2026-10-30 (owner approval 2026-10-29, an external game's request 0010): the caster pass later gained `shadow_cutout.wgsl` and a cull-none variant (decision 2).* New depth-only `shadow.wgsl`
   (all registry touchpoints incl. hot-reload `ShaderId`), conditional `shadow` graph pass
   writing a graph-owned 2048² depth resource sampled by the scene pass; mesh group-2 bindings
   (sun uniform + shadow map + comparison sampler); `mesh.wgsl` gains the sun BRDF term (same
@@ -220,7 +220,7 @@ opt in to camera-fitted cascades (decisions 12–17); the anchored box stays the
   `crates/ludion-engine/src/profile.rs` (a `[passes] shadow` budget line on a sunless scene is now
   producible-but-unmeasured, not an L4006 — covered by `producible_but_unmeasured_pass_is_not_a_violation`).
 
-## Drop shadow outcomes (Clockout 0006)
+## Drop shadow outcomes (an external game's request 0006)
 
 - **Gallery golden**: `examples/gallery/drop-shadow.yaml` → `examples/gallery/goldens/windows/drop-shadow.png`
   (960×540), blessed with `cargo run -p ludion-cli -- test --dir examples/gallery --filter drop-shadow --bless`,
@@ -247,7 +247,7 @@ opt in to camera-fitted cascades (decisions 12–17); the anchored box stays the
   a blob's rim; where an axis has no such side (a sliver or concave corner) it falls back to the shaded
   normal. `needs_gpu_a_drop_shadow_ignores_a_perturbed_shading_normal` pins it.
 
-## Local-light shadow outcomes (Clockout 0007)
+## Local-light shadow outcomes (an external game's request 0007)
 
 - **Gallery golden**: `examples/gallery/local-shadows.yaml` → `examples/gallery/goldens/windows/local-shadows.png`
   (960×540), blessed with `cargo run -p ludion-cli -- test --dir examples/gallery --filter local-shadows --bless`,
@@ -268,7 +268,7 @@ opt in to camera-fitted cascades (decisions 12–17); the anchored box stays the
   `scene` 1.514 ms, panel all zeros, no `local_shadow` pass.
 - Budget TOMLs unchanged.
 
-## Sun cascade outcomes (Clockout 0011)
+## Sun cascade outcomes (an external game's request 0011)
 
 - **Gallery goldens**: `examples/gallery/sun-cascades.yaml` → `examples/gallery/goldens/windows/sun-cascades.png`,
   and `sun-cascades-view.png` for the `sun_cascades` render view, both re-verified at **SSIM 1.0000**. A raking

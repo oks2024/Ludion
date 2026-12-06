@@ -1,5 +1,5 @@
 //! Runtime proof for `AnimationLayers` on voxel assemblies (`Plan/animation-layers.md` decisions
-//! 26-29, Neon Shroud request 0007 A1): part masks, override and additive layers composing over the
+//! 26-29, an external game's request 0007 A1): part masks, override and additive layers composing over the
 //! base clip in extract's assembly path, and layer events.
 //!
 //! - **Neutral.** No layers, or a layer with no weight, poses bit for bit like the plain assembly;

@@ -1,4 +1,4 @@
-# Feature: GroundMarkerClip (Plan/telegraphs-and-vfx.md, Neon Shroud request 0014 W2) - line-of-sight clip.
+# Feature: GroundMarkerClip (Plan/telegraphs-and-vfx.md, an external game's request 0014 W2) - line-of-sight clip.
 # A two-zone vision cone at the origin faces +X past two sight_blocker pillars (the cone is cut along their
 # shadow) and a low_cover crate (the cone behind it dims to partial_alpha). A clipped ring on the far side
 # is cut by a wall. The profiles are cast at tick 0 from the static colliders (rays at height 0.9).

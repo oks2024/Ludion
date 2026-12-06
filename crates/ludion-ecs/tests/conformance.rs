@@ -1168,7 +1168,7 @@ fn query_join_edge_layouts_match_reference() {
     }
 }
 
-// --- Spawn rank (Serious Isaac 0043) --------------------------------------------------------------
+// --- Spawn rank (an external game's request 0043) --------------------------------------------------------------
 
 #[test]
 fn spawn_ranks_are_monotonic_and_a_lifo_reuse_gets_a_fresh_rank() {

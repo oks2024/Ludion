@@ -1,4 +1,4 @@
-//! The SMAA quality gates (`Clockout request 0009`), measured on real gallery scenes with the
+//! The SMAA quality gates (an external game's request 0009), measured on real gallery scenes with the
 //! instruments the supersampling arc built: SSIM and `image-stats`.
 //!
 //! They live here for the same reason `supersampling.rs` does: both instruments are

@@ -265,7 +265,7 @@ takes the posture.
   population. Brings the frame graph's first buffer resource and compute pass kind; the
   determinism discipline is GI §9.3's (gather over scatter, or integer atomics — WGSL has no float
   atomics to get wrong).
-- **Point/spot light shadows** — fired (Clockout 0007): opt-in under a caster budget,
+- **Point/spot light shadows** — fired (an external game's request 0007): opt-in under a caster budget,
   `Plan/shadow-mapping.md` decisions 9–11.
 - **`SpotLight`** — trigger: content that needs a cone (a lighthouse, a searchlight, a doorway
   spill narrower than a sphere). Rides the same array and grid; a new component, so it arrives

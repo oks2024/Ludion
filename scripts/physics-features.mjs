@@ -99,7 +99,7 @@ const EXPECTED_GLAM_FEATURES = ['approx', 'f64', 'i32', 'libm', 'nostd-libm', 's
 const DENIED_GLAM_FEATURES = ['fast-math', 'core-simd'];
 
 const FORBIDDEN_NORMAL_DEPS = new Set(['rayon', 'rayon-core']);
-// The named carve-outs: rapier's internal scheduler (Serious Isaac 0020; its pool is owned by
+// The named carve-outs: rapier's internal scheduler (an external game's request 0020; its pool is owned by
 // `ludion-physics`, sized `par::threads()`) and `ludion_core::par`'s private persistent pool (0033).
 // Only these crates may depend on rayon.
 // The vendored forks' package names, keyed by their directory under vendor/.

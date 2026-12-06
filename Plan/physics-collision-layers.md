@@ -186,7 +186,7 @@ removal reuses it, only an edit to the `Joint` itself re-captures, and `ragdoll.
 (hash-neutral, last, after the schema snapshot). The engine-free alternative is to hold a rigid figure
 in place with a `fixed` joint and destroy that joint at release, so no body is ever rebuilt.
 
-### W4 — query-only layers and include masks (Neon Shroud request 0002)
+### W4 — query-only layers and include masks (an external game's request 0002)
 
 Decisions:
 
@@ -285,8 +285,8 @@ docs (`ludion docs collision-layers`, `ludion devdocs ludion-physics`). **M4 hal
 `layers` trace reproduces unblessed there. **W3 closed as not needed** (2026-09-25): the external game's request `0001` ruled
 out the kinematic seat; nothing built, the joint-zero re-capture stays a known limit.
 
-**W4 shipped** (Neon Shroud request 0002): `QueryLayers`, `LayerSet`, `QueryFilter::include_layer` /
+**W4 shipped** (an external game's request 0002): `QueryLayers`, `LayerSet`, `QueryFilter::include_layer` /
 `include_set` / `ignore_set`, codes `L1500` / `L1501`; blasts and sweeps share one `SweepFilter::drops`. No
 hash, trace, golden or replay moved.
-**W5 shipped** (Neon Shroud request 0002): query-only counts in `check-scene --bounds`; `ignore_layers`
+**W5 shipped** (an external game's request 0002): query-only counts in `check-scene --bounds`; `ignore_layers`
 resolved through `LayerSet` internally. **R13 shipped the public type change:** both `ignore_layers` fields are `LayerSet`. No hash, schema, trace, golden or replay moved.

@@ -21,7 +21,7 @@ The worked example is `games/character-course`: its `src/lib.rs` controller is t
 
 `CharacterMotor`, all lengths in metres. The origin is the **feet**: the capsule body's centre sits `height / 2` above the entity's translation, and an upright capsule never tilts or yaws with the model (only a `lying` posture yaws, see §Postures). The motor owns its kinematic capsule body; a `Collider` on the same entity is refused (L1295).
 
-| field | default | Clockout 1 m preset | valid |
+| field | default | 1 m preset | valid |
 | --- | --- | --- | --- |
 | `radius` | 0.35 | 0.28 | finite, > 0 |
 | `height` (feet to crown) | 1.6 | 0.9 | ≥ `2 * radius` + 0.001 |

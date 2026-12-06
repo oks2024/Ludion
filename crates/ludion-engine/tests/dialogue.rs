@@ -546,10 +546,10 @@ fn timing_is_frame_exact_and_the_reading_rule_sets_the_length() {
 
     // No authored length: max(1.5, 1.0 + 0.06 * 10) = 1.6 s = 96 ticks at 60 Hz.
     let mut engine = boot("reading");
-    dialogue::say_with(engine.world_mut(), "timed", None, &[("name", "Neon")]).unwrap();
+    dialogue::say_with(engine.world_mut(), "timed", None, &[("name", "Vale")]).unwrap();
     tick(&mut engine);
     let shown = subtitles(&engine);
-    assert_eq!(shown[0].text, "Hello Neon");
+    assert_eq!(shown[0].text, "Hello Vale");
     assert_eq!(shown[0].end_frame - shown[0].start_frame, 96);
 }
 
@@ -618,12 +618,12 @@ fn placeholders_fill_escape_and_warn_once() {
     let mut engine = boot("placeholders");
     let world = engine.world_mut();
     assert_eq!(
-        localization::format_text(world, "t.greet", &[("name", "Neon")]),
-        "Hello Neon"
+        localization::format_text(world, "t.greet", &[("name", "Vale")]),
+        "Hello Vale"
     );
     assert_eq!(
-        localization::format_text(world, "t.esc", &[("name", "Neon")]),
-        "Use {braces} Neon"
+        localization::format_text(world, "t.esc", &[("name", "Vale")]),
+        "Use {braces} Vale"
     );
     for _ in 0..3 {
         assert_eq!(
@@ -637,8 +637,8 @@ fn placeholders_fill_escape_and_warn_once() {
     );
     localization::set_locale(engine.world_mut(), "fr");
     assert_eq!(
-        localization::format_text(engine.world_mut(), "t.greet", &[("name", "Neon")]),
-        "Bonjour Neon"
+        localization::format_text(engine.world_mut(), "t.greet", &[("name", "Vale")]),
+        "Bonjour Vale"
     );
 }
 

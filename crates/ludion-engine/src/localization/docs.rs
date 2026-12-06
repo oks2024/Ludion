@@ -27,7 +27,7 @@ pub(crate) const LOCALES_KIND: &str = "locales";
 /// kind: strings
 /// locale: en
 /// strings:
-///   radio.intro: "Operator to Neon, do you copy?"
+///   radio.intro: "Operator to Vale, do you copy?"
 /// ```
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Default)]
 #[serde(deny_unknown_fields)]

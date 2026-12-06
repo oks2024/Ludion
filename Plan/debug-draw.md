@@ -1,6 +1,6 @@
 # Plan: Debug-draw shapes and the `nav` view
 
-> Status: **Waves 1, 2, 3 and 4 mechanized; pinned goldens owed.** Driven by Neon Shroud request 0005 (debug-draw shapes and a nav
+> Status: **Waves 1, 2, 3 and 4 mechanized; pinned goldens owed.** Driven by an external game's request 0005 (debug-draw shapes and a nav
 > view). Game-facing doc: `ludion docs debug-draw`. The base feature is `Plan/character-controller.md`
 > decision 17.
 
@@ -8,7 +8,7 @@
 
 The pen (`debug_draw`) had lines, boxes, spheres and capsules only. A stealth game draws sight cones,
 hearing circles and a nav overlay while it tunes AI, and drew them from `line` loops in every game
-(Neon Shroud request 0005). Wave 1 adds the shapes and the engine's own `nav` view.
+(an external game's request 0005). Wave 1 adds the shapes and the engine's own `nav` view.
 
 ## Decisions
 

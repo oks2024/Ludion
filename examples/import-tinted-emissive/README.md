@@ -1,6 +1,6 @@
 # import-tinted-emissive fixture
 
-A hand-made, three-quad glTF (`make-fixture.mjs`) for the importer's tinted-emissive bake (Clockout
+A hand-made, three-quad glTF (`make-fixture.mjs`) for the importer's tinted-emissive bake (an external game's
 request 0014). `Mesh.emissive` is a scalar on the surface's own colour, so a glTF `emissiveFactor`
 that is not proportional to `baseColorFactor` is baked into an emissive map instead of refused:
 `Mesh.emissive` takes the largest `emissiveFactor / baseColorFactor` ratio and the map carries the

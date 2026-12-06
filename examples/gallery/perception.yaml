@@ -1,4 +1,4 @@
-# Feature: perception (`Perceiver`, `SightTarget`, `NoiseZone`; Plan/perception.md, Neon Shroud request 0001) -
+# Feature: perception (`Perceiver`, `SightTarget`, `NoiseZone`; Plan/perception.md, an external game's request 0001) -
 # a stealth corridor. Three guards watch a corridor along +X: guard-a faces down it with an inner and an outer
 # sight zone, guard-b stands against the north wall looking across it (hearing, memory), and a camera on the
 # end wall pans over it (period_ticks 2, so carried samples are hashed state). A cover_low crate, a cover_high

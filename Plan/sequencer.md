@@ -1,7 +1,7 @@
 # Plan: Sequencer — `kind: sequence`, keyed tracks, skip
 
 > **Waves 1–3b, W4a and W4b mechanized — the document, `sequences::play`, seven tracks (transform and the audio voices, `music_crossfade` and `duck` keys included), skip, `holds_gameplay`, `wait: line_end`/`release`, the per-entity clock domain (`SequenceBound`), the camera-zone override, the built-in schedule seat, `ludion render --sequence`, `sequence_trace` and the `sequence-beat` gallery scene ship (its goldens blessed on both pinned machines); the wire is laid out below.**
-> Driven by Neon Shroud request 0025 (sequencer / timeline). Game-facing doc: `ludion docs sequences`.
+> Driven by an external game's request 0025 (sequencer / timeline). Game-facing doc: `ludion docs sequences`.
 
 ## Design decisions
 

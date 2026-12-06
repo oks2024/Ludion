@@ -1,4 +1,4 @@
-//! Behavioural proof for `UiRadial` (`Plan/ui-hud.md` decisions 37-44, Neon Shroud request 0020 W6a): a
+//! Behavioural proof for `UiRadial` (`Plan/ui-hud.md` decisions 37-44, an external game's request 0020 W6a): a
 //! scripted stick sweep driven through a game system that reads the left stick and the south button and
 //! calls `UiRadial::navigate`. Verified four ways: the selection and activation reach game state; two
 //! runs, 1, 2 and 8 threads, and a snapshot restore all give one `WorldHash` trace; an idle wheel leaves

@@ -24,7 +24,7 @@
    restored world re-samples from its restored physics.
 7. **Agents emit a velocity** (`NavSteering`); moving the body stays game or motor code, so the
    engine owns no movement model to guess at.
-8. **Several agent classes per `Nav`** (Neon Shroud request 0004 §1; owner ruling 2026-11-19, amends "one class per
+8. **Several agent classes per `Nav`** (an external game's request 0004 §1; owner ruling 2026-11-19, amends "one class per
    `Nav`"). `NavConfig.classes` lists up to 8 `NavClass`es (name, radius, height, step, slope); each gets its own grid,
    flow cache and link table, all derived (decision 6 holds). An empty `classes` is one implicit class named `""`
    built from the legacy `agent_*`, `max_step` and `max_slope_deg` fields, so a config without `classes` builds
@@ -32,7 +32,7 @@
    `PathRequest` lose `Copy`, and `nav_distance`, `nav_reachable` and `nav_project` gain a `class` parameter
    (owner-accepted breaks).
 9. **The crate is `ludion::nav` at the facade root**: a prelude `nav` clashed with a game module.
-10. **Point-to-point A* beside the flow fields** (Neon Shroud request 0004). `find_path` over the same links
+10. **Point-to-point A* beside the flow fields** (an external game's request 0004). `find_path` over the same links
     answers "path from A to B, reachable, how far, nearest walkable point"; fields stay for many agents
     chasing one target (decision 4 is unchanged). Both ends snap to the nearest node within a radius;
     a goal that cannot be reached is a partial path unless the caller turns that off. A routed agent is a
@@ -48,7 +48,7 @@
     `Nav::rebuilds()`, which restart with a restore. Planning is serial in ascending `EntityId`, at most
     `max_path_requests_per_tick` per tick (default 8), before the parallel steer; steering stays a pure
     function of start-of-tick state, so results are identical at any thread count.
-13. **Patrols are `kind: patrol` documents walked as nav legs** (Neon Shroud request 0004 §3).
+13. **Patrols are `kind: patrol` documents walked as nav legs** (an external game's request 0004 §3).
     - A stop has `at`, `wait`, `face_deg`, a `look` sequence and a `tag`; modes `loop`, `ping_pong`, `once`.
       A post is a one-point loop.
     - `patrol_update` (game-scheduled, between `nav_update` and `nav_steer`) writes the guard's `NavGoal`
@@ -63,7 +63,7 @@
       splines; `follow: spline` waits for a rail-like patrol request.
     - `paused` hands the guard to behaviour code; unpausing rejoins by `resume` (`nearest`, `next`, `last`).
       A finished `once` patrol stays `done`.
-14. **`NavLink` is a component that adds a directed edge between two grid nodes** (Neon Shroud request 0004 §4).
+14. **`NavLink` is a component that adds a directed edge between two grid nodes** (an external game's request 0004 §4).
     Fields `from`, `to` (the entity's frame: posed by `world_affine` when it has a `Transform`, world
     coordinates otherwise), `bidirectional` (default `true`), `kind` (free text for the game), `cost` (metres
     *added* to the 3D distance between the two snapped nodes), `enabled`, `snap_radius` (default `0.75`); every
@@ -113,8 +113,8 @@
     remaining leg is checked: a leg that is no longer walkable replans. Legs that start at a link or blocker index
     are skipped. A walkable check fails on entering a blocked node or entering an interact node from outside. A
     `cost` toggle never replans; it prices the next plan. With no blockers the current-leg rule is unchanged.
-24. **Opt-in ORCA for walkers** (Neon Shroud request 0004 §6; owner ruling 2026-11-19, brings "Avoidance beyond
-    separation" into scope and subsumes Serious Isaac draft 0029). `NavAgent.avoidance` swaps the separation push
+24. **Opt-in ORCA for walkers** (an external game's request 0004 §6; owner ruling 2026-11-19, brings "Avoidance beyond
+    separation" into scope and subsumes an external game's draft 0029). `NavAgent.avoidance` swaps the separation push
     for an ORCA velocity in the xz plane (a 2D linear program, no sampling, no iteration count to tune), capped at
     `speed`. An agent without it steers exactly as before. Walkers only; a flyer with `avoidance` is rejected
     (`L1528`). A route `at_link`/`at_blocker` stands still with no avoidance, as it does with separation.
@@ -235,7 +235,7 @@ modes, a nav-free world printing nothing, `WorldHash` identity and byte-identica
 An external game's request 0028: `patrol_route` reads the loaded `PatrolDocument` that `patrol_update` walks, and the
 `ludion` prelude re-exports it with `PatrolDocument`, `PatrolPoint`, `PatrolMode` and `PatrolLook`.
 
-## Waves (Neon Shroud request 0004)
+## Waves (an external game's request 0004)
 
 The request asks for paths, patrols, off-mesh links, dynamic blockers and avoidance. Each wave is
 independently shippable; later ones add fields and components, never reshape earlier ones.
@@ -256,7 +256,7 @@ independently shippable; later ones add fields and components, never reshape ear
 - **4 — dynamic blockers (shipped):** a `NavBlocker` overlay and `AtBlocker`, without re-sampling statics; `L1527`
   (decisions 20–23). Amends decision 1 (statics only) — **accepted 2026-11-19**.
 - **5a — agent avoidance (shipped):** `NavAgent.avoidance`, ORCA in `ludion-nav`; `L1528` (decisions 24–26, 28).
-  Brings "Avoidance beyond separation" into scope and subsumes Serious Isaac draft 0029 — **accepted 2026-11-19**.
+  Brings "Avoidance beyond separation" into scope and subsumes an external game's draft 0029 — **accepted 2026-11-19**.
 - **5b — `NavObstacle` (shipped):** non-agent moving bodies as avoidance obstacles (decisions 25, 27).
 
 **Open questions, answered.** Planning is synchronous with a per-tick cap, not async (the cap bounds the

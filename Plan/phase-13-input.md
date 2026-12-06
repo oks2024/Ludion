@@ -375,7 +375,7 @@ wave is independently landable, one commit.
   headless engine (no window) leaves `InputState` at default after ticks (the clean-degrade proof).
   `node scripts/check.mjs` green (note: a live end-to-end mouse/pad-through-a-window check is the M2
   human gate, not a mechanized test — hardware-bound, like the windowed-viewer criteria).
-- **Held-input release (Clockout 0025):** on focus loss both hosts release every forwarded key and
+- **Held-input release (an external game's request 0025):** on focus loss both hosts release every forwarded key and
   mouse button (`KeyMapper`/`MouseButtons::release_held`); a primary-pad unplug zeroes its non-zero
   axes, releases its buttons and promotes the next connected pad (`gamepad::on_disconnect`). All are
   ordinary recorded `input.inject` events. A focus/connection signal to games stays out of scope;
@@ -404,14 +404,14 @@ wave is independently landable, one commit.
 
 ## Explicitly out of scope (triggers recorded)
 
-- **Input remapping / bindings config** — see `Plan/input-actions.md` (Neon Shroud request 0021).
+- **Input remapping / bindings config** — see `Plan/input-actions.md` (an external game's request 0021).
   Amended 2026-11-19 (owner): remapping and rumble are promoted out of this list, see `Plan/input-actions.md`.
 - **Touch input** — no target platform needs it in this arc. Trigger: a touch platform (E2 brief).
 - **Multiple gamepads** — player 1 only; the capture layer forwards the first connected pad. Trigger: a
   couch/local-multiplayer game (E2 brief non-goal).
 - **Editor input forwarding** (the Tauri viewer sending mouse/pad) — deferred; trigger: designers
   playtesting through the editor. Ships as `input.inject` from the editor when it fires (decision 8).
-- **Raw mouse input — promoted by Serious Isaac 0001** (owner approved 2026-11-06): `mouse_motion` →
+- **Raw mouse input — promoted by an external game's request 0001** (owner approved 2026-11-06): `mouse_motion` →
   `MouseState::delta()`, `CursorMode::Locked`, `CursorLock`; the in-process window only. The editor's
   `injectCoalescer.ts` must sum, never drop, `mouse_motion` if it ever forwards it. Gyro stays
   deferred; rumble: see `Plan/input-actions.md`. Trigger for a wire lock route: a client (attach viewer, editor) that must apply the lock.

@@ -5788,7 +5788,7 @@ fn needs_gpu_a_mirrored_instance_renders_as_the_mirror_image() {
     }
 }
 
-// --- Cutout and double-sided meshes (Clockout request 0010) ------------------------------
+// --- Cutout and double-sided meshes (an external game's request 0010) ------------------------------
 
 /// Mean absolute channel difference and the fraction of pixels off by more than 8 in any
 /// channel, between two same-size frames.

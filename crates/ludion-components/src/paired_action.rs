@@ -1,5 +1,5 @@
 //! The [`PairedAction`] component: one participant's half of a playing two-role paired action
-//! (`Plan/paired-animations.md` decisions 27–31, Neon Shroud request 0008).
+//! (`Plan/paired-animations.md` decisions 27–31, an external game's request 0008).
 
 use ludion_core::ids::EntityId;
 use ludion_core::time::FrameIndex;

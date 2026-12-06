@@ -1,7 +1,7 @@
 # Plan: Player settings — a per-machine settings file, requests and a view
 
 > **Waves 1, 2 and 3 mechanized.**
-> Driven by Neon Shroud request 0022: a game's options menu needs volumes, window mode, quality and
+> Driven by an external game's request 0022: a game's options menu needs volumes, window mode, quality and
 > anti-aliasing that persist per machine, load leniently and never refuse a boot. Game-facing doc:
 > `ludion docs settings`. Amends `Plan/audio-ambience.md` decision 6 (a runtime setter now exists).
 
@@ -149,7 +149,7 @@ re-recorded.
 
 ## Owner rulings (2026-11-19)
 
-- Shipped (R13). The chord stays temporary, keeping the Clockout 0023 ruling; the settings view reports the live window mode instead (Waves). The window chord writes `display.window` (reverses the Clockout 0023 ruling; W2 ships it
+- Shipped (R13). The chord stays temporary, keeping the an external game's request 0023 ruling; the settings view reports the live window mode instead (Waves). The window chord writes `display.window` (reverses the an external game's request 0023 ruling; W2 ships it
   non-persisting).
 - Shipped (R13). Fold `RenderSettings::request_anti_aliasing` into `Settings` (breaking).
 - Shipped (R14). A snapshot field so keyframes carry the view (moves `replay_content_hash`; the corpus is re-recorded in the round's final wave).

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Generates examples/import-node-clips/scene.gltf — a hand-made three-part hinge (base → lid →
-// latch) with two animations on the nodes that become prefab parts (Clockout request 0016): `open`
+// latch) with two animations on the nodes that become prefab parts (an external game's request 0016): `open`
 // (LINEAR) and `snap` (STEP, keyed at 12 fps). The importer turns them into clips bound by the
 // prefab's `clips:` map. Regenerate with:
 //

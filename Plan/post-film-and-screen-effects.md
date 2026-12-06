@@ -1,6 +1,6 @@
 # Plan: film post and screen effects
 
-> Status: **MECHANIZED** (Neon Shroud request 0019, `engine-requests/0019-post-anamorphic-lut-autoexposure-ui-effects.md`,
+> Status: **MECHANIZED** (an external game's request 0019, `engine-requests/0019-post-anamorphic-lut-autoexposure-ui-effects.md`,
 > read-only; audited at engine r2369, re-checked at Lore 2399). Six additions, all engine-owned and off by default:
 > anamorphic streaks, `.cube` LUT grading, metered exposure, animated grain, an authorable halation colour, and
 > `ScreenEffect` presets scoped to a UI region, the whole screen or a secondary view. Related: `Plan/post-process-pipeline.md`

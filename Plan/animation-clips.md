@@ -71,7 +71,7 @@ Runtime, strips and the gallery scene.
   `CHARACTER_DATA_CONSISTENCY`, `L1208` `IMPORT_CLIP_AT_REST`, `L1209` `ANIMATION_SPRITE_CROSSFADE`,
   `L1210` `ANIMATION_MODEL_UNLOADED`. The M4 bless and events twin passed 2026-09-30 (rev 996).
 
-*Amended 2026-10-31 (owner approval 2026-10-30, Clockout 0016): rigid glTF node animation imports as prefab clips (a `clips:` map on the prefab, tracks keyed by part name), plays on a prefab instance's root part, and is read by `check-scene` (`L1314`) and `render --model <prefab>`; `ludion docs prefab-animation`.*
+*Amended 2026-10-31 (owner approval 2026-10-30, an external game's request 0016): rigid glTF node animation imports as prefab clips (a `clips:` map on the prefab, tracks keyed by part name), plays on a prefab instance's root part, and is read by `check-scene` (`L1314`) and `render --model <prefab>`; `ludion docs prefab-animation`.*
 
 ### W3
 
@@ -83,9 +83,9 @@ Restart and scrub replay the blend). The Models view gets a Characters library
 same strip. Owed: the sitting (gallery feel in the window + the preview's live smoke,
 `Plan/editor-live-smoke.md`); its verdict is recorded as a decision and the Status collapses then.
 
-### Crowd posing (Serious Isaac 0019)
+### Crowd posing (an external game's request 0019)
 
-Shipped: S1a r2272 (`ExtractPhase::Skin`, `SkinCounts`, palettes sampled in parallel through `ludion_core::par`); S1b r2273 (`ProfileReport.skin`, one schema move, the `.lrp` corpus re-recorded header-only); S2 r2275 (`examples/gallery/crowd-animation.yaml` with its Windows golden, `crates/ludion-engine/tests/skin_pose.rs`). Piece 1, the palette reuse cache, was built, measured and rejected (§Decisions, "Piece 1"). Bench, `cargo test -p ludion-engine --release --test it -- skin_pose --ignored --nocapture` (RTX 3090 / 5950X, release, `crowd-animation`, 500 figures, 5,500 joints): `Skin` median 0.374 ms at 1 thread, 0.315 at 8, 0.317 at the default 32. Socketed skins are posed once (Serious Isaac 0033-02): `Poses` poses each in parallel per depth group and `Skin` copies the palette; `socket_pose` bench, 500 socketed figures, `Poses`+`Skin` (RTX 3090 / 5950X, release): 1.05 ms to 0.70 at 1 thread, 1.03 to 0.75 at 8. Pinned M4 figures are owed. Pieces 3 (`lod_hold`) and 4 (pose sharing) are Proposed, not approved: see §Decisions and `Plan/gpu-driven-culling.md` §Decisions.
+Shipped: S1a r2272 (`ExtractPhase::Skin`, `SkinCounts`, palettes sampled in parallel through `ludion_core::par`); S1b r2273 (`ProfileReport.skin`, one schema move, the `.lrp` corpus re-recorded header-only); S2 r2275 (`examples/gallery/crowd-animation.yaml` with its Windows golden, `crates/ludion-engine/tests/skin_pose.rs`). Piece 1, the palette reuse cache, was built, measured and rejected (§Decisions, "Piece 1"). Bench, `cargo test -p ludion-engine --release --test it -- skin_pose --ignored --nocapture` (RTX 3090 / 5950X, release, `crowd-animation`, 500 figures, 5,500 joints): `Skin` median 0.374 ms at 1 thread, 0.315 at 8, 0.317 at the default 32. Socketed skins are posed once (an external game's request 0033-02): `Poses` poses each in parallel per depth group and `Skin` copies the palette; `socket_pose` bench, 500 socketed figures, `Poses`+`Skin` (RTX 3090 / 5950X, release): 1.05 ms to 0.70 at 1 thread, 1.03 to 0.75 at 8. Pinned M4 figures are owed. Pieces 3 (`lod_hold`) and 4 (pose sharing) are Proposed, not approved: see §Decisions and `Plan/gpu-driven-culling.md` §Decisions.
 
 ## Trigger
 
@@ -110,7 +110,7 @@ the clip.
 - **Skins:** the mesh document carries `joints` (rest TRS and inverse bind), `weights` and
   `bone_indices`. The GPU palette skins every mesh pass. `extract.rs::posed_palette` builds a palette
   from `SkinBone` parts or the rest pose. `Animation` on a skin that parts name is `L1197`.
-- **Import:** glTF animations are `L1202` (`crates/ludion-import`). *Amended 2026-10-31 (Clockout 0016): TRS channels on non-joint nodes that become prefab parts leave `L1202`; morph weights stay.*
+- **Import:** glTF animations are `L1202` (`crates/ludion-import`). *Amended 2026-10-31 (an external game's request 0016): TRS channels on non-joint nodes that become prefab parts leave `L1202`; morph weights stay.*
 - **Tooling:** `render --model x.assembly.yaml --clip <c> [--time <s>] [--strip <n>]` for voxel
   assemblies only.
 - **Game driver pattern:** vigil's `games/vigil/src/animation.rs` writes `Animation` from Rust and
@@ -126,7 +126,7 @@ the clip.
    never enter `WorldHash`. `Animation` (clip, start, speed, crossfade) is sim state. **Why:** the
    platformer's gameplay is capsules and spheres, and re-animating must never move replays. A
    sim-side one-bone query can be added later without redesign, because the sampler is pure.
-   *Proposed amendment (Serious Isaac 0016, not approved): see `Plan/skeletal-animation.md` §Decisions "Proposed"*.
+   *Proposed amendment (an external game's request 0016, not approved): see `Plan/skeletal-animation.md` §Decisions "Proposed"*.
    Amended 2026-11-19 (owner): a blend's `BlendClock` and root motion are opt-in sim reads of clip data (the pose itself stays visual-only), see Plan/animation-layers.md d8, d12.
 3. **Clips are authored in Blender and imported to canonical text.** A committed bpy script keys the
    actions (the `Plan/asset-pipeline-blender.md` contract), `ludion import` writes text clips, and
@@ -162,7 +162,7 @@ the clip.
     its own `clips:` map. **Why:** the mesh document is derived and can't hold a hand-kept map. The
     assembly is already the voxel model's hand-authored document. **Trigger to merge the two:** a
     character feature that assemblies also want.
-    Amended 2026-11-19 (owner): the trigger fired; the merge is accepted as its own arc after the Neon Shroud queue empties, see Plan/animation-layers.md §Owner rulings (2026-11-19).
+    Amended 2026-11-19 (owner): the trigger fired; the merge is accepted as its own arc after the external game's request queue empties, see Plan/animation-layers.md §Owner rulings (2026-11-19).
     Amended 2026-11-23: merged — a skinned model is `kind: assembly` with `mesh:` (`Plan/character-assembly-merge.md`).
 11. **Imported motion is derived; the character carries a per-clip overlay.** An imported clip bears
     `generated_from` and is drift-gated. A character's clip entry may add `events:` and `speed`.
@@ -203,13 +203,13 @@ the clip.
     user's decision (`editor/CLAUDE.md`).
 19. **Playback cadence is a per-entity tick hold.** `Animation.hold` (ticks, default 1) is applied to the
     clip clocks and the fade weight at extract, on a global grid (`ticks − ticks % hold`); the default 1
-    is byte-identical to today. Events and the ragdoll pose keep the exact tick. **Why:** Clockout 0027,
+    is byte-identical to today. Events and the ragdoll pose keep the exact tick. **Why:** an external game's request 0027,
     stop-motion 'on twos' with crossfades included; per-entity only, no scene-wide resource. Rejected:
     `pose_hz` (not exact at 60 Hz), per-entity phase. `set_speed` between two steps
     stores the grid tick's clock in the anchor (`grid_ticks`), so the pose moves only on the grid.
-    *Proposed amendment (Serious Isaac 0019, not approved): a per-level cadence factor, `Plan/gpu-driven-culling.md` §Decisions "Proposed (Serious Isaac 0019 …)"*.
+    *Proposed amendment (an external game's request 0019, not approved): a per-level cadence factor, `Plan/gpu-driven-culling.md` §Decisions "Proposed (an external game's request 0019 …)"*.
 
-**Proposed (Serious Isaac 0019, owner approval owed). Crowd pose sharing and palette reuse.** Ready to build once approved.
+**Proposed (an external game's request 0019, owner approval owed). Crowd pose sharing and palette reuse.** Ready to build once approved.
 
 - (0) **Piece 1, palette reuse: measured and rejected.** A cache copying a held palette (and a serial reuse pre-pass) was built and measured on `crowd-animation` (`Skin` median ms, reuse off/on): per-entry cache T1 .381/.298, T8 .324/.370, default .321/.409; serial pre-pass T1 .373/.250, T8 .370/.380, default .374/.378. The gate was a win or tie at both T=8 and the default thread count; it lost. Why: parallel posing already sits near the thread-spawn floor, so copying a held palette costs about what sampling it does. The evidence comes from one 32-thread box, where run-to-run noise (the reuse-off baseline read .324 vs .370 at T8 and .321 vs .374 at the default count) is about the size of the effect, and serial reuse at T1 (.250) beat every parallel figure, so the rejection is provisional. Re-measure on the M4 with more rounds, including reuse plus serial posing, and on rigs above ~30 joints or a few-core target such as the iOS device.
 - (i) **Exact sharing.** A palette is in skin-model space, so two skinned instances with the same key have bit-identical palettes: the mesh `Arc`, character `Arc`, sampler identities, held clip time bits and fade weight bits (the key is new; none exists yet). Sharing points their `MeshInstance.bone_offset` at one range. A serial pass over the jobs in registration order computes each sampled job's key and assigns a first-occurrence owner through `ludion_core::collections::StableMap`; only owners are sampled, in parallel as before; the concatenation and every `bone_offset` are then a pure function of job order, the same at 1, 2 and 8 threads. A sharer counts `palettes_shared` and no joints. The output is identical, so it amends no decision and is the first item to build if approved.
@@ -324,19 +324,19 @@ clip file layout are settled in W1 and W2 and recorded in Status.
 
 - A declarative animation state machine or graph. **Trigger:** a second character whose driver
   Rust visibly repeats the first's.
-  *Taken up by `Plan/animation-layers.md` (Neon Shroud request 0007).*
+  *Taken up by `Plan/animation-layers.md` (an external game's request 0007).*
 - Masked or additive layers. **Trigger:** a clip that must play over another on part of the body.
-  *Taken up by `Plan/animation-layers.md` (Neon Shroud request 0007).*
+  *Taken up by `Plan/animation-layers.md` (an external game's request 0007).*
 - Root motion. **Trigger:** a move whose displacement can't be matched by code.
-  *Taken up by `Plan/animation-layers.md` (Neon Shroud request 0007).*
+  *Taken up by `Plan/animation-layers.md` (an external game's request 0007).*
 - IK (foot placement, look-at). **Trigger:** visible foot sliding or floating on slopes that the
   sitting rejects.
-  *Taken up by `Plan/animation-layers.md` (Neon Shroud request 0007).*
+  *Taken up by `Plan/animation-layers.md` (an external game's request 0007).*
 - Proportion retargeting.
 - Morph targets (they stay `L1202`).
-- A sim-side bone query. **Trigger:** gameplay that must read a bone. `posed_joint_world` (Clockout 0028) is a presentation read, refused from sim with `L0028`, so it does not fire this trigger.
+- A sim-side bone query. **Trigger:** gameplay that must read a bone. `posed_joint_world` (an external game's request 0028) is a presentation read, refused from sim with `L0028`, so it does not fire this trigger.
 - Switching a skin between clips and `SkinBone` at runtime (a death ragdoll).
-  *Proposed lift (Serious Isaac 0016, not approved): see `Plan/skeletal-animation.md` §Decisions "Proposed"*.
+  *Proposed lift (an external game's request 0016, not approved): see `Plan/skeletal-animation.md` §Decisions "Proposed"*.
 - Quaternion storage (decision 8's trigger) and a compact keyframe spelling (decision 9's trigger).
 
 ## Risks

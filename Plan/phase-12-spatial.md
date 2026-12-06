@@ -282,7 +282,7 @@
    responses, per the standing parity discipline). **If any wave discovers a wire change is needed,
    that is a flagged decision, not a drive-by — none is foreseen.**
 
-10. **A 3D broadphase sits beside the 2D grid (`spatial3d`, Serious Isaac request 0005); additive, no
+10. **A 3D broadphase sits beside the 2D grid (`spatial3d`, an external game's request 0005); additive, no
     prior decision amended.** A game needing hitscan, swept-sphere casts, radius queries and nearest
     neighbours in true 3D (a first-person shooter, a projectile pool) has no answer in the 2D grid:
     decision 1's colliders have no vertical extent. `ludion_spatial::spatial3d` adds `Index3d` next to
@@ -400,7 +400,7 @@
   READY per the roadmap.** Handoff open item: G1 integrates and deletes `games/vigil`'s interim
   collision.
 
-- **3D broadphase (`spatial3d`, decision 10) landed 2026-11-07** (Serious Isaac request 0005,
+- **3D broadphase (`spatial3d`, decision 10) landed 2026-11-07** (an external game's request 0005,
   r2158–r2160). Core: a sorted-median-split BVH over caller-fed `Handle{Entity|Slot}` items, with
   overlap, k-nearest and swept first-hit queries in a total order, checked against a brute-force
   oracle and for thread-count invariance. Integration: `SpatialVolume`, registered last, so no

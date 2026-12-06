@@ -1,4 +1,4 @@
-# Feature: ScreenEffect — retro display filters as backdrop filters in UI order (Neon Shroud request 0019,
+# Feature: ScreenEffect — retro display filters as backdrop filters in UI order (an external game's request 0019,
 # part F). The ui-hud scene again, with two effects layered over it:
 #
 # - `radar-fx` (order 10): a 320x320 `crt` region hung from the top-right corner — the radar panel. It

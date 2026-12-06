@@ -829,14 +829,11 @@ mod tests {
     #[test]
     fn the_player_window_is_titled_with_the_game_alone() {
         assert_eq!(
-            WindowRole::Dev.title("Clockout", Some("main.yaml")),
-            dev_title("Clockout", Some("main.yaml"))
+            WindowRole::Dev.title("Demo", Some("main.yaml")),
+            dev_title("Demo", Some("main.yaml"))
         );
-        assert_eq!(
-            WindowRole::Player.title("Clockout", Some("main.yaml")),
-            "Clockout"
-        );
-        assert_eq!(WindowRole::Player.title("Clockout", None), "Clockout");
+        assert_eq!(WindowRole::Player.title("Demo", Some("main.yaml")), "Demo");
+        assert_eq!(WindowRole::Player.title("Demo", None), "Demo");
     }
 
     #[test]

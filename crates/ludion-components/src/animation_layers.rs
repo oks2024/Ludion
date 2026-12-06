@@ -1,6 +1,6 @@
 //! The [`AnimationLayers`] component: override and additive clip layers over the base
 //! [`Animation`](crate::Animation) of an assembly or a prefab instance's root
-//! (`Plan/animation-layers.md`, Neon Shroud request 0007).
+//! (`Plan/animation-layers.md`, an external game's request 0007).
 
 use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;

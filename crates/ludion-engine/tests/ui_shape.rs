@@ -1,4 +1,4 @@
-//! `UiShape` through `extract` and `ui_hit` (`Plan/ui-hud.md` decisions 53-61, Neon Shroud request 0020
+//! `UiShape` through `extract` and `ui_hit` (`Plan/ui-hud.md` decisions 53-61, an external game's request 0020
 //! W3b): one `UiInstance::Shape` per visible shape in `(order, EntityId)` order, tweens and groups
 //! composed about the shape's origin, and a hit test that follows the draw. None of it needs a GPU; the
 //! pixel agreement lives in `ui_clip_draw.rs`.

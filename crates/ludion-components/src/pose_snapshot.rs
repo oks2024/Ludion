@@ -1,5 +1,5 @@
 //! The [`PoseSnapshot`] component: the outgoing side of the crossfade that follows a ragdoll folding
-//! back into its assembly (`Plan/paired-animations.md` decision 12, Neon Shroud request 0008).
+//! back into its assembly (`Plan/paired-animations.md` decision 12, an external game's request 0008).
 
 use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;

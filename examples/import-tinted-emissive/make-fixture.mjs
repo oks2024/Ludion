@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Generates examples/import-tinted-emissive/scene.gltf — a hand-made, three-quad glTF fixture whose
-// materials carry an emissive tint that is not proportional to the base colour (Clockout request
+// materials carry an emissive tint that is not proportional to the base colour (an external game's request
 // 0014): the importer bakes the tint into an emissive map. Regenerate with:
 //
 //   node examples/import-tinted-emissive/make-fixture.mjs

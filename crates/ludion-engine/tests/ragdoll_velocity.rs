@@ -1,4 +1,4 @@
-//! `RagdollSwitch::part_velocity` (Neon Shroud request 0008 W2): a posed voxel switch adds the drawn
+//! `RagdollSwitch::part_velocity` (an external game's request 0008 W2): a posed voxel switch adds the drawn
 //! pose's own motion to each part's `Velocity` — a two-sample finite difference of the part's posed
 //! world transform at the switch tick and one tick earlier.
 //!

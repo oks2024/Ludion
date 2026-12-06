@@ -1,13 +1,13 @@
 # Plan: Desktop export — a Windows player beside its content
 
-> Status: **W1–W2 mechanized (Neon Shroud request 0033): `ludion export --target windows` writes the
+> Status: **W1–W2 mechanized (an external game's request 0033): `ludion export --target windows` writes the
 > player, its content and the marker, embeds `[windows] icon`, and `--zip` archives the folder.**
 
 ## Problem
 
 A game ships only as an iOS app (`Plan/ios-target.md`). On desktop, a player needs a checkout, a Rust
 toolchain and `cargo run -- --scene …`, and the window host `ludion::launch` still wants a hand-written
-`main` that finds content and a save folder. Neon Shroud request 0033 asks for a folder a playtester can
+`main` that finds content and a save folder. An external game's request 0033 asks for a folder a playtester can
 unzip and double-click.
 
 What the export must keep: the engine takes no platform code (nothing platform-shaped in `crates/`),

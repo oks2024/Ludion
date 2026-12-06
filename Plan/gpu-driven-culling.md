@@ -528,7 +528,7 @@ The pinned `[passes] cull` budget lines are owed, because the M5 box is unpinned
 
 ### W3 — the persistent static scene (rung 2b)
 
-Opened for Serious Isaac 0039; G6 is resolved (decisions 36–48).
+Opened for an external game's request 0039; G6 is resolved (decisions 36–48).
 
 - **W3.0 Bench and `static-kit` gallery.** About 3k unscaled kit-style statics interleaved with dynamics, an ignored release bench in code (the `culling_bench` precedent) with `extract_ms` statics off and on. The "before" figures go in Status.
 - **W3.1 ECS write journal.** `World::watch_with::<M>()` / `drain_watched::<M>()` (decision 41), the `ludion-ecs` budget raise.
@@ -716,12 +716,12 @@ Each carries the recommended answer; the user's rulings become the Decisions sec
 
 ## Decisions
 
-Decisions 1–6 are rung 0, amended by the owner (Clockout 0030). Decisions 7–20 were ruled on
+Decisions 1–6 are rung 0, amended by the owner (an external game's request 0030). Decisions 7–20 were ruled on
 2026-11-07 for request 0008, GPU frustum culling for the M2 torture scene (500 enemies, ragdoll parts
 and 5,000 projectiles in a room of about 40 m, 5.0 ms render budget). They cover only what 0008
 needs: G6 (the static marker), rung 2b (the persistent scene), the world-streaming coupling, G7 and
 G11 stay open with their recommendations as defaults. Decisions 36–48 were ruled on 2026-11-13 (owner
-grilling, Serious Isaac 0039) and resolve G6 and open rung 2b.
+grilling, an external game's request 0039) and resolve G6 and open rung 2b.
 
 1. Rung 0 ships ahead of the grilling.
 2. G3 is settled as option 0a, the `Visibility` component.
@@ -759,7 +759,7 @@ grilling, Serious Isaac 0039) and resolve G6 and open rung 2b.
 34. **Chain-union bounds.** `AssetBounds::of_mesh` takes the union of the base box and every level's box, so an overhang is never frustum-culled early and culling on/off stays byte-identical. A meshoptimizer chain's levels lie inside the base, so its bounds, and every existing golden, are unchanged.
 35. **Not chained:** sculpt `shape: voxel` parts (they read the document and ignore `lods`), assembly parts, the GI voxelizer and the static grid (level 0 only). The pool's Voxel looks select levels like its Mesh looks.
 
-**Rung 2b, the persistent static scene (Serious Isaac 0039, owner grilling 2026-11-13).** Resolves G6.
+**Rung 2b, the persistent static scene (an external game's request 0039, owner grilling 2026-11-13).** Resolves G6.
 
 36. **Marker (G6).** An authored `Static: {}` component, a marker like `Viewmodel`. A map-kit visual primitive's `static: true` makes `generate-map`, and through it `spawn_map` (same emitter), put `Static` on each emitted entity, merged rects and `MeshGrid` entities included. Colliders and gameplay entities are never marked.
 37. **Scope.** The contract is defined engine-wide; only render is wired in W3. `GiDynamic` is kept as is. GI, probes and nav adopt `Static` in their own requests (0041/0042 or later).
@@ -777,7 +777,7 @@ grilling, Serious Isaac 0039) and resolve G6 and open rung 2b.
 49. **Static runs reach the cull by GPU copy.** The persistent static instance and cull-item buffers are copied (`copy_buffer_to_buffer`) into the bucket-leading slots of the frame's packed buffers, and only the dynamics are written from the CPU, so the frame layout and every direct draw (culling off, views past the capacity clamp, probe faces, decal receivers, drop-shadow `sources`) are unchanged and a scene with statics packs the bytes the same scene without them does. This refines decisions 39 and 43, which had the cull read the statics as a second input: `cull.wgsl` already binds eight storage buffers, the core WebGPU per-stage limit `engine_limits()` keeps, and the direct paths read one bucket-contiguous range. The cost is S×272 B of GPU copy per frame. **Trigger:** a segment-aware in-place cull, the statics read where they live with two ranges per bucket, when the copy shows in the GPU frame.
 50. **The 0042 prewarm (consumes decision 48).** `PrefabPrewarm` is a render-only resource a sim system sets with `prewarm_prefab(world, path, placement)`, like `ProbeRefreeze`: not hashed, not recorded, not on the wire; a replay reproduces it by re-running the system. The engine instantiates the prefab into a scratch world (no sim id moves), prefetches its assets and keeps its meshes and maps GPU-resident through `RenderScene.prewarm`, never drawn, until superseded, cleared or the world rebuilds. One request at a time: the latest wins. **Trigger** for a `prefab.prewarm` wire verb: a client needs it. It would move the wire schema and the replay hash. Relay-approved 2026-11-14.
 
-**Proposed (Serious Isaac 0021, owner approval owed). Decals join culling.** Ready to build once approved; it amends decisions 12 and 16. The trigger evidence is the decal room bench figure in Status.
+**Proposed (an external game's request 0021, owner approval owed). Decals join culling.** Ready to build once approved; it amends decisions 12 and 16. The trigger evidence is the decal room bench figure in Status.
 
 - (i) A CPU box-vs-frustum test per decal at render time, against the rendered camera. Extract stays camera-free per decision 11, so the test is not in extract. It is the G9 path, and `cull.rs`'s Arvo box transform does the test (the oracle already exists).
 - (ii) A culled decal is neither packed nor drawn. Layer order among survivors is unchanged.
@@ -786,7 +786,7 @@ grilling, Serious Isaac 0039) and resolve G6 and open rung 2b.
 - (v) Byte-identity: culling on against off is byte-identical, a gallery `decals` golden test pins it, and `--dump-graph` is unchanged.
 - (vi) The bench gains a `CULLING_BENCH_CULL=on` room row.
 
-**Proposed (Serious Isaac 0019, owner approval owed). Animation LOD: a distance cadence keyed on the mesh level.** Ready to build once approved; it amends decisions 11 and 29 here and decision 19 in `Plan/animation-clips.md`.
+**Proposed (an external game's request 0019, owner approval owed). Animation LOD: a distance cadence keyed on the mesh level.** Ready to build once approved; it amends decisions 11 and 29 here and decision 19 in `Plan/animation-clips.md`.
 
 - (i) **Key.** `lod_hold: [f0, f1, …]` on `kind: character`: one positive integer per mesh level, base included, at most chain length + 1 entries. The effective hold is `Animation.hold × lod_hold[level]` on decision 19's global grid (`ticks − ticks % h`). A cadence alone only changes the picture; its cost saving comes through reusing the held palette (piece 1, rejected at this rig size, `Plan/animation-clips.md`) or through sharing (piece 4: coarser grids collapse more keys), so it is built with or after piece 4 and passes the same gate in `skin_pose_bench`. For the owner: without palette reuse, `lod_hold` saves cost only through sharing, and exact sharing rarely collapses keys in a staggered horde, so piece 3 likely needs `pose_buckets` to pass its gate. Absent means factor 1 everywhere and byte-identical output. A malformed list (empty, a 0, a non-integer, too long) is a new `L1xxx` (next free after `L1405`; confirm at build); `check-scene` warns with the code after it when a character has `lod_hold` and its mesh has no `lods:`.
 - (ii) **Level source, amends decision 11.** A cadence is not a skip (every instance still gets a palette), but it is camera-dependent extract work. The level is picked once per extract from the extracted game camera: the eye, and `k` with `Camera.lod_bias` and `QualityParams.lod_bias`, offset 0 (decisions 22 and 25). It is rotation-invariant, so a flick never changes it. A presenter re-render keeps the extract's palettes; a level mismatch shows at most one stale held pose, never a geometry pop.
@@ -797,7 +797,7 @@ grilling, Serious Isaac 0039) and resolve G6 and open rung 2b.
 - (vii) **Determinism and schema.** Nothing enters `WorldHash`. The wire schema does not move: a document key, not a component.
 - (viii) **Acceptance.** A `character-socket`-style golden with a socket child on a cadenced far figure; `world_hash` and the `AnimationEvents` stream unchanged with `lod_hold` on; sample counts fall by the expected factor in the `skin_pose_bench`; a scene without the key renders byte-identically.
 
-**Settled (Serious Isaac 0034 amendment, owner-approved 2026-11-10, shipped). Skinned LOD sizes from the rest mesh, not the posed cull box.** It amends decision 22 for skinned instances only. Evidence: decision 13's posed box is a union of joint spheres each as wide as the mesh's farthest vertex from its joint, so its half-diagonal is about 2.3× the mesh's (the shmup's gnasher: rest half-diagonal 0.62 m, measured effective radius 1.3–1.5 m), and authored `screen_size` thresholds switch about 2.3× too far.
+**Settled (an external game's request 0034 amendment, owner-approved 2026-11-10, shipped). Skinned LOD sizes from the rest mesh, not the posed cull box.** It amends decision 22 for skinned instances only. Evidence: decision 13's posed box is a union of joint spheres each as wide as the mesh's farthest vertex from its joint, so its half-diagonal is about 2.3× the mesh's (the shmup's gnasher: rest half-diagonal 0.62 m, measured effective radius 1.3–1.5 m), and authored `screen_size` thresholds switch about 2.3× too far.
 
 - (i) **Radius.** A skinned instance's LOD radius is the half-diagonal of its asset's rest box (`AssetBounds::local`, the chain union of decision 34) times the model's largest axis scale (the longest of the upper 3×3's columns). It is pose- and rotation-invariant, so an animating or ragdolled figure never flips a level, and it is 0019 (iii)'s unposed bound, so a future cadence level and the drawn level share one radius. Unskinned instances keep decision 22 unchanged.
 - (ii) **Centre.** The centre of the posed world box (decision 13), so a figure whose palette carries it away from its `Transform` (a ragdoll) is sized from where it is drawn.
@@ -814,9 +814,9 @@ An external game's request 0009 (G7 for static entities) is settled: extract and
 
 `room_prewarm_bench` (unpinned M5, not authoritative): GI share 7.34 ms (prewarmed swap, tick + render, GI on 92.5 ms vs off 85.1 ms; extract `Gi` phase 0.21 ms), under the 10 ms 42-03 trigger; the prewarm takes the swap tick from 10.6 ms to 0.9 ms and its uploads from 30 meshes and 30 maps to none.
 
-Serious Isaac 0034 shipped (r2294): `culling.lod_radii` and `docs culling` "Mesh LOD"; the tighter skinned radius (decision 22 amended, below) shipped for the 0034 amendment: `cull::skinned_lod_radius`, `CullItem.lod_radius`, `docs culling` "Mesh LOD"; Windows `lod-hall` and `crowd-animation` re-blessed, macOS twins owed to the M4.
+An external game's request 0034 shipped (r2294): `culling.lod_radii` and `docs culling` "Mesh LOD"; the tighter skinned radius (decision 22 amended, below) shipped for the 0034 amendment: `cull::skinned_lod_radius`, `CullItem.lod_radius`, `docs culling` "Mesh LOD"; Windows `lod-hall` and `crowd-animation` re-blessed, macOS twins owed to the M4.
 
-Design written 2026-09-30. Rung 0 shipped (Clockout 0030; `Visibility`, `examples/gallery/visibility.yaml`). Rung 2a shipped for request 0008 (decisions 7–20; the W2 wave set above); the bench figures are below.
+Design written 2026-09-30. Rung 0 shipped (an external game's request 0030; `Visibility`, `examples/gallery/visibility.yaml`). Rung 2a shipped for request 0008 (decisions 7–20; the W2 wave set above); the bench figures are below.
 
 **A real consumer exists (2026-10-02).** vigil's environment moves to Blender-authored mesh kits
 (a private plan). The first dressed set, a 40 × 42 m walled square, draws 605 mesh
@@ -846,11 +846,11 @@ GPU frame: decals 0.6 to 1.1 ms, sprites -0.2 to 0.8, particles 0.1 to 0.6, shot
 deltas move by half a millisecond between runs, so only the decals cost and the shots' extract cost are
 clear of the noise.
 
-**The decal room bench (Serious Isaac 0021, unpinned M5, 2026-11-09).** `cargo test -p ludion-engine --release --test it -- culling_bench::needs_gpu_decal_room_bench --ignored --nocapture`: 1,000 textured `multiply` scorches on the floor and two walls beside the torture room minus sprites, particles and shots (500 skinned enemies, 100 corpses), decals on then ablated. One projector draw, 600 receiver meshes (the skinned ones, once per frame). GPU frame on/off, three runs: crowd 2.42/2.22 ms (delta 0.19 to 0.24), wall 2.17/2.14 ms (delta 0.03). Passes on: `projector` 0.71 (crowd) and 0.44 to 0.45 ms (wall), `decal_receivers` 0.76 and 0.27 ms. Extract 0.99/0.65 ms (delta 0.35 ms, the `Decals` phase 0.17 ms). Per decal: about 0.2 µs GPU frame at the crowd view (0.03 µs at the wall), 0.35 µs extract. Run-to-run spread under 0.05 ms. The frame delta is far below the summed pass medians (tiled-GPU overlap). Pinned figures are owed.
+**The decal room bench (an external game's request 0021, unpinned M5, 2026-11-09).** `cargo test -p ludion-engine --release --test it -- culling_bench::needs_gpu_decal_room_bench --ignored --nocapture`: 1,000 textured `multiply` scorches on the floor and two walls beside the torture room minus sprites, particles and shots (500 skinned enemies, 100 corpses), decals on then ablated. One projector draw, 600 receiver meshes (the skinned ones, once per frame). GPU frame on/off, three runs: crowd 2.42/2.22 ms (delta 0.19 to 0.24), wall 2.17/2.14 ms (delta 0.03). Passes on: `projector` 0.71 (crowd) and 0.44 to 0.45 ms (wall), `decal_receivers` 0.76 and 0.27 ms. Extract 0.99/0.65 ms (delta 0.35 ms, the `Decals` phase 0.17 ms). Per decal: about 0.2 µs GPU frame at the crowd view (0.03 µs at the wall), 0.35 µs extract. Run-to-run spread under 0.05 ms. The frame delta is far below the summed pass medians (tiled-GPU overlap). Pinned figures are owed.
 
-**The decal room bench, pinned RTX 3090 (Serious Isaac 0032, release, three runs).** The `all` decal's receiver redraw is gone (the scene pass flags skinned pixels, `Plan/telegraphs-and-vfx.md` general decal system). Crowd arm, decals on: before `receiver_meshes` 600, `decal_receivers` 0.060 ms, `projector` 0.047 ms, GPU frame 1.10 to 1.16 ms; after `receiver_meshes` 0, no `decal_receivers`, `projector` 0.043 to 0.049 ms, frame 0.98 to 1.10 ms. Wall arm: frame 0.96 to 1.19 before, 0.90 to 0.94 after (`decal_receivers` 0.05 to 0.07 ms gone, `projector` 0.17 ms unchanged). Ablated arms unchanged. Game perf harness (`perf_m2`, seed 11, 8 threads): horde-500 GPU frame 9.25 to 7.6 ms (`decal_receivers` 1.376 ms to absent), gibfest 5.50 to 5.05 ms (0.483 ms to absent); extract unchanged.
+**The decal room bench, pinned RTX 3090 (an external game's request 0032, release, three runs).** The `all` decal's receiver redraw is gone (the scene pass flags skinned pixels, `Plan/telegraphs-and-vfx.md` general decal system). Crowd arm, decals on: before `receiver_meshes` 600, `decal_receivers` 0.060 ms, `projector` 0.047 ms, GPU frame 1.10 to 1.16 ms; after `receiver_meshes` 0, no `decal_receivers`, `projector` 0.043 to 0.049 ms, frame 0.98 to 1.10 ms. Wall arm: frame 0.96 to 1.19 before, 0.90 to 0.94 after (`decal_receivers` 0.05 to 0.07 ms gone, `projector` 0.17 ms unchanged). Ablated arms unchanged. Game perf harness (`perf_m2`, seed 11, 8 threads): horde-500 GPU frame 9.25 to 7.6 ms (`decal_receivers` 1.376 ms to absent), gibfest 5.50 to 5.05 ms (0.483 ms to absent); extract unchanged.
 
-**Animation palette work (Serious Isaac 0019).** Decision 17's constant-factor fix shipped for request 0019: extract's `Skin` phase and parallel palette sampling. The palette skip was measured and rejected. Figures: `Plan/animation-clips.md` Status "Crowd posing".
+**Animation palette work (an external game's request 0019).** Decision 17's constant-factor fix shipped for request 0019: extract's `Skin` phase and parallel palette sampling. The palette skip was measured and rejected. Figures: `Plan/animation-clips.md` Status "Crowd posing".
 
 **Indirect-validation cost (6a, unpinned M5, 2026-11-08).** wgpu validates every indirect draw with a
 compute dispatch outside the timed passes, so the GPU frame span is the figure that shows it. Method:
@@ -873,7 +873,7 @@ scene 0.97 → 1.79, frame 2.96 → 5.11 (power-state noise dominates), `cull` p
   and M4/3090 golden byte-identity.
 - **Shipped:** the W2 wave set (rung 2a) for request 0008; the agent doc is `docs/culling.md`.
 
-**The static-kit room, before W3 (Serious Isaac 0039, unpinned M5, 2026-11-14).** `cargo test -p ludion-engine
+**The static-kit room, before W3 (an external game's request 0039, unpinned M5, 2026-11-14).** `cargo test -p ludion-engine
 --release --test it -- static_kit::needs_gpu_static_kit_bench --ignored --nocapture`, three runs, GPU cull on
 (the shipping default). The room is `examples/gallery/staged/static-kit.yaml` (generated by
 `crates/ludion-engine/tests/static_kit.rs`, outside the gallery root, no golden yet): 2,189 entities, 1,024
@@ -889,7 +889,7 @@ instances per extract. Indicative only (an unpinned laptop); pinned figures are 
   −0.05 to +0.18 ms, inside the run-to-run noise, so the frame is not bound by the kit at this size.
 - **Owed:** the pinned M4 and RTX 3090 figures and the golden.
 
-**The static-kit room, after W3 (Serious Isaac 0039, unpinned M5, 2026-11-14).** Same command, same room.
+**The static-kit room, after W3 (an external game's request 0039, unpinned M5, 2026-11-14).** Same command, same room.
 Three runs, 3,186 mesh instances, indicative only.
 - **Extract**, both views: statics on 0.306–0.311 ms (`Place` 0.086, the rest `Lights` 0.052, `Poses` 0.038);
   against the pre-W3 0.53 ms extract the saving is about 0.22 ms (0.53 → 0.31). Statics off (1.69–1.70 ms,

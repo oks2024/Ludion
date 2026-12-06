@@ -1,5 +1,5 @@
 //! The `static-kit` room: the acceptance scene for the persistent static scene
-//! (`Plan/gpu-driven-culling.md` W3, Serious Isaac 0039) — a 64 x 64 m dungeon block of about 3,000
+//! (`Plan/gpu-driven-culling.md` W3, an external game's request 0039) — a 64 x 64 m dungeon block of about 3,000
 //! unscaled kit-style statics (a 1,024-cell `MeshGrid` floor — one entity — perimeter and interior walls with
 //! doorway gaps, pillars of three stacked pieces, crate piles, voxel lanterns and trees) on 2 m
 //! cells, interleaved in document order with about 220 dynamics (voxel figures, primitives, eight

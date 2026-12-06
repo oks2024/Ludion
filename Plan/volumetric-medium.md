@@ -360,7 +360,7 @@ dimming and colour are all governed by the fog they live in.
 7. **New L-codes only where a new axis needs one.** Deleting `shafts_density` removes its rejections.
    `fog_albedo` is a scalar `[0,1]` → the schemars range's own `L1014`. `fog_anisotropy` is a scalar
    `(−1,1)` → same. No bounded-triple field is added, so `L1130` is not touched.
-8. **With a cascaded sun the shafts march the cascades,** which cover the `3/fog_density` reach (Clockout 0011,
+8. **With a cascaded sun the shafts march the cascades,** which cover the `3/fog_density` reach (an external game's request 0011,
    `Plan/shadow-mapping.md` decisions 15 and 17). Owner approval 2026-10-29.
 
 **Request 0009 (local-light scatter and GI in the haze; proxy-approved 2026-11-08, GI by the owner).**
@@ -389,7 +389,7 @@ dimming and colour are all governed by the fog they live in.
     snapshot absorbs it.
 16. **A per-object medium scale amends the uniform-medium model.** `medium` in `[0, 1]` on `Mesh`,
     `Sprite`, `ParticleEmitter` and `ProjectileVisual` exempts an object from the haze so gameplay hues
-    survive it (owner-proxy approved 2026-11-08, Serious Isaac 0011).
+    survive it (owner-proxy approved 2026-11-08, an external game's request 0011).
 17. **Whole-ray semantics: transmittance becomes `T^m`.** The composite scales the shafts and local
     in-scatter by the exact ratio of the scaled to the full extinguished fraction, at full
     resolution; the marches are untouched. Why: exempt silhouettes stay crisp and the marches need no

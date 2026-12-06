@@ -1,4 +1,4 @@
-//! Runtime proof for assembly IK (`Plan/animation-layers.md` decisions 36-38, Neon Shroud request
+//! Runtime proof for assembly IK (`Plan/animation-layers.md` decisions 36-38, an external game's request
 //! 0007 W4a): an `ik:` chain and look-at posed in extract from an `IkTargets` component.
 //!
 //! - **Neutral.** No component, a weight of `0` and an assembly with no `ik:` pose bit for bit like

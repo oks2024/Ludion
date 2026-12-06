@@ -7,9 +7,9 @@
 > the plan's own (the `--full` doc gate also surfaced two pre-existing Phase-14 rustdoc breaks,
 > fixed in rev 178; Wave 4 found no serve/profile smoke precedent in check.mjs and added the
 > `check-docs` smoke as its own step via hello-paddle's zero-kinds path).
-> Amendment A1 (2026-11-01, Clockout request 0021): typed `parse_doc::<T>` added (decision 3).
-> Amendment B (2026-11-01, Clockout request 0021): singleton kinds (decision 6).
-> Amendment A2 (2026-11-01, Clockout request 0021): builder doc_text (decision 4).
+> Amendment A1 (2026-11-01, an external game's request 0021): typed `parse_doc::<T>` added (decision 3).
+> Amendment B (2026-11-01, an external game's request 0021): singleton kinds (decision 6).
+> Amendment A2 (2026-11-01, an external game's request 0021): builder doc_text (decision 4).
 >
 > Originally: authored 2026-07-16, ready to start. This is the wave-level plan for wave **E4** of
 > the first-game arc; its brief is `Plan/engine-first-game.md` §"E4 — Game data-doc facility" plus
@@ -184,7 +184,7 @@
    top-level convention); folding `format`/`kind` into `T` (forces every game struct to carry engine
    envelope fields — leaky, and `schemars` would then validate them).
 
-   **Amendment A1 (2026-11-01, Clockout request 0021):** a third, typed entry point
+   **Amendment A1 (2026-11-01, an external game's request 0021):** a third, typed entry point
    `parse_doc::<T>(source, kind) -> Result<T, Vec<Diagnostic>>` runs the boot loader's steps (the
    L1257 reserved-field check, `check_doc`, then the deserialize) so a test or tool does not copy
    them. The engine's install/reload share its `deserialize_doc` step, so the boot and the test
@@ -202,7 +202,7 @@
    mandating `*.<kind>.yaml` filenames or a per-kind directory (G4 uses `weapons/crossbow.yaml`; the
    in-doc kind already disambiguates, as it does for mesh/voxel).
 
-   **Amendment A2 (2026-11-01, Clockout request 0021):** `EngineBuilder::doc_text(key, text)` hands a
+   **Amendment A2 (2026-11-01, an external game's request 0021):** `EngineBuilder::doc_text(key, text)` hands a
    doc in as text, merged over the walk by key (it replaces the file at that key or adds one; a
    shadowed file is not read). It takes the same kind dispatch, schema check, `validate_docs` and
    `L1315` count as a file doc, lives for the engine's life (reinstalled on `scene.load`, restore and
@@ -235,7 +235,7 @@
    resource insert cannot express); inserting the store once at `build` (it would vanish on the first
    `scene.load` or `restore`).
 
-   **Amendment B (2026-11-01, Clockout request 0021):** `doc_singleton::<T>(kind)` registers a kind
+   **Amendment B (2026-11-01, an external game's request 0021):** `doc_singleton::<T>(kind)` registers a kind
    that must hold exactly one doc. The engine counts at every validator point (build, `scene.load`/
    `restore`/district switch, `--check-docs`, live `asset.reload`), chained ahead of the game's
    passes: zero or two-or-more is `L1315`, and a reload that adds a second doc is refused with the
@@ -411,9 +411,9 @@ landable, one commit, ending in `node scripts/check.mjs` green.
 
 ## Explicitly out of scope (triggers recorded)
 
-- **Per-process routing cache** (Clockout 0029 point 2: `(path, len, mtime)` → routing decision, game
+- **Per-process routing cache** (an external game's request 0029 point 2: `(path, len, mtime)` → routing decision, game
   docs always re-read) — deferred; trigger: the walk's own time (`docs_ms`) still a measurable share of
-  boot after the textual sniff on a content root of Clockout's size. Measured on vigil, `--check-docs`
+  boot after the textual sniff on a content root of an external game's size. Measured on vigil, `--check-docs`
   wall time median of 3: 1183 ms before the sniff, 418 ms after.
 - **Doc cross-references / ID resolution** (a doc naming another doc by id) — games resolve names
   themselves; trigger: content volume that makes hand-resolution hurt (the brief's non-goal).
@@ -454,7 +454,7 @@ landable, one commit, ending in `node scripts/check.mjs` green.
 - **Content-root walk cost / misfire.** Peeking `kind:` on every `*.yaml` at boot must skip scenes
   (no `kind`) and engine kinds (`mesh`/`voxel`) cleanly and stay boot-time-only. Contained by the
   peek-then-route rule (decision 4) and the Wave 2 discovery test over a mixed content root. Engine kinds
-  are sniffed textually, never parsed (Clockout 0029).
+  are sniffed textually, never parsed (an external game's request 0029).
 - **Sequencing vs open gates.** E4 adds no wire method, no component, and no golden; it shares only
   the guide/docs files and one additive LRP1 record with the open Phase 8/9/M0/M1 human gates, so it
   is safe to run with those queued. Per roadmap rule 2, E4 is the engine wave in flight during M3

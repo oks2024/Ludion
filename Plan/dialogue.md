@@ -1,7 +1,7 @@
 # Plan: Dialogue — string tables, a line queue, subtitles
 
 > **Waves 1, 2a and 2b mechanized — text, voice and the built-in `SubtitleView` ship (its macOS golden twins are owed to the M4); localization's render hosts (W3b-2) are laid out below. W3a (localization, text side), W3b-1 (per-locale faces, check-scene keys) and W3c (font fallback chains; the `font-fallback` golden is blessed on the RTX 3090, its macOS twin is owed to the M4) are mechanized.**
-> Driven by Neon Shroud request 0024 (dialogue, subtitles, localization). Game-facing doc: `ludion docs dialogue`.
+> Driven by an external game's request 0024 (dialogue, subtitles, localization). Game-facing doc: `ludion docs dialogue`.
 
 ## Design decisions
 
@@ -235,7 +235,7 @@ locale without a strings table (warning).
   `locale`; scenes without a key skip it), `ludion render --locale`, `GoldenTest::with_locale`, the gallery `localization`
   scene (`locales.yaml`, `strings/`, `fonts.yaml` `locales.fr`), `docs/localization.md`. New Windows goldens blessed on the
   RTX 3090: `localization` (en, discovered) and `localization-fr` (hand-written test). External break:
-  `render_scene_with_registry` gains a trailing `locale: Option<&str>` (serious-isaac's `examples/probe_look.rs` passes `None`).
+  `render_scene_with_registry` gains a trailing `locale: Option<&str>` (an external game's `examples/probe_look.rs` passes `None`).
   Owed: the macOS twins of both goldens. No protocol schema, component schema, replay or existing golden moved.
 - W2b part 1 mechanized: `VoiceStart.offset_ticks` (sink cursor), `AudioQueue::push_voice_from`/`push_on_from`, pause-aware
   attached-voice tracking (`held_buses`), `DialogueLine.voice_file` and the first-update voice resume in `dialogue/queue.rs`,

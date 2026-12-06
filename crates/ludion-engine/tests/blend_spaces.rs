@@ -1,4 +1,4 @@
-//! Runtime proof for blend spaces (`Plan/animation-layers.md` W2a, Neon Shroud request 0007 piece
+//! Runtime proof for blend spaces (`Plan/animation-layers.md` W2a, an external game's request 0007 piece
 //! 3): a character's `Animation.clip` names a 1D or 2D blend driven by `Animation.params`, its point
 //! clips advance on one shared phase held in a hashed `BlendClock`, and the footstep events fire
 //! once per stride at every speed.

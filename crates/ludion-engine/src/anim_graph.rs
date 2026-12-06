@@ -1,5 +1,5 @@
 //! `AnimGraph`: a game's Rust state graph over `Animation` and `AnimationLayers`
-//! (`Plan/animation-layers.md` decisions 9 and 50-53, Neon Shroud request 0007 §6).
+//! (`Plan/animation-layers.md` decisions 9 and 50-53, an external game's request 0007 §6).
 //!
 //! The graph is a `static` table of states and edges plus `fn` conditions, written in the game's own
 //! crate; it is not an asset and not a pose source. [`AnimGraph::step`] is called from a game system

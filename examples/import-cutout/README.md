@@ -1,7 +1,7 @@
 # import-cutout fixture
 
 A glTF exported from Blender 5.2 by `make-fixture.py`, used to exercise the importer's cutout and
-double-sided path (Clockout request 0010): four objects, each one material.
+double-sided path (an external game's request 0010): four objects, each one material.
 
 - `grating` — a plane whose material carries a packed bar-and-hole image through Blender's
   mask node chain (Image Alpha, Less Than 0.25, Subtract from 1, Principled Alpha) with backface

@@ -1,4 +1,4 @@
-//! Audio zones (Neon Shroud 0023 A5a): the frame-boundary resolution of `AudioZone`s from the
+//! Audio zones (an external game's request 0023 A5a): the frame-boundary resolution of `AudioZone`s from the
 //! listener point into bed loops, zone gains and a reverb, all in the frame-stamped audio log.
 
 use ludion_core::audio::{Bus, ReverbParams};

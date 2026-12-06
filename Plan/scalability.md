@@ -119,7 +119,7 @@ grow the other two into the same value.
 
 ## Decisions Proposed (0014, pending owner approval)
 
-Serious Isaac request 0014 (`engine-requests/0014-desktop-packaged-quality-default.md`). Two amendments, ready
+An external game's request 0014 (`engine-requests/0014-desktop-packaged-quality-default.md`). Two amendments, ready
 to build; neither moves a wire schema hash, a replay content hash, a `.lrp` or a `full` golden.
 
 **P1. A desktop packaged default, chosen by GPU class (amends decision 3).** Decision 3's last clause becomes:
@@ -434,7 +434,7 @@ Two decisions worth not re-litigating:
   existing fully-lit early-out. Without that zeroing the scene pass comparison-samples the 1×1
   fallback depth and shadows the world *solid* — the failure the guard test is aimed at.
 
-**Further additive revision (Clockout request 0009):** the descriptor gains `quality.anti_aliasing`
+**Further additive revision (an external game's request 0009):** the descriptor gains `quality.anti_aliasing`
 (the mode the host resolved; absent reads `off`), moving the wire hash to `3d3a318c5d8a9d00`. A
 budget check refuses a report whose mode is not `off`, as it refuses a non-`full` preset (`L4020`).
 

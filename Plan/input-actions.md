@@ -1,7 +1,7 @@
 # Plan: Input actions — a data-driven action map, gestures, rebinding, glyphs, rumble
 
 > **Waves 1a–4b shipped (Wave 3: the key set, W3a and W3b).**
-> Driven by Neon Shroud request 0021: a game that is played on keyboard and pad needs to name what
+> Driven by an external game's request 0021: a game that is played on keyboard and pad needs to name what
 > the player means (`crouch`, `move`), bind it to several physical inputs, tell a tap from a hold from
 > a double-tap, let the player rebind, show the right glyph and shake the pad. Game-facing doc:
 > `ludion docs input`. Amends `Plan/phase-13-input.md`, which is closed: its out-of-scope list named

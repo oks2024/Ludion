@@ -30,7 +30,7 @@ and what stays ours.
 
 - **Ordered iteration inside the solver.** `enhanced-determinism` selects `IndexMap`/`IndexSet` with a
   fixed hasher; the dependency audit found no reachable `HashMap`/`HashSet`.
-- **Single-threaded solving.** (0020: superseded — `parallel` builds beside `enhanced-determinism` and the step runs on a pool `ludion-physics` owns, sized `par::threads()`; see Decided (Serious Isaac 0020).)
+- **Single-threaded solving.** (0020: superseded — `parallel` builds beside `enhanced-determinism` and the step runs on a pool `ludion-physics` owns, sized `par::threads()`; see Decided (an external game's request 0020).)
 - **Pure-Rust libm inside the solver**, and no `mul_add` in rapier's or parry's own sources.
 - **Cross-architecture bit-identity for the operations a real scene exercises.** The cross-arch trace
   is the empirical answer to the one thing reading could not settle (`wide`'s internal fused paths).
@@ -73,7 +73,7 @@ and what stays ours.
 ## Decision: adopt rapier (2026-09-21)
 
 **Ruled by the user, 2026-09-21: adopt `rapier3d`, pinned with `=` (today `=0.35.3`), features
-`dim3 f32 std enhanced-determinism serde-serialize` (0020: plus `parallel`, on a pool we own; see Decided (Serious Isaac 0020)), never a SIMD feature, behind a
+`dim3 f32 std enhanced-determinism serde-serialize` (0020: plus `parallel`, on a pool we own; see Decided (an external game's request 0020)), never a SIMD feature, behind a
 `ludion-physics` crate that is the only place in the workspace naming a rapier or nalgebra type.**
 The author surface stays ours (below) and rapier stays replaceable — that is what the wrapper buys.
 
@@ -86,7 +86,7 @@ write path is cheap and reproduces cross-arch.
 
 1. *Single-threaded solving.* (0020: the "mutually exclusive" claim is false for 0.35.3 — the two
    compile together — and the ceiling is now a threaded step on `par::threads()` workers; see
-   Decided (Serious Isaac 0020).) As first measured, single-threaded, the ceiling: about 2 000 bodies costs 4.6 ms mean and
+   Decided (an external game's request 0020).) As first measured, single-threaded, the ceiling: about 2 000 bodies costs 4.6 ms mean and
    9.6 ms p99 of a 16.7 ms tick on the reference box, which is the practical body budget for a 60 fps
    scene with a game on top of it. For content: hundreds of props are comfortable, a few thousand is
    the wall — and the wall is a *measurement on one box and one scene*, not a constant.
@@ -217,7 +217,7 @@ The vehicle body waits for the open-world slice. What the choice pins on the eng
   creates a joint between two bodies during play.
 - **Sleeping and body counts are a budget.** A level holds hundreds of props; the `physics-stress`
   scene and both boxes' budgets land in W2. The jointed-ragdoll cost is in the ragdoll bench (Status,
-  Serious Isaac 0017); its budget file is owed to the pinned run.
+  an external game's request 0017); its budget file is owed to the pinned run.
 - **Ragdolls are the assembly plus a joint list**: each part a `rigid` body, joints with limits and
   a break impulse authored beside the `clips:` map. A posed clip and a ragdoll are the same parts
   under two owners; the switch is game code.
@@ -236,7 +236,7 @@ shapes, the world, the step, joints, sleeping, the queries, schema and diagnosti
 `ludion-physics`; rapier is an implementation detail no game, no scene and no protocol payload can
 observe.
 
-## Joint-motor pose blends (Serious Isaac 0026)
+## Joint-motor pose blends (an external game's request 0026)
 
 Two hashed, sim-only components beside `JointMotor` (in `ludion-spatial`): `JointPoses` on each jointed part (named poses in `JointMotor.target` units and arity, plus `stiffness`, `damping`, optional `max_force`) and `PoseBlend { pose, weight }` on the group root. The engine system `pose_blend` runs immediately before the physics triple (physics scenes only, after every game system) and writes each part's `JointMotor = { pose·w, stiffness·w, damping·w, max_force }` only when it differs from what the part carries, removing it at `w == 0` so a limp group can settle and sleep (`ludion docs physics-joints` "Pose blends").
 
@@ -249,7 +249,7 @@ Two hashed, sim-only components beside `JointMotor` (in `ludion-spatial`): `Join
 
 ## Decisions
 
-**Proposed (Serious Isaac 0017, owner approval owed).** An engine ragdoll pool, ready to build once approved. The game-side reference is `crates/ludion/examples/ragdoll_budget.rs` (`ludion docs physics-joints` "Ragdoll budget"):
+**Proposed (an external game's request 0017, owner approval owed).** An engine ragdoll pool, ready to build once approved. The game-side reference is `crates/ludion/examples/ragdoll_budget.rs` (`ludion docs physics-joints` "Ragdoll budget"):
 
 - (i) A `RagdollPool` resource and a `RagdollGroup` handle, registered by `switch_to_ragdoll`/`switch_skin_to_ragdoll` in admission order (tick, then call order). Callers may ignore the handle.
 - (ii) A hashed `physics.ragdolls:` block: `max_simulated`, `max_retired`, `max_sim_ticks`, `evict: oldest_unpinned`. The age fallback exists because the bench found 2–5% of parts never sleep. Unset is byte-identical to today; the schema moves.
@@ -260,7 +260,7 @@ Two hashed, sim-only components beside `JointMotor` (in `ludion-spatial`): `Join
 - (vii) Re-admission is rest-zeroed: joint zeros are captured at the rig rest, not the retired pose (the 0017-01 caveat).
 - (viii) Mapping from the example: `RagdollBudget` → `ragdolls:`, `RagdollGroup.state` → the events' reasons, its three systems → the engine pass.
 
-**Decided 2026-11-11 (Serious Isaac 0020, owner-approved). A threaded step.** The figures are in Status "Rapier parallel spike". The measured outcome is identical: every committed trace, replay and snapshot restore matched at every pool size.
+**Decided 2026-11-11 (an external game's request 0020, owner-approved). A threaded step.** The figures are in Status "Rapier parallel spike". The measured outcome is identical: every committed trace, replay and snapshot restore matched at every pool size.
 
 - (i) The workspace `rapier3d` entry gains `parallel` for every build (one build shape), and the `Cargo.toml` comment is rewritten.
 - (ii) `ludion-physics` gives rapier a dedicated pool sized `par::threads()` in `PhysicsWorld::new` and after every decode/restore, and never leaves it on rayon's global pool, so `LUDION_THREADS` and `--threads` govern both. A pool of 1 is built when `par::threads() == 1`, because a `parallel` build with no pool falls back to the global one.
@@ -271,14 +271,14 @@ Two hashed, sim-only components beside `JointMotor` (in `ludion-spatial`): `Join
 - (vii) Re-bless: no hash moves, so nothing re-records. Only the physics budgets (`pinned-*-physics-stress.toml`, the horde budgets) are re-measured, in the pin ritual's order.
 - (viii) The plan text it amends: the adopt-rapier decision's feature list, give-up 1, the W1 note on `parallel`, the W4 "no island parallelism" line, the non-goal, `dev-docs/physics-pin.md` §features and §ceiling. It also names the stale "`enhanced-determinism` and `parallel` are mutually exclusive" claim (`Plan/physics.md`, `dev-docs/physics-pin.md`, the root `Cargo.toml` comment) as the docs fix that adoption carries.
 
-**Decided 2026-11-10 (Serious Isaac 0035, owner-approved). An opt-in angular sleep gate, recommended value 2.4 rad/s.** Measured in `crates/ludion-physics/tests/ragdoll_sleep.rs`: a limp ball-jointed ragdoll's small shin capsules keep rocking at about 1.6 rad/s (farthest-point speed only 0.05–0.07 m/s). For a body with a collider, rapier's `RigidBodyActivation::update_energy` hard-codes `|ω| < π/2`, so no linear threshold (`RigidBody.sleep_threshold`, which saturates at 0.1) can sleep them. With 0.1 and `sleep_after_ticks` 15 the calm/shot/curl repro sleeps at 128/160/150 ticks against the 120 the game asked for.
+**Decided 2026-11-10 (an external game's request 0035, owner-approved). An opt-in angular sleep gate, recommended value 2.4 rad/s.** Measured in `crates/ludion-physics/tests/ragdoll_sleep.rs`: a limp ball-jointed ragdoll's small shin capsules keep rocking at about 1.6 rad/s (farthest-point speed only 0.05–0.07 m/s). For a body with a collider, rapier's `RigidBodyActivation::update_energy` hard-codes `|ω| < π/2`, so no linear threshold (`RigidBody.sleep_threshold`, which saturates at 0.1) can sleep them. With 0.1 and `sleep_after_ticks` 15 the calm/shot/curl repro sleeps at 128/160/150 ticks against the 120 the game asked for.
 
 - (i) Vendor patch: the collider branch's gate becomes `|ω| < max(π/2, angular_threshold)`. The default `angular_threshold` (0.5) gives `π/2`, so every existing body, trace and `WorldHash` is unchanged. `LUDION-PATCH.md`/`.diff` record the change.
 - (ii) Additive `RigidBody.sleep_angular_threshold: Option<f32>` (rad/s, `>= 0`), written to `activation.angular_threshold` at creation and in place, like `sleep_threshold`.
 - (iii) Measured with `sleep_threshold` 0.1 and `sleep_after_ticks` 15: calm/shot/curl sleep at 123/132/129 ticks at 2.4 (the least value at which all three have plateaued; at 2.3 calm is still 126, shot and curl plateau from 1.9 and 1.8). Past it the linear/drift gate binds, so the 120-tick budget is not reachable by the angular gate alone; the fastest combination swept, 0.15 / 8 / 2.4, gives 108/124/120.
 - (iv) Risk: a body slept mid-rock freezes visibly at up to that angular speed. That is acceptable for corpses, and only opted-in bodies are affected.
 
-**Decided (Serious Isaac 0043). Physics order follows spawn order, never slot values.** The write system builds, rebuilds, pushes and wakes bodies, and inserts joints, in ascending ECS **spawn rank**, a monotonic per-occupancy stamp that `World::spawn` takes. Blasts and partner wakes follow spawn rank too: the write passes ranks to the physics world as a side table refreshed every write, never snapshotted, and a restore has the engine refill it from the restored World (`sync_spawn_ranks`) before applying settings; the motor reads `World::spawn_rank` directly, because it runs before the write. So rapier's whole call history, and with it its arena handles, islands and contact order, is invariant under unrelated entity churn.
+**Decided (an external game's request 0043). Physics order follows spawn order, never slot values.** The write system builds, rebuilds, pushes and wakes bodies, and inserts joints, in ascending ECS **spawn rank**, a monotonic per-occupancy stamp that `World::spawn` takes. Blasts and partner wakes follow spawn rank too: the write passes ranks to the physics world as a side table refreshed every write, never snapshotted, and a restore has the engine refill it from the restored World (`sync_spawn_ranks`) before applying settings; the motor reads `World::spawn_rank` directly, because it runs before the write. So rapier's whole call history, and with it its arena handles, islands and contact order, is invariant under unrelated entity churn.
 
 The creation-order handle table remains the only iteration order; only the order in which it is fed changes. Ranks are not hashed. They ride the snapshot as an optional `spawn_order`, omitted when it equals slot order. Event and query lists keep their documented `EntityId` order. One-time cost: worlds that respawn claimed bodies into reused slots shift once, and the `.lrp` corpus re-records. The ECS freeze list gains "spawn rank" (`engine-architecture.md` §4), as a named one-off.
 
@@ -365,7 +365,7 @@ The thinnest thing a game can run.
 ### W4 — the ceiling, the ritual and the exit
 
 This replaces the old "parallel islands" wave: no island parallelism exists on this route and none is
-planned, because `enhanced-determinism` excludes it. (0020: that exclusion is false; the step itself now runs threaded, see Decided (Serious Isaac 0020).)
+planned, because `enhanced-determinism` excludes it. (0020: that exclusion is false; the step itself now runs threaded, see Decided (an external game's request 0020).)
 
 - The body-count ceiling written down and *gated*: the stress budget on both boxes is what fails when a
   content change walks past it, and the `physics` row in the profile report (`dev-docs/profiling.md`'s
@@ -435,7 +435,7 @@ Requests from the external game's `ludion-requests/`, one at a time, each a mini
   Fast 3D shots sweep with `first_hit` in the projectile pool instead (`Plan/bulk-projectiles.md`).
 - A physics debug view in the editor: rides the parity gate — the wireframe is a `render.*` flag
   first, then a peer-client toggle.
-- Island parallelism: excluded by `enhanced-determinism`; only reachable by leaving rapier. (0020: not a non-goal any more — rapier's `parallel` step is adopted; see Decided (Serious Isaac 0020).)
+- Island parallelism: excluded by `enhanced-determinism`; only reachable by leaving rapier. (0020: not a non-goal any more — rapier's `parallel` step is adopted; see Decided (an external game's request 0020).)
 - Rapier's character controller: see §The 2D queries.
 - A protocol command for the physics queries: `ray_cast`, `shape_cast`, `overlap` and `closest_points` are
   Rust-only; wiring all four is one later arc (schema snapshot + TS regen).
@@ -597,7 +597,7 @@ min-compose, freeze, the frozen frame, sleep in simulated time, the snapshot gua
 in `ludion-engine` (snapshot resume mid slow motion, 1/2/8 threads); the doctest on `scale_time` is the
 hit-stop and slow-motion blast `ludion docs physics` shows.
 
-Amended (Neon Shroud request 0011): a `GameClock::scale` drives `scale_time` automatically; a hold still
+Amended (an external game's request 0011): a `GameClock::scale` drives `scale_time` automatically; a hold still
 does not reach physics. See `Plan/game-time-scale.md` decisions 15–18.
 Amended 2026-11-19 (owner): the amendment above is accepted, see `Plan/game-time-scale.md` (b).
 
@@ -928,7 +928,7 @@ All three questions were answered and none settled build: (1) passes cross-arch,
 about one percent. The adopt-or-build ruling was made from these numbers (Decision above), and the
 spike and its traces are deleted.
 
-**Ragdoll bench (Serious Isaac 0017), 2026-11-09 (M5, indicative).** `tests/ragdoll_bench.rs`
+**Ragdoll bench (an external game's request 0017), 2026-11-09 (M5, indicative).** `tests/ragdoll_bench.rs`
 (ignored, release): N mannequin ragdolls (the 0016 parts prefab, 11 parts and 10 joints each) switched
 in by `switch_skin_to_ragdoll`, beside 500 walking `CharacterMotor`s, 8 threads, 120 measured ticks per
 phase, medians of three runs, unpinned M5 (not authoritative). `switch_skin_to_ragdoll` loads the
@@ -958,7 +958,7 @@ like-for-like figure. Does churn matter: at N = 120 the churn-phase step is
 `ragdoll_churn` system itself costs 0.11 ms mean and 0.31 ms p99 per tick (a median of 0, since it
 works on 25 ticks in 60). The pooling decision is owed, not made here.
 
-**Horde bench (Serious Isaac 0020), 2026-11-09 (M5, indicative).** `tests/horde_bench.rs` (ignored,
+**Horde bench (an external game's request 0020), 2026-11-09 (M5, indicative).** `tests/horde_bench.rs` (ignored,
 release, `--features physics-profiler`; run: `cargo test -p ludion-engine --release --features
 physics-profiler --test it -- horde_bench --ignored --nocapture`) drives the committed
 `physics-horde` scene (500 motors, 120 ragdolls with 24 pinned to the walls, a quarter of the
@@ -985,7 +985,7 @@ pair that `active_collision_types` or a collision group rejects before it enters
 ragdoll parts stay awake in every measured tick. The motor casts dominate: `motor_walk` (3.8 ms) costs about twice the whole physics step (1.8 ms),
 of which the solver is half and the narrow phase a quarter, and `move_character` is serial.
 
-**Rapier parallel spike (Serious Isaac 0020), 2026-11-09 (M5, indicative).** Method: a scratch copy of the tree outside the repo (nothing committed, no Cargo, lock or source change in the checkout), `"parallel"` added to the workspace `rapier3d` entry, built beside `enhanced-determinism`, the horde bench and the physics gates run in it. The claim that `enhanced-determinism` and `parallel` are mutually exclusive (give-up 1, `dev-docs/physics-pin.md`, the root `Cargo.toml` comment) is false for rapier 0.35.3: the combination compiles, and the one `compile_error!` is `simd8` + `enhanced-determinism`. Upstream's `tests/parallel_path_parity.rs` passes with `parallel` on and off. Lock: `Cargo.lock` gains `rayon 1.12.0`, `rayon-core 1.13.0`, `crossbeam-deque 0.8.8`, `crossbeam-epoch 0.9.21` and the `rayon` edges of rapier3d/parry3d; no existing package moves (`fuzz/Cargo.lock` takes the same four). `scripts/physics-features.mjs` fails as designed: "rapier3d@0.35.3 resolved features do not match the pinned set. extra: parallel".
+**Rapier parallel spike (an external game's request 0020), 2026-11-09 (M5, indicative).** Method: a scratch copy of the tree outside the repo (nothing committed, no Cargo, lock or source change in the checkout), `"parallel"` added to the workspace `rapier3d` entry, built beside `enhanced-determinism`, the horde bench and the physics gates run in it. The claim that `enhanced-determinism` and `parallel` are mutually exclusive (give-up 1, `dev-docs/physics-pin.md`, the root `Cargo.toml` comment) is false for rapier 0.35.3: the combination compiles, and the one `compile_error!` is `simd8` + `enhanced-determinism`. Upstream's `tests/parallel_path_parity.rs` passes with `parallel` on and off. Lock: `Cargo.lock` gains `rayon 1.12.0`, `rayon-core 1.13.0`, `crossbeam-deque 0.8.8`, `crossbeam-epoch 0.9.21` and the `rayon` edges of rapier3d/parry3d; no existing package moves (`fuzz/Cargo.lock` takes the same four). `scripts/physics-features.mjs` fails as designed: "rapier3d@0.35.3 resolved features do not match the pinned set. extra: parallel".
 
 Identity (gates: `ludion-physics`, `ludion-engine` `physics_*`/`ragdoll*`, `ludion-cli` `physics::`, `thread_identity` ignored, the CLI `replay::` corpus; a pass is bit-equal to the committed single-threaded traces and replays, including `horde_hashes_are_thread_count_invariant` at 1/2/8 `par` threads and the snapshot restores):
 
@@ -1060,12 +1060,12 @@ a private plan; pointer only). Reference box, on the spike:
   gate pins `glam`/`glamx` and denies `fast-math`/`core-simd`; `collect_contacts` computes a contact point
   only for a pair that just started.
 
-**Serious Isaac 0026 (pose blends), mechanized.** `JointPoses`, `PoseBlend`, the `pose_blend` system and `L4035` shipped; the schema hash moved, no WorldHash or replay hash did.
+**An external game's request 0026 (pose blends), mechanized.** `JointPoses`, `PoseBlend`, the `pose_blend` system and `L4035` shipped; the schema hash moved, no WorldHash or replay hash did.
 
-**Serious Isaac 0035 (angular sleep gate), mechanized.** The vendor gate patch, `RigidBody.sleep_angular_threshold` (`L1116` validation, creation and in-place apply) and the pinned corpse tune (0.1 / 15 / 2.4) shipped; the component schema moved, no WorldHash did; the replay content hash moved and the committed replays are re-recorded separately.
+**An external game's request 0035 (angular sleep gate), mechanized.** The vendor gate patch, `RigidBody.sleep_angular_threshold` (`L1116` validation, creation and in-place apply) and the pinned corpse tune (0.1 / 15 / 2.4) shipped; the component schema moved, no WorldHash did; the replay content hash moved and the committed replays are re-recorded separately.
 
-**Serious Isaac 0020 (threaded step), mechanized.** `parallel` is on, rapier on a pool `ludion-physics` owns, hashes unmoved. RTX 3090, 8 threads, release: horde bench step 4.654 / 6.583 → 2.262 / 3.014 ms (mean / p99); at 1 thread 4.421 → 4.969 ms; stress step 1.216 → 1.019 ms. The physics-stress budget, re-measured over four warm 300-frame runs at 8 threads (median of runs, ms), still passes everywhere and is **not re-pinned** (a global swing moves no ceiling): `physics_step` 1.1316 → 0.9918 (ceiling 2.30), `physics_write` 0.0851 → 0.1104 (0.17), `physics_mirror` 0.0670 → 0.0739 (0.14), frame total 1.2861 → 1.3229 (2.60). No horde budget exists; `ragdoll_bench`'s ceilings are in-code and unpinned. M4 twins are owed in the owed ledger.
+**An external game's request 0020 (threaded step), mechanized.** `parallel` is on, rapier on a pool `ludion-physics` owns, hashes unmoved. RTX 3090, 8 threads, release: horde bench step 4.654 / 6.583 → 2.262 / 3.014 ms (mean / p99); at 1 thread 4.421 → 4.969 ms; stress step 1.216 → 1.019 ms. The physics-stress budget, re-measured over four warm 300-frame runs at 8 threads (median of runs, ms), still passes everywhere and is **not re-pinned** (a global swing moves no ceiling): `physics_step` 1.1316 → 0.9918 (ceiling 2.30), `physics_write` 0.0851 → 0.1104 (0.17), `physics_mirror` 0.0670 → 0.0739 (0.14), frame total 1.2861 → 1.3229 (2.60). No horde budget exists; `ragdoll_bench`'s ceilings are in-code and unpinned. M4 twins are owed in the owed ledger.
 
-**Serious Isaac 0020 follow-up (step deadlock), mechanized.** The step hung at 0% CPU in `join_deferred_bvh_optimize`: the broad phase `rayon::spawn`s its deferred BVH optimize, which from a worker lands on that worker's own deque with no guaranteed wake, and the join then blocked that same worker in a plain `recv`. The vendored join now runs pool jobs (`rayon::yield_now`) until the task arrives (`vendor/rapier3d/LUDION-PATCH.md`). `tests/solver_pool_progress.rs` holds a deterministic repro (one of two workers pinned by a blocker, red before the fix) and a 1/2/8-thread soak with reloads, restores and pool rebuilds, both under a watchdog. No hash moved. Fix rev r2324.
+**An external game's request 0020 follow-up (step deadlock), mechanized.** The step hung at 0% CPU in `join_deferred_bvh_optimize`: the broad phase `rayon::spawn`s its deferred BVH optimize, which from a worker lands on that worker's own deque with no guaranteed wake, and the join then blocked that same worker in a plain `recv`. The vendored join now runs pool jobs (`rayon::yield_now`) until the task arrives (`vendor/rapier3d/LUDION-PATCH.md`). `tests/solver_pool_progress.rs` holds a deterministic repro (one of two workers pinned by a blocker, red before the fix) and a 1/2/8-thread soak with reloads, restores and pool rebuilds, both under a watchdog. No hash moved. Fix rev r2324.
 
-**Serious Isaac 0043 (physics order follows spawn rank), 2026-11-15, mechanized.** The write system feeds rapier in ECS spawn-rank order; blasts, partner wakes and the motor tie-break use spawn rank (43-04: a rank side table for the write, `World::spawn_rank` for the motor); `SnapshotDoc.spawn_order` carries the order; `tests/churn.rs` pins bit-identity under churn. `physics-stress`, 300 frames, 8 threads, release, M5 (unpinned, indicative), median of 3: `physics_write` 0.060 → 0.063 ms, `physics_step` 0.512 → 0.511 ms. 43-04 (same scene, 8 threads, median of 3): `physics_write` 0.065 → 0.069 ms (the per-write rank table; 5 runs after), `physics_step` 0.516 → 0.506 ms. The gated CPU traces are checked at the corpus re-record.
+**An external game's request 0043 (physics order follows spawn rank), 2026-11-15, mechanized.** The write system feeds rapier in ECS spawn-rank order; blasts, partner wakes and the motor tie-break use spawn rank (43-04: a rank side table for the write, `World::spawn_rank` for the motor); `SnapshotDoc.spawn_order` carries the order; `tests/churn.rs` pins bit-identity under churn. `physics-stress`, 300 frames, 8 threads, release, M5 (unpinned, indicative), median of 3: `physics_write` 0.060 → 0.063 ms, `physics_step` 0.512 → 0.511 ms. 43-04 (same scene, 8 threads, median of 3): `physics_write` 0.065 → 0.069 ms (the per-write rank table; 5 runs after), `physics_step` 0.516 → 0.506 ms. The gated CPU traces are checked at the corpus re-record.

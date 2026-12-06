@@ -1,4 +1,4 @@
-//! `paired_fit` (Neon Shroud request 0008 W5a, `Plan/paired-animations.md` decisions 22–26): whether
+//! `paired_fit` (an external game's request 0008 W5a, `Plan/paired-animations.md` decisions 22–26): whether
 //! the gallery's two-role `choke` document can start from where two motor entities stand.
 //!
 //! The instigator is the reference and moves; the target stands at `(3, 0, 2)` facing `-Z`, so the

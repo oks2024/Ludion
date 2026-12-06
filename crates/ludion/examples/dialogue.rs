@@ -28,7 +28,7 @@ fn script(world: &mut World, ctx: &SystemCtx) {
         // A held call of two lines; the bark below is not critical, so it waits out the hold.
         let _ = dialogue::say_sequence(world, &["call_1", "call_2"], &[None, None]);
         let _ = dialogue::say(world, "bark", None);
-        let _ = dialogue::say_with(world, "guard_hello", Some(a), &[("name", "Neon")]);
+        let _ = dialogue::say_with(world, "guard_hello", Some(a), &[("name", "Vale")]);
         let _ = dialogue::say(world, "guard_reply", Some(b));
     }
     match frame {
@@ -66,7 +66,7 @@ locale: en
 strings:
   speaker.operator: Operator
   speaker.guard: Guard
-  call.1: Operator to Neon, do you copy?
+  call.1: Operator to Vale, do you copy?
   call.2: Move to the roof, now.
   bark: Heads up.
   guard.hello: Halt, {name}!

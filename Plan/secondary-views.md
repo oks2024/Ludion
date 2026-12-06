@@ -1,13 +1,13 @@
 # Plan: Secondary views
 
-> Status: **IN PROGRESS** (Neon Shroud request 0017; W1–W2c mechanized). Usage is `ludion docs render-views`; the gallery scene is
+> Status: **IN PROGRESS** (an external game's request 0017; W1–W2c mechanized). Usage is `ludion docs render-views`; the gallery scene is
 > `examples/gallery/render-view-radar.yaml`.
 
 ## Why
 
-Neon Shroud wants a radar, a portrait and a camera feed: a second camera that renders the same world into a texture a
+An external game wants a radar, a portrait and a camera feed: a second camera that renders the same world into a texture a
 `UiRect` shows. The engine drew one camera per frame, so `L2101` rejected a second `Camera` and there was no
-render-to-texture. Neon Shroud request 0017 asks for secondary views. W1 is the smallest slice the game can consume.
+render-to-texture. An external game's request 0017 asks for secondary views. W1 is the smallest slice the game can consume.
 
 ## Decisions
 

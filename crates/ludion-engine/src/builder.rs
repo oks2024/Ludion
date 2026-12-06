@@ -585,8 +585,8 @@ impl EngineBuilder {
     /// ```
     /// use ludion_engine::Engine;
     ///
-    /// let builder = Engine::builder().title("Clockout");
-    /// assert_eq!(builder.title_hint(), Some("Clockout"));
+    /// let builder = Engine::builder().title("Demo");
+    /// assert_eq!(builder.title_hint(), Some("Demo"));
     /// ```
     #[must_use]
     pub fn title(mut self, title: impl Into<String>) -> Self {

@@ -1,5 +1,5 @@
 //! `ludion check-scene` on the files a scene's meshes and colliders name: a missing document is
-//! `L1101` at the entity naming it, in the scene or in a prefab it instances (`Clockout 0033`).
+//! `L1101` at the entity naming it, in the scene or in a prefab it instances (an external game's request 0033).
 
 use std::path::PathBuf;
 use std::process::{Command, Output};

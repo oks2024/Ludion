@@ -1,4 +1,4 @@
-//! The persistent static scene on the CPU (`Plan/gpu-driven-culling.md` W3, Serious Isaac 0039):
+//! The persistent static scene on the CPU (`Plan/gpu-driven-culling.md` W3, an external game's request 0039):
 //! extract keeps the placed instances of every `Static` entity between frames and invalidates them
 //! through the ECS write journal. The one acceptance is that the kept scene equals the rebuilt one
 //! (`Engine::set_static_scene(false)`) after every kind of edit, and none of it needs a GPU.

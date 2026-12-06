@@ -1,4 +1,4 @@
-//! The gallery humanoid and the `assembly-layers` scene (Neon Shroud request 0007 W2d): the committed
+//! The gallery humanoid and the `assembly-layers` scene (an external game's request 0007 W2d): the committed
 //! assembly and its six clips are canonical, the scene validates, and the two blend figures fire
 //! `foot_l` and `foot_r` alternately once their events are registered, so the authored events sit
 //! on the strides. The posed look is the `assembly-layers` golden's.

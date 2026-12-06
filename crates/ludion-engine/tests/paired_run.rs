@@ -1,4 +1,4 @@
-//! Playing a paired action (Neon Shroud request 0008 W5a, `Plan/paired-animations.md` decisions
+//! Playing a paired action (an external game's request 0008 W5a, `Plan/paired-animations.md` decisions
 //! 27–32): the warp, the events, the end, the lockstep guard, abort, a ragdoll mid-action, chaining,
 //! postures, held frames and determinism.
 //!

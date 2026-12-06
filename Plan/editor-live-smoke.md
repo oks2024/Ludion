@@ -217,7 +217,7 @@ Under StrictMode `tauri dev`, the engine's `stream.subscribe` count shows **one 
 ## Reflection probe archetype
 Place **Reflection probe** from the Level Designer palette inside a room with a glossy floor: after the capture, the floor's reflection shows the room's walls instead of the sky. Edit `extent` in the inspector: the reflection's parallax follows, with no rebake prompt.
 
-## Held-input release (Clockout 0025)
+## Held-input release (an external game's request 0025)
 Play mode, focus the viewer, hold D (the hero runs), Alt-Tab (Windows) / Cmd-Tab (M4) away and back: the hero stands. Same in the perf preview. Same with a held left mouse button. Hold D, then play → edit → play: the hero stands.
 
 ## Host path confinement
@@ -234,7 +234,7 @@ With vigil (in the repo) and a project outside the repo, no view shows an "outsi
 ## Inspector u64 round trip
 With vigil playing a random-shape volley, select the live `Volley` in the inspector (edit mode) and nudge `angle_deg`: in-flight bullets keep their angles and speeds, no killed bullet reappears, and the `seed` field shows the same digits before and after.
 
-## Refused scene load (Clockout 0033)
+## Refused scene load (an external game's request 0033)
 With a project whose collider mesh file is renamed:
 - Boot it from the game stage: the failure card reads "The game failed to start" with `L1212` and its `L1101` in the detail, not a blank stage.
 - In a live session, pick that scene in the scene picker: the `DiagnosticBanner` shows the `L1212` with an expandable related `L1101`, and the prior scene stays loaded and running.

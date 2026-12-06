@@ -1,5 +1,5 @@
 //! Runtime proof for root motion on voxel assemblies (`Plan/animation-layers.md` decisions 55-62,
-//! Neon Shroud request 0007 W6a and W6b-1): a clip's reserved `$root` track is read by
+//! an external game's request 0007 W6a and W6b-1): a clip's reserved `$root` track is read by
 //! `root_motion_delta`, never drawn, never applied by the engine.
 //!
 //! - **Sums.** A one-shot, a loop over 2.5 cycles and a turn-then-walk clip sum to the track's

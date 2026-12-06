@@ -1,4 +1,4 @@
-//! A voxel ragdoll folding back into its assembly (Neon Shroud request 0008 W3,
+//! A voxel ragdoll folding back into its assembly (an external game's request 0008 W3,
 //! `Plan/paired-animations.md` decisions 10–14): the inverse of
 //! [`switch_to_ragdoll`](crate::switch_to_ragdoll).
 //!

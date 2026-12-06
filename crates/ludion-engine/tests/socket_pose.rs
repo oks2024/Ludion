@@ -1,4 +1,4 @@
-//! Posed sockets (`Plan/display-paced-present.md` decision 15, Clockout 0028): a `ParentJoint` child
+//! Posed sockets (`Plan/display-paced-present.md` decision 15, an external game's request 0028): a `ParentJoint` child
 //! draws at `skin world × POSED joint model × local`, `posed_joint_world` reads what extract draws,
 //! and under present interpolation the child takes its skin's blend key.
 //!

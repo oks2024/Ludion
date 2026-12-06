@@ -194,7 +194,7 @@ windowed is an append-only feature, not a mode switch.
 - Typed queries (`world.query::<(&Transform, &mut Velocity)>()`), explicit and macro-light — plus
   their chunk-parallel form (`world.par_for_each::<(&mut Transform, &Velocity), _>(…)`,
   `par_join_fold`), which is the same join over `ludion_core::par` chunks — plus a read-only
-  per-type column handle for engine read walks (`World::read_column`, Serious Isaac 0033 item
+  per-type column handle for engine read walks (`World::read_column`, an external game's request 0033 item
   (ii), owner-approved 2026-11-10).
 - Explicit sequential system registration — systems run in registration order, period. This is a
   determinism rule, not a scheduling limitation.
@@ -207,7 +207,7 @@ windowed is an append-only feature, not a mode switch.
 
 **In, opt-in:** a write journal, `World::watch_with::<M>()` / `drain_watched::<M>()` — a bitset of
 entities carrying a watched marker, set on any mutable access to their components, drained sorted
-(deterministic at any thread count), never hashed or snapshotted (Serious Isaac 0039, owner
+(deterministic at any thread count), never hashed or snapshotted (an external game's request 0039, owner
 grilling 2026-11-13, `Plan/gpu-driven-culling.md` decision 41).
 
 **Explicitly out (do not build):** parallel scheduler, archetype-graph cleverness, general

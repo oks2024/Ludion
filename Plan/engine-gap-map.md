@@ -51,9 +51,9 @@ settled plan, nothing built; **rejected** — closed by design.
   per-frame caster budget (`Plan/shadow-mapping.md`). Area lights absent.
 - **Transparency and material coverage** — no alpha-blended meshes (glTF `BLEND` is L1202); no order-independent transparency; no clearcoat, sheen,
   transmission or subsurface. Foliage, glass, fences and hair cards are out.
-  *Amended 2026-11-02 (Clockout 0040): subsurface is approximated by `Mesh.wrap` / `scatter_color` (direct-light wrap diffuse with a tint, `docs/materials.md`); true subsurface and transmission stay a gap. Trigger: if the game's look test objects to the near-occluder cut, the next step is a whole-object band occlusion sample (object centre plus thickness toward the light, one extra lookup per light); not built.*
-  *Amended 2026-10-30 (owner approval 2026-10-29, Clockout 0010): alpha-cutout (`alpha_mode: mask`) and double-sided meshes ship (Clockout 0010). Alpha-blend stays a gap; trigger: the first committed asset that must be seen through (e.g. the Noir skylight glass), a separate request with a sorted `transparents` mesh path.*
-  *Amended 2026-11-18 (Neon Shroud 0016): the trigger fired (dock office glass after the water). `Mesh.blend` (alpha | additive) is planned in `Plan/transparent-depth.md` "Mesh path"; proposed, owner ruling owed.*
+  *Amended 2026-11-02 (an external game's request 0040): subsurface is approximated by `Mesh.wrap` / `scatter_color` (direct-light wrap diffuse with a tint, `docs/materials.md`); true subsurface and transmission stay a gap. Trigger: if the game's look test objects to the near-occluder cut, the next step is a whole-object band occlusion sample (object centre plus thickness toward the light, one extra lookup per light); not built.*
+  *Amended 2026-10-30 (owner approval 2026-10-29, an external game's request 0010): alpha-cutout (`alpha_mode: mask`) and double-sided meshes ship (an external game's request 0010). Alpha-blend stays a gap; trigger: the first committed asset that must be seen through (e.g. the Noir skylight glass), a separate request with a sorted `transparents` mesh path.*
+  *Amended 2026-11-18 (an external game's request 0016): the trigger fired (dock office glass after the water). `Mesh.blend` (alpha | additive) is planned in `Plan/transparent-depth.md` "Mesh path"; proposed, owner ruling owed.*
 - **Textures** — PNG decoded to RGBA8 only; no BC/ASTC/KTX2 compression. Voxel texturing deferred
   (`Plan/textured-pbr.md`).
 - **Anti-aliasing and upscaling** — supersampling (`--scale`) plus SMAA 1x (`--aa`,
@@ -61,12 +61,12 @@ settled plan, nothing built; **rejected** — closed by design.
 - **Reflections and GI** — IBL of the procedural sky plus the opt-in voxel/probe diffuse GI. No SSR
   (deferred), no reflection probes, no specular GI.
 - **Exposure** — manual only; auto-exposure absent. `.cube` LUT grading deferred.
-  *Amended 2026-11-20 (Neon Shroud request 0019): same-frame metered exposure and `.cube` LUTs are planned in `Plan/post-film-and-screen-effects.md`; temporal adaptation stays out.*
+  *Amended 2026-11-20 (an external game's request 0019): same-frame metered exposure and `.cube` LUTs are planned in `Plan/post-film-and-screen-effects.md`; temporal adaptation stays out.*
 - **Game-authored shaders** — absent: no custom WGSL surface, no material graph
   (`dev-docs/ludion-shader-bindgen.md`).
 - **Cameras** — one main camera (`L2101`) plus up to 4 `RenderView` secondary views rendered into `UiRect`
   textures (`Plan/secondary-views.md`; accepted by the owner 2026-11-19). No split screen or portals.
-- **Geometry** — ~~no decals~~ (shipped, Clockout 0012; `GroundMarker` stays the analytic telegraph), terrain renderer, foliage,
+- **Geometry** — ~~no decals~~ (shipped, an external game's request 0012; `GroundMarker` stays the analytic telegraph), terrain renderer, foliage,
   morph targets (L1202), GPU-driven or indirect draws. MRT deferred.
 - **Particles** — CPU, unlit camera-facing discs. No GPU simulation, mesh particles, collision;
   world-space trails rejected (`docs/particles.md`).
@@ -118,7 +118,7 @@ settled plan, nothing built; **rejected** — closed by design.
 
 ### Shipping
 
-- Desktop window: shipped (Clockout 0023: title, HiDPI size, extent follows the window, fullscreen,
+- Desktop window: shipped (an external game's request 0023: title, HiDPI size, extent follows the window, fullscreen,
   cursor hide, `ludion::launch` player host). Desktop export: shipping per `Plan/desktop-export.md`.
   Installer and asset packing: still deferred. Content is a directory root by ruling
   (`LaunchRoots`).
@@ -164,7 +164,7 @@ it raise the number of autonomous agent iterations (the North Star)?
 4. **The platformer as the next vertical slice** (`Plan/character-controller.md`). Let it pull the
    3D gaps it actually hits rather than building them in the abstract: debug draw (also an
    agent-verification win — colliders visible in screenshots), alpha-cutout and
-   double-sided materials (the Blender pipeline hits these on its first props; the platformer pulled them and they shipped, Clockout 0010), animation blending
+   double-sided materials (the Blender pipeline hits these on its first props; the platformer pulled them and they shipped, an external game's request 0010), animation blending
    beyond crossfade, CCD if a fast fall tunnels.
 5. **The shippable-game bundle, when a game is declared shipping** (post-M7 grilling): desktop
    export and packaging, texture compression (before iOS device work), music crossfades,

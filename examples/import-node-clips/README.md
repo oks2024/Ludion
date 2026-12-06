@@ -1,6 +1,6 @@
 # import-node-clips fixture
 
-A hand-made three-part hinge glTF (`make-fixture.mjs`) for the importer's node clips (Clockout
+A hand-made three-part hinge glTF (`make-fixture.mjs`) for the importer's node clips (an external game's
 request 0016): a glTF animation whose channels sit on nodes that become prefab parts imports as a
 `kind: animation` clip whose tracks are named by the part, and the prefab lists it in `clips:`.
 

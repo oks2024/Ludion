@@ -545,7 +545,7 @@ mod tests {
     }
 
     #[test]
-    fn the_clockout_preset_is_clean() {
+    fn the_one_metre_preset_is_clean() {
         let preset = json!({
             "radius": 0.28, "height": 0.9, "slope_limit_deg": 45.0, "step_height": 0.25,
             "snap_distance": 0.2, "skin_width": 0.01, "max_slides": 4

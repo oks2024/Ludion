@@ -1,4 +1,4 @@
-# Plan: HUD motion and shapes — tweens, world anchors, rotation, clipping (Neon Shroud request 0020)
+# Plan: HUD motion and shapes — tweens, world anchors, rotation, clipping (an external game's request 0020)
 
 > Status: **Waves 1, 2, 3a, 3b, 4a, 4b, 5a, 6a, 6b mechanized (2026-11-21)** — W6b: `fill`/`selected_fill`/`stroke` wedges on
 > `UiRadial` (decisions 62–66; the `ui-radial` golden is blessed on the RTX 3090, the macOS golden is owed on the M4); W3b: `UiShape` (`line circle ring arc wedge rounded_rect`, fill and
@@ -22,7 +22,7 @@
 > `ui-nine-slice` gallery golden on a pinned box. Human look owed: a live sitting on a world-anchored
 > marker (lead or jitter under `present_interpolation`, decisions 8 and 102–106).
 
-Neon Shroud request 0020 asks for rotation, shapes, clipping, tweens and world-anchored HUD
+An external game's request 0020 asks for rotation, shapes, clipping, tweens and world-anchored HUD
 elements. This plan is the design of record. The fired triggers it answers: UI animation
 (`Plan/phase-14-ui.md` deferred list), clipping and nine-slice (`Plan/ui-widgets.md` deferred list).
 

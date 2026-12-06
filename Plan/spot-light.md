@@ -58,7 +58,7 @@ breach in a curtain wall.
 6. **No GI.** Spots feed neither the GI bake nor dynamic injection — `RenderScene.lights` stays the GI
    input and spots never enter it. `GiDynamic` stays PointLight-only. Trigger: a sitting judges a
    spot-lit interior wrong for lack of bounce.
-7. **Shadows are opt-in (`cast_shadows`),** lifted by Clockout 0007: `Plan/shadow-mapping.md`
+7. **Shadows are opt-in (`cast_shadows`),** lifted by an external game's request 0007: `Plan/shadow-mapping.md`
    decisions 1, 9–11.
 8. **The visible shaft: the lit pool alone.** From the 58° game camera the beam reads by its pool on
    quays and walls; no additive cone mesh, no fog in-scatter now. Trigger: the lighthouse sitting

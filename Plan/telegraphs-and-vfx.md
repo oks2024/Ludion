@@ -171,7 +171,7 @@ burst, and a game system stands one plume beside every spawner.
   emissive prop for the vertical tear. Explicitly launch-scale,
   well past the prototype.
 
-### Neon Shroud request 0014
+### An external game's request 0014
 
 **8. The two-zone wedge.** `Wedge.inner_half_angle_deg: Option<f32>` adds a narrower inner sector reaching
 `inner_radius`, tinted by `GroundMarker.inner_color`. Absent, the wedge draws byte-identically (the
@@ -271,7 +271,7 @@ impact, despawns after) + `WorldHash` determinism preserved. Scoped by
 the game's private plan, not scheduled here. **Charge line delivered 2026-08-20**
 (see the Status header); the landing disc is still owed.
 
-### Wave — Sector shape (shipped; Ring: Neon Shroud 0014 W1)
+### Wave — Sector shape (shipped; Ring: an external game's request 0014 W1)
 Triggered per decision 2. Adds one `GroundMarkerShape` variant and one SDF branch; no
 pass/graph/extract-plumbing change.
 
@@ -281,7 +281,7 @@ from the apex), validated by `L2113`, drawn by its own branch in `ground_marker.
 fired on an external stealth game's vision cones. Not clipped by walls (W2, decision 12). Ring shipped in 0014 W1 (decision 9). The Windows golden `ground-marker-wedge.png` is blessed; **the macOS golden is owed** on
 the pinned M4.
 
-### Wave — Neon Shroud 0014 W1 (shipped 2026-11-18, mechanized)
+### Wave — an external game's request 0014 W1 (shipped 2026-11-18, mechanized)
 Everything render-only: the two-zone wedge, `Ring`, `GroundMarker.inner_color` and `style`, flicker, codes
 L2340/L2341, `docs/ground-telegraphs.md` sections, the gallery scene `ground-marker-zones` (Windows golden
 blessed on the RTX 3090; **the macOS golden is owed** on the M4). `ground-markers` and
@@ -290,7 +290,7 @@ differences: `dash: {count}` is `dashes: u32`; the ring's `fill_alpha` field is 
 `style.fill_alpha`; ring/style get L2340/L2341 rather than extending L2113; the flicker seed is
 `(entity, sim tick)`.
 
-### Neon Shroud 0014 W2 — line-of-sight clip (shipped 2026-11-18, mechanized)
+### An external game's request 0014 W2 — line-of-sight clip (shipped 2026-11-18, mechanized)
 Design of record: decision 12. `GroundMarkerClip`, `visibility_profile`, the extract-time profile and its
 exact cache, the profile storage buffer, L2342/L2343, the gallery scene `ground-marker-clip` (Windows
 golden blessed on the RTX 3090; **the macOS golden is owed** on the M4). Existing goldens, `WorldHash`,
@@ -326,7 +326,7 @@ the component schema snapshot does.
   fired.
 - **Sprite atlas / sprite-sheet pipeline** — unrelated (the SDF approach sidesteps it); own trigger
   (`Plan/phase-8-assets-and-sound.md`) untouched.
-- **A general decal system** (arbitrary projected textures on arbitrary geometry) — **shipped** (Clockout
+- **A general decal system** (arbitrary projected textures on arbitrary geometry) — **shipped** (an external game's
   request 0012, Lore r1803–r1810; `ludion docs decals`, gallery `decals`). Trigger fired on vertical
   and non-flat needs (painted gap lips, hazard stripes, wear, wet patches, scorch).
   - *Design:* `Decal` is an oriented box projecting along local −Y, with four blend modes (alpha,
@@ -338,8 +338,8 @@ the component schema snapshot does.
     drop shadow, with (layer, EntityId) within each group. Rejected: drawing every mode before
     `reflections`, which would leave multiply missing SSR and let add feed it. This deviates from the
     request's single-slot Order paragraph; the orchestrator accepted it.
-  - *Status (Serious Isaac 0032): an `all` decal schedules no `decal_receivers` pass.* The scene pass writes `-roughness` into `scene_normal.a` for a skinned surface (roughness is clamped to [0.045, 1], so the flag is exact); both decal passes read the sign, and every other reader of the alpha (`reflections`, `ssr_trace`, `ssr_blend`, `decal_lit`) takes `abs`. The projector binds the unpainted `scene_normal` beside `lit_normal` (the lit decals blend the copy). The old redraw cost per vertex and fragment, not per instance: it re-skinned every vertex of every visible skinned mesh and ran a fragment shader on every covered fragment with no early depth test. An `Exclude`/`Only` list still redraws exactly its listed meshes. Pixels, goldens, replays and WorldHash do not move. Pinned RTX 3090, horde-500: `decal_receivers` 1.38 ms gone, GPU frame 9.25 to 7.6 ms; gibfest 5.50 to 5.05 ms; decal room bench crowd arm 1.10-1.16 to 0.98-1.10 ms, `receiver_meshes` 600 to 0.
-  - *Proposed (Serious Isaac 0021, owner approval owed): skinned hierarchy receivers.* Ready to build once approved.
+  - *Status (an external game's request 0032): an `all` decal schedules no `decal_receivers` pass.* The scene pass writes `-roughness` into `scene_normal.a` for a skinned surface (roughness is clamped to [0.045, 1], so the flag is exact); both decal passes read the sign, and every other reader of the alpha (`reflections`, `ssr_trace`, `ssr_blend`, `decal_lit`) takes `abs`. The projector binds the unpainted `scene_normal` beside `lit_normal` (the lit decals blend the copy). The old redraw cost per vertex and fragment, not per instance: it re-skinned every vertex of every visible skinned mesh and ran a fragment shader on every covered fragment with no early depth test. An `Exclude`/`Only` list still redraws exactly its listed meshes. Pixels, goldens, replays and WorldHash do not move. Pinned RTX 3090, horde-500: `decal_receivers` 1.38 ms gone, GPU frame 9.25 to 7.6 ms; gibfest 5.50 to 5.05 ms; decal room bench crowd arm 1.10-1.16 to 0.98-1.10 ms, `receiver_meshes` 600 to 0.
+  - *Proposed (an external game's request 0021, owner approval owed): skinned hierarchy receivers.* Ready to build once approved.
     - (i) `Decal.skinned: bool`, default `false`, omitted from canonical text at its default, so scenes and goldens are unchanged. The wire schema hash moves once.
     - (ii) With `receivers: hierarchy`, it admits the hierarchy's skinned meshes. The `extract.rs` `Hierarchy` arm stops filtering `!skinned` when the flag is set.
     - (iii) `skinned: true` with `receivers: all` is an error under the next free code after `L2113` (taken by the `GroundMarker` wedge; confirm free at build), next to `L2106`/`L2112`, raised by `check-scene`. A world decal across a moving crowd would only swim.

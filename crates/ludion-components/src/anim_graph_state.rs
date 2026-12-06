@@ -1,5 +1,5 @@
 //! The [`AnimGraphState`] component: which state of a game's Rust `AnimGraph` an entity is in
-//! (`Plan/animation-layers.md` decisions 50-53, Neon Shroud request 0007 §6).
+//! (`Plan/animation-layers.md` decisions 50-53, an external game's request 0007 §6).
 
 use ludion_core::time::FrameIndex;
 use schemars::JsonSchema;

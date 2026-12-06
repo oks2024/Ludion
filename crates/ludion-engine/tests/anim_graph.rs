@@ -1,6 +1,6 @@
-//! Runtime proof for `AnimGraph` on a voxel assembly (`Plan/animation-layers.md` decisions 50-53, Neon
-//! Shroud request 0007 §6): a three-state graph (`Idle`, `Carry` with a `carry` layer, a one-shot `Wave`)
-//! writes `Animation` and `AnimationLayers` only on a transition, the one-shot leaves on its `end` tick,
+//! Runtime proof for `AnimGraph` on a voxel assembly (`Plan/animation-layers.md` decisions 50-53,
+//! an external game's request 0007 §6): a three-state graph (`Idle`, `Carry` with a `carry` layer, a
+//! one-shot `Wave`) writes `Animation` and `AnimationLayers` only on a transition, the one-shot leaves on its `end` tick,
 //! `Interrupts` cuts into it, an `extract_at` pose shows the layer driving parts, the hash trace is
 //! thread-invariant, and a missing layer is `L4290`.
 //!

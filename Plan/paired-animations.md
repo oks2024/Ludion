@@ -1,6 +1,6 @@
 # Plan: Paired animations and a posed ragdoll — rest-relative zeros, part velocity, the way back, `kind: paired`
 
-> Status: **W1–W4 mechanized; W5a mechanized (fit: 0008-05; run: 0008-06); W5b and W6 mechanized (0008-08, 0008-07).** Driver: Neon Shroud request 0008
+> Status: **W1–W4 mechanized; W5a mechanized (fit: 0008-05; run: 0008-06); W5b and W6 mechanized (0008-08, 0008-07).** Driver: an external game's request 0008
 > (`engine-requests/0008-paired-animations-and-posed-ragdoll.md`). A takedown aligns two voxel assemblies,
 > plays one clip on both, and ends with the target ragdolled at the pose it died in; the way back
 > (get-up) re-poses an assembly from a ragdoll. The design below was written from the tree on 2026-11-18,

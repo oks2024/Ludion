@@ -1,5 +1,5 @@
 //! Runtime proof for animation-layer blends, references and events (`Plan/animation-layers.md`
-//! W2b, Neon Shroud request 0007 §2 and §3).
+//! W2b, an external game's request 0007 §2 and §3).
 //!
 //! - **Events.** A layer with `events: true` fires its clip's events tagged with its name, after the
 //!   base events; `events: false` and weight `0` fire nothing; a scaled game clock fires each once.

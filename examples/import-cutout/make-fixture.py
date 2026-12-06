@@ -1,6 +1,6 @@
 # Builds examples/import-cutout/scene.gltf in Blender 5.2: a mask grating (MASK + alphaCutoff), a
 # flap and a tape strip (doubleSided), and an open lamp shade (doubleSided), for the cutout and
-# double-sided import path (Clockout request 0010). Regenerate with:
+# double-sided import path (an external game's request 0010). Regenerate with:
 #
 #   blender --background --factory-startup --python examples/import-cutout/make-fixture.py
 #

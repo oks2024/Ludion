@@ -1,5 +1,5 @@
 //! Runtime proof for root motion beyond unbound voxel assemblies (`Plan/animation-layers.md`
-//! decisions 56 and 65-67, Neon Shroud request 0007 W6b-2a).
+//! decisions 56 and 65-67, an external game's request 0007 W6b-2a).
 //!
 //! - **Skinned.** A character's `$root` clip sums to its travel times the scale, a binding `speed`
 //!   of 2 arrives in half the time, and a 1D blend sums its points over the `BlendClock` phase.

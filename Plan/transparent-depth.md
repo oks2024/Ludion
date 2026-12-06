@@ -54,7 +54,7 @@ orthographic camera.
    test, in scene order. The target follows the colour pass in both, so fog and CoC agree with what
    was painted.
 
-## Mesh path (Neon Shroud request 0016, Serious Isaac draft 0030)
+## Mesh path (an external game's request 0016, another external game's draft 0030)
 
 An external game needs glass, holograms and ghost figures: meshes seen through. The trigger in
 `Plan/engine-gap-map.md` (a committed asset that must be seen through) fired. Decisions continue the

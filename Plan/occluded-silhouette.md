@@ -1,13 +1,13 @@
 # Plan: Occluded silhouette
 
-> Status: **W1–W2 mechanized** (Neon Shroud request 0015, r2384, W2 r2440). Usage is `ludion docs occluded-silhouette`; the gallery
+> Status: **W1–W2 mechanized** (an external game's request 0015, r2384, W2 r2440). Usage is `ludion docs occluded-silhouette`; the gallery
 > scene is `examples/gallery/occluded-silhouette.yaml`.
 
 ## Why
 
-Neon Shroud's art direction (§6–§7) wants "a white occlusion silhouette only when hidden behind geometry": a
+An external game's art direction (§6–§7) wants "a white occlusion silhouette only when hidden behind geometry": a
 figure behind a wall or under a truck stays readable, and a figure in the open looks exactly as before. The engine
-had no way to draw an entity where something is in front of it. Neon Shroud request 0015 asks for it as a
+had no way to draw an entity where something is in front of it. An external game's request 0015 asks for it as a
 render-only, per-entity component. A whole-frame stylized outline (`Plan/post-process-pipeline.md`) is a different
 decision and is not settled by this.
 

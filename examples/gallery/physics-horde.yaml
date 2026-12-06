@@ -1,4 +1,4 @@
-# Feature: Serious Isaac's M2 physics shape (engine request 0020) - a closed room holding 500
+# Feature: an external game's M2 physics shape (engine request 0020) - a closed room holding 500
 # `CharacterMotor`s, 120 skinned mannequins (the first 24 pinned) and 5,000 pool projectiles.
 #
 # The gallery's render harness ticks the built-in registry only (`check -> instantiate -> tick(0)

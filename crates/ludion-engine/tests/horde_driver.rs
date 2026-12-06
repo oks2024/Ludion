@@ -1,5 +1,5 @@
 //! The physics-horde driver: the game-side systems that turn `examples/gallery/physics-horde.yaml`
-//! into Serious Isaac's M2 physics shape (request 0020) — 500 `CharacterMotor`s on scripted
+//! into an external game's M2 physics shape (request 0020) — 500 `CharacterMotor`s on scripted
 //! displacements, 120 eleven-part `SkinBone` ragdolls (the first 24 pinned) re-thrown on a timer,
 //! and 5,000 pool projectiles sweeping the colliders.
 //!

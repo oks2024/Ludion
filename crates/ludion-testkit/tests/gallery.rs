@@ -422,7 +422,7 @@ fn sun_cascades_view_test() -> GoldenTest {
     test
 }
 
-/// The cascade view's sheet — the Clockout 0011 acceptance item: `sun-cascades` under the
+/// The cascade view's sheet — the an external game's request 0011 acceptance item: `sun-cascades` under the
 /// `sun_cascades` debug view compares clean against its committed golden at exactly SSIM 1.0. Under
 /// `LUDION_BLESS`, (re)writes the committed golden instead. Skips gracefully with no GPU adapter.
 #[test]

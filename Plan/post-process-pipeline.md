@@ -3,7 +3,7 @@
 > **CLOSED — shipped; the waves delivered through "Wave 11 delivered 2026-07-26" and
 > "`PostProcess.ssao_direct` shipped whole 2026-07-29" (wave log below). Owed: the `ssao_direct`
 > value gate — the field is whole; only its shipped value rides a human sitting.**
-> SMAA 1x amendment shipped 2026-10-31 (Clockout request 0009, Lore r1825–r1831): three conditional
+> SMAA 1x amendment shipped 2026-10-31 (an external game's request 0009, Lore r1825–r1831): three conditional
 > passes after `composite`, 0.095 ms summed at 1080p on the RTX 3090 against 0.125 → 0.462 ms for the
 > scene pass at `--scale 2`; `edge_aliasing` on `post-full` 0.798 → 0.464 (0.492 at `--scale 2`).
 > Status: **ACCEPTED 2026-07-25** (user direction) — direction settled the same day in a grill-me
@@ -499,7 +499,7 @@
 > `extract()` has no access to one, and animating it wants a `frame` on `RenderScene` fed by the live
 > loop — deterministic world state, so **not** what decision 5's anti-TAA argument rules out.
 > **Trigger:** the first live build that authors grain and reads as fixed-pattern dirt in motion.
-> *Amended 2026-11-20 (Neon Shroud request 0019): opt-in `grain_motion: animated` folds the game tick into the hash;
+> *Amended 2026-11-20 (an external game's request 0019): opt-in `grain_motion: animated` folds the game tick into the hash;
 > static stays the default. `Plan/post-film-and-screen-effects.md` decision 21.*
 >
 > The `Composite` uniform grew **208 → 224 bytes with every pre-existing field offset unmoved** (the
@@ -701,7 +701,7 @@ engine hard-codes. The engine ships neutral defaults and orthogonal operators.
    "Composite" is today's `tonemap` pass, grown up. Rejected: every-effect-its-own-pass (~8
    needless full-res round trips for one-ALU operations, combinatorial golden churn) and one
    uber-pass (cannot express bloom/DoF/SSAO anyway, and destroys `--dump-timings` attribution).
-   *Amended (Clockout request 0009, owner-approved 2026-10-29):* with anti-aliasing on, the order is
+   *Amended (an external game's request 0009, owner-approved 2026-10-29):* with anti-aliasing on, the order is
    vignette → AA → grain → dither, grain and dither run by the AA's last pass (`smaa_blend`);
    AA-off frames are unchanged.
 3. **Authoring surface: an opt-in `PostProcess` singleton component**, inline fields, lowest-
@@ -722,7 +722,7 @@ engine hard-codes. The engine ships neutral defaults and orthogonal operators.
    no help for specular shimmer — recorded as a trigger-gated cheap path), MSAA (needs
    multisample support in the graph and fixes only geometric edges — the minority of sprite
    content; in a mesh game they are the majority), and scene-authored scale (content must not dictate the client's
-   GPU budget). *Amended (Clockout request 0009, owner-approved 2026-10-29, SMAA only):* SSAA stays
+   GPU budget). *Amended (an external game's request 0009, owner-approved 2026-10-29, SMAA only):* SSAA stays
    the ceiling and the only fix for sub-pixel content; a single-frame post AA (SMAA 1x) is a client
    setting beside it, off by default and switchable at runtime. FXAA stays rejected.
 5. **Temporal AA is rejected, with a recorded trigger.** Not for determinism reasons — TAA's
@@ -797,7 +797,7 @@ engine hard-codes. The engine ships neutral defaults and orthogonal operators.
     genuinely helps 8-bit night gradients. Depth/normal outlines are **deferred as an
     art-direction decision, not a rejection** — the normal target exists after wave 7, so the
     build is cheap whenever the direction is chosen. With a cascaded sun the shafts march the cascades,
-    which cover the `3/fog_density` reach (Clockout 0011, `Plan/shadow-mapping.md` decisions 15 and 17).
+    which cover the `3/fog_density` reach (an external game's request 0011, `Plan/shadow-mapping.md` decisions 15 and 17).
 14. **Budget by effect group, calibrated on a new all-on scene.** `[post_groups]` ceilings
     (bloom, ssao, dof, shafts, composite) summing member passes, plus a `[post] total`; a budget
     entry for an **absent** pass skips rather than fails (conditional passes require it). A mip
@@ -982,10 +982,10 @@ engine hard-codes. The engine ships neutral defaults and orthogonal operators.
   (`Plan/occluded-silhouette.md`) does not settle this.
 - **FXAA as a cheap AA path** — trigger: the first platform that cannot afford supersampling
   (see `Plan/console-strategy.md`). Stays deferred; the trigger was read as met by a shipped window
-  that cannot supersample, and answered by SMAA 1x (Clockout request 0009), not FXAA.
+  that cannot supersample, and answered by SMAA 1x (an external game's request 0009), not FXAA.
 - **`.cube` LUT colour grading** — trigger: a look analytic grading cannot express. Note a
   `.cube` file is ASCII, so it does not fire the binary-asset objection; the objection is that an
-  agent cannot author a 32³ LUT by hand. *Amended 2026-11-20 (Neon Shroud request 0019): the trigger fired; the LUT
+  agent cannot author a 32³ LUT by hand. *Amended 2026-11-20 (an external game's request 0019): the trigger fired; the LUT
   and the `ludion lut` tooling are planned in `Plan/post-film-and-screen-effects.md` decisions 11–14.*
 - **ID target / editor picking without a CPU raycast** — trigger: editor selection ergonomics or
   perf. Rides the MRT seam.

@@ -1,6 +1,6 @@
 # Plan: light exposure — a sim-side answer to "how lit is this point"
 
-> Status: **W1 and W2 mechanized (2026-11-18); W3 mechanized on Windows (2026-11-19); macOS twins owed.** Neon Shroud request 0013
+> Status: **W1 and W2 mechanized (2026-11-18); W3 mechanized on Windows (2026-11-19); macOS twins owed.** an external game's request 0013
 > (`engine-requests/0013-light-exposure-query.md`, read-only), audited at engine r2369. The game's stealth
 > perception (request 0001) needs the authored light at a body's position from its own system, without
 > a rendered frame. Related: `Plan/spot-light.md`, `Plan/shadow-mapping.md`, `Plan/physics.md`.
@@ -145,4 +145,4 @@ engine answers from sim state, with the renderer's own formulas.
   error 0.0167, max absolute error 0.0099, binary agreement 100 % (864 of 864 steady samples). Owed: the
   M4 twins of both goldens and the agreement test green there; the wire variant (decision 18) shipped in R14.
 - M4 (2026-11-22, Lore 2449 verified on the pinned Apple M4): `light_exposure_agreement` is green on Metal, and both macOS goldens pass.
-- R14 (Neon Shroud 0013, 2026-11-23): `RenderDebugView::Irradiance` is on the wire (decision 18); `render.debug` sets and reports `irradiance`. It moves the protocol schema hash and `replay_schema_hash`; the snapshot bless and the corpus re-record ride the round's final wave.
+- R14 (an external game's request 0013, 2026-11-23): `RenderDebugView::Irradiance` is on the wire (decision 18); `render.debug` sets and reports `irradiance`. It moves the protocol schema hash and `replay_schema_hash`; the snapshot bless and the corpus re-record ride the round's final wave.

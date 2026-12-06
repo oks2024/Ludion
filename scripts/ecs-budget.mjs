@@ -8,11 +8,11 @@
 //
 // Over the limit, the crate has outgrown "milestone-minimal": move the new capability to the crate that
 // needs it, or take the growth to the user. Raising the limit is a decision for the user, not a fix.
-// Raised for the opt-in write journal (Serious Isaac request 0039), like J1 before it, and again to 3300
-// for the spawn rank (Serious Isaac request 0043), and to 3310 for the scaled gameplay clock on
-// SystemCtx (Neon Shroud request 0011; the arithmetic lives in ludion-core::time, SystemCtx forwards),
-// and to 3405 for the sanctioned entity-ref collection, EntityRefCollection (Neon Shroud request 0003,
-// L1392; user-approved 2026-11-21), and to 3500 for structured checkpoint columns (Neon Shroud
+// Raised for the opt-in write journal (an external game's request 0039), like J1 before it, and again to 3300
+// for the spawn rank (an external game's request 0043), and to 3310 for the scaled gameplay clock on
+// SystemCtx (an external game's request 0011; the arithmetic lives in ludion-core::time, SystemCtx forwards),
+// and to 3405 for the sanctioned entity-ref collection, EntityRefCollection (an external game's request 0003,
+// L1392; user-approved 2026-11-21), and to 3500 for structured checkpoint columns (an external game's
 // request 0012; user-approved 2026-11-22), and to 3510 for the retired-spelling hook
 // (Plan/character-assembly-merge.md decision 12; user-approved 2026-11-28).
 // Never trade code quality or architecture to stay under the limit; ask the user to raise it.

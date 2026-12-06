@@ -271,7 +271,7 @@ NavObstacle: { radius: 1.2 }   # enabled: false is ignored but keeps tracking it
   with `avoidance`, with full responsibility (the agent steers around them); separation ignores them.
 - **Range:** an obstacle counts when it is within the agent's query reach on xz and within the class height in y.
 - A `radius` not above 0 is `L1528`. A world without `NavObstacle` steers, and hashes, as before.
-- Covers Serious Isaac draft 0029: give the boss a `NavObstacle` and the horde `avoidance`.
+- Covers an external game's draft 0029: give the boss a `NavObstacle` and the horde `avoidance`.
 
 `cargo run -p ludion --example nav_avoidance` crosses two crowds.
 

@@ -2,7 +2,7 @@
 
 > **Status:** Waves 1–4 shipped in the working tree (see Status). Owner rulings (a)–(f) below were made 2026-11-19.
 >
-> Neon Shroud request 0011 (`engine-requests/0011-gameplay-time-scale.md`, audited at engine r2369).
+> An external game's request 0011 (`engine-requests/0011-gameplay-time-scale.md`, audited at engine r2369).
 > Siblings: `docs/game-clock.md` (the hold this extends), `Plan/checkpoints.md` decision 3 (`rebased`),
 > `Plan/physics.md` §Time scale (`scale_time`, W3 below). Reserved codes: **L4260–69 / L1600–09**.
 

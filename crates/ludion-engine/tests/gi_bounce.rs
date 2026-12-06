@@ -645,7 +645,7 @@ fn imported_wall_scene(bounce: f64) -> String {
     y.0
 }
 
-/// **Clockout request 0013's acceptance gate.** A lit imported wall bounces its colour onto a
+/// **An external game's request 0013 acceptance gate.** A lit imported wall bounces its colour onto a
 /// primitive floor: the floor's `R/G` ratio rises between `bounce: 0.0` and `bounce: 1.0`, exactly as
 /// T4 does for a primitive wall — a shell-voxelized asset mesh feeds the bounce as a primitive does.
 #[test]

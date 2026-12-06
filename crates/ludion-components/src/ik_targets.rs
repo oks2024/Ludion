@@ -1,5 +1,5 @@
 //! The [`IkTargets`] component: where an assembly's `ik:` chains and look-ats aim
-//! (`Plan/animation-layers.md` decisions 37–38, Neon Shroud request 0007).
+//! (`Plan/animation-layers.md` decisions 37–38, an external game's request 0007).
 
 use std::collections::BTreeMap;
 

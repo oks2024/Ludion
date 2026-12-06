@@ -1,6 +1,6 @@
 # Plan: Agent behaviour — HFSM, timers, squads (`ludion-ai`)
 
-> **Wave 1 shipped; `ai.describe` shipped in R14; Waves 2–3 not started.** Driven by Neon Shroud request 0003 (an AI behaviour
+> **Wave 1 shipped; `ai.describe` shipped in R14; Waves 2–3 not started.** Driven by an external game's request 0003 (an AI behaviour
 > framework). Game-facing doc: `ludion docs ai`.
 
 ## Design decisions
@@ -225,20 +225,20 @@
 
 ## Status
 
-- **W1 shipped** (Neon Shroud request 0003): the crate and its unit tests (dispatch contract, timers to
+- **W1 shipped** (an external game's request 0003): the crate and its unit tests (dispatch contract, timers to
   the exact tick, groups, registration refusals), the engine drain, `docs/ai.md`, an engine test
   (`crates/ludion-engine/tests/ai.rs`: squad on a toy machine, expected states on expected ticks,
   two-run `WorldHash` identity, snapshot/restore mid-timer). No pinned artifact moved.
-- **Entity-ref collection shipped** (decision 16; Neon Shroud request 0003): `EntityRefCollection<C>`, pattern
+- **Entity-ref collection shipped** (decision 16; an external game's request 0003): `EntityRefCollection<C>`, pattern
   fields with `/*`, `ComponentInfo::entity_ref_sites` in the scene range check, save remap, carry remap, prefab
   ops and snapshot. No builtin adopts it yet; no pinned artifact moved.
-- **W2 shipped** (Neon Shroud request 0003): `AiTrace`/`AiRoster` in `ludion-ai`, the `ai`/`ai_states`
+- **W2 shipped** (an external game's request 0003): `AiTrace`/`AiRoster` in `ludion-ai`, the `ai`/`ai_states`
   channels in `ludion trace` and a game's `--trace`, the `engine.describe` `ai` key, the squad fixture
   (`crates/ludion-engine/tests/fixtures/ai-squad.{yaml,trace.txt,ai.jsonl}`; blessed on the pinned
   Windows box, the M4 must reproduce both byte-identically), `ludion-ai` trace tests, `docs/ai.md`
   Tracing and describe. Deviations from the request: no `ai.describe` command and no gallery scene
   (decisions 14, 15; both ruled by the owner 2026-11-19). No pinned artifact moved.
-- **W3 shipped** (Neon Shroud request 0003): `Mind<M>::inbox` adopts `EntityRefCollection`; `L1513` for a
+- **W3 shipped** (an external game's request 0003): `Mind<M>::inbox` adopts `EntityRefCollection`; `L1513` for a
   non-nullable event ref; `GroupRoster` with the refresh and delivery in `ai_tick`; `Machine::member_left`;
   tests in `crates/ludion-ai/tests/machine.rs` and `crates/ludion-engine/tests/ai.rs` (save/reload,
   snapshot/restore); `docs/ai.md`; the `ai_squad` example. Deviation from the request: a roster naming the

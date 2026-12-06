@@ -1,4 +1,4 @@
-//! `switch_to_ragdoll_with` and `LimitsFrom::Rest` (Neon Shroud request 0008 W1): a posed voxel switch
+//! `switch_to_ragdoll_with` and `LimitsFrom::Rest` (an external game's request 0008 W1): a posed voxel switch
 //! measures joint limits, `JointMotor` targets and `JointPoses` from the rig rest pose when asked,
 //! however the body fell; the zero is `Joint.zero` that survives a snapshot; the default
 //! options are `switch_to_ragdoll` exactly; and the switch samples a layered assembly's drawn pose.

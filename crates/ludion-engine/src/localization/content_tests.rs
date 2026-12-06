@@ -13,7 +13,7 @@ fn write(dir: &std::path::Path, file: &str, text: &str) {
     std::fs::write(dir.join(file), text).expect("write");
 }
 
-const EN: &str = "format: 1\nkind: strings\nlocale: en\nstrings:\n  hud.ammo: \"Ammo {count}\"\n  hud.title: Neon\n";
+const EN: &str = "format: 1\nkind: strings\nlocale: en\nstrings:\n  hud.ammo: \"Ammo {count}\"\n  hud.title: Vale\n";
 const FR: &str = "format: 1\nkind: strings\nlocale: fr\nstrings:\n  hud.title: Néon\n";
 
 #[test]
@@ -30,7 +30,7 @@ fn walking_a_root_installs_both_stores() {
     assert!(install_content_docs(&mut world, &dir));
     assert!(world.resource::<LocalizationEnabled>().is_some());
     assert_eq!(default_locale(&world), "fr");
-    assert_eq!(string_in(&world, "en", "hud.title"), Some("Neon"));
+    assert_eq!(string_in(&world, "en", "hud.title"), Some("Vale"));
     assert_eq!(string_in(&world, "fr", "hud.title"), Some("Néon"));
 }
 

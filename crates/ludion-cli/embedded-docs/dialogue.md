@@ -27,7 +27,7 @@ kind: strings
 locale: en
 strings:
   speaker.operator: Operator
-  radio.intro: "Operator to Neon, do you copy?"
+  radio.intro: "Operator to Vale, do you copy?"
   radio.hit: "Lost {count} drones."
 ```
 

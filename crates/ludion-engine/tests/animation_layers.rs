@@ -1,5 +1,5 @@
 //! Runtime proof for `AnimationLayers` and character bone masks (`Plan/animation-layers.md` W1,
-//! Neon Shroud request 0007): extract composes override and additive layers over the base
+//! an external game's request 0007): extract composes override and additive layers over the base
 //! `Animation` pose on the skin's bone palette, and the simulation never notices.
 //!
 //! - **Neutral.** A zero-weight layer poses exactly like no component; extraction moves no world

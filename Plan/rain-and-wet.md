@@ -1,14 +1,14 @@
 # Plan: Rain and wet weather
 
-> Status: **W1a-W5 mechanized (W4a shadowed, backlit rain; W4b shadowed, stretched particles; W5 the `rain-camera-move` proof, the `rain-heavy` budget and the deferred tile cache)** (Neon Shroud request 0018): the `Rain` component, the GPU-evaluated streak field,
+> Status: **W1a-W5 mechanized (W4a shadowed, backlit rain; W4b shadowed, stretched particles; W5 the `rain-camera-move` proof, the `rain-heavy` budget and the deferred tile cache)** (an external game's request 0018): the `Rain` component, the GPU-evaluated streak field,
 > roof occlusion, mesh wetness, authored porosity, `RainOccluder`, the `rain_occlusion` debug view, the `rain_density` quality lever, ripples on wet ground and coat decals, splashes on exposed tops (`rain-splashes`), shadowed and backlit rain (`rain-shadows`), and the `rain-open`, `rain-awning`, `rain-wet`, `rain-porosity` and `rain-occluder` goldens. Usage is `ludion docs weather`; the gallery scenes are
 > `examples/gallery/rain-open.yaml`, `rain-awning.yaml`, `rain-wet.yaml`, `rain-porosity.yaml` and `rain-occluder.yaml`.
 
 ## Why
 
-Neon Shroud's night city is rained on. The engine had no weather: `ParticleEmitter` is CPU-evaluated and
+An external game's night city is rained on. The engine had no weather: `ParticleEmitter` is CPU-evaluated and
 emitter-relative, so a rain field around a moving camera would swim and cost the sim thread thousands of particles.
-Neon Shroud request 0018 asks for rain, then wet surfaces, as render-only systems. This plan is the design of record
+An external game's request 0018 asks for rain, then wet surfaces, as render-only systems. This plan is the design of record
 for the whole arc; W1a ships the streak field.
 
 ## Decisions

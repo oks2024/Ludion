@@ -224,7 +224,7 @@ pub fn text(world: &mut World, key: &str) -> String {
 /// use ludion_ecs::World;
 ///
 /// let mut world = World::new();
-/// assert_eq!(localization::format_text(&mut world, "Hello {{{name}}}", &[("name", "Neon")]), "Hello {Neon}");
+/// assert_eq!(localization::format_text(&mut world, "Hello {{{name}}}", &[("name", "Vale")]), "Hello {Vale}");
 /// ```
 pub fn format_text(world: &mut World, key: &str, args: &[(&str, &str)]) -> String {
     render(world, key, args)

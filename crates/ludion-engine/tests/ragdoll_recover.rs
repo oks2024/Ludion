@@ -1,4 +1,4 @@
-//! `switch_ragdoll_to_assembly` and `ragdoll_landing` (Neon Shroud request 0008 W3,
+//! `switch_ragdoll_to_assembly` and `ragdoll_landing` (an external game's request 0008 W3,
 //! `Plan/paired-animations.md` decisions 10–14): a voxel ragdoll folds back into its root, which
 //! crossfades from a `PoseSnapshot` of the parts.
 //!

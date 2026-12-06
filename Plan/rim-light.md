@@ -1,12 +1,12 @@
 # Plan: Per-mesh rim light
 
-> Status: **MECHANIZED** (Serious Isaac request 0010). Usage is `ludion docs materials` (`## Rim light`);
+> Status: **MECHANIZED** (an external game's request 0010). Usage is `ludion docs materials` (`## Rim light`);
 > the gallery scene is `examples/gallery/rim-light.yaml`.
 
 ## Why
 
 A dark, low-key interior with figures close to the wall's value loses their silhouettes: the key light
-is dim on purpose, so nothing separates a figure from what is behind it. Serious Isaac asked for a
+is dim on purpose, so nothing separates a figure from what is behind it. An external game asked for a
 per-mesh view-angle highlight (request 0010) that keeps characters readable without lighting the
 room. The engine had emissive (view-independent) and wrap diffuse (light-dependent) but nothing that
 depends on the angle to the eye. The alternative the request names, linking a light to a mesh, is a

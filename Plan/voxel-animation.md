@@ -201,7 +201,7 @@ tracks:
 - **Crossfade blending** — first sitting where a hard cut reads as a pop.
 - **Sockets / attachments + game-callable pose evaluation** (weapon-in-hand: the engine's clip
   evaluator exposed as a pure deterministic function game code may call) — first content that
-  needs an object to follow a limb. **Fired by Clockout 0028 on skins:** `ParentJoint` attaches an
+  needs an object to follow a limb. **Fired by an external game's request 0028 on skins:** `ParentJoint` attaches an
   entity to a joint of a skinned parent, the draw follows the posed joint, `posed_joint_world` is the
   presentation-only pose read, and the `character-socket` gallery golden proves it.
 - **Prefab parts as socket targets** (imported prefab parts) — a consumer asks. Assembly parts shipped

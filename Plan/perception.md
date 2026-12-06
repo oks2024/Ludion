@@ -1,7 +1,7 @@
 # Plan: Perception — sight zones, sample points, batched line of sight
 
 > **Waves 1–5 mechanized — sight, stimulus memory, hearing, the sight stagger and ray budget, the `perception` trace channel, the `perception` debug-draw category and the check-scene name checks ship.**
-> Driven by Neon Shroud request 0001 (stealth AI senses). Game-facing doc: `ludion docs perception`.
+> Driven by an external game's request 0001 (stealth AI senses). Game-facing doc: `ludion docs perception`.
 
 ## Design decisions
 
@@ -169,7 +169,7 @@
 - **W1 (this):** sight — components, config, results, `perception_update`, `L1570`/`L1571`/`L1572`/`L4220`, docs.
 - **W2 (shipped):** stimulus memory (`StimulusRecord` entities, `report_stimulus`, `stimuli`, `forget`/`forget_all`,
   despawn with the perceiver, snapshot rejoin).
-- **W3 (shipped, Neon Shroud request 0001):** hearing (`emit_noise`, `PendingNoise` on an engine entity, `NoiseZone`,
+- **W3 (shipped, an external game's request 0001):** hearing (`emit_noise`, `PendingNoise` on an engine entity, `NoiseZone`,
   occlusion via `sound_occluder_layers`, the surface multiplier by name in `PerceptionConfig`; decisions 21-28).
 - **W4a (shipped):** `period_ticks` stagger, ray budget and rotation cursor on a hashed `PerceptionState`, carried
   samples, `L4221`, `engine.describe` counts (decisions 29-35).

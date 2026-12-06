@@ -1,10 +1,10 @@
 # Plan: Surface tags — what a hit is standing on
 
-> Status: **W1–W2 mechanized** (declared surfaces, `SurfaceTag`, `SurfaceOverlay`, `surface` on every hit that names a collider); W3a mechanized (per-part); W3b mechanized (triangle and cell tags); W3c mechanized (glTF import); W4 mechanized. Origin: Neon Shroud request 0009 (footstep noise by floor material). Parent plans: `Plan/physics.md`, `Plan/physics-collision-layers.md` (the side-table pattern this mirrors), `Plan/character-controller.md` (its non-goal "Per-triangle surface tags" is lifted as tags only).
+> Status: **W1–W2 mechanized** (declared surfaces, `SurfaceTag`, `SurfaceOverlay`, `surface` on every hit that names a collider); W3a mechanized (per-part); W3b mechanized (triangle and cell tags); W3c mechanized (glTF import); W4 mechanized. Origin: an external game's request 0009 (footstep noise by floor material). Parent plans: `Plan/physics.md`, `Plan/physics-collision-layers.md` (the side-table pattern this mirrors), `Plan/character-controller.md` (its non-goal "Per-triangle surface tags" is lifted as tags only).
 
 ## Trigger
 
-The first consumer is the external stealth game Neon Shroud (request 0009): the footstep noise a guard hears depends on the floor under the player — concrete, a metal grate, a puddle. The motor already reports `ground.entity`; the game needed the engine to answer "which surface" so noise tables stay game data.
+The first consumer is the external stealth game (request 0009): the footstep noise a guard hears depends on the floor under the player — concrete, a metal grate, a puddle. The motor already reports `ground.entity`; the game needed the engine to answer "which surface" so noise tables stay game data.
 
 ## Decisions
 

@@ -1,4 +1,4 @@
-//! Priming is a pure cache (`Plan/physics.md`, fling 0032). A scene load or switch builds the physics
+//! Priming is a pure cache (`Plan/physics.md`, an external game's request 0032). A scene load or switch builds the physics
 //! world and runs its first collision detection at commit; tick 1 adopts that work when nothing
 //! physics reads has changed, and otherwise throws it away and detects as usual. Every test here
 //! compares a primed run against a cold one (`PrimedPhysics` removed right after the rebuild) and

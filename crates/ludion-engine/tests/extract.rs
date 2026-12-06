@@ -3451,7 +3451,7 @@ fn world_text_carries_its_face_and_the_laid_out_extent() {
     assert_eq!(run.extent, expected);
 }
 
-// --- Clockout 0006: DropShadow through extract ---
+// --- External game request 0006: DropShadow through extract ---
 
 /// Spawns an entity with a `Transform`, an optional parent and an optional `Mesh`.
 fn shadow_entity(
@@ -3649,7 +3649,7 @@ fn drop_shadows_sharing_a_root_exclude_the_same_ascending_tree() {
     assert_eq!(lists, [&[0, 2, 4][..], &[0, 2, 4], &[3]]);
 }
 
-// --- Clockout 0012: Decal through extract ---
+// --- External game request 0012: Decal through extract ---
 
 fn decal_entity(
     world: &mut World,

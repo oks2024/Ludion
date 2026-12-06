@@ -1,5 +1,5 @@
 //! Runtime proof for blend spaces on voxel assemblies (`Plan/animation-layers.md` decisions 31-34,
-//! Neon Shroud request 0007 A2): an assembly's `Animation.clip` (or an `AnimationLayer.clip`) names a
+//! an external game's request 0007 A2): an assembly's `Animation.clip` (or an `AnimationLayer.clip`) names a
 //! 1D or 2D blend of its `blends:` key, driven by `params`, its point clips advancing on one shared
 //! phase held in a hashed `BlendClock`, and the footstep events firing once per stride at every speed.
 //!

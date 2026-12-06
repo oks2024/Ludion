@@ -3,7 +3,7 @@
 > **Status:** Waves 0–2 shipped 2026-10-14 (2b done: vigil synced, budgets cut at `cooked`); Waves 3–4
 > open. Instrument: `Plan/scene-load-speed.md`'s `load` report.
 >
-> **`[cook] roots` (Clockout 0039).** A project lists project-relative directories under `[cook] roots`;
+> **`[cook] roots` (an external game's request 0039).** A project lists project-relative directories under `[cook] roots`;
 > `ludion sync` cooks every map their `*.mesh.yaml` files reference into the same store, uncapped, with
 > no `[[import]]` table. A root never overlaps an import `to` (`L0023`); an absent root or a link under
 > one is `L1324`; a map leaving its root is not cooked and warns once (`L1325`). The runtime covers a
@@ -125,7 +125,7 @@ Engine gap map item: "PNG decoded to RGBA8 only; no BC/ASTC/KTX2 compression"; t
    `opaque_basic` and `Medium`; the cooker version constant pins both.
 
 10. **COOKER_VERSION 2: every cooked map carries its source pixels' sRGB mean in the KTX2 key/value
-    block** (the GI voxelizer's albedo, Clockout 0013). Every cooked store is orphaned; `ludion sync`
+    block** (the GI voxelizer's albedo, an external game's request 0013). Every cooked store is orphaned; `ludion sync`
     re-cooks.
 
 ## `ludion sync` changes

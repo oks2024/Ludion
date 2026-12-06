@@ -1,7 +1,7 @@
 # Plan: Display-paced present — a presenter thread, then interpolation between ticks
 
 > Status: **mechanized (2026-11-01)** — every wave shipped, gates green; closes when its owed live checks pass (owed: windowed smoke on both pinned boxes, a 120 Hz Mac trace and look, the iOS M3 stall re-read). 01 presenter module + engine wiring r1898–r1899 (test de-flake r1901); 02 blend r1900, engine blend data r1902; 03 presenter interpolates + `present_interpolation` r1903; 04 particles/bullets by instance key r1904; 05 review fixes r1905. Trigger:
-> Clockout request 0026 (`engine-requests/0026-sim-presentation-boundary-display-paced-present.md`,
+> An external game's request 0026 (`engine-requests/0026-sim-presentation-boundary-display-paced-present.md`,
 > priority *painful*). Code facts read from the tree on 2026-11-01 (file:line pointers are of that
 > date; re-grep before editing).
 
@@ -10,7 +10,7 @@
 A windowed game draws one image per 60 Hz tick, on the sim thread, presented with `AutoNoVsync`.
 On macOS that is `Immediate` (a tear line); on a 60 Hz panel the wall-clock deadline drifts against
 vblank (a doubled or skipped tick every few seconds); on a 120 Hz panel each tick lasts one, two or
-three refreshes, unevenly. Clockout's camera rig moves the whole frame every tick, so every one of
+three refreshes, unevenly. An external game's camera rig moves the whole frame every tick, so every one of
 these shows. On iOS, `AutoNoVsync` resolves to `Fifo` and the sim thread itself waits in
 `nextDrawable` (`Plan/ios-target.md` §Review 3, Risks "Present pacing under Fifo").
 
@@ -153,15 +153,15 @@ these shows. On iOS, `AutoNoVsync` resolves to `Fifo` and the sim thread itself 
     so no presenter exists there; its module doc says so, and a live test pins that a presenter
     leaves the per-frame `WorldHash` sequence unchanged.
 15. **Particles and bullets blend by stable instance key (correspondence).** Clip and skinned poses keep
-    the newer tick because games step them deliberately (Clockout 0027); revisit if a game asks. The pose
+    the newer tick because games step them deliberately (an external game's request 0027); revisit if a game asks. The pose
     table holds stored transforms, so a prefab part's clip offset (like an assembly part's) takes the newer tick.
-16. **Opt-in frame latency 1 (Serious Isaac 0004).** `EngineBuilder::low_latency(true)` sets the window
+16. **Opt-in frame latency 1 (an external game's request 0004).** `EngineBuilder::low_latency(true)` sets the window
     surface's `desired_maximum_frame_latency` to 1 (default 2). Still `Fifo`: no Mailbox, no `FifoRelaxed`.
     This amends decision 4 (owner-approved 2026-11-06). The trace gains an input→present figure (host
     arrival stamp → `TickStamp.input` → first present of the frame), host-side only: never hashed,
     serialized or recorded. It ends at submission, so it cannot see the swapchain queue latency 1
     shortens; the photon capture is owed on the M4.
-17. **Opt-in late latch (Serious Isaac 0004).** `EngineBuilder::late_latch(true)` re-resolves the first-person
+17. **Opt-in late latch (an external game's request 0004).** `EngineBuilder::late_latch(true)` re-resolves the first-person
     camera at present time with mouse counts the packet's tick has not consumed. The cut is one cumulative
     raw-count `f64` total owned by the window host's `HostInput`: it rides each flushed motion event as a host
     stamp into `StampedCommand.motion_total`, the live loop keeps the newest as `TickStamp.motion`, and the
@@ -218,14 +218,14 @@ these shows. On iOS, `AutoNoVsync` resolves to `Fifo` and the sim thread itself 
 
 ## Status
 
-- 01–03 shipped (presenter thread, interpolation). Serious Isaac 0004 added `low_latency` (decision 16, r2144) and
+- 01–03 shipped (presenter thread, interpolation). An external game's request 0004 added `low_latency` (decision 16, r2144) and
   `late_latch` over the `CameraLatch` seam (decision 17, r2145–r2146). The 0026 live checks are owed.
 
 ## Measurements
 
 `low_latency` off vs on, input→present from `LUDION_PRESENT_TRACE=1` (decision 16). *Unpinned, indicative only*
 (the M5, 120 Hz). The figure ends at submission, so expect little movement between off and on. Recipe, one human
-sitting after Serious Isaac 0004 subtask 03:
+sitting after an external game's request 0004 subtask 03:
 
 1. Copy the throwaway probe (a mouse-look system as in `first_person_kick`, `low_latency` read from
    `PROBE_LOW_LATENCY`, `ludion::run`) into `crates/ludion/examples/latency_probe.rs`.

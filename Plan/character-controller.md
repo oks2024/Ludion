@@ -6,11 +6,11 @@
 > the lane constraint (`LaneConstraint`, `ludion docs lane`): a lateral hold to a `kind: path` corridor, and the fifth the
 > track camera rig (`CameraRig`, `ludion-camera`, `ludion docs camera`), proved on the course's behind and side rigs. A first-person game's
 > request added the `first_person` mode (look deltas, pitch clamp, `aim()`) and post-aim kick, roll and FOV channels. `chase` and `follow` are
-> mechanized (Neon Shroud request 0010, W3a: decisions 29–32), as are the collision stage, the framing channel and the chase recenter (W3b: decisions 33–36), and the engine `CameraZone` with the occluder query (W3c: decisions 37–39); the gallery chase scene with `camera_relative` ignoring the framing yaw (W3d: decision 40; `camera-chase` and `camera-chase-driven` are blessed on both pinned machines, the macOS twins at r2455); the course's own chase section shipped in R14 (`run.lrp` and the course goldens re-recorded in its final wave); decision 16 and the vigil migration remain open; `manual` is dropped (decision 12, amended).
+> mechanized (an external game's request 0010, W3a: decisions 29–32), as are the collision stage, the framing channel and the chase recenter (W3b: decisions 33–36), and the engine `CameraZone` with the occluder query (W3c: decisions 37–39); the gallery chase scene with `camera_relative` ignoring the framing yaw (W3d: decision 40; `camera-chase` and `camera-chase-driven` are blessed on both pinned machines, the macOS twins at r2455); the course's own chase section shipped in R14 (`run.lrp` and the course goldens re-recorded in its final wave); decision 16 and the vigil migration remain open; `manual` is dropped (decision 12, amended).
 > Request 0010 closed 2026-11-30 (game repo); its owed items live in the owed ledger.
 > An external game's request 0006 fixed (2026-12-04): parry's GJK error on large cuboids stalled motors on big box floors; the motor's capsule and ball queries against a cuboid are now exact closed-form answers (`motor/capsule_box.rs`), and only a box or convex prop's push cast still clips a cuboid over 16 m half-extent to the query's region.
 > An external game's request 0005, hash-neutral pass (2026-12-04): `move_characters` prepares and reads each support's pose in its parallel chunks, and a solve reuses `refine`'s contact list for a repeated query; results are bit-identical. The crowd bench's 2,000-motor step on the RTX 3090 box fell from 9.42 to 8.51 ms median at 8 threads (27 ms at 1 thread). Provisional budget `budgets/pinned-rtx3090-crowd-motors.toml` (`crowd_move` 17.0 ms); the M4 twin is owed.
-> Neon Shroud request 0006 (2026-11-18): N1 `suspend_character` / `resume_character` / `character_fit` is mechanized (decision 26); N2 postures and N3 carry are mechanized (decisions 27–28).
+> An external game's request 0006 (2026-11-18): N1 `suspend_character` / `resume_character` / `character_fit` is mechanized (decision 26); N2 postures and N3 carry are mechanized (decisions 27–28).
 > W1 holds mesh colliders, `kind: path` with its sampler queries, `PathFollower` (motion readout, wrap
 > teleports, `orient`) and world-space debug draw including the `colliders` category and `axes`. The
 > external platformer's first engine request drove its last additions, and its second shipped sensor
@@ -115,7 +115,7 @@ answer in this plan … decided when a slice asks for one"). The platformer asks
    external platformer's request 0022: `probe_character_ground`, the motor's ground probe at an
    arbitrary feet position, read-only, at walk reach (step-up above, snap below), returning the hit
    and the rest height. A sweep variant (ground all along a segment) is a possible follow-up; trigger:
-   a caller probes more than one point per tick. From Neon Shroud request 0006: `suspend_character`,
+   a caller probes more than one point per tick. From an external game's request 0006: `suspend_character`,
    `resume_character` and `character_fit` (decision 26).
 7. **`move_and_slide` stays, split by domain.** `move_and_slide` serves planar games without a physics
    world (vigil moves hundreds of enemies through it), and the motor serves 3D. Each crate's docs point
@@ -209,7 +209,7 @@ answer in this plan … decided when a slice asks for one"). The platformer asks
       `render.view`), and on the CLI by `render --debug-draw <categories>`.
     - **Why:** a single screenshot then explains itself, and an agent debugging a moveset draws its own
       vectors instead of printing.
-    - **Proposed (Neon Shroud 0005):** more pen primitives and a host-side `nav` category — `Plan/debug-draw.md`.
+    - **Proposed (an external game's request 0005):** more pen primitives and a host-side `nav` category — `Plan/debug-draw.md`.
     - Amended 2026-11-19 (owner): the pen gains `circle`, `arc`, `wedge`, `ring_sector`, `cone`, `frustum_wedge`, and the host-side `nav` (`nav:grid`, `nav:routes`, `nav:flow`) and `perception` categories, see `Plan/debug-draw.md` d4.
 18. **The agent verification surface:**
     - scripted-input scenario tests (a stick and button sequence asserted against a `MoveReport`
@@ -268,9 +268,9 @@ answer in this plan … decided when a slice asks for one"). The platformer asks
     - **Why:** the 500-motor horde spends about twice the physics step in serial casts
       (`Plan/physics.md` "Horde bench"); casts only read `&PhysicsWorld`, so they parallelise without
       touching the sim's single-writer rule.
-    - Shipped under Serious Isaac 0020's conservative clause, not an owner amendment.
+    - Shipped under an external game's request 0020's conservative clause, not an owner amendment.
 
-26. **Suspend and resume** (Neon Shroud request 0006, wave N1; shipped). `suspend_character(world, entity)`
+26. **Suspend and resume** (an external game's request 0006, wave N1; shipped). `suspend_character(world, entity)`
     parks a motor: `CharacterMotorState.suspended` (omitted at `false`, so every existing scene, replay and
     trace is byte-identical) clears the grounded record and gives the motor **no body** at the next write
     pass; every move (`move_character`, `move_character_with`, `move_characters`) and `teleport_character`
@@ -292,7 +292,7 @@ answer in this plan … decided when a slice asks for one"). The platformer asks
       content switches a motor entity or a motor's child, so no hash moves.
     - `resize_character`, `fits_character` and `probe_character_ground` keep working on a suspended motor.
     - Removing `CharacterMotor` is not a suspend: the state and the motor settings are lost.
-27. **Postures** (Neon Shroud request 0006, wave N2; **accepted by the owner 2026-11-19**). A `postures:` map on
+27. **Postures** (an external game's request 0006, wave N2; **accepted by the owner 2026-11-19**). A `postures:` map on
     `CharacterMotor`, each `upright { height, radius? }` or `lying { length, radius, offset }`, with
     per-posture `step_height`, `slope_limit_deg` and `snap_distance`. A lying capsule yaws with facing
     and never pitches. API: `set_character_posture`, `character_fit` with a posture (the `posture`
@@ -331,7 +331,7 @@ answer in this plan … decided when a slice asks for one"). The platformer asks
       shape (no posture, authored height) when it fits at the new spot.
     - Diagnostics: L1294 at posture pointers (names with `/` or `~` refused); `L1540` check-scene for an
       authored undeclared `CharacterMotorState.posture`; `L4170` once per entity at runtime (fallback).
-28. **Carry** (Neon Shroud request 0006, wave N3; mechanized). A `Joint` end may be a `kinematic` body: it is posed
+28. **Carry** (an external game's request 0006, wave N3; mechanized). A `Joint` end may be a `kinematic` body: it is posed
     from its world pose (a kinematic child under a `Parent` included), its pose write is a velocity, so the joint
     drags smoothly, and the zero is captured at formation. The carrier/carried filter is a **carrier-side layer
     swap**, in place for every joint: the ragdoll parts live on a `body` layer permanently (authored, never edited:
@@ -421,7 +421,7 @@ game crate, and the tooling knows `games/*`).
    - the bpy script that emits the course's render and collision meshes and its paths;
    - the run/jump reference controller;
    - a trace, a `.lrp` and a golden blessed on the 3090 (the M4 re-bless is owed).
-5. Docs: the motor topic, and the `move_and_slide` ↔ motor pointers (decision 7).29. **The pivot is sprung, the angles are not** (Neon Shroud request 0010, W3a; mechanized). In `chase` and
+5. Docs: the motor topic, and the `move_and_slide` ↔ motor pointers (decision 7).29. **The pivot is sprung, the angles are not** (an external game's request 0010, W3a; mechanized). In `chase` and
     `follow`, `springs.position_half_life` moves a *pivot* toward the rig focus (look-ahead and the
     vertical anchor are shared with `track`); the eye sits rigidly on a boom from it
     (`Orbit { pivot, yaw, pitch, distance }`). `rotation_half_life` is ignored, as in `first_person`.
@@ -441,7 +441,7 @@ game crate, and the tooling knows `games/*`).
     first person. A spawn facing is `set_look` (its yaw carries; the pitch is reset by the mode's own
     entry rule). The request's "`null` yaw = behind the target's facing" is not built: `RigInput`
     carries no target rotation.
-33. **Collision follows the blend and pulls in at once** (Neon Shroud request 0010, W3b; mechanized).
+33. **Collision follows the blend and pulls in at once** (an external game's request 0010, W3b; mechanized).
     `RigConfig.collision` (off by default; it lives on the config so a zone can swap it) casts a sphere
     from the pivot (the focus, on `track`) to the blended pose's eye. **Why after the blend:** a blend
     out of first person never cuts through the wall the player peered past. A hit pulls the boom in
@@ -465,7 +465,7 @@ game crate, and the tooling knows `games/*`).
     default: after `delay` gameplay seconds with no look, and while the target's horizontal speed is at
     least `min_speed`, the yaw damps (`half_life`) along the shortest arc toward the heading behind the
     motion. A nonzero look restarts the wait.
-37. **Engine camera zones** (Neon Shroud request 0010, W3c; mechanized; the "Engine camera zones" non-goal
+37. **Engine camera zones** (an external game's request 0010, W3c; mechanized; the "Engine camera zones" non-goal
     promoted, accepted by the owner 2026-11-19, item 1). `CameraZone { priority, rig }` sits beside a
     sensor `Collider`. Membership is stateless: each tick, before `step_rig`, a 1 cm sphere overlap at the
     target's origin finds the zones (so a respawn, teleport, restore or load is correct with nothing to
@@ -484,7 +484,7 @@ game crate, and the tooling knows `games/*`).
 39. **The course's gate is renamed `CameraGate`** (0010 W3c). The engine took the name `CameraZone`; the
     course's switch-and-stay component keeps its semantics under the new name. Its hashes moved (component
     names are hashed) and `run.lrp` was re-recorded; no golden moved.
-40. **`camera_relative` maps through the unframed yaw while framing is applied** (Neon Shroud request 0010 item 5,
+40. **`camera_relative` maps through the unframed yaw while framing is applied** (an external game's request 0010 item 5,
     W3d; owner default). While a `chase` or `follow` rig has a nonzero applied framing weight, the stick maps
     through `state.yaw_deg`, not the posed yaw; at weight 0 it is bit-identical to before. `aim()` and
     `yaw_deg()` keep the framed yaw. **Why:** a peek must not turn the stick; the framing offset is a view,
@@ -494,7 +494,7 @@ game crate, and the tooling knows `games/*`).
 
 Items 1, 2 and 5 are mechanized for the track subset (`ludion-camera`, `ludion docs camera`); item 3 as the course's
 behind/side rigs, zones, snap and respawn trauma (`games/character-course`, `tests/camera.rs`); the chase section is the gallery scene (W3d, below).
-W3's remaining work splits (Neon Shroud request 0010): **W3a** `chase`, `follow` and `enter_pitch_deg`
+W3's remaining work splits (an external game's request 0010): **W3a** `chase`, `follow` and `enter_pitch_deg`
 (mechanized, decisions 29–32); **W3b** the collision stage, the framing channel and the chase recenter (mechanized, decisions 33–36); **W3c** the engine
 `CameraZone` and the occluder query (mechanized, decisions 37–39); **W3d** (mechanized; blessed on both pinned machines): `examples/gallery/camera-chase.yaml` with its game half (`common::chase_builder`), CPU proofs (`tests/camera_chase.rs`: a per-tick `WorldHash` trace, 1/2/8-thread identity, snapshot rejoins, the scenario assertions), a driven golden and the `camera_chase` example, plus `camera_relative` unframed (decision 40).
 
@@ -502,7 +502,7 @@ W3's remaining work splits (Neon Shroud request 0010): **W3a** `chase`, `follow`
 
 **W3d bless commands** (paid on both pinned machines), from the repo root: (1) the bare frame-0 golden: `cargo run -p ludion-cli --release -- test --dir examples/gallery --bless --filter camera-chase`; (2) the driven golden: `LUDION_BLESS=1 cargo nextest run -p ludion-testkit --test gallery -E 'test(/camera_chase_driven/)'`; (3) the cross-arch trace: `LUDION_BLESS=1 cargo nextest run -p ludion-testkit --test camera_chase -E 'test(/committed_cross_arch_trace/)'` (the M4 must reproduce it byte-identically).
 
-**Owner rulings (2026-11-19)** (Neon Shroud request 0010):
+**Owner rulings (2026-11-19)** (an external game's request 0010):
 1. Accepted. Promote the non-goal "Engine camera zones" to a decision; the trigger fired.
 2. Accepted. D20: `ludion-camera` stays physics-free behind a `RigCollision` trait that `ludion-engine` implements.
 3. Accepted. D12 gains a framing stage before collision.
@@ -539,7 +539,7 @@ W3's remaining work splits (Neon Shroud request 0010): **W3a** `chase`, `follow`
    `MoveReport` and speed.
 2. The course's `.lrp` and golden re-record if the pose changes them.
 
-### Neon Shroud 0006 — suspend, postures, carry
+### An external game's request 0006 — suspend, postures, carry
 
 - **N1 — suspend and resume** (mechanized; decision 26). `suspend_character`, `resume_character`,
   `character_fit`, `CharacterMotorState.suspended`, the `L1297` exception, the ragdoll switches suspend.

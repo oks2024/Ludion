@@ -52,7 +52,7 @@ possible.
     the five metallic-roughness maps as PNG; factors; emissive factors (a tint bakes into an emissive map);
     multiple nodes and meshes; perspective cameras and point lights.
   - **Refused with `L1202`:** skins, animations, morph targets, `BLEND` alpha, a second UV set, JPEG images, and unknown required extensions. The skin refusal is
-    lifted by `Plan/skeletal-animation.md` W1. *Amended 2026-10-30 (owner approval 2026-10-29, Clockout 0010): `doubleSided` and `MASK` are mapped (`double_sided`, `alpha_mode: mask`), no longer refused.*
+    lifted by `Plan/skeletal-animation.md` W1. *Amended 2026-10-30 (owner approval 2026-10-29, an external game's request 0010): `doubleSided` and `MASK` are mapped (`double_sided`, `alpha_mode: mask`), no longer refused.*
 - **Trap: a material with no factors imports as fully metallic** (the glTF defaults are 1.0).
 - **ComfyUI** (`games/vigil/generation/workflows/`): all four workflows start from images. TRELLIS
   textures only the mesh it generates. No installed node loads an existing mesh.
@@ -282,7 +282,7 @@ engine needs are all in `Plan/skeletal-animation.md`.
   the detector.
 - **Screenshot-heavy loops are expensive.** Images dominate the token count. The log records
   screenshots separately from in-engine sheet renders, so the cost is explainable.
-- **Exporter defaults hit `L1202`.** JPEG sources export as JPEG. *Amended 2026-10-30 (owner approval 2026-10-29, Clockout 0010): the `doubleSided` half is gone; it maps now.* The contract's export settings are the mitigation. The idol brief pays for
+- **Exporter defaults hit `L1202`.** JPEG sources export as JPEG. *Amended 2026-10-30 (owner approval 2026-10-29, an external game's request 0010): the `doubleSided` half is gone; it maps now.* The contract's export settings are the mitigation. The idol brief pays for
   whatever the settings miss.
 - **The thresholds sit above what the other routes cost on the idol.** Sculpt spent ~191 k tokens
   and ComfyUI 142 k, against Blender's 500 k threshold. A Blender idol that passes decision 13 can

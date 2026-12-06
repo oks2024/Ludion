@@ -3,7 +3,7 @@
 > Status: **landed 2026-07-16 — all 5 waves, one commit each (Lore revs 169–173); E3 READY.**
 > Windows `ui-hud` goldens blessed and reviewed at both resolutions; the `goldens/macos/` twins are
 > queued for the next mac session. No amendments beyond the per-OS-goldens fact update (rev 168).
-> Amendment 2026-11-01 (Clockout 0024): `UiRect.fill` covers the whole canvas (decision 2's exception); `L1316`
+> Amendment 2026-11-01 (an external game's request 0024): `UiRect.fill` covers the whole canvas (decision 2's exception); `L1316`
 > warns on an ignored `offset`/`size`; gallery `ui-fill` golden blessed on Windows, macOS twin owed.
 >
 > Originally: authored 2026-07-16, ready to start. This is the wave-level plan for wave **E3** of the

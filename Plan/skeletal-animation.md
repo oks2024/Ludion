@@ -7,9 +7,10 @@
 > zero-weight vertices `L1205`; beyond the plan, a mesh shared by skinned nodes and a node, mesh,
 > camera or light on a joint are `L1202`), `MeshSkin::rest_model_matrices` (W3's spawn pose reuses
 > it), and `check-scene <mesh> --bounds [--json]`'s joint tree. The tube and mannequin fixtures come
-> from the Blender pipeline; the mannequin imports clean. **W1 exit met (2026-09-29):** the external game's goblin v2, exported by
-> `generation/blender/goblin/scripts/v2/skin_export_v2.py` (the external game's repo) with its own blended weights
-> (up to 4 influences), imports clean — 11 joints named after the external game's parts, `check-scene --bounds` OK;
+> from the Blender pipeline; the mannequin imports clean. **W1 exit met (2026-09-29):** the external
+> game's goblin v2, exported by `generation/blender/goblin/scripts/v2/skin_export_v2.py` (the external
+> game's repo) with its own blended weights (up to 4 influences), imports clean — 11 joints named after
+> the external game's parts, `check-scene --bounds` OK;
 > the glb is derived, not committed.
 > **W2 mechanized (2026-09-27):** the GPU bone palette — `MeshVertex` gains `weights`/`bone_indices`
 > (locations 18–19, `max_vertex_attributes` 18→20), `MeshData` carries them plus a per-asset
@@ -42,7 +43,7 @@
 > 8 records automatic anchor derivation as not built. No wire, golden (other than the one new one), or
 > schema-hash change.
 >
-> **Sockets (Clockout 0028, 2026-11-01):** `ParentJoint { joint }` attaches an entity to a joint of its
+> **Sockets (an external game's request 0028, 2026-11-01):** `ParentJoint { joint }` attaches an entity to a joint of its
 > skinned parent. Sim reads compose the joint's rest pose (no hash depends on clip data); `extract` draws
 > the posed joint, and `posed_joint_world` returns it to presentation code (`L0028` from sim). The
 > `character-socket` gallery golden proves three run phases. Deferred, each with its trigger: a `Mat4`
@@ -53,7 +54,7 @@
 > drawn pose (a detach that must keep the drawn pose; the idiom is `posed_joint_world` plus a fresh
 > presentation spawn).
 >
-> **Serious Isaac 0016 (2026-11-09):** `switch_skin_to_ragdoll(world, skin, parts)` turns a live skinned
+> **An external game's request 0016 (2026-11-09):** `switch_skin_to_ragdoll(world, skin, parts)` turns a live skinned
 > mesh into its `SkinBone` ragdoll at the **rest** pose (`$skin` last part; velocity inherited), proven by the
 > `ragdoll-skin-switch` gallery scene (trace, restore, 1/2/8 threads, driven golden). The posed switch is
 > proposed below (§Decisions), not approved.
@@ -63,8 +64,8 @@
 
 ## Trigger
 
-The external game's goblin is eleven rigid bodies (the external game's GDD says "about ten": head, torso, pelvis, and left and right upper arm, lower arm,
-upper leg and lower leg) held by `Joint`s. Every motion comes from physics and joint motors; there
+The external game's goblin is eleven rigid bodies (the external game's GDD says "about ten": head,
+torso, pelvis, and left and right upper arm, lower arm, upper leg and lower leg) held by `Joint`s. Every motion comes from physics and joint motors; there
 are no animation clips. Its look is **one skinned mesh whose bones follow those eleven bodies**. Until
 this plan ships, the parts render as eleven separate meshes. The external game schedules the skinned look at its F7.
 The user moved the goblin mesh to the front of the Blender experiment, so the engine side starts now.
@@ -163,7 +164,7 @@ The user moved the goblin mesh to the front of the Blender experiment, so the en
    choice is a lookup instead of a matrix multiply) is the concrete future win, triggered if a second
    rig needs off-axis hinges.
 
-**Proposed (Serious Isaac 0016, owner approval owed).** The posed switch, ready to build:
+**Proposed (an external game's request 0016, owner approval owed).** The posed switch, ready to build:
 
 - (i) Decision 5 gains a second spawn-pose source: the switch's posed pose. Scene load is unchanged.
 - (ii) The pose is sampled once, in sim, at the switch tick, through the libm sampler
