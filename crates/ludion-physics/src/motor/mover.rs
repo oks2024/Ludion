@@ -17,6 +17,7 @@ use super::component::{
 };
 use super::gather::Gather;
 use super::ignore::motor_partners;
+use super::push::{clip, due_push};
 use super::report::{GroundHit, GroundProbe, MotorError, MoveReport, PlatformCarry, SurfaceHit};
 use super::shape::{InForce, forward, lying_rotation, yaw_of};
 use super::surface::SurfaceVelocity;
@@ -165,7 +166,7 @@ pub fn move_character_with<P: PhysicsPose, R: ParentPose>(
         let solver = Solver::new(&*world, physics, entity, &prepared.checked, prepared.yaw);
         let outcome = solver.solve(
             prepared.feet,
-            displacement,
+            prepared.displacement,
             prepared.was_grounded,
             constraint,
             prepared.carry.as_ref(),
@@ -179,6 +180,7 @@ pub fn move_character_with<P: PhysicsPose, R: ParentPose>(
         prepared.tick,
         outcome,
         platform_now,
+        prepared.push,
     ))
 }
 
@@ -192,6 +194,9 @@ pub(super) struct Prepared {
     pub(super) was_grounded: bool,
     pub(super) carry: Option<CarryPlan>,
     pub(super) tick: u64,
+    /// The push velocity after this tick's decay, when the push was due (first call of the tick);
+    /// `None` leaves the state's push untouched.
+    pub(super) push: Option<[f32; 3]>,
 }
 
 /// Reads and validates a call's inputs and plans its carry, in the order the errors are reported.
@@ -242,6 +247,20 @@ pub(super) fn prepare<P: PhysicsPose, R: ParentPose>(
         .ok_or(MotorError::NoPhysicsWorld)?;
     let tick = physics.last_write_frame.map_or(0, |frame| frame + 1);
     let carry = plan_carry::<P, R>(world, physics, state, tick);
+    let mut displacement = displacement;
+    let mut push = None;
+    if let Some((moved, after)) = due_push(
+        state,
+        &motor,
+        tick,
+        was_grounded,
+        physics.gameplay_dt(world),
+    ) {
+        for axis in 0..3 {
+            displacement[axis] += moved[axis];
+        }
+        push = Some(after);
+    }
     Ok(Prepared {
         feet,
         displacement,
@@ -250,6 +269,7 @@ pub(super) fn prepare<P: PhysicsPose, R: ParentPose>(
         was_grounded,
         carry,
         tick,
+        push,
     })
 }
 
@@ -280,6 +300,7 @@ pub(super) fn apply<P: PhysicsPose>(
     tick: u64,
     mut outcome: Outcome,
     platform_now: Option<PlatformPose>,
+    push: Option<[f32; 3]>,
 ) -> MoveReport {
     let frame = FrameIndex::new(tick);
     outcome.report.posture = world
@@ -297,6 +318,14 @@ pub(super) fn apply<P: PhysicsPose>(
     }
     let ground_entity = outcome.report.ground.filter(|_| outcome.report.grounded);
     let record = |state: &mut CharacterMotorState| {
+        if let Some(velocity) = push {
+            state.push = clip(
+                velocity,
+                &outcome.report.walls,
+                outcome.report.ceiling.as_ref(),
+                outcome.report.grounded,
+            );
+        }
         if outcome.carry_skipped {
             state.carry_tick = Some(tick);
             return;

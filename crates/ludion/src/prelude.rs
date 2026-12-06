@@ -332,14 +332,14 @@ pub use ludion_engine::{
     fits_character, forget, forget_all, lane_error_colour, lane_frame, lane_relative,
     load_assembly, melee_step, move_character, move_character_with, move_characters, nav_distance,
     nav_link_done, nav_path, nav_project, nav_random_point, nav_raycast, nav_reachable, nav_steer,
-    nav_update, orbit_eye, path_follow, path_follower_motion, perception_update, play_layer,
-    play_patterns, play_sound, posed_joint_world, prepare_map, prepare_prefab, prewarm_prefab,
-    probe_character_ground, projectiles_step, reparent, report_diagnostic, report_full_diagnostic,
-    report_stimulus, resize_character, resume_character, revert_prefab, set_character_posture,
-    set_clip_speed, set_layer_params, set_look, snap_rig, spawn_map, spawn_prefab,
-    spawn_projectile, stimuli, suspend_character, switch_skin_to_ragdoll, switch_to_ragdoll,
-    teleport_character, turn_character, unpack_prefab, validate_pattern_docs, volley_hits,
-    world_transform,
+    nav_update, orbit_eye, path_follow, path_follower_motion, pending_push_displacement,
+    perception_update, play_layer, play_patterns, play_sound, posed_joint_world, prepare_map,
+    prepare_prefab, prewarm_prefab, probe_character_ground, projectiles_step, push_character,
+    reparent, report_diagnostic, report_full_diagnostic, report_stimulus, resize_character,
+    resume_character, revert_prefab, set_character_posture, set_clip_speed, set_layer_params,
+    set_look, snap_rig, spawn_map, spawn_prefab, spawn_projectile, stimuli, suspend_character,
+    switch_skin_to_ragdoll, switch_to_ragdoll, teleport_character, turn_character, unpack_prefab,
+    validate_pattern_docs, volley_hits, world_transform,
 };
 pub use ludion_engine::{AnimEdge, AnimGate, AnimGraph, AnimGraphState, AnimState};
 pub use ludion_engine::{RootMotion, root_motion_delta};

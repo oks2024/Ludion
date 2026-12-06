@@ -2567,6 +2567,16 @@
         "additionalProperties": {
           "$ref": "#/$defs/Posture"
         }
+      },
+      "push_drag": {
+        "description": "How fast a pushed velocity decays in the air and on the ground, in 1/s (default `3`; finite,\n`>= 0`).",
+        "type": "number",
+        "format": "float"
+      },
+      "push_friction": {
+        "description": "The extra deceleration a grounded push feels along the floor, in m/s² (default `8`; finite,\n`>= 0`).",
+        "type": "number",
+        "format": "float"
       }
     },
     "$defs": {
@@ -2751,6 +2761,16 @@
       "suspended": {
         "description": "Parked by `suspend_character`: no body, no moves; `resume_character` brings it back.",
         "type": "boolean"
+      },
+      "push": {
+        "description": "The knockback velocity left to play out, in m/s, world space. Added to by `push_character`,\ndecayed and clipped by the motor's first move of each tick.",
+        "type": "array",
+        "items": {
+          "type": "number",
+          "format": "float"
+        },
+        "minItems": 3,
+        "maxItems": 3
       }
     },
     "$defs": {

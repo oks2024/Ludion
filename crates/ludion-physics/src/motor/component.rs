@@ -54,6 +54,25 @@ pub struct CharacterMotor {
     /// is omitted from the saved text. Names are identifiers: non-empty, no `/` or `~`.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub postures: BTreeMap<String, Posture>,
+    /// How fast a pushed velocity decays in the air and on the ground, in 1/s (default `3`; finite,
+    /// `>= 0`).
+    #[serde(skip_serializing_if = "is_default_push_drag")]
+    pub push_drag: f32,
+    /// The extra deceleration a grounded push feels along the floor, in m/s² (default `8`; finite,
+    /// `>= 0`).
+    #[serde(skip_serializing_if = "is_default_push_friction")]
+    pub push_friction: f32,
+}
+
+const DEFAULT_PUSH_DRAG: f32 = 3.0;
+const DEFAULT_PUSH_FRICTION: f32 = 8.0;
+
+fn is_default_push_drag(value: &f32) -> bool {
+    value.to_bits() == DEFAULT_PUSH_DRAG.to_bits()
+}
+
+fn is_default_push_friction(value: &f32) -> bool {
+    value.to_bits() == DEFAULT_PUSH_FRICTION.to_bits()
 }
 
 /// One named posture of a [`CharacterMotor`]: a shape, and tunables that replace the motor's while
@@ -124,6 +143,8 @@ impl Default for CharacterMotor {
             layer: None,
             max_slides: 4,
             postures: BTreeMap::new(),
+            push_drag: DEFAULT_PUSH_DRAG,
+            push_friction: DEFAULT_PUSH_FRICTION,
         }
     }
 }
@@ -187,6 +208,14 @@ pub struct CharacterMotorState {
     /// Parked by `suspend_character`: no body, no moves; `resume_character` brings it back.
     #[serde(skip_serializing_if = "is_false")]
     pub suspended: bool,
+    /// The knockback velocity left to play out, in m/s, world space. Added to by `push_character`,
+    /// decayed and clipped by the motor's first move of each tick.
+    #[serde(skip_serializing_if = "is_zero_vec")]
+    pub push: [f32; 3],
+}
+
+fn is_zero_vec(value: &[f32; 3]) -> bool {
+    *value == [0.0; 3]
 }
 
 fn is_false(value: &bool) -> bool {
@@ -445,6 +474,24 @@ fn check_tunables(motor: &CharacterMotor) -> Result<(), (&'static str, String)> 
             format!("`max_slides` is {}; it must be in 1..=16", motor.max_slides),
         ));
     }
+    if !non_negative(motor.push_drag) {
+        return Err((
+            "/push_drag",
+            format!(
+                "`push_drag` is {}; it must be finite and >= 0",
+                motor.push_drag
+            ),
+        ));
+    }
+    if !non_negative(motor.push_friction) {
+        return Err((
+            "/push_friction",
+            format!(
+                "`push_friction` is {}; it must be finite and >= 0",
+                motor.push_friction
+            ),
+        ));
+    }
     Ok(())
 }
 
@@ -493,7 +540,8 @@ pub(crate) fn check_in_force(force: &InForce) -> Result<(), (&'static str, Strin
 impl SemanticValidate for CharacterMotor {
     /// Rejects the first out-of-range field (`L1294`) at its pointer: lengths finite and positive,
     /// `snap_distance` finite and non-negative, `skin_width` finite and positive, `slope_limit_deg`
-    /// in `(0, 90)`, `step_height < height`, `height >= 2 * radius`, `max_slides` in `1..=16`; then every posture's
+    /// in `(0, 90)`, `step_height < height`, `height >= 2 * radius`, `max_slides` in `1..=16`,
+    /// `push_drag` and `push_friction` finite and non-negative; then every posture's
     /// effective motor the same way, at the posture's own pointer. JSON
     /// Schema reaches none of the cross-field rules. A value that does not deserialize is left to the schema.
     fn validate_semantics(value: &Value) -> Vec<Diagnostic> {
@@ -516,7 +564,8 @@ pub(crate) fn motor_invalid(reason: &str, pointer: &str) -> Diagnostic {
         .with_path(pointer.to_string())
         .with_help(
             "keep every length finite and positive, `slope_limit_deg` inside (0, 90), \
-             `step_height` below `height`, `height` at least `2 * radius`, and `max_slides` in 1..=16",
+             `step_height` below `height`, `height` at least `2 * radius`, `max_slides` in 1..=16, \
+             and the push tunables >= 0",
         )
 }
 
@@ -536,6 +585,23 @@ mod tests {
     fn defaults_validate_clean() {
         assert!(CharacterMotor::validate_semantics(&json!({})).is_empty());
         assert!(check(&CharacterMotor::default()).is_ok());
+    }
+
+    #[test]
+    fn a_non_finite_push_tunable_is_refused_at_its_pointer() {
+        for (drag, friction, pointer) in [
+            (f32::NAN, 8.0, "/push_drag"),
+            (f32::INFINITY, 8.0, "/push_drag"),
+            (3.0, f32::NAN, "/push_friction"),
+            (3.0, -f32::INFINITY, "/push_friction"),
+        ] {
+            let motor = CharacterMotor {
+                push_drag: drag,
+                push_friction: friction,
+                ..CharacterMotor::default()
+            };
+            assert_eq!(check(&motor).unwrap_err().0, pointer);
+        }
     }
 
     #[test]
@@ -568,6 +634,8 @@ mod tests {
             ("skin_width", json!(0.0), "/skin_width"),
             ("max_slides", json!(0), "/max_slides"),
             ("max_slides", json!(17), "/max_slides"),
+            ("push_drag", json!(-1.0), "/push_drag"),
+            ("push_friction", json!(-0.5), "/push_friction"),
         ] {
             let found = codes_at(json!({ field: value }));
             assert_eq!(

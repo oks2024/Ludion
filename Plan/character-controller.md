@@ -8,6 +8,7 @@
 > request added the `first_person` mode (look deltas, pitch clamp, `aim()`) and post-aim kick, roll and FOV channels. `chase` and `follow` are
 > mechanized (an external game's request 0010, W3a: decisions 29–32), as are the collision stage, the framing channel and the chase recenter (W3b: decisions 33–36), and the engine `CameraZone` with the occluder query (W3c: decisions 37–39); the gallery chase scene with `camera_relative` ignoring the framing yaw (W3d: decision 40; `camera-chase` and `camera-chase-driven` are blessed on both pinned machines, the macOS twins at r2455); the course's own chase section shipped in R14 (`run.lrp` and the course goldens re-recorded in its final wave); decision 16 and the vigil migration remain open; `manual` is dropped (decision 12, amended).
 > Request 0010 closed 2026-11-30 (game repo); its owed items live in the owed ledger.
+> An external game's request 0015 (2026-12-06): motor pushes (`push_character`, `push_drag`/`push_friction`, closed-form decay, wall clipping; batch equals single), decision 2 amended by the owner; `ludion docs motor-push`.
 > An external game's request 0006 fixed (2026-12-04): parry's GJK error on large cuboids stalled motors on big box floors; the motor's capsule and ball queries against a cuboid are now exact closed-form answers (`motor/capsule_box.rs`), and only a box or convex prop's push cast still clips a cuboid over 16 m half-extent to the query's region.
 > An external game's request 0005, hash-neutral pass (2026-12-04): `move_characters` prepares and reads each support's pose in its parallel chunks, and a solve reuses `refine`'s contact list for a repeated query; results are bit-identical. The crowd bench's 2,000-motor step on the RTX 3090 box fell from 9.42 to 8.51 ms median at 8 threads (27 ms at 1 thread). Provisional budget `budgets/pinned-rtx3090-crowd-motors.toml` (`crowd_move` 17.0 ms); the M4 twin is owed.
 > An external game's request 0006 (2026-11-18): N1 `suspend_character` / `resume_character` / `character_fit` is mechanized (decision 26); N2 postures and N3 carry are mechanized (decisions 27–28).
@@ -74,6 +75,11 @@ answer in this plan … decided when a slice asks for one"). The platformer asks
    - The platformer's v1 moveset is run, variable-height jump, fall and land, spin, and slide with
      slide-jump. It is written in the game crate once the GDD exists, and its feel details are
      settled there.
+   - **Amended 2026-12-06 (owner):** an external impulse on the motor is engine work:
+     `push_character`, a decaying push velocity on `CharacterMotorState` with
+     `push_drag`/`push_friction` on `CharacterMotor`, applied on the motor's first move call of a tick
+     (`ludion docs motor-push`; an external game's request 0015). Buffering and the moveset stay
+     game-side (the saved-presses recipe, `ludion docs input`).
    - **Why:** the same line as animation-clips decision 4. Enemies and other games reuse the motor. A
      data-configured moveset drifts toward scripting-by-config.
 3. **Our own motor over `shape_cast`, not rapier's `KinematicCharacterController`.** **Why:** a
@@ -89,7 +95,8 @@ answer in this plan … decided when a slice asks for one"). The platformer asks
      delta applied.
    - `MoveReport.lane: Option<LaneReport>` describes a call held to a lane; the signature is unchanged
      and the lane eases on the gameplay `dt` from `PhysicsWorld::gameplay_dt`.
-   - Gravity and velocity are the moveset's, not the motor's.
+   - Gravity and velocity are the moveset's, not the motor's (an external push excepted: decision 2's
+     amendment).
    - **Why:** the moveset needs the report in the same tick (landed means switch state). A function
      keeps ordering in game Rust, the `move_and_slide` and `crossfade` idiom (decision 25 adds a batch).
 5. **The character is a kinematic capsule body in rapier.** The motor excludes itself from its own
@@ -573,7 +580,8 @@ collapsed.
 - **Motor modes beyond ground and air** (swimming, ladders, ledge grab, wall jump); the `lying` posture
   is a shape, shipped additive, owner review owed. **Trigger:** a GDD
   asks. New modes extend `MoveReport`.
-- **Dynamic bodies pushing the character.** **Trigger:** a moveset needs knockback from physics.
+- **Rigid bodies pushing the character** (game-set pushes ship: decision 2's amendment).
+  **Trigger:** a moveset needs knockback from physics contacts rather than game code.
 - **Tilting platforms** (pitch and roll riding). **Trigger:** a level needs one.
 - **More rig variants:** a framing dead zone, a static look-at rig, a guide-plus-camera track.
   **Trigger:** a level or game the shipped modes plus `manual` can't serve without repetition.

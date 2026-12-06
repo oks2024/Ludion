@@ -134,6 +134,7 @@ pub fn move_characters<P: PhysicsPose, R: ParentPose>(
                 slot.prepared.tick,
                 outcome,
                 platform_now,
+                slot.prepared.push,
             ));
         }
     }

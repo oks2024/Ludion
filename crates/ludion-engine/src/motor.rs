@@ -10,6 +10,8 @@ use ludion_physics::{
     motor_capsule_segment, motor_in_force,
 };
 
+pub use ludion_physics::{pending_push_displacement, push_character};
+
 use crate::components::Transform;
 use crate::debug_draw::debug_draw;
 use crate::hierarchy::TransformHierarchy;
@@ -34,6 +36,16 @@ pub const MOTOR_CARRY: [f32; 4] = [0.2, 0.3, 1.0, 1.0];
 pub const MOTOR_PROBE: [f32; 4] = [0.8, 0.8, 0.8, 1.0];
 /// Length of the drawn surface normals, in metres.
 const NORMAL_LENGTH: f32 = 0.25;
+
+/// The push displacement the capsule drawing adds; zero without a `DebugDraw` resource, where
+/// nothing is drawn.
+fn push_for_draw(world: &World, entity: EntityId) -> [f32; 3] {
+    if world.resource::<crate::debug_draw::DebugDraw>().is_none() {
+        return [0.0; 3];
+    }
+    pending_push_displacement(world, entity)
+}
+
 const CEILING_CROSS: f32 = 0.05;
 
 /// Moves `entity`'s feet by `displacement` through the physics world; see
@@ -83,13 +95,20 @@ pub fn move_character_with(
         .ok()
         .flatten()
         .is_some_and(|state| state.grounded);
+    let pending = push_for_draw(world, entity);
     let report = ludion_physics::move_character_with::<Transform, TransformHierarchy>(
         world,
         entity,
         displacement,
         constraint,
     )?;
-    draw(world, entity, was_grounded, displacement, &report);
+    draw(
+        world,
+        entity,
+        was_grounded,
+        add(displacement, pending),
+        &report,
+    );
     Ok(report)
 }
 
@@ -148,12 +167,22 @@ pub fn move_characters(
             sub.push((entity, displacement));
         }
     }
+    let pending: Vec<[f32; 3]> = index
+        .iter()
+        .map(|&i| push_for_draw(world, moves[i].0))
+        .collect();
     let mut results = vec![Err(MotorError::NoPhysicsWorld); sub.len()];
     ludion_physics::move_characters::<Transform, TransformHierarchy>(world, &sub, &mut results);
-    for (slot, result) in index.into_iter().zip(results) {
+    for ((slot, result), pending) in index.into_iter().zip(results).zip(pending) {
         if let Ok(report) = &result {
             let (entity, displacement) = moves[slot];
-            draw(world, entity, grounded[slot], displacement, report);
+            draw(
+                world,
+                entity,
+                grounded[slot],
+                add(displacement, pending),
+                report,
+            );
         }
         out[slot] = result;
     }
@@ -386,6 +415,11 @@ pub(crate) fn suspend_motor_of(world: &mut World, entity: EntityId) {
     }
 }
 
+/// `a + b`, axis by axis.
+fn add(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+
 /// Draws one call's `motor` primitives. `was_grounded` is the state before the call: the probe's
 /// reach is decided by it.
 fn draw(
@@ -514,6 +548,14 @@ entities:
         let _ = move_character(world, hero, [0.0, -0.1, 0.0]);
     }
 
+    fn fall_and_launch(world: &mut World, ctx: &SystemCtx) {
+        let hero = hero(world);
+        if ctx.frame.as_u64() >= 29 {
+            let _ = push_character(world, hero, [0.0, 10.0, 0.0]);
+        }
+        let _ = move_character(world, hero, [0.0, -0.1, 0.0]);
+    }
+
     fn into_wall(world: &mut World, _ctx: &SystemCtx) {
         let hero = hero(world);
         let _ = move_character(world, hero, [0.05, -0.1, 0.0]);
@@ -578,6 +620,18 @@ entities:
         let probe = of(&drawn, MOTOR_PROBE);
         assert_eq!(probe.len(), 1);
         assert!((length(probe[0]) - 0.26).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_grounded_motor_pushed_upward_draws_the_airborne_probe_not_the_snap_probe() {
+        let drawn = drawn("launched", &scene(0.0, ""), fall_and_launch, 30);
+        let probe = of(&drawn, MOTOR_PROBE);
+        assert_eq!(probe.len(), 1);
+        assert!(
+            (length(probe[0]) - 0.02).abs() < 1e-6,
+            "the probe is {} m long",
+            length(probe[0])
+        );
     }
 
     #[test]

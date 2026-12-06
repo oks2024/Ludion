@@ -311,8 +311,9 @@ pub use model_sheet::{
 pub use motor::{
     MOTOR_AIRBORNE, MOTOR_CARRY, MOTOR_CEILING, MOTOR_GROUND_NORMAL, MOTOR_GROUNDED, MOTOR_PROBE,
     MOTOR_STUCK, MOTOR_WALL, character_fit, character_fit_ignoring, fits_character, move_character,
-    move_character_with, move_characters, probe_character_ground, resize_character,
-    resume_character, set_character_posture, suspend_character, teleport_character, turn_character,
+    move_character_with, move_characters, pending_push_displacement, probe_character_ground,
+    push_character, resize_character, resume_character, set_character_posture, suspend_character,
+    teleport_character, turn_character,
 };
 pub use nav::{
     Nav, NavClass, NavConfig, NavPath, PathRequest, nav_distance, nav_link_done, nav_path,

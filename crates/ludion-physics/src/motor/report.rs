@@ -199,6 +199,15 @@ pub enum MotorError {
     NoPhysicsWorld,
     /// The displacement has a non-finite component.
     NonFiniteDisplacement([f32; 3]),
+    /// A push velocity has a NaN or infinite component.
+    NonFinitePush([f32; 3]),
+    /// The push the call would sum to is faster than `MAX_PUSH_SPEED` (or overflows).
+    PushTooFast {
+        /// The entity pushed.
+        entity: EntityId,
+        /// The speed the sum would have, m/s.
+        speed: f32,
+    },
     /// The motor's fields are out of range (`L1294` at document time).
     InvalidMotor {
         /// The entity carrying the motor.
@@ -262,6 +271,15 @@ impl fmt::Display for MotorError {
             MotorError::NonFiniteDisplacement(displacement) => {
                 write!(f, "the displacement {displacement:?} is not finite")
             }
+            MotorError::NonFinitePush(push) => {
+                write!(f, "the push velocity {push:?} is not finite")
+            }
+            MotorError::PushTooFast { entity, speed } => write!(
+                f,
+                "the push on {entity:?} would reach {speed} m/s, above the {} m/s cap; \
+                 push velocities are m/s (a km/h or cm/s value is a units slip)",
+                super::push::MAX_PUSH_SPEED
+            ),
             MotorError::InvalidMotor { entity, reason } => {
                 write!(f, "the CharacterMotor on {entity:?} is invalid: {reason}")
             }

@@ -201,12 +201,13 @@ pub use ludion_spatial::{NoParent, ParentPose};
 pub use meshes::{ColliderMeshes, MeshLoader, TriangleMesh};
 pub use motor::{
     CharacterMotor, CharacterMotorState, GroundHit, GroundProbe, IgnoreCollisions, LaneEnd,
-    LaneFrame, LaneReport, MotorError, MoveConstraint, MoveReport, PlatformCarry, PlatformPose,
-    Posture, PostureReport, PostureShape, ResizeReport, ResumeReport, SurfaceHit, SurfaceVelocity,
-    TurnReport, character_fit, character_fit_ignoring, fits_character, ground_probe_reach,
-    height_in_force, motor_capsule_segment, motor_in_force, move_character, move_character_with,
-    move_characters, probe_character_ground, resize_character, resume_character,
-    set_character_posture, suspend_character, teleport_character, turn_character,
+    LaneFrame, LaneReport, MAX_PUSH_SPEED, MotorError, MoveConstraint, MoveReport, PlatformCarry,
+    PlatformPose, Posture, PostureReport, PostureShape, ResizeReport, ResumeReport, SurfaceHit,
+    SurfaceVelocity, TurnReport, character_fit, character_fit_ignoring, fits_character,
+    ground_probe_reach, height_in_force, motor_capsule_segment, motor_in_force, move_character,
+    move_character_with, move_characters, pending_push_displacement, probe_character_ground,
+    push_character, resize_character, resume_character, set_character_posture, suspend_character,
+    teleport_character, turn_character,
 };
 pub use pose::PhysicsPose;
 pub use queries::{PointHit, QueryFilter, QueryHit, ShapeQueries};

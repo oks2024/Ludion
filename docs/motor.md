@@ -6,7 +6,7 @@ description: The 3D character motor — CharacterMotor capsule, move_character, 
 
 **Scope:** a walking, jumping or crouching 3D character against a physics world: the `CharacterMotor` capsule, `move_character`, the `MoveReport` it returns, platform carry and conveyors, resize and teleport, the `motor` debug draw. Holding a motor to a path corridor is `ludion docs lane`. The 2D tier's `move_and_slide` is `ludion docs collision`; the bodies the motor walks on and pushes are `ludion docs physics`; trigger volumes are `ludion docs physics-sensors`; paths a platform follows are `ludion docs path`.
 
-The motor moves the character; the **moveset owns gravity, velocity and jump** — pass `move_character` the displacement you want this tick and read the report.
+The motor moves the character; the **moveset owns gravity, its own velocity and jump; an external push is the motor's** (`ludion docs motor-push`) — pass `move_character` the displacement you want this tick and read the report.
 
 ## The loop
 
@@ -50,7 +50,7 @@ The defaults are human scale; a 1 m platformer character overrides the first fiv
 
 **`stepped` is the per-tick climb.** A slow walk spreads one step over two or three ticks, each reporting its share; a moveset summing climbs must sum across ticks. It is `Some` only when the feet actually rose that tick.
 
-**Props.** A free (dynamic) prop is pushed by the capsule; a pinned prop blocks like a wall; nothing pushes the character. `move_character_with(…, Some(&mut constraint))` takes a `MoveConstraint` whose `project(feet, step)` reshapes every applied horizontal displacement, the platform carry included (a lane, a rail, a plane lock); it may also return a capped `correction`, swept along its own axis and reported through `corrected`. Vertical motion and depenetration are never shaped.
+**Props.** A free (dynamic) prop is pushed by the capsule; a pinned prop blocks like a wall; a rigid body never pushes the character; a game pushes it with `push_character` (`ludion docs motor-push`). `move_character_with(…, Some(&mut constraint))` takes a `MoveConstraint` whose `project(feet, step)` reshapes every applied horizontal displacement, the platform carry included (a lane, a rail, a plane lock); it may also return a capped `correction`, swept along its own axis and reported through `corrected`. Vertical motion and depenetration are never shaped.
 
 ### Platform carry
 
@@ -155,6 +155,10 @@ physics:
 - **Gotchas:** a carrying motor passes through every `body`-layer part, including other bodies; snapping the anchor with `teleport_kinematic` jerks the body (a velocity-free snap, the joint then yanks).
 - Proof: `crates/ludion-physics/tests/carry_anchor.rs`, `crates/ludion-engine/tests/body_carry.rs`.
 
+## Pushes
+
+Knockback is `push_character`, a decaying push velocity the motor plays out on its first move call of a tick: `ludion docs motor-push`.
+
 ## Freshness
 
 Casts and overlaps see the last completed physics step. A press or wall coming at the character is seen one tick late: one tick of overlap, then depenetration, and `stuck` up to a tick late; the platform carry is the explicit exception. Queries skip sensors by default, so the motor never stands on, or reports, a trigger volume (`ludion docs physics-sensors`). The motor's own capsule and the layers its `layer` ignores (`ludion docs collision-layers`) are excluded from its casts.
@@ -184,7 +188,7 @@ Category `motor` (`DebugCategories::parse("motor")`), drawn only by `ludion_engi
 
 | code | raised when |
 | --- | --- |
-| L1294 | a `CharacterMotor` field is out of range (check-scene, and at runtime for a motor built in Rust) |
+| L1294 | a `CharacterMotor` field is out of range (the push tunables too; check-scene, and at runtime for a motor built in Rust) |
 | L1295 | a `CharacterMotor` and a `Collider` share an entity (check-scene, runtime) |
 | L1296 | a `CharacterMotor` in a scene with no `physics:` block — its capsule is never built (check-scene, once at runtime) |
 | L1297 | a `CharacterMotor` entity has a `Parent`; it writes world-space feet (check-scene, once at runtime); a suspended motor is exempt |
@@ -194,7 +198,7 @@ Category `motor` (`DebugCategories::parse("motor")`), drawn only by `ludion_engi
 | L4170 | the same at run time (once per entity); the motor runs its base shape |
 | L1186 | the motor's `layer` is not declared in `physics.layers` |
 
-`MotorError` (`NoMotor`, `NoPose`, `NoPhysicsWorld`, `NonFiniteDisplacement`, `InvalidMotor`, `InvalidHeight`, `NonFiniteTeleport`, `NonFiniteFeet`, `Suspended`, `NotSuspended`, `Parented`, `UnknownPosture`) are `Err` returns with a message, not codes. `ludion explain L1294` prints the fix.
+`MotorError` (`NoMotor`, `NoPose`, `NoPhysicsWorld`, `NonFiniteDisplacement`, `InvalidMotor`, `InvalidHeight`, `NonFiniteTeleport`, `NonFiniteFeet`, `Suspended`, `NotSuspended`, `Parented`, `UnknownPosture`, `NonFinitePush`, `PushTooFast`) are `Err` returns with a message, not codes. `ludion explain L1294` prints the fix.
 
 ## Gotchas
 
@@ -209,6 +213,6 @@ Category `motor` (`DebugCategories::parse("motor")`), drawn only by `ludion_engi
 ## Next
 
 - `ludion docs physics` — the bodies the motor pushes; `ludion docs physics-sensors` — triggers
-- `ludion docs lane` — a path corridor for the motor; `ludion docs collision` — the 2D `move_and_slide`; `ludion docs path` — moving platforms
+- `ludion docs motor-push` — knockback; `ludion docs lane` — a path corridor for the motor; `ludion docs collision` — the 2D `move_and_slide`; `ludion docs path` — moving platforms
 - `ludion docs debug-draw`, `ludion docs verify-loop` — seeing and tracing a move
 - `ludion docs nav` — walkability grid, shared flow fields and `NavAgent` steering (feeds the motor).

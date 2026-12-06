@@ -47,6 +47,7 @@ pub fn suspend_character(world: &mut World, entity: EntityId) -> Result<(), Moto
         state.ground = None;
         state.platform = None;
         state.carry_tick = None;
+        state.push = [0.0; 3];
     };
     if let Ok(Some(state)) = world.get_mut::<CharacterMotorState>(entity) {
         park(state);

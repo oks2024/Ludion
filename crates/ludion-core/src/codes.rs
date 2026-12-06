@@ -1798,8 +1798,9 @@ pub mod code {
 
     /// `L1294` — a `CharacterMotor` field is out of range: a length is not finite and positive, the
     /// slope limit is outside (0, 90), the step is not below the height, the capsule is shorter than
-    /// two radii, or `max_slides` is outside 1..=16. Raised by the component's validator and, for a
-    /// motor built in Rust, by `ludion-physics` at runtime.
+    /// two radii, `max_slides` is outside 1..=16, or a push tunable is negative or non-finite.
+    /// Raised by the component's validator and, for a motor built in Rust, by `ludion-physics` at
+    /// runtime.
     pub const CHARACTER_MOTOR_INVALID: DiagnosticCode = DiagnosticCode::new("L1294");
 
     /// `L1295` — an entity carries both a `CharacterMotor` and a `Collider`. The motor owns its
