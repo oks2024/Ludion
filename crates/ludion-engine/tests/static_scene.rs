@@ -261,6 +261,72 @@ fn reparenting_a_static_under_a_dynamic_entity_rejects_it() {
 }
 
 #[test]
+fn a_static_under_a_viewmodel_is_held_by_no_one() {
+    let rig = "  - name: cam
+    components:
+      Transform: {}
+      Camera: {}
+      CameraRig:
+        target:
+          index: 1
+          generation: 0
+        rig:
+          mode:
+            first_person: {}
+  - name: hero
+    components:
+      Transform: {}
+  - name: gunroot
+    components:
+      Transform: {}
+      Static: {}
+      Viewmodel: {}
+  - name: gun
+    components:
+      Parent:
+        index: 2
+        generation: 0
+      Transform: {}
+      Static: {}
+      Mesh:
+        shape: cube
+";
+    let mut engine = Engine::builder()
+        .project_root(gallery())
+        .build()
+        .expect("boots");
+    engine
+        .load_inline_scene(&format!("format: 1\nseed: 1\nentities:\n{rig}"))
+        .expect("the scene loads");
+    let recorder = Recorder::default();
+    engine.set_extract_observer(Some(Box::new(recorder.clone())));
+    let mut kept = None;
+    for _ in 0..3 {
+        kept = Some(extract(&mut engine).0);
+    }
+    engine.set_static_scene(false);
+    let rebuilt = extract(&mut engine).0;
+    let kept = kept.expect("extracted");
+    assert!(
+        recorder
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|c| c.statics_held == 0),
+        "the child is never held"
+    );
+    assert!(!reported(&engine, code::STATIC_INELIGIBLE).is_empty());
+    assert_eq!(kept, rebuilt, "the kept static scene equals a rebuild");
+    let gun = kept
+        .meshes
+        .iter()
+        .find(|m| m.viewmodel)
+        .expect("the gun draws as a viewmodel");
+    assert!(!gun.cast_shadows && !gun.rain_occluder);
+}
+
+#[test]
 fn an_ineligible_static_reports_l1341_and_draws_dynamically() {
     let sprite = "  - name: flag
     components:

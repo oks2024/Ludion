@@ -11027,7 +11027,8 @@ path cannot hold: a skinned `asset`, an `assembly`, `assembly_part` or `characte
 `SpotLight`, `DirectionalLight`, `GroundMarker`, `Volley`, `PatternPlayer`. The message names the
 reason. The entity still draws, on the dynamic path. An entity that is posed every frame, by its
 prefab root's `Animation` or under an ancestor carrying `ParentJoint` or `SkinBone`, is ineligible
-too; the prefab case is detected only at runtime. A `Static` with no renderable is a transform
+too; the prefab case is detected only at runtime. An entity under a `Static` ancestor that carries a
+`Viewmodel` is ineligible as well. A `Static` with no renderable is a transform
 group: it is never reported and lets its `Static` children stay static.
 
 Fix: remove `Static` from the entity, or remove what makes it ineligible.",

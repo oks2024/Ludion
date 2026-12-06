@@ -30,6 +30,11 @@ pub enum StaticIneligible {
         /// What poses it: `ParentJoint`, `SkinBone`, or `Animation` on a prefab root.
         by: &'static str,
     },
+    /// A `Parent` ancestor carries a `Viewmodel`, which flags its whole subtree.
+    UnderViewmodel {
+        /// The `Parent` ancestor that carries it.
+        ancestor: String,
+    },
 }
 
 impl StaticIneligible {
@@ -53,6 +58,9 @@ impl StaticIneligible {
                     }
                     None => format!("it is posed every frame by {source}"),
                 }
+            }
+            StaticIneligible::UnderViewmodel { ancestor } => {
+                format!("its `Parent` ancestor {ancestor} carries a `Viewmodel`")
             }
         }
     }
@@ -270,6 +278,9 @@ pub fn scene_static_diagnostics(project_root: &Path, scene: &Scene) -> Vec<Diagn
             .is_none()
             .then(|| posed_ancestor(scene, index))
             .flatten();
+        let under_viewmodel = (ineligible.is_none() && posed.is_none())
+            .then(|| viewmodel_ancestor(scene, index))
+            .flatten();
         if let Some(reason) = ineligible {
             diagnostics.push(ineligible_diagnostic("this entity", &reason).with_path(at.clone()));
         } else if let Some((ancestor, by)) = posed {
@@ -278,6 +289,10 @@ pub fn scene_static_diagnostics(project_root: &Path, scene: &Scene) -> Vec<Diagn
                 ancestor: Some(named),
                 by,
             };
+            diagnostics.push(ineligible_diagnostic("this entity", &reason).with_path(at.clone()));
+        } else if let Some(ancestor) = under_viewmodel {
+            let named = crate::skin_bone::named(&scene.entities[ancestor], ancestor);
+            let reason = StaticIneligible::UnderViewmodel { ancestor: named };
             diagnostics.push(ineligible_diagnostic("this entity", &reason).with_path(at.clone()));
         }
         if let Some(ancestor) = non_static_ancestor(scene, index) {
@@ -302,6 +317,25 @@ fn posed_ancestor(scene: &Scene, index: usize) -> Option<(usize, &'static str)> 
         }
         if let Some(by) = pose_source(&has, false) {
             return Some((parent, by));
+        }
+        current = parent;
+    }
+    None
+}
+
+/// The nearest `Static` `Parent` ancestor of entity `index` that carries a `Viewmodel`; the walk
+/// stops at the first non-`Static` ancestor (the `L1342` case).
+fn viewmodel_ancestor(scene: &Scene, index: usize) -> Option<usize> {
+    let mut current = index;
+    for _ in 0..scene.entities.len() {
+        let parent = parent_index(scene, current)?;
+        let entity = scene.entities.get(parent)?;
+        let has = |name: &str| entity.components.iter().any(|(n, _)| n == name);
+        if !has("Static") {
+            return None;
+        }
+        if has("Viewmodel") {
+            return Some(parent);
         }
         current = parent;
     }
@@ -433,6 +467,21 @@ mod tests {
         let codes: Vec<_> = diagnostics.iter().map(|d| d.code.as_str()).collect();
         assert_eq!(codes, ["L1341", "L1341"], "{diagnostics:?}");
         assert!(diagnostics[1].message.contains("ParentJoint"));
+    }
+
+    #[test]
+    fn a_static_under_a_viewmodel_is_l1341_naming_it() {
+        let text = "  - components:\n      Static: {}\n      Viewmodel: {}\n  \
+                    - components:\n      Static: {}\n      Mesh:\n        shape: cube\n      \
+                    Parent:\n        index: 0\n        generation: 0\n";
+        let diagnostics = scene_static_diagnostics(&std::env::temp_dir(), &scene(text));
+        let codes: Vec<_> = diagnostics.iter().map(|d| d.code.as_str()).collect();
+        assert_eq!(codes, ["L1341", "L1341"], "{diagnostics:?}");
+        assert!(diagnostics[1].message.contains("Viewmodel"));
+        assert_eq!(
+            diagnostics[1].path.as_deref(),
+            Some("/entities/1/components/Static")
+        );
     }
 
     fn id(index: u32) -> EntityId {

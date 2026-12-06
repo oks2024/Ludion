@@ -510,6 +510,12 @@ fn classify(frame: &mut Frame<'_>, inherit: &mut MeshInherit, id: EntityId) -> C
             let ancestor = parent.to_string();
             return rejected(key, parent_diagnostic(&subject, &ancestor), "static-parent");
         }
+        if world.has::<crate::components::Viewmodel>(parent) {
+            let reason = StaticIneligible::UnderViewmodel {
+                ancestor: parent.to_string(),
+            };
+            return rejected(key, ineligible_diagnostic(&subject, &reason), "static");
+        }
         let ancestor_has = |name: &str| match name {
             "ParentJoint" => world.has::<ParentJoint>(parent),
             "SkinBone" => world.has::<SkinBone>(parent),
