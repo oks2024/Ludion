@@ -1,10 +1,28 @@
 # Plan: the crowd frame's cost — findings and ranked fixes
 
-> Status: **findings recorded 2026-12-04; fixes started 2026-12-05.** Shipped so far: parallel
-> goal-route planning in `nav_steer` with a reused per-worker A\* scratch (ranked fix 1); a restore
-> or checkpoint that adopts the departing coarse layer when the grid is unchanged (formation
-> follow-up 3); and the partial chokepoint update wired into `Coarse::update`, with the span-sector
-> index derived from the chokepoints' own keys (formation follow-up 1). An external game's request (the
+> Status: **findings recorded 2026-12-04; fixes D1–D4 shipped and re-measured 2026-12-05**
+> ("After D1–D4"). Shipped:
+> - D1: prepare split into phases, an opt-in in-loop GPU span and queue latency, per-frame upload
+>   buffers reused on main frames (ranked fixes 3 and 4).
+> - D2: a per-extract mesh loader memo (fix 5, meshes), the integer-exact about-face solver
+>   (formation follow-up 2), the partial chokepoint update.
+> - D3: parallel goal-route planning with a pooled A\* scratch (fix 1), restore adopting the coarse
+>   layer (follow-up 3), the partial chokepoint update wired with the span-sector index (follow-up 1).
+> - D4: the path-identical window A\* cut, P12, the mid-span goal-move lock fix and P17 (provisional)
+>   (follow-ups 5 and 6, `plan_p99` below).
+>
+> Owed: `plan_p99` (1.5 ms limit, ~1.7 measured) with the portal-directed heuristic as its top
+> option; the M4 twin of this measurement; a 3090 rerun with the GPU at working clocks (this one sat
+> at P8 throughout, so its render rows are pessimistic); skin palette sharing, pending the owner's
+> word on the look; the cull phase's suspects (Open); a quiet-box formation rerun after a red
+> 8-thread-only step run between quiet-box checks, with file sync and an indexer running and CPU
+> load up to 91% ("After D1–D4"): if it recurs, profile a scheduling outlier on the 8-thread path or
+> give the gate headroom; the limit is not changed here.
+>
+> Request 0007's acceptance (99% of frames within 16.7 ms on both pinned machines) is not met:
+> serial 0%, overlapped 98.3–98.7% on the 3090, the M4 not measured.
+>
+> An external game's request (the
 > 2,000-soldier crowd frame misses 60 fps on the pinned RTX 3090) asked the engine to explain the
 > rest of the frame. The measurement it needed shipped first:
 > - the whole-frame loop's tick is split into its systems plus a before, between and after
@@ -34,7 +52,7 @@
   correlation come from the same bench's `profile_engine` report. That report also hashes the world
   every tick (about 10.7 ms) and extracts a second time, so only its per-system columns are used.
 
-## Headline (p50 / p99 ms; run 1 | run 2)
+## Headline at C1 (p50 / p99 ms; run 1 | run 2)
 
 | row | run 1 | run 2 |
 |---|---|---|
@@ -56,6 +74,73 @@
 
 Verdict fail on both runs (0% of serial frames within 16.7 ms). 7 of 1,500 marchers stalled in each
 run. The crowd-motors budget passed.
+
+## After D1–D4 (p50 / p99 ms; run 1 | run 2)
+
+Same bench and settings, Lore 2613 (plus `formation_bench`'s lap count), 2026-12-05. Box state for
+both runs (label: *quiet-P8*): CPU load 3–8% before each run, no cargo or rustc running; GPU at P8
+(210–315 MHz), 7–11% busy, 1.55 GB of VRAM in use, the image generator not resident. The GPU stayed
+at P8 for the whole of both runs (110 of 110 samples, 210–240 MHz). CPU rows compare with C1's;
+render and GPU rows do not (C1 ran at P5).
+
+| row | run 1 | run 2 |
+|---|---|---|
+| serial (gated) | 21.23 / 28.02 | 21.05 / 28.45 |
+| overlapped | 13.01 / 18.21 (98.7% within 16.7) | 12.93 / 19.01 (98.3%) |
+| tick | 11.09 / 15.23 | 11.03 / 14.26 |
+| ↳ crowd_move (motors) | 6.44 / 9.52 | 6.42 / 9.16 |
+| ↳ nav_steer | 1.84 / 2.27 | 1.82 / 2.13 |
+| ↳ physics_write + physics_step | 0.87 + 0.58 | 0.85 + 0.58 |
+| ↳ nav_update, crowd_fight, spatial3d_rebuild | 0.36, 0.39, 0.23 | 0.37, 0.38, 0.22 |
+| ↳ unattributed (before / between / after) | 0.35 / 0.49 (0.003 / 0.001 / 0.35) | 0.33 / 0.48 |
+| extract | 1.91 / 2.15 | 1.91 / 2.17 |
+| render | 8.15 / 12.71 | 8.14 / 12.60 |
+| ↳ prepare (CPU) | 2.77 / 2.97 | 2.76 / 3.01 |
+| ↳ ↳ palette, cull, batch | 1.13, 1.10, 0.38 | 1.13, 1.10, 0.38 |
+| ↳ encode + queue submit | 0.14 + 0.28 | 0.14 + 0.27 |
+| ↳ wait (GPU) | 4.94 / 9.52 | 4.93 / 9.41 |
+| ↳ ↳ GPU span (in the loop) | 4.08 / 8.22 | 4.08 / 8.22 |
+| ↳ ↳ queue latency | 0.87 / 2.50 | 0.86 / 2.41 |
+| ↳ other | 0.003 | 0.003 |
+
+- **Serial still fails** (0% within 16.7 ms): its median is about 21 ms, of which tick 11.1, extract
+  1.9 and render 8.1. At P8 the GPU span alone is 4.1 ms, so most of the render rise over C1 is the
+  idle clock, not code.
+- **Request 0007's acceptance (99% of frames within 16.7 ms on both pinned machines) is not met:**
+  serial 0%, overlapped 98.3–98.7% on the 3090, the M4 not measured. Overlapped was 62% at C1;
+  its p99 (18.2–19.0) is still over. The path-and-steer burst is gone (`nav_steer` p99 7.1 → 2.2).
+- **What dominates now:** the motors (`crowd_move` 6.4 p50, 9.2–9.5 p99, request 0005), which set
+  the tick's tail and so the overlapped p99; then render prepare (2.8 ms CPU) and the GPU wait.
+
+### Formation bench, decision 18 (before → after)
+
+`formation_bench` at the same tree, three runs one at a time, the steady march at 1 thread (one
+lap) and 8 threads (11 laps). GPU state before each run: run 1 P5 (1,035 MHz, 44% busy, just after
+a crowd run), run 2 P8 (255 MHz, 10%), run 3 P8 (210 MHz, 9%). CPU load was 6% and 3% before runs 1 and 2; before run 3
+it was not sampled. The table gives runs 1 and 3; run 2 is the red run below. "Before" is the last record in this file before
+D2–D4.
+
+| limit | value | before | after (run 1 / run 3) |
+|---|---|---|---|
+| coarse build, direct | 250 ms | not recorded | 183.8 / 185.7 |
+| coarse heap | 16 MB | not recorded | 9.4 / 9.4 |
+| group plan own-cost p99 (owed) | 1.5 ms | 1.784 / 1.740 | 1.758 / 1.719 |
+| step + formation, median of lap medians | 1 ms | 1.034–1.061 (5 laps, red) | 0.969 / 0.963 (11 laps) |
+| largest route | 16 KB | not recorded | 0.77 / 0.77 |
+
+Other rows: 256-slot about-face solve 13.9 → 6.27 / 6.24 ms; blocker close / reopen `nav_update`
+61 / 46 → 40.9 / 23.9 and 45.3 / 24.5 ms; restore `nav_update` with groups 544 → 382 / 375 ms.
+
+- Runs 1 and 3 pass the step limit with about 3.5% headroom; their lap medians spread 0.94–1.05 ms.
+- **Run 2 failed the step limit: 1.591 ms** (lap medians 1.55–1.66). Only the 8-thread columns
+  moved: `nav_group_step` p50 0.58 → 0.89, `formation_step` 0.40 → 0.70, `nav_steer` 1.46 → 1.79 ms
+  against run 1. The 1-thread steady sum was unchanged (p50 1.074 against 1.078 ms), as were the
+  slot solves, the coarse build and the blocker rows, and all eleven 8-thread laps rose together.
+  That points to a sustained interferer holding cores (file sync and an indexer were running; CPU
+  load sampled during run 3 peaked at 91%), but it was not caught in the act. More laps do not
+  shield the gate from an interferer that lasts the whole steady march.
+- **Owed (owner):** rerun on a quiet box. If the 8-thread-only rise recurs, either the 8-thread path
+  has a scheduling outlier to profile, or the gate needs headroom. The limit is unchanged.
 
 ## Findings
 
@@ -85,17 +170,23 @@ run. The crowd-motors budget passed.
      outside any phase.
    - Skin samples all 2,000 palettes every frame (about 23,000 joints), with none reused or shared,
      because each soldier's clip phase differs.
-4. **Render is CPU prepare plus a GPU wait several times the GPU frame span.**
+4. **Render is CPU prepare plus a GPU wait.** At C1 the wait was several times the GPU frame span
+   (measured in a separate loop); D1's in-loop span accounts for all of it but about 0.9 ms.
    - Prepare (graph build, schedule, `prepare_frame`: per-frame buffers, bone palette, light
      clusters, cache resolves) is 2.7 ms of CPU.
    - Encode and submit are about 0.45 ms together.
    - The wait after submit is 2.35 ms p50 and 4.25 ms p99. The passes' own timestamp span is
      0.74–0.83 ms.
-   - The difference (about 1.6 ms) is queue latency the passes do not cover. Candidate causes, none
-     tested:
-     - the GPU sits at idle clocks (P5) because the serial loop leaves it idle most of each frame;
-     - the other resident GPU user time-slices the queue;
-     - upload copies execute before the first pass.
+   - Prepare's phases (D1), ranked: `palette` > `cull` > `batch` (1.13, 1.10, 0.38 ms after D1);
+     graph, lights and the rest are under 0.2 ms together. The ranking holds at any P-state.
+   - The GPU span, now timed inside the loop on alternate frames, and the wait both swing several-fold
+     with the GPU's P-state, which moves P5 ↔ P8 between runs on this box with a resident GPU user
+     (span 4.1 ms at P8). Prepare's CPU time moves with it too (4.27 ms at P8 before D1's trim).
+     **Compare render rows only at an equal recorded P-state.**
+   - Queue latency (wait less GPU span) is about 0.9 ms p50, 2.4–2.5 ms p99.
+   - Per-frame upload buffers are reused on main frames only. Derived frames (views rendered inside
+     a frame) keep fresh buffers: reusing them would write a buffer before the main frame that
+     reads it is submitted.
    - The earlier render p50 of about 3.5 ms (Lore 2566) came from the bench's previous clock. That
      clock used its own `Renderer` and `extract_present_scene`. Lore 2568 replaced it with
      `profile_whole_frame` (the engine's renderer, `extract_render_scene`). Render numbers across
@@ -141,7 +232,8 @@ formations and group-movement work (`Plan/formations-and-group-movement.md`), wh
      20 groups of 100.
 2. **Motors (`crowd_move`, 6.6 ms p50).** The largest single cost; request 0005 owns it. Listed for
    rank only.
-3. **Split `prepare_frame`, then trim it.**
+3. **Split `prepare_frame`, then trim it.** **Shipped (D1).** Prepare p50 4.27 → 2.77 ms at P8;
+   the cull phase did not move (suspects below, under Open). The rest is the pre-fix record.
    - First a non-fencing CPU seam in the renderer. `FrameObserver` fences per phase and would distort
      the clock, and `ludion-renderer` may not read a clock, so the observer must own it.
    - Then reuse the per-frame buffers (bone palette, instance and cluster buffers) instead of
@@ -152,7 +244,9 @@ formations and group-movement work (`Plan/formations-and-group-movement.md`), wh
      `crates/ludion-engine/src/profile.rs`.
    - Determinism: none on the sim. Goldens must stay byte-identical.
    - No lane B collision.
-4. **Explain the GPU wait.**
+4. **Explain the GPU wait.** **Shipped as a measurement fix (D1):** the in-loop GPU span and queue
+   latency are their own columns, and the bench records the P-state (finding 4). No engine fix
+   was taken. The rest is the pre-fix record.
    - Time the GPU frame span inside the whole-frame loop (a timestamp ring on `render_frame`, as the
      2565 clock did) and record the P-state per run.
    - Then decide between a measurement fix (report queue latency separately) and an engine fix
@@ -338,6 +432,9 @@ constants are unchanged.
 
 - Which count decides, serial or overlapped, is the game's choice (request open question).
 - The M4 twin of this measurement is owed (pinned macOS box).
+- The cull phase (1.10 ms) did not move with the buffer reuse. Suspects, unmeasured:
+  `instance_bounds`'s skinned `world_box` (a `hypot` per joint; changing it risks goldens through
+  the sun-cascade fit) and the `cull_item` build.
 - The remaining callers that plan with a fresh whole-grid scratch: `nav_path`, `nav_distance`,
   `nav_reachable`, and member rejoins through `plan()`.
 - Group plans still run serially; planning them in parallel needs a per-worker coarse scratch.

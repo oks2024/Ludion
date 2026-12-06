@@ -4,11 +4,11 @@
 //! It measures the coarse layer (built directly at the default thread count and at 1 thread, and as
 //! paid in-engine at load and at restore, as the `nav_update` difference between the army's world and
 //! a grid-only twin; heap bytes), the group plan cost (one plan a tick under a goal swapper, split
-//! into river crossings and same-bank plans), the
-//! steady per-tick cost of `nav_group_step`, `formation_step` and `nav_steer` at 1 thread and the
-//! default count (there in `STEP_LAPS` laps), the window searches of the sampled plans, the slot
-//! solve at 100 and 256 members, a chokepoint recompute after a blocker
-//! change, the span corridor's size and the largest hashed route.
+//! into river crossings and same-bank plans), the steady per-tick cost of `nav_group_step`,
+//! `formation_step` and `nav_steer` at 1 thread and the default count (there in `STEP_LAPS` laps,
+//! the step limit gating the median of their medians), the window searches of the sampled plans,
+//! the slot solve at 100 and 256 members, a chokepoint recompute after a blocker change, the span
+//! corridor's size and the largest hashed route.
 //!
 //! Decision 18's limits are inline asserted sub-budgets (release only). The plan limit gates the
 //! plan's own cost: a planning tick's `nav_group_step` lap less the no-plan ticks' p50 (the anchor
@@ -70,8 +70,10 @@ const SCHEMA_VERSION: u32 = 3;
 const WARMUP: usize = 120;
 const MEASURED: usize = 600;
 /// Back-to-back laps of `MEASURED` ticks at the default thread count; the step limit gates the
-/// median of their medians, so one noisy lap cannot flip it.
-const STEP_LAPS: usize = 5;
+/// median of their medians, so one noisy lap cannot flip it. Lap medians spread about ±3% within a
+/// run on the pinned 3090; 11 laps hold the median's standard error near 1%, where 5 left it near
+/// 1.5%.
+const STEP_LAPS: usize = 11;
 /// Fresh engines per in-engine coarse measurement.
 const LOAD_RUNS: usize = 3;
 const DIRECT_RUNS: usize = 5;
