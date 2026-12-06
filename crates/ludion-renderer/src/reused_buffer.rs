@@ -39,20 +39,7 @@ impl ReusedBuffer {
         fill: impl FnOnce(wgpu::WriteOnly<'_, [u8]>),
     ) -> wgpu::Buffer {
         let size = len.max(16);
-        let mut slot = self.slot.borrow_mut();
-        let buffer = match slot.as_ref() {
-            Some(held) if held.size() >= size => held.clone(),
-            _ => {
-                let grown = device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some(self.label),
-                    size: size.next_power_of_two().max(256),
-                    usage: self.usage,
-                    mapped_at_creation: false,
-                });
-                *slot = Some(grown.clone());
-                grown
-            }
-        };
+        let buffer = self.held(device, size);
         let mut view = queue
             .write_buffer_with(
                 &buffer,
@@ -67,6 +54,53 @@ impl ReusedBuffer {
         }
         drop(view);
         buffer
+    }
+
+    /// Writes only the given `(offset, bytes)` spans of `0..len` and returns a handle to the buffer,
+    /// grown by the same rule as [`write`](Self::write). Every other byte of `0..len` is **left as it
+    /// was**: the caller guarantees a GPU copy covers each before any pass reads it. Offsets and span
+    /// lengths must be multiples of 4; a `len` of 0 writes 16 zero bytes like `write`.
+    pub(crate) fn write_spans<'a>(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        len: u64,
+        spans: impl IntoIterator<Item = (u64, &'a [u8])>,
+    ) -> wgpu::Buffer {
+        let buffer = self.held(device, len.max(16));
+        if len == 0 {
+            queue.write_buffer(&buffer, 0, &[0; 16]);
+            return buffer;
+        }
+        for (offset, bytes) in spans {
+            debug_assert!(
+                offset % 4 == 0 && bytes.len() % 4 == 0,
+                "a span is 4-byte aligned"
+            );
+            debug_assert!(offset + bytes.len() as u64 <= len, "a span lies inside len");
+            if !bytes.is_empty() {
+                queue.write_buffer(&buffer, offset, bytes);
+            }
+        }
+        buffer
+    }
+
+    /// The held buffer if it fits `size` bytes, else a larger replacement.
+    fn held(&self, device: &wgpu::Device, size: u64) -> wgpu::Buffer {
+        let mut slot = self.slot.borrow_mut();
+        match slot.as_ref() {
+            Some(held) if held.size() >= size => held.clone(),
+            _ => {
+                let grown = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some(self.label),
+                    size: size.next_power_of_two().max(256),
+                    usage: self.usage,
+                    mapped_at_creation: false,
+                });
+                *slot = Some(grown.clone());
+                grown
+            }
+        }
     }
 }
 
@@ -149,5 +183,34 @@ mod tests {
         });
         assert_eq!(empty, larger);
         assert_eq!(read_back(device, queue, &empty, 16), vec![0; 16]);
+    }
+
+    /// `write_spans` replaces only its spans; every other byte keeps the earlier write.
+    #[test]
+    fn needs_gpu_write_spans_leaves_the_bytes_outside_its_spans_untouched() {
+        let r = match Renderer::new() {
+            Ok(r) => r,
+            Err(d) if ludion_core::require_gpu::is_no_adapter(std::slice::from_ref(&d)) => {
+                eprintln!("SKIPPED the write_spans test: no GPU adapter");
+                return;
+            }
+            Err(d) => panic!("renderer init failed: {d:?}"),
+        };
+        let (device, queue) = (r.gpu().device(), r.gpu().queue());
+        let reused = ReusedBuffer::new("reused buffer spans", wgpu::BufferUsages::COPY_SRC);
+        let old = pattern(400, 1);
+        reused.write(device, queue, 400, |mut view| view.copy_from_slice(&old));
+
+        let (a, b) = (pattern(40, 9), pattern(16, 5));
+        let buffer = reused.write_spans(
+            device,
+            queue,
+            400,
+            [(8u64, a.as_slice()), (200, b.as_slice()), (300, &[][..])],
+        );
+        let mut expected = old;
+        expected[8..48].copy_from_slice(&a);
+        expected[200..216].copy_from_slice(&b);
+        assert_eq!(read_back(device, queue, &buffer, 400), expected);
     }
 }

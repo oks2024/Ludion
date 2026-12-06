@@ -292,13 +292,19 @@ fn needs_gpu_a_non_caster_roof_does_not_occlude() {
 #[test]
 fn rain_casts_are_empty_when_every_instance_occludes() {
     let mut meshes = vec![slab(Vec3::ZERO, 1.0, [0.3; 3]); 3];
-    assert!(caster_flags(&meshes, |m| m.rain_occluder).is_empty());
+    assert!(caster_flags(&meshes, false, 0, |m| m.rain_occluder).is_empty());
     meshes[1].rain_occluder = false;
     assert_eq!(
-        caster_flags(&meshes, |m| m.rain_occluder),
+        caster_flags(&meshes, false, 0, |m| m.rain_occluder),
         [true, false, true]
     );
-    assert!(caster_flags(&meshes, |m| m.cast_shadows).is_empty());
+    assert!(caster_flags(&meshes, false, 0, |m| m.cast_shadows).is_empty());
+    // A static prefix that fails the flag forces the per-mesh list without a scan of it.
+    meshes[0].rain_occluder = false;
+    assert_eq!(
+        caster_flags(&meshes, true, 1, |m| m.rain_occluder),
+        [false, false, true]
+    );
 }
 
 /// `RainOccluder: {}` on a roof that casts no shadow makes it occlude: with 60 m of roof overhead

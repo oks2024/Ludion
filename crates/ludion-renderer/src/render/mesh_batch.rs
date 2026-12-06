@@ -357,8 +357,10 @@ pub(super) fn build_mesh_batch(
             asset_slot[i] = place(&a.draw);
         }
     }
-    // Every slot is written: a static run's lead with zeros (its GPU copy lands over them), then the
-    // dynamic raws after it. Draws are packed back to back, so this covers the whole range.
+    // Every slot is written. Without a reused buffer or held statics, a static run's lead is zeroed
+    // (its GPU copy lands over it) and the dynamic raws follow. On a main frame with statics held,
+    // only the dynamic raws are written: each static lead gets its GPU copy, draws are packed back
+    // to back, and the spans and leads together cover the whole range.
     let fill = |mut view: wgpu::WriteOnly<'_, [u8]>| {
         let stride = std::mem::size_of::<MeshInstanceRaw>();
         let mut write = |draw: &Pending, first: u32| {
@@ -378,6 +380,28 @@ pub(super) fn build_mesh_batch(
     };
     let len = u64::from(total) * std::mem::size_of::<MeshInstanceRaw>() as u64;
     let instances = (total > 0).then(|| match reuse {
+        Some(reused) if statics.is_some() => {
+            let stride = std::mem::size_of::<MeshInstanceRaw>() as u64;
+            let spans = prims
+                .iter()
+                .zip(&prim_slot)
+                .map(|(p, &(first, _))| (&p.draw, first))
+                .chain(
+                    assets
+                        .iter()
+                        .zip(&asset_slot)
+                        .map(|(a, &(first, _))| (&a.draw, first)),
+                )
+                .filter(|(draw, _)| !draw.raws.is_empty())
+                .map(|(draw, first)| {
+                    let lead = draw.statics.map_or(0, |s| s.count);
+                    (
+                        u64::from(first + lead) * stride,
+                        bytemuck::cast_slice::<_, u8>(&draw.raws),
+                    )
+                });
+            reused.write_spans(device, queue, len, spans)
+        }
         Some(reused) => reused.write(device, queue, len, fill),
         None => {
             let buffer = device.create_buffer(&wgpu::BufferDescriptor {

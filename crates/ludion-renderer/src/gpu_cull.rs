@@ -309,8 +309,10 @@ pub(crate) fn world_cull(
     let total: u32 = buckets.iter().map(|b| b.count).sum();
     let item_bytes = std::mem::size_of::<CullItem>();
     let (mut dynamic, mut dynamic_casters) = (0u32, 0u32);
-    // Every item slot is written: a bucket's static lead with zeros (its GPU copy lands over them),
-    // then its dynamic items. Buckets are packed back to back from 0, so this covers `0..total`.
+    // Every item slot is written. Without a reused buffer or held statics, a bucket's static lead is
+    // zeroed (its GPU copy lands over it) and its dynamic items follow. On a main frame with statics
+    // held, only the dynamic items are written: each static lead gets its GPU copy, and buckets are
+    // packed back to back from 0, so the spans and leads together cover `0..total`.
     let mut fill = |mut mapped: wgpu::WriteOnly<'_, [u8]>| {
         for (b, bucket) in buckets.iter().enumerate() {
             let lead = bucket.statics.map_or(0, |s| s.count) as usize;
@@ -336,6 +338,37 @@ pub(crate) fn world_cull(
     };
     let len = u64::from(total) * item_bytes as u64;
     let items_buf = match reuse {
+        Some(reused) if static_items.is_some() => {
+            let mut items: Vec<CullItem> = Vec::new();
+            let mut spans: Vec<(u64, std::ops::Range<usize>)> = Vec::new();
+            for (b, bucket) in buckets.iter().enumerate() {
+                let lead = bucket.statics.map_or(0, |s| s.count) as usize;
+                let from = items.len();
+                for &src in &bucket.sources[lead..] {
+                    let src = src as usize;
+                    let item = cull_item(
+                        &meshes[src],
+                        b as u32,
+                        bounds[src - static_count],
+                        lod_radii[src - static_count],
+                    );
+                    dynamic += 1;
+                    dynamic_casters += u32::from(item.casts != 0);
+                    items.push(item);
+                }
+                if items.len() > from {
+                    spans.push((
+                        (bucket.first as usize + lead) as u64 * item_bytes as u64,
+                        from..items.len(),
+                    ));
+                }
+            }
+            let bytes: &[u8] = bytemuck::cast_slice(&items);
+            let spans = spans
+                .into_iter()
+                .map(|(at, r)| (at, &bytes[r.start * item_bytes..r.end * item_bytes]));
+            reused.write_spans(device, queue, len, spans)
+        }
         Some(reused) => reused.write(device, queue, len, fill),
         None => {
             let buffer = device.create_buffer(&wgpu::BufferDescriptor {

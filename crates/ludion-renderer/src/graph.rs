@@ -783,18 +783,32 @@ impl CullShape {
 /// asset and its twin, each unmirrored and mirrored), and an instance per world mesh; its levels are 1
 /// plus the longest LOD chain among the world instances drawn. `None` without a world mesh.
 fn cull_shape(scene: &RenderScene, shadow_views: usize) -> Option<CullShape> {
-    let world = scene.meshes.iter().filter(|m| !m.viewmodel).count();
-    let chain = scene
-        .meshes
-        .iter()
-        .filter(|m| !m.viewmodel)
-        .filter_map(|m| match m.shape {
-            crate::scene::MeshShape::Asset(i) => scene.mesh_assets.get(i),
-            _ => None,
-        })
-        .map(|asset| asset.lods.len())
-        .max()
-        .unwrap_or(0);
+    let chain_of = |meshes: &[crate::scene::MeshInstance]| {
+        meshes
+            .iter()
+            .filter(|m| !m.viewmodel)
+            .filter_map(|m| match m.shape {
+                crate::scene::MeshShape::Asset(i) => scene.mesh_assets.get(i),
+                _ => None,
+            })
+            .map(|asset| asset.lods.len())
+            .max()
+            .unwrap_or(0)
+    };
+    // The static prefix is never a viewmodel and is summarised in `StaticRange`; only the tail is walked.
+    let tail = &scene.meshes[scene.statics.count..];
+    let world = scene.statics.count + tail.iter().filter(|m| !m.viewmodel).count();
+    let chain = scene.statics.lod_chain.max(chain_of(tail));
+    debug_assert_eq!(
+        world,
+        scene.meshes.iter().filter(|m| !m.viewmodel).count(),
+        "the static summary matches a full scan"
+    );
+    debug_assert_eq!(
+        chain,
+        chain_of(&scene.meshes),
+        "the static summary matches a full scan"
+    );
     let shape = CullShape::for_counts(
         world,
         2 * (3 + scene.mesh_assets.len()),
@@ -1177,7 +1191,18 @@ impl PostChain {
                 || !scene.blended.is_empty()
                 || scene.rain.is_some(),
             fog: scene.post.is_some_and(|post| post.fog_density > 0.0),
-            mesh_medium: medium && scene.meshes.iter().any(|m| m.medium < 1.0),
+            mesh_medium: medium && {
+                let thin = scene.statics.some_thin_medium
+                    || scene.meshes[scene.statics.count..]
+                        .iter()
+                        .any(|m| m.medium < 1.0);
+                debug_assert_eq!(
+                    thin,
+                    scene.meshes.iter().any(|m| m.medium < 1.0),
+                    "the static summary matches a full scan"
+                );
+                thin
+            },
             transparent_medium: medium
                 && (scene.sprites.iter().any(|s| s.medium < 1.0)
                     || scene

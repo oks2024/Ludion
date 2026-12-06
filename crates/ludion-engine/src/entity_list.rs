@@ -137,22 +137,58 @@ impl EntityList {
         types: &[TypeId],
         except: &[EntityId],
     ) -> Vec<(usize, EntityId)> {
-        let mut slots: Vec<u32> = types
+        // Each column's slots ascend, so the union is a linear merge, and the list's ids ascend, so
+        // one forward cursor resolves every slot.
+        let slots = types
             .iter()
-            .flat_map(|&type_id| world.entity_indices_with(type_id))
-            .collect();
-        slots.sort_unstable();
-        slots.dedup();
+            .map(|&type_id| world.entity_indices_with(type_id).collect::<Vec<u32>>())
+            .filter(|column| !column.is_empty())
+            .reduce(|a, b| merge_ascending(&a, &b))
+            .unwrap_or_default();
         let mut skip = except.iter().peekable();
         let mut out = Vec::with_capacity(slots.len());
-        for (position, id) in slots.into_iter().filter_map(|slot| self.resolve(slot)) {
+        let mut cursor = 0;
+        for slot in slots {
+            while self.ids.get(cursor).is_some_and(|id| id.index() < slot) {
+                cursor += 1;
+            }
+            let Some(&id) = self.ids.get(cursor).filter(|id| id.index() == slot) else {
+                continue;
+            };
             while skip.next_if(|&&held| held < id).is_some() {}
             if skip.peek() != Some(&&id) {
-                out.push((position, id));
+                out.push((cursor, id));
             }
         }
         out
     }
+}
+
+/// The ascending union of two ascending slot lists, each slot once.
+fn merge_ascending(a: &[u32], b: &[u32]) -> Vec<u32> {
+    let mut out = Vec::with_capacity(a.len() + b.len());
+    let (mut i, mut j) = (0, 0);
+    while i < a.len() && j < b.len() {
+        let next = match a[i].cmp(&b[j]) {
+            std::cmp::Ordering::Less => {
+                i += 1;
+                a[i - 1]
+            }
+            std::cmp::Ordering::Greater => {
+                j += 1;
+                b[j - 1]
+            }
+            std::cmp::Ordering::Equal => {
+                i += 1;
+                j += 1;
+                a[i - 1]
+            }
+        };
+        out.push(next);
+    }
+    out.extend_from_slice(&a[i..]);
+    out.extend_from_slice(&b[j..]);
+    out
 }
 
 impl Deref for EntityList {

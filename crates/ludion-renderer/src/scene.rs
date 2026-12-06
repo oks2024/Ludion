@@ -1785,6 +1785,14 @@ pub struct StaticRange {
     pub assets: usize,
     /// Content hash of the static instances and their assets; `0` with no statics.
     pub key: u64,
+    /// Some `cast_shadows` is `false` among the static instances.
+    pub some_not_casting: bool,
+    /// Some `rain_occluder` is `false` among the static instances.
+    pub some_not_rain_occluding: bool,
+    /// Some `medium` is below 1 among the static instances.
+    pub some_thin_medium: bool,
+    /// The longest LOD chain of any asset a static instance draws; `0` with none.
+    pub lod_chain: usize,
 }
 
 impl StaticRange {
@@ -1795,6 +1803,11 @@ impl StaticRange {
             return StaticRange::default();
         }
         let mut bytes = Vec::with_capacity(instances.len() * 224 + assets.len() * 8);
+        let mut range = StaticRange {
+            count: instances.len(),
+            assets: assets.len(),
+            ..StaticRange::default()
+        };
         for instance in instances {
             // Full destructure: a new `MeshInstance` field fails to compile here until it is keyed.
             let MeshInstance {
@@ -1818,11 +1831,17 @@ impl StaticRange {
                 medium,
                 porosity,
             } = instance;
+            range.some_not_casting |= !cast_shadows;
+            range.some_not_rain_occluding |= !rain_occluder;
+            range.some_thin_medium |= *medium < 1.0;
             match shape {
                 MeshShape::Cube => bytes.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0, 0]),
                 MeshShape::Plane => bytes.extend_from_slice(&[1, 0, 0, 0, 0, 0, 0, 0, 0]),
                 MeshShape::Sphere => bytes.extend_from_slice(&[2, 0, 0, 0, 0, 0, 0, 0, 0]),
                 MeshShape::Asset(index) => {
+                    if let Some(asset) = assets.get(*index) {
+                        range.lod_chain = range.lod_chain.max(asset.lods.len());
+                    }
                     bytes.push(3);
                     bytes.extend_from_slice(&(*index as u64).to_le_bytes());
                 }
@@ -1851,11 +1870,8 @@ impl StaticRange {
         for asset in assets {
             bytes.extend_from_slice(&asset.hash.to_le_bytes());
         }
-        StaticRange {
-            count: instances.len(),
-            assets: assets.len(),
-            key: ludion_assets::content_hash(&bytes),
-        }
+        range.key = ludion_assets::content_hash(&bytes);
+        range
     }
 }
 
@@ -2355,6 +2371,92 @@ mod tests {
         for (n, v) in variants.into_iter().enumerate() {
             assert_ne!(key(v), key(base), "variant {n} did not move the key");
         }
+    }
+
+    fn bare_mesh(lods: Vec<MeshLod>) -> Arc<MeshData> {
+        Arc::new(MeshData {
+            positions: vec![0.0; 9],
+            normals: vec![0.0; 9],
+            colors: vec![1.0; 12],
+            materials: vec![0.0; 9],
+            porosity: vec![crate::DEFAULT_POROSITY; 3],
+            uvs: vec![0.0; 6],
+            tangents: vec![0.0; 12],
+            weights: vec![0.0; 12],
+            bone_indices: vec![0; 12],
+            skin_joints: Vec::new(),
+            textures: None,
+            authored_material: false,
+            base_color_mean: [1.0; 4],
+            rim: None,
+            blend: false,
+            double_sided: false,
+            indices: vec![0, 1, 2],
+            hash: 1,
+            lods,
+        })
+    }
+
+    #[test]
+    fn static_range_summarises_the_flags_medium_and_lod_chain() {
+        let base = instance();
+        let plain = StaticRange::of(&[base], &[bare_mesh(Vec::new())]);
+        assert!(!plain.some_not_casting && !plain.some_not_rain_occluding);
+        assert!(!plain.some_thin_medium);
+        assert_eq!(plain.lod_chain, 0);
+
+        let mixed = [
+            MeshInstance {
+                cast_shadows: false,
+                ..base
+            },
+            MeshInstance {
+                rain_occluder: false,
+                ..base
+            },
+            MeshInstance {
+                medium: 0.5,
+                ..base
+            },
+        ];
+        let one = |i: MeshInstance| StaticRange::of(&[i], &[bare_mesh(Vec::new())]);
+        assert!(one(mixed[0]).some_not_casting && !one(mixed[0]).some_not_rain_occluding);
+        assert!(one(mixed[1]).some_not_rain_occluding && !one(mixed[1]).some_not_casting);
+        assert!(one(mixed[2]).some_thin_medium);
+        let all = StaticRange::of(&mixed, &[bare_mesh(Vec::new())]);
+        assert!(all.some_not_casting && all.some_not_rain_occluding && all.some_thin_medium);
+
+        let level = |mesh: Arc<MeshData>| MeshLod {
+            mesh,
+            screen_size: 0.5,
+        };
+        let chained = bare_mesh(vec![
+            level(bare_mesh(Vec::new())),
+            level(bare_mesh(Vec::new())),
+        ]);
+        let cube = MeshInstance {
+            shape: MeshShape::Cube,
+            ..base
+        };
+        let assets = [bare_mesh(Vec::new()), chained];
+        let by = |shape| StaticRange::of(&[MeshInstance { shape, ..base }], &assets).lod_chain;
+        assert_eq!(by(MeshShape::Asset(0)), 0);
+        assert_eq!(by(MeshShape::Asset(1)), 2);
+        assert_eq!(StaticRange::of(&[cube], &assets).lod_chain, 0);
+        assert_eq!(
+            StaticRange::of(
+                &[
+                    cube,
+                    MeshInstance {
+                        shape: MeshShape::Asset(1),
+                        ..base
+                    }
+                ],
+                &assets
+            )
+            .lod_chain,
+            2
+        );
     }
 
     #[test]

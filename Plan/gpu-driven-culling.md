@@ -603,6 +603,14 @@ After the fix, on the pinned RTX 3090 (every arm at P8, release, 8 threads), p50
 +4.12 ms, still almost all CPU prepare (batch +2.94, cull +0.70). Serial median 22.95 → 27.41 ms. The
 M4 run is owed.
 
+Render prepare staged every static slot (zero-filled under its GPU copy) in the instance and cull-item
+uploads. With statics held it now writes only the dynamic spans, and the cull-shape, medium and caster
+scans read a summary kept in `StaticRange`; placement's held-static merge uses a cursor, not a search
+per entity. The static prefix copy in extract remains. On the pinned RTX 3090 (every arm at P8), p50
+change at 20,000 `Static` cubes against the `0` arm: extract +0.72 ms, of which the prefix copy in the
+`meshes` phase is +0.66; render +0.14 ms (was +4.12). Serial median 20.71 → 21.89 ms. The M4 run is
+owed.
+
 ## Risks
 
 - **Non-conservative bounds pop geometry.** This is the most likely real bug, and skinned meshes and

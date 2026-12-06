@@ -2718,8 +2718,19 @@ impl Renderer {
         }
         end_phase(&mut observer, FramePhase::Cull);
         begin_phase(&mut observer, FramePhase::Draws);
-        let casts = caster_flags(&scene.meshes, |m| m.cast_shadows);
-        let rain_casts = caster_flags(&scene.meshes, |m| m.rain_occluder);
+        let statics = scene.statics;
+        let casts = caster_flags(
+            &scene.meshes,
+            statics.some_not_casting,
+            statics.count,
+            |m| m.cast_shadows,
+        );
+        let rain_casts = caster_flags(
+            &scene.meshes,
+            statics.some_not_rain_occluding,
+            statics.count,
+            |m| m.rain_occluder,
+        );
         let (local_views, light_shadow) = local_shadow_tables(
             local_shadow.as_ref(),
             scene.lights.len() + scene.spot_lights.len(),
@@ -4700,11 +4711,22 @@ pub(crate) struct GiStrengths {
 
 /// Per scene mesh, whether `flag` holds; empty when it holds for every instance, so the common path
 /// draws its ranges untouched.
+///
+/// The leading `statics` instances are summarised by `statics_fail` (some static fails `flag`), so
+/// only the tail is scanned unless a flag per mesh is needed.
 fn caster_flags(
     meshes: &[crate::MeshInstance],
+    statics_fail: bool,
+    statics: usize,
     flag: impl Fn(&crate::MeshInstance) -> bool,
 ) -> Vec<bool> {
-    if meshes.iter().all(&flag) {
+    let all = !statics_fail && meshes[statics..].iter().all(&flag);
+    debug_assert_eq!(
+        all,
+        meshes.iter().all(&flag),
+        "the static summary matches a full scan"
+    );
+    if all {
         Vec::new()
     } else {
         meshes.iter().map(flag).collect()
