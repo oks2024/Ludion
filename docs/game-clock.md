@@ -86,7 +86,7 @@ fn slow_while_aiming(world: &mut World, _ctx: &SystemCtx) {
 - **Input edges are per sim tick, not per gameplay frame.** `was_pressed` is true on one tick,
   including a held one, so a system that returns on `!ctx.game_advanced()` loses a press made
   during a hold. Latch it in an unguarded system ahead of the guarded one, and consume the latch on
-  the next advanced frame.
+  the next advanced frame (`ludion docs input`, "Saved presses").
 - `play_patterns` walks the timeline on `ctx.game_frame` and returns immediately on
   `game_frames_crossed() == 0` (held ticks, and the ticks of a scale between frames), so a hold neither re-fires a timeline entry nor skips one whose frame
   passed while frozen. `advance_volleys` still runs every tick (reaping is idempotent) but ages on

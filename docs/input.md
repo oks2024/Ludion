@@ -442,6 +442,23 @@ wire/replay each analog field travels as its exact IEEE-754 bit pattern under a 
 bit-exact. Keys and buttons stay fully symbolic and hand-writable
 (`{"kind": "key_down", "key": "Space"}`, `{"kind": "mouse_down", "button": "left"}`).
 
+## Saved presses — an input buffer recipe
+
+A press made slightly too early (during the move that is still running) should act when the move
+allows it. That is a moveset rule, so it stays in the game, not the engine: no `buffer:` field on an
+action. The copyable version is `cargo run -p ludion --example input_buffer`.
+
+- **Two systems, one hashed component.** `save_presses` runs every tick and appends each
+  `Actions::pressed` edge, with `ctx.game_frame`, to `SavedPresses.pending` (a `Vec`, oldest first).
+  `consume_presses` returns on `!ctx.game_advanced()`, drops entries older than `buffer_frames`, and
+  once the move lock (`busy_until`) is over starts the oldest entry once. A single system with the
+  guard would lose a press made on a held tick.
+- **The window is text.** `buffer_frames` is a field in the scene file, tuned without a rebuild.
+- **It counts on the game clock.** Ages are game frames, so a pause or a 10% slow-motion stretch
+  holds a saved press rather than expiring it (`ludion docs game-clock`).
+- **It is a component**, registered in the game's own builder: it reaches the `WorldHash` and a
+  snapshot restores it with the world.
+
 ## Next
 
 - `ludion docs systems` — the system contract, time, randomness, determinism rules.
