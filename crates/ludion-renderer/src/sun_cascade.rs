@@ -40,10 +40,10 @@
 use ludion_core::math::glam::{Mat4, Vec3};
 use ludion_core::math::powf;
 
-use crate::cull::{Aabb, AssetBounds, CullVolume, Frustum, cull, instance_bounds};
+use crate::cull::{Aabb, AssetBounds, CullVolume, Frustum, cull, instance_bounds, local_bounds};
 use crate::graph::PostChain;
 use crate::quality::{MAX_SUN_CASCADES, Quality, QualityParams};
-use crate::scene::{RenderCamera, RenderScene, SunCascadeConfig};
+use crate::scene::{MeshInstance, MeshShape, RenderCamera, RenderScene, SunCascadeConfig};
 
 /// Blend of the logarithmic and uniform split schemes: `1` is fully logarithmic.
 pub const SUN_CASCADE_LAMBDA: f32 = 0.75;
@@ -55,11 +55,33 @@ pub const SUN_CASCADE_BIAS_TEXEL: f32 = 80.0 / 2048.0;
 /// Smallest shadow map edge the fit accepts: below it the one-texel margin is the whole box.
 pub const SUN_CASCADE_MIN_TILE: u32 = 4;
 
+/// Mirrors `MAX_PENUMBRA_TEXELS` in `shaders/snippets/shadow_bindings.wgsl`: the widest PCSS search
+/// and filter radius, in texels.
+const MAX_PENUMBRA_TEXELS: f32 = 16.0;
+
+/// Texels the caster box reaches past a cascade's receiver footprint: the PCSS filter radius, plus
+/// the gather ring's ±1 offset and 2×2 footprint, a PCF reach up to 5×5, and one texel of rounding.
+/// A caster beyond it writes only texels no filter tap reads.
+const SUN_CASCADE_CASTER_MARGIN_TEXELS: f32 = MAX_PENUMBRA_TEXELS + 4.0;
+
+/// Mirrors `QUAD_PAD` in `shaders/snippets/quad.wgsl`: a particle's quad is drawn this much larger
+/// than its disc or capsule.
+const QUAD_PAD: f32 = 1.05;
+
 /// One fitted cascade.
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub struct SunCascade {
     /// World→light-clip matrix of the cascade's box, wgpu 0..1 depth.
     pub light_space: Mat4,
+    /// World→light-clip matrix of the box the cull keeps the cascade's casters with: `light_space`
+    /// narrowed in xy to the light-space footprint of every point that reads this cascade, plus every
+    /// filter tap's reach. The points are on-screen fragments; shafts march points from the eye
+    /// (slice 0 reaches down to view depth 0); shadowed particle centres and wrap-lifted points,
+    /// within the frame's lookup pad of a frustum point (the region grows by it in depth
+    /// and xy). Equal to `light_space` where no narrowing applies: the `sun_cascades` debug view,
+    /// every cascade under a shadowed rain (its drops have no cheap bound), and cascade 0 on a frame
+    /// with a viewmodel mesh.
+    pub caster_space: Mat4,
     /// View depth, in metres, where the slice starts.
     pub near: f32,
     /// View depth, in metres, where the slice ends.
@@ -149,13 +171,16 @@ pub fn fit_sun_cascades(
     let fog = scene.post.as_ref().map_or(0.0, |post| post.fog_density);
     let bounds = split_depths(&config, count, camera_near, camera_far, shafts, fog);
 
-    let up = if sun.direction.y.abs() > 0.999 {
-        Vec3::Z
-    } else {
-        Vec3::Y
-    };
-    let rotation = Mat4::look_to_rh(Vec3::ZERO, sun.direction, up);
+    let rotation = sun_rotation(sun.direction);
     let view_to_world = camera.view.inverse();
+
+    // Full drawn box: the debug view (it tints by the boxes), a shadowed rain (every cascade, drops with
+    // no cheap bound), and cascade 0 under a viewmodel (its lens reads outside the near slice). Every
+    // other cascade narrows to its slice's region plus the lookup pad.
+    let full_boxes =
+        scene.debug_view == Some(crate::DebugView::SunCascades) || shadowed_rain(scene);
+    let viewmodel = scene.meshes.iter().any(|mesh| mesh.viewmodel);
+    let pad = shadow_lookup_pad(scene);
 
     let mut out = SunCascades {
         count,
@@ -171,14 +196,123 @@ pub fn fit_sun_cascades(
             near,
             far,
         );
-        out.cascades[index] =
-            fit_cascade(&corners, near, far, &config, rotation, view_to_world, tile);
+        // A fragment in the last tenth of the previous slice also reads this cascade; slice 0 starts
+        // at the eye, where the shafts' march begins.
+        let start = if index == 0 {
+            0.0
+        } else {
+            near - 0.1 * (bounds[index] - bounds[index - 1])
+        };
+        // A point within `pad` of a frustum point at view depth d has its depth within `pad` of d.
+        // Depth 0 is the eye (perspective) or the near rectangle moved to the eye plane (orthographic),
+        // so the extrapolated corners stay inside the frustum's cone.
+        let receivers = CasterRegion {
+            corners: slice_corners(
+                &near_corners,
+                &far_corners,
+                camera_near,
+                camera_far,
+                (start - pad).clamp(0.0, camera_far),
+                (far + pad).clamp(camera_near, camera_far),
+            ),
+            pad,
+        };
+        let full_box = full_boxes || (viewmodel && index == 0);
+        out.cascades[index] = fit_cascade(
+            &corners,
+            (!full_box).then_some(&receivers),
+            near,
+            far,
+            &config,
+            rotation,
+            view_to_world,
+            tile,
+        );
     }
     Some(out)
 }
 
-/// The caster indices each fitted cascade's box keeps, nearest cascade first, by culling
-/// `caster_bounds` (per instance, as `cull::instance_bounds` returns them) against the box.
+/// The world-to-light rotation the cascades are fitted in: `up` is Z for a near-vertical sun, else Y.
+fn sun_rotation(direction: Vec3) -> Mat4 {
+    let up = if direction.y.abs() > 0.999 {
+        Vec3::Z
+    } else {
+        Vec3::Y
+    };
+    Mat4::look_to_rh(Vec3::ZERO, direction, up)
+}
+
+/// The camera region whose points read one cascade: view-space corners of a slice, and how far, in
+/// world metres, a looked-up point may sit outside it.
+struct CasterRegion {
+    corners: [Vec3; 8],
+    pad: f32,
+}
+
+/// How far, in world metres, a sun-shadow lookup made for a visible pixel can sit from a camera-frustum
+/// point: the largest of a shadowed particle's quad half-diagonal (its tap is at the centre, a visible
+/// pixel anywhere on the quad) and a wrap instance's band lift (at most `2·(ex + ey + ez)` of its
+/// world half-extents, `wrap_lift` in `mesh.wgsl`). Viewmodel particles and meshes are left out: they
+/// take no particle tap, and a viewmodel keeps cascade 0's full box.
+fn shadow_lookup_pad(scene: &RenderScene) -> f32 {
+    let particles = scene
+        .particles
+        .iter()
+        .filter(|p| p.lit && p.shadowed && !p.viewmodel)
+        .map(|p| {
+            let along = p.size + p.streak.length();
+            0.5 * QUAD_PAD * (p.size * p.size + along * along).sqrt()
+        });
+    // The half-extents the instance packer writes (`instance_normal_lanes`), asset bounds computed once
+    // per asset a wrap instance uses. A lit blended part runs `wrap_band` like an opaque mesh.
+    let mut asset_bounds: Vec<Option<AssetBounds>> = vec![None; scene.mesh_assets.len()];
+    let blended = scene
+        .blended
+        .iter()
+        .filter(|part| part.lit)
+        .map(|part| &part.instance);
+    let wraps: Vec<f32> = scene
+        .meshes
+        .iter()
+        .chain(blended)
+        .filter(|mesh| !mesh.viewmodel && !mesh.wrap.is_nan() && mesh.wrap > 0.0)
+        .map(|mesh| wrap_lift_extent(scene, &mut asset_bounds, mesh))
+        .collect();
+    // A NaN size is unbounded: an infinite pad keeps the drawn box.
+    particles
+        .chain(wraps)
+        .map(|r| if r.is_nan() { f32::INFINITY } else { r })
+        .fold(0.0, f32::max)
+}
+
+/// `2·(ex + ey + ez)` of `mesh`'s world half-extents: the farthest a wrap band lifts its lookup point.
+fn wrap_lift_extent(
+    scene: &RenderScene,
+    asset_bounds: &mut [Option<AssetBounds>],
+    mesh: &MeshInstance,
+) -> f32 {
+    let local = match mesh.shape {
+        MeshShape::Asset(i) => scene.mesh_assets.get(i).and_then(|asset| {
+            asset_bounds[i]
+                .get_or_insert_with(|| AssetBounds::of_mesh(asset))
+                .local
+        }),
+        shape => local_bounds(shape, &[]),
+    };
+    let half = local
+        .map(|local| local.transformed(&mesh.model))
+        .filter(Aabb::is_finite)
+        .map_or(Vec3::ZERO, |b| (b.max - b.min) * 0.5);
+    2.0 * (half.x + half.y + half.z)
+}
+
+/// Whether the frame draws a rain whose drops and splashes take a sun shadow tap.
+fn shadowed_rain(scene: &RenderScene) -> bool {
+    scene.rain.as_ref().is_some_and(|rain| rain.shadowed)
+}
+
+/// The caster indices each fitted cascade keeps, nearest cascade first, by culling `caster_bounds`
+/// (per instance, as `cull::instance_bounds` returns them) against its caster box.
 ///
 /// [`sun_cascade_stats`] calls this for the profile panel, and it is the oracle the GPU cull's cascade
 /// views are tested against: the draw and the panel keep the same casters.
@@ -189,7 +323,7 @@ pub(crate) fn sun_cascade_casters(
     fit.cascades[..fit.count as usize]
         .iter()
         .map(|cascade| {
-            let volume = CullVolume::Frustum(Frustum::from_view_proj(cascade.light_space));
+            let volume = CullVolume::Frustum(Frustum::from_view_proj(cascade.caster_space));
             cull(caster_bounds, &volume)
         })
         .collect()
@@ -343,9 +477,14 @@ fn slice_corners(
 }
 
 /// One cascade's box: the slice's view-space bounding sphere, snapped to the texel lattice of
-/// `rotation`.
+/// `rotation`. Its caster box narrows that box in xy to the light-space footprint of `receivers`
+/// (the region whose points read the cascade) plus its pad and
+/// [`SUN_CASCADE_CASTER_MARGIN_TEXELS`], over the same depth range; `None`, or an empty intersection
+/// (which a fitted slice never yields), keeps the drawn box.
+#[allow(clippy::too_many_arguments)]
 fn fit_cascade(
     corners: &[Vec3; 8],
+    receivers: Option<&CasterRegion>,
     near: f32,
     far: f32,
     config: &SunCascadeConfig,
@@ -379,13 +518,89 @@ fn fit_cascade(
         depth_near,
         depth_far,
     );
+    let light_space = projection * rotation;
+    let caster_space = receivers
+        .and_then(|receivers| {
+            let margin = receivers.pad + SUN_CASCADE_CASTER_MARGIN_TEXELS * texel;
+            let (mut x0, mut y0) = (snapped_x - half, snapped_y - half);
+            let (mut x1, mut y1) = (snapped_x + half, snapped_y + half);
+            let (mut rx0, mut ry0, mut rx1, mut ry1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+            for corner in &receivers.corners {
+                let light = rotation.transform_point3(view_to_world.transform_point3(*corner));
+                rx0 = rx0.min(light.x);
+                ry0 = ry0.min(light.y);
+                rx1 = rx1.max(light.x);
+                ry1 = ry1.max(light.y);
+            }
+            x0 = x0.max(rx0 - margin);
+            y0 = y0.max(ry0 - margin);
+            x1 = x1.min(rx1 + margin);
+            y1 = y1.min(ry1 + margin);
+            (x0 < x1 && y0 < y1)
+                .then(|| Mat4::orthographic_rh(x0, x1, y0, y1, depth_near, depth_far) * rotation)
+        })
+        .unwrap_or(light_space);
     SunCascade {
-        light_space: projection * rotation,
+        light_space,
+        caster_space,
         near,
         far,
         texel,
         depth_range: depth_far - depth_near,
     }
+}
+
+/// The caster boxes the on-screen fragments alone would give (the region from the camera's near
+/// plane, no lookup pad, no apex): the oracle the lookup tests show a hole against.
+#[cfg(test)]
+pub(crate) fn fragment_only_caster_spaces(
+    scene: &RenderScene,
+    fit: &SunCascades,
+    tile: u32,
+) -> Vec<Mat4> {
+    let camera = cascade_camera(&scene.camera).expect("a camera");
+    let sun = scene.sun.as_ref().expect("a sun");
+    let config = sun.cascades.expect("cascades");
+    let rotation = sun_rotation(sun.direction);
+    let view_to_world = scene.camera.view.inverse();
+    let corners = |near: f32, far: f32| {
+        slice_corners(
+            &camera.near_corners,
+            &camera.far_corners,
+            camera.near,
+            camera.far,
+            near,
+            far,
+        )
+    };
+    (0..fit.count as usize)
+        .map(|i| {
+            let cascade = &fit.cascades[i];
+            let band = if i == 0 {
+                0.0
+            } else {
+                0.1 * (cascade.near - fit.cascades[i - 1].near)
+            };
+            let receivers = CasterRegion {
+                corners: corners(
+                    (cascade.near - band).clamp(camera.near, camera.far),
+                    cascade.far.clamp(camera.near, camera.far),
+                ),
+                pad: 0.0,
+            };
+            fit_cascade(
+                &corners(cascade.near, cascade.far),
+                Some(&receivers),
+                cascade.near,
+                cascade.far,
+                &config,
+                rotation,
+                view_to_world,
+                tile,
+            )
+            .caster_space
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -818,6 +1033,127 @@ mod tests {
     }
 
     #[test]
+    fn the_caster_margin_mirrors_the_shader_penumbra_cap() {
+        let wgsl = include_str!("shaders/snippets/shadow_bindings.wgsl");
+        assert!(
+            wgsl.contains("const MAX_PENUMBRA_TEXELS: f32 = 16.0;"),
+            "shadow_bindings.wgsl's MAX_PENUMBRA_TEXELS moved: update MAX_PENUMBRA_TEXELS here"
+        );
+        assert_eq!(MAX_PENUMBRA_TEXELS, 16.0);
+    }
+
+    /// A scene whose camera looks along a diagonal past a low sun, so every caster box narrows.
+    fn receiver_scene() -> RenderScene {
+        let mut scene = scene_with(Some(config(4, 100.0, None)));
+        move_camera(
+            &mut scene,
+            Mat4::look_at_rh(
+                Vec3::new(7.3, 2.1, -4.9),
+                Vec3::new(1.0, 0.0, -20.0),
+                Vec3::Y,
+            ),
+        );
+        scene
+    }
+
+    #[test]
+    fn the_caster_box_lies_inside_the_drawn_box_and_narrows_it() {
+        let scene = receiver_scene();
+        let fit = fit(&scene, &QualityParams::FULL, false);
+        for (i, cascade) in fit.cascades[..4].iter().enumerate() {
+            assert_ne!(cascade.caster_space, cascade.light_space, "cascade {i}");
+            let to_world = cascade.caster_space.inverse();
+            for corner in [-1.0, 1.0]
+                .into_iter()
+                .flat_map(|x| [-1.0, 1.0].map(|y| (x, y)))
+                .flat_map(|(x, y)| [0.0, 1.0].map(|z| Vec3::new(x, y, z)))
+            {
+                let drawn = cascade
+                    .light_space
+                    .project_point3(to_world.project_point3(corner));
+                let eps = 1e-4;
+                assert!(
+                    drawn.x.abs() <= 1.0 + eps && drawn.y.abs() <= 1.0 + eps,
+                    "cascade {i}: {drawn:?}"
+                );
+                assert!((drawn.z - corner.z).abs() <= eps, "cascade {i}: {drawn:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_caster_box_holds_every_receiver_and_the_previous_band_with_margin() {
+        let scene = receiver_scene();
+        let fit = fit(&scene, &QualityParams::FULL, false);
+        let camera = cascade_camera(&scene.camera).expect("a camera");
+        let view_to_world = scene.camera.view.inverse();
+        let direction = scene.sun.as_ref().unwrap().direction;
+        let light_to_world = Mat4::look_to_rh(Vec3::ZERO, direction, Vec3::Y).inverse();
+        let (light_x, light_y) = (
+            light_to_world.x_axis.truncate(),
+            light_to_world.y_axis.truncate(),
+        );
+        let inside = |space: Mat4, world: Vec3| {
+            let p = space.project_point3(world);
+            p.x.abs() <= 1.0 + 1e-4 && p.y.abs() <= 1.0 + 1e-4
+        };
+        for i in 0..4 {
+            let cascade = &fit.cascades[i];
+            let start = if i == 0 {
+                cascade.near
+            } else {
+                let previous = &fit.cascades[i - 1];
+                previous.far - 0.1 * (previous.far - previous.near)
+            };
+            // Shy of the margin by a hair, for the round trip through the matrices.
+            let reach = 0.999 * SUN_CASCADE_CASTER_MARGIN_TEXELS * cascade.texel;
+            let corners = slice_corners(
+                &camera.near_corners,
+                &camera.far_corners,
+                camera.near,
+                camera.far,
+                start,
+                cascade.far,
+            );
+            for corner in corners {
+                let world = view_to_world.transform_point3(corner);
+                assert!(inside(cascade.caster_space, world), "cascade {i}: {corner}");
+                // Every filter tap's reach is kept, wherever the drawn box still has texels.
+                for offset in [light_x, -light_x, light_y, -light_y] {
+                    let tap = world + offset * reach;
+                    assert!(
+                        inside(cascade.caster_space, tap) || !inside(cascade.light_space, tap),
+                        "cascade {i}: a tap off {corner} is dropped"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_debug_view_and_a_viewmodel_keep_the_full_box() {
+        let mut scene = receiver_scene();
+        scene.debug_view = Some(crate::DebugView::SunCascades);
+        let viewed = fit(&scene, &QualityParams::FULL, false);
+        for cascade in &viewed.cascades[..4] {
+            assert_eq!(cascade.caster_space, cascade.light_space);
+        }
+
+        let mut scene = receiver_scene();
+        let mut gun = cube(Mat4::IDENTITY);
+        gun.viewmodel = true;
+        scene.meshes.push(gun);
+        let armed = fit(&scene, &QualityParams::FULL, false);
+        assert_eq!(
+            armed.cascades[0].caster_space,
+            armed.cascades[0].light_space
+        );
+        for cascade in &armed.cascades[1..4] {
+            assert_ne!(cascade.caster_space, cascade.light_space);
+        }
+    }
+
+    #[test]
     fn the_stats_are_empty_without_a_fit() {
         let scene = scene_with(Some(config(4, 100.0, None)));
         let low = sun_cascade_stats(&scene, &Quality::LOW, &QualityParams::LOW);
@@ -830,5 +1166,338 @@ mod tests {
         );
         let plain = sun_cascade_stats(&scene_with(None), &Quality::FULL, &QualityParams::FULL);
         assert_eq!(plain, SunCascadeStats::default());
+    }
+
+    fn inside_xy(space: Mat4, world: Vec3) -> bool {
+        let p = space.project_point3(world);
+        p.x.abs() <= 1.0 + 1e-4 && p.y.abs() <= 1.0 + 1e-4
+    }
+
+    /// `world` and every filter tap off it stay in `cascade`'s caster box, wherever the drawn box
+    /// still has texels.
+    fn keeps_every_tap(scene: &RenderScene, cascade: &SunCascade, world: Vec3) -> bool {
+        let direction = scene.sun.as_ref().unwrap().direction;
+        let light_to_world = Mat4::look_to_rh(Vec3::ZERO, direction, Vec3::Y).inverse();
+        let (x, y) = (
+            light_to_world.x_axis.truncate(),
+            light_to_world.y_axis.truncate(),
+        );
+        // Shy of the margin by a hair, for the round trip through the matrices.
+        let reach = 0.999 * SUN_CASCADE_CASTER_MARGIN_TEXELS * cascade.texel;
+        inside_xy(cascade.caster_space, world)
+            && [x, -x, y, -y].into_iter().all(|offset| {
+                let tap = world + offset * reach;
+                inside_xy(cascade.caster_space, tap) || !inside_xy(cascade.light_space, tap)
+            })
+    }
+
+    fn view_depth(scene: &RenderScene, world: Vec3) -> f32 {
+        -scene.camera.view.transform_point3(world).z
+    }
+
+    /// The cascade a lookup at view depth `depth` reads, and the next one when `depth` is in the last
+    /// tenth of its slice; empty past the last far.
+    fn read_cascades(fit: &SunCascades, depth: f32) -> Vec<usize> {
+        let cascades = &fit.cascades[..fit.count as usize];
+        let Some(k) = cascades.iter().position(|c| depth < c.far) else {
+            return Vec::new();
+        };
+        let c = &cascades[k];
+        if k + 1 < cascades.len() && depth >= c.far - 0.1 * (c.far - c.near) {
+            vec![k, k + 1]
+        } else {
+            vec![k]
+        }
+    }
+
+    fn shadowed_particle(center: Vec3, radius: f32) -> crate::scene::ParticleInstance {
+        crate::scene::ParticleInstance {
+            center,
+            right: Vec3::X,
+            up: Vec3::Y,
+            size: 2.0 * radius,
+            color: [1.0; 4],
+            softness: 0.0,
+            additive: false,
+            lit: true,
+            shadowed: true,
+            streak: Vec3::ZERO,
+            viewmodel: false,
+            medium: 1.0,
+            texture: None,
+            uv: crate::scene::ParticleInstance::FULL_UV,
+            soft: 0.0,
+        }
+    }
+
+    /// The view-space ring at view depth `depth`: its centre, and its four corners and four edge
+    /// midpoints.
+    fn ring(camera: &CascadeCamera, depth: f32) -> (Vec3, [Vec3; 8]) {
+        let corners = slice_corners(
+            &camera.near_corners,
+            &camera.far_corners,
+            camera.near,
+            camera.far,
+            depth,
+            depth,
+        );
+        let middle = corners[..4].iter().copied().sum::<Vec3>() / 4.0;
+        let points = std::array::from_fn(|i| {
+            if i < 4 {
+                corners[i]
+            } else {
+                0.5 * (corners[i - 4] + corners[(i - 3) % 4])
+            }
+        });
+        (middle, points)
+    }
+
+    /// A disc of radius r whose centre sits 0.9 r past the frustum's side, at view depths across
+    /// slice 2: part of it is on screen, and its one shadow tap is at the centre.
+    #[test]
+    fn a_shadowed_particle_past_the_frustum_side_keeps_its_casters() {
+        let base = receiver_scene();
+        let bare = fit(&base, &QualityParams::FULL, false);
+        let fragment_only =
+            fragment_only_caster_spaces(&base, &bare, QualityParams::FULL.shadow_map_size);
+        let camera = cascade_camera(&base.camera).expect("a camera");
+        let view_to_world = base.camera.view.inverse();
+        let slice = &bare.cascades[2];
+        let radius = 3.0;
+        let mut dropped = 0;
+        for t in [0.0, 0.25, 0.5, 0.75, 0.97] {
+            let (middle, points) = ring(&camera, slice.near + t * (slice.far - slice.near));
+            for point in points {
+                let outward = (point - middle).normalize();
+                let centre = view_to_world.transform_point3(point + outward * 0.9 * radius);
+                let mut scene = base.clone();
+                scene.particles.push(shadowed_particle(centre, radius));
+                let padded = fit(&scene, &QualityParams::FULL, false);
+                let read = read_cascades(&padded, view_depth(&scene, centre));
+                assert!(read.contains(&2), "t {t}: {read:?}");
+                for k in read {
+                    assert!(
+                        keeps_every_tap(&scene, &padded.cascades[k], centre),
+                        "t {t}: the tap at {centre} loses a caster in cascade {k}"
+                    );
+                    dropped += usize::from(!inside_xy(fragment_only[k], centre));
+                }
+            }
+        }
+        assert!(
+            dropped > 0,
+            "the fragment-only box already holds every centre"
+        );
+    }
+
+    /// A lift toward the sun keeps the light-space column, so its hole is the slice it lands in: an
+    /// on-screen point outside slice k's band, lifted into slice k + 1.
+    #[test]
+    fn a_wrap_lift_into_the_next_slice_keeps_its_casters() {
+        let base = receiver_scene();
+        let bare = fit(&base, &QualityParams::FULL, false);
+        let fragment_only =
+            fragment_only_caster_spaces(&base, &bare, QualityParams::FULL.shadow_map_size);
+        let camera = cascade_camera(&base.camera).expect("a camera");
+        let view_to_world = base.camera.view.inverse();
+        // A wrap cube of half-extent 2 lifts by at most 2·(2 + 2 + 2) metres.
+        let mut scene = base.clone();
+        let mut wrapped = cube(Mat4::from_scale(Vec3::splat(4.0)));
+        wrapped.wrap = 0.5;
+        scene.meshes.push(wrapped);
+        assert_eq!(shadow_lookup_pad(&scene), 12.0);
+        let padded = fit(&scene, &QualityParams::FULL, false);
+        let l_sun = -scene.sun.as_ref().unwrap().direction;
+        let lift = 0.95 * 12.0;
+        let (mut crossed, mut dropped) = (0, 0);
+        for slice in &bare.cascades[..3] {
+            for t in [0.2, 0.5, 0.7, 0.85] {
+                let depth = slice.near + t * (slice.far - slice.near);
+                let (middle, points) = ring(&camera, depth);
+                for point in points {
+                    let on_screen =
+                        view_to_world.transform_point3(middle + (point - middle) * 0.98);
+                    let lifted = on_screen + l_sun * lift;
+                    let lifted_depth = view_depth(&scene, lifted);
+                    crossed += usize::from(lifted_depth > slice.far);
+                    for k in read_cascades(&padded, lifted_depth) {
+                        assert!(
+                            keeps_every_tap(&scene, &padded.cascades[k], lifted),
+                            "a lift from {on_screen} loses a caster in cascade {k}"
+                        );
+                        dropped += usize::from(!inside_xy(fragment_only[k], lifted));
+                    }
+                }
+            }
+        }
+        assert!(crossed > 0, "no lift crosses into the next slice");
+        assert!(
+            dropped > 0,
+            "the fragment-only box already holds every lifted point"
+        );
+    }
+
+    #[test]
+    fn the_eye_is_in_cascade_0s_caster_box() {
+        let mut scene = receiver_scene();
+        scene.post = Some(PostData {
+            fog_density: 0.02,
+            ..PostData::default()
+        });
+        for shafts in [false, true] {
+            let fit = fit(&scene, &QualityParams::FULL, shafts);
+            assert!(
+                keeps_every_tap(&scene, &fit.cascades[0], scene.camera.position),
+                "shafts {shafts}"
+            );
+        }
+    }
+
+    fn rain(shadowed: bool) -> crate::rain::RainData {
+        crate::rain::RainData {
+            radius: 16.0,
+            height: [-6.0, 14.0],
+            cell: 4.0,
+            fall_speed: [7.0, 9.0],
+            wind: [1.2, 0.0, 0.4],
+            gust: 0.15,
+            drop_width: 0.006,
+            streak: 1.0,
+            color: [0.55, 0.6, 0.65, 0.25],
+            lit: true,
+            medium: 1.0,
+            occlusion: true,
+            wetness: 0.0,
+            ripples: 0.0,
+            splash_rate: 0.0,
+            shadowed,
+            backlight: 0.0,
+            seed: 0,
+            time_s: 3.25,
+            per_tile: 96,
+        }
+    }
+
+    #[test]
+    fn a_shadowed_rain_keeps_every_full_box() {
+        let mut scene = receiver_scene();
+        scene.rain = Some(rain(true));
+        let shadowed = fit(&scene, &QualityParams::FULL, false);
+        for cascade in &shadowed.cascades[..4] {
+            assert_eq!(cascade.caster_space, cascade.light_space);
+        }
+        scene.rain = Some(rain(false));
+        let plain = fit(&scene, &QualityParams::FULL, false);
+        for cascade in &plain.cascades[..4] {
+            assert_ne!(cascade.caster_space, cascade.light_space);
+        }
+    }
+
+    /// A shadowed rain keeps the full box because its drops have no cheap bound: a drop whose base is a
+    /// streak length outside the frustum's side has its streak on screen, and its tap there is dropped
+    /// by the fragment-only box but kept by the fallback. The procedural drops are too sparse for a
+    /// deterministic GPU negative (about a thousand fixtures tried), so this is the proof that rain
+    /// needs the fallback rather than a pad.
+    #[test]
+    fn a_rain_drops_base_outside_the_side_needs_the_full_box() {
+        let streak = 3.0;
+        let mut scene = receiver_scene();
+        scene.rain = Some(rain(true));
+        let fallback = fit(&scene, &QualityParams::FULL, false);
+        scene.rain = None;
+        let bare = fit(&scene, &QualityParams::FULL, false);
+        let fragment_only =
+            fragment_only_caster_spaces(&scene, &bare, QualityParams::FULL.shadow_map_size);
+        let view_to_world = scene.camera.view.inverse();
+        let k = 2;
+        let slice = bare.cascades[k];
+        let depth = slice.near + 0.95 * (slice.far - slice.near);
+        // The frustum's half-width at this depth, from the projection.
+        let half_width = depth / scene.camera.projection.x_axis.x;
+        for side in [-1.0, 1.0] {
+            let base = view_to_world.transform_point3(Vec3::new(
+                side * (half_width + streak),
+                0.0,
+                -depth,
+            ));
+            assert!(
+                (view_depth(&scene, base) - depth).abs() < 1e-3,
+                "the base sits at depth {depth}, inside slice {k}"
+            );
+            assert!(
+                keeps_every_tap(&scene, &fallback.cascades[k], base),
+                "side {side}: the fallback box loses the drop"
+            );
+            let mut bare_k = bare.cascades[k];
+            bare_k.caster_space = fragment_only[k];
+            assert!(
+                !keeps_every_tap(&scene, &bare_k, base),
+                "side {side}: the fragment-only box already keeps the drop's tap"
+            );
+        }
+    }
+
+    /// Without a pad the region is the fragments' own, except that slice 0 reaches the eye.
+    #[test]
+    fn no_pad_keeps_the_fragment_boxes_and_slice_0_adds_the_eye() {
+        let scene = receiver_scene();
+        assert_eq!(shadow_lookup_pad(&scene), 0.0);
+        let fit = fit(&scene, &QualityParams::FULL, false);
+        let fragment_only =
+            fragment_only_caster_spaces(&scene, &fit, QualityParams::FULL.shadow_map_size);
+        for (i, space) in fragment_only.iter().enumerate().skip(1) {
+            assert_eq!(fit.cascades[i].caster_space, *space, "cascade {i}");
+        }
+        let to_world = fragment_only[0].inverse();
+        for corner in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+            let world = to_world.project_point3(Vec3::new(corner.0, corner.1, 0.5));
+            assert!(inside_xy(fit.cascades[0].caster_space, world), "{corner:?}");
+        }
+    }
+
+    #[test]
+    fn a_viewmodel_particle_or_mesh_adds_no_pad() {
+        let mut scene = receiver_scene();
+        let mut particle = shadowed_particle(Vec3::ZERO, 5.0);
+        particle.viewmodel = true;
+        scene.particles.push(particle);
+        let mut gun = cube(Mat4::from_scale(Vec3::splat(4.0)));
+        gun.viewmodel = true;
+        gun.wrap = 1.0;
+        scene.meshes.push(gun);
+        let mut unlit = shadowed_particle(Vec3::ZERO, 5.0);
+        unlit.lit = false;
+        scene.particles.push(unlit);
+        assert_eq!(shadow_lookup_pad(&scene), 0.0);
+        scene
+            .particles
+            .push(shadowed_particle(Vec3::ZERO, f32::NAN));
+        assert_eq!(shadow_lookup_pad(&scene), f32::INFINITY);
+    }
+
+    #[test]
+    fn the_particle_pad_mirrors_the_shader_quad() {
+        let wgsl = include_str!("shaders/snippets/quad.wgsl");
+        assert!(
+            wgsl.contains("const QUAD_PAD: f32 = 1.05;"),
+            "quad.wgsl's QUAD_PAD moved: update QUAD_PAD here"
+        );
+    }
+
+    /// `SUN_CASCADE_CASTER_MARGIN_TEXELS` budgets a PCF reach of up to 5×5 taps.
+    #[test]
+    fn every_presets_pcf_fits_the_caster_margin() {
+        for (label, params) in [
+            ("low", QualityParams::LOW),
+            ("medium", QualityParams::MEDIUM),
+            ("high", QualityParams::HIGH),
+            ("full", QualityParams::FULL),
+        ] {
+            assert!(
+                params.pcf <= 5,
+                "`{label}` runs a {0}x{0} PCF kernel: widen SUN_CASCADE_CASTER_MARGIN_TEXELS",
+                params.pcf
+            );
+        }
     }
 }

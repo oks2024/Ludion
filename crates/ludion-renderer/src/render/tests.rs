@@ -6,6 +6,7 @@ use super::*;
 use crate::scene::{MeshInstance, RenderScene};
 
 mod blended;
+mod cascade_receiver_cull;
 mod cascade_split;
 mod exposure;
 mod exposure_view;
@@ -7868,8 +7869,10 @@ fn lanes_fit(count: u32) -> SunCascades {
     };
     for index in 0..count as usize {
         let step = index as f32;
+        let light_space = Mat4::from_scale(Vec3::splat(1.0 + step));
         fit.cascades[index] = crate::sun_cascade::SunCascade {
-            light_space: Mat4::from_scale(Vec3::splat(1.0 + step)),
+            light_space,
+            caster_space: light_space,
             near: 1.0 + step * 4.0,
             far: 5.0 + step * 4.0,
             texel: 0.25 * (step + 1.0),
@@ -8144,6 +8147,7 @@ fn needs_gpu_sun_cascade_n1_evaluates_the_anchored_arithmetic() {
         cascades: [
             crate::sun_cascade::SunCascade {
                 light_space: sun.light_space,
+                caster_space: sun.light_space,
                 near: 0.0,
                 far: 1.0e6,
                 texel: SUN_CASCADE_BIAS_TEXEL * 2048.0 / 512.0,

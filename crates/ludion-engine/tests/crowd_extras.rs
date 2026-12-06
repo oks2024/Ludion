@@ -5,6 +5,9 @@
 //!
 //! - **Cameras and cascades.** The close fight camera and a raised one, each with the anchored sun
 //!   box and with one and four cascades.
+//! - **Floor share.** `close-4-floor-nocast`: close-4 with the 512 m floor out of the shadow maps
+//!   (`Visibility: cast_shadows: false`), to measure the floor's share of each tile. A measurement,
+//!   not a look change.
 //! - **Static entities.** 5,000 and 20,000 one-metre `Static` cubes behind the close camera, and
 //!   5,000 without `Static`.
 //! - **Checkpoints.** A director captures at `frame % 60 == 10` and restores at `frame % 60 == 40`.
@@ -23,7 +26,7 @@
 //! numbers decides pass or fail; `ludion devdocs profiling-cascades` says how to read them.
 //!
 //! `LUDION_CROWD_ARMS` selects the camera arms: a comma list of `base`, `close-1`, `close-4`,
-//! `raised-0`, `raised-1` and `raised-4`. Unset or `all` runs every arm and the static and
+//! `close-4-floor-nocast`, `raised-0`, `raised-1` and `raised-4`. Unset or `all` runs every arm and the static and
 //! checkpoint sections; a named selection runs only those camera arms, and the static and
 //! checkpoint keys are `null`.
 //!
@@ -87,19 +90,21 @@ const STATIC_COLUMNS: usize = 200;
 const STATIC_SPACING: f32 = 1.5;
 const STATIC_FIRST_Z: f32 = 131.0;
 
-/// The camera arms: name, camera and sun cascades (`0` keeps the anchored box).
-const VIEWS: [(&str, Pose, u32); 6] = [
-    ("base", CLOSE, 0),
-    ("close-1", CLOSE, 1),
-    ("close-4", CLOSE, 4),
-    ("raised-0", RAISED, 0),
-    ("raised-1", RAISED, 1),
-    ("raised-4", RAISED, 4),
+/// The camera arms: name, camera, sun cascades (`0` keeps the anchored box) and whether the floor
+/// casts shadows.
+const VIEWS: [(&str, Pose, u32, bool); 7] = [
+    ("base", CLOSE, 0, true),
+    ("close-1", CLOSE, 1, true),
+    ("close-4", CLOSE, 4, true),
+    ("close-4-floor-nocast", CLOSE, 4, false),
+    ("raised-0", RAISED, 0, true),
+    ("raised-1", RAISED, 1, true),
+    ("raised-4", RAISED, 4, true),
 ];
 
 /// The camera arms [`ARMS_ENV`] selects, in [`VIEWS`] order, and whether the static and checkpoint
 /// sections run (only for every arm). Panics on a name that is not an arm.
-fn selected_arms() -> (Vec<(&'static str, Pose, u32)>, bool) {
+fn selected_arms() -> (Vec<(&'static str, Pose, u32, bool)>, bool) {
     let selection = std::env::var(ARMS_ENV).unwrap_or_default();
     let selection = selection.trim();
     if selection.is_empty() || selection == "all" {
@@ -160,10 +165,29 @@ fn replace_once(text: &str, from: &str, to: &str) -> String {
     text.replacen(from, to, 1)
 }
 
-/// The fight scene with `camera` and `cascades` sun cascades (`0` keeps the anchored box), plus
-/// `statics` one-metre cubes, `Static` or not.
-fn arm_scene(camera: Pose, cascades: u32, statics: usize, marked: bool) -> String {
+/// The fight scene with `camera` and `cascades` sun cascades (`0` keeps the anchored box), the floor
+/// in or out of the shadow maps, plus `statics` one-metre cubes, `Static` or not.
+fn arm_scene(
+    camera: Pose,
+    cascades: u32,
+    floor_casts: bool,
+    statics: usize,
+    marked: bool,
+) -> String {
     let mut text = scene(CrowdConfig::bench(Motors::All).fighting());
+    if !floor_casts {
+        text = replace_once(
+            &text,
+            "  - name: floor
+    components:
+",
+            "  - name: floor
+    components:
+      Visibility:
+        cast_shadows: false
+",
+        );
+    }
     if camera.at != CLOSE.at || camera.pitch != CLOSE.pitch {
         text = replace_once(&text, &CLOSE.text(), &camera.text());
     }
@@ -524,8 +548,8 @@ fn needs_gpu_crowd_extras() {
         };
 
         let mut arms = Vec::new();
-        for (name, camera, cascades) in views {
-            let mut engine = arm_engine(&arm_scene(camera, cascades, 0, true), false);
+        for (name, camera, cascades, floor_casts) in views {
+            let mut engine = arm_engine(&arm_scene(camera, cascades, floor_casts, 0, true), false);
             let m = measure_camera(&mut engine, name, cascades);
             if cascades > 0 {
                 let got = m.report.sun_cascades.as_ref().map(|c| c.count);
@@ -535,7 +559,7 @@ fn needs_gpu_crowd_extras() {
                     "{name}: the report's sun_cascades.count is the count asked for"
                 );
             }
-            arms.push((name, camera, cascades, m));
+            arms.push((name, camera, cascades, floor_casts, m));
         }
         if !everything {
             return (gpu_idle, quality, arms, None, None);
@@ -548,11 +572,11 @@ fn needs_gpu_crowd_extras() {
         ];
         let mut statics = Vec::new();
         for (name, count, marked) in statics_arms {
-            let mut engine = arm_engine(&arm_scene(CLOSE, 0, count, marked), false);
+            let mut engine = arm_engine(&arm_scene(CLOSE, 0, true, count, marked), false);
             statics.push((name, count, marked, measure(&mut engine, name)));
         }
 
-        let mut engine = arm_engine(&arm_scene(CLOSE, 0, 0, true), true);
+        let mut engine = arm_engine(&arm_scene(CLOSE, 0, true, 0, true), true);
         let report = profile_engine(&mut engine, "checkpoints".into(), CHECKPOINT_FRAMES, 0)
             .expect("profiles the crowd");
         assert!(
@@ -576,6 +600,29 @@ fn needs_gpu_crowd_extras() {
             "the raised camera sees {raised} soldiers, the close one {close}"
         );
     }
+    let cull_views_of = |arm: &str| {
+        arms.iter()
+            .find(|(name, ..)| *name == arm)
+            .map(|(.., m)| &m.whole.cull_views)
+    };
+    if let (Some(with_floor), Some(without)) = (
+        cull_views_of("close-4"),
+        cull_views_of("close-4-floor-nocast"),
+    ) {
+        for view in without.iter().filter(|v| v.name.starts_with("cascade_")) {
+            let casting = with_floor
+                .iter()
+                .find(|v| v.name == view.name)
+                .unwrap_or_else(|| panic!("close-4 has cull view {}", view.name));
+            assert!(
+                view.drawn_median <= casting.drawn_median - 1.0,
+                "{}: the floor left the cascade ({} drawn without it, {} with it)",
+                view.name,
+                view.drawn_median,
+                casting.drawn_median
+            );
+        }
+    }
 
     println!(
         "crowd extras: {} ({}), {threads} threads, {}, {WIDTH}x{HEIGHT}, {CAMERA_FRAMES} camera / {MEASURED_FRAMES} static frames; {valid}",
@@ -585,7 +632,7 @@ fn needs_gpu_crowd_extras() {
     );
     print_gpu_state("gpu idle", &gpu_idle);
     let mut camera_blocks = Vec::new();
-    for (name, camera, cascades, m) in &arms {
+    for (name, camera, cascades, floor_casts, m) in &arms {
         print_arm(name, m);
         print_cascades(&m.whole);
         if let Some(c) = &m.report.sun_cascades {
@@ -594,6 +641,7 @@ fn needs_gpu_crowd_extras() {
         camera_blocks.push(json!({
             "arm": name,
             "camera": camera.json(),
+            "floor_casts": floor_casts,
             "sun": if *cascades == 0 { json!("anchored box") } else { json!({ "cascades": cascades, "shadow_distance": SHADOW_DISTANCE }) },
             "soldiers_in_view": m.soldiers_in_view,
             "fighters_in_view": m.fighters_in_view,
@@ -608,7 +656,7 @@ fn needs_gpu_crowd_extras() {
 
     let static_blocks = statics
         .as_ref()
-        .map(|statics| statics_section(&arms[0].3, statics));
+        .map(|statics| statics_section(&arms[0].4, statics));
     let checkpoint_block = checkpoint.as_ref().map(checkpoint_section);
     println!("  {LEAVES_OUT}");
 

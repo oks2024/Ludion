@@ -74,8 +74,12 @@ each cascade rather than on the anchor and widened to at least the cascade's rad
   fine near cascade does not lift contact shadows off their casters.
 - **One atlas.** The cascades are tiles of `shadow_map_size` in the same `shadow` pass and
   `shadow_map` transient, laid out 1×1, 2×1 or 2×2 (a count of 3 uses the 2×2 with one tile empty).
-  Each tile draws only the casters its own cull keeps. The sun keeps its own atlas, apart from the
-  local lights'.
+  Each tile draws only the casters whose shadow can reach a point that reads it: what the camera sees
+  in that cascade's slice, the shafts' march from the eye, and the shadow taps of lit shadowed
+  particles and of the wrap band, grown by the frame's largest particle or wrap lift (plus the
+  filter's reach). For those readers (fragments, shadowed particles, wrap on opaque and lit blended
+  meshes, the shafts) the shadows are the same as culling to the whole tile; a lookup of any other kind
+  is not covered. A frame with a shadowed rain culls every tile to the whole tile, so it loses nothing. The sun keeps its own atlas, apart from the local lights'.
 - **Quality caps the count.** The `sun_cascades` axis is 4 at `full`, 3 at `high`, 2 at `medium` and
   `low` (where `shadows: false` masks it). The effective count is the smaller of `cascades` and the
   cap; a TOML `[params] sun_cascades` in `1..=4` replaces the preset's cap in either direction. A
@@ -87,9 +91,15 @@ each cascade rather than on the anchor and widened to at least the cascade's rad
 
 - **A golden is a function of the camera pose.** The fit follows the active camera, so the same scene
   from two poses shadows differently.
-- **Cost.** A cascaded sun on a dense scene can cost several times the single box's `shadow` pass,
-  because every cascade redraws the casters it sees. Check the `shadow` budget over the poses you
-  ship; the measured numbers are in `Plan/shadow-mapping.md`.
+- **Cost grows with the skinned casters inside the reach.** Every cascade redraws, and re-skins, the
+  casters it keeps, and the last cascade keeps nearly everything within `shadow_distance`. Over a
+  2,000-soldier skinned crowd with a 100 m reach on the pinned RTX 3090, four cascades' `shadow` pass is
+  4–4.5× the anchored box's at a close camera and about 3.6–4× at a raised one; one 100 m cascade is
+  already about 2×. At working clocks that is about 0.1 ms of GPU; a slower GPU pays it in proportion.
+  A large flat ground that casts takes about a quarter of the pass. To spend less: a shorter
+  `shadow_distance`, fewer `cascades`, or `cast_shadows: false` (on `Visibility`) for a flat ground whose shadow falls on nothing.
+  Measure your own poses with `ludion devdocs profiling-cascades`; the numbers are in
+  `Plan/shadow-mapping.md`.
 - **Authored splits are ignored when quality lowers the count.** The fit re-splits with the practical
   scheme, since the authored list no longer matches.
 - **`shadow_extent` and the anchor are unused by the camera's shadows** (`L1313`); reflection-probe

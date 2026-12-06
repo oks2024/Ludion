@@ -33,8 +33,9 @@ use crate::scene::{MeshData, MeshInstance, MeshShape, MeshTexture, RenderScene};
 /// moves without this changing: bump it when that pin moves, then re-bless the pin. 4: the capture
 /// holds geometry only (sky rgb 0) and the entry carries the baked irradiance the live relight
 /// divides by. 5: an emissive layer the relight leaves unscaled. 6: the baked irradiance is per
-/// axis. 7: the pin's fixture gained one dominant term per face; capture code is unchanged.
-pub const PROBE_BAKE_VERSION: u32 = 7;
+/// axis. 7: the pin's fixture gained one dominant term per face; capture code is unchanged. 8: an
+/// unmarked `SpotLight` bakes into the GI bounce, so the pin fixture's spot reaches its captures.
+pub const PROBE_BAKE_VERSION: u32 = 8;
 
 const TEXEL_BYTES: u32 = 8;
 

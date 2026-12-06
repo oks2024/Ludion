@@ -273,8 +273,9 @@ pub struct WholeFrameProfile {
     /// not opt into GPU spans; with it on, every second frame is timed.
     #[serde(default)]
     pub timed: Vec<bool>,
-    /// Per-frame: whether the frame was timed with the sun's cascaded shadow pass split into one
-    /// pass per cascade tile. Always a subset of [`timed`](Self::timed); empty (or all `false`)
+    /// Per-frame: whether the frame recorded the sun's cascaded shadow pass split into one pass per
+    /// cascade tile. A frame scheduled to split that the timing ring skipped, or that has no
+    /// cascades, is `false`. Always a subset of [`timed`](Self::timed); empty (or all `false`)
     /// unless the run asked for the cascade split.
     #[serde(default)]
     pub cascade_split: Vec<bool>,

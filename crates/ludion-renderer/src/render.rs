@@ -752,6 +752,9 @@ pub struct Renderer {
     /// draw and sample a hand-built cascade. It does not exist outside `cfg(test)`.
     #[cfg(test)]
     sun_cascade_override: std::cell::Cell<Option<SunCascades>>,
+    /// **Test-only.** Which box the cull keeps each cascade's casters with ([`CascadeCull`]).
+    #[cfg(test)]
+    cascade_cull: std::cell::Cell<CascadeCull>,
     /// The shadow views the last prepared main frame asked of the cull beyond its capacity
     /// ([`cull_over_cap_views`](Renderer::cull_over_cap_views)); `Cell` because the render entry
     /// points take `&self`.
@@ -764,6 +767,45 @@ pub struct Renderer {
     /// The metered exposure's verdict readback ring, while armed
     /// ([`set_meter_readback`](Renderer::set_meter_readback)).
     meter_readback: std::cell::RefCell<Option<MeterRing>>,
+}
+
+/// **Test-only.** Which box the cull keeps each cascade's casters with.
+#[cfg(test)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum CascadeCull {
+    /// The caster box: what the frame draws with.
+    CasterBox,
+    /// The drawn box (`light_space`): the untightened reference the caster box's byte-identity is
+    /// proven against.
+    Drawn,
+    /// The box the on-screen fragments alone would give, no lookup pad: a reader outside it loses
+    /// casters, so a pad is needed exactly when this frame's bytes differ from [`Drawn`](Self::Drawn)'s.
+    FragmentOnly,
+}
+
+impl Renderer {
+    /// The boxes the cull keeps the sun's casters with, in the order the shadow passes address them.
+    #[cfg(not(test))]
+    fn cascade_cull_spaces(&self, _scene: &RenderScene, fit: &SunCascades) -> Vec<Mat4> {
+        fit.cascades[..fit.count as usize]
+            .iter()
+            .map(|cascade| cascade.caster_space)
+            .collect()
+    }
+
+    #[cfg(test)]
+    fn cascade_cull_spaces(&self, scene: &RenderScene, fit: &SunCascades) -> Vec<Mat4> {
+        let cascades = &fit.cascades[..fit.count as usize];
+        match self.cascade_cull.get() {
+            CascadeCull::CasterBox => cascades.iter().map(|c| c.caster_space).collect(),
+            CascadeCull::Drawn => cascades.iter().map(|c| c.light_space).collect(),
+            CascadeCull::FragmentOnly => crate::sun_cascade::fragment_only_caster_spaces(
+                scene,
+                fit,
+                self.quality_params.shadow_map_size,
+            ),
+        }
+    }
 }
 
 impl Renderer {
@@ -974,6 +1016,8 @@ impl Renderer {
             cluster_build: std::cell::Cell::new(ClusterBuild::Culled),
             #[cfg(test)]
             sun_cascade_override: std::cell::Cell::new(None),
+            #[cfg(test)]
+            cascade_cull: std::cell::Cell::new(CascadeCull::CasterBox),
             cull_over_cap: std::cell::Cell::new(0),
             cull_stats: std::cell::RefCell::new(None),
             split_sun_cascades: std::cell::Cell::new(false),
@@ -2557,13 +2601,10 @@ impl Renderer {
         } else {
             (Vec::new(), Vec::new())
         };
-        // The sun's shadow maps, in the order the shadow passes address them: each cascade, else the
-        // one anchored map.
+        // The boxes the cull keeps the sun's casters with, in the order the shadow passes address
+        // them: each cascade's caster box, else the one anchored map.
         let sun_maps: Vec<Mat4> = match (&sun_cascades, chain.shadow_map, &scene.sun) {
-            (Some(fit), _, _) => fit.cascades[..fit.count as usize]
-                .iter()
-                .map(|cascade| cascade.light_space)
-                .collect(),
+            (Some(fit), _, _) => self.cascade_cull_spaces(scene, fit),
             (None, Some(_), Some(sun)) => vec![sun.light_space],
             _ => Vec::new(),
         };
@@ -6282,16 +6323,19 @@ impl FrameRecorder<'_> {
         let split =
             self.r.split_sun_cascades.get() && pass.sub_pass_capacity() >= cascades.count as usize;
         if split {
-            // Depth-only with a depth test: one pass per tile keeps the same minimum, and the first
-            // clears the whole atlas so a tile no cascade fills still reads as unoccluded.
+            // Depth-only with a depth test: one pass per tile keeps the same minimum. The atlas
+            // clear is its own untimed pass first, so a tile no cascade fills still reads as
+            // unoccluded and no tile's time carries the clear.
+            drop(begin_sun_atlas_pass(
+                pass.encoder,
+                depth_view,
+                wgpu::LoadOp::Clear(1.0),
+                None,
+            ));
             for (index, view_bg) in view_bgs.iter().enumerate() {
                 pass.record_sub_pass(&format!("cascade_{index}"), |pass, writes| {
-                    let load = if index == 0 {
-                        wgpu::LoadOp::Clear(1.0)
-                    } else {
-                        wgpu::LoadOp::Load
-                    };
-                    let mut rp = begin_sun_atlas_pass(pass.encoder, depth_view, load, writes);
+                    let mut rp =
+                        begin_sun_atlas_pass(pass.encoder, depth_view, wgpu::LoadOp::Load, writes);
                     let mut bound = CasterPipeline::default();
                     rp.set_pipeline(self.caster_pipeline(bound));
                     self.draw_sun_tile(&mut rp, cascades, index, view_bg, culled, &mut bound);

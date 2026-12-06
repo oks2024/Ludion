@@ -338,6 +338,44 @@ survives the P-state swings that move absolute GPU times several-fold, and an ag
 
 Owed: a 3090 rerun at working clocks; the M4 run.
 
+**After: the receiver-aware caster cull.** Each cascade now culls with a caster box: the same light
+rotation and depth, cut in light space to the footprint of the points that read the cascade plus 20 texels,
+which covers every filter tap (`sun_cascade.rs`, `caster_space`). The points are the slice's on-screen
+fragments with the previous slice's blend band; the shafts' march from the eye (slice 0 starts at view
+depth 0); and the off-screen taps of lit shadowed particles (at the centre) and of the wrap band on opaque and lit blended meshes (lifted
+toward the sun, possibly into another slice), covered by growing the region in depth and xy by the frame's
+largest particle quad half-diagonal or wrap lift. A shadowed rain has no cheap bound, so it keeps the full
+box on every cascade, as do the `sun_cascades` debug view and, for cascade 0, a viewmodel frame. Goldens
+byte-identical. GPU tests render each class against the drawn-box cull and assert identical bytes: off-frustum
+casters whose shadows enter the view, a particle, an opaque wrap lift and a lit blended wrap lift whose caster the fragment-only region drops
+(each with a negative arm: the fragment-only boxes draw other bytes), a caster over the eye under shafts, and
+a shadowed rain's fallback (identity on the GPU; a CPU test shows the hole the fallback closes). Lookups outside these classes are not
+covered by a test.
+The split now clears the atlas in its own untimed pass, so cascade 0's time is its own.
+
+Paired before and after on the pinned RTX 3090, all at P3 (1.15–1.4 GHz): before is Lore 2615 (two runs),
+after is the revision that added this section's after table, on top of Lore 2616 (three runs). The P8 baseline above is not comparable with these.
+
+| Arm | `shadow` before (ms) | `shadow` after (ms) | ratio to the box, before → after | far-cascade casters |
+|---|---|---|---|---|
+| close-4 | 0.145, 0.143 | 0.128, 0.136, 0.124 | 4.8–5.1× → 4.0–4.5× | 1,997 → 1,805 |
+| raised-4 | 0.115, 0.104 | 0.116, 0.114, 0.100 | 3.6–3.7× → 3.6–4.0× | 2,017 → 1,948 |
+| close-4, floor not casting | – | 0.102, 0.093 | – | 1,804 |
+
+The anchored box is 0.028–0.032 ms in every run. The win is 10–15% of close-4's pass and nothing at the
+raised camera: the crowd stands inside the 100 m reach, so the far cascade must draw it. One 100 m cascade is
+already about 2× the box. P19 is not met; the request stays open (Progress). At working clocks the four
+cascades add about 0.1 ms of GPU here, and close-4's serial median is within 0.1 ms of `base`.
+
+Pixel-moving options, for the owner and the game (estimates from these runs): the far cascade drawing
+skinned casters unskinned in their rest pose (removes re-skinning ~1,800 soldiers per frame; likely the
+largest win on the M4); a caster LOD for far cascades; a shorter reach or fewer cascades in the game; the
+ground not casting (~25% of close-4's pass); skinning once and sharing the deformed vertices across views
+(exact only with identical arithmetic in both stages; large). Owed: the M4 run, and a 3090 rerun at full
+clocks.
+Follow-up (perf trap): the lookup pad is one number for the frame, so one large wrap-enabled surface (a
+400 m wrap ground gives an 800 m pad) disables the narrowing for every cascade in that frame.
+
 Fix candidates, to rank by code research: skin once and share the deformed vertices across the camera,
 depth and cascade views (exact only if the arithmetic is identical); a depth-only caster pipeline with no
 fragment stage for opaque casters; the per-tile floor of finding 4; to get an exact cascade-0 number, the clear in its own untimed pass

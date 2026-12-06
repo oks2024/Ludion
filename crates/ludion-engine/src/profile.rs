@@ -1559,6 +1559,12 @@ pub enum WholeFrameTiming {
 /// Frames the [`WholeFrameTiming::SpanAndCascades`] cull tail samples after the measured window.
 const CULL_TAIL_FRAMES: u64 = 8;
 
+/// Whether a frame scheduled for the cascade split actually split: a frame the timing ring skipped,
+/// or a scene without cascades, files no sub-pass.
+fn recorded_cascade_split(scheduled: bool, sub_passes: usize) -> bool {
+    scheduled && sub_passes > 0
+}
+
 /// [`profile_whole_frame`]'s measured loop. It may leave the cascade split armed on an error; the
 /// caller disarms it.
 // Sanctioned wall-clock site (see the module docs): the clock brackets ticks, extracts and renders
@@ -1657,7 +1663,10 @@ fn measure_whole_frame(
                     .collect(),
             );
             split.timed.push(timed);
-            split.cascade_split.push(cascade_split);
+            split.cascade_split.push(recorded_cascade_split(
+                cascade_split,
+                ring.last_sub_passes().len(),
+            ));
         }
     }
     Ok(reduce_whole_frame(
@@ -4248,11 +4257,27 @@ entities:
         else {
             return;
         };
-        // Measured frame `i` runs at loop position `i + warmup`.
-        let split: Vec<bool> = (0..20u64).map(|i| (i + 2 + 2) % 4 == 3).collect();
-        assert_eq!(whole.cascade_split, split);
+        // Measured frame `i` runs at loop position `i + warmup`; a scheduled frame the timing ring
+        // skipped does not split.
+        let scheduled: Vec<bool> = (0..20u64).map(|i| (i + 2 + 2) % 4 == 3).collect();
+        assert_eq!(whole.cascade_split.len(), 20);
+        for (split, scheduled) in whole.cascade_split.iter().zip(&scheduled) {
+            assert!(!split || *scheduled, "only a scheduled frame splits");
+        }
         for (split, timed) in whole.cascade_split.iter().zip(&whole.timed) {
             assert!(!split || *timed, "a split frame is a timed frame");
+        }
+        for (name, row) in whole
+            .render_sub_pass_names
+            .iter()
+            .zip(&whole.render_sub_pass_ms)
+        {
+            for (frame, ms) in row.iter().enumerate() {
+                assert!(
+                    !whole.cascade_split[frame] || ms.is_some(),
+                    "frame {frame}: a split frame has a {name} record time"
+                );
+            }
         }
         // The composites still read untimed frames only.
         assert_eq!(whole.serial_ms().len(), 10);
@@ -4306,6 +4331,17 @@ entities:
             assert_eq!(view.sampled_frames, CULL_TAIL_FRAMES, "{}", view.name);
             assert_eq!(view.skinned_drawn_median, 0.0);
         }
+    }
+
+    #[test]
+    fn a_cascade_split_counts_only_when_it_filed_sub_passes() {
+        assert!(recorded_cascade_split(true, 4));
+        assert!(
+            !recorded_cascade_split(true, 0),
+            "a skipped frame did not split"
+        );
+        assert!(!recorded_cascade_split(false, 0));
+        assert!(!recorded_cascade_split(false, 4));
     }
 
     #[test]

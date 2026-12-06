@@ -17,15 +17,17 @@ same but the command stream is not: one extra depth pass per tile, a store and a
 GPU. So the split perturbs what it measures, and the overhead is read rather than assumed: compare
 `shadow` on span-only frames (`pass_gpu_ms("shadow", false)`) with the split hull
 (`pass_gpu_ms("shadow", true)`). Split frames are timed frames, so they never feed the composites.
-The first tile's pass clears the whole atlas and the others load it, so `shadow/cascade_0` carries
-every tile's clear: read per-caster cost from the other tiles.
+On split frames the atlas clear is its own untimed pass before the tiles, and every tile loads it,
+so no tile's time carries the clear; the hull leaves it out too. The unsplit `shadow` still
+includes the clear, so hull − unsplit understates the split's own overhead by the clear's time.
 An anchored single-box sun records no tiles; its arms run `Span` and still report `shadow`.
 
 ## The columns
 
 On `WholeFrameProfile`, outside the typed schema like the rest of it:
 
-- `cascade_split` marks the split frames, a subset of `timed`.
+- `cascade_split` marks the frames that split, a subset of `timed`; a scheduled frame the timing
+  ring skipped did not split.
 - `render_pass_names` / `render_pass_gpu_ms`: every timed frame's per-pass GPU time, `None` where
   a frame was untimed, lost its sample or had no such pass. Rows are not additive: the `shadow`
   row of a split frame is the hull of its tiles.
@@ -42,12 +44,14 @@ the GPU cull's cost is the `cull` pass row.
 
 ## The bench
 
-`crowd_extras` runs six camera arms (`base`, `close-1`, `close-4`, `raised-0`, `raised-1`,
-`raised-4`) at 1,200 frames, so the composites still read 600 untimed ones; cascaded arms run
+`crowd_extras` runs seven camera arms (`base`, `close-1`, `close-4`, `close-4-floor-nocast`,
+`raised-0`, `raised-1`, `raised-4`) at 1,200 frames, so the composites still read 600 untimed ones; cascaded arms run
 `SpanAndCascades`, the others `Span`. Each arm's JSON `cascades` block holds per-tile GPU and
 record stats, `shadow_unsplit_ms`, `shadow_split_hull_ms`, `split_overhead_p50_ms`,
 `tiles_sum_p50_ms`, `cull_pass_ms` and the cull views with rigid derived. `LUDION_CROWD_ARMS`
 selects arms; a named selection skips the static and checkpoint sections (their keys `null`).
+`close-4-floor-nocast` is close-4 with the floor out of the shadow maps (`"floor_casts": false`):
+close-4 minus it is the floor's share per tile, a measurement, not a look the engine proposes.
 
 ```
 cargo test -p ludion-engine --release --test it -- crowd_extras --ignored --nocapture
