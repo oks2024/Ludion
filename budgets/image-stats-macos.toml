@@ -59,6 +59,21 @@ edge_aliasing = 0.9734   # 0.9534
 banding_score = 0.3144   # 0.2944 (was 0.2950)
 edge_aliasing = 0.9737   # 0.9537 (was 0.9689)
 
+# Request 0035 part B (P22, provisional): the smoothed GI bake turns probe blocks into shallow
+# gradients, and the banding metric counts their 1-LSB plateaus; no visible contours
+# (Plan/gi-wave2-emissive-bounce.md). Measured on the pinned Apple M4, 2026-12-06.
+[images."gi-bounce-bright.png"]
+banding_score = 0.2349   # 0.2149 measured 2026-12-06 (first entry; 0035 B, P22)
+edge_aliasing = 0.9319   # 0.9119
+
+[images."gi-inject-stress.png"]
+banding_score = 0.2921   # 0.2721 measured 2026-12-06 (0035 B, P22; 0.2414 before, global ceiling)
+edge_aliasing = 0.0200   # 0.0000 — a probe-lattice interior with no hard edge in frame
+
+[images."gi-interior.png"]
+banding_score = 0.2621   # 0.2421 measured 2026-12-06 (0035 B, P22; 0.1993 before, global ceiling)
+edge_aliasing = 0.8775   # 0.8575 measured 2026-12-06 (0.8821 before)
+
 [images."lantern-sheet.png"]
 banding_score = 0.3278   # 0.3078
 edge_aliasing = 1.0000   # 0.9988
