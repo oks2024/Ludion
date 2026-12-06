@@ -8,7 +8,7 @@ use ludion_core::diagnostics::Diagnostic;
 use ludion_core::ids::EntityId;
 use ludion_core::suggest;
 use ludion_ecs::World;
-use ludion_renderer::{DEFAULT_LAYER_BIT, InstanceKey, LayerMasks, RenderScene};
+use ludion_renderer::{DEFAULT_LAYER_BIT, InstanceKey, LayerMasks, RenderScene, SharedPrefix};
 use ludion_scene::Scene;
 
 use crate::components::{Camera, DEFAULT_RENDER_LAYER, RenderLayers, RenderView};
@@ -21,7 +21,7 @@ const MAX_NAMED_LAYERS: usize = 31;
 /// The entity behind each item of a scene list, as extract collected them; each is parallel to its
 /// list, or a prefix of it when the list grows after (appended projectiles and bullets are ownerless).
 pub(crate) struct Owners<'a> {
-    pub(crate) meshes: &'a [EntityId],
+    pub(crate) meshes: &'a SharedPrefix<EntityId>,
     pub(crate) blended: &'a [EntityId],
     pub(crate) sprites: &'a [Option<EntityId>],
     pub(crate) ground_markers: &'a [EntityId],

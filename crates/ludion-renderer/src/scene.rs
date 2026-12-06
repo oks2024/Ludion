@@ -2068,7 +2068,8 @@ pub struct RenderScene {
     /// The static prefix of [`meshes`](Self::meshes) and [`mesh_assets`](Self::mesh_assets); the
     /// default for a scene with no `Static`.
     pub statics: StaticRange,
-    /// Low-poly meshes.
+    /// Low-poly meshes. Its shared part never exceeds the static prefix (`shared.len() <=
+    /// statics.count`), and shared items are never mutated in place: a write copies first.
     pub meshes: SharedPrefix<MeshInstance>,
     /// Blended meshes, in extract order (ascending entity, then part). Drawn in `transparents` after
     /// the ground markers, back to front per group. Empty for a scene that authors none, which leaves

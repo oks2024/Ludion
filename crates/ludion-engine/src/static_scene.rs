@@ -121,11 +121,13 @@ struct Entry {
     parts: Vec<Part>,
 }
 
-/// The flattened outputs extract copies in as the prefix of the scene's mesh lists.
+/// The flattened outputs extract shares as the prefix of the scene's mesh lists.
 #[derive(Default)]
 pub(crate) struct Flat {
-    pub(crate) instances: Vec<MeshInstance>,
-    pub(crate) owners: Vec<EntityId>,
+    pub(crate) instances: Arc<[MeshInstance]>,
+    pub(crate) owners: Arc<[EntityId]>,
+    /// One `None` per instance: the blend keys of the static prefix, which are never keyed.
+    pub(crate) unkeyed: Arc<[Option<EntityId>]>,
     /// First-encounter order over `instances`, deduplicated by path.
     pub(crate) assets: Vec<Arc<MeshData>>,
     pub(crate) asset_paths: Vec<String>,
@@ -373,6 +375,8 @@ impl StaticScene {
     fn flatten(&mut self) {
         self.held_sorted = self.entries.as_inner().keys().copied().collect();
         let mut flat = Flat::default();
+        let mut instances: Vec<MeshInstance> = Vec::new();
+        let mut owners: Vec<EntityId> = Vec::new();
         let mut index: StableMap<String, usize> = StableMap::default();
         let mut uses: StableMap<String, AssetUse> = StableMap::default();
         let mut roots: StableMap<EntityId, Vec<EntityId>> = StableMap::default();
@@ -383,8 +387,8 @@ impl StaticScene {
             for part in &entry.parts {
                 let Some((kind, path, data)) = &part.asset else {
                     if !entry.hidden {
-                        flat.instances.push(part.instance);
-                        flat.owners.push(id);
+                        instances.push(part.instance);
+                        owners.push(id);
                     }
                     continue;
                 };
@@ -411,11 +415,14 @@ impl StaticScene {
                 };
                 let mut instance = part.instance;
                 instance.shape = MeshShape::Asset(slot);
-                flat.instances.push(instance);
-                flat.owners.push(id);
+                instances.push(instance);
+                owners.push(id);
             }
         }
-        flat.range = StaticRange::of(&flat.instances, &flat.assets);
+        flat.range = StaticRange::of(&instances, &flat.assets);
+        flat.unkeyed = vec![None; instances.len()].into();
+        flat.instances = instances.into();
+        flat.owners = owners.into();
         self.flat = flat;
         self.gi = None;
         self.asset_uses = uses.into_iter().map(|(_, used)| used).collect();
@@ -646,6 +653,7 @@ fn rejected(key: String, diagnostic: Diagnostic, suffix: &str) -> Class {
 mod tests {
     use super::placed_beside_meshes;
     use crate::static_check::DISQUALIFYING;
+    use ludion_core::codes::code;
 
     /// Non-mesh carriers that are eligible, so a held static carries them into placement; each has
     /// a held case in `tests/static_scene.rs`.
@@ -661,5 +669,46 @@ mod tests {
                  every_placeable_component_draws_the_same_on_a_held_static and to HELD_COVERED"
             );
         }
+    }
+
+    #[test]
+    fn a_static_under_a_viewmodel_is_l1341_naming_the_ancestor() {
+        let scene = "format: 1
+seed: 1
+entities:
+  - name: gunroot
+    components:
+      Transform: {}
+      Static: {}
+      Viewmodel: {}
+  - name: gun
+    components:
+      Parent:
+        index: 0
+        generation: 0
+      Transform: {}
+      Static: {}
+      Mesh:
+        shape: cube
+";
+        let mut engine = crate::Engine::builder().build().expect("boots");
+        engine.load_inline_scene(scene).expect("the scene loads");
+        engine.extract_present_scene().expect("extracts");
+        let sink = engine.world().resource::<crate::Diagnostics>().unwrap();
+        let gun = sink
+            .pending()
+            .iter()
+            .find(|d| {
+                d.code == code::STATIC_INELIGIBLE
+                    && d.message.contains("ancestor")
+                    && d.message.contains("`Viewmodel`")
+            })
+            .expect("the gun is reported for its Viewmodel ancestor");
+        assert!(!gun.message.is_empty());
+        assert!(
+            sink.reported(code::STATIC_INELIGIBLE)
+                .any(|key| key.ends_with("/gun/static")),
+            "the report is keyed to the gun"
+        );
     }
 }

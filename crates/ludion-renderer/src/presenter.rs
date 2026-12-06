@@ -891,7 +891,7 @@ mod tests {
             blend: Some(Arc::new(BlendData {
                 poses: vec![(KEY, a), (KEY_B, b)],
                 snaps: snaps.to_vec(),
-                meshes: vec![Some(KEY), Some(KEY_B)],
+                meshes: vec![Some(KEY), Some(KEY_B)].into(),
                 ..BlendData::default()
             })),
             ..packet(frame)
@@ -986,7 +986,7 @@ mod tests {
             }),
             blend: Some(Arc::new(BlendData {
                 poses: vec![(KEY, model)],
-                meshes: vec![Some(KEY)],
+                meshes: vec![Some(KEY)].into(),
                 ..BlendData::default()
             })),
             ..packet(frame)

@@ -72,8 +72,12 @@ before the dynamics of its bucket, each in ascending `EntityId`. The image is by
 on or off: `Engine::set_static_scene(false)` is a host setting, not on the wire and not a quality axis; tests and
 the bench use it. A static that is posed every frame (under a `ParentJoint` or `SkinBone` ancestor, or a part of
 a prefab whose root carries `Animation`) is never held: it takes the dynamic path with `L1341`; the prefab case
-shows only at runtime. Writing a static is legal, but one rewritten every frame wastes the cache (`L1343`). The
-saving shows in the profile's `extract` timing.
+shows only at runtime. A static under a `Static` ancestor that carries `Viewmodel` is also never held (`L1341`).
+Writing a static is legal, but one rewritten every frame wastes the cache (`L1343`). The saving shows in the
+profile's `extract` timing: an unchanged static costs about 0.1 ms of extract per 20,000 on the pinned RTX 3090
+and about 0.1 ms of render prepare (a rule of thumb, not a guarantee). Frames with `RenderLayers`, secondary
+views, probe faces, sun cascades (one scan) and a scene where any static casts no shadow or is not a rain occluder
+still walk every static.
 
 ## Observing it
 - `ludion profile` JSON `culling`: per view (`camera`, `sun`, `cascade_N`, `local_N`) the median instances

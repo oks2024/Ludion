@@ -134,7 +134,9 @@ pub struct WalkCounts {
     pub statics_reclassified: u32,
     /// Instances the static scene's flat lists were rebuilt with; 0 when they were kept.
     pub static_instances_flattened: u32,
-    /// Static instances copied into the frame's mesh list.
+    /// Static instances extract copied into the frame's mesh list: 0 while the list shares the
+    /// static scene's prefix. A layered frame's later split (`split_layers`) may still copy; that
+    /// copy is not counted.
     pub static_instances_copied: u32,
 }
 

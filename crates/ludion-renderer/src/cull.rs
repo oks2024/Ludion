@@ -234,7 +234,7 @@ pub fn lod_radii(scene: &RenderScene) -> Vec<LodRadii> {
         .iter()
         .map(|mesh| AssetBounds::of_mesh(mesh))
         .collect();
-    let bounds = instance_bounds(&scene.meshes.slice(..), &assets, &scene.bone_palette);
+    let bounds = scene_instance_bounds(scene, &assets);
     let mut out: Vec<LodRadii> = Vec::new();
     for (mesh, bound) in scene.meshes.iter().zip(&bounds) {
         let (MeshShape::Asset(i), Some(b), false) = (mesh.shape, bound, mesh.viewmodel) else {
@@ -461,6 +461,18 @@ pub(crate) fn instance_bounds(
         .collect()
 }
 
+/// [`instance_bounds`] over every mesh of `scene`, one part of the list at a time so a shared static
+/// prefix is never copied.
+pub(crate) fn scene_instance_bounds(
+    scene: &RenderScene,
+    assets: &[AssetBounds],
+) -> Vec<Option<Aabb>> {
+    let (shared, owned) = scene.meshes.as_slices();
+    let mut bounds = instance_bounds(shared, assets, &scene.bone_palette);
+    bounds.extend(instance_bounds(owned, assets, &scene.bone_palette));
+    bounds
+}
+
 /// A shape's object-space bounds; `None` for an asset index outside `assets` or an asset with
 /// unknown bounds.
 pub(crate) fn local_bounds(shape: MeshShape, assets: &[AssetBounds]) -> Option<Aabb> {
@@ -600,7 +612,7 @@ pub fn cull_marks(
         .iter()
         .map(|mesh| AssetBounds::of_mesh(mesh))
         .collect();
-    let bounds = instance_bounds(&scene.meshes.slice(..), &assets, &scene.bone_palette);
+    let bounds = scene_instance_bounds(scene, &assets);
     let lod_view = LodView::of_camera(
         scene.cull_camera.as_ref().unwrap_or(&scene.camera),
         scene.lod.bias + quality_lod_bias,

@@ -242,7 +242,7 @@ fn an_entity_shown_this_tick_takes_its_new_pose() {
     let id = named(engine.world(), "box");
     let (prev_scene, prev) = tick(&mut engine);
     assert!(
-        !prev.meshes.contains(&Some(id)),
+        !prev.meshes.iter().any(|key| *key == Some(id)),
         "the hidden box is not in the previous tick"
     );
     let (next, next_data) = tick(&mut engine);

@@ -73,7 +73,6 @@ impl ReusedBuffer {
             queue.write_buffer(&buffer, 0, &[0; 16]);
             return buffer;
         }
-        // Adjacent spans coalesce into one staged write per run.
         let mut run: Option<(u64, u64, Vec<&[u8]>)> = None;
         let flush = |(start, run_len, parts): (u64, u64, Vec<&[u8]>)| {
             let mut view = queue
@@ -217,7 +216,8 @@ mod tests {
         assert_eq!(read_back(device, queue, &empty, 16), vec![0; 16]);
     }
 
-    /// `write_spans` replaces only its spans (adjacent ones as one run); every other byte keeps the earlier write.
+    /// `write_spans` replaces only its spans (adjacent ones as one run); every other byte keeps the
+    /// earlier write.
     #[test]
     fn needs_gpu_write_spans_leaves_the_bytes_outside_its_spans_untouched() {
         let r = match Renderer::new() {

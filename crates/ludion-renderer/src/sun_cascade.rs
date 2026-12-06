@@ -40,7 +40,9 @@
 use ludion_core::math::glam::{Mat4, Vec3};
 use ludion_core::math::powf;
 
-use crate::cull::{Aabb, AssetBounds, CullVolume, Frustum, cull, instance_bounds, local_bounds};
+use crate::cull::{
+    Aabb, AssetBounds, CullVolume, Frustum, cull, local_bounds, scene_instance_bounds,
+};
 use crate::graph::PostChain;
 use crate::quality::{MAX_SUN_CASCADES, Quality, QualityParams};
 use crate::scene::{MeshInstance, MeshShape, RenderCamera, RenderScene, SunCascadeConfig};
@@ -388,8 +390,7 @@ pub fn sun_cascade_stats(
         .iter()
         .map(|asset| AssetBounds::of_mesh(asset))
         .collect();
-    let caster_bounds =
-        instance_bounds(&scene.meshes.slice(..), &asset_bounds, &scene.bone_palette);
+    let caster_bounds = scene_instance_bounds(scene, &asset_bounds);
     let casters = sun_cascade_casters(&fit, &caster_bounds);
     SunCascadeStats {
         authored,
@@ -607,6 +608,7 @@ pub(crate) fn fragment_only_caster_spaces(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cull::instance_bounds;
     use crate::scene::{PostData, RenderCamera, SunData, aspect_ratio};
 
     #[test]

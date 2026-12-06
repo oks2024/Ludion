@@ -328,7 +328,7 @@ fn a_socket_child_and_its_descendants_take_the_skins_blend_key() {
     let ids: Vec<_> = engine.world().entities().collect();
     let (_, blend) = engine.extract_present_scene().expect("the scene extracts");
     assert_eq!(
-        blend.meshes,
+        blend.meshes.to_vec(),
         [Some(ids[0]), Some(ids[0]), Some(ids[0]), Some(ids[3])]
     );
     let _ = std::fs::remove_dir_all(&root);

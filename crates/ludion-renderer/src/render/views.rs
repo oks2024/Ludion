@@ -110,9 +110,11 @@ pub fn view_scene(scene: &RenderScene, index: usize) -> RenderScene {
         out.voxel = None;
     }
     // A view whose static set differs from the main frame's draws its statics as dynamics, so it never
-    // swaps the renderer's one persistent static slot.
+    // swaps the renderer's one persistent static slot. The shared prefix goes with it: it never
+    // outgrows the static range.
     if out.statics.key != scene.statics.key {
         out.statics = StaticRange::default();
+        out.meshes.make_owned();
     }
     out.viewmodel = None;
     // A view has no mask to draw.

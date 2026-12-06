@@ -274,6 +274,12 @@ pub fn scene_static_diagnostics(project_root: &Path, scene: &Scene) -> Vec<Diagn
                 })
                 .then_some(StaticIneligible::SkinnedAsset)
         });
+        // A transform group (no `Mesh`, no `MeshGrid`, nothing disqualifying) is `NotStatic` at
+        // runtime before its ancestor walk, so no ancestor rule applies to it. A `MeshGrid` with an
+        // empty legend is not a group.
+        if mesh.is_none() && grid.is_none() && ineligible.is_none() {
+            continue;
+        }
         let posed = ineligible
             .is_none()
             .then(|| posed_ancestor(scene, index))
@@ -456,6 +462,51 @@ mod tests {
                     - components:\n      Static: {}\n      Mesh:\n        shape: cube\n      \
                     Parent:\n        index: 0\n        generation: 0\n";
         assert!(codes_of(text).is_empty());
+    }
+
+    #[test]
+    fn a_transform_group_skips_every_ancestor_rule() {
+        let child = "  - components:
+      Static: {}
+      Parent:
+        index: 0
+        generation: 0
+";
+        let under_viewmodel = format!(
+            "  - components:
+      Static: {{}}
+      Viewmodel: {{}}
+{child}"
+        );
+        let under_mover = format!(
+            "  - components:
+      Mesh:
+        shape: cube
+{child}"
+        );
+        // The root is itself ineligible (L1341); the group under it reports nothing more.
+        assert_eq!(codes_of(&under_viewmodel), ["L1341"]);
+        assert!(codes_of(&under_mover).is_empty());
+    }
+
+    #[test]
+    fn an_empty_legend_mesh_grid_is_not_a_transform_group() {
+        let text = "  - components:
+      Static: {}
+      Viewmodel: {}
+  - components:
+      Static: {}
+      MeshGrid:
+        legend: {}
+        rows: []
+      Parent:
+        index: 0
+        generation: 0
+";
+        let diagnostics = scene_static_diagnostics(&std::env::temp_dir(), &scene(text));
+        let codes: Vec<_> = diagnostics.iter().map(|d| d.code.as_str()).collect();
+        assert_eq!(codes, ["L1341", "L1341"], "{diagnostics:?}");
+        assert!(diagnostics[1].message.contains("Viewmodel"));
     }
 
     #[test]

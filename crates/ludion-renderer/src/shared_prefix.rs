@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 /// A list whose leading items may live in a shared [`Arc`] slice, followed by an owned [`Vec`].
 ///
-/// Storage only: where the split falls carries no meaning; `RenderScene::statics` says which
-/// instances are static. Reads see one list. Appending and [`tail_mut`](Self::tail_mut) never touch
+/// Reads see one list wherever the split falls; the owner decides where it falls (for
+/// `RenderScene::meshes`, inside the static prefix). Appending and [`tail_mut`](Self::tail_mut) never touch
 /// the shared part; any other mutation of it copies the shared items into the owned `Vec` first, so
 /// the shared slice itself is never written.
 ///
@@ -21,9 +21,10 @@ use std::sync::Arc;
 /// assert_eq!(list[3], 4);
 /// assert_eq!(list.len(), 5);
 /// assert!(list.shares(&shared));
-/// // Inside one part a range borrows; across the split it copies.
+/// // A range inside one part borrows; `to_vec` is the deliberate whole-list copy.
 /// assert_eq!(&*list.slice(3..), &[4, 5]);
-/// assert_eq!(&*list.slice(2..4), &[3, 4]);
+/// assert_eq!(&*list.slice(..3), &[1, 2, 3]);
+/// assert_eq!(list.to_vec(), [1, 2, 3, 4, 5]);
 ///
 /// // Writing a shared index copies the prefix; the original `Arc` is untouched.
 /// list[0] = 9;
@@ -33,14 +34,15 @@ use std::sync::Arc;
 /// ```
 #[derive(Clone, Debug)]
 pub struct SharedPrefix<T> {
-    shared: Arc<[T]>,
+    /// `None` is an empty shared part, which allocates nothing.
+    shared: Option<Arc<[T]>>,
     owned: Vec<T>,
 }
 
 impl<T> Default for SharedPrefix<T> {
     fn default() -> Self {
         Self {
-            shared: Arc::from(Vec::new()),
+            shared: None,
             owned: Vec::new(),
         }
     }
@@ -49,7 +51,7 @@ impl<T> Default for SharedPrefix<T> {
 impl<T> From<Vec<T>> for SharedPrefix<T> {
     fn from(owned: Vec<T>) -> Self {
         Self {
-            shared: Arc::from(Vec::new()),
+            shared: None,
             owned,
         }
     }
@@ -64,23 +66,30 @@ impl<T> FromIterator<T> for SharedPrefix<T> {
 impl<T> SharedPrefix<T> {
     /// A list of `shared` followed by `owned`.
     pub fn with_shared(shared: Arc<[T]>, owned: Vec<T>) -> Self {
-        Self { shared, owned }
+        Self {
+            shared: Some(shared),
+            owned,
+        }
+    }
+
+    fn shared(&self) -> &[T] {
+        self.shared.as_deref().unwrap_or_default()
     }
 
     /// The number of items, shared and owned.
     pub fn len(&self) -> usize {
-        self.shared.len() + self.owned.len()
+        self.shared().len() + self.owned.len()
     }
 
     /// Whether the list holds no item.
     pub fn is_empty(&self) -> bool {
-        self.shared.is_empty() && self.owned.is_empty()
+        self.shared().is_empty() && self.owned.is_empty()
     }
 
     /// The item at `index`, if any.
     pub fn get(&self, index: usize) -> Option<&T> {
-        match index.checked_sub(self.shared.len()) {
-            None => self.shared.get(index),
+        match index.checked_sub(self.shared().len()) {
+            None => self.shared().get(index),
             Some(i) => self.owned.get(i),
         }
     }
@@ -92,23 +101,23 @@ impl<T> SharedPrefix<T> {
 
     /// The last item.
     pub fn last(&self) -> Option<&T> {
-        self.owned.last().or_else(|| self.shared.last())
+        self.owned.last().or_else(|| self.shared().last())
     }
 
     /// The shared part, then the owned part.
     pub fn as_slices(&self) -> (&[T], &[T]) {
-        (&self.shared, &self.owned)
+        (self.shared(), &self.owned)
     }
 
     /// Whether the shared part is `other` itself (pointer equality), so no copy has been made.
     pub fn shares(&self, other: &Arc<[T]>) -> bool {
-        Arc::ptr_eq(&self.shared, other)
+        self.shared.as_ref().is_some_and(|s| Arc::ptr_eq(s, other))
     }
 
     /// Every item in order.
     pub fn iter(&self) -> Iter<'_, T> {
         Iter {
-            shared: self.shared.iter(),
+            shared: self.shared().iter(),
             owned: self.owned.iter(),
         }
     }
@@ -125,35 +134,48 @@ impl<T> SharedPrefix<T> {
 
     /// The owned items and the index of the first one. The shared part is untouched.
     pub fn tail_mut(&mut self) -> (usize, &mut [T]) {
-        (self.shared.len(), &mut self.owned)
+        (self.shared().len(), &mut self.owned)
     }
 }
 
 impl<T: Clone> SharedPrefix<T> {
-    /// The items in `range`: borrowed when the range lies inside one part, copied when it straddles
-    /// the split.
+    /// The items in `range`: borrowed when the range lies inside one part. A range that straddles
+    /// the split copies in release and trips a debug assertion, so a per-frame range never copies
+    /// by accident; [`to_vec`](Self::to_vec) is the deliberate whole-list copy.
     pub fn slice(&self, range: impl RangeBounds<usize>) -> Cow<'_, [T]> {
         let Range { start, end } = self.resolve(range);
-        let split = self.shared.len();
+        let shared = self.shared();
+        let split = shared.len();
+        debug_assert!(
+            end <= split || start >= split,
+            "slice {start}..{end} straddles the split at {split} and would copy the shared prefix; \n             use to_vec() for a deliberate copy"
+        );
         if end <= split {
-            Cow::Borrowed(&self.shared[start..end])
+            Cow::Borrowed(&shared[start..end])
         } else if start >= split {
             Cow::Borrowed(&self.owned[start - split..end - split])
         } else {
             let mut items = Vec::with_capacity(end - start);
-            items.extend_from_slice(&self.shared[start..]);
+            items.extend_from_slice(&shared[start..]);
             items.extend_from_slice(&self.owned[..end - split]);
             Cow::Owned(items)
         }
     }
 
+    /// Every item copied into a new `Vec`.
+    pub fn to_vec(&self) -> Vec<T> {
+        let mut items = Vec::with_capacity(self.len());
+        items.extend_from_slice(self.shared());
+        items.extend_from_slice(&self.owned);
+        items
+    }
+
     /// The owned `Vec`, after moving the shared items into it (a copy when any are shared).
     pub fn make_owned(&mut self) -> &mut Vec<T> {
-        if !self.shared.is_empty() {
-            let mut all = self.shared.to_vec();
+        if let Some(shared) = self.shared.take() {
+            let mut all = shared.to_vec();
             all.append(&mut self.owned);
             self.owned = all;
-            self.shared = Arc::from(Vec::new());
         }
         &mut self.owned
     }
@@ -165,10 +187,10 @@ impl<T: Clone> SharedPrefix<T> {
 
     /// Shortens the list to `len` items. Copies the shared part only if `len` cuts into it.
     pub fn truncate(&mut self, len: usize) {
-        if len < self.shared.len() {
+        if len < self.shared().len() {
             self.make_owned();
         }
-        self.owned.truncate(len - self.shared.len());
+        self.owned.truncate(len - self.shared().len());
     }
 
     /// Removes and returns the last item. Copies the shared part only when it holds the last item.
@@ -181,7 +203,7 @@ impl<T: Clone> SharedPrefix<T> {
 
     /// Empties the list, dropping this list's hold on the shared part without copying it.
     pub fn clear(&mut self) {
-        self.shared = Arc::from(Vec::new());
+        self.shared = None;
         self.owned.clear();
     }
 
@@ -193,20 +215,15 @@ impl<T: Clone> SharedPrefix<T> {
     /// Keeps the items `keep` accepts, calling it once per item in order. The shared part is copied
     /// only if `keep` drops one of its items.
     pub fn retain(&mut self, mut keep: impl FnMut(&T) -> bool) {
-        let Some(first_drop) = self.shared.iter().position(|item| !keep(item)) else {
+        let Some(first_drop) = self.shared().iter().position(|item| !keep(item)) else {
             self.owned.retain(keep);
             return;
         };
-        let mut kept = self.shared[..first_drop].to_vec();
-        kept.extend(
-            self.shared[first_drop + 1..]
-                .iter()
-                .filter(|i| keep(i))
-                .cloned(),
-        );
+        let shared = self.shared.take().unwrap_or_default();
+        let mut kept = shared[..first_drop].to_vec();
+        kept.extend(shared[first_drop + 1..].iter().filter(|i| keep(i)).cloned());
         kept.extend(self.owned.drain(..).filter(|i| keep(i)));
         self.owned = kept;
-        self.shared = Arc::from(Vec::new());
     }
 
     /// Keeps the items whose `mask` entry is `true`; `mask` has one entry per item.
@@ -243,8 +260,8 @@ impl<T: Clone> SharedPrefix<T> {
 impl<T> Index<usize> for SharedPrefix<T> {
     type Output = T;
     fn index(&self, index: usize) -> &T {
-        match index.checked_sub(self.shared.len()) {
-            None => &self.shared[index],
+        match index.checked_sub(self.shared().len()) {
+            None => &self.shared()[index],
             Some(i) => &self.owned[i],
         }
     }
@@ -253,10 +270,10 @@ impl<T> Index<usize> for SharedPrefix<T> {
 /// Writing a shared index copies the shared part first.
 impl<T: Clone> IndexMut<usize> for SharedPrefix<T> {
     fn index_mut(&mut self, index: usize) -> &mut T {
-        if index < self.shared.len() {
+        if index < self.shared().len() {
             self.make_owned();
         }
-        let split = self.shared.len();
+        let split = self.shared().len();
         &mut self.owned[index - split]
     }
 }
@@ -307,6 +324,8 @@ impl<T> DoubleEndedIterator for Iter<'_, T> {
 
 impl<T> ExactSizeIterator for Iter<'_, T> {}
 
+impl<T> std::iter::FusedIterator for Iter<'_, T> {}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -323,9 +342,23 @@ mod tests {
         assert!(matches!(list.slice(..3), Cow::Borrowed(_)));
         assert!(matches!(list.slice(3..), Cow::Borrowed(_)));
         assert!(matches!(list.slice(1..3), Cow::Borrowed(_)));
+        assert_eq!(list.to_vec(), [0, 1, 2, 3, 4]);
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "straddles the split")]
+    fn slice_across_the_split_trips_the_debug_assert() {
+        let (_, list) = split();
+        let _ = list.slice(2..4);
+    }
+
+    #[cfg(not(debug_assertions))]
+    #[test]
+    fn slice_across_the_split_copies_in_release() {
+        let (_, list) = split();
         assert!(matches!(list.slice(2..4), Cow::Owned(_)));
         assert_eq!(&*list.slice(1..=3), &[1, 2, 3]);
-        assert_eq!(&*list.slice(..), &[0, 1, 2, 3, 4]);
     }
 
     #[test]

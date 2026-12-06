@@ -13,6 +13,7 @@ use ludion_core::ids::EntityId;
 use ludion_core::math::glam::{Mat3, Mat4, Quat};
 
 use crate::scene::{RenderCamera, RenderScene, SpotLightData};
+use crate::shared_prefix::SharedPrefix;
 use crate::ui_anchor::blend_ui_anchors;
 use crate::viewmodel::compose_viewmodel;
 
@@ -31,8 +32,9 @@ pub struct BlendData {
     pub snaps: Vec<EntityId>,
     /// The camera's pose and projection inputs, when the scene's camera comes from an entity.
     pub camera: Option<CameraBlend>,
-    /// Keys parallel to [`RenderScene::meshes`].
-    pub meshes: Vec<Option<EntityId>>,
+    /// Keys parallel to [`RenderScene::meshes`]. The shared part, if any, is the static prefix's
+    /// and is all `None`: statics are never keyed.
+    pub meshes: SharedPrefix<Option<EntityId>>,
     /// Keys parallel to [`RenderScene::sprites`].
     pub sprites: Vec<Option<EntityId>>,
     /// Keys parallel to [`RenderScene::lights`].
@@ -297,14 +299,23 @@ fn blend_items(
 
     // The shared leading meshes are statics, which are unkeyed: only the owned tail moves.
     let (shared, tail) = out.meshes.tail_mut();
-    let mesh_keys: &[Option<EntityId>] = if next_keys.meshes.len() == next.meshes.len() {
-        debug_assert!(next_keys.meshes[..shared].iter().all(Option::is_none));
-        &next_keys.meshes[shared..]
-    } else {
-        &[]
-    };
+    let keyed = next_keys.meshes.len() == next.meshes.len();
+    debug_assert!(
+        !keyed
+            || next_keys
+                .meshes
+                .iter()
+                .take(shared)
+                .all(|key| key.is_none()),
+        "the shared mesh prefix is unkeyed"
+    );
     for (i, inst) in tail.iter_mut().enumerate() {
-        if let Some(d) = delta(mesh_keys.get(i).copied().flatten()) {
+        let key = if keyed {
+            next_keys.meshes[shared + i]
+        } else {
+            None
+        };
+        if let Some(d) = delta(key) {
             inst.model = d * inst.model;
             let d3 = Mat3::from_mat4(d);
             if d3.determinant().abs() > DET_EPS {
@@ -887,7 +898,7 @@ mod tests {
         let d = BlendData {
             epoch: 1,
             poses: vec![(E1, at(x))],
-            meshes: k.clone(),
+            meshes: k.clone().into(),
             sprites: k.clone(),
             lights: k.clone(),
             spot_lights: k.clone(),
@@ -975,7 +986,7 @@ mod tests {
         let n = BlendData {
             epoch: 1,
             poses: vec![(E1, next)],
-            meshes: vec![Some(E1)],
+            meshes: vec![Some(E1)].into(),
             ..BlendData::default()
         };
         let out = blend(&s, &p, &s, &n, 0.5);
@@ -1196,7 +1207,7 @@ mod tests {
             s.meshes.push(mesh(m));
             let d = BlendData {
                 epoch: 1,
-                meshes: vec![None, None],
+                meshes: vec![None, None].into(),
                 projectiles: vec![(1, ProjectileItem::Posed(0)), (2, ProjectileItem::Mesh(1))],
                 ..BlendData::default()
             };
@@ -1382,7 +1393,7 @@ mod tests {
             epoch: 1,
             poses: vec![(E1, at(x))],
             layered: Some(Box::new(BlendData {
-                meshes: vec![Some(E1)],
+                meshes: vec![Some(E1)].into(),
                 ..BlendData::default()
             })),
             ..BlendData::default()

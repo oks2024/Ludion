@@ -316,7 +316,13 @@ fn a_static_under_a_viewmodel_is_held_by_no_one() {
             .all(|c| c.statics_held == 0),
         "the child is never held"
     );
-    assert!(!reported(&engine, code::STATIC_INELIGIBLE).is_empty());
+    // The gun root is itself L1341, so the child's own report is the one to look for.
+    assert!(
+        reported(&engine, code::STATIC_INELIGIBLE)
+            .iter()
+            .any(|key| key.ends_with("/gun/static")),
+        "the child is reported for its Viewmodel ancestor"
+    );
     assert_eq!(kept, rebuilt, "the kept static scene equals a rebuild");
     let gun = kept
         .meshes
@@ -593,6 +599,7 @@ fn needs_gpu_the_static_kit_renders_the_same_through_the_static_buffers() {
     let zeroed = |scene: &RenderScene| {
         let mut plain = scene.clone();
         plain.statics = Default::default();
+        plain.meshes.make_owned();
         plain
     };
     let mut engine = Engine::builder()
@@ -922,11 +929,97 @@ fn a_quiet_frame_re_places_no_static() {
             "{n} statics: no re-flatten"
         );
         assert_eq!(counts.statics_held as usize, n, "{n} statics held");
-        assert_eq!(
-            counts.static_instances_copied as usize, n,
-            "{n} statics copied"
-        );
+        assert_eq!(counts.static_instances_copied, 0, "{n} statics copied");
     }
+}
+
+/// Two quiet frames over held statics, three dynamic cubes and a first-person gun: the static
+/// prefix is the one `Arc` the static scene holds, in the scene, in the blend keys and through the
+/// renderer's `blend` (which also composes the viewmodel).
+#[test]
+fn a_quiet_frame_shares_the_static_prefix_through_extract_and_blend() {
+    const STATICS: usize = 40;
+    let rig = "  - name: cam
+    components:
+      Transform: {}
+      Camera: {}
+      CameraRig:
+        target:
+          index: 1
+          generation: 0
+        rig:
+          mode:
+            first_person: {}
+  - name: hero
+    components:
+      Transform: {}
+  - name: gun
+    components:
+      Transform: {}
+      Viewmodel: {}
+      Mesh:
+        shape: cube
+";
+    let mut entities = vec![rig.to_string()];
+    entities.extend((0..3).map(|i| dynamic(&format!("d{i}"), -10.0 - 2.0 * i as f32, "cube")));
+    entities.extend((0..STATICS).map(|i| marked(&format!("s{i}"), 2.0 * i as f32, "cube")));
+    let mut engine = Engine::builder()
+        .project_root(gallery())
+        .build()
+        .expect("boots");
+    engine
+        .load_inline_scene(&format!(
+            "format: 1
+seed: 1
+entities:
+{}",
+            entities.concat()
+        ))
+        .expect("the scene loads");
+    extract(&mut engine);
+    extract(&mut engine);
+    let recorder = Recorder::default();
+    engine.set_extract_observer(Some(Box::new(recorder.clone())));
+    let first = extract(&mut engine);
+    let second = extract(&mut engine);
+    let rows = recorder.0.lock().unwrap().clone();
+    assert_eq!(rows.len(), 2);
+    for (row, (scene, blend)) in rows.iter().zip([&first, &second]) {
+        assert_eq!(
+            row.static_instances_copied, 0,
+            "no static copied into the frame"
+        );
+        assert_eq!(scene.statics.count, STATICS);
+        assert_eq!(
+            scene.meshes.as_slices().0.len(),
+            STATICS,
+            "the prefix is shared"
+        );
+        assert_eq!(
+            blend.meshes.as_slices().0.len(),
+            STATICS,
+            "so are its blend keys"
+        );
+        assert!(blend.meshes.as_slices().0.iter().all(Option::is_none));
+        assert!(scene.viewmodel.is_some(), "the gun is composed");
+    }
+    let shared = |scene: &RenderScene| scene.meshes.as_slices().0.as_ptr();
+    assert_eq!(
+        shared(&first.0),
+        shared(&second.0),
+        "the same Arc on both frames"
+    );
+    assert_eq!(
+        first.1.meshes.as_slices().0.as_ptr(),
+        second.1.meshes.as_slices().0.as_ptr(),
+        "the same key Arc on both frames"
+    );
+    let blended = ludion_renderer::blend(&second.0, &first.1, &second.0, &second.1, 0.5);
+    assert_eq!(
+        shared(&blended),
+        shared(&second.0),
+        "blend and the viewmodel compose never copy the prefix"
+    );
 }
 
 #[test]

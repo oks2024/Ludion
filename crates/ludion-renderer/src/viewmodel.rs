@@ -221,7 +221,7 @@ mod tests {
                 far: 100.0,
                 aspect: 1.0,
             }),
-            meshes: vec![None],
+            meshes: vec![None].into(),
             ..BlendData::default()
         }
     }
@@ -356,7 +356,7 @@ mod tests {
             s
         };
         let keyed = |model| BlendData {
-            meshes: vec![None; 3],
+            meshes: vec![None; 3].into(),
             ..data(model)
         };
         let (p, n) = (camera_model(0.0, 0.0), camera_model(2.0, 0.4));

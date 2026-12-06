@@ -15,7 +15,7 @@ use ludion_core::ids::EntityId;
 use ludion_core::math::glam::{DMat4, Mat3, Mat4};
 use ludion_core::math::{Affine3, quat_to_euler_xyz_degrees};
 use ludion_ecs::{SemanticValidate, World};
-use ludion_renderer::{MeshInstance, ViewmodelData, ViewmodelLocal, aspect_ratio};
+use ludion_renderer::{MeshInstance, SharedPrefix, ViewmodelData, ViewmodelLocal, aspect_ratio};
 
 use crate::components::{Camera, Projection, Transform, Viewmodel, ViewmodelLens};
 use crate::entity_list::EntityList;
@@ -175,13 +175,14 @@ pub(crate) fn report(
 
 /// Marks each flagged mesh (`viewmodel`, no shadow) and returns the packet data with its
 /// camera-local pose; `None` when the frame draws no composed mesh and no flagged particle
-/// (`has_particles`). `owners` is parallel to `meshes`.
+/// (`has_particles`). `owners` is parallel to `meshes`. Only the owned tail is walked: the shared
+/// static prefix is never flagged.
 pub(crate) fn apply(
     world: &World,
     cam: EntityId,
     flagged: &FrameViewmodel,
-    meshes: &mut [MeshInstance],
-    owners: &[EntityId],
+    meshes: &mut SharedPrefix<MeshInstance>,
+    owners: &SharedPrefix<EntityId>,
     viewport: (u32, u32),
     has_particles: bool,
 ) -> Option<ViewmodelData> {
@@ -191,7 +192,17 @@ pub(crate) fn apply(
     let cam_inverse = camera_inverse(cam_model);
     let cam_rotation_t = Mat3::from_mat4(cam_model).transpose();
     let mut locals = Vec::new();
-    for (index, (mesh, &owner)) in meshes.iter_mut().zip(owners).enumerate() {
+    debug_assert!(
+        owners
+            .as_slices()
+            .0
+            .iter()
+            .all(|&owner| !flagged.contains(owner)),
+        "a flagged entity is in the shared static prefix"
+    );
+    let (start, tail) = meshes.tail_mut();
+    for (k, mesh) in tail.iter_mut().enumerate() {
+        let (index, owner) = (start + k, owners[start + k]);
         if !flagged.contains(owner) {
             continue;
         }

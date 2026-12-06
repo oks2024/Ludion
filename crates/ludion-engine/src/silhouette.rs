@@ -7,8 +7,8 @@ use ludion_core::diagnostics::Diagnostic;
 use ludion_core::ids::EntityId;
 use ludion_ecs::World;
 use ludion_renderer::{
-    MAX_SILHOUETTE_STYLES, MeshInstance, SilhouetteMesh, SilhouettePattern, SilhouetteStyle,
-    Silhouettes,
+    MAX_SILHOUETTE_STYLES, MeshInstance, SharedPrefix, SilhouetteMesh, SilhouettePattern,
+    SilhouetteStyle, Silhouettes,
 };
 
 /// The exact bits of a style: two entities share a table slot only when every field is identical.
@@ -70,8 +70,8 @@ fn key_of(style: &SilhouetteStyle) -> StyleKey {
 /// no entity carries the component.
 pub(crate) fn extract_silhouettes(
     world: &World,
-    meshes: &[MeshInstance],
-    owners: &[EntityId],
+    meshes: &SharedPrefix<MeshInstance>,
+    owners: &SharedPrefix<EntityId>,
     degraded: &mut Vec<(String, Diagnostic)>,
 ) -> Silhouettes {
     debug_assert_eq!(meshes.len(), owners.len());
@@ -84,7 +84,7 @@ pub(crate) fn extract_silhouettes(
     let mut last: Option<(EntityId, Option<u8>)> = None;
     let mut viewmodel_reported: Vec<EntityId> = Vec::new();
     let mut limit_reported = false;
-    for (index, (mesh, &owner)) in meshes.iter().zip(owners).enumerate() {
+    for (index, (mesh, &owner)) in meshes.iter().zip(owners.iter()).enumerate() {
         let resolved = match last {
             Some((id, resolved)) if id == owner => resolved,
             _ => {

@@ -35,9 +35,9 @@ use ludion_renderer::{
     DecalMaps, DecalReceivers, DropShadowInstance, EnvironmentData, FontDraw, GROUND_MARKER_LIFT,
     GiData, GroundMarkerInstance, InstanceKey, LocalShadowData, MAX_SUN_CASCADES, MapImage,
     MeshData, MeshInstance, MeshShape, MeshTexture, ParticleInstance, PointLightData, PostData,
-    ProbeData, ProbeVolume, ProjectileItem, QualityParams, RenderCamera, RenderScene, SkinJoint,
-    SpotLightData, SpriteInstance, SunCascadeConfig, SunData, TextRun, TextureImage, TextureWrap,
-    UiInstance, WorldVoxelGrid, aspect_ratio,
+    ProbeData, ProbeVolume, ProjectileItem, QualityParams, RenderCamera, RenderScene, SharedPrefix,
+    SkinJoint, SpotLightData, SpriteInstance, SunCascadeConfig, SunData, TextRun, TextureImage,
+    TextureWrap, UiInstance, WorldVoxelGrid, aspect_ratio,
 };
 use ludion_renderer::{DEFAULT_POROSITY, LodSettings};
 use ludion_renderer::{UiClip, UiRotation};
@@ -1604,11 +1604,15 @@ fn extract_inner(
     // per assembly path — the index of its first part — is the whole dedup index.
     let mut assembly_part_base: StableMap<String, usize> = StableMap::new();
 
-    let mut meshes = Vec::with_capacity(static_count + placed.meshes.len());
-    meshes.extend_from_slice(&static_flat.instances);
+    let mut meshes = SharedPrefix::with_shared(
+        static_flat.instances.clone(),
+        Vec::with_capacity(placed.meshes.len()),
+    );
     // The owning entity of each `meshes` entry, parallel to it: a drop shadow's caster exclusion.
-    let mut mesh_owners: Vec<EntityId> = Vec::with_capacity(static_count + placed.meshes.len());
-    mesh_owners.extend_from_slice(&static_flat.owners);
+    let mut mesh_owners = SharedPrefix::with_shared(
+        static_flat.owners.clone(),
+        Vec::with_capacity(placed.meshes.len()),
+    );
     // Every skinned instance's bone palette, in extract order (filled in the `Skin` block; the
     // offsets are assigned here); the renderer prepends its own identity entry 0, so an instance's
     // `bone_offset` into the combined buffer starts at 1. A joint a `SkinBone` part names takes that
@@ -2032,6 +2036,7 @@ fn extract_inner(
     for (view, effects) in views.iter_mut().zip(screen_effects.per_view) {
         view.screen_effects = effects;
     }
+    debug_assert!(meshes.as_slices().0.len() <= static_flat.range.count);
     let mut scene = RenderScene {
         prewarm: Vec::new(),
         camera,
@@ -2043,7 +2048,7 @@ fn extract_inner(
         textures,
         mesh_assets,
         statics: static_flat.range,
-        meshes: meshes.into(),
+        meshes,
         blended,
         sprites,
         ground_markers,
@@ -2127,24 +2132,34 @@ fn extract_inner(
     if let (Some(cam), Some(_)) = (viewmodel_camera, &scene.viewmodel) {
         ludion_renderer::compose_viewmodel(&mut scene, drawn_camera_model(world, &ids, cam));
     }
+    let static_instances_copied = if scene.meshes.shares(&static_flat.instances) {
+        0
+    } else {
+        static_count as u32
+    };
     let mut keys = blend.is_some().then(|| BlendKeys {
-        meshes: mesh_owners
-            .iter()
-            .zip(&scene.meshes)
-            .enumerate()
-            // The kept statics are fixed: keyed to nothing, so the pose table never holds them.
-            .map(|(i, (&owner, mesh))| (i >= static_count && !mesh.viewmodel).then_some(owner))
-            // Appended projectile meshes have no owner entity: unkeyed, but present, so the
-            // list stays parallel to `scene.meshes`.
-            .chain(
-                projectile_keys
-                    .iter()
-                    .filter(|(_, item)| {
-                        matches!(item, ProjectileItem::Mesh(_) | ProjectileItem::Posed(_))
-                    })
-                    .map(|_| None),
-            )
-            .collect(),
+        // The kept statics are fixed: keyed to nothing, so the pose table never holds them, and
+        // their keys are the static scene's shared `None`s.
+        meshes: SharedPrefix::with_shared(
+            static_flat.unkeyed.clone(),
+            mesh_owners
+                .as_slices()
+                .1
+                .iter()
+                .zip(scene.meshes.slice(static_count..).iter())
+                .map(|(&owner, mesh)| (!mesh.viewmodel).then_some(owner))
+                // Appended projectile meshes have no owner entity: unkeyed, but present, so the
+                // list stays parallel to `scene.meshes`.
+                .chain(
+                    projectile_keys
+                        .iter()
+                        .filter(|(_, item)| {
+                            matches!(item, ProjectileItem::Mesh(_) | ProjectileItem::Posed(_))
+                        })
+                        .map(|_| None),
+                )
+                .collect(),
+        ),
         projectiles: projectile_keys,
         sprites: sprite_keys,
         lights: light_ids.clone(),
@@ -2209,7 +2224,7 @@ fn extract_inner(
         statics_held: statics.held_count() as u32,
         statics_reclassified: refreshed.reclassified,
         static_instances_flattened: refreshed.flattened,
-        static_instances_copied: static_count as u32,
+        static_instances_copied,
     });
     Ok(scene)
 }
@@ -2217,7 +2232,9 @@ fn extract_inner(
 /// The entities behind each keyed `RenderScene` list, as extract collected them.
 #[derive(Clone)]
 struct BlendKeys {
-    meshes: Vec<Option<EntityId>>,
+    /// Parallel to `RenderScene::meshes`. Its shared part is the static prefix's, which is never
+    /// keyed, so it holds only `None`s: it is built from `Flat::unkeyed` and nothing else.
+    meshes: SharedPrefix<Option<EntityId>>,
     sprites: Vec<Option<EntityId>>,
     lights: Vec<EntityId>,
     spot_lights: Vec<EntityId>,
@@ -2237,16 +2254,19 @@ impl BlendKeys {
     /// projectile keys hold. A key list shorter than its scene list (appended items have none) is a
     /// prefix of it, so it filters by its own indices.
     fn retain(&mut self, remap: &ludion_renderer::Remap) {
-        fn keep<T>(keys: &mut Vec<T>, remap: &[Option<u32>]) {
+        fn keeper<T>(remap: &[Option<u32>]) -> impl FnMut(&T) -> bool + '_ {
             let mut index = 0;
-            keys.retain(|_| {
+            move |_| {
                 let kept = remap.get(index).is_none_or(Option::is_some);
                 index += 1;
                 kept
-            });
+            }
+        }
+        fn keep<T>(keys: &mut Vec<T>, remap: &[Option<u32>]) {
+            keys.retain(keeper(remap));
         }
         let at = |map: &[Option<u32>], index: u32| map.get(index as usize).copied().flatten();
-        keep(&mut self.meshes, &remap.meshes);
+        self.meshes.retain(keeper(&remap.meshes));
         keep(&mut self.lights, &remap.lights);
         keep(&mut self.spot_lights, &remap.spot_lights);
         keep(&mut self.sprites, &remap.sprites);
@@ -2310,7 +2330,12 @@ fn fill_keys(blend: &mut BlendData, world: &World, keys: BlendKeys) -> BTreeSet<
             .map(|id| id.map(|id| socket_key(world, id)))
             .collect()
     };
-    blend.meshes = optional(keys.meshes);
+    // The shared part is the static prefix's `None`s: it stays as it is, only the tail is re-keyed.
+    let mut meshes = keys.meshes;
+    for key in meshes.tail_mut().1 {
+        *key = key.map(|id| socket_key(world, id));
+    }
+    blend.meshes = meshes;
     blend.sprites = optional(keys.sprites);
     blend.lights = some(keys.lights);
     blend.spot_lights = some(keys.spot_lights);
@@ -2334,8 +2359,9 @@ fn fill_keys(blend: &mut BlendData, world: &World, keys: BlendKeys) -> BTreeSet<
 
 /// The entities that drive the keyed lists of `blend`.
 fn keyed_entities(blend: &BlendData) -> impl Iterator<Item = EntityId> + '_ {
-    [
-        &blend.meshes,
+    // The meshes' shared part is unkeyed, so only its tail holds keys.
+    let meshes = blend.meshes.as_slices().1.iter().flatten().copied();
+    let lists = [
         &blend.sprites,
         &blend.lights,
         &blend.spot_lights,
@@ -2343,9 +2369,12 @@ fn keyed_entities(blend: &BlendData) -> impl Iterator<Item = EntityId> + '_ {
         &blend.ground_markers,
         &blend.drop_shadows,
         &blend.decals,
-    ]
-    .into_iter()
-    .flat_map(|list| list.iter().flatten().copied())
+    ];
+    meshes.chain(
+        lists
+            .into_iter()
+            .flat_map(|list| list.iter().flatten().copied()),
+    )
 }
 
 /// Fills `blend` from the keys extract collected: the pose table over every unique key, the snap
@@ -2883,7 +2912,7 @@ fn extract_drop_shadows(
     ids: &EntityList,
     visibility: &FrameVisibility,
     poses: &mut WorldAffines,
-    mesh_owners: &[EntityId],
+    mesh_owners: &SharedPrefix<EntityId>,
 ) -> (Vec<DropShadowInstance>, Vec<EntityId>) {
     // Built on the first shadow: the child map, and each owner's mesh indices (ascending).
     let mut tree = None;
@@ -2956,8 +2985,8 @@ fn extract_decals(
     ids: &EntityList,
     visibility: &FrameVisibility,
     poses: &mut WorldAffines,
-    meshes: &[MeshInstance],
-    mesh_owners: &[EntityId],
+    meshes: &SharedPrefix<MeshInstance>,
+    mesh_owners: &SharedPrefix<EntityId>,
     project_root: AssetRoot<'_>,
     assets: &mut dyn SceneAssets,
     errors: &mut Vec<Diagnostic>,

@@ -796,9 +796,9 @@ fn cull_shape(scene: &RenderScene, shadow_views: usize) -> Option<CullShape> {
             .unwrap_or(0)
     };
     // The static prefix is never a viewmodel and is summarised in `StaticRange`; only the tail is walked.
-    let tail = &scene.meshes.slice(scene.statics.count..);
+    let tail = scene.meshes.slice(scene.statics.count..);
     let world = scene.statics.count + tail.iter().filter(|m| !m.viewmodel).count();
-    let chain = scene.statics.lod_chain.max(chain_of(tail));
+    let chain = scene.statics.lod_chain.max(chain_of(&tail));
     debug_assert_eq!(
         world,
         scene.meshes.iter().filter(|m| !m.viewmodel).count(),
@@ -806,7 +806,7 @@ fn cull_shape(scene: &RenderScene, shadow_views: usize) -> Option<CullShape> {
     );
     debug_assert_eq!(
         chain,
-        chain_of(&scene.meshes.slice(..)),
+        chain_of(&scene.meshes.to_vec()),
         "the static summary matches a full scan"
     );
     let shape = CullShape::for_counts(

@@ -555,61 +555,54 @@ G7 stays a trigger, out of W3 (decision 38).
   `Plan/scalability.md` when a low preset needs it.
 - **Voxel LOD selection in the cull shader** shipped as decisions 30–35: the same selection, voxel models chained at load.
 
-### G7 reopened for static entities
+### G7 settled for static entities
 
-An external game at crowd scale measures frame cost that still grows with unchanged `Static`
-entities: a held static costs no placement, yet the extract p50 and the serial p50 rise with the count
-(about 7.4 ms of extract for 20,000). The suspects, ranked:
+An external game at crowd scale measured frame cost that grew with unchanged `Static` entities
+(about 7.4 ms of extract for 20,000). The suspects, ranked: (1) per-entity walks visiting every held
+static; (2) per-frame copies of the static prefix into the frame's lists; (3) the drop-shadow owner
+map; (4) render-side passes over `scene.meshes` and per-frame uploads of every static slot. Ruled out:
+the journal drain, a quiet `StaticScene::refresh`, the renderer's `StaticGpu` key compare.
 
-1. **Per-entity walks visit every held static.** `extract_inner` collects `ids`, every sim and
-   presentation entity, and about 35 helpers iterate it (camera, viewmodel, prefab poses, visibility,
-   GI volume, `place_with`, layers, volleys, textures, UI and text, decals, environment, ground
-   markers, drop shadows, trails, probes, sun, post, LUT, LOD, rain). `place_with` even computes a pose
-   and probes eight columns for a held static before skipping it.
-2. **Prefix copies.** The static instances, owners, assets, blend keys and layer masks are copied into
-   the frame's lists every frame, O(static instances).
-3. **Drop-shadow owner map.** One `BTreeMap` over every mesh owner plus a child map, built each
-   frame while any `DropShadow` exists.
-4. **Render-side passes over `scene.meshes`** (caster flags, graph, sun cascades, clustering), and the
-   GPU cull of every static per view, which lands in render wait, not prepare.
+p50 change at 20,000 `Static` cubes against the `0` arm, pinned RTX 3090, release, 8 threads (every
+arm at P8 from the uploads step on):
 
-Ruled out: the journal drain (a bitset walk), a quiet `StaticScene::refresh` (it classifies only the
-written and loose entities and does not re-flatten), and the renderer's `StaticGpu` key compare.
+| Step | What changed | Extract | Render | Serial median (ms) |
+|---|---|---|---|---|
+| before | | +6.97 | +4.08 | 21.80 → 33.02 |
+| walks | column-driven walks | +0.93 | +4.12 | 22.95 → 27.41 |
+| uploads | dynamic-only uploads, `StaticRange` summary | +0.72 | +0.14 | 20.71 → 21.89 |
+| shared | `SharedPrefix` static storage | +0.098 / +0.096 | +0.082 / +0.136 | +0.011 / +0.312 |
+
+The last step is two back-to-back runs at P8; its serial column is the change against the `0` arm (20.755 → 20.766 and
+20.658 → 20.970 ms), `static_instances_copied` is 0, and the 5k arm's serial sitting below the 0 arm is
+noise (about 0.3 ms).
+
+Mechanism: every per-entity walk iterates only the carriers of the component it looks for
+(`EntityList`), and placement subtracts held statics with a forward cursor; render prepare writes only
+the dynamic spans of the instance and cull-item uploads (`ReusedBuffer::write_spans`) and reads
+cull-shape, medium and caster summaries kept in `StaticRange`; `RenderScene::meshes` is a `SharedPrefix`,
+so extract copies no static into the frame.
+
+Acceptance: request 0009 P21 is met. The 20k arm sits within 0.1 ms of extract and 0.31 ms of serial of
+the 0 arm at the same P-state, and the image is byte-identical with the static scene on or off.
+
+Left O(statics):
+- `sun_cascade.rs:182`: the any-viewmodel scan, per frame while cascades are on.
+- Layered frames (`RenderLayers`): `layers.rs` builds the per-mesh masks from every owner, runs
+  `StaticRange::of` over the kept statics, and `retain_mask` copies the shared prefix when a layer drops
+  a static.
+- Derived-frame uploads (secondary views, probe faces): the `mapped_at_creation` paths still write every
+  slot.
+- The `caster_flags` fallback (`render.rs`): a per-mesh list over every mesh whenever any static casts no
+  shadow or occludes no rain.
+- Placement's walk over the `Mesh` column (`EntityList::with_any_except`): about 0.1 ms at 20k, in
+  integer work.
+
+The M4 run is owed.
 
 Reading it: `WalkCounts` (an `ExtractObserver::walk` row per extract) gives the shape;
-`LUDION_CROWD_ARMS=statics` on the crowd_extras bench writes each static arm's `walk` and
-`delta_vs_0`, the change against its own `0` arm over the existing extract phases and the render
-prepare phases; each static arm's `gpu_state` (P-state, clocks) is sampled over its frames, and
-`5000-unmarked` is measured against the marked `0` arm (`delta_baseline`). The
-`extract_walks_do_not_grow_with_unchanged_statics` test pins the fix below.
-
-Measured on the pinned RTX 3090 (release, 8 threads), p50 change at 20,000 `Static` cubes against the
-`0` arm: extract +6.97 ms, spread over every phase (place +1.80, ui +1.17, lights +0.95, poses +0.84,
-sprites +0.73, meshes +0.62, …), which confirms suspect 1; render +4.08 ms, almost all CPU prepare
-(+3.95: batch +2.97, cull +0.73); the wait looks flat, but these arms did not sample the GPU's P-state,
-so whether the GPU cull of statics costs anything is not settled by this run. Serial
-median 21.80 → 33.02 ms. 5,000 cubes extract in 3.85 ms marked `Static` and 5.00 ms unmarked. The
-M4 run is owed.
-
-The fix for suspect 1: every per-entity walk iterates only the carriers of the component it looks for
-(`EntityList::with`, the volleys pattern), and placement subtracts the held statics from its carrier
-list before it probes or counts them. The static prefix copy stays: the renderer reads it as
-`scene.meshes[..statics.count]`, so removing it needs a renderer API, and render prepare is left to
-the next step. `entities_walked` counts the walks' visits; placement sorts the union of the placeable
-columns (held statics included in the `Mesh` column) and binary-searches each slot in the entity list
-before subtracting the held ones, so it stays O(statics · log) in integer work.
-After the fix, on the pinned RTX 3090 (every arm at P8, release, 8 threads), p50 change at 20,000
-`Static` cubes against the `0` arm: extract +0.93 ms (was +6.97; placement's merge +0.37 of it), render
-+4.12 ms, still almost all CPU prepare (batch +2.94, cull +0.70). Serial median 22.95 → 27.41 ms. The
-M4 run is owed.
-
-Render prepare staged every static slot (zero-filled under its GPU copy) in the instance and cull-item
-uploads. With statics held it now writes only the dynamic spans, and the cull-shape, medium and caster
-scans read a summary kept in `StaticRange`; `EntityList::with_any_except` merges the held statics with a cursor, not a search
-per entity. The static prefix copy in extract remains. On the pinned RTX 3090 (every arm at P8), p50
-change at 20,000 `Static` cubes against the `0` arm: extract +0.72 ms, of which the prefix copy in the
-`meshes` phase is +0.66; render +0.14 ms (was +4.12). Serial median 20.71 → 21.89 ms. The M4 run is
-owed.
+`LUDION_CROWD_ARMS=statics` on the crowd_extras bench writes each static arm's `walk`, `gpu_state` and
+`delta_vs_0`; the `extract_walks_do_not_grow_with_unchanged_statics` test pins the walk fix.
 
 ## Risks
 
@@ -680,7 +673,7 @@ Each carries the recommended answer; the user's rulings become the Decisions sec
   a plain cube. There is likely a 2–3× constant-factor win (allocation, per-entity string-keyed
   lookups) independent of any culling. Recommended: W0 measures the breakdown, and any obvious
   constant-factor fix lands inside W1. It is not a separate arc, and it does not replace 1.5/2b,
-  because a 3× cut to a linear walk is still linear in the whole world. Reopened for static entities: see "G7 reopened for static entities" under "Later, on triggers".
+  because a 3× cut to a linear walk is still linear in the whole world. Settled for static entities: see "G7 settled for static entities" under "Later, on triggers".
 - **G8. Where does the cull live in W1: extract or the renderer's prologue?** *Superseded by
   decision 11: the cull runs on the GPU at render time, and extract does no camera-based skipping.*
   Recommended: extract.
@@ -816,6 +809,7 @@ grilling, Serious Isaac 0039) and resolve G6 and open rung 2b.
 
 ## Status
 
+An external game's request 0009 (G7 for static entities) is settled: extract and serial within 0.5 ms of no statics at 20,000 on the pinned RTX 3090 (see "G7 settled for static entities"); the M4 run is owed.
 0042 upload prewarm shipped (decision 50).
 
 `room_prewarm_bench` (unpinned M5, not authoritative): GI share 7.34 ms (prewarmed swap, tick + render, GI on 92.5 ms vs off 85.1 ms; extract `Gi` phase 0.21 ms), under the 10 ms 42-03 trigger; the prewarm takes the swap tick from 10.6 ms to 0.9 ms and its uploads from 30 meshes and 30 maps to none.
