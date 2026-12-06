@@ -30,7 +30,6 @@ use std::sync::Arc;
 use ludion_core::codes::code;
 use ludion_core::collections::StableMap;
 use ludion_core::diagnostics::Diagnostic;
-use ludion_core::ids::EntityId;
 use ludion_core::math::glam::{Mat4, Vec3, Vec4};
 use ludion_core::time::{SimTime, TickRate};
 use ludion_ecs::World;
@@ -40,6 +39,7 @@ use ludion_renderer::{MeshShape, TextRun};
 
 use crate::assembly_body::AssemblyBody;
 use crate::asset_cache::AssetCache;
+use crate::entity_list::EntityList;
 use crate::extract::{
     PlacedMesh, PlacedMeshSource, PlacedSprite, build_camera, place_uncached, single_camera,
 };
@@ -92,10 +92,7 @@ pub(crate) fn compute(
     cache: &mut AssetCache,
     camera: BoundsCamera<'_>,
 ) -> Result<([u32; 2], Vec<EntityBounds>), Diagnostic> {
-    let ids: Vec<EntityId> = world
-        .entities()
-        .chain(world.presentation_entities())
-        .collect();
+    let ids = EntityList::of(world);
     let (camera, render_size) = match camera {
         BoundsCamera::Named(name) => {
             let (mut errors, mut degraded) = (Vec::new(), Vec::new());
@@ -141,7 +138,7 @@ pub(crate) fn compute(
 
     let visibility = FrameVisibility::of(world, &ids);
     let mut entities = Vec::new();
-    for &id in &ids {
+    for &id in ids.iter() {
         // Union the world AABB of every renderable this entity carries (usually exactly one).
         let mut aabb: Option<Aabb> = None;
         for sprite in placed.sprites.iter().filter(|s| s.id == id) {

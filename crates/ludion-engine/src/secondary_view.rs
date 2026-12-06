@@ -16,6 +16,7 @@ use serde_json::Value;
 use crate::components::{
     Camera, PostProcess, PostProfile, RenderView, ViewBackground, ViewShading,
 };
+use crate::entity_list::EntityList;
 use crate::extract::{SceneAssets, lut_for, post_data};
 use ludion_assets::AssetRoot;
 
@@ -38,7 +39,7 @@ pub(crate) struct ViewTable {
 /// camera ignores the presentation `CameraOffset`, which belongs to the main camera.
 pub(crate) fn extract_views(
     world: &World,
-    ids: &[EntityId],
+    ids: &EntityList,
     layers: Option<&crate::render_layers::FrameLayers>,
     errors: &mut Vec<Diagnostic>,
     degraded: &mut Vec<(String, Diagnostic)>,
@@ -48,7 +49,7 @@ pub(crate) fn extract_views(
         return table;
     }
     let mut candidates: Vec<(i32, EntityId, &RenderView)> = Vec::new();
-    for (index, &id) in ids.iter().enumerate() {
+    for (index, id) in ids.with::<RenderView>(world) {
         let Some(view) = world.get::<RenderView>(id).ok().flatten() else {
             continue;
         };
@@ -104,14 +105,14 @@ pub(crate) fn extract_views(
         let size = (view.size[0], view.size[1]);
         table.by_name.insert(view.name.clone(), Some(slot as u32));
         if let Some(name) = view.post.as_deref().filter(|name| *name != "none") {
-            let index = ids.iter().position(|&other| other == id).unwrap_or(0);
+            let index = ids.binary_search(&id).unwrap_or(0);
             table.profile_refs.push((slot, name.to_string(), index));
         }
         table.entities.push(id);
         table.views.push(RenderViewData {
             name: view.name.clone(),
             size,
-            camera: crate::extract::build_camera(world, &[], id, size),
+            camera: crate::extract::build_camera(world, &EntityList::empty(), id, size),
             layers: layers.map_or(u32::MAX, |layers| layers.view_mask(view)),
             lights: layers.map_or(u32::MAX, |layers| layers.view_lights_mask(view)),
             sun: view.sun,
@@ -137,7 +138,7 @@ pub(crate) fn extract_views(
 pub(crate) fn resolve_view_posts(
     table: &mut ViewTable,
     world: &World,
-    ids: &[EntityId],
+    ids: &EntityList,
     now: GameTime,
     project_root: AssetRoot<'_>,
     assets: &mut dyn SceneAssets,
@@ -146,7 +147,7 @@ pub(crate) fn resolve_view_posts(
         return Ok(());
     }
     let mut profiles: BTreeMap<&str, (usize, &PostProcess)> = BTreeMap::new();
-    for (index, &id) in ids.iter().enumerate() {
+    for (index, id) in ids.with::<PostProfile>(world) {
         if let (Some(profile), Some(post)) = (
             world.get::<PostProfile>(id).ok().flatten(),
             world.get::<PostProcess>(id).ok().flatten(),

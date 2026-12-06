@@ -22,6 +22,7 @@ use super::shape::path_contains;
 use super::shape::{shape_contains, shape_instances};
 use super::{radial_hit, radial_layout, ui_list_draw, ui_text_draw};
 use crate::components::{Anchor, UiList, UiRadial, UiRect, UiShape, UiText, UiWorldAnchor};
+use crate::entity_list::EntityList;
 use crate::fonts::FontLibrary;
 use crate::hierarchy::WorldAffines;
 use ludion_font::FontFace;
@@ -181,12 +182,9 @@ impl<'w> HitScene<'w> {
         now: SimTime,
         kind: Option<bool>,
     ) -> Option<Self> {
-        let ids: Vec<EntityId> = match kind {
-            Some(false) => world.entities().collect(),
-            None | Some(true) => world
-                .entities()
-                .chain(world.presentation_entities())
-                .collect(),
+        let ids = match kind {
+            Some(false) => EntityList::sim(world),
+            None | Some(true) => EntityList::of(world),
         };
         let camera = crate::extract::resolve_camera(world, &ids, viewport, None).ok()?;
         let skip_anchored = kind == Some(false)

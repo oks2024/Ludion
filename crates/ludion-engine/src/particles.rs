@@ -21,7 +21,6 @@
 //! ([`live_window`]), never the history. An endless emitter's window admits **negative** indices,
 //! which is what puts an authored ambient plume in steady state at frame 0 with no warm-up.
 
-use std::any::TypeId;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -40,6 +39,7 @@ use crate::components::{
     EmitShape, PARTICLE_MAX_LIVE_PER_EMITTER, ParticleBlend, ParticleEmitter, ParticleFlipbook,
     ParticleFlipbookMode, Transform,
 };
+use crate::entity_list::EntityList;
 use crate::extract::{SceneAssets, TextureSite, resolve_texture, rotation_quat};
 use crate::hierarchy::FrameVisibility;
 
@@ -772,7 +772,7 @@ impl EmitterContext {
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn resolve_textures(
     world: &World,
-    ids: &[EntityId],
+    ids: &EntityList,
     visibility: &FrameVisibility,
     project_root: AssetRoot<'_>,
     assets: &mut dyn SceneAssets,
@@ -781,12 +781,7 @@ pub(crate) fn resolve_textures(
     errors: &mut Vec<Diagnostic>,
 ) -> StableMap<EntityId, usize> {
     let mut out = StableMap::new();
-    // `ids` is ascending by slot, so an emitter's scene index is one binary search away.
-    for slot in world.entity_indices_with(TypeId::of::<ParticleEmitter>()) {
-        let Ok(index) = ids.binary_search_by_key(&slot, |id| id.index()) else {
-            continue;
-        };
-        let id = ids[index];
+    for (index, id) in ids.with::<ParticleEmitter>(world) {
         if visibility.hidden(id) {
             continue;
         }

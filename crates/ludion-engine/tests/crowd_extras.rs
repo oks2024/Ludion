@@ -23,9 +23,10 @@
 //! block (per tile GPU and CPU record times, the `shadow` hull against the unsplit `shadow`, the
 //! cull pass, the per-view skinned and rigid counts) and the GPU state `nvidia-smi` sampled over its
 //! loop (`gpu_state`, beside the run's idle `gpu_idle`; `null` without `nvidia-smi`). The static arms
-//! time 600 frames with no timestamp writes. Each arm then reads one `profile_engine` report, whose
-//! frame span is the GPU cost. The checkpoints arm times only `profile_engine`. None of these
-//! numbers decides pass or fail; `ludion devdocs profiling-cascades` says how to read them.
+//! time 600 frames with no timestamp writes and sample the GPU state the same way. Each arm then
+//! reads one `profile_engine` report, whose frame span is the GPU cost. The checkpoints arm times
+//! only `profile_engine`. None of these numbers decides pass or fail;
+//! `ludion devdocs profiling-cascades` says how to read them.
 //!
 //! `LUDION_CROWD_ARMS` selects the arms: a comma list of `base`, `close-1`, `close-4`,
 //! `close-4-floor-nocast`, `raised-0`, `raised-1`, `raised-4` and `statics`. Unset or `all` runs every
@@ -65,7 +66,7 @@ use crate::crowd_bench::{
 use crate::crowd_driver::{CrowdConfig, Motors, builder, scene};
 use crate::crowd_scene::in_view;
 
-const SCHEMA_VERSION: u32 = 6;
+const SCHEMA_VERSION: u32 = 7;
 /// The static arms' frames, none timed.
 const MEASURED_FRAMES: usize = 600;
 /// The camera arms' frames: every second one is timed, so the composites read `MEASURED_FRAMES`.
@@ -277,7 +278,7 @@ struct Measured {
     soldiers_in_view: usize,
     fighters_in_view: usize,
     report: ProfileReport,
-    /// `null` for a static arm, which samples none, and without `nvidia-smi`.
+    /// The GPU state `nvidia-smi` sampled over the arm's timed frames; `null` without `nvidia-smi`.
     gpu_state: Value,
     /// What one extract walked at this arm's scene.
     walk: WalkCounts,
@@ -312,10 +313,12 @@ fn time_frames(engine: &mut Engine, frames: usize, timing: WholeFrameTiming) -> 
         .expect("an adapter renders the crowd")
 }
 
-/// A static arm: `MEASURED_FRAMES`, none timed.
+/// A static arm: `MEASURED_FRAMES`, none timed, the GPU state sampled over the loop.
 fn measure(engine: &mut Engine, label: &str) -> Measured {
+    let sampler = GpuSampler::start();
     let whole = time_frames(engine, MEASURED_FRAMES, WholeFrameTiming::Off);
-    profiled(engine, label, whole, Value::Null)
+    let gpu_state = gpu_state_json(&sampler.map(GpuSampler::finish).unwrap_or_default());
+    profiled(engine, label, whole, gpu_state)
 }
 
 /// A camera arm: `CAMERA_FRAMES` with span timing, the cascades split when the sun has any, and the
@@ -551,7 +554,7 @@ fn walk_json(walk: &WalkCounts) -> Value {
     json!({
         "entities_walked": walk.entities_walked,
         "statics_held": walk.statics_held,
-        "statics_classified": walk.statics_classified,
+        "statics_reclassified": walk.statics_reclassified,
         "static_instances_flattened": walk.static_instances_flattened,
         "static_instances_copied": walk.static_instances_copied,
     })
@@ -570,6 +573,7 @@ fn statics_section(statics: &[(&str, usize, bool, Measured)]) -> Value {
             stats(&m.whole.tick_ms).p50,
             m.whole.serial.median_ms
         );
+        print_gpu_state(&format!("{name} gpu state"), &m.gpu_state);
         let mut block = json!({
             "arm": name,
             "statics": count,
@@ -577,9 +581,11 @@ fn statics_section(statics: &[(&str, usize, bool, Measured)]) -> Value {
             "frames": whole_frame_json(&m.whole),
             "extract_phases": extract_phases(&m.report),
             "walk": walk_json(&m.walk),
+            "gpu_state": m.gpu_state,
         });
         if *count > 0 {
             let delta = delta_vs_0(zero, m);
+            block["delta_baseline"] = json!("0");
             block["delta_vs_0"] = json!(
                 delta
                     .iter()
@@ -590,8 +596,9 @@ fn statics_section(statics: &[(&str, usize, bool, Measured)]) -> Value {
         static_blocks.push(block);
     }
     println!("  static attribution (ms vs the 0 arm; rows under 0.01 skipped):");
-    for (name, count, _, m) in &statics[1..] {
-        println!("    {name} ({count} statics): {:?}", m.walk);
+    for (name, count, marked, m) in &statics[1..] {
+        let what = if *marked { "statics" } else { "unmarked" };
+        println!("    {name} ({count} {what}, vs the 0 arm): {:?}", m.walk);
         for (row, delta) in delta_vs_0(zero, m) {
             println!("      {row:<28} {delta:>+8.3}");
         }

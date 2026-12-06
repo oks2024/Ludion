@@ -847,7 +847,10 @@ fn walk_counts(statics: usize) -> WalkCounts {
 fn a_quiet_frame_re_places_no_static() {
     for n in [0usize, 1000] {
         let counts = walk_counts(n);
-        assert_eq!(counts.statics_classified, 0, "{n} statics: none re-placed");
+        assert_eq!(
+            counts.statics_reclassified, 0,
+            "{n} statics: none re-placed"
+        );
         assert_eq!(
             counts.static_instances_flattened, 0,
             "{n} statics: no re-flatten"
@@ -861,12 +864,113 @@ fn a_quiet_frame_re_places_no_static() {
 }
 
 #[test]
-#[ignore = "extract's per-entity walks still visit every held Static entity; Plan/gpu-driven-culling.md G7 (static entities)"]
 fn extract_walks_do_not_grow_with_unchanged_statics() {
     let none = walk_counts(0).entities_walked;
     let many = walk_counts(1000).entities_walked;
     assert_eq!(
         many, none,
         "entities_walked with 1000 unchanged statics ({many}) vs with none ({none})"
+    );
+}
+
+const TILEMAP: &str = "      Tilemap:
+        legend:
+          \"#\": {}
+        rows:
+          - \"#\"
+";
+
+#[test]
+fn a_held_static_tilemap_draws() {
+    let mut engine = engine_for(&[entity(
+        "floor",
+        0.0,
+        "cube",
+        &format!("      Static: {{}}\n{TILEMAP}"),
+    )]);
+    let (scene, _) = on_equals_off(&mut engine);
+    assert_eq!(scene.statics.count, 1, "the tilemap's cube is held");
+    assert_eq!(scene.sprites.len(), 1, "the tilemap's tile draws");
+}
+
+#[test]
+fn a_held_static_hidden_later_disappears() {
+    let mut engine = engine_for(&[marked("wall", 0.0, "cube")]);
+    let (scene, _) = on_equals_off(&mut engine);
+    assert_eq!(scene.statics.count, 1, "the wall is held");
+    assert!(drawn_at(&scene, 0.0), "drawn while visible");
+    let wall = named(&engine, "wall");
+    engine
+        .execute(Command::ComponentSet(ComponentSetParams {
+            entity: wall,
+            component: "Visibility".into(),
+            value: serde_json::json!({"visible": false}),
+        }))
+        .expect("the wire edit applies");
+    let (scene, _) = on_equals_off(&mut engine);
+    assert!(!drawn_at(&scene, 0.0), "hidden after the edit");
+}
+
+/// Every component placement visits outside the kept scene's mesh columns draws the same on a
+/// held static. A component newly placed by `place_with` joins this list; the unit test
+/// `every_non_mesh_carrier_is_disqualified_or_covered` (`src/static_scene.rs`) fails until it does.
+#[test]
+fn every_placeable_component_draws_the_same_on_a_held_static() {
+    // The count of held statics: a disqualified component makes its entity loose.
+    let components = [
+        ("Sprite", "      Sprite:\n        billboard: true\n", 0),
+        ("Tilemap", TILEMAP, 1),
+        (
+            "PointLight",
+            "      PointLight:\n        intensity: 6.0\n        range: 8.0\n",
+            0,
+        ),
+        (
+            "SpotLight",
+            "      SpotLight:\n        intensity: 8.0\n        range: 8.0\n        direction:\n          - 0.0\n          - -1.0\n          - 0.0\n",
+            0,
+        ),
+        ("Text", "      Text:\n        text: hello\n", 0),
+    ];
+    for (name, yaml, held) in components {
+        let mut engine = engine_for(&[entity(
+            "held",
+            0.0,
+            "cube",
+            &format!("      Static: {{}}\n{yaml}"),
+        )]);
+        let kept = extract(&mut engine);
+        engine.set_static_scene(false);
+        let rebuilt = engine.extract_present_scene().expect("extracts").0;
+        engine.set_static_scene(true);
+        assert_eq!(kept.0, rebuilt, "{name}: a held static draws the same");
+        assert_eq!(kept.0.statics.count, held, "{name}: held statics");
+    }
+}
+
+#[test]
+fn a_held_static_keeps_its_own_components() {
+    let entities = [
+        entity(
+            "hidden",
+            0.0,
+            "cube",
+            "      Static: {}\n      Visibility:\n        visible: false\n",
+        ),
+        entity(
+            "shadowed",
+            3.0,
+            "cube",
+            "      Static: {}\n      DropShadow: {}\n",
+        ),
+    ];
+    let mut engine = engine_for(&entities);
+    let (scene, _) = on_equals_off(&mut engine);
+    assert!(!drawn_at(&scene, 0.0), "a hidden held static draws nothing");
+    assert!(drawn_at(&scene, 3.0), "the other static draws");
+    assert_eq!(
+        scene.drop_shadows.len(),
+        1,
+        "a held static still casts its drop shadow"
     );
 }

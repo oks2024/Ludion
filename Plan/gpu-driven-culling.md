@@ -579,8 +579,9 @@ written and loose entities and does not re-flatten), and the renderer's `StaticG
 Reading it: `WalkCounts` (an `ExtractObserver::walk` row per extract) gives the shape;
 `LUDION_CROWD_ARMS=statics` on the crowd_extras bench writes each static arm's `walk` and
 `delta_vs_0`, the change against its own `0` arm over the existing extract phases and the render
-prepare phases. The `extract_walks_do_not_grow_with_unchanged_statics` test is ignored until the walks
-stop visiting held statics.
+prepare phases; each static arm's `gpu_state` (P-state, clocks) is sampled over its frames, and
+`5000-unmarked` is measured against the marked `0` arm (`delta_baseline`). The
+`extract_walks_do_not_grow_with_unchanged_statics` test pins the fix below.
 
 Measured on the pinned RTX 3090 (release, 8 threads), p50 change at 20,000 `Static` cubes against the
 `0` arm: extract +6.97 ms, spread over every phase (place +1.80, ui +1.17, lights +0.95, poses +0.84,
@@ -588,6 +589,18 @@ sprites +0.73, meshes +0.62, …), which confirms suspect 1; render +4.08 ms, al
 (+3.95: batch +2.97, cull +0.73); the wait looks flat, but these arms did not sample the GPU's P-state,
 so whether the GPU cull of statics costs anything is not settled by this run. Serial
 median 21.80 → 33.02 ms. 5,000 cubes extract in 3.85 ms marked `Static` and 5.00 ms unmarked. The
+M4 run is owed.
+
+The fix for suspect 1: every per-entity walk iterates only the carriers of the component it looks for
+(`EntityList::with`, the volleys pattern), and placement subtracts the held statics from its carrier
+list before it probes or counts them. The static prefix copy stays: the renderer reads it as
+`scene.meshes[..statics.count]`, so removing it needs a renderer API, and render prepare is left to
+the next step. `entities_walked` counts the walks' visits; placement sorts the union of the placeable
+columns (held statics included in the `Mesh` column) and binary-searches each slot in the entity list
+before subtracting the held ones, so it stays O(statics · log) in integer work.
+After the fix, on the pinned RTX 3090 (every arm at P8, release, 8 threads), p50 change at 20,000
+`Static` cubes against the `0` arm: extract +0.93 ms (was +6.97; placement's merge +0.37 of it), render
++4.12 ms, still almost all CPU prepare (batch +2.94, cull +0.70). Serial median 22.95 → 27.41 ms. The
 M4 run is owed.
 
 ## Risks

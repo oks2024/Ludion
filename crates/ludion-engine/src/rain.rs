@@ -10,6 +10,8 @@ use ludion_ecs::World;
 use ludion_renderer::{RAIN_TIME_WRAP_S, RainData, rain_budget, rain_per_tile, rain_tiles};
 use ludion_scene::Scene;
 
+use crate::entity_list::EntityList;
+
 /// The streaks per tile `rain` asks for, and what fits the budget: `(authored, drawn, clamped)`.
 fn streaks_per_tile(rain: &Rain) -> (u32, u32, bool) {
     let (n_xz, n_y) = rain_tiles(rain.radius, rain.height, rain.cell);
@@ -63,7 +65,7 @@ pub(crate) fn report_blended_occluder(
 /// `Rain` is `L2381`. `time_s` is game time, so a held `GameClock` holds the rain.
 pub(crate) fn extract_rain(
     world: &World,
-    ids: &[EntityId],
+    ids: &EntityList,
     now: GameTime,
     degraded: &mut Vec<(String, Diagnostic)>,
 ) -> Option<RainData> {
@@ -71,7 +73,7 @@ pub(crate) fn extract_rain(
         return None;
     }
     let mut chosen: Option<Rain> = None;
-    for &id in ids {
+    for (_, id) in ids.with::<Rain>(world) {
         let Some(rain) = world.get::<Rain>(id).ok().flatten() else {
             continue;
         };

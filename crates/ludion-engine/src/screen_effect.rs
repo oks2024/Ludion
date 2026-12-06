@@ -14,6 +14,7 @@ use ludion_ecs::World;
 use ludion_renderer::{MAX_SCREEN_EFFECTS, RAIN_TIME_WRAP_S, ScreenEffectData, ScreenMask};
 use ludion_scene::Scene;
 
+use crate::entity_list::EntityList;
 use crate::secondary_view::ViewTable;
 
 /// The applied effects, split by where they draw.
@@ -33,7 +34,7 @@ pub(crate) struct ScreenEffectsOut {
 /// `time_s` and `frame` are game time, so a held `GameClock` holds the effect.
 pub(crate) fn extract_screen_effects(
     world: &World,
-    ids: &[EntityId],
+    ids: &EntityList,
     now: GameTime,
     viewport: (u32, u32),
     ui_orders: &[i32],
@@ -48,7 +49,7 @@ pub(crate) fn extract_screen_effects(
         return out;
     }
     let mut candidates: Vec<(i32, EntityId, &ScreenEffect, Option<usize>)> = Vec::new();
-    for &id in ids {
+    for (_, id) in ids.with::<ScreenEffect>(world) {
         let Some(effect) = world.get::<ScreenEffect>(id).ok().flatten() else {
             continue;
         };
@@ -272,22 +273,19 @@ mod tests {
         }
     }
 
-    fn world_of(effects: Vec<ScreenEffect>) -> (World, Vec<EntityId>) {
+    fn world_of(effects: Vec<ScreenEffect>) -> (World, EntityList) {
         let mut world = World::new();
-        let ids: Vec<EntityId> = effects
-            .into_iter()
-            .map(|fx| {
-                let id = world.spawn();
-                world.insert(id, fx).unwrap();
-                id
-            })
-            .collect();
+        for fx in effects {
+            let id = world.spawn();
+            world.insert(id, fx).unwrap();
+        }
+        let ids = EntityList::of(&world);
         (world, ids)
     }
 
     fn run(
         world: &World,
-        ids: &[EntityId],
+        ids: &EntityList,
         ui_orders: &[i32],
     ) -> (Vec<ScreenEffectData>, Vec<(String, Diagnostic)>) {
         let (out, degraded) = run_views(world, ids, ui_orders, &ViewTable::default());
@@ -296,7 +294,7 @@ mod tests {
 
     fn run_views(
         world: &World,
-        ids: &[EntityId],
+        ids: &EntityList,
         ui_orders: &[i32],
         views: &ViewTable,
     ) -> (ScreenEffectsOut, Vec<(String, Diagnostic)>) {
@@ -345,7 +343,7 @@ mod tests {
     #[test]
     fn no_component_yields_nothing() {
         let world = World::new();
-        let (out, degraded) = run(&world, &[], &[]);
+        let (out, degraded) = run(&world, &EntityList::empty(), &[]);
         assert!(out.is_empty() && degraded.is_empty());
     }
 

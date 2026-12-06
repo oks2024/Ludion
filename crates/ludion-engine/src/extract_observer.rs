@@ -125,12 +125,13 @@ impl AssemblyCounts {
 /// What one extract walked: a deterministic shape of the frame, not a measurement.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct WalkCounts {
-    /// Entities in the list extract's per-entity walks iterate.
+    /// Entities the per-entity walks visited: each walk's carriers, counted as they are yielded.
     pub entities_walked: u32,
     /// `Static` entities the kept scene holds.
     pub statics_held: u32,
-    /// Entities the static scene classified this extract (re-placed or retried).
-    pub statics_classified: u32,
+    /// Entities the static scene classified this extract: written ones, the descendants of an
+    /// ancestor that lost `Static`, and every loose entry retried; a dead entity counts.
+    pub statics_reclassified: u32,
     /// Instances the static scene's flat lists were rebuilt with; 0 when they were kept.
     pub static_instances_flattened: u32,
     /// Static instances copied into the frame's mesh list.
@@ -147,6 +148,6 @@ pub trait ExtractObserver: Send {
     fn skin(&mut self, _counts: SkinCounts) {}
     /// The assembly posing counters, once per extract, inside the `Meshes` bracket (zeros included).
     fn assembly(&mut self, _counts: AssemblyCounts) {}
-    /// The walk counters, once per extract, inside the `Meshes` bracket.
+    /// The walk counters, once per extract that succeeds, after its last walk.
     fn walk(&mut self, _counts: WalkCounts) {}
 }

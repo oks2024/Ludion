@@ -12,6 +12,7 @@ use ludion_renderer::{DEFAULT_LAYER_BIT, InstanceKey, LayerMasks, RenderScene};
 use ludion_scene::Scene;
 
 use crate::components::{Camera, DEFAULT_RENDER_LAYER, RenderLayers, RenderView};
+use crate::entity_list::EntityList;
 use crate::hierarchy::InheritMemo;
 
 /// Layer names other than `default` that one frame can use: bits 1..=31.
@@ -50,7 +51,7 @@ impl FrameLayers {
     /// `L2375` when the scene uses more than 31 layer names besides `default`.
     pub(crate) fn of(
         world: &World,
-        ids: &[EntityId],
+        ids: &EntityList,
         editor_view: bool,
     ) -> Result<Option<FrameLayers>, Diagnostic> {
         let on_entities = world.component_count::<RenderLayers>() > 0;
@@ -58,10 +59,14 @@ impl FrameLayers {
         let mut authored = on_entities;
         let mut main_camera: Option<&Camera> = None;
         let single = crate::extract::single_camera(world, ids).ok().flatten();
-        for &id in ids {
-            if on_entities && let Some(layers) = world.get::<RenderLayers>(id).ok().flatten() {
-                names.extend(layers.layers.iter().map(String::as_str));
+        if on_entities {
+            for (_, id) in ids.with::<RenderLayers>(world) {
+                if let Some(layers) = world.get::<RenderLayers>(id).ok().flatten() {
+                    names.extend(layers.layers.iter().map(String::as_str));
+                }
             }
+        }
+        for (_, id) in ids.with::<Camera>(world) {
             let Some(camera) = world.get::<Camera>(id).ok().flatten() else {
                 continue;
             };

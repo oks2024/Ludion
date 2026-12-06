@@ -59,7 +59,7 @@ impl StaticIneligible {
 }
 
 /// Components that make a `Static` entity ineligible, in the order the first one is named.
-const DISQUALIFYING: [&str; 13] = [
+pub(crate) const DISQUALIFYING: [&str; 13] = [
     "SkinBone",
     "ParentJoint",
     "Viewmodel",

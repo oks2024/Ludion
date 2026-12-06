@@ -10,11 +10,13 @@ use ludion_core::diagnostics::Diagnostic;
 use ludion_core::ids::EntityId;
 use ludion_ecs::{World, is_presentation};
 
+use crate::entity_list::EntityList;
+
 use crate::components::{Camera, CameraOffset};
 
 /// The offset extract applies and its entity: the lowest-id `CameraOffset` on a presentation
 /// entity, or `None` when there is none, it is not finite, or it is the identity.
-pub(crate) fn active_entity(world: &World, ids: &[EntityId]) -> Option<(EntityId, CameraOffset)> {
+pub(crate) fn active_entity(world: &World, ids: &EntityList) -> Option<(EntityId, CameraOffset)> {
     if world.component_count::<CameraOffset>() == 0 {
         return None;
     }
@@ -23,12 +25,12 @@ pub(crate) fn active_entity(world: &World, ids: &[EntityId]) -> Option<(EntityId
 }
 
 /// [`active_entity`] without the entity.
-pub(crate) fn active(world: &World, ids: &[EntityId]) -> Option<CameraOffset> {
+pub(crate) fn active(world: &World, ids: &EntityList) -> Option<CameraOffset> {
     active_entity(world, ids).map(|(_, offset)| offset)
 }
 
-fn lowest(world: &World, ids: &[EntityId]) -> Option<(EntityId, CameraOffset)> {
-    ids.iter().copied().find_map(|id| {
+fn lowest(world: &World, ids: &EntityList) -> Option<(EntityId, CameraOffset)> {
+    ids.with::<CameraOffset>(world).find_map(|(_, id)| {
         if !is_presentation(id) {
             return None;
         }
@@ -43,7 +45,7 @@ fn lowest(world: &World, ids: &[EntityId]) -> Option<(EntityId, CameraOffset)> {
 /// Latches the offsets extract does not apply: one on a sim entity (`L1333`), every presentation
 /// offset after the lowest (`L1334`), a non-finite one (`L1332`) or a `fov_delta` that clamps (`L1335`). The
 /// key names the entity, so each reports once.
-pub(crate) fn report(world: &World, ids: &[EntityId], degraded: &mut Vec<(String, Diagnostic)>) {
+pub(crate) fn report(world: &World, ids: &EntityList, degraded: &mut Vec<(String, Diagnostic)>) {
     if world.component_count::<CameraOffset>() == 0 {
         return;
     }
@@ -52,10 +54,7 @@ pub(crate) fn report(world: &World, ids: &[EntityId], degraded: &mut Vec<(String
         .flatten()
         .and_then(|id| world.get::<Camera>(id).ok().flatten());
     let mut seen_presentation = false;
-    for &id in ids {
-        if !world.has::<CameraOffset>(id) {
-            continue;
-        }
+    for (_, id) in ids.with::<CameraOffset>(world) {
         let key = crate::diagnostics::offender_key(world, id);
         if !is_presentation(id) {
             degraded.push((

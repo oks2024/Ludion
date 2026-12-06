@@ -15,6 +15,7 @@
 //! frame, a *fallback* one (an asset that does not resolve, a non-finite placement) is silently
 //! retried the next frame.
 
+use std::any::TypeId;
 use std::sync::Arc;
 
 use ludion_core::codes::code;
@@ -27,8 +28,9 @@ use ludion_renderer::{MeshData, MeshInstance, MeshShape, StaticRange};
 
 use crate::components::{
     Animation, AnimationLayers, GiDynamic, Mesh, MeshGrid, MeshSource, ParentJoint,
-    ParticleEmitter, PointLight, SkinBone, SpotLight, Sprite, Static, Text,
+    ParticleEmitter, PointLight, SkinBone, SpotLight, Sprite, Static, Text, Tilemap,
 };
+use crate::entity_list::EntityList;
 use crate::extract::{
     MeshInherit, MeshKind, PlacedMesh, PlacedMeshSource, SceneAssets, mesh_instance,
     place_mesh_parts, placed_mesh, render_model,
@@ -40,6 +42,26 @@ use crate::static_check::{
     static_ineligibility,
 };
 use crate::voxelizer::{StaticGi, resolve_static};
+
+/// The components the kept scene places for a held static (`place_mesh_parts` in `classify`).
+/// Placement subtracts held statics from these columns only; any other placeable component is
+/// visited for every entity, held or not.
+pub(crate) fn static_placed() -> [TypeId; 2] {
+    [TypeId::of::<Mesh>(), TypeId::of::<MeshGrid>()]
+}
+
+/// The other components placement draws beside a mesh, as `(registry name, TypeId)`. A held static
+/// carrying one still draws it in placement; each is either disqualifying (so the entity is loose)
+/// or needs a held case in `tests/static_scene.rs`.
+pub(crate) fn placed_beside_meshes() -> [(&'static str, TypeId); 5] {
+    [
+        ("Sprite", TypeId::of::<Sprite>()),
+        ("Tilemap", TypeId::of::<Tilemap>()),
+        ("PointLight", TypeId::of::<PointLight>()),
+        ("SpotLight", TypeId::of::<SpotLight>()),
+        ("Text", TypeId::of::<Text>()),
+    ]
+}
 
 /// What invalidated the scene since the last refresh.
 pub(crate) enum Feed {
@@ -55,7 +77,7 @@ pub(crate) enum Feed {
 /// What a refresh reads, all borrowed from the frame.
 pub(crate) struct Frame<'a> {
     pub(crate) world: &'a World,
-    pub(crate) ids: &'a [EntityId],
+    pub(crate) ids: &'a EntityList,
     pub(crate) assets: &'a mut dyn SceneAssets,
     pub(crate) poses: &'a mut WorldAffines,
     pub(crate) visibility: &'a FrameVisibility,
@@ -129,6 +151,8 @@ struct PrefabUse {
 pub(crate) struct StaticScene {
     epoch: Option<u64>,
     entries: StableMap<EntityId, Entry>,
+    /// The keys of `entries`, ascending; rebuilt with the flat lists.
+    held_sorted: Vec<EntityId>,
     /// `Static` entities that are not held, retried every frame; `Some` is a reported rejection.
     loose: StableMap<EntityId, Option<(String, Diagnostic)>>,
     hot: HotStatic,
@@ -142,8 +166,9 @@ pub(crate) struct StaticScene {
 /// What one [`StaticScene::refresh`] did.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct RefreshCounts {
-    /// Entities classified: re-placed or retried.
-    pub(crate) classified: u32,
+    /// Entities classified: written ones, the descendants of an ancestor that lost `Static`, and
+    /// every loose entry retried; a dead entity counts.
+    pub(crate) reclassified: u32,
     /// Instances the flat lists were rebuilt with; 0 when they were kept.
     pub(crate) flattened: u32,
 }
@@ -178,6 +203,11 @@ impl StaticScene {
     /// Whether `id` is held: placed here, and left out of the dynamic walk.
     pub(crate) fn held(&self, id: EntityId) -> bool {
         self.entries.as_inner().contains_key(&id)
+    }
+
+    /// The held entities, ascending: what placement subtracts from its walk.
+    pub(crate) fn held_ids(&self) -> &[EntityId] {
+        &self.held_sorted
     }
 
     pub(crate) fn flat(&self) -> &Flat {
@@ -230,10 +260,8 @@ impl StaticScene {
                 if world.component_count::<Static>() == 0 {
                     return RefreshCounts::default();
                 }
-                for &id in frame.ids {
-                    if world.has::<Static>(id) {
-                        todo.insert(id);
-                    }
+                for (_, id) in frame.ids.with::<Static>(world) {
+                    todo.insert(id);
                 }
             }
             Feed::Written { ids, frame: at } => {
@@ -291,7 +319,7 @@ impl StaticScene {
             flattened = self.flat.instances.len() as u32;
         }
         RefreshCounts {
-            classified: todo.len() as u32,
+            reclassified: todo.len() as u32,
             flattened,
         }
     }
@@ -303,6 +331,7 @@ impl StaticScene {
 
     fn clear(&mut self) {
         self.entries = StableMap::default();
+        self.held_sorted = Vec::new();
         self.loose = StableMap::default();
         self.hot = HotStatic::default();
         self.flat = Flat::default();
@@ -342,6 +371,7 @@ impl StaticScene {
 
     /// Rebuilds the flat lists and the asset-use table from the entries.
     fn flatten(&mut self) {
+        self.held_sorted = self.entries.as_inner().keys().copied().collect();
         let mut flat = Flat::default();
         let mut index: StableMap<String, usize> = StableMap::default();
         let mut uses: StableMap<String, AssetUse> = StableMap::default();
@@ -604,4 +634,26 @@ fn rejected(key: String, diagnostic: Diagnostic, suffix: &str) -> Class {
             || diagnostic.code == code::STATIC_PARENT_NOT_STATIC
     );
     Class::Loose(Some((format!("{key}/{suffix}"), diagnostic)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::placed_beside_meshes;
+    use crate::static_check::DISQUALIFYING;
+
+    /// Non-mesh carriers that are eligible, so a held static carries them into placement; each has
+    /// a held case in `tests/static_scene.rs`.
+    const HELD_COVERED: [&str; 1] = ["Tilemap"];
+
+    #[test]
+    fn every_non_mesh_carrier_is_disqualified_or_covered() {
+        for (name, _) in placed_beside_meshes() {
+            assert!(
+                DISQUALIFYING.contains(&name) || HELD_COVERED.contains(&name),
+                "{name} is placed beside meshes but neither disqualifies a static nor has a held \
+                 case: add a held case to tests/static_scene.rs \
+                 every_placeable_component_draws_the_same_on_a_held_static and to HELD_COVERED"
+            );
+        }
+    }
 }

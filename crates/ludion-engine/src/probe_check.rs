@@ -12,6 +12,7 @@ use ludion_core::math::glam::{Quat, Vec3};
 use ludion_renderer::{MAX_PROBES, ProbeData, ProbeVolume, probe_rank};
 use ludion_scene::Scene;
 
+use crate::entity_list::EntityList;
 use crate::hierarchy::WorldAffines;
 
 /// Positions and sizes closer than this are the same (a copy-paste, not a near miss).
@@ -180,7 +181,8 @@ fn world_probes(scene: &Scene) -> Option<Vec<(usize, ProbeData)>> {
     }
     let world = ludion_scene::instantiate(&stripped, &crate::builtin_registry()).ok()?;
     let ids: Vec<EntityId> = ludion_scene::instantiated_ids(&stripped);
-    let probes = crate::extract::extract_probes(&world, &ids, &mut WorldAffines::new());
+    let live = EntityList::of(&world);
+    let probes = crate::extract::extract_probes(&world, &live, &mut WorldAffines::new());
     Some(
         probes
             .into_iter()

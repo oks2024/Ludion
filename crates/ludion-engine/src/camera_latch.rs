@@ -16,6 +16,7 @@ use ludion_ecs::{Parent, World};
 use ludion_renderer::{CameraBlend, CameraLatch, aspect_ratio};
 
 use crate::components::{Camera, CameraOffset, Projection};
+use crate::entity_list::EntityList;
 use crate::extract::{compose_camera, rotation_quat, single_camera};
 
 struct RigLatch {
@@ -64,10 +65,7 @@ impl CameraLatch for RigLatch {
 /// The latch for the scene's single camera when it carries a posed first-person or chase
 /// `CameraRig` with no `Parent`, a perspective projection and a live target; `None` otherwise.
 pub(crate) fn collect(world: &World, viewport: (u32, u32)) -> Option<Arc<dyn CameraLatch>> {
-    let ids: Vec<EntityId> = world
-        .entities()
-        .chain(world.presentation_entities())
-        .collect();
+    let ids = EntityList::of(world);
     let key = single_camera(world, &ids).ok()??;
     if world.has::<Parent>(key) {
         return None;

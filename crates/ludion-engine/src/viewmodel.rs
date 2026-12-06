@@ -5,6 +5,7 @@
 //! that local pose onto the frame's drawn camera (`ludion_renderer::compose_viewmodel`), so the gun
 //! follows the late-latched, offset camera exactly.
 
+use std::any::TypeId;
 use std::collections::BTreeSet;
 
 use ludion_camera::{CameraRig, RigMode};
@@ -17,6 +18,7 @@ use ludion_ecs::{SemanticValidate, World};
 use ludion_renderer::{MeshInstance, ViewmodelData, ViewmodelLocal, aspect_ratio};
 
 use crate::components::{Camera, Projection, Transform, Viewmodel, ViewmodelLens};
+use crate::entity_list::EntityList;
 
 /// The entities that are viewmodels this frame: flagged, or under a flagged `Parent` ancestor.
 /// Empty, with no walk, when the world has no `Viewmodel`.
@@ -25,11 +27,18 @@ pub(crate) struct FrameViewmodel {
 }
 
 impl FrameViewmodel {
-    pub(crate) fn of(world: &World, ids: &[EntityId]) -> Self {
+    pub(crate) fn of(world: &World, ids: &EntityList) -> Self {
         let mut flagged = BTreeSet::new();
         if world.component_count::<Viewmodel>() != 0 {
             let mut memo = crate::hierarchy::InheritMemo::new();
-            for &id in ids {
+            // Only an entity with its own `Viewmodel` or a `Parent` can be flagged.
+            for (_, id) in ids.with_any(
+                world,
+                &[
+                    TypeId::of::<Viewmodel>(),
+                    TypeId::of::<ludion_ecs::Parent>(),
+                ],
+            ) {
                 let own = |e: EntityId| world.has::<Viewmodel>(e);
                 if memo.resolve(world, id, own, |parent, own| parent || own, false) {
                     flagged.insert(id);
@@ -41,6 +50,11 @@ impl FrameViewmodel {
 
     pub(crate) fn is_empty(&self) -> bool {
         self.flagged.is_empty()
+    }
+
+    /// The viewmodel entities, ascending.
+    pub(crate) fn iter(&self) -> impl Iterator<Item = EntityId> + '_ {
+        self.flagged.iter().copied()
     }
 
     pub(crate) fn contains(&self, id: EntityId) -> bool {
@@ -58,7 +72,7 @@ pub(crate) enum Site {
     Missing,
 }
 
-pub(crate) fn site(world: &World, ids: &[EntityId], view_override: bool) -> Site {
+pub(crate) fn site(world: &World, ids: &EntityList, view_override: bool) -> Site {
     if view_override {
         return Site::Overridden;
     }
@@ -100,14 +114,14 @@ pub(crate) fn lens(world: &World, cam: EntityId) -> (ViewmodelLens, bool) {
 /// replaced (`L1338`, keyed by the camera).
 pub(crate) fn report(
     world: &World,
-    ids: &[EntityId],
+    ids: &EntityList,
     flagged: &FrameViewmodel,
     view_override: bool,
     degraded: &mut Vec<(String, Diagnostic)>,
 ) {
     if world.component_count::<ViewmodelLens>() != 0 {
-        for &id in ids {
-            if world.has::<ViewmodelLens>(id) && !world.has::<Camera>(id) {
+        for (_, id) in ids.with::<ViewmodelLens>(world) {
+            if !world.has::<Camera>(id) {
                 let key = crate::diagnostics::offender_key(world, id);
                 degraded.push((
                     format!("{key}/viewmodel-lens-not-camera"),

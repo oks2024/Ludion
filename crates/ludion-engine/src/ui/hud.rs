@@ -29,6 +29,7 @@ use super::{
     place_world_anchor, place_world_anchor_in, sub_uv, ui_tween_sample,
 };
 use crate::components::{Anchor, UiList, UiRect, UiShape, UiShapeType, UiText};
+use crate::entity_list::EntityList;
 use crate::fonts::FontLibrary;
 use crate::hierarchy::WorldAffines;
 use ludion_font::FontFace;
@@ -93,13 +94,13 @@ pub(crate) struct AnchorView {
 pub(crate) fn anchor_views(
     frame: &HudFrame<'_>,
     views: &crate::secondary_view::ViewTable,
-    ids: &[EntityId],
+    ids: &EntityList,
     poses: &mut WorldAffines,
 ) -> BTreeMap<EntityId, AnchorView> {
     let world = frame.world;
     let mut out = BTreeMap::new();
     let wanted = world.component_count::<UiWorldAnchor>() > 0
-        && ids.iter().any(|&id| {
+        && ids.with::<UiWorldAnchor>(world).any(|(_, id)| {
             world
                 .get::<UiWorldAnchor>(id)
                 .ok()
@@ -111,7 +112,7 @@ pub(crate) fn anchor_views(
     }
     let mut groups = UiGroups::default();
     let mut scratch = Vec::new();
-    for &id in ids {
+    for (_, id) in ids.with::<UiRect>(world) {
         let Some(rect) = world.get::<UiRect>(id).ok().flatten() else {
             continue;
         };

@@ -12,6 +12,7 @@
 //! parent of a sim entity (`L1219`, the chain stops at the last valid entity) and more than
 //! [`MAX_HIERARCHY_DEPTH`] ancestors (`L1220`). A cycle or a too-deep chain makes the entity a root.
 
+use std::any::TypeId;
 use std::collections::BTreeSet;
 
 use ludion_core::codes::code;
@@ -25,6 +26,7 @@ use ludion_spatial::{Body, Collider, ParentPose};
 #[cfg(test)]
 use crate::components::{Fade, Mesh};
 use crate::components::{Transform, Visibility};
+use crate::entity_list::EntityList;
 
 /// The most ancestors a chain may have before the entity is treated as a root.
 pub const MAX_HIERARCHY_DEPTH: usize = 64;
@@ -188,7 +190,7 @@ pub(crate) struct FrameVisibility {
 }
 
 impl FrameVisibility {
-    pub(crate) fn of(world: &World, ids: &[EntityId]) -> Self {
+    pub(crate) fn of(world: &World, ids: &EntityList) -> Self {
         let mut hidden = BTreeSet::new();
         let mut shadowless = BTreeSet::new();
         if world.component_count::<Visibility>() != 0 {
@@ -205,7 +207,10 @@ impl FrameVisibility {
                 cast_shadows: acc.cast_shadows && v.cast_shadows,
             };
             let mut memo = InheritMemo::new();
-            for &id in ids {
+            // Only an entity with its own `Visibility` or a `Parent` can differ from the default.
+            for (_, id) in
+                ids.with_any(world, &[TypeId::of::<Visibility>(), TypeId::of::<Parent>()])
+            {
                 let seen = memo.resolve(world, id, own, join, Visibility::default());
                 if !seen.visible {
                     hidden.insert(id);
@@ -1111,7 +1116,7 @@ mod tests {
         hide(&mut world, a, false, true);
         let seen = inherited_visibility(&world, c);
         assert!(!seen.visible && !seen.cast_shadows);
-        let frame = FrameVisibility::of(&world, &[a, b, c]);
+        let frame = FrameVisibility::of(&world, &EntityList::of(&world));
         assert!(frame.hidden(a) && frame.hidden(b) && frame.hidden(c));
     }
 
@@ -1122,11 +1127,11 @@ mod tests {
         let child = spawn(&mut world, at(0.0), Some(root));
         let other = spawn(&mut world, at(0.0), None);
         hide(&mut world, root, true, false);
-        let frame = FrameVisibility::of(&world, &[root, child, other]);
+        let frame = FrameVisibility::of(&world, &EntityList::of(&world));
         assert!(!frame.casts(root) && !frame.casts(child) && frame.casts(other));
         assert!(!frame.hidden(child));
         hide(&mut world, root, false, false);
-        let frame = FrameVisibility::of(&world, &[root, child]);
+        let frame = FrameVisibility::of(&world, &EntityList::of(&world));
         assert!(frame.hidden(child), "hidden wins");
         assert!(frame.casts(child), "a hidden entity is not in `shadowless`");
     }
@@ -1139,7 +1144,7 @@ mod tests {
         hide(&mut world, root, false, true);
         hide(&mut world, part, true, true);
         assert!(!inherited_visibility(&world, part).visible);
-        assert!(FrameVisibility::of(&world, &[root, part]).hidden(part));
+        assert!(FrameVisibility::of(&world, &EntityList::of(&world)).hidden(part));
     }
 
     #[test]
@@ -1162,7 +1167,7 @@ mod tests {
         let a = spawn(&mut world, at(0.0), None);
         let b = spawn(&mut world, at(0.0), Some(a));
         assert_eq!(inherited_visibility(&world, b), Visibility::default());
-        assert!(!FrameVisibility::of(&world, &[a, b]).hidden(b));
+        assert!(!FrameVisibility::of(&world, &EntityList::of(&world)).hidden(b));
     }
 
     #[test]
@@ -1325,8 +1330,8 @@ mod tests {
             }
             ids.push(id);
         }
-        let frame = FrameVisibility::of(&world, &ids);
-        let viewmodel = crate::viewmodel::FrameViewmodel::of(&world, &ids);
+        let frame = FrameVisibility::of(&world, &EntityList::of(&world));
+        let viewmodel = crate::viewmodel::FrameViewmodel::of(&world, &EntityList::of(&world));
         let mut fade_memo = InheritMemo::<Option<Fade>>::new();
         let mut medium_memo = InheritMemo::<Option<f32>>::new();
         let own_medium = |id: EntityId| world.get::<Mesh>(id).ok().flatten().and_then(|m| m.medium);

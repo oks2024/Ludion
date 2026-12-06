@@ -27,6 +27,7 @@ use ludion_renderer::{TrailPoint, TrailStrip};
 
 use crate::components::{ParticleBlend, TRAIL_MAX_SAMPLES, Trail, register_trail_components};
 use crate::diagnostics::{is_latched, report};
+use crate::entity_list::EntityList;
 
 /// Registers the [`Trail`] component for [`EngineBuilder::components`]. Opt-in, so no other game's
 /// registration order or world hash moves.
@@ -151,7 +152,7 @@ pub fn trail_points(samples: &TrailRing, now: GameTime) -> Vec<TrailPoint> {
 /// gameplay instant `now`, with the entity carrying each.
 pub(crate) fn extract_trails(
     world: &World,
-    ids: &[EntityId],
+    ids: &EntityList,
     visibility: &crate::hierarchy::FrameVisibility,
     now: GameTime,
 ) -> (Vec<TrailStrip>, Vec<EntityId>) {
@@ -160,7 +161,7 @@ pub(crate) fn extract_trails(
     };
     let mut strips = Vec::new();
     let mut keys = Vec::new();
-    for &id in ids {
+    for (_, id) in ids.with::<Trail>(world) {
         let Some(trail) = world.get::<Trail>(id).ok().flatten() else {
             continue;
         };

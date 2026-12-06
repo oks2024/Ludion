@@ -67,6 +67,7 @@ mod dispatch;
 mod docs;
 pub mod egress;
 mod engine;
+mod entity_list;
 mod extract;
 #[doc(hidden)]
 pub mod extract_observer;
