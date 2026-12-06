@@ -665,7 +665,7 @@ share one driver shape.
     stateless, and a prefab phase reports no gap analysis.
 76. **The declared-query break** (A3b). `blend_clocks` now reads `(&Animation, &PrefabInstance)`, so every game
     registering it declares that query (`L1126` otherwise), under the 2026-11-19 BREAK ruling.
-77. **(Vanguard P16) Skinned `ik:` chains** (B10). A skinned assembly uses the same `ik:` key and `IkTargets`: an
+77. **(An external game's request 0023) Skinned `ik:` chains** (B10). A skinned assembly uses the same `ik:` key and `IkTargets`: an
     entry `chain: [a, b, c]` names three skin joints, each the parent of the next, with a required
     `hinge {axis, bend}` (the voxel shape; the axis in `a`'s frame), and the effector is `c`'s origin. It is solved
     in `skin_palette` after clip, crossfade and layers and before the palette, so sockets read the solved pose; a

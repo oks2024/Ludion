@@ -245,7 +245,7 @@
   member, opt-in, instead of a count on `Group` (decision 17). The ai-squad fixture and every pinned
   artifact are unmoved. A roster stamped at tick 0 is not refreshed until tick 1 (`seen` defaults to 0).
 - M4 (2026-11-22, Lore 2449 verified on the pinned Apple M4): the ai-squad fixture matches its committed `WorldHash` trace on the M4.
-- **Steer cadence shipped** (decision 21; Vanguard request 0011): `nav_steer` gates rated agents by
+- **Steer cadence shipped** (decision 21; an external game's request 0011): `nav_steer` gates rated agents by
   `ludion_ai::rate_due` with a turn wake, `NavSteering.steered`, members exempt; tests in
   `crates/ludion-engine/tests/nav_cadence.rs`, the ignored `crowd_steering_gated` bench. Component
   schema snapshot additive; no replay, golden, protocol schema or budget moved.
