@@ -56,7 +56,7 @@ struct Reflections {
     env: vec4<f32>,
     // xyz = the probe volume's world-space origin, w = the volume flag (1 = on).
     gi_origin: vec4<f32>,
-    // xyz = the reciprocal of the volume's world-space span, w = `normal_bias`.
+    // xyz = 1/(count * spacing), texel-centred, w = `normal_bias`.
     gi_scale: vec4<f32>,
     // xyz = unit world-space camera forward, w = 1 under an orthographic projection (zero otherwise).
     view_forward: vec4<f32>,

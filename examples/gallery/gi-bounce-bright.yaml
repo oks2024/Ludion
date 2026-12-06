@@ -1,0 +1,249 @@
+# Feature: GI bounce, bright and smooth (request 0035, part B). `gi-interior` with `bounce: 4.0`: at
+# that strength a small bright emitter used to bake as probe-sized blocks and streaks, because every
+# probe traced the same 64 directions. The bake now rotates its ray set per probe and filters the
+# volumes (walls respected), so the torch and the mover read as a soft wash. This scene pins that
+# look; `gi-interior` is the calibration scene and stays at `bounce: 1.0`.
+format: 1
+name: "gi-bounce-bright - a bright GI bounce reads as a soft wash, with no probe blocks"
+entities:
+  - name: environment
+    components:
+      Environment:
+        sky_zenith:
+          - 0.18
+          - 0.36
+          - 0.85
+        sky_horizon:
+          - 0.62
+          - 0.74
+          - 0.95
+        sky_ground:
+          - 0.22
+          - 0.2
+          - 0.17
+        ibl_intensity: 1.8
+      PostProcess:
+        lift:
+          - 0.002
+          - 0.002
+          - 0.002
+      GiVolume:
+        cell_size: 0.25
+        probe_spacing: 0.5
+        normal_bias: 0.25
+        sky_visibility: 1.0
+        bounce: 4.0
+  - name: camera
+    components:
+      Transform:
+        translation:
+          - 3.4
+          - 2.9
+          - 3.5
+        rotation:
+          - -24.44
+          - 37.28
+          - 0.0
+      Camera:
+        projection:
+          type: perspective
+          fov_y_deg: 62.0
+  - name: ground
+    components:
+      Transform:
+        translation:
+          - 0.0
+          - -0.25
+          - 0.0
+        scale:
+          - 24.0
+          - 0.5
+          - 24.0
+      Mesh:
+        shape: cube
+        color:
+          - 0.55
+          - 0.52
+          - 0.48
+          - 1.0
+        roughness: 0.9
+  - name: wall-north
+    components:
+      Transform:
+        translation:
+          - 0.0
+          - 2.0
+          - 4.25
+        scale:
+          - 9.0
+          - 4.0
+          - 0.5
+      Mesh:
+        shape: cube
+        color:
+          - 0.6
+          - 0.58
+          - 0.54
+          - 1.0
+        roughness: 0.9
+  - name: wall-west
+    components:
+      Transform:
+        translation:
+          - -4.25
+          - 2.0
+          - 0.0
+        scale:
+          - 0.5
+          - 4.0
+          - 8.5
+      Mesh:
+        shape: cube
+        color:
+          - 0.6
+          - 0.58
+          - 0.54
+          - 1.0
+        roughness: 0.9
+  - name: wall-east
+    components:
+      Transform:
+        translation:
+          - 4.25
+          - 2.0
+          - 0.0
+        scale:
+          - 0.5
+          - 4.0
+          - 8.5
+      Mesh:
+        shape: cube
+        color:
+          - 0.6
+          - 0.58
+          - 0.54
+          - 1.0
+        roughness: 0.9
+  - name: wall-south-left
+    components:
+      Transform:
+        translation:
+          - -3.25
+          - 2.0
+          - -4.25
+        scale:
+          - 2.5
+          - 4.0
+          - 0.5
+      Mesh:
+        shape: cube
+        color:
+          - 0.6
+          - 0.58
+          - 0.54
+          - 1.0
+        roughness: 0.9
+  - name: wall-south-right
+    components:
+      Transform:
+        translation:
+          - 3.25
+          - 2.0
+          - -4.25
+        scale:
+          - 2.5
+          - 4.0
+          - 0.5
+      Mesh:
+        shape: cube
+        color:
+          - 0.6
+          - 0.58
+          - 0.54
+          - 1.0
+        roughness: 0.9
+  - name: wall-south-lintel
+    components:
+      Transform:
+        translation:
+          - 0.0
+          - 3.6
+          - -4.25
+        scale:
+          - 4.0
+          - 0.8
+          - 0.5
+      Mesh:
+        shape: cube
+        color:
+          - 0.6
+          - 0.58
+          - 0.54
+          - 1.0
+        roughness: 0.9
+  - name: roof
+    components:
+      Transform:
+        translation:
+          - 0.0
+          - 4.25
+          - 0.0
+        scale:
+          - 9.0
+          - 0.5
+          - 9.0
+      Mesh:
+        shape: cube
+        color:
+          - 0.5
+          - 0.48
+          - 0.45
+          - 1.0
+        roughness: 0.9
+  - name: torch
+    components:
+      Transform:
+        translation:
+          - -3.7
+          - 1.9
+          - -1.0
+        scale:
+          - 0.3
+          - 0.9
+          - 0.3
+      Mesh:
+        shape: cube
+        color:
+          - 1.0
+          - 0.62
+          - 0.28
+          - 1.0
+        emissive: 4.0
+  - name: mover
+    components:
+      Transform:
+        translation:
+          - 3.4
+          - 1.5
+          - -2.4
+        scale:
+          - 0.3
+          - 0.3
+          - 0.3
+      Mesh:
+        shape: sphere
+        color:
+          - 0.7
+          - 0.82
+          - 1.0
+          - 1.0
+        roughness: 0.4
+        emissive: 1.2
+      PointLight:
+        color:
+          - 0.55
+          - 0.75
+          - 1.0
+        intensity: 0.35
+        range: 3.5
+      GiDynamic: {}

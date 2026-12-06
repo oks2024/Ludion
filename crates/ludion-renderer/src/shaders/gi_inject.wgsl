@@ -18,9 +18,9 @@
 // torch a bolt flies past); and static lights are absent from the bin by construction, so a light
 // contributes to exactly one of the two terms.
 //
-// The output is one RGB DC value per probe — irradiance only, no SH-L1 bands: a third of the memory,
-// bandwidth and bindings of the static trio, for a term whose measured population is single-digit,
-// ground-up and low-contrast.
+// The output is the RGB DC irradiance per probe plus one luminance L1 vector (`dyn_l1_out`), so the
+// reader reconstructs the term against the surface normal like the baked bounce (`sh_l1`). The L1 is
+// luminance shared across channels, one volume instead of three — exact for white light, an approximation for colour.
 //
 // NO PER-PROBE EARLY-OUT (the §15 micro-decision, decided here in the code). A probe's cached hits
 // can land anywhere the rays reached, so there is no bin-space neighbourhood that conservatively
@@ -82,6 +82,16 @@ struct Light {
 // a = written zero, reserved. Every probe is written every frame — there is no history and no texel
 // this pass leaves undefined.
 @group(0) @binding(6) var dyn_out: texture_storage_3d<rgba16float, write>;
+// The filter entry's inputs: the volume the previous dispatch wrote (only `textureLoad`ed) and the
+// bake's per-probe reachability masks (`gi_bake.wgsl`'s `reach` entry; bit `(dx+1) + 3(dy+1) + 9(dz+1)`
+// set when that neighbour is joined to the probe by free cells). The filter writes `dyn_out`.
+@group(0) @binding(7) var filter_dyn_in: texture_3d<f32>;
+@group(0) @binding(8) var<storage, read> inject_reach: array<u32>;
+// The luminance L1 volume beside `dyn_out`: xyz = 3·Σ lum(L_k)·dir_k / HIT_RAYS (the static bake's
+// `3.0·sh1/n` convention applied to luminance), `dir_k` the slot's real ray direction. The filter
+// reads the previous dispatch's copy and smooths it with `dyn_out`'s own mask and weights.
+@group(0) @binding(9) var dyn_l1_out: texture_storage_3d<rgba16float, write>;
+@group(0) @binding(10) var filter_dyn_l1_in: texture_3d<f32>;
 
 // How many of the bake's rays the hit cache holds, and therefore the gather's budget. `gi_bake.wgsl`'s
 // HIT_RAYS must equal this. It is a constant on both sides because it sizes the cache buffer, unlike
@@ -97,16 +107,21 @@ const HIT_FACE_BOUNDARY: u32 = 6u;
 // Face code 7: the ray escaped the grid, and contributes nothing.
 const HIT_FACE_ESCAPED: u32 = 7u;
 
+// Slot `k`'s real ray direction, through the same `k * stride` mapping the bake wrote it under.
+fn slot_direction(k: u32, probe_flat: u32) -> vec3<f32> {
+    let stride = inject_params.rays.x / HIT_RAYS;
+    return probe_ray_direction(k * stride, inject_params.rays.x, probe_flat);
+}
+
 // The surface normal at a replayed hit: the axis face the ray crossed to enter the cell, or — for
 // the boundary case the DDA reached by no step — the negated ray direction, recomputed from the slot
 // index `k` through the same `k * stride` mapping the bake wrote it under, where the stride is
 // `inject_params.rays.x / HIT_RAYS` exactly as `gi_bake.wgsl`'s `cache_stride` derives it. This is the one place
 // the whole design needs `k` for anything but indexing, and the one place a slot→ray drift would
 // show up as a silently wrong normal rather than a compile error.
-fn hit_normal(face: u32, k: u32) -> vec3<f32> {
+fn hit_normal(face: u32, k: u32, probe_flat: u32) -> vec3<f32> {
     if (face == HIT_FACE_BOUNDARY) {
-        let stride = inject_params.rays.x / HIT_RAYS;
-        return -normalize(nonzero(ray_direction(k * stride, inject_params.rays.x)));
+        return -normalize(nonzero(slot_direction(k, probe_flat)));
     }
     let axis = face >> 1u;
     // The low bit is "the normal points along +axis": code 0 is -X, code 1 is +X, and so on.
@@ -198,19 +213,57 @@ fn inject(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     let extent = vec3<u32>(textureDimensions(inject_albedo));
     // The cache's flat order is the probe volumes' own: `x + count.x * (y + count.y * z)`.
-    let base = (gid.x + inject_params.counts.x * (gid.y + inject_params.counts.y * gid.z)) * HIT_RAYS;
+    let probe_flat = gid.x + inject_params.counts.x * (gid.y + inject_params.counts.y * gid.z);
+    let base = probe_flat * HIT_RAYS;
 
     var acc = vec3<f32>(0.0);
+    var l1 = vec3<f32>(0.0);
     for (var k = 0u; k < HIT_RAYS; k = k + 1u) {
         let word = inject_hit_cache[base + k];
         let face = word >> HIT_FACE_SHIFT;
         if (face == HIT_FACE_ESCAPED) {
             continue;
         }
-        acc = acc + outgoing_at(unpack_cell(word, extent), hit_normal(face, k));
+        let radiance = outgoing_at(unpack_cell(word, extent), hit_normal(face, k, probe_flat));
+        acc = acc + radiance;
+        l1 = l1 + dot(radiance, vec3<f32>(0.2126, 0.7152, 0.0722))
+            * slot_direction(k, probe_flat);
     }
 
     // `(1/HIT_RAYS) Σ L` — the static DC term's own estimator over HIT_RAYS of its directions, so `dyn × diffuse`
     // composes with `irradiance × diffuse` and with the baked `bounce × diffuse` unit for unit.
     textureStore(dyn_out, vec3<i32>(gid), vec4<f32>(acc / f32(HIT_RAYS), 0.0));
+    textureStore(dyn_l1_out, vec3<i32>(gid), vec4<f32>(3.0 * l1 / f32(HIT_RAYS), 0.0));
+}
+
+// The wall-aware 3x3x3 tent filter over the injected volume, `gi_bake.wgsl`'s `smooth_probes` weights
+// and normalisation verbatim so the dynamic and the static halves of one bounce term are smoothed
+// alike. The leak control is the bake's own mask. Run twice per frame, ping-ponging through a scratch
+// volume.
+@compute @workgroup_size(4, 4, 4)
+fn smooth_probes(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if (any(gid >= inject_params.counts.xyz)) {
+        return;
+    }
+
+    let me = vec3<i32>(gid);
+    let mask = inject_reach[gid.x + inject_params.counts.x * (gid.y + inject_params.counts.y * gid.z)];
+    var sum = vec3<f32>(0.0);
+    var sum_l1 = vec3<f32>(0.0);
+    var total = 0.0;
+    for (var dz = -1; dz <= 1; dz = dz + 1) {
+        for (var dy = -1; dy <= 1; dy = dy + 1) {
+            for (var dx = -1; dx <= 1; dx = dx + 1) {
+                if ((mask & (1u << u32((dx + 1) + 3 * (dy + 1) + 9 * (dz + 1)))) == 0u) {
+                    continue;
+                }
+                let w = f32((2 - abs(dx)) * (2 - abs(dy)) * (2 - abs(dz)));
+                total = total + w;
+                sum = sum + w * textureLoad(filter_dyn_in, me + vec3<i32>(dx, dy, dz), 0).rgb;
+                sum_l1 = sum_l1 + w * textureLoad(filter_dyn_l1_in, me + vec3<i32>(dx, dy, dz), 0).rgb;
+            }
+        }
+    }
+    textureStore(dyn_out, me, vec4<f32>(sum / total, 0.0));
+    textureStore(dyn_l1_out, me, vec4<f32>(sum_l1 / total, 0.0));
 }

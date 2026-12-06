@@ -35,7 +35,9 @@ use crate::scene::{MeshData, MeshInstance, MeshShape, MeshTexture, RenderScene};
 /// divides by. 5: an emissive layer the relight leaves unscaled. 6: the baked irradiance is per
 /// axis. 7: the pin's fixture gained one dominant term per face; capture code is unchanged. 8: an
 /// unmarked `SpotLight` bakes into the GI bounce, so the pin fixture's spot reaches its captures.
-pub const PROBE_BAKE_VERSION: u32 = 8;
+/// 9: the GI bake rotates its ray set per probe and filters its volumes; the injection carries an
+/// L1 term.
+pub const PROBE_BAKE_VERSION: u32 = 9;
 
 const TEXEL_BYTES: u32 = 8;
 

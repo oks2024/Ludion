@@ -46,8 +46,8 @@ struct EnvParams {
     ao: vec4<f32>,
     // xyz = the probe volume's world-space origin, w = the sky-visibility flag (1 = on).
     gi_origin: vec4<f32>,
-    // xyz = the reciprocal of the volume's world-space span (what turns a world position into a
-    // [0, 1] sample coordinate), w = `normal_bias`, the world-space offset along the surface normal
+    // xyz = 1/(count * spacing) (what turns a world position, minus `gi_origin`, into a [0, 1] sample
+    // coordinate with every probe at its texel's centre), w = `normal_bias`, the world-space offset along the surface normal
     // applied before sampling.
     gi_scale: vec4<f32>,
     // x = the authored `GiVolume.bounce` — how hard baked one-bounce irradiance is ADDED to the
@@ -90,11 +90,15 @@ struct EnvParams {
 @group(3) @binding(8) var gi_bounce_g: texture_3d<f32>;
 @group(3) @binding(9) var gi_bounce_b: texture_3d<f32>;
 // The one-bounce irradiance from lights the simulation moves, injected fresh every frame by the
-// `gi_inject` compute pass: RGB DC only, no L1 bands, on the same lattice and sampled with the same
-// `env_samp` as its baked siblings. A frame that schedules no injection — no marked light, a scene
+// `gi_inject` compute pass: the RGB DC term, with its direction in `gi_dyn_l1_tex`, on the same
+// lattice and sampled with the same `env_samp` as its baked siblings. A frame that schedules no injection — no marked light, a scene
 // at `bounce: 0.0`, or a machine with the effect off — binds a 1×1×1 fallback and carries a zero
 // flag in `gi_bounce.y`, so `gi_dynamic` is never called.
 @group(3) @binding(10) var gi_dyn_tex: texture_3d<f32>;
+// The injected term's luminance L1 vector, xyz = 3·Σ lum(L_k)·dir_k / N, written by the same pass on
+// the same lattice. Bound (fallback or real) wherever `gi_dyn_tex` is. Slot 1 is retired and 11–17
+// belong to mesh.wgsl, so it takes 18.
+@group(3) @binding(18) var gi_dyn_l1_tex: texture_3d<f32>;
 
 // GGX/Trowbridge-Reitz normal distribution with alpha = roughness^2.
 fn distribution_ggx(ndh: f32, alpha: f32) -> f32 {
@@ -501,16 +505,27 @@ fn gi_bounce(world_pos: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
     return max(e, vec3<f32>(0.0));
 }
 
-// One bounce of light arriving from the scene's *dynamic* lights, RGB, with no directionality — the
-// ONE function that reads the injected volume, beside `gi_sky_visibility` and `gi_bounce`. The
-// sample point takes the same `normal_bias` push for the same reason: the volume lives on the same
-// lattice, and the wall-interpolation leak it guards against does not care which term is crossing
-// the wall. There are no SH bands to reconstruct — the pass stores the DC term alone — so this is a
-// plain fetch under the same `max(…, 0)` floor its baked sibling uses.
+// One bounce of light arriving from the scene's *dynamic* lights, RGB — the ONE function that reads
+// the injected volume, beside `gi_sky_visibility` and `gi_bounce`. The sample point takes the same
+// `normal_bias` push for the same reason: the volume lives on the same lattice, and the
+// wall-interpolation leak it guards against does not care which term is crossing the wall.
+//
+// Reconstructed like `sh_l1` against the normal: `dc · (1 + (2/3)·dot(l1, n) / lum(dc))` per channel.
+// The L1 is stored as luminance shared by the three channels (one volume, not three: each costs a
+// sampled-texture slot and bandwidth every frame), so it is exact for white light and a
+// shared-direction approximation for coloured light. A near-black DC falls back
+// to DC alone, then the same `max(…, 0)` floor as the baked sibling.
 fn gi_dynamic(world_pos: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
     let p = world_pos + n * env.gi_scale.w;
     let uv = (p - env.gi_origin.xyz) * env.gi_scale.xyz;
-    return max(textureSampleLevel(gi_dyn_tex, env_samp, uv, 0.0).rgb, vec3<f32>(0.0));
+    let dc = textureSampleLevel(gi_dyn_tex, env_samp, uv, 0.0).rgb;
+    let l1 = textureSampleLevel(gi_dyn_l1_tex, env_samp, uv, 0.0).rgb;
+    let lum = dot(dc, vec3<f32>(0.2126, 0.7152, 0.0722));
+    var e = dc;
+    if (lum >= 1e-6) {
+        e = dc * (1.0 + (2.0 / 3.0) * dot(l1, n) / lum);
+    }
+    return max(e, vec3<f32>(0.0));
 }
 
 // What `shade` hands back: the lit colour, and the surface description the reflections pass reads

@@ -17,9 +17,9 @@ struct RelightParams {
     points: array<vec4<f32>, 32>,
     // x = the point count, y = the Environment flag (1 = on), z = `ibl_intensity`, w = the GI flag.
     counts: vec4<f32>,
-    // xyz = the volume's world-space origin.
+    // xyz = the sampling origin, half a probe before probe 0.
     gi_origin: vec4<f32>,
-    // xyz = the reciprocal of the volume's world-space span.
+    // xyz = 1/(count * spacing), texel-centred (`gi_bake::probe_sampling`).
     gi_scale: vec4<f32>,
     // x = `GiVolume.sky_visibility`, y = `GiVolume.bounce`.
     strengths: vec4<f32>,

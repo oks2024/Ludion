@@ -3900,6 +3900,7 @@ impl Renderer {
         let mut params = env.params;
         params[3] = gi_strengths.sky_visibility;
         let gi_dyn_view = gi_dyn.unwrap_or_else(|| self.gi_inject.fallback());
+        let gi_dyn_l1_view = self.gi_inject.l1_view(gi_dyn.is_some());
         let params = EnvParams {
             params,
             ao,
@@ -3962,6 +3963,10 @@ impl Renderer {
             wgpu::BindGroupEntry {
                 binding: shader_gen::GI_DYN_TEX_BINDING,
                 resource: wgpu::BindingResource::TextureView(gi_dyn_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: shader_gen::GI_DYN_L1_TEX_BINDING,
+                resource: wgpu::BindingResource::TextureView(&gi_dyn_l1_view),
             },
         ];
         if let WetInput::Mesh(frame) = wet {
@@ -9893,7 +9898,7 @@ const LAYOUTS: [LayoutDesc; LAYOUT_COUNT] = [
     },
     LayoutDesc {
         id: LayoutId::Env,
-        create: shader_gen::create_irradiance_tex_env_brdf_lut_env_samp_env_ao_tex_gi_tex_gi_bounce_r_gi_bounce_g_gi_bounce_b_gi_dyn_tex_bgl,
+        create: shader_gen::create_irradiance_tex_env_brdf_lut_env_samp_env_ao_tex_gi_tex_gi_bounce_r_gi_bounce_g_gi_bounce_b_gi_dyn_tex_gi_dyn_l1_tex_bgl,
     },
     LayoutDesc {
         id: LayoutId::MeshMaterial,
@@ -10082,7 +10087,7 @@ const LAYOUTS: [LayoutDesc; LAYOUT_COUNT] = [
     },
     LayoutDesc {
         id: LayoutId::EnvWet,
-        create: shader_gen::create_irradiance_tex_env_brdf_lut_env_samp_env_ao_tex_gi_tex_gi_bounce_r_gi_bounce_g_gi_bounce_b_gi_dyn_tex_wet_map_blend_sky_cube_blend_probe_cubes_blend_probe_emissive_blend_probe_live_blend_probe_list_blend_probe_mask_bgl,
+        create: shader_gen::create_irradiance_tex_env_brdf_lut_env_samp_env_ao_tex_gi_tex_gi_bounce_r_gi_bounce_g_gi_bounce_b_gi_dyn_tex_wet_map_blend_sky_cube_blend_probe_cubes_blend_probe_emissive_blend_probe_live_blend_probe_list_blend_probe_mask_gi_dyn_l1_tex_bgl,
     },
     LayoutDesc {
         id: LayoutId::ScreenEffect,

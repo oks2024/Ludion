@@ -2298,6 +2298,10 @@ pub const BOUNCE_B_OUT_BINDING: u32 = 7;
 pub const DOWNSAMPLE_SRC_GROUP: u32 = 0;
 pub const DOWNSAMPLE_SRC_BINDING: u32 = 7;
 
+/// `filter_dyn_in` — `@group(0) @binding(7)`, in `gi_inject.wgsl`.
+pub const FILTER_DYN_IN_GROUP: u32 = 0;
+pub const FILTER_DYN_IN_BINDING: u32 = 7;
+
 /// `proj_receiver_ids` — `@group(0) @binding(7)`, in `projector.wgsl`.
 pub const PROJ_RECEIVER_IDS_GROUP: u32 = 0;
 pub const PROJ_RECEIVER_IDS_BINDING: u32 = 7;
@@ -2322,6 +2326,10 @@ pub const BAKE_BIN_TABLE_BINDING: u32 = 8;
 pub const DOWNSAMPLE_DST_GROUP: u32 = 0;
 pub const DOWNSAMPLE_DST_BINDING: u32 = 8;
 
+/// `inject_reach` — `@group(0) @binding(8)`, in `gi_inject.wgsl`.
+pub const INJECT_REACH_GROUP: u32 = 0;
+pub const INJECT_REACH_BINDING: u32 = 8;
+
 /// `proj_scene_normal` — `@group(0) @binding(8)`, in `projector.wgsl`.
 pub const PROJ_SCENE_NORMAL_GROUP: u32 = 0;
 pub const PROJ_SCENE_NORMAL_BINDING: u32 = 8;
@@ -2333,6 +2341,10 @@ pub const SILHOUETTE_MASK_TEX_BINDING: u32 = 8;
 /// `bake_bin_indices` — `@group(0) @binding(9)`, in `gi_bake.wgsl`.
 pub const BAKE_BIN_INDICES_GROUP: u32 = 0;
 pub const BAKE_BIN_INDICES_BINDING: u32 = 9;
+
+/// `dyn_l1_out` — `@group(0) @binding(9)`, in `gi_inject.wgsl`.
+pub const DYN_L1_OUT_GROUP: u32 = 0;
+pub const DYN_L1_OUT_BINDING: u32 = 9;
 
 /// `refl_probe_cubes` — `@group(0) @binding(9)`, in `reflections.wgsl`.
 pub const REFL_PROBE_CUBES_GROUP: u32 = 0;
@@ -2346,6 +2358,10 @@ pub const SILHOUETTE_DEPTH_TEX_BINDING: u32 = 9;
 pub const BAKE_HIT_CACHE_GROUP: u32 = 0;
 pub const BAKE_HIT_CACHE_BINDING: u32 = 10;
 
+/// `filter_dyn_l1_in` — `@group(0) @binding(10)`, in `gi_inject.wgsl`.
+pub const FILTER_DYN_L1_IN_GROUP: u32 = 0;
+pub const FILTER_DYN_L1_IN_BINDING: u32 = 10;
+
 /// `lens_tex` — `@group(0) @binding(10)`, in `composite.wgsl`.
 pub const LENS_TEX_GROUP: u32 = 0;
 pub const LENS_TEX_BINDING: u32 = 10;
@@ -2353,6 +2369,10 @@ pub const LENS_TEX_BINDING: u32 = 10;
 /// `probe_list` — `@group(0) @binding(10)`, in `probe_debug.wgsl`, `reflections.wgsl`.
 pub const PROBE_LIST_GROUP: u32 = 0;
 pub const PROBE_LIST_BINDING: u32 = 10;
+
+/// `filter_vis_in` — `@group(0) @binding(11)`, in `gi_bake.wgsl`.
+pub const FILTER_VIS_IN_GROUP: u32 = 0;
+pub const FILTER_VIS_IN_BINDING: u32 = 11;
 
 /// `lut_tex` — `@group(0) @binding(11)`, in `composite.wgsl`.
 pub const LUT_TEX_GROUP: u32 = 0;
@@ -2366,9 +2386,17 @@ pub const PROBE_MASK_BINDING: u32 = 11;
 pub const EXPOSURE_TEX_GROUP: u32 = 0;
 pub const EXPOSURE_TEX_BINDING: u32 = 12;
 
+/// `filter_r_in` — `@group(0) @binding(12)`, in `gi_bake.wgsl`.
+pub const FILTER_R_IN_GROUP: u32 = 0;
+pub const FILTER_R_IN_BINDING: u32 = 12;
+
 /// `probe_live` — `@group(0) @binding(12)`, in `reflections.wgsl`.
 pub const PROBE_LIVE_GROUP: u32 = 0;
 pub const PROBE_LIVE_BINDING: u32 = 12;
+
+/// `filter_g_in` — `@group(0) @binding(13)`, in `gi_bake.wgsl`.
+pub const FILTER_G_IN_GROUP: u32 = 0;
+pub const FILTER_G_IN_BINDING: u32 = 13;
 
 /// `refl_probe_emissive` — `@group(0) @binding(13)`, in `reflections.wgsl`.
 pub const REFL_PROBE_EMISSIVE_GROUP: u32 = 0;
@@ -2381,6 +2409,14 @@ pub const SAMP_BINDING: u32 = 13;
 /// `composite` — `@group(0) @binding(14)`, in `composite.wgsl`.
 pub const COMPOSITE_GROUP: u32 = 0;
 pub const COMPOSITE_BINDING: u32 = 14;
+
+/// `filter_b_in` — `@group(0) @binding(14)`, in `gi_bake.wgsl`.
+pub const FILTER_B_IN_GROUP: u32 = 0;
+pub const FILTER_B_IN_BINDING: u32 = 14;
+
+/// `bake_reach` — `@group(0) @binding(15)`, in `gi_bake.wgsl`.
+pub const BAKE_REACH_GROUP: u32 = 0;
+pub const BAKE_REACH_BINDING: u32 = 15;
 
 /// `atlas_tex` — `@group(1) @binding(0)`, in `text.wgsl`, `ui_text.wgsl`.
 pub const ATLAS_TEX_GROUP: u32 = 1;
@@ -2601,6 +2637,10 @@ pub const BLEND_PROBE_LIST_BINDING: u32 = 16;
 /// `blend_probe_mask` — `@group(3) @binding(17)`, in `mesh.wgsl`.
 pub const BLEND_PROBE_MASK_GROUP: u32 = 3;
 pub const BLEND_PROBE_MASK_BINDING: u32 = 17;
+
+/// `gi_dyn_l1_tex` — `@group(3) @binding(18)`, in `decal_lit.wgsl`, `mesh.wgsl`.
+pub const GI_DYN_L1_TEX_GROUP: u32 = 3;
+pub const GI_DYN_L1_TEX_BINDING: u32 = 18;
 
 /// `base_color_tex` — `@group(4) @binding(0)`, in `decal_receiver.wgsl`, `mesh.wgsl`, `prepass.wgsl`, `shadow_cutout.wgsl`, `silhouette_mask.wgsl`.
 pub const BASE_COLOR_TEX_GROUP: u32 = 4;
@@ -3425,12 +3465,12 @@ pub fn create_hiz_src_hiz_samp_hiz_params_bgl(device: &wgpu::Device) -> wgpu::Bi
     })
 }
 
-/// Bind group layout `irradiance_tex_env_brdf_lut_env_samp_env_ao_tex_gi_tex_gi_bounce_r_gi_bounce_g_gi_bounce_b_gi_dyn_tex` (@group 3), from `decal_lit.wgsl`.
-pub fn create_irradiance_tex_env_brdf_lut_env_samp_env_ao_tex_gi_tex_gi_bounce_r_gi_bounce_g_gi_bounce_b_gi_dyn_tex_bgl(
+/// Bind group layout `irradiance_tex_env_brdf_lut_env_samp_env_ao_tex_gi_tex_gi_bounce_r_gi_bounce_g_gi_bounce_b_gi_dyn_tex_gi_dyn_l1_tex` (@group 3), from `decal_lit.wgsl`.
+pub fn create_irradiance_tex_env_brdf_lut_env_samp_env_ao_tex_gi_tex_gi_bounce_r_gi_bounce_g_gi_bounce_b_gi_dyn_tex_gi_dyn_l1_tex_bgl(
     device: &wgpu::Device,
 ) -> wgpu::BindGroupLayout {
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: Some("irradiance_tex_env_brdf_lut_env_samp_env_ao_tex_gi_tex_gi_bounce_r_gi_bounce_g_gi_bounce_b_gi_dyn_tex"),
+        label: Some("irradiance_tex_env_brdf_lut_env_samp_env_ao_tex_gi_tex_gi_bounce_r_gi_bounce_g_gi_bounce_b_gi_dyn_tex_gi_dyn_l1_tex"),
         entries: &[
             wgpu::BindGroupLayoutEntry {
                 binding: IRRADIANCE_TEX_BINDING,
@@ -3528,16 +3568,26 @@ pub fn create_irradiance_tex_env_brdf_lut_env_samp_env_ao_tex_gi_tex_gi_bounce_r
                 },
                 count: None,
             },
+            wgpu::BindGroupLayoutEntry {
+                binding: GI_DYN_L1_TEX_BINDING,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D3,
+                    multisampled: false,
+                },
+                count: None,
+            },
         ],
     })
 }
 
-/// Bind group layout `irradiance_tex_env_brdf_lut_env_samp_env_ao_tex_gi_tex_gi_bounce_r_gi_bounce_g_gi_bounce_b_gi_dyn_tex_wet_map_blend_sky_cube_blend_probe_cubes_blend_probe_emissive_blend_probe_live_blend_probe_list_blend_probe_mask` (@group 3), from `mesh.wgsl`.
-pub fn create_irradiance_tex_env_brdf_lut_env_samp_env_ao_tex_gi_tex_gi_bounce_r_gi_bounce_g_gi_bounce_b_gi_dyn_tex_wet_map_blend_sky_cube_blend_probe_cubes_blend_probe_emissive_blend_probe_live_blend_probe_list_blend_probe_mask_bgl(
+/// Bind group layout `irradiance_tex_env_brdf_lut_env_samp_env_ao_tex_gi_tex_gi_bounce_r_gi_bounce_g_gi_bounce_b_gi_dyn_tex_wet_map_blend_sky_cube_blend_probe_cubes_blend_probe_emissive_blend_probe_live_blend_probe_list_blend_probe_mask_gi_dyn_l1_tex` (@group 3), from `mesh.wgsl`.
+pub fn create_irradiance_tex_env_brdf_lut_env_samp_env_ao_tex_gi_tex_gi_bounce_r_gi_bounce_g_gi_bounce_b_gi_dyn_tex_wet_map_blend_sky_cube_blend_probe_cubes_blend_probe_emissive_blend_probe_live_blend_probe_list_blend_probe_mask_gi_dyn_l1_tex_bgl(
     device: &wgpu::Device,
 ) -> wgpu::BindGroupLayout {
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: Some("irradiance_tex_env_brdf_lut_env_samp_env_ao_tex_gi_tex_gi_bounce_r_gi_bounce_g_gi_bounce_b_gi_dyn_tex_wet_map_blend_sky_cube_blend_probe_cubes_blend_probe_emissive_blend_probe_live_blend_probe_list_blend_probe_mask"),
+        label: Some("irradiance_tex_env_brdf_lut_env_samp_env_ao_tex_gi_tex_gi_bounce_r_gi_bounce_g_gi_bounce_b_gi_dyn_tex_wet_map_blend_sky_cube_blend_probe_cubes_blend_probe_emissive_blend_probe_live_blend_probe_list_blend_probe_mask_gi_dyn_l1_tex"),
         entries: &[
             wgpu::BindGroupLayoutEntry {
                 binding: IRRADIANCE_TEX_BINDING,
@@ -3702,6 +3752,16 @@ pub fn create_irradiance_tex_env_brdf_lut_env_samp_env_ao_tex_gi_tex_gi_bounce_r
                     ty: wgpu::BufferBindingType::Storage { read_only: true },
                     has_dynamic_offset: false,
                     min_binding_size: wgpu::BufferSize::new(4),
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: GI_DYN_L1_TEX_BINDING,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D3,
+                    multisampled: false,
                 },
                 count: None,
             },
@@ -5841,8 +5901,17 @@ pub const EXPOSURE_METER_METER_MAIN_WORKGROUP_SIZE: [u32; 3] = [256, 1, 1];
 /// `gi_bake.wgsl`'s `bake` `@workgroup_size`.
 pub const GI_BAKE_BAKE_WORKGROUP_SIZE: [u32; 3] = [4, 4, 4];
 
+/// `gi_bake.wgsl`'s `reach` `@workgroup_size`.
+pub const GI_BAKE_REACH_WORKGROUP_SIZE: [u32; 3] = [4, 4, 4];
+
+/// `gi_bake.wgsl`'s `smooth_probes` `@workgroup_size`.
+pub const GI_BAKE_SMOOTH_PROBES_WORKGROUP_SIZE: [u32; 3] = [4, 4, 4];
+
 /// `gi_inject.wgsl`'s `inject` `@workgroup_size`.
 pub const GI_INJECT_INJECT_WORKGROUP_SIZE: [u32; 3] = [4, 4, 4];
+
+/// `gi_inject.wgsl`'s `smooth_probes` `@workgroup_size`.
+pub const GI_INJECT_SMOOTH_PROBES_WORKGROUP_SIZE: [u32; 3] = [4, 4, 4];
 
 /// `ibl.wgsl`'s `brdf` `@workgroup_size`.
 pub const IBL_BRDF_WORKGROUP_SIZE: [u32; 3] = [8, 8, 1];

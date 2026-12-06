@@ -35,6 +35,33 @@ fn ray_direction(i: u32, rays: u32) -> vec3<f32> {
     return vec3<f32>(r * cos(phi), y, r * sin(phi));
 }
 
+// A 32-bit integer hash (PCG output permutation) of a probe's flat index. Integer only: no RNG
+// resource, so the bake stays a pure function of the scene.
+fn probe_hash(v: u32) -> u32 {
+    let state = v * 747796405u + 2891336453u;
+    let word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    return (word >> 22u) ^ word;
+}
+
+// A probe's azimuth offset in radians, uniform in [0, TAU) from the hash of its flat index.
+fn probe_azimuth(probe_flat: u32) -> f32 {
+    return TAU * f32(probe_hash(probe_flat) >> 8u) / 16777216.0;
+}
+
+// Ray `i` of the set, rotated about +Y by the probe's own azimuth. Every probe tracing the *same*
+// directions makes a small bright emitter, narrower than one ray's solid angle, visible only to the
+// probes on straight lines from it along each `-dir_k` (spokes), each lit by a whole ray's share while
+// its neighbours stay dark. A per-probe rotation turns those spokes into uncorrelated noise the bake
+// filter then removes. Y only, on purpose: the elevation sweep is unchanged, so a horizontal surface
+// sees each probe's rays at the same heights as before.
+fn probe_ray_direction(i: u32, rays: u32, probe_flat: u32) -> vec3<f32> {
+    let d = ray_direction(i, rays);
+    let a = probe_azimuth(probe_flat);
+    let c = cos(a);
+    let s = sin(a);
+    return vec3<f32>(c * d.x + s * d.z, d.y, c * d.z - s * d.x);
+}
+
 // `d` with every component pushed off exact zero, keeping its sign. The DDA divides by each
 // component, and an axis-aligned ray would otherwise produce an infinity that turns into a NaN the
 // moment the origin also sits on that axis's slab. The injection's boundary normal is

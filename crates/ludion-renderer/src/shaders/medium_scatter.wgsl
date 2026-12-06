@@ -95,7 +95,8 @@ struct MediumScatter {
     transparent_depth: u32,
     // `.xyz` is the unit view direction and `.w` is 1 under an orthographic camera.
     view_forward: vec4<f32>,
-    // The GiVolume's placement, as `EnvParams` carries it: xyz origin, and xyz 1/span (w unused here).
+    // The GiVolume's placement, as `EnvParams` carries it: xyz origin (half a probe before probe 0),
+    // and xyz 1/(count * spacing), texel-centred (w unused here).
     gi_origin: vec4<f32>,
     gi_scale: vec4<f32>,
     // x = sky_visibility strength, y = bounce strength, z = 1 when `scatter_dyn` is real, w = 1 when
@@ -328,7 +329,9 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
             let uv = (p - scatter.gi_origin.xyz) * scatter.gi_scale.xyz;
             var vis = 1.0;
             var bounce = vec3<f32>(0.0);
-            if (all(uv >= vec3<f32>(0.0)) && all(uv <= vec3<f32>(1.0))) {
+            let gi_dims = vec3<f32>(textureDimensions(scatter_gi));
+            let gi_t = uv * gi_dims;
+            if (all(gi_t >= vec3<f32>(0.5)) && all(gi_t <= gi_dims - vec3<f32>(0.5))) {
                 vis = clamp(textureSampleLevel(scatter_gi, scatter_samp, uv, 0.0).x, 0.0, 1.0);
                 bounce = max(vec3<f32>(
                     textureSampleLevel(scatter_gi_r, scatter_samp, uv, 0.0).x,

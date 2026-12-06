@@ -20,6 +20,9 @@
 > **Amendment (2026-12-06):** `SpotLight` joins the bake like a point — packed after the points,
 > its cone applied by the shared `spot_factor`, no shadow rays (a spot's `shadow` gates nothing in
 > GI). Asked for by an external game.
+> **Amendment (2026-12-06):** the bake rotates each probe's ray set about +Y by a hash of its index and filters
+> the finished volumes with a wall-aware 3x3x3 tent (two passes), so a small bright emitter bakes as a
+> soft wash and the mottle above is gone at higher `bounce`. Request 0035 part B; `gi-bounce-bright`.
 >
 > One line, so the sections below can be read against it: **the same probe lattice, the same
 > single compute dispatch, the same one march per ray — the march now reports *what it hit*, and

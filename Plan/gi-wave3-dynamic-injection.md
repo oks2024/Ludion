@@ -20,6 +20,17 @@
 > **Amendment (2026-12-06):** a `GiDynamic` `SpotLight` is injected like a marked point (points
 > first, then spots) and kept out of the bake and its key; its cone is the shared `spot_factor`, no
 > shadow rays (a spot's `shadow` gates nothing in GI). Asked for by an external game.
+> The injected volume is filtered like the baked one: two wall-aware 3x3x3 tent passes through a scratch volume,
+> reading the bake's per-probe reachability mask, and every probe volume is sampled at texel centres.
+> **Fixed defect (2026-12-06):** the injection stored the DC term only, while the baked bounce adds an L1
+> direction term, so `GiDynamic` lights bounced about 2x too bright on surfaces facing away from where their
+> bounce comes from. The injection now writes a luminance L1 vector (`gi_dyn_l1_tex`, shared across channels)
+> and the reader reconstructs `dc·(1 + 2/3·dot(l1, n)/lum(dc))`; the engine's sampled-texture limit rises 20 to 21.
+> T6 injected/static at probe spacing 4 / 2 / 1 (M5): 1.14 / 1.30 / 2.09 as shipped (in band at 4 only by
+> coincidence), 1.97 / 2.12 / 2.41 with the smoothed bake and the DC-only reader, 1.30 / 1.20 / 1.29 with L1;
+> band [0.6, 1.4] unchanged. T7 now frames the ceiling, which the lit floor faces.
+> `gi_inject` on the M5 (provisional, median of 5): 0.1195 ms before the smoothing work, 0.1440 after the
+> injection filter, 0.1507 with L1 (1.26x the first).
 > Expands `Plan/global-illumination.md` §9/§9.10's W3′ outline
 > against the code as W2 left it (`Plan/gi-wave2-emissive-bounce.md`'s Status is the predecessor's
 > outcome record, and its shape is this document's template). It resolves the §9.11 leanings the

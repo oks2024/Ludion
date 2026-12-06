@@ -4,13 +4,18 @@
 //! One compute dispatch over the probe lattice replays the GI bake's cached hits against a
 //! world-space bin of the scene's `GiDynamic`-marked point and spot lights and writes each probe's
 //! RGB DC irradiance into a **transient** volume the scene pass samples beside the baked trio
-//! (`Plan/gi-wave3-dynamic-injection.md` §5). Zero history: the volume is a pure function of this
-//! frame's world state, recomputed whole, allocated by the frame graph and forgotten.
+//! (`Plan/gi-wave3-dynamic-injection.md` §5), and one luminance L1 vector into a second volume so the
+//! reader reconstructs the term against the surface normal like the baked bounce. Zero history: both
+//! volumes are a pure function of this frame's world state, recomputed whole.
 //!
-//! **What is renderer-owned here, and what is not.** [`GiInject`] owns exactly two things — the
-//! compute pipeline and the 1×1×1 fallback volume a frame with no injection binds, the `ibl.rs`
-//! shape every GI stage in this crate follows. The *output* volume is the graph's, because a
-//! recomputed-every-frame resource is an ordinary transient; the *inputs* are the bake's hit cache,
+//! **What is renderer-owned here, and what is not.** [`GiInject`] owns the compute pipelines (the
+//! injection and its filter), the 1×1×1 fallback volume a frame with no injection binds (the
+//! `ibl.rs` shape every GI stage in this crate follows), the filter's scratch volume, which the
+//! graph's output cannot be its own ping-pong partner without, and the L1 volume with its own
+//! scratch — a graph pass declares one output, so a second graph output would change the render
+//! graph's API; the graph already orders this pass before the scene pass that samples the L1
+//! volume. The *DC output* volume is the graph's, because a recomputed-every-frame resource is an
+//! ordinary transient; the *inputs* are the bake's hit cache,
 //! `voxel_bake.rs`'s albedo texture and this frame's binned light set, none of which the graph
 //! knows about.
 //!
@@ -36,7 +41,8 @@ use ludion_render_graph::Gpu;
 use crate::cluster::packed_spot;
 use crate::compute_shader::ComputeShader;
 use crate::gi_bake::{
-    HIT_FACE_BOUNDARY, HIT_FACE_ESCAPED, HIT_FACE_SHIFT, premultiplied, read_probe_texture,
+    HIT_FACE_BOUNDARY, HIT_FACE_ESCAPED, HIT_FACE_SHIFT, HitCache, premultiplied,
+    read_probe_texture,
 };
 use crate::gi_bin::{BinBuild, build_bin};
 use crate::scene::{GiData, PointLightData, RenderScene, SpotLightData, WorldVoxelGrid};
@@ -110,7 +116,7 @@ pub(crate) struct InjectInput<'a> {
     /// `voxel_bake.rs`'s per-cell albedo texture for `grid` — the `albedo` of the outgoing radiance.
     pub albedo: &'a wgpu::Texture,
     /// The bake's hit cache for this lattice ([`ResolvedGi::hits`](crate::gi_bake::ResolvedGi)).
-    pub hits: &'a wgpu::Buffer,
+    pub hits: &'a HitCache,
     /// Every extracted light, marked and unmarked, in extract order. The partition happens here.
     pub lights: &'a [PointLightData],
     /// Every extracted spot, marked and unmarked, in extract order, partitioned like
@@ -134,14 +140,40 @@ pub(crate) struct GiInjectFrame {
     bin_table: wgpu::Buffer,
     bin_indices: wgpu::Buffer,
     hits: wgpu::Buffer,
+    reach: wgpu::Buffer,
     albedo: wgpu::TextureView,
     /// Probes per axis — the dispatch's own extent.
     count: [u32; 3],
 }
 
-/// The dynamic-light injection: the compute pipeline and the 1×1×1 fallback volume.
+/// The bind groups of one frame's three dispatches ([`GiInject::dispatch`]): the injection into the
+/// output volume, then the filter's two passes (output to scratch, scratch back to output).
+pub(crate) struct InjectBinds {
+    inject: wgpu::BindGroup,
+    filter_a: wgpu::BindGroup,
+    filter_b: wgpu::BindGroup,
+}
+
+/// One renderer-owned probe volume: kept across frames, reallocated when the lattice extent changes.
+type OwnedVolume = std::cell::RefCell<Option<([u32; 3], wgpu::Texture)>>;
+
+/// How many times the injected volume is filtered per frame. It must equal the bake's
+/// `GI_FILTER_PASSES` (a test asserts it), and be even so the result lands back in the output.
+const INJECT_FILTER_PASSES: u32 = 2;
+
+/// The dynamic-light injection: the compute pipelines, the 1×1×1 fallback volume and the filter's
+/// scratch volume.
 pub(crate) struct GiInject {
     pipeline: wgpu::ComputePipeline,
+    /// The `smooth_probes` entry: the bake's wall-aware tent filter over the injected volume.
+    filter_pipeline: wgpu::ComputePipeline,
+    /// The filter's ping-pong partner for the graph-owned output volume, kept across frames and
+    /// reallocated only when the lattice extent changes.
+    scratch: OwnedVolume,
+    /// The injected luminance L1 volume the scene pass samples (`gi_dyn_l1_tex`), and its filter
+    /// ping-pong partner.
+    l1: OwnedVolume,
+    l1_scratch: OwnedVolume,
     /// Bound in the scene pass's dynamic slot on every frame that schedules no injection — valid to
     /// bind, never sampled (the shader's flag is zero then).
     fallback: wgpu::TextureView,
@@ -150,6 +182,9 @@ pub(crate) struct GiInject {
     /// outside `cfg(test)`: the degenerate bin is an oracle, never a shipping mode.
     #[cfg(test)]
     bin_build: std::cell::Cell<BinBuild>,
+    /// **Test-only.** Overrides [`INJECT_FILTER_PASSES`].
+    #[cfg(test)]
+    filter_passes: std::cell::Cell<Option<u32>>,
 }
 
 impl GiInject {
@@ -173,17 +208,41 @@ impl GiInject {
             cache: None,
         });
 
+        let filter_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("gi inject filter"),
+            layout: None,
+            module: &module,
+            entry_point: Some("smooth_probes"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            cache: None,
+        });
+
         GiInject {
             pipeline,
+            filter_pipeline,
+            scratch: std::cell::RefCell::new(None),
+            l1: std::cell::RefCell::new(None),
+            l1_scratch: std::cell::RefCell::new(None),
             fallback: fallback_volume(device),
             #[cfg(test)]
             bin_build: std::cell::Cell::new(BinBuild::Culled),
+            #[cfg(test)]
+            filter_passes: std::cell::Cell::new(None),
         }
     }
 
     /// The 1×1×1 volume a frame with no injection binds in the scene pass's dynamic slot.
     pub(crate) fn fallback(&self) -> &wgpu::TextureView {
         &self.fallback
+    }
+
+    /// The volume the scene pass binds in its injected-L1 slot: the owned L1 volume on a frame that
+    /// ran the injection, the 1×1×1 fallback (valid to bind, never sampled) otherwise.
+    pub(crate) fn l1_view(&self, injected: bool) -> wgpu::TextureView {
+        if injected && let Some((_, texture)) = self.l1.borrow().as_ref() {
+            return volume_view(texture, "gi dynamic l1");
+        }
+        self.fallback.clone()
     }
 
     /// Partitions, bins and uploads this frame's injection inputs.
@@ -206,6 +265,7 @@ impl GiInject {
             crate::gi_bake::HIT_RAYS,
         );
 
+        self.ensure_volume(&self.l1, device, input.gi.count, "gi dynamic l1");
         let mut lights = dynamic_lights(input.lights, input.spots);
         let light_count = lights.len() as u32;
 
@@ -261,7 +321,8 @@ impl GiInject {
             lights: storage("gi inject lights", bytemuck::cast_slice(&lights)),
             bin_table: storage("gi inject bin table", bytemuck::cast_slice(&bin.table)),
             bin_indices: storage("gi inject bin indices", bytemuck::cast_slice(&bin_indices)),
-            hits: input.hits.clone(),
+            hits: input.hits.words.clone(),
+            reach: input.hits.reach.clone(),
             albedo: input.albedo.create_view(&wgpu::TextureViewDescriptor {
                 label: Some("gi inject albedo"),
                 dimension: Some(wgpu::TextureViewDimension::D3),
@@ -281,6 +342,119 @@ impl GiInject {
         device: &wgpu::Device,
         frame: &GiInjectFrame,
         out: &wgpu::TextureView,
+    ) -> InjectBinds {
+        self.ensure_volume(
+            &self.scratch,
+            device,
+            frame.count,
+            "gi dynamic filter scratch",
+        );
+        self.ensure_volume(&self.l1, device, frame.count, "gi dynamic l1");
+        self.ensure_volume(
+            &self.l1_scratch,
+            device,
+            frame.count,
+            "gi dynamic l1 scratch",
+        );
+        let view_of = |slot: &OwnedVolume, label| {
+            volume_view(&slot.borrow().as_ref().expect("just allocated").1, label)
+        };
+        let scratch = view_of(&self.scratch, "gi dynamic filter scratch");
+        let l1 = view_of(&self.l1, "gi dynamic l1");
+        let l1_scratch = view_of(&self.l1_scratch, "gi dynamic l1 scratch");
+        let filter = |label,
+                      src: &wgpu::TextureView,
+                      dst: &wgpu::TextureView,
+                      l1_src: &wgpu::TextureView,
+                      l1_dst: &wgpu::TextureView| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some(label),
+                layout: &self
+                    .filter_pipeline
+                    .get_bind_group_layout(shader_gen::INJECT_PARAMS_GROUP),
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: shader_gen::INJECT_PARAMS_BINDING,
+                        resource: frame.params.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: shader_gen::DYN_OUT_BINDING,
+                        resource: wgpu::BindingResource::TextureView(dst),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: shader_gen::FILTER_DYN_IN_BINDING,
+                        resource: wgpu::BindingResource::TextureView(src),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: shader_gen::INJECT_REACH_BINDING,
+                        resource: frame.reach.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: shader_gen::DYN_L1_OUT_BINDING,
+                        resource: wgpu::BindingResource::TextureView(l1_dst),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: shader_gen::FILTER_DYN_L1_IN_BINDING,
+                        resource: wgpu::BindingResource::TextureView(l1_src),
+                    },
+                ],
+            })
+        };
+        InjectBinds {
+            filter_a: filter(
+                "gi inject filter out to scratch",
+                out,
+                &scratch,
+                &l1,
+                &l1_scratch,
+            ),
+            filter_b: filter(
+                "gi inject filter scratch to out",
+                &scratch,
+                out,
+                &l1_scratch,
+                &l1,
+            ),
+            inject: self.inject_bind_group(device, frame, out, &l1),
+        }
+    }
+
+    /// (Re)allocates `slot` when the lattice extent changed.
+    fn ensure_volume(
+        &self,
+        slot: &OwnedVolume,
+        device: &wgpu::Device,
+        count: [u32; 3],
+        label: &str,
+    ) {
+        let mut slot = slot.borrow_mut();
+        if slot.as_ref().is_none_or(|(extent, _)| *extent != count) {
+            let texture = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d {
+                    width: count[0],
+                    height: count[1],
+                    depth_or_array_layers: count[2],
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D3,
+                format: VOLUME_FORMAT,
+                usage: wgpu::TextureUsages::STORAGE_BINDING
+                    | wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            });
+            *slot = Some((count, texture));
+        }
+    }
+
+    fn inject_bind_group(
+        &self,
+        device: &wgpu::Device,
+        frame: &GiInjectFrame,
+        out: &wgpu::TextureView,
+        l1: &wgpu::TextureView,
     ) -> wgpu::BindGroup {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("gi inject"),
@@ -316,25 +490,66 @@ impl GiInject {
                     binding: shader_gen::DYN_OUT_BINDING,
                     resource: wgpu::BindingResource::TextureView(out),
                 },
+                wgpu::BindGroupEntry {
+                    binding: shader_gen::DYN_L1_OUT_BINDING,
+                    resource: wgpu::BindingResource::TextureView(l1),
+                },
             ],
         })
     }
 
-    /// Issues the dispatch over `frame`'s probe lattice into an already-opened compute pass.
+    /// Issues the injection and its filter over `frame`'s probe lattice into an already-opened
+    /// compute pass: `inject` writes the output volume, then [`INJECT_FILTER_PASSES`] filter
+    /// dispatches ping-pong it through the scratch and back. A compute pass validates texture usage
+    /// per dispatch, so the output may be storage-written in the first and last and sampled between.
     pub(crate) fn dispatch(
         &self,
         pass: &mut wgpu::ComputePass<'_>,
         frame: &GiInjectFrame,
-        bind_group: &wgpu::BindGroup,
+        binds: &InjectBinds,
     ) {
         let [cx, cy, cz] = frame.count;
-        pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(shader_gen::INJECT_PARAMS_GROUP, bind_group, &[]);
-        pass.dispatch_workgroups(
+        let groups = (
             cx.div_ceil(WORKGROUP[0]),
             cy.div_ceil(WORKGROUP[1]),
             cz.div_ceil(WORKGROUP[2]),
         );
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(shader_gen::INJECT_PARAMS_GROUP, &binds.inject, &[]);
+        pass.dispatch_workgroups(groups.0, groups.1, groups.2);
+        pass.set_pipeline(&self.filter_pipeline);
+        #[cfg(not(test))]
+        let passes = INJECT_FILTER_PASSES;
+        #[cfg(test)]
+        let passes = self.filter_passes.get().unwrap_or(INJECT_FILTER_PASSES);
+        for i in 0..passes {
+            let bind = if i % 2 == 0 {
+                &binds.filter_a
+            } else {
+                &binds.filter_b
+            };
+            pass.set_bind_group(shader_gen::INJECT_PARAMS_GROUP, bind, &[]);
+            pass.dispatch_workgroups(groups.0, groups.1, groups.2);
+        }
+    }
+
+    /// **Test-only.** Sets how many filter passes the next dispatches run; must be even (`0` reads
+    /// the raw injection).
+    #[cfg(test)]
+    pub(crate) fn set_filter_passes(&self, passes: u32) {
+        assert!(
+            passes.is_multiple_of(2),
+            "an odd pass count would leave the result in scratch"
+        );
+        self.filter_passes.set(Some(passes));
+    }
+
+    /// **Test-only.** The L1 volume the last dispatch wrote (`gi_dyn_l1_tex`), flat-indexed like
+    /// [`resolve_and_read`](GiInject::resolve_and_read)'s DC readback.
+    #[cfg(test)]
+    pub(crate) fn read_l1(&self, gpu: &Gpu) -> Result<Vec<[f32; 4]>, Diagnostic> {
+        let slot = self.l1.borrow();
+        read_probe_texture(gpu, &slot.as_ref().expect("a dispatch ran first").1)
     }
 
     /// **Test-only.** Points the next upload at a different light bin — the oracle's seam.
@@ -377,7 +592,9 @@ impl GiInject {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D3,
             format: VOLUME_FORMAT,
-            usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_SRC,
+            usage: wgpu::TextureUsages::STORAGE_BINDING
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor {
@@ -400,6 +617,14 @@ impl GiInject {
 
         read_probe_texture(gpu, &texture)
     }
+}
+
+fn volume_view(texture: &wgpu::Texture, label: &str) -> wgpu::TextureView {
+    texture.create_view(&wgpu::TextureViewDescriptor {
+        label: Some(label),
+        dimension: Some(wgpu::TextureViewDimension::D3),
+        ..Default::default()
+    })
 }
 
 /// The 1×1×1 volume bound on frames that schedule no injection — valid to bind, never sampled (the
@@ -853,8 +1078,10 @@ mod tests {
             lights.len(),
         );
 
-        let culled = inject_and_read(&gpu, &grid, &gi, &lights, &[], BinBuild::Culled);
-        let degenerate = inject_and_read(&gpu, &grid, &gi, &lights, &[], BinBuild::Degenerate);
+        let (culled, culled_l1) =
+            inject_and_read_both(&gpu, &grid, &gi, &lights, &[], BinBuild::Culled, None);
+        let (degenerate, degenerate_l1) =
+            inject_and_read_both(&gpu, &grid, &gi, &lights, &[], BinBuild::Degenerate, None);
         assert!(
             culled.iter().any(|probe| probe[0] > 0.0),
             "the movers must actually deposit light, or the comparison is two black volumes agreeing",
@@ -863,6 +1090,60 @@ mod tests {
             culled, degenerate,
             "the binned injection must be byte-identical to the all-lights-in-every-cell oracle — a \
              difference is a conservatism hole in the bin",
+        );
+        assert!(
+            culled_l1
+                .iter()
+                .any(|probe| probe[..3].iter().any(|v| *v != 0.0)),
+            "the L1 volume must carry a direction too, or its comparison below is vacuous",
+        );
+        assert_eq!(
+            culled_l1, degenerate_l1,
+            "the L1 volume obeys the same conservatism claim"
+        );
+    }
+
+    /// **The injected L1 points at the lit side.** A marked light over open ground bounces off the
+    /// floor below it, so the probes above the floor receive that bounce from below: their L1 vector
+    /// points down (`l1.y < 0`), and an unmarked scene leaves both volumes all zero.
+    #[test]
+    fn needs_gpu_the_injected_l1_points_at_the_lit_side() {
+        let Some(gpu) = skip_or_gpu("the_injected_l1_points_at_the_lit_side") else {
+            return;
+        };
+        let grid = open_slab_grid();
+        let gi = gi_data(&grid, 4.0, 1.0);
+        let mover = light(Vec3::new(0.0, 1.5, 2.5), Vec3::ONE, 6.0, true);
+        let (dc, l1) =
+            inject_and_read_both(&gpu, &grid, &gi, &[mover], &[], BinBuild::Culled, None);
+        let carrying: Vec<f32> = dc
+            .iter()
+            .zip(&l1)
+            .filter(|(dc, _)| dc[0] > 0.02)
+            .map(|(_, l1)| l1[1])
+            .collect();
+        assert!(!carrying.is_empty(), "the mover must light some probes");
+        let below = carrying.iter().filter(|y| **y < 0.0).count();
+        assert!(
+            below * 4 >= carrying.len() * 3,
+            "bounce off the floor arrives from below: {below} of {} lit probes had l1.y < 0",
+            carrying.len(),
+        );
+
+        let (quiet_dc, quiet_l1) = inject_and_read_both(
+            &gpu,
+            &grid,
+            &gi,
+            &[light(Vec3::new(0.0, 1.5, 2.5), Vec3::ONE, 6.0, false)],
+            &[],
+            BinBuild::Culled,
+            None,
+        );
+        assert!(
+            quiet_dc
+                .iter()
+                .chain(&quiet_l1)
+                .all(|p| p[..3].iter().all(|v| *v == 0.0))
         );
     }
 
@@ -1147,6 +1428,115 @@ mod tests {
         );
     }
 
+    /// The static and dynamic halves of one bounce term are smoothed alike, and the ping-pong ends in
+    /// the output volume only for an even count.
+    #[test]
+    fn the_injection_filter_runs_the_bakes_pass_count() {
+        assert_eq!(INJECT_FILTER_PASSES, crate::gi_bake::GI_FILTER_PASSES);
+        assert!(INJECT_FILTER_PASSES.is_multiple_of(2));
+    }
+
+    /// `room_grid` with a one-cell solid wall across it at cell `x = 8` (world `x ∈ [0, 1)`).
+    fn partitioned_room_grid() -> WorldVoxelGrid {
+        let mut grid = room_grid();
+        let [ex, ey, ez] = grid.extent;
+        for z in 0..ez {
+            for y in 0..ey {
+                grid.occupancy[(8 + ex * (y + ey * z)) as usize] = true;
+            }
+        }
+        grid.sealed()
+    }
+
+    /// **The leak gate for the injected filter.** A marked light on one side of a sealed wall, ranged
+    /// to stop short of it, so every probe on the other side has no hit in reach of the light; with
+    /// probes every unit, the probes either side of the wall are free-celled and two cells apart
+    /// (the wall is one cell thick). The filter must keep the far half at exactly `0.0`, while the
+    /// near half (the control) is lit.
+    #[test]
+    fn needs_gpu_the_injected_filter_never_crosses_a_wall() {
+        let Some(gpu) = skip_or_gpu("the_injected_filter_never_crosses_a_wall") else {
+            return;
+        };
+        let grid = partitioned_room_grid();
+        let gi = gi_data(&grid, 1.0, 1.0);
+        let lights = [light(Vec3::new(-5.0, 4.0, 0.0), Vec3::ONE, 4.5, true)];
+        let volume = inject_and_read(&gpu, &grid, &gi, &lights, &[], BinBuild::Culled);
+        let [nx, ny, _] = gi.count;
+        let (mut near, mut far) = (0.0f32, 0.0f32);
+        for (i, probe) in volume.iter().enumerate() {
+            let x = i as u32 % nx;
+            let (y, z) = ((i as u32 / nx) % ny, i as u32 / (nx * ny));
+            let world_x = gi.origin.x + x as f32 * gi.probe_spacing;
+            let _ = (y, z);
+            if world_x >= 1.0 {
+                far = far.max(probe[0]).max(probe[1]).max(probe[2]);
+            } else if world_x <= -1.0 {
+                near = near.max(probe[0]);
+            }
+        }
+        assert!(near > 0.0, "the control half is lit");
+        assert_eq!(
+            far, 0.0,
+            "a probe behind the wall must read exactly zero, read {far}"
+        );
+    }
+
+    /// The largest ratio, over the probes of the `5 × 5` patch at world height `height` centred under
+    /// `centre`, of a probe's injected DC to the mean of its 26 neighbours' DC.
+    fn pool_isolation(volume: &[[f32; 4]], gi: &GiData, centre: Vec3, height: f32) -> f32 {
+        let [nx, ny, _] = gi.count;
+        let at = |x: u32, y: u32, z: u32| volume[(x + nx * (y + ny * z)) as usize][0];
+        let index =
+            |world: f32, axis: usize| ((world - gi.origin[axis]) / gi.probe_spacing).round() as u32;
+        let (cx, cy, cz) = (index(centre.x, 0), index(height, 1), index(centre.z, 2));
+        let mut worst = 0.0f32;
+        for z in cz - 2..=cz + 2 {
+            for x in cx - 2..=cx + 2 {
+                let mut sum = 0.0;
+                for k in 0..27u32 {
+                    let (dx, dy, dz) = (k % 3, (k / 3) % 3, k / 9);
+                    sum += at(x + dx - 1, cy + dy - 1, z + dz - 1);
+                }
+                let mean = (sum - at(x, cy, z)) / 26.0;
+                worst = worst.max(at(x, cy, z) / mean.max(1e-6));
+            }
+        }
+        worst
+    }
+
+    /// **The smoothness gate for the injected volume.** A marked spot over open ground deposits its
+    /// bounce on the floor it lights; a probe sees that through only the few cached rays that land
+    /// in the pool, so unfiltered the probes under it read as noise. [`pool_isolation`] is the
+    /// worst probe-to-neighbour-mean ratio over a patch under the cone at world height 3, measured
+    /// on the M5: 2.67 with no filter pass, 1.04 with the shipped two. The limit sits between them.
+    #[test]
+    fn needs_gpu_a_marked_spot_injects_a_smooth_pool() {
+        let Some(gpu) = skip_or_gpu("a_marked_spot_injects_a_smooth_pool") else {
+            return;
+        };
+        let grid = open_slab_grid();
+        let gi = gi_data(&grid, 1.0, 1.0);
+        let at = Vec3::new(0.0, 4.0, 0.0);
+        let spots = [SpotLightData {
+            range: 8.0,
+            ..spot(at, Vec3::NEG_Y, true)
+        }];
+        let raw = inject_and_read_passes(&gpu, &grid, &gi, &[], &spots, BinBuild::Culled, Some(0));
+        let smooth = inject_and_read(&gpu, &grid, &gi, &[], &spots, BinBuild::Culled);
+        let (raw_worst, worst) = (
+            pool_isolation(&raw, &gi, at, 3.0),
+            pool_isolation(&smooth, &gi, at, 3.0),
+        );
+        eprintln!("injected pool isolation: raw {raw_worst:.3}, filtered {worst:.3}");
+        assert!(
+            worst < POOL_LIMIT,
+            "a probe under the cone reads {worst:.2}x its neighbours' mean (raw injection {raw_worst:.2}x)"
+        );
+    }
+
+    const POOL_LIMIT: f32 = 1.7;
+
     /// **The ray count is one value reaching two shaders, and it is no longer a constant in either.**
     ///
     /// It rides the bake's `params.flags.y` and the injection's `params.rays.x`, both filled from
@@ -1211,6 +1601,33 @@ mod tests {
         spots: &[SpotLightData],
         build: BinBuild,
     ) -> Vec<[f32; 4]> {
+        inject_and_read_passes(gpu, grid, gi, lights, spots, build, None)
+    }
+
+    /// [`inject_and_read`] with the injection's filter pass count pinned (`Some(0)` reads the raw
+    /// injection).
+    fn inject_and_read_passes(
+        gpu: &Gpu,
+        grid: &WorldVoxelGrid,
+        gi: &GiData,
+        lights: &[PointLightData],
+        spots: &[SpotLightData],
+        build: BinBuild,
+        passes: Option<u32>,
+    ) -> Vec<[f32; 4]> {
+        inject_and_read_both(gpu, grid, gi, lights, spots, build, passes).0
+    }
+
+    /// [`inject_and_read_passes`], returning the DC volume and the L1 volume.
+    fn inject_and_read_both(
+        gpu: &Gpu,
+        grid: &WorldVoxelGrid,
+        gi: &GiData,
+        lights: &[PointLightData],
+        spots: &[SpotLightData],
+        build: BinBuild,
+        passes: Option<u32>,
+    ) -> (Vec<[f32; 4]>, Vec<[f32; 4]>) {
         let voxel = VoxelBake::new()
             .resolve(gpu, Some(grid))
             .expect("a Some grid uploads its textures");
@@ -1237,7 +1654,10 @@ mod tests {
 
         let inject = GiInject::new(gpu);
         inject.set_bin_build(build);
-        inject
+        if let Some(passes) = passes {
+            inject.set_filter_passes(passes);
+        }
+        let dc = inject
             .resolve_and_read(
                 gpu,
                 InjectInput {
@@ -1252,6 +1672,8 @@ mod tests {
                     rays: resolved.rays,
                 },
             )
-            .expect("the readback succeeds")
+            .expect("the readback succeeds");
+        let l1 = inject.read_l1(gpu).expect("the L1 readback succeeds");
+        (dc, l1)
     }
 }

@@ -92,6 +92,11 @@ const PROBE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// The compute shader's workgroup size: one workgroup bakes a block of probes.
 const WORKGROUP: [u32; 3] = shader_gen::GI_BAKE_BAKE_WORKGROUP_SIZE;
 
+/// How many times the bake's wall-aware 3×3×3 tent filter runs over the finished volumes. One pass
+/// leaves a visible residue of the per-probe noise the rotated ray sets make; two reach a 5×5×5
+/// footprint, enough to read as a soft wash while the walls still keep their sides apart.
+pub(crate) const GI_FILTER_PASSES: u32 = 2;
+
 /// How many of a bake's rays the hit cache records per probe — the direction budget the per-frame
 /// dynamic-light injection replays.
 ///
@@ -154,6 +159,19 @@ pub(crate) const HIT_FACE_ESCAPED: u32 = 7;
 /// Debug labels for the three per-colour-channel bounce volumes, indexed R, G, B.
 const BOUNCE_LABELS: [&str; 3] = ["gi bounce r", "gi bounce g", "gi bounce b"];
 
+/// What the per-frame injection reads of a bounce bake: the hit cache and the reachability masks.
+#[derive(Clone)]
+pub(crate) struct HitCache {
+    /// One packed `u32` per `(probe, k)` for the first [`HIT_RAYS`] rays ([`HIT_FACE_SHIFT`] has the
+    /// layout).
+    pub words: wgpu::Buffer,
+    /// One `u32` per probe, flat-indexed like the volumes: bit `(dx+1) + 3(dy+1) + 9(dz+1)` is set
+    /// when the neighbour at offset `d` is inside the lattice and joined to the probe by free cells,
+    /// measured from each probe's push-out start. Bit 13 (the probe itself) is always set. The bake's
+    /// filter and the injection's filter average over exactly these neighbours.
+    pub reach: wgpu::Buffer,
+}
+
 /// The resolved probe volumes for one frame: the views the mesh pass binds, plus the two vec4s
 /// that place them.
 pub(crate) struct ResolvedGi {
@@ -162,18 +180,20 @@ pub(crate) struct ResolvedGi {
     /// The baked SH-L1 bounce volumes in R, G, B order, or the 1×1×1 fallbacks on a frame that
     /// baked no bounce (no `GiVolume`, or one authored at `bounce: 0.0`).
     pub bounce: [wgpu::TextureView; 3],
-    /// `[origin.x, origin.y, origin.z, flag]` — the volume's world-space origin and whether it
-    /// holds a real bake (`1.0`) or the fallback (`0.0`).
+    /// `[origin.x, origin.y, origin.z, flag]` — the sampling origin (half a probe before probe 0,
+    /// see [`probe_sampling`]) and whether the volume holds a real bake (`1.0`) or the fallback
+    /// (`0.0`).
     pub origin: [f32; 4],
-    /// `[1/span.x, 1/span.y, 1/span.z, normal_bias]` — what turns a world position into a `[0, 1]`
-    /// sample coordinate, and the sample-time normal offset.
+    /// `[1/(count·spacing) per axis, normal_bias]` — what turns a world position into a `[0, 1]`
+    /// sample coordinate with probes at texel centres ([`probe_sampling`]), and the sample-time normal
+    /// offset.
     pub scale: [f32; 4],
     /// The bake's hit cache — one packed `u32` per `(probe, k)` for the first [`HIT_RAYS`] rays
     /// ([`HIT_FACE_SHIFT`] has the layout) — or `None` on a frame that baked no bounce.
     ///
     /// Handed out here because this is where a resolved frame's GI resources live; `gi_inject.rs`'s
     /// per-frame pass is its one reader, and binds it exactly as it was written.
-    pub hits: Option<wgpu::Buffer>,
+    pub hits: Option<HitCache>,
     /// How many rays the bake behind [`hits`](ResolvedGi::hits) actually traced, or `0` on a frame
     /// that baked nothing.
     ///
@@ -227,6 +247,9 @@ struct Baked {
     /// `Some` exactly when `bounce` is — the cache rides the same discriminant, because its only
     /// consumer is the dynamic half of the bounce term.
     hits: Option<wgpu::Buffer>,
+    /// The per-probe neighbour-reachability masks, always present (4 B/probe): the injection's
+    /// filter reads them beside the hit cache. See [`HitCache::reach`].
+    reach: wgpu::Buffer,
     /// The ray count this bake's march traced — what `hits` is only meaningful at.
     rays: u32,
     /// The probe lattice this bake was sized for; `hits` and every volume are exactly this big.
@@ -275,6 +298,12 @@ pub struct GiReadback {
 /// The GI bake: the compute pipeline, the 1×1×1 fallback volumes, and the single-entry cache.
 pub(crate) struct GiBake {
     pipeline: wgpu::ComputePipeline,
+    /// The `smooth_probes` entry of the same module: the wall-aware tent filter run over the
+    /// finished volumes ([`GI_FILTER_PASSES`] times) before they are cached.
+    filter_pipeline: wgpu::ComputePipeline,
+    /// The `reach` entry: writes each probe's neighbour-reachability mask, which the filter here and
+    /// the injection's own filter both read.
+    reach_pipeline: wgpu::ComputePipeline,
     /// Bound on a frame with no `GiVolume` — valid to bind, never sampled (the flag is off).
     fallback: wgpu::TextureView,
     /// Bound on a frame that baked no bounce, in both roles at once: the compute pass's storage
@@ -310,6 +339,10 @@ pub(crate) struct GiBake {
     /// as a single slab and as one workgroup layer per slab. Absent from a shipping build.
     #[cfg(test)]
     slab_budget: std::cell::Cell<Option<u64>>,
+    /// **Test-only.** Overrides [`GI_FILTER_PASSES`]: the raw-march tests bake with `0` to read the
+    /// march's own values.
+    #[cfg(test)]
+    filter_passes: std::cell::Cell<Option<u32>>,
 }
 
 impl GiBake {
@@ -334,8 +367,28 @@ impl GiBake {
             cache: None,
         });
 
+        let filter_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("gi bake filter"),
+            layout: None,
+            module: &module,
+            entry_point: Some("smooth_probes"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            cache: None,
+        });
+
+        let reach_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("gi bake reach"),
+            layout: None,
+            module: &module,
+            entry_point: Some("reach"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            cache: None,
+        });
+
         GiBake {
             pipeline,
+            filter_pipeline,
+            reach_pipeline,
             fallback: fallback_volume(device, "gi fallback volume"),
             bounce_fallback: std::array::from_fn(|c| fallback_volume(device, BOUNCE_LABELS[c])),
             hits_fallback: device.create_buffer(&wgpu::BufferDescriptor {
@@ -353,6 +406,8 @@ impl GiBake {
             bin_build: std::cell::Cell::new(BinBuild::Culled),
             #[cfg(test)]
             slab_budget: std::cell::Cell::new(None),
+            #[cfg(test)]
+            filter_passes: std::cell::Cell::new(None),
         }
     }
 
@@ -390,20 +445,24 @@ impl GiBake {
         };
 
         let (baked, _) = self.bake_or_cached(gpu, &input);
+        let (sample_origin, sample_scale) = probe_sampling(input.gi);
         ResolvedGi {
             probes: probe_view(&baked.probes, "gi probe view"),
             bounce: match &baked.bounce {
                 Some(volumes) => std::array::from_fn(|c| probe_view(&volumes[c], BOUNCE_LABELS[c])),
                 None => self.bounce_fallback.clone(),
             },
-            origin: [input.gi.origin.x, input.gi.origin.y, input.gi.origin.z, 1.0],
+            origin: [sample_origin[0], sample_origin[1], sample_origin[2], 1.0],
             scale: [
-                inverse_span(input.gi.span.x),
-                inverse_span(input.gi.span.y),
-                inverse_span(input.gi.span.z),
+                sample_scale[0],
+                sample_scale[1],
+                sample_scale[2],
                 input.gi.normal_bias,
             ],
-            hits: baked.hits.clone(),
+            hits: baked.hits.clone().map(|words| HitCache {
+                words,
+                reach: baked.reach.clone(),
+            }),
             // What the served bake traced, not what was asked for: a held bake is only ever
             // served across a content miss, so the two agree, but the bake is the authority.
             rays: baked.rays,
@@ -749,13 +808,205 @@ impl GiBake {
             gpu.queue().submit(Some(encoder.finish()));
         }
 
+        #[cfg(not(test))]
+        let passes = GI_FILTER_PASSES;
+        #[cfg(test)]
+        let passes = self.filter_passes.get().unwrap_or(GI_FILTER_PASSES);
+        params.flags[2] = 0;
+        let reach = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("gi reach"),
+            size: u64::from(cx) * u64::from(cy) * u64::from(cz) * 4,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        self.write_reach(gpu, &params, &occupancy_view, &reach, input.gi.count, depth);
+        let (texture, bounce) = self.smooth(
+            gpu,
+            &params,
+            &reach,
+            input.gi.count,
+            depth,
+            passes,
+            (texture, bounce),
+        );
+
         Baked {
             probes: texture,
             bounce,
             hits,
+            reach,
             rays: input.rays,
             count: input.gi.count,
         }
+    }
+
+    /// Dispatches the `reach` entry over the lattice in the bake's z-slabs: one neighbour-reachability
+    /// mask per probe into `reach`. `params` is the bake's own uniform (`flags[2]` is overwritten
+    /// per slab).
+    fn write_reach(
+        &self,
+        gpu: &Gpu,
+        params: &GiBakeParams,
+        occupancy_view: &wgpu::TextureView,
+        reach: &wgpu::Buffer,
+        count: [u32; 3],
+        depth: u32,
+    ) {
+        let device = gpu.device();
+        let [cx, cy, cz] = count;
+        let mut params = *params;
+        for z0 in (0..cz).step_by(depth as usize) {
+            params.flags[2] = z0;
+            let params_buf = {
+                use wgpu::util::DeviceExt;
+                device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("gi bake reach params"),
+                    contents: bytemuck::bytes_of(&params),
+                    usage: wgpu::BufferUsages::UNIFORM,
+                })
+            };
+            let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("gi bake reach"),
+                layout: &self
+                    .reach_pipeline
+                    .get_bind_group_layout(shader_gen::BAKE_PARAMS_GROUP),
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: shader_gen::BAKE_PARAMS_BINDING,
+                        resource: params_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: shader_gen::OCCUPANCY_BINDING,
+                        resource: wgpu::BindingResource::TextureView(occupancy_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: shader_gen::BAKE_REACH_BINDING,
+                        resource: reach.as_entire_binding(),
+                    },
+                ],
+            });
+            let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("gi bake reach"),
+            });
+            {
+                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("gi bake reach"),
+                    timestamp_writes: None,
+                });
+                pass.set_pipeline(&self.reach_pipeline);
+                pass.set_bind_group(shader_gen::BAKE_PARAMS_GROUP, &bind, &[]);
+                pass.dispatch_workgroups(
+                    cx.div_ceil(WORKGROUP[0]),
+                    cy.div_ceil(WORKGROUP[1]),
+                    depth.min(cz - z0).div_ceil(WORKGROUP[2]),
+                );
+            }
+            gpu.queue().submit(Some(encoder.finish()));
+        }
+    }
+
+    /// Runs the wall-aware tent filter `passes` times over a visibility volume and its optional
+    /// bounce volumes, ping-ponging into a scratch set, and returns the set holding the result (the
+    /// inputs for an even count, the scratch for an odd one). `params` is the bake's own uniform
+    /// (`flags[0]` = bounce on, `flags[2]` is overwritten per slab); the filter dispatches in the
+    /// same z-slabs as the march, one submit each.
+    #[allow(clippy::too_many_arguments)]
+    fn smooth(
+        &self,
+        gpu: &Gpu,
+        params: &GiBakeParams,
+        reach: &wgpu::Buffer,
+        count: [u32; 3],
+        depth: u32,
+        passes: u32,
+        volumes: (wgpu::Texture, Option<[wgpu::Texture; 3]>),
+    ) -> (wgpu::Texture, Option<[wgpu::Texture; 3]>) {
+        if passes == 0 {
+            return volumes;
+        }
+        let device = gpu.device();
+        let [cx, cy, cz] = count;
+        let size = wgpu::Extent3d {
+            width: cx,
+            height: cy,
+            depth_or_array_layers: cz,
+        };
+        let scratch = (
+            probe_volume(device, "gi probe volume filter", size),
+            volumes
+                .1
+                .as_ref()
+                .map(|_| std::array::from_fn(|c| probe_volume(device, BOUNCE_LABELS[c], size))),
+        );
+        let (mut src, mut dst) = (volumes, scratch);
+        let mut params = *params;
+        for _ in 0..passes {
+            let src_vis = probe_view(&src.0, "gi filter vis in");
+            let dst_vis = probe_view(&dst.0, "gi filter vis out");
+            // A texture is never both read and written in one dispatch, so with no bounce the
+            // sampled inputs and the (never written) storage outputs are different fallbacks.
+            let src_bounce: [wgpu::TextureView; 3] = match &src.1 {
+                Some(v) => std::array::from_fn(|c| probe_view(&v[c], BOUNCE_LABELS[c])),
+                None => std::array::from_fn(|_| self.fallback.clone()),
+            };
+            let dst_bounce: [wgpu::TextureView; 3] = match &dst.1 {
+                Some(v) => std::array::from_fn(|c| probe_view(&v[c], BOUNCE_LABELS[c])),
+                None => self.bounce_fallback.clone(),
+            };
+            for z0 in (0..cz).step_by(depth as usize) {
+                params.flags[2] = z0;
+                let params_buf = {
+                    use wgpu::util::DeviceExt;
+                    device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some("gi bake filter params"),
+                        contents: bytemuck::bytes_of(&params),
+                        usage: wgpu::BufferUsages::UNIFORM,
+                    })
+                };
+                let view = |binding, resource| wgpu::BindGroupEntry { binding, resource };
+                let tex = wgpu::BindingResource::TextureView;
+                let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("gi bake filter"),
+                    layout: &self
+                        .filter_pipeline
+                        .get_bind_group_layout(shader_gen::BAKE_PARAMS_GROUP),
+                    entries: &[
+                        view(
+                            shader_gen::BAKE_PARAMS_BINDING,
+                            params_buf.as_entire_binding(),
+                        ),
+                        view(shader_gen::PROBES_OUT_BINDING, tex(&dst_vis)),
+                        view(shader_gen::BOUNCE_R_OUT_BINDING, tex(&dst_bounce[0])),
+                        view(shader_gen::BOUNCE_G_OUT_BINDING, tex(&dst_bounce[1])),
+                        view(shader_gen::BOUNCE_B_OUT_BINDING, tex(&dst_bounce[2])),
+                        view(shader_gen::FILTER_VIS_IN_BINDING, tex(&src_vis)),
+                        view(shader_gen::FILTER_R_IN_BINDING, tex(&src_bounce[0])),
+                        view(shader_gen::FILTER_G_IN_BINDING, tex(&src_bounce[1])),
+                        view(shader_gen::FILTER_B_IN_BINDING, tex(&src_bounce[2])),
+                        view(shader_gen::BAKE_REACH_BINDING, reach.as_entire_binding()),
+                    ],
+                });
+                let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("gi bake filter"),
+                });
+                {
+                    let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                        label: Some("gi bake filter"),
+                        timestamp_writes: None,
+                    });
+                    pass.set_pipeline(&self.filter_pipeline);
+                    pass.set_bind_group(shader_gen::BAKE_PARAMS_GROUP, &bind, &[]);
+                    pass.dispatch_workgroups(
+                        cx.div_ceil(WORKGROUP[0]),
+                        cy.div_ceil(WORKGROUP[1]),
+                        depth.min(cz - z0).div_ceil(WORKGROUP[2]),
+                    );
+                }
+                gpu.queue().submit(Some(encoder.finish()));
+            }
+            std::mem::swap(&mut src, &mut dst);
+        }
+        src
     }
 
     /// Holds (or releases) the baked baseline — see [`hold`](GiBake::hold).
@@ -800,10 +1051,22 @@ impl GiBake {
             .and_then(|c| c.baked.hits.clone())
     }
 
+    /// **Test-only.** The cached reachability masks, or `None` when nothing is cached.
+    #[cfg(test)]
+    pub(crate) fn cached_reach(&self) -> Option<wgpu::Buffer> {
+        self.cache.borrow().as_ref().map(|c| c.baked.reach.clone())
+    }
+
     /// **Test-only.** Points the next bake at a different light bin — the oracle's seam.
     #[cfg(test)]
     pub(crate) fn set_bin_build(&self, build: BinBuild) {
         self.bin_build.set(build);
+    }
+
+    /// **Test-only.** Sets how many filter passes the next bake runs (`0` reads the raw march).
+    #[cfg(test)]
+    pub(crate) fn set_filter_passes(&self, passes: u32) {
+        self.filter_passes.set(Some(passes));
     }
 
     /// **Test-only.** Sets the probe-rays-per-submit budget the next bake slabs by.
@@ -904,11 +1167,24 @@ fn probe_view(texture: &wgpu::Texture, label: &str) -> wgpu::TextureView {
     })
 }
 
-/// `1 / span`, with a zero span (an axis whose lattice is a single probe wide — impossible while the
-/// count floor holds, but the reciprocal must stay finite regardless) mapping to `0`, so a sample
-/// coordinate on that axis collapses to the one probe instead of becoming an infinity.
-fn inverse_span(span: f32) -> f32 {
-    if span > 0.0 { 1.0 / span } else { 0.0 }
+/// The sampling transform every probe-volume reader applies, `uv = (world - origin) * scale`:
+/// `(origin, scale.xyz)`. Probe `i` is the centre of texel `i`, so the texture's `[0, 1]` spans
+/// `count` probes, not `count - 1`: `origin` is half a spacing before probe 0 and `scale` is
+/// `1 / (count · spacing)`, which makes `uv · count - 0.5 == i` at probe `i` exactly. (Stretching the
+/// lattice span onto the texture edges instead lands every sample up to half a probe off toward the
+/// volume's edges.) `ProbeLattice.span` still names the lattice's own world extent; only the sampling
+/// transform differs from it.
+pub(crate) fn probe_sampling(gi: &GiData) -> ([f32; 3], [f32; 3]) {
+    let half = 0.5 * gi.probe_spacing;
+    let extent = |count: u32| count as f32 * gi.probe_spacing;
+    (
+        [gi.origin.x - half, gi.origin.y - half, gi.origin.z - half],
+        [
+            1.0 / extent(gi.count[0]),
+            1.0 / extent(gi.count[1]),
+            1.0 / extent(gi.count[2]),
+        ],
+    )
 }
 
 /// The largest probe lattice whose bake fits the device the engine requests: the hit cache is the
@@ -1367,12 +1643,26 @@ mod tests {
         grid: &WorldVoxelGrid,
         probe_spacing: f32,
     ) -> (GiData, Vec<[f32; 4]>) {
+        bake_and_read_passes(gpu, grid, probe_spacing, None)
+    }
+
+    /// [`bake_and_read`] with the filter pass count pinned: `Some(0)` reads the raw march, which the
+    /// arithmetic tests state their exact values about.
+    fn bake_and_read_passes(
+        gpu: &Gpu,
+        grid: &WorldVoxelGrid,
+        probe_spacing: f32,
+        passes: Option<u32>,
+    ) -> (GiData, Vec<[f32; 4]>) {
         let voxel_bake = VoxelBake::new();
         let voxel = voxel_bake
             .resolve(gpu, Some(grid))
             .expect("a Some grid uploads its textures");
         let gi = gi_data(grid, probe_spacing);
         let bake = GiBake::new(gpu);
+        if let Some(passes) = passes {
+            bake.set_filter_passes(passes);
+        }
         let resolved = bake.resolve(
             gpu,
             Some(BakeInput {
@@ -1458,25 +1748,31 @@ mod tests {
             return;
         };
         let grid = slab_grid(6);
-        let (gi, probes) = bake_and_read(&gpu, &grid, 2.0);
+        // The raw march: the filter would average the rim with its neighbours.
+        let (gi, probes) = bake_and_read_passes(&gpu, &grid, 2.0, Some(0));
         assert_eq!(
             gi.count,
             [9, 7, 9],
             "the lattice reaches the far face exactly"
         );
 
-        // Probe (8, 1, 4) = world (16, 2, 8): on the max-X face, at a height the slab fills, so the
-        // one cell the boundary clamp would read is solid and the two answers are 0.0 and ~0.5.
-        let rim = probes[8 + 9 * (1 + 7 * 4)];
-        let outward = ray_set().iter().filter(|d| d[0] > 0.0).count();
-        assert_eq!(
-            outward, 33,
-            "the ray set's outward half, counted not assumed"
-        );
+        // A probe (8, 1, z) = world (16, 2, 2z): on the max-X face, at a height the slab fills, so
+        // the one cell the boundary clamp would read is solid and the two answers are 0.0 and ~0.5.
+        // Every probe traces its own azimuth-rotated set, so the expected fraction is that probe's
+        // outward count. Probes on the z faces (z = 0 and 8) also see out through those, so only the
+        // interior z are candidates; one with a ray grazing the face plane (`|x| < 1e-3`) would make
+        // "which side" a precision question, so the first candidate free of one is used.
+        let (z, rays) = (1..8)
+            .map(|z| (z, probe_ray_set(8 + 9 * (1 + 7 * z))))
+            .find(|(_, rays)| rays.iter().all(|d| d[0].abs() > 1e-3))
+            .expect("some rim probe has no ray along the face");
+        let rim = probes[(8 + 9 * (1 + 7 * z)) as usize];
+        let outward = rays.iter().filter(|d| d[0] > 0.0).count();
         assert_eq!(
             rim[0],
             outward as f32 / FULL_RAYS as f32,
-            "a probe on the max face must see every ray that points off it; it read {}",
+            "a probe on the max face must see every ray that points off it ({outward} of \
+             {FULL_RAYS}); it read {}",
             rim[0],
         );
         assert!(
@@ -1493,6 +1789,27 @@ mod tests {
     /// question.
     fn ray_set() -> Vec<[f32; 3]> {
         ray_set_of(FULL_RAYS as usize)
+    }
+
+    /// `gi_rays.wgsl`'s `probe_azimuth` mirrored on the CPU: the PCG hash of the probe's flat index,
+    /// mapped to `[0, TAU)`.
+    fn probe_azimuth(probe_flat: u32) -> f32 {
+        let state = probe_flat
+            .wrapping_mul(747_796_405)
+            .wrapping_add(2_891_336_453);
+        let word = ((state >> ((state >> 28) + 4)) ^ state).wrapping_mul(277_803_737);
+        let hash = (word >> 22) ^ word;
+        std::f32::consts::TAU * (hash >> 8) as f32 / 16_777_216.0
+    }
+
+    /// The ray set one probe traces: [`ray_set`] rotated about +Y by that probe's azimuth, as
+    /// `probe_ray_direction` does.
+    fn probe_ray_set(probe_flat: u32) -> Vec<[f32; 3]> {
+        let (s, c) = probe_azimuth(probe_flat).sin_cos();
+        ray_set()
+            .iter()
+            .map(|d| [c * d[0] + s * d[2], d[1], c * d[2] - s * d[0]])
+            .collect()
     }
 
     /// The same construction at an arbitrary ray count — what a quality setting moving `RAYS` would
@@ -2680,6 +2997,8 @@ mod tests {
         let cache_of = |grid: &WorldVoxelGrid, gi: &GiData| {
             let voxel = voxel_bake.resolve(&gpu, Some(grid)).expect("an upload");
             let bake = GiBake::new(&gpu);
+            // The cache holds the march's own answers; the volumes' filter is not under test.
+            bake.set_filter_passes(0);
             let resolved = bake.resolve(
                 &gpu,
                 Some(BakeInput {
@@ -2736,6 +3055,440 @@ mod tests {
             "every ray escapes an empty grid, so every cache word is the escape code",
         );
     }
+
+    /// A grid of `extent` unit cells from `world(x, y, z)`: `None` is free, `Some(emissive)` is a solid
+    /// cell of albedo `1.0` radiating `emissive`.
+    fn grid_of(extent: [u32; 3], world: impl Fn(u32, u32, u32) -> Option<f32>) -> WorldVoxelGrid {
+        let total = (extent[0] * extent[1] * extent[2]) as usize;
+        let mut occupancy = vec![false; total];
+        let mut emissive = vec![0.0; total];
+        for z in 0..extent[2] {
+            for y in 0..extent[1] {
+                for x in 0..extent[0] {
+                    let flat = (x + extent[0] * (y + extent[1] * z)) as usize;
+                    if let Some(e) = world(x, y, z) {
+                        occupancy[flat] = true;
+                        emissive[flat] = e;
+                    }
+                }
+            }
+        }
+        WorldVoxelGrid {
+            origin: Vec3::ZERO,
+            cell_size: 1.0,
+            extent,
+            occupancy,
+            albedo: vec![[1.0, 1.0, 1.0, 1.0]; total],
+            emissive,
+            hash: 0,
+        }
+        .sealed()
+    }
+
+    /// Bakes `grid` with bounce on over the lattice `gi` (its `bounce` is set here), at the given
+    /// filter pass count, and reads back the visibility volume and the three bounce volumes.
+    fn bake_volumes(
+        gpu: &Gpu,
+        grid: &WorldVoxelGrid,
+        mut gi: GiData,
+        passes: u32,
+    ) -> (Vec<[f32; 4]>, [Vec<[f32; 4]>; 3]) {
+        gi.bounce = 1.0;
+        let voxel = VoxelBake::new()
+            .resolve(gpu, Some(grid))
+            .expect("an upload");
+        let bake = GiBake::new(gpu);
+        bake.set_filter_passes(passes);
+        bake.resolve(
+            gpu,
+            Some(BakeInput {
+                grid,
+                gi: &gi,
+                albedo: &voxel.albedo,
+                occupancy: &voxel.emissive_occupancy,
+                lights: &[],
+                spots: &[],
+                sun: None,
+                rays: FULL_RAYS,
+            }),
+        );
+        let vis = read_probes(gpu, &bake.cached_probes().expect("a visibility volume"));
+        let bounce = bake.cached_bounce().expect("a bounce bake");
+        (vis, std::array::from_fn(|c| read_probes(gpu, &bounce[c])))
+    }
+
+    /// **The filter's weights.** Driven alone on a synthetic volume over an empty grid, with one
+    /// probe at `1.0` and the rest at `0.0`, one pass spreads it by the 3×3×3 tent: the centre keeps
+    /// `8/64` and a face neighbour gets `4/64`, an edge neighbour `2/64`, a corner `1/64`. Every one is
+    /// exact in f16.
+    #[test]
+    fn needs_gpu_the_filter_spreads_a_spike_by_the_tent_weights() {
+        let Some(gpu) = skip_or_gpu("the_filter_spreads_a_spike_by_the_tent_weights") else {
+            return;
+        };
+        let grid = slab_grid(0);
+        let voxel = VoxelBake::new()
+            .resolve(&gpu, Some(&grid))
+            .expect("an upload");
+        let occupancy = voxel
+            .emissive_occupancy
+            .create_view(&wgpu::TextureViewDescriptor {
+                dimension: Some(wgpu::TextureViewDimension::D3),
+                ..Default::default()
+            });
+        let count = [5u32, 5, 5];
+        let size = wgpu::Extent3d {
+            width: count[0],
+            height: count[1],
+            depth_or_array_layers: count[2],
+        };
+        // `probe_volume` has no `COPY_DST`; this one is uploaded to.
+        let spike = gpu.device().create_texture(&wgpu::TextureDescriptor {
+            label: Some("filter spike"),
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D3,
+            format: PROBE_FORMAT,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let texel = |v: f32| -> [u8; 8] {
+            // 1.0 and 0.0 are the only values written; their f16 bits are 0x3C00 and 0.
+            let bits: u16 = if v == 0.0 { 0 } else { 0x3C00 };
+            let mut out = [0u8; 8];
+            out[..2].copy_from_slice(&bits.to_le_bytes());
+            out
+        };
+        let mut data = Vec::new();
+        for z in 0..5 {
+            for y in 0..5 {
+                for x in 0..5 {
+                    data.extend_from_slice(&texel(f32::from(u8::from([x, y, z] == [2, 2, 2]))));
+                }
+            }
+        }
+        gpu.queue().write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &spike,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &data,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(5 * 8),
+                rows_per_image: Some(5),
+            },
+            size,
+        );
+
+        let mut params = GiBakeParams::zeroed();
+        params.grid = [0.0, 0.0, 0.0, 1.0];
+        params.probe = [4.0, 4.0, 4.0, 2.0];
+        params.counts = [5, 5, 5, 0];
+        params.flags = [0, FULL_RAYS, 0, 0];
+        let bake = GiBake::new(&gpu);
+        let reach = gpu.device().create_buffer(&wgpu::BufferDescriptor {
+            label: Some("spike reach"),
+            size: 5 * 5 * 5 * 4,
+            usage: wgpu::BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        });
+        bake.write_reach(&gpu, &params, &occupancy, &reach, count, 5);
+        let (out, bounce) = bake.smooth(&gpu, &params, &reach, count, 5, 1, (spike, None));
+        assert!(bounce.is_none(), "no bounce in, none out");
+        let probes = read_probes(&gpu, &out);
+        let at = |x: usize, y: usize, z: usize| probes[x + 5 * (y + 5 * z)][0];
+        assert_eq!(at(2, 2, 2), 8.0 / 64.0, "the centre");
+        assert_eq!(at(3, 2, 2), 4.0 / 64.0, "a face neighbour");
+        assert_eq!(at(2, 1, 2), 4.0 / 64.0, "a face neighbour on another axis");
+        assert_eq!(at(3, 3, 2), 2.0 / 64.0, "an edge neighbour");
+        assert_eq!(at(3, 3, 3), 1.0 / 64.0, "a corner neighbour");
+        assert_eq!(at(4, 2, 2), 0.0, "two probes out is outside the footprint");
+    }
+
+    /// **The leak gate.** A one-cell wall splits a box in two and an emitter lights one half. The
+    /// probes straddling the wall are free-celled and two cells apart, so only the filter's segment
+    /// samples can tell the wall is between them: every probe in the dark half must read bounce
+    /// exactly `0.0` with the filter on, while the lit half (the control) is non-zero.
+    #[test]
+    fn needs_gpu_the_filter_never_crosses_a_wall() {
+        let Some(gpu) = skip_or_gpu("the_filter_never_crosses_a_wall") else {
+            return;
+        };
+        let grid = grid_of([16, 8, 8], |x, y, z| {
+            if x == 7 {
+                Some(0.0)
+            } else if (1..=2).contains(&x) && (3..=4).contains(&y) && (3..=4).contains(&z) {
+                Some(6.0)
+            } else {
+                None
+            }
+        });
+        let mut gi = gi_data(&grid, 2.0);
+        // Probes at 0.5 + 2k: 6.5 and 8.5 are free-celled and the wall (cell 7) is between them.
+        gi.origin = Vec3::splat(0.5);
+        gi.count = [8, 4, 4];
+        let (_, bounce) = bake_volumes(&gpu, &grid, gi, 2);
+        let lit_max = bounce[0]
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| i % 8 <= 3)
+            .map(|(_, p)| p[0])
+            .fold(0.0f32, f32::max);
+        assert!(lit_max > 0.0, "the control half is lit");
+        for (c, channel) in bounce.iter().enumerate() {
+            for (i, probe) in channel.iter().enumerate() {
+                let x = i % 8;
+                if x >= 4 {
+                    assert_eq!(
+                        *probe, [0.0; 4],
+                        "channel {c} probe x={x} (flat {i}) is behind the wall and must stay dark"
+                    );
+                }
+            }
+        }
+    }
+
+    /// One bright cell in a closed box, probed every unit: the worst ratio, over interior probes at
+    /// least two spacings from the emitter, of a probe's bounce DC to the mean of its 26 neighbours'.
+    /// A smooth wash stays near 1; an isolated probe (a spoke or a patch) reads many times its
+    /// neighbours', or any value against neighbours that are all dark. Also returns the dark
+    /// fraction of a shell around the emitter.
+    fn emitter_isolation(gpu: &Gpu, passes: u32) -> (f32, f32) {
+        const N: u32 = 32;
+        let grid = grid_of([N, N, N], |x, y, z| {
+            if [x, y, z] == [16, 16, 16] {
+                Some(40.0)
+            } else if x == 0 || y == 0 || z == 0 || x == N - 1 || y == N - 1 || z == N - 1 {
+                Some(0.0)
+            } else {
+                None
+            }
+        });
+        let gi = gi_data(&grid, 1.0);
+        let n = gi.count[0] as usize;
+        let (_, bounce) = bake_volumes(gpu, &grid, gi, passes);
+        let dc = |x: usize, y: usize, z: usize| bounce[0][x + n * (y + n * z)][0];
+        let mut worst = 0.0f32;
+        for z in 2..=n - 3 {
+            for y in 2..=n - 3 {
+                for x in 2..=n - 3 {
+                    let far = x.abs_diff(16).max(y.abs_diff(16)).max(z.abs_diff(16));
+                    if far < 2 {
+                        continue;
+                    }
+                    let mut sum = 0.0;
+                    for (dx, dy, dz) in itertools3() {
+                        sum += dc(x + dx - 1, y + dy - 1, z + dz - 1);
+                    }
+                    let mean = (sum - dc(x, y, z)) / 26.0;
+                    worst = worst.max(dc(x, y, z) / mean.max(1e-6));
+                }
+            }
+        }
+        // The same emitter seen from every direction: the fraction of the probes 9 to 11 cells out
+        // that read under a quarter of that shell's mean. Nothing about a point emitter depends on
+        // direction but the cube's own projected area, so the gaps between spokes (or between the
+        // blobs the filter leaves them as) show up here even where no single probe is isolated.
+        let centre = Vec3::splat(16.5);
+        let shell: Vec<f32> = (0..n * n * n)
+            .filter(|i| {
+                let p = Vec3::new((i % n) as f32, ((i / n) % n) as f32, (i / (n * n)) as f32);
+                (9.0..=11.0).contains(&p.distance(centre))
+            })
+            .map(|i| bounce[0][i][0])
+            .collect();
+        let mean = shell.iter().sum::<f32>() / shell.len() as f32;
+        let dark = shell.iter().filter(|v| **v < 0.25 * mean).count();
+        (worst, dark as f32 / shell.len() as f32)
+    }
+
+    /// The 27 offsets of a 3×3×3 block, as `0..3` triples.
+    fn itertools3() -> impl Iterator<Item = (usize, usize, usize)> {
+        (0..27).map(|i| (i % 3, (i / 3) % 3, i / 9))
+    }
+
+    /// **The smoothness gate** (request 0035 part B). A one-cell emitter in a 32-cell box is narrower
+    /// than one ray's solid angle, so with every probe tracing the same 64 directions only the probes
+    /// on straight lines from it ("spokes") see it, each by a whole ray's share, and their neighbours
+    /// stay dark. [`emitter_isolation`] measures the worst isolated probe and the fraction of a shell
+    /// 9 to 11 cells out that reads under a quarter of the shell's mean (the gaps between spokes), in
+    /// the four configurations, on the M5:
+    ///
+    /// | rotation | filter | worst isolation | dark shell fraction |
+    /// |---|---|---|---|
+    /// | none | none | 13.0 | 0.925 |
+    /// | none | 2 passes | 1.69 | 0.100 |
+    /// | per probe | none | 625000 (neighbours all dark) | 0.925 |
+    /// | per probe | 2 passes | 2.19 | 0.047 |
+    ///
+    /// The first two rows were measured with `probe_azimuth` temporarily returning `0.0`. The filter
+    /// does most of the smoothing and the rotation halves the gaps it leaves: without it the filtered
+    /// spokes survive as blobs on the shell's rays. The rotation alone only turns spokes into noise.
+    /// Its price is residual noise in the far field, which is why the worst isolation of the
+    /// shipped path (2.19) sits above the filter-only row's (1.69). The limits sit between the shipped and
+    /// the next-worse row of each column.
+    #[test]
+    fn needs_gpu_a_small_emitter_bakes_no_isolated_probe() {
+        let Some(gpu) = skip_or_gpu("a_small_emitter_bakes_no_isolated_probe") else {
+            return;
+        };
+        let (raw, raw_dark) = emitter_isolation(&gpu, 0);
+        let (filtered, dark) = emitter_isolation(&gpu, GI_FILTER_PASSES);
+        eprintln!(
+            "emitter isolation: no filter {raw:.3} dark {raw_dark:.3}, filtered {filtered:.3} dark {dark:.3}"
+        );
+        assert!(
+            filtered < ISOLATION_LIMIT,
+            "a one-cell emitter left a probe at {filtered:.2}x its neighbours' mean (raw march {raw:.2}x)"
+        );
+        assert!(
+            dark < DARK_LIMIT,
+            "{dark:.3} of the shell around a one-cell emitter reads dark (raw march {raw_dark:.3})"
+        );
+    }
+
+    /// **The pin for the sampling mapping.** Every probe-volume reader computes
+    /// `uv = (world - origin) * scale`; with `count` texels, texel `i`'s centre is at
+    /// `uv = (i + 0.5) / count`, so probe `i` must land exactly there, and the lattice ends at
+    /// `0.5 / count` and `1 - 0.5 / count` rather than on the texture's edges.
+    #[test]
+    fn probe_sampling_puts_every_probe_on_its_texel_centre() {
+        for (count, spacing) in [([2u32, 2, 2], 2.0f32), ([9, 7, 9], 2.0), ([5, 3, 4], 0.3)] {
+            let gi = GiData {
+                probe_spacing: spacing,
+                normal_bias: 0.25,
+                sky_visibility: 1.0,
+                bounce: 0.0,
+                count,
+                origin: Vec3::new(-3.0, 1.5, 7.25),
+                span: Vec3::new(
+                    (count[0] - 1) as f32 * spacing,
+                    (count[1] - 1) as f32 * spacing,
+                    (count[2] - 1) as f32 * spacing,
+                ),
+            };
+            let (origin, scale) = probe_sampling(&gi);
+            for axis in 0..3 {
+                let n = count[axis] as f32;
+                for i in [0, count[axis] / 2, count[axis] - 1] {
+                    let world = gi.origin[axis] + i as f32 * spacing;
+                    let uv = (world - origin[axis]) * scale[axis];
+                    assert!(
+                        (uv * n - 0.5 - i as f32).abs() < 1e-4,
+                        "axis {axis} of {count:?} at spacing {spacing}: probe {i} sampled at texel \
+                         coordinate {}",
+                        uv * n - 0.5,
+                    );
+                }
+                let end = (gi.origin[axis] + (count[axis] - 1) as f32 * spacing - origin[axis])
+                    * scale[axis];
+                let start = (gi.origin[axis] - origin[axis]) * scale[axis];
+                assert!((start - 0.5 / n).abs() < 1e-5 && (end - (1.0 - 0.5 / n)).abs() < 1e-5);
+            }
+        }
+    }
+
+    /// The bit of a reachability mask for the neighbour at offset `(dx, dy, dz)`.
+    fn reach_bit(dx: i32, dy: i32, dz: i32) -> u32 {
+        1 << ((dx + 1) + 3 * (dy + 1) + 9 * (dz + 1))
+    }
+
+    /// **The mask's rule, hand-checked on four probes.** A full wall at cell `x = 7` and a solid block
+    /// at cells `x 10..=15, y z 1..=6`, probed at `0.5 + 2k`: a probe by the wall must not see across
+    /// it but sees the way back; a lattice corner sees only its in-lattice octant; a probe buried
+    /// deeper than the push-out reaches keeps the centre bit alone, and a probe next to it has its
+    /// bit towards the buried one clear.
+    #[test]
+    fn needs_gpu_the_reach_mask_matches_the_inline_rule() {
+        let Some(gpu) = skip_or_gpu("the_reach_mask_matches_the_inline_rule") else {
+            return;
+        };
+        let grid = grid_of([16, 8, 8], |x, y, z| {
+            if x == 7 || ((10..=15).contains(&x) && (1..=6).contains(&y) && (1..=6).contains(&z)) {
+                Some(0.0)
+            } else {
+                None
+            }
+        });
+        let mut gi = gi_data(&grid, 2.0);
+        gi.origin = Vec3::splat(0.5);
+        gi.count = [8, 4, 4];
+        gi.bounce = 1.0;
+        let voxel = VoxelBake::new()
+            .resolve(&gpu, Some(&grid))
+            .expect("an upload");
+        let bake = GiBake::new(&gpu);
+        bake.resolve(
+            &gpu,
+            Some(BakeInput {
+                grid: &grid,
+                gi: &gi,
+                albedo: &voxel.albedo,
+                occupancy: &voxel.emissive_occupancy,
+                lights: &[],
+                spots: &[],
+                sun: None,
+                rays: FULL_RAYS,
+            }),
+        );
+        let masks = read_buffer_u32(&gpu, &bake.cached_reach().expect("a bake"), 8 * 4 * 4);
+        let mask = |x: usize, y: usize, z: usize| masks[x + 8 * (y + 4 * z)];
+
+        let by_wall = mask(3, 0, 0);
+        assert_eq!(
+            by_wall & reach_bit(1, 0, 0),
+            0,
+            "the wall is between 6.5 and 8.5"
+        );
+        assert_ne!(by_wall & reach_bit(-1, 0, 0), 0, "the way back is open");
+        assert_ne!(
+            by_wall & reach_bit(0, 0, 0),
+            0,
+            "a probe always reaches itself"
+        );
+        assert_eq!(
+            by_wall & reach_bit(0, -1, 0),
+            0,
+            "below the lattice is no probe"
+        );
+        let beyond = mask(4, 0, 0);
+        assert_eq!(
+            beyond & reach_bit(-1, 0, 0),
+            0,
+            "and the wall is as opaque from the far side"
+        );
+
+        let corner = mask(0, 0, 0);
+        for (dx, dy, dz) in itertools3().map(|(a, b, c)| (a as i32 - 1, b as i32 - 1, c as i32 - 1))
+        {
+            let in_lattice = dx >= 0 && dy >= 0 && dz >= 0;
+            assert_eq!(
+                corner & reach_bit(dx, dy, dz) != 0,
+                in_lattice,
+                "corner probe, neighbour ({dx}, {dy}, {dz}): free cells all the way, so exactly the \
+                 octant that lies in the lattice"
+            );
+        }
+
+        // Probe (6, 2, 2) is cell (12, 4, 4): five solid cells deep on every axis.
+        assert_eq!(
+            mask(6, 2, 2),
+            reach_bit(0, 0, 0),
+            "a buried probe averages only itself"
+        );
+        assert_eq!(
+            mask(5, 2, 2) & reach_bit(1, 0, 0),
+            0,
+            "a neighbour of a buried probe must not average it in"
+        );
+    }
+
+    const ISOLATION_LIMIT: f32 = 8.0;
+    const DARK_LIMIT: f32 = 0.075;
 
     /// **Test-only.** Copies a storage buffer of `len` `u32`s back to the CPU. Blocking, like
     /// [`read_probes`]; the hit cache is asserted this way and used no other way on the CPU.

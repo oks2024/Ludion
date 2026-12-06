@@ -616,6 +616,10 @@ fn room_scene(
 /// rather than the total magnitude, and a wrong albedo factor scales linearly with `room_grid`'s
 /// authored `1.0` (i.e. would show as a near-exact factor-of-`albedo` miss, nowhere near `40%`).
 ///
+/// **Like with like.** Both terms now carry DC plus an L1 direction term evaluated against the
+/// surface normal, so the band compares them on equal terms; the injection once stored DC only and
+/// bounced about 2x too bright here, and an earlier in-band ratio at this spacing was coincidence.
+///
 /// Fails if the `1/K` normalization, the premultiply, or the albedo factor drifts between the two
 /// shaders' convergent-but-independent implementations of "the same physical light's outgoing
 /// radiance at a hit."
@@ -739,6 +743,10 @@ fn needs_gpu_the_injected_energy_agrees_with_the_baked_energy() {
 /// was restored byte-identical immediately after (`cp` from a pre-mutation copy, not re-typed);
 /// `git status`/`git diff` showed no change, and a rerun of this file was green again at the original
 /// numbers (boundary delta 0.361, smooth-region max 0.735, mean 0.325).
+///
+/// **Why it frames the ceiling, not the floor.** The injected term carries a direction like the baked
+/// one, so an upward-facing floor lit from below receives no bounce from itself; the ceiling's
+/// underside faces the lit floor, and the sweep's boundary at `x = 0.0` still runs through its view.
 #[test]
 fn needs_gpu_no_step_at_a_bin_cell_boundary() {
     let Some(mut renderer) = skip_or_renderer("gi-dynamic-t7") else {
@@ -746,7 +754,14 @@ fn needs_gpu_no_step_at_a_bin_cell_boundary() {
     };
     let grid = room_grid();
     let viewport = (160, 90);
-    let camera = camera_top_down(0.0, 0.0, 1.5, 12.0, viewport);
+    // Looks up at the ceiling, not down at the floor: the lit floor's bounce arrives from below, which
+    // an upward-facing floor receives none of, while the ceiling's underside faces it.
+    let eye = Vec3::new(0.0, 1.5, 0.0);
+    let camera = RenderCamera {
+        view: Mat4::look_at_rh(eye, Vec3::new(0.0, 10.0, 0.0), Vec3::Z),
+        projection: Mat4::perspective_rh(60f32.to_radians(), aspect_ratio(viewport), 0.1, 1000.0),
+        position: eye,
+    };
     let size = FrameSize::native(viewport.0, viewport.1);
     let color = Vec3::new(1.0, 1.0, 1.0);
     let intensity = 6.0;
@@ -789,7 +804,14 @@ fn needs_gpu_no_step_at_a_bin_cell_boundary() {
         // lands in the light's exact evolving bin cell carries any signal at all, so the sweep needs
         // enough probes that some hit realistically lands there on both sides of the boundary.
         let gi = gi_data(&grid, 0.5, 1.0);
-        let scene = room_scene(&grid, Some(gi), lights, camera, viewport);
+        let mut scene = room_scene(&grid, Some(gi), lights, camera, viewport);
+        // The ceiling's underside (the grid's top skin spans y in [10, 11]), facing down at the light.
+        let mut ceiling = floor_instance();
+        ceiling.model = Mat4::from_translation(Vec3::new(0.0, 10.0, 0.0))
+            * Mat4::from_rotation_x(std::f32::consts::PI)
+            * Mat4::from_scale(Vec3::new(7.0, 1.0, 7.0));
+        ceiling.normal_matrix = Mat3::from_rotation_x(std::f32::consts::PI);
+        scene.meshes.push(ceiling);
         renderer.set_quality(Quality::FULL, QualityParams::FULL);
         let on = renderer.render(&scene, size).expect("render succeeds");
         renderer.set_quality(NO_INJECTION, QualityParams::FULL);
@@ -799,8 +821,8 @@ fn needs_gpu_no_step_at_a_bin_cell_boundary() {
 
     let gains: Vec<(f32, f64)> = xs.iter().map(|&x| (x, gain_at(x, &mut renderer))).collect();
     assert!(
-        gains.iter().any(|&(_, g)| g > 0.02),
-        "the sweep must actually deposit measurable light somewhere, or every delta below is noise: \
+        gains.iter().all(|&(_, g)| g > 0.02),
+        "the sweep must deposit measurable light at every step, or every delta below is noise: \
          {gains:?}"
     );
 

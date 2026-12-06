@@ -56,7 +56,8 @@ themselves are not sampled.
    spend a bake on it. Needs no `--out`, and touches no GPU adapter.
 3. `ludion render --scene your.yaml --dump-gi probes.png` — the probe volumes as VISIBILITY + BENT
    NORMAL + BOUNCE + DYNAMIC slice sheets. Interior probes should read dark, doorway probes bright;
-   BOUNCE should glow near an emitter and stay dark past a partition, DYNAMIC near a marked light.
+   BOUNCE should glow near an emitter and stay dark past a partition, DYNAMIC near a marked light
+   (DYNAMIC draws the injected DC term only, not its L1 direction).
    An absent term SAYS why ("not baked", "not injected (no GiDynamic lights)") rather than drawing
    black; the header's `lights: N point + M spot baked + K injected` census and bake-cache line
    show a thrashing bake at a glance.
@@ -85,7 +86,8 @@ thickness, prop scale), not a property of the geometry.
 `GiDynamic: {}` on the entity carrying the moving light or mesh, not a `GiVolume` field. A marked
 `PointLight` or `SpotLight` is injected fresh every frame instead of baked (still gated by
 `bounce`, see Rules); a marked `Mesh` neither occludes the probe rays nor deposits
-albedo/emissive into the voxelization. Absent is today's behaviour exactly. **Mark every entity a
+albedo/emissive into the voxelization. The injected term carries a direction like the baked one.
+Absent is today's behaviour exactly. **Mark every entity a
 system moves, recolours, or reintensifies** — an unmarked one still renders correctly, but every
 such change invalidates the load-time bake or voxelization, which rebuilds in full on the next
 frame. The failure is not a bad pixel, it is a frame-time cliff with nothing visibly broken on
@@ -128,6 +130,15 @@ screen: watch for it in `ludion profile` (`ludion docs running`), not in the ren
   `GiVolume` — including content shipped before `bounce` existed — must stay byte-identical until it
   opts in. `bounce: 0.0` costs nothing: the bounce bake is skipped entirely (no volumes allocated, no
   extra ray work, no shader branch taken), not merely zeroed out after the fact.
+- **The bake rotates its rays per probe and filters its volumes, so a small bright emitter bounces as a
+  soft wash.** Every probe traces the same ray set turned about +Y by a hash of its index (no RNG),
+  then a two-pass 3x3x3 tent filter averages each probe with its reachable neighbours, for visibility
+  and bounce alike. The filter does not cross walls: a neighbour behind a solid cell, or buried past the
+  push-out, is skipped (a probe in a solid cell is measured from its push-out start), so `probe_spacing` against wall thickness still governs leaks.
+  The injected term of `GiDynamic` lights is smoothed by the same filter (two 27-tap passes over the
+  lattice, only on frames that schedule injection), so a moving light bounces as a wash, not per-probe
+  noise. The volume is sampled with every probe at its texel centre, so a probe's value sits where the
+  probe is.
 - **The fog medium reads the volume.** With fog, the haze's ambient term takes the sky visibility
   averaged along the ray and gains the baked bounce in-scatter, both from the DC terms and scaled by
   the same two strengths; zero strengths change nothing (`ludion docs atmosphere`).

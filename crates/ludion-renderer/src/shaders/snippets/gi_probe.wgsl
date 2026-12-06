@@ -16,7 +16,8 @@ fn sh_l1(sh: vec4<f32>, n: vec3<f32>) -> f32 {
 // The sample point is pushed `scale.w` (`normal_bias`) along the normal first, which is the leak
 // control: a probe lattice metres apart interpolates across a wall, and offsetting toward the lit
 // side is what keeps a surface from reading the darkness sealed behind it. The reconstruction is
-// `sh_l1`, clamped to [0, 1] because a visibility fraction has both a floor and a ceiling.
+// `sh_l1`, clamped to [0, 1] because a visibility fraction has both a floor and a ceiling. `origin` and
+// `scale.xyz` are `gi_bake::probe_sampling`'s: probe `i` sits at the centre of texel `i`.
 fn sky_visibility_at(
     vol: texture_3d<f32>,
     samp: sampler,

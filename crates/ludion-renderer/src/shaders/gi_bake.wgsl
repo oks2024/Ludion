@@ -7,6 +7,11 @@
 // output is a *multiplier* for the ambient term, which is what keeps a zero-strength scene
 // bit-preserving.
 //
+// THE FILTER. A second entry point, `smooth_probes`, runs after the march over the finished volumes: a 3x3x3
+// tent average per probe that never reaches a probe across an occupied cell, so a thin wall keeps
+// its two sides apart. It removes the per-probe noise the rotated ray sets leave (see
+// `probe_ray_direction`) and is why a small bright emitter bakes as a soft wash.
+//
 // BOUNCE. The same walk, the same rays. Where a ray hits, the cell's outgoing radiance
 // `albedo * (emissive + direct)` is projected into three more SH-L1 coefficient sets, one per colour
 // channel. An escaped ray contributes exactly zero — the sky arrives through the prefiltered IBL
@@ -24,9 +29,10 @@
 // between bakes, so the per-frame dynamic-light injection replays these instead of marching again —
 // and inherits this march's leak control exactly, because it IS this march's answers.
 //
-// Deterministic per machine, not across machines: the ray set is a fixed function of the ray index
-// (no RNG, no jitter), the light sum runs in the pinned extract order, each probe is one invocation
-// with no atomics and no cross-invocation reduction, but the accumulation is GPU float arithmetic.
+// Deterministic per machine, not across machines: the ray set is a fixed function of the ray index and
+// the probe's flat index (a hashed azimuth, no RNG, no jitter), the light sum runs in the pinned
+// extract order, each probe is one invocation with no atomics and no cross-invocation reduction, but
+// the accumulation is GPU float arithmetic.
 // It sits where the IBL prefilter sits.
 //
 // This is a compute pipeline outside the frame graph with an auto-derived bind group layout;
@@ -93,6 +99,18 @@ struct Light {
 // `bake_params.flags.x` is 1 (it rides the bounce discriminant); a 4-byte dummy is bound otherwise.
 @group(0) @binding(10) var<storage, read_write> bake_hit_cache: array<u32>;
 
+// The filter entry's inputs: the previous pass's visibility and three bounce volumes, only ever
+// `textureLoad`ed (the outputs are `probes_out` and `bounce_*_out`, so a pass reads one set and
+// writes the other). The `filter_` prefix is for bindgen, which unifies resources by name.
+@group(0) @binding(11) var filter_vis_in: texture_3d<f32>;
+@group(0) @binding(12) var filter_r_in: texture_3d<f32>;
+@group(0) @binding(13) var filter_g_in: texture_3d<f32>;
+@group(0) @binding(14) var filter_b_in: texture_3d<f32>;
+// One mask per probe, written by the `reach` entry and read by `smooth_probes` here and by the
+// injection's own filter: bit `(dx+1) + 3(dy+1) + 9(dz+1)` is set when the neighbour at offset `d` is
+// inside the lattice and joined to this probe by free cells (bit 13, the probe itself, is always set).
+@group(0) @binding(15) var<storage, read_write> bake_reach: array<u32>;
+
 // Half the shell radius the probe-in-solid push-out searches: the 3^3 neighbourhood, then the 5^3.
 const PUSH_OUT_RADIUS: i32 = 2;
 
@@ -120,7 +138,7 @@ fn cache_stride() -> u32 {
 const HIT_FACE_SHIFT: u32 = 25u;
 // Face code 6: the cell was entered by no DDA step (the ray started inside it, or the boundary clamp
 // put it there), so its normal is not an axis and the reader recomputes it as
-// `-ray_direction(k * stride)` from the slot index alone.
+// `-probe_ray_direction(k * stride, rays, probe)` from the slot index and the probe's flat index alone.
 const HIT_FACE_BOUNDARY: u32 = 6u;
 // Face code 7: the ray escaped the grid. The whole word is then `7 << HIT_FACE_SHIFT` — escape folds
 // into the face code rather than taking a sentinel word, because the reader is already switching on
@@ -430,6 +448,7 @@ fn bake(@builtin(global_invocation_id) dispatch_id: vec3<u32>) {
     let bounce = bake_params.flags.x == 1u;
     let stride = cache_stride();
     let base = hit_base(gid);
+    let probe_flat = base / HIT_RAYS;
     var sh0 = 0.0;
     var sh1 = vec3<f32>(0.0);
     var b0 = vec3<f32>(0.0);
@@ -437,7 +456,7 @@ fn bake(@builtin(global_invocation_id) dispatch_id: vec3<u32>) {
     var b1g = vec3<f32>(0.0);
     var b1b = vec3<f32>(0.0);
     for (var i = 0u; i < bake_params.flags.y; i = i + 1u) {
-        let dir = ray_direction(i, bake_params.flags.y);
+        let dir = probe_ray_direction(i, bake_params.flags.y, probe_flat);
         let h = trace_hit(start, dir, extent);
         let v = select(1.0, 0.0, h.hit);
         sh0 = sh0 + v;
@@ -467,4 +486,124 @@ fn bake(@builtin(global_invocation_id) dispatch_id: vec3<u32>) {
         vec4<f32>(b0.g / n, 3.0 * b1g / n),
         vec4<f32>(b0.b / n, 3.0 * b1b / n),
     );
+}
+
+// Whether the occupancy cell holding a grid-cell-unit position is occupied; a position outside the grid
+// counts as free, as a ray leaving the grid does.
+fn occupied_at(p: vec3<f32>, extent: vec3<i32>) -> bool {
+    let c = vec3<i32>(floor(p));
+    return all(c >= vec3<i32>(0)) && all(c < extent) && is_occupied(c);
+}
+
+// The filter averages a probe buried in solid from where its march started, not from its own position,
+// and the same for a neighbour: leaving buried and pushed-out probes unfiltered kept their raw per-ray
+// noise, which showed as isolated bright dots on floors and walls (the probes there sit in solid cells).
+// Where the march started for the probe at `world`, in grid-cell units: the probe itself, or — when it
+// sits in a solid cell — the centre of the free cell the bake pushed it out to. `false` for a probe
+// buried past the push-out's reach, whose volumes are all zero. The filter reasons from this point,
+// because it is where the probe's values were measured.
+fn probe_start(world: vec3<f32>, extent: vec3<i32>, start: ptr<function, vec3<f32>>) -> bool {
+    let p = (world - bake_params.grid.xyz) / bake_params.grid.w;
+    *start = p;
+    let cell = vec3<i32>(floor(p));
+    if (all(cell >= vec3<i32>(0)) && all(cell < extent) && is_occupied(cell)) {
+        var free = vec3<i32>(0);
+        if (!push_out(cell, extent, &free)) {
+            return false;
+        }
+        *start = vec3<f32>(free) + 0.5;
+    }
+    return true;
+}
+
+// Whether free cells join `p` to `q` (both grid-cell units, both in free cells): every one of
+// `max(1, ceil(2 * len))` samples along the segment is free, `len` in cells. This is the filter's whole
+// leak control — a probe behind a wall never contributes to one in front of it.
+fn probe_reachable(p: vec3<f32>, q: vec3<f32>, extent: vec3<i32>) -> bool {
+    let samples = max(1u, u32(ceil(2.0 * length(q - p))));
+    for (var j = 0u; j < samples; j = j + 1u) {
+        let t = (f32(j) + 0.5) / f32(samples);
+        if (occupied_at(mix(p, q, t), extent)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// The bit of `bake_reach` for the neighbour at offset `(dx, dy, dz)`, each in -1..=1.
+fn reach_bit(dx: i32, dy: i32, dz: i32) -> u32 {
+    return 1u << u32((dx + 1) + 3 * (dy + 1) + 9 * (dz + 1));
+}
+
+// Computes the reachability mask of one probe: the filter's whole leak control, evaluated once per
+// bake so the baked filter and the per-frame injection filter apply the same rule. A probe buried past
+// the push-out's reach has nothing to average, so its mask is the centre bit alone.
+@compute @workgroup_size(4, 4, 4)
+fn reach(@builtin(global_invocation_id) dispatch_id: vec3<u32>) {
+    let gid = dispatch_id + vec3<u32>(0u, 0u, bake_params.flags.z);
+    if (any(gid >= bake_params.counts.xyz)) {
+        return;
+    }
+
+    let me = vec3<i32>(gid);
+    let counts = vec3<i32>(bake_params.counts.xyz);
+    let extent = vec3<i32>(textureDimensions(occupancy));
+    var mask = reach_bit(0, 0, 0);
+    var sp = vec3<f32>(0.0);
+    if (probe_start(bake_params.probe.xyz + vec3<f32>(gid) * bake_params.probe.w, extent, &sp)) {
+        for (var dz = -1; dz <= 1; dz = dz + 1) {
+            for (var dy = -1; dy <= 1; dy = dy + 1) {
+                for (var dx = -1; dx <= 1; dx = dx + 1) {
+                    let q = me + vec3<i32>(dx, dy, dz);
+                    if ((dx == 0 && dy == 0 && dz == 0) || any(q < vec3<i32>(0)) || any(q >= counts)) {
+                        continue;
+                    }
+                    var sq = vec3<f32>(0.0);
+                    let wq = bake_params.probe.xyz + vec3<f32>(q) * bake_params.probe.w;
+                    if (probe_start(wq, extent, &sq) && probe_reachable(sp, sq, extent)) {
+                        mask = mask | reach_bit(dx, dy, dz);
+                    }
+                }
+            }
+        }
+    }
+    bake_reach[gid.x + bake_params.counts.x * (gid.y + bake_params.counts.y * gid.z)] = mask;
+}
+
+@compute @workgroup_size(4, 4, 4)
+fn smooth_probes(@builtin(global_invocation_id) dispatch_id: vec3<u32>) {
+    let gid = dispatch_id + vec3<u32>(0u, 0u, bake_params.flags.z);
+    if (any(gid >= bake_params.counts.xyz)) {
+        return;
+    }
+
+    let me = vec3<i32>(gid);
+    let mask = bake_reach[gid.x + bake_params.counts.x * (gid.y + bake_params.counts.y * gid.z)];
+    var vis = vec4<f32>(0.0);
+    var r = vec4<f32>(0.0);
+    var g = vec4<f32>(0.0);
+    var b = vec4<f32>(0.0);
+    var total = 0.0;
+    let bounce = bake_params.flags.x == 1u;
+    for (var dz = -1; dz <= 1; dz = dz + 1) {
+        for (var dy = -1; dy <= 1; dy = dy + 1) {
+            for (var dx = -1; dx <= 1; dx = dx + 1) {
+                if ((mask & reach_bit(dx, dy, dz)) == 0u) {
+                    continue;
+                }
+                let q = me + vec3<i32>(dx, dy, dz);
+                let w = f32((2 - abs(dx)) * (2 - abs(dy)) * (2 - abs(dz)));
+                total = total + w;
+                vis = vis + w * textureLoad(filter_vis_in, q, 0);
+                if (bounce) {
+                    r = r + w * textureLoad(filter_r_in, q, 0);
+                    g = g + w * textureLoad(filter_g_in, q, 0);
+                    b = b + w * textureLoad(filter_b_in, q, 0);
+                }
+            }
+        }
+    }
+
+    let inv = 1.0 / total;
+    store_all(me, vis * inv, r * inv, g * inv, b * inv);
 }
