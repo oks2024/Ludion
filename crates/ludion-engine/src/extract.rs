@@ -63,7 +63,7 @@ use crate::components::{AnimationLayer, AnimationLayers, BlendClock, LayerMode, 
 use crate::components::{ExposureMode, GrainMotion, Metering};
 use crate::dialogue::Subtitles;
 use crate::docs::DocStore;
-use crate::extract_observer::{AssemblyCounts, ExtractPhase, SkinCounts};
+use crate::extract_observer::{AssemblyCounts, ExtractPhase, SkinCounts, WalkCounts};
 use crate::fonts::FontLibrary;
 use crate::hierarchy::{FrameVisibility, WorldAffines, level_trs};
 use crate::load_observer::LoadPhase;
@@ -162,6 +162,8 @@ pub(crate) trait SceneAssets {
     fn extract_skin(&mut self, _counts: SkinCounts) {}
     /// The extract's assembly posing counters, inside the `Meshes` bracket.
     fn extract_assembly(&mut self, _counts: AssemblyCounts) {}
+    /// The extract's walk counters, inside the `Meshes` bracket.
+    fn extract_walk(&mut self, _counts: WalkCounts) {}
     /// The memo of ground-marker visibility profiles; `None` for a loader with nowhere to keep it,
     /// whose clipped markers cast fresh every extract.
     fn clip_cache(&mut self) -> Option<&mut crate::ground_marker_clip::ClipCache> {
@@ -264,6 +266,11 @@ impl SceneAssets for CachedAssets<'_> {
     fn extract_assembly(&mut self, counts: AssemblyCounts) {
         if let Some(observer) = self.cache.extract_observer_mut() {
             observer.assembly(counts);
+        }
+    }
+    fn extract_walk(&mut self, counts: WalkCounts) {
+        if let Some(observer) = self.cache.extract_observer_mut() {
+            observer.walk(counts);
         }
     }
 }
@@ -815,7 +822,7 @@ fn extract_inner(
     // in full, which is exactly what the kept one must equal.
     let mut fresh = StaticScene::default();
     let (statics, feed) = statics.unwrap_or((&mut fresh, Feed::Full));
-    statics.refresh(
+    let refreshed = statics.refresh(
         &mut static_scene::Frame {
             world,
             ids: &ids,
@@ -1593,6 +1600,13 @@ fn extract_inner(
     // The owning entity of each `meshes` entry, parallel to it: a drop shadow's caster exclusion.
     let mut mesh_owners: Vec<EntityId> = Vec::with_capacity(static_count + placed.meshes.len());
     mesh_owners.extend_from_slice(&static_flat.owners);
+    assets.extract_walk(WalkCounts {
+        entities_walked: ids.len() as u32,
+        statics_held: statics.held_count() as u32,
+        statics_classified: refreshed.classified,
+        static_instances_flattened: refreshed.flattened,
+        static_instances_copied: static_count as u32,
+    });
     // Every skinned instance's bone palette, in extract order (filled in the `Skin` block; the
     // offsets are assigned here); the renderer prepends its own identity entry 0, so an instance's
     // `bone_offset` into the combined buffer starts at 1. A joint a `SkinBone` part names takes that

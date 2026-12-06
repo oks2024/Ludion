@@ -555,6 +555,41 @@ G7 stays a trigger, out of W3 (decision 38).
   `Plan/scalability.md` when a low preset needs it.
 - **Voxel LOD selection in the cull shader** shipped as decisions 30–35: the same selection, voxel models chained at load.
 
+### G7 reopened for static entities
+
+An external game at crowd scale measures frame cost that still grows with unchanged `Static`
+entities: a held static costs no placement, yet the extract p50 and the serial p50 rise with the count
+(about 7.4 ms of extract for 20,000). The suspects, ranked:
+
+1. **Per-entity walks visit every held static.** `extract_inner` collects `ids`, every sim and
+   presentation entity, and about 35 helpers iterate it (camera, viewmodel, prefab poses, visibility,
+   GI volume, `place_with`, layers, volleys, textures, UI and text, decals, environment, ground
+   markers, drop shadows, trails, probes, sun, post, LUT, LOD, rain). `place_with` even computes a pose
+   and probes eight columns for a held static before skipping it.
+2. **Prefix copies.** The static instances, owners, assets, blend keys and layer masks are copied into
+   the frame's lists every frame, O(static instances).
+3. **Drop-shadow owner map.** One `BTreeMap` over every mesh owner plus a child map, built each
+   frame while any `DropShadow` exists.
+4. **Render-side passes over `scene.meshes`** (caster flags, graph, sun cascades, clustering), and the
+   GPU cull of every static per view, which lands in render wait, not prepare.
+
+Ruled out: the journal drain (a bitset walk), a quiet `StaticScene::refresh` (it classifies only the
+written and loose entities and does not re-flatten), and the renderer's `StaticGpu` key compare.
+
+Reading it: `WalkCounts` (an `ExtractObserver::walk` row per extract) gives the shape;
+`LUDION_CROWD_ARMS=statics` on the crowd_extras bench writes each static arm's `walk` and
+`delta_vs_0`, the change against its own `0` arm over the existing extract phases and the render
+prepare phases. The `extract_walks_do_not_grow_with_unchanged_statics` test is ignored until the walks
+stop visiting held statics.
+
+Measured on the pinned RTX 3090 (release, 8 threads), p50 change at 20,000 `Static` cubes against the
+`0` arm: extract +6.97 ms, spread over every phase (place +1.80, ui +1.17, lights +0.95, poses +0.84,
+sprites +0.73, meshes +0.62, …), which confirms suspect 1; render +4.08 ms, almost all CPU prepare
+(+3.95: batch +2.97, cull +0.73); the wait looks flat, but these arms did not sample the GPU's P-state,
+so whether the GPU cull of statics costs anything is not settled by this run. Serial
+median 21.80 → 33.02 ms. 5,000 cubes extract in 3.85 ms marked `Static` and 5.00 ms unmarked. The
+M4 run is owed.
+
 ## Risks
 
 - **Non-conservative bounds pop geometry.** This is the most likely real bug, and skinned meshes and
@@ -624,7 +659,7 @@ Each carries the recommended answer; the user's rulings become the Decisions sec
   a plain cube. There is likely a 2–3× constant-factor win (allocation, per-entity string-keyed
   lookups) independent of any culling. Recommended: W0 measures the breakdown, and any obvious
   constant-factor fix lands inside W1. It is not a separate arc, and it does not replace 1.5/2b,
-  because a 3× cut to a linear walk is still linear in the whole world.
+  because a 3× cut to a linear walk is still linear in the whole world. Reopened for static entities: see "G7 reopened for static entities" under "Later, on triggers".
 - **G8. Where does the cull live in W1: extract or the renderer's prologue?** *Superseded by
   decision 11: the cull runs on the GPU at render time, and extract does no camera-based skipping.*
   Recommended: extract.

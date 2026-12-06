@@ -139,6 +139,15 @@ pub(crate) struct StaticScene {
     gi: Option<StaticGi>,
 }
 
+/// What one [`StaticScene::refresh`] did.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct RefreshCounts {
+    /// Entities classified: re-placed or retried.
+    pub(crate) classified: u32,
+    /// Instances the flat lists were rebuilt with; 0 when they were kept.
+    pub(crate) flattened: u32,
+}
+
 enum Class {
     Held(Entry),
     Loose(Option<(String, Diagnostic)>),
@@ -209,7 +218,7 @@ impl StaticScene {
         frame: &mut Frame<'_>,
         feed: Feed,
         degraded: &mut Vec<(String, Diagnostic)>,
-    ) {
+    ) -> RefreshCounts {
         let world = frame.world;
         let mut todo: StableSet<EntityId> = StableSet::default();
         let mut written = Vec::new();
@@ -219,7 +228,7 @@ impl StaticScene {
             Feed::Full => {
                 self.clear();
                 if world.component_count::<Static>() == 0 {
-                    return;
+                    return RefreshCounts::default();
                 }
                 for &id in frame.ids {
                     if world.has::<Static>(id) {
@@ -276,9 +285,20 @@ impl StaticScene {
         for report in self.loose.as_inner().values().flatten() {
             degraded.push(report.clone());
         }
+        let mut flattened = 0;
         if changed {
             self.flatten();
+            flattened = self.flat.instances.len() as u32;
         }
+        RefreshCounts {
+            classified: todo.len() as u32,
+            flattened,
+        }
+    }
+
+    /// How many entities are held.
+    pub(crate) fn held_count(&self) -> usize {
+        self.entries.len()
     }
 
     fn clear(&mut self) {

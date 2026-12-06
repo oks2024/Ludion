@@ -122,6 +122,21 @@ impl AssemblyCounts {
     }
 }
 
+/// What one extract walked: a deterministic shape of the frame, not a measurement.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WalkCounts {
+    /// Entities in the list extract's per-entity walks iterate.
+    pub entities_walked: u32,
+    /// `Static` entities the kept scene holds.
+    pub statics_held: u32,
+    /// Entities the static scene classified this extract (re-placed or retried).
+    pub statics_classified: u32,
+    /// Instances the static scene's flat lists were rebuilt with; 0 when they were kept.
+    pub static_instances_flattened: u32,
+    /// Static instances copied into the frame's mesh list.
+    pub static_instances_copied: u32,
+}
+
 /// Receives the extract walk's phase boundaries.
 pub trait ExtractObserver: Send {
     /// A phase starts.
@@ -132,4 +147,6 @@ pub trait ExtractObserver: Send {
     fn skin(&mut self, _counts: SkinCounts) {}
     /// The assembly posing counters, once per extract, inside the `Meshes` bracket (zeros included).
     fn assembly(&mut self, _counts: AssemblyCounts) {}
+    /// The walk counters, once per extract, inside the `Meshes` bracket.
+    fn walk(&mut self, _counts: WalkCounts) {}
 }

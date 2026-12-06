@@ -11,10 +11,13 @@ use ludion_core::codes::code;
 use ludion_core::diagnostics::DiagnosticCode;
 use ludion_core::ids::EntityId;
 use ludion_ecs::Parent;
+use ludion_engine::extract_observer::{ExtractObserver, ExtractPhase, WalkCounts};
 use ludion_engine::{Diagnostics, Engine};
 use ludion_protocol::Command;
 use ludion_protocol::command::{AssetReloadParams, ComponentSetParams};
 use ludion_renderer::{BlendData, RenderScene};
+
+use std::sync::{Arc, Mutex};
 
 use crate::culling_bench::gallery;
 
@@ -808,4 +811,62 @@ fn turning_the_static_scene_off_disarms_the_journal() {
     set_x(&mut engine, pillar, 5.0);
     let (scene, _) = on_equals_off(&mut engine);
     assert!(drawn_at(&scene, 5.0));
+}
+
+/// Records every extract's walk counters.
+#[derive(Clone, Default)]
+struct Recorder(Arc<Mutex<Vec<WalkCounts>>>);
+
+impl ExtractObserver for Recorder {
+    fn begin(&mut self, _: ExtractPhase) {}
+    fn end(&mut self, _: ExtractPhase) {}
+    fn walk(&mut self, counts: WalkCounts) {
+        self.0.lock().unwrap().push(counts);
+    }
+}
+
+/// The walk counters of a quiet extract: three dynamic cubes and `statics` held cubes, the first
+/// extract being the full feed.
+fn walk_counts(statics: usize) -> WalkCounts {
+    let mut entities: Vec<String> = (0..3)
+        .map(|i| dynamic(&format!("d{i}"), -10.0 - 2.0 * i as f32, "cube"))
+        .collect();
+    entities.extend((0..statics).map(|i| marked(&format!("s{i}"), 2.0 * i as f32, "cube")));
+    let mut engine = engine_for(&entities);
+    extract(&mut engine);
+    extract(&mut engine);
+    let recorder = Recorder::default();
+    engine.set_extract_observer(Some(Box::new(recorder.clone())));
+    extract(&mut engine);
+    let rows = recorder.0.lock().unwrap().clone();
+    assert_eq!(rows.len(), 1, "one walk row per extract");
+    rows[0]
+}
+
+#[test]
+fn a_quiet_frame_re_places_no_static() {
+    for n in [0usize, 1000] {
+        let counts = walk_counts(n);
+        assert_eq!(counts.statics_classified, 0, "{n} statics: none re-placed");
+        assert_eq!(
+            counts.static_instances_flattened, 0,
+            "{n} statics: no re-flatten"
+        );
+        assert_eq!(counts.statics_held as usize, n, "{n} statics held");
+        assert_eq!(
+            counts.static_instances_copied as usize, n,
+            "{n} statics copied"
+        );
+    }
+}
+
+#[test]
+#[ignore = "extract's per-entity walks still visit every held Static entity; Plan/gpu-driven-culling.md G7 (static entities)"]
+fn extract_walks_do_not_grow_with_unchanged_statics() {
+    let none = walk_counts(0).entities_walked;
+    let many = walk_counts(1000).entities_walked;
+    assert_eq!(
+        many, none,
+        "entities_walked with 1000 unchanged statics ({many}) vs with none ({none})"
+    );
 }

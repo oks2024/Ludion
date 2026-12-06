@@ -8,8 +8,10 @@
 //! - **Floor share.** `close-4-floor-nocast`: close-4 with the 512 m floor out of the shadow maps
 //!   (`Visibility: cast_shadows: false`), to measure the floor's share of each tile. A measurement,
 //!   not a look change.
-//! - **Static entities.** 5,000 and 20,000 one-metre `Static` cubes behind the close camera, and
-//!   5,000 without `Static`.
+//! - **Static entities.** 0, 5,000 and 20,000 one-metre `Static` cubes behind the close camera, and
+//!   5,000 without `Static`. The static arms run back to back under one loop, `0` included, and each
+//!   reports the extract's `WalkCounts` (`walk`) and every phase's p50 or median delta against the `0`
+//!   arm (`delta_vs_0`), over the existing extract phases and render prepare phases.
 //! - **Checkpoints.** A director captures at `frame % 60 == 10` and restores at `frame % 60 == 40`.
 //!
 //! Each arm times its frames with `profile_whole_frame`, the pass check's loop: `serial`,
@@ -25,16 +27,18 @@
 //! frame span is the GPU cost. The checkpoints arm times only `profile_engine`. None of these
 //! numbers decides pass or fail; `ludion devdocs profiling-cascades` says how to read them.
 //!
-//! `LUDION_CROWD_ARMS` selects the camera arms: a comma list of `base`, `close-1`, `close-4`,
-//! `close-4-floor-nocast`, `raised-0`, `raised-1` and `raised-4`. Unset or `all` runs every arm and the static and
-//! checkpoint sections; a named selection runs only those camera arms, and the static and
-//! checkpoint keys are `null`.
+//! `LUDION_CROWD_ARMS` selects the arms: a comma list of `base`, `close-1`, `close-4`,
+//! `close-4-floor-nocast`, `raised-0`, `raised-1`, `raised-4` and `statics`. Unset or `all` runs every
+//! camera arm and the static and checkpoint sections; a named selection runs only those camera arms
+//! (`statics` adds the static section), and the checkpoint key, and the static key without
+//! `statics`, are `null`.
 //!
 //! Prints a short table and writes `target/crowd-extras-<os>.json`. Ignored by default; run it
 //! explicitly, in release, on each pinned machine:
 //!
 //! ```text
 //! cargo test -p ludion-engine --release --test it -- crowd_extras --ignored --nocapture
+//! LUDION_CROWD_ARMS=statics cargo test -p ludion-engine --release --test it -- crowd_extras --ignored --nocapture
 //! LUDION_CROWD_ARMS=base,close-4 cargo test -p ludion-engine --release --test it -- crowd_extras --ignored --nocapture
 //! ```
 //!
@@ -42,9 +46,11 @@
 
 use std::fmt::Write as _;
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 
 use ludion_core::par;
 use ludion_ecs::{SystemCtx, World};
+use ludion_engine::extract_observer::{ExtractObserver, ExtractPhase, WalkCounts};
 use ludion_engine::{
     CheckpointConfig, Checkpoints, Engine, ProfileReport, RestoreOutcome, WholeFrameProfile,
     WholeFrameTiming, profile_engine, profile_whole_frame,
@@ -59,13 +65,15 @@ use crate::crowd_bench::{
 use crate::crowd_driver::{CrowdConfig, Motors, builder, scene};
 use crate::crowd_scene::in_view;
 
-const SCHEMA_VERSION: u32 = 5;
+const SCHEMA_VERSION: u32 = 6;
 /// The static arms' frames, none timed.
 const MEASURED_FRAMES: usize = 600;
 /// The camera arms' frames: every second one is timed, so the composites read `MEASURED_FRAMES`.
 const CAMERA_FRAMES: usize = 1200;
 /// The camera-arm selector; see the module docs.
 const ARMS_ENV: &str = "LUDION_CROWD_ARMS";
+/// The selector token that runs the static section.
+const STATICS_ARM: &str = "statics";
 const PROFILE_FRAMES: u64 = 120;
 const PROFILE_WARMUP: u64 = 10;
 const CHECKPOINT_FRAMES: u64 = 1200;
@@ -102,13 +110,26 @@ const VIEWS: [(&str, Pose, u32, bool); 7] = [
     ("raised-4", RAISED, 4, true),
 ];
 
-/// The camera arms [`ARMS_ENV`] selects, in [`VIEWS`] order, and whether the static and checkpoint
-/// sections run (only for every arm). Panics on a name that is not an arm.
-fn selected_arms() -> (Vec<(&'static str, Pose, u32, bool)>, bool) {
+/// What [`ARMS_ENV`] selects.
+struct Selection {
+    /// The camera arms, in [`VIEWS`] order.
+    views: Vec<(&'static str, Pose, u32, bool)>,
+    statics: bool,
+    checkpoints: bool,
+}
+
+/// The camera arms [`ARMS_ENV`] selects, in [`VIEWS`] order, whether the static section runs (every
+/// arm, or the `statics` token) and whether the checkpoint section runs (every arm only). Panics on a
+/// name that is not an arm.
+fn selected_arms() -> Selection {
     let selection = std::env::var(ARMS_ENV).unwrap_or_default();
     let selection = selection.trim();
     if selection.is_empty() || selection == "all" {
-        return (VIEWS.to_vec(), true);
+        return Selection {
+            views: VIEWS.to_vec(),
+            statics: true,
+            checkpoints: true,
+        };
     }
     let names: Vec<&str> = selection
         .split(',')
@@ -117,8 +138,8 @@ fn selected_arms() -> (Vec<(&'static str, Pose, u32, bool)>, bool) {
         .collect();
     for name in &names {
         assert!(
-            VIEWS.iter().any(|(arm, ..)| arm == name),
-            "{ARMS_ENV} names `{name}`, which is not an arm; the arms are {}, or `all`",
+            *name == STATICS_ARM || VIEWS.iter().any(|(arm, ..)| arm == name),
+            "{ARMS_ENV} names `{name}`, which is not an arm; the arms are {}, {STATICS_ARM}, or `all`",
             VIEWS.map(|(arm, ..)| arm).join(", ")
         );
     }
@@ -126,7 +147,11 @@ fn selected_arms() -> (Vec<(&'static str, Pose, u32, bool)>, bool) {
         .into_iter()
         .filter(|(arm, ..)| names.contains(arm))
         .collect();
-    (arms, false)
+    Selection {
+        views: arms,
+        statics: names.contains(&STATICS_ARM),
+        checkpoints: false,
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -254,6 +279,31 @@ struct Measured {
     report: ProfileReport,
     /// `null` for a static arm, which samples none, and without `nvidia-smi`.
     gpu_state: Value,
+    /// What one extract walked at this arm's scene.
+    walk: WalkCounts,
+}
+
+/// Records the walk counters of every extract it observes.
+#[derive(Clone, Default)]
+struct Recorder(Arc<Mutex<Vec<WalkCounts>>>);
+
+impl ExtractObserver for Recorder {
+    fn begin(&mut self, _: ExtractPhase) {}
+    fn end(&mut self, _: ExtractPhase) {}
+    fn walk(&mut self, counts: WalkCounts) {
+        self.0.lock().expect("the recorder's lock").push(counts);
+    }
+}
+
+/// The walk counters of one more extract of `engine`'s scene.
+fn walk_of(engine: &mut Engine) -> WalkCounts {
+    let recorder = Recorder::default();
+    engine.set_extract_observer(Some(Box::new(recorder.clone())));
+    engine.extract_present_scene().expect("extracts");
+    engine.set_extract_observer(None);
+    let rows = recorder.0.lock().expect("the recorder's lock").clone();
+    assert_eq!(rows.len(), 1, "one walk row per extract");
+    rows[0]
 }
 
 fn time_frames(engine: &mut Engine, frames: usize, timing: WholeFrameTiming) -> WholeFrameProfile {
@@ -292,12 +342,14 @@ fn profiled(
     let (fighters_in_view, soldiers_in_view) = in_view(engine);
     let report = profile_engine(engine, label.into(), PROFILE_FRAMES, PROFILE_WARMUP)
         .expect("profiles the crowd");
+    let walk = walk_of(engine);
     Measured {
         whole,
         soldiers_in_view,
         fighters_in_view,
         report,
         gpu_state,
+        walk,
     }
 }
 
@@ -443,33 +495,106 @@ fn median(values: &[f64]) -> Option<f64> {
     (!values.is_empty()).then(|| stats(values).p50)
 }
 
-/// The static-entity section: the base arm as `0`, then each static arm.
-fn statics_section(base: &Measured, statics: &[(&str, usize, bool, Measured)]) -> Value {
-    let mut static_blocks = vec![json!({
-        "arm": "0",
-        "statics": 0,
-        "frames": whole_frame_json(&base.whole),
-        "extract_phases": extract_phases(&base.report),
-    })];
+/// The p50 of `values`, or 0 for none.
+fn p50_or_zero(values: &[f64]) -> f64 {
+    median(values).unwrap_or(0.0)
+}
+
+/// Every named cost of an arm: whole-frame p50s, the extract phases and the render prepare phases.
+fn arm_costs(m: &Measured) -> Vec<(String, f64)> {
+    let w = &m.whole;
+    let mut rows = vec![
+        ("extract".to_string(), p50_or_zero(&w.extract_ms)),
+        ("render".to_string(), p50_or_zero(&w.render_ms)),
+    ];
+    if let Some(extract) = &m.report.extract {
+        for phase in &extract.phases {
+            rows.push((format!("extract/{}", phase.phase), phase.median_ms));
+        }
+        rows.push(("extract/outside".to_string(), extract.outside_median_ms));
+    }
+    rows.extend([
+        (
+            "render/prepare".to_string(),
+            p50_or_zero(&w.render_prepare_ms),
+        ),
+        (
+            "render/encode".to_string(),
+            p50_or_zero(&w.render_encode_ms),
+        ),
+        (
+            "render/queue_submit".to_string(),
+            p50_or_zero(&w.render_queue_submit_ms),
+        ),
+        ("render/wait".to_string(), p50_or_zero(&w.render_wait_ms)),
+    ]);
+    for (name, row) in w.prepare_phase_names.iter().zip(&w.prepare_phase_ms) {
+        rows.push((format!("prepare/{name}"), p50_or_zero(row)));
+    }
+    rows
+}
+
+/// Each cost of `m` minus the same cost of `zero`, the rows whose change is at least 0.01 ms.
+fn delta_vs_0(zero: &Measured, m: &Measured) -> Vec<(String, f64)> {
+    let base = arm_costs(zero);
+    arm_costs(m)
+        .into_iter()
+        .filter_map(|(name, ms)| {
+            let before = base.iter().find(|(n, _)| *n == name).map_or(0.0, |r| r.1);
+            let delta = ms - before;
+            (delta.abs() >= 0.01).then_some((name, delta))
+        })
+        .collect()
+}
+
+fn walk_json(walk: &WalkCounts) -> Value {
+    json!({
+        "entities_walked": walk.entities_walked,
+        "statics_held": walk.statics_held,
+        "statics_classified": walk.statics_classified,
+        "static_instances_flattened": walk.static_instances_flattened,
+        "static_instances_copied": walk.static_instances_copied,
+    })
+}
+
+/// The static-entity section: each static arm, the `0` arm first, and each non-zero arm's attribution
+/// against it.
+fn statics_section(statics: &[(&str, usize, bool, Measured)]) -> Value {
+    let zero = &statics[0].3;
     println!("  static entities (extract p50 / tick p50 / serial median ms):");
-    let row = |name: &str, w: &WholeFrameProfile| {
+    let mut static_blocks = Vec::new();
+    for (name, count, marked, m) in statics {
         println!(
             "    {name:<14} {:>7.3} {:>7.3} {:>7.3}",
-            stats(&w.extract_ms).p50,
-            stats(&w.tick_ms).p50,
-            w.serial.median_ms
+            stats(&m.whole.extract_ms).p50,
+            stats(&m.whole.tick_ms).p50,
+            m.whole.serial.median_ms
         );
-    };
-    row("0", &base.whole);
-    for (name, count, marked, m) in statics {
-        row(name, &m.whole);
-        static_blocks.push(json!({
+        let mut block = json!({
             "arm": name,
             "statics": count,
             "static_component": marked,
             "frames": whole_frame_json(&m.whole),
             "extract_phases": extract_phases(&m.report),
-        }));
+            "walk": walk_json(&m.walk),
+        });
+        if *count > 0 {
+            let delta = delta_vs_0(zero, m);
+            block["delta_vs_0"] = json!(
+                delta
+                    .iter()
+                    .map(|(n, d)| (n.clone(), json!(d)))
+                    .collect::<serde_json::Map<_, _>>()
+            );
+        }
+        static_blocks.push(block);
+    }
+    println!("  static attribution (ms vs the 0 arm; rows under 0.01 skipped):");
+    for (name, count, _, m) in &statics[1..] {
+        println!("    {name} ({count} statics): {:?}", m.walk);
+        for (row, delta) in delta_vs_0(zero, m) {
+            println!("      {row:<28} {delta:>+8.3}");
+        }
     }
     json!(static_blocks)
 }
@@ -537,7 +662,11 @@ fn needs_gpu_crowd_extras() {
         "not valid: debug build"
     };
 
-    let (views, everything) = selected_arms();
+    let Selection {
+        views,
+        statics: run_statics,
+        checkpoints: run_checkpoints,
+    } = selected_arms();
     let (gpu_idle, quality, arms, statics, checkpoint) = par::with_threads(threads, || {
         let gpu_idle = gpu_state_json(&gpu_state_once());
         let mut quality = Value::Null;
@@ -561,19 +690,23 @@ fn needs_gpu_crowd_extras() {
             }
             arms.push((name, camera, cascades, floor_casts, m));
         }
-        if !everything {
-            return (gpu_idle, quality, arms, None, None);
+        let mut statics = None;
+        if run_statics {
+            let statics_arms = [
+                ("0", 0, true),
+                ("5000", 5000, true),
+                ("20000", 20000, true),
+                ("5000-unmarked", 5000, false),
+            ];
+            let mut rows = Vec::new();
+            for (name, count, marked) in statics_arms {
+                let mut engine = arm_engine(&arm_scene(CLOSE, 0, true, count, marked), false);
+                rows.push((name, count, marked, measure(&mut engine, name)));
+            }
+            statics = Some(rows);
         }
-
-        let statics_arms = [
-            ("5000", 5000, true),
-            ("20000", 20000, true),
-            ("5000-unmarked", 5000, false),
-        ];
-        let mut statics = Vec::new();
-        for (name, count, marked) in statics_arms {
-            let mut engine = arm_engine(&arm_scene(CLOSE, 0, true, count, marked), false);
-            statics.push((name, count, marked, measure(&mut engine, name)));
+        if !run_checkpoints {
+            return (gpu_idle, quality, arms, statics, None);
         }
 
         let mut engine = arm_engine(&arm_scene(CLOSE, 0, true, 0, true), true);
@@ -586,7 +719,7 @@ fn needs_gpu_crowd_extras() {
             ),
             "the last restore restored `cp`"
         );
-        (gpu_idle, quality, arms, Some(statics), Some(report))
+        (gpu_idle, quality, arms, statics, Some(report))
     });
 
     let in_view_of = |arm: &str| {
@@ -654,9 +787,7 @@ fn needs_gpu_crowd_extras() {
         }));
     }
 
-    let static_blocks = statics
-        .as_ref()
-        .map(|statics| statics_section(&arms[0].4, statics));
+    let static_blocks = statics.as_deref().map(statics_section);
     let checkpoint_block = checkpoint.as_ref().map(checkpoint_section);
     println!("  {LEAVES_OUT}");
 
