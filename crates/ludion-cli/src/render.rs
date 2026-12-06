@@ -19,8 +19,8 @@
 //! this **does** request a GPU adapter, because the probe volume it dumps exists only as a baked GPU
 //! texture. The BOUNCE and DYNAMIC blocks each carry a title stating why they draw no data, not a
 //! black block, on a scene that authored `bounce: 0.0` or marks no light `GiDynamic`; the summary
-//! line echoes the baked/injected states, the split light census (`N baked + M injected`), and
-//! whether this dump's own bake was a cache hit.
+//! line echoes the baked/injected states, the split light census
+//! (`N point + M spot baked + K injected`), and whether this dump's own bake was a cache hit.
 //! `--set <json-pointer>=<value>` overrides scene values in memory
 //! before validation (`--look-at` expands into such overrides — camera pose, DOF focus); each
 //! applied override is echoed above the summary line, because an override
@@ -733,8 +733,8 @@ fn run_dump_gi(
                 return Err(ExitCode::FAILURE);
             }
             println!(
-                "{}: GI sheet {}x{}, probes {}x{}x{}, bounce {}, dynamic {}, lights {} baked + {} \
-                 injected, bake {}",
+                "{}: GI sheet {}x{}, probes {}x{}x{}, bounce {}, dynamic {}, lights {} point + {} \
+                 spot baked + {} injected, bake {}",
                 gi_out.display(),
                 outcome.image.width,
                 outcome.image.height,
@@ -750,7 +750,8 @@ fn run_dump_gi(
                     None => "injected".to_string(),
                     Some(reason) => format!("not injected ({reason})"),
                 },
-                outcome.lights_baked,
+                outcome.points_baked,
+                outcome.spots_baked,
                 outcome.lights_injected,
                 if outcome.bake_cached {
                     "cache hit"

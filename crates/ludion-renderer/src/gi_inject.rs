@@ -2,8 +2,8 @@
 //! term that belongs to lights the simulation moves.
 //!
 //! One compute dispatch over the probe lattice replays the GI bake's cached hits against a
-//! world-space bin of the scene's `GiDynamic`-marked lights and writes each probe's RGB DC
-//! irradiance into a **transient** volume the scene pass samples beside the baked trio
+//! world-space bin of the scene's `GiDynamic`-marked point and spot lights and writes each probe's
+//! RGB DC irradiance into a **transient** volume the scene pass samples beside the baked trio
 //! (`Plan/gi-wave3-dynamic-injection.md` §5). Zero history: the volume is a pure function of this
 //! frame's world state, recomputed whole, allocated by the frame graph and forgotten.
 //!
@@ -33,12 +33,13 @@ use bytemuck::Zeroable;
 use ludion_core::diagnostics::Diagnostic;
 use ludion_render_graph::Gpu;
 
+use crate::cluster::packed_spot;
 use crate::compute_shader::ComputeShader;
 use crate::gi_bake::{
     HIT_FACE_BOUNDARY, HIT_FACE_ESCAPED, HIT_FACE_SHIFT, premultiplied, read_probe_texture,
 };
 use crate::gi_bin::{BinBuild, build_bin};
-use crate::scene::{GiData, PointLightData, RenderScene, WorldVoxelGrid};
+use crate::scene::{GiData, PointLightData, RenderScene, SpotLightData, WorldVoxelGrid};
 use crate::shader_gen::{self, GiInjectParams, Light};
 
 /// The compute shader's workgroup edge: one workgroup injects a 4×4×4 block of probes — the bake's
@@ -70,29 +71,32 @@ const VOLUME_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// - its authored `bounce` is non-zero — the injected term *is* the bounce term, scaled by the same
 ///   authored strength (there is deliberately no second `dynamic_bounce` knob), so a scene at
 ///   `bounce: 0.0` gets no injection however much it marks;
-/// - at least one light carries the marker — with none, the pass would write an all-zero volume for
-///   the shader to add exactly `+0.0` from.
+/// - at least one point or spot light carries the marker — with none, the pass would write an
+///   all-zero volume for the shader to add exactly `+0.0` from.
 ///
 /// The machine's quality switch is *not* here: it masks the result
 /// ([`PostChain::masked`](crate::PostChain::masked)), because content and host settings are
 /// different questions and only the former belongs to a scene.
 pub(crate) fn scheduled_lattice(scene: &RenderScene) -> Option<[u32; 3]> {
     let gi = scene.gi.as_ref()?;
-    let marked = scene.lights.iter().any(|light| light.dynamic);
+    let marked = scene.lights.iter().any(|light| light.dynamic)
+        || scene.spot_lights.iter().any(|spot| spot.dynamic);
     (gi.bounce > 0.0 && marked).then_some(gi.count)
 }
 
-/// The dynamic light subset the injection gathers: every light whose entity carries the `GiDynamic`
-/// marker, in the extract order it arrived in, premultiplied into the shader's `Light`.
+/// The dynamic light subset the injection gathers: every point, then every spot, whose entity
+/// carries the `GiDynamic` marker, in the extract order it arrived in, packed into the shader's
+/// `Light` — points first, the bake's and the cluster's order.
 ///
-/// The exact complement of [`static_lights`](crate::gi_bake::static_lights) — one walk each over the
-/// same pinned order, so a light lands in exactly one of the two terms and neither consumer re-reads
-/// the tag. The premultiply is the bake's own function, shared rather than restated.
-fn dynamic_lights(lights: &[PointLightData]) -> Vec<Light> {
+/// The exact complement of [`static_lights`](crate::gi_bake::static_lights) and
+/// [`static_spots`](crate::gi_bake::static_spots) — one walk each over the same pinned order, so a light lands in exactly one of the two
+/// terms. The packing is the bake's and the cluster's own, shared rather than restated.
+fn dynamic_lights(lights: &[PointLightData], spots: &[SpotLightData]) -> Vec<Light> {
     lights
         .iter()
         .filter(|light| light.dynamic)
         .map(premultiplied)
+        .chain(spots.iter().filter(|spot| spot.dynamic).map(packed_spot))
         .collect()
 }
 
@@ -109,6 +113,9 @@ pub(crate) struct InjectInput<'a> {
     pub hits: &'a wgpu::Buffer,
     /// Every extracted light, marked and unmarked, in extract order. The partition happens here.
     pub lights: &'a [PointLightData],
+    /// Every extracted spot, marked and unmarked, in extract order, partitioned like
+    /// [`lights`](InjectInput::lights).
+    pub spots: &'a [SpotLightData],
     /// How many rays the bake behind [`hits`](InjectInput::hits) traced —
     /// [`ResolvedGi::rays`](crate::gi_bake::ResolvedGi::rays), never the machine's setting read a
     /// second time.
@@ -199,7 +206,7 @@ impl GiInject {
             crate::gi_bake::HIT_RAYS,
         );
 
-        let mut lights = dynamic_lights(input.lights);
+        let mut lights = dynamic_lights(input.lights, input.spots);
         let light_count = lights.len() as u32;
 
         // The world-space bin over exactly that array, built before the padding below so a bin index
@@ -423,7 +430,7 @@ fn fallback_volume(device: &wgpu::Device) -> wgpu::TextureView {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gi_bake::{BakeInput, GiBake, HIT_RAYS, static_lights};
+    use crate::gi_bake::{BakeInput, GiBake, HIT_RAYS, static_lights, static_spots};
     use crate::graph::{FrameSize, PostChain, build_frame_graph, pass};
     use crate::quality::{Quality, QualityParams};
     use crate::render::Renderer;
@@ -553,6 +560,22 @@ mod tests {
             color,
             intensity: 2.0,
             range,
+            dynamic,
+            shadow: None,
+            scatter: 0.0,
+        }
+    }
+
+    /// A white spot of the fixture lights' strength, its cone 20°/35° about `direction`.
+    fn spot(position: Vec3, direction: Vec3, dynamic: bool) -> SpotLightData {
+        SpotLightData {
+            position,
+            direction,
+            color: Vec3::ONE,
+            intensity: 2.0,
+            range: 6.0,
+            cos_inner: 20.0_f32.to_radians().cos(),
+            cos_outer: 35.0_f32.to_radians().cos(),
             dynamic,
             shadow: None,
             scatter: 0.0,
@@ -713,6 +736,13 @@ mod tests {
         );
         assert!(!schedules_injection(&unmarked, &Quality::FULL));
 
+        // A marked spot schedules the pass on its own; unmarked, it is the bake's.
+        let mut spot_only = scene_over(&grid, Some(gi_data(&grid, 4.0, 1.0)), Vec::new());
+        spot_only.spot_lights = vec![spot(Vec3::new(8.0, 7.0, 8.0), Vec3::NEG_Y, true)];
+        assert!(schedules_injection(&spot_only, &Quality::FULL));
+        spot_only.spot_lights[0].dynamic = false;
+        assert!(!schedules_injection(&spot_only, &Quality::FULL));
+
         // And the volume the pass writes is the probe lattice, not a resolution-derived size.
         let chain = PostChain::for_scene(&bouncing);
         assert_eq!(chain.gi_inject, Some(gi_data(&grid, 4.0, 1.0).count));
@@ -736,7 +766,7 @@ mod tests {
         // below it, so every per-light term is the hard zero at range.
         let far = light(Vec3::new(8.0, 40.0, 8.0), Vec3::ONE, 1.5, true);
 
-        let volume = inject_and_read(&gpu, &grid, &gi, &[far], BinBuild::Culled);
+        let volume = inject_and_read(&gpu, &grid, &gi, &[far], &[], BinBuild::Culled);
         assert_eq!(
             volume.len(),
             (gi.count[0] * gi.count[1] * gi.count[2]) as usize,
@@ -823,8 +853,8 @@ mod tests {
             lights.len(),
         );
 
-        let culled = inject_and_read(&gpu, &grid, &gi, &lights, BinBuild::Culled);
-        let degenerate = inject_and_read(&gpu, &grid, &gi, &lights, BinBuild::Degenerate);
+        let culled = inject_and_read(&gpu, &grid, &gi, &lights, &[], BinBuild::Culled);
+        let degenerate = inject_and_read(&gpu, &grid, &gi, &lights, &[], BinBuild::Degenerate);
         assert!(
             culled.iter().any(|probe| probe[0] > 0.0),
             "the movers must actually deposit light, or the comparison is two black volumes agreeing",
@@ -852,7 +882,7 @@ mod tests {
         let gi = gi_data(&grid, 4.0, 1.0);
         let mover = light(Vec3::new(0.0, 5.0, 0.0), Vec3::ONE, 8.0, true);
 
-        let volume = inject_and_read(&gpu, &grid, &gi, &[mover], BinBuild::Culled);
+        let volume = inject_and_read(&gpu, &grid, &gi, &[mover], &[], BinBuild::Culled);
         let peak = volume
             .iter()
             .map(|probe| probe[0])
@@ -1021,7 +1051,7 @@ mod tests {
         let gi = gi_data(&grid, 4.0, 1.0);
         let mover = light(Vec3::new(0.0, 1.5, 2.5), Vec3::ONE, 6.0, true);
 
-        let volume = inject_and_read(&gpu, &grid, &gi, &[mover], BinBuild::Culled);
+        let volume = inject_and_read(&gpu, &grid, &gi, &[mover], &[], BinBuild::Culled);
         let peak = volume
             .iter()
             .map(|probe| probe[0])
@@ -1046,11 +1076,74 @@ mod tests {
             &grid,
             &gi,
             &[light(Vec3::new(0.0, 1.5, 2.5), Vec3::ONE, 6.0, false)],
+            &[],
             BinBuild::Culled,
         );
         assert!(
             quiet.iter().all(|probe| *probe == [0.0; 4]),
             "an unmarked light is the bake's business, and must deposit nothing here",
+        );
+    }
+
+    /// A marked spot injects inside its cone and nowhere else: aimed down at the open slab it lights
+    /// the probes beneath it; aimed straight up from a marked point's position it adds nothing, to
+    /// the byte, because its cone is an exact 0 below its apex and the factor follows `a * color`
+    /// so the point's own arithmetic is untouched; unmarked, it is the bake's and injects nothing.
+    #[test]
+    fn needs_gpu_a_marked_spot_injects_only_inside_its_cone() {
+        let Some(gpu) = skip_or_gpu("a_marked_spot_injects_only_inside_its_cone") else {
+            return;
+        };
+        let grid = open_slab_grid();
+        let gi = gi_data(&grid, 4.0, 1.0);
+        let at = Vec3::new(0.0, 1.5, 2.5);
+
+        let down = inject_and_read(
+            &gpu,
+            &grid,
+            &gi,
+            &[],
+            &[spot(at, Vec3::NEG_Y, true)],
+            BinBuild::Culled,
+        );
+        let peak = down.iter().map(|probe| probe[0]).fold(0.0f32, f32::max);
+        let carrying = down.iter().filter(|probe| probe[0] > 0.0).count();
+        assert!(
+            peak > 0.0 && carrying >= 4,
+            "a marked spot aimed at the floor must light the probes there; {carrying} of {} \
+             carried anything, peak DC {peak}",
+            down.len(),
+        );
+
+        let point = [light(at, Vec3::ONE, 6.0, true)];
+        let alone = inject_and_read(&gpu, &grid, &gi, &point, &[], BinBuild::Culled);
+        let with_up = inject_and_read(
+            &gpu,
+            &grid,
+            &gi,
+            &point,
+            &[spot(at, Vec3::Y, true)],
+            BinBuild::Culled,
+        );
+        assert!(
+            alone
+                .iter()
+                .zip(&with_up)
+                .all(|(a, b)| a.map(f32::to_bits) == b.map(f32::to_bits)),
+            "a spot aimed away from every occupied cell must not move one bit of the volume",
+        );
+
+        let quiet = inject_and_read(
+            &gpu,
+            &grid,
+            &gi,
+            &[],
+            &[spot(at, Vec3::NEG_Y, false)],
+            BinBuild::Culled,
+        );
+        assert!(
+            quiet.iter().all(|probe| *probe == [0.0; 4]),
+            "an unmarked spot is the bake's business, and must deposit nothing here",
         );
     }
 
@@ -1106,8 +1199,8 @@ mod tests {
         }
     }
 
-    /// Bakes `grid` (so the hit cache exists), then injects `lights` and reads the volume back
-    /// through [`GiInject::resolve_and_read`] — the production readback this module ships for
+    /// Bakes `grid` (so the hit cache exists), then injects `lights` and `spots` and reads the volume
+    /// back through [`GiInject::resolve_and_read`] — the production readback this module ships for
     /// `ludion render --dump-gi`, exercised here rather than duplicated, so a fixture and the real
     /// dump path can never quietly diverge.
     fn inject_and_read(
@@ -1115,6 +1208,7 @@ mod tests {
         grid: &WorldVoxelGrid,
         gi: &GiData,
         lights: &[PointLightData],
+        spots: &[SpotLightData],
         build: BinBuild,
     ) -> Vec<[f32; 4]> {
         let voxel = VoxelBake::new()
@@ -1122,6 +1216,7 @@ mod tests {
             .expect("a Some grid uploads its textures");
         let bake = GiBake::new(gpu);
         let statics = static_lights(lights);
+        let spot_statics = static_spots(spots);
         let resolved = bake.resolve(
             gpu,
             Some(BakeInput {
@@ -1130,6 +1225,7 @@ mod tests {
                 albedo: &voxel.albedo,
                 occupancy: &voxel.emissive_occupancy,
                 lights: &statics,
+                spots: &spot_statics,
                 sun: None,
                 rays: FULL_RAYS,
             }),
@@ -1150,6 +1246,7 @@ mod tests {
                     albedo: &voxel.albedo,
                     hits,
                     lights,
+                    spots,
                     // The bake's own count, not the fixture's — the replay divides by what the march
                     // traced, and taking it from the resolved volumes is what makes that structural.
                     rays: resolved.rays,

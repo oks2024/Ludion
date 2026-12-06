@@ -182,6 +182,7 @@ fn needs_gpu_a_spot_scatters_only_inside_its_cone() {
         range: 6.0,
         cos_inner: 30.0_f32.to_radians().cos(),
         cos_outer: 40.0_f32.to_radians().cos(),
+        dynamic: false,
         shadow: None,
         scatter: 1.0,
     }];
@@ -327,6 +328,7 @@ fn pillar_spot() -> SpotLightData {
         range: 12.0,
         cos_inner: 30.0_f32.to_radians().cos(),
         cos_outer: 40.0_f32.to_radians().cos(),
+        dynamic: false,
         shadow: shadow_data(),
         scatter: 1.0,
     }

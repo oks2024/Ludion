@@ -7435,6 +7435,7 @@ fn local_shadow_fixture(w: u32, h: u32, cast_shadows: bool) -> RenderScene {
         range: 10.0,
         cos_inner: 20.0_f32.to_radians().cos(),
         cos_outer: 40.0_f32.to_radians().cos(),
+        dynamic: false,
         shadow: cast_shadows.then_some(crate::scene::LocalShadowData {
             bias: 0.05,
             near: 0.1,
@@ -13479,6 +13480,7 @@ fn needs_gpu_the_culled_build_renders_byte_identically_to_the_degenerate_oracle(
                         range: range_lo + r() * (range_hi - range_lo) * 1.5,
                         cos_inner: f32::to_radians(inner).cos(),
                         cos_outer: f32::to_radians(outer).cos(),
+                        dynamic: false,
                         shadow: None,
                         scatter: 0.0,
                     }
@@ -13529,6 +13531,7 @@ fn spot_light(
         range,
         cos_inner: inner_deg.to_radians().cos(),
         cos_outer: outer_deg.to_radians().cos(),
+        dynamic: false,
         shadow: None,
         scatter: 0.0,
     }

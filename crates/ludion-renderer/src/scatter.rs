@@ -146,6 +146,7 @@ mod tests {
             range: 3.0,
             cos_inner: 0.95,
             cos_outer: 0.9,
+            dynamic: false,
             shadow: None,
             scatter,
         }

@@ -196,6 +196,30 @@ fn point_light(y: &mut Yaml, t: [f64; 3], color: [f64; 3], intensity: f64, range
     });
 }
 
+/// A `SpotLight` at `t` aimed along `direction`, its cone given as half-angles in degrees.
+#[allow(clippy::too_many_arguments)]
+fn spot_light(
+    y: &mut Yaml,
+    t: [f64; 3],
+    direction: [f64; 3],
+    color: [f64; 3],
+    intensity: f64,
+    range: f64,
+    inner_deg: f64,
+    outer_deg: f64,
+) {
+    entity(y, "spot-light", |y| {
+        transform(y, t, [0.0; 3], [1.0; 3]);
+        y.push(3, "SpotLight:");
+        y.vec(4, "color", &color);
+        y.push(4, format!("intensity: {intensity}"));
+        y.push(4, format!("range: {range}"));
+        y.vec(4, "direction", &direction);
+        y.push(4, format!("inner_angle: {inner_deg}"));
+        y.push(4, format!("outer_angle: {outer_deg}"));
+    });
+}
+
 fn directional_light(y: &mut Yaml, direction: [f64; 3], color: [f64; 3], intensity: f64) {
     entity(y, "sun", |y| {
         y.push(3, "DirectionalLight:");
@@ -254,6 +278,52 @@ fn gi_lattice(source: &str, dir: &Path) -> Option<[u32; 3]> {
             .expect("extract succeeds on the fixture");
     extracted.voxel.as_ref()?;
     extracted.gi.as_ref().map(|gi| gi.count)
+}
+
+/// The scene's probe lattice and its baked probe readback, or `None` (after printing a skip reason)
+/// when there is no GPU — the bake read straight off the extracted scene, no frame around it.
+fn gi_readback(
+    test: &str,
+    source: &str,
+    dir: &Path,
+) -> Option<(ludion_renderer::GiData, ludion_renderer::GiReadback)> {
+    let registry = ludion_engine::builtin_registry();
+    let checked = ludion_scene::check(source, &registry).expect("the fixture scene validates");
+    let world = ludion_scene::instantiate(&checked, &registry).expect("the fixture instantiates");
+    let scene = ludion_engine::extract(&world, (160, 90), ludion_assets::AssetRoot::content(dir))
+        .expect("extract succeeds on the fixture");
+    let renderer = match ludion_renderer::Renderer::new() {
+        Ok(renderer) => renderer,
+        Err(d) if no_adapter(std::slice::from_ref(&d)) => {
+            eprintln!("[{test}] SKIPPED: no GPU adapter available");
+            return None;
+        }
+        Err(d) => panic!("[{test}] renderer init failed: {d:?}"),
+    };
+    let readback = renderer
+        .read_gi_probes(&scene)
+        .expect("the probe readback succeeds")
+        .expect("the fixture authors a GiVolume");
+    Some((scene.gi.expect("the fixture authors a GiVolume"), readback))
+}
+
+/// The flat indices (`x + count.x·(y + count.y·z)`) of every probe whose world position lies
+/// inside the box `[min, max]`.
+fn probes_in_box(gi: &ludion_renderer::GiData, min: [f32; 3], max: [f32; 3]) -> Vec<usize> {
+    let [cx, cy, cz] = gi.count;
+    let mut out = Vec::new();
+    for z in 0..cz {
+        for y in 0..cy {
+            for x in 0..cx {
+                let p = [x, y, z].map(|i| i as f32 * gi.probe_spacing);
+                let world = [gi.origin.x + p[0], gi.origin.y + p[1], gi.origin.z + p[2]];
+                if (0..3).all(|a| world[a] >= min[a] && world[a] <= max[a]) {
+                    out.push((x + cx * (y + cy * z)) as usize);
+                }
+            }
+        }
+    }
+    out
 }
 
 // =================================================================================================
@@ -1068,5 +1138,248 @@ fn needs_gpu_no_bounce_leak_through_a_shared_wall() {
         (0.9..=1.15).contains(&b_ratio),
         "room B's interior must not brighten at all from room A's emitter across the shared wall: \
          off={b_off_luma:.3}, on={b_on_luma:.3}, ratio={b_ratio:.3}"
+    );
+}
+
+// =================================================================================================
+// A spot bounces only inside its cone.
+// =================================================================================================
+
+/// The apex of the spot aimed straight up and of its point-light control: above every occupied cell
+/// (the wall tops out at `y = 3`), so every surface lies behind an up-aimed cone.
+const ABOVE_EVERYTHING: [f64; 3] = [0.0, 3.5, -1.0];
+
+/// [`albedo_bounce_scene`]'s floor and wall at `bounce: 1.0`, lit by `light` alone.
+fn spot_cone_scene(light: impl FnOnce(&mut Yaml)) -> String {
+    let mut y = Yaml::default();
+    header(
+        &mut y,
+        "spot bounce fixture: a spot bounces only inside its cone",
+    );
+    camera_top_down(&mut y, 0.0, 0.0, 6.0, 60.0);
+    gi_volume(&mut y, 0.25, 0.5, 1.0);
+    wall(
+        &mut y,
+        "floor",
+        [0.0, -0.25, 0.0],
+        [6.0, 0.5, 6.0],
+        [0.85, 0.85, 0.85],
+    );
+    wall(
+        &mut y,
+        "wall",
+        [0.0, 1.5, -2.5],
+        [6.0, 3.0, 0.5],
+        [0.85, 0.85, 0.85],
+    );
+    light(&mut y);
+    y.0
+}
+
+/// The summed bounce DC over `probes`, all three channels.
+fn summed_bounce(readback: &ludion_renderer::GiReadback, probes: &[usize]) -> f64 {
+    let bounce = readback.bounce.as_ref().expect("the fixture bakes bounce");
+    probes.iter().flat_map(|&i| bounce[i]).map(f64::from).sum()
+}
+
+/// A spot reaches the bake through its cone and nowhere else: aimed at a wall it lights the bounce
+/// of the probes in front of that wall; aimed straight up from above every surface it leaves every
+/// probe's bounce exactly the lightless scene's (its cone factor is an exact 0 behind the apex, so
+/// every term it adds is `+0.0`), while a point light at the same place does light it. No light
+/// ever moves the visibility volume.
+#[test]
+fn needs_gpu_a_spot_bounces_only_inside_its_cone() {
+    let test = "gi-spot-cone";
+    let fixture = Fixture::new("spot-cone");
+    let read = |source: String| gi_readback(test, &source, &fixture.0);
+
+    let Some((gi, baseline)) = read(spot_cone_scene(|_| {})) else {
+        return;
+    };
+    let (_, aimed) = read(spot_cone_scene(|y| {
+        spot_light(
+            y,
+            [0.0, 1.5, -1.0],
+            [0.0, 0.0, -1.0],
+            [1.0; 3],
+            10.0,
+            4.0,
+            20.0,
+            30.0,
+        );
+    }))
+    .expect("GPU present");
+    let (_, up) = read(spot_cone_scene(|y| {
+        spot_light(
+            y,
+            ABOVE_EVERYTHING,
+            [0.0, 1.0, 0.0],
+            [1.0; 3],
+            10.0,
+            8.0,
+            20.0,
+            30.0,
+        );
+    }))
+    .expect("GPU present");
+    let (_, point) = read(spot_cone_scene(|y| {
+        point_light(y, ABOVE_EVERYTHING, [1.0; 3], 10.0, 8.0);
+    }))
+    .expect("GPU present");
+
+    let all: Vec<usize> = (0..baseline.visibility.len()).collect();
+    let in_front_of_wall = probes_in_box(&gi, [-1.0, 1.0, -2.0], [1.0, 2.0, -1.0]);
+    assert!(
+        !in_front_of_wall.is_empty(),
+        "the lattice must place probes between the spot and the wall"
+    );
+
+    let (lit, dark) = (
+        summed_bounce(&aimed, &in_front_of_wall),
+        summed_bounce(&baseline, &in_front_of_wall),
+    );
+    eprintln!("[{test}] in front of the wall: aimed={lit:.4} baseline={dark:.4}");
+    assert!(
+        lit > dark,
+        "a spot aimed at the wall must light the bounce in front of it: aimed={lit}, \
+         baseline={dark}"
+    );
+    assert_eq!(
+        up.bounce, baseline.bounce,
+        "a spot aimed away from every surface must add an exact +0.0 to every probe's bounce"
+    );
+    let (point_sum, base_sum) = (summed_bounce(&point, &all), summed_bounce(&baseline, &all));
+    assert!(
+        point_sum > base_sum,
+        "a point light where the up-aimed spot stands must light the bounce, or the spot's exact \
+         equality above proves nothing: point={point_sum}, baseline={base_sum}"
+    );
+    for (name, other) in [("aimed", &aimed), ("up", &up), ("point", &point)] {
+        assert_eq!(
+            other.visibility, baseline.visibility,
+            "no light may move the visibility volume ({name})"
+        );
+    }
+}
+
+/// The apex of [`needs_gpu_a_spot_aimed_along_a_wall_adds_nothing_outside_its_cone`]'s spot: in
+/// front of the wall, high enough that the floor stays outside its cone.
+const ALONG_THE_WALL: [f64; 3] = [-1.0, 2.0, 0.0];
+/// That spot's aim: `+X`, 90° off the wall's `+Z` normal, so the cone runs parallel to the wall.
+const ALONG_THE_WALL_AIM: [f64; 3] = [1.0, 0.0, 0.0];
+const ALONG_THE_WALL_RANGE: f64 = 2.5;
+const ALONG_THE_WALL_OUTER_DEG: f64 = 30.0;
+
+/// The scene's voxel grid, extracted on the CPU — the occupied cells the bake's rays can hit.
+fn voxel_grid(source: &str, dir: &Path) -> std::sync::Arc<ludion_renderer::WorldVoxelGrid> {
+    let registry = ludion_engine::builtin_registry();
+    let checked = ludion_scene::check(source, &registry).expect("the fixture scene validates");
+    let world = ludion_scene::instantiate(&checked, &registry).expect("the fixture instantiates");
+    let scene = ludion_engine::extract(&world, (160, 90), ludion_assets::AssetRoot::content(dir))
+        .expect("extract succeeds on the fixture");
+    scene.voxel.expect("the fixture authors a GiVolume")
+}
+
+/// Whether any point of the cell whose centre is `centre` (half-diagonal `half_diag`) can lie inside
+/// a cone at `apex` along the unit `aim`, of half-angle `outer_deg`, within `range`. Conservative:
+/// the cell is bounded by its circumscribed sphere, so `false` means certainly outside.
+fn cell_may_be_lit(
+    centre: [f64; 3],
+    half_diag: f64,
+    apex: [f64; 3],
+    aim: [f64; 3],
+    outer_deg: f64,
+    range: f64,
+) -> bool {
+    let v = [0, 1, 2].map(|a| centre[a] - apex[a]);
+    let distance = v.iter().map(|c| c * c).sum::<f64>().sqrt();
+    let along = (0..3).map(|a| v[a] * aim[a]).sum::<f64>();
+    let lateral = (distance * distance - along * along).max(0.0).sqrt();
+    let in_range = distance - half_diag < range;
+    let in_cone = lateral - half_diag
+        <= (along + half_diag).max(0.0) * ludion_core::math::f64::tan(outer_deg.to_radians());
+    in_range && in_cone
+}
+
+/// A spot aimed along the wall, whose cone and range enclose no occupied cell, adds nothing: every
+/// probe's bounce and visibility equal the lightless scene's bit for bit, while a point light at
+/// the same place and range does light the bounce. This is the cone edge proper: no direct
+/// contribution outside the cone. (A spot aimed *at* the wall is no such test — probes behind it
+/// still gather the wall's bounce, which is physically right.)
+#[test]
+fn needs_gpu_a_spot_aimed_along_a_wall_adds_nothing_outside_its_cone() {
+    let test = "gi-spot-cone-edge";
+    let fixture = Fixture::new("spot-cone-edge");
+    let read = |source: String| gi_readback(test, &source, &fixture.0);
+
+    let baseline_source = spot_cone_scene(|_| {});
+    let grid = voxel_grid(&baseline_source, &fixture.0);
+    let cell = f64::from(grid.cell_size);
+    let half_diag = cell * 3f64.sqrt() / 2.0;
+    let mut occupied = 0;
+    for z in 0..grid.extent[2] {
+        for y in 0..grid.extent[1] {
+            for x in 0..grid.extent[0] {
+                if !grid.occupancy[grid.index([x, y, z])] {
+                    continue;
+                }
+                occupied += 1;
+                let origin = grid.origin.to_array().map(f64::from);
+                let index = [x, y, z].map(f64::from);
+                let centre = [0, 1, 2].map(|a| origin[a] + (index[a] + 0.5) * cell);
+                assert!(
+                    !cell_may_be_lit(
+                        centre,
+                        half_diag,
+                        ALONG_THE_WALL,
+                        ALONG_THE_WALL_AIM,
+                        ALONG_THE_WALL_OUTER_DEG,
+                        ALONG_THE_WALL_RANGE,
+                    ),
+                    "occupied cell {:?} (centre {centre:?}) may lie inside the spot's cone and \
+                     range, so this fixture could not prove the cone edge",
+                    [x, y, z]
+                );
+            }
+        }
+    }
+    assert!(occupied > 0, "the fixture must voxelize its floor and wall");
+
+    let Some((_, baseline)) = read(baseline_source) else {
+        return;
+    };
+    let (_, along) = read(spot_cone_scene(|y| {
+        spot_light(
+            y,
+            ALONG_THE_WALL,
+            ALONG_THE_WALL_AIM,
+            [1.0; 3],
+            10.0,
+            ALONG_THE_WALL_RANGE,
+            20.0,
+            ALONG_THE_WALL_OUTER_DEG,
+        );
+    }))
+    .expect("GPU present");
+    let (_, point) = read(spot_cone_scene(|y| {
+        point_light(y, ALONG_THE_WALL, [1.0; 3], 10.0, ALONG_THE_WALL_RANGE);
+    }))
+    .expect("GPU present");
+
+    assert_eq!(
+        along.bounce, baseline.bounce,
+        "a spot whose cone encloses no occupied cell must add an exact +0.0 to every probe's bounce"
+    );
+    assert_eq!(
+        along.visibility, baseline.visibility,
+        "no light may move the visibility volume"
+    );
+    let all: Vec<usize> = (0..baseline.visibility.len()).collect();
+    let (point_sum, base_sum) = (summed_bounce(&point, &all), summed_bounce(&baseline, &all));
+    eprintln!("[{test}] point control={point_sum:.4} baseline={base_sum:.4}");
+    assert!(
+        point_sum > base_sum,
+        "a point light where the spot stands must light the bounce, or the spot's exact equality \
+         above proves nothing: point={point_sum}, baseline={base_sum}"
     );
 }

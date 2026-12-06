@@ -770,8 +770,9 @@ fn needs_gpu_two_processes_render_the_same_gi_inject_stress_scene_identically() 
 /// **T11, the injected half, on a mixed scene.** One unmarked `PointLight` (feeds the static bake)
 /// beside one `GiDynamic`-marked light near the west wall (the torch's own corner, so this reuses
 /// the BOUNCE fixture's proven "materially bright near the source" geometry): the summary reports
-/// the split census correctly (`1 baked + 1 injected`) and `dynamic injected`, and the DYNAMIC
-/// block's own columns read materially brighter near the marked light than the room's far corner —
+/// the split census correctly (`1 point + 0 spot baked + 1 injected`) and `dynamic injected`, and
+/// the DYNAMIC block's own columns read materially brighter near the marked light than the room's
+/// far corner —
 /// [`dump_gi_bounce_block_is_bright_near_the_emitter_and_dark_in_the_far_corner`]'s own read, applied
 /// to the new block.
 ///
@@ -833,7 +834,7 @@ fn needs_gpu_dump_gi_dynamic_block_is_bright_near_a_marked_light_on_a_mixed_scen
         "a bouncing GiVolume with a GiDynamic-marked light must report the term injected: {stdout}"
     );
     assert!(
-        stdout.contains("lights 1 baked + 1 injected"),
+        stdout.contains("lights 1 point + 0 spot baked + 1 injected"),
         "the split census must count the unmarked lamp and the marked mover separately: {stdout}"
     );
 
@@ -920,7 +921,7 @@ fn needs_gpu_dump_gi_summary_reports_dynamic_absent_because_bounce_is_zero() {
         "a marked light on an unbounced GiVolume must still report why it did not inject: {stdout}"
     );
     assert!(
-        stdout.contains("lights 0 baked + 1 injected"),
+        stdout.contains("lights 0 point + 0 spot baked + 1 injected"),
         "the census counts the marked light as injected regardless of whether the term actually \
          injected: {stdout}"
     );
@@ -979,7 +980,7 @@ fn needs_gpu_dump_gi_summary_reports_dynamic_absent_because_no_gidynamic_lights(
         "a bouncing GiVolume with nothing marked must report that specific reason: {stdout}"
     );
     assert!(
-        stdout.contains("lights 1 baked + 0 injected"),
+        stdout.contains("lights 1 point + 0 spot baked + 0 injected"),
         "the unmarked lamp must count on the baked side of the census: {stdout}"
     );
 }

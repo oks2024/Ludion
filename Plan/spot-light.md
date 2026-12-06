@@ -96,3 +96,5 @@ breach in a curtain wall.
   (`GiDynamic` stays PointLight-only), `model_sheet` rig lights, glTF `KHR_lights_punctual` spots →
   `SpotLight` (world direction composed up the node chain; a 90° outer cone clamps to 89.9°).
   Owed: the macOS golden and identity on the M4; the look sitting.
+- GI (2026-12-06): spots bounce in the `GiVolume` bake and, marked `GiDynamic`, in the injection —
+  the amendments in `Plan/gi-wave2-emissive-bounce.md` and `Plan/gi-wave3-dynamic-injection.md`.

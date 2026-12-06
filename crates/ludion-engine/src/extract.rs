@@ -3439,8 +3439,8 @@ pub(crate) fn local_shadow(
 /// non-negative; a zero-length or non-finite direction has no axis, so it also yields `None`. The
 /// angles clamp into `[0, 89.9]` degrees with the inner never past the outer, so the cosines stay
 /// positive and ordered for a Rust-built value that skipped validation (`L1272`). A casting light
-/// carries its shadow tunables ([`local_shadow`]).
-fn spot_light_data(light: &SpotLight, position: Vec3) -> Option<SpotLightData> {
+/// carries its shadow tunables ([`local_shadow`]); `dynamic` is the entity's `GiDynamic` mark.
+fn spot_light_data(light: &SpotLight, position: Vec3, dynamic: bool) -> Option<SpotLightData> {
     let clamped =
         ludion_renderer::light_model::local_light(light.color, light.intensity, light.range)?;
     let direction = Vec3::from(light.direction).try_normalize()?;
@@ -3454,6 +3454,7 @@ fn spot_light_data(light: &SpotLight, position: Vec3) -> Option<SpotLightData> {
         range: clamped.range,
         cos_inner,
         cos_outer,
+        dynamic,
         shadow: local_shadow(
             light.cast_shadows,
             light.shadow_bias,
@@ -4616,7 +4617,7 @@ pub(crate) fn place_with<'w>(
         }
 
         if let Some(light) = cols.spot_light.get(id)
-            && let Some(data) = spot_light_data(light, translation)
+            && let Some(data) = spot_light_data(light, translation, dynamic)
         {
             placed.spot_lights.push((id, data));
         }
@@ -9749,7 +9750,7 @@ mod tests {
             ..SpotLight::default()
         };
         let p = |l: &PointLight| point_light_data(l, Vec3::ZERO, false).unwrap().scatter;
-        let s = |l: &SpotLight| spot_light_data(l, Vec3::ZERO).unwrap().scatter;
+        let s = |l: &SpotLight| spot_light_data(l, Vec3::ZERO, false).unwrap().scatter;
         assert_eq!(p(&PointLight::default()), 0.0);
         assert_eq!(s(&SpotLight::default()), 0.0);
         assert_eq!(p(&point(0.75)), 0.75);
@@ -9784,8 +9785,11 @@ mod tests {
             shadow_near: 0.2,
             ..SpotLight::default()
         };
-        assert_eq!(spot_light_data(&spot, Vec3::ZERO).unwrap().shadow, want);
-        let plain = spot_light_data(&SpotLight::default(), Vec3::ZERO).unwrap();
+        assert_eq!(
+            spot_light_data(&spot, Vec3::ZERO, false).unwrap().shadow,
+            want
+        );
+        let plain = spot_light_data(&SpotLight::default(), Vec3::ZERO, false).unwrap();
         assert_eq!(plain.shadow, None);
 
         for near in [-1.0, 0.0, 10.0, 12.0, f32::NAN] {
@@ -9827,7 +9831,10 @@ mod tests {
             shadow_fade: 8.0,
             ..SpotLight::default()
         };
-        let spot = spot_light_data(&spot, Vec3::ZERO).unwrap().shadow.unwrap();
+        let spot = spot_light_data(&spot, Vec3::ZERO, false)
+            .unwrap()
+            .shadow
+            .unwrap();
         assert_eq!((spot.distance, spot.fade), (Some(30.0), 8.0));
         for bad in [0.0, -2.0, f32::NAN, f32::INFINITY] {
             let data = faded(Some(bad), 5.0);
@@ -10218,7 +10225,7 @@ mod tests {
             outer_angle: 90.0,
             ..SpotLight::default()
         };
-        let data = spot_light_data(&light, Vec3::new(1.0, 2.0, 3.0)).expect("a usable spot");
+        let data = spot_light_data(&light, Vec3::new(1.0, 2.0, 3.0), false).expect("a usable spot");
         assert_eq!(data.position, Vec3::new(1.0, 2.0, 3.0));
         assert_eq!(data.direction, Vec3::NEG_Y);
         assert!((data.cos_inner - 0.5).abs() < 1e-6, "{}", data.cos_inner);
@@ -10233,7 +10240,7 @@ mod tests {
             outer_angle: 10.0,
             ..SpotLight::default()
         };
-        let data = spot_light_data(&swapped, Vec3::ZERO).unwrap();
+        let data = spot_light_data(&swapped, Vec3::ZERO, false).unwrap();
         assert_eq!(data.cos_inner, data.cos_outer, "inner never passes outer");
 
         let negative = SpotLight {
@@ -10241,7 +10248,7 @@ mod tests {
             intensity: -2.0,
             ..SpotLight::default()
         };
-        let data = spot_light_data(&negative, Vec3::ZERO).unwrap();
+        let data = spot_light_data(&negative, Vec3::ZERO, false).unwrap();
         assert!(
             (data.color * data.intensity)
                 .to_array()
@@ -10255,7 +10262,7 @@ mod tests {
                 ..SpotLight::default()
             };
             assert!(
-                spot_light_data(&light, Vec3::ZERO).is_none(),
+                spot_light_data(&light, Vec3::ZERO, false).is_none(),
                 "{direction:?}"
             );
         }
@@ -10265,7 +10272,7 @@ mod tests {
                 ..SpotLight::default()
             };
             assert!(
-                spot_light_data(&light, Vec3::ZERO).is_none(),
+                spot_light_data(&light, Vec3::ZERO, false).is_none(),
                 "range {range}"
             );
         }

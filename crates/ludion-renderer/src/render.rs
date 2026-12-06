@@ -41,7 +41,9 @@ use crate::cull::{
 use crate::cull_stats::{CullStatsRing, CullViewCount, SampleMeta};
 use crate::exposure_readback::{MeterReading, MeterRing};
 use crate::frame_observer::{FrameObserver, FramePhase, begin_phase, end_phase};
-use crate::gi_bake::{BakeInput, GiBake, GiReadback, ResolvedGi, scaled_lattice, static_lights};
+use crate::gi_bake::{
+    BakeInput, GiBake, GiReadback, ResolvedGi, scaled_lattice, static_lights, static_spots,
+};
 use crate::gi_inject::{GiInject, GiInjectFrame, InjectInput};
 use crate::gpu_cull::{
     Chain, CullFrame, CullPipelines, CullTargets, WorldBucket, WorldCullInput, cull_view_names,
@@ -1894,6 +1896,7 @@ impl Renderer {
         let gi = &scaled_lattice(gi, self.quality_params.gi_probe_scale);
         let rays = self.quality_params.gi_rays;
         let lights = static_lights(&scene.lights);
+        let spots = static_spots(&scene.spot_lights);
         let mut readback = self.gi_bake.resolve_and_read(
             &self.gpu,
             &BakeInput {
@@ -1902,6 +1905,7 @@ impl Renderer {
                 albedo: &voxel.albedo,
                 occupancy: &voxel.emissive_occupancy,
                 lights: &lights,
+                spots: &spots,
                 sun: scene.sun.as_ref(),
                 rays,
             },
@@ -1920,6 +1924,7 @@ impl Renderer {
                     albedo: &voxel.albedo,
                     occupancy: &voxel.emissive_occupancy,
                     lights: &lights,
+                    spots: &spots,
                     sun: scene.sun.as_ref(),
                     rays,
                 }),
@@ -1935,6 +1940,7 @@ impl Renderer {
                     albedo: &voxel.albedo,
                     hits,
                     lights: &scene.lights,
+                    spots: &scene.spot_lights,
                     rays: resolved.rays,
                 },
             )?;
@@ -2326,9 +2332,12 @@ impl Renderer {
                 // unmarked moved mesh re-voxelizes, while a marked one costs nothing. Built only for a scene
                 // that resolved a `GiData`, so a scene with no `GiVolume` pays neither the walk nor the
                 // allocation.
-                let bake_lights = match scene.gi {
-                    Some(_) => static_lights(&scene.lights),
-                    None => Vec::new(),
+                let (bake_lights, bake_spots) = match scene.gi {
+                    Some(_) => (
+                        static_lights(&scene.lights),
+                        static_spots(&scene.spot_lights),
+                    ),
+                    None => (Vec::new(), Vec::new()),
                 };
                 // The lattice this machine bakes: the scene's own at `full`, re-laid at a coarser probe
                 // spacing below it. Resolved once here, so the bake, the injection and the chain the graph
@@ -2344,6 +2353,7 @@ impl Renderer {
                         albedo: &voxel.albedo,
                         occupancy: &voxel.emissive_occupancy,
                         lights: &bake_lights,
+                        spots: &bake_spots,
                         sun: scene.sun.as_ref(),
                         rays: self.quality_params.gi_rays,
                     }),
@@ -2377,6 +2387,7 @@ impl Renderer {
                     albedo: &voxel.albedo,
                     hits,
                     lights: &scene.lights,
+                    spots: &scene.spot_lights,
                     // The count the bake behind `hits` actually traced, handed over rather than
                     // re-read: a replay that divides by anything else recovers directions the march
                     // never took.

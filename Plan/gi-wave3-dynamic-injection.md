@@ -17,6 +17,9 @@
 > checklist passed in full: check.mjs green (vitest's 6 statue-gemma reds the recorded baseline),
 > exactly two golden events (`gi-interior` re-bless SSIM 0.9511 + `gi-inject-stress` first bless),
 > no replay re-record, wire surface 27, zero new L-codes.
+> **Amendment (2026-12-06):** a `GiDynamic` `SpotLight` is injected like a marked point (points
+> first, then spots) and kept out of the bake and its key; its cone is the shared `spot_factor`, no
+> shadow rays (a spot's `shadow` gates nothing in GI). Asked for by an external game.
 > Expands `Plan/global-illumination.md` §9/§9.10's W3′ outline
 > against the code as W2 left it (`Plan/gi-wave2-emissive-bounce.md`'s Status is the predecessor's
 > outcome record, and its shape is this document's template). It resolves the §9.11 leanings the
@@ -716,7 +719,7 @@ The sheet gains one block beside VISIBILITY, BENT NORMAL, and BOUNCE:
   draws a black block: `not injected (quality: gi_dynamic off)` / `(no GiDynamic lights)` /
   `(bounce: 0.0)` / `(no GiVolume)` — the reason is the single most likely question an agent brings
   to the sheet.
-- The sheet header gains the split census: `lights: N baked + M injected`, and the bake-cache
+- The sheet header gains the split census: `lights: N point + M spot baked + K injected`, and the bake-cache
   status line — the one-glance answer to "is something thrashing the bake," the diagnosis §3.1
   promises for a forgotten marker.
 
@@ -785,7 +788,7 @@ restated — integration binaries share no module); it joins **both** GPU keep-i
     claim, explicitly not cross-platform.
 11. **`--dump-gi` shows the term and the census.** DYNAMIC block bright near the marked light;
     `not injected (…)` with the correct reason on each of the three absent cases; the
-    `N baked + M injected` line correct on a mixed scene.
+    `N point + M spot baked + K injected` line correct on a mixed scene.
 12. **Quality plumbing round-trips.** Renderer presets (`LOW` false, others true); the `[effects]`
     TOML spelling accepted and an unknown key still refused (their `deny_unknown_fields` gate,
     exercised not duplicated); the descriptor carries the field (or the same-commit rule fires —

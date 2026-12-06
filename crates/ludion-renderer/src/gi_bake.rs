@@ -77,9 +77,12 @@ use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
 use ludion_render_graph::{Gpu, engine_limits};
 
+use crate::cluster::packed_spot;
 use crate::compute_shader::ComputeShader;
 use crate::gi_bin::{BinBuild, build_bin};
-use crate::scene::{GiData, MAX_GI_TEXTURE_AXIS, PointLightData, SunData, WorldVoxelGrid};
+use crate::scene::{
+    GiData, MAX_GI_TEXTURE_AXIS, PointLightData, SpotLightData, SunData, WorldVoxelGrid,
+};
 use crate::shader_gen::{self, GiBakeParams, Light};
 
 /// The probe volume's format — HDR, storage-writable, and filterable without the
@@ -199,6 +202,10 @@ pub(crate) struct BakeInput<'a> {
     /// rather than passing `scene.lights`: a marked light is injected per frame, so letting one
     /// reach here would both double-count it and put its per-frame motion in the cache key.
     pub lights: &'a [PointLightData],
+    /// The **static** spots, in `ludion-engine`'s extract order, filtered by the caller with
+    /// [`static_spots`] exactly as [`lights`](Self::lights) is with [`static_lights`]. The bake
+    /// appends them after the points in its light array, and so in its float summation order.
+    pub spots: &'a [SpotLightData],
     /// The scene's single directional sun, or `None`. Only its direction and premultiplied colour
     /// are read; the shadow map's `light_space`/`bias` are the render pass's business.
     pub sun: Option<&'a SunData>,
@@ -414,7 +421,7 @@ impl GiBake {
     /// signal (`Plan/gi-wave3-dynamic-injection.md` §3.1, §10).
     fn bake_or_cached(&self, gpu: &Gpu, input: &BakeInput<'_>) -> (Baked, bool) {
         let (grid_hash, spacing_bits) = (input.grid.hash, input.gi.probe_spacing.to_bits());
-        let signature = lights_signature(input.lights, input.sun);
+        let signature = lights_signature(input.lights, input.spots, input.sun);
         let bounce_enabled = input.gi.bounce > 0.0;
         // Structural inputs change what a bake *is* (its lattice, its ray set, whether it carries
         // bounce and a hit cache), so no hold may serve across them: `gi_inject` schedules from the
@@ -557,7 +564,12 @@ impl GiBake {
 
         // The light array the shader sums, premultiplied into `mesh.wgsl`'s own `Light` — the same
         // convention, so the bounce is consistent with the light the player sees.
-        let mut lights: Vec<Light> = input.lights.iter().map(premultiplied).collect();
+        let mut lights: Vec<Light> = input
+            .lights
+            .iter()
+            .map(premultiplied)
+            .chain(input.spots.iter().map(packed_spot))
+            .collect();
         let light_count = lights.len() as u32;
 
         // The world-space bin over exactly that array, built before the padding below so a bin index
@@ -803,7 +815,7 @@ impl GiBake {
 
 /// One [`PointLightData`] in `mesh.wgsl`'s premultiplied `Light` convention: `color * intensity` is
 /// the diffuse response at `ndl = 1`, the range rides in `position.w`, and `axis` is the point-light
-/// encoding (spots never reach GI).
+/// encoding.
 ///
 /// Shared with `gi_inject.rs`, which premultiplies the *dynamic* subset the same way: the two halves
 /// of one bounce term must agree on what a light is down to the bit, and a second copy of this
@@ -823,15 +835,23 @@ pub(crate) fn premultiplied(light: &PointLightData) -> Light {
 }
 
 /// The bake's `O(lights)` cache-key term: an XXH3 over the sun's presence, direction and colour,
-/// then every light's premultiplied `Light` bytes in the pinned extract order.
+/// then every point's premultiplied `Light` bytes in the pinned extract order, then every spot's
+/// packed `Light` bytes — its position, direction, cone, colour and range. Both arrive already
+/// filtered to the static set ([`BakeInput`]); a spot's `scatter` and `shadow` are not read by the
+/// bake and so not hashed. With no spots the bytes are a point-only set's exactly.
 ///
 /// **The premultiplied form, not the authored one**, is what is hashed, because it is exactly what
 /// the bake reads: two lights whose `color`/`intensity` differ but whose product is equal produce
 /// the same volume, and the key says so rather than re-baking. Symmetrically, the sun's
 /// `light_space` and `bias` are *excluded* — they are camera-fitted and change every frame the
 /// camera moves, and the bake never reads either.
-fn lights_signature(lights: &[PointLightData], sun: Option<&SunData>) -> u64 {
-    let mut bytes = Vec::with_capacity(1 + 24 + lights.len() * std::mem::size_of::<Light>());
+fn lights_signature(
+    lights: &[PointLightData],
+    spots: &[SpotLightData],
+    sun: Option<&SunData>,
+) -> u64 {
+    let mut bytes =
+        Vec::with_capacity(1 + 24 + (lights.len() + spots.len()) * std::mem::size_of::<Light>());
     match sun {
         None => bytes.push(0u8),
         Some(sun) => {
@@ -850,6 +870,9 @@ fn lights_signature(lights: &[PointLightData], sun: Option<&SunData>) -> u64 {
     }
     for light in lights {
         bytes.extend_from_slice(bytemuck::bytes_of(&premultiplied(light)));
+    }
+    for spot in spots {
+        bytes.extend_from_slice(bytemuck::bytes_of(&packed_spot(spot)));
     }
     ludion_assets::content_hash(&bytes)
 }
@@ -964,6 +987,12 @@ pub(crate) fn static_lights(lights: &[PointLightData]) -> Vec<PointLightData> {
         .filter(|light| !light.dynamic)
         .copied()
         .collect()
+}
+
+/// The spot half of [`static_lights`]: every spot whose entity carries no `GiDynamic` marker, in
+/// extract order. Callers building a [`BakeInput`] apply it, for the same reason.
+pub(crate) fn static_spots(spots: &[SpotLightData]) -> Vec<SpotLightData> {
+    spots.iter().filter(|spot| !spot.dynamic).copied().collect()
 }
 
 /// A 1×1×1 volume bound on frames that baked nothing — valid to bind, never sampled (the flag is
@@ -1306,6 +1335,30 @@ mod tests {
         }
     }
 
+    /// A spot light in the shape `extract` hands the renderer, its cone given as half-angles in
+    /// degrees.
+    fn spot_light(
+        position: Vec3,
+        direction: Vec3,
+        color: Vec3,
+        range: f32,
+        inner_deg: f32,
+        outer_deg: f32,
+    ) -> SpotLightData {
+        SpotLightData {
+            position,
+            direction,
+            color,
+            intensity: 1.0,
+            range,
+            cos_inner: inner_deg.to_radians().cos(),
+            cos_outer: outer_deg.to_radians().cos(),
+            dynamic: false,
+            shadow: None,
+            scatter: 0.0,
+        }
+    }
+
     /// Bakes `grid` at `probe_spacing` and [`FULL_RAYS`], reading the visibility volume back — the
     /// whole path a caller of [`GiBake::resolve`] drives, minus the frame around it. Lightless and
     /// sunless, so the visibility assertions measure only the march.
@@ -1328,6 +1381,7 @@ mod tests {
                 albedo: &voxel.albedo,
                 occupancy: &voxel.emissive_occupancy,
                 lights: &[],
+                spots: &[],
                 sun: None,
                 rays: FULL_RAYS,
             }),
@@ -1599,6 +1653,7 @@ mod tests {
                     albedo: &voxel.albedo,
                     occupancy: &voxel.emissive_occupancy,
                     lights: &[],
+                    spots: &[],
                     sun: None,
                     rays: FULL_RAYS,
                 }),
@@ -1653,6 +1708,7 @@ mod tests {
                     albedo: &voxel.albedo,
                     occupancy: &voxel.emissive_occupancy,
                     lights: &[],
+                    spots: &[],
                     sun: None,
                     rays,
                 }),
@@ -1710,6 +1766,7 @@ mod tests {
                 albedo: &voxel.albedo,
                 occupancy: &voxel.emissive_occupancy,
                 lights: &[],
+                spots: &[],
                 sun: None,
                 rays: FULL_RAYS,
             }),
@@ -1758,6 +1815,7 @@ mod tests {
             albedo: &voxel.albedo,
             occupancy: &voxel.emissive_occupancy,
             lights: &[],
+            spots: &[],
             sun: None,
             rays: FULL_RAYS,
         };
@@ -1805,6 +1863,7 @@ mod tests {
                     albedo: &voxel.albedo,
                     occupancy: &voxel.emissive_occupancy,
                     lights: &[],
+                    spots: &[],
                     sun: None,
                     rays: FULL_RAYS,
                 },
@@ -1848,6 +1907,7 @@ mod tests {
                     albedo: &voxel.albedo,
                     occupancy: &voxel.emissive_occupancy,
                     lights,
+                    spots: &[],
                     sun,
                     rays: FULL_RAYS,
                 }),
@@ -1928,6 +1988,7 @@ mod tests {
                     albedo: &voxel.albedo,
                     occupancy: &voxel.emissive_occupancy,
                     lights: &[],
+                    spots: &[],
                     sun,
                     rays: FULL_RAYS,
                 }),
@@ -2141,6 +2202,7 @@ mod tests {
                     albedo: &voxel.albedo,
                     occupancy: &voxel.emissive_occupancy,
                     lights: &lights,
+                    spots: &[],
                     sun: None,
                     rays: FULL_RAYS,
                 }),
@@ -2255,6 +2317,7 @@ mod tests {
                     albedo: &voxel.albedo,
                     occupancy: &voxel.emissive_occupancy,
                     lights: &lights,
+                    spots: &[],
                     sun: None,
                     rays: FULL_RAYS,
                 }),
@@ -2320,6 +2383,7 @@ mod tests {
                     albedo: &voxel.albedo,
                     occupancy: &voxel.emissive_occupancy,
                     lights,
+                    spots: &[],
                     sun: None,
                     rays: FULL_RAYS,
                 }),
@@ -2379,6 +2443,7 @@ mod tests {
                     albedo: &voxel.albedo,
                     occupancy: &voxel.emissive_occupancy,
                     lights: &statics,
+                    spots: &[],
                     sun: None,
                     rays: FULL_RAYS,
                 }),
@@ -2440,6 +2505,7 @@ mod tests {
                     albedo: &voxel.albedo,
                     occupancy: &voxel.emissive_occupancy,
                     lights,
+                    spots: &[],
                     sun: None,
                     rays: FULL_RAYS,
                 }),
@@ -2510,6 +2576,7 @@ mod tests {
                 albedo: &voxel.albedo,
                 occupancy: &voxel.emissive_occupancy,
                 lights: &[],
+                spots: &[],
                 sun: None,
                 rays: FULL_RAYS,
             }),
@@ -2545,6 +2612,7 @@ mod tests {
                     albedo: &voxel.albedo,
                     occupancy: &voxel.emissive_occupancy,
                     lights,
+                    spots: &[],
                     sun: None,
                     rays,
                 }),
@@ -2620,6 +2688,7 @@ mod tests {
                     albedo: &voxel.albedo,
                     occupancy: &voxel.emissive_occupancy,
                     lights: &[],
+                    spots: &[],
                     sun: None,
                     rays: FULL_RAYS,
                 }),
@@ -2699,5 +2768,118 @@ mod tests {
         drop(mapped);
         staging.unmap();
         out
+    }
+
+    /// `gi_bake.wgsl` and `gi_inject.wgsl` cannot compose `snippets/lights.wgsl` (it declares
+    /// group 1 bindings), so each keeps a copy of the cone pair; this pins both copies to the
+    /// snippet byte for byte.
+    #[test]
+    fn the_gi_shaders_carry_the_lights_snippets_spot_cone_verbatim() {
+        let snippet = include_str!("shaders/snippets/lights.wgsl");
+        let shaders = [
+            ("gi_bake.wgsl", include_str!("shaders/gi_bake.wgsl")),
+            ("gi_inject.wgsl", include_str!("shaders/gi_inject.wgsl")),
+        ];
+        for name in ["fn spot_cone(", "fn spot_factor("] {
+            let start = snippet
+                .find(name)
+                .expect("the snippet defines the function");
+            let len = snippet[start..].find("\n}\n").expect("the function ends") + 3;
+            let body = &snippet[start..start + len];
+            for (file, source) in shaders {
+                assert!(
+                    source.contains(body),
+                    "{file}'s `{name}` no longer matches snippets/lights.wgsl's verbatim; the copy \
+                     exists because {file} cannot compose lights.wgsl, so edit both together"
+                );
+            }
+        }
+    }
+
+    /// A marked spot is injected, not baked: through [`static_spots`], wherever it sits, aims or
+    /// opens, the cache key is the key of the same set without it, and unmarking it re-keys the bake.
+    #[test]
+    fn a_marked_spot_never_reaches_the_lights_signature() {
+        let points = [point_light(Vec3::new(1.0, 2.0, 3.0), Vec3::ONE, 2.0, 6.0)];
+        let mut spot = spot_light(
+            Vec3::new(0.0, 4.0, 0.0),
+            Vec3::NEG_Y,
+            Vec3::ONE,
+            8.0,
+            15.0,
+            30.0,
+        );
+        spot.dynamic = true;
+        let no_spot = lights_signature(&points, &[], None);
+        assert_eq!(
+            lights_signature(&points, &static_spots(&[spot]), None),
+            no_spot
+        );
+        for edit in [
+            |s: &mut SpotLightData| s.position.x += 1.0,
+            |s: &mut SpotLightData| s.direction = Vec3::X,
+            |s: &mut SpotLightData| s.cos_outer = 0.5,
+            |s: &mut SpotLightData| s.cos_inner = 0.95,
+        ] {
+            let mut moved = spot;
+            edit(&mut moved);
+            assert_eq!(
+                lights_signature(&points, &static_spots(&[moved]), None),
+                no_spot,
+                "a marked spot's motion must not re-key the bake"
+            );
+        }
+        let unmarked = SpotLightData {
+            dynamic: false,
+            ..spot
+        };
+        assert_ne!(
+            lights_signature(&points, &static_spots(&[unmarked]), None),
+            no_spot,
+            "unmarking the spot puts it in the bake and its key"
+        );
+    }
+
+    /// The cache key reads every spot field the bake reads — aim, place, both cone cosines — and a
+    /// spot-free set hashes exactly as before spots joined the key.
+    #[test]
+    fn the_lights_signature_reads_a_spots_aim_cone_and_place() {
+        let points = [point_light(Vec3::new(1.0, 2.0, 3.0), Vec3::ONE, 2.0, 6.0)];
+        let spot = spot_light(
+            Vec3::new(0.0, 4.0, 0.0),
+            Vec3::NEG_Y,
+            Vec3::ONE,
+            8.0,
+            15.0,
+            30.0,
+        );
+        let base = lights_signature(&points, &[spot], None);
+
+        assert_eq!(
+            base,
+            lights_signature(&points, &[spot], None),
+            "an unchanged spot keeps its key"
+        );
+        let changed = |edit: fn(&mut SpotLightData), what: &str| {
+            let mut moved = spot;
+            edit(&mut moved);
+            assert_ne!(
+                base,
+                lights_signature(&points, &[moved], None),
+                "a spot whose {what} changed must re-key the bake"
+            );
+        };
+        changed(|s| s.direction = Vec3::X, "aim");
+        changed(|s| s.position.x += 1.0, "position");
+        changed(|s| s.cos_outer = 0.5, "outer cone");
+        changed(|s| s.cos_inner = 0.95, "inner cone");
+
+        let point_only = lights_signature(&points, &[], None);
+        assert_ne!(base, point_only, "adding a spot must re-key the bake");
+        assert_eq!(
+            point_only,
+            lights_signature(&points, &[], None),
+            "a point-only key is stable"
+        );
     }
 }

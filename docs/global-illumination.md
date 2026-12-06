@@ -14,7 +14,10 @@ built. The sky it multiplies against is `ludion docs environment`; the surfaces 
 `GiVolume` voxelizes the scene's own placed geometry (load-time work, cached) and bakes a coarse
 probe lattice over it: how much of the sky each probe can see, roughly which direction the
 remaining light comes from, and — when `bounce` is authored above `0` — how much light the scene's
-own emissive surfaces, static point lights and sun send back into the volume after one bounce.
+own emissive surfaces, static point and spot lights and sun send back into the volume after one
+bounce. A `SpotLight` bounces only inside its cone — baked when unmarked, injected when marked
+`GiDynamic` — with no shadow rays: its `shadow` gates nothing in GI, the grid's occupancy is the
+occlusion.
 `mesh.wgsl` multiplies its ambient/IBL term by the reconstructed sky-visibility value, then **adds**
 the reconstructed bounce term on top. **Indirect only, at every setting** — direct light (the sun,
 point lights) and emissive surfaces read exactly as they would with no `GiVolume` in the scene;
@@ -55,8 +58,8 @@ themselves are not sampled.
    NORMAL + BOUNCE + DYNAMIC slice sheets. Interior probes should read dark, doorway probes bright;
    BOUNCE should glow near an emitter and stay dark past a partition, DYNAMIC near a marked light.
    An absent term SAYS why ("not baked", "not injected (no GiDynamic lights)") rather than drawing
-   black; the header's `lights: N baked + M injected` census and bake-cache line show a thrashing
-   bake at a glance.
+   black; the header's `lights: N point + M spot baked + K injected` census and bake-cache line
+   show a thrashing bake at a glance.
 4. `ludion render --scene your.yaml --out frame.png` — the real image; bless it as a golden once it
    reads right (`ludion docs verify-loop`).
 
@@ -80,13 +83,13 @@ thickness, prop scale), not a property of the geometry.
 
 **`GiDynamic`: the marker for what moves.** A separate, field-less component — authored
 `GiDynamic: {}` on the entity carrying the moving light or mesh, not a `GiVolume` field. A marked
-`PointLight` is injected fresh every frame instead of baked (still gated by `bounce`, see Rules); a
-marked `Mesh` neither occludes the probe rays nor deposits albedo/emissive into the voxelization.
-Absent is today's behaviour exactly. **Mark every entity a system moves, recolours, or
-reintensifies** — an unmarked one still renders correctly, but every such change invalidates the
-load-time bake or voxelization, which rebuilds in full on the next frame. The failure is not a bad
-pixel, it is a frame-time cliff with nothing visibly broken on screen: watch for it in `ludion
-profile` (`ludion docs running`), not in the rendered image.
+`PointLight` or `SpotLight` is injected fresh every frame instead of baked (still gated by
+`bounce`, see Rules); a marked `Mesh` neither occludes the probe rays nor deposits
+albedo/emissive into the voxelization. Absent is today's behaviour exactly. **Mark every entity a
+system moves, recolours, or reintensifies** — an unmarked one still renders correctly, but every
+such change invalidates the load-time bake or voxelization, which rebuilds in full on the next
+frame. The failure is not a bad pixel, it is a frame-time cliff with nothing visibly broken on
+screen: watch for it in `ludion profile` (`ludion docs running`), not in the rendered image.
 
 **Calibration** (`gi-interior`'s values, chosen off sweep sheets, not by taste):
 

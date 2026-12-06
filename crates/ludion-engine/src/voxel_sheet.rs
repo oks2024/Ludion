@@ -46,8 +46,8 @@
 //! drawing an indistinguishable-from-dark black block; the DYNAMIC block does the same when the scene
 //! schedules no injection, and **states which of the three content reasons it is** — no `GiVolume`,
 //! `bounce: 0.0`, or no `GiDynamic`-marked light — never a bare "off". Above the blocks, a header
-//! strip carries the split census (`lights: N baked + M injected`) and the static bake's own
-//! cache-hit status — the one-glance "is something thrashing the bake" answer
+//! strip carries the split census (`lights: N point + M spot baked + K injected`) and the static
+//! bake's own cache-hit status — the one-glance "is something thrashing the bake" answer
 //! (`Plan/gi-wave3-dynamic-injection.md` §3.1). Unlike [`render_voxel_sheet`] it does need a GPU
 //! adapter: the probe volume exists only as a baked GPU texture (`ludion-renderer`'s `gi_bake.rs`),
 //! so dumping it means baking (or hitting the renderer's own cache) and reading the result back --
@@ -153,10 +153,12 @@ pub struct GiSheetOutcome {
     /// How many of the scene's lights are **static** — unmarked, feeding the baked bounce and
     /// re-baking whenever a system moves one — versus **injected**: carrying the `GiDynamic` marker,
     /// gathered per frame, free to move (`Plan/gi-wave3-dynamic-injection.md` §3, §10's split
-    /// census). `lights_baked + lights_injected` is the scene's whole light count.
-    pub lights_baked: usize,
-    /// How many of the scene's lights are `GiDynamic`-marked (injected). See
-    /// [`lights_baked`](GiSheetOutcome::lights_baked).
+    /// census). `points_baked + spots_baked + lights_injected` is the scene's whole light count.
+    pub points_baked: usize,
+    /// How many spot lights feed the baked bounce — the unmarked ones.
+    pub spots_baked: usize,
+    /// How many of the scene's point and spot lights are `GiDynamic`-marked (injected). See
+    /// [`points_baked`](GiSheetOutcome::points_baked).
     pub lights_injected: usize,
     /// Whether this dump's own static bake was a cache hit (`true`) or paid for a fresh bake
     /// (`false`) — [`GiReadback::bake_cached`] verbatim, the "is something thrashing the bake"
@@ -221,12 +223,19 @@ pub fn render_gi_sheet(
         .map_err(|d| vec![d])?
         .ok_or_else(|| vec![no_gi_volume(path)])?;
 
-    let lights_injected = render_scene
+    let points_injected = render_scene
         .lights
         .iter()
         .filter(|light| light.dynamic)
         .count();
-    let lights_baked = render_scene.lights.len() - lights_injected;
+    let spots_injected = render_scene
+        .spot_lights
+        .iter()
+        .filter(|spot| spot.dynamic)
+        .count();
+    let points_baked = render_scene.lights.len() - points_injected;
+    let spots_baked = render_scene.spot_lights.len() - spots_injected;
+    let lights_injected = points_injected + spots_injected;
     let dynamic_absent = readback
         .dynamic
         .is_none()
@@ -236,14 +245,16 @@ pub fn render_gi_sheet(
         image: build_gi_sheet(
             gi.count,
             &readback,
-            lights_baked,
+            points_baked,
+            spots_baked,
             lights_injected,
             readback.bake_cached,
             dynamic_absent,
         ),
         count: gi.count,
         bounce_baked: readback.bounce.is_some(),
-        lights_baked,
+        points_baked,
+        spots_baked,
         lights_injected,
         bake_cached: readback.bake_cached,
         dynamic_absent,
@@ -395,8 +406,8 @@ pub(crate) const BLOCK_GAP: u32 = 24;
 /// Header strip above each block, carrying its name.
 pub(crate) const BLOCK_TITLE_H: u32 = 28;
 /// The GI sheet's own header strip, above every block: two lines at [`HEADER_SCALE`] — the split
-/// census (`lights: N baked + M injected`) and the static bake's cache status
-/// (`Plan/gi-wave3-dynamic-injection.md` §10). [`build_sheet`]'s voxel dump has no equivalent
+/// census (`lights: N point + M spot baked + K injected`, wrapped across both) and the static
+/// bake's cache status (`Plan/gi-wave3-dynamic-injection.md` §10). [`build_sheet`]'s voxel dump has no equivalent
 /// (there is no bake to report a cache status for), so this is [`build_gi_sheet`]'s alone.
 pub(crate) const SHEET_HEADER_H: u32 = 40;
 /// Glyph pixel scale for the GI sheet's header lines — matches [`LABEL_SCALE`], since both are
@@ -537,6 +548,24 @@ fn build_sheet(grid: &WorldVoxelGrid) -> RenderedImage {
     }
 }
 
+/// The two header lines: the baked census, then the injected count with the bake's cache status. The
+/// census is split across both so each line fits the narrowest sheet: four one-tile blocks (a
+/// lattice one layer tall) of [`MIN_TILE_PX`] plus borders, and the gaps between them.
+fn header_lines(
+    points_baked: usize,
+    spots_baked: usize,
+    lights_injected: usize,
+    bake_cached: bool,
+) -> [String; 2] {
+    [
+        format!("LIGHTS: {points_baked} POINT + {spots_baked} SPOT BAKED"),
+        format!(
+            "{lights_injected} INJECTED   BAKE: {}",
+            if bake_cached { "HIT" } else { "MISS" }
+        ),
+    ]
+}
+
 /// Builds the stitched GI slice sheet for a `count`-shaped probe lattice — the pure function
 /// [`render_gi_sheet`] wraps with scene I/O and the GPU bake/readback. `readback.visibility`,
 /// `readback.bounce` and `readback.dynamic` are flat-indexed `x + count.x·(y + count.y·z)`,
@@ -544,8 +573,8 @@ fn build_sheet(grid: &WorldVoxelGrid) -> RenderedImage {
 /// [`build_sheet`]'s layout arithmetic and pixel-writing helpers; only the per-cell colors, the four
 /// block labels, and the header strip differ.
 ///
-/// `lights_baked`/`lights_injected`/`bake_cached` are [`render_gi_sheet`]'s own census and
-/// [`GiReadback::bake_cached`], stamped into the header rather than recomputed here — this function
+/// `points_baked`/`spots_baked`/`lights_injected`/`bake_cached` are [`render_gi_sheet`]'s own
+/// census and [`GiReadback::bake_cached`], stamped into the header rather than recomputed here — this function
 /// draws what it is told, so a unit test can hand it a made-up census with no scene or GPU involved.
 /// `dynamic_absent` is [`dynamic_absent_reason`]'s output when `readback.dynamic` is `None`, `None`
 /// otherwise; passed in rather than recomputed because this function has no `GiData` to derive it
@@ -554,7 +583,8 @@ fn build_sheet(grid: &WorldVoxelGrid) -> RenderedImage {
 fn build_gi_sheet(
     count: [u32; 3],
     readback: &GiReadback,
-    lights_baked: usize,
+    points_baked: usize,
+    spots_baked: usize,
     lights_injected: usize,
     bake_cached: bool,
     dynamic_absent: Option<&str>,
@@ -578,13 +608,14 @@ fn build_gi_sheet(
     // The sheet-wide header: the split census and the static bake's cache status, stamped once above
     // every block — the "is something thrashing the bake" answer a forgotten `GiDynamic` marker
     // needs (`Plan/gi-wave3-dynamic-injection.md` §3.1, §10).
+    let [census, status] = header_lines(points_baked, spots_baked, lights_injected, bake_cached);
     stamp_text(
         &mut rgba,
         width,
         height,
         LABEL_MARGIN,
         LABEL_MARGIN,
-        &format!("LIGHTS: {lights_baked} BAKED + {lights_injected} INJECTED"),
+        &census,
         HEADER_SCALE,
         [255, 255, 255, 255],
     );
@@ -594,7 +625,7 @@ fn build_gi_sheet(
         height,
         LABEL_MARGIN,
         LABEL_MARGIN + 8 * HEADER_SCALE + 4,
-        &format!("BAKE: {}", if bake_cached { "HIT" } else { "MISS" }),
+        &status,
         HEADER_SCALE,
         [200, 200, 208, 255],
     );
@@ -1102,5 +1133,23 @@ mod tests {
             dynamic_absent_reason(Some(&gi_data(1.0)), false),
             "no GiDynamic lights"
         );
+    }
+
+    const MIN_SHEET_WIDTH: u32 = 4 * (MIN_TILE_PX + 2) + 3 * BLOCK_GAP;
+
+    /// The header lines fit the narrowest sheet — a clipped census would hide the injected count —
+    /// and still name point, spot and injected.
+    #[test]
+    fn the_gi_header_lines_fit_the_narrowest_sheet() {
+        let [census, status] = header_lines(99, 99, 99, false);
+        assert_eq!(census, "LIGHTS: 99 POINT + 99 SPOT BAKED");
+        assert_eq!(status, "99 INJECTED   BAKE: MISS");
+        for line in [&census, &status] {
+            let ink = LABEL_MARGIN + line.len() as u32 * ludion_font::LABEL_PITCH * HEADER_SCALE;
+            assert!(
+                ink <= MIN_SHEET_WIDTH,
+                "{line:?} needs {ink}px of {MIN_SHEET_WIDTH}"
+            );
+        }
     }
 }

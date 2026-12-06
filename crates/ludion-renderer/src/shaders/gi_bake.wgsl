@@ -57,9 +57,9 @@ struct GiBakeParams {
 
 // `snippets/lights.wgsl`'s `Light`, declared here because `lights.wgsl` also declares its group 1
 // bindings, so it cannot be composed into this shader: xyz = world position, w = range;
-// rgb = color * intensity (premultiplied), w = 0; axis = (0, 0, 0, -2), the point-light encoding
-// (spots never reach GI). Bindgen unifies it with that snippet's `Light`, so the two layouts cannot
-// drift.
+// rgb = color * intensity (premultiplied), w = a spot's cos_inner; axis = (0, 0, 0, -2) for a point,
+// (direction, cos_outer) for a spot. Bindgen unifies it with that snippet's `Light`, so the two
+// layouts cannot drift.
 struct Light {
     position: vec4<f32>,
     color: vec4<f32>,
@@ -256,14 +256,44 @@ fn sun_shadow(cell: vec3<i32>, n: vec3<f32>, extent: vec3<i32>) -> f32 {
     return select(1.0, 0.0, h.hit);
 }
 
+// A verbatim copy of `snippets/lights.wgsl`'s pair, pinned by a drift test in `gi_bake.rs`.
+// A spot's cone factor for the surface-to-light unit vector `l`: 1 inside the inner cone, a Hermite
+// ramp between, and an exact 0.0 at or outside the outer cone (which is what keeps a conservatively
+// over-filed spot a `+0.0`). Written out rather than `smoothstep` so a hard edge
+// (`cos_inner == cos_outer`) never divides by zero, and a NaN `l` yields 0.
+fn spot_cone(light: Light, l: vec3<f32>) -> f32 {
+    let cos_angle = dot(-l, light.axis.xyz);
+    let cos_outer = light.axis.w;
+    let cos_inner = light.color.w;
+    if (!(cos_angle > cos_outer)) {
+        return 0.0;
+    }
+    if (cos_angle >= cos_inner) {
+        return 1.0;
+    }
+    let t = (cos_angle - cos_outer) / (cos_inner - cos_outer);
+    return t * t * (3.0 - 2.0 * t);
+}
+
+// The factor both lit loops multiply into a light's colour **first**: an exact 1.0 for a point light
+// (`axis.w < -1.5`), so `color * 1.0` is bit-identical and every later product, rounding and
+// contraction is the point-only shader's; a spot's cone factor otherwise.
+fn spot_factor(light: Light, l: vec3<f32>) -> f32 {
+    if (light.axis.w < -1.5) {
+        return 1.0;
+    }
+    return spot_cone(light, l);
+}
+
 // Direct light arriving at `cell`'s `n`-facing surface, in `mesh.wgsl`'s own premultiplied
 // convention: `light.color` IS the diffuse response at `ndl = 1`, ranged by `atten^2`. The bounce is
 // then consistent with the light the player sees.
 //
-// No shadow rays for point lights: the grid's own occupancy provides the occlusion coarsely, which
-// is the right amount for an indirect term, and the cosine test does most of the work for free — a
-// torch on the far side of a wall faces the wall's *other* normal, so `dot(n, l) <= 0` and it
-// contributes exactly zero. What survives is light leaking around a corner, which is accepted.
+// No shadow rays for points or spots (a spot's `shadow` gates nothing here): the grid's own
+// occupancy provides the occlusion coarsely, which is the right amount for an indirect term, and the
+// cosine test does most of the work for free — a torch on the far side of a wall faces the wall's
+// *other* normal, so `dot(n, l) <= 0` and it contributes exactly zero. What survives is light
+// leaking around a corner, which is accepted.
 //
 // The loop walks the *bin slice* of the cell being shaded, not every light in the buffer. That is
 // byte-identical to the flat loop it replaces, not merely equivalent: a light the bin excludes is,
@@ -284,7 +314,7 @@ fn direct_at(cell: vec3<i32>, n: vec3<f32>, extent: vec3<i32>) -> vec3<f32> {
         let atten = clamp(1.0 - dist / range, 0.0, 1.0);
         let l = to_light / max(dist, 1e-6);
         let ndl = max(dot(n, l), 0.0);
-        acc = acc + light.color.rgb * ndl * atten * atten;
+        acc = acc + light.color.rgb * spot_factor(light, l) * ndl * atten * atten;
     }
 
     if (bake_params.sun_dir.w > 0.5) {

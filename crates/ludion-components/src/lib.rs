@@ -2947,9 +2947,10 @@ impl Default for GiVolume {
     }
 }
 
-/// Marks an entity as dynamic for global illumination: this entity's `PointLight` is injected
-/// per frame instead of baked, its `Mesh` neither occludes probe rays nor deposits albedo/emissive
-/// into the voxelization, and moving it invalidates neither the voxelization nor the bake.
+/// Marks an entity as dynamic for global illumination: this entity's `PointLight` or `SpotLight` is
+/// injected per frame instead of baked, its `Mesh` neither occludes probe rays nor deposits
+/// albedo/emissive into the voxelization, and moving it invalidates neither the voxelization nor
+/// the bake.
 ///
 /// A field-less opt-in marker, authored `GiDynamic: {}`. Absent is today's behaviour exactly: every
 /// scene that authors no `GiDynamic` bakes and voxelizes as if the component did not exist.
@@ -2961,7 +2962,7 @@ impl Default for GiVolume {
 /// symptom to look for is a `profile.capture`/`--dump-gi` GI cost that never goes to zero on an
 /// otherwise-static scene, not a rendering artifact.
 ///
-/// On an entity carrying neither a `Mesh` nor a `PointLight` the marker is inert: no diagnostic,
+/// On an entity carrying no `Mesh`, `PointLight` or `SpotLight` the marker is inert: no diagnostic,
 /// the same posture as any marker whose subject is absent.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, Default, PartialEq, Eq)]
 // A zero-field struct's derived schema omits `properties` entirely rather than emitting `{}`, and

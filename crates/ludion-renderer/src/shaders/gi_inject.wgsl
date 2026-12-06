@@ -52,9 +52,9 @@ struct GiInjectParams {
 
 // `snippets/lights.wgsl`'s `Light`, declared here because `lights.wgsl` also declares its group 1
 // bindings, so it cannot be composed into this shader: xyz = world position, w = range;
-// rgb = color * intensity (premultiplied), w = 0; axis = (0, 0, 0, -2), the point-light encoding
-// (spots never reach GI). Bindgen unifies it with that snippet's `Light`, so the two layouts cannot
-// drift.
+// rgb = color * intensity (premultiplied), w = a spot's cos_inner; axis = (0, 0, 0, -2) for a point,
+// (direction, cos_outer) for a spot. Bindgen unifies it with that snippet's `Light`, so the two
+// layouts cannot drift.
 struct Light {
     position: vec4<f32>,
     color: vec4<f32>,
@@ -129,6 +129,35 @@ fn unpack_cell(word: u32, extent: vec3<u32>) -> vec3<i32> {
     );
 }
 
+// A verbatim copy of `snippets/lights.wgsl`'s pair, pinned by a drift test in `gi_bake.rs`.
+// A spot's cone factor for the surface-to-light unit vector `l`: 1 inside the inner cone, a Hermite
+// ramp between, and an exact 0.0 at or outside the outer cone (which is what keeps a conservatively
+// over-filed spot a `+0.0`). Written out rather than `smoothstep` so a hard edge
+// (`cos_inner == cos_outer`) never divides by zero, and a NaN `l` yields 0.
+fn spot_cone(light: Light, l: vec3<f32>) -> f32 {
+    let cos_angle = dot(-l, light.axis.xyz);
+    let cos_outer = light.axis.w;
+    let cos_inner = light.color.w;
+    if (!(cos_angle > cos_outer)) {
+        return 0.0;
+    }
+    if (cos_angle >= cos_inner) {
+        return 1.0;
+    }
+    let t = (cos_angle - cos_outer) / (cos_inner - cos_outer);
+    return t * t * (3.0 - 2.0 * t);
+}
+
+// The factor both lit loops multiply into a light's colour **first**: an exact 1.0 for a point light
+// (`axis.w < -1.5`), so `color * 1.0` is bit-identical and every later product, rounding and
+// contraction is the point-only shader's; a spot's cone factor otherwise.
+fn spot_factor(light: Light, l: vec3<f32>) -> f32 {
+    if (light.axis.w < -1.5) {
+        return 1.0;
+    }
+    return spot_cone(light, l);
+}
+
 // Direct light the marked lights deposit on `cell`'s `n`-facing surface, times that surface's albedo.
 //
 // The per-light arithmetic is `gi_bake.wgsl`'s `direct_at`, verbatim — premultiplied colour, the
@@ -139,8 +168,9 @@ fn unpack_cell(word: u32, extent: vec3<u32>) -> vec3<i32> {
 // exact `+0.0` from an accumulator that is a sum of non-negatives leaves every partial sum
 // bit-identical (the culled-vs-degenerate oracle is what says so).
 //
-// No shadow rays and no sun: the sun is always static, and a point light's occlusion at this scale
-// is what the cached hit already answered.
+// No shadow rays and no sun: the sun is always static, and a local light's occlusion at this scale
+// is what the cached hit already answered — for spots too (a spot's `shadow` gates nothing here).
+// The cone factor follows `a * color`, so for a point the `* 1.0` keeps every bit of its product.
 fn outgoing_at(cell: vec3<i32>, n: vec3<f32>) -> vec3<f32> {
     let world = cell_center(cell, inject_params.grid);
     let a = textureLoad(inject_albedo, cell, 0).rgb;
@@ -155,7 +185,7 @@ fn outgoing_at(cell: vec3<i32>, n: vec3<f32>) -> vec3<f32> {
         let atten = clamp(1.0 - dist / range, 0.0, 1.0);
         let l = to_light / max(dist, 1e-6);
         let ndl = max(dot(n, l), 0.0);
-        acc = acc + a * light.color.rgb * ndl * atten * atten;
+        acc = acc + a * light.color.rgb * spot_factor(light, l) * ndl * atten * atten;
     }
     return acc;
 }

@@ -25,7 +25,7 @@ use crate::cull::{Aabb, AssetBounds, instance_bounds};
 use crate::probe::{
     MAX_PROBES, PROBE_FACE_TOLERANCE_MIN, PROBE_FACE_TOLERANCE_REL, ProbeData, ProbeVolume,
 };
-use crate::scene::{MeshInstance, MeshShape, RenderCamera, RenderScene};
+use crate::scene::{MeshInstance, MeshShape, RenderCamera, RenderScene, SpotLightData};
 use crate::shader_gen::{CLUSTER_SLICES, CLUSTER_TILES_X, CLUSTER_TILES_Y, Light, LightHeader};
 
 /// `Light.axis` for a point light: `w < -1.5` is the shaders' point-light marker, which skips the
@@ -164,20 +164,7 @@ pub(crate) fn build_lights(
             axis: POINT_LIGHT_AXIS,
         }
     });
-    let spots = scene.spot_lights.iter().map(|spot| {
-        let c = spot.color * spot.intensity;
-        let a = spot.direction;
-        Light {
-            position: [
-                spot.position.x,
-                spot.position.y,
-                spot.position.z,
-                spot.range,
-            ],
-            color: [c.x, c.y, c.z, spot.cos_inner],
-            axis: [a.x, a.y, a.z, spot.cos_outer],
-        }
-    });
+    let spots = scene.spot_lights.iter().map(packed_spot);
     let mut lights: Vec<Light> = points.chain(spots).collect();
 
     let (scale, bias) = shell_ladder();
@@ -422,6 +409,23 @@ fn degenerate(count: usize) -> (Vec<[u32; 2]>, Vec<u32>, ClusterStats) {
             mean_list_len: if count == 0 { 0.0 } else { f64::from(count) },
         },
     )
+}
+
+/// One spot in the shared `Light` encoding: `color * intensity` with `cos_inner` in `color.w`, the
+/// axis with `cos_outer` in `axis.w`. The one spot packing every light buffer uses.
+pub(crate) fn packed_spot(spot: &SpotLightData) -> Light {
+    let c = spot.color * spot.intensity;
+    let a = spot.direction;
+    Light {
+        position: [
+            spot.position.x,
+            spot.position.y,
+            spot.position.z,
+            spot.range,
+        ],
+        color: [c.x, c.y, c.z, spot.cos_inner],
+        axis: [a.x, a.y, a.z, spot.cos_outer],
+    }
 }
 
 /// The cells one light's bounding sphere can reach: a point light's range sphere, or a spot's
@@ -1004,6 +1008,7 @@ mod tests {
             range,
             cos_inner: inner_deg.to_radians().cos(),
             cos_outer: outer_deg.to_radians().cos(),
+            dynamic: false,
             shadow: None,
             scatter: 0.0,
         }

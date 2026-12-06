@@ -116,8 +116,10 @@ radius `R/(2cosθ)`, widened 0.1% — and the range sphere at the apex for anyth
   `spot_factor` (an exact `1.0` for `axis.w < -1.5`) into the colour *first*, so every later
   product, rounding and FMA contraction is unchanged. Branching around the whole statement instead
   moved the `tilemap` golden on the RTX 3090 — the driver contracts the two arms differently.
-- **Spots never reach GI.** `RenderScene.lights` alone feeds the bake and injection; their `Light`
-  declarations carry the point encoding.
+- **Spots reach GI through the same `Light` encoding.** Unmarked spots are baked and
+  `GiDynamic`-marked spots are injected; in both GI light arrays the points come first, then the
+  spots. `spot_cone`/`spot_factor` in `gi_bake.wgsl` and `gi_inject.wgsl` are verbatim copies of
+  `snippets/lights.wgsl`'s, pinned by a drift test.
 - **An empty light array still uploads one element.** wgpu rejects a zero-sized binding and the
   generated `min_binding_size` is one element (naga sizes a runtime array as exactly one), so
   `build_lights` pushes a zeroed `Light` and a zero index. Every cell's count is 0, so the shader

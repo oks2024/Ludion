@@ -516,6 +516,7 @@ mod tests {
             range,
             cos_inner: (outer_deg * 0.5).to_radians().cos(),
             cos_outer: outer_deg.to_radians().cos(),
+            dynamic: false,
             shadow: shadow(),
             scatter: 0.0,
         }

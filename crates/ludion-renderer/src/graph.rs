@@ -4727,6 +4727,7 @@ mod tests {
             range: 3.0,
             cos_inner: 15.0_f32.to_radians().cos(),
             cos_outer: 30.0_f32.to_radians().cos(),
+            dynamic: false,
             shadow,
             scatter: 0.0,
         });

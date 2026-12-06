@@ -17,6 +17,9 @@
 > finding, open for the sitting:** the bounce term reads visibly mottled on flat surfaces in the
 > calibrator at 64 rays/probe — estimate variance, not a leak; ray count is the recorded
 > quality-tier axis.
+> **Amendment (2026-12-06):** `SpotLight` joins the bake like a point — packed after the points,
+> its cone applied by the shared `spot_factor`, no shadow rays (a spot's `shadow` gates nothing in
+> GI). Asked for by an external game.
 >
 > One line, so the sections below can be read against it: **the same probe lattice, the same
 > single compute dispatch, the same one march per ray — the march now reports *what it hit*, and

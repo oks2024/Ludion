@@ -978,6 +978,11 @@ pub struct SpotLightData {
     pub cos_inner: f32,
     /// Cosine of the outer half-angle: exactly zero outside it.
     pub cos_outer: f32,
+    /// Whether the scene's `GiDynamic` marker tagged this light's entity — renderer plain data,
+    /// **not** wire, **not hashed**, exactly as [`PointLightData::dynamic`]: a marked spot is
+    /// injected per frame instead of baked, and reaches every other consumer of
+    /// `RenderScene.spot_lights` unchanged.
+    pub dynamic: bool,
     /// The light's shadow tunables; `None` is unshadowed.
     pub shadow: Option<LocalShadowData>,
     /// In-scatter strength into the medium, `0` = none; render-only.
@@ -2094,7 +2099,8 @@ pub struct RenderScene {
     /// order, so this list is packed verbatim and never sorted.
     pub lights: Vec<PointLightData>,
     /// Spot lights in ascending-`EntityId` extract order, packed after every point light
-    /// (`Plan/spot-light.md` decision 4). Not a GI input: `lights` alone feeds the bake and inject.
+    /// (`Plan/spot-light.md` decision 4). GI reads them too: the unmarked ones feed the bake, the
+    /// `dynamic` ones the per-frame injection.
     pub spot_lights: Vec<SpotLightData>,
     /// Reflection probes in ascending-`EntityId` extract order, unranked (`probe_rank` orders
     /// them). No render code reads this yet.

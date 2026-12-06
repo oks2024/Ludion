@@ -2162,6 +2162,56 @@ fn a_marked_light_carries_the_dynamic_flag_and_the_light_list_is_unperturbed() {
     );
 }
 
+/// The same split for a `SpotLight`: a marked spot carries `dynamic: true`, an unmarked one
+/// `dynamic: false`, and the spot list keeps its content and ascending-`EntityId` order.
+#[test]
+fn a_marked_spot_carries_the_dynamic_flag_and_the_spot_list_is_unperturbed() {
+    let mut world = World::new();
+    let mut spawn_spot = |x: f32, marked: bool| {
+        let id = world.spawn();
+        world
+            .insert(
+                id,
+                Transform {
+                    translation: [x, 0.0, 0.0],
+                    ..Transform::default()
+                },
+            )
+            .unwrap();
+        world.insert(id, SpotLight::default()).unwrap();
+        if marked {
+            world.insert(id, GiDynamic::default()).unwrap();
+        }
+    };
+    spawn_spot(-2.0, false);
+    spawn_spot(2.0, true);
+
+    let scene = extract(
+        &world,
+        (320, 180),
+        ludion_assets::AssetRoot::content(Path::new(".")),
+    )
+    .unwrap();
+    assert_eq!(
+        scene.spot_lights.len(),
+        2,
+        "both spots reach the render scene"
+    );
+    assert_eq!(
+        scene.spot_lights[0].position.x, -2.0,
+        "ascending-EntityId order"
+    );
+    assert_eq!(scene.spot_lights[1].position.x, 2.0);
+    assert!(
+        !scene.spot_lights[0].dynamic,
+        "the unmarked spot carries dynamic: false"
+    );
+    assert!(
+        scene.spot_lights[1].dynamic,
+        "the marked spot carries dynamic: true"
+    );
+}
+
 // --- Telegraphs Wave 1: GroundMarker through extract ---
 
 /// A marker's authored dimensions are its **maximum** extent: the entity's uniform
