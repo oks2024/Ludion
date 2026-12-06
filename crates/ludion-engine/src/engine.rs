@@ -90,6 +90,7 @@ use crate::replay_playback::{
     ActivePlayback, PlaybackControls, PlaybackHook, PlaybackInput, PlaybackOutcome, PlaybackPlan,
     PlaybackSpeed, ReplayEntry, ReplayPlayback, ReplayPlaybackState, SavedHost,
 };
+use crate::restore_observer::{RestoreObserver, RestorePhase};
 use crate::run_recording::{
     ActiveRun, RUN_RECORDING_LOG_CAPACITY, RunRecording, RunRecordingEntry, RunRecordingRequest,
     RunRecordingState,
@@ -327,6 +328,8 @@ pub struct Engine {
     /// no longer re-reads and re-decodes every PNG from disk each frame. `asset.reload` invalidates
     /// entries here; cleared on a `scene.load`. Asset bytes never enter the `WorldHash`.
     asset_cache: AssetCache,
+    /// The checkpoint restore's phase observer; `None` costs one test per boundary.
+    restore_observer: Option<Box<dyn RestoreObserver>>,
     render_size: (u32, u32),
     /// The host's view-camera override (`render.view`): the free pose the *stream* draws through
     /// instead of the scene's own `Camera`, or `None` for the scene's. A client/session setting
@@ -985,6 +988,7 @@ impl Engine {
             audio_pan: AudioPan::default(),
             plane: Plane::default(),
             asset_cache: AssetCache::new(),
+            restore_observer: None,
             render_size,
             view_override: None,
             cull_from: CullFrom::View,
@@ -1326,6 +1330,28 @@ impl Engine {
         &mut self,
     ) -> Option<Box<dyn crate::extract_observer::ExtractObserver>> {
         self.asset_cache.take_extract_observer()
+    }
+
+    /// Attaches (or detaches) a [`RestoreObserver`](crate::restore_observer::RestoreObserver) that
+    /// sees every checkpoint restore phase boundary. Pure observation: it never changes the world.
+    #[doc(hidden)]
+    pub fn set_restore_observer(
+        &mut self,
+        observer: Option<Box<dyn crate::restore_observer::RestoreObserver>>,
+    ) {
+        self.restore_observer = observer;
+    }
+
+    pub(crate) fn restore_begin(&mut self, phase: RestorePhase) {
+        if let Some(observer) = self.restore_observer.as_mut() {
+            observer.begin(phase);
+        }
+    }
+
+    pub(crate) fn restore_end(&mut self, phase: RestorePhase) {
+        if let Some(observer) = self.restore_observer.as_mut() {
+            observer.end(phase);
+        }
     }
 
     /// Sets this host's anti-aliasing mode, beating the game's packaged default from
@@ -9285,6 +9311,7 @@ impl Engine {
             prefab_placements,
             mut kind,
         } = prepared;
+        self.restore_begin(RestorePhase::Carry);
         // Before `install_render_extent` mirrors the size onto the fresh world.
         if let Rebuild::Restore {
             render_extent: Some(size),
@@ -9344,7 +9371,11 @@ impl Engine {
             }
             Rebuild::Load { .. } | Rebuild::Switch { .. } => None,
         };
+        self.restore_end(RestorePhase::Carry);
+        self.restore_begin(RestorePhase::Swap);
         self.driver = driver;
+        self.restore_end(RestorePhase::Swap);
+        self.restore_begin(RestorePhase::Install);
         if matches!(kind, Rebuild::Load { .. } | Rebuild::Restore { .. }) {
             self.frame_timeline += 1;
             self.discard_stream_ring();
@@ -9437,6 +9468,8 @@ impl Engine {
         }
         self.install_render_extent();
         self.install_plane();
+        self.restore_end(RestorePhase::Install);
+        self.restore_begin(RestorePhase::Libraries);
         self.install_animation_library();
         self.install_paired_library();
         self.install_skin_rests();
@@ -9465,6 +9498,8 @@ impl Engine {
         }
         self.install_collider_meshes();
         ludion_physics::sync_mesh_surfaces(self.driver.world_mut());
+        self.restore_end(RestorePhase::Libraries);
+        self.restore_begin(RestorePhase::Session);
         // Session, after the audio queue: its blanket loop stop is logged there, and a load or restore
         // clears the logs. A load starts a clean stream a replay regenerates from frame 0; a restore
         // adopts the snapshot's reload log and residue so a later switch or replay-seek reproduces
@@ -9563,6 +9598,8 @@ impl Engine {
                 profile_text: None, ..
             } => {}
         }
+        self.restore_end(RestorePhase::Session);
+        self.restore_begin(RestorePhase::Finish);
         // The decoded assets stay: the first extract keeps what the new world names and re-hashes its
         // files. Only the voxelization belongs to the old world.
         if matches!(kind, Rebuild::Load { .. }) {
@@ -9595,6 +9632,7 @@ impl Engine {
                 frame,
             );
         }
+        self.restore_end(RestorePhase::Finish);
     }
 }
 

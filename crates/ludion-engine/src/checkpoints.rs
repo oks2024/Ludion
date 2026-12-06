@@ -26,6 +26,7 @@ use xxhash_rust::xxh3::Xxh3;
 
 use crate::engine::{Engine, PreparedWorld, Rebuild, RestoredWorld};
 use crate::perf_live::{CheckpointKey, CheckpointSample, Span};
+use crate::restore_observer::RestorePhase;
 use crate::run_save::BuildStamp;
 use crate::snapshot::StructuredSnapshot;
 
@@ -1055,11 +1056,13 @@ impl Engine {
     /// The diagnostic already reported for a refusal (`L4200`, `L4204`); the world is untouched.
     fn restore_named(&mut self, name: String, frame: FrameIndex) -> Result<(), Diagnostic> {
         let key = format!("{name}@{}", frame.as_u64());
+        self.restore_begin(RestorePhase::Lookup);
         let slot = self
             .checkpoints
             .as_ref()
             .and_then(|state| state.slots.get(&name))
             .cloned();
+        self.restore_end(RestorePhase::Lookup);
         let Some(slot) = slot else {
             let diagnostic = Diagnostic::new(
                 code::CHECKPOINT_NO_SLOT,
@@ -1311,6 +1314,7 @@ impl Engine {
         mut restored: RestoredWorld,
         slot: &Slot,
     ) -> Result<(), Vec<Diagnostic>> {
+        self.restore_begin(RestorePhase::Docs);
         let doc_reloads = self.session_doc_reloads().clone();
         let docs = self.prepare_docs_for(restored.driver.world_mut(), &doc_reloads)?;
         // The frame does not move back: the clock gives up the frames since the capture. A slot
@@ -1321,6 +1325,7 @@ impl Engine {
             .saturating_sub(slot.info.frame.as_u64());
         let game_clock = slot.clock.rebased(elapsed);
         let profile_text = self.emit_profile_text();
+        self.restore_end(RestorePhase::Docs);
         self.commit_world(PreparedWorld {
             driver: restored.driver,
             seed: restored.seed,

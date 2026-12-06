@@ -136,6 +136,7 @@ mod replay;
 mod replay_compat;
 mod replay_playback;
 mod residue_store;
+pub mod restore_observer;
 mod root_motion;
 mod rumble;
 mod run_recording;

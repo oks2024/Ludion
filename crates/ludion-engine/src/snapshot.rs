@@ -123,6 +123,7 @@ use std::sync::{Arc, OnceLock};
 use crate::animation_events::AnimationWalk;
 use crate::engine::{Engine, RestoredWorld};
 use crate::path_follow::{FollowerMotionEntry, FollowerMotions};
+use crate::restore_observer::RestorePhase;
 
 /// The snapshot document format version (bumped on any breaking shape change).
 const SNAPSHOT_FORMAT: u32 = 1;
@@ -1199,14 +1200,19 @@ pub(crate) fn restore_checkpoint(
         crate::checkpoints::SlotBody::Document(value) => {
             restore_with(engine, value, RestoreMode::Checkpoint(slot)).map(|_| ())
         }
-        crate::checkpoints::SlotBody::Structured(s) => restore_decoded(
-            engine,
-            s.doc.clone(),
-            Some(&s.columns),
-            s.physics.as_deref(),
-            RestoreMode::Checkpoint(slot),
-        )
-        .map(|_| ()),
+        crate::checkpoints::SlotBody::Structured(s) => {
+            engine.restore_begin(RestorePhase::DocClone);
+            let doc = s.doc.clone();
+            engine.restore_end(RestorePhase::DocClone);
+            restore_decoded(
+                engine,
+                doc,
+                Some(&s.columns),
+                s.physics.as_deref(),
+                RestoreMode::Checkpoint(slot),
+            )
+            .map(|_| ())
+        }
     }
 }
 
@@ -1236,6 +1242,7 @@ fn restore_decoded(
     physics_bytes: Option<&[u8]>,
     mode: RestoreMode<'_>,
 ) -> Result<RestoreReport, Diagnostic> {
+    engine.restore_begin(RestorePhase::Decode);
     let policy = match &mode {
         RestoreMode::Session(policy) => *policy,
         RestoreMode::Resume | RestoreMode::Checkpoint(_) => DriftPolicy::Refuse,
@@ -1347,9 +1354,12 @@ fn restore_decoded(
     }
 
     // Reconstruct the world's live entities exactly, then re-insert their components, migrating each
-    // rather than hard-failing. The registry borrow is disjoint from the fresh local `world`.
-    let registry = engine.registry();
+    // rather than hard-failing.
+    engine.restore_end(RestorePhase::Decode);
+    engine.restore_begin(RestorePhase::Entities);
     let mut world = rebuild_ids(&doc)?;
+    engine.restore_end(RestorePhase::Entities);
+    engine.restore_begin(RestorePhase::Components);
     // Document-level warnings come first: the restore goes ahead either way, but a snapshot from
     // another build or carrying fields this one does not read may not restore everything it held.
     let mut entries = Vec::new();
@@ -1407,7 +1417,7 @@ fn restore_decoded(
         let id = EntityId::new(entity.index, entity.generation);
         for (name, snapshot_value) in &entity.components {
             migrate_component(
-                registry,
+                engine.registry(),
                 &mut world,
                 id,
                 name,
@@ -1418,9 +1428,12 @@ fn restore_decoded(
             );
         }
     }
+    engine.restore_end(RestorePhase::Components);
+    engine.restore_begin(RestorePhase::Columns);
     if let Some(columns) = columns {
-        install_columns(registry, &mut world, columns)?;
+        install_columns(engine.registry(), &mut world, columns)?;
     }
+    engine.restore_end(RestorePhase::Columns);
     if policy == DriftPolicy::Refuse
         && let Some(first) = entries.first()
     {
@@ -1439,6 +1452,7 @@ fn restore_decoded(
     // The solver rides as an ordinary world resource, so it goes in before the driver takes the
     // world; an absent field inserts nothing, and the world is new, so there is nothing stale to
     // remove.
+    engine.restore_begin(RestorePhase::Physics);
     let blob = match (physics_bytes, &doc.physics) {
         (Some(bytes), _) => Some(Cow::Borrowed(bytes)),
         (None, Some(text)) => Some(Cow::Owned(decode_physics(text)?)),
@@ -1458,6 +1472,8 @@ fn restore_decoded(
         }
         world.insert_resource(physics);
     }
+    engine.restore_end(RestorePhase::Physics);
+    engine.restore_begin(RestorePhase::Indices);
     if let Some(walk) = doc.animation_walk.clone() {
         world.insert_resource(walk);
     }
@@ -1498,6 +1514,8 @@ fn restore_decoded(
     if let Some(entries) = doc.follower_motions.take() {
         world.insert_resource(FollowerMotions::from_entries(entries));
     }
+    engine.restore_end(RestorePhase::Indices);
+    engine.restore_begin(RestorePhase::Schedule);
 
     // Rebuilt so a restored engine keeps running its systems — restore resets the world, but the
     // schedule is engine configuration that must survive it (the same fix as `scene.load`).
@@ -1614,6 +1632,7 @@ fn restore_decoded(
         checkpoints,
         sequence_seek,
     };
+    engine.restore_end(RestorePhase::Schedule);
     match mode {
         RestoreMode::Session(_) | RestoreMode::Resume => engine.install_restored(restored),
         RestoreMode::Checkpoint(slot) => engine.install_checkpoint(restored, slot),
