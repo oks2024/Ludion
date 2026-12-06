@@ -38,7 +38,9 @@ use ludion_protocol::perf::{
     ExposureProfile, ExtractPhaseTiming, ExtractProfile, LoadProfile, LodRadiusProfile,
     ProfileSamples, SkinProfile,
 };
-use ludion_renderer::{CullViewCount, FrameSegments, FrameSinks, LodRadii, MeterReading};
+use ludion_renderer::{
+    CullViewCount, FrameSegments, FrameSinks, LodRadii, MeterReading, StreamReadback,
+};
 use ludion_sim::RunState;
 use serde::Deserialize;
 
@@ -62,7 +64,7 @@ const PROFILE_SIZE: (u32, u32) = (1920, 1080);
 pub use ludion_protocol::perf::{
     ClusterProfile, CompositeTiming, DecalProfile, GpuProfile, LocalShadowProfile, PassTiming,
     ProfileReport, QualityProfile, SimProfile, SunCascadeProfile, SunCascadeSliceProfile,
-    SystemTiming, TimingTail, WholeFrameProfile,
+    SystemTiming, TimingTail, WholeFrameCullView, WholeFrameProfile,
 };
 
 /// Profiles the scene at `path`: warmup, then `frames` measured frames, returning the median report.
@@ -231,8 +233,12 @@ pub fn profile_engine_with(
     let decals = profile_decals(engine).map_err(|d| vec![d])?;
     let (gpu, culling, exposure) = profile_gpu(engine, frames, warmup).map_err(|d| vec![d])?;
     let whole_frame = if options.whole_frame {
-        profile_whole_frame(engine, frames, warmup, options.whole_frame_gpu_span)
-            .map_err(|d| vec![d])?
+        let timing = if options.whole_frame_gpu_span {
+            WholeFrameTiming::Span
+        } else {
+            WholeFrameTiming::Off
+        };
+        profile_whole_frame(engine, frames, warmup, timing).map_err(|d| vec![d])?
     } else {
         None
     };
@@ -1478,10 +1484,14 @@ fn profile_gpu(
 /// observer costs two clock reads per system. Render is split into prepare, encode, queue submit
 /// and wait from the ring's per-call segments; prepare further into its named phases by a
 /// non-fencing [`FrameObserver`](ludion_renderer::FrameObserver), which changes nothing the frame
-/// waits on. With `gpu_span` off no frame writes timestamps. With it on, every second frame (odd
-/// positions counted from the first measured frame) writes pass timestamps, collected after the
-/// frame's bracket, so its GPU span splits the wait; those frames are marked in
-/// [`WholeFrameProfile::timed`] and left out of the composites.
+/// waits on. `timing` chooses which frames write pass timestamps ([`WholeFrameTiming`]); a timed
+/// frame's timestamps are collected after its bracket, so its GPU span splits the wait, and it is
+/// marked in [`WholeFrameProfile::timed`] and left out of the composites.
+///
+/// Under [`WholeFrameTiming::SpanAndCascades`], after the measured frames the loop runs
+/// `CULL_TAIL_FRAMES` (8) more frames with the cull's counts armed to fill
+/// [`WholeFrameProfile::cull_views`]; they are recorded in no column, but they tick the sim, so the
+/// engine ends 8 ticks past the measured window.
 ///
 /// # Errors
 /// `L1101`/`L2101`… if the world cannot be extracted, `L2004`/`L2005` for a GPU device failure,
@@ -1489,23 +1499,20 @@ fn profile_gpu(
 ///
 /// # Example
 /// ```no_run
-/// use ludion_engine::{profile_whole_frame, Engine};
+/// use ludion_engine::{profile_whole_frame, Engine, WholeFrameTiming};
 ///
 /// let mut engine = Engine::new();
 /// engine.load_inline_scene("format: 1\nentities: []\n").unwrap();
-/// if let Some(whole) = profile_whole_frame(&mut engine, 60, 5, false)? {
+/// if let Some(whole) = profile_whole_frame(&mut engine, 60, 5, WholeFrameTiming::Off)? {
 ///     println!("serial median: {} ms", whole.serial.median_ms);
 /// }
 /// # Ok::<(), ludion_core::diagnostics::Diagnostic>(())
 /// ```
-// Sanctioned wall-clock site (see the module docs): the clock brackets ticks, extracts and renders
-// and never feeds a tick.
-#[allow(clippy::disallowed_methods)]
 pub fn profile_whole_frame(
     engine: &mut Engine,
     frames: u64,
     warmup: u64,
-    gpu_span: bool,
+    timing: WholeFrameTiming,
 ) -> Result<Option<WholeFrameProfile>, Diagnostic> {
     let (width, height) = PROFILE_SIZE;
     let size = engine.frame_size(width, height)?;
@@ -1516,6 +1523,56 @@ pub fn profile_whole_frame(
     };
     ring.arm_segments();
 
+    let measured = measure_whole_frame(engine, frames, warmup, timing, &mut ring);
+    if let Ok(renderer) = engine.renderer() {
+        renderer.set_split_sun_cascades(false);
+    }
+    let mut profile = measured?;
+    if timing == WholeFrameTiming::SpanAndCascades {
+        engine.renderer()?.set_cull_stats(true);
+        let tail = run_cull_tail(engine, &mut ring);
+        let renderer = engine.renderer()?;
+        let samples = tail.map(|mut samples| {
+            samples.extend(renderer.collect_cull_stats(true));
+            samples
+        });
+        renderer.set_cull_stats(false);
+        profile.cull_views = reduce_cull_views(&samples?);
+    }
+    Ok(Some(profile))
+}
+
+/// Which frames of [`profile_whole_frame`] write GPU pass timestamps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WholeFrameTiming {
+    /// No frame writes timestamps; every frame feeds the composites.
+    Off,
+    /// Every second frame (odd positions counted from the first measured frame) writes pass
+    /// timestamps, for the GPU span, queue latency and per-pass columns.
+    Span,
+    /// [`Span`](Self::Span), plus the sun's cascaded shadow pass split into one pass per cascade
+    /// tile on every second timed frame, and a cull tail after the measured frames that samples
+    /// each view's caster counts.
+    SpanAndCascades,
+}
+
+/// Frames the [`WholeFrameTiming::SpanAndCascades`] cull tail samples after the measured window.
+const CULL_TAIL_FRAMES: u64 = 8;
+
+/// [`profile_whole_frame`]'s measured loop. It may leave the cascade split armed on an error; the
+/// caller disarms it.
+// Sanctioned wall-clock site (see the module docs): the clock brackets ticks, extracts and renders
+// and never feeds a tick.
+#[allow(clippy::disallowed_methods)]
+fn measure_whole_frame(
+    engine: &mut Engine,
+    frames: u64,
+    warmup: u64,
+    timing: WholeFrameTiming,
+    ring: &mut StreamReadback<ludion_core::time::FrameIndex>,
+) -> Result<WholeFrameProfile, Diagnostic> {
+    let (width, height) = PROFILE_SIZE;
+    let size = engine.frame_size(width, height)?;
     let mut frame_indices: Vec<u64> = Vec::new();
     let mut tick_ms: Vec<f64> = Vec::new();
     let mut extract_ms: Vec<f64> = Vec::new();
@@ -1538,13 +1595,17 @@ pub fn profile_whole_frame(
             .map_err(collapse)?;
         let extract = start.elapsed();
         let renderer = engine.renderer()?;
-        // Every second frame, odd positions counted from the first measured one, writes timestamps.
-        let timed = gpu_span && (position + warmup) % 2 == 1;
+        // Every second frame, odd positions counted from the first measured one, writes timestamps;
+        // under the cascade split, every second of those splits the sun's cascades.
+        let timed = timing != WholeFrameTiming::Off && (position + warmup) % 2 == 1;
+        let cascade_split =
+            timing == WholeFrameTiming::SpanAndCascades && (position + warmup) % 4 == 3;
+        renderer.set_split_sun_cascades(cascade_split);
         let start = Instant::now();
         renderer.render_frame(
             &scene,
             size,
-            &mut ring,
+            ring,
             frame,
             timed.then_some(&mut timing_ring),
             FrameSinks {
@@ -1554,6 +1615,7 @@ pub fn profile_whole_frame(
             Some(&mut clock),
         )?;
         let mid = Instant::now();
+        renderer.set_split_sun_cascades(false);
         renderer.wait_idle()?;
         let end = Instant::now();
         let render = end - start;
@@ -1563,10 +1625,16 @@ pub fn profile_whole_frame(
             let mut sample = renderer.collect_pass_timings(&mut timing_ring);
             renderer.wait_idle()?;
             loop {
-                if let Some((stamp, timing)) = sample
-                    && let Some(span) = timing.frame_gpu_time_ms
-                {
-                    split.render_gpu_span.insert(stamp.as_u64(), span);
+                if let Some((stamp, timing)) = sample {
+                    if let Some(span) = timing.frame_gpu_time_ms {
+                        split.render_gpu_span.insert(stamp.as_u64(), span);
+                    }
+                    let passes = timing
+                        .passes
+                        .into_iter()
+                        .map(|pass| (pass.name, pass.gpu_time_ms))
+                        .collect();
+                    split.render_passes.insert(stamp.as_u64(), passes);
                 }
                 sample = renderer.collect_pass_timings(&mut timing_ring);
                 if sample.is_none() {
@@ -1582,17 +1650,95 @@ pub fn profile_whole_frame(
             split.push(frame.as_u64(), &observer, tick_start, tick_end);
             split.push_render(mid - start, end - mid, ring.last_segments());
             split.push_prepare(&clock);
+            split.sub_passes.push(
+                ring.last_sub_passes()
+                    .iter()
+                    .map(|sub| (sub.name.clone(), sub.record_ms))
+                    .collect(),
+            );
             split.timed.push(timed);
+            split.cascade_split.push(cascade_split);
         }
     }
-    Ok(Some(reduce_whole_frame(
+    Ok(reduce_whole_frame(
         frame_indices,
         tick_ms,
         extract_ms,
         render_ms,
         split,
-    )))
+    ))
 }
+
+/// The [`WholeFrameTiming::SpanAndCascades`] cull tail: [`CULL_TAIL_FRAMES`] frames through the
+/// measured loop's tick, extract, render and wait, untimed, unsplit and recorded in no column. Each
+/// frame drains the finished cull samples so the three-deep ring never skips one; returns them.
+fn run_cull_tail(
+    engine: &mut Engine,
+    ring: &mut StreamReadback<ludion_core::time::FrameIndex>,
+) -> Result<Vec<Vec<CullViewCount>>, Diagnostic> {
+    let (width, height) = PROFILE_SIZE;
+    let size = engine.frame_size(width, height)?;
+    let mut observer = TimingObserver::default();
+    let mut samples = Vec::new();
+    for _ in 0..CULL_TAIL_FRAMES {
+        observer.reset();
+        engine.advance_live_observed(&mut observer);
+        let frame = engine.frame();
+        let scene = engine
+            .extract_render_scene(width, height)
+            .map_err(collapse)?;
+        let renderer = engine.renderer()?;
+        renderer.render_frame(
+            &scene,
+            size,
+            ring,
+            frame,
+            None,
+            FrameSinks {
+                readback: false,
+                present: None,
+            },
+            None,
+        )?;
+        renderer.wait_idle()?;
+        samples.extend(renderer.collect_cull_stats(false));
+    }
+    Ok(samples)
+}
+
+/// Per cull view, in first-seen order, the medians of the cull tail's samples.
+fn reduce_cull_views(samples: &[Vec<CullViewCount>]) -> Vec<WholeFrameCullView> {
+    // Per view: instances, drawn, skinned drawn.
+    type Column<'a> = (&'a str, Vec<f64>, Vec<f64>, Vec<f64>);
+    let mut columns: Vec<Column> = Vec::new();
+    for view in samples.iter().flatten() {
+        let column = match columns.iter().position(|(name, ..)| *name == view.name) {
+            Some(column) => column,
+            None => {
+                columns.push((&view.name, Vec::new(), Vec::new(), Vec::new()));
+                columns.len() - 1
+            }
+        };
+        columns[column].1.push(f64::from(view.instances));
+        columns[column].2.push(f64::from(view.drawn));
+        columns[column].3.push(f64::from(view.skinned_drawn));
+    }
+    columns
+        .into_iter()
+        .map(
+            |(name, mut instances, mut drawn, mut skinned)| WholeFrameCullView {
+                name: name.to_string(),
+                sampled_frames: instances.len() as u64,
+                instances_median: median_f64(&mut instances),
+                drawn_median: median_f64(&mut drawn),
+                skinned_drawn_median: median_f64(&mut skinned),
+            },
+        )
+        .collect()
+}
+
+/// One timed frame's passes: name and GPU time, `None` where the pass wrote none.
+type FramePasses = Vec<(String, Option<f64>)>;
 
 /// The whole frame's split columns: the tick's per-system times and the remainder around them, and
 /// the render's parts.
@@ -1610,8 +1756,14 @@ struct FrameSplit {
     prepare_phase_ms: [Vec<f64>; ludion_renderer::FramePhase::ALL.len()],
     /// Each timed frame's GPU span, by frame stamp.
     render_gpu_span: BTreeMap<u64, f64>,
+    /// Each timed frame's per-pass GPU times, by frame stamp.
+    render_passes: BTreeMap<u64, FramePasses>,
+    /// Per frame: each split sub-pass's CPU record time, empty on a frame that split nothing.
+    sub_passes: Vec<Vec<(String, f64)>>,
     /// Per frame: whether it wrote pass timestamps.
     timed: Vec<bool>,
+    /// Per frame: whether it split the sun's cascades.
+    cascade_split: Vec<bool>,
 }
 
 impl FrameSplit {
@@ -1677,6 +1829,50 @@ fn reduce_whole_frame(
         .iter()
         .map(|frame| split.render_gpu_span.get(frame).copied())
         .collect();
+    let frame_passes: Vec<Option<&FramePasses>> = frames
+        .iter()
+        .map(|frame| split.render_passes.get(frame))
+        .collect();
+    let render_pass_names = first_seen_names(
+        frame_passes
+            .iter()
+            .flatten()
+            .flat_map(|passes| passes.iter().map(|(name, _)| name)),
+    );
+    let render_pass_gpu_ms = render_pass_names
+        .iter()
+        .map(|name| {
+            frame_passes
+                .iter()
+                .map(|passes| {
+                    (*passes)?
+                        .iter()
+                        .find(|(known, _)| known == name)
+                        .and_then(|(_, ms)| *ms)
+                })
+                .collect()
+        })
+        .collect();
+    let render_sub_pass_names = first_seen_names(
+        split
+            .sub_passes
+            .iter()
+            .flat_map(|subs| subs.iter().map(|(name, _)| name)),
+    );
+    let render_sub_pass_ms = render_sub_pass_names
+        .iter()
+        .map(|name| {
+            split
+                .sub_passes
+                .iter()
+                .map(|subs| {
+                    subs.iter()
+                        .find(|(known, _)| known == name)
+                        .map(|(_, ms)| *ms)
+                })
+                .collect()
+        })
+        .collect();
     let mut profile = WholeFrameProfile {
         frames,
         tick_ms,
@@ -1703,6 +1899,12 @@ fn reduce_whole_frame(
         prepare_phase_ms: split.prepare_phase_ms.into(),
         render_gpu_span_ms,
         timed: split.timed,
+        cascade_split: split.cascade_split,
+        render_pass_names,
+        render_pass_gpu_ms,
+        render_sub_pass_names,
+        render_sub_pass_ms,
+        cull_views: Vec::new(),
         serial: empty.clone(),
         overlapped: empty,
     };
@@ -1721,6 +1923,17 @@ fn reduce_whole_frame(
         profile.overlapped = overlapped;
     }
     profile
+}
+
+/// The distinct `names`, in first-seen order.
+fn first_seen_names<'a>(names: impl Iterator<Item = &'a String>) -> Vec<String> {
+    let mut seen: Vec<String> = Vec::new();
+    for name in names {
+        if !seen.contains(name) {
+            seen.push(name.clone());
+        }
+    }
+    seen
 }
 
 /// The `exposure` section over the metered readings of the measured renders: medians, and how many
@@ -3928,6 +4141,10 @@ entities:
         assert_eq!(whole.timed, vec![false; 20]);
         assert_eq!(whole.serial_ms().len(), 20);
         assert_eq!(whole.overlapped_ms().len(), 20);
+        assert_eq!(whole.cascade_split, vec![false; 20]);
+        assert!(whole.render_pass_names.is_empty());
+        assert!(whole.render_sub_pass_names.is_empty());
+        assert!(whole.cull_views.is_empty());
 
         let options = ProfileOptions {
             whole_frame: true,
@@ -3954,6 +4171,141 @@ entities:
             .into_iter()
             .fold(f64::NEG_INFINITY, f64::max);
         assert_eq!(whole.serial.tail.max_ms, worst);
+        assert_eq!(whole.cascade_split, vec![false; 20]);
+        assert!(whole.render_sub_pass_names.is_empty());
+        assert!(whole.cull_views.is_empty());
+        assert_eq!(
+            whole.render_pass_gpu_ms.len(),
+            whole.render_pass_names.len()
+        );
+        for row in &whole.render_pass_gpu_ms {
+            assert_eq!(row.len(), 20);
+            for (ms, timed) in row.iter().zip(&whole.timed) {
+                assert!(*timed || ms.is_none(), "an untimed frame has no pass time");
+            }
+        }
+    }
+
+    /// A camera, a cube on a plane and a four-cascade sun.
+    const CASCADE_SCENE: &str = "format: 1
+entities:
+  - name: camera
+    components:
+      Transform:
+        translation:
+          - 0.0
+          - 4.0
+          - 10.0
+        rotation:
+          - -20.0
+          - 0.0
+          - 0.0
+      Camera:
+        projection:
+          type: perspective
+          fov_y_deg: 45.0
+  - name: sun
+    components:
+      Transform:
+        translation:
+          - 0.0
+          - 0.0
+          - 0.0
+      DirectionalLight:
+        direction:
+          - 0.3
+          - -0.8
+          - -0.5
+        intensity: 1.0
+        cascades: 4
+        shadow_distance: 100.0
+  - name: ground
+    components:
+      Transform:
+        scale:
+          - 30.0
+          - 1.0
+          - 30.0
+      Mesh:
+        shape: plane
+  - name: cube
+    components:
+      Transform:
+        translation:
+          - 0.0
+          - 1.0
+          - 0.0
+      Mesh:
+        shape: cube
+";
+
+    #[test]
+    fn needs_gpu_whole_frame_splits_the_sun_cascades_on_every_second_timed_frame() {
+        let mut engine = counter_engine();
+        engine.load_inline_scene(CASCADE_SCENE).unwrap();
+        let Some(whole) =
+            profile_whole_frame(&mut engine, 20, 2, WholeFrameTiming::SpanAndCascades).unwrap()
+        else {
+            return;
+        };
+        // Measured frame `i` runs at loop position `i + warmup`.
+        let split: Vec<bool> = (0..20u64).map(|i| (i + 2 + 2) % 4 == 3).collect();
+        assert_eq!(whole.cascade_split, split);
+        for (split, timed) in whole.cascade_split.iter().zip(&whole.timed) {
+            assert!(!split || *timed, "a split frame is a timed frame");
+        }
+        // The composites still read untimed frames only.
+        assert_eq!(whole.serial_ms().len(), 10);
+        assert_eq!(whole.overlapped_ms().len(), 10);
+
+        let tiles: Vec<String> = (0..4).map(|n| format!("shadow/cascade_{n}")).collect();
+        if !whole.render_pass_names.is_empty() {
+            for tile in &tiles {
+                assert!(whole.render_pass_names.contains(tile), "{tile} is reported");
+                assert!(
+                    whole.render_sub_pass_names.contains(tile),
+                    "{tile} has a record time"
+                );
+            }
+            let row = |name: &str| {
+                let at = whole.render_pass_names.iter().position(|n| n == name);
+                &whole.render_pass_gpu_ms[at.expect("the pass is reported")]
+            };
+            for frame in 0..20 {
+                if row("shadow")[frame].is_none() {
+                    continue;
+                }
+                assert!(whole.timed[frame]);
+                for tile in &tiles {
+                    assert_eq!(
+                        row(tile)[frame].is_some(),
+                        whole.cascade_split[frame],
+                        "frame {frame}: {tile} only on split frames"
+                    );
+                }
+            }
+            for (name, row) in whole
+                .render_sub_pass_names
+                .iter()
+                .zip(&whole.render_sub_pass_ms)
+            {
+                for (ms, split) in row.iter().zip(&whole.cascade_split) {
+                    assert!(*split || ms.is_none(), "{name}: no record time unsplit");
+                }
+            }
+            assert!(!whole.pass_gpu_ms("shadow", false).is_empty());
+            assert!(!whole.pass_gpu_ms("shadow/cascade_0", true).is_empty());
+            assert!(whole.pass_gpu_ms("shadow/cascade_0", false).is_empty());
+        }
+
+        let names: Vec<&str> = whole.cull_views.iter().map(|v| v.name.as_str()).collect();
+        for name in ["camera", "cascade_0", "cascade_1", "cascade_2", "cascade_3"] {
+            assert!(names.contains(&name), "cull view {name} in {names:?}");
+        }
+        for view in &whole.cull_views {
+            assert_eq!(view.sampled_frames, CULL_TAIL_FRAMES, "{}", view.name);
+            assert_eq!(view.skinned_drawn_median, 0.0);
+        }
     }
 
     #[test]
@@ -4144,6 +4496,7 @@ entities:
             } else {
                 Vec::new()
             },
+            skinned_drawn: 0,
         };
         let samples = vec![
             vec![count("camera", &[6, 2, 1]), count("sun", &[9])],

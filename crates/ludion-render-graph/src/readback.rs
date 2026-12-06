@@ -22,7 +22,7 @@ use std::time::Instant;
 use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
 
-use crate::execute::{Gpu, PassRecorder, PhysicalCache, RenderedImage};
+use crate::execute::{Gpu, PassRecorder, PhysicalCache, RenderedImage, SubPassLedger};
 use crate::pass_timing::{FramePlan, PassTimingRing};
 use crate::present::PresentTarget;
 use crate::resource::{ResourceId, TextureDesc};
@@ -233,14 +233,14 @@ const SEGMENT_NAMES: [&str; 9] = [
 /// A stopwatch that only reads the clock while a trace is armed — a disarmed run pays one `bool`
 /// test per segment and takes no reading at all.
 #[derive(Clone, Copy)]
-struct Watch(Option<Instant>);
+pub(crate) struct Watch(Option<Instant>);
 
 impl Watch {
-    fn start(armed: bool) -> Watch {
+    pub(crate) fn start(armed: bool) -> Watch {
         Watch(armed.then(Instant::now))
     }
 
-    fn ms(self) -> f64 {
+    pub(crate) fn ms(self) -> f64 {
         self.0
             .map_or(0.0, |start| start.elapsed().as_secs_f64() * 1000.0)
     }
@@ -424,6 +424,19 @@ pub struct StreamReadback<S> {
     /// The output texture of the last frame rendered through this ring (a cheap handle clone), so a
     /// presenter can blit it again without rendering.
     last_output: Option<wgpu::Texture>,
+    /// The last call's sub-pass CPU record times ([`last_sub_passes`](StreamReadback::last_sub_passes)).
+    sub_passes: Vec<SubPassTime>,
+}
+
+/// One sub-pass's CPU record time, from a frame whose recorder split a pass
+/// ([`RecordedPass::record_sub_pass`](crate::RecordedPass::record_sub_pass)).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SubPassTime {
+    /// `"{parent pass}/{sub-pass}"`, the name its GPU time reports under.
+    pub name: String,
+    /// CPU time spent recording it, in milliseconds. Part of its parent's record time, never
+    /// added to it.
+    pub record_ms: f64,
 }
 
 struct Pending<S> {
@@ -537,6 +550,7 @@ impl<S> StreamReadback<S> {
             trace: SubmitTrace::from_env(),
             physicals: None,
             last_output: None,
+            sub_passes: Vec::new(),
         }
     }
 
@@ -559,6 +573,13 @@ impl<S> StreamReadback<S> {
     /// The most recent `render_frame` call's segments; `None` while the trace is disarmed.
     pub fn last_segments(&self) -> Option<FrameSegments> {
         self.trace.as_ref().map(|trace| trace.last_segments())
+    }
+
+    /// The most recent `render_frame` call's sub-pass record times, in recorded order; empty while
+    /// the segment trace is disarmed ([`arm_segments`](StreamReadback::arm_segments)) and on a frame
+    /// that split no pass.
+    pub fn last_sub_passes(&self) -> &[SubPassTime] {
+        &self.sub_passes
     }
 
     /// Whether the per-segment trace is armed — the one test a disarmed run pays.
@@ -809,6 +830,7 @@ impl Gpu {
     ) -> Result<Option<(S, RenderedImage)>, Diagnostic> {
         let traced = ring.traced();
         let total = Watch::start(traced);
+        ring.sub_passes.clear();
         let occupancy = ring.slots.pending.len();
         if let Some(trace) = ring.trace.as_mut() {
             trace.begin_call();
@@ -827,7 +849,7 @@ impl Gpu {
             None
         };
 
-        let plan = match timing.as_deref() {
+        let mut plan = match timing.as_deref() {
             Some(timing) => timing.plan_frame(schedule.order.len()),
             None => FramePlan::Skip,
         };
@@ -847,9 +869,39 @@ impl Gpu {
             (Some(timing), FramePlan::Timed { slot, .. }) => Some(timing.query_set(*slot)),
             _ => None,
         };
+        let pass_count = schedule.order.len();
+        // Sub-pass pairs take the slot's queries after the graph's own.
+        let mut ledger = (matches!(plan, FramePlan::Timed { .. }) || traced).then(|| {
+            let max_queries = (PassTimingRing::<S>::MAX_PASSES * 2) as u32;
+            SubPassLedger::new((pass_count * 2) as u32, max_queries, traced)
+        });
         let watch = Watch::start(traced);
-        self.record_external_passes(schedule, frame_resources, &mut encoder, recorder, query_set);
+        self.record_external_passes(
+            schedule,
+            frame_resources,
+            &mut encoder,
+            recorder,
+            query_set,
+            ledger.as_mut(),
+        );
         ring.trace_segment(Segment::Record, watch);
+        let records = ledger.map(|l| l.records).unwrap_or_default();
+        // The ring reads sub-pass pairs positionally, right after the graph's.
+        debug_assert!(
+            records
+                .iter()
+                .enumerate()
+                .all(|(i, r)| { r.begin as usize == (pass_count + i) * 2 && r.end == r.begin + 1 })
+        );
+        if let FramePlan::Timed { queries, .. } = &mut plan {
+            *queries += (records.len() * 2) as u32;
+        }
+        if traced {
+            ring.sub_passes.extend(records.iter().map(|r| SubPassTime {
+                name: r.name.clone(),
+                record_ms: r.record_ms,
+            }));
+        }
         // The timed frame's stamp is cloned only when a sample will actually be filed.
         let timed_stamp = match plan {
             FramePlan::Skip => None,
@@ -882,7 +934,9 @@ impl Gpu {
                 .order_names()
                 .into_iter()
                 .map(str::to_owned)
+                .chain(records.iter().map(|r| r.name.clone()))
                 .collect();
+            let parents = records.iter().map(|r| r.parent).collect();
             let done = matches!(plan, FramePlan::Timed { .. }).then(|| {
                 let (tx, rx) = std::sync::mpsc::channel();
                 self.queue.on_submitted_work_done(move || {
@@ -890,7 +944,7 @@ impl Gpu {
                 });
                 rx
             });
-            timing.file(plan, names, timed_stamp, done);
+            timing.file(plan, names, parents, timed_stamp, done);
         }
         // Raised only after the frame's own bookkeeping is closed, so a dying surface leaves the
         // ring and the timing ring in the state the frame actually left them in.

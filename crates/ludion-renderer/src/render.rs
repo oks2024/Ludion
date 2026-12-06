@@ -756,6 +756,9 @@ pub struct Renderer {
     cull_over_cap: std::cell::Cell<u32>,
     /// The cull's counts readback ring, while armed ([`set_cull_stats`](Renderer::set_cull_stats)).
     cull_stats: std::cell::RefCell<Option<CullStatsRing>>,
+    /// Whether a timed frame records each sun cascade as its own timed pass
+    /// ([`set_split_sun_cascades`](Renderer::set_split_sun_cascades)).
+    split_sun_cascades: std::cell::Cell<bool>,
     /// The metered exposure's verdict readback ring, while armed
     /// ([`set_meter_readback`](Renderer::set_meter_readback)).
     meter_readback: std::cell::RefCell<Option<MeterRing>>,
@@ -971,6 +974,7 @@ impl Renderer {
             sun_cascade_override: std::cell::Cell::new(None),
             cull_over_cap: std::cell::Cell::new(0),
             cull_stats: std::cell::RefCell::new(None),
+            split_sun_cascades: std::cell::Cell::new(false),
             meter_readback: std::cell::RefCell::new(None),
         })
     }
@@ -1498,6 +1502,16 @@ impl Renderer {
             .borrow_mut()
             .as_mut()
             .map_or_else(Vec::new, |ring| ring.collect(self.gpu.device(), wait))
+    }
+
+    /// Arms or disarms the per-cascade split of the sun's cascaded shadow pass. Armed, a frame timed
+    /// through a `PassTimingRing` records each cascade tile as its own render pass with its own
+    /// timestamp pair, reported as `shadow/cascade_N` (and, with the segment trace armed, its CPU
+    /// record time); untimed frames and the anchored single-box shadow are unchanged. The pixels
+    /// are identical, but the command stream is not — one depth store and load per extra pass on a
+    /// tile GPU — so an armed run measures a slightly different frame. Off by default.
+    pub fn set_split_sun_cascades(&self, armed: bool) {
+        self.split_sun_cascades.set(armed);
     }
 
     /// Arms or disarms the metered exposure's readback: armed, each metered frame copies its verdict
@@ -4648,6 +4662,30 @@ enum Casters {
     Rain,
 }
 
+/// Opens a depth-only `shadow` render pass over the sun atlas.
+fn begin_sun_atlas_pass<'e>(
+    encoder: &'e mut wgpu::CommandEncoder,
+    depth: &wgpu::TextureView,
+    load: wgpu::LoadOp<f32>,
+    timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
+) -> wgpu::RenderPass<'e> {
+    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("shadow"),
+        color_attachments: &[],
+        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+            view: depth,
+            depth_ops: Some(wgpu::Operations {
+                load,
+                store: wgpu::StoreOp::Store,
+            }),
+            stencil_ops: None,
+        }),
+        timestamp_writes,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    })
+}
+
 /// Records the frame graph's passes; constructed per frame with the uploaded resources.
 struct FrameRecorder<'a> {
     r: &'a Renderer,
@@ -5464,6 +5502,7 @@ impl FrameRecorder<'_> {
                 SampleMeta {
                     names: cull.names().to_vec(),
                     tested: cull.tested().to_vec(),
+                    skinned: cull.skinned().to_vec(),
                     buckets: cull.buckets(),
                     bucket_cap: cull.shape().buckets,
                     levels: cull.shape().levels,
@@ -6229,40 +6268,61 @@ impl FrameRecorder<'_> {
             .iter()
             .map(|cascade| self.shadow_view_bind_group(pass.device, cascade.light_space))
             .collect();
+        let split =
+            self.r.split_sun_cascades.get() && pass.sub_pass_capacity() >= cascades.count as usize;
+        if split {
+            // Depth-only with a depth test: one pass per tile keeps the same minimum, and the first
+            // clears the whole atlas so a tile no cascade fills still reads as unoccluded.
+            for (index, view_bg) in view_bgs.iter().enumerate() {
+                pass.record_sub_pass(&format!("cascade_{index}"), |pass, writes| {
+                    let load = if index == 0 {
+                        wgpu::LoadOp::Clear(1.0)
+                    } else {
+                        wgpu::LoadOp::Load
+                    };
+                    let mut rp = begin_sun_atlas_pass(pass.encoder, depth_view, load, writes);
+                    let mut bound = CasterPipeline::default();
+                    rp.set_pipeline(self.caster_pipeline(bound));
+                    self.draw_sun_tile(&mut rp, cascades, index, view_bg, culled, &mut bound);
+                });
+            }
+            return;
+        }
 
-        let mut rp = pass.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("shadow"),
-            color_attachments: &[],
-            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: depth_view,
-                depth_ops: Some(wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(1.0),
-                    store: wgpu::StoreOp::Store,
-                }),
-                stencil_ops: None,
-            }),
-            timestamp_writes: pass.timestamp_writes(),
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-
+        let writes = pass.timestamp_writes();
+        let mut rp =
+            begin_sun_atlas_pass(pass.encoder, depth_view, wgpu::LoadOp::Clear(1.0), writes);
         let mut bound = CasterPipeline::default();
         rp.set_pipeline(self.caster_pipeline(bound));
-        let tile = self.sun_tile;
         for (index, view_bg) in view_bgs.iter().enumerate() {
-            let (column, row) = sun_atlas_tile(cascades.count, index as u32);
-            let (x, y) = (column * tile, row * tile);
-            rp.set_viewport(x as f32, y as f32, tile as f32, tile as f32, 0.0, 1.0);
-            rp.set_scissor_rect(x, y, tile, tile);
-            rp.set_bind_group(SHADOW_VIEW_GROUP, view_bg, &[]);
-            self.draw_casters(
-                &mut rp,
-                all_ranges,
-                culled.map(|c| (c, SUN_CULL_VIEW + index as u32)),
-                &mut bound,
-                Casters::Shadow,
-            );
+            self.draw_sun_tile(&mut rp, cascades, index, view_bg, culled, &mut bound);
         }
+    }
+
+    /// One cascade's tile of the sun atlas: its viewport and scissor, its view group, and the casters
+    /// the GPU cull keeps for its box.
+    fn draw_sun_tile(
+        &self,
+        rp: &mut wgpu::RenderPass<'_>,
+        cascades: &SunCascades,
+        index: usize,
+        view_bg: &wgpu::BindGroup,
+        culled: Option<Culled<'_>>,
+        bound: &mut CasterPipeline,
+    ) {
+        let tile = self.sun_tile;
+        let (column, row) = sun_atlas_tile(cascades.count, index as u32);
+        let (x, y) = (column * tile, row * tile);
+        rp.set_viewport(x as f32, y as f32, tile as f32, tile as f32, 0.0, 1.0);
+        rp.set_scissor_rect(x, y, tile, tile);
+        rp.set_bind_group(SHADOW_VIEW_GROUP, view_bg, &[]);
+        self.draw_casters(
+            rp,
+            all_ranges,
+            culled.map(|c| (c, SUN_CULL_VIEW + index as u32)),
+            bound,
+            Casters::Shadow,
+        );
     }
 
     /// The decal receiver-id pass (present only when a decal lists a mesh): the listed meshes redrawn

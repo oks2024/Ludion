@@ -43,8 +43,8 @@ use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
 use ludion_core::par;
 use ludion_engine::{
-    Budget, CompositeTiming, Engine, ProfileReport, WholeFrameProfile, check_budget,
-    profile_engine, profile_whole_frame,
+    Budget, CompositeTiming, Engine, ProfileReport, WholeFrameProfile, WholeFrameTiming,
+    check_budget, profile_engine, profile_whole_frame,
 };
 use ludion_renderer::{Gpu, Renderer};
 use serde_json::{Value, json};
@@ -104,7 +104,7 @@ pub fn stats(samples: &[f64]) -> Stats {
     }
 }
 
-fn stats_json(samples: &[f64]) -> Value {
+pub fn stats_json(samples: &[f64]) -> Value {
     if samples.is_empty() {
         return Value::Null;
     }
@@ -179,7 +179,7 @@ fn wait_by_timing(whole: &WholeFrameProfile, timed: bool) -> Vec<f64> {
 }
 
 /// The sampled entries of an optional column.
-fn somes(column: &[Option<f64>]) -> Vec<f64> {
+pub fn somes(column: &[Option<f64>]) -> Vec<f64> {
     column.iter().flatten().copied().collect()
 }
 
@@ -319,14 +319,14 @@ const GPU_QUERY: [&str; 2] = [
 
 /// A running `nvidia-smi` sampler. Dropping it kills and reaps the child on every exit path; its
 /// stdout is read on a thread so a full pipe never blocks the sampler or the bench.
-struct GpuSampler {
+pub struct GpuSampler {
     child: Option<Child>,
     reader: Option<JoinHandle<Vec<String>>>,
 }
 
 impl GpuSampler {
     /// Starts sampling every 250 ms; `None` when `nvidia-smi` cannot be spawned.
-    fn start() -> Option<Self> {
+    pub fn start() -> Option<Self> {
         let mut child = Command::new("nvidia-smi")
             .args(GPU_QUERY)
             .arg("-lms")
@@ -351,7 +351,7 @@ impl GpuSampler {
     }
 
     /// Stops the sampler and returns every line it printed.
-    fn finish(mut self) -> Vec<String> {
+    pub fn finish(mut self) -> Vec<String> {
         self.stop();
         self.reader
             .take()
@@ -374,7 +374,7 @@ impl Drop for GpuSampler {
 }
 
 /// One idle `nvidia-smi` sample; empty when it cannot run.
-fn gpu_state_once() -> Vec<String> {
+pub fn gpu_state_once() -> Vec<String> {
     Command::new("nvidia-smi")
         .args(GPU_QUERY)
         .stdin(Stdio::null())
@@ -403,7 +403,7 @@ fn range_json(values: &[f64]) -> Value {
 
 /// The sampled GPU state: P-state counts and clock, utilization and memory ranges; null with no
 /// parsable line.
-fn gpu_state_json(lines: &[String]) -> Value {
+pub fn gpu_state_json(lines: &[String]) -> Value {
     let mut pstates: std::collections::BTreeMap<String, usize> = Default::default();
     let mut columns: [Vec<f64>; 4] = Default::default();
     let mut samples = 0;
@@ -438,7 +438,7 @@ fn gpu_state_json(lines: &[String]) -> Value {
 }
 
 /// One printed line for a [`gpu_state_json`] value.
-fn print_gpu_state(label: &str, state: &Value) {
+pub fn print_gpu_state(label: &str, state: &Value) {
     if state.is_null() {
         println!("  {label}: not sampled");
         return;
@@ -640,7 +640,7 @@ fn needs_gpu_crowd_pass_check() {
                 &mut engine,
                 MEASURED_FRAMES as u64,
                 UNCOUNTED_FRAMES as u64,
-                true,
+                WholeFrameTiming::Span,
             )
             .expect("times the crowd")
             .expect("an adapter renders the crowd");

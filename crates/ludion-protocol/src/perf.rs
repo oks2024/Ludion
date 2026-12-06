@@ -273,10 +273,54 @@ pub struct WholeFrameProfile {
     /// not opt into GPU spans; with it on, every second frame is timed.
     #[serde(default)]
     pub timed: Vec<bool>,
+    /// Per-frame: whether the frame was timed with the sun's cascaded shadow pass split into one
+    /// pass per cascade tile. Always a subset of [`timed`](Self::timed); empty (or all `false`)
+    /// unless the run asked for the cascade split.
+    #[serde(default)]
+    pub cascade_split: Vec<bool>,
+    /// The GPU passes timed frames reported, in first-seen order: the graph's passes, then any
+    /// `"{parent}/{sub-pass}"` entry a split frame added.
+    #[serde(default)]
+    pub render_pass_names: Vec<String>,
+    /// Per-pass GPU time: one row per [`render_pass_names`](Self::render_pass_names) entry, one
+    /// entry per frame, `None` where the frame was untimed, its sample was lost, or it had no such
+    /// pass. On a split frame the `shadow` row holds the hull of its `shadow/cascade_N` rows; rows
+    /// are not additive.
+    #[serde(default)]
+    pub render_pass_gpu_ms: Vec<Vec<Option<f64>>>,
+    /// The sub-passes split frames recorded (`"{parent}/{sub-pass}"`), in first-seen order.
+    #[serde(default)]
+    pub render_sub_pass_names: Vec<String>,
+    /// Per-sub-pass CPU record time: one row per
+    /// [`render_sub_pass_names`](Self::render_sub_pass_names) entry, one entry per frame, `None`
+    /// where the frame did not split. Part of `render_encode_ms`, never added to it.
+    #[serde(default)]
+    pub render_sub_pass_ms: Vec<Vec<Option<f64>>>,
+    /// Per cull view, its instance counts over a short sampled tail after the measured frames.
+    /// Empty unless the run asked for the cascade split.
+    #[serde(default)]
+    pub cull_views: Vec<WholeFrameCullView>,
     /// The serial composite: tick + extract + render.
     pub serial: CompositeTiming,
     /// The overlapped composite: max(tick + extract, render).
     pub overlapped: CompositeTiming,
+}
+
+/// One cull view's instance counts over the sampled frames of a [`WholeFrameProfile`]'s cull tail.
+/// The rigid count is `drawn − skinned_drawn`; a bucket holding any skinned instance counts as
+/// skinned.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WholeFrameCullView {
+    /// `camera | sun | cascade_N | local_N`.
+    pub name: String,
+    /// Frames the medians are over.
+    pub sampled_frames: u64,
+    /// Median instances the view tested.
+    pub instances_median: f64,
+    /// Median instances the view kept to draw.
+    pub drawn_median: f64,
+    /// Median instances kept to draw from buckets holding a skinned instance.
+    pub skinned_drawn_median: f64,
 }
 
 /// One composite's median and tail over the measured frames.
@@ -382,6 +426,28 @@ impl WholeFrameProfile {
                     .flatten()
                     .map(|span| (wait - span).max(0.0))
             })
+            .collect()
+    }
+
+    /// The written values of pass `name`'s GPU row over the timed frames whose
+    /// [`cascade_split`](Self::cascade_split) equals `split`, in frame order; empty when no frame
+    /// reported the pass.
+    pub fn pass_gpu_ms(&self, name: &str, split: bool) -> Vec<f64> {
+        let Some(row) = self
+            .render_pass_names
+            .iter()
+            .position(|known| known == name)
+            .and_then(|row| self.render_pass_gpu_ms.get(row))
+        else {
+            return Vec::new();
+        };
+        row.iter()
+            .enumerate()
+            .filter(|(frame, _)| {
+                !self.untimed(*frame)
+                    && self.cascade_split.get(*frame).copied().unwrap_or(false) == split
+            })
+            .filter_map(|(_, ms)| *ms)
             .collect()
     }
 
@@ -1291,6 +1357,12 @@ mod tests {
             prepare_phase_ms: vec![vec![0.125, 0.0, 0.25], vec![0.25, 0.125, 0.5]],
             render_gpu_span_ms: vec![None, Some(0.125), None],
             timed: Vec::new(),
+            cascade_split: Vec::new(),
+            render_pass_names: Vec::new(),
+            render_pass_gpu_ms: Vec::new(),
+            render_sub_pass_names: Vec::new(),
+            render_sub_pass_ms: Vec::new(),
+            cull_views: Vec::new(),
             serial: CompositeTiming {
                 median_ms: 0.0,
                 tail: tail.clone(),

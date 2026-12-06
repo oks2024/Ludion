@@ -22,7 +22,7 @@ use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
 
 use crate::graph::{PassKind, ResourceKind};
-use crate::readback;
+use crate::readback::{self, Watch};
 use crate::resource::{ResourceId, TextureDesc, TextureFormat};
 use crate::schedule::{Aliasing, Schedule};
 
@@ -799,7 +799,7 @@ impl Gpu {
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                     label: Some("ludion-render-graph external frame"),
                 });
-            self.record_external_passes(schedule, &frame, &mut encoder, recorder, None);
+            self.record_external_passes(schedule, &frame, &mut encoder, recorder, None, None);
             self.queue.submit([encoder.finish()]);
 
             let output_view = &frame.textures[schedule.aliasing.assignment[output.index()]];
@@ -873,7 +873,7 @@ impl Gpu {
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                     label: Some("ludion-render-graph external frame into"),
                 });
-            self.record_external_passes(schedule, &frame, &mut encoder, recorder, None);
+            self.record_external_passes(schedule, &frame, &mut encoder, recorder, None, None);
             for (output, dest) in copies {
                 let output_view = &frame.textures[schedule.aliasing.assignment[output.index()]];
                 let extent = schedule.resource(*output).desc().extent;
@@ -896,7 +896,8 @@ impl Gpu {
     /// resources to physical texture views and dispatching to `recorder`. When `query_set` is
     /// given, each pass receives a `(begin, end)` timestamp pair at `(position*2, position*2+1)` —
     /// the same index scheme as [`record_passes`](Gpu::record_passes) — which the recorder attaches
-    /// via [`RecordedPass::timestamp_writes`].
+    /// via [`RecordedPass::timestamp_writes`]. `sub_passes`, when given, is where a recorder that
+    /// splits a pass ([`RecordedPass::record_sub_pass`]) draws further pairs and files its records.
     pub(crate) fn record_external_passes(
         &self,
         schedule: &Schedule,
@@ -904,6 +905,7 @@ impl Gpu {
         encoder: &mut wgpu::CommandEncoder,
         recorder: &dyn PassRecorder,
         query_set: Option<&wgpu::QuerySet>,
+        mut sub_passes: Option<&mut SubPassLedger>,
     ) {
         for (position, &pass_idx) in schedule.order.iter().enumerate() {
             let pass = &schedule.passes[pass_idx];
@@ -959,6 +961,8 @@ impl Gpu {
                     begin: (position * 2) as u32,
                     end: (position * 2 + 1) as u32,
                 }),
+                position,
+                sub_passes: sub_passes.as_deref_mut(),
             };
             recorder.record(&mut recorded);
         }
@@ -970,6 +974,54 @@ struct PassTimestamps<'a> {
     set: &'a wgpu::QuerySet,
     begin: u32,
     end: u32,
+}
+
+/// One frame's sub-pass bookkeeping: the query pairs left after the graph's own, and what each
+/// sub-pass recorded ([`RecordedPass::record_sub_pass`]).
+pub(crate) struct SubPassLedger {
+    /// The next free query index.
+    next: u32,
+    /// One past the last query index a sub-pass may use.
+    capacity: u32,
+    /// Whether each sub-pass's CPU record time is read on the segment clock.
+    clock_armed: bool,
+    pub(crate) records: Vec<SubPassRecord>,
+}
+
+/// One filed sub-pass.
+pub(crate) struct SubPassRecord {
+    /// The scheduled position of the graph pass it belongs to.
+    pub(crate) parent: usize,
+    /// `"{parent label}/{sub-pass name}"`.
+    pub(crate) name: String,
+    pub(crate) begin: u32,
+    pub(crate) end: u32,
+    /// CPU time spent recording it; `0.0` while the clock is disarmed.
+    pub(crate) record_ms: f64,
+}
+
+impl SubPassLedger {
+    /// A ledger whose pairs start at query index `first` and stop before `capacity`.
+    pub(crate) fn new(first: u32, capacity: u32, clock_armed: bool) -> SubPassLedger {
+        SubPassLedger {
+            next: first,
+            capacity: capacity.max(first),
+            clock_armed,
+            records: Vec::new(),
+        }
+    }
+
+    fn free_pairs(&self) -> usize {
+        ((self.capacity - self.next) / 2) as usize
+    }
+
+    fn allocate(&mut self) -> Option<(u32, u32)> {
+        (self.free_pairs() > 0).then(|| {
+            let begin = self.next;
+            self.next += 2;
+            (begin, begin + 1)
+        })
+    }
 }
 
 /// Records the GPU work for one externally-declared pass ([`PassKind::External`]).
@@ -1032,6 +1084,10 @@ pub struct ColorTarget<'a> {
 /// pass [`timestamp_writes`](RecordedPass::timestamp_writes) in it, or its pass reports zero time.
 /// A recorder that opens several render passes for one graph pass should attach the pair to exactly
 /// one — the timestamp indices are per *graph* pass, and wgpu forbids writing a query index twice.
+///
+/// A recorder that splits its pass into separately timed sub-passes
+/// ([`record_sub_pass`](RecordedPass::record_sub_pass)) attaches each sub-pass's writes instead and
+/// leaves the parent pair unwritten; the parent's time is then the hull of its sub-passes.
 pub struct RecordedPass<'a> {
     /// The pass's human-readable name.
     pub label: &'a str,
@@ -1069,6 +1125,10 @@ pub struct RecordedPass<'a> {
     /// The timestamp pair assigned to this pass when timings are collected (see the struct docs).
     /// Private: recorders consume it through [`timestamp_writes`](RecordedPass::timestamp_writes).
     timestamps: Option<PassTimestamps<'a>>,
+    /// This pass's scheduled position, the parent index its sub-passes file under.
+    position: usize,
+    /// The frame's sub-pass ledger, present only on the streamed path.
+    sub_passes: Option<&'a mut SubPassLedger>,
 }
 
 impl<'a> RecordedPass<'a> {
@@ -1143,6 +1203,52 @@ impl<'a> RecordedPass<'a> {
                 beginning_of_pass_write_index: Some(t.begin),
                 end_of_pass_write_index: Some(t.end),
             })
+    }
+
+    /// How many more separately timed sub-passes this pass may record. `0` outside a timed
+    /// streamed frame, on an adapter without `TIMESTAMP_QUERY`, and once the frame's query set is
+    /// spent — a recorder that needs `n` sub-passes splits only when this is at least `n`.
+    pub fn sub_pass_capacity(&self) -> usize {
+        match (&self.timestamps, &self.sub_passes) {
+            (Some(_), Some(ledger)) => ledger.free_pairs(),
+            _ => 0,
+        }
+    }
+
+    /// Records one sub-pass of this pass: `record` opens its own render pass, attaching the given
+    /// timestamp writes. The sub-pass reports as `"{label}/{name}"` after the graph's passes, with its
+    /// CPU record time when the segment trace is armed. Out of capacity, `record` gets `None` and
+    /// nothing is filed.
+    pub fn record_sub_pass<R>(
+        &mut self,
+        name: &str,
+        record: impl FnOnce(&mut RecordedPass<'a>, Option<wgpu::RenderPassTimestampWrites<'a>>) -> R,
+    ) -> R {
+        let (pair, clock_armed) = match (&self.timestamps, self.sub_passes.as_deref_mut()) {
+            (Some(t), Some(ledger)) => (
+                ledger.allocate().map(|(begin, end)| (t.set, begin, end)),
+                ledger.clock_armed,
+            ),
+            _ => (None, false),
+        };
+        let writes = pair.map(|(set, begin, end)| wgpu::RenderPassTimestampWrites {
+            query_set: set,
+            beginning_of_pass_write_index: Some(begin),
+            end_of_pass_write_index: Some(end),
+        });
+        let watch = Watch::start(clock_armed);
+        let result = record(self, writes);
+        let record_ms = watch.ms();
+        if let (Some((_, begin, end)), Some(ledger)) = (pair, self.sub_passes.as_deref_mut()) {
+            ledger.records.push(SubPassRecord {
+                parent: self.position,
+                name: format!("{}/{name}", self.label),
+                begin,
+                end,
+                record_ms,
+            });
+        }
+        result
     }
 
     fn color_pass(&mut self, load: wgpu::LoadOp<wgpu::Color>) -> wgpu::RenderPass<'_> {

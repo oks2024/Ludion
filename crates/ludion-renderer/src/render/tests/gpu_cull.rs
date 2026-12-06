@@ -876,6 +876,65 @@ fn needs_gpu_cull_stats_match_the_oracle() {
     }
 }
 
+/// The oracle's kept skinned instances for a view that `volume` bounds.
+fn oracle_skinned(scene: &RenderScene, volume: &CullVolume, casters_only: bool) -> u32 {
+    let assets: Vec<AssetBounds> = scene
+        .mesh_assets
+        .iter()
+        .map(|m| AssetBounds::of_mesh(m))
+        .collect();
+    let bounds = instance_bounds(&scene.meshes, &assets, &scene.bone_palette);
+    cull(&bounds, volume)
+        .iter()
+        .map(|&i| &scene.meshes[i as usize])
+        .filter(|m| !m.viewmodel && m.bone_offset != 0 && (!casters_only || m.cast_shadows))
+        .count() as u32
+}
+
+/// **The skinned counts are the oracle's.** The scene keeps its skinned and rigid instances in
+/// separate buckets, so each view's `skinned_drawn` is exactly the skinned instances its volume
+/// keeps; with the skinned instances removed every view reports 0.
+#[test]
+fn needs_gpu_cull_stats_count_skinned_casters() {
+    let Some(renderer) = skip_or_renderer("cull_stats_count_skinned_casters") else {
+        return;
+    };
+    let size = FrameSize::native(96, 96);
+    renderer.set_cull_stats(true);
+    let scene = shadow_scene(true);
+    assert!(scene.meshes.iter().any(|m| m.bone_offset != 0));
+    renderer.render(&scene, size).expect("render");
+    let samples = renderer.collect_cull_stats(true);
+    assert_eq!(samples.len(), 1);
+    let views = &samples[0];
+    let frustum = CullVolume::Frustum(Frustum::from_view_proj(scene.depth_view_proj()));
+    assert_eq!(views[0].name, "camera");
+    let camera_skinned = oracle_skinned(&scene, &frustum, false);
+    assert!(camera_skinned > 0, "the camera keeps a skinned instance");
+    assert_eq!(views[0].skinned_drawn, camera_skinned);
+    let recorder = renderer.prepare_frame(&scene, size, None).unwrap();
+    let plan = recorder.local_shadow.as_ref().expect("local views");
+    let first_local = views.len() - plan.views.len();
+    for view in &views[1..first_local] {
+        assert!(view.skinned_drawn <= view.drawn, "{}", view.name);
+    }
+    for (view, planned) in views[first_local..].iter().zip(&plan.views) {
+        assert_eq!(
+            view.skinned_drawn,
+            oracle_skinned(&scene, &planned.cull, true),
+            "{}",
+            view.name
+        );
+    }
+
+    let mut rigid = scene.clone();
+    rigid.meshes.retain(|m| m.bone_offset == 0);
+    renderer.render(&rigid, size).expect("render");
+    let samples = renderer.collect_cull_stats(true);
+    assert_eq!(samples.len(), 1);
+    assert!(samples[0].iter().all(|view| view.skinned_drawn == 0));
+}
+
 /// **A full ring skips rather than blocks.** Five frames rendered without collecting leave at most
 /// three samples, all of the same scene so all equal; a disarmed renderer collects nothing.
 #[test]

@@ -56,7 +56,9 @@ struct TimingsDump {
 /// One timed frame: its per-pass times and, where provable, the frame-spanning GPU time.
 #[derive(Clone, Debug)]
 pub struct FrameTiming {
-    /// Per-pass times in scheduled order.
+    /// Per-pass times in scheduled order, then any sub-pass entries (`"{parent}/{sub-pass}"`) a
+    /// recorder split a pass into. A split parent reports the hull of its sub-passes; a sub-pass
+    /// entry is part of its parent and must not be summed with it.
     pub passes: Vec<PassTiming>,
     /// Earliest pass start to latest pass end in milliseconds, or `None` without timestamps, on a
     /// backend that cannot prove one queue timeline, or when this frame's stamps are unsound.
@@ -247,6 +249,7 @@ impl Gpu {
                     &mut encoder,
                     recorder,
                     Some(&query_set),
+                    None,
                 );
             }
         }

@@ -267,7 +267,7 @@ pub(crate) struct WorldCullInput<'a> {
     pub(crate) buckets: &'a [WorldBucket<'a>],
     /// The views in order: the camera (the one view-projection its uniform uses), then the shadow views.
     pub(crate) views: &'a [CullViewSpec],
-    /// Whether the stats ring is armed: names and tested counts are built only then.
+    /// Whether the stats ring is armed: names, tested counts and skinned buckets are built only then.
     pub(crate) stats: bool,
     /// One name per view in `views`, for the stats readback.
     pub(crate) names: Vec<String>,
@@ -411,6 +411,16 @@ pub(crate) fn world_cull(
     );
     frame.names = if stats { names } else { Vec::new() };
     frame.tested = tested;
+    if stats {
+        frame.skinned = buckets
+            .iter()
+            .map(|b| {
+                b.sources
+                    .iter()
+                    .any(|&s| meshes[s as usize].bone_offset != 0)
+            })
+            .collect();
+    }
     frame
 }
 
@@ -447,6 +457,8 @@ pub(crate) struct CullFrame {
     views: u32,
     names: Vec<String>,
     tested: Vec<u32>,
+    /// Per bucket, whether it holds a skinned instance; built only while stats are armed.
+    skinned: Vec<bool>,
 }
 
 impl CullFrame {
@@ -509,6 +521,7 @@ impl CullFrame {
             views: input.views.len() as u32,
             names: Vec::new(),
             tested: Vec::new(),
+            skinned: Vec::new(),
         }
     }
 
@@ -530,6 +543,11 @@ impl CullFrame {
     /// Each live view's tested instance count.
     pub(crate) fn tested(&self) -> &[u32] {
         &self.tested
+    }
+
+    /// Per live bucket, whether it holds a skinned instance; empty while stats are disarmed.
+    pub(crate) fn skinned(&self) -> &[bool] {
+        &self.skinned
     }
 
     /// The shape whose strides place each view's slices of the output.

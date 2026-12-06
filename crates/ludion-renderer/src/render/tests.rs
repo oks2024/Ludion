@@ -6,6 +6,7 @@ use super::*;
 use crate::scene::{MeshInstance, RenderScene};
 
 mod blended;
+mod cascade_split;
 mod exposure;
 mod exposure_view;
 mod film;

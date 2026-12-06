@@ -67,8 +67,12 @@ pub struct PassTimingRing<S> {
 struct Pending<S> {
     stamp: S,
     /// Pass names in scheduled order, captured when the frame was recorded — a later frame may
-    /// schedule a different graph, so the names cannot be re-derived at collection time.
+    /// schedule a different graph, so the names cannot be re-derived at collection time. Sub-pass
+    /// names follow the graph's.
     names: Vec<String>,
+    /// Each sub-pass's parent position, in filed order; `names.len() - parents.len()` is the graph's
+    /// pass count.
+    parents: Vec<usize>,
     /// The in-flight readback, or `None` for an untimed sample (ready the moment it is filed).
     mapped: Option<MappedSlot>,
 }
@@ -237,11 +241,13 @@ impl<S> PassTimingRing<S> {
     }
 
     /// Files the frame as pending. Called **after** the frame is submitted; `done` fires when its
-    /// GPU work finishes and is `None` only for an untimed sample.
+    /// GPU work finishes and is `None` only for an untimed sample. `names` lists the graph's passes
+    /// then its sub-passes, whose parent positions `parents` gives in the same order.
     pub(crate) fn file(
         &mut self,
         plan: FramePlan,
         names: Vec<String>,
+        parents: Vec<usize>,
         stamp: S,
         done: Option<Receiver<()>>,
     ) {
@@ -261,6 +267,7 @@ impl<S> PassTimingRing<S> {
         self.pending.push_back(Pending {
             stamp,
             names,
+            parents,
             mapped,
         });
     }
@@ -291,10 +298,11 @@ impl<S> PassTimingRing<S> {
         let Pending {
             stamp,
             names,
+            parents,
             mapped,
         } = self.pending.pop_front().expect("front was just inspected");
         let (millis, frame_gpu_time_ms) =
-            match mapped.and_then(|m| self.read_slot(m.slot, names.len())) {
+            match mapped.and_then(|m| self.read_slot(m.slot, names.len(), &parents)) {
                 Some((millis, span)) => (Some(millis), span),
                 None => (None, None),
             };
@@ -315,17 +323,25 @@ impl<S> PassTimingRing<S> {
         ))
     }
 
-    /// Reads `pass_count` begin/end query pairs out of a mapped slot and unmaps it, returning the
-    /// per-pass milliseconds and the frame span.
-    fn read_slot(&self, slot: usize, pass_count: usize) -> Option<(Vec<f64>, Option<f64>)> {
+    /// Reads `pass_count` begin/end query pairs (graph passes, then sub-passes whose parents
+    /// `parents` names) out of a mapped slot and unmaps it, returning the per-pass milliseconds and
+    /// the frame span over the graph's passes.
+    fn read_slot(
+        &self,
+        slot: usize,
+        pass_count: usize,
+        parents: &[usize],
+    ) -> Option<(Vec<f64>, Option<f64>)> {
         let period_ns = f64::from(self.period_ns?);
         let buffer = &self.slots[slot].map;
+        let graph_passes = pass_count - parents.len();
         let millis = buffer.slice(..).get_mapped_range().ok().map(|mapped| {
-            let stamps: Vec<u64> = mapped
+            let mut stamps: Vec<u64> = mapped
                 .chunks_exact(QUERY_BYTES as usize)
                 .take(pass_count * 2)
                 .map(|c| u64::from_le_bytes(c.try_into().expect("chunks_exact(8) yields 8 bytes")))
                 .collect();
+            patch_sub_pass_hulls(&mut stamps, graph_passes, parents);
             let millis: Vec<f64> = (0..pass_count)
                 .map(|i| {
                     // Saturating: some backends report equal or slightly out-of-order stamps.
@@ -334,7 +350,7 @@ impl<S> PassTimingRing<S> {
                 })
                 .collect();
             let span = if self.span_proved {
-                frame_span_ms(&stamps, period_ns)
+                graph_span_ms(&stamps, graph_passes, period_ns)
             } else {
                 None
             };
@@ -343,6 +359,47 @@ impl<S> PassTimingRing<S> {
         buffer.unmap();
         millis
     }
+}
+
+/// Overwrites each parent pass's stamp pair with the hull of its sub-passes' written stamps (the
+/// earliest begin, the latest end): a split pass leaves its own pair unwritten. `stamps` holds
+/// `graph_passes` graph pairs followed by one pair per entry of `parents`. A parent whose sub-passes
+/// wrote no begin (or no end) keeps that stamp.
+fn patch_sub_pass_hulls(stamps: &mut [u64], graph_passes: usize, parents: &[usize]) {
+    let written = |s: u64| s != 0 && s != u64::MAX;
+    let mut hulls: Vec<(usize, Option<u64>, Option<u64>)> = Vec::new();
+    for (index, &parent) in parents.iter().enumerate() {
+        let at = (graph_passes + index) * 2;
+        let (begin, end) = (stamps[at], stamps[at + 1]);
+        let slot = match hulls.iter().position(|(p, _, _)| *p == parent) {
+            Some(slot) => slot,
+            None => {
+                hulls.push((parent, None, None));
+                hulls.len() - 1
+            }
+        };
+        let (_, low, high) = &mut hulls[slot];
+        if written(begin) {
+            *low = Some(low.map_or(begin, |l| l.min(begin)));
+        }
+        if written(end) {
+            *high = Some(high.map_or(end, |h| h.max(end)));
+        }
+    }
+    for (parent, low, high) in hulls {
+        if let Some(low) = low {
+            stamps[parent * 2] = low;
+        }
+        if let Some(high) = high {
+            stamps[parent * 2 + 1] = high;
+        }
+    }
+}
+
+/// The frame span over the graph's own pairs only; a split parent already carries its sub-passes'
+/// hull, so the appended sub-pass stamps are never read twice.
+fn graph_span_ms(stamps: &[u64], graph_passes: usize, period_ns: f64) -> Option<f64> {
+    frame_span_ms(&stamps[..(graph_passes * 2).min(stamps.len())], period_ns)
 }
 
 impl Gpu {
@@ -381,7 +438,7 @@ mod tests {
 
         let plan = ring.plan_frame(4);
         assert!(matches!(plan, FramePlan::Untimed));
-        ring.file(plan, names(4), 7, None);
+        ring.file(plan, names(4), Vec::new(), 7, None);
 
         let (stamp, timing) = ring
             .take_ready()
@@ -402,7 +459,7 @@ mod tests {
         for stamp in 0..PassTimingRing::<u64>::DEPTH as u64 {
             let plan = ring.plan_frame(2);
             assert!(matches!(plan, FramePlan::Untimed));
-            ring.file(plan, names(2), stamp, None);
+            ring.file(plan, names(2), Vec::new(), stamp, None);
         }
         assert!(matches!(ring.plan_frame(2), FramePlan::Skip));
 
@@ -420,7 +477,7 @@ mod tests {
         let plan = ring.plan_frame(max + 1);
         assert!(matches!(plan, FramePlan::Untimed));
 
-        ring.file(plan, names(max + 1), 3, None);
+        ring.file(plan, names(max + 1), Vec::new(), 3, None);
         let (stamp, timing) = ring
             .take_ready()
             .expect("an untimed sample is ready at once");
@@ -431,8 +488,47 @@ mod tests {
 
         for stamp in 0..PassTimingRing::<u64>::DEPTH as u64 {
             let plan = ring.plan_frame(2);
-            ring.file(plan, names(2), stamp, None);
+            ring.file(plan, names(2), Vec::new(), stamp, None);
         }
         assert!(matches!(ring.plan_frame(max + 1), FramePlan::Skip));
+    }
+
+    /// A split parent's unwritten pair takes the hull of its sub-passes.
+    #[test]
+    fn parent_takes_the_sub_pass_hull() {
+        // Graph: pass0 [100, 200], shadow (unwritten), pass2 [600, 700]; three sub-passes of 1.
+        let mut stamps = vec![100, 200, 0, 0, 600, 700, 250, 300, 310, 400, 410, 500];
+        patch_sub_pass_hulls(&mut stamps, 3, &[1, 1, 1]);
+        assert_eq!(&stamps[..6], &[100, 200, 250, 500, 600, 700]);
+        assert_eq!(&stamps[6..], &[250, 300, 310, 400, 410, 500]);
+    }
+
+    /// An unwritten sub-pass stamp is not part of the hull.
+    #[test]
+    fn unwritten_sub_pass_stamp_is_ignored() {
+        let mut stamps = vec![0, 0, 250, 300, 0, u64::MAX, 410, 500];
+        patch_sub_pass_hulls(&mut stamps, 1, &[0, 0, 0]);
+        assert_eq!(&stamps[..2], &[250, 500]);
+    }
+
+    /// The span reads the graph's pairs only: an appended stamp outside them does not widen it.
+    #[test]
+    fn span_ignores_appended_sub_pass_stamps() {
+        let stamps = [100, 200, 300, 400, 50, 900];
+        assert_eq!(graph_span_ms(&stamps, 2, 1.0), Some(300.0 / 1.0e6));
+        assert_eq!(frame_span_ms(&stamps, 1.0), Some(850.0 / 1.0e6));
+    }
+
+    /// With no sub-passes the stamps and the span are today's.
+    #[test]
+    fn no_sub_passes_leaves_todays_numbers() {
+        let original = vec![100, 200, 300, 400];
+        let mut stamps = original.clone();
+        patch_sub_pass_hulls(&mut stamps, 2, &[]);
+        assert_eq!(stamps, original);
+        assert_eq!(
+            graph_span_ms(&stamps, 2, 1.0),
+            frame_span_ms(&original, 1.0)
+        );
     }
 }

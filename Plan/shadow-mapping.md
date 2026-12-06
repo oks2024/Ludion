@@ -281,3 +281,65 @@ opt in to camera-fitted cascades (decisions 12–17); the anchored box stays the
   scratch copy with 4 cascades is 0.3246 / 1.748 / 2.989, casters 311 / 506 / 640 / 1055. That is over the
   pinned-rtx3090 budget for `shadow` (0.150) and for `scene`. No committed scene opts in; one run.
 - Budget TOMLs unchanged.
+
+## Sun cascades over a 2,000-soldier crowd (request 0008)
+
+An external game's crowd fight (2,000 skinned soldiers, cascades reaching 100 m) loses frames to four
+cascades on the pinned M4. The split that shows where the time goes is opt-in
+(`dev-docs/profiling-cascades.md`): per-cascade GPU time and CPU record time on split frames, the unsplit
+`shadow` pass beside it, and skinned and rigid caster counts per cull view.
+
+**Baseline, pinned RTX 3090** (`crowd_extras`, all six arms, two runs, 8 threads, 1080p, full quality).
+The GPU sat at P8 (210–315 MHz, ~37% busy) in every arm of both runs, so GPU times are several times a
+working-clock 3090's; arms compare with each other only. Run 1's `base` arm had a tick outlier (CPU 62%
+busy just after the build; tick p99 39.5 ms); run 2 (CPU 2%) is its rerun. GPU p50 ms, run 2 (run 1 within
+1%):
+
+| Arm | `shadow` unsplit | cascade 0 / 1 / 2 / 3 | casters drawn per view (skinned) | serial med |
+|---|---|---|---|---|
+| base (anchored box) | 0.247 | – | – | 20.91 |
+| close-1 | 0.379 | 0.379 | 2017 (2000) | 21.14 |
+| close-4 | 0.973 | 0.309 / 0.274 / 0.243 / 0.338 | 235 / 483 / 563 / 1997 (234 / 482 / 555 / 1980) | 22.75 |
+| raised-0 (anchored box) | 0.247 | – | – | 21.97 |
+| raised-1 | 0.377 | 0.377 | 2017 (2000) | 21.23 |
+| raised-4 | 0.795 | 0.260 / 0.148 / 0.244 / 0.364 | 2 / 12 / 717 / 2017 (0 / 8 / 711 / 2000) | 22.71 |
+
+Findings:
+1. **The cost is GPU raster, not CPU.** Per-cascade CPU record time is 1–6 µs; the cull pass (one dispatch
+   over every view) stays 0.53–0.63 ms in every arm; prepare's cull and batch phases do not move with the
+   cascade count.
+2. **Four cascades cost 2.1–2.6× one cascade and 3.2–3.9× the anchored box.** close-4 draws 3,278 casters
+   against 2,017 for one 100 m cascade; the far cascade alone draws the whole crowd.
+   **Cascade 0's time includes the whole atlas clear**: on a split frame its pass clears all four tiles and
+   cascades 1–3 load, so cascade 0's figures below are not per-caster cost.
+3. **Per-caster cost falls with cascade distance**: about 0.57, 0.43 and 0.17 µs per caster in cascades
+   1–3 at the close camera (cascade 0 is confounded by the clear). Nearer tiles raster each soldier at more
+   texels, so they look fill-bound and the far one vertex-bound (re-skinning every soldier per view).
+4. **A tile has a floor.** raised-4's cascade 1 draws 12 casters (4 rigid) for 0.15 ms, with no clear in
+   its pass. Unmeasured suspect: a large rigid caster (the ground) filling the whole tile. Cascade 0's
+   0.26 ms for 2 rigid casters carries the full clear.
+5. **The split costs time of its own**: split hull 1.46 vs unsplit 0.97 ms (close-4). Per-cascade numbers
+   read the split; the gated composite never does. On split frames the parent `shadow` query pair is
+   resolved unwritten, whose value is driver-defined on Vulkan and DX12; the parent's time is the hull of
+   its sub-passes, so a flaky gallery GPU test touching it would start there.
+6. **Camera arms now run with the GPU span at 1,200 frames** (600 untimed): `crowd-extras` JSON version 5
+   is not comparable with version 4 files.
+
+Shares within a run, close-4: cascades 0–3 take 27 / 24 / 21 / 29% of the tile sum (cascade 0 with the clear); the `shadow` pass is 19%
+of the GPU span (5.1 ms) against 6% for the anchored box (base). Rank GPU costs by these shares: the clocks
+were idle, so absolute GPU milliseconds do not carry to a working-clock 3090 or to the M4.
+
+**P19 (provisional, owner to confirm): the acceptance margin.** The engine gate is the four-cascade `shadow`
+pass at most 2.0× the anchored box's, on the same machine and P-state, read from one `crowd_extras` run
+(today 3.9× close, 3.2× raised). The request is Shipped only if that holds on the pinned RTX 3090. The game's
+own rule (M4 close-4 serial ≥ 99% within 16.7 ms) and an M4 serial p50 delta of at most 0.5 ms over `base`
+are owed to the owner, run with the `dev-docs/profiling-cascades.md` command. Why: a ratio within one run
+survives the P-state swings that move absolute GPU times several-fold, and an agent can check it alone.
+
+Owed: a 3090 rerun at working clocks; the M4 run.
+
+Fix candidates, to rank by code research: skin once and share the deformed vertices across the camera,
+depth and cascade views (exact only if the arithmetic is identical); a depth-only caster pipeline with no
+fragment stage for opaque casters; the per-tile floor of finding 4; to get an exact cascade-0 number, the clear in its own untimed pass
+when the split is on. Pixel-moving options (caster LOD in far
+cascades, smaller near tiles) need the owner's word.

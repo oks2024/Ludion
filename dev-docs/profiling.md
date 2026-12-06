@@ -152,6 +152,8 @@ call minus the graph's `Total` segment), encode (allocate + record), queue submi
 new); the remainder is `prepare_unattributed_ms`. `render_gpu_span_ms` is a timed frame's pass span
 (`None` untimed or lost), and `render_queue_latency_ms` = wait − span is the wait no pass covers: GPU
 start latency, copies queued before the first pass and completion signalling.
+`WholeFrameTiming::SpanAndCascades` also splits the sun's cascades on every second timed frame and
+fills per-pass, per-tile and cull-view columns: `ludion devdocs profiling-cascades`.
 The field is serialized but `#[schemars(skip)]`, so neither schema hash moved and the generated TS
 lacks it; folding it into the schema is owed to the next owner-approved re-record round.
 

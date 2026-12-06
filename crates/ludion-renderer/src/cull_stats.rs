@@ -19,12 +19,18 @@ pub struct CullViewCount {
     pub drawn: u32,
     /// Instances drawn at each LOD level, level 0 first; empty when the frame drew no `lods:` chain.
     pub levels_drawn: Vec<u32>,
+    /// Instances kept to draw from buckets holding a skinned instance, over every level. Counted per
+    /// bucket, so a bucket mixing skinned and rigid instances counts as skinned; the rigid count is
+    /// `drawn - skinned_drawn`.
+    pub skinned_drawn: u32,
 }
 
 /// What a filed copy needs to be read back.
 pub(crate) struct SampleMeta {
     pub(crate) names: Vec<String>,
     pub(crate) tested: Vec<u32>,
+    /// Per bucket, whether it holds a skinned instance; shorter than `buckets` counts the rest rigid.
+    pub(crate) skinned: Vec<bool>,
     pub(crate) buckets: u32,
     pub(crate) bucket_cap: u32,
     /// Lanes per view: a view's args are `levels` consecutive slot rows, one per LOD level.
@@ -37,22 +43,34 @@ impl SampleMeta {
     }
 
     fn zeros(&self) -> Vec<CullViewCount> {
-        self.counts(|_, _| 0)
+        self.counts(|_, _, _| 0)
     }
 
-    /// `drawn(view, level)` is the instances a view kept at one level.
-    fn counts(&self, drawn: impl Fn(usize, usize) -> u32) -> Vec<CullViewCount> {
-        let levels = self.levels as usize;
+    /// `drawn(view, level, bucket)` is the instances a view kept from one bucket at one level.
+    fn counts(&self, drawn: impl Fn(usize, usize, usize) -> u32) -> Vec<CullViewCount> {
+        let (levels, buckets) = (self.levels as usize, self.buckets as usize);
+        let skinned = |b: usize| self.skinned.get(b).copied().unwrap_or(false);
         self.names
             .iter()
             .enumerate()
             .map(|(v, name)| {
-                let per_level: Vec<u32> = (0..levels).map(|l| drawn(v, l)).collect();
+                let per_level: Vec<u32> = (0..levels)
+                    .map(|l| (0..buckets).map(|b| drawn(v, l, b)).sum())
+                    .collect();
+                let skinned_drawn = (0..levels)
+                    .map(|l| {
+                        (0..buckets)
+                            .filter(|&b| skinned(b))
+                            .map(|b| drawn(v, l, b))
+                            .sum::<u32>()
+                    })
+                    .sum();
                 CullViewCount {
                     name: name.clone(),
                     instances: self.tested[v],
                     drawn: per_level.iter().sum(),
                     levels_drawn: if levels > 1 { per_level } else { Vec::new() },
+                    skinned_drawn,
                 }
             })
             .collect()
@@ -184,11 +202,9 @@ impl CullStatsRing {
                         let words: &[u32] = bytemuck::cast_slice(&range);
                         let stride = meta.bucket_cap as usize * 5;
                         let levels = meta.levels as usize;
-                        out.push(meta.counts(|v, l| {
-                            (0..meta.buckets as usize)
-                                .map(|b| words[(v * levels + l) * stride + b * 5 + 1])
-                                .sum()
-                        }));
+                        out.push(
+                            meta.counts(|v, l, b| words[(v * levels + l) * stride + b * 5 + 1]),
+                        );
                     }
                     buffer.unmap();
                 }
