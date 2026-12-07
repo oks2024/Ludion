@@ -5552,10 +5552,9 @@ impl Engine {
     /// the next tick. `asset.reload` never touches them.
     pub(crate) fn install_collider_meshes(&mut self) {
         let meshes = crate::collider_mesh::library(self.project_root.clone());
-        let terrain = crate::terrain::library(self.project_root.clone());
         let world = self.driver.world_mut();
         world.insert_resource(meshes);
-        world.insert_resource(terrain);
+        crate::terrain::install(world, &self.project_root);
     }
 
     /// Takes the current world's diagnostics latch, for [`install_diagnostics`](Engine::install_diagnostics)

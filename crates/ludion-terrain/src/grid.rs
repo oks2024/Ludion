@@ -4,6 +4,8 @@
 //! `Shape::Heightfield`, and the grid is centred on the terrain origin: point `(ix, iz)` sits at
 //! local `x = -extent_x / 2 + ix * spacing`, `z = -extent_z / 2 + iz * spacing`.
 
+use std::sync::Arc;
+
 use ludion_core::math::sqrt;
 use xxhash_rust::xxh3::xxh3_64;
 
@@ -16,7 +18,8 @@ const HEADER_LEN: usize = 20;
 pub struct HeightGrid {
     size: [u32; 2],
     spacing: f32,
-    heights: Vec<f32>,
+    /// Shared, so a consumer keeps the heights without a copy.
+    heights: Arc<[f32]>,
 }
 
 impl HeightGrid {
@@ -26,7 +29,7 @@ impl HeightGrid {
         Self {
             size,
             spacing,
-            heights,
+            heights: heights.into(),
         }
     }
 
@@ -53,9 +56,9 @@ impl HeightGrid {
         &self.heights
     }
 
-    /// The heights, row-major, without a copy.
-    pub fn into_heights(self) -> Vec<f32> {
-        self.heights
+    /// The heights, row-major, as another handle on the grid's own storage.
+    pub fn shared_heights(&self) -> Arc<[f32]> {
+        Arc::clone(&self.heights)
     }
 
     /// The height at point `(ix, iz)`.
@@ -152,7 +155,7 @@ impl HeightGrid {
     pub fn range(&self) -> [f32; 2] {
         let mut lo = f32::INFINITY;
         let mut hi = f32::NEG_INFINITY;
-        for &h in &self.heights {
+        for &h in self.heights.iter() {
             lo = lo.min(h);
             hi = hi.max(h);
         }
@@ -164,7 +167,7 @@ impl HeightGrid {
         out.extend(self.size[0].to_le_bytes());
         out.extend(self.size[1].to_le_bytes());
         out.extend(self.spacing.to_bits().to_le_bytes());
-        for h in &self.heights {
+        for h in self.heights.iter() {
             out.extend(h.to_bits().to_le_bytes());
         }
         out
@@ -204,6 +207,10 @@ impl HeightGrid {
             .chunks_exact(4)
             .map(|b| f32::from_bits(u32::from_le_bytes(b.try_into().expect("4 bytes"))))
             .collect();
-        Some(HeightGrid::new(size, spacing, heights))
+        Some(HeightGrid {
+            size,
+            spacing,
+            heights,
+        })
     }
 }

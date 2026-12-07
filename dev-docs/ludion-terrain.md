@@ -28,7 +28,9 @@ never a material texture) → `bake_grid` → `HeightGrid` → layer weights and
 heights files only; the other entry points read the layer rules' images and painted weights too.
 `bake_cached` hashes the loaded bytes first, so a hit skips the bake. `HeightGrid` is the seam:
 collision, nav, surface tags and drawing read it; its layout is the heightfield shape's (rows along
-z, columns along x, centred on the origin).
+z, columns along x, centred on the origin). Its heights are an `Arc<[f32]>`, handed out by
+`shared_heights()`; the engine's `terrain.rs` loads each document once (`terrain_cache_dir` names the
+store) and the physics grid shares those heights.
 
 - `LayerWeights` is one `[u8; 8]` per point, row-major, summing to 255 (all 0 with no layers).
   `SurfaceCells::runs` is physics `CellSurfaces.runs`; `NONE` (255) is past the name table.

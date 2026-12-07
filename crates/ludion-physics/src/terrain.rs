@@ -70,8 +70,9 @@ pub struct TerrainGrid {
     pub size: [u32; 2],
     /// Metres between neighbouring points.
     pub spacing: f32,
-    /// Every height in metres, row-major (`iz * size_x + ix`).
-    pub heights: Vec<f32>,
+    /// Every height in metres, row-major (`iz * size_x + ix`), shared with the host's bake. The
+    /// heightfield collider holds the one copy: parry owns a column-major matrix of its own.
+    pub heights: Arc<[f32]>,
     /// A key over everything the grid was baked from: two loads with equal hashes are the same
     /// terrain. It is the only part of the grid the world hash covers.
     pub hash: u64,
@@ -103,7 +104,7 @@ pub type TerrainLoader = Box<dyn Fn(&str) -> Result<TerrainGrid, Diagnostic> + S
 ///     "flat.terrain.yaml" => Ok(TerrainGrid {
 ///         size: [3, 2],
 ///         spacing: 1.0,
-///         heights: vec![0.0; 6],
+///         heights: vec![0.0; 6].into(),
 ///         hash: 7,
 ///         cells: None,
 ///     }),
@@ -444,7 +445,7 @@ mod tests {
             Ok(TerrainGrid {
                 size: [5, 4],
                 spacing: 2.0,
-                heights: vec![0.0; 20],
+                heights: vec![0.0; 20].into(),
                 hash: 7,
                 cells: Some(Arc::clone(&shared)),
             })

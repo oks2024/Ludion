@@ -77,9 +77,7 @@ pub fn run_check(recipe: &Path, json: bool, no_cache: bool) -> ExitCode {
         std::fs::read(dir.join(ludion_core::paths::normalize(file)))
             .map_err(|error| error.to_string())
     };
-    let store = ludion_assets::project_root(dir)
-        .map_or_else(|| dir.to_path_buf(), |(root, _)| root)
-        .join(ludion_terrain::cache::DIR);
+    let store = ludion_engine::terrain_cache_dir(dir);
     let started = Stopwatch::start();
     let baked = if no_cache {
         ludion_terrain::bake(&doc, &read).map(|grid| (grid, "off"))

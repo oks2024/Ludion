@@ -211,7 +211,7 @@ pub(crate) fn bare_driver(
     sequences: bool,
 ) -> SimDriver {
     world.insert_resource(crate::collider_mesh::library(project_root.to_path_buf()));
-    world.insert_resource(crate::terrain::library(project_root.to_path_buf()));
+    crate::terrain::install(&mut world, project_root);
     world.insert_resource(crate::path_follow::PathLibrary::new(
         project_root.to_path_buf(),
     ));
@@ -917,7 +917,7 @@ mod tests {
             Ok(TerrainGrid {
                 size: [2, 2],
                 spacing: 4.0,
-                heights: vec![0.0; 4],
+                heights: vec![0.0; 4].into(),
                 hash: 1,
                 cells: None,
             })

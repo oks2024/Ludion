@@ -15,7 +15,8 @@ the ground is drawn, collided and navigated from. Worked example: `examples/terr
    bakes the grid. It prints the size, spacing, extent, height range, bake time and `cache hit`,
    `miss` or `off`. The store is `<project>/.ludion/terrain` (the nearest directory holding
    `ludion.toml`, else the recipe's directory); a key covers the recipe's canonical text and every
-   named file's bytes, so any edit misses.
+   named file's bytes, so any edit misses. A running scene uses the same store, found the same way
+   from the document's directory.
 3. `ludion check-scene <file>` is the cheaper pass: validation and file existence, no bake.
 4. Read the height range: it shows at once whether a step did nothing or ran away.
 
