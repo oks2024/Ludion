@@ -94,7 +94,6 @@
 //! the four gated stacks (winit, gilrs, notify, tokio). wgpu is always in the tree: the embedding
 //! core renders.
 
-/// AI update levels by distance: the opt-in `AiFocus`/`AiLevels` components and their driver.
 pub mod ai_levels;
 pub mod attack_places;
 pub mod box_select;
@@ -102,17 +101,14 @@ pub mod embed;
 // The one module in the workspace that holds `unsafe`: the C ABI a native host links against.
 #[allow(unsafe_code)]
 pub mod ffi;
-/// Unit formations: the opt-in `Formation` components and their registration.
 pub mod formations;
 mod host;
 pub mod math;
 pub mod prelude;
 #[cfg(feature = "window")]
 mod present;
-/// Target help: the opt-in target assist components, step and turn helper.
 pub mod target_assist;
 pub mod touch;
-/// Weapon trails: the opt-in `Trail` component and its sample history.
 pub mod trail;
 #[cfg(feature = "wire")]
 mod usage;

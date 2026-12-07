@@ -1,4 +1,4 @@
-//! Weapon trails: [`sample_trails`] records each [`Trail`]'s two sockets once per tick into the
+//! Weapon trails: `sample_trails` records each [`Trail`]'s two sockets once per tick into the
 //! [`TrailHistory`] resource, and [`trail_points`] hands that history to the renderer as a
 //! [`TrailStrip`], which fades and clips it.
 //!
@@ -120,7 +120,7 @@ pub fn keep_q16(life_s: f32, rate: TickRate) -> u64 {
 }
 
 /// Every trail's history, keyed by the entity carrying the [`Trail`]. A plain resource: excluded
-/// from the `WorldHash` and from snapshots; inserted by the first [`sample_trails`] that finds a
+/// from the `WorldHash` and from snapshots; inserted by the first `sample_trails` that finds a
 /// trail.
 #[derive(Clone, Debug, Default)]
 pub struct TrailHistory {
