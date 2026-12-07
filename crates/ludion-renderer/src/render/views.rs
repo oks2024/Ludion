@@ -7,11 +7,12 @@
 //! viewmodel, silhouettes, the debug view) and the screen-space effects that need history or the
 //! main camera; a view's own `screen_effects` run as the last step of its frame.
 
-use super::terrain_draw::{set_terrain_counters, terrain_counts};
+use super::terrain_draw::{set_terrain_counters, terrain_counts_into};
 use super::{CacheEviction, Renderer};
 use crate::graph::{AntiAliasing, FrameSize, PostChain, build_frame_graph};
 use crate::layers::Keep;
 use crate::scene::{PostData, RenderScene, Silhouettes, StaticRange, ViewPost};
+use crate::terrain::tree::MAX_LEVELS;
 use ludion_core::diagnostics::Diagnostic;
 use ludion_render_graph::{RenderedImage, schedule};
 
@@ -231,8 +232,11 @@ pub fn dump_scene_frame_graph_json(
     view_chain: impl Fn(&RenderScene) -> PostChain,
 ) -> Result<String, Diagnostic> {
     let (mut graph, _output) = build_frame_graph(size, chain);
+    let mut patches = Vec::new();
+    let mut levels = [0; MAX_LEVELS];
     if let Some(draw) = &scene.terrain {
-        set_terrain_counters(&mut graph, &terrain_counts(draw, scene));
+        let count = terrain_counts_into(draw, scene, &mut patches, &mut levels);
+        set_terrain_counters(&mut graph, &levels[..count]);
     }
     let main = schedule(&graph)?;
     let mut scheduled = Vec::with_capacity(scene.views.len());
@@ -244,7 +248,8 @@ pub fn dump_scene_frame_graph_json(
         };
         let (mut graph, _output) = build_frame_graph(view_size(scene, index).validate()?, chain);
         if let Some(draw) = &derived.terrain {
-            set_terrain_counters(&mut graph, &terrain_counts(draw, &derived));
+            let count = terrain_counts_into(draw, &derived, &mut patches, &mut levels);
+            set_terrain_counters(&mut graph, &levels[..count]);
         }
         scheduled.push((view.name.as_str(), schedule(&graph)?));
     }

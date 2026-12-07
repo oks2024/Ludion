@@ -1509,6 +1509,22 @@ impl MapImage {
         }
     }
 
+    /// Level 0 width and height in texels.
+    ///
+    /// # Example
+    /// ```
+    /// use std::sync::Arc;
+    /// use ludion_renderer::{MapImage, TextureImage};
+    /// let image = TextureImage { width: 2, height: 1, rgba: vec![255; 8], hash: 9, filter_linear: false, premultiplied_on_load: false, mean: [1.0; 4] };
+    /// assert_eq!(MapImage::Source(Arc::new(image)).size(), [2, 1]);
+    /// ```
+    pub fn size(&self) -> [u32; 2] {
+        match self {
+            MapImage::Source(image) => [image.width, image.height],
+            MapImage::Cooked(cooked) => [cooked.image.width, cooked.image.height],
+        }
+    }
+
     /// The map's linear RGBA mean (`srgb_mean` of its source pixels), identical whichever axis
     /// loaded it.
     pub fn mean(&self) -> [f32; 4] {

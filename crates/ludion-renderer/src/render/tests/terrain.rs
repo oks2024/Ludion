@@ -5,7 +5,8 @@ use ludion_core::math::glam::Vec4;
 use ludion_render_graph::{PassKind, RenderGraph, TextureUsage};
 
 use super::*;
-use crate::{TerrainDraw, TerrainLayer};
+use crate::scene::{CookedMap, MapImage, TextureImage};
+use crate::{TerrainDraw, TerrainLayer, TerrainLayerMaps, TerrainProjection};
 
 const SIZE: [u32; 2] = [129, 97];
 const FRAME: (u32, u32) = (256, 144);
@@ -215,6 +216,30 @@ fn terrain_counters_reach_the_dumped_graph() {
 
     scene.terrain = None;
     assert!(!dump(&scene).contains("\"counters\""));
+}
+
+/// A view's derived scene must not rebuild the patch tree.
+#[test]
+fn a_view_shares_the_terrain_tree() {
+    let mut scene = terrain_scene();
+    scene.views.push(crate::scene::RenderViewData {
+        name: "feed".into(),
+        size: (128, 72),
+        camera: scene.camera,
+        layers: u32::MAX,
+        lights: u32::MAX,
+        sun: true,
+        background: None,
+        unlit: false,
+        fog: true,
+        post: crate::scene::ViewPost::Scene,
+        screen_effects: Vec::new(),
+    });
+    let derived = crate::view_scene(&scene, 0);
+    assert!(std::sync::Arc::ptr_eq(
+        &scene.terrain.as_ref().unwrap().tree(),
+        &derived.terrain.as_ref().unwrap().tree()
+    ));
 }
 
 /// A flat grey terrain at `y = 0` but for what `height` raises, 128 m square.
@@ -556,4 +581,382 @@ fn needs_gpu_terrain_rain_darkens_the_ground() {
         dry.iter().zip(&wet).all(|(a, b)| a.abs_diff(*b) <= 1),
         "sealed ground: {dry:?} -> {wet:?}"
     );
+}
+
+/// A 64×64 image of `texel(x, y)`.
+fn painted(texel: impl Fn(u32, u32) -> [u8; 4]) -> ludion_assets::Image {
+    let rgba: Vec<u8> = (0..64)
+        .flat_map(|y| (0..64).map(move |x| (x, y)))
+        .flat_map(|(x, y)| texel(x, y))
+        .collect();
+    ludion_assets::Image {
+        width: 64,
+        height: 64,
+        hash: ludion_assets::content_hash(&rgba),
+        rgba,
+    }
+}
+
+fn source_map(image: &ludion_assets::Image) -> MapImage {
+    MapImage::Source(Arc::new(TextureImage {
+        width: image.width,
+        height: image.height,
+        rgba: image.rgba.clone(),
+        hash: image.hash,
+        filter_linear: true,
+        premultiplied_on_load: false,
+        mean: [1.0; 4],
+    }))
+}
+
+fn albedo_only(albedo: Option<MapImage>, projection: TerrainProjection) -> TerrainLayerMaps {
+    TerrainLayerMaps {
+        albedo,
+        surface: None,
+        tiling: 0.25,
+        projection,
+        normal_scale: 1.0,
+        occlusion_strength: 1.0,
+    }
+}
+
+/// The plane under one white layer carrying `maps`.
+fn mapped_plane(maps: TerrainLayerMaps) -> TerrainDraw {
+    let layers = vec![flat_layer([0.8; 3], 0.5)];
+    layered_plane(layers, |_| [255, 0, 0, 0, 0, 0, 0, 0], 1)
+        .with_layer_maps(vec![maps])
+        .expect("valid maps")
+}
+
+fn frame_of(renderer: &Renderer, scene: &RenderScene) -> Vec<u8> {
+    let size = FrameSize::native(FRAME.0, FRAME.1);
+    renderer.render(scene, size).unwrap().rgba
+}
+
+fn largest_difference(a: &[u8], b: &[u8]) -> u8 {
+    a.iter().zip(b).map(|(a, b)| a.abs_diff(*b)).max().unwrap()
+}
+
+#[test]
+fn needs_gpu_terrain_albedo_map_tints_the_ground() {
+    let Some(renderer) = skip_or_renderer("terrain_albedo_map_tints_the_ground") else {
+        return;
+    };
+    let red = source_map(&painted(|_, _| [220, 20, 20, 255]));
+    let mut scene = overhead_scene();
+    let middle = |scene: &RenderScene| pixel(&renderer, scene, FRAME.0 / 2, FRAME.1 / 2);
+    scene.terrain = Some(mapped_plane(albedo_only(None, TerrainProjection::Top)));
+    let grey = middle(&scene);
+    assert!(grey[0].abs_diff(grey[1]) <= 3, "no map is grey: {grey:?}");
+    scene.terrain = Some(mapped_plane(albedo_only(Some(red), TerrainProjection::Top)));
+    let tinted = middle(&scene);
+    assert!(
+        tinted[0] > tinted[1] + 40 && tinted[0] > tinted[2] + 40,
+        "a red map is red: {tinted:?}"
+    );
+}
+
+#[test]
+fn needs_gpu_terrain_untextured_layers_render_as_before() {
+    let Some(renderer) = skip_or_renderer("terrain_untextured_layers_render_as_before") else {
+        return;
+    };
+    let mut scene = terrain_scene();
+    scene.ambient = [0.5; 3];
+    let layers = vec![flat_layer([0.5, 0.3, 0.2], 0.5)];
+    let plain = layered_plane(layers, |_| [255, 0, 0, 0, 0, 0, 0, 0], 1);
+    scene.terrain = Some(plain.clone());
+    let before = frame_of(&renderer, &scene);
+    let none = albedo_only(None, TerrainProjection::Triplanar);
+    scene.terrain = Some(plain.with_layer_maps(vec![none]).expect("valid maps"));
+    assert_eq!(frame_of(&renderer, &scene), before);
+}
+
+#[test]
+fn needs_gpu_terrain_triplanar_matches_top_on_flat_ground() {
+    let Some(renderer) = skip_or_renderer("terrain_triplanar_matches_top_on_flat_ground") else {
+        return;
+    };
+    let stripes = source_map(&painted(|x, _| if x < 32 { [230; 4] } else { [40; 4] }));
+    let bumps = source_map(&painted(|x, y| {
+        [if x < 32 { 90 } else { 170 }, 128, 200, y as u8 * 4]
+    }));
+    let mut scene = overhead_scene();
+    let [top, triplanar] =
+        [TerrainProjection::Top, TerrainProjection::Triplanar].map(|projection| {
+            let maps = TerrainLayerMaps {
+                surface: Some(bumps.clone()),
+                ..albedo_only(Some(stripes.clone()), projection)
+            };
+            let draw = flat_terrain(Vec3::ZERO, |_| 0.0, 21)
+                .with_layer_maps(vec![maps])
+                .expect("valid maps");
+            scene.terrain = Some(draw);
+            frame_of(&renderer, &scene)
+        });
+    let difference = largest_difference(&top, &triplanar);
+    assert!(difference <= 1, "flat ground differs by {difference}");
+}
+
+#[test]
+fn needs_gpu_terrain_triplanar_differs_on_a_slope() {
+    let Some(renderer) = skip_or_renderer("terrain_triplanar_differs_on_a_slope") else {
+        return;
+    };
+    // Stripes across v: seen from above they run along z, on the x plane they follow the height.
+    let stripes = source_map(&painted(|_, y| if y < 32 { [230; 4] } else { [20; 4] }));
+    let slope = 3.0_f32.sqrt();
+    let normal = Vec3::new(-slope, 1.0, 0.0).normalize().to_array();
+    let side = 129u32;
+    let heights: Vec<f32> = (0..side * side)
+        .map(|i| ((i % side) as f32 - 64.0).clamp(-10.0, 10.0) * slope)
+        .collect();
+    let normals: Vec<[f32; 3]> = (0..side * side)
+        .map(|i| {
+            if ((i % side) as f32 - 64.0).abs() < 10.0 {
+                normal
+            } else {
+                [0.0, 1.0, 0.0]
+            }
+        })
+        .collect();
+    let ramp = TerrainDraw::new(
+        [side, side],
+        1.0,
+        Vec3::ZERO,
+        heights.into(),
+        normals.into(),
+        [0.8; 3],
+        1.0,
+        22,
+    )
+    .expect("a valid terrain");
+    let mut scene = overhead_scene();
+    let [top, triplanar] =
+        [TerrainProjection::Top, TerrainProjection::Triplanar].map(|projection| {
+            let maps = albedo_only(Some(stripes.clone()), projection);
+            scene.terrain = Some(
+                ramp.clone()
+                    .with_layer_maps(vec![maps])
+                    .expect("valid maps"),
+            );
+            frame_of(&renderer, &scene)
+        });
+    let difference = largest_difference(&top, &triplanar);
+    assert!(difference > 20, "the ramp differs by only {difference}");
+}
+
+#[test]
+fn needs_gpu_terrain_maps_upload_once_per_hash() {
+    let Some(renderer) = skip_or_renderer("terrain_maps_upload_once_per_hash") else {
+        return;
+    };
+    let draw = |level: u8| {
+        let map = source_map(&painted(|_, _| [level, level, level, 255]));
+        mapped_plane(albedo_only(Some(map), TerrainProjection::Top))
+    };
+    let mut scene = terrain_scene();
+    scene.terrain = Some(draw(100));
+    frame_of(&renderer, &scene);
+    frame_of(&renderer, &scene);
+    assert_eq!(renderer.terrain.borrow().map_uploads(), 1);
+    scene.terrain = Some(draw(200));
+    frame_of(&renderer, &scene);
+    assert_eq!(renderer.terrain.borrow().map_uploads(), 2);
+    assert_eq!(
+        renderer.terrain.borrow().uploads(),
+        1,
+        "the grid did not change"
+    );
+}
+
+#[test]
+fn needs_gpu_terrain_cooked_albedo_renders_like_its_source() {
+    let Some(renderer) = skip_or_renderer("terrain_cooked_albedo_renders_like_its_source") else {
+        return;
+    };
+    let Some(target) = renderer.cook_target() else {
+        eprintln!("SKIPPED terrain_cooked_albedo_renders_like_its_source: no compression support");
+        return;
+    };
+    let image = painted(|x, y| [(x * 4) as u8, (y * 4) as u8, 128, 255]);
+    let compressed = super::cooked_fixture(&image, target, true);
+    let cooked = MapImage::Cooked(Arc::new(CookedMap {
+        key: 31,
+        image: compressed,
+    }));
+    let mut scene = overhead_scene();
+    let [from_source, from_cooked] = [source_map(&image), cooked].map(|map| {
+        scene.terrain = Some(mapped_plane(albedo_only(Some(map), TerrainProjection::Top)));
+        frame_of(&renderer, &scene)
+    });
+    let difference = largest_difference(&from_source, &from_cooked);
+    assert!(difference <= 6, "cooked differs by {difference}");
+    assert!(renderer.gpu.take_fault().is_none());
+}
+
+/// A flat plane whose one layer leans every normal toward the image's top. `SunData::direction` is
+/// the way the light travels, so the sun standing at -z travels toward +z.
+#[test]
+fn needs_gpu_terrain_normal_map_green_tilts_like_a_mesh() {
+    let Some(renderer) = skip_or_renderer("terrain_normal_map_green_tilts_like_a_mesh") else {
+        return;
+    };
+    let sun = |travel_z: f32| {
+        test_sun_framed(
+            Vec3::new(0.0, -0.5, travel_z),
+            Vec3::splat(2.0),
+            0.002,
+            (80.0, 1.0, 200.0),
+        )
+    };
+    let leaning = source_map(&painted(|_, _| [128, 200, 255, 255]));
+    let maps = TerrainLayerMaps {
+        surface: Some(leaning),
+        ..albedo_only(None, TerrainProjection::Top)
+    };
+    let mut scene = overhead_scene();
+    scene.ambient = [0.0; 3];
+    scene.terrain = Some(
+        flat_terrain(Vec3::ZERO, |_| 0.0, 23)
+            .with_cast_shadows(false)
+            .with_layer_maps(vec![maps])
+            .expect("valid maps"),
+    );
+    let [from_minus_z, from_plus_z] = [1.0, -1.0].map(|travel_z| {
+        scene.sun = Some(sun(travel_z));
+        pixel(&renderer, &scene, FRAME.0 / 2, FRAME.1 / 2)
+    });
+    assert!(
+        from_minus_z[0] > from_plus_z[0] + 20,
+        "ground: lit from -z {from_minus_z:?}, from +z {from_plus_z:?}"
+    );
+
+    // The mesh twin: the quad laid flat, its image's top toward -z.
+    let mut quad = normal_mapped_quad(0x6EE2);
+    let textures = quad.textures.as_mut().expect("the quad's textures");
+    let normal = textures.normal.as_mut().expect("the quad's normal map");
+    normal.image = source_map(&painted(|_, _| [128, 200, 255, 255]));
+    let mut mesh = cooked_map_scene(quad);
+    let flat = Mat4::from_rotation_x(-std::f32::consts::FRAC_PI_2);
+    let mut instance = mesh.meshes[0];
+    instance.model = Mat4::from_scale(Vec3::splat(40.0)) * flat;
+    instance.normal_matrix = Mat3::from_mat4(flat);
+    instance.cast_shadows = false;
+    mesh.meshes = vec![instance].into();
+    mesh.camera = scene.camera;
+    mesh.ambient = [0.0; 3];
+    let [from_minus_z, from_plus_z] = [1.0, -1.0].map(|travel_z| {
+        mesh.sun = Some(sun(travel_z));
+        pixel(&renderer, &mesh, FRAME.0 / 2, FRAME.1 / 2)
+    });
+    assert!(
+        from_minus_z[0] > from_plus_z[0] + 20,
+        "mesh: lit from -z {from_minus_z:?}, from +z {from_plus_z:?}"
+    );
+}
+
+#[test]
+fn needs_gpu_terrain_triplanar_side_is_upright() {
+    let Some(renderer) = skip_or_renderer("terrain_triplanar_side_is_upright") else {
+        return;
+    };
+    assert_the_cliff_is_upright(&renderer, Vec3::X, 24);
+    assert_the_cliff_is_upright(&renderer, Vec3::Z, 25);
+}
+
+/// A cliff rising along `rise` (+x or +z), seen from its low side, under an image bright on top.
+fn assert_the_cliff_is_upright(renderer: &Renderer, rise: Vec3, hash: u64) {
+    const HEIGHT: f32 = 16.0;
+    let side = 129u32;
+    // A point's distance along `rise`; the face runs from 0 to 1.
+    let along = |i: u32| {
+        let step = if rise == Vec3::X { i % side } else { i / side };
+        step as f32 - 64.0
+    };
+    let heights: Vec<f32> = (0..side * side)
+        .map(|i| if along(i) > 0.0 { HEIGHT } else { 0.0 })
+        .collect();
+    let steep = (Vec3::Y - rise * HEIGHT).normalize().to_array();
+    let normals: Vec<[f32; 3]> = (0..side * side)
+        .map(|i| {
+            if along(i) == 0.0 || along(i) == 1.0 {
+                steep
+            } else {
+                [0.0, 1.0, 0.0]
+            }
+        })
+        .collect();
+    let halves = source_map(&painted(|_, y| if y < 32 { [235; 4] } else { [10; 4] }));
+    let maps = TerrainLayerMaps {
+        tiling: 1.0 / HEIGHT,
+        ..albedo_only(Some(halves), TerrainProjection::Triplanar)
+    };
+    let cliff = TerrainDraw::new(
+        [side, side],
+        1.0,
+        Vec3::ZERO,
+        heights.into(),
+        normals.into(),
+        [0.8; 3],
+        1.0,
+        hash,
+    )
+    .expect("a valid terrain")
+    .with_layer_maps(vec![maps])
+    .expect("valid maps");
+    let mut scene = overhead_scene();
+    let eye_level = Vec3::Y * (HEIGHT / 2.0);
+    let position = eye_level - rise * 30.0;
+    scene.camera.position = position;
+    scene.camera.view = Mat4::look_at_rh(position, eye_level, Vec3::Y);
+    scene.terrain = Some(cliff);
+    let [near_top, near_foot] = [0.85, 0.15].map(|up: f32| {
+        let on_face = rise * up + Vec3::Y * (up * HEIGHT);
+        let (x, y) = pixel_of(&scene, on_face, FRAME.0, FRAME.1);
+        pixel(renderer, &scene, x, y)
+    });
+    assert!(
+        near_top[0] > near_foot[0] + 60,
+        "the image's top belongs at the cliff's, rising {rise}: top {near_top:?}, foot {near_foot:?}"
+    );
+}
+
+#[test]
+fn needs_gpu_terrain_unsupported_cooked_maps_are_an_error() {
+    use ludion_assets::cooked::{CompressedFormat, CompressedImage};
+
+    let Some(renderer) = skip_or_renderer("terrain_unsupported_cooked_maps_are_an_error") else {
+        return;
+    };
+    let Some(format) = [CompressedFormat::Bc7, CompressedFormat::Astc4x4]
+        .into_iter()
+        .find(|format| !renderer.supports_compressed(*format))
+    else {
+        eprintln!(
+            "SKIPPED terrain_unsupported_cooked_maps_are_an_error: the device supports every format"
+        );
+        return;
+    };
+    let cooked = MapImage::Cooked(Arc::new(CookedMap {
+        key: 41,
+        image: CompressedImage {
+            format,
+            srgb: true,
+            width: 4,
+            height: 4,
+            levels: vec![vec![0; 16]],
+            mean: [1.0; 4],
+        },
+    }));
+    let mut scene = overhead_scene();
+    scene.terrain = Some(mapped_plane(albedo_only(
+        Some(cooked),
+        TerrainProjection::Top,
+    )));
+    let error = renderer
+        .render(&scene, FrameSize::native(FRAME.0, FRAME.1))
+        .expect_err("an unsampleable map fails the frame");
+    assert_eq!(error.code, ludion_core::codes::code::TERRAIN_LAYER_MAPS);
+    assert!(renderer.gpu.take_fault().is_none());
 }

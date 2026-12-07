@@ -580,8 +580,9 @@ pub struct Renderer {
     layouts: Layouts,
     /// Every render pipeline, indexed by [`ShaderId`] — reached through
     /// [`pipeline`](Renderer::pipeline), replaced one slot at a time by a hot reload
-    /// ([`set_pipeline`](Renderer::set_pipeline)).
-    pipelines: [ShaderPipelines; SHADER_COUNT],
+    /// ([`set_pipeline`](Renderer::set_pipeline)). Boxed: tens of kilobytes inline would overflow
+    /// small thread stacks wherever a `Renderer` moves by value.
+    pipelines: Box<[ShaderPipelines; SHADER_COUNT]>,
     // Shared resources.
     linear_sampler: wgpu::Sampler,
     /// The one terrain's textures, tree and patch buffers.
@@ -859,10 +860,17 @@ impl Renderer {
         // uses (Plan/shader-bindgen.md), from the shader's compiled-in composed source (its
         // shared snippets + body) — the overlay maps are empty here, so this matches what the reload
         // path composes from builtins.
-        let pipelines = std::array::from_fn(|slot| {
-            let id = SHADERS[slot].id;
-            build_pipeline(device, id, &builtin_composed(id), &layouts)
-        });
+        // Collected on the heap: boxing an array would build it on the stack first.
+        let pipelines: Box<[ShaderPipelines; SHADER_COUNT]> = (0..SHADER_COUNT)
+            .map(|slot| {
+                let id = SHADERS[slot].id;
+                build_pipeline(device, id, &builtin_composed(id), &layouts)
+            })
+            .collect::<Vec<_>>()
+            .into_boxed_slice()
+            .try_into()
+            .ok()
+            .expect("one pipeline set per shader");
 
         let linear_sampler = sampler(device, wgpu::FilterMode::Linear);
         let terrain = RefCell::new(TerrainGpu::new(device));
@@ -2785,7 +2793,7 @@ impl Renderer {
             .collect();
 
         let (lut_view, lut_params) = self.lut_view(scene);
-        let terrain = self.prepare_terrain(scene, &sun_maps, reuse_frame_buffers);
+        let terrain = self.prepare_terrain(scene, &sun_maps, reuse_frame_buffers)?;
 
         let recorder = FrameRecorder {
             r: self,
@@ -8184,15 +8192,20 @@ fn upload_compressed_in(
             },
         view_formats: &[],
     });
-    copy_levels_staged(gpu, &texture, image);
+    copy_levels_staged(gpu, &texture, image, 0);
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
     Ok(GpuTexture { texture, view })
 }
 
-/// Copies every level of `image` into `texture` through one staging buffer and one submit. A
+/// Copies every level of `image` into slice `layer` of `texture` through one staging buffer and one submit. A
 /// `Queue::write_texture` per level allocates its own staging buffer, which thousands of small mips
 /// per scene turn into the dominant upload cost.
-fn copy_levels_staged(gpu: &Gpu, texture: &wgpu::Texture, image: &CompressedImage) {
+pub(crate) fn copy_levels_staged(
+    gpu: &Gpu,
+    texture: &wgpu::Texture,
+    image: &CompressedImage,
+    layer: u32,
+) {
     /// The D3D12 buffer-to-texture placement alignment; harmless on the other backends.
     const PLACEMENT_ALIGNMENT: u64 = 512;
     let align_up = |value: u64, to: u64| value.div_ceil(to) * to;
@@ -8251,7 +8264,11 @@ fn copy_levels_staged(gpu: &Gpu, texture: &wgpu::Texture, image: &CompressedImag
             wgpu::TexelCopyTextureInfo {
                 texture,
                 mip_level: level,
-                origin: wgpu::Origin3d::ZERO,
+                origin: wgpu::Origin3d {
+                    x: 0,
+                    y: 0,
+                    z: layer,
+                },
                 aspect: wgpu::TextureAspect::All,
             },
             wgpu::Extent3d {
@@ -9026,6 +9043,7 @@ const SHADERS: [ShaderDesc; SHADER_COUNT] = [
             Snippet::ShadowBindings,
             Snippet::MeshShading,
             Snippet::Wet,
+            Snippet::BlendEnv,
             Snippet::MeshMaterial,
         ],
         layouts: &[
@@ -9598,6 +9616,7 @@ const SHADERS: [ShaderDesc; SHADER_COUNT] = [
             Snippet::ShadowBindings,
             Snippet::MeshShading,
             Snippet::Wet,
+            Snippet::BlendEnv,
             Snippet::Terrain,
         ],
         layouts: &[
@@ -9785,11 +9804,13 @@ pub(crate) enum Snippet {
     /// `wet_map`, `surface_wetness`, `wet_albedo`, `wet_roughness` and the rain view's tint (mesh,
     /// terrain).
     Wet,
+    /// The blended mesh's `@group(3)` reflection bindings and `ProbeList` (mesh, terrain).
+    BlendEnv,
 }
 
 impl Snippet {
     /// Every snippet.
-    pub(crate) const ALL: [Snippet; 37] = [
+    pub(crate) const ALL: [Snippet; 38] = [
         Snippet::Camera,
         Snippet::ClusterGrid,
         Snippet::Probes,
@@ -9827,6 +9848,7 @@ impl Snippet {
         Snippet::RainRipple,
         Snippet::Terrain,
         Snippet::Wet,
+        Snippet::BlendEnv,
     ];
 
     /// The snippet's file name under `shaders/snippets/`; its reload key is `snippets/<file name>`.
@@ -9869,6 +9891,7 @@ impl Snippet {
             Snippet::RainRipple => "rain_ripple.wgsl",
             Snippet::Terrain => "terrain.wgsl",
             Snippet::Wet => "wet.wgsl",
+            Snippet::BlendEnv => "blend_env.wgsl",
         }
     }
 
@@ -9914,6 +9937,7 @@ impl Snippet {
             Snippet::RainRipple => include_str!("shaders/snippets/rain_ripple.wgsl"),
             Snippet::Terrain => include_str!("shaders/snippets/terrain.wgsl"),
             Snippet::Wet => include_str!("shaders/snippets/wet.wgsl"),
+            Snippet::BlendEnv => include_str!("shaders/snippets/blend_env.wgsl"),
         }
     }
 }
@@ -10011,7 +10035,8 @@ enum LayoutId {
     EnvWet,
     /// The screen-effect pass: the layer it filters, a sampler and the effect's parameters.
     ScreenEffect,
-    /// The terrain pipelines' group 4: the grid's parameters, heights, normals and their sampler.
+    /// The terrain pipelines' group 4: the grid's parameters, heights, normals, layer weights, layer
+    /// map arrays and their samplers.
     Terrain,
 }
 
@@ -10244,7 +10269,7 @@ const LAYOUTS: [LayoutDesc; LAYOUT_COUNT] = [
     },
     LayoutDesc {
         id: LayoutId::Terrain,
-        create: shader_gen::create_terrain_terrain_height_terrain_normal_terrain_sampler_terrain_weights_a_terrain_weights_b_bgl,
+        create: shader_gen::create_terrain_terrain_height_terrain_normal_terrain_sampler_terrain_weights_a_terrain_weights_b_terrain_albedo_terrain_surface_terrain_layer_sampler_bgl,
     },
 ];
 

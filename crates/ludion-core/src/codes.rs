@@ -1705,8 +1705,9 @@ pub mod code {
     /// `L1324` — a `[cook] roots` directory is absent, not a directory, behind a symbolic link or
     /// junction, or holds a link; the sync refuses rather than read it as empty and sweep the store.
     pub const COOK_ROOT_INVALID: DiagnosticCode = DiagnosticCode::new("L1324");
-    /// `L1325` — a mesh under a `[cook] roots` directory references a map outside that root; the
-    /// map is not cooked and loads from its PNG. A warning, one per sync.
+    /// `L1325` — a mesh or terrain recipe under a `[cook] roots` directory references a map outside
+    /// that root; the map is not cooked. A mesh map then loads from its PNG; terrain maps are cooked
+    /// but not yet read from the store at runtime. A warning, one per sync.
     pub const COOK_MAP_LEAVES_ROOT: DiagnosticCode = DiagnosticCode::new("L1325");
     /// `L1271` — a scene load under `textures: cooked` read some mesh maps from their PNG sources
     /// because the cooked file was missing, corrupt or unusable on this GPU; one warning per load.
@@ -2517,6 +2518,11 @@ pub mod code {
     /// `L1778` — a file a `kind: terrain` recipe references is badly spelled, missing, unreadable,
     /// or not the gray PNG the field needs. Raised by `ludion-terrain`.
     pub const TERRAIN_FILE: DiagnosticCode = DiagnosticCode::new("L1778");
+
+    /// `L1850` — a terrain's layer maps cannot fill its two texture arrays. Returned by
+    /// `ludion-renderer`'s `TerrainDrawError` (`code()`) and by its frame preparation, and by
+    /// `ludion sync` when a layer's normal, metallic-roughness and occlusion maps differ in size.
+    pub const TERRAIN_LAYER_MAPS: DiagnosticCode = DiagnosticCode::new("L1850");
 
     /// `L4400` — warning: a formation has more members than slots; the members past the slot count
     /// stand where they are with status `unassigned`.
@@ -9280,15 +9286,18 @@ directory.",
     CodeEntry {
         code: code::COOK_MAP_LEAVES_ROOT,
         severity: Severity::Warning,
-        title: "a mesh under a [cook] root references a map outside it",
+        title: "a document under a [cook] root references a map outside it",
         explanation: "\
-A `*.mesh.yaml` under a `[cook] roots` directory names a texture map by an absolute path, by `../`
-out of the root, or through a dot segment below the root. `ludion sync` does not cook that map, and
-the runtime keeps loading it from its PNG. The run still succeeds; one warning lists the first meshes
-and references. A reference from one root into another counts as leaving.
+A `*.mesh.yaml` or `*.terrain.yaml` under a `[cook] roots` directory names a texture map by an
+absolute path, by `../` out of the root, or through a dot segment below the root. `ludion sync` does
+not cook that map; a mesh map keeps loading from its PNG, while terrain maps are cooked but not yet
+read from the store at runtime. The run still succeeds; one warning lists the first documents and
+references. A reference from one root into another counts as leaving.
+A terrain layer's surface map is not packed if any of its maps leaves the root, while its albedo
+still cooks.
 
-Fix: move the map inside the root (or the mesh next to its maps), or add the map's directory as a
-root of its own.",
+Fix: move the map inside the root (or the document next to its maps), or add the map's directory as
+a root of its own.",
     },
     CodeEntry {
         code: code::TEXTURE_NOT_COOKED,
@@ -15309,6 +15318,25 @@ Fix: write a content-root-relative path to a file that exists, e.g. `terrain/hei
 export height images as 16-bit grayscale PNG.",
     },
     CodeEntry {
+        code: code::TERRAIN_LAYER_MAPS,
+        severity: Severity::Error,
+        title: "terrain layer maps do not share one size and encoding",
+        explanation: "A terrain's ground layers sample their maps from two texture arrays (albedo and surface), one
+slice per layer, so the maps of one terrain must agree.
+
+This code covers: maps of different sizes (every present albedo and surface map of a terrain has
+the size of the first); one array mixing encodings (decoded images beside cooked ones, or cooked
+maps of different block formats or mip counts); a map with a side no texture can hold; a decoded
+image whose byte length is not width x height x 4; a cooked map in the wrong colour space (albedo is
+sRGB, surface is linear) or with damaged levels; and a cooked block format the GPU cannot sample.
+
+Returned by `ludion-renderer`'s `TerrainDrawError` (`code()`) and by its frame preparation, and by
+`ludion sync` when a layer's normal, metallic-roughness and occlusion maps differ in size.
+
+Fix: resize every layer map to one size, e.g. 1024 x 1024, and load every layer map of a terrain
+on one texture axis: all source images, or all cooked in one format this GPU samples.",
+    },
+    CodeEntry {
         code: code::FORMATION_STEP_NOT_RUN,
         severity: Severity::Warning,
         title: "formation_step or nav_group_step never ran",
@@ -16013,6 +16041,7 @@ mod tests {
         code::TERRAIN_MASK,
         code::TERRAIN_NAME,
         code::TERRAIN_FILE,
+        code::TERRAIN_LAYER_MAPS,
         code::FORMATION_UNASSIGNED,
         code::FORMATION_SETUP_INVALID,
         code::FORMATION_MEMBER_STRANDED,

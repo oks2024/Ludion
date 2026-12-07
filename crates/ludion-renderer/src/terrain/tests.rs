@@ -2,14 +2,19 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use ludion_core::math::glam::{Mat4, Vec3};
+use ludion_render_graph::MAX_TEXTURE_DIMENSION_2D;
 use ludion_terrain::HeightGrid;
 
 use super::gpu::{PATCH_ATTRIBUTES, TerrainGpu, signed_unit_f16};
 use super::mirror::{patch_indices, vertex};
 use super::tree::{TerrainPatchRaw, TerrainTree};
-use super::{PATCH_QUADS, SHADOW_MAX_PATCHES, TerrainDraw, TerrainDrawError, TerrainLayer};
+use super::{
+    PATCH_QUADS, SHADOW_MAX_PATCHES, TerrainDraw, TerrainDrawError, TerrainLayer, TerrainLayerMaps,
+    TerrainProjection,
+};
 use crate::cull::Frustum;
 use crate::gi_bake::f16_to_f32;
+use crate::scene::{CookedMap, MapImage, TextureImage};
 
 const SIZES: [[u32; 2]; 5] = [[2, 2], [17, 17], [77, 53], [130, 7], [1025, 1025]];
 const SPACINGS: [f32; 2] = [1.0, 0.75];
@@ -277,6 +282,66 @@ fn terrain_layers_refuse_bad_weights() {
         layered(vec![layer, nan], vec![full; 4]),
         Err(TerrainDrawError::Layer { index: 1 })
     );
+}
+
+#[test]
+fn terrain_layer_values_are_range_checked() {
+    let new = |base_color: [f32; 3], roughness: f32| {
+        TerrainDraw::new(
+            [2, 2],
+            1.0,
+            Vec3::ZERO,
+            vec![0.0; 4].into(),
+            vec![[0.0, 1.0, 0.0]; 4].into(),
+            base_color,
+            roughness,
+            0,
+        )
+    };
+    let refused = |index| Err(TerrainDrawError::Layer { index });
+    assert_eq!(new([0.5; 3], 1.5), refused(0));
+    assert_eq!(new([0.5; 3], f32::NAN), refused(0));
+    assert_eq!(new([0.5, -1.0, 0.5], 0.5), refused(0));
+    for edge in [0.0, 1.0] {
+        new([edge; 3], edge).expect("the bounds are in range");
+    }
+
+    let draw = new([0.5; 3], 0.5).expect("valid");
+    let layer = draw.layers()[0];
+    let layered = |second: TerrainLayer| {
+        let weights = vec![[255, 0, 0, 0, 0, 0, 0, 0]; 4];
+        draw.clone()
+            .with_layers(vec![layer, second], weights.into(), 1)
+    };
+    for bad in [
+        TerrainLayer {
+            roughness: 1.5,
+            ..layer
+        },
+        TerrainLayer {
+            metallic: -0.1,
+            ..layer
+        },
+        TerrainLayer {
+            porosity: f32::NAN,
+            ..layer
+        },
+        TerrainLayer {
+            base_color: [-1.0, 0.0, 0.0],
+            ..layer
+        },
+    ] {
+        assert_eq!(layered(bad), refused(1), "{bad:?}");
+    }
+    for edge in [0.0, 1.0] {
+        layered(TerrainLayer {
+            base_color: [edge; 3],
+            roughness: edge,
+            metallic: edge,
+            porosity: edge,
+        })
+        .expect("the bounds are in range");
+    }
 }
 
 #[test]
@@ -593,8 +658,8 @@ fn needs_gpu_terrain_uploads_once_per_hash() {
     let first = draw_of(&grid([77, 53], 1.0), Vec3::ZERO);
     let mut terrain = TerrainGpu::new(device);
     assert_eq!(terrain.index_count(), patch_indices().len() as u32);
-    terrain.prepare(device, queue, &first);
-    terrain.prepare(device, queue, &first);
+    terrain.prepare(&gpu, &first).expect("prepared");
+    terrain.prepare(&gpu, &first).expect("prepared");
     assert_eq!(terrain.uploads(), 1);
 
     let height = terrain.height_view().expect("prepared").texture();
@@ -651,7 +716,9 @@ fn needs_gpu_terrain_uploads_once_per_hash() {
     assert_eq!(PATCH_ATTRIBUTES[1].offset, 16);
     assert_eq!(PATCH_ATTRIBUTES[2].offset, 32);
 
-    terrain.prepare(device, queue, &draw_of(&grid([77, 53], 0.75), Vec3::ZERO));
+    terrain
+        .prepare(&gpu, &draw_of(&grid([77, 53], 0.75), Vec3::ZERO))
+        .expect("prepared");
     assert_eq!(terrain.uploads(), 2);
 }
 
@@ -908,7 +975,202 @@ fn needs_gpu_terrain_reuploads_when_the_spacing_changes() {
         .expect("a valid terrain")
     };
     let mut terrain = TerrainGpu::new(gpu.device());
-    terrain.prepare(gpu.device(), gpu.queue(), &draw(1.0));
-    terrain.prepare(gpu.device(), gpu.queue(), &draw(0.5));
+    terrain.prepare(&gpu, &draw(1.0)).expect("prepared");
+    terrain.prepare(&gpu, &draw(0.5)).expect("prepared");
     assert_eq!(terrain.uploads(), 2);
+}
+
+/// A 2×2 ground of `layers` layers, all its weight on layer 0.
+fn layered(layers: usize) -> TerrainDraw {
+    let ground = TerrainDraw::new(
+        [2, 2],
+        1.0,
+        Vec3::ZERO,
+        vec![0.0; 4].into(),
+        vec![[0.0, 1.0, 0.0]; 4].into(),
+        [0.5; 3],
+        0.8,
+        7,
+    )
+    .expect("a valid terrain");
+    let layer = ground.layers()[0];
+    let weights = vec![[255, 0, 0, 0, 0, 0, 0, 0]; 4];
+    ground
+        .with_layers(vec![layer; layers], weights.into(), 1)
+        .expect("valid layers")
+}
+
+fn source(side: u32, hash: u64) -> MapImage {
+    MapImage::Source(Arc::new(TextureImage {
+        width: side,
+        height: side,
+        rgba: vec![255; (side * side * 4) as usize],
+        hash,
+        filter_linear: true,
+        premultiplied_on_load: false,
+        mean: [1.0; 4],
+    }))
+}
+
+fn cooked(side: u32, srgb: bool) -> MapImage {
+    let blocks = (side / 4 * side / 4) as usize;
+    MapImage::Cooked(Arc::new(CookedMap {
+        key: 5,
+        image: ludion_assets::cooked::CompressedImage {
+            format: ludion_assets::cooked::CompressedFormat::Bc7,
+            srgb,
+            width: side,
+            height: side,
+            levels: vec![vec![0; blocks * 16]],
+            mean: [1.0; 4],
+        },
+    }))
+}
+
+fn maps(albedo: Option<MapImage>, surface: Option<MapImage>) -> TerrainLayerMaps {
+    TerrainLayerMaps {
+        albedo,
+        surface,
+        tiling: 0.25,
+        projection: TerrainProjection::Top,
+        normal_scale: 1.0,
+        occlusion_strength: 1.0,
+    }
+}
+
+#[test]
+fn terrain_layer_maps_refuse_mismatches() {
+    let refused = |entries: Vec<TerrainLayerMaps>| {
+        layered(2)
+            .with_layer_maps(entries)
+            .expect_err("refused maps")
+    };
+    let coded = |error: TerrainDrawError| {
+        assert_eq!(
+            error.code(),
+            Some(ludion_core::codes::code::TERRAIN_LAYER_MAPS),
+            "{error}"
+        );
+        error
+    };
+    let none = || maps(None, None);
+
+    assert_eq!(
+        refused(vec![none()]),
+        TerrainDrawError::Length {
+            field: "layer maps",
+            expected: 2,
+            got: 1
+        }
+    );
+    let size = refused(vec![
+        maps(Some(source(4, 1)), None),
+        maps(None, Some(source(8, 2))),
+    ]);
+    assert_eq!(
+        coded(size),
+        TerrainDrawError::LayerMapSize {
+            layer: 1,
+            map: "surface",
+            size: [8, 8],
+            expected: [4, 4]
+        }
+    );
+    let mixed = refused(vec![
+        maps(Some(source(4, 1)), None),
+        maps(Some(cooked(4, true)), None),
+    ]);
+    assert_eq!(
+        coded(mixed),
+        TerrainDrawError::LayerMapEncoding {
+            layer: 1,
+            map: "albedo"
+        }
+    );
+    let linear = refused(vec![maps(Some(cooked(4, false)), None), none()]);
+    assert_eq!(
+        coded(linear),
+        TerrainDrawError::LayerMapEncoding {
+            layer: 0,
+            map: "albedo"
+        }
+    );
+    // The two arrays need not share an encoding.
+    layered(2)
+        .with_layer_maps(vec![
+            maps(Some(cooked(4, true)), Some(source(4, 1))),
+            none(),
+        ])
+        .expect("one encoding per array");
+    let flat = TerrainLayerMaps {
+        tiling: 0.0,
+        ..none()
+    };
+    let tiling = refused(vec![none(), flat]);
+    assert_eq!(tiling, TerrainDrawError::LayerMaps { index: 1 });
+    assert_eq!(tiling.code(), None);
+}
+
+#[test]
+fn terrain_layer_maps_refuse_oversize() {
+    let wide = MAX_TEXTURE_DIMENSION_2D + 1;
+    let image = MapImage::Source(Arc::new(TextureImage {
+        width: wide,
+        height: 1,
+        rgba: vec![255; (wide * 4) as usize],
+        hash: 1,
+        filter_linear: true,
+        premultiplied_on_load: false,
+        mean: [1.0; 4],
+    }));
+    let error = layered(1)
+        .with_layer_maps(vec![maps(Some(image), None)])
+        .expect_err("refused maps");
+    assert_eq!(
+        error,
+        TerrainDrawError::LayerMapTooLarge {
+            layer: 0,
+            map: "albedo",
+            size: [wide, 1]
+        }
+    );
+    assert_eq!(
+        error.code(),
+        Some(ludion_core::codes::code::TERRAIN_LAYER_MAPS)
+    );
+}
+
+#[test]
+fn terrain_layer_maps_refuse_a_truncated_cooked_level() {
+    let MapImage::Cooked(map) = cooked(4, true) else {
+        unreachable!("cooked() builds a cooked map")
+    };
+    let mut map = CookedMap::clone(&map);
+    map.image.levels[0].pop();
+    let error = layered(1)
+        .with_layer_maps(vec![maps(Some(MapImage::Cooked(Arc::new(map))), None)])
+        .expect_err("refused maps");
+    assert_eq!(
+        error,
+        TerrainDrawError::LayerMapEncoding {
+            layer: 0,
+            map: "albedo"
+        }
+    );
+}
+
+#[test]
+fn terrain_layer_maps_reset_by_with_layers() {
+    let draw = layered(1)
+        .with_layer_maps(vec![maps(Some(source(4, 1)), None)])
+        .expect("valid maps");
+    assert_eq!(draw.layer_maps().len(), 1);
+    assert_ne!(draw.maps_hash(), 0);
+    let layer = draw.layers()[0];
+    let weights = vec![[255, 0, 0, 0, 0, 0, 0, 0]; 4];
+    let draw = draw
+        .with_layers(vec![layer], weights.into(), 2)
+        .expect("valid layers");
+    assert!(draw.layer_maps().is_empty());
+    assert_eq!(draw.maps_hash(), 0);
 }

@@ -5,6 +5,7 @@
 use std::ops::Range;
 
 use bytemuck::Zeroable;
+use ludion_core::diagnostics::Diagnostic;
 use ludion_core::math::glam::{Mat4, Vec3};
 use ludion_render_graph::RenderGraph;
 
@@ -173,32 +174,45 @@ const LEVEL_COUNTERS: [&str; MAX_LEVELS] = [
     "terrain_patches_l9",
 ];
 
-/// `terrain_patches_l{k}` for every level, then the totals.
-fn terrain_counters(by_level: &[u64]) -> Vec<(&'static str, u64)> {
+/// `terrain_patches_l{k}` for every level, then the totals: the first `len` entries of the array.
+fn terrain_counters(by_level: &[u64]) -> ([(&'static str, u64); MAX_LEVELS + 2], usize) {
     let total: u64 = by_level.iter().sum();
     let triangles = total * 2 * u64::from(PATCH_QUADS * PATCH_QUADS);
-    LEVEL_COUNTERS
+    let mut counters = [("", 0); MAX_LEVELS + 2];
+    let entries = LEVEL_COUNTERS
         .into_iter()
         .zip(by_level.iter().copied())
-        .chain([("terrain_patches", total), ("terrain_triangles", triangles)])
-        .collect()
+        .chain([("terrain_patches", total), ("terrain_triangles", triangles)]);
+    let mut len = 0;
+    for (slot, entry) in counters.iter_mut().zip(entries) {
+        *slot = entry;
+        len += 1;
+    }
+    (counters, len)
 }
 
 /// Puts the camera's per-level terrain counts on the passes that draw them, those the graph holds.
 pub(super) fn set_terrain_counters(graph: &mut RenderGraph, by_level: &[u64]) {
+    let (counters, len) = terrain_counters(by_level);
     for name in [pass::SCENE, pass::PREPASS] {
-        graph.set_counters(name, terrain_counters(by_level));
+        graph.set_counters(name, &counters[..len]);
     }
 }
 
-/// The per-level counts of `scene`'s terrain, selected on the CPU alone.
-pub(super) fn terrain_counts(draw: &TerrainDraw, scene: &RenderScene) -> Vec<u64> {
+/// The per-level counts of `scene`'s terrain, selected on the CPU alone, into `levels`; returns how
+/// many levels the terrain has. `patches` is scratch.
+pub(super) fn terrain_counts_into(
+    draw: &TerrainDraw,
+    scene: &RenderScene,
+    patches: &mut Vec<TerrainPatchRaw>,
+    levels: &mut [u64; MAX_LEVELS],
+) -> usize {
     let tree = draw.tree();
-    let mut patches = Vec::new();
-    terrain_selection_into(&tree, draw.origin(), scene, &mut patches);
-    let mut by_level = vec![0; tree.level_count() as usize];
-    count_levels(&mut by_level, &patches);
-    by_level
+    patches.clear();
+    terrain_selection_into(&tree, draw.origin(), scene, patches);
+    levels.fill(0);
+    count_levels(levels, patches);
+    tree.level_count() as usize
 }
 
 /// One frame's terrain, ready to record.
@@ -248,26 +262,29 @@ impl TerrainFrame {
     pub(super) fn set_counters(&self, graph: &mut RenderGraph) {
         set_terrain_counters(graph, &self.main_levels[..self.levels]);
         if self.maps > 0 {
-            let shadow = terrain_counters(&self.shadow_levels[..self.levels]);
-            graph.set_counters(pass::SHADOW, shadow);
+            let (shadow, len) = terrain_counters(&self.shadow_levels[..self.levels]);
+            graph.set_counters(pass::SHADOW, &shadow[..len]);
         }
     }
 }
 
 impl Renderer {
     /// Uploads `scene`'s terrain and selects this frame's patches, the camera's and then those of
-    /// each of `sun_maps`; `None` without a terrain.
+    /// each of `sun_maps`; `None` without a terrain. Fails when the device cannot sample the
+    /// terrain's maps.
     pub(super) fn prepare_terrain(
         &self,
         scene: &RenderScene,
         sun_maps: &[Mat4],
         reuse_frame_buffers: bool,
-    ) -> Option<TerrainFrame> {
-        let draw = scene.terrain.as_ref()?;
+    ) -> Result<Option<TerrainFrame>, Diagnostic> {
+        let Some(draw) = scene.terrain.as_ref() else {
+            return Ok(None);
+        };
         let device = self.gpu.device();
         let queue = self.gpu.queue();
         let mut terrain = self.terrain.borrow_mut();
-        terrain.prepare(device, queue, draw);
+        terrain.prepare(&self.gpu, draw)?;
         terrain.write_params(queue, draw);
         let held = "prepare holds a terrain";
         let mut patches = std::mem::take(&mut terrain.scratch);
@@ -313,9 +330,10 @@ impl Renderer {
                 device,
                 self.layouts.get(LayoutId::Terrain),
                 &self.linear_sampler,
+                &self.material_sampler_repeat,
             )
             .expect(held);
-        Some(TerrainFrame {
+        Ok(Some(TerrainFrame {
             bind_group,
             instances,
             indices: terrain.index_buffer().clone(),
@@ -326,6 +344,6 @@ impl Renderer {
             levels,
             main_levels,
             shadow_levels,
-        })
+        }))
     }
 }

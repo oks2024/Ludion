@@ -44,6 +44,7 @@ pub mod cube;
 pub mod import_sync;
 pub mod mips;
 pub mod shelf;
+pub mod terrain_surface;
 
 #[cfg(feature = "watch")]
 mod watch;

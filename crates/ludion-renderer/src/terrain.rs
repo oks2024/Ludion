@@ -60,14 +60,19 @@
 //! | 3 | `terrain_sampler: sampler` (linear, clamp to edge) | fragment |
 //! | 4 | `terrain_weights_a: texture_2d<f32>` (`Rgba8Unorm`, layers 0 to 3) | fragment |
 //! | 5 | `terrain_weights_b: texture_2d<f32>` (`Rgba8Unorm`, layers 4 to 7) | fragment |
+//! | 6 | `terrain_albedo: texture_2d_array<f32>` (sRGB, one slice per layer slot) | fragment |
+//! | 7 | `terrain_surface: texture_2d_array<f32>` (linear, one slice per layer slot) | fragment |
+//! | 8 | `terrain_layer_sampler: sampler` (the mesh's repeating material sampler) | fragment |
 //!
-//! Bindings 6 and up are free. `ny = sqrt(max(0, 1 - nx² - nz²))`.
+//! Bindings 9 and up are free. `ny = sqrt(max(0, 1 - nx² - nz²))`.
 //!
 //! ```wgsl
 //! struct TerrainLayerParams {
 //!     base_roughness: vec4<f32>,
-//!     metallic_porosity: vec4<f32>, // z and w unused
-//! } // 32 bytes
+//!     metallic_porosity: vec4<f32>, // z normal scale, w occlusion strength
+//!     tiling: vec4<f32>,            // x repeats per metre
+//!     flags: vec4<u32>,             // x: bit 0 albedo map, bit 1 surface map, bit 2 triplanar
+//! } // 64 bytes
 //!
 //! struct TerrainParams {
 //!     origin: vec3<f32>,
@@ -76,7 +81,7 @@
 //!     half_extent: vec2<f32>,
 //!     layer_count: u32,
 //!     layers: array<TerrainLayerParams, 8>,
-//! } // 304 bytes
+//! } // 560 bytes
 //! ```
 //!
 //! Instance inputs are `@location(0) patch_cell: vec4<u32>`, `@location(1) patch_morph: vec4<f32>`
@@ -85,23 +90,34 @@
 //! is sampled at `uv = (q + 0.5) / size`, where `q` is the morphed point coordinate passed as a
 //! varying.
 //!
-//! The scene pipeline samples 19 of the 21 fragment textures (the sun's 2, the environment's 14,
-//! the normal and the two weights); 2 remain, an albedo array and a normal/roughness array.
+//! The scene pipeline samples all 21 fragment textures (the sun's 2, the environment's 14, the
+//! normal, the two weights and the two layer arrays) and 4 of the 16 fragment samplers. A
+//! far ring samples these same layer arrays and weights bindings: it can add no fragment texture.
 //!
 //! # Layers
 //!
-//! Up to 8 flat-colour [`TerrainLayer`]s, blended by the weights sampled at the normal's `uv`, then
-//! lit and wetted by rain as one surface. Without weights two 1×1 textures hold layer 0.
+//! Up to [`TERRAIN_MAX_LAYERS`] [`TerrainLayer`]s, blended by the weights sampled at the normal's
+//! `uv`, then lit and wetted by rain as one surface. Without weights two 1×1 textures hold layer 0.
+//!
+//! A layer may carry the maps of a [`TerrainLayerMaps`], tiled in world metres and projected from
+//! above or from three axes; a layer without one keeps its flat values and costs no sample. Per
+//! pixel the ground takes the normal and the two weight samples, plus, for each layer of non-zero
+//! weight, its present maps times the planes used: at most 2 for [`TerrainProjection::Top`], at
+//! most 6 for [`TerrainProjection::Triplanar`] and 2 of those on flat ground. A border of two
+//! textured `Top` layers costs 3 + 4; the worst case, 8 triplanar layers, 3 + 48.
 
 use std::fmt;
 use std::sync::{Arc, OnceLock};
 
+use ludion_assets::cooked::CompressedFormat;
+use ludion_core::diagnostics::DiagnosticCode;
 use ludion_core::math::glam::Vec3;
 use ludion_render_graph::MAX_TEXTURE_DIMENSION_2D;
 
-use crate::scene::DEFAULT_POROSITY;
+use crate::scene::{DEFAULT_POROSITY, MapImage};
 
 pub(crate) mod gpu;
+mod maps;
 #[cfg_attr(not(test), allow(dead_code))] // the CPU twin of the vertex shader; only tests call it
 mod mirror;
 pub(crate) mod tree;
@@ -125,7 +141,7 @@ const SHADOW_PATCHES_ACROSS: f32 = 16.0;
 /// The most patches one shadow map draws below the coarsest level. Provisional: not yet measured.
 const SHADOW_MAX_PATCHES: usize = 512;
 /// The most layers one terrain blends: two four-channel weight textures.
-pub(crate) const MAX_LAYERS: usize = 8;
+pub const TERRAIN_MAX_LAYERS: usize = 8;
 
 /// One ground layer: the surface values the lighting and the rain's wetness read.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -140,8 +156,160 @@ pub struct TerrainLayer {
     pub porosity: f32,
 }
 
-/// One terrain to draw: a height grid and its normals as plain data, with flat-colour ground
-/// layers blended by per-point weights.
+impl TerrainLayer {
+    /// Whether every value is finite and in the range the lighting accepts.
+    fn is_valid(&self) -> bool {
+        let unit = |v: f32| (0.0..=1.0).contains(&v);
+        self.base_color.iter().all(|c| c.is_finite() && *c >= 0.0)
+            && unit(self.roughness)
+            && unit(self.metallic)
+            && unit(self.porosity)
+    }
+}
+
+/// How a layer's maps are laid over the ground.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum TerrainProjection {
+    /// From above, on the world's xz: cheap, and stretched on steep ground.
+    #[default]
+    Top,
+    /// From the three world axes, weighted by the ground's normal.
+    Triplanar,
+}
+
+/// One layer's maps and how they are sampled.
+///
+/// `albedo` is sRGB and multiplies [`TerrainLayer::base_color`]. `surface` is linear RGBA8:
+///
+/// - `r`, `g`: the tangent-space normal's x and y, encoded `v * 0.5 + 0.5` (z is rebuilt);
+/// - `b`: the roughness multiplier, glTF metallic-roughness `.g`;
+/// - `a`: occlusion, glTF occlusion `.r`.
+///
+/// A neutral texel is `(128, 128, 255, 255)`. Metallic stays the layer's flat value.
+#[derive(Clone, PartialEq, Debug)]
+pub struct TerrainLayerMaps {
+    /// The sRGB colour map.
+    pub albedo: Option<MapImage>,
+    /// The linear normal, roughness and occlusion map.
+    pub surface: Option<MapImage>,
+    /// Repeats per metre.
+    pub tiling: f32,
+    /// How the maps are laid over the ground.
+    pub projection: TerrainProjection,
+    /// Scales the normal's x and y.
+    pub normal_scale: f32,
+    /// How much of the occlusion applies, 0 to 1.
+    pub occlusion_strength: f32,
+}
+
+impl TerrainLayerMaps {
+    /// The two arrays' maps, each with its name and whether its array is sRGB.
+    fn slots(&self) -> [(&'static str, Option<&MapImage>, bool); 2] {
+        [
+            ("albedo", self.albedo.as_ref(), true),
+            ("surface", self.surface.as_ref(), false),
+        ]
+    }
+
+    fn is_valid(&self) -> bool {
+        self.tiling.is_finite()
+            && self.tiling > 0.0
+            && self.normal_scale.is_finite()
+            && (0.0..=1.0).contains(&self.occlusion_strength)
+    }
+}
+
+/// What every present map of one array must share: the block format and mip count of a cooked
+/// image, `None` for a decoded one.
+type Encoding = Option<(CompressedFormat, u32)>;
+
+fn encoding(image: &MapImage) -> Encoding {
+    match image {
+        MapImage::Source(_) => None,
+        MapImage::Cooked(cooked) => Some((cooked.image.format, cooked.image.level_count())),
+    }
+}
+
+/// Whether `image` can fill a slice of an array of colour space `srgb`, as far as it alone says.
+fn fits_array(image: &MapImage, srgb: bool) -> bool {
+    match image {
+        MapImage::Source(source) => {
+            source.rgba.len() == source.width as usize * source.height as usize * 4
+        }
+        MapImage::Cooked(cooked) => crate::compressed::validate(&cooked.image, srgb).is_ok(),
+    }
+}
+
+/// Checks that `maps` fill two texture arrays of one size.
+fn check_maps(maps: &[TerrainLayerMaps]) -> Result<(), TerrainDrawError> {
+    if let Some(index) = maps.iter().position(|layer| !layer.is_valid()) {
+        return Err(TerrainDrawError::LayerMaps { index });
+    }
+    let present = || {
+        maps.iter().enumerate().flat_map(|(layer, maps)| {
+            maps.slots()
+                .into_iter()
+                .enumerate()
+                .filter_map(move |(array, (map, image, srgb))| {
+                    image.map(|image| (layer, array, map, image, srgb))
+                })
+        })
+    };
+    let Some(expected) = present().next().map(|(.., image, _)| image.size()) else {
+        return Ok(());
+    };
+    for (layer, _, map, image, _) in present() {
+        let size = image.size();
+        if size.iter().any(|&side| side > MAX_TEXTURE_DIMENSION_2D) {
+            return Err(TerrainDrawError::LayerMapTooLarge { layer, map, size });
+        }
+        if size != expected || size.contains(&0) {
+            return Err(TerrainDrawError::LayerMapSize {
+                layer,
+                map,
+                size,
+                expected,
+            });
+        }
+    }
+    let mut shared: [Option<Encoding>; 2] = [None; 2];
+    for (layer, array, map, image, srgb) in present() {
+        let own = encoding(image);
+        if *shared[array].get_or_insert(own) != own || !fits_array(image, srgb) {
+            return Err(TerrainDrawError::LayerMapEncoding { layer, map });
+        }
+    }
+    Ok(())
+}
+
+/// The identity of the arrays `maps` fill; 0 without maps.
+fn hash_maps(maps: &[TerrainLayerMaps]) -> u64 {
+    if maps.is_empty() {
+        return 0;
+    }
+    let mut bytes = Vec::new();
+    for (slot, layer) in maps.iter().enumerate() {
+        for (kind, (_, image, _)) in layer.slots().into_iter().enumerate() {
+            let Some(image) = image else {
+                continue;
+            };
+            let format = match encoding(image) {
+                None => 0,
+                Some((CompressedFormat::Bc7, _)) => 1,
+                Some((CompressedFormat::Astc4x4, _)) => 2,
+            };
+            bytes.extend([slot as u8, kind as u8, format]);
+            bytes.extend(image.identity().to_le_bytes());
+            for side in image.size() {
+                bytes.extend(side.to_le_bytes());
+            }
+        }
+    }
+    ludion_assets::content_hash(&bytes)
+}
+
+/// One terrain to draw: a height grid and its normals as plain data, with ground layers blended by
+/// per-point weights.
 ///
 /// ```
 /// use ludion_core::math::glam::Vec3;
@@ -180,8 +348,10 @@ pub struct TerrainDraw {
     heights: Arc<[f32]>,
     normals: Arc<[[f32; 3]]>,
     layers: Arc<[TerrainLayer]>,
-    weights: Option<Arc<[[u8; MAX_LAYERS]]>>,
+    weights: Option<Arc<[[u8; TERRAIN_MAX_LAYERS]]>>,
     weights_hash: u64,
+    maps: Arc<[TerrainLayerMaps]>,
+    maps_hash: u64,
     content_hash: u64,
     cast_shadows: bool,
     tree: TreeCache,
@@ -251,20 +421,26 @@ impl TerrainDraw {
         {
             return Err(TerrainDrawError::Normal { index });
         }
+        let ground = TerrainLayer {
+            base_color,
+            roughness,
+            metallic: 0.0,
+            porosity: DEFAULT_POROSITY,
+        };
+        if !ground.is_valid() {
+            return Err(TerrainDrawError::Layer { index: 0 });
+        }
         Ok(Self {
             size,
             spacing,
             origin,
             heights,
             normals,
-            layers: Arc::new([TerrainLayer {
-                base_color,
-                roughness,
-                metallic: 0.0,
-                porosity: DEFAULT_POROSITY,
-            }]),
+            layers: Arc::new([ground]),
             weights: None,
             weights_hash: 0,
+            maps: Arc::new([]),
+            maps_hash: 0,
             content_hash,
             cast_shadows: true,
             tree: TreeCache::default(),
@@ -273,24 +449,19 @@ impl TerrainDraw {
 
     /// Replaces the ground's layers. `weights` holds, per point and row-major, one weight per
     /// layer slot: they sum to 255, and a slot past the last layer holds 0. `weights_hash`
-    /// identifies them: the GPU copy is replaced only when it changes.
+    /// identifies them: the GPU copy is replaced only when it changes. The new layers have no
+    /// maps.
     pub fn with_layers(
         mut self,
         layers: Vec<TerrainLayer>,
-        weights: Arc<[[u8; MAX_LAYERS]]>,
+        weights: Arc<[[u8; TERRAIN_MAX_LAYERS]]>,
         weights_hash: u64,
     ) -> Result<Self, TerrainDrawError> {
         let count = layers.len();
-        if !(1..=MAX_LAYERS).contains(&count) {
+        if !(1..=TERRAIN_MAX_LAYERS).contains(&count) {
             return Err(TerrainDrawError::Layers(count));
         }
-        let finite = |layer: &TerrainLayer| {
-            let [r, g, b] = layer.base_color;
-            [r, g, b, layer.roughness, layer.metallic, layer.porosity]
-                .iter()
-                .all(|v| v.is_finite())
-        };
-        if let Some(index) = layers.iter().position(|layer| !finite(layer)) {
+        if let Some(index) = layers.iter().position(|layer| !layer.is_valid()) {
             return Err(TerrainDrawError::Layer { index });
         }
         let expected = self.heights.len();
@@ -301,7 +472,7 @@ impl TerrainDraw {
                 got: weights.len(),
             });
         }
-        let bad = |point: &[u8; MAX_LAYERS]| {
+        let bad = |point: &[u8; TERRAIN_MAX_LAYERS]| {
             point.iter().map(|&w| u32::from(w)).sum::<u32>() != 255
                 || point[count..].iter().any(|&w| w != 0)
         };
@@ -311,6 +482,69 @@ impl TerrainDraw {
         self.layers = layers.into();
         self.weights = Some(weights);
         self.weights_hash = weights_hash;
+        self.maps = Arc::new([]);
+        self.maps_hash = 0;
+        Ok(self)
+    }
+
+    /// Gives each layer its maps, one entry per layer in slot order. Every present map of a terrain
+    /// has one size, and one array's maps one encoding; the GPU arrays are rebuilt only when the
+    /// maps' identities change.
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use ludion_core::math::glam::Vec3;
+    /// use ludion_renderer::{
+    ///     MapImage, TerrainDraw, TerrainLayerMaps, TerrainProjection, TextureImage,
+    /// };
+    ///
+    /// let solid = |rgba: [u8; 4], hash: u64| {
+    ///     MapImage::Source(Arc::new(TextureImage {
+    ///         width: 4,
+    ///         height: 4,
+    ///         rgba: rgba.repeat(16),
+    ///         hash,
+    ///         filter_linear: true,
+    ///         premultiplied_on_load: false,
+    ///         mean: [1.0; 4],
+    ///     }))
+    /// };
+    /// let ground = TerrainDraw::new(
+    ///     [2, 2],
+    ///     1.0,
+    ///     Vec3::ZERO,
+    ///     vec![0.0; 4].into(),
+    ///     vec![[0.0, 1.0, 0.0]; 4].into(),
+    ///     [1.0; 3],
+    ///     0.9,
+    ///     1,
+    /// )?
+    /// .with_layer_maps(vec![TerrainLayerMaps {
+    ///     albedo: Some(solid([90, 120, 40, 255], 2)),
+    ///     surface: Some(solid([128, 128, 255, 255], 3)),
+    ///     tiling: 0.25,
+    ///     projection: TerrainProjection::Top,
+    ///     normal_scale: 1.0,
+    ///     occlusion_strength: 1.0,
+    /// }])?;
+    /// assert_eq!(ground.layer_maps().len(), 1);
+    /// assert_ne!(ground.maps_hash(), 0);
+    /// # Ok::<(), ludion_renderer::TerrainDrawError>(())
+    /// ```
+    pub fn with_layer_maps(
+        mut self,
+        maps: Vec<TerrainLayerMaps>,
+    ) -> Result<Self, TerrainDrawError> {
+        if maps.len() != self.layers.len() {
+            return Err(TerrainDrawError::Length {
+                field: "layer maps",
+                expected: self.layers.len(),
+                got: maps.len(),
+            });
+        }
+        check_maps(&maps)?;
+        self.maps_hash = hash_maps(&maps);
+        self.maps = maps.into();
         Ok(self)
     }
 
@@ -351,19 +585,30 @@ impl TerrainDraw {
         &self.normals
     }
 
-    /// The ground layers, 1 to 8 of them.
+    /// The ground layers, 1 to [`TERRAIN_MAX_LAYERS`] of them.
     pub fn layers(&self) -> &[TerrainLayer] {
         &self.layers
     }
 
     /// Every point's layer weights, row-major; `None` is layer 0 everywhere.
-    pub fn weights(&self) -> Option<&[[u8; MAX_LAYERS]]> {
+    pub fn weights(&self) -> Option<&[[u8; TERRAIN_MAX_LAYERS]]> {
         self.weights.as_deref()
     }
 
     /// The identity of the weights; 0 without them.
     pub fn weights_hash(&self) -> u64 {
         self.weights_hash
+    }
+
+    /// Each layer's maps in slot order; empty when no layer has any.
+    pub fn layer_maps(&self) -> &[TerrainLayerMaps] {
+        &self.maps
+    }
+
+    /// The identity of the maps' arrays; 0 without them. Tiling, projection and the scales are
+    /// parameters, not part of it.
+    pub fn maps_hash(&self) -> u64 {
+        self.maps_hash
     }
 
     /// The identity of the heights and normals.
@@ -385,9 +630,9 @@ pub enum TerrainDrawError {
     Size([u32; 2]),
     /// `field` does not hold one entry per point.
     Length {
-        /// `"heights"`, `"normals"` or `"weights"`.
+        /// `"heights"`, `"normals"`, `"weights"` or `"layer maps"`.
         field: &'static str,
-        /// `size[0] * size[1]`.
+        /// `size[0] * size[1]`, or the layer count for the layer maps.
         expected: usize,
         /// The length passed.
         got: usize,
@@ -406,9 +651,9 @@ pub enum TerrainDrawError {
         /// Its row-major index.
         index: usize,
     },
-    /// This many layers: a terrain blends 1 to 8.
+    /// This many layers: a terrain blends 1 to [`TERRAIN_MAX_LAYERS`].
     Layers(usize),
-    /// A layer holds a value that is not finite.
+    /// A layer holds a value that is not finite or out of range.
     Layer {
         /// Its slot.
         index: usize,
@@ -418,6 +663,50 @@ pub enum TerrainDrawError {
         /// Its row-major index.
         index: usize,
     },
+    /// A layer's tiling, normal scale or occlusion strength is out of range.
+    LayerMaps {
+        /// Its slot.
+        index: usize,
+    },
+    /// A map's size is not the terrain's one map size.
+    LayerMapSize {
+        /// Its layer's slot.
+        layer: usize,
+        /// `"albedo"` or `"surface"`.
+        map: &'static str,
+        /// Its width and height.
+        size: [u32; 2],
+        /// The first present map's.
+        expected: [u32; 2],
+    },
+    /// A map has a side no texture can hold.
+    LayerMapTooLarge {
+        /// Its layer's slot.
+        layer: usize,
+        /// `"albedo"` or `"surface"`.
+        map: &'static str,
+        /// Its width and height.
+        size: [u32; 2],
+    },
+    /// A map's encoding, colour space or stored bytes do not fit its array.
+    LayerMapEncoding {
+        /// Its layer's slot.
+        layer: usize,
+        /// `"albedo"` or `"surface"`.
+        map: &'static str,
+    },
+}
+
+impl TerrainDrawError {
+    /// The diagnostic code of a refusal that has one; the caller reports it.
+    pub fn code(&self) -> Option<DiagnosticCode> {
+        match self {
+            Self::LayerMapSize { .. }
+            | Self::LayerMapTooLarge { .. }
+            | Self::LayerMapEncoding { .. } => Some(ludion_core::codes::code::TERRAIN_LAYER_MAPS),
+            _ => None,
+        }
+    }
 }
 
 impl fmt::Display for TerrainDrawError {
@@ -447,13 +736,47 @@ impl fmt::Display for TerrainDrawError {
             Self::Layers(count) => {
                 write!(
                     f,
-                    "a terrain of {count} layers: it blends 1 to {MAX_LAYERS}"
+                    "a terrain of {count} layers: it blends 1 to {TERRAIN_MAX_LAYERS}"
                 )
             }
-            Self::Layer { index } => write!(f, "terrain layer {index} is not finite"),
+            Self::Layer { index } => write!(
+                f,
+                "terrain layer {index} has a value that is not finite or out of range: roughness, \
+                 metallic and porosity lie in 0 to 1, colour is 0 or more"
+            ),
             Self::Weights { index } => write!(
                 f,
                 "terrain weights {index} must sum to 255 and be 0 past the last layer"
+            ),
+            Self::LayerMaps { index } => write!(
+                f,
+                "terrain layer {index}'s maps: tiling must be finite and above 0, the normal scale \
+                 finite and the occlusion strength in 0 to 1"
+            ),
+            Self::LayerMapSize {
+                layer,
+                map,
+                size: [w, h],
+                expected: [ew, eh],
+            } => write!(
+                f,
+                "terrain layer {layer}'s {map} map is {w} x {h}, the terrain's first map is {ew} x \
+                 {eh}: resize every layer map to one size, e.g. 1024 x 1024"
+            ),
+            Self::LayerMapTooLarge {
+                layer,
+                map,
+                size: [w, h],
+            } => write!(
+                f,
+                "terrain layer {layer}'s {map} map is {w} x {h}; a side holds at most \
+                 {MAX_TEXTURE_DIMENSION_2D} texels — downsize it"
+            ),
+            Self::LayerMapEncoding { layer, map } => write!(
+                f,
+                "terrain layer {layer}'s {map} map does not fit the {map} array: load every layer \
+                 map of a terrain on one axis (all source images, or all cooked in one format), \
+                 with albedo cooked sRGB and surface linear, and re-cook a damaged one"
             ),
         }
     }

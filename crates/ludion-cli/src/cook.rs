@@ -1,23 +1,29 @@
-//! The cook stage of `ludion sync`: compresses every PNG map a `*.mesh.yaml` references into a KTX2
-//! file of `<project>/.ludion/cooked/<target>/<key>.ktx2`, `<key>` being
-//! [`ludion_assets::cooked::cook_key`] over the source file's hash and the cook settings.
+//! The cook stage of `ludion sync`: compresses every PNG map a `*.mesh.yaml` or `*.terrain.yaml`
+//! under a root references into a KTX2 file of `<project>/.ludion/cooked/<target>/<key>.ktx2`,
+//! `<key>` being [`ludion_assets::cooked::cook_key`] over the source's hash and the cook settings. A
+//! terrain layer's base-colour map cooks as a mesh's does; its normal, metallic-roughness and
+//! occlusion maps cook as one packed [surface map](ludion_assets::terrain_surface), whose source
+//! hash is [`surface_hash`].
 //!
 //! The stage is incremental by key (a file already in the store is reused, so a changed source, cap
 //! or cooker is a new key and a new file) and parallel through `ludion_core::par` (the store is
-//! byte-identical at any thread count). Afterwards every store entry no live mesh references is
+//! byte-identical at any thread count). Afterwards every store entry no live document references is
 //! deleted: the store is the sync's alone, and `write_atomic` temp debris from a killed run goes
 //! with it.
 //!
 //! Two inputs feed the stage. An `[[import]]` tree's meshes (`<to>/<stem>/`) cook under the table's
-//! `max_texture_size`; a `[cook] roots` directory is walked for every `*.mesh.yaml` below it (dot
-//! entries skipped) and cooks uncapped. A map that leaves its directory is skipped: quietly for a
-//! tree, with one `L1325` warning for a root.
+//! `max_texture_size`; a `[cook] roots` directory is walked for every `*.mesh.yaml` and
+//! `*.terrain.yaml` below it (dot entries skipped) and cooks uncapped. A tree is not searched for
+//! terrain recipes, which no import writes. A map that leaves its directory is skipped: quietly for
+//! a tree, with one `L1325` warning for a root. A surface with any map outside its root is not
+//! packed at all.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 
 use ludion_assets::cooked::{ColorSpace, CookSettings, CookTarget, cook_key, cooked_file_name};
 use ludion_assets::import_sync::collect_files;
+use ludion_assets::terrain_surface::{pack_surface, surface_hash};
 use ludion_assets::{Image, content_hash, decode_png};
 use ludion_core::atomic::write_atomic;
 use ludion_core::codes::code::{
@@ -25,6 +31,7 @@ use ludion_core::codes::code::{
 };
 use ludion_core::diagnostics::Diagnostic;
 use ludion_scene::{AlphaMode, MeshTextures, parse_mesh};
+use ludion_terrain::LayerTexture;
 
 use crate::sync::io_failure;
 
@@ -51,7 +58,7 @@ impl Default for CookRequest {
 /// One map that did not cook.
 #[derive(Debug)]
 pub(crate) struct CookFailure {
-    /// The map, or the mesh that could not be read: project-relative with `/` separators.
+    /// The map, the terrain layer or the document that failed: project-relative with `/` separators.
     pub map: String,
     /// The target it failed for; `all` when the failure does not depend on one.
     pub target: &'static str,
@@ -66,7 +73,7 @@ pub(crate) struct CookOutcome {
     pub failed: Vec<CookFailure>,
     /// The bytes left in the cooked target directories.
     pub store_bytes: u64,
-    /// Findings that do not fail the run: the one `L1325` when a root's mesh names a map outside it.
+    /// Findings that do not fail the run: the one `L1325` when a root's document names a map outside it.
     pub warnings: Vec<Diagnostic>,
 }
 
@@ -111,10 +118,63 @@ struct MeshFile {
     reports_leaving: bool,
 }
 
+/// The files one store entry is made from.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum MapSource {
+    Png(PathBuf),
+    /// A terrain layer's surface map; at least one slot is present.
+    Surface {
+        normal: Option<PathBuf>,
+        metallic_roughness: Option<PathBuf>,
+        occlusion: Option<PathBuf>,
+    },
+}
+
+impl MapSource {
+    /// The PNGs it reads, in slot order.
+    fn pngs(&self) -> impl Iterator<Item = &Path> {
+        let slots = match self {
+            MapSource::Png(png) => [Some(png), None, None],
+            MapSource::Surface {
+                normal,
+                metallic_roughness,
+                occlusion,
+            } => [
+                normal.as_ref(),
+                metallic_roughness.as_ref(),
+                occlusion.as_ref(),
+            ],
+        };
+        slots.into_iter().flatten().map(PathBuf::as_path)
+    }
+
+    /// The hash its key is made from; `None` when a PNG of it was not read.
+    fn hash(&self, hashes: &BTreeMap<PathBuf, u64>) -> Option<u64> {
+        match self {
+            MapSource::Png(png) => hashes.get(png).copied(),
+            MapSource::Surface {
+                normal,
+                metallic_roughness,
+                occlusion,
+            } => {
+                let slot = |png: &Option<PathBuf>| match png {
+                    Some(png) => hashes.get(png).map(|&hash| Some(hash)),
+                    None => Some(None),
+                };
+                Some(surface_hash(
+                    slot(normal)?,
+                    slot(metallic_roughness)?,
+                    slot(occlusion)?,
+                ))
+            }
+        }
+    }
+}
+
 /// One map in one colour role, before the target is chosen.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct MapUse {
-    png: PathBuf,
+    source: MapSource,
     srgb: bool,
     max_texture_size: Option<u32>,
     /// `f32::to_bits` of the `alpha_mode: mask` cutoff, on the base-colour map only.
@@ -146,7 +206,7 @@ fn roles(textures: &MeshTextures, alpha_mode: AlphaMode) -> Vec<(ColorSpace, &st
     .collect()
 }
 
-/// `reference` resolved against the directory of `mesh`, lexically, relative to `stem_dir`; `None`
+/// `reference` resolved against the directory of `mesh` (any document), lexically, relative to `stem_dir`; `None`
 /// when it is absolute or climbs out of `stem_dir`.
 fn resolve_map(stem_dir: &Path, mesh: &Path, reference: &str) -> Option<PathBuf> {
     let mut parts: Vec<std::ffi::OsString> = mesh
@@ -169,6 +229,18 @@ fn resolve_map(stem_dir: &Path, mesh: &Path, reference: &str) -> Option<PathBuf>
     (!parts.is_empty()).then(|| stem_dir.join(parts.iter().collect::<PathBuf>()))
 }
 
+/// [`resolve_map`] under a `[cook] roots` directory, which also leaves out a map behind a dot
+/// segment: the walk never enters one.
+fn resolve_root_map(root_dir: &Path, document: &Path, reference: &str) -> Option<PathBuf> {
+    resolve_map(root_dir, document, reference).filter(|png| {
+        png.strip_prefix(root_dir).is_ok_and(|below| {
+            below
+                .components()
+                .all(|part| !part.as_os_str().to_string_lossy().starts_with('.'))
+        })
+    })
+}
+
 /// `path` project-relative with `/` separators.
 fn display(root: &Path, path: &Path) -> String {
     path.strip_prefix(root)
@@ -185,23 +257,25 @@ fn failure(map: String, target: &'static str, diagnostic: Diagnostic) -> CookFai
     }
 }
 
-/// A root mesh and a map reference of it that the cook leaves out, project-relative.
+/// A root document and a map reference of it that the cook leaves out, project-relative.
 type Left = (String, String);
 
-/// What the trees' and roots' meshes reference, hashed.
+/// What the trees' and roots' documents reference, hashed.
 struct Scan {
     uses: BTreeSet<MapUse>,
     hashes: BTreeMap<PathBuf, u64>,
-    /// `false` when a mesh or PNG could not be read, so the referenced set is not the whole truth.
+    /// The first terrain layer naming each surface, as `<recipe>#/layers/<n>/material`.
+    layers: BTreeMap<MapSource, String>,
+    /// `false` when a document or PNG could not be read, so the referenced set is not the whole truth.
     complete: bool,
     failed: Vec<CookFailure>,
-    /// The references of root meshes that leave their root, sorted.
+    /// The references of root documents that leave their root, sorted.
     left: Vec<Left>,
 }
 
-/// Every `*.mesh.yaml` under `dir`, recursively. Entries whose name starts with `.` are skipped and
+/// Every `*.mesh.yaml` and `*.terrain.yaml` under `dir`, recursively. Entries whose name starts with `.` are skipped and
 /// other files ignored; a symbolic link or junction is `InvalidInput`, as in `collect_files`.
-fn collect_meshes(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
+fn collect_documents(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
     for entry in dir.read_dir()? {
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().into_owned();
@@ -219,8 +293,10 @@ fn collect_meshes(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
             ));
         }
         if kind.is_dir() {
-            collect_meshes(&entry.path(), out)?;
-        } else if kind.is_file() && name.ends_with(".mesh.yaml") {
+            collect_documents(&entry.path(), out)?;
+        } else if kind.is_file()
+            && (name.ends_with(".mesh.yaml") || name.ends_with(".terrain.yaml"))
+        {
             out.push(entry.path());
         }
     }
@@ -280,12 +356,14 @@ pub(crate) fn check_roots(root: &Path, roots: &[PathBuf]) -> Vec<Diagnostic> {
     found
 }
 
-/// Walks the trees' and roots' meshes and hashes every map they reference.
+/// Walks the trees' and roots' documents and hashes every map they reference.
 fn scan(root: &Path, trees: &[CookTree], roots: &[PathBuf]) -> Scan {
     let mut complete = true;
     let mut failed: Vec<CookFailure> = Vec::new();
 
     let mut meshes: Vec<MeshFile> = Vec::new();
+    // Each terrain recipe with its root.
+    let mut recipes: Vec<(PathBuf, &Path)> = Vec::new();
     for tree in trees {
         for stem in &tree.stems {
             let stem_dir = tree.to.join(stem);
@@ -317,7 +395,7 @@ fn scan(root: &Path, trees: &[CookTree], roots: &[PathBuf]) -> Scan {
     }
     for dir in roots {
         let mut files = Vec::new();
-        if let Err(error) = collect_meshes(dir, &mut files) {
+        if let Err(error) = collect_documents(dir, &mut files) {
             complete = false;
             let diagnostic = if error.kind() == std::io::ErrorKind::InvalidInput {
                 Diagnostic::new(COOK_ROOT_INVALID, error.to_string())
@@ -329,24 +407,41 @@ fn scan(root: &Path, trees: &[CookTree], roots: &[PathBuf]) -> Scan {
             continue;
         }
         files.sort();
-        meshes.extend(files.into_iter().map(|path| MeshFile {
-            path,
-            stem_dir: dir.clone(),
-            max_texture_size: None,
-            reports_leaving: true,
-        }));
+        for path in files {
+            if path.to_string_lossy().ends_with(".terrain.yaml") {
+                recipes.push((path, dir));
+            } else {
+                meshes.push(MeshFile {
+                    path,
+                    stem_dir: dir.clone(),
+                    max_texture_size: None,
+                    reports_leaving: true,
+                });
+            }
+        }
     }
 
-    let parsed = ludion_core::par::par_map_chunks(&meshes, 1, |_, chunk| read_mesh(&chunk[0]));
+    let mut parsed = ludion_core::par::par_map_chunks(&meshes, 1, |_, chunk| read_mesh(&chunk[0]));
+    parsed.extend(ludion_core::par::par_map_chunks(&recipes, 1, |_, chunk| {
+        read_terrain(&chunk[0].0, chunk[0].1)
+    }));
     let mut uses: BTreeSet<MapUse> = BTreeSet::new();
+    let mut layers: BTreeMap<MapSource, String> = BTreeMap::new();
     let mut left: Vec<Left> = Vec::new();
     for result in parsed {
         match result {
-            Ok((found, out)) => {
-                uses.extend(found);
+            Ok(found) => {
+                uses.extend(found.uses);
+                for (surface, recipe, layer) in found.surfaces {
+                    layers.entry(surface).or_insert_with(|| {
+                        format!("{}#/layers/{layer}/material", display(root, &recipe))
+                    });
+                }
                 left.extend(
-                    out.into_iter()
-                        .map(|(mesh, reference)| (display(root, &mesh), reference)),
+                    found
+                        .left
+                        .into_iter()
+                        .map(|(document, reference)| (display(root, &document), reference)),
                 );
             }
             Err((path, diagnostics)) => {
@@ -362,7 +457,7 @@ fn scan(root: &Path, trees: &[CookTree], roots: &[PathBuf]) -> Scan {
 
     let pngs: Vec<&Path> = uses
         .iter()
-        .map(|map| map.png.as_path())
+        .flat_map(|map| map.source.pngs())
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
@@ -390,6 +485,7 @@ fn scan(root: &Path, trees: &[CookTree], roots: &[PathBuf]) -> Scan {
     Scan {
         uses,
         hashes,
+        layers,
         complete,
         failed,
         left,
@@ -400,7 +496,7 @@ fn scan(root: &Path, trees: &[CookTree], roots: &[PathBuf]) -> Scan {
 fn units(scan: &Scan, target: CookTarget) -> BTreeMap<u64, Unit> {
     let mut units: BTreeMap<u64, Unit> = BTreeMap::new();
     for map in &scan.uses {
-        let Some(&hash) = scan.hashes.get(&map.png) else {
+        let Some(hash) = map.source.hash(&scan.hashes) else {
             continue;
         };
         units
@@ -420,7 +516,7 @@ pub(crate) struct Referenced {
     pub failed: Vec<CookFailure>,
 }
 
-/// The file names `target`'s store holds for the trees' and roots' meshes.
+/// The file names `target`'s store holds for the trees' and roots' documents.
 pub(crate) fn referenced_files(
     root: &Path,
     trees: &[CookTree],
@@ -443,7 +539,7 @@ pub(crate) fn store_dir(root: &Path, target: CookTarget) -> PathBuf {
     root.join(STORE).join(target.name())
 }
 
-/// Cooks every map the trees' and roots' meshes reference for each target, then sweeps the store.
+/// Cooks every map the trees' and roots' documents reference for each target, then sweeps the store.
 /// `trees`, `roots` (absolute) and `targets` are in manifest order; the result does not depend on
 /// the thread count.
 pub(crate) fn cook_project(
@@ -458,7 +554,7 @@ pub(crate) fn cook_project(
         warnings: leaves_root_warning(&scan.left).into_iter().collect(),
         ..CookOutcome::default()
     };
-    // A run that could not read every mesh or PNG does not know what the store should hold.
+    // A run that could not read every document or PNG does not know what the store should hold.
     let complete = scan.complete;
 
     for &target in targets {
@@ -484,7 +580,7 @@ pub(crate) fn cook_project(
         }
         let encoded = ludion_core::par::par_map_chunks(&jobs, 1, |_, chunk| {
             let (key, unit) = chunk[0];
-            encode(root, &store, target, key, unit)
+            encode(root, &store, target, key, unit, &scan)
         });
         for result in encoded {
             match result {
@@ -519,7 +615,7 @@ fn settings(target: CookTarget, map: &MapUse) -> CookSettings {
 /// How many references one `L1325` lists in full.
 const LISTED: usize = 8;
 
-/// The one warning for root meshes whose maps are not cooked because they leave the root.
+/// The one warning for root documents whose maps are not cooked because they leave the root.
 fn leaves_root_warning(left: &[Left]) -> Option<Diagnostic> {
     if left.is_empty() {
         return None;
@@ -533,30 +629,40 @@ fn leaves_root_warning(left: &[Left]) -> Option<Diagnostic> {
     let mut diagnostic = Diagnostic::new(
         COOK_MAP_LEAVES_ROOT,
         format!(
-            "{} mesh map references leave their `[cook] roots` directory and are not cooked{tail}",
+            "{} map references leave their `[cook] roots` directory and are not cooked{tail}",
             left.len()
         ),
     )
     .with_help("move the map inside the root, or add its directory to `[cook] roots`");
-    for (mesh, reference) in left.iter().take(LISTED) {
+    for (document, reference) in left.iter().take(LISTED) {
         diagnostic = diagnostic.with_related(
             Diagnostic::new(
                 COOK_MAP_LEAVES_ROOT,
                 format!("references `{reference}`, outside its root"),
             )
-            .with_path(mesh.clone()),
+            .with_path(document.clone()),
         );
     }
     Some(diagnostic)
 }
 
-/// A mesh's cookable maps and, for a root mesh, the `(mesh, reference)` pairs that leave the root.
-type MeshMaps = (Vec<MapUse>, Vec<(PathBuf, String)>);
+/// One document's cookable maps.
+#[derive(Default)]
+struct DocumentMaps {
+    uses: Vec<MapUse>,
+    /// `(document, reference)` of a root document's maps that leave the root.
+    left: Vec<(PathBuf, String)>,
+    /// A terrain recipe's surfaces, each with the recipe and the layer's index.
+    surfaces: Vec<(MapSource, PathBuf, usize)>,
+}
 
-/// Reads one mesh document and lists its in-tree maps; the error is the mesh and why. A reference
-/// that resolves outside `stem_dir`, or through a dot segment below it, is left out, and listed
-/// when the mesh `reports_leaving`.
-fn read_mesh(mesh: &MeshFile) -> Result<MeshMaps, (PathBuf, Vec<Diagnostic>)> {
+/// A document's maps, or the document and why it could not be read.
+type ReadDocument = Result<DocumentMaps, (PathBuf, Vec<Diagnostic>)>;
+
+/// Reads one mesh document and lists its in-tree maps. A reference that resolves outside
+/// `stem_dir` is left out; a mesh that `reports_leaving` also leaves out one through a dot segment,
+/// and lists both.
+fn read_mesh(mesh: &MeshFile) -> ReadDocument {
     let text = std::fs::read_to_string(&mesh.path).map_err(|error| {
         (
             mesh.path.clone(),
@@ -564,49 +670,127 @@ fn read_mesh(mesh: &MeshFile) -> Result<MeshMaps, (PathBuf, Vec<Diagnostic>)> {
         )
     })?;
     let document = parse_mesh(&text).map_err(|diagnostics| (mesh.path.clone(), diagnostics))?;
-    let mut uses = Vec::new();
-    let mut left = Vec::new();
+    let mut maps = DocumentMaps::default();
     for (space, reference, alpha_cutoff) in roles(&document.textures, document.alpha_mode) {
-        let png = resolve_map(&mesh.stem_dir, &mesh.path, reference).filter(|png| {
-            !mesh.reports_leaving
-                || png.strip_prefix(&mesh.stem_dir).is_ok_and(|below| {
-                    below
-                        .components()
-                        .all(|part| !part.as_os_str().to_string_lossy().starts_with('.'))
-                })
-        });
+        let png = if mesh.reports_leaving {
+            resolve_root_map(&mesh.stem_dir, &mesh.path, reference)
+        } else {
+            resolve_map(&mesh.stem_dir, &mesh.path, reference)
+        };
         match png {
-            Some(png) => uses.push(MapUse {
-                png,
+            Some(png) => maps.uses.push(MapUse {
+                source: MapSource::Png(png),
                 srgb: space == ColorSpace::Srgb,
                 max_texture_size: mesh.max_texture_size,
                 alpha_cutoff,
             }),
-            None if mesh.reports_leaving => left.push((mesh.path.clone(), reference.to_string())),
+            None if mesh.reports_leaving => {
+                maps.left.push((mesh.path.clone(), reference.to_string()))
+            }
             None => {}
         }
     }
-    Ok((uses, left))
+    Ok(maps)
 }
 
-/// Decodes, cooks and stores one map, so a worker holds one map at a time.
+/// Reads one terrain recipe under `root_dir` and lists its layers' maps, whose paths are relative
+/// to the recipe's directory.
+fn read_terrain(path: &Path, root_dir: &Path) -> ReadDocument {
+    let text = std::fs::read_to_string(path)
+        .map_err(|error| (path.to_path_buf(), vec![io_failure("read", path, &error)]))?;
+    let document =
+        ludion_terrain::parse(&text).map_err(|diagnostics| (path.to_path_buf(), diagnostics))?;
+    let mut maps = DocumentMaps::default();
+    let map_use = |source, srgb| MapUse {
+        source,
+        srgb,
+        max_texture_size: None,
+        alpha_cutoff: None,
+    };
+    let resolve = |texture: &Option<LayerTexture>, left: &mut Vec<(PathBuf, String)>| {
+        let reference = &texture.as_ref()?.path;
+        let png = resolve_root_map(root_dir, path, reference);
+        if png.is_none() {
+            left.push((path.to_path_buf(), reference.clone()));
+        }
+        png
+    };
+    for (index, layer) in document.layers.iter().enumerate() {
+        let material = &layer.material;
+        let albedo = resolve(&material.base_color_texture, &mut maps.left);
+        let left_before = maps.left.len();
+        let normal = resolve(&material.normal_texture, &mut maps.left);
+        let metallic_roughness = resolve(&material.metallic_roughness_texture, &mut maps.left);
+        let occlusion = resolve(&material.occlusion_texture, &mut maps.left);
+        let surface_leaves = maps.left.len() > left_before;
+
+        if let Some(png) = albedo {
+            maps.uses.push(map_use(MapSource::Png(png), true));
+        }
+        let present = normal.is_some() || metallic_roughness.is_some() || occlusion.is_some();
+        if present && !surface_leaves {
+            let surface = MapSource::Surface {
+                normal,
+                metallic_roughness,
+                occlusion,
+            };
+            maps.surfaces
+                .push((surface.clone(), path.to_path_buf(), index));
+            maps.uses.push(map_use(surface, false));
+        }
+    }
+    Ok(maps)
+}
+
+/// Decodes, cooks and stores one map, so a worker holds one store entry's sources at a time.
 fn encode(
     root: &Path,
     store: &Path,
     target: CookTarget,
     key: u64,
     unit: &Unit,
+    scan: &Scan,
 ) -> Result<(), CookFailure> {
-    let map = display(root, &unit.map.png);
+    let source = &unit.map.source;
+    let map = source
+        .pngs()
+        .next()
+        .map_or_else(String::new, |png| display(root, png));
     let fail = |diagnostic| failure(map.clone(), target.name(), diagnostic);
-    let bytes = std::fs::read(&unit.map.png)
-        .map_err(|error| fail(io_failure("read", &unit.map.png, &error)))?;
-    let (width, height, rgba) = decode_png(&bytes, &map).map_err(fail)?;
-    let image = Image {
-        width,
-        height,
-        rgba,
-        hash: unit.hash,
+    let load = |png: &Path, hash: u64| {
+        let name = display(root, png);
+        let fail = |diagnostic| failure(name.clone(), target.name(), diagnostic);
+        let bytes = std::fs::read(png).map_err(|error| fail(io_failure("read", png, &error)))?;
+        let (width, height, rgba) = decode_png(&bytes, &name).map_err(fail)?;
+        Ok(Image {
+            width,
+            height,
+            rgba,
+            hash,
+        })
+    };
+    let image = match source {
+        MapSource::Png(png) => load(png, unit.hash)?,
+        MapSource::Surface {
+            normal,
+            metallic_roughness,
+            occlusion,
+        } => {
+            let slot = |png: &Option<PathBuf>| {
+                png.as_ref()
+                    .map(|png| load(png, scan.hashes[png]))
+                    .transpose()
+            };
+            let (normal, metallic_roughness, occlusion) =
+                (slot(normal)?, slot(metallic_roughness)?, slot(occlusion)?);
+            pack_surface(
+                normal.as_ref(),
+                metallic_roughness.as_ref(),
+                occlusion.as_ref(),
+            )
+            .map_err(|diagnostic| failure(scan.layers[source].clone(), target.name(), diagnostic))?
+            .expect("a surface source holds a map")
+        }
     };
     let cooked = ludion_cook::cook(&image, &settings(target, &unit.map)).map_err(|error| {
         fail(
@@ -690,7 +874,7 @@ mod tests {
     }
 
     #[test]
-    fn collect_meshes_recurses_and_skips_dot_entries_and_other_files() {
+    fn collect_documents_recurses_and_skips_dot_entries_and_other_files() {
         let dir = std::env::temp_dir().join(format!("ludion-cook-collect-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         for sub in ["a/b", ".hidden", "c"] {
@@ -699,6 +883,7 @@ mod tests {
         for file in [
             "top.mesh.yaml",
             "a/b/deep.mesh.yaml",
+            "a/valley.terrain.yaml",
             "a/review.yaml",
             "a/tex.png",
             ".hidden/skip.mesh.yaml",
@@ -707,10 +892,17 @@ mod tests {
             std::fs::write(dir.join(file), b"x").unwrap();
         }
         let mut found = Vec::new();
-        collect_meshes(&dir, &mut found).unwrap();
+        collect_documents(&dir, &mut found).unwrap();
         let mut names: Vec<String> = found.iter().map(|path| display(&dir, path)).collect();
         names.sort();
-        assert_eq!(names, ["a/b/deep.mesh.yaml", "top.mesh.yaml"]);
+        assert_eq!(
+            names,
+            [
+                "a/b/deep.mesh.yaml",
+                "a/valley.terrain.yaml",
+                "top.mesh.yaml"
+            ]
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -742,6 +934,56 @@ mod tests {
         assert_eq!(tree.max_texture_size, Some(512));
         std::fs::remove_dir_all(&to).unwrap();
         assert!(CookTree::whole(to, None).unwrap().stems.is_empty());
+    }
+
+    #[test]
+    fn export_lists_terrain_maps() {
+        let dir = std::env::temp_dir().join(format!("ludion-cook-terrain-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let maps = dir.join("assets");
+        std::fs::create_dir_all(&maps).unwrap();
+        let recipe = [
+            "format: 1",
+            "kind: terrain",
+            "size:",
+            "  - 3",
+            "  - 3",
+            "spacing: 1.0",
+            "seed: 1",
+            "layers:",
+            "  - name: a",
+            "    material:",
+            "      base_color_texture:",
+            "        path: b.png",
+            "      occlusion_texture:",
+            "        path: o.png",
+        ];
+        std::fs::write(maps.join("a.terrain.yaml"), recipe.join("\n") + "\n").unwrap();
+        // Listing hashes the sources and never decodes them.
+        std::fs::write(maps.join("b.png"), b"b").unwrap();
+        std::fs::write(maps.join("o.png"), b"o").unwrap();
+        let referenced = referenced_files(&dir, &[], std::slice::from_ref(&maps), CookTarget::Ios);
+        assert!(referenced.failed.is_empty(), "{:?}", referenced.failed);
+        let name = |hash, color_space| {
+            cooked_file_name(cook_key(
+                hash,
+                &CookSettings {
+                    target: CookTarget::Ios,
+                    color_space,
+                    max_texture_size: None,
+                    alpha_cutoff: None,
+                },
+            ))
+        };
+        let surface = surface_hash(None, None, Some(content_hash(b"o")));
+        assert_eq!(
+            referenced.files,
+            BTreeSet::from([
+                name(content_hash(b"b"), ColorSpace::Srgb),
+                name(surface, ColorSpace::Linear),
+            ])
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

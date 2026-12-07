@@ -169,3 +169,18 @@ fn explain_prints_the_collider_layer_codes() {
         assert!(stdout.contains(phrase), "stdout was: {stdout}");
     }
 }
+
+#[test]
+fn explain_prints_the_terrain_layer_maps_code() {
+    use ludion_core::codes::code;
+    let output = Command::new(env!("CARGO_BIN_EXE_ludion"))
+        .args(["explain", code::TERRAIN_LAYER_MAPS.as_str()])
+        .output()
+        .expect("failed to run the ludion binary");
+    assert!(output.status.success(), "explain L1850 failed");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("terrain layer maps"),
+        "stdout was: {stdout}"
+    );
+}

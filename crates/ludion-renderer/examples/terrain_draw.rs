@@ -1,6 +1,7 @@
 //! The ground drawn from a baked `kind: terrain` recipe: noise relief, a stamped hill and a valley
-//! cut along a path, under one sun, rendered headless to a PNG. Four flat-colour layers cover it:
-//! grass on the low flats, dirt on the slopes, rock on the steep faces and snow on the heights.
+//! cut along a path, under one sun, rendered headless to a PNG. Four layers cover it: grass on the
+//! low flats, dirt on the slopes, rock on the steep faces and snow on the heights. Grass and rock
+//! carry maps built here, grass laid from above and rock from three planes.
 //!
 //! ```text
 //! cargo run -p ludion-renderer --example terrain_draw --release -- target/terrain_draw.png
@@ -9,10 +10,12 @@
 //! The output path is the first argument; it defaults to `target/terrain_draw.png`.
 
 use std::error::Error;
+use std::sync::Arc;
 
 use ludion_core::math::glam::{Mat4, Vec3};
 use ludion_renderer::{
-    DEFAULT_POROSITY, FrameSize, RenderScene, Renderer, SunData, TerrainDraw, TerrainLayer,
+    DEFAULT_POROSITY, FrameSize, MapImage, RenderScene, Renderer, SunData, TerrainDraw,
+    TerrainLayer, TerrainLayerMaps, TerrainProjection, TextureImage,
 };
 use ludion_terrain::HeightGrid;
 
@@ -101,7 +104,13 @@ fn main() -> Result<(), Box<dyn Error>> {
             .to_vec(),
         weights(&grid).into(),
         grid.content_hash() ^ 0x6C61_7965_7273,
-    )?;
+    )?
+    .with_layer_maps(vec![
+        textured(1, TerrainProjection::Top),
+        flat(),
+        textured(2, TerrainProjection::Triplanar),
+        flat(),
+    ])?;
 
     let mut scene = RenderScene::empty((WIDTH, HEIGHT));
     let eye = Vec3::new(-125.0, 80.0, 105.0);
@@ -124,6 +133,82 @@ fn main() -> Result<(), Box<dyn Error>> {
     image.write_png(&out).map_err(|error| error.to_string())?;
     println!("wrote {out}");
     Ok(())
+}
+
+/// A layer without maps.
+fn flat() -> TerrainLayerMaps {
+    TerrainLayerMaps {
+        albedo: None,
+        surface: None,
+        tiling: 0.25,
+        projection: TerrainProjection::Top,
+        normal_scale: 1.0,
+        occlusion_strength: 1.0,
+    }
+}
+
+/// A mottled albedo and a bumpy surface map, both tiling, drawn from `seed`.
+fn textured(seed: u32, projection: TerrainProjection) -> TerrainLayerMaps {
+    const SIDE: u32 = 256;
+    let hash = |x: u32, y: u32, cells: u32| {
+        let mut h = (x % cells).wrapping_mul(0x9E37_79B1)
+            ^ (y % cells).wrapping_mul(0x85EB_CA77)
+            ^ seed.wrapping_mul(0xC2B2_AE3D);
+        h = (h ^ (h >> 15)).wrapping_mul(0x2C1B_3C6D);
+        (h >> 24) as f32 / 255.0
+    };
+    // Value noise of `cells` cells across the map.
+    let noise = |x: u32, y: u32, cells: u32| {
+        let step = SIDE / cells;
+        let (cx, cy) = (x / step, y / step);
+        let ease = |v: u32| {
+            let t = (v % step) as f32 / step as f32;
+            t * t * (3.0 - 2.0 * t)
+        };
+        let (tx, ty) = (ease(x), ease(y));
+        let row = |cy: u32| hash(cx, cy, cells) * (1.0 - tx) + hash(cx + 1, cy, cells) * tx;
+        row(cy) * (1.0 - ty) + row(cy + 1) * ty
+    };
+    let height = |x: u32, y: u32| noise(x, y, 8) * 0.65 + noise(x, y, 32) * 0.35;
+    let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let image = |role: u64, texel: &dyn Fn(u32, u32) -> [u8; 4]| {
+        let rgba = (0..SIDE)
+            .flat_map(|y| (0..SIDE).map(move |x| (x, y)))
+            .flat_map(|(x, y)| texel(x, y))
+            .collect();
+        MapImage::Source(Arc::new(TextureImage {
+            width: SIDE,
+            height: SIDE,
+            rgba,
+            hash: u64::from(seed) << 8 | role,
+            filter_linear: true,
+            premultiplied_on_load: false,
+            mean: [1.0; 4],
+        }))
+    };
+    let albedo = image(0, &|x, y| {
+        let v = byte(0.35 + height(x, y) * 0.9);
+        [v, v, v, 255]
+    });
+    let surface = image(1, &|x, y| {
+        let slope = |a: f32, b: f32| (a - b) * 6.0;
+        let nx = slope(height(x, y), height((x + 1) % SIDE, y));
+        // Green is the glTF sign, toward the image's top.
+        let ny = slope(height(x, (y + 1) % SIDE), height(x, y));
+        let length = (nx * nx + ny * ny + 1.0).sqrt();
+        [
+            byte(nx / length * 0.5 + 0.5),
+            byte(ny / length * 0.5 + 0.5),
+            255,
+            byte(0.5 + height(x, y)),
+        ]
+    });
+    TerrainLayerMaps {
+        albedo: Some(albedo),
+        surface: Some(surface),
+        projection,
+        ..flat()
+    }
 }
 
 /// Per point, row-major: grass, then dirt by slope, snow by height and rock on the steepest ground,

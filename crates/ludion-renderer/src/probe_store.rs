@@ -214,6 +214,15 @@ pub(crate) fn world_key(
             }
         }
         w.u64(terrain.weights_hash());
+        w.u64(terrain.maps_hash());
+        for maps in terrain.layer_maps() {
+            w.f32(maps.tiling);
+            w.u32(u32::from(
+                maps.projection == crate::TerrainProjection::Triplanar,
+            ));
+            w.f32(maps.normal_scale);
+            w.f32(maps.occlusion_strength);
+        }
         w.u32(u32::from(terrain.cast_shadows()));
     }
     content_hash(&w.0)
@@ -945,7 +954,37 @@ mod tests {
                     .expect("valid layers"),
             )
         };
+        let mapped = |identity: u64, tiling: f32| {
+            let image = crate::TextureImage {
+                width: 1,
+                height: 1,
+                rgba: vec![255; 4],
+                hash: identity,
+                filter_linear: true,
+                premultiplied_on_load: false,
+                mean: [1.0; 4],
+            };
+            let maps = crate::TerrainLayerMaps {
+                albedo: Some(crate::MapImage::Source(Arc::new(image))),
+                surface: None,
+                tiling,
+                projection: crate::TerrainProjection::Top,
+                normal_scale: 1.0,
+                occlusion_strength: 1.0,
+            };
+            let draw = layered(0.5, 7).expect("a ground");
+            Some(draw.with_layer_maps(vec![maps]).expect("valid maps"))
+        };
         let mut f = fixture();
+        f.scene.terrain = mapped(3, 0.25);
+        let textured = key_of(&f);
+        for (name, changed) in [
+            ("a map identity", mapped(4, 0.25)),
+            ("a tiling", mapped(3, 0.5)),
+        ] {
+            f.scene.terrain = changed;
+            assert_ne!(key_of(&f), textured, "{name}");
+        }
         f.scene.terrain = layered(0.5, 7);
         let one = key_of(&f);
         for (name, changed) in [

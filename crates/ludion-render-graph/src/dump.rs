@@ -302,7 +302,7 @@ mod tests {
         let (mut graph, _) = build_graph(64, 64);
         let plain = schedule(&graph).unwrap().dump_graph_json();
         assert!(!plain.contains("\"counters\""));
-        assert!(graph.set_counters("bleed", vec![("zeta", 7), ("alpha", 0)]));
+        assert!(graph.set_counters("bleed", &[("zeta", 7), ("alpha", 0)]));
         let counted = schedule(&graph).unwrap().dump_graph_json();
 
         let block = ",\n      \"counters\": {\n        \"zeta\": 7,\n        \"alpha\": 0\n      }";

@@ -608,17 +608,18 @@ impl RenderGraph {
     /// let mut graph = RenderGraph::new();
     /// let out = graph.output("final", TextureDesc::present_target(16, 16));
     /// graph.add_pass("draw", PassKind::Gradient, out);
-    /// assert!(graph.set_counters("draw", vec![("triangles", 12)]));
-    /// assert!(!graph.set_counters("absent", Vec::new()));
+    /// assert!(graph.set_counters("draw", &[("triangles", 12)]));
+    /// assert!(!graph.set_counters("absent", &[]));
     ///
     /// let json = ludion_render_graph::schedule(&graph).unwrap().dump_graph_json();
     /// assert!(json.contains("\"triangles\": 12"));
     /// ```
-    pub fn set_counters(&mut self, pass: &str, counters: Vec<(&'static str, u64)>) -> bool {
+    pub fn set_counters(&mut self, pass: &str, counters: &[(&'static str, u64)]) -> bool {
         let Some(decl) = self.passes.iter_mut().find(|p| p.name == pass) else {
             return false;
         };
-        decl.counters = counters;
+        decl.counters.clear();
+        decl.counters.extend_from_slice(counters);
         true
     }
 
@@ -739,8 +740,8 @@ mod tests {
         graph.add_external_pass("first", "first", vec![], vec![a]);
         graph.add_external_pass("second", "second", vec![], vec![b]);
         let counters = vec![("z", 2), ("a", 0)];
-        assert!(graph.set_counters("second", counters.clone()));
-        assert!(!graph.set_counters("third", counters.clone()));
+        assert!(graph.set_counters("second", &counters));
+        assert!(!graph.set_counters("third", &counters));
         assert!(graph.passes()[0].counters.is_empty());
         assert_eq!(graph.passes()[1].counters, counters);
     }

@@ -3,8 +3,12 @@
 
 struct TerrainLayerParams {
     base_roughness: vec4<f32>,
-    // x = metallic, y = porosity.
+    // x = metallic, y = porosity, z = normal scale, w = occlusion strength.
     metallic_porosity: vec4<f32>,
+    // x = map repeats per metre.
+    tiling: vec4<f32>,
+    // x = the `TERRAIN_*_MAP` and `TERRAIN_TRIPLANAR` bits.
+    flags: vec4<u32>,
 };
 
 struct TerrainParams {
@@ -22,6 +26,13 @@ struct TerrainParams {
 @group(4) @binding(3) var terrain_sampler: sampler;
 @group(4) @binding(4) var terrain_weights_a: texture_2d<f32>;
 @group(4) @binding(5) var terrain_weights_b: texture_2d<f32>;
+@group(4) @binding(6) var terrain_albedo: texture_2d_array<f32>;
+@group(4) @binding(7) var terrain_surface: texture_2d_array<f32>;
+@group(4) @binding(8) var terrain_layer_sampler: sampler;
+
+const TERRAIN_ALBEDO_MAP: u32 = 1u;
+const TERRAIN_SURFACE_MAP: u32 = 2u;
+const TERRAIN_TRIPLANAR: u32 = 4u;
 
 // Mirrors `terrain.rs::PATCH_QUADS`.
 const TERRAIN_PATCH_QUADS: u32 = 16u;

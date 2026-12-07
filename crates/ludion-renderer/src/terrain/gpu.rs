@@ -1,14 +1,18 @@
 //! The GPU copies of one terrain: the shared patch indices, the height, normal and weight textures
-//! with the quadtree and bind group, the parameter uniform, and the per-frame patch instances.
+//! and the layer-map arrays with the quadtree and bind group, the parameter uniform, and the
+//! per-frame patch instances.
 
 use std::cell::OnceCell;
 use std::sync::Arc;
 
 use bytemuck::Zeroable;
+use ludion_core::diagnostics::Diagnostic;
+use ludion_render_graph::Gpu;
 
+use super::maps::{LayerArrays, layer_arrays};
 use super::mirror::patch_indices;
 use super::tree::{TerrainPatchRaw, TerrainTree};
-use super::{MAX_LAYERS, TerrainDraw};
+use super::{TERRAIN_MAX_LAYERS, TerrainDraw, TerrainProjection};
 use crate::render::unit_f32_to_f16_bits;
 use crate::reused_buffer::ReusedBuffer;
 use crate::shader_gen;
@@ -25,6 +29,8 @@ struct Held {
     normal: wgpu::TextureView,
     /// The weights' hash and texel size, then layers 0 to 3 and 4 to 7.
     weights: (u64, [u32; 2], wgpu::TextureView, wgpu::TextureView),
+    /// The maps' hash and their arrays.
+    maps: (u64, LayerArrays),
     tree: Arc<TerrainTree>,
     bind_group: OnceCell<wgpu::BindGroup>,
 }
@@ -39,6 +45,7 @@ pub(crate) struct TerrainGpu {
     held: Option<Held>,
     uploads: u64,
     weight_uploads: u64,
+    map_uploads: u64,
 }
 
 impl TerrainGpu {
@@ -71,18 +78,22 @@ impl TerrainGpu {
             held: None,
             uploads: 0,
             weight_uploads: 0,
+            map_uploads: 0,
         }
     }
 
     /// Makes `draw` the held terrain. The height and normal textures and the tree are rebuilt only
     /// when its content hash, size or spacing differs from the held one's, the weight textures only
-    /// when its weights hash or their size does.
-    pub(crate) fn prepare(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        draw: &TerrainDraw,
-    ) {
+    /// when its weights hash or their size does, the map arrays only when its maps hash does. Fails,
+    /// keeping the held terrain, when the device cannot sample the maps.
+    pub(crate) fn prepare(&mut self, gpu: &Gpu, draw: &TerrainDraw) -> Result<(), Diagnostic> {
+        let (device, queue) = (gpu.device(), gpu.queue());
+        let kept_maps = self
+            .held
+            .as_ref()
+            .map(|held| &held.maps)
+            .filter(|maps| maps.0 == draw.maps_hash())
+            .cloned();
         let key = (
             draw.weights_hash(),
             draw.weights().map_or([1, 1], |_| draw.size()),
@@ -98,9 +109,16 @@ impl TerrainGpu {
                 && held.size == draw.size()
                 && held.spacing == draw.spacing()
         });
-        if same_grid && kept.is_some() {
-            return;
+        if same_grid && kept.is_some() && kept_maps.is_some() {
+            return Ok(());
         }
+        let maps = match kept_maps {
+            Some(maps) => maps,
+            None => {
+                self.map_uploads += 1;
+                (draw.maps_hash(), layer_arrays(gpu, draw)?)
+            }
+        };
         let weights = kept.unwrap_or_else(|| {
             self.weight_uploads += 1;
             let [a, b] = weight_textures(device, queue, draw);
@@ -108,8 +126,9 @@ impl TerrainGpu {
         });
         if same_grid && let Some(held) = &mut self.held {
             held.weights = weights;
+            held.maps = maps;
             held.bind_group = OnceCell::new();
-            return;
+            return Ok(());
         }
         let heights = texture(
             device,
@@ -139,21 +158,41 @@ impl TerrainGpu {
             height: heights,
             normal: normals,
             weights,
+            maps,
             tree: draw.tree(),
             bind_group: OnceCell::new(),
         });
         self.uploads += 1;
+        Ok(())
     }
 
-    /// Writes `draw`'s parameter uniform; every frame of one terrain writes the same bytes.
+    /// Writes `draw`'s parameter uniform, after [`TerrainGpu::prepare`]; every frame of one terrain
+    /// writes the same bytes.
     pub(crate) fn write_params(&self, queue: &wgpu::Queue, draw: &TerrainDraw) {
         let size = draw.size();
         let spacing = draw.spacing();
-        let mut layers = [shader_gen::TerrainLayerParams::zeroed(); MAX_LAYERS];
+        let mut layers = [shader_gen::TerrainLayerParams::zeroed(); TERRAIN_MAX_LAYERS];
         for (slot, layer) in layers.iter_mut().zip(draw.layers()) {
             let [r, g, b] = layer.base_color;
             slot.base_roughness = [r, g, b, layer.roughness];
             slot.metallic_porosity = [layer.metallic, layer.porosity, 0.0, 0.0];
+        }
+        for (slot, maps) in layers.iter_mut().zip(draw.layer_maps()) {
+            slot.metallic_porosity[2] = maps.normal_scale;
+            slot.metallic_porosity[3] = maps.occlusion_strength;
+            slot.tiling[0] = maps.tiling;
+            for (bit, set) in [
+                (shader_gen::TERRAIN_ALBEDO_MAP, maps.albedo.is_some()),
+                (shader_gen::TERRAIN_SURFACE_MAP, maps.surface.is_some()),
+                (
+                    shader_gen::TERRAIN_TRIPLANAR,
+                    maps.projection == TerrainProjection::Triplanar,
+                ),
+            ] {
+                if set {
+                    slot.flags[0] |= bit;
+                }
+            }
         }
         let params = shader_gen::TerrainParams {
             origin: draw.origin().to_array(),
@@ -173,6 +212,7 @@ impl TerrainGpu {
         device: &wgpu::Device,
         layout: &wgpu::BindGroupLayout,
         sampler: &wgpu::Sampler,
+        layer_sampler: &wgpu::Sampler,
     ) -> Option<wgpu::BindGroup> {
         let held = self.held.as_ref()?;
         let group = held.bind_group.get_or_init(|| {
@@ -203,6 +243,18 @@ impl TerrainGpu {
                     wgpu::BindGroupEntry {
                         binding: shader_gen::TERRAIN_WEIGHTS_B_BINDING,
                         resource: wgpu::BindingResource::TextureView(&held.weights.3),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: shader_gen::TERRAIN_ALBEDO_BINDING,
+                        resource: wgpu::BindingResource::TextureView(&held.maps.1.views[0]),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: shader_gen::TERRAIN_SURFACE_BINDING,
+                        resource: wgpu::BindingResource::TextureView(&held.maps.1.views[1]),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: shader_gen::TERRAIN_LAYER_SAMPLER_BINDING,
+                        resource: wgpu::BindingResource::Sampler(layer_sampler),
                     },
                 ],
             })
@@ -250,6 +302,12 @@ impl TerrainGpu {
     #[cfg(test)]
     pub(crate) fn uploads(&self) -> u64 {
         self.uploads
+    }
+
+    /// How many times the layer-map arrays were rebuilt.
+    #[cfg(test)]
+    pub(crate) fn map_uploads(&self) -> u64 {
+        self.map_uploads
     }
 
     /// How many times the weight textures were rebuilt.

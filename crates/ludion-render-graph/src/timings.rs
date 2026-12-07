@@ -358,7 +358,7 @@ mod tests {
             plain,
             r#"[{"name":"gradient"},{"name":"vignette"},{"name":"bleed"},{"name":"present"}]"#
         );
-        assert!(graph.set_counters("bleed", vec![("zeta", 7), ("alpha", 0)]));
+        assert!(graph.set_counters("bleed", &[("zeta", 7), ("alpha", 0)]));
         assert_eq!(
             json(&graph),
             plain.replace(r#""bleed""#, r#""bleed","counters":{"zeta":7,"alpha":0}"#)

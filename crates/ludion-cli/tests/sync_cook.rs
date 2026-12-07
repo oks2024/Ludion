@@ -9,7 +9,9 @@
 //! import. A `[cook] roots` project (no `[[import]]` table) cooks every map the root's meshes
 //! reference, reuses them, sweeps what no mesh references, refuses an absent root or a link under it
 //! (`L1324`) without sweeping, and warns once (`L1325`) about a map that leaves its root; an
-//! import-only project keeps its keys, store and record.
+//! import-only project keeps its keys, store and record. A root's terrain recipe cooks each layer's
+//! base-colour map under the mesh role's key and its other maps as one packed surface, with the same
+//! reuse, sweep and `L1325`; a surface of two sizes fails with `L1850`.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -18,6 +20,7 @@ use std::time::Duration;
 
 use ludion_assets::content_hash;
 use ludion_assets::cooked::{ColorSpace, CookSettings, CookTarget, cook_key, read_ktx2};
+use ludion_assets::terrain_surface::surface_hash;
 
 fn textured() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/import-textured/scene.gltf")
@@ -974,5 +977,177 @@ fn needs_gpu_a_root_project_loads_cooked_with_no_fallback() {
     assert_eq!(
         texture.decoded, 0,
         "a map fell back to its PNG: {texture:?}"
+    );
+}
+
+/// Writes a terrain recipe whose layers hold the given `(material field, map path)` pairs.
+fn write_recipe(path: &Path, layers: &[&[(&str, &str)]]) {
+    let mut text = String::from(
+        "format: 1\nkind: terrain\nsize:\n  - 3\n  - 3\nspacing: 1.0\nseed: 1\nlayers:\n",
+    );
+    for (index, maps) in layers.iter().enumerate() {
+        text += &format!("  - name: layer{index}\n    material:\n");
+        for (field, map) in *maps {
+            text += &format!("      {field}:\n        path: {map}\n");
+        }
+    }
+    std::fs::write(path, text).unwrap();
+}
+
+/// The recipe of [`terrain_project`], below the project.
+const RECIPE: &str = "scenes/assets/terrain/ground.terrain.yaml";
+
+const GROUND: &[(&str, &str)] = &[
+    ("base_color_texture", "albedo.png"),
+    ("normal_texture", "normal.png"),
+];
+const ROCK: &[(&str, &str)] = &[("occlusion_texture", "occlusion.png")];
+
+/// A `[cook] roots` project of one two-layer terrain and no mesh.
+fn terrain_project(name: &str) -> Scratch {
+    let dir = scratch(name);
+    std::fs::write(
+        dir.join("ludion.toml"),
+        format!("{MANIFEST}\n[cook]\nroots = [\"scenes/assets\"]\n"),
+    )
+    .unwrap();
+    let terrain = dir.join("scenes/assets/terrain");
+    std::fs::create_dir_all(&terrain).unwrap();
+    for (seed, map) in ["albedo.png", "normal.png", "occlusion.png"]
+        .into_iter()
+        .enumerate()
+    {
+        std::fs::write(terrain.join(map), png_bytes(64, seed as u32)).unwrap();
+    }
+    write_recipe(&dir.join(RECIPE), &[GROUND, ROCK]);
+    dir
+}
+
+/// The store names of [`terrain_project`]'s albedo, ground surface and rock surface.
+fn terrain_names(project: &Path, target: CookTarget) -> [String; 3] {
+    let hash = |map: &str| {
+        let path = project.join("scenes/assets/terrain").join(map);
+        content_hash(&std::fs::read(path).unwrap())
+    };
+    let name = |source, srgb| {
+        ludion_assets::cooked::cooked_file_name(cook_key(
+            source,
+            &settings(target, srgb, None, None),
+        ))
+    };
+    [
+        name(hash("albedo.png"), true),
+        name(surface_hash(Some(hash("normal.png")), None, None), false),
+        name(surface_hash(None, None, Some(hash("occlusion.png"))), false),
+    ]
+}
+
+#[test]
+fn a_root_terrain_cooks_its_layer_maps() {
+    let dir = terrain_project("terrain-first");
+    let first = sync_with(&dir, &["--target", "ios"]);
+    assert_clean(&first);
+    assert_eq!(field(&first.1, "cooked"), 6);
+    for (target, store_name) in [(CookTarget::Desktop, "desktop"), (CookTarget::Ios, "ios")] {
+        let files = store_files(&dir, store_name);
+        let expected = terrain_names(&dir, target);
+        assert_eq!(names(&files), BTreeSet::from(expected.clone()));
+        let spaces = [ColorSpace::Srgb, ColorSpace::Linear, ColorSpace::Linear];
+        for (name, space) in expected.iter().zip(spaces) {
+            let bytes = std::fs::read(store(&dir, store_name).join(name)).unwrap();
+            assert!(read_ktx2(&bytes, target, space).is_ok(), "{name}");
+        }
+    }
+
+    let second = sync_with(&dir, &["--target", "ios"]);
+    assert_clean(&second);
+    assert_eq!(field(&second.1, "cooked"), 0);
+    assert_eq!(field(&second.1, "cook_reused"), 6);
+}
+
+#[test]
+fn a_terrain_map_shared_with_a_mesh_cooks_once() {
+    let dir = roots_project("terrain-shared", &["a"]);
+    let units = expected_units_under(&dir, "scenes/assets");
+    let (png, ..) = units
+        .iter()
+        .find(|(_, srgb, cutoff)| *srgb && cutoff.is_none())
+        .expect("a colour map");
+    let assets = std::fs::canonicalize(dir.join("scenes/assets")).unwrap();
+    let reference = png
+        .strip_prefix(&assets)
+        .unwrap()
+        .to_string_lossy()
+        .replace('\\', "/");
+    write_recipe(
+        &assets.join("ground.terrain.yaml"),
+        &[&[("base_color_texture", &reference)]],
+    );
+    let run = sync(&dir);
+    assert_clean(&run);
+    assert_eq!(field(&run.1, "cooked") as usize, units.len());
+    assert_eq!(
+        names(&store_files(&dir, "desktop")),
+        expected_names(&units, CookTarget::Desktop, None)
+    );
+}
+
+#[test]
+fn a_removed_terrain_layer_is_swept() {
+    let dir = terrain_project("terrain-sweep");
+    assert_clean(&sync(&dir));
+    write_recipe(&dir.join(RECIPE), &[GROUND]);
+    assert_clean(&sync(&dir));
+    let [albedo, ground, _] = terrain_names(&dir, CookTarget::Desktop);
+    assert_eq!(
+        names(&store_files(&dir, "desktop")),
+        BTreeSet::from([albedo, ground])
+    );
+}
+
+#[test]
+fn a_terrain_surface_of_two_sizes_fails_with_l1850() {
+    let dir = terrain_project("terrain-sizes");
+    std::fs::write(
+        dir.join("scenes/assets/terrain/occlusion.png"),
+        png_bytes(32, 2),
+    )
+    .unwrap();
+    write_recipe(
+        &dir.join(RECIPE),
+        &[&[
+            ("normal_texture", "normal.png"),
+            ("occlusion_texture", "occlusion.png"),
+        ]],
+    );
+    let (ok, json, stderr) = sync(&dir);
+    assert!(!ok, "{json}\n{stderr}");
+    let failed = json["cook_failed"].as_array().unwrap();
+    assert_eq!(failed.len(), 1, "{json}");
+    assert_eq!(failed[0]["map"], format!("{RECIPE}#/layers/0/material"));
+    assert_eq!(failed[0]["diagnostics"][0]["code"], "L1850", "{json}");
+    assert!(store_files(&dir, "desktop").is_empty());
+}
+
+#[test]
+fn a_terrain_map_leaving_its_root_warns_l1325() {
+    let dir = terrain_project("terrain-leave");
+    write_recipe(
+        &dir.join(RECIPE),
+        &[&[
+            ("base_color_texture", "albedo.png"),
+            ("normal_texture", "../../../outside.png"),
+            ("occlusion_texture", "occlusion.png"),
+        ]],
+    );
+    let (ok, json, stderr) = sync(&dir);
+    assert!(ok, "{json}\n{stderr}");
+    assert_eq!(json["cook_failed"], serde_json::json!([]), "{json}");
+    assert_eq!(diagnostic_codes(&json), ["L1325"], "{json}");
+    assert!(stderr.contains("outside.png"), "{stderr}");
+    let [albedo, ..] = terrain_names(&dir, CookTarget::Desktop);
+    assert_eq!(
+        names(&store_files(&dir, "desktop")),
+        BTreeSet::from([albedo])
     );
 }
