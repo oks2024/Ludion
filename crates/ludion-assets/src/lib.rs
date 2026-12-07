@@ -310,9 +310,11 @@ pub fn resolve(root: AssetRoot<'_>, relative: &str) -> Result<PathBuf, Diagnosti
 
 /// How many levels `dir` sits below its project root, the nearest ancestor holding `ludion.toml`
 /// (0 when none does): how far a content path may climb, so a scene directory reaches the project's
-/// `[[import]]` trees beside it. Looked up once per existing directory, so a resolve does no file IO
-/// after.
+/// `[[import]]` trees beside it. Looked up once per spelling of an existing directory, so a resolve
+/// does no file IO after: a manifest or link changed under a running process keeps the first answer.
 pub fn project_climb(dir: &Path) -> usize {
+    // Keyed on the spelling, not the resolved path: two spellings of one directory can climb
+    // differently ([`project_root`]).
     static CLIMBS: Mutex<BTreeMap<PathBuf, usize>> = Mutex::new(BTreeMap::new());
     let lock = || CLIMBS.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(&climb) = lock().get(dir) {
@@ -328,8 +330,11 @@ pub fn project_climb(dir: &Path) -> usize {
 
 /// The project root of `dir`, the nearest ancestor holding `ludion.toml` of the directory the
 /// filesystem resolves `dir` to, and how far a content path may climb from `dir`. `None` when no
-/// ancestor holds one. The climb is the depth below the root, or the depth `dir`'s own spelling
-/// gives where a link makes that one smaller.
+/// ancestor holds one. A `dir` that does not exist resolves from its deepest existing ancestor.
+///
+/// The root comes from the resolved path; the climb is the smaller of the depth there and the depth
+/// `dir`'s own spelling gives. Through a link the two can differ, even name different projects, so
+/// `climb` levels above `dir` need not be the root.
 ///
 /// ```
 /// let dir = std::env::temp_dir().join(format!("ludion-doc-root-{}", std::process::id()));
@@ -346,23 +351,34 @@ pub fn project_root(dir: &Path) -> Option<(PathBuf, usize)> {
 
 /// [`project_root`], and whether the filesystem resolved `dir`.
 fn find_project(dir: &Path) -> (Option<(PathBuf, usize)>, bool) {
-    let spelled = std::path::absolute(dir)
-        .ok()
-        .map(|path| fold_parents(&path));
-    let spelled_climb = spelled.as_deref().and_then(manifest_climb);
-    let root = |from: &Path, depth| from.ancestors().nth(depth).map(Path::to_path_buf);
-    let Ok(real) = std::fs::canonicalize(dir) else {
-        let found = spelled
-            .zip(spelled_climb)
-            .and_then(|(from, climb)| Some((root(&from, climb)?, climb)));
-        return (found, false);
+    let absolute = std::path::absolute(dir).ok();
+    let spelled_climb = absolute
+        .as_deref()
+        .and_then(|path| manifest_climb(&fold_parents(path)));
+    let canonical = std::fs::canonicalize(dir);
+    let resolved = canonical.is_ok();
+    let real = match canonical {
+        Ok(real) => Some(plain_drive(real)),
+        Err(_) => absolute.as_deref().map(resolve_missing),
     };
-    let real = plain_drive(real);
     // A read may follow a link before applying `..` (POSIX) or after (Windows): only the smaller
     // depth confines both.
-    let found = manifest_climb(&real)
-        .and_then(|depth| Some((root(&real, depth)?, depth.min(spelled_climb.unwrap_or(0)))));
-    (found, true)
+    let found = real.and_then(|real| {
+        let depth = manifest_climb(&real)?;
+        let root = real.ancestors().nth(depth)?.to_path_buf();
+        Some((root, depth.min(spelled_climb.unwrap_or(0))))
+    });
+    (found, resolved)
+}
+
+/// An absolute path that does not resolve whole: its deepest ancestor that does, with the rest
+/// folded onto it, or the folded spelling when none does.
+fn resolve_missing(path: &Path) -> PathBuf {
+    let joined = path.ancestors().find_map(|ancestor| {
+        let real = std::fs::canonicalize(ancestor).ok()?;
+        Some(plain_drive(real).join(path.strip_prefix(ancestor).ok()?))
+    });
+    fold_parents(joined.as_deref().unwrap_or(path))
 }
 
 /// How many levels up from `dir` the nearest `ludion.toml` is.
@@ -1127,6 +1143,10 @@ mod tests {
         let (root, climb) = project_root(&link).unwrap();
         assert!(root.join("ludion.toml").is_file(), "{}", root.display());
         assert_eq!((root, climb), (real(&project), 1));
+        assert_eq!(
+            project_root(&link.join("missing")),
+            Some((real(&project), 2))
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -1140,6 +1160,30 @@ mod tests {
         ] {
             assert_eq!(plain_drive(text.into()), PathBuf::from(plain), "{text}");
         }
+    }
+
+    #[test]
+    fn a_parent_segment_folds_in_a_verbatim_drive_path() {
+        let folded = fold_parents(&plain_drive(r"\\?\D:\p\t\..".into()));
+        // `\` separates only on Windows; elsewhere the rest is one name.
+        let expected = if cfg!(windows) { r"D:\p" } else { r"D:\p\t\.." };
+        assert_eq!(folded, PathBuf::from(expected));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_missing_directory_behind_a_symlink_has_a_canonical_root() {
+        let dir = project_tree("linked");
+        std::fs::create_dir_all(dir.join("project/t")).unwrap();
+        std::os::unix::fs::symlink(dir.join("project"), dir.join("link")).unwrap();
+        for spelled in ["link/t/missing/..", "link/missing"] {
+            assert_eq!(
+                project_root(&dir.join(spelled)),
+                Some((real(&dir.join("project")), 1)),
+                "{spelled}"
+            );
+        }
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[cfg(unix)]
