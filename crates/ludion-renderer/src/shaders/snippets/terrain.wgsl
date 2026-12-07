@@ -1,5 +1,5 @@
-// The terrain pipelines' group 4, vertex maths and normal read (terrain, terrain_prepass); the layout is
-// specified in `terrain.rs`. Needs `camera.wgsl` ahead of it.
+// The terrain pipelines' group 4, vertex maths and normal read (terrain, terrain_prepass,
+// terrain_shadow); the layout is specified in `terrain.rs`.
 
 struct TerrainParams {
     origin: vec3<f32>,
@@ -35,9 +35,9 @@ fn terrain_height_at(q: vec2<u32>) -> f32 {
     return textureLoad(terrain_height, vec2<i32>(q), 0).r;
 }
 
-// Vertex `vi` of the patch (`cell`, `morph`), morphed for the camera: `terrain/mirror.rs::vertex`,
-// line for line.
-fn terrain_vertex(cell: vec4<u32>, morph: vec4<f32>, vi: u32) -> TerrainVertex {
+// Vertex `vi` of the patch (`cell`, `morph`), morphed for a view from `eye_xz` and lowered by the
+// drop `morph.z`: `terrain/mirror.rs::vertex`, line for line.
+fn terrain_vertex(cell: vec4<u32>, morph: vec4<f32>, vi: u32, eye_xz: vec2<f32>) -> TerrainVertex {
     let size = terrain.size;
     let n = TERRAIN_PATCH_QUADS + 1u;
     let g = vec2<u32>(vi % n, vi / n);
@@ -51,11 +51,11 @@ fn terrain_vertex(cell: vec4<u32>, morph: vec4<f32>, vi: u32) -> TerrainVertex {
         select(p0.y, p0.y + stride, g.y % 2u == 1u && p0.y < size.y),
     );
     let q1 = min(p1, size - vec2<u32>(1u));
-    let away = distance(camera.cam_pos.xz, terrain.origin.xz + terrain_local(q0));
+    let away = distance(eye_xz, terrain.origin.xz + terrain_local(q0));
     let k = clamp((away - morph.x) * morph.y, 0.0, 1.0);
     // `mix` spelled out: exact at both ends.
     let xz = terrain_local(q0) * (1.0 - k) + terrain_local(q1) * k;
-    let y = terrain_height_at(q0) * (1.0 - k) + terrain_height_at(q1) * k;
+    let y = terrain_height_at(q0) * (1.0 - k) + terrain_height_at(q1) * k - morph.z;
     let q = vec2<f32>(q0) * (1.0 - k) + vec2<f32>(q1) * k;
     return TerrainVertex(terrain.origin + vec3<f32>(xz.x, y, xz.y), q);
 }

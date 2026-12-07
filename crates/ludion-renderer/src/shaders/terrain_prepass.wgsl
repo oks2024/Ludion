@@ -13,7 +13,7 @@ fn vs_main(
     @location(1) patch_morph: vec4<f32>,
     @builtin(vertex_index) vi: u32,
 ) -> TerrainVsOut {
-    let v = terrain_vertex(patch_cell, patch_morph, vi);
+    let v = terrain_vertex(patch_cell, patch_morph, vi, camera.cam_pos.xz);
     return TerrainVsOut(camera.view_proj * vec4<f32>(v.world, 1.0), v.world, v.q);
 }
 

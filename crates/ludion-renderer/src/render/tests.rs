@@ -9499,6 +9499,75 @@ fn needs_gpu_a_multiply_decal_darkens_only_inside_its_box() {
     }
 }
 
+/// **A decal lands on the ground** for the `Unskinned` and `Exclude` receiver sets and never for an
+/// `Only` list, which names meshes.
+#[test]
+fn needs_gpu_a_decal_lands_on_the_terrain() {
+    let Some(renderer) = skip_or_renderer("a_decal_lands_on_the_terrain") else {
+        return;
+    };
+    let (w, h) = (160u32, 120u32);
+    let mut scene = drop_shadow_fixture(w, h, false);
+    // Mesh 0 stands well outside the decal box.
+    scene.meshes = vec![cube(
+        Vec3::new(-4.0, 2.0, -2.0),
+        Vec3::ONE,
+        [0.8, 0.8, 0.8, 1.0],
+    )]
+    .into();
+    // The plane y = 2 + 0.1 x, lowered to run through the origin.
+    scene.terrain = Some(terrain::plane_terrain(Vec3::new(0.0, -2.0, 0.0)));
+    let inside = pixel_of(&scene, Vec3::ZERO, w, h);
+    let outside = pixel_of(&scene, Vec3::new(3.0, 0.3, 0.0), w, h);
+    for (name, receivers, paints) in [
+        ("unskinned", crate::scene::DecalReceivers::Unskinned, true),
+        (
+            "exclude",
+            crate::scene::DecalReceivers::Exclude(vec![0]),
+            true,
+        ),
+        ("only", crate::scene::DecalReceivers::Only(vec![0]), false),
+    ] {
+        let mut decal =
+            decal_instance(crate::scene::DecalBlend::Multiply, Vec3::new(3.0, 1.0, 3.0));
+        decal.receivers = receivers;
+        let (bare, painted) = decal_pair(&renderer, &scene, (w, h), vec![decal]);
+        let lit = luma(&bare, inside.0, inside.1);
+        assert!(lit > 30, "the ground is lit: {lit}");
+        let after = luma(&painted, inside.0, inside.1);
+        if paints {
+            assert!(after * 2 < lit, "{name}: {lit} -> {after}");
+        } else {
+            assert_eq!(after, lit, "{name}: the ground is clean");
+        }
+        assert_eq!(
+            luma(&painted, outside.0, outside.1),
+            luma(&bare, outside.0, outside.1),
+            "{name}: outside the box"
+        );
+    }
+}
+
+/// **A lit decal shades on the ground.**
+#[test]
+fn needs_gpu_a_lit_decal_lands_on_the_terrain() {
+    let Some(renderer) = skip_or_renderer("a_lit_decal_lands_on_the_terrain") else {
+        return;
+    };
+    let (w, h) = (160u32, 120u32);
+    let mut scene = lit_decal_fixture(w, h);
+    scene.meshes = vec![].into();
+    scene.terrain = Some(terrain::plane_terrain(Vec3::new(0.0, -2.0, 0.0)));
+    let decal = lit_decal(crate::scene::DecalBlend::Alpha, [0.9, 0.1, 0.1]);
+    let (bare, painted) = decal_pair(&renderer, &scene, (w, h), vec![decal]);
+    let (x, y) = pixel_of(&scene, Vec3::ZERO, w, h);
+    let (before, after) = (pixel(&bare, x, y), pixel(&painted, x, y));
+    assert!(
+        after[0] > before[0] && after[1] < before[1],
+        "red paint over green ground: {before:?} -> {after:?}"
+    );
+}
+
 /// **An add decal brightens by its tint.**
 #[test]
 fn needs_gpu_an_add_decal_brightens() {

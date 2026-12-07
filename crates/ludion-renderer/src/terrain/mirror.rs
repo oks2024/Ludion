@@ -5,7 +5,8 @@ use ludion_core::math::glam::{Vec2, Vec3};
 use super::tree::TerrainPatchRaw;
 use super::{PATCH_QUADS, TerrainDraw};
 
-/// The world position of vertex `vi` of `patch`, morphed for a view from `eye`.
+/// The world position of vertex `vi` of `patch`, morphed for a view from `eye` and lowered by the
+/// patch's drop.
 pub(crate) fn vertex(draw: &TerrainDraw, patch: &TerrainPatchRaw, eye: Vec3, vi: u32) -> Vec3 {
     let size = draw.size();
     let spacing = draw.spacing();
@@ -46,7 +47,7 @@ pub(crate) fn vertex(draw: &TerrainDraw, patch: &TerrainPatchRaw, eye: Vec3, vi:
     let k = ((away - patch.morph[0]) * patch.morph[1]).clamp(0.0, 1.0);
     // WGSL `mix`: exact at both ends.
     let xz = local(q0) * (1.0 - k) + local(q1) * k;
-    let y = h(q0) * (1.0 - k) + h(q1) * k;
+    let y = h(q0) * (1.0 - k) + h(q1) * k - patch.morph[2];
     origin + Vec3::new(xz.x, y, xz.y)
 }
 

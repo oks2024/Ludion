@@ -1,6 +1,7 @@
 //! Terrain drawing, apart from the mesh instance path: a plain-data input ([`TerrainDraw`]), its
-//! textures re-uploaded only when the content hash changes (`gpu`), a CDLOD patch quadtree with
-//! per-view CPU selection (`tree`), and the CPU twin of the vertex maths (`mirror`).
+//! textures re-uploaded only when the content hash, size or spacing changes (`gpu`), a CDLOD patch
+//! quadtree with per-view and per-shadow-map CPU selection (`tree`), and the CPU twin of the vertex
+//! maths (`mirror`).
 //!
 //! # Layout
 //!
@@ -23,10 +24,25 @@
 //! # Selection on the CPU
 //!
 //! The quadtree walk visits a few hundred nodes per view, with no readback and no compute dispatch
-//! per level. Each view's patches are a contiguous instance range drawn by one plain
-//! `draw_indexed` with a nonzero `first_instance`, which direct draws allow on the WebGPU floor.
-//! The GPU cull's chained LOD runs need `INDIRECT_FIRST_INSTANCE`, and a tree walk on the GPU needs
-//! one dispatch per level.
+//! per level. One instance buffer holds the camera's patches, then each shadow map's. Each range is
+//! drawn by one direct `draw_indexed` with `first_instance = range.start`, which the WebGPU floor
+//! allows for direct draws. The GPU cull's chained LOD runs need `INDIRECT_FIRST_INSTANCE`, and a
+//! tree walk on the GPU needs one dispatch per level.
+//!
+//! # Shadows
+//!
+//! The ground casts into the sun's shadow map, the anchored one and every cascade, unless
+//! [`TerrainDraw::with_cast_shadows`] turns it off. Each map draws **one level**, so its patches need
+//! no morph and meet without cracks: the finest level at which the map's box is at most
+//! [`SHADOW_PATCHES_ACROSS`] patches wide, coarsened further while more than [`SHADOW_MAX_PATCHES`]
+//! patches fall in the box. The cost per map is bounded whatever the terrain size, and the small near
+//! cascades get the finer levels.
+//!
+//! A coarse chord lies above the fine surface over a concave stretch, so the ground would shadow
+//! itself in blotches. Each map therefore lowers its patches by one **drop**, the largest distance
+//! between any of them and the grid's heights; it is uniform within the map so that neighbours have
+//! no step. The trade-off is contact detail on concave ground: a hollow's shadow starts lower and
+//! later than the fine surface would cast it, offset by about `drop / tan(sun elevation)`.
 //!
 //! # Shader interface
 //!
@@ -54,7 +70,7 @@
 //!
 //! Instance inputs are `@location(0) patch_cell: vec4<u32>` and `@location(1) patch_morph:
 //! vec4<f32>`; there is no per-vertex buffer, the grid coordinate derives from `vertex_index`. The
-//! camera eye comes from the `camera` snippet. The normal is sampled at `uv = (q + 0.5) / size`,
+//! shader passes the morph's eye to `terrain_vertex`. The normal is sampled at `uv = (q + 0.5) / size`,
 //! where `q` is the morphed point coordinate passed as a varying.
 
 use std::fmt;
@@ -79,6 +95,11 @@ const _: () = assert!(crate::shader_gen::TERRAIN_PATCH_QUADS == PATCH_QUADS);
 const LOD_RANGE_PATCHES: f32 = 5.0;
 /// Where in a level's own distance band its morph begins. Provisional: not yet measured.
 const MORPH_START: f32 = 0.7;
+/// The most patch widths a shadow map's box may span at the level it draws. Provisional: not yet
+/// measured.
+const SHADOW_PATCHES_ACROSS: f32 = 16.0;
+/// The most patches one shadow map draws below the coarsest level. Provisional: not yet measured.
+const SHADOW_MAX_PATCHES: usize = 512;
 
 /// One terrain to draw: a height grid and its normals as plain data, with a flat material.
 ///
@@ -97,6 +118,7 @@ const MORPH_START: f32 = 0.7;
 ///     1,
 /// )?;
 /// assert_eq!(flat.size(), [2, 2]);
+/// assert!(!flat.with_cast_shadows(false).cast_shadows());
 /// # Ok::<(), ludion_renderer::TerrainDrawError>(())
 /// ```
 #[derive(Clone, PartialEq, Debug)]
@@ -109,6 +131,7 @@ pub struct TerrainDraw {
     base_color: [f32; 3],
     roughness: f32,
     content_hash: u64,
+    cast_shadows: bool,
 }
 
 impl TerrainDraw {
@@ -166,7 +189,20 @@ impl TerrainDraw {
             base_color,
             roughness,
             content_hash,
+            cast_shadows: true,
         })
+    }
+
+    /// Whether the ground casts into the sun's shadow maps; it does unless told not to. It receives
+    /// shadows either way.
+    pub fn with_cast_shadows(mut self, cast: bool) -> Self {
+        self.cast_shadows = cast;
+        self
+    }
+
+    /// Whether the ground casts into the sun's shadow maps.
+    pub fn cast_shadows(&self) -> bool {
+        self.cast_shadows
     }
 
     /// Grid points per side, x then z.

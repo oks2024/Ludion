@@ -1,10 +1,11 @@
-use ludion_core::math::glam::Vec3;
+use ludion_core::math::glam::{Mat4, Vec3};
 use ludion_terrain::HeightGrid;
 
 use super::gpu::{PATCH_ATTRIBUTES, TerrainGpu, signed_unit_f16};
 use super::mirror::{patch_indices, vertex};
 use super::tree::{TerrainPatchRaw, TerrainTree};
-use super::{PATCH_QUADS, TerrainDraw, TerrainDrawError};
+use super::{PATCH_QUADS, SHADOW_MAX_PATCHES, TerrainDraw, TerrainDrawError};
+use crate::cull::Frustum;
 use crate::gi_bake::f16_to_f32;
 
 const SIZES: [[u32; 2]; 5] = [[2, 2], [17, 17], [77, 53], [130, 7], [1025, 1025]];
@@ -75,13 +76,19 @@ fn eyes(draw: &TerrainDraw) -> [Vec3; 4] {
     ]
 }
 
+fn select(tree: &TerrainTree, eye: Vec3, frustum: Option<&Frustum>) -> Vec<TerrainPatchRaw> {
+    let mut out = Vec::new();
+    tree.select_into(eye, frustum, &mut out);
+    out
+}
+
 fn every_case(mut check: impl FnMut(&TerrainDraw, Vec3, &[TerrainPatchRaw], &str)) {
     for size in SIZES {
         for spacing in SPACINGS {
             let draw = draw_of(&grid(size, spacing), Vec3::ZERO);
             let tree = TerrainTree::new(&draw);
             for eye in eyes(&draw) {
-                let patches = tree.select(eye, None);
+                let patches = select(&tree, eye, None);
                 let case = format!("size {size:?} spacing {spacing} eye {eye}");
                 check(&draw, eye, &patches, &case);
             }
@@ -350,7 +357,7 @@ fn moving_the_eye_pops_nothing() {
         let (mut selections, mut relevelled) = (0, 0);
         for step in 0..4000 {
             let eye = start + Vec3::new(step as f32 * 0.01, 0.0, 0.0);
-            let patches = tree.select(eye, None);
+            let patches = select(&tree, eye, None);
             let surface = Surface {
                 draw: &draw,
                 eye,
@@ -389,7 +396,7 @@ fn the_nearest_level_is_the_collision_surface() {
     let draw = draw_of(&grid, Vec3::ZERO);
     let tree = TerrainTree::new(&draw);
     let eye = Vec3::new(1.7, 2.0, -0.9);
-    let patches = tree.select(eye, None);
+    let patches = select(&tree, eye, None);
     let surface = Surface {
         draw: &draw,
         eye,
@@ -437,18 +444,15 @@ fn the_nearest_level_is_the_collision_surface() {
 
 #[test]
 fn a_frustum_keeps_only_what_it_sees_of_a_moved_terrain() {
-    use crate::cull::Frustum;
-    use ludion_core::math::glam::Mat4;
-
     let origin = Vec3::new(500.0, 20.0, -300.0);
     let draw = draw_of(&grid([130, 130], 1.0), origin);
     let tree = TerrainTree::new(&draw);
     let eye = origin + Vec3::new(0.0, 10.0, 0.0);
-    let all = tree.select(eye, None);
+    let all = select(&tree, eye, None);
     let look = Mat4::look_at_rh(eye, eye + Vec3::new(1.0, -0.1, 0.0), Vec3::Y);
     let frustum =
         Frustum::from_view_proj(Mat4::perspective_rh(60f32.to_radians(), 1.0, 0.1, 1000.0) * look);
-    let seen = tree.select(eye, Some(&frustum));
+    let seen = select(&tree, eye, Some(&frustum));
     assert!(!seen.is_empty() && seen.len() < all.len());
     assert!(seen.iter().all(|patch| all.contains(patch)));
     let ahead = Surface {
@@ -580,7 +584,7 @@ fn needs_gpu_terrain_uploads_once_per_hash() {
 
     let normal = terrain.normal_view().expect("prepared").texture();
     assert_eq!(normal.format(), wgpu::TextureFormat::Rg16Float);
-    let patches = terrain.tree().expect("prepared").select(Vec3::ZERO, None);
+    let patches = select(terrain.tree().expect("prepared"), Vec3::ZERO, None);
     let instances = terrain.write_patches(device, queue, &patches);
     assert!(instances.size() >= std::mem::size_of_val(patches.as_slice()) as u64);
     assert_eq!(
@@ -590,5 +594,176 @@ fn needs_gpu_terrain_uploads_once_per_hash() {
     assert_eq!(PATCH_ATTRIBUTES[1].offset, 16);
 
     terrain.prepare(device, queue, &draw_of(&grid([77, 53], 0.75), Vec3::ZERO));
+    assert_eq!(terrain.uploads(), 2);
+}
+
+/// Sines of several lengths and a sharp ridge: concave and convex at every level's stride.
+fn rough(size: [u32; 2], f: impl Fn(f32, f32) -> f32, hash: u64) -> TerrainDraw {
+    let [sx, sz] = size;
+    let heights: Vec<f32> = (0..sz)
+        .flat_map(|iz| (0..sx).map(move |ix| (ix, iz)))
+        .map(|(ix, iz)| f(ix as f32, iz as f32))
+        .collect();
+    TerrainDraw::new(
+        size,
+        1.0,
+        Vec3::ZERO,
+        heights.into(),
+        vec![[0.0, 1.0, 0.0]; (sx * sz) as usize].into(),
+        [0.5; 3],
+        0.8,
+        hash,
+    )
+    .expect("a valid terrain")
+}
+
+#[test]
+fn terrain_shadow_caster_never_rises_above_the_ground() {
+    let [sx, sz] = [90, 71];
+    let draw = rough(
+        [sx, sz],
+        |x, z| {
+            3.0 * (x * 0.31).sin() * (z * 0.23).cos() + 0.8 * (x * 1.3 + z * 0.9).sin()
+                - 0.4 * (x - z - 11.0).abs().min(9.0)
+        },
+        1,
+    );
+    let tree = TerrainTree::new(&draw);
+    assert!(tree.level_count() >= 3);
+    let local = |i: u32, side: u32| -((side - 1) as f32) / 2.0 + i as f32;
+    let mut worst_drop = 0.0f32;
+    for level in 1..tree.level_count() {
+        let width = PATCH_QUADS << level;
+        let [nx, nz] = tree.nodes(level);
+        for node in (0..nz).flat_map(|z| (0..nx).map(move |x| [x, z])) {
+            let drop = tree.drop_of(level, node);
+            worst_drop = worst_drop.max(drop);
+            let patches = [TerrainPatchRaw {
+                cell: [node[0] * width, node[1] * width, level, 0],
+                morph: [0.0, 0.0, drop, 0.0],
+            }];
+            let caster = Surface {
+                draw: &draw,
+                eye: Vec3::ZERO,
+                patches: &patches,
+            };
+            let [x0, z0, x1, z1] = rect(&draw, &patches[0]);
+            for iz in z0..=z1 {
+                for ix in x0..=x1 {
+                    let drawn = caster.height(local(ix, sx), local(iz, sz));
+                    let fine = draw.heights()[(iz * sx + ix) as usize];
+                    assert!(
+                        drawn <= fine + 1e-4,
+                        "level {level} node {node:?} point ({ix}, {iz}): {drawn} above {fine}"
+                    );
+                }
+            }
+        }
+    }
+    assert!(worst_drop > 0.5, "the field barely strays: {worst_drop}");
+}
+
+/// An orthographic map `2 * extent` metres square, looking along `direction` at the origin.
+fn shadow_box(direction: Vec3, extent: f32) -> Mat4 {
+    let dir = direction.normalize();
+    let up = if dir.y.abs() > 0.999 {
+        Vec3::Z
+    } else {
+        Vec3::Y
+    };
+    Mat4::orthographic_rh(-extent, extent, -extent, extent, 0.0, 20000.0)
+        * Mat4::look_to_rh(-dir * 10000.0, dir, up)
+}
+
+fn select_shadow(tree: &TerrainTree, light_space: Mat4) -> Vec<TerrainPatchRaw> {
+    let mut out = Vec::new();
+    tree.select_shadow_into(light_space, &mut out);
+    out
+}
+
+#[test]
+fn terrain_shadow_drop_is_zero_on_a_plane() {
+    let draw = rough([129, 97], |x, z| 2.0 + 0.25 * x + 0.5 * z, 2);
+    let tree = TerrainTree::new(&draw);
+    for level in 0..tree.level_count() {
+        let [nx, nz] = tree.nodes(level);
+        for node in (0..nz).flat_map(|z| (0..nx).map(move |x| [x, z])) {
+            assert_eq!(
+                tree.drop_of(level, node),
+                0.0,
+                "level {level} node {node:?}"
+            );
+        }
+    }
+    let patches = select_shadow(&tree, shadow_box(Vec3::NEG_Y, 4000.0));
+    assert!(!patches.is_empty());
+    assert!(patches.iter().all(|p| p.morph == [0.0; 4]));
+}
+
+#[test]
+fn terrain_shadow_selection_is_one_level_under_the_cap() {
+    let draw = draw_of(&grid([1025, 1025], 1.0), Vec3::ZERO);
+    let tree = TerrainTree::new(&draw);
+    let level_of = |light_space: Mat4| {
+        let patches = select_shadow(&tree, light_space);
+        assert!(!patches.is_empty() && patches.len() <= SHADOW_MAX_PATCHES);
+        let first = patches[0];
+        for patch in &patches {
+            assert_eq!(patch.cell[2], first.cell[2], "one level per map");
+            assert_eq!(patch.morph, [0.0, 0.0, first.morph[2], 0.0]);
+        }
+        first.cell[2]
+    };
+    let levels = [40.0, 300.0, 4000.0].map(|extent| level_of(shadow_box(Vec3::NEG_Y, extent)));
+    assert_eq!(levels[0], 0);
+    assert!(levels.is_sorted() && levels[2] > levels[0], "{levels:?}");
+    // A box 256 m wide would draw level 0; a grazing sun stretches it over the whole grid, and the
+    // cap coarsens it.
+    let grazing = level_of(shadow_box(Vec3::new(1.0, -0.02, 0.0), 128.0));
+    assert!(grazing > 0, "the cap never coarsened");
+}
+
+#[test]
+fn terrain_shadow_drop_lowers_the_mirrored_vertex() {
+    let draw = draw_of(&grid([17, 17], 1.0), Vec3::ZERO);
+    let at = |drop: f32, vi: u32| {
+        let patch = TerrainPatchRaw {
+            cell: [0; 4],
+            morph: [0.0, 0.0, drop, 0.0],
+        };
+        vertex(&draw, &patch, Vec3::ZERO, vi)
+    };
+    for vi in 0..N * N {
+        let (here, lowered) = (at(0.0, vi), at(3.0, vi));
+        assert_eq!(lowered, Vec3::new(here.x, here.y - 3.0, here.z));
+    }
+}
+
+#[test]
+fn needs_gpu_terrain_reuploads_when_the_spacing_changes() {
+    let gpu = match ludion_render_graph::Gpu::request() {
+        Ok(gpu) => gpu,
+        Err(d) if ludion_core::require_gpu::is_no_adapter(std::slice::from_ref(&d)) => {
+            eprintln!("SKIPPED the terrain spacing test: no GPU adapter");
+            return;
+        }
+        Err(d) => panic!("gpu request failed: {d:?}"),
+    };
+    let draw = |spacing: f32| {
+        TerrainDraw::new(
+            [2, 2],
+            spacing,
+            Vec3::ZERO,
+            vec![0.0; 4].into(),
+            vec![[0.0, 1.0, 0.0]; 4].into(),
+            [0.5; 3],
+            0.8,
+            7,
+        )
+        .expect("a valid terrain")
+    };
+    let mut terrain = TerrainGpu::new(gpu.device());
+    terrain.prepare(gpu.device(), gpu.queue(), &draw(1.0));
+    terrain.prepare(gpu.device(), gpu.queue(), &draw(0.5));
     assert_eq!(terrain.uploads(), 2);
 }

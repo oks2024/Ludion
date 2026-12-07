@@ -1277,7 +1277,7 @@ impl Renderer {
             .get_irradiance(self.gpu.device(), variant, viewmodel, medium)
     }
 
-    /// The mesh shader's probe-capture pipeline (four targets) for `variant`.
+    /// A scene shader's probe-capture pipeline (four targets) for `variant`.
     fn capture_pipeline(&self, id: ShaderId, variant: MeshVariant) -> &wgpu::RenderPipeline {
         let variants = self.pipelines[id as usize]
             .capture
@@ -1910,7 +1910,7 @@ impl Renderer {
         let recorder = self.prepare_frame(scene, size, None)?;
         let (mut graph, output) = build_frame_graph(size, self.frame_chain(scene));
         if let Some(terrain) = &recorder.terrain {
-            terrain_draw::set_terrain_counters(&mut graph, &terrain.counters);
+            terrain.set_counters(&mut graph);
         }
         let scheduled = schedule(&graph)?;
         self.gpu
@@ -2785,7 +2785,7 @@ impl Renderer {
             .collect();
 
         let (lut_view, lut_params) = self.lut_view(scene);
-        let terrain = self.prepare_terrain(scene, reuse_frame_buffers);
+        let terrain = self.prepare_terrain(scene, &sun_maps, reuse_frame_buffers);
 
         let recorder = FrameRecorder {
             r: self,
@@ -5319,6 +5319,16 @@ impl FrameRecorder<'_> {
             &mut bound,
             Casters::Shadow,
         );
+        self.draw_terrain_casters(&mut rp, 0);
+    }
+
+    /// The ground's patches for sun map `map`, with that map's view group bound. It leaves the
+    /// terrain pipeline bound.
+    fn draw_terrain_casters(&self, rp: &mut wgpu::RenderPass<'_>, map: usize) {
+        if let Some(terrain) = &self.terrain {
+            let pipeline = self.r.pipeline(ShaderId::TerrainShadow);
+            terrain.draw(rp, pipeline, terrain.shadow(map));
+        }
     }
 
     /// The shadow caster pipeline for `key`: depth-only, or the cutout caster for a mask mesh, in the
@@ -5423,7 +5433,8 @@ impl FrameRecorder<'_> {
         }
         if let Some(terrain) = &self.terrain {
             rp.set_bind_group(CAMERA_GROUP, &self.camera_skin_bg, &[]);
-            terrain.draw(&mut rp, self.r.pipeline(ShaderId::TerrainPrepass));
+            let pipeline = self.r.pipeline(ShaderId::TerrainPrepass);
+            terrain.draw(&mut rp, pipeline, terrain.main.clone());
         }
     }
 
@@ -5999,17 +6010,20 @@ impl FrameRecorder<'_> {
             }
         }
 
-        // The ground, after the meshes; a probe capture has none (`face_scene` drops it). A gun may
-        // have left its own camera bound.
-        if let Some(terrain) = self.terrain.as_ref().filter(|_| emissive.is_none()) {
+        // The ground, after the meshes, through the twin matching the pass's targets: a probe
+        // capture's, the medium mask's or the plain one. A gun may have left its own camera bound.
+        if let Some(terrain) = &self.terrain {
             rp.set_bind_group(CAMERA_GROUP, &self.camera_skin_bg, &[]);
-            let pipeline = if medium_mask.is_some() {
+            let pipeline = if emissive.is_some() {
+                self.r
+                    .capture_pipeline(ShaderId::Terrain, MeshVariant::PLAIN)
+            } else if medium_mask.is_some() {
                 self.r
                     .medium_pipeline(ShaderId::Terrain, MeshVariant::PLAIN)
             } else {
                 self.r.pipeline(ShaderId::Terrain)
             };
-            terrain.draw(&mut rp, pipeline);
+            terrain.draw(&mut rp, pipeline, terrain.main.clone());
         }
     }
 
@@ -6435,6 +6449,9 @@ impl FrameRecorder<'_> {
             bound,
             Casters::Shadow,
         );
+        self.draw_terrain_casters(rp, index);
+        // The next tile's casters bind a pipeline only when theirs differs from `bound`.
+        rp.set_pipeline(self.caster_pipeline(*bound));
     }
 
     /// The decal receiver-id pass (present only when a decal lists a mesh): the listed meshes redrawn
@@ -8947,6 +8964,7 @@ pub(crate) enum ShaderId {
     Trail,
     Terrain,
     TerrainPrepass,
+    TerrainShadow,
 }
 
 /// Everything about one shader that is a constant: its file name, its compiled-in body, the shared
@@ -8972,7 +8990,7 @@ struct ShaderDesc {
 }
 
 /// The number of renderer shaders — the length of [`SHADERS`] and of `Renderer::pipelines`.
-const SHADER_COUNT: usize = 53;
+const SHADER_COUNT: usize = 54;
 
 /// The per-shader registry, indexed by [`ShaderId`].
 ///
@@ -9599,6 +9617,20 @@ const SHADERS: [ShaderDesc; SHADER_COUNT] = [
             Some(LayoutId::Terrain),
         ],
     },
+    ShaderDesc {
+        id: ShaderId::TerrainShadow,
+        file_name: "terrain_shadow.wgsl",
+        body: include_str!("shaders/terrain_shadow.wgsl"),
+        // The bone palette goes unused; it keeps group 0 the one the sun's casters bind.
+        snippets: &[Snippet::Skin, Snippet::Terrain],
+        layouts: &[
+            Some(LayoutId::ShadowView),
+            None,
+            None,
+            None,
+            Some(LayoutId::Terrain),
+        ],
+    },
 ];
 
 impl ShaderId {
@@ -9744,7 +9776,7 @@ pub(crate) enum Snippet {
     /// `pcg`/`unit_hash` rounds, binding-free (rain, mesh, decal_lit).
     RainRipple,
     /// The terrain's `@group(4)` bindings, `terrain_vertex` and `terrain_normal_at` (terrain,
-    /// terrain_prepass); needs the `Camera` snippet ahead of it.
+    /// terrain_prepass, terrain_shadow).
     Terrain,
 }
 
@@ -10363,6 +10395,9 @@ fn build_pipeline(
         }
         ShaderId::TerrainPrepass => {
             terrain_draw::build_terrain_prepass_pipeline(device, label, src, &layout)
+        }
+        ShaderId::TerrainShadow => {
+            terrain_draw::build_terrain_shadow_pipeline(device, label, src, &layout)
         }
         ShaderId::Sky => build_sky_pipeline(device, label, src, &layout),
         ShaderId::GroundMarker => build_ground_marker_pipeline(device, label, src, &layout),

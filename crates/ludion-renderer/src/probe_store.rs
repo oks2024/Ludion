@@ -149,8 +149,8 @@ pub(crate) fn world_key(
         // the LUT is a composite-only step, like `post`
         lut: _,
         voxel,
-        // `face_scene` drops the ground, so a capture never draws it
-        terrain: _,
+        // keyed by its content hash and parameters, and only when there is a ground
+        terrain,
         gi,
         // keyed through the instances that read it, by value rather than by offset
         bone_palette,
@@ -194,6 +194,24 @@ pub(crate) fn world_key(
         None => w.u32(0),
     }
     w.debug(gi);
+    // Nothing for a scene without ground, so its key does not move. Never `debug`: it would print
+    // every height.
+    if let Some(terrain) = terrain {
+        w.u32(1);
+        w.u64(terrain.content_hash());
+        for side in terrain.size() {
+            w.u32(side);
+        }
+        w.f32(terrain.spacing());
+        for v in terrain.origin().to_array() {
+            w.f32(v);
+        }
+        for v in terrain.base_color() {
+            w.f32(v);
+        }
+        w.f32(terrain.roughness());
+        w.u32(u32::from(terrain.cast_shadows()));
+    }
     content_hash(&w.0)
 }
 
@@ -893,6 +911,39 @@ mod tests {
         f.scene.lights[0].scatter = 2.0;
         f.scene.spot_lights[0].scatter = 0.5;
         assert_eq!(key_of(&f), base);
+    }
+
+    #[test]
+    fn a_terrain_moves_the_world_key() {
+        let terrain = |hash: u64, color: f32, cast: bool| {
+            let draw = crate::TerrainDraw::new(
+                [2, 2],
+                1.0,
+                Vec3::ZERO,
+                vec![0.0; 4].into(),
+                vec![[0.0, 1.0, 0.0]; 4].into(),
+                [color; 3],
+                0.9,
+                hash,
+            )
+            .expect("a valid terrain");
+            Some(draw.with_cast_shadows(cast))
+        };
+        let mut f = fixture();
+        let bare = key_of(&f);
+        f.scene.terrain = terrain(1, 0.5, true);
+        let ground = key_of(&f);
+        assert_ne!(ground, bare, "adding a ground");
+        for (name, changed) in [
+            ("content hash", terrain(2, 0.5, true)),
+            ("base colour", terrain(1, 0.25, true)),
+            ("cast shadows", terrain(1, 0.5, false)),
+        ] {
+            f.scene.terrain = changed;
+            assert_ne!(key_of(&f), ground, "{name}");
+        }
+        f.scene.terrain = None;
+        assert_eq!(key_of(&f), bare);
     }
 
     #[test]

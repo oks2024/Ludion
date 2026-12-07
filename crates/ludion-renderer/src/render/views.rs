@@ -2,8 +2,8 @@
 //! drawn through the ordinary frame graph into a texture the UI pass samples in the same frame.
 //!
 //! A view is a derived frame, as a probe face is ([`crate::probe_capture::face_scene`]); unlike a face
-//! it keeps the sprites, markers, particles, text, decals and blended meshes, and draws the ordinary
-//! frame graph with its cull. It drops what belongs to the screen (the UI, the viewmodel, silhouettes,
+//! it keeps the sprites, markers, particles, text, decals, blended meshes and the ground, and draws
+//! the ordinary frame graph with its cull. It drops what belongs to the screen (the UI, the viewmodel, silhouettes,
 //! the debug view) and the screen-space effects that need history or the main camera; a view's own
 //! `screen_effects` run as the last step of its frame.
 
@@ -19,7 +19,7 @@ use ludion_render_graph::{RenderedImage, schedule};
 /// the view's layers draw (from the full scene when the frame is layered), without the UI,
 /// other views, viewmodel, silhouettes, debug view, SSAO, SSR, depth of field, light shafts or light
 /// scatter, and with the view's own screen effects in place of the main frame's. Everything else,
-/// lights with their shadows, the sun with the main camera's cascade fit, the environment, GI and
+/// the ground, lights with their shadows, the sun with the main camera's cascade fit, the environment, GI and
 /// the probes, stays, unless the view is `unlit`: then it has no lights, sun, GI, voxel grid or
 /// probes, a flat ambient of 1 and no environment lighting. The view's `background` replaces the
 /// clear and the sky; its `post` replaces the imaging (never the scene's fog, which `fog: false`
@@ -118,8 +118,6 @@ pub fn view_scene(scene: &RenderScene, index: usize) -> RenderScene {
         out.meshes.make_owned();
     }
     out.viewmodel = None;
-    // A secondary view draws no ground.
-    out.terrain = None;
     // A view has no mask to draw.
     out.silhouettes = Silhouettes::default();
     out.debug_view = None;
@@ -244,7 +242,10 @@ pub fn dump_scene_frame_graph_json(
             aa: AntiAliasing::Off,
             ..view_chain(&derived)
         };
-        let (graph, _output) = build_frame_graph(view_size(scene, index).validate()?, chain);
+        let (mut graph, _output) = build_frame_graph(view_size(scene, index).validate()?, chain);
+        if let Some(draw) = &derived.terrain {
+            set_terrain_counters(&mut graph, &terrain_counts(draw, &derived));
+        }
         scheduled.push((view.name.as_str(), schedule(&graph)?));
     }
     let views: Vec<(&str, &_)> = scheduled.iter().map(|(n, s)| (*n, s)).collect();
@@ -295,9 +296,12 @@ impl Renderer {
             aa: AntiAliasing::Off,
             ..self.frame_chain(&derived)
         };
-        let (graph, output) = build_frame_graph(size, chain);
-        let scheduled = schedule(&graph)?;
         let recorder = self.prepare_frame_with(&derived, size, None, CacheEviction::Keep, chain)?;
+        let (mut graph, output) = build_frame_graph(size, chain);
+        if let Some(terrain) = &recorder.terrain {
+            terrain.set_counters(&mut graph);
+        }
+        let scheduled = schedule(&graph)?;
         self.gpu()
             .dump_timings_json(&scheduled, output, Some(&recorder))
     }

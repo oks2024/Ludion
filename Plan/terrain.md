@@ -170,3 +170,5 @@ Each returns when its trigger fires.
 - **T2 requirement:** the parry grid is derived from the document at load and must not be a hashed component (hashing a 1M-height inline collider costs 72 ms); the world hash covers the terrain document's content hash instead.
 
 **T1 built (2026-12-07).** `crates/ludion-terrain` (`kind: terrain`: parse, canonical write, schema, validation `L1774`–`L1778`; the eight height ops and the mask vocabulary; a deterministic, thread-count-invariant bake into `HeightGrid`; a content-keyed disk cache under `.ludion/terrain` with `BAKE_VERSION`). The cross-arch canary (`baked_heights_hash_is_the_cross_arch_canary`) is pinned on Windows; its macOS run on the M4 is owed. A 1025 x 1025 bake has a median of 56 ms at 8 threads on the RTX 3090 box. `ludion terrain check` bakes, reports the height range and cache hit or miss; `check-scene` routes the kind to parse plus file check. Topics `ludion docs terrain-format`, `ludion devdocs ludion-terrain`; example `examples/terrain/valley.terrain.yaml`.
+
+Terrain does not cast spot/point shadows; trigger: a game needs a lamp occluded by a hill.

@@ -42,7 +42,7 @@ fn face_camera(position: Vec3, face: u32) -> RenderCamera {
     }
 }
 
-/// `scene` seen from one probe face: the lit world only. The overlay content, the screen-space
+/// `scene` seen from one probe face: the lit world only, the ground included. The overlay content, the screen-space
 /// effects and the sun disc (the IBL excludes it, so a probe does too) are dropped; the tables the
 /// caches key on stay. Of the caches, only the three keyed ones that take `CacheEviction`
 /// (`Renderer::resolve_textures`, `resolve_mesh_textures`, `resolve_mesh_assets`) are resolved
@@ -83,8 +83,6 @@ pub(crate) fn face_scene(scene: &RenderScene, position: Vec3, face: u32) -> Rend
     out.screen_effects.clear();
     out.views.clear();
     out.rain = None;
-    // A capture draws no ground.
-    out.terrain = None;
     out.debug_lines.clear();
     out.probes.clear();
     // A face is lit with the anchored box: a fit to a 90° face camera means nothing.
@@ -766,6 +764,42 @@ pub(crate) mod tests {
         assert!(
             bytes_a == bytes_b,
             "two renderers captured different probe bytes"
+        );
+    }
+
+    #[test]
+    fn needs_gpu_a_probe_face_captures_the_terrain() {
+        let (Some(a), Some(b)) = (
+            renderer_or_skip("the terrain probe capture"),
+            renderer_or_skip("the terrain probe capture"),
+        ) else {
+            return;
+        };
+        let mut scene = lit_scene();
+        scene.meshes = vec![].into();
+        resolve(&a, &scene);
+        let bare = array_bytes(&a);
+        scene.terrain = Some(
+            crate::TerrainDraw::new(
+                [33, 33],
+                1.0,
+                Vec3::ZERO,
+                vec![0.0; 33 * 33].into(),
+                vec![[0.0, 1.0, 0.0]; 33 * 33].into(),
+                [0.6; 3],
+                0.9,
+                1,
+            )
+            .expect("a valid terrain"),
+        );
+        resolve(&a, &scene);
+        resolve(&b, &scene);
+        let (bytes_a, bytes_b) = (array_bytes(&a), array_bytes(&b));
+        assert!(bytes_a != bare, "the capture holds no ground");
+        assert!(bytes_a.iter().all(|v| v.is_finite()));
+        assert!(
+            bytes_a == bytes_b,
+            "two renderers captured different ground bytes"
         );
     }
 

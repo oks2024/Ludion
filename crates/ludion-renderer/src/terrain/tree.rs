@@ -1,10 +1,18 @@
-//! The CDLOD patch quadtree and its per-view selection.
+//! The CDLOD patch quadtree, its per-view selection and its per-shadow-map selection.
 
 use bytemuck::{Pod, Zeroable};
-use ludion_core::math::glam::{Vec2, Vec3};
+use ludion_core::math::glam::{Mat4, Vec2, Vec3};
+use ludion_render_graph::MAX_TEXTURE_DIMENSION_2D;
 
-use super::{LOD_RANGE_PATCHES, MORPH_START, PATCH_QUADS, TerrainDraw};
+use super::{
+    LOD_RANGE_PATCHES, MORPH_START, PATCH_QUADS, SHADOW_MAX_PATCHES, SHADOW_PATCHES_ACROSS,
+    TerrainDraw,
+};
 use crate::cull::{Aabb, Frustum};
+
+/// The levels of the tree of the largest grid a texture holds.
+pub(crate) const MAX_LEVELS: usize = 10;
+const _: () = assert!(PATCH_QUADS << (MAX_LEVELS - 1) >= MAX_TEXTURE_DIMENSION_2D - 1);
 
 /// One selected patch, as the instance buffer holds it.
 #[repr(C)]
@@ -12,7 +20,8 @@ use crate::cull::{Aabb, Frustum};
 pub(crate) struct TerrainPatchRaw {
     /// Origin point x, origin point z, level, 0.
     pub(crate) cell: [u32; 4],
-    /// Morph start, `1 / (range - morph start)`, 0, 0, in metres. All zero never morphs.
+    /// Morph start, `1 / (range - morph start)`, the drop in metres (shadow casters only), 0.
+    /// A zero second entry never morphs.
     pub(crate) morph: [f32; 4],
 }
 
@@ -23,11 +32,13 @@ struct Level {
     nodes: [u32; 2],
     /// Min and max height per node, row-major.
     bounds: Vec<[f32; 2]>,
+    /// The farthest this level's triangles stray from the grid's heights per node, row-major.
+    drop: Vec<f32>,
     range: f32,
     morph: [f32; 2],
 }
 
-/// The quadtree of one grid: per node, the height bounds; per level, the ranges.
+/// The quadtree of one grid: per node, the height bounds and the drop; per level, the ranges.
 pub(crate) struct TerrainTree {
     size: [u32; 2],
     spacing: f32,
@@ -51,8 +62,13 @@ impl TerrainTree {
             let width = PATCH_QUADS << level;
             let nodes = cells.map(|c| c.div_ceil(width));
             let mut bounds = Vec::with_capacity((nodes[0] * nodes[1]) as usize);
+            let mut drop = Vec::with_capacity((nodes[0] * nodes[1]) as usize);
             for nz in 0..nodes[1] {
                 for nx in 0..nodes[0] {
+                    drop.push(match level {
+                        0 => 0.0,
+                        _ => node_drop(draw, [nx * width, nz * width], level),
+                    });
                     bounds.push(match levels.last() {
                         None => point_bounds(draw, [nx * width, nz * width]),
                         Some(finer) => child_bounds(finer, [nx, nz]),
@@ -70,6 +86,7 @@ impl TerrainTree {
             levels.push(Level {
                 nodes,
                 bounds,
+                drop,
                 range,
                 morph,
             });
@@ -104,17 +121,125 @@ impl TerrainTree {
         self.levels[level as usize].morph[0]
     }
 
-    /// The patches to draw for a view from `eye`, in a deterministic order. `None` culls nothing.
-    pub(crate) fn select(&self, eye: Vec3, frustum: Option<&Frustum>) -> Vec<TerrainPatchRaw> {
-        let mut out = Vec::new();
+    /// The drop of one node.
+    #[cfg(test)]
+    pub(crate) fn drop_of(&self, level: u32, node: [u32; 2]) -> f32 {
+        let here = &self.levels[level as usize];
+        here.drop[(node[1] * here.nodes[0] + node[0]) as usize]
+    }
+
+    /// The existing nodes of `level` per side, x then z.
+    #[cfg(test)]
+    pub(crate) fn nodes(&self, level: u32) -> [u32; 2] {
+        self.levels[level as usize].nodes
+    }
+
+    /// Appends the patches to draw for a view from `eye`, in a deterministic order. `None` culls
+    /// nothing.
+    pub(crate) fn select_into(
+        &self,
+        eye: Vec3,
+        frustum: Option<&Frustum>,
+        out: &mut Vec<TerrainPatchRaw>,
+    ) {
         let top = self.levels.len() - 1;
         let [nx, nz] = self.levels[top].nodes;
         for z in 0..nz {
             for x in 0..nx {
-                self.walk(top, [x, z], eye, frustum, &mut out);
+                self.walk(top, [x, z], eye, frustum, out);
             }
         }
-        out
+    }
+
+    /// Appends the patches that cast into the orthographic map `light_space`: all of one level,
+    /// unmorphed, each carrying the largest drop among them.
+    pub(crate) fn select_shadow_into(&self, light_space: Mat4, out: &mut Vec<TerrainPatchRaw>) {
+        let frustum = Frustum::from_view_proj(light_space);
+        let box_width = (0..2)
+            .map(|row| 2.0 / light_space.row(row).truncate().length())
+            .fold(0.0, f32::max);
+        let top = self.levels.len() - 1;
+        let patch_width = |level: usize| PATCH_QUADS as f32 * self.spacing * (1u32 << level) as f32;
+        let mut level = 0;
+        while level < top && box_width / patch_width(level) > SHADOW_PATCHES_ACROSS {
+            level += 1;
+        }
+        let start = out.len();
+        loop {
+            let [nx, nz] = self.levels[top].nodes;
+            for z in 0..nz {
+                for x in 0..nx {
+                    self.walk_shadow(top, [x, z], level, &frustum, out);
+                }
+            }
+            if out.len() - start <= SHADOW_MAX_PATCHES || level == top {
+                break;
+            }
+            out.truncate(start);
+            level += 1;
+        }
+        let here = &self.levels[level];
+        let width = PATCH_QUADS << level;
+        let drop = out[start..]
+            .iter()
+            .map(|patch| {
+                let [x, z, ..] = patch.cell;
+                here.drop[(z / width * here.nodes[0] + x / width) as usize]
+            })
+            .fold(0.0, f32::max);
+        for patch in &mut out[start..] {
+            patch.morph = [0.0, 0.0, drop, 0.0];
+        }
+    }
+
+    fn walk_shadow(
+        &self,
+        level: usize,
+        node: [u32; 2],
+        target: usize,
+        frustum: &Frustum,
+        out: &mut Vec<TerrainPatchRaw>,
+    ) {
+        if !frustum.intersects_aabb(&self.node_box(level, node)) {
+            return;
+        }
+        if level == target {
+            let width = PATCH_QUADS << level;
+            out.push(TerrainPatchRaw {
+                cell: [node[0] * width, node[1] * width, level as u32, 0],
+                morph: [0.0; 4],
+            });
+            return;
+        }
+        for child in self.children(level, node) {
+            self.walk_shadow(level - 1, child, target, frustum, out);
+        }
+    }
+
+    /// The world box of one node's heights.
+    fn node_box(&self, level: usize, node: [u32; 2]) -> Aabb {
+        let here = &self.levels[level];
+        let width = PATCH_QUADS << level;
+        let first = node.map(|n| n * width);
+        let last = [
+            (first[0] + width).min(self.size[0] - 1),
+            (first[1] + width).min(self.size[1] - 1),
+        ];
+        let (min, max) = (self.world_xz(first), self.world_xz(last));
+        let [low, high] = here.bounds[(node[1] * here.nodes[0] + node[0]) as usize];
+        Aabb {
+            min: Vec3::new(min.x, self.origin.y + low, min.y),
+            max: Vec3::new(max.x, self.origin.y + high, max.y),
+        }
+    }
+
+    /// The existing children of a node above level 0.
+    fn children(&self, level: usize, node: [u32; 2]) -> impl Iterator<Item = [u32; 2]> {
+        let [nx, nz] = self.levels[level - 1].nodes;
+        [[0, 0], [1, 0], [0, 1], [1, 1]]
+            .into_iter()
+            .map(move |[dx, dz]| [node[0] * 2 + dx, node[1] * 2 + dz])
+            .filter(move |child| child[0] < nx && child[1] < nz)
     }
 
     fn walk(
@@ -126,43 +251,28 @@ impl TerrainTree {
         out: &mut Vec<TerrainPatchRaw>,
     ) {
         let here = &self.levels[level];
-        let width = PATCH_QUADS << level;
-        let first = node.map(|n| n * width);
-        let last = [
-            (first[0] + width).min(self.size[0] - 1),
-            (first[1] + width).min(self.size[1] - 1),
-        ];
-        let min = self.world_xz(first);
-        let max = self.world_xz(last);
-        if let Some(frustum) = frustum {
-            let [low, high] = here.bounds[(node[1] * here.nodes[0] + node[0]) as usize];
-            let aabb = Aabb {
-                min: Vec3::new(min.x, self.origin.y + low, min.y),
-                max: Vec3::new(max.x, self.origin.y + high, max.y),
-            };
-            if !frustum.intersects_aabb(&aabb) {
-                return;
-            }
+        let aabb = self.node_box(level, node);
+        if let Some(frustum) = frustum
+            && !frustum.intersects_aabb(&aabb)
+        {
+            return;
         }
+        let min = Vec2::new(aabb.min.x, aabb.min.z);
+        let max = Vec2::new(aabb.max.x, aabb.max.z);
         let eye_xz = Vec2::new(eye.x, eye.z);
         let split = level > 0
             && eye_xz.distance_squared(eye_xz.clamp(min, max))
                 <= self.levels[level - 1].range * self.levels[level - 1].range;
         if !split {
+            let width = PATCH_QUADS << level;
             out.push(TerrainPatchRaw {
-                cell: [first[0], first[1], level as u32, 0],
+                cell: [node[0] * width, node[1] * width, level as u32, 0],
                 morph: [here.morph[0], here.morph[1], 0.0, 0.0],
             });
             return;
         }
-        let finer = &self.levels[level - 1];
-        for dz in 0..2 {
-            for dx in 0..2 {
-                let child = [node[0] * 2 + dx, node[1] * 2 + dz];
-                if child[0] < finer.nodes[0] && child[1] < finer.nodes[1] {
-                    self.walk(level - 1, child, eye, frustum, out);
-                }
-            }
+        for child in self.children(level, node) {
+            self.walk(level - 1, child, eye, frustum, out);
         }
     }
 
@@ -173,6 +283,43 @@ impl TerrainTree {
             self.origin.z + (-extent[1] / 2.0 + point[1] as f32 * self.spacing),
         )
     }
+}
+
+/// The largest `|coarse - fine|` over the points of the level-`level` node at `first`, where coarse
+/// is the height of that level's triangle (its vertices clamped to the grid) above the point.
+fn node_drop(draw: &TerrainDraw, first: [u32; 2], level: u32) -> f32 {
+    let [sx, sz] = draw.size();
+    let width = PATCH_QUADS << level;
+    let stride = 1u32 << level;
+    let h = |x: u32, z: u32| draw.heights()[(z * sx + x) as usize];
+    // The cell holding `p` and where in it `p` sits.
+    let cell = |p: u32, origin: u32, side: u32| {
+        let a = origin + (p - origin) / stride * stride;
+        let b = (a + stride).min(side - 1);
+        let f = if b == a {
+            0.0
+        } else {
+            (p - a) as f32 / (b - a) as f32
+        };
+        (a, b, f)
+    };
+    let mut drop = 0.0f32;
+    for z in first[1]..=(first[1] + width).min(sz - 1) {
+        let (za, zb, fz) = cell(z, first[1], sz);
+        for x in first[0]..=(first[0] + width).min(sx - 1) {
+            let (xa, xb, fx) = cell(x, first[0], sx);
+            // The cell splits from (xa, zb) to (xb, za).
+            let coarse = if fx + fz <= 1.0 {
+                let ha = h(xa, za);
+                ha + fx * (h(xb, za) - ha) + fz * (h(xa, zb) - ha)
+            } else {
+                let hd = h(xb, zb);
+                hd + (1.0 - fx) * (h(xa, zb) - hd) + (1.0 - fz) * (h(xb, za) - hd)
+            };
+            drop = drop.max((coarse - h(x, z)).abs());
+        }
+    }
+    drop
 }
 
 /// Min and max over the points of the finest node at `first`, clamped to the grid.

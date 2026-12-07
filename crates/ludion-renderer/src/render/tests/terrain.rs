@@ -1,4 +1,4 @@
-//! The drawn ground: its depth, its determinism and its counters.
+//! The drawn ground: its depth, its determinism, its counters, its shadows and its medium twin.
 
 use ludion_core::math::glam::Vec4;
 use ludion_render_graph::{PassKind, RenderGraph, TextureUsage};
@@ -14,23 +14,27 @@ fn plane(x: f32) -> f32 {
     2.0 + 0.1 * x
 }
 
-fn terrain_scene() -> RenderScene {
+/// The D1 plane as a draw centred on `origin`.
+pub(super) fn plane_terrain(origin: Vec3) -> TerrainDraw {
     let [sx, sz] = SIZE;
     let heights: Vec<f32> = (0..sz)
         .flat_map(|_| (0..sx).map(|ix| plane(ix as f32 - (sx - 1) as f32 / 2.0)))
         .collect();
     let normal = Vec3::new(-0.1, 1.0, 0.0).normalize().to_array();
-    let draw = TerrainDraw::new(
+    TerrainDraw::new(
         SIZE,
         1.0,
-        Vec3::ZERO,
+        origin,
         heights.into(),
         vec![normal; (sx * sz) as usize].into(),
         [0.3, 0.5, 0.2],
         0.9,
         1,
     )
-    .expect("a valid terrain");
+    .expect("a valid terrain")
+}
+
+fn terrain_scene() -> RenderScene {
     let mut scene = RenderScene::empty(FRAME);
     let position = Vec3::new(-10.0, 20.0, 45.0);
     scene.camera.position = position;
@@ -41,7 +45,7 @@ fn terrain_scene() -> RenderScene {
         1.0,
         500.0,
     );
-    scene.terrain = Some(draw);
+    scene.terrain = Some(plane_terrain(Vec3::ZERO));
     scene
 }
 
@@ -192,6 +196,249 @@ fn terrain_counters_reach_the_dumped_graph() {
     }
     assert_eq!(json.matches("\"counters\"").count(), 2);
 
+    scene.views.push(crate::scene::RenderViewData {
+        name: "feed".into(),
+        size: (128, 72),
+        camera: scene.camera,
+        layers: u32::MAX,
+        lights: u32::MAX,
+        sun: true,
+        background: None,
+        unlit: false,
+        fog: true,
+        post: crate::scene::ViewPost::Scene,
+        screen_effects: Vec::new(),
+    });
+    let with_view = crate::dump_scene_frame_graph_json(&scene, size, chain, |_| chain).unwrap();
+    assert_eq!(with_view.matches("\"counters\"").count(), 4);
+
     scene.terrain = None;
     assert!(!dump(&scene).contains("\"counters\""));
+}
+
+/// A flat grey terrain at `y = 0` but for what `height` raises, 128 m square.
+fn flat_terrain(origin: Vec3, height: impl Fn(f32) -> f32, hash: u64) -> TerrainDraw {
+    let side = 129u32;
+    let heights: Vec<f32> = (0..side * side)
+        .map(|i| height((i % side) as f32 - 64.0))
+        .collect();
+    TerrainDraw::new(
+        [side, side],
+        1.0,
+        origin,
+        heights.into(),
+        vec![[0.0, 1.0, 0.0]; (side * side) as usize].into(),
+        [0.6; 3],
+        1.0,
+        hash,
+    )
+    .expect("a valid terrain")
+}
+
+/// A wall-like ridge, 8 m high along z at `x = 0`, under a sun from +x at 45°.
+fn ridge_scene(w: u32, h: u32) -> RenderScene {
+    let mut scene = local_receive_scene(w, h);
+    scene.meshes = vec![].into();
+    scene.terrain = Some(flat_terrain(
+        Vec3::ZERO,
+        |x| if x.abs() <= 2.0 { 8.0 } else { 0.0 },
+        2,
+    ));
+    scene.sun = Some(test_sun_framed(
+        Vec3::new(-1.0, -1.0, 0.0),
+        Vec3::splat(2.0),
+        0.002,
+        (40.0, 1.0, 120.0),
+    ));
+    scene
+}
+
+/// The ridge's lee darkens when the ground casts, and the sunlit ground beside it does not move.
+fn assert_the_ridge_casts(renderer: &Renderer, mut scene: RenderScene) {
+    let (w, h) = (192u32, 108u32);
+    let size = FrameSize::native(w, h);
+    let casting = renderer.render(&scene, size).expect("a casting render");
+    scene.terrain = scene.terrain.map(|t| t.with_cast_shadows(false));
+    let plain = renderer
+        .render(&scene, size)
+        .expect("a render without casters");
+
+    let (sx, sy) = pixel_of(&scene, Vec3::new(-6.0, 0.0, 0.0), w, h);
+    let (before, after) = (luma(&plain, sx, sy), luma(&casting, sx, sy));
+    assert!(before > 40, "the ground is lit: {before}");
+    assert!(
+        after * 4 < before,
+        "the ridge's lee must be dark: {before} -> {after}"
+    );
+    for x in [8.0, 14.0, 22.0] {
+        let (lx, ly) = pixel_of(&scene, Vec3::new(x, 0.0, 0.0), w, h);
+        let moved = max_channel_diff(&plain, &casting, lx - 2..lx + 3, ly - 2..ly + 3);
+        assert!(moved <= 1, "acne on the sunlit side at x = {x}: {moved}");
+    }
+}
+
+/// The ranges the frame's terrain casts with, one per sun map.
+fn shadow_ranges(renderer: &Renderer, scene: &RenderScene) -> Vec<u32> {
+    let recorder = renderer
+        .prepare_frame(scene, FrameSize::native(192, 108), None)
+        .unwrap();
+    let terrain = recorder
+        .terrain
+        .as_ref()
+        .expect("the frame holds a terrain");
+    (0..4).map(|map| terrain.shadow(map).len() as u32).collect()
+}
+
+#[test]
+fn needs_gpu_terrain_ridge_casts_a_sun_shadow() {
+    let Some(renderer) = skip_or_renderer("terrain_ridge_casts_a_sun_shadow") else {
+        return;
+    };
+    let mut scene = ridge_scene(192, 108);
+    let casting = shadow_ranges(&renderer, &scene);
+    assert!(casting[0] > 0 && casting[1..] == [0, 0, 0], "{casting:?}");
+    assert_the_ridge_casts(&renderer, scene.clone());
+    scene.terrain = scene.terrain.map(|t| t.with_cast_shadows(false));
+    assert_eq!(shadow_ranges(&renderer, &scene), [0; 4]);
+}
+
+#[test]
+fn needs_gpu_terrain_casts_into_the_sun_cascades() {
+    let Some(renderer) = skip_or_renderer("terrain_casts_into_the_sun_cascades") else {
+        return;
+    };
+    let mut scene = ridge_scene(192, 108);
+    scene.sun.as_mut().expect("a sun").cascades = Some(crate::scene::SunCascadeConfig {
+        count: 3,
+        shadow_distance: 120.0,
+        splits: None,
+        shadow_near: -80.0,
+        shadow_far: 80.0,
+    });
+    assert!(renderer.frame_chain(&scene).sun_cascades.is_some());
+    let casting = shadow_ranges(&renderer, &scene);
+    assert!(casting.iter().any(|&patches| patches > 0), "{casting:?}");
+    // A mesh far from the sampled pixels: each tile's casters bind after the ground's.
+    scene
+        .meshes
+        .push(cube(Vec3::new(14.0, 0.5, 10.0), Vec3::ONE, [0.8; 4]));
+    renderer.split_sun_cascades.set(false);
+    assert_the_ridge_casts(&renderer, scene.clone());
+    renderer.split_sun_cascades.set(true);
+    assert_the_ridge_casts(&renderer, scene);
+}
+
+#[test]
+fn needs_gpu_terrain_receives_a_spot_shadow() {
+    let Some(renderer) = skip_or_renderer("terrain_receives_a_spot_shadow") else {
+        return;
+    };
+    let (w, h) = (192u32, 108u32);
+    let size = FrameSize::native(w, h);
+    let mut scene = local_receive_scene(w, h);
+    scene.meshes = vec![cube(
+        Vec3::new(0.0, 1.5, 0.0),
+        Vec3::new(8.0, 1.0, 8.0),
+        [0.8, 0.8, 0.8, 1.0],
+    )]
+    .into();
+    scene.terrain = Some(flat_terrain(Vec3::ZERO, |_| 0.0, 3));
+    scene.spot_lights = vec![casting_spot(Vec3::new(0.0, 8.0, 0.0), 20.0, false)];
+    let plain = renderer.render(&scene, size).expect("an unshadowed render");
+    scene.spot_lights = vec![casting_spot(Vec3::new(0.0, 8.0, 0.0), 20.0, true)];
+    let shadowed = renderer.render(&scene, size).expect("a shadowed render");
+
+    let (sx, sy) = pixel_of(&scene, Vec3::new(4.7, 0.0, 0.0), w, h);
+    let (before, after) = (luma(&plain, sx, sy), luma(&shadowed, sx, sy));
+    assert!(before > 40, "the ground beside the slab is lit: {before}");
+    assert!(
+        after * 10 < before,
+        "the ground in the footprint must be dark: {before} -> {after}"
+    );
+    let (fx, fy) = pixel_of(&scene, Vec3::new(6.5, 0.0, 0.0), w, h);
+    assert!(
+        luma(&shadowed, fx, fy) * 100 >= luma(&plain, fx, fy) * 97,
+        "the ground in the cone outside the footprint stays lit"
+    );
+}
+
+#[test]
+fn needs_gpu_terrain_receives_a_sun_shadow_from_a_mesh() {
+    let Some(renderer) = skip_or_renderer("terrain_receives_a_sun_shadow_from_a_mesh") else {
+        return;
+    };
+    let (w, h) = (192u32, 108u32);
+    let size = FrameSize::native(w, h);
+    let mut scene = local_receive_scene(w, h);
+    scene.terrain = Some(flat_terrain(Vec3::ZERO, |_| 0.0, 3));
+    scene.sun = Some(test_sun_framed(
+        Vec3::new(-0.7, -1.0, 0.0),
+        Vec3::splat(2.0),
+        0.002,
+        (40.0, 1.0, 120.0),
+    ));
+    let slab = cube(
+        Vec3::new(0.0, 4.0, 0.0),
+        Vec3::new(6.0, 1.0, 6.0),
+        [0.8, 0.8, 0.8, 1.0],
+    );
+    scene.meshes = vec![slab].into();
+    let shadowed = renderer.render(&scene, size).expect("a shadowed render");
+    scene.meshes = vec![MeshInstance {
+        cast_shadows: false,
+        ..slab
+    }]
+    .into();
+    let plain = renderer.render(&scene, size).expect("an unshadowed render");
+
+    let (sx, sy) = pixel_of(&scene, Vec3::new(-4.5, 0.0, 0.0), w, h);
+    let (before, after) = (luma(&plain, sx, sy), luma(&shadowed, sx, sy));
+    assert!(before > 40, "the ground is lit: {before}");
+    assert!(
+        after * 4 < before,
+        "the ground behind the slab must be dark: {before} -> {after}"
+    );
+    let (lx, ly) = pixel_of(&scene, Vec3::new(8.0, 0.0, 0.0), w, h);
+    assert!(max_channel_diff(&plain, &shadowed, lx - 2..lx + 3, ly - 2..ly + 3) <= 1);
+}
+
+#[test]
+fn needs_gpu_terrain_medium_twin_keeps_the_whole_medium() {
+    let Some(renderer) = skip_or_renderer("terrain_medium_twin_keeps_the_whole_medium") else {
+        return;
+    };
+    let (w, h) = (128u32, 128u32);
+    let size = FrameSize::native(w, h);
+    let mut scene = fog_scene(w, h);
+    scene.terrain = Some(flat_terrain(Vec3::new(0.0, -3.0, -40.0), |_| 0.0, 4));
+    let mesh = slab(Vec3::new(-8.0, 4.0, -30.0), 4.0, SLAB_COLOR);
+    let fogged = |medium: f32| {
+        let mut out = scene.clone();
+        out.meshes = vec![MeshInstance { medium, ..mesh }].into();
+        out.post = Some(PostData {
+            fog_density: 0.05,
+            fog_color: FOG_COLOR,
+            ..exact_post()
+        });
+        out
+    };
+    assert!(PostChain::for_scene(&fogged(0.5)).mesh_medium);
+    assert!(!PostChain::for_scene(&fogged(1.0)).mesh_medium);
+    let mut clear = fogged(1.0);
+    clear.post = Some(exact_post());
+    let render = |scene: &RenderScene| renderer.render(scene, size).expect("render");
+    let (masked, whole, off) = (render(&fogged(0.5)), render(&fogged(1.0)), render(&clear));
+    let (x, y) = (64, 80);
+    assert!(
+        max_channel_diff(&masked, &whole, x..x + 1, y..y + 1) <= 1,
+        "the mask moved the ground: {:?} vs {:?}",
+        rgb_at(&masked, x, y),
+        rgb_at(&whole, x, y)
+    );
+    assert!(
+        max_channel_diff(&masked, &off, x..x + 1, y..y + 1) > 20,
+        "the ground is not fogged: {:?} vs {:?}",
+        rgb_at(&masked, x, y),
+        rgb_at(&off, x, y)
+    );
 }

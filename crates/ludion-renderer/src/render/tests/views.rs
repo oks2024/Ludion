@@ -488,3 +488,22 @@ fn needs_gpu_an_unlit_view_shows_albedo_over_its_background() {
     let main_lit = renderer.render(&look_scene(false), size).expect("main");
     assert_eq!(main_unlit.rgba, main_lit.rgba);
 }
+
+#[test]
+fn needs_gpu_a_view_draws_the_terrain() {
+    let Some(renderer) = skip_or_renderer("a_view_draws_the_terrain") else {
+        return;
+    };
+    let mut scene = scene();
+    scene.ambient = [1.0; 3];
+    scene.meshes = vec![].into();
+    let eye = Vec3::new(-10.0, 20.0, 45.0);
+    scene.views[0].camera.position = eye;
+    scene.views[0].camera.view = Mat4::look_at_rh(eye, Vec3::new(0.0, 2.0, 0.0), Vec3::Y);
+    let bare = renderer.render_view(&scene, 0).expect("a bare view");
+    scene.terrain = Some(super::terrain::plane_terrain(Vec3::ZERO));
+    let first = renderer.render_view(&scene, 0).expect("a view");
+    let second = renderer.render_view(&scene, 0).expect("a second view");
+    assert_ne!(first.rgba, bare.rgba, "the view drew no ground");
+    assert_eq!(first.rgba, second.rgba);
+}
