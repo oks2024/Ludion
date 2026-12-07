@@ -8,9 +8,9 @@ use ludion_core::codes::code;
 use ludion_core::ids::EntityId;
 use ludion_ecs::{SystemCtx, World};
 use ludion_engine::{
-    CheckpointConfig, Checkpoints, Diagnostics, Engine, EngineBuilder, Name, Nav, NavConfig,
-    RestoreOutcome, Transform, builtin_registry, move_character, nav_update,
-    scene_terrain_diagnostics,
+    CheckpointConfig, Checkpoints, Diagnostics, Engine, EngineBuilder, Name, Nav, NavClass,
+    NavConfig, RestoreOutcome, Transform, builtin_registry, move_character, nav_update,
+    scene_terrain_diagnostics, water_depth_at,
 };
 use ludion_physics::{CharacterMotor, PhysicsWorld, QueryFilter};
 use ludion_protocol::command::EngineRestoreParams;
@@ -450,4 +450,174 @@ fn a_checkpoint_restore_on_terrain_keeps_the_nav() {
     assert_eq!(trace(&mut engine, 8), after_capture);
     assert_eq!(rebuilds(&engine), built, "no re-sample after it");
     assert_eq!(nodes(&engine), before);
+}
+
+/// Flat ground at 2 m with a hill around local `(20, 0)` and a flat-bedded river along z through
+/// the middle: water at 1 m over a bed at -0.5 m, lifted to 0.7 m by a ford strip around `z = 10`.
+fn river_document() -> String {
+    "format: 1
+kind: terrain
+size:
+  - 129
+  - 129
+spacing: 0.5
+paths:
+  - name: river
+    points:
+      - - 0.0
+        - -32.0
+      - - 0.0
+        - 32.0
+    width: 6.0
+    bank: 4.0
+    profile: flat
+    water:
+      - 1.0
+heights:
+  - op: clamp
+    min: 2.0
+    max: 2.0
+  - op: stamp
+    at:
+      - 20.0
+      - 0.0
+    radius: 8.0
+    height: 4.0
+  - op: path
+    path: river
+    mode: cut
+    depth: 1.5
+  - op: pad
+    at:
+      - 0.0
+      - 10.0
+    size:
+      - 16.0
+      - 4.0
+    level: 0.7
+"
+    .to_string()
+}
+
+/// World `(x, z)` in the middle of the ford and of the deep channel.
+const FORD: [f32; 2] = [AT[0] + 0.5, AT[2] + 10.5];
+const CHANNEL: [f32; 2] = [AT[0] + 0.5, AT[2] - 9.5];
+
+/// The nav over the river, with the legacy agent fields.
+fn river_nav() -> NavConfig {
+    NavConfig {
+        origin: [AT[0] - 12.0, AT[2] - 16.0],
+        nx: 24,
+        nz: 32,
+        y_min: -2.0,
+        y_max: 20.0,
+        ..NavConfig::default()
+    }
+}
+
+fn wading_classes() -> NavConfig {
+    let class = |name: &str, max_water_depth: Option<f32>| NavClass {
+        name: name.into(),
+        max_water_depth,
+        ..NavClass::default()
+    };
+    NavConfig {
+        classes: vec![class("wader", Some(0.5)), class("walker", None)],
+        ..river_nav()
+    }
+}
+
+/// An engine over the river scene plus `entities`, ticked until the nav is built.
+fn river_engine(name: &str, config: NavConfig, entities: &str) -> Engine {
+    let dir = fresh_dir(name, &river_document());
+    let nav = builder(&dir).nav(config).system("nav_update", nav_update);
+    let entities = terrain_entity("ground", true) + entities;
+    let mut engine = loaded(nav, &scene(&entities));
+    trace(&mut engine, 3);
+    engine
+}
+
+/// The node heights of `class` in the column at world `(x, z)`.
+fn floors(engine: &Engine, class: &str, [x, z]: [f32; 2]) -> Vec<f32> {
+    let nav = engine.world().resource::<Nav>().unwrap();
+    let grid = nav.grid_for(class).expect("the grid is built");
+    let (i, j) = grid.cell_of([x, 0.0, z]).expect("on the nav grid");
+    grid.column_nodes(i, j)
+        .map(|n| grid.node_pos(ludion_nav::NodeId(n))[1])
+        .collect()
+}
+
+#[test]
+fn the_water_depth_is_the_level_above_the_bed() {
+    let dir = fresh_dir("river-query", &river_document());
+    let mut engine = loaded(builder(&dir), &scene(&terrain_entity("ground", true)));
+    for when in ["before the first tick", "running"] {
+        let depth = |x: f32, z: f32| water_depth_at(engine.world(), AT[0] + x, AT[2] + z);
+        for ([x, z], expected) in [([0.0, -10.0], 1.5), ([0.0, 10.0], 0.3)] {
+            let found = depth(x, z);
+            assert!(
+                (found - expected).abs() <= 1e-3,
+                "{when}: {found} at {x}, {z}"
+            );
+        }
+        assert_eq!(depth(20.0, 0.0), 0.0, "{when}: the hill is dry");
+        assert_eq!(depth(60.0, 0.0), 0.0, "{when}: off the terrain");
+        trace(&mut engine, 1);
+    }
+}
+
+#[test]
+fn a_class_with_a_water_limit_drops_the_deep_channel_and_keeps_the_ford() {
+    let engine = river_engine("river-nav", wading_classes(), "");
+    for class in ["wader", "walker"] {
+        assert_eq!(floors(&engine, class, FORD).len(), 1, "{class} at the ford");
+    }
+    assert!(floors(&engine, "wader", CHANNEL).is_empty());
+    assert_eq!(floors(&engine, "walker", CHANNEL).len(), 1);
+}
+
+#[test]
+fn the_legacy_field_limits_the_one_class_and_its_absence_limits_nothing() {
+    let classed = river_engine("river-classed", wading_classes(), "");
+    let grid = |engine: &Engine, class: &str| {
+        let nav = engine.world().resource::<Nav>().unwrap();
+        nav.grid_for(class).expect("the grid is built").node_count()
+    };
+    let plain = river_engine("river-plain", river_nav(), "");
+    assert_eq!(grid(&plain, ""), grid(&classed, "walker"));
+    let limited = NavConfig {
+        max_water_depth: Some(0.5),
+        ..river_nav()
+    };
+    let limited = river_engine("river-legacy", limited, "");
+    assert_eq!(grid(&limited, ""), grid(&classed, "wader"));
+    assert!(grid(&limited, "") < grid(&plain, ""));
+}
+
+#[test]
+fn a_deck_over_deep_water_stays_walkable() {
+    let deck = format!(
+        "  - name: deck
+    components:
+      Transform:
+        translation:
+          - {:?}
+          - 3.5
+          - {:?}
+      Collider:
+        shape:
+          box:
+            half_extents:
+              - 5.0
+              - 0.1
+              - 2.0
+        body: static
+",
+        AT[0], CHANNEL[1]
+    );
+    let engine = river_engine("river-deck", wading_classes(), &deck);
+    let wader = floors(&engine, "wader", CHANNEL);
+    assert_eq!(wader.len(), 1, "{wader:?}");
+    assert!((wader[0] - 3.6).abs() < 1e-3, "{wader:?}");
+    assert_eq!(floors(&engine, "walker", CHANNEL).len(), 2);
 }

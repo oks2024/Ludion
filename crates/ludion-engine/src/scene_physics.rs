@@ -920,6 +920,7 @@ mod tests {
                 heights: vec![0.0; 4].into(),
                 hash: 1,
                 cells: None,
+                water: None,
             })
         })));
         let entity = world.spawn();

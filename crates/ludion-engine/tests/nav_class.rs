@@ -251,6 +251,7 @@ fn one_class_equal_to_the_legacy_fields_changes_nothing() {
             height: 1.7,
             max_step: 0.3,
             max_slope_deg: 35.0,
+            max_water_depth: None,
         }],
         ..config()
     };

@@ -44,7 +44,8 @@ Engine::builder()
 | `agent_height` | `1.8` | finite, `> 0`; the headroom a floor needs (ignored when `classes` is set) |
 | `max_step` | `0.4` | finite, `>= 0`; largest step on flat ground, slopes widen it (ignored when `classes` is set) |
 | `max_slope_deg` | `45` | in `(0, 90)` (ignored when `classes` is set) |
-| `classes` | `[]` | at most 8 `NavClass { name, radius, height, max_step, max_slope_deg }`, names non-empty and unique; see Classes |
+| `max_water_depth` | none | finite, `>= 0`; deepest terrain water the agent wades, see Water (ignored when `classes` is set) |
+| `classes` | `[]` | at most 8 `NavClass { name, radius, height, max_step, max_slope_deg, max_water_depth }`, names non-empty and unique; see Classes |
 | `flow_radius` | `48` | finite, `> 0`; how far a field reaches from its target |
 | `ignore_layers` | `[]` | names declared in `physics.layers`, none empty (Rust type `LayerSet`; text is a list) |
 | `max_path_requests_per_tick` | `8` | `>= 1`; routes `nav_steer` plans per tick |
@@ -56,7 +57,7 @@ Engine::builder()
 
 A bad value is `L4032` with a JSON Pointer to the field; `ludion explain L4032`.
 
-A scene may author the same fields as a top-level `nav:` block (every key optional, merged over the defaults; a class sets all five of its keys; needs a `physics:` block, `L2331`; an unknown key or wrong type is `L2330`). Only the built-in hosts read it (`ludion render`, `ludion test`, the testkit goldens), so `ludion render --debug-draw nav` draws the grid with no game; a game's engine ignores it and uses `.nav(..)`. `examples/gallery/nav.yaml`.
+A scene may author the same fields as a top-level `nav:` block (every key optional, merged over the defaults; a class sets all its keys, `max_water_depth` optional; needs a `physics:` block, `L2331`; an unknown key or wrong type is `L2330`). Only the built-in hosts read it (`ludion render`, `ludion test`, the testkit goldens), so `ludion render --debug-draw nav` draws the grid with no game; a game's engine ignores it and uses `.nav(..)`. `examples/gallery/nav.yaml`.
 
 `NavAgent` fields and defaults: `ludion docs components`. `class` is `""` (the first class), `target` is `[0,0,0]`, `speed` `4`,
 `flying` `false`, `arrive_radius` `0.5`, `separation_radius` `0.75`, `separation_strength` `2`,
@@ -145,6 +146,13 @@ let config = NavConfig {
   whole line is walkable). `nav_random_point(world, around, radius, class, &mut rng)` is a uniform pick among the
   nodes within `radius` metres of walking distance of `around` (grid links only), one `gen_range_usize` draw.
 - The `nav` debug view draws the first class.
+
+## Water
+
+`max_water_depth` (per class, or the legacy field) drops a floor of the terrain that lies under deeper water; the
+depth is `water_depth_at(world, x, z)` at the cell centre (`ludion docs terrain-format`). Only the terrain's own
+floors are dropped: a bridge deck or any other collider over the water stays walkable. Without a limit, water
+changes nothing.
 
 ## Goals and routes
 

@@ -42,7 +42,10 @@ every noise), `paths`, `heights`, `layers`, `scatter`, `far`. Unknown keys are e
 | `width` | full width of the core, metres, > 0 |
 | `bank` | falloff each side, metres (default 0); `width + 2 × bank` is at most 10000 (`L1775`) |
 | `profile` | `flat`, `round` (default) or `v` |
-| `water` | level in metres (within ±10000): one value, or one per point so the surface drops downstream |
+| `water` | level in metres (within ±10000): one value, or one per point so the surface drops downstream; it gives `water_depth_at` and the nav water rule (`ludion docs nav`) |
+
+A point is under a path's water when it lies within `width / 2 + bank` of the centreline and below
+the level there; the depth is the level minus the ground, the deepest path winning.
 
 Path limits (`L1774`): at most 1024 points per path and 4096 over all paths; a path's length is at
 most 65536 × `spacing`, all paths together at most 262144 × `spacing`.

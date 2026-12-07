@@ -10,7 +10,7 @@ use crate::parse::node_to_value;
 use crate::yaml::{Node, NodeValue};
 
 /// `NavConfig`'s field names in declaration order (pinned by a `ludion-engine` test).
-pub const NAV_KEY_ORDER: [&str; 19] = [
+pub const NAV_KEY_ORDER: [&str; 20] = [
     "origin",
     "cell_size",
     "nx",
@@ -21,6 +21,7 @@ pub const NAV_KEY_ORDER: [&str; 19] = [
     "agent_height",
     "max_step",
     "max_slope_deg",
+    "max_water_depth",
     "flow_radius",
     "ignore_layers",
     "max_path_requests_per_tick",
@@ -33,8 +34,14 @@ pub const NAV_KEY_ORDER: [&str; 19] = [
 ];
 
 /// `NavClass`'s field names in declaration order (pinned by a `ludion-engine` test).
-pub const NAV_CLASS_KEY_ORDER: [&str; 5] =
-    ["name", "radius", "height", "max_step", "max_slope_deg"];
+pub const NAV_CLASS_KEY_ORDER: [&str; 6] = [
+    "name",
+    "radius",
+    "height",
+    "max_step",
+    "max_slope_deg",
+    "max_water_depth",
+];
 
 /// Parses the `nav:` mapping into a JSON value, document key order kept. `None` when it is not a
 /// mapping.

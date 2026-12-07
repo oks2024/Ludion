@@ -339,7 +339,7 @@ pub use ludion_engine::{
     resume_character, revert_prefab, set_character_posture, set_clip_speed, set_layer_params,
     set_look, snap_rig, spawn_map, spawn_prefab, spawn_projectile, stimuli, suspend_character,
     switch_skin_to_ragdoll, switch_to_ragdoll, teleport_character, turn_character, unpack_prefab,
-    validate_pattern_docs, volley_hits, world_transform,
+    validate_pattern_docs, volley_hits, water_depth_at, world_transform,
 };
 pub use ludion_engine::{AnimEdge, AnimGate, AnimGraph, AnimGraphState, AnimState};
 pub use ludion_engine::{RootMotion, root_motion_delta};

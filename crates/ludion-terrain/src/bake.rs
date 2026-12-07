@@ -340,7 +340,10 @@ pub(crate) fn rows(size: [u32; 2], f: impl Fn(usize, &mut [f32]) + Sync) -> Vec<
 }
 
 /// Every point of `before` mapped through `f(ix, iz, x, z, height)`.
-fn points(before: &HeightGrid, f: impl Fn(usize, usize, f32, f32, f32) -> f32 + Sync) -> Vec<f32> {
+pub(crate) fn points(
+    before: &HeightGrid,
+    f: impl Fn(usize, usize, f32, f32, f32) -> f32 + Sync,
+) -> Vec<f32> {
     rows(before.size(), |iz, row| {
         for (ix, out) in row.iter_mut().enumerate() {
             let [x, h, z] = before.point(ix as u32, iz as u32);

@@ -35,6 +35,7 @@ Drag acts on every axis. Friction acts only while grounded and only on the horiz
 ## Gotchas
 
 - **Only the clipped push is stored.** The walk displacement is never kept, so `CharacterMotorState.push` is the knockback left, not the motor's speed.
+- **Move a motor once per tick, before the physics write.** A motor moved both before and after the write in one tick gets its push applied twice: the write starts a new first move call.
 - **`pending_push_displacement(world, hero)`** reads, before you move, the displacement the next move call adds for the push (`[0; 3]` when none is due); a game that needs the effective move, or that draws it, adds it to its walk. The `motor` debug draw already does.
 - **No verb clears a push.** Suspend and teleport clear it as a side effect; to cancel one, push the negative of `CharacterMotorState.push`.
 

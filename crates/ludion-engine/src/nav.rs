@@ -57,6 +57,7 @@ use serde::{Deserialize, Serialize};
 use crate::diagnostics::{offender_key, report_full};
 use crate::hierarchy::world_transform;
 use crate::nav_blockers::{BlockerTable, build_blockers};
+use crate::terrain::TerrainWater;
 
 /// Agents per parallel steering chunk.
 const STEER_CHUNK: usize = 64;
@@ -70,7 +71,7 @@ const SAMPLE_CHUNK: usize = 64;
 /// Most columns a grid may have.
 const MAX_COLUMNS: u64 = 1 << 22;
 
-/// One agent size: the grid built for it drops floors it cannot stand on or fit under.
+/// One agent size: the grid built for it drops floors it cannot stand on, fit under or wade.
 ///
 /// # Example
 /// ```
@@ -91,6 +92,10 @@ pub struct NavClass {
     pub max_step: f32,
     /// Steepest walkable surface, degrees from horizontal.
     pub max_slope_deg: f32,
+    /// Deepest terrain water the agent wades, in metres; deeper terrain floors are dropped (default
+    /// none: no limit).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_water_depth: Option<f32>,
 }
 
 impl Default for NavClass {
@@ -101,6 +106,7 @@ impl Default for NavClass {
             height: 1.8,
             max_step: 0.4,
             max_slope_deg: 45.0,
+            max_water_depth: None,
         }
     }
 }
@@ -140,6 +146,10 @@ pub struct NavConfig {
     pub max_step: f32,
     /// Steepest walkable surface, degrees from horizontal.
     pub max_slope_deg: f32,
+    /// Deepest terrain water the agent wades, in metres (default none: no limit); ignored when
+    /// `classes` is set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_water_depth: Option<f32>,
     /// How far from its target a flow field reaches, in metres.
     pub flow_radius: f32,
     /// Static-collider layers that are not walkable ground or obstacles (optional; empty by
@@ -210,6 +220,7 @@ impl Default for NavConfig {
             agent_height: 1.8,
             max_step: 0.4,
             max_slope_deg: 45.0,
+            max_water_depth: None,
             flow_radius: 48.0,
             ignore_layers: LayerSet::default(),
             max_path_requests_per_tick: default_max_path_requests(),
@@ -231,8 +242,9 @@ impl NavConfig {
     /// or more than 4194304, `y_min >= y_max`, the slope is outside `(0, 90)`, a layer name is
     /// empty, `max_path_requests_per_tick`, `max_group_plans_per_tick` or `group_window_sectors` is
     /// 0, `sector_cells` is outside `1..=256`, `chokepoint_width` is not a positive finite number,
-    /// `deficit_cost` is negative or not finite, or `classes` has more than 8 entries, an empty or
-    /// repeated name, or a class value out of range (paths `/classes/{i}/...`).
+    /// `deficit_cost` is negative or not finite, `max_water_depth` is set to a negative or
+    /// non-finite number, or `classes` has more than 8 entries, an empty or repeated name, or a class
+    /// value out of range (paths `/classes/{i}/...`).
     pub fn validate(&self) -> Result<(), Diagnostic> {
         let invalid = invalid_config;
         let legacy = self.classes.is_empty();
@@ -304,6 +316,13 @@ impl NavConfig {
                     self.max_slope_deg
                 ),
                 "use the steepest walkable angle in degrees, e.g. 45.0",
+            ));
+        }
+        if legacy && let Some(v) = refused_depth(self.max_water_depth) {
+            return Err(invalid(
+                "/max_water_depth",
+                format!("nav `max_water_depth` is {v}, not a finite number >= 0"),
+                WATER_HELP,
             ));
         }
         if let Some(i) = self.ignore_layers.iter().position(str::is_empty) {
@@ -406,6 +425,7 @@ impl NavConfig {
                 height: self.agent_height,
                 max_step: self.max_step,
                 max_slope_deg: self.max_slope_deg,
+                max_water_depth: self.max_water_depth,
             }]
         } else {
             self.classes.clone()
@@ -446,6 +466,13 @@ impl NavConfig {
     }
 }
 
+const WATER_HELP: &str = "use the deepest water the agent wades, in metres, or leave it out";
+
+/// A `max_water_depth` that is set and is not a finite number >= 0.
+fn refused_depth(depth: Option<f32>) -> Option<f32> {
+    depth.filter(|v| !v.is_finite() || *v < 0.0)
+}
+
 fn invalid_config(path: &str, what: String, help: &str) -> Diagnostic {
     Diagnostic::new(code::NAV_CONFIG_INVALID, what)
         .with_path(path)
@@ -484,6 +511,16 @@ fn check_agent(base: &str, class: &NavClass) -> Result<(), Diagnostic> {
                 class.name, class.max_slope_deg
             ),
             "use the steepest walkable angle in degrees, e.g. 45.0",
+        ));
+    }
+    if let Some(v) = refused_depth(class.max_water_depth) {
+        return Err(invalid_config(
+            &format!("{base}max_water_depth"),
+            format!(
+                "nav class `{}` `max_water_depth` is {v}, not a finite number >= 0",
+                class.name
+            ),
+            WATER_HELP,
         ));
     }
     Ok(())
@@ -894,12 +931,13 @@ fn eps(y: f32) -> f32 {
 }
 
 /// Samples the floors of the column centred on `(x, z)`, one list per class: the down-walk and the headroom
-/// ray are shared, the capsule overlap and the height derive are the class's own.
+/// ray are shared, the water limit, the capsule overlap and the height derive are the class's own.
 fn sample_column(
     physics: &PhysicsWorld,
     filter: &QueryFilter,
     config: &NavConfig,
     classes: &[NavClass],
+    water: Option<&TerrainWater>,
     x: f32,
     z: f32,
 ) -> Result<Vec<Vec<FloorSample>>, PhysicsError> {
@@ -931,7 +969,17 @@ fn sample_column(
             filter,
         )?;
         let headroom = up.first().map_or(f32::INFINITY, |h| h.distance);
+        // Only the terrain's own floors are under its water: a deck above it is another body.
+        let depth = water
+            .filter(|water| water.entity == hit.entity)
+            .map(|water| water.depth_at(x, z));
         for (class, floors) in classes.iter().zip(&mut out) {
+            if depth
+                .zip(class.max_water_depth)
+                .is_some_and(|(depth, limit)| depth > limit)
+            {
+                continue;
+            }
             let bottom = y + class.max_step;
             let top = (bottom + 2.0 * class.radius).max(y + class.height);
             let shape = Shape::Capsule {
@@ -956,11 +1004,13 @@ fn sample_column(
 }
 
 /// Samples every cell in `cells` in parallel, in cell order; one [`Presampled`] per class.
+#[allow(clippy::too_many_arguments)]
 fn presample(
     physics: &PhysicsWorld,
     filter: &QueryFilter,
     config: &NavConfig,
     classes: &[NavClass],
+    water: Option<&TerrainWater>,
     cells: &[[u32; 2]],
     min: [u32; 2],
     width: u32,
@@ -971,7 +1021,7 @@ fn presample(
             .map(|&[i, j]| {
                 let x = config.origin[0] + (i as f32 + 0.5) * config.cell_size;
                 let z = config.origin[1] + (j as f32 + 0.5) * config.cell_size;
-                sample_column(physics, filter, config, classes, x, z)
+                sample_column(physics, filter, config, classes, water, x, z)
             })
             .collect::<Result<Vec<_>, _>>()
     });
@@ -1110,8 +1160,10 @@ fn run(world: &mut World, primed: bool) {
     } else {
         world.resource::<PhysicsWorld>()
     };
+    let limited = nav.classes.iter().any(|c| c.max_water_depth.is_some());
+    let water = limited.then(|| TerrainWater::of(world)).flatten();
     let outcome = match physics {
-        Some(physics) => update(&mut nav, physics),
+        Some(physics) => update(&mut nav, physics, water.as_ref()),
         None => Ok(()),
     };
     let (unsnapped, unknown, unknown_blockers) =
@@ -1300,7 +1352,11 @@ fn build_links(
     (tables, unsnapped, unknown)
 }
 
-fn update(nav: &mut Nav, physics: &PhysicsWorld) -> Result<(), PhysicsError> {
+fn update(
+    nav: &mut Nav,
+    physics: &PhysicsWorld,
+    water: Option<&TerrainWater>,
+) -> Result<(), PhysicsError> {
     let mut statics: Vec<StaticBody> = physics.static_bodies().collect();
     statics.sort_by_key(|s| s.entity);
     let config = nav.config.clone();
@@ -1325,7 +1381,9 @@ fn update(nav: &mut Nav, physics: &PhysicsWorld) -> Result<(), PhysicsError> {
             nav.cells.push([i, j]);
         }
     }
-    let sources = presample(physics, &filter, &config, &classes, &nav.cells, min, width)?;
+    let sources = presample(
+        physics, &filter, &config, &classes, water, &nav.cells, min, width,
+    )?;
     if full {
         nav.grids = classes
             .iter()
@@ -4172,11 +4230,47 @@ pub(crate) fn debug_present(world: &World) -> Vec<&'static str> {
 
 #[cfg(test)]
 mod tests {
-    use super::{AvoidBody, Coarse, Mate, MateRole, NavConfig, pairs_from, responsibility};
+    use super::{
+        AvoidBody, Coarse, Mate, MateRole, NavClass, NavConfig, pairs_from, responsibility,
+    };
     use ludion_core::ids::EntityId;
     use ludion_nav::{
         Chokepoints, ColumnSource, FloorSample, GridParams, NavGrid, NavOverlay, NodeId,
     };
+
+    #[test]
+    fn a_water_limit_that_is_negative_or_not_finite_is_refused() {
+        let refused = |config: NavConfig| {
+            let diagnostic = config.validate().expect_err("refused");
+            assert_eq!(
+                diagnostic.code,
+                ludion_core::codes::code::NAV_CONFIG_INVALID
+            );
+            diagnostic.path.expect("a pointer")
+        };
+        for limit in [-0.1, f32::NAN, f32::INFINITY] {
+            let legacy = NavConfig {
+                max_water_depth: Some(limit),
+                ..NavConfig::default()
+            };
+            assert_eq!(refused(legacy), "/max_water_depth");
+            let class = NavClass {
+                name: "wader".into(),
+                max_water_depth: Some(limit),
+                ..NavClass::default()
+            };
+            let classed = NavConfig {
+                classes: vec![class],
+                ..NavConfig::default()
+            };
+            assert_eq!(refused(classed), "/classes/0/max_water_depth");
+        }
+        let dry = NavConfig {
+            max_water_depth: Some(0.0),
+            ..NavConfig::default()
+        };
+        assert!(dry.validate().is_ok());
+    }
 
     /// Open ground with two walls, each crossed by one corridor.
     struct TwoCorridors;

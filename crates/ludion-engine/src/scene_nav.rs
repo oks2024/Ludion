@@ -128,7 +128,13 @@ fn class_diagnostics(value: &Value, diagnostics: &mut Vec<Diagnostic>) {
             ok = false;
         }
         if ok && let Err(error) = serde_json::from_value::<NavClass>(item.clone()) {
-            let help = format!("a class sets all of {}", NAV_CLASS_KEY_ORDER.join(", "));
+            let (optional, required) = NAV_CLASS_KEY_ORDER
+                .split_last()
+                .expect("the key list is not empty");
+            let help = format!(
+                "a class sets all of {}; {optional} is optional",
+                required.join(", ")
+            );
             diagnostics.push(invalid(
                 &path,
                 format!("nav class {index} is invalid: {error}"),

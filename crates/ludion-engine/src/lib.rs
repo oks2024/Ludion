@@ -445,7 +445,7 @@ pub use sweep::{
     render_sweep_sheet,
 };
 pub use target_assist::target_assist_step;
-pub use terrain::terrain_cache_dir;
+pub use terrain::{terrain_cache_dir, water_depth_at};
 pub use tick_observer::TickObserver;
 pub use trace::{
     AiStatesRecord, AiTransitionRecord, ForgetTraceRecord, GroundRecord, LaneRecord, MotorRecord,

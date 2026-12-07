@@ -17,7 +17,9 @@ owner; not restated here); the CLI verb is `ludion devdocs ludion-cli-verbs`; si
 - `src/lib.rs` — `parse` (shape, then enum-value hints, then validate), `emit`, `schema`, `check`.
 - `src/bake.rs`, `noise.rs`, `mask.rs`, `path.rs` — evaluate `heights` into a `HeightGrid`.
 - `src/layers.rs` — `LayerWeights`, `bake_layers`, `SurfaceCells`, `surface_cells`; `src/far.rs` —
-  `FarGrid`, `bake_far`.
+  `FarGrid`, `bake_far`; `src/water.rs` — `water_depths`, a depth per grid point from the paths'
+  `water`. It is derived at load, in neither the cache entry nor the key; physics carries it as
+  `TerrainGrid::water`.
 - `src/grid.rs` — `HeightGrid`; `src/cache.rs` — `bake_cached`, `Baked` (`grid`, `weights`, `far`,
   `key`, `hit`), `key`, `DIR`, `BAKE_VERSION`.
 

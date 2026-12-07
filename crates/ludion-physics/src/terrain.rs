@@ -80,6 +80,9 @@ pub struct TerrainGrid {
     /// tags no surface. An index past `surfaces` leaves the cell to the entity's `SurfaceTag`, then
     /// the scene's `default_surface`. Behind an `Arc`: the write compares it every tick.
     pub cells: Option<Arc<CellSurfaces>>,
+    /// The water depth in metres at every point, in the layout of `heights`; `None` for a dry
+    /// terrain. Derived from what the grid was baked from, so `hash` does not cover it.
+    pub water: Option<Vec<f32>>,
 }
 
 impl TerrainGrid {
@@ -87,6 +90,49 @@ impl TerrainGrid {
     pub(crate) fn extent(&self) -> [f32; 2] {
         self.size
             .map(|points| points.saturating_sub(1) as f32 * self.spacing)
+    }
+
+    /// The water depth at local `(x, z)`, interpolated over the triangle the collider uses; 0 on a
+    /// dry terrain and outside the extent.
+    ///
+    /// # Example
+    /// ```
+    /// use ludion_physics::TerrainGrid;
+    ///
+    /// let grid = TerrainGrid {
+    ///     size: [2, 2],
+    ///     spacing: 2.0,
+    ///     heights: vec![0.0; 4].into(),
+    ///     water: Some(vec![1.0, 0.0, 1.0, 0.0]),
+    ///     ..TerrainGrid::default()
+    /// };
+    /// assert_eq!(grid.water_depth(0.0, 0.0), 0.5);
+    /// assert_eq!(grid.water_depth(5.0, 0.0), 0.0);
+    /// ```
+    pub fn water_depth(&self, x: f32, z: f32) -> f32 {
+        let Some(water) = &self.water else {
+            return 0.0;
+        };
+        let [ex, ez] = self.extent();
+        let u = (x + ex / 2.0) / self.spacing;
+        let v = (z + ez / 2.0) / self.spacing;
+        let [nx, nz] = self.size.map(|points| points.saturating_sub(1) as f32);
+        if !(0.0..=nx).contains(&u) || !(0.0..=nz).contains(&v) {
+            return 0.0;
+        }
+        let [sx, sz] = self.size.map(|points| points as usize);
+        let ix = (u.floor() as usize).min(sx.saturating_sub(2));
+        let iz = (v.floor() as usize).min(sz.saturating_sub(2));
+        let (fx, fz) = (u - ix as f32, v - iz as f32);
+        let at = |ix: usize, iz: usize| water.get(iz * sx + ix).copied().unwrap_or(0.0);
+        let (d01, d10) = (at(ix + 1, iz), at(ix, iz + 1));
+        if fx + fz <= 1.0 {
+            let d00 = at(ix, iz);
+            d00 + fx * (d01 - d00) + fz * (d10 - d00)
+        } else {
+            let d11 = at(ix + 1, iz + 1);
+            d11 + (1.0 - fx) * (d10 - d11) + (1.0 - fz) * (d01 - d11)
+        }
     }
 }
 
@@ -107,6 +153,7 @@ pub type TerrainLoader = Box<dyn Fn(&str) -> Result<TerrainGrid, Diagnostic> + S
 ///         heights: vec![0.0; 6].into(),
 ///         hash: 7,
 ///         cells: None,
+///         water: None,
 ///     }),
 ///     other => Err(Diagnostic::new(
 ///         code::TERRAIN_UNAVAILABLE,
@@ -188,8 +235,16 @@ pub(crate) fn edge_walls(grid: &TerrainGrid) -> [ColliderBuilder; 4] {
 }
 
 impl PhysicsWorld {
-    /// The entity and document path of the terrain body.
-    pub(crate) fn terrain_source(&self) -> Option<(EntityId, &str)> {
+    /// The entity and document path of the terrain body, `None` without one.
+    ///
+    /// # Example
+    /// ```
+    /// use ludion_core::time::TickRate;
+    /// use ludion_physics::PhysicsWorld;
+    ///
+    /// assert!(PhysicsWorld::new(TickRate::DEFAULT).terrain_source().is_none());
+    /// ```
+    pub fn terrain_source(&self) -> Option<(EntityId, &str)> {
         self.table
             .iter()
             .find_map(|entry| match &entry.source.shape {
@@ -276,6 +331,7 @@ mod tests {
                 heights: (0..20).map(|i| (i % 5) as f32 * 0.5).collect(),
                 hash,
                 cells: None,
+                water: None,
             }),
             other => Err(Diagnostic::new(
                 code::TERRAIN_FILE,
@@ -448,6 +504,7 @@ mod tests {
                 heights: vec![0.0; 20].into(),
                 hash: 7,
                 cells: Some(Arc::clone(&shared)),
+                water: None,
             })
         })));
         let entity = spawn(

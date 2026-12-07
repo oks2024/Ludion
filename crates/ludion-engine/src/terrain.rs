@@ -12,11 +12,15 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use ludion_assets::AssetRoot;
+use ludion_components::Transform;
 use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
+use ludion_core::ids::EntityId;
 use ludion_ecs::World;
 use ludion_physics::{CellSurfaces, Terrain, TerrainGrid, TerrainGrids};
 use ludion_terrain::{FarGrid, HeightGrid, LayerWeights, TerrainDocument};
+
+use crate::ground_marker_clip::physics_of;
 
 /// One terrain document and everything baked from it.
 pub(crate) struct LoadedTerrain {
@@ -199,7 +203,51 @@ fn physics_grid(terrain: &LoadedTerrain) -> TerrainGrid {
         heights: terrain.grid.shared_heights(),
         hash: terrain.key,
         cells,
+        water: ludion_terrain::water_depths(&terrain.document, &terrain.grid),
     }
+}
+
+/// The water of a world's built terrain, as a view that answers in world coordinates.
+pub(crate) struct TerrainWater {
+    /// The terrain's entity.
+    pub(crate) entity: EntityId,
+    grid: Arc<TerrainGrid>,
+    /// The terrain's translation, x and z.
+    origin: [f32; 2],
+}
+
+impl TerrainWater {
+    /// `None` without a built terrain body, a loaded grid, or any water.
+    pub(crate) fn of(world: &World) -> Option<Self> {
+        let (entity, source) = physics_of(world)?.terrain_source()?;
+        let grid = world.resource::<TerrainGrids>()?.loaded(source)?;
+        grid.water.as_ref()?;
+        let [x, _, z] = world.get::<Transform>(entity).ok()??.translation;
+        Some(Self {
+            entity,
+            grid: Arc::clone(grid),
+            origin: [x, z],
+        })
+    }
+
+    /// The water depth at world `(x, z)`.
+    pub(crate) fn depth_at(&self, x: f32, z: f32) -> f32 {
+        self.grid
+            .water_depth(x - self.origin[0], z - self.origin[1])
+    }
+}
+
+/// The depth of the terrain's water at world `(x, z)` in metres: `level - ground` within
+/// `width / 2 + bank` of a path with `water`, over the deepest such path. 0 on dry ground, off the
+/// terrain and in a world without a built terrain. Each call looks the terrain up once.
+///
+/// # Example
+/// ```
+/// let world = ludion_ecs::World::new();
+/// assert_eq!(ludion_engine::water_depth_at(&world, 3.0, -2.0), 0.0);
+/// ```
+pub fn water_depth_at(world: &World, x: f32, z: f32) -> f32 {
+    TerrainWater::of(world).map_or(0.0, |water| water.depth_at(x, z))
 }
 
 /// `fault` as the load reports it: always `L1781`, the shape physics passes through unchanged.
