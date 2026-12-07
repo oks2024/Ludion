@@ -453,6 +453,7 @@ fn ring_bounds(
         let local = -half + (point as i32 - offset[axis] as i32) as f32 * draw.spacing();
         ((local + far_half) / far.spacing()).clamp(0.0, (far.size()[axis] - 1) as f32)
     };
+    // Floor and ceil widen the span to whole far cells around the node, so the bounds are conservative.
     let low = [0, 1].map(|axis| far_point(first[axis], axis).floor() as u32);
     let high = [0, 1].map(|axis| far_point(last[axis], axis).ceil() as u32);
     for z in low[1]..=high[1] {

@@ -1514,3 +1514,47 @@ fn terrain_far_design_case_counts() {
         assert!(patches < 2000, "{name}: {patches}");
     }
 }
+
+#[test]
+fn terrain_surface_height_is_the_nearest_level() {
+    let origin = Vec3::new(7.0, 3.0, -5.0);
+    let size = [21, 13];
+    let draw = draw_of(&grid(size, 0.75), origin);
+    for node_z in (0..size[1] - 1).step_by(PATCH_QUADS as usize) {
+        for node_x in (0..size[0] - 1).step_by(PATCH_QUADS as usize) {
+            let patch = TerrainPatchRaw {
+                cell: [node_x, node_z, 0, 0],
+                morph: [0.0; 4],
+                drop: [0.0; 4],
+            };
+            for vi in 0..N * N {
+                let v = vertex(&draw, &patch, Vec3::ZERO, vi);
+                let h = draw
+                    .surface_height(v.x, v.z)
+                    .expect("a vertex is on the ground");
+                assert!((h - v.y).abs() <= 1e-4, "{v}: {h}");
+            }
+        }
+    }
+    assert_eq!(draw.surface_height(origin.x + 7.6, origin.z), None);
+    assert_eq!(draw.surface_height(origin.x, origin.z - 4.6), None);
+}
+
+#[test]
+fn terrain_surface_height_splits_on_the_collider_diagonal() {
+    let draw = TerrainDraw::new(
+        [2, 2],
+        2.0,
+        Vec3::new(0.0, 10.0, 0.0),
+        vec![0.0, 1.0, 2.0, 7.0].into(),
+        vec![[0.0, 1.0, 0.0]; 4].into(),
+        [0.5; 3],
+        0.8,
+        1,
+    )
+    .expect("a valid terrain");
+    // (0.25, 0.25) of the cell: 0 + 0.25 * 1 + 0.25 * 2.
+    assert_eq!(draw.surface_height(-0.5, -0.5), Some(10.75));
+    // (0.75, 0.75): 7 + 0.25 * (2 - 7) + 0.25 * (1 - 7).
+    assert_eq!(draw.surface_height(0.5, 0.5), Some(14.25));
+}

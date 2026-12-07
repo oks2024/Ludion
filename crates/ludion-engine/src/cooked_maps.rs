@@ -7,7 +7,7 @@
 //! table's `max_texture_size`, so the lookup reads the PNG's bytes (to hash them), never decodes
 //! them, and finds the file with no index. A map that is missing, corrupt or unusable on this GPU
 //! loads from its PNG, and the load reports the fallbacks as one `L1271`. A decal's maps always read
-//! their PNG, because sync cooks only the maps mesh documents name.
+//! their PNG, because sync cooks only the maps mesh and terrain documents name.
 //!
 //! The axis is render-only: nothing here reaches the world, so `WorldHash`, replays and snapshots do
 //! not see it.
@@ -207,24 +207,51 @@ impl CookLookup {
             .or_else(|| self.under_root(rel).then_some(None))
     }
 
+    /// Whether sync cooks the map the terrain recipe at `recipe` (content-root-relative) names as
+    /// `reference`: one `[cook] roots` directory holds both, and the reference never climbs out of it,
+    /// even to come back. Terrain maps are cooked from roots only, never from `[[import]]` trees, and
+    /// uncapped.
+    pub(crate) fn covers_terrain_map(&self, recipe: &str, reference: &str) -> bool {
+        if !recipe.ends_with(".terrain.yaml") {
+            return false;
+        }
+        let recipe = self.project_relative(recipe);
+        self.roots.iter().any(|root| {
+            let Some(below) = below_root(&recipe, root) else {
+                return false;
+            };
+            let mut parts: Vec<&str> = below.split('/').collect();
+            parts.pop();
+            for part in reference.split(['/', '\\']) {
+                match part {
+                    "" | "." => {}
+                    ".." => {
+                        if parts.pop().is_none() {
+                            return false;
+                        }
+                    }
+                    name => parts.push(name),
+                }
+            }
+            !parts.is_empty() && parts.iter().all(|part| !part.starts_with('.'))
+        })
+    }
+
     /// `rel` folded against the content root gives the project-relative path, so this holds at any
-    /// content-root depth and for a content root below or above the root. No segment below the
-    /// root may start with `.`, as the sync's walk skips those.
-    fn under_root(&self, rel: &str) -> bool {
-        let path = if self.content_dir.is_empty() {
+    /// content-root depth and for a content root below or above the root.
+    fn project_relative(&self, rel: &str) -> String {
+        if self.content_dir.is_empty() {
             ludion_core::paths::normalize(rel)
         } else {
             ludion_core::paths::normalize(&format!("{}/{rel}", self.content_dir))
-        };
-        self.roots.iter().any(|root| {
-            path.get(..root.len())
-                .is_some_and(|head| head.eq_ignore_ascii_case(root))
-                && path[root.len()..].strip_prefix('/').is_some_and(|below| {
-                    below
-                        .split('/')
-                        .all(|part| !part.is_empty() && !part.starts_with('.'))
-                })
-        })
+        }
+    }
+
+    fn under_root(&self, rel: &str) -> bool {
+        let path = self.project_relative(rel);
+        self.roots
+            .iter()
+            .any(|root| below_root(&path, root).is_some())
     }
 
     /// Reads the cooked copy of the map whose PNG content hash is `png_hash`, in `role` under the
@@ -255,6 +282,22 @@ impl CookLookup {
         check_compressed(&image, role.space == ColorSpace::Srgb).map_err(CookMiss::Invalid)?;
         Ok(Arc::new(CookedMap { key, image }))
     }
+}
+
+/// The part of the project-relative `path` below `root`. No segment below the root may start with
+/// `.`, as the sync's walk skips those.
+fn below_root<'a>(path: &'a str, root: &str) -> Option<&'a str> {
+    if !path
+        .get(..root.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(root))
+    {
+        return None;
+    }
+    path[root.len()..].strip_prefix('/').filter(|below| {
+        below
+            .split('/')
+            .all(|part| !part.is_empty() && !part.starts_with('.'))
+    })
 }
 
 /// Whether `path` (relative or absolute, either separator) lies in a cooked store, a file that is
@@ -466,5 +509,17 @@ mod tests {
         assert!(warning.message.contains("and 3 more"));
         assert_eq!(warning.related.len(), 8);
         assert_eq!(warning.related[0].path.as_deref(), Some("a/0.png"));
+    }
+
+    #[test]
+    fn a_terrain_map_is_covered_only_inside_the_recipes_own_root() {
+        let cooks = with_roots("scenes", &["art", "scenes/ground"]);
+        let recipe = "ground/a.terrain.yaml";
+        assert!(cooks.covers_terrain_map(recipe, "maps/a.png"));
+        for outside in ["../a.png", "../ground/a.png", ".hidden/a.png"] {
+            assert!(!cooks.covers_terrain_map(recipe, outside), "{outside}");
+        }
+        assert!(!cooks.covers_terrain_map("a.terrain.yaml", "ground/a.png"));
+        assert!(!cooks.covers_terrain_map("ground/a.yaml", "a.png"));
     }
 }

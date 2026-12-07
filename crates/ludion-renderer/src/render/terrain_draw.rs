@@ -1,8 +1,9 @@
-//! Terrain in the `scene`, `prepass` and sun `shadow` passes: its pipelines, one frame's selection
+//! Terrain in the `scene`, `prepass`, `decal_receivers` and sun `shadow` passes: its pipelines, one frame's selection
 //! and upload, the draw, and the work counters the dumps carry. Kept beside `render.rs` rather than
 //! in it.
 
 use std::ops::Range;
+use std::sync::OnceLock;
 
 use bytemuck::Zeroable;
 use ludion_core::diagnostics::Diagnostic;
@@ -17,16 +18,54 @@ use crate::cull::Frustum;
 use crate::graph::pass;
 use crate::quality::MAX_SUN_CASCADES;
 use crate::scene::RenderScene;
-use crate::terrain::gpu::PATCH_ATTRIBUTES;
+use crate::terrain::gpu::{PATCH_ATTRIBUTES, TerrainBindGroups};
 use crate::terrain::tree::{MAX_LEVELS, TerrainPatchRaw, TerrainTree};
 use crate::terrain::{PATCH_QUADS, TerrainDraw};
 
 /// A terrain shader's far-ring twins, drawn instead of its pipelines when the terrain has a ring.
+/// Built on first use, so a game without a ring never compiles `vs_far` at boot. A shader reload
+/// builds a fresh set and [`prime`](TerrainFarPipelines::prime)s it, so a broken twin refuses the
+/// reload.
 pub(super) struct TerrainFarPipelines {
+    label: &'static str,
+    shader: wgpu::ShaderModule,
+    layout: wgpu::PipelineLayout,
+    build: fn(&wgpu::Device, &str, &wgpu::ShaderModule, &wgpu::PipelineLayout) -> FarTwins,
+    built: OnceLock<FarTwins>,
+}
+
+struct FarTwins {
     main: wgpu::RenderPipeline,
     /// The scene shader's alone, as is `capture`.
     medium: Option<wgpu::RenderPipeline>,
     capture: Option<wgpu::RenderPipeline>,
+}
+
+impl TerrainFarPipelines {
+    fn new(
+        label: &'static str,
+        shader: &wgpu::ShaderModule,
+        layout: &wgpu::PipelineLayout,
+        build: fn(&wgpu::Device, &str, &wgpu::ShaderModule, &wgpu::PipelineLayout) -> FarTwins,
+    ) -> Self {
+        TerrainFarPipelines {
+            label,
+            shader: shader.clone(),
+            layout: layout.clone(),
+            build,
+            built: OnceLock::new(),
+        }
+    }
+
+    /// Builds the twins now, so a reload's error scope covers them.
+    pub(super) fn prime(&self, device: &wgpu::Device) {
+        self.get(device);
+    }
+
+    fn get(&self, device: &wgpu::Device) -> &FarTwins {
+        self.built
+            .get_or_init(|| (self.build)(device, self.label, &self.shader, &self.layout))
+    }
 }
 
 /// Which of the camera's terrain pipelines a pass records.
@@ -36,51 +75,102 @@ pub(super) enum CameraTerrain {
     Scene,
     Medium,
     Capture,
+    /// The decal receiver-id redraw.
+    Receiver,
 }
 
 /// The vertex stages of the walkable patches and of the extended tree's.
 const VERTEX: &str = "vs_main";
 const FAR_VERTEX: &str = "vs_far";
 
-/// The scene pipeline with its medium-mask and probe-capture twins, and the three again for a far
-/// ring. The medium twin writes nothing to `scene_medium`, whose white clear is the whole medium.
-pub(super) fn terrain_pipelines(
+fn color_target(
+    format: wgpu::TextureFormat,
+    write_mask: wgpu::ColorWrites,
+) -> Option<wgpu::ColorTargetState> {
+    Some(wgpu::ColorTargetState {
+        format,
+        blend: None,
+        write_mask,
+    })
+}
+
+/// The scene pass's three targets.
+fn scene_targets() -> [Option<wgpu::ColorTargetState>; 3] {
+    [HDR_FORMAT, HDR_FORMAT, OUTPUT_FORMAT]
+        .map(|format| color_target(format, wgpu::ColorWrites::ALL))
+}
+
+/// The scene targets and `scene_medium`, which the ground writes nothing to: its white clear is the
+/// whole medium.
+fn medium_targets() -> Vec<Option<wgpu::ColorTargetState>> {
+    let mut targets = scene_targets().to_vec();
+    targets.push(color_target(
+        wgpu::TextureFormat::R8Unorm,
+        wgpu::ColorWrites::empty(),
+    ));
+    targets
+}
+
+fn capture_targets() -> [Option<wgpu::ColorTargetState>; 4] {
+    [HDR_FORMAT, HDR_FORMAT, OUTPUT_FORMAT, HDR_FORMAT]
+        .map(|format| color_target(format, wgpu::ColorWrites::ALL))
+}
+
+fn prepass_targets() -> [Option<wgpu::ColorTargetState>; 1] {
+    [color_target(HDR_FORMAT, wgpu::ColorWrites::ALL)]
+}
+
+fn far_scene_twins(
     device: &wgpu::Device,
     label: &str,
+    shader: &wgpu::ShaderModule,
+    layout: &wgpu::PipelineLayout,
+) -> FarTwins {
+    let color = |entry, targets: &[Option<wgpu::ColorTargetState>]| {
+        build_color(device, label, shader, layout, [FAR_VERTEX, entry], targets)
+    };
+    FarTwins {
+        main: color("fs_far", &scene_targets()),
+        medium: Some(color("fs_far", &medium_targets())),
+        capture: Some(color("fs_far_capture", &capture_targets())),
+    }
+}
+
+fn far_prepass_twins(
+    device: &wgpu::Device,
+    label: &str,
+    shader: &wgpu::ShaderModule,
+    layout: &wgpu::PipelineLayout,
+) -> FarTwins {
+    let entries = [FAR_VERTEX, "fs_far"];
+    FarTwins {
+        main: build_color(device, label, shader, layout, entries, &prepass_targets()),
+        medium: None,
+        capture: None,
+    }
+}
+
+/// The scene pipeline with its medium-mask and probe-capture twins, and the far ring's three.
+pub(super) fn terrain_pipelines(
+    device: &wgpu::Device,
+    label: &'static str,
     src: &str,
     layout: &wgpu::PipelineLayout,
 ) -> ShaderPipelines {
     let shader = module(device, label, src);
-    let target = |format, write_mask| {
-        Some(wgpu::ColorTargetState {
-            format,
-            blend: None,
-            write_mask,
-        })
+    let color = |entry, targets: &[Option<wgpu::ColorTargetState>]| {
+        build_color(device, label, &shader, layout, [VERTEX, entry], targets)
     };
-    let scene = [HDR_FORMAT, HDR_FORMAT, OUTPUT_FORMAT]
-        .map(|format| target(format, wgpu::ColorWrites::ALL));
-    let mut medium = scene.to_vec();
-    medium.push(target(
-        wgpu::TextureFormat::R8Unorm,
-        wgpu::ColorWrites::empty(),
-    ));
-    let color = |entries: [&str; 2], targets: &[Option<wgpu::ColorTargetState>]| {
-        build_color(device, label, &shader, layout, entries, targets)
-    };
-    let far_medium = color([FAR_VERTEX, "fs_far"], &medium);
-    let medium = color([VERTEX, "fs_main"], &medium);
-    let capture = [HDR_FORMAT, HDR_FORMAT, OUTPUT_FORMAT, HDR_FORMAT]
-        .map(|format| target(format, wgpu::ColorWrites::ALL));
-    let far = TerrainFarPipelines {
-        main: color([FAR_VERTEX, "fs_far"], &scene),
-        medium: Some(far_medium),
-        capture: Some(color([FAR_VERTEX, "fs_far_capture"], &capture)),
-    };
-    let capture = color([VERTEX, "fs_capture"], &capture);
+    let medium = color("fs_main", &medium_targets());
+    let capture = color("fs_capture", &capture_targets());
     ShaderPipelines {
-        main: color([VERTEX, "fs_main"], &scene),
-        terrain_far: Some(far),
+        main: color("fs_main", &scene_targets()),
+        terrain_far: Some(TerrainFarPipelines::new(
+            label,
+            &shader,
+            layout,
+            far_scene_twins,
+        )),
         // The mesh variants do not apply to the ground; every slot is the one twin.
         medium: Some(std::array::from_fn(|_| medium.clone())),
         variants: None,
@@ -100,24 +190,93 @@ pub(super) fn terrain_pipelines(
 
 pub(super) fn build_terrain_prepass_pipeline(
     device: &wgpu::Device,
-    label: &str,
+    label: &'static str,
     src: &str,
     layout: &wgpu::PipelineLayout,
 ) -> ShaderPipelines {
     let shader = module(device, label, src);
-    let normals = [Some(wgpu::ColorTargetState {
-        format: HDR_FORMAT,
-        blend: None,
-        write_mask: wgpu::ColorWrites::ALL,
-    })];
-    let color = |entries| build_color(device, label, &shader, layout, entries, &normals);
+    let entries = [VERTEX, "fs_main"];
     ShaderPipelines {
-        main: color([VERTEX, "fs_main"]),
-        terrain_far: Some(TerrainFarPipelines {
-            main: color([FAR_VERTEX, "fs_far"]),
-            medium: None,
-            capture: None,
-        }),
+        main: build_color(device, label, &shader, layout, entries, &prepass_targets()),
+        terrain_far: Some(TerrainFarPipelines::new(
+            label,
+            &shader,
+            layout,
+            far_prepass_twins,
+        )),
+        medium: None,
+        variants: None,
+        viewmodel: None,
+        cascade_view: None,
+        split: None,
+        soft_shadow: None,
+        capture: None,
+        decal: None,
+        lit: None,
+        hdr: None,
+        transparent_depth: None,
+        transparent_medium: None,
+        particle: None,
+    }
+}
+
+fn receiver_pipeline(
+    device: &wgpu::Device,
+    label: &str,
+    shader: &wgpu::ShaderModule,
+    layout: &wgpu::PipelineLayout,
+    vertex_entry: &str,
+) -> wgpu::RenderPipeline {
+    let targets = [color_target(
+        wgpu::TextureFormat::R32Float,
+        wgpu::ColorWrites::ALL,
+    )];
+    let fragment = wgpu::FragmentState {
+        module: shader,
+        entry_point: Some("fs_main"),
+        targets: &targets,
+        compilation_options: wgpu::PipelineCompilationOptions::default(),
+    };
+    // No depth attachment: the fragment tests `scene_depth` itself.
+    build(
+        device,
+        label,
+        shader,
+        layout,
+        vertex_entry,
+        Some(fragment),
+        None,
+    )
+}
+
+fn far_receiver_twins(
+    device: &wgpu::Device,
+    label: &str,
+    shader: &wgpu::ShaderModule,
+    layout: &wgpu::PipelineLayout,
+) -> FarTwins {
+    FarTwins {
+        main: receiver_pipeline(device, label, shader, layout, FAR_VERTEX),
+        medium: None,
+        capture: None,
+    }
+}
+
+pub(super) fn build_terrain_receiver_pipeline(
+    device: &wgpu::Device,
+    label: &'static str,
+    src: &str,
+    layout: &wgpu::PipelineLayout,
+) -> ShaderPipelines {
+    let shader = module(device, label, src);
+    ShaderPipelines {
+        main: receiver_pipeline(device, label, &shader, layout, VERTEX),
+        terrain_far: Some(TerrainFarPipelines::new(
+            label,
+            &shader,
+            layout,
+            far_receiver_twins,
+        )),
         medium: None,
         variants: None,
         viewmodel: None,
@@ -142,7 +301,7 @@ pub(super) fn build_terrain_shadow_pipeline(
     layout: &wgpu::PipelineLayout,
 ) -> wgpu::RenderPipeline {
     let shader = module(device, label, src);
-    let depth = shadow_depth_state();
+    let depth = Some(shadow_depth_state());
     build(device, label, &shader, layout, VERTEX, None, depth)
 }
 
@@ -160,7 +319,7 @@ fn build_color(
         targets,
         compilation_options: wgpu::PipelineCompilationOptions::default(),
     };
-    let depth = depth_state(true, wgpu::CompareFunction::Less);
+    let depth = Some(depth_state(true, wgpu::CompareFunction::Less));
     build(
         device,
         label,
@@ -179,7 +338,7 @@ fn build(
     layout: &wgpu::PipelineLayout,
     vertex_entry: &str,
     fragment: Option<wgpu::FragmentState<'_>>,
-    depth: wgpu::DepthStencilState,
+    depth: Option<wgpu::DepthStencilState>,
 ) -> wgpu::RenderPipeline {
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(label),
@@ -196,7 +355,7 @@ fn build(
         },
         fragment,
         primitive: mesh_primitive(MeshVariant::PLAIN),
-        depth_stencil: Some(depth),
+        depth_stencil: depth,
         multisample: wgpu::MultisampleState::default(),
         multiview_mask: None,
         cache: None,
@@ -300,7 +459,7 @@ pub(super) fn terrain_counts_into(
 
 /// One frame's terrain, ready to record.
 pub(super) struct TerrainFrame {
-    bind_group: wgpu::BindGroup,
+    bind_groups: TerrainBindGroups,
     instances: wgpu::Buffer,
     indices: wgpu::Buffer,
     index_count: u32,
@@ -333,19 +492,39 @@ impl TerrainFrame {
         self.far.is_some()
     }
 
-    /// Draws `patches` of the instance buffer, nothing for an empty range. Groups 0 to 3 are the
-    /// caller's.
+    /// Draws `patches` of the instance buffer through a camera pipeline, nothing for an empty range.
+    /// Groups 0 to 3 are the caller's.
     pub(super) fn draw(
         &self,
         rp: &mut wgpu::RenderPass<'_>,
         pipeline: &wgpu::RenderPipeline,
         patches: Range<u32>,
     ) {
+        self.draw_with(rp, pipeline, &self.bind_groups.camera, patches);
+    }
+
+    /// [`draw`](TerrainFrame::draw) for the casters' pipeline.
+    pub(super) fn draw_casters(
+        &self,
+        rp: &mut wgpu::RenderPass<'_>,
+        pipeline: &wgpu::RenderPipeline,
+        patches: Range<u32>,
+    ) {
+        self.draw_with(rp, pipeline, &self.bind_groups.shadow, patches);
+    }
+
+    fn draw_with(
+        &self,
+        rp: &mut wgpu::RenderPass<'_>,
+        pipeline: &wgpu::RenderPipeline,
+        bind_group: &wgpu::BindGroup,
+        patches: Range<u32>,
+    ) {
         if patches.is_empty() {
             return;
         }
         rp.set_pipeline(pipeline);
-        rp.set_bind_group(MATERIAL_GROUP, &self.bind_group, &[]);
+        rp.set_bind_group(MATERIAL_GROUP, bind_group, &[]);
         rp.set_vertex_buffer(0, self.instances.slice(..));
         rp.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint16);
         rp.draw_indexed(0..self.index_count, 0, patches);
@@ -370,11 +549,14 @@ impl Renderer {
     ) -> &wgpu::RenderPipeline {
         let id = match kind {
             CameraTerrain::Prepass => ShaderId::TerrainPrepass,
+            CameraTerrain::Receiver => ShaderId::TerrainReceiver,
             _ => ShaderId::Terrain,
         };
         if !frame.has_far() {
             return match kind {
-                CameraTerrain::Prepass | CameraTerrain::Scene => self.pipeline(id),
+                CameraTerrain::Prepass | CameraTerrain::Scene | CameraTerrain::Receiver => {
+                    self.pipeline(id)
+                }
                 CameraTerrain::Medium => self.medium_pipeline(id, MeshVariant::PLAIN),
                 CameraTerrain::Capture => self.capture_pipeline(id, MeshVariant::PLAIN),
             };
@@ -382,10 +564,11 @@ impl Renderer {
         let far = self.pipelines[id as usize]
             .terrain_far
             .as_ref()
-            .expect("a terrain shader has far twins");
+            .expect("a terrain shader has far twins")
+            .get(self.gpu.device());
         let twin = "the terrain scene shader has every far twin";
         match kind {
-            CameraTerrain::Prepass | CameraTerrain::Scene => &far.main,
+            CameraTerrain::Prepass | CameraTerrain::Scene | CameraTerrain::Receiver => &far.main,
             CameraTerrain::Medium => far.medium.as_ref().expect(twin),
             CameraTerrain::Capture => far.capture.as_ref().expect(twin),
         }
@@ -452,16 +635,16 @@ impl Renderer {
             )
         };
         terrain.scratch = patches;
-        let bind_group = terrain
-            .bind_group(
+        let bind_groups = terrain
+            .bind_groups(
                 device,
-                self.layouts.get(LayoutId::Terrain),
+                [LayoutId::Terrain, LayoutId::TerrainShadow].map(|id| self.layouts.get(id)),
                 &self.linear_sampler,
                 &self.material_sampler_repeat,
             )
             .expect(held);
         Ok(Some(TerrainFrame {
-            bind_group,
+            bind_groups,
             instances,
             indices: terrain.index_buffer().clone(),
             index_count: terrain.index_count(),

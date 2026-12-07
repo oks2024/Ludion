@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use crossbeam_channel::{bounded, unbounded};
 use ludion_assets::cooked::{ColorSpace, CookSettings, CookTarget, cook_key, cooked_file_name};
+use ludion_assets::terrain_surface::pack_surface;
 use ludion_engine::live::{StampedCommand, run_live, shutdown_channel};
 use ludion_engine::{Egress, EgressChannels, Engine, TextureSource};
 use ludion_protocol::command::{
@@ -16,7 +17,7 @@ use ludion_protocol::command::{
 use ludion_protocol::event::{Event, LogEvent};
 use ludion_protocol::frame::FrameFormat;
 use ludion_protocol::{Channel, Command};
-use ludion_renderer::Renderer;
+use ludion_renderer::{MapImage, Renderer, TerrainLayerMaps};
 
 const MESH: &str = "assets/kit/k/meshes/m.mesh.yaml";
 const BASE: &str = "assets/kit/k/textures/b.png";
@@ -112,20 +113,29 @@ fn cook_map(
     alpha_cutoff: Option<f32>,
 ) {
     let source = ludion_assets::load_png(ludion_assets::AssetRoot::content(dir), png).unwrap();
+    cook_image(dir, &source, target, space, alpha_cutoff);
+}
+
+/// [`cook_map`] for pixels already in hand; returns the store file.
+fn cook_image(
+    dir: &Path,
+    source: &ludion_assets::Image,
+    target: CookTarget,
+    space: ColorSpace,
+    alpha_cutoff: Option<f32>,
+) -> PathBuf {
     let settings = CookSettings {
         target,
         color_space: space,
         max_texture_size: None,
         alpha_cutoff,
     };
-    let cooked = ludion_cook::cook(&source, &settings).unwrap();
+    let cooked = ludion_cook::cook(source, &settings).unwrap();
     let store = dir.join(".ludion/cooked").join(target.name());
     std::fs::create_dir_all(&store).unwrap();
-    std::fs::write(
-        store.join(cooked_file_name(cook_key(source.hash, &settings))),
-        ludion_cook::write_ktx2(&cooked),
-    )
-    .unwrap();
+    let file = store.join(cooked_file_name(cook_key(source.hash, &settings)));
+    std::fs::write(&file, ludion_cook::write_ktx2(&cooked)).unwrap();
+    file
 }
 
 /// This machine's cook target, or `None` (after a skip line) when it has no adapter or no format.
@@ -395,5 +405,142 @@ fn needs_gpu_a_scene_load_retries_a_cook_fallback() {
     let second = l1271(&rounds[1]);
     assert_eq!(second.len(), 1, "{:?}", rounds[1]);
     assert_eq!(second[0].diagnostic.as_ref().unwrap().related.len(), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+const TERRAIN_SCENE: &str = "\
+format: 1
+physics:
+  space: free
+entities:
+  - components:
+      Transform:
+        translation:
+          - 0.0
+          - 4.0
+          - 6.0
+      Camera:
+        near: 0.1
+        far: 100.0
+  - name: ground
+    components:
+      Transform: {}
+      Terrain:
+        source: ground/ground.terrain.yaml
+";
+
+const TERRAIN: &str = "\
+format: 1
+kind: terrain
+size:
+  - 9
+  - 9
+spacing: 1.0
+layers:
+  - name: grass
+    material:
+      base_color_texture:
+        path: maps/a.png
+      normal_texture:
+        path: maps/n.png
+      metallic_roughness_texture:
+        path: maps/mr.png
+  - name: rock
+    material:
+      base_color_texture:
+        path: maps/b.png
+";
+
+/// A scratch project whose `[cook]` root holds a two-layer terrain, fully cooked; returns it with the
+/// store file of the second layer's albedo.
+fn cooked_terrain(tag: &str, target: CookTarget) -> (PathBuf, PathBuf) {
+    let dir = std::env::temp_dir().join(format!(
+        "ludion-cooked-terrain-{tag}-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    let maps = dir.join("ground/maps");
+    std::fs::create_dir_all(&maps).unwrap();
+    std::fs::write(
+        dir.join("ludion.toml"),
+        "name = \"fixture\"\ndefault_scene = \"scenes/main.yaml\"\n\n[cook]\nroots = [\"ground\"]\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("ground/ground.terrain.yaml"), TERRAIN).unwrap();
+    for (name, seed) in [("a", 20), ("b", 60), ("n", 100), ("mr", 140)] {
+        std::fs::write(maps.join(format!("{name}.png")), png(seed, name == "n")).unwrap();
+    }
+    let load = |name: &str| {
+        ludion_assets::load_png(ludion_assets::AssetRoot::content(&maps), name).unwrap()
+    };
+    cook_image(&dir, &load("a.png"), target, ColorSpace::Srgb, None);
+    let second = cook_image(&dir, &load("b.png"), target, ColorSpace::Srgb, None);
+    let surface = pack_surface(Some(&load("n.png")), Some(&load("mr.png")), None)
+        .unwrap()
+        .expect("two maps are present");
+    cook_image(&dir, &surface, target, ColorSpace::Linear, None);
+    (dir, second)
+}
+
+fn terrain_engine(dir: &Path) -> Engine {
+    let mut engine = Engine::builder().project_root(dir).build().expect("builds");
+    engine
+        .load_inline_scene(TERRAIN_SCENE)
+        .expect("the scene loads");
+    engine.set_textures(TextureSource::Cooked);
+    engine
+}
+
+fn terrain_maps(engine: &mut Engine) -> Vec<TerrainLayerMaps> {
+    let (scene, _) = engine.extract_present_scene().expect("the frame draws");
+    scene
+        .terrain
+        .expect("the ground draws")
+        .layer_maps()
+        .to_vec()
+}
+
+#[test]
+fn needs_gpu_a_cooked_terrain_reads_both_arrays_from_the_store() {
+    let Some(target) = target_or_skip("a_cooked_terrain_reads_both_arrays") else {
+        return;
+    };
+    let (dir, _) = cooked_terrain("full", target);
+    let maps = terrain_maps(&mut terrain_engine(&dir));
+    assert_eq!(maps.len(), 2);
+    for map in [&maps[0].albedo, &maps[0].surface, &maps[1].albedo] {
+        assert!(matches!(map, Some(MapImage::Cooked(_))), "{map:?}");
+    }
+    assert!(maps[1].surface.is_none());
+    let rounds = live_logs(terrain_engine(&dir), 1);
+    assert!(l1271(&rounds[0]).is_empty(), "{:?}", rounds[0]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn needs_gpu_a_partial_terrain_cook_falls_back_per_array() {
+    let Some(target) = target_or_skip("a_partial_terrain_cook_falls_back_per_array") else {
+        return;
+    };
+    let (dir, second) = cooked_terrain("partial", target);
+    std::fs::remove_file(second).unwrap();
+    let maps = terrain_maps(&mut terrain_engine(&dir));
+    for map in [&maps[0].albedo, &maps[1].albedo] {
+        assert!(matches!(map, Some(MapImage::Source(_))), "{map:?}");
+    }
+    assert!(
+        matches!(maps[0].surface, Some(MapImage::Cooked(_))),
+        "{:?}",
+        maps[0].surface
+    );
+    let rounds = live_logs(terrain_engine(&dir), 1);
+    let warnings = l1271(&rounds[0]);
+    assert_eq!(warnings.len(), 1, "{:?}", rounds[0]);
+    let related = &warnings[0].diagnostic.as_ref().unwrap().related;
+    assert_eq!(related.len(), 1, "{related:?}");
+    assert_eq!(
+        related[0].path.as_deref(),
+        Some("ground/ground.terrain.yaml#/layers/1/material/base_color_texture")
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }

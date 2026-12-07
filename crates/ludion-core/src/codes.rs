@@ -2530,6 +2530,9 @@ pub mod code {
     /// `ludion-renderer`'s `TerrainDrawError` (`code()`) and by its frame preparation, and by
     /// `ludion sync` when a layer's normal, metallic-roughness and occlusion maps differ in size.
     pub const TERRAIN_LAYER_MAPS: DiagnosticCode = DiagnosticCode::new("L1850");
+    /// `L1851` — warning: a `Terrain` whose document the simulation has not loaded draws nothing. It
+    /// was added or re-pointed after the scene loaded, and a tick has passed without a load.
+    pub const TERRAIN_NOT_LOADED: DiagnosticCode = DiagnosticCode::new("L1851");
 
     /// `L4400` — warning: a formation has more members than slots; the members past the slot count
     /// stand where they are with status `unassigned`.
@@ -15344,6 +15347,20 @@ Fix: resize every layer map to one size, e.g. 1024 x 1024, and load every layer 
 on one texture axis: all source images, or all cooked in one format this GPU samples.",
     },
     CodeEntry {
+        code: code::TERRAIN_NOT_LOADED,
+        severity: Severity::Warning,
+        title: "Terrain drawn from a document the simulation has not loaded",
+        explanation: "A `Terrain` draws the document the simulation loaded, and this one's `source` was added or
+re-pointed after the scene loaded, so nothing is drawn.
+
+The simulation loads it on its first physics write under a scene `physics:` block, or at the next
+scene load or restore, and it then draws on its own. The warning waits one tick, so it names only a
+document that a tick has passed over without loading.
+
+Fix: give the scene a `physics:` block, or name the document in the scene's `Terrain` before it
+loads.",
+    },
+    CodeEntry {
         code: code::TERRAIN_DUPLICATE,
         severity: Severity::Error,
         title: "more than one Terrain in a scene",
@@ -16088,6 +16105,7 @@ mod tests {
         code::TERRAIN_ENTITY,
         code::TERRAIN_UNAVAILABLE,
         code::TERRAIN_LAYER_MAPS,
+        code::TERRAIN_NOT_LOADED,
         code::FORMATION_UNASSIGNED,
         code::FORMATION_SETUP_INVALID,
         code::FORMATION_MEMBER_STRANDED,
@@ -16564,6 +16582,7 @@ mod tests {
             code::MELEE_SWEEP_FAILED,
             code::MELEE_SUBSTEP_CAP,
             code::MELEE_STEP_NOT_RUN,
+            code::TERRAIN_NOT_LOADED,
             code::FORMATION_STEP_NOT_RUN,
             code::FORMATION_UNASSIGNED,
             code::FORMATION_SETUP_INVALID,

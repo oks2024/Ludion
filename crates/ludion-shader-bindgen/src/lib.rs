@@ -112,6 +112,7 @@ pub const RENDERER_SHADERS: &[&str] = &[
     "ssr_trace.wgsl",
     "terrain.wgsl",
     "terrain_prepass.wgsl",
+    "terrain_receiver.wgsl",
     "terrain_shadow.wgsl",
     "text.wgsl",
     "threshold.wgsl",
@@ -498,9 +499,17 @@ pub const COMPOSITIONS: &[(&str, &[&str])] = &[
             "wet.wgsl",
             "blend_env.wgsl",
             "terrain.wgsl",
+            "terrain_far.wgsl",
         ],
     ),
-    ("terrain_prepass.wgsl", &["camera.wgsl", "terrain.wgsl"]),
+    (
+        "terrain_prepass.wgsl",
+        &["camera.wgsl", "terrain.wgsl", "terrain_far.wgsl"],
+    ),
+    (
+        "terrain_receiver.wgsl",
+        &["camera.wgsl", "terrain.wgsl", "terrain_far.wgsl"],
+    ),
     ("terrain_shadow.wgsl", &["skin.wgsl", "terrain.wgsl"]),
     (
         "upscale.wgsl",

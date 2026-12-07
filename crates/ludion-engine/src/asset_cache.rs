@@ -37,7 +37,10 @@
 //! cooked file's bytes differ between sRGB and linear, so one path can hold two entries, each
 //! either the cooked image or — with its reason recorded for the load's one `L1271` — the PNG's
 //! decode. Switching the setting drops every map and the meshes built from them. A decal's maps
-//! always read their PNG: sync cooks only what mesh documents name.
+//! always read their PNG: sync cooks only what mesh and terrain documents name.
+//!
+//! A terrain's layer maps are read privately into its one converted draw, never as mesh-map entries;
+//! a reload of any of them, or a cook setting change, drops that draw.
 //!
 //! After a world rebuild the first cached extract (or `render.bounds`) keeps only what the new world
 //! names ([`AssetCache::retain_referenced`]), re-hashes the files the kept entries were built from and
@@ -78,6 +81,8 @@ use crate::extract::{AtlasAsset, load_texture};
 use crate::extract_observer::ExtractObserver;
 use crate::load_observer::{LoadKind, LoadObserver, LoadPhase};
 use crate::prefab_clips::{PartRests, PrefabClipData};
+use crate::terrain::LoadedTerrain;
+use crate::terrain_draw::TerrainAsset;
 use crate::voxel_mesh::VoxelStaticGrid;
 use ludion_assets::cube::CubeLut;
 
@@ -115,6 +120,9 @@ enum AssetKind {
     Character,
     /// Keys the remembered failure of an assembly's body read; it never holds an entry.
     AssemblyBody,
+    /// The converted terrain's edges to its layer maps. [`AssetCache::terrain_draw`] builds it, from
+    /// the sim's load, so no loader here decodes it.
+    TerrainDraw,
     PrefabClips,
     Atlas,
     /// A `.cube` LUT a `PostProcess` names.
@@ -124,7 +132,9 @@ enum AssetKind {
 impl AssetKind {
     fn load_kind(self) -> LoadKind {
         match self {
-            AssetKind::Texture | AssetKind::MeshMap(_) => LoadKind::Texture,
+            AssetKind::Texture | AssetKind::MeshMap(_) | AssetKind::TerrainDraw => {
+                LoadKind::Texture
+            }
             AssetKind::Mesh => LoadKind::Mesh,
             AssetKind::Voxel => LoadKind::Voxel,
             AssetKind::VoxelGrid => LoadKind::VoxelGrid,
@@ -231,6 +241,7 @@ fn decode(
         }
         AssetKind::Mesh => unreachable!("a mesh is assembled against the cache's maps"),
         AssetKind::AssemblyBody => unreachable!("a body read decodes no entry"),
+        AssetKind::TerrainDraw => unreachable!("a terrain draw is built from the sim's load"),
         AssetKind::Voxel => {
             let mesh = crate::voxel_mesh::load(project_root, rel)?;
             let hash = mesh.hash;
@@ -331,6 +342,11 @@ pub(crate) struct AssetCache {
     /// the file on disk against to find the entries that went stale between two worlds.
     source_hashes: BTreeMap<String, u64>,
     voxelization: Option<(u64, Option<Arc<WorldVoxelGrid>>)>,
+    /// The scene's one terrain as converted for the renderer, under its bake key. Its heights come
+    /// from the sim's load; its only file edges are the layer maps.
+    terrain: Option<(u64, Arc<TerrainAsset>)>,
+    /// The source the sim held no load for, and the first tick that saw it so.
+    terrain_unloaded: Option<(String, u64)>,
     /// Whether a host is holding the voxelized baseline: a signature miss then serves the retained
     /// entry **without rewriting its key**, so the held grid stays the baseline however far the world
     /// moves from it. Host/session state a host sets per frame
@@ -385,11 +401,60 @@ impl AssetCache {
             dependents: BTreeMap::new(),
             source_hashes: BTreeMap::new(),
             voxelization: None,
+            terrain: None,
+            terrain_unloaded: None,
             gi_hold: false,
             gi_stale: false,
             observer: None,
             extract_observer: None,
         }
+    }
+
+    /// See [`SceneAssets::terrain_unloaded`](crate::extract::SceneAssets). A rewound `tick` starts
+    /// over.
+    pub(crate) fn terrain_unloaded(&mut self, source: &str, tick: u64) -> bool {
+        match &self.terrain_unloaded {
+            Some((held, first)) if held == source && *first <= tick => *first < tick,
+            _ => {
+                self.terrain_unloaded = Some((source.to_string(), tick));
+                false
+            }
+        }
+    }
+
+    /// Forgets the unloaded record.
+    pub(crate) fn terrain_found(&mut self) {
+        self.terrain_unloaded = None;
+    }
+
+    /// `loaded` as the renderer draws it, converted once per bake key and cook setting.
+    pub(crate) fn terrain_draw(
+        &mut self,
+        loaded: &LoadedTerrain,
+        source: &str,
+    ) -> Result<Arc<TerrainAsset>, Diagnostic> {
+        if let Some((key, asset)) = &self.terrain
+            && *key == loaded.key
+        {
+            return Ok(Arc::clone(asset));
+        }
+        self.drop_terrain();
+        let (asset, files) = crate::terrain_draw::build(loaded, source, self.cook.as_deref())?;
+        let asset = Arc::new(asset);
+        self.terrain = Some((loaded.key, Arc::clone(&asset)));
+        self.record_sources(AssetKind::TerrainDraw, &normalize_key(source), &files);
+        Ok(asset)
+    }
+
+    /// Forgets the converted terrain and its edges.
+    fn drop_terrain(&mut self) {
+        self.terrain = None;
+        for dependents in self.dependents.values_mut() {
+            dependents.retain(|(kind, _)| *kind != AssetKind::TerrainDraw);
+        }
+        self.dependents
+            .retain(|_, dependents| !dependents.is_empty());
+        self.prune_source_hashes();
     }
 
     /// Attaches (or detaches) the load observer.
@@ -404,7 +469,8 @@ impl AssetCache {
 
     /// Points mesh-map loading at a cooked store (`Some`) or back at the PNGs (`None`). A change
     /// drops every mesh map through its dependents, which drops the meshes built from them, so the
-    /// next prefetch or extract rebuilds them under the new setting; an equal setting is a no-op.
+    /// next prefetch or extract rebuilds them under the new setting, and drops the converted terrain;
+    /// an equal setting is a no-op.
     /// Returns whether it changed anything.
     pub(crate) fn set_cook(&mut self, cook: Option<Arc<CookLookup>>) -> bool {
         if self.cook == cook {
@@ -412,6 +478,7 @@ impl AssetCache {
         }
         self.forget_failures();
         self.cook = cook;
+        self.drop_terrain();
         let files: BTreeSet<String> = self
             .mesh_maps
             .keys()
@@ -1082,6 +1149,7 @@ impl AssetCache {
             AssetKind::Assembly => self.assemblies.contains_key(key),
             AssetKind::Character => self.characters.contains_key(key),
             AssetKind::AssemblyBody => false,
+            AssetKind::TerrainDraw => self.terrain.is_some(),
             AssetKind::PrefabClips => self.prefab_clips.contains_key(key),
             AssetKind::Atlas => self.atlases.contains_key(key),
             AssetKind::Lut => self.luts.contains_key(key),
@@ -1105,6 +1173,7 @@ impl AssetCache {
             AssetKind::Assembly => self.assemblies.remove(key).is_some(),
             AssetKind::Character => self.characters.remove(key).is_some(),
             AssetKind::AssemblyBody => false,
+            AssetKind::TerrainDraw => self.terrain.take().is_some(),
             AssetKind::PrefabClips => self.prefab_clips.remove(key).is_some(),
             AssetKind::Atlas => self.atlases.remove(key).is_some(),
             AssetKind::Lut => self.luts.remove(key).is_some(),
@@ -1189,6 +1258,7 @@ impl AssetCache {
         self.prefab_clips
             .retain(|key, _| refs.prefab_clips.contains(key));
         self.prefab_rests.clear();
+        self.terrain = None;
         self.meshes.retain(|key, _| meshes.contains(key));
         self.retain_edges();
 
@@ -1512,8 +1582,9 @@ impl AssetCache {
         let dependents = self.drop_dependents(key);
         let mut first_error = None;
         for (kind, entry) in &dependents {
-            // A mesh re-read above may already have brought a shared map back.
-            if self.holds(*kind, entry) {
+            // A mesh re-read above may already have brought a shared map back. A dropped terrain draw
+            // is rebuilt by the next extract.
+            if *kind == AssetKind::TerrainDraw || self.holds(*kind, entry) {
                 continue;
             }
             if let Err(diagnostics) = self.load_entry(project_root, *kind, entry) {
@@ -1647,6 +1718,87 @@ mod tests {
     use ludion_assets::cooked::CookTarget;
 
     use super::*;
+
+    fn loaded_terrain(name: &str, seed: u64) -> LoadedTerrain {
+        let text = format!(
+            "format: 1\nkind: terrain\nsize:\n  - 9\n  - 9\nspacing: 1.0\nseed: {seed}\n\
+             heights:\n  - op: noise\n    type: smooth\n    scale: 8.0\n    height: 1.0\n"
+        );
+        let document = ludion_terrain::parse(&text).unwrap();
+        let store = std::env::temp_dir().join(format!(
+            "ludion-cache-terrain-{}-{name}-{seed}",
+            std::process::id()
+        ));
+        let read = |file: &str| Err(format!("no file `{file}`"));
+        let baked = ludion_terrain::cache::bake_cached(&document, &read, &store).unwrap();
+        LoadedTerrain {
+            document,
+            grid: baked.grid,
+            weights: baked.weights,
+            far: baked.far,
+            key: baked.key,
+            path: PathBuf::from("ground.terrain.yaml"),
+        }
+    }
+
+    #[test]
+    fn a_terrain_is_converted_once_per_bake_key() {
+        let mut cache = AssetCache::new();
+        let first = loaded_terrain("memo", 1);
+        let asset = cache.terrain_draw(&first, "ground.terrain.yaml").unwrap();
+        let again = cache.terrain_draw(&first, "ground.terrain.yaml").unwrap();
+        assert!(Arc::ptr_eq(&asset, &again));
+
+        let second = loaded_terrain("memo", 2);
+        let other = cache.terrain_draw(&second, "ground.terrain.yaml").unwrap();
+        assert_eq!(other.draw.content_hash(), second.key);
+        let back = cache.terrain_draw(&first, "ground.terrain.yaml").unwrap();
+        assert!(
+            !Arc::ptr_eq(&asset, &back),
+            "one entry: the second replaced it"
+        );
+    }
+
+    #[test]
+    fn a_terrain_draw_is_dropped_by_a_map_reload_and_a_cook_change() {
+        let dir = std::env::temp_dir().join(format!("ludion-cache-maps-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        write_png(&dir.join("a.png"), [10, 20, 30, 255]);
+        let mut terrain = loaded_terrain("maps", 1);
+        terrain.document = ludion_terrain::parse(
+            "format: 1\nkind: terrain\nsize:\n  - 9\n  - 9\nspacing: 1.0\nlayers:\n  \
+             - name: grass\n    material:\n      base_color_texture:\n        path: a.png\n",
+        )
+        .unwrap();
+        let read = |file: &str| Err(format!("no file `{file}`"));
+        let baked = ludion_terrain::cache::bake_cached(&terrain.document, &read, &dir.join("bake"))
+            .unwrap();
+        terrain.weights = baked.weights;
+        terrain.key = baked.key;
+        terrain.path = dir.join("ground.terrain.yaml");
+        let root = ludion_assets::AssetRoot::content(&dir);
+        let mut cache = AssetCache::new();
+        let draw =
+            |cache: &mut AssetCache| cache.terrain_draw(&terrain, "ground.terrain.yaml").unwrap();
+
+        let first = draw(&mut cache);
+        assert!(first.draw.layer_maps()[0].albedo.is_some());
+        let key = cache.resolve_key(root, "a.png").expect("an edge");
+        cache.reload(root, &key).expect("reloads");
+        assert!(cache.resolve_key(root, "a.png").is_none());
+        let second = draw(&mut cache);
+        assert!(!Arc::ptr_eq(&first, &second));
+
+        std::fs::write(
+            dir.join("ludion.toml"),
+            "name = \"fixture\"\ndefault_scene = \"scenes/main.yaml\"\n\n[cook]\nroots = [\"art\"]\n",
+        )
+        .unwrap();
+        cache.set_cook(lookup(&dir, Some(CookTarget::Desktop)));
+        assert!(cache.resolve_key(root, "a.png").is_none());
+        assert!(!Arc::ptr_eq(&second, &draw(&mut cache)));
+    }
 
     /// Encodes a 1×1 RGBA PNG to disk for cache tests.
     fn write_png(path: &Path, rgba: [u8; 4]) {

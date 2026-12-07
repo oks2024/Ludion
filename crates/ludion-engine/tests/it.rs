@@ -220,6 +220,7 @@ mod sweep;
 mod system_panic;
 mod target_assist;
 mod terrain;
+mod terrain_draw;
 mod terrain_t0_bench;
 mod textured_particles;
 mod tick_observer;

@@ -70,8 +70,8 @@ use crate::reused_buffer::ReusedBuffer;
 use crate::scene::{
     DebugSegment, DecalMaps, DropShadowInstance, FontDraw, GroundMarkerInstance, MapImage,
     MeshData, MeshShape, MeshTexture, MeshTextures, ParticleInstance, PostData, RenderScene,
-    SpriteInstance, TextureImage, TextureWrap, TonemapOperator, TrailStrip, UiClip, UiClipBox,
-    UiInstance, UiRotation, UiShapeGeometry, UiShapeStroke,
+    SpriteInstance, TERRAIN_RECEIVER, TextureImage, TextureWrap, TonemapOperator, TrailStrip,
+    UiClip, UiClipBox, UiInstance, UiRotation, UiShapeGeometry, UiShapeStroke,
 };
 use crate::screen_effect::{ScreenEffectData, effect_params, ui_segments};
 use crate::shader_reload::{
@@ -1163,6 +1163,9 @@ impl Renderer {
         let device = self.gpu.device();
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let rebuilt = build_pipeline(device, id, composed, &self.layouts);
+        if let Some(far) = &rebuilt.terrain_far {
+            far.prime(device);
+        }
         if let Some(error) = pollster::block_on(scope.pop()) {
             return Err(pipeline_incompatible(id.file_name(), error));
         }
@@ -5336,7 +5339,7 @@ impl FrameRecorder<'_> {
     fn draw_terrain_casters(&self, rp: &mut wgpu::RenderPass<'_>, map: usize) {
         if let Some(terrain) = &self.terrain {
             let pipeline = self.r.pipeline(ShaderId::TerrainShadow);
-            terrain.draw(rp, pipeline, terrain.shadow(map));
+            terrain.draw_casters(rp, pipeline, terrain.shadow(map));
         }
     }
 
@@ -6467,7 +6470,8 @@ impl FrameRecorder<'_> {
     /// The decal receiver-id pass (present only when a decal lists a mesh): the listed meshes redrawn
     /// into the `decal_receivers` target, cleared to 0, each fragment writing its mesh index + 1
     /// where its depth matches `scene_depth`. `R32Float` holds an integer exactly below 2^24, so the
-    /// index is exact for any scene a frame can hold.
+    /// index is exact for any scene a frame can hold. A list holding [`TERRAIN_RECEIVER`] redraws the
+    /// camera's terrain patches too.
     fn record_decal_receivers(&self, pass: &mut RecordedPass<'_>) {
         let culled = culled_buffers(pass.buffer_reads, self.cull.as_ref());
         // Every draw's instance sources in one buffer, the draws' offsets into it kept alongside. An
@@ -6493,8 +6497,9 @@ impl FrameRecorder<'_> {
             }));
         }
         debug_assert!(
-            ids.iter().all(|&id| id < 1 << 24 || id == RECV_NONE),
-            "an R32Float receiver id is exact below 2^24 meshes",
+            ids.iter()
+                .all(|&id| id < TERRAIN_RECEIVER || id == RECV_NONE),
+            "a receiver id is below TERRAIN_RECEIVER, exact through the +0.5 round",
         );
         let ids_buf = init_buffer(
             pass.device,
@@ -6556,6 +6561,27 @@ impl FrameRecorder<'_> {
                 }))
             })
             .collect();
+
+        let listed_ground = self
+            .decals
+            .receivers
+            .binary_search(&TERRAIN_RECEIVER)
+            .is_ok();
+        let ground = self
+            .terrain
+            .as_ref()
+            .filter(|_| listed_ground)
+            .map(|terrain| {
+                let bind_group = pass.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("terrain receiver bind group"),
+                    layout: self.r.layouts.get(LayoutId::TerrainReceiver),
+                    entries: &[wgpu::BindGroupEntry {
+                        binding: shader_gen::RECV_DEPTH_BINDING,
+                        resource: wgpu::BindingResource::TextureView(pass.inputs[0]),
+                    }],
+                });
+                (terrain, bind_group)
+            });
 
         let mut rp = pass.begin_clear(wgpu::Color::TRANSPARENT);
         rp.set_pipeline(self.r.pipeline(ShaderId::DecalReceiver));
@@ -6621,6 +6647,13 @@ impl FrameRecorder<'_> {
             for range in kept {
                 rp.draw_indexed(0..draw.mesh.index_count, 0, range);
             }
+        }
+        if let Some((terrain, bind_group)) = &ground {
+            rp.set_bind_group(1, bind_group, &[]);
+            let pipeline = self
+                .r
+                .camera_terrain_pipeline(terrain, CameraTerrain::Receiver);
+            terrain.draw(&mut rp, pipeline, terrain.main.clone());
         }
     }
 
@@ -8984,6 +9017,7 @@ pub(crate) enum ShaderId {
     Terrain,
     TerrainPrepass,
     TerrainShadow,
+    TerrainReceiver,
 }
 
 /// Everything about one shader that is a constant: its file name, its compiled-in body, the shared
@@ -9009,7 +9043,7 @@ struct ShaderDesc {
 }
 
 /// The number of renderer shaders — the length of [`SHADERS`] and of `Renderer::pipelines`.
-const SHADER_COUNT: usize = 54;
+const SHADER_COUNT: usize = 55;
 
 /// The per-shader registry, indexed by [`ShaderId`].
 ///
@@ -9620,6 +9654,7 @@ const SHADERS: [ShaderDesc; SHADER_COUNT] = [
             Snippet::Wet,
             Snippet::BlendEnv,
             Snippet::Terrain,
+            Snippet::TerrainFar,
         ],
         layouts: &[
             Some(LayoutId::CameraSkin),
@@ -9633,7 +9668,7 @@ const SHADERS: [ShaderDesc; SHADER_COUNT] = [
         id: ShaderId::TerrainPrepass,
         file_name: "terrain_prepass.wgsl",
         body: include_str!("shaders/terrain_prepass.wgsl"),
-        snippets: &[Snippet::Camera, Snippet::Terrain],
+        snippets: &[Snippet::Camera, Snippet::Terrain, Snippet::TerrainFar],
         layouts: &[
             Some(LayoutId::CameraSkin),
             None,
@@ -9651,6 +9686,19 @@ const SHADERS: [ShaderDesc; SHADER_COUNT] = [
         layouts: &[
             Some(LayoutId::ShadowView),
             None,
+            None,
+            None,
+            Some(LayoutId::TerrainShadow),
+        ],
+    },
+    ShaderDesc {
+        id: ShaderId::TerrainReceiver,
+        file_name: "terrain_receiver.wgsl",
+        body: include_str!("shaders/terrain_receiver.wgsl"),
+        snippets: &[Snippet::Camera, Snippet::Terrain, Snippet::TerrainFar],
+        layouts: &[
+            Some(LayoutId::CameraSkin),
+            Some(LayoutId::TerrainReceiver),
             None,
             None,
             Some(LayoutId::Terrain),
@@ -9801,8 +9849,11 @@ pub(crate) enum Snippet {
     /// `pcg`/`unit_hash` rounds, binding-free (rain, mesh, decal_lit, terrain).
     RainRipple,
     /// The terrain's `@group(4)` bindings, `terrain_vertex` and `terrain_normal_at` (terrain,
-    /// terrain_prepass, terrain_shadow).
+    /// terrain_prepass, terrain_receiver, terrain_shadow).
     Terrain,
+    /// The far ring's `@group(4)` bindings and `terrain_far_vertex` (terrain, terrain_prepass,
+    /// terrain_receiver).
+    TerrainFar,
     /// `wet_map`, `surface_wetness`, `wet_albedo`, `wet_roughness` and the rain view's tint (mesh,
     /// terrain).
     Wet,
@@ -9812,7 +9863,7 @@ pub(crate) enum Snippet {
 
 impl Snippet {
     /// Every snippet.
-    pub(crate) const ALL: [Snippet; 38] = [
+    pub(crate) const ALL: [Snippet; 39] = [
         Snippet::Camera,
         Snippet::ClusterGrid,
         Snippet::Probes,
@@ -9851,6 +9902,7 @@ impl Snippet {
         Snippet::Terrain,
         Snippet::Wet,
         Snippet::BlendEnv,
+        Snippet::TerrainFar,
     ];
 
     /// The snippet's file name under `shaders/snippets/`; its reload key is `snippets/<file name>`.
@@ -9892,6 +9944,7 @@ impl Snippet {
             Snippet::RainOcclusion => "rain_occlusion.wgsl",
             Snippet::RainRipple => "rain_ripple.wgsl",
             Snippet::Terrain => "terrain.wgsl",
+            Snippet::TerrainFar => "terrain_far.wgsl",
             Snippet::Wet => "wet.wgsl",
             Snippet::BlendEnv => "blend_env.wgsl",
         }
@@ -9938,6 +9991,7 @@ impl Snippet {
             Snippet::RainOcclusion => include_str!("shaders/snippets/rain_occlusion.wgsl"),
             Snippet::RainRipple => include_str!("shaders/snippets/rain_ripple.wgsl"),
             Snippet::Terrain => include_str!("shaders/snippets/terrain.wgsl"),
+            Snippet::TerrainFar => include_str!("shaders/snippets/terrain_far.wgsl"),
             Snippet::Wet => include_str!("shaders/snippets/wet.wgsl"),
             Snippet::BlendEnv => include_str!("shaders/snippets/blend_env.wgsl"),
         }
@@ -10040,10 +10094,14 @@ enum LayoutId {
     /// The terrain pipelines' group 4: the grid's parameters, heights, normals, layer weights, layer
     /// map arrays and their samplers.
     Terrain,
+    /// [`Terrain`](LayoutId::Terrain) without the far ring's bindings, which the casters never read.
+    TerrainShadow,
+    /// The terrain's receiver-id draw: the scene depth it tests against.
+    TerrainReceiver,
 }
 
 /// The number of bind group layouts — the length of [`LAYOUTS`] and of [`Layouts`].
-const LAYOUT_COUNT: usize = 54;
+const LAYOUT_COUNT: usize = 56;
 
 /// One row of the layout registry: a [`LayoutId`] and the generated constructor that builds it.
 struct LayoutDesc {
@@ -10273,6 +10331,14 @@ const LAYOUTS: [LayoutDesc; LAYOUT_COUNT] = [
         id: LayoutId::Terrain,
         create: shader_gen::create_terrain_terrain_height_terrain_normal_terrain_sampler_terrain_weights_a_terrain_weights_b_terrain_albedo_terrain_surface_terrain_layer_sampler_terrain_far_terrain_far_height_terrain_far_normal_terrain_far_weights_a_terrain_far_weights_b_bgl,
     },
+    LayoutDesc {
+        id: LayoutId::TerrainShadow,
+        create: shader_gen::create_terrain_terrain_height_terrain_normal_terrain_sampler_terrain_weights_a_terrain_weights_b_terrain_albedo_terrain_surface_terrain_layer_sampler_bgl,
+    },
+    LayoutDesc {
+        id: LayoutId::TerrainReceiver,
+        create: shader_gen::create_recv_depth_bgl,
+    },
 ];
 
 /// Every bind group layout, built once and indexed by [`LayoutId`].
@@ -10438,6 +10504,9 @@ fn build_pipeline(
         }
         ShaderId::TerrainShadow => {
             terrain_draw::build_terrain_shadow_pipeline(device, label, src, &layout)
+        }
+        ShaderId::TerrainReceiver => {
+            return terrain_draw::build_terrain_receiver_pipeline(device, label, src, &layout);
         }
         ShaderId::Sky => build_sky_pipeline(device, label, src, &layout),
         ShaderId::GroundMarker => build_ground_marker_pipeline(device, label, src, &layout),

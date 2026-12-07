@@ -54,6 +54,14 @@
 //!   them. [`voxelize`] returns what it skipped as a [`SkipReport`] (counts by reason, the
 //!   first entity index of each), the same on a cache hit and a miss.
 //!
+//! - **Terrain** ([`deposit_terrain`]) — where the ground lies inside the grid's box, the cell under
+//!   each sampled height point, and the vertical run to the heights of its `+x`/`+z` neighbours, so
+//!   a slope is a closed shell. Points are sampled about once per cell column. Albedo is the layers'
+//!   mean colours (`base_color` × the albedo map's mean) blended by the point's weights; emissive is
+//!   0. It deposits before every mesh, so a mesh standing on it keeps its own values in a shared
+//!   cell. The far ring is not deposited. The terrain never stretches the grid's bounds, so a scene
+//!   with a terrain and no rasterizable mesh has no grid.
+//!
 //! Primitives take their albedo from the instance color and their emissive from the `Mesh`
 //! component's `material[2]` — the same two channels the mesh path carries to the shader.
 //!
@@ -62,7 +70,8 @@
 //! Rasterizing a district is a multi-million-cell walk, and `extract` runs every frame. So
 //! [`voxelize`] hashes an **`O(instances)` signature** of exactly the inputs it reads — the authored
 //! `cell_size`, and per instance in the pinned order its model matrix, color, emissive, and a
-//! discriminant for what it rasterizes from — and asks the loader whether that signature already has
+//! discriminant for what it rasterizes from, and for a terrain its content, weight and map hashes,
+//! origin and layer means — and asks the loader whether that signature already has
 //! a grid ([`SceneAssets::voxelization`]). A hit hands back the same `Arc` and touches no cell.
 //!
 //! The signature covers the inputs [`resolve`] gathers, so it moves if and only if the grid would:
@@ -95,7 +104,10 @@ use ludion_core::collections::StableMap;
 use ludion_core::diagnostics::Diagnostic;
 use ludion_core::math::glam::{Mat4, Vec3};
 use ludion_core::math::{mat4_determinant, mat4_inverse};
-use ludion_renderer::{MAX_GI_TEXTURE_AXIS, MeshData, MeshShape, WorldVoxelGrid, max_gi_probes};
+use ludion_renderer::{
+    MAX_GI_TEXTURE_AXIS, MeshData, MeshShape, TERRAIN_MAX_LAYERS, TerrainDraw, WorldVoxelGrid,
+    max_gi_probes,
+};
 
 use crate::assembly_body::AssemblyBody;
 use crate::bounds::{Aabb, transformed_box, union};
@@ -158,13 +170,68 @@ impl SkipCount {
     }
 }
 
+/// The ground as the voxelizer reads it: the drawn grid's heights and weights, and each layer's
+/// mean colour.
+pub(crate) struct TerrainGi<'a> {
+    size: [u32; 2],
+    spacing: f32,
+    origin: Vec3,
+    heights: &'a [f32],
+    /// `None` is layer 0 everywhere.
+    weights: Option<&'a [[u8; TERRAIN_MAX_LAYERS]]>,
+    /// The first `layers` entries.
+    means: [[f32; 3]; TERRAIN_MAX_LAYERS],
+    layers: usize,
+    /// The content, weights and maps hashes.
+    hashes: [u64; 3],
+}
+
+impl<'a> TerrainGi<'a> {
+    pub(crate) fn of(draw: &'a TerrainDraw) -> Self {
+        let mut means = [[0.0; 3]; TERRAIN_MAX_LAYERS];
+        for (index, (mean, layer)) in means.iter_mut().zip(draw.layers()).enumerate() {
+            let map = draw
+                .layer_maps()
+                .get(index)
+                .and_then(|maps| maps.albedo.as_ref())
+                .map_or([1.0; 4], |albedo| albedo.mean());
+            *mean = std::array::from_fn(|channel| layer.base_color[channel] * map[channel]);
+        }
+        TerrainGi {
+            size: draw.size(),
+            spacing: draw.spacing(),
+            origin: draw.origin(),
+            heights: draw.heights(),
+            weights: draw.weights(),
+            means,
+            layers: draw.layers().len(),
+            hashes: [draw.content_hash(), draw.weights_hash(), draw.maps_hash()],
+        }
+    }
+
+    /// The albedo of the height point at row-major index `point`.
+    fn albedo(&self, point: usize) -> [f32; 4] {
+        let Some(weights) = self.weights else {
+            let [r, g, b] = self.means[0];
+            return [r, g, b, 1.0];
+        };
+        let mut albedo = [0.0, 0.0, 0.0, 1.0];
+        for (mean, &weight) in self.means[..self.layers].iter().zip(&weights[point]) {
+            for channel in 0..3 {
+                albedo[channel] += f32::from(weight) * mean[channel] / 255.0;
+            }
+        }
+        albedo
+    }
+}
+
 /// [`voxelize`]'s answer: the grid ([`skip_report`] says what was left out of it).
 pub(crate) struct Voxelized {
     /// The grid, or `None` when the scene places no geometry the voxelizer rasterizes.
     pub grid: Option<Arc<WorldVoxelGrid>>,
 }
 
-/// Builds the world-space voxelization of `meshes` at `cell_size` world units per cell, or hands
+/// Builds the world-space voxelization of `meshes` and `terrain` at `cell_size` world units per cell, or hands
 /// back the one `assets` already holds for this instance set (see the module doc's signature
 /// section).
 ///
@@ -181,11 +248,12 @@ pub(crate) struct Voxelized {
 pub(crate) fn voxelize(
     statics: &StaticGi,
     meshes: &[PlacedMesh<'_>],
+    terrain: Option<&TerrainGi<'_>>,
     cell_size: f32,
     assets: &mut dyn SceneAssets,
 ) -> Result<Voxelized, Vec<Diagnostic>> {
     let (instances, _) = resolve(meshes, assets)?;
-    let signature = signature(statics, &instances, cell_size);
+    let signature = signature(statics, &instances, terrain, cell_size);
     if let Some(cached) = assets.voxelization(signature) {
         return Ok(Voxelized { grid: cached });
     }
@@ -209,6 +277,10 @@ pub(crate) fn voxelize(
     let mut grid = allocate(bounds, cell_size)?;
     #[cfg(test)]
     RASTERIZATIONS.with(|count| count.set(count.get() + 1));
+    // Before the meshes, which win the cells they share with the ground.
+    if let Some(terrain) = terrain {
+        deposit_terrain(&mut grid, terrain);
+    }
     rasterize_ordered(&mut grid, ordered(), &mut boxes);
     Ok(Voxelized {
         grid: assets.set_voxelization(signature, Some(Arc::new(grid.sealed()))),
@@ -266,8 +338,13 @@ pub(crate) fn rasterization_count() -> u32 {
 ///
 /// With kept statics ([`StaticGi`]) the key hashes their precomputed digest in place of their
 /// instances, so a quiet frame never re-walks them; without, the bytes are exactly the historical
-/// ones.
-fn signature(statics: &StaticGi, instances: &[Instance], cell_size: f32) -> u64 {
+/// ones. A terrain appends its part after them, and no terrain appends nothing.
+fn signature(
+    statics: &StaticGi,
+    instances: &[Instance],
+    terrain: Option<&TerrainGi<'_>>,
+    cell_size: f32,
+) -> u64 {
     let mut bytes: Vec<u8> = Vec::with_capacity(16 + instances.len() * 96);
     bytes.extend_from_slice(&cell_size.to_le_bytes());
     if !statics.instances.is_empty() {
@@ -276,6 +353,18 @@ fn signature(statics: &StaticGi, instances: &[Instance], cell_size: f32) -> u64 
     }
     for instance in instances {
         instance_bytes(instance, &mut bytes);
+    }
+    if let Some(terrain) = terrain {
+        bytes.extend_from_slice(b"terrain");
+        for hash in terrain.hashes {
+            bytes.extend_from_slice(&hash.to_le_bytes());
+        }
+        for v in terrain.origin.to_array() {
+            bytes.extend_from_slice(&v.to_le_bytes());
+        }
+        for v in terrain.means[..terrain.layers].iter().flatten() {
+            bytes.extend_from_slice(&v.to_le_bytes());
+        }
     }
     ludion_assets::content_hash(&bytes)
 }
@@ -1056,6 +1145,50 @@ fn fitting_probe_spacing(probe_spacing: f32, total: f64) -> Option<(f32, f64)> {
     None
 }
 
+/// Deposits the ground inside the grid's box (module doc, "Terrain"): row-major over every
+/// `floor(cell_size / spacing)`th point and the last one, each filling its column from its own height
+/// to those of the next sampled points along `+x` and `+z`.
+fn deposit_terrain(grid: &mut WorldVoxelGrid, terrain: &TerrainGi<'_>) {
+    let [size_x, size_z] = terrain.size;
+    let stride = ((grid.cell_size / terrain.spacing).floor() as u32).max(1);
+    let next = |i: u32, size: u32| i.saturating_add(stride).min(size - 1);
+    let samples =
+        |size: u32| std::iter::successors(Some(0), move |&i| (i < size - 1).then(|| next(i, size)));
+    // The grid cell of the point `i` along a horizontal `axis`, if the grid covers it.
+    let column = |grid: &WorldVoxelGrid, i: u32, size: u32, axis: usize| {
+        let half = (size - 1) as f32 * terrain.spacing / 2.0;
+        let world = terrain.origin[axis] - half + i as f32 * terrain.spacing;
+        let index = cell_index(grid, world, axis);
+        (index >= 0 && index < i64::from(grid.extent[axis])).then_some(index as u32)
+    };
+    let at = |ix: u32, iz: u32| (iz * size_x + ix) as usize;
+    let row = |grid: &WorldVoxelGrid, point: usize| {
+        cell_index(grid, terrain.origin.y + terrain.heights[point], 1)
+    };
+    for iz in samples(size_z) {
+        let Some(z) = column(grid, iz, size_z, 2) else {
+            continue;
+        };
+        for ix in samples(size_x) {
+            let Some(x) = column(grid, ix, size_x, 0) else {
+                continue;
+            };
+            let point = at(ix, iz);
+            let surface = row(grid, point);
+            let (mut low, mut high) = (surface, surface);
+            for neighbour in [at(next(ix, size_x), iz), at(ix, next(iz, size_z))] {
+                let other = row(grid, neighbour);
+                low = low.min(other);
+                high = high.max(other);
+            }
+            let albedo = terrain.albedo(point);
+            for y in low.max(0)..=high.min(i64::from(grid.extent[1]) - 1) {
+                write_cell(grid, [x, y as u32, z], albedo, 0.0);
+            }
+        }
+    }
+}
+
 /// Deposits one instance into the grid, per its solid's rule.
 fn rasterize(grid: &mut WorldVoxelGrid, instance: &Instance, boxes: &mut MeshBoxes) {
     if world_box(instance, boxes).is_none() {
@@ -1403,6 +1536,164 @@ mod tests {
             0,
             "the earlier signature is overwritten everywhere"
         );
+    }
+
+    /// A ground of `side`² points one metre apart, centred on the origin, with two layers: red and
+    /// blue.
+    fn ground<'a>(
+        side: u32,
+        heights: &'a [f32],
+        weights: &'a [[u8; TERRAIN_MAX_LAYERS]],
+    ) -> TerrainGi<'a> {
+        let mut means = [[0.0; 3]; TERRAIN_MAX_LAYERS];
+        means[0] = [1.0, 0.0, 0.0];
+        means[1] = [0.0, 0.0, 1.0];
+        TerrainGi {
+            size: [side, side],
+            spacing: 1.0,
+            origin: Vec3::ZERO,
+            heights,
+            weights: Some(weights),
+            means,
+            layers: 2,
+            hashes: [1, 2, 3],
+        }
+    }
+
+    /// 51 parts red and 204 blue.
+    const BLEND: [u8; TERRAIN_MAX_LAYERS] = [51, 204, 0, 0, 0, 0, 0, 0];
+
+    /// An empty one-metre grid over `[-4, 4]` in x and z and `[0, height]` in y.
+    fn ground_grid(height: f32) -> WorldVoxelGrid {
+        let bounds = Aabb {
+            min: Vec3::new(-4.0, 0.0, -4.0),
+            max: Vec3::new(4.0, height, 4.0),
+        };
+        allocate(bounds, 1.0).expect("the grid fits")
+    }
+
+    #[test]
+    fn a_flat_ground_fills_one_cell_row_with_the_blended_colour() {
+        let heights = [1.5; 81];
+        let weights = [BLEND; 81];
+        let mut grid = ground_grid(4.0);
+        deposit_terrain(&mut grid, &ground(9, &heights, &weights));
+        for z in 0..8 {
+            for y in 0..4 {
+                for x in 0..8 {
+                    let i = grid.index([x, y, z]);
+                    assert_eq!(grid.occupancy[i], y == 1, "cell {x} {y} {z}");
+                    if y == 1 {
+                        let [r, g, b, a] = grid.albedo[i];
+                        assert!((r - 0.2).abs() < 1e-6 && (b - 0.8).abs() < 1e-6);
+                        assert_eq!([g, a, grid.emissive[i]], [0.0, 1.0, 0.0]);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_45_degree_ramp_has_no_vertical_gaps() {
+        // Rising along +x on one ramp and falling along it on the other.
+        for slope in [1.0, -1.0] {
+            let heights: Vec<f32> = (0..81)
+                .map(|i| 4.5 + slope * ((i % 9) as f32 - 4.0))
+                .collect();
+            let weights = [BLEND; 81];
+            let mut grid = ground_grid(10.0);
+            deposit_terrain(&mut grid, &ground(9, &heights, &weights));
+            let rows = |x: u32| -> Vec<u32> {
+                (0..10)
+                    .filter(|&y| grid.occupancy[grid.index([x, y, 3])])
+                    .collect()
+            };
+            for x in 0..7 {
+                let (here, there) = (rows(x), rows(x + 1));
+                assert_eq!(here.len(), 2, "slope {slope}, column {x}: {here:?}");
+                assert!(
+                    here.iter().any(|y| there.contains(y)),
+                    "slope {slope}: columns {x} {here:?} and {} {there:?} do not meet",
+                    x + 1
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_coarse_cell_samples_every_column() {
+        let heights = [0.5; 121];
+        let weights = [BLEND; 121];
+        let bounds = Aabb {
+            min: Vec3::new(-6.0, 0.0, -6.0),
+            max: Vec3::new(6.0, 1.0, 6.0),
+        };
+        let mut grid = allocate(bounds, 3.0).expect("the grid fits");
+        deposit_terrain(&mut grid, &ground(11, &heights, &weights));
+        assert!(grid.occupancy.iter().all(|&filled| filled));
+    }
+
+    #[test]
+    fn a_mesh_on_the_ground_keeps_its_albedo_in_a_shared_cell() {
+        let heights = [0.25; 81];
+        let weights = [BLEND; 81];
+        let green = [0.0, 1.0, 0.0, 1.0];
+        let mut grid = ground_grid(2.0);
+        deposit_terrain(&mut grid, &ground(9, &heights, &weights));
+        rasterize_ordered(
+            &mut grid,
+            [cube(0.0, green, 0.0)].iter(),
+            &mut MeshBoxes::new(),
+        );
+        assert_eq!(grid.albedo[grid.index([4, 0, 4])], green);
+        assert_ne!(grid.albedo[grid.index([0, 0, 0])], green);
+    }
+
+    #[test]
+    fn a_terrain_never_stretches_the_bounds() {
+        let statics = StaticGi {
+            instances: vec![cube(0.0, [1.0; 4], 0.0)],
+            digest: 0,
+        };
+        let heights = [0.25; 81];
+        let weights = [BLEND; 81];
+        let terrain = ground(9, &heights, &weights);
+        let grid_with = |terrain| {
+            voxelize(&statics, &[], terrain, 1.0, &mut crate::extract::RefLoader)
+                .expect("voxelizes")
+                .grid
+                .expect("a grid")
+        };
+        let (bare, grounded) = (grid_with(None), grid_with(Some(&terrain)));
+        assert_eq!(
+            (grounded.origin, grounded.extent),
+            (bare.origin, bare.extent)
+        );
+        assert_eq!(grounded.extent, [2, 2, 2]);
+    }
+
+    #[test]
+    fn the_signature_without_terrain_is_the_instances_alone() {
+        let instances = [cube(0.0, [1.0; 4], 0.0)];
+        let mut bytes = 1.0f32.to_le_bytes().to_vec();
+        instance_bytes(&instances[0], &mut bytes);
+        let statics = StaticGi::default();
+        assert_eq!(
+            signature(&statics, &instances, None, 1.0),
+            ludion_assets::content_hash(&bytes)
+        );
+        let heights = [0.0; 4];
+        let weights = [BLEND; 4];
+        let with = signature(
+            &statics,
+            &instances,
+            Some(&ground(2, &heights, &weights)),
+            1.0,
+        );
+        assert_ne!(with, ludion_assets::content_hash(&bytes));
+        let mut moved = ground(2, &heights, &weights);
+        moved.origin.y = 1.0;
+        assert_ne!(signature(&statics, &instances, Some(&moved), 1.0), with);
     }
 
     /// Which instances sit in the kept statics does not change the grid.

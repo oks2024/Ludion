@@ -33,7 +33,14 @@ struct Held {
     maps: (u64, LayerArrays),
     tree: Arc<TerrainTree>,
     far: Option<FarHeld>,
-    bind_group: OnceCell<wgpu::BindGroup>,
+    bind_groups: OnceCell<TerrainBindGroups>,
+}
+
+/// A held terrain's group 4: the camera passes', and the casters' without the far ring.
+#[derive(Clone)]
+pub(crate) struct TerrainBindGroups {
+    pub(crate) camera: wgpu::BindGroup,
+    pub(crate) shadow: wgpu::BindGroup,
 }
 
 /// What identifies a ring's textures: its content hash, size, spacing and weights hash.
@@ -190,7 +197,7 @@ impl TerrainGpu {
             held.weights = weights;
             held.maps = maps;
             held.far = far;
-            held.bind_group = OnceCell::new();
+            held.bind_groups = OnceCell::new();
             return Ok(());
         }
         let heights = texture(
@@ -212,7 +219,7 @@ impl TerrainGpu {
             maps,
             tree: draw.tree(),
             far,
-            bind_group: OnceCell::new(),
+            bind_groups: OnceCell::new(),
         });
         self.uploads += 1;
         Ok(())
@@ -272,81 +279,91 @@ impl TerrainGpu {
         queue.write_buffer(&self.far_params, 0, bytemuck::bytes_of(&far_params));
     }
 
-    /// The held terrain's group 4, made on first use; `None` before [`TerrainGpu::prepare`].
-    pub(crate) fn bind_group(
+    /// The held terrain's group 4s, made on first use; `None` before [`TerrainGpu::prepare`].
+    pub(crate) fn bind_groups(
         &self,
         device: &wgpu::Device,
-        layout: &wgpu::BindGroupLayout,
+        [layout, shadow_layout]: [&wgpu::BindGroupLayout; 2],
         sampler: &wgpu::Sampler,
         layer_sampler: &wgpu::Sampler,
-    ) -> Option<wgpu::BindGroup> {
+    ) -> Option<TerrainBindGroups> {
         let held = self.held.as_ref()?;
         let far = held.far.as_ref().map_or(&self.no_far, |far| &far.views);
-        let group = held.bind_group.get_or_init(|| {
-            device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("terrain bind group"),
-                layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: shader_gen::TERRAIN_BINDING,
-                        resource: self.params.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: shader_gen::TERRAIN_HEIGHT_BINDING,
-                        resource: wgpu::BindingResource::TextureView(&held.height),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: shader_gen::TERRAIN_NORMAL_BINDING,
-                        resource: wgpu::BindingResource::TextureView(&held.normal),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: shader_gen::TERRAIN_SAMPLER_BINDING,
-                        resource: wgpu::BindingResource::Sampler(sampler),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: shader_gen::TERRAIN_WEIGHTS_A_BINDING,
-                        resource: wgpu::BindingResource::TextureView(&held.weights.2),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: shader_gen::TERRAIN_WEIGHTS_B_BINDING,
-                        resource: wgpu::BindingResource::TextureView(&held.weights.3),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: shader_gen::TERRAIN_ALBEDO_BINDING,
-                        resource: wgpu::BindingResource::TextureView(&held.maps.1.views[0]),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: shader_gen::TERRAIN_SURFACE_BINDING,
-                        resource: wgpu::BindingResource::TextureView(&held.maps.1.views[1]),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: shader_gen::TERRAIN_LAYER_SAMPLER_BINDING,
-                        resource: wgpu::BindingResource::Sampler(layer_sampler),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: shader_gen::TERRAIN_FAR_BINDING,
-                        resource: self.far_params.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: shader_gen::TERRAIN_FAR_HEIGHT_BINDING,
-                        resource: wgpu::BindingResource::TextureView(&far[0]),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: shader_gen::TERRAIN_FAR_NORMAL_BINDING,
-                        resource: wgpu::BindingResource::TextureView(&far[1]),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: shader_gen::TERRAIN_FAR_WEIGHTS_A_BINDING,
-                        resource: wgpu::BindingResource::TextureView(&far[2]),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: shader_gen::TERRAIN_FAR_WEIGHTS_B_BINDING,
-                        resource: wgpu::BindingResource::TextureView(&far[3]),
-                    },
-                ],
-            })
+        let groups = held.bind_groups.get_or_init(|| {
+            let mut entries = vec![
+                wgpu::BindGroupEntry {
+                    binding: shader_gen::TERRAIN_BINDING,
+                    resource: self.params.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: shader_gen::TERRAIN_HEIGHT_BINDING,
+                    resource: wgpu::BindingResource::TextureView(&held.height),
+                },
+                wgpu::BindGroupEntry {
+                    binding: shader_gen::TERRAIN_NORMAL_BINDING,
+                    resource: wgpu::BindingResource::TextureView(&held.normal),
+                },
+                wgpu::BindGroupEntry {
+                    binding: shader_gen::TERRAIN_SAMPLER_BINDING,
+                    resource: wgpu::BindingResource::Sampler(sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: shader_gen::TERRAIN_WEIGHTS_A_BINDING,
+                    resource: wgpu::BindingResource::TextureView(&held.weights.2),
+                },
+                wgpu::BindGroupEntry {
+                    binding: shader_gen::TERRAIN_WEIGHTS_B_BINDING,
+                    resource: wgpu::BindingResource::TextureView(&held.weights.3),
+                },
+                wgpu::BindGroupEntry {
+                    binding: shader_gen::TERRAIN_ALBEDO_BINDING,
+                    resource: wgpu::BindingResource::TextureView(&held.maps.1.views[0]),
+                },
+                wgpu::BindGroupEntry {
+                    binding: shader_gen::TERRAIN_SURFACE_BINDING,
+                    resource: wgpu::BindingResource::TextureView(&held.maps.1.views[1]),
+                },
+                wgpu::BindGroupEntry {
+                    binding: shader_gen::TERRAIN_LAYER_SAMPLER_BINDING,
+                    resource: wgpu::BindingResource::Sampler(layer_sampler),
+                },
+            ];
+            let group = |label, layout, entries: &[wgpu::BindGroupEntry<'_>]| {
+                device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some(label),
+                    layout,
+                    entries,
+                })
+            };
+            let shadow = group("terrain shadow bind group", shadow_layout, &entries);
+            entries.extend([
+                wgpu::BindGroupEntry {
+                    binding: shader_gen::TERRAIN_FAR_BINDING,
+                    resource: self.far_params.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: shader_gen::TERRAIN_FAR_HEIGHT_BINDING,
+                    resource: wgpu::BindingResource::TextureView(&far[0]),
+                },
+                wgpu::BindGroupEntry {
+                    binding: shader_gen::TERRAIN_FAR_NORMAL_BINDING,
+                    resource: wgpu::BindingResource::TextureView(&far[1]),
+                },
+                wgpu::BindGroupEntry {
+                    binding: shader_gen::TERRAIN_FAR_WEIGHTS_A_BINDING,
+                    resource: wgpu::BindingResource::TextureView(&far[2]),
+                },
+                wgpu::BindGroupEntry {
+                    binding: shader_gen::TERRAIN_FAR_WEIGHTS_B_BINDING,
+                    resource: wgpu::BindingResource::TextureView(&far[3]),
+                },
+            ]);
+            TerrainBindGroups {
+                camera: group("terrain bind group", layout, &entries),
+                shadow,
+            }
         });
-        Some(group.clone())
+        Some(groups.clone())
     }
 
     /// Writes one frame's patches; the buffer may be longer than they are.

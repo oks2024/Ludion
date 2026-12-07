@@ -9499,8 +9499,8 @@ fn needs_gpu_a_multiply_decal_darkens_only_inside_its_box() {
     }
 }
 
-/// **A decal lands on the ground** for the `Unskinned` and `Exclude` receiver sets and never for an
-/// `Only` list, which names meshes.
+/// **A decal lands on the ground** for the `Unskinned` and `Exclude` receiver sets, and for an
+/// `Only` list only when it holds `TERRAIN_RECEIVER`.
 #[test]
 fn needs_gpu_a_decal_lands_on_the_terrain() {
     let Some(renderer) = skip_or_renderer("a_decal_lands_on_the_terrain") else {
@@ -9527,6 +9527,11 @@ fn needs_gpu_a_decal_lands_on_the_terrain() {
             true,
         ),
         ("only", crate::scene::DecalReceivers::Only(vec![0]), false),
+        (
+            "only the ground",
+            crate::scene::DecalReceivers::Only(vec![crate::scene::TERRAIN_RECEIVER]),
+            true,
+        ),
     ] {
         let mut decal =
             decal_instance(crate::scene::DecalBlend::Multiply, Vec3::new(3.0, 1.0, 3.0));

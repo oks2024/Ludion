@@ -534,8 +534,15 @@ pub enum DecalBlend {
     Coat,
 }
 
+/// The index a [`DecalReceivers`] list names the ground ([`RenderScene::terrain`]) by, past any
+/// mesh index. The decal passes decode a receiver texel as `u32(value + 0.5)`, so one more than it,
+/// the value the receiver-id pass writes, is `2^23 - 1`: from `2^23` on, `f32` cannot hold the half
+/// and the sum rounds to another id.
+pub const TERRAIN_RECEIVER: u32 = (1 << 23) - 2;
+
 /// Which meshes a [`DecalInstance`] paints: ascending indices into [`RenderScene::meshes`], or
-/// every unskinned mesh.
+/// every unskinned mesh. A list may also hold [`TERRAIN_RECEIVER`]; the other two sets always paint
+/// the ground unless an `Exclude` list holds it.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum DecalReceivers {
     /// Every unskinned mesh receives: the `all` receiver set. The receiver pass marks skinned

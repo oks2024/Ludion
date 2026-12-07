@@ -176,7 +176,8 @@ pub struct DecalStats {
     pub coat: u32,
     /// Decal draws: the projector's batches, and two per lit `alpha` or `coat` decal.
     pub draws: u32,
-    /// Meshes the receiver-id pass redraws; 0 means the pass is not scheduled.
+    /// Meshes the receiver-id pass redraws, the ground counting as one; 0 means the pass is not
+    /// scheduled.
     pub receiver_meshes: u32,
 }
 

@@ -261,7 +261,7 @@ pub mod pass {
     /// decal passes is "every lit decal, then every multiply/add decal, then every drop shadow",
     /// `(layer, EntityId)` within each; present exactly when a scene carries a lit decal.
     pub const DECALS_LIT: &str = "decals_lit";
-    /// The decal receiver-id pass: redraws the meshes some decal lists, writing `mesh index + 1` into
+    /// The decal receiver-id pass: redraws the meshes (and the ground) some decal lists, writing `index + 1` into
     /// an `R32Float` target where the redraw's depth matches `scene_depth` (0 elsewhere), so the
     /// projector can honour a decal's `Exclude`/`Only` list per pixel. Present only when a decal's
     /// receiver list names a mesh, right after [`SCENE`] and so before [`DECALS_LIT`] and [`PROJECTOR`].

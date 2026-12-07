@@ -1154,6 +1154,25 @@ fn needs_gpu_terrain_far_ring_is_drawn_and_lit() {
 }
 
 #[test]
+fn needs_gpu_a_far_snippet_reload_that_breaks_the_ring_is_refused() {
+    let Some(mut renderer) = skip_or_renderer("a_far_snippet_reload_is_refused") else {
+        return;
+    };
+    let mut scene = overhead_scene();
+    scene.terrain = Some(ringed_terrain(hills, 31));
+    let before = frame_of(&renderer, &scene);
+    // naga accepts the edit; no pipeline layout holds binding 15, so only `vs_far` fails.
+    let source = include_str!("../../shaders/snippets/terrain_far.wgsl");
+    let broken = source.replace("@binding(9)", "@binding(15)");
+    assert_ne!(source, broken);
+    let error = renderer
+        .reload_shader("snippets/terrain_far.wgsl", broken)
+        .expect_err("the ring's pipelines cannot be built");
+    assert_eq!(error.code.as_str(), "L2009", "{error:?}");
+    assert_eq!(before, frame_of(&renderer, &scene));
+}
+
+#[test]
 fn needs_gpu_terrain_far_uploads_once_per_hash() {
     let Some(renderer) = skip_or_renderer("terrain_far_uploads_once_per_hash") else {
         return;
@@ -1206,5 +1225,33 @@ fn terrain_far_counters_reach_the_dumped_graph() {
             0 < far && far <= counter("terrain_patches"),
             "{name}: {far} far patches"
         );
+    }
+}
+
+/// **An `Only` decal paints the far ring** when it lists the ground, and not when it lists a mesh.
+#[test]
+fn needs_gpu_a_decal_lands_on_the_terrain_far_ring() {
+    let Some(renderer) = skip_or_renderer("a_decal_lands_on_the_terrain_far_ring") else {
+        return;
+    };
+    let mut scene = overhead_scene();
+    scene.terrain = Some(ringed_terrain(hills, 24));
+    // East of the walkable square, past the blend band.
+    let point = Vec3::new(100.0, hills(100.0, 0.0), 0.0);
+    let (x, y) = pixel_of(&scene, point, FRAME.0, FRAME.1);
+    for (receivers, paints) in [(crate::scene::TERRAIN_RECEIVER, true), (0, false)] {
+        let mut decal = decal_instance(crate::scene::DecalBlend::Multiply, Vec3::ONE);
+        decal.box_to_world =
+            Mat4::from_translation(point) * Mat4::from_scale(Vec3::new(12.0, 20.0, 12.0));
+        decal.world_to_box = decal.box_to_world.inverse();
+        decal.receivers = crate::scene::DecalReceivers::Only(vec![receivers]);
+        let (bare, painted) = decal_pair(&renderer, &scene, FRAME, vec![decal]);
+        let (lit, after) = (luma(&bare, x, y), luma(&painted, x, y));
+        assert!(lit > 20, "the ring is lit: {lit}");
+        if paints {
+            assert!(after * 2 < lit, "{receivers}: {lit} -> {after}");
+        } else {
+            assert_eq!(after, lit, "{receivers}: the ring is clean");
+        }
     }
 }

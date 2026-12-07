@@ -29,6 +29,7 @@ use ludion_core::math::{Affine3, Trs, euler_xyz_degrees_to_quat, quat_to_euler_x
 use ludion_core::par;
 use ludion_core::time::{FrameIndex, GameClock, GameTime, Q16_PER_TICK, SimTime, TickRate};
 use ludion_ecs::{ReadColumn, World};
+use ludion_physics::Terrain;
 use ludion_protocol::command::ViewPose;
 use ludion_renderer::{
     BlendData, BlendMode, BlendedMesh, CameraBlend, DebugSegment, DecalBlend, DecalInstance,
@@ -36,8 +37,8 @@ use ludion_renderer::{
     GiData, GroundMarkerInstance, InstanceKey, LocalShadowData, MAX_SUN_CASCADES, MapImage,
     MeshData, MeshInstance, MeshShape, MeshTexture, ParticleInstance, PointLightData, PostData,
     ProbeData, ProbeVolume, ProjectileItem, QualityParams, RenderCamera, RenderScene, SharedPrefix,
-    SkinJoint, SpotLightData, SpriteInstance, SunCascadeConfig, SunData, TextRun, TextureImage,
-    TextureWrap, UiInstance, WorldVoxelGrid, aspect_ratio,
+    SkinJoint, SpotLightData, SpriteInstance, SunCascadeConfig, SunData, TERRAIN_RECEIVER,
+    TerrainDraw, TextRun, TextureImage, TextureWrap, UiInstance, WorldVoxelGrid, aspect_ratio,
 };
 use ludion_renderer::{DEFAULT_POROSITY, LodSettings};
 use ludion_renderer::{UiClip, UiRotation};
@@ -75,6 +76,8 @@ use crate::prefab_clips::{PartRests, PrefabClipData};
 use crate::projectile_draw::ProjectileDraw;
 use crate::sequences::bound::rebased_instant;
 use crate::static_scene::{self, Feed, StaticScene};
+use crate::terrain::LoadedTerrain;
+use crate::terrain_draw::TerrainAsset;
 use crate::ui;
 use crate::voxel_mesh::VoxelStaticGrid;
 
@@ -130,6 +133,19 @@ pub(crate) trait SceneAssets {
     /// The part rests of prefab source `text` (the text an instance was expanded from), memoised by
     /// content; `None` when it does not parse or this loader holds no cache.
     fn prefab_rests(&mut self, text: &str) -> Option<Arc<PartRests>>;
+    /// The sim's loaded terrain as the renderer draws it, converted once per bake key. `source` names
+    /// the document in diagnostics. Nothing is read from disk.
+    fn terrain_draw(
+        &mut self,
+        loaded: &LoadedTerrain,
+        source: &str,
+    ) -> Result<Arc<TerrainAsset>, Diagnostic>;
+    /// Records that the sim holds no load for the drawn terrain `source` at `tick`, and returns
+    /// whether it already held none at an earlier tick.
+    fn terrain_unloaded(&mut self, source: &str, tick: u64) -> bool;
+    /// The sim holds a load again: forgets what [`terrain_unloaded`](SceneAssets::terrain_unloaded)
+    /// recorded.
+    fn terrain_found(&mut self);
     /// The world voxelization already built for the instance set `signature` stands for, or `None`
     /// when this loader holds none. The inner `Option` is the voxelizer's own answer (a scene with
     /// nothing rasterizable has no grid).
@@ -222,6 +238,19 @@ impl SceneAssets for CachedAssets<'_> {
     }
     fn prefab_rests(&mut self, text: &str) -> Option<Arc<PartRests>> {
         self.cache.prefab_rests(text)
+    }
+    fn terrain_draw(
+        &mut self,
+        loaded: &LoadedTerrain,
+        source: &str,
+    ) -> Result<Arc<TerrainAsset>, Diagnostic> {
+        self.cache.terrain_draw(loaded, source)
+    }
+    fn terrain_unloaded(&mut self, source: &str, tick: u64) -> bool {
+        self.cache.terrain_unloaded(source, tick)
+    }
+    fn terrain_found(&mut self) {
+        self.cache.terrain_found();
     }
     fn voxelization(&self, signature: u64) -> Option<Option<Arc<WorldVoxelGrid>>> {
         self.cache.voxelization(signature)
@@ -1893,6 +1922,16 @@ fn extract_inner(
     assets.extract_end(ExtractPhase::Skin);
 
     assets.extract_begin(ExtractPhase::Decals);
+    let terrain = extract_terrain(
+        world,
+        &ids,
+        &visibility,
+        &mut poses,
+        sim_now.ticks(),
+        assets,
+        &mut errors,
+        degraded,
+    );
     let (decals, decal_ids) = extract_decals(
         world,
         &ids,
@@ -1900,6 +1939,7 @@ fn extract_inner(
         &mut poses,
         &meshes,
         &mesh_owners,
+        terrain.as_ref().map(|&(id, _)| id),
         project_root,
         assets,
         &mut errors,
@@ -1944,8 +1984,16 @@ fn extract_inner(
             static_gi.map_err(|diagnostics| gi_volume_errors(diagnostics, index))?;
             let resolved = statics.gi().expect("ensure_gi succeeded");
             assets.observe_begin(LoadPhase::Voxelize);
-            let voxel =
-                crate::voxelizer::voxelize(resolved, &placed.meshes, volume.cell_size, assets);
+            let ground = terrain
+                .as_ref()
+                .map(|(_, draw)| crate::voxelizer::TerrainGi::of(draw));
+            let voxel = crate::voxelizer::voxelize(
+                resolved,
+                &placed.meshes,
+                ground.as_ref(),
+                volume.cell_size,
+                assets,
+            );
             assets.observe_end(LoadPhase::Voxelize);
             let voxel = voxel
                 .map_err(|diagnostics| gi_volume_errors(diagnostics, index))?
@@ -2071,7 +2119,7 @@ fn extract_inner(
         texts,
         ui,
         voxel,
-        terrain: None,
+        terrain: terrain.map(|(_, draw)| draw),
         gi,
         bone_palette,
         viewmodel,
@@ -2966,6 +3014,98 @@ fn extract_drop_shadows(
         .unzip()
 }
 
+/// Whether physics' `L1780` rejection of the terrain `id` stands: reported, and no terrain body has
+/// been built since. Mirrors the latch key of `scene_physics::terrain_fault_key`.
+fn terrain_rejected(world: &World, id: EntityId) -> bool {
+    let built = world
+        .resource::<ludion_physics::PhysicsWorld>()
+        .is_some_and(|physics| physics.terrain_digest().is_some());
+    if built {
+        return false;
+    }
+    let Some(diagnostics) = world.resource::<crate::Diagnostics>() else {
+        return false;
+    };
+    let prefix = format!("{}!", crate::diagnostics::offender_key(world, id));
+    diagnostics
+        .reported(code::TERRAIN_ENTITY)
+        .any(|key| key.starts_with(&prefix))
+}
+
+/// The scene's terrain at its entity's translation: the lowest entity's, which is the one physics
+/// builds, drawing nothing while that entity is hidden or rejected, or the sim holds no load for it.
+/// A load that failed, or a draw the renderer refuses, lands in `errors`; what the draw degraded to
+/// goes to `degraded`.
+///
+/// A missing load is `L1851` only once a later `tick` still has none: under a `physics:` block the
+/// tick's write loads it. The extract never loads, and a one-shot render never reports.
+#[allow(clippy::too_many_arguments)]
+fn extract_terrain(
+    world: &World,
+    ids: &EntityList,
+    visibility: &FrameVisibility,
+    poses: &mut WorldAffines,
+    tick: u64,
+    assets: &mut dyn SceneAssets,
+    errors: &mut Vec<Diagnostic>,
+    degraded: &mut Vec<(String, Diagnostic)>,
+) -> Option<(EntityId, TerrainDraw)> {
+    let (index, id) = ids.with::<Terrain>(world).next()?;
+    if visibility.hidden(id) || terrain_rejected(world, id) {
+        return None;
+    }
+    let source = &get::<Terrain>(world, id)?.source;
+    let pointer = format!("/entities/{index}/components/Terrain/source");
+    let held = crate::terrain::loaded(world, source);
+    if held.is_some() {
+        assets.terrain_found();
+    } else if assets.terrain_unloaded(source, tick) {
+        let key = format!(
+            "{}/terrain-unloaded/{source}",
+            crate::diagnostics::offender_key(world, id)
+        );
+        let diagnostic = Diagnostic::new(
+            code::TERRAIN_NOT_LOADED,
+            format!("terrain `{source}`: the simulation has not loaded it, so no ground is drawn"),
+        )
+        .with_path(pointer.clone())
+        .with_help("add a scene `physics:` block, or name the document before the scene loads");
+        degraded.push((key, diagnostic));
+    }
+    let loaded = match held? {
+        Ok(loaded) => loaded,
+        Err(diagnostic) => {
+            errors.push(mesh_error(source, "terrain", &pointer, diagnostic));
+            return None;
+        }
+    };
+    // A refusal that one field of the document explains keeps that pointer.
+    let placed = |mut diagnostic: Diagnostic| {
+        diagnostic.path.get_or_insert_with(|| pointer.clone());
+        diagnostic
+    };
+    let asset = match assets.terrain_draw(&loaded, source) {
+        Ok(asset) => asset,
+        Err(diagnostic) => {
+            errors.push(placed(diagnostic));
+            return None;
+        }
+    };
+    let offender = crate::diagnostics::offender_key(world, id);
+    for (index, refusal) in asset.refusals.iter().enumerate() {
+        let key = crate::terrain_draw::refusal_key(&offender, loaded.key, index, refusal);
+        degraded.push((key, placed(refusal.clone())));
+    }
+    let origin = Vec3::from(render_pose(world, poses, id).translation());
+    match asset.draw.clone().with_origin(origin) {
+        Ok(draw) => Some((id, draw)),
+        Err(error) => {
+            errors.push(placed(crate::terrain_draw::refusal(source, &error)));
+            None
+        }
+    }
+}
+
 /// Every [`Decal`] in the world, resolved into the renderer's [`DecalInstance`] in draw order:
 /// ascending `layer`, then descending `EntityId`, so the lowest id draws last and wins.
 ///
@@ -2973,8 +3113,9 @@ fn extract_drop_shadows(
 /// the authored `size`; a decal whose box is not invertible (a zero scale while animating out) covers
 /// nothing and is skipped. Receivers are indices into `meshes`, which `mesh_owners` parallels: `all`
 /// is `Unskinned` (the receiver pass marks skinned pixels), `hierarchy` admits only the unskinned
-/// meshes owned by the decal's hierarchy root and its descendants. The hierarchy's child map is
-/// built only when a `hierarchy` decal exists.
+/// meshes owned by the decal's hierarchy root and its descendants, and the ground
+/// ([`TERRAIN_RECEIVER`]) when that hierarchy holds `terrain`, the drawn terrain's entity. The
+/// hierarchy's child map is built only when a `hierarchy` decal exists.
 ///
 /// Maps resolve through `assets`, so they share the asset cache's entries (and its cooked role) with
 /// a mesh's maps. A map that fails to load pushes its diagnostic onto `errors`, pointed at the
@@ -2988,6 +3129,7 @@ fn extract_decals(
     poses: &mut WorldAffines,
     meshes: &SharedPrefix<MeshInstance>,
     mesh_owners: &SharedPrefix<EntityId>,
+    terrain: Option<EntityId>,
     project_root: AssetRoot<'_>,
     assets: &mut dyn SceneAssets,
     errors: &mut Vec<Diagnostic>,
@@ -3016,14 +3158,17 @@ fn extract_decals(
                 let mut owners: BTreeSet<EntityId> =
                     children.descendants(root).into_iter().collect();
                 owners.insert(root);
-                DecalReceivers::Only(
-                    mesh_owners
-                        .iter()
-                        .enumerate()
-                        .filter(|&(index, owner)| owners.contains(owner) && !skinned(index))
-                        .map(|(index, _)| index as u32)
-                        .collect(),
-                )
+                let mut only: Vec<u32> = mesh_owners
+                    .iter()
+                    .enumerate()
+                    .filter(|&(index, owner)| owners.contains(owner) && !skinned(index))
+                    .map(|(index, _)| index as u32)
+                    .collect();
+                // Past every mesh index, so the list stays sorted.
+                if terrain.is_some_and(|id| owners.contains(&id)) {
+                    only.push(TERRAIN_RECEIVER);
+                }
+                DecalReceivers::Only(only)
             }
         };
         let instance = DecalInstance {
@@ -4152,7 +4297,7 @@ pub(crate) fn place_uncached<'w>(
 
 /// A loader that resolves nothing: [`asset_refs`] reads which assets a world names, never their
 /// bytes, and [`place`] falls back to the untextured sizing on every `Err`.
-struct RefLoader;
+pub(crate) struct RefLoader;
 
 impl RefLoader {
     fn unresolved() -> Vec<Diagnostic> {
@@ -4200,6 +4345,17 @@ impl SceneAssets for RefLoader {
     fn prefab_clips(&mut self, _: &str) -> Result<Arc<PrefabClipData>, Vec<Diagnostic>> {
         Err(Self::unresolved())
     }
+    fn terrain_draw(
+        &mut self,
+        _: &LoadedTerrain,
+        _: &str,
+    ) -> Result<Arc<TerrainAsset>, Diagnostic> {
+        Err(Self::unresolved().remove(0))
+    }
+    fn terrain_unloaded(&mut self, _: &str, _: u64) -> bool {
+        false
+    }
+    fn terrain_found(&mut self) {}
     fn prefab_rests(&mut self, _: &str) -> Option<Arc<PartRests>> {
         None
     }
@@ -11766,9 +11922,14 @@ mod tests {
                 root: ludion_assets::AssetRoot::content(&dir),
                 cache: &mut cache,
             };
-            let voxelized =
-                crate::voxelizer::voxelize(&Default::default(), &placed.meshes, 0.5, &mut assets)
-                    .unwrap();
+            let voxelized = crate::voxelizer::voxelize(
+                &Default::default(),
+                &placed.meshes,
+                None,
+                0.5,
+                &mut assets,
+            )
+            .unwrap();
             assert!(voxelized.grid.is_some());
             let report = crate::voxelizer::skip_report(&placed.meshes, &mut assets).unwrap();
             assert_eq!((report.dynamic.count, report.dynamic.first), (2, Some(3)));

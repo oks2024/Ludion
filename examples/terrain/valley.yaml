@@ -1,0 +1,46 @@
+# The `Terrain` component drawing `valley.terrain.yaml`: noise hills in grass and rock layers, a river cut
+# across them and the far ring beyond the walkable square, 2 m below the origin, under a low shadowed sun.
+# ludion docs terrain-format.
+format: 1
+seed: 1
+name: "valley - a terrain with its river and far ring"
+physics:
+  space: free
+entities:
+  - name: camera
+    components:
+      Transform:
+        translation:
+          - 0.0
+          - 75.0
+          - 190.0
+        rotation:
+          - -24.0
+          - 0.0
+          - 0.0
+      Camera:
+        projection:
+          type: perspective
+          fov_y_deg: 55.0
+  - name: environment
+    components:
+      Environment: {}
+  - name: sun
+    components:
+      DirectionalLight:
+        direction:
+          - -0.5
+          - -0.55
+          - -0.35
+        intensity: 1.0
+        shadow_extent: 150.0
+        shadow_far: 600.0
+  - name: valley
+    components:
+      Transform:
+        translation:
+          - 0.0
+          - -2.0
+          - 0.0
+      Terrain:
+        source: valley.terrain.yaml

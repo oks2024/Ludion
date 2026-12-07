@@ -173,9 +173,16 @@ Each returns when its trigger fires.
 
 Terrain does not cast spot/point shadows; trigger: a game needs a lamp occluded by a hill.
 
-- owed: terrain extract (raises L1850 with a pointer, cooked-map lookup, GI input), after T2.
 - The far ring receives sun shadows only; far casters wait for a low sun showing unshadowed ring hills in the T5 look.
 
 **T2a built.** The `Terrain { source, edge_walls }` component: one static height-field body per scene from the baked grid, four edge walls (on by default), per-cell surfaces from the strongest layer (decision 8), the engine's baking loader, the `terrain` world-hash digest (the document's content key; absent without a terrain) and codes `L1779`–`L1781` at run time and in `check-scene`.
 
 - **Follow-up — the physics blob carries the heightfield** (~4 MB raw per 1025² grid, base64 in the snapshot). Stripping it costs a `PHYSICS_BLOB_VERSION` bump and a re-record of every committed replay.
+
+D6a: the extract draws the scene's `Terrain` from the sim's loaded grid (layers flat, far ring), memoized by bake key; `TerrainDraw::with_origin`, `surface_height`; the engine test pins drawn = collided height; example `examples/terrain/valley.yaml`.
+
+D6b: layer maps reach the ground: albedo sRGB, the surface packed from normal, metallic-roughness and occlusion; cooked keys as `ludion sync`; a partial cook falls back per array (L1271); refusals L1850 with a pointer.
+
+D6c: the ground feeds the GI bake by layer mean colour inside the volume's box (meshes win shared cells; no terrain, same signature); a `hierarchy` decal holding the terrain paints it; far pipelines lazy, the shadow shader binds no far data.
+
+D6 review: far twins primed under the reload scope; terrain refusals latched per pointer and bake; a standing L1780 draws no ground; an unloaded Terrain reports L1851.

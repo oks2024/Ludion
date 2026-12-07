@@ -69,8 +69,10 @@
 //! | 12 | `terrain_far_weights_a: texture_2d<f32>` (`Rgba8Unorm`, layers 0 to 3) | vertex |
 //! | 13 | `terrain_far_weights_b: texture_2d<f32>` (`Rgba8Unorm`, layers 4 to 7) | vertex |
 //!
-//! Without a far ring, 9 holds zeros and 10 to 13 hold 1×1 textures, so one layout serves both
-//! paths. `ny = sqrt(max(0, 1 - nx² - nz²))`.
+//! The camera's pipelines (scene, prepass, decal receiver) bind 9 to 13
+//! (`snippets/terrain_far.wgsl`); the shadow casters' layout stops at 8. Without a far ring, 9 holds
+//! zeros and 10 to 13 hold 1×1 textures, so one layout serves both camera paths.
+//! `ny = sqrt(max(0, 1 - nx² - nz²))`.
 //!
 //! ```wgsl
 //! struct TerrainLayerParams {
@@ -121,6 +123,12 @@
 //! weight, its present maps times the planes used: at most 2 for [`TerrainProjection::Top`], at
 //! most 6 for [`TerrainProjection::Triplanar`] and 2 of those on flat ground. A border of two
 //! textured `Top` layers costs 3 + 4; the worst case, 8 triplanar layers, 3 + 48.
+//!
+//! # Decals
+//!
+//! An `all` or `exclude` decal paints the ground as any surface. An `only` list names it by
+//! [`TERRAIN_RECEIVER`](crate::TERRAIN_RECEIVER), and the `decal_receivers` pass then redraws the
+//! camera's patches, writing that id where they are the visible surface.
 //!
 //! # Far ring
 //!
@@ -800,6 +808,85 @@ impl TerrainDraw {
     /// Whether the ground casts into the sun's shadow maps.
     pub fn cast_shadows(&self) -> bool {
         self.cast_shadows
+    }
+
+    /// Moves the grid centre to `origin`. The patch trees are kept: they are origin-independent,
+    /// taking the origin when a view selects from them.
+    ///
+    /// ```
+    /// use ludion_core::math::glam::Vec3;
+    /// use ludion_renderer::TerrainDraw;
+    ///
+    /// let up = [0.0, 1.0, 0.0];
+    /// let ground = TerrainDraw::new(
+    ///     [2, 2],
+    ///     1.0,
+    ///     Vec3::ZERO,
+    ///     vec![0.0; 4].into(),
+    ///     vec![up; 4].into(),
+    ///     [0.5; 3],
+    ///     1.0,
+    ///     1,
+    /// )?
+    /// .with_origin(Vec3::new(7.0, 3.0, -5.0))?;
+    /// assert_eq!(ground.origin(), Vec3::new(7.0, 3.0, -5.0));
+    /// # Ok::<(), ludion_renderer::TerrainDrawError>(())
+    /// ```
+    pub fn with_origin(mut self, origin: Vec3) -> Result<Self, TerrainDrawError> {
+        if !origin.is_finite() {
+            return Err(TerrainDrawError::Origin(origin));
+        }
+        self.origin = origin;
+        Ok(self)
+    }
+
+    /// The world height of the nearest level's surface at world `(x, z)`, the collision surface;
+    /// `None` outside the walkable square.
+    ///
+    /// ```
+    /// use ludion_core::math::glam::Vec3;
+    /// use ludion_renderer::TerrainDraw;
+    ///
+    /// let up = [0.0, 1.0, 0.0];
+    /// let ramp = TerrainDraw::new(
+    ///     [2, 2],
+    ///     2.0,
+    ///     Vec3::new(0.0, 10.0, 0.0),
+    ///     vec![0.0, 4.0, 0.0, 4.0].into(),
+    ///     vec![up; 4].into(),
+    ///     [0.5; 3],
+    ///     1.0,
+    ///     1,
+    /// )?;
+    /// assert_eq!(ramp.surface_height(0.0, 0.0), Some(12.0));
+    /// assert_eq!(ramp.surface_height(1.5, 0.0), None);
+    /// # Ok::<(), ludion_renderer::TerrainDrawError>(())
+    /// ```
+    pub fn surface_height(&self, x: f32, z: f32) -> Option<f32> {
+        // In cells: a rounding hair past an edge counts as on it.
+        const SLACK: f32 = 1e-4;
+        let cell = |world: f32, origin: f32, side: u32| {
+            let last = (side - 1) as f32;
+            let at = (world - origin + last * self.spacing / 2.0) / self.spacing;
+            if !(-SLACK..=last + SLACK).contains(&at) {
+                return None;
+            }
+            let at = at.clamp(0.0, last);
+            let index = (at as u32).min(side - 2);
+            Some((index, at - index as f32))
+        };
+        let (ix, fx) = cell(x, self.origin.x, self.size[0])?;
+        let (iz, fz) = cell(z, self.origin.z, self.size[1])?;
+        let h = |x: u32, z: u32| self.heights[(z * self.size[0] + x) as usize];
+        // The quad splits from (ix, iz + 1) to (ix + 1, iz), as the collider's does.
+        let local = if fx + fz <= 1.0 {
+            let base = h(ix, iz);
+            base + fx * (h(ix + 1, iz) - base) + fz * (h(ix, iz + 1) - base)
+        } else {
+            let base = h(ix + 1, iz + 1);
+            base + (1.0 - fx) * (h(ix, iz + 1) - base) + (1.0 - fz) * (h(ix + 1, iz) - base)
+        };
+        Some(self.origin.y + local)
     }
 
     /// Grid points per side, x then z.

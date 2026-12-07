@@ -162,6 +162,7 @@ mod static_scene;
 pub mod sweep;
 pub mod target_assist;
 mod terrain;
+mod terrain_draw;
 mod tick_observer;
 mod trace;
 pub mod trail;
