@@ -151,6 +151,9 @@ pub struct PassDecl {
     /// The graph buffers this pass writes — set only by
     /// [`RenderGraph::add_external_buffer_compute_pass`].
     pub buffer_writes: Vec<BufferId>,
+    /// Ordered work counts the recorder reports for the pass, set only through
+    /// [`RenderGraph::set_counters`].
+    pub counters: Vec<(String, u64)>,
 }
 
 impl PassDecl {
@@ -377,6 +380,7 @@ impl RenderGraph {
             storage: None,
             buffer_reads: Vec::new(),
             buffer_writes: Vec::new(),
+            counters: Vec::new(),
         });
         PassId(self.passes.len() - 1)
     }
@@ -452,6 +456,7 @@ impl RenderGraph {
             storage: None,
             buffer_reads: Vec::new(),
             buffer_writes: Vec::new(),
+            counters: Vec::new(),
         });
         PassId(self.passes.len() - 1)
     }
@@ -499,6 +504,7 @@ impl RenderGraph {
             storage: Some(storage),
             buffer_reads: Vec::new(),
             buffer_writes: Vec::new(),
+            counters: Vec::new(),
         });
         PassId(self.passes.len() - 1)
     }
@@ -574,6 +580,7 @@ impl RenderGraph {
             storage: None,
             buffer_reads: Vec::new(),
             buffer_writes,
+            counters: Vec::new(),
         });
         PassId(self.passes.len() - 1)
     }
@@ -588,6 +595,31 @@ impl RenderGraph {
                 reads.push(*buffer);
             }
         }
+    }
+
+    /// Replaces the work counts of the pass named `pass`; both dumps list them in this order.
+    /// Returns false when no pass has that name. Call before [`schedule`](fn@crate::schedule),
+    /// which copies the declarations.
+    ///
+    /// # Example
+    /// ```
+    /// use ludion_render_graph::{PassKind, RenderGraph, TextureDesc};
+    ///
+    /// let mut graph = RenderGraph::new();
+    /// let out = graph.output("final", TextureDesc::present_target(16, 16));
+    /// graph.add_pass("draw", PassKind::Gradient, out);
+    /// assert!(graph.set_counters("draw", vec![("triangles".into(), 12)]));
+    /// assert!(!graph.set_counters("absent", Vec::new()));
+    ///
+    /// let json = ludion_render_graph::schedule(&graph).unwrap().dump_graph_json();
+    /// assert!(json.contains("\"triangles\": 12"));
+    /// ```
+    pub fn set_counters(&mut self, pass: &str, counters: Vec<(String, u64)>) -> bool {
+        let Some(decl) = self.passes.iter_mut().find(|p| p.name == pass) else {
+            return false;
+        };
+        decl.counters = counters;
+        true
     }
 
     /// The declared resources, in declaration order.
@@ -697,6 +729,20 @@ mod tests {
         graph.read_buffers(draw, &[a, b]);
         graph.read_buffers(draw, &[b, a]);
         assert_eq!(graph.passes()[0].buffer_reads, vec![a, b]);
+    }
+
+    #[test]
+    fn counters_land_on_the_named_pass_in_order() {
+        let mut graph = RenderGraph::new();
+        let a = graph.output("a", TextureDesc::present_target(8, 8));
+        let b = graph.output("b", TextureDesc::present_target(8, 8));
+        graph.add_external_pass("first", "first", vec![], vec![a]);
+        graph.add_external_pass("second", "second", vec![], vec![b]);
+        let counters = vec![("z".to_owned(), 2), ("a".to_owned(), 0)];
+        assert!(graph.set_counters("second", counters.clone()));
+        assert!(!graph.set_counters("third", counters.clone()));
+        assert!(graph.passes()[0].counters.is_empty());
+        assert_eq!(graph.passes()[1].counters, counters);
     }
 
     /// A compute pass writes its storage texture, so the pass's `writes` — the scheduler's and the

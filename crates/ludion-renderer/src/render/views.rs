@@ -7,6 +7,7 @@
 //! the debug view) and the screen-space effects that need history or the main camera; a view's own
 //! `screen_effects` run as the last step of its frame.
 
+use super::terrain_draw::{set_terrain_counters, terrain_counts};
 use super::{CacheEviction, Renderer};
 use crate::graph::{AntiAliasing, FrameSize, PostChain, build_frame_graph};
 use crate::layers::Keep;
@@ -117,6 +118,8 @@ pub fn view_scene(scene: &RenderScene, index: usize) -> RenderScene {
         out.meshes.make_owned();
     }
     out.viewmodel = None;
+    // A secondary view draws no ground.
+    out.terrain = None;
     // A view has no mask to draw.
     out.silhouettes = Silhouettes::default();
     out.debug_view = None;
@@ -229,7 +232,10 @@ pub fn dump_scene_frame_graph_json(
     chain: PostChain,
     view_chain: impl Fn(&RenderScene) -> PostChain,
 ) -> Result<String, Diagnostic> {
-    let (graph, _output) = build_frame_graph(size, chain);
+    let (mut graph, _output) = build_frame_graph(size, chain);
+    if let Some(draw) = &scene.terrain {
+        set_terrain_counters(&mut graph, &terrain_counts(draw, scene));
+    }
     let main = schedule(&graph)?;
     let mut scheduled = Vec::with_capacity(scene.views.len());
     for (index, view) in scene.views.iter().enumerate() {

@@ -110,6 +110,8 @@ pub const RENDERER_SHADERS: &[&str] = &[
     "ssr_color.wgsl",
     "ssr_debug.wgsl",
     "ssr_trace.wgsl",
+    "terrain.wgsl",
+    "terrain_prepass.wgsl",
     "text.wgsl",
     "threshold.wgsl",
     "trail.wgsl",
@@ -132,6 +134,7 @@ pub const UNFILTERABLE_TEXTURES: &[&str] = &[
     "emd_table",
     "proj_receivers",
     "lit_receivers",
+    "terrain_height",
 ];
 
 /// Every [`UNFILTERABLE_TEXTURES`] entry must name a reflected `texture_2d<f32>` binding. Reflection
@@ -468,6 +471,28 @@ pub const COMPOSITIONS: &[(&str, &[&str])] = &[
     ),
     ("threshold.wgsl", &["fullscreen_vs.wgsl", "hdr.wgsl"]),
     ("trail.wgsl", &["camera.wgsl", "transparent_layer.wgsl"]),
+    (
+        "terrain.wgsl",
+        &[
+            "camera.wgsl",
+            "transparent_layer.wgsl",
+            "cluster_grid.wgsl",
+            "lights.wgsl",
+            "bayer.wgsl",
+            "hdr.wgsl",
+            "dfg.wgsl",
+            "lobe.wgsl",
+            "specular_ibl.wgsl",
+            "probes.wgsl",
+            "gi_probe.wgsl",
+            "view_ray.wgsl",
+            "math.wgsl",
+            "shadow_bindings.wgsl",
+            "mesh_shading.wgsl",
+            "terrain.wgsl",
+        ],
+    ),
+    ("terrain_prepass.wgsl", &["camera.wgsl", "terrain.wgsl"]),
     (
         "upscale.wgsl",
         &[

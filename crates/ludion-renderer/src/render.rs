@@ -29,6 +29,7 @@ mod rain;
 use rain::WetInput;
 mod silhouette;
 mod static_batch;
+mod terrain_draw;
 mod ui_polygon;
 mod ui_text;
 mod views;
@@ -80,6 +81,7 @@ use crate::smaa_lut;
 use crate::sun_cascade::{
     SUN_CASCADE_BIAS_TEXEL, SunCascades, fit_sun_cascades, sun_atlas_grid, sun_atlas_tile,
 };
+use crate::terrain::gpu::TerrainGpu;
 use crate::voxel_bake::VoxelBake;
 pub(crate) use mesh_batch::MeshInstanceRaw;
 use mesh_batch::{
@@ -582,6 +584,8 @@ pub struct Renderer {
     pipelines: [ShaderPipelines; SHADER_COUNT],
     // Shared resources.
     linear_sampler: wgpu::Sampler,
+    /// The one terrain's textures, tree and patch buffers.
+    terrain: RefCell<TerrainGpu>,
     nearest_sampler: wgpu::Sampler,
     /// Depth comparison sampler for hardware PCF against the shadow map (`compare: LessEqual`). Fixed
     /// like the other samplers; feeds the mesh pass's group-2 `shadow_samp`.
@@ -861,6 +865,7 @@ impl Renderer {
         });
 
         let linear_sampler = sampler(device, wgpu::FilterMode::Linear);
+        let terrain = RefCell::new(TerrainGpu::new(device));
         let nearest_sampler = sampler(device, wgpu::FilterMode::Nearest);
         let comparison_sampler = comparison_sampler(device);
         let fallback_shadow = depth_1x1(device);
@@ -954,6 +959,7 @@ impl Renderer {
             layouts,
             pipelines,
             linear_sampler,
+            terrain,
             nearest_sampler,
             comparison_sampler,
             fallback_shadow,
@@ -1901,9 +1907,12 @@ impl Renderer {
         size: FrameSize,
     ) -> Result<String, Diagnostic> {
         let size = size.validate()?;
-        let (graph, output) = build_frame_graph(size, self.frame_chain(scene));
-        let scheduled = schedule(&graph)?;
         let recorder = self.prepare_frame(scene, size, None)?;
+        let (mut graph, output) = build_frame_graph(size, self.frame_chain(scene));
+        if let Some(terrain) = &recorder.terrain {
+            terrain_draw::set_terrain_counters(&mut graph, &terrain.counters);
+        }
+        let scheduled = schedule(&graph)?;
         self.gpu
             .dump_timings_json(&scheduled, output, Some(&recorder))
     }
@@ -2776,6 +2785,7 @@ impl Renderer {
             .collect();
 
         let (lut_view, lut_params) = self.lut_view(scene);
+        let terrain = self.prepare_terrain(scene, reuse_frame_buffers);
 
         let recorder = FrameRecorder {
             r: self,
@@ -2857,6 +2867,7 @@ impl Renderer {
             debug_line_draw,
             sprite_draws,
             particle_draw,
+            terrain,
             trail_draw,
             rain_draw,
             wet,
@@ -4975,6 +4986,7 @@ struct FrameRecorder<'a> {
     /// The scene's particles, already sorted back-to-front, or `None` when it carries none — in
     /// which case the scene pass binds no particle pipeline and issues no particle draw.
     particle_draw: Option<ParticleDraw>,
+    terrain: Option<terrain_draw::TerrainFrame>,
     /// The scene's weapon trails, already sorted back-to-front and expanded to a triangle list, or
     /// `None` when it carries none — in which case the scene pass binds no trail pipeline.
     trail_draw: Option<TrailDraw>,
@@ -5408,6 +5420,10 @@ impl FrameRecorder<'_> {
                     None => rp.draw_indexed(0..mesh.index_count, 0, 0..draw.count),
                 }
             }
+        }
+        if let Some(terrain) = &self.terrain {
+            rp.set_bind_group(CAMERA_GROUP, &self.camera_skin_bg, &[]);
+            terrain.draw(&mut rp, self.r.pipeline(ShaderId::TerrainPrepass));
         }
     }
 
@@ -5981,6 +5997,19 @@ impl FrameRecorder<'_> {
                     None => rp.draw_indexed(0..mesh.index_count, 0, 0..draw.count),
                 }
             }
+        }
+
+        // The ground, after the meshes; a probe capture has none (`face_scene` drops it). A gun may
+        // have left its own camera bound.
+        if let Some(terrain) = self.terrain.as_ref().filter(|_| emissive.is_none()) {
+            rp.set_bind_group(CAMERA_GROUP, &self.camera_skin_bg, &[]);
+            let pipeline = if medium_mask.is_some() {
+                self.r
+                    .medium_pipeline(ShaderId::Terrain, MeshVariant::PLAIN)
+            } else {
+                self.r.pipeline(ShaderId::Terrain)
+            };
+            terrain.draw(&mut rp, pipeline);
         }
     }
 
@@ -8617,7 +8646,7 @@ fn lut_1x1(device: &wgpu::Device) -> GpuTexture {
 
 /// `v` clamped to `[0, 1]` as IEEE half-float bits, round-to-nearest-even; zero and subnormals
 /// included.
-fn unit_f32_to_f16_bits(v: f32) -> u16 {
+pub(crate) fn unit_f32_to_f16_bits(v: f32) -> u16 {
     let v = if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) };
     let bits = v.to_bits();
     let exponent = (bits >> 23) as i32 - 127;
@@ -8916,6 +8945,8 @@ pub(crate) enum ShaderId {
     SilhouetteMask,
     Rain,
     Trail,
+    Terrain,
+    TerrainPrepass,
 }
 
 /// Everything about one shader that is a constant: its file name, its compiled-in body, the shared
@@ -8941,7 +8972,7 @@ struct ShaderDesc {
 }
 
 /// The number of renderer shaders — the length of [`SHADERS`] and of `Renderer::pipelines`.
-const SHADER_COUNT: usize = 51;
+const SHADER_COUNT: usize = 53;
 
 /// The per-shader registry, indexed by [`ShaderId`].
 ///
@@ -9523,6 +9554,51 @@ const SHADERS: [ShaderDesc; SHADER_COUNT] = [
         snippets: &[Snippet::Camera, Snippet::TransparentLayer],
         layouts: &[Some(LayoutId::Camera)],
     },
+    ShaderDesc {
+        id: ShaderId::Terrain,
+        file_name: "terrain.wgsl",
+        body: include_str!("shaders/terrain.wgsl"),
+        // The mesh's lighting without its material, skin or rain; the groups the mesh binds stay bound
+        // for the ground, and group 4 is the terrain's own.
+        snippets: &[
+            Snippet::Camera,
+            Snippet::TransparentLayer,
+            Snippet::ClusterGrid,
+            Snippet::Lights,
+            Snippet::Bayer,
+            Snippet::Hdr,
+            Snippet::Dfg,
+            Snippet::Lobe,
+            Snippet::SpecularIbl,
+            Snippet::Probes,
+            Snippet::GiProbe,
+            Snippet::ViewRay,
+            Snippet::Math,
+            Snippet::ShadowBindings,
+            Snippet::MeshShading,
+            Snippet::Terrain,
+        ],
+        layouts: &[
+            Some(LayoutId::CameraSkin),
+            Some(LayoutId::Lights),
+            Some(LayoutId::Sun),
+            Some(LayoutId::EnvWet),
+            Some(LayoutId::Terrain),
+        ],
+    },
+    ShaderDesc {
+        id: ShaderId::TerrainPrepass,
+        file_name: "terrain_prepass.wgsl",
+        body: include_str!("shaders/terrain_prepass.wgsl"),
+        snippets: &[Snippet::Camera, Snippet::Terrain],
+        layouts: &[
+            Some(LayoutId::CameraSkin),
+            None,
+            None,
+            None,
+            Some(LayoutId::Terrain),
+        ],
+    },
 ];
 
 impl ShaderId {
@@ -9667,11 +9743,14 @@ pub(crate) enum Snippet {
     /// `ripple_slope` and `ripple_normal`, the stateless ripple field of standing water, plus the
     /// `pcg`/`unit_hash` rounds, binding-free (rain, mesh, decal_lit).
     RainRipple,
+    /// The terrain's `@group(4)` bindings, `terrain_vertex` and `terrain_normal_at` (terrain,
+    /// terrain_prepass); needs the `Camera` snippet ahead of it.
+    Terrain,
 }
 
 impl Snippet {
     /// Every snippet.
-    pub(crate) const ALL: [Snippet; 35] = [
+    pub(crate) const ALL: [Snippet; 36] = [
         Snippet::Camera,
         Snippet::ClusterGrid,
         Snippet::Probes,
@@ -9707,6 +9786,7 @@ impl Snippet {
         Snippet::WorldFromDepth,
         Snippet::RainOcclusion,
         Snippet::RainRipple,
+        Snippet::Terrain,
     ];
 
     /// The snippet's file name under `shaders/snippets/`; its reload key is `snippets/<file name>`.
@@ -9747,6 +9827,7 @@ impl Snippet {
             Snippet::WorldFromDepth => "world_from_depth.wgsl",
             Snippet::RainOcclusion => "rain_occlusion.wgsl",
             Snippet::RainRipple => "rain_ripple.wgsl",
+            Snippet::Terrain => "terrain.wgsl",
         }
     }
 
@@ -9790,6 +9871,7 @@ impl Snippet {
             Snippet::WorldFromDepth => include_str!("shaders/snippets/world_from_depth.wgsl"),
             Snippet::RainOcclusion => include_str!("shaders/snippets/rain_occlusion.wgsl"),
             Snippet::RainRipple => include_str!("shaders/snippets/rain_ripple.wgsl"),
+            Snippet::Terrain => include_str!("shaders/snippets/terrain.wgsl"),
         }
     }
 }
@@ -9887,10 +9969,12 @@ enum LayoutId {
     EnvWet,
     /// The screen-effect pass: the layer it filters, a sampler and the effect's parameters.
     ScreenEffect,
+    /// The terrain pipelines' group 4: the grid's parameters, heights, normals and their sampler.
+    Terrain,
 }
 
 /// The number of bind group layouts — the length of [`LAYOUTS`] and of [`Layouts`].
-const LAYOUT_COUNT: usize = 53;
+const LAYOUT_COUNT: usize = 54;
 
 /// One row of the layout registry: a [`LayoutId`] and the generated constructor that builds it.
 struct LayoutDesc {
@@ -10116,6 +10200,10 @@ const LAYOUTS: [LayoutDesc; LAYOUT_COUNT] = [
         id: LayoutId::ScreenEffect,
         create: shader_gen::create_screen_fx_src_screen_fx_samp_screen_fx_params_bgl,
     },
+    LayoutDesc {
+        id: LayoutId::Terrain,
+        create: shader_gen::create_terrain_terrain_height_terrain_normal_terrain_sampler_bgl,
+    },
 ];
 
 /// Every bind group layout, built once and indexed by [`LayoutId`].
@@ -10269,6 +10357,12 @@ fn build_pipeline(
         }
         ShaderId::DecalReceiver => {
             return twinned(build_decal_receiver_pipeline, &module(device, label, src));
+        }
+        ShaderId::Terrain => {
+            return terrain_draw::terrain_pipelines(device, label, src, &layout);
+        }
+        ShaderId::TerrainPrepass => {
+            terrain_draw::build_terrain_prepass_pipeline(device, label, src, &layout)
         }
         ShaderId::Sky => build_sky_pipeline(device, label, src, &layout),
         ShaderId::GroundMarker => build_ground_marker_pipeline(device, label, src, &layout),

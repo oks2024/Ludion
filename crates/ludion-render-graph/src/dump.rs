@@ -7,8 +7,10 @@
 //! top-level `buffers` array and per-pass `buffer_reads`/`buffer_writes`, each omitted when empty so
 //! a graph without buffers dumps the bytes it dumped before buffers existed. Secondary views add a
 //! trailing `views` array of `{ name, graph }` (each `graph` this same shape), omitted when empty.
+//! A pass with work counts adds an ordered `counters` object, likewise omitted when empty.
 
-use serde::Serialize;
+use serde::ser::SerializeMap;
+use serde::{Serialize, Serializer};
 
 use crate::resource::{Extent2d, TextureFormat, TextureUsage};
 use crate::schedule::Schedule;
@@ -42,6 +44,11 @@ struct PassDump<'a> {
     buffer_reads: Vec<&'a str>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     buffer_writes: Vec<&'a str>,
+    #[serde(
+        skip_serializing_if = "<[_]>::is_empty",
+        serialize_with = "serialize_counters"
+    )]
+    counters: &'a [(String, u64)],
 }
 
 #[derive(Serialize)]
@@ -97,6 +104,19 @@ struct AssignmentDump<'a> {
 
 fn is_one(n: &u32) -> bool {
     *n == 1
+}
+
+/// Work counts as a JSON object whose keys keep the declared order.
+pub(crate) fn serialize_counters<S: Serializer>(
+    counters: &(impl AsRef<[(String, u64)]> + ?Sized),
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    let counters = counters.as_ref();
+    let mut map = serializer.serialize_map(Some(counters.len()))?;
+    for (name, count) in counters {
+        map.serialize_entry(name, count)?;
+    }
+    map.end()
 }
 
 /// A handle's dump token: the resource name, with `@mip{k}` for a single-level handle.
@@ -190,6 +210,7 @@ impl Schedule {
                         .iter()
                         .map(|b| self.buffers[b.index()].name.as_str())
                         .collect(),
+                    counters: &pass.counters,
                 }
             })
             .collect();
@@ -275,6 +296,22 @@ impl Schedule {
 #[cfg(test)]
 mod tests {
     use crate::{build_graph, schedule};
+
+    #[test]
+    fn counters_dump_under_their_pass_in_order() {
+        let (mut graph, _) = build_graph(64, 64);
+        let plain = schedule(&graph).unwrap().dump_graph_json();
+        assert!(!plain.contains("\"counters\""));
+        assert!(graph.set_counters("bleed", vec![("zeta".into(), 7), ("alpha".into(), 0)]));
+        let counted = schedule(&graph).unwrap().dump_graph_json();
+
+        let block = ",\n      \"counters\": {\n        \"zeta\": 7,\n        \"alpha\": 0\n      }";
+        assert_eq!(counted.replacen(block, "", 1), plain);
+        let parsed: serde_json::Value = serde_json::from_str(&counted).unwrap();
+        for pass in parsed["passes"].as_array().unwrap() {
+            assert_eq!(pass.get("counters").is_some(), pass["name"] == "bleed");
+        }
+    }
 
     #[test]
     fn no_views_dumps_the_plain_bytes() {

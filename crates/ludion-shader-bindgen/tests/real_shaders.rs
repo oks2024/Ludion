@@ -179,10 +179,10 @@ fn all_repo_shaders_reflect_and_unify() {
     // normal + depth group, and the probe relight kernel's, and the SSR blend's fill + normal +
     // specular + depth + trace group, and the local-shadow atlas debug view's, and the decal
     // projector's map group, the receiver-id pass's draw group and the lit decal pass's group, and the
-    // three SMAA passes' groups (edges, weights, blend), and the cull's two buffer groups (inputs, outputs), and the local-light in-scatter pair's two, and its GI volumes' group, and the ground-marker clip's profile group, and the rain's parameter group, and the mesh's environment group with the rain-occlusion map, and the anamorphic streak chain's two, and the exposure meter's, and the exposure meter view's, and the screen effect's, and the particle sheet's. Of
+    // three SMAA passes' groups (edges, weights, blend), and the cull's two buffer groups (inputs, outputs), and the local-light in-scatter pair's two, and its GI volumes' group, and the ground-marker clip's profile group, and the rain's parameter group, and the mesh's environment group with the rain-occlusion map, and the anamorphic streak chain's two, and the exposure meter's, and the exposure meter view's, and the screen effect's, and the particle sheet's, and the terrain's group (params, height, normal, sampler). Of
     // them exactly seven are compute-only (exposure_meter, gi_bake, gi_inject, probe_relight, the IBL prefilter trio, the cull's pair): the emitter
     // skips the BGLs of the texture-bearing ones because their compute pipelines keep auto-derived layouts.
-    assert_eq!(reflection.bind_groups.len(), 60);
+    assert_eq!(reflection.bind_groups.len(), 61);
     let mut compute_only: Vec<&str> = reflection
         .bind_groups
         .iter()
@@ -213,14 +213,15 @@ fn all_repo_shaders_reflect_and_unify() {
         .bind_group_named("sun_shadow_tex_shadow_samp_local_shadow_tex_local_views_light_shadow")
         .expect("mesh's group-2 sun layout");
     assert_eq!(sun_group.group, 2);
-    // The lit decal pass shades with the mesh lighting, so it binds the same group; the rain and the shadowed particles take their shadow taps from it.
+    // The lit decal pass shades with the mesh lighting, so it binds the same group; the rain and the shadowed particles take their shadow taps from it; the terrain shades with the mesh lighting, so it binds it too.
     assert_eq!(
         sun_group.units,
         vec![
             "decal_lit.wgsl".to_string(),
             "mesh.wgsl".to_string(),
             "particle.wgsl".to_string(),
-            "rain.wgsl".to_string()
+            "rain.wgsl".to_string(),
+            "terrain.wgsl".to_string()
         ]
     );
     let shadow_samp = reflection.binding_named("shadow_samp").unwrap();

@@ -73,7 +73,7 @@ ludion-projectiles     → core, physics, spatial  [xxhash-rust]
 ludion-protocol        → core  [schemars, serde, serde_json, serde_path_to_error, xxhash-rust, zstd]
 ludion-render-graph    → assets, core  [pollster, serde, serde_json, wgpu]
 ludion-renderer        → assets, core, font, render-graph  [bytemuck, naga, pollster, wgpu]
-    dev: cook, shader-bindgen
+    dev: cook, shader-bindgen, terrain
 ludion-scene           → core, ecs  [ryu, saphyr-parser, schemars, serde, serde_json]
     dev: (none)  [proptest]
 ludion-sculpt          → core, scene

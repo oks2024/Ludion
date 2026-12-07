@@ -38,6 +38,7 @@ use serde::Serialize;
 use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
 
+use crate::dump::serialize_counters;
 use crate::execute::{Gpu, PassRecorder};
 use crate::resource::ResourceId;
 use crate::schedule::Schedule;
@@ -138,6 +139,30 @@ pub struct PassTiming {
     /// GPU time in milliseconds, or `None` without `TIMESTAMP_QUERY`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gpu_time_ms: Option<f64>,
+    /// The pass's ordered work counts. Filled by the blocking dump only; the live ring leaves it
+    /// empty.
+    #[serde(
+        skip_serializing_if = "Vec::is_empty",
+        serialize_with = "serialize_counters"
+    )]
+    pub counters: Vec<(String, u64)>,
+}
+
+/// One entry per scheduled pass, with its time where `millis` has one.
+fn scheduled_timings(schedule: &Schedule, millis: Option<&[f64]>) -> Vec<PassTiming> {
+    schedule
+        .order
+        .iter()
+        .enumerate()
+        .map(|(i, &p)| {
+            let pass = &schedule.passes[p];
+            PassTiming {
+                name: pass.name.clone(),
+                gpu_time_ms: millis.map(|m| m[i]),
+                counters: pass.counters.clone(),
+            }
+        })
+        .collect()
 }
 
 impl Gpu {
@@ -169,39 +194,20 @@ impl Gpu {
         output: ResourceId,
         recorder: Option<&dyn PassRecorder>,
     ) -> Result<String, Diagnostic> {
-        let names: Vec<String> = schedule
-            .order_names()
-            .into_iter()
-            .map(str::to_owned)
-            .collect();
-
         let dump = if self.timestamps_supported {
             let (millis, frame_gpu_time_ms) =
                 self.collect_pass_timings(schedule, output, recorder)?;
             TimingsDump {
                 timestamps_supported: true,
                 timestamp_period_ns: Some(self.queue.get_timestamp_period()),
-                passes: names
-                    .into_iter()
-                    .zip(millis)
-                    .map(|(name, ms)| PassTiming {
-                        name,
-                        gpu_time_ms: Some(ms),
-                    })
-                    .collect(),
+                passes: scheduled_timings(schedule, Some(&millis)),
                 frame_gpu_time_ms,
             }
         } else {
             TimingsDump {
                 timestamps_supported: false,
                 timestamp_period_ns: None,
-                passes: names
-                    .into_iter()
-                    .map(|name| PassTiming {
-                        name,
-                        gpu_time_ms: None,
-                    })
-                    .collect(),
+                passes: scheduled_timings(schedule, None),
                 frame_gpu_time_ms: None,
             }
         };
@@ -339,6 +345,25 @@ mod tests {
     use super::*;
 
     const MS: f64 = 1.0e6;
+
+    #[test]
+    fn counters_time_under_their_pass_in_order() {
+        let (mut graph, _) = crate::build_graph(64, 64);
+        let json = |graph: &crate::RenderGraph| {
+            let schedule = crate::schedule(graph).unwrap();
+            serde_json::to_string(&scheduled_timings(&schedule, None)).unwrap()
+        };
+        let plain = json(&graph);
+        assert_eq!(
+            plain,
+            r#"[{"name":"gradient"},{"name":"vignette"},{"name":"bleed"},{"name":"present"}]"#
+        );
+        assert!(graph.set_counters("bleed", vec![("zeta".into(), 7), ("alpha".into(), 0)]));
+        assert_eq!(
+            json(&graph),
+            plain.replace(r#""bleed""#, r#""bleed","counters":{"zeta":7,"alpha":0}"#)
+        );
+    }
 
     #[test]
     fn overlapping_passes_span_less_than_their_sum() {

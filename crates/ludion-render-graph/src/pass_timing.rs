@@ -312,6 +312,7 @@ impl<S> PassTimingRing<S> {
             .map(|(i, name)| PassTiming {
                 name,
                 gpu_time_ms: millis.as_ref().map(|m| m[i]),
+                counters: Vec::new(),
             })
             .collect();
         Some((

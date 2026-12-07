@@ -2042,6 +2042,7 @@ dependencies = [
  "ludion-font",
  "ludion-render-graph",
  "ludion-shader-bindgen",
+ "ludion-terrain",
  "naga",
  "pollster",
  "wgpu",

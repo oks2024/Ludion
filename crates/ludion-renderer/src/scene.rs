@@ -17,6 +17,7 @@ use ludion_font::GlyphQuad;
 
 use crate::probe::ProbeData;
 use crate::shared_prefix::SharedPrefix;
+use crate::terrain::TerrainDraw;
 
 /// The engine's historical flat-ambient term (linear RGB) — the small constant light added to every
 /// lit surface when a scene declares no [`EnvironmentData`]. One source of truth for both the
@@ -2159,6 +2160,9 @@ pub struct RenderScene {
     /// hands on the same grid rather than rasterizing the world again, so a live `GiVolume` scene
     /// pays the rasterization once, not once per frame.
     pub voxel: Option<Arc<WorldVoxelGrid>>,
+    /// The ground to draw, in the scene pass and the prepass. `None` draws no ground, and the frame
+    /// is then identical to one without the field.
+    pub terrain: Option<TerrainDraw>,
     /// The authored global-illumination parameters and the probe lattice they size over
     /// [`voxel`](RenderScene::voxel), or `None` when there is no grid to place probes around. Never
     /// `Some` while `voxel` is `None`: the lattice is a function of the grid's own box.
@@ -2226,6 +2230,7 @@ impl RenderScene {
             texts: Vec::new(),
             ui: Vec::new(),
             voxel: None,
+            terrain: None,
             gi: None,
             bone_palette: Vec::new(),
             viewmodel: None,

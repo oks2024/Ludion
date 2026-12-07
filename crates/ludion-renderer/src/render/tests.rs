@@ -25,6 +25,7 @@ mod shaft_layer;
 mod silhouette;
 mod skin_bounds;
 mod static_batch;
+mod terrain;
 mod textured_particles;
 mod transparent_dof;
 mod transparent_medium;
@@ -13742,6 +13743,20 @@ fn vertex_inputs_match_generated_reflection() {
     assert_eq!(
         mesh.as_slice(),
         crate::shader_gen::DECAL_RECEIVER_VS_MAIN_INPUTS
+    );
+}
+
+/// [`vertex_inputs_match_generated_reflection`] for the terrain's one instance buffer.
+#[test]
+fn terrain_vs_main_inputs_match_the_patch_attributes() {
+    let attributes: Vec<_> = crate::terrain::gpu::PATCH_ATTRIBUTES
+        .iter()
+        .map(|a| (a.shader_location, a.format))
+        .collect();
+    assert_eq!(attributes, crate::shader_gen::TERRAIN_VS_MAIN_INPUTS);
+    assert_eq!(
+        attributes,
+        crate::shader_gen::TERRAIN_PREPASS_VS_MAIN_INPUTS
     );
 }
 

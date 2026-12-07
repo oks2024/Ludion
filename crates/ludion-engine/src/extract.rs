@@ -2071,6 +2071,7 @@ fn extract_inner(
         texts,
         ui,
         voxel,
+        terrain: None,
         gi,
         bone_palette,
         viewmodel,

@@ -87,6 +87,7 @@ mod shared_prefix;
 mod ssr_pyramid;
 mod ssr_trace;
 mod sun_cascade;
+mod terrain;
 mod trail;
 mod ui_anchor;
 mod ui_dash;
@@ -167,6 +168,7 @@ pub use sun_cascade::{
     SunCascadeStats, SunCascades, fit_sun_cascades, sun_atlas_grid, sun_atlas_tile,
     sun_cascade_stats,
 };
+pub use terrain::{TerrainDraw, TerrainDrawError};
 pub use ui_anchor::{WorldAnchorPlacement, place_world_anchor_in};
 pub use ui_dash::ui_dash_runs;
 pub use viewmodel::{ViewmodelData, ViewmodelLocal, ViewmodelParticle, compose_viewmodel};

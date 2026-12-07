@@ -1,0 +1,271 @@
+//! Terrain drawing, apart from the mesh instance path: a plain-data input ([`TerrainDraw`]), its
+//! textures re-uploaded only when the content hash changes (`gpu`), a CDLOD patch quadtree with
+//! per-view CPU selection (`tree`), and the CPU twin of the vertex maths (`mirror`).
+//!
+//! # Layout
+//!
+//! Heights and normals are row-major with rows along z and columns along x (`iz * size_x + ix`), and
+//! the grid is centred on [`TerrainDraw::origin`]: point `(ix, iz)` sits at local
+//! `x = -extent_x / 2 + ix * spacing`, `z = -extent_z / 2 + iz * spacing`.
+//!
+//! A patch is [`PATCH_QUADS`]² quads. At level `L` its vertices are `1 << L` points apart and its
+//! origin is a multiple of `PATCH_QUADS << L`. Vertices past the last point clamp onto it. Each quad
+//! splits on the collider's diagonal, from `(ix, iz + 1)` to `(ix + 1, iz)`.
+//!
+//! # Morph rule
+//!
+//! A patch morphs toward the next coarser level over the far part of its range: a vertex with odd
+//! x moves one step towards −x and one with odd z one step towards +z, so a fully morphed patch is
+//! exactly the coarse triangulation. Heights move with the vertex. All LOD distances are horizontal
+//! (xz), which makes the crack-freedom and 2:1 arguments independent of the heights; the price is
+//! that an elevated camera keeps full detail below it. The coarsest level never morphs.
+//!
+//! # Selection on the CPU
+//!
+//! The quadtree walk visits a few hundred nodes per view, with no readback and no compute dispatch
+//! per level. Each view's patches are a contiguous instance range drawn by one plain
+//! `draw_indexed` with a nonzero `first_instance`, which direct draws allow on the WebGPU floor.
+//! The GPU cull's chained LOD runs need `INDIRECT_FIRST_INSTANCE`, and a tree walk on the GPU needs
+//! one dispatch per level.
+//!
+//! # Shader interface
+//!
+//! Group 4, which keeps the mesh-material group off terrain pipelines:
+//!
+//! | binding | declaration | stages |
+//! |---|---|---|
+//! | 0 | `var<uniform> terrain: TerrainParams` | vertex, fragment |
+//! | 1 | `terrain_height: texture_2d<f32>` (`R32Float`, unfilterable, `textureLoad` only) | vertex |
+//! | 2 | `terrain_normal: texture_2d<f32>` (`Rg16Float` nx, nz; filterable) | fragment |
+//! | 3 | `terrain_sampler: sampler` (linear, clamp to edge) | fragment |
+//!
+//! Bindings 4 and up are free. `ny = sqrt(max(0, 1 - nx² - nz²))`.
+//!
+//! ```wgsl
+//! struct TerrainParams {
+//!     origin: vec3<f32>,
+//!     spacing: f32,
+//!     size: vec2<u32>,
+//!     half_extent: vec2<f32>,
+//!     base_color: vec3<f32>,
+//!     roughness: f32,
+//! } // 48 bytes
+//! ```
+//!
+//! Instance inputs are `@location(0) patch_cell: vec4<u32>` and `@location(1) patch_morph:
+//! vec4<f32>`; there is no per-vertex buffer, the grid coordinate derives from `vertex_index`. The
+//! camera eye comes from the `camera` snippet. The normal is sampled at `uv = (q + 0.5) / size`,
+//! where `q` is the morphed point coordinate passed as a varying.
+
+use std::fmt;
+use std::sync::Arc;
+
+use ludion_core::math::glam::Vec3;
+use ludion_render_graph::MAX_TEXTURE_DIMENSION_2D;
+
+pub(crate) mod gpu;
+#[cfg_attr(not(test), allow(dead_code))] // the CPU twin of the vertex shader; only tests call it
+mod mirror;
+pub(crate) mod tree;
+
+#[cfg(test)]
+mod tests;
+
+/// Quads per patch side. Provisional: not yet measured.
+pub(crate) const PATCH_QUADS: u32 = 16;
+const _: () = assert!(crate::shader_gen::TERRAIN_PATCH_QUADS == PATCH_QUADS);
+/// The finest level's range in patch widths; each coarser level doubles it. Provisional: not yet
+/// measured. Crack-freedom needs at least `2√2 / (1 - MORPH_START)` ≈ 4.04 patches.
+const LOD_RANGE_PATCHES: f32 = 5.0;
+/// Where in a level's own distance band its morph begins. Provisional: not yet measured.
+const MORPH_START: f32 = 0.7;
+
+/// One terrain to draw: a height grid and its normals as plain data, with a flat material.
+///
+/// ```
+/// use ludion_core::math::glam::Vec3;
+/// use ludion_renderer::TerrainDraw;
+///
+/// let flat = TerrainDraw::new(
+///     [2, 2],
+///     1.0,
+///     Vec3::ZERO,
+///     vec![0.0; 4].into(),
+///     vec![[0.0, 1.0, 0.0]; 4].into(),
+///     [0.3, 0.5, 0.2],
+///     0.9,
+///     1,
+/// )?;
+/// assert_eq!(flat.size(), [2, 2]);
+/// # Ok::<(), ludion_renderer::TerrainDrawError>(())
+/// ```
+#[derive(Clone, PartialEq, Debug)]
+pub struct TerrainDraw {
+    size: [u32; 2],
+    spacing: f32,
+    origin: Vec3,
+    heights: Arc<[f32]>,
+    normals: Arc<[[f32; 3]]>,
+    base_color: [f32; 3],
+    roughness: f32,
+    content_hash: u64,
+}
+
+impl TerrainDraw {
+    /// A terrain of `size[0] * size[1]` points, `spacing` metres apart, centred on `origin` in the
+    /// world. `content_hash` identifies the grid and its normals: the GPU copy is replaced only when
+    /// it changes. Colour and roughness are not part of it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        size: [u32; 2],
+        spacing: f32,
+        origin: Vec3,
+        heights: Arc<[f32]>,
+        normals: Arc<[[f32; 3]]>,
+        base_color: [f32; 3],
+        roughness: f32,
+        content_hash: u64,
+    ) -> Result<Self, TerrainDrawError> {
+        if !size
+            .iter()
+            .all(|side| (2..=MAX_TEXTURE_DIMENSION_2D).contains(side))
+        {
+            return Err(TerrainDrawError::Size(size));
+        }
+        let expected = size[0] as usize * size[1] as usize;
+        for (field, got) in [("heights", heights.len()), ("normals", normals.len())] {
+            if got != expected {
+                return Err(TerrainDrawError::Length {
+                    field,
+                    expected,
+                    got,
+                });
+            }
+        }
+        if !(spacing.is_finite() && spacing > 0.0) {
+            return Err(TerrainDrawError::Spacing(spacing));
+        }
+        if !origin.is_finite() {
+            return Err(TerrainDrawError::Origin(origin));
+        }
+        if let Some(index) = heights.iter().position(|h| !h.is_finite()) {
+            return Err(TerrainDrawError::Height { index });
+        }
+        if let Some(index) = normals
+            .iter()
+            .position(|n| !n.iter().all(|c| c.is_finite()))
+        {
+            return Err(TerrainDrawError::Normal { index });
+        }
+        Ok(Self {
+            size,
+            spacing,
+            origin,
+            heights,
+            normals,
+            base_color,
+            roughness,
+            content_hash,
+        })
+    }
+
+    /// Grid points per side, x then z.
+    pub fn size(&self) -> [u32; 2] {
+        self.size
+    }
+
+    /// Metres between neighbouring points.
+    pub fn spacing(&self) -> f32 {
+        self.spacing
+    }
+
+    /// The world position of the grid centre, local `(0, 0, 0)`.
+    pub fn origin(&self) -> Vec3 {
+        self.origin
+    }
+
+    /// Every height, row-major.
+    pub fn heights(&self) -> &[f32] {
+        &self.heights
+    }
+
+    /// Every unit surface normal, row-major.
+    pub fn normals(&self) -> &[[f32; 3]] {
+        &self.normals
+    }
+
+    /// The flat surface colour, linear RGB.
+    pub fn base_color(&self) -> [f32; 3] {
+        self.base_color
+    }
+
+    /// The flat surface roughness.
+    pub fn roughness(&self) -> f32 {
+        self.roughness
+    }
+
+    /// The identity of the heights and normals.
+    pub fn content_hash(&self) -> u64 {
+        self.content_hash
+    }
+}
+
+/// Why [`TerrainDraw::new`] refused its input.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum TerrainDrawError {
+    /// A side holds fewer than 2 points or more than a texture can.
+    Size([u32; 2]),
+    /// `field` does not hold one entry per point.
+    Length {
+        /// `"heights"` or `"normals"`.
+        field: &'static str,
+        /// `size[0] * size[1]`.
+        expected: usize,
+        /// The length passed.
+        got: usize,
+    },
+    /// The spacing is not a finite positive number.
+    Spacing(f32),
+    /// The origin is not finite.
+    Origin(Vec3),
+    /// A height is not finite.
+    Height {
+        /// Its row-major index.
+        index: usize,
+    },
+    /// A normal is not finite.
+    Normal {
+        /// Its row-major index.
+        index: usize,
+    },
+}
+
+impl fmt::Display for TerrainDrawError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Size([x, z]) => write!(
+                f,
+                "a terrain of {x} x {z} points: each side must hold 2 to {MAX_TEXTURE_DIMENSION_2D}"
+            ),
+            Self::Length {
+                field,
+                expected,
+                got,
+            } => write!(
+                f,
+                "terrain {field} hold {got} entries, the size needs {expected}"
+            ),
+            Self::Spacing(spacing) => {
+                write!(
+                    f,
+                    "terrain spacing {spacing} is not a finite positive number"
+                )
+            }
+            Self::Origin(origin) => write!(f, "terrain origin {origin} is not finite"),
+            Self::Height { index } => write!(f, "terrain height {index} is not finite"),
+            Self::Normal { index } => write!(f, "terrain normal {index} is not finite"),
+        }
+    }
+}
+
+impl std::error::Error for TerrainDrawError {}

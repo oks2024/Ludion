@@ -149,6 +149,8 @@ pub(crate) fn world_key(
         // the LUT is a composite-only step, like `post`
         lut: _,
         voxel,
+        // `face_scene` drops the ground, so a capture never draws it
+        terrain: _,
         gi,
         // keyed through the instances that read it, by value rather than by offset
         bone_palette,

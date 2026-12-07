@@ -36,3 +36,5 @@ ludion-cook = { path = "../ludion-cook", version = "0.1.0" }
 # break `cargo package` (it resolves dev-deps against crates.io); cargo strips a version-less path
 # dev-dependency from the packaged manifest, so the packaging gate stays green.
 ludion-shader-bindgen = { path = "../ludion-shader-bindgen" }
+# Test-only: builds `HeightGrid`s for the decision-14 mirror test.
+ludion-terrain = { path = "../ludion-terrain", version = "0.1.0" }

@@ -1,0 +1,68 @@
+// The terrain pipelines' group 4, vertex maths and normal read (terrain, terrain_prepass); the layout is
+// specified in `terrain.rs`. Needs `camera.wgsl` ahead of it.
+
+struct TerrainParams {
+    origin: vec3<f32>,
+    spacing: f32,
+    size: vec2<u32>,
+    half_extent: vec2<f32>,
+    base_color: vec3<f32>,
+    roughness: f32,
+};
+
+@group(4) @binding(0) var<uniform> terrain: TerrainParams;
+@group(4) @binding(1) var terrain_height: texture_2d<f32>;
+@group(4) @binding(2) var terrain_normal: texture_2d<f32>;
+@group(4) @binding(3) var terrain_sampler: sampler;
+
+// Mirrors `terrain.rs::PATCH_QUADS`.
+const TERRAIN_PATCH_QUADS: u32 = 16u;
+
+struct TerrainVertex {
+    world: vec3<f32>,
+    // The morphed point coordinate, which the normal is sampled at.
+    q: vec2<f32>,
+}
+
+fn terrain_local(q: vec2<u32>) -> vec2<f32> {
+    return vec2<f32>(
+        -terrain.half_extent.x + f32(q.x) * terrain.spacing,
+        -terrain.half_extent.y + f32(q.y) * terrain.spacing,
+    );
+}
+
+fn terrain_height_at(q: vec2<u32>) -> f32 {
+    return textureLoad(terrain_height, vec2<i32>(q), 0).r;
+}
+
+// Vertex `vi` of the patch (`cell`, `morph`), morphed for the camera: `terrain/mirror.rs::vertex`,
+// line for line.
+fn terrain_vertex(cell: vec4<u32>, morph: vec4<f32>, vi: u32) -> TerrainVertex {
+    let size = terrain.size;
+    let n = TERRAIN_PATCH_QUADS + 1u;
+    let g = vec2<u32>(vi % n, vi / n);
+    let stride = 1u << cell.z;
+    // May exceed size - 1.
+    let p0 = vec2<u32>(cell.x + g.x * stride, cell.y + g.y * stride);
+    let q0 = min(p0, size - vec2<u32>(1u));
+    // Odd x moves −x and odd z moves +z, only on an axis where p0 is inside the grid.
+    let p1 = vec2<u32>(
+        select(p0.x, p0.x - stride, g.x % 2u == 1u && p0.x < size.x),
+        select(p0.y, p0.y + stride, g.y % 2u == 1u && p0.y < size.y),
+    );
+    let q1 = min(p1, size - vec2<u32>(1u));
+    let away = distance(camera.cam_pos.xz, terrain.origin.xz + terrain_local(q0));
+    let k = clamp((away - morph.x) * morph.y, 0.0, 1.0);
+    // `mix` spelled out: exact at both ends.
+    let xz = terrain_local(q0) * (1.0 - k) + terrain_local(q1) * k;
+    let y = terrain_height_at(q0) * (1.0 - k) + terrain_height_at(q1) * k;
+    let q = vec2<f32>(q0) * (1.0 - k) + vec2<f32>(q1) * k;
+    return TerrainVertex(terrain.origin + vec3<f32>(xz.x, y, xz.y), q);
+}
+
+// The unit surface normal at the point coordinate `q`; the texture holds its x and z.
+fn terrain_normal_at(q: vec2<f32>) -> vec3<f32> {
+    let uv = (q + 0.5) / vec2<f32>(terrain.size);
+    let n = textureSampleLevel(terrain_normal, terrain_sampler, uv, 0.0).rg;
+    return vec3<f32>(n.x, sqrt(max(0.0, 1.0 - n.x * n.x - n.y * n.y)), n.y);
+}
