@@ -31,12 +31,10 @@ pub(crate) struct LoadedTerrain {
     /// The layer weights at the grid's points.
     pub(crate) weights: LayerWeights,
     /// The far grid, when the document has a `far:` block.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) far: Option<FarGrid>,
     /// The bake's cache key.
     pub(crate) key: u64,
     /// The resolved document file.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) path: PathBuf,
 }
 
@@ -80,7 +78,6 @@ struct TerrainLoads(Arc<TerrainLibrary>);
 
 /// What this world's library holds for `source`: `None` while not loaded, else the bake or the
 /// diagnostic physics reports for it. Never loads.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn loaded(world: &World, source: &str) -> Option<Loaded> {
     world
         .resource::<TerrainLoads>()?

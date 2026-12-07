@@ -222,6 +222,7 @@ mod target_assist;
 mod terrain;
 mod terrain_draw;
 mod terrain_t0_bench;
+mod terrain_valley;
 mod textured_particles;
 mod tick_observer;
 mod tilemap;

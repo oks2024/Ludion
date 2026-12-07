@@ -1,0 +1,43 @@
+format: 1
+seed: 21
+physics:
+  space: free
+  surfaces:
+    - grass
+    - rock
+entities:
+  - name: valley
+    components:
+      Transform: {}
+      Terrain:
+        source: river-valley.terrain.yaml
+  - name: bridge
+    components:
+      Transform:
+        translation:
+          - 0.0
+          - 2.45
+          - -40.0
+      Collider:
+        shape:
+          box:
+            half_extents:
+              - 20.0
+              - 0.1
+              - 4.0
+        body: static
+  - name: camera
+    components:
+      Transform:
+        translation:
+          - -200.0
+          - 83.0
+          - 230.0
+        rotation:
+          - -26.565
+          - 0.0
+          - 0.0
+      Camera:
+        projection:
+          type: perspective
+          fov_y_deg: 50.0

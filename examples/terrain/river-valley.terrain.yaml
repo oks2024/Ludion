@@ -1,0 +1,83 @@
+format: 1
+kind: terrain
+size:
+  - 513
+  - 513
+spacing: 2.0
+seed: 21
+paths:
+  - name: river
+    points:
+      - - 0.0
+        - -512.0
+      - - 0.0
+        - 512.0
+    width: 12.0
+    bank: 6.0
+    profile: flat
+    water:
+      - 2.0
+heights:
+  - op: clamp
+    min: 14.0
+    max: 14.0
+  - op: noise
+    type: smooth
+    scale: 200.0
+    height: 25.0
+  - op: relax
+    max_slope: 30.0
+    passes: 2
+  - op: stamp
+    at:
+      - -200.0
+      - 150.0
+    radius: 40.0
+    height: 25.0
+  - op: pad
+    at:
+      - 0.0
+      - 0.0
+    size:
+      - 120.0
+      - 700.0
+    level: 2.5
+    falloff: 40.0
+  - op: path
+    path: river
+    mode: cut
+    depth: 2.5
+  - op: pad
+    at:
+      - 0.0
+      - 60.0
+    size:
+      - 40.0
+      - 12.0
+    level: 1.7
+    falloff: 4.0
+layers:
+  - name: grass
+    material:
+      color:
+        - 0.25
+        - 0.5
+        - 0.2
+        - 1.0
+      roughness: 0.9
+    surface: grass
+  - name: rock
+    material:
+      color:
+        - 0.4
+        - 0.38
+        - 0.35
+        - 1.0
+    rule:
+      slope:
+        min: 20.0
+        fade: 8.0
+    surface: rock
+far:
+  width: 400.0
+  spacing: 8.0

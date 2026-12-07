@@ -359,6 +359,24 @@ fn terrain_fault_key(world: &World, entity: EntityId, reason: &str) -> String {
     )
 }
 
+/// True while physics' `L1780` refusal of the terrain `entity` stands: reported, and no terrain
+/// body has been built since.
+pub(crate) fn terrain_rejected(world: &World, entity: EntityId) -> bool {
+    let built = world
+        .resource::<PhysicsWorld>()
+        .is_some_and(|physics| physics.terrain_digest().is_some());
+    if built {
+        return false;
+    }
+    let Some(diagnostics) = world.resource::<Diagnostics>() else {
+        return false;
+    };
+    let prefix = terrain_fault_key(world, entity, "");
+    diagnostics
+        .reported(code::TERRAIN_ENTITY)
+        .any(|key| key.starts_with(&prefix))
+}
+
 /// While the terrain has its body, a fault that this tick did not repeat has healed.
 fn rearm_terrain_faults(world: &mut World, rejections: &[ShapeRejection]) {
     let latched = world

@@ -5,7 +5,9 @@ description: The kind: terrain recipe: height steps, paths, masks, layers, scatt
 # Terrain format
 
 **Scope:** writing a `<name>.terrain.yaml` recipe, the document that bakes into the one height grid
-the ground is drawn, collided and navigated from. Worked example: `examples/terrain/valley.terrain.yaml`.
+the ground is drawn, collided and navigated from. Worked example: `examples/terrain/valley.terrain.yaml`;
+the scene `examples/terrain/river-valley.yaml` has a ford and a bridge to pick against with
+`cargo run -p ludion --example terrain_pick`.
 
 ## The loop
 
@@ -46,6 +48,8 @@ every noise), `paths`, `heights`, `layers`, `scatter`, `far`. Unknown keys are e
 
 A point is under a path's water when it lies within `width / 2 + bank` of the centreline and below
 the level there; the depth is the level minus the ground, the deepest path winning.
+`water_depth_at` reads the loaded grid, so after a hot reload it can lead the physics body by one
+rebuild. Shoreline cells interpolate clamped depths: the depth under-reads at the edge of the reach.
 
 Path limits (`L1774`): at most 1024 points per path and 4096 over all paths; a path's length is at
 most 65536 × `spacing`, all paths together at most 262144 × `spacing`.

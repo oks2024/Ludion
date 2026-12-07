@@ -3014,24 +3014,6 @@ fn extract_drop_shadows(
         .unzip()
 }
 
-/// Whether physics' `L1780` rejection of the terrain `id` stands: reported, and no terrain body has
-/// been built since. Mirrors the latch key of `scene_physics::terrain_fault_key`.
-fn terrain_rejected(world: &World, id: EntityId) -> bool {
-    let built = world
-        .resource::<ludion_physics::PhysicsWorld>()
-        .is_some_and(|physics| physics.terrain_digest().is_some());
-    if built {
-        return false;
-    }
-    let Some(diagnostics) = world.resource::<crate::Diagnostics>() else {
-        return false;
-    };
-    let prefix = format!("{}!", crate::diagnostics::offender_key(world, id));
-    diagnostics
-        .reported(code::TERRAIN_ENTITY)
-        .any(|key| key.starts_with(&prefix))
-}
-
 /// The scene's terrain at its entity's translation: the lowest entity's, which is the one physics
 /// builds, drawing nothing while that entity is hidden or rejected, or the sim holds no load for it.
 /// A load that failed, or a draw the renderer refuses, lands in `errors`; what the draw degraded to
@@ -3051,7 +3033,7 @@ fn extract_terrain(
     degraded: &mut Vec<(String, Diagnostic)>,
 ) -> Option<(EntityId, TerrainDraw)> {
     let (index, id) = ids.with::<Terrain>(world).next()?;
-    if visibility.hidden(id) || terrain_rejected(world, id) {
+    if visibility.hidden(id) || crate::scene_physics::terrain_rejected(world, id) {
         return None;
     }
     let source = &get::<Terrain>(world, id)?.source;
