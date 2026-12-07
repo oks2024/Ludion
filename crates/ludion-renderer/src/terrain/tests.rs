@@ -1,10 +1,13 @@
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
 use ludion_core::math::glam::{Mat4, Vec3};
 use ludion_terrain::HeightGrid;
 
 use super::gpu::{PATCH_ATTRIBUTES, TerrainGpu, signed_unit_f16};
 use super::mirror::{patch_indices, vertex};
 use super::tree::{TerrainPatchRaw, TerrainTree};
-use super::{PATCH_QUADS, SHADOW_MAX_PATCHES, TerrainDraw, TerrainDrawError};
+use super::{PATCH_QUADS, SHADOW_MAX_PATCHES, TerrainDraw, TerrainDrawError, TerrainLayer};
 use crate::cull::Frustum;
 use crate::gi_bake::f16_to_f32;
 
@@ -76,9 +79,14 @@ fn eyes(draw: &TerrainDraw) -> [Vec3; 4] {
     ]
 }
 
-fn select(tree: &TerrainTree, eye: Vec3, frustum: Option<&Frustum>) -> Vec<TerrainPatchRaw> {
+fn select(
+    tree: &TerrainTree,
+    origin: Vec3,
+    eye: Vec3,
+    frustum: Option<&Frustum>,
+) -> Vec<TerrainPatchRaw> {
     let mut out = Vec::new();
-    tree.select_into(eye, frustum, &mut out);
+    tree.select_into(origin, eye, frustum, &mut out);
     out
 }
 
@@ -88,7 +96,7 @@ fn every_case(mut check: impl FnMut(&TerrainDraw, Vec3, &[TerrainPatchRaw], &str
             let draw = draw_of(&grid(size, spacing), Vec3::ZERO);
             let tree = TerrainTree::new(&draw);
             for eye in eyes(&draw) {
-                let patches = select(&tree, eye, None);
+                let patches = select(&tree, Vec3::ZERO, eye, None);
                 let case = format!("size {size:?} spacing {spacing} eye {eye}");
                 check(&draw, eye, &patches, &case);
             }
@@ -225,6 +233,53 @@ fn new_refuses_each_bad_input() {
 }
 
 #[test]
+fn terrain_layers_refuse_bad_weights() {
+    let draw = rough([2, 2], |_, _| 0.0, 5);
+    let layer = draw.layers()[0];
+    let full = [255u8, 0, 0, 0, 0, 0, 0, 0];
+    let layered = |layers: Vec<TerrainLayer>, weights: Vec<[u8; 8]>| {
+        draw.clone().with_layers(layers, weights.into(), 9)
+    };
+    let good = layered(vec![layer; 2], vec![[200, 55, 0, 0, 0, 0, 0, 0]; 4]).expect("valid");
+    assert_eq!((good.layers().len(), good.weights_hash()), (2, 9));
+    assert_eq!(good.weights().map(<[_]>::len), Some(4));
+    assert_eq!(
+        layered(vec![layer], vec![full; 3]),
+        Err(TerrainDrawError::Length {
+            field: "weights",
+            expected: 4,
+            got: 3
+        })
+    );
+    let mut short = vec![full; 4];
+    short[2][0] = 254;
+    assert_eq!(
+        layered(vec![layer], short),
+        Err(TerrainDrawError::Weights { index: 2 })
+    );
+    let mut unused = vec![full; 4];
+    unused[3] = [254, 0, 1, 0, 0, 0, 0, 0];
+    assert_eq!(
+        layered(vec![layer; 2], unused),
+        Err(TerrainDrawError::Weights { index: 3 })
+    );
+    for count in [0, 9] {
+        assert_eq!(
+            layered(vec![layer; count], vec![full; 4]),
+            Err(TerrainDrawError::Layers(count))
+        );
+    }
+    let nan = TerrainLayer {
+        porosity: f32::NAN,
+        ..layer
+    };
+    assert_eq!(
+        layered(vec![layer, nan], vec![full; 4]),
+        Err(TerrainDrawError::Layer { index: 1 })
+    );
+}
+
+#[test]
 fn selection_covers_every_cell_exactly_once() {
     every_case(|draw, _, patches, case| {
         let [sx, sz] = draw.size();
@@ -357,7 +412,7 @@ fn moving_the_eye_pops_nothing() {
         let (mut selections, mut relevelled) = (0, 0);
         for step in 0..4000 {
             let eye = start + Vec3::new(step as f32 * 0.01, 0.0, 0.0);
-            let patches = select(&tree, eye, None);
+            let patches = select(&tree, Vec3::ZERO, eye, None);
             let surface = Surface {
                 draw: &draw,
                 eye,
@@ -396,7 +451,7 @@ fn the_nearest_level_is_the_collision_surface() {
     let draw = draw_of(&grid, Vec3::ZERO);
     let tree = TerrainTree::new(&draw);
     let eye = Vec3::new(1.7, 2.0, -0.9);
-    let patches = select(&tree, eye, None);
+    let patches = select(&tree, Vec3::ZERO, eye, None);
     let surface = Surface {
         draw: &draw,
         eye,
@@ -448,11 +503,11 @@ fn a_frustum_keeps_only_what_it_sees_of_a_moved_terrain() {
     let draw = draw_of(&grid([130, 130], 1.0), origin);
     let tree = TerrainTree::new(&draw);
     let eye = origin + Vec3::new(0.0, 10.0, 0.0);
-    let all = select(&tree, eye, None);
+    let all = select(&tree, origin, eye, None);
     let look = Mat4::look_at_rh(eye, eye + Vec3::new(1.0, -0.1, 0.0), Vec3::Y);
     let frustum =
         Frustum::from_view_proj(Mat4::perspective_rh(60f32.to_radians(), 1.0, 0.1, 1000.0) * look);
-    let seen = select(&tree, eye, Some(&frustum));
+    let seen = select(&tree, origin, eye, Some(&frustum));
     assert!(!seen.is_empty() && seen.len() < all.len());
     assert!(seen.iter().all(|patch| all.contains(patch)));
     let ahead = Surface {
@@ -479,6 +534,7 @@ fn patch_triangles_face_up_and_split_on_the_collider_diagonal() {
     let patch = TerrainPatchRaw {
         cell: [0; 4],
         morph: [0.0; 4],
+        drop: [0.0; 4],
     };
     let indices = patch_indices();
     assert_eq!(indices.len(), (PATCH_QUADS * PATCH_QUADS * 6) as usize);
@@ -584,7 +640,8 @@ fn needs_gpu_terrain_uploads_once_per_hash() {
 
     let normal = terrain.normal_view().expect("prepared").texture();
     assert_eq!(normal.format(), wgpu::TextureFormat::Rg16Float);
-    let patches = select(terrain.tree().expect("prepared"), Vec3::ZERO, None);
+    let tree = terrain.tree().expect("prepared");
+    let patches = select(tree, Vec3::ZERO, Vec3::ZERO, None);
     let instances = terrain.write_patches(device, queue, &patches);
     assert!(instances.size() >= std::mem::size_of_val(patches.as_slice()) as u64);
     assert_eq!(
@@ -592,6 +649,7 @@ fn needs_gpu_terrain_uploads_once_per_hash() {
         2 * u64::from(terrain.index_count())
     );
     assert_eq!(PATCH_ATTRIBUTES[1].offset, 16);
+    assert_eq!(PATCH_ATTRIBUTES[2].offset, 32);
 
     terrain.prepare(device, queue, &draw_of(&grid([77, 53], 0.75), Vec3::ZERO));
     assert_eq!(terrain.uploads(), 2);
@@ -638,9 +696,12 @@ fn terrain_shadow_caster_never_rises_above_the_ground() {
         for node in (0..nz).flat_map(|z| (0..nx).map(move |x| [x, z])) {
             let drop = tree.drop_of(level, node);
             worst_drop = worst_drop.max(drop);
+            let corners = tree.drop_corners(level, node);
+            assert!(corners.iter().all(|&c| c >= drop), "{corners:?} < {drop}");
             let patches = [TerrainPatchRaw {
                 cell: [node[0] * width, node[1] * width, level, 0],
-                morph: [0.0, 0.0, drop, 0.0],
+                morph: [0.0; 4],
+                drop: corners,
             }];
             let caster = Surface {
                 draw: &draw,
@@ -677,7 +738,7 @@ fn shadow_box(direction: Vec3, extent: f32) -> Mat4 {
 
 fn select_shadow(tree: &TerrainTree, light_space: Mat4) -> Vec<TerrainPatchRaw> {
     let mut out = Vec::new();
-    tree.select_shadow_into(light_space, &mut out);
+    tree.select_shadow_into(Vec3::ZERO, light_space, &mut out);
     out
 }
 
@@ -697,7 +758,11 @@ fn terrain_shadow_drop_is_zero_on_a_plane() {
     }
     let patches = select_shadow(&tree, shadow_box(Vec3::NEG_Y, 4000.0));
     assert!(!patches.is_empty());
-    assert!(patches.iter().all(|p| p.morph == [0.0; 4]));
+    assert!(
+        patches
+            .iter()
+            .all(|p| p.morph == [0.0; 4] && p.drop == [0.0; 4])
+    );
 }
 
 #[test]
@@ -710,7 +775,7 @@ fn terrain_shadow_selection_is_one_level_under_the_cap() {
         let first = patches[0];
         for patch in &patches {
             assert_eq!(patch.cell[2], first.cell[2], "one level per map");
-            assert_eq!(patch.morph, [0.0, 0.0, first.morph[2], 0.0]);
+            assert_eq!(patch.morph, [0.0; 4]);
         }
         first.cell[2]
     };
@@ -729,7 +794,8 @@ fn terrain_shadow_drop_lowers_the_mirrored_vertex() {
     let at = |drop: f32, vi: u32| {
         let patch = TerrainPatchRaw {
             cell: [0; 4],
-            morph: [0.0, 0.0, drop, 0.0],
+            morph: [0.0; 4],
+            drop: [drop; 4],
         };
         vertex(&draw, &patch, Vec3::ZERO, vi)
     };
@@ -737,6 +803,85 @@ fn terrain_shadow_drop_lowers_the_mirrored_vertex() {
         let (here, lowered) = (at(0.0, vi), at(3.0, vi));
         assert_eq!(lowered, Vec3::new(here.x, here.y - 3.0, here.z));
     }
+}
+
+#[test]
+fn terrain_shadow_drop_is_continuous_across_patches() {
+    let draw = rough(
+        [513, 513],
+        |x, z| 3.0 * (x * 0.31).sin() * (z * 0.23).cos() + 0.01 * x * (z * 0.07).sin(),
+        3,
+    );
+    let patches = select_shadow(&draw.tree(), shadow_box(Vec3::NEG_Y, 200.0));
+    assert!(patches.iter().all(|p| p.cell[2] == 1), "level 1");
+    let mut sloped = 0;
+    for (a, b, axis) in neighbours(&draw, &patches) {
+        sloped += usize::from(a.drop != b.drop);
+        for i in 0..N {
+            let at = |g: u32| if axis == 0 { i * N + g } else { g * N + i };
+            let (far, near) = (at(PATCH_QUADS), at(0));
+            assert_eq!(
+                vertex(&draw, &a, Vec3::ZERO, far),
+                vertex(&draw, &b, Vec3::ZERO, near),
+                "{:?} beside {:?}, vertex {i}",
+                a.cell,
+                b.cell
+            );
+        }
+    }
+    assert!(sloped > 100, "only {sloped} seams between unequal drops");
+}
+
+#[test]
+fn terrain_shadow_drop_stays_local_at_a_cascade_boundary() {
+    const CLIFF_X: u32 = 501;
+    let draw = rough(
+        [513, 129],
+        |x, z| {
+            let hills = 2.0 * (x * 0.02).sin() * (z * 0.03).cos();
+            let cliff = if x >= CLIFF_X as f32 { 30.0 } else { 0.0 };
+            hills + cliff
+        },
+        4,
+    );
+    let tree = draw.tree();
+    // Each caster vertex's height, keyed on where it stands.
+    let casters = |extent: f32| {
+        let patches = select_shadow(&tree, shadow_box(Vec3::NEG_Y, extent));
+        let level = patches[0].cell[2];
+        let heights: BTreeMap<(u32, u32), (f32, f32)> = patches
+            .iter()
+            .flat_map(|patch| (0..N * N).map(|vi| vertex(&draw, patch, Vec3::ZERO, vi)))
+            .map(|v| ((v.x.to_bits(), v.z.to_bits()), (v.x, v.y)))
+            .collect();
+        (level, heights)
+    };
+    let (fine_level, fine) = casters(200.0);
+    let (coarse_level, coarse) = casters(400.0);
+    assert!(fine_level < coarse_level, "{fine_level} {coarse_level}");
+    let node = (PATCH_QUADS << coarse_level) as f32;
+    let cliff_node = [(CLIFF_X - 1) / (PATCH_QUADS << coarse_level), 0];
+    assert!(tree.drop_of(coarse_level, cliff_node) > 5.0);
+    let limit = CLIFF_X as f32 - 256.0 - 2.0 * node;
+    let mut shared = 0;
+    for (at, &(x, y)) in &coarse {
+        let Some(&(_, other)) = fine.get(at) else {
+            continue;
+        };
+        if x < limit {
+            shared += 1;
+            assert!((y - other).abs() <= 0.25, "x {x}: {y} against {other}");
+        }
+    }
+    assert!(shared > 1000, "only {shared} shared vertices");
+}
+
+#[test]
+fn terrain_tree_is_built_once_per_value() {
+    let draw = draw_of(&grid([77, 53], 1.0), Vec3::ZERO);
+    let first = draw.tree();
+    assert!(Arc::ptr_eq(&first, &draw.tree()));
+    assert!(Arc::ptr_eq(&first, &draw.clone().tree()));
 }
 
 #[test]

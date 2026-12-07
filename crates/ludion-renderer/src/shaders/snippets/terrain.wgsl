@@ -1,19 +1,27 @@
 // The terrain pipelines' group 4, vertex maths and normal read (terrain, terrain_prepass,
 // terrain_shadow); the layout is specified in `terrain.rs`.
 
+struct TerrainLayerParams {
+    base_roughness: vec4<f32>,
+    // x = metallic, y = porosity.
+    metallic_porosity: vec4<f32>,
+};
+
 struct TerrainParams {
     origin: vec3<f32>,
     spacing: f32,
     size: vec2<u32>,
     half_extent: vec2<f32>,
-    base_color: vec3<f32>,
-    roughness: f32,
+    layer_count: u32,
+    layers: array<TerrainLayerParams, 8>,
 };
 
 @group(4) @binding(0) var<uniform> terrain: TerrainParams;
 @group(4) @binding(1) var terrain_height: texture_2d<f32>;
 @group(4) @binding(2) var terrain_normal: texture_2d<f32>;
 @group(4) @binding(3) var terrain_sampler: sampler;
+@group(4) @binding(4) var terrain_weights_a: texture_2d<f32>;
+@group(4) @binding(5) var terrain_weights_b: texture_2d<f32>;
 
 // Mirrors `terrain.rs::PATCH_QUADS`.
 const TERRAIN_PATCH_QUADS: u32 = 16u;
@@ -35,9 +43,15 @@ fn terrain_height_at(q: vec2<u32>) -> f32 {
     return textureLoad(terrain_height, vec2<i32>(q), 0).r;
 }
 
-// Vertex `vi` of the patch (`cell`, `morph`), morphed for a view from `eye_xz` and lowered by the
-// drop `morph.z`: `terrain/mirror.rs::vertex`, line for line.
-fn terrain_vertex(cell: vec4<u32>, morph: vec4<f32>, vi: u32, eye_xz: vec2<f32>) -> TerrainVertex {
+// Vertex `vi` of the patch (`cell`, `morph`, `drop`), morphed for a view from `eye_xz` and lowered
+// by its corner drops, interpolated: `terrain/mirror.rs::vertex`, line for line.
+fn terrain_vertex(
+    cell: vec4<u32>,
+    morph: vec4<f32>,
+    drop: vec4<f32>,
+    vi: u32,
+    eye_xz: vec2<f32>,
+) -> TerrainVertex {
     let size = terrain.size;
     let n = TERRAIN_PATCH_QUADS + 1u;
     let g = vec2<u32>(vi % n, vi / n);
@@ -55,14 +69,23 @@ fn terrain_vertex(cell: vec4<u32>, morph: vec4<f32>, vi: u32, eye_xz: vec2<f32>)
     let k = clamp((away - morph.x) * morph.y, 0.0, 1.0);
     // `mix` spelled out: exact at both ends.
     let xz = terrain_local(q0) * (1.0 - k) + terrain_local(q1) * k;
-    let y = terrain_height_at(q0) * (1.0 - k) + terrain_height_at(q1) * k - morph.z;
+    let t = vec2<f32>(g) / f32(TERRAIN_PATCH_QUADS);
+    let near = drop.x * (1.0 - t.x) + drop.y * t.x;
+    let far = drop.z * (1.0 - t.x) + drop.w * t.x;
+    let lowered = near * (1.0 - t.y) + far * t.y;
+    let y = terrain_height_at(q0) * (1.0 - k) + terrain_height_at(q1) * k - lowered;
     let q = vec2<f32>(q0) * (1.0 - k) + vec2<f32>(q1) * k;
     return TerrainVertex(terrain.origin + vec3<f32>(xz.x, y, xz.y), q);
 }
 
+// Where the point textures hold the point coordinate `q`.
+fn terrain_uv(q: vec2<f32>) -> vec2<f32> {
+    return (q + 0.5) / vec2<f32>(terrain.size);
+}
+
 // The unit surface normal at the point coordinate `q`; the texture holds its x and z.
 fn terrain_normal_at(q: vec2<f32>) -> vec3<f32> {
-    let uv = (q + 0.5) / vec2<f32>(terrain.size);
+    let uv = terrain_uv(q);
     let n = textureSampleLevel(terrain_normal, terrain_sampler, uv, 0.0).rg;
     return vec3<f32>(n.x, sqrt(max(0.0, 1.0 - n.x * n.x - n.y * n.y)), n.y);
 }

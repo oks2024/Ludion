@@ -9025,6 +9025,7 @@ const SHADERS: [ShaderDesc; SHADER_COUNT] = [
             Snippet::RainRipple,
             Snippet::ShadowBindings,
             Snippet::MeshShading,
+            Snippet::Wet,
             Snippet::MeshMaterial,
         ],
         layouts: &[
@@ -9576,8 +9577,8 @@ const SHADERS: [ShaderDesc; SHADER_COUNT] = [
         id: ShaderId::Terrain,
         file_name: "terrain.wgsl",
         body: include_str!("shaders/terrain.wgsl"),
-        // The mesh's lighting without its material, skin or rain; the groups the mesh binds stay bound
-        // for the ground, and group 4 is the terrain's own.
+        // The mesh's lighting and wetness without its material or skin; the groups the mesh binds
+        // stay bound for the ground, and group 4 is the terrain's own.
         snippets: &[
             Snippet::Camera,
             Snippet::TransparentLayer,
@@ -9592,8 +9593,11 @@ const SHADERS: [ShaderDesc; SHADER_COUNT] = [
             Snippet::GiProbe,
             Snippet::ViewRay,
             Snippet::Math,
+            Snippet::RainOcclusion,
+            Snippet::RainRipple,
             Snippet::ShadowBindings,
             Snippet::MeshShading,
+            Snippet::Wet,
             Snippet::Terrain,
         ],
         layouts: &[
@@ -9770,19 +9774,22 @@ pub(crate) enum Snippet {
     /// `inv_view_proj`, binding-free (ssao, projector, dof_coc).
     WorldFromDepth,
     /// `occluder_top`, the height of the nearest shadow caster over a world point in the overhead
-    /// rain-occlusion map, binding-free (rain, mesh).
+    /// rain-occlusion map, binding-free (rain, mesh, terrain).
     RainOcclusion,
     /// `ripple_slope` and `ripple_normal`, the stateless ripple field of standing water, plus the
-    /// `pcg`/`unit_hash` rounds, binding-free (rain, mesh, decal_lit).
+    /// `pcg`/`unit_hash` rounds, binding-free (rain, mesh, decal_lit, terrain).
     RainRipple,
     /// The terrain's `@group(4)` bindings, `terrain_vertex` and `terrain_normal_at` (terrain,
     /// terrain_prepass, terrain_shadow).
     Terrain,
+    /// `wet_map`, `surface_wetness`, `wet_albedo`, `wet_roughness` and the rain view's tint (mesh,
+    /// terrain).
+    Wet,
 }
 
 impl Snippet {
     /// Every snippet.
-    pub(crate) const ALL: [Snippet; 36] = [
+    pub(crate) const ALL: [Snippet; 37] = [
         Snippet::Camera,
         Snippet::ClusterGrid,
         Snippet::Probes,
@@ -9819,6 +9826,7 @@ impl Snippet {
         Snippet::RainOcclusion,
         Snippet::RainRipple,
         Snippet::Terrain,
+        Snippet::Wet,
     ];
 
     /// The snippet's file name under `shaders/snippets/`; its reload key is `snippets/<file name>`.
@@ -9860,6 +9868,7 @@ impl Snippet {
             Snippet::RainOcclusion => "rain_occlusion.wgsl",
             Snippet::RainRipple => "rain_ripple.wgsl",
             Snippet::Terrain => "terrain.wgsl",
+            Snippet::Wet => "wet.wgsl",
         }
     }
 
@@ -9904,6 +9913,7 @@ impl Snippet {
             Snippet::RainOcclusion => include_str!("shaders/snippets/rain_occlusion.wgsl"),
             Snippet::RainRipple => include_str!("shaders/snippets/rain_ripple.wgsl"),
             Snippet::Terrain => include_str!("shaders/snippets/terrain.wgsl"),
+            Snippet::Wet => include_str!("shaders/snippets/wet.wgsl"),
         }
     }
 }
@@ -10234,7 +10244,7 @@ const LAYOUTS: [LayoutDesc; LAYOUT_COUNT] = [
     },
     LayoutDesc {
         id: LayoutId::Terrain,
-        create: shader_gen::create_terrain_terrain_height_terrain_normal_terrain_sampler_bgl,
+        create: shader_gen::create_terrain_terrain_height_terrain_normal_terrain_sampler_terrain_weights_a_terrain_weights_b_bgl,
     },
 ];
 

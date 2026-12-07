@@ -206,10 +206,14 @@ pub(crate) fn world_key(
         for v in terrain.origin().to_array() {
             w.f32(v);
         }
-        for v in terrain.base_color() {
-            w.f32(v);
+        w.u32(terrain.layers().len() as u32);
+        for layer in terrain.layers() {
+            let [r, g, b] = layer.base_color;
+            for v in [r, g, b, layer.roughness, layer.metallic, layer.porosity] {
+                w.f32(v);
+            }
         }
-        w.f32(terrain.roughness());
+        w.u64(terrain.weights_hash());
         w.u32(u32::from(terrain.cast_shadows()));
     }
     content_hash(&w.0)
@@ -929,7 +933,29 @@ mod tests {
             .expect("a valid terrain");
             Some(draw.with_cast_shadows(cast))
         };
+        let layered = |porosity: f32, weights_hash: u64| {
+            let draw = terrain(1, 0.5, true).expect("a ground");
+            let layer = crate::TerrainLayer {
+                porosity,
+                ..draw.layers()[0]
+            };
+            let weights = vec![[255, 0, 0, 0, 0, 0, 0, 0]; 4];
+            Some(
+                draw.with_layers(vec![layer], weights.into(), weights_hash)
+                    .expect("valid layers"),
+            )
+        };
         let mut f = fixture();
+        f.scene.terrain = layered(0.5, 7);
+        let one = key_of(&f);
+        for (name, changed) in [
+            ("a layer", layered(0.25, 7)),
+            ("the weights hash", layered(0.5, 8)),
+        ] {
+            f.scene.terrain = changed;
+            assert_ne!(key_of(&f), one, "{name}");
+        }
+        f.scene.terrain = None;
         let bare = key_of(&f);
         f.scene.terrain = terrain(1, 0.5, true);
         let ground = key_of(&f);

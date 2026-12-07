@@ -3,9 +3,9 @@
 //!
 //! A view is a derived frame, as a probe face is ([`crate::probe_capture::face_scene`]); unlike a face
 //! it keeps the sprites, markers, particles, text, decals, blended meshes and the ground, and draws
-//! the ordinary frame graph with its cull. It drops what belongs to the screen (the UI, the viewmodel, silhouettes,
-//! the debug view) and the screen-space effects that need history or the main camera; a view's own
-//! `screen_effects` run as the last step of its frame.
+//! the ordinary frame graph with its cull. It drops what belongs to the screen (the UI, the
+//! viewmodel, silhouettes, the debug view) and the screen-space effects that need history or the
+//! main camera; a view's own `screen_effects` run as the last step of its frame.
 
 use super::terrain_draw::{set_terrain_counters, terrain_counts};
 use super::{CacheEviction, Renderer};
@@ -19,11 +19,11 @@ use ludion_render_graph::{RenderedImage, schedule};
 /// the view's layers draw (from the full scene when the frame is layered), without the UI,
 /// other views, viewmodel, silhouettes, debug view, SSAO, SSR, depth of field, light shafts or light
 /// scatter, and with the view's own screen effects in place of the main frame's. Everything else,
-/// the ground, lights with their shadows, the sun with the main camera's cascade fit, the environment, GI and
-/// the probes, stays, unless the view is `unlit`: then it has no lights, sun, GI, voxel grid or
-/// probes, a flat ambient of 1 and no environment lighting. The view's `background` replaces the
-/// clear and the sky; its `post` replaces the imaging (never the scene's fog, which `fog: false`
-/// zeroes for the view).
+/// the ground, lights with their shadows, the sun with the main camera's cascade fit, the
+/// environment, GI and the probes, stays, unless the view is `unlit`: then it has no lights, sun,
+/// GI, voxel grid or probes, a flat ambient of 1 and no environment lighting. The view's
+/// `background` replaces the clear and the sky; its `post` replaces the imaging (never the scene's
+/// fog, which `fog: false` zeroes for the view).
 ///
 /// # Panics
 /// If `index` is not a view of `scene`.

@@ -5,7 +5,7 @@
 use std::ops::Range;
 
 use bytemuck::Zeroable;
-use ludion_core::math::glam::Mat4;
+use ludion_core::math::glam::{Mat4, Vec3};
 use ludion_render_graph::RenderGraph;
 
 use super::{
@@ -140,50 +140,65 @@ fn build(
     })
 }
 
-/// Appends the patches `scene`'s camera draws: ranged and morphed from the drawing camera's eye,
-/// culled by the cull camera's frustum.
-fn terrain_selection_into(tree: &TerrainTree, scene: &RenderScene, out: &mut Vec<TerrainPatchRaw>) {
+/// Appends the patches `scene`'s camera draws of the terrain at `origin`: ranged and morphed from
+/// the drawing camera's eye, culled by the cull camera's frustum.
+fn terrain_selection_into(
+    tree: &TerrainTree,
+    origin: Vec3,
+    scene: &RenderScene,
+    out: &mut Vec<TerrainPatchRaw>,
+) {
     let cull = scene.cull_camera.unwrap_or(scene.camera);
     let frustum = Frustum::from_view_proj(cull.projection * cull.view);
-    tree.select_into(scene.camera.position, Some(&frustum), out);
+    tree.select_into(origin, scene.camera.position, Some(&frustum), out);
 }
 
 /// Adds `patches` into the per-level counts.
-fn count_levels(counts: &mut [u64; MAX_LEVELS], patches: &[TerrainPatchRaw]) {
+fn count_levels(counts: &mut [u64], patches: &[TerrainPatchRaw]) {
     for patch in patches {
         counts[patch.cell[2] as usize] += 1;
     }
 }
 
+const LEVEL_COUNTERS: [&str; MAX_LEVELS] = [
+    "terrain_patches_l0",
+    "terrain_patches_l1",
+    "terrain_patches_l2",
+    "terrain_patches_l3",
+    "terrain_patches_l4",
+    "terrain_patches_l5",
+    "terrain_patches_l6",
+    "terrain_patches_l7",
+    "terrain_patches_l8",
+    "terrain_patches_l9",
+];
+
 /// `terrain_patches_l{k}` for every level, then the totals.
-fn terrain_counters(by_level: &[u64]) -> Vec<(String, u64)> {
-    let mut counters: Vec<(String, u64)> = by_level
-        .iter()
-        .enumerate()
-        .map(|(level, &count)| (format!("terrain_patches_l{level}"), count))
-        .collect();
+fn terrain_counters(by_level: &[u64]) -> Vec<(&'static str, u64)> {
     let total: u64 = by_level.iter().sum();
     let triangles = total * 2 * u64::from(PATCH_QUADS * PATCH_QUADS);
-    counters.push(("terrain_patches".into(), total));
-    counters.push(("terrain_triangles".into(), triangles));
-    counters
+    LEVEL_COUNTERS
+        .into_iter()
+        .zip(by_level.iter().copied())
+        .chain([("terrain_patches", total), ("terrain_triangles", triangles)])
+        .collect()
 }
 
-/// Puts the camera's terrain counts on the passes that draw them, those the graph holds.
-pub(super) fn set_terrain_counters(graph: &mut RenderGraph, counters: &[(String, u64)]) {
+/// Puts the camera's per-level terrain counts on the passes that draw them, those the graph holds.
+pub(super) fn set_terrain_counters(graph: &mut RenderGraph, by_level: &[u64]) {
     for name in [pass::SCENE, pass::PREPASS] {
-        graph.set_counters(name, counters.to_vec());
+        graph.set_counters(name, terrain_counters(by_level));
     }
 }
 
-/// The counts of `scene`'s terrain, selected on the CPU alone.
-pub(super) fn terrain_counts(draw: &TerrainDraw, scene: &RenderScene) -> Vec<(String, u64)> {
-    let tree = TerrainTree::new(draw);
+/// The per-level counts of `scene`'s terrain, selected on the CPU alone.
+pub(super) fn terrain_counts(draw: &TerrainDraw, scene: &RenderScene) -> Vec<u64> {
+    let tree = draw.tree();
     let mut patches = Vec::new();
-    terrain_selection_into(&tree, scene, &mut patches);
-    let mut by_level = [0; MAX_LEVELS];
+    terrain_selection_into(&tree, draw.origin(), scene, &mut patches);
+    let mut by_level = vec![0; tree.level_count() as usize];
     count_levels(&mut by_level, &patches);
-    terrain_counters(&by_level[..tree.level_count() as usize])
+    by_level
 }
 
 /// One frame's terrain, ready to record.
@@ -231,8 +246,7 @@ impl TerrainFrame {
 
     /// Puts this frame's terrain counts on the camera's passes and the sun's.
     pub(super) fn set_counters(&self, graph: &mut RenderGraph) {
-        let main = terrain_counters(&self.main_levels[..self.levels]);
-        set_terrain_counters(graph, &main);
+        set_terrain_counters(graph, &self.main_levels[..self.levels]);
         if self.maps > 0 {
             let shadow = terrain_counters(&self.shadow_levels[..self.levels]);
             graph.set_counters(pass::SHADOW, shadow);
@@ -259,7 +273,7 @@ impl Renderer {
         let mut patches = std::mem::take(&mut terrain.scratch);
         patches.clear();
         let tree = terrain.tree().expect(held);
-        terrain_selection_into(tree, scene, &mut patches);
+        terrain_selection_into(tree, draw.origin(), scene, &mut patches);
         let main = 0..patches.len() as u32;
         let levels = tree.level_count() as usize;
         let mut main_levels = [0; MAX_LEVELS];
@@ -273,7 +287,7 @@ impl Renderer {
         };
         for (range, &light_space) in shadows.iter_mut().zip(&sun_maps[..maps]) {
             let start = patches.len();
-            tree.select_shadow_into(light_space, &mut patches);
+            tree.select_shadow_into(draw.origin(), light_space, &mut patches);
             count_levels(&mut shadow_levels, &patches[start..]);
             *range = start as u32..patches.len() as u32;
         }

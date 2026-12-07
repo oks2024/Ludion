@@ -1,10 +1,11 @@
-//! The drawn ground: its depth, its determinism, its counters, its shadows and its medium twin.
+//! The drawn ground: its depth, its determinism, its counters, its shadows, its medium twin, its
+//! layers and its wetness.
 
 use ludion_core::math::glam::Vec4;
 use ludion_render_graph::{PassKind, RenderGraph, TextureUsage};
 
 use super::*;
-use crate::TerrainDraw;
+use crate::{TerrainDraw, TerrainLayer};
 
 const SIZE: [u32; 2] = [129, 97];
 const FRAME: (u32, u32) = (256, 144);
@@ -440,5 +441,119 @@ fn needs_gpu_terrain_medium_twin_keeps_the_whole_medium() {
         "the ground is not fogged: {:?} vs {:?}",
         rgb_at(&masked, x, y),
         rgb_at(&off, x, y)
+    );
+}
+
+/// The terrain scene seen straight down, under ambient light alone.
+fn overhead_scene() -> RenderScene {
+    let mut scene = terrain_scene();
+    let position = Vec3::new(0.0, 150.0, 0.0);
+    scene.camera.position = position;
+    scene.camera.view = Mat4::look_at_rh(position, Vec3::ZERO, Vec3::NEG_Z);
+    scene.ambient = [0.5; 3];
+    scene
+}
+
+/// The plane under `layers`, weighted by `weights` of each point's column.
+fn layered_plane(
+    layers: Vec<TerrainLayer>,
+    weights: impl Fn(u32) -> [u8; 8],
+    hash: u64,
+) -> TerrainDraw {
+    let [sx, sz] = SIZE;
+    let points: Vec<[u8; 8]> = (0..sz).flat_map(|_| (0..sx).map(&weights)).collect();
+    plane_terrain(Vec3::ZERO)
+        .with_layers(layers, points.into(), hash)
+        .expect("valid layers")
+}
+
+fn flat_layer(base_color: [f32; 3], porosity: f32) -> TerrainLayer {
+    TerrainLayer {
+        base_color,
+        roughness: 0.9,
+        metallic: 0.0,
+        porosity,
+    }
+}
+
+fn pixel(renderer: &Renderer, scene: &RenderScene, x: u32, y: u32) -> [u8; 3] {
+    let size = FrameSize::native(FRAME.0, FRAME.1);
+    let frame = renderer.render(scene, size).unwrap();
+    let i = ((y * frame.width + x) * 4) as usize;
+    [frame.rgba[i], frame.rgba[i + 1], frame.rgba[i + 2]]
+}
+
+#[test]
+fn needs_gpu_terrain_layers_blend_by_weight() {
+    let Some(renderer) = skip_or_renderer("terrain_layers_blend_by_weight") else {
+        return;
+    };
+    let colors = [[0.6, 0.02, 0.02], [0.02, 0.6, 0.02], [0.02, 0.02, 0.6]];
+    let layers = colors.map(|c| flat_layer(c, 0.5)).to_vec();
+    // Thirds along x: layer 0, layer 1, then both.
+    let third = SIZE[0] / 3;
+    let stripes = |ix: u32| match ix / third {
+        0 => [255, 0, 0, 0, 0, 0, 0, 0],
+        1 => [0, 255, 0, 0, 0, 0, 0, 0],
+        _ => [128, 127, 0, 0, 0, 0, 0, 0],
+    };
+    let mut scene = overhead_scene();
+    scene.terrain = Some(layered_plane(layers, stripes, 1));
+    let [a, b, mix] = [92, 128, 164].map(|x| pixel(&renderer, &scene, x, FRAME.1 / 2));
+    assert!(a[0] > a[1] && a[0] > a[2], "layer 0 is red: {a:?}");
+    assert!(b[1] > b[0] && b[1] > b[2], "layer 1 is green: {b:?}");
+    for channel in 0..2 {
+        let (low, high) = (a[channel].min(b[channel]), a[channel].max(b[channel]));
+        assert!(
+            low < mix[channel] && mix[channel] < high,
+            "channel {channel}: {a:?}, {b:?}, mixed {mix:?}"
+        );
+    }
+}
+
+#[test]
+fn needs_gpu_terrain_weights_upload_once_per_hash() {
+    let Some(renderer) = skip_or_renderer("terrain_weights_upload_once_per_hash") else {
+        return;
+    };
+    let draw = |hash: u64| {
+        let layers = vec![flat_layer([0.5; 3], 0.5)];
+        layered_plane(layers, |_| [255, 0, 0, 0, 0, 0, 0, 0], hash)
+    };
+    let size = FrameSize::native(FRAME.0, FRAME.1);
+    let mut scene = terrain_scene();
+    scene.terrain = Some(draw(1));
+    renderer.render(&scene, size).unwrap();
+    renderer.render(&scene, size).unwrap();
+    assert_eq!(renderer.terrain.borrow().weight_uploads(), 1);
+    scene.terrain = Some(draw(2));
+    renderer.render(&scene, size).unwrap();
+    assert_eq!(renderer.terrain.borrow().weight_uploads(), 2);
+    assert_eq!(
+        renderer.terrain.borrow().uploads(),
+        1,
+        "the grid did not change"
+    );
+}
+
+#[test]
+fn needs_gpu_terrain_rain_darkens_the_ground() {
+    let Some(renderer) = skip_or_renderer("terrain_rain_darkens_the_ground") else {
+        return;
+    };
+    let ground = |porosity: f32, rain: bool| {
+        let mut scene = overhead_scene();
+        let layers = vec![flat_layer([0.5; 3], porosity)];
+        let hash = u64::from(porosity.to_bits());
+        scene.terrain = Some(layered_plane(layers, |_| [255, 0, 0, 0, 0, 0, 0, 0], hash));
+        scene.rain = rain.then(|| super::rain::wet_rain(1.0));
+        pixel(&renderer, &scene, FRAME.0 / 2, FRAME.1 / 2)
+    };
+    let (dry, wet) = (ground(1.0, false), ground(1.0, true));
+    assert!(wet[0] + 10 < dry[0], "porous ground: {dry:?} -> {wet:?}");
+    let (dry, wet) = (ground(0.0, false), ground(0.0, true));
+    assert!(
+        dry.iter().zip(&wet).all(|(a, b)| a.abs_diff(*b) <= 1),
+        "sealed ground: {dry:?} -> {wet:?}"
     );
 }

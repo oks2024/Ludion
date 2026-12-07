@@ -48,7 +48,7 @@ struct PassDump<'a> {
         skip_serializing_if = "<[_]>::is_empty",
         serialize_with = "serialize_counters"
     )]
-    counters: &'a [(String, u64)],
+    counters: &'a [(&'static str, u64)],
 }
 
 #[derive(Serialize)]
@@ -108,7 +108,7 @@ fn is_one(n: &u32) -> bool {
 
 /// Work counts as a JSON object whose keys keep the declared order.
 pub(crate) fn serialize_counters<S: Serializer>(
-    counters: &(impl AsRef<[(String, u64)]> + ?Sized),
+    counters: &(impl AsRef<[(&'static str, u64)]> + ?Sized),
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
     let counters = counters.as_ref();
@@ -302,7 +302,7 @@ mod tests {
         let (mut graph, _) = build_graph(64, 64);
         let plain = schedule(&graph).unwrap().dump_graph_json();
         assert!(!plain.contains("\"counters\""));
-        assert!(graph.set_counters("bleed", vec![("zeta".into(), 7), ("alpha".into(), 0)]));
+        assert!(graph.set_counters("bleed", vec![("zeta", 7), ("alpha", 0)]));
         let counted = schedule(&graph).unwrap().dump_graph_json();
 
         let block = ",\n      \"counters\": {\n        \"zeta\": 7,\n        \"alpha\": 0\n      }";

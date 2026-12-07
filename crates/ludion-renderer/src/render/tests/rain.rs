@@ -525,7 +525,7 @@ fn pass_gpu_time_ms(json: &str, pass: &str) -> Option<f64> {
 // --- Wetness -------------------------------------------------------------------------------------
 
 /// A rain with no streaks: only the wetness can change a frame.
-fn wet_rain(wetness: f32) -> RainData {
+pub(super) fn wet_rain(wetness: f32) -> RainData {
     RainData {
         per_tile: 0,
         wetness,

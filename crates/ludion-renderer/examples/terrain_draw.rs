@@ -1,5 +1,6 @@
 //! The ground drawn from a baked `kind: terrain` recipe: noise relief, a stamped hill and a valley
-//! cut along a path, under one sun, rendered headless to a PNG.
+//! cut along a path, under one sun, rendered headless to a PNG. Four flat-colour layers cover it:
+//! grass on the low flats, dirt on the slopes, rock on the steep faces and snow on the heights.
 //!
 //! ```text
 //! cargo run -p ludion-renderer --example terrain_draw --release -- target/terrain_draw.png
@@ -10,7 +11,10 @@
 use std::error::Error;
 
 use ludion_core::math::glam::{Mat4, Vec3};
-use ludion_renderer::{FrameSize, RenderScene, Renderer, SunData, TerrainDraw};
+use ludion_renderer::{
+    DEFAULT_POROSITY, FrameSize, RenderScene, Renderer, SunData, TerrainDraw, TerrainLayer,
+};
+use ludion_terrain::HeightGrid;
 
 const RECIPE: &str = "\
 format: 1
@@ -58,6 +62,11 @@ heights:
 const WIDTH: u32 = 1280;
 const HEIGHT: u32 = 720;
 
+const GRASS: [f32; 3] = [0.16, 0.27, 0.09];
+const DIRT: [f32; 3] = [0.26, 0.17, 0.09];
+const ROCK: [f32; 3] = [0.20, 0.20, 0.22];
+const SNOW: [f32; 3] = [0.80, 0.82, 0.86];
+
 fn main() -> Result<(), Box<dyn Error>> {
     let out = std::env::args()
         .nth(1)
@@ -77,9 +86,21 @@ fn main() -> Result<(), Box<dyn Error>> {
         Vec3::ZERO,
         grid.heights().into(),
         normals.into(),
-        [0.16, 0.27, 0.09],
+        GRASS,
         0.9,
         grid.content_hash(),
+    )?
+    .with_layers(
+        [GRASS, DIRT, ROCK, SNOW]
+            .map(|base_color| TerrainLayer {
+                base_color,
+                roughness: 0.9,
+                metallic: 0.0,
+                porosity: DEFAULT_POROSITY,
+            })
+            .to_vec(),
+        weights(&grid).into(),
+        grid.content_hash() ^ 0x6C61_7965_7273,
     )?;
 
     let mut scene = RenderScene::empty((WIDTH, HEIGHT));
@@ -103,6 +124,46 @@ fn main() -> Result<(), Box<dyn Error>> {
     image.write_png(&out).map_err(|error| error.to_string())?;
     println!("wrote {out}");
     Ok(())
+}
+
+/// Per point, row-major: grass, then dirt by slope, snow by height and rock on the steepest ground,
+/// each laid over what is under it.
+fn weights(grid: &HeightGrid) -> Vec<[u8; 8]> {
+    let [size_x, size_z] = grid.size();
+    let (low, high) = grid
+        .heights()
+        .iter()
+        .fold((f32::INFINITY, f32::NEG_INFINITY), |(low, high), &h| {
+            (low.min(h), high.max(h))
+        });
+    let smoothstep = |a: f32, b: f32, v: f32| {
+        let t = ((v - a) / (b - a)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    (0..size_z)
+        .flat_map(|iz| (0..size_x).map(move |ix| (ix, iz)))
+        .map(|(ix, iz)| {
+            let up = grid.normal(ix, iz)[1];
+            let rise = (grid.heights()[(iz * size_x + ix) as usize] - low) / (high - low);
+            let mut share = [1.0, 0.0, 0.0, 0.0];
+            for (layer, amount) in [
+                (1, 1.0 - smoothstep(0.93, 0.98, up)),
+                (3, smoothstep(0.62, 0.72, rise)),
+                (2, 1.0 - smoothstep(0.84, 0.92, up)),
+            ] {
+                share = share.map(|s| s * (1.0 - amount));
+                share[layer] += amount;
+            }
+            let mut point = [0u8; 8];
+            for (weight, s) in point.iter_mut().zip(share) {
+                *weight = (s * 255.0).round() as u8;
+            }
+            let sum: i32 = point.iter().map(|&w| i32::from(w)).sum();
+            let largest = (0..4).max_by_key(|&i| point[i]).expect("four layers");
+            point[largest] = (i32::from(point[largest]) + 255 - sum) as u8;
+            point
+        })
+        .collect()
 }
 
 /// A warm sun travelling along `direction`, its shadow box covering the whole grid.

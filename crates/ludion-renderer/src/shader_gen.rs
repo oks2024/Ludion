@@ -1564,6 +1564,19 @@ const _: () = assert!(core::mem::offset_of!(Sun, pcss_blocker_taps) == 516);
 const _: () = assert!(core::mem::offset_of!(Sun, pcss_filter_taps) == 520);
 const _: () = assert!(core::mem::offset_of!(Sun, penumbra_anchored) == 524);
 
+/// WGSL `struct TerrainLayerParams`.
+///
+/// Declared in `terrain.wgsl`, `terrain_prepass.wgsl`, `terrain_shadow.wgsl`.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub struct TerrainLayerParams {
+    pub base_roughness: [f32; 4],
+    pub metallic_porosity: [f32; 4],
+}
+const _: () = assert!(core::mem::size_of::<TerrainLayerParams>() == 32);
+const _: () = assert!(core::mem::offset_of!(TerrainLayerParams, base_roughness) == 0);
+const _: () = assert!(core::mem::offset_of!(TerrainLayerParams, metallic_porosity) == 16);
+
 /// WGSL `struct TerrainParams`.
 ///
 /// Declared in `terrain.wgsl`, `terrain_prepass.wgsl`, `terrain_shadow.wgsl`.
@@ -1574,16 +1587,17 @@ pub struct TerrainParams {
     pub spacing: f32,
     pub size: [u32; 2],
     pub half_extent: [f32; 2],
-    pub base_color: [f32; 3],
-    pub roughness: f32,
+    pub layer_count: u32,
+    pub _pad0: [u8; 12],
+    pub layers: [TerrainLayerParams; 8],
 }
-const _: () = assert!(core::mem::size_of::<TerrainParams>() == 48);
+const _: () = assert!(core::mem::size_of::<TerrainParams>() == 304);
 const _: () = assert!(core::mem::offset_of!(TerrainParams, origin) == 0);
 const _: () = assert!(core::mem::offset_of!(TerrainParams, spacing) == 12);
 const _: () = assert!(core::mem::offset_of!(TerrainParams, size) == 16);
 const _: () = assert!(core::mem::offset_of!(TerrainParams, half_extent) == 24);
-const _: () = assert!(core::mem::offset_of!(TerrainParams, base_color) == 32);
-const _: () = assert!(core::mem::offset_of!(TerrainParams, roughness) == 44);
+const _: () = assert!(core::mem::offset_of!(TerrainParams, layer_count) == 32);
+const _: () = assert!(core::mem::offset_of!(TerrainParams, layers) == 48);
 
 /// WGSL `struct Ui`.
 ///
@@ -2636,7 +2650,7 @@ pub const GI_BOUNCE_B_BINDING: u32 = 9;
 pub const GI_DYN_TEX_GROUP: u32 = 3;
 pub const GI_DYN_TEX_BINDING: u32 = 10;
 
-/// `wet_map` — `@group(3) @binding(11)`, in `mesh.wgsl`.
+/// `wet_map` — `@group(3) @binding(11)`, in `mesh.wgsl`, `terrain.wgsl`.
 pub const WET_MAP_GROUP: u32 = 3;
 pub const WET_MAP_BINDING: u32 = 11;
 
@@ -2724,6 +2738,10 @@ pub const EMISSIVE_TEX_BINDING: u32 = 4;
 pub const LIT_DECALS_GROUP: u32 = 4;
 pub const LIT_DECALS_BINDING: u32 = 4;
 
+/// `terrain_weights_a` — `@group(4) @binding(4)`, in `terrain.wgsl`, `terrain_prepass.wgsl`, `terrain_shadow.wgsl`.
+pub const TERRAIN_WEIGHTS_A_GROUP: u32 = 4;
+pub const TERRAIN_WEIGHTS_A_BINDING: u32 = 4;
+
 /// `lit_receiver_ids` — `@group(4) @binding(5)`, in `decal_lit.wgsl`.
 pub const LIT_RECEIVER_IDS_GROUP: u32 = 4;
 pub const LIT_RECEIVER_IDS_BINDING: u32 = 5;
@@ -2731,6 +2749,10 @@ pub const LIT_RECEIVER_IDS_BINDING: u32 = 5;
 /// `material_samp` — `@group(4) @binding(5)`, in `decal_receiver.wgsl`, `mesh.wgsl`, `prepass.wgsl`, `shadow_cutout.wgsl`, `silhouette_mask.wgsl`.
 pub const MATERIAL_SAMP_GROUP: u32 = 4;
 pub const MATERIAL_SAMP_BINDING: u32 = 5;
+
+/// `terrain_weights_b` — `@group(4) @binding(5)`, in `terrain.wgsl`, `terrain_prepass.wgsl`, `terrain_shadow.wgsl`.
+pub const TERRAIN_WEIGHTS_B_GROUP: u32 = 4;
+pub const TERRAIN_WEIGHTS_B_BINDING: u32 = 5;
 
 /// `lit_base_map` — `@group(4) @binding(6)`, in `decal_lit.wgsl`.
 pub const LIT_BASE_MAP_GROUP: u32 = 4;
@@ -3507,7 +3529,7 @@ pub fn create_hiz_src_hiz_samp_hiz_params_bgl(device: &wgpu::Device) -> wgpu::Bi
     })
 }
 
-/// Bind group layout `irradiance_tex_env_brdf_lut_env_samp_env_ao_tex_gi_tex_gi_bounce_r_gi_bounce_g_gi_bounce_b_gi_dyn_tex_gi_dyn_l1_tex` (@group 3), from `decal_lit.wgsl`, `terrain.wgsl`.
+/// Bind group layout `irradiance_tex_env_brdf_lut_env_samp_env_ao_tex_gi_tex_gi_bounce_r_gi_bounce_g_gi_bounce_b_gi_dyn_tex_gi_dyn_l1_tex` (@group 3), from `decal_lit.wgsl`.
 pub fn create_irradiance_tex_env_brdf_lut_env_samp_env_ao_tex_gi_tex_gi_bounce_r_gi_bounce_g_gi_bounce_b_gi_dyn_tex_gi_dyn_l1_tex_bgl(
     device: &wgpu::Device,
 ) -> wgpu::BindGroupLayout {
@@ -3794,6 +3816,133 @@ pub fn create_irradiance_tex_env_brdf_lut_env_samp_env_ao_tex_gi_tex_gi_bounce_r
                     ty: wgpu::BufferBindingType::Storage { read_only: true },
                     has_dynamic_offset: false,
                     min_binding_size: wgpu::BufferSize::new(4),
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: GI_DYN_L1_TEX_BINDING,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D3,
+                    multisampled: false,
+                },
+                count: None,
+            },
+        ],
+    })
+}
+
+/// Bind group layout `irradiance_tex_env_brdf_lut_env_samp_env_ao_tex_gi_tex_gi_bounce_r_gi_bounce_g_gi_bounce_b_gi_dyn_tex_wet_map_gi_dyn_l1_tex` (@group 3), from `terrain.wgsl`.
+pub fn create_irradiance_tex_env_brdf_lut_env_samp_env_ao_tex_gi_tex_gi_bounce_r_gi_bounce_g_gi_bounce_b_gi_dyn_tex_wet_map_gi_dyn_l1_tex_bgl(
+    device: &wgpu::Device,
+) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("irradiance_tex_env_brdf_lut_env_samp_env_ao_tex_gi_tex_gi_bounce_r_gi_bounce_g_gi_bounce_b_gi_dyn_tex_wet_map_gi_dyn_l1_tex"),
+        entries: &[
+            wgpu::BindGroupLayoutEntry {
+                binding: IRRADIANCE_TEX_BINDING,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::Cube,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: ENV_BRDF_LUT_BINDING,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: ENV_SAMP_BINDING,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: ENV_BINDING,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: wgpu::BufferSize::new(176),
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: AO_TEX_BINDING,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: GI_TEX_BINDING,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D3,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: GI_BOUNCE_R_BINDING,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D3,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: GI_BOUNCE_G_BINDING,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D3,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: GI_BOUNCE_B_BINDING,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D3,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: GI_DYN_TEX_BINDING,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D3,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: WET_MAP_BINDING,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Depth,
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
                 },
                 count: None,
             },
@@ -5463,12 +5612,12 @@ pub fn create_sun_shadow_tex_shadow_samp_local_shadow_tex_local_views_light_shad
     })
 }
 
-/// Bind group layout `terrain_terrain_height_terrain_normal_terrain_sampler` (@group 4), from `terrain.wgsl`, `terrain_prepass.wgsl`, `terrain_shadow.wgsl`.
-pub fn create_terrain_terrain_height_terrain_normal_terrain_sampler_bgl(
+/// Bind group layout `terrain_terrain_height_terrain_normal_terrain_sampler_terrain_weights_a_terrain_weights_b` (@group 4), from `terrain.wgsl`, `terrain_prepass.wgsl`, `terrain_shadow.wgsl`.
+pub fn create_terrain_terrain_height_terrain_normal_terrain_sampler_terrain_weights_a_terrain_weights_b_bgl(
     device: &wgpu::Device,
 ) -> wgpu::BindGroupLayout {
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: Some("terrain_terrain_height_terrain_normal_terrain_sampler"),
+        label: Some("terrain_terrain_height_terrain_normal_terrain_sampler_terrain_weights_a_terrain_weights_b"),
         entries: &[
             wgpu::BindGroupLayoutEntry {
                 binding: TERRAIN_BINDING,
@@ -5476,7 +5625,7 @@ pub fn create_terrain_terrain_height_terrain_normal_terrain_sampler_bgl(
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
                     has_dynamic_offset: false,
-                    min_binding_size: wgpu::BufferSize::new(48),
+                    min_binding_size: wgpu::BufferSize::new(304),
                 },
                 count: None,
             },
@@ -5504,6 +5653,26 @@ pub fn create_terrain_terrain_height_terrain_normal_terrain_sampler_bgl(
                 binding: TERRAIN_SAMPLER_BINDING,
                 visibility: wgpu::ShaderStages::FRAGMENT,
                 ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: TERRAIN_WEIGHTS_A_BINDING,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: TERRAIN_WEIGHTS_B_BINDING,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
                 count: None,
             },
         ],
@@ -5887,18 +6056,21 @@ pub const SPRITE_VS_MAIN_INPUTS: &[(u32, wgpu::VertexFormat)] = &[
 pub const TERRAIN_VS_MAIN_INPUTS: &[(u32, wgpu::VertexFormat)] = &[
     (0, wgpu::VertexFormat::Uint32x4),
     (1, wgpu::VertexFormat::Float32x4),
+    (2, wgpu::VertexFormat::Float32x4),
 ];
 
 /// `terrain_prepass.wgsl`'s `vs_main` `@location` inputs, in location order.
 pub const TERRAIN_PREPASS_VS_MAIN_INPUTS: &[(u32, wgpu::VertexFormat)] = &[
     (0, wgpu::VertexFormat::Uint32x4),
     (1, wgpu::VertexFormat::Float32x4),
+    (2, wgpu::VertexFormat::Float32x4),
 ];
 
 /// `terrain_shadow.wgsl`'s `vs_main` `@location` inputs, in location order.
 pub const TERRAIN_SHADOW_VS_MAIN_INPUTS: &[(u32, wgpu::VertexFormat)] = &[
     (0, wgpu::VertexFormat::Uint32x4),
     (1, wgpu::VertexFormat::Float32x4),
+    (2, wgpu::VertexFormat::Float32x4),
 ];
 
 /// `text.wgsl`'s `vs_depth` `@location` inputs, in location order.

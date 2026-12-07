@@ -1,18 +1,21 @@
-//! The GPU copies of one terrain: the shared patch indices, the height and normal textures with
-//! their quadtree and bind group, the parameter uniform, and the per-frame patch instances.
+//! The GPU copies of one terrain: the shared patch indices, the height, normal and weight textures
+//! with the quadtree and bind group, the parameter uniform, and the per-frame patch instances.
 
 use std::cell::OnceCell;
+use std::sync::Arc;
 
-use super::TerrainDraw;
+use bytemuck::Zeroable;
+
 use super::mirror::patch_indices;
 use super::tree::{TerrainPatchRaw, TerrainTree};
+use super::{MAX_LAYERS, TerrainDraw};
 use crate::render::unit_f32_to_f16_bits;
 use crate::reused_buffer::ReusedBuffer;
 use crate::shader_gen;
 
 /// The instance layout of [`TerrainPatchRaw`], step mode `Instance`.
-pub(crate) const PATCH_ATTRIBUTES: [wgpu::VertexAttribute; 2] =
-    wgpu::vertex_attr_array![0 => Uint32x4, 1 => Float32x4];
+pub(crate) const PATCH_ATTRIBUTES: [wgpu::VertexAttribute; 3] =
+    wgpu::vertex_attr_array![0 => Uint32x4, 1 => Float32x4, 2 => Float32x4];
 
 struct Held {
     hash: u64,
@@ -20,7 +23,9 @@ struct Held {
     spacing: f32,
     height: wgpu::TextureView,
     normal: wgpu::TextureView,
-    tree: TerrainTree,
+    /// The weights' hash and texel size, then layers 0 to 3 and 4 to 7.
+    weights: (u64, [u32; 2], wgpu::TextureView, wgpu::TextureView),
+    tree: Arc<TerrainTree>,
     bind_group: OnceCell<wgpu::BindGroup>,
 }
 
@@ -33,6 +38,7 @@ pub(crate) struct TerrainGpu {
     pub(crate) scratch: Vec<TerrainPatchRaw>,
     held: Option<Held>,
     uploads: u64,
+    weight_uploads: u64,
 }
 
 impl TerrainGpu {
@@ -64,23 +70,45 @@ impl TerrainGpu {
             scratch: Vec::new(),
             held: None,
             uploads: 0,
+            weight_uploads: 0,
         }
     }
 
-    /// Makes `draw` the held terrain. The textures and the tree are rebuilt only when its content
-    /// hash, size or spacing differs from the held one's.
+    /// Makes `draw` the held terrain. The height and normal textures and the tree are rebuilt only
+    /// when its content hash, size or spacing differs from the held one's, the weight textures only
+    /// when its weights hash or their size does.
     pub(crate) fn prepare(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         draw: &TerrainDraw,
     ) {
-        if let Some(held) = &mut self.held
-            && held.hash == draw.content_hash()
-            && held.size == draw.size()
-            && held.spacing == draw.spacing()
-        {
-            held.tree.set_origin(draw.origin());
+        let key = (
+            draw.weights_hash(),
+            draw.weights().map_or([1, 1], |_| draw.size()),
+        );
+        let kept = self
+            .held
+            .as_ref()
+            .map(|held| &held.weights)
+            .filter(|weights| (weights.0, weights.1) == key)
+            .cloned();
+        let same_grid = self.held.as_ref().is_some_and(|held| {
+            held.hash == draw.content_hash()
+                && held.size == draw.size()
+                && held.spacing == draw.spacing()
+        });
+        if same_grid && kept.is_some() {
+            return;
+        }
+        let weights = kept.unwrap_or_else(|| {
+            self.weight_uploads += 1;
+            let [a, b] = weight_textures(device, queue, draw);
+            (key.0, key.1, a, b)
+        });
+        if same_grid && let Some(held) = &mut self.held {
+            held.weights = weights;
+            held.bind_group = OnceCell::new();
             return;
         }
         let heights = texture(
@@ -110,7 +138,8 @@ impl TerrainGpu {
             spacing: draw.spacing(),
             height: heights,
             normal: normals,
-            tree: TerrainTree::new(draw),
+            weights,
+            tree: draw.tree(),
             bind_group: OnceCell::new(),
         });
         self.uploads += 1;
@@ -120,13 +149,20 @@ impl TerrainGpu {
     pub(crate) fn write_params(&self, queue: &wgpu::Queue, draw: &TerrainDraw) {
         let size = draw.size();
         let spacing = draw.spacing();
+        let mut layers = [shader_gen::TerrainLayerParams::zeroed(); MAX_LAYERS];
+        for (slot, layer) in layers.iter_mut().zip(draw.layers()) {
+            let [r, g, b] = layer.base_color;
+            slot.base_roughness = [r, g, b, layer.roughness];
+            slot.metallic_porosity = [layer.metallic, layer.porosity, 0.0, 0.0];
+        }
         let params = shader_gen::TerrainParams {
             origin: draw.origin().to_array(),
             spacing,
             size,
             half_extent: size.map(|side| (side - 1) as f32 * spacing / 2.0),
-            base_color: draw.base_color(),
-            roughness: draw.roughness(),
+            layer_count: draw.layers().len() as u32,
+            layers,
+            ..shader_gen::TerrainParams::zeroed()
         };
         queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&params));
     }
@@ -160,6 +196,14 @@ impl TerrainGpu {
                         binding: shader_gen::TERRAIN_SAMPLER_BINDING,
                         resource: wgpu::BindingResource::Sampler(sampler),
                     },
+                    wgpu::BindGroupEntry {
+                        binding: shader_gen::TERRAIN_WEIGHTS_A_BINDING,
+                        resource: wgpu::BindingResource::TextureView(&held.weights.2),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: shader_gen::TERRAIN_WEIGHTS_B_BINDING,
+                        resource: wgpu::BindingResource::TextureView(&held.weights.3),
+                    },
                 ],
             })
         });
@@ -191,7 +235,7 @@ impl TerrainGpu {
     }
 
     pub(crate) fn tree(&self) -> Option<&TerrainTree> {
-        self.held.as_ref().map(|held| &held.tree)
+        self.held.as_ref().map(|held| &*held.tree)
     }
 
     pub(crate) fn index_buffer(&self) -> &wgpu::Buffer {
@@ -202,11 +246,39 @@ impl TerrainGpu {
         self.index_count
     }
 
-    /// How many times the textures were rebuilt.
+    /// How many times the height and normal textures were rebuilt.
     #[cfg(test)]
     pub(crate) fn uploads(&self) -> u64 {
         self.uploads
     }
+
+    /// How many times the weight textures were rebuilt.
+    #[cfg(test)]
+    pub(crate) fn weight_uploads(&self) -> u64 {
+        self.weight_uploads
+    }
+}
+
+/// The two weight textures, layers 0 to 3 and 4 to 7; without weights, 1×1 textures of layer 0.
+fn weight_textures(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    draw: &TerrainDraw,
+) -> [wgpu::TextureView; 2] {
+    let first_only = [[u8::MAX, 0, 0, 0, 0, 0, 0, 0]];
+    let (points, size) = match draw.weights() {
+        Some(weights) => (weights, draw.size()),
+        None => (&first_only[..], [1, 1]),
+    };
+    [(0, "terrain weights a"), (4, "terrain weights b")].map(|(first, label)| {
+        let texels: Vec<u8> = points
+            .iter()
+            .flat_map(|point| &point[first..first + 4])
+            .copied()
+            .collect();
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        texture(device, queue, label, format, size, &texels)
+    })
 }
 
 /// A one-mip texture of `size` 4-byte texels holding `bytes`.

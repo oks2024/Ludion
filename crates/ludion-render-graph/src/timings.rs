@@ -145,7 +145,7 @@ pub struct PassTiming {
         skip_serializing_if = "Vec::is_empty",
         serialize_with = "serialize_counters"
     )]
-    pub counters: Vec<(String, u64)>,
+    pub counters: Vec<(&'static str, u64)>,
 }
 
 /// One entry per scheduled pass, with its time where `millis` has one.
@@ -358,7 +358,7 @@ mod tests {
             plain,
             r#"[{"name":"gradient"},{"name":"vignette"},{"name":"bleed"},{"name":"present"}]"#
         );
-        assert!(graph.set_counters("bleed", vec![("zeta".into(), 7), ("alpha".into(), 0)]));
+        assert!(graph.set_counters("bleed", vec![("zeta", 7), ("alpha", 0)]));
         assert_eq!(
             json(&graph),
             plain.replace(r#""bleed""#, r#""bleed","counters":{"zeta":7,"alpha":0}"#)

@@ -6,7 +6,7 @@ use super::tree::TerrainPatchRaw;
 use super::{PATCH_QUADS, TerrainDraw};
 
 /// The world position of vertex `vi` of `patch`, morphed for a view from `eye` and lowered by the
-/// patch's drop.
+/// patch's corner drops, interpolated.
 pub(crate) fn vertex(draw: &TerrainDraw, patch: &TerrainPatchRaw, eye: Vec3, vi: u32) -> Vec3 {
     let size = draw.size();
     let spacing = draw.spacing();
@@ -47,7 +47,12 @@ pub(crate) fn vertex(draw: &TerrainDraw, patch: &TerrainPatchRaw, eye: Vec3, vi:
     let k = ((away - patch.morph[0]) * patch.morph[1]).clamp(0.0, 1.0);
     // WGSL `mix`: exact at both ends.
     let xz = local(q0) * (1.0 - k) + local(q1) * k;
-    let y = h(q0) * (1.0 - k) + h(q1) * k - patch.morph[2];
+    let t = Vec2::new(g[0] as f32, g[1] as f32) / PATCH_QUADS as f32;
+    let [d00, d10, d01, d11] = patch.drop;
+    let near = d00 * (1.0 - t.x) + d10 * t.x;
+    let far = d01 * (1.0 - t.x) + d11 * t.x;
+    let drop = near * (1.0 - t.y) + far * t.y;
+    let y = h(q0) * (1.0 - k) + h(q1) * k - drop;
     origin + Vec3::new(xz.x, y, xz.y)
 }
 

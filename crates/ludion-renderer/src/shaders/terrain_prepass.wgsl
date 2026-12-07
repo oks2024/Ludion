@@ -1,5 +1,5 @@
-// The ground in the depth+normal prepass: the scene pass's vertex stage, writing world-space normals in
-// `prepass.wgsl`'s convention.
+// The ground in the depth+normal prepass: the scene pass's vertex stage, writing world-space
+// normals in `prepass.wgsl`'s convention.
 
 struct TerrainVsOut {
     @builtin(position) clip: vec4<f32>,
@@ -11,9 +11,10 @@ struct TerrainVsOut {
 fn vs_main(
     @location(0) patch_cell: vec4<u32>,
     @location(1) patch_morph: vec4<f32>,
+    @location(2) patch_drop: vec4<f32>,
     @builtin(vertex_index) vi: u32,
 ) -> TerrainVsOut {
-    let v = terrain_vertex(patch_cell, patch_morph, vi, camera.cam_pos.xz);
+    let v = terrain_vertex(patch_cell, patch_morph, patch_drop, vi, camera.cam_pos.xz);
     return TerrainVsOut(camera.view_proj * vec4<f32>(v.world, 1.0), v.world, v.q);
 }
 

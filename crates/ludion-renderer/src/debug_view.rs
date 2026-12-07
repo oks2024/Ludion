@@ -98,8 +98,8 @@ pub const SUN_CASCADE_VIEW_PALETTE: [[f32; 3]; 4] = [
     [1.0, 1.0, 0.4],
 ];
 
-/// The `rain_occlusion` view's tint for a surface rain reaches; `mesh.wgsl`'s `RAIN_VIEW_EXPOSED` mirrors it.
+/// The `rain_occlusion` view's tint for a surface rain reaches; `snippets/wet.wgsl`'s `RAIN_VIEW_EXPOSED` mirrors it.
 pub const RAIN_VIEW_EXPOSED: [f32; 3] = [0.15, 0.55, 1.0];
 
-/// The `rain_occlusion` view's tint for a covered surface; `mesh.wgsl`'s `RAIN_VIEW_COVERED` mirrors it.
+/// The `rain_occlusion` view's tint for a covered surface; `snippets/wet.wgsl`'s `RAIN_VIEW_COVERED` mirrors it.
 pub const RAIN_VIEW_COVERED: [f32; 3] = [1.0, 0.45, 0.1];
