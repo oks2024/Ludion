@@ -26,7 +26,7 @@ use crate::pose::PhysicsPose;
 use crate::queries::{QueryFilter, QueryHit};
 use crate::sweep::{Partners, SweepFilter};
 use crate::world::cmp_triple;
-use crate::world::{PhysicsWorld, to_pose};
+use crate::world::{PhysicsWorld, tick_serial, to_pose};
 
 /// Depenetration passes before the motor gives up and reports `stuck`.
 const DEPENETRATION_PASSES: usize = 4;
@@ -247,13 +247,14 @@ pub(super) fn prepare<P: PhysicsPose, R: ParentPose>(
         .resource::<PhysicsWorld>()
         .ok_or(MotorError::NoPhysicsWorld)?;
     let tick = physics.last_write_frame.map_or(0, |frame| frame + 1);
-    let carry = plan_carry::<P, R>(world, physics, state, tick);
+    let carried = physics.has_carried(world, entity);
+    let carry = plan_carry::<P, R>(world, physics, state, carried);
     let mut displacement = displacement;
     let mut push = None;
     if let Some((moved, after)) = due_push(
         state,
         &motor,
-        tick,
+        carried,
         was_grounded,
         physics.gameplay_dt(world),
     ) {
@@ -328,13 +329,11 @@ pub(super) fn apply<P: PhysicsPose>(
             );
         }
         if outcome.carry_skipped {
-            state.carry_tick = Some(tick);
             return;
         }
         state.grounded = outcome.report.grounded;
         state.ground = ground_entity.map(|hit| hit.entity);
         state.platform = platform_now;
-        state.carry_tick = Some(tick);
     };
     if let Ok(Some(state)) = world.get_mut::<CharacterMotorState>(entity) {
         record(state);
@@ -343,7 +342,9 @@ pub(super) fn apply<P: PhysicsPose>(
         record(&mut state);
         let _ = world.insert(entity, state);
     }
+    let serial = tick_serial(world);
     if let Some(physics) = world.resource_mut::<PhysicsWorld>() {
+        physics.carried.insert(entity, serial);
         physics
             .move_reports
             .insert(entity, (frame, outcome.report.clone()));
@@ -486,9 +487,9 @@ fn plan_carry<P: PhysicsPose, R: ParentPose>(
     world: &World,
     physics: &PhysicsWorld,
     state: Option<&CharacterMotorState>,
-    tick: u64,
+    carried: bool,
 ) -> Option<CarryPlan> {
-    let state = state.filter(|state| state.grounded && state.carry_tick != Some(tick))?;
+    let state = state.filter(|state| state.grounded && !carried)?;
     let (ground, stored) = (state.ground?, state.platform?);
     if physics.is_rigid(ground) {
         return None;

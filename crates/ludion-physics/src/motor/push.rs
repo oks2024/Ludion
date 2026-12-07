@@ -14,20 +14,20 @@ pub(super) const PUSH_REST: f32 = 1e-3;
 /// The fastest push a motor holds, in m/s: far above any knockback, far below f32 overflow.
 pub const MAX_PUSH_SPEED: f32 = 1000.0;
 
-/// The displacement and the velocity after of a push due on `tick`, `None` when there is no
-/// push or it already played this tick. The one place both `prepare` and
+/// The displacement and the velocity after of a push due this tick, `None` when there is no
+/// push or the motor already `carried` it. The one place both `prepare` and
 /// [`pending_push_displacement`] decide it.
 pub(super) fn due_push(
     state: Option<&CharacterMotorState>,
     motor: &CharacterMotor,
-    tick: u64,
+    carried: bool,
     was_grounded: bool,
     dt: f32,
 ) -> Option<([f32; 3], [f32; 3])> {
     if dt == 0.0 {
         return None;
     }
-    let state = state.filter(|state| state.push != [0.0; 3] && state.carry_tick != Some(tick))?;
+    let state = state.filter(|state| state.push != [0.0; 3] && !carried)?;
     Some(integrate(
         state.push,
         motor.push_drag,
@@ -47,10 +47,16 @@ pub fn pending_push_displacement(world: &World, entity: EntityId) -> [f32; 3] {
         return [0.0; 3];
     };
     let state = world.get::<CharacterMotorState>(entity).ok().flatten();
-    let tick = physics.last_write_frame.map_or(0, |frame| frame + 1);
+    let carried = physics.has_carried(world, entity);
     let was_grounded = state.is_some_and(|state| state.grounded);
-    due_push(state, motor, tick, was_grounded, physics.gameplay_dt(world))
-        .map_or([0.0; 3], |(disp, _)| disp)
+    due_push(
+        state,
+        motor,
+        carried,
+        was_grounded,
+        physics.gameplay_dt(world),
+    )
+    .map_or([0.0; 3], |(disp, _)| disp)
 }
 
 /// Adds `velocity` (m/s, world space) to `entity`'s push: knockback the motor plays out on its

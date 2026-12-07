@@ -2749,15 +2749,6 @@
           "null"
         ]
       },
-      "carry_tick": {
-        "description": "The tick platform carry last ran on, so it applies once per tick.",
-        "type": [
-          "integer",
-          "null"
-        ],
-        "format": "uint64",
-        "minimum": 0
-      },
       "suspended": {
         "description": "Parked by `suspend_character`: no body, no moves; `resume_character` brings it back.",
         "type": "boolean"

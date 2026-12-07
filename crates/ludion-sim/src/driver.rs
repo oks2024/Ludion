@@ -35,7 +35,7 @@
 use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
 use ludion_core::rng::{DeterministicRng, WorldSeed};
-use ludion_core::time::{FrameIndex, GameClock, SimTime, TickRate};
+use ludion_core::time::{FrameIndex, GameClock, SimTime, TickRate, TickSerial};
 use ludion_ecs::{Schedule, ScheduleObserver, SystemCtx, SystemPanic, World};
 
 use crate::actions::Actions;
@@ -456,6 +456,10 @@ impl SimDriver {
             }
             None => (GameClock::default(), true),
         };
+
+        let serial = self.world.resource::<TickSerial>().copied();
+        self.world
+            .insert_resource(serial.unwrap_or_default().next());
 
         // 3. Systems, in registration order, with time as parameters — never a wall clock.
         let ctx = SystemCtx::new(frame, self.tick_rate).with_clock(&clock, advanced);

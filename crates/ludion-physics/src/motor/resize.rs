@@ -348,7 +348,6 @@ pub(super) fn place<P: PhysicsPose>(
         state.grounded = false;
         state.ground = None;
         state.platform = None;
-        state.carry_tick = None;
         state.push = [0.0; 3];
         if restore_height {
             state.height = None;
@@ -361,6 +360,9 @@ pub(super) fn place<P: PhysicsPose>(
         let mut state = CharacterMotorState::default();
         reset(&mut state);
         let _ = world.insert(entity, state);
+    }
+    if let Some(physics) = world.resource_mut::<PhysicsWorld>() {
+        physics.carried.remove(&entity);
     }
     teleport_kinematic(world, entity);
 }

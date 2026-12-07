@@ -1324,6 +1324,13 @@ impl Engine {
             .as_u64()
             .saturating_sub(slot.info.frame.as_u64());
         let game_clock = slot.clock.rebased(elapsed);
+        if let Some(physics) = restored
+            .driver
+            .world_mut()
+            .resource_mut::<ludion_physics::PhysicsWorld>()
+        {
+            physics.skip_frames(elapsed);
+        }
         let profile_text = self.emit_profile_text();
         self.restore_end(RestorePhase::Docs);
         self.commit_world(PreparedWorld {

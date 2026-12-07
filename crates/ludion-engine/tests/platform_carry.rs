@@ -8,10 +8,13 @@ use std::path::PathBuf;
 use ludion_core::math::atan2;
 use ludion_core::par;
 use ludion_ecs::{SystemCtx, World};
-use ludion_engine::{Engine, EngineBuilder, Name, Transform, TransformHierarchy, move_character};
-use ludion_physics::{ParentPose, PhysicsPose};
-use ludion_protocol::command::EngineRestoreParams;
+use ludion_engine::{
+    CheckpointConfig, Engine, EngineBuilder, Name, Transform, TransformHierarchy, move_character,
+};
+use ludion_physics::{CharacterMotorState, ParentPose, PhysicsPose};
+use ludion_protocol::command::{CheckpointNameParams, EngineRestoreParams};
 use ludion_protocol::{Command, ResponseBody};
+use ludion_sim::WorldHash;
 
 /// A closed 4 m square in the XZ plane at the platform's centre height, 16 m round.
 const RING: &str = "\
@@ -321,4 +324,144 @@ fn the_ride_survives_a_snapshot_restore_mid_ride() {
         reference[SNAPSHOT_AT..]
     );
     assert_eq!(reports(&resumed), reference_reports[taken..]);
+}
+
+/// The rider's motor state and the hash of the world's content, less the clock and store terms,
+/// which a checkpoint restore moves on purpose.
+fn content_trace(engine: &mut Engine, ticks: usize) -> Vec<(CharacterMotorState, u64)> {
+    let registry = ludion_components::builtin_registry();
+    (0..ticks)
+        .map(|_| {
+            engine.advance_live();
+            let world = engine.world();
+            let state = world
+                .get::<CharacterMotorState>(named(world, "rider"))
+                .unwrap()
+                .expect("the rider has moved")
+                .clone();
+            let hash = WorldHash::compute(world, &registry).unwrap().as_u64();
+            (state, hash)
+        })
+        .collect()
+}
+
+fn checkpointing(tag: &str) -> Engine {
+    let mut engine = game(tag)
+        .checkpoints(CheckpointConfig::default())
+        .build()
+        .expect("boots");
+    engine.load_inline_scene(&path_scene()).unwrap();
+    engine
+}
+
+fn slot(name: &str) -> CheckpointNameParams {
+    CheckpointNameParams { name: name.into() }
+}
+
+#[test]
+fn the_ride_survives_a_checkpoint_restore_mid_ride() {
+    let mut engine = checkpointing("checkpoint");
+    trace(&mut engine, 60);
+    engine
+        .execute(Command::CheckpointCapture(slot("a")))
+        .unwrap();
+    let straight = content_trace(&mut engine, 40);
+
+    engine
+        .execute(Command::CheckpointRestore(slot("a")))
+        .unwrap();
+    assert_eq!(content_trace(&mut engine, 20), straight[..20]);
+
+    // The same holds for a slot taken after a restore and an `engine.snapshot` of that session.
+    engine
+        .execute(Command::CheckpointCapture(slot("b")))
+        .unwrap();
+    content_trace(&mut engine, 15);
+    engine
+        .execute(Command::CheckpointRestore(slot("b")))
+        .unwrap();
+    let document = match engine.execute(Command::EngineSnapshot).unwrap().body {
+        ResponseBody::Snapshot { snapshot } => snapshot,
+        other => panic!("expected a snapshot, got {other:?}"),
+    };
+    assert_eq!(content_trace(&mut engine, 20), straight[20..]);
+
+    let mut resumed = checkpointing("checkpoint-resumed");
+    resumed
+        .execute(Command::EngineRestore(EngineRestoreParams {
+            snapshot: document,
+        }))
+        .unwrap();
+    assert_eq!(content_trace(&mut resumed, 20), straight[20..]);
+}
+
+fn shove(world: &mut World, ctx: &SystemCtx) {
+    if ctx.frame.as_u64() == 59 {
+        let rider = named(world, "rider");
+        ludion_engine::push_character(world, rider, [2.0, 0.0, 0.0]).unwrap();
+    }
+}
+
+/// The restore raises the clock's `held`, which must not read as a freeze into the first tick.
+#[test]
+fn a_knockback_in_flight_does_not_stall_after_a_checkpoint_restore() {
+    let mut engine = game("shoved")
+        .system("shove", shove)
+        .checkpoints(CheckpointConfig::default())
+        .build()
+        .expect("boots");
+    engine.load_inline_scene(&path_scene()).unwrap();
+    trace(&mut engine, 62);
+    engine
+        .execute(Command::CheckpointCapture(slot("a")))
+        .unwrap();
+    let straight = content_trace(&mut engine, 6);
+    assert!(straight[5].0.push[0] > 0.0, "the push is still playing out");
+    engine
+        .execute(Command::CheckpointRestore(slot("a")))
+        .unwrap();
+    assert_eq!(content_trace(&mut engine, 6), straight);
+}
+
+/// Moves the rider between ticks, after the physics write, as a host call does.
+fn late_move(engine: &mut Engine) {
+    let rider = named(engine.world(), "rider");
+    move_character(engine.world_mut(), rider, [0.0, -0.1, 0.0]).unwrap();
+}
+
+/// What a motor remembers of a late move ends with its tick, which no restore carries over.
+#[test]
+fn a_move_after_the_write_survives_a_restore() {
+    let shoved = |tag: &str| {
+        let mut engine = game(tag)
+            .system("shove", shove)
+            .checkpoints(CheckpointConfig::default())
+            .build()
+            .expect("boots");
+        engine.load_inline_scene(&path_scene()).unwrap();
+        engine
+    };
+    let mut engine = shoved("late");
+    trace(&mut engine, 62);
+    late_move(&mut engine);
+    engine
+        .execute(Command::CheckpointCapture(slot("a")))
+        .unwrap();
+    let document = match engine.execute(Command::EngineSnapshot).unwrap().body {
+        ResponseBody::Snapshot { snapshot } => snapshot,
+        other => panic!("expected a snapshot, got {other:?}"),
+    };
+    let mut resumed = shoved("late-resumed");
+    resumed
+        .execute(Command::EngineRestore(EngineRestoreParams {
+            snapshot: document,
+        }))
+        .unwrap();
+    let straight = content_trace(&mut engine, 6);
+    assert!(straight[0].0.push[0] > 0.0, "the push is still playing out");
+    assert_eq!(content_trace(&mut resumed, 6), straight);
+    engine
+        .execute(Command::CheckpointRestore(slot("a")))
+        .unwrap();
+    assert_eq!(content_trace(&mut engine, 6), straight);
 }

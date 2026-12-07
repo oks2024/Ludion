@@ -321,6 +321,27 @@ impl PartialEq<SimTime> for GameTime {
     }
 }
 
+/// Which tick of this world is running: a resource the sim driver counts up before each tick's
+/// systems. It scopes per-tick memory that no snapshot carries, so a live run forgets it at the
+/// same boundary a restored one starts from. Never hashed or snapshotted.
+///
+/// # Example
+/// ```
+/// use ludion_core::time::TickSerial;
+/// let marked = TickSerial::default();
+/// assert_ne!(marked, marked.next());
+/// ```
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TickSerial(u64);
+
+impl TickSerial {
+    /// The serial of the following tick.
+    #[must_use]
+    pub fn next(self) -> Self {
+        TickSerial(self.0.wrapping_add(1))
+    }
+}
+
 /// The gameplay clock: how much of the tick count the game has excluded from its own time.
 ///
 /// The sim keeps ticking while a game is frozen — a pause overlay's input has to run, and so does

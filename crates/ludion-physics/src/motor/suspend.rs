@@ -46,7 +46,6 @@ pub fn suspend_character(world: &mut World, entity: EntityId) -> Result<(), Moto
         state.grounded = false;
         state.ground = None;
         state.platform = None;
-        state.carry_tick = None;
         state.push = [0.0; 3];
     };
     if let Ok(Some(state)) = world.get_mut::<CharacterMotorState>(entity) {
@@ -55,6 +54,9 @@ pub fn suspend_character(world: &mut World, entity: EntityId) -> Result<(), Moto
         let mut state = CharacterMotorState::default();
         park(&mut state);
         let _ = world.insert(entity, state);
+    }
+    if let Some(physics) = world.resource_mut::<PhysicsWorld>() {
+        physics.carried.remove(&entity);
     }
     Ok(())
 }

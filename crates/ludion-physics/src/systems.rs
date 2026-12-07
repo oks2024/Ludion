@@ -946,6 +946,7 @@ fn write<P: PhysicsPose, R: ParentPose>(
     }
     let mut physics = physics_taken
         .unwrap_or_else(|| PhysicsWorld::new(ctx.time.rate()).with_plane(inputs.plane));
+    physics.carried.clear();
     physics.set_ranks(&inputs.ranks);
     physics.apply_settings(settings);
     physics.set_query_layers(&inputs.query_layers);

@@ -12,7 +12,7 @@ use ludion_core::diagnostics::{Diagnostic, DiagnosticCode};
 use ludion_core::ids::EntityId;
 use ludion_core::math::euler_xyz_degrees_to_quat;
 use ludion_core::suggest::nearest;
-use ludion_core::time::{FrameIndex, GameClock, TickRate};
+use ludion_core::time::{FrameIndex, GameClock, TickRate, TickSerial};
 use ludion_ecs::World;
 use ludion_spatial::{
     AxisLock, Body, Collider, CombineRule, CompoundPart, Joint, JointKind, JointMotor, Plane,
@@ -631,6 +631,10 @@ pub struct PhysicsWorld {
     /// Each motor's last `move_character` report and the frame it ran in. Never hashed or
     /// snapshotted: a restore empties it.
     pub(crate) move_reports: StableMap<EntityId, (FrameIndex, MoveReport)>,
+    /// The motors that have moved since the write pass last ran, each with the tick it moved in:
+    /// platform carry and push play once per tick. Not hashed or serialized: an entry lasts until
+    /// the next write or the end of its tick, and a restore starts from neither.
+    pub(crate) carried: BTreeMap<EntityId, TickSerial>,
     /// Feature edges of each mesh content hash, for the wireframe read. A host read cache: no sim
     /// path reads it, and it is not part of the snapshot.
     pub(crate) wire_edges: Mutex<BTreeMap<u64, Arc<[[u32; 2]]>>>,
@@ -709,6 +713,7 @@ impl PhysicsWorld {
             last_write_held: None,
             last_step_primed: false,
             move_reports: StableMap::new(),
+            carried: BTreeMap::new(),
             wire_edges: Mutex::default(),
         };
         world.sync_solver_pool();
@@ -753,6 +758,28 @@ impl PhysicsWorld {
     /// The tick rate the integration timestep was built from.
     pub fn tick_rate(&self) -> TickRate {
         self.tick_rate
+    }
+
+    /// Moves the write pass's bookkeeping up by `frames` the sim frame skipped over: a checkpoint
+    /// restore keeps the live frame while [`GameClock::rebased`] excludes the gap, which would
+    /// otherwise read as a freeze into the first restored tick.
+    ///
+    /// ```
+    /// use ludion_core::time::TickRate;
+    /// use ludion_physics::PhysicsWorld;
+    ///
+    /// let mut physics = PhysicsWorld::new(TickRate::DEFAULT);
+    /// physics.skip_frames(30);
+    /// ```
+    pub fn skip_frames(&mut self, frames: u64) {
+        let skip = |at: u64| at.saturating_add(frames);
+        self.last_write_frame = self.last_write_frame.map(skip);
+        self.last_write_held = self.last_write_held.map(skip);
+    }
+
+    /// Whether `entity` has already played this tick's platform carry and push.
+    pub(crate) fn has_carried(&self, world: &World, entity: EntityId) -> bool {
+        self.carried.get(&entity) == Some(&tick_serial(world))
     }
 
     /// The seconds gameplay time advanced into the tick a motor is being moved in: `0` when the
@@ -1668,6 +1695,7 @@ impl PhysicsWorld {
             last_write_held: snapshot.last_write_held,
             last_step_primed: false,
             move_reports: StableMap::new(),
+            carried: BTreeMap::new(),
             wire_edges: Mutex::default(),
         };
         world.rapier.integration_parameters.dt = seconds_per_tick(tick_rate);
@@ -3794,6 +3822,11 @@ fn engaged(pair: &ContactPair) -> bool {
 }
 
 /// Lexicographic `total_cmp` of two triples.
+/// The running tick; the default in a world no sim driver ticks.
+pub(crate) fn tick_serial(world: &World) -> TickSerial {
+    world.resource::<TickSerial>().copied().unwrap_or_default()
+}
+
 pub(crate) fn cmp_triple(a: &[f32; 3], b: &[f32; 3]) -> std::cmp::Ordering {
     a[0].total_cmp(&b[0])
         .then(a[1].total_cmp(&b[1]))
