@@ -140,13 +140,7 @@ pub fn spawn(world: &mut World) -> (EntityId, Vec<EntityId>) {
     world
         .insert(
             unit,
-            Formation {
-                layout: FormationLayout::Block(FormationBlock { files: 6 }),
-                spacing: [1.2, 1.4],
-                facing_deg: 0.0,
-                turn: Default::default(),
-                fill: Default::default(),
-            },
+            Formation::new(FormationLayout::Block(FormationBlock { files: 6 })),
         )
         .unwrap();
     let members = (0..MEMBERS)

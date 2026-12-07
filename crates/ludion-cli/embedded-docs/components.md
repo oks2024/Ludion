@@ -122,7 +122,9 @@ component and field the moment you forget the annotation, instead of letting it 
 opaque failure mid-reload. (Exempt: identity/link components like the built-in `Parent` — a required
 entity reference has no safe empty value, so weakening it to a default would silently manufacture a
 link to a real entity rather than fail loudly; that is worse than the problem this discipline
-prevents.)
+prevents.) Engine components with required fields and no honest default (`Formation`, `NavGroup`,
+`Trail`, …) are seeded engine-side in the probe, so registering an engine module needs no seeds from
+you; your own components default their own fields.
 
 ## Holding an entity reference or an asset path
 

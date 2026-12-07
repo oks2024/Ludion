@@ -40,6 +40,28 @@ pub struct Formation {
     pub fill: FormationFill,
 }
 
+impl Formation {
+    /// A formation of `layout`, every other field at its documented default: equal to
+    /// deserializing `{ layout }` alone. Override with field assignment or struct update.
+    ///
+    /// ```
+    /// use ludion_components::{Formation, FormationBlock, FormationLayout};
+    ///
+    /// let layout = FormationLayout::Block(FormationBlock { files: 5 });
+    /// let formation = Formation { facing_deg: 90.0, ..Formation::new(layout) };
+    /// assert_eq!(formation.spacing, [1.2, 1.4]);
+    /// ```
+    pub fn new(layout: FormationLayout) -> Self {
+        Self {
+            layout,
+            spacing: default_spacing(),
+            facing_deg: 0.0,
+            turn: FormationTurn::default(),
+            fill: FormationFill::default(),
+        }
+    }
+}
+
 fn default_spacing() -> [f32; 2] {
     [1.2, 1.4]
 }
@@ -516,6 +538,14 @@ pub fn register_formation_components(registry: &mut Registry) -> Result<(), Diag
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn new_equals_deserializing_the_layout_alone() {
+        let parsed: Formation =
+            serde_json::from_value(json!({ "layout": { "block": { "files": 5 } } })).unwrap();
+        let layout = FormationLayout::Block(FormationBlock { files: 5 });
+        assert_eq!(Formation::new(layout), parsed);
+    }
 
     fn valid() -> Value {
         json!({

@@ -22,8 +22,7 @@
 use ludion::ai::{Group, GroupMember};
 use ludion::formations::{
     ChokepointPhase, Formation, FormationBlock, FormationLayout, FormationSlot, FormationState,
-    GroupRouteStatus, NarrowMode, NavGroup, NavGroupGoal, NavGroupRoute, formation_step,
-    nav_group_step,
+    GroupRouteStatus, NavGroup, NavGroupGoal, NavGroupRoute, formation_step, nav_group_step,
 };
 use ludion::prelude::*;
 use std::process::ExitCode;
@@ -69,23 +68,10 @@ fn mover(world: &mut World, ctx: &SystemCtx) {
 
 /// A unit's group goal: walk to `at` with every other field at its default.
 fn route_to(at: [f32; 3]) -> NavGroup {
-    // The defaults, spelled out.
-    NavGroup {
-        goal: NavGroupGoal {
-            at: Some(at),
-            entity: None,
-        },
-        speed: 3.5,
-        stop_distance: 0.0,
-        facing_deg: None,
-        narrow: NarrowMode::Auto,
-        narrow_margin: 0.8,
-        cohesion: 0.8,
-        cohesion_timeout_s: 5.0,
-        rejoin_distance: 24.0,
-        queue_setback: 10.0,
-        side: 0,
-    }
+    NavGroup::new(NavGroupGoal {
+        at: Some(at),
+        entity: None,
+    })
 }
 
 // --- Harness (not part of the game) ---------------------------------------------------------------
@@ -187,11 +173,8 @@ fn spawn_unit(
         .insert(
             unit,
             Formation {
-                layout: FormationLayout::Block(FormationBlock { files: 5 }),
-                spacing: [1.2, 1.4],
                 facing_deg,
-                turn: Default::default(),
-                fill: Default::default(),
+                ..Formation::new(FormationLayout::Block(FormationBlock { files: 5 }))
             },
         )
         .unwrap();

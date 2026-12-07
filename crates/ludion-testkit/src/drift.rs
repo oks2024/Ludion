@@ -44,6 +44,12 @@
 //! have no honest default either. `SightSampleRecord` needs its `perceiver` and `target`.
 //! `PrefabInstance` is seeded the same way: its `source`, `part` and `root` are provenance
 //! `spawn_prefab` always writes, with no honest default.
+//! `Formation` is seeded too: its `layout` is the unit's shape, with no honest default.
+//! `NavGroup` is seeded likewise: its `goal` is where the unit routes, with no honest default.
+//! `Trail` needs its `tip` and `base` sockets: an entity pair with no honest default.
+//!
+//! The same holds for every opt-in engine module (`formation`, `trail`, …): a test pins that a
+//! registry with all of them registered passes, so a new module's component must be seeded here.
 
 use serde_json::{Value, json};
 
@@ -54,9 +60,9 @@ use ludion_ecs::{Registry, World};
 /// future scene might add to.
 const IDENTITY_EXEMPT: &[&str] = &["Name", "Parent"];
 
-/// The JSON every component is probed from: `{}` for everything but `Joint`, which needs its two
-/// required `EntityId` references and a `kind` before it can build at all, and `JointMotor`, which
-/// needs its `target`, `stiffness` and `damping` (see the [module docs](self)).
+/// The JSON every component is probed from: `{}` for everything but the components with required
+/// fields and no honest default, which get the smallest valid document (see the [module
+/// docs](self)).
 fn probe_seed(name: &str) -> Value {
     match name {
         "Joint" => json!({
@@ -106,6 +112,12 @@ fn probe_seed(name: &str) -> Value {
             "part": "a",
             "root": { "index": 0, "generation": 0 },
         }),
+        "Formation" => json!({ "layout": { "block": { "files": 1 } } }),
+        "NavGroup" => json!({ "goal": { "at": [0.0, 0.0, 0.0] } }),
+        "Trail" => json!({
+            "tip": { "index": 0, "generation": 0 },
+            "base": { "index": 1, "generation": 0 },
+        }),
         _ => json!({}),
     }
 }
@@ -145,9 +157,9 @@ fn probe_seed(name: &str) -> Value {
 /// ```
 ///
 /// # Panics
-/// If any component fails to deserialize from its `probe_seed` (`{}` for every component but
-/// `Joint` and `JointMotor`). The panic message names every offending component (with its serde error) and states
-/// the fix: give every field past the seed `#[serde(default)]` (or a `Default` impl backing a
+/// If any component fails to deserialize from its `probe_seed` (`{}` unless the module docs name a
+/// seed). The panic message names every offending component (with its serde error) and states the
+/// fix: give every field past the seed `#[serde(default)]` (or a `Default` impl backing a
 /// hand-written `Deserialize`).
 pub fn assert_components_drift_safe(registry: &Registry) {
     let mut failures: Vec<String> = Vec::new();
@@ -287,6 +299,60 @@ mod tests {
     #[test]
     fn builtin_registry_is_drift_safe() {
         assert_components_drift_safe(&ludion_engine::builtin_registry());
+    }
+
+    type RegisterFn = fn(&mut Registry) -> Result<(), ludion_core::diagnostics::Diagnostic>;
+
+    /// Every opt-in engine module a game can register on top of `builtin_registry()`.
+    const OPT_IN_MODULES: &[(&str, RegisterFn)] = &[
+        ("ai_levels", ludion_engine::ai_levels::register),
+        ("attack_places", ludion_engine::attack_places::register),
+        ("formation", ludion_engine::formation::register),
+        ("target_assist", ludion_engine::target_assist::register),
+        ("trail", ludion_engine::trail::register),
+    ];
+
+    fn every_module_registry() -> Registry {
+        let mut registry = ludion_engine::builtin_registry();
+        for (name, register) in OPT_IN_MODULES {
+            register(&mut registry).unwrap_or_else(|err| panic!("registering `{name}`: {err:?}"));
+        }
+        registry
+    }
+
+    /// A new opt-in module in `ludion-engine` must join [`OPT_IN_MODULES`], or its components
+    /// escape the probe.
+    #[test]
+    fn every_engine_register_fn_is_in_the_opt_in_list() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../ludion-engine/src");
+        let mut missing = Vec::new();
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_none_or(|ext| ext != "rs") {
+                continue;
+            }
+            let source = std::fs::read_to_string(&path).unwrap();
+            if !source.contains("pub fn register(registry: &mut Registry)") {
+                continue;
+            }
+            let stem = path.file_stem().unwrap().to_string_lossy().into_owned();
+            if !OPT_IN_MODULES.iter().any(|(name, _)| *name == stem) {
+                missing.push(stem);
+            }
+        }
+        assert!(
+            missing.is_empty(),
+            "ludion-engine modules with `pub fn register` missing from OPT_IN_MODULES in \
+             ludion-testkit/src/drift.rs: {missing:?} — add them there so the drift probe covers \
+             their components"
+        );
+    }
+
+    #[test]
+    fn every_engine_module_registry_is_drift_safe() {
+        let registry = every_module_registry();
+        assert_components_drift_safe(&registry);
+        assert_entity_refs_marked(&registry);
     }
 
     #[test]

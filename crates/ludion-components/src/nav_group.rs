@@ -64,6 +64,34 @@ pub struct NavGroup {
     pub side: u32,
 }
 
+impl NavGroup {
+    /// A group heading for `goal`, every other field at its documented default: equal to
+    /// deserializing `{ goal }` alone. Override with field assignment or struct update.
+    ///
+    /// ```
+    /// use ludion_components::{NavGroup, NavGroupGoal};
+    ///
+    /// let goal = NavGroupGoal { at: Some([10.0, 0.0, 4.0]), entity: None };
+    /// let group = NavGroup { cohesion: 0.9, ..NavGroup::new(goal) };
+    /// assert_eq!(group.queue_setback, 10.0);
+    /// ```
+    pub fn new(goal: NavGroupGoal) -> Self {
+        Self {
+            goal,
+            speed: default_speed(),
+            stop_distance: 0.0,
+            facing_deg: None,
+            narrow: NarrowMode::default(),
+            narrow_margin: default_narrow_margin(),
+            cohesion: default_cohesion(),
+            cohesion_timeout_s: default_cohesion_timeout_s(),
+            rejoin_distance: default_rejoin_distance(),
+            queue_setback: default_queue_setback(),
+            side: 0,
+        }
+    }
+}
+
 fn default_speed() -> f32 {
     3.5
 }
@@ -414,6 +442,17 @@ fn route_invalid(message: String, pointer: String) -> Diagnostic {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn new_equals_deserializing_the_goal_alone() {
+        let goal = NavGroupGoal {
+            at: Some([1.0, 0.0, 2.0]),
+            entity: None,
+        };
+        let parsed: NavGroup =
+            serde_json::from_value(json!({ "goal": { "at": [1.0, 0.0, 2.0] } })).unwrap();
+        assert_eq!(NavGroup::new(goal), parsed);
+    }
 
     fn paths_of<T: SemanticValidate>(value: &Value, expected: DiagnosticCode) -> Vec<String> {
         let mut found: Vec<String> = T::validate_semantics(value)
