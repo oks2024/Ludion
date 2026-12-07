@@ -231,16 +231,19 @@ fn linear_program_1(
 ) -> bool {
     let line = lines[i];
     let dir = [-line.normal[1], line.normal[0]];
-    let along = dot(line.point, dir);
-    let disc = along * along + max_speed * max_speed - dot(line.point, line.point);
+    // The line is parametrised from its closest point to the origin: `line.point` can be far enough out
+    // that the disc intersection computed from it is rounding error.
+    let offset = dot(line.point, line.normal);
+    let disc = max_speed * max_speed - offset * offset;
     if disc < 0.0 {
         return false;
     }
+    let base = scale(line.normal, offset);
     let root = sqrt(disc);
-    let (mut t_min, mut t_max) = (-along - root, -along + root);
+    let (mut t_min, mut t_max) = (-root, root);
     for other in &lines[..i] {
         let denom = dot(other.normal, dir);
-        let num = dot(other.normal, sub(line.point, other.point));
+        let num = dot(other.normal, base) - dot(other.normal, other.point);
         if denom.abs() <= EPSILON {
             if num < 0.0 {
                 return false;
@@ -258,7 +261,7 @@ fn linear_program_1(
         }
     }
     let t = match objective {
-        Objective::Closest(preferred) => dot(sub(preferred, line.point), dir).clamp(t_min, t_max),
+        Objective::Closest(preferred) => dot(sub(preferred, base), dir).clamp(t_min, t_max),
         Objective::Direction(wanted) => {
             if dot(wanted, dir) > 0.0 {
                 t_max
@@ -267,7 +270,7 @@ fn linear_program_1(
             }
         }
     };
-    *result = [line.point[0] + dir[0] * t, line.point[1] + dir[1] * t];
+    *result = [base[0] + dir[0] * t, base[1] + dir[1] * t];
     true
 }
 
@@ -287,33 +290,21 @@ fn linear_program_3(
             continue;
         }
         lines.truncate(count);
-        let dir = [-line.normal[1], line.normal[0]];
         for k in 0..i {
             let other = lines[k];
-            let denom = dot(other.normal, dir);
-            let point = if denom.abs() <= EPSILON {
-                if dot(line.normal, other.normal) > 0.0 {
-                    continue;
-                }
-                scale(
-                    [
-                        line.point[0] + other.point[0],
-                        line.point[1] + other.point[1],
-                    ],
-                    0.5,
-                )
-            } else {
-                let s = -dot(other.normal, sub(line.point, other.point)) / denom;
-                [line.point[0] + dir[0] * s, line.point[1] + dir[1] * s]
-            };
             let diff = sub(other.normal, line.normal);
             let len = sqrt(dot(diff, diff));
-            let normal = if len > EPSILON {
-                scale(diff, 1.0 / len)
-            } else {
-                other.normal
-            };
-            lines.push(OrcaLine { point, normal });
+            if len <= EPSILON {
+                continue;
+            }
+            // Where both lines are violated equally, held by its distance from the origin: their
+            // intersection can lie arbitrarily far out when they are nearly parallel.
+            let normal = scale(diff, 1.0 / len);
+            let offset = (dot(other.normal, other.point) - dot(line.normal, line.point)) / len;
+            lines.push(OrcaLine {
+                point: scale(normal, offset),
+                normal,
+            });
         }
         let mut candidate = *result;
         let failed = linear_program_2(

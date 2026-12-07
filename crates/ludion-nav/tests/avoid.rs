@@ -1,5 +1,6 @@
 //! ORCA unit tests: the pure avoidance rule, no ECS.
 
+use ludion_core::math::{cos, sin};
 use ludion_nav::{AvoidAgent, AvoidNeighbor, avoid_velocity};
 
 fn agent(position: [f32; 2], velocity: [f32; 2], preferred: [f32; 2]) -> AvoidAgent {
@@ -145,4 +146,98 @@ fn deterministic_and_order_independent() {
         (first[0] - second[0]).abs() < 1e-5 && (first[1] - second[1]).abs() < 1e-5,
         "{first:?} {second:?}"
     );
+}
+
+#[test]
+fn deep_overlap_stays_within_max_speed() {
+    let a = AvoidAgent {
+        position: [0.0, 0.0],
+        velocity: [2.4629107, 0.32130337],
+        preferred: [-2.551475, 3.0805802],
+        radius: 0.4,
+        max_speed: 4.0,
+        horizon_s: 1.5,
+        dt: 1.0 / 60.0,
+    };
+    let neighbor = |position, velocity, responsibility| AvoidNeighbor {
+        position,
+        velocity,
+        radius: 0.4,
+        responsibility,
+    };
+    let ns = [
+        neighbor([0.015288687, 0.014653075], [1.0851846, -0.46965623], 0.5),
+        neighbor([-0.0048375176, -0.0067245485], [2.7324271, 0.36365986], 0.5),
+        neighbor([0.012840182, 0.01939539], [-3.6564188, 0.44423008], 0.5),
+        neighbor([-0.011126763, -0.011173169], [3.2899466, 3.7684789], 0.5),
+        neighbor([-0.008273529, 0.01692297], [-1.0983047, -1.9758599], 1.0),
+    ];
+    let v = avoid_velocity(&a, &ns, &mut Vec::new());
+    assert!(len(v) <= 4.0 + 1e-4, "{v:?} is {} m/s", len(v));
+}
+
+/// A 64-bit linear congruential generator: the fuzz inputs are the same on every run.
+struct Lcg(u64);
+
+impl Lcg {
+    /// In `[0, 1]`.
+    fn unit(&mut self) -> f32 {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (self.0 >> 33) as f32 / (1u64 << 31) as f32
+    }
+
+    fn velocity(&mut self) -> [f32; 2] {
+        [self.unit() * 8.0 - 4.0, self.unit() * 8.0 - 4.0]
+    }
+}
+
+/// Random crowds, most of them overlapping: no result may be longer than `max_speed`.
+fn fuzz_speed_bound(trials: u32) {
+    let mut rng = Lcg(22);
+    let mut lines = Vec::new();
+    let mut ns = Vec::new();
+    for trial in 0..trials {
+        let spread = [0.05, 0.5, 2.0, 6.0][trial as usize % 4];
+        let count = 1 + ((rng.unit() * 8.0) as usize).min(7);
+        ns.clear();
+        for _ in 0..count {
+            ns.push(AvoidNeighbor {
+                position: [(rng.unit() - 0.5) * spread, (rng.unit() - 0.5) * spread],
+                velocity: rng.velocity(),
+                radius: 0.4,
+                responsibility: if rng.unit() < 0.5 { 0.5 } else { 1.0 },
+            });
+        }
+        let velocity = rng.velocity();
+        let angle = rng.unit() * std::f32::consts::TAU;
+        let a = AvoidAgent {
+            position: [0.0, 0.0],
+            velocity,
+            preferred: [cos(angle) * 4.0, sin(angle) * 4.0],
+            radius: 0.4,
+            max_speed: 4.0,
+            horizon_s: 1.5,
+            dt: 1.0 / 60.0,
+        };
+        let v = avoid_velocity(&a, &ns, &mut lines);
+        assert!(
+            v[0].is_finite() && v[1].is_finite() && len(v) <= a.max_speed + 1e-4,
+            "trial {trial}: {v:?} is {} m/s for {a:?} among {ns:?}",
+            len(v)
+        );
+    }
+}
+
+#[test]
+fn orca_speed_never_exceeds_max_speed() {
+    fuzz_speed_bound(200_000);
+}
+
+#[test]
+#[ignore = "the long run of orca_speed_never_exceeds_max_speed"]
+fn orca_speed_never_exceeds_max_speed_long() {
+    fuzz_speed_bound(2_000_000);
 }

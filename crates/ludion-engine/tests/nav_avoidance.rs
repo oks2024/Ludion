@@ -3,7 +3,8 @@
 
 use ludion_core::par;
 use ludion_engine::{
-    Engine, Nav, NavAgent, NavClass, NavConfig, NavObstacle, NavObstacleState, Transform,
+    Engine, Nav, NavAgent, NavClass, NavConfig, NavObstacle, NavObstacleState, NavSteering,
+    Transform,
 };
 use ludion_nav::NodeMark;
 use ludion_protocol::Command;
@@ -388,5 +389,49 @@ fn an_invalid_obstacle_radius_is_refused_with_l1528() {
         let mut engine = steering_builder().nav(config()).build().unwrap();
         let error = engine.load_inline_scene(&yaml).unwrap_err();
         assert!(format!("{error:?}").contains("L1528"), "{bad}: {error:?}");
+    }
+}
+
+#[test]
+fn a_dense_overlapping_crowd_never_exceeds_its_speed() {
+    const SPEED: f32 = 4.0;
+    const DT: f32 = 1.0 / 60.0;
+    // Fifty spots on a sunflower spiral, two agents exactly on each, the pair heading opposite ways.
+    let mut agents = String::new();
+    for n in 0..100 {
+        let k = (n / 2) as f32;
+        let r = 3.0 * ludion_core::math::sqrt((k + 0.5) / 50.0);
+        let angle = k * 2.399963;
+        let at = [
+            12.0 + r * ludion_core::math::cos(angle),
+            0.0,
+            12.0 + r * ludion_core::math::sin(angle),
+        ];
+        let goal = [if n % 2 == 0 { 21.0 } else { 3.0 }, 0.0, 12.0];
+        agents += &avoider(n, at, goal, SPEED, "");
+    }
+    let mut engine = build_with(config(), &open_room(&agents));
+    let mut last = positions(&mut engine);
+    for tick in 0..240 {
+        engine.advance_live();
+        let mut steering: Vec<_> = engine
+            .world_mut()
+            .query_ids::<(&NavSteering, &NavAgent)>()
+            .map(|(id, (s, _))| (id, s.velocity))
+            .collect();
+        steering.sort_by_key(|(id, _)| *id);
+        for (id, v) in steering {
+            let speed = ludion_core::math::hypot(v[0], v[2]);
+            assert!(speed <= SPEED + 1e-3, "tick {tick}: {id:?} steers {v:?}");
+        }
+        let now = positions(&mut engine);
+        for (i, (&from, &to)) in last.iter().zip(&now).enumerate() {
+            let step = dist_xz(from, to);
+            assert!(
+                step <= SPEED * DT + 1e-3,
+                "tick {tick}: agent {i} moved {step} m, {from:?} -> {to:?}"
+            );
+        }
+        last = now;
     }
 }

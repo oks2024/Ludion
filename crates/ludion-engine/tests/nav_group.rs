@@ -2566,7 +2566,8 @@ fn opposite_units_parked_at_either_end_of_a_span_do_not_deadlock() {
 
 /// With `stop_distance` 0, the hero turns back south while its follower is mid-deck, so the moved
 /// goal's last leg no longer crosses the span. The follower keeps its lock until it is off the span:
-/// a unit waiting on the north bank is never granted while a member is on it.
+/// a unit waiting on the north bank is never granted the opposite way while a member is on it; a
+/// grant while members remain is a southbound share.
 #[test]
 fn a_follower_whose_hero_turns_back_keeps_its_lock_until_it_clears() {
     let (mut engine, f, hero) = follower_behind_a_hero(0.0);
@@ -2601,14 +2602,35 @@ fn a_follower_whose_hero_turns_back_keeps_its_lock_until_it_clears() {
         let Some(r) = engine.world().get::<NavGroupRoute>(other).unwrap().cloned() else {
             return;
         };
-        if west(&r).is_some_and(|c| c.granted) {
+        if let Some(theirs) = west(&r).filter(|c| c.granted) {
             granted = true;
-            let anchor = route(engine, f).anchor;
+            let rf = route(engine, f);
+            let ours = west(&rf).map(|c| c.from_end);
+            let on: Vec<EntityId> = members
+                .iter()
+                .copied()
+                .filter(|&m| on_span(position(engine, m)))
+                .collect();
             assert!(
-                !on_span(anchor) && !members.iter().any(|&m| on_span(position(engine, m))),
-                "the far unit is granted with the follower on the span (anchor {anchor:?}): {:?}",
-                route(engine, f)
+                on.is_empty() || ours == Some(theirs.from_end),
+                "the far unit is granted against the follower on the span (anchor {:?}, member z \
+                 {:?}, from_end {ours:?} against {}): {rf:?}",
+                rf.anchor,
+                on.iter()
+                    .map(|&m| position(engine, m)[2])
+                    .collect::<Vec<_>>(),
+                theirs.from_end
             );
+            // A shared grant is southbound: a member still heading north would meet it head on.
+            for &m in &on {
+                let v = engine
+                    .world()
+                    .get::<NavSteering>(m)
+                    .unwrap()
+                    .expect("a member steers")
+                    .velocity;
+                assert!(v[2] <= 1e-3, "a member on the span heads north: {v:?}");
+            }
         }
     });
     assert!(
