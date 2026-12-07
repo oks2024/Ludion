@@ -13,7 +13,7 @@ reflection". Glossy surfaces currently reflect only the procedural sky's 64² pr
 puddle in a street cannot show the buildings around it.
 
 The driving surfaces are **puddles and wet ground**, **rain-wet walls and props**, and **polished
-interiors**. Large open water is not a driver.
+interiors**. Large open water is not a driver, except for the water pass alone: screen reflections on water are its own switch (`Plan/water.md`).
 
 ## What exists (2026-10-19)
 

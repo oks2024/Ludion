@@ -66,7 +66,7 @@ settled plan, nothing built; **rejected** — closed by design.
   (`dev-docs/ludion-shader-bindgen.md`).
 - **Cameras** — one main camera (`L2101`) plus up to 4 `RenderView` secondary views rendered into `UiRect`
   textures (`Plan/secondary-views.md`; accepted by the owner 2026-11-19). No split screen or portals.
-- **Geometry** — ~~no decals~~ (shipped, an external game's request 0012; `GroundMarker` stays the analytic telegraph), terrain renderer, foliage,
+- **Geometry** — ~~no decals~~ (shipped, an external game's request 0012; `GroundMarker` stays the analytic telegraph), terrain renderer, foliage and water (planned: `Plan/terrain.md`, `Plan/scatter.md`, `Plan/water.md`),
   morph targets (L1202), GPU-driven or indirect draws. MRT deferred.
 - **Particles** — CPU, unlit camera-facing discs. No GPU simulation, mesh particles, collision;
   world-space trails rejected (`docs/particles.md`).
@@ -171,5 +171,5 @@ it raise the number of autonomous agent iterations (the North Star)?
    volume buses and a settings surface, input rebinding, localization.
 
 Not recommended now: networking, material graphs or a custom-shader surface (a second, weaker API
-surface — Pillar 6), GPU particles, SSR or reflection probes, terrain, vehicles, Android, web,
+surface — Pillar 6), GPU particles, SSR or reflection probes, terrain (now planned, see above), vehicles, Android, web,
 consoles.
