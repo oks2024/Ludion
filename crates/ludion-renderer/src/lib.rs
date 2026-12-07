@@ -169,7 +169,7 @@ pub use sun_cascade::{
     sun_cascade_stats,
 };
 pub use terrain::{
-    TERRAIN_MAX_LAYERS, TerrainDraw, TerrainDrawError, TerrainLayer, TerrainLayerMaps,
+    TERRAIN_MAX_LAYERS, TerrainDraw, TerrainDrawError, TerrainFar, TerrainLayer, TerrainLayerMaps,
     TerrainProjection,
 };
 pub use ui_anchor::{WorldAnchorPlacement, place_world_anchor_in};

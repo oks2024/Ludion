@@ -235,8 +235,8 @@ pub fn dump_scene_frame_graph_json(
     let mut patches = Vec::new();
     let mut levels = [0; MAX_LEVELS];
     if let Some(draw) = &scene.terrain {
-        let count = terrain_counts_into(draw, scene, &mut patches, &mut levels);
-        set_terrain_counters(&mut graph, &levels[..count]);
+        let (count, far) = terrain_counts_into(draw, scene, &mut patches, &mut levels);
+        set_terrain_counters(&mut graph, &levels[..count], far);
     }
     let main = schedule(&graph)?;
     let mut scheduled = Vec::with_capacity(scene.views.len());
@@ -248,8 +248,8 @@ pub fn dump_scene_frame_graph_json(
         };
         let (mut graph, _output) = build_frame_graph(view_size(scene, index).validate()?, chain);
         if let Some(draw) = &derived.terrain {
-            let count = terrain_counts_into(draw, &derived, &mut patches, &mut levels);
-            set_terrain_counters(&mut graph, &levels[..count]);
+            let (count, far) = terrain_counts_into(draw, &derived, &mut patches, &mut levels);
+            set_terrain_counters(&mut graph, &levels[..count], far);
         }
         scheduled.push((view.name.as_str(), schedule(&graph)?));
     }

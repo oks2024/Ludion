@@ -174,3 +174,4 @@ Each returns when its trigger fires.
 Terrain does not cast spot/point shadows; trigger: a game needs a lamp occluded by a hill.
 
 - owed: terrain extract (raises L1850 with a pointer, cooked-map lookup, GI input), after T2.
+- The far ring receives sun shadows only; far casters wait for a low sun showing unshadowed ring hills in the T5 look.

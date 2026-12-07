@@ -19,6 +19,25 @@ fn vs_main(
     return TerrainVsOut(camera.view_proj * vec4<f32>(v.world, 1.0), v.world, v.q);
 }
 
+struct TerrainFarVsOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) world_pos: vec3<f32>,
+    @location(1) q: vec2<f32>,
+    @location(2) normal: vec3<f32>,
+    @location(3) weights_a: vec4<f32>,
+    @location(4) weights_b: vec4<f32>,
+};
+
+@vertex
+fn vs_far(
+    @location(0) patch_cell: vec4<u32>,
+    @location(1) patch_morph: vec4<f32>,
+    @builtin(vertex_index) vi: u32,
+) -> TerrainFarVsOut {
+    let v = terrain_far_vertex(patch_cell, patch_morph, vi, camera.cam_pos.xz);
+    return TerrainFarVsOut(camera.view_proj * vec4<f32>(v.world, 1.0), v.world, v.q, v.normal, v.weights_a, v.weights_b);
+}
+
 struct TerrainOut {
     @location(0) color: vec4<f32>,
     @location(1) normal_roughness: vec4<f32>,
@@ -132,18 +151,32 @@ fn terrain_layer_texel(
     return sum;
 }
 
-// The layers blended by their weights at `q`. Filtered weights still sum to 1, so the blend is
-// convex. A layer without maps keeps its flat values and the geometric normal.
+// What the ground's point data says at a fragment: the geometric normal and the layer weights.
+struct TerrainPoint {
+    normal: vec3<f32>,
+    weights_a: vec4<f32>,
+    weights_b: vec4<f32>,
+}
+
+fn terrain_point_at(q: vec2<f32>) -> TerrainPoint {
+    let uv = terrain_uv(q);
+    return TerrainPoint(
+        terrain_normal_at(q),
+        textureSampleLevel(terrain_weights_a, terrain_sampler, uv, 0.0),
+        textureSampleLevel(terrain_weights_b, terrain_sampler, uv, 0.0),
+    );
+}
+
+// The layers blended by their weights. Filtered weights still sum to 1, so the blend is convex. A
+// layer without maps keeps its flat values and the geometric normal.
 fn terrain_surface_at(
-    q: vec2<f32>,
+    a: vec4<f32>,
+    b: vec4<f32>,
     world_pos: vec3<f32>,
     dx: vec3<f32>,
     dy: vec3<f32>,
     geometric: vec3<f32>,
 ) -> TerrainSurface {
-    let uv = terrain_uv(q);
-    let a = textureSampleLevel(terrain_weights_a, terrain_sampler, uv, 0.0);
-    let b = textureSampleLevel(terrain_weights_b, terrain_sampler, uv, 0.0);
     var weights = array<f32, 8>(a.x, a.y, a.z, a.w, b.x, b.y, b.z, b.w);
     let sum = dot(a, vec4<f32>(1.0)) + dot(b, vec4<f32>(1.0));
     let s = max(sum, 1e-4);
@@ -188,35 +221,35 @@ fn terrain_surface_at(
     return surface;
 }
 
-fn terrain_shade(in: TerrainVsOut) -> TerrainOut {
+fn terrain_shade(clip: vec4<f32>, world_pos: vec3<f32>, point: TerrainPoint) -> TerrainOut {
     // Taken in uniform control flow: the layer loop samples by explicit gradients.
-    let dx = dpdx(in.world_pos);
-    let dy = dpdy(in.world_pos);
+    let dx = dpdx(world_pos);
+    let dy = dpdy(world_pos);
     var ao = 1.0;
     if (env.ao.x > 0.5) {
-        ao = textureSampleLevel(ao_tex, env_samp, in.clip.xy * env.ao.yz, 0.0).r;
+        ao = textureSampleLevel(ao_tex, env_samp, clip.xy * env.ao.yz, 0.0).r;
     }
-    let geometric = terrain_normal_at(in.q);
-    let surface = terrain_surface_at(in.q, in.world_pos, dx, dy, geometric);
-    let wet = surface_wetness(in.world_pos, geometric);
+    let geometric = point.normal;
+    let surface = terrain_surface_at(point.weights_a, point.weights_b, world_pos, dx, dy, geometric);
+    let wet = surface_wetness(world_pos, geometric);
     let albedo = wet_albedo(surface.albedo, wet, surface.porosity);
     let roughness = wet_roughness(surface.roughness, surface.metallic, wet);
     var normal = surface.normal;
     if (env.ripple.z > 0.0 && wet > 0.0) {
-        normal = ripple_normal(normal, geometric, in.world_pos, env.ripple.x, bitcast<u32>(env.ripple.y), env.ripple.z * wet);
+        normal = ripple_normal(normal, geometric, world_pos, env.ripple.x, bitcast<u32>(env.ripple.y), env.ripple.z * wet);
     }
     let shaded = shade(
-        in.world_pos,
+        world_pos,
         normal,
         albedo,
         vec3<f32>(roughness, surface.metallic, 0.0),
         ao,
-        in.clip.xy,
+        clip.xy,
         surface.occlusion,
     );
     var lit = shaded.lit;
     if (env.wet.w > 0.5) {
-        lit = lit * rain_view_tint(in.world_pos);
+        lit = lit * rain_view_tint(world_pos);
     }
     return TerrainOut(
         vec4<f32>(hdr_safe(lit), 1.0),
@@ -227,7 +260,21 @@ fn terrain_shade(in: TerrainVsOut) -> TerrainOut {
 
 @fragment
 fn fs_main(in: TerrainVsOut) -> TerrainOut {
-    return terrain_shade(in);
+    return terrain_shade(in.clip, in.world_pos, terrain_point_at(in.q));
+}
+
+// The ring's point data comes from the vertex stage, so it samples no texture of its own.
+fn terrain_far_shade(in: TerrainFarVsOut) -> TerrainOut {
+    var point = TerrainPoint(normalize(in.normal), in.weights_a, in.weights_b);
+    if (terrain_walkable(in.world_pos)) {
+        point = terrain_point_at(in.q);
+    }
+    return terrain_shade(in.clip, in.world_pos, point);
+}
+
+@fragment
+fn fs_far(in: TerrainFarVsOut) -> TerrainOut {
+    return terrain_far_shade(in);
 }
 
 struct TerrainCaptureOut {
@@ -238,8 +285,16 @@ struct TerrainCaptureOut {
 }
 
 // The ground emits nothing, so the relight scales all of its colour.
+fn terrain_captured(out: TerrainOut) -> TerrainCaptureOut {
+    return TerrainCaptureOut(out.color, out.normal_roughness, out.specular, vec4<f32>(0.0));
+}
+
 @fragment
 fn fs_capture(in: TerrainVsOut) -> TerrainCaptureOut {
-    let out = terrain_shade(in);
-    return TerrainCaptureOut(out.color, out.normal_roughness, out.specular, vec4<f32>(0.0));
+    return terrain_captured(terrain_shade(in.clip, in.world_pos, terrain_point_at(in.q)));
+}
+
+@fragment
+fn fs_far_capture(in: TerrainFarVsOut) -> TerrainCaptureOut {
+    return terrain_captured(terrain_far_shade(in));
 }

@@ -6,7 +6,8 @@ use ludion_render_graph::{PassKind, RenderGraph, TextureUsage};
 
 use super::*;
 use crate::scene::{CookedMap, MapImage, TextureImage};
-use crate::{TerrainDraw, TerrainLayer, TerrainLayerMaps, TerrainProjection};
+use crate::terrain::mirror;
+use crate::{TerrainDraw, TerrainFar, TerrainLayer, TerrainLayerMaps, TerrainProjection};
 
 const SIZE: [u32; 2] = [129, 97];
 const FRAME: (u32, u32) = (256, 144);
@@ -51,14 +52,10 @@ fn terrain_scene() -> RenderScene {
     scene
 }
 
-#[test]
-fn needs_gpu_terrain_depth_matches_the_plane() {
-    let Some(renderer) = skip_or_renderer("terrain_depth_matches_the_plane") else {
-        return;
-    };
-    let scene = terrain_scene();
+/// The scene pass's depth of `scene`, which has no sun and no AO.
+fn scene_depths(renderer: &Renderer, scene: &RenderScene) -> Vec<f32> {
     let size = FrameSize::native(FRAME.0, FRAME.1);
-    let (frame, _) = build_frame_graph(size, renderer.frame_chain(&scene));
+    let (frame, _) = build_frame_graph(size, renderer.frame_chain(scene));
     let declared = frame
         .passes()
         .iter()
@@ -86,7 +83,7 @@ fn needs_gpu_terrain_depth_matches_the_plane() {
     );
     graph.add_external_pass_with_depth(pass::SCENE, label, vec![], colors, depth);
     let scheduled = schedule(&graph).expect("the graph schedules");
-    let recorder = renderer.prepare_frame(&scene, size, None).unwrap();
+    let recorder = renderer.prepare_frame(scene, size, None).unwrap();
 
     let copy = renderer
         .gpu
@@ -109,7 +106,28 @@ fn needs_gpu_terrain_depth_matches_the_plane() {
         .gpu
         .execute_into(&scheduled, &recorder, &[(depth, copy.as_image_copy())])
         .expect("the pass renders");
-    let depths = read_depth32(&renderer, &copy);
+    read_depth32(renderer, &copy)
+}
+
+/// The world position of pixel `(x, y)` at depth `d`.
+fn unprojected(inverse: Mat4, x: u32, y: u32, d: f32) -> Vec3 {
+    let ndc = Vec4::new(
+        (x as f32 + 0.5) / FRAME.0 as f32 * 2.0 - 1.0,
+        1.0 - (y as f32 + 0.5) / FRAME.1 as f32 * 2.0,
+        d,
+        1.0,
+    );
+    let h = inverse * ndc;
+    h.truncate() / h.w
+}
+
+#[test]
+fn needs_gpu_terrain_depth_matches_the_plane() {
+    let Some(renderer) = skip_or_renderer("terrain_depth_matches_the_plane") else {
+        return;
+    };
+    let scene = terrain_scene();
+    let depths = scene_depths(&renderer, &scene);
     let at = |x: u32, y: u32| depths[(y * FRAME.0 + x) as usize];
 
     assert_eq!(at(128, 0), 1.0, "the sky keeps the clear");
@@ -124,14 +142,7 @@ fn needs_gpu_terrain_depth_matches_the_plane() {
     ] {
         let d = at(x, y);
         assert!(d < 1.0, "pixel ({x}, {y}) drew no ground");
-        let ndc = Vec4::new(
-            (x as f32 + 0.5) / FRAME.0 as f32 * 2.0 - 1.0,
-            1.0 - (y as f32 + 0.5) / FRAME.1 as f32 * 2.0,
-            d,
-            1.0,
-        );
-        let h = unproject * ndc;
-        let p = h.truncate() / h.w;
+        let p = unprojected(unproject, x, y, d);
         assert!(
             (p.y - plane(p.x)).abs() < 5e-3,
             "pixel ({x}, {y}) unprojects to {p}, {} m off the plane",
@@ -959,4 +970,241 @@ fn needs_gpu_terrain_unsupported_cooked_maps_are_an_error() {
         .expect_err("an unsampleable map fails the frame");
     assert_eq!(error.code, ludion_core::codes::code::TERRAIN_LAYER_MAPS);
     assert!(renderer.gpu.take_fault().is_none());
+}
+
+/// A far grid reaching 96 m past the plane terrain at 8 m, `height` of each point's local xz, wholly
+/// layer `slot`.
+fn far_grid(height: impl Fn(f32, f32) -> f32, slot: usize, hash: u64) -> TerrainFar {
+    let [fx, fz] = [41u32, 37];
+    let heights: Vec<f32> = (0..fz)
+        .flat_map(|iz| (0..fx).map(move |ix| (ix, iz)))
+        .map(|(ix, iz)| height(ix as f32 * 8.0 - 160.0, iz as f32 * 8.0 - 144.0))
+        .collect();
+    let points = heights.len();
+    let mut weight = [0u8; 8];
+    weight[slot] = 255;
+    TerrainFar::new(
+        [fx, fz],
+        8.0,
+        heights.into(),
+        vec![[0.0, 1.0, 0.0]; points].into(),
+        hash,
+    )
+    .expect("a valid ring")
+    .with_weights(vec![weight; points].into(), hash)
+    .expect("valid weights")
+}
+
+/// Relief the plane does not have, so the ring is no extension of it.
+fn hills(x: f32, z: f32) -> f32 {
+    6.0 + 4.0 * (x / 23.0).sin() + 3.0 * (z / 17.0).cos()
+}
+
+/// The plane terrain, green, inside a ring of `height`, red.
+fn ringed_terrain(height: impl Fn(f32, f32) -> f32, hash: u64) -> TerrainDraw {
+    let layers = vec![
+        flat_layer([0.02, 0.6, 0.02], 0.5),
+        flat_layer([0.6, 0.02, 0.02], 0.5),
+    ];
+    layered_plane(layers, |_| [255, 0, 0, 0, 0, 0, 0, 0], 9)
+        .with_far(far_grid(height, 1, hash))
+        .expect("a ring that fits")
+}
+
+/// The height of the highest triangle of `triangles` over `(x, z)`.
+fn surface_height(triangles: &[[Vec3; 3]], x: f32, z: f32) -> Option<f32> {
+    triangles
+        .iter()
+        .filter_map(|[a, b, c]| {
+            let area = (b.x - a.x) * (c.z - a.z) - (c.x - a.x) * (b.z - a.z);
+            if area.abs() < 1e-6 {
+                return None;
+            }
+            let u = ((x - a.x) * (c.z - a.z) - (c.x - a.x) * (z - a.z)) / area;
+            let v = ((b.x - a.x) * (z - a.z) - (x - a.x) * (b.z - a.z)) / area;
+            let inside = u >= -1e-4 && v >= -1e-4 && u + v <= 1.0 + 1e-4;
+            inside.then_some(a.y + u * (b.y - a.y) + v * (c.y - a.y))
+        })
+        .reduce(f32::max)
+}
+
+#[test]
+fn needs_gpu_terrain_far_depth_matches_the_mirror() {
+    let Some(renderer) = skip_or_renderer("terrain_far_depth_matches_the_mirror") else {
+        return;
+    };
+    let mut scene = overhead_scene();
+    // A far near plane: from this height a 1 m one leaves millimetres of depth error.
+    scene.camera.projection = Mat4::perspective_rh(
+        60.0_f32.to_radians(),
+        FRAME.0 as f32 / FRAME.1 as f32,
+        50.0,
+        500.0,
+    );
+    let draw = ringed_terrain(hills, 21);
+    scene.terrain = Some(draw.clone());
+    let depths = scene_depths(&renderer, &scene);
+
+    let tree = draw.extended_tree().expect("a ring");
+    let mut patches = Vec::new();
+    tree.select_into(draw.origin(), scene.camera.position, None, &mut patches);
+    let far = draw.far().expect("a ring");
+    let indices = mirror::patch_indices();
+    let mut triangles = Vec::new();
+    for patch in &patches {
+        let vertices: Vec<Vec3> = (0..17 * 17)
+            .map(|vi| mirror::extended_vertex(&draw, far, &tree, patch, scene.camera.position, vi))
+            .collect();
+        triangles.extend(
+            indices
+                .chunks_exact(3)
+                .map(|t| [0, 1, 2].map(|corner| vertices[usize::from(t[corner])])),
+        );
+    }
+
+    let unproject = scene.depth_view_proj().inverse();
+    let (mut inside, mut outside) = (0, 0);
+    // A row and a column through the middle, each crossing both walkable edges into the ring.
+    let row = (4..FRAME.0).step_by(3).map(|x| (x, FRAME.1 / 2 + 3));
+    let column = (2..FRAME.1).step_by(3).map(|y| (FRAME.0 / 2 + 3, y));
+    for (x, y) in row.chain(column) {
+        let d = depths[(y * FRAME.0 + x) as usize];
+        assert!(d < 1.0, "pixel ({x}, {y}) drew no ground");
+        let p = unprojected(unproject, x, y, d);
+        let h = surface_height(&triangles, p.x, p.z)
+            .unwrap_or_else(|| panic!("pixel ({x}, {y}): no mirrored triangle under {p}"));
+        assert!(
+            (p.y - h).abs() < 5e-3,
+            "pixel ({x}, {y}) unprojects to {p}, {} m off the mirror",
+            p.y - h
+        );
+        if p.x.abs() <= 64.0 && p.z.abs() <= 48.0 {
+            inside += 1;
+        } else {
+            outside += 1;
+        }
+    }
+    assert!(inside > 10 && outside > 10, "{inside} in, {outside} out");
+}
+
+#[test]
+fn needs_gpu_terrain_without_a_ring_is_unchanged() {
+    let Some(renderer) = skip_or_renderer("terrain_without_a_ring_is_unchanged") else {
+        return;
+    };
+    let mut scene = terrain_scene();
+    scene.post = Some(crate::scene::PostData {
+        ssao: 1.0,
+        ..Default::default()
+    });
+    let size = FrameSize::native(FRAME.0, FRAME.1);
+    let before = renderer.render(&scene, size).unwrap();
+    let plain = scene.terrain.clone().expect("a terrain");
+    scene.terrain = Some(
+        plain
+            .clone()
+            .with_far(far_grid(hills, 0, 22))
+            .expect("a ring that fits"),
+    );
+    let ringed = renderer.render(&scene, size).unwrap();
+    assert_ne!(before.rgba, ringed.rgba, "the ring drew nothing");
+    scene.terrain = Some(plain);
+    let after = renderer.render(&scene, size).unwrap();
+    assert_eq!(before.rgba, after.rgba, "a past ring left something behind");
+}
+
+/// With SSAO on, so the prepass draws the ring too.
+#[test]
+fn needs_gpu_terrain_far_ring_is_drawn_and_lit() {
+    let Some(renderer) = skip_or_renderer("terrain_far_ring_is_drawn_and_lit") else {
+        return;
+    };
+    let mut scene = overhead_scene();
+    scene.background = Some([0.0, 0.0, 1.0]);
+    scene.post = Some(crate::scene::PostData {
+        ssao: 1.0,
+        ..Default::default()
+    });
+    scene.terrain = Some(ringed_terrain(hills, 23));
+    let size = FrameSize::native(FRAME.0, FRAME.1);
+    let frame = renderer.render(&scene, size).unwrap();
+    let at = |x: u32, y: u32| {
+        let i = ((y * frame.width + x) * 4) as usize;
+        [frame.rgba[i], frame.rgba[i + 1], frame.rgba[i + 2]]
+    };
+    let ground = at(FRAME.0 / 2, FRAME.1 / 2);
+    assert!(
+        ground[1] > ground[0] && ground[1] > ground[2],
+        "the walkable layer is green: {ground:?}"
+    );
+    let ring = at(24, FRAME.1 / 2);
+    assert!(
+        ring[0] > ring[1] && ring[0] > ring[2],
+        "the far layer is red: {ring:?}"
+    );
+    for x in 0..FRAME.0 {
+        for y in [FRAME.1 / 4, FRAME.1 / 2] {
+            let [r, g, b] = at(x, y);
+            assert!(
+                b <= r.max(g),
+                "pixel ({x}, {y}) shows the background: {r} {g} {b}"
+            );
+        }
+    }
+}
+
+#[test]
+fn needs_gpu_terrain_far_uploads_once_per_hash() {
+    let Some(renderer) = skip_or_renderer("terrain_far_uploads_once_per_hash") else {
+        return;
+    };
+    let size = FrameSize::native(FRAME.0, FRAME.1);
+    let mut scene = terrain_scene();
+    let mut render = |draw: TerrainDraw| {
+        scene.terrain = Some(draw);
+        renderer.render(&scene, size).unwrap();
+        let terrain = renderer.terrain.borrow();
+        (terrain.far_uploads(), terrain.uploads())
+    };
+    assert_eq!(render(ringed_terrain(hills, 1)), (1, 1));
+    assert_eq!(render(ringed_terrain(hills, 1)), (1, 1));
+    assert_eq!(render(ringed_terrain(hills, 2)), (2, 1));
+    assert_eq!(render(plane_terrain(Vec3::ZERO)), (2, 1));
+    assert_eq!(render(ringed_terrain(hills, 2)), (3, 1));
+}
+
+#[test]
+fn terrain_far_counters_reach_the_dumped_graph() {
+    let mut scene = terrain_scene();
+    let size = FrameSize::native(FRAME.0, FRAME.1);
+    let chain = PostChain {
+        ssao: true,
+        ..PostChain::default()
+    };
+    let dump = |scene: &RenderScene| {
+        crate::dump_scene_frame_graph_json(scene, size, chain, |_| PostChain::default()).unwrap()
+    };
+    assert!(!dump(&scene).contains("terrain_far_patches"));
+
+    scene.terrain = Some(ringed_terrain(hills, 24));
+    let json = dump(&scene);
+    let passes = &json[..json.find("\"resources\"").unwrap()];
+    for name in [pass::SCENE, pass::PREPASS] {
+        let block = passes
+            .split("\"name\": ")
+            .find(|block| block.starts_with(&format!("\"{name}\"")))
+            .unwrap();
+        let counter = |key: &str| -> u64 {
+            let (_, rest) = block
+                .split_once(&format!("\"{key}\": "))
+                .unwrap_or_else(|| panic!("{name} has no {key}"));
+            let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+            digits.parse().unwrap()
+        };
+        let far = counter("terrain_far_patches");
+        assert!(
+            0 < far && far <= counter("terrain_patches"),
+            "{name}: {far} far patches"
+        );
+    }
 }

@@ -6,11 +6,11 @@ use ludion_render_graph::MAX_TEXTURE_DIMENSION_2D;
 use ludion_terrain::HeightGrid;
 
 use super::gpu::{PATCH_ATTRIBUTES, TerrainGpu, signed_unit_f16};
-use super::mirror::{patch_indices, vertex};
+use super::mirror::{extended_height, extended_vertex, patch_indices, vertex};
 use super::tree::{TerrainPatchRaw, TerrainTree};
 use super::{
-    PATCH_QUADS, SHADOW_MAX_PATCHES, TerrainDraw, TerrainDrawError, TerrainLayer, TerrainLayerMaps,
-    TerrainProjection,
+    FAR_BLEND_CELLS, PATCH_QUADS, SHADOW_MAX_PATCHES, TerrainDraw, TerrainDrawError, TerrainFar,
+    TerrainLayer, TerrainLayerMaps, TerrainProjection,
 };
 use crate::cull::Frustum;
 use crate::gi_bake::f16_to_f32;
@@ -109,31 +109,100 @@ fn every_case(mut check: impl FnMut(&TerrainDraw, Vec3, &[TerrainPatchRaw], &str
     }
 }
 
-/// The cells a patch covers: `[x0, z0, x1, z1]` in points.
-fn rect(draw: &TerrainDraw, patch: &TerrainPatchRaw) -> [u32; 4] {
+/// A far grid reaching at least `ring` metres past `draw`, from the same height function raised by
+/// 6 m so that it differs from the walkable edge.
+fn far_of(draw: &TerrainDraw, ring: f32, far_spacing: f32) -> TerrainFar {
+    let size = draw.size();
+    let [fx, fz] = size.map(|side| {
+        (((side - 1) as f32 * draw.spacing() + 2.0 * ring) / far_spacing).ceil() as u32 + 1
+    });
+    let scale = far_spacing / draw.spacing();
+    let heights: Vec<f32> = (0..fz)
+        .flat_map(|iz| {
+            (0..fx).map(move |ix| {
+                let index = |i: u32| (i as f32 * scale).round() as u32;
+                height(size, index(ix), index(iz)) + 6.0
+            })
+        })
+        .collect();
+    let normals = vec![[0.0, 1.0, 0.0]; heights.len()];
+    TerrainFar::new([fx, fz], far_spacing, heights.into(), normals.into(), 11)
+        .expect("a valid ring")
+}
+
+const RING: f32 = 90.0;
+const FAR_SPACING: f32 = 8.0;
+
+/// Every case of [`every_case`] with a ring, plus an eye on the walkable edge and one in the ring.
+fn every_extended_case(mut check: impl FnMut(&Surface<'_>, &str)) {
+    for size in SIZES {
+        for spacing in SPACINGS {
+            let plain = draw_of(&grid(size, spacing), Vec3::ZERO);
+            let far = far_of(&plain, RING, FAR_SPACING);
+            let draw = plain.with_far(far).expect("the ring fits");
+            let far = draw.far().expect("ringed");
+            let tree = draw.extended_tree().expect("ringed");
+            let half = size.map(|side| (side - 1) as f32 * spacing / 2.0);
+            let ringed = [
+                Vec3::new(half[0], 2.0, 0.0),
+                Vec3::new(half[0] + RING / 2.0, 2.0, half[1] * 0.3),
+            ];
+            for eye in eyes(&draw).into_iter().chain(ringed) {
+                let patches = select(&tree, Vec3::ZERO, eye, None);
+                let surface = Surface {
+                    draw: &draw,
+                    ring: Some((far, &tree)),
+                    eye,
+                    patches: &patches,
+                };
+                check(
+                    &surface,
+                    &format!("size {size:?} spacing {spacing} eye {eye}"),
+                );
+            }
+        }
+    }
+}
+
+/// The cells a patch of a `size` grid covers: `[x0, z0, x1, z1]` in points.
+fn rect(size: [u32; 2], patch: &TerrainPatchRaw) -> [u32; 4] {
     let [x, z, level, _] = patch.cell;
     let width = PATCH_QUADS << level;
-    let [sx, sz] = draw.size();
+    let [sx, sz] = size;
     [x, z, (x + width).min(sx - 1), (z + width).min(sz - 1)]
 }
 
 /// The surface the patches draw, evaluated on the CPU.
 struct Surface<'a> {
     draw: &'a TerrainDraw,
+    /// The far ring and its tree, when the patches come from it.
+    ring: Option<(&'a TerrainFar, &'a TerrainTree)>,
     eye: Vec3,
     patches: &'a [TerrainPatchRaw],
 }
 
 impl Surface<'_> {
+    fn size(&self) -> [u32; 2] {
+        self.ring
+            .map_or_else(|| self.draw.size(), |(_, tree)| tree.size())
+    }
+
+    fn vertex(&self, patch: &TerrainPatchRaw, vi: u32) -> Vec3 {
+        match self.ring {
+            Some((far, tree)) => extended_vertex(self.draw, far, tree, patch, self.eye, vi),
+            None => vertex(self.draw, patch, self.eye, vi),
+        }
+    }
+
     fn patch_at(&self, x: f32, z: f32) -> &TerrainPatchRaw {
-        let [sx, sz] = self.draw.size();
+        let [sx, sz] = self.size();
         let spacing = self.draw.spacing();
         let origin = self.draw.origin();
         let at = |ix: u32, side: u32| -((side - 1) as f32 * spacing) / 2.0 + ix as f32 * spacing;
         self.patches
             .iter()
             .find(|patch| {
-                let [x0, z0, x1, z1] = rect(self.draw, patch);
+                let [x0, z0, x1, z1] = rect(self.size(), patch);
                 let (x, z) = (x - origin.x, z - origin.z);
                 (at(x0, sx)..=at(x1, sx)).contains(&x) && (at(z0, sz)..=at(z1, sz)).contains(&z)
             })
@@ -143,9 +212,7 @@ impl Surface<'_> {
     /// The drawn height at world `(x, z)`, from the morphed triangle holding it.
     fn height(&self, x: f32, z: f32) -> f32 {
         let patch = self.patch_at(x, z);
-        let vertices: Vec<Vec3> = (0..N * N)
-            .map(|vi| vertex(self.draw, patch, self.eye, vi))
-            .collect();
+        let vertices: Vec<Vec3> = (0..N * N).map(|vi| self.vertex(patch, vi)).collect();
         for triangle in patch_indices().chunks_exact(3) {
             let [a, b, c] = [0, 1, 2].map(|i| vertices[triangle[i] as usize].as_dvec3());
             let (e1, e2) = (b - a, c - a);
@@ -344,34 +411,40 @@ fn terrain_layer_values_are_range_checked() {
     }
 }
 
-#[test]
-fn selection_covers_every_cell_exactly_once() {
-    every_case(|draw, _, patches, case| {
-        let [sx, sz] = draw.size();
-        let mut count = vec![0u8; ((sx - 1) * (sz - 1)) as usize];
-        for patch in patches {
-            let [x0, z0, x1, z1] = rect(draw, patch);
-            for z in z0..z1 {
-                for x in x0..x1 {
-                    count[(z * (sx - 1) + x) as usize] += 1;
-                }
+fn check_covers_once([sx, sz]: [u32; 2], patches: &[TerrainPatchRaw], case: &str) {
+    let mut count = vec![0u8; ((sx - 1) * (sz - 1)) as usize];
+    for patch in patches {
+        let [x0, z0, x1, z1] = rect([sx, sz], patch);
+        for z in z0..z1 {
+            for x in x0..x1 {
+                count[(z * (sx - 1) + x) as usize] += 1;
             }
         }
-        assert!(count.iter().all(|&c| c == 1), "{case}");
-    });
+    }
+    assert!(count.iter().all(|&c| c == 1), "{case}");
+}
+
+#[test]
+fn selection_covers_every_cell_exactly_once() {
+    every_case(|draw, _, patches, case| check_covers_once(draw.size(), patches, case));
+}
+
+#[test]
+fn extended_selection_covers_every_cell_exactly_once() {
+    every_extended_case(|surface, case| check_covers_once(surface.size(), surface.patches, case));
 }
 
 /// Every pair of patches sharing an edge segment: `(a, b, axis)`, with `a`'s far side on `axis`
 /// (0 = x, 1 = z) touching `b`'s near side.
 fn neighbours(
-    draw: &TerrainDraw,
+    size: [u32; 2],
     patches: &[TerrainPatchRaw],
 ) -> Vec<(TerrainPatchRaw, TerrainPatchRaw, usize)> {
     let mut out = Vec::new();
     for a in patches {
-        let ra = rect(draw, a);
+        let ra = rect(size, a);
         for b in patches {
-            let rb = rect(draw, b);
+            let rb = rect(size, b);
             for axis in 0..2 {
                 let other = 1 - axis;
                 if ra[axis + 2] == rb[axis]
@@ -385,67 +458,94 @@ fn neighbours(
     out
 }
 
+fn check_two_to_one(size: [u32; 2], patches: &[TerrainPatchRaw], case: &str) {
+    for (a, b, _) in neighbours(size, patches) {
+        assert!(
+            a.cell[2].abs_diff(b.cell[2]) <= 1,
+            "{case}: {:?} beside {:?}",
+            a.cell,
+            b.cell
+        );
+    }
+}
+
 #[test]
 fn neighbouring_patches_differ_by_at_most_one_level() {
-    every_case(|draw, _, patches, case| {
-        for (a, b, _) in neighbours(draw, patches) {
+    every_case(|draw, _, patches, case| check_two_to_one(draw.size(), patches, case));
+}
+
+#[test]
+fn extended_neighbours_differ_by_at_most_one_level() {
+    every_extended_case(|surface, case| check_two_to_one(surface.size(), surface.patches, case));
+}
+
+/// Checks every seam between two levels, and returns how many there were.
+fn check_seams(surface: &Surface<'_>, case: &str) -> usize {
+    let mut seams = 0;
+    for (a, b, axis) in neighbours(surface.size(), surface.patches) {
+        if a.cell[2] == b.cell[2] {
+            continue;
+        }
+        // `a`'s side is the far one (g = 16), `b`'s the near one (g = 0).
+        let side = |patch: &TerrainPatchRaw, at: u32| -> Vec<Vec3> {
+            (0..N)
+                .map(|i| {
+                    let vi = if axis == 0 { i * N + at } else { at * N + i };
+                    surface.vertex(patch, vi)
+                })
+                .collect()
+        };
+        let (a_side, b_side) = (side(&a, PATCH_QUADS), side(&b, 0));
+        let (fine, fine_side, coarse_side) = if a.cell[2] < b.cell[2] {
+            (a, a_side, b_side)
+        } else {
+            (b, b_side, a_side)
+        };
+        seams += 1;
+        for point in fine_side {
+            let p = point.as_dvec3();
+            let gap = coarse_side
+                .windows(2)
+                .map(|segment| {
+                    let (s, e) = (segment[0].as_dvec3(), segment[1].as_dvec3());
+                    let along = e - s;
+                    let t = if along.length_squared() > 0.0 {
+                        ((p - s).dot(along) / along.length_squared()).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    p.distance(s + along * t)
+                })
+                .fold(f64::INFINITY, f64::min);
             assert!(
-                a.cell[2].abs_diff(b.cell[2]) <= 1,
-                "{case}: {:?} beside {:?}",
-                a.cell,
-                b.cell
+                gap <= 1e-4,
+                "{case}: {point} of patch {:?} is {gap} m off its coarser neighbour",
+                fine.cell
             );
         }
-    });
+    }
+    seams
 }
 
 #[test]
 fn a_finer_edge_lies_on_the_coarser_edge() {
     let mut seams = 0;
     every_case(|draw, eye, patches, case| {
-        for (a, b, axis) in neighbours(draw, patches) {
-            if a.cell[2] == b.cell[2] {
-                continue;
-            }
-            // `a`'s side is the far one (g = 16), `b`'s the near one (g = 0).
-            let side = |patch: &TerrainPatchRaw, at: u32| -> Vec<Vec3> {
-                (0..N)
-                    .map(|i| {
-                        let vi = if axis == 0 { i * N + at } else { at * N + i };
-                        vertex(draw, patch, eye, vi)
-                    })
-                    .collect()
-            };
-            let (a_side, b_side) = (side(&a, PATCH_QUADS), side(&b, 0));
-            let (fine, fine_side, coarse_side) = if a.cell[2] < b.cell[2] {
-                (a, a_side, b_side)
-            } else {
-                (b, b_side, a_side)
-            };
-            seams += 1;
-            for point in fine_side {
-                let p = point.as_dvec3();
-                let gap = coarse_side
-                    .windows(2)
-                    .map(|segment| {
-                        let (s, e) = (segment[0].as_dvec3(), segment[1].as_dvec3());
-                        let along = e - s;
-                        let t = if along.length_squared() > 0.0 {
-                            ((p - s).dot(along) / along.length_squared()).clamp(0.0, 1.0)
-                        } else {
-                            0.0
-                        };
-                        p.distance(s + along * t)
-                    })
-                    .fold(f64::INFINITY, f64::min);
-                assert!(
-                    gap <= 1e-4,
-                    "{case}: {point} of patch {:?} is {gap} m off its coarser neighbour",
-                    fine.cell
-                );
-            }
-        }
+        let surface = Surface {
+            draw,
+            ring: None,
+            eye,
+            patches,
+        };
+        seams += check_seams(&surface, case);
     });
+    assert!(seams > 100, "only {seams} level seams were checked");
+}
+
+#[test]
+fn extended_finer_edge_lies_on_the_coarser_edge() {
+    let mut seams = 0;
+    every_extended_case(|surface, case| seams += check_seams(surface, case));
     assert!(seams > 100, "only {seams} level seams were checked");
 }
 
@@ -480,6 +580,7 @@ fn moving_the_eye_pops_nothing() {
             let patches = select(&tree, Vec3::ZERO, eye, None);
             let surface = Surface {
                 draw: &draw,
+                ring: None,
                 eye,
                 patches: &patches,
             };
@@ -509,19 +610,9 @@ fn moving_the_eye_pops_nothing() {
     }
 }
 
-#[test]
-fn the_nearest_level_is_the_collision_surface() {
-    let spacing = 0.75;
-    let grid = grid([77, 53], spacing);
-    let draw = draw_of(&grid, Vec3::ZERO);
-    let tree = TerrainTree::new(&draw);
-    let eye = Vec3::new(1.7, 2.0, -0.9);
-    let patches = select(&tree, Vec3::ZERO, eye, None);
-    let surface = Surface {
-        draw: &draw,
-        eye,
-        patches: &patches,
-    };
+/// Checks that near the eye the surface drawn from `tree` is `grid`'s, inside the walkable square.
+fn check_collision_surface(surface: &Surface<'_>, tree: &TerrainTree, grid: &HeightGrid) {
+    let (eye, spacing) = (surface.eye, grid.spacing());
     let near = tree.morph_start(0) - 2.0 * spacing;
     let is_near =
         |x: f32, z: f32| (x - eye.x).hypot(z - eye.z) < near && surface.patch_at(x, z).cell[2] == 0;
@@ -563,6 +654,40 @@ fn the_nearest_level_is_the_collision_surface() {
 }
 
 #[test]
+fn the_nearest_level_is_the_collision_surface() {
+    let grid = grid([77, 53], 0.75);
+    let draw = draw_of(&grid, Vec3::ZERO);
+    let tree = TerrainTree::new(&draw);
+    let eye = Vec3::new(1.7, 2.0, -0.9);
+    let patches = select(&tree, Vec3::ZERO, eye, None);
+    let surface = Surface {
+        draw: &draw,
+        ring: None,
+        eye,
+        patches: &patches,
+    };
+    check_collision_surface(&surface, &tree, &grid);
+}
+
+#[test]
+fn extended_nearest_level_inside_is_the_collision_surface() {
+    let grid = grid([77, 53], 0.75);
+    let plain = draw_of(&grid, Vec3::ZERO);
+    let far = far_of(&plain, RING, FAR_SPACING);
+    let draw = plain.with_far(far).expect("the ring fits");
+    let tree = draw.extended_tree().expect("ringed");
+    let eye = Vec3::new(1.7, 2.0, -0.9);
+    let patches = select(&tree, Vec3::ZERO, eye, None);
+    let surface = Surface {
+        draw: &draw,
+        ring: draw.far().map(|far| (far, &*tree)),
+        eye,
+        patches: &patches,
+    };
+    check_collision_surface(&surface, &tree, &grid);
+}
+
+#[test]
 fn a_frustum_keeps_only_what_it_sees_of_a_moved_terrain() {
     let origin = Vec3::new(500.0, 20.0, -300.0);
     let draw = draw_of(&grid([130, 130], 1.0), origin);
@@ -577,6 +702,7 @@ fn a_frustum_keeps_only_what_it_sees_of_a_moved_terrain() {
     assert!(seen.iter().all(|patch| all.contains(patch)));
     let ahead = Surface {
         draw: &draw,
+        ring: None,
         eye,
         patches: &seen,
     };
@@ -772,10 +898,11 @@ fn terrain_shadow_caster_never_rises_above_the_ground() {
             }];
             let caster = Surface {
                 draw: &draw,
+                ring: None,
                 eye: Vec3::ZERO,
                 patches: &patches,
             };
-            let [x0, z0, x1, z1] = rect(&draw, &patches[0]);
+            let [x0, z0, x1, z1] = rect(draw.size(), &patches[0]);
             for iz in z0..=z1 {
                 for ix in x0..=x1 {
                     let drawn = caster.height(local(ix, sx), local(iz, sz));
@@ -882,7 +1009,7 @@ fn terrain_shadow_drop_is_continuous_across_patches() {
     let patches = select_shadow(&draw.tree(), shadow_box(Vec3::NEG_Y, 200.0));
     assert!(patches.iter().all(|p| p.cell[2] == 1), "level 1");
     let mut sloped = 0;
-    for (a, b, axis) in neighbours(&draw, &patches) {
+    for (a, b, axis) in neighbours(draw.size(), &patches) {
         sloped += usize::from(a.drop != b.drop);
         for i in 0..N {
             let at = |g: u32| if axis == 0 { i * N + g } else { g * N + i };
@@ -1173,4 +1300,217 @@ fn terrain_layer_maps_reset_by_with_layers() {
         .expect("valid layers");
     assert!(draw.layer_maps().is_empty());
     assert_eq!(draw.maps_hash(), 0);
+}
+
+#[test]
+fn terrain_far_refuses_each_bad_input() {
+    let up = [0.0, 1.0, 0.0];
+    let far = |size: [u32; 2], spacing: f32| {
+        let points = size[0] as usize * size[1] as usize;
+        TerrainFar::new(
+            size,
+            spacing,
+            vec![0.0; points].into(),
+            vec![up; points].into(),
+            1,
+        )
+    };
+    assert_eq!(far([1, 2], 8.0), Err(TerrainDrawError::Size([1, 2])));
+    assert_eq!(far([2, 2], 0.0), Err(TerrainDrawError::Spacing(0.0)));
+    assert!(matches!(
+        TerrainFar::new([2, 2], 8.0, vec![0.0; 3].into(), vec![up; 4].into(), 1),
+        Err(TerrainDrawError::Length {
+            field: "heights",
+            ..
+        })
+    ));
+    assert_eq!(
+        TerrainFar::new(
+            [2, 2],
+            8.0,
+            vec![0.0, f32::NAN, 0.0, 0.0].into(),
+            vec![up; 4].into(),
+            1
+        ),
+        Err(TerrainDrawError::Height { index: 1 })
+    );
+    let ring = far([5, 5], 8.0).expect("valid");
+    let weigh = |weights: Vec<[u8; 8]>| ring.clone().with_weights(weights.into(), 3);
+    assert!(matches!(
+        weigh(vec![[255, 0, 0, 0, 0, 0, 0, 0]; 24]),
+        Err(TerrainDrawError::Length {
+            field: "weights",
+            ..
+        })
+    ));
+    assert_eq!(
+        weigh(vec![[254, 0, 0, 0, 0, 0, 0, 0]; 25]),
+        Err(TerrainDrawError::Weights { index: 0 })
+    );
+    let second = weigh(vec![[0, 255, 0, 0, 0, 0, 0, 0]; 25]).expect("valid");
+    assert_eq!((second.weights_hash(), second.content_hash()), (3, 1));
+
+    let ground = draw_of(&grid([17, 17], 1.0), Vec3::ZERO);
+    let refused =
+        |draw: &TerrainDraw, far: TerrainFar, expected: &str| match draw.clone().with_far(far) {
+            Err(TerrainDrawError::Far(reason)) => {
+                assert!(reason.contains(expected), "{reason}");
+            }
+            other => panic!("{expected}: {other:?}"),
+        };
+    refused(&ground, far([40, 40], 0.5).expect("valid"), "finer");
+    refused(&ground, far([3, 2], 8.0).expect("valid"), "smaller");
+    // 16 cells inside 8208 m at 1 m.
+    refused(&ground, far([1027, 3], 8.0).expect("valid"), "shrink the");
+    refused(&ground, second.clone(), "no layer");
+
+    let layer = ground.layers()[0];
+    let two = |draw: TerrainDraw| {
+        draw.with_layers(
+            vec![layer; 2],
+            vec![[255, 0, 0, 0, 0, 0, 0, 0]; 289].into(),
+            1,
+        )
+        .expect("valid")
+    };
+    let ringed = two(ground).with_far(second).expect("two layers");
+    assert!(ringed.far().is_some() && ringed.extended_tree().is_some());
+    let cleared = two(ringed);
+    assert!(cleared.far().is_none() && cleared.extended_tree().is_none());
+}
+
+#[test]
+fn the_far_seam_has_no_step() {
+    for size in [[17, 17], [77, 53]] {
+        for spacing in SPACINGS {
+            let plain = draw_of(&grid(size, spacing), Vec3::ZERO);
+            let far = far_of(&plain, RING, FAR_SPACING);
+            let draw = plain.with_far(far).expect("the ring fits");
+            let far = draw.far().expect("ringed");
+            let tree = draw.extended_tree().expect("ringed");
+            let r = tree.offset();
+            let h = |q: [u32; 2]| extended_height(&draw, far, r, q);
+            let band = FAR_BLEND_CELLS * far.spacing();
+            let last = [r[0] + size[0] - 1, r[1] + size[1] - 1];
+            // The far height alone: the same function over ground that is nowhere near the blend.
+            let h_far = |q: [u32; 2]| {
+                let local = |axis: usize| {
+                    -((size[axis] - 1) as f32) * spacing / 2.0
+                        + (q[axis] as i32 - r[axis] as i32) as f32 * spacing
+                };
+                bilinear(far, local(0), local(1))
+            };
+            let mut checked = 0;
+            for axis in 0..2 {
+                let other = 1 - axis;
+                for along in r[other]..=last[other] {
+                    for (edge, outward) in [(r[axis], -1i32), (last[axis], 1)] {
+                        let mut q = [0; 2];
+                        q[axis] = edge;
+                        q[other] = along;
+                        let walkable =
+                            draw.heights()[((q[1] - r[1]) * size[0] + (q[0] - r[0])) as usize];
+                        assert_eq!(h(q).to_bits(), walkable.to_bits(), "edge {q:?}");
+                        let mut out = q;
+                        out[axis] = edge.checked_add_signed(outward).expect("padded");
+                        let step = (h(out) - walkable).abs();
+                        let bound = (h_far(out) - walkable).abs() * spacing / band + 1e-4;
+                        assert!(step <= bound, "{out:?}: {step} > {bound}");
+                        checked += 1;
+                    }
+                }
+            }
+            assert!(checked > 0);
+            let beyond = (band / spacing).ceil() as u32;
+            assert!(r[0] > beyond && r[1] > beyond);
+            for q in [
+                [r[0] - beyond, r[1]],
+                [last[0] + beyond, last[1] / 2],
+                [r[0], r[1] - beyond],
+                [last[0], last[1] + beyond],
+                [0, 0],
+            ] {
+                assert!((h(q) - h_far(q)).abs() <= 1e-4, "{q:?}");
+            }
+        }
+    }
+}
+
+/// The far grid's bilinear height at local `(x, z)`, clamped to its edge.
+fn bilinear(far: &TerrainFar, x: f32, z: f32) -> f32 {
+    let [sx, sz] = far.size();
+    let at = |v: f32, side: u32| {
+        let c = ((v + (side - 1) as f32 * far.spacing() / 2.0) / far.spacing())
+            .clamp(0.0, (side - 1) as f32);
+        let i = (c as u32).min(side - 2);
+        (i, c - i as f32)
+    };
+    let ((ix, fx), (iz, fz)) = (at(x, sx), at(z, sz));
+    let h = |x: u32, z: u32| far.heights()[(z * sx + x) as usize];
+    let near = h(ix, iz) * (1.0 - fx) + h(ix + 1, iz) * fx;
+    let next = h(ix, iz + 1) * (1.0 - fx) + h(ix + 1, iz + 1) * fx;
+    near * (1.0 - fz) + next * fz
+}
+
+#[test]
+fn extended_bounds_hold_every_drawn_vertex() {
+    every_extended_case(|surface, case| {
+        let (_, tree) = surface.ring.expect("ringed");
+        for patch in surface.patches {
+            let [x, z, level, _] = patch.cell;
+            let width = PATCH_QUADS << level;
+            let [low, high] = tree.bounds_of(level, [x / width, z / width]);
+            for vi in 0..N * N {
+                let y = surface.vertex(patch, vi).y;
+                assert!(
+                    y >= low - 1e-4 && y <= high + 1e-4,
+                    "{case}: {y} outside {low}..{high} in patch {:?}",
+                    patch.cell
+                );
+            }
+        }
+    });
+}
+
+#[test]
+fn a_terrain_without_a_ring_selects_as_before() {
+    every_case(|draw, eye, patches, case| {
+        assert!(draw.extended_tree().is_none(), "{case}");
+        assert_eq!(
+            select(&draw.tree(), Vec3::ZERO, eye, None),
+            patches,
+            "{case}"
+        );
+    });
+    // A ring leaves the walkable tree, which the shadow maps draw, as it was.
+    let plain = draw_of(&grid([130, 7], 1.0), Vec3::ZERO);
+    let far = far_of(&plain, RING, FAR_SPACING);
+    let ringed = plain.clone().with_far(far).expect("the ring fits");
+    for eye in eyes(&plain) {
+        assert_eq!(
+            select(&ringed.tree(), Vec3::ZERO, eye, None),
+            select(&TerrainTree::new(&plain), Vec3::ZERO, eye, None)
+        );
+    }
+}
+
+#[test]
+fn terrain_far_design_case_counts() {
+    let plain = draw_of(&grid([1025, 1025], 1.0), Vec3::ZERO);
+    let far = far_of(&plain, 1000.0, 8.0);
+    assert_eq!(far.size(), [379, 379]);
+    let draw = plain.with_far(far).expect("the ring fits");
+    let tree = draw.extended_tree().expect("ringed");
+    assert_eq!(tree.size(), [3025, 3025]);
+    for (name, x) in [("centre", 0.0), ("edge", 512.0)] {
+        let ix = (x + 512.0) as u32;
+        let eye = Vec3::new(x, draw.heights()[(512 * 1025 + ix) as usize] + 2.0, 0.0);
+        let patches = select(&tree, Vec3::ZERO, eye, None).len() as u32;
+        eprintln!(
+            "{name}: {patches} patches, {} vertices, {} triangles",
+            patches * N * N,
+            patches * PATCH_QUADS * PATCH_QUADS * 2
+        );
+        assert!(patches < 2000, "{name}: {patches}");
+    }
 }

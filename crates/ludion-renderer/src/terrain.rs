@@ -56,15 +56,21 @@
 //! |---|---|---|
 //! | 0 | `var<uniform> terrain: TerrainParams` | vertex, fragment |
 //! | 1 | `terrain_height: texture_2d<f32>` (`R32Float`, read by `textureLoad` only) | vertex |
-//! | 2 | `terrain_normal: texture_2d<f32>` (`Rg16Float` nx, nz; filterable) | fragment |
+//! | 2 | `terrain_normal: texture_2d<f32>` (`Rg16Float` nx, nz; filterable) | vertex, fragment |
 //! | 3 | `terrain_sampler: sampler` (linear, clamp to edge) | fragment |
-//! | 4 | `terrain_weights_a: texture_2d<f32>` (`Rgba8Unorm`, layers 0 to 3) | fragment |
-//! | 5 | `terrain_weights_b: texture_2d<f32>` (`Rgba8Unorm`, layers 4 to 7) | fragment |
+//! | 4 | `terrain_weights_a: texture_2d<f32>` (`Rgba8Unorm`, layers 0 to 3) | vertex, fragment |
+//! | 5 | `terrain_weights_b: texture_2d<f32>` (`Rgba8Unorm`, layers 4 to 7) | vertex, fragment |
 //! | 6 | `terrain_albedo: texture_2d_array<f32>` (sRGB, one slice per layer slot) | fragment |
 //! | 7 | `terrain_surface: texture_2d_array<f32>` (linear, one slice per layer slot) | fragment |
 //! | 8 | `terrain_layer_sampler: sampler` (the mesh's repeating material sampler) | fragment |
+//! | 9 | `var<uniform> terrain_far: TerrainFarParams` | vertex |
+//! | 10 | `terrain_far_height: texture_2d<f32>` (`R32Float`, read by `textureLoad` only) | vertex |
+//! | 11 | `terrain_far_normal: texture_2d<f32>` (`Rg16Float` nx, nz) | vertex |
+//! | 12 | `terrain_far_weights_a: texture_2d<f32>` (`Rgba8Unorm`, layers 0 to 3) | vertex |
+//! | 13 | `terrain_far_weights_b: texture_2d<f32>` (`Rgba8Unorm`, layers 4 to 7) | vertex |
 //!
-//! Bindings 9 and up are free. `ny = sqrt(max(0, 1 - nx² - nz²))`.
+//! Without a far ring, 9 holds zeros and 10 to 13 hold 1×1 textures, so one layout serves both
+//! paths. `ny = sqrt(max(0, 1 - nx² - nz²))`.
 //!
 //! ```wgsl
 //! struct TerrainLayerParams {
@@ -82,6 +88,15 @@
 //!     layer_count: u32,
 //!     layers: array<TerrainLayerParams, 8>,
 //! } // 560 bytes
+//!
+//! struct TerrainFarParams {
+//!     size: vec2<u32>,            // the virtual grid
+//!     offset: vec2<u32>,          // where the walkable grid starts in it
+//!     far_size: vec2<u32>,
+//!     far_half_extent: vec2<f32>,
+//!     far_spacing: f32,
+//!     blend: f32,                 // the blend band in metres
+//! } // 40 bytes
 //! ```
 //!
 //! Instance inputs are `@location(0) patch_cell: vec4<u32>`, `@location(1) patch_morph: vec4<f32>`
@@ -91,8 +106,9 @@
 //! varying.
 //!
 //! The scene pipeline samples all 21 fragment textures (the sun's 2, the environment's 14, the
-//! normal, the two weights and the two layer arrays) and 4 of the 16 fragment samplers. A
-//! far ring samples these same layer arrays and weights bindings: it can add no fragment texture.
+//! normal, the two weights and the two layer arrays) and 4 of the 16 fragment samplers. The vertex
+//! stage holds 10 of the WebGPU floor's 16 sampled textures (the sun's 2, the height, the normal,
+//! the two weights and the far ring's four). A far ring can add no fragment texture.
 //!
 //! # Layers
 //!
@@ -105,6 +121,39 @@
 //! weight, its present maps times the planes used: at most 2 for [`TerrainProjection::Top`], at
 //! most 6 for [`TerrainProjection::Triplanar`] and 2 of those on flat ground. A border of two
 //! textured `Top` layers costs 3 + 4; the worst case, 8 triplanar layers, 3 + 48.
+//!
+//! # Far ring
+//!
+//! A [`TerrainFar`] extends the ground past the walkable square, drawn only. The camera's patches
+//! then come from one quadtree over a **virtual grid**: the walkable grid padded on every side by
+//! `r = ceil((far half extent - walkable half extent) / spacing)` points per axis, at the walkable
+//! spacing. One tree under one morph rule leaves no T-junction between ring and ground, and every
+//! point is covered once.
+//!
+//! Inside the square a virtual point has the walkable height, so the nearest level there is still
+//! the collision surface. Outside it has `mix(h_edge, h_far, s)`: `h_edge` is the walkable height
+//! at the point clamped onto the square, `h_far` the far grid's bilinear sample, clamped to its
+//! edge, and `s = clamp(d / (FAR_BLEND_CELLS * far spacing), 0, 1)` with `d` the Chebyshev distance
+//! outside the square. `s` is 0 at the edge, so there is no step.
+//!
+//! A node wholly inside the square takes the bounds of its walkable points. One reaching outside
+//! takes the union of the walkable heights over its span clamped onto the square and the far
+//! heights over the far cells it covers, which is conservative and spares evaluating every virtual
+//! point.
+//!
+//! The camera views (scene, its medium twin, prepass, secondary views and probe faces) draw the
+//! extended tree through the far entry points (`vs_far`). The vertex stage blends the normal and
+//! the weights as it does the height, from the clamped edge point to the far grid, and passes them
+//! on: a fragment over the walkable square reads the point textures as without a ring, one outside
+//! it takes the varyings, and both are shaded by the one `terrain_shade`.
+//!
+//! The ring receives sun shadows and casts none: shadow maps draw the walkable tree. Far casters
+//! wait for a low sun showing unshadowed ring hills in the T5 look. The virtual grid is at most
+//! 8192 cells a side.
+//!
+//! At the design case (1025² points at 1 m, a 1 km ring at 8 m, no frustum) a view selects about
+//! 510 patches (147 000 vertices, 261 000 triangles) from the centre and 500 (144 000 and 255 000)
+//! from a walkable edge.
 
 use std::fmt;
 use std::sync::{Arc, OnceLock};
@@ -119,10 +168,10 @@ use crate::scene::{DEFAULT_POROSITY, MapImage};
 pub(crate) mod gpu;
 mod maps;
 #[cfg_attr(not(test), allow(dead_code))] // the CPU twin of the vertex shader; only tests call it
-mod mirror;
+pub(crate) mod mirror;
 pub(crate) mod tree;
 
-use tree::TerrainTree;
+use tree::{MAX_LEVELS, TerrainTree};
 
 #[cfg(test)]
 mod tests;
@@ -142,6 +191,11 @@ const SHADOW_PATCHES_ACROSS: f32 = 16.0;
 const SHADOW_MAX_PATCHES: usize = 512;
 /// The most layers one terrain blends: two four-channel weight textures.
 pub const TERRAIN_MAX_LAYERS: usize = 8;
+/// The width of the band outside the walkable square over which heights go from its edge to the far
+/// grid, in far cells. Provisional: not yet measured.
+const FAR_BLEND_CELLS: f32 = 2.0;
+/// The most cells a side of the virtual grid holds: what the tree's levels cover.
+const MAX_VIRTUAL_CELLS: u64 = (PATCH_QUADS << (MAX_LEVELS - 1)) as u64;
 
 /// One ground layer: the surface values the lighting and the rain's wetness read.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -308,6 +362,166 @@ fn hash_maps(maps: &[TerrainLayerMaps]) -> u64 {
     ludion_assets::content_hash(&bytes)
 }
 
+/// The coarse ground around a terrain, drawn only: a height grid and its normals as plain data,
+/// centred on the terrain's origin and laid out as [`TerrainDraw`]'s. [`TerrainDraw::with_far`]
+/// attaches it.
+#[derive(Clone, PartialEq, Debug)]
+pub struct TerrainFar {
+    size: [u32; 2],
+    spacing: f32,
+    heights: Arc<[f32]>,
+    normals: Arc<[[f32; 3]]>,
+    weights: Option<Arc<[[u8; TERRAIN_MAX_LAYERS]]>>,
+    content_hash: u64,
+    weights_hash: u64,
+}
+
+impl TerrainFar {
+    /// A far grid of `size[0] * size[1]` points, `spacing` metres apart. `content_hash` identifies
+    /// the grid and its normals.
+    pub fn new(
+        size: [u32; 2],
+        spacing: f32,
+        heights: Arc<[f32]>,
+        normals: Arc<[[f32; 3]]>,
+        content_hash: u64,
+    ) -> Result<Self, TerrainDrawError> {
+        check_grid(size, spacing, &heights, &normals)?;
+        Ok(Self {
+            size,
+            spacing,
+            heights,
+            normals,
+            weights: None,
+            content_hash,
+            weights_hash: 0,
+        })
+    }
+
+    /// Gives every far point one weight per layer slot, summing to 255. `weights_hash` identifies
+    /// them. Which slots have a layer is checked by [`TerrainDraw::with_far`].
+    pub fn with_weights(
+        mut self,
+        weights: Arc<[[u8; TERRAIN_MAX_LAYERS]]>,
+        weights_hash: u64,
+    ) -> Result<Self, TerrainDrawError> {
+        check_weights(&weights, self.heights.len(), TERRAIN_MAX_LAYERS)?;
+        self.weights = Some(weights);
+        self.weights_hash = weights_hash;
+        Ok(self)
+    }
+
+    /// Grid points per side, x then z.
+    pub fn size(&self) -> [u32; 2] {
+        self.size
+    }
+
+    /// Metres between neighbouring points.
+    pub fn spacing(&self) -> f32 {
+        self.spacing
+    }
+
+    /// Every height, row-major, relative to the terrain's origin.
+    pub fn heights(&self) -> &[f32] {
+        &self.heights
+    }
+
+    /// Every unit surface normal, row-major.
+    pub fn normals(&self) -> &[[f32; 3]] {
+        &self.normals
+    }
+
+    /// Every point's layer weights, row-major; `None` is layer 0 everywhere.
+    pub fn weights(&self) -> Option<&[[u8; TERRAIN_MAX_LAYERS]]> {
+        self.weights.as_deref()
+    }
+
+    /// The identity of the heights and normals.
+    pub fn content_hash(&self) -> u64 {
+        self.content_hash
+    }
+
+    /// The identity of the weights; 0 without them.
+    pub fn weights_hash(&self) -> u64 {
+        self.weights_hash
+    }
+}
+
+/// Checks that a grid's size, spacing, heights and normals fit together.
+fn check_grid(
+    size: [u32; 2],
+    spacing: f32,
+    heights: &[f32],
+    normals: &[[f32; 3]],
+) -> Result<(), TerrainDrawError> {
+    if !size
+        .iter()
+        .all(|side| (2..=MAX_TEXTURE_DIMENSION_2D).contains(side))
+    {
+        return Err(TerrainDrawError::Size(size));
+    }
+    let expected = size[0] as usize * size[1] as usize;
+    for (field, got) in [("heights", heights.len()), ("normals", normals.len())] {
+        if got != expected {
+            return Err(TerrainDrawError::Length {
+                field,
+                expected,
+                got,
+            });
+        }
+    }
+    if !(spacing.is_finite() && spacing > 0.0) {
+        return Err(TerrainDrawError::Spacing(spacing));
+    }
+    if let Some(index) = heights.iter().position(|h| !h.is_finite()) {
+        return Err(TerrainDrawError::Height { index });
+    }
+    if let Some(index) = normals
+        .iter()
+        .position(|n| !n.iter().all(|c| c.is_finite()))
+    {
+        return Err(TerrainDrawError::Normal { index });
+    }
+    Ok(())
+}
+
+/// Whether a point weighs a slot at or past `count`.
+fn weighs_past(point: &[u8; TERRAIN_MAX_LAYERS], count: usize) -> bool {
+    point[count..].iter().any(|&w| w != 0)
+}
+
+/// Checks one weight set per point, each summing to 255 over the first `count` slots.
+fn check_weights(
+    weights: &[[u8; TERRAIN_MAX_LAYERS]],
+    expected: usize,
+    count: usize,
+) -> Result<(), TerrainDrawError> {
+    if weights.len() != expected {
+        return Err(TerrainDrawError::Length {
+            field: "weights",
+            expected,
+            got: weights.len(),
+        });
+    }
+    let bad = |point: &[u8; TERRAIN_MAX_LAYERS]| {
+        point.iter().map(|&w| u32::from(w)).sum::<u32>() != 255 || weighs_past(point, count)
+    };
+    match weights.iter().position(bad) {
+        Some(index) => Err(TerrainDrawError::Weights { index }),
+        None => Ok(()),
+    }
+}
+
+/// How many points the virtual grid adds on each side of `draw`, x then z, as far as `far` reaches.
+fn far_padding(draw: &TerrainDraw, far: &TerrainFar) -> [u64; 2] {
+    let half = |side: u32, spacing: f32| (side - 1) as f32 * spacing / 2.0;
+    [0, 1].map(|axis| {
+        let past = half(far.size[axis], far.spacing) - half(draw.size[axis], draw.spacing);
+        // The cast saturates, and the cap refuses what it saturated.
+        u64::from((past / draw.spacing).ceil() as u32)
+    })
+}
+
 /// One terrain to draw: a height grid and its normals as plain data, with ground layers blended by
 /// per-point weights.
 ///
@@ -354,13 +568,18 @@ pub struct TerrainDraw {
     maps_hash: u64,
     content_hash: u64,
     cast_shadows: bool,
+    far: Option<TerrainFar>,
     tree: TreeCache,
 }
 
-/// The patch tree of one terrain value, built on first use and shared by its clones. Equal to every
-/// other: the tree is a pure function of the fields beside it.
+/// The patch trees of one terrain value, each built on first use and shared by its clones. Equal to
+/// every other: a tree is a pure function of the fields beside it.
 #[derive(Clone, Default)]
-struct TreeCache(Arc<OnceLock<Arc<TerrainTree>>>);
+struct TreeCache {
+    walkable: Arc<OnceLock<Arc<TerrainTree>>>,
+    /// Over the virtual grid of the far ring; replaced whenever the ring changes.
+    extended: Arc<OnceLock<Arc<TerrainTree>>>,
+}
 
 impl PartialEq for TreeCache {
     fn eq(&self, _: &Self) -> bool {
@@ -390,36 +609,9 @@ impl TerrainDraw {
         roughness: f32,
         content_hash: u64,
     ) -> Result<Self, TerrainDrawError> {
-        if !size
-            .iter()
-            .all(|side| (2..=MAX_TEXTURE_DIMENSION_2D).contains(side))
-        {
-            return Err(TerrainDrawError::Size(size));
-        }
-        let expected = size[0] as usize * size[1] as usize;
-        for (field, got) in [("heights", heights.len()), ("normals", normals.len())] {
-            if got != expected {
-                return Err(TerrainDrawError::Length {
-                    field,
-                    expected,
-                    got,
-                });
-            }
-        }
-        if !(spacing.is_finite() && spacing > 0.0) {
-            return Err(TerrainDrawError::Spacing(spacing));
-        }
+        check_grid(size, spacing, &heights, &normals)?;
         if !origin.is_finite() {
             return Err(TerrainDrawError::Origin(origin));
-        }
-        if let Some(index) = heights.iter().position(|h| !h.is_finite()) {
-            return Err(TerrainDrawError::Height { index });
-        }
-        if let Some(index) = normals
-            .iter()
-            .position(|n| !n.iter().all(|c| c.is_finite()))
-        {
-            return Err(TerrainDrawError::Normal { index });
         }
         let ground = TerrainLayer {
             base_color,
@@ -443,6 +635,7 @@ impl TerrainDraw {
             maps_hash: 0,
             content_hash,
             cast_shadows: true,
+            far: None,
             tree: TreeCache::default(),
         })
     }
@@ -450,7 +643,8 @@ impl TerrainDraw {
     /// Replaces the ground's layers. `weights` holds, per point and row-major, one weight per
     /// layer slot: they sum to 255, and a slot past the last layer holds 0. `weights_hash`
     /// identifies them: the GPU copy is replaced only when it changes. The new layers have no
-    /// maps.
+    /// maps, and the far ring is dropped: its weights are checked against the layers, so the order
+    /// is `new`, `with_layers`, `with_layer_maps`, [`TerrainDraw::with_far`].
     pub fn with_layers(
         mut self,
         layers: Vec<TerrainLayer>,
@@ -464,26 +658,14 @@ impl TerrainDraw {
         if let Some(index) = layers.iter().position(|layer| !layer.is_valid()) {
             return Err(TerrainDrawError::Layer { index });
         }
-        let expected = self.heights.len();
-        if weights.len() != expected {
-            return Err(TerrainDrawError::Length {
-                field: "weights",
-                expected,
-                got: weights.len(),
-            });
-        }
-        let bad = |point: &[u8; TERRAIN_MAX_LAYERS]| {
-            point.iter().map(|&w| u32::from(w)).sum::<u32>() != 255
-                || point[count..].iter().any(|&w| w != 0)
-        };
-        if let Some(index) = weights.iter().position(bad) {
-            return Err(TerrainDrawError::Weights { index });
-        }
+        check_weights(&weights, self.heights.len(), count)?;
         self.layers = layers.into();
         self.weights = Some(weights);
         self.weights_hash = weights_hash;
         self.maps = Arc::new([]);
         self.maps_hash = 0;
+        self.far = None;
+        self.tree.extended = Arc::default();
         Ok(self)
     }
 
@@ -546,6 +728,66 @@ impl TerrainDraw {
         self.maps_hash = hash_maps(&maps);
         self.maps = maps.into();
         Ok(self)
+    }
+
+    /// Surrounds the ground with a far ring (module doc, "Far ring"). The far grid must be no finer
+    /// than the terrain and cover it, and its weights may weigh only slots that have a layer.
+    ///
+    /// ```
+    /// use ludion_core::math::glam::Vec3;
+    /// use ludion_renderer::{TerrainDraw, TerrainFar};
+    ///
+    /// let up = [0.0, 1.0, 0.0];
+    /// // 1 m of walkable ground inside 32 m of far ground.
+    /// let far = TerrainFar::new([5, 5], 8.0, vec![0.0; 25].into(), vec![up; 25].into(), 2)?;
+    /// let ground = TerrainDraw::new(
+    ///     [2, 2],
+    ///     1.0,
+    ///     Vec3::ZERO,
+    ///     vec![0.0; 4].into(),
+    ///     vec![up; 4].into(),
+    ///     [0.3, 0.5, 0.2],
+    ///     0.9,
+    ///     1,
+    /// )?
+    /// .with_far(far)?;
+    /// assert_eq!(ground.far().map(TerrainFar::size), Some([5, 5]));
+    /// # Ok::<(), ludion_renderer::TerrainDrawError>(())
+    /// ```
+    pub fn with_far(mut self, far: TerrainFar) -> Result<Self, TerrainDrawError> {
+        let refuse = |reason| Err(TerrainDrawError::Far(reason));
+        if far.spacing < self.spacing {
+            return refuse("its spacing is finer than the walkable spacing");
+        }
+        let extent = |side: u32, spacing: f32| (side - 1) as f32 * spacing;
+        if (0..2)
+            .any(|axis| extent(far.size[axis], far.spacing) < extent(self.size[axis], self.spacing))
+        {
+            return refuse("it is smaller than the walkable ground on one axis");
+        }
+        let padding = far_padding(&self, &far);
+        if (0..2).any(|axis| u64::from(self.size[axis] - 1) + 2 * padding[axis] > MAX_VIRTUAL_CELLS)
+        {
+            return refuse(
+                "ring and ground exceed 8192 cells a side at the walkable spacing: shrink the \
+                 ring or coarsen the walkable spacing",
+            );
+        }
+        let count = self.layers.len();
+        if far
+            .weights()
+            .is_some_and(|weights| weights.iter().any(|point| weighs_past(point, count)))
+        {
+            return refuse("its weights weigh a slot with no layer: set the layers first");
+        }
+        self.far = Some(far);
+        self.tree.extended = Arc::default();
+        Ok(self)
+    }
+
+    /// The far ring around the ground.
+    pub fn far(&self) -> Option<&TerrainFar> {
+        self.far.as_ref()
     }
 
     /// Whether the ground casts into the sun's shadow maps; it does unless told not to. It receives
@@ -616,14 +858,32 @@ impl TerrainDraw {
         self.content_hash
     }
 
-    /// The patch tree of this value.
+    /// The patch tree of the walkable ground.
     pub(crate) fn tree(&self) -> Arc<TerrainTree> {
-        let tree = self.tree.0.get_or_init(|| Arc::new(TerrainTree::new(self)));
+        let tree = self
+            .tree
+            .walkable
+            .get_or_init(|| Arc::new(TerrainTree::new(self)));
         Arc::clone(tree)
+    }
+
+    /// The patch tree over the virtual grid; `None` without a far ring.
+    pub(crate) fn extended_tree(&self) -> Option<Arc<TerrainTree>> {
+        let far = self.far.as_ref()?;
+        let tree = self
+            .tree
+            .extended
+            .get_or_init(|| Arc::new(TerrainTree::extended(self, far)));
+        Some(Arc::clone(tree))
+    }
+
+    /// The patch tree the camera views select from.
+    pub(crate) fn camera_tree(&self) -> Arc<TerrainTree> {
+        self.extended_tree().unwrap_or_else(|| self.tree())
     }
 }
 
-/// Why [`TerrainDraw::new`] refused its input.
+/// Why [`TerrainDraw`] or [`TerrainFar`] refused its input.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum TerrainDrawError {
     /// A side holds fewer than 2 points or more than a texture can.
@@ -663,6 +923,8 @@ pub enum TerrainDrawError {
         /// Its row-major index.
         index: usize,
     },
+    /// The far ring does not fit the terrain, for this reason.
+    Far(&'static str),
     /// A layer's tiling, normal scale or occlusion strength is out of range.
     LayerMaps {
         /// Its slot.
@@ -748,6 +1010,7 @@ impl fmt::Display for TerrainDrawError {
                 f,
                 "terrain weights {index} must sum to 255 and be 0 past the last layer"
             ),
+            Self::Far(reason) => write!(f, "terrain far ring: {reason}"),
             Self::LayerMaps { index } => write!(
                 f,
                 "terrain layer {index}'s maps: tiling must be finite and above 0, the normal scale \

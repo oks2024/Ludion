@@ -10,8 +10,8 @@ use ludion_core::math::glam::{Mat4, Vec3};
 use ludion_render_graph::RenderGraph;
 
 use super::{
-    HDR_FORMAT, LayoutId, MATERIAL_GROUP, MeshVariant, OUTPUT_FORMAT, Renderer, ShaderPipelines,
-    depth_state, init_buffer, mesh_primitive, module, shadow_depth_state,
+    HDR_FORMAT, LayoutId, MATERIAL_GROUP, MeshVariant, OUTPUT_FORMAT, Renderer, ShaderId,
+    ShaderPipelines, depth_state, init_buffer, mesh_primitive, module, shadow_depth_state,
 };
 use crate::cull::Frustum;
 use crate::graph::pass;
@@ -21,8 +21,29 @@ use crate::terrain::gpu::PATCH_ATTRIBUTES;
 use crate::terrain::tree::{MAX_LEVELS, TerrainPatchRaw, TerrainTree};
 use crate::terrain::{PATCH_QUADS, TerrainDraw};
 
-/// The scene pipeline with its medium-mask and probe-capture twins. The medium twin writes nothing
-/// to `scene_medium`, whose white clear is the whole medium.
+/// A terrain shader's far-ring twins, drawn instead of its pipelines when the terrain has a ring.
+pub(super) struct TerrainFarPipelines {
+    main: wgpu::RenderPipeline,
+    /// The scene shader's alone, as is `capture`.
+    medium: Option<wgpu::RenderPipeline>,
+    capture: Option<wgpu::RenderPipeline>,
+}
+
+/// Which of the camera's terrain pipelines a pass records.
+#[derive(Clone, Copy)]
+pub(super) enum CameraTerrain {
+    Prepass,
+    Scene,
+    Medium,
+    Capture,
+}
+
+/// The vertex stages of the walkable patches and of the extended tree's.
+const VERTEX: &str = "vs_main";
+const FAR_VERTEX: &str = "vs_far";
+
+/// The scene pipeline with its medium-mask and probe-capture twins, and the three again for a far
+/// ring. The medium twin writes nothing to `scene_medium`, whose white clear is the whole medium.
 pub(super) fn terrain_pipelines(
     device: &wgpu::Device,
     label: &str,
@@ -44,12 +65,22 @@ pub(super) fn terrain_pipelines(
         wgpu::TextureFormat::R8Unorm,
         wgpu::ColorWrites::empty(),
     ));
-    let medium = build_color(device, label, &shader, layout, "fs_main", &medium);
+    let color = |entries: [&str; 2], targets: &[Option<wgpu::ColorTargetState>]| {
+        build_color(device, label, &shader, layout, entries, targets)
+    };
+    let far_medium = color([FAR_VERTEX, "fs_far"], &medium);
+    let medium = color([VERTEX, "fs_main"], &medium);
     let capture = [HDR_FORMAT, HDR_FORMAT, OUTPUT_FORMAT, HDR_FORMAT]
         .map(|format| target(format, wgpu::ColorWrites::ALL));
-    let capture = build_color(device, label, &shader, layout, "fs_capture", &capture);
+    let far = TerrainFarPipelines {
+        main: color([FAR_VERTEX, "fs_far"], &scene),
+        medium: Some(far_medium),
+        capture: Some(color([FAR_VERTEX, "fs_far_capture"], &capture)),
+    };
+    let capture = color([VERTEX, "fs_capture"], &capture);
     ShaderPipelines {
-        main: build_color(device, label, &shader, layout, "fs_main", &scene),
+        main: color([VERTEX, "fs_main"], &scene),
+        terrain_far: Some(far),
         // The mesh variants do not apply to the ground; every slot is the one twin.
         medium: Some(std::array::from_fn(|_| medium.clone())),
         variants: None,
@@ -72,14 +103,35 @@ pub(super) fn build_terrain_prepass_pipeline(
     label: &str,
     src: &str,
     layout: &wgpu::PipelineLayout,
-) -> wgpu::RenderPipeline {
+) -> ShaderPipelines {
     let shader = module(device, label, src);
-    let normals = Some(wgpu::ColorTargetState {
+    let normals = [Some(wgpu::ColorTargetState {
         format: HDR_FORMAT,
         blend: None,
         write_mask: wgpu::ColorWrites::ALL,
-    });
-    build_color(device, label, &shader, layout, "fs_main", &[normals])
+    })];
+    let color = |entries| build_color(device, label, &shader, layout, entries, &normals);
+    ShaderPipelines {
+        main: color([VERTEX, "fs_main"]),
+        terrain_far: Some(TerrainFarPipelines {
+            main: color([FAR_VERTEX, "fs_far"]),
+            medium: None,
+            capture: None,
+        }),
+        medium: None,
+        variants: None,
+        viewmodel: None,
+        cascade_view: None,
+        split: None,
+        soft_shadow: None,
+        capture: None,
+        decal: None,
+        lit: None,
+        hdr: None,
+        transparent_depth: None,
+        transparent_medium: None,
+        particle: None,
+    }
 }
 
 /// The sun's caster: the shadow pipelines' depth state, with no fragment stage.
@@ -90,7 +142,8 @@ pub(super) fn build_terrain_shadow_pipeline(
     layout: &wgpu::PipelineLayout,
 ) -> wgpu::RenderPipeline {
     let shader = module(device, label, src);
-    build(device, label, &shader, layout, None, shadow_depth_state())
+    let depth = shadow_depth_state();
+    build(device, label, &shader, layout, VERTEX, None, depth)
 }
 
 fn build_color(
@@ -98,7 +151,7 @@ fn build_color(
     label: &str,
     shader: &wgpu::ShaderModule,
     layout: &wgpu::PipelineLayout,
-    entry: &str,
+    [vertex_entry, entry]: [&str; 2],
     targets: &[Option<wgpu::ColorTargetState>],
 ) -> wgpu::RenderPipeline {
     let fragment = wgpu::FragmentState {
@@ -108,7 +161,15 @@ fn build_color(
         compilation_options: wgpu::PipelineCompilationOptions::default(),
     };
     let depth = depth_state(true, wgpu::CompareFunction::Less);
-    build(device, label, shader, layout, Some(fragment), depth)
+    build(
+        device,
+        label,
+        shader,
+        layout,
+        vertex_entry,
+        Some(fragment),
+        depth,
+    )
 }
 
 fn build(
@@ -116,6 +177,7 @@ fn build(
     label: &str,
     shader: &wgpu::ShaderModule,
     layout: &wgpu::PipelineLayout,
+    vertex_entry: &str,
     fragment: Option<wgpu::FragmentState<'_>>,
     depth: wgpu::DepthStencilState,
 ) -> wgpu::RenderPipeline {
@@ -124,7 +186,7 @@ fn build(
         layout: Some(layout),
         vertex: wgpu::VertexState {
             module: shader,
-            entry_point: Some("vs_main"),
+            entry_point: Some(vertex_entry),
             buffers: &[Some(wgpu::VertexBufferLayout {
                 array_stride: std::mem::size_of::<TerrainPatchRaw>() as u64,
                 step_mode: wgpu::VertexStepMode::Instance,
@@ -174,15 +236,35 @@ const LEVEL_COUNTERS: [&str; MAX_LEVELS] = [
     "terrain_patches_l9",
 ];
 
-/// `terrain_patches_l{k}` for every level, then the totals: the first `len` entries of the array.
-fn terrain_counters(by_level: &[u64]) -> ([(&'static str, u64); MAX_LEVELS + 2], usize) {
+/// How many of `patches`, selected from `tree`, are not wholly inside the walkable grid of `size`
+/// points.
+fn far_patches(tree: &TerrainTree, size: [u32; 2], patches: &[TerrainPatchRaw]) -> u64 {
+    let offset = tree.offset();
+    let outside = |patch: &&TerrainPatchRaw| {
+        let span = PATCH_QUADS << patch.cell[2];
+        (0..2).any(|axis| {
+            let near = patch.cell[axis];
+            let far = (near + span).min(tree.size()[axis] - 1);
+            near < offset[axis] || far > offset[axis] + size[axis] - 1
+        })
+    };
+    patches.iter().filter(outside).count() as u64
+}
+
+/// `terrain_patches_l{k}` for every level, then the totals and, with a far ring, its patches: the
+/// first `len` entries of the array.
+fn terrain_counters(
+    by_level: &[u64],
+    far: Option<u64>,
+) -> ([(&'static str, u64); MAX_LEVELS + 3], usize) {
     let total: u64 = by_level.iter().sum();
     let triangles = total * 2 * u64::from(PATCH_QUADS * PATCH_QUADS);
-    let mut counters = [("", 0); MAX_LEVELS + 2];
+    let mut counters = [("", 0); MAX_LEVELS + 3];
     let entries = LEVEL_COUNTERS
         .into_iter()
         .zip(by_level.iter().copied())
-        .chain([("terrain_patches", total), ("terrain_triangles", triangles)]);
+        .chain([("terrain_patches", total), ("terrain_triangles", triangles)])
+        .chain(far.map(|far| ("terrain_far_patches", far)));
     let mut len = 0;
     for (slot, entry) in counters.iter_mut().zip(entries) {
         *slot = entry;
@@ -192,27 +274,28 @@ fn terrain_counters(by_level: &[u64]) -> ([(&'static str, u64); MAX_LEVELS + 2],
 }
 
 /// Puts the camera's per-level terrain counts on the passes that draw them, those the graph holds.
-pub(super) fn set_terrain_counters(graph: &mut RenderGraph, by_level: &[u64]) {
-    let (counters, len) = terrain_counters(by_level);
+pub(super) fn set_terrain_counters(graph: &mut RenderGraph, by_level: &[u64], far: Option<u64>) {
+    let (counters, len) = terrain_counters(by_level, far);
     for name in [pass::SCENE, pass::PREPASS] {
         graph.set_counters(name, &counters[..len]);
     }
 }
 
 /// The per-level counts of `scene`'s terrain, selected on the CPU alone, into `levels`; returns how
-/// many levels the terrain has. `patches` is scratch.
+/// many levels the camera's tree has and, with a far ring, the ring's patches. `patches` is scratch.
 pub(super) fn terrain_counts_into(
     draw: &TerrainDraw,
     scene: &RenderScene,
     patches: &mut Vec<TerrainPatchRaw>,
     levels: &mut [u64; MAX_LEVELS],
-) -> usize {
-    let tree = draw.tree();
+) -> (usize, Option<u64>) {
+    let tree = draw.camera_tree();
     patches.clear();
     terrain_selection_into(&tree, draw.origin(), scene, patches);
     levels.fill(0);
     count_levels(levels, patches);
-    tree.level_count() as usize
+    let far = draw.far().map(|_| far_patches(&tree, draw.size(), patches));
+    (tree.level_count() as usize, far)
 }
 
 /// One frame's terrain, ready to record.
@@ -226,7 +309,12 @@ pub(super) struct TerrainFrame {
     /// Each sun map's patches, the first `maps` of them.
     shadows: [Range<u32>; MAX_SUN_CASCADES as usize],
     maps: usize,
+    /// The levels of the camera's tree and of the shadow maps' (the walkable one).
     levels: usize,
+    shadow_depth: usize,
+    /// With a far ring, the camera's patches reaching outside the walkable square: the camera
+    /// ranges then draw through the far pipelines.
+    far: Option<u64>,
     main_levels: [u64; MAX_LEVELS],
     shadow_levels: [u64; MAX_LEVELS],
 }
@@ -238,6 +326,11 @@ impl TerrainFrame {
             .get(map)
             .cloned()
             .unwrap_or_default()
+    }
+
+    /// Whether the camera's patches come from the extended tree.
+    pub(super) fn has_far(&self) -> bool {
+        self.far.is_some()
     }
 
     /// Draws `patches` of the instance buffer, nothing for an empty range. Groups 0 to 3 are the
@@ -260,15 +353,44 @@ impl TerrainFrame {
 
     /// Puts this frame's terrain counts on the camera's passes and the sun's.
     pub(super) fn set_counters(&self, graph: &mut RenderGraph) {
-        set_terrain_counters(graph, &self.main_levels[..self.levels]);
+        set_terrain_counters(graph, &self.main_levels[..self.levels], self.far);
         if self.maps > 0 {
-            let (shadow, len) = terrain_counters(&self.shadow_levels[..self.levels]);
+            let (shadow, len) = terrain_counters(&self.shadow_levels[..self.shadow_depth], None);
             graph.set_counters(pass::SHADOW, &shadow[..len]);
         }
     }
 }
 
 impl Renderer {
+    /// The pipeline drawing `frame`'s camera patches in the pass `kind`.
+    pub(super) fn camera_terrain_pipeline(
+        &self,
+        frame: &TerrainFrame,
+        kind: CameraTerrain,
+    ) -> &wgpu::RenderPipeline {
+        let id = match kind {
+            CameraTerrain::Prepass => ShaderId::TerrainPrepass,
+            _ => ShaderId::Terrain,
+        };
+        if !frame.has_far() {
+            return match kind {
+                CameraTerrain::Prepass | CameraTerrain::Scene => self.pipeline(id),
+                CameraTerrain::Medium => self.medium_pipeline(id, MeshVariant::PLAIN),
+                CameraTerrain::Capture => self.capture_pipeline(id, MeshVariant::PLAIN),
+            };
+        }
+        let far = self.pipelines[id as usize]
+            .terrain_far
+            .as_ref()
+            .expect("a terrain shader has far twins");
+        let twin = "the terrain scene shader has every far twin";
+        match kind {
+            CameraTerrain::Prepass | CameraTerrain::Scene => &far.main,
+            CameraTerrain::Medium => far.medium.as_ref().expect(twin),
+            CameraTerrain::Capture => far.capture.as_ref().expect(twin),
+        }
+    }
+
     /// Uploads `scene`'s terrain and selects this frame's patches, the camera's and then those of
     /// each of `sun_maps`; `None` without a terrain. Fails when the device cannot sample the
     /// terrain's maps.
@@ -289,10 +411,15 @@ impl Renderer {
         let held = "prepare holds a terrain";
         let mut patches = std::mem::take(&mut terrain.scratch);
         patches.clear();
-        let tree = terrain.tree().expect(held);
-        terrain_selection_into(tree, draw.origin(), scene, &mut patches);
+        let camera = terrain.camera_tree().expect(held);
+        terrain_selection_into(camera, draw.origin(), scene, &mut patches);
         let main = 0..patches.len() as u32;
-        let levels = tree.level_count() as usize;
+        let levels = camera.level_count() as usize;
+        let far = draw
+            .far()
+            .map(|_| far_patches(camera, draw.size(), &patches));
+        let tree = terrain.tree().expect(held);
+        let shadow_depth = tree.level_count() as usize;
         let mut main_levels = [0; MAX_LEVELS];
         count_levels(&mut main_levels, &patches);
         let mut shadows: [Range<u32>; MAX_SUN_CASCADES as usize] = Default::default();
@@ -342,6 +469,8 @@ impl Renderer {
             shadows,
             maps,
             levels,
+            shadow_depth,
+            far,
             main_levels,
             shadow_levels,
         }))

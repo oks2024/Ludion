@@ -1,6 +1,6 @@
 //! The GPU copies of one terrain: the shared patch indices, the height, normal and weight textures
-//! and the layer-map arrays with the quadtree and bind group, the parameter uniform, and the
-//! per-frame patch instances.
+//! (and the far ring's) and the layer-map arrays with the quadtrees and bind group, the parameter
+//! uniforms, and the per-frame patch instances.
 
 use std::cell::OnceCell;
 use std::sync::Arc;
@@ -12,7 +12,7 @@ use ludion_render_graph::Gpu;
 use super::maps::{LayerArrays, layer_arrays};
 use super::mirror::patch_indices;
 use super::tree::{TerrainPatchRaw, TerrainTree};
-use super::{TERRAIN_MAX_LAYERS, TerrainDraw, TerrainProjection};
+use super::{FAR_BLEND_CELLS, TERRAIN_MAX_LAYERS, TerrainDraw, TerrainFar, TerrainProjection};
 use crate::render::unit_f32_to_f16_bits;
 use crate::reused_buffer::ReusedBuffer;
 use crate::shader_gen;
@@ -32,7 +32,20 @@ struct Held {
     /// The maps' hash and their arrays.
     maps: (u64, LayerArrays),
     tree: Arc<TerrainTree>,
+    far: Option<FarHeld>,
     bind_group: OnceCell<wgpu::BindGroup>,
+}
+
+/// What identifies a ring's textures: its content hash, size, spacing and weights hash.
+type FarKey = (u64, [u32; 2], f32, u64);
+
+#[derive(Clone)]
+struct FarHeld {
+    key: FarKey,
+    /// Height, normal, weights of layers 0 to 3 and of 4 to 7.
+    views: [wgpu::TextureView; 4],
+    /// The extended tree, over the grid held beside it.
+    tree: Arc<TerrainTree>,
 }
 
 pub(crate) struct TerrainGpu {
@@ -40,12 +53,16 @@ pub(crate) struct TerrainGpu {
     index_count: u32,
     instances: ReusedBuffer,
     params: wgpu::Buffer,
+    far_params: wgpu::Buffer,
+    /// 1×1 stand-ins for a ring's textures, which nothing reads.
+    no_far: [wgpu::TextureView; 4],
     /// The frame's patches, kept for its allocation.
     pub(crate) scratch: Vec<TerrainPatchRaw>,
     held: Option<Held>,
     uploads: u64,
     weight_uploads: u64,
     map_uploads: u64,
+    far_uploads: u64,
 }
 
 impl TerrainGpu {
@@ -63,28 +80,46 @@ impl TerrainGpu {
             .expect("a buffer mapped at creation is mappable")
             .copy_from_slice(bytemuck::cast_slice(&data));
         indices.unmap();
-        let params = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("terrain params"),
-            size: std::mem::size_of::<shader_gen::TerrainParams>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
+        let uniform = |label, size: usize| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: size as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        };
+        let params = uniform(
+            "terrain params",
+            std::mem::size_of::<shader_gen::TerrainParams>(),
+        );
+        let far_params = uniform(
+            "terrain far params",
+            std::mem::size_of::<shader_gen::TerrainFarParams>(),
+        );
+        let no_far = FAR_FORMATS.map(|format| {
+            empty_texture(device, "terrain no far", format, [1, 1])
+                .create_view(&wgpu::TextureViewDescriptor::default())
         });
         Self {
             indices,
             index_count: data.len() as u32,
             instances: ReusedBuffer::new("terrain patches", wgpu::BufferUsages::VERTEX),
             params,
+            far_params,
+            no_far,
             scratch: Vec::new(),
             held: None,
             uploads: 0,
             weight_uploads: 0,
             map_uploads: 0,
+            far_uploads: 0,
         }
     }
 
     /// Makes `draw` the held terrain. The height and normal textures and the tree are rebuilt only
     /// when its content hash, size or spacing differs from the held one's, the weight textures only
-    /// when its weights hash or their size does, the map arrays only when its maps hash does. Fails,
+    /// when its weights hash or their size does, the map arrays only when its maps hash does, the
+    /// far textures only when the ring's key does. Fails,
     /// keeping the held terrain, when the device cannot sample the maps.
     pub(crate) fn prepare(&mut self, gpu: &Gpu, draw: &TerrainDraw) -> Result<(), Diagnostic> {
         let (device, queue) = (gpu.device(), gpu.queue());
@@ -109,7 +144,17 @@ impl TerrainGpu {
                 && held.size == draw.size()
                 && held.spacing == draw.spacing()
         });
-        if same_grid && kept.is_some() && kept_maps.is_some() {
+        let far_key: Option<FarKey> = draw.far().map(|far| {
+            (
+                far.content_hash(),
+                far.size(),
+                far.spacing(),
+                far.weights_hash(),
+            )
+        });
+        let held_far = self.held.as_ref().and_then(|held| held.far.as_ref());
+        let same_far = held_far.map(|far| far.key) == far_key;
+        if same_grid && same_far && kept.is_some() && kept_maps.is_some() {
             return Ok(());
         }
         let maps = match kept_maps {
@@ -121,12 +166,30 @@ impl TerrainGpu {
         };
         let weights = kept.unwrap_or_else(|| {
             self.weight_uploads += 1;
-            let [a, b] = weight_textures(device, queue, draw);
+            let [a, b] = weight_textures(device, queue, draw.weights(), draw.size());
             (key.0, key.1, a, b)
+        });
+        let kept_far = held_far.filter(|far| Some(far.key) == far_key).cloned();
+        // The extended tree depends on the walkable grid too, so a new grid replaces it.
+        let far = far_key.zip(draw.far()).map(|(key, far)| match kept_far {
+            Some(kept) if same_grid => kept,
+            Some(kept) => FarHeld {
+                tree: draw.extended_tree().expect("the draw has a ring"),
+                ..kept
+            },
+            None => {
+                self.far_uploads += 1;
+                FarHeld {
+                    key,
+                    views: far_textures(device, queue, far),
+                    tree: draw.extended_tree().expect("the draw has a ring"),
+                }
+            }
         });
         if same_grid && let Some(held) = &mut self.held {
             held.weights = weights;
             held.maps = maps;
+            held.far = far;
             held.bind_group = OnceCell::new();
             return Ok(());
         }
@@ -138,19 +201,7 @@ impl TerrainGpu {
             draw.size(),
             bytemuck::cast_slice(draw.heights()),
         );
-        let packed: Vec<[u16; 2]> = draw
-            .normals()
-            .iter()
-            .map(|n| [signed_unit_f16(n[0]), signed_unit_f16(n[2])])
-            .collect();
-        let normals = texture(
-            device,
-            queue,
-            "terrain normal",
-            wgpu::TextureFormat::Rg16Float,
-            draw.size(),
-            bytemuck::cast_slice(&packed),
-        );
+        let normals = normal_texture(device, queue, "terrain normal", draw.normals(), draw.size());
         self.held = Some(Held {
             hash: draw.content_hash(),
             size: draw.size(),
@@ -160,6 +211,7 @@ impl TerrainGpu {
             weights,
             maps,
             tree: draw.tree(),
+            far,
             bind_group: OnceCell::new(),
         });
         self.uploads += 1;
@@ -204,6 +256,20 @@ impl TerrainGpu {
             ..shader_gen::TerrainParams::zeroed()
         };
         queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&params));
+        let far_params = match (draw.far(), draw.extended_tree()) {
+            (Some(far), Some(tree)) => shader_gen::TerrainFarParams {
+                size: tree.size(),
+                offset: tree.offset(),
+                far_size: far.size(),
+                far_half_extent: far
+                    .size()
+                    .map(|side| (side - 1) as f32 * far.spacing() / 2.0),
+                far_spacing: far.spacing(),
+                blend: FAR_BLEND_CELLS * far.spacing(),
+            },
+            _ => shader_gen::TerrainFarParams::zeroed(),
+        };
+        queue.write_buffer(&self.far_params, 0, bytemuck::bytes_of(&far_params));
     }
 
     /// The held terrain's group 4, made on first use; `None` before [`TerrainGpu::prepare`].
@@ -215,6 +281,7 @@ impl TerrainGpu {
         layer_sampler: &wgpu::Sampler,
     ) -> Option<wgpu::BindGroup> {
         let held = self.held.as_ref()?;
+        let far = held.far.as_ref().map_or(&self.no_far, |far| &far.views);
         let group = held.bind_group.get_or_init(|| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("terrain bind group"),
@@ -256,6 +323,26 @@ impl TerrainGpu {
                         binding: shader_gen::TERRAIN_LAYER_SAMPLER_BINDING,
                         resource: wgpu::BindingResource::Sampler(layer_sampler),
                     },
+                    wgpu::BindGroupEntry {
+                        binding: shader_gen::TERRAIN_FAR_BINDING,
+                        resource: self.far_params.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: shader_gen::TERRAIN_FAR_HEIGHT_BINDING,
+                        resource: wgpu::BindingResource::TextureView(&far[0]),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: shader_gen::TERRAIN_FAR_NORMAL_BINDING,
+                        resource: wgpu::BindingResource::TextureView(&far[1]),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: shader_gen::TERRAIN_FAR_WEIGHTS_A_BINDING,
+                        resource: wgpu::BindingResource::TextureView(&far[2]),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: shader_gen::TERRAIN_FAR_WEIGHTS_B_BINDING,
+                        resource: wgpu::BindingResource::TextureView(&far[3]),
+                    },
                 ],
             })
         });
@@ -286,8 +373,16 @@ impl TerrainGpu {
         self.held.as_ref().map(|held| &held.normal)
     }
 
+    /// The walkable tree, which the shadow maps draw.
     pub(crate) fn tree(&self) -> Option<&TerrainTree> {
         self.held.as_ref().map(|held| &*held.tree)
+    }
+
+    /// The tree the camera draws: the extended one with a far ring, else the walkable one.
+    pub(crate) fn camera_tree(&self) -> Option<&TerrainTree> {
+        self.held
+            .as_ref()
+            .map(|held| held.far.as_ref().map_or(&*held.tree, |far| &*far.tree))
     }
 
     pub(crate) fn index_buffer(&self) -> &wgpu::Buffer {
@@ -304,6 +399,12 @@ impl TerrainGpu {
         self.uploads
     }
 
+    /// How many times the far textures were rebuilt.
+    #[cfg(test)]
+    pub(crate) fn far_uploads(&self) -> u64 {
+        self.far_uploads
+    }
+
     /// How many times the layer-map arrays were rebuilt.
     #[cfg(test)]
     pub(crate) fn map_uploads(&self) -> u64 {
@@ -317,15 +418,67 @@ impl TerrainGpu {
     }
 }
 
-/// The two weight textures, layers 0 to 3 and 4 to 7; without weights, 1×1 textures of layer 0.
+const FAR_FORMATS: [wgpu::TextureFormat; 4] = [
+    wgpu::TextureFormat::R32Float,
+    wgpu::TextureFormat::Rg16Float,
+    wgpu::TextureFormat::Rgba8Unorm,
+    wgpu::TextureFormat::Rgba8Unorm,
+];
+
+/// The ring's height, normal and weight textures.
+fn far_textures(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    far: &TerrainFar,
+) -> [wgpu::TextureView; 4] {
+    let size = far.size();
+    let height = texture(
+        device,
+        queue,
+        "terrain far height",
+        FAR_FORMATS[0],
+        size,
+        bytemuck::cast_slice(far.heights()),
+    );
+    let normal = normal_texture(device, queue, "terrain far normal", far.normals(), size);
+    let [a, b] = weight_textures(device, queue, far.weights(), size);
+    [height, normal, a, b]
+}
+
+/// The normals' x and z as an `Rg16Float` texture.
+fn normal_texture(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    label: &str,
+    normals: &[[f32; 3]],
+    size: [u32; 2],
+) -> wgpu::TextureView {
+    let packed: Vec<[u16; 2]> = normals
+        .iter()
+        .map(|n| [signed_unit_f16(n[0]), signed_unit_f16(n[2])])
+        .collect();
+    let format = wgpu::TextureFormat::Rg16Float;
+    texture(
+        device,
+        queue,
+        label,
+        format,
+        size,
+        bytemuck::cast_slice(&packed),
+    )
+}
+
+/// The two weight textures, layers 0 to 3 and 4 to 7, of `size` points; without weights, 1×1
+/// textures of layer 0.
 fn weight_textures(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
-    draw: &TerrainDraw,
+    points: Option<&[[u8; TERRAIN_MAX_LAYERS]]>,
+    size: [u32; 2],
 ) -> [wgpu::TextureView; 2] {
     let first_only = [[u8::MAX, 0, 0, 0, 0, 0, 0, 0]];
-    let (points, size) = match draw.weights() {
-        Some(weights) => (weights, draw.size()),
+    let (points, size) = match points {
+        Some(points) => (points, size),
         None => (&first_only[..], [1, 1]),
     };
     [(0, "terrain weights a"), (4, "terrain weights b")].map(|(first, label)| {
@@ -339,6 +492,31 @@ fn weight_textures(
     })
 }
 
+/// A one-mip texture of `size` texels, zeroed until written.
+fn empty_texture(
+    device: &wgpu::Device,
+    label: &str,
+    format: wgpu::TextureFormat,
+    size: [u32; 2],
+) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d {
+            width: size[0],
+            height: size[1],
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::COPY_DST
+            | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    })
+}
+
 /// A one-mip texture of `size` 4-byte texels holding `bytes`.
 fn texture(
     device: &wgpu::Device,
@@ -348,23 +526,7 @@ fn texture(
     size: [u32; 2],
     bytes: &[u8],
 ) -> wgpu::TextureView {
-    let extent = wgpu::Extent3d {
-        width: size[0],
-        height: size[1],
-        depth_or_array_layers: 1,
-    };
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some(label),
-        size: extent,
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING
-            | wgpu::TextureUsages::COPY_DST
-            | wgpu::TextureUsages::COPY_SRC,
-        view_formats: &[],
-    });
+    let texture = empty_texture(device, label, format, size);
     queue.write_texture(
         texture.as_image_copy(),
         bytes,
@@ -373,7 +535,7 @@ fn texture(
             bytes_per_row: Some(size[0] * 4),
             rows_per_image: Some(size[1]),
         },
-        extent,
+        texture.size(),
     );
     texture.create_view(&wgpu::TextureViewDescriptor::default())
 }

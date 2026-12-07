@@ -1,7 +1,8 @@
 //! The ground drawn from a baked `kind: terrain` recipe: noise relief, a stamped hill and a valley
 //! cut along a path, under one sun, rendered headless to a PNG. Four layers cover it: grass on the
 //! low flats, dirt on the slopes, rock on the steep faces and snow on the heights. Grass and rock
-//! carry maps built here, grass laid from above and rock from three planes.
+//! carry maps built here, grass laid from above and rock from three planes. A far ring 1 km wide at
+//! 8 m carries low rolling hills to the horizon.
 //!
 //! ```text
 //! cargo run -p ludion-renderer --example terrain_draw --release -- target/terrain_draw.png
@@ -14,7 +15,7 @@ use std::sync::Arc;
 
 use ludion_core::math::glam::{Mat4, Vec3};
 use ludion_renderer::{
-    DEFAULT_POROSITY, FrameSize, MapImage, RenderScene, Renderer, SunData, TerrainDraw,
+    DEFAULT_POROSITY, FrameSize, MapImage, RenderScene, Renderer, SunData, TerrainDraw, TerrainFar,
     TerrainLayer, TerrainLayerMaps, TerrainProjection, TextureImage,
 };
 use ludion_terrain::HeightGrid;
@@ -65,6 +66,9 @@ heights:
 const WIDTH: u32 = 1280;
 const HEIGHT: u32 = 720;
 
+const RING: f32 = 1000.0;
+const FAR_SPACING: f32 = 8.0;
+
 const GRASS: [f32; 3] = [0.16, 0.27, 0.09];
 const DIRT: [f32; 3] = [0.26, 0.17, 0.09];
 const ROCK: [f32; 3] = [0.20, 0.20, 0.22];
@@ -110,17 +114,18 @@ fn main() -> Result<(), Box<dyn Error>> {
         flat(),
         textured(2, TerrainProjection::Triplanar),
         flat(),
-    ])?;
+    ])?
+    .with_far(far_ring(&grid)?)?;
 
     let mut scene = RenderScene::empty((WIDTH, HEIGHT));
-    let eye = Vec3::new(-125.0, 80.0, 105.0);
+    let eye = Vec3::new(-170.0, 85.0, 150.0);
     scene.camera.position = eye;
-    scene.camera.view = Mat4::look_at_rh(eye, Vec3::new(-5.0, -10.0, -5.0), Vec3::Y);
+    scene.camera.view = Mat4::look_at_rh(eye, Vec3::new(-5.0, -5.0, -25.0), Vec3::Y);
     scene.camera.projection = Mat4::perspective_rh(
         60.0_f32.to_radians(),
         WIDTH as f32 / HEIGHT as f32,
         1.0,
-        600.0,
+        3000.0,
     );
     scene.background = Some([0.35, 0.5, 0.75]);
     scene.terrain = Some(terrain);
@@ -211,44 +216,106 @@ fn textured(seed: u32, projection: TerrainProjection) -> TerrainLayerMaps {
     }
 }
 
-/// Per point, row-major: grass, then dirt by slope, snow by height and rock on the steepest ground,
-/// each laid over what is under it.
-fn weights(grid: &HeightGrid) -> Vec<[u8; 8]> {
-    let [size_x, size_z] = grid.size();
-    let (low, high) = grid
-        .heights()
+/// The lowest and highest height of the walkable grid.
+fn height_range(grid: &HeightGrid) -> (f32, f32) {
+    grid.heights()
         .iter()
         .fold((f32::INFINITY, f32::NEG_INFINITY), |(low, high), &h| {
             (low.min(h), high.max(h))
-        });
-    let smoothstep = |a: f32, b: f32, v: f32| {
-        let t = ((v - a) / (b - a)).clamp(0.0, 1.0);
-        t * t * (3.0 - 2.0 * t)
-    };
+        })
+}
+
+fn smoothstep(a: f32, b: f32, v: f32) -> f32 {
+    let t = ((v - a) / (b - a)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Per point, row-major, by [`point_weights`].
+fn weights(grid: &HeightGrid) -> Vec<[u8; 8]> {
+    let [size_x, size_z] = grid.size();
+    let (low, high) = height_range(grid);
     (0..size_z)
         .flat_map(|iz| (0..size_x).map(move |ix| (ix, iz)))
         .map(|(ix, iz)| {
             let up = grid.normal(ix, iz)[1];
             let rise = (grid.heights()[(iz * size_x + ix) as usize] - low) / (high - low);
-            let mut share = [1.0, 0.0, 0.0, 0.0];
-            for (layer, amount) in [
-                (1, 1.0 - smoothstep(0.93, 0.98, up)),
-                (3, smoothstep(0.62, 0.72, rise)),
-                (2, 1.0 - smoothstep(0.84, 0.92, up)),
-            ] {
-                share = share.map(|s| s * (1.0 - amount));
-                share[layer] += amount;
-            }
-            let mut point = [0u8; 8];
-            for (weight, s) in point.iter_mut().zip(share) {
-                *weight = (s * 255.0).round() as u8;
-            }
-            let sum: i32 = point.iter().map(|&w| i32::from(w)).sum();
-            let largest = (0..4).max_by_key(|&i| point[i]).expect("four layers");
-            point[largest] = (i32::from(point[largest]) + 255 - sum) as u8;
-            point
+            point_weights(up, rise)
         })
         .collect()
+}
+
+/// Grass, then dirt by slope (`up` is the normal's y), snow by height (`rise` within the walkable
+/// range) and rock on the steepest ground, each laid over what is under it.
+fn point_weights(up: f32, rise: f32) -> [u8; 8] {
+    let mut share = [1.0, 0.0, 0.0, 0.0];
+    for (layer, amount) in [
+        (1, 1.0 - smoothstep(0.93, 0.98, up)),
+        (3, smoothstep(0.62, 0.72, rise)),
+        (2, 1.0 - smoothstep(0.84, 0.92, up)),
+    ] {
+        share = share.map(|s| s * (1.0 - amount));
+        share[layer] += amount;
+    }
+    let mut point = [0u8; 8];
+    for (weight, s) in point.iter_mut().zip(share) {
+        *weight = (s * 255.0).round() as u8;
+    }
+    let sum: i32 = point.iter().map(|&w| i32::from(w)).sum();
+    let largest = (0..4).max_by_key(|&i| point[i]).expect("four layers");
+    point[largest] = (i32::from(point[largest]) + 255 - sum) as u8;
+    point
+}
+
+/// The ring around `grid`: its edge heights easing into rolling hills.
+fn far_ring(grid: &HeightGrid) -> Result<TerrainFar, Box<dyn Error>> {
+    let [size_x, size_z] = grid.size();
+    let spacing = grid.spacing();
+    let half = [size_x, size_z].map(|side| (side - 1) as f32 * spacing / 2.0);
+    let [far_x, far_z] = half.map(|half| (2.0 * (half + RING) / FAR_SPACING).ceil() as u32 + 1);
+    let far_half = [far_x, far_z].map(|side| (side - 1) as f32 * FAR_SPACING / 2.0);
+    let (low, high) = height_range(grid);
+    let height = |x: f32, z: f32| {
+        let on_grid = |v: f32, axis: usize| v.clamp(-half[axis], half[axis]);
+        let nearest = |v: f32, axis: usize| ((on_grid(v, axis) + half[axis]) / spacing) as u32;
+        let edge = grid.heights()[(nearest(z, 1) * size_x + nearest(x, 0)) as usize];
+        let hills = low
+            + (high - low)
+                * (0.35
+                    + 0.22 * (x / 130.0).sin() * (z / 170.0).cos()
+                    + 0.12 * ((x + z) / 61.0).sin());
+        let out = (x.abs() - half[0]).max(z.abs() - half[1]);
+        let k = smoothstep(0.0, 160.0, out);
+        edge * (1.0 - k) + hills * k
+    };
+    let mut heights = Vec::new();
+    let mut normals = Vec::new();
+    let mut weights = Vec::new();
+    for iz in 0..far_z {
+        for ix in 0..far_x {
+            let x = ix as f32 * FAR_SPACING - far_half[0];
+            let z = iz as f32 * FAR_SPACING - far_half[1];
+            let h = height(x, z);
+            let slope = |a: f32, b: f32| (a - b) / (2.0 * FAR_SPACING);
+            let normal = Vec3::new(
+                slope(height(x - FAR_SPACING, z), height(x + FAR_SPACING, z)),
+                1.0,
+                slope(height(x, z - FAR_SPACING), height(x, z + FAR_SPACING)),
+            )
+            .normalize();
+            heights.push(h);
+            normals.push(normal.to_array());
+            weights.push(point_weights(normal.y, (h - low) / (high - low)));
+        }
+    }
+    let hash = grid.content_hash() ^ 0x0066_6172;
+    let far = TerrainFar::new(
+        [far_x, far_z],
+        FAR_SPACING,
+        heights.into(),
+        normals.into(),
+        hash,
+    )?;
+    Ok(far.with_weights(weights.into(), hash)?)
 }
 
 /// A warm sun travelling along `direction`, its shadow box covering the whole grid.

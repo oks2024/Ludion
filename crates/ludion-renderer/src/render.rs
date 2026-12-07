@@ -30,6 +30,7 @@ use rain::WetInput;
 mod silhouette;
 mod static_batch;
 mod terrain_draw;
+use terrain_draw::CameraTerrain;
 mod ui_polygon;
 mod ui_text;
 mod views;
@@ -5441,7 +5442,9 @@ impl FrameRecorder<'_> {
         }
         if let Some(terrain) = &self.terrain {
             rp.set_bind_group(CAMERA_GROUP, &self.camera_skin_bg, &[]);
-            let pipeline = self.r.pipeline(ShaderId::TerrainPrepass);
+            let pipeline = self
+                .r
+                .camera_terrain_pipeline(terrain, CameraTerrain::Prepass);
             terrain.draw(&mut rp, pipeline, terrain.main.clone());
         }
     }
@@ -6022,15 +6025,14 @@ impl FrameRecorder<'_> {
         // capture's, the medium mask's or the plain one. A gun may have left its own camera bound.
         if let Some(terrain) = &self.terrain {
             rp.set_bind_group(CAMERA_GROUP, &self.camera_skin_bg, &[]);
-            let pipeline = if emissive.is_some() {
-                self.r
-                    .capture_pipeline(ShaderId::Terrain, MeshVariant::PLAIN)
+            let kind = if emissive.is_some() {
+                CameraTerrain::Capture
             } else if medium_mask.is_some() {
-                self.r
-                    .medium_pipeline(ShaderId::Terrain, MeshVariant::PLAIN)
+                CameraTerrain::Medium
             } else {
-                self.r.pipeline(ShaderId::Terrain)
+                CameraTerrain::Scene
             };
+            let pipeline = self.r.camera_terrain_pipeline(terrain, kind);
             terrain.draw(&mut rp, pipeline, terrain.main.clone());
         }
     }
@@ -10269,7 +10271,7 @@ const LAYOUTS: [LayoutDesc; LAYOUT_COUNT] = [
     },
     LayoutDesc {
         id: LayoutId::Terrain,
-        create: shader_gen::create_terrain_terrain_height_terrain_normal_terrain_sampler_terrain_weights_a_terrain_weights_b_terrain_albedo_terrain_surface_terrain_layer_sampler_bgl,
+        create: shader_gen::create_terrain_terrain_height_terrain_normal_terrain_sampler_terrain_weights_a_terrain_weights_b_terrain_albedo_terrain_surface_terrain_layer_sampler_terrain_far_terrain_far_height_terrain_far_normal_terrain_far_weights_a_terrain_far_weights_b_bgl,
     },
 ];
 
@@ -10329,6 +10331,8 @@ struct ShaderPipelines {
     /// The particle shader's textured and soft variants of `main` and both layer twins (which are
     /// the plain variant).
     particle: Option<ParticleVariants>,
+    /// The terrain scene and prepass shaders' far-ring twins.
+    terrain_far: Option<terrain_draw::TerrainFarPipelines>,
 }
 
 impl ShaderPipelines {
@@ -10392,6 +10396,7 @@ fn build_pipeline(
             hdr: None,
             transparent_depth: None,
             transparent_medium: None,
+            terrain_far: None,
             particle: None,
         }
     };
@@ -10429,7 +10434,7 @@ fn build_pipeline(
             return terrain_draw::terrain_pipelines(device, label, src, &layout);
         }
         ShaderId::TerrainPrepass => {
-            terrain_draw::build_terrain_prepass_pipeline(device, label, src, &layout)
+            return terrain_draw::build_terrain_prepass_pipeline(device, label, src, &layout);
         }
         ShaderId::TerrainShadow => {
             terrain_draw::build_terrain_shadow_pipeline(device, label, src, &layout)
@@ -10508,6 +10513,7 @@ fn build_pipeline(
                 hdr: None,
                 transparent_depth: None,
                 transparent_medium: None,
+                terrain_far: None,
                 particle: None,
             };
         }
@@ -10529,6 +10535,7 @@ fn build_pipeline(
                 hdr: None,
                 transparent_depth: None,
                 transparent_medium: None,
+                terrain_far: None,
                 particle: None,
             };
         }
@@ -10563,6 +10570,7 @@ fn build_pipeline(
                 hdr: None,
                 transparent_depth: None,
                 transparent_medium: None,
+                terrain_far: None,
                 particle: None,
             };
         }
@@ -10584,6 +10592,7 @@ fn build_pipeline(
                 hdr: None,
                 transparent_depth: None,
                 transparent_medium: None,
+                terrain_far: None,
                 particle: None,
             };
         }
@@ -10627,6 +10636,7 @@ fn build_pipeline(
                 &[],
             )
         }),
+        terrain_far: None,
         particle: matches!(id, ShaderId::Particle)
             .then(|| ParticleVariants::build(device, label, src, &layout)),
     }

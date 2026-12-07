@@ -224,6 +224,15 @@ pub(crate) fn world_key(
             w.f32(maps.occlusion_strength);
         }
         w.u32(u32::from(terrain.cast_shadows()));
+        // Nothing without a ring, so ring-less keys do not move.
+        if let Some(far) = terrain.far() {
+            w.u64(far.content_hash());
+            for side in far.size() {
+                w.u32(side);
+            }
+            w.f32(far.spacing());
+            w.u64(far.weights_hash());
+        }
     }
     content_hash(&w.0)
 }
@@ -1006,6 +1015,37 @@ mod tests {
         ] {
             f.scene.terrain = changed;
             assert_ne!(key_of(&f), ground, "{name}");
+        }
+        let ringed = |side: u32, spacing: f32, hash: u64, weights_hash: u64| {
+            let up = [0.0, 1.0, 0.0];
+            let points = (side * side) as usize;
+            let far = crate::TerrainFar::new(
+                [side, side],
+                spacing,
+                vec![0.0; points].into(),
+                vec![up; points].into(),
+                hash,
+            )
+            .expect("a valid ring")
+            .with_weights(
+                vec![[255, 0, 0, 0, 0, 0, 0, 0]; points].into(),
+                weights_hash,
+            )
+            .expect("valid weights");
+            let draw = terrain(1, 0.5, true).expect("a ground");
+            Some(draw.with_far(far).expect("a ring that fits"))
+        };
+        f.scene.terrain = ringed(5, 8.0, 1, 1);
+        let ring = key_of(&f);
+        assert_ne!(ring, ground, "adding a ring");
+        for (name, changed) in [
+            ("the ring's hash", ringed(5, 8.0, 2, 1)),
+            ("the ring's size", ringed(9, 8.0, 1, 1)),
+            ("the ring's spacing", ringed(5, 16.0, 1, 1)),
+            ("the ring's weights hash", ringed(5, 8.0, 1, 2)),
+        ] {
+            f.scene.terrain = changed;
+            assert_ne!(key_of(&f), ring, "{name}");
         }
         f.scene.terrain = None;
         assert_eq!(key_of(&f), bare);

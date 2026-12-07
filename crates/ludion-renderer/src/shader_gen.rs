@@ -1579,6 +1579,27 @@ const _: () = assert!(core::mem::offset_of!(Sun, pcss_blocker_taps) == 516);
 const _: () = assert!(core::mem::offset_of!(Sun, pcss_filter_taps) == 520);
 const _: () = assert!(core::mem::offset_of!(Sun, penumbra_anchored) == 524);
 
+/// WGSL `struct TerrainFarParams`.
+///
+/// Declared in `terrain.wgsl`, `terrain_prepass.wgsl`, `terrain_shadow.wgsl`.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub struct TerrainFarParams {
+    pub size: [u32; 2],
+    pub offset: [u32; 2],
+    pub far_size: [u32; 2],
+    pub far_half_extent: [f32; 2],
+    pub far_spacing: f32,
+    pub blend: f32,
+}
+const _: () = assert!(core::mem::size_of::<TerrainFarParams>() == 40);
+const _: () = assert!(core::mem::offset_of!(TerrainFarParams, size) == 0);
+const _: () = assert!(core::mem::offset_of!(TerrainFarParams, offset) == 8);
+const _: () = assert!(core::mem::offset_of!(TerrainFarParams, far_size) == 16);
+const _: () = assert!(core::mem::offset_of!(TerrainFarParams, far_half_extent) == 24);
+const _: () = assert!(core::mem::offset_of!(TerrainFarParams, far_spacing) == 32);
+const _: () = assert!(core::mem::offset_of!(TerrainFarParams, blend) == 36);
+
 /// WGSL `struct TerrainLayerParams`.
 ///
 /// Declared in `terrain.wgsl`, `terrain_prepass.wgsl`, `terrain_shadow.wgsl`.
@@ -2805,17 +2826,37 @@ pub const TERRAIN_LAYER_SAMPLER_BINDING: u32 = 8;
 pub const LIT_NORMAL_SAMP_GROUP: u32 = 4;
 pub const LIT_NORMAL_SAMP_BINDING: u32 = 9;
 
+/// `terrain_far` — `@group(4) @binding(9)`, in `terrain.wgsl`, `terrain_prepass.wgsl`, `terrain_shadow.wgsl`.
+pub const TERRAIN_FAR_GROUP: u32 = 4;
+pub const TERRAIN_FAR_BINDING: u32 = 9;
+
 /// `lit_mr_map` — `@group(4) @binding(10)`, in `decal_lit.wgsl`.
 pub const LIT_MR_MAP_GROUP: u32 = 4;
 pub const LIT_MR_MAP_BINDING: u32 = 10;
+
+/// `terrain_far_height` — `@group(4) @binding(10)`, in `terrain.wgsl`, `terrain_prepass.wgsl`, `terrain_shadow.wgsl`.
+pub const TERRAIN_FAR_HEIGHT_GROUP: u32 = 4;
+pub const TERRAIN_FAR_HEIGHT_BINDING: u32 = 10;
 
 /// `lit_mr_samp` — `@group(4) @binding(11)`, in `decal_lit.wgsl`.
 pub const LIT_MR_SAMP_GROUP: u32 = 4;
 pub const LIT_MR_SAMP_BINDING: u32 = 11;
 
+/// `terrain_far_normal` — `@group(4) @binding(11)`, in `terrain.wgsl`, `terrain_prepass.wgsl`, `terrain_shadow.wgsl`.
+pub const TERRAIN_FAR_NORMAL_GROUP: u32 = 4;
+pub const TERRAIN_FAR_NORMAL_BINDING: u32 = 11;
+
 /// `lit_wet_map` — `@group(4) @binding(12)`, in `decal_lit.wgsl`.
 pub const LIT_WET_MAP_GROUP: u32 = 4;
 pub const LIT_WET_MAP_BINDING: u32 = 12;
+
+/// `terrain_far_weights_a` — `@group(4) @binding(12)`, in `terrain.wgsl`, `terrain_prepass.wgsl`, `terrain_shadow.wgsl`.
+pub const TERRAIN_FAR_WEIGHTS_A_GROUP: u32 = 4;
+pub const TERRAIN_FAR_WEIGHTS_A_BINDING: u32 = 12;
+
+/// `terrain_far_weights_b` — `@group(4) @binding(13)`, in `terrain.wgsl`, `terrain_prepass.wgsl`, `terrain_shadow.wgsl`.
+pub const TERRAIN_FAR_WEIGHTS_B_GROUP: u32 = 4;
+pub const TERRAIN_FAR_WEIGHTS_B_BINDING: u32 = 13;
 
 /// Bind group layout `atlas_tex_atlas_sampler` (@group 1), from `text.wgsl`, `ui_text.wgsl`.
 pub fn create_atlas_tex_atlas_sampler_bgl(device: &wgpu::Device) -> wgpu::BindGroupLayout {
@@ -5516,12 +5557,12 @@ pub fn create_sun_shadow_tex_shadow_samp_local_shadow_tex_local_views_light_shad
     })
 }
 
-/// Bind group layout `terrain_terrain_height_terrain_normal_terrain_sampler_terrain_weights_a_terrain_weights_b_terrain_albedo_terrain_surface_terrain_layer_sampler` (@group 4), from `terrain.wgsl`, `terrain_prepass.wgsl`, `terrain_shadow.wgsl`.
-pub fn create_terrain_terrain_height_terrain_normal_terrain_sampler_terrain_weights_a_terrain_weights_b_terrain_albedo_terrain_surface_terrain_layer_sampler_bgl(
+/// Bind group layout `terrain_terrain_height_terrain_normal_terrain_sampler_terrain_weights_a_terrain_weights_b_terrain_albedo_terrain_surface_terrain_layer_sampler_terrain_far_terrain_far_height_terrain_far_normal_terrain_far_weights_a_terrain_far_weights_b` (@group 4), from `terrain.wgsl`, `terrain_prepass.wgsl`, `terrain_shadow.wgsl`.
+pub fn create_terrain_terrain_height_terrain_normal_terrain_sampler_terrain_weights_a_terrain_weights_b_terrain_albedo_terrain_surface_terrain_layer_sampler_terrain_far_terrain_far_height_terrain_far_normal_terrain_far_weights_a_terrain_far_weights_b_bgl(
     device: &wgpu::Device,
 ) -> wgpu::BindGroupLayout {
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: Some("terrain_terrain_height_terrain_normal_terrain_sampler_terrain_weights_a_terrain_weights_b_terrain_albedo_terrain_surface_terrain_layer_sampler"),
+        label: Some("terrain_terrain_height_terrain_normal_terrain_sampler_terrain_weights_a_terrain_weights_b_terrain_albedo_terrain_surface_terrain_layer_sampler_terrain_far_terrain_far_height_terrain_far_normal_terrain_far_weights_a_terrain_far_weights_b"),
         entries: &[
             wgpu::BindGroupLayoutEntry {
                 binding: TERRAIN_BINDING,
@@ -5545,7 +5586,7 @@ pub fn create_terrain_terrain_height_terrain_normal_terrain_sampler_terrain_weig
             },
             wgpu::BindGroupLayoutEntry {
                 binding: TERRAIN_NORMAL_BINDING,
-                visibility: wgpu::ShaderStages::FRAGMENT,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                 ty: wgpu::BindingType::Texture {
                     sample_type: wgpu::TextureSampleType::Float { filterable: true },
                     view_dimension: wgpu::TextureViewDimension::D2,
@@ -5561,7 +5602,7 @@ pub fn create_terrain_terrain_height_terrain_normal_terrain_sampler_terrain_weig
             },
             wgpu::BindGroupLayoutEntry {
                 binding: TERRAIN_WEIGHTS_A_BINDING,
-                visibility: wgpu::ShaderStages::FRAGMENT,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                 ty: wgpu::BindingType::Texture {
                     sample_type: wgpu::TextureSampleType::Float { filterable: true },
                     view_dimension: wgpu::TextureViewDimension::D2,
@@ -5571,7 +5612,7 @@ pub fn create_terrain_terrain_height_terrain_normal_terrain_sampler_terrain_weig
             },
             wgpu::BindGroupLayoutEntry {
                 binding: TERRAIN_WEIGHTS_B_BINDING,
-                visibility: wgpu::ShaderStages::FRAGMENT,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                 ty: wgpu::BindingType::Texture {
                     sample_type: wgpu::TextureSampleType::Float { filterable: true },
                     view_dimension: wgpu::TextureViewDimension::D2,
@@ -5603,6 +5644,56 @@ pub fn create_terrain_terrain_height_terrain_normal_terrain_sampler_terrain_weig
                 binding: TERRAIN_LAYER_SAMPLER_BINDING,
                 visibility: wgpu::ShaderStages::FRAGMENT,
                 ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: TERRAIN_FAR_BINDING,
+                visibility: wgpu::ShaderStages::VERTEX,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: wgpu::BufferSize::new(40),
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: TERRAIN_FAR_HEIGHT_BINDING,
+                visibility: wgpu::ShaderStages::VERTEX,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: TERRAIN_FAR_NORMAL_BINDING,
+                visibility: wgpu::ShaderStages::VERTEX,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: TERRAIN_FAR_WEIGHTS_A_BINDING,
+                visibility: wgpu::ShaderStages::VERTEX,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: TERRAIN_FAR_WEIGHTS_B_BINDING,
+                visibility: wgpu::ShaderStages::VERTEX,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
                 count: None,
             },
         ],
@@ -5982,11 +6073,23 @@ pub const SPRITE_VS_MAIN_INPUTS: &[(u32, wgpu::VertexFormat)] = &[
     (8, wgpu::VertexFormat::Float32),
 ];
 
+/// `terrain.wgsl`'s `vs_far` `@location` inputs, in location order.
+pub const TERRAIN_VS_FAR_INPUTS: &[(u32, wgpu::VertexFormat)] = &[
+    (0, wgpu::VertexFormat::Uint32x4),
+    (1, wgpu::VertexFormat::Float32x4),
+];
+
 /// `terrain.wgsl`'s `vs_main` `@location` inputs, in location order.
 pub const TERRAIN_VS_MAIN_INPUTS: &[(u32, wgpu::VertexFormat)] = &[
     (0, wgpu::VertexFormat::Uint32x4),
     (1, wgpu::VertexFormat::Float32x4),
     (2, wgpu::VertexFormat::Float32x4),
+];
+
+/// `terrain_prepass.wgsl`'s `vs_far` `@location` inputs, in location order.
+pub const TERRAIN_PREPASS_VS_FAR_INPUTS: &[(u32, wgpu::VertexFormat)] = &[
+    (0, wgpu::VertexFormat::Uint32x4),
+    (1, wgpu::VertexFormat::Float32x4),
 ];
 
 /// `terrain_prepass.wgsl`'s `vs_main` `@location` inputs, in location order.

@@ -6,7 +6,7 @@ use ludion_render_graph::MAX_TEXTURE_DIMENSION_2D;
 
 use super::{
     LOD_RANGE_PATCHES, MORPH_START, PATCH_QUADS, SHADOW_MAX_PATCHES, SHADOW_PATCHES_ACROSS,
-    TerrainDraw,
+    TerrainDraw, TerrainFar, far_padding,
 };
 use crate::cull::{Aabb, Frustum};
 
@@ -49,14 +49,53 @@ struct Level {
 pub(crate) struct TerrainTree {
     size: [u32; 2],
     spacing: f32,
+    /// Points of padding before the walkable grid, x then z; zero without a far ring.
+    offset: [u32; 2],
     /// Finest first; the last holds one node covering the grid.
     levels: Vec<Level>,
 }
 
 impl TerrainTree {
     pub(crate) fn new(draw: &TerrainDraw) -> Self {
-        let size = draw.size();
-        let spacing = draw.spacing();
+        Self::build(
+            draw.size(),
+            draw.spacing(),
+            [0, 0],
+            |first| {
+                point_bounds(
+                    draw,
+                    first,
+                    [first[0] + PATCH_QUADS, first[1] + PATCH_QUADS],
+                )
+            },
+            |first, level| node_drop(draw, first, level),
+        )
+    }
+
+    /// The tree over the virtual grid of `draw` and its ring `far`. It casts no shadows, so every
+    /// drop is zero.
+    pub(crate) fn extended(draw: &TerrainDraw, far: &TerrainFar) -> Self {
+        // `with_far` caps the virtual side, so the padding fits.
+        let offset = far_padding(draw, far).map(|r| r as u32);
+        let size = [0, 1].map(|axis| draw.size()[axis] + 2 * offset[axis]);
+        Self::build(
+            size,
+            draw.spacing(),
+            offset,
+            |first| ring_bounds(draw, far, offset, size, first),
+            |_, _| 0.0,
+        )
+    }
+
+    /// The tree of a `size` grid, from the bounds of each finest node and the drop of each coarser
+    /// one, both given by the node's first point.
+    fn build(
+        size: [u32; 2],
+        spacing: f32,
+        offset: [u32; 2],
+        finest_bounds: impl Fn([u32; 2]) -> [f32; 2],
+        coarse_drop: impl Fn([u32; 2], u32) -> f32,
+    ) -> Self {
         let cells = size.map(|side| side - 1);
         let mut top = 0;
         while PATCH_QUADS << top < cells[0].max(cells[1]) {
@@ -73,10 +112,10 @@ impl TerrainTree {
                 for nx in 0..nodes[0] {
                     drop.push(match level {
                         0 => 0.0,
-                        _ => node_drop(draw, [nx * width, nz * width], level),
+                        _ => coarse_drop([nx * width, nz * width], level),
                     });
                     bounds.push(match levels.last() {
-                        None => point_bounds(draw, [nx * width, nz * width]),
+                        None => finest_bounds([nx * width, nz * width]),
                         Some(finer) => child_bounds(finer, [nx, nz]),
                     });
                 }
@@ -103,8 +142,19 @@ impl TerrainTree {
         Self {
             size,
             spacing,
+            offset,
             levels,
         }
+    }
+
+    /// Grid points per side, x then z: the virtual grid's with a far ring.
+    pub(crate) fn size(&self) -> [u32; 2] {
+        self.size
+    }
+
+    /// Where the walkable grid starts in this tree's points.
+    pub(crate) fn offset(&self) -> [u32; 2] {
+        self.offset
     }
 
     /// How many levels the tree has, the coarsest included.
@@ -129,6 +179,13 @@ impl TerrainTree {
     pub(crate) fn drop_of(&self, level: u32, node: [u32; 2]) -> f32 {
         let here = &self.levels[level as usize];
         here.drop[(node[1] * here.nodes[0] + node[0]) as usize]
+    }
+
+    /// The height bounds of one node.
+    #[cfg(test)]
+    pub(crate) fn bounds_of(&self, level: u32, node: [u32; 2]) -> [f32; 2] {
+        let here = &self.levels[level as usize];
+        here.bounds[(node[1] * here.nodes[0] + node[0]) as usize]
     }
 
     /// The existing nodes of `level` per side, x then z.
@@ -353,13 +410,54 @@ fn node_drop(draw: &TerrainDraw, first: [u32; 2], level: u32) -> f32 {
     drop
 }
 
-/// Min and max over the points of the finest node at `first`, clamped to the grid.
-fn point_bounds(draw: &TerrainDraw, first: [u32; 2]) -> [f32; 2] {
+/// Min and max over the points from `first` to `last` inclusive, clamped to the grid.
+fn point_bounds(draw: &TerrainDraw, first: [u32; 2], last: [u32; 2]) -> [f32; 2] {
     let [sx, sz] = draw.size();
     let mut bounds = [f32::INFINITY, f32::NEG_INFINITY];
-    for z in first[1]..=(first[1] + PATCH_QUADS).min(sz - 1) {
-        for x in first[0]..=(first[0] + PATCH_QUADS).min(sx - 1) {
+    for z in first[1]..=last[1].min(sz - 1) {
+        for x in first[0]..=last[0].min(sx - 1) {
             let h = draw.heights()[(z * sx + x) as usize];
+            bounds = [bounds[0].min(h), bounds[1].max(h)];
+        }
+    }
+    bounds
+}
+
+/// The height bounds of the finest virtual node at `first` (module doc of `terrain`, "Far ring").
+fn ring_bounds(
+    draw: &TerrainDraw,
+    far: &TerrainFar,
+    offset: [u32; 2],
+    size: [u32; 2],
+    first: [u32; 2],
+) -> [f32; 2] {
+    let last = [0, 1].map(|axis| (first[axis] + PATCH_QUADS).min(size[axis] - 1));
+    // The node's span on the walkable grid, clamped onto it.
+    let clamped = |point: [u32; 2]| {
+        [0, 1].map(|axis| {
+            point[axis]
+                .saturating_sub(offset[axis])
+                .min(draw.size()[axis] - 1)
+        })
+    };
+    let mut bounds = point_bounds(draw, clamped(first), clamped(last));
+    let inside = (0..2)
+        .all(|axis| first[axis] >= offset[axis] && last[axis] < offset[axis] + draw.size()[axis]);
+    if inside {
+        return bounds;
+    }
+    // The far points of the cells under the node.
+    let far_point = |point: u32, axis: usize| {
+        let half = (draw.size()[axis] - 1) as f32 * draw.spacing() / 2.0;
+        let far_half = (far.size()[axis] - 1) as f32 * far.spacing() / 2.0;
+        let local = -half + (point as i32 - offset[axis] as i32) as f32 * draw.spacing();
+        ((local + far_half) / far.spacing()).clamp(0.0, (far.size()[axis] - 1) as f32)
+    };
+    let low = [0, 1].map(|axis| far_point(first[axis], axis).floor() as u32);
+    let high = [0, 1].map(|axis| far_point(last[axis], axis).ceil() as u32);
+    for z in low[1]..=high[1] {
+        for x in low[0]..=high[0] {
+            let h = far.heights()[(z * far.size()[0] + x) as usize];
             bounds = [bounds[0].min(h), bounds[1].max(h)];
         }
     }

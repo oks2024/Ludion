@@ -136,6 +136,7 @@ pub const UNFILTERABLE_TEXTURES: &[&str] = &[
     "proj_receivers",
     "lit_receivers",
     "terrain_height",
+    "terrain_far_height",
 ];
 
 /// Every [`UNFILTERABLE_TEXTURES`] entry must name a reflected `texture_2d<f32>` binding. Reflection
