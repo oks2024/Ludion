@@ -1,6 +1,6 @@
 # Plan: Rotation and camera representations
 
-> Status: **planned, not started — a decision plan.** Source: the 2026-09-25 code audit, finding J7.
+> Status: **W1 shipped 2026-10-01; W2–W3 not started — a decision plan.** Source: the 2026-09-25 code audit, finding J7.
 > Current-code facts were read from the tree on 2026-09-26; file:line pointers are of that date, so
 > re-grep before editing.
 

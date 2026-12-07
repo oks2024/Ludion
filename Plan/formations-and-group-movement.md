@@ -1,9 +1,9 @@
 # Plan: Formations and group movement
 
-> **Not started — design, reviewed once.** Driven by an external game's requests 0001 (formations)
+> **C2–C4 mechanized 2026-12-04/05; M4 bench, budget twin and own-cost p99 owed** (see Status). Driven by an external game's requests 0001 (formations)
 > and 0002 (group movement over large navigation grids), designed together because 0002 moves a
 > whole formation; request 0025 (attack places around a target) is the next consumer of the
-> slot-assignment core. Game-facing docs to come: `ludion docs formations`, `ludion docs group-movement`.
+> slot-assignment core. Game-facing docs: `ludion docs formations`, `ludion docs group-movement`.
 
 ## Problem
 

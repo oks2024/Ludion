@@ -124,72 +124,37 @@ fn scene_documents_are_unaffected_by_mesh_dispatch() {
     assert!(stdout.contains("2 entities"), "stdout was: {stdout}");
 }
 
-/// Writes a mesh document just over the 10,000-vertex style budget (`L1112`) to `path`.
-fn write_over_budget_mesh(path: &Path) {
+/// A dense mesh checks clean with no warning: vertex count is not a validation concern. The
+/// fixture is generated at test time rather than committed (it is tens of thousands of YAML lines).
+#[test]
+fn dense_mesh_checks_clean_without_a_warning() {
+    let path = std::env::temp_dir().join(format!(
+        "ludion-check-scene-dense-mesh-{}.mesh.yaml",
+        std::process::id()
+    ));
     let mut source = String::from("format: 1\nkind: mesh\npositions:\n");
-    for _ in 0..10_001 {
+    for _ in 0..20_000 {
         source.push_str("  - 0.0\n  - 0.0\n  - 0.0\n");
     }
     source.push_str("indices:\n  - 0\n  - 1\n  - 2\n");
-    std::fs::write(path, &source).expect("failed to write the temp fixture");
-}
-
-/// A mesh above the 10,000-vertex style budget still checks clean (`L1112` is a warning, not a
-/// validation failure) but prints the warning to stderr. The fixture is generated at test time
-/// rather than committed — a >10k-vertex mesh is tens of thousands of lines of YAML (the risk
-/// this budget itself warns about).
-#[test]
-fn over_budget_mesh_warns_but_succeeds() {
-    let path = std::env::temp_dir().join(format!(
-        "ludion-check-scene-over-budget-mesh-{}.mesh.yaml",
-        std::process::id()
-    ));
-    write_over_budget_mesh(&path);
+    std::fs::write(&path, &source).expect("failed to write the temp fixture");
 
     let output = run_check_scene(&path);
     let _ = std::fs::remove_file(&path);
 
     assert!(
         output.status.success(),
-        "an over-budget mesh must still succeed, stderr: {}",
+        "a dense mesh must succeed, stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("warning[L1112]"), "stderr was: {stderr}");
-    assert!(stderr.contains("10001 vertices"), "stderr was: {stderr}");
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("OK"), "stdout was: {stdout}");
-}
-
-/// `--json` keeps stdout a single JSON document when a warning fires: diagnostics go to stderr.
-#[test]
-fn bounds_json_stdout_stays_pure_json_when_l1112_fires() {
-    let path = std::env::temp_dir().join(format!(
-        "ludion-check-scene-bounds-json-over-budget-{}.mesh.yaml",
-        std::process::id()
-    ));
-    write_over_budget_mesh(&path);
-
-    let output = run_check_scene_args(&[path.to_str().unwrap(), "--bounds", "--json"]);
-    let _ = std::fs::remove_file(&path);
-
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let report: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("stdout is exactly one JSON document");
-    assert_eq!(report["diagnostics"][0]["code"], "L1112");
-    assert_eq!(report["diagnostics"][0]["severity"], "warning");
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("warning[L1112]"), "stderr was: {stderr}");
+    assert!(!stderr.contains("warning["), "stderr was: {stderr}");
 }
 
 /// Every mesh L-code has a working `ludion explain` entry.
 #[test]
 fn mesh_codes_are_explainable() {
-    for code in ["L1110", "L1111", "L1112"] {
+    for code in ["L1110", "L1111"] {
         let output = Command::new(env!("CARGO_BIN_EXE_ludion"))
             .args(["explain", code])
             .output()

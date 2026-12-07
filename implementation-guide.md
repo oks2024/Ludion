@@ -58,7 +58,7 @@ snapshots, editor parity) rests on determinism proven here, before a single pixe
 *(build-order steps 5–7: `ludion-render-graph`, `ludion-renderer`, `ludion-testkit`)*
 
 Frame graph on wgpu (declarative interface kept free of wgpu types where costless — the ash seam),
-headless render-to-PNG, HD-2D pipeline (sprite/billboard batcher, low-poly meshes, dynamic point
+headless render-to-PNG, mesh + sprite pipeline (sprite/billboard batcher, low-poly meshes, dynamic point
 lights, bloom + tonemap, bitmap text), golden harness (SSIM + tolerance, structured diff reports,
 bless flow).
 

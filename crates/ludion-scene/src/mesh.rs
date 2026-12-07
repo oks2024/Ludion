@@ -19,8 +19,7 @@
 //!
 //! This module owns mesh-document *structure* (shape/type checking, `L1110`) and *data
 //! consistency* (counts, index range, finiteness; `L1111`), the skin keys' structure and data
-//! (`L1190`, `L1191`), plus the non-fatal vertex-count style
-//! budget (`L1112`). It reuses the crate's shared strict-YAML layer ([`crate::yaml`]) — there is
+//! (`L1190`, `L1191`). It reuses the crate's shared strict-YAML layer ([`crate::yaml`]) — there is
 //! exactly one YAML parser in this crate — and the same canonical-writer primitives
 //! ([`crate::scalar`]) the scene emitter uses, so a mesh document is ryu-float, byte-idempotent
 //! canonical text for the same reasons a scene document is.
@@ -45,11 +44,6 @@ use crate::yaml::{self, MapEntry, Node, NodeValue};
 
 /// The mesh document format version this crate reads and writes.
 pub const MESH_FORMAT_VERSION: u64 = 1;
-
-/// Vertex count above which [`crate::mesh_budget_warning`] warns (`L1112`) — a style guardrail,
-/// not a hard limit. The built-in sphere primitive is ~600 vertices; 10,000 is already suspicious
-/// for the HD-2D low-poly style.
-pub const MESH_VERTEX_BUDGET: usize = 10_000;
 
 /// The most joints one skinned mesh may carry — the size of the GPU bone palette a skinned draw
 /// binds.
@@ -2478,30 +2472,6 @@ fn check_finite_as(
     }
 }
 
-/// The non-fatal style-budget warning (`L1112`) for `doc`, if its vertex count exceeds
-/// [`MESH_VERTEX_BUDGET`]. `None` when under budget.
-pub(crate) fn budget_warning(doc: &MeshDocument) -> Option<Diagnostic> {
-    let vertex_count = doc.vertex_count();
-    if vertex_count <= MESH_VERTEX_BUDGET {
-        return None;
-    }
-    Some(
-        Diagnostic::new(
-            code::MESH_VERTEX_BUDGET_EXCEEDED,
-            format!(
-                "this mesh has {vertex_count} vertices, above the {MESH_VERTEX_BUDGET}-vertex \
-                 style budget (the built-in sphere primitive is ~600)"
-            ),
-        )
-        .with_path("/positions")
-        .with_help(
-            "HD-2D low-poly content should stay well under this; if the density is \
-             unintentional, retopologize or lower a generator's subdivision level — this is a \
-             warning, not an error, and does not block validation",
-        ),
-    )
-}
-
 /// Writes `doc` in canonical form: `format`, `kind`, `name` (optional), `generated_from`
 /// (optional, beside `name` as it is in a generated scene), `origin` (optional, the
 /// provenance block, written where a diff shows it rather than below the bulk float lists),
@@ -3305,24 +3275,6 @@ indices:
         assert!(diagnostics.iter().any(
             |d| d.code == code::MESH_DATA_CONSISTENCY && d.path.as_deref() == Some("/normals")
         ));
-    }
-
-    #[test]
-    fn budget_warning_fires_above_threshold_only() {
-        let small = MeshDocument {
-            positions: vec![0.0; 9],
-            indices: vec![0, 1, 2],
-            ..Default::default()
-        };
-        assert!(budget_warning(&small).is_none());
-
-        let big = MeshDocument {
-            positions: vec![0.0; (MESH_VERTEX_BUDGET + 1) * 3],
-            indices: vec![0, 1, 2],
-            ..Default::default()
-        };
-        let warning = budget_warning(&big).expect("expected a budget warning");
-        assert_eq!(warning.code, code::MESH_VERTEX_BUDGET_EXCEEDED);
     }
 
     #[test]

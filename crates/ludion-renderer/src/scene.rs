@@ -44,8 +44,7 @@ pub struct RenderCamera {
 }
 
 /// What geometry a [`MeshInstance`] draws: one of the three procedural low-poly primitives, or an
-/// asset mesh referenced by index into [`RenderScene::mesh_assets`]. Faceted shading gives the HD-2D
-/// look for both.
+/// asset mesh referenced by index into [`RenderScene::mesh_assets`].
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum MeshShape {
     /// A unit cube centered at the origin.

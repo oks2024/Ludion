@@ -1,6 +1,6 @@
 # Renderer-side denylist, tier `render` (engine-architecture.md §5; scripts/clippy-denylist.mjs).
 #
-# ludion-renderer is the wgpu HD-2D pipeline: it is NOT on the deterministic sim path, so the sim
+# ludion-renderer is the wgpu mesh + sprite pipeline: it is NOT on the deterministic sim path, so the sim
 # lists on types, math and glam do not apply. The renderer builds view/projection matrices with
 # glam's own trig, and may use std hash containers in GPU glue. Cross-process determinism of the
 # rendered PNG is a property of running the same code on the same adapter on one machine, not of the

@@ -9,7 +9,7 @@ order a raw decode needs before `gen accept` can import it, what the textured ba
 and how its outputs land as `Mesh` document texture maps, and the four-view loop that conditions a
 run on an authored sculpt. The prompt/seed/image craft that composes with an accepted reference
 stays in `ludion docs generation-craft`; the accept step itself
-(the directory `--out`, the `origin:` splice, the `L1112` vertex budget) is
+(the directory `--out`, the `origin:` splice) is
 `ludion docs generation-runs`; what the produced maps mean to the renderer is `ludion docs materials`.
 
 Every number below is marked **measured** (read off a run on the reference box — a 24 GB card) or
@@ -57,8 +57,8 @@ the full 299 s.
 
 **Measured result at `RemeshMesh` 256 → `DecimateMesh` 5 000 (qem):** 4 977 triangles, 1 component,
 55 boundary edges; 4 643 glTF vertices, which is 2 326 unique positions plus UV-seam duplicates — the
-unwrap roughly doubles the vertex count the mesh's own geometry has. Budget a `DecimateMesh` target
-against `L1112`'s 10 000-*vertex* line with that doubling in mind, not against the triangle count.
+unwrap roughly doubles the vertex count the mesh's own geometry has. Set a `DecimateMesh` target with
+that doubling in mind when a vertex count matters, not the triangle count alone.
 
 **The bake is three nodes packed into one glTF material by `Apply Texture`:** `Bake Texture` (base
 colour, metallic and roughness), `Bake Normal Map`, and `Bake Occlusion`. **Tangents and normals are
@@ -160,6 +160,6 @@ Reach for it only when a feature is provably being lost to the structure grid, n
 ## Next
 
 - `ludion docs generation-craft` — the image half: prompts, seeds, image-to-image.
-- `ludion docs generation-runs` — `gen accept`'s mesh path, the vertex budget, provenance.
+- `ludion docs generation-runs` — `gen accept`'s mesh path, provenance.
 - `ludion docs materials` — what the baked maps mean to the renderer.
 - `ludion docs sculpt-craft` — authoring the rough form the four-view loop conditions on.

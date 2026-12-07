@@ -14,7 +14,7 @@
 use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
 use ludion_renderer::MeshData;
-use ludion_scene::{MESH_VERTEX_BUDGET, SculptDocument, SculptShape};
+use ludion_scene::{SculptDocument, SculptShape};
 use ludion_sculpt::{SculptMesh, SculptSources};
 
 use crate::asset_cache::{SourceFiles, fold_source_hashes};
@@ -176,30 +176,6 @@ fn mesh_data(mesh: SculptMesh, rim: Option<&ludion_scene::DocRim>, hash: u64) ->
     }
 }
 
-/// The non-fatal style-budget warning (`L1112`) for a sculpt whose meshed vertex count (`stats`, from
-/// `ludion_sculpt::mesh` on the same `doc`) exceeds the mesh budget. `None` when under budget or when the
-/// document sets `budget_exempt: true`.
-pub fn sculpt_budget_warning(doc: &SculptDocument, stats: &SculptStats) -> Option<Diagnostic> {
-    let vertices = stats.vertices as usize;
-    if doc.budget_exempt == Some(true) || vertices <= MESH_VERTEX_BUDGET {
-        return None;
-    }
-    Some(
-        Diagnostic::new(
-            code::MESH_VERTEX_BUDGET_EXCEEDED,
-            format!(
-                "this sculpt meshes to {vertices} vertices, above the {MESH_VERTEX_BUDGET}-vertex \
-                 style budget"
-            ),
-        )
-        .with_path("/triangles")
-        .with_help(
-            "lower `triangles` (the decimation target), or set `budget_exempt: true` if the \
-             density is intended — this is a warning, not an error, and does not block validation",
-        ),
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -330,22 +306,5 @@ slices:
         assert_eq!(missing[0].code.as_str(), "L1101");
 
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// The stats count the stream `load` emits, and the budget warning fires on the meshed vertex
-    /// count unless the document is exempt.
-    #[test]
-    fn budget_warning_follows_the_meshed_count() {
-        let mut doc = ludion_scene::check_sculpt(BALL).unwrap();
-        let mesh = ludion_sculpt::mesh(&doc).unwrap();
-        let mut stats = mesh.stats.clone();
-        assert_eq!(stats.vertices as usize, mesh.positions.len() / 3);
-        assert!(sculpt_budget_warning(&doc, &stats).is_none());
-
-        stats.vertices = (MESH_VERTEX_BUDGET + 1) as u32;
-        let warning = sculpt_budget_warning(&doc, &stats).expect("over budget");
-        assert_eq!(warning.code, code::MESH_VERTEX_BUDGET_EXCEEDED);
-        doc.budget_exempt = Some(true);
-        assert!(sculpt_budget_warning(&doc, &stats).is_none());
     }
 }

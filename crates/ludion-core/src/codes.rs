@@ -556,11 +556,6 @@ pub mod code {
     /// compiled, to be fixed in the source and re-exported.
     pub const MESH_DATA_CONSISTENCY: DiagnosticCode = DiagnosticCode::new("L1111");
 
-    /// `L1112` — a mesh asset document has more vertices than the HD-2D style budget expects. A
-    /// **warning**, not a validation failure — `ludion check-scene` still exits success. Raised
-    /// by `ludion-scene`.
-    pub const MESH_VERTEX_BUDGET_EXCEEDED: DiagnosticCode = DiagnosticCode::new("L1112");
-
     /// `L1113` — a voxel model document (`voxels/*.voxel.yaml`) is structurally malformed: a
     /// required top-level key is missing or has the wrong type, an unrecognized `kind` value was
     /// found, `size` is not a sequence of three positive integers, a palette entry is not a
@@ -5011,23 +5006,6 @@ replace the non-finite value with a real number. Shape/type problems (a missing 
 value, a bad `kind`) are the separate `L1110`.",
     },
     CodeEntry {
-        code: code::MESH_VERTEX_BUDGET_EXCEEDED,
-        severity: Severity::Warning,
-        title: "mesh exceeds the style vertex budget",
-        explanation: "\
-A mesh asset document has more than 10,000 vertices — well above what the HD-2D low-poly style
-expects (the built-in sphere primitive is about 600 vertices).
-
-This is a **warning**, not a validation failure: `ludion check-scene` still exits success, and the
-mesh loads and renders normally. It exists to catch content that drifted from the style by
-accident — a forgotten high-poly import, a generator run with the wrong subdivision count — while
-a deliberately dense mesh is free to keep its vertex count.
-
-Fix: if the density is unintentional, reduce the mesh's vertex count (retopologize, lower a
-generator's subdivision level, or split the asset into several meshes). If it is intentional, no
-action is needed — the warning does not block anything.",
-    },
-    CodeEntry {
         code: code::VOXEL_DOCUMENT_STRUCTURE,
         severity: Severity::Error,
         title: "voxel document structure error",
@@ -6266,7 +6244,6 @@ The document is a strict-subset YAML mapping, keys in this canonical order:
   name: idol            # optional
   resolution: 32        # optional integer, cells per world unit
   triangles: 4000       # optional integer, decimation target
-  budget_exempt: true   # optional
   palette:              # required, the voxel palette shape
     S:
       color:            # block style: one number per line, no [a, b] lists
@@ -6308,7 +6285,6 @@ This code covers:
 
   - a non-finite number anywhere (`NaN`, `±Infinity`);
   - `resolution` outside `4..=128`, or `triangles` below 12;
-  - `budget_exempt: false` (the key only means something as `true`);
   - an empty part name, or a part name used twice (an empty `parts: []` is legal — a scaffold);
   - a non-positive dimension: `radius`, `tube`, `height`, or a component of `radii` or `size`;
   - a box `round` that is negative or exceeds half the box's smallest `size`;
@@ -15322,6 +15298,11 @@ Fix: give the `NavGroup` a new goal (another entity, or a point with `at`), or r
 pub const RETIRED: &[(&str, &str)] = &[
     ("L0003", "the removed CommandBuffer's dead-target skip"),
     (
+        "L1112",
+        "a mesh over a fixed 10,000-vertex style budget; a vertex count says nothing about frame \
+         cost, which the profile budgets measure, or file size, which the size gate measures",
+    ),
+    (
         "L1193",
         "a `SkinBone`'s out-of-range or self-referencing `skin`, which the generic entity-reference \
          check already refuses as L1017 on every reachable path",
@@ -15398,7 +15379,7 @@ pub fn explain_code(code: DiagnosticCode) -> Option<&'static CodeEntry> {
 /// use ludion_core::diagnostics::Severity;
 ///
 /// assert_eq!(codes::severity(code::SCENE_YAML_SYNTAX), Severity::Error);
-/// assert_eq!(codes::severity(code::MESH_VERTEX_BUDGET_EXCEEDED), Severity::Warning);
+/// assert_eq!(codes::severity(code::VOXEL_SIZE_BUDGET_EXCEEDED), Severity::Warning);
 /// ```
 pub fn severity(code: DiagnosticCode) -> Severity {
     match explain_code(code) {
@@ -15506,7 +15487,6 @@ mod tests {
         code::ASSET_WAV_DECODE,
         code::MESH_DOCUMENT_STRUCTURE,
         code::MESH_DATA_CONSISTENCY,
-        code::MESH_VERTEX_BUDGET_EXCEEDED,
         code::VOXEL_DOCUMENT_STRUCTURE,
         code::VOXEL_DATA_CONSISTENCY,
         code::VOXEL_SIZE_BUDGET_EXCEEDED,
@@ -16224,7 +16204,6 @@ mod tests {
             code::MAP_GATES_DISCONNECTED,
             code::MAP_RESIDUE_MARKER_UNNAMED,
             code::MAP_EDGE_LEAK,
-            code::MESH_VERTEX_BUDGET_EXCEEDED,
             code::VOXEL_SIZE_BUDGET_EXCEEDED,
             code::VOXEL_DISCONNECTED_COMPONENTS,
             code::VOXEL_OPS_SHADOWED_BY_MIRROR,

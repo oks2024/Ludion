@@ -1,9 +1,8 @@
-//! Procedural low-poly primitives: cube, plane, sphere.
+//! The built-in procedural primitives: cube, plane, sphere (asset meshes come from mesh documents).
 //!
-//! glTF import is deferred (`engine-architecture.md` — deferred list), so meshes are generated here.
-//! Normals are **faceted** (one geometric normal per triangle, not smoothed), which is the flat,
-//! low-poly HD-2D look. Each primitive is a non-indexed triangle list of [`MeshVertex`]; the renderer
-//! builds one vertex buffer per shape at startup and draws instanced.
+//! Their normals are **faceted** (one geometric normal per triangle, not smoothed). Each primitive
+//! is a non-indexed triangle list of [`MeshVertex`]; the renderer builds one vertex buffer per shape
+//! at startup and draws instanced.
 
 use bytemuck::{Pod, Zeroable};
 use ludion_core::math::glam::Vec3;

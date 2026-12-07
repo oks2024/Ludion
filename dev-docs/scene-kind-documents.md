@@ -48,8 +48,7 @@ additionally needs `tangents`, and its `path` is non-empty). A `None` material o
 (a partial set of the three keys, a malformed joint or wrong list length) and `L1191` is skin data
 (1–256 unique non-empty joint names, each `parent` earlier, finite rest/bind values with a unit `r`,
 4 non-negative weights summing to 1 and 4 in-range bone indices per vertex; weight order is not
-checked). `L1112` is the non-fatal vertex-count budget above
-`MESH_VERTEX_BUDGET`. The texture format, what each map multiplies, and the render-side handling are
+checked). The texture format, what each map multiplies, and the render-side handling are
 `ludion docs materials` and `ludion devdocs renderer-shading`; the glTF mapping and PNG dedup are
 `ludion devdocs ludion-import`.
 

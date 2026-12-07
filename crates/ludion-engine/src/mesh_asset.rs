@@ -566,7 +566,7 @@ pub(crate) fn decode_skin_joints(skin: &MeshSkin) -> Vec<SkinJoint> {
 /// Each triangle's area-weighted geometric normal is accumulated into its three vertices, then each
 /// vertex normal is normalized. For faceted low-poly content (vertices duplicated per face, the way
 /// the built-in primitives and hand-authored crystal meshes are wound) every vertex belongs to a
-/// single face, so its normal is exactly that face's normal — the flat HD-2D look. Deterministic:
+/// single face, so its normal is exactly that face's normal. Deterministic:
 /// the accumulation order is index order, and every op is plain `f32` arithmetic.
 ///
 /// Assumes already-validated input (`positions.len()` a multiple of 3, indices in range) — the

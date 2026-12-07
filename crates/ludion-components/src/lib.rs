@@ -1,6 +1,6 @@
 //! The engine's built-in visual component set, and [`builtin_registry`].
 //!
-//! These are the components a milestone scene (Breakout/Sokoban with dynamic lighting, HD-2D) is
+//! These are the components a milestone scene (Breakout/Sokoban with dynamic lighting) is
 //! built from. Each derives `Serialize` + `Deserialize` + `schemars::JsonSchema`, so it round-trips
 //! through the scene format, publishes a schema for `check-scene`, and is registered by name in
 //! [`builtin_registry`]. Registration order is the canonical component order for scene files and the
@@ -495,8 +495,7 @@ pub enum MeshSource {
     },
 }
 
-/// A low-poly mesh with a flat color: a built-in primitive or an asset mesh. Faceted shading is the
-/// HD-2D look.
+/// A rendered mesh: a built-in primitive or an asset mesh, tinted by `color`.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
 pub struct Mesh {
     /// Where the geometry comes from (default [`MeshSource::Cube`]).

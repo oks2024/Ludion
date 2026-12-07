@@ -2070,8 +2070,8 @@ mod tests {
         let lint = |tag: &'static str| {
             move |_world: &ludion_ecs::World| {
                 vec![
-                    Diagnostic::new(code::MESH_VERTEX_BUDGET_EXCEEDED, format!("{tag}-1")),
-                    Diagnostic::new(code::MESH_VERTEX_BUDGET_EXCEEDED, format!("{tag}-2")),
+                    Diagnostic::new(code::DOC_SET_OVER_CAPACITY, format!("{tag}-1")),
+                    Diagnostic::new(code::DOC_SET_OVER_CAPACITY, format!("{tag}-2")),
                 ]
             }
         };
@@ -2170,7 +2170,7 @@ damage: 12.0
                     .filter(|(_, weapon)| weapon.damage > 50.0)
                     .map(|(name, _)| {
                         Diagnostic::new(
-                            code::MESH_VERTEX_BUDGET_EXCEEDED,
+                            code::DOC_SET_OVER_CAPACITY,
                             format!("weapon `{name}` is strong"),
                         )
                         .with_path(format!("weapon/{name}/damage"))
@@ -2242,7 +2242,7 @@ damage: 60.0
         let logs = logs(&mut engine);
         assert_eq!(logs.len(), 1, "{logs:?}");
         let diagnostic = logs[0].diagnostic.as_ref().unwrap();
-        assert_eq!(diagnostic.code, code::MESH_VERTEX_BUDGET_EXCEEDED);
+        assert_eq!(diagnostic.code, code::DOC_SET_OVER_CAPACITY);
         assert!(diagnostic.message.contains("crossbow"), "{logs:?}");
         assert_eq!(
             diagnostic.path.as_deref(),

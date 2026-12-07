@@ -60,13 +60,12 @@ const STRUCTURE: ludion_core::diagnostics::DiagnosticCode = code::SCULPT_DOCUMEN
 const DATA: ludion_core::diagnostics::DiagnosticCode = code::SCULPT_DOCUMENT_DATA;
 const BONES: ludion_core::diagnostics::DiagnosticCode = code::SCULPT_BONE_TREE;
 
-const SCULPT_KEYS: [&str; 10] = [
+const SCULPT_KEYS: [&str; 9] = [
     "format",
     "kind",
     "name",
     "resolution",
     "triangles",
-    "budget_exempt",
     "rim",
     "palette",
     "bones",
@@ -129,9 +128,6 @@ pub struct SculptDocument {
     pub resolution: u32,
     /// Decimation target triangle count, `>=` [`SCULPT_MIN_TRIANGLES`].
     pub triangles: u32,
-    /// `Some(true)` opts the meshed result out of the vertex-budget warning; `Some(false)` is an
-    /// `L1157` (the key only means something as `true`).
-    pub budget_exempt: Option<bool>,
     /// One rim highlight for the whole model. It wins over the entity's `Mesh.rim` and any
     /// inherited one. Ranges are `L1157`.
     pub rim: Option<crate::rim::DocRim>,
@@ -149,7 +145,6 @@ impl Default for SculptDocument {
             name: None,
             resolution: SCULPT_DEFAULT_RESOLUTION,
             triangles: SCULPT_DEFAULT_TRIANGLES,
-            budget_exempt: None,
             rim: None,
             palette: Vec::new(),
             bones: Vec::new(),
@@ -523,14 +518,6 @@ pub(crate) fn parse(source: &str) -> Result<SculptDocument, Vec<Diagnostic>> {
                 {
                     doc.triangles = value;
                 }
-            }
-            "budget_exempt" => {
-                doc.budget_exempt = parse_bool(
-                    &entry.node,
-                    "/budget_exempt",
-                    "budget_exempt",
-                    &mut diagnostics,
-                );
             }
             "rim" => {
                 doc.rim = crate::rim::parse_rim(&entry.node, "/rim", STRUCTURE, &mut diagnostics);
@@ -1412,20 +1399,6 @@ pub(crate) fn validate(doc: &SculptDocument) -> Vec<Diagnostic> {
     if let Some(rim) = &doc.rim {
         diagnostics.extend(crate::rim::validate_rim(rim, "/rim", DATA));
     }
-    if doc.budget_exempt == Some(false) {
-        diagnostics.push(
-            Diagnostic::new(
-                DATA,
-                "`budget_exempt` is `false`; the only meaningful value is `true` (the key exists \
-                 solely to opt out of the vertex-budget warning)",
-            )
-            .with_path("/budget_exempt")
-            .with_help(
-                "remove the `budget_exempt` key — its absence already means the budget warning \
-                 applies",
-            ),
-        );
-    }
 
     voxel::validate_palette(&doc.palette, DATA, "sculpt", &mut diagnostics);
     validate_bones(doc, &mut diagnostics);
@@ -1965,9 +1938,6 @@ pub(crate) fn emit(doc: &SculptDocument) -> String {
     }
     out.push_str(&format!("resolution: {}\n", doc.resolution));
     out.push_str(&format!("triangles: {}\n", doc.triangles));
-    if let Some(exempt) = doc.budget_exempt {
-        out.push_str(&format!("budget_exempt: {exempt}\n"));
-    }
     if let Some(rim) = &doc.rim {
         crate::rim::emit_rim(&mut out, rim);
     }
@@ -3044,10 +3014,6 @@ parts:
         let mut doc = idol();
         doc.triangles = 11;
         validate_err(&doc, "L1157", "/triangles");
-
-        let mut doc = idol();
-        doc.budget_exempt = Some(false);
-        validate_err(&doc, "L1157", "/budget_exempt");
 
         let mut doc = idol();
         doc.parts[2].name = "body".into();

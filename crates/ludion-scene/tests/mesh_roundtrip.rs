@@ -712,11 +712,10 @@ fn unknown_material_key_suggests_nearest() {
     assert_eq!(d.help.as_deref(), Some("nearest match is `emissive`"));
 }
 
-/// `L1112` fires above the vertex budget and is reported by [`ludion_scene::mesh_budget_warning`]
-/// without appearing in [`validate_mesh`]'s (fatal) diagnostics — `check_mesh` still succeeds.
+/// A dense mesh validates and checks clean: vertex count is not a validation concern.
 #[test]
-fn vertex_budget_warning_does_not_fail_validation() {
-    let vertex_count = ludion_scene::MESH_VERTEX_BUDGET + 1;
+fn a_dense_mesh_validates_clean() {
+    let vertex_count = 50_000;
     let doc = MeshDocument {
         name: None,
         generated_from: None,
@@ -739,12 +738,8 @@ fn vertex_budget_warning_does_not_fail_validation() {
         surfaces: None,
     };
     assert!(validate_mesh(&doc).is_empty());
-    let warning = ludion_scene::mesh_budget_warning(&doc).expect("expected a budget warning");
-    assert_eq!(warning.code.as_str(), "L1112");
-
     let text = emit_mesh(&doc);
-    let checked = check_mesh(&text).expect("over-budget meshes still check clean");
-    assert!(ludion_scene::mesh_budget_warning(&checked).is_some());
+    check_mesh(&text).expect("a dense mesh checks clean");
 }
 
 // --- Surface tags (`surfaces` / `triangle_surfaces`) ------------------------------------------

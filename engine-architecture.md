@@ -43,7 +43,7 @@ ludion-slots         → core            formation slots: layouts, exact assignm
 ludion-render-graph  → core  [wgpu]    virtual resources, pass scheduling, transient aliasing,
                                        dump-graph / dump-timings JSON
 ludion-renderer      → core, render-graph, assets [wgpu]
-                                       HD-2D pipeline, offscreen target, 3-deep readback ring
+                                       PBR mesh + sprite pipeline, offscreen target, 3-deep readback ring
 ludion-protocol      → core            Command/Response/Event enums, envelope, replay format, schemars
 ludion-engine        → ecs, scene, assets, sim, renderer, protocol
                                        Engine struct, dispatch.rs, run drivers, session recording
@@ -451,7 +451,7 @@ Each step ends with something that runs — a test that passes or a CLI command 
 5. **`ludion-render-graph` + headless wgpu.** Two trivial passes, transient aliasing, PNG readback.
    *Verify:* `ludion render --scene empty.yaml --out f.png` is deterministic;
    `--dump-graph` JSON snapshot test.
-6. **`ludion-renderer` HD-2D pipeline.** Sprite/billboard batcher, low-poly meshes, dynamic point
+6. **`ludion-renderer` mesh + sprite pipeline.** Sprite/billboard batcher, low-poly meshes, dynamic point
    lights, bloom + tonemap, bitmap text.
    *Verify:* gallery scenes render; first goldens committed; `--dump-timings` emits JSON;
    SSIM thresholds calibrated against llvmpipe.

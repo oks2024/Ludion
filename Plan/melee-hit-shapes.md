@@ -1,6 +1,6 @@
 # Plan: Melee hit shapes
 
-> **Not started.** Driven by an external game's request 0003: a hero with fast combos and crowd
+> **Steps 01–02 and 04–07 shipped (06 covers the bench and scenario); bench runs on both pinned machines owed** (see Status). Driven by an external game's request 0003: a hero with fast combos and crowd
 > sweeps, and soldiers in close individual combat, need weapon shapes that hit what they pass through
 > between two ticks, once per swing, in a stable order.
 

@@ -134,9 +134,8 @@ The per-file catalogue (one entry per calibration scene and per-OS twin, with me
 
 ## Gotchas
 
-- **"Budget" is overloaded.** `L1112`/`L1115` (mesh-vertex-count / voxel-cell-count "style budgets")
-  are an unrelated `ludion-scene` validation-time warning — nothing to do with the `budgets/`
-  directory, the `Budget` TOML shape, or `L4004`–`L4006` (`ludion devdocs diagnostics` covers those
+- **"Budget" is overloaded.** `L1115` (the voxel-cell-count "style budget") is an unrelated
+  `ludion-scene` validation-time warning — nothing to do with the `budgets/` directory, the `Budget` TOML shape, or `L4004`–`L4006` (`ludion devdocs diagnostics` covers those
   two). Grepping "budget" in the codebase surfaces both; do not conflate a content-style budget with a
   profile budget.
 - The `stress-spatial-*.json`/`stress-baseline-*.json`/`stress-j1-*.json` files sit in the same

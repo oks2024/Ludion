@@ -194,8 +194,8 @@ pub use map::{
 };
 pub use mesh::{
     AlphaMode, DEFAULT_ALPHA_CUTOFF, DEGENERATE_VECTOR_LENGTH_SQUARED, JointRest, MAX_MESH_LODS,
-    MESH_FORMAT_VERSION, MESH_JOINT_LIMIT, MESH_VERTEX_BUDGET, MeshDocument, MeshJoint, MeshLodRef,
-    MeshSkin, MeshSurfaces, MeshTextures, SKIN_WEIGHT_SUM_TOLERANCE, TextureRef, TextureWrap,
+    MESH_FORMAT_VERSION, MESH_JOINT_LIMIT, MeshDocument, MeshJoint, MeshLodRef, MeshSkin,
+    MeshSurfaces, MeshTextures, SKIN_WEIGHT_SUM_TOLERANCE, TextureRef, TextureWrap,
     check_lod_level, read_mesh_alpha_mode, read_mesh_joints, rest_model_matrices,
 };
 pub use mesh_edit::{
@@ -858,13 +858,6 @@ pub fn check_mesh(source: &str) -> Result<MeshDocument, Vec<Diagnostic>> {
     }
 }
 
-/// The non-fatal style vertex-budget warning (`L1112`) for `doc`, above [`MESH_VERTEX_BUDGET`]
-/// vertices. `None` when under budget. This never fails [`check_mesh`] — callers that want to
-/// surface it (e.g. `ludion check-scene`) print it separately and still exit success.
-pub fn mesh_budget_warning(doc: &MeshDocument) -> Option<Diagnostic> {
-    mesh::budget_warning(doc)
-}
-
 /// Writes `doc` in canonical form (ryu shortest-round-trip floats, stable field order, LF
 /// endings). Byte-idempotent: `emit_mesh(parse_mesh(emit_mesh(d)).unwrap())` reproduces the same
 /// text (property-tested).
@@ -892,7 +885,6 @@ pub fn mesh_budget_warning(doc: &MeshDocument) -> Option<Diagnostic> {
 /// let mesh = ludion_scene::check_mesh(source).expect("the mesh is valid");
 /// assert_eq!(mesh.vertex_count(), 3);
 /// assert_eq!(mesh.triangle_count(), 1);
-/// assert!(ludion_scene::mesh_budget_warning(&mesh).is_none());
 /// assert_eq!(ludion_scene::emit_mesh(&mesh), source); // canonical emit is a fixed point
 /// ```
 pub fn emit_mesh(doc: &MeshDocument) -> String {

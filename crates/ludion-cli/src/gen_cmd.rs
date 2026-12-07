@@ -920,8 +920,7 @@ pub fn run_accept(
     let registry = crate::check_scene::builtin_registry();
     match ludion_gen::accept::accept(run_dir, index, out, &registry, allow_lossy) {
         Ok(accepted) => {
-            // The importer's own diagnostics, `L1112` among them: a warning about density, never a
-            // reason the accept did not happen.
+            // The importer's own diagnostics: warnings, never a reason the accept did not happen.
             for warning in accepted.mesh.iter().flat_map(|mesh| &mesh.warnings) {
                 reporter.print(warning);
             }

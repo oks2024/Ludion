@@ -422,7 +422,7 @@ pub use scene_check::{
     scene_surface_diagnostics,
 };
 pub use screen_effect::scene_screen_effect_diagnostics;
-pub use sculpt_mesh::{SculptStats, read_sculpt_sources, sculpt_budget_warning};
+pub use sculpt_mesh::{SculptStats, read_sculpt_sources};
 pub use secondary_view::scene_render_view_diagnostics;
 pub use sequences::{SequenceEvents, SequencePreview};
 pub use settings::{

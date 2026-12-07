@@ -71,9 +71,8 @@ pub struct AcceptedMesh {
     pub meshes: Vec<AcceptedMeshDocument>,
     /// Every texture written beside them.
     pub textures: Vec<PathBuf>,
-    /// The importer's own non-fatal diagnostics, plus one [`code::MESH_VERTEX_BUDGET_EXCEEDED`] per
-    /// document over the style budget — the signal that the graph's decimation target is too high,
-    /// which is where density is set.
+    /// The importer's own non-fatal diagnostics. Density is reported per document in
+    /// [`AcceptedMeshDocument`]; the graph's decimation target is where it is set.
     pub warnings: Vec<Diagnostic>,
 }
 
@@ -302,12 +301,11 @@ fn accept_mesh(
 
     let prefab_yaml = ludion_scene::emit_prefab(&import.prefab, registry);
     let mut documents = Vec::with_capacity(import.meshes.len());
-    let mut warnings = readdress_lossy(import.warnings.clone(), allow_lossy);
+    let warnings = readdress_lossy(import.warnings.clone(), allow_lossy);
     for mesh in &import.meshes {
         // Re-reading the emitted text is what proves the spliced provenance block and the
         // document's texture references coexist in a form the loader will take.
         let doc = ludion_scene::check_mesh(&ludion_scene::emit_mesh(&mesh.doc))?;
-        warnings.extend(ludion_scene::mesh_budget_warning(&doc));
         documents.push(AcceptedMeshDocument {
             path: out_dir.join(&mesh.rel_path),
             vertices: doc.vertex_count(),

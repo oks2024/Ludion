@@ -23,8 +23,7 @@ sculpt-craft`; the mesher internals are `ludion devdocs ludion-sculpt`.
    ```
    ludion check-scene sculpts/model.sculpt.yaml
    ```
-   Prints the `L1112` vertex-budget warning if the meshed result crosses it, then the mesher's own
-   `L1158`/`L1159` warnings, then the closing `OK (…)` summary — part/bone counts, the lattice
+   Prints the mesher's own `L1158`/`L1159` warnings, then the closing `OK (…)` summary — part/bone counts, the lattice
    extent, triangles before and after decimation, vertex count, and how long meshing took. One
    optional view (sculpt-only; prints before the `OK (…)` line and never changes the validation
    outcome):
@@ -70,9 +69,6 @@ terminal persona edit the same bytes.
   thicken the part deliberately — not both blindly.
 - **`MSYS_NO_PATHCONV=1`** is needed before `--set`/`--sweep` in Git Bash, which otherwise rewrites
   the pointer's leading `/` as a Windows path.
-- **`L1112`'s triangle budget is on the *meshed* count.** Lowering `triangles` is the direct fix; a
-  document over budget on purpose is `budget_exempt: true`, the same call a voxel model's `L1115`
-  asks for.
 - **A `sharp` box still reads slightly rounded** — `sharp: true` fixes shading at a crease, not the
   exact silhouette (`ludion docs sculpt-format` Gotchas); don't chase a crisper edge by raising
   `resolution` alone.

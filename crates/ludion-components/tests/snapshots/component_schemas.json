@@ -6476,7 +6476,7 @@
   "Mesh": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Mesh",
-    "description": "A low-poly mesh with a flat color: a built-in primitive or an asset mesh. Faceted shading is the\nHD-2D look.",
+    "description": "A rendered mesh: a built-in primitive or an asset mesh, tinted by `color`.",
     "type": "object",
     "properties": {
       "shape": {
@@ -6839,7 +6839,7 @@
     },
     "$defs": {
       "Mesh": {
-        "description": "A low-poly mesh with a flat color: a built-in primitive or an asset mesh. Faceted shading is the\nHD-2D look.",
+        "description": "A rendered mesh: a built-in primitive or an asset mesh, tinted by `color`.",
         "type": "object",
         "properties": {
           "shape": {

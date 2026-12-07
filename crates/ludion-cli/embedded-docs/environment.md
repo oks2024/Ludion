@@ -184,7 +184,7 @@ table above.
   hysteresis is the game's job — the engine only guarantees the dither is deterministic once you write
   the numbers.
 - **Sprites, billboards, and world-space text stay flat-ambient**, untouched by IBL — mixing stylized
-  flats with lit, reflective meshes is the intended HD-2D look, not a gap.
+  flats with lit, reflective meshes is intended, not a gap.
 
 ## Next
 

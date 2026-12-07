@@ -2308,7 +2308,7 @@ mod check_docs_tests {
                 .iter()
                 .map(|(name, _)| {
                     ludion_core::diagnostics::Diagnostic::new(
-                        ludion_core::codes::code::MESH_VERTEX_BUDGET_EXCEEDED,
+                        ludion_core::codes::code::DOC_SET_OVER_CAPACITY,
                         format!("weapon `{name}` is over its authoring budget"),
                     )
                     .with_path(format!("weapon/{name}/damage"))
@@ -2326,7 +2326,7 @@ mod check_docs_tests {
             .unwrap_or_else(|d| panic!("{d}"));
         let warnings = engine.doc_validation_warnings();
         assert_eq!(warnings.len(), 1, "{warnings:?}");
-        assert_eq!(warnings[0].code.as_str(), "L1112");
+        assert_eq!(warnings[0].code.as_str(), "L1146");
         assert_eq!(
             warnings[0].path.as_deref(),
             Some("weapon/weapons/crossbow.yaml/damage")

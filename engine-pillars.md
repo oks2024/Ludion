@@ -1,6 +1,6 @@
 # LLM-First Game Engine — Project Pillars
 
-> A 3D engine written in Rust, designed so that an agentic AI (Claude Code) can do **everything**, through an interface optimized for it **first** — and humans (level designers, game designers) are first-class users of the very same core. HD-2D/stylized content on a modern renderer at native resolution.
+> A 3D engine written in Rust, designed so that an agentic AI (Claude Code) can do **everything**, through an interface optimized for it **first** — and humans (level designers, game designers) are first-class users of the very same core.
 
 ---
 

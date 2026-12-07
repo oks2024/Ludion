@@ -22,9 +22,9 @@ a candidate carrying a feature with no mapping (a camera, say): strict refuses i
 `L1202` and the flag's warning says what was left out. `--out` names a
 **directory** instead of a file: it must be absent or already empty, else `L1172`. The import writes
 `model.prefab.yaml` + `meshes/*.mesh.yaml` + `textures/<content-hash>.png` exactly as `ludion import` would,
-and the importer's own diagnostics pass through unchanged — `L1112` (over the vertex budget) among
-them, whose meaning here is "lower the generation graph's `Decimate` target," never
-`budget_exempt: true`: density is fixed in the graph, never on the Ludion side.
+and the importer's own diagnostics pass through unchanged. Each written mesh reports its vertex and
+triangle counts; density is fixed in the generation graph's `Decimate` target, never on the Ludion
+side.
 
 Provenance has one shape and **two carriers**: a `kind: origin` sidecar named
 `<asset>.png.origin.yaml` beside an accepted image (a PNG has no text place for it, and a `tEXt`

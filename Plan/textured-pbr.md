@@ -1,6 +1,7 @@
 # Plan: Textured PBR — glTF texture-map import fidelity
 
-> Status: **settled direction, TRIGGER FIRED 2026-09-17 — authored 2026-07-23 (grill-me session).**
+> Status: **shipped — Waves 1–4 mechanized-complete 2026-09-18 (Lore revs 752–754), human look passed
+> 2026-09-21; macOS goldens owed** (see Status below). Trigger fired 2026-09-17; authored 2026-07-23 (grill-me session).
 > The firing asset is a ComfyUI-generated GLB with baked texture maps (`Plan/comfy-generation.md`,
 > decision 4); this arc runs first, as written, and that plan's Wave 2 depends on it. This is
 > the plan of record for the last unshipped feature of the PBR arc. It was **not scheduled** until
@@ -10,17 +11,18 @@
 > exit gate is real content rather than a synthetic fixture. Direction settled in
 > `Plan/roadmap-voxel-mesh-pbr.md` (the textured-PBR trigger) and refined here.
 
-## What already shipped (so this plan is small)
+## What had shipped when this plan was authored (so it was small)
 
-The PBR arc is almost entirely delivered. `crates/ludion-renderer/src/shaders/mesh.wgsl` is already
+At authoring time (2026-07-23) the PBR arc was almost entirely delivered. `crates/ludion-renderer/src/shaders/mesh.wgsl` was already
 full **Cook-Torrance GGX/Smith/Schlick** with per-vertex + per-instance scalar material
 (roughness/metallic/emissive), **IBL split-sum** (`@group(3)` env), **sun shadows** (`@group(2)`
 PCF), and **emissive through the bloom pipeline**. Phase 11 (scalar PBR) closed and was
 human-validated; shadow mapping (`Plan/shadow-mapping.md`, 2026-07-17) and IBL
 (`Plan/environment-ibl.md`, 2026-07-22) each left the textured-PBR bundle and shipped as their own
-arcs. **The one feature still behind the trigger is texture maps.** Every glTF texture reference is
-a structured `L1202` today; `--allow-lossy` re-encodes the PNG bytes into the import bundle but
-**nothing samples them**, and no UVs are sampled anywhere on the mesh path.
+arcs. **The one feature still behind the trigger was texture maps.** Every glTF texture reference was
+a structured `L1202`; `--allow-lossy` re-encoded the PNG bytes into the import bundle but
+**nothing sampled them**, and no UVs were sampled anywhere on the mesh path. (Waves 1–4 below
+shipped all of it.)
 
 ## The sharpened trigger
 

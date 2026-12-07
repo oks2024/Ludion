@@ -572,20 +572,16 @@ fn append_to_first_unknown_component(diagnostic: &mut Diagnostic, sentence: &str
         .any(|related| append_to_first_unknown_component(related, sentence))
 }
 
-/// Validates a mesh asset document. `L1112` (the vertex-count style budget) is registered as a
-/// warning in the code table, so it renders `warning[L1112]` and never turns success into failure.
+/// Validates a mesh asset document.
 ///
-/// `--bounds` prints the document's own model-space box (and a skinned mesh's joint tree) between
-/// the warning and the closing summary, exactly where a sculpt's per-part block goes; with `--json`
+/// `--bounds` prints the document's own model-space box (and a skinned mesh's joint tree) before
+/// the closing summary, exactly where a sculpt's per-part block goes; with `--json`
 /// the box and joints join the summary object.
 fn run_mesh(mut reporter: Reporter, source: &str, views: &SculptViews) -> ExitCode {
     let mesh = match ludion_scene::check_mesh(source) {
         Ok(mesh) => mesh,
         Err(diagnostics) => return reporter.fail(diagnostics),
     };
-    if let Some(warning) = ludion_scene::mesh_budget_warning(&mesh) {
-        reporter.warn(warning);
-    }
     let path = reporter.path;
     let fields = if views.bounds {
         mesh_bounds_json(&mesh)
@@ -609,8 +605,7 @@ fn run_mesh(mut reporter: Reporter, source: &str, views: &SculptViews) -> ExitCo
 }
 
 /// Validates a voxel model document. `L1115` (the cell-count style budget) and `L1129` (stray
-/// components) are the mesh path's `L1112` mechanism exactly (see [`run_mesh`]): table-registered
-/// warnings that report and never turn success into failure.
+/// components) are table-registered warnings that report and never turn success into failure.
 fn run_voxel(mut reporter: Reporter, source: &str, views: &VoxelViews) -> ExitCode {
     let voxel = match ludion_scene::check_voxel(source) {
         Ok(voxel) => voxel,
@@ -701,8 +696,7 @@ fn run_voxel(mut reporter: Reporter, source: &str, views: &VoxelViews) -> ExitCo
 }
 
 /// Validates a sculpt document (`kind: sculpt`, an implicit-surface model — `Plan/mesh-modeling.md`
-/// decision 9): prints the vertex-budget warning (`L1112`, `ludion_engine::sculpt_budget_warning`,
-/// the [`run_voxel`] precedent), meshes it and prints the mesher's own `L1158`/`L1159` warnings, then
+/// decision 9): meshes it and prints the mesher's own `L1158`/`L1159` warnings, then
 /// the `--bounds` authoring view, then the closing `OK (…)` summary.
 fn run_sculpt(mut reporter: Reporter, source: &str, views: &SculptViews) -> ExitCode {
     let path = reporter.path;
@@ -730,9 +724,6 @@ fn run_sculpt(mut reporter: Reporter, source: &str, views: &SculptViews) -> Exit
         Ok(mesh) => mesh,
         Err(diagnostic) => return reporter.fail(vec![diagnostic]),
     };
-    if let Some(warning) = ludion_engine::sculpt_budget_warning(&doc, &mesh.stats) {
-        reporter.warn(warning);
-    }
     for warning in ludion_sculpt::unresolved_parts(&doc, &sources, &mesh) {
         reporter.warn(warning);
     }

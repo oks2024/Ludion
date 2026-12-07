@@ -168,7 +168,7 @@ source as PNG, so the script asserts every `bpy.data.images` entry is PNG before
   camera and lights (`scene-lit.yaml` beside the import, hand-authored, outside the derived files).
 - **A scene camera with 180° yaw needs a positive pitch to look down** (`rotation: [8, 180, 0]`).
 - **Budget:** each 16 × 10 ellipsoid costs ~288 triangles and 7 short strand tubes ~800; overlapping
-  primitives keep their hidden interior faces. `L1112` warns at 10 000 vertices, not triangles.
+  primitives keep their hidden interior faces.
 
 ## Next
 

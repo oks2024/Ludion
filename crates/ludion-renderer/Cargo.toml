@@ -5,8 +5,8 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
-description = "The HD-2D rendering pipeline (faceted meshes, lit sprites, bloom, ACES tonemap) for the Ludion game engine, built on wgpu."
-keywords = ["ludion", "wgpu", "hd-2d", "rendering"]
+description = "The rendering pipeline (PBR meshes, lit sprites, bloom, ACES tonemap) for the Ludion game engine, built on wgpu."
+keywords = ["ludion", "wgpu", "rendering", "game-engine"]
 categories = ["rendering", "game-engines"]
 
 [dependencies]
