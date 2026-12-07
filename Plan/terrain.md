@@ -186,3 +186,5 @@ D6b: layer maps reach the ground: albedo sRGB, the surface packed from normal, m
 D6c: the ground feeds the GI bake by layer mean colour inside the volume's box (meshes win shared cells; no terrain, same signature); a `hierarchy` decal holding the terrain paints it; far pipelines lazy, the shadow shader binds no far data.
 
 D6 review: far twins primed under the reload scope; terrain refusals latched per pointer and bake; a standing L1780 draws no ground; an unloaded Terrain reports L1851.
+
+D7: mesh view and blend twins primed under the reload scope; L1271 names terrain maps; a mid-session sync re-keys the drawn terrain's cooked maps.

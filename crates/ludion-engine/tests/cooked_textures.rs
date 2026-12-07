@@ -544,3 +544,33 @@ fn needs_gpu_a_partial_terrain_cook_falls_back_per_array() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A map cooked after the first frame reaches the drawn terrain on an `asset.reload` of a store
+/// file, with no scene load.
+#[test]
+fn needs_gpu_a_mid_session_terrain_cook_takes_effect() {
+    let Some(target) = target_or_skip("a_mid_session_terrain_cook_takes_effect") else {
+        return;
+    };
+    let (dir, second) = cooked_terrain("mid", target);
+    std::fs::remove_file(second).unwrap();
+    let mut engine = terrain_engine(&dir);
+    let maps = terrain_maps(&mut engine);
+    assert!(
+        matches!(maps[1].albedo, Some(MapImage::Source(_))),
+        "{:?}",
+        maps[1].albedo
+    );
+
+    cook_map(&dir, "ground/maps/b.png", target, ColorSpace::Srgb, None);
+    engine
+        .execute(Command::AssetReload(AssetReloadParams {
+            path: Some(".ludion/cooked/store-file.ktx2".to_string()),
+        }))
+        .expect("reloads");
+    let maps = terrain_maps(&mut engine);
+    for map in [&maps[0].albedo, &maps[1].albedo] {
+        assert!(matches!(map, Some(MapImage::Cooked(_))), "{map:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

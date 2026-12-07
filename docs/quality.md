@@ -167,10 +167,11 @@ ssao_samples = 4
 
 ## Textures: source or cooked
 
-`--textures <source|cooked>` picks where imported mesh maps come from: `source` decodes the PNGs,
-`cooked` reads the BC7/ASTC copies `ludion sync` wrote under `.ludion/cooked/`. A map with no cooked
-copy loads from its PNG, with one `L1271` warning per load. A `ludion sync` during a session takes
-effect with no restart. Pixels only — never the sim or its hash.
+`--textures <source|cooked>` picks where mesh and terrain layer maps come from: `source` decodes the
+PNGs, `cooked` reads the BC7/ASTC copies `ludion sync` wrote under `.ludion/cooked/`. A map with no
+cooked copy loads from its PNG, with one `L1271` warning per load for meshes and per bake for a
+terrain. A `ludion sync` during a session takes effect with no restart. Pixels only — never the sim
+or its hash.
 
 | Host | Textures |
 |---|---|

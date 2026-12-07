@@ -40,7 +40,8 @@
 //! always read their PNG: sync cooks only what mesh and terrain documents name.
 //!
 //! A terrain's layer maps are read privately into its one converted draw, never as mesh-map entries;
-//! a reload of any of them, or a cook setting change, drops that draw.
+//! a reload of any of them, a cook setting change, or a held cook fallback that now reads, drops
+//! that draw.
 //!
 //! After a world rebuild the first cached extract (or `render.bounds`) keeps only what the new world
 //! names ([`AssetCache::retain_referenced`]), re-hashes the files the kept entries were built from and
@@ -494,7 +495,8 @@ impl AssetCache {
     /// Re-tests every held cook fallback against the store: a map whose cooked file now reads, or
     /// fails for a different reason, is dropped with the meshes built from it, so the next prefetch
     /// or extract rebuilds it. A map still missing for the same reason keeps its held PNG with no
-    /// re-decode. Returns whether anything was dropped.
+    /// re-decode. The converted terrain is dropped whole when any of its fallbacks moved. Returns
+    /// whether anything was dropped.
     pub(crate) fn retry_cook_misses(&mut self) -> bool {
         let Some(cook) = self.cook.clone() else {
             return false;
@@ -512,9 +514,18 @@ impl AssetCache {
                 }
             }
         }
-        let any = !moved.is_empty();
+        let mut any = !moved.is_empty();
         for key in moved {
             self.drop_dependents(&key);
+        }
+        let terrain_moved = self.terrain.as_ref().is_some_and(|(_, asset)| {
+            asset.cook_misses.iter().any(|(hash, role, held)| {
+                !matches!(cook.read(*hash, *role, None), Err(miss) if miss == *held)
+            })
+        });
+        if terrain_moved {
+            self.drop_terrain();
+            any = true;
         }
         any
     }
@@ -1798,6 +1809,59 @@ mod tests {
         cache.set_cook(lookup(&dir, Some(CookTarget::Desktop)));
         assert!(cache.resolve_key(root, "a.png").is_none());
         assert!(!Arc::ptr_eq(&second, &draw(&mut cache)));
+    }
+
+    #[test]
+    fn a_terrain_cook_fallback_retries_once_the_store_file_appears() {
+        let dir =
+            std::env::temp_dir().join(format!("ludion-cache-terrain-retry-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("art")).unwrap();
+        std::fs::write(
+            dir.join("ludion.toml"),
+            "name = \"fixture\"\ndefault_scene = \"scenes/main.yaml\"\n\n[cook]\nroots = [\"art\"]\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("art/a.png"), png8(10)).unwrap();
+        let mut terrain = loaded_terrain("retry", 1);
+        terrain.document = ludion_terrain::parse(
+            "format: 1\nkind: terrain\nsize:\n  - 9\n  - 9\nspacing: 1.0\nlayers:\n  \
+             - name: grass\n    material:\n      base_color_texture:\n        path: a.png\n",
+        )
+        .unwrap();
+        let read = |file: &str| Err(format!("no file `{file}`"));
+        let baked = ludion_terrain::cache::bake_cached(&terrain.document, &read, &dir.join("bake"))
+            .unwrap();
+        terrain.weights = baked.weights;
+        terrain.key = baked.key;
+        terrain.path = dir.join("art/ground.terrain.yaml");
+        let mut cache = AssetCache::new();
+        cache.set_cook(lookup(&dir, Some(CookTarget::Desktop)));
+        let draw = |cache: &mut AssetCache| {
+            cache
+                .terrain_draw(&terrain, "art/ground.terrain.yaml")
+                .unwrap()
+        };
+
+        let first = draw(&mut cache);
+        let albedo = &first.draw.layer_maps()[0].albedo;
+        assert!(matches!(albedo, Some(MapImage::Source(_))), "{albedo:?}");
+        assert!(!cache.retry_cook_misses(), "no new file, no move");
+        assert!(Arc::ptr_eq(&first, &draw(&mut cache)));
+
+        store_cooked(
+            &dir,
+            "art/a.png",
+            CookTarget::Desktop,
+            ColorSpace::Srgb,
+            None,
+        );
+        assert!(cache.retry_cook_misses());
+        let second = draw(&mut cache);
+        assert!(!Arc::ptr_eq(&first, &second));
+        let albedo = &second.draw.layer_maps()[0].albedo;
+        assert!(matches!(albedo, Some(MapImage::Cooked(_))), "{albedo:?}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Encodes a 1×1 RGBA PNG to disk for cache tests.

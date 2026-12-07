@@ -1166,6 +1166,9 @@ impl Renderer {
         if let Some(far) = &rebuilt.terrain_far {
             far.prime(device);
         }
+        if let Some(twins) = &rebuilt.cascade_view {
+            twins.prime(device);
+        }
         if let Some(error) = pollster::block_on(scope.pop()) {
             return Err(pipeline_incompatible(id.file_name(), error));
         }

@@ -8402,6 +8402,43 @@ fn needs_gpu_sun_cascade_view_tints_by_cascade() {
     assert!(recorder.scene_mesh_pipeline(plain, false, false) == world);
 }
 
+#[test]
+fn needs_gpu_a_reload_that_breaks_a_mesh_view_twin_is_refused() {
+    let Some(mut renderer) = sun_renderer("a_reload_that_breaks_a_mesh_view_twin", 512, 3) else {
+        return;
+    };
+    let (w, h) = (128u32, 128u32);
+    let size = FrameSize::native(w, h);
+    let mut scene = post_scene((w, h), POST_DEPTHS[0], 4.0, true);
+    scene.debug_view = Some(crate::DebugView::SunCascades);
+    let before = renderer.render(&scene, size).expect("view frame");
+
+    // naga accepts a `const`; only a pipeline that sets the name as a constant then fails to build.
+    let mut refused = |path: &str, source: &str, name: &str| {
+        let broken = source.replace(
+            &format!("override {name}: bool"),
+            &format!("const {name}: bool"),
+        );
+        assert_ne!(source, broken);
+        let error = renderer
+            .reload_shader(path, broken)
+            .expect_err("the twins cannot be built");
+        assert_eq!(error.code.as_str(), "L2009", "{error:?}");
+        renderer.render(&scene, size).expect("view frame")
+    };
+    let after = refused(
+        "snippets/mesh_shading.wgsl",
+        include_str!("../shaders/snippets/mesh_shading.wgsl"),
+        "SUN_CASCADE_VIEW",
+    );
+    assert_eq!(before.rgba, after.rgba);
+    refused(
+        "mesh.wgsl",
+        include_str!("../shaders/mesh.wgsl"),
+        "BLEND_UNLIT",
+    );
+}
+
 /// A camera 1.5 m up, pitched down, over a floor; the sun travels away from it. With `wall`, a
 /// 20 m wall floats at 45 m, above the camera's top ray, so it casts a shadow but is never in the frame
 /// (a visible bright wall would shift the whole frame through bloom).

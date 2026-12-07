@@ -1706,11 +1706,11 @@ pub mod code {
     /// junction, or holds a link; the sync refuses rather than read it as empty and sweep the store.
     pub const COOK_ROOT_INVALID: DiagnosticCode = DiagnosticCode::new("L1324");
     /// `L1325` — a mesh or terrain recipe under a `[cook] roots` directory references a map outside
-    /// that root; the map is not cooked. A mesh map then loads from its PNG; terrain maps are cooked
-    /// but not yet read from the store at runtime. A warning, one per sync.
+    /// that root; the map is not cooked. The map then loads from its PNG. A warning, one per sync.
     pub const COOK_MAP_LEAVES_ROOT: DiagnosticCode = DiagnosticCode::new("L1325");
-    /// `L1271` — a scene load under `textures: cooked` read some mesh maps from their PNG sources
-    /// because the cooked file was missing, corrupt or unusable on this GPU; one warning per load.
+    /// `L1271` — a load under `textures: cooked` read some mesh or terrain layer maps from their PNGs:
+    /// the cooked file was missing, corrupt or unusable on this GPU (a terrain's albedo or surface
+    /// array falls back whole). One warning per load for meshes, one per bake for the terrain.
     pub const TEXTURE_NOT_COOKED: DiagnosticCode = DiagnosticCode::new("L1271");
     /// `L1272` — a `SpotLight` cannot form a cone: its `direction` is zero-length or non-finite, an
     /// angle is non-finite or outside `[0, 90)`, or `inner_angle` exceeds `outer_angle`. Raised by
@@ -9300,9 +9300,8 @@ directory.",
         explanation: "\
 A `*.mesh.yaml` or `*.terrain.yaml` under a `[cook] roots` directory names a texture map by an
 absolute path, by `../` out of the root, or through a dot segment below the root. `ludion sync` does
-not cook that map; a mesh map keeps loading from its PNG, while terrain maps are cooked but not yet
-read from the store at runtime. The run still succeeds; one warning lists the first documents and
-references. A reference from one root into another counts as leaving.
+not cook that map, which keeps loading from its PNG. The run still succeeds; one warning lists the
+first documents and references. A reference from one root into another counts as leaving.
 A terrain layer's surface map is not packed if any of its maps leaves the root, while its albedo
 still cooks.
 
@@ -9312,13 +9311,15 @@ a root of its own.",
     CodeEntry {
         code: code::TEXTURE_NOT_COOKED,
         severity: Severity::Warning,
-        title: "mesh maps loaded from their PNG sources under `textures: cooked`",
+        title: "texture maps loaded from their PNG sources under `textures: cooked`",
         explanation: "\
-Under `textures: cooked` the engine loads each imported mesh map from its block-compressed KTX2 file
-in `.ludion/cooked/<target>/`, and some maps could not be: the file is missing (the map was never
-synced, or its PNG changed since), the file is corrupt or does not match its slot, or this GPU offers
-neither BC7 nor ASTC. Those maps load from their PNG sources instead, so the scene renders the same
-but loads slower and uses more video memory. One warning names every such map, up to eight.
+Under `textures: cooked` the engine loads each imported mesh map and terrain layer map from its
+block-compressed KTX2 file in `.ludion/cooked/<target>/`, and some maps could not be: the file is
+missing (the map was never synced, or its PNG changed since), the file is corrupt or does not match
+its slot, or this GPU offers neither BC7 nor ASTC. Those maps load from their PNG sources instead, so
+the scene renders the same but loads slower and uses more video memory. A terrain's albedo or surface
+array falls back whole when any of its maps does. One warning names every such map, up to eight: one
+per load for meshes, one per bake for the terrain.
 
 Fix: run `ludion sync` to cook the missing maps. For a corrupt file, delete it from
 `.ludion/cooked/<target>/` first, because sync reuses any file present under a key. On a GPU without

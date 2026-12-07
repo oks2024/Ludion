@@ -25,8 +25,9 @@
 //! maps under one `[cook] roots` directory, uncapped, the albedo by its PNG's hash and the surface by
 //! [`surface_hash`] of its PNGs' hashes. One array holds one encoding, so any map of an array that
 //! is not read cooked sends the whole array to its PNGs; the cooked copies sync should have written
-//! are one `L1271`. A missing or undecodable file, and a map set the renderer refuses (`L1850`), are
-//! refusals: the ground draws its flat layers.
+//! are one `L1271`, and a store change re-tests those fallbacks
+//! (`AssetCache::retry_cook_misses`). A missing or undecodable file, and a map set the renderer
+//! refuses (`L1850`), are refusals: the ground draws its flat layers.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -57,6 +58,8 @@ pub(crate) struct TerrainAsset {
     pub(crate) draw: TerrainDraw,
     /// What the renderer refused and the draw went without.
     pub(crate) refusals: Vec<Diagnostic>,
+    /// The store reads the draw fell back from, re-tested by `retry_cook_misses`.
+    pub(crate) cook_misses: HeldMisses,
 }
 
 /// Converts `loaded`, the document named `source`, reading its layer maps (cooked through `cook`).
@@ -102,13 +105,14 @@ pub(crate) fn build(
     }
 
     let mut files = SourceFiles::new();
+    let mut cook_misses = HeldMisses::new();
     let mapped = loaded
         .document
         .layers
         .iter()
         .any(|layer| layer.material.textures().iter().any(|(_, t)| t.is_some()));
     if layered && mapped {
-        match layer_map_images(loaded, source, cook, &mut files) {
+        match layer_map_images(loaded, source, cook, &mut files, &mut cook_misses) {
             Ok((images, misses)) => {
                 if !misses.is_empty() {
                     let target = cook.and_then(CookLookup::target);
@@ -155,7 +159,12 @@ pub(crate) fn build(
         }
     }
 
-    Ok((TerrainAsset { draw, refusals }, files))
+    let asset = TerrainAsset {
+        draw,
+        refusals,
+        cook_misses,
+    };
+    Ok((asset, files))
 }
 
 /// The ground layer a layer material draws as; the colour's alpha is ignored.
@@ -218,6 +227,9 @@ type LayerImages = Vec<(Option<MapImage>, Option<MapImage>)>;
 /// Cooked copies sync should have written and the load did not use, each with its label.
 type CookMisses = Vec<(String, CookMiss)>;
 
+/// The same copies as what `CookLookup::read` was asked: source hash, role and why it missed.
+pub(crate) type HeldMisses = Vec<(u64, CookRole, CookMiss)>;
+
 /// Reads `texture`'s PNG from the recipe's directory `dir`, appending it to `files`.
 fn read_png<'a>(
     dir: &Path,
@@ -236,12 +248,13 @@ fn read_png<'a>(
     })
 }
 
-/// Loads every layer's maps, appending each file read to `files`.
+/// Loads every layer's maps, appending each file read to `files` and each store miss to `held`.
 fn layer_map_images(
     loaded: &LoadedTerrain,
     source: &str,
     cook: Option<&CookLookup>,
     files: &mut SourceFiles,
+    held: &mut HeldMisses,
 ) -> Result<(LayerImages, CookMisses), Vec<Diagnostic>> {
     let dir = loaded.path.parent().unwrap_or_else(|| Path::new(""));
     let mut faults = Vec::new();
@@ -274,7 +287,7 @@ fn layer_map_images(
                 covered.then_some((png.bytes.hash, label))
             })
         });
-        cooked_array(cook, ColorSpace::Srgb, wanted, &mut misses)
+        cooked_array(cook, ColorSpace::Srgb, wanted, &mut misses, held)
     });
     let cooked_surface = cook.and_then(|cook| {
         let wanted = layers.iter().enumerate().map(|(index, layer)| {
@@ -289,7 +302,7 @@ fn layer_map_images(
                 covered.then(|| (surface_hash(normal, mr, occlusion), label))
             })
         });
-        cooked_array(cook, ColorSpace::Linear, wanted, &mut misses)
+        cooked_array(cook, ColorSpace::Linear, wanted, &mut misses, held)
     });
 
     let albedo = cooked_albedo.unwrap_or_else(|| {
@@ -333,6 +346,7 @@ fn cooked_array(
     space: ColorSpace,
     wanted: impl Iterator<Item = Option<Option<(u64, String)>>>,
     misses: &mut CookMisses,
+    held: &mut HeldMisses,
 ) -> Option<Vec<Option<MapImage>>> {
     let role = CookRole {
         space,
@@ -349,6 +363,7 @@ fn cooked_array(
                 Ok(cooked) => Some(MapImage::Cooked(cooked)),
                 Err(miss) => {
                     whole = false;
+                    held.push((hash, role, miss.clone()));
                     misses.push((label, miss));
                     None
                 }

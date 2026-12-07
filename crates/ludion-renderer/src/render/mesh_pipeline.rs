@@ -127,8 +127,8 @@ impl SceneTwins {
 /// The mesh shader's lazily built twins: the `sun_cascades` debug view's scene pipelines,
 /// `SUN_CASCADE_VIEW` true, and the `irradiance` view's, `IRRADIANCE_VIEW` true, each for world draws
 /// and for the gun's, and the blended meshes' ([`BlendTwins`]).
-/// Built on first use, so a game that never opens a view or blends neither compiles them nor pays
-/// for them in any fragment. A shader reload builds a fresh, empty set.
+/// Built on first use, so boot compiles none of them and no fragment pays for them. A shader reload
+/// builds a fresh set and primes it, so a broken twin refuses the reload.
 pub(super) struct CascadeViewTwins {
     pub(super) blend: BlendTwins,
     label: &'static str,
@@ -154,6 +154,13 @@ impl CascadeViewTwins {
             built: std::sync::OnceLock::new(),
             irradiance: std::sync::OnceLock::new(),
         }
+    }
+
+    /// Builds every twin now, so a reload's error scope covers them.
+    pub(super) fn prime(&self, device: &wgpu::Device) {
+        self.get(device, MeshVariant::PLAIN, false, false);
+        self.get_irradiance(device, MeshVariant::PLAIN, false, false);
+        self.blend.prime(device);
     }
 
     pub(super) fn get(
@@ -197,10 +204,10 @@ impl CascadeViewTwins {
 
 /// The blended meshes' pipelines (`Mesh.blend`): the colour pass into the one HDR target, and the
 /// transparent layer's twins into `Rg16Float` or `Rgba16Float`, each for both modes and every
-/// [`MeshVariant`]. Built on the first blended frame, so a game that never blends neither compiles
-/// them nor pays for them; the unlit set (`Mesh.lit: false`, `BLEND_UNLIT`) is a second set built on
-/// the first unlit blend, so a frame with only lit blends compiles nothing more. A shader reload builds
-/// a fresh, empty set.
+/// [`MeshVariant`]. Built on first use, so boot compiles none of them; the unlit set
+/// (`Mesh.lit: false`, `BLEND_UNLIT`) is a second set built on the first unlit blend, so a frame with
+/// only lit blends compiles nothing more. A shader reload builds a fresh set and primes it, so a
+/// broken twin refuses the reload.
 pub(super) struct BlendTwins {
     label: &'static str,
     shader: wgpu::ShaderModule,
@@ -236,6 +243,16 @@ impl BlendTwins {
             nearest: [std::sync::OnceLock::new(), std::sync::OnceLock::new()],
             prepass: std::sync::OnceLock::new(),
         }
+    }
+
+    /// Builds all four sets and the pre-pass now, so a reload's error scope covers them.
+    fn prime(&self, device: &wgpu::Device) {
+        for lit in [true, false] {
+            for nearest in [false, true] {
+                self.pipelines(device, lit, nearest);
+            }
+        }
+        self.prepass(device, MeshVariant::PLAIN);
     }
 
     fn pipelines(&self, device: &wgpu::Device, lit: bool, nearest: bool) -> &BlendPipelines {
