@@ -101,6 +101,24 @@ impl Diagnostics {
         self.latched.entry(code).or_default().insert(key)
     }
 
+    /// Forgets every key under `code` that starts with `prefix` and is not in `standing`, so a
+    /// fault that has healed reports again the next time it occurs.
+    pub(crate) fn rearm(&mut self, code: DiagnosticCode, prefix: &str, standing: &[String]) {
+        let Some(keys) = self.latched.get(&code) else {
+            return;
+        };
+        let healed: Vec<String> = keys
+            .as_inner()
+            .iter()
+            .filter(|key| key.starts_with(prefix) && !standing.contains(key))
+            .cloned()
+            .collect();
+        let keys = self.latched.entry(code).or_default();
+        for key in &healed {
+            keys.remove(key);
+        }
+    }
+
     /// The diagnostics reported since the last boundary drain.
     #[cfg(test)]
     pub(crate) fn pending(&self) -> &[Diagnostic] {

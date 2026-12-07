@@ -45,8 +45,9 @@
 //!    the byte `R`, then the length-prefixed resource name, then the digest as `u64` little-endian.
 //!    An absent resource, or one whose digest is `None` (its identity state), writes nothing, so a
 //!    world without one hashes as it always did and the domain tag stays `v2`. The engine registers
-//!    `projectiles`, `game_clock` (a held or scaled clock) and `checkpoints` (a store holding a
-//!    slot), in that order.
+//!    `projectiles`, `game_clock` (a held or scaled clock), `checkpoints` (a store holding a
+//!    slot) and `terrain` (the content key of the terrain body, digested from the physics world),
+//!    in that order.
 //!
 //! The value being encoded is the one a component's `Serialize` describes — the same value
 //! `serde_json::to_value` would have built. The private `canonical` submodule holds the encoder that

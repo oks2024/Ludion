@@ -11,7 +11,7 @@ use ludion_core::time::{FrameIndex, TickRate};
 use ludion_ecs::{Parent, Phase, Schedule, World};
 use ludion_physics::{
     CharacterMotor, CollisionLayers, MIRROR, PhysicsSettings, PhysicsSpace, PhysicsWorld, STEP,
-    SurfaceId, SurfaceTable, WRITE, WireBody,
+    ShapeRejection, SurfaceId, SurfaceTable, Terrain, WRITE, WireBody,
 };
 use ludion_renderer::DebugSegment;
 use ludion_scene::{ScenePhysics, ScenePhysicsSpace};
@@ -20,6 +20,7 @@ use ludion_spatial::{Body, Collider, Joint};
 use serde_json::Value;
 
 use crate::components::{Name, Transform};
+use crate::diagnostics::Diagnostics;
 use crate::hierarchy::TransformHierarchy;
 
 /// The most segments the `colliders` debug category draws in one frame; bodies are drawn in the
@@ -210,6 +211,7 @@ pub(crate) fn bare_driver(
     sequences: bool,
 ) -> SimDriver {
     world.insert_resource(crate::collider_mesh::library(project_root.to_path_buf()));
+    world.insert_resource(crate::terrain::library(project_root.to_path_buf()));
     world.insert_resource(crate::path_follow::PathLibrary::new(
         project_root.to_path_buf(),
     ));
@@ -280,16 +282,28 @@ pub(crate) fn describe_entries() -> [Value; 3] {
 /// with no [`PhysicsWorld`] resource, which is every world until a collider is first claimed.
 ///
 /// The latch key is the entity's [`offender_key`](crate::diagnostics::offender_key), stable across
-/// respawns; the message names the entity by its [`Name`] when it has one, else by its id, so it
-/// reads the way a level designer would recognize the offender.
+/// respawns — for `L1780`, [`terrain_fault_key`], re-armed once the fault heals; the message names
+/// the entity by its [`Name`] when it has one, else by its id, so it reads the way a level designer
+/// would recognize the offender.
 pub(crate) fn report_rejections(world: &mut World) {
     let Some(physics) = world.resource_mut::<PhysicsWorld>() else {
         return;
     };
     let rejections = physics.take_rejections();
+    rearm_terrain_faults(world, &rejections);
     for rejection in rejections {
         let named = entity_label(world, rejection.entity);
-        let message = if rejection.code == code::CHARACTER_MOTOR_WITH_COLLIDER {
+        let message = if rejection.code == code::TERRAIN_ENTITY
+            || rejection.code == code::TERRAIN_DUPLICATE
+        {
+            format!("{named}: {}", rejection.reason)
+        } else if rejection.code == code::TERRAIN_UNAVAILABLE {
+            format!(
+                "{named}: {}; it gets no body until its Terrain or the terrain document changes \
+                 (picked up at the next load or restore)",
+                rejection.reason
+            )
+        } else if rejection.code == code::CHARACTER_MOTOR_WITH_COLLIDER {
             format!(
                 "{named}: {}; the motor's capsule is kept and the Collider ignored until the \
                  Collider is removed",
@@ -328,8 +342,47 @@ pub(crate) fn report_rejections(world: &mut World) {
             Diagnostic::new(rejection.code, message),
             Diagnostic::with_related,
         );
-        let key = crate::diagnostics::offender_key(world, rejection.entity);
+        let key = if rejection.code == code::TERRAIN_ENTITY {
+            terrain_fault_key(world, rejection.entity, &rejection.reason)
+        } else {
+            crate::diagnostics::offender_key(world, rejection.entity)
+        };
         crate::diagnostics::report_full(world, key, diagnostic);
+    }
+}
+
+/// One latch key per `L1780` cause, so a second fault on a terrain is not hidden by the first.
+fn terrain_fault_key(world: &World, entity: EntityId, reason: &str) -> String {
+    format!(
+        "{}!{reason}",
+        crate::diagnostics::offender_key(world, entity)
+    )
+}
+
+/// While the terrain has its body, a fault that this tick did not repeat has healed.
+fn rearm_terrain_faults(world: &mut World, rejections: &[ShapeRejection]) {
+    let latched = world
+        .resource::<Diagnostics>()
+        .is_some_and(|d| d.reported(code::TERRAIN_ENTITY).next().is_some());
+    let built = latched
+        && world
+            .resource::<PhysicsWorld>()
+            .is_some_and(|physics| physics.terrain_digest().is_some());
+    if !built {
+        return;
+    }
+    // The one the write pass builds: the lowest id.
+    let Some(terrain) = world.query_ids::<(&Terrain,)>().map(|(id, _)| id).min() else {
+        return;
+    };
+    let standing: Vec<String> = rejections
+        .iter()
+        .filter(|r| r.code == code::TERRAIN_ENTITY)
+        .map(|r| terrain_fault_key(world, r.entity, &r.reason))
+        .collect();
+    let prefix = terrain_fault_key(world, terrain, "");
+    if let Some(diagnostics) = world.resource_mut::<Diagnostics>() {
+        diagnostics.rearm(code::TERRAIN_ENTITY, &prefix, &standing);
     }
 }
 
@@ -699,10 +752,10 @@ fn missing_body_offender(world: &World, joint: &Joint) -> Option<(&'static str, 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Diagnostics;
     use ludion_core::codes::code;
     use ludion_core::time::{FrameIndex, TickRate};
     use ludion_ecs::SystemCtx;
+    use ludion_physics::{TerrainGrid, TerrainGrids};
     use ludion_spatial::{Body, Collider, JointKind, RigidBody, Shape};
 
     #[test]
@@ -854,6 +907,100 @@ mod tests {
             message.contains("bad-crate"),
             "the message must name the entity: {message}"
         );
+    }
+
+    /// A world holding one flat terrain, with its schedule.
+    fn terrain_world() -> (World, Schedule, EntityId) {
+        let mut world = World::new();
+        world.insert_resource(Diagnostics::default());
+        world.insert_resource(TerrainGrids::new(Box::new(|_| {
+            Ok(TerrainGrid {
+                size: [2, 2],
+                spacing: 4.0,
+                heights: vec![0.0; 4],
+                hash: 1,
+                cells: None,
+            })
+        })));
+        let entity = world.spawn();
+        world.insert(entity, Transform::default()).unwrap();
+        let terrain = Terrain {
+            source: "flat.terrain.yaml".to_string(),
+            edge_walls: false,
+        };
+        world.insert(entity, terrain).unwrap();
+        let mut schedule = Schedule::new();
+        ludion_physics::install::<Transform, TransformHierarchy>(&mut schedule, PhysicsSpace::Free);
+        (world, schedule, entity)
+    }
+
+    /// Three ticks with the terrain rotated by `yaw`; the messages reported on the way.
+    fn turned(
+        world: &mut World,
+        schedule: &mut Schedule,
+        entity: EntityId,
+        yaw: f32,
+    ) -> Vec<String> {
+        world
+            .get_mut::<Transform>(entity)
+            .unwrap()
+            .unwrap()
+            .rotation = [0.0, yaw, 0.0];
+        for frame in 0..3 {
+            schedule.run(
+                world,
+                &SystemCtx::new(FrameIndex::new(frame), TickRate::DEFAULT),
+            );
+            report_rejections(world);
+        }
+        let built = world.resource::<PhysicsWorld>().unwrap().terrain_digest();
+        assert_eq!(built.is_some(), yaw == 0.0);
+        let reported = world.resource_mut::<Diagnostics>().unwrap().take();
+        reported
+            .into_iter()
+            .inspect(|d| assert_eq!(d.code, code::TERRAIN_ENTITY))
+            .map(|d| d.message)
+            .collect()
+    }
+
+    #[test]
+    fn a_rotation_is_reported_each_time_it_removes_the_terrain() {
+        let (mut world, mut schedule, entity) = terrain_world();
+        for round in 0..2 {
+            let faults = turned(&mut world, &mut schedule, entity, 30.0);
+            assert_eq!(faults.len(), 1, "round {round}: {faults:?}");
+            assert!(faults[0].contains("identity rotation"), "{faults:?}");
+            assert!(turned(&mut world, &mut schedule, entity, 0.0).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_rotation_is_reported_beside_a_standing_stray_collider() {
+        let (mut world, mut schedule, entity) = terrain_world();
+        let stray = Collider {
+            shape: Shape::Sphere { radius: 1.0 },
+            body: Body::new_static(),
+            layer: None,
+            sensor: false,
+        };
+        world.insert(entity, stray).unwrap();
+        let faults = turned(&mut world, &mut schedule, entity, 0.0);
+        assert_eq!(faults.len(), 1, "{faults:?}");
+        assert!(faults[0].contains("Collider is dropped"), "{faults:?}");
+
+        let faults = turned(&mut world, &mut schedule, entity, 30.0);
+        assert_eq!(faults.len(), 1, "{faults:?}");
+        assert!(faults[0].contains("identity rotation"), "{faults:?}");
+
+        // The collider fault still stands, so the repair repeats nothing.
+        assert!(turned(&mut world, &mut schedule, entity, 0.0).is_empty());
+
+        // Healed, then back: a new occurrence.
+        let removed = world.get::<Collider>(entity).unwrap().unwrap().clone();
+        world.remove::<Collider>(entity).unwrap();
+        assert!(turned(&mut world, &mut schedule, entity, 0.0).is_empty());
+        world.insert(entity, removed).unwrap();
+        assert_eq!(turned(&mut world, &mut schedule, entity, 0.0).len(), 1);
     }
 
     fn physics_with_layers(layers: Vec<ludion_scene::SceneLayer>) -> ScenePhysics {

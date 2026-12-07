@@ -1,6 +1,6 @@
 # Plan: Terrain — one height grid for drawing, collision, navigation and surface tags
 
-> Status: **planned (2026-12-06); T0 measured 2026-12-07 (T2b triggered, T2c not needed); T1 built 2026-12-07 (crate, bake, cache, `ludion terrain check`); the rest not built.** Design settled with the owner on 2026-12-06.
+> Status: **planned (2026-12-06); T0 measured 2026-12-07 (T2b triggered, T2c not needed); T1 built 2026-12-07 (crate, bake, cache, `ludion terrain check`); T2a built (the `Terrain` component); the rest not built.** Design settled with the owner on 2026-12-06.
 > Driven by an external game's request 0004. Sibling plans: `Plan/scatter.md` (grass, trees, rocks on
 > the ground) and `Plan/water.md` (the water surface). Current-code facts were read from the tree on
 > that date; re-grep the file pointers before editing.
@@ -175,3 +175,7 @@ Terrain does not cast spot/point shadows; trigger: a game needs a lamp occluded 
 
 - owed: terrain extract (raises L1850 with a pointer, cooked-map lookup, GI input), after T2.
 - The far ring receives sun shadows only; far casters wait for a low sun showing unshadowed ring hills in the T5 look.
+
+**T2a built.** The `Terrain { source, edge_walls }` component: one static height-field body per scene from the baked grid, four edge walls (on by default), per-cell surfaces from the strongest layer (decision 8), the engine's baking loader, the `terrain` world-hash digest (the document's content key; absent without a terrain) and codes `L1779`–`L1781` at run time and in `check-scene`.
+
+- **Follow-up — the physics blob carries the heightfield** (~4 MB raw per 1025² grid, base64 in the snapshot). Stripping it costs a `PHYSICS_BLOB_VERSION` bump and a re-record of every committed replay.

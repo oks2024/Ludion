@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use common::*;
 use ludion_terrain::cache::{self, bake_cached};
-use ludion_terrain::{HeightGrid, bake};
+use ludion_terrain::{HeightGrid, bake, bake_far, bake_layers};
 
 fn scratch(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("ludion-terrain-{name}-{}", std::process::id()));
@@ -47,23 +47,21 @@ fn a_second_call_returns_an_equal_grid_without_baking() {
         .file_name()
         .into_string()
         .unwrap();
-    assert_eq!(name, format!("{:016x}.heights", first.key));
-    // Replace the stored grid with another valid one: a hit returns it, so no bake ran.
+    assert_eq!(name, format!("{:016x}.bake", first.key));
+    // Replace the stored bake with another valid one: a hit returns it, so no bake ran.
     let entry = store.join(&name);
-    let marked = HeightGrid::from_bytes(&std::fs::read(&entry).unwrap()).unwrap();
     let other = bake_cached(
         &doc(&text.replace("high: 4.0", "high: 9.0")),
         &counted,
         &store,
     )
-    .unwrap()
-    .grid;
-    assert_ne!(other, marked);
-    std::fs::write(&entry, other.to_bytes()).unwrap();
+    .unwrap();
+    assert_ne!(other.grid, first.grid);
+    std::fs::copy(store.join(format!("{:016x}.bake", other.key)), &entry).unwrap();
     let second = bake_cached(&document, &counted, &store).unwrap();
     assert!(second.hit);
     assert_eq!(second.key, first.key);
-    assert_eq!(second.grid, other);
+    assert_eq!(second.grid, other.grid);
     assert_eq!(reads.get(), 3, "the files are read once per call");
     let _ = std::fs::remove_dir_all(&store);
 }
@@ -113,16 +111,20 @@ fn a_cache_file_of_another_size_or_with_a_nan_is_rebaked() {
     let store = scratch("unusable");
     let document = doc(&text);
     let good = bake_cached(&document, &reader(&files), &store).unwrap();
-    let entry = store.join(format!("{:016x}.heights", good.key));
+    let entry = store.join(format!("{:016x}.bake", good.key));
     let bytes = std::fs::read(&entry).unwrap();
-    let smaller = bake(&doc(&text.replace("- 33", "- 17")), &reader(&files)).unwrap();
+    let smaller =
+        bake_cached(&doc(&text.replace("- 33", "- 17")), &reader(&files), &store).unwrap();
+    let smaller = std::fs::read(store.join(format!("{:016x}.bake", smaller.key))).unwrap();
+    // The heights section starts after the bundle's magic and its length.
+    let heights = 4 + 8;
+    let last = heights + good.grid.to_bytes().len() - 4;
     let mut nan = bytes.clone();
-    let last = nan.len() - 4;
-    nan[last..].copy_from_slice(&f32::NAN.to_le_bytes());
-    // Bytes 16..20 of the header are the spacing.
+    nan[last..last + 4].copy_from_slice(&f32::NAN.to_le_bytes());
+    // Bytes 16..20 of the grid's header are the spacing.
     let mut spaced = bytes.clone();
-    spaced[16..20].copy_from_slice(&2.0f32.to_le_bytes());
-    for bad in [smaller.to_bytes(), nan, spaced] {
+    spaced[heights + 16..heights + 20].copy_from_slice(&2.0f32.to_le_bytes());
+    for bad in [smaller, nan, spaced] {
         std::fs::write(&entry, bad).unwrap();
         let again = bake_cached(&document, &reader(&files), &store).unwrap();
         assert!(!again.hit);
@@ -146,4 +148,51 @@ fn bytes_round_trip_and_bad_bytes_are_refused() {
     version[4] = 9;
     assert!(HeightGrid::from_bytes(&version).is_none());
     assert_eq!(cache::DIR, ".ludion/terrain");
+}
+
+#[test]
+fn a_hit_returns_the_weights_and_far_grid_and_a_corrupt_bundle_rebakes() {
+    let files = fixtures();
+    let store = scratch("layered");
+    let document = doc(&layered(33));
+    let first = bake_cached(&document, &reader(&files), &store).unwrap();
+    assert!(!first.hit);
+    assert_eq!(
+        first.weights,
+        bake_layers(&document, &first.grid, &reader(&files)).unwrap()
+    );
+    assert_eq!(first.far, bake_far(&document, &reader(&files)).unwrap());
+    assert!(first.far.is_some());
+    let second = bake_cached(&document, &reader(&files), &store).unwrap();
+    assert!(second.hit);
+    assert_eq!(second.weights, first.weights);
+    assert_eq!(second.far, first.far);
+
+    let entry = store.join(format!("{:016x}.bake", first.key));
+    let bytes = std::fs::read(&entry).unwrap();
+    let mut padded = bytes.clone();
+    padded.push(0);
+    let mut magic = bytes.clone();
+    magic[0] = b'X';
+    for bad in [bytes[..bytes.len() - 1].to_vec(), padded, magic] {
+        std::fs::write(&entry, bad).unwrap();
+        let again = bake_cached(&document, &reader(&files), &store).unwrap();
+        assert!(!again.hit);
+        assert_eq!(again.far, first.far);
+        assert_eq!(std::fs::read(&entry).unwrap(), bytes);
+    }
+    let _ = std::fs::remove_dir_all(&store);
+}
+
+#[test]
+fn a_layer_weight_file_is_part_of_the_key() {
+    let mut files = fixtures();
+    let store = scratch("weight-key");
+    let document = doc(&layered(17));
+    let first = bake_cached(&document, &reader(&files), &store).unwrap();
+    files.insert("paint.png".into(), gray8(5, |_, _| 7));
+    let second = bake_cached(&document, &reader(&files), &store).unwrap();
+    assert!(!second.hit);
+    assert_ne!(second.key, first.key);
+    let _ = std::fs::remove_dir_all(&store);
 }

@@ -1529,6 +1529,9 @@ impl EngineBuilder {
             crate::game_clock::digest,
         )?;
         registry.register_resource_digest::<crate::Checkpoints>("checkpoints", |c| c.digest)?;
+        registry.register_resource_digest::<ludion_physics::PhysicsWorld>("terrain", |p| {
+            p.terrain_digest()
+        })?;
         for register in self.registrations {
             register(&mut registry)?;
         }

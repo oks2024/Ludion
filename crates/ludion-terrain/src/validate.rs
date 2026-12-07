@@ -9,6 +9,7 @@ use crate::document::{
     MAX_TOTAL_PATH_POINTS, MAX_TOTAL_PATH_SAMPLES, MIN_SPACING_METRES, Mask, NoiseStep,
     ScatterLayer, TerrainDocument,
 };
+use crate::far::far_size;
 use ludion_core::codes::code;
 use ludion_core::diagnostics::{Diagnostic, DiagnosticCode};
 use ludion_core::math::sqrt;
@@ -203,6 +204,23 @@ impl Checker<'_> {
                     "/far/spacing",
                     "make the far ring at least as coarse as the terrain",
                 );
+            }
+            if [far.width, far.spacing]
+                .iter()
+                .all(|v| v.is_finite() && *v > 0.0)
+            {
+                let side = far_size(doc, far).into_iter().max().unwrap_or(0);
+                if side > MAX_POINTS_PER_SIDE {
+                    self.push(
+                        code::TERRAIN_LIMIT,
+                        format!(
+                            "the far ring needs {side} points per side; at most \
+                             {MAX_POINTS_PER_SIDE} are supported"
+                        ),
+                        "/far/width",
+                        "narrow far.width or coarsen far.spacing",
+                    );
+                }
             }
         }
     }

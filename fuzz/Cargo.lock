@@ -839,6 +839,7 @@ dependencies = [
  "ludion-slots",
  "ludion-spatial",
  "ludion-sprite",
+ "ludion-terrain",
  "schemars",
  "serde",
  "serde_json",
@@ -1072,6 +1073,29 @@ dependencies = [
  "ludion-assets",
  "ludion-core",
  "ludion-scene",
+]
+
+[[package]]
+name = "ludion-terrain"
+version = "0.1.0"
+dependencies = [
+ "ludion-core",
+ "ludion-scene",
+ "ludion-texgen",
+ "schemars",
+ "serde",
+ "serde_json",
+ "xxhash-rust",
+]
+
+[[package]]
+name = "ludion-texgen"
+version = "0.1.0"
+dependencies = [
+ "ludion-core",
+ "ludion-scene",
+ "png",
+ "serde_json",
 ]
 
 [[package]]

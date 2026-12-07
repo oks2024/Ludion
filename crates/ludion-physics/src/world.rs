@@ -39,7 +39,9 @@ use crate::motor::{LaneReport, MoveReport};
 use crate::queries::QueryFilter;
 use crate::sensors::SensorEvent;
 use crate::surface_tag::{CellSurfaces, SurfaceId, SurfaceTable};
+use crate::systems::place_cells;
 use crate::systems::{CollisionLayers, DEFAULT_SLEEP_AFTER_TICKS, PhysicsSettings};
+use crate::terrain::{TerrainGrid, edge_walls};
 
 /// Gravity applied to every rigid body when nothing else is asked for: one standard gravity down
 /// the world's `y` axis.
@@ -225,22 +227,39 @@ pub(crate) struct BodyEntry {
     /// derived straight into bincode (see its doc for why).
     #[serde(with = "source_as_json")]
     pub(crate) source: Collider,
-    /// The [`TriangleMesh::hash`] a `mesh` body was built from, `None` for every other shape. A
-    /// restore compares it against the freshly installed library, so an edited mesh document is
-    /// rebuilt into its body while an unchanged one is left alone.
+    /// The mesh or terrain content hash the body was built from ([`TriangleMesh::hash`],
+    /// [`TerrainGrid::hash`]), `None` for every other shape. A restore compares it against the
+    /// freshly installed library, so an edited document is rebuilt into its body while an unchanged
+    /// one is left alone.
     pub(crate) mesh_hash: Option<u64>,
 }
 
-/// What the write system resolved for one collider's mesh: `Ok(None)` for a shape that is not a
-/// `mesh`, `Ok(Some(_))` for a mesh that loaded, and the loader's diagnostic for one that did not.
-pub(crate) type MeshInput = Result<Option<Arc<TriangleMesh>>, Diagnostic>;
+/// The loaded document a shape is built from, for the shapes that name one.
+#[derive(Clone, Debug)]
+pub(crate) enum ShapeAsset {
+    Mesh(Arc<TriangleMesh>),
+    Terrain(Arc<TerrainGrid>),
+}
 
-/// The content hash of a resolved mesh, `None` when there is none.
+impl ShapeAsset {
+    pub(crate) fn hash(&self) -> u64 {
+        match self {
+            ShapeAsset::Mesh(mesh) => mesh.hash,
+            ShapeAsset::Terrain(grid) => grid.hash,
+        }
+    }
+}
+
+/// What the write system resolved for one collider's document: `Ok(None)` for a shape that names
+/// none, `Ok(Some(_))` for one that loaded, and the loader's diagnostic for one that did not.
+pub(crate) type MeshInput = Result<Option<ShapeAsset>, Diagnostic>;
+
+/// The content hash of a resolved document, `None` when there is none.
 pub(crate) fn mesh_hash_of(mesh: &MeshInput) -> Option<u64> {
     mesh.as_ref()
         .ok()
         .and_then(Option::as_ref)
-        .map(|mesh| mesh.hash)
+        .map(ShapeAsset::hash)
 }
 
 /// (De)serializes a [`BodyEntry::source`] `Collider` or a [`JointEntry`](crate::joints::JointEntry)
@@ -505,9 +524,10 @@ pub struct PhysicsWorld {
     /// resolved to ids (same order). Refilled by the write and by `sync_mesh_surfaces`; never hashed.
     mesh_surfaces: Vec<(EntityId, Arc<TriangleMesh>)>,
     mesh_ids: Vec<(EntityId, Vec<Option<SurfaceId>>)>,
-    /// Each heightfield's authored `SurfaceTag.cells` (entity-sorted), and per entity the local
-    /// names resolved to ids with the runs expanded to one local index per cell.
-    surface_cells: Vec<(EntityId, CellSurfaces)>,
+    /// Each heightfield's per-cell surfaces (entity-sorted): its authored `SurfaceTag.cells`, or the
+    /// terrain's own. And per entity the local names resolved to ids with the runs expanded to one
+    /// local index per cell.
+    surface_cells: Vec<(EntityId, Arc<CellSurfaces>)>,
     cell_ids: Vec<(EntityId, Vec<Option<SurfaceId>>, Vec<u16>)>,
     pub(crate) plane: Option<Plane>,
     tick_rate: TickRate,
@@ -814,18 +834,27 @@ impl PhysicsWorld {
             .collect();
         let mut gone = Vec::new();
         for row in 0..self.table.len() {
-            let (entity, handle, body) = {
+            let (entity, body) = {
                 let entry = &self.table[row];
-                (entry.entity, entry.collider, entry.body)
+                (entry.entity, entry.body)
             };
             match self.groups_for(&self.table[row].source) {
                 Ok(groups) => {
                     let target = groups.unwrap_or_else(InteractionGroups::all);
-                    let Some(collider) = self.rapier.colliders.get_mut(handle) else {
+                    let Some(attached) = self.rapier.bodies.get(body) else {
                         continue;
                     };
-                    if collider.collision_groups() != target {
-                        collider.set_collision_groups(target);
+                    let mut moved = false;
+                    for handle in attached.colliders().to_vec() {
+                        let Some(collider) = self.rapier.colliders.get_mut(handle) else {
+                            continue;
+                        };
+                        if collider.collision_groups() != target {
+                            collider.set_collision_groups(target);
+                            moved = true;
+                        }
+                    }
+                    if moved {
                         self.rapier.wake_up(body, true);
                         self.wake_touching(entity);
                     }
@@ -988,15 +1017,16 @@ impl PhysicsWorld {
     }
 
     /// Queues a [`ShapeRejection`] for a fault found before any shape is built (a character motor
-    /// refused by the write pass), for the same once-per-`(code, entity)` reporting as `create`'s.
+    /// refused by the write pass), for the same once-per-`(code, entity)` reporting as `create`'s —
+    /// once per cause for `L1780`, whose causes can stand together.
     pub(crate) fn queue_rejection(&mut self, rejection: ShapeRejection) {
         // The write pass repeats a standing fault every tick; a host that never drains the queue
-        // must not see it grow.
-        if self
-            .pending_rejections
-            .iter()
-            .any(|p| p.entity == rejection.entity && p.code == rejection.code)
-        {
+        // must not see it grow. The reason tells causes apart only where it is a fixed string.
+        if self.pending_rejections.iter().any(|p| {
+            p.entity == rejection.entity
+                && p.code == rejection.code
+                && (p.code != code::TERRAIN_ENTITY || p.reason == rejection.reason)
+        }) {
             return;
         }
         self.pending_rejections.push(rejection);
@@ -1797,7 +1827,25 @@ impl PhysicsWorld {
                 Some((a, b, pair.total_impulse_magnitude(), pair))
             })
             .collect();
-        current.sort_unstable_by_key(|&(a, b, ..)| (a, b));
+        current.sort_unstable_by_key(|&(a, b, _, pair)| {
+            let handles = (pair.collider1, pair.collider2);
+            (a, b, handles.0.into_raw_parts(), handles.1.into_raw_parts())
+        });
+        // A terrain body has several colliders, so one entity pair can arrive more than once.
+        current.dedup_by(|later, kept| {
+            let same = (later.0, later.1) == (kept.0, kept.1);
+            if same {
+                kept.2 += later.2;
+                // Only a pair not yet touching reads the representative's manifolds.
+                if self.touching.binary_search(&(kept.0, kept.1)).is_err()
+                    && !engaged(kept.3)
+                    && engaged(later.3)
+                {
+                    kept.3 = later.3;
+                }
+            }
+            same
+        });
         let started = |pair: &ContactPair, a: EntityId, b: EntityId, impulse: f32| {
             let (Some(co1), Some(co2)) = (
                 self.rapier.colliders.get(pair.collider1),
@@ -1997,6 +2045,7 @@ impl PhysicsWorld {
             return;
         }
         let is_mesh = matches!(collider.shape, Shape::Mesh { .. });
+        let is_terrain = matches!(collider.shape, Shape::Terrain { .. });
         if matches!(collider.body, Body::Rigid(_)) {
             let kind = match collider.shape {
                 Shape::Mesh { .. } => Some("a mesh collider"),
@@ -2057,8 +2106,20 @@ impl PhysicsWorld {
                 return;
             }
         };
-        let mesh_ref = match &mesh {
-            Ok(mesh) => mesh.as_deref(),
+        let asset = match &mesh {
+            Ok(asset) => asset.as_ref(),
+            Err(cause) if is_terrain => {
+                let unavailable = code::TERRAIN_UNAVAILABLE;
+                let (reason, related) = match &collider.shape {
+                    Shape::Terrain { source, .. } if cause.code != unavailable => (
+                        format!("the terrain `{source}` failed to load"),
+                        vec![cause.clone()],
+                    ),
+                    _ => (cause.message.clone(), cause.related.clone()),
+                };
+                self.reject(entity, collider, mesh_hash, unavailable, reason, related);
+                return;
+            }
             Err(cause) if is_mesh => {
                 let unavailable = code::COLLIDER_MESH_UNAVAILABLE;
                 let (reason, related) = match &collider.shape {
@@ -2073,7 +2134,7 @@ impl PhysicsWorld {
             }
             Err(_) => None,
         };
-        let shape = match shape_builder(&collider.shape, self.plane, mesh_ref) {
+        let shape = match shape_builder(&collider.shape, self.plane, asset) {
             Ok(shape) => shape,
             Err((code, reason)) => {
                 self.reject(entity, collider, mesh_hash, code, reason, Vec::new());
@@ -2098,6 +2159,16 @@ impl PhysicsWorld {
             BodyKind::Rigid => RigidBodyBuilder::dynamic(),
         }
         .pose(pose);
+        // The walls share the heightfield's owner, groups and material.
+        let walls = match (&collider.shape, asset) {
+            (
+                Shape::Terrain {
+                    edge_walls: true, ..
+                },
+                Some(ShapeAsset::Terrain(grid)),
+            ) => Some(edge_walls(grid)),
+            _ => None,
+        };
         let mut collider_builder = shape;
         if let Some(tunables) = tunables {
             body = body
@@ -2123,6 +2194,17 @@ impl PhysicsWorld {
         }
         let (body_handle, collider_handle) = self.rapier.insert(body, collider_builder);
         self.fresh_colliders.push(collider_handle);
+        for wall in walls.into_iter().flatten() {
+            let wall = wall
+                .user_data(entity_bits(entity))
+                .collision_groups(groups.unwrap_or_else(InteractionGroups::all))
+                .friction(material.friction)
+                .restitution(material.restitution)
+                .friction_combine_rule(rapier_rule(material.friction_combine))
+                .restitution_combine_rule(rapier_rule(material.restitution_combine));
+            let handle = self.rapier.insert_collider(wall, Some(body_handle));
+            self.fresh_colliders.push(handle);
+        }
         if let Some(tunables) = tunables {
             let sleep_after_ticks = tunables.sleep_after_ticks.unwrap_or(self.sleep_after_ticks);
             let activation = self.rapier.bodies[body_handle].activation_mut();
@@ -2883,7 +2965,7 @@ impl PhysicsWorld {
         tags: &[(EntityId, String)],
         parts: &[(EntityId, Vec<(u32, String)>)],
         overlays: &[(EntityId, String, i32)],
-        cells: &[(EntityId, CellSurfaces)],
+        cells: &[(EntityId, Arc<CellSurfaces>)],
         meshes: &[(EntityId, Arc<TriangleMesh>)],
     ) {
         if self.surfaces_reported
@@ -2906,6 +2988,13 @@ impl PhysicsWorld {
     /// Replaces the tagged-mesh side table after a restore, so a hit answers before the first write.
     pub(crate) fn set_mesh_surfaces(&mut self, meshes: &[(EntityId, Arc<TriangleMesh>)]) {
         self.mesh_surfaces = meshes.to_vec();
+        self.resolve_surface_ids(false);
+    }
+
+    /// Replaces the terrain's rows of the cell table after a restore, as
+    /// [`set_mesh_surfaces`](Self::set_mesh_surfaces) does for the meshes.
+    pub(crate) fn set_terrain_cells(&mut self, entity: EntityId, cells: Option<Arc<CellSurfaces>>) {
+        place_cells(&mut self.surface_cells, entity, cells);
         self.resolve_surface_ids(false);
     }
 
@@ -2949,10 +3038,10 @@ impl PhysicsWorld {
             })
             .collect();
         overlays.sort_unstable_by_key(|(entity, _, _)| *entity);
-        let mut cells: Vec<(EntityId, CellSurfaces)> = self
+        let mut cells: Vec<(EntityId, Arc<CellSurfaces>)> = self
             .entities()
             .filter_map(|entity| match world.get::<crate::SurfaceTag>(entity) {
-                Ok(Some(tag)) => tag.cells.clone().map(|cells| (entity, cells)),
+                Ok(Some(tag)) => tag.cells.clone().map(|cells| (entity, Arc::new(cells))),
                 _ => None,
             })
             .collect();
@@ -3052,7 +3141,11 @@ impl PhysicsWorld {
             for name in &cells.surfaces {
                 let id = self.surfaces.as_ref().and_then(|table| table.id(name));
                 if id.is_none() {
-                    rejections.push(self.undeclared_surface(*entity, "SurfaceTag cells", name));
+                    rejections.push(self.undeclared_surface(
+                        *entity,
+                        "SurfaceTag cells or Terrain layer",
+                        name,
+                    ));
                 }
                 resolved.push(id);
             }
@@ -3433,7 +3526,7 @@ fn off_plane_axis(plane: Plane) -> usize {
 /// no dependence on which axis happens to be larger. The plane an in-plane shape is laid out on is
 /// [`Plane::Xz`] when the world has none.
 ///
-/// `convex`, `heightfield`, `compound` and `mesh` are the only shapes that can fail: every other shape's
+/// `convex`, `heightfield`, `compound`, `mesh` and `terrain` are the only shapes that can fail: every other shape's
 /// fields are unconditionally buildable once they reach here (the `Collider` validator rejects a
 /// non-positive extent before this point for a scene-authored collider; game code that inserts one
 /// directly skips that check, same as it skips the hull, grid and part checks this function makes
@@ -3441,7 +3534,7 @@ fn off_plane_axis(plane: Plane) -> usize {
 pub(crate) fn shape_builder(
     shape: &Shape,
     plane: Option<Plane>,
-    mesh: Option<&TriangleMesh>,
+    asset: Option<&ShapeAsset>,
 ) -> Result<ColliderBuilder, (DiagnosticCode, String)> {
     match shape {
         Shape::Circle { radius } | Shape::Sphere { radius } => Ok(ColliderBuilder::ball(*radius)),
@@ -3487,12 +3580,12 @@ pub(crate) fn shape_builder(
             .map_err(|reason| (code::COLLIDER_HEIGHTFIELD_GRID, reason)),
         Shape::Compound { parts } => compound(parts),
         Shape::Mesh { path } => {
-            let mesh = mesh.ok_or_else(|| {
-                (
+            let Some(ShapeAsset::Mesh(mesh)) = asset else {
+                return Err((
                     code::COLLIDER_MESH_UNAVAILABLE,
                     format!("the mesh `{path}` was not resolved"),
-                )
-            })?;
+                ));
+            };
             let vertices = mesh.vertices.iter().copied().map(to_vector).collect();
             ColliderBuilder::trimesh_with_flags(
                 vertices,
@@ -3505,6 +3598,18 @@ pub(crate) fn shape_builder(
                     format!("the solver refused the mesh `{path}`: {error}"),
                 )
             })
+        }
+        Shape::Terrain { source, .. } => {
+            let unavailable = |why: String| (code::TERRAIN_UNAVAILABLE, why);
+            let Some(ShapeAsset::Terrain(grid)) = asset else {
+                return Err(unavailable(format!(
+                    "the terrain `{source}` was not resolved"
+                )));
+            };
+            let [size_x, size_z] = grid.size;
+            let [extent_x, extent_z] = grid.extent();
+            heightfield(size_z, size_x, &grid.heights, [extent_x, 1.0, extent_z])
+                .map_err(|reason| unavailable(format!("the terrain `{source}`: {reason}")))
         }
     }
 }
@@ -3576,6 +3681,7 @@ fn part_shape(shape: &Shape) -> Result<SharedShape, (DiagnosticCode, String)> {
         Shape::Heightfield { .. } => Err(not_a_part("heightfield")),
         Shape::Compound { .. } => Err(not_a_part("compound")),
         Shape::Mesh { .. } => Err(not_a_part("mesh")),
+        Shape::Terrain { .. } => Err(not_a_part("terrain")),
     }
 }
 
@@ -3688,7 +3794,7 @@ fn engaged(pair: &ContactPair) -> bool {
 }
 
 /// Lexicographic `total_cmp` of two triples.
-fn cmp_triple(a: &[f32; 3], b: &[f32; 3]) -> std::cmp::Ordering {
+pub(crate) fn cmp_triple(a: &[f32; 3], b: &[f32; 3]) -> std::cmp::Ordering {
     a[0].total_cmp(&b[0])
         .then(a[1].total_cmp(&b[1]))
         .then(a[2].total_cmp(&b[2]))

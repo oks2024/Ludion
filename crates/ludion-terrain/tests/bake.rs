@@ -408,7 +408,7 @@ fn the_grid_is_identical_at_any_thread_count() {
 
 /// `(cache::BAKE_VERSION, grid hash)`. Changing the bake maths means bumping the version and
 /// re-pinning the hash together; the run on the pinned M4 is owed.
-const CANARY: (u32, u64) = (2, 0x59ea_e770_18e6_aea5);
+const CANARY: (u32, u64) = (3, 0x59ea_e770_18e6_aea5);
 
 #[test]
 fn baked_heights_hash_is_the_cross_arch_canary() {

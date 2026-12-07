@@ -1840,6 +1840,7 @@ dependencies = [
  "ludion-slots",
  "ludion-spatial",
  "ludion-sprite",
+ "ludion-terrain",
  "ludion-testkit",
  "png",
  "proptest",

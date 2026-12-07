@@ -7,11 +7,11 @@
 use std::collections::BTreeMap;
 
 use crate::document::{
-    ClampStep, HeightStep, ImageStep, NoiseKind, NoiseStep, PadStep, PathMode, PathStep, RelaxStep,
-    SmoothStep, StampStep, TerrainDocument, TerrainPath,
+    ClampStep, HeightStep, ImageStep, Mask, NoiseKind, NoiseStep, PadStep, PathMode, PathStep,
+    RelaxStep, SmoothStep, StampStep, TerrainDocument, TerrainPath,
 };
 use crate::grid::HeightGrid;
-use crate::mask::{picture_at, smoothstep, weight};
+use crate::mask::{MASK_SALT, picture_at, smoothstep, weight};
 use crate::noise::{Fractal, step_seed};
 use crate::path::{PathGeom, Reference};
 use ludion_core::codes::code;
@@ -21,17 +21,54 @@ use ludion_core::par;
 use ludion_texgen::picture::{Picture, decode};
 
 /// Rows per parallel chunk; fixed so chunking never depends on the thread count.
-const ROWS_PER_CHUNK: usize = 16;
+pub(crate) const ROWS_PER_CHUNK: usize = 16;
 const RADIANS: f32 = 0.017_453_292;
 
-/// What a bake reads besides the grid: the paths and the decoded pictures.
+/// The decoded PNGs of a document, by path as written.
+pub(crate) type Pictures = BTreeMap<String, Picture>;
+
+/// Which square a grid covers: image pixels always stretch over the walkable one.
+#[derive(Clone, Copy)]
+pub(crate) enum Frame {
+    Walkable,
+    /// A grid reaching past the walkable square of `walk_extent` metres.
+    Far {
+        walk_extent: [f32; 2],
+    },
+}
+
+/// What an evaluation reads besides the grid: the paths and the decoded pictures.
 pub(crate) struct Env<'a> {
     pub doc: &'a TerrainDocument,
     paths: Vec<PathGeom>,
-    pics: BTreeMap<String, Picture>,
+    pics: &'a Pictures,
+    frame: Frame,
 }
 
-impl Env<'_> {
+impl<'a> Env<'a> {
+    /// An environment over a grid of `extent` metres at `spacing`; `reach` says how far each path
+    /// must be resolved.
+    pub fn new(
+        doc: &'a TerrainDocument,
+        pics: &'a Pictures,
+        reach: impl Fn(&TerrainPath) -> Option<f32>,
+        extent: [f32; 2],
+        spacing: f32,
+        frame: Frame,
+    ) -> Self {
+        let paths = doc
+            .paths
+            .iter()
+            .map(|path| PathGeom::new(path, reach(path), extent, spacing))
+            .collect();
+        Self {
+            doc,
+            paths,
+            pics,
+            frame,
+        }
+    }
+
     pub fn path(&self, name: &str) -> &PathGeom {
         let i = self
             .doc
@@ -45,11 +82,37 @@ impl Env<'_> {
     pub fn picture(&self, file: &str) -> &Picture {
         self.pics
             .get(file)
-            .expect("every height-affecting file was loaded")
+            .expect("every file this evaluation reads was loaded")
+    }
+
+    /// Where point `(ix, iz)` of `grid` falls in an image, `[0, 1]` across the walkable square.
+    pub fn uv(&self, grid: &HeightGrid, ix: usize, iz: usize) -> (f32, f32) {
+        match self.frame {
+            Frame::Walkable => {
+                let [sx, sz] = grid.size();
+                (ix as f32 / (sx - 1) as f32, iz as f32 / (sz - 1) as f32)
+            }
+            Frame::Far {
+                walk_extent: [ex, ez],
+            } => {
+                let [x, _, z] = grid.point(ix as u32, iz as u32);
+                ((x + ex / 2.0) / ex, (z + ez / 2.0) / ez)
+            }
+        }
+    }
+
+    /// A relax step's pass count: a coarser far grid runs fewer, to erode as far in metres.
+    fn relax_passes(&self, s: &RelaxStep, spacing: f32) -> u32 {
+        match self.frame {
+            Frame::Walkable => s.passes(),
+            Frame::Far { .. } => {
+                ((s.passes() as f32 * self.doc.spacing / spacing).round() as u32).max(1)
+            }
+        }
     }
 }
 
-/// A height-affecting file read into memory.
+/// A file the bake reads, in memory.
 pub(crate) struct Loaded {
     pub pointer: String,
     pub path: String,
@@ -62,16 +125,24 @@ fn file_error(pointer: &str, message: String, help: &str) -> Diagnostic {
         .with_help(help)
 }
 
-/// Reads every file that affects heights (an `image` step's file and any step mask's image), in
-/// document order.
+/// Whether the weights read the file at `pointer`: a layer's rule image or painted weight, never
+/// a material texture.
+fn layer_file(pointer: &str) -> bool {
+    pointer.starts_with("/layers/")
+        && (pointer.ends_with("/rule/image") || pointer.ends_with("/weight"))
+}
+
+/// Reads every file that affects heights (an `image` step's file and any step mask's image) and,
+/// `with_layers`, the files the layer weights read, in document order.
 pub(crate) fn load_files(
     doc: &TerrainDocument,
     read: &dyn Fn(&str) -> Result<Vec<u8>, String>,
+    with_layers: bool,
 ) -> Result<Vec<Loaded>, Vec<Diagnostic>> {
     let mut out = Vec::new();
     let mut errors = Vec::new();
     for file in doc.files() {
-        if !file.pointer.starts_with("/heights/") {
+        if !(file.pointer.starts_with("/heights/") || with_layers && layer_file(&file.pointer)) {
             continue;
         }
         match read(file.path) {
@@ -115,7 +186,7 @@ fn check_png(bytes: &[u8], height: bool) -> Result<(), String> {
     }
 }
 
-fn load_pictures(loaded: &[Loaded]) -> Result<BTreeMap<String, Picture>, Vec<Diagnostic>> {
+pub(crate) fn load_pictures(loaded: &[Loaded]) -> Result<Pictures, Vec<Diagnostic>> {
     let mut pics = BTreeMap::new();
     let mut errors = Vec::new();
     for file in loaded {
@@ -152,7 +223,7 @@ fn load_pictures(loaded: &[Loaded]) -> Result<BTreeMap<String, Picture>, Vec<Dia
 /// Bakes `doc`'s height steps. `read` returns the bytes of a content-root-relative file.
 ///
 /// # Errors
-/// Every [`validate`](crate::validate) diagnostic when the document is invalid, else one `L1778`
+/// Every [`validate`](fn@crate::validate) diagnostic when the document is invalid, else one `L1778`
 /// per file that cannot be read or is not the gray PNG its field needs, else `L1775` at the first
 /// height step whose result is not finite. An `Ok` grid holds finite heights only.
 pub fn bake(
@@ -163,26 +234,36 @@ pub fn bake(
     if !found.is_empty() {
         return Err(found);
     }
-    let loaded = load_files(doc, read)?;
-    bake_loaded(doc, &loaded)
+    let pics = load_pictures(&load_files(doc, read, false)?)?;
+    bake_walkable(doc, &pics)
 }
 
-/// Bakes an already validated document from files read by [`load_files`].
-pub(crate) fn bake_loaded(
+/// The walkable grid of an already validated document.
+pub(crate) fn bake_walkable(
     doc: &TerrainDocument,
-    loaded: &[Loaded],
+    pics: &Pictures,
 ) -> Result<HeightGrid, Vec<Diagnostic>> {
-    let pics = load_pictures(loaded)?;
-    let size = doc.size;
+    bake_grid(doc, pics, doc.size, doc.spacing, Frame::Walkable)
+}
+
+/// Runs the height steps over a grid of `size` points at `spacing`.
+pub(crate) fn bake_grid(
+    doc: &TerrainDocument,
+    pics: &Pictures,
+    size: [u32; 2],
+    spacing: f32,
+    frame: Frame,
+) -> Result<HeightGrid, Vec<Diagnostic>> {
     let count = size[0] as usize * size[1] as usize;
-    let mut grid = HeightGrid::new(size, doc.spacing, vec![0.0; count]);
-    let extent = grid.extent();
-    let paths = doc
-        .paths
-        .iter()
-        .map(|path| PathGeom::new(path, reach(doc, path), extent, doc.spacing))
-        .collect();
-    let env = Env { doc, paths, pics };
+    let mut grid = HeightGrid::new(size, spacing, vec![0.0; count]);
+    let env = Env::new(
+        doc,
+        pics,
+        |path| reach(doc, path),
+        grid.extent(),
+        spacing,
+        frame,
+    );
     for (index, step) in doc.heights.iter().enumerate() {
         let after = apply(step, index, &grid, &env);
         let out = match step.mask() {
@@ -193,7 +274,7 @@ pub(crate) fn bake_loaded(
                 rows(size, |iz, row| {
                     for (ix, out) in row.iter_mut().enumerate() {
                         let (b, a) = (before.heights()[iz * sx + ix], after[iz * sx + ix]);
-                        let m = weight(mask, &env, index, before, (ix, iz));
+                        let m = weight(mask, &env, index, MASK_SALT, before, (ix, iz));
                         *out = b + m * (a - b);
                     }
                 })
@@ -202,7 +283,7 @@ pub(crate) fn bake_loaded(
         if out.iter().any(|h| !h.is_finite()) {
             return Err(vec![non_finite(step, index)]);
         }
-        grid = HeightGrid::new(size, doc.spacing, out);
+        grid = HeightGrid::new(size, spacing, out);
     }
     Ok(grid)
 }
@@ -218,18 +299,17 @@ fn reach(doc: &TerrainDocument, path: &TerrainPath) -> Option<f32> {
                 HeightStep::Path(s) if s.path == path.name => Some(half + path.bank()),
                 _ => None,
             };
-            let masked = step
-                .mask()
-                .and_then(|mask| mask.path.as_ref())
-                .filter(|band| band.path == path.name)
-                .map(|band| {
-                    let outer = band.min.into_iter().chain(band.max).fold(0.0, f32::max);
-                    half + outer + band.fade.unwrap_or(0.0)
-                });
-            [carve, masked]
+            [carve, step.mask().and_then(|mask| band_reach(mask, path))]
         })
         .flatten()
         .reduce(f32::max)
+}
+
+/// How far from `path`'s centreline `mask`'s path band can tell distances apart.
+pub(crate) fn band_reach(mask: &Mask, path: &TerrainPath) -> Option<f32> {
+    let band = mask.path.as_ref().filter(|band| band.path == path.name)?;
+    let outer = band.min.into_iter().chain(band.max).fold(0.0, f32::max);
+    Some(path.width / 2.0 + outer + band.fade.unwrap_or(0.0))
 }
 
 fn non_finite(step: &HeightStep, index: usize) -> Diagnostic {
@@ -248,7 +328,7 @@ fn non_finite(step: &HeightStep, index: usize) -> Diagnostic {
 }
 
 /// A new buffer filled row by row: `f(iz, row)`.
-fn rows(size: [u32; 2], f: impl Fn(usize, &mut [f32]) + Sync) -> Vec<f32> {
+pub(crate) fn rows(size: [u32; 2], f: impl Fn(usize, &mut [f32]) + Sync) -> Vec<f32> {
     let sx = size[0] as usize;
     let mut out = vec![0.0f32; sx * size[1] as usize];
     par::par_chunks(&mut out, ROWS_PER_CHUNK * sx, |chunk, block| {
@@ -278,7 +358,7 @@ fn apply(step: &HeightStep, index: usize, before: &HeightGrid, env: &Env) -> Vec
         HeightStep::Path(s) => path(s, before, env),
         HeightStep::Smooth(s) => smooth(s, before),
         HeightStep::Clamp(s) => clamp(s, before),
-        HeightStep::Relax(s) => relax(s, before),
+        HeightStep::Relax(s) => relax(s, env.relax_passes(s, before.spacing()), before),
     }
 }
 
@@ -298,13 +378,9 @@ fn noise(s: &NoiseStep, index: usize, before: &HeightGrid, env: &Env) -> Vec<f32
 
 fn image(s: &ImageStep, before: &HeightGrid, env: &Env) -> Vec<f32> {
     let pic = env.picture(&s.file);
-    let [sx, sz] = before.size();
     points(before, |ix, iz, _, _, h| {
-        let v = picture_at(
-            pic,
-            ix as f32 / (sx - 1) as f32,
-            iz as f32 / (sz - 1) as f32,
-        );
+        let (u, v) = env.uv(before, ix, iz);
+        let v = picture_at(pic, u, v);
         h + s.low + v * (s.high - s.low)
     })
 }
@@ -415,13 +491,13 @@ fn clamp(s: &ClampStep, before: &HeightGrid) -> Vec<f32> {
     })
 }
 
-fn relax(s: &RelaxStep, before: &HeightGrid) -> Vec<f32> {
+fn relax(s: &RelaxStep, passes: u32, before: &HeightGrid) -> Vec<f32> {
     let [sx, sz] = before.size();
     let (sx, sz) = (sx as usize, sz as usize);
     let dmax = tan(s.max_slope * RADIANS) * before.spacing();
     let excess = |from: f32, to: f32| (from - to - dmax).max(0.0);
     let mut current = before.heights().to_vec();
-    for _ in 0..s.passes() {
+    for _ in 0..passes {
         current = rows(before.size(), |iz, row| {
             for (ix, out) in row.iter_mut().enumerate() {
                 let p = current[iz * sx + ix];

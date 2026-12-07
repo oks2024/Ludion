@@ -71,6 +71,15 @@ fn a_far_ring_finer_than_the_terrain_is_refused() {
 }
 
 #[test]
+fn a_far_ring_with_too_many_points_is_refused_at_its_width() {
+    // 8 m of walkable ground plus the ring on both sides, one point per metre.
+    let ring = |width: &str| format!("{HEAD}far:\n  width: {width}\n  spacing: 1.0\n");
+    parse(&ring("2044.0")).unwrap();
+    expect(&ring("2044.5"), "L1774", "/far/width");
+    expect(&ring("1e30"), "L1774", "/far/width");
+}
+
+#[test]
 fn an_unknown_path_in_a_step_suggests_the_nearest() {
     let text = format!(
         "{HEAD}{RIVER}heights:\n  - op: path\n    path: rivr\n    mode: cut\n    depth: 1.0\n"

@@ -12514,6 +12514,26 @@
     },
     "additionalProperties": false
   },
+  "Terrain": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "Terrain",
+    "description": "The scene's ground: a static body built from the baked height grid of a `kind: terrain`\ndocument, with invisible walls along its four edges.\n\n```yaml\n- Transform:\n    translation: [0.0, 0.0, 0.0]\n- Terrain:\n    source: terrain/valley.terrain.yaml\n    edge_walls: true\n```\n\nThe grid is centred on the entity's translation and its heights are added to that `y`. Rotation\nand scale must be identity, the entity carries no `Collider`, `CharacterMotor` or `Parent`, and\nthe scene needs a `physics:` block. A scene holds one terrain: only the lowest entity id gets a\nbody, which in a loaded scene is the first listed, because entities spawn in file order.",
+    "type": "object",
+    "properties": {
+      "source": {
+        "description": "The `kind: terrain` document, relative to the content root.",
+        "type": "string",
+        "x-asset-path": true,
+        "default": ""
+      },
+      "edge_walls": {
+        "description": "Whether four walls stop bodies from leaving the extent (default `true`).",
+        "type": "boolean",
+        "default": true
+      }
+    },
+    "additionalProperties": false
+  },
   "Text": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Text",

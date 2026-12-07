@@ -12,8 +12,8 @@ use rapier3d::prelude::{Aabb, BoundingVolume, Collider, Ray};
 
 use crate::queries::{QueryFilter, advance, unit};
 use crate::world::{
-    BodyKind, DEFAULT_LAYER, PhysicsError, PhysicsWorld, entity_from_bits, from_vector, to_pose,
-    to_vector,
+    BodyKind, DEFAULT_LAYER, PhysicsError, PhysicsWorld, cmp_triple, entity_from_bits, from_vector,
+    to_pose, to_vector,
 };
 
 /// Probes per parallel chunk of [`PhysicsWorld::first_hits`]; fixed so the split never depends on
@@ -199,8 +199,12 @@ struct Best {
 }
 
 impl Best {
-    fn beaten_by(&self, toi: f32, entity: EntityId) -> bool {
-        toi.total_cmp(&self.toi).then(entity.cmp(&self.entity)) == Ordering::Less
+    /// The normal settles two colliders of one entity (a terrain) hit at the same time.
+    fn beaten_by(&self, toi: f32, entity: EntityId, normal: [f32; 3]) -> bool {
+        toi.total_cmp(&self.toi)
+            .then(entity.cmp(&self.entity))
+            .then_with(|| cmp_triple(&normal, &self.normal))
+            == Ordering::Less
     }
 }
 
@@ -409,7 +413,10 @@ impl PhysicsWorld {
                     )
                 }
             };
-            if best.as_ref().is_none_or(|b| b.beaten_by(toi, entity)) {
+            if best
+                .as_ref()
+                .is_none_or(|b| b.beaten_by(toi, entity, normal))
+            {
                 best = Some(Best {
                     toi,
                     entity,

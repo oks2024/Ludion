@@ -276,7 +276,8 @@ fn oracle_ray_t(origin: [f32; 2], dir: [f32; 2], shape: &Shape, center: [f32; 2]
         | Shape::Convex { .. }
         | Shape::Heightfield { .. }
         | Shape::Compound { .. }
-        | Shape::Mesh { .. } => None,
+        | Shape::Mesh { .. }
+        | Shape::Terrain { .. } => None,
     }
 }
 

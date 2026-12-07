@@ -8,7 +8,8 @@ use ludion_ecs::Component;
 /// game's own component all reach the solver through this trait, which is why this crate does not
 /// depend on `ludion-engine`. A game registers the systems for its own pose component once —
 /// [`install::<MyPose, NoParent>`](crate::install) — and the write/mirror pair reads and writes it through
-/// these four methods and nothing else.
+/// the four translation and rotation methods. [`scale`](PhysicsPose::scale) is only read, to refuse a
+/// scaled [`Terrain`](crate::Terrain).
 ///
 /// # Rotation is a quaternion at this boundary
 ///
@@ -34,4 +35,8 @@ pub trait PhysicsPose: Component {
     fn rotation_quat(&self) -> [f32; 4];
     /// Sets the world-space orientation from a unit quaternion, `[x, y, z, w]`.
     fn set_rotation_quat(&mut self, rotation: [f32; 4]);
+    /// The component's scale, `[1, 1, 1]` for a pose that has none. No body is sized by it.
+    fn scale(&self) -> [f32; 3] {
+        [1.0; 3]
+    }
 }

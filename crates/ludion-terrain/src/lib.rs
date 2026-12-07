@@ -6,7 +6,9 @@
 //! semantic checks, and [`check_files`] the referenced-file check. The crate reads no file: the
 //! caller supplies the existence test. [`TerrainDocument::files`] lists every file the document
 //! names, in document order. [`bake`] evaluates the `heights` steps into a [`HeightGrid`],
-//! bit-identical on every platform and thread count; [`cache`] keeps baked grids on disk.
+//! bit-identical on every platform and thread count. On top of that grid, [`bake_layers`] gives the
+//! ground layers' weights per point and [`surface_cells`] one physics surface per cell;
+//! [`bake_far`] gives the coarse [`FarGrid`] of the `far:` ring. [`cache`] keeps all three on disk.
 //!
 //! # Example
 //! ```
@@ -39,8 +41,10 @@
 mod bake;
 pub mod cache;
 pub mod document;
+mod far;
 pub mod files;
 mod grid;
+mod layers;
 mod mask;
 mod noise;
 mod path;
@@ -48,8 +52,10 @@ pub mod validate;
 
 pub use crate::bake::bake;
 pub use crate::document::*;
+pub use crate::far::{FarGrid, bake_far};
 pub use crate::files::{FileRef, check_files};
 pub use crate::grid::HeightGrid;
+pub use crate::layers::{LayerWeights, SurfaceCells, bake_layers, surface_cells};
 pub use crate::validate::validate;
 
 use ludion_core::diagnostics::Diagnostic;

@@ -88,6 +88,10 @@ pub fn fixtures() -> Files {
         "mask.png".into(),
         gray8(9, |x, z| ((x * 29 + z * 13) % 256) as u8),
     );
+    files.insert(
+        "paint.png".into(),
+        gray8(5, |x, z| ((x * 61 + z * 17) % 256) as u8),
+    );
     files
 }
 
@@ -189,5 +193,49 @@ heights:
         fade: 1.0
 ",
         head(size, "0.5")
+    )
+}
+
+/// [`everything`] plus height, slope, path and noise layer rules, a painted weight and a far ring.
+pub fn layered(size: u32) -> String {
+    format!(
+        "{}layers:
+  - name: grass
+    material: {{}}
+    surface: grass
+  - name: rock
+    material: {{}}
+    surface: stone
+    rule:
+      slope:
+        min: 20.0
+        fade: 10.0
+  - name: snow
+    material: {{}}
+    rule:
+      height:
+        min: 3.0
+        fade: 1.0
+      noise:
+        scale: 6.0
+        threshold: 0.45
+        fade: 0.3
+  - name: mud
+    material: {{}}
+    surface: mud
+    rule:
+      path:
+        path: river
+        max: 1.0
+        fade: 2.0
+  - name: moss
+    material: {{}}
+    surface: grass
+    weight: paint.png
+far:
+  width: 24.0
+  spacing: 2.0
+",
+        everything(size)
     )
 }

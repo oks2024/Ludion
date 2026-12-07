@@ -53,6 +53,11 @@ impl HeightGrid {
         &self.heights
     }
 
+    /// The heights, row-major, without a copy.
+    pub fn into_heights(self) -> Vec<f32> {
+        self.heights
+    }
+
     /// The height at point `(ix, iz)`.
     pub fn height(&self, ix: u32, iz: u32) -> f32 {
         self.heights[iz as usize * self.size[0] as usize + ix as usize]

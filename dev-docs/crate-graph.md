@@ -38,7 +38,7 @@ the strict/permissive clippy split that rides on this graph is in `determinism`.
 - `crates/ludion-protocol/` — wire types: envelope, `Command` surface, replay format, schema hash.
 - `crates/ludion-render-graph/` — headless wgpu frame graph, dump-graph/timings JSON.
 - `crates/ludion-renderer/` — the render pipeline over the frame graph, offscreen target.
-- `crates/ludion-engine/` — `extract()`, lockstep `render_scene`, `Engine` + `dispatch.rs`, recording/replay, snapshot/restore, the live driver.
+- `crates/ludion-engine/` — `extract()`, lockstep `render_scene`, `Engine` + `dispatch.rs`, recording/replay, snapshot/restore, the live driver. Links `ludion-terrain` to bake the height grid a `Terrain` component names (`terrain.rs`).
 - `crates/ludion-server/` — the WebSocket host: tokio transport feeding the one command queue.
 - `crates/ludion-client/` — sync (blocking) Rust SDK over the wire protocol.
 - `crates/ludion-mcp/` — stdio MCP adapter; a peer client (`→ client, protocol, core`) whose tool catalog is derived from `protocol_schema()`.

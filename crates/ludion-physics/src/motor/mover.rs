@@ -25,6 +25,7 @@ use super::sweep::{Capsule, Contact};
 use crate::pose::PhysicsPose;
 use crate::queries::{QueryFilter, QueryHit};
 use crate::sweep::{Partners, SweepFilter};
+use crate::world::cmp_triple;
 use crate::world::{PhysicsWorld, to_pose};
 
 /// Depenetration passes before the motor gives up and reports `stuck`.
@@ -558,6 +559,8 @@ fn sort_by_gap_then_rank(contacts: &mut [Contact], rank: impl Fn(EntityId) -> u6
             .total_cmp(&b.dist)
             .then_with(|| rank(a.entity).cmp(&rank(b.entity)))
             .then(a.entity.cmp(&b.entity))
+            .then_with(|| cmp_triple(&a.normal, &b.normal))
+            .then_with(|| cmp_triple(&a.point, &b.point))
     });
 }
 

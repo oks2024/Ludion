@@ -535,7 +535,8 @@ fn shape_reach(shape: &Shape) -> [f32; 2] {
         | Shape::Convex { .. }
         | Shape::Heightfield { .. }
         | Shape::Compound { .. }
-        | Shape::Mesh { .. } => [0.0, 0.0],
+        | Shape::Mesh { .. }
+        | Shape::Terrain { .. } => [0.0, 0.0],
     }
 }
 
@@ -998,7 +999,8 @@ fn ray_shape_t(origin: [f32; 2], dir: [f32; 2], shape: &Shape, center: [f32; 2])
         | Shape::Convex { .. }
         | Shape::Heightfield { .. }
         | Shape::Compound { .. }
-        | Shape::Mesh { .. } => None,
+        | Shape::Mesh { .. }
+        | Shape::Terrain { .. } => None,
     }
 }
 

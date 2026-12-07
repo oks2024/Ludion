@@ -2518,6 +2518,13 @@ pub mod code {
     /// `L1778` — a file a `kind: terrain` recipe references is badly spelled, missing, unreadable,
     /// or not the gray PNG the field needs. Raised by `ludion-terrain`.
     pub const TERRAIN_FILE: DiagnosticCode = DiagnosticCode::new("L1778");
+    /// `L1779` — more than one entity carries a `Terrain`; only the lowest entity id gets a body.
+    pub const TERRAIN_DUPLICATE: DiagnosticCode = DiagnosticCode::new("L1779");
+    /// `L1780` — a `Terrain` entity cannot be placed: no `Transform`, a rotation or scale that is
+    /// not identity, a `Collider` or `CharacterMotor` beside it, or no scene `physics:` block.
+    pub const TERRAIN_ENTITY: DiagnosticCode = DiagnosticCode::new("L1780");
+    /// `L1781` — a `Terrain`'s `source` document could not be read, parsed or baked.
+    pub const TERRAIN_UNAVAILABLE: DiagnosticCode = DiagnosticCode::new("L1781");
 
     /// `L1850` — a terrain's layer maps cannot fill its two texture arrays. Returned by
     /// `ludion-renderer`'s `TerrainDrawError` (`code()`) and by its frame preparation, and by
@@ -15337,6 +15344,42 @@ Fix: resize every layer map to one size, e.g. 1024 x 1024, and load every layer 
 on one texture axis: all source images, or all cooked in one format this GPU samples.",
     },
     CodeEntry {
+        code: code::TERRAIN_DUPLICATE,
+        severity: Severity::Error,
+        title: "more than one Terrain in a scene",
+        explanation: "A scene holds one terrain, and this one has two or more entities carrying `Terrain`.
+
+Only the entity with the lowest id gets a body; every other `Terrain` is ignored.
+
+Fix: keep one `Terrain` entity. A larger or more varied ground belongs in that entity's
+`kind: terrain` document.",
+    },
+    CodeEntry {
+        code: code::TERRAIN_ENTITY,
+        severity: Severity::Error,
+        title: "Terrain entity cannot be placed",
+        explanation: "An entity carrying `Terrain` is set up in a way the ground cannot be built from.
+
+This code covers: no `Transform`; a `rotation` or `scale` that is not identity; a `Collider`,
+`CharacterMotor` or `Parent` on the same entity; a scene without a `physics:` block; and a
+`Collider` whose shape is `terrain`, which only the `Terrain` component produces.
+
+The grid is centred on the entity's translation and its heights are added to that `y`.
+
+Fix: give the terrain its own entity with a `Transform` that only translates, add the scene's
+`physics:` block, and move any collider or character to another entity.",
+    },
+    CodeEntry {
+        code: code::TERRAIN_UNAVAILABLE,
+        severity: Severity::Error,
+        title: "terrain source document unavailable",
+        explanation: "The `kind: terrain` document a `Terrain` names in `source` could not be read, parsed or baked, so
+the entity has no body. The document's own diagnostics come with this one as related entries.
+
+Fix: write `source` as a content-root-relative path to a `kind: terrain` document, e.g.
+`terrain/valley.terrain.yaml`, and fix what the related diagnostics name.",
+    },
+    CodeEntry {
         code: code::FORMATION_STEP_NOT_RUN,
         severity: Severity::Warning,
         title: "formation_step or nav_group_step never ran",
@@ -16041,6 +16084,9 @@ mod tests {
         code::TERRAIN_MASK,
         code::TERRAIN_NAME,
         code::TERRAIN_FILE,
+        code::TERRAIN_DUPLICATE,
+        code::TERRAIN_ENTITY,
+        code::TERRAIN_UNAVAILABLE,
         code::TERRAIN_LAYER_MAPS,
         code::FORMATION_UNASSIGNED,
         code::FORMATION_SETUP_INVALID,

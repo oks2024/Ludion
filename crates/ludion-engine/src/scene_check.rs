@@ -925,6 +925,182 @@ pub fn scene_audio_listener_diagnostics(scene: &Scene) -> Vec<Diagnostic> {
     diagnostics
 }
 
+/// The `L1779`–`L1781` a checked scene's terrains report: every `Terrain` after the first, a terrain
+/// entity physics cannot place, and a document that does not resolve, parse or find its files. When
+/// the scene declares `physics.surfaces`, also an `L1690` for each layer surface it does not declare.
+/// The document is not baked.
+///
+/// "First" is file order: a loaded scene spawns entities in it, so the first listed `Terrain` has
+/// the lowest entity id, the one physics gives the body.
+///
+/// # Example
+/// ```
+/// use ludion_engine::scene_terrain_diagnostics;
+///
+/// let scene = ludion_scene::check("format: 1\nentities: []\n", &ludion_engine::builtin_registry())
+///     .unwrap();
+/// assert!(scene_terrain_diagnostics(std::path::Path::new("."), &scene).is_empty());
+/// ```
+pub fn scene_terrain_diagnostics(project_root: &Path, scene: &Scene) -> Vec<Diagnostic> {
+    let mut diagnostics = Vec::new();
+    let mut first: Option<usize> = None;
+    for (index, entity) in scene.entities.iter().enumerate() {
+        let component = |wanted: &str| {
+            entity
+                .components
+                .iter()
+                .find(|(name, _)| name == wanted)
+                .map(|(_, value)| value)
+        };
+        let Some(terrain) = component("Terrain") else {
+            continue;
+        };
+        let at = |field: &str| format!("/entities/{index}/components/{field}");
+        if let Some(earlier) = first {
+            diagnostics.push(
+                Diagnostic::new(
+                    code::TERRAIN_DUPLICATE,
+                    format!(
+                        "entities {earlier} and {index} both carry a `Terrain`; only the first gets \
+                         a body"
+                    ),
+                )
+                .with_path(at("Terrain"))
+                .with_help("keep one `Terrain` and describe the whole ground in its document"),
+            );
+            continue;
+        }
+        first = Some(index);
+        let mut unplaced = |field: &str, why: &str, help: &str| {
+            diagnostics.push(
+                Diagnostic::new(code::TERRAIN_ENTITY, why.to_string())
+                    .with_path(at(field))
+                    .with_help(help.to_string()),
+            );
+        };
+        match component("Transform") {
+            None => unplaced(
+                "Terrain",
+                "this `Terrain` has no `Transform`, so it gets no body",
+                "add a `Transform`; its translation is the centre of the grid",
+            ),
+            Some(value) => {
+                let pose = serde_json::from_value::<crate::Transform>(value.clone());
+                let pose = pose.unwrap_or_default();
+                if pose.rotation != [0.0; 3] {
+                    unplaced(
+                        "Transform/rotation",
+                        "a `Terrain` cannot be rotated: a height grid is axis-aligned",
+                        "remove `rotation`, or turn the shapes inside the terrain document",
+                    );
+                }
+                if pose.scale != [1.0; 3] {
+                    unplaced(
+                        "Transform/scale",
+                        "a `Terrain` cannot be scaled: its document gives its size in metres",
+                        "remove `scale`, and set `spacing` and heights in the terrain document",
+                    );
+                }
+            }
+        }
+        for beside in ["Collider", "CharacterMotor", "Parent"] {
+            if component(beside).is_some() {
+                unplaced(
+                    beside,
+                    &format!("a `{beside}` cannot share an entity with a `Terrain`"),
+                    &format!("move the `{beside}` to its own entity"),
+                );
+            }
+        }
+        if component("SurfaceTag").is_some_and(|tag| tag.get("cells").is_some_and(|c| !c.is_null()))
+        {
+            unplaced(
+                "SurfaceTag/cells",
+                "`cells` on a `Terrain` entity is ignored: its surfaces come from the document's \
+                 layers",
+                "remove `cells` and name a `surface` on the document's layers",
+            );
+        }
+        if scene.physics.is_none() {
+            unplaced(
+                "Terrain",
+                "this scene has no `physics:` block, so its `Terrain` gets no body",
+                "add a `physics:` block, for example `physics: { space: free }`",
+            );
+        }
+        let source = terrain
+            .get("source")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default();
+        match crate::terrain::recipe(project_root, source) {
+            Ok((doc, _)) => {
+                let declared = scene
+                    .physics
+                    .as_ref()
+                    .map_or(&[][..], |physics| physics.surfaces.as_slice());
+                diagnostics.extend(undeclared_layer_surfaces(
+                    source,
+                    &doc,
+                    declared,
+                    &at("Terrain/source"),
+                ));
+            }
+            Err(cause) => diagnostics.push(
+                Diagnostic::new(
+                    code::TERRAIN_UNAVAILABLE,
+                    format!(
+                        "the terrain document `{source}` cannot be used: {}",
+                        cause.message
+                    ),
+                )
+                .with_path(at("Terrain/source"))
+                .with_help("check the path, then run `ludion terrain check` on the document")
+                .with_related(cause),
+            ),
+        }
+    }
+    diagnostics
+}
+
+/// An `L1690` per distinct layer surface of `doc` that `declared` lacks; none when the scene
+/// declares no surfaces at all.
+fn undeclared_layer_surfaces(
+    source: &str,
+    doc: &ludion_terrain::TerrainDocument,
+    declared: &[String],
+    pointer: &str,
+) -> Vec<Diagnostic> {
+    if declared.is_empty() {
+        return Vec::new();
+    }
+    let mut unknown: BTreeMap<&str, &str> = BTreeMap::new();
+    for layer in &doc.layers {
+        if let Some(surface) = &layer.surface
+            && !declared.contains(surface)
+        {
+            unknown.entry(surface).or_insert(&layer.name);
+        }
+    }
+    unknown
+        .into_iter()
+        .map(|(surface, layer)| {
+            let help = match suggest::nearest(surface, declared.iter().map(String::as_str)) {
+                Some(candidate) => format!("nearest match is `{candidate}`"),
+                None => "declare it under `physics.surfaces`".to_string(),
+            };
+            Diagnostic::new(
+                code::SURFACE_UNKNOWN,
+                format!(
+                    "layer `{layer}` of `{source}` names surface `{surface}`, which is not \
+                     declared under `physics.surfaces`"
+                ),
+            )
+            .with_path(pointer.to_string())
+            .with_help(help)
+        })
+        .collect()
+}
+
 /// Every `L1333`/`L1334` a checked scene's camera offsets report: a `CameraOffset` on a sim entity
 /// (never applied) and a second one on presentation entities (only the first is applied; the pointer
 /// is at the second, the message names both). The field rules (`L1332`) are the component's own
@@ -1659,6 +1835,7 @@ pub fn scene_engine_diagnostics(project_root: &Path, scene: &Scene) -> Vec<Diagn
     diagnostics.extend(scene_physics_scale_diagnostics(scene));
     diagnostics.extend(scene_camera_rig_diagnostics(scene));
     diagnostics.extend(scene_audio_listener_diagnostics(scene));
+    diagnostics.extend(scene_terrain_diagnostics(project_root, scene));
     diagnostics.extend(scene_camera_offset_diagnostics(scene));
     diagnostics.extend(scene_sun_diagnostics(scene));
     diagnostics.extend(scene_local_light_diagnostics(scene));
@@ -1873,6 +2050,7 @@ fn text_field<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ludion_core::diagnostics::DiagnosticCode;
 
     fn unknown_font_help(table: Option<&str>) -> String {
         let dir = std::env::temp_dir().join(format!(
@@ -2907,6 +3085,175 @@ entities:
             Some("/entities/1/components/AudioListener")
         );
         assert!(found[0].message.contains("0 and 1"), "{}", found[0].message);
+    }
+
+    /// A content root holding `ground.terrain.yaml`, `bad.terrain.yaml` which names a missing image
+    /// and `tagged.terrain.yaml` whose layer names the surface `gras`.
+    fn terrain_root(name: &str) -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "ludion-terrain-check-{}-{name}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let ground = "format: 1\nkind: terrain\nsize:\n  - 9\n  - 9\nspacing: 1.0\n";
+        std::fs::write(root.join("ground.terrain.yaml"), ground).unwrap();
+        let bad =
+            format!("{ground}layers:\n  - name: a\n    material: {{}}\n    weight: gone.png\n");
+        std::fs::write(root.join("bad.terrain.yaml"), bad).unwrap();
+        let tagged =
+            format!("{ground}layers:\n  - name: a\n    material: {{}}\n    surface: gras\n");
+        std::fs::write(root.join("tagged.terrain.yaml"), tagged).unwrap();
+        root
+    }
+
+    /// The `(code, pointer)` pairs of the terrain diagnostics of `entities`, with or without a
+    /// `physics:` block.
+    fn terrain_found(name: &str, physics: &str, entities: &str) -> Vec<(DiagnosticCode, String)> {
+        let source = format!("format: 1\nseed: 1\n{physics}entities:\n{entities}");
+        let scene = ludion_scene::check(&source, &crate::builtin_registry())
+            .unwrap_or_else(|errors| panic!("fixture scene invalid: {errors:?}"));
+        let root = terrain_root(name);
+        let found = scene_terrain_diagnostics(&root, &scene);
+        std::fs::remove_dir_all(&root).ok();
+        found
+            .into_iter()
+            .map(|d| (d.code, d.path.unwrap_or_default()))
+            .collect()
+    }
+
+    const FREE: &str = "physics:\n  space: free\n";
+    const GROUND: &str = "  - name: ground
+    components:
+      Transform: {}
+      Terrain:
+        source: ground.terrain.yaml
+";
+
+    #[test]
+    fn a_placed_terrain_is_clean() {
+        assert_eq!(terrain_found("clean", FREE, GROUND), []);
+    }
+
+    #[test]
+    fn a_second_terrain_is_l1779() {
+        let two = format!("{GROUND}{GROUND}").replacen("name: ground\n", "name: a\n", 1);
+        assert_eq!(
+            terrain_found("two", FREE, &two),
+            [(
+                code::TERRAIN_DUPLICATE,
+                "/entities/1/components/Terrain".to_string()
+            )]
+        );
+    }
+
+    #[test]
+    fn a_terrain_that_cannot_be_placed_is_l1780_at_the_fault() {
+        let entity_fault = |pointer: &str| {
+            [(
+                code::TERRAIN_ENTITY,
+                format!("/entities/0/components/{pointer}"),
+            )]
+        };
+        let with = |from: &str, to: &str| GROUND.replace(from, to);
+        for (name, entities, pointer) in [
+            ("bare", with("      Transform: {}\n", ""), "Terrain"),
+            (
+                "turned",
+                with(
+                    " {}",
+                    "\n        rotation:\n          - 0.0\n          - 90.0\n          - 0.0",
+                ),
+                "Transform/rotation",
+            ),
+            (
+                "scaled",
+                with(
+                    " {}",
+                    "\n        scale:\n          - 2.0\n          - 1.0\n          - 1.0",
+                ),
+                "Transform/scale",
+            ),
+            (
+                "collider",
+                format!(
+                    "{GROUND}      Collider:\n        shape:\n          sphere:\n            radius: 1.0\n        body: static\n"
+                ),
+                "Collider",
+            ),
+            (
+                "motor",
+                format!(
+                    "{GROUND}      CharacterMotor:\n        radius: 0.3\n        height: 1.0\n"
+                ),
+                "CharacterMotor",
+            ),
+            (
+                "parented",
+                format!(
+                    "{GROUND}      Parent:\n        index: 1\n        generation: 0\n  - name: anchor\n"
+                ),
+                "Parent",
+            ),
+            (
+                "cells",
+                format!(
+                    "{GROUND}      SurfaceTag:\n        surface: mud\n        cells:\n          surfaces:\n            - mud\n          runs:\n            - - 64\n              - 0\n"
+                ),
+                "SurfaceTag/cells",
+            ),
+        ] {
+            assert_eq!(
+                terrain_found(name, FREE, &entities),
+                entity_fault(pointer),
+                "{name}"
+            );
+        }
+        assert_eq!(
+            terrain_found("no-physics", "", GROUND),
+            entity_fault("Terrain")
+        );
+    }
+
+    #[test]
+    fn an_undeclared_layer_surface_is_l1690_only_beside_a_surface_table() {
+        let tagged = GROUND.replace("ground.terrain.yaml", "tagged.terrain.yaml");
+        let declared = format!("{FREE}  surfaces:\n    - grass\n");
+        assert_eq!(
+            terrain_found("undeclared", &declared, &tagged),
+            [(
+                code::SURFACE_UNKNOWN,
+                "/entities/0/components/Terrain/source".to_string()
+            )]
+        );
+        assert_eq!(terrain_found("untabled", FREE, &tagged), []);
+    }
+
+    #[test]
+    fn a_misspelled_terrain_key_is_refused() {
+        let source = format!("format: 1\nentities:\n{GROUND}        edge_wall: false\n");
+        let errors = ludion_scene::check(&source, &crate::builtin_registry()).unwrap_err();
+        assert!(
+            errors.iter().any(|d| d.message.contains("edge_wall")
+                && d.path
+                    .as_deref()
+                    .is_some_and(|p| p.starts_with("/entities/0/components/Terrain"))),
+            "{errors:?}"
+        );
+    }
+
+    #[test]
+    fn an_unusable_terrain_document_is_l1781_at_its_source() {
+        for source in ["gone.terrain.yaml", "bad.terrain.yaml"] {
+            let entities = GROUND.replace("ground.terrain.yaml", source);
+            assert_eq!(
+                terrain_found(source, FREE, &entities),
+                [(
+                    code::TERRAIN_UNAVAILABLE,
+                    "/entities/0/components/Terrain/source".to_string()
+                )],
+                "{source}"
+            );
+        }
     }
 
     #[test]

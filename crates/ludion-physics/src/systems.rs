@@ -20,7 +20,10 @@ use crate::motor::{
     lying_rotation, motor_invalid, posture_unknown, yaw_of,
 };
 use crate::surface_tag::{CellSurfaces, SurfaceOverlay, SurfaceTable, SurfaceTag};
-use crate::world::{DEFAULT_GRAVITY, MeshInput, PhysicsWorld, ShapeRejection, mesh_hash_of};
+use crate::terrain::{Terrain, TerrainGrids};
+use crate::world::{
+    DEFAULT_GRAVITY, MeshInput, PhysicsWorld, ShapeAsset, ShapeRejection, mesh_hash_of,
+};
 use ludion_spatial::ParentPose;
 
 /// The registration name of the system that pushes authored state into the solver.
@@ -271,13 +274,16 @@ pub fn claims(collider: &Collider) -> bool {
 /// The resolved [`MeshInput`] rides along, for every path that builds a body.
 type Claimed = (EntityId, [f32; 3], [f32; 4], Option<Collider>, MeshInput);
 
+/// A fault the write pass found before any shape is built, for the rejection queue.
+type Rejection = (EntityId, DiagnosticCode, String);
+
 /// The mesh a collider's shape needs from the library: `Ok(None)` for a shape that is not a `mesh`.
 fn resolve_mesh(meshes: Option<&mut ColliderMeshes>, collider: &Collider) -> MeshInput {
     let Shape::Mesh { path } = &collider.shape else {
         return Ok(None);
     };
     match meshes {
-        Some(meshes) => meshes.get(path).map(Some),
+        Some(meshes) => meshes.get(path).map(|mesh| Some(ShapeAsset::Mesh(mesh))),
         None => Err(Diagnostic::new(
             code::COLLIDER_MESH_UNAVAILABLE,
             "no collider-mesh library is installed on this world; the host installs one at load",
@@ -339,7 +345,7 @@ fn tagged_meshes(live: &[Claimed]) -> Vec<(EntityId, Arc<TriangleMesh>)> {
     let mut tagged: Vec<(EntityId, Arc<TriangleMesh>)> = live
         .iter()
         .filter_map(|(entity, _, _, _, mesh)| match mesh {
-            Ok(Some(mesh)) if !mesh.triangle_surfaces.is_empty() => {
+            Ok(Some(ShapeAsset::Mesh(mesh))) if !mesh.triangle_surfaces.is_empty() => {
                 Some((*entity, Arc::clone(mesh)))
             }
             _ => None,
@@ -349,10 +355,29 @@ fn tagged_meshes(live: &[Claimed]) -> Vec<(EntityId, Arc<TriangleMesh>)> {
     tagged
 }
 
-/// Refills the physics world's tagged-mesh side table from the entities' mesh colliders. A restore
-/// installs the [`ColliderMeshes`] library after the tags are refreshed, so the engine calls this
-/// right after, and a hit answers before the first write.
+/// Makes `cells` the only row of `entity` in the entity-sorted table, or removes it.
+pub(crate) fn place_cells(
+    table: &mut Vec<(EntityId, Arc<CellSurfaces>)>,
+    entity: EntityId,
+    cells: Option<Arc<CellSurfaces>>,
+) {
+    let at = table.binary_search_by_key(&entity, |(e, _)| *e);
+    match (at, cells) {
+        (Ok(at), Some(cells)) => table[at].1 = cells,
+        (Err(at), Some(cells)) => table.insert(at, (entity, cells)),
+        (Ok(at), None) => {
+            table.remove(at);
+        }
+        (Err(_), None) => {}
+    }
+}
+
+/// Refills the physics world's face side tables from the asset libraries: the tagged meshes of the
+/// entities' mesh colliders and the terrain's cells. A restore installs the [`ColliderMeshes`] and
+/// [`TerrainGrids`] libraries after the tags are refreshed, so the engine calls this right after, and
+/// a hit answers before the first write.
 pub fn sync_mesh_surfaces(world: &mut World) {
+    sync_terrain_cells(world);
     let Some(mut meshes) = world.remove_resource::<ColliderMeshes>() else {
         return;
     };
@@ -376,6 +401,26 @@ pub fn sync_mesh_surfaces(world: &mut World) {
     }
 }
 
+/// The terrain half of [`sync_mesh_surfaces`].
+fn sync_terrain_cells(world: &mut World) {
+    let Some((entity, source)) = world
+        .resource::<PhysicsWorld>()
+        .and_then(PhysicsWorld::terrain_source)
+        .map(|(entity, source)| (entity, source.to_string()))
+    else {
+        return;
+    };
+    let Some(Ok(grid)) = world
+        .resource_mut::<TerrainGrids>()
+        .map(|grids| grids.get(&source))
+    else {
+        return;
+    };
+    if let Some(physics) = world.resource_mut::<PhysicsWorld>() {
+        physics.set_terrain_cells(entity, grid.cells.clone());
+    }
+}
+
 /// Everything [`write`] reads out of the world for one tick, gathered before any solver call so a
 /// prime made at scene commit can be compared against what tick 1 would have fed the solver.
 struct WriteInputs {
@@ -392,11 +437,12 @@ struct WriteInputs {
     surface_parts: Vec<(EntityId, Vec<(u32, String)>)>,
     /// Every entity's `SurfaceOverlay` (name, priority), entity-sorted.
     surface_overlays: Vec<(EntityId, String, i32)>,
-    /// Every entity's `SurfaceTag.cells`, entity-sorted; entities with none are absent.
-    surface_cells: Vec<(EntityId, CellSurfaces)>,
+    /// Every entity's `SurfaceTag.cells`, and the terrain's own cells in place of any authored on
+    /// its entity; entity-sorted, entities with none absent.
+    surface_cells: Vec<(EntityId, Arc<CellSurfaces>)>,
     /// Every live mesh collider whose document tags triangles, entity-sorted.
     mesh_surfaces: Vec<(EntityId, Arc<TriangleMesh>)>,
-    motor_rejections: Vec<(EntityId, DiagnosticCode, String)>,
+    rejections: Vec<Rejection>,
     velocities: Vec<(EntityId, Velocity)>,
     plane: Option<Plane>,
     joints: Vec<(EntityId, Joint)>,
@@ -406,7 +452,7 @@ struct WriteInputs {
     colliders: Vec<(EntityId, Collider)>,
 }
 
-/// Two resolved meshes agree when they carry the same content hash, or failed with the same diagnostic.
+/// Two resolved documents agree when they carry the same content hash, or failed with the same diagnostic.
 fn mesh_input_eq(a: &MeshInput, b: &MeshInput) -> bool {
     match (a, b) {
         (Ok(_), Ok(_)) => mesh_hash_of(a) == mesh_hash_of(b),
@@ -434,7 +480,7 @@ impl PartialEq for WriteInputs {
             && self.live.iter().zip(&other.live).all(|(a, b)| {
                 (a.0, a.1, a.2, &a.3) == (b.0, b.1, b.2, &b.3) && mesh_input_eq(&a.4, &b.4)
             })
-            && self.motor_rejections == other.motor_rejections
+            && self.rejections == other.rejections
             && self.velocities == other.velocities
             && self.plane == other.plane
             && self.joints == other.joints
@@ -456,7 +502,7 @@ pub struct PrimedPhysics {
 }
 
 /// Reads the world's authored state for one write pass, or `None` when there is nothing to do: no
-/// claimed entity, no motor rejection, and no `physics` world yet. `physics` is the world as it stood
+/// claimed entity, no write rejection, and no `physics` world yet. `physics` is the world as it stood
 /// before this pass (`None` on tick 1): a collider is only marked stale against an existing body.
 /// `consume_teleports` drains the [`KinematicTeleports`] record; a prime leaves it alone.
 fn gather<P: PhysicsPose, R: ParentPose>(
@@ -503,12 +549,29 @@ fn gather<P: PhysicsPose, R: ParentPose>(
     // A motor owns its entity's capsule: a `Collider` beside it is dropped, so the motor row below is
     // the only one. Reported (not retried per tick) through the rejection queue once a world exists.
     let motor_rows = motor_rows::<P>(world);
-    let mut motor_rejections = Vec::new();
+    let mut rejections = Vec::new();
+    // `terrain` is the `Terrain` component's shape alone. An authored one never reaches the solver.
+    live.retain(|(entity, ..)| {
+        let authored = matches!(
+            world.get::<Collider>(*entity),
+            Ok(Some(c)) if matches!(c.shape, Shape::Terrain { .. })
+        );
+        if authored {
+            rejections.push((
+                *entity,
+                code::TERRAIN_ENTITY,
+                "a Collider cannot be a `terrain`, which only the Terrain component builds; \
+                 the Collider is dropped until its shape changes"
+                    .to_string(),
+            ));
+        }
+        !authored
+    });
     if !motor_rows.is_empty() {
         live.retain(|(entity, ..)| {
             let doubled = motor_rows.iter().any(|row| row.entity == *entity);
             if doubled {
-                motor_rejections.push((
+                rejections.push((
                     *entity,
                     code::CHARACTER_MOTOR_WITH_COLLIDER,
                     "the entity carries a Collider beside its CharacterMotor; the motor owns its capsule".to_string(),
@@ -517,6 +580,8 @@ fn gather<P: PhysicsPose, R: ParentPose>(
             !doubled
         });
     }
+    // Before the parent pass, which drops a parented static body.
+    terrain_rows::<P>(world, physics, &motor_rows, &mut live, &mut rejections);
     // A pose relative to a parent is replaced by its world pose, and only a kinematic body may have
     // one: a rigid or static body under a parent is dropped from `live`, so `retire` below removes any
     // body it had. `entity_indices_with` records no query access, and a world with no `Parent` skips
@@ -546,16 +611,14 @@ fn gather<P: PhysicsPose, R: ParentPose>(
             continue;
         }
         if let Some(posture) = &row.posture_fallback {
-            motor_rejections.push((
+            rejections.push((
                 row.entity,
                 code::CHARACTER_MOTOR_POSTURE_FALLBACK,
                 format!("its CharacterMotorState names posture `{posture}`, which the CharacterMotor does not declare"),
             ));
         }
         match row.collider {
-            Err(reason) => {
-                motor_rejections.push((row.entity, code::CHARACTER_MOTOR_INVALID, reason))
-            }
+            Err(reason) => rejections.push((row.entity, code::CHARACTER_MOTOR_INVALID, reason)),
             Ok(collider) => {
                 let stale = physics.is_none_or(|physics| {
                     !physics.has_body(row.entity) || physics.is_stale(row.entity, &collider, None)
@@ -579,7 +642,7 @@ fn gather<P: PhysicsPose, R: ParentPose>(
     });
     // Nothing claimed and no world yet: allocate nothing. A 2D game that registers this verb pays
     // the query and no more, and the resource only ever exists for a scene that has physics in it.
-    if live.is_empty() && physics.is_none() && motor_rejections.is_empty() {
+    if live.is_empty() && physics.is_none() && rejections.is_empty() {
         return None;
     }
     // A sorted side list rather than a map: the join binary-searches it by entity.
@@ -627,11 +690,16 @@ fn gather<P: PhysicsPose, R: ParentPose>(
         .map(|(entity, (overlay,))| (entity, overlay.surface.clone(), overlay.priority))
         .collect();
     surface_overlays.sort_unstable_by_key(|(entity, _, _)| *entity);
-    let mut surface_cells: Vec<(EntityId, CellSurfaces)> = world
+    let mut surface_cells: Vec<(EntityId, Arc<CellSurfaces>)> = world
         .query_ids::<(&SurfaceTag,)>()
-        .filter_map(|(entity, (tag,))| tag.cells.clone().map(|cells| (entity, cells)))
+        .filter_map(|(entity, (tag,))| tag.cells.clone().map(|cells| (entity, Arc::new(cells))))
         .collect();
     surface_cells.sort_unstable_by_key(|(entity, _)| *entity);
+    for (entity, _, _, _, asset) in &live {
+        if let Ok(Some(ShapeAsset::Terrain(grid))) = asset {
+            place_cells(&mut surface_cells, *entity, grid.cells.clone());
+        }
+    }
     let mesh_surfaces = tagged_meshes(&live);
     let colliders = if physics.is_none() {
         live.iter()
@@ -653,7 +721,7 @@ fn gather<P: PhysicsPose, R: ParentPose>(
         surface_overlays,
         surface_cells,
         mesh_surfaces,
-        motor_rejections,
+        rejections,
         velocities,
         plane,
         joints,
@@ -662,10 +730,133 @@ fn gather<P: PhysicsPose, R: ParentPose>(
     })
 }
 
+/// Claims the scene's one [`Terrain`] as a static body with a synthesized collider, like a motor's:
+/// the lowest entity id wins, and a `Collider` beside it is dropped. The row carries the collider
+/// until the body exists. A terrain that cannot be placed gets no row, so [`PhysicsWorld::retire`]
+/// removes its body and its retry latch, and a repaired pose builds it again.
+fn terrain_rows<P: PhysicsPose>(
+    world: &mut World,
+    physics: Option<&PhysicsWorld>,
+    motor_rows: &[MotorRow],
+    live: &mut Vec<Claimed>,
+    rejections: &mut Vec<Rejection>,
+) {
+    // Without the pose in the join: a `Terrain` that has none still holds the scene's one place.
+    let mut terrains: Vec<(EntityId, Terrain)> = world
+        .query_ids::<(&Terrain,)>()
+        .map(|(entity, (terrain,))| (entity, terrain.clone()))
+        .collect();
+    terrains.sort_unstable_by_key(|(entity, _)| *entity);
+    let mut terrains = terrains.into_iter();
+    let Some((entity, terrain)) = terrains.next() else {
+        return;
+    };
+    for (later, _) in terrains {
+        rejections.push((
+            later,
+            code::TERRAIN_DUPLICATE,
+            "a scene holds one Terrain; only the lowest entity id gets a body".to_string(),
+        ));
+    }
+    if motor_rows.iter().any(|row| row.entity == entity) {
+        rejections.push((
+            entity,
+            code::TERRAIN_ENTITY,
+            "the entity carries a CharacterMotor beside its Terrain; the Terrain gets no body \
+             until the CharacterMotor is removed"
+                .to_string(),
+        ));
+        return;
+    }
+    if matches!(world.get::<Parent>(entity), Ok(Some(_))) {
+        rejections.push((
+            entity,
+            code::TERRAIN_ENTITY,
+            "the entity carries a Parent beside its Terrain; the Terrain gets no body until the \
+             Parent is removed"
+                .to_string(),
+        ));
+        return;
+    }
+    let claimed = live.len();
+    live.retain(|(other, ..)| *other != entity);
+    if live.len() != claimed {
+        rejections.push((
+            entity,
+            code::TERRAIN_ENTITY,
+            "the entity carries a Collider beside its Terrain; the Collider is dropped until \
+             it is removed"
+                .to_string(),
+        ));
+    }
+    let translation = match terrain_translation::<P>(world, entity) {
+        Ok(translation) => translation,
+        Err(reason) => {
+            rejections.push((entity, code::TERRAIN_ENTITY, reason.to_string()));
+            return;
+        }
+    };
+    let asset = match world.resource_mut::<TerrainGrids>() {
+        Some(grids) => grids
+            .get(&terrain.source)
+            .map(|grid| Some(ShapeAsset::Terrain(grid))),
+        None => Err(Diagnostic::new(
+            code::TERRAIN_UNAVAILABLE,
+            "no terrain library is installed on this world; the host installs one at load",
+        )),
+    };
+    let collider = Collider {
+        shape: Shape::Terrain {
+            source: terrain.source,
+            edge_walls: terrain.edge_walls,
+        },
+        body: Body::new_static(),
+        layer: None,
+        sensor: false,
+    };
+    let stale = physics.is_none_or(|physics| {
+        !physics.has_body(entity) || physics.is_stale(entity, &collider, mesh_hash_of(&asset))
+    });
+    // Identity, not the authored quaternion: the body never takes a rotation.
+    live.push((
+        entity,
+        translation,
+        [0.0, 0.0, 0.0, 1.0],
+        stale.then_some(collider),
+        asset,
+    ));
+}
+
+/// Where `entity`'s terrain body goes, or why its pose cannot place one.
+fn terrain_translation<P: PhysicsPose>(
+    world: &World,
+    entity: EntityId,
+) -> Result<[f32; 3], &'static str> {
+    let Ok(Some(pose)) = world.get::<P>(entity) else {
+        return Err(
+            "the entity has no Transform to place its Terrain at; the Terrain gets no body \
+             until it has one",
+        );
+    };
+    if pose.rotation_quat()[..3].iter().any(|c| c.abs() > 1e-6) {
+        return Err(
+            "a Terrain cannot be rotated; it gets no body until its Transform has \
+             identity rotation",
+        );
+    }
+    if pose.scale().iter().any(|s| (s - 1.0).abs() > 1e-6) {
+        return Err(
+            "a Terrain cannot be scaled; it gets no body until its Transform has \
+             unit scale",
+        );
+    }
+    Ok(pose.translation())
+}
+
 /// Pushes the gathered state into `physics`: retires what is gone, creates, rebuilds and pushes
 /// bodies, then reconciles joints and motors.
 fn apply(world: &World, physics: &mut PhysicsWorld, inputs: &WriteInputs) {
-    for (entity, code, reason) in &inputs.motor_rejections {
+    for (entity, code, reason) in &inputs.rejections {
         physics.queue_rejection(ShapeRejection {
             entity: *entity,
             code: *code,

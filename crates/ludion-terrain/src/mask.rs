@@ -10,7 +10,7 @@ use ludion_texgen::picture::Picture;
 
 const DEGREES: f32 = 57.295_78;
 /// Keeps a noise band's field apart from the noise step that shares its default seed.
-const MASK_SALT: u64 = 0x6d61_736b;
+pub(crate) const MASK_SALT: u64 = 0x6d61_736b;
 
 pub(crate) fn smoothstep(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
@@ -61,16 +61,16 @@ fn height_band(b: &Band, value: f32) -> f32 {
     band(value, b.min, b.max, b.fade.unwrap_or(0.0))
 }
 
-/// The weight of `mask` at point `(ix, iz)` of `before`. `index` is the step's index, the default
-/// seed of a noise band.
+/// The weight of `mask` at point `(ix, iz)` of `before`. A noise band is seeded from `index` (the
+/// owning step or layer) and `salt` (which of the two it is).
 pub(crate) fn weight(
     mask: &Mask,
     env: &Env,
     index: usize,
+    salt: u64,
     before: &HeightGrid,
     (ix, iz): (usize, usize),
 ) -> f32 {
-    let [sx, sz] = before.size();
     let [x, h, z] = before.point(ix as u32, iz as u32);
     let mut w = 1.0f32;
     if let Some(b) = &mask.height {
@@ -93,7 +93,7 @@ pub(crate) fn weight(
             octaves: 4,
             lacunarity: 2.0,
             gain: 0.5,
-            seed: mix(step_seed(env.doc.seed, b.seed, index), MASK_SALT),
+            seed: mix(step_seed(env.doc.seed, b.seed, index), salt),
         };
         let v = fractal.fbm(x, z) * 0.5 + 0.5;
         let fade = b.fade.unwrap_or(0.0);
@@ -107,11 +107,8 @@ pub(crate) fn weight(
     }
     if let Some(file) = &mask.image {
         let pic = env.picture(file);
-        w *= picture_at(
-            pic,
-            ix as f32 / (sx - 1) as f32,
-            iz as f32 / (sz - 1) as f32,
-        );
+        let (u, v) = env.uv(before, ix, iz);
+        w *= picture_at(pic, u, v);
     }
     if mask.invert { 1.0 - w } else { w }
 }

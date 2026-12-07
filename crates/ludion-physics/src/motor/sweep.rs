@@ -10,7 +10,9 @@ use crate::motor::Gather;
 use crate::motor::capsule_box::{self, LocalContact, QuerySegment};
 use crate::queries::{QueryHit, check_cast, check_ray};
 use crate::sweep::SweepFilter;
-use crate::world::{PhysicsWorld, entity_from_bits, from_vector, shape_builder, to_pose};
+use crate::world::{
+    PhysicsWorld, cmp_triple, entity_from_bits, from_vector, shape_builder, to_pose,
+};
 
 /// How far along the cast direction a hit's normal must oppose it to count as blocking: a surface
 /// the capsule only touches while moving away reports distance 0 and is skipped.
@@ -130,7 +132,13 @@ impl PhysicsWorld {
                 point: from_vector(pose * local.point),
             });
         });
-        contacts.sort_unstable_by(|a, b| a.dist.total_cmp(&b.dist).then(a.entity.cmp(&b.entity)));
+        contacts.sort_unstable_by(|a, b| {
+            a.dist
+                .total_cmp(&b.dist)
+                .then(a.entity.cmp(&b.entity))
+                .then_with(|| cmp_triple(&a.normal, &b.normal))
+                .then_with(|| cmp_triple(&a.point, &b.point))
+        });
         contacts
     }
 

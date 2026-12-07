@@ -17,7 +17,8 @@ use crate::motor::capsule_box::{self, LocalHit, QuerySegment};
 use crate::surface_tag::SurfaceId;
 use crate::sweep::SweepFilter;
 use crate::world::{
-    PhysicsError, PhysicsWorld, entity_from_bits, from_vector, shape_builder, to_pose, to_vector,
+    PhysicsError, PhysicsWorld, cmp_triple, entity_from_bits, from_vector, shape_builder, to_pose,
+    to_vector,
 };
 
 /// One hit from [`PhysicsWorld::ray_cast`] or [`PhysicsWorld::shape_cast`].
@@ -62,12 +63,14 @@ pub struct PointHit {
 const RAY_COVER_MARGIN: f32 = 1e-3;
 
 /// Sorts hits `(distance, entity)` ascending — the wrapper's own tie-break, never rapier's BVH
-/// traversal order. Each entity has at most one collider, so the two keys together are unique.
+/// traversal order. A terrain entity owns several colliders, so normal and point finish the order.
 fn sort_hits(hits: &mut [QueryHit]) {
     hits.sort_unstable_by(|a, b| {
         a.distance
             .total_cmp(&b.distance)
             .then(a.entity.cmp(&b.entity))
+            .then_with(|| cmp_triple(&a.normal, &b.normal))
+            .then_with(|| cmp_triple(&a.point, &b.point))
     });
 }
 
@@ -143,15 +146,16 @@ fn check_max_distance(max_distance: f32) -> Result<(), PhysicsError> {
     }
 }
 
-/// `Err(QueryInput)` for a `compound` or a `mesh`: a query shape is one convex-or-simple shape, and
-/// a composite is not accepted (cast or overlap each part's shape instead).
+/// `Err(QueryInput)` for a `compound`, `mesh` or `terrain`: a query shape is one convex-or-simple
+/// shape, and a composite is not accepted (cast or overlap each part's shape instead).
 fn reject_composite(shape: &Shape) -> Result<(), PhysicsError> {
     match shape {
         Shape::Compound { .. } => Err(PhysicsError::QueryInput(
             "a compound is not a query shape; cast or overlap each part's shape instead".into(),
         )),
-        Shape::Mesh { .. } => Err(PhysicsError::QueryInput(
-            "a mesh is not a query shape; cast or overlap a convex shape against it instead".into(),
+        Shape::Mesh { .. } | Shape::Terrain { .. } => Err(PhysicsError::QueryInput(
+            "a mesh or terrain is not a query shape; cast or overlap a convex shape against it instead"
+                .into(),
         )),
         _ => Ok(()),
     }
@@ -710,6 +714,7 @@ impl PhysicsWorld {
                 .collect(),
         };
         entities.sort_unstable();
+        entities.dedup();
         entities
     }
 
@@ -833,6 +838,7 @@ impl PhysicsWorld {
             a.distance
                 .total_cmp(&b.distance)
                 .then(a.entity.cmp(&b.entity))
+                .then_with(|| cmp_triple(&a.point, &b.point))
         });
         Ok(hits)
     }

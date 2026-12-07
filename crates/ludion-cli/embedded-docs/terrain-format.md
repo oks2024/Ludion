@@ -82,12 +82,18 @@ PNG that overrides `rule`), `projection` (`top` default, `triplanar`), `tiling` 
 1), `surface` (the physics surface tag). `material:` reuses the mesh material field names:
 `color`, `roughness`, `metallic`, `porosity` and the `base_color_texture`,
 `metallic_roughness_texture`, `normal_texture`, `occlusion_texture` maps (`{path, scale, strength}`).
-The `material:` block is provisional.
+The `material:` block is provisional. A grid point's weights are normalised so the layers sum to 1;
+a painted `weight` replaces the layer's `rule`, and a point no layer claims goes to the first layer,
+so list the base ground first. A grid cell takes the `surface` of its strongest layer over its four
+corners (ties to the earlier layer), and none when that layer names none.
 
 **`scatter`** — `name`, `density` per m², `seed`, `rule`, and `kinds`, each `{mesh, weight, scale:
 [min, max], tilt 0..=1, collider, range, cast_shadows}`; a collider is `{shape: capsule, radius,
-height}` or `{shape: box, size}`. **`far`** — `{width, spacing}`: the coarse ring beyond the edge,
-spacing at least the terrain's.
+height}` or `{shape: box, size}`.
+
+**`far`** — `{width, spacing}`: the coarse ring beyond the edge, spacing at least the terrain's. Its
+grid is centred and covers at least the extent plus 2 × `width` (at most 4097 points per side,
+`L1774`); its points inside the walkable edge sit on the walkable ground.
 
 ## Rules
 
@@ -98,8 +104,8 @@ spacing at least the terrain's.
 
 ## Gotchas
 
-- The bake is not the drawn terrain: scatter, layers and the far ring are read by other systems, and
-  `terrain check` reports only the height grid.
+- The bake is not the drawn terrain: scatter is read by other systems, and `terrain check` reports
+  only the height grid, though it bakes the layer weights and the far ring too.
 
 ## Next
 

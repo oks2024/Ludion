@@ -492,7 +492,9 @@ pub struct Engine {
     /// The staleness the last completed frame reported: whether *either* GI cache served something
     /// built under inputs the frame no longer had. Recomputed per frame, never latched.
     gi_stale: bool,
-    renderer: Option<Renderer>,
+    /// Boxed: a `Renderer` held inline makes every by-value move of an `Engine` overflow a
+    /// 1 MiB main-thread stack in an unoptimized caller.
+    renderer: Option<Box<Renderer>>,
     /// Shader sources reloaded this session, oldest first, for a renderer built later.
     shader_reloads: Vec<(String, String)>,
     /// The shader directory a host has enabled dev-only shader hot reload for ([`enable_shader_reload`](Engine::enable_shader_reload)).
@@ -1788,7 +1790,7 @@ impl Engine {
         let resolved = self
             .renderer
             .as_ref()
-            .map(Renderer::probe_resolve)
+            .map(|r| r.probe_resolve())
             .unwrap_or_default();
         let probes = resolved
             .probes
@@ -1876,7 +1878,7 @@ impl Engine {
                     Ok(()) => self
                         .renderer
                         .as_ref()
-                        .map_or_else(Vec::new, Renderer::cook_targets),
+                        .map_or_else(Vec::new, |r| r.cook_targets()),
                     Err(_) => Vec::new(),
                 };
                 crate::cooked_maps::lookup_for(&self.project_root, &supported).map(Arc::new)
@@ -1946,7 +1948,7 @@ impl Engine {
     /// consumes a pending one-shot rebake — whose whole definition is "one frame with the hold
     /// suppressed". Called at the end of every path that extracts *and* renders.
     fn finish_gi_frame(&mut self) {
-        let bake_stale = self.renderer.as_ref().is_some_and(Renderer::gi_stale);
+        let bake_stale = self.renderer.as_ref().is_some_and(|r| r.gi_stale());
         self.gi_stale = self.asset_cache.gi_stale() || bake_stale;
         self.gi_rebake_force = false;
     }
@@ -5543,13 +5545,17 @@ impl Engine {
         }
     }
 
-    /// Installs the [`ColliderMeshes`](ludion_physics::ColliderMeshes) library over the project root
-    /// after every world (re)build, the [`install_animation_library`](Engine::install_animation_library)
-    /// mold: a restore or switch reads the mesh documents afresh, so a body whose document changed is
-    /// rebuilt on the next tick. `asset.reload` never touches it.
+    /// Installs the [`ColliderMeshes`](ludion_physics::ColliderMeshes) and
+    /// [`TerrainGrids`](ludion_physics::TerrainGrids) libraries over the project root after every
+    /// world (re)build, the [`install_animation_library`](Engine::install_animation_library) mold: a
+    /// restore or switch reads the documents afresh, so a body whose document changed is rebuilt on
+    /// the next tick. `asset.reload` never touches them.
     pub(crate) fn install_collider_meshes(&mut self) {
-        let library = crate::collider_mesh::library(self.project_root.clone());
-        self.driver.world_mut().insert_resource(library);
+        let meshes = crate::collider_mesh::library(self.project_root.clone());
+        let terrain = crate::terrain::library(self.project_root.clone());
+        let world = self.driver.world_mut();
+        world.insert_resource(meshes);
+        world.insert_resource(terrain);
     }
 
     /// Takes the current world's diagnostics latch, for [`install_diagnostics`](Engine::install_diagnostics)
@@ -7355,7 +7361,7 @@ impl Engine {
             for (path, source) in &self.shader_reloads {
                 let _ = renderer.reload_shader(path, source.clone());
             }
-            self.renderer = Some(renderer);
+            self.renderer = Some(Box::new(renderer));
         }
         let hold = self.gi_hold();
         let store = self.probe_store.clone();
@@ -7781,10 +7787,7 @@ impl Engine {
                 };
             }
             if self.debug_draw.enables(crate::debug_draw::CULL) {
-                let levels = self
-                    .renderer
-                    .as_ref()
-                    .is_none_or(Renderer::draws_lod_levels);
+                let levels = self.renderer.as_ref().is_none_or(|r| r.draws_lod_levels());
                 scene.debug_lines.extend(ludion_renderer::cull_marks(
                     &scene,
                     self.quality.params.lod_bias,

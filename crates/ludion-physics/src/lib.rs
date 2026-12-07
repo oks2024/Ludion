@@ -189,6 +189,7 @@ mod sensors;
 mod surface_tag;
 mod sweep;
 mod systems;
+mod terrain;
 mod time_scale;
 mod wireframe;
 mod world;
@@ -223,6 +224,7 @@ pub use systems::{
     PhysicsSettings, PhysicsSpace, PrimedPhysics, STEP, WRITE, claims, install, prime,
     sync_mesh_surfaces, teleport_kinematic,
 };
+pub use terrain::{Terrain, TerrainGrid, TerrainGrids, TerrainLoader};
 pub use time_scale::MIN_TIME_SCALE;
 pub use wireframe::{WireBody, feature_edges};
 pub use world::{

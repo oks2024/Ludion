@@ -232,6 +232,10 @@ impl PhysicsPose for Transform {
     fn set_rotation_quat(&mut self, quat: [f32; 4]) {
         self.rotation = quat_to_euler_xyz_degrees(quat);
     }
+
+    fn scale(&self) -> [f32; 3] {
+        self.scale
+    }
 }
 
 /// How a [`Sprite`] composites over what it draws atop. A per-instance flag, not a second pipeline:
@@ -7601,6 +7605,10 @@ pub fn builtin_registry() -> Registry {
     registry
         .register::<UiPointerState>("UiPointerState")
         .expect("unique");
+    // The scene's ground (`ludion-physics`), appended after `UiPointerState`: the physics write builds its body.
+    registry
+        .register::<ludion_physics::Terrain>("Terrain")
+        .expect("unique");
     // Read only by a sim system: physics, path_follow, camera_rig, pose_blend.
     for name in SIM_ONLY_COMPONENTS {
         registry.mark_sim_only(name).expect("registered above");
@@ -7609,7 +7617,7 @@ pub fn builtin_registry() -> Registry {
 }
 
 /// The built-ins whose engine-owned consumer is a sim-phase system.
-const SIM_ONLY_COMPONENTS: [&str; 37] = [
+const SIM_ONLY_COMPONENTS: [&str; 38] = [
     "Collider",
     "Velocity",
     "Joint",
@@ -7647,6 +7655,7 @@ const SIM_ONLY_COMPONENTS: [&str; 37] = [
     "NavBlocker",
     "NavObstacle",
     "NavObstacleState",
+    "Terrain",
 ];
 
 #[cfg(test)]
@@ -7714,6 +7723,7 @@ mod tests {
             "NavBlocker",
             "NavObstacle",
             "NavObstacleState",
+            "Terrain",
         ];
         expected.sort_unstable();
         assert_eq!(marked, expected);
@@ -8176,12 +8186,13 @@ mod tests {
                 "UiFocus",
                 "UiFocusState",
                 "UiPointerState",
+                "Terrain",
             ]
         );
         assert_eq!(
             registry.len(),
-            106,
-            "appending the pointer state grows the registry to 106"
+            107,
+            "appending the terrain grows the registry to 107"
         );
     }
 
@@ -13109,6 +13120,7 @@ entities:
             ("CameraZone", vec!["/rig/mode/track/path".into()]),
             ("PatternPlayer", vec!["/pattern".into()]),
             ("Volley", vec!["/pattern".into()]),
+            ("Terrain", vec!["/source".into()]),
             (
                 "Decal",
                 vec![

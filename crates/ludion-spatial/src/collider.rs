@@ -184,6 +184,15 @@ pub enum Shape {
         #[schemars(with = "ludion_ecs::AssetPathSchema")]
         path: String,
     },
+    /// The baked ground of a `kind: terrain` document. The physics write builds it from a `Terrain`
+    /// component; it is never authored, and the `Collider` schema does not list it.
+    #[schemars(skip)]
+    Terrain {
+        /// The `kind: terrain` document, relative to the content root.
+        source: String,
+        /// Whether four walls stand on the extent edges.
+        edge_walls: bool,
+    },
 }
 
 /// One part of a [`Shape::Compound`]: a shape placed relative to the collider's origin.
@@ -202,7 +211,8 @@ pub struct CompoundPart {
 
 impl Shape {
     /// Whether `self` is a 3D shape (`sphere`, `box`, `capsule`, `cylinder`, `convex`,
-    /// `heightfield`, `compound`, `mesh`) rather than one of the in-plane 2D forms (`circle`, `aabb`).
+    /// `heightfield`, `compound`, `mesh`, `terrain`) rather than one of the in-plane 2D forms
+    /// (`circle`, `aabb`).
     ///
     /// [`spatial::rebuild`](crate::spatial::rebuild) skips any collider this returns `true` for (and
     /// any `body: rigid` collider regardless of shape): `ludion-physics` owns 3D shapes and rigid
@@ -218,6 +228,7 @@ impl Shape {
                 | Shape::Heightfield { .. }
                 | Shape::Compound { .. }
                 | Shape::Mesh { .. }
+                | Shape::Terrain { .. }
         )
     }
 }

@@ -8,7 +8,7 @@ use rapier3d::parry::shape::Shape;
 use rapier3d::prelude::{Pose, Vector};
 
 use crate::surface_tag::SurfaceId;
-use crate::world::{BodyKind, PhysicsWorld};
+use crate::world::{BodyEntry, BodyKind, PhysicsWorld};
 
 /// How far a triangle's corners keep from its centroid in the `surfaces` view (1 = not inset).
 const INSET: f32 = 0.9;
@@ -162,6 +162,9 @@ impl PhysicsWorld {
     /// ```
     pub fn collider_wireframe(&self, emit: &mut dyn FnMut(WireBody, [f32; 3], [f32; 3])) {
         for entry in &self.table {
+            if is_terrain(entry) {
+                continue;
+            }
             let Some(collider) = self.rapier.colliders.get(entry.collider) else {
                 continue;
             };
@@ -212,6 +215,9 @@ impl PhysicsWorld {
             return;
         }
         for entry in &self.table {
+            if is_terrain(entry) {
+                continue;
+            }
             let Some(collider) = self.rapier.colliders.get(entry.collider) else {
                 continue;
             };
@@ -340,4 +346,9 @@ impl PhysicsWorld {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         Arc::clone(cache.entry(hash).or_insert_with(|| build().into()))
     }
+}
+
+/// A terrain's ground is drawn by the renderer; its wireframe would be millions of segments.
+fn is_terrain(entry: &BodyEntry) -> bool {
+    matches!(entry.source.shape, ludion_spatial::Shape::Terrain { .. })
 }
