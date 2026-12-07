@@ -310,22 +310,94 @@ pub fn resolve(root: AssetRoot<'_>, relative: &str) -> Result<PathBuf, Diagnosti
 
 /// How many levels `dir` sits below its project root, the nearest ancestor holding `ludion.toml`
 /// (0 when none does): how far a content path may climb, so a scene directory reaches the project's
-/// `[[import]]` trees beside it. Looked up once per directory, so a resolve does no file IO after.
+/// `[[import]]` trees beside it. Looked up once per existing directory, so a resolve does no file IO
+/// after.
 pub fn project_climb(dir: &Path) -> usize {
     static CLIMBS: Mutex<BTreeMap<PathBuf, usize>> = Mutex::new(BTreeMap::new());
     let lock = || CLIMBS.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(&climb) = lock().get(dir) {
         return climb;
     }
-    let climb = std::path::absolute(dir)
-        .ok()
-        .and_then(|dir| {
-            dir.ancestors()
-                .position(|a| a.join("ludion.toml").is_file())
-        })
-        .unwrap_or(0);
-    lock().insert(dir.to_path_buf(), climb);
+    let (found, resolved) = find_project(dir);
+    let climb = found.map_or(0, |(_, climb)| climb);
+    if resolved {
+        lock().insert(dir.to_path_buf(), climb);
+    }
     climb
+}
+
+/// The project root of `dir`, the nearest ancestor holding `ludion.toml` of the directory the
+/// filesystem resolves `dir` to, and how far a content path may climb from `dir`. `None` when no
+/// ancestor holds one. The climb is the depth below the root, or the depth `dir`'s own spelling
+/// gives where a link makes that one smaller.
+///
+/// ```
+/// let dir = std::env::temp_dir().join(format!("ludion-doc-root-{}", std::process::id()));
+/// std::fs::create_dir_all(dir.join("scenes/a"))?;
+/// std::fs::write(dir.join("ludion.toml"), "name = \"p\"\n")?;
+/// let (_, climb) = ludion_assets::project_root(&dir.join("scenes/a/..")).unwrap();
+/// assert_eq!(climb, 1);
+/// std::fs::remove_dir_all(&dir)?;
+/// # Ok::<(), std::io::Error>(())
+/// ```
+pub fn project_root(dir: &Path) -> Option<(PathBuf, usize)> {
+    find_project(dir).0
+}
+
+/// [`project_root`], and whether the filesystem resolved `dir`.
+fn find_project(dir: &Path) -> (Option<(PathBuf, usize)>, bool) {
+    let spelled = std::path::absolute(dir)
+        .ok()
+        .map(|path| fold_parents(&path));
+    let spelled_climb = spelled.as_deref().and_then(manifest_climb);
+    let root = |from: &Path, depth| from.ancestors().nth(depth).map(Path::to_path_buf);
+    let Ok(real) = std::fs::canonicalize(dir) else {
+        let found = spelled
+            .zip(spelled_climb)
+            .and_then(|(from, climb)| Some((root(&from, climb)?, climb)));
+        return (found, false);
+    };
+    let real = plain_drive(real);
+    // A read may follow a link before applying `..` (POSIX) or after (Windows): only the smaller
+    // depth confines both.
+    let found = manifest_climb(&real)
+        .and_then(|depth| Some((root(&real, depth)?, depth.min(spelled_climb.unwrap_or(0)))));
+    (found, true)
+}
+
+/// How many levels up from `dir` the nearest `ludion.toml` is.
+fn manifest_climb(dir: &Path) -> Option<usize> {
+    dir.ancestors()
+        .position(|a| a.join("ludion.toml").is_file())
+}
+
+/// An absolute path with each `..` cancelling the component before it. By components, so a `\` in a
+/// POSIX name stays part of the name.
+fn fold_parents(path: &Path) -> PathBuf {
+    let mut folded = PathBuf::new();
+    for part in path.components() {
+        if part == std::path::Component::ParentDir {
+            folded.pop();
+        } else {
+            folded.push(part);
+        }
+    }
+    folded
+}
+
+/// Windows canonicalizes to a verbatim `\\?\D:\` path, which takes no `/`: a drive path drops the
+/// prefix, anything else is returned as it came.
+fn plain_drive(path: PathBuf) -> PathBuf {
+    let drive = path
+        .to_str()
+        .and_then(|text| text.strip_prefix(r"\\?\"))
+        .filter(|rest| {
+            matches!(rest.as_bytes(), [letter, b':', b'\\', ..] if letter.is_ascii_alphabetic())
+        });
+    match drive {
+        Some(rest) => PathBuf::from(rest),
+        None => path,
+    }
 }
 
 /// Reads `reader` to its end, or `Ok(None)` when it holds more than `cap` bytes. The read is cut at
@@ -995,6 +1067,107 @@ mod tests {
             let error = load_bytes(root, path).unwrap_err();
             assert_eq!(error.code, code::CONTENT_PATH_OUTSIDE_ROOT, "{path}");
         }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A fresh scratch tree holding a `project` with its manifest.
+    fn project_tree(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("ludion-assets-{name}-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::create_dir_all(dir.join("project")).unwrap();
+        std::fs::write(dir.join("project/ludion.toml"), "name = \"p\"\n").unwrap();
+        dir
+    }
+
+    fn real(path: &Path) -> PathBuf {
+        plain_drive(std::fs::canonicalize(path).unwrap())
+    }
+
+    #[test]
+    fn a_parent_segment_in_the_directory_adds_no_climb() {
+        let dir = project_tree("dots");
+        std::fs::create_dir_all(dir.join("project/t/a")).unwrap();
+        for spelled in ["project/t", "project/t/a/..", "project/t/missing/.."] {
+            let spelled = dir.join(spelled);
+            assert_eq!(project_climb(&spelled), 1, "{}", spelled.display());
+            assert_eq!(
+                project_root(&spelled).unwrap().0,
+                real(&dir.join("project"))
+            );
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_directory_that_does_not_exist_yet_is_looked_up_again() {
+        let dir = project_tree("late");
+        std::fs::remove_file(dir.join("project/ludion.toml")).unwrap();
+        let scenes = dir.join("project/scenes");
+        assert_eq!(project_climb(&scenes), 0);
+        std::fs::create_dir_all(&scenes).unwrap();
+        std::fs::write(dir.join("project/ludion.toml"), "name = \"p\"\n").unwrap();
+        assert_eq!(project_climb(&scenes), 1);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_junction_to_a_deeper_directory_climbs_no_further_than_its_spelling() {
+        let dir = project_tree("junction");
+        let project = dir.join("project");
+        let target = project.join("a").join("b").join("c");
+        std::fs::create_dir_all(&target).unwrap();
+        let link = project.join("j");
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .args([&link, &target])
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+        let (root, climb) = project_root(&link).unwrap();
+        assert!(root.join("ludion.toml").is_file(), "{}", root.display());
+        assert_eq!((root, climb), (real(&project), 1));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn only_a_verbatim_drive_path_loses_its_prefix() {
+        for (text, plain) in [
+            (r"\\?\D:\a", r"D:\a"),
+            (r"\\?\UNC\s\x", r"\\?\UNC\s\x"),
+            (r"\\?\Volume{0}\a", r"\\?\Volume{0}\a"),
+            ("/a/b", "/a/b"),
+        ] {
+            assert_eq!(plain_drive(text.into()), PathBuf::from(plain), "{text}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_backslash_in_a_directory_name_is_part_of_the_name() {
+        let dir = project_tree("backslash");
+        let named = dir.join("project").join(r"x\y");
+        std::fs::create_dir_all(named.join("t")).unwrap();
+        assert_eq!(
+            project_root(&named.join("t/..")),
+            Some((real(&dir.join("project")), 1))
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_parent_segment_after_a_symlink_climbs_from_the_target() {
+        let dir = project_tree("symlink");
+        std::fs::create_dir_all(dir.join("project/t")).unwrap();
+        std::fs::create_dir_all(dir.join("outside/a")).unwrap();
+        std::os::unix::fs::symlink(dir.join("outside/a"), dir.join("project/t/link")).unwrap();
+        std::fs::write(dir.join("x.bin"), b"no").unwrap();
+        let spelled = dir.join("project/t/link/..");
+        assert_eq!(project_root(&spelled), None);
+        assert_eq!(project_climb(&spelled), 0);
+        let error = load_bytes(AssetRoot::content(&spelled), "../x.bin").unwrap_err();
+        assert_eq!(error.code, code::CONTENT_PATH_OUTSIDE_ROOT);
         std::fs::remove_dir_all(&dir).ok();
     }
 

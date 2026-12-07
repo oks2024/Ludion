@@ -145,6 +145,7 @@ export const CRATES = {
   'crates/ludion-slots': 'sim',
   'crates/ludion-spatial': 'sim',
   'crates/ludion-sprite': 'sim',
+  'crates/ludion-terrain': 'sim',
   'crates/ludion-texgen': 'sim',
   'crates/ludion-testkit': 'permissive',
   'crates/ludion-window': 'permissive',

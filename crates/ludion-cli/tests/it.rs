@@ -62,6 +62,7 @@ mod sim_hash;
 mod sync;
 mod sync_cook;
 mod sync_probes;
+mod terrain;
 mod test_cmd;
 mod texture;
 mod trace;

@@ -265,6 +265,7 @@ pub fn run(
         Some(kind) if kind == "font-source" => run_font_source(reporter, &source),
         Some(kind) if kind == "font" => run_font(reporter, &source),
         Some(kind) if kind == "prefab" => run_prefab(reporter, &source),
+        Some(kind) if kind == "terrain" => run_terrain(reporter, &source),
         Some(kind) if kind == "paired" => crate::paired_report::run(reporter),
         Some(other) => match ludion_scene::kind_entry(&other) {
             Some(entry) => match entry.check {
@@ -2421,6 +2422,28 @@ fn run_checked(
         }),
         Err(diagnostics) => reporter.fail(diagnostics),
     }
+}
+
+/// A `kind: terrain` recipe: parsed and validated, and every file it names must exist beside it.
+/// The bake belongs to `ludion terrain check`.
+fn run_terrain(mut reporter: Reporter, source: &str) -> ExitCode {
+    let path = reporter.path;
+    let doc = match ludion_terrain::parse(source) {
+        Ok(doc) => doc,
+        Err(diagnostics) => return reporter.fail(diagnostics),
+    };
+    let dir = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let climb = ludion_assets::project_climb(dir);
+    let missing = ludion_terrain::check_files(&doc, climb, &|file| dir.join(file).is_file());
+    if !missing.is_empty() {
+        return reporter.fail(missing);
+    }
+    reporter.ok(serde_json::json!({}), || {
+        println!("{}: OK (terrain)", path.display());
+    })
 }
 
 /// The `kind:` names no engine kind (`L1119`, the code the engine's content-root walk raises for

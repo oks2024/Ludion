@@ -1,0 +1,164 @@
+format: 1
+kind: terrain
+size:
+  - 513
+  - 257
+spacing: 0.1
+seed: 42
+paths:
+  - name: river
+    points:
+      - - -100.0
+        - 0.0
+      - - 0.0
+        - 20.5
+      - - 100.0
+        - 0.0
+    width: 6.0
+    bank: 4.0
+    profile: v
+    water:
+      - 1.0
+      - 0.5
+      - 0.0
+  - name: road
+    points:
+      - - 0.0
+        - -50.0
+      - - 0.0
+        - 50.0
+    width: 3.0
+    profile: flat
+heights:
+  - op: noise
+    type: ridged
+    scale: 80.0
+    height: 25.0
+    octaves: 5
+    lacunarity: 2.1
+    gain: 0.45
+    seed: 7
+    mask:
+      height:
+        min: -1.0
+        max: 30.0
+        fade: 5.0
+  - op: image
+    file: terrain/base.png
+    low: -2.0
+    high: 40.0
+    mask:
+      image: terrain/mask.png
+      invert: true
+  - op: stamp
+    at:
+      - 10.0
+      - -10.0
+    radius: 12.0
+    height: -3.0
+  - op: pad
+    at:
+      - 0.0
+      - 0.0
+    size:
+      - 20.0
+      - 30.0
+    yaw: 15.0
+    level: 2.0
+    falloff: 6.0
+    mask:
+      slope:
+        max: 25.0
+        fade: 5.0
+  - op: path
+    path: river
+    mode: cut
+    depth: 2.0
+    mask:
+      path:
+        path: road
+        min: 2.0
+        max: 40.0
+        fade: 3.0
+  - op: smooth
+    radius: 2.0
+    mask:
+      noise:
+        scale: 30.0
+        threshold: 0.4
+        fade: 0.1
+        seed: 3
+  - op: clamp
+    min: -5.0
+    max: 60.0
+  - op: relax
+    max_slope: 38.0
+    passes: 4
+layers:
+  - name: grass
+    material:
+      color:
+        - 0.9
+        - 1.0
+        - 0.8
+        - 1.0
+      roughness: 0.85
+      metallic: 0.0
+      porosity: 0.7
+      base_color_texture:
+        path: terrain/grass-albedo.png
+      metallic_roughness_texture:
+        path: terrain/grass-mr.png
+      normal_texture:
+        path: terrain/grass-normal.png
+        scale: 1.5
+      occlusion_texture:
+        path: terrain/grass-ao.png
+        strength: 0.8
+    projection: triplanar
+    tiling: 0.25
+    surface: grass
+  - name: rock
+    material:
+      color:
+        - 0.5
+        - 0.5
+        - 0.5
+        - 1.0
+    rule:
+      slope:
+        min: 35.0
+        fade: 5.0
+    weight: terrain/rock-weight.png
+    projection: top
+scatter:
+  - name: trees
+    density: 0.02
+    seed: 11
+    rule:
+      layer:
+        layer: grass
+        min: 0.5
+    kinds:
+      - mesh: props/pine.glb
+        weight: 3.0
+        scale:
+          - 0.8
+          - 1.4
+        tilt: 0.25
+        collider:
+          shape: capsule
+          radius: 0.4
+          height: 6.0
+        range: 150.0
+        cast_shadows: true
+      - mesh: props/rock.glb
+        collider:
+          shape: box
+          size:
+            - 1.0
+            - 1.0
+            - 1.0
+far:
+  width: 500.0
+  spacing: 8.0

@@ -39,6 +39,8 @@
 //! `ludion texture <build|check|seeds|vendor>` (build a `kind: texture` recipe into its committed PBR
 //! map set, drift-check that set, report which root seeds pass the validators, or copy an embedded
 //! `std:` recipe out to edit), and
+//! `ludion terrain check` (validate a `kind: terrain` recipe, check its files and bake its height
+//! grid, reporting the grid's range and the bake time), and
 //! `ludion gen <nodes|check|run|status|fetch>` (drive a ComfyUI server: list its installed node
 //! classes, validate a `kind: generation` recipe offline and against `/object_info`, submit a run
 //! and follow it to a folder of candidates, and check on or complete a `--no-wait` one).
@@ -74,6 +76,7 @@ mod sculpt;
 mod serve;
 mod sim_hash;
 mod sync;
+mod terrain;
 mod test;
 mod texture;
 mod texture_feedback;
@@ -1446,6 +1449,13 @@ enum Command {
         #[command(subcommand)]
         command: TextureCommand,
     },
+    /// Terrain recipes: validate a `kind: terrain` recipe, check the files it names and bake its
+    /// height grid (`check`).
+    Terrain {
+        /// Which terrain verb to run.
+        #[command(subcommand)]
+        command: TerrainCommand,
+    },
     /// Drive a ComfyUI server: list its installed node classes (`nodes`), validate a
     /// `kind: generation` recipe (`check`), submit one and follow it to a folder of candidates
     /// (`run`), check on or complete a `--no-wait` run (`status`/`fetch`), compose its candidates
@@ -1869,6 +1879,25 @@ enum TextureCommand {
         /// Where to write it. Defaults to `./<name>.texture.yaml`.
         dest: Option<PathBuf>,
         /// Print one JSON object.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+/// The `ludion terrain` verbs. Each takes `--json` (exactly one compact JSON object on one stdout
+/// line; diagnostics always render to stderr).
+#[derive(Debug, Subcommand)]
+enum TerrainCommand {
+    /// Parse and validate a recipe, check its files exist, then bake the height grid and report its
+    /// size, extent, spacing, height range, bake time and whether the project's `.ludion/terrain`
+    /// cache hit. File paths resolve relative to the recipe's directory.
+    Check {
+        /// The recipe (`<name>.terrain.yaml`).
+        recipe: PathBuf,
+        /// Bake without reading or writing the cache.
+        #[arg(long)]
+        no_cache: bool,
+        /// Print one JSON report object.
         #[arg(long)]
         json: bool,
     },
@@ -2836,6 +2865,13 @@ fn main() -> std::process::ExitCode {
                 check,
                 validate,
             } => voxel::run_from_json(input.as_deref(), out.as_deref(), check.as_deref(), validate),
+        },
+        Command::Terrain { command } => match command {
+            TerrainCommand::Check {
+                recipe,
+                no_cache,
+                json,
+            } => terrain::run_check(&recipe, json, no_cache),
         },
         Command::Texture { command } => match command {
             TextureCommand::Build {

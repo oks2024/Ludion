@@ -2497,6 +2497,27 @@ pub mod code {
     /// A lint raised once per system, at runtime, after a tick.
     pub const FORMATION_STEP_NOT_RUN: DiagnosticCode = DiagnosticCode::new("L1773");
 
+    /// `L1774` — a `kind: terrain` recipe breaks a size limit: a grid side outside `2..=4097`, a
+    /// spacing that is not finite or is outside 0.05..=1000 m, more than 8 layers, a scatter layer with no
+    /// `kinds`, a far-ring spacing finer than the terrain's, or paths with too many points or too
+    /// long for the spacing. Raised by `ludion-terrain`.
+    pub const TERRAIN_LIMIT: DiagnosticCode = DiagnosticCode::new("L1774");
+    /// `L1775` — a `kind: terrain` recipe holds a value that does not hang together: non-finite, a
+    /// non-positive width, radius, scale or density, a path with fewer than two points, a `water`
+    /// list of the wrong length, an inverted range, a value beyond its bound, or a height step whose
+    /// result is not finite. Raised by `ludion-terrain`.
+    pub const TERRAIN_VALUE: DiagnosticCode = DiagnosticCode::new("L1775");
+    /// `L1776` — a `kind: terrain` mask is malformed: no term, a band with no bound or inverted
+    /// bounds, a slope outside 0..=90, or a `layer` term where only a scatter rule may read layers.
+    /// Raised by `ludion-terrain`.
+    pub const TERRAIN_MASK: DiagnosticCode = DiagnosticCode::new("L1776");
+    /// `L1777` — a `kind: terrain` name is empty, duplicated, or refers to a path or layer that does
+    /// not exist. Raised by `ludion-terrain`.
+    pub const TERRAIN_NAME: DiagnosticCode = DiagnosticCode::new("L1777");
+    /// `L1778` — a file a `kind: terrain` recipe references is badly spelled, missing, unreadable,
+    /// or not the gray PNG the field needs. Raised by `ludion-terrain`.
+    pub const TERRAIN_FILE: DiagnosticCode = DiagnosticCode::new("L1778");
+
     /// `L4400` — warning: a formation has more members than slots; the members past the slot count
     /// stand where they are with status `unassigned`.
     pub const FORMATION_UNASSIGNED: DiagnosticCode = DiagnosticCode::new("L4400");
@@ -15206,6 +15227,88 @@ Fix: remove the component and let the engine write it, or correct the named fiel
 `ludion docs formations`.",
     },
     CodeEntry {
+        code: code::TERRAIN_LIMIT,
+        severity: Severity::Error,
+        title: "terrain recipe exceeds a size limit",
+        explanation: "A `kind: terrain` recipe is outside a limit the engine enforces.
+
+This code covers: a `size` side outside 2..=4097 points; a `spacing` that is not finite or is
+outside 0.05..=1000 m; more than 8 `layers`; a scatter layer whose `kinds` list is empty; a `far`
+ring whose `spacing` is finer than the terrain's; a path with more than 1024 points, or longer than
+65536 times the spacing; paths holding more than 4096 points, or more than 262144 spacings of length,
+together.
+
+The JSON Pointer names the value (`/size/0`, `/layers/8`, `/paths/0/points`).
+
+Fix: lower the value into range, e.g.
+
+  size: [1025, 1025]
+  spacing: 1.0",
+    },
+    CodeEntry {
+        code: code::TERRAIN_VALUE,
+        severity: Severity::Error,
+        title: "terrain recipe value is inconsistent",
+        explanation: "A `kind: terrain` recipe parsed, but a value does not hang together.
+
+This code covers: a non-finite number; a width, radius, scale or density that is zero or negative;
+a negative bank, falloff, fade or depth; a path with fewer than two points; a `water` list whose
+length is neither 1 nor the point count; an image step with `low >= high`; a `clamp` with neither
+bound or `min > max`; `max_slope` outside (0, 90) degrees; `octaves` outside 1..=16; `passes`
+outside 1..=64; `tilt` outside [0, 1]; an inverted `scale` range; more than one `image` step;
+`lacunarity` outside [1, 4] or `gain` outside (0, 1]; a height, depth, level, water level or clamp
+bound beyond 10000 m either way; a noise `scale`, stamp radius, pad size or falloff, or mask band
+`min`, `max` or `fade` above 1000000 in magnitude; a
+`smooth` radius above 256 times the spacing; a path point more than 1000 m outside the terrain on
+either axis; a path whose `width` plus twice its `bank` is above 10000 m. It is also raised at `/heights/N` when that step's
+result is not a finite number (e.g. a noise `scale` too small to divide by, or a `v` profile on a
+path whose width is near zero).
+
+Fix: correct the value the JSON Pointer names, e.g. `width: 4.0` instead of `width: 0`.",
+    },
+    CodeEntry {
+        code: code::TERRAIN_MASK,
+        severity: Severity::Error,
+        title: "terrain mask is malformed",
+        explanation: "A mask of a `kind: terrain` recipe (a step `mask`, a layer or scatter `rule`) cannot be applied.
+
+This code covers: a mask with no term at all; a `height`, `slope` or `path` band with neither bound
+or with `min > max`; a slope bound outside 0..=90 degrees; a `layer` term in a step mask or a
+layer rule (only a scatter rule can read a layer's weight).
+
+Fix: give the mask at least one term and order its bounds, e.g.
+
+  mask:
+    slope: { max: 30 }",
+    },
+    CodeEntry {
+        code: code::TERRAIN_NAME,
+        severity: Severity::Error,
+        title: "terrain name is empty, duplicated or unknown",
+        explanation: "A name in a `kind: terrain` recipe is wrong.
+
+This code covers: an empty or duplicate name among `paths`, `layers` or `scatter`; a `path` step or
+mask band naming a path that is not declared; a `layer` mask term naming a layer that is not
+declared. An unknown name comes with the nearest declared one.
+
+Fix: declare the name or correct the reference.",
+    },
+    CodeEntry {
+        code: code::TERRAIN_FILE,
+        severity: Severity::Error,
+        title: "terrain recipe file is badly spelled, missing, or not the gray PNG the field needs",
+        explanation: "A file a `kind: terrain` recipe references (an `image` step or mask, a layer's `weight`, a scatter
+`mesh`) cannot be used.
+
+This code covers: an empty, absolute, drive-prefixed or NUL-bearing path, a reserved device name,
+a path that names no file under the content root or climbs with `..` above the project root (the
+nearest directory holding `ludion.toml`), and a file that cannot be read or is not the
+gray PNG its field needs (a height image is 16-bit gray; a mask image is 8- or 16-bit gray).
+
+Fix: write a content-root-relative path to a file that exists, e.g. `terrain/heights.png`, and
+export height images as 16-bit grayscale PNG.",
+    },
+    CodeEntry {
         code: code::FORMATION_STEP_NOT_RUN,
         severity: Severity::Warning,
         title: "formation_step or nav_group_step never ran",
@@ -15905,6 +16008,11 @@ mod tests {
         code::NAV_GROUP_INVALID,
         code::FORMATION_STATE_INVALID,
         code::FORMATION_STEP_NOT_RUN,
+        code::TERRAIN_LIMIT,
+        code::TERRAIN_VALUE,
+        code::TERRAIN_MASK,
+        code::TERRAIN_NAME,
+        code::TERRAIN_FILE,
         code::FORMATION_UNASSIGNED,
         code::FORMATION_SETUP_INVALID,
         code::FORMATION_MEMBER_STRANDED,

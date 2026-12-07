@@ -58,6 +58,15 @@ pub const KINDS: &[KindEntry] = &[
         model_sheet: false,
     },
     KindEntry {
+        name: "terrain",
+        noun: "a terrain recipe",
+        check: KindCheck::Elsewhere(
+            "`ludion terrain check <file>` validates it, checks its files and bakes the grid",
+        ),
+        doc_store: false,
+        model_sheet: false,
+    },
+    KindEntry {
         name: "voxel",
         noun: "a voxel model",
         check: KindCheck::Here(|s| crate::check_voxel(s).map(drop)),

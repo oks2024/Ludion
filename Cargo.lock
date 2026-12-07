@@ -1739,6 +1739,7 @@ dependencies = [
  "ludion-sim",
  "ludion-spatial",
  "ludion-sprite",
+ "ludion-terrain",
  "ludion-testkit",
  "ludion-texgen",
  "ludion-window",
@@ -2140,6 +2141,20 @@ dependencies = [
  "ludion-assets",
  "ludion-core",
  "ludion-scene",
+]
+
+[[package]]
+name = "ludion-terrain"
+version = "0.1.0"
+dependencies = [
+ "ludion-core",
+ "ludion-scene",
+ "ludion-texgen",
+ "png",
+ "schemars",
+ "serde",
+ "serde_json",
+ "xxhash-rust",
 ]
 
 [[package]]

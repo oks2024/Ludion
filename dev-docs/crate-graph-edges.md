@@ -37,8 +37,8 @@ ludion-assets          → core  [crossbeam-channel(watch), ktx2, notify(watch),
 ludion-audio           → assets, core  [cpal, crossbeam-channel, lewton]
 ludion-camera          → core, ecs, scene  [schemars, serde, serde_json]
 ludion-cli             → ludion, assets{watch}, client, cook, core, ecs, engine, font{bake}, gen,
-      import, mesh-edit, protocol, renderer, scene, sculpt, server, sim, spatial, sprite, testkit,
-      texgen, window  [clap, crc32fast, crossbeam-channel, flate2, serde, serde_json, toml]
+      import, mesh-edit, protocol, renderer, scene, sculpt, server, sim, spatial, sprite, terrain,
+      testkit, texgen, window  [clap, crc32fast, crossbeam-channel, flate2, serde, serde_json, toml]
     dev: (none)  [png, tungstenite]
 ludion-client          → core, protocol  [serde_json, tungstenite]
     dev: engine, server  [qoi]
@@ -88,6 +88,8 @@ ludion-slots           → core
 ludion-spatial         → core, ecs  [schemars, serde, serde_json]
     dev: sim
 ludion-sprite          → assets, core, scene
+ludion-terrain         → core, scene, texgen  [schemars, serde, serde_json, xxhash-rust]
+    dev: (none)  [png]
 ludion-testkit         → assets, audio, core, ecs, engine, protocol, scene, sim  [crossbeam-channel,
       saphyr-parser, serde, serde_json]
     dev: ludion  [png, schemars]
@@ -116,7 +118,7 @@ font/bake       ← cli
 
 no wgpu in the tree: ai, assets, audio, camera, client, components, cook, core, ecs, font, gen,
       import, mcp, mesh-edit, nav, physics, projectiles, protocol, scene, sculpt, shader-bindgen,
-      sim, slots, spatial, sprite, texgen
+      sim, slots, spatial, sprite, terrain, texgen
 ```
 <!-- end generated -->
 
