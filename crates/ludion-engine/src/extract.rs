@@ -3080,7 +3080,7 @@ fn extract_terrain(
     }
     let origin = Vec3::from(render_pose(world, poses, id).translation());
     match asset.draw.clone().with_origin(origin) {
-        Ok(draw) => Some((id, draw)),
+        Ok(draw) => Some((id, draw.with_cast_shadows(visibility.casts(id)))),
         Err(error) => {
             errors.push(placed(crate::terrain_draw::refusal(source, &error)));
             None

@@ -105,6 +105,8 @@ grid is centred and covers at least the extent plus 2 × `width` (at most 4097 p
 
 ## Rules
 
+- The `Terrain` entity's `Visibility` applies to the ground, its own or a `Parent`'s: `visible: false`
+  draws none, `cast_shadows: false` draws ground that casts no sun shadow.
 - A name that is empty, duplicated or unknown (a path or layer) is `L1777`, with a nearest-name hint.
 - A missing, badly spelled or non-gray-PNG file is `L1778`. A mask term, a size or a value that does
   not hang together is `L1774` or `L1775`. `ludion explain L1774` and the rest print the fix.

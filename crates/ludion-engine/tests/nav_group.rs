@@ -2605,16 +2605,16 @@ fn a_follower_whose_hero_turns_back_keeps_its_lock_until_it_clears() {
         if let Some(theirs) = west(&r).filter(|c| c.granted) {
             granted = true;
             let rf = route(engine, f);
-            let ours = west(&rf).map(|c| c.from_end);
+            let ours = west(&rf).map(|c| (c.from_end, c.granted));
             let on: Vec<EntityId> = members
                 .iter()
                 .copied()
                 .filter(|&m| on_span(position(engine, m)))
                 .collect();
             assert!(
-                on.is_empty() || ours == Some(theirs.from_end),
+                on.is_empty() || ours == Some((theirs.from_end, true)),
                 "the far unit is granted against the follower on the span (anchor {:?}, member z \
-                 {:?}, from_end {ours:?} against {}): {rf:?}",
+                 {:?}, (from_end, granted) {ours:?} against {}): {rf:?}",
                 rf.anchor,
                 on.iter()
                     .map(|&m| position(engine, m)[2])

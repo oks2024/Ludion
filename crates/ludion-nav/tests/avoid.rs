@@ -199,6 +199,7 @@ fn fuzz_speed_bound(trials: u32) {
     let mut rng = Lcg(22);
     let mut lines = Vec::new();
     let mut ns = Vec::new();
+    let mut coincident = 0u32;
     for trial in 0..trials {
         let spread = [0.05, 0.5, 2.0, 6.0][trial as usize % 4];
         let count = 1 + ((rng.unit() * 8.0) as usize).min(7);
@@ -212,6 +213,17 @@ fn fuzz_speed_bound(trials: u32) {
             });
         }
         let velocity = rng.velocity();
+        // Degenerate crowds: a neighbour on the agent's own spot at the agent's own velocity, which
+        // leaves the overlap case no direction to part along, and one neighbour twice over, which
+        // repeats its ORCA line.
+        if trial % 5 == 0 {
+            ns[0].position = [0.0, 0.0];
+            ns[0].velocity = velocity;
+            coincident += 1;
+        }
+        if trial % 7 == 0 {
+            ns.push(ns[0]);
+        }
         let angle = rng.unit() * std::f32::consts::TAU;
         let a = AvoidAgent {
             position: [0.0, 0.0],
@@ -229,6 +241,32 @@ fn fuzz_speed_bound(trials: u32) {
             len(v)
         );
     }
+    assert!(coincident > 0, "no trial reached the same-spot fallback");
+}
+
+#[test]
+fn a_neighbour_on_the_same_spot_at_the_same_velocity_takes_the_fallback() {
+    let velocity = [1.0, 0.5];
+    let a = AvoidAgent {
+        position: [0.0, 0.0],
+        velocity,
+        preferred: [0.0, 0.0],
+        radius: 0.4,
+        max_speed: 4.0,
+        horizon_s: 1.5,
+        dt: 1.0 / 60.0,
+    };
+    let n = AvoidNeighbor {
+        position: a.position,
+        velocity,
+        radius: 0.4,
+        responsibility: 0.5,
+    };
+    let v = avoid_velocity(&a, &[n], &mut Vec::new());
+    assert!(v[0].is_finite() && v[1].is_finite(), "{v:?}");
+    assert!(len(v) <= a.max_speed + 1e-4, "{v:?} is {} m/s", len(v));
+    // The fallback parts along +x; the preferred velocity alone would stand still.
+    assert!(v[0] > velocity[0], "did not part along +x: {v:?}");
 }
 
 #[test]

@@ -158,6 +158,36 @@ fn a_rejected_terrain_draws_no_ground() {
 }
 
 #[test]
+fn the_ground_casts_what_visibility_says() {
+    let dir = fresh_dir("shadows");
+    std::fs::write(dir.join(SOURCE), DOCUMENT).unwrap();
+    let casts = |scene: &str| {
+        let mut engine = Engine::builder()
+            .project_root(dir.clone())
+            .build()
+            .expect("boots");
+        engine.load_inline_scene(scene).expect("loads");
+        let scene = ludion_engine::extract(engine.world(), (320, 180), AssetRoot::content(&dir))
+            .expect("extracts");
+        scene.terrain.expect("the ground draws").cast_shadows()
+    };
+    let shadowless = "      Visibility:\n        cast_shadows: false\n";
+    assert!(casts(SCENE));
+    assert!(!casts(&format!("{SCENE}{shadowless}")));
+    // The flag of a `Parent` covers the ground under it.
+    let parented = SCENE
+        .replace(
+            "components: {}\n",
+            &format!("components:\n{shadowless}      Transform: {{}}\n"),
+        )
+        .replace(
+            "      Terrain:\n",
+            "      Parent:\n        index: 0\n        generation: 0\n      Terrain:\n",
+        );
+    assert!(!casts(&parented));
+}
+
+#[test]
 fn a_hierarchy_decal_on_the_terrain_lists_the_ground() {
     let dir = fresh_dir("decal");
     std::fs::write(dir.join(SOURCE), DOCUMENT).unwrap();
