@@ -18,7 +18,7 @@ use ludion_engine::{
     Engine, EngineBuilder, Nav, NavClass, NavConfig, Transform, TransformHierarchy, formation,
     formation_step, move_character, nav_group_step, nav_steer, nav_update, water_depth_at,
 };
-use ludion_nav::{NavGrid, NodeId, PathOptions, PathStatus, find_path};
+use ludion_nav::{NavGrid, NodeId, PathOptions, PathStatus, find_path, floor_node};
 use ludion_physics::{CharacterMotor, MoveReport, PhysicsWorld, QueryFilter};
 use ludion_spatial::{SpatialVolume, spatial3d};
 use ludion_terrain::HeightGrid;
@@ -262,6 +262,110 @@ fn a_wading_class_crosses_at_the_ford_or_on_the_deck_never_in_deep_water() {
 
     let straight = crossing(&engine, "walker", -100.0);
     assert!(straight.iter().any(|&p| depth(p) > LIMIT));
+}
+
+/// Sends one unit over the river at `z` from the west bank to the east and back, checking every tick
+/// that its anchor stands on a nav floor, and while over the river on the exact node `floor` accepts.
+fn anchor_crosses(
+    name: &str,
+    max_water_depth: Option<f32>,
+    z: f32,
+    floor: impl Fn(&HeightGrid, [f32; 3]) -> bool,
+) {
+    /// 60 m at 10 m/s is about 360 ticks.
+    const CAP: u64 = 600;
+    let dir = fixture(name);
+    let grid = bake(&dir);
+    let builder = Engine::builder()
+        .components(formation::register)
+        .nav(NavConfig {
+            max_water_depth,
+            ..window()
+        })
+        .system(
+            "spatial3d_rebuild",
+            spatial3d::rebuild::<Transform, TransformHierarchy>,
+        )
+        .system("nav_update", nav_update)
+        .system("nav_group_step", nav_group_step);
+    let mut engine = loaded(builder, &dir, "");
+
+    let bank = |x: f32| [x, ground(&grid, x, z), z];
+    let goal = |x: f32| NavGroupGoal {
+        at: Some(bank(x)),
+        entity: None,
+    };
+    let world = engine.world_mut();
+    let unit = world.spawn();
+    let transform = Transform {
+        translation: bank(-30.0),
+        ..Transform::default()
+    };
+    world.insert(unit, transform).unwrap();
+    let mut group = NavGroup::new(goal(30.0));
+    group.speed = 10.0;
+    world.insert(unit, group).unwrap();
+
+    for end in [30.0, -30.0] {
+        engine
+            .world_mut()
+            .get_mut::<NavGroup>(unit)
+            .unwrap()
+            .unwrap()
+            .goal = goal(end);
+        let mut mid_river = false;
+        let mut arrived = false;
+        for tick in 1..=CAP {
+            engine.advance_live();
+            let Some(route) = engine.world().get::<NavGroupRoute>(unit).unwrap() else {
+                continue;
+            };
+            let anchor = route.anchor;
+            let [x, _, az] = anchor;
+            let nav = grid_of(&engine, "");
+            if x.abs() < REACH {
+                assert!(
+                    floor_node(nav, anchor).is_some() && floor(&grid, anchor),
+                    "to x {end}, tick {tick}: the anchor {anchor:?} is off its floor, one of {:?}",
+                    floors(nav, [x, az])
+                );
+                mid_river |= x.abs() < 1.0;
+            } else {
+                assert!(
+                    nav.node_at(anchor).is_some(),
+                    "to x {end}, tick {tick}: no floor under the anchor {anchor:?}"
+                );
+            }
+            // The old goal's `Arrived` still stands on the tick the goal is moved.
+            if route.status == GroupRouteStatus::Arrived && planar(anchor, bank(end)) < 2.0 {
+                arrived = true;
+                break;
+            }
+        }
+        assert!(arrived, "to x {end}: not arrived after {CAP} ticks");
+        assert!(mid_river, "to x {end}: did not cross at z {z}");
+    }
+}
+
+#[test]
+fn an_anchor_crosses_on_the_deck_over_the_bed_both_ways() {
+    let z = 0.5 * (DECK_Z[0] + DECK_Z[1]);
+    let (_dir, engine, _) = nav_engine("stacked", window());
+    let stacked = floors(grid_of(&engine, ""), [0.5, z + 0.5]);
+    assert_eq!(stacked.len(), 2, "a bed under the deck: {stacked:?}");
+    anchor_crosses("deck", None, z, |_, [x, y, z]| {
+        on_deck(x, z) && (y - DECK_TOP).abs() <= 1e-3
+    });
+}
+
+#[test]
+fn a_wading_anchor_crosses_on_the_ford_bed_both_ways() {
+    let z = 0.5 * (FORD_Z[0] + FORD_Z[1]);
+    anchor_crosses("ford", Some(LIMIT), z, |grid, [x, y, az]| {
+        // The anchor takes its cell's floor, sampled at the cell centre.
+        let bed = ground(grid, x.floor() + 0.5, az.floor() + 0.5);
+        (FORD_Z[0]..=FORD_Z[1]).contains(&az) && (y - bed).abs() <= 1e-3
+    });
 }
 
 const MEMBERS: u64 = 100;

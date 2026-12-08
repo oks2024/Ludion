@@ -816,6 +816,11 @@ impl Nav {
         self.group_windows
     }
 
+    /// Class `class`'s grid, for readers that share `Nav` across threads.
+    pub(crate) fn class_grid(&self, class: usize) -> Option<&NavGrid> {
+        self.grids.get(class)
+    }
+
     /// Class `class`'s grid and coarse layer, when both exist.
     pub(crate) fn group_layer(&mut self, class: usize) -> Option<(&NavGrid, &mut Coarse)> {
         Some((

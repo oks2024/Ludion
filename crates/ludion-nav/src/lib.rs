@@ -74,9 +74,10 @@ pub use grid::{ColumnSource, FloorSample, GridParams, NEIGHBORS, NO_LINK, NavGri
 pub use links::{LinkEdge, NavLinks, OffMeshLink};
 pub use overlay::{NavOverlay, NodeMark};
 pub use path::{
-    PathOptions, PathResult, PathScratch, PathStatus, PulledPath, find_path, find_path_linked,
-    find_path_linked_with, line_exit, nearest_node, reachable_within, string_pull,
-    string_pull_linked, string_pull_marked, walkable_line,
+    PathOptions, PathResult, PathScratch, PathStatus, PulledPath, column_node, find_path,
+    find_path_linked, find_path_linked_with, floor_node, line_exit, line_node, line_node_from,
+    nearest_node, reachable_within, string_pull, string_pull_linked, string_pull_marked,
+    walkable_line,
 };
 pub use sector::{NodeKey, Portal, RegionEdge, Sector, SectorGraph};
 pub use window::{

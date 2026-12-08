@@ -8,7 +8,8 @@
 //! points. A window starts at the grid node it was searched from; a new route's anchor starts
 //! there too (within two cells of the unit, so the formation forms around a grid point), as does
 //! the anchor of any plan whose anchor stands off the grid's nodes. The anchor then walks the
-//! refined waypoints at `speed` in gameplay time.
+//! refined waypoints at `speed` in gameplay time, standing on the floor of the node under it, reached
+//! along the links, so a straight leg never takes it under a rise.
 //! When the anchor enters the sector the window ends in (the source sector of the first stored
 //! portal), the next window is refined from the anchor with the stored portals, without a new coarse
 //! search. A route plans again only when the goal moves to another sector region (`goal_moved`), a
@@ -76,8 +77,8 @@ use ludion_core::math::{atan2, sqrt};
 use ludion_core::par;
 use ludion_ecs::{SystemCtx, World};
 use ludion_nav::{
-    NavGrid, NodeId, NodeMark, PathOptions, PathStatus, SectorGraph, WindowQuery, nearest_node,
-    walkable_line,
+    NavGrid, NodeId, NodeMark, PathOptions, PathStatus, SectorGraph, WindowQuery, column_node,
+    floor_node, line_node_from, nearest_node, walkable_line,
 };
 
 use crate::components::{
@@ -516,14 +517,57 @@ fn region_near(grid: &NavGrid, graph: &SectorGraph, p: [f32; 3]) -> Option<(u32,
     nearest_node(grid, p, 2.0 * grid.params().cell_size).map(|n| graph.region_of(grid, n))
 }
 
-/// Where a replan starts: the anchor, or, when the anchor's node is gone or blocked, the newest
-/// trail point on a walkable node (with its index in `trail`: the anchor jumps back there). With no
-/// such point, the anchor.
+/// The node the links reach in `to`'s column from the node-anchored end of the leg walking to
+/// waypoint `index`: the waypoint before it, or waypoint 0 on the way there.
+fn leg_node(grid: &NavGrid, route: &NavGroupRoute, index: usize, to: [f32; 3]) -> Option<NodeId> {
+    #[cfg(test)]
+    tests::LEG_WALKS.set(tests::LEG_WALKS.get() + 1);
+    let end = *route.waypoints.get(index.saturating_sub(1))?;
+    line_node_from(grid, floor_node(grid, end)?, end, to)
+}
+
+/// The height the anchor stands at after stepping `from` → `to` on the leg to waypoint `index`.
+/// Stacked floors are told apart by links, never by height: an exact `from.y` is the node the last
+/// step reached. Every success leaves the anchor exactly on a node, so the leg-long walk runs once
+/// when the anchor leaves a floor, not every tick.
+fn leg_floor(
+    grid: &NavGrid,
+    route: &NavGroupRoute,
+    index: usize,
+    from: [f32; 3],
+    to: [f32; 3],
+) -> Option<f32> {
+    let (i, j) = grid.cell_of(to)?;
+    if grid.column_nodes(i, j).is_empty() {
+        return None;
+    }
+    floor_node(grid, from)
+        .and_then(|start| line_node_from(grid, start, from, to))
+        .or_else(|| leg_node(grid, route, index, to))
+        .or_else(|| column_node(grid, to))
+        .map(|n| grid.node_pos(n)[1])
+}
+
+/// The node the anchor stands on: the floor it is exactly on, else the one its leg's links reach,
+/// else one within snap of it, else its column's ([`column_node`]).
+fn anchor_node(grid: &NavGrid, route: &NavGroupRoute) -> Option<NodeId> {
+    let anchor = route.anchor;
+    floor_node(grid, anchor)
+        .or_else(|| leg_node(grid, route, route.index as usize, anchor))
+        .or_else(|| nearest_node(grid, anchor, 2.0 * grid.params().cell_size))
+        .or_else(|| column_node(grid, anchor))
+}
+
+/// Where a replan starts: the anchor, or the position of its node when a snap from the anchor would
+/// land elsewhere. When that node is blocked, or there is none, the newest trail point on a walkable
+/// node (with its index in `trail`: the anchor jumps back there). With no such point, the anchor.
 fn plan_start(grid: &NavGrid, route: &NavGroupRoute) -> ([f32; 3], Option<usize>) {
     let walkable = |n: NodeId| grid.mark(n) != NodeMark::Block;
     let snap = 2.0 * grid.params().cell_size;
-    if nearest_node(grid, route.anchor, snap).is_some_and(walkable) {
-        return (route.anchor, None);
+    if let Some(n) = anchor_node(grid, route).filter(|&n| walkable(n)) {
+        let near = nearest_node(grid, route.anchor, snap) == Some(n);
+        let from = if near { route.anchor } else { grid.node_pos(n) };
+        return (from, None);
     }
     route
         .trail
@@ -880,6 +924,7 @@ struct Pending {
 /// One unit's walk, from the start-of-tick route and members.
 struct Walk {
     unit: EntityId,
+    class: usize,
     route: NavGroupRoute,
     step: f32,
     stop_distance: f32,
@@ -1109,6 +1154,7 @@ pub fn nav_group_step(world: &mut World, ctx: &SystemCtx) {
                     Some(window) => {
                         let snap_anchor = jumped_to.is_some()
                             || reason == GroupReason::New
+                            || from != route.anchor
                             || grid.node_at(route.anchor).is_none();
                         apply_window(route, window, snap_anchor);
                         // The trail past the point jumped back to runs over the closure.
@@ -1124,10 +1170,9 @@ pub fn nav_group_step(world: &mut World, ctx: &SystemCtx) {
             }
             Need::FollowGoal => {
                 p.refined = true;
-                if let (Some(from), Some(to)) = (
-                    nearest_node(grid, route.anchor, snap),
-                    nearest_node(grid, p.goal, snap),
-                ) {
+                if let (Some(from), Some(to)) =
+                    (anchor_node(grid, route), nearest_node(grid, p.goal, snap))
+                {
                     let window = refine(grid, coarse, from, to, &[], p.unit.need, horizon, &config);
                     // Without portals a window reaches the goal only inside its first sector; a
                     // goal beyond it needs a coarse plan, not a window standing at the anchor.
@@ -1143,7 +1188,7 @@ pub fn nav_group_step(world: &mut World, ctx: &SystemCtx) {
                 p.refined = true;
                 let ids = portal_ids(grid, &coarse.graph, route).unwrap_or_default();
                 if let (Some(from), Some(to)) = (
-                    nearest_node(grid, route.anchor, snap),
+                    anchor_node(grid, route),
                     nearest_node(grid, route.goal, snap),
                 ) {
                     let window =
@@ -1197,10 +1242,15 @@ pub fn nav_group_step(world: &mut World, ctx: &SystemCtx) {
         walks.push(walk);
     }
     walks.sort_unstable_by_key(|w| w.unit);
+    // Back before the parallel walk, so a panic in it cannot drop the resource.
     world.insert_resource(nav);
 
+    let nav = world.resource::<Nav>();
     let walked: Vec<NavGroupRoute> = par::par_map_chunks(&walks, GROUP_CHUNK, |_, chunk| {
-        chunk.iter().map(advance).collect::<Vec<_>>()
+        chunk
+            .iter()
+            .map(|w| advance(w, nav.and_then(|nav| nav.class_grid(w.class))))
+            .collect::<Vec<_>>()
     })
     .into_iter()
     .flatten()
@@ -1640,6 +1690,7 @@ fn walk_of(
     };
     Walk {
         unit: unit.unit,
+        class: unit.class,
         route,
         step: unit.group.speed * game_dt,
         stop_distance,
@@ -1837,7 +1888,7 @@ fn trim_trail(route: &mut NavGroupRoute, keep: f32) {
 
 /// One unit's walk this tick: a blocker stop holds or resumes, cohesion holds the anchor (until its
 /// timeout), then the anchor walks.
-fn advance(walk: &Walk) -> NavGroupRoute {
+fn advance(walk: &Walk, grid: Option<&NavGrid>) -> NavGroupRoute {
     let mut route = walk.route.clone();
     let stop_at = |route: &NavGroupRoute, i: usize| {
         route
@@ -1870,6 +1921,7 @@ fn advance(walk: &Walk) -> NavGroupRoute {
     let step = walk.hold.map_or(walk.step, |hold| walk.step.min(hold));
     let walked = walk_along(
         &mut route,
+        grid,
         step,
         walk.stop_distance,
         walk.clearing,
@@ -1885,7 +1937,9 @@ fn advance(walk: &Walk) -> NavGroupRoute {
     route
 }
 
-/// Walks the anchor `step` metres along the waypoints (horizontal distance, height interpolated). It
+/// Walks the anchor `step` metres along the waypoints (horizontal distance). Mid-leg it stands on
+/// the floor of the node under it, reached along the links from the node it stood on, or from its
+/// leg's waypoint ([`leg_floor`]). It
 /// stops `at_blocker` on reaching a blocker waypoint whose region is still a stop; on the final
 /// window it is `arrived` once within `stop_distance` of the last waypoint, measured along the route,
 /// or at once, while `clearing`, when that waypoint lies behind the anchor on its leg. Each waypoint
@@ -1893,6 +1947,7 @@ fn advance(walk: &Walk) -> NavGroupRoute {
 /// route whose trail is still empty when the anchor first moves. Returns the metres walked.
 fn walk_along(
     route: &mut NavGroupRoute,
+    grid: Option<&NavGrid>,
     step: f32,
     stop_distance: f32,
     clearing: bool,
@@ -1959,9 +2014,16 @@ fn walk_along(
             index += 1;
         } else {
             let t = left / d;
-            for (a, b) in anchor.iter_mut().zip(target) {
+            let from = anchor;
+            let mut to = from;
+            for (a, b) in to.iter_mut().zip(target) {
                 *a += (b - *a) * t;
             }
+            // The leg's straight line can pass under a rise: stand on the floor the links reach.
+            if let Some(y) = grid.and_then(|grid| leg_floor(grid, route, index, from, to)) {
+                to[1] = y;
+            }
+            anchor = to;
             left = 0.0;
             break;
         }
@@ -2135,6 +2197,162 @@ mod tests {
                 });
             }
         }
+    }
+
+    #[test]
+    fn a_replan_from_under_the_floor_starts_in_its_column() {
+        let (grid, _) = narrow_t();
+        let route = NavGroupRoute {
+            anchor: [10.2, -2.5, 30.7],
+            trail: vec![[2.5, 0.0, 30.5]],
+            ..NavGroupRoute::default()
+        };
+        assert_eq!(plan_start(&grid, &route), ([10.5, 0.0, 30.5], None));
+    }
+
+    #[test]
+    fn a_replan_from_a_blocked_node_starts_from_the_trail() {
+        let (mut grid, _) = narrow_t();
+        let at = nodes(&grid, &[[10.5, 30.5]])[0];
+        let mut overlay = ludion_nav::NavOverlay::new(grid.node_count());
+        overlay.block(at.0);
+        grid.set_overlay(Some(overlay));
+        for y in [0.0, -2.5] {
+            let route = NavGroupRoute {
+                anchor: [10.5, y, 30.5],
+                trail: vec![[2.5, 0.0, 30.5]],
+                ..NavGroupRoute::default()
+            };
+            let want = ([2.5, 0.0, 30.5], Some(0));
+            assert_eq!(plan_start(&grid, &route), want, "anchor at y {y}");
+        }
+    }
+
+    /// A strip along x with a bed at 0 under a deck at 2.5 in every column.
+    struct Deck;
+
+    impl ColumnSource for Deck {
+        fn column(&self, _i: u32, _j: u32, _center: [f32; 2], out: &mut Vec<FloorSample>) {
+            for y in [0.0, 2.5] {
+                out.push(FloorSample {
+                    y,
+                    normal: [0.0, 1.0, 0.0],
+                    headroom: f32::INFINITY,
+                });
+            }
+        }
+    }
+
+    /// Floor at 0 up to x = 8, then a floor at 2 that no link reaches.
+    struct Cliff;
+
+    impl ColumnSource for Cliff {
+        fn column(&self, i: u32, _j: u32, _center: [f32; 2], out: &mut Vec<FloorSample>) {
+            out.push(FloorSample {
+                y: if i < 8 { 0.0 } else { 2.0 },
+                normal: [0.0, 1.0, 0.0],
+                headroom: f32::INFINITY,
+            });
+        }
+    }
+
+    fn row(source: &impl ColumnSource) -> NavGrid {
+        let params = GridParams {
+            origin: [0.0, 0.0],
+            cell_size: 1.0,
+            nx: 24,
+            nz: 1,
+            agent_height: 1.8,
+            max_step: 0.3,
+            max_slope_deg: 45.0,
+        };
+        NavGrid::build(params, source)
+    }
+
+    thread_local! {
+        /// Calls of [`leg_node`] on this thread.
+        pub(super) static LEG_WALKS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    }
+
+    /// Anchor heights just off the deck: well under it, and by a rounding-sized error.
+    const OFF_DECK: [f32; 2] = [2.0, 2.5 - 1e-4];
+
+    /// A following route whose anchor stands at height `y`, off the deck.
+    fn sunk(y: f32, waypoints: [[f32; 3]; 2], index: u32) -> NavGroupRoute {
+        NavGroupRoute {
+            waypoints: waypoints.to_vec(),
+            index,
+            status: GroupRouteStatus::Following,
+            anchor: [5.2, y, 0.5],
+            ..NavGroupRoute::default()
+        }
+    }
+
+    fn walk_one(route: &mut NavGroupRoute, grid: &NavGrid) {
+        walk_along(route, Some(grid), 1.0, 0.0, false, &|_, _| None);
+    }
+
+    #[test]
+    fn a_sunk_anchor_walks_on_the_deck_its_leg_runs_on() {
+        let grid = row(&Deck);
+        for y in OFF_DECK {
+            let mut route = sunk(y, [[0.5, 2.5, 0.5], [20.5, 2.5, 0.5]], 1);
+            for tick in 1..=2 {
+                walk_one(&mut route, &grid);
+                assert_eq!(route.anchor[1], 2.5, "from y {y}, tick {tick}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_sunk_anchor_walks_on_the_deck_its_first_waypoint_is_on() {
+        let grid = row(&Deck);
+        for y in OFF_DECK {
+            let mut route = sunk(y, [[8.5, 2.5, 0.5], [20.5, 2.5, 0.5]], 0);
+            walk_one(&mut route, &grid);
+            assert_eq!(route.anchor[1], 2.5, "from y {y}");
+        }
+    }
+
+    #[test]
+    fn a_replan_from_a_sunk_deck_anchor_starts_on_the_deck() {
+        let grid = row(&Deck);
+        let deck = floor_node(&grid, [5.5, 2.5, 0.5]);
+        for y in OFF_DECK {
+            let route = sunk(y, [[0.5, 2.5, 0.5], [20.5, 2.5, 0.5]], 1);
+            assert_eq!(anchor_node(&grid, &route), deck, "from y {y}");
+            let (from, trail) = plan_start(&grid, &route);
+            assert_eq!(trail, None, "from y {y}");
+            // The planner snaps its start the same way.
+            let snap = 2.0 * grid.params().cell_size;
+            assert_eq!(nearest_node(&grid, from, snap), deck, "from {from:?}");
+        }
+    }
+
+    #[test]
+    fn the_leg_long_walk_runs_once_for_an_anchor_off_its_floor() {
+        let grid = row(&Deck);
+        let mut route = sunk(2.0, [[0.5, 2.5, 0.5], [20.5, 2.5, 0.5]], 1);
+        LEG_WALKS.set(0);
+        for _ in 0..10 {
+            walk_one(&mut route, &grid);
+        }
+        assert_eq!(route.anchor, [15.2, 2.5, 0.5]);
+        assert_eq!(LEG_WALKS.get(), 1);
+    }
+
+    #[test]
+    fn a_leg_the_links_no_longer_reach_leaves_the_anchor_on_a_floor() {
+        let grid = row(&Cliff);
+        let mut route = NavGroupRoute {
+            waypoints: vec![[0.5, 0.0, 0.5], [20.5, 2.0, 0.5]],
+            index: 1,
+            status: GroupRouteStatus::Following,
+            anchor: [10.5, 1.0, 0.5],
+            ..NavGroupRoute::default()
+        };
+        walk_one(&mut route, &grid);
+        assert_eq!(route.anchor[1], 2.0);
     }
 
     #[test]

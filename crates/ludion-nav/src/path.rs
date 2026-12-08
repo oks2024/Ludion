@@ -573,8 +573,141 @@ pub fn reachable_within(grid: &NavGrid, start: NodeId, radius: f32) -> Vec<NodeI
 /// cell the segment crosses must be reachable from the previous one (a segment through a cell corner
 /// takes the diagonal link). False when `from` has no node or `to` is off the grid.
 pub fn walkable_line(grid: &NavGrid, from: [f32; 3], to: [f32; 3]) -> bool {
+    line_node(grid, from, to).is_some()
+}
+
+/// The node a walk along the links from `from`'s node reaches in `to`'s column; `None` exactly when
+/// [`walkable_line`] is false. `to.y` is ignored, so on stacked floors it is the floor walked to.
+///
+/// ```
+/// use ludion_nav::{ColumnSource, FloorSample, GridParams, NavGrid, line_node};
+///
+/// struct Stairs;
+/// impl ColumnSource for Stairs {
+///     fn column(&self, i: u32, _j: u32, _c: [f32; 2], out: &mut Vec<FloorSample>) {
+///         out.push(FloorSample { y: 0.25 * i as f32, normal: [0.0, 1.0, 0.0], headroom: f32::INFINITY });
+///     }
+/// }
+/// let params = GridParams {
+///     origin: [0.0, 0.0],
+///     cell_size: 1.0,
+///     nx: 4,
+///     nz: 1,
+///     agent_height: 1.8,
+///     max_step: 0.3,
+///     max_slope_deg: 45.0,
+/// };
+/// let grid = NavGrid::build(params, &Stairs);
+/// let top = line_node(&grid, [0.5, 0.0, 0.5], [3.5, 0.0, 0.5]).unwrap();
+/// assert_eq!(grid.node_pos(top)[1], 0.75);
+/// ```
+pub fn line_node(grid: &NavGrid, from: [f32; 3], to: [f32; 3]) -> Option<NodeId> {
     grid.node_at(from)
-        .is_some_and(|start| walk(grid, start, from, to).is_some())
+        .and_then(|start| line_node_from(grid, start, from, to))
+}
+
+/// [`line_node`] from a floor already known: `from` must lie in `start`'s column. On stacked floors
+/// this walks from `start`, whatever `from.y` says.
+///
+/// ```
+/// use ludion_nav::{ColumnSource, FloorSample, GridParams, NavGrid, floor_node, line_node_from};
+///
+/// struct Bridge;
+/// impl ColumnSource for Bridge {
+///     fn column(&self, _i: u32, _j: u32, _c: [f32; 2], out: &mut Vec<FloorSample>) {
+///         for y in [0.0, 2.5] {
+///             out.push(FloorSample { y, normal: [0.0, 1.0, 0.0], headroom: f32::INFINITY });
+///         }
+///     }
+/// }
+/// let params = GridParams {
+///     origin: [0.0, 0.0],
+///     cell_size: 1.0,
+///     nx: 4,
+///     nz: 1,
+///     agent_height: 1.8,
+///     max_step: 0.3,
+///     max_slope_deg: 45.0,
+/// };
+/// let grid = NavGrid::build(params, &Bridge);
+/// let from = [0.5, 2.5, 0.5];
+/// let deck = floor_node(&grid, from).unwrap();
+/// let end = line_node_from(&grid, deck, from, [3.5, 0.0, 0.5]).unwrap();
+/// assert_eq!(grid.node_pos(end), [3.5, 2.5, 0.5]);
+/// ```
+pub fn line_node_from(
+    grid: &NavGrid,
+    start: NodeId,
+    from: [f32; 3],
+    to: [f32; 3],
+) -> Option<NodeId> {
+    walk(grid, start, from, to)
+}
+
+/// The node a point placed by [`NavGrid::node_pos`] stands on: the one in `p`'s column whose height
+/// equals `p.y` exactly. `None` otherwise.
+///
+/// ```
+/// use ludion_nav::{ColumnSource, FloorSample, GridParams, NavGrid, floor_node};
+///
+/// struct Flat;
+/// impl ColumnSource for Flat {
+///     fn column(&self, _i: u32, _j: u32, _c: [f32; 2], out: &mut Vec<FloorSample>) {
+///         out.push(FloorSample { y: 0.0, normal: [0.0, 1.0, 0.0], headroom: f32::INFINITY });
+///     }
+/// }
+/// let params = GridParams {
+///     origin: [0.0, 0.0],
+///     cell_size: 1.0,
+///     nx: 1,
+///     nz: 1,
+///     agent_height: 1.8,
+///     max_step: 0.3,
+///     max_slope_deg: 45.0,
+/// };
+/// let grid = NavGrid::build(params, &Flat);
+/// assert!(floor_node(&grid, [0.2, 0.0, 0.7]).is_some());
+/// assert!(floor_node(&grid, [0.2, 0.1, 0.7]).is_none());
+/// ```
+pub fn floor_node(grid: &NavGrid, p: [f32; 3]) -> Option<NodeId> {
+    let (i, j) = grid.cell_of(p)?;
+    grid.column_nodes(i, j)
+        .find(|&n| grid.node_y(n) == p[1])
+        .map(NodeId)
+}
+
+/// The floor a point belongs to: the one it stands on ([`NavGrid::node_at`]), else, for a point sunk
+/// under every floor of its column, the lowest one above it. `None` off the grid or in an empty
+/// column.
+///
+/// ```
+/// use ludion_nav::{ColumnSource, FloorSample, GridParams, NavGrid, column_node};
+///
+/// struct Flat;
+/// impl ColumnSource for Flat {
+///     fn column(&self, _i: u32, _j: u32, _c: [f32; 2], out: &mut Vec<FloorSample>) {
+///         out.push(FloorSample { y: 0.0, normal: [0.0, 1.0, 0.0], headroom: f32::INFINITY });
+///     }
+/// }
+/// let params = GridParams {
+///     origin: [0.0, 0.0],
+///     cell_size: 1.0,
+///     nx: 1,
+///     nz: 1,
+///     agent_height: 1.8,
+///     max_step: 0.3,
+///     max_slope_deg: 45.0,
+/// };
+/// let grid = NavGrid::build(params, &Flat);
+/// assert!(grid.node_at([0.5, -2.5, 0.5]).is_none());
+/// let floor = column_node(&grid, [0.5, -2.5, 0.5]).unwrap();
+/// assert_eq!(grid.node_pos(floor), [0.5, 0.0, 0.5]);
+/// ```
+pub fn column_node(grid: &NavGrid, p: [f32; 3]) -> Option<NodeId> {
+    grid.node_at(p).or_else(|| {
+        let (i, j) = grid.cell_of(p)?;
+        grid.column_nodes(i, j).next().map(NodeId)
+    })
 }
 
 /// Reduces a node path to the waypoints a straight-line walker needs: greedily extends each leg while
@@ -744,6 +877,91 @@ mod tests {
                 });
             }
         }
+    }
+
+    fn floor(y: f32) -> FloorSample {
+        FloorSample {
+            y,
+            normal: [0.0, 1.0, 0.0],
+            headroom: f32::INFINITY,
+        }
+    }
+
+    fn strip(source: &impl ColumnSource, nx: u32) -> NavGrid {
+        let params = GridParams {
+            origin: [0.0, 0.0],
+            cell_size: 1.0,
+            nx,
+            nz: 1,
+            agent_height: 1.8,
+            max_step: 0.3,
+            max_slope_deg: 45.0,
+        };
+        NavGrid::build(params, source)
+    }
+
+    /// A valley floor at 0 under a deck at 2.5.
+    struct Stacked;
+    impl ColumnSource for Stacked {
+        fn column(&self, _i: u32, _j: u32, _c: [f32; 2], out: &mut Vec<FloorSample>) {
+            out.push(floor(0.0));
+            out.push(floor(2.5));
+        }
+    }
+
+    #[test]
+    fn a_point_belongs_to_the_floor_it_stands_on_else_the_one_above() {
+        let grid = strip(&Stacked, 1);
+        let at = |y: f32| column_node(&grid, [0.5, y, 0.5]).map(|n| grid.node_pos(n)[1]);
+        assert_eq!(at(-2.4), Some(0.0));
+        assert_eq!(at(0.5), Some(0.0), "it stands on the valley");
+        assert_eq!(at(2.3), Some(2.5), "within max_step of the deck");
+        assert_eq!(at(4.0), Some(2.5));
+        assert_eq!(column_node(&grid, [1.5, 0.0, 0.5]), None, "off the grid");
+    }
+
+    #[test]
+    fn a_floor_is_found_only_at_its_exact_height() {
+        let grid = strip(&Stacked, 1);
+        let at = |y: f32| floor_node(&grid, [0.5, y, 0.5]).map(|n| grid.node_pos(n)[1]);
+        assert_eq!(at(0.0), Some(0.0));
+        assert_eq!(at(2.5), Some(2.5));
+        assert_eq!(at(2.4), None);
+    }
+
+    #[test]
+    fn a_walk_from_a_known_floor_stays_on_it() {
+        let grid = strip(&Stacked, 2);
+        let (from, to) = ([0.5, 2.0, 0.5], [1.5, 2.0, 0.5]);
+        let deck = floor_node(&grid, [0.5, 2.5, 0.5]).expect("the deck");
+        let kept = line_node_from(&grid, deck, from, to).map(|n| grid.node_pos(n)[1]);
+        assert_eq!(kept, Some(2.5));
+        let by_height = line_node(&grid, from, to).map(|n| grid.node_pos(n)[1]);
+        assert_eq!(by_height, Some(0.0), "0.5 m under the deck is the bed");
+    }
+
+    /// A ramp of 0.25 m steps up to a floor at 1, with a floor at 0 under its top, then a gap at 7.
+    struct Ramp;
+    impl ColumnSource for Ramp {
+        fn column(&self, i: u32, _j: u32, _c: [f32; 2], out: &mut Vec<FloorSample>) {
+            if i == 7 {
+                return;
+            }
+            if i >= 6 {
+                out.push(floor(-2.0));
+            }
+            out.push(floor(0.25 * i.min(4) as f32));
+        }
+    }
+
+    #[test]
+    fn a_line_reaches_the_floor_its_links_lead_to() {
+        let grid = strip(&Ramp, 10);
+        let from = [0.5, 0.0, 0.5];
+        let top = line_node(&grid, from, [6.5, 0.0, 0.5]).expect("the ramp is walkable");
+        assert_eq!(grid.node_pos(top), [6.5, 1.0, 0.5]);
+        assert_eq!(line_node(&grid, from, [9.5, 0.0, 0.5]), None, "a wall");
+        assert!(!walkable_line(&grid, from, [9.5, 0.0, 0.5]));
     }
 
     #[test]

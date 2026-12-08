@@ -70,7 +70,7 @@ restored world resumes the route.
 | `status` | Meaning |
 | --- | --- |
 | `planning` | waiting for the per-tick plan budget; the anchor stands |
-| `following` | the anchor walks `waypoints[index]` |
+| `following` | the anchor walks `waypoints[index]`, standing on the nav floor along a leg, so it never passes under a rise |
 | `queued` | waiting `queue_setback` before a chokepoint a unit of its side holds the other way |
 | `at_blocker` | stopped before an `interact` blocker; `blocker` names it |
 | `arrived` | at the goal (`stop_distance` short of a followed entity); the arrival turn moves `anchor` with the frame, except while holding a span (see `facing_deg`) |
