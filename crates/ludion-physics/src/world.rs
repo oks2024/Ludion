@@ -35,7 +35,7 @@ use crate::joints::{
 };
 use crate::layer_set::LayerSet;
 use crate::meshes::TriangleMesh;
-use crate::motor::{LaneReport, MoveReport};
+use crate::motor::{LaneReport, MotorQueryStats, MoveReport};
 use crate::queries::QueryFilter;
 use crate::sensors::SensorEvent;
 use crate::surface_tag::{CellSurfaces, SurfaceId, SurfaceTable};
@@ -638,6 +638,10 @@ pub struct PhysicsWorld {
     /// Feature edges of each mesh content hash, for the wireframe read. A host read cache: no sim
     /// path reads it, and it is not part of the snapshot.
     pub(crate) wire_edges: Mutex<BTreeMap<u64, Arc<[[u32; 2]]>>>,
+    /// What the motors' solves have queried since the last read. Measurement only: no sim path
+    /// reads it, and it is not part of the snapshot.
+    #[cfg(feature = "profiler")]
+    pub(crate) motor_stats: Mutex<MotorQueryStats>,
 }
 
 impl PhysicsWorld {
@@ -715,6 +719,8 @@ impl PhysicsWorld {
             move_reports: StableMap::new(),
             carried: BTreeMap::new(),
             wire_edges: Mutex::default(),
+            #[cfg(feature = "profiler")]
+            motor_stats: Mutex::default(),
         };
         world.sync_solver_pool();
         world
@@ -955,6 +961,35 @@ impl PhysicsWorld {
                 substeps: self.solver_iterations(),
                 primed: self.last_step_primed,
             })
+        }
+        #[cfg(not(feature = "profiler"))]
+        {
+            None
+        }
+    }
+
+    /// What the motors' solves queried since the last call, which it zeroes; `None` unless the
+    /// crate is built with the `profiler` feature. Measurement only: the stats never feed the
+    /// simulation.
+    ///
+    /// ```no_run
+    /// # use ludion_physics::PhysicsWorld;
+    /// # fn show(world: &PhysicsWorld) {
+    /// if let Some(stats) = world.take_motor_query_stats() {
+    ///     for row in stats.rows {
+    ///         println!("{}: {} calls, {} ns", row.name, row.calls, row.nanos);
+    ///     }
+    /// }
+    /// # }
+    /// ```
+    pub fn take_motor_query_stats(&self) -> Option<MotorQueryStats> {
+        #[cfg(feature = "profiler")]
+        {
+            let mut stats = self
+                .motor_stats
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            Some(std::mem::take(&mut *stats))
         }
         #[cfg(not(feature = "profiler"))]
         {
@@ -1697,6 +1732,8 @@ impl PhysicsWorld {
             move_reports: StableMap::new(),
             carried: BTreeMap::new(),
             wire_edges: Mutex::default(),
+            #[cfg(feature = "profiler")]
+            motor_stats: Mutex::default(),
         };
         world.rapier.integration_parameters.dt = seconds_per_tick(tick_rate);
         world.reindex();

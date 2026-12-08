@@ -12,6 +12,7 @@ use rapier3d::prelude::Vector;
 use crate::motor::capsule_box::{
     CAST_ACCEPT, CAST_ITERATIONS, CAST_TOLERANCE, LocalContact, LocalHit, SEPARATED,
 };
+use crate::motor::query_stats::{QueryKind, count};
 
 /// The swept cells past which a cast is left to parry, which walks the grid along the path instead
 /// of visiting the whole swept box.
@@ -19,6 +20,10 @@ const MAX_CAST_CELLS: isize = 256;
 
 /// The squared length under which an edge or a triangle normal has no direction.
 const DEGENERATE: f32 = 1e-12;
+
+/// What a culling bound must clear its threshold by: it absorbs the rounding between the bound and
+/// the triangle's own answer, so a skip never drops a triangle that would win.
+const CULL_SLACK: f32 = 1e-5;
 
 /// What [`cast`] answers: the earliest hit, or that the sweep covers too many cells.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -154,6 +159,96 @@ fn unit(v: Vector) -> Option<Vector> {
     (squared > DEGENERATE).then(|| v / sqrt(squared))
 }
 
+/// Which side of the footprint edge `from..to` the point `p` lies on, in the xz plane.
+fn side(from: Vector, to: Vector, p: Vector) -> f32 {
+    (to.x - from.x) * (p.z - from.z) - (to.z - from.z) * (p.x - from.x)
+}
+
+/// A lower bound on the horizontal distance from the hull of `points` to `abc`'s xz footprint: the
+/// largest, over its edges, of the least distance of the points outside that edge. It is over 0 only
+/// when every point is strictly outside one edge by [`buried`]'s own [`side`] and area sign, so
+/// `buried` is then `None`.
+fn footprint_gap(a: Vector, b: Vector, c: Vector, points: &[Vector]) -> f32 {
+    let area = side(a, b, c);
+    if area == 0.0 {
+        return 0.0;
+    }
+    let mut gap = 0.0f32;
+    for (from, to) in [(a, b), (b, c), (c, a)] {
+        let innermost = points.iter().fold(f32::NEG_INFINITY, |most, &p| {
+            most.max(side(from, to, p) * area.signum())
+        });
+        let (x, z) = (to.x - from.x, to.z - from.z);
+        let squared = x * x + z * z;
+        if innermost < 0.0 && squared > DEGENERATE {
+            gap = gap.max(-innermost / sqrt(squared));
+        }
+    }
+    gap
+}
+
+/// The least signed height of `points` over the plane through `a` with unit up normal `n`.
+fn plane_gap(a: Vector, n: Vector, points: &[Vector]) -> f32 {
+    points
+        .iter()
+        .fold(f32::INFINITY, |least, &p| least.min((p - a).dot(n)))
+}
+
+/// Whether the capsule's contact with `triangle` is certainly over `threshold`. One that may bury
+/// it is never certain: a burial's depth is under any distance bound.
+fn contact_beyond(
+    triangle: &Triangle,
+    p0: Vector,
+    p1: Vector,
+    radius: f32,
+    threshold: f32,
+) -> bool {
+    let origin = triangle.a;
+    let (a, b, c) = (Vector::ZERO, triangle.b - origin, triangle.c - origin);
+    let points = [p0 - origin, p1 - origin];
+    let footprint = footprint_gap(a, b, c, &points);
+    let plane = unit(up_cross(a, b, c)).map_or(0.0, |n| plane_gap(a, n, &points));
+    if footprint == 0.0 && plane <= CULL_SLACK {
+        return false;
+    }
+    let bound = if plane > 0.0 {
+        footprint.max(plane)
+    } else {
+        footprint
+    };
+    bound - radius > threshold + CULL_SLACK
+}
+
+/// Whether the capsule moving along unit `dir` certainly stays too far from `triangle` to hit it
+/// within `limit`.
+fn cast_beyond(
+    triangle: &Triangle,
+    p0: Vector,
+    p1: Vector,
+    radius: f32,
+    dir: Vector,
+    limit: f32,
+) -> bool {
+    let origin = triangle.a;
+    let (a, b, c) = (Vector::ZERO, triangle.b - origin, triangle.c - origin);
+    let points = [p0 - origin, p1 - origin];
+    // `triangle_cast` accepts a hit up to CAST_ACCEPT past the radius.
+    let reach = radius + CAST_ACCEPT + CULL_SLACK;
+    let speed = sqrt(dir.x * dir.x + dir.z * dir.z);
+    if footprint_gap(a, b, c, &points) > reach + speed * limit {
+        return true;
+    }
+    let Some(n) = unit(up_cross(a, b, c)) else {
+        return false;
+    };
+    let height = plane_gap(a, n, &points);
+    if height <= reach {
+        return false;
+    }
+    let closing = -dir.dot(n);
+    closing <= 0.0 || (height - reach) / closing > limit
+}
+
 /// How deep segment `q0..q1` goes under `abc` within its xz footprint (not merely under its plane,
 /// which a neighbouring slope extends over), the deepest point and the face's unit upward normal.
 fn buried(
@@ -167,9 +262,6 @@ fn buried(
     if (q0 - a).dot(up).min((q1 - a).dot(up)) > 0.0 {
         return None;
     }
-    let side = |from: Vector, to: Vector, p: Vector| {
-        (to.x - from.x) * (p.z - from.z) - (to.z - from.z) * (p.x - from.x)
-    };
     let area = side(a, b, c);
     if area == 0.0 {
         return None;
@@ -257,6 +349,12 @@ pub(crate) fn contact(
     let aabb = capsule_aabb(p0, p1, radius).loosened(prediction.max(0.0));
     let mut best = None::<LocalContact>;
     field.map_elements_in_local_aabb(&aabb, &mut |_, triangle| {
+        count(QueryKind::GridContactTriangle);
+        let threshold = best.map_or(prediction, |best| best.dist);
+        if contact_beyond(triangle, p0, p1, radius, threshold) {
+            count(QueryKind::GridContactCulled);
+            return;
+        }
         let found = triangle_contact(triangle, p0, p1, radius);
         if found.dist <= prediction && best.is_none_or(|best| found.dist < best.dist) {
             best = Some(found);
@@ -310,6 +408,7 @@ fn triangle_cast(
         }
         t = next;
         steps += 1;
+        count(QueryKind::GridNewtonStep);
         let shift = dir * t;
         let (on_segment, closest) = segment_triangle_closest(a, b, c, q0 + shift, q1 + shift);
         on_triangle = closest;
@@ -329,9 +428,10 @@ fn triangle_cast(
 }
 
 /// The earliest hit within `max_toi` of the capsule `p0..p1` of `radius` moving along unit `dir`
-/// against the triangles of `field`, or [`GridCast::Wide`] over [`MAX_CAST_CELLS`] swept cells. Of
-/// several hits at 0 the deepest wins: a neighbour touched only at its edge has a tilted normal that
-/// would read as a wall on flat ground.
+/// against the triangles of `field`, or [`GridCast::Wide`] over [`MAX_CAST_CELLS`] swept cells. A
+/// start already touching is a hit at 0 even past [`MAX_CAST_CELLS`]. Of several hits at 0 the
+/// deepest wins: a neighbour touched only at its edge has a tilted normal that would read as a wall
+/// on flat ground.
 pub(crate) fn cast(
     field: &HeightField,
     p0: Vector,
@@ -350,10 +450,22 @@ pub(crate) fn cast(
         .saturating_sub(rows.start)
         .saturating_mul(cols.end.saturating_sub(cols.start));
     if cells > MAX_CAST_CELLS {
-        return GridCast::Wide;
+        // Parry would push a buried start sideways or down.
+        return match contact(field, p0, p1, radius, 0.0) {
+            Some(touch) => GridCast::Hit(Some(LocalHit {
+                toi: 0.0,
+                witness: touch.point,
+                normal: touch.normal,
+            })),
+            None => {
+                count(QueryKind::GridCastWide);
+                GridCast::Wide
+            }
+        };
     }
     let mut best = None::<(LocalHit, f32)>;
     field.map_elements_in_local_aabb(&swept, &mut |_, triangle| {
+        count(QueryKind::GridCastTriangle);
         let low = triangle.a.min(triangle.b).min(triangle.c);
         let high = triangle.a.max(triangle.b).max(triangle.c);
         // A triangle wholly above the sweep can still bury its start.
@@ -362,6 +474,10 @@ pub(crate) fn cast(
             return;
         }
         let limit = best.map_or(max_toi, |(hit, _)| hit.toi);
+        if cast_beyond(triangle, p0, p1, radius, dir, limit) {
+            count(QueryKind::GridCastCulled);
+            return;
+        }
         if let Some((hit, gap)) = triangle_cast(triangle, p0, p1, radius, dir, limit)
             && best.is_none_or(|(best, best_gap)| {
                 hit.toi < best.toi || (hit.toi == 0.0 && best.toi == 0.0 && gap < best_gap)
@@ -768,6 +884,164 @@ mod tests {
         })
     }
 
+    /// [`contact`] giving every triangle its exact answer, which culling must not change.
+    fn contact_unculled(
+        field: &HeightField,
+        p0: Vector,
+        p1: Vector,
+        radius: f32,
+        prediction: f32,
+    ) -> Option<LocalContact> {
+        let aabb = capsule_aabb(p0, p1, radius).loosened(prediction.max(0.0));
+        let mut best = None::<LocalContact>;
+        field.map_elements_in_local_aabb(&aabb, &mut |_, triangle| {
+            let found = triangle_contact(triangle, p0, p1, radius);
+            if found.dist <= prediction && best.is_none_or(|best| found.dist < best.dist) {
+                best = Some(found);
+            }
+        });
+        best
+    }
+
+    /// [`cast`] giving every triangle its exact answer, which culling must not change.
+    fn cast_unculled(
+        field: &HeightField,
+        p0: Vector,
+        p1: Vector,
+        radius: f32,
+        dir: Vector,
+        max_toi: f32,
+    ) -> GridCast {
+        let shift = dir * max_toi;
+        let swept = capsule_aabb(p0, p1, radius)
+            .merged(&capsule_aabb(p0 + shift, p1 + shift, radius))
+            .loosened(CAST_ACCEPT);
+        let (rows, cols) = field.unclamped_elements_range_in_local_aabb(&swept);
+        let cells = rows
+            .end
+            .saturating_sub(rows.start)
+            .saturating_mul(cols.end.saturating_sub(cols.start));
+        if cells > MAX_CAST_CELLS {
+            return match contact_unculled(field, p0, p1, radius, 0.0) {
+                Some(touch) => GridCast::Hit(Some(LocalHit {
+                    toi: 0.0,
+                    witness: touch.point,
+                    normal: touch.normal,
+                })),
+                None => GridCast::Wide,
+            };
+        }
+        let mut best = None::<(LocalHit, f32)>;
+        field.map_elements_in_local_aabb(&swept, &mut |_, triangle| {
+            let low = triangle.a.min(triangle.b).min(triangle.c);
+            let high = triangle.a.max(triangle.b).max(triangle.c);
+            let over = low.x > swept.maxs.x || low.z > swept.maxs.z;
+            if over || high.cmplt(swept.mins).any() {
+                return;
+            }
+            let limit = best.map_or(max_toi, |(hit, _)| hit.toi);
+            if let Some((hit, gap)) = triangle_cast(triangle, p0, p1, radius, dir, limit)
+                && best.is_none_or(|(best, best_gap)| {
+                    hit.toi < best.toi || (hit.toi == 0.0 && best.toi == 0.0 && gap < best_gap)
+                })
+            {
+                best = Some((hit, gap));
+            }
+        });
+        GridCast::Hit(best.map(|(hit, _)| hit))
+    }
+
+    /// A lying capsule under both faces of one cell, the shallower face visited first: culling by a
+    /// distance bound alone would drop the deeper one.
+    #[test]
+    fn a_deeper_burial_visited_second_is_not_culled() {
+        let ground = field(2, 2, 1.0, 1.0, |k| if k == 3 { 0.4 } else { 0.0 });
+        let radius = 0.3;
+        let (p0, p1) = (
+            Vector::new(-0.25, -0.05, -0.25),
+            Vector::new(0.25, -0.05, 0.25),
+        );
+        let depths: Vec<f32> = near_triangles(&ground, p0, p1, radius)
+            .iter()
+            .map(|t| triangle_contact(t, p0, p1, radius).dist)
+            .collect();
+        assert!(
+            depths.len() == 2 && depths[1] < depths[0] && depths[0] < -radius,
+            "{depths:?}"
+        );
+        let got = contact(&ground, p0, p1, radius, 0.0);
+        assert_eq!(got, contact_unculled(&ground, p0, p1, radius, 0.0));
+        assert_eq!(got.unwrap().dist, depths[1]);
+    }
+
+    #[test]
+    fn the_culling_bounds_never_exceed_the_true_distance() {
+        let mut rng = Lcg(10_000);
+        // [wholly above the plane, not], and cases with a positive footprint bound.
+        let (mut heights, mut outside) = ([0usize; 2], 0usize);
+        for index in 0..10_000 {
+            let mut point = |reach: f32| {
+                Vector::new(
+                    rng.range(-reach, reach),
+                    rng.range(-reach, reach),
+                    rng.range(-reach, reach),
+                )
+            };
+            let (a, b, c) = (Vector::ZERO, point(2.0), point(2.0));
+            let Some(n) = unit(up_cross(a, b, c)) else {
+                continue;
+            };
+            let p0 = point(3.0);
+            let mut p1 = p0 + point(1.0);
+            match index % 3 {
+                1 => p1.y = p0.y,
+                2 => (p1.x, p1.z) = (p0.x, p0.z),
+                _ => {}
+            }
+            let points = [p0, p1];
+            let footprint = footprint_gap(a, b, c, &points);
+            let plane = plane_gap(a, n, &points);
+            let (gap, _) = sampled(&Triangle::new(a, b, c), p0, p1);
+            heights[usize::from(plane <= 0.0)] += 1;
+            assert!(
+                footprint <= gap + 1e-6,
+                "{index}: footprint {footprint} over {gap}: {b:?} {c:?} {p0:?} {p1:?}"
+            );
+            assert!(
+                plane <= 0.0 || plane <= gap + 1e-6,
+                "{index}: plane {plane} over {gap}: {b:?} {c:?} {p0:?} {p1:?}"
+            );
+            if footprint > 0.0 {
+                outside += 1;
+                assert!(buried(a, b, c, p0, p1).is_none(), "{index}");
+            }
+        }
+        assert!(
+            heights.iter().all(|&k| k >= 1000) && outside >= 1000,
+            "{heights:?}, {outside} outside"
+        );
+    }
+
+    #[cfg(feature = "profiler")]
+    #[test]
+    fn a_capsule_standing_on_a_face_skips_most_of_what_it_visits() {
+        use crate::motor::query_stats::{MotorQueryStats, drain_counts};
+
+        let radius = 0.3;
+        let (p0, p1) = standing(Vector::new(5.25, radius - 1e-3, 0.5));
+        drain_counts(None);
+        assert!(contact(&strip(), p0, p1, radius, 0.0).is_some());
+        let mut stats = MotorQueryStats::default();
+        drain_counts(Some(&mut stats));
+        let calls = |name: &str| stats.rows.iter().find(|r| r.name == name).unwrap().calls;
+        let visited = calls("grid contact triangles");
+        let evaluated = visited - calls("grid contact culled");
+        assert!(
+            visited >= 4 && evaluated <= 3,
+            "{evaluated} of {visited} evaluated"
+        );
+    }
+
     #[test]
     fn exact_contacts_agree_with_parry() {
         let mut rng = Lcg(2026);
@@ -783,6 +1057,11 @@ mod tests {
             let (p0, p1) = c.segment.posed(&c.pos12);
             let radius = c.segment.radius;
             let ours = contact(&c.field, p0, p1, radius, prediction);
+            assert_eq!(
+                ours,
+                contact_unculled(&c.field, p0, p1, radius, prediction),
+                "{index}"
+            );
             let parry = DefaultQueryDispatcher
                 .contact(&c.pos12, &c.field, &*c.shape, prediction)
                 .unwrap()
@@ -898,7 +1177,13 @@ mod tests {
             .try_normalize()
             .unwrap_or(Vector::X);
             let max_toi = rng.range(0.0, 3.0);
-            let GridCast::Hit(ours) = cast(&c.field, p0, p1, radius, dir, max_toi) else {
+            let culled = cast(&c.field, p0, p1, radius, dir, max_toi);
+            assert_eq!(
+                culled,
+                cast_unculled(&c.field, p0, p1, radius, dir, max_toi),
+                "{index}"
+            );
+            let GridCast::Hit(ours) = culled else {
                 panic!("{index}: a short cast is not wide");
             };
             let parry = DefaultQueryDispatcher
@@ -1210,6 +1495,29 @@ mod tests {
                 assert_eq!(hit.normal, Vector::Y, "{below} {dir:?}");
             }
         }
+    }
+
+    /// A cast too wide for the cells from `foot` and the same cast cut short both hit at 0.
+    fn wide_matches_narrow(foot: Vector) {
+        let radius = 0.3;
+        let (p0, p1) = standing(foot);
+        let wide = cast(&strip(), p0, p1, radius, Vector::X, 300.0);
+        let GridCast::Hit(Some(hit)) = wide else {
+            panic!("{wide:?}");
+        };
+        assert_eq!(hit.toi, 0.0);
+        assert_eq!(hit.normal, Vector::Y);
+        assert_eq!(wide, cast(&strip(), p0, p1, radius, Vector::X, 0.5));
+    }
+
+    #[test]
+    fn a_wide_cast_from_a_buried_start_hits_at_zero_like_a_narrow_one() {
+        wide_matches_narrow(Vector::new(5.3, -1.3, 0.2));
+    }
+
+    #[test]
+    fn a_wide_cast_from_a_touching_start_hits_at_zero_like_a_narrow_one() {
+        wide_matches_narrow(Vector::new(5.3, 0.3 - 1e-3, 0.2));
     }
 
     #[test]

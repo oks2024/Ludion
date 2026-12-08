@@ -18,6 +18,9 @@ use super::component::{
 use super::gather::Gather;
 use super::ignore::motor_partners;
 use super::push::{clip, due_push};
+#[cfg(feature = "profiler")]
+use super::query_stats::{self, MotorQueryStats};
+use super::query_stats::{QueryKind, count};
 use super::report::{GroundHit, GroundProbe, MotorError, MoveReport, PlatformCarry, SurfaceHit};
 use super::shape::{InForce, forward, lying_rotation, yaw_of};
 use super::surface::SurfaceVelocity;
@@ -593,6 +596,9 @@ pub(super) struct Solver<'a> {
     /// `refine` re-queries the same feet within a solve: its contact lists, by everything the query
     /// reads.
     refined: RefCell<Vec<(RefineKey, Rc<[Contact]>)>>,
+    /// This solve's query stats, shared with its [`without`](Self::without) solvers.
+    #[cfg(feature = "profiler")]
+    stats: Rc<RefCell<MotorQueryStats>>,
 }
 
 /// Everything a `refine` contact query depends on within one solve, as bits.
@@ -668,6 +674,24 @@ impl<'a> Solver<'a> {
             }),
             excluded: None,
             refined: RefCell::default(),
+            #[cfg(feature = "profiler")]
+            stats: Rc::default(),
+        }
+    }
+
+    /// Runs `query`, counted and timed under `kind` in a `profiler` build.
+    #[inline(always)]
+    fn timed<T>(&self, kind: QueryKind, query: impl FnOnce() -> T) -> T {
+        #[cfg(feature = "profiler")]
+        {
+            let (out, nanos) = query_stats::clocked(query);
+            self.stats.borrow_mut().add(kind, 1, nanos);
+            out
+        }
+        #[cfg(not(feature = "profiler"))]
+        {
+            let _ = kind;
+            query()
         }
     }
 
@@ -734,9 +758,10 @@ impl<'a> Solver<'a> {
     /// squeeze.
     fn pinned(&self, prop: EntityId, direction: [f32; 3], need: f32) -> bool {
         let limit = need + self.skin;
-        self.physics
-            .prop_free_distance(prop, direction, limit, &self.filter, self.gathered())
-            < limit
+        self.timed(QueryKind::PropFree, || {
+            self.physics
+                .prop_free_distance(prop, direction, limit, &self.filter, self.gathered())
+        }) < limit
     }
 
     /// A wall-class hit on a rigid prop that is free to move does not stop the slide: the
@@ -753,21 +778,24 @@ impl<'a> Solver<'a> {
 
     fn cast(
         &self,
+        kind: QueryKind,
         feet: [f32; 3],
         direction: [f32; 3],
         length: f32,
         pushing: bool,
     ) -> Option<QueryHit> {
-        self.physics.cast_capsule(
-            &*self.shape,
-            self.center(feet),
-            self.rotation,
-            direction,
-            length,
-            &self.filter,
-            self.gathered(),
-            |hit| pushing && self.is_pushable(hit, direction, length),
-        )
+        self.timed(kind, || {
+            self.physics.cast_capsule(
+                &*self.shape,
+                self.center(feet),
+                self.rotation,
+                direction,
+                length,
+                &self.filter,
+                self.gathered(),
+                |hit| pushing && self.is_pushable(hit, direction, length),
+            )
+        })
     }
 
     /// Whether `contact` is a prop that can be pushed away: it never pushes the motor back.
@@ -829,17 +857,21 @@ impl<'a> Solver<'a> {
             .iter()
             .find(|(at, _)| *at == key)
             .map(|(_, contacts)| Rc::clone(contacts));
+        if memo.is_some() {
+            count(QueryKind::RefineMemoHit);
+        }
         let contacts = memo.unwrap_or_else(|| {
             let contacts: Rc<[Contact]> = self
-                .physics
-                .capsule_contacts(
-                    &*self.wide,
-                    self.center(feet),
-                    self.rotation,
-                    margin / 2.0,
-                    &self.filter,
-                    self.gathered(),
-                )
+                .timed(QueryKind::RefineQuery, || {
+                    self.physics.capsule_contacts(
+                        &*self.wide,
+                        self.center(feet),
+                        self.rotation,
+                        margin / 2.0,
+                        &self.filter,
+                        self.gathered(),
+                    )
+                })
                 .into();
             self.refined.borrow_mut().push((key, Rc::clone(&contacts)));
             contacts
@@ -861,7 +893,7 @@ impl<'a> Solver<'a> {
         let mut current = feet;
         let mut best = (f32::INFINITY, feet);
         for pass in 0..=DEPENETRATION_PASSES {
-            let contacts = self.contacts(current);
+            let contacts = self.timed(QueryKind::Contacts, || self.contacts(current));
             let deepest = contacts
                 .first()
                 .filter(|contact| contact.dist < self.skin / 2.0);
@@ -892,6 +924,35 @@ impl<'a> Solver<'a> {
     /// support excluded (a rider moves rigidly with its support, whose collider casts see a tick
     /// late). A stuck move applies no carry.
     pub(super) fn solve(
+        &self,
+        start: [f32; 3],
+        displacement: [f32; 3],
+        was_grounded: bool,
+        constraint: Option<&mut dyn MoveConstraint>,
+        carry: Option<&CarryPlan>,
+    ) -> Outcome {
+        let run = || self.solve_move(start, displacement, was_grounded, constraint, carry);
+        #[cfg(feature = "profiler")]
+        {
+            query_stats::drain_counts(None);
+            let (outcome, nanos) = query_stats::clocked(run);
+            let mut stats = std::mem::take(&mut *self.stats.borrow_mut());
+            stats.solves = 1;
+            stats.solve_nanos = nanos;
+            query_stats::drain_counts(Some(&mut stats));
+            self.physics
+                .motor_stats
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .merge(&stats);
+            outcome
+        }
+        #[cfg(not(feature = "profiler"))]
+        run()
+    }
+
+    #[inline(always)]
+    fn solve_move(
         &self,
         start: [f32; 3],
         displacement: [f32; 3],
@@ -1040,6 +1101,8 @@ impl<'a> Solver<'a> {
             wide: self.wide.clone(),
             excluded: Some(entity),
             refined: RefCell::default(),
+            #[cfg(feature = "profiler")]
+            stats: Rc::clone(&self.stats),
             ..*self
         }
     }
@@ -1059,6 +1122,7 @@ impl<'a> Solver<'a> {
         let mut planes: Vec<[f32; 3]> = Vec::new();
         let mut remaining = displacement;
         for _ in 0..self.max_slides {
+            count(QueryKind::SlideIteration);
             if let Some(constraint) = constraint.as_mut() {
                 let shaped = constraint.project(*feet, remaining);
                 remaining = [shaped[0], remaining[1], shaped[2]];
@@ -1069,7 +1133,8 @@ impl<'a> Solver<'a> {
             }
             let direction = scale(remaining, 1.0 / length);
             let from = *feet;
-            let Some(hit) = self.cast(*feet, direction, length + self.skin, true) else {
+            let reach = length + self.skin;
+            let Some(hit) = self.cast(QueryKind::CastSlide, *feet, direction, reach, true) else {
                 *feet = add(*feet, remaining);
                 break;
             };
@@ -1164,16 +1229,18 @@ impl<'a> Solver<'a> {
             return None;
         }
         let up = [0.0, 1.0, 0.0];
+        let rise = self.step_height + self.skin;
         if self
-            .cast(from, up, self.step_height + self.skin, false)
+            .cast(QueryKind::CastStepUp, from, up, rise, false)
             .is_some()
         {
             return None;
         }
         let raised = add(from, scale(up, self.step_height));
         let direction = scale(horizontal, 1.0 / length);
+        let forward = length + self.skin;
         if self
-            .cast(raised, direction, length + self.skin, true)
+            .cast(QueryKind::CastStepUp, raised, direction, forward, true)
             .is_some()
         {
             return None;
@@ -1185,6 +1252,7 @@ impl<'a> Solver<'a> {
             0.0
         };
         let land = self.cast(
+            QueryKind::CastStepUp,
             over,
             [0.0, -1.0, 0.0],
             self.step_height + self.skin + snap,
@@ -1235,8 +1303,10 @@ impl<'a> Solver<'a> {
     fn plane_rest(&self, feet: [f32; 3], entity: EntityId, reach: f32) -> Option<f32> {
         let origin = [feet[0], feet[1] + self.radius, feet[2]];
         let under = self
-            .physics
-            .probe_down(origin, self.radius + reach, &self.filter, self.gathered())
+            .timed(QueryKind::ProbePlaneRest, || {
+                self.physics
+                    .probe_down(origin, self.radius + reach, &self.filter, self.gathered())
+            })
             .filter(|under| under.entity == entity && under.normal[1] >= self.cos_limit)?;
         let up = normalize(under.normal)[1];
         let rest = under.point[1] + (self.radius + self.skin) / up - self.radius;
@@ -1266,10 +1336,12 @@ impl<'a> Solver<'a> {
             point[1] + self.skin,
             point[2] + away[2] * 1e-3,
         ];
-        self.physics
-            .probe_down(origin, 2.0 * self.skin, &self.filter, self.gathered())
-            .filter(|under| under.entity == entity && under.normal[1] >= self.cos_limit)
-            .map(|under| normalize(under.normal))
+        self.timed(QueryKind::ProbeRim, || {
+            self.physics
+                .probe_down(origin, 2.0 * self.skin, &self.filter, self.gathered())
+        })
+        .filter(|under| under.entity == entity && under.normal[1] >= self.cos_limit)
+        .map(|under| normalize(under.normal))
     }
 
     /// Casts down from `origin` over `reach` for the support; settles onto it when `settle`.
@@ -1284,7 +1356,8 @@ impl<'a> Solver<'a> {
         settle: bool,
     ) -> (Option<GroundHit>, bool, [f32; 3]) {
         let mut feet = origin;
-        let Some(hit) = self.cast(feet, [0.0, -1.0, 0.0], reach, false) else {
+        let down = [0.0, -1.0, 0.0];
+        let Some(hit) = self.cast(QueryKind::CastProbe, feet, down, reach, false) else {
             return (None, false, feet);
         };
         if hit.normal[1] <= 0.0 {
@@ -1296,8 +1369,10 @@ impl<'a> Solver<'a> {
         if !walkable {
             let origin = [feet[0], feet[1] + self.radius, feet[2]];
             if let Some(under) = self
-                .physics
-                .probe_down(origin, under, &self.filter, self.gathered())
+                .timed(QueryKind::ProbeSteep, || {
+                    self.physics
+                        .probe_down(origin, under, &self.filter, self.gathered())
+                })
                 .filter(|under| under.entity == hit.entity && under.normal[1] >= self.cos_limit)
             {
                 normal = normalize(under.normal);

@@ -15,6 +15,7 @@ use rapier3d::prelude::{
 use crate::motor::Gather;
 use crate::motor::capsule_box::{self, LocalHit, QuerySegment};
 use crate::motor::capsule_grid::{self, GridCast};
+use crate::motor::query_stats::{QueryKind, count};
 use crate::surface_tag::SurfaceId;
 use crate::sweep::SweepFilter;
 use crate::world::{
@@ -608,6 +609,9 @@ impl PhysicsWorld {
                     };
                     if let Target::Clear = target {
                         return;
+                    }
+                    if exact_boxes {
+                        count(QueryKind::ParryCast);
                     }
                     let query = |target: &Target| {
                         let pose = target.pose();

@@ -17,6 +17,9 @@
 //! cargo test -p ludion-engine --release --test it -- terrain_t0_bench::smoke --ignored --nocapture
 //! ```
 //!
+//! Adding `--features physics-profiler` prints the motor's cost split by query kind; its spans cost
+//! time of their own, so the headline numbers come from the plain run.
+//!
 //! The second is a 129-point, 200-motor smoke twin of the same code. There is deliberately no
 //! `budgets/*.toml` entry (the precedent is `nav_bench.rs`): the numbers feed a plan decision, and
 //! only sanity is asserted. The wall-clock spans are observation-only and never feed sim state;
@@ -30,7 +33,9 @@ use ludion_core::math::{cos, sin};
 use ludion_core::par;
 use ludion_ecs::{SystemCtx, World};
 use ludion_engine::{Engine, Nav, NavConfig, Transform, move_characters, nav_update};
-use ludion_physics::{CharacterMotor, CharacterMotorState, MotorError, PhysicsWorld, QueryFilter};
+use ludion_physics::{
+    CharacterMotor, CharacterMotorState, MotorError, MotorQueryStats, PhysicsWorld, QueryFilter,
+};
 use ludion_spatial::{Body, Collider, Shape};
 
 use crate::nav::{scene, scene_with_layers, seq};
@@ -247,6 +252,75 @@ struct Arm {
     hash_laps: Vec<Duration>,
     grounded: usize,
     motors: usize,
+    /// The measured ticks' query stats, in a `physics-profiler` build.
+    stats: Option<MotorQueryStats>,
+}
+
+fn take_stats(engine: &Engine) -> Option<MotorQueryStats> {
+    engine
+        .world()
+        .resource::<PhysicsWorld>()
+        .unwrap()
+        .take_motor_query_stats()
+}
+
+/// The cost of one empty timing span, in nanoseconds.
+fn span_nanos() -> f64 {
+    const SPANS: u32 = 1_000_000;
+    let start = now();
+    for _ in 0..SPANS {
+        std::hint::black_box(lap(now()));
+    }
+    lap(start).as_nanos() as f64 / f64::from(SPANS)
+}
+
+fn print_split(threads: usize, terrain: &MotorQueryStats, flat: &MotorQueryStats) {
+    let per_solve = |calls: u64, stats: &MotorQueryStats| calls as f64 / stats.solves as f64;
+    let per_call = |nanos: u64, calls: u64| nanos as f64 / calls.max(1) as f64;
+    let per_tick = |nanos: f64| nanos / MEASURED as f64 / 1e6;
+    println!(
+        "\nmotor query split, {threads} threads (ms/tick is summed over threads, not wall time)"
+    );
+    println!(
+        "{:<26} {:>9} {:>9} {:>10} {:>10} {:>9} {:>9} {:>9}",
+        "kind",
+        "calls/s T",
+        "calls/s F",
+        "ns/call T",
+        "ns/call F",
+        "ms/tick T",
+        "ms/tick F",
+        "delta ms"
+    );
+    let row = |name: &str, t: (u64, u64), f: (u64, u64)| {
+        let (t_ms, f_ms) = (per_tick(t.1 as f64), per_tick(f.1 as f64));
+        println!(
+            "{name:<26} {:>9.3} {:>9.3} {:>10.1} {:>10.1} {t_ms:>9.3} {f_ms:>9.3} {:>9.3}",
+            per_solve(t.0, terrain),
+            per_solve(f.0, flat),
+            per_call(t.1, t.0),
+            per_call(f.1, f.0),
+            t_ms - f_ms
+        );
+    };
+    for (t, f) in terrain.rows.iter().zip(&flat.rows) {
+        row(t.name, (t.calls, t.nanos), (f.calls, f.nanos));
+    }
+    row(
+        "solve total",
+        (terrain.solves, terrain.solve_nanos),
+        (flat.solves, flat.solve_nanos),
+    );
+    let rest = |stats: &MotorQueryStats| {
+        stats
+            .solve_nanos
+            .saturating_sub(stats.rows.iter().map(|row| row.nanos).sum())
+    };
+    row(
+        "unattributed",
+        (terrain.solves, rest(terrain)),
+        (flat.solves, rest(flat)),
+    );
 }
 
 fn run_motor(size: Size, ground: Ground, threads: usize) -> Arm {
@@ -274,7 +348,11 @@ fn run_motor(size: Size, ground: Ground, threads: usize) -> Arm {
                 ticks.push(took);
                 hash_laps.push(hashed);
             }
+            if tick + 1 == WARMUP {
+                take_stats(&engine);
+            }
         }
+        let stats = take_stats(&engine);
         let world = engine.world_mut();
         let grounded = world
             .query_ids::<(&CharacterMotorState,)>()
@@ -288,6 +366,7 @@ fn run_motor(size: Size, ground: Ground, threads: usize) -> Arm {
             hash_laps,
             grounded,
             motors: size.motors,
+            stats,
         }
     })
 }
@@ -596,6 +675,19 @@ fn report(size: Size) {
             "not crossed"
         }
     );
+    let mut split = false;
+    for (threads, terrain, flat) in [(1, t1, f1), (auto, ta, fa)] {
+        if let (Some(terrain), Some(flat)) = (&terrain.stats, &flat.stats) {
+            print_split(threads, terrain, flat);
+            split = true;
+        }
+    }
+    if split {
+        println!(
+            "one empty timing span: {:.1} ns (subtract calls x span from a timed row)",
+            span_nanos()
+        );
+    }
 }
 
 #[test]

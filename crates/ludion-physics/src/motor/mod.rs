@@ -11,6 +11,7 @@ mod ignore;
 mod mover;
 mod posture;
 mod push;
+pub(crate) mod query_stats;
 mod report;
 mod resize;
 mod shape;
@@ -34,6 +35,7 @@ pub use mover::{
 };
 pub use posture::set_character_posture;
 pub use push::{MAX_PUSH_SPEED, pending_push_displacement, push_character};
+pub use query_stats::{MotorQueryRow, MotorQueryStats};
 pub use report::{
     GroundHit, GroundProbe, LaneEnd, LaneFrame, LaneReport, MotorError, MoveReport, PlatformCarry,
     PostureReport, ResizeReport, ResumeReport, SurfaceHit, TurnReport,

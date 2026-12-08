@@ -1688,6 +1688,53 @@ fn a_hero_pressed_into_the_ground_beside_a_seam_comes_back_out_and_walks_on() {
     }
 }
 
+/// Pushing a core segment out from under a surface takes more than the radius the depenetration
+/// may move the feet.
+#[test]
+fn a_hero_sunk_past_its_core_is_stuck_in_place_facing_up() {
+    let flat = |_: f32, _: f32| 0.0;
+    type Height = fn(f32, f32) -> f32;
+    // 1 cm off the diagonal x + z = 1 of the cell at the origin.
+    let off = 0.01 * std::f32::consts::FRAC_1_SQRT_2;
+    let (x, z) = (0.4 + off, 0.6 + off);
+    let grounds: [(&str, Option<Height>, Height); 3] = [
+        ("flat terrain", Some(flat), flat),
+        ("bumpy terrain", Some(bump), bump_height),
+        ("box floor", None, flat),
+    ];
+    for (name, at, height) in grounds {
+        let start = [x, height(x, z) - (RADIUS + 0.05), z];
+        let mut rig = Rig::new(
+            |world| {
+                match at {
+                    Some(at) => terrain(world, 11, at),
+                    None => floor(world),
+                };
+                hero(world, start)
+            },
+            |frame| {
+                if frame < 3 {
+                    vec![[0.0; 3]]
+                } else {
+                    run_east(frame)
+                }
+            },
+        );
+        let feet = trail(&mut rig, 13);
+        for (tick, (at, report)) in feet.iter().zip(rig.reports()).enumerate() {
+            let case = format!("{name} tick {tick}: {at:?} {report:?}");
+            assert!(report.stuck, "{case}");
+            assert!(at.iter().all(|v| v.is_finite()), "{case}");
+            assert_eq!(at.map(f32::to_bits), start.map(f32::to_bits), "{case}");
+            if name != "bumpy terrain"
+                && let Some(ground) = &report.ground
+            {
+                assert!(ground.normal[1] > 0.99, "{case}");
+            }
+        }
+    }
+}
+
 /// `v` turned `degrees` about `+y`.
 fn yaw(v: [f32; 3], degrees: f32) -> [f32; 3] {
     let (s, c) = sin_cos(degrees.to_radians());
