@@ -51,7 +51,7 @@ use crate::components::{
     SlotStatus, TurnMode, register_formation_components,
 };
 use crate::diagnostics::{offender_key, report};
-use crate::hierarchy::world_transform;
+use crate::hierarchy::world_translation;
 use crate::nav::Nav;
 use crate::nav_group::{StartLeg, start_leg};
 
@@ -357,12 +357,12 @@ fn plan_jobs(world: &mut World, ctx: &SystemCtx) -> Vec<Job> {
             ));
             continue;
         }
-        let Some(pose) = world_transform(world, unit) else {
+        let Some(unit_at) = world_translation(world, unit) else {
             continue;
         };
         let mut placed = Vec::with_capacity(end - start);
         for &(_, member) in &members[start..end] {
-            let Some(at) = world_transform(world, member) else {
+            let Some(at) = world_translation(world, member) else {
                 continue;
             };
             if !world.has::<NavAgent>(member) {
@@ -373,7 +373,7 @@ fn plan_jobs(world: &mut World, ctx: &SystemCtx) -> Vec<Job> {
                         .to_string(),
                 ));
             }
-            placed.push((member, at.trs.translation));
+            placed.push((member, at));
         }
         let state = world
             .get::<FormationState>(unit)
@@ -382,7 +382,7 @@ fn plan_jobs(world: &mut World, ctx: &SystemCtx) -> Vec<Job> {
             .cloned()
             .unwrap_or_default();
         let route = world.get::<NavGroupRoute>(unit).ok().flatten();
-        let (anchor, facing) = route.map_or((pose.trs.translation, formation.facing_deg), |r| {
+        let (anchor, facing) = route.map_or((unit_at, formation.facing_deg), |r| {
             (r.anchor, r.heading_deg)
         });
         let narrow = route.map(|r| r.narrow_files);

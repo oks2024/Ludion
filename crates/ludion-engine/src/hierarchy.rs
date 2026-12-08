@@ -251,6 +251,15 @@ pub fn world_transform(world: &World, entity: EntityId) -> Option<WorldPose> {
     chain_pose(world, entity)
 }
 
+/// [`world_transform`]'s translation, without the chain walk for an unparented entity.
+pub(crate) fn world_translation(world: &World, entity: EntityId) -> Option<[f32; 3]> {
+    if world.has::<Parent>(entity) {
+        return world_transform(world, entity).map(|p| p.trs.translation);
+    }
+    // Bit-equal: the fold of a one-entity chain copies the translation.
+    local(world, entity).map(|t| t.translation)
+}
+
 /// The fold of [`world_transform`] without requiring `entity` itself to have a `Transform`.
 pub(crate) fn chain_pose(world: &World, entity: EntityId) -> Option<WorldPose> {
     let (ids, _) = chain(world, entity);
@@ -1029,6 +1038,34 @@ mod tests {
             world.insert(id, Parent(parent)).unwrap();
         }
         id
+    }
+
+    #[test]
+    fn world_translation_is_world_transforms_translation_bit_for_bit() {
+        let bits = |t: Option<[f32; 3]>| t.map(|t| t.map(f32::to_bits));
+        let posed = |translation, rotation, scale| Transform {
+            translation,
+            rotation,
+            scale,
+        };
+        let mut world = World::new();
+        let root = spawn(
+            &mut world,
+            posed([0.1, -0.0, 7.3], [11.0, 37.0, -5.0], [2.0, 0.5, 3.0]),
+            None,
+        );
+        let mid = spawn(
+            &mut world,
+            posed([1.7, 0.3, -2.9], [0.0, 90.0, 13.0], [1.5; 3]),
+            Some(root),
+        );
+        let leaf = spawn(&mut world, at(0.7), Some(mid));
+        let bare = world.spawn();
+        for id in [root, mid, leaf, bare] {
+            let full = world_transform(&world, id).map(|p| p.trs.translation);
+            assert_eq!(bits(world_translation(&world, id)), bits(full), "{id:?}");
+        }
+        assert_ne!(world_translation(&world, leaf), Some([0.7, 0.0, 0.0]));
     }
 
     #[test]

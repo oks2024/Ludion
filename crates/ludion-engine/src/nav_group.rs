@@ -87,7 +87,7 @@ use crate::components::{
 };
 use crate::diagnostics::{offender_key, report, report_full};
 use crate::formation::{RouteFrame, route_frame};
-use crate::hierarchy::world_transform;
+use crate::hierarchy::{world_transform, world_translation};
 use crate::nav::{Coarse, Nav, NavConfig, group_class};
 
 /// Units per `par_map_chunks` chunk, as `formation_step`.
@@ -1824,7 +1824,7 @@ fn gather(world: &mut World, nav: &Nav, groups: Vec<(EntityId, NavGroup)>) -> Ve
         let members_at = if parked_follower {
             members[start..end]
                 .iter()
-                .filter_map(|&(_, m)| world_transform(world, m).map(|t| t.trs.translation))
+                .filter_map(|&(_, m)| world_translation(world, m))
                 .chain(route.as_ref().map(|r| r.anchor))
                 .collect()
         } else {
@@ -1842,7 +1842,7 @@ fn gather(world: &mut World, nav: &Nav, groups: Vec<(EntityId, NavGroup)>) -> Ve
                 continue;
             }
             counted += 1;
-            let at = world_transform(world, member).map(|t| t.trs.translation);
+            let at = world_translation(world, member);
             if slot.status == SlotStatus::InSlot
                 && at.is_some_and(|p| {
                     let (dx, dz) = (p[0] - slot.at[0], p[2] - slot.at[2]);
