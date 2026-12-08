@@ -10,11 +10,17 @@
 //! release reforms the unit's own layout. Otherwise joiners take an expired gap, a vacant slot or a
 //! new slot behind the rear; the gap cascade steps one rank per tick; and the frame turns toward
 //! the facing at `turn.rate_deg_s`, in place or wheeling about the inside flank; a unit with a route
-//! turns about its front-centre while moving. Once arrived (and holding no span), the route anchor
-//! moves as far as the frame (onto the front-centre only if it started there); an about-face before
-//! it has marched places frame and anchor on the route, where there is room. The result is
-//! [`FormationSlot`] on each member (`at`, the slot's world point) and [`FormationState`] on the
-//! unit, from which [`formation_slot_world`] and [`formation_gaps`] read.
+//! turns about its front-centre while moving, and once it has marched past its first step an
+//! offset between the two closes as the anchor walks, never leaving more slots without room, spans
+//! included. Once arrived (and holding no span), the route anchor stays on its goal: a frame
+//! standing on it turns about it, and an about-face stands the front-centre on it, where there is
+//! room (every slot reached by walking the nav grid from the anchor, to a node with no `Stop` or
+//! `Block` mark); an offset frame or a turn with no room at a heading it will take turns per
+//! `turn.mode`. An about-face before it has marched places frame and anchor on the route, where
+//! there is room. An arrived turn's room is decided once for the turn and kept as derived state,
+//! never hashed or snapshotted. The result is [`FormationSlot`] on each member (`at`, the slot's
+//! world point) and [`FormationState`] on the unit, from which [`formation_slot_world`] and
+//! [`formation_gaps`] read.
 //!
 //! **Scheduling.** A game registers the components with [`register`] and schedules `nav_update` →
 //! `formation_step` → `nav_steer` → its mover. It reads `&Formation`, `&GroupMember`, `&Transform`
@@ -27,13 +33,16 @@
 //! gameplay frame, held for `round(fill.hold_s / dt)` ticks, and the frame turns by `rate · game_dt`,
 //! so a held clock freezes both. The slot table is rebuilt each tick from [`FormationState`] alone.
 
+use std::collections::BTreeMap;
+
 use ludion_ai::{Group, GroupMember, GroupRoster};
 use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
 use ludion_core::ids::EntityId;
-use ludion_core::math::{cos, sin};
+use ludion_core::math::{cos, sin, sqrt};
 use ludion_core::par;
 use ludion_ecs::{Registry, SystemCtx, World};
+use ludion_nav::{NavGrid, NodeMark, floor_node, line_node_from};
 use ludion_slots::{AssignScratch, SlotState, SlotTable};
 
 use crate::components::{
@@ -43,6 +52,7 @@ use crate::components::{
 };
 use crate::diagnostics::{offender_key, report};
 use crate::hierarchy::world_transform;
+use crate::nav::Nav;
 use crate::nav_group::{StartLeg, start_leg};
 
 /// Units per `par_map_chunks` chunk: a unit is up to 256 members, so one is already a fair job.
@@ -50,6 +60,12 @@ const FORMATION_CHUNK: usize = 1;
 
 /// A heading within this many degrees of the facing snaps to it.
 const SNAP_DEG: f32 = 1e-4;
+
+/// A frame whose front-centre is this near its route anchor stands on it.
+const ON_ANCHOR: f32 = 0.01;
+
+/// The metres a marching frame's offset from its route anchor closes per metre the anchor walks.
+const CLOSE_SHARE: f32 = 0.5;
 
 const DEG_TO_RAD: f32 = core::f32::consts::PI / 180.0;
 
@@ -77,6 +93,29 @@ pub fn register(registry: &mut Registry) -> Result<(), Diagnostic> {
 /// or snapshotted; [`report_unrun_formation`] reads it.
 #[derive(Default, Clone, Copy)]
 pub(crate) struct FormationStepRan;
+
+/// The arrived turns found to have room, by unit: a resource, so never hashed or snapshotted. A hit
+/// equals a recompute, because a later tick of a turn tests a subset of the samples the first did.
+#[derive(Default)]
+pub(crate) struct TurnRoomCache(BTreeMap<EntityId, TurnRoom>);
+
+/// One turn with room on its anchor: what that depends on, and the headings it holds from.
+#[derive(Clone)]
+struct TurnRoom {
+    key: TurnKey,
+    headings: Vec<f32>,
+}
+
+/// Every input of [`room_to_turn`] but the heading, compared bit for bit.
+#[derive(Clone, PartialEq, Eq)]
+struct TurnKey {
+    anchor: [u32; 3],
+    facing: u32,
+    step: u32,
+    offsets: Vec<[u32; 2]>,
+    /// The grid's generation and stamp, which every rebuild and blocker change moves.
+    grid: (u64, u64),
+}
 
 /// Reports a [`Formation`] in a world whose schedule never ran `formation_step`, once (`L1773`).
 /// `game_systems` gates it as for `melee_step`. **Known limit:** a wrapper that calls
@@ -124,7 +163,9 @@ pub(crate) enum RouteFrame {
     Starting,
     /// The route anchor leads the frame's front-centre.
     Moving,
-    /// The anchor stands, and moves only by what a turn moves the frame.
+    /// The anchor stands on its goal. A frame on it turns about it, and an about-face re-solves onto
+    /// it from anywhere, each where there is room. Else the frame turns per `turn.mode`, and an
+    /// about-face stays centred where the block stood.
     Arrived,
     /// Arrived holding a span: the frame turns but the anchor stays, so it keeps its place in the
     /// chokepoint and the frame stays offset from it.
@@ -158,6 +199,8 @@ struct UnitOutcome {
     /// `(member, slot, world point, status)`, ascending member.
     slots: Vec<(EntityId, Option<u32>, [f32; 3], SlotStatus)>,
     unassigned: usize,
+    /// Set while the unit turns on its anchor: the entry [`TurnRoomCache`] keeps for next tick.
+    turn_room: Option<TurnRoom>,
 }
 
 /// Places every member of every [`Formation`] unit and writes [`FormationSlot`] and
@@ -192,16 +235,28 @@ pub fn formation_step(world: &mut World, ctx: &SystemCtx) {
     }
 
     let jobs = plan_jobs(world, ctx);
-    let outcomes: Vec<UnitOutcome> = par::par_map_chunks(&jobs, FORMATION_CHUNK, |_, chunk| {
+    let grid = world.resource::<Nav>().and_then(|n| n.grid());
+    let cache = world.resource::<TurnRoomCache>();
+    let mut outcomes: Vec<UnitOutcome> = par::par_map_chunks(&jobs, FORMATION_CHUNK, |_, chunk| {
         let mut scratch = AssignScratch::default();
         chunk
             .iter()
-            .map(|job| step_unit(job, &mut scratch))
+            .map(|job| {
+                let cached = cache.and_then(|c| c.0.get(&job.unit));
+                step_unit(job, grid, cached, &mut scratch)
+            })
             .collect::<Vec<_>>()
     })
     .into_iter()
     .flatten()
     .collect();
+    // Only this tick's entries, so a unit that stopped turning or is gone drops out.
+    let turn_rooms = jobs
+        .iter()
+        .zip(&mut outcomes)
+        .filter_map(|(job, outcome)| Some((job.unit, outcome.turn_room.take()?)))
+        .collect();
+    world.insert_resource(TurnRoomCache(turn_rooms));
 
     let mut written: Vec<EntityId> = Vec::new();
     let mut unassigned: Vec<(EntityId, usize, usize)> = Vec::new();
@@ -389,21 +444,33 @@ pub(crate) fn route_frame(r: &NavGroupRoute, spacing: [f32; 2]) -> RouteFrame {
         _ => false,
     };
     // On a span the anchor stays put: moving it would move the unit's place in the chokepoint.
-    let on_span = r
-        .chokepoints
-        .iter()
-        .any(|c| c.phase != ChokepointPhase::Ahead);
-    if r.status == GroupRouteStatus::Following && at_start && !on_span {
+    if r.status == GroupRouteStatus::Following && at_start && !on_span(r) {
         RouteFrame::Starting
     } else {
         RouteFrame::Moving
     }
 }
 
+fn on_span(r: &NavGroupRoute) -> bool {
+    r.chokepoints
+        .iter()
+        .any(|c| c.phase != ChokepointPhase::Ahead)
+}
+
 /// `deg` wrapped to `(−180, 180]`.
 fn wrap(deg: f32) -> f32 {
     let w = deg.rem_euclid(360.0);
     if w > 180.0 { w - 360.0 } else { w }
+}
+
+/// `heading` turned one tick toward `facing`, `step` degrees at most.
+fn next_heading(heading: f32, facing: f32, step: f32) -> f32 {
+    let next = heading + wrap(facing - heading).clamp(-step, step);
+    if wrap(facing - next).abs() <= SNAP_DEG {
+        facing
+    } else {
+        next
+    }
 }
 
 /// Unit frame `(x, z)` turned by heading `deg` into world `(x, z)`.
@@ -437,6 +504,138 @@ impl Frame {
         let w = rotate(self.heading, p);
         self.origin = [at[0] - w[0], self.origin[1], at[2] - w[1]];
     }
+
+    /// Turns by `delta` degrees about the pivot `mode` names.
+    fn turn(&mut self, delta: f32, mode: TurnMode, offsets: &[[f32; 2]]) {
+        let pivot = match mode {
+            TurnMode::InPlace => centroid(offsets),
+            TurnMode::Wheel => wheel_pivot(offsets, delta),
+        };
+        let at = self.to_world(pivot);
+        self.heading += delta;
+        self.pin(pivot, at);
+    }
+
+    /// This frame turned to `heading` about the world point `at`.
+    fn turned_to(mut self, heading: f32, at: [f32; 3]) -> Frame {
+        let p = self.to_local(at);
+        self.heading = heading;
+        self.pin(p, at);
+        self
+    }
+}
+
+/// The test of whether a slot at a world point has room: a walk of the grid's links from the
+/// anchor's node reaches the point's column, at a node with no `Stop` or `Block` mark, so a ledge, a
+/// wall and ground not connected to the unit's own are no room, and a grade of any length is. The
+/// walk never enters a `Stop` region from outside, so ground behind a closed door is no room either;
+/// it does cross `Block` nodes on the way. The point's height is ignored. No room anywhere if the
+/// anchor stands on no node.
+fn room_from(grid: &NavGrid, anchor: [f32; 3]) -> impl Fn([f32; 3]) -> bool {
+    let from = floor_node(grid, anchor).or_else(|| grid.node_at(anchor));
+    move |p| {
+        from.and_then(|from| line_node_from(grid, from, anchor, p))
+            .is_some_and(|n| matches!(grid.mark(n), NodeMark::None | NodeMark::Cost(_)))
+    }
+}
+
+/// Whether every slot of `offsets` under `frame` has room. `true` without a grid.
+fn has_room(grid: Option<&NavGrid>, anchor: [f32; 3], frame: Frame, offsets: &[[f32; 2]]) -> bool {
+    grid.is_none_or(|grid| {
+        let room = room_from(grid, anchor);
+        offsets.iter().all(|&o| room(frame.to_world(o)))
+    })
+}
+
+/// How many slots of `offsets` under `frame` have no room.
+fn blocked(grid: Option<&NavGrid>, anchor: [f32; 3], frame: Frame, offsets: &[[f32; 2]]) -> usize {
+    grid.map_or(0, |grid| {
+        let room = room_from(grid, anchor);
+        offsets
+            .iter()
+            .filter(|&&o| !room(frame.to_world(o)))
+            .count()
+    })
+}
+
+/// The headings from `heading` to `facing`, `step` degrees a tick, of a block turning about `at`, if
+/// it has room all the way; `None` if not. It tests each heading the block will take, and between two
+/// of them enough more that no slot moves over one cell of arc from one test to the next. The
+/// samples depend only on the arguments and a sample's own heading, so a later tick of the same turn
+/// tests a bitwise subset of them: only a change of the grid or of the slots can refuse it midway.
+fn room_to_turn(
+    grid: &NavGrid,
+    at: [f32; 3],
+    heading: f32,
+    offsets: &[[f32; 2]],
+    facing: f32,
+    step: f32,
+) -> Option<Vec<f32>> {
+    let squared = |o: [f32; 2]| o[0] * o[0] + o[1] * o[1];
+    // The farthest slots sweep the longest arcs, so a turn with no room fails soonest on them.
+    let mut far_first = offsets.to_vec();
+    far_first.sort_by(|&a, &b| squared(b).total_cmp(&squared(a)));
+    // The frame stands within `ON_ANCHOR` of `at`.
+    let reach = sqrt(far_first.first().map_or(0.0, |&o| squared(o))) + ON_ANCHOR;
+    let cell = grid.params().cell_size;
+    let has_room_at = room_from(grid, at);
+    let room = |heading: f32| {
+        let frame = Frame {
+            origin: at,
+            heading,
+        };
+        far_first.iter().all(|&o| has_room_at(frame.to_world(o)))
+    };
+    let mut headings = vec![heading];
+    let mut heading = heading;
+    loop {
+        let delta = wrap(facing - heading).clamp(-step, step);
+        let parts = (delta.abs() * reach * DEG_TO_RAD / cell).ceil() as u32;
+        if !(1..parts).all(|k| room(heading + delta * (k as f32 / parts as f32))) {
+            return None;
+        }
+        let next = next_heading(heading, facing, step);
+        if !room(next) {
+            return None;
+        }
+        headings.push(next);
+        // A step too small to change the heading never turns the frame further either.
+        if next == facing || next == heading {
+            return Some(headings);
+        }
+        heading = next;
+    }
+}
+
+/// [`room_to_turn`] for the job's unit at `heading`, taken from `cached` when it covers this tick.
+fn cached_room_to_turn(
+    job: &Job,
+    grid: &NavGrid,
+    cached: Option<&TurnRoom>,
+    heading: f32,
+    offsets: &[[f32; 2]],
+) -> Option<TurnRoom> {
+    let key = TurnKey {
+        anchor: job.anchor.map(f32::to_bits),
+        facing: job.facing.to_bits(),
+        step: job.turn_step.to_bits(),
+        offsets: offsets.iter().map(|o| o.map(f32::to_bits)).collect(),
+        grid: (grid.generation(), grid.stamp()),
+    };
+    let covers =
+        |c: &&TurnRoom| c.key == key && c.headings.iter().any(|h| h.to_bits() == heading.to_bits());
+    if let Some(hit) = cached.filter(covers) {
+        return Some(hit.clone());
+    }
+    let headings = room_to_turn(
+        grid,
+        job.anchor,
+        heading,
+        offsets,
+        job.facing,
+        job.turn_step,
+    )?;
+    Some(TurnRoom { key, headings })
 }
 
 fn centroid(offsets: &[[f32; 2]]) -> [f32; 2] {
@@ -488,8 +687,58 @@ fn wheel_pivot(offsets: &[[f32; 2]], delta: f32) -> [f32; 2] {
     best.unwrap_or([0.0, 0.0])
 }
 
-/// One unit's tick: a pure function of the job.
-fn step_unit(job: &Job, scratch: &mut AssignScratch) -> UnitOutcome {
+/// `carried` brought toward its route anchor, which walked from `was`, unless that would leave more
+/// slots without room.
+fn close_offset(
+    job: &Job,
+    grid: Option<&NavGrid>,
+    carried: Frame,
+    was: [f32; 3],
+    offsets: &[[f32; 2]],
+) -> Frame {
+    let planar = |a: [f32; 3], b: [f32; 3]| {
+        let (dx, dz) = (a[0] - b[0], a[2] - b[2]);
+        sqrt(dx * dx + dz * dz)
+    };
+    // It closes only while the anchor walks, so the block never jumps, nor does a standing anchor
+    // pull it back into what it stood clear of.
+    let reach = CLOSE_SHARE * planar(job.anchor, was);
+    if reach <= 0.0 {
+        return carried;
+    }
+    let left = planar(job.anchor, carried.origin);
+    // A sub-centimetre snap cannot clip a wall, and spares every marching unit the room test.
+    if left < ON_ANCHOR {
+        return Frame {
+            origin: job.anchor,
+            ..carried
+        };
+    }
+    let origin = if left <= reach {
+        job.anchor
+    } else {
+        let share = reach / left;
+        core::array::from_fn(|i| carried.origin[i] + share * (job.anchor[i] - carried.origin[i]))
+    };
+    let closed = Frame { origin, ..carried };
+    // A count, not all or nothing: a frame already clipping a wall still closes. A closed frame with
+    // room for every slot needs no count.
+    if has_room(grid, job.anchor, closed, offsets)
+        || blocked(grid, job.anchor, closed, offsets) <= blocked(grid, job.anchor, carried, offsets)
+    {
+        closed
+    } else {
+        carried
+    }
+}
+
+/// One unit's tick: a pure function of the job and the grid; `cached` only saves work.
+fn step_unit(
+    job: &Job,
+    grid: Option<&NavGrid>,
+    cached: Option<&TurnRoom>,
+    scratch: &mut AssignScratch,
+) -> UnitOutcome {
     let f = &job.formation;
     let mut state = job.state.clone();
     let mut table = restore(&state);
@@ -504,12 +753,19 @@ fn step_unit(job: &Job, scratch: &mut AssignScratch) -> UnitOutcome {
         for (o, (a, b)) in origin.iter_mut().zip(job.anchor.iter().zip(state.anchor)) {
             *o += a - b;
         }
-        Frame {
+        let carried = Frame {
             origin,
             heading: state.heading_deg,
+        };
+        match &table {
+            // Not while `Starting`: its placement stops short of a held span's setback, which
+            // closing could walk the frame past.
+            Some(table) if job.route == RouteFrame::Moving => {
+                close_offset(job, grid, carried, state.anchor, table.offsets())
+            }
+            _ => carried,
         }
     };
-    let carried = frame.origin;
     state.anchor = job.anchor;
     if let Some(narrow) = job.narrow {
         state.width = narrow;
@@ -560,9 +816,25 @@ fn step_unit(job: &Job, scratch: &mut AssignScratch) -> UnitOutcome {
         } else if about_face {
             frame.heading = job.facing;
             let count = (job.members.len() + gaps.len()).min(ludion_slots::MAX_SLOTS);
-            if !table.offsets().is_empty()
-                && let Ok(fresh) = SlotTable::build(&layout, f.spacing, count)
+            let fresh = (!table.offsets().is_empty())
+                .then(|| SlotTable::build(&layout, f.spacing, count).ok())
+                .flatten();
+            let onto = Frame {
+                origin: job.anchor,
+                ..frame
+            };
+            // An arrived unit's re-solve stands its front-centre on the anchor, its goal. With no
+            // room there the re-solved block stands where the old one stood.
+            if job.route == RouteFrame::Arrived
+                && has_room(
+                    grid,
+                    job.anchor,
+                    onto,
+                    fresh.as_ref().map_or(&[], SlotTable::offsets),
+                )
             {
+                frame = onto;
+            } else if let Some(fresh) = fresh {
                 let held = old.to_world(centroid(table.offsets()));
                 frame.pin(centroid(fresh.offsets()), held);
             }
@@ -607,20 +879,44 @@ fn step_unit(job: &Job, scratch: &mut AssignScratch) -> UnitOutcome {
     }
     table.fill_step(job.now, job.hold, f.fill.paused);
 
+    let mut turn_room = None;
     if !about_face && !first {
         let delta = wrap(job.facing - frame.heading).clamp(-job.turn_step, job.turn_step);
         if delta != 0.0 {
-            // A moving route frame turns about its front-centre, which stays on the anchor.
-            if matches!(job.route, RouteFrame::Starting | RouteFrame::Moving) {
-                frame.heading += delta;
-            } else {
-                let pivot = match f.turn.mode {
-                    TurnMode::InPlace => centroid(table.offsets()),
-                    TurnMode::Wheel => wheel_pivot(table.offsets(), delta),
-                };
-                let at = frame.to_world(pivot);
-                frame.heading += delta;
-                frame.pin(pivot, at);
+            match job.route {
+                // A moving route frame turns about its front-centre, which stays on the anchor.
+                RouteFrame::Starting | RouteFrame::Moving => frame.heading += delta,
+                // An arrived one standing on its anchor turns about it, so the anchor stays under
+                // the front-centre, if its slots have room all the way. An offset frame or a turn
+                // with no room uses the pivot of `turn.mode`, which is not tested for room.
+                // The whole way is tested first, because a turn mixing the pivots ends flush against
+                // the walkable edge.
+                RouteFrame::Arrived => {
+                    let (dx, dz) = (
+                        frame.origin[0] - job.anchor[0],
+                        frame.origin[2] - job.anchor[2],
+                    );
+                    let pivots = dx * dx + dz * dz < ON_ANCHOR * ON_ANCHOR
+                        && grid.is_none_or(|grid| {
+                            turn_room = cached_room_to_turn(
+                                job,
+                                grid,
+                                cached,
+                                frame.heading,
+                                table.offsets(),
+                            );
+                            turn_room.is_some()
+                        });
+                    if pivots {
+                        let next = next_heading(frame.heading, job.facing, job.turn_step);
+                        frame = frame.turned_to(next, job.anchor);
+                    } else {
+                        frame.turn(delta, f.turn.mode, table.offsets());
+                    }
+                }
+                RouteFrame::None | RouteFrame::Holding => {
+                    frame.turn(delta, f.turn.mode, table.offsets());
+                }
             }
         }
         if wrap(job.facing - frame.heading).abs() <= SNAP_DEG {
@@ -629,22 +925,10 @@ fn step_unit(job: &Job, scratch: &mut AssignScratch) -> UnitOutcome {
     }
     state.origin = frame.origin;
     state.heading_deg = frame.heading;
-    // `nav_group_step` copies `state.anchor` to the route next tick, so the frame must not shift by
-    // that move.
-    match job.route {
-        RouteFrame::Starting if on_route => state.anchor = frame.origin,
-        // The anchor moves by what this tick's turn or re-solve moved the frame, keeping any offset
-        // between them.
-        RouteFrame::Arrived => {
-            for (a, (to, from)) in state
-                .anchor
-                .iter_mut()
-                .zip(frame.origin.iter().zip(carried))
-            {
-                *a += to - from;
-            }
-        }
-        _ => {}
+    // A starting about-face takes the anchor onto the route with the frame. `nav_group_step` copies
+    // `state.anchor` to the route next tick, so the frame must not shift by that move.
+    if on_route {
+        state.anchor = frame.origin;
     }
 
     let mut held: Vec<(u64, u32)> = Vec::with_capacity(job.members.len());
@@ -698,6 +982,7 @@ fn step_unit(job: &Job, scratch: &mut AssignScratch) -> UnitOutcome {
         state,
         slots,
         unassigned: unassigned.len(),
+        turn_room,
     }
 }
 
@@ -717,6 +1002,7 @@ fn unplaced(job: &Job, mut state: FormationState, frame: Frame) -> UnitOutcome {
         state,
         slots,
         unassigned: 0,
+        turn_room: None,
     }
 }
 
@@ -782,5 +1068,124 @@ fn frame_of(state: &FormationState) -> Frame {
     Frame {
         origin: state.origin,
         heading: state.heading_deg,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ludion_ai::{Group, GroupMember};
+
+    use super::*;
+    use crate::{Engine, NavConfig, Transform, nav_group_step, nav_update};
+
+    /// An engine on a 64 m floor with one 3-file unit ordered 4 m north, to face east there.
+    fn ordered_unit() -> (Engine, EntityId) {
+        let mut engine = Engine::builder()
+            .components(register)
+            .nav(NavConfig::default())
+            .system("nav_update", nav_update)
+            .system("nav_group_step", nav_group_step)
+            .system("formation_step", formation_step)
+            .build()
+            .expect("boots");
+        engine
+            .load_inline_scene(
+                "\
+format: 1
+physics:
+  space: free
+entities:
+  - name: floor
+    components:
+      Transform:
+        translation:
+          - 32
+          - -0.5
+          - 32
+      Collider:
+        shape:
+          box:
+            half_extents:
+              - 32
+              - 0.5
+              - 32
+        body: static
+",
+            )
+            .expect("loads");
+        let world = engine.world_mut();
+        let unit = world.spawn();
+        let at = |translation| Transform {
+            translation,
+            ..Transform::default()
+        };
+        world.insert(unit, at([32.0, 0.0, 32.0])).unwrap();
+        world.insert(unit, Group::default()).unwrap();
+        let formation: Formation =
+            serde_json::from_value(serde_json::json!({ "layout": { "block": { "files": 3 } } }))
+                .unwrap();
+        world.insert(unit, formation).unwrap();
+        let group: NavGroup = serde_json::from_value(serde_json::json!({
+            "goal": { "at": [32.0, 0.0, 36.0] },
+            "speed": 3.0,
+            "cohesion": 0.0,
+            "facing_deg": 90.0,
+        }))
+        .unwrap();
+        world.insert(unit, group).unwrap();
+        for i in 0..9 {
+            let member = world.spawn();
+            world
+                .insert(
+                    member,
+                    at([31.0 + (i % 3) as f32, 0.0, 30.0 - (i / 3) as f32]),
+                )
+                .unwrap();
+            world
+                .insert(
+                    member,
+                    GroupMember {
+                        group: Some(unit),
+                        role: 0,
+                    },
+                )
+                .unwrap();
+        }
+        (engine, unit)
+    }
+
+    fn cached(engine: &Engine) -> usize {
+        engine
+            .world()
+            .resource::<TurnRoomCache>()
+            .map_or(0, |c| c.0.len())
+    }
+
+    fn tick_until_turning(engine: &mut Engine) {
+        for _ in 0..600 {
+            engine.advance_live();
+            if cached(engine) > 0 {
+                break;
+            }
+        }
+        assert_eq!(cached(engine), 1);
+    }
+
+    #[test]
+    fn a_turns_cache_entry_goes_when_the_turn_ends_or_the_unit_does() {
+        let (mut engine, unit) = ordered_unit();
+        tick_until_turning(&mut engine);
+        for _ in 0..600 {
+            engine.advance_live();
+        }
+        let state = engine.world().get::<FormationState>(unit).unwrap().unwrap();
+        assert_eq!(state.heading_deg, 90.0);
+        assert_eq!(cached(&engine), 0);
+
+        let (mut engine, unit) = ordered_unit();
+        tick_until_turning(&mut engine);
+        engine.world_mut().despawn(unit).unwrap();
+        engine.advance_live();
+        assert_eq!(cached(&engine), 0);
     }
 }

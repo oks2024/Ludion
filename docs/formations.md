@@ -57,7 +57,7 @@ reference, so the example spawns the unit and its members in Rust.
 | `layout` | required | `block: { files }` (`files >= 1`), `wedge: {}`, or `custom: { offsets }` (1 to 256 `[x, z]`) |
 | `spacing` | `[1.2, 1.4]` | metres between files, between ranks; each `> 0` |
 | `facing_deg` | `0` | the unit's facing about +y; `0` faces +z, `90` faces +x |
-| `turn.mode` | `in_place` | `in_place` turns about the slots' centroid; `wheel` about the inside front flank; a marching routed unit uses neither (see Turning) |
+| `turn.mode` | `in_place` | `in_place` turns about the slots' centroid; `wheel` about the inside front flank; a routed unit marching or arrived uses neither, with exceptions (see Turning) |
 | `turn.rate_deg_s` | `45` | the slot frame's turn rate, `> 0` |
 | `turn.about_face_deg` | `135` | a facing change above this re-solves the slots instead of turning, `> 0` |
 | `fill.hold_s` | `4.0` | seconds a gap stays open before the file behind steps up, `>= 0` |
@@ -108,19 +108,29 @@ holding a value the engine never writes is `L1772`.
 - **Exact assignment, once per trigger.** Members go to slots by an exact minimum of the total
   squared distance (integer centimetres, ties by ascending entity id). It runs on first sight, a
   `layout` or `spacing` change, and a facing change above `turn.about_face_deg` (the new frame is
-  centred where the old one stood). Otherwise a member keeps its slot. `GroupMember.role` places no
+  centred where the old one stood; an arrived routed unit's front-centre stands on its anchor).
+  Otherwise a member keeps its slot. `GroupMember.role` places no
   one.
 - **Turning.** A facing change up to `about_face_deg` turns the frame toward `facing_deg` at
   `rate_deg_s` (in place about the centroid, or wheeling about the front flank on the turn's inside,
   which stands still); members keep their slots and walk with them. A unit with a route turns about
-  its front-centre (the route anchor) while marching, in either mode; once `arrived` it turns per
-  `turn.mode`, and the turn moves the route anchor as far as the frame's front-centre (so the two
-  coincide only if they did before), unless it arrived holding a chokepoint span, where the anchor
-  stays. On an about-face before the unit has marched (`following`, on no span), the frame is placed
-  on its route, and the anchor with it, if its place is short of the next waypoint, a granted span's
-  entry and `queue_setback` before any other; else the block stays centred where it stood and the
-  anchor does not move.
-- **Marching.** The frame follows the anchor's motion; members steer to their moving slots.
+  its front-centre (the route anchor) while marching, in either mode; once `arrived` it turns about
+  its route anchor, and an about-face places the front-centre on it, so the anchor stays on its
+  goal. The frame turns per `turn.mode` instead, the anchor still standing, if it arrived holding a
+  chokepoint span, if it does not stand on its anchor, or if a slot would lack room at any heading
+  the turn will take. A slot has room if walking the nav grid from the anchor reaches it, on a node
+  with no `Stop` or `Block` mark: a grade of any length passes, while a ledge, a wall, unconnected
+  ground and ground behind a closed `interact` door do not. Only a grid or slot change can refuse a
+  turn midway. An
+  about-face with no room on the anchor stays centred where the block stood, and one from an offset
+  frame with room goes onto the anchor. On an about-face before the unit has marched (`following`,
+  on no span), the frame is placed on its route, and the anchor with it, if its place is short of
+  the next waypoint, a granted span's entry and `queue_setback` before any other; else the block
+  stays centred where it stood and the anchor does not move.
+- **Marching.** The frame follows the anchor's motion; members steer to their moving slots. A routed
+  frame off its anchor closes the offset half a metre per metre the anchor walks, once the unit has
+  marched past its first step, on chokepoint spans too, and only while that leaves no more slots
+  without room: it never jumps, and a standing anchor never moves it.
 - **Gaps hold, then close from the rear.** A member that leaves the group opens a gap held
   `fill.hold_s` seconds (or while `fill.paused`). Once it expires, the member behind it in its file
   steps up one rank, one rank per tick, so the hole walks to the rear and is dropped there. A gap

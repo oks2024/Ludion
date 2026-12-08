@@ -169,7 +169,7 @@ pub(crate) fn nav(engine: &Engine) -> &Nav {
 }
 
 /// Ticks until the unit's route is `arrived` (at most `limit`), calling `each` after every tick.
-fn walk_until_arrived(
+pub(crate) fn walk_until_arrived(
     engine: &mut Engine,
     unit: EntityId,
     limit: usize,
@@ -374,6 +374,26 @@ fn group_routes_are_the_same_at_any_thread_count_and_across_a_restore() {
         one[60..],
         "the restored run matches from tick 61"
     );
+}
+
+#[test]
+fn an_arrival_turn_beside_a_wall_traces_the_same_at_1_and_8_threads() {
+    // Through arrival and 300 ticks of the turn.
+    let run = || {
+        let (mut engine, unit, _) = beside_a_wall(wall_ahead(), 180.0);
+        let mut hashes = Vec::new();
+        let mut arrived = 0;
+        while arrived < 300 {
+            hashes.extend(trace(&mut engine, 1));
+            if has_route(&engine, unit) && status(&engine, unit) == GroupRouteStatus::Arrived {
+                arrived += 1;
+            }
+            assert!(hashes.len() < 3300, "the unit arrives");
+        }
+        assert_eq!(formation_state(&engine, unit).heading_deg, 180.0);
+        hashes
+    };
+    assert_eq!(par::with_threads(1, run), par::with_threads(8, run));
 }
 
 #[test]
@@ -605,7 +625,7 @@ pub(crate) fn member_agent(speed: f32) -> NavAgent {
 
 /// A unit with a `Formation`, a `Group`, a `NavGroup` from `group` JSON, and `members` members
 /// (all at `speed`) scattered just behind it.
-fn spawn_formed(
+pub(crate) fn spawn_formed(
     world: &mut World,
     at: [f32; 3],
     formation: ludion_engine::components::Formation,
@@ -707,16 +727,14 @@ fn a_formed_unit_routes_around_a_wall_and_settles_facing_its_goal_facing() {
         engine.advance_live();
     }
     let done = route(&engine, unit);
+    assert!(planar(done.anchor, goal) < 0.75);
     assert_eq!(done.heading_deg, 90.0);
     let state = formation_state(&engine, unit);
     assert!(
         planar(done.anchor, state.origin) < 1e-3,
         "the anchor is the turned frame's front-centre"
     );
-    assert!(
-        planar(held_centroid(&engine, unit), stood) < 0.75,
-        "the block turned in place at the goal"
-    );
+    assert_centroid_behind(&engine, unit, 90.0);
     assert_eq!(state.heading_deg, 90.0, "the slot frame faces facing_deg");
     for &m in &members {
         let s = slot(&engine, m);
@@ -1273,7 +1291,7 @@ fn a_column_round_a_corner_keeps_its_trail_and_its_rear_follows_it() {
     assert!(settle(&mut engine, &members, 1200, |_| {}));
 }
 
-fn assert_frame_on_anchor(state: &FormationState, r: &NavGroupRoute) {
+pub(crate) fn assert_frame_on_anchor(state: &FormationState, r: &NavGroupRoute) {
     assert!(
         planar(state.origin, r.anchor) < 0.01,
         "the slot frame is at {:?} heading {}, its route anchor at {:?} heading {}",
@@ -1341,7 +1359,6 @@ fn turns_where_it_arrived_and_marches_on(facing: f32) {
         4.0,
     );
     assert!(walk_until_arrived(&mut engine, unit, 3000, |_, _| {}));
-    let stood = held_centroid(&engine, unit);
     for _ in 0..400 {
         engine.advance_live();
     }
@@ -1349,18 +1366,19 @@ fn turns_where_it_arrived_and_marches_on(facing: f32) {
     let state = formation_state(&engine, unit);
     assert_eq!(state.heading_deg, facing);
     let done = route(&engine, unit);
-    // The march ends with the frame on its anchor, and the anchor moves as far as the turn moves it.
+    // The march ends with the frame on its anchor, and the turn leaves the anchor on its goal.
     assert!(
         planar(done.anchor, state.origin) < 1e-3,
         "the route anchor is at {:?}, the turned frame's front-centre at {:?}",
         done.anchor,
         state.origin
     );
-    let now = held_centroid(&engine, unit);
     assert!(
-        planar(now, stood) < 0.5,
-        "the block moved from {stood:?} to {now:?} while turning"
+        planar(done.anchor, [10.0, 0.0, 40.0]) < 0.75,
+        "the anchor is at {:?}",
+        done.anchor
     );
+    assert_centroid_behind(&engine, unit, facing);
 
     engine
         .world_mut()
@@ -1389,6 +1407,727 @@ fn an_arrived_unit_turns_in_place_and_marches_on_from_its_front_centre() {
 #[test]
 fn an_arrived_unit_about_faces_and_marches_on_from_its_front_centre() {
     turns_where_it_arrived_and_marches_on(180.0);
+}
+
+/// Where a unit's anchor and members stood on the last tick checked.
+pub(crate) struct Pace {
+    tick: usize,
+    anchor: [f32; 3],
+    members: Vec<[f32; 3]>,
+}
+
+impl Pace {
+    pub(crate) fn of(engine: &Engine, unit: EntityId, members: &[EntityId]) -> Self {
+        Pace {
+            tick: 0,
+            anchor: route(engine, unit).anchor,
+            members: members.iter().map(|&m| position(engine, m)).collect(),
+        }
+    }
+
+    /// Call once after every tick: asserts that neither the anchor nor a member jumped.
+    pub(crate) fn check(&mut self, engine: &Engine, unit: EntityId, members: &[EntityId]) {
+        let r = route(engine, unit);
+        let now: Vec<[f32; 3]> = members.iter().map(|&m| position(engine, m)).collect();
+        self.tick += 1;
+        assert_walked(self.tick, &[self.anchor], std::slice::from_ref(&r));
+        // `spawn_formed`'s members steer at 4 m/s.
+        assert_members_walked(self.tick, &self.members, &now, 4.0 / 60.0);
+        self.anchor = r.anchor;
+        self.members = now;
+    }
+}
+
+/// 400 ticks, then until the members settle, with the anchor and the members walking; `each` sees
+/// every tick.
+pub(crate) fn turn_and_settle(
+    engine: &mut Engine,
+    unit: EntityId,
+    members: &[EntityId],
+    mut each: impl FnMut(&Engine),
+) {
+    let mut pace = Pace::of(engine, unit, members);
+    for _ in 0..400 {
+        engine.advance_live();
+        pace.check(engine, unit, members);
+        each(engine);
+    }
+    assert!(settle(engine, members, 1200, |engine| {
+        pace.check(engine, unit, members);
+        each(engine);
+    }));
+}
+
+/// The held block of a 5×5 `block(5)` stands half its 5.6 m depth behind the anchor.
+fn assert_centroid_behind(engine: &Engine, unit: EntityId, facing: f32) {
+    let anchor = route(engine, unit).anchor;
+    let centroid = held_centroid(engine, unit);
+    let (sin, cos) = ludion_core::math::sin_cos(facing.to_radians());
+    let (dx, dz) = (centroid[0] - anchor[0], centroid[2] - anchor[2]);
+    let (along, lateral) = (dx * sin + dz * cos, dx * cos - dz * sin);
+    assert!(
+        (-3.3..=-2.3).contains(&along) && lateral.abs() < 0.5,
+        "the block's centre is {along} m along and {lateral} m beside heading {facing} \
+         from its anchor {anchor:?}"
+    );
+}
+
+fn arrives_and_turns_on_its_goal(facing: f32) {
+    let mut engine = engine_with(&[floor()]);
+    let goal = [10.0, 0.0, 40.0];
+    let (unit, members) = spawn_formed(
+        engine.world_mut(),
+        [10.0, 0.0, 14.0],
+        crate::formation::block(5),
+        serde_json::json!({ "goal": { "at": goal }, "speed": 3.0, "facing_deg": facing }),
+        25,
+        4.0,
+    );
+    assert!(walk_until_arrived(&mut engine, unit, 3000, |_, _| {}));
+    turn_and_settle(&mut engine, unit, &members, |_| {});
+    let done = route(&engine, unit);
+    let state = formation_state(&engine, unit);
+    assert!(
+        planar(done.anchor, goal) < 0.75,
+        "the anchor is at {:?}, its goal at {goal:?}",
+        done.anchor
+    );
+    assert_frame_on_anchor(&state, &done);
+    assert_eq!(state.heading_deg, facing);
+    assert_centroid_behind(&engine, unit, facing);
+}
+
+#[test]
+fn an_arrived_unit_turns_90_on_its_goal() {
+    arrives_and_turns_on_its_goal(90.0);
+}
+
+#[test]
+fn an_arrived_unit_about_faces_on_its_goal() {
+    arrives_and_turns_on_its_goal(180.0);
+}
+
+#[test]
+fn a_unit_ordered_to_retreat_25_m_lands_25_m_back() {
+    let mut engine = engine_with(&[floor()]);
+    let (unit, members) = spawn_formed(
+        engine.world_mut(),
+        [10.0, 0.0, 14.0],
+        crate::formation::block(5),
+        serde_json::json!({
+            "goal": { "at": [10.0, 0.0, 40.0] },
+            "speed": 3.0,
+            "facing_deg": 0.0,
+        }),
+        25,
+        4.0,
+    );
+    assert!(walk_until_arrived(&mut engine, unit, 3000, |_, _| {}));
+    assert!(settle(&mut engine, &members, 1200, |_| {}));
+    let a0 = route(&engine, unit).anchor;
+    let goal = [a0[0], 0.0, a0[2] - 25.0];
+    engine
+        .world_mut()
+        .get_mut::<NavGroup>(unit)
+        .unwrap()
+        .unwrap()
+        .goal
+        .at = Some(goal);
+
+    let mut turned = 0.0f32;
+    let mut turn = |engine: &Engine| {
+        let heading = formation_state(engine, unit).heading_deg.rem_euclid(360.0);
+        turned = turned.max(heading.min(360.0 - heading));
+    };
+    let mut pace = Pace::of(&engine, unit, &members);
+    let (mut left, mut arrived) = (false, false);
+    for _ in 0..3000 {
+        engine.advance_live();
+        pace.check(&engine, unit, &members);
+        turn(&engine);
+        let standing = status(&engine, unit) == GroupRouteStatus::Arrived;
+        left |= !standing;
+        arrived = left && standing;
+        if arrived {
+            break;
+        }
+    }
+    assert!(arrived, "{:?}", route(&engine, unit));
+    turn_and_settle(&mut engine, unit, &members, turn);
+
+    assert!(turned > 135.0, "the march never about-faced: {turned}");
+    let done = route(&engine, unit);
+    let state = formation_state(&engine, unit);
+    assert!(
+        (planar(a0, done.anchor) - 25.0).abs() < 0.75,
+        "the unit fell back {} m",
+        planar(a0, done.anchor)
+    );
+    assert!(
+        planar(done.anchor, goal) < 0.75,
+        "the anchor is at {:?}, its goal at {goal:?}",
+        done.anchor
+    );
+    assert_eq!(state.heading_deg, 0.0);
+    assert_frame_on_anchor(&state, &done);
+    let centroid = held_centroid(&engine, unit);
+    assert!(
+        centroid[2] < done.anchor[2] - 2.0,
+        "the block's centre {centroid:?} is not behind its front {:?}",
+        done.anchor
+    );
+}
+
+/// A block marching north to `[32, 0, 40]`, beside `wall`, with `facing` to take there.
+fn beside_a_wall(wall: Block, facing: f32) -> (Engine, EntityId, Vec<EntityId>) {
+    beside_walls([wall], facing)
+}
+
+fn beside_walls(
+    walls: impl IntoIterator<Item = Block>,
+    facing: f32,
+) -> (Engine, EntityId, Vec<EntityId>) {
+    let blocks: Vec<Block> = [floor()].into_iter().chain(walls).collect();
+    let mut engine = engine_with(&blocks);
+    let (unit, members) = spawn_formed(
+        engine.world_mut(),
+        [32.0, 0.0, 14.0],
+        crate::formation::block(5),
+        serde_json::json!({
+            "goal": { "at": [32.0, 0.0, 40.0] },
+            "speed": 3.0,
+            "facing_deg": facing,
+        }),
+        25,
+        4.0,
+    );
+    (engine, unit, members)
+}
+
+/// A wall where an about-face on the anchor would lay the block.
+fn wall_ahead() -> Block {
+    wall(26.0, 41.5, 38.0, 43.5)
+}
+
+fn turns_beside_a_wall(wall: Block, facing: f32) {
+    let (mut engine, unit, members) = beside_a_wall(wall, facing);
+    assert!(walk_until_arrived(&mut engine, unit, 3000, |_, _| {}));
+    assert_slots_walkable(&engine, unit);
+    turn_and_settle(&mut engine, unit, &members, |engine| {
+        assert_slots_walkable(engine, unit);
+    });
+    let done = route(&engine, unit);
+    let state = formation_state(&engine, unit);
+    assert!(
+        planar(done.anchor, [32.0, 0.0, 40.0]) < 0.75,
+        "the anchor is at {:?}",
+        done.anchor
+    );
+    assert_eq!(state.heading_deg, facing);
+    // Only a turn with no room on the anchor leaves the frame off it.
+    assert!(
+        planar(state.origin, done.anchor) > 1.0,
+        "the frame is at {:?}, on its anchor {:?}",
+        state.origin,
+        done.anchor
+    );
+    for &m in &members {
+        assert_eq!(slot(&engine, m).status, SlotStatus::InSlot, "{m:?}");
+    }
+}
+
+#[test]
+fn an_arrived_about_face_beside_a_wall_keeps_its_slots_walkable() {
+    turns_beside_a_wall(wall_ahead(), 180.0);
+}
+
+#[test]
+fn an_arrived_turn_beside_a_wall_keeps_its_slots_walkable() {
+    turns_beside_a_wall(wall(37.5, 30.0, 39.5, 46.0), 270.0);
+}
+
+#[test]
+fn an_offset_frame_after_a_wall_fallback_resyncs_as_it_marches_on() {
+    // The wall the arrival turn has no room beside, then a 9 m gap north of it: wide enough to be no
+    // chokepoint, narrow enough that a block carrying the fallback's offset clips its west edge.
+    let (mut engine, unit, members) = beside_walls(
+        [
+            wall(37.5, 30.0, 39.5, 46.0),
+            wall(0.0, 52.0, 28.0, 54.0),
+            wall(37.0, 52.0, 64.0, 54.0),
+        ],
+        270.0,
+    );
+    assert!(walk_until_arrived(&mut engine, unit, 3000, |_, _| {}));
+    turn_and_settle(&mut engine, unit, &members, |engine| {
+        assert_slots_walkable(engine, unit);
+    });
+    let stood = formation_state(&engine, unit);
+    assert!(planar(stood.origin, route(&engine, unit).anchor) > 1.0);
+    retarget(&mut engine, unit, [32.0, 0.0, 62.0]);
+
+    let mut pace = Pace::of(&engine, unit, &members);
+    let (mut left, mut arrived) = (false, false);
+    let mut closed_at: Option<f32> = None;
+    let mut off = planar(stood.origin, route(&engine, unit).anchor);
+    for _ in 0..3000 {
+        engine.advance_live();
+        pace.check(&engine, unit, &members);
+        assert_slots_walkable(&engine, unit);
+        let r = route(&engine, unit);
+        let was = off;
+        off = planar(formation_state(&engine, unit).origin, r.anchor);
+        // This march is `Moving` from its first step: the trail starts far behind the anchor.
+        if r.status == GroupRouteStatus::Following {
+            assert!(
+                off <= was + 1e-4,
+                "the offset grows from {was} to {off}: {r:?}"
+            );
+        }
+        if off < 0.01 {
+            closed_at.get_or_insert(r.anchor[2]);
+        }
+        let standing = r.status == GroupRouteStatus::Arrived;
+        left |= !standing;
+        arrived = left && standing;
+        if arrived {
+            break;
+        }
+    }
+    assert!(arrived, "{:?}", route(&engine, unit));
+    assert!(
+        closed_at.is_some_and(|z| z < 52.0),
+        "the frame reaches its anchor at z = {closed_at:?}"
+    );
+}
+
+#[test]
+fn a_deep_block_turning_beside_a_pillar_never_crosses_it() {
+    // 80 members, 45 m deep. The rear file spacing is 2 degrees of arc about the anchor, and the
+    // one-cell pillar lies on that arc between two headings 2 degrees apart, clear of both poses.
+    // A 96 m floor, so the turn about the block's centre stays on it too.
+    let mut engine = engine_over(
+        &[
+            block([48.0, -0.5, 32.0], [48.0, 0.5, 32.0]),
+            wall(15.0, 54.0, 16.0, 55.0),
+        ],
+        96,
+        64,
+    );
+    let mut formation = crate::formation::block(5);
+    formation.spacing = [1.5714, 3.0];
+    let (unit, members) = spawn_formed(
+        engine.world_mut(),
+        [60.5, 0.0, 48.5],
+        formation,
+        serde_json::json!({
+            "goal": { "at": [60.5, 0.0, 58.5] },
+            "speed": 3.0,
+            "facing_deg": 90.0,
+        }),
+        80,
+        4.0,
+    );
+    assert!(walk_until_arrived(&mut engine, unit, 3000, |_, _| {}));
+    assert_slots_walkable(&engine, unit);
+    turn_and_settle(&mut engine, unit, &members, |engine| {
+        assert_slots_walkable(engine, unit);
+    });
+    assert_eq!(formation_state(&engine, unit).heading_deg, 90.0);
+}
+
+#[test]
+fn an_arrival_turn_tests_each_heading_it_takes() {
+    // The deep block turns 90.375 degrees at 0.75 a tick. The one-cell pillar is clipped by headings
+    // the block takes (22.5 degrees and on) and by none counted back from the final one.
+    let mut engine = engine_over(
+        &[
+            block([48.0, -0.5, 32.0], [48.0, 0.5, 32.0]),
+            wall(44.0, 23.0, 45.0, 24.0),
+        ],
+        96,
+        64,
+    );
+    let mut formation = crate::formation::block(5);
+    formation.spacing = [1.5714, 3.0];
+    let (unit, members) = spawn_formed(
+        engine.world_mut(),
+        [60.5, 0.0, 48.5],
+        formation,
+        serde_json::json!({
+            "goal": { "at": [60.5, 0.0, 58.5] },
+            "speed": 3.0,
+            "facing_deg": 90.375,
+        }),
+        80,
+        4.0,
+    );
+    assert!(walk_until_arrived(&mut engine, unit, 3000, |_, _| {}));
+    let mut on_anchor_ticks = 0;
+    turn_and_settle(&mut engine, unit, &members, |engine| {
+        let state = formation_state(engine, unit);
+        if planar(state.origin, route(engine, unit).anchor) < 0.01 {
+            on_anchor_ticks += u32::from(state.heading_deg > 0.0);
+        } else {
+            assert_eq!(
+                on_anchor_ticks, 0,
+                "the turn switches pivots at heading {}",
+                state.heading_deg
+            );
+        }
+    });
+    assert_eq!(formation_state(&engine, unit).heading_deg, 90.375);
+}
+
+/// No slot of `unit` stands on a node an `interact` blocker stops at.
+fn assert_slots_off_stops(engine: &Engine, unit: EntityId) {
+    let grid = nav(engine).grid().unwrap();
+    for s in 0..formation_state(engine, unit).slots.len() {
+        let p = formation_slot_world(engine.world(), unit, s as u32).unwrap();
+        assert!(
+            grid.node_at(p).and_then(|n| grid.stop_tag(n)).is_none(),
+            "slot {s} at {p:?} stands in a closed door: {:?}",
+            route(engine, unit)
+        );
+    }
+}
+
+#[test]
+fn an_arrival_turn_never_sweeps_through_an_interact_door() {
+    let mut engine = engine_with(&[floor()]);
+    // On the rear corner's way round the anchor from south to east of it.
+    let door = spawn_blocker(engine.world_mut(), [36.5, 0.5, 35.5], [0.4, 1.5, 0.4]);
+    engine
+        .world_mut()
+        .get_mut::<NavBlocker>(door)
+        .unwrap()
+        .unwrap()
+        .mode = ludion_engine::components::NavBlockerMode::Interact;
+    let (unit, members) = spawn_formed(
+        engine.world_mut(),
+        [32.0, 0.0, 14.0],
+        crate::formation::block(5),
+        serde_json::json!({
+            "goal": { "at": [32.0, 0.0, 40.0] },
+            "speed": 3.0,
+            "facing_deg": 270.0,
+        }),
+        25,
+        4.0,
+    );
+    assert!(walk_until_arrived(&mut engine, unit, 3000, |_, _| {}));
+    let grid = nav(&engine).grid().unwrap();
+    let under = grid.node_at([36.5, 0.0, 35.5]).unwrap();
+    assert!(grid.stop_tag(under).is_some(), "the door marks no stop");
+    assert_slots_off_stops(&engine, unit);
+    turn_and_settle(&mut engine, unit, &members, |engine| {
+        assert_slots_off_stops(engine, unit);
+    });
+    assert_eq!(formation_state(&engine, unit).heading_deg, 270.0);
+}
+
+/// Every slot of `unit` has a floor at most one nav step below it.
+fn assert_slots_on_floor(engine: &Engine, unit: EntityId) {
+    let grid = nav(engine).grid().unwrap();
+    for s in 0..formation_state(engine, unit).slots.len() {
+        let p = formation_slot_world(engine.world(), unit, s as u32).unwrap();
+        assert!(
+            grid.node_at(p)
+                .is_some_and(|n| p[1] - grid.node_pos(n)[1] <= grid.params().max_step),
+            "slot {s} at {p:?} hangs over a drop: {:?}",
+            route(engine, unit)
+        );
+    }
+}
+
+#[test]
+fn an_arrival_turn_at_a_ledge_keeps_its_slots_on_its_floor() {
+    // A 2 m platform over `x 22..37`, with the unit near its east edge: the turn about the anchor
+    // hangs the rear ranks over it, the turn about the block's centre stays on it.
+    let mut engine = engine_with(&[floor(), block([29.5, 1.0, 27.0], [7.5, 1.0, 21.0])]);
+    let (unit, members) = spawn_formed(
+        engine.world_mut(),
+        [32.0, 2.0, 14.0],
+        crate::formation::block(5),
+        serde_json::json!({
+            "goal": { "at": [32.0, 2.0, 40.0] },
+            "speed": 3.0,
+            "facing_deg": 270.0,
+        }),
+        25,
+        4.0,
+    );
+    for &m in &members {
+        let p = position(&engine, m);
+        teleport(&mut engine, m, [p[0], 2.0, p[2]]);
+    }
+    assert!(walk_until_arrived(&mut engine, unit, 3000, |_, _| {}));
+    assert!((route(&engine, unit).anchor[1] - 2.0).abs() < 0.1);
+    assert_slots_on_floor(&engine, unit);
+    turn_and_settle(&mut engine, unit, &members, |engine| {
+        assert_slots_on_floor(engine, unit);
+    });
+    assert_eq!(formation_state(&engine, unit).heading_deg, 270.0);
+}
+
+/// A 10×10 block arrived on the open floor and turning 90° about its anchor at 45°/s, from the
+/// tick it arrives.
+fn turning_block() -> (Engine, EntityId, Vec<EntityId>) {
+    let mut engine = engine_with(&[floor()]);
+    let mut formation = crate::formation::block(10);
+    formation.turn.rate_deg_s = 45.0;
+    let (unit, members) = spawn_formed(
+        engine.world_mut(),
+        [32.0, 0.0, 34.0],
+        formation,
+        serde_json::json!({
+            "goal": { "at": [32.0, 0.0, 44.0] },
+            "speed": 3.0,
+            "facing_deg": 90.0,
+        }),
+        100,
+        4.0,
+    );
+    assert!(walk_until_arrived(&mut engine, unit, 3000, |_, _| {}));
+    (engine, unit, members)
+}
+
+fn off_anchor(engine: &Engine, unit: EntityId) -> f32 {
+    planar(
+        formation_state(engine, unit).origin,
+        route(engine, unit).anchor,
+    )
+}
+
+#[test]
+fn an_arrival_turn_restored_mid_turn_continues_the_same_trace() {
+    let run = || {
+        // Halfway through the 120 ticks of the turn, then on past its end and the members' settle.
+        let (split, rest) = (60, 600);
+        let (mut live, unit, _) = turning_block();
+        trace(&mut live, split);
+        let state = formation_state(&live, unit);
+        assert!(off_anchor(&live, unit) < 0.01 && state.heading_deg < 90.0);
+        let snapshot = snapshot_of(&mut live);
+        let whole = trace(&mut live, rest);
+        assert!(off_anchor(&live, unit) < 0.01);
+        assert_eq!(formation_state(&live, unit).heading_deg, 90.0);
+
+        let mut restored = engine_with(&[floor()]);
+        restored
+            .execute(Command::EngineRestore(EngineRestoreParams { snapshot }))
+            .expect("restores");
+        assert_eq!(
+            trace(&mut restored, rest),
+            whole,
+            "the restored run matches"
+        );
+        whole
+    };
+    assert_eq!(par::with_threads(1, run), par::with_threads(8, run));
+}
+
+#[test]
+fn a_blocker_dropped_into_a_turns_sweep_stops_the_anchor_pivot() {
+    let run = || {
+        let (mut engine, unit, _) = turning_block();
+        for _ in 0..40 {
+            engine.advance_live();
+        }
+        assert!(off_anchor(&engine, unit) < 0.01);
+        assert_slots_walkable(&engine, unit);
+        // The leading rear corner, about 14 m from the anchor, passes here at about 70° of the turn;
+        // it stands at about 30° now.
+        let anchor = route(&engine, unit).anchor;
+        let state = formation_state(&engine, unit);
+        let corner = state
+            .slots
+            .iter()
+            .map(|s| s.offset)
+            .filter(|o| o[0] < 0.0)
+            .max_by(|a, b| (a[0] * a[0] + a[1] * a[1]).total_cmp(&(b[0] * b[0] + b[1] * b[1])))
+            .unwrap();
+        let (sin, cos) = ludion_core::math::sin_cos(70.0f32.to_radians());
+        let at = [
+            anchor[0] + corner[0] * cos + corner[1] * sin,
+            0.5,
+            anchor[2] - corner[0] * sin + corner[1] * cos,
+        ];
+        for s in 0..state.slots.len() {
+            let p = formation_slot_world(engine.world(), unit, s as u32).unwrap();
+            assert!(
+                planar(p, at) > 1.5,
+                "slot {s} at {p:?} is on the blocker {at:?}"
+            );
+        }
+        spawn_blocker(engine.world_mut(), at, [0.6, 1.5, 0.6]);
+        let mut left = None;
+        for tick in 0..200 {
+            engine.advance_live();
+            assert_slots_walkable(&engine, unit);
+            if off_anchor(&engine, unit) > 0.01 {
+                left.get_or_insert(tick);
+            }
+        }
+        assert!(
+            left.is_some_and(|tick| tick <= 1),
+            "the frame leaves its anchor at tick {left:?} after the blocker"
+        );
+        assert_eq!(formation_state(&engine, unit).heading_deg, 90.0);
+        trace(&mut engine, 1)
+    };
+    assert_eq!(par::with_threads(1, run), par::with_threads(8, run));
+}
+
+/// The slots of `unit` a walk of the grid from its anchor does not reach, or that end on a `Stop` or
+/// `Block` node.
+fn slots_without_room(engine: &Engine, unit: EntityId) -> usize {
+    let grid = nav(engine).grid().unwrap();
+    let anchor = route(engine, unit).anchor;
+    let from = ludion_nav::floor_node(grid, anchor)
+        .or_else(|| grid.node_at(anchor))
+        .expect("the anchor stands on a floor");
+    (0..formation_state(engine, unit).slots.len())
+        .filter(|&s| {
+            let p = formation_slot_world(engine.world(), unit, s as u32).unwrap();
+            !ludion_nav::line_node_from(grid, from, anchor, p).is_some_and(|n| {
+                matches!(
+                    grid.mark(n),
+                    ludion_nav::NodeMark::None | ludion_nav::NodeMark::Cost(_)
+                )
+            })
+        })
+        .count()
+}
+
+/// Moves the slot frame `by` metres east of where it stands relative to its anchor.
+fn shift_frame(engine: &mut Engine, unit: EntityId, by: f32) {
+    engine
+        .world_mut()
+        .get_mut::<FormationState>(unit)
+        .unwrap()
+        .unwrap()
+        .origin[0] += by;
+}
+
+#[test]
+fn an_offset_block_in_a_corridor_shrinks_its_offset() {
+    // A 9 m corridor over `z 20..56`, wide enough to be no span. The frame is written 3 m east of
+    // its anchor inside it, which puts the east file in the wall.
+    let mut engine = engine_with(&[
+        floor(),
+        wall(0.0, 20.0, 28.0, 56.0),
+        wall(37.0, 20.0, 64.0, 56.0),
+    ]);
+    let (unit, members) = spawn_formed(
+        engine.world_mut(),
+        [32.5, 0.0, 10.0],
+        crate::formation::block(5),
+        // No cohesion gate: members cannot reach the slots in the wall.
+        serde_json::json!({
+            "goal": { "at": [32.5, 0.0, 60.0] },
+            "speed": 3.0,
+            "cohesion": 0.0,
+        }),
+        25,
+        4.0,
+    );
+    for _ in 0..3000 {
+        engine.advance_live();
+        if has_route(&engine, unit) && route(&engine, unit).anchor[2] >= 28.0 {
+            break;
+        }
+    }
+    assert!(
+        route(&engine, unit)
+            .chokepoints
+            .iter()
+            .all(|c| c.phase == ChokepointPhase::Ahead)
+    );
+    shift_frame(&mut engine, unit, 3.0);
+    let off = |engine: &Engine| {
+        planar(
+            formation_state(engine, unit).origin,
+            route(engine, unit).anchor,
+        )
+    };
+    let mut was = off(&engine);
+    let mut blocked = slots_without_room(&engine, unit);
+    assert!(was > 2.9 && blocked >= 1, "{was} m off, {blocked} blocked");
+
+    let mut pace = Pace::of(&engine, unit, &members);
+    for tick in 0..300 {
+        engine.advance_live();
+        pace.check(&engine, unit, &members);
+        let now = slots_without_room(&engine, unit);
+        assert!(
+            now <= blocked,
+            "tick {tick}: {now} slots without room, {blocked} before"
+        );
+        blocked = now;
+        if tick == 120 {
+            assert!(
+                off(&engine) < was,
+                "the offset stays {was} m: {:?}",
+                route(&engine, unit)
+            );
+            was = off(&engine);
+        }
+    }
+    assert!(off(&engine) < 0.01, "{} m off the anchor", off(&engine));
+}
+
+#[test]
+fn an_offset_frame_on_a_span_closes_without_leaving_the_deck() {
+    // 8 members in the narrowed column, so the whole block stands on the deck when its frame is written 2.5 m east.
+    let mut engine = engine_with(&long_bridges());
+    let (unit, members) = crosser(&mut engine, SOUTH, NORTH, five_files(), 8, 0);
+    for _ in 0..3000 {
+        engine.advance_live();
+        if has_route(&engine, unit) && route(&engine, unit).anchor[2] >= 31.0 {
+            break;
+        }
+    }
+    assert!(occupies(&route(&engine, unit)).is_some());
+    shift_frame(&mut engine, unit, 2.5);
+    // Beside the deck, over the water.
+    let over_water = |engine: &Engine| {
+        (0..formation_state(engine, unit).slots.len())
+            .filter(|&s| {
+                let p = formation_slot_world(engine.world(), unit, s as u32).unwrap();
+                (26.0..=38.0).contains(&p[2]) && !on_west_deck(p)
+            })
+            .count()
+    };
+    let off = |engine: &Engine| {
+        planar(
+            formation_state(engine, unit).origin,
+            route(engine, unit).anchor,
+        )
+    };
+    let was = off(&engine);
+    let mut wet = over_water(&engine);
+    assert!(wet >= 1, "no slot is off the deck");
+
+    let mut pace = Pace::of(&engine, unit, &members);
+    let mut on_span = off(&engine);
+    for tick in 0..600 {
+        engine.advance_live();
+        pace.check(&engine, unit, &members);
+        let now = over_water(&engine);
+        assert!(
+            now <= wet,
+            "tick {tick}: {now} slots off the deck, {wet} before"
+        );
+        wet = now;
+        if on_west_deck(route(&engine, unit).anchor) {
+            on_span = off(&engine);
+        }
+    }
+    assert!(
+        on_span < was - 1.0,
+        "the offset is {on_span} m at the span's end, {was} m when written"
+    );
 }
 
 #[test]
@@ -1498,8 +2237,8 @@ fn assert_slots_overhang_under(engine: &Engine, unit: EntityId, limit: f32) {
 }
 
 /// Walks `unit`, whose stretch is too short to stand its about-faced block on, until arrived. Asserts
-/// that it about-faces exactly once without moving its anchor, that the frame then keeps its offset
-/// from the anchor while `following` and that its slots stay walkable from the about-face on;
+/// that it about-faces exactly once without moving its anchor, that the frame then only closes its
+/// offset from the anchor while `following` and that its slots stay walkable from the about-face on;
 /// `each` sees every tick.
 fn walks_with_one_about_face(
     engine: &mut Engine,
@@ -1524,10 +2263,14 @@ fn walks_with_one_about_face(
             offset = off;
             assert_eq!(state.anchor, r.anchor, "the about-face moves no anchor");
         } else if about_faces > 0 && r.status == GroupRouteStatus::Following {
+            let none = [0.0f32; 3];
+            let (was, now) = (planar(offset, none), planar(off, none));
+            let aside = (off[0] * offset[2] - off[2] * offset[0]).abs() / was.max(0.01);
             assert!(
-                planar(off, offset) < 0.01,
+                now <= was + 1e-4 && aside < 0.01,
                 "the frame's offset from its anchor drifts from {offset:?} to {off:?}: {r:?}"
             );
+            offset = off;
         }
         if about_faces > 0 {
             assert_slots_walkable(engine, unit);
@@ -1608,13 +2351,23 @@ fn a_starting_about_face_never_moves_the_anchor_onto_a_held_span() {
     assert_eq!(formation_state(&engine, unit).heading_deg, 180.0);
     engine.world_mut().insert(unit, group).unwrap();
     let mut queued = false;
-    walks_with_one_about_face(&mut engine, unit, |_, r| {
+    walks_with_one_about_face(&mut engine, unit, |engine, r| {
         queued |= r.status == GroupRouteStatus::Queued;
         if let Some(record) = west(r).filter(|c| !c.granted) {
             assert!(
                 record.phase == ChokepointPhase::Ahead && !on_west_deck(r.anchor),
                 "ungranted, yet on the span: {r:?}"
             );
+            assert_slots_walkable(engine, unit);
+            for s in 0..formation_state(engine, unit).slots.len() {
+                let p = formation_slot_world(engine.world(), unit, s as u32).unwrap();
+                // The deck starts at `z = 26`. The about-face's centroid pin overhangs it; closing
+                // the offset keeps that under half a metre.
+                assert!(
+                    !on_west_deck(p) || p[2] <= 26.5,
+                    "ungranted, yet slot {s} at {p:?} is over 0.5 m onto the span: {r:?}"
+                );
+            }
         }
     });
     assert!(queued, "the unit waits for the holder");
@@ -3488,6 +4241,17 @@ fn assert_walked(tick: usize, was: &[[f32; 3]], routes: &[NavGroupRoute]) {
         assert!(
             step <= 3.0 / 60.0 + 1e-3,
             "tick {tick}: an anchor jumps {step} m from {from:?}: {r:?}"
+        );
+    }
+}
+
+/// No member covers more than `max_step` in a tick: they re-form by walking.
+fn assert_members_walked(tick: usize, was: &[[f32; 3]], now: &[[f32; 3]], max_step: f32) {
+    for (i, (&from, &to)) in was.iter().zip(now).enumerate() {
+        let step = planar(from, to);
+        assert!(
+            step <= max_step + 1e-3,
+            "tick {tick}: member {i} jumps {step} m from {from:?} to {to:?}"
         );
     }
 }

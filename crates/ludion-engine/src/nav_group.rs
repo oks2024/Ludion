@@ -1799,7 +1799,8 @@ fn gather(world: &mut World, nav: &Nav, groups: Vec<(EntityId, NavGroup)>) -> Ve
         let end = members.partition_point(|&(u, _)| u <= unit);
         let mut route = world.get::<NavGroupRoute>(unit).ok().flatten().cloned();
         // `formation_step` records in `FormationState::anchor` where the anchor belongs: the one
-        // it read, bit for bit, unless a turn or about-face moved the frame and the anchor with it.
+        // it read, bit for bit, unless a starting about-face placed the frame, and the anchor with
+        // it, on its route.
         // So the frame overwrites an outside write to an arrived or starting route's anchor.
         // It writes only a unit with a `Formation` and a `Group`; any other state is stale.
         // (`FormationStepRan` would not do: it is not snapshotted, so a restored world would skip a

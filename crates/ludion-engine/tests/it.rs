@@ -68,6 +68,7 @@ mod fonts;
 mod formation;
 mod formation_bench;
 mod formation_scenario;
+mod formation_slope;
 mod formation_steer;
 mod gallery_assembly_layers;
 mod game_clock;
