@@ -135,10 +135,9 @@ block width the unit is narrowed to, `None` when it keeps its layout.
 - **A closed span backs the unit out.** A blocker closing under the anchor jumps it back to its
   newest walkable trail point, the trail is cut there, the route replans and its occupancy drops;
   members past the closure rejoin round it.
-- **An ungranted unit inside a span backs out.** A unit queued inside a span it was never granted
-  (a mid-span edit) jumps back along its trail to `queue_setback` behind the entry, or to its oldest
-  trail point outside the span, replans and queues there. With no trail point outside the span, it
-  stands.
+- **An ungranted unit inside a span stands.** A unit queued inside a span it was never granted (a
+  mid-span edit) stands `queued` where it is. The holder is never stopped for it. It walks on once
+  no unit going the other way holds the span, and its anchor never jumps.
 - **An `unreachable` unit inside a span keeps holding it** until its goal changes: it stands there.
 - **An `arrived` unit holds the span it stands in** (P17, provisional). A goal inside a span keeps
   its record `inside`, so a unit parked on the deck holds the span until it walks off. A unit
@@ -151,7 +150,11 @@ block width the unit is narrowed to, `None` when it keeps its layout.
 - **Two units reversing on one span** (after a goal that walked back past them) go one at a time,
   earliest `(queued_since, entity)` key first; the first walks without taking a grant, so the span
   is never granted both ways, and it walks on after its own old-direction record releases. The
-  second shares the span once that record releases.
+  second shares the span once that record releases. A reverser's new direction holds the span
+  against units going the other way from the moment it turns. A unit that has turned on a span never
+  waits behind one that merely waits with an older key, only behind holders, and behind a holder with
+  no grant only if that one's key is earlier. Two units turned toward opposite ends on one span go in
+  key order, and the later one stands until the first has passed.
 - **Deterministic.** Planning and locks are serial in `(planning_since, entity)` order from hashed
   state; the walk runs in parallel chunks written back ascending. The coarse layer is derived, never
   hashed. The result is the same at any thread count and after `engine.restore`.
@@ -167,7 +170,7 @@ block width the unit is narrowed to, `None` when it keeps its layout.
   bridge's mouth does not queue.
 - **Two opposite units inside one span** (only after an edit, or a run of spans longer than a
   lengthened window): the later stands `queued` until the other leaves when both hold a grant; an
-  ungranted intruder backs out (Rules).
+  ungranted intruder stands until the other leaves (Rules).
 - **The passage width is estimated from clearance** and can read up to one cell narrow, so a unit
   may narrow one file more than the gap needs.
 - **`narrow: off` keeps the layout**; a unit wider than the span then relies on member avoidance to

@@ -135,8 +135,6 @@ enum GroupReason {
     WindowBlocked,
     BlockerClosed,
     ChokepointMoved,
-    /// Queued inside a span it was never granted: walk back out along the trail.
-    BackOut,
 }
 
 /// One refined window, in world coordinates.
@@ -602,48 +600,6 @@ fn blocker_closed(grid: &NavGrid, route: &NavGroupRoute) -> bool {
         .is_some_and(|n| grid.mark(n) == NodeMark::Block)
 }
 
-/// The `route.trail` index a unit queued inside a span it was never granted backs out to: the
-/// newest walkable trail point outside that span at least `setback` back along the trail from where
-/// the trail enters it, else the oldest trail point outside it. `None` when the route has no such
-/// span, or no trail point lies outside it.
-fn backout_point(
-    grid: &NavGrid,
-    chokepoints: &ludion_nav::Chokepoints,
-    route: &NavGroupRoute,
-    setback: f32,
-) -> Option<usize> {
-    let record = route
-        .chokepoints
-        .iter()
-        .find(|r| r.phase != ChokepointPhase::Ahead && !r.granted)?;
-    let span = grid
-        .node_at(record.id)
-        .and_then(|n| chokepoints.span_at(grid, n))?;
-    let inside = |p: [f32; 3]| {
-        grid.node_at(p)
-            .is_some_and(|n| chokepoints.span_at(grid, n) == Some(span))
-    };
-    let trail = &route.trail;
-    let oldest = trail.iter().position(|&p| !inside(p))?;
-    // Walking back from where the trail enters the span (the anchor when no trail point is in it).
-    let enters = (0..trail.len()).find(|&k| inside(trail[k]));
-    let mut at = enters.unwrap_or(trail.len());
-    let mut back = 0.0;
-    let mut prev = enters.map_or(route.anchor, |k| trail[k]);
-    while at > 0 {
-        at -= 1;
-        back += planar(prev, trail[at]);
-        prev = trail[at];
-        let walkable = grid
-            .node_at(trail[at])
-            .is_some_and(|n| grid.mark(n) != NodeMark::Block);
-        if back >= setback && walkable && !inside(trail[at]) {
-            return Some(at);
-        }
-    }
-    Some(oldest)
-}
-
 /// Whether every span the leg `a` to `b` touches is one `route` already records, so moving its last
 /// waypoint along the leg needs no new record. Sampled every half cell.
 fn leg_spans_recorded(
@@ -745,7 +701,6 @@ fn group_reason(
     coarse: &Coarse,
     route: Option<&NavGroupRoute>,
     goal: [f32; 3],
-    setback: f32,
 ) -> Option<GroupReason> {
     let Some(route) = route else {
         return Some(GroupReason::New);
@@ -761,11 +716,6 @@ fn group_reason(
     // cell, and two such goals count as the same), so a goal reassigned nearby is tried again.
     if route.status == GroupRouteStatus::Unreachable {
         return (grid.cell_of(goal) != grid.cell_of(route.goal)).then_some(GroupReason::GoalMoved);
-    }
-    if route.status == GroupRouteStatus::Queued
-        && backout_point(grid, &coarse.chokepoints, route, setback).is_some()
-    {
-        return Some(GroupReason::BackOut);
     }
     if region_near(grid, &coarse.graph, goal) != region_near(grid, &coarse.graph, route.goal) {
         return Some(GroupReason::GoalMoved);
@@ -1046,13 +996,7 @@ pub fn nav_group_step(world: &mut World, ctx: &SystemCtx) {
         let Some((grid, coarse)) = nav.group_layer(unit.class) else {
             continue;
         };
-        let need = if let Some(reason) = group_reason(
-            grid,
-            coarse,
-            unit.route.as_ref(),
-            goal,
-            unit.group.queue_setback,
-        ) {
+        let need = if let Some(reason) = group_reason(grid, coarse, unit.route.as_ref(), goal) {
             route.goal = goal;
             Some(Need::Plan(reason))
         } else if route.goal != goal
@@ -1138,16 +1082,10 @@ pub fn nav_group_step(world: &mut World, ctx: &SystemCtx) {
             Need::Plan(reason) => {
                 p.planned = true;
                 route.goal_lost = false;
-                // A back-out that waited for budget comes back as a `Retry`, still inside the span.
-                let backout = matches!(reason, GroupReason::BackOut | GroupReason::Retry)
-                    .then(|| {
-                        backout_point(grid, &coarse.chokepoints, route, p.unit.group.queue_setback)
-                    })
-                    .flatten();
-                let (from, jumped_to) = match (reason, backout) {
-                    (GroupReason::New, _) => (route.anchor, None),
-                    (_, Some(k)) => (route.trail[k], Some(k)),
-                    _ => plan_start(grid, route),
+                let (from, jumped_to) = if reason == GroupReason::New {
+                    (route.anchor, None)
+                } else {
+                    plan_start(grid, route)
                 };
                 let plan = plan_group(grid, coarse, from, p.goal, p.unit.need, horizon, &config);
                 route.portals = plan.portals;
@@ -1423,6 +1361,18 @@ pub(crate) fn held(route: &NavGroupRoute, record: &RouteChokepoint, follows: boo
     occupying(route, record, follows) || (record.granted && may_hold(route))
 }
 
+/// A reverser's new direction holds against opposite requests, because the unit is already on the
+/// span and turning that way.
+fn new_way(route: &NavGroupRoute, record: &RouteChokepoint) -> bool {
+    !record.granted
+        && route.chokepoints.iter().any(|old| {
+            old.id == record.id
+                && old.from_end != record.from_end
+                && old.granted
+                && old.phase != ChokepointPhase::Ahead
+        })
+}
+
 /// Whether `unit`'s goal is an entity.
 fn follows(unit: &UnitIn) -> bool {
     unit.group.goal.entity.is_some()
@@ -1568,6 +1518,22 @@ fn goes_first(entries: &[LockEntry], unit: usize, entry: &LockEntry, from_end: u
 /// (side, id bits, from_end, chain key (queued_since, unit), record held, granted, pending index)
 type LockEntry = (u32, [u32; 3], u32, (u64, EntityId), bool, bool, usize);
 
+/// Whether the opposing `entry` stands in the way of a request with `key`; `turned` is whether the
+/// request is for a unit's new direction on a span it is already on.
+fn blocks(entries: &[LockEntry], entry: &LockEntry, key: (u64, EntityId), turned: bool) -> bool {
+    if !turned {
+        // A normal request: held, or an earlier key.
+        entry.4 || entry.3 < key
+    } else if reversing_key(entries, entry.6, entry.2).is_some() {
+        // Both units newly turned, toward opposite ends: key order.
+        entry.3 < key
+    } else {
+        // Otherwise a turned unit yields only to holders, and to one with no grant only if its key
+        // is earlier: with a later key that holder stands for the turned unit.
+        entry.4 && (entry.5 || entry.3 < key)
+    }
+}
+
 /// The chokepoint locks, serial over the routes after planning: stamps each chain at its approach,
 /// grants or queues each unit's request, and sets `narrow_files`. Returns how far each `queued` unit
 /// may still walk. Units of one `side` share a chokepoint one direction at a time; different sides
@@ -1590,7 +1556,7 @@ fn chokepoint_locks(pending: &mut [Pending], now: u64) -> Vec<Option<f32>> {
             let since = records.iter().filter_map(|r| r.queued_since).min();
             let key = (since.unwrap_or(now), p.unit.unit);
             for r in records {
-                let held = held(&p.route, r, follows(&p.unit));
+                let held = held(&p.route, r, follows(&p.unit)) || new_way(&p.route, r);
                 entries.push((
                     p.unit.group.side,
                     bits(r.id),
@@ -1633,7 +1599,8 @@ fn chokepoint_locks(pending: &mut [Pending], now: u64) -> Vec<Option<f32>> {
             for r in records.iter().filter(|r| ungranted(r)) {
                 let span = same(side, bits(r.id));
                 for e in span {
-                    if e.6 != i && e.2 != r.from_end && (e.4 || e.3 < *key) {
+                    if e.6 != i && e.2 != r.from_end && blocks(span, e, *key, new_way(&p.route, r))
+                    {
                         exempted = true;
                         denied |= !goes_first(span, i, e, r.from_end);
                     }
@@ -1649,16 +1616,19 @@ fn chokepoint_locks(pending: &mut [Pending], now: u64) -> Vec<Option<f32>> {
                 }
             }
         }
-        // Two opposite held spans arise only from an edit, or from a chain longer than a
-        // lengthened window: a granted record beats an ungranted one, else the chain with the
-        // later key stands until the other releases (keys can invert, as `apply_window` merges
-        // `queued_since` by id across directions). A unit inside a span it was never granted
-        // backs out along its trail (`BackOut`); with no trail outside the span it stands, which
-        // cannot deadlock: the lock never stops a granted holder for it, and the holder only
-        // passes the stander physically. Two units reversing on one span toward the same end are no
-        // such clash for the one with the earlier key: they go in key order, the first on that
-        // exemption, never on a grant. It keeps going once its own old record releases, as a unit
-        // with an earlier key than one turning its way.
+        // Two opposite held spans arise only from an edit, or from a chain longer than a lengthened
+        // window: a granted record beats an ungranted one, else the chain with the later key stands
+        // until the other releases (keys can invert, as `apply_window` merges `queued_since` by id
+        // across directions). A unit inside a span it was never granted stands, which cannot
+        // deadlock: the lock never stops a granted holder for it, and the holder only passes the
+        // stander physically. Two units reversing on one span toward the same end are no such clash
+        // for the one with the earlier key: they go in key order, the first on that exemption,
+        // never on a grant. It keeps going once its own old record releases, as a unit with an
+        // earlier key than one turning its way. A unit already turned on the span never waits
+        // behind a unit that merely waits with an older key: it yields only to units that hold the
+        // span, and to one holding it without a grant only if that one's key is earlier. Two units
+        // turned toward opposite ends on one span go in key order, and the later one stands until
+        // the first has passed.
         if live {
             let clash = unit_chains[i].iter().any(|(chain, key)| {
                 p.route.chokepoints[chain.clone()]
