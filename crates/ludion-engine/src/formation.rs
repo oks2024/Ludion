@@ -12,9 +12,9 @@
 //! the facing at `turn.rate_deg_s`, in place or wheeling about the inside flank; a unit with a route
 //! turns about its front-centre while moving. Once arrived (and holding no span), the route anchor
 //! moves as far as the frame (onto the front-centre only if it started there); an about-face before
-//! it has marched places frame and anchor on the route, where there is room. The result is [`FormationSlot`]
-//! on each member (`at`, the slot's world point) and [`FormationState`] on the unit, from which
-//! [`formation_slot_world`] and [`formation_gaps`] read.
+//! it has marched places frame and anchor on the route, where there is room. The result is
+//! [`FormationSlot`] on each member (`at`, the slot's world point) and [`FormationState`] on the
+//! unit, from which [`formation_slot_world`] and [`formation_gaps`] read.
 //!
 //! **Scheduling.** A game registers the components with [`register`] and schedules `nav_update` →
 //! `formation_step` → `nav_steer` → its mover. It reads `&Formation`, `&GroupMember`, `&Transform`

@@ -896,7 +896,8 @@ struct UnitIn {
     route: Option<NavGroupRoute>,
     /// Whether enough counted members stand at their slots (or none is counted).
     cohesive: bool,
-    /// Where every member stands, gathered only for an `arrived` route following an entity.
+    /// Where the anchor and every member stand, gathered only for an `arrived` route following an
+    /// entity.
     members_at: Vec<[f32; 3]>,
 }
 
@@ -1535,17 +1536,47 @@ fn chain_at_approach(
         .is_some_and(|r| at_approach(unit, route, r))
 }
 
+/// The lock key of `unit`'s new entry toward `from_end` among one span's `entries`, if `unit` is
+/// reversing toward that end: that entry is ungranted and the unit's old one, the record it turned
+/// back from, is granted the other way. Only reversers are exempt from each other: a carried record
+/// guards its unit's turning members against units entering from outside, but two reversers are both
+/// on the span already, and one must walk.
+fn reversing_key(entries: &[LockEntry], unit: usize, from_end: u32) -> Option<(u64, EntityId)> {
+    let of_unit = || entries.iter().filter(|e| e.6 == unit);
+    of_unit().find(|e| e.2 != from_end && e.5)?;
+    of_unit().find(|e| e.2 == from_end && !e.5).map(|e| e.3)
+}
+
+/// The lock key of `unit`'s `from_end` entry, granted or not, when `unit` also has a granted entry
+/// the other way. Its members still turning on that old record head away along `from_end`, so a unit
+/// with the earlier key already on the span ahead of them crosses with the turn, and standing it for
+/// the record would only stop that traffic.
+fn turning_toward(entries: &[LockEntry], unit: usize, from_end: u32) -> Option<(u64, EntityId)> {
+    let of_unit = || entries.iter().filter(|e| e.6 == unit);
+    of_unit().find(|e| e.2 != from_end && e.5)?;
+    of_unit().find(|e| e.2 == from_end).map(|e| e.3)
+}
+
+/// Whether the opposing `entry` lets `unit`, crossing from `from_end`, go: both units are reversing
+/// toward that end and `unit`'s key is the earlier.
+fn goes_first(entries: &[LockEntry], unit: usize, entry: &LockEntry, from_end: u32) -> bool {
+    reversing_key(entries, unit, from_end)
+        .zip(reversing_key(entries, entry.6, from_end))
+        .is_some_and(|(ours, theirs)| ours < theirs)
+}
+
+/// (side, id bits, from_end, chain key (queued_since, unit), record held, granted, pending index)
+type LockEntry = (u32, [u32; 3], u32, (u64, EntityId), bool, bool, usize);
+
 /// The chokepoint locks, serial over the routes after planning: stamps each chain at its approach,
 /// grants or queues each unit's request, and sets `narrow_files`. Returns how far each `queued` unit
 /// may still walk. Units of one `side` share a chokepoint one direction at a time; different sides
 /// never interact.
 fn chokepoint_locks(pending: &mut [Pending], now: u64) -> Vec<Option<f32>> {
-    // (side, id bits, from_end, chain key (queued_since, unit), record held, granted, pending index)
-    type Entry = (u32, [u32; 3], u32, (u64, EntityId), bool, bool, usize);
     // Per unit, its chains with their key.
     type Chain = (core::ops::Range<usize>, (u64, EntityId));
     let bits = |id: [f32; 3]| id.map(f32::to_bits);
-    let mut entries: Vec<Entry> = Vec::new();
+    let mut entries: Vec<LockEntry> = Vec::new();
     let mut unit_chains: Vec<Vec<Chain>> = Vec::with_capacity(pending.len());
     for (i, p) in pending.iter_mut().enumerate() {
         let mut own = Vec::new();
@@ -1596,16 +1627,23 @@ fn chokepoint_locks(pending: &mut [Pending], now: u64) -> Vec<Option<f32>> {
             .filter(|_| live);
         if let Some((chain, key)) = request {
             let records = &p.route.chokepoints[chain.clone()];
-            let denied = records.iter().filter(|r| ungranted(r)).any(|r| {
-                same(side, bits(r.id))
-                    .iter()
-                    .any(|e| e.6 != i && e.2 != r.from_end && (e.4 || e.3 < *key))
-            });
+            // A request let through only by `goes_first` walks on ungranted, so that no span is
+            // granted both ways.
+            let (mut denied, mut exempted) = (false, false);
+            for r in records.iter().filter(|r| ungranted(r)) {
+                let span = same(side, bits(r.id));
+                for e in span {
+                    if e.6 != i && e.2 != r.from_end && (e.4 || e.3 < *key) {
+                        exempted = true;
+                        denied |= !goes_first(span, i, e, r.from_end);
+                    }
+                }
+            }
             if denied {
                 let first = records.iter().find(|r| ungranted(r));
                 let d = first.map_or(0.0, |r| d_entry(&p.route, r));
                 hold = Some((d - p.unit.group.queue_setback).max(0.0));
-            } else {
+            } else if !exempted {
                 for r in &mut p.route.chokepoints[chain.clone()] {
                     r.granted = true;
                 }
@@ -1617,18 +1655,25 @@ fn chokepoint_locks(pending: &mut [Pending], now: u64) -> Vec<Option<f32>> {
         // `queued_since` by id across directions). A unit inside a span it was never granted
         // backs out along its trail (`BackOut`); with no trail outside the span it stands, which
         // cannot deadlock: the lock never stops a granted holder for it, and the holder only
-        // passes the stander physically.
+        // passes the stander physically. Two units reversing on one span toward the same end are no
+        // such clash for the one with the earlier key: they go in key order, the first on that
+        // exemption, never on a grant. It keeps going once its own old record releases, as a unit
+        // with an earlier key than one turning its way.
         if live {
             let clash = unit_chains[i].iter().any(|(chain, key)| {
                 p.route.chokepoints[chain.clone()]
                     .iter()
                     .filter(|r| held(&p.route, r, follows(&p.unit)))
                     .any(|r| {
-                        same(side, bits(r.id)).iter().any(|e| {
+                        let span = same(side, bits(r.id));
+                        span.iter().any(|e| {
                             e.6 != i
                                 && e.4
                                 && e.2 != r.from_end
                                 && ((e.5 && !r.granted) || (e.5 == r.granted && e.3 < *key))
+                                && !goes_first(span, i, e, r.from_end)
+                                && turning_toward(span, e.6, r.from_end)
+                                    .is_none_or(|theirs| *key >= theirs)
                         })
                     })
             });
@@ -1809,7 +1854,7 @@ fn gather(world: &mut World, nav: &Nav, groups: Vec<(EntityId, NavGroup)>) -> Ve
             members[start..end]
                 .iter()
                 .filter_map(|&(_, m)| world_transform(world, m).map(|t| t.trs.translation))
-                .chain([pose.trs.translation])
+                .chain(route.as_ref().map(|r| r.anchor))
                 .collect()
         } else {
             Vec::new()

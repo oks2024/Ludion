@@ -3337,6 +3337,578 @@ fn a_follower_on_a_span_turns_and_follows_a_hero_walking_back_past_it() {
     );
 }
 
+/// Two followers of one side behind one hero on the south bank, `members` in `layout` each, at
+/// `[front_z, rear_z]` and spawned rear first when `rear_first`; the hero starts 5 m ahead of the
+/// front one. Returns (front, rear, hero).
+fn two_followers_behind_a_hero(
+    stop_distance: f32,
+    rear_first: bool,
+    layout: FormationLayout,
+    members: usize,
+    [front_z, rear_z]: [f32; 2],
+) -> (Engine, EntityId, EntityId, EntityId) {
+    let mut engine = builder()
+        .system("hero_north", hero_north)
+        .system("nav_group_step", nav_group_step)
+        .system("formation_step", formation_step)
+        .system("nav_steer", nav_steer)
+        .system("mover", mover)
+        .build()
+        .expect("boots");
+    engine.load_inline_scene(&scene(&long_bridges())).unwrap();
+    let world = engine.world_mut();
+    let hero = world.spawn();
+    world
+        .insert(
+            hero,
+            Transform {
+                translation: [16.0, 0.0, front_z + 5.0],
+                ..Transform::default()
+            },
+        )
+        .unwrap();
+    let group = serde_json::json!({
+        "goal": { "entity": { "index": hero.index(), "generation": hero.generation() } },
+        "speed": 3.0,
+        "stop_distance": stop_distance,
+    });
+    let mut spawn = |z| {
+        let at = [16.0, 0.0, z];
+        spawn_formed(
+            world,
+            at,
+            formation_of(layout.clone()),
+            group.clone(),
+            members,
+            4.0,
+        )
+        .0
+    };
+    let (front, rear) = if rear_first {
+        let rear = spawn(rear_z);
+        (spawn(front_z), rear)
+    } else {
+        (spawn(front_z), spawn(rear_z))
+    };
+    (engine, front, rear, hero)
+}
+
+/// [`two_followers_behind_a_hero`] with two blocks of 10 in 5 files, at z 9 and z 4.
+fn two_small_followers(
+    stop_distance: f32,
+    rear_first: bool,
+) -> (Engine, EntityId, EntityId, EntityId) {
+    two_followers_behind_a_hero(stop_distance, rear_first, five_files(), 10, [9.0, 4.0])
+}
+
+/// Walks the hero to just past the bridge until both followers have reached it, still holding the
+/// span. Past the deck, short of where the span's record turns `leaving` on its own: each turned
+/// unit's new record is then still ahead of it, so neither can back out.
+fn park_followers(engine: &mut Engine, units: [EntityId; 2], hero: EntityId) {
+    const PARK: f32 = 39.6;
+    let waiting = |engine: &Engine, u: EntityId| {
+        has_route(engine, u) && {
+            let r = route(engine, u);
+            r.status == GroupRouteStatus::Arrived && occupies(&r).is_some()
+        }
+    };
+    let mut ticks = 0;
+    while !units.iter().all(|&u| waiting(engine, u)) {
+        engine.advance_live();
+        let z = position(engine, hero)[2].min(PARK);
+        place_hero(engine, hero, z);
+        ticks += 1;
+        assert!(
+            ticks < 3000,
+            "both followers reach their hero holding the span: {:?}",
+            units.map(|u| route(engine, u))
+        );
+    }
+}
+
+/// One tick with the hero walking back from `z` to the south bank.
+fn walk_hero_back(engine: &mut Engine, hero: EntityId, z: &mut f32) {
+    engine.advance_live();
+    *z = (*z - 2.5 / 60.0).max(6.0);
+    place_hero(engine, hero, *z);
+}
+
+fn west_records(r: &NavGroupRoute) -> Vec<&RouteChokepoint> {
+    r.chokepoints.iter().filter(|c| c.id[0] < 32.0).collect()
+}
+
+/// No two units hold grants of the west span in opposite directions.
+fn assert_no_opposite_grants(tick: usize, routes: &[NavGroupRoute]) {
+    for (k, first) in routes.iter().enumerate() {
+        for second in &routes[k + 1..] {
+            for a in west_records(first) {
+                for b in west_records(second) {
+                    assert!(
+                        !(a.granted && b.granted && a.from_end != b.from_end),
+                        "tick {tick}: opposite grants: {routes:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// No anchor covers more in a tick than its unit walks (3 m/s): none jumps.
+fn assert_walked(tick: usize, was: &[[f32; 3]], routes: &[NavGroupRoute]) {
+    for (&from, r) in was.iter().zip(routes) {
+        let step = planar(from, r.anchor);
+        assert!(
+            step <= 3.0 / 60.0 + 1e-3,
+            "tick {tick}: an anchor jumps {step} m from {from:?}: {r:?}"
+        );
+    }
+}
+
+/// The longest run of ticks any unit kept an ungranted `inside` record of the west span: one it
+/// walked into on the reversers' exemption, or has not been granted.
+#[derive(Default)]
+struct UngrantedInside {
+    runs: Vec<usize>,
+    longest: usize,
+}
+
+impl UngrantedInside {
+    fn tick(&mut self, routes: &[NavGroupRoute]) {
+        self.runs.resize(routes.len(), 0);
+        for (run, r) in self.runs.iter_mut().zip(routes) {
+            let inside = west_records(r)
+                .iter()
+                .any(|c| !c.granted && c.phase == ChokepointPhase::Inside);
+            *run = if inside { *run + 1 } else { 0 };
+            self.longest = self.longest.max(*run);
+        }
+    }
+}
+
+/// A unit standing off the span, with all its members, keeps no entered record it was never granted.
+fn assert_no_stale_records(engine: &mut Engine, units: &[EntityId]) {
+    for &unit in units {
+        let members = members_of(engine, unit);
+        let r = route(engine, unit);
+        if on_west_deck(r.anchor) || members.iter().any(|&m| on_west_deck(position(engine, m))) {
+            continue;
+        }
+        assert!(
+            west_records(&r)
+                .iter()
+                .all(|c| c.granted || c.phase == ChokepointPhase::Ahead),
+            "an ungranted record outlives the span: {r:?}"
+        );
+    }
+}
+
+/// Each follower's new lock key: `(queued_since, unit)`.
+type NewKeys = [(Option<u64>, EntityId); 2];
+
+struct Reversal {
+    /// The unit that walked first, and both units' new keys.
+    winner: Option<(EntityId, NewKeys)>,
+    longest_ungranted_inside: usize,
+}
+
+/// Both followers wait holding the span when their hero walks back past them to the south bank. Each
+/// turns and holds the span both ways, and they arrive back at it within `cap` ticks, never granted
+/// opposite ways and never advancing against each other on the deck.
+fn reverse_on_the_span(
+    engine: &mut Engine,
+    units: [EntityId; 2],
+    hero: EntityId,
+    stop: f32,
+    cap: usize,
+) -> Reversal {
+    park_followers(engine, units, hero);
+    let mut was = units.map(|u| route(engine, u).anchor);
+    let start = was.map(|a| a[2]);
+    let mut z = position(engine, hero)[2];
+    let (mut winner, mut queued_run, mut longest) = (None, 0, 0);
+    let mut ungranted = UngrantedInside::default();
+    let (mut ticks, mut done) = (0, false);
+    while !done && ticks < cap {
+        walk_hero_back(engine, hero, &mut z);
+        let routes = units.map(|u| route(engine, u));
+        let queued = [0, 1].map(|k| routes[k].status == GroupRouteStatus::Queued);
+        queued_run = if queued == [true; 2] {
+            queued_run + 1
+        } else {
+            0
+        };
+        longest = longest.max(queued_run);
+        let records = [0, 1].map(|k| west_records(&routes[k]));
+        let both_ways = [0, 1].map(|k| {
+            records[k].iter().any(|c| c.from_end == 0) && records[k].iter().any(|c| c.from_end == 1)
+        });
+        if winner.is_none() && both_ways == [true; 2] && queued[0] != queued[1] {
+            let keys = [0, 1].map(|k| (records[k][1].queued_since, units[k]));
+            winner = Some((units[usize::from(queued[0])], keys));
+        }
+        assert_no_opposite_grants(ticks, &routes);
+        assert_walked(ticks, &was, &routes);
+        ungranted.tick(&routes);
+        let dz = [0, 1].map(|k| routes[k].anchor[2] - was[k][2]);
+        was = [0, 1].map(|k| routes[k].anchor);
+        assert!(
+            !routes.iter().any(|r| on_west_deck(r.anchor))
+                || dz.iter().any(|d| d.abs() < 1e-4)
+                || (dz[0] > 0.0) == (dz[1] > 0.0),
+            "tick {ticks}: the anchors move against each other ({dz:?}): {routes:?}"
+        );
+        let hero_at = position(engine, hero);
+        done = z <= 6.0
+            && [0, 1].iter().all(|&k| {
+                routes[k].status == GroupRouteStatus::Arrived
+                    && planar(routes[k].anchor, hero_at) < stop + 0.5
+                    && routes[k].anchor[2] < start[k] - 10.0
+            });
+        ticks += 1;
+    }
+    assert!(
+        longest < 120,
+        "stop {stop}: both queued for {longest} ticks"
+    );
+    assert!(
+        done,
+        "stop {stop}: both followers arrive back at their hero within {cap} ticks (both queued for \
+         {longest} on end): {:?}",
+        units.map(|u| route(engine, u))
+    );
+    assert_no_stale_records(engine, &units);
+    Reversal {
+        winner,
+        longest_ungranted_inside: ungranted.longest,
+    }
+}
+
+/// The earlier lock key walks first.
+fn two_followers_reverse_on_a_span(stop: f32, rear_first: bool) {
+    // Measured: 963 to 1165 ticks at `FOLLOW_STOP`, 1604 at 0; the hero alone needs 806.
+    const REVERSAL_CAP: usize = 2400;
+    // Measured: 417 ticks at most.
+    const UNGRANTED_CAP: usize = 630;
+    let (mut engine, front, rear, hero) = two_small_followers(stop, rear_first);
+    let run = reverse_on_the_span(&mut engine, [front, rear], hero, stop, REVERSAL_CAP);
+    assert!(
+        run.longest_ungranted_inside < UNGRANTED_CAP,
+        "stop {stop}: ungranted on the span for {} ticks",
+        run.longest_ungranted_inside
+    );
+    let (walked, keys) = run.winner.expect("one unit queues behind the other");
+    assert_eq!(
+        walked,
+        keys.iter().min().unwrap().1,
+        "stop {stop}: the earlier key walks first: {keys:?}"
+    );
+    // Closing on its hero from `FOLLOW_STOP`, both are stamped on one tick, so the spawn order is
+    // the key; at 0 the front unit is stamped first whatever the order.
+    let expected = if rear_first && stop > 0.0 {
+        rear
+    } else {
+        front
+    };
+    assert_eq!(walked, expected, "stop {stop}: {keys:?}");
+}
+
+/// A third unit of their side, setting off north as the two followers turn back, waits until neither
+/// holds the span southbound.
+#[test]
+fn a_unit_crossing_a_span_two_others_reverse_on_waits_for_both() {
+    // Measured: 2124 ticks, 417 of them at most with a unit ungranted on the span.
+    const CAP: usize = 3200;
+    const UNGRANTED_CAP: usize = 630;
+    let (mut engine, front, rear, hero) = two_small_followers(FOLLOW_STOP, false);
+    park_followers(&mut engine, [front, rear], hero);
+    let (c, _) = crosser(&mut engine, [16.0, 0.0, 2.0], NORTH, five_files(), 10, 0);
+    let units = [front, rear, c];
+    let mut z = position(&engine, hero)[2];
+    let mut ungranted = UngrantedInside::default();
+    let mut was: Vec<[f32; 3]> = [front, rear].map(|u| route(&engine, u).anchor).to_vec();
+    let (mut ticks, mut done, mut crossed) = (0, false, false);
+    while !done && ticks < CAP {
+        walk_hero_back(&mut engine, hero, &mut z);
+        let routes: Vec<NavGroupRoute> = units
+            .iter()
+            .filter(|&&u| has_route(&engine, u))
+            .map(|&u| route(&engine, u))
+            .collect();
+        assert_no_opposite_grants(ticks, &routes);
+        assert_walked(ticks, &was, &routes);
+        was = routes.iter().map(|r| r.anchor).collect();
+        ungranted.tick(&routes);
+        if let [a, b, third] = &routes[..]
+            && let Some(own) = occupies(third)
+        {
+            crossed = true;
+            assert!(
+                [a, b]
+                    .iter()
+                    .all(|r| west_records(r).iter().all(|x| x.from_end == own.from_end)),
+                "tick {ticks}: c enters against a reverser: {routes:?}"
+            );
+        }
+        done = z <= 6.0
+            && routes.len() == 3
+            && routes.iter().all(|r| r.status == GroupRouteStatus::Arrived);
+        ticks += 1;
+    }
+    assert!(crossed, "c crosses the span");
+    assert!(
+        done,
+        "all three arrive within {CAP} ticks: {:?}",
+        units.map(|u| route(&engine, u))
+    );
+    assert!(
+        ungranted.longest < UNGRANTED_CAP,
+        "ungranted on the span for {} ticks",
+        ungranted.longest
+    );
+    assert_no_stale_records(&mut engine, &units);
+}
+
+/// Per tick, each follower's status and its records' `(from_end, granted)`.
+type LockTrace = Vec<[(GroupRouteStatus, Vec<(u32, bool)>); 2]>;
+
+/// The followers reversing on the span, with a side-1 unit crossing it northbound when `enemy`.
+/// Returns their lock trace and the first tick an enemy member is within 3 m of one of theirs.
+fn reversal_beside_an_enemy(enemy: bool) -> (LockTrace, usize) {
+    const CAP: usize = 3000;
+    let (mut engine, front, rear, hero) = two_small_followers(FOLLOW_STOP, false);
+    let units = [front, rear];
+    park_followers(&mut engine, units, hero);
+    let other = enemy.then(|| crosser(&mut engine, [16.0, 0.0, 6.0], NORTH, five_files(), 10, 1));
+    let theirs: Vec<EntityId> = units
+        .iter()
+        .flat_map(|&u| members_of(&mut engine, u))
+        .collect();
+    let start = units.map(|u| route(&engine, u).anchor[2]);
+    let mut z = position(&engine, hero)[2];
+    let mut trace = LockTrace::new();
+    let (mut contact, mut crossed_records, mut done) = (usize::MAX, false, false);
+    while !done && trace.len() < CAP {
+        walk_hero_back(&mut engine, hero, &mut z);
+        let routes = units.map(|u| route(&engine, u));
+        assert_no_opposite_grants(trace.len(), &routes);
+        if let Some((unit, members)) = &other {
+            let near = members.iter().any(|&m| {
+                theirs
+                    .iter()
+                    .any(|&t| planar(position(&engine, m), position(&engine, t)) < 3.0)
+            });
+            if near {
+                contact = contact.min(trace.len());
+            }
+            crossed_records |= contact == usize::MAX
+                && has_route(&engine, *unit)
+                && west(&route(&engine, *unit)).is_some_and(|e| {
+                    e.granted
+                        && routes
+                            .iter()
+                            .all(|r| west_records(r).iter().any(|c| c.from_end != e.from_end))
+                });
+        }
+        trace.push(routes.clone().map(|r| {
+            let records = west_records(&r)
+                .iter()
+                .map(|c| (c.from_end, c.granted))
+                .collect();
+            (r.status, records)
+        }));
+        let hero_at = position(&engine, hero);
+        done = z <= 6.0
+            && [0, 1].iter().all(|&k| {
+                routes[k].status == GroupRouteStatus::Arrived
+                    && planar(routes[k].anchor, hero_at) < FOLLOW_STOP + 0.5
+                    && routes[k].anchor[2] < start[k] - 10.0
+            });
+    }
+    assert!(
+        done,
+        "enemy {enemy}: both followers arrive within {CAP} ticks: {:?}",
+        units.map(|u| route(&engine, u))
+    );
+    if enemy {
+        assert!(
+            crossed_records,
+            "the enemy holds a grant against both followers before they touch (contact {contact})"
+        );
+    }
+    (trace, contact)
+}
+
+#[test]
+fn an_enemy_group_on_the_span_leaves_two_reversers_unchanged() {
+    let (alone, _) = reversal_beside_an_enemy(false);
+    let (beside, contact) = reversal_beside_an_enemy(true);
+    assert!(contact < usize::MAX, "the enemy reaches the followers");
+    let both_ways = beside[..contact].iter().any(|tick| {
+        tick.iter().all(|(_, records)| {
+            records.iter().any(|r| r.0 == 0) && records.iter().any(|r| r.0 == 1)
+        })
+    });
+    assert!(
+        both_ways,
+        "both turn on the span before contact (tick {contact})"
+    );
+    assert_eq!(alone[..contact], beside[..contact]);
+}
+
+/// Two full-width blocks of 100, narrowing to a long column for the bridge.
+#[test]
+fn two_wide_blocks_reversing_on_a_span_do_not_jam() {
+    // Measured: 1530 ticks.
+    const CAP: usize = 2300;
+    let wide = FormationLayout::Block(FormationBlock { files: 10 });
+    // Their 10 ranks start 1 m apart: at the formation's 1.5 m the two do not fit on the bank.
+    let (mut engine, front, rear, hero) =
+        two_followers_behind_a_hero(FOLLOW_STOP, false, wide, 100, [25.0, 13.0]);
+    for (unit, z) in [(front, 25.0), (rear, 13.0)] {
+        for (i, member) in members_of(&mut engine, unit).into_iter().enumerate() {
+            let at = [9.25 + (i % 10) as f32 * 1.5, 0.0, z - 1.0 - (i / 10) as f32];
+            teleport(&mut engine, member, at);
+        }
+    }
+    reverse_on_the_span(&mut engine, [front, rear], hero, FOLLOW_STOP, CAP);
+}
+
+#[test]
+fn two_followers_reversing_on_a_span_both_follow_their_hero_back_front_unit_first() {
+    two_followers_reverse_on_a_span(0.0, false);
+    two_followers_reverse_on_a_span(FOLLOW_STOP, false);
+}
+
+#[test]
+fn two_followers_reversing_on_a_span_both_follow_their_hero_back_rear_unit_first() {
+    two_followers_reverse_on_a_span(0.0, true);
+    two_followers_reverse_on_a_span(FOLLOW_STOP, true);
+}
+
+/// Two units of one side facing each other mid-deck, each edited to hold the span both ways: a
+/// granted `leaving` record the way it turned from and an unentered one the way it now goes, in two
+/// chains with their own keys. Each unit's new key is earlier than the other's old one.
+#[test]
+fn opposite_holders_reversing_on_a_span_never_both_go() {
+    // Measured: 1 072 ticks.
+    const CAP: usize = 1600;
+    let (mut engine, north_bound, south_bound) = opposite_banks(0);
+    let units = [south_bound, north_bound];
+    // (anchor z, `queued_since` of the old record, of the new one)
+    for (unit, (z, old_since, new_since)) in units.into_iter().zip([(34.0, 5, 1), (30.0, 3, 2)]) {
+        for member in members_of(&mut engine, unit) {
+            teleport(&mut engine, member, [16.0, 0.0, z]);
+        }
+        let r = engine
+            .world_mut()
+            .get_mut::<NavGroupRoute>(unit)
+            .unwrap()
+            .unwrap();
+        r.anchor = [16.0, 0.0, z];
+        let mut new = west(r).expect("the route records the west bridge").clone();
+        (new.phase, new.granted, new.queued_since) =
+            (ChokepointPhase::Ahead, false, Some(new_since));
+        // Off the window and walked far: the next record then starts a chain of its own.
+        let old = RouteChokepoint {
+            from_end: 1 - new.from_end,
+            phase: ChokepointPhase::Leaving,
+            granted: true,
+            queued_since: Some(old_since),
+            entry: 0,
+            exit: 0,
+            left_m: 100.0,
+            leave_at: [50.0, 0.0, 0.0],
+            ..new.clone()
+        };
+        r.chokepoints = vec![old, new];
+    }
+    let edited = units.map(|u| west(&route(&engine, u)).unwrap().from_end);
+    let mut was = units.map(|u| route(&engine, u).anchor);
+    let mut tick = 0;
+    let arrived = run_until_arrived(&mut engine, &units, CAP, |engine| {
+        let routes = units.map(|u| route(engine, u));
+        for a in &routes[0].chokepoints {
+            for b in &routes[1].chokepoints {
+                assert!(
+                    !(a.granted && b.granted && a.from_end != b.from_end)
+                        || [a.from_end, b.from_end] == edited,
+                    "tick {tick}: new opposite grants: {routes:?}"
+                );
+            }
+        }
+        assert_walked(tick, &was, &routes);
+        let dz = [0, 1].map(|k| routes[k].anchor[2] - was[k][2]);
+        was = [0, 1].map(|k| routes[k].anchor);
+        assert!(
+            !routes.iter().all(|r| on_west_deck(r.anchor))
+                || dz.iter().any(|d| d.abs() < 1e-4)
+                || (dz[0] > 0.0) == (dz[1] > 0.0),
+            "tick {tick}: the anchors move against each other ({dz:?}): {routes:?}"
+        );
+        tick += 1;
+    });
+    assert!(arrived, "{:?}", units.map(|u| route(&engine, u)));
+}
+
+/// The unit entity stays where it was spawned, here on the deck: an arrived follower is clear of the
+/// span once its anchor and members are.
+#[test]
+fn an_arrived_follower_spawned_on_a_span_releases_it_once_off() {
+    let mut engine = engine_with(&long_bridges());
+    let world = engine.world_mut();
+    let hero = world.spawn();
+    world
+        .insert(
+            hero,
+            Transform {
+                translation: [16.0, 0.0, 49.0],
+                ..Transform::default()
+            },
+        )
+        .unwrap();
+    let group = serde_json::json!({
+        "goal": { "entity": { "index": hero.index(), "generation": hero.generation() } },
+        "speed": 3.0,
+        "stop_distance": 0.0,
+    });
+    let (f, _) = spawn_formed(
+        world,
+        [16.0, 0.0, 32.0],
+        formation_of(five_files()),
+        group,
+        25,
+        4.0,
+    );
+    let mut ticks = 0;
+    while !has_route(&engine, f) || status(&engine, f) != GroupRouteStatus::Arrived {
+        engine.advance_live();
+        ticks += 1;
+        assert!(ticks < 1500, "the follower reaches its hero");
+    }
+    assert!(
+        west(&route(&engine, f)).is_some_and(|c| c.phase == ChokepointPhase::Leaving),
+        "it arrives still holding the span: {:?}",
+        route(&engine, f)
+    );
+    let (other, _) = crosser(&mut engine, NORTH, SOUTH, five_files(), 10, 0);
+    let mut granted = false;
+    for _ in 0..1500 {
+        engine.advance_live();
+        granted =
+            has_route(&engine, other) && west(&route(&engine, other)).is_some_and(|c| c.granted);
+        if granted {
+            break;
+        }
+    }
+    assert!(
+        west(&route(&engine, f)).is_none() && granted,
+        "the follower releases the span: {:?}
+{:?}",
+        route(&engine, f),
+        route(&engine, other)
+    );
+}
+
 /// On the open road, with no span held, a hero stepping back behind its follower is followed as
 /// before: the follower walks back to it.
 #[test]

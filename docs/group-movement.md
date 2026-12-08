@@ -148,6 +148,10 @@ block width the unit is narrowed to, `None` when it keeps its layout.
   holds that span, through the follower, for as long as it stands there.
 - **Reversing inside a span** keeps the queue place; the span stays occupied as `leaving` until the
   unit has walked `keep` past it, and the new direction asks for its own grant.
+- **Two units reversing on one span** (after a goal that walked back past them) go one at a time,
+  earliest `(queued_since, entity)` key first; the first walks without taking a grant, so the span
+  is never granted both ways, and it walks on after its own old-direction record releases. The
+  second shares the span once that record releases.
 - **Deterministic.** Planning and locks are serial in `(planning_since, entity)` order from hashed
   state; the walk runs in parallel chunks written back ascending. The coarse layer is derived, never
   hashed. The result is the same at any thread count and after `engine.restore`.
