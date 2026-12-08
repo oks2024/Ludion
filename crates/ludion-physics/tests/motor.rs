@@ -1402,3 +1402,351 @@ fn the_probe_errors_name_what_is_missing() {
         Err(MotorError::NoPose(poseless))
     );
 }
+
+// --- Heightfield ground --------------------------------------------------------------------------
+
+/// A static heightfield centred on its `pose`, `heights` row-major with rows along `z`.
+fn heightfield(
+    world: &mut World,
+    pose: TestPose,
+    rows: u32,
+    cols: u32,
+    heights: Vec<f32>,
+    scale: [f32; 3],
+) -> EntityId {
+    let entity = world.spawn();
+    world.insert(entity, pose).unwrap();
+    world
+        .insert(
+            entity,
+            Collider {
+                shape: Shape::Heightfield {
+                    rows,
+                    cols,
+                    heights,
+                    scale,
+                },
+                body: Body::new_static(),
+                layer: None,
+                sensor: false,
+            },
+        )
+        .unwrap();
+    entity
+}
+
+/// A heightfield of `points` x `points` 1 m apart, its heights `at(x, z)`.
+fn terrain(world: &mut World, points: u32, at: impl Fn(f32, f32) -> f32) -> EntityId {
+    terrain_at(world, TestPose::default(), 1.0, points, at)
+}
+
+/// [`terrain`] posed at `pose`, its stored heights divided by the vertical scale `scale_y`.
+fn terrain_at(
+    world: &mut World,
+    pose: TestPose,
+    scale_y: f32,
+    points: u32,
+    at: impl Fn(f32, f32) -> f32,
+) -> EntityId {
+    let half = (points - 1) as f32 / 2.0;
+    let heights = (0..points * points)
+        .map(|k| at((k % points) as f32 - half, (k / points) as f32 - half) / scale_y)
+        .collect();
+    let side = (points - 1) as f32;
+    heightfield(world, pose, points, points, heights, [side, scale_y, side])
+}
+
+/// The feet after each of `ticks` ticks.
+fn trail(rig: &mut Rig, ticks: u64) -> Vec<[f32; 3]> {
+    (0..ticks).map(|_| rig.run(1).feet()).collect()
+}
+
+#[test]
+fn a_walk_on_a_flat_heightfield_matches_the_same_walk_on_a_box_floor() {
+    let walk = |ground: fn(&mut World)| {
+        let mut rig = Rig::new(
+            |world| {
+                ground(world);
+                hero(world, [0.13, 0.0, 0.21])
+            },
+            |_| vec![[0.05, -0.05, 0.03]],
+        );
+        let feet = trail(&mut rig, 60);
+        let grounded: Vec<bool> = rig.reports().iter().map(|r| r.grounded).collect();
+        (feet, grounded)
+    };
+    let (on_grid, grid_grounded) = walk(|world| {
+        terrain(world, 61, |_, _| 0.0);
+    });
+    let (on_box, box_grounded) = walk(|world| {
+        floor(world);
+    });
+    assert_eq!(grid_grounded, box_grounded);
+    for (tick, (a, b)) in on_grid.iter().zip(&on_box).enumerate() {
+        assert!(
+            (0..3).all(|i| (a[i] - b[i]).abs() < 1e-4),
+            "tick {tick}: {a:?} vs {b:?}"
+        );
+    }
+}
+
+#[test]
+fn a_gentle_heightfield_slope_walks_like_the_same_box_slope() {
+    let (s, c) = sin_cos(10f32.to_radians());
+    let rise = s / c;
+    let walk = |ground: &dyn Fn(&mut World)| {
+        let mut rig = Rig::new(
+            |world| {
+                ground(world);
+                hero(world, [-3.0, -3.0 * rise + 0.02, 0.1])
+            },
+            |_| vec![[0.05, -0.1, 0.0]],
+        );
+        rig.run(60);
+        let reports = rig.reports();
+        let first = reports.iter().position(|r| r.grounded).expect("lands");
+        assert!(reports[first..].iter().all(|r| r.grounded), "airborne");
+        rig.feet()
+    };
+    let on_grid = walk(&|world| {
+        terrain(world, 11, |x, _| x * rise);
+    });
+    let on_box = walk(&|world| {
+        slope(world, 10.0, 5.0, 0.0);
+    });
+    assert!(
+        (0..3).all(|i| (on_grid[i] - on_box[i]).abs() < 1e-3),
+        "{on_grid:?} vs {on_box:?}"
+    );
+}
+
+/// The bumps of the diagonal walk, at the grid point (`x`, `z`).
+fn bump(x: f32, z: f32) -> f32 {
+    ((x * 3.0 + z * 5.0).rem_euclid(7.0) - 3.0) / 60.0
+}
+
+/// The surface height of the bumpy terrain, on the heightfield's split: each cell's diagonal runs
+/// from `+z` to `+x`.
+fn bump_height(x: f32, z: f32) -> f32 {
+    let (x0, z0) = (x.floor(), z.floor());
+    let (fx, fz) = (x - x0, z - z0);
+    let (h10, h01) = (bump(x0, z0 + 1.0), bump(x0 + 1.0, z0));
+    if fx + fz <= 1.0 {
+        let h00 = bump(x0, z0);
+        h00 + (h01 - h00) * fx + (h10 - h00) * fz
+    } else {
+        let h11 = bump(x0 + 1.0, z0 + 1.0);
+        h11 + (h10 - h11) * (1.0 - fx) + (h01 - h11) * (1.0 - fz)
+    }
+}
+
+#[test]
+fn walking_along_and_across_cell_diagonals_stays_on_the_surface() {
+    for (start, step) in [
+        // Along one diagonal line, then across them, then oblique to both.
+        ([-3.0, 3.0], [0.04, -0.04]),
+        ([-3.0, -3.0], [0.04, 0.04]),
+        ([-3.3, 0.45], [0.05, 0.017]),
+    ] {
+        let mut rig = Rig::new(
+            |world| {
+                terrain(world, 11, bump);
+                let y = bump_height(start[0], start[1]) + SKIN;
+                hero(world, [start[0], y, start[1]])
+            },
+            move |_| vec![[step[0], -0.05, step[1]]],
+        );
+        let feet = trail(&mut rig, 121);
+        assert!(rig.reports().iter().all(|r| r.grounded), "{step:?}");
+        for at in &feet {
+            let above = at[1] - bump_height(at[0], at[2]);
+            assert!((above - SKIN).abs() <= SKIN, "{step:?}: {at:?} is {above}");
+        }
+        assert!(feet[120][0] - start[0] > 4.0, "{step:?}: {:?}", feet[120]);
+    }
+}
+
+#[test]
+fn a_step_on_a_heightfield_is_climbed_under_the_step_height_and_blocks_over_it() {
+    for (top, climbs) in [(0.24, true), (0.26, false)] {
+        let mut rig = Rig::new(
+            |world| {
+                terrain(world, 21, |_, _| 0.0);
+                block(world, 1.5, 6.0, top);
+                hero(world, [0.0, 0.0, 0.0])
+            },
+            run_east,
+        );
+        rig.run(40);
+        let feet = rig.feet();
+        let reports = rig.reports();
+        assert_eq!(reports.iter().any(|r| r.stepped.is_some()), climbs, "{top}");
+        if climbs {
+            assert!(
+                (feet[1] - (top + SKIN)).abs() < 2e-3 && feet[0] > 2.0,
+                "{feet:?}"
+            );
+        } else {
+            assert!(feet[0] < 1.5 - RADIUS + 0.01, "{feet:?}");
+        }
+    }
+}
+
+#[test]
+fn a_wall_at_the_grid_edge_stops_the_walker_and_without_it_the_walker_walks_off() {
+    for walled in [true, false] {
+        let mut rig = Rig::new(
+            |world| {
+                terrain(world, 7, |_, _| 0.0);
+                if walled {
+                    wall(world, [3.25, 1.0, 0.0], [0.25, 1.0, 3.0]);
+                }
+                hero(world, [1.0, 0.0, 0.0])
+            },
+            run_east,
+        );
+        rig.run(60);
+        let feet = rig.feet();
+        let grounded = rig.reports().last().unwrap().grounded;
+        if walled {
+            assert!(grounded && feet[0] < 3.0 - RADIUS + 0.01, "{feet:?}");
+        } else {
+            assert!(!grounded && feet[0] > 3.5 && feet[1] < -0.2, "{feet:?}");
+        }
+    }
+}
+
+#[test]
+fn a_bridge_deck_over_a_heightfield_valley_carries_one_walker_and_roofs_another() {
+    for (start, level) in [([-5.0, SKIN, 0.0], 0.0), ([-1.5, SKIN - 1.5, 0.0], -1.5)] {
+        let mut rig = Rig::new(
+            |world| {
+                // Banks at 0 beyond |x| = 4, a flat floor 1.5 m down within |x| = 2.
+                terrain(world, 13, |x, _| -0.75 * (4.0 - x.abs()).clamp(0.0, 2.0));
+                wall(world, [0.0, -0.05, 0.0], [4.5, 0.05, 1.0]);
+                hero(world, start)
+            },
+            run_east,
+        );
+        let ticks = if level == 0.0 { 160 } else { 45 };
+        let feet = trail(&mut rig, ticks);
+        assert!(rig.reports().iter().all(|r| r.grounded), "{level}");
+        for at in &feet {
+            assert!((at[1] - (level + SKIN)).abs() < 2e-3, "{level}: {at:?}");
+        }
+        assert!(feet.last().unwrap()[0] > -start[0] - 1.0, "{level}");
+    }
+}
+
+#[test]
+fn a_hero_pressed_into_the_ground_beside_a_seam_comes_back_out_and_walks_on() {
+    let flat = |_: f32, _: f32| 0.0;
+    type Height = fn(f32, f32) -> f32;
+    let grounds: [(Height, Height); 2] = [(flat, flat), (bump, bump_height)];
+    // The depenetration moves the feet at most a radius.
+    let cap = RADIUS - SKIN;
+    // 1 cm off the diagonal x + z = 1 of the cell at the origin.
+    let off = 0.01 * std::f32::consts::FRAC_1_SQRT_2;
+    let (x, z) = (0.4 + off, 0.6 + off);
+    for (ground, (at, height)) in grounds.into_iter().enumerate() {
+        for sink in [0.15, 0.5 * cap, 0.9 * cap] {
+            let mut rig = Rig::new(
+                |world| {
+                    terrain(world, 11, at);
+                    hero(world, [x, height(x, z) - sink, z])
+                },
+                |frame| {
+                    if frame < 2 {
+                        vec![[0.0; 3]]
+                    } else {
+                        run_east(frame)
+                    }
+                },
+            );
+            let out = rig.run(2).feet();
+            let case = format!("ground {ground} sink {sink}: {out:?}");
+            assert!(rig.reports()[0].grounded, "{case}");
+            assert!(
+                (out[1] - height(out[0], out[2]) - SKIN).abs() < 2e-3,
+                "{case}"
+            );
+            // The push out is along the face's normal, so on a slope it carries the feet sideways.
+            let rise = |dx: f32, dz: f32| (height(x + dx, z + dz) - height(x, z)) / 1e-3;
+            let (gx, gz) = (rise(1e-3, 0.0), rise(0.0, 1e-3));
+            let push = -(sink + SKIN) / (1.0 + gx * gx + gz * gz);
+            assert!(
+                (out[0] - x - push * gx).abs() < 1e-3 && (out[2] - z - push * gz).abs() < 1e-3,
+                "{case}"
+            );
+            let feet = trail(&mut rig, 30);
+            for at in &feet {
+                let above = at[1] - height(at[0], at[2]);
+                assert!((above - SKIN).abs() <= SKIN, "{case}: {at:?} is {above}");
+            }
+            assert!(feet[29][0] - out[0] > 1.0, "{case}: {:?}", feet[29]);
+        }
+    }
+}
+
+/// `v` turned `degrees` about `+y`.
+fn yaw(v: [f32; 3], degrees: f32) -> [f32; 3] {
+    let (s, c) = sin_cos(degrees.to_radians());
+    [v[0] * c + v[2] * s, v[1], v[2] * c - v[0] * s]
+}
+
+/// The diagonal walk over the bumps on a field built by `ground`, in the field's own frame.
+fn bump_walk(ground: fn(&mut World, TestPose), at: [f32; 3], degrees: f32) -> Vec<[f32; 3]> {
+    let (s, c) = sin_cos(degrees.to_radians() / 2.0);
+    let pose = TestPose {
+        translation: at,
+        rotation: [0.0, s, 0.0, c],
+    };
+    let (x, z) = (-3.3, 0.45);
+    let start = yaw([x, bump_height(x, z) + SKIN, z], degrees);
+    let step = yaw([0.05, -0.05, 0.017], degrees);
+    let mut rig = Rig::new(
+        move |world| {
+            ground(world, pose);
+            hero(world, std::array::from_fn(|i| at[i] + start[i]))
+        },
+        move |_| vec![step],
+    );
+    let feet = trail(&mut rig, 121);
+    assert!(rig.reports().iter().all(|r| r.grounded), "{at:?}");
+    feet.into_iter()
+        .map(|feet| yaw(std::array::from_fn(|i| feet[i] - at[i]), -degrees))
+        .collect()
+}
+
+fn bumps(world: &mut World, pose: TestPose) {
+    terrain_at(world, pose, 1.0, 11, bump);
+}
+
+fn assert_same_trail(got: &[[f32; 3]], want: &[[f32; 3]], tolerance: f32) {
+    for (tick, (a, b)) in got.iter().zip(want).enumerate() {
+        assert!(
+            (0..3).all(|i| (a[i] - b[i]).abs() < tolerance),
+            "tick {tick}: {a:?} vs {b:?}"
+        );
+    }
+}
+
+#[test]
+fn a_translated_and_yawed_heightfield_walks_like_one_at_the_origin() {
+    let identity = bump_walk(bumps, [0.0; 3], 0.0);
+    let posed = bump_walk(bumps, [37.5, -2.0, -11.25], 35.0);
+    assert_same_trail(&posed, &identity, 1e-3);
+}
+
+#[test]
+fn a_vertically_scaled_heightfield_walks_like_the_unscaled_one() {
+    let unscaled = bump_walk(bumps, [0.0; 3], 0.0);
+    let scaled = bump_walk(
+        |world, pose| {
+            terrain_at(world, pose, 2.0, 11, bump);
+        },
+        [0.0; 3],
+        0.0,
+    );
+    assert_same_trail(&scaled, &unscaled, 1e-5);
+}

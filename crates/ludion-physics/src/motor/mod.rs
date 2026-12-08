@@ -3,6 +3,7 @@
 
 mod batch;
 pub(crate) mod capsule_box;
+pub(crate) mod capsule_grid;
 mod carry;
 mod component;
 mod gather;

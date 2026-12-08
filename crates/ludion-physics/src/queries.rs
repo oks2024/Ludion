@@ -14,6 +14,7 @@ use rapier3d::prelude::{
 
 use crate::motor::Gather;
 use crate::motor::capsule_box::{self, LocalHit, QuerySegment};
+use crate::motor::capsule_grid::{self, GridCast};
 use crate::surface_tag::SurfaceId;
 use crate::sweep::SweepFilter;
 use crate::world::{
@@ -539,9 +540,10 @@ impl PhysicsWorld {
     /// [`shape_cast`](PhysicsWorld::shape_cast) past the input checks, with the filter resolved,
     /// `unit_dir` normalized and `query_shape` already built (a motor builds each of its capsules
     /// once per solve). `exact_boxes`, set by the motor's casts and its prop-push casts, answers a
-    /// capsule or ball against a cuboid in closed form ([`capsule_box`]) and casts any other shape
-    /// against only the part of a large cuboid near the sweep ([`target`]); public queries leave
-    /// it off and go through parry.
+    /// capsule or ball against a cuboid ([`capsule_box`]) or a heightfield ([`capsule_grid`],
+    /// unless the sweep is [`GridCast::Wide`]) in closed form and casts any other shape against
+    /// only the part of a large cuboid near the sweep ([`target`]); public queries leave it off
+    /// and go through parry.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn shape_hits(
         &self,
@@ -568,21 +570,37 @@ impl PhysicsWorld {
             if filter.drops(self, entity, collider) {
                 return;
             }
-            let found = match (collider.shape().as_cuboid(), segment) {
-                (Some(cuboid), Some(segment)) => {
-                    let pose = *collider.position();
+            // `None` leaves the pair to parry.
+            let exact = segment.and_then(|segment| {
+                let solid = collider.shape();
+                let pose = *collider.position();
+                let local = || {
                     let (p0, p1) = segment.posed(&pose.inv_mul(&start));
+                    (p0, p1, pose.rotation.inverse() * to_vector(unit_dir))
+                };
+                let hit = if let Some(cuboid) = solid.as_cuboid() {
+                    let (p0, p1, dir) = local();
                     capsule_box::cast(
                         cuboid.half_extents,
                         p0,
                         p1,
                         segment.radius,
-                        pose.rotation.inverse() * to_vector(unit_dir),
+                        dir,
                         max_distance,
                     )
-                    .map(|hit| (pose, hit))
-                }
-                _ => {
+                } else {
+                    let field = solid.as_heightfield()?;
+                    let (p0, p1, dir) = local();
+                    match capsule_grid::cast(field, p0, p1, segment.radius, dir, max_distance) {
+                        GridCast::Hit(hit) => hit,
+                        GridCast::Wide => return None,
+                    }
+                };
+                Some(hit.map(|hit| (pose, hit)))
+            });
+            let found = match exact {
+                Some(found) => found,
+                None => {
                     let target = if exact_boxes {
                         target(collider, &swept)
                     } else {

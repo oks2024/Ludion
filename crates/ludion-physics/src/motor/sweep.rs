@@ -8,6 +8,7 @@ use rapier3d::prelude::{BoundingVolume, SharedShape};
 
 use crate::motor::Gather;
 use crate::motor::capsule_box::{self, LocalContact, QuerySegment};
+use crate::motor::capsule_grid;
 use crate::queries::{QueryHit, check_cast, check_ray};
 use crate::sweep::SweepFilter;
 use crate::world::{
@@ -84,7 +85,9 @@ impl PhysicsWorld {
     /// Every contact of the capsule at `center` within `prediction`, sorted `(dist, entity)`; a
     /// caller that needs a churn-invariant order among equal gaps re-sorts by spawn rank (the
     /// motor's `Solver::contacts` does).
-    /// Composite shapes (a level mesh) report their single deepest contact.
+    /// Composite shapes (a level mesh, a heightfield) report their single deepest contact. A
+    /// capsule or ball is answered in closed form against a cuboid ([`capsule_box`]) and a
+    /// heightfield ([`capsule_grid`]), and by parry against the rest.
     pub(crate) fn capsule_contacts(
         &self,
         shape: &dyn ParryShape,
@@ -106,10 +109,15 @@ impl PhysicsWorld {
             }
             let pose = *collider.position();
             let pos12 = pose.inv_mul(&at);
-            let local = match (collider.shape().as_cuboid(), segment) {
-                (Some(cuboid), Some(segment)) => {
+            let solid = collider.shape();
+            let local = match (solid.as_cuboid(), solid.as_heightfield(), segment) {
+                (Some(cuboid), _, Some(segment)) => {
                     let (p0, p1) = segment.posed(&pos12);
                     capsule_box::contact(cuboid.half_extents, p0, p1, segment.radius, prediction)
+                }
+                (_, Some(field), Some(segment)) => {
+                    let (p0, p1) = segment.posed(&pos12);
+                    capsule_grid::contact(field, p0, p1, segment.radius, prediction)
                 }
                 _ => pipeline
                     .dispatcher

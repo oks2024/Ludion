@@ -1,6 +1,6 @@
 # Plan: Terrain — one height grid for drawing, collision, navigation and surface tags
 
-> Status: **planned (2026-12-06); T0 measured 2026-12-07 (T2b triggered, T2c not needed); T1 built 2026-12-07 (crate, bake, cache, `ludion terrain check`); T2a built (the `Terrain` component); the rest not built.** Design settled with the owner on 2026-12-06.
+> Status: **planned (2026-12-06); T0 measured 2026-12-07 (T2b triggered, T2c not needed); T1 built 2026-12-07 (crate, bake, cache, `ludion terrain check`); T2a built (the `Terrain` component); T2b built (exact motor maths on the height grid); the rest not built.** Design settled with the owner on 2026-12-06.
 > Driven by an external game's request 0004. Sibling plans: `Plan/scatter.md` (grass, trees, rocks on
 > the ground) and `Plan/water.md` (the water surface). Current-code facts were read from the tree on
 > that date; re-grep the file pointers before editing.
@@ -168,6 +168,16 @@ Each returns when its trigger fires.
 - **T2b triggered:** the motor delta (+16.6 ms median) crosses the +0.5 ms threshold; the motor sends every capsule through parry's general height-grid path while the flat arm takes the exact capsule-on-box path.
 - **T2c not needed:** a full nav build of 364 ms is under the 2 s threshold.
 - **T2 requirement:** the parry grid is derived from the document at load and must not be a hashed component (hashing a 1M-height inline collider costs 72 ms); the world hash covers the terrain document's content hash instead.
+
+**T2b built (2026-12-08, RTX 3090 box, 5950X, release, same thread counts as T0).** (measured beside a foreign test run; noisy) The motor answers a capsule or ball against heightfield triangles in closed form (`motor/capsule_grid.rs`); casts over 256 cells fall back to parry.
+
+| metric | terrain | flat | delta |
+|---|---|---|---|
+| motor system median, 2,000 motors, 8 threads | 8.8 ms | 7.1 ms | +1.7 ms |
+| motor system median, 1 thread | 21.4 ms | 12.9 ms | +8.4 ms |
+| whole tick median, 8 threads | 12.0 ms | 9.5 ms | +2.5 ms |
+
+The 8-thread motor delta fell from T0's +16.6 ms to +1.68 ms. That residual remains over the +0.5 ms trigger. It is accepted for now and must be profiled before the external game's crowd budget is set: the motor's overlap queries (`overlap_hits`, fit and resize) still take parry's heightfield path, and the closed-form per-triangle cost on 1 m cells is the other candidate.
 
 **T1 built (2026-12-07).** `crates/ludion-terrain` (`kind: terrain`: parse, canonical write, schema, validation `L1774`–`L1778`; the eight height ops and the mask vocabulary; a deterministic, thread-count-invariant bake into `HeightGrid`; a content-keyed disk cache under `.ludion/terrain` with `BAKE_VERSION`). The cross-arch canary (`baked_heights_hash_is_the_cross_arch_canary`) is pinned on Windows; its macOS run on the M4 is owed. A 1025 x 1025 bake has a median of 56 ms at 8 threads on the RTX 3090 box. `ludion terrain check` bakes, reports the height range and cache hit or miss; `check-scene` routes the kind to parse plus file check. Topics `ludion docs terrain-format`, `ludion devdocs ludion-terrain`; example `examples/terrain/valley.terrain.yaml`.
 

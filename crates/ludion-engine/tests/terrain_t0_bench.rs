@@ -2,9 +2,9 @@
 //! costs against a flat box floor of the same extent, at the same thread count.
 //!
 //! - **motor:** 2,000 `CharacterMotor`s walking through one `move_characters` call per tick. The
-//!   flat arm takes the closed-form capsule-vs-box path; the terrain arm takes the parry path
-//!   (`docs/motor.md` "Capsule against box is exact"), so the terrain - flat delta is exactly what
-//!   the T2b threshold (+0.5 ms median) measures.
+//!   flat arm takes the closed-form capsule-vs-box path, the terrain arm the closed-form
+//!   capsule-vs-heightfield path (`docs/motor.md` "Capsule against box and heightfield is exact"),
+//!   so the terrain - flat delta is what is left over the T2b threshold (+0.5 ms median).
 //! - **nav:** cold first build, full rebuild and region rebuild of the 1 m, 1024 x 1024 column grid,
 //!   against the T2c threshold (full build over 2 s).
 //! - **queries:** per-call cost of a vertical `ray_cast`, an oblique (pick-like) `ray_cast` and

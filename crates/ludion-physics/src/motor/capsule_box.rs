@@ -8,16 +8,16 @@ use rapier3d::parry::shape::Shape as ParryShape;
 use rapier3d::prelude::{Pose, Vector};
 
 /// The closest-point gap under which the segment counts as touching the box.
-const SEPARATED: f32 = 1e-6;
+pub(crate) const SEPARATED: f32 = 1e-6;
 
 /// How close to the radius a cast's final gap must come to stop iterating.
-const CAST_TOLERANCE: f32 = 1e-6;
+pub(crate) const CAST_TOLERANCE: f32 = 1e-6;
 
 /// The gap a cast still accepts as a hit when it stops short of [`CAST_TOLERANCE`]: f32 positions
 /// far from the box's centre cannot resolve a finer one.
-const CAST_ACCEPT: f32 = 1e-4;
+pub(crate) const CAST_ACCEPT: f32 = 1e-4;
 
-const CAST_ITERATIONS: usize = 32;
+pub(crate) const CAST_ITERATIONS: usize = 32;
 
 /// How much shallower than the best face an edge axis must be to win the overlap test, so a face
 /// keeps an exact normal when an edge ties it within rounding; per metre of the box's largest
