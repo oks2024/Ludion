@@ -9,9 +9,12 @@
 //! [`NavGroupRoute`]'s `narrow_files`) lays any layout out as a block of that many files, and its
 //! release reforms the unit's own layout. Otherwise joiners take an expired gap, a vacant slot or a
 //! new slot behind the rear; the gap cascade steps one rank per tick; and the frame turns toward
-//! the facing at `turn.rate_deg_s`, in place or wheeling about the inside flank. The result is
-//! [`FormationSlot`] on each member (`at`, the slot's world point) and [`FormationState`] on the
-//! unit, from which [`formation_slot_world`] and [`formation_gaps`] read.
+//! the facing at `turn.rate_deg_s`, in place or wheeling about the inside flank; a unit with a route
+//! turns about its front-centre while moving. Once arrived (and holding no span), the route anchor
+//! moves as far as the frame (onto the front-centre only if it started there); an about-face before
+//! it has marched places frame and anchor on the route, where there is room. The result is [`FormationSlot`]
+//! on each member (`at`, the slot's world point) and [`FormationState`] on the unit, from which
+//! [`formation_slot_world`] and [`formation_gaps`] read.
 //!
 //! **Scheduling.** A game registers the components with [`register`] and schedules `nav_update` →
 //! `formation_step` → `nav_steer` → its mover. It reads `&Formation`, `&GroupMember`, `&Transform`
@@ -34,11 +37,13 @@ use ludion_ecs::{Registry, SystemCtx, World};
 use ludion_slots::{AssignScratch, SlotState, SlotTable};
 
 use crate::components::{
-    Formation, FormationBlock, FormationLayout, FormationSlot, FormationSlotRecord, FormationState,
-    NavAgent, NavGroupRoute, SlotStatus, TurnMode, register_formation_components,
+    ChokepointPhase, Formation, FormationBlock, FormationLayout, FormationSlot,
+    FormationSlotRecord, FormationState, GroupRouteStatus, NavAgent, NavGroup, NavGroupRoute,
+    SlotStatus, TurnMode, register_formation_components,
 };
 use crate::diagnostics::{offender_key, report};
 use crate::hierarchy::world_transform;
+use crate::nav_group::{StartLeg, start_leg};
 
 /// Units per `par_map_chunks` chunk: a unit is up to 256 members, so one is already a fair job.
 const FORMATION_CHUNK: usize = 1;
@@ -109,12 +114,32 @@ fn member_id(key: u64) -> EntityId {
     EntityId::new((key >> 32) as u32, key as u32)
 }
 
+/// What a unit's [`NavGroupRoute`] asks of its slot frame.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RouteFrame {
+    /// No route: the frame follows the unit entity.
+    None,
+    /// Following, not yet marched past its first step and on no span: an about-face puts the frame
+    /// on the route and the anchor under it, where there is room.
+    Starting,
+    /// The route anchor leads the frame's front-centre.
+    Moving,
+    /// The anchor stands, and moves only by what a turn moves the frame.
+    Arrived,
+    /// Arrived holding a span: the frame turns but the anchor stays, so it keeps its place in the
+    /// chokepoint and the frame stays offset from it.
+    Holding,
+}
+
 /// One unit's tick, gathered by the serial pre-pass.
 struct Job {
     unit: EntityId,
     formation: Formation,
     state: FormationState,
     anchor: [f32; 3],
+    route: RouteFrame,
+    /// Set only while `route` is `Starting`.
+    leg: Option<StartLeg>,
     /// The route's narrowing override in files (`NavGroupRoute::narrow_files`); `None` without a
     /// route, which keeps `FormationState::width` as it is.
     narrow: Option<Option<u32>>,
@@ -306,6 +331,13 @@ fn plan_jobs(world: &mut World, ctx: &SystemCtx) -> Vec<Job> {
             (r.anchor, r.heading_deg)
         });
         let narrow = route.map(|r| r.narrow_files);
+        let leg = route
+            .filter(|r| route_frame(r, formation.spacing) == RouteFrame::Starting)
+            .and_then(|r| {
+                let group = world.get::<NavGroup>(unit).ok().flatten();
+                start_leg(r, group.map_or(0.0, |g| g.queue_setback))
+            });
+        let route = route.map_or(RouteFrame::None, |r| route_frame(r, formation.spacing));
         jobs.push(Job {
             unit,
             facing,
@@ -314,6 +346,8 @@ fn plan_jobs(world: &mut World, ctx: &SystemCtx) -> Vec<Job> {
             formation,
             state,
             anchor,
+            route,
+            leg,
             narrow,
             members: placed,
             now,
@@ -330,6 +364,40 @@ fn plan_jobs(world: &mut World, ctx: &SystemCtx) -> Vec<Job> {
         );
     }
     jobs
+}
+
+/// `formation_step` and `nav_group_step` both classify the same stored route, so they agree.
+pub(crate) fn route_frame(r: &NavGroupRoute, spacing: [f32; 2]) -> RouteFrame {
+    if r.status == GroupRouteStatus::Arrived {
+        let holds = r
+            .chokepoints
+            .iter()
+            .any(|c| c.phase != ChokepointPhase::Ahead || c.granted);
+        return if holds {
+            RouteFrame::Holding
+        } else {
+            RouteFrame::Arrived
+        };
+    }
+    // The first leg may already have put one point in the trail, with the anchor a step past it.
+    let at_start = match r.trail.as_slice() {
+        [] => true,
+        [from] => {
+            let (dx, dz) = (r.anchor[0] - from[0], r.anchor[2] - from[2]);
+            dx * dx + dz * dz <= spacing[0] * spacing[0] + spacing[1] * spacing[1]
+        }
+        _ => false,
+    };
+    // On a span the anchor stays put: moving it would move the unit's place in the chokepoint.
+    let on_span = r
+        .chokepoints
+        .iter()
+        .any(|c| c.phase != ChokepointPhase::Ahead);
+    if r.status == GroupRouteStatus::Following && at_start && !on_span {
+        RouteFrame::Starting
+    } else {
+        RouteFrame::Moving
+    }
 }
 
 /// `deg` wrapped to `(−180, 180]`.
@@ -441,6 +509,7 @@ fn step_unit(job: &Job, scratch: &mut AssignScratch) -> UnitOutcome {
             heading: state.heading_deg,
         }
     };
+    let carried = frame.origin;
     state.anchor = job.anchor;
     if let Some(narrow) = job.narrow {
         state.width = narrow;
@@ -478,6 +547,8 @@ fn step_unit(job: &Job, scratch: &mut AssignScratch) -> UnitOutcome {
         return unplaced(job, state, frame);
     };
     let mut unassigned: Vec<u64> = Vec::new();
+    // Whether an about-face put the frame on the route, to take the anchor with it.
+    let mut on_route = false;
     if trigger {
         let old = frame;
         let gaps: Vec<(u64, [f32; 3])> = table
@@ -494,6 +565,17 @@ fn step_unit(job: &Job, scratch: &mut AssignScratch) -> UnitOutcome {
             {
                 let held = old.to_world(centroid(table.offsets()));
                 frame.pin(centroid(fresh.offsets()), held);
+            }
+            // The pinned point may lie in a wall or on a span, so the frame stands on the route
+            // instead. A stretch too short for it keeps the pin: the re-solved block must stand
+            // where the old one stood.
+            if job.route == RouteFrame::Starting
+                && let Some(at) = job
+                    .leg
+                    .and_then(|leg| leg.nearest(job.anchor, frame.origin))
+            {
+                frame.origin = at;
+                on_route = true;
             }
         }
         let phantoms: Vec<(u64, [f32; 2])> = gaps
@@ -528,13 +610,18 @@ fn step_unit(job: &Job, scratch: &mut AssignScratch) -> UnitOutcome {
     if !about_face && !first {
         let delta = wrap(job.facing - frame.heading).clamp(-job.turn_step, job.turn_step);
         if delta != 0.0 {
-            let pivot = match f.turn.mode {
-                TurnMode::InPlace => centroid(table.offsets()),
-                TurnMode::Wheel => wheel_pivot(table.offsets(), delta),
-            };
-            let at = frame.to_world(pivot);
-            frame.heading += delta;
-            frame.pin(pivot, at);
+            // A moving route frame turns about its front-centre, which stays on the anchor.
+            if matches!(job.route, RouteFrame::Starting | RouteFrame::Moving) {
+                frame.heading += delta;
+            } else {
+                let pivot = match f.turn.mode {
+                    TurnMode::InPlace => centroid(table.offsets()),
+                    TurnMode::Wheel => wheel_pivot(table.offsets(), delta),
+                };
+                let at = frame.to_world(pivot);
+                frame.heading += delta;
+                frame.pin(pivot, at);
+            }
         }
         if wrap(job.facing - frame.heading).abs() <= SNAP_DEG {
             frame.heading = job.facing;
@@ -542,6 +629,23 @@ fn step_unit(job: &Job, scratch: &mut AssignScratch) -> UnitOutcome {
     }
     state.origin = frame.origin;
     state.heading_deg = frame.heading;
+    // `nav_group_step` copies `state.anchor` to the route next tick, so the frame must not shift by
+    // that move.
+    match job.route {
+        RouteFrame::Starting if on_route => state.anchor = frame.origin,
+        // The anchor moves by what this tick's turn or re-solve moved the frame, keeping any offset
+        // between them.
+        RouteFrame::Arrived => {
+            for (a, (to, from)) in state
+                .anchor
+                .iter_mut()
+                .zip(frame.origin.iter().zip(carried))
+            {
+                *a += to - from;
+            }
+        }
+        _ => {}
+    }
 
     let mut held: Vec<(u64, u32)> = Vec::with_capacity(job.members.len());
     state.slots = table

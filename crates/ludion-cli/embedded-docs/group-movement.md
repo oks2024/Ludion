@@ -51,10 +51,10 @@ arrive.
 
 | Field | Default | Range / meaning |
 | --- | --- | --- |
-| `goal` | required | exactly one of `at: [x, y, z]` or `entity: <id>` |
+| `goal` | required | exactly one of `at: [x, y, z]` or `entity: <id>`; an `entity` that is itself a routed unit is followed at its route anchor |
 | `speed` | `3.5` | `> 0`; the anchor's metres per second |
 | `stop_distance` | `0` | `>= 0`; metres short of a followed entity the unit stops; suspended while the unit, following an entity, holds a granted span it is in or leaving |
-| `facing_deg` | none | the facing turned to on arrival; none keeps the route's heading |
+| `facing_deg` | none | the facing turned to on arrival; none keeps the route's heading. The turn moves `anchor` as far as the frame's front-centre (onto it only if it started there), unless the unit arrived holding a span. An about-face before the unit has marched places the frame and `anchor` on the route if there is room short of the next waypoint and any span (see formations); else `anchor` stays |
 | `narrow` | `auto` | `auto` narrows before a chokepoint; `off` keeps the layout |
 | `narrow_margin` | `0.8` | `>= 0`; metres kept clear at each side in a narrow span |
 | `cohesion` | `0.8` | `0..=1`; share of counted members in place before the anchor advances |
@@ -73,7 +73,7 @@ restored world resumes the route.
 | `following` | the anchor walks `waypoints[index]` |
 | `queued` | waiting `queue_setback` before a chokepoint a unit of its side holds the other way |
 | `at_blocker` | stopped before an `interact` blocker; `blocker` names it |
-| `arrived` | at the goal (`stop_distance` short of a followed entity) |
+| `arrived` | at the goal (`stop_distance` short of a followed entity); the arrival turn moves `anchor` with the frame, except while holding a span (see `facing_deg`) |
 | `unreachable` | no route; stands until the goal changes cell (`L4402`, or `L4403` with `goal_lost`) |
 
 `trail` holds the passed waypoints behind the anchor, oldest first, trimmed to the slot depth plus

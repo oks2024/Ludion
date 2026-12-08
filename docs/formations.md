@@ -57,7 +57,7 @@ reference, so the example spawns the unit and its members in Rust.
 | `layout` | required | `block: { files }` (`files >= 1`), `wedge: {}`, or `custom: { offsets }` (1 to 256 `[x, z]`) |
 | `spacing` | `[1.2, 1.4]` | metres between files, between ranks; each `> 0` |
 | `facing_deg` | `0` | the unit's facing about +y; `0` faces +z, `90` faces +x |
-| `turn.mode` | `in_place` | `in_place` turns about the slots' centroid; `wheel` about the inside front flank |
+| `turn.mode` | `in_place` | `in_place` turns about the slots' centroid; `wheel` about the inside front flank; a marching routed unit uses neither (see Turning) |
 | `turn.rate_deg_s` | `45` | the slot frame's turn rate, `> 0` |
 | `turn.about_face_deg` | `135` | a facing change above this re-solves the slots instead of turning, `> 0` |
 | `fill.hold_s` | `4.0` | seconds a gap stays open before the file behind steps up, `>= 0` |
@@ -112,7 +112,14 @@ holding a value the engine never writes is `L1772`.
   one.
 - **Turning.** A facing change up to `about_face_deg` turns the frame toward `facing_deg` at
   `rate_deg_s` (in place about the centroid, or wheeling about the front flank on the turn's inside,
-  which stands still); members keep their slots and walk with them.
+  which stands still); members keep their slots and walk with them. A unit with a route turns about
+  its front-centre (the route anchor) while marching, in either mode; once `arrived` it turns per
+  `turn.mode`, and the turn moves the route anchor as far as the frame's front-centre (so the two
+  coincide only if they did before), unless it arrived holding a chokepoint span, where the anchor
+  stays. On an about-face before the unit has marched (`following`, on no span), the frame is placed
+  on its route, and the anchor with it, if its place is short of the next waypoint, a granted span's
+  entry and `queue_setback` before any other; else the block stays centred where it stood and the
+  anchor does not move.
 - **Marching.** The frame follows the anchor's motion; members steer to their moving slots.
 - **Gaps hold, then close from the rear.** A member that leaves the group opens a gap held
   `fill.hold_s` seconds (or while `fill.paused`). Once it expires, the member behind it in its file

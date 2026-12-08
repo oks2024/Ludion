@@ -68,7 +68,7 @@
 //! function of the start-of-tick route, written back ascending. The coarse layer is derived and never hashed: a
 //! restored world rebuilds it and resumes the stored route, whose portals are world points.
 
-use ludion_ai::GroupMember;
+use ludion_ai::{Group, GroupMember};
 use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
 use ludion_core::ids::EntityId;
@@ -85,6 +85,7 @@ use crate::components::{
     NavGoal, NavGroup, NavGroupRoute, RouteChokepoint, SlotStatus,
 };
 use crate::diagnostics::{offender_key, report, report_full};
+use crate::formation::{RouteFrame, route_frame};
 use crate::hierarchy::world_transform;
 use crate::nav::{Coarse, Nav, NavConfig, group_class};
 
@@ -1284,6 +1285,62 @@ fn d_entry(route: &NavGroupRoute, record: &RouteChokepoint) -> f32 {
     along_to(route, record.entry as usize, record.enter_at).max(0.0)
 }
 
+/// How far short of a span's entry a [`StartLeg`] ends, so `pass_chokepoints` keeps the record
+/// `ahead`.
+const ENTRY_MARGIN: f32 = 0.05;
+
+/// Where a frame about-facing at the start of its route may stand: on the leg from the anchor to its
+/// next waypoint (walkable, as part of the planned window), short of any span ahead: of its entry
+/// when the span is granted, of its queue setback otherwise.
+#[derive(Clone, Copy)]
+pub(crate) struct StartLeg {
+    dir: [f32; 2],
+    to_y: f32,
+    len: f32,
+    limit: f32,
+}
+
+impl StartLeg {
+    /// The point of the stretch nearest `p`, planar, its height interpolated along the leg; `None`
+    /// when `p` lies past the stretch's end.
+    pub(crate) fn nearest(self, anchor: [f32; 3], p: [f32; 3]) -> Option<[f32; 3]> {
+        let along = (p[0] - anchor[0]) * self.dir[0] + (p[2] - anchor[2]) * self.dir[1];
+        let t = along.max(0.0);
+        (along <= self.limit).then(|| {
+            [
+                anchor[0] + self.dir[0] * t,
+                anchor[1] + (self.to_y - anchor[1]) * (t / self.len),
+                anchor[2] + self.dir[1] * t,
+            ]
+        })
+    }
+}
+
+/// `route`'s [`StartLeg`] under its group's `queue_setback`; `None` when it has no stretch to stand
+/// on.
+pub(crate) fn start_leg(route: &NavGroupRoute, setback: f32) -> Option<StartLeg> {
+    let to = *route.waypoints.get(route.index as usize)?;
+    let len = planar(route.anchor, to);
+    let limit = route
+        .chokepoints
+        .iter()
+        .filter(|r| r.phase == ChokepointPhase::Ahead)
+        .map(|r| {
+            let short = if r.granted { 0.0 } else { setback };
+            d_entry(route, r) - short.max(ENTRY_MARGIN)
+        })
+        .fold(len, f32::min);
+    (limit > 0.0).then(|| StartLeg {
+        dir: [
+            (to[0] - route.anchor[0]) / len,
+            (to[2] - route.anchor[2]) / len,
+        ],
+        to_y: to[1],
+        len,
+        limit,
+    })
+}
+
 /// Whether `record` is at its approach: still ahead, within `queue_setback` plus one rank spacing
 /// of the entry, on a walking route.
 fn at_approach(unit: &UnitIn, route: &NavGroupRoute, record: &RouteChokepoint) -> bool {
@@ -1633,7 +1690,11 @@ fn gather(world: &mut World, nav: &Nav, groups: Vec<(EntityId, NavGroup)>) -> Ve
     for (unit, group) in groups {
         let goal = match (group.goal.at, group.goal.entity) {
             (Some(at), _) => Some(at),
-            (None, Some(entity)) => world_transform(world, entity).map(|t| t.trs.translation),
+            // A routed unit stands at its route anchor, not at its `Transform`.
+            (None, Some(entity)) => match world.get::<NavGroupRoute>(entity).ok().flatten() {
+                Some(r) => Some(r.anchor),
+                None => world_transform(world, entity).map(|t| t.trs.translation),
+            },
             (None, None) => None,
         };
         let Some(pose) = world_transform(world, unit) else {
@@ -1670,7 +1731,25 @@ fn gather(world: &mut World, nav: &Nav, groups: Vec<(EntityId, NavGroup)>) -> Ve
         let reach = sqrt(spacing[0] * spacing[0] + spacing[1] * spacing[1]);
         let start = members.partition_point(|&(u, _)| u < unit);
         let end = members.partition_point(|&(u, _)| u <= unit);
-        let route = world.get::<NavGroupRoute>(unit).ok().flatten().cloned();
+        let mut route = world.get::<NavGroupRoute>(unit).ok().flatten().cloned();
+        // `formation_step` records in `FormationState::anchor` where the anchor belongs: the one
+        // it read, bit for bit, unless a turn or about-face moved the frame and the anchor with it.
+        // So the frame overwrites an outside write to an arrived or starting route's anchor.
+        // It writes only a unit with a `Formation` and a `Group`; any other state is stale.
+        // (`FormationStepRan` would not do: it is not snapshotted, so a restored world would skip a
+        // sync.) A wrapper running `formation_step` less often than `nav_group_step` is not covered.
+        if let Some(r) = route.as_mut()
+            && let Some(s) = state
+            && s.layout.is_some()
+            && formation.is_some()
+            && world.has::<Group>(unit)
+            && matches!(
+                route_frame(r, spacing),
+                RouteFrame::Starting | RouteFrame::Arrived
+            )
+        {
+            r.anchor = s.anchor;
+        }
         let parked_follower = group.goal.entity.is_some()
             && route
                 .as_ref()
