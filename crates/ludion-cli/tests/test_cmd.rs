@@ -27,6 +27,25 @@ fn run_ludion(args: &[&str]) -> Output {
         .expect("failed to run the ludion binary")
 }
 
+/// A child failure report: the exit status (code, or the signal/NTSTATUS a crash leaves) and the
+/// tail of each stream, so a failure with an empty stderr is still diagnosable.
+fn child_failure(what: &str, out: &Output) -> String {
+    fn tail(bytes: &[u8]) -> String {
+        let text = String::from_utf8_lossy(bytes);
+        let lines: Vec<&str> = text.lines().collect();
+        if lines.is_empty() {
+            return "(empty)".to_owned();
+        }
+        lines[lines.len().saturating_sub(40)..].join("\n")
+    }
+    format!(
+        "{what}: {:?}\n--- stdout (last 40 lines) ---\n{}\n--- stderr (last 40 lines) ---\n{}",
+        out.status,
+        tail(&out.stdout),
+        tail(&out.stderr)
+    )
+}
+
 fn is_no_adapter(output: &Output) -> bool {
     ludion_core::require_gpu::skip_no_adapter(
         String::from_utf8_lossy(&output.stderr).contains("error[L2003]"),
@@ -112,7 +131,7 @@ fn needs_gpu_bless_then_test_passes_the_whole_gallery_at_exactly_one() {
             );
             return;
         }
-        panic!("bless failed: {}", String::from_utf8_lossy(&bless.stderr));
+        panic!("{}", child_failure("bless failed", &bless));
     }
     let bless_stdout = String::from_utf8_lossy(&bless.stdout);
     assert!(
@@ -123,8 +142,8 @@ fn needs_gpu_bless_then_test_passes_the_whole_gallery_at_exactly_one() {
     let test = run_ludion(&["test", "--dir", dir_str]);
     assert!(
         test.status.success(),
-        "test run failed after blessing: {}",
-        String::from_utf8_lossy(&test.stderr)
+        "{}",
+        child_failure("test run failed after blessing", &test)
     );
     let stdout = String::from_utf8_lossy(&test.stdout);
     assert!(stdout.contains("PASS"), "stdout was: {stdout}");
@@ -144,9 +163,12 @@ fn needs_gpu_filter_narrows_the_suite() {
     let dir_str = dir.to_str().unwrap();
 
     let bless = run_ludion(&["test", "--dir", dir_str, "--bless"]);
-    if !bless.status.success() && is_no_adapter(&bless) {
-        eprintln!("SKIPPED filter_narrows_the_suite: no GPU adapter");
-        return;
+    if !bless.status.success() {
+        if is_no_adapter(&bless) {
+            eprintln!("SKIPPED filter_narrows_the_suite: no GPU adapter");
+            return;
+        }
+        panic!("{}", child_failure("bless failed", &bless));
     }
 
     let output = run_ludion(&["test", "--dir", dir_str, "--filter", "sprites"]);
@@ -266,7 +288,7 @@ fn needs_gpu_model_document_participates_in_discovery_bless_and_pass() {
             );
             return;
         }
-        panic!("bless failed: {}", String::from_utf8_lossy(&bless.stderr));
+        panic!("{}", child_failure("bless failed", &bless));
     }
     let bless_stdout = String::from_utf8_lossy(&bless.stdout);
     assert!(
@@ -284,8 +306,8 @@ fn needs_gpu_model_document_participates_in_discovery_bless_and_pass() {
     let test = run_ludion(&["test", "--dir", dir_str]);
     assert!(
         test.status.success(),
-        "test run failed after blessing: {}",
-        String::from_utf8_lossy(&test.stderr)
+        "{}",
+        child_failure("test run failed after blessing", &test)
     );
     let stdout = String::from_utf8_lossy(&test.stdout);
     assert!(
@@ -311,8 +333,8 @@ fn testkit_codes_are_explainable() {
         let output = run_ludion(&["explain", code]);
         assert!(
             output.status.success(),
-            "`ludion explain {code}` failed: {}",
-            String::from_utf8_lossy(&output.stderr)
+            "{}",
+            child_failure(&format!("`ludion explain {code}` failed"), &output)
         );
     }
 }
