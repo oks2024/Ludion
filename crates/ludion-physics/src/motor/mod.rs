@@ -7,6 +7,8 @@ pub(crate) mod capsule_grid;
 mod carry;
 mod component;
 mod gather;
+#[cfg(test)]
+mod grid_bench;
 mod ignore;
 mod mover;
 mod posture;

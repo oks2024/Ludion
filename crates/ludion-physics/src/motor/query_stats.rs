@@ -22,13 +22,12 @@ pub(crate) enum QueryKind {
     GridCastWide,
     /// Of the visited triangles, those a distance bound skipped.
     GridContactCulled,
-    GridCastCulled,
     ParryCast,
     ParryContact,
 }
 
 /// The row names, indexed by [`QueryKind`].
-const NAMES: [&str; 19] = [
+const NAMES: [&str; 18] = [
     "contacts (depenetrate)",
     "refine query",
     "refine memo hit",
@@ -45,7 +44,6 @@ const NAMES: [&str; 19] = [
     "grid newton steps",
     "grid cast wide",
     "grid contact culled",
-    "grid cast culled",
     "parry fallback (cast)",
     "parry fallback (contact)",
 ];
