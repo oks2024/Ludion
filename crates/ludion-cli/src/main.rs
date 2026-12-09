@@ -39,8 +39,9 @@
 //! `ludion texture <build|check|seeds|vendor>` (build a `kind: texture` recipe into its committed PBR
 //! map set, drift-check that set, report which root seeds pass the validators, or copy an embedded
 //! `std:` recipe out to edit), and
-//! `ludion terrain check` (validate a `kind: terrain` recipe, check its files and bake its height
-//! grid, reporting the grid's range and the bake time), and
+//! `ludion terrain <check|stats|probe|map>` (validate a `kind: terrain` recipe, check its files and
+//! bake its height grid, then report the range and bake time, summarise the ground, read one point,
+//! or write top-down PNG maps), and
 //! `ludion gen <nodes|check|run|status|fetch>` (drive a ComfyUI server: list its installed node
 //! classes, validate a `kind: generation` recipe offline and against `/object_info`, submit a run
 //! and follow it to a folder of candidates, and check on or complete a `--no-wait` one).
@@ -1450,7 +1451,8 @@ enum Command {
         command: TextureCommand,
     },
     /// Terrain recipes: validate a `kind: terrain` recipe, check the files it names and bake its
-    /// height grid (`check`).
+    /// height grid (`check`), summarise the ground (`stats`), read one point (`probe`) and write
+    /// top-down PNG maps (`map`).
     Terrain {
         /// Which terrain verb to run.
         #[command(subcommand)]
@@ -1894,6 +1896,67 @@ enum TerrainCommand {
     Check {
         /// The recipe (`<name>.terrain.yaml`).
         recipe: PathBuf,
+        /// Bake without reading or writing the cache.
+        #[arg(long)]
+        no_cache: bool,
+        /// Print one JSON report object.
+        #[arg(long)]
+        json: bool,
+    },
+    /// The ground in numbers: mean height, the share of cells per slope band, each layer's mean
+    /// weight, the share of cells per surface, and the wet fraction and deepest water.
+    Stats {
+        /// The recipe (`<name>.terrain.yaml`).
+        recipe: PathBuf,
+        /// Bake without reading or writing the cache.
+        #[arg(long)]
+        no_cache: bool,
+        /// Print one JSON report object.
+        #[arg(long)]
+        json: bool,
+    },
+    /// One point of the ground: height, normal, slope, layer weights, surface and water depth, read
+    /// from the same triangle collision uses. `x` and `z` are terrain-local metres (world minus the
+    /// `Terrain` entity's translation); a point outside the extent (`x` in
+    /// `[-extent_x/2, extent_x/2]`, `z` likewise, both edges inside) is `L1782`.
+    Probe {
+        /// The recipe (`<name>.terrain.yaml`).
+        recipe: PathBuf,
+        /// Terrain-local x in metres.
+        #[arg(allow_negative_numbers = true)]
+        x: f32,
+        /// Terrain-local z in metres.
+        #[arg(allow_negative_numbers = true)]
+        z: f32,
+        /// Bake without reading or writing the cache.
+        #[arg(long)]
+        no_cache: bool,
+        /// Print one JSON report object.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Top-down PNG maps into `--out`: `height.png`, `slope.png`, `layers.png`, `water.png`, and
+    /// `walkable.png` (`walkable-<class>.png` with nav classes) when `--scene` is given. One pixel
+    /// per grid point at stride 1, x to the right and +z up (the top row is the far z edge, the left
+    /// column the near -x edge; with a stride that does not divide `size - 1` the bottom row and the
+    /// right column are the last sampled points, not the edges).
+    /// Walkability is ground only: the scene's `nav:` slope and water limits on the collider triangle's normal at each grid point,
+    /// with no headroom, steps, statics or bridges.
+    Map {
+        /// The recipe (`<name>.terrain.yaml`).
+        recipe: PathBuf,
+        /// The directory to write the PNGs into (created if missing).
+        #[arg(long)]
+        out: PathBuf,
+        /// A layer to write (repeatable); default: all but `walkable`, plus it with `--scene`.
+        #[arg(long = "layer", value_enum)]
+        layers: Vec<terrain::MapLayer>,
+        /// A scene whose `nav:` classes drive `walkable` (one PNG per class).
+        #[arg(long)]
+        scene: Option<PathBuf>,
+        /// Grid points per pixel; default `ceil(longest side / 1024)`.
+        #[arg(long)]
+        stride: Option<u32>,
         /// Bake without reading or writing the cache.
         #[arg(long)]
         no_cache: bool,
@@ -2872,6 +2935,46 @@ fn main() -> std::process::ExitCode {
                 no_cache,
                 json,
             } => terrain::run_check(&recipe, json, no_cache),
+            TerrainCommand::Stats {
+                recipe,
+                no_cache,
+                json,
+            } => terrain::run_stats(&recipe, json, no_cache),
+            TerrainCommand::Probe {
+                recipe,
+                x,
+                z,
+                no_cache,
+                json,
+            } => terrain::run_probe(&recipe, x, z, json, no_cache),
+            TerrainCommand::Map {
+                recipe,
+                out,
+                layers,
+                scene,
+                stride,
+                no_cache,
+                json,
+            } => {
+                if scene.is_none() && layers.contains(&terrain::MapLayer::Walkable) {
+                    use clap::CommandFactory;
+                    Cli::command()
+                        .error(
+                            clap::error::ErrorKind::MissingRequiredArgument,
+                            "`--layer walkable` needs `--scene <scene>`: its `nav:` classes set the slope and water limits",
+                        )
+                        .exit();
+                }
+                terrain::run_map(&terrain::MapRequest {
+                    recipe: &recipe,
+                    out: &out,
+                    layers: &layers,
+                    scene: scene.as_deref(),
+                    stride,
+                    json,
+                    no_cache,
+                })
+            }
         },
         Command::Texture { command } => match command {
             TextureCommand::Build {

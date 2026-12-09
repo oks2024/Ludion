@@ -9,7 +9,8 @@
 //! bit-identical on every platform and thread count. On top of that grid, [`bake_layers`] gives the
 //! ground layers' weights per point and [`surface_cells`] one physics surface per cell;
 //! [`bake_far`] gives the coarse [`FarGrid`] of the `far:` ring. [`cache`] keeps all three on disk.
-//! [`water_depths`] gives the depth of the paths' water over the baked bed.
+//! [`water_depths`] gives the depth of the paths' water over the baked bed. [`sample_point`] reads
+//! every one of them at a single point and [`stats`] summarises a bake.
 //!
 //! # Example
 //! ```
@@ -49,6 +50,7 @@ mod layers;
 mod mask;
 mod noise;
 mod path;
+mod sample;
 pub mod validate;
 mod water;
 
@@ -58,6 +60,7 @@ pub use crate::far::{FarGrid, bake_far};
 pub use crate::files::{FileRef, check_files};
 pub use crate::grid::HeightGrid;
 pub use crate::layers::{LayerWeights, SurfaceCells, bake_layers, surface_cells};
+pub use crate::sample::{PointSample, SLOPE_BANDS, TerrainStats, sample_point, stats};
 pub use crate::validate::validate;
 pub use crate::water::water_depths;
 

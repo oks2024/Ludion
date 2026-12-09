@@ -2525,6 +2525,9 @@ pub mod code {
     pub const TERRAIN_ENTITY: DiagnosticCode = DiagnosticCode::new("L1780");
     /// `L1781` — a `Terrain`'s `source` document could not be read, parsed or baked.
     pub const TERRAIN_UNAVAILABLE: DiagnosticCode = DiagnosticCode::new("L1781");
+    /// `L1782` — `ludion terrain probe` was given a point outside the terrain's extent: `x` in
+    /// `[-extent_x/2, extent_x/2]` and `z` in `[-extent_z/2, extent_z/2]`, both edges inside.
+    pub const TERRAIN_PROBE_OUTSIDE: DiagnosticCode = DiagnosticCode::new("L1782");
 
     /// `L1850` — a terrain's layer maps cannot fill its two texture arrays. Returned by
     /// `ludion-renderer`'s `TerrainDrawError` (`code()`) and by its frame preparation, and by
@@ -15398,6 +15401,17 @@ Fix: write `source` as a content-root-relative path to a `kind: terrain` documen
 `terrain/valley.terrain.yaml`, and fix what the related diagnostics name.",
     },
     CodeEntry {
+        code: code::TERRAIN_PROBE_OUTSIDE,
+        severity: Severity::Error,
+        title: "terrain probe point outside the extent",
+        explanation: "`ludion terrain probe <recipe> <x> <z>` was given a point outside the baked grid. The
+coordinates are terrain-local: the world position minus the `Terrain` entity's translation, with the
+origin at the centre of the grid, so `x` lies in [-extent_x / 2, extent_x / 2] and `z` likewise.
+
+Fix: subtract the entity's translation from the world point, or pick a point inside the extent the
+error names. `ludion terrain check <recipe>` prints the extent.",
+    },
+    CodeEntry {
         code: code::FORMATION_STEP_NOT_RUN,
         severity: Severity::Warning,
         title: "formation_step or nav_group_step never ran",
@@ -16105,6 +16119,7 @@ mod tests {
         code::TERRAIN_DUPLICATE,
         code::TERRAIN_ENTITY,
         code::TERRAIN_UNAVAILABLE,
+        code::TERRAIN_PROBE_OUTSIDE,
         code::TERRAIN_LAYER_MAPS,
         code::TERRAIN_NOT_LOADED,
         code::FORMATION_UNASSIGNED,

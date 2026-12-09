@@ -257,43 +257,65 @@ impl SurfaceCells {
     }
 }
 
+/// Each layer's surface as an index into the distinct names, or [`SurfaceCells::NONE`].
+pub(crate) struct SurfaceTable {
+    pub(crate) names: Vec<String>,
+    pub(crate) of_layer: Vec<u8>,
+}
+
+impl SurfaceTable {
+    pub(crate) fn new(doc: &TerrainDocument, layers: usize) -> Self {
+        let mut names: Vec<String> = Vec::new();
+        let of_layer = doc
+            .layers
+            .iter()
+            .take(layers)
+            .map(|layer| {
+                let Some(surface) = &layer.surface else {
+                    return SurfaceCells::NONE;
+                };
+                let at = names.iter().position(|n| n == surface).unwrap_or_else(|| {
+                    names.push(surface.clone());
+                    names.len() - 1
+                });
+                at as u8
+            })
+            .collect();
+        Self { names, of_layer }
+    }
+
+    /// The surface of the layer with the most weight over the four corners of cell `(ix, iz)`,
+    /// ties to the earlier layer.
+    pub(crate) fn cell(&self, points: &[[u8; MAX_LAYERS]], sx: usize, ix: usize, iz: usize) -> u8 {
+        let at = iz * sx + ix;
+        let mut best = (0u16, SurfaceCells::NONE);
+        for (l, &name) in self.of_layer.iter().enumerate() {
+            let sum = [at, at + 1, at + sx, at + sx + 1]
+                .iter()
+                .map(|&p| u16::from(points[p][l]))
+                .sum::<u16>();
+            if sum > best.0 {
+                best = (sum, name);
+            }
+        }
+        best.1
+    }
+}
+
 /// The surface of each cell: that of the layer with the most weight over the cell's four corners,
 /// ties to the earlier layer. `weights` are `doc`'s.
 pub fn surface_cells(doc: &TerrainDocument, weights: &LayerWeights) -> SurfaceCells {
-    let mut names: Vec<String> = Vec::new();
-    let of_layer: Vec<u8> = doc
-        .layers
-        .iter()
-        .take(weights.layers())
-        .map(|layer| {
-            let Some(surface) = &layer.surface else {
-                return SurfaceCells::NONE;
-            };
-            let at = names.iter().position(|n| n == surface).unwrap_or_else(|| {
-                names.push(surface.clone());
-                names.len() - 1
-            });
-            at as u8
-        })
-        .collect();
+    let table = SurfaceTable::new(doc, weights.layers());
     let [sx, sz] = weights.size().map(|s| s as usize);
     let points = weights.points();
     let mut cells = Vec::with_capacity((sx - 1) * (sz - 1));
     for iz in 0..sz - 1 {
         for ix in 0..sx - 1 {
-            let at = iz * sx + ix;
-            let mut best = (0u16, SurfaceCells::NONE);
-            for (l, &name) in of_layer.iter().enumerate() {
-                let sum = [at, at + 1, at + sx, at + sx + 1]
-                    .iter()
-                    .map(|&p| u16::from(points[p][l]))
-                    .sum::<u16>();
-                if sum > best.0 {
-                    best = (sum, name);
-                }
-            }
-            cells.push(best.1);
+            cells.push(table.cell(points, sx, ix, iz));
         }
     }
-    SurfaceCells { names, cells }
+    SurfaceCells {
+        names: table.names,
+        cells,
+    }
 }

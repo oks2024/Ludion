@@ -181,3 +181,266 @@ fn check_scene_validates_a_terrain_recipe() {
     assert!(!output.status.success());
     assert!(stderr(&output).contains("L1774"), "{}", stderr(&output));
 }
+
+/// The river valley (513 points, 2 m): a copy of its recipe in a fresh directory, so the bake cache
+/// lands under the scratch dir and not the example's.
+fn river(name: &str) -> PathBuf {
+    let dir = scratch(name);
+    let path = dir.join("river-valley.terrain.yaml");
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/terrain/river-valley.terrain.yaml");
+    std::fs::copy(source, &path).unwrap();
+    path
+}
+
+fn river_scene() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/terrain/river-valley.yaml")
+}
+
+fn probe(path: &Path, x: &str, z: &str) -> Output {
+    run_ludion(&["terrain", "probe", path.to_str().unwrap(), x, z, "--json"])
+}
+
+#[test]
+fn stats_reports_the_ground_in_numbers() {
+    let path = river("stats");
+    let output = run_ludion(&["terrain", "stats", path.to_str().unwrap(), "--json"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let report = json(&output);
+    assert_eq!(report["ok"], true);
+    assert_eq!(report["size"], serde_json::json!([513, 513]));
+    let bands = report["slope_bands"].as_object().unwrap();
+    let keys: Vec<&str> = bands.keys().map(String::as_str).collect();
+    assert_eq!(keys, ["0-10", "10-20", "20-30", "30-45", "45-90"]);
+    let sum: f64 = bands.values().map(|v| v.as_f64().unwrap()).sum();
+    assert!((sum - 1.0).abs() < 1e-5, "{sum}");
+    assert!(report["layers"][0]["name"].is_string());
+    assert!(report["surfaces"].is_array());
+    assert!(report["water"]["wet_fraction"].as_f64().unwrap() > 0.0);
+    assert!(report["water"]["max_depth"].as_f64().unwrap() > 0.0);
+    assert_eq!(report["cache"], "miss");
+}
+
+#[test]
+fn stats_text_has_a_header_and_four_indented_lines() {
+    let path = river("stats-text");
+    let output = run_ludion(&["terrain", "stats", path.to_str().unwrap()]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let out = String::from_utf8_lossy(&output.stdout);
+    let lines: Vec<&str> = out.lines().collect();
+    assert!(lines[0].starts_with("OK (513x513 points"), "{out}");
+    let heads: Vec<&str> = lines[1..]
+        .iter()
+        .map(|l| l.split(':').next().unwrap())
+        .collect();
+    assert_eq!(
+        heads,
+        ["  slopes (deg)", "  layers", "  surfaces", "  water"]
+    );
+}
+
+#[test]
+fn probe_reads_the_ford_and_the_hill() {
+    let path = river("probe");
+    let ford = json(&probe(&path, "0", "60"));
+    assert_eq!(ford["ok"], true);
+    assert!(ford["water_depth"].as_f64().unwrap() > 0.0, "{ford}");
+    assert!(ford["surface"].is_string(), "{ford}");
+    assert_eq!(ford["point"], serde_json::json!([0.0, 60.0]));
+    // Negative coordinates parse as numbers, not flags.
+    let hill_out = probe(&path, "-200", "150");
+    assert!(hill_out.status.success(), "{}", stderr(&hill_out));
+    let hill = json(&hill_out);
+    assert!(hill["height"].as_f64().unwrap() > ford["height"].as_f64().unwrap());
+    let stats = json(&run_ludion(&[
+        "terrain",
+        "stats",
+        path.to_str().unwrap(),
+        "--json",
+    ]));
+    let [low, high] = [0, 1].map(|i| stats["height_range"][i].as_f64().unwrap());
+    let height = hill["height"].as_f64().unwrap();
+    assert!((low..=high).contains(&height), "{height} in {low}..{high}");
+    let normal: f64 = hill["normal"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c.as_f64().unwrap() * c.as_f64().unwrap())
+        .sum();
+    assert!((normal - 1.0).abs() < 1e-5);
+    assert!(!hill["weights"].as_object().unwrap().is_empty());
+}
+
+#[test]
+fn probe_outside_the_extent_is_l1782() {
+    let path = river("probe-out");
+    let output = probe(&path, "5000", "0");
+    assert!(!output.status.success());
+    assert!(stderr(&output).contains("L1782"), "{}", stderr(&output));
+    let report = json(&output);
+    assert_eq!(report["ok"], false);
+    assert_eq!(report["diagnostics"][0]["code"], "L1782");
+}
+
+#[test]
+fn map_writes_the_listed_pngs_at_the_stride_size() {
+    let path = river("map");
+    let out = scratch("map-out");
+    let output = run_ludion(&[
+        "terrain",
+        "map",
+        path.to_str().unwrap(),
+        "--out",
+        out.to_str().unwrap(),
+        "--stride",
+        "4",
+        "--json",
+    ]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let report = json(&output);
+    assert_eq!(report["stride"], 4);
+    assert_eq!(report["orientation"], "x right, +z up");
+    let files = report["files"].as_array().unwrap();
+    let layers: Vec<&str> = files.iter().map(|f| f["layer"].as_str().unwrap()).collect();
+    assert_eq!(layers, ["height", "slope", "layers", "water"]);
+    for file in files {
+        let path = file["path"].as_str().unwrap();
+        let (width, height) = png_size(Path::new(path));
+        assert_eq!([width, height], [129, 129], "{path}");
+        assert_eq!(file["size"], serde_json::json!([129, 129]));
+    }
+    assert!(report["legend"]["water"].is_string());
+}
+
+/// The IHDR width and height of a PNG.
+fn png_size(path: &Path) -> (u32, u32) {
+    let bytes = std::fs::read(path).unwrap();
+    assert_eq!(&bytes[1..4], b"PNG");
+    let word = |at: usize| u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap());
+    (word(16), word(20))
+}
+
+#[test]
+fn map_walkable_needs_a_scene() {
+    let path = river("map-usage");
+    let out = scratch("map-usage-out");
+    let output = run_ludion(&[
+        "terrain",
+        "map",
+        path.to_str().unwrap(),
+        "--out",
+        out.to_str().unwrap(),
+        "--layer",
+        "walkable",
+    ]);
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+    assert!(stderr(&output).contains("--scene"), "{}", stderr(&output));
+    assert!(!out.join("walkable.png").exists());
+}
+
+#[test]
+fn map_with_a_scene_writes_a_walkable_png_per_class() {
+    let path = river("map-scene");
+    let out = scratch("map-scene-out");
+    let scene = river_scene();
+    let output = run_ludion(&[
+        "terrain",
+        "map",
+        path.to_str().unwrap(),
+        "--out",
+        out.to_str().unwrap(),
+        "--scene",
+        scene.to_str().unwrap(),
+        "--stride",
+        "8",
+        "--json",
+    ]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let report = json(&output);
+    let walkable: Vec<&Value> = report["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["layer"] == "walkable")
+        .collect();
+    assert!(!walkable.is_empty(), "{report}");
+    for file in walkable {
+        assert!(Path::new(file["path"].as_str().unwrap()).is_file());
+        assert!(file["class"].is_string());
+    }
+}
+
+#[test]
+fn map_ignores_a_broken_scene_unless_walkable_is_asked_for() {
+    let path = river("map-bad-scene");
+    let out = scratch("map-bad-scene-out");
+    let output = run_ludion(&[
+        "terrain",
+        "map",
+        path.to_str().unwrap(),
+        "--out",
+        out.to_str().unwrap(),
+        "--scene",
+        "missing.yaml",
+        "--layer",
+        "height",
+    ]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(out.join("height.png").is_file());
+    assert!(!out.join("walkable.png").exists());
+}
+
+#[test]
+fn map_walkable_draws_blue_only_for_the_class_that_cannot_wade() {
+    let path = river("map-classes");
+    let dir = path.parent().unwrap();
+    let scene = dir.join("classes.yaml");
+    let class = |name: &str, water: &str| {
+        format!(
+            "    - name: {name}\n      radius: 0.4\n      height: 1.8\n      max_step: 0.4\n      max_slope_deg: 45.0\n{water}"
+        )
+    };
+    let text = std::fs::read_to_string(river_scene()).unwrap()
+        + "nav:\n  classes:\n"
+        + &class("dry", "      max_water_depth: 0.0\n")
+        + &class("wader", "");
+    std::fs::write(&scene, text).unwrap();
+    let out = scratch("map-classes-out");
+    let output = run_ludion(&[
+        "terrain",
+        "map",
+        path.to_str().unwrap(),
+        "--out",
+        out.to_str().unwrap(),
+        "--scene",
+        scene.to_str().unwrap(),
+        "--layer",
+        "walkable",
+        "--stride",
+        "1",
+        "--json",
+    ]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let report = json(&output);
+    let classes: Vec<&str> = report["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["class"].as_str().unwrap())
+        .collect();
+    assert_eq!(classes, ["dry", "wader"]);
+    // The ford is at terrain-local (0, 60); the terrain sits at the origin.
+    let [width, height] = [0, 1].map(|i| report["files"][0]["size"][i].as_u64().unwrap() as u32);
+    let spacing = 2.0;
+    let col = (width - 1) / 2;
+    let iz = ((60.0 + spacing * (height - 1) as f32 / 2.0) / spacing) as u32;
+    let row = (height - 1) - iz;
+    let pixel = |class: &str| {
+        let bytes = std::fs::read(out.join(format!("walkable-{class}.png"))).unwrap();
+        let (w, _, rgba) = ludion_assets::decode_png(&bytes, class).unwrap();
+        let at = ((row * w + col) * 4) as usize;
+        [rgba[at], rgba[at + 1], rgba[at + 2]]
+    };
+    assert_eq!(pixel("dry"), [40, 90, 220]);
+    assert_ne!(pixel("wader"), [40, 90, 220]);
+}

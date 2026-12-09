@@ -17,7 +17,7 @@ use crate::nav::{Nav, NavClass, NavConfig};
 /// # Errors
 /// `L2330` for an unknown key, a wrong type or a class missing a field (at `/nav/...`); `L4032` for
 /// a config [`NavConfig::validate`] refuses; `L2331` when the scene has no `physics:` block.
-pub(crate) fn scene_nav_config(scene: &Scene) -> Result<Option<NavConfig>, Vec<Diagnostic>> {
+pub fn scene_nav_config(scene: &Scene) -> Result<Option<NavConfig>, Vec<Diagnostic>> {
     let Some(authored) = &scene.nav else {
         return Ok(None);
     };

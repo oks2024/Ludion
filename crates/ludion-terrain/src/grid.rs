@@ -114,6 +114,41 @@ impl HeightGrid {
         })
     }
 
+    /// The unit normal of the collider triangle at local `(x, z)` (the one [`sample`](Self::sample)
+    /// reads), `None` outside the extent.
+    pub fn surface_normal(&self, x: f32, z: f32) -> Option<[f32; 3]> {
+        let (ix, iz, fx, fz) = self.locate(x, z)?;
+        Some(self.triangle_normal(ix, iz, fx + fz > 1.0))
+    }
+
+    /// The unit normal of the collider triangle at grid point `(ix, iz)`, from indices alone (no
+    /// metres, so no rounding picks a neighbour). A point on the far x or z edge is a lower-triangle
+    /// corner of the last cell; only the far corner lies in the upper triangle.
+    pub fn point_normal(&self, ix: u32, iz: u32) -> [f32; 3] {
+        let (sx, sz) = (self.size[0] as usize, self.size[1] as usize);
+        let (ix, iz) = (ix as usize, iz as usize);
+        let upper = ix == sx - 1 && iz == sz - 1;
+        self.triangle_normal(ix.min(sx - 2), iz.min(sz - 2), upper)
+    }
+
+    /// The normal of cell `(ix, iz)`'s lower triangle, or its upper one (with `h11`) if `upper`.
+    fn triangle_normal(&self, ix: usize, iz: usize, upper: bool) -> [f32; 3] {
+        let [h00, h01, h10, h11] = self.cell(ix, iz);
+        let (gx, gz) = if upper {
+            (h11 - h10, h11 - h01)
+        } else {
+            (h01 - h00, h10 - h00)
+        };
+        let (gx, gz) = (gx / self.spacing, gz / self.spacing);
+        let len = sqrt(gx * gx + 1.0 + gz * gz);
+        [-gx / len, 1.0 / len, -gz / len]
+    }
+
+    /// The cell `(ix, iz)` that holds local `(x, z)`, `None` outside the extent.
+    pub(crate) fn cell_at(&self, x: f32, z: f32) -> Option<(usize, usize)> {
+        self.locate(x, z).map(|(ix, iz, _, _)| (ix, iz))
+    }
+
     /// The bilinear height at local `(x, z)`, `None` outside the extent.
     pub fn sample_bilinear(&self, x: f32, z: f32) -> Option<f32> {
         let (ix, iz, fx, fz) = self.locate(x, z)?;
@@ -212,5 +247,58 @@ impl HeightGrid {
             spacing,
             heights,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::HeightGrid;
+
+    fn plane(size: u32, spacing: f32, slope_x: f32, slope_z: f32) -> HeightGrid {
+        let heights = (0..size * size)
+            .map(|i| (i % size) as f32 * spacing * slope_x + (i / size) as f32 * spacing * slope_z)
+            .collect();
+        HeightGrid::new([size, size], spacing, heights)
+    }
+
+    #[test]
+    fn point_normal_is_steep_on_every_point_of_a_steep_plane() {
+        let cos45 = std::f32::consts::FRAC_1_SQRT_2;
+        for size in [14u32, 22, 27] {
+            for (sx, sz) in [(10.0, 0.0), (0.0, 10.0)] {
+                let grid = plane(size, 0.1, sx, sz);
+                for iz in 0..size {
+                    for ix in 0..size {
+                        let normal = grid.point_normal(ix, iz);
+                        assert!(
+                            normal[1] < cos45,
+                            "size {size} point ({ix},{iz}) reads as walkable: {normal:?}"
+                        );
+                        let (cx, cz) = (ix.min(size - 2) as usize, iz.min(size - 2) as usize);
+                        let upper = ix == size - 1 && iz == size - 1;
+                        assert_eq!(normal, grid.triangle_normal(cx, cz, upper));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn point_normal_matches_surface_normal_where_locate_is_exact() {
+        let size = 9u32;
+        let heights = (0..size * size)
+            .map(|i| ((i * 7919) % 13) as f32 * 0.5)
+            .collect();
+        let grid = HeightGrid::new([size, size], 1.0, heights);
+        for iz in 0..size {
+            for ix in 0..size {
+                let [x, _, z] = grid.point(ix, iz);
+                assert_eq!(
+                    grid.surface_normal(x, z),
+                    Some(grid.point_normal(ix, iz)),
+                    "point ({ix},{iz})"
+                );
+            }
+        }
     }
 }

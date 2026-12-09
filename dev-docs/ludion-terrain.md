@@ -20,6 +20,9 @@ owner; not restated here); the CLI verb is `ludion devdocs ludion-cli-verbs`; si
   `FarGrid`, `bake_far`; `src/water.rs` — `water_depths`, a depth per grid point from the paths'
   `water`. It is derived at load, in neither the cache entry nor the key; physics carries it as
   `TerrainGrid::water`.
+- `src/sample.rs` — `sample_point` and `PointSample` (height, collider-triangle normal, slope,
+  layer weights, surface, water at one local point; shared by `ludion terrain probe` and the
+  protocol read), and `stats`/`TerrainStats` (`ludion terrain stats`).
 - `src/grid.rs` — `HeightGrid`; `src/cache.rs` — `bake_cached`, `Baked` (`grid`, `weights`, `far`,
   `key`, `hit`), `key`, `DIR`, `BAKE_VERSION`.
 

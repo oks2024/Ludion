@@ -423,6 +423,7 @@ pub use scene_check::{
     scene_prefab_clip_diagnostics, scene_sensor_diagnostics, scene_sun_diagnostics,
     scene_surface_diagnostics, scene_terrain_diagnostics,
 };
+pub use scene_nav::scene_nav_config;
 pub use screen_effect::scene_screen_effect_diagnostics;
 pub use sculpt_mesh::{SculptStats, read_sculpt_sources};
 pub use secondary_view::scene_render_view_diagnostics;

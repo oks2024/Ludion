@@ -15,6 +15,7 @@ components you place and the systems that drive them are `ludion docs components
 - `ludion docs mesh-editing` — painting a mesh's emissive map with a verified, replayable region op.
 - `ludion docs texture-recipes` — procedural tileable PBR maps from a `kind: texture` recipe, the `std:` library, `ludion texture`.
 - `ludion docs terrain-format` — the `kind: terrain` height-grid recipe: steps, paths, masks, layers, `ludion terrain check`.
+- `ludion docs terrain` — the ground in a game: `ludion terrain stats`/`probe`/`map`, runtime reads, coordinates.
 - `ludion docs texture-ops` — every texture op with its fields, defaults and ranges.
 - `ludion docs lighting` — the `DirectionalLight` sun and its shadow map, and point-light density.
 - `ludion docs environment` — the `Environment` sky, image-based lighting, and `Fade` occlusion.

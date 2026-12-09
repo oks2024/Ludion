@@ -417,7 +417,7 @@ impl NavConfig {
     }
 
     /// The classes grids are built for: `classes`, or the legacy agent fields as one class named `""`.
-    fn resolved_classes(&self) -> Vec<NavClass> {
+    pub fn resolved_classes(&self) -> Vec<NavClass> {
         if self.classes.is_empty() {
             vec![NavClass {
                 name: String::new(),

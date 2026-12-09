@@ -20,7 +20,8 @@ the scene `examples/terrain/river-valley.yaml` has a ford and a bridge to pick a
    named file's bytes, so any edit misses. A running scene uses the same store, found the same way
    from the document's directory.
 3. `ludion check-scene <file>` is the cheaper pass: validation and file existence, no bake.
-4. Read the height range: it shows at once whether a step did nothing or ran away.
+4. Read the height range: it shows at once whether a step did nothing or ran away. `ludion terrain
+   stats`, `probe` and `map` read the ground further, without a screen (`ludion docs terrain`).
 
 ## The grid
 
@@ -119,5 +120,6 @@ grid is centred and covers at least the extent plus 2 × `width` (at most 4097 p
 
 ## Next
 
+- `ludion docs terrain` — stats, probe, map; reading the ground at runtime.
 - `ludion docs texture-recipes` — procedural ground textures for a layer's maps.
 - `ludion docs scene-format` — the scene that holds the terrain.
