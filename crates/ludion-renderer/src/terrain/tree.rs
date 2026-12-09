@@ -4,6 +4,7 @@ use bytemuck::{Pod, Zeroable};
 use ludion_core::math::glam::{Mat4, Vec2, Vec3};
 use ludion_render_graph::MAX_TEXTURE_DIMENSION_2D;
 
+use super::mirror::extended_height;
 use super::{
     LOD_RANGE_PATCHES, MORPH_START, PATCH_QUADS, SHADOW_MAX_PATCHES, SHADOW_PATCHES_ACROSS,
     TerrainDraw, TerrainFar, far_padding,
@@ -25,9 +26,17 @@ pub(crate) struct TerrainPatchRaw {
     /// The drop in metres at the corners `(x, z)`, `(x + 1, z)`, `(x, z + 1)` and `(x + 1, z + 1)`
     /// of the node; zero but for shadow casters.
     pub(crate) drop: [f32; 4],
+    /// For a camera patch, the node's own corner rises at its level, in `drop`'s order: how far the
+    /// fine ground may stand above the drawn chord, `max(fine - coarse, 0)`. Zero for shadow
+    /// casters and for level 0.
+    pub(crate) rise: [f32; 4],
+    /// For a camera patch, the next coarser level's corner field at this node's four corners, in
+    /// `drop`'s order: what `rise` becomes as the vertices morph into that level. At the top level
+    /// it is `rise`. Zero for shadow casters.
+    pub(crate) rise_coarse: [f32; 4],
 }
 
-const _: () = assert!(std::mem::size_of::<TerrainPatchRaw>() == 48);
+const _: () = assert!(std::mem::size_of::<TerrainPatchRaw>() == 80);
 
 struct Level {
     /// Existing nodes per side, x then z.
@@ -40,6 +49,11 @@ struct Level {
     /// Per node corner, `nodes + 1` per side, row-major: the largest `drop` of the nodes touching
     /// it.
     corners: Vec<f32>,
+    /// Per node, row-major: the largest `fine - coarse` over its points and its children's rises,
+    /// monotone up the levels, so morphing never lowers it.
+    rise: Vec<f32>,
+    /// `corners` for the rise: the largest `rise` of the nodes touching each corner.
+    rise_corners: Vec<f32>,
     range: f32,
     morph: [f32; 2],
 }
@@ -68,12 +82,16 @@ impl TerrainTree {
                     [first[0] + PATCH_QUADS, first[1] + PATCH_QUADS],
                 )
             },
-            |first, level| node_drop(draw, first, level),
+            |first, level| {
+                let h = |x: u32, z: u32| draw.heights()[(z * draw.size()[0] + x) as usize];
+                node_drop(draw.size(), ([0, 0], draw.size()), first, level, h)
+            },
         )
     }
 
-    /// The tree over the virtual grid of `draw` and its ring `far`. It casts no shadows, so every
-    /// drop is zero.
+    /// The tree over the virtual grid of `draw` and its ring `far`. It casts no shadows, so its
+    /// caster drops are 0 and only the rise is measured, over the walkable points: the ring
+    /// receives no shadow of its own.
     pub(crate) fn extended(draw: &TerrainDraw, far: &TerrainFar) -> Self {
         // `with_far` caps the virtual side, so the padding fits.
         let offset = far_padding(draw, far).map(|r| r as u32);
@@ -83,7 +101,21 @@ impl TerrainTree {
             draw.spacing(),
             offset,
             |first| ring_bounds(draw, far, offset, size, first),
-            |_, _| 0.0,
+            |first, level| {
+                let [wx, wz] = draw.size();
+                // Inside the walkable square the virtual height is the grid's own.
+                let h = |x: u32, z: u32| match (x.checked_sub(offset[0]), z.checked_sub(offset[1]))
+                {
+                    (Some(gx), Some(gz)) if gx < wx && gz < wz => {
+                        draw.heights()[(gz * wx + gx) as usize]
+                    }
+                    _ => extended_height(draw, far, offset, [x, z]),
+                };
+                (
+                    0.0,
+                    node_drop(size, (offset, draw.size()), first, level, h).1,
+                )
+            },
         )
     }
 
@@ -94,7 +126,7 @@ impl TerrainTree {
         spacing: f32,
         offset: [u32; 2],
         finest_bounds: impl Fn([u32; 2]) -> [f32; 2],
-        coarse_drop: impl Fn([u32; 2], u32) -> f32,
+        coarse_drop: impl Fn([u32; 2], u32) -> (f32, f32),
     ) -> Self {
         let cells = size.map(|side| side - 1);
         let mut top = 0;
@@ -108,12 +140,26 @@ impl TerrainTree {
             let nodes = cells.map(|c| c.div_ceil(width));
             let mut bounds = Vec::with_capacity((nodes[0] * nodes[1]) as usize);
             let mut drop = Vec::with_capacity((nodes[0] * nodes[1]) as usize);
+            let mut rise = Vec::with_capacity((nodes[0] * nodes[1]) as usize);
             for nz in 0..nodes[1] {
                 for nx in 0..nodes[0] {
-                    drop.push(match level {
-                        0 => 0.0,
+                    let (d, r) = match level {
+                        0 => (0.0, 0.0),
                         _ => coarse_drop([nx * width, nz * width], level),
+                    };
+                    drop.push(d);
+                    // Monotone up the levels, so morphing never lowers the rise.
+                    let r = levels.last().map_or(r, |finer: &Level| {
+                        let mut r = r;
+                        for [cx, cz] in [[0, 0], [1, 0], [0, 1], [1, 1]] {
+                            let (x, z) = (2 * nx + cx, 2 * nz + cz);
+                            if x < finer.nodes[0] && z < finer.nodes[1] {
+                                r = r.max(finer.rise[(z * finer.nodes[0] + x) as usize]);
+                            }
+                        }
+                        r
                     });
+                    rise.push(r);
                     bounds.push(match levels.last() {
                         None => finest_bounds([nx * width, nz * width]),
                         Some(finer) => child_bounds(finer, [nx, nz]),
@@ -129,12 +175,15 @@ impl TerrainTree {
             };
             previous_range = range;
             let corners = corner_drops(nodes, &drop);
+            let rise_corners = corner_drops(nodes, &rise);
             levels.push(Level {
                 nodes,
                 bounds,
                 #[cfg(test)]
                 drop,
                 corners,
+                rise,
+                rise_corners,
                 range,
                 morph,
             });
@@ -208,6 +257,41 @@ impl TerrainTree {
         ]
     }
 
+    /// The rises at one node's four corners, in [`TerrainPatchRaw::rise`]'s order.
+    pub(crate) fn rise_corners(&self, level: u32, node: [u32; 2]) -> [f32; 4] {
+        let here = &self.levels[level as usize];
+        let across = here.nodes[0] + 1;
+        let first = (node[1] * across + node[0]) as usize;
+        let next = first + across as usize;
+        [
+            here.rise_corners[first],
+            here.rise_corners[first + 1],
+            here.rise_corners[next],
+            here.rise_corners[next + 1],
+        ]
+    }
+
+    /// A camera node's own corner rises and the next coarser level's corner field at its corners.
+    /// The parent's corners are the node's quadrant of them: its corners, edge midpoints and centre.
+    fn rise_of(&self, level: usize, node: [u32; 2]) -> ([f32; 4], [f32; 4]) {
+        let own = self.rise_corners(level as u32, node);
+        if level + 1 == self.levels.len() {
+            return (own, own);
+        }
+        let parent = self.rise_corners(level as u32 + 1, [node[0] / 2, node[1] / 2]);
+        let (qx, qz) = ((node[0] % 2) as f32, (node[1] % 2) as f32);
+        let at = |i: f32, j: f32| {
+            let (u, v) = ((qx + i) / 2.0, (qz + j) / 2.0);
+            let near = parent[0] * (1.0 - u) + parent[1] * u;
+            let far = parent[2] * (1.0 - u) + parent[3] * u;
+            near * (1.0 - v) + far * v
+        };
+        (
+            own,
+            [at(0.0, 0.0), at(1.0, 0.0), at(0.0, 1.0), at(1.0, 1.0)],
+        )
+    }
+
     /// Appends the patches to draw of the terrain at `origin` for a view from `eye`, in a
     /// deterministic order. `None` culls nothing.
     pub(crate) fn select_into(
@@ -278,6 +362,8 @@ impl TerrainTree {
                 cell: [node[0] * width, node[1] * width, level as u32, 0],
                 morph: [0.0; 4],
                 drop: self.drop_corners(level as u32, node),
+                rise: [0.0; 4],
+                rise_coarse: [0.0; 4],
             });
             return;
         }
@@ -336,10 +422,13 @@ impl TerrainTree {
                 <= self.levels[level - 1].range * self.levels[level - 1].range;
         if !split {
             let width = PATCH_QUADS << level;
+            let (rise, rise_coarse) = self.rise_of(level, node);
             out.push(TerrainPatchRaw {
                 cell: [node[0] * width, node[1] * width, level as u32, 0],
                 morph: [here.morph[0], here.morph[1], 0.0, 0.0],
                 drop: [0.0; 4],
+                rise,
+                rise_coarse,
             });
             return;
         }
@@ -373,13 +462,20 @@ fn corner_drops(nodes: [u32; 2], drop: &[f32]) -> Vec<f32> {
     corners
 }
 
-/// The largest `|coarse - fine|` over the points of the level-`level` node at `first`, where coarse
-/// is the height of that level's triangle (its vertices clamped to the grid) above the point.
-fn node_drop(draw: &TerrainDraw, first: [u32; 2], level: u32) -> f32 {
-    let [sx, sz] = draw.size();
+/// The `(drop, rise)` of the level-`level` node at `first` over the points that lie in the
+/// `walkable` square (its first point and size): the largest `|coarse - fine|` and the largest
+/// `fine - coarse`, at least 0. Coarse is the height of that level's triangle (its vertices clamped
+/// to the `size` grid) above the point and `h` gives the fine heights.
+fn node_drop(
+    size: [u32; 2],
+    (start, walkable): ([u32; 2], [u32; 2]),
+    first: [u32; 2],
+    level: u32,
+    h: impl Fn(u32, u32) -> f32,
+) -> (f32, f32) {
+    let [sx, sz] = size;
     let width = PATCH_QUADS << level;
     let stride = 1u32 << level;
-    let h = |x: u32, z: u32| draw.heights()[(z * sx + x) as usize];
     // The cell holding `p` and where in it `p` sits.
     let cell = |p: u32, origin: u32, side: u32| {
         let a = origin + (p - origin) / stride * stride;
@@ -391,10 +487,17 @@ fn node_drop(draw: &TerrainDraw, first: [u32; 2], level: u32) -> f32 {
         };
         (a, b, f)
     };
-    let mut drop = 0.0f32;
-    for z in first[1]..=(first[1] + width).min(sz - 1) {
+    let span = |axis: usize| {
+        let lo = first[axis].max(start[axis]);
+        let hi = (first[axis] + width)
+            .min(size[axis] - 1)
+            .min(start[axis] + walkable[axis] - 1);
+        lo..=hi
+    };
+    let (mut drop, mut rise) = (0.0f32, 0.0f32);
+    for z in span(1) {
         let (za, zb, fz) = cell(z, first[1], sz);
-        for x in first[0]..=(first[0] + width).min(sx - 1) {
+        for x in span(0) {
             let (xa, xb, fx) = cell(x, first[0], sx);
             // The cell splits from (xa, zb) to (xb, za).
             let coarse = if fx + fz <= 1.0 {
@@ -404,10 +507,12 @@ fn node_drop(draw: &TerrainDraw, first: [u32; 2], level: u32) -> f32 {
                 let hd = h(xb, zb);
                 hd + (1.0 - fx) * (h(xa, zb) - hd) + (1.0 - fz) * (h(xb, za) - hd)
             };
-            drop = drop.max((coarse - h(x, z)).abs());
+            let fine = h(x, z);
+            drop = drop.max((coarse - fine).abs());
+            rise = rise.max(fine - coarse);
         }
     }
-    drop
+    (drop, rise)
 }
 
 /// Min and max over the points from `first` to `last` inclusive, clamped to the grid.

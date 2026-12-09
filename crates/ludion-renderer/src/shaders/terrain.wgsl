@@ -6,6 +6,8 @@ struct TerrainVsOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) world_pos: vec3<f32>,
     @location(1) q: vec2<f32>,
+    // How far the shadow lookup lifts the position.
+    @location(2) rise: f32,
 };
 
 @vertex
@@ -13,10 +15,13 @@ fn vs_main(
     @location(0) patch_cell: vec4<u32>,
     @location(1) patch_morph: vec4<f32>,
     @location(2) patch_drop: vec4<f32>,
+    @location(3) patch_rise: vec4<f32>,
+    @location(4) patch_rise_coarse: vec4<f32>,
     @builtin(vertex_index) vi: u32,
 ) -> TerrainVsOut {
     let v = terrain_vertex(patch_cell, patch_morph, patch_drop, vi, camera.cam_pos.xz);
-    return TerrainVsOut(camera.view_proj * vec4<f32>(v.world, 1.0), v.world, v.q);
+    let rise = terrain_rise(patch_rise, patch_rise_coarse, v.t, v.k);
+    return TerrainVsOut(camera.view_proj * vec4<f32>(v.world, 1.0), v.world, v.q, rise);
 }
 
 struct TerrainFarVsOut {
@@ -26,16 +31,20 @@ struct TerrainFarVsOut {
     @location(2) normal: vec3<f32>,
     @location(3) weights_a: vec4<f32>,
     @location(4) weights_b: vec4<f32>,
+    @location(5) rise: f32,
 };
 
 @vertex
 fn vs_far(
     @location(0) patch_cell: vec4<u32>,
     @location(1) patch_morph: vec4<f32>,
+    @location(3) patch_rise: vec4<f32>,
+    @location(4) patch_rise_coarse: vec4<f32>,
     @builtin(vertex_index) vi: u32,
 ) -> TerrainFarVsOut {
     let v = terrain_far_vertex(patch_cell, patch_morph, vi, camera.cam_pos.xz);
-    return TerrainFarVsOut(camera.view_proj * vec4<f32>(v.world, 1.0), v.world, v.q, v.normal, v.weights_a, v.weights_b);
+    let rise = terrain_rise(patch_rise, patch_rise_coarse, v.t, v.k);
+    return TerrainFarVsOut(camera.view_proj * vec4<f32>(v.world, 1.0), v.world, v.q, v.normal, v.weights_a, v.weights_b, rise);
 }
 
 struct TerrainOut {
@@ -221,7 +230,9 @@ fn terrain_surface_at(
     return surface;
 }
 
-fn terrain_shade(clip: vec4<f32>, world_pos: vec3<f32>, point: TerrainPoint) -> TerrainOut {
+// Only the sun-shadow lookup is lifted by `rise` over the drawn chord; the drawn position stays for
+// everything else.
+fn terrain_shade(clip: vec4<f32>, world_pos: vec3<f32>, rise: f32, point: TerrainPoint) -> TerrainOut {
     // Taken in uniform control flow: the layer loop samples by explicit gradients.
     let dx = dpdx(world_pos);
     let dy = dpdy(world_pos);
@@ -238,6 +249,7 @@ fn terrain_shade(clip: vec4<f32>, world_pos: vec3<f32>, point: TerrainPoint) -> 
     if (env.ripple.z > 0.0 && wet > 0.0) {
         normal = ripple_normal(normal, geometric, world_pos, env.ripple.x, bitcast<u32>(env.ripple.y), env.ripple.z * wet);
     }
+    sun_shadow_lift = rise;
     let shaded = shade(
         world_pos,
         normal,
@@ -260,7 +272,7 @@ fn terrain_shade(clip: vec4<f32>, world_pos: vec3<f32>, point: TerrainPoint) -> 
 
 @fragment
 fn fs_main(in: TerrainVsOut) -> TerrainOut {
-    return terrain_shade(in.clip, in.world_pos, terrain_point_at(in.q));
+    return terrain_shade(in.clip, in.world_pos, in.rise, terrain_point_at(in.q));
 }
 
 // The ring's point data comes from the vertex stage, so it samples no texture of its own.
@@ -269,7 +281,7 @@ fn terrain_far_shade(in: TerrainFarVsOut) -> TerrainOut {
     if (terrain_walkable(in.world_pos)) {
         point = terrain_point_at(in.q);
     }
-    return terrain_shade(in.clip, in.world_pos, point);
+    return terrain_shade(in.clip, in.world_pos, in.rise, point);
 }
 
 @fragment
@@ -291,7 +303,7 @@ fn terrain_captured(out: TerrainOut) -> TerrainCaptureOut {
 
 @fragment
 fn fs_capture(in: TerrainVsOut) -> TerrainCaptureOut {
-    return terrain_captured(terrain_shade(in.clip, in.world_pos, terrain_point_at(in.q)));
+    return terrain_captured(terrain_shade(in.clip, in.world_pos, in.rise, terrain_point_at(in.q)));
 }
 
 @fragment

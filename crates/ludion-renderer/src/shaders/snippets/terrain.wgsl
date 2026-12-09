@@ -41,6 +41,23 @@ struct TerrainVertex {
     world: vec3<f32>,
     // The morphed point coordinate, which the normal is sampled at.
     q: vec2<f32>,
+    // The morphed vertex's place in its patch, 0 to 1 per axis, and its morph factor: the rise is
+    // the field's value where the vertex is drawn.
+    t: vec2<f32>,
+    k: f32,
+}
+
+// The corner field `c`, in the order of a patch's four corner values, at `t` in the patch.
+fn terrain_corner_lerp(c: vec4<f32>, t: vec2<f32>) -> f32 {
+    let near = c.x * (1.0 - t.x) + c.y * t.x;
+    let far = c.z * (1.0 - t.x) + c.w * t.x;
+    return near * (1.0 - t.y) + far * t.y;
+}
+
+// How far the shadow lookup lifts a camera vertex: the patch's own rise, morphing into the next
+// coarser level's as the vertex does: `terrain/mirror.rs::vertex_rise`, line for line.
+fn terrain_rise(rise: vec4<f32>, rise_coarse: vec4<f32>, t: vec2<f32>, k: f32) -> f32 {
+    return terrain_corner_lerp(rise, t) * (1.0 - k) + terrain_corner_lerp(rise_coarse, t) * k;
 }
 
 fn terrain_local(q: vec2<u32>) -> vec2<f32> {
@@ -81,12 +98,11 @@ fn terrain_vertex(
     // `mix` spelled out: exact at both ends.
     let xz = terrain_local(q0) * (1.0 - k) + terrain_local(q1) * k;
     let t = vec2<f32>(g) / f32(TERRAIN_PATCH_QUADS);
-    let near = drop.x * (1.0 - t.x) + drop.y * t.x;
-    let far = drop.z * (1.0 - t.x) + drop.w * t.x;
-    let lowered = near * (1.0 - t.y) + far * t.y;
+    let lowered = terrain_corner_lerp(drop, t);
     let y = terrain_height_at(q0) * (1.0 - k) + terrain_height_at(q1) * k - lowered;
     let q = vec2<f32>(q0) * (1.0 - k) + vec2<f32>(q1) * k;
-    return TerrainVertex(terrain.origin + vec3<f32>(xz.x, y, xz.y), q);
+    let drawn = (vec2<f32>(p0) * (1.0 - k) + vec2<f32>(p1) * k - vec2<f32>(cell.xy)) / f32(TERRAIN_PATCH_QUADS * stride);
+    return TerrainVertex(terrain.origin + vec3<f32>(xz.x, y, xz.y), q, drawn, k);
 }
 
 fn terrain_normal_from(n: vec2<f32>) -> vec3<f32> {

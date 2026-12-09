@@ -1,5 +1,5 @@
 # The `Terrain` component drawing `valley.terrain.yaml`: noise hills in grass and rock layers, a river cut
-# across them and the far ring beyond the walkable square, 2 m below the origin, under a low shadowed sun.
+# across them and the far ring beyond the walkable square, 2 m below the origin, under a daytime sky and a low shadowed sun.
 # ludion docs terrain-format.
 format: 1
 seed: 1
@@ -24,7 +24,20 @@ entities:
           fov_y_deg: 55.0
   - name: environment
     components:
-      Environment: {}
+      Environment:
+        sky_zenith:
+          - 0.18
+          - 0.36
+          - 0.85
+        sky_horizon:
+          - 0.62
+          - 0.74
+          - 0.95
+        sky_ground:
+          - 0.22
+          - 0.2
+          - 0.17
+        ibl_intensity: 1.8
   - name: sun
     components:
       DirectionalLight:

@@ -23,6 +23,9 @@ struct TerrainFarVertex {
     world: vec3<f32>,
     // The morphed point in walkable coordinates; negative or past the grid in the ring.
     q: vec2<f32>,
+    // The morphed vertex's place in its patch and its morph factor, as in `TerrainVertex`.
+    t: vec2<f32>,
+    k: f32,
     normal: vec3<f32>,
     weights_a: vec4<f32>,
     weights_b: vec4<f32>,
@@ -72,9 +75,22 @@ fn terrain_far_point(qv: vec2<u32>) -> TerrainFarPoint {
     // Chebyshev distance outside the square, from whole points.
     let outside = abs(w - edge);
     let s = clamp(f32(max(outside.x, outside.y)) * terrain.spacing / terrain_far.blend, 0.0, 1.0);
-    point.height = point.height * (1.0 - s) + h_far * s;
     let far_normal = terrain_normal_from(terrain_far_bilinear(terrain_far_normal, cell, f).rg);
-    point.normal = normalize(point.normal * (1.0 - s) + far_normal * s);
+    // The normal of the drawn height `mix(h_edge, h_far, s)`, as a gradient `g` in metres: the two
+    // surfaces' gradients blended, plus `(h_far - h_edge) * grad(s)` for the ramp itself. The edge
+    // surface is flat across the axes it was clamped on.
+    let g_edge = vec2<f32>(-point.normal.x, -point.normal.z) / point.normal.y * vec2<f32>(w == edge);
+    let g_far = vec2<f32>(-far_normal.x, -far_normal.z) / far_normal.y;
+    // `s` grows along the Chebyshev-major axis; on a tie (the corner diagonals) each axis takes half.
+    let major = select(vec2<f32>(0.0), vec2<f32>(1.0), outside == vec2<i32>(max(outside.x, outside.y)));
+    let grad_s = select(
+        vec2<f32>(0.0),
+        vec2<f32>(sign(vec2<f32>(w - edge))) * major / (terrain_far.blend * dot(major, vec2<f32>(1.0))),
+        f32(max(outside.x, outside.y)) * terrain.spacing < terrain_far.blend,
+    );
+    let g = g_edge * (1.0 - s) + g_far * s + (h_far - point.height) * grad_s;
+    point.normal = normalize(vec3<f32>(-g.x, 1.0, -g.y));
+    point.height = point.height * (1.0 - s) + h_far * s;
     point.weights_a = point.weights_a * (1.0 - s) + terrain_far_bilinear(terrain_far_weights_a, cell, f) * s;
     point.weights_b = point.weights_b * (1.0 - s) + terrain_far_bilinear(terrain_far_weights_b, cell, f) * s;
     return point;
@@ -120,6 +136,8 @@ fn terrain_far_vertex(
     return TerrainFarVertex(
         terrain.origin + vec3<f32>(xz.x, y, xz.y),
         q,
+        (vec2<f32>(p0) * (1.0 - k) + vec2<f32>(p1) * k - vec2<f32>(cell.xy)) / f32(TERRAIN_PATCH_QUADS * stride),
+        k,
         normalize(a.normal * (1.0 - k) + b.normal * k),
         a.weights_a * (1.0 - k) + b.weights_a * k,
         a.weights_b * (1.0 - k) + b.weights_b * k,

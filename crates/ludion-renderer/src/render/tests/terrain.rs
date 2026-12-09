@@ -1255,3 +1255,193 @@ fn needs_gpu_a_decal_lands_on_the_terrain_far_ring() {
         }
     }
 }
+
+/// A convex dome 30 m high, 257 m square, with its analytic normals.
+fn dome_terrain() -> TerrainDraw {
+    let side = 257u32;
+    let h = |x: f32, z: f32| 30.0 * (-(x * x + z * z) / (2.0 * 16.0 * 16.0)).exp();
+    let at = |i: u32| i as f32 - 128.0;
+    let heights: Vec<f32> = (0..side * side)
+        .map(|i| h(at(i % side), at(i / side)))
+        .collect();
+    let normals: Vec<[f32; 3]> = (0..side * side)
+        .map(|i| {
+            let (x, z) = (at(i % side), at(i / side));
+            let gx = (h(x + 0.5, z) - h(x - 0.5, z)) / 1.0;
+            let gz = (h(x, z + 0.5) - h(x, z - 0.5)) / 1.0;
+            Vec3::new(-gx, 1.0, -gz).normalize().to_array()
+        })
+        .collect();
+    TerrainDraw::new(
+        [side, side],
+        1.0,
+        Vec3::ZERO,
+        heights.into(),
+        normals.into(),
+        [0.6; 3],
+        1.0,
+        21,
+    )
+    .expect("a valid terrain")
+}
+
+#[test]
+fn needs_gpu_terrain_coarse_receiver_does_not_shadow_itself() {
+    let Some(renderer) = skip_or_renderer("terrain_coarse_receiver_does_not_shadow_itself") else {
+        return;
+    };
+    let (w, h) = (384u32, 216u32);
+    let size = FrameSize::native(w, h);
+    let mut scene = local_receive_scene(w, h);
+    scene.meshes = vec![].into();
+    scene.terrain = Some(dome_terrain());
+    let eye = Vec3::new(0.0, 160.0, 600.0);
+    scene.camera = crate::scene::RenderCamera {
+        view: Mat4::look_at_rh(eye, Vec3::new(0.0, 10.0, 0.0), Vec3::Y),
+        projection: Mat4::perspective_rh(
+            50.0_f32.to_radians(),
+            crate::scene::aspect_ratio((w, h)),
+            0.1,
+            2000.0,
+        ),
+        position: eye,
+    };
+    // A sun 10 degrees over the horizon, from +x: the dome's +x flank faces it and nothing stands
+    // between them, so the casting frame must match the one without casters there.
+    scene.sun = Some(test_sun_framed(
+        Vec3::new(-1.0, -0.176, 0.0),
+        Vec3::splat(2.0),
+        0.002,
+        (160.0, 1.0, 600.0),
+    ));
+    let draw = scene.terrain.as_ref().expect("a terrain");
+    let mut levels = [0; crate::terrain::tree::MAX_LEVELS];
+    let (count, _) = crate::render::terrain_draw::terrain_counts_into(
+        draw,
+        &scene,
+        &mut Vec::new(),
+        &mut levels,
+    );
+    assert!(
+        levels[2..count].iter().any(|&patches| patches > 0),
+        "the dome is drawn coarse: {:?}",
+        &levels[..count]
+    );
+
+    let casting = renderer.render(&scene, size).expect("a casting render");
+    scene.terrain = scene.terrain.map(|t| t.with_cast_shadows(false));
+    let plain = renderer
+        .render(&scene, size)
+        .expect("a render without casters");
+    let dome = |x: f32, z: f32| 30.0 * (-(x * x + z * z) / (2.0 * 16.0 * 16.0)).exp();
+    let mut worst = 0;
+    for x in [4.0, 8.0, 12.0, 16.0, 20.0, 24.0] {
+        for z in [-10.0, 0.0, 10.0] {
+            let (px, py) = pixel_of(&scene, Vec3::new(x, dome(x, z), z), w, h);
+            assert!(luma(&plain, px, py) > 30, "the flank is lit at {x}, {z}");
+            worst = worst.max(max_channel_diff(
+                &plain,
+                &casting,
+                px - 1..px + 2,
+                py - 1..py + 2,
+            ));
+        }
+    }
+    assert!(worst <= 3, "the coarse ground shadows itself: {worst}");
+}
+
+/// A 257 m square terrain along z: a broad 20 m ridge at `x = 0` and, in its lee at `x = -44`, a
+/// 10 m deep trench with a 4 m flat floor. The trench's rims are level-3 vertices, so that level's
+/// chord spans it 10 m above the floor: a chord that sits above the ground, which must not lift.
+fn lee_groove_terrain() -> TerrainDraw {
+    let side = 257u32;
+    let h = |x: f32| {
+        let dx = (x + 44.0).abs();
+        let wall = ((dx - 2.0) / 2.0).clamp(0.0, 1.0);
+        let wall = wall * wall * (3.0 - 2.0 * wall);
+        20.0 * (-x * x / 288.0).exp() - 10.0 * (1.0 - wall)
+    };
+    let at = |i: u32| i as f32 - 128.0;
+    let heights: Vec<f32> = (0..side * side).map(|i| h(at(i % side))).collect();
+    let normals: Vec<[f32; 3]> = (0..side * side)
+        .map(|i| {
+            let x = at(i % side);
+            let gx = h(x + 0.5) - h(x - 0.5);
+            Vec3::new(-gx, 1.0, 0.0).normalize().to_array()
+        })
+        .collect();
+    TerrainDraw::new(
+        [side, side],
+        1.0,
+        Vec3::ZERO,
+        heights.into(),
+        normals.into(),
+        [0.6; 3],
+        1.0,
+        22,
+    )
+    .expect("a valid terrain")
+}
+
+#[test]
+fn needs_gpu_terrain_coarse_receiver_keeps_a_real_shadow() {
+    let Some(renderer) = skip_or_renderer("terrain_coarse_receiver_keeps_a_real_shadow") else {
+        return;
+    };
+    let (w, h) = (384u32, 216u32);
+    let size = FrameSize::native(w, h);
+    let mut scene = local_receive_scene(w, h);
+    scene.meshes = vec![].into();
+    scene.terrain = Some(lee_groove_terrain());
+    let eye = Vec3::new(-44.0, 100.0, 450.0);
+    scene.camera = crate::scene::RenderCamera {
+        view: Mat4::look_at_rh(eye, Vec3::new(-44.0, 0.0, 0.0), Vec3::Y),
+        projection: Mat4::perspective_rh(
+            50.0_f32.to_radians(),
+            crate::scene::aspect_ratio((w, h)),
+            0.1,
+            2000.0,
+        ),
+        position: eye,
+    };
+    // A sun 20 degrees over the horizon, from +x: the ridge's shadow ceiling over the trench is
+    // about 4.5 m above the base, so a lookup lifted by the chord's 10 m error would leave it.
+    scene.sun = Some(test_sun_framed(
+        Vec3::new(-1.0, -0.364, 0.0),
+        Vec3::splat(2.0),
+        0.002,
+        (160.0, 1.0, 600.0),
+    ));
+    let draw = scene.terrain.as_ref().expect("a terrain");
+    let mut levels = [0; crate::terrain::tree::MAX_LEVELS];
+    let (count, _) = crate::render::terrain_draw::terrain_counts_into(
+        draw,
+        &scene,
+        &mut Vec::new(),
+        &mut levels,
+    );
+    assert!(
+        levels[3..count].iter().any(|&patches| patches > 0),
+        "the groove is drawn at level 3 or coarser: {:?}",
+        &levels[..count]
+    );
+
+    let casting = renderer.render(&scene, size).expect("a casting render");
+    scene.terrain = scene.terrain.map(|t| t.with_cast_shadows(false));
+    let plain = renderer
+        .render(&scene, size)
+        .expect("a render without casters");
+    let (mut lit, mut dark) = (u32::MAX, 0);
+    for z in [-20.0, -10.0, 0.0, 10.0, 20.0] {
+        let (px, py) = pixel_of(&scene, Vec3::new(-44.0, 0.0, z), w, h);
+        let (before, after) = (luma(&plain, px, py), luma(&casting, px, py));
+        lit = lit.min(before);
+        dark = dark.max(after);
+    }
+    assert!(lit > 30, "the groove floor is lit without casters: {lit}");
+    // Measured: lit 525 and over, shadowed 0; an over-lifted rise leaves the shadow at the lit value.
+    assert!(
+        dark * 3 < lit,
+        "the groove must stay in the ridge's shadow: {lit} -> {dark}"
+    );
+}

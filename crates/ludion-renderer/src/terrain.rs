@@ -48,6 +48,18 @@
 //! shadow starts lower and later than the fine surface would cast it, offset by about
 //! `drop / tan(sun elevation)`.
 //!
+//! A receiver has the opposite fault: its coarse chord lies *below* the fine surface over a convex
+//! stretch, so below the caster, and it shadows itself. Each camera patch therefore carries a
+//! **rise**, the signed bound `max(fine - coarse, 0)` taken like the drop (a concave hollow, where
+//! the chord sits above the ground, is not lifted; monotone up the levels, so morphing never lowers
+//! it): its own corner rises (`rise`) and the next
+//! coarser level's corner field at its corners (`rise_coarse`). The vertex stage blends them by the
+//! morph factor, so a patch morphed into its parent's level rises as the parent does and neighbours
+//! meet without a step. Only the sun-shadow lookup is lifted, by that rise, onto or above the fine
+//! ground (`sun_shadow_lift` in `shade`); the drawn surface, its normals, the view vector, the light
+//! lookups and GI keep the unlifted position. The far ring's tree takes its rises over the walkable
+//! points alone and has no caster drops, since the ring casts nothing to receive.
+//!
 //! # Shader interface
 //!
 //! Group 4, which keeps the mesh-material group off terrain pipelines:
@@ -150,10 +162,12 @@
 //! point.
 //!
 //! The camera views (scene, its medium twin, prepass, secondary views and probe faces) draw the
-//! extended tree through the far entry points (`vs_far`). The vertex stage blends the normal and
-//! the weights as it does the height, from the clamped edge point to the far grid, and passes them
-//! on: a fragment over the walkable square reads the point textures as without a ring, one outside
-//! it takes the varyings, and both are shaded by the one `terrain_shade`.
+//! extended tree through the far entry points (`vs_far`). The vertex stage blends the weights as it
+//! does the height, from the clamped edge point to the far grid, and derives the normal from the
+//! drawn height: the gradients of the edge and far surfaces blended by `s`, plus `(h_far - h_edge)`
+//! times the gradient of `s`, so the band is lit as the ramp it is (`mirror::extended_normal`).
+//! It passes both on: a fragment over the walkable square reads the point textures as without a
+//! ring, one outside it takes the varyings, and both are shaded by the one `terrain_shade`.
 //!
 //! The ring receives sun shadows and casts none: shadow maps draw the walkable tree. Far casters
 //! wait for a low sun showing unshadowed ring hills in the T5 look. The virtual grid is at most

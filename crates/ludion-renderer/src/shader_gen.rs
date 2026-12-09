@@ -6187,6 +6187,8 @@ pub const SPRITE_VS_MAIN_INPUTS: &[(u32, wgpu::VertexFormat)] = &[
 pub const TERRAIN_VS_FAR_INPUTS: &[(u32, wgpu::VertexFormat)] = &[
     (0, wgpu::VertexFormat::Uint32x4),
     (1, wgpu::VertexFormat::Float32x4),
+    (3, wgpu::VertexFormat::Float32x4),
+    (4, wgpu::VertexFormat::Float32x4),
 ];
 
 /// `terrain.wgsl`'s `vs_main` `@location` inputs, in location order.
@@ -6194,6 +6196,8 @@ pub const TERRAIN_VS_MAIN_INPUTS: &[(u32, wgpu::VertexFormat)] = &[
     (0, wgpu::VertexFormat::Uint32x4),
     (1, wgpu::VertexFormat::Float32x4),
     (2, wgpu::VertexFormat::Float32x4),
+    (3, wgpu::VertexFormat::Float32x4),
+    (4, wgpu::VertexFormat::Float32x4),
 ];
 
 /// `terrain_prepass.wgsl`'s `vs_far` `@location` inputs, in location order.

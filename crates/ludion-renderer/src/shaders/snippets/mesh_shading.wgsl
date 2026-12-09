@@ -7,6 +7,10 @@
 // world fragment carries none of those branches.
 override VIEWMODEL: bool = false;
 
+// Metres the sun-shadow lookup rises above the shaded point; only terrain sets it (a drawn chord
+// can sit under the fine ground its caster was drawn from). Zero for meshes.
+var<private> sun_shadow_lift: f32 = 0.0;
+
 // True only in the blended-mesh twins (`Mesh.blend`): the Bayer fade dither does not discard and
 // `shade_fragment` returns the opacity in alpha, the fade multiplied in. A pipeline constant, so an
 // opaque fragment carries none of it.
@@ -719,6 +723,9 @@ fn shade(
         var sun_point = world_pos;
         if (is_viewmodel) {
             sun_point = camera.cam_pos.xyz;
+        }
+        if (sun_shadow_lift != 0.0) {
+            sun_point.y += sun_shadow_lift;
         }
         let shadow = sun_shadow(sun_point, n) * direct_ao;
         if (sun.disc_sin > 0.0) {

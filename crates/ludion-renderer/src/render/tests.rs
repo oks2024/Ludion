@@ -13865,9 +13865,10 @@ fn terrain_vs_main_inputs_match_the_patch_attributes() {
         .map(|a| (a.shader_location, a.format))
         .collect();
     assert_eq!(attributes, crate::shader_gen::TERRAIN_VS_MAIN_INPUTS);
+    // The depth prepass reads the patch's cell, morph and drop and ignores the rise.
     assert_eq!(
-        attributes,
-        crate::shader_gen::TERRAIN_PREPASS_VS_MAIN_INPUTS
+        attributes[..3],
+        *crate::shader_gen::TERRAIN_PREPASS_VS_MAIN_INPUTS
     );
 }
 

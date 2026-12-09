@@ -6,7 +6,10 @@ use ludion_render_graph::MAX_TEXTURE_DIMENSION_2D;
 use ludion_terrain::HeightGrid;
 
 use super::gpu::{PATCH_ATTRIBUTES, TerrainGpu, signed_unit_f16};
-use super::mirror::{extended_height, extended_vertex, patch_indices, vertex};
+use super::mirror::{
+    extended_height, extended_normal, extended_vertex, extended_vertex_rise, patch_indices, vertex,
+    vertex_rise,
+};
 use super::tree::{TerrainPatchRaw, TerrainTree};
 use super::{
     FAR_BLEND_CELLS, PATCH_QUADS, SHADOW_MAX_PATCHES, TerrainDraw, TerrainDrawError, TerrainFar,
@@ -191,6 +194,13 @@ impl Surface<'_> {
         match self.ring {
             Some((far, tree)) => extended_vertex(self.draw, far, tree, patch, self.eye, vi),
             None => vertex(self.draw, patch, self.eye, vi),
+        }
+    }
+
+    fn rise(&self, patch: &TerrainPatchRaw, vi: u32) -> f32 {
+        match self.ring {
+            Some((far, tree)) => extended_vertex_rise(self.draw, far, tree, patch, self.eye, vi),
+            None => vertex_rise(self.draw, patch, self.eye, vi),
         }
     }
 
@@ -726,6 +736,8 @@ fn patch_triangles_face_up_and_split_on_the_collider_diagonal() {
         cell: [0; 4],
         morph: [0.0; 4],
         drop: [0.0; 4],
+        rise: [0.0; 4],
+        rise_coarse: [0.0; 4],
     };
     let indices = patch_indices();
     assert_eq!(indices.len(), (PATCH_QUADS * PATCH_QUADS * 6) as usize);
@@ -895,6 +907,8 @@ fn terrain_shadow_caster_never_rises_above_the_ground() {
                 cell: [node[0] * width, node[1] * width, level, 0],
                 morph: [0.0; 4],
                 drop: corners,
+                rise: [0.0; 4],
+                rise_coarse: [0.0; 4],
             }];
             let caster = Surface {
                 draw: &draw,
@@ -990,6 +1004,8 @@ fn terrain_shadow_drop_lowers_the_mirrored_vertex() {
             cell: [0; 4],
             morph: [0.0; 4],
             drop: [drop; 4],
+            rise: [0.0; 4],
+            rise_coarse: [0.0; 4],
         };
         vertex(&draw, &patch, Vec3::ZERO, vi)
     };
@@ -1436,6 +1452,290 @@ fn the_far_seam_has_no_step() {
     }
 }
 
+/// A plane's unit normal for gradient `g` in metres.
+fn plane_normal(g: [f32; 2]) -> [f32; 3] {
+    Vec3::new(-g[0], 1.0, -g[1]).normalize().into()
+}
+
+#[test]
+fn the_far_seam_normal_is_the_gradient_of_the_drawn_height() {
+    // Two planes, so every gradient in the band is exact and a central difference of the drawn
+    // height is its true slope away from the ramp's kinks.
+    let (g_walk, g_far) = ([0.3, 0.1], [-0.2, 0.4]);
+    let size = [41, 33];
+    let spacing = 1.0;
+    let at = |side: u32, i: u32| (i as f32 - (side - 1) as f32 / 2.0) * spacing;
+    let heights: Vec<f32> = (0..size[1])
+        .flat_map(|iz| {
+            (0..size[0]).map(move |ix| g_walk[0] * at(size[0], ix) + g_walk[1] * at(size[1], iz))
+        })
+        .collect();
+    let normals = vec![plane_normal(g_walk); heights.len()];
+    let plain = TerrainDraw::new(
+        size,
+        spacing,
+        Vec3::ZERO,
+        heights.into(),
+        normals.into(),
+        [0.5; 3],
+        0.8,
+        11,
+    )
+    .expect("a valid terrain");
+    let far_spacing = 8.0;
+    let far_size = [
+        ((size[0] - 1) as f32 * spacing / far_spacing).ceil() as u32 + 2 * 20,
+        ((size[1] - 1) as f32 * spacing / far_spacing).ceil() as u32 + 2 * 20,
+    ];
+    let far_at = |side: u32, i: u32| (i as f32 - (side - 1) as f32 / 2.0) * far_spacing;
+    let far_heights: Vec<f32> = (0..far_size[1])
+        .flat_map(|iz| {
+            (0..far_size[0]).map(move |ix| {
+                g_far[0] * far_at(far_size[0], ix) + g_far[1] * far_at(far_size[1], iz) + 6.0
+            })
+        })
+        .collect();
+    let far_normals = vec![plane_normal(g_far); far_heights.len()];
+    let far = TerrainFar::new(
+        far_size,
+        far_spacing,
+        far_heights.into(),
+        far_normals.into(),
+        12,
+    )
+    .expect("a valid ring");
+    let draw = plain.with_far(far).expect("the ring fits");
+    let far = draw.far().expect("ringed");
+    let r = draw.extended_tree().expect("ringed").offset();
+    let h = |q: [i32; 2]| extended_height(&draw, far, r, q.map(|v| v as u32));
+    let band = (FAR_BLEND_CELLS * far.spacing() / spacing) as i32;
+    let last = [
+        r[0] as i32 + size[0] as i32 - 1,
+        r[1] as i32 + size[1] as i32 - 1,
+    ];
+    let first = [r[0] as i32, r[1] as i32];
+    let mut checked = 0;
+    // Points a few steps out on each side, along each edge, and past each corner off the diagonal.
+    let mut points = Vec::new();
+    for out in [1, 2, band / 2, band - 2] {
+        for along in [first[1] + 3, (first[1] + last[1]) / 2, last[1] - 3] {
+            points.push([first[0] - out, along]);
+            points.push([last[0] + out, along]);
+        }
+        for along in [first[0] + 3, (first[0] + last[0]) / 2, last[0] - 3] {
+            points.push([along, first[1] - out]);
+            points.push([along, last[1] + out]);
+        }
+    }
+    for (dx, dz) in [(3, 1), (1, 3)] {
+        points.push([first[0] - dx, first[1] - dz]);
+        points.push([last[0] + dx, last[1] + dz]);
+    }
+    for q in points {
+        let derived = extended_normal(&draw, far, r, q.map(|v| v as u32));
+        let slope = |axis: usize| {
+            let (mut lo, mut hi) = (q, q);
+            lo[axis] -= 1;
+            hi[axis] += 1;
+            (h(hi) - h(lo)) / (2.0 * spacing)
+        };
+        let expected = Vec3::new(-slope(0), 1.0, -slope(1)).normalize();
+        assert!(
+            (derived - expected).length() < 1e-3,
+            "{q:?}: {derived} vs {expected}"
+        );
+        checked += 1;
+    }
+    assert!(checked > 40);
+}
+
+/// The fine ground at world `(x, z)` on the collider's diagonal, or `None` off the walkable square.
+fn fine_ground(draw: &TerrainDraw, x: f32, z: f32) -> Option<f32> {
+    let [sx, sz] = draw.size();
+    let spacing = draw.spacing();
+    let origin = draw.origin();
+    let u = (x - origin.x) / spacing + (sx - 1) as f32 / 2.0;
+    let v = (z - origin.z) / spacing + (sz - 1) as f32 / 2.0;
+    let eps = 1e-3;
+    if u < -eps || v < -eps || u > (sx - 1) as f32 + eps || v > (sz - 1) as f32 + eps {
+        return None;
+    }
+    let (u, v) = (u.clamp(0.0, (sx - 1) as f32), v.clamp(0.0, (sz - 1) as f32));
+    let (iu, iv) = ((u as u32).min(sx - 2), (v as u32).min(sz - 2));
+    let (fx, fz) = (u - iu as f32, v - iv as f32);
+    let h = |x: u32, z: u32| draw.heights()[(z * sx + x) as usize];
+    // The cell splits from (iu, iv + 1) to (iu + 1, iv).
+    Some(if fx + fz <= 1.0 {
+        let ha = h(iu, iv);
+        ha + fx * (h(iu + 1, iv) - ha) + fz * (h(iu, iv + 1) - ha)
+    } else {
+        let hd = h(iu + 1, iv + 1);
+        hd + (1.0 - fx) * (h(iu, iv + 1) - hd) + (1.0 - fz) * (h(iu + 1, iv) - hd)
+    })
+}
+
+/// Checks, between vertices as the rasterizer interpolates them, that each patch triangle's height
+/// plus its rise reaches the fine ground: at its centroid, its edge midpoints and, on grids small
+/// enough to walk, every whole point under it. A triangle with a vertex part-way through its morph
+/// is left to the vertex check: its surface is neither level's, and on the test grid's cliff it
+/// strays from both by more than any drop. Returns how many coarse patches were checked.
+fn check_rise_lifts_onto_the_ground(surface: &Surface<'_>, case: &str) -> u32 {
+    let draw = surface.draw;
+    let [sx, sz] = draw.size();
+    let walk_points = sx * sz <= 5000;
+    let spacing = draw.spacing();
+    let origin = draw.origin();
+    let mut coarse = 0;
+    for patch in surface.patches {
+        coarse += u32::from(patch.cell[2] >= 2);
+        let vertices: Vec<(Vec3, f32)> = (0..N * N)
+            .map(|vi| (surface.vertex(patch, vi), surface.rise(patch, vi)))
+            .collect();
+        let unmorphed = TerrainPatchRaw {
+            morph: [0.0; 4],
+            ..*patch
+        };
+        let stride = spacing * (1u32 << patch.cell[2]) as f32;
+        let part_way: Vec<bool> = (0..N * N)
+            .map(|vi| {
+                let moved = surface.vertex(&unmorphed, vi) - vertices[vi as usize].0;
+                let moved = moved.x.abs().max(moved.z.abs());
+                moved > 1e-4 && moved < stride - 1e-4
+            })
+            .collect();
+        for (vi, (at, rise)) in vertices.iter().enumerate() {
+            if let Some(ground) = fine_ground(draw, at.x, at.z) {
+                assert!(
+                    at.y + rise >= ground - 5e-4,
+                    "{case}: patch {:?} vertex {vi}: {} < {ground}",
+                    patch.cell,
+                    at.y + rise
+                );
+            }
+        }
+        for triangle in patch_indices().chunks_exact(3) {
+            if triangle.iter().any(|&vi| part_way[vi as usize]) {
+                continue;
+            }
+            let [a, b, c] = [0, 1, 2].map(|i| vertices[triangle[i] as usize]);
+            let (e1, e2) = (b.0 - a.0, c.0 - a.0);
+            let area = e1.x * e2.z - e1.z * e2.x;
+            if area.abs() < 1e-6 {
+                continue;
+            }
+            let mut weights = vec![
+                [1.0 / 3.0; 3],
+                [0.5, 0.5, 0.0],
+                [0.0, 0.5, 0.5],
+                [0.5, 0.0, 0.5],
+            ];
+            if walk_points {
+                let lo = a.0.min(b.0).min(c.0);
+                let hi = a.0.max(b.0).max(c.0);
+                let index = |v: f32, o: f32, side: u32| (v - o) / spacing + (side - 1) as f32 / 2.0;
+                let (x0, x1) = (index(lo.x, origin.x, sx).ceil(), index(hi.x, origin.x, sx));
+                let (z0, z1) = (index(lo.z, origin.z, sz).ceil(), index(hi.z, origin.z, sz));
+                for iz in (z0.max(0.0) as u32)..=(z1.max(0.0) as u32) {
+                    for ix in (x0.max(0.0) as u32)..=(x1.max(0.0) as u32) {
+                        let x = origin.x + (ix as f32 - (sx - 1) as f32 / 2.0) * spacing;
+                        let z = origin.z + (iz as f32 - (sz - 1) as f32 / 2.0) * spacing;
+                        let (px, pz) = (x - a.0.x, z - a.0.z);
+                        let w1 = (px * e2.z - pz * e2.x) / area;
+                        let w2 = (e1.x * pz - e1.z * px) / area;
+                        if w1 >= -1e-5 && w2 >= -1e-5 && w1 + w2 <= 1.0 + 1e-5 {
+                            weights.push([1.0 - w1 - w2, w1, w2]);
+                        }
+                    }
+                }
+            }
+            for [wa, wb, wc] in weights {
+                let at = wa * a.0 + wb * b.0 + wc * c.0;
+                let Some(ground) = fine_ground(draw, at.x, at.z) else {
+                    continue;
+                };
+                let lifted = at.y + wa * a.1 + wb * b.1 + wc * c.1;
+                // f32 positions on the 40 m cliff move the ground by about 1e-4 per 3e-6 m.
+                assert!(
+                    lifted >= ground - 5e-4,
+                    "{case}: patch {:?} at ({}, {}): {lifted} < {ground}",
+                    patch.cell,
+                    at.x,
+                    at.z
+                );
+            }
+        }
+    }
+    coarse
+}
+
+#[test]
+fn the_rise_lifts_every_camera_vertex_onto_the_fine_ground() {
+    let mut coarse = 0;
+    every_case(|draw, eye, patches, case| {
+        let surface = Surface {
+            draw,
+            ring: None,
+            eye,
+            patches,
+        };
+        coarse += check_rise_lifts_onto_the_ground(&surface, case);
+    });
+    every_extended_case(|surface, case| coarse += check_rise_lifts_onto_the_ground(surface, case));
+    assert!(coarse > 0, "no coarse patch was checked");
+}
+
+#[test]
+fn the_rise_is_continuous_across_patch_edges() {
+    let mut joined = 0;
+    let mut check = |surface: &Surface<'_>, case: &str| {
+        let (spacing, origin) = (surface.draw.spacing(), surface.draw.origin());
+        for (a, b, axis) in neighbours(surface.size(), surface.patches) {
+            // The vertices on the shared edge: `a`'s last row or column and `b`'s first.
+            // Odd vertices morph along the edge, so only the even ones sit where the grid has them.
+            let along = |vi: u32| [vi % N, vi / N][axis];
+            let even = |vi: u32| [vi % N, vi / N][1 - axis].is_multiple_of(2);
+            for va in (0..N * N).filter(|&vi| along(vi) == N - 1 && even(vi)) {
+                let pa = surface.vertex(&a, va);
+                for vb in (0..N * N).filter(|&vi| along(vi) == 0 && even(vi)) {
+                    let pb = surface.vertex(&b, vb);
+                    if (pa.x - pb.x).abs() > 1e-4 || (pa.z - pb.z).abs() > 1e-4 {
+                        continue;
+                    }
+                    // Vertices past the grid collapse onto its edge, several to one point.
+                    let [sx, sz] = surface.size();
+                    let half = [(sx - 1) as f32, (sz - 1) as f32].map(|n| n * spacing / 2.0);
+                    if (pa.x - origin.x).abs() >= half[0] - 1e-3
+                        || (pa.z - origin.z).abs() >= half[1] - 1e-3
+                    {
+                        continue;
+                    }
+                    let (ra, rb) = (surface.rise(&a, va), surface.rise(&b, vb));
+                    assert!(
+                        (ra - rb).abs() <= 1e-4,
+                        "{case}: {:?} beside {:?} at ({}, {}): {ra} vs {rb}",
+                        a.cell,
+                        b.cell,
+                        pa.x,
+                        pa.z
+                    );
+                    joined += u32::from(a.cell[2] != b.cell[2]);
+                }
+            }
+        }
+    };
+    every_case(|draw, eye, patches, case| {
+        let surface = Surface {
+            draw,
+            ring: None,
+            eye,
+            patches,
+        };
+        check(&surface, case);
+    });
+    every_extended_case(|surface, case| check(surface, case));
+    assert!(joined > 0, "no 2:1 edge was checked");
+}
+
 /// The far grid's bilinear height at local `(x, z)`, clamped to its edge.
 fn bilinear(far: &TerrainFar, x: f32, z: f32) -> f32 {
     let [sx, sz] = far.size();
@@ -1526,6 +1826,8 @@ fn terrain_surface_height_is_the_nearest_level() {
                 cell: [node_x, node_z, 0, 0],
                 morph: [0.0; 4],
                 drop: [0.0; 4],
+                rise: [0.0; 4],
+                rise_coarse: [0.0; 4],
             };
             for vi in 0..N * N {
                 let v = vertex(&draw, &patch, Vec3::ZERO, vi);
@@ -1557,4 +1859,38 @@ fn terrain_surface_height_splits_on_the_collider_diagonal() {
     assert_eq!(draw.surface_height(-0.5, -0.5), Some(10.75));
     // (0.75, 0.75): 7 + 0.25 * (2 - 7) + 0.25 * (1 - 7).
     assert_eq!(draw.surface_height(0.5, 0.5), Some(14.25));
+}
+
+/// First-frame CPU cost of the lazy tree builds at 1025²: `cargo nextest run -p ludion-renderer
+/// --release --run-ignored only -E 'test(=terrain::tests::terrain_tree_build_cost)'`.
+#[test]
+#[ignore = "a timing measurement: run it in release"]
+// A measurement, never on the sim path.
+#[allow(clippy::disallowed_methods)]
+fn terrain_tree_build_cost() {
+    fn median_ms(mut run: impl FnMut()) -> f64 {
+        let mut times: Vec<f64> = (0..5)
+            .map(|_| {
+                let start = std::time::Instant::now();
+                run();
+                start.elapsed().as_secs_f64() * 1e3
+            })
+            .collect();
+        times.sort_by(f64::total_cmp);
+        times[2]
+    }
+    let hills = |x: f32, z: f32| {
+        12.0 * (x * 0.05).sin() * (z * 0.04).cos() + 3.0 * (x * 0.31 + z * 0.17).sin()
+    };
+    let plain = rough([1025, 1025], hills, 31);
+    let far = far_of(&plain, 1000.0, 8.0);
+    let new = median_ms(|| {
+        std::hint::black_box(TerrainTree::new(&plain));
+    });
+    let extended = median_ms(|| {
+        std::hint::black_box(TerrainTree::extended(&plain, &far));
+    });
+    eprintln!(
+        "tree build, 1025^2 at 1 m: new {new:.1} ms, extended (1 km ring at 8 m) {extended:.1} ms"
+    );
 }

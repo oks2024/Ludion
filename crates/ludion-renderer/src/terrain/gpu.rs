@@ -18,8 +18,9 @@ use crate::reused_buffer::ReusedBuffer;
 use crate::shader_gen;
 
 /// The instance layout of [`TerrainPatchRaw`], step mode `Instance`.
-pub(crate) const PATCH_ATTRIBUTES: [wgpu::VertexAttribute; 3] =
-    wgpu::vertex_attr_array![0 => Uint32x4, 1 => Float32x4, 2 => Float32x4];
+pub(crate) const PATCH_ATTRIBUTES: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![
+    0 => Uint32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4, 4 => Float32x4
+];
 
 struct Held {
     hash: u64,
