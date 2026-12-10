@@ -1462,6 +1462,81 @@ pub struct Environment {
     #[schemars(range(min = 0.0))]
     #[schemars(extend("x-ui-range" = [0.0, 4.0]))]
     pub ibl_intensity: f32,
+    /// One procedural cloud layer drawn in the sky (default none): see [`Clouds`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clouds: Option<Clouds>,
+}
+
+/// A procedural cloud layer on an [`Environment`]: a horizontal plane at `altitude` whose density is a
+/// pure function of world `x`/`z`, the drift on the game clock and `seed`. It is drawn in the sky only,
+/// lit toward the scene's sun; a camera at or above `altitude` sees none. Drawing only: it changes
+/// neither the simulation nor its `WorldHash`.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq)]
+pub struct Clouds {
+    /// How much of the sky is covered, `[0, 1]` (default `0.5`): `0` draws nothing, `1` is overcast.
+    #[serde(default = "clouds_cover_default")]
+    #[schemars(range(min = 0.0, max = 1.0))]
+    pub cover: f32,
+    /// Size of one cloud mass in metres, validated `> 0` (default `400.0`).
+    #[serde(default = "clouds_scale_default")]
+    #[schemars(extend("exclusiveMinimum" = 0.0))]
+    #[schemars(extend("x-ui-range" = [50.0, 2000.0]))]
+    pub scale: f32,
+    /// Edge softness `[0, 1]` (default `0.5`): `0` is hard-edged, `1` is wispy.
+    #[serde(default = "clouds_softness_default")]
+    #[schemars(range(min = 0.0, max = 1.0))]
+    pub softness: f32,
+    /// Wind in metres per second along world `x` and `z`, on the game clock (default `[3.0, 1.0]`).
+    #[serde(default = "clouds_drift_default")]
+    pub drift: [f32; 2],
+    /// The shaded side's linear HDR radiance (default `[0.45, 0.46, 0.48]`); the sun adds to it.
+    #[serde(default = "clouds_color_default")]
+    pub color: [f32; 3],
+    /// World `y` of the layer in metres, validated `> 0` (default `1000.0`).
+    #[serde(default = "clouds_altitude_default")]
+    #[schemars(extend("exclusiveMinimum" = 0.0))]
+    pub altitude: f32,
+    /// Picks the cloud field (default `0`).
+    #[serde(default)]
+    pub seed: u32,
+}
+
+fn clouds_cover_default() -> f32 {
+    0.5
+}
+
+fn clouds_scale_default() -> f32 {
+    400.0
+}
+
+fn clouds_softness_default() -> f32 {
+    0.5
+}
+
+fn clouds_drift_default() -> [f32; 2] {
+    [3.0, 1.0]
+}
+
+fn clouds_color_default() -> [f32; 3] {
+    [0.45, 0.46, 0.48]
+}
+
+fn clouds_altitude_default() -> f32 {
+    1000.0
+}
+
+impl Default for Clouds {
+    fn default() -> Self {
+        Clouds {
+            cover: clouds_cover_default(),
+            scale: clouds_scale_default(),
+            softness: clouds_softness_default(),
+            drift: clouds_drift_default(),
+            color: clouds_color_default(),
+            altitude: clouds_altitude_default(),
+            seed: 0,
+        }
+    }
 }
 
 impl Default for Environment {
@@ -1474,6 +1549,7 @@ impl Default for Environment {
             sun_disc_intensity: 1.0,
             ambient: ambient_default(),
             ibl_intensity: 1.0,
+            clouds: None,
         }
     }
 }
@@ -1484,9 +1560,17 @@ impl SemanticValidate for Environment {
     /// array elements), so it lives here (the `Collider.half_extents` precedent). The scalar fields
     /// carry their own schemars `range(min = 0)`, so a negative scalar is the schema's `L1014` and is
     /// not re-checked here. Defensive: runs on a schema-clean value; an absent field (its default is
-    /// valid) or a wrong *shape* adds nothing.
+    /// valid) or a wrong *shape* adds nothing. `clouds.color` follows the shared colour rule (`L1263`).
     fn validate_semantics(value: &Value) -> Vec<Diagnostic> {
         let mut out = Vec::new();
+        if let Some(color) = value
+            .get("clouds")
+            .and_then(|clouds| clouds.get("color"))
+            .and_then(Value::as_array)
+        {
+            let elements: Vec<f64> = color.iter().filter_map(Value::as_f64).collect();
+            out.extend(color_diagnostics("Environment", "/clouds/color", &elements));
+        }
         for field in ["sky_zenith", "sky_horizon", "sky_ground", "ambient"] {
             let Some(color) = value.get(field).and_then(Value::as_array) else {
                 continue;
@@ -2599,6 +2683,33 @@ pub struct PostProcess {
     #[schemars(range(min = 0.0))]
     #[schemars(extend("x-ui-range" = [0.05, 2.0]))]
     pub ssr_thickness: f32,
+    /// Painterly filter strength, in `[0, 1]` (default `0.0`, off).
+    ///
+    /// An edge-preserving filter that flattens small detail into stroke-like patches after the
+    /// vignette, before anti-aliasing, grain and dither, so neither of the last two is smeared.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    #[schemars(range(min = 0.0, max = 1.0))]
+    #[schemars(extend("x-ui-range" = [0.0, 1.0]))]
+    pub paint: f32,
+    /// Painterly filter radius as a fraction of the frame height, in `[0, 0.008]` (default `0.003`,
+    /// about 3 px, a 6 px stroke at 1080p).
+    ///
+    /// Screen-relative so that supersampling does not change the look. The filter radius is never
+    /// under one pixel, so `0.0` means the finest stroke.
+    #[serde(
+        default = "paint_size_default",
+        skip_serializing_if = "is_paint_size_default"
+    )]
+    #[schemars(range(min = 0.0, max = 0.008))]
+    pub paint_size: f32,
+    /// Painterly filter: the distance from the camera, in metres, over which the stroke fades in,
+    /// validated `>= 0` (default `0.0`, even strength at every distance).
+    ///
+    /// Keeps what is close readable while the distance turns painterly.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    #[schemars(range(min = 0.0))]
+    #[schemars(extend("x-ui-range" = [0.0, 50.0]))]
+    pub paint_near: f32,
 }
 
 impl SemanticValidate for PostProcess {
@@ -2867,6 +2978,9 @@ impl Default for PostProcess {
             ssr_fade: ssr_fade_default(),
             ssr_max_distance: ssr_max_distance_default(),
             ssr_thickness: ssr_thickness_default(),
+            paint: 0.0,
+            paint_size: paint_size_default(),
+            paint_near: 0.0,
         }
     }
 }
@@ -7115,6 +7229,13 @@ fn is_ssr_max_distance_default(value: &f32) -> bool {
 fn is_ssr_thickness_default(value: &f32) -> bool {
     *value == ssr_thickness_default()
 }
+fn paint_size_default() -> f32 {
+    0.003
+}
+#[allow(clippy::float_cmp)]
+fn is_paint_size_default(value: &f32) -> bool {
+    *value == paint_size_default()
+}
 fn one3() -> [f32; 3] {
     [1.0; 3]
 }
@@ -7983,6 +8104,11 @@ mod tests {
         let dof = &schema["properties"]["dof"];
         assert_eq!(dof["x-ui-range"], serde_json::json!([0.0, 0.15]));
         assert_eq!(dof["maximum"], serde_json::json!(0.25));
+
+        let paint = &schema["properties"]["paint"];
+        assert_eq!(paint["maximum"], serde_json::json!(1.0));
+        let paint_size = &schema["properties"]["paint_size"];
+        assert_eq!(paint_size["maximum"], serde_json::json!(0.008));
 
         // A colour triple states no travel at all: three narrow tracks are a worse control than the
         // colour picker that belongs there, and the absence is what keeps clients from drawing one.
@@ -10654,9 +10780,56 @@ mod tests {
             sun_disc_intensity: 8.0,
             ambient: [0.02, 0.02, 0.03],
             ibl_intensity: 1.5,
+            clouds: Some(Clouds {
+                cover: 0.8,
+                seed: 7,
+                ..Clouds::default()
+            }),
         };
         let json = serde_json::to_value(env).unwrap();
         assert_eq!(serde_json::from_value::<Environment>(json).unwrap(), env);
+    }
+
+    /// A cloudless `Environment` serializes without the key, so existing scenes keep their bytes.
+    #[test]
+    fn absent_clouds_are_not_serialized() {
+        let json = r#"{"sky_zenith":[0.5,0.25,1.0]}"#;
+        let env: Environment = serde_json::from_str(json).unwrap();
+        assert_eq!(env.clouds, None);
+        let out = serde_json::to_string(&env).unwrap();
+        assert!(!out.contains("clouds"), "{out}");
+        let again: Environment = serde_json::from_str(&out).unwrap();
+        assert_eq!(serde_json::to_string(&again).unwrap(), out);
+    }
+
+    #[test]
+    fn empty_clouds_take_the_defaults() {
+        let env: Environment = serde_json::from_value(serde_json::json!({ "clouds": {} })).unwrap();
+        assert_eq!(env.clouds, Some(Clouds::default()));
+    }
+
+    #[test]
+    fn negative_clouds_color_is_l1263() {
+        let bad = serde_json::json!({ "clouds": { "color": [0.1, -0.1, 0.1] } });
+        let out = Environment::validate_semantics(&bad);
+        assert_eq!(out.len(), 1, "{out:?}");
+        assert_eq!(out[0].code.as_str(), "L1263");
+        assert_eq!(out[0].path.as_deref(), Some("/clouds/color/1"));
+    }
+
+    #[test]
+    fn out_of_range_clouds_scalars_are_schema_errors() {
+        let registry = builtin_registry();
+        for field in ["cover: 1.5", "scale: 0.0"] {
+            let bad = format!(
+                "format: 1\nentities:\n  - components:\n      Environment:\n        clouds:\n          {field}\n"
+            );
+            let diagnostics = ludion_scene::check(&bad, &registry).unwrap_err();
+            assert!(
+                diagnostics.iter().any(|d| d.code.as_str() == "L1014"),
+                "{field}: {diagnostics:?}"
+            );
+        }
     }
 
     /// A well-formed `Environment` validates through the real scene checker — the registry picks the
@@ -10911,6 +11084,28 @@ mod tests {
         }
     }
 
+    /// An unauthored paint stage writes no key, so `WorldHash` and committed replays do not move.
+    #[test]
+    fn an_unauthored_paint_stage_serializes_nothing() {
+        let json = serde_json::to_value(PostProcess::default()).unwrap();
+        for key in ["paint", "paint_size", "paint_near"] {
+            assert!(json.get(key).is_none(), "`{key}` leaked into {json}");
+        }
+        let authored = serde_json::to_value(PostProcess {
+            paint: 0.8,
+            paint_size: 0.005,
+            paint_near: 12.0,
+            ..PostProcess::default()
+        })
+        .unwrap();
+        for key in ["paint", "paint_size", "paint_near"] {
+            assert!(
+                authored.get(key).is_some(),
+                "`{key}` missing from {authored}"
+            );
+        }
+    }
+
     /// `L1273` names the offending pointer for each rule, and a valid authored look passes.
     #[test]
     fn invalid_ssr_fields_reach_l1273() {
@@ -11110,6 +11305,9 @@ mod tests {
             ssr_fade: [0.3, 0.5],
             ssr_max_distance: 12.0,
             ssr_thickness: 0.25,
+            paint: 0.8,
+            paint_size: 0.005,
+            paint_near: 12.0,
         };
         let json = serde_json::to_value(&post).unwrap();
         assert_eq!(json["tonemap"], serde_json::json!("aces"));
@@ -11207,6 +11405,10 @@ mod tests {
             ("ssr", "1.5"),
             ("ssr_max_distance", "-1.0"),
             ("ssr_thickness", "-0.1"),
+            ("paint", "-0.1"),
+            ("paint", "1.5"),
+            ("paint_size", "0.02"),
+            ("paint_near", "-1.0"),
         ] {
             let bad = format!(
                 "format: 1\nentities:\n  - components:\n      PostProcess:\n        \

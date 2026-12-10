@@ -339,7 +339,8 @@ pub fn scene_render_view_diagnostics(scene: &Scene) -> Vec<Diagnostic> {
 }
 
 /// The fields of a `PostProcess` a view never runs, each a gate that is on above 0.
-const VIEW_IGNORED_POST_FIELDS: [&str; 5] = ["ssao", "ssr", "dof", "shafts", "fog_density"];
+const VIEW_IGNORED_POST_FIELDS: [&str; 6] =
+    ["ssao", "ssr", "dof", "shafts", "paint", "fog_density"];
 
 /// `L2378` for a `PostProfile` beside no `PostProcess`, a repeated profile name and a `RenderView.post`
 /// naming no profile; `L2377` for each field a view-named profile authors that no view runs.
@@ -420,7 +421,7 @@ fn post_profile_diagnostics(scene: &Scene, out: &mut Vec<Diagnostic>) {
                     )
                     .with_path(format!("/entities/{index}/components/PostProcess/{field}"))
                     .with_help(
-                        "remove the field; a view runs no ssao, ssr, dof or shafts and takes its fog from the scene; `ludion explain L2377`",
+                        "remove the field; a view runs no ssao, ssr, dof, shafts or paint and takes its fog from the scene; `ludion explain L2377`",
                     ),
                 );
             }

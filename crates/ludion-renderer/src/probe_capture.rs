@@ -83,6 +83,7 @@ pub(crate) fn face_scene(scene: &RenderScene, position: Vec3, face: u32) -> Rend
     out.screen_effects.clear();
     out.views.clear();
     out.rain = None;
+    out.clouds = None;
     out.debug_lines.clear();
     out.probes.clear();
     // A face is lit with the anchored box: a fit to a 90° face camera means nothing.
@@ -96,6 +97,7 @@ pub(crate) fn face_scene(scene: &RenderScene, position: Vec3, face: u32) -> Rend
     post.ssr = 0.0;
     post.shafts = 0.0;
     post.dof = 0.0;
+    post.paint = 0.0;
     out.post = Some(post);
     if let Some(env) = &mut out.environment {
         env.sun_disc_size = 0.0;

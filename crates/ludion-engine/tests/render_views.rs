@@ -408,7 +408,7 @@ fn check_scene_reports_each_post_profile_mistake_at_its_pointer() {
 fn a_profile_a_view_names_warns_for_every_field_the_view_ignores() {
     let profile = profile_entity(
         "feed",
-        "        ssao: 1.0\n        ssr: 0.5\n        dof: 0.2\n        shafts: 1.0\n        fog_density: 0.1\n        contrast: 2.0\n",
+        "        ssao: 1.0\n        ssr: 0.5\n        dof: 0.2\n        shafts: 1.0\n        fog_density: 0.1\n        paint: 0.5\n        contrast: 2.0\n",
     );
     let found = static_codes(&document(&[
         look_view("radar", "        post: feed\n"),
@@ -418,7 +418,7 @@ fn a_profile_a_view_names_warns_for_every_field_the_view_ignores() {
         .iter()
         .map(|(code, path)| (code.as_str(), path.clone().unwrap()))
         .collect();
-    assert_eq!(fields.len(), 5);
+    assert_eq!(fields.len(), 6);
     assert!(
         fields.iter().all(|(code, path)| *code == "L2377"
             && path.starts_with("/entities/3/components/PostProcess/"))

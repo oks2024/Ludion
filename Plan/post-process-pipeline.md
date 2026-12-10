@@ -704,6 +704,9 @@ engine hard-codes. The engine ships neutral defaults and orthogonal operators.
    *Amended (an external game's request 0009, owner-approved 2026-10-29):* with anti-aliasing on, the order is
    vignette → AA → grain → dither, grain and dither run by the AA's last pass (`smaa_blend`);
    AA-off frames are unchanged.
+   *Amended (an external game's request 0040, owner-approved 2026-12-10):* the painterly filter takes
+   its own passes by this rule, and the order is vignette → paint → AA → grain → dither, the last
+   pass owning grain and dither; paint-off frames are unchanged (`Plan/painterly-filter.md`).
 3. **Authoring surface: an opt-in `PostProcess` singleton component**, inline fields, lowest-
    `EntityId` wins, **absent ⇒ today's pipeline byte-for-byte** (the `Environment` /
    `DirectionalLight` precedent). `Environment` keeps sky/ambient/IBL — *lighting*; `PostProcess`
@@ -798,6 +801,8 @@ engine hard-codes. The engine ships neutral defaults and orthogonal operators.
     art-direction decision, not a rejection** — the normal target exists after wave 7, so the
     build is cheap whenever the direction is chosen. With a cascaded sun the shafts march the cascades,
     which cover the `3/fog_density` reach (an external game's request 0011, `Plan/shadow-mapping.md` decisions 15 and 17).
+    *Amended (an external game's request 0040, owner-approved 2026-12-10):* an opt-in painterly
+    filter is in the roster (`Plan/painterly-filter.md`); outlines stay deferred.
 14. **Budget by effect group, calibrated on a new all-on scene.** `[post_groups]` ceilings
     (bloom, ssao, dof, shafts, composite) summing member passes, plus a `[post] total`; a budget
     entry for an **absent** pass skips rather than fails (conditional passes require it). A mip

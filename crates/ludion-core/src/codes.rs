@@ -12077,7 +12077,7 @@ Fix: declare the layer once at the top of the scene, or correct the spelling.
         code: code::POST_PROFILE_VIEW_IGNORED,
         severity: Severity::Warning,
         title: "a view ignores a PostProfile field",
-        explanation: "A `PostProfile` that a `RenderView.post` names authors `ssao`, `ssr`, `dof`, `shafts` or a
+        explanation: "A `PostProfile` that a `RenderView.post` names authors `ssao`, `ssr`, `dof`, `shafts`, `paint` or a
 `fog_density` above 0 on its `PostProcess` (JSON Pointer `/entities/<i>/components/PostProcess/<field>`). A view
 never runs those passes, and it takes its medium (`fog_*`) from the scene's own `PostProcess`, so the field has no
 effect there. `check-scene` and `scene.check` report it; extract does not.
@@ -13623,8 +13623,9 @@ does not match anything the profiled engine could ever measure. Each table has i
   - `[systems]` and `[systems_max]`: the names the profiled engine registered its systems under.
   - `[passes]`: the frame graph's fixed pass names — `shadow`, `prepass`, `ssao`, `ssao_blur`,
     `scene`, `shafts`, `shafts_blur`, `dof_coc`, `dof`, `bloom_threshold`,
-    `bloom_down_1`..`bloom_down_5`, `bloom_up_0`..`bloom_up_4`, `composite`, `resolve`, `overlay`.
-  - `[post_groups]`: the post-process effect groups — `bloom`, `ssao`, `shafts`, `dof`, `lens`.
+    `bloom_down_1`..`bloom_down_5`, `bloom_up_0`..`bloom_up_4`, `composite`, `paint_tensor`,
+    `paint_filter`, `resolve`, `overlay`.
+  - `[post_groups]`: the post-process effect groups — `bloom`, `ssao`, `shafts`, `dof`, `paint`, `lens`.
   - `[views]`: the `RenderView` names the profiled scene renders (the report's `view:<name>` rows).
 
 This is different from a budgeted name that is simply absent from *this* report — a GPU pass a

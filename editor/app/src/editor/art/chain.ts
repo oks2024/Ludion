@@ -41,6 +41,7 @@ export type EffectId =
   | 'tonemap'
   | 'grade'
   | 'vignette'
+  | 'paint'
   | 'grain'
   | 'dither';
 
@@ -138,6 +139,7 @@ export const EFFECT_ORDER: readonly EffectRow[] = [
   { id: 'tonemap', label: 'Tonemap', stage: 'composite', gatedPasses: [], requires: null, requiresEffect: null, alwaysLive: true },
   { id: 'grade', label: 'Grade', stage: 'composite', gatedPasses: [], requires: null, requiresEffect: null, alwaysLive: false },
   { id: 'vignette', label: 'Vignette', stage: 'composite', gatedPasses: [], requires: null, requiresEffect: null, alwaysLive: false },
+  { id: 'paint', label: 'Paint', stage: 'composite', gatedPasses: ['paint_tensor', 'paint_filter'], requires: null, requiresEffect: null, alwaysLive: false },
   { id: 'grain', label: 'Grain', stage: 'composite', gatedPasses: [], requires: null, requiresEffect: null, alwaysLive: false },
   { id: 'dither', label: 'Dither', stage: 'composite', gatedPasses: [], requires: null, requiresEffect: null, alwaysLive: false },
 ];
@@ -224,6 +226,9 @@ export const FIELDS: Readonly<Record<string, FieldEntry>> = {
   ssr_fade: { effect: 'ssr', neutral: null, gate: false, shipped: [0.45, 0.65] },
   ssr_max_distance: { effect: 'ssr', neutral: null, gate: false, shipped: 30.0 },
   ssr_thickness: { effect: 'ssr', neutral: null, gate: false, shipped: 0.5 },
+  paint: { effect: 'paint', neutral: 0, gate: true, shipped: 0 },
+  paint_size: { effect: 'paint', neutral: null, gate: false, shipped: 0.003 },
+  paint_near: { effect: 'paint', neutral: 0, gate: false, shipped: 0 },
 };
 
 /** Every field name this table knows, in the struct's declaration order. */
@@ -244,8 +249,9 @@ export function effectRow(effect: EffectId): EffectRow {
 }
 
 /** The effects whose gate adds or removes frame-graph passes — ambient occlusion, screen-space
- *  reflections, light shafts and depth of field, and nothing else (`PostChain::for_scene`). Every other effect is a branch inside
- *  a pass that is always built, so switching it off saves ALU and never a pass. */
+ *  reflections, light shafts, depth of field and paint, and nothing else (`PostChain::for_scene`).
+ *  Every other effect is a branch inside a pass that is always built, so switching it off saves ALU
+ *  and never a pass. */
 export const PASS_GATING_EFFECTS: readonly EffectId[] = EFFECT_ORDER.filter(
   (row) => row.gatedPasses.length > 0,
 ).map((row) => row.id);

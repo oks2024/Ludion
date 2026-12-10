@@ -4063,9 +4063,14 @@ impl Renderer {
         let inv_view_proj = scene.depth_view_proj().inverse();
         // Disc only when a sun is present AND a size is authored; direction points toward the sun.
         let (sun_dir, has_disc) = match &scene.sun {
-            Some(s) if env.sun_disc_size > 0.0 => (-s.direction, 1.0_f32),
-            _ => (Vec3::Z, 0.0),
+            Some(s) => (-s.direction, f32::from(env.sun_disc_size > 0.0)),
+            None => (Vec3::Z, 0.0),
         };
+        let [cloud_shape, cloud_look] = scene.clouds.map_or([[0.0; 4]; 2], |c| c.lanes());
+        let cloud_color = scene.clouds.map_or([0.0; 3], |c| c.color);
+        let cloud_sun = scene
+            .sun
+            .map_or([0.0; 4], |s| s.color.extend(1.0).to_array());
         let cos_half = (env.sun_disc_size * 0.5).to_radians().cos();
         let rgb = |c: [f32; 3]| [c[0], c[1], c[2], 0.0];
         let sky = Sky {
@@ -4077,6 +4082,10 @@ impl Renderer {
             sun_dir: [sun_dir.x, sun_dir.y, sun_dir.z, cos_half],
             disc: [env.sun_disc_intensity, has_disc, 0.0, 0.0],
             view_forward: scene.camera.view_forward_lane(),
+            cloud_shape,
+            cloud_look,
+            cloud_color: rgb(cloud_color),
+            cloud_sun,
         };
         let sky_buf = init_buffer(
             device,
@@ -9140,7 +9149,7 @@ const SHADERS: [ShaderDesc; SHADER_COUNT] = [
         id: ShaderId::Sky,
         file_name: "sky.wgsl",
         body: include_str!("shaders/sky.wgsl"),
-        snippets: &[Snippet::ViewRay, Snippet::SkyGradient],
+        snippets: &[Snippet::ViewRay, Snippet::SkyGradient, Snippet::Clouds],
         layouts: &[Some(LayoutId::Sky)],
     },
     ShaderDesc {
@@ -9775,6 +9784,8 @@ pub(crate) enum Snippet {
     /// The `Environment`'s authored sky radiance as a function of direction (the sky background, the
     /// composite's sky-coupled ambient in-scatter, the IBL bake's cube and diffuse sky).
     SkyGradient,
+    /// The procedural cloud layer's density and plane hit (the sky background).
+    Clouds,
     /// The GPU bone palette's `@group(0) @binding(1)` storage buffer and the `skin_matrix` blend
     /// function (mesh, prepass, shadow — Plan/skeletal-animation.md).
     Skin,
@@ -9866,7 +9877,7 @@ pub(crate) enum Snippet {
 
 impl Snippet {
     /// Every snippet.
-    pub(crate) const ALL: [Snippet; 39] = [
+    pub(crate) const ALL: [Snippet; 40] = [
         Snippet::Camera,
         Snippet::ClusterGrid,
         Snippet::Probes,
@@ -9875,6 +9886,7 @@ impl Snippet {
         Snippet::Bayer,
         Snippet::Medium,
         Snippet::SkyGradient,
+        Snippet::Clouds,
         Snippet::GiRays,
         Snippet::Skin,
         Snippet::Hdr,
@@ -9919,6 +9931,7 @@ impl Snippet {
             Snippet::Bayer => "bayer.wgsl",
             Snippet::Medium => "medium.wgsl",
             Snippet::SkyGradient => "sky_gradient.wgsl",
+            Snippet::Clouds => "clouds.wgsl",
             Snippet::GiRays => "gi_rays.wgsl",
             Snippet::Skin => "skin.wgsl",
             Snippet::Hdr => "hdr.wgsl",
@@ -9964,6 +9977,7 @@ impl Snippet {
             Snippet::Bayer => include_str!("shaders/snippets/bayer.wgsl"),
             Snippet::Medium => include_str!("shaders/snippets/medium.wgsl"),
             Snippet::SkyGradient => include_str!("shaders/snippets/sky_gradient.wgsl"),
+            Snippet::Clouds => include_str!("shaders/snippets/clouds.wgsl"),
             Snippet::GiRays => include_str!("shaders/snippets/gi_rays.wgsl"),
             Snippet::Skin => include_str!("shaders/snippets/skin.wgsl"),
             Snippet::Hdr => include_str!("shaders/snippets/hdr.wgsl"),

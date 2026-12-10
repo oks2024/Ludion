@@ -1,0 +1,258 @@
+//! The procedural cloud layer's CPU side: the frame data, the drift offset and the twin of
+//! `shaders/snippets/clouds.wgsl`.
+//!
+//! ```
+//! use ludion_renderer::{CloudData, cloud_density, drift_offset};
+//!
+//! let clouds = CloudData {
+//!     offset: drift_offset([3.0, 1.0], 0, 400.0, 12.5),
+//!     inv_scale: 1.0 / 400.0,
+//!     cover: 0.5,
+//!     softness: 0.5,
+//!     altitude: 1000.0,
+//!     color: [0.45, 0.46, 0.48],
+//! };
+//! assert!((0.0..=1.0).contains(&cloud_density([10.0, -40.0], &clouds)));
+//! ```
+
+const CLOUD_PERIOD: u32 = 256;
+const CLOUD_OCTAVES: u32 = 5;
+const CLOUD_WARP: f32 = 1.5;
+
+/// One frame's cloud layer, as the renderer draws it.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct CloudData {
+    /// World `x`/`z` drift of the field in metres, wrapped to its period ([`drift_offset`]).
+    pub offset: [f32; 2],
+    /// One over the size of a cloud mass in metres.
+    pub inv_scale: f32,
+    /// Fraction of the sky covered, `[0, 1]`.
+    pub cover: f32,
+    /// Edge softness, `[0, 1]`.
+    pub softness: f32,
+    /// World `y` of the layer.
+    pub altitude: f32,
+    /// The shaded side's linear HDR radiance.
+    pub color: [f32; 3],
+}
+
+impl CloudData {
+    /// The two uniform lanes every shader reading the layer takes:
+    /// `(offset.x, offset.y, 1/scale, cover)` and `(softness, altitude, 1 = on, 0)`.
+    pub fn lanes(&self) -> [[f32; 4]; 2] {
+        [
+            [self.offset[0], self.offset[1], self.inv_scale, self.cover],
+            [self.softness, self.altitude, 1.0, 0.0],
+        ]
+    }
+}
+
+/// The field's offset at `seconds` of game time. The field repeats every `256 · scale` metres, so the
+/// offset is wrapped to that in `f64`: it stays small however long the game runs, and the wrap does
+/// not move a cloud.
+pub fn drift_offset(drift: [f32; 2], seed: u32, scale: f32, seconds: f64) -> [f32; 2] {
+    let period = f64::from(CLOUD_PERIOD) * f64::from(scale);
+    let cells = [
+        cloud_pcg(seed) % CLOUD_PERIOD,
+        cloud_pcg(seed ^ 0x9e37_79b9) % CLOUD_PERIOD,
+    ];
+    std::array::from_fn(|axis| {
+        let metres = f64::from(drift[axis]) * seconds + f64::from(cells[axis]) * f64::from(scale);
+        metres.rem_euclid(period) as f32
+    })
+}
+
+fn cloud_pcg(v: u32) -> u32 {
+    let s = v.wrapping_mul(747_796_405).wrapping_add(2_891_336_453);
+    let w = ((s >> ((s >> 28) + 4)) ^ s).wrapping_mul(277_803_737);
+    (w >> 22) ^ w
+}
+
+fn mix(a: f32, b: f32, t: f32) -> f32 {
+    a * (1.0 - t) + b * t
+}
+
+fn cloud_lattice(cell: [i32; 2], period: u32) -> f32 {
+    let w = cell.map(|c| c as u32 & (period - 1));
+    (cloud_pcg(w[0].wrapping_add(cloud_pcg(w[1]))) >> 8) as f32 * (1.0 / 16_777_215.0)
+}
+
+fn cloud_noise(p: [f32; 2], period: u32) -> f32 {
+    let i = p.map(f32::floor);
+    let f = [p[0] - i[0], p[1] - i[1]];
+    let u = f.map(|f| f * f * f * (f * (f * 6.0 - 15.0) + 10.0));
+    let c = i.map(|i| i as i32);
+    let a = cloud_lattice(c, period);
+    let b = cloud_lattice([c[0] + 1, c[1]], period);
+    let d = cloud_lattice([c[0], c[1] + 1], period);
+    let e = cloud_lattice([c[0] + 1, c[1] + 1], period);
+    mix(mix(a, b, u[0]), mix(d, e, u[0]), u[1])
+}
+
+fn cloud_fbm(p: [f32; 2]) -> f32 {
+    let mut sum = 0.0;
+    let mut norm = 0.0;
+    let mut amp = 0.5;
+    let mut freq = 1u32;
+    for o in 0..CLOUD_OCTAVES {
+        let shift = [(o * 17) as f32, (o * 59) as f32];
+        let at = [p[0] * freq as f32 + shift[0], p[1] * freq as f32 + shift[1]];
+        sum += amp * cloud_noise(at, CLOUD_PERIOD * freq);
+        norm += amp;
+        amp *= 0.5;
+        freq *= 2;
+    }
+    sum / norm
+}
+
+/// Cloud density in `[0, 1]` at a world `x`/`z` on the layer: the CPU twin of the shader's
+/// `cloud_density`.
+pub fn cloud_density(xz: [f32; 2], data: &CloudData) -> f32 {
+    let p = [
+        (xz[0] - data.offset[0]) * data.inv_scale,
+        (xz[1] - data.offset[1]) * data.inv_scale,
+    ];
+    let warp = [
+        cloud_fbm([p[0] + 37.0, p[1] + 11.0]),
+        cloud_fbm([p[0] + 5.0, p[1] + 71.0]),
+    ];
+    let n = cloud_fbm([p[0] + CLOUD_WARP * warp[0], p[1] + CLOUD_WARP * warp[1]]).clamp(0.0, 1.0);
+    let w = data.softness.max(0.02) * 0.5;
+    let c = mix(1.0 + w, -w, data.cover);
+    let t = ((n - (c - w)) / ((c + w) - (c - w))).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SCALE: f32 = 400.0;
+
+    fn data(cover: f32) -> CloudData {
+        CloudData {
+            offset: [0.0, 0.0],
+            inv_scale: 1.0 / SCALE,
+            cover,
+            softness: 0.5,
+            altitude: 1000.0,
+            color: [0.5; 3],
+        }
+    }
+
+    fn grid() -> impl Iterator<Item = [f32; 2]> {
+        (0..64).flat_map(|j| (0..64).map(move |i| [i as f32 * 97.3 - 3000.0, j as f32 * 89.1]))
+    }
+
+    #[test]
+    fn cover_is_exact_at_both_ends() {
+        for xz in grid() {
+            assert_eq!(cloud_density(xz, &data(0.0)), 0.0, "{xz:?}");
+            assert_eq!(cloud_density(xz, &data(1.0)), 1.0, "{xz:?}");
+        }
+    }
+
+    #[test]
+    fn the_field_repeats_every_period() {
+        let d = data(0.5);
+        let period = CLOUD_PERIOD as f32 * SCALE;
+        for xz in grid() {
+            let here = cloud_density(xz, &d);
+            for there in [[xz[0] + period, xz[1]], [xz[0], xz[1] - period]] {
+                let diff = (cloud_density(there, &d) - here).abs();
+                // `f32` rounds the shifted coordinate: the field differs by about 1e-4.
+                assert!(diff < 1e-3, "{xz:?}: {diff}");
+            }
+        }
+    }
+
+    #[test]
+    fn drift_is_continuous_across_the_wrap() {
+        let (drift, seed) = ([40.0, -25.0], 3);
+        let period = f64::from(CLOUD_PERIOD) * f64::from(SCALE);
+        // The first instant after t = 0 at which the x offset wraps.
+        let start = f64::from(drift_offset(drift, seed, SCALE, 0.0)[0]);
+        let wrap = (period - start) / f64::from(drift[0]);
+        let step = 1.0 / 60.0;
+        for t in [0.0, wrap - step * 0.5, 100.0 * wrap] {
+            let at = |t: f64| CloudData {
+                offset: drift_offset(drift, seed, SCALE, t),
+                ..data(0.5)
+            };
+            let (a, b) = (at(t), at(t + step));
+            for xz in grid() {
+                let diff = (cloud_density(xz, &a) - cloud_density(xz, &b)).abs();
+                assert!(diff < 0.05, "t={t} {xz:?}: {diff}");
+            }
+        }
+        let before = drift_offset(drift, seed, SCALE, wrap - step * 0.5)[0];
+        let after = drift_offset(drift, seed, SCALE, wrap + step * 0.5)[0];
+        assert!(
+            before > after,
+            "the wrap instant is inside the step: {before} {after}"
+        );
+    }
+
+    #[test]
+    fn mean_coverage_grows_with_cover() {
+        let mean = |cover| {
+            grid()
+                .map(|xz| cloud_density(xz, &data(cover)))
+                .sum::<f32>()
+                / 4096.0
+        };
+        let means: Vec<f32> = (0..=10).map(|i| mean(i as f32 / 10.0)).collect();
+        assert!(means.windows(2).all(|w| w[0] <= w[1]), "{means:?}");
+        assert!(means[5] > 0.2 && means[5] < 0.8, "{means:?}");
+    }
+
+    #[test]
+    fn same_input_same_bits() {
+        let d = CloudData {
+            offset: drift_offset([3.0, 1.0], 9, SCALE, 1234.5),
+            ..data(0.5)
+        };
+        for xz in grid() {
+            assert_eq!(
+                cloud_density(xz, &d).to_bits(),
+                cloud_density(xz, &d).to_bits()
+            );
+        }
+    }
+
+    #[test]
+    fn the_seed_moves_the_field() {
+        assert_ne!(
+            drift_offset([0.0; 2], 0, SCALE, 0.0),
+            drift_offset([0.0; 2], 1, SCALE, 0.0)
+        );
+    }
+
+    /// The twin mirrors these statements; the numeric agreement is the rendered gate's.
+    #[test]
+    fn twin_matches_the_wgsl() {
+        let wgsl = include_str!("shaders/snippets/clouds.wgsl").replace('\r', "");
+        for statement in [
+            "const CLOUD_PERIOD: u32 = 256u;",
+            "const CLOUD_OCTAVES: u32 = 5u;",
+            "const CLOUD_WARP: f32 = 1.5;",
+            "let s = v * 747796405u + 2891336453u;",
+            "let w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u;",
+            "return f32(cloud_pcg(w.x + cloud_pcg(w.y)) >> 8u) * (1.0 / 16777215.0);",
+            "let u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);",
+            "for (var o = 0u; o < CLOUD_OCTAVES; o = o + 1u) {",
+            "let shift = vec2<f32>(f32(o * 17u), f32(o * 59u));",
+            "sum = sum + amp * cloud_noise(p * f32(freq) + shift, CLOUD_PERIOD * freq);",
+            "freq = freq * 2u;",
+            "let p = (xz - shape.xy) * shape.z;",
+            "cloud_fbm(p + vec2<f32>(37.0, 11.0)),",
+            "cloud_fbm(p + vec2<f32>(5.0, 71.0)),",
+            "let n = clamp(cloud_fbm(p + CLOUD_WARP * warp), 0.0, 1.0);",
+            "let w = max(look.x, 0.02) * 0.5;",
+            "let c = mix(1.0 + w, -w, shape.w);",
+            "return smoothstep(c - w, c + w, n);",
+        ] {
+            assert!(wgsl.contains(statement), "clouds.wgsl lost `{statement}`");
+        }
+    }
+}

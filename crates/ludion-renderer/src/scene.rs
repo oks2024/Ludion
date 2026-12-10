@@ -843,6 +843,13 @@ pub struct PostData {
     /// Screen-space reflections: how far behind a surface a ray may pass and still count as a hit, in
     /// world units.
     pub ssr_thickness: f32,
+    /// Painterly filter strength, `[0, 1]` (`0.0` = off, and the gate).
+    pub paint: f32,
+    /// Painterly filter radius as a fraction of the frame height.
+    pub paint_size: f32,
+    /// Painterly filter: the distance from the camera over which the stroke fades in (`0.0` = even
+    /// strength).
+    pub paint_near: f32,
 }
 
 impl PostData {
@@ -919,6 +926,9 @@ impl Default for PostData {
             ssr_fade: [0.45, 0.65],
             ssr_max_distance: 30.0,
             ssr_thickness: 0.5,
+            paint: 0.0,
+            paint_size: 0.003,
+            paint_near: 0.0,
         }
     }
 }
@@ -2205,6 +2215,9 @@ pub struct RenderScene {
     /// The scene's rain, `None` when it has none or its intensity is 0 (the frame is then identical to
     /// one without the component).
     pub rain: Option<crate::rain::RainData>,
+    /// The environment's cloud layer, drawn by the sky pass. `None` draws none, and the frame is then
+    /// identical to a frame without the field.
+    pub clouds: Option<crate::CloudData>,
     /// `None` for an unlayered frame. A layered frame's main scene holds only the items its camera's
     /// layers draw; this is the full scene and every item's mask, which each secondary view filters.
     pub layered: Option<Box<crate::layers::LayeredSource>>,
@@ -2259,6 +2272,7 @@ impl RenderScene {
             viewmodel: None,
             views: Vec::new(),
             rain: None,
+            clouds: None,
             layered: None,
             screen_effects: Vec::new(),
         }

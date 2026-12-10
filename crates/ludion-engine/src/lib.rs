@@ -208,10 +208,10 @@ pub use components::PairedAction;
 pub use components::SubtitleView;
 pub use components::{AimKind, RadialEvent, UiRadial, UiRadialItem, UiRadialNav};
 pub use components::{
-    Anchor, Animation, AudioEmitter, Camera, CameraOffset, ClipAnchor, Decal, DecalBlend, DecalMap,
-    DecalReceiverSet, DirectionalLight, DropShadow, EmitShape, Environment, Fade, GiDynamic,
-    GiVolume, GroundMarker, GroundMarkerGrid, GroundMarkerShape, GroundMarkerStyle, MapWrap, Mesh,
-    MeshGrid, MeshSource, Name, NavAgent, NavAvoidance, NavBlocker, NavBlockerMode,
+    Anchor, Animation, AudioEmitter, Camera, CameraOffset, ClipAnchor, Clouds, Decal, DecalBlend,
+    DecalMap, DecalReceiverSet, DirectionalLight, DropShadow, EmitShape, Environment, Fade,
+    GiDynamic, GiVolume, GroundMarker, GroundMarkerGrid, GroundMarkerShape, GroundMarkerStyle,
+    MapWrap, Mesh, MeshGrid, MeshSource, Name, NavAgent, NavAvoidance, NavBlocker, NavBlockerMode,
     NavBlockerShape, NavGoal, NavLink, NavObstacle, NavObstacleState, NavReplan, NavRoute,
     NavRouteStatus, NavSteering, PARTICLE_MAX_LIVE_PER_EMITTER, ParentJoint, ParticleBlend,
     ParticleEmitter, ParticleFlipbook, ParticleFlipbookMode, Perceiver, PointLight, PostProcess,

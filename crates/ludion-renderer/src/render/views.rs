@@ -153,6 +153,7 @@ pub fn view_scene(scene: &RenderScene, index: usize) -> RenderScene {
     post.ssr = 0.0;
     post.shafts = 0.0;
     post.dof = 0.0;
+    post.paint = 0.0;
     out.post = Some(post);
     out.lut = lut;
     out

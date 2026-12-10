@@ -58,6 +58,9 @@ const ENGINE_FIELDS = [
   'ssr_fade',
   'ssr_max_distance',
   'ssr_thickness',
+  'paint',
+  'paint_size',
+  'paint_near',
 ];
 
 /** The minimal thirteen-pass graph: no sun, no UI, none of the conditional effects. */
@@ -98,6 +101,7 @@ describe('the pinned pipeline order', () => {
       'tonemap',
       'grade',
       'vignette',
+      'paint',
       'grain',
       'dither',
     ]);
@@ -109,8 +113,9 @@ describe('the pinned pipeline order', () => {
     expect(effectRow('dof').stage).toBe('composite');
   });
 
-  it('gates frame-graph passes only for ambient occlusion, reflections, light shafts and depth of field', () => {
-    expect(PASS_GATING_EFFECTS).toEqual(['ssao', 'ssr', 'dof', 'shafts']);
+  it('gates frame-graph passes only for ambient occlusion, reflections, light shafts, depth of field and paint', () => {
+    expect(PASS_GATING_EFFECTS).toEqual(['ssao', 'ssr', 'dof', 'shafts', 'paint']);
+    expect(effectRow('paint').gatedPasses).toEqual(['paint_tensor', 'paint_filter']);
     expect(effectRow('ssr').gatedPasses).toEqual(['hiz_seed', 'ssr_color_seed', 'ssr_trace']);
     expect(effectRow('ssao').gatedPasses).toEqual(['prepass', 'ssao', 'ssao_blur']);
     expect(effectRow('shafts').gatedPasses).toEqual(['shafts', 'shafts_blur']);

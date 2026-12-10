@@ -428,7 +428,10 @@ pub const COMPOSITIONS: &[(&str, &[&str])] = &[
         "silhouette_mask.wgsl",
         &["camera.wgsl", "skin.wgsl", "mesh_material.wgsl"],
     ),
-    ("sky.wgsl", &["view_ray.wgsl", "sky_gradient.wgsl"]),
+    (
+        "sky.wgsl",
+        &["view_ray.wgsl", "sky_gradient.wgsl", "clouds.wgsl"],
+    ),
     (
         "smaa_blend.wgsl",
         &[

@@ -257,6 +257,7 @@
 - **`material.*` wire commands / editor material UI** — component fields ride the existing
   inspector + `component.set`; dedicated tooling waits for editor demand, parity gate clean.
 - **Chunked voxel worlds, voxel-painting UI** — unchanged Phase 10 triggers.
+- **Image-based sky** — stays behind the textured-PBR trigger; the procedural cloud layer is `Plan/cloud-sky.md`.
 
 ## Risks
 

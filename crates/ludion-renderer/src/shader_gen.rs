@@ -21,6 +21,16 @@ pub const BINS: u32 = 64;
 /// Declared in `ibl.wgsl`.
 pub const BRDF_SAMPLES: u32 = 256;
 
+/// `CLOUD_OCTAVES`, hoisted from WGSL `const CLOUD_OCTAVES: u32`.
+///
+/// Declared in `sky.wgsl`.
+pub const CLOUD_OCTAVES: u32 = 5;
+
+/// `CLOUD_PERIOD`, hoisted from WGSL `const CLOUD_PERIOD: u32`.
+///
+/// Declared in `sky.wgsl`.
+pub const CLOUD_PERIOD: u32 = 256;
+
 /// `CLUSTER_SLICES`, hoisted from WGSL `const CLUSTER_SLICES: u32`.
 ///
 /// Declared in `decal_lit.wgsl`, `mesh.wgsl`, `particle.wgsl`, `probe_debug.wgsl`, `rain.wgsl`, `reflections.wgsl`, `sprite.wgsl`, `terrain.wgsl`.
@@ -1376,8 +1386,12 @@ pub struct Sky {
     pub sun_dir: [f32; 4],
     pub disc: [f32; 4],
     pub view_forward: [f32; 4],
+    pub cloud_shape: [f32; 4],
+    pub cloud_look: [f32; 4],
+    pub cloud_color: [f32; 4],
+    pub cloud_sun: [f32; 4],
 }
-const _: () = assert!(core::mem::size_of::<Sky>() == 176);
+const _: () = assert!(core::mem::size_of::<Sky>() == 240);
 const _: () = assert!(core::mem::offset_of!(Sky, inv_view_proj) == 0);
 const _: () = assert!(core::mem::offset_of!(Sky, cam_pos) == 64);
 const _: () = assert!(core::mem::offset_of!(Sky, zenith) == 80);
@@ -1386,6 +1400,10 @@ const _: () = assert!(core::mem::offset_of!(Sky, ground) == 112);
 const _: () = assert!(core::mem::offset_of!(Sky, sun_dir) == 128);
 const _: () = assert!(core::mem::offset_of!(Sky, disc) == 144);
 const _: () = assert!(core::mem::offset_of!(Sky, view_forward) == 160);
+const _: () = assert!(core::mem::offset_of!(Sky, cloud_shape) == 176);
+const _: () = assert!(core::mem::offset_of!(Sky, cloud_look) == 192);
+const _: () = assert!(core::mem::offset_of!(Sky, cloud_color) == 208);
+const _: () = assert!(core::mem::offset_of!(Sky, cloud_sun) == 224);
 
 /// WGSL `struct SkyColors`.
 ///
@@ -5190,7 +5208,7 @@ pub fn create_sky_bgl(device: &wgpu::Device) -> wgpu::BindGroupLayout {
             ty: wgpu::BindingType::Buffer {
                 ty: wgpu::BufferBindingType::Uniform,
                 has_dynamic_offset: false,
-                min_binding_size: wgpu::BufferSize::new(176),
+                min_binding_size: wgpu::BufferSize::new(240),
             },
             count: None,
         }],

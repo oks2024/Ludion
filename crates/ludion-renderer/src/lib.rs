@@ -45,6 +45,7 @@
 mod blend;
 mod cache_eviction;
 mod camera_latch;
+mod clouds;
 mod cluster;
 mod compressed;
 mod compute_shader;
@@ -102,6 +103,7 @@ pub use blend::{
     BlendData, CameraBlend, InstanceKey, ProjectileItem, UiAnchorBlend, blend, latch_camera,
 };
 pub use camera_latch::CameraLatch;
+pub use clouds::{CloudData, cloud_density, drift_offset};
 pub use cluster::{ClusterStats, cluster_stats};
 pub use compressed::{CompressedUploadError, check_compressed};
 pub use cull::{LodRadii, cull_marks, lod_level, lod_radii, lod_size};

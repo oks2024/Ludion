@@ -4059,6 +4059,95 @@
           0.0,
           4.0
         ]
+      },
+      "clouds": {
+        "description": "One procedural cloud layer drawn in the sky (default none): see [`Clouds`].",
+        "anyOf": [
+          {
+            "$ref": "#/$defs/Clouds"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "$defs": {
+      "Clouds": {
+        "description": "A procedural cloud layer on an [`Environment`]: a horizontal plane at `altitude` whose density is a\npure function of world `x`/`z`, the drift on the game clock and `seed`. It is drawn in the sky only,\nlit toward the scene's sun; a camera at or above `altitude` sees none. Drawing only: it changes\nneither the simulation nor its `WorldHash`.",
+        "type": "object",
+        "properties": {
+          "cover": {
+            "description": "How much of the sky is covered, `[0, 1]` (default `0.5`): `0` draws nothing, `1` is overcast.",
+            "type": "number",
+            "format": "float",
+            "minimum": 0.0,
+            "maximum": 1.0,
+            "default": 0.5
+          },
+          "scale": {
+            "description": "Size of one cloud mass in metres, validated `> 0` (default `400.0`).",
+            "type": "number",
+            "format": "float",
+            "default": 400.0,
+            "exclusiveMinimum": 0.0,
+            "x-ui-range": [
+              50.0,
+              2000.0
+            ]
+          },
+          "softness": {
+            "description": "Edge softness `[0, 1]` (default `0.5`): `0` is hard-edged, `1` is wispy.",
+            "type": "number",
+            "format": "float",
+            "minimum": 0.0,
+            "maximum": 1.0,
+            "default": 0.5
+          },
+          "drift": {
+            "description": "Wind in metres per second along world `x` and `z`, on the game clock (default `[3.0, 1.0]`).",
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "float"
+            },
+            "minItems": 2,
+            "maxItems": 2,
+            "default": [
+              3.0,
+              1.0
+            ]
+          },
+          "color": {
+            "description": "The shaded side's linear HDR radiance (default `[0.45, 0.46, 0.48]`); the sun adds to it.",
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "float"
+            },
+            "minItems": 3,
+            "maxItems": 3,
+            "default": [
+              0.44999998807907104,
+              0.46000000834465027,
+              0.47999998927116394
+            ]
+          },
+          "altitude": {
+            "description": "World `y` of the layer in metres, validated `> 0` (default `1000.0`).",
+            "type": "number",
+            "format": "float",
+            "default": 1000.0,
+            "exclusiveMinimum": 0.0
+          },
+          "seed": {
+            "description": "Picks the cloud field (default `0`).",
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0,
+            "default": 0
+          }
+        }
       }
     }
   },
@@ -10206,6 +10295,34 @@
         "x-ui-range": [
           0.05,
           2.0
+        ]
+      },
+      "paint": {
+        "description": "Painterly filter strength, in `[0, 1]` (default `0.0`, off).\n\nAn edge-preserving filter that flattens small detail into stroke-like patches after the\nvignette, before anti-aliasing, grain and dither, so neither of the last two is smeared.",
+        "type": "number",
+        "format": "float",
+        "minimum": 0.0,
+        "maximum": 1.0,
+        "x-ui-range": [
+          0.0,
+          1.0
+        ]
+      },
+      "paint_size": {
+        "description": "Painterly filter radius as a fraction of the frame height, in `[0, 0.008]` (default `0.003`,\nabout 3 px, a 6 px stroke at 1080p).\n\nScreen-relative so that supersampling does not change the look. The filter radius is never\nunder one pixel, so `0.0` means the finest stroke.",
+        "type": "number",
+        "format": "float",
+        "minimum": 0.0,
+        "maximum": 0.008
+      },
+      "paint_near": {
+        "description": "Painterly filter: the distance from the camera, in metres, over which the stroke fades in,\nvalidated `>= 0` (default `0.0`, even strength at every distance).\n\nKeeps what is close readable while the distance turns painterly.",
+        "type": "number",
+        "format": "float",
+        "minimum": 0.0,
+        "x-ui-range": [
+          0.0,
+          50.0
         ]
       }
     },

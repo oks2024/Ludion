@@ -8,6 +8,7 @@ use crate::scene::{MeshInstance, RenderScene};
 mod blended;
 mod cascade_receiver_cull;
 mod cascade_split;
+mod clouds;
 mod exposure;
 mod exposure_view;
 mod film;
@@ -4305,6 +4306,9 @@ fn needs_gpu_a_fully_neutral_post_process_is_byte_identical_to_none() {
         ssr_fade: [0.45, 0.65],
         ssr_max_distance: 30.0,
         ssr_thickness: 0.5,
+        paint: 0.0,
+        paint_size: 0.003,
+        paint_near: 0.0,
     });
     let neutral = renderer
         .render(&scene, FrameSize::native(w, h))

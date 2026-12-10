@@ -1,0 +1,55 @@
+# Plan: The painterly filter
+
+## Why
+
+An external game's request 0040 (owner go-ahead given) asks for a painterly look: small detail
+flattened into stroke-like patches while the shapes stay legible. It is an imaging operator, so it
+belongs in the post chain (`Plan/post-process-pipeline.md`) as an opt-in stage of `PostProcess`,
+style-agnostic like the rest of that chain.
+
+## Decisions
+
+1. **Anisotropic Kuwahara with polynomial sector weights.** Edge-preserving and structure-following,
+   computed from one frame, and it needs no texture. Rejected: classic Kuwahara (isotropic square
+   blocks), bilateral or guided filtering (blur, not strokes), an oil-paint histogram (posterizes and
+   flickers), stroke-based rendering with brush textures (needs anchoring, swims, needs an asset).
+2. **Three fields: `paint`, `paint_size`, `paint_near`.** Strength and gate, filter radius as a
+   fraction of the frame height, and the distance over which the stroke fades in. The sharpness
+   exponent `q = 8` and the anisotropy weight `α = 1` are fixed: no knob until a look asks for one.
+3. **Chain position `… vignette → paint → SMAA → grain → dither`.** The filter works on
+   display-referred colour and takes its own passes by pipeline decision 2's sampling-footprint rule.
+   Grain and dither stay last, owned by whichever pass is last before the overlay, so the filter
+   never smears them. Rejected: filtering the scene-referred HDR (highlights would dominate the
+   sector variances) and filtering after grain (it would erase it).
+4. **Distance falloff, viewmodel crisp, opaque depth only.** The stroke fades in over `paint_near`
+   metres so what is close stays readable; the viewmodel is never painted. Transparent layers take
+   the distance of the opaque surface behind them, which is a known limitation.
+5. **No temporal state and no stroke texture.** The image stays a function of world state (pipeline
+   decision 5's reason for rejecting temporal AA). The risk is sub-pixel flicker in motion, measured
+   by the acceptance wave's `--frames` strip.
+6. **Half resolution is a `Quality` axis, `paint_scale`, mirroring `ssr_scale`.** A cheaper filter is
+   the client's call, never the scene's (pipeline decision 4: content must not dictate the client's
+   GPU budget).
+7. **`RenderView` and probe capture ignore `paint`** (`L2377` names it). Neither runs the stage.
+8. **`paint` is its own budget group** over `paint_tensor` and `paint_filter`, so the cost reads as
+   one number.
+9. **Absent means byte-identical, by construction.** With no `paint` authored, no pass is built and
+   no existing uniform changes; the fields skip serialization at their defaults, so `WorldHash` and
+   committed replays do not move.
+
+## Waves
+
+- **W1, the stage.** 01a, the data path: fields, validation, editor roster, `PostData`, deferrals.
+  01b, the passes: graph, shaders, recorder, budget group. Full resolution.
+- **W2, half resolution:** the `paint_scale` quality axis.
+- **W3, acceptance:** the docs topic, a gallery scene, its golden, a `--frames` strip and a budget.
+
+## Deferred, with triggers
+
+- **An edge or detail knob** (`q`, `α`). Trigger: the owner's sitting asks for looser or sharper
+  edges.
+- **Painted views and probe captures.** Trigger: a game authors a painted view.
+- **Transparent-layer distance in the falloff.** Trigger: a look where a near transparent layer is
+  visibly painted at its background's strength.
+
+## Status

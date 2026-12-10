@@ -40,7 +40,7 @@ use ludion_renderer::{
     SkinJoint, SpotLightData, SpriteInstance, SunCascadeConfig, SunData, TERRAIN_RECEIVER,
     TerrainDraw, TextRun, TextureImage, TextureWrap, UiInstance, WorldVoxelGrid, aspect_ratio,
 };
-use ludion_renderer::{DEFAULT_POROSITY, LodSettings};
+use ludion_renderer::{CloudData, DEFAULT_POROSITY, LodSettings, drift_offset};
 use ludion_renderer::{UiClip, UiRotation};
 use ludion_scene::{AtlasDocument, AtlasFilter, ClipSampler, FontMode};
 
@@ -2125,6 +2125,7 @@ fn extract_inner(
         viewmodel,
         views,
         rain: crate::rain::extract_rain(world, &ids, now, degraded),
+        clouds: extract_clouds(world, &ids, now),
         layered: None,
         screen_effects: screen_effects.frame,
     };
@@ -2626,6 +2627,23 @@ fn extract_environment(world: &World, ids: &EntityList) -> Option<EnvironmentDat
     })
 }
 
+/// The cloud layer of the [`Environment`] that [`extract_environment`] takes, drifted to `now`.
+/// `now` is game time, so a held `GameClock` holds the clouds.
+fn extract_clouds(world: &World, ids: &EntityList, now: GameTime) -> Option<CloudData> {
+    let clouds = ids
+        .with::<Environment>(world)
+        .find_map(|(_, id)| get::<Environment>(world, id))?
+        .clouds?;
+    Some(CloudData {
+        offset: drift_offset(clouds.drift, clouds.seed, clouds.scale, now.seconds()),
+        inv_scale: 1.0 / clouds.scale,
+        cover: clouds.cover,
+        softness: clouds.softness,
+        altitude: clouds.altitude,
+        color: clouds.color,
+    })
+}
+
 /// The scene's single [`PostProcess`] (imaging) singleton, or `None` — the `extract_environment`
 /// posture: the first `PostProcess` in the pinned ascending-slot walk (the lowest live `EntityId`)
 /// wins, the rest are ignored, and absence is meaningful (the renderer falls back to its own shipped
@@ -2707,6 +2725,9 @@ pub(crate) fn post_data(post: &PostProcess, now: GameTime) -> PostData {
         ssr_fade: post.ssr_fade,
         ssr_max_distance: post.ssr_max_distance,
         ssr_thickness: post.ssr_thickness,
+        paint: post.paint,
+        paint_size: post.paint_size,
+        paint_near: post.paint_near,
     }
 }
 
@@ -10114,6 +10135,42 @@ mod tests {
         assert!(extract_environment(&empty, &empty_ids).is_none());
     }
 
+    #[test]
+    fn extract_clouds_drifts_with_the_clock_and_is_none_without_a_layer() {
+        use crate::components::{Clouds, Environment};
+        use ludion_ecs::World;
+
+        let at = |ticks| GameTime::from_ticks(ticks, TickRate::DEFAULT);
+        let mut world = World::new();
+        assert!(extract_clouds(&world, &EntityList::of(&world), at(0)).is_none());
+
+        let sky = world.spawn();
+        world.insert(sky, Environment::default()).unwrap();
+        assert!(extract_clouds(&world, &EntityList::of(&world), at(0)).is_none());
+
+        let layer = Clouds {
+            drift: [6.0, 0.0],
+            ..Clouds::default()
+        };
+        world
+            .insert(
+                sky,
+                Environment {
+                    clouds: Some(layer),
+                    ..Environment::default()
+                },
+            )
+            .unwrap();
+        let ids = EntityList::of(&world);
+        let start = extract_clouds(&world, &ids, at(0)).expect("a layer");
+        let later = extract_clouds(&world, &ids, at(60)).expect("a layer");
+        assert_eq!(start.inv_scale, 1.0 / layer.scale);
+        let period = 256.0 * layer.scale;
+        let moved = (later.offset[0] - start.offset[0]).rem_euclid(period);
+        assert!((moved - 6.0).abs() < 0.05, "one second at 6 m/s: {moved}");
+        assert_eq!(later.offset[1], start.offset[1]);
+    }
+
     fn game_tick(ticks: u64) -> GameTime {
         GameTime::from_ticks(ticks, TickRate::DEFAULT)
     }
@@ -10297,6 +10354,9 @@ mod tests {
                     ssr_fade: [0.3, 0.5],
                     ssr_max_distance: 12.0,
                     ssr_thickness: 0.25,
+                    paint: 0.8,
+                    paint_size: 0.005,
+                    paint_near: 12.0,
                 },
             )
             .unwrap();
@@ -10354,6 +10414,9 @@ mod tests {
                 ssr_fade: [0.3, 0.5],
                 ssr_max_distance: 12.0,
                 ssr_thickness: 0.25,
+                paint: 0.8,
+                paint_size: 0.005,
+                paint_near: 12.0,
             }
         );
 

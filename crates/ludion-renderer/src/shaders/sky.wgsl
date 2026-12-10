@@ -9,6 +9,10 @@
 // `sky_gradient` comes from `shaders/snippets/sky_gradient.wgsl`, composed ahead of this body: the
 // composite's haze in-scatters the same function, so the medium and the background it meets at the
 // horizon evaluate one sky, not two spellings of one.
+//
+// The cloud layer (`shaders/snippets/clouds.wgsl`, composed likewise) is drawn over the gradient and
+// the disc when the scene has one. It fades out toward the horizon, so the seam the haze meets is the
+// bare gradient. It is background only: it is not part of the IBL prefilter.
 
 struct Sky {
     // Inverse view-projection, to turn an NDC point back into a world-space view ray.
@@ -25,8 +29,24 @@ struct Sky {
     disc: vec4<f32>,
     // xyz = unit world-space camera forward, w = 1 under an orthographic projection (zero otherwise).
     view_forward: vec4<f32>,
+    // The cloud layer's two lanes (`clouds.wgsl`); cloud_look.z = 0 draws no clouds.
+    cloud_shape: vec4<f32>,
+    cloud_look: vec4<f32>,
+    // rgb = the shaded side's radiance, w = pad.
+    cloud_color: vec4<f32>,
+    // rgb = the sun's radiance, w = 1 when the scene has a sun.
+    cloud_sun: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> sky: Sky;
+
+// The share of the sun's radiance the clouds scatter, and the forward lobe's asymmetry.
+const CLOUD_SUN_SCATTER: f32 = 0.15;
+const CLOUD_G: f32 = 0.6;
+
+// Henyey-Greenstein scaled by 4*pi, so isotropic scattering is 1.
+fn cloud_hg(c: f32, g: f32) -> f32 {
+    return (1.0 - g * g) / pow(max(1.0 + g * g - 2.0 * g * c, 1e-4), 1.5);
+}
 
 struct VsOut {
     @builtin(position) clip: vec4<f32>,
@@ -60,6 +80,28 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         let soft = edge + (1.0 - edge) * 0.15 + 1e-5;
         let d = smoothstep(edge, soft, cos_ang);
         color = color + vec3<f32>(sky.disc.x) * d;
+    }
+
+    if (sky.cloud_look.z > 0.5) {
+        let hit = cloud_plane_xz(sky.cam_pos.xyz, dir, sky.cloud_look.y);
+        if (hit.w > 0.5) {
+            let d = cloud_density(hit.xy, sky.cloud_shape, sky.cloud_look)
+                * smoothstep(0.0, 0.12, dir.y);
+            var lit = sky.cloud_color.rgb;
+            if (sky.cloud_sun.w > 0.5) {
+                // A second tap a quarter of a cloud mass toward the sun: less cloud there, more light.
+                // The offset keeps its length at any sun height; a sun straight overhead has no heading.
+                let h = length(sky.sun_dir.xz);
+                var toward = hit.xy;
+                if (h > 1e-4) {
+                    toward += sky.sun_dir.xz / h * (0.25 / sky.cloud_shape.z);
+                }
+                let d_sun = cloud_density(toward, sky.cloud_shape, sky.cloud_look);
+                lit += sky.cloud_sun.rgb * CLOUD_SUN_SCATTER
+                    * cloud_hg(dot(dir, sky.sun_dir.xyz), CLOUD_G) * (1.0 - d_sun);
+            }
+            color = mix(color, lit, d);
+        }
     }
 
     return vec4<f32>(color, 1.0);

@@ -833,6 +833,7 @@ mod tests {
             ssr: 0.0,
             shafts: 0.0,
             dof: 0.0,
+            paint: 0.0,
             ..scene.post.unwrap()
         };
         assert_eq!(post, expected);

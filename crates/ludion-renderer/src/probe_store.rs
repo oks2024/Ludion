@@ -160,6 +160,8 @@ pub(crate) fn world_key(
         views: _,
         // `face_scene` drops the rain: a probe capture draws the world without weather.
         rain: _,
+        // `face_scene` drops the clouds: a probe captures the bare sky.
+        clouds: _,
         // layers filter the main frame and the views; a capture draws the scene it is given
         layered: _,
         // `face_scene` drops the screen effects: they filter the displayed frame, never a capture
