@@ -1464,15 +1464,16 @@ pub struct Environment {
     #[schemars(range(min = 0.0))]
     #[schemars(extend("x-ui-range" = [0.0, 4.0]))]
     pub ibl_intensity: f32,
-    /// One procedural cloud layer drawn in the sky (default none): see [`Clouds`].
+    /// One procedural cloud layer the sky draws and the lighting reads (default none): see [`Clouds`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clouds: Option<Clouds>,
 }
 
 /// A procedural cloud layer on an [`Environment`]: a horizontal plane at `altitude` whose density is a
-/// pure function of world `x`/`z`, the drift on the game clock and `seed`. It is drawn in the sky only,
-/// lit toward the scene's sun; a camera at or above `altitude` sees none. Drawing only: it changes
-/// neither the simulation nor its `WorldHash`.
+/// pure function of world `x`/`z`, the drift on the game clock and `seed`. The sky draws it, lit toward
+/// the scene's sun, and it dims that sun on meshes, terrain and light shafts and tints ambient and sky
+/// reflections; sprites, particles and rain ignore it. A camera at or above `altitude` sees no clouds.
+/// Drawing only: it changes neither the simulation nor its `WorldHash`.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq)]
 pub struct Clouds {
     /// How much of the sky is covered, `[0, 1]` (default `0.5`): `0` draws nothing, `1` is overcast.

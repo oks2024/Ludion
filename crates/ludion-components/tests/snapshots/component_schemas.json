@@ -4061,7 +4061,7 @@
         ]
       },
       "clouds": {
-        "description": "One procedural cloud layer drawn in the sky (default none): see [`Clouds`].",
+        "description": "One procedural cloud layer the sky draws and the lighting reads (default none): see [`Clouds`].",
         "anyOf": [
           {
             "$ref": "#/$defs/Clouds"
@@ -4074,7 +4074,7 @@
     },
     "$defs": {
       "Clouds": {
-        "description": "A procedural cloud layer on an [`Environment`]: a horizontal plane at `altitude` whose density is a\npure function of world `x`/`z`, the drift on the game clock and `seed`. It is drawn in the sky only,\nlit toward the scene's sun; a camera at or above `altitude` sees none. Drawing only: it changes\nneither the simulation nor its `WorldHash`.",
+        "description": "A procedural cloud layer on an [`Environment`]: a horizontal plane at `altitude` whose density is a\npure function of world `x`/`z`, the drift on the game clock and `seed`. The sky draws it, lit toward\nthe scene's sun, and it dims that sun on meshes, terrain and light shafts and tints ambient and sky\nreflections; sprites, particles and rain ignore it. A camera at or above `altitude` sees no clouds.\nDrawing only: it changes neither the simulation nor its `WorldHash`.",
         "type": "object",
         "properties": {
           "cover": {
