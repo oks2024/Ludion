@@ -71,6 +71,38 @@ So cell `(col, row)`'s world center is
 `[origin.x + col*cell_size, origin.y - row*cell_size, origin.z]`. For `render.bounds` the whole grid
 is **one** renderable whose AABB unions every cell.
 
+## Picking a cell
+
+For the cell under the cursor, build a world ray from the scene camera with `math::camera_ray` (the
+viewport is the `RenderExtent` resource, the space `mouse().position()` reports in) and hand it to
+`math::ray_tilemap_cell` with the grid origin:
+
+```rust
+use ludion::prelude::*;
+
+fn hovered_cell(world: &mut World) -> Option<(i32, i32)> {
+    let cursor = world.resource::<InputState>()?.mouse().position();
+    let extent = *world.resource::<RenderExtent>()?;
+    let (cam, xform) = world.query::<(&Camera, &Transform)>().next().map(|(c, t)| (c.clone(), *t))?;
+    let projection = match cam.projection {
+        Projection::Perspective { fov_y_deg } => math::Projection::Perspective { fov_y_deg },
+        Projection::Orthographic { height, .. } => math::Projection::Orthographic { height },
+    };
+    let ray = math::camera_ray(
+        xform.translation, xform.rotation, projection, cam.near, cam.far, cursor,
+        extent.size(),
+    )?;
+    let grid = world.single::<Tilemap>()?;
+    let origin = world.component::<Transform>(grid)?.translation;
+    math::ray_tilemap_cell(&ray, world.component::<Tilemap>(grid)?, origin)
+}
+```
+
+An edge between two cells belongs to the **higher-index** one (the column to the right, the row
+below); the grid's outer edges are off the grid on all four sides. `None` means no cell: the cursor is
+off the grid, the ray is parallel to or points away from it, or the camera is degenerate. For a point
+on the plane without a grid, use `math::ray_plane(&ray, Plane::Xy, z)`.
+
 ## Validation
 
 `check-scene` (and a wire `component.set`) reject a malformed tilemap with a JSON Pointer to the

@@ -1,4 +1,5 @@
-//! Deterministic screen→world math for aiming: [`camera_ray`] and [`ray_ground_plane`].
+//! Deterministic screen→world math for aiming and picking: [`camera_ray`], then [`ray_ground_plane`],
+//! [`ray_plane`] or [`ray_tilemap_cell`].
 //!
 //! Games aim at the ground from a mouse position or a stick direction: turn a render-target pixel
 //! into a world-space [`Ray`], then intersect that ray with the `y = 0` ground plane. Both helpers
@@ -118,6 +119,7 @@
 //! ```
 
 pub use ludion_core::math::*;
+pub use ludion_engine::tween::tween_sample;
 pub use ludion_engine::ui::{
     FontFace, NineSlice, RadialItemLayout, RadialLayout, UiLayoutResult, WorldAnchorPlacement,
     canvas_anchor_px, group_delta, list_hit, measure_ui_list, measure_ui_text, nine_slice,
@@ -132,6 +134,8 @@ use ludion_core::math::{
     self,
     glam::{Mat4, Quat, Vec3, Vec4},
 };
+
+use crate::prelude::{Plane, Tilemap};
 
 /// Degrees→radians, in `f32` (pure arithmetic — deterministic, unlike `f32::to_radians`'s cousins).
 const DEG_TO_RAD: f32 = core::f32::consts::PI / 180.0;
@@ -358,21 +362,89 @@ pub fn world_anchor(
 /// assert_eq!(ray_ground_plane(&up), None);
 /// ```
 pub fn ray_ground_plane(ray: &Ray) -> Option<[f32; 2]> {
-    let oy = ray.origin[1];
-    let dy = ray.dir[1];
-    if dy.abs() < 1e-9 {
-        return None; // parallel to the ground plane
+    ray_plane(ray, Plane::Xz, 0.0).map(|[x, _, z]| [x, z])
+}
+
+/// The world point where `ray` crosses a plane of constant depth, or `None` when it cannot.
+///
+/// The plane has [`Plane::normal`] as its normal and sits where the normal-axis coordinate equals
+/// `offset`: `y = offset` for [`Plane::Xz`], `z = offset` for [`Plane::Xy`]. That component of the
+/// result is exactly `offset`. `None` when the ray is parallel to the plane or the intersection is
+/// not strictly ahead of the origin (`t ≤ 0`, or a `NaN` `t`).
+///
+/// # Example
+///
+/// ```
+/// use ludion::math::{ray_plane, Ray};
+/// use ludion::prelude::Plane;
+///
+/// // Looking down −Z at the sprite plane `z = -2`.
+/// let ray = Ray { origin: [3.0, 1.0, 10.0], dir: [0.0, 0.0, -1.0] };
+/// assert_eq!(ray_plane(&ray, Plane::Xy, -2.0), Some([3.0, 1.0, -2.0]));
+/// // The same ray never crosses a ground plane.
+/// assert_eq!(ray_plane(&ray, Plane::Xz, 0.0), None);
+/// ```
+pub fn ray_plane(ray: &Ray, plane: Plane, offset: f32) -> Option<[f32; 3]> {
+    let axis = match plane {
+        Plane::Xz => 1,
+        Plane::Xy => 2,
+    };
+    let d = ray.dir[axis];
+    if d.abs() < 1e-9 {
+        return None; // parallel to the plane
     }
     // Strictly ahead of the origin. `partial_cmp` keeps this NaN-safe (a non-finite `Ray` → None)
     // without the negated float comparison clippy flags.
-    let t = -oy / dy;
+    let t = (offset - ray.origin[axis]) / d;
     if t.partial_cmp(&0.0) != Some(core::cmp::Ordering::Greater) {
         return None; // on, or behind, the ray origin (pointing away), or non-finite
     }
-    Some([
-        ray.origin[0] + t * ray.dir[0],
-        ray.origin[2] + t * ray.dir[2],
-    ])
+    let mut hit: [f32; 3] = core::array::from_fn(|i| ray.origin[i] + t * ray.dir[i]);
+    hit[axis] = offset;
+    Some(hit)
+}
+
+/// The `(col, row)` of the [`Tilemap`] cell `ray` points at, or `None` when it points at no cell.
+///
+/// `origin` is the tilemap entity's world translation; the grid lies in world XY at `z = origin[2]`.
+/// The cell is [`Tilemap::world_to_cell`] of the hit, so an edge between two cells belongs to the
+/// higher-index one (the column to the right, the row below), and the grid's outer edges are off the
+/// grid on all four sides. `None` also covers a ray parallel to, or pointing away from, the grid.
+///
+/// # Example
+///
+/// The cursor-to-cell composition (a degenerate camera is [`camera_ray`]'s `None`):
+///
+/// ```
+/// use ludion::math::{camera_ray, ray_tilemap_cell, Projection};
+/// use ludion::prelude::Tilemap;
+///
+/// let map = Tilemap { rows: vec!["....".into(); 3], ..Tilemap::default() };
+/// let origin = [0.0, 0.0, 0.0]; // the center of cell (0, 0)
+/// let pick = |cursor| {
+///     let ray = camera_ray(
+///         [0.0, 0.0, 10.0], // looking down −Z
+///         [0.0, 0.0, 0.0],
+///         Projection::Orthographic { height: 8.0 },
+///         0.1,
+///         100.0,
+///         cursor,
+///         (800, 800), // 100 pixels per world unit
+///     )?;
+///     ray_tilemap_cell(&ray, &map, origin)
+/// };
+/// assert_eq!(pick([600.0, 500.0]), Some((2, 1)));
+/// assert_eq!(pick([100.0, 100.0]), None); // up and left of the grid
+/// ```
+pub fn ray_tilemap_cell(ray: &Ray, tilemap: &Tilemap, origin: [f32; 3]) -> Option<(i32, i32)> {
+    let hit = ray_plane(ray, Plane::Xy, origin[2])?;
+    // A `NaN` coordinate would cast to cell 0.
+    if !(hit[0].is_finite() && hit[1].is_finite()) {
+        return None;
+    }
+    let (col, row) = tilemap.world_to_cell(origin, hit);
+    let inside = |index: i32, count: usize| usize::try_from(index).is_ok_and(|i| i < count);
+    (inside(col, tilemap.col_count()) && inside(row, tilemap.row_count())).then_some((col, row))
 }
 
 /// Builds the view·projection matrix, or `None` on a degenerate viewport/projection. Shared by
@@ -1017,5 +1089,99 @@ mod tests {
         let applied = ray_of(&moved, &moved_camera);
         assert_ne!(applied.origin, plain.origin);
         assert_ne!(applied.dir, plain.dir);
+    }
+
+    #[test]
+    fn ray_plane_honours_the_plane_and_offset() {
+        let ray = Ray {
+            origin: [1.0, 8.0, 6.0],
+            dir: [0.5, -1.0, -0.5],
+        };
+        assert_eq!(ray_plane(&ray, Plane::Xz, 2.0), Some([4.0, 2.0, 3.0]));
+        assert_eq!(ray_plane(&ray, Plane::Xy, 2.0), Some([5.0, 0.0, 2.0]));
+    }
+
+    #[test]
+    fn ray_plane_refuses_parallel_behind_and_nan_rays() {
+        for (plane, axis) in [(Plane::Xz, 1), (Plane::Xy, 2)] {
+            let mut parallel = Ray {
+                origin: [0.0, 5.0, 5.0],
+                dir: [1.0, 0.0, 0.0],
+            };
+            assert_eq!(ray_plane(&parallel, plane, 1.0), None);
+
+            parallel.dir[axis] = 1.0; // away from a plane below the origin
+            assert_eq!(ray_plane(&parallel, plane, 1.0), None);
+            assert_eq!(ray_plane(&parallel, plane, 5.0), None); // starts on it
+
+            let mut nan = parallel;
+            nan.dir[axis] = f32::NAN;
+            assert_eq!(ray_plane(&nan, plane, 1.0), None);
+            let mut nan = parallel;
+            nan.origin[axis] = f32::NAN;
+            assert_eq!(ray_plane(&nan, plane, 1.0), None);
+        }
+    }
+
+    #[test]
+    fn ray_tilemap_cell_picks_through_an_orthographic_camera() {
+        let map = Tilemap {
+            rows: vec!["....".into(); 3],
+            ..Tilemap::default()
+        };
+        // The grid covers x in [1.5, 5.5] and y in [2.5, 5.5] at z = -1.
+        let origin = [2.0, 5.0, -1.0];
+        // 32 pixels per world unit, the viewport centre on (3.5, 4.0). Every number is a power of two
+        // or a small integer, so an edge pixel unprojects exactly onto its edge.
+        let ray = |pixel: [f32; 2], viewport: (u32, u32)| {
+            camera_ray(
+                [3.5, 4.0, 7.0],
+                [0.0, 0.0, 0.0],
+                Projection::Orthographic { height: 8.0 },
+                1.0,
+                17.0,
+                pixel,
+                viewport,
+            )
+        };
+        let edge = ray([96.0, 112.0], (256, 256)).unwrap();
+        assert_eq!(ray_plane(&edge, Plane::Xy, -1.0), Some([2.5, 4.5, -1.0]));
+
+        let table = [
+            // Cell centres.
+            ([80.0, 96.0], Some((0, 0))),
+            ([144.0, 128.0], Some((2, 1))),
+            ([176.0, 160.0], Some((3, 2))),
+            // Interior edges: the higher index wins.
+            ([96.0, 96.0], Some((1, 0))),
+            ([128.0, 96.0], Some((2, 0))),
+            ([80.0, 112.0], Some((0, 1))),
+            ([96.0, 144.0], Some((1, 2))),
+            // Just inside each outer edge.
+            ([65.0, 128.0], Some((0, 1))),
+            ([191.0, 128.0], Some((3, 1))),
+            ([144.0, 81.0], Some((2, 0))),
+            ([144.0, 175.0], Some((2, 2))),
+            // Exactly on each outer edge.
+            ([64.0, 128.0], None),
+            ([144.0, 80.0], None),
+            ([192.0, 128.0], None),
+            ([144.0, 176.0], None),
+            // Off the grid on each side.
+            ([16.0, 128.0], None),
+            ([240.0, 128.0], None),
+            ([144.0, 16.0], None),
+            ([144.0, 240.0], None),
+        ];
+        for (pixel, expected) in table {
+            let ray = ray(pixel, (256, 256)).unwrap();
+            assert_eq!(
+                ray_tilemap_cell(&ray, &map, origin),
+                expected,
+                "pixel {pixel:?}"
+            );
+        }
+
+        assert_eq!(ray([128.0, 128.0], (0, 0)), None);
     }
 }

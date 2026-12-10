@@ -407,7 +407,7 @@ fn aim(world: &mut World, _ctx: &SystemCtx) {
     let Some((cam, xform)) = world
         .query::<(&Camera, &Transform)>()
         .next()
-        .map(|(c, t)| (*c, *t))
+        .map(|(c, t)| (c.clone(), *t))
     else {
         return;
     };
@@ -435,6 +435,9 @@ the horizon) — handle both as "no aim this frame." For a **twin-stick** game, 
 same `yaw`. All the trig is `math::atan2` (not `f32::atan2`) because the result becomes hashed sim
 state — the aim must be bit-identical across OSes. The complete, runnable version is the
 `cursor_aimed_turret` example (`cargo run -p ludion --example cursor_aimed_turret`).
+
+An XY (sprite) game intersects the same ray with `math::ray_plane(&ray, Plane::Xy, z)`; for the
+tilemap cell under the cursor, `ludion docs tilemaps --section "Picking a cell"`.
 
 Analog input rarely needs hand-authoring: the window records mouse/stick values for you, and on the
 wire/replay each analog field travels as its exact IEEE-754 bit pattern under a `*_bits` name (e.g.
