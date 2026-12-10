@@ -15422,10 +15422,11 @@ error names. `ludion terrain check <recipe>` prints the extent.",
         code: code::TERRAIN_ABSENT,
         severity: Severity::Error,
         title: "no loaded terrain to sample",
-        explanation: "`terrain.sample` needs a world with a built `Terrain` body, and none is loaded: the
-scene has no `Terrain` entity, or its terrain has not loaded yet (the first sim step builds it).
+        explanation: "`terrain.sample` needs a world with a loaded `Terrain`, and none is: the scene has no
+`Terrain` entity, or one was added or given another `source` after the scene loaded. A scene's
+terrain loads with the scene; a later one loads at the next tick of a scene with a `physics:` block.
 
-Fix: load a scene with a `Terrain` entity, step the sim once, then sample again.",
+Fix: load a scene with a `Terrain` entity, or let a tick run after adding one, then sample again.",
     },
     CodeEntry {
         code: code::TERRAIN_RELOAD_RECORDING,

@@ -1,6 +1,6 @@
 # Plan: Terrain — one height grid for drawing, collision, navigation and surface tags
 
-> Status: **planned (2026-12-06); T0 measured 2026-12-07 (T2b triggered, T2c not needed); T1 built 2026-12-07 (crate, bake, cache, `ludion terrain check`); T2a built (the `Terrain` component); T2b built (exact motor maths on the height grid); the rest not built.** Design settled with the owner on 2026-12-06.
+> Status: **T0–T5 built (2026-12-10), mechanized-complete (T2b built, T2c not needed); owed: the owner look; the M4 golden, cross-arch canary and budget twins; request 0004's close-out in the game's repo and the game's re-look.** Design settled with the owner on 2026-12-06.
 > Driven by an external game's request 0004. Sibling plans: `Plan/scatter.md` (grass, trees, rocks on
 > the ground) and `Plan/water.md` (the water surface). Current-code facts were read from the tree on
 > that date; re-grep the file pointers before editing.
@@ -202,3 +202,30 @@ D6c: the ground feeds the GI bake by layer mean colour inside the volume's box (
 D6 review: far twins primed under the reload scope; terrain refusals latched per pointer and bake; a standing L1780 draws no ground; an unloaded Terrain reports L1851.
 
 D7: mesh view and blend twins primed under the reload scope; L1271 names terrain maps; a mid-session sync re-keys the drawn terrain's cooked maps.
+
+**T5 built (2026-12-10).** Far-ring look fixes (Lore 2669): the seam band takes its normal from the drawn height's gradient; a per-patch signed rise lifts only the sun-shadow lookup, so distant ground no longer shadows itself; the valley example has a day sky. `ludion terrain stats|probe|map` and `ludion docs terrain` (2670). `terrain.sample` (2671), schema pending: `#[schemars(skip)]` plus `Command::SCHEMA_PENDING`, folding in at the next owner-approved re-record. `ludion export` ships the baked grid; hot reload re-bakes and rebuilds physics, nav, water and the draw, refused while recording (`L1784`) (2671). Gallery scene `examples/gallery/terrain-valley.yaml` with its Windows golden and `budgets/pinned-rtx3090-terrain.toml`; nav bench `crates/ludion-engine/tests/terrain_nav_bench.rs` with `budgets/pinned-rtx3090-terrain-nav.toml`.
+
+**Request 0004 numbers (2026-12-10, RTX 3090 box, 5950X, release, `sim.threads` 8).** `terrain-valley` is the 1025² gallery scene; `river-valley` is `examples/terrain/river-valley.yaml`, whose units cross by the bridge deck.
+
+| metric | terrain-valley | river-valley |
+|---|---|---|
+| nav cold first build, grid only | 356 ms | 359 ms |
+| nav cold first build, with groups | 605 ms | 475 ms |
+| nav full rebuild median | 370 ms | 371 ms |
+| nav region rebuild median | 115 ms | 116 ms |
+| nav nodes | 1,020,588 | 1,030,232 |
+| `nav_update` median (4 units of 100; river-valley 2 units) | 1.23 ms (worst ≤ 9.2) | 1.27 ms (worst ≤ 10.2) |
+| `nav_group_step` median | 0.096 ms | 0.052 ms |
+| `formation_step` median | 0.116 ms | 0.066 ms |
+| `nav_steer` median | 0.349 ms | 0.223 ms |
+| tick total median | 1.91 ms | 1.70 ms |
+| GPU frame median | 0.518 ms | — |
+| GPU `scene` / `prepass` / shadow medians | 0.187 / — / 0.053 ms | — |
+| scene load | 545.8 ms | — |
+
+Bake: `bake_timing`'s own 1025² test recipe (neither scene's) has a 63.9 ms median, release, 8 threads (`cargo test -p ludion-terrain --release --test bake_timing -- --ignored --nocapture`); a load that hits the bake cache does not pay it.
+
+Building the shadow rises costs ~62 ms once at load (1025² with its 1 km far ring, release, RTX 3090 box); accepted provisional (Driver, 2026-12-09); cut it only if the external game's step-8 run shows a load hitch.
+
+- **Follow-up — `asset.reload` order:** `commands/asset.rs` returns from the cached-asset branch before the terrain branch, so a PNG that is both a drawn layer map and a sim mask or weight image reloads the draw but never re-bakes the terrain.
+- **Follow-up — `plan_start` closure jump:** a blocked anchor node sends the anchor to the newest walkable trail point, which breaks the no-jump rule (`nav_group.rs`).

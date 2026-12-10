@@ -7,7 +7,7 @@ description: Terrain in a game: the check/stats/probe/map loop, runtime reads, t
 **Scope:** the ground in a game: reading it without a screen, then reading it at runtime. The
 `Terrain` component places a `kind: terrain` recipe in a scene; the recipe's fields are
 `ludion docs terrain-format`, the crate is `ludion devdocs ludion-terrain`. Runnable:
-`cargo run -p ludion --example terrain_pick`.
+`cargo run -p ludion --example terrain_pick`; drawn: `examples/gallery/terrain-valley.yaml`.
 
 ## The loop
 
@@ -56,9 +56,9 @@ right column are the last sampled points, not the edges. The
 ## Over the wire
 
 `terrain.sample` answers `probe`'s numbers at a **world** `(x, z)`, so a live world needs no recipe
-path or offset: `height` is world y, the rest as `probe`. `L1783` without a loaded terrain (step the
-sim once after a scene load), `L1782` outside its extent. It is absent from the TS types and the MCP
-tools until the next schema re-record folds it in.
+path or offset: `height` is world y, the rest as `probe`. `L1783` without a loaded terrain (a
+scene's terrain loads with the scene), `L1782` outside its extent. It is absent from the TS types and
+the MCP tools until the next schema re-record folds it in.
 
 ```
 {"v": 1, "id": 3, "method": "terrain.sample", "params": {"x": 30.0, "z": 60.0}}

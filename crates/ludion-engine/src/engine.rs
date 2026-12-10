@@ -5549,7 +5549,8 @@ impl Engine {
     /// [`TerrainGrids`](ludion_physics::TerrainGrids) libraries over the project root after every
     /// world (re)build, the [`install_animation_library`](Engine::install_animation_library) mold: a
     /// restore or switch reads the documents afresh, so a body whose document changed is rebuilt on
-    /// the next tick. `asset.reload` never touches them.
+    /// the next tick. `asset.reload` never touches the collider meshes; an edit to the scene
+    /// terrain's inputs replaces its libraries ([`reload_terrain`](Engine::reload_terrain)).
     pub(crate) fn install_collider_meshes(&mut self) {
         let meshes = crate::collider_mesh::library(self.project_root.clone());
         let world = self.driver.world_mut();

@@ -408,7 +408,13 @@ pub(crate) fn sample_at(
     let (entity, source) =
         scene_terrain(world).ok_or_else(|| absent("load a scene with a `Terrain` entity"))?;
     let terrain = match loaded(world, &source) {
-        None => return Err(absent("the terrain is not loaded yet; step the sim once")),
+        // A scene's terrain loads with its world; only a later add or new `source` waits.
+        None => {
+            return Err(absent(
+                "this `Terrain` was added or re-sourced after the scene loaded; it loads at the \
+                 next tick of a scene with a `physics:` block",
+            ));
+        }
         Some(Err(fault)) => return Err(fault),
         Some(Ok(terrain)) => terrain,
     };
