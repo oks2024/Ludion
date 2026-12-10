@@ -101,7 +101,7 @@ impl ViewShading {
 /// Makes the `PostProcess` on this entity a named look a [`RenderView`] takes with `post: <name>`, and
 /// removes it from the main frame: the main frame's `PostProcess` is the lowest-id one without a profile.
 /// A view takes the profile's grade, bloom, tonemap, exposure and LUT; its fog is the scene's, and its
-/// `ssao`, `ssr`, `dof` and `shafts` never run in a view (`L2377`).
+/// `ssao`, `ssr`, `dof`, `shafts` and `paint` never run in a view (`L2377`).
 ///
 /// ```
 /// use ludion_components::PostProfile;

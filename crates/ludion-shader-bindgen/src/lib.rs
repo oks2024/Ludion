@@ -86,6 +86,8 @@ pub const RENDERER_SHADERS: &[&str] = &[
     "medium_scatter.wgsl",
     "medium_scatter_blur.wgsl",
     "mesh.wgsl",
+    "paint_filter.wgsl",
+    "paint_tensor.wgsl",
     "particle.wgsl",
     "prepass.wgsl",
     "probe_debug.wgsl",
@@ -333,6 +335,17 @@ pub const COMPOSITIONS: &[(&str, &[&str])] = &[
         "local_shadow_debug.wgsl",
         &["fullscreen_vs.wgsl", "srgb.wgsl"],
     ),
+    (
+        "paint_filter.wgsl",
+        &[
+            "fullscreen_vs.wgsl",
+            "bayer.wgsl",
+            "srgb.wgsl",
+            "output_encode.wgsl",
+            "world_from_depth.wgsl",
+        ],
+    ),
+    ("paint_tensor.wgsl", &["fullscreen_vs.wgsl"]),
     (
         "particle.wgsl",
         &[

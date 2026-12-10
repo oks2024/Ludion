@@ -2838,6 +2838,7 @@ impl Renderer {
             has_transparent_depth: chain.transparent_depth_scheduled(),
             has_transparent_medium: chain.transparent_medium_scheduled(),
             has_smaa: chain.smaa_scheduled(),
+            has_paint: chain.paint_scheduled(),
             resample_owns_output: chain.resample_owns_output(size),
             ssr_view: chain.ssr.zip(chain.ssr_view).map(|(scale, view)| {
                 let levels =
@@ -4901,6 +4902,9 @@ struct FrameRecorder<'a> {
     /// Whether this frame runs the SMAA passes. The composite then runs with its grain and dither
     /// zeroed, because `smaa_blend` applies them after the blend (unless a resample follows).
     has_smaa: bool,
+    /// Whether this frame runs the painterly passes; `paint_filter` then takes the grain and dither
+    /// from `composite` ([`later_pass_owns_film`]).
+    has_paint: bool,
     /// Whether the resample is the last output pass ([`PostChain::resample_owns_output`]). `composite`
     /// and `smaa_blend` then run with grain and dither zeroed, and `resolve`/`upscale` apply them at
     /// the output extent.
@@ -5088,11 +5092,10 @@ impl PassRecorder for FrameRecorder<'_> {
                         self.r.brightness,
                     ),
                     tonemap: tonemap_selector(self.post.tonemap),
-                    // The last output pass applies the grain and the dither: the blend under SMAA, the
-                    // resample under a scale; otherwise these are exactly the post settings.
-                    dither: u32::from(
-                        self.post.dither && !self.has_smaa && !self.resample_owns_output,
-                    ),
+                    // The last output pass applies the grain and the dither: the painterly filter, the
+                    // blend under SMAA or the resample under a scale; otherwise these are exactly the
+                    // post settings.
+                    dither: u32::from(self.post.dither && !self.later_pass_owns_film()),
                     lift: self.post.lift,
                     contrast: self.post.contrast,
                     gamma: self.post.gamma,
@@ -5117,7 +5120,7 @@ impl PassRecorder for FrameRecorder<'_> {
                     // exactly, so it is on only when both passes ran and `shafts_tex` is real.
                     shafts_color: self.sun.map_or([0.0; 3], |sun| sun.color.to_array()),
                     shafts: u32::from(self.has_shafts),
-                    grain: if self.has_smaa || self.resample_owns_output {
+                    grain: if self.later_pass_owns_film() {
                         0.0
                     } else {
                         self.post.grain
@@ -5170,7 +5173,7 @@ impl PassRecorder for FrameRecorder<'_> {
                     metered: u32::from(self.exposure_meter.is_some()),
                     grain_animated: u32::from(self.post.grain_tick.is_some()),
                     grain_tick: self.post.grain_tick.unwrap_or(0),
-                    film_carry: u32::from(self.has_smaa || self.resample_owns_output),
+                    film_carry: u32::from(self.later_pass_owns_film()),
                 };
                 // The composite's three optional inputs, each at the binding the WGSL itself declares,
                 // so neither can move the other and turning one off cannot shift the one behind it.
@@ -5232,6 +5235,8 @@ impl PassRecorder for FrameRecorder<'_> {
                     bytemuck::bytes_of(&composite),
                 );
             }
+            pass::PAINT_TENSOR => self.record_paint_tensor(pass),
+            pass::PAINT_FILTER => self.record_paint_filter(pass),
             pass::SMAA_EDGES => self.record_smaa_edges(pass),
             pass::SMAA_WEIGHTS => self.record_smaa_weights(pass),
             pass::SMAA_BLEND => self.record_smaa_blend(pass),
@@ -7792,6 +7797,54 @@ impl FrameRecorder<'_> {
         rp.draw(0..3, 0..1);
     }
 
+    /// This frame's [`later_pass_owns_film`].
+    fn later_pass_owns_film(&self) -> bool {
+        later_pass_owns_film(self.has_paint, self.has_smaa, self.resample_owns_output)
+    }
+
+    fn record_paint_tensor(&self, pass: &mut RecordedPass<'_>) {
+        let params = shader_gen::PaintTensorParams {
+            rt_metrics: rt_metrics(pass),
+        };
+        self.fullscreen_effect(
+            pass,
+            ShaderId::PaintTensor,
+            &[],
+            bytemuck::bytes_of(&params),
+        );
+    }
+
+    /// The painterly filter, which also applies the grain and dither the composite skipped, unless
+    /// SMAA or a resample behind it owns them. The radius follows the render height, so the stroke
+    /// covers the same share of the frame at every render scale.
+    fn record_paint_filter(&self, pass: &mut RecordedPass<'_>) {
+        let later = self.has_smaa || self.resample_owns_output;
+        let params = shader_gen::PaintFilterParams {
+            inv_view_proj: self.inv_view_proj.to_cols_array_2d(),
+            cam_pos: self.camera_position.to_array(),
+            radius_px: (self.post.paint_size * self.size.render.1 as f32).max(1.0),
+            view_forward: self.view_forward,
+            viewmodel_slice: self.viewmodel_slice,
+            strength: self.post.paint,
+            near: self.post.paint_near,
+            grain: if later { 0.0 } else { self.post.grain },
+            grain_size: self.post.grain_size,
+            dither: u32::from(self.post.dither && !later),
+            grain_animated: u32::from(self.post.grain_tick.is_some()),
+            grain_tick: self.post.grain_tick.unwrap_or(0),
+            film_pass: u32::from(later),
+            pad0: 0,
+            pad1: 0,
+            pad2: 0,
+        };
+        self.fullscreen_effect(
+            pass,
+            ShaderId::PaintFilter,
+            &[],
+            bytemuck::bytes_of(&params),
+        );
+    }
+
     /// The supersampling resolve: the composited render-extent image box-filtered down to the output
     /// extent. The source extent comes from the frame's [`FrameSize`] rather than the pass (a
     /// `RecordedPass` knows only what it writes), and the ratio is computed here so the shader loops
@@ -8014,6 +8067,12 @@ fn target_texel(pass: &RecordedPass<'_>) -> [f32; 2] {
         1.0 / extent.width.max(1) as f32,
         1.0 / extent.height.max(1) as f32,
     ]
+}
+
+/// Whether a pass behind `composite` owns the grain and dither: the painterly filter, SMAA or a
+/// resample.
+fn later_pass_owns_film(has_paint: bool, has_smaa: bool, resample_owns_output: bool) -> bool {
+    has_paint || has_smaa || resample_owns_output
 }
 
 /// The bind group layout a fullscreen effect binds at group 0 — its registry row's first entry; a
@@ -9023,6 +9082,8 @@ pub(crate) enum ShaderId {
     SmaaEdges,
     SmaaWeights,
     SmaaBlend,
+    PaintTensor,
+    PaintFilter,
     SilhouetteMask,
     Rain,
     Trail,
@@ -9055,7 +9116,7 @@ struct ShaderDesc {
 }
 
 /// The number of renderer shaders — the length of [`SHADERS`] and of `Renderer::pipelines`.
-const SHADER_COUNT: usize = 55;
+const SHADER_COUNT: usize = 57;
 
 /// The per-shader registry, indexed by [`ShaderId`].
 ///
@@ -9595,6 +9656,26 @@ const SHADERS: [ShaderDesc; SHADER_COUNT] = [
         layouts: &[Some(LayoutId::SmaaBlend)],
     },
     ShaderDesc {
+        id: ShaderId::PaintTensor,
+        file_name: "paint_tensor.wgsl",
+        body: include_str!("shaders/paint_tensor.wgsl"),
+        snippets: &[Snippet::FullscreenVs],
+        layouts: &[Some(LayoutId::PaintTensor)],
+    },
+    ShaderDesc {
+        id: ShaderId::PaintFilter,
+        file_name: "paint_filter.wgsl",
+        body: include_str!("shaders/paint_filter.wgsl"),
+        snippets: &[
+            Snippet::FullscreenVs,
+            Snippet::Bayer,
+            Snippet::Srgb,
+            Snippet::OutputEncode,
+            Snippet::WorldFromDepth,
+        ],
+        layouts: &[Some(LayoutId::PaintFilter)],
+    },
+    ShaderDesc {
         id: ShaderId::SilhouetteMask,
         file_name: "silhouette_mask.wgsl",
         body: include_str!("shaders/silhouette_mask.wgsl"),
@@ -10097,6 +10178,10 @@ enum LayoutId {
     SmaaWeights,
     /// The SMAA blend pass: the composite and the weights.
     SmaaBlend,
+    /// The painterly structure tensor: the composite, its sampler and the render-extent metrics.
+    PaintTensor,
+    /// The painterly filter: the composite, the tensor and the scene depth.
+    PaintFilter,
     /// The medium march's group 1: the four baked GI volumes.
     MediumScatterGi,
     /// The ground-marker pass's group 1: the clipped markers' visibility profiles.
@@ -10118,7 +10203,7 @@ enum LayoutId {
 }
 
 /// The number of bind group layouts — the length of [`LAYOUTS`] and of [`Layouts`].
-const LAYOUT_COUNT: usize = 56;
+const LAYOUT_COUNT: usize = 58;
 
 /// One row of the layout registry: a [`LayoutId`] and the generated constructor that builds it.
 struct LayoutDesc {
@@ -10323,6 +10408,14 @@ const LAYOUTS: [LayoutDesc; LAYOUT_COUNT] = [
     LayoutDesc {
         id: LayoutId::SmaaBlend,
         create: shader_gen::create_smaa_blend_src_smaa_blend_weights_smaa_blend_samp_smaa_blend_params_bgl,
+    },
+    LayoutDesc {
+        id: LayoutId::PaintTensor,
+        create: shader_gen::create_paint_tensor_src_paint_tensor_samp_paint_tensor_params_bgl,
+    },
+    LayoutDesc {
+        id: LayoutId::PaintFilter,
+        create: shader_gen::create_paint_src_paint_structure_paint_depth_paint_samp_paint_params_bgl,
     },
     LayoutDesc {
         id: LayoutId::MediumScatterGi,
@@ -10555,20 +10648,21 @@ fn build_pipeline(
         }
         // The SMAA edge and weight passes write half-float linear transients (the blend writes the
         // LDR output, below).
-        ShaderId::SmaaEdges | ShaderId::SmaaWeights => {
+        ShaderId::SmaaEdges | ShaderId::SmaaWeights | ShaderId::PaintTensor => {
             build_fullscreen_pipeline(device, label, src, &layout, HDR_FORMAT, None)
         }
         // `blit` is the overlay pass's passthrough copy of the composited LDR image, and `resolve`
         // and `upscale` are the two directions of the render scale's resampling; all four write the
         // LDR sRGB output.
-        // `Composite` and `SmaaBlend` also carry the half-float twin built below, for the `ldr` seam
-        // under a resample.
+        // `Composite`, `SmaaBlend` and `PaintFilter` also carry the half-float twin built below, for
+        // the half-float seams.
         ShaderId::Composite
         | ShaderId::Resolve
         | ShaderId::Upscale
         | ShaderId::Blit
         | ShaderId::ScreenEffect
         | ShaderId::SmaaBlend
+        | ShaderId::PaintFilter
         | ShaderId::SsrDebug
         | ShaderId::ProbeDebug
         | ShaderId::LocalShadowDebug
@@ -10683,11 +10777,14 @@ fn build_pipeline(
             };
         }
     };
-    // With SMAA on, the composite writes the half-float input the three SMAA passes read instead of
-    // the LDR output, and under a resample the composite and the blend write a half-float `ldr`, so
-    // both carry a pipeline for each.
-    let hdr = matches!(id, ShaderId::Composite | ShaderId::SmaaBlend)
-        .then(|| build_fullscreen_pipeline(device, label, src, &layout, HDR_FORMAT, None));
+    // The composite writes a half-float input instead of the LDR output when the painterly filter or
+    // SMAA follows it, the filter does when SMAA follows, and under a resample all three can write a
+    // half-float `ldr`, so each carries a pipeline for both.
+    let hdr = matches!(
+        id,
+        ShaderId::Composite | ShaderId::SmaaBlend | ShaderId::PaintFilter
+    )
+    .then(|| build_fullscreen_pipeline(device, label, src, &layout, HDR_FORMAT, None));
     ShaderPipelines {
         main,
         variants: None,

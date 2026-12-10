@@ -1,0 +1,252 @@
+//! The painterly filter: absent at zero, deterministic, edge-preserving, faded by distance, and the
+//! owner of the grain when it is the last output pass.
+
+use super::*;
+use crate::graph::RenderScale;
+use crate::scene::PostData;
+
+const N: u32 = 128;
+/// The filter radius the fixtures ask for, in pixels of an `N`-high frame.
+const RADIUS: u32 = 4;
+
+fn post(paint: f32) -> PostData {
+    PostData {
+        paint,
+        paint_size: RADIUS as f32 / N as f32,
+        dither: false,
+        ..PostData::default()
+    }
+}
+
+/// Boxes filling the pixel columns `columns` of the frame at distance `distance`: a 2x2-pixel checker
+/// of `light` over `dark`, or flat `light` without `checker`.
+fn panel(
+    meshes: &mut Vec<MeshInstance>,
+    distance: f32,
+    columns: std::ops::Range<i32>,
+    checker: bool,
+) {
+    let pixel = 2.0 * distance * 30.0_f32.to_radians().tan() / N as f32;
+    let centre = |column: f32, row: f32, depth: f32| {
+        Vec3::new(
+            (column - N as f32 / 2.0) * pixel,
+            (N as f32 / 2.0 - row) * pixel,
+            -depth,
+        )
+    };
+    let thin = distance * 1e-3;
+    let width = (columns.end - columns.start) as f32;
+    let flat = if checker { [0.1; 3] } else { [0.8; 3] };
+    meshes.push(film_box(
+        centre(
+            columns.start as f32 + width / 2.0,
+            N as f32 / 2.0,
+            distance + 2.0 * thin,
+        ),
+        Vec3::new(width * pixel, N as f32 * pixel, thin),
+        flat,
+    ));
+    if !checker {
+        return;
+    }
+    for row in (0..N as i32).step_by(2) {
+        for column in columns.clone().step_by(2) {
+            if (row / 2 + column / 2) % 2 == 0 {
+                meshes.push(film_box(
+                    centre(column as f32 + 1.0, row as f32 + 1.0, distance),
+                    Vec3::new(2.0 * pixel, 2.0 * pixel, thin),
+                    [0.4; 3],
+                ));
+            }
+        }
+    }
+}
+
+fn scene_of(meshes: Vec<MeshInstance>) -> RenderScene {
+    let mut scene = RenderScene::empty((N, N));
+    scene.camera = origin_camera(N, N);
+    scene.ambient = [0.0, 0.0, 0.0];
+    scene.meshes = meshes.into();
+    scene
+}
+
+/// A checker on the left half, a flat bright panel on the right.
+fn split_scene() -> RenderScene {
+    let mut meshes = Vec::new();
+    panel(&mut meshes, 10.0, 0..N as i32 / 2, true);
+    panel(&mut meshes, 10.0, N as i32 / 2..N as i32, false);
+    scene_of(meshes)
+}
+
+fn frame(renderer: &Renderer, scene: &mut RenderScene, post: PostData) -> RenderedImage {
+    scene.post = Some(post);
+    renderer
+        .render(scene, FrameSize::native(N, N))
+        .expect("render")
+}
+
+/// The mean and variance of the luma over a window.
+fn stats(img: &RenderedImage, xs: std::ops::Range<u32>, ys: std::ops::Range<u32>) -> (f64, f64) {
+    let values: Vec<f64> = ys
+        .flat_map(|y| xs.clone().map(move |x| (x, y)))
+        .map(|(x, y)| f64::from(luma(img, x, y)))
+        .collect();
+    let mean = values.iter().sum::<f64>() / values.len() as f64;
+    let variance = values.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / values.len() as f64;
+    (mean, variance)
+}
+
+#[test]
+fn composite_keeps_the_film_only_when_no_pass_follows_it() {
+    assert!(!later_pass_owns_film(false, false, false));
+    for (paint, smaa, resample) in [
+        (true, false, false),
+        (false, true, false),
+        (false, false, true),
+        (true, true, true),
+    ] {
+        assert!(later_pass_owns_film(paint, smaa, resample));
+    }
+}
+
+#[test]
+fn needs_gpu_paint_at_zero_is_the_unpainted_frame() {
+    let Some(renderer) = skip_or_renderer("paint_at_zero_is_the_unpainted_frame") else {
+        return;
+    };
+    let mut scene = split_scene();
+    let unauthored = frame(
+        &renderer,
+        &mut scene,
+        PostData {
+            dither: false,
+            ..PostData::default()
+        },
+    );
+    let zero = frame(
+        &renderer,
+        &mut scene,
+        PostData {
+            paint_near: 5.0,
+            ..post(0.0)
+        },
+    );
+    assert_eq!(unauthored.rgba, zero.rgba);
+}
+
+#[test]
+fn needs_gpu_a_painted_frame_reproduces() {
+    let Some(renderer) = skip_or_renderer("a_painted_frame_reproduces") else {
+        return;
+    };
+    let mut scene = split_scene();
+    let first = frame(&renderer, &mut scene, post(1.0));
+    let second = frame(&renderer, &mut scene, post(1.0));
+    assert_eq!(first.rgba, second.rgba);
+}
+
+#[test]
+fn needs_gpu_paint_flattens_detail_and_keeps_the_edge() {
+    let Some(renderer) = skip_or_renderer("paint_flattens_detail_and_keeps_the_edge") else {
+        return;
+    };
+    let mut scene = split_scene();
+    let plain = frame(&renderer, &mut scene, post(0.0));
+    let painted = frame(&renderer, &mut scene, post(1.0));
+    let split = N / 2;
+
+    let (_, before) = stats(&plain, 16..48, 16..112);
+    let (checker, after) = stats(&painted, 16..48, 16..112);
+    assert!(before > 100.0, "the checker must have detail: {before}");
+    assert!(after < before / 4.0, "variance {before} -> {after}");
+
+    for y in 16..112 {
+        for x in split + 2 * RADIUS..N - 2 * RADIUS {
+            let drift = pixel_drift(&painted, &plain, x, y);
+            assert!(drift <= 1, "flat pixel ({x}, {y}) moved {drift}");
+        }
+    }
+
+    let (flat, _) = stats(&painted, split + 16..split + 32, 16..112);
+    let (left, _) = stats(&painted, split - 3..split - 2, 16..112);
+    let (right, _) = stats(&painted, split + 2..split + 3, 16..112);
+    assert!(
+        right - left > (flat - checker) * 0.5,
+        "the split blurred: {left} | {right}, regions {checker} | {flat}"
+    );
+}
+
+#[test]
+fn needs_gpu_paint_near_spares_what_is_close() {
+    let Some(renderer) = skip_or_renderer("paint_near_spares_what_is_close") else {
+        return;
+    };
+    let mut meshes = Vec::new();
+    panel(&mut meshes, 0.3, 0..N as i32 / 2, true);
+    panel(&mut meshes, 40.0, N as i32 / 2..N as i32, true);
+    let mut scene = scene_of(meshes);
+    let plain = frame(&renderer, &mut scene, post(0.0));
+    let painted = frame(
+        &renderer,
+        &mut scene,
+        PostData {
+            paint_near: 30.0,
+            ..post(1.0)
+        },
+    );
+    let mut far_changed = 0;
+    for y in 16..112 {
+        for x in 16..48 {
+            let drift = pixel_drift(&painted, &plain, x, y);
+            assert!(drift <= 1, "near pixel ({x}, {y}) moved {drift}");
+            if pixel_drift(&painted, &plain, x + N / 2, y) > 4 {
+                far_changed += 1;
+            }
+        }
+    }
+    assert!(far_changed > 1000, "only {far_changed} far pixels changed");
+}
+
+/// Painted and unpainted frames carry the same grain on a flat patch, wherever the last output pass
+/// is: a grain applied twice would stand twice as far from the ungrained frame.
+#[test]
+fn needs_gpu_paint_applies_the_grain_once_in_every_tail() {
+    let Some(mut renderer) = skip_or_renderer("paint_applies_the_grain_once_in_every_tail") else {
+        return;
+    };
+    let scale = |factor: f32| FrameSize::scaled(N, N, RenderScale::new(factor).unwrap());
+    let mut scene = split_scene();
+    for (tail, aa, size) in [
+        ("native", AntiAliasing::Off, FrameSize::native(N, N)),
+        ("smaa", AntiAliasing::Smaa, FrameSize::native(N, N)),
+        ("resolve", AntiAliasing::Off, scale(2.0)),
+        ("upscale", AntiAliasing::Off, scale(0.5)),
+        ("smaa+resolve", AntiAliasing::Smaa, scale(2.0)),
+    ] {
+        renderer.set_anti_aliasing(aa);
+        let mut render = |paint: f32, grain: f32| {
+            scene.post = Some(PostData {
+                grain,
+                grain_size: 1.0 / N as f32,
+                ..post(paint)
+            });
+            let image = renderer.render(&scene, size).expect("render");
+            assert!(renderer.gpu.take_fault().is_none(), "{tail}");
+            image
+        };
+        let unpainted = render(0.0, 0.05);
+        let painted = render(1.0, 0.05);
+        let ungrained = render(1.0, 0.0);
+        let mut grained = 0;
+        for y in 16..112 {
+            for x in 96..112 {
+                let drift = pixel_drift(&painted, &unpainted, x, y);
+                assert!(drift <= 1, "{tail} ({x}, {y}) is {drift} steps off");
+                if pixel_drift(&painted, &ungrained, x, y) > 1 {
+                    grained += 1;
+                }
+            }
+        }
+        assert!(grained > 0, "{tail}: the grain must reach the frame");
+    }
+}

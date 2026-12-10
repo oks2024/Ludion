@@ -10437,7 +10437,7 @@
   "PostProfile": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "PostProfile",
-    "description": "Makes the `PostProcess` on this entity a named look a [`RenderView`] takes with `post: <name>`, and\nremoves it from the main frame: the main frame's `PostProcess` is the lowest-id one without a profile.\nA view takes the profile's grade, bloom, tonemap, exposure and LUT; its fog is the scene's, and its\n`ssao`, `ssr`, `dof` and `shafts` never run in a view (`L2377`).\n\n```\nuse ludion_components::PostProfile;\n\nlet p: PostProfile = serde_json::from_value(serde_json::json!({ \"name\": \"radar-feed\" })).unwrap();\nassert_eq!(p.name, \"radar-feed\");\n```",
+    "description": "Makes the `PostProcess` on this entity a named look a [`RenderView`] takes with `post: <name>`, and\nremoves it from the main frame: the main frame's `PostProcess` is the lowest-id one without a profile.\nA view takes the profile's grade, bloom, tonemap, exposure and LUT; its fog is the scene's, and its\n`ssao`, `ssr`, `dof`, `shafts` and `paint` never run in a view (`L2377`).\n\n```\nuse ludion_components::PostProfile;\n\nlet p: PostProfile = serde_json::from_value(serde_json::json!({ \"name\": \"radar-feed\" })).unwrap();\nassert_eq!(p.name, \"radar-feed\");\n```",
     "type": "object",
     "properties": {
       "name": {

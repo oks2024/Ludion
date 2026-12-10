@@ -18,6 +18,7 @@ mod lit_additive;
 mod lut;
 mod medium_scatter;
 mod mesh_medium;
+mod paint;
 mod particle_shadows;
 mod rain;
 mod rim;

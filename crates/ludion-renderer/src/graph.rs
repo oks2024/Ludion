@@ -175,6 +175,13 @@
 //! composite ─► aa_input ─► smaa_edges ─► smaa_weights ─► smaa_blend ─► (ldr ─► …) | final
 //! ```
 //!
+//! With the painterly filter ([`PostChain::paint`]) the composite writes `paint_input` instead, and
+//! its two passes stand ahead of the SMAA and resample seam:
+//!
+//! ```text
+//! composite ─► paint_input ─► paint_tensor ─► paint_filter ─► (aa_input ─► smaa…) | (ldr ─► …) | final
+//! ```
+//!
 //! where `resample` is [`resolve`](pass::RESOLVE) or [`upscale`](pass::UPSCALE) — one seam, one
 //! extra pass, whichever direction the scale went ([`FrameSize::resample`]).
 //!
@@ -385,12 +392,21 @@ pub mod pass {
     /// defocused image and the weight `composite` blends it in with. [`PostChain::dof`](super::PostChain::dof) only.
     pub const DOF: &str = "dof";
     /// Scene + bloom composited, then exposure, the tonemap operator, grain and the output dither (the
-    /// last output pass owns the two: not here under SMAA or a resample), HDR→sRGB
-    /// into the output (or into the `ldr` transient when UI is present or the frame is
-    /// supersampled), or into `aa_input` when SMAA runs. Everything that is a pure per-pixel
+    /// last output pass owns the two: not here under the painterly filter, SMAA or a resample),
+    /// HDR→sRGB into the output (or into the `ldr` transient when UI is present or the frame is
+    /// supersampled), into `aa_input` when SMAA runs, or into `paint_input` when the painterly
+    /// filter does. Everything that is a pure per-pixel
     /// function of already-sampled colour folds into this one pass rather than costing a
     /// full-resolution round trip of its own (`Plan/post-process-pipeline.md` decision 2).
     pub const COMPOSITE: &str = "composite";
+    /// The painterly filter's structure tensor: the per-pixel colour gradient products of
+    /// `paint_input`, which [`PAINT_FILTER`] smooths into a stroke direction. Only with
+    /// [`PostChain::paint_scheduled`](super::PostChain::paint_scheduled).
+    pub const PAINT_TENSOR: &str = "paint_tensor";
+    /// The painterly filter: an anisotropic Kuwahara of `paint_input` along `paint_tensor`, faded by
+    /// `scene_depth`, then grain and dither unless SMAA or a resample follows, into the target
+    /// `composite` would have written (`aa_input` when SMAA runs).
+    pub const PAINT_FILTER: &str = "paint_filter";
     /// SMAA luma edge detection over `aa_input` into `smaa_edges`. Only with
     /// [`PostChain::smaa_scheduled`](super::PostChain::smaa_scheduled).
     pub const SMAA_EDGES: &str = "smaa_edges";
@@ -886,6 +902,10 @@ pub struct PostChain {
     /// with neither, which is what makes an in-focus frame byte-identical by construction rather than
     /// by care.
     pub dof: bool,
+    /// The scene enables the painterly filter: the [`pass::PAINT_TENSOR`] and [`pass::PAINT_FILTER`]
+    /// passes stand between `composite` and the output seam ([`paint_scheduled`](PostChain::paint_scheduled)).
+    /// False leaves the graph with neither, so an unpainted frame is byte-identical by construction.
+    pub paint: bool,
     /// The scene enables the anamorphic streaks: the ten [`pass::LENS_DOWN`]/[`pass::LENS_UP`] passes
     /// are added behind the bloom chain and `composite` gains its eighth optional input. False leaves
     /// the graph with neither, so a frame that authors no streak is graph-identical to one from before
@@ -1140,6 +1160,7 @@ impl PostChain {
             // focus, so the gather would return each pixel's own colour and the blend weight would be
             // zero everywhere — two passes to reproduce their own input.
             dof: scene.post.is_some_and(|post| post.dof > 0.0),
+            paint: scene.post.is_some_and(|post| post.paint > 0.0),
             anamorphic: scene.post.is_some_and(|post| post.anamorphic > 0.0),
             exposure_meter: scene.post.is_some_and(|post| post.meter.is_some()),
             // The injection's three-part predicate lives in `gi_inject.rs`, beside the pass that
@@ -1238,6 +1259,12 @@ impl PostChain {
             && !self.rain_view
             && !self.irradiance_view
             && !self.exposure_meter_view
+    }
+
+    /// Whether this frame runs the painterly passes: the scene paints and no debug view stands in for
+    /// the finished picture. The one predicate the graph and the recorder share.
+    pub fn paint_scheduled(self) -> bool {
+        self.paint && self.view().is_none()
     }
 
     /// Whether this frame runs the `transparent_depth` pass: a transparent is drawn, a reader needs
@@ -1805,6 +1832,14 @@ pub fn build_frame_graph(size: FrameSize, chain: PostChain) -> (RenderGraph, Res
         edges: graph.transient("smaa_edges", TextureDesc::hdr_color(render_w, render_h)),
         weights: graph.transient("smaa_weights", TextureDesc::hdr_color(render_w, render_h)),
     });
+    // Declared after the SMAA transients so every paint-off resource list is unchanged. The input
+    // carries more than 8 bits for the reason `aa_input` does; the tensor is signed.
+    let paint = chain.paint_scheduled().then(|| {
+        (
+            graph.transient("paint_input", TextureDesc::hdr_color(render_w, render_h)),
+            graph.transient("paint_tensor", TextureDesc::hdr_color(render_w, render_h)),
+        )
+    });
 
     // Everything the scene pass samples, in the order `record_scene` unpacks `pass.inputs`. Every
     // entry is conditional, so the recorder indexes by which flags are set rather than by a fixed
@@ -2204,13 +2239,14 @@ pub fn build_frame_graph(size: FrameSize, chain: PostChain) -> (RenderGraph, Res
         );
     }
 
-    // The tail is a chain of at most three passes (six with SMAA), each writing the output directly
-    // when it is the last one. Every edge below is derived by the scheduler from the next pass's
+    // The tail is a chain of at most three passes (six with SMAA, two more painted), each writing
+    // the output directly when it is the last one. Every edge below is derived by the scheduler from the next pass's
     // read.
     let composited = ldr.unwrap_or(output);
     // With SMAA the composite (or a debug view's stand-in) writes `aa_input`, and the blend writes
     // what the composite would have.
-    let composite_target = smaa.map_or(composited, |smaa| smaa.input);
+    let after_paint = smaa.map_or(composited, |smaa| smaa.input);
+    let composite_target = paint.map_or(after_paint, |(input, _)| input);
     // `scene_depth` is read on **every** frame, not only a fogged one: making it conditional would
     // fork `composite` into two bind group layouts and two pipelines for one shader, which the
     // sunless frame's zeroed uniform plus 1×1 fallback depth already refuses to do. The cost is that
@@ -2275,6 +2311,20 @@ pub fn build_frame_graph(size: FrameSize, chain: PostChain) -> (RenderGraph, Res
             vec![composite_target],
         ),
     };
+    if let Some((input, tensor)) = paint {
+        graph.add_external_pass(
+            pass::PAINT_TENSOR,
+            pass::PAINT_TENSOR,
+            vec![input],
+            vec![tensor],
+        );
+        graph.add_external_pass(
+            pass::PAINT_FILTER,
+            pass::PAINT_FILTER,
+            vec![input, tensor, scene_depth],
+            vec![after_paint],
+        );
+    }
     if let Some(smaa) = smaa {
         graph.add_external_pass(
             pass::SMAA_EDGES,
@@ -3017,6 +3067,7 @@ mod tests {
                 medium_gi: bits & 4 != 0,
                 dof: bits & 16 != 0,
                 // Content like `ui`: no quality switch masks it, so it varies and survives.
+                paint: bits & 2 != 0,
                 anamorphic: bits & 8 != 0,
                 // Content like `ui`: no quality switch masks it.
                 exposure_meter: bits & 1 != 0,
@@ -5836,6 +5887,98 @@ mod tests {
             PostChain::for_scene(&RenderScene::empty((64, 64))).aa,
             AntiAliasing::Off
         );
+    }
+
+    // --- Painterly filter ------------------------------------------------------------------
+
+    fn painted() -> PostChain {
+        PostChain {
+            paint: true,
+            ..PostChain::default()
+        }
+    }
+
+    #[test]
+    fn for_scene_gates_paint_on_the_strength() {
+        let mut scene = RenderScene::empty((64, 64));
+        assert!(!PostChain::for_scene(&scene).paint);
+        for (paint, expected) in [(0.0, false), (0.5, true)] {
+            scene.post = Some(crate::PostData {
+                paint,
+                ..crate::PostData::default()
+            });
+            assert_eq!(PostChain::for_scene(&scene).paint, expected, "{paint}");
+        }
+        scene.post = Some(crate::PostData::default());
+        assert!(!PostChain::for_scene(&scene).paint);
+    }
+
+    /// The painted graph is the unpainted one plus the two passes right after `composite` and the two
+    /// transients after every other resource, so no unpainted list moves.
+    #[test]
+    fn paint_extends_the_unpainted_graph_between_composite_and_the_seam() {
+        let ui = PostChain {
+            ui: true,
+            ..PostChain::default()
+        };
+        for (base, size, target) in [
+            (PostChain::default(), FrameSize::native(960, 540), "final"),
+            (ui, FrameSize::native(960, 540), "ldr"),
+            (PostChain::default(), ssaa(960, 540), "ldr"),
+            (smaa(), FrameSize::native(960, 540), "aa_input"),
+        ] {
+            let (off, _) = build_frame_graph(size, base);
+            let (on, _) = build_frame_graph(
+                size,
+                PostChain {
+                    paint: true,
+                    ..base
+                },
+            );
+            let mut passes = pass_names(&off);
+            let at = passes.iter().position(|p| *p == "composite").unwrap() + 1;
+            passes.splice(at..at, ["paint_tensor", "paint_filter"]);
+            assert_eq!(pass_names(&on), passes);
+            assert_eq!(schedule(&on).unwrap().order_names(), passes);
+            let mut resources = resource_names(&off);
+            resources.extend(["paint_input", "paint_tensor"]);
+            assert_eq!(resource_names(&on), resources);
+
+            assert_eq!(writes_of(&on, "composite"), ["paint_input"]);
+            assert_eq!(reads_of(&on, "paint_tensor"), ["paint_input"]);
+            assert_eq!(
+                reads_of(&on, "paint_filter"),
+                ["paint_input", "paint_tensor", "scene_depth"]
+            );
+            assert_eq!(writes_of(&on, "paint_filter"), [target]);
+            assert_eq!(writes_of(&on, "paint_filter"), writes_of(&off, "composite"));
+            for name in ["paint_input", "paint_tensor"] {
+                let r = on.resources().iter().find(|r| r.name == name).unwrap();
+                assert_eq!(
+                    (r.desc.extent.width, r.desc.extent.height),
+                    (size.render.0, size.render.1)
+                );
+                assert_eq!(r.desc.format, TextureDesc::hdr_color(1, 1).format, "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_debug_view_schedules_no_paint_and_no_mask_drops_it() {
+        let view = PostChain {
+            probe_view: true,
+            ..painted()
+        };
+        assert!(!view.paint_scheduled());
+        let (graph, _) = build_frame_graph(FrameSize::native(64, 64), view);
+        assert!(!pass_names(&graph).contains(&pass::PAINT_FILTER));
+        assert!(!resource_names(&graph).contains(&"paint_input"));
+        for (quality, params) in [
+            (Quality::FULL, QualityParams::FULL),
+            (Quality::LOW, QualityParams::LOW),
+        ] {
+            assert!(painted().masked(&quality, &params).paint_scheduled());
+        }
     }
 
     // --- Sub-native rendering (Plan/scalability.md) ---------------------------------------
