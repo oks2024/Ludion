@@ -23,13 +23,18 @@ pub const BRDF_SAMPLES: u32 = 256;
 
 /// `CLOUD_OCTAVES`, hoisted from WGSL `const CLOUD_OCTAVES: u32`.
 ///
-/// Declared in `sky.wgsl`.
+/// Declared in `decal_lit.wgsl`, `mesh.wgsl`, `shafts.wgsl`, `sky.wgsl`, `terrain.wgsl`.
 pub const CLOUD_OCTAVES: u32 = 5;
 
 /// `CLOUD_PERIOD`, hoisted from WGSL `const CLOUD_PERIOD: u32`.
 ///
-/// Declared in `sky.wgsl`.
+/// Declared in `decal_lit.wgsl`, `mesh.wgsl`, `shafts.wgsl`, `sky.wgsl`, `terrain.wgsl`.
 pub const CLOUD_PERIOD: u32 = 256;
+
+/// `CLOUD_SHAFT_KNOTS`, hoisted from WGSL `const CLOUD_SHAFT_KNOTS: u32`.
+///
+/// Declared in `shafts.wgsl`.
+pub const CLOUD_SHAFT_KNOTS: u32 = 5;
 
 /// `CLUSTER_SLICES`, hoisted from WGSL `const CLUSTER_SLICES: u32`.
 ///
@@ -654,8 +659,9 @@ pub struct EnvParams {
     pub wet_view: [[f32; 4]; 4],
     pub wet: [f32; 4],
     pub ripple: [f32; 4],
+    pub clouds: [f32; 4],
 }
-const _: () = assert!(core::mem::size_of::<EnvParams>() == 176);
+const _: () = assert!(core::mem::size_of::<EnvParams>() == 192);
 const _: () = assert!(core::mem::offset_of!(EnvParams, params) == 0);
 const _: () = assert!(core::mem::offset_of!(EnvParams, ao) == 16);
 const _: () = assert!(core::mem::offset_of!(EnvParams, gi_origin) == 32);
@@ -664,6 +670,7 @@ const _: () = assert!(core::mem::offset_of!(EnvParams, gi_bounce) == 64);
 const _: () = assert!(core::mem::offset_of!(EnvParams, wet_view) == 80);
 const _: () = assert!(core::mem::offset_of!(EnvParams, wet) == 144);
 const _: () = assert!(core::mem::offset_of!(EnvParams, ripple) == 160);
+const _: () = assert!(core::mem::offset_of!(EnvParams, clouds) == 176);
 
 /// WGSL `struct ExposureMeterDebug`.
 ///
@@ -1187,14 +1194,16 @@ pub struct Reflections {
     pub gi_origin: [f32; 4],
     pub gi_scale: [f32; 4],
     pub view_forward: [f32; 4],
+    pub overcast: [f32; 4],
 }
-const _: () = assert!(core::mem::size_of::<Reflections>() == 144);
+const _: () = assert!(core::mem::size_of::<Reflections>() == 160);
 const _: () = assert!(core::mem::offset_of!(Reflections, inv_view_proj) == 0);
 const _: () = assert!(core::mem::offset_of!(Reflections, cam_pos) == 64);
 const _: () = assert!(core::mem::offset_of!(Reflections, env) == 80);
 const _: () = assert!(core::mem::offset_of!(Reflections, gi_origin) == 96);
 const _: () = assert!(core::mem::offset_of!(Reflections, gi_scale) == 112);
 const _: () = assert!(core::mem::offset_of!(Reflections, view_forward) == 128);
+const _: () = assert!(core::mem::offset_of!(Reflections, overcast) == 144);
 
 /// WGSL `struct RelightParams`.
 ///
@@ -1398,8 +1407,10 @@ pub struct Shafts {
     pub cascade_pad1: u32,
     pub cascade_pad2: u32,
     pub view_forward: [f32; 4],
+    pub cloud_shape: [f32; 4],
+    pub cloud_look: [f32; 4],
 }
-const _: () = assert!(core::mem::size_of::<Shafts>() == 576);
+const _: () = assert!(core::mem::size_of::<Shafts>() == 608);
 const _: () = assert!(core::mem::offset_of!(Shafts, inv_view_proj) == 0);
 const _: () = assert!(core::mem::offset_of!(Shafts, light_space) == 64);
 const _: () = assert!(core::mem::offset_of!(Shafts, cam_pos) == 128);
@@ -1423,6 +1434,8 @@ const _: () = assert!(core::mem::offset_of!(Shafts, cascade_pad0) == 548);
 const _: () = assert!(core::mem::offset_of!(Shafts, cascade_pad1) == 552);
 const _: () = assert!(core::mem::offset_of!(Shafts, cascade_pad2) == 556);
 const _: () = assert!(core::mem::offset_of!(Shafts, view_forward) == 560);
+const _: () = assert!(core::mem::offset_of!(Shafts, cloud_shape) == 576);
+const _: () = assert!(core::mem::offset_of!(Shafts, cloud_look) == 592);
 
 /// WGSL `struct Sky`.
 ///
@@ -1631,8 +1644,10 @@ pub struct Sun {
     pub pcss_blocker_taps: u32,
     pub pcss_filter_taps: u32,
     pub penumbra_anchored: f32,
+    pub cloud_shape: [f32; 4],
+    pub cloud_look: [f32; 4],
 }
-const _: () = assert!(core::mem::size_of::<Sun>() == 528);
+const _: () = assert!(core::mem::size_of::<Sun>() == 560);
 const _: () = assert!(core::mem::offset_of!(Sun, light_space) == 0);
 const _: () = assert!(core::mem::offset_of!(Sun, direction) == 64);
 const _: () = assert!(core::mem::offset_of!(Sun, color) == 80);
@@ -1648,6 +1663,8 @@ const _: () = assert!(core::mem::offset_of!(Sun, cascade_count) == 512);
 const _: () = assert!(core::mem::offset_of!(Sun, pcss_blocker_taps) == 516);
 const _: () = assert!(core::mem::offset_of!(Sun, pcss_filter_taps) == 520);
 const _: () = assert!(core::mem::offset_of!(Sun, penumbra_anchored) == 524);
+const _: () = assert!(core::mem::offset_of!(Sun, cloud_shape) == 528);
+const _: () = assert!(core::mem::offset_of!(Sun, cloud_look) == 544);
 
 /// WGSL `struct TerrainFarParams`.
 ///
@@ -3742,7 +3759,7 @@ pub fn create_irradiance_tex_env_brdf_lut_env_samp_env_ao_tex_gi_tex_gi_bounce_r
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
                     has_dynamic_offset: false,
-                    min_binding_size: wgpu::BufferSize::new(176),
+                    min_binding_size: wgpu::BufferSize::new(192),
                 },
                 count: None,
             },
@@ -3859,7 +3876,7 @@ pub fn create_irradiance_tex_env_brdf_lut_env_samp_env_ao_tex_gi_tex_gi_bounce_r
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
                     has_dynamic_offset: false,
-                    min_binding_size: wgpu::BufferSize::new(176),
+                    min_binding_size: wgpu::BufferSize::new(192),
                 },
                 count: None,
             },
@@ -4846,7 +4863,7 @@ pub fn create_refl_normal_refl_specular_refl_depth_refl_sky_cube_refl_brdf_lut_r
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
                     has_dynamic_offset: false,
-                    min_binding_size: wgpu::BufferSize::new(144),
+                    min_binding_size: wgpu::BufferSize::new(160),
                 },
                 count: None,
             },
@@ -5368,7 +5385,7 @@ pub fn create_shafts_depth_shafts_shadow_shafts_layer_shafts_samp_shafts_bgl(
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
                     has_dynamic_offset: false,
-                    min_binding_size: wgpu::BufferSize::new(576),
+                    min_binding_size: wgpu::BufferSize::new(608),
                 },
                 count: None,
             },
@@ -5716,7 +5733,7 @@ pub fn create_sun_shadow_tex_shadow_samp_local_shadow_tex_local_views_light_shad
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
                     has_dynamic_offset: false,
-                    min_binding_size: wgpu::BufferSize::new(528),
+                    min_binding_size: wgpu::BufferSize::new(560),
                 },
                 count: None,
             },

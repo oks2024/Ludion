@@ -45,6 +45,11 @@ impl CloudData {
             [self.softness, self.altitude, 1.0, 0.0],
         ]
     }
+
+    /// `(color.rgb, cover)`: what the sky's ambient blends toward. All zero stands for no layer.
+    pub(crate) fn overcast_lane(&self) -> [f32; 4] {
+        [self.color[0], self.color[1], self.color[2], self.cover]
+    }
 }
 
 /// The field's offset at `seconds` of game time. The field repeats every `256 · scale` metres, so the
@@ -123,6 +128,34 @@ pub fn cloud_density(xz: [f32; 2], data: &CloudData) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// The share of the sun that reaches `p` through the layer, `to_sun` pointing at the sun: the CPU
+/// twin of the shader's `cloud_sun_share`.
+///
+/// ```
+/// use ludion_renderer::{CloudData, cloud_sun_share};
+///
+/// let overcast = CloudData {
+///     offset: [0.0; 2],
+///     inv_scale: 1.0 / 400.0,
+///     cover: 1.0,
+///     softness: 0.5,
+///     altitude: 1000.0,
+///     color: [0.5; 3],
+/// };
+/// assert_eq!(cloud_sun_share([0.0; 3], [0.0, 1.0, 0.0], &overcast), 0.0);
+/// assert_eq!(cloud_sun_share([0.0, 2000.0, 0.0], [0.0, 1.0, 0.0], &overcast), 1.0);
+/// ```
+pub fn cloud_sun_share(p: [f32; 3], to_sun: [f32; 3], data: &CloudData) -> f32 {
+    if to_sun[1] < 1e-5 {
+        return 1.0;
+    }
+    let t = (data.altitude - p[1]) / to_sun[1];
+    if t <= 0.0 {
+        return 1.0;
+    }
+    1.0 - cloud_density([p[0] + to_sun[0] * t, p[2] + to_sun[2] * t], data)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -149,6 +182,22 @@ mod tests {
         for xz in grid() {
             assert_eq!(cloud_density(xz, &data(0.0)), 0.0, "{xz:?}");
             assert_eq!(cloud_density(xz, &data(1.0)), 1.0, "{xz:?}");
+        }
+    }
+
+    #[test]
+    fn sun_share_is_one_off_the_layer_and_follows_cover_under_it() {
+        let up = [0.3, 0.8, 0.2];
+        for xz in grid() {
+            let under = [xz[0], 0.0, xz[1]];
+            let above = [xz[0], 1500.0, xz[1]];
+            assert_eq!(cloud_sun_share(above, up, &data(1.0)), 1.0);
+            for to_sun in [[1.0, 0.0, 0.0], [0.3, -0.8, 0.2]] {
+                assert_eq!(cloud_sun_share(under, to_sun, &data(1.0)), 1.0);
+                assert_eq!(cloud_sun_share(above, to_sun, &data(1.0)), 1.0);
+            }
+            assert_eq!(cloud_sun_share(under, up, &data(0.0)), 1.0);
+            assert_eq!(cloud_sun_share(under, up, &data(1.0)), 0.0);
         }
     }
 
@@ -251,6 +300,10 @@ mod tests {
             "let w = max(look.x, 0.02) * 0.5;",
             "let c = mix(1.0 + w, -w, shape.w);",
             "return smoothstep(c - w, c + w, n);",
+            "let t = (altitude - origin.y) / dir.y;",
+            "let hit = cloud_plane_xz(p, to_sun, look.y);",
+            "if (!(to_sun.y > 0.0) || hit.w == 0.0) {",
+            "return 1.0 - cloud_density(hit.xy, shape, look);",
         ] {
             assert!(wgsl.contains(statement), "clouds.wgsl lost `{statement}`");
         }

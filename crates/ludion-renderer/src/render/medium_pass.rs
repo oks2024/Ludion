@@ -28,6 +28,7 @@ impl FrameRecorder<'_> {
             .sun
             .expect("the shafts pass is only scheduled for a scene with a sun");
         let lanes = &self.sun_lanes;
+        let [cloud_shape, cloud_look] = self.clouds.map_or([[0.0; 4]; 2], |c| c.lanes());
         let shafts = shader_gen::Shafts {
             inv_view_proj: self.inv_view_proj.to_cols_array_2d(),
             light_space: sun.light_space.to_cols_array_2d(),
@@ -52,6 +53,8 @@ impl FrameRecorder<'_> {
             cascade_pad1: 0,
             cascade_pad2: 0,
             view_forward: self.view_forward,
+            cloud_shape,
+            cloud_look,
         };
         let optional = [OptionalInput {
             binding: shader_gen::SHAFTS_LAYER_BINDING,

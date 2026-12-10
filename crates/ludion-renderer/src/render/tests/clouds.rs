@@ -1,7 +1,8 @@
-//! Clouds: GPU tests over the cloud layer in the sky pass.
+//! Clouds: GPU tests over the cloud layer in the sky pass, on the sun, in the shafts and in the
+//! ambient.
 
 use super::*;
-use crate::clouds::{CloudData, cloud_density, drift_offset};
+use crate::clouds::{CloudData, cloud_density, cloud_sun_share, drift_offset};
 
 const PX: u32 = 128;
 const SCALE: f32 = 200.0;
@@ -139,4 +140,229 @@ fn needs_gpu_clouds_follow_the_clock() {
         "the same time is byte-identical"
     );
     assert_ne!(first.rgba, frame(8.0).rgba, "the clouds drifted");
+}
+
+/// [`clouds`] with masses small enough that a few tens of metres of ground hold clear and cloud.
+fn small_clouds(cover: f32) -> CloudData {
+    CloudData {
+        offset: drift_offset([0.0; 2], 1, 15.0, 0.0),
+        inv_scale: 1.0 / 15.0,
+        altitude: 100.0,
+        ..clouds(cover, 0.0)
+    }
+}
+
+/// Grey ground seen from above under a slanted white sun, with no `Environment`.
+fn sunlit_ground() -> RenderScene {
+    let mut scene = RenderScene::empty((PX, PX));
+    let position = Vec3::new(0.0, 30.0, 30.0);
+    scene.camera = crate::scene::RenderCamera {
+        view: Mat4::look_at_rh(position, Vec3::ZERO, Vec3::Y),
+        position,
+        ..origin_camera(PX, PX)
+    };
+    scene.sun = Some(test_sun(Vec3::new(0.3, -1.0, 0.2), Vec3::ONE, 0.005));
+    scene.meshes = vec![ground(400.0)].into();
+    scene.post = Some(exact_post());
+    scene
+}
+
+fn sunless(mut scene: RenderScene) -> RenderScene {
+    scene.sun = scene.sun.map(|mut sun| {
+        sun.color = Vec3::ZERO;
+        sun
+    });
+    scene
+}
+
+/// A sky, ground, a block, a sun and shafts: every term the layer reaches, at once.
+#[test]
+fn needs_gpu_zero_cover_leaves_a_lit_scene_alone() {
+    let Some(renderer) = skip_or_renderer("zero_cover_leaves_a_lit_scene_alone") else {
+        return;
+    };
+    let frame = |clouds| {
+        let mut scene = sky(clouds);
+        let position = Vec3::new(0.0, 3.0, 12.0);
+        scene.camera = crate::scene::RenderCamera {
+            view: Mat4::look_at_rh(position, Vec3::new(0.0, 2.0, 0.0), Vec3::Y),
+            position,
+            ..origin_camera(PX, PX)
+        };
+        scene.sun = Some(test_sun(Vec3::new(0.2, -0.6, 0.8), Vec3::ONE, 0.002));
+        scene.meshes = vec![
+            ground(40.0),
+            cube(Vec3::new(0.0, 1.0, 0.0), Vec3::splat(2.0), [0.5; 4]),
+        ]
+        .into();
+        scene.post = Some(PostData {
+            shafts: 8.0,
+            fog_density: 0.05,
+            ..exact_post()
+        });
+        renderer.render(&scene, size()).expect("frame")
+    };
+    assert_eq!(frame(None).rgba, frame(Some(clouds(0.0, 3.0))).rgba);
+}
+
+/// Away from cloud edges the ground agrees with the CPU twin: lit as without clouds where the share is
+/// 1, as with no sun where it is 0.
+#[test]
+fn needs_gpu_the_cloud_shadow_matches_the_cpu_twin() {
+    let Some(renderer) = skip_or_renderer("the_cloud_shadow_matches_the_cpu_twin") else {
+        return;
+    };
+    let data = small_clouds(0.5);
+    let mut scene = sunlit_ground();
+    let lit = renderer.render(&scene, size()).expect("lit");
+    let dark = renderer
+        .render(&sunless(sunlit_ground()), size())
+        .expect("dark");
+    scene.clouds = Some(data);
+    let shaded = renderer.render(&scene, size()).expect("shaded");
+
+    let inverse = scene.depth_view_proj().inverse();
+    let to_sun = (-scene.sun.as_ref().expect("a sun").direction).to_array();
+    let share = |x: u32, y: u32| {
+        let ndc = |p: u32| (p as f32 + 0.5) / PX as f32 * 2.0 - 1.0;
+        let far = inverse * Vec3::new(ndc(x), -ndc(y), 1.0).extend(1.0);
+        let eye = scene.camera.position;
+        let dir = far.truncate() / far.w - eye;
+        let hit = eye - dir * (eye.y / dir.y);
+        cloud_sun_share([hit.x, 0.0, hit.z], to_sun, &data)
+    };
+    let (mut clear, mut cloud) = (0, 0);
+    for y in 1..PX - 1 {
+        for x in 1..PX - 1 {
+            let around: Vec<f32> = (y - 1..=y + 1)
+                .flat_map(|j| (x - 1..=x + 1).map(move |i| (i, j)))
+                .map(|(i, j)| share(i, j))
+                .collect();
+            if around.iter().all(|&s| s == 1.0) {
+                clear += 1;
+                assert_eq!(pixel(&shaded, x, y), pixel(&lit, x, y), "({x}, {y}) is lit");
+            } else if around.iter().all(|&s| s == 0.0) {
+                cloud += 1;
+                assert_eq!(
+                    pixel(&shaded, x, y),
+                    pixel(&dark, x, y),
+                    "({x}, {y}) is in cloud shadow"
+                );
+            }
+        }
+    }
+    assert!(clear > 500 && cloud > 500, "clear {clear}, cloud {cloud}");
+    assert_ne!(lit.rgba, dark.rgba, "the sun lights the ground");
+}
+
+/// A wrapped mesh (the second sun term) and the terrain: full cover takes the whole sun, zero cover
+/// none of it.
+#[test]
+fn needs_gpu_full_cover_takes_the_sun_off_wrap_and_terrain() {
+    let Some(renderer) = skip_or_renderer("full_cover_takes_the_sun_off_wrap_and_terrain") else {
+        return;
+    };
+    let wrapped = || {
+        let mut scene = sunlit_ground();
+        scene.meshes = vec![MeshInstance {
+            wrap: 0.8,
+            ..ground(400.0)
+        }]
+        .into();
+        scene
+    };
+    let terrain = || {
+        let mut scene = sunlit_ground();
+        scene.meshes = vec![].into();
+        scene.terrain = Some(super::terrain::plane_terrain(Vec3::ZERO));
+        scene
+    };
+    let scenes: [(&str, &dyn Fn() -> RenderScene); 2] = [("wrap", &wrapped), ("terrain", &terrain)];
+    for (name, build) in scenes {
+        let frame = |scene: RenderScene| renderer.render(&scene, size()).expect("frame").rgba;
+        let under = |cover| {
+            let mut scene = build();
+            scene.clouds = Some(small_clouds(cover));
+            frame(scene)
+        };
+        let lit = frame(build());
+        let dark = frame(sunless(build()));
+        assert_ne!(lit, dark, "{name}: the sun lights it");
+        assert_eq!(under(0.0), lit, "{name}: zero cover");
+        assert_eq!(under(1.0), dark, "{name}: full cover");
+    }
+}
+
+/// Both shaft marches (the orthographic camera takes the layered one): full cover leaves nothing to
+/// scatter, zero cover everything.
+#[test]
+fn needs_gpu_clouds_gate_the_shafts() {
+    let Some(renderer) = skip_or_renderer("clouds_gate_the_shafts") else {
+        return;
+    };
+    for ortho in [false, true] {
+        let frame = |cover: Option<f32>, intensity: f32| {
+            let mut scene = shafts_scene(PX, PX);
+            if ortho {
+                scene.camera.projection = Mat4::orthographic_rh(-5.0, 5.0, -5.0, 5.0, 0.1, 1000.0);
+            }
+            scene.post = Some(shafts_post(intensity));
+            scene.clouds = cover.map(small_clouds);
+            renderer.render(&scene, size()).expect("frame").rgba
+        };
+        assert_ne!(
+            frame(None, 8.0),
+            frame(None, 0.0),
+            "ortho {ortho}: the shafts show"
+        );
+        assert_eq!(frame(Some(0.0), 8.0), frame(None, 8.0), "ortho {ortho}");
+        assert_eq!(
+            frame(Some(1.0), 8.0),
+            frame(Some(1.0), 0.0),
+            "ortho {ortho}"
+        );
+    }
+}
+
+/// Under full cover the ambient is even: a top and a side face seen at one angle shade alike, in the
+/// cloud's colour.
+#[test]
+fn needs_gpu_overcast_ambient_is_even() {
+    let Some(renderer) = skip_or_renderer("overcast_ambient_is_even") else {
+        return;
+    };
+    let scene = |clouds| {
+        let mut scene = sunless(sky(clouds));
+        // 45 degrees down onto a cube: its top and front faces have the same `n · v`.
+        let position = Vec3::new(0.0, 10.0, 10.0);
+        scene.camera = crate::scene::RenderCamera {
+            view: Mat4::look_at_rh(position, Vec3::ZERO, Vec3::Y),
+            projection: Mat4::orthographic_rh(-3.0, 3.0, -3.0, 3.0, 0.1, 100.0),
+            position,
+        };
+        let env = scene.environment.as_mut().expect("an environment");
+        env.sky_zenith = [0.1, 0.2, 0.9];
+        env.sky_horizon = [0.3, 0.3, 0.3];
+        env.sky_ground = [0.02, 0.02, 0.02];
+        scene.meshes = vec![cube(Vec3::ZERO, Vec3::splat(2.0), [0.7, 0.7, 0.7, 1.0])].into();
+        scene
+    };
+    let faces = |clouds| {
+        let scene = scene(clouds);
+        let image = renderer.render(&scene, size()).expect("frame");
+        [Vec3::Y, Vec3::Z].map(|at| {
+            let (x, y) = pixel_of(&scene, at, PX, PX);
+            pixel(&image, x, y)
+        })
+    };
+    let [clear_top, clear_side] = faces(None);
+    assert_ne!(clear_top, clear_side, "the clear sky is directional");
+    let [top, side] = faces(Some(clouds(1.0, 3.0)));
+    assert!(
+        top.iter().zip(side).all(|(&a, b)| a.abs_diff(b) <= 1),
+        "even: {top:?} vs {side:?}"
+    );
+    assert!(top[0] > top[2], "the red cloud's colour: {top:?}");
+    assert_ne!(top, clear_top);
+    assert_ne!(side, clear_side);
 }

@@ -39,6 +39,9 @@ pub(crate) struct ResolvedEnv {
     pub brdf: wgpu::TextureView,
     /// `[flag, ibl_intensity, specular_max_lod, 0]` — lanes 0–1 feed `mesh.wgsl`'s `EnvParams.params`, lanes 0–2 the `reflections` uniform's `env`; the frame recorder fills lane 3 with the GI sky-visibility strength for both.
     pub params: [f32; 4],
+    /// [`CloudData::overcast_lane`](crate::CloudData::overcast_lane), filled by the frame recorder: the
+    /// cloud layer is outside the cache key, so a drifting sky never re-prefilters.
+    pub overcast: [f32; 4],
 }
 
 /// A prefiltered environment, keyed by a content hash of its sky colors.
@@ -148,6 +151,7 @@ impl Ibl {
                 specular: self.fallback_cube.clone(),
                 brdf: self.brdf_view.clone(),
                 params: [0.0, 0.0, 0.0, 0.0],
+                overcast: [0.0; 4],
             };
         };
 
@@ -163,6 +167,7 @@ impl Ibl {
                     specular: c.specular_cube.clone(),
                     brdf: self.brdf_view.clone(),
                     params: [1.0, env.ibl_intensity, max_lod, 0.0],
+                    overcast: [0.0; 4],
                 };
             }
         }
@@ -174,6 +179,7 @@ impl Ibl {
             specular: specular_cube.clone(),
             brdf: self.brdf_view.clone(),
             params: [1.0, env.ibl_intensity, max_lod, 0.0],
+            overcast: [0.0; 4],
         };
         *self.cache.borrow_mut() = Some(Cached {
             hash,

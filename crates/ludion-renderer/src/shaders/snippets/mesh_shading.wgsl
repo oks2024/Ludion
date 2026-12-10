@@ -69,6 +69,9 @@ struct EnvParams {
     // (s), y = the seed's bits, z = the ground weight (`Rain.ripples` × 0.3), w = the coat decals' base
     // weight (`Rain.ripples`).
     ripple: vec4<f32>,
+    // rgb = the cloud layer's colour, w = its cover (all zero without clouds): what the sky's diffuse and
+    // specular IBL blend toward.
+    clouds: vec4<f32>,
 };
 @group(3) @binding(0) var irradiance_tex: texture_cube<f32>;
 // Binding 1 (the specular cube) is the `reflections` pass's; binding 2, the split-sum BRDF LUT, is read by
@@ -586,7 +589,9 @@ fn shade(
     // Flag on ⇒ the irradiance cube feeds the diffuse lobe, scaled by `ibl_intensity`; the sky's specular is added later by the `reflections` pass.
     var acc: vec3<f32>;
     if (env.params.x > 0.5) {
-        let irradiance = textureSampleLevel(irradiance_tex, env_samp, n, 0.0).rgb;
+        var irradiance = textureSampleLevel(irradiance_tex, env_samp, n, 0.0).rgb;
+        // Overcast: toward the cloud colour from every direction by the cover; weight 0 without clouds.
+        irradiance = mix(irradiance, env.clouds.rgb, env.clouds.w);
         let diffuse_ibl = irradiance * diffuse;
         acc = diffuse_ibl * env.params.y;
         // `Environment.ambient` is a flat floor under the sky's IBL, not scaled by `ibl_intensity`.
@@ -727,7 +732,15 @@ fn shade(
         if (sun_shadow_lift != 0.0) {
             sun_point.y += sun_shadow_lift;
         }
-        let shadow = sun_shadow(sun_point, n) * direct_ao;
+        var shadow = sun_shadow(sun_point, n) * direct_ao;
+        // The cloud over the surface itself, never the lifted point: the rise is the shadow map's.
+        if (sun.cloud_look.z > 0.5) {
+            var cloud_point = world_pos;
+            if (is_viewmodel) {
+                cloud_point = camera.cam_pos.xyz;
+            }
+            shadow = shadow * cloud_sun_share(cloud_point, l_sun, sun.cloud_shape, sun.cloud_look);
+        }
         if (sun.disc_sin > 0.0) {
             // Representative point (Karis 2013): the direction inside the sun's disc closest to the
             // mirror ray. The disc is absent from the IBL, the probes and SSR's input, so this is

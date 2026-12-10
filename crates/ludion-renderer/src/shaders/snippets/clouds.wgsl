@@ -83,3 +83,13 @@ fn cloud_plane_xz(origin: vec3<f32>, dir: vec3<f32>, altitude: f32) -> vec4<f32>
     }
     return vec4<f32>(origin.x + dir.x * t, origin.z + dir.z * t, t, 1.0);
 }
+
+// The share of the sun that reaches `p` through the layer, `to_sun` pointing at the sun. Exactly 1
+// when the ray misses the plane: `p` is above the layer, or the sun is at or below the horizon.
+fn cloud_sun_share(p: vec3<f32>, to_sun: vec3<f32>, shape: vec4<f32>, look: vec4<f32>) -> f32 {
+    let hit = cloud_plane_xz(p, to_sun, look.y);
+    if (!(to_sun.y > 0.0) || hit.w == 0.0) {
+        return 1.0;
+    }
+    return 1.0 - cloud_density(hit.xy, shape, look);
+}

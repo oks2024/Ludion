@@ -144,6 +144,10 @@ struct Shafts {
     // `.xyz` is the unit view direction and `.w` is 1 under an orthographic camera (0 otherwise), where
     // every eye ray runs along the view and starts on the camera plane.
     view_forward: vec4<f32>,
+    // The cloud layer's lanes (`snippets/clouds.wgsl`); `cloud_look.z` is the gate, all zero without
+    // clouds.
+    cloud_shape: vec4<f32>,
+    cloud_look: vec4<f32>,
 };
 
 // The scene pass's depth, at the render extent. `Depth32Float` is unfilterable and this pass binds
@@ -245,6 +249,29 @@ fn sun_visibility(world_pos: vec3<f32>) -> f32 {
     return sun_visibility_cascaded(world_pos);
 }
 
+// Cloud shares taken along a ray. The sun's rays are parallel, so the share varies slowly along the eye
+// ray and a few knots stand for a density evaluation at every step.
+const CLOUD_SHAFT_KNOTS: u32 = 5u;
+
+// The sun's share through the clouds at evenly spaced points of `[0, end]` along the ray.
+fn shaft_cloud_knots(origin: vec3<f32>, ray: vec3<f32>, end: f32) -> array<f32, CLOUD_SHAFT_KNOTS> {
+    var knots: array<f32, CLOUD_SHAFT_KNOTS>;
+    for (var k: u32 = 0u; k < CLOUD_SHAFT_KNOTS; k = k + 1u) {
+        let t = f32(k) * end / f32(CLOUD_SHAFT_KNOTS - 1u);
+        knots[k] = cloud_sun_share(origin + ray * t, -shafts.sun_dir, shafts.cloud_shape, shafts.cloud_look);
+    }
+    return knots;
+}
+
+// The share at `t`, between the two knots around it. Written as a + (b - a) * f so equal knots give their
+// value exactly.
+fn shaft_cloud(knots: array<f32, CLOUD_SHAFT_KNOTS>, end: f32, t: f32) -> f32 {
+    var at = knots;
+    let x = clamp(t / max(end, 1e-4), 0.0, 1.0) * f32(CLOUD_SHAFT_KNOTS - 1u);
+    let k = min(u32(x), CLOUD_SHAFT_KNOTS - 2u);
+    return at[k] + (at[k + 1u] - at[k]) * (x - f32(k));
+}
+
 // A coverage at or above this stops the march outright: an opaque stack blended in half-float may land
 // just under 1.
 const SHAFT_FULL_COVERAGE: f32 = 0.999;
@@ -277,6 +304,11 @@ fn layered_march(source_uv: vec2<f32>, depth: f32, coverage: f32, layer_t: f32, 
     let past = 1.0 - coverage;
     let jitter = BAYER4[(u32(pos.y) % 4u) * 4u + (u32(pos.x) % 4u)];
     let dt = end / f32(shafts.steps);
+    let cloudy = shafts.cloud_look.z > 0.5;
+    var knots: array<f32, CLOUD_SHAFT_KNOTS>;
+    if (cloudy) {
+        knots = shaft_cloud_knots(origin, ray, end);
+    }
     var visible = 0.0;
     for (var i: u32 = 0u; i < shafts.steps; i = i + 1u) {
         let t = (f32(i) + jitter) * dt;
@@ -300,6 +332,9 @@ fn layered_march(source_uv: vec2<f32>, depth: f32, coverage: f32, layer_t: f32, 
         var sample = sun_visibility(origin + ray * t) * transmittance * local;
         if (coverage > 0.0 && t > layer_t) {
             sample = sample * past;
+        }
+        if (cloudy) {
+            sample = sample * shaft_cloud(knots, end, t);
         }
         visible = visible + sample;
     }
@@ -341,6 +376,11 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     // exactly what `shafts_blur` averages away.
     let jitter = BAYER4[(u32(in.pos.y) % 4u) * 4u + (u32(in.pos.x) % 4u)];
     let dt = end / f32(shafts.steps);
+    let cloudy = shafts.cloud_look.z > 0.5;
+    var knots: array<f32, CLOUD_SHAFT_KNOTS>;
+    if (cloudy) {
+        knots = shaft_cloud_knots(shafts.cam_pos, ray, end);
+    }
     var visible = 0.0;
     for (var i: u32 = 0u; i < shafts.steps; i = i + 1u) {
         let t = (f32(i) + jitter) * dt;
@@ -363,7 +403,11 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
             ray.y,
             t,
         );
-        visible = visible + sun_visibility(shafts.cam_pos + ray * t) * transmittance * local;
+        var sample = sun_visibility(shafts.cam_pos + ray * t) * transmittance * local;
+        if (cloudy) {
+            sample = sample * shaft_cloud(knots, end, t);
+        }
+        visible = visible + sample;
     }
 
     let phase = henyey_greenstein(shafts.anisotropy, dot(ray, -shafts.sun_dir));

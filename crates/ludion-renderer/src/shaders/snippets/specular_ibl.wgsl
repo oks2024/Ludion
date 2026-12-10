@@ -13,9 +13,11 @@ fn sky_specular(
     roughness: f32,
     f0: vec3<f32>,
     max_lod: f32,
+    // rgb = the cloud colour, w = the cover: what the clear sky blends toward (weight 0 without clouds).
+    overcast: vec4<f32>,
 ) -> vec3<f32> {
     let lod = specular_cube_lod(roughness, max_lod);
-    let prefiltered = textureSampleLevel(cube, samp, r, lod).rgb;
+    let prefiltered = mix(textureSampleLevel(cube, samp, r, lod).rgb, overcast.rgb, overcast.w);
     let ab = textureSampleLevel(lut, samp, vec2<f32>(ndv, roughness), 0.0).rg;
     return prefiltered * dfg_specular(ab, f0);
 }

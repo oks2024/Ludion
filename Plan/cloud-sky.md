@@ -1,7 +1,8 @@
 # Plan: Procedural cloud sky
 
-> Status: **01 shipped** (an external game's request 0041): `Environment.clouds`, one stateless cloud density with its
-> CPU twin, and the layer drawn by the sky pass, lit toward the sun.
+> Status: **01–02 shipped** (an external game's request 0041): `Environment.clouds`, one stateless cloud density with its
+> CPU twin, the layer drawn by the sky pass, and the same density shading the sun on surfaces, gating the light shafts
+> and turning the ambient overcast.
 
 ## Why
 
@@ -35,6 +36,24 @@ that has to agree with it.
    layer sees none; probe captures drop it; secondary views keep it.
 7. **Deferred: a sim-side sun-share query.** The CPU twin lives in `ludion-renderer`; a query the sim reads would move it
    to a GPU-free crate.
+8. **The sun term, at the unlifted point.** `cloud_sun_share(p, to_sun, shape, look)` (and its CPU twin) is
+   `1 - cloud_density` where the ray toward the sun meets the layer, exactly 1 above the layer or with the sun at or
+   below the horizon. Meshes, lit decals, terrain and the wrap term multiply the sun by it, behind a uniform gate, at the
+   surface point (the camera eye for a viewmodel), never at the point the terrain's rise lifts: that lift belongs to the
+   shadow-map lookup alone. A sun with no shadow map is shaded too; clouds take the colour, not the map.
+9. **Shaft knots.** The march takes 5 cloud shares per ray (`CLOUD_SHAFT_KNOTS`, tunable) and interpolates per step. The
+   sun's rays are parallel, so the share varies slowly along the eye ray; a density evaluation per step would cost about
+   16M evaluations a frame at 32 steps and half resolution.
+10. **Overcast ambient.** Diffuse irradiance and the sky's specular IBL blend toward the cloud colour by `cover`: even
+    and direction-free, in the shading, so the IBL cache key stays static. Probe captures carry no layer.
+11. **Expected cost, measured by 03's budget.** One density is 15 value noises. On the pinned Windows GPU, about
+    0.1–0.2 ms for full-screen ground at 1080p and 0.15 ms for the shafts; the M4 likely 3–4 times that. It is per
+    pixel, so crowd size does not scale it beyond overdraw. If the budget breaches, the levers in order: fewer warp
+    octaves in the one function (every consumer follows), then a per-frame cloud-share texture baked from it (a new
+    graph pass).
+12. **Deferred: consumers that keep the clear-sky sun.** Lit billboards (sprites, particles, rain) ignore cloud shadow;
+    the trigger is "a game sees sunlit particles inside a cloud shadow". The GI bake and injection sun, the composite's
+    haze colour and point/spot scatter do not read the layer either.
 
 ## Waves
 
@@ -46,3 +65,6 @@ that has to agree with it.
 
 - **01 shipped.** GPU tests pin that cover 0 renders byte-identically to no layer and that the drawn clouds agree with
   the CPU twin.
+- **02 shipped.** GPU tests pin that cover 0 stays byte-identical to no layer, that the ground's cloud shadow agrees with
+  the CPU twin, that full cover takes the sun off wrapped meshes and terrain and leaves the shafts nothing, and that
+  overcast ambient is even. The macOS goldens' byte identity is owed to the M4.

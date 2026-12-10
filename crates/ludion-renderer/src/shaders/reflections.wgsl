@@ -60,6 +60,8 @@ struct Reflections {
     gi_scale: vec4<f32>,
     // xyz = unit world-space camera forward, w = 1 under an orthographic projection (zero otherwise).
     view_forward: vec4<f32>,
+    // rgb = the cloud layer's colour, w = its cover; all zero without clouds.
+    overcast: vec4<f32>,
 }
 @group(0) @binding(7) var<uniform> reflections: Reflections;
 
@@ -97,7 +99,7 @@ fn reflection_fill(pos: vec4<f32>) -> vec3<f32> {
     // The sky fill: zero with no `Environment`.
     var sky_fill = vec3<f32>(0.0);
     if (env_on) {
-        sky_fill = sky_specular(refl_sky_cube, refl_brdf_lut, refl_samp, rd, ndv, roughness, spec.rgb, reflections.env.z)
+        sky_fill = sky_specular(refl_sky_cube, refl_brdf_lut, refl_samp, rd, ndv, roughness, spec.rgb, reflections.env.z, reflections.overcast)
             * reflections.env.y * spec.a;
         // Sky visibility darkens the sky fill only (decision 7).
         if (reflections.gi_origin.w > 0.5) {

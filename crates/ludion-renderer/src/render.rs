@@ -2364,11 +2364,12 @@ impl Renderer {
                 // group is built only when present.
                 // An unlit view resolves no IBL (flat ambient) and still draws the sky; a `None` here
                 // returns the fallback without evicting the main frame's cached sky.
-                let resolved_env = self.ibl.resolve(
+                let mut resolved_env = self.ibl.resolve(
                     &self.gpu,
                     scene.environment.as_ref().filter(|_| !scene.unlit),
                     self.quality_params.ibl_specular_size,
                 );
+                resolved_env.overcast = scene.clouds.map_or([0.0; 4], |c| c.overcast_lane());
                 let sky_bg = scene
                     .environment
                     .as_ref()
@@ -2874,6 +2875,7 @@ impl Renderer {
             sun_cascades,
             sun_cascade_view,
             irradiance_view: scene.debug_view == Some(crate::DebugView::Irradiance),
+            clouds: scene.clouds,
             sun_lanes,
             local_cull_base,
             sun_tile: chain.shadow_map.unwrap_or_default(),
@@ -3956,6 +3958,7 @@ impl Renderer {
                 [w.wetness, 1.0, w.half_extent, f32::from(w.debug)]
             }),
             ripple: wet.wet_frame().map_or([0.0; 4], |w| w.ripple),
+            clouds: env.overcast,
         };
         let params_buf = init_buffer(
             device,
@@ -4129,6 +4132,7 @@ fn build_sun(
     params: &QualityParams,
     lanes: &SunCascadeLanes,
 ) -> Sun {
+    let [cloud_shape, cloud_look] = scene.clouds.map_or([[0.0; 4]; 2], |c| c.lanes());
     match &scene.sun {
         Some(s) => {
             let mut lanes = if shadowed {
@@ -4170,12 +4174,16 @@ fn build_sun(
                 pcss_blocker_taps: params.pcss_blocker_taps,
                 pcss_filter_taps: params.pcss_filter_taps,
                 penumbra_anchored,
+                cloud_shape,
+                cloud_look,
             }
         }
         None => Sun {
             pcf: params.pcf,
             pcss_blocker_taps: params.pcss_blocker_taps,
             pcss_filter_taps: params.pcss_filter_taps,
+            cloud_shape,
+            cloud_look,
             ..Sun::zeroed()
         },
     }
@@ -4958,6 +4966,8 @@ struct FrameRecorder<'a> {
     camera_position: Vec3,
     /// [`RenderCamera::view_forward_lane`]: the one view direction of an orthographic camera.
     view_forward: [f32; 4],
+    /// The cloud layer the shaft march reads.
+    clouds: Option<crate::clouds::CloudData>,
     /// The camera projection's `[1][1]` (focal length over half the frame height), which the SSR trace
     /// turns into pixels per world unit at a hit.
     proj_y: f32,
@@ -6075,6 +6085,7 @@ impl FrameRecorder<'_> {
             gi_origin: self.resolved_gi.origin,
             gi_scale: self.resolved_gi.scale,
             view_forward: self.view_forward,
+            overcast: self.resolved_env.overcast,
         };
         let uniform_buf = init_buffer(
             pass.device,
@@ -9149,6 +9160,7 @@ const SHADERS: [ShaderDesc; SHADER_COUNT] = [
             Snippet::Math,
             Snippet::RainOcclusion,
             Snippet::RainRipple,
+            Snippet::Clouds,
             Snippet::ShadowBindings,
             Snippet::MeshShading,
             Snippet::Wet,
@@ -9293,7 +9305,12 @@ const SHADERS: [ShaderDesc; SHADER_COUNT] = [
         body: include_str!("shaders/shafts.wgsl"),
         // `bayer.wgsl` supplies the march's per-pixel step offset, whose period `shafts_blur` cancels;
         // `medium.wgsl` the optical depth and local density the composite's haze reads from too.
-        snippets: &[Snippet::FullscreenVs, Snippet::Bayer, Snippet::Medium],
+        snippets: &[
+            Snippet::FullscreenVs,
+            Snippet::Bayer,
+            Snippet::Medium,
+            Snippet::Clouds,
+        ],
         layouts: &[Some(LayoutId::Shafts)],
     },
     ShaderDesc {
@@ -9617,6 +9634,7 @@ const SHADERS: [ShaderDesc; SHADER_COUNT] = [
             Snippet::Math,
             Snippet::RainOcclusion,
             Snippet::RainRipple,
+            Snippet::Clouds,
             Snippet::ShadowBindings,
             Snippet::MeshShading,
             Snippet::Decal,
@@ -9742,6 +9760,7 @@ const SHADERS: [ShaderDesc; SHADER_COUNT] = [
             Snippet::Math,
             Snippet::RainOcclusion,
             Snippet::RainRipple,
+            Snippet::Clouds,
             Snippet::ShadowBindings,
             Snippet::MeshShading,
             Snippet::Wet,
@@ -9865,7 +9884,8 @@ pub(crate) enum Snippet {
     /// The `Environment`'s authored sky radiance as a function of direction (the sky background, the
     /// composite's sky-coupled ambient in-scatter, the IBL bake's cube and diffuse sky).
     SkyGradient,
-    /// The procedural cloud layer's density and plane hit (the sky background).
+    /// The procedural cloud layer's density, plane hit and sun share, binding-free (sky, mesh,
+    /// decal_lit, terrain, the light-shaft march).
     Clouds,
     /// The GPU bone palette's `@group(0) @binding(1)` storage buffer and the `skin_matrix` blend
     /// function (mesh, prepass, shadow — Plan/skeletal-animation.md).

@@ -216,7 +216,7 @@ fn blend_fill(world: vec3<f32>, pos: vec4<f32>, nr: vec4<f32>, spec: vec4<f32>) 
     let rd = normalize(mix(r, n, dominant_lerp(roughness * roughness, ndv)));
     var sky_fill = vec3<f32>(0.0);
     if (env_on) {
-        sky_fill = sky_specular(blend_sky_cube, env_brdf_lut, env_samp, rd, ndv, roughness, spec.rgb, env.params.z)
+        sky_fill = sky_specular(blend_sky_cube, env_brdf_lut, env_samp, rd, ndv, roughness, spec.rgb, env.params.z, env.clouds)
             * env.params.y * spec.a;
         if (env.gi_origin.w > 0.5) {
             sky_fill = sky_fill * mix(
@@ -396,7 +396,15 @@ fn wrap_band(
             if (is_viewmodel) {
                 sun_point = camera.cam_pos.xyz;
             }
-            sum += sun.color.rgb * sun_shadow(sun_point, n) * excess;
+            var visible = sun_shadow(sun_point, n);
+            if (sun.cloud_look.z > 0.5) {
+                var cloud_point = world_pos;
+                if (is_viewmodel) {
+                    cloud_point = camera.cam_pos.xyz;
+                }
+                visible = visible * cloud_sun_share(cloud_point, l_sun, sun.cloud_shape, sun.cloud_look);
+            }
+            sum += sun.color.rgb * visible * excess;
         }
     }
     return sum * diffuse * direct_ao;

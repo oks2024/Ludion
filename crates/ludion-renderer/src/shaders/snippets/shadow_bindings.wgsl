@@ -45,6 +45,10 @@ struct Sun {
     // The anchored map's penumbra growth, as `cascade_params[i].w` is a cascade's: texels of the whole map
     // per unit of light-NDC depth; 0 = hard PCF.
     penumbra_anchored: f32,
+    // The cloud layer's lanes (`snippets/clouds.wgsl`), shading the sun's colour whether or not a shadow
+    // map is drawn. `cloud_look.z` is the gate: all zero without clouds.
+    cloud_shape: vec4<f32>,
+    cloud_look: vec4<f32>,
 };
 
 @group(2) @binding(0) var<uniform> sun: Sun;
