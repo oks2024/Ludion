@@ -252,3 +252,43 @@ fn a_child_follows_its_tweened_parent() {
     step(&mut engine, 30);
     assert_eq!(sprites(&mut engine)[0].center.to_array(), [2.0, 1.0, 0.0]);
 }
+
+#[test]
+fn the_gallery_scene_draws_the_same_sprites_reached_by_scrubbing_back() {
+    let mut engine = Engine::builder().build().unwrap();
+    engine
+        .load_inline_scene(include_str!("../../../examples/gallery/world-tweens.yaml"))
+        .expect("the scene loads");
+    let drawn =
+        |engine: &mut Engine| -> Vec<Vec<u32>> { sprites(engine).iter().map(bits).collect() };
+    let direct = drawn(&mut engine);
+    assert_eq!(direct.len(), 4);
+
+    let playhead = engine
+        .world()
+        .presentation_entities()
+        .find(|&id| matches!(engine.world().get::<Playhead>(id), Ok(Some(_))))
+        .expect("the scene has a playhead");
+    let at = |engine: &mut Engine, write: &dyn Fn(&mut Playhead)| {
+        write(
+            engine
+                .world_mut()
+                .get_mut::<Playhead>(playhead)
+                .unwrap()
+                .unwrap(),
+        );
+    };
+    at(&mut engine, &|p| p.at = 400.0);
+    assert_ne!(drawn(&mut engine), direct);
+    at(&mut engine, &|p| {
+        for _ in 0..249 {
+            p.advance(-1.0, 1.0);
+        }
+        p.advance(-1.0, 0.75);
+        assert_eq!(p.at, 150.25);
+    });
+
+    assert_eq!(drawn(&mut engine), direct);
+    assert_eq!(reported(&engine, code::TWEEN_PLAYHEAD_UNRESOLVED), 0);
+    assert_eq!(reported(&engine, code::TWEEN_FIELD_UNSUPPORTED), 0);
+}

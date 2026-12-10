@@ -2,7 +2,9 @@
 
 > Status: **core mechanized (2026-12-10)** — the `Tween` and `Playhead` components, `tween_sample` in
 > `ludion::math`, the extract wiring, `L1640`/`L1641`/`L2310`/`L2311`; only the component schema
-> snapshot moved (no protocol hash, golden, replay or budget).
+> snapshot moved (no protocol hash, golden, replay or budget). **Usage surface shipped (2026-12-10)**
+> — `ludion docs world-tweens`, `examples/gallery/world-tweens.yaml` (its pinned goldens are owed),
+> the `world_tween_playback` example.
 
 An external game's request 0001 asks for motion over world entities that the game can run at its own
 tempo, jump and rewind. `Tween` is the world twin of `UiTween` (`Plan/ui-hud.md`). This plan is the
@@ -40,8 +42,11 @@ design of record.
 
 ## Out of scope (triggers recorded)
 
-- The `ludion docs` topic, a gallery scene, a runnable example, and an `Animation` flipbook on a
-  playhead.
+- **Flipbook on the playhead.** Trigger: the requesting game's pixel-art pass asks for walk cycles
+  that scrub. Shape: an optional `playhead: Option<EntityId>` on `Animation` (skipped when none, so
+  hashes hold), read by `flipbook_frame_name` (`crates/ludion-engine/src/extract.rs`) as
+  `(at - started) * speed` clip ticks. Cost: a migration of the ~47 `Animation` struct-literal sites
+  across `crates/`.
 - Editor UI.
 - Under display-paced present the blend pose table holds stored transforms, so a tweened pose updates
   at tick rate there, as clip poses do.

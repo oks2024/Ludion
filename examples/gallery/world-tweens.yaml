@@ -1,0 +1,194 @@
+# Feature: Tween on a Playhead — closed-form Transform and Sprite tracks sampled at a position the
+# game owns (`ludion docs world-tweens`). Everything here is presentation: nothing is written back and
+# the sim hash does not see it. The playhead stands at 150.25 ticks, and each square shows one
+# behaviour there. Every stored translation sits on the bottom edge of the frame, so a tween that is
+# not applied is on screen at once.
+#
+# - slide: a translation track mid-ease, between its ends.
+# - path: two translation tracks, holding the first one's end (top) until the second starts.
+# - turn: a rotation track half way round to a diamond.
+# - hit: a colour blend from red to blue with a half-spent white flash over it.
+format: 1
+name: "world-tweens - Tween: closed-form tracks on a playhead"
+entities:
+  - name: camera
+    components:
+      Transform:
+        translation:
+          - 0.0
+          - 0.0
+          - 10.0
+      Camera:
+        projection:
+          type: orthographic
+          height: 6.0
+  - name: clock
+    presentation: true
+    components:
+      Playhead:
+        at: 150.25
+  - name: slide
+    presentation: true
+    components:
+      Transform:
+        translation:
+          - -3.75
+          - -2.5
+          - 0.0
+      Sprite:
+        size:
+          - 1.4
+          - 1.4
+        color:
+          - 0.95
+          - 0.65
+          - 0.1
+          - 1.0
+      Tween:
+        clock:
+          playhead:
+            index: 1
+            generation: 0
+        tracks:
+          - field: translation
+            from:
+              - -4.5
+              - -1.5
+              - 0.0
+            to:
+              - -3.0
+              - 1.5
+              - 0.0
+            start: 120
+            ease: in_out_cubic
+  - name: path
+    presentation: true
+    components:
+      Transform:
+        translation:
+          - -1.25
+          - -2.5
+          - 0.0
+      Sprite:
+        size:
+          - 1.4
+          - 1.4
+        color:
+          - 0.15
+          - 0.8
+          - 0.3
+          - 1.0
+      Tween:
+        clock:
+          playhead:
+            index: 1
+            generation: 0
+        tracks:
+          - field: translation
+            from:
+              - -1.25
+              - -1.5
+              - 0.0
+            to:
+              - -1.25
+              - 1.5
+              - 0.0
+          - field: translation
+            from:
+              - -1.25
+              - 1.5
+              - 0.0
+            to:
+              - -1.25
+              - -1.5
+              - 0.0
+            start: 240
+  - name: turn
+    presentation: true
+    components:
+      Transform:
+        translation:
+          - 1.25
+          - -2.5
+          - 0.0
+      Sprite:
+        size:
+          - 1.4
+          - 1.4
+        color:
+          - 0.75
+          - 0.3
+          - 0.9
+          - 1.0
+      Tween:
+        clock:
+          playhead:
+            index: 1
+            generation: 0
+        tracks:
+          - field: translation
+            from:
+              - 1.25
+              - 0.0
+              - 0.0
+            to:
+              - 1.25
+              - 0.0
+              - 0.0
+          - field: rotation
+            from:
+              - 0.0
+              - 0.0
+              - 0.0
+            to:
+              - 0.0
+              - 0.0
+              - 90.0
+            start: 90
+            duration: 2.0
+  - name: hit
+    presentation: true
+    components:
+      Transform:
+        translation:
+          - 3.75
+          - -2.5
+          - 0.0
+      Sprite:
+        size:
+          - 1.4
+          - 1.4
+      Tween:
+        clock:
+          playhead:
+            index: 1
+            generation: 0
+        tracks:
+          - field: translation
+            from:
+              - 3.75
+              - 0.0
+              - 0.0
+            to:
+              - 3.75
+              - 0.0
+              - 0.0
+          - field: color
+            from:
+              - 0.9
+              - 0.1
+              - 0.05
+              - 1.0
+            to:
+              - 0.05
+              - 0.2
+              - 0.9
+              - 1.0
+            start: 120
+          - field: flash
+            from:
+              - 1.0
+            to:
+              - 0.0
+            start: 138
+            duration: 0.4

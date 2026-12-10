@@ -237,4 +237,5 @@ events fire in order, then `Ended { Skipped }`. A skipped and a watched beat lea
 - `ludion docs dialogue` — lines, speakers, holds.
 - `ludion docs game-clock` — holds and time scale.
 - `ludion docs camera`, `ludion docs ui-tweens` — the rig and tween a key writes.
+- `ludion docs world-tweens` — a runtime event log replayed on a scrubbable playhead.
 - `examples/gallery/sequence-beat.yaml` — a beat to preview and trace.

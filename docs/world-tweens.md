@@ -1,0 +1,101 @@
+---
+description: Tween: closed-form Transform and Sprite tracks on world entities, real, game or playhead clock
+---
+
+# World tweens
+
+**Scope:** moving, turning, scaling, tinting and flashing a world entity without writing per-tick state, on a clock the game may scrub. Screen-space elements are `ludion docs ui-tweens`; flipbook frames are `ludion docs sprite-animation`.
+
+## The loop
+
+Add `Tween` to the entity (and a `Playhead` entity when the game drives the clock), `ludion check-scene`, `ludion render`. `extract` samples every track when it draws. A `presentation_system` moves the playhead.
+
+```yaml
+format: 1
+entities:
+  - name: clock
+    presentation: true
+    components:
+      Playhead:
+        at: 0.0
+  - name: hero
+    presentation: true
+    components:
+      Transform: {}
+      Sprite:
+        size:
+          - 1.0
+          - 1.0
+      Tween:
+        clock:
+          playhead:
+            index: 0
+            generation: 0
+        tracks:
+          - field: translation
+            from:
+              - 0.0
+              - 0.0
+              - 0.0
+            to:
+              - 1.0
+              - 0.0
+              - 0.0
+            duration: 0.5
+            ease: out_quad
+          - field: flash
+            from:
+              - 1.0
+            to:
+              - 0.0
+            start: 60
+            duration: 0.25
+```
+
+`index` is the playhead's position in the file's `entities` list (`ludion docs hierarchy`).
+
+## Format
+
+| Track field | Default | Notes |
+|---|---|---|
+| `field` | required | `translation` (3), `rotation` (3, Euler XYZ degrees), `scale` (3), `color` (4, linear RGBA), `flash` (1) |
+| `from`, `to` | required | exactly the field's arity, finite (`L1640`) |
+| `start` | `0` | whole ticks on the tween's clock |
+| `duration` | `1` | seconds, `>= 0` (`L1640`); `0` is `to` from `start` on |
+| `ease` | `linear` | `linear smooth step in_quad out_quad in_out_quad in_cubic out_cubic in_out_cubic out_back` |
+| `repeat` | `once` | `once` holds `to`; `loop` restarts; `ping_pong` mirrors on odd periods |
+
+| Component field | Default | Notes |
+|---|---|---|
+| `Tween.clock` | `real` | `real` is the sim tick; `game` the gameplay instant, fractions of a tick included, still during a `GameClock` hold; `{ playhead: { index, generation } }` the `at` of that entity's `Playhead` |
+| `Tween.tracks` | none | every track runs on the one clock |
+| `Playhead.at` | `0` | position in ticks, `f64`, any sign, fractions meaningful, finite (`L1641`) |
+
+Every field **replaces** the stored value it names: `translation`, `rotation` and `scale` stand in for the `Transform`'s (local to a `Parent`), `color` and `flash` for the `Sprite`'s.
+
+## Rules
+
+- **Several tracks on one field** order by `start`. Before the first `start` the value is that track's `from`. Otherwise the track with the latest `start` not after the position plays, so a finished track holds its end value until the next one starts, and a later `start` cuts off a track that overlaps it. Two tracks on one field with one `start` are `L1640`.
+- The value is a function of the position alone: playing forward, jumping and rewinding to a position draw the same bits.
+- Nothing is written to the world and the world hash does not move. A presentation entity is the home for the tween and its playhead (`ludion docs presentation`).
+- Children of a tweened entity follow it, as do its lights, decals and particles.
+- A playhead that is dead, has no `Playhead` or holds a non-finite `at` leaves the whole tween off: the stored values are drawn, with the degraded warning `L2310`.
+- A `color` or `flash` track on an entity without a `Sprite` is skipped with `L2311`.
+- **Tempo** is `Playhead::advance(rate, ticks)`, which adds `rate * ticks`; a per-tick system passes its tempo and `1.0`. `1.0` is real time, `4.0` fast-forward, `0.0` pause, `-1.0` rewind. A step is a direct write of `at`, one beat further on.
+- Game logic and tests sample the same function: `ludion::math::tween_sample(&tween, field, at, tick_rate)`.
+- A copyable transport (play, fast-forward, pause, step, rewind) is the engine's `world_tween_playback` example: `cargo run -p ludion --example world_tween_playback`.
+
+## Gotchas
+
+- Move a playhead from a presentation system, on a presentation entity: such a system cannot write a resource (`L0028`).
+- A clip-posed prefab part ignores its tween's transform tracks.
+- A `Static` entity's kept meshes do not follow a tween.
+- Under display-paced present a tweened pose updates once per tick, not per displayed frame.
+- `start` is ticks but `duration` is seconds: at 60 Hz a track that follows a one-second track starts at `60`.
+
+## Next
+
+- `ludion docs ui-tweens` — the screen-space twin.
+- `ludion docs game-clock` — what holds the `game` clock.
+- `ludion docs sequences` — authored beats on a timeline; a tween on a playhead is for a log the game builds at runtime and scrubs.
+- `ludion docs presentation` — presentation entities and systems.

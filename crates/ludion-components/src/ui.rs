@@ -1551,7 +1551,7 @@ fn non_finite(value: &Value) -> bool {
 
 fn arity_of(field: &str) -> Option<usize> {
     match field {
-        "opacity" | "scale" => Some(1),
+        "opacity" | "scale" | "rotation" => Some(1),
         "offset" | "size" => Some(2),
         "color" => Some(4),
         _ => None,
@@ -2382,6 +2382,16 @@ mod tests {
             json!({ "field": "color", "from": [0.0], "to": [1.0, 1.0] }),
         ));
         assert_eq!(out.len(), 2);
+        assert_eq!(out[0].path.as_deref(), Some("/tracks/0/from"));
+    }
+
+    #[test]
+    fn a_two_number_rotation_track_is_l1610() {
+        let out = UiTween::validate_semantics(&tween(
+            json!({ "field": "rotation", "from": [0.0, 0.0], "to": [90.0] }),
+        ));
+        assert_eq!(out.len(), 1, "{out:?}");
+        assert_eq!(out[0].code, code::UI_TWEEN_INVALID);
         assert_eq!(out[0].path.as_deref(), Some("/tracks/0/from"));
     }
 
