@@ -5925,6 +5925,17 @@ impl Engine {
         Ok(Some(ludion_assets::content_hash(source.as_bytes())))
     }
 
+    /// Rebuilds the scene's terrain when `path` is its document or a file it reads, returning the
+    /// bake key now in force; `None` when `path` is not one of its inputs.
+    ///
+    /// # Errors
+    /// `L1781` when the edited terrain no longer loads (the last good one stays); `L1784` while a
+    /// recording is armed and the bake would change.
+    pub(crate) fn reload_terrain(&mut self, path: &str) -> Result<Option<u64>, Diagnostic> {
+        let recording = self.recorder.is_some();
+        crate::terrain::reload(self.driver.world_mut(), &self.project_root, path, recording)
+    }
+
     /// Reloads the font table when `path` is `fonts.yaml` or a face document it lists: the library
     /// is rebuilt from disk and replaces the world's resource, returning the file's content hash.
     /// `None` when `path` is not a font file the library holds. A re-bake rewrites the atlas PNG too,

@@ -190,7 +190,13 @@ fn mcp_drives_a_served_engine_end_to_end() {
     // (subscription events cannot be delivered over request/response MCP, so they get no tool).
     let list = mcp.request(json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }));
     let tools = list["result"]["tools"].as_array().expect("tools array");
-    assert_eq!(tools.len(), ludion_protocol::Command::METHODS.len() + 1 - 2);
+    // Schema-pending methods (valid on the wire, outside the typed schema) get no tool either.
+    assert_eq!(
+        tools.len(),
+        ludion_protocol::Command::METHODS.len() + 1
+            - 2
+            - ludion_protocol::Command::SCHEMA_PENDING.len()
+    );
     assert!(
         tools.iter().all(|t| t["name"] != json!("stream_subscribe")),
         "stream_subscribe must not be exposed over MCP",

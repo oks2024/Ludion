@@ -10,6 +10,9 @@
 //! `AssetsReloaded` reply. So a host can forward *everything* under the asset root and the engine
 //! ignores what it does not hold; there is no cross-thread sharing of cache membership.
 //!
+//! A reload of the scene's terrain document, or of a file it reads, rebuilds the terrain (after the
+//! font branch); a bad edit keeps the last good one and recording refuses it (`L1784`).
+//!
 //! **Every reload retries remembered load failures** (`AssetCache::forget_failures`), whatever the
 //! path: a failed load cannot name every file it would have read. A path under `.ludion/cooked/`
 //! does only that and re-tests the held cook fallbacks at the next extract.
@@ -130,6 +133,17 @@ pub(crate) fn reload(
         return Ok(ResponseBody::AssetsReloaded { paths: vec![path] });
     }
 
-    // Neither a cached asset nor a registered doc nor a held prefab or font — ignore it (no event, no error).
+    // The scene's terrain document or a file it reads: rebuilt eagerly (physics, nav, water, draw).
+    // A bad edit keeps the last good terrain; refused while recording (`L1784`).
+    if let Some(key) = engine.reload_terrain(&path)? {
+        engine.probe_world_stale();
+        engine.push_event(Event::AssetReloaded(AssetReloadedData {
+            path: path.clone(),
+            hash: format!("{key:016x}"),
+        }));
+        return Ok(ResponseBody::AssetsReloaded { paths: vec![path] });
+    }
+
+    // Neither a cached asset nor a registered doc nor a held prefab, font or terrain — ignore it (no event, no error).
     Ok(ResponseBody::AssetsReloaded { paths: Vec::new() })
 }

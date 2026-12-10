@@ -114,7 +114,8 @@ pub(crate) fn record_kind(command: &Command) -> Option<RecordKind> {
         | Command::EngineShutdown
         | Command::ProfileCapture(_)
         | Command::AiDescribe
-        | Command::CheckpointList => None,
+        | Command::CheckpointList
+        | Command::TerrainSample(_) => None,
 
         // A mid-session load is its own record kind: it carries the text it resolved, so a replay
         // never re-reads the path off disk (see `write_delta`).

@@ -81,6 +81,10 @@ everything else, including `build/` and Xcode's user data inside the project:
   KTX2) and copies the entries the import trees and `[cook]` roots reference into `content/.ludion/cooked/ios/`, beside
   the PNGs. The app runs `cooked`, so mesh maps upload compressed; a mesh map with no entry falls
   back to its PNG with `L1271`. `[cook] textures = false` ships none.
+- **The bundle ships terrain bakes.** Each `*.terrain.yaml` in the content is baked from the bundle's
+  own files into `content/.ludion/terrain/`, so the player never bakes. A terrain's files must sit
+  inside the exported content (the default scene's directory, an `[[import]]` tree or a `[cook]` root),
+  or the export fails naming the recipe.
 - **The shipped quality is a default, not a lock.** `LUDION_QUALITY` in the Xcode scheme or a
   `devicectl … --environment-variables` launch still outranks `[ios] quality`, so a device test
   needs no re-export (`ludion docs quality`).

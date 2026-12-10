@@ -42,8 +42,9 @@
 //!    the edit — `scene.load` over the wire, or a restart — to the designer.
 //!
 //!    The hint names *both* outcomes because the watched directory is also the child's **content
-//!    root**: mesh/voxel assets and game data-docs live there too, and the child's own asset watch
-//!    (`crates/ludion/src/lib.rs`) reloads those live, at a frame boundary, with no dev involvement.
+//!    root**: mesh/voxel/terrain assets and game data-docs live there too, and the child's own
+//!    asset watch (`crates/ludion/src/lib.rs`) reloads those live, at a frame boundary, with no
+//!    dev involvement.
 //!    Only the scene file itself needs `scene.load` or a restart. dev cannot tell the two apart from
 //!    a path — a game's registered doc kinds live in the game binary — so it states the rule rather
 //!    than guessing, and the precise per-file signal stays where it already is: the `asset.reloaded`

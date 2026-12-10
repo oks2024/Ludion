@@ -17,6 +17,7 @@ pub(crate) mod scene;
 pub(crate) mod sequence;
 pub(crate) mod sim;
 pub(crate) mod stream;
+pub(crate) mod terrain;
 
 use ludion_core::diagnostics::Diagnostic;
 

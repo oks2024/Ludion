@@ -223,6 +223,7 @@ mod target_assist;
 mod terrain;
 mod terrain_anchor;
 mod terrain_draw;
+mod terrain_reload;
 mod terrain_t0_bench;
 mod terrain_valley;
 mod textured_particles;

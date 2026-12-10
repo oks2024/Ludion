@@ -431,7 +431,9 @@ fn map_walkable_draws_blue_only_for_the_class_that_cannot_wade() {
     assert_eq!(classes, ["dry", "wader"]);
     // The ford is at terrain-local (0, 60); the terrain sits at the origin.
     let [width, height] = [0, 1].map(|i| report["files"][0]["size"][i].as_u64().unwrap() as u32);
-    let spacing = 2.0;
+    let spacing = ludion_terrain::parse(&std::fs::read_to_string(&path).unwrap())
+        .unwrap()
+        .spacing;
     let col = (width - 1) / 2;
     let iz = ((60.0 + spacing * (height - 1) as f32 / 2.0) / spacing) as u32;
     let row = (height - 1) - iz;

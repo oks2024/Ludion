@@ -89,10 +89,171 @@ pub(crate) fn loaded(world: &World, source: &str) -> Option<Loaded> {
 
 /// Installs the terrain libraries over `content_root` and loads the scene's terrain.
 pub(crate) fn install(world: &mut World, content_root: &Path) {
-    let library = Arc::new(TerrainLibrary::new(content_root.to_path_buf()));
+    install_library(
+        world,
+        Arc::new(TerrainLibrary::new(content_root.to_path_buf())),
+    );
+    preload(world);
+}
+
+/// Makes `library` the world's terrain loads and the grids physics derives from them.
+fn install_library(world: &mut World, library: Arc<TerrainLibrary>) {
     world.insert_resource(grids(Arc::clone(&library)));
     world.insert_resource(TerrainLoads(library));
+}
+
+/// The one terrain physics builds, the lowest entity id's, with its source.
+fn scene_terrain(world: &World) -> Option<(EntityId, String)> {
+    world
+        .entities()
+        .filter_map(|entity| {
+            let terrain = world.get::<Terrain>(entity).ok()??;
+            Some((entity, terrain.source.clone()))
+        })
+        .min_by_key(|(entity, _)| *entity)
+}
+
+/// The inputs named by the last edit that failed to load, folded as [`same_file`] compares them:
+/// the held terrain does not name a file only that edit added. Never snapshotted or hashed.
+struct FailedTerrainInputs(Vec<PathBuf>);
+
+/// The document of `source` and, when it parses, every file it names.
+fn named_inputs(content_root: &Path, source: &str) -> Vec<PathBuf> {
+    let root = AssetRoot::content(content_root);
+    let Ok(path) = ludion_assets::resolve(root, source) else {
+        return Vec::new();
+    };
+    let mut inputs = vec![fold_path(&path)];
+    if let Ok(asset) = ludion_assets::load_bytes(root, source)
+        && let Ok(text) = std::str::from_utf8(&asset.bytes)
+        && let Ok(document) = ludion_terrain::parse(text)
+    {
+        let dir = dir_of(&path);
+        inputs.extend(
+            document
+                .files()
+                .iter()
+                .map(|file| fold_path(&dir.join(ludion_core::paths::normalize(file.path)))),
+        );
+    }
+    inputs
+}
+
+/// Windows canonicalizes to a verbatim `\\?\D:\` path, which a path that does not exist lacks.
+fn plain_drive(path: PathBuf) -> PathBuf {
+    let drive = path
+        .to_str()
+        .and_then(|text| text.strip_prefix(r"\\?\"))
+        .filter(|rest| {
+            matches!(rest.as_bytes(), [letter, b':', b'\\', ..] if letter.is_ascii_alphabetic())
+        });
+    match drive {
+        Some(rest) => PathBuf::from(rest),
+        None => path,
+    }
+}
+
+/// `path` canonicalized when it exists, else as spelled, with `/` separators and `..` folded.
+fn fold_path(path: &Path) -> PathBuf {
+    let path = plain_drive(path.canonicalize().unwrap_or_else(|_| path.to_path_buf()));
+    PathBuf::from(ludion_core::paths::normalize(
+        &path.to_string_lossy().replace('\\', "/"),
+    ))
+}
+
+/// Whether two paths name the same file; either may be gone.
+fn same_file(a: &Path, b: &Path) -> bool {
+    fold_path(a)
+        .as_os_str()
+        .eq_ignore_ascii_case(fold_path(b).as_os_str())
+}
+
+/// Rebuilds the scene's terrain after `path` (relative to `content_root`, or absolute) changed:
+/// `Ok(Some(key))` with the bake key now in force, `Ok(None)` when the path cannot be an input of
+/// the scene's terrain. The new bake is made on a fresh library before anything is swapped, so a bad
+/// edit returns its diagnostic and leaves the last good terrain; physics, nav and the draw asset
+/// follow the new bake key at their next pass.
+///
+/// # Errors
+/// The terrain's `L1781` when it no longer loads; `L1784` when the key would change while
+/// `recording`.
+pub(crate) fn reload(
+    world: &mut World,
+    content_root: &Path,
+    path: &str,
+    recording: bool,
+) -> Result<Option<u64>, Diagnostic> {
+    let Some((_, source)) = scene_terrain(world) else {
+        return Ok(None);
+    };
+    let incoming = Path::new(path);
+    let incoming = if incoming.is_absolute() {
+        incoming.to_path_buf()
+    } else {
+        content_root.join(ludion_core::paths::normalize(path))
+    };
+    if incoming
+        .components()
+        .any(|part| part.as_os_str() == ".ludion")
+    {
+        return Ok(None);
+    }
+    let held = loaded(world, &source);
+    let relevant = match &held {
+        Some(Ok(terrain)) => {
+            let dir = dir_of(&terrain.path);
+            same_file(&incoming, &terrain.path)
+                || terrain.document.files().iter().any(|file| {
+                    same_file(
+                        &incoming,
+                        &dir.join(ludion_core::paths::normalize(file.path)),
+                    )
+                })
+        }
+        _ => {
+            let name = incoming.to_string_lossy();
+            same_file(
+                &incoming,
+                &content_root.join(ludion_core::paths::normalize(&source)),
+            ) || name.ends_with(".terrain.yaml")
+                || name.ends_with(".png")
+        }
+    };
+    let failed_input = world
+        .resource::<FailedTerrainInputs>()
+        .is_some_and(|inputs| inputs.0.iter().any(|input| same_file(&incoming, input)));
+    if !relevant && !failed_input {
+        return Ok(None);
+    }
+    let library = Arc::new(TerrainLibrary::new(content_root.to_path_buf()));
+    let fresh = match library.get(&source) {
+        Ok(fresh) => fresh,
+        Err(fault) => {
+            world.insert_resource(FailedTerrainInputs(named_inputs(content_root, &source)));
+            return Err(fault);
+        }
+    };
+    if let Some(Ok(old)) = &held
+        && old.key == fresh.key
+    {
+        world.remove_resource::<FailedTerrainInputs>();
+        return Ok(Some(fresh.key));
+    }
+    if recording {
+        return Err(Diagnostic::new(
+            code::TERRAIN_RELOAD_RECORDING,
+            format!(
+                "reloading the terrain `{source}` while recording would desynchronize the replay"
+            ),
+        )
+        .with_path(source)
+        .with_help("stop recording first; a committed replay re-reads the terrain at load"));
+    }
+    world.remove_resource::<FailedTerrainInputs>();
+    install_library(world, library);
+    // Water and sample reads see the new grid before the next physics write, as after a load.
     preload(world);
+    Ok(Some(fresh.key))
 }
 
 /// The physics grids, each derived from the library's load.
@@ -104,11 +265,7 @@ fn grids(library: Arc<TerrainLibrary>) -> TerrainGrids {
 
 /// Loads the one terrain physics builds, the lowest entity id's; a later one is refused unbaked.
 fn preload(world: &mut World) {
-    let first = world
-        .query_ids::<(&Terrain,)>()
-        .map(|(entity, (terrain,))| (entity, terrain.source.clone()))
-        .min_by_key(|(entity, _)| *entity);
-    if let Some((_, source)) = first
+    if let Some((_, source)) = scene_terrain(world)
         && let Some(grids) = world.resource_mut::<TerrainGrids>()
     {
         // A failure is memoized: physics reports it on its first write.
@@ -234,6 +391,67 @@ impl TerrainWater {
     }
 }
 
+/// The terrain entity and its ground at world `(x, z)`, with the height in world y.
+/// `L1783` without a loaded terrain, `L1782` outside its extent, `L1781` when its load failed.
+pub(crate) fn sample_at(
+    world: &World,
+    x: f32,
+    z: f32,
+) -> Result<(EntityId, ludion_terrain::PointSample), Diagnostic> {
+    let absent = |help: &str| {
+        Diagnostic::new(
+            code::TERRAIN_ABSENT,
+            "the world has no loaded terrain to sample",
+        )
+        .with_help(help.to_string())
+    };
+    let (entity, source) =
+        scene_terrain(world).ok_or_else(|| absent("load a scene with a `Terrain` entity"))?;
+    let terrain = match loaded(world, &source) {
+        None => return Err(absent("the terrain is not loaded yet; step the sim once")),
+        Some(Err(fault)) => return Err(fault),
+        Some(Ok(terrain)) => terrain,
+    };
+    let water = world
+        .resource::<TerrainGrids>()
+        .and_then(|grids| grids.loaded(&source))
+        .and_then(|grid| grid.water.as_deref());
+    let [tx, ty, tz] = world
+        .get::<Transform>(entity)
+        .ok()
+        .flatten()
+        .map_or([0.0; 3], |t| t.translation);
+    let sample = ludion_terrain::sample_point(
+        &terrain.document,
+        &terrain.grid,
+        &terrain.weights,
+        water,
+        x - tx,
+        z - tz,
+    )
+    .ok_or_else(|| {
+        let [ex, ez] = terrain.grid.extent();
+        Diagnostic::new(
+            code::TERRAIN_PROBE_OUTSIDE,
+            format!("the point ({x}, {z}) is outside the terrain"),
+        )
+        .with_help(format!(
+            "the terrain covers x in [{}, {}] and z in [{}, {}] in world space",
+            tx - ex / 2.0,
+            tx + ex / 2.0,
+            tz - ez / 2.0,
+            tz + ez / 2.0,
+        ))
+    })?;
+    Ok((
+        entity,
+        ludion_terrain::PointSample {
+            height: sample.height + ty,
+            ..sample
+        },
+    ))
+}
+
 /// The depth of the terrain's water at world `(x, z)` in metres: `level - ground` within
 /// `width / 2 + bank` of a path with `water`, over the deepest such path. 0 on dry ground, off the
 /// terrain and in a world without a built terrain. Each call looks the terrain up once.
@@ -293,6 +511,17 @@ heights:
     scale: 30.0
     height: 1.5
 ";
+
+    #[test]
+    fn same_file_folds_spelling_and_tells_a_missing_sibling_apart() {
+        let dir = scratch("same-file");
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("map.png"), "x").unwrap();
+        let respelled = dir.join("sub").join("..").join("MAP.png");
+        assert!(same_file(&dir.join("map.png"), &respelled));
+        assert!(!same_file(&dir.join("map.png"), &dir.join("gone.png")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("ludion-seam-{}-{name}", std::process::id()));

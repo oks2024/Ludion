@@ -53,6 +53,21 @@ range, both edges inside (`L1782` outside it). When `(size - 1) % stride != 0`, 
 right column are the last sampled points, not the edges. The
 `Terrain` entity's rotation and scale are not applied by these verbs.
 
+## Over the wire
+
+`terrain.sample` answers `probe`'s numbers at a **world** `(x, z)`, so a live world needs no recipe
+path or offset: `height` is world y, the rest as `probe`. `L1783` without a loaded terrain (step the
+sim once after a scene load), `L1782` outside its extent. It is absent from the TS types and the MCP
+tools until the next schema re-record folds it in.
+
+```
+{"v": 1, "id": 3, "method": "terrain.sample", "params": {"x": 30.0, "z": 60.0}}
+```
+
+Reply (`ok`): `{"kind": "terrain_sample", "entity": {"index": 2, "generation": 0}, "height": 0.7,
+"normal": [0.0, 1.0, 0.0], "slope_deg": 0.0, "weights": [{"name": "grass", "weight": 255}],
+"surface": "grass", "water_depth": 0.3}`; `surface` is omitted when its layer names none.
+
 ## Gotchas
 
 - `map --scene` walkability is **ground only**: the scene's `nav:` classes' slope and water limits

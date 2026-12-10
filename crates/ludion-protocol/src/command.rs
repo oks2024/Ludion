@@ -253,6 +253,12 @@ pub enum Command {
     /// is not live or its document is not skippable.
     #[serde(rename = "sequence.skip")]
     SequenceSkip(SequenceSkipParams),
+
+    /// `terrain.sample` — read the terrain at a world point: height, collider normal and slope,
+    /// layer weights, surface tag and water depth. Valid on the wire, absent from the typed schema.
+    #[serde(rename = "terrain.sample")]
+    #[schemars(skip)]
+    TerrainSample(TerrainSampleParams),
 }
 
 impl Command {
@@ -313,6 +319,7 @@ impl Command {
             Command::SequencePlay(_) => "sequence.play",
             Command::SequenceSeek(_) => "sequence.seek",
             Command::SequenceSkip(_) => "sequence.skip",
+            Command::TerrainSample(_) => "terrain.sample",
         }
     }
 
@@ -417,6 +424,8 @@ impl Command {
             | Command::CheckpointDiscard(_) => false,
             // A flag the next tick reads, the `input.inject` reason.
             Command::SequenceSkip(_) => false,
+            // Pure read.
+            Command::TerrainSample(_) => false,
         }
     }
 
@@ -480,7 +489,37 @@ impl Command {
         "sequence.play",
         "sequence.seek",
         "sequence.skip",
+        "terrain.sample",
     ];
+
+    /// Methods valid on the wire but outside the typed schema, the TS types and the MCP tools.
+    /// An owner-approved re-record round folds them into the schema and empties this list.
+    ///
+    /// # Example
+    /// ```
+    /// use ludion_protocol::Command;
+    /// assert!(Command::SCHEMA_PENDING.iter().all(|m| Command::METHODS.contains(m)));
+    /// ```
+    pub const SCHEMA_PENDING: &'static [&'static str] = &["terrain.sample"];
+}
+
+/// Parameters for `terrain.sample`.
+///
+/// # Example
+/// ```
+/// use ludion_protocol::Command;
+/// use ludion_protocol::command::TerrainSampleParams;
+///
+/// let cmd = Command::TerrainSample(TerrainSampleParams { x: 10.0, z: -4.5 });
+/// assert_eq!(cmd.method(), "terrain.sample");
+/// ```
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TerrainSampleParams {
+    /// World x in metres.
+    pub x: f32,
+    /// World z in metres.
+    pub z: f32,
 }
 
 /// Parameters for `checkpoint.capture`, `checkpoint.restore` and `checkpoint.discard`.
@@ -1576,7 +1615,7 @@ mod tests {
         // a variant added to the enum without a METHODS entry would make the envelope parser reject
         // its (valid) method as L3002.
         let schema = crate::schema::protocol_schema();
-        let variants: Vec<&str> = schema["command"]["oneOf"]
+        let mut variants: Vec<&str> = schema["command"]["oneOf"]
             .as_array()
             .expect("Command schema is a oneOf over its variants")
             .iter()
@@ -1586,7 +1625,41 @@ mod tests {
                     .expect("every variant schema pins `method` to a const string")
             })
             .collect();
+        // Schema-pending methods are valid on the wire but skipped by the schema; they trail METHODS.
+        let expected: Vec<&str> = Command::METHODS
+            .iter()
+            .copied()
+            .filter(|m| !Command::SCHEMA_PENDING.contains(m))
+            .collect();
+        assert_eq!(variants, expected);
+        variants.extend(Command::SCHEMA_PENDING);
         assert_eq!(variants, Command::METHODS);
+    }
+
+    #[test]
+    fn schema_pending_methods_are_wire_methods_outside_the_schema() {
+        let schema = crate::schema::protocol_schema();
+        let in_schema: Vec<&str> = schema["command"]["oneOf"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v["properties"]["method"]["const"].as_str())
+            .collect();
+        for m in Command::SCHEMA_PENDING {
+            assert!(Command::METHODS.contains(m), "{m} is not in METHODS");
+            assert!(!in_schema.contains(m), "{m} is in the schema");
+        }
+    }
+
+    #[test]
+    fn terrain_sample_round_trips_as_a_command() {
+        let cmd = Command::TerrainSample(TerrainSampleParams { x: 1.5, z: -2.0 });
+        let value = serde_json::to_value(&cmd).unwrap();
+        assert_eq!(
+            value,
+            serde_json::json!({ "method": "terrain.sample", "params": { "x": 1.5, "z": -2.0 } })
+        );
+        assert_eq!(serde_json::from_value::<Command>(value).unwrap(), cmd);
     }
 
     #[test]
@@ -1616,7 +1689,7 @@ mod tests {
         // A tripwire, not a fact worth asserting for its own sake: the surface is deliberately small
         // and every addition is a protocol rev, so growing it should require editing this number and
         // saying so in the commit — not slip in unremarked.
-        assert_eq!(Command::METHODS.len(), 48);
+        assert_eq!(Command::METHODS.len(), 49);
     }
 
     /// One instance of every variant, in declaration order. The method-name assertion below is what
@@ -1743,6 +1816,7 @@ mod tests {
             Command::SequenceSkip(SequenceSkipParams {
                 player: EntityId::new(1, 0),
             }),
+            Command::TerrainSample(TerrainSampleParams { x: 0.0, z: 0.0 }),
         ]
     }
 

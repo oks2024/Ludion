@@ -23,7 +23,7 @@ use clap::ValueEnum;
 use ludion_assets::cooked::CookTarget;
 use ludion_core::codes::code::{
     EXPORT_FAILED, EXPORT_FLAGS_INVALID, EXPORT_TOOLCHAIN_UNAVAILABLE, OUTPUT_IO,
-    REFLECTION_PROBE_NOT_BUNDLED, SCENE_IO,
+    REFLECTION_PROBE_NOT_BUNDLED, SCENE_IO, TERRAIN_FILE,
 };
 use ludion_core::diagnostics::Diagnostic;
 
@@ -152,6 +152,7 @@ pub fn run(target: ExportTarget, out: &Path, project: &Path, options: &Options) 
 }
 
 /// Why an export stopped.
+#[derive(Debug)]
 enum Failure {
     Diagnostic(Diagnostic),
     /// Several diagnostics from one step (the derived-import sync), each printed on its own.
@@ -756,6 +757,9 @@ fn shipped_line(shipped: &Shipped, probes: &ProbesShipped, cook: CookTarget) -> 
             probes.bytes as f64 / 1e6
         ));
     }
+    if shipped.terrains > 0 {
+        line.push_str(&format!("; baked {} terrains", shipped.terrains));
+    }
     if shipped.uncooked > 0 {
         line.push_str(&format!(
             "; {} referenced maps not cooked load their PNG",
@@ -779,7 +783,7 @@ fn write_ios_export(
     substitutions: &Substitutions,
     archive: &Path,
     replays: &[PathBuf],
-) -> Result<Shipped, Diagnostic> {
+) -> Result<Shipped, Failure> {
     let owned: Vec<String> = TEMPLATES
         .iter()
         .map(|t| substitutions.apply(t.rel_path))
@@ -818,7 +822,7 @@ fn write_export(
     write_owned: impl FnOnce(&Path) -> Result<(), Diagnostic>,
     cook: CookTarget,
     replays: &[PathBuf],
-) -> Result<Shipped, Diagnostic> {
+) -> Result<Shipped, Failure> {
     let scene_dir = manifest
         .default_scene
         .parent()
@@ -831,7 +835,8 @@ fn write_export(
                 content_src.display()
             ),
             "check `default_scene` in `ludion.toml`",
-        ));
+        )
+        .into());
     }
 
     let previous = read_marker(out)?;
@@ -856,7 +861,8 @@ fn write_export(
             return Err(output_io(format!(
                 "could not clear `{}`: {err}",
                 content_root.display()
-            )));
+            ))
+            .into());
         }
     }
     let has_save = content_src.join(SAVE_DIR).is_dir();
@@ -881,7 +887,8 @@ fn write_export(
                     derived.display()
                 ),
                 "run `ludion sync`",
-            ));
+            )
+            .into());
         }
     }
     for root in manifest.cook_roots() {
@@ -892,7 +899,8 @@ fn write_export(
                     root.display()
                 ),
                 "run the import that writes it, or drop the root from `[cook] roots`",
-            ));
+            )
+            .into());
         }
     }
     // A sync may be mid-swap on these trees (`ludion dev`, the editor's game slot): wait for it.
@@ -910,7 +918,8 @@ fn write_export(
             copy_tree(&project.join(root), &content_root.join(root))?;
         }
     }
-    let shipped = ship_cooked(project, manifest, &content_root, cook)?;
+    let mut shipped = ship_cooked(project, manifest, &content_root, cook)?;
+    shipped.terrains = ship_terrain(project, &content_root)?;
     drop(locks);
     for replay in replays {
         let name = replay.file_name().expect("check_flags made it a file");
@@ -923,7 +932,8 @@ fn write_export(
                     name.to_string_lossy()
                 ),
                 "rename the file: replays are copied into the bundle by file name",
-            ));
+            )
+            .into());
         }
         ludion_core::atomic::copy_atomic(replay, &dst)
             .map_err(|err| output_io(format!("could not copy `{}`: {err}", replay.display())))?;
@@ -1025,6 +1035,98 @@ struct Shipped {
     uncooked: usize,
     /// Meshes or maps the scan could not read: the referenced set may be incomplete.
     unscanned: usize,
+    /// Terrain recipes whose bake entry went into the bundle's store.
+    terrains: usize,
+}
+
+/// Every `*.terrain.yaml` under `dir`, recursively, sorted; dot entries are skipped.
+fn terrain_recipes(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
+    let mut entries: Vec<_> = dir.read_dir()?.collect::<Result<_, _>>()?;
+    entries.sort_by_key(|entry| entry.file_name());
+    for entry in entries {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') {
+            continue;
+        }
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            terrain_recipes(&entry.path(), out)?;
+        } else if kind.is_file() && name.ends_with(".terrain.yaml") {
+            out.push(entry.path());
+        }
+    }
+    Ok(())
+}
+
+/// Bakes every terrain recipe in the bundle's content from the bundle's own bytes and stores the
+/// entry in `content/.ludion/terrain`, so the exported player hits the cache and never bakes. The
+/// project's store is consulted too, so a re-export reuses the bake.
+fn ship_terrain(project: &Path, content_root: &Path) -> Result<usize, Failure> {
+    let mut recipes = Vec::new();
+    terrain_recipes(content_root, &mut recipes).map_err(|err| {
+        output_io(format!(
+            "could not read `{}`: {err}",
+            content_root.display()
+        ))
+    })?;
+    let project_store = ludion_engine::terrain_cache_dir(project);
+    let bundle_store = content_root.join(ludion_terrain::cache::DIR);
+    let mut faults = Vec::new();
+    let mut shipped = 0;
+    for recipe in &recipes {
+        let relative = recipe
+            .strip_prefix(content_root)
+            .unwrap_or(recipe)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let prefix = |diagnostics: Vec<Diagnostic>| {
+            diagnostics
+                .into_iter()
+                .map(|mut diagnostic| {
+                    diagnostic.message = format!("terrain `{relative}`: {}", diagnostic.message);
+                    diagnostic
+                })
+                .collect::<Vec<_>>()
+        };
+        let text = std::fs::read_to_string(recipe)
+            .map_err(|err| output_io(format!("could not read `{}`: {err}", recipe.display())))?;
+        let document = match ludion_terrain::parse(&text) {
+            Ok(document) => document,
+            Err(found) => {
+                faults.extend(prefix(found));
+                continue;
+            }
+        };
+        let dir = recipe.parent().unwrap_or(content_root);
+        let read = |file: &str| {
+            std::fs::read(dir.join(ludion_core::paths::normalize(file)))
+                .map_err(|error| format!("could not read `{file}` in the bundle: {error}"))
+        };
+        match ludion_terrain::cache::bake_cached(&document, &read, &project_store) {
+            Ok(baked) => {
+                ludion_terrain::cache::store_entry(&baked, &bundle_store).map_err(|err| {
+                    output_io(format!(
+                        "could not write the bake of `{relative}` into `{}`: {err}",
+                        bundle_store.display()
+                    ))
+                })?;
+                shipped += 1;
+            }
+            Err(found) => faults.extend(prefix(found)),
+        }
+    }
+    if faults.is_empty() {
+        return Ok(shipped);
+    }
+    const HELP: &str = "a terrain's files must sit inside the exported content (the default \
+        scene's directory, an `[[import]]` tree or a `[cook]` root)";
+    let none_has_help = faults.iter().all(|fault| fault.help.is_none());
+    for fault in &mut faults {
+        if fault.code == TERRAIN_FILE || none_has_help {
+            fault.help = Some(HELP.to_string());
+        }
+    }
+    Err(Failure::Diagnostics(faults))
 }
 
 /// Copies the `cook` store entries the import trees and `[cook] roots` reference into the bundle,
@@ -1488,7 +1590,7 @@ mod tests {
         project: &Path,
         name: &str,
         replays: &[PathBuf],
-    ) -> Result<Shipped, Diagnostic> {
+    ) -> Result<Shipped, Failure> {
         let manifest = manifest::load(project).unwrap();
         let substitutions = Substitutions {
             name,
@@ -1530,6 +1632,87 @@ mod tests {
         assert!(content.join("scenes/sub/save/keep.png").is_file());
         assert!(content.join("scenes/saved/x.png").is_file());
         assert!(content.join("assets/derived/save/y.yaml").is_file());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn gray16_png(side: u32) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        let mut encoder = png::Encoder::new(&mut bytes, side, side);
+        encoder.set_color(png::ColorType::Grayscale);
+        encoder.set_depth(png::BitDepth::Sixteen);
+        let raw: Vec<u8> = (0..side * side)
+            .flat_map(|i| ((i * 700) as u16).to_be_bytes())
+            .collect();
+        encoder
+            .write_header()
+            .unwrap()
+            .write_image_data(&raw)
+            .unwrap();
+        bytes
+    }
+
+    const TERRAIN_RECIPE: &str = "format: 1\nkind: terrain\nsize:\n  - 9\n  - 9\nspacing: 1.0\nheights:\n  - op: image\n    file: h.png\n    low: 0.0\n    high: 4.0\n";
+
+    #[test]
+    fn a_bundled_terrain_ships_its_bake() {
+        let (root, project) = bare_project("terrain");
+        std::fs::write(project.join("scenes/ground.terrain.yaml"), TERRAIN_RECIPE).unwrap();
+        std::fs::write(project.join("scenes/h.png"), gray16_png(9)).unwrap();
+        let shipped = export_named(&root, &project, "probe", &[]).unwrap();
+        assert_eq!(shipped.terrains, 1);
+        let content = root.join("out/content");
+        let store = content.join(".ludion/terrain");
+        let entries: Vec<_> = std::fs::read_dir(&store).unwrap().collect();
+        assert_eq!(entries.len(), 1);
+        let doc = ludion_terrain::parse(TERRAIN_RECIPE).unwrap();
+        let read = |file: &str| {
+            std::fs::read(content.join("scenes").join(file)).map_err(|e| e.to_string())
+        };
+        let baked = ludion_terrain::cache::bake_cached(&doc, &read, &store).unwrap();
+        assert!(baked.hit);
+        assert!(
+            store
+                .join(ludion_terrain::cache::entry_name(baked.key))
+                .is_file()
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_terrain_reading_outside_the_content_fails_the_export() {
+        let (root, project) = bare_project("terrain-outside");
+        std::fs::write(
+            project.join("scenes/ground.terrain.yaml"),
+            TERRAIN_RECIPE.replace("h.png", "../maps/h.png"),
+        )
+        .unwrap();
+        std::fs::create_dir_all(project.join("maps")).unwrap();
+        std::fs::write(project.join("maps/h.png"), gray16_png(9)).unwrap();
+        let failure = export_named(&root, &project, "probe", &[]).unwrap_err();
+        let Failure::Diagnostics(faults) = failure else {
+            panic!("{failure:?}");
+        };
+        assert_eq!(faults[0].code, TERRAIN_FILE, "{faults:?}");
+        assert!(
+            faults[0].message.contains("ground.terrain.yaml"),
+            "{}",
+            faults[0].message
+        );
+        assert!(
+            faults[0]
+                .help
+                .as_deref()
+                .is_some_and(|h| h.contains("inside the exported content"))
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_scene_without_terrains_ships_no_terrain_store() {
+        let (root, project) = bare_project("terrain-none");
+        let shipped = export_named(&root, &project, "probe", &[]).unwrap();
+        assert_eq!(shipped.terrains, 0);
+        assert!(!root.join("out/content/.ludion/terrain").exists());
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -1661,7 +1844,10 @@ mod tests {
         let (root, project) = bare_project("replayclash");
         let replay = root.join("elsewhere/ludion.toml");
         touch(&replay);
-        let err = export_named(&root, &project, "probe", &[replay]).unwrap_err();
+        let failure = export_named(&root, &project, "probe", &[replay]).unwrap_err();
+        let Failure::Diagnostic(err) = failure else {
+            panic!("{failure:?}");
+        };
         assert_eq!(err.code, EXPORT_FAILED);
         assert!(err.message.contains("bundle's content"));
         assert!(!err.message.contains("two"));

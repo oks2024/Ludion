@@ -590,7 +590,9 @@ mod tests {
         let tools = out[0]["result"]["tools"].as_array().expect("tools array");
         assert_eq!(
             tools.len(),
-            ludion_protocol::Command::METHODS.len() + 1 - crate::tools::EXCLUDED_METHODS.len(),
+            ludion_protocol::Command::METHODS.len() + 1
+                - crate::tools::EXCLUDED_METHODS.len()
+                - ludion_protocol::Command::SCHEMA_PENDING.len(),
         );
         for tool in tools {
             assert!(tool["name"].is_string());

@@ -67,6 +67,25 @@ fn a_second_call_returns_an_equal_grid_without_baking() {
 }
 
 #[test]
+fn a_stored_entry_is_a_hit_with_an_equal_bake() {
+    let (text, files) = setup();
+    let document = doc(&text);
+    let first = bake_cached(&document, &reader(&files), &scratch("entry-a")).unwrap();
+    assert!(!first.hit);
+    let store = scratch("entry-b");
+    let path = cache::store_entry(&first, &store).unwrap();
+    assert_eq!(path, store.join(cache::entry_name(first.key)));
+    let second = bake_cached(&document, &reader(&files), &store).unwrap();
+    assert!(second.hit);
+    assert_eq!(
+        (second.grid, second.weights, second.far),
+        (first.grid, first.weights, first.far)
+    );
+    let _ = std::fs::remove_dir_all(&store);
+    let _ = std::fs::remove_dir_all(scratch("entry-a"));
+}
+
+#[test]
 fn changing_one_image_byte_changes_the_key() {
     let (text, mut files) = setup();
     let document = doc(&text);

@@ -111,7 +111,10 @@ in that directory. A mesh, voxel, texture, or `doc_kind::<T>` data-doc under the
 into the running game at a frame boundary, with no rebuild and no restart, because the game host
 watches its own content root and applies each change as an `asset.reload`. That is the tuning loop:
 edit a number in a `.yaml`, watch it land in the running game. It works under `ludion dev` and under a
-plain `cargo run` alike — `dev` is not what makes it happen.
+plain `cargo run` alike — `dev` is not what makes it happen. The scene's `kind: terrain` recipe and the
+PNGs it reads reload the same way: the drawn ground, physics heightfield, surfaces, water and nav
+rebuild, and the result equals a cold load. A bad edit keeps the last good terrain and reports `L1781`;
+a reload that would change the terrain is refused while recording (`L1784`).
 
 What survives a reload is the **world state** — component values, the RNG, the frame counter, the
 run-state — carried across by `engine.snapshot`/`engine.restore`. Game resources (session latches,

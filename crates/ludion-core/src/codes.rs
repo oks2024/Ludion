@@ -2528,6 +2528,11 @@ pub mod code {
     /// `L1782` — `ludion terrain probe` was given a point outside the terrain's extent: `x` in
     /// `[-extent_x/2, extent_x/2]` and `z` in `[-extent_z/2, extent_z/2]`, both edges inside.
     pub const TERRAIN_PROBE_OUTSIDE: DiagnosticCode = DiagnosticCode::new("L1782");
+    /// `L1783` — `terrain.sample` found no loaded terrain in the world.
+    pub const TERRAIN_ABSENT: DiagnosticCode = DiagnosticCode::new("L1783");
+    /// `L1784` — an `asset.reload` that would change the baked terrain was refused because a
+    /// recording is armed.
+    pub const TERRAIN_RELOAD_RECORDING: DiagnosticCode = DiagnosticCode::new("L1784");
 
     /// `L1850` — a terrain's layer maps cannot fill its two texture arrays. Returned by
     /// `ludion-renderer`'s `TerrainDrawError` (`code()`) and by its frame preparation, and by
@@ -15407,9 +15412,30 @@ Fix: write `source` as a content-root-relative path to a `kind: terrain` documen
         explanation: "`ludion terrain probe <recipe> <x> <z>` was given a point outside the baked grid. The
 coordinates are terrain-local: the world position minus the `Terrain` entity's translation, with the
 origin at the centre of the grid, so `x` lies in [-extent_x / 2, extent_x / 2] and `z` likewise.
+The `terrain.sample` command takes world coordinates instead and raises this when the world point
+falls outside the terrain's extent around its entity.
 
 Fix: subtract the entity's translation from the world point, or pick a point inside the extent the
 error names. `ludion terrain check <recipe>` prints the extent.",
+    },
+    CodeEntry {
+        code: code::TERRAIN_ABSENT,
+        severity: Severity::Error,
+        title: "no loaded terrain to sample",
+        explanation: "`terrain.sample` needs a world with a built `Terrain` body, and none is loaded: the
+scene has no `Terrain` entity, or its terrain has not loaded yet (the first sim step builds it).
+
+Fix: load a scene with a `Terrain` entity, step the sim once, then sample again.",
+    },
+    CodeEntry {
+        code: code::TERRAIN_RELOAD_RECORDING,
+        severity: Severity::Error,
+        title: "terrain reload refused while recording",
+        explanation: "An `asset.reload` of a terrain document, or of a file it reads, would change the baked
+terrain while a recording is armed. A replay re-reads the terrain at load, so it could not reproduce
+the edit and would desynchronize. The reload is refused and the running terrain stays.
+
+Fix: stop recording, edit the terrain, then record again.",
     },
     CodeEntry {
         code: code::FORMATION_STEP_NOT_RUN,
@@ -16120,6 +16146,8 @@ mod tests {
         code::TERRAIN_ENTITY,
         code::TERRAIN_UNAVAILABLE,
         code::TERRAIN_PROBE_OUTSIDE,
+        code::TERRAIN_ABSENT,
+        code::TERRAIN_RELOAD_RECORDING,
         code::TERRAIN_LAYER_MAPS,
         code::TERRAIN_NOT_LOADED,
         code::FORMATION_UNASSIGNED,

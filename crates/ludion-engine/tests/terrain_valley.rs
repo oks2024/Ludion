@@ -602,3 +602,72 @@ fn motors_walk_the_slope_and_cross_on_the_deck() {
         assert!(to - from >= MOTOR_CLIMB, "{id:?} climbed {from} to {to}");
     }
 }
+
+fn sample(
+    engine: &mut Engine,
+    x: f32,
+    z: f32,
+) -> Result<ludion_protocol::ResponseBody, ludion_core::diagnostics::Diagnostic> {
+    ludion_engine::dispatch(
+        engine,
+        ludion_protocol::Command::TerrainSample(ludion_protocol::command::TerrainSampleParams {
+            x,
+            z,
+        }),
+    )
+    .map(|dispatched| dispatched.body)
+}
+
+#[test]
+fn terrain_sample_agrees_with_the_ray_the_water_and_the_hill() {
+    use ludion_protocol::ResponseBody;
+    let dir = fixture("sample");
+    let mut engine = loaded(Engine::builder(), &dir, "");
+    engine.advance_live();
+
+    // The ford, off the deck: water matches the engine's helper bit for bit, height the ray's hit.
+    let (x, z) = (30.0, 0.5 * (FORD_Z[0] + FORD_Z[1]));
+    let ResponseBody::TerrainSample {
+        height,
+        water_depth,
+        ..
+    } = sample(&mut engine, x, z).expect("samples the ford")
+    else {
+        panic!("not a terrain sample");
+    };
+    assert_eq!(
+        water_depth.to_bits(),
+        water_depth_at(engine.world(), x, z).to_bits()
+    );
+    let hits = physics(&engine)
+        .ray_cast([x, 60.0, z], [0.0, -1.0, 0.0], 100.0, &QueryFilter::new())
+        .unwrap();
+    assert!(
+        (hits[0].point[1] - height).abs() <= 1e-4,
+        "ray {} sample {height}",
+        hits[0].point[1]
+    );
+
+    // The hill stands on a surface and a slope.
+    let ResponseBody::TerrainSample {
+        surface, slope_deg, ..
+    } = sample(&mut engine, -200.0, 150.0).expect("samples the hill")
+    else {
+        panic!("not a terrain sample");
+    };
+    assert!(surface.is_some(), "the hill has a surface");
+    assert!((0.0..90.0).contains(&slope_deg), "{slope_deg}");
+
+    let outside = sample(&mut engine, 5000.0, 0.0).unwrap_err();
+    assert_eq!(outside.code, code::TERRAIN_PROBE_OUTSIDE);
+}
+
+#[test]
+fn terrain_sample_without_a_terrain_is_l1783() {
+    let mut engine = Engine::builder().build().expect("boots");
+    engine
+        .load_inline_scene("format: 1\nentities: []\n")
+        .expect("loads");
+    let fault = sample(&mut engine, 0.0, 0.0).unwrap_err();
+    assert_eq!(fault.code, code::TERRAIN_ABSENT);
+}

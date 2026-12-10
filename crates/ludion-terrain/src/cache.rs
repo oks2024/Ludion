@@ -72,6 +72,25 @@ fn encode(grid: &HeightGrid, weights: &LayerWeights, far: Option<&FarGrid>) -> V
     out
 }
 
+/// The file name of the store entry for a bake `key`.
+pub fn entry_name(key: u64) -> String {
+    format!("{key:016x}.bake")
+}
+
+/// Writes `baked` into `store` as the entry [`bake_cached`] looks up for its key, and returns the
+/// entry's path. An export uses this to ship a bake beside the content it was made from.
+///
+/// # Errors
+/// The store directory or the entry could not be written.
+pub fn store_entry(baked: &Baked, store: &Path) -> std::io::Result<std::path::PathBuf> {
+    let entry = store.join(entry_name(baked.key));
+    write_atomic(
+        &entry,
+        encode(&baked.grid, &baked.weights, baked.far.as_ref()),
+    )?;
+    Ok(entry)
+}
+
 fn decode(bytes: &[u8]) -> Option<(HeightGrid, LayerWeights, Option<FarGrid>)> {
     let mut rest = bytes.strip_prefix(MAGIC)?;
     let grid = HeightGrid::from_bytes(take_section(&mut rest)?)?;
@@ -131,7 +150,7 @@ pub fn bake_cached(
         .map(|Loaded { path, bytes, .. }| (path.clone(), bytes.clone()))
         .collect();
     let key = key(doc, &files);
-    let entry = store.join(format!("{key:016x}.bake"));
+    let entry = store.join(entry_name(key));
     if let Some(stored) = std::fs::read(&entry).ok().and_then(|bytes| decode(&bytes))
         && usable(&stored, doc)
     {

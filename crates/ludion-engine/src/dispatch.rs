@@ -16,6 +16,7 @@ use ludion_protocol::{Command, ResponseBody};
 
 use crate::commands::{
     ai, asset, checkpoint, engine_cmds, entity, perf, prefab, render, scene, sequence, sim, stream,
+    terrain,
 };
 use crate::engine::Engine;
 
@@ -102,6 +103,7 @@ pub fn dispatch(engine: &mut Engine, command: Command) -> Result<Dispatched, Dia
         Command::SequencePlay(params) => sequence::play(engine, params)?,
         Command::SequenceSeek(params) => sequence::seek(engine, params)?,
         Command::SequenceSkip(params) => sequence::skip(engine, params)?,
+        Command::TerrainSample(params) => terrain::sample(engine, params)?,
     };
     Ok(Dispatched {
         body,

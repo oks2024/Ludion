@@ -346,6 +346,36 @@ pub enum ResponseBody {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ended: Option<SequenceEndKind>,
     },
+
+    /// Result of `terrain.sample`, in world space; outside the typed schema.
+    #[schemars(skip)]
+    TerrainSample {
+        /// The terrain entity sampled.
+        #[schemars(with = "crate::schema_proxy::EntityIdSchema")]
+        entity: EntityId,
+        /// Ground height, world y.
+        height: f32,
+        /// The collider triangle's unit normal under the point.
+        normal: [f32; 3],
+        /// The slope of that triangle, degrees from horizontal.
+        slope_deg: f32,
+        /// Layer weights, one per layer in recipe order.
+        weights: Vec<TerrainLayerWeight>,
+        /// The surface tag at the point, when the terrain defines one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        surface: Option<String>,
+        /// Water depth over the ground, metres; zero when dry.
+        water_depth: f32,
+    },
+}
+
+/// One layer's weight in a `terrain.sample` reply.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TerrainLayerWeight {
+    /// The layer name.
+    pub name: String,
+    /// The weight, 0–255.
+    pub weight: u8,
 }
 
 /// How a sequence player ended.

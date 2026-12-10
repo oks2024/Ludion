@@ -1,6 +1,7 @@
 //! The MCP tool catalog, derived at runtime from the protocol schema.
 //!
-//! There is one MCP tool per Ludion protocol method — except [`EXCLUDED_METHODS`] — plus one
+//! There is one MCP tool per Ludion protocol method — except [`EXCLUDED_METHODS`] and
+//! `Command::SCHEMA_PENDING` (valid on the wire, outside the typed schema this catalog reads) — plus one
 //! synthetic [`ludion_status`](STATUS_TOOL) convenience. The catalog is built from
 //! [`ludion_protocol::schema::protocol_schema`] — the same canonical document the `schema_hash`
 //! handshake hashes — so a method added to the protocol appears as a tool automatically and the two
@@ -221,8 +222,10 @@ mod tests {
         let tools = catalog();
         assert_eq!(
             tools.len(),
-            ludion_protocol::Command::METHODS.len() + 1 - EXCLUDED_METHODS.len(),
-            "one tool per protocol method except EXCLUDED_METHODS, plus ludion_status",
+            ludion_protocol::Command::METHODS.len() + 1
+                - EXCLUDED_METHODS.len()
+                - ludion_protocol::Command::SCHEMA_PENDING.len(),
+            "one tool per protocol method except EXCLUDED_METHODS and SCHEMA_PENDING, plus ludion_status",
         );
     }
 
@@ -244,7 +247,9 @@ mod tests {
     fn every_non_excluded_method_has_a_tool_with_a_dotted_method_and_input_schema() {
         let tools = catalog();
         for method in ludion_protocol::Command::METHODS {
-            if EXCLUDED_METHODS.contains(method) {
+            if EXCLUDED_METHODS.contains(method)
+                || ludion_protocol::Command::SCHEMA_PENDING.contains(method)
+            {
                 continue;
             }
             let expected = sanitize(method);
@@ -292,7 +297,10 @@ mod tests {
     #[test]
     fn excluded_methods_have_no_tool() {
         let tools = catalog();
-        for method in EXCLUDED_METHODS {
+        for method in EXCLUDED_METHODS
+            .iter()
+            .chain(ludion_protocol::Command::SCHEMA_PENDING)
+        {
             let expected = sanitize(method);
             assert!(
                 tools.iter().all(|t| t.name != expected),
