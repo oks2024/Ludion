@@ -9,7 +9,8 @@ description: Catalogue of budgets/ files: calibration scene, gated keys and meas
 ## Layout
 
 The `*-particles-stress`, `*-physics-stress`, `*-shmup-stress` and `*-sprite-stress` families,
-`pinned-rtx3090-crowd-motors.toml`, `pinned-rtx3090-formations.toml` and vigil's E6 pair carry `threads = 8`; the rest state no worker count.
+`pinned-rtx3090-crowd-motors.toml`, `pinned-rtx3090-formations.toml`, `pinned-rtx3090-terrain.toml`,
+`pinned-rtx3090-terrain-nav.toml` and vigil's E6 pair carry `threads = 8`; the rest state no worker count.
 
 - `budgets/pinned-rtx3090.toml` / `budgets/pinned-apple-m4.toml` — the engine's own tripwire,
   calibrated on `examples/gallery/lights.yaml` (no `PostProcess`, so it renders the shipped
@@ -75,6 +76,10 @@ The `*-particles-stress`, `*-physics-stress`, `*-shmup-stress` and `*-sprite-str
   (flat 0.05 ceiling), `scene` 0.2529, `transparents` 0.0492, `gpu_frame_ms` 1.3222 (ceiling 2.65); `extract_ms` (~0.027) is
   deliberately absent. Its twin `pinned-apple-m4-rain-heavy.toml` was measured on the M4 2026-11-22: `gpu_frame_ms` 9.4276
   (ceiling 19.0), the rain ~3.1 ms of it (mostly `transparents`, blended overdraw).
+- `budgets/pinned-rtx3090-terrain.toml` — the terrain arc's, calibrated on `examples/gallery/terrain-valley.yaml` (a 1025x1025
+  terrain at 1 m with five layers, a river and its 1 km far ring under a shadowed sun, `Plan/terrain.md` T5), gating the passes
+  that draw terrain (`shadow`, `scene`) plus `gpu_frame_ms` and `load_total_ms`. Measured on the RTX 3090 2026-12-10: `shadow`
+  0.0532, `scene` 0.1874, `gpu_frame_ms` 0.5181 (ceiling 1.05), load 545.8 (ceiling 1100). Provisional: the M4 twin is owed.
 - `budgets/pinned-rtx3090-physics-settle.toml` / `budgets/pinned-apple-m4-physics-settle.toml` — the physics
   settle prime's, checked by `settle_bench.rs` (ignored; it reads the host's `pinned-<box>-physics-settle.toml`
   through `platform_budget`) on a primed 2,000-body jointed town. `[systems_max] physics_step` 12.0 and
@@ -93,6 +98,13 @@ The `*-particles-stress`, `*-physics-stress`, `*-shmup-stress` and `*-sprite-str
   Provisional: measured 2026-12-04 on a quiet box. Its Apple M4 twin is owed. Decision 18's other
   limits (coarse build and heap, the plan's own-cost p99, step sum, route size) are the bench's
   inline asserts.
+- `budgets/pinned-rtx3090-terrain-nav.toml` — navigation on terrain, checked by `terrain_nav_bench.rs`
+  (`terrain_nav_bench::needs_gpu_terrain_nav_bench`, ignored, run by hand; it reads the host's
+  `pinned-<box>-terrain-nav.toml` through `platform_budget`) on `examples/gallery/terrain-valley.yaml`
+  with four units of 100 crossing the valley: `threads = 8`, gating `[systems]` `nav_update`,
+  `nav_group_step`, `formation_step` and `nav_steer`. Provisional: measured 2026-12-10 on a quiet box.
+  Its Apple M4 twin is owed. The nav build times are in the file's header and the cold build's 2 s
+  limit is the bench's inline assert.
 - `budgets/image-stats-windows.toml` / `budgets/image-stats-macos.toml` — a different instrument:
   not timing ceilings but per-golden defect ceilings (`banding_score`, `edge_aliasing`,
   `clipped_low`, `clipped_high`), checked with `ludion image-stats --check`. Per-OS because the two

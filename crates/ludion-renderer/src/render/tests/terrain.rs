@@ -1413,17 +1413,22 @@ fn needs_gpu_terrain_coarse_receiver_keeps_a_real_shadow() {
         (160.0, 1.0, 600.0),
     ));
     let draw = scene.terrain.as_ref().expect("a terrain");
+    let mut patches = Vec::new();
     let mut levels = [0; crate::terrain::tree::MAX_LEVELS];
-    let (count, _) = crate::render::terrain_draw::terrain_counts_into(
-        draw,
-        &scene,
-        &mut Vec::new(),
-        &mut levels,
-    );
+    crate::render::terrain_draw::terrain_counts_into(draw, &scene, &mut patches, &mut levels);
+    // The grid points under the floor samples below: x = -44 is point 84, z in -20..=20 is 108..=148.
+    let groove: Vec<u32> = patches
+        .iter()
+        .filter(|patch| {
+            let [x, z, level, _] = patch.cell;
+            let span = crate::terrain::PATCH_QUADS << level;
+            x <= 86 && x + span >= 82 && z <= 148 && z + span >= 108
+        })
+        .map(|patch| patch.cell[2])
+        .collect();
     assert!(
-        levels[3..count].iter().any(|&patches| patches > 0),
-        "the groove is drawn at level 3 or coarser: {:?}",
-        &levels[..count]
+        !groove.is_empty() && groove.iter().all(|&level| level >= 3),
+        "the groove is drawn at level 3 or coarser: {groove:?}"
     );
 
     let casting = renderer.render(&scene, size).expect("a casting render");

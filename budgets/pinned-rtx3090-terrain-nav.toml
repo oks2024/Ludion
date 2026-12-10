@@ -1,0 +1,39 @@
+# Terrain navigation budget — pinned RTX 3090, release. PROVISIONAL.
+#
+# A single-box calibration of 2026-12-10, two bench runs; the Apple M4 twin
+# (`pinned-apple-m4-terrain-nav.toml`) is owed and must be measured on that box, never derived.
+#
+# Regression tripwire, NOT a performance goal: each `[systems]` ceiling is roughly twice the median
+# measured by `terrain_nav_bench::needs_gpu_terrain_nav_bench` (`cargo test -p ludion-engine
+# --release --test it -- terrain_nav_bench::needs_gpu_terrain_nav_bench --ignored --nocapture`),
+# which checks this file against its `profile_engine` report on `examples/gallery/terrain-valley.yaml`
+# (1025 x 1025 at 1 m, a 1024 x 1024 nav grid at 1 m, 1,020,588 nodes) with four units of 100 walking
+# across the river. All values are milliseconds. The bench is run by hand on the pinned box; no CI
+# lane runs it. Re-calibrate deliberately — `ludion explain L4005`.
+#
+# MEASURED 2026-12-10 on 8 sim threads, quiet box (GPU 0%, no other build or GPU job), mean of the
+# two runs: `nav_update` median 1.23 (max 3.6 and 9.2); `nav_group_step` median 0.096;
+# `formation_step` median 0.116; `nav_steer` median 0.349; sim frame total 1.91.
+#
+# Nav build on the same scene and runs: cold first build 356 (grid only), 605 (with the units' coarse
+# layer); full rebuild 370; region rebuild (a block dropped on a hill) 115.
+#
+# What the Budget format cannot express, and where it lives instead:
+# - no `status` key (`deny_unknown_fields` rejects one), hence PROVISIONAL in this header;
+# - no key for a build time: the numbers are above, and the bench asserts both cold builds under 2 s
+#   (`Plan/terrain.md` wave T2c);
+# - no `[systems_max]`: `nav_update`'s worst steady frame moved 3.6 to 9.2 between the two runs, too
+#   wide to gate.
+
+# Sim worker count of the measurement; a report at another count is refused (L4020).
+threads = 8
+
+[systems]
+# The per-tick nav upkeep on an unchanged world. Median 1.23; ~2x.
+nav_update = 2.5
+# Four group anchors walking their routes. Median 0.096; ~2x.
+nav_group_step = 0.2
+# Slot assignment and member slots for 400 members. Median 0.116; ~2x.
+formation_step = 0.25
+# Member steering. Median 0.349; ~2x.
+nav_steer = 0.7

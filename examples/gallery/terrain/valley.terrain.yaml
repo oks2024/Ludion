@@ -1,0 +1,265 @@
+format: 1
+kind: terrain
+size:
+  - 1025
+  - 1025
+spacing: 1.0
+seed: 11
+paths:
+  - name: river
+    points:
+      - - -60.6
+        - -512.0
+      - - -56.5
+        - -480.0
+      - - -26.5
+        - -448.0
+      - - 16.8
+        - -416.0
+      - - 50.6
+        - -384.0
+      - - 59.8
+        - -352.0
+      - - 48.0
+        - -320.0
+      - - 31.0
+        - -288.0
+      - - 20.8
+        - -256.0
+      - - 14.7
+        - -224.0
+      - - 0.5
+        - -192.0
+      - - -27.2
+        - -160.0
+      - - -57.9
+        - -128.0
+      - - -71.8
+        - -96.0
+      - - -56.9
+        - -64.0
+      - - -20.2
+        - -32.0
+      - - 17.3
+        - 0.0
+      - - 38.0
+        - 32.0
+      - - 40.5
+        - 64.0
+      - - 37.2
+        - 96.0
+      - - 38.8
+        - 128.0
+      - - 42.2
+        - 160.0
+      - - 34.0
+        - 192.0
+      - - 5.7
+        - 224.0
+      - - -34.5
+        - 256.0
+      - - -65.4
+        - 288.0
+      - - -69.6
+        - 320.0
+      - - -47.6
+        - 352.0
+      - - -16.5
+        - 384.0
+      - - 6.0
+        - 416.0
+      - - 15.7
+        - 448.0
+      - - 22.7
+        - 480.0
+      - - 36.7
+        - 512.0
+    width: 26.0
+    bank: 60.0
+    profile: round
+    water:
+      - 9.0
+      - 8.91
+      - 8.81
+      - 8.72
+      - 8.62
+      - 8.53
+      - 8.44
+      - 8.34
+      - 8.25
+      - 8.16
+      - 8.06
+      - 7.97
+      - 7.88
+      - 7.78
+      - 7.69
+      - 7.59
+      - 7.5
+      - 7.41
+      - 7.31
+      - 7.22
+      - 7.12
+      - 7.03
+      - 6.94
+      - 6.84
+      - 6.75
+      - 6.66
+      - 6.56
+      - 6.47
+      - 6.38
+      - 6.28
+      - 6.19
+      - 6.09
+      - 6.0
+heights:
+  - op: clamp
+    min: 22.0
+    max: 22.0
+  - op: noise
+    type: smooth
+    scale: 250.0
+    height: 32.0
+  - op: noise
+    type: ridged
+    scale: 90.0
+    height: 8.0
+    mask:
+      slope:
+        min: 10.0
+        fade: 8.0
+  - op: stamp
+    at:
+      - -190.0
+      - 40.0
+    radius: 130.0
+    height: 55.0
+  - op: stamp
+    at:
+      - 230.0
+      - -150.0
+    radius: 160.0
+    height: 70.0
+  - op: stamp
+    at:
+      - -240.0
+      - -330.0
+    radius: 140.0
+    height: 60.0
+  - op: pad
+    at:
+      - 110.0
+      - 130.0
+    size:
+      - 60.0
+      - 44.0
+    yaw: 20.0
+    level: 11.0
+    falloff: 30.0
+  - op: path
+    path: river
+    mode: cut
+    depth: 3.0
+  - op: smooth
+    radius: 6.0
+    mask:
+      path:
+        path: river
+        max: 20.0
+        fade: 10.0
+  - op: relax
+    max_slope: 40.0
+    passes: 4
+layers:
+  - name: grass
+    material:
+      color:
+        - 0.1
+        - 0.24
+        - 0.06
+        - 1.0
+      roughness: 0.9
+    rule:
+      slope:
+        max: 31.0
+        fade: 6.0
+      height:
+        max: 55.0
+        fade: 10.0
+      path:
+        path: river
+        min: 8.0
+        fade: 10.0
+    surface: grass
+  - name: dry-grass
+    material:
+      color:
+        - 0.33
+        - 0.27
+        - 0.07
+        - 1.0
+      roughness: 0.92
+    rule:
+      noise:
+        scale: 70.0
+        threshold: 0.15
+        fade: 0.2
+      slope:
+        max: 31.0
+        fade: 6.0
+      height:
+        max: 55.0
+        fade: 10.0
+      path:
+        path: river
+        min: 8.0
+        fade: 10.0
+    surface: grass
+  - name: meadow
+    material:
+      color:
+        - 0.55
+        - 0.6
+        - 0.62
+        - 1.0
+      roughness: 0.88
+    rule:
+      height:
+        min: 55.0
+        fade: 10.0
+      slope:
+        max: 31.0
+        fade: 6.0
+    surface: grass
+  - name: rock
+    material:
+      color:
+        - 0.2
+        - 0.16
+        - 0.13
+        - 1.0
+      roughness: 0.8
+    rule:
+      slope:
+        min: 31.0
+        fade: 6.0
+    surface: rock
+  - name: sand
+    material:
+      color:
+        - 0.5
+        - 0.34
+        - 0.14
+        - 1.0
+      roughness: 0.95
+    rule:
+      path:
+        path: river
+        max: 8.0
+        fade: 10.0
+      slope:
+        max: 31.0
+        fade: 6.0
+    surface: sand
+far:
+  width: 1000.0
+  spacing: 8.0

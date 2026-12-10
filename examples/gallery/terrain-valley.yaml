@@ -1,0 +1,59 @@
+# A 1 km river valley from `terrain/valley.terrain.yaml`: noise and stamped hills, five blended layers
+# (grass, dry grass, meadow, rock, sand), a meandering river cut with water, and the far ring beyond the
+# walkable square, under a daytime sky and a low shadowed sun. ludion docs terrain.
+format: 1
+seed: 1
+name: terrain-valley - a kilometre of river valley with its far ring
+physics:
+  space: free
+  surfaces:
+    - grass
+    - rock
+    - sand
+entities:
+  - name: camera
+    components:
+      Transform:
+        translation:
+          - 60.0
+          - 150.0
+          - 400.0
+        rotation:
+          - -17.0
+          - 6.0
+          - 0.0
+      Camera:
+        projection:
+          type: perspective
+          fov_y_deg: 55.0
+  - name: environment
+    components:
+      Environment:
+        sky_zenith:
+          - 0.18
+          - 0.36
+          - 0.85
+        sky_horizon:
+          - 0.62
+          - 0.74
+          - 0.95
+        sky_ground:
+          - 0.22
+          - 0.2
+          - 0.17
+        ibl_intensity: 0.35
+  - name: sun
+    components:
+      DirectionalLight:
+        direction:
+          - 0.7
+          - -0.23
+          - -0.25
+        intensity: 1.5
+        shadow_extent: 300.0
+        shadow_far: 1200.0
+  - name: valley
+    components:
+      Transform: {}
+      Terrain:
+        source: terrain/valley.terrain.yaml

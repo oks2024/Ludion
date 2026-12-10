@@ -1,0 +1,39 @@
+# Terrain budget — pinned RTX 3090, 1920x1080, release. PROVISIONAL: measured on that box only; the
+# macOS twin is owed and is measured on the M4, never derived from this file.
+#
+# Regression tripwires, NOT performance goals. Each ceiling below is roughly twice the median
+# measured by `ludion profile --scene … --frames 120` in `--release` on the pinned RTX 3090, so a
+# failure means a real, reproducible slowdown — never machine noise. All values are milliseconds.
+# Re-calibrate deliberately (a re-bless event) if a cost becomes intended and permanent —
+# `ludion explain L4005`.
+#
+# **One budget file, one calibration scene.** This one is `examples/gallery/terrain-valley.yaml`
+# (`Plan/terrain.md` T5): a 1025x1025 terrain at 1 m spacing with five blended layers, a river cut and
+# its 1 km far ring, under a shadowed sun. Checked with:
+#
+#   ludion profile --scene examples/gallery/terrain-valley.yaml --frames 120 --check budgets/pinned-rtx3090-terrain.toml
+#
+# Not budget keys, recorded here:
+# - shadow rise build ~62 ms one-time CPU at load for a 1025² terrain with its 1 km far ring, release,
+#   RTX 3090 box; accepted provisional; cut only if the external game's step-8 run shows a load hitch
+#   (it is inside `load_total_ms`).
+# - bake of a 1025x1025 terrain: median 63.9 ms (min 60.6, max 66.5), release, 8 threads
+#   (`cargo test -p ludion-terrain --release --test bake_timing -- --ignored --nocapture`; its recipe is
+#   the test's own, not this scene's). A load that hits the bake cache does not pay it.
+#
+# Measured 2026-12-10 over four 120-frame runs at 1920x1080, sim.threads 8.
+
+threads = 8
+
+# `gpu_frame_ms` was 0.5181 on all four runs, ceiling 1.05.
+gpu_frame_ms = 1.05      # 0.5181 measured (median of four)
+# One sample a run: the three warm runs (cold discarded) read 540.2 / 545.8 / 577.5, median 545.8.
+load_total_ms = 1100.0   # 545.8 measured (median of three warm)
+
+# `shadow` 0.0532 / 0.0532 / 0.0527 / 0.0532 and `scene` 0.1874 on all four runs.
+[passes]
+shadow = 0.11   # 0.0532 measured (median of four)
+scene = 0.38    # 0.1874 measured (median of four)
+
+# Deliberately absent: `prepass` (this scene schedules none), the passes that are pure functions of the
+# output extent, `extract_ms` (~0.013 ms) and `[systems]` (the CLI links no game systems).
