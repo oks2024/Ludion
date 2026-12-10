@@ -5,6 +5,7 @@
 > (`ui_pick` over one shared hit scene, `UiPointerState`, `ui_pointer_step`, `L1627`; P1–P6); **3b
 > mechanized** (facade, docs topic `ui-pointer`, example `ui_pointer`).
 > **Chunk 4a mechanized** (drag and drop core: D1–D3, `L1628`/`L1629`).
+> **Chunk 4b mechanized** (docs topic `ui-pointer` drag and drop section, example `ui_drag_drop`).
 > **Decision P11 is provisional — the owner has not confirmed it.**
 >
 > Owed: a gallery scene for ui-panels and its Windows/macOS goldens (a 24-card grid and an order menu

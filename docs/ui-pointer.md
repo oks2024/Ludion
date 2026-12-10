@@ -1,10 +1,10 @@
 ---
-description: UI pointer: the mouse over UI panels — topmost hit, hover focus, clicks, and a consumed flag
+description: UI pointer: mouse over panels — topmost hit, hover, clicks, drag and drop, consumed flag
 ---
 
 # UI pointer
 
-**Scope:** the mouse over a menu: which element is under the pointer (topmost by draw order), hover and click moving focus, a click returning an activation, and a flag that tells the game's world pick to skip a pointer UI took. The panels and their focus are `ludion docs ui-focus` and `ludion docs ui-layout`; hit-testing one element is `ludion docs ui-groups`; the canvas and `order` are `ludion docs screen-ui`.
+**Scope:** the mouse over a menu: which element is under the pointer (topmost by draw order), hover and click moving focus, a click returning an activation, drag and drop onto UI or the world, and a flag that tells the game's world pick to skip a pointer UI took. The panels and their focus are `ludion docs ui-focus` and `ludion docs ui-layout`; hit-testing one element is `ludion docs ui-groups`; the canvas and `order` are `ludion docs screen-ui`.
 
 ## The loop
 
@@ -45,6 +45,11 @@ For a read-only question, `math::ui_pick(world, viewport, cursor, now)` returns 
 | `line` | none | the hovered `UiList` line |
 | `press` | none | the topmost element when the button went down, while it is held |
 | `consumed` | `false` | UI took the pointer this tick: the world pick skips it |
+| `drag_source` | none | the `UiDraggable` item pressed, while the button is held |
+| `drag_from` | none | the render pixel it was pressed at, while held; none with a `drag_source` is a cancelled press |
+| `dragging` | `false` | the press has moved past the threshold |
+| `drop_hover` | none | the accepting `UiDropTarget` under the pointer while dragging |
+| `drag_ghost` | none | the ghost being shown |
 
 `UiPointer` is one tick's mouse: `position` (render-target pixels), `viewport` (the extent it is measured in), and the left button's `pressed`/`held`/`released`. `UiPointer::from_input(input, extent)` fills it; a struct literal works too.
 
@@ -56,20 +61,59 @@ For a read-only question, `math::ui_pick(world, viewport, cursor, now)` returns 
 - **Hover focuses on change.** With `UiFocus` on the cursor, focus moves when the hovered item changes and on a press; a mouse resting on one card never takes focus back from the pad. The pointer never writes `UiLayout.scroll` (the item is already on screen).
 - **Lists.** Hovering an enabled line of the focused `UiList` makes it the list's `selected`; this needs the list focused, so it needs `UiFocus`. A disabled line is never selected.
 - **Activation on release** over the item the button went down on returns `UiActivation { item, index }`; dragging off before the release cancels. For a `UiList`, `index` is the line under the release: a release on another line of the same list activates that line, a release on a disabled line or the title activates nothing. Any other item has `index: None`.
-- **Drag capture.** `consumed` is true while hovering UI, while a press that started on UI is held, and on its release tick: a press on a card dragged onto the ground and released there never reaches the world pick. A press that started on empty screen is not captured; dragged onto UI it is consumed by the hover only.
+- **Drag capture.** `consumed` is true while hovering UI, while a press that started on UI is held, and on its release tick: a press on a card dragged onto the ground and released there never reaches the world pick. A press that started on empty screen is not captured; dragged onto UI it is consumed by the hover only. A drag of a `UiDraggable` is also consumed through its release and reports that release as `drop`: the world sees it through `drop`, not the click pick.
 - **Writes only on change.** `UiPointerState`, focus and a list's `selected` are written only when they change, so a still mouse leaves the hash untouched. A non-finite position hits nothing.
 - **Sim or presentation.** A cursor routes only over UI of its own kind: a sim cursor the sim elements, a presentation cursor the presentation ones, so hashed state never names a presentation entity. A presentation overlay drawn over a sim card does not block a sim cursor. Step a sim cursor from a sim system and a presentation cursor from a `presentation_system`: from a sim system a presentation cursor reports `L1627` once and writes nothing. A sim cursor places world-anchored UI with the sim camera only; without one those elements are skipped, `L1627`.
 - **Determinism.** The state is hashed sim state driven by recorded input. It depends on the render extent, as mouse positions already do: a recording carries both, so a replay at its recorded extent repeats exactly.
+
+## Drag and drop
+
+```rust
+let r = ui_pointer_step(world, cursor, pointer, ctx.time);
+if let Some(drag) = &r.drag { /* held: preview `drag.payload` */ }
+if let Some(drop) = r.drop {
+    if let Some(cell) = drop.target { /* `drop.payload` goes into `cell` */ }
+    else if !drop.over_ui { /* dropped on the world: pick from `drop.position` */ }
+}
+```
+
+`target: None` with `over_ui: false` is a drop on the world, which the game picks from `drop.position` (render pixels): `math::camera_ray`, then `math::ray_ground_plane` for the ground or `math::ray_tilemap_cell` for a tile (`ludion docs tilemaps`, "Picking a cell"). `target: None` with `over_ui: true` is UI that refuses the payload.
+
+`UiDraggable`, on a `UiFocusable` item:
+
+| field | default | meaning |
+| --- | --- | --- |
+| `payload` | required | what is dragged; empty is `L1628` |
+| `threshold` | `8.0` | pointer travel that starts the drag, canvas units; not finite or not above 0 is `L1628` |
+| `ghost` | none | a `UiGroup` shown under the pointer; not a top-level group is `L1629`, never shown |
+
+Without `UiFocusable` the component is ignored (`L1629`).
+
+`UiDropTarget`, on any UI element:
+
+| field | default | meaning |
+| --- | --- | --- |
+| `accepts` | required | payloads taken; an empty list or an empty string in it is `L1628` |
+
+- **Click or drag.** The press becomes a drag on a held tick at least `threshold` canvas units (1080 tall) from where it went down, and stays one. A drag never activates; a release below the threshold is a click.
+- **Results.** `r.drag` (`source`, `payload`, `ghost_offset` in render pixels from the press) is set every held tick of the drag; the release tick sets `r.drop` (`source`, `payload`, `target`, `over_ui`, `position`) instead.
+- **Target.** The first `UiDropTarget` accepting the payload (exact string), from the hovered element up its `group` chain, so a target on a panel takes drops on its children. `UiPointerState.drop_hover` names it during the drag: restyle from it.
+- **Ghost.** A top-level `UiGroup`, authored `visible: false`: while dragging it is shown with its box centred on the pointer (the step writes its `anchor`, `offset` and `visible`), hidden after, and never hovered. Several draggables may share one.
+- **Cancel.** A source that dies or loses `UiDraggable` mid-press yields no drop and no activation.
+- **Hash.** The drag fields are written only for a press on a draggable, so a session without one hashes as if drag and drop did not exist.
+
+`crates/ludion/examples/ui_drag_drop.rs` is the copyable whole: verb tiles dragged onto a timeline strip or the ground (`cargo run -p ludion --example ui_drag_drop`).
 
 ## Gotchas
 
 - A visible alpha-0 full-screen overlay (a fade, a damage flash) swallows every world click; hide it with `visible: false`.
 - **Order the systems.** A world pick registered before the UI system reads last tick's `consumed`, and a click on a card selects the ground on its first tick.
 - **Mouse and pad together:** call `ui_focus_step` and `ui_pointer_step` on the same cursor each tick; the pad moves focus, and the mouse moves it again only when the pointer reaches another item or presses.
-- Limits: the left button only; no wheel routing (write `UiLayout.scroll` from the wheel yourself); no touch; no opt-out component for a drawn element that should pass clicks.
+- Limits: the left button only; no wheel routing (write `UiLayout.scroll` from the wheel yourself); no touch; no opt-out component for a drawn element that should pass clicks; no pad or keyboard drag; no auto-scroll while dragging.
 
 ## Next
 
 - `ludion docs ui-focus` — the cursor, panels and items the pointer focuses.
 - `ludion docs ui-layout` — the panels: slots, fit, scroll and clip.
 - `ludion docs screen-ui` — the canvas, anchors and `order`.
+- `ludion docs tilemaps` — picking the cell a world drop lands on.

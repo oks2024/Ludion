@@ -71,7 +71,9 @@
 //! - **UI pointer** — the mouse over those panels: build a [`UiPointer`] and call
 //!   [`ui_pointer_step`] once per tick, before the game's world pick, which hovers and focuses the
 //!   topmost item, returns an activation on a click and writes [`UiPointerState`], whose `consumed`
-//!   tells the world pick to skip the pointer (`ludion docs ui-pointer`).
+//!   tells the world pick to skip the pointer (`ludion docs ui-pointer`). Drag and drop: a
+//!   [`UiDraggable`] item dragged onto a [`UiDropTarget`] or the world comes back as a [`UiDrag`]
+//!   while held and a [`UiDrop`] on release.
 //! - **ECS surface** — [`World`] (and its `query`/`get`/`spawn` methods), [`Registry`], [`Schedule`],
 //!   [`SystemCtx`], [`Parent`], and the [`Component`] marker. A [`Transform`] is local under a
 //!   [`Parent`]: [`world_transform`] reads the composed [`WorldPose`] (never stored, never hashed)
@@ -355,9 +357,11 @@ pub use ludion_engine::RenderView;
 pub use ludion_engine::SubtitleView;
 pub use ludion_engine::VoiceId;
 pub use ludion_engine::components::{MAX_OUTER_PROFILE, OuterProfile};
+pub use ludion_engine::components::{UiDraggable, UiDropTarget};
 pub use ludion_engine::ui::UiNav;
 pub use ludion_engine::ui::{
-    UiActivation, UiFocusNav, UiPointer, UiPointerResult, ui_focus_step, ui_pointer_step,
+    UiActivation, UiDrag, UiDrop, UiFocusNav, UiPointer, UiPointerResult, ui_focus_step,
+    ui_pointer_step,
 };
 pub use ludion_engine::{AimKind, RadialEvent, UiRadial, UiRadialItem, UiRadialNav};
 pub use ludion_engine::{BlendDepth, MeshBlend};
