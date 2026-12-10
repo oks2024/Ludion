@@ -71,6 +71,7 @@ pub mod screen_effect;
 pub mod subtitle;
 pub mod target_assist;
 pub mod trail;
+pub mod tween;
 pub mod ui;
 pub mod ui_shape;
 pub mod validators;
@@ -140,11 +141,12 @@ pub use target_assist::{
     register_target_assist_components,
 };
 pub use trail::{TRAIL_MAX_LIFE, TRAIL_MAX_SAMPLES, Trail, register_trail_components};
+pub use tween::{Playhead, Tween, TweenClock, TweenField, TweenTrack};
 pub use ui::{
-    TextOutline, TextShadow, UiAnchorBehind, UiAnchorShow, UiClipShape, UiClock, UiEase, UiFocus,
-    UiFocusDir, UiFocusGroup, UiFocusNav, UiFocusState, UiFocusable, UiGroup, UiLayout,
-    UiLayoutDirection, UiLayoutFit, UiNav, UiPointer, UiPointerState, UiSlice, UiSliceCenter,
-    UiSlot, UiTween, UiTweenField, UiTweenRepeat, UiTweenTrack, UiWorldAnchor,
+    TextOutline, TextShadow, UiAnchorBehind, UiAnchorShow, UiClipShape, UiClock, UiDraggable,
+    UiDropTarget, UiEase, UiFocus, UiFocusDir, UiFocusGroup, UiFocusNav, UiFocusState, UiFocusable,
+    UiGroup, UiLayout, UiLayoutDirection, UiLayoutFit, UiNav, UiPointer, UiPointerState, UiSlice,
+    UiSliceCenter, UiSlot, UiTween, UiTweenField, UiTweenRepeat, UiTweenTrack, UiWorldAnchor,
 };
 pub use ui_shape::{UiDash, UiLineCap, UiLineJoin, UiShape, UiShapeType, UiStroke};
 
@@ -7730,6 +7732,20 @@ pub fn builtin_registry() -> Registry {
     registry
         .register::<ludion_physics::Terrain>("Terrain")
         .expect("unique");
+    // The world motion pair, appended after `Terrain`: tracks `extract` samples and a clock the game writes.
+    registry
+        .register_validated::<Tween>("Tween")
+        .expect("unique");
+    registry
+        .register_validated::<Playhead>("Playhead")
+        .expect("unique");
+    // Pointer drag and drop, appended after `Playhead`: read by `ui_pointer_step`.
+    registry
+        .register_validated::<UiDraggable>("UiDraggable")
+        .expect("unique");
+    registry
+        .register_validated::<UiDropTarget>("UiDropTarget")
+        .expect("unique");
     // Read only by a sim system: physics, path_follow, camera_rig, pose_blend.
     for name in SIM_ONLY_COMPONENTS {
         registry.mark_sim_only(name).expect("registered above");
@@ -8313,12 +8329,16 @@ mod tests {
                 "UiFocusState",
                 "UiPointerState",
                 "Terrain",
+                "Tween",
+                "Playhead",
+                "UiDraggable",
+                "UiDropTarget",
             ]
         );
         assert_eq!(
             registry.len(),
-            107,
-            "appending the terrain grows the registry to 107"
+            111,
+            "appending the drag and drop pair grows the registry to 111"
         );
     }
 
@@ -13265,11 +13285,15 @@ entities:
             (
                 "UiPointerState",
                 vec![
+                    ("/drag_ghost", false, true, true),
+                    ("/drag_source", false, true, true),
+                    ("/drop_hover", false, true, true),
                     ("/hovered", false, true, true),
                     ("/item", false, true, true),
                     ("/press", false, true, true),
                 ],
             ),
+            ("UiDraggable", vec![("/ghost", false, true, true)]),
         ] {
             let info = registry.get(component).expect("registered");
             let fields: Vec<(&str, bool, bool, bool)> = info

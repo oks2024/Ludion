@@ -167,6 +167,7 @@ mod tick_observer;
 mod trace;
 pub mod trail;
 pub mod transition;
+pub mod tween;
 pub mod ui;
 mod viewmodel;
 mod views_sheet;
@@ -217,11 +218,11 @@ pub use components::{
     ParticleEmitter, ParticleFlipbook, ParticleFlipbookMode, Perceiver, PointLight, PostProcess,
     ProbeShape, Projection, ReflectionProbe, Require, Residue, SightPoint, SightTarget, SightZone,
     SkinBone, SpotLight, Sprite, SpriteBlend, Static, Text, TextOutline, TextShadow,
-    TileAppearance, Tilemap, Transform, UiAnchorBehind, UiAnchorShow, UiClipShape, UiClock, UiEase,
-    UiFocus, UiFocusDir, UiFocusGroup, UiFocusState, UiFocusable, UiGroup, UiLayout,
-    UiLayoutDirection, UiLayoutFit, UiList, UiListItem, UiPointerState, UiRect, UiSlot, UiText,
-    UiTween, UiTweenField, UiTweenRepeat, UiTweenTrack, UiWorldAnchor, Viewmodel, ViewmodelLens,
-    Visibility, builtin_registry, crossfade,
+    TileAppearance, Tilemap, Transform, UiAnchorBehind, UiAnchorShow, UiClipShape, UiClock,
+    UiDraggable, UiDropTarget, UiEase, UiFocus, UiFocusDir, UiFocusGroup, UiFocusState,
+    UiFocusable, UiGroup, UiLayout, UiLayoutDirection, UiLayoutFit, UiList, UiListItem,
+    UiPointerState, UiRect, UiSlot, UiText, UiTween, UiTweenField, UiTweenRepeat, UiTweenTrack,
+    UiWorldAnchor, Viewmodel, ViewmodelLens, Visibility, builtin_registry, crossfade,
 };
 pub use components::{AnimGraphState, PoseSnapshot, SnapshotPart};
 pub use components::{
@@ -237,6 +238,7 @@ pub use components::{
     PerceptionState, Sense, SightSampleRecord, StimulusRecord, SweepShape, ZoneSweep,
 };
 pub use components::{IkTarget, IkTargets, fade_ik_target, ik_target_weight, ik_target_weight_at};
+pub use components::{Playhead, Tween, TweenClock, TweenField, TweenTrack};
 pub use components::{UiDash, UiLineCap, UiLineJoin, UiShape, UiShapeType, UiStroke};
 pub use cooked_maps::TextureSource;
 pub use cursor_lock::CursorLock;

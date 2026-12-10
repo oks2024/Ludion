@@ -47,6 +47,8 @@
 //! `Formation` is seeded too: its `layout` is the unit's shape, with no honest default.
 //! `NavGroup` is seeded likewise: its `goal` is where the unit routes, with no honest default.
 //! `Trail` needs its `tip` and `base` sockets: an entity pair with no honest default.
+//! `UiDraggable`'s `payload` and `UiDropTarget`'s `accepts` name what is dragged and what is taken,
+//! with no honest default.
 //!
 //! The same holds for every opt-in engine module (`formation`, `trail`, …): a test pins that a
 //! registry with all of them registered passes, so a new module's component must be seeded here.
@@ -118,6 +120,8 @@ fn probe_seed(name: &str) -> Value {
             "tip": { "index": 0, "generation": 0 },
             "base": { "index": 1, "generation": 0 },
         }),
+        "UiDraggable" => json!({ "payload": "p" }),
+        "UiDropTarget" => json!({ "accepts": ["p"] }),
         _ => json!({}),
     }
 }

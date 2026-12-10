@@ -204,6 +204,18 @@ fn fixtures(name: &str) -> Vec<Value> {
             json!({ "shape": { "box": { "extent": [1.0, 1.0, 1.0] } } }),
             json!({ "shape": { "sphere": { "radius": 2.0 } } }),
         ],
+        "Tween" => vec![
+            json!({}),
+            json!({
+                "clock": { "playhead": entity_ref() },
+                "tracks": [{ "field": "flash", "from": [1.0], "to": [0.0], "start": 5, "repeat": "loop" }],
+            }),
+        ],
+        "UiDraggable" => vec![
+            json!({ "payload": "shoot" }),
+            json!({ "payload": "shoot", "threshold": 12.0, "ghost": entity_ref() }),
+        ],
+        "UiDropTarget" => vec![json!({ "accepts": ["shoot"] })],
         _ => vec![json!({})],
     }
 }

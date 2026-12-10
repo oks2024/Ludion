@@ -410,6 +410,16 @@ impl<'w> HitScene<'w> {
     /// The topmost element under `cursor`, as [`ui_pick`]: over both kinds for `None`, over the
     /// presentation entities for `Some(true)`, over the sim entities for `Some(false)`.
     pub(crate) fn pick(&mut self, kind: Option<bool>, cursor: [f32; 2]) -> Option<EntityId> {
+        self.pick_where(kind, cursor, |_| true)
+    }
+
+    /// [`Self::pick`] over the elements `keep` accepts.
+    pub(crate) fn pick_where(
+        &mut self,
+        kind: Option<bool>,
+        cursor: [f32; 2],
+        keep: impl Fn(EntityId) -> bool,
+    ) -> Option<EntityId> {
         if !cursor.iter().all(|c| c.is_finite()) {
             return None;
         }
@@ -424,7 +434,7 @@ impl<'w> HitScene<'w> {
         };
         let mut best: Option<(i32, EntityId)> = None;
         for id in ids {
-            if !has_ui(world, id) {
+            if !has_ui(world, id) || !keep(id) {
                 continue;
             }
             if let Some(order) = self.hit(id, cursor)

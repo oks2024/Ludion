@@ -1,7 +1,8 @@
 //! UI pointer routing (`Plan/ui-panels.md` P1–P6): `ui_pick` against a brute force over `ui_hit`,
 //! hover and click over a 24-card grid and an order menu, the consumed flag through a drag, the
 //! cursor-kind rule, and identical hash traces on rerun, across thread counts and through a snapshot
-//! restore.
+//! restore. Drag and drop (D1–D3): the threshold, drop targets, the ghost, cancellation, and the same
+//! hash identities mid-drag.
 //!
 //! The `ui_pick` benchmark is ignored; run it with
 //! `cargo test -p ludion-engine --release --test it ui_pointer -- --ignored --nocapture`.
@@ -12,13 +13,13 @@ use ludion_core::time::{SimTime, TickRate};
 use ludion_ecs::{SystemCtx, World};
 use ludion_engine::Engine;
 use ludion_engine::components::{
-    Camera, Transform, UiClipShape, UiFocus, UiFocusGroup, UiFocusState, UiFocusable, UiGroup,
-    UiLayout, UiLayoutDirection, UiList, UiListItem, UiPointerState, UiRadial, UiRect, UiShape,
-    UiText, UiWorldAnchor,
+    Camera, Transform, UiClipShape, UiDraggable, UiDropTarget, UiFocus, UiFocusGroup, UiFocusState,
+    UiFocusable, UiGroup, UiLayout, UiLayoutDirection, UiList, UiListItem, UiPointerState,
+    UiRadial, UiRect, UiShape, UiText, UiWorldAnchor,
 };
 use ludion_engine::diagnostics::Diagnostics;
 use ludion_engine::ui::{
-    UiActivation, UiFocusNav, UiPointer, UiPointerResult, ui_focus_step, ui_hit, ui_layout,
+    UiActivation, UiDrop, UiFocusNav, UiPointer, UiPointerResult, ui_focus_step, ui_hit, ui_layout,
     ui_pick, ui_pointer_step,
 };
 use ludion_protocol::command::EngineRestoreParams;
@@ -879,7 +880,7 @@ fn anchored_scene(
 fn probe_at(engine: &mut Engine, p: [f32; 2]) -> UiPointerResult {
     engine.world_mut().resource_mut::<Probe>().unwrap().pointer = at(p);
     engine.advance_live();
-    engine.world().resource::<Probe>().unwrap().result
+    engine.world().resource::<Probe>().unwrap().result.clone()
 }
 
 #[test]
@@ -1085,4 +1086,515 @@ fn ui_pick_vs_per_element_ui_hit() {
     let brute_time = start.elapsed();
     println!("100 ui_pick: {pick_time:?}; 100 per-element ui_hit loops: {brute_time:?}");
     assert_eq!(picked, brute);
+}
+
+#[test]
+fn drag_components_load_from_a_scene() {
+    let mut engine = Engine::builder().build().expect("boots");
+    engine
+        .load_inline_scene(
+            "format: 1
+entities:
+  - name: palette
+    components:
+      UiGroup: {}
+      UiLayout: {}
+      UiFocusGroup: {}
+  - name: card
+    components:
+      UiText:
+        text: SHOOT
+        group:
+          index: 0
+          generation: 0
+      UiFocusable: {}
+      UiDraggable:
+        payload: shoot
+        threshold: 12.0
+        ghost:
+          index: 3
+          generation: 0
+  - name: cell
+    components:
+      UiRect: {}
+      UiDropTarget:
+        accepts:
+          - shoot
+          - wait
+  - name: ghost
+    components:
+      UiGroup:
+        visible: false
+",
+        )
+        .expect("the scene loads");
+    let world = engine.world_mut();
+    let cards: Vec<EntityId> = world
+        .query_ids::<(&UiDraggable,)>()
+        .map(|(id, _)| id)
+        .collect();
+    let cells: Vec<EntityId> = world
+        .query_ids::<(&UiDropTarget,)>()
+        .map(|(id, _)| id)
+        .collect();
+    let (&[card], &[cell]) = (&cards[..], &cells[..]) else {
+        panic!("one card and one cell: {cards:?} {cells:?}");
+    };
+    let draggable = world.get::<UiDraggable>(card).unwrap().expect("loaded");
+    assert_eq!(draggable.payload, "shoot");
+    assert_eq!(draggable.threshold, 12.0);
+    let ghost = draggable.ghost.expect("the ghost reference resolves");
+    assert!(world.get::<UiGroup>(ghost).unwrap().is_some());
+    assert_eq!(
+        world.get::<UiDropTarget>(cell).unwrap().expect("loaded"),
+        &UiDropTarget {
+            accepts: vec!["shoot".to_string(), "wait".to_string()],
+        }
+    );
+}
+
+const CELL: [f32; 2] = [100.0, 80.0];
+const STRIP_AT: [f32; 2] = [0.0, 600.0];
+const STRIP_SIZE: [f32; 2] = [340.0, 100.0];
+
+/// The two panels plus drag and drop: cards 0 and 1 draggable as `shoot` (card 0 with a ghost), and
+/// a strip of three cells below, the last accepting only `wait`.
+struct Palette {
+    ui: Ui,
+    cells: Vec<EntityId>,
+    cell_faces: Vec<EntityId>,
+    ghost: EntityId,
+}
+
+fn strip_layout() -> UiLayout {
+    UiLayout {
+        direction: UiLayoutDirection::Grid,
+        columns: 3,
+        gap: 10.0,
+        padding: 10.0,
+        ..UiLayout::default()
+    }
+}
+
+/// Cell `k`'s centre in pixels at [`VIEWPORT`].
+fn cell_centre(k: usize) -> [f32; 2] {
+    let s = ui_layout(&strip_layout(), STRIP_SIZE, &[CELL; 3]).slots[k];
+    [
+        STRIP_AT[0] + s[0] + s[2] / 2.0,
+        STRIP_AT[1] + s[1] + s[3] / 2.0,
+    ]
+}
+
+fn build_palette(world: &mut World) -> Palette {
+    let ui = build(world);
+
+    let ghost = world.spawn();
+    world
+        .insert(
+            ghost,
+            UiGroup {
+                size: CARD,
+                visible: false,
+                ..UiGroup::default()
+            },
+        )
+        .unwrap();
+    let ghost_face = world.spawn();
+    world
+        .insert(
+            ghost_face,
+            UiRect {
+                group: Some(ghost),
+                fill_group: true,
+                order: 100,
+                ..UiRect::default()
+            },
+        )
+        .unwrap();
+    for (k, ghost) in [(0, Some(ghost)), (1, None)] {
+        world
+            .insert(
+                ui.cards[k],
+                UiDraggable {
+                    payload: "shoot".to_string(),
+                    threshold: 8.0,
+                    ghost,
+                },
+            )
+            .unwrap();
+    }
+
+    let strip = world.spawn();
+    world
+        .insert(
+            strip,
+            UiGroup {
+                offset: STRIP_AT,
+                size: STRIP_SIZE,
+                ..UiGroup::default()
+            },
+        )
+        .unwrap();
+    world.insert(strip, strip_layout()).unwrap();
+    world
+        .insert(
+            strip,
+            UiFocusGroup {
+                order: 2,
+                last: None,
+            },
+        )
+        .unwrap();
+    let mut cells = Vec::new();
+    let mut cell_faces = Vec::new();
+    for accepts in ["shoot", "shoot", "wait"] {
+        let cell = world.spawn();
+        world
+            .insert(
+                cell,
+                UiGroup {
+                    size: CELL,
+                    group: Some(strip),
+                    ..UiGroup::default()
+                },
+            )
+            .unwrap();
+        world.insert(cell, UiFocusable {}).unwrap();
+        world
+            .insert(
+                cell,
+                UiDropTarget {
+                    accepts: vec![accepts.to_string()],
+                },
+            )
+            .unwrap();
+        let face = world.spawn();
+        world
+            .insert(
+                face,
+                UiRect {
+                    group: Some(cell),
+                    fill_group: true,
+                    ..UiRect::default()
+                },
+            )
+            .unwrap();
+        cells.push(cell);
+        cell_faces.push(face);
+    }
+    Palette {
+        ui,
+        cells,
+        cell_faces,
+        ghost,
+    }
+}
+
+fn palette() -> (Engine, Palette) {
+    let mut engine = Engine::builder().build().expect("boots");
+    engine.load_inline_scene(SCENE).expect("the scene loads");
+    let palette = build_palette(engine.world_mut());
+    (engine, palette)
+}
+
+fn ghost_group(engine: &Engine, palette: &Palette) -> UiGroup {
+    engine
+        .world()
+        .get::<UiGroup>(palette.ghost)
+        .unwrap()
+        .unwrap()
+        .clone()
+}
+
+fn plus(p: [f32; 2], x: f32) -> [f32; 2] {
+    [p[0] + x, p[1]]
+}
+
+/// Presses card `k` and moves to `to`, returning the held result.
+fn drag_to(engine: &mut Engine, palette: &Palette, k: usize, to: [f32; 2]) -> UiPointerResult {
+    let from = card_centre(engine, &palette.ui, k);
+    step(engine, &palette.ui, down(from));
+    step(engine, &palette.ui, held(to))
+}
+
+fn assert_no_drag_state(engine: &Engine, palette: &Palette) {
+    let state = pointer_state(engine, palette.ui.cursor).expect("a state");
+    assert_eq!(
+        (
+            state.drag_source,
+            state.drag_from,
+            state.dragging,
+            state.drop_hover,
+            state.drag_ghost
+        ),
+        (None, None, false, None, None),
+        "{state:?}"
+    );
+}
+
+#[test]
+fn a_draggable_clicked_below_the_threshold_activates() {
+    let (mut engine, palette) = palette();
+    let from = card_centre(&engine, &palette.ui, 0);
+    step(&mut engine, &palette.ui, down(from));
+    let moved = step(&mut engine, &palette.ui, held(plus(from, 7.0)));
+    assert_eq!((moved.drag, moved.drop), (None, None));
+    assert!(!ghost_group(&engine, &palette).visible);
+    let released = step(&mut engine, &palette.ui, up(plus(from, 7.0)));
+    assert_eq!(
+        released.activation,
+        Some(UiActivation {
+            item: palette.ui.cards[0],
+            index: None
+        })
+    );
+    assert_eq!((released.drag, released.drop), (None, None));
+    assert_no_drag_state(&engine, &palette);
+}
+
+#[test]
+fn past_the_threshold_every_held_tick_drags_and_the_release_never_activates() {
+    let (mut engine, palette) = palette();
+    let from = card_centre(&engine, &palette.ui, 0);
+    step(&mut engine, &palette.ui, down(from));
+    for (travel, offset) in [(8.0, 8.0), (20.0, 20.0), (0.0, 0.0)] {
+        let result = step(&mut engine, &palette.ui, held(plus(from, travel)));
+        let drag = result.drag.expect("latched past the threshold");
+        assert_eq!(drag.source, palette.ui.cards[0]);
+        assert_eq!(drag.payload, "shoot");
+        assert_eq!(drag.ghost_offset, [offset, 0.0]);
+        assert!(result.consumed);
+        assert_eq!(result.drop, None);
+    }
+    let released = step(&mut engine, &palette.ui, up(from));
+    assert_eq!(released.activation, None);
+    assert_eq!(released.drag, None);
+    let drop = released.drop.expect("a drop");
+    assert_eq!((drop.target, drop.over_ui), (None, true));
+    assert_no_drag_state(&engine, &palette);
+}
+
+#[test]
+fn the_threshold_is_in_canvas_units() {
+    let (mut engine, palette) = palette();
+    let from = card_centre(&engine, &palette.ui, 0).map(|c| c * 2.0);
+    let big = |pointer: UiPointer| UiPointer {
+        viewport: (3840, 2160),
+        ..pointer
+    };
+    step(&mut engine, &palette.ui, big(down(from)));
+    let short = step(&mut engine, &palette.ui, big(held(plus(from, 14.0))));
+    assert_eq!(short.drag, None);
+    let far = step(&mut engine, &palette.ui, big(held(plus(from, 16.0))));
+    assert!(far.drag.is_some());
+    let ghost = ghost_group(&engine, &palette);
+    assert_eq!(
+        ghost.offset,
+        [
+            (from[0] + 16.0) / 2.0 - CARD[0] / 2.0,
+            from[1] / 2.0 - CARD[1] / 2.0
+        ]
+    );
+}
+
+#[test]
+fn a_drop_finds_the_accepting_target_or_reports_what_it_landed_on() {
+    let (mut engine, palette) = palette();
+    for (to, target, over_ui) in [
+        (cell_centre(0), Some(palette.cells[0]), true),
+        (cell_centre(2), None, true),
+        (EMPTY, None, false),
+    ] {
+        drag_to(&mut engine, &palette, 1, to);
+        let released = step(&mut engine, &palette.ui, up(to));
+        assert!(released.consumed);
+        assert_eq!(released.activation, None);
+        assert_eq!(
+            released.drop,
+            Some(UiDrop {
+                source: palette.ui.cards[1],
+                payload: "shoot".to_string(),
+                target,
+                over_ui,
+                position: to,
+            }),
+            "released at {to:?}"
+        );
+    }
+}
+
+#[test]
+fn drop_hover_follows_the_accepting_target() {
+    let (mut engine, palette) = palette();
+    let hover = |engine: &Engine| {
+        pointer_state(engine, palette.ui.cursor)
+            .expect("a state")
+            .drop_hover
+    };
+    drag_to(&mut engine, &palette, 1, cell_centre(0));
+    assert_eq!(hover(&engine), Some(palette.cells[0]));
+    for (to, target) in [
+        (cell_centre(1), Some(palette.cells[1])),
+        (cell_centre(2), None),
+        (EMPTY, None),
+        (cell_centre(0), Some(palette.cells[0])),
+    ] {
+        step(&mut engine, &palette.ui, held(to));
+        assert_eq!(hover(&engine), target, "at {to:?}");
+    }
+    step(&mut engine, &palette.ui, up(cell_centre(0)));
+    assert_eq!(hover(&engine), None);
+}
+
+#[test]
+fn the_ghost_follows_the_pointer_and_is_never_hovered() {
+    let (mut engine, palette) = palette();
+    let to = cell_centre(0);
+    drag_to(&mut engine, &palette, 0, to);
+    let ghost = ghost_group(&engine, &palette);
+    assert!(ghost.visible);
+    assert_eq!(ghost.offset, [to[0] - CARD[0] / 2.0, to[1] - CARD[1] / 2.0]);
+    assert_ne!(
+        ui_pick(engine.world(), VIEWPORT, to, now()),
+        Some(palette.cell_faces[0]),
+        "the ghost covers the cell"
+    );
+    let over = step(&mut engine, &palette.ui, held(to));
+    assert_eq!(over.hovered, Some(palette.cell_faces[0]));
+    let released = step(&mut engine, &palette.ui, up(to));
+    assert_eq!(released.hovered, Some(palette.cell_faces[0]));
+    assert_eq!(released.drop.and_then(|d| d.target), Some(palette.cells[0]));
+    assert!(!ghost_group(&engine, &palette).visible);
+    assert_no_drag_state(&engine, &palette);
+}
+
+#[test]
+fn despawning_the_source_cancels_the_drag() {
+    let (mut engine, palette) = palette();
+    let to = cell_centre(0);
+    drag_to(&mut engine, &palette, 0, to);
+    assert!(ghost_group(&engine, &palette).visible);
+    engine.world_mut().despawn(palette.ui.cards[0]).unwrap();
+    let after = step(&mut engine, &palette.ui, held(to));
+    assert_eq!((after.drag, after.drop), (None, None));
+    assert!(!ghost_group(&engine, &palette).visible);
+    assert_no_drag_state(&engine, &palette);
+    let released = step(&mut engine, &palette.ui, up(to));
+    assert_eq!((released.drop, released.activation), (None, None));
+}
+
+#[test]
+fn losing_ui_draggable_cancels_the_press() {
+    let (mut engine, palette) = palette();
+    let from = card_centre(&engine, &palette.ui, 0);
+    drag_to(&mut engine, &palette, 0, cell_centre(0));
+    engine
+        .world_mut()
+        .remove::<UiDraggable>(palette.ui.cards[0])
+        .unwrap();
+    let after = step(&mut engine, &palette.ui, held(cell_centre(0)));
+    assert_eq!((after.drag, after.drop), (None, None));
+    assert!(!ghost_group(&engine, &palette).visible);
+    let state = pointer_state(&engine, palette.ui.cursor).expect("a state");
+    assert_eq!(
+        (state.dragging, state.drag_from, state.drop_hover),
+        (false, None, None)
+    );
+    step(&mut engine, &palette.ui, held(from));
+    let released = step(&mut engine, &palette.ui, up(from));
+    assert_eq!((released.drop, released.activation), (None, None));
+    assert_no_drag_state(&engine, &palette);
+}
+
+#[test]
+fn a_session_without_draggables_serializes_only_the_original_keys() {
+    let mut engine = scripted();
+    let mut keys = std::collections::BTreeSet::new();
+    for _ in 0..120 {
+        engine.advance_live();
+        for (_, (state,)) in engine.world_mut().query_ids::<(&UiPointerState,)>() {
+            let value = serde_json::to_value(state).unwrap();
+            keys.extend(value.as_object().expect("a map").keys().cloned());
+        }
+    }
+    let original = ["consumed", "hovered", "item", "line", "press"];
+    assert!(
+        keys.iter().all(|k| original.contains(&k.as_str())),
+        "{keys:?}"
+    );
+    assert!(keys.contains("press"), "the script presses: {keys:?}");
+}
+
+/// Every 40 frames, drags card 0 onto the first cell: pressed at frame 5, released at frame 25.
+fn drag_driver(world: &mut World, ctx: &SystemCtx) {
+    let cursors: Vec<EntityId> = world.query_ids::<(&UiFocus,)>().map(|(id, _)| id).collect();
+    let f = ctx.frame.0 % 40;
+    let (from, to) = ([80.0, 100.0], cell_centre(0));
+    let t = (f.saturating_sub(5) as f32 / 15.0).min(1.0);
+    let pointer = UiPointer {
+        position: [
+            from[0] + (to[0] - from[0]) * t,
+            from[1] + (to[1] - from[1]) * t,
+        ],
+        viewport: VIEWPORT,
+        pressed: f == 5,
+        held: (5..25).contains(&f),
+        released: f == 25,
+    };
+    for cursor in cursors {
+        ui_pointer_step(world, cursor, pointer, ctx.time);
+    }
+}
+
+fn scripted_drag_bare() -> Engine {
+    let mut engine = Engine::builder()
+        .system("drag_driver", drag_driver)
+        .build()
+        .expect("boots");
+    engine.load_inline_scene(SCENE).expect("the scene loads");
+    engine
+}
+
+fn scripted_drag() -> Engine {
+    let mut engine = scripted_drag_bare();
+    build_palette(engine.world_mut());
+    engine
+}
+
+#[test]
+fn drag_rerun_and_thread_count_give_one_hash_trace() {
+    let a = trace(&mut scripted_drag(), 120);
+    assert_eq!(a, trace(&mut scripted_drag(), 120));
+    let one = ludion_core::par::with_threads(1, || trace(&mut scripted_drag(), 120));
+    let eight = ludion_core::par::with_threads(8, || trace(&mut scripted_drag(), 120));
+    assert_eq!(one, eight);
+    assert_eq!(one, a);
+}
+
+#[test]
+fn restore_while_dragging_a_ghost_continues() {
+    let whole = trace(&mut scripted_drag(), 120);
+    let mut first = scripted_drag();
+    let split = 60;
+    assert_eq!(trace(&mut first, split as u64), whole[..split]);
+    let state = first
+        .world_mut()
+        .query_ids::<(&UiPointerState,)>()
+        .map(|(_, (s,))| *s)
+        .next()
+        .expect("a cursor state");
+    assert!(
+        state.dragging && state.drag_ghost.is_some() && state.drop_hover.is_some(),
+        "the snapshot lands mid-drag over a target: {state:?}"
+    );
+    let snapshot = snapshot_of(&mut first);
+    let mut restored = scripted_drag_bare();
+    restored
+        .execute(Command::EngineRestore(EngineRestoreParams { snapshot }))
+        .expect("restores");
+    assert_eq!(
+        trace(&mut restored, (whole.len() - split) as u64),
+        whole[split..],
+        "the restored run matches"
+    );
 }

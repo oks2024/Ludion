@@ -78,6 +78,7 @@ use crate::sequences::bound::rebased_instant;
 use crate::static_scene::{self, Feed, StaticScene};
 use crate::terrain::LoadedTerrain;
 use crate::terrain_draw::TerrainAsset;
+use crate::tween::TweenClocks;
 use crate::ui;
 use crate::voxel_mesh::VoxelStaticGrid;
 
@@ -820,9 +821,15 @@ fn extract_inner(
     let now = world
         .resource::<GameClock>()
         .map_or_else(|| GameTime::from(now), |clock| clock.game_instant(now));
+    let clocks = TweenClocks {
+        real: sim_now.ticks() as f64,
+        game: now.as_q16() as f64 / 65536.0,
+        rate: sim_now.rate(),
+    };
     let ids = EntityList::of(world);
     let mut camera = resolve_camera(world, &ids, viewport, view).map_err(|d| vec![d])?;
     crate::camera_offset::report(world, &ids, degraded);
+    crate::tween::report(world, &ids, degraded);
     let viewmodel_frame = crate::viewmodel::FrameViewmodel::of(world, &ids);
     crate::viewmodel::report(world, &ids, &viewmodel_frame, view.is_some(), degraded);
     let fonts = font_library(world, project_root);
@@ -840,7 +847,8 @@ fn extract_inner(
     let mut poses = WorldAffines::new();
     assets.extract_end(ExtractPhase::Place);
     assets.extract_begin(ExtractPhase::Poses);
-    let (skin_followers, socket_palettes) = place_poses(world, &ids, assets, &mut poses, now);
+    let (skin_followers, socket_palettes) =
+        place_poses(world, &ids, assets, &mut poses, now, clocks);
     assets.extract_end(ExtractPhase::Poses);
     assets.extract_begin(ExtractPhase::Place);
     // The visibility of this frame, before the placement: a kept static bakes its own.
@@ -877,6 +885,7 @@ fn extract_inner(
         &mut atlases,
         &mut poses,
         now,
+        clocks,
         skin_followers,
         statics.held_ids(),
     );
@@ -4295,6 +4304,11 @@ pub(crate) fn place_uncached<'w>(
         &mut atlases,
         &mut poses,
         GameTime::from(now),
+        TweenClocks {
+            real: now.ticks() as f64,
+            game: now.ticks() as f64,
+            rate: now.rate(),
+        },
     )
 }
 
@@ -4397,6 +4411,11 @@ pub(crate) fn asset_refs(world: &World, project_root: AssetRoot<'_>) -> AssetRef
         &mut atlases,
         &mut poses,
         GameTime::from_ticks(0, TickRate::DEFAULT),
+        TweenClocks {
+            real: 0.0,
+            game: 0.0,
+            rate: TickRate::DEFAULT,
+        },
     );
     let mut refs = AssetRefs::default();
     // The main frame's LUT, and every profile's: a view takes the profile's.
@@ -4482,8 +4501,9 @@ pub(crate) fn place<'w>(
     atlases: &mut AtlasCache,
     poses: &mut WorldAffines,
     now: GameTime,
+    clocks: TweenClocks,
 ) -> Placed<'w> {
-    let (skin_followers, _) = place_poses(world, ids, assets, poses, now);
+    let (skin_followers, _) = place_poses(world, ids, assets, poses, now, clocks);
     place_with(
         world,
         ids,
@@ -4493,6 +4513,7 @@ pub(crate) fn place<'w>(
         atlases,
         poses,
         now,
+        clocks,
         skin_followers,
         &[],
     )
@@ -4508,7 +4529,10 @@ pub(crate) fn place_poses<'w>(
     assets: &mut dyn SceneAssets,
     poses: &mut WorldAffines,
     now: GameTime,
+    clocks: TweenClocks,
 ) -> (SkinFollowers<'w>, SocketPalettes) {
+    // First: no lookup has memoized yet, and a clip posing the same part overrides its tween.
+    crate::tween::pose(world, ids, clocks, poses);
     prefab_part_poses(world, ids, assets, now, poses);
     pose_sockets(world, ids, assets, poses, now)
 }
@@ -4626,6 +4650,7 @@ pub(crate) fn place_with<'w>(
     atlases: &mut AtlasCache,
     poses: &mut WorldAffines,
     now: GameTime,
+    clocks: TweenClocks,
     skin_followers: StableMap<EntityId, Vec<(&'w str, Mat4)>>,
     skip: &[EntityId],
 ) -> Placed<'w> {
@@ -4743,13 +4768,14 @@ pub(crate) fn place_with<'w>(
             // `atlas`/`frame` name one region of an atlas document; the packed image and the UV rect
             // it addresses stay unresolved here, exactly as a `texture:` path does — only the
             // region's *size* was needed above, and the two fields are mutually exclusive (`L1151`).
+            let (color, flash) = crate::tween::sprite(world, id, clocks);
             placed.sprites.push(PlacedSprite {
                 id,
                 site: TextureSite::Sprite(index),
                 center,
                 right,
                 up,
-                color: sprite.color,
+                color: color.unwrap_or(sprite.color),
                 texture: sprite.texture.as_deref(),
                 atlas: sprite.atlas.as_deref(),
                 frame,
@@ -4759,7 +4785,7 @@ pub(crate) fn place_with<'w>(
                 flip_y: sprite.flip_y,
                 layer: sprite.layer,
                 additive: matches!(sprite.blend, SpriteBlend::Additive),
-                flash: sprite.flash,
+                flash: flash.unwrap_or(sprite.flash),
                 flash_color: sprite.flash_color,
                 uv_repeat: sprite.uv_repeat,
                 uv_scroll: sprite.uv_scroll,

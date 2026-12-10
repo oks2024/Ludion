@@ -53,14 +53,13 @@ pub use focus::{UiActivation, ui_focus_step};
 pub use hit::{ui_hit, ui_pick};
 pub use layout::{UiLayoutResult, ui_layout};
 pub use ludion_components::ui::{UiFocusNav, UiNav, UiPointer};
-pub use pointer::{UiPointerResult, ui_pointer_step};
+pub use pointer::{UiDrag, UiDrop, UiPointerResult, ui_pointer_step};
 pub use radial::{RadialItemLayout, RadialLayout, radial_hit, radial_layout};
 pub use shape::ui_shape_hit;
 
 use crate::components::{Anchor, TextOutline, TextShadow, UiList, UiRect, UiText};
-use ludion_components::ui::{
-    UiClock, UiSlice, UiSliceCenter, UiTween, UiTweenField, UiTweenRepeat,
-};
+use crate::tween::{lerp_lanes, track_progress};
+use ludion_components::ui::{UiClock, UiSlice, UiSliceCenter, UiTween, UiTweenField};
 use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
 use ludion_core::math::glam::Mat4;
@@ -1047,31 +1046,12 @@ pub fn ui_tween_sample(
         };
         let u = if frame < track.start {
             0.0
-        } else if track.duration <= 0.0 {
-            1.0
         } else {
-            let t =
-                (frame - track.start) as f64 * rate.seconds_per_tick() / f64::from(track.duration);
-            match track.repeat {
-                UiTweenRepeat::Once => t.min(1.0),
-                UiTweenRepeat::Loop => t - t.floor(),
-                UiTweenRepeat::PingPong => {
-                    let m = t - (t * 0.5).floor() * 2.0;
-                    if m <= 1.0 { m } else { 2.0 - m }
-                }
-            }
+            let elapsed = (frame - track.start) as f64;
+            track_progress(elapsed, track.duration, track.repeat, rate)
         };
-        let eased = track.ease.apply(u as f32);
-        let mut lanes = [0.0; 4];
-        for (i, lane) in lanes.iter_mut().enumerate().take(field.arity()) {
-            let from = track.from.get(i).copied().unwrap_or(0.0);
-            let to = track.to.get(i).copied().unwrap_or(0.0);
-            *lane = if eased >= 1.0 {
-                to
-            } else {
-                from + (to - from) * eased
-            };
-        }
+        let eased = track.ease.apply(u);
+        let lanes = lerp_lanes(&track.from, &track.to, eased, field.arity());
         out = Some(lanes);
     }
     out
@@ -1138,7 +1118,7 @@ pub fn anchor_distance_scale(distance: f32, scale: [f32; 4]) -> f32 {
 #[cfg(test)]
 mod motion_tests {
     use super::*;
-    use ludion_components::ui::{UiEase, UiTweenTrack};
+    use ludion_components::ui::{UiEase, UiTweenRepeat, UiTweenTrack};
     use ludion_core::math::glam::Vec3;
 
     const RATE: TickRate = TickRate::DEFAULT;

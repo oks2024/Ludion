@@ -104,7 +104,9 @@
 //!   measurement helper takes (`world.resource::<FontLibrary>().cloned().unwrap_or_default()`).
 //! - **Aim math** — the [`math`] module: [`math::camera_ray`] turns a render-target pixel into a
 //!   world [`Ray`](crate::math::Ray), and [`math::ray_ground_plane`] intersects it with the `y = 0`
-//!   ground for cursor/stick aim. It also re-exports [`ludion_core::math`]'s deterministic transcendentals.
+//!   ground for cursor/stick aim ([`math::ray_plane`] takes any [`Plane`] and depth,
+//!   [`math::ray_tilemap_cell`] the cell under the cursor). It also re-exports
+//!   [`ludion_core::math`]'s deterministic transcendentals.
 //!   (Re-exported as a module — like [`spatial`] — so its `Projection` does not clash with the
 //!   camera component's; write `math::Projection`.)
 //! - **Deterministic parallelism** — the [`par`] module: `par::par_chunks`/`par_map_chunks`/
@@ -342,6 +344,7 @@ pub use ludion_engine::{
     validate_pattern_docs, volley_hits, water_depth_at, world_transform,
 };
 pub use ludion_engine::{AnimEdge, AnimGate, AnimGraph, AnimGraphState, AnimState};
+pub use ludion_engine::{Playhead, Tween, TweenClock, TweenField, TweenTrack};
 pub use ludion_engine::{RootMotion, root_motion_delta};
 
 pub use ludion_engine::AudioOcclusion;
@@ -423,7 +426,7 @@ pub use ludion_spatial::{
 };
 
 pub use ludion_core::codes::code;
-pub use ludion_core::diagnostics::{Diagnostic, DiagnosticCode};
+pub use ludion_core::diagnostics::{Diagnostic, DiagnosticCode, Severity};
 pub use ludion_core::ids::EntityId;
 pub use ludion_core::par;
 pub use ludion_core::rng::{DeterministicRng, WorldSeed};

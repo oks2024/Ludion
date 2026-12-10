@@ -90,7 +90,7 @@ impl DiagnosticCode {
     }
 
     /// The first digit after `L`, which selects the domain range (`0` = core/ecs, `1` = scene/
-    /// assets, `2` = render, `3` = protocol/server, `4` = sim, `5` = audio).
+    /// assets, `2` = render, `3` = protocol/server, `4` = sim, `5` = audio, `9` = game).
     pub const fn domain_digit(&self) -> u8 {
         self.0[1]
     }
@@ -222,15 +222,28 @@ impl Diagnostic {
     /// Creates a diagnostic with a code and message; path, help, and related default to empty, and
     /// the severity comes from the code's row in [`crate::codes::CODES`] (an unregistered code is an
     /// error).
+    ///
+    /// A game code (`L9xxx`) that no builder registered ([`crate::game_codes`]) is kept as given,
+    /// with an `L0041` note in `related`.
     pub fn new(code: DiagnosticCode, message: impl Into<String>) -> Self {
-        Diagnostic {
+        let mut diagnostic = Diagnostic {
             code,
             severity: crate::codes::severity(code),
             message: message.into(),
             path: None,
             help: None,
             related: Vec::new(),
+        };
+        if crate::game_codes::in_range(code) && crate::game_codes::lookup(code).is_none() {
+            diagnostic.related.push(
+                Diagnostic::new(
+                    crate::codes::code::GAME_CODE_UNREGISTERED,
+                    format!("{code} is not a registered game diagnostic code"),
+                )
+                .with_help("register it with EngineBuilder::diagnostic(..)"),
+            );
         }
+        diagnostic
     }
 
     /// Overrides the severity the code table declared, consuming and returning `self` (builder
@@ -410,6 +423,18 @@ pub fn pointer_token(segment: &str) -> String {
 mod tests {
     use super::*;
     use crate::codes::code;
+
+    #[test]
+    fn an_unregistered_game_code_carries_an_l0041_note() {
+        let unregistered = Diagnostic::new(DiagnosticCode::new("L9907"), "boom");
+        assert_eq!(unregistered.message, "boom");
+        assert_eq!(unregistered.severity, Severity::Error);
+        assert_eq!(unregistered.related[0].code, code::GAME_CODE_UNREGISTERED);
+
+        let c = DiagnosticCode::new("L9904");
+        crate::game_codes::register(c, Severity::Warning, "Registered.").unwrap();
+        assert!(Diagnostic::new(c, "fine").related.is_empty());
+    }
 
     #[test]
     fn pointer_token_matches_rfc_6901_examples() {

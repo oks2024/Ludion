@@ -517,7 +517,8 @@ fn scroll_target(
 
 /// `L1625` for a `UiFocusGroup` on an entity without both `UiGroup` and `UiLayout`, and for a
 /// `UiFocusable` whose entity names no `UiFocusGroup` entity in a `UiRect` (not `fill`/`fill_group`),
-/// `UiText`, `UiList` or `UiGroup` `group`.
+/// `UiText`, `UiList` or `UiGroup` `group`. `L1629` for a `UiDraggable` without `UiFocusable`, and
+/// for a `ghost` that is not a top-level `UiGroup`.
 pub(crate) fn scene_ui_focus_diagnostics(scene: &Scene) -> Vec<Diagnostic> {
     let has = |index: usize, component: &str| {
         scene
@@ -569,8 +570,52 @@ pub(crate) fn scene_ui_focus_diagnostics(scene: &Scene) -> Vec<Diagnostic> {
                 );
             }
         }
+        if let Some((_, draggable)) = entity.components.iter().find(|(n, _)| n == "UiDraggable") {
+            if !has(i, "UiFocusable") {
+                out.push(
+                    Diagnostic::new(
+                        code::UI_DRAG_IGNORED,
+                        "this `UiDraggable` has no effect: its entity needs `UiFocusable`"
+                            .to_string(),
+                    )
+                    .with_path(format!("/entities/{i}/components/UiDraggable"))
+                    .with_help(
+                        "add `UiFocusable`, or remove `UiDraggable`; `ludion explain L1629`",
+                    ),
+                );
+            }
+            let top_level = |ghost: usize| {
+                scene.entities.get(ghost).is_some_and(|entity| {
+                    entity.components.iter().any(|(name, value)| {
+                        name == "UiGroup"
+                            && value.get("group").is_none_or(serde_json::Value::is_null)
+                    })
+                })
+            };
+            if ghost_reference(draggable).is_some_and(|ghost| !top_level(ghost)) {
+                out.push(
+                    Diagnostic::new(
+                        code::UI_DRAG_IGNORED,
+                        "this `UiDraggable` ghost is never shown: it must name an entity with a \
+                         `UiGroup` that has no `group`"
+                            .to_string(),
+                    )
+                    .with_path(format!("/entities/{i}/components/UiDraggable/ghost"))
+                    .with_help(
+                        "point `ghost` at a top-level `UiGroup`, or remove it; \
+                         `ludion explain L1629`",
+                    ),
+                );
+            }
+        }
     }
     out
+}
+
+/// The scene index a `UiDraggable`'s `ghost` field names, if it has one.
+fn ghost_reference(draggable: &serde_json::Value) -> Option<usize> {
+    let index = draggable.get("ghost")?.get("index")?.as_u64()?;
+    usize::try_from(index).ok()
 }
 
 #[cfg(test)]
@@ -765,5 +810,76 @@ entities:
 ",
         );
         assert!(scene_ui_focus_diagnostics(&clean).is_empty());
+    }
+
+    #[test]
+    fn scene_check_reports_ignored_drag_components() {
+        let found = scene_ui_focus_diagnostics(&scene(
+            "format: 1
+entities:
+  - components:
+      UiGroup: {}
+      UiLayout: {}
+      UiFocusGroup: {}
+  - components:
+      UiDraggable:
+        payload: shoot
+  - components:
+      UiText:
+        text: SHOOT
+        group:
+          index: 0
+          generation: 0
+      UiFocusable: {}
+      UiDraggable:
+        payload: shoot
+        ghost:
+          index: 1
+          generation: 0
+  - components:
+      UiGroup:
+        group:
+          index: 0
+          generation: 0
+  - components:
+      UiText:
+        text: WAIT
+        group:
+          index: 0
+          generation: 0
+      UiFocusable: {}
+      UiDraggable:
+        payload: wait
+        ghost:
+          index: 3
+          generation: 0
+  - components:
+      UiGroup: {}
+  - components:
+      UiText:
+        text: MOVE
+        group:
+          index: 0
+          generation: 0
+      UiFocusable: {}
+      UiDraggable:
+        payload: move
+        ghost:
+          index: 5
+          generation: 0
+",
+        ));
+        let found: Vec<(&str, Option<&str>)> = found
+            .iter()
+            .map(|d| (d.code.as_str(), d.path.as_deref()))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("L1629", Some("/entities/1/components/UiDraggable")),
+                ("L1629", Some("/entities/2/components/UiDraggable/ghost")),
+                ("L1629", Some("/entities/4/components/UiDraggable/ghost")),
+            ]
+        );
     }
 }

@@ -1,0 +1,324 @@
+//! World motion: [`tween_sample`], the closed form of a [`Tween`], and the draw-time overrides
+//! extract applies from it. Nothing here writes the world, so a tween never reaches the world hash.
+
+use ludion_core::codes::code;
+use ludion_core::diagnostics::Diagnostic;
+use ludion_core::ids::EntityId;
+use ludion_core::time::TickRate;
+use ludion_ecs::World;
+
+use crate::components::{
+    Playhead, Sprite, Transform, Tween, TweenClock, TweenField, TweenTrack, UiTweenRepeat,
+};
+use crate::entity_list::EntityList;
+use crate::hierarchy::{WorldAffines, level_trs};
+
+/// How far through its curve a track is `elapsed_ticks` (`>= 0`) after its `start`: `0..=1`, before
+/// easing. Arithmetic only, no transcendentals.
+pub(crate) fn track_progress(
+    elapsed_ticks: f64,
+    duration: f32,
+    repeat: UiTweenRepeat,
+    rate: TickRate,
+) -> f32 {
+    if duration <= 0.0 {
+        return 1.0;
+    }
+    let t = elapsed_ticks * rate.seconds_per_tick() / f64::from(duration);
+    let u = match repeat {
+        UiTweenRepeat::Once => t.min(1.0),
+        UiTweenRepeat::Loop => t - t.floor(),
+        UiTweenRepeat::PingPong => {
+            let m = t - (t * 0.5).floor() * 2.0;
+            if m <= 1.0 { m } else { 2.0 - m }
+        }
+    };
+    u as f32
+}
+
+/// The first `arity` lanes of `from` toward `to` at `eased`; exactly `to` from `eased >= 1`.
+pub(crate) fn lerp_lanes(from: &[f32], to: &[f32], eased: f32, arity: usize) -> [f32; 4] {
+    let mut lanes = [0.0; 4];
+    for (i, lane) in lanes.iter_mut().enumerate().take(arity) {
+        let from = from.get(i).copied().unwrap_or(0.0);
+        let to = to.get(i).copied().unwrap_or(0.0);
+        *lane = if eased >= 1.0 {
+            to
+        } else {
+            from + (to - from) * eased
+        };
+    }
+    lanes
+}
+
+/// The value of `field` at clock position `at_ticks`, or `None` when no track names the field. The
+/// first [`TweenField::arity`] lanes of the result are meaningful.
+///
+/// Before the field's first `start` the value is that track's `from`. Otherwise the track with the
+/// latest `start <= at_ticks` plays, measured `(at_ticks - start)` ticks in: `once` holds `to` after
+/// its end, `loop` and `ping_pong` keep cycling, `duration: 0` is `to` from `start` on. So an earlier
+/// track holds its end value until the next one starts, and a later `start` cuts off a track that
+/// overlaps it. The result depends on `at_ticks` alone, so playing forward, jumping and rewinding
+/// agree bit for bit.
+///
+/// # Example
+///
+/// ```
+/// use ludion_components::tween::{Tween, TweenField};
+/// use ludion_core::time::TickRate;
+/// use ludion_engine::tween::tween_sample;
+///
+/// let tween: Tween = serde_json::from_value(serde_json::json!({
+///     "tracks": [{ "field": "flash", "from": [0.0], "to": [1.0], "duration": 1.0 }]
+/// })).unwrap();
+/// let rate = TickRate::DEFAULT; // 60 Hz
+/// assert_eq!(tween_sample(&tween, TweenField::Flash, 30.0, rate).unwrap()[0], 0.5);
+/// assert_eq!(tween_sample(&tween, TweenField::Color, 30.0, rate), None);
+/// ```
+pub fn tween_sample(
+    tween: &Tween,
+    field: TweenField,
+    at_ticks: f64,
+    rate: TickRate,
+) -> Option<[f32; 4]> {
+    let mut first: Option<&TweenTrack> = None;
+    let mut active: Option<&TweenTrack> = None;
+    for track in tween.tracks.iter().filter(|track| track.field == field) {
+        if first.is_none_or(|first| track.start < first.start) {
+            first = Some(track);
+        }
+        if track.start as f64 <= at_ticks && active.is_none_or(|a| track.start >= a.start) {
+            active = Some(track);
+        }
+    }
+    let (track, u) = match active {
+        Some(track) => {
+            let elapsed = at_ticks - track.start as f64;
+            (
+                track,
+                track_progress(elapsed, track.duration, track.repeat, rate),
+            )
+        }
+        None => (first?, 0.0),
+    };
+    let eased = track.ease.apply(u);
+    Some(lerp_lanes(&track.from, &track.to, eased, field.arity()))
+}
+
+/// The instants a frame's tweens are sampled at, in ticks.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct TweenClocks {
+    /// The sim tick.
+    pub(crate) real: f64,
+    /// The gameplay instant, fractions included.
+    pub(crate) game: f64,
+    pub(crate) rate: TickRate,
+}
+
+impl TweenClocks {
+    /// The position `tween` is sampled at; `None` when its playhead does not resolve.
+    fn position(&self, world: &World, tween: &Tween) -> Option<f64> {
+        match tween.clock {
+            TweenClock::Real => Some(self.real),
+            TweenClock::Game => Some(self.game),
+            TweenClock::Playhead(id) => playhead_at(world, id),
+        }
+    }
+}
+
+fn playhead_at(world: &World, id: EntityId) -> Option<f64> {
+    let playhead = world.get::<Playhead>(id).ok().flatten()?;
+    Some(playhead.at).filter(|at| at.is_finite())
+}
+
+/// Poses every entity whose [`Tween`] animates its transform, so what hangs below it follows. Runs
+/// before the batch's first lookup, and before the poses that override it.
+pub(crate) fn pose(world: &World, ids: &EntityList, clocks: TweenClocks, poses: &mut WorldAffines) {
+    if world.component_count::<Tween>() == 0 {
+        return;
+    }
+    for (_, id) in ids.with::<Tween>(world) {
+        let Some(tween) = world.get::<Tween>(id).ok().flatten() else {
+            continue;
+        };
+        let Some(at) = clocks.position(world, tween) else {
+            continue;
+        };
+        let sample =
+            |field| tween_sample(tween, field, at, clocks.rate).map(|[x, y, z, _]| [x, y, z]);
+        let translation = sample(TweenField::Translation);
+        let rotation = sample(TweenField::Rotation);
+        let scale = sample(TweenField::Scale);
+        if translation.is_none() && rotation.is_none() && scale.is_none() {
+            continue;
+        }
+        let mut transform = world
+            .get::<Transform>(id)
+            .ok()
+            .flatten()
+            .copied()
+            .unwrap_or_default();
+        transform.translation = translation.unwrap_or(transform.translation);
+        transform.rotation = rotation.unwrap_or(transform.rotation);
+        transform.scale = scale.unwrap_or(transform.scale);
+        poses.set_posed(id, level_trs(&transform));
+    }
+}
+
+/// The `Sprite.color` and `Sprite.flash` that `id`'s [`Tween`] draws in place of the stored ones.
+pub(crate) fn sprite(
+    world: &World,
+    id: EntityId,
+    clocks: TweenClocks,
+) -> (Option<[f32; 4]>, Option<f32>) {
+    let Some(tween) = world.get::<Tween>(id).ok().flatten() else {
+        return (None, None);
+    };
+    let Some(at) = clocks.position(world, tween) else {
+        return (None, None);
+    };
+    (
+        tween_sample(tween, TweenField::Color, at, clocks.rate),
+        tween_sample(tween, TweenField::Flash, at, clocks.rate).map(|v| v[0]),
+    )
+}
+
+/// Latches the tweens extract does not apply: an unresolved playhead (`L2310`), and `color` or
+/// `flash` tracks without a `Sprite` (`L2311`). The key names the entity, so each reports once.
+pub(crate) fn report(world: &World, ids: &EntityList, degraded: &mut Vec<(String, Diagnostic)>) {
+    if world.component_count::<Tween>() == 0 {
+        return;
+    }
+    for (_, id) in ids.with::<Tween>(world) {
+        let Some(tween) = world.get::<Tween>(id).ok().flatten() else {
+            continue;
+        };
+        if let TweenClock::Playhead(playhead) = tween.clock
+            && playhead_at(world, playhead).is_none()
+        {
+            let key = crate::diagnostics::offender_key(world, id);
+            degraded.push((
+                format!("{key}/tween-playhead"),
+                Diagnostic::new(
+                    code::TWEEN_PLAYHEAD_UNRESOLVED,
+                    format!(
+                        "{id}'s `Tween` clock names {playhead}, which has no finite `Playhead`; \
+                         the stored values are drawn"
+                    ),
+                )
+                .with_help(
+                    "point the clock at a live entity with a `Playhead`; `ludion explain L2310`",
+                ),
+            ));
+        }
+        let has = |field| tween.tracks.iter().any(|track| track.field == field);
+        let (color, flash) = (has(TweenField::Color), has(TweenField::Flash));
+        if (color || flash) && world.get::<Sprite>(id).ok().flatten().is_none() {
+            let fields = match (color, flash) {
+                (true, true) => "`color` and `flash`",
+                (true, false) => "`color`",
+                _ => "`flash`",
+            };
+            let key = crate::diagnostics::offender_key(world, id);
+            degraded.push((
+                format!("{key}/tween-field"),
+                Diagnostic::new(
+                    code::TWEEN_FIELD_UNSUPPORTED,
+                    format!(
+                        "{id} carries a `Tween` track on {fields} without a `Sprite`; \
+                         the track is skipped"
+                    ),
+                )
+                .with_help("move the track to an entity with a `Sprite`; `ludion explain L2311`"),
+            ));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn tween(tracks: serde_json::Value) -> Tween {
+        serde_json::from_value(json!({ "tracks": tracks })).expect("a tween")
+    }
+
+    /// `flash` at `at` ticks, 60 Hz.
+    fn flash(tween: &Tween, at: f64) -> Option<f32> {
+        tween_sample(tween, TweenField::Flash, at, TickRate::DEFAULT).map(|v| v[0])
+    }
+
+    #[test]
+    fn one_track_holds_from_before_its_start_and_to_after_its_end() {
+        let tween = tween(json!([
+            { "field": "flash", "from": [2.0], "to": [6.0], "start": 60, "duration": 1.0 }
+        ]));
+        assert_eq!(flash(&tween, -100.0), Some(2.0));
+        assert_eq!(flash(&tween, 59.5), Some(2.0));
+        assert_eq!(flash(&tween, 60.0), Some(2.0));
+        assert_eq!(flash(&tween, 90.0), Some(4.0));
+        assert_eq!(flash(&tween, 120.0), Some(6.0));
+        assert_eq!(flash(&tween, 10_000.0), Some(6.0));
+    }
+
+    #[test]
+    fn a_fractional_position_samples_between_ticks() {
+        let tween = tween(json!([
+            { "field": "flash", "from": [0.0], "to": [1.0], "duration": 1.0 }
+        ]));
+        assert_eq!(flash(&tween, 7.5), Some(0.125));
+    }
+
+    #[test]
+    fn a_track_holds_until_the_next_starts_whatever_the_list_order() {
+        let tween = tween(json!([
+            { "field": "flash", "from": [10.0], "to": [20.0], "start": 120, "duration": 1.0 },
+            { "field": "flash", "from": [0.0], "to": [1.0], "duration": 1.0 },
+        ]));
+        assert_eq!(flash(&tween, -1.0), Some(0.0));
+        assert_eq!(flash(&tween, 90.0), Some(1.0));
+        assert_eq!(flash(&tween, 120.0), Some(10.0));
+        assert_eq!(flash(&tween, 150.0), Some(15.0));
+    }
+
+    #[test]
+    fn a_later_start_cuts_off_an_overlapping_track() {
+        let tween = tween(json!([
+            { "field": "flash", "from": [0.0], "to": [1.0], "duration": 2.0 },
+            { "field": "flash", "from": [5.0], "to": [5.0], "start": 60 },
+        ]));
+        assert_eq!(flash(&tween, 30.0), Some(0.25));
+        assert_eq!(flash(&tween, 60.0), Some(5.0));
+        assert_eq!(flash(&tween, 120.0), Some(5.0));
+    }
+
+    #[test]
+    fn a_loop_cycles_until_the_next_start() {
+        let tween = tween(json!([
+            { "field": "flash", "from": [0.0], "to": [1.0], "duration": 1.0, "repeat": "loop" },
+            { "field": "flash", "from": [9.0], "to": [9.0], "start": 600 },
+        ]));
+        assert_eq!(flash(&tween, 315.0), Some(0.25));
+        assert_eq!(flash(&tween, 600.0), Some(9.0));
+    }
+
+    #[test]
+    fn a_zero_duration_is_to_from_its_start() {
+        let tween = tween(json!([
+            { "field": "flash", "from": [0.0], "to": [1.0], "start": 10, "duration": 0.0 }
+        ]));
+        assert_eq!(flash(&tween, 9.9), Some(0.0));
+        assert_eq!(flash(&tween, 10.0), Some(1.0));
+    }
+
+    #[test]
+    fn a_field_without_a_track_samples_nothing() {
+        let tween = tween(json!([{ "field": "flash", "from": [0.0], "to": [1.0] }]));
+        assert_eq!(
+            tween_sample(&tween, TweenField::Translation, 0.0, TickRate::DEFAULT),
+            None
+        );
+    }
+}

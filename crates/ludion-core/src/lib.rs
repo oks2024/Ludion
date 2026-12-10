@@ -38,6 +38,7 @@ pub mod codes;
 pub mod collections;
 pub mod color;
 pub mod diagnostics;
+pub mod game_codes;
 pub mod ids;
 pub mod letterbox;
 pub mod math;

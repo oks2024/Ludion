@@ -14,6 +14,7 @@
 //! | `L3xxx` | protocol / server|
 //! | `L4xxx` | sim              |
 //! | `L5xxx` | audio            |
+//! | `L9xxx` | game             |
 //!
 //! Only codes actually constructible by code that exists *today* are registered; future crates add
 //! their own rows as they come online. A unit test asserts the table is internally consistent and
@@ -230,6 +231,19 @@ pub mod code {
     /// `L0038` — the engine builder's default scene and the project manifest's `default_scene` name
     /// different files. Raised by the game hosts and by `ludion export`.
     pub const DEFAULT_SCENE_MISMATCH: DiagnosticCode = DiagnosticCode::new("L0038");
+
+    /// `L0039` — the engine builder registered a game diagnostic code outside `L9000`–`L9999`.
+    /// Raised by [`crate::game_codes::register`].
+    pub const GAME_CODE_OUT_OF_RANGE: DiagnosticCode = DiagnosticCode::new("L0039");
+
+    /// `L0040` — a game diagnostic code was registered twice in one builder, or with a row that
+    /// differs from the one this process already holds. Raised by [`crate::game_codes::register`]
+    /// and `ludion-engine`'s builder.
+    pub const GAME_CODE_DUPLICATE: DiagnosticCode = DiagnosticCode::new("L0040");
+
+    /// `L0041` — a diagnostic was raised with an `L9xxx` code that no builder registered. Attached
+    /// as a related item by [`crate::diagnostics::Diagnostic::new`].
+    pub const GAME_CODE_UNREGISTERED: DiagnosticCode = DiagnosticCode::new("L0041");
 
     // --- L1xxx: scene / assets (raised by `ludion-scene`, `ludion-assets`) ---
 
@@ -2107,6 +2121,15 @@ pub mod code {
     pub const UI_WORLD_ANCHOR_INVALID: DiagnosticCode = DiagnosticCode::new("L1611");
     /// `L2300` — a `UiTween` or `UiWorldAnchor` names something its element cannot take; skipped.
     pub const UI_MOTION_UNSUPPORTED: DiagnosticCode = DiagnosticCode::new("L2300");
+    /// `L1640` — a `Tween` track has the wrong `from`/`to` arity, a non-finite value, a negative
+    /// `duration`, or shares its `field` and `start` with another track.
+    pub const TWEEN_INVALID: DiagnosticCode = DiagnosticCode::new("L1640");
+    /// `L1641` — a `Playhead` `at` is not finite.
+    pub const PLAYHEAD_INVALID: DiagnosticCode = DiagnosticCode::new("L1641");
+    /// `L2310` — a `Tween` playhead clock names no usable `Playhead`; the stored values are drawn.
+    pub const TWEEN_PLAYHEAD_UNRESOLVED: DiagnosticCode = DiagnosticCode::new("L2310");
+    /// `L2311` — a `Tween` `color` or `flash` track on an entity without a `Sprite`; skipped.
+    pub const TWEEN_FIELD_UNSUPPORTED: DiagnosticCode = DiagnosticCode::new("L2311");
     /// `L1612` — a `UiRect` `uv_rect` or `slice` holds a bad number.
     pub const UI_RECT_SAMPLING_INVALID: DiagnosticCode = DiagnosticCode::new("L1612");
     /// `L1613` — a `UiRect` `uv_rect` or `slice` is ignored.
@@ -2141,6 +2164,10 @@ pub mod code {
     pub const UI_FOCUS_PHASE: DiagnosticCode = DiagnosticCode::new("L1626");
     /// `L1627` — `ui_pointer_step` could not see what it routes from the sim phase: a presentation cursor (nothing routed), or world-anchored UI with no sim `Camera` (those elements skipped).
     pub const UI_POINTER_PHASE: DiagnosticCode = DiagnosticCode::new("L1627");
+    /// `L1628` — a `UiDraggable` has an empty `payload` or a `threshold` that is not finite and above 0, or a `UiDropTarget` has an empty `accepts` or an empty string in it.
+    pub const UI_DRAG_INVALID: DiagnosticCode = DiagnosticCode::new("L1628");
+    /// `L1629` — a `UiDraggable` without `UiFocusable`, or whose `ghost` is not a top-level `UiGroup`; ignored.
+    pub const UI_DRAG_IGNORED: DiagnosticCode = DiagnosticCode::new("L1629");
     /// `L2302` — a UI element's `group` could not be resolved; drawn ungrouped.
     pub const UI_GROUP_UNRESOLVED: DiagnosticCode = DiagnosticCode::new("L2302");
     /// `L2303` — more than two clipping groups in a UI element's chain; the outer ones are dropped.
@@ -3327,6 +3354,7 @@ domain on their first digit:
   L3xxx  protocol / server
   L4xxx  sim
   L5xxx  audio
+  L9xxx  game (registered by the game: EngineBuilder::diagnostic)
 
 The full table lives in one place — `ludion-core`'s `codes.rs` — and `ludion explain L####` is a
 lookup into it. If you reached this message, the code was either mistyped or belongs to a newer
@@ -4025,6 +4053,43 @@ no default scene or a content root with no `ludion.toml` has nothing to compare.
 even when `--scene` is passed.
 
 Fix: make `.default_scene(...)` in `game()` and `default_scene` in `ludion.toml` name the same file.",
+    },
+    CodeEntry {
+        code: code::GAME_CODE_OUT_OF_RANGE,
+        severity: Severity::Error,
+        title: "game diagnostic code outside `L9000`-`L9999`",
+        explanation: "\
+A game registers its own diagnostic codes with `EngineBuilder::diagnostic(code, severity, text)`,
+and they all live in `L9000`-`L9999`. Every other range belongs to the engine, so a game code there
+could collide with an engine code that exists now or in a later version.
+
+Fix: renumber the code into `L9000`-`L9999`.",
+    },
+    CodeEntry {
+        code: code::GAME_CODE_DUPLICATE,
+        severity: Severity::Error,
+        title: "game diagnostic code registered twice",
+        explanation: "\
+One game diagnostic code has one meaning. This is raised when `EngineBuilder::diagnostic` names the
+same code twice on one builder, or names a code that this process already holds with a different
+severity or text. A game's codes live in `L9000`-`L9999` and are shared by the whole process, so two
+rows would make the severity depend on which engine was built last.
+
+Registering the same code again with the same severity and text from another builder is a no-op, so
+building one game several times in a process works.
+
+Fix: give each rule its own code, and call `EngineBuilder::diagnostic` once per code.",
+    },
+    CodeEntry {
+        code: code::GAME_CODE_UNREGISTERED,
+        severity: Severity::Error,
+        title: "game diagnostic code raised but not registered",
+        explanation: "\
+A diagnostic was constructed with a code in `L9000`-`L9999` that no engine builder registered. The
+original diagnostic is kept, at the default error severity, and this note is attached to it: there is
+no registered severity or explanation for the code.
+
+Fix: register it with `EngineBuilder::diagnostic(code, severity, text)` in the game's builder.",
     },
     CodeEntry {
         code: code::PRESENTATION_BOUNDARY,
@@ -10744,6 +10809,51 @@ entity and field, as a degraded warning at render time.
 Fix: move the track to an element that takes it, or remove it.",
     },
     CodeEntry {
+        code: code::TWEEN_INVALID,
+        severity: Severity::Error,
+        title: "a tween track is invalid",
+        explanation: "\
+A `Tween` track (pointer `/entities/{i}/components/Tween/tracks/{n}/{field}`) has a `from` or `to`
+whose length does not match its `field` (`translation`, `rotation` and `scale` take 3 numbers, `color`
+4, `flash` 1), a non-finite number, a negative or non-finite `duration`, or the same `field` and
+`start` as an earlier track, which leaves no rule for which of the two plays. A scene with one is
+refused.
+
+Fix: write the right number of finite values, a `duration` of zero or more seconds, and a different
+`start` for each track on one field.",
+    },
+    CodeEntry {
+        code: code::PLAYHEAD_INVALID,
+        severity: Severity::Error,
+        title: "a playhead position is not finite",
+        explanation: "\
+A `Playhead` `at` (pointer `/entities/{i}/components/Playhead/at`) is NaN or infinite. It is a position
+in ticks, so it must be a finite number. A scene with one is refused.
+
+Fix: write a finite `at`, `0` for the start.",
+    },
+    CodeEntry {
+        code: code::TWEEN_PLAYHEAD_UNRESOLVED,
+        severity: Severity::Warning,
+        title: "a tween playhead resolves to no position",
+        explanation: "\
+A `Tween` `clock: { playhead: ... }` names an entity that is dead, has no `Playhead`, or whose
+`Playhead` `at` is not finite. The whole tween is skipped and the entity draws its stored values.
+Reported once per entity, as a degraded warning at render time.
+
+Fix: point the clock at a live entity with a `Playhead`, and advance it with a finite rate.",
+    },
+    CodeEntry {
+        code: code::TWEEN_FIELD_UNSUPPORTED,
+        severity: Severity::Warning,
+        title: "a tween track does not apply to its entity",
+        explanation: "\
+A `Tween` has a `color` or `flash` track on an entity without a `Sprite`. The track is skipped and the
+entity draws as if it were absent. Reported once per entity, as a degraded warning at render time.
+
+Fix: move the track to an entity with a `Sprite`, or remove it.",
+    },
+    CodeEntry {
         code: code::UI_RECT_SAMPLING_INVALID,
         severity: Severity::Error,
         title: "a UI rect sampling field is invalid",
@@ -10956,6 +11066,33 @@ cases, each raised once:
 
 Fix: put the `Camera` on a sim entity, or make the menu (cursor, panels and elements) presentation
 entities and call `ui_pointer_step` from a presentation system.",
+    },
+    CodeEntry {
+        code: code::UI_DRAG_INVALID,
+        severity: Severity::Error,
+        title: "a UI drag component is invalid",
+        explanation: "\
+A `UiDraggable` has an empty `payload` (pointer `/entities/{i}/components/UiDraggable/payload`) or a
+`threshold` that is not finite or not above 0 (`.../UiDraggable/threshold`), or a `UiDropTarget` has an
+empty `accepts` list (`/entities/{i}/components/UiDropTarget/accepts`) or an empty string in it
+(`.../UiDropTarget/accepts/{j}`). A scene with one is refused.
+
+Fix: give `payload` a non-empty string, `threshold` canvas units above 0, and `accepts` at least one
+non-empty payload string.",
+    },
+    CodeEntry {
+        code: code::UI_DRAG_IGNORED,
+        severity: Severity::Warning,
+        title: "a UI drag component has no effect",
+        explanation: "\
+A `UiDraggable` sits on an entity without `UiFocusable` (pointer
+`/entities/{i}/components/UiDraggable`): a drag starts from a focus item, so none ever starts. Or its
+`ghost` names an entity without `UiGroup`, or one whose `UiGroup` has a `group`
+(`.../UiDraggable/ghost`): the ghost is positioned on the screen canvas, so it must be a top-level
+group.
+
+Fix: add `UiFocusable` to the draggable item, or remove `UiDraggable`; point `ghost` at a `UiGroup`
+without a `group`, or remove it.",
     },
     CodeEntry {
         code: code::UI_GROUP_UNRESOLVED,
@@ -15592,12 +15729,19 @@ pub fn retired(code: &str) -> Option<&'static str> {
 /// Returns `None` for unregistered or malformed codes — the caller (typically `ludion explain`)
 /// turns that into an [`code::UNKNOWN_DIAGNOSTIC_CODE`] diagnostic.
 pub fn explain(code: &str) -> Option<&'static CodeEntry> {
-    CODES.iter().find(|entry| entry.code.as_str() == code)
+    CODES
+        .iter()
+        .find(|entry| entry.code.as_str() == code)
+        .or_else(|| DiagnosticCode::parse(code).and_then(crate::game_codes::lookup))
 }
 
-/// Looks up a [`DiagnosticCode`] in the table.
+/// Looks up a [`DiagnosticCode`] in the table, then among the codes a game registered
+/// ([`crate::game_codes`]).
 pub fn explain_code(code: DiagnosticCode) -> Option<&'static CodeEntry> {
-    CODES.iter().find(|entry| entry.code == code)
+    CODES
+        .iter()
+        .find(|entry| entry.code == code)
+        .or_else(|| crate::game_codes::lookup(code))
 }
 
 /// The severity `code` is registered with — [`Severity::Error`] when it has no row.
@@ -15670,6 +15814,9 @@ mod tests {
         code::GUIDE_STALE,
         code::FULLSCREEN_SETTING_INVALID,
         code::DEFAULT_SCENE_MISMATCH,
+        code::GAME_CODE_OUT_OF_RANGE,
+        code::GAME_CODE_DUPLICATE,
+        code::GAME_CODE_UNREGISTERED,
         // --- L1xxx: scene / assets ---
         code::SCENE_YAML_SYNTAX,
         code::SCENE_YAML_ANCHOR,
@@ -16037,6 +16184,10 @@ mod tests {
         code::UI_TWEEN_INVALID,
         code::UI_WORLD_ANCHOR_INVALID,
         code::UI_MOTION_UNSUPPORTED,
+        code::TWEEN_INVALID,
+        code::PLAYHEAD_INVALID,
+        code::TWEEN_PLAYHEAD_UNRESOLVED,
+        code::TWEEN_FIELD_UNSUPPORTED,
         code::UI_RECT_SAMPLING_INVALID,
         code::UI_RECT_SAMPLING_IGNORED,
         code::UI_SLICE_CLAMPED,
@@ -16054,6 +16205,8 @@ mod tests {
         code::UI_FOCUS_IGNORED,
         code::UI_FOCUS_PHASE,
         code::UI_POINTER_PHASE,
+        code::UI_DRAG_INVALID,
+        code::UI_DRAG_IGNORED,
         code::UI_GROUP_UNRESOLVED,
         code::UI_CLIP_NESTING,
         code::UI_TEXT_OUTLINE_CLAMPED,
@@ -16412,6 +16565,21 @@ mod tests {
     }
 
     #[test]
+    fn no_engine_code_is_in_the_game_range() {
+        for entry in CODES {
+            assert_ne!(
+                entry.code.domain_digit(),
+                b'9',
+                "{} is a game code",
+                entry.code
+            );
+        }
+        for (retired, _) in RETIRED {
+            assert!(!retired.starts_with("L9"), "{retired} is a game code");
+        }
+    }
+
+    #[test]
     fn domain_table_agrees_with_l0001_explanation() {
         // The domain-range table is deliberately triplicated in prose (this module's top doc
         // comment, `DiagnosticCode::domain_digit`'s doc comment in diagnostics.rs, and L0001's
@@ -16419,13 +16587,14 @@ mod tests {
         // architecture doc's "regularity over cleverness" note on avoiding indirection for its own
         // sake. Doc comments aren't introspectable at runtime, so this test pins the one site that
         // is: L0001's explanation text. If you add/rename a domain, update all three sites.
-        const DOMAINS: [&str; 6] = [
+        const DOMAINS: [&str; 7] = [
             "L0xxx  core / ecs",
             "L1xxx  scene / assets",
             "L2xxx  render",
             "L3xxx  protocol / server",
             "L4xxx  sim",
             "L5xxx  audio",
+            "L9xxx  game",
         ];
         let explanation = explain("L0001").expect("L0001 is registered").explanation;
         for line in DOMAINS {
@@ -16549,12 +16718,15 @@ mod tests {
             code::INPUT_BINDINGS_SAVE_FAILED,
             code::RUMBLE_EFFECT_INVALID,
             code::UI_MOTION_UNSUPPORTED,
+            code::TWEEN_PLAYHEAD_UNRESOLVED,
+            code::TWEEN_FIELD_UNSUPPORTED,
             code::UI_RECT_SAMPLING_IGNORED,
             code::UI_SLICE_CLAMPED,
             code::UI_GROUP_IGNORED,
             code::UI_FOCUS_IGNORED,
             code::UI_FOCUS_PHASE,
             code::UI_POINTER_PHASE,
+            code::UI_DRAG_IGNORED,
             code::UI_GROUP_UNRESOLVED,
             code::UI_CLIP_NESTING,
             code::UI_TEXT_OUTLINE_CLAMPED,

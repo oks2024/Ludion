@@ -1,0 +1,50 @@
+# Plan: World tweens — closed-form motion on a game-written playhead (an external game's request 0001)
+
+> Status: **core mechanized (2026-12-10)** — the `Tween` and `Playhead` components, `tween_sample` in
+> `ludion::math`, the extract wiring, `L1640`/`L1641`/`L2310`/`L2311`; only the component schema
+> snapshot moved (no protocol hash, golden, replay or budget).
+
+An external game's request 0001 asks for motion over world entities that the game can run at its own
+tempo, jump and rewind. `Tween` is the world twin of `UiTween` (`Plan/ui-hud.md`). This plan is the
+design of record.
+
+## Decisions
+
+1. **Extract-only, closed-form.** `Tween` replaces `Transform.translation`/`rotation`/`scale` and
+   `Sprite.color`/`flash` at draw time. Nothing is written to the world, so the stored values and the
+   world hash are those of an untweened world.
+2. **`Playhead` is a component, not a resource.** It sits on an entity, usually a presentation one:
+   a presentation system cannot write resources (`L0028`), and several playheads can run at once.
+3. **Units.** `start` is `u64` ticks (as `UiTween`), `duration` is seconds, `Playhead.at` is `f64`
+   ticks, so `at - start` is exact and sub-tick precision holds at slow tempo.
+   `Playhead::advance(rate, ticks)` adds `rate * ticks`; any rate is legal.
+4. **The clock is per component:** `real | game | { playhead: <entity> }`, default `real`. One
+   entity's path runs on one clock. `real` is the sim tick; `game` is the fractional gameplay
+   instant, smooth under slow motion (`UiTween`'s `game` clock is the whole tick).
+5. **Several tracks on one field.** Ordered by `start`: before the first, its `from`; otherwise the
+   last track with `start <= t` plays, so a finished track holds until the next starts and a later
+   `start` cuts off an overlapping one. Overlap is legal and not validated (the check would need the
+   tick rate); two tracks on one field with the same `start` are `L1640`. The value is a function of
+   `t` alone, so forward play, a jump and a rewind agree bit for bit.
+6. **`UiEase` and `UiTweenRepeat` are reused**, with one sampling arithmetic shared with
+   `ui_tween_sample`.
+7. **Transform tracks pose through `WorldAffines::set_posed`,** the presentation-pose seam: children,
+   and the lights, decals and particles of the batch, follow. They are posed before clip poses, so a
+   clip-posed prefab part wins over its `Tween`.
+8. **An unresolved playhead** (dead entity, no `Playhead`, non-finite `at`) skips the whole `Tween`
+   with the degraded warning `L2310`. A `color`/`flash` track without a `Sprite` is skipped with
+   `L2311`.
+9. **Why not sequences.** A sequence is a `kind: sequence` document of authored beats, and seeking one
+   is a snapshot restore over the wire. A tween is a value of a clock the game owns, cheap to sample
+   at any position every frame. `Plan/sequencer.md` is unchanged.
+
+## Out of scope (triggers recorded)
+
+- The `ludion docs` topic, a gallery scene, a runnable example, and an `Animation` flipbook on a
+  playhead.
+- Editor UI.
+- Under display-paced present the blend pose table holds stored transforms, so a tweened pose updates
+  at tick rate there, as clip poses do.
+- A `Static` entity's kept meshes do not follow a `Tween`.
+- A sim entity may carry a `Tween` (hashed as data, as `UiTween` is); presentation is the intended
+  home.

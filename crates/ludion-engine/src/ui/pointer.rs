@@ -1,10 +1,13 @@
 //! Pointer routing (`Plan/ui-panels.md` P1–P6): [`ui_pointer_step`] finds the topmost UI element
 //! under one cursor's mouse, moves that cursor's focus to its item, turns a press and release over
-//! the same item into an activation, and records in [`UiPointerState`] whether UI took the pointer.
+//! the same item into an activation or a drag of a [`UiDraggable`] into a drop, and records in
+//! [`UiPointerState`] whether UI took the pointer.
 
 use std::collections::BTreeSet;
 
-use ludion_components::ui::{UiFocusState, UiGroup, UiPointer, UiPointerState, UiWorldAnchor};
+use ludion_components::ui::{
+    UiDraggable, UiDropTarget, UiFocusState, UiGroup, UiPointer, UiPointerState, UiWorldAnchor,
+};
 use ludion_core::codes::code;
 use ludion_core::ids::EntityId;
 use ludion_core::time::SimTime;
@@ -13,11 +16,14 @@ use ludion_ecs::{Phase, World, is_presentation};
 use super::focus::{Panel, UiActivation, collect_panels, focus_item};
 use super::group::MAX_GROUP_DEPTH;
 use super::hit::HitScene;
-use crate::components::{UiList, UiRadial, UiRect, UiShape, UiText};
+use crate::components::{Anchor, UiList, UiRadial, UiRect, UiShape, UiText};
 use crate::diagnostics::{is_latched, report};
 
+/// The reference canvas height `UiDraggable.threshold` and `UiGroup.offset` are measured in.
+const CANVAS_HEIGHT: f32 = 1080.0;
+
 /// What [`ui_pointer_step`] returns for one tick.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Debug, PartialEq, Default)]
 pub struct UiPointerResult {
     /// UI took the pointer this tick: the game's world pick skips it.
     pub consumed: bool,
@@ -26,7 +32,40 @@ pub struct UiPointerResult {
     /// The focus item `hovered` belongs to.
     pub item: Option<EntityId>,
     /// A release over the item the button went down on: that item, and for a `UiList` the line.
+    /// Never set by the release that ends a drag.
     pub activation: Option<UiActivation>,
+    /// The drag in progress: every held tick past the threshold, not the release tick.
+    pub drag: Option<UiDrag>,
+    /// The release that ended a drag.
+    pub drop: Option<UiDrop>,
+}
+
+/// A press on a [`UiDraggable`] that has moved past its threshold.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UiDrag {
+    /// The draggable item.
+    pub source: EntityId,
+    /// Its `payload`.
+    pub payload: String,
+    /// Pointer position minus the press position, render pixels: add it to the source's drawn
+    /// position to carry a copy that keeps the grab point.
+    pub ghost_offset: [f32; 2],
+}
+
+/// The end of a drag. `target: None` with `over_ui: false` is a drop on the world, which the game
+/// resolves from `position`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UiDrop {
+    /// The draggable item.
+    pub source: EntityId,
+    /// Its `payload`.
+    pub payload: String,
+    /// The accepting [`UiDropTarget`] under the pointer.
+    pub target: Option<EntityId>,
+    /// The release landed on an element of the cursor's kind.
+    pub over_ui: bool,
+    /// The release position, render pixels.
+    pub position: [f32; 2],
 }
 
 /// Routes `cursor`'s mouse for one tick. A game system calls it once per tick per cursor, before
@@ -40,6 +79,13 @@ pub struct UiPointerResult {
 /// writing scroll; a hovered enabled line of the focused `UiList` becomes its `selected`. A release
 /// over the item the button went down on returns a [`UiActivation`] (a disabled list line returns
 /// none). A press that started on UI keeps the pointer consumed until its release tick inclusive.
+///
+/// A press on an item carrying [`UiDraggable`] becomes a drag once the pointer has travelled
+/// `threshold` canvas units from it: [`UiPointerResult::drag`] is set every held tick, and the
+/// release returns a [`UiDrop`] instead of an activation. Its target is the first
+/// [`UiDropTarget`] accepting the payload, from the hovered element up its `group` chain. A
+/// `ghost` group is centred on the pointer and shown while dragging, hidden after, and never
+/// hovered. A source that dies or loses `UiDraggable` mid-press cancels: no drop, no activation.
 ///
 /// The step writes [`UiPointerState`] on the cursor, only when it changes. A dead cursor returns the
 /// default and writes nothing; a presentation cursor stepped from a sim system reports `L1627` once
@@ -63,10 +109,25 @@ pub fn ui_pointer_step(
     let prev = before.unwrap_or_default();
     let panels = collect_panels(world, now.rate(), presentation);
 
+    // A source without `drag_from` is a cancelled press, remembered until its release.
+    let mut source = prev.drag_source.filter(|&s| world.is_alive(s));
+    let mut dragged = source
+        .filter(|_| prev.drag_from.is_some())
+        .and_then(|s| draggable(world, s));
+    let mut from = prev.drag_from.filter(|_| dragged.is_some());
+    let mut was_dragging = prev.dragging;
+
     let (hovered, line, skipped) =
         match HitScene::new(world, pointer.viewport, now, Some(presentation)) {
             Some(mut scene) => {
-                let hovered = scene.pick(Some(presentation), pointer.position);
+                let hovered = match prev.drag_ghost {
+                    Some(ghost) => {
+                        scene.pick_where(Some(presentation), pointer.position, |element| {
+                            group_chain(world, element).all(|at| at != ghost)
+                        })
+                    }
+                    None => scene.pick(Some(presentation), pointer.position),
+                };
                 let line = hovered.and_then(|h| scene.list_line(h, pointer.position));
                 (hovered, line, scene.skips_anchored())
             }
@@ -81,7 +142,48 @@ pub fn ui_pointer_step(
     let consumed =
         hovered.is_some() || press.is_some() || (pointer.released && pressed_on.is_some());
 
+    if pointer.pressed {
+        dragged = item
+            .filter(|_| pointer.position.iter().all(|c| c.is_finite()))
+            .and_then(|i| draggable(world, i));
+        source = item.filter(|_| dragged.is_some());
+        from = source.map(|_| pointer.position);
+        was_dragging = false;
+    } else if !pointer.held && !pointer.released {
+        (source, from, dragged) = (None, None, None);
+    }
+    let cancelled = source.is_some() && from.is_none();
+    let dragging = match (&dragged, from) {
+        (Some(d), Some(from)) => {
+            was_dragging
+                || (pointer.held && crossed(from, pointer.position, pointer.viewport, d.threshold))
+        }
+        _ => false,
+    };
+    let carried = source.zip(dragged.as_ref()).filter(|_| dragging);
+    let drop = carried
+        .filter(|_| pointer.released)
+        .map(|(source, d)| UiDrop {
+            source,
+            payload: d.payload.clone(),
+            target: accepting_target(world, hovered, &d.payload),
+            over_ui: hovered.is_some(),
+            position: pointer.position,
+        });
+    let carried = carried.filter(|_| pointer.held && !pointer.released);
+    let drop_hover = carried.and_then(|(_, d)| accepting_target(world, hovered, &d.payload));
+    let drag = carried.zip(from).map(|((source, d), from)| UiDrag {
+        source,
+        payload: d.payload.clone(),
+        ghost_offset: [pointer.position[0] - from[0], pointer.position[1] - from[1]],
+    });
+    let drag_ghost = carried
+        .and_then(|(_, d)| d.ghost)
+        .filter(|&g| is_ghost(world, g, presentation));
+
     let activation = if pointer.released
+        && drop.is_none()
+        && !cancelled
         && let Some(item) = item
         && pressed_on.and_then(|p| item_of(world, p, &panels)) == Some(item)
     {
@@ -110,6 +212,14 @@ pub fn ui_pointer_step(
     {
         follow_line(world, cursor, list_id, l);
     }
+    if let Some(old) = prev.drag_ghost
+        && drag_ghost != Some(old)
+    {
+        hide_ghost(world, old);
+    }
+    if let Some(ghost) = drag_ghost {
+        place_ghost(world, ghost, pointer);
+    }
 
     let state = UiPointerState {
         hovered,
@@ -117,6 +227,11 @@ pub fn ui_pointer_step(
         line,
         press,
         consumed,
+        drag_source: source.filter(|_| pointer.held),
+        drag_from: from.filter(|_| pointer.held),
+        dragging: dragging && pointer.held,
+        drop_hover,
+        drag_ghost,
     };
     if before != Some(state) && !(before.is_none() && state == UiPointerState::default()) {
         match world.get_mut::<UiPointerState>(cursor) {
@@ -131,32 +246,101 @@ pub fn ui_pointer_step(
         hovered,
         item,
         activation,
+        drag,
+        drop,
     }
+}
+
+/// `element`, then each group up its `group` chain, stopping at a cycle or [`MAX_GROUP_DEPTH`].
+fn group_chain(world: &World, element: EntityId) -> impl Iterator<Item = EntityId> + '_ {
+    let mut seen = BTreeSet::new();
+    std::iter::successors(Some(element), move |&at| {
+        if at == element {
+            element_group(world, at)
+        } else {
+            world
+                .get::<UiGroup>(at)
+                .ok()
+                .flatten()
+                .and_then(|g| g.group)
+        }
+    })
+    .take_while(move |&at| seen.insert(at) && seen.len() <= MAX_GROUP_DEPTH + 1)
 }
 
 /// The item `element` belongs to: itself, or the first group up its `group` chain that is an item
 /// of a live panel (`Plan/ui-panels.md` P5).
 fn item_of(world: &World, element: EntityId, panels: &[Panel]) -> Option<EntityId> {
-    let is_item = |id: EntityId| panels.iter().any(|panel| panel.items.contains(&id));
-    if is_item(element) {
-        return Some(element);
-    }
-    let mut seen = BTreeSet::from([element]);
-    let mut next = element_group(world, element);
-    while let Some(at) = next {
-        if !seen.insert(at) || seen.len() > MAX_GROUP_DEPTH + 1 {
-            return None;
-        }
-        if is_item(at) {
-            return Some(at);
-        }
-        next = world
-            .get::<UiGroup>(at)
+    group_chain(world, element).find(|id| panels.iter().any(|panel| panel.items.contains(id)))
+}
+
+fn draggable(world: &World, id: EntityId) -> Option<UiDraggable> {
+    world.get::<UiDraggable>(id).ok().flatten().cloned()
+}
+
+/// The first element from `hovered` up its `group` chain whose [`UiDropTarget`] accepts `payload`.
+fn accepting_target(world: &World, hovered: Option<EntityId>, payload: &str) -> Option<EntityId> {
+    group_chain(world, hovered?).find(|&id| {
+        world
+            .get::<UiDropTarget>(id)
             .ok()
             .flatten()
-            .and_then(|g| g.group);
+            .is_some_and(|target| target.accepts.iter().any(|a| a == payload))
+    })
+}
+
+/// The pointer is at least `threshold` canvas units from `from`.
+fn crossed(from: [f32; 2], to: [f32; 2], viewport: (u32, u32), threshold: f32) -> bool {
+    if viewport.1 == 0 {
+        return false;
     }
-    None
+    let scale = CANVAS_HEIGHT / viewport.1 as f32;
+    let (x, y) = ((to[0] - from[0]) * scale, (to[1] - from[1]) * scale);
+    x * x + y * y >= threshold * threshold
+}
+
+/// A top-level `UiGroup` of the cursor's kind.
+fn is_ghost(world: &World, id: EntityId, presentation: bool) -> bool {
+    is_presentation(id) == presentation
+        && world
+            .get::<UiGroup>(id)
+            .ok()
+            .flatten()
+            .is_some_and(|g| g.group.is_none())
+}
+
+/// Shows the ghost with its box centred on the pointer, writing only a change.
+fn place_ghost(world: &mut World, ghost: EntityId, pointer: UiPointer) {
+    if pointer.viewport.1 == 0 || !pointer.position.iter().all(|c| c.is_finite()) {
+        return;
+    }
+    let Some(group) = world.get::<UiGroup>(ghost).ok().flatten() else {
+        return;
+    };
+    let scale = CANVAS_HEIGHT / pointer.viewport.1 as f32;
+    let offset = [
+        pointer.position[0] * scale - group.size[0] / 2.0,
+        pointer.position[1] * scale - group.size[1] / 2.0,
+    ];
+    if group.visible && group.anchor == Anchor::TopLeft && group.offset == offset {
+        return;
+    }
+    if let Ok(Some(group)) = world.get_mut::<UiGroup>(ghost) {
+        group.anchor = Anchor::TopLeft;
+        group.offset = offset;
+        group.visible = true;
+    }
+}
+
+fn hide_ghost(world: &mut World, ghost: EntityId) {
+    let shown = world
+        .get::<UiGroup>(ghost)
+        .ok()
+        .flatten()
+        .is_some_and(|g| g.visible);
+    if shown && let Ok(Some(group)) = world.get_mut::<UiGroup>(ghost) {
+        group.visible = false;
+    }
 }
 
 /// The first `group` an element's UI components name; a canvas-`fill` rect names none.

@@ -4,6 +4,7 @@
 > **Chunk 2 mechanized** (focus: F1–F4, docs `ui-focus`, example `ui_focus`). **Chunk 3a mechanized**
 > (`ui_pick` over one shared hit scene, `UiPointerState`, `ui_pointer_step`, `L1627`; P1–P6); **3b
 > mechanized** (facade, docs topic `ui-pointer`, example `ui_pointer`).
+> **Chunk 4a mechanized** (drag and drop core: D1–D3, `L1628`/`L1629`).
 > **Decision P11 is provisional — the owner has not confirmed it.**
 >
 > Owed: a gallery scene for ui-panels and its Windows/macOS goldens (a 24-card grid and an order menu
@@ -173,6 +174,30 @@ focused `UiList` becomes its `selected` when the hovered line changes and on a p
 (`index` the released-on `UiList` line; a disabled line activates nothing). Works without `UiFocus`.
 *Rejected:* activation on press (no cancel by dragging off), a UI event queue.
 
+**D1 (provisional). Drag sources and drop targets are two appended components.**
+`UiDraggable { payload, threshold: 8.0, ghost }` on a focus item (needs `UiFocusable`, `L1629`),
+`UiDropTarget { accepts }` on any UI element; empty payload/accepts or a bad threshold is `L1628`.
+A drop target matches a payload by exact string; from the element under the cursor up its `group`
+chain, the first target accepting the payload wins. *Rejected:* typed payloads (a string is what
+canonical text and the game's own tables carry); a drop callback or event queue (P6).
+
+**D2 (provisional). A drag is a press on a draggable past a canvas-unit threshold.**
+`UiPointerState` gains `drag_source`, `drag_from`, `dragging`, `drop_hover` and `drag_ghost` (the
+ghost being shown, so it can be hidden after its source is gone), written only for a press on a
+draggable, so a session without one hashes as before. `ui_pointer_step` returns
+`drag: UiDrag { source, payload, ghost_offset }` on every held tick past the threshold and, on the
+release, `drop: UiDrop { source, payload, target, over_ui, position }`; a drag never also
+activates. The source dying or losing `UiDraggable` cancels it silently.
+
+**D3 (provisional). A drop on the world is the game's pick; `consumed` keeps P4's rule.**
+Reconciles "Drag capture" (`ludion docs ui-pointer`): a press on a non-draggable keeps today's
+capture, and a drag is still consumed through its release tick, so a release-reacting world pick
+never treats a drop as a ground click. Only draggables produce drops: `target: None` with
+`over_ui: false` is a drop on the world, which the game resolves from `position` (render pixels)
+with `math::camera_ray` and `ray_tilemap_cell`/`ray_plane`. The optional `ghost` (a top-level
+`UiGroup`) is centred on the cursor and shown while dragging, hidden after, and never picked.
+*Rejected:* a world point in `UiDrop` (the game owns the plane or tilemap it drops on).
+
 ## Amendment to `Plan/ui-widgets.md`
 
 Its Deferred entries "Widget tree / layout engine", "Engine-side focus across several live lists",
@@ -188,6 +213,7 @@ triggers fired, the widget tree stays refused (P11), input routing becomes one c
   docs topic `ui-layout`, an example.
 - **2 — focus.** F1–F4, scripted pad and keyboard tests reaching every item.
 - **3 — pointer.** P1–P6 and an example where a card click does not select the ground.
+- **4 — drag and drop.** D1–D3.
 
 ## Deferred / non-goals
 

@@ -9597,6 +9597,20 @@
       }
     }
   },
+  "Playhead": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "Playhead",
+    "description": "A clock position the game writes, in ticks. A [`Tween`] on `clock: { playhead: ... }` draws the\nvalue at `at`, so `at` may run at any rate, stand still, run backward or jump.\n\n```yaml\ncomponents:\n  Playhead: { at: 0.0 }\n```\n\n```\nuse ludion_components::tween::Playhead;\n\nlet playhead: Playhead = serde_json::from_value(serde_json::json!({})).unwrap();\nassert_eq!(playhead.at, 0.0);\n```",
+    "type": "object",
+    "properties": {
+      "at": {
+        "description": "The position, in ticks; fractions are meaningful (default `0`).",
+        "type": "number",
+        "format": "double",
+        "default": 0.0
+      }
+    }
+  },
   "PointLight": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "PointLight",
@@ -12956,6 +12970,292 @@
       }
     }
   },
+  "Tween": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "Tween",
+    "description": "Animates a world entity's `Transform` and `Sprite` closed-form from a clock position. Nothing is\nwritten back: `extract` samples the tracks when it draws, so the stored components, and the world\nhash, are what they would be without it.\n\nAmong the tracks on one field, the one with the latest `start` not after the clock position plays;\nbefore the first `start` the first track's `from` holds, and after a `once` track ends its `to`\nholds until the next one starts. Two tracks on one field with the same `start`, a wrong arity, a\nnon-finite value or a negative `duration` are `L1640`. A `color` or `flash` track on an entity\nwithout a `Sprite` is skipped with `L2311`.\n\n```yaml\ncomponents:\n  Transform: { translation: [0.0, 1.0, 0.0] }\n  Sprite: { size: [1.0, 1.0] }\n  Tween:\n    clock: game\n    tracks:\n      - { field: translation, from: [0.0, 1.0, 0.0], to: [4.0, 1.0, 0.0], duration: 0.5, ease: out_quad }\n      - { field: flash, from: [1.0], to: [0.0], start: 30, duration: 0.25 }\n```\n\n```\nuse ludion_components::tween::{Tween, TweenClock};\n\nlet tween: Tween = serde_json::from_value(serde_json::json!({\n    \"tracks\": [{ \"field\": \"scale\", \"from\": [1.0, 1.0, 1.0], \"to\": [2.0, 2.0, 2.0] }]\n})).unwrap();\nassert_eq!(tween.clock, TweenClock::Real);\nassert_eq!(tween.tracks.len(), 1);\n```",
+    "type": "object",
+    "properties": {
+      "clock": {
+        "description": "The clock every track is measured on (default `real`).",
+        "$ref": "#/$defs/TweenClock"
+      },
+      "tracks": {
+        "description": "The animated fields (default none).",
+        "type": "array",
+        "items": {
+          "$ref": "#/$defs/TweenTrack"
+        },
+        "default": []
+      }
+    },
+    "$defs": {
+      "TweenClock": {
+        "description": "The clock a [`Tween`] measures its tracks on, in ticks.\n\n```\nuse ludion_components::tween::TweenClock;\nuse ludion_core::ids::EntityId;\n\nlet clock: TweenClock = serde_json::from_value(serde_json::json!({\n    \"playhead\": { \"index\": 4, \"generation\": 0 }\n})).unwrap();\nassert_eq!(clock, TweenClock::Playhead(EntityId::new(4, 0)));\nassert_eq!(TweenClock::default(), TweenClock::Real);\n```",
+        "oneOf": [
+          {
+            "description": "The sim tick: keeps running while a `GameClock` holds the game. The default.",
+            "type": "string",
+            "const": "real"
+          },
+          {
+            "description": "The gameplay instant, fractions of a tick included: stands still while a `GameClock` holds the\ngame and runs smoothly under slow motion.",
+            "type": "string",
+            "const": "game"
+          },
+          {
+            "description": "The `at` of the [`Playhead`] on this entity, which may be the tweened entity itself.",
+            "type": "object",
+            "properties": {
+              "playhead": {
+                "description": "A reference to an entity, possibly the carrier itself, by its generational EntityId.",
+                "type": "object",
+                "properties": {
+                  "index": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "generation": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                },
+                "required": [
+                  "index",
+                  "generation"
+                ],
+                "x-entity-ref": {
+                  "allow_self": true
+                }
+              }
+            },
+            "required": [
+              "playhead"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "TweenTrack": {
+        "description": "One animated field of a [`Tween`].\n\n```\nuse ludion_components::tween::{TweenField, TweenTrack};\n\nlet track: TweenTrack = serde_json::from_value(serde_json::json!({\n    \"field\": \"flash\", \"from\": [1.0], \"to\": [0.0]\n})).unwrap();\nassert_eq!(track.field, TweenField::Flash);\nassert_eq!((track.start, track.duration), (0, 1.0));\n```",
+        "type": "object",
+        "properties": {
+          "field": {
+            "description": "What the track animates.",
+            "$ref": "#/$defs/TweenField"
+          },
+          "from": {
+            "description": "The value at `start`: `field.arity()` numbers.",
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "float"
+            }
+          },
+          "to": {
+            "description": "The value at `start + duration`: `field.arity()` numbers.",
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "float"
+            }
+          },
+          "start": {
+            "description": "The tick the track starts at, on the tween's clock (default `0`).",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "duration": {
+            "description": "Length in seconds, `>= 0` (default `1`). `0` jumps to `to` at `start`.",
+            "type": "number",
+            "format": "float",
+            "minimum": 0.0
+          },
+          "ease": {
+            "description": "The easing curve (default `linear`).",
+            "$ref": "#/$defs/UiEase"
+          },
+          "repeat": {
+            "description": "What happens after `duration` (default `once`).",
+            "$ref": "#/$defs/UiTweenRepeat"
+          }
+        },
+        "required": [
+          "field",
+          "from",
+          "to"
+        ]
+      },
+      "TweenField": {
+        "description": "What a [`TweenTrack`] animates. Each field **replaces** the stored value it names.\n\n```\nuse ludion_components::tween::TweenField;\n\nassert_eq!(TweenField::Translation.arity(), 3);\nassert_eq!(TweenField::Color.arity(), 4);\nassert_eq!(TweenField::Flash.arity(), 1);\n```",
+        "oneOf": [
+          {
+            "description": "`Transform.translation` (3).",
+            "type": "string",
+            "const": "translation"
+          },
+          {
+            "description": "`Transform.rotation`, Euler XYZ degrees (3).",
+            "type": "string",
+            "const": "rotation"
+          },
+          {
+            "description": "`Transform.scale` (3).",
+            "type": "string",
+            "const": "scale"
+          },
+          {
+            "description": "`Sprite.color`, linear RGBA (4).",
+            "type": "string",
+            "const": "color"
+          },
+          {
+            "description": "`Sprite.flash` (1).",
+            "type": "string",
+            "const": "flash"
+          }
+        ]
+      },
+      "UiEase": {
+        "description": "The easing curve of a [`UiTweenTrack`], applied to the linear progress `u` in `[0, 1]`.",
+        "oneOf": [
+          {
+            "description": "`u`.",
+            "type": "string",
+            "const": "linear"
+          },
+          {
+            "description": "Smoothstep, `u * u * (3 - 2u)`: zero slope at both ends.",
+            "type": "string",
+            "const": "smooth"
+          },
+          {
+            "description": "Holds the start value until `u` reaches 1.",
+            "type": "string",
+            "const": "step"
+          },
+          {
+            "description": "`u^2`.",
+            "type": "string",
+            "const": "in_quad"
+          },
+          {
+            "description": "`u * (2 - u)`.",
+            "type": "string",
+            "const": "out_quad"
+          },
+          {
+            "description": "`2u^2` then `1 - 2(1 - u)^2`.",
+            "type": "string",
+            "const": "in_out_quad"
+          },
+          {
+            "description": "`u^3`.",
+            "type": "string",
+            "const": "in_cubic"
+          },
+          {
+            "description": "`1 - (1 - u)^3`.",
+            "type": "string",
+            "const": "out_cubic"
+          },
+          {
+            "description": "`4u^3` then `1 - 4(1 - u)^3`.",
+            "type": "string",
+            "const": "in_out_cubic"
+          },
+          {
+            "description": "Overshoots, then settles: `1 + c3 (u-1)^3 + c1 (u-1)^2` with `c1 = 1.70158`, `c3 = c1 + 1`.",
+            "type": "string",
+            "const": "out_back"
+          }
+        ]
+      },
+      "UiTweenRepeat": {
+        "description": "What a [`UiTweenTrack`] does when it reaches its end.",
+        "oneOf": [
+          {
+            "description": "Plays once, then holds `to`.",
+            "type": "string",
+            "const": "once"
+          },
+          {
+            "description": "Restarts at `from` every `duration`.",
+            "type": "string",
+            "const": "loop"
+          },
+          {
+            "description": "Plays forward, then backward, then forward again.",
+            "type": "string",
+            "const": "ping_pong"
+          }
+        ]
+      }
+    }
+  },
+  "UiDraggable": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "UiDraggable",
+    "description": "Makes a focus item draggable: a press on it that moves past `threshold` is a drag carrying\n`payload`. The item needs `UiFocusable` (`L1629`).\n\n```yaml\ncomponents:\n  UiFocusable: {}\n  UiDraggable: { payload: shoot, threshold: 12.0 }\n```\n\n```\nuse ludion_components::UiDraggable;\n\nlet card: UiDraggable = serde_json::from_value(serde_json::json!({ \"payload\": \"shoot\" })).unwrap();\nassert_eq!(card.threshold, 8.0);\nassert_eq!(card.ghost, None);\n```",
+    "type": "object",
+    "properties": {
+      "payload": {
+        "description": "What is being dragged, matched exactly against a target's `accepts`; not empty.",
+        "type": "string"
+      },
+      "threshold": {
+        "description": "Pointer travel that turns the press into a drag, in canvas units (1080 tall), finite and\n`> 0` (default `8.0`).",
+        "type": "number",
+        "format": "float"
+      },
+      "ghost": {
+        "description": "A top-level `UiGroup` shown centred on the pointer while dragging (default none).",
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "index": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "generation": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "index",
+          "generation"
+        ],
+        "x-entity-ref": {
+          "allow_self": false
+        }
+      }
+    },
+    "required": [
+      "payload"
+    ]
+  },
+  "UiDropTarget": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "UiDropTarget",
+    "description": "Marks a UI element, or a group of them, as accepting drops of the listed payloads.\n\n```yaml\ncomponents:\n  UiDropTarget: { accepts: [shoot, wait] }\n```\n\n```\nuse ludion_components::UiDropTarget;\n\nlet cell: UiDropTarget =\n    serde_json::from_value(serde_json::json!({ \"accepts\": [\"shoot\"] })).unwrap();\nassert_eq!(cell.accepts, [\"shoot\"]);\n```",
+    "type": "object",
+    "properties": {
+      "accepts": {
+        "description": "The payloads accepted, at least one, none empty.",
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      }
+    },
+    "required": [
+      "accepts"
+    ]
+  },
   "UiFocus": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "UiFocus",
@@ -13813,6 +14113,95 @@
       "consumed": {
         "description": "UI took the pointer this tick, so world picking skips it (default `false`).",
         "type": "boolean"
+      },
+      "drag_source": {
+        "description": "The draggable item pressed, while the button is held (default none). Without `drag_from`\nthe press is cancelled: the item lost its `UiDraggable`, and the release does nothing.",
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "index": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "generation": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "index",
+          "generation"
+        ],
+        "x-entity-ref": {
+          "allow_self": false
+        }
+      },
+      "drag_from": {
+        "description": "The render pixel the draggable was pressed at, while the button is held (default none).",
+        "type": [
+          "array",
+          "null"
+        ],
+        "items": {
+          "type": "number",
+          "format": "float"
+        },
+        "minItems": 2,
+        "maxItems": 2
+      },
+      "dragging": {
+        "description": "The press has moved past the draggable's threshold (default `false`).",
+        "type": "boolean"
+      },
+      "drop_hover": {
+        "description": "The accepting drop target under the pointer while dragging (default none).",
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "index": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "generation": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "index",
+          "generation"
+        ],
+        "x-entity-ref": {
+          "allow_self": false
+        }
+      },
+      "drag_ghost": {
+        "description": "The ghost group the engine is showing, to hide when the drag ends (default none).",
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "index": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "generation": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "index",
+          "generation"
+        ],
+        "x-entity-ref": {
+          "allow_self": false
+        }
       }
     }
   },

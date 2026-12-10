@@ -1066,7 +1066,7 @@ pub struct UiFocusState {
 /// let state: UiPointerState = serde_json::from_value(serde_json::json!({})).unwrap();
 /// assert_eq!(state, UiPointerState::default());
 /// ```
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, Default, PartialEq)]
 pub struct UiPointerState {
     /// The topmost element under the pointer (default none).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1086,6 +1086,147 @@ pub struct UiPointerState {
     /// UI took the pointer this tick, so world picking skips it (default `false`).
     #[serde(default, skip_serializing_if = "is_false")]
     pub consumed: bool,
+    /// The draggable item pressed, while the button is held (default none). Without `drag_from`
+    /// the press is cancelled: the item lost its `UiDraggable`, and the release does nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<ludion_ecs::EntityRefSchema>")]
+    pub drag_source: Option<EntityId>,
+    /// The render pixel the draggable was pressed at, while the button is held (default none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drag_from: Option<[f32; 2]>,
+    /// The press has moved past the draggable's threshold (default `false`).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub dragging: bool,
+    /// The accepting drop target under the pointer while dragging (default none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<ludion_ecs::EntityRefSchema>")]
+    pub drop_hover: Option<EntityId>,
+    /// The ghost group the engine is showing, to hide when the drag ends (default none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<ludion_ecs::EntityRefSchema>")]
+    pub drag_ghost: Option<EntityId>,
+}
+
+/// Makes a focus item draggable: a press on it that moves past `threshold` is a drag carrying
+/// `payload`. The item needs `UiFocusable` (`L1629`).
+///
+/// ```yaml
+/// components:
+///   UiFocusable: {}
+///   UiDraggable: { payload: shoot, threshold: 12.0 }
+/// ```
+///
+/// ```
+/// use ludion_components::UiDraggable;
+///
+/// let card: UiDraggable = serde_json::from_value(serde_json::json!({ "payload": "shoot" })).unwrap();
+/// assert_eq!(card.threshold, 8.0);
+/// assert_eq!(card.ghost, None);
+/// ```
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+pub struct UiDraggable {
+    /// What is being dragged, matched exactly against a target's `accepts`; not empty.
+    pub payload: String,
+    /// Pointer travel that turns the press into a drag, in canvas units (1080 tall), finite and
+    /// `> 0` (default `8.0`).
+    #[serde(
+        default = "default_drag_threshold",
+        skip_serializing_if = "is_default_drag_threshold"
+    )]
+    pub threshold: f32,
+    /// A top-level `UiGroup` shown centred on the pointer while dragging (default none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<ludion_ecs::EntityRefSchema>")]
+    pub ghost: Option<EntityId>,
+}
+
+const DRAG_THRESHOLD: f32 = 8.0;
+
+fn default_drag_threshold() -> f32 {
+    DRAG_THRESHOLD
+}
+
+fn is_default_drag_threshold(threshold: &f32) -> bool {
+    *threshold == DRAG_THRESHOLD
+}
+
+impl SemanticValidate for UiDraggable {
+    /// Rejects an empty `payload` and a `threshold` that is not finite and above 0 (`L1628`,
+    /// `/payload`, `/threshold`).
+    fn validate_semantics(value: &Value) -> Vec<Diagnostic> {
+        let mut out = Vec::new();
+        if value.get("payload").and_then(Value::as_str) == Some("") {
+            out.push(drag_invalid(
+                "/payload",
+                "the `UiDraggable` payload must not be empty",
+            ));
+        }
+        let threshold = value
+            .get("threshold")
+            .and_then(Value::as_f64)
+            .map(engine_number);
+        if let Some(threshold) = threshold
+            && !(threshold.is_finite() && threshold > 0.0)
+        {
+            out.push(drag_invalid(
+                "/threshold",
+                "the `UiDraggable` threshold must be finite and above 0",
+            ));
+        }
+        out
+    }
+}
+
+/// Marks a UI element, or a group of them, as accepting drops of the listed payloads.
+///
+/// ```yaml
+/// components:
+///   UiDropTarget: { accepts: [shoot, wait] }
+/// ```
+///
+/// ```
+/// use ludion_components::UiDropTarget;
+///
+/// let cell: UiDropTarget =
+///     serde_json::from_value(serde_json::json!({ "accepts": ["shoot"] })).unwrap();
+/// assert_eq!(cell.accepts, ["shoot"]);
+/// ```
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+pub struct UiDropTarget {
+    /// The payloads accepted, at least one, none empty.
+    pub accepts: Vec<String>,
+}
+
+impl SemanticValidate for UiDropTarget {
+    /// Rejects an empty `accepts` and an empty string in it (`L1628`, `/accepts`, `/accepts/{i}`).
+    fn validate_semantics(value: &Value) -> Vec<Diagnostic> {
+        let Some(accepts) = value.get("accepts").and_then(Value::as_array) else {
+            return Vec::new();
+        };
+        if accepts.is_empty() {
+            return vec![drag_invalid(
+                "/accepts",
+                "the `UiDropTarget` accepts list must not be empty",
+            )];
+        }
+        accepts
+            .iter()
+            .enumerate()
+            .filter(|(_, payload)| payload.as_str() == Some(""))
+            .map(|(i, _)| {
+                drag_invalid(
+                    &format!("/accepts/{i}"),
+                    "a `UiDropTarget` payload must not be empty",
+                )
+            })
+            .collect()
+    }
+}
+
+fn drag_invalid(pointer: &str, what: &str) -> Diagnostic {
+    Diagnostic::new(code::UI_DRAG_INVALID, what.to_string())
+        .with_path(pointer)
+        .with_help("fix the field; `ludion explain L1628`")
 }
 
 /// A focus direction, on screen: `up` is toward the top.
@@ -1364,13 +1505,13 @@ fn is_default_center(value: &UiSliceCenter) -> bool {
     *value == UiSliceCenter::default()
 }
 
-fn is_zero_u64(value: &u64) -> bool {
+pub(crate) fn is_zero_u64(value: &u64) -> bool {
     *value == 0
 }
-fn one_f32() -> f32 {
+pub(crate) fn one_f32() -> f32 {
     1.0
 }
-fn is_one_f32(value: &f32) -> bool {
+pub(crate) fn is_one_f32(value: &f32) -> bool {
     value.to_bits() == 1.0f32.to_bits()
 }
 fn margin_default() -> f32 {
@@ -1385,10 +1526,10 @@ fn is_false(value: &bool) -> bool {
 fn is_zero_vec3(value: &[f32; 3]) -> bool {
     value.iter().all(|c| c.to_bits() == 0)
 }
-fn is_default_ease(value: &UiEase) -> bool {
+pub(crate) fn is_default_ease(value: &UiEase) -> bool {
     *value == UiEase::default()
 }
-fn is_default_repeat(value: &UiTweenRepeat) -> bool {
+pub(crate) fn is_default_repeat(value: &UiTweenRepeat) -> bool {
     *value == UiTweenRepeat::default()
 }
 fn is_default_clock(value: &UiClock) -> bool {
@@ -1971,12 +2112,49 @@ mod tests {
             "item": { "index": 3, "generation": 0 },
             "line": 2,
             "press": { "index": 4, "generation": 0 },
-            "consumed": true
+            "consumed": true,
+            "drag_source": { "index": 3, "generation": 0 },
+            "drag_from": [12.0, 34.0],
+            "dragging": true,
+            "drop_hover": { "index": 7, "generation": 0 },
+            "drag_ghost": { "index": 8, "generation": 0 }
         });
         let parsed: UiPointerState = serde_json::from_value(full.clone()).unwrap();
         assert!(parsed.consumed);
         assert_eq!(parsed.line, Some(2));
+        assert_eq!(parsed.drag_from, Some([12.0, 34.0]));
+        assert!(parsed.dragging);
         assert_eq!(serde_json::to_value(parsed).unwrap(), full);
+    }
+
+    #[test]
+    fn drag_bad_fields_are_l1628() {
+        for (field, bad) in [
+            ("payload", json!("")),
+            ("threshold", json!(0.0)),
+            ("threshold", json!(-1.0)),
+            ("threshold", json!(1e300)),
+        ] {
+            let mut value = json!({ "payload": "shoot" });
+            value[field] = bad;
+            let out = UiDraggable::validate_semantics(&value);
+            assert_eq!(pointers(&out, "L1628"), [format!("/{field}")], "{value}");
+        }
+        let ok = json!({ "payload": "shoot", "threshold": 0.5 });
+        assert!(UiDraggable::validate_semantics(&ok).is_empty());
+
+        let none = UiDropTarget::validate_semantics(&json!({ "accepts": [] }));
+        assert_eq!(pointers(&none, "L1628"), ["/accepts"]);
+        let blank = UiDropTarget::validate_semantics(&json!({ "accepts": ["shoot", ""] }));
+        assert_eq!(pointers(&blank, "L1628"), ["/accepts/1"]);
+        assert!(UiDropTarget::validate_semantics(&json!({ "accepts": ["shoot"] })).is_empty());
+    }
+
+    #[test]
+    fn draggable_skips_its_default_threshold() {
+        let value = json!({ "payload": "shoot" });
+        let parsed: UiDraggable = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(serde_json::to_value(parsed).unwrap(), value);
     }
 
     #[test]
