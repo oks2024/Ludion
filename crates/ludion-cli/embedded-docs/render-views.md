@@ -45,7 +45,7 @@ a view rect like any other.
 The ordinary frame graph through the view's camera, at `size` texels (not scaled by `render_scale`), without
 anti-aliasing. It keeps meshes, voxels, sprites, ground markers, particles, text, decals, blended meshes, lights with
 shadows, the environment, GI and probes. It drops the UI, other views, the viewmodel, silhouettes, debug draw, and the
-screen-space effects SSAO, SSR, depth of field and light shafts, and light scattering. The sun's shadow cascades are
+screen-space effects SSAO, SSR, depth of field, light shafts and the painterly filter, and light scattering. The sun's shadow cascades are
 fitted to the main camera, so a view that looks outside them sees unshadowed ground. A `ScreenEffect` with
 `target: { view: <name> }` filters the view's texture (`ludion docs screen-effects`).
 
@@ -144,7 +144,7 @@ release) prints the summed pass GPU time at 512² and 256².
 - `L2374` (warning): more than 4 enabled views.
 - `L2375` (error): an empty `layers`/`lights` list, an empty or repeated layer name, more than 31 names besides `default`, or a bad `render_layers:` entry.
 - `L2376` (error): a layer name the scene's `render_layers:` does not declare (check-scene only).
-- `L2377` (warning): a `PostProfile` a view names authors `ssao`, `ssr`, `dof`, `shafts` or `fog_density > 0`: a view never runs those and takes its fog from the scene (check-scene only).
+- `L2377` (warning): a `PostProfile` a view names authors `ssao`, `ssr`, `dof`, `shafts`, `paint` or `fog_density > 0`: a view never runs those and takes its fog from the scene (check-scene only).
 - `L2378` (error): a `PostProfile` with an empty name, the name `none`, a repeated name or no `PostProcess` beside it, or a `RenderView.post` naming no profile (extract raises it too, with the nearest name).
 
 `ludion check-scene` reports `L2370`–`L2373`, the list shape of `L2375`, `L2377` and `L2378` statically, with pointers. `ludion explain L2370` gives the fix.
@@ -176,7 +176,7 @@ an unknown or disabled name is `L2379`. `render.view` is unchanged: it flies the
 - A rect whose view is disabled shows nothing, not the clear colour.
 - `unlit` is a derived scene, not a shader variant: it drops the lights, sun, GI, probes and environment lighting and
   lights with a flat ambient of 1, so a surface reads its albedo. The sky still draws unless `background` is a colour.
-- A profile's fog is ignored (the world's medium, `fog: false` to drop it), and `ssao`, `ssr`, `dof` and `shafts` never run
+- A profile's fog is ignored (the world's medium, `fog: false` to drop it), and `ssao`, `ssr`, `dof`, `shafts` and `paint` never run
   in a view. A view with a `post` takes the profile's LUT, not the scene's; `none` takes none.
 - A view whose `lights` or `sun` differ from the main frame's draws without global illumination, so it never rebakes
   the main frame's volume and does not pick up its bounce light. Probes keep the main frame's capture: a lit view near

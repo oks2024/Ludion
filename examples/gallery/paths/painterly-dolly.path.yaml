@@ -1,0 +1,12 @@
+format: 1
+kind: path
+name: painterly-dolly
+interpolation: linear
+closed: false
+points:
+  - - 0.0
+    - 3.2
+    - 6.5
+  - - 4.0
+    - 3.2
+    - 5.5

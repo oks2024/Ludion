@@ -34,11 +34,11 @@ Most of the stack is branches in one `composite` pass, run in one pinned order:
 
 ```text
 chromatic aberration → depth of field → + bloom + halation + anamorphic → the medium (haze, then beams)
-  → exposure × metered correction → tonemap → grade → LUT → vignette → grain → dither
+  → exposure × metered correction → tonemap → grade → LUT → vignette → paint → grain → dither
 ```
 
-With SMAA on, the tail is `… vignette → SMAA → grain → dither`: grain and dither move into the AA's
-last pass. At a render scale other than 1 they run after the resample, at the output size, so a scaled
+With SMAA on, the tail is `… vignette → paint → SMAA → grain → dither`: grain and dither move into the
+AA's last pass, so the painterly filter never smears them. At a render scale other than 1 they run after the resample, at the output size, so a scaled
 frame keeps the dither a smooth gradient needs. See `ludion docs anti-aliasing`.
 
 The split is scene-referred against display-referred. Everything through the medium happens to the
@@ -48,7 +48,7 @@ land after the tonemap. Grain is the emulsion recording that image; the dither i
 because it hides the output quantization.
 
 For bloom, depth of field and the beams the list shows only the *blend*: each is computed by its own
-graph passes, since an effect needing its own sampling footprint or resolution cannot fold into a
+graph passes (as the painterly filter is), since an effect needing its own sampling footprint or resolution cannot fold into a
 per-pixel branch. Ambient occlusion is not imaging at all but a modulation of *lighting* inside the
 scene pass, so it is absent from the order entirely.
 
@@ -233,6 +233,27 @@ anisotropy.
   quality can switch it off (`ludion docs quality`).
   `examples/gallery/mirror-floor.yaml` is the worked scene; `ludion render --debug-view ssr_confidence`
   (or `ssr_footprint`) shows what the trace found.
+
+**The painterly filter** — small detail flattened into stroke-like patches that follow the picture's
+edges, while strong outlines stay. It reads only the current frame (no history, no brush texture), so
+the strokes move with the content and a frame reproduces. It costs the `paint` budget group
+(`[post_groups] paint`).
+
+- **`paint`** — strength, `[0, 1]` (default `0.0` — off, and the gate: no pass is built). `1.0` shows
+  the filtered picture; between, it mixes with the unfiltered one.
+- **`paint_size`** — the filter radius as a fraction of the frame's height, `[0, 0.008]` (default
+  `0.003`: about 3 px, a 6 px stroke at 1080p). Larger gives broader, flatter patches and swallows
+  thinner detail. The radius is never under one pixel, so `0.0` is the finest stroke.
+- **`paint_near`** — metres from the camera over which the stroke fades in, `>= 0` (default `0.0`:
+  even at every distance). What is close stays readable while the distance turns painterly.
+
+A first-person viewmodel is never painted. The fade reads opaque depth, so a transparent layer takes
+the distance of the surface behind it. A `RenderView` and a probe capture ignore `paint` (`L2377`).
+A machine can run the filter at reduced extent, which is the quality axis `paint_scale`
+(`ludion docs quality`), not a scene field.
+
+`examples/gallery/painterly.yaml` is the worked scene; the same frame without the filter is
+`ludion render --scene examples/gallery/painterly.yaml --set /entities/1/components/PostProcess/paint=0.0 --out off.png`.
 
 ## Rules
 

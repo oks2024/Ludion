@@ -61,5 +61,19 @@ style-agnostic like the rest of that chain.
 ## Status
 
 - **W2, half resolution:** `QualityParams.paint_scale` (`[params]`, the profile descriptor), and the
-  reduced path `paint_down → paint_tensor → paint_filter → paint_blend`. The cost is unmeasured; the
-  budget is W3's.
+  reduced path `paint_down → paint_tensor → paint_filter → paint_blend`.
+- **W3, acceptance:** `ludion docs post-processing` (the three fields) and `render-views` (ignored in a
+  view); `examples/gallery/painterly.yaml` and its Windows golden, the unpainted frame being a `--set`
+  of `paint` to `0.0`. No budget file yet: the filter's cost is to be fixed first.
+- **Cost, measured before that fix:** RTX 3090, 1920x1080, release, medians of four 120-frame runs on
+  the gallery scene (`paint_size 0.006`, a 6.5 px radius). At `paint_scale 1.0` the `paint` group is
+  45.29 ms of a 45.85 ms GPU frame; at `0.5` it is 2.88 ms of 3.47 ms. `paint_filter` is nearly all of
+  it, its taps growing with the square of the radius. The aim of the fix is a cost roughly independent
+  of the radius; it re-blesses the golden and writes the budget.
+- **Motion:** the camera rides `paths/painterly-dolly.path.yaml` at one centimetre a tick. Over ticks
+  1–6 at 960x540 the painted frames change no more than the unpainted ones: mean absolute difference
+  between neighbours 0.93–0.94 of 255 against 0.95–0.97, pixels moving more than 16 steps 1.6% against
+  1.8%, second difference 1.54–1.56 against 1.61–1.63. A GPU test pins that a one-pixel pan moves the
+  painted picture by one pixel.
+- **Owed:** the cost fix and the RTX 3090 budget, the human look sitting (the stroke, and the filter's
+  sector constants), the M4 golden and budget twin, and the `paint_scale` schema fold-in (Deferred).
