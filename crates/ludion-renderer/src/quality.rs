@@ -302,6 +302,16 @@ pub struct QualityParams {
     /// structure ([`PostChain::ssr`](crate::PostChain)). Cheaper is *smaller* and `full`'s value is the
     /// **ceiling**: a quality setting only ever spends less than the scene's authoring implies.
     pub ssr_scale: f32,
+    /// Fraction of the **render** extent the painterly filter's tensor and filter passes run at.
+    /// Unlike [`ssr_scale`](QualityParams::ssr_scale) it follows `render_scale`, because the stroke
+    /// radius is authored against the render height. Cheaper is *smaller* and `full`'s `1.0` is the
+    /// **ceiling**; below it the graph downsamples, filters and blends back at the full extent
+    /// ([`PostChain::paint`](crate::PostChain)).
+    ///
+    /// [`HIGH`](QualityParams::HIGH) and [`MEDIUM`](QualityParams::MEDIUM) hold `1.0`: they are a
+    /// coarser *estimate* of the same picture, while a reduced-extent filter draws a softer,
+    /// blockier stroke, which is a look change at their price point. Only `low` makes that trade.
+    pub paint_scale: f32,
     /// Added to every camera's mesh LOD bias ([`LodSettings::bias`](crate::LodSettings)), in octaves
     /// of switch distance: `1.0` halves every switch distance, so meshes with a `lods:` chain drop to
     /// coarser levels sooner.
@@ -343,6 +353,7 @@ impl QualityParams {
         particle_density: 1.0,
         rain_density: 1.0,
         ssr_scale: 0.5,
+        paint_scale: 1.0,
         lod_bias: 0.0,
     };
 
@@ -380,6 +391,7 @@ impl QualityParams {
         particle_density: QualityParams::FULL.particle_density,
         rain_density: QualityParams::FULL.rain_density,
         ssr_scale: QualityParams::FULL.ssr_scale,
+        paint_scale: QualityParams::FULL.paint_scale,
         lod_bias: QualityParams::FULL.lod_bias,
     };
 
@@ -410,6 +422,7 @@ impl QualityParams {
         particle_density: QualityParams::FULL.particle_density,
         rain_density: QualityParams::FULL.rain_density,
         ssr_scale: QualityParams::FULL.ssr_scale,
+        paint_scale: QualityParams::FULL.paint_scale,
         lod_bias: 0.5,
     };
 
@@ -440,6 +453,7 @@ impl QualityParams {
         render_scale: 0.75,
         particle_density: 0.25,
         rain_density: 0.4,
+        paint_scale: 0.5,
         lod_bias: 1.0,
         ..QualityParams::MEDIUM
     };
@@ -762,6 +776,10 @@ mod tests {
             assert!(
                 low.ssr_scale <= high.ssr_scale,
                 "a cheaper preset must never trace more pixels ({cheaper} vs {dearer})",
+            );
+            assert!(
+                low.paint_scale <= high.paint_scale,
+                "a cheaper preset must never filter more pixels ({cheaper} vs {dearer})",
             );
             assert!(
                 low.lod_bias >= high.lod_bias,

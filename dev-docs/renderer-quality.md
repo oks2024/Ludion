@@ -15,7 +15,7 @@ resolution knob beside it is `RenderScale` in `ludion devdocs ludion-renderer`.
 
 ## Layout
 - `crates/ludion-renderer/src/quality.rs` — `Quality` (six booleans, `ssr` the newest) and
-  `QualityParams` (eleven axes, all modulated; `ssr_scale` the newest, overridable in `[params]` within `RenderScale::MIN..=full`), each with four preset consts, plus
+  `QualityParams` (twelve axes, all modulated; `paint_scale` the newest, overridable in `[params]` within `0.5..=full`), each with four preset consts, plus
   `Quality::PRESET_NAMES` and the two `preset` lookups. Plain data: no serde, no I/O, no environment.
 - `crates/ludion-renderer/src/graph.rs` — `PostChain::masked`, the one site that applies a quality,
   `PostChain::shadow_map` (the extent, `None` when this frame draws none) and `PostChain::gi_inject`

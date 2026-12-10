@@ -29,7 +29,11 @@ style-agnostic like the rest of that chain.
    by the acceptance wave's `--frames` strip.
 6. **Half resolution is a `Quality` axis, `paint_scale`, mirroring `ssr_scale`.** A cheaper filter is
    the client's call, never the scene's (pipeline decision 4: content must not dictate the client's
-   GPU budget).
+   GPU budget). It is a fraction of the **render** extent, since the stroke radius is authored against
+   the render height, bounded `0.5..=1.0`. `full`, `high` and `medium` hold `1.0` and only `low`
+   spends `0.5`: a reduced-extent filter is a softer, blockier stroke, which is a look change, not a
+   coarser estimate of the same picture. `Quality` has no `paint` toggle: no preset masks the stage,
+   because it is the game's art direction, not an optional effect.
 7. **`RenderView` and probe capture ignore `paint`** (`L2377` names it). Neither runs the stage.
 8. **`paint` is its own budget group** over `paint_tensor` and `paint_filter`, so the cost reads as
    one number.
@@ -46,6 +50,8 @@ style-agnostic like the rest of that chain.
 
 ## Deferred, with triggers
 
+- **`paint_scale` in the typed schema.** `QualityProfile.paint_scale` is `#[schemars(skip)]`, so
+  neither schema hash covers it. Trigger: the next replay re-record.
 - **An edge or detail knob** (`q`, `α`). Trigger: the owner's sitting asks for looser or sharper
   edges.
 - **Painted views and probe captures.** Trigger: a game authors a painted view.
@@ -53,3 +59,7 @@ style-agnostic like the rest of that chain.
   visibly painted at its background's strength.
 
 ## Status
+
+- **W2, half resolution:** `QualityParams.paint_scale` (`[params]`, the profile descriptor), and the
+  reduced path `paint_down → paint_tensor → paint_filter → paint_blend`. The cost is unmeasured; the
+  budget is W3's.

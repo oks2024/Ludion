@@ -182,6 +182,13 @@
 //! composite ─► paint_input ─► paint_tensor ─► paint_filter ─► (aa_input ─► smaa…) | (ldr ─► …) | final
 //! ```
 //!
+//! Below full extent ([`PostChain::paint_reduced`]) the tensor and filter run on a downsampled copy,
+//! and a full-extent blend writes the seam:
+//!
+//! ```text
+//! paint_input ─► paint_down ─► paint_tensor ─► paint_filter ─► paint_blend
+//! ```
+//!
 //! where `resample` is [`resolve`](pass::RESOLVE) or [`upscale`](pass::UPSCALE) — one seam, one
 //! extra pass, whichever direction the scale went ([`FrameSize::resample`]).
 //!
@@ -400,13 +407,20 @@ pub mod pass {
     /// full-resolution round trip of its own (`Plan/post-process-pipeline.md` decision 2).
     pub const COMPOSITE: &str = "composite";
     /// The painterly filter's structure tensor: the per-pixel colour gradient products of
-    /// `paint_input`, which [`PAINT_FILTER`] smooths into a stroke direction. Only with
-    /// [`PostChain::paint_scheduled`](super::PostChain::paint_scheduled).
+    /// `paint_input` (or `paint_small`), which [`PAINT_FILTER`] smooths into a stroke direction.
+    /// Only with [`PostChain::paint_scheduled`](super::PostChain::paint_scheduled).
     pub const PAINT_TENSOR: &str = "paint_tensor";
     /// The painterly filter: an anisotropic Kuwahara of `paint_input` along `paint_tensor`, faded by
     /// `scene_depth`, then grain and dither unless SMAA or a resample follows, into the target
-    /// `composite` would have written (`aa_input` when SMAA runs).
+    /// `composite` would have written (`aa_input` when SMAA runs). Reduced
+    /// ([`PostChain::paint_reduced`](super::PostChain::paint_reduced)), it filters `paint_small` at
+    /// full strength into `paint_filtered` and [`PAINT_BLEND`] does the rest.
     pub const PAINT_FILTER: &str = "paint_filter";
+    /// The reduced painterly path's downsample of `paint_input` into `paint_small`.
+    pub const PAINT_DOWN: &str = "paint_down";
+    /// The reduced painterly path's full-extent blend of `paint_filtered` over `paint_input`, faded
+    /// by `scene_depth`, then grain and dither as [`PAINT_FILTER`] applies them at full extent.
+    pub const PAINT_BLEND: &str = "paint_blend";
     /// SMAA luma edge detection over `aa_input` into `smaa_edges`. Only with
     /// [`PostChain::smaa_scheduled`](super::PostChain::smaa_scheduled).
     pub const SMAA_EDGES: &str = "smaa_edges";
@@ -904,8 +918,10 @@ pub struct PostChain {
     pub dof: bool,
     /// The scene enables the painterly filter: the [`pass::PAINT_TENSOR`] and [`pass::PAINT_FILTER`]
     /// passes stand between `composite` and the output seam ([`paint_scheduled`](PostChain::paint_scheduled)).
-    /// False leaves the graph with neither, so an unpainted frame is byte-identical by construction.
-    pub paint: bool,
+    /// `None` leaves the graph with neither, so an unpainted frame is byte-identical by construction.
+    /// The value is the fraction of the render extent they run at
+    /// ([`QualityParams::paint_scale`](crate::QualityParams::paint_scale)).
+    pub paint: Option<f32>,
     /// The scene enables the anamorphic streaks: the ten [`pass::LENS_DOWN`]/[`pass::LENS_UP`] passes
     /// are added behind the bloom chain and `composite` gains its eighth optional input. False leaves
     /// the graph with neither, so a frame that authors no streak is graph-identical to one from before
@@ -1160,7 +1176,10 @@ impl PostChain {
             // focus, so the gather would return each pixel's own colour and the blend weight would be
             // zero everywhere — two passes to reproduce their own input.
             dof: scene.post.is_some_and(|post| post.dof > 0.0),
-            paint: scene.post.is_some_and(|post| post.paint > 0.0),
+            paint: scene
+                .post
+                .is_some_and(|post| post.paint > 0.0)
+                .then_some(QualityParams::FULL.paint_scale),
             anamorphic: scene.post.is_some_and(|post| post.anamorphic > 0.0),
             exposure_meter: scene.post.is_some_and(|post| post.meter.is_some()),
             // The injection's three-part predicate lives in `gi_inject.rs`, beside the pass that
@@ -1264,7 +1283,13 @@ impl PostChain {
     /// Whether this frame runs the painterly passes: the scene paints and no debug view stands in for
     /// the finished picture. The one predicate the graph and the recorder share.
     pub fn paint_scheduled(self) -> bool {
-        self.paint && self.view().is_none()
+        self.paint.is_some() && self.view().is_none()
+    }
+
+    /// The painterly scale when the scheduled stage runs below the render extent.
+    pub fn paint_reduced(self) -> Option<f32> {
+        self.paint
+            .filter(|&scale| scale < 1.0 && self.paint_scheduled())
     }
 
     /// Whether this frame runs the `transparent_depth` pass: a transparent is drawn, a reader needs
@@ -1361,6 +1386,8 @@ impl PostChain {
             local_scatter: self.local_scatter && quality.shafts,
             medium_gi: self.medium_gi && quality.shafts,
             dof: self.dof && quality.dof,
+            // Never dropped: the filter is the game's art direction; a machine only sizes it.
+            paint: self.paint.map(|_| params.paint_scale),
             // Off removes the trace and its pyramids; on re-sizes them to this machine's extent.
             ssr: self.ssr.filter(|_| quality.ssr).map(|_| params.ssr_scale),
             ssr_view: self.ssr_view.filter(|_| self.ssr.is_some() && quality.ssr),
@@ -1389,6 +1416,12 @@ impl PostChain {
             ..self
         }
     }
+}
+
+/// The extent the reduced painterly passes run at: the render extent × `scale`, at least 1×1.
+fn paint_extent(size: FrameSize, scale: f32) -> (u32, u32) {
+    let scaled = |n: u32| ((n as f32 * scale).round() as u32).max(1);
+    (scaled(size.render.0), scaled(size.render.1))
 }
 
 /// The `shadow_map` transient's descriptor: the square map, or the cascade atlas of
@@ -1835,10 +1868,17 @@ pub fn build_frame_graph(size: FrameSize, chain: PostChain) -> (RenderGraph, Res
     // Declared after the SMAA transients so every paint-off resource list is unchanged. The input
     // carries more than 8 bits for the reason `aa_input` does; the tensor is signed.
     let paint = chain.paint_scheduled().then(|| {
-        (
-            graph.transient("paint_input", TextureDesc::hdr_color(render_w, render_h)),
-            graph.transient("paint_tensor", TextureDesc::hdr_color(render_w, render_h)),
-        )
+        let reduced = chain.paint_reduced().map(|scale| paint_extent(size, scale));
+        let (w, h) = reduced.unwrap_or((render_w, render_h));
+        let input = graph.transient("paint_input", TextureDesc::hdr_color(render_w, render_h));
+        let tensor = graph.transient("paint_tensor", TextureDesc::hdr_color(w, h));
+        let small_and_filtered = reduced.map(|_| {
+            (
+                graph.transient("paint_small", TextureDesc::hdr_color(w, h)),
+                graph.transient("paint_filtered", TextureDesc::hdr_color(w, h)),
+            )
+        });
+        (input, tensor, small_and_filtered)
     });
 
     // Everything the scene pass samples, in the order `record_scene` unpacks `pass.inputs`. Every
@@ -2239,14 +2279,14 @@ pub fn build_frame_graph(size: FrameSize, chain: PostChain) -> (RenderGraph, Res
         );
     }
 
-    // The tail is a chain of at most three passes (six with SMAA, two more painted), each writing
+    // The tail is a chain of at most three passes (six with SMAA, two to four more painted), each writing
     // the output directly when it is the last one. Every edge below is derived by the scheduler from the next pass's
     // read.
     let composited = ldr.unwrap_or(output);
     // With SMAA the composite (or a debug view's stand-in) writes `aa_input`, and the blend writes
     // what the composite would have.
     let after_paint = smaa.map_or(composited, |smaa| smaa.input);
-    let composite_target = paint.map_or(after_paint, |(input, _)| input);
+    let composite_target = paint.map_or(after_paint, |(input, ..)| input);
     // `scene_depth` is read on **every** frame, not only a fogged one: making it conditional would
     // fork `composite` into two bind group layouts and two pipelines for one shader, which the
     // sunless frame's zeroed uniform plus 1×1 fallback depth already refuses to do. The cost is that
@@ -2311,19 +2351,36 @@ pub fn build_frame_graph(size: FrameSize, chain: PostChain) -> (RenderGraph, Res
             vec![composite_target],
         ),
     };
-    if let Some((input, tensor)) = paint {
+    if let Some((input, tensor, reduced)) = paint {
+        let source = reduced.map_or(input, |(small, _)| small);
+        if reduced.is_some() {
+            graph.add_external_pass(
+                pass::PAINT_DOWN,
+                pass::PAINT_DOWN,
+                vec![input],
+                vec![source],
+            );
+        }
         graph.add_external_pass(
             pass::PAINT_TENSOR,
             pass::PAINT_TENSOR,
-            vec![input],
+            vec![source],
             vec![tensor],
         );
         graph.add_external_pass(
             pass::PAINT_FILTER,
             pass::PAINT_FILTER,
-            vec![input, tensor, scene_depth],
-            vec![after_paint],
+            vec![source, tensor, scene_depth],
+            vec![reduced.map_or(after_paint, |(_, filtered)| filtered)],
         );
+        if let Some((_, filtered)) = reduced {
+            graph.add_external_pass(
+                pass::PAINT_BLEND,
+                pass::PAINT_BLEND,
+                vec![input, filtered, scene_depth],
+                vec![after_paint],
+            );
+        }
     }
     if let Some(smaa) = smaa {
         graph.add_external_pass(
@@ -3067,7 +3124,7 @@ mod tests {
                 medium_gi: bits & 4 != 0,
                 dof: bits & 16 != 0,
                 // Content like `ui`: no quality switch masks it, so it varies and survives.
-                paint: bits & 2 != 0,
+                paint: (bits & 2 != 0).then_some(QualityParams::FULL.paint_scale),
                 anamorphic: bits & 8 != 0,
                 // Content like `ui`: no quality switch masks it.
                 exposure_meter: bits & 1 != 0,
@@ -3145,9 +3202,10 @@ mod tests {
                     gi_inject: None,
                     shadow_map: None,
                     ssr: None,
+                    paint: chain.paint.map(|_| QualityParams::LOW.paint_scale),
                     ..chain
                 },
-                "LOW must clear the six effects of {chain:?} and nothing else",
+                "LOW must clear the six effects of {chain:?}, re-size paint and nothing else",
             );
         }
         assert_eq!(derivable, 48, "every chain a scene can derive was walked");
@@ -5893,7 +5951,7 @@ mod tests {
 
     fn painted() -> PostChain {
         PostChain {
-            paint: true,
+            paint: Some(QualityParams::FULL.paint_scale),
             ..PostChain::default()
         }
     }
@@ -5901,8 +5959,8 @@ mod tests {
     #[test]
     fn for_scene_gates_paint_on_the_strength() {
         let mut scene = RenderScene::empty((64, 64));
-        assert!(!PostChain::for_scene(&scene).paint);
-        for (paint, expected) in [(0.0, false), (0.5, true)] {
+        assert_eq!(PostChain::for_scene(&scene).paint, None);
+        for (paint, expected) in [(0.0, None), (0.5, Some(QualityParams::FULL.paint_scale))] {
             scene.post = Some(crate::PostData {
                 paint,
                 ..crate::PostData::default()
@@ -5910,7 +5968,7 @@ mod tests {
             assert_eq!(PostChain::for_scene(&scene).paint, expected, "{paint}");
         }
         scene.post = Some(crate::PostData::default());
-        assert!(!PostChain::for_scene(&scene).paint);
+        assert_eq!(PostChain::for_scene(&scene).paint, None);
     }
 
     /// The painted graph is the unpainted one plus the two passes right after `composite` and the two
@@ -5931,7 +5989,7 @@ mod tests {
             let (on, _) = build_frame_graph(
                 size,
                 PostChain {
-                    paint: true,
+                    paint: Some(QualityParams::FULL.paint_scale),
                     ..base
                 },
             );
@@ -5979,6 +6037,99 @@ mod tests {
         ] {
             assert!(painted().masked(&quality, &params).paint_scheduled());
         }
+    }
+
+    /// Below full extent the stage is four passes on reduced transients, with the blend writing the
+    /// seam the full-extent filter would have.
+    #[test]
+    fn a_low_paint_scale_filters_a_downsample_and_blends_it_back() {
+        let ui = PostChain {
+            ui: true,
+            ..PostChain::default()
+        };
+        for (base, size, target) in [
+            (PostChain::default(), FrameSize::native(961, 541), "final"),
+            (ui, FrameSize::native(960, 540), "ldr"),
+            (PostChain::default(), ssaa(960, 540), "ldr"),
+            (smaa(), FrameSize::native(960, 540), "aa_input"),
+        ] {
+            let chain = PostChain {
+                paint: Some(QualityParams::LOW.paint_scale),
+                ..base
+            };
+            let (off, _) = build_frame_graph(size, base);
+            let (on, _) = build_frame_graph(size, chain);
+            let added = ["paint_down", "paint_tensor", "paint_filter", "paint_blend"];
+            let mut passes = pass_names(&off);
+            let at = passes.iter().position(|p| *p == "composite").unwrap() + 1;
+            passes.splice(at..at, added);
+            assert_eq!(pass_names(&on), passes);
+            assert_eq!(schedule(&on).unwrap().order_names(), passes);
+            let mut resources = resource_names(&off);
+            resources.extend([
+                "paint_input",
+                "paint_tensor",
+                "paint_small",
+                "paint_filtered",
+            ]);
+            assert_eq!(resource_names(&on), resources);
+
+            assert_eq!(writes_of(&on, "composite"), ["paint_input"]);
+            assert_eq!(reads_of(&on, "paint_down"), ["paint_input"]);
+            assert_eq!(writes_of(&on, "paint_down"), ["paint_small"]);
+            assert_eq!(reads_of(&on, "paint_tensor"), ["paint_small"]);
+            assert_eq!(
+                reads_of(&on, "paint_filter"),
+                ["paint_small", "paint_tensor", "scene_depth"]
+            );
+            assert_eq!(writes_of(&on, "paint_filter"), ["paint_filtered"]);
+            assert_eq!(
+                reads_of(&on, "paint_blend"),
+                ["paint_input", "paint_filtered", "scene_depth"]
+            );
+            assert_eq!(writes_of(&on, "paint_blend"), [target]);
+
+            let extent_of = |name: &str| {
+                let r = on.resources().iter().find(|r| r.name == name).unwrap();
+                (r.desc.extent.width, r.desc.extent.height)
+            };
+            let half = |n: u32| (n as f32 * 0.5).round() as u32;
+            assert_eq!(extent_of("paint_input"), size.render);
+            for name in ["paint_small", "paint_tensor", "paint_filtered"] {
+                assert_eq!(
+                    extent_of(name),
+                    (half(size.render.0), half(size.render.1)),
+                    "{name}"
+                );
+            }
+        }
+        assert_eq!(paint_extent(FrameSize::native(1, 1), 0.5), (1, 1));
+    }
+
+    #[test]
+    fn masking_sizes_paint_to_the_machine_and_never_drops_it() {
+        for (quality, params) in [
+            (Quality::FULL, QualityParams::FULL),
+            (Quality::LOW, QualityParams::LOW),
+        ] {
+            let masked = painted().masked(&quality, &params);
+            assert_eq!(masked.paint, Some(params.paint_scale));
+            assert_eq!(
+                masked.paint_reduced(),
+                (params.paint_scale < 1.0).then_some(params.paint_scale)
+            );
+            assert_eq!(
+                PostChain::default().masked(&quality, &params).paint,
+                None,
+                "a machine never turns paint on"
+            );
+        }
+        let view = PostChain {
+            probe_view: true,
+            paint: Some(0.5),
+            ..PostChain::default()
+        };
+        assert_eq!(view.paint_reduced(), None);
     }
 
     // --- Sub-native rendering (Plan/scalability.md) ---------------------------------------

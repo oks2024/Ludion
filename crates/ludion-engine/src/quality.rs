@@ -46,6 +46,7 @@
 //! particle_density = 0.25
 //! rain_density = 0.4
 //! ssr_scale = 0.25
+//! paint_scale = 0.5
 //! ```
 //!
 //! `[params]` names every axis a preset modulates. Each count is bounded by its own
@@ -62,7 +63,8 @@
 //! machine's to ask for. `rain_density` reads the same way: it is the fraction of a `Rain`'s streaks the
 //! renderer draws (wetness and the occlusion map are untouched), with `full`'s `1.0` as its ceiling.
 //! `ssr_scale` is the fourth and reads the same way: the reflection trace's extent as a fraction of
-//! the output extent, so cheaper is smaller and `full`'s `0.5` is its ceiling.
+//! the output extent, so cheaper is smaller and `full`'s `0.5` is its ceiling. `paint_scale` is the
+//! painterly filter's extent as a fraction of the *render* extent, bounded `0.5..=1.0`.
 //!
 //! Unknown keys and unknown sections are rejected, not ignored: a file written against a build that
 //! knows more effects than this one must fail loudly here rather than render at a quality it does not
@@ -200,6 +202,7 @@ impl QualitySetting {
             gi_probe_scale: params.gi_probe_scale,
             render_scale: params.render_scale,
             ssr_scale: params.ssr_scale,
+            paint_scale: params.paint_scale,
             lod_bias: params.lod_bias,
             ibl_specular_size: params.ibl_specular_size,
             anti_aliasing: anti_aliasing.name().to_string(),
@@ -434,6 +437,8 @@ struct Params {
     rain_density: Option<f32>,
     #[serde(default)]
     ssr_scale: Option<f32>,
+    #[serde(default)]
+    paint_scale: Option<f32>,
 }
 
 /// How many rays the GI bake's hit cache holds per probe, and therefore the granularity `gi_rays`
@@ -698,6 +703,20 @@ fn parse_override_file(text: &str, path: &Path) -> Result<(Quality, QualityParam
             }
             params.ssr_scale = scale;
         }
+        // The floor is the downsample's: one bilinear tap is an exact 2×2 box at 0.5 and an
+        // under-filtered one below it.
+        if let Some(scale) = overrides.paint_scale {
+            let ceiling = QualityParams::FULL.paint_scale;
+            if !scale.is_finite() || !(0.5..=ceiling).contains(&scale) {
+                return Err(invalid(format!(
+                    "`{}` sets `paint_scale` to {scale}, which is outside 0.5..=1.0: it is the \
+                     fraction of the render extent the painterly filter runs at, so 1.0 is the \
+                     finest stroke a machine may ask for, and below 0.5 the downsample skips pixels",
+                    path.display(),
+                )));
+            }
+            params.paint_scale = scale;
+        }
     }
     Ok((quality, params))
 }
@@ -709,7 +728,7 @@ fn invalid(message: String) -> Diagnostic {
          \"...\"` base, an optional `[effects]` table of \
          `ssao`/`shafts`/`dof`/`gi_dynamic`/`shadows`/`ssr` booleans, and an optional `[params]` table of \
          `ssao_samples`/`shaft_steps`/`dof_taps`/`shadow_map_size`/`sun_cascades`/`local_shadow_atlas_size`/`ibl_specular_size`/`pcf`/`gi_rays` \
-         counts plus the `gi_probe_scale`, `render_scale`, `particle_density`, `rain_density` and `ssr_scale` multipliers); a host's `--quality` \
+         counts plus the `gi_probe_scale`, `render_scale`, `particle_density`, `rain_density`, `ssr_scale` and `paint_scale` multipliers); a host's `--quality` \
          flag beats {QUALITY_ENV} either way",
         preset_list(),
     ))
@@ -872,6 +891,8 @@ mod tests {
         assert_eq!(full.gi_probe_scale, params.gi_probe_scale);
         assert_eq!(full.render_scale, params.render_scale);
         assert_eq!(full.ssr_scale, params.ssr_scale);
+        assert_eq!(full.paint_scale, params.paint_scale);
+        assert_eq!(low.paint_scale, QualityParams::LOW.paint_scale);
         assert_eq!(full.ibl_specular_size, params.ibl_specular_size);
         assert!(
             full.ssr && !low.ssr,
@@ -1089,6 +1110,7 @@ mod tests {
                 particle_density: 0.5,
                 rain_density: 0.4,
                 ssr_scale: QualityParams::FULL.ssr_scale,
+                paint_scale: QualityParams::FULL.paint_scale,
                 lod_bias: QualityParams::FULL.lod_bias,
             },
             "every axis at once — the table names them all",
@@ -1196,6 +1218,32 @@ mod tests {
         );
         assert!(!effects_of("[effects]\nssr = false\n").ssr);
         assert!(effects_of("preset = \"low\"\n[effects]\nssr = true\n").ssr);
+    }
+
+    #[test]
+    fn paint_scale_is_bounded_between_a_half_and_one() {
+        let path = Path::new("quality.toml");
+        for bad in ["0.25", "0.49", "1.5", "0.0", "-0.5", "nan"] {
+            let diagnostic = parse_override_file(&format!("[params]\npaint_scale = {bad}\n"), path)
+                .expect_err("an out-of-range paint scale must be refused");
+            assert_eq!(diagnostic.code, code::QUALITY_SETTING_INVALID);
+            assert!(
+                diagnostic.message.contains("0.5..=1.0"),
+                "the message names the range: {}",
+                diagnostic.message,
+            );
+        }
+        for scale in [0.5, 0.75, 1.0] {
+            assert_eq!(
+                params_of(&format!("[params]\npaint_scale = {scale:?}\n")).paint_scale,
+                scale
+            );
+        }
+        assert_eq!(
+            params_of("preset = \"low\"\n[params]\npaint_scale = 1.0\n").paint_scale,
+            1.0,
+            "a machine may buy the full-extent filter back on the low base",
+        );
     }
 
     /// **`render_scale` is the other multiplier, and it reads the ordinary way round.** It names the

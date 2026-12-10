@@ -696,6 +696,12 @@ pub struct QualityProfile {
     pub render_scale: f32,
     /// The SSR trace's extent as a fraction of the **output** extent, independent of `render_scale`.
     pub ssr_scale: f32,
+    /// The painterly filter's extent as a fraction of the **render** extent; `1.0` filters every
+    /// render pixel. It sits outside the typed schema (`#[schemars(skip)]`), so neither the schema
+    /// hash nor the replay schema hash covers it.
+    #[serde(default = "default_paint_scale")]
+    #[schemars(skip)]
+    pub paint_scale: f32,
     /// Octaves added to every camera's mesh LOD bias; `0.0` leaves a chain's own thresholds, `1.0`
     /// halves every switch distance. A coarser pick draws fewer triangles, so two reports at
     /// different biases are not comparable.
@@ -707,6 +713,10 @@ pub struct QualityProfile {
     /// SMAA adds three passes after composite, so two reports at different modes are not comparable.
     #[serde(default = "default_anti_aliasing")]
     pub anti_aliasing: String,
+}
+
+fn default_paint_scale() -> f32 {
+    1.0
 }
 
 fn default_anti_aliasing() -> String {
@@ -1700,6 +1710,7 @@ mod tests {
             gi_probe_scale: 1.0,
             render_scale: 1.0,
             ssr_scale: 0.5,
+            paint_scale: 0.5,
             lod_bias: 0.0,
             ibl_specular_size: 256,
             anti_aliasing: "smaa".into(),
@@ -1710,11 +1721,13 @@ mod tests {
 
         let mut old = serde_json::to_value(&full).unwrap();
         old.as_object_mut().unwrap().remove("anti_aliasing");
+        old.as_object_mut().unwrap().remove("paint_scale");
         let parsed: QualityProfile = serde_json::from_value(old).unwrap();
         assert_eq!(
             parsed.anti_aliasing, "off",
             "a report without the key was drawn with no AA"
         );
+        assert_eq!(parsed.paint_scale, 1.0);
 
         let medium = QualityProfile {
             preset: "medium".into(),

@@ -13,7 +13,7 @@
 // `VsOut` + `vs_main` come from the shared `shaders/snippets/fullscreen_vs.wgsl`.
 
 struct PaintTensorParams {
-    // (1 / width, 1 / height, width, height) of the render extent.
+    // (1 / width, 1 / height, width, height) of the target, which is the source's extent.
     rt_metrics: vec4<f32>,
 };
 

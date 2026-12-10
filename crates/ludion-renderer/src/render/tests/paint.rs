@@ -1,5 +1,5 @@
 //! The painterly filter: absent at zero, deterministic, edge-preserving, faded by distance, and the
-//! owner of the grain when it is the last output pass.
+//! owner of the grain when it is the last output pass, at full and at reduced `paint_scale`.
 
 use super::*;
 use crate::graph::RenderScale;
@@ -76,6 +76,17 @@ fn split_scene() -> RenderScene {
     panel(&mut meshes, 10.0, 0..N as i32 / 2, true);
     panel(&mut meshes, 10.0, N as i32 / 2..N as i32, false);
     scene_of(meshes)
+}
+
+/// Everything at `full` but the painterly stage's extent.
+fn paint_at(renderer: &mut Renderer, paint_scale: f32) {
+    renderer.set_quality(
+        Quality::FULL,
+        QualityParams {
+            paint_scale,
+            ..QualityParams::FULL
+        },
+    );
 }
 
 fn frame(renderer: &Renderer, scene: &mut RenderScene, post: PostData) -> RenderedImage {
@@ -178,33 +189,94 @@ fn needs_gpu_paint_flattens_detail_and_keeps_the_edge() {
 
 #[test]
 fn needs_gpu_paint_near_spares_what_is_close() {
-    let Some(renderer) = skip_or_renderer("paint_near_spares_what_is_close") else {
+    let Some(mut renderer) = skip_or_renderer("paint_near_spares_what_is_close") else {
         return;
     };
     let mut meshes = Vec::new();
     panel(&mut meshes, 0.3, 0..N as i32 / 2, true);
     panel(&mut meshes, 40.0, N as i32 / 2..N as i32, true);
     let mut scene = scene_of(meshes);
-    let plain = frame(&renderer, &mut scene, post(0.0));
-    let painted = frame(
-        &renderer,
-        &mut scene,
-        PostData {
-            paint_near: 30.0,
-            ..post(1.0)
-        },
-    );
-    let mut far_changed = 0;
-    for y in 16..112 {
-        for x in 16..48 {
-            let drift = pixel_drift(&painted, &plain, x, y);
-            assert!(drift <= 1, "near pixel ({x}, {y}) moved {drift}");
-            if pixel_drift(&painted, &plain, x + N / 2, y) > 4 {
-                far_changed += 1;
+    // The reduced path fades in `paint_blend`, at the full extent, so the near half is as crisp.
+    for paint_scale in [1.0, 0.5] {
+        paint_at(&mut renderer, paint_scale);
+        let plain = frame(&renderer, &mut scene, post(0.0));
+        let painted = frame(
+            &renderer,
+            &mut scene,
+            PostData {
+                paint_near: 30.0,
+                ..post(1.0)
+            },
+        );
+        let mut far_changed = 0;
+        for y in 16..112 {
+            for x in 16..48 {
+                let drift = pixel_drift(&painted, &plain, x, y);
+                assert!(
+                    drift <= 1,
+                    "{paint_scale}: near pixel ({x}, {y}) moved {drift}"
+                );
+                if pixel_drift(&painted, &plain, x + N / 2, y) > 4 {
+                    far_changed += 1;
+                }
             }
         }
+        assert!(
+            far_changed > 1000,
+            "{paint_scale}: only {far_changed} far pixels changed"
+        );
     }
-    assert!(far_changed > 1000, "only {far_changed} far pixels changed");
+}
+
+#[test]
+fn needs_gpu_paint_scale_one_is_the_full_extent_filter() {
+    let Some(mut renderer) = skip_or_renderer("paint_scale_one_is_the_full_extent_filter") else {
+        return;
+    };
+    let mut scene = split_scene();
+    let default = frame(&renderer, &mut scene, post(1.0));
+    paint_at(&mut renderer, 0.5);
+    let half = frame(&renderer, &mut scene, post(1.0));
+    assert_ne!(default.rgba, half.rgba, "the axis must reach the frame");
+    paint_at(&mut renderer, 1.0);
+    for _ in 0..2 {
+        assert_eq!(frame(&renderer, &mut scene, post(1.0)).rgba, default.rgba);
+    }
+}
+
+/// Looser bounds than the full-extent filter's: the reduced one has half the radius in texels to
+/// flatten with, and its bilinear magnification spreads an edge by one reduced texel (two pixels).
+#[test]
+fn needs_gpu_half_extent_paint_reproduces_flattens_and_keeps_the_edge() {
+    let Some(mut renderer) = skip_or_renderer("half_extent_paint_reproduces") else {
+        return;
+    };
+    paint_at(&mut renderer, 0.5);
+    let mut scene = split_scene();
+    let plain = frame(&renderer, &mut scene, post(0.0));
+    let painted = frame(&renderer, &mut scene, post(1.0));
+    assert!(renderer.gpu.take_fault().is_none());
+    assert_eq!(painted.rgba, frame(&renderer, &mut scene, post(1.0)).rgba);
+    let split = N / 2;
+
+    let (_, before) = stats(&plain, 16..48, 16..112);
+    let (checker, after) = stats(&painted, 16..48, 16..112);
+    assert!(after < before / 2.0, "variance {before} -> {after}");
+
+    for y in 16..112 {
+        for x in split + 2 * RADIUS + 2..N - 2 * RADIUS - 2 {
+            let drift = pixel_drift(&painted, &plain, x, y);
+            assert!(drift <= 1, "flat pixel ({x}, {y}) moved {drift}");
+        }
+    }
+
+    let (flat, _) = stats(&painted, split + 16..split + 32, 16..112);
+    let (left, _) = stats(&painted, split - 5..split - 4, 16..112);
+    let (right, _) = stats(&painted, split + 4..split + 5, 16..112);
+    assert!(
+        right - left > (flat - checker) * 0.5,
+        "the split blurred: {left} | {right}, regions {checker} | {flat}"
+    );
 }
 
 /// Painted and unpainted frames carry the same grain on a flat patch, wherever the last output pass
@@ -216,13 +288,18 @@ fn needs_gpu_paint_applies_the_grain_once_in_every_tail() {
     };
     let scale = |factor: f32| FrameSize::scaled(N, N, RenderScale::new(factor).unwrap());
     let mut scene = split_scene();
-    for (tail, aa, size) in [
+    let tails = [
         ("native", AntiAliasing::Off, FrameSize::native(N, N)),
         ("smaa", AntiAliasing::Smaa, FrameSize::native(N, N)),
         ("resolve", AntiAliasing::Off, scale(2.0)),
         ("upscale", AntiAliasing::Off, scale(0.5)),
         ("smaa+resolve", AntiAliasing::Smaa, scale(2.0)),
-    ] {
+    ];
+    for (paint_scale, (tail, aa, size)) in [1.0, 0.5]
+        .into_iter()
+        .flat_map(|paint_scale| tails.map(|tail| (paint_scale, tail)))
+    {
+        paint_at(&mut renderer, paint_scale);
         renderer.set_anti_aliasing(aa);
         let mut render = |paint: f32, grain: f32| {
             scene.post = Some(PostData {
@@ -231,7 +308,7 @@ fn needs_gpu_paint_applies_the_grain_once_in_every_tail() {
                 ..post(paint)
             });
             let image = renderer.render(&scene, size).expect("render");
-            assert!(renderer.gpu.take_fault().is_none(), "{tail}");
+            assert!(renderer.gpu.take_fault().is_none(), "{paint_scale} {tail}");
             image
         };
         let unpainted = render(0.0, 0.05);
@@ -241,12 +318,18 @@ fn needs_gpu_paint_applies_the_grain_once_in_every_tail() {
         for y in 16..112 {
             for x in 96..112 {
                 let drift = pixel_drift(&painted, &unpainted, x, y);
-                assert!(drift <= 1, "{tail} ({x}, {y}) is {drift} steps off");
+                assert!(
+                    drift <= 1,
+                    "{paint_scale} {tail} ({x}, {y}) is {drift} steps off"
+                );
                 if pixel_drift(&painted, &ungrained, x, y) > 1 {
                     grained += 1;
                 }
             }
         }
-        assert!(grained > 0, "{tail}: the grain must reach the frame");
+        assert!(
+            grained > 0,
+            "{paint_scale} {tail}: the grain must reach the frame"
+        );
     }
 }

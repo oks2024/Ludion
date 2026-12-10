@@ -45,12 +45,12 @@ form — anything that is not a preset name is read as a path.
 Names are case-insensitive. Only `low` changes *which* effects are drawn; `medium` and `high` keep
 every effect and make each work less hard:
 
-| preset | `ssao_samples` | `shaft_steps` | `dof_taps` | `shadow_map_size` | `local_shadow_atlas_size` | `sun_cascades` | `pcf` | `gi_rays` | `gi_probe_scale` | `render_scale` | `particle_density` | `rain_density` | `lod_bias` |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `low` | (effects off) | (effects off) | (effects off) | (shadows off) | (shadows off) | (shadows off) | (shadows off) | 16 | 2.0 | 0.75 | 0.25 | 0.4 | 1.0 |
-| `medium` | 8 | 16 | 12 | 1024 | 2048 | 2 | 3 | 32 | 1.5 | 1.0 | 1.0 | 1.0 | 0.5 |
-| `high` | 12 | 24 | 20 | 2048 | 4096 | 3 | 3 | 48 | 1.0 | 1.0 | 1.0 | 1.0 | 0.0 |
-| `full` (default) | 16 | 32 | 32 | 2048 | 4096 | 4 | 3 | 64 | 1.0 | 1.0 | 1.0 | 1.0 | 0.0 |
+| preset | `ssao_samples` | `shaft_steps` | `dof_taps` | `shadow_map_size` | `local_shadow_atlas_size` | `sun_cascades` | `pcf` | `gi_rays` | `gi_probe_scale` | `render_scale` | `particle_density` | `rain_density` | `lod_bias` | `paint_scale` |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `low` | (effects off) | (effects off) | (effects off) | (shadows off) | (shadows off) | (shadows off) | (shadows off) | 16 | 2.0 | 0.75 | 0.25 | 0.4 | 1.0 | 0.5 |
+| `medium` | 8 | 16 | 12 | 1024 | 2048 | 2 | 3 | 32 | 1.5 | 1.0 | 1.0 | 1.0 | 0.5 | 1.0 |
+| `high` | 12 | 24 | 20 | 2048 | 4096 | 3 | 3 | 48 | 1.0 | 1.0 | 1.0 | 1.0 | 0.0 | 1.0 |
+| `full` (default) | 16 | 32 | 32 | 2048 | 4096 | 4 | 3 | 64 | 1.0 | 1.0 | 1.0 | 1.0 | 0.0 | 1.0 |
 
 A lower count is a coarser estimate of the same picture. `shadows` off keeps the sun lighting and only
 stops it casting.
@@ -78,6 +78,10 @@ lifetimes, `seed` and motion are untouched. Cheaper is smaller, `1.0` is the cei
 **`lod_bias`** reads upward like `gi_probe_scale`: cheaper is larger, `full`'s `0.0` is the floor. It adds to every
 `Camera.lod_bias`, so each unit halves every mesh LOD switch distance (`ludion docs culling`); a mesh without a `lods:`
 chain is untouched. The profile's `quality` descriptor carries it.
+
+**`paint_scale`** is the fraction of the render extent the painterly filter (`PostProcess.paint`) runs
+at before being blended back; only `low` lowers it, since a half-extent stroke is softer and blockier.
+No preset turns the filter off.
 
 **The two GI axes still cost at `low`.** `gi_dynamic: false` removes the per-frame injection, not the
 bake, so a scene with a `GiVolume` bakes sky visibility and bounce at every preset, and both axes land
@@ -109,6 +113,7 @@ optional; an absent one keeps the base's, and an absent `preset` means `full`.
 | `params.particle_density` | float, `0.0..=1.0` | multiplier on every `ParticleEmitter`'s `rate` and `burst` at extract time (`1.0` is the full authored population) |
 | `params.rain_density` | float, `0.0..=1.0` | fraction of a `Rain`'s streaks drawn (`1.0` is all of them; wetness and occlusion are untouched) |
 | `params.ssr_scale` | float, `0.25..=0.5` | fraction of the output extent the reflection trace runs at (`0.5` at every preset) |
+| `params.paint_scale` | float, `0.5..=1.0` | fraction of the render extent the painterly filter runs at (`0.5` at `low`, `1.0` otherwise) |
 
 A complete file — `low`, but with contact shadows at half `medium`'s samples:
 

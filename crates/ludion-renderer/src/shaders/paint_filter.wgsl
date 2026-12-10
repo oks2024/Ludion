@@ -15,15 +15,18 @@
 // output pass this one owns the grain and the dither `composite` skipped; SMAA or a resample behind
 // it owns them instead, and then both run zeroed here and the film weight passes through in alpha.
 //
+// At reduced extent (`blend == 0`) it writes the filtered colour at full strength with the source
+// alpha, and `paint_blend` does the fade, the grain and the dither.
+//
 // `VsOut` + `vs_main` come from `shaders/snippets/fullscreen_vs.wgsl`; `BAYER4` from `bayer.wgsl`;
 // the sRGB curves from `srgb.wgsl`; the grain and dither from `output_encode.wgsl`;
-// `world_from_depth` from `world_from_depth.wgsl`.
+// `world_from_depth` from `world_from_depth.wgsl`; `paint_strength` from `paint_falloff.wgsl`.
 
 struct PaintFilterParams {
     // Clip→world, for the surface's distance from its depth.
     inv_view_proj: mat4x4<f32>,
     cam_pos: vec3<f32>,
-    // The filter radius in render-extent pixels, at least 1.
+    // The filter radius in target pixels, at least 1.
     radius_px: f32,
     // `.xyz` is the unit view direction and `.w` is 1 under an orthographic camera (0 otherwise).
     view_forward: vec4<f32>,
@@ -43,9 +46,10 @@ struct PaintFilterParams {
     grain_tick: u32,
     // Nonzero when a later pass owns the grain: the film weight passes through in alpha.
     film_pass: u32,
+    // Nonzero fades by depth and writes the finished pixel; zero leaves that to `paint_blend`.
+    blend: u32,
     pad0: u32,
     pad1: u32,
-    pad2: u32,
 };
 
 @group(0) @binding(0) var paint_src: texture_2d<f32>;
@@ -66,28 +70,6 @@ const PAINT_SIGMA_SCALE: f32 = 16.0;
 
 fn paint_colour(at: vec2<i32>) -> vec3<f32> {
     return clamp(textureLoad(paint_src, at, 0).rgb, vec3<f32>(0.0), vec3<f32>(1.0));
-}
-
-// The distance from the lens, as `dof_coc.wgsl` measures it.
-fn paint_view_distance(world: vec3<f32>) -> f32 {
-    let to_point = world - paint_params.cam_pos;
-    if (paint_params.view_forward.w > 0.5) {
-        return dot(to_point, paint_params.view_forward.xyz);
-    }
-    return length(to_point);
-}
-
-fn paint_strength(p: vec2<i32>, uv: vec2<f32>) -> f32 {
-    let depth = textureLoad(paint_depth, p, 0);
-    if (depth < paint_params.viewmodel_slice) {
-        return 0.0;
-    }
-    if (paint_params.near <= 0.0 || depth >= 1.0) {
-        return paint_params.strength;
-    }
-    let world = world_from_depth(uv, depth, paint_params.inv_view_proj);
-    return paint_params.strength
-        * smoothstep(0.0, paint_params.near, paint_view_distance(world));
 }
 
 // The tensor smoothed by a 3x3 grid of bilinear taps at ±1.5 texels.
@@ -206,9 +188,21 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let uv = in.pos.xy * texel;
     // The composite's film weight rides the source alpha (1 unless an `OccludedSilhouette` opted out).
     let film = textureLoad(paint_src, p, 0).a;
+    if (paint_params.blend == 0u) {
+        return vec4<f32>(paint_kuwahara(p, uv, texel), film);
+    }
 
     var color = paint_colour(p);
-    let strength = paint_strength(p, uv);
+    let strength = paint_strength(
+        textureLoad(paint_depth, p, 0),
+        uv,
+        paint_params.inv_view_proj,
+        paint_params.cam_pos,
+        paint_params.view_forward,
+        paint_params.viewmodel_slice,
+        paint_params.strength,
+        paint_params.near,
+    );
     if (strength > 0.0) {
         color = mix(color, paint_kuwahara(p, uv, texel), strength);
     }

@@ -2208,7 +2208,7 @@ pub fn load_budget(path: &Path) -> Result<Budget, Diagnostic> {
 /// Static and scene-independent, unlike
 /// [`SimProfile::systems`]: a report's own `gpu.passes` list is *not* the producible set, because a
 /// missing adapter or a UI-free scene leaves it incomplete without that being a budget-key mistake.
-const KNOWN_PASS_NAMES: [&str; 69] = [
+const KNOWN_PASS_NAMES: [&str; 71] = [
     ludion_renderer::graph::pass::CULL,
     ludion_renderer::graph::pass::SHADOW,
     ludion_renderer::graph::pass::LOCAL_SHADOW,
@@ -2266,8 +2266,10 @@ const KNOWN_PASS_NAMES: [&str; 69] = [
     ludion_renderer::graph::pass::LENS_UP[3],
     ludion_renderer::graph::pass::LENS_UP[4],
     ludion_renderer::graph::pass::COMPOSITE,
+    ludion_renderer::graph::pass::PAINT_DOWN,
     ludion_renderer::graph::pass::PAINT_TENSOR,
     ludion_renderer::graph::pass::PAINT_FILTER,
+    ludion_renderer::graph::pass::PAINT_BLEND,
     ludion_renderer::graph::pass::SMAA_EDGES,
     ludion_renderer::graph::pass::SMAA_WEIGHTS,
     ludion_renderer::graph::pass::SMAA_BLEND,
@@ -2355,8 +2357,10 @@ const POST_GROUPS: [(&str, &[&str]); 10] = [
     (
         "paint",
         &[
+            ludion_renderer::graph::pass::PAINT_DOWN,
             ludion_renderer::graph::pass::PAINT_TENSOR,
             ludion_renderer::graph::pass::PAINT_FILTER,
+            ludion_renderer::graph::pass::PAINT_BLEND,
         ],
     ),
     (
@@ -5856,7 +5860,7 @@ gpu_frame_max_ms = 9.5
             mesh_medium: true,
             transparent_medium: true,
             dof: true,
-            paint: true,
+            paint: Some(ludion_renderer::QualityParams::LOW.paint_scale),
             anamorphic: true,
             exposure_meter: true,
             gi_inject: Some([4, 4, 4]),
