@@ -83,20 +83,25 @@ use ludion::prelude::*;
 fn hovered_cell(world: &mut World) -> Option<(i32, i32)> {
     let cursor = world.resource::<InputState>()?.mouse().position();
     let extent = *world.resource::<RenderExtent>()?;
-    let (cam, xform) = world.query::<(&Camera, &Transform)>().next().map(|(c, t)| (c.clone(), *t))?;
+    let camera = world.entities().find(|&e| world.has::<Camera>(e))?;
+    let cam = world.component::<Camera>(camera)?;
+    let eye = world_transform(world, camera)?.trs;
     let projection = match cam.projection {
         Projection::Perspective { fov_y_deg } => math::Projection::Perspective { fov_y_deg },
         Projection::Orthographic { height, .. } => math::Projection::Orthographic { height },
     };
     let ray = math::camera_ray(
-        xform.translation, xform.rotation, projection, cam.near, cam.far, cursor,
-        extent.size(),
+        eye.translation, math::quat_to_euler_xyz_degrees(eye.rotation), projection, cam.near,
+        cam.far, cursor, extent.size(),
     )?;
     let grid = world.single::<Tilemap>()?;
-    let origin = world.component::<Transform>(grid)?.translation;
+    let origin = world_transform(world, grid)?.trs.translation;
     math::ray_tilemap_cell(&ray, world.component::<Tilemap>(grid)?, origin)
 }
 ```
+
+`world_transform` covers a parented camera or grid, but the grid must be unrotated and unscaled in
+the world: `ray_tilemap_cell` takes only an origin.
 
 An edge between two cells belongs to the **higher-index** one (the column to the right, the row
 below); the grid's outer edges are off the grid on all four sides. `None` means no cell: the cursor is
@@ -132,7 +137,7 @@ fn snap_movers_to_walkable_cells(world: &mut World, _ctx: &SystemCtx) {
     let grid = world.single::<Tilemap>();
     let Some(grid) = grid else { return };
     let map = world.component::<Tilemap>(grid).unwrap().clone();
-    let origin = world.component::<Transform>(grid).unwrap().translation;
+    let origin = world_transform(world, grid).unwrap().trs.translation;
 
     // Collect first (the query borrows the world), then apply.
     let movers: Vec<EntityId> = world.entities().filter(|&e| world.has::<Mover>(e)).collect();
