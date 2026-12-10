@@ -1,6 +1,7 @@
 // The `Environment`'s procedural cloud layer: one stateless density over world xz, on a horizontal
-// plane. The sky pass draws it. Any other term that has to agree with the drawn clouds (the sun on a
-// surface, shafts, ambient) calls this same function, so they cannot disagree about where a cloud is.
+// plane. The sky pass draws it, band-limited to the pixel (`cloud_density_lod`). Any other term that
+// has to agree with the drawn clouds (the sun on a surface, shafts, ambient) calls `cloud_density`:
+// the same field, so they cannot disagree about where a cloud is.
 // `ludion-renderer/src/clouds.rs` holds its CPU twin, statement for statement.
 //
 // A snippet cannot read a per-shader uniform struct, so the layer arrives as two lanes, packed once on
@@ -58,6 +59,29 @@ fn cloud_fbm(p: vec2<f32>) -> f32 {
     return sum / norm;
 }
 
+// `cloud_fbm` with the octaves finer than a pixel faded to their mean, `footprint` being the pixel's
+// size in base-octave cells: an octave is whole while the pixel is under half its cell, gone once the
+// pixel covers it. The branch keeps a footprint of 0 bit-identical to `cloud_fbm`.
+fn cloud_fbm_lod(p: vec2<f32>, footprint: f32) -> f32 {
+    var sum = 0.0;
+    var norm = 0.0;
+    var amp = 0.5;
+    var freq = 1u;
+    for (var o = 0u; o < CLOUD_OCTAVES; o = o + 1u) {
+        let shift = vec2<f32>(f32(o * 17u), f32(o * 59u));
+        var n = cloud_noise(p * f32(freq) + shift, CLOUD_PERIOD * freq);
+        let keep = 1.0 - smoothstep(0.5, 1.0, footprint * f32(freq));
+        if (keep < 1.0) {
+            n = mix(0.5, n, keep);
+        }
+        sum = sum + amp * n;
+        norm = norm + amp;
+        amp = amp * 0.5;
+        freq = freq * 2u;
+    }
+    return sum / norm;
+}
+
 // Cloud density in [0, 1] at a world xz on the layer: cover 0 is 0 everywhere, cover 1 is 1.
 fn cloud_density(xz: vec2<f32>, shape: vec4<f32>, look: vec4<f32>) -> f32 {
     let p = (xz - shape.xy) * shape.z;
@@ -66,6 +90,20 @@ fn cloud_density(xz: vec2<f32>, shape: vec4<f32>, look: vec4<f32>) -> f32 {
         cloud_fbm(p + vec2<f32>(5.0, 71.0)),
     );
     let n = clamp(cloud_fbm(p + CLOUD_WARP * warp), 0.0, 1.0);
+    let w = max(look.x, 0.02) * 0.5;
+    let c = mix(1.0 + w, -w, shape.w);
+    return smoothstep(c - w, c + w, n);
+}
+
+// `cloud_density` band-limited to a pixel `footprint` base-octave cells wide, for a view of the layer
+// itself, where grazing rays would otherwise alias and shimmer as the clouds drift.
+fn cloud_density_lod(xz: vec2<f32>, shape: vec4<f32>, look: vec4<f32>, footprint: f32) -> f32 {
+    let p = (xz - shape.xy) * shape.z;
+    let warp = vec2<f32>(
+        cloud_fbm_lod(p + vec2<f32>(37.0, 11.0), footprint),
+        cloud_fbm_lod(p + vec2<f32>(5.0, 71.0), footprint),
+    );
+    let n = clamp(cloud_fbm_lod(p + CLOUD_WARP * warp, footprint), 0.0, 1.0);
     let w = max(look.x, 0.02) * 0.5;
     let c = mix(1.0 + w, -w, shape.w);
     return smoothstep(c - w, c + w, n);

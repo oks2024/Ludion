@@ -1687,8 +1687,9 @@ pub mod code {
     /// but a negative value subtracts radiance in the scene target, and alpha is a coverage weight
     /// that premultiplied `over` turns into a negative destination weight past 1. Raised by the
     /// semantic validators of `PointLight`, `SpotLight`, `DirectionalLight`, `Sprite`, `Mesh`,
-    /// `Text`, `GroundMarker`, a `Tilemap` or `MeshGrid` legend entry and `ParticleEmitter`, and by a
-    /// pattern document's bullet kinds; the JSON Pointer names the element.
+    /// `Text`, `GroundMarker`, a `Tilemap` or `MeshGrid` legend entry, `ParticleEmitter` and
+    /// `Environment` (its `clouds.color`), and by a pattern document's bullet kinds; the JSON Pointer
+    /// names the element.
     pub const COLOR_COMPONENT_INVALID: DiagnosticCode = DiagnosticCode::new("L1263");
 
     /// `L1264` — a `Camera`'s `near` is not less than its `far`, so the projection has no depth

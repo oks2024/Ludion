@@ -1,0 +1,47 @@
+# Cloud sky budget — pinned RTX 3090, 1920x1080, release. PROVISIONAL: measured on that box only; the
+# macOS twin is owed and is measured on the M4, never derived from this file.
+#
+# Regression tripwires, NOT performance goals. Each ceiling below is roughly twice the median
+# measured by `ludion profile --scene … --frames 120` in `--release` on the pinned RTX 3090, so a
+# failure means a real, reproducible slowdown — never machine noise. All values are milliseconds.
+# Re-calibrate deliberately (a re-bless event) if a cost becomes intended and permanent —
+# `ludion explain L4005`.
+#
+# **One budget file, one calibration scene.** This one is `examples/gallery/cloud-sky.yaml`
+# (`Plan/cloud-sky.md`): one cloud layer over open ground under a low shadowed sun, with light shafts.
+# Checked with:
+#
+#   ludion profile --scene examples/gallery/cloud-sky.yaml --frames 120 --check budgets/pinned-rtx3090-cloud-sky.toml
+#
+# Not budget keys, recorded here — what the layer costs, against the same scene with `clouds:` removed
+# (medians of four, ms):
+#
+#                          clouds    none     delta
+#   scene (ground)         0.2068    0.0911   0.116
+#   transparents (sky)     0.2094    0.0123   0.197
+#   shafts                 0.4547    0.2273   0.227
+#   gpu frame              1.2444    0.7031   0.541
+#
+# 0.541 ms is 3.2 % of a 16.7 ms frame. Beside it, a crowd's `crowd_move` takes 8.51 ms, 51 %
+# (`budgets/pinned-rtx3090-crowd-motors.toml`): that is CPU sim cost, while clouds are per-pixel GPU
+# work that does not grow with the crowd.
+#
+# Measured 2026-12-10 over four 120-frame runs at 1920x1080, sim.threads 8.
+
+threads = 8
+
+# `gpu_frame_ms` read 1.4198 / 1.2440 / 1.2447 / 1.2437.
+gpu_frame_ms = 2.5       # 1.2444 measured (median of four)
+
+# `scene` 0.2079 / 0.2068 / 0.2068 / 0.2068; `transparents`, which draws the sky,
+# 0.2099 / 0.2089 / 0.2099 / 0.2089.
+[passes]
+scene = 0.42          # 0.2068 measured (median of four)
+transparents = 0.42   # 0.2094 measured (median of four)
+
+# The march and its blur: 0.4792 / 0.4741 / 0.4741 / 0.4731.
+[post_groups]
+shafts = 0.95   # 0.4741 measured (median of four)
+
+# Deliberately absent: the passes the layer does not touch, `load_total_ms`, `extract_ms` and
+# `[systems]` (the CLI links no game systems).

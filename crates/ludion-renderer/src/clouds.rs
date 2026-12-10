@@ -110,6 +110,32 @@ fn cloud_fbm(p: [f32; 2]) -> f32 {
     sum / norm
 }
 
+fn smoothstep(low: f32, high: f32, x: f32) -> f32 {
+    let t = ((x - low) / (high - low)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn cloud_fbm_lod(p: [f32; 2], footprint: f32) -> f32 {
+    let mut sum = 0.0;
+    let mut norm = 0.0;
+    let mut amp = 0.5;
+    let mut freq = 1u32;
+    for o in 0..CLOUD_OCTAVES {
+        let shift = [(o * 17) as f32, (o * 59) as f32];
+        let at = [p[0] * freq as f32 + shift[0], p[1] * freq as f32 + shift[1]];
+        let mut n = cloud_noise(at, CLOUD_PERIOD * freq);
+        let keep = 1.0 - smoothstep(0.5, 1.0, footprint * freq as f32);
+        if keep < 1.0 {
+            n = mix(0.5, n, keep);
+        }
+        sum += amp * n;
+        norm += amp;
+        amp *= 0.5;
+        freq *= 2;
+    }
+    sum / norm
+}
+
 /// Cloud density in `[0, 1]` at a world `x`/`z` on the layer: the CPU twin of the shader's
 /// `cloud_density`.
 pub fn cloud_density(xz: [f32; 2], data: &CloudData) -> f32 {
@@ -124,8 +150,43 @@ pub fn cloud_density(xz: [f32; 2], data: &CloudData) -> f32 {
     let n = cloud_fbm([p[0] + CLOUD_WARP * warp[0], p[1] + CLOUD_WARP * warp[1]]).clamp(0.0, 1.0);
     let w = data.softness.max(0.02) * 0.5;
     let c = mix(1.0 + w, -w, data.cover);
-    let t = ((n - (c - w)) / ((c + w) - (c - w))).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
+    smoothstep(c - w, c + w, n)
+}
+
+/// [`cloud_density`] band-limited to a pixel `footprint` base-octave cells wide, as the sky draws the
+/// layer: the CPU twin of the shader's `cloud_density_lod`. A footprint of `0` is `cloud_density`.
+///
+/// ```
+/// use ludion_renderer::{CloudData, cloud_density, cloud_density_lod};
+///
+/// let clouds = CloudData {
+///     offset: [0.0; 2],
+///     inv_scale: 1.0 / 400.0,
+///     cover: 0.5,
+///     softness: 0.5,
+///     altitude: 1000.0,
+///     color: [0.5; 3],
+/// };
+/// let at = [120.0, -35.0];
+/// assert_eq!(cloud_density_lod(at, &clouds, 0.0), cloud_density(at, &clouds));
+/// ```
+pub fn cloud_density_lod(xz: [f32; 2], data: &CloudData, footprint: f32) -> f32 {
+    let p = [
+        (xz[0] - data.offset[0]) * data.inv_scale,
+        (xz[1] - data.offset[1]) * data.inv_scale,
+    ];
+    let warp = [
+        cloud_fbm_lod([p[0] + 37.0, p[1] + 11.0], footprint),
+        cloud_fbm_lod([p[0] + 5.0, p[1] + 71.0], footprint),
+    ];
+    let n = cloud_fbm_lod(
+        [p[0] + CLOUD_WARP * warp[0], p[1] + CLOUD_WARP * warp[1]],
+        footprint,
+    )
+    .clamp(0.0, 1.0);
+    let w = data.softness.max(0.02) * 0.5;
+    let c = mix(1.0 + w, -w, data.cover);
+    smoothstep(c - w, c + w, n)
 }
 
 /// The share of the sun that reaches `p` through the layer, `to_sun` pointing at the sun: the CPU
@@ -277,6 +338,28 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_zero_footprint_is_the_full_detail_density() {
+        let d = data(0.5);
+        for xz in grid() {
+            assert_eq!(
+                cloud_density_lod(xz, &d, 0.0).to_bits(),
+                cloud_density(xz, &d).to_bits(),
+                "{xz:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_huge_footprint_leaves_the_field_of_means() {
+        let d = data(0.5);
+        let means = cloud_density_lod([0.0; 2], &d, 1.0e6);
+        for xz in grid() {
+            assert_eq!(cloud_density_lod(xz, &d, 1.0e6), means, "{xz:?}");
+        }
+        assert!((means - 0.5).abs() < 1.0e-6, "{means}");
+    }
+
     /// The twin mirrors these statements; the numeric agreement is the rendered gate's.
     #[test]
     fn twin_matches_the_wgsl() {
@@ -304,6 +387,12 @@ mod tests {
             "let hit = cloud_plane_xz(p, to_sun, look.y);",
             "if (!(to_sun.y > 0.0) || hit.w == 0.0) {",
             "return 1.0 - cloud_density(hit.xy, shape, look);",
+            "var n = cloud_noise(p * f32(freq) + shift, CLOUD_PERIOD * freq);",
+            "let keep = 1.0 - smoothstep(0.5, 1.0, footprint * f32(freq));",
+            "n = mix(0.5, n, keep);",
+            "cloud_fbm_lod(p + vec2<f32>(37.0, 11.0), footprint),",
+            "cloud_fbm_lod(p + vec2<f32>(5.0, 71.0), footprint),",
+            "let n = clamp(cloud_fbm_lod(p + CLOUD_WARP * warp, footprint), 0.0, 1.0);",
         ] {
             assert!(wgsl.contains(statement), "clouds.wgsl lost `{statement}`");
         }

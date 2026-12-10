@@ -84,9 +84,11 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 
     if (sky.cloud_look.z > 0.5) {
         let hit = cloud_plane_xz(sky.cam_pos.xyz, dir, sky.cloud_look.y);
+        // The pixel's size on the layer. Taken before the hit branch: derivatives need uniform control flow.
+        let footprint = max(fwidth(hit.x), fwidth(hit.y)) * sky.cloud_shape.z;
         if (hit.w > 0.5) {
-            let d = cloud_density(hit.xy, sky.cloud_shape, sky.cloud_look)
-                * smoothstep(0.0, 0.12, dir.y);
+            let d = cloud_density_lod(hit.xy, sky.cloud_shape, sky.cloud_look, footprint)
+                * smoothstep(0.03, 0.15, dir.y);
             var lit = sky.cloud_color.rgb;
             if (sky.cloud_sun.w > 0.5) {
                 // A second tap a quarter of a cloud mass toward the sun: less cloud there, more light.
@@ -96,7 +98,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
                 if (h > 1e-4) {
                     toward += sky.sun_dir.xz / h * (0.25 / sky.cloud_shape.z);
                 }
-                let d_sun = cloud_density(toward, sky.cloud_shape, sky.cloud_look);
+                let d_sun = cloud_density_lod(toward, sky.cloud_shape, sky.cloud_look, footprint);
                 lit += sky.cloud_sun.rgb * CLOUD_SUN_SCATTER
                     * cloud_hg(dot(dir, sky.sun_dir.xyz), CLOUD_G) * (1.0 - d_sun);
             }

@@ -10,7 +10,8 @@ description: Catalogue of budgets/ files: calibration scene, gated keys and meas
 
 The `*-particles-stress`, `*-physics-stress`, `*-shmup-stress` and `*-sprite-stress` families,
 `pinned-rtx3090-crowd-motors.toml`, `pinned-rtx3090-formations.toml`, `pinned-rtx3090-terrain.toml`,
-`pinned-rtx3090-terrain-nav.toml` and vigil's E6 pair carry `threads = 8`; the rest state no worker count.
+`pinned-rtx3090-terrain-nav.toml`, `pinned-rtx3090-cloud-sky.toml` and vigil's E6 pair carry `threads = 8`; the rest state no
+worker count.
 
 - `budgets/pinned-rtx3090.toml` / `budgets/pinned-apple-m4.toml` — the engine's own tripwire,
   calibrated on `examples/gallery/lights.yaml` (no `PostProcess`, so it renders the shipped
@@ -80,6 +81,11 @@ The `*-particles-stress`, `*-physics-stress`, `*-shmup-stress` and `*-sprite-str
   terrain at 1 m with five layers, a river and its 1 km far ring under a shadowed sun, `Plan/terrain.md` T5), gating the passes
   that draw terrain (`shadow`, `scene`) plus `gpu_frame_ms` and `load_total_ms`. Measured on the RTX 3090 2026-12-10: `shadow`
   0.0532, `scene` 0.1874, `gpu_frame_ms` 0.5181 (ceiling 1.05), load 545.8 (ceiling 1100). Provisional: the M4 twin is owed.
+- `budgets/pinned-rtx3090-cloud-sky.toml` — the cloud layer's, calibrated on `examples/gallery/cloud-sky.yaml` (open ground
+  under broken cloud and a low shadowed sun with light shafts, `Plan/cloud-sky.md`), gating the passes the clouds are drawn in
+  (`[passes]` `scene` and `transparents`, `[post_groups] shafts`) plus `gpu_frame_ms`. Measured on the RTX 3090 2026-12-10:
+  `scene` 0.2068, `transparents` 0.2094, shafts 0.4741, `gpu_frame_ms` 1.2444 (ceiling 2.5), of which the clouds are 0.541.
+  Provisional: the M4 twin is owed.
 - `budgets/pinned-rtx3090-physics-settle.toml` / `budgets/pinned-apple-m4-physics-settle.toml` — the physics
   settle prime's, checked by `settle_bench.rs` (ignored; it reads the host's `pinned-<box>-physics-settle.toml`
   through `platform_budget`) on a primed 2,000-body jointed town. `[systems_max] physics_step` 12.0 and

@@ -86,6 +86,7 @@ else:
   present, so a lit sprite under an `Environment` with no sun or lights reads black unless you author it.
 - **`ibl_intensity`** — an overall multiplier on the prefiltered sky's contribution to every lit
   surface, `>= 0` (default `1.0`).
+- **`clouds`** — one procedural cloud layer with its shadows (default none): `ludion docs clouds`.
 
 ## Sky authoring: a gradient, not a physical model
 

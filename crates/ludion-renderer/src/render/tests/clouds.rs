@@ -2,7 +2,7 @@
 //! ambient.
 
 use super::*;
-use crate::clouds::{CloudData, cloud_density, cloud_sun_share, drift_offset};
+use crate::clouds::{CloudData, cloud_density_lod, cloud_sun_share, drift_offset};
 
 const PX: u32 = 128;
 const SCALE: f32 = 200.0;
@@ -50,14 +50,26 @@ fn sky(clouds: Option<CloudData>) -> RenderScene {
     scene
 }
 
-/// The twin's density where pixel `(x, y)`'s ray meets the layer.
-fn twin_at(scene: &RenderScene, data: &CloudData, x: u32, y: u32) -> f32 {
+/// The world ray through the centre of pixel `(x, y)`.
+fn ray_at(scene: &RenderScene, x: u32, y: u32) -> Vec3 {
     let ndc = |p: u32| (p as f32 + 0.5) / PX as f32 * 2.0 - 1.0;
     let far = scene.depth_view_proj().inverse() * Vec3::new(ndc(x), -ndc(y), 1.0).extend(1.0);
-    let dir = (far.truncate() / far.w - scene.camera.position).normalize();
-    assert!(dir.y > 0.12, "the whole frame is above the horizon fade");
-    let hit = scene.camera.position + dir * ((data.altitude - scene.camera.position.y) / dir.y);
-    cloud_density([hit.x, hit.z], data)
+    (far.truncate() / far.w - scene.camera.position).normalize()
+}
+
+/// The twin's density where pixel `(x, y)`'s ray meets the layer, band-limited to the pixel as the
+/// sky draws it: the footprint is the shader's `fwidth`, the differences across the pixel's 2×2 quad.
+fn twin_at(scene: &RenderScene, data: &CloudData, x: u32, y: u32) -> f32 {
+    let hit = |x, y| {
+        let dir = ray_at(scene, x, y);
+        assert!(dir.y > 0.15, "the whole frame is above the horizon fade");
+        scene.camera.position + dir * ((data.altitude - scene.camera.position.y) / dir.y)
+    };
+    let here = hit(x, y);
+    let (left, top) = (x & !1, y & !1);
+    let width = (hit(left + 1, y) - hit(left, y)).abs() + (hit(x, top + 1) - hit(x, top)).abs();
+    let footprint = width.x.max(width.z) * data.inv_scale;
+    cloud_density_lod([here.x, here.z], data, footprint)
 }
 
 #[test]
@@ -121,6 +133,51 @@ fn needs_gpu_the_drawn_clouds_match_the_cpu_twin() {
         }
     }
     assert!(clear > 500 && cloud > 500, "clear {clear}, cloud {cloud}");
+}
+
+/// The low sky, where a pixel spans many metres of the layer, does not shimmer as the clouds drift:
+/// one tick moves them a third of a metre, and the frame barely changes.
+///
+/// Mean absolute difference per channel byte between the two ticks, on the RTX 3090: 0.101. With the
+/// sky calling the full-detail `cloud_density` instead it is 0.268, over the bound.
+#[test]
+fn needs_gpu_horizon_clouds_do_not_shimmer() {
+    const BOUND: f64 = 0.17;
+    let Some(renderer) = skip_or_renderer("horizon_clouds_do_not_shimmer") else {
+        return;
+    };
+    let low = |seconds| {
+        let mut scene = sky(Some(CloudData {
+            altitude: 3000.0,
+            ..clouds(0.5, seconds)
+        }));
+        let up = 12.0_f32.to_radians();
+        scene.camera.view =
+            Mat4::look_at_rh(Vec3::ZERO, Vec3::new(0.0, up.sin(), -up.cos()), Vec3::Y);
+        // About 1.4 mrad a pixel, near a 1080p game's.
+        scene.camera.projection = Mat4::perspective_rh(10.0_f32.to_radians(), 1.0, 0.1, 1000.0);
+        scene
+    };
+    let first = low(3.0);
+    let (bottom, top) = (
+        ray_at(&first, PX / 2, PX - 1).y,
+        ray_at(&first, PX / 2, 0).y,
+    );
+    assert!(bottom > 0.115 && top < 0.31, "band {bottom}..{top}");
+    let a = renderer.render(&first, size()).expect("first tick");
+    let b = renderer
+        .render(&low(3.0 + 1.0 / 60.0), size())
+        .expect("next tick");
+    assert_ne!(a.rgba, b.rgba, "the clouds drifted");
+    let mean = a
+        .rgba
+        .iter()
+        .zip(&b.rgba)
+        .map(|(&a, &b)| f64::from(a.abs_diff(b)))
+        .sum::<f64>()
+        / a.rgba.len() as f64;
+    println!("horizon cloud difference over one tick: {mean}");
+    assert!(mean <= BOUND, "the horizon shimmers: {mean}");
 }
 
 #[test]

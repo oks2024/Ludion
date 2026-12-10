@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use ludion_core::diagnostics::Diagnostic;
 use ludion_engine::DebugView;
-use ludion_testkit::{GoldenOutcome, GoldenTest, SuiteDefaults, bless_requested};
+use ludion_testkit::{DecodedImage, GoldenOutcome, GoldenTest, SuiteDefaults, bless_requested};
 
 mod common;
 
@@ -1460,6 +1460,79 @@ fn needs_gpu_figure_wave_strip_matches_committed_golden_at_exactly_one() {
         }
         Err(diagnostics) => panic!("the figure wave strip render failed: {diagnostics:?}"),
     }
+}
+
+/// `cloud-sky.yaml`'s clouds move on the game clock and do not flicker: a strip renders the same
+/// bytes twice, neighbouring ticks look alike, and the difference from tick 0 grows with time.
+///
+/// Mean absolute error between 480×270 cells below the label band, on the RTX 3090: 0.088 over one
+/// tick; 13.8, 18.9 and 21.0 against tick 0 at ticks 300, 600 and 900.
+#[test]
+fn needs_gpu_cloud_sky_drifts_without_flicker() {
+    const FRAMES: [u64; 6] = [0, 1, 2, 300, 600, 900];
+    const CELL: (u32, u32) = (480, 270);
+    /// Rows holding the burned-in `frame N` label, which differs between cells by construction.
+    const LABEL_ROWS: u32 = 70;
+    const ONE_TICK_MAE: f64 = 0.2;
+    const MOVED_MAE: f64 = 10.0;
+
+    let scene = gallery_dir().join("cloud-sky.yaml");
+    let render = || {
+        ludion_engine::render_frame_strip(
+            &scene,
+            &[],
+            &FRAMES,
+            CELL.0 * FRAMES.len() as u32,
+            CELL.1,
+            ludion_engine::RenderScale::NATIVE,
+        )
+    };
+    let strip = match render() {
+        Ok(outcome) => outcome.image,
+        Err(diagnostics) if is_skip(&diagnostics) => {
+            eprintln!("SKIPPED cloud_sky_drift: {}", skip_note(&diagnostics));
+            return;
+        }
+        Err(diagnostics) => panic!("the cloud sky strip render failed: {diagnostics:?}"),
+    };
+    let out = scratch_dir("cloud_sky_drift").join("strip.png");
+    strip.write_png(&out).expect("the strip writes");
+    println!("cloud sky strip: {}", out.display());
+    let again = render().expect("the second strip renders").image;
+    assert!(
+        again.rgba == strip.rgba,
+        "the same ticks must render the same bytes"
+    );
+
+    let cells: Vec<DecodedImage> = (0..FRAMES.len() as u32)
+        .map(|col| {
+            let rgba = (LABEL_ROWS..CELL.1)
+                .flat_map(|row| {
+                    let start = ((row * strip.width + col * CELL.0) * 4) as usize;
+                    &strip.rgba[start..start + (CELL.0 * 4) as usize]
+                })
+                .copied()
+                .collect();
+            DecodedImage {
+                width: CELL.0,
+                height: CELL.1 - LABEL_ROWS,
+                rgba,
+            }
+        })
+        .collect();
+    let mae = |a: usize, b: usize| ludion_testkit::compare(&cells[a], &cells[b]).mae;
+
+    let one_tick = [mae(0, 1), mae(1, 2)];
+    let drifted = [mae(0, 3), mae(0, 4), mae(0, 5)];
+    println!("cloud sky mae: one tick {one_tick:?}, against tick 0 {drifted:?}");
+    assert!(
+        one_tick.iter().all(|&m| m <= ONE_TICK_MAE),
+        "one tick of drift must be nearly invisible: mae {one_tick:?}"
+    );
+    assert!(
+        drifted[0] < drifted[1] && drifted[1] < drifted[2] && drifted[2] >= MOVED_MAE,
+        "the clouds must keep moving away from tick 0: mae {drifted:?}"
+    );
 }
 
 /// A voxel model document dispatched through [`GoldenTest`] renders its contact sheet: bless a tiny

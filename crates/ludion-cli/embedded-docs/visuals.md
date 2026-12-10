@@ -19,6 +19,7 @@ components you place and the systems that drive them are `ludion docs components
 - `ludion docs texture-ops` — every texture op with its fields, defaults and ranges.
 - `ludion docs lighting` — the `DirectionalLight` sun and its shadow map, and point-light density.
 - `ludion docs environment` — the `Environment` sky, image-based lighting, and `Fade` occlusion.
+- `ludion docs clouds` — the `Environment` cloud layer: sky, cloud shadows, shafts, overcast light.
 - `ludion docs global-illumination` — the baked `GiVolume` sky-visibility volume and its dump instruments.
 - `ludion docs ground-telegraphs` — the `GroundMarker` disc/segment ground telegraph.
 - `ludion docs drop-shadow` — the `DropShadow` projected contact shadow under a character.

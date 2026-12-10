@@ -1,0 +1,198 @@
+# Feature: one procedural cloud layer read by the sky, the sun on the ground, the light shafts and
+# the ambient light (ludion docs clouds). Open ground under broken cloud, looking toward the sun's
+# side of the sky through a thin fog. What to read in the image: soft irregular cloud masses overhead,
+# brighter toward the sun; matching patches of sun and shade across the plain and the columns; and
+# beams in the haze that fall through the gaps. The clouds drift on the game clock:
+#   ludion render --scene examples/gallery/cloud-sky.yaml --frames 0,300,600,900
+#     --width 1920 --height 270 --out strip.png
+format: 1
+name: "cloud-sky - broken cloud over open ground, with its shadows and beams"
+entities:
+  - name: camera
+    components:
+      Transform:
+        translation:
+          - 0.0
+          - 55.0
+          - 0.0
+        rotation:
+          - -5.0
+          - 0.0
+          - 0.0
+      Camera:
+        projection:
+          type: perspective
+          fov_y_deg: 60.0
+        far: 4000.0
+  - name: environment
+    components:
+      Environment:
+        sky_zenith:
+          - 0.06
+          - 0.16
+          - 0.5
+        sky_horizon:
+          - 0.32
+          - 0.46
+          - 0.68
+        sky_ground:
+          - 0.22
+          - 0.2
+          - 0.17
+        sun_disc_size: 2.0
+        sun_disc_intensity: 8.0
+        ibl_intensity: 0.35
+        clouds:
+          cover: 0.54
+          scale: 220.0
+          softness: 0.2
+          drift:
+            - 12.0
+            - 4.0
+          altitude: 280.0
+  - name: post
+    components:
+      PostProcess:
+        tonemap: aces
+        exposure: 0.75
+        fog_density: 0.0008
+        fog_sky: 1.0
+        fog_anisotropy: 0.6
+        shafts: 1.0
+  - name: sun
+    components:
+      DirectionalLight:
+        direction:
+          - 0.35
+          - -0.36
+          - 0.86
+        color:
+          - 1.0
+          - 0.93
+          - 0.82
+        intensity: 2.5
+        shadow_far: 2000.0
+        cascades: 4
+        shadow_distance: 800.0
+  - name: ground
+    components:
+      Transform:
+        scale:
+          - 4000.0
+          - 1.0
+          - 4000.0
+      Mesh:
+        shape: plane
+        color:
+          - 0.2
+          - 0.24
+          - 0.12
+          - 1.0
+  - name: column-1
+    components:
+      Transform:
+        translation:
+          - -35.0
+          - 15.0
+          - -120.0
+        scale:
+          - 8.0
+          - 30.0
+          - 8.0
+      Mesh:
+        shape: cube
+        color:
+          - 0.45
+          - 0.4
+          - 0.33
+          - 1.0
+  - name: column-2
+    components:
+      Transform:
+        translation:
+          - 30.0
+          - 10.0
+          - -90.0
+        scale:
+          - 6.0
+          - 20.0
+          - 6.0
+      Mesh:
+        shape: cube
+        color:
+          - 0.45
+          - 0.4
+          - 0.33
+          - 1.0
+  - name: column-3
+    components:
+      Transform:
+        translation:
+          - 90.0
+          - 25.0
+          - -220.0
+        scale:
+          - 14.0
+          - 50.0
+          - 14.0
+      Mesh:
+        shape: cube
+        color:
+          - 0.45
+          - 0.4
+          - 0.33
+          - 1.0
+  - name: column-4
+    components:
+      Transform:
+        translation:
+          - -110.0
+          - 20.0
+          - -300.0
+        scale:
+          - 12.0
+          - 40.0
+          - 12.0
+      Mesh:
+        shape: cube
+        color:
+          - 0.45
+          - 0.4
+          - 0.33
+          - 1.0
+  - name: hall
+    components:
+      Transform:
+        translation:
+          - 40.0
+          - 12.0
+          - -480.0
+        scale:
+          - 120.0
+          - 24.0
+          - 30.0
+      Mesh:
+        shape: cube
+        color:
+          - 0.4
+          - 0.3
+          - 0.25
+          - 1.0
+  - name: marker
+    components:
+      Transform:
+        translation:
+          - -12.0
+          - 4.0
+          - -150.0
+        scale:
+          - 4.0
+          - 8.0
+          - 4.0
+      Mesh:
+        shape: cube
+        color:
+          - 0.5
+          - 0.12
+          - 0.08
+          - 1.0
