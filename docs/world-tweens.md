@@ -76,18 +76,21 @@ Every field **replaces** the stored value it names: `translation`, `rotation` an
 ## Rules
 
 - **Several tracks on one field** order by `start`. Before the first `start` the value is that track's `from`. Otherwise the track with the latest `start` not after the position plays, so a finished track holds its end value until the next one starts, and a later `start` cuts off a track that overlaps it. Two tracks on one field with one `start` are `L1640`.
+- A track is exactly `to` at its end under every ease; `out_back` passes beyond `to` before it settles there.
+- **`L1640` is a check on documents:** it fires when a scene or wire payload is validated. A `Tween` built in Rust is not validated: a missing `from`/`to` number reads as `0`, extra numbers are ignored, and of two tracks on one field with one `start` the later list entry plays from that `start` on (before the field's first `start`, the earlier entry's `from` holds).
 - The value is a function of the position alone: playing forward, jumping and rewinding to a position draw the same bits.
 - Nothing is written to the world and the world hash does not move. A presentation entity is the home for the tween and its playhead (`ludion docs presentation`).
 - Children of a tweened entity follow it, as do its lights, decals and particles.
 - A playhead that is dead, has no `Playhead` or holds a non-finite `at` leaves the whole tween off: the stored values are drawn, with the degraded warning `L2310`.
 - A `color` or `flash` track on an entity without a `Sprite` is skipped with `L2311`.
-- **Tempo** is `Playhead::advance(rate, ticks)`, which adds `rate * ticks`; a per-tick system passes its tempo and `1.0`. `1.0` is real time, `4.0` fast-forward, `0.0` pause, `-1.0` rewind. A step is a direct write of `at`, one beat further on.
+- **Tempo** is `Playhead::advance(rate, ticks)`, which adds `rate * ticks`; a per-tick system passes its tempo and `1.0`. `1.0` is real time, `4.0` fast-forward, `0.0` pause, `-1.0` rewind. `advance` accumulates in `f64`, so a tempo with no exact binary form (`1.1`) lands next to a beat, not on it: for a step, a stop at a beat or a rewind to one, write `at` directly (`at = beat_start as f64`).
 - Game logic and tests sample the same function: `ludion::math::tween_sample(&tween, field, at, tick_rate)`.
 - A copyable transport (play, fast-forward, pause, step, rewind) is the engine's `world_tween_playback` example: `cargo run -p ludion --example world_tween_playback`.
 
 ## Gotchas
 
 - Move a playhead from a presentation system, on a presentation entity: such a system cannot write a resource (`L0028`).
+- A `Camera` or the sun on, or parented under, a tweened entity ignores the tween and uses the stored pose.
 - A clip-posed prefab part ignores its tween's transform tracks.
 - A `Static` entity's kept meshes do not follow a tween.
 - Under display-paced present a tweened pose updates once per tick, not per displayed frame.

@@ -8,7 +8,7 @@ use ludion_core::time::TickRate;
 use ludion_ecs::World;
 
 use crate::components::{
-    Playhead, Sprite, Transform, Tween, TweenClock, TweenField, TweenTrack, UiTweenRepeat,
+    Playhead, Sprite, Transform, Tween, TweenClock, TweenField, TweenTrack, UiEase, UiTweenRepeat,
 };
 use crate::entity_list::EntityList;
 use crate::hierarchy::{WorldAffines, level_trs};
@@ -36,13 +36,15 @@ pub(crate) fn track_progress(
     u as f32
 }
 
-/// The first `arity` lanes of `from` toward `to` at `eased`; exactly `to` from `eased >= 1`.
-pub(crate) fn lerp_lanes(from: &[f32], to: &[f32], eased: f32, arity: usize) -> [f32; 4] {
+/// The first `arity` lanes of `from` toward `to` at progress `u` under `ease`; exactly `to` from
+/// `u >= 1`. The snap tests `u`, not the eased value, which `out_back` takes past 1 mid-curve.
+pub(crate) fn lerp_lanes(from: &[f32], to: &[f32], u: f32, ease: UiEase, arity: usize) -> [f32; 4] {
+    let eased = ease.apply(u);
     let mut lanes = [0.0; 4];
     for (i, lane) in lanes.iter_mut().enumerate().take(arity) {
         let from = from.get(i).copied().unwrap_or(0.0);
         let to = to.get(i).copied().unwrap_or(0.0);
-        *lane = if eased >= 1.0 {
+        *lane = if u >= 1.0 {
             to
         } else {
             from + (to - from) * eased
@@ -101,8 +103,13 @@ pub fn tween_sample(
         }
         None => (first?, 0.0),
     };
-    let eased = track.ease.apply(u);
-    Some(lerp_lanes(&track.from, &track.to, eased, field.arity()))
+    Some(lerp_lanes(
+        &track.from,
+        &track.to,
+        u,
+        track.ease,
+        field.arity(),
+    ))
 }
 
 /// The instants a frame's tweens are sampled at, in ticks.
@@ -311,6 +318,27 @@ mod tests {
         ]));
         assert_eq!(flash(&tween, 9.9), Some(0.0));
         assert_eq!(flash(&tween, 10.0), Some(1.0));
+    }
+
+    #[test]
+    fn out_back_overshoots_to_mid_curve_and_ends_on_it() {
+        let tween = tween(json!([
+            { "field": "flash", "from": [0.0], "to": [1.0], "duration": 1.0, "ease": "out_back" }
+        ]));
+        assert!(flash(&tween, 48.0).is_some_and(|v| v > 1.0));
+        assert_eq!(flash(&tween, 60.0), Some(1.0));
+    }
+
+    /// `L1640` refuses this at load; a `Tween` built in Rust reaches the sampler with it.
+    #[test]
+    fn a_duplicate_start_plays_the_later_entry_but_holds_the_earlier_from_before_it() {
+        let tween = tween(json!([
+            { "field": "flash", "from": [1.0], "to": [2.0], "start": 60 },
+            { "field": "flash", "from": [5.0], "to": [6.0], "start": 60 },
+        ]));
+        assert_eq!(flash(&tween, 0.0), Some(1.0));
+        assert_eq!(flash(&tween, 60.0), Some(5.0));
+        assert_eq!(flash(&tween, 120.0), Some(6.0));
     }
 
     #[test]

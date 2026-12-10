@@ -1050,9 +1050,13 @@ pub fn ui_tween_sample(
             let elapsed = (frame - track.start) as f64;
             track_progress(elapsed, track.duration, track.repeat, rate)
         };
-        let eased = track.ease.apply(u);
-        let lanes = lerp_lanes(&track.from, &track.to, eased, field.arity());
-        out = Some(lanes);
+        out = Some(lerp_lanes(
+            &track.from,
+            &track.to,
+            u,
+            track.ease,
+            field.arity(),
+        ));
     }
     out
 }
@@ -1202,6 +1206,13 @@ mod motion_tests {
             assert_eq!(sample(&t, 0), 0.3, "{ease:?}");
             assert_eq!(sample(&t, 60), 0.9, "{ease:?}");
         }
+    }
+
+    #[test]
+    fn tween_out_back_overshoots_to_mid_curve() {
+        let mut t = track(0.0, 1.0, 0, 1.0);
+        t.ease = UiEase::OutBack;
+        assert!(sample(&t, 48) > 1.0);
     }
 
     fn camera() -> (Mat4, Mat4) {

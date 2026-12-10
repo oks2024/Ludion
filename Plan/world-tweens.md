@@ -39,6 +39,9 @@ design of record.
 9. **Why not sequences.** A sequence is a `kind: sequence` document of authored beats, and seeking one
    is a snapshot restore over the wire. A tween is a value of a clock the game owns, cheap to sample
    at any position every frame. `Plan/sequencer.md` is unchanged.
+10. **The end snap tests the un-eased progress.** A track is exactly `to` from `u >= 1`, not from an
+    eased value of 1, so `out_back` keeps its overshoot. The rule is the shared arithmetic's, so it
+    holds for `UiTween` too.
 
 ## Out of scope (triggers recorded)
 
@@ -48,6 +51,9 @@ design of record.
   `(at - started) * speed` clip ticks. Cost: a migration of the ~47 `Animation` struct-literal sites
   across `crates/`.
 - Editor UI.
+- **A camera or the sun under a `Tween`** uses the stored pose. The camera pose is also read by
+  `render.bounds`, UI hit-testing, secondary views, the present blend and the late latch, which would
+  all have to take the tweened pose with extract. Trigger: a game asks for a camera on a playhead.
 - Under display-paced present the blend pose table holds stored transforms, so a tweened pose updates
   at tick rate there, as clip poses do.
 - A `Static` entity's kept meshes do not follow a `Tween`.
