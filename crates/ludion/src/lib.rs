@@ -242,6 +242,10 @@ pub(crate) struct RunArgs {
     /// `cargo run -p <game> -- --check-docs` (Phase 15 / E4, `Plan/phase-15-data-docs.md` decision 7).
     #[arg(long, conflicts_with_all = ["profile", "trace"])]
     check_docs: bool,
+    /// Instead of hosting, explain a diagnostic code — an engine code, or one **this game**
+    /// registered with `EngineBuilder::diagnostic` — and exit. Without a code, lists every one.
+    #[arg(long, value_name = "CODE", num_args = 0..=1, default_missing_value = "")]
+    explain: Option<String>,
     /// Instead of hosting, validate `--scene` (else the builder's default scene) against **this
     /// game's** component registry — the built-ins plus everything the builder registers — and
     /// exit: every diagnostic rustc-style on stderr, then a one-line summary. This is the `check-scene` a real game scene can use; the
@@ -635,6 +639,11 @@ pub(crate) fn run_short_circuit(
     roots: &LaunchRoots,
 ) -> Result<ExitCode, (EngineBuilder, PathBuf)> {
     let args = &args.rebased(roots);
+
+    // Ahead of every setting, so a bad environment cannot block an explanation.
+    if let Some(code) = &args.explain {
+        return Ok(run_explain(&builder, code));
+    }
 
     // The worker count is resolved before anything else runs, so it covers every mode below
     // uniformly: `--threads`, else `LUDION_THREADS`, else the machine's capped available parallelism.
@@ -1820,6 +1829,59 @@ fn run_bake_probes(
     }
 }
 
+/// `--explain [CODE]`: the engine's `ludion explain`, plus the codes this game registers. An empty
+/// `code` lists them all.
+#[cfg(feature = "wire")]
+fn run_explain(builder: &EngineBuilder, code: &str) -> ExitCode {
+    use ludion_core::{codes, game_codes};
+
+    if let Err(invalid) = builder.register_diagnostic_codes() {
+        eprintln!("{invalid}");
+        return ExitCode::FAILURE;
+    }
+    let code = code.trim().to_ascii_uppercase();
+    if code.is_empty() {
+        for entry in codes::CODES.iter().chain(game_codes::all()) {
+            println!("{} [{}]: {}", entry.code, entry.severity, entry.title);
+        }
+        return ExitCode::SUCCESS;
+    }
+    if let Some(entry) = codes::explain(&code) {
+        println!("{} [{}]: {}", entry.code, entry.severity, entry.title);
+        println!();
+        println!("{}", entry.explanation);
+        return ExitCode::SUCCESS;
+    }
+    if let Some(note) = codes::retired(&code) {
+        println!("{code} [retired]: no longer raised");
+        println!();
+        println!("This code was retired — {note}. Retired codes are never reused.");
+        return ExitCode::SUCCESS;
+    }
+    let registered: Vec<String> = game_codes::all()
+        .iter()
+        .map(|entry| entry.code.to_string())
+        .collect();
+    let help = if registered.is_empty() {
+        "this game registers no codes; run `--explain` with no code to list the engine's"
+            .to_string()
+    } else {
+        format!(
+            "this game registers {}; run `--explain` with no code to list every code",
+            registered.join(", ")
+        )
+    };
+    eprintln!(
+        "{}",
+        Diagnostic::new(
+            code::UNKNOWN_DIAGNOSTIC_CODE,
+            format!("unknown diagnostic code: {code}"),
+        )
+        .with_help(help)
+    );
+    ExitCode::FAILURE
+}
+
 /// Runs `--check-docs`: builds the game's engine (its components, systems, default scene, and
 /// registered [`EngineBuilder::doc_kind`] kinds) against the resolved scene's content root and exits
 /// — no `Server::bind`, no GPU, no "listening" line. Building already performs the full content-root
@@ -2009,6 +2071,24 @@ fn report_boot_warnings(engine: &ludion_engine::Engine) {
         // on every platform.
         warning.path = warning.path.map(|path| path.replace('\\', "/"));
         eprintln!("{warning}");
+    }
+}
+
+#[cfg(all(test, feature = "wire"))]
+mod explain_tests {
+    use super::*;
+    use ludion_core::diagnostics::{DiagnosticCode, Severity};
+
+    #[test]
+    fn a_game_explains_the_codes_it_registers_and_no_other() {
+        let builder = EngineBuilder::new().diagnostic(
+            DiagnosticCode::new("L9001"),
+            Severity::Error,
+            "A mission map row is ragged.",
+        );
+        assert_eq!(run_explain(&builder, "l9001"), ExitCode::SUCCESS);
+        assert_eq!(run_explain(&builder, ""), ExitCode::SUCCESS);
+        assert_eq!(run_explain(&builder, "L9002"), ExitCode::FAILURE);
     }
 }
 

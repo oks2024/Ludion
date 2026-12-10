@@ -68,6 +68,18 @@ fn check_spawners(world: &mut World, _ctx: &SystemCtx) {
 }
 ```
 
+**A game's own codes.** A rule no engine code names takes one of the game's, `L9000`–`L9999`,
+registered once on the builder with its severity and explain text (the first line is the title). It
+then reports like an engine code. `cargo run -p <game> -- --explain L9001` prints it, and
+`--explain` alone lists every code. Outside the range is `L0039`, one code with two rows is `L0040`,
+and an `L9xxx` raised unregistered is an error carrying an `L0041` note.
+
+```rust,ignore
+const NO_SPAWNER: DiagnosticCode = DiagnosticCode::new("L9001");
+
+Engine::builder().diagnostic(NO_SPAWNER, Severity::Warning, "A wave names no spawner.")
+```
+
 ## The determinism rules that bind game code
 
 These make the sim bit-exact and reproducible. The engine's own sim crates enforce them with clippy

@@ -1,14 +1,16 @@
 //! Implementation of `ludion explain <CODE>`.
 
 use ludion_core::codes::{self, code::UNKNOWN_DIAGNOSTIC_CODE};
-use ludion_core::diagnostics::Diagnostic;
+use ludion_core::diagnostics::{Diagnostic, DiagnosticCode};
+use ludion_core::game_codes;
 use ludion_core::suggest::nearest;
 use std::process::ExitCode;
 
 /// Runs `ludion explain <code>`.
 ///
 /// Looks `code` up (case-insensitively) in the `ludion-core` diagnostic-code table and prints its
-/// severity, title, and long-form explanation to stdout. A retired code prints why it is gone. Any
+/// severity, title, and long-form explanation to stdout. A retired code prints why it is gone, and a
+/// game-range (`L9xxx`) code points at the game binary, which is what knows it. Any
 /// other code is reported as an [`L0001`](UNKNOWN_DIAGNOSTIC_CODE) diagnostic on stderr — via
 /// [`Diagnostic`]'s rustc-style `Display` impl, naming the nearest registered code when one is
 /// close — and returns a non-zero exit code.
@@ -24,6 +26,15 @@ pub fn run(code: &str) -> ExitCode {
         println!("{code} [retired]: no longer raised");
         println!();
         println!("This code was retired — {note}. Retired codes are never reused.");
+        return ExitCode::SUCCESS;
+    }
+    if DiagnosticCode::parse(&code).is_some_and(game_codes::in_range) {
+        println!("{code} [game]: a game-defined code");
+        println!();
+        println!(
+            "`L9000`-`L9999` belongs to games: each registers its own with `EngineBuilder::diagnostic`."
+        );
+        println!("run `cargo run -p <game> -- --explain {code}` in the game's workspace");
         return ExitCode::SUCCESS;
     }
     let help = match nearest(&code, codes::CODES.iter().map(|entry| entry.code.as_str())) {

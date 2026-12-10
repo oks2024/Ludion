@@ -47,7 +47,7 @@ use std::path::{Path, PathBuf};
 
 use ludion_core::audio::CategoryGains;
 use ludion_core::codes::code;
-use ludion_core::diagnostics::Diagnostic;
+use ludion_core::diagnostics::{Diagnostic, DiagnosticCode, Severity};
 use ludion_ecs::Registry;
 use ludion_protocol::Command;
 use ludion_protocol::command::SceneLoadParams;
@@ -153,6 +153,7 @@ pub struct EngineBuilder {
     profile_kind: Option<ProfileKind>,
     profile_path: Option<PathBuf>,
     default_scene: Option<PathBuf>,
+    diagnostic_codes: Vec<(DiagnosticCode, Severity, &'static str)>,
 }
 
 impl EngineBuilder {
@@ -208,6 +209,7 @@ impl EngineBuilder {
             profile_kind: None,
             profile_path: None,
             default_scene: None,
+            diagnostic_codes: Vec::new(),
         }
     }
 
@@ -1006,6 +1008,77 @@ impl EngineBuilder {
         self
     }
 
+    /// Registers one of the game's own diagnostic codes, in `L9000`–`L9999`, with its severity and
+    /// explain text; the text's first line is the title. The code then works everywhere an engine
+    /// code does: [`Diagnostic::new`] gives it this severity, a system reports it through
+    /// [`Diagnostics`](crate::Diagnostics), and a [`validate_docs`](EngineBuilder::validate_docs)
+    /// pass that returns it as an `Error` refuses the load.
+    ///
+    /// `build` fails with `L0039` for a code outside the range, and with `L0040` for a code
+    /// registered twice here or already held by this process with a different row.
+    ///
+    /// # Example
+    /// ```
+    /// use ludion_core::diagnostics::{Diagnostic, DiagnosticCode, Severity};
+    /// use ludion_engine::Engine;
+    ///
+    /// const RAGGED_ROW: DiagnosticCode = DiagnosticCode::new("L9200");
+    /// let engine = Engine::builder()
+    ///     .diagnostic(RAGGED_ROW, Severity::Warning, "A mission map row is ragged.")
+    ///     .build()
+    ///     .unwrap();
+    /// assert_eq!(Diagnostic::new(RAGGED_ROW, "row 3").severity, Severity::Warning);
+    /// # let _ = engine;
+    /// ```
+    #[must_use]
+    pub fn diagnostic(
+        mut self,
+        code: DiagnosticCode,
+        severity: Severity,
+        explanation: &'static str,
+    ) -> Self {
+        self.diagnostic_codes.push((code, severity, explanation));
+        self
+    }
+
+    /// Puts the codes [`diagnostic`](EngineBuilder::diagnostic) recorded into the process-wide
+    /// registry ([`ludion_core::game_codes`]). [`build_at`](EngineBuilder::build_at) calls it first;
+    /// a host that explains codes without building an engine calls it itself.
+    ///
+    /// # Errors
+    /// `L0039` or `L0040`, as [`diagnostic`](EngineBuilder::diagnostic) describes.
+    ///
+    /// # Example
+    /// ```
+    /// use ludion_core::codes;
+    /// use ludion_core::diagnostics::{DiagnosticCode, Severity};
+    /// use ludion_engine::Engine;
+    ///
+    /// let builder = Engine::builder().diagnostic(
+    ///     DiagnosticCode::new("L9201"),
+    ///     Severity::Error,
+    ///     "A wave names no spawner.",
+    /// );
+    /// builder.register_diagnostic_codes().unwrap();
+    /// assert!(codes::explain("L9201").is_some());
+    /// ```
+    pub fn register_diagnostic_codes(&self) -> Result<(), Diagnostic> {
+        for (index, &(code, severity, explanation)) in self.diagnostic_codes.iter().enumerate() {
+            if self.diagnostic_codes[..index]
+                .iter()
+                .any(|row| row.0 == code)
+            {
+                return Err(Diagnostic::new(
+                    code::GAME_CODE_DUPLICATE,
+                    format!("game diagnostic code {code} is registered twice on this builder"),
+                )
+                .with_help("call `EngineBuilder::diagnostic` once per code"));
+            }
+            ludion_core::game_codes::register(code, severity, explanation)?;
+        }
+        Ok(())
+    }
+
     /// Opts the game into projectile patterns: registers the engine-owned
     /// [`PatternDoc`](crate::PatternDoc) under `kind: pattern` **and** its validator
     /// ([`validate_pattern_docs`](crate::validate_pattern_docs)) in one call.
@@ -1476,6 +1549,8 @@ impl EngineBuilder {
     /// # Errors
     /// Any registration [`Diagnostic`], or an `L4018` for a duplicate or reserved system name.
     pub fn build_at(mut self, project_root: PathBuf) -> Result<Engine, Diagnostic> {
+        // First: every later check, and the doc validators, construct diagnostics.
+        self.register_diagnostic_codes()?;
         if let Some(at) = self.orphan_query {
             return Err(Diagnostic::new(
                 code::QUERY_DECL_NO_SYSTEM,
@@ -1819,6 +1894,28 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn a_game_code_registered_twice_on_one_builder_is_refused() {
+        let c = DiagnosticCode::new("L9905");
+        let err = Engine::builder()
+            .diagnostic(c, Severity::Error, "Once.")
+            .diagnostic(c, Severity::Error, "Once.")
+            .build()
+            .err()
+            .expect("the duplicate is refused");
+        assert_eq!(err.code, code::GAME_CODE_DUPLICATE);
+    }
+
+    #[test]
+    fn a_game_code_outside_the_game_range_is_refused() {
+        let err = Engine::builder()
+            .diagnostic(DiagnosticCode::new("L1001"), Severity::Error, "Taken.")
+            .build()
+            .err()
+            .expect("an engine code is refused");
+        assert_eq!(err.code, code::GAME_CODE_OUT_OF_RANGE);
     }
 
     #[test]

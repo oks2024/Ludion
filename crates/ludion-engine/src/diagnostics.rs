@@ -283,7 +283,7 @@ pub(crate) fn report_unregistered(world: &mut World, registry: &Registry) {
 mod tests {
     use super::{Diagnostics, report, report_full};
     use crate::{Engine, SceneSwitch, spawn_prefab};
-    use ludion_core::diagnostics::{Diagnostic, DiagnosticCode};
+    use ludion_core::diagnostics::{Diagnostic, DiagnosticCode, Severity};
     use ludion_core::ids::EntityId;
     use ludion_ecs::{SystemCtx, World};
     use ludion_protocol::command::EngineRestoreParams;
@@ -293,6 +293,19 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     const NAGGY: DiagnosticCode = DiagnosticCode::new("L1101");
+
+    #[test]
+    fn a_game_warning_latches_once_per_key_at_its_registered_severity() {
+        let code = DiagnosticCode::new("L9908");
+        ludion_core::game_codes::register(code, Severity::Warning, "A latched game lint.").unwrap();
+        let mut diagnostics = Diagnostics::default();
+        diagnostics.report(code, "a", "first");
+        diagnostics.report(code, "a", "again");
+        diagnostics.report(code, "b", "other offender");
+        let pending = diagnostics.pending();
+        assert_eq!(pending.len(), 2);
+        assert!(pending.iter().all(|d| d.severity == Severity::Warning));
+    }
 
     const SCENE: &str = "\
 format: 1

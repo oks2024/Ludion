@@ -45,6 +45,10 @@ document path (not an RFC 6901 pointer: no leading slash), and the print latch's
 doc reload — where a reload that makes a rule report a new error is refused and the old doc stays
 live, while warnings and errors that were already there print once and the reload applies.
 
+A rule that is not a reference (a ragged map row, a total over budget) takes one of the game's own
+codes, registered with `EngineBuilder::diagnostic` (`ludion docs systems`): its severity decides
+whether the pass refuses or warns. Runnable: `cargo run -p ludion --example game_codes`.
+
 ## One-of-a-kind docs
 
 A kind that is one file, not a set (`rules`, `tuning`), registers with `doc_singleton`:

@@ -24,22 +24,22 @@ fn explain_known_code_succeeds() {
     );
 }
 
-/// `ludion explain L9999` (an unregistered code) exits non-zero and reports itself as an L0001
+/// `ludion explain L6999` (an unregistered code) exits non-zero and reports itself as an L0001
 /// diagnostic on stderr.
 #[test]
 fn explain_unknown_code_fails_with_l0001() {
     let output = Command::new(env!("CARGO_BIN_EXE_ludion"))
-        .args(["explain", "L9999"])
+        .args(["explain", "L6999"])
         .output()
         .expect("failed to run the ludion binary");
 
     assert!(
         !output.status.success(),
-        "expected `ludion explain L9999` to fail"
+        "expected `ludion explain L6999` to fail"
     );
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("L0001"), "stderr was: {stderr}");
-    assert!(stderr.contains("L9999"), "stderr was: {stderr}");
+    assert!(stderr.contains("L6999"), "stderr was: {stderr}");
 }
 
 fn explain_output(args: &[&str]) -> std::process::Output {
@@ -67,6 +67,19 @@ fn explain_a_retired_code_says_why() {
     assert!(stdout.contains("L1193 [retired]"), "stdout was: {stdout}");
     assert!(stdout.contains("L1017"), "stdout was: {stdout}");
     assert!(!stdout.contains("mistyped"), "stdout was: {stdout}");
+}
+
+/// The CLI hosts no game, so a game-range code is pointed at the game binary.
+#[test]
+fn explain_a_game_range_code_points_at_the_game() {
+    let output = explain_output(&["l9001"]);
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.starts_with("L9001 [game]"), "stdout was: {stdout}");
+    assert!(
+        stdout.contains("cargo run -p <game> -- --explain L9001"),
+        "stdout was: {stdout}"
+    );
 }
 
 /// A near-miss names the closest registered code, and the diagnostic carries no invented pointer.
