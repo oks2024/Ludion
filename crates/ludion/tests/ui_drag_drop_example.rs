@@ -58,7 +58,13 @@ fn shoot_on_the_ground_is_one_ground_drop() {
 #[test]
 fn a_drop_is_never_a_ground_pick_and_the_ghost_shows_only_while_dragging() {
     let report = run(&acceptance(), (1920, 1080)).expect("the example runs");
-    assert!(report.samples.iter().all(|s| s.picks.count == 0));
+    // Neither the press-reacting nor the release-reacting world pick sees a drag.
+    assert!(
+        report
+            .samples
+            .iter()
+            .all(|s| s.picks.count == 0 && s.picks.releases == 0)
+    );
     let mid = &report.samples[1];
     assert_eq!(mid.dragging, Some(report.panels.tiles[2]));
     assert!(mid.ghost_visible);
@@ -66,6 +72,15 @@ fn a_drop_is_never_a_ground_pick_and_the_ghost_shows_only_while_dragging() {
     assert!(!end.ghost_visible);
     assert_eq!(end.cells, [None, None, Some("wait".to_string()), None]);
     assert_eq!(end.drops.count, 1);
+}
+
+#[test]
+fn a_plain_ground_click_reaches_both_world_picks() {
+    let release = drag(GROUND, GROUND, GROUND);
+    let report = run(&release, (1920, 1080)).expect("the example runs");
+    let end = report.samples.last().unwrap();
+    assert_eq!((end.picks.count, end.picks.releases), (1, 1));
+    assert_eq!(end.drops.count, 0);
 }
 
 #[test]

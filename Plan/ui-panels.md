@@ -6,6 +6,8 @@
 > mechanized** (facade, docs topic `ui-pointer`, example `ui_pointer`).
 > **Chunk 4a mechanized** (drag and drop core: D1–D3, `L1628`/`L1629`).
 > **Chunk 4b mechanized** (docs topic `ui-pointer` drag and drop section, example `ui_drag_drop`).
+> **Chunk 4c mechanized** (review fixes: same-tick release, ghost refusal, D4); `UiPointerState` no
+> longer derives `Eq`.
 > **Decision P11 is provisional — the owner has not confirmed it.**
 >
 > Owed: a gallery scene for ui-panels and its Windows/macOS goldens (a 24-card grid and an order menu
@@ -199,6 +201,10 @@ with `math::camera_ray` and `ray_tilemap_cell`/`ray_plane`. The optional `ghost`
 `UiGroup`) is centred on the cursor and shown while dragging, hidden after, and never picked.
 *Rejected:* a world point in `UiDrop` (the game owns the plane or tilemap it drops on).
 
+**D4 (provisional).** During a drag, focus stays on the source and a hovered `UiList` keeps its
+`selected`; `drop_hover` is the hover signal. *Why:* dragging across a strip must leave no hashed
+side effect.
+
 ## Amendment to `Plan/ui-widgets.md`
 
 Its Deferred entries "Widget tree / layout engine", "Engine-side focus across several live lists",
@@ -214,7 +220,7 @@ triggers fired, the widget tree stays refused (P11), input routing becomes one c
   docs topic `ui-layout`, an example.
 - **2 — focus.** F1–F4, scripted pad and keyboard tests reaching every item.
 - **3 — pointer.** P1–P6 and an example where a card click does not select the ground.
-- **4 — drag and drop.** D1–D3.
+- **4 — drag and drop.** D1–D4.
 
 ## Deferred / non-goals
 

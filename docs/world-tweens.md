@@ -79,7 +79,7 @@ Every field **replaces** the stored value it names: `translation`, `rotation` an
 - A track is exactly `to` at its end under every ease; `out_back` passes beyond `to` before it settles there.
 - **`L1640` is a check on documents:** it fires when a scene or wire payload is validated. A `Tween` built in Rust is not validated: a missing `from`/`to` number reads as `0`, extra numbers are ignored, and of two tracks on one field with one `start` the later list entry plays from that `start` on (before the field's first `start`, the earlier entry's `from` holds).
 - The value is a function of the position alone: playing forward, jumping and rewinding to a position draw the same bits.
-- Nothing is written to the world and the world hash does not move. A presentation entity is the home for the tween and its playhead (`ludion docs presentation`).
+- Nothing is written to the world. A presentation entity is the home for the tween and its playhead (`ludion docs presentation`), and there the world hash never moves. A sim entity's tween can change what a sim cursor's hashed `UiPointerState` picks, deterministically: that pick poses sim entities' tweens on `real`, `game` or sim-entity playheads, and skips a tween whose playhead is a presentation entity (scene load refuses that pairing, `L1036`).
 - Children of a tweened entity follow it, as do its lights, decals and particles.
 - A playhead that is dead, has no `Playhead` or holds a non-finite `at` leaves the whole tween off: the stored values are drawn, with the degraded warning `L2310`.
 - A `color` or `flash` track on an entity without a `Sprite` is skipped with `L2311`.

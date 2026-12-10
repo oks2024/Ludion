@@ -7,7 +7,7 @@
 //! its `drop`: onto a cell it writes the verb into the `Strip`, onto open screen it picks the ground
 //! under the release (`math::camera_ray` onto `y = 0`), onto any other UI it does nothing; the cell
 //! under a live drag is recoloured from `UiPointerState.drop_hover`. `ground_pick_system` runs after
-//! it and records left presses UI did not take, so a drop is never also a ground click.
+//! it and records left presses and releases UI did not take, so a drop is never also a ground click.
 //!
 //! The headless `main` drives a scripted mouse over the engine's real input route — `wait` onto
 //! cell 2, `shoot` onto the strip, `shoot` onto open ground — and prints each drop.
@@ -52,12 +52,13 @@ pub struct GroundDrops {
     pub last_point: Option<[f32; 2]>,
 }
 
-/// Game state on the cursor entity: how many left presses reached the ground, and the last
-/// ground point `[x, z]`.
+/// Game state on the cursor entity: how many left presses reached the ground, the last one's
+/// ground point `[x, z]`, and how many left releases reached it.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, Default, PartialEq)]
 pub struct GroundPicks {
     pub count: u32,
     pub last: Option<[f32; 2]>,
+    pub releases: u32,
 }
 
 pub fn game() -> EngineBuilder {
@@ -104,12 +105,14 @@ fn ui_system(world: &mut World, ctx: &SystemCtx) {
     }
 }
 
-/// On a left press, records where the mouse meets the ground — unless UI took the pointer.
+/// Records the left presses and releases that meet the ground — unless UI took the pointer.
 fn ground_pick_system(world: &mut World, _ctx: &SystemCtx) {
     let Some(input) = world.resource::<InputState>() else {
         return;
     };
-    if !input.mouse().was_pressed(MouseButton::Left) {
+    let pressed = input.mouse().was_pressed(MouseButton::Left);
+    let released = input.mouse().was_released(MouseButton::Left);
+    if !pressed && !released {
         return;
     }
     let position = input.mouse().position();
@@ -123,8 +126,11 @@ fn ground_pick_system(world: &mut World, _ctx: &SystemCtx) {
         if let Some(point) = ground
             && let Ok(Some(picks)) = world.get_mut::<GroundPicks>(cursor)
         {
-            picks.count += 1;
-            picks.last = Some(point);
+            if pressed {
+                picks.count += 1;
+                picks.last = Some(point);
+            }
+            picks.releases += u32::from(released);
         }
     }
 }

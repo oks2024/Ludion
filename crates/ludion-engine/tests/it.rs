@@ -242,6 +242,7 @@ mod ui_anchor_blend;
 mod ui_clip_draw;
 mod ui_focus;
 mod ui_group;
+mod ui_hit_world_tween;
 mod ui_hud;
 mod ui_layout;
 mod ui_list_nav;

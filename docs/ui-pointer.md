@@ -85,7 +85,7 @@ if let Some(drop) = r.drop {
 | --- | --- | --- |
 | `payload` | required | what is dragged; empty is `L1628` |
 | `threshold` | `8.0` | pointer travel that starts the drag, canvas units; not finite or not above 0 is `L1628` |
-| `ghost` | none | a `UiGroup` shown under the pointer; not a top-level group is `L1629`, never shown |
+| `ghost` | none | a `UiGroup` shown under the pointer; a refused one (below) is `L1629`, never shown |
 
 Without `UiFocusable` the component is ignored (`L1629`).
 
@@ -95,10 +95,12 @@ Without `UiFocusable` the component is ignored (`L1629`).
 | --- | --- | --- |
 | `accepts` | required | payloads taken; an empty list or an empty string in it is `L1628` |
 
-- **Click or drag.** The press becomes a drag on a held tick at least `threshold` canvas units (1080 tall) from where it went down, and stays one. A drag never activates; a release below the threshold is a click.
-- **Results.** `r.drag` (`source`, `payload`, `ghost_offset` in render pixels from the press) is set every held tick of the drag; the release tick sets `r.drop` (`source`, `payload`, `target`, `over_ui`, `position`) instead.
+- **Click or drag.** The press becomes a drag on a tick at least `threshold` canvas units (1080 tall) from where it went down, and stays one. A drag never activates; a release below the threshold is a click.
+- **Same-tick release.** A move past the threshold and the release arriving in one tick is a drop, with no `r.drag` before it. A press and release in one tick is a click.
+- **Results.** `r.drag` (`source`, `payload`, `ghost_offset`) is set every held tick of the drag; the release tick sets `r.drop` (`source`, `payload`, `target`, `over_ui`, `position`) instead. `ghost_offset` is cursor minus press position in render pixels, for a game that draws its own copy keeping the grab point; the engine's `ghost` is centred on the cursor instead.
+- **Focus is frozen.** While dragging, release tick included, focus stays on the source and no `UiList.selected` follows the pointer, so a drag across a list changes nothing in it; `drop_hover` is the hover signal.
 - **Target.** The first `UiDropTarget` accepting the payload (exact string), from the hovered element up its `group` chain, so a target on a panel takes drops on its children. `UiPointerState.drop_hover` names it during the drag: restyle from it.
-- **Ghost.** A top-level `UiGroup`, authored `visible: false`: while dragging it is shown with its box centred on the pointer (the step writes its `anchor`, `offset` and `visible`), hidden after, and never hovered. Several draggables may share one.
+- **Ghost.** A top-level `UiGroup`, authored `visible: false`: while dragging it is shown with its box centred on the pointer (the step writes its `anchor`, `offset` and `visible`), hidden after, and never hovered. Several draggables may share one. Refused (`L1629`, the drag still works): a group with a `group`, the source itself or an ancestor of it, one carrying `UiFocusable` or `UiFocusGroup`.
 - **Cancel.** A source that dies or loses `UiDraggable` mid-press yields no drop and no activation.
 - **Hash.** The drag fields are written only for a press on a draggable, so a session without one hashes as if drag and drop did not exist.
 

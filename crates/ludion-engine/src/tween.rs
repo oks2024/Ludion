@@ -5,7 +5,7 @@ use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
 use ludion_core::ids::EntityId;
 use ludion_core::time::TickRate;
-use ludion_ecs::World;
+use ludion_ecs::{World, is_presentation};
 
 use crate::components::{
     Playhead, Sprite, Transform, Tween, TweenClock, TweenField, TweenTrack, UiEase, UiTweenRepeat,
@@ -139,8 +139,15 @@ fn playhead_at(world: &World, id: EntityId) -> Option<f64> {
 }
 
 /// Poses every entity whose [`Tween`] animates its transform, so what hangs below it follows. Runs
-/// before the batch's first lookup, and before the poses that override it.
-pub(crate) fn pose(world: &World, ids: &EntityList, clocks: TweenClocks, poses: &mut WorldAffines) {
+/// before the batch's first lookup, and before the poses that override it. With `sim_only`, a tween
+/// clocked by a presentation playhead is skipped, so a sim query never reads presentation state.
+pub(crate) fn pose(
+    world: &World,
+    ids: &EntityList,
+    clocks: TweenClocks,
+    sim_only: bool,
+    poses: &mut WorldAffines,
+) {
     if world.component_count::<Tween>() == 0 {
         return;
     }
@@ -148,6 +155,9 @@ pub(crate) fn pose(world: &World, ids: &EntityList, clocks: TweenClocks, poses: 
         let Some(tween) = world.get::<Tween>(id).ok().flatten() else {
             continue;
         };
+        if sim_only && matches!(tween.clock, TweenClock::Playhead(p) if is_presentation(p)) {
+            continue;
+        }
         let Some(at) = clocks.position(world, tween) else {
             continue;
         };

@@ -518,7 +518,8 @@ fn scroll_target(
 /// `L1625` for a `UiFocusGroup` on an entity without both `UiGroup` and `UiLayout`, and for a
 /// `UiFocusable` whose entity names no `UiFocusGroup` entity in a `UiRect` (not `fill`/`fill_group`),
 /// `UiText`, `UiList` or `UiGroup` `group`. `L1629` for a `UiDraggable` without `UiFocusable`, and
-/// for a `ghost` that is not a top-level `UiGroup`.
+/// for a `ghost` that is not a top-level `UiGroup`, is the source or an ancestor of it, or carries
+/// `UiFocusable` or `UiFocusGroup`.
 pub(crate) fn scene_ui_focus_diagnostics(scene: &Scene) -> Vec<Diagnostic> {
     let has = |index: usize, component: &str| {
         scene
@@ -592,17 +593,26 @@ pub(crate) fn scene_ui_focus_diagnostics(scene: &Scene) -> Vec<Diagnostic> {
                     })
                 })
             };
-            if ghost_reference(draggable).is_some_and(|ghost| !top_level(ghost)) {
+            let refused = ghost_reference(draggable).and_then(|ghost| {
+                if !top_level(ghost) {
+                    Some("it must name an entity with a `UiGroup` that has no `group`")
+                } else if scene_chain(scene, i).any(|at| at == ghost) {
+                    Some("it is the draggable item or one of its `group` ancestors")
+                } else if has(ghost, "UiFocusable") || has(ghost, "UiFocusGroup") {
+                    Some("it carries `UiFocusable` or `UiFocusGroup`, so hiding it takes focus items")
+                } else {
+                    None
+                }
+            });
+            if let Some(why) = refused {
                 out.push(
                     Diagnostic::new(
                         code::UI_DRAG_IGNORED,
-                        "this `UiDraggable` ghost is never shown: it must name an entity with a \
-                         `UiGroup` that has no `group`"
-                            .to_string(),
+                        format!("this `UiDraggable` ghost is never shown: {why}"),
                     )
                     .with_path(format!("/entities/{i}/components/UiDraggable/ghost"))
                     .with_help(
-                        "point `ghost` at a top-level `UiGroup`, or remove it; \
+                        "point `ghost` at a top-level `UiGroup` of its own, or remove it; \
                          `ludion explain L1629`",
                     ),
                 );
@@ -610,6 +620,32 @@ pub(crate) fn scene_ui_focus_diagnostics(scene: &Scene) -> Vec<Diagnostic> {
         }
     }
     out
+}
+
+/// Entity `index`, then each group up its `group` chain: the static twin of the pointer step's walk.
+fn scene_chain(scene: &Scene, index: usize) -> impl Iterator<Item = usize> + '_ {
+    let group_in = move |at: usize, component: &str| {
+        let components = &scene.entities.get(at)?.components;
+        let (_, value) = components.iter().find(|(n, _)| n == component)?;
+        let flag = |f: &str| value.get(f).and_then(serde_json::Value::as_bool) == Some(true);
+        // A canvas-`fill` rect names no group.
+        if component == "UiRect" && flag("fill") && !flag("fill_group") {
+            return None;
+        }
+        reference(value)
+    };
+    std::iter::successors(Some(index), move |&at| {
+        if at == index {
+            [
+                "UiRect", "UiText", "UiList", "UiShape", "UiRadial", "UiGroup",
+            ]
+            .iter()
+            .find_map(|component| group_in(at, component))
+        } else {
+            group_in(at, "UiGroup")
+        }
+    })
+    .take(MAX_GROUP_DEPTH + 1)
 }
 
 /// The scene index a `UiDraggable`'s `ghost` field names, if it has one.
@@ -881,5 +917,50 @@ entities:
                 ("L1629", Some("/entities/4/components/UiDraggable/ghost")),
             ]
         );
+    }
+
+    #[test]
+    fn scene_check_refuses_a_ghost_holding_the_source_or_focus() {
+        // 0 a plain root, 1 the panel in it; items 2–4 name as ghost the root, the panel and the
+        // focusable 5; item 6 names the clean group 7. A self ghost never loads (`L1017`).
+        let at = |field: &str, index: usize| {
+            format!("        {field}:\n          index: {index}\n          generation: 0\n")
+        };
+        let draggable = |ghost: usize| {
+            format!(
+                "      UiFocusable: {{}}\n      UiDraggable:\n        payload: shoot\n{}",
+                at("ghost", ghost)
+            )
+        };
+        let item = |ghost: usize| {
+            format!(
+                "  - components:\n      UiGroup:\n{}{}",
+                at("group", 1),
+                draggable(ghost)
+            )
+        };
+        let group = "  - components:\n      UiGroup: {}\n";
+        let text = [
+            "format: 1\nentities:\n".to_string(),
+            group.to_string(),
+            format!(
+                "  - components:\n      UiGroup:\n{}      UiLayout: {{}}\n      UiFocusGroup: {{}}\n",
+                at("group", 0)
+            ),
+            item(0),
+            item(1),
+            item(5),
+            format!("{group}      UiFocusable: {{}}\n"),
+            item(7),
+            group.to_string(),
+        ]
+        .concat();
+        let found: Vec<String> = scene_ui_focus_diagnostics(&scene(&text))
+            .iter()
+            .filter(|d| d.code == code::UI_DRAG_IGNORED)
+            .filter_map(|d| d.path.clone())
+            .collect();
+        let ghost = |i: usize| format!("/entities/{i}/components/UiDraggable/ghost");
+        assert_eq!(found, [ghost(2), ghost(3), ghost(4)]);
     }
 }

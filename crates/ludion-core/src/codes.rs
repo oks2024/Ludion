@@ -2166,7 +2166,7 @@ pub mod code {
     pub const UI_POINTER_PHASE: DiagnosticCode = DiagnosticCode::new("L1627");
     /// `L1628` — a `UiDraggable` has an empty `payload` or a `threshold` that is not finite and above 0, or a `UiDropTarget` has an empty `accepts` or an empty string in it.
     pub const UI_DRAG_INVALID: DiagnosticCode = DiagnosticCode::new("L1628");
-    /// `L1629` — a `UiDraggable` without `UiFocusable`, or whose `ghost` is not a top-level `UiGroup`; ignored.
+    /// `L1629` — a `UiDraggable` without `UiFocusable`, or whose `ghost` is not a top-level `UiGroup`, holds the source or holds focus; ignored.
     pub const UI_DRAG_IGNORED: DiagnosticCode = DiagnosticCode::new("L1629");
     /// `L2302` — a UI element's `group` could not be resolved; drawn ungrouped.
     pub const UI_GROUP_UNRESOLVED: DiagnosticCode = DiagnosticCode::new("L2302");
@@ -11089,10 +11089,12 @@ A `UiDraggable` sits on an entity without `UiFocusable` (pointer
 `/entities/{i}/components/UiDraggable`): a drag starts from a focus item, so none ever starts. Or its
 `ghost` names an entity without `UiGroup`, or one whose `UiGroup` has a `group`
 (`.../UiDraggable/ghost`): the ghost is positioned on the screen canvas, so it must be a top-level
-group.
+group. A ghost is also refused when it is the draggable item itself or one of its `group` ancestors,
+or carries `UiFocusable` or `UiFocusGroup`: the drag hides its ghost on release, which would take the
+item or panel with it. The drag works; only the ghost is not shown.
 
 Fix: add `UiFocusable` to the draggable item, or remove `UiDraggable`; point `ghost` at a `UiGroup`
-without a `group`, or remove it.",
+without a `group` that is nothing else's panel or item, or remove it.",
     },
     CodeEntry {
         code: code::UI_GROUP_UNRESOLVED,

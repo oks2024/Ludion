@@ -6,7 +6,8 @@
 use std::collections::BTreeSet;
 
 use ludion_components::ui::{
-    UiDraggable, UiDropTarget, UiFocusState, UiGroup, UiPointer, UiPointerState, UiWorldAnchor,
+    UiDraggable, UiDropTarget, UiFocusGroup, UiFocusState, UiFocusable, UiGroup, UiPointer,
+    UiPointerState, UiWorldAnchor,
 };
 use ludion_core::codes::code;
 use ludion_core::ids::EntityId;
@@ -47,8 +48,9 @@ pub struct UiDrag {
     pub source: EntityId,
     /// Its `payload`.
     pub payload: String,
-    /// Pointer position minus the press position, render pixels: add it to the source's drawn
-    /// position to carry a copy that keeps the grab point.
+    /// Pointer position minus the press position, render pixels, for a game that draws its own
+    /// copy keeping the grab point: add it to the source's drawn position. The engine's `ghost` is
+    /// centred on the pointer instead.
     pub ghost_offset: [f32; 2],
 }
 
@@ -82,10 +84,13 @@ pub struct UiDrop {
 ///
 /// A press on an item carrying [`UiDraggable`] becomes a drag once the pointer has travelled
 /// `threshold` canvas units from it: [`UiPointerResult::drag`] is set every held tick, and the
-/// release returns a [`UiDrop`] instead of an activation. Its target is the first
-/// [`UiDropTarget`] accepting the payload, from the hovered element up its `group` chain. A
-/// `ghost` group is centred on the pointer and shown while dragging, hidden after, and never
-/// hovered. A source that dies or loses `UiDraggable` mid-press cancels: no drop, no activation.
+/// release returns a [`UiDrop`] instead of an activation, also when the travel and the release
+/// arrive in one tick. Its target is the first [`UiDropTarget`] accepting the payload, from the
+/// hovered element up its `group` chain. While dragging, focus stays on the source and no
+/// `UiList.selected` follows the pointer. A `ghost` group is centred on the pointer and shown while
+/// dragging, hidden after, and never hovered; one that is the source or an ancestor of it, or that
+/// carries `UiFocusable` or `UiFocusGroup`, is not shown. A source that dies or loses `UiDraggable`
+/// mid-press cancels: no drop, no activation.
 ///
 /// The step writes [`UiPointerState`] on the cursor, only when it changes. A dead cursor returns the
 /// default and writes nothing; a presentation cursor stepped from a sim system reports `L1627` once
@@ -155,8 +160,10 @@ pub fn ui_pointer_step(
     let cancelled = source.is_some() && from.is_none();
     let dragging = match (&dragged, from) {
         (Some(d), Some(from)) => {
+            // A release can carry the whole travel; one in the press's own tick is a click.
             was_dragging
-                || (pointer.held && crossed(from, pointer.position, pointer.viewport, d.threshold))
+                || ((pointer.held || (pointer.released && !pointer.pressed))
+                    && crossed(from, pointer.position, pointer.viewport, d.threshold))
         }
         _ => false,
     };
@@ -179,7 +186,9 @@ pub fn ui_pointer_step(
     });
     let drag_ghost = carried
         .and_then(|(_, d)| d.ghost)
-        .filter(|&g| is_ghost(world, g, presentation));
+        .zip(source)
+        .filter(|&(g, source)| is_ghost(world, g, source, presentation))
+        .map(|(g, _)| g);
 
     let activation = if pointer.released
         && drop.is_none()
@@ -202,12 +211,18 @@ pub fn ui_pointer_step(
     };
 
     // Owned reads are done; the writes follow.
-    if let Some(item) = item
+    if dragging {
+        // Focus may have followed the pointer off the source before the threshold.
+        if !was_dragging && let Some(source) = source {
+            focus_item(world, cursor, source, &panels);
+        }
+    } else if let Some(item) = item
         && (prev.item != Some(item) || pointer.pressed)
     {
         focus_item(world, cursor, item, &panels);
     }
-    if let (Some(list_id), Some(l)) = (hovered, line)
+    if !dragging
+        && let (Some(list_id), Some(l)) = (hovered, line)
         && (line != prev.line || hovered != prev.hovered || pointer.pressed)
     {
         follow_line(world, cursor, list_id, l);
@@ -299,9 +314,13 @@ fn crossed(from: [f32; 2], to: [f32; 2], viewport: (u32, u32), threshold: f32) -
     x * x + y * y >= threshold * threshold
 }
 
-/// A top-level `UiGroup` of the cursor's kind.
-fn is_ghost(world: &World, id: EntityId, presentation: bool) -> bool {
+/// A top-level `UiGroup` of the cursor's kind that moving and hiding cannot take `source` or a
+/// focus item with.
+fn is_ghost(world: &World, id: EntityId, source: EntityId, presentation: bool) -> bool {
     is_presentation(id) == presentation
+        && !group_chain(world, source).any(|at| at == id)
+        && !world.has::<UiFocusable>(id)
+        && !world.has::<UiFocusGroup>(id)
         && world
             .get::<UiGroup>(id)
             .ok()

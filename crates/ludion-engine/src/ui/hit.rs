@@ -25,6 +25,7 @@ use crate::components::{Anchor, UiList, UiRadial, UiRect, UiShape, UiText, UiWor
 use crate::entity_list::EntityList;
 use crate::fonts::FontLibrary;
 use crate::hierarchy::WorldAffines;
+use crate::tween::TweenClocks;
 use ludion_font::FontFace;
 
 /// Whether `cursor` (render-target pixels, top-left origin, `+Y` down) is over the UI element on
@@ -124,8 +125,8 @@ fn unrotate(p: [f32; 2], rotation: &UiRotation) -> [f32; 2] {
 }
 
 /// What every hit test in one query shares: the camera, fonts and locale, the resolved group
-/// transforms with their layout memo, and the world poses. Built once per query and never kept across
-/// a world write.
+/// transforms with their layout memo, and the world poses, world tweens applied as extract draws
+/// them. Built once per query and never kept across a world write.
 pub(crate) struct HitScene<'w> {
     base: FrameBase<'w>,
     poses: WorldAffines,
@@ -199,6 +200,13 @@ impl<'w> HitScene<'w> {
         let locale = fonts
             .filter(|library| library.has_locale_overrides())
             .map(|_| crate::localization::active_locale(world));
+        let clocks = TweenClocks {
+            real: now.ticks() as f64,
+            game: game_now.as_q16() as f64 / 65536.0,
+            rate: now.rate(),
+        };
+        let mut poses = WorldAffines::new();
+        crate::tween::pose(world, &ids, clocks, kind == Some(false), &mut poses);
         Some(HitScene {
             base: FrameBase {
                 world,
@@ -211,7 +219,7 @@ impl<'w> HitScene<'w> {
                 fonts,
                 locale,
             },
-            poses: WorldAffines::new(),
+            poses,
             groups: UiGroups::default(),
             degraded: Vec::new(),
             skip_anchored,

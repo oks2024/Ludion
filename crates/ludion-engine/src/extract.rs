@@ -4532,7 +4532,7 @@ pub(crate) fn place_poses<'w>(
     clocks: TweenClocks,
 ) -> (SkinFollowers<'w>, SocketPalettes) {
     // First: no lookup has memoized yet, and a clip posing the same part overrides its tween.
-    crate::tween::pose(world, ids, clocks, poses);
+    crate::tween::pose(world, ids, clocks, false, poses);
     prefab_part_poses(world, ids, assets, now, poses);
     pose_sockets(world, ids, assets, poses, now)
 }
