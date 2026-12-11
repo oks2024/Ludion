@@ -5,10 +5,10 @@ use super::*;
 use crate::clouds::{CloudData, cloud_density_lod, cloud_sun_share, drift_offset};
 use ludion_core::math::glam::Quat;
 
-const PX: u32 = 128;
+pub(super) const PX: u32 = 128;
 const SCALE: f32 = 200.0;
 
-fn size() -> FrameSize {
+pub(super) fn size() -> FrameSize {
     FrameSize::native(PX, PX)
 }
 
@@ -53,7 +53,7 @@ fn sky(clouds: Option<CloudData>) -> RenderScene {
 }
 
 /// The world ray through the centre of pixel `(x, y)`.
-fn ray_at(scene: &RenderScene, x: u32, y: u32) -> Vec3 {
+pub(super) fn ray_at(scene: &RenderScene, x: u32, y: u32) -> Vec3 {
     let ndc = |p: u32| (p as f32 + 0.5) / PX as f32 * 2.0 - 1.0;
     let far = scene.depth_view_proj().inverse() * Vec3::new(ndc(x), -ndc(y), 1.0).extend(1.0);
     (far.truncate() / far.w - scene.camera.position).normalize()
@@ -202,7 +202,7 @@ fn needs_gpu_clouds_follow_the_clock() {
 }
 
 /// [`clouds`] with masses small enough that a few tens of metres of ground hold clear and cloud.
-fn small_clouds(cover: f32) -> CloudData {
+pub(super) fn small_clouds(cover: f32) -> CloudData {
     CloudData {
         offset: drift_offset([0.0; 2], [0.0; 2], 1, 15.0, 0.0),
         inv_scale: 1.0 / 15.0,
@@ -212,7 +212,7 @@ fn small_clouds(cover: f32) -> CloudData {
 }
 
 /// Grey ground seen from above under a slanted white sun, with no `Environment`.
-fn sunlit_ground() -> RenderScene {
+pub(super) fn sunlit_ground() -> RenderScene {
     let mut scene = RenderScene::empty((PX, PX));
     let position = Vec3::new(0.0, 30.0, 30.0);
     scene.camera = crate::scene::RenderCamera {

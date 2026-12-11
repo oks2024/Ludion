@@ -153,6 +153,9 @@ pub struct SpriteInstance {
     /// texel × tint with no light lookup. A per-instance flag, not a second pipeline, so it never
     /// splits a batch.
     pub lit: bool,
+    /// The cloud shadow is taken per pixel (a tilemap cell) rather than once at the quad's base. Read
+    /// only on a lit quad under `RenderScene::clouds`.
+    pub cloud_per_pixel: bool,
     /// The sort key: sprites draw in `(layer, view depth back-to-front, scene order)` order, `layer`
     /// the primary key. Batches split on a `(layer run, texture)` change.
     pub layer: i16,

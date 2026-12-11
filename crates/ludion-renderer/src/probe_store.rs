@@ -1156,6 +1156,7 @@ mod tests {
                     texture: None,
                     uv: SpriteInstance::FULL_UV,
                     lit: true,
+                    cloud_per_pixel: false,
                     layer: 0,
                     additive: false,
                     flash: 0.0,

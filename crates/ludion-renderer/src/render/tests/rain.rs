@@ -9,7 +9,7 @@ fn size() -> FrameSize {
     FrameSize::native(PX, PX)
 }
 
-fn rain(time_s: f32) -> RainData {
+pub(super) fn rain(time_s: f32) -> RainData {
     RainData {
         radius: 16.0,
         height: [-6.0, 14.0],

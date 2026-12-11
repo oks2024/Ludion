@@ -9,6 +9,7 @@ mod blended;
 mod cascade_receiver_cull;
 mod cascade_split;
 mod clouds;
+mod clouds_billboards;
 mod exposure;
 mod exposure_view;
 mod film;
@@ -2150,6 +2151,7 @@ fn needs_gpu_a_lit_sprite_takes_the_sun_unshadowed() {
         texture: None,
         uv: crate::scene::SpriteInstance::FULL_UV,
         lit: true,
+        cloud_per_pixel: false,
         layer: 0,
         additive: false,
         flash: 0.0,
@@ -12445,6 +12447,7 @@ fn layer_sprite(center: Vec3, color: [f32; 4], additive: bool) -> crate::scene::
         texture: None,
         uv: crate::scene::SpriteInstance::FULL_UV,
         lit: false,
+        cloud_per_pixel: false,
         layer: 0,
         additive,
         flash: 0.0,
@@ -13353,6 +13356,7 @@ fn needs_gpu_a_lit_sprite_sees_lights_past_the_old_cap() {
         texture: None,
         uv: crate::scene::SpriteInstance::FULL_UV,
         lit: true,
+        cloud_per_pixel: false,
         layer: 0,
         additive: false,
         flash: 0.0,
@@ -13548,6 +13552,7 @@ fn needs_gpu_the_culled_build_renders_byte_identically_to_the_degenerate_oracle(
             texture: None,
             uv: crate::scene::SpriteInstance::FULL_UV,
             lit: true,
+            cloud_per_pixel: false,
             layer: 0,
             additive: false,
             flash: 0.0,
@@ -13754,6 +13759,7 @@ fn needs_gpu_a_lit_sprite_inside_a_spot_cone_is_lit() {
         texture: None,
         uv: crate::scene::SpriteInstance::FULL_UV,
         lit: true,
+        cloud_per_pixel: false,
         layer: 0,
         additive: false,
         flash: 0.0,
@@ -14334,6 +14340,7 @@ fn sprite_at(center: Vec3, layer: i16) -> SpriteInstance {
         texture: None,
         uv: SpriteInstance::FULL_UV,
         lit: false,
+        cloud_per_pixel: false,
         layer,
         additive: false,
         flash: 0.0,
@@ -14562,6 +14569,7 @@ fn needs_gpu_a_lit_particle_matches_a_lit_sprite_at_its_centre() {
             texture: None,
             uv: crate::scene::SpriteInstance::FULL_UV,
             lit: true,
+            cloud_per_pixel: false,
             layer: 0,
             additive,
             flash: 0.0,

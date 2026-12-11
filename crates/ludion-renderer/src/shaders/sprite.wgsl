@@ -13,7 +13,7 @@
 // The `Camera` uniform (@group 0) and the clustered-forward light set (@group 1: the `LightHeader`
 // uniform, `light_list`, `cluster_table`, `cluster_lights`) and `shade_two_sided` are shared snippets
 // composed ahead of this file (`shaders/snippets/camera.wgsl`, `snippets/lights.wgsl`,
-// `snippets/billboard_light.wgsl`) — see Plan/shader-bindgen.md decision 16. This body declares only
+// `snippets/billboard_light.wgsl`, `snippets/clouds.wgsl`) — see Plan/shader-bindgen.md decision 16. This body declares only
 // the sprite-specific texture group.
 
 @group(2) @binding(0) var sprite_tex: texture_2d<f32>;
@@ -21,9 +21,11 @@
 
 // `flags` bit 0: the quad takes light. Bit 1: additive compositing (withhold the output alpha).
 // Bit 2: the quad tiles/scrolls its sub-rectangle, so the fragment stage wraps instead of clamping.
+// Bit 3: a tilemap cell takes the cloud share per pixel; any other lit quad takes it once, at its base.
 const FLAG_LIT: u32 = 1u;
 const FLAG_ADDITIVE: u32 = 2u;
 const FLAG_WRAP: u32 = 4u;
+const FLAG_CLOUD_PIXEL: u32 = 8u;
 
 struct VsIn {
     @location(0) center: vec3<f32>,
@@ -55,6 +57,8 @@ struct VsOut {
     @location(7) @interpolate(flat) rect: vec4<f32>,
     @location(8) @interpolate(flat) uv_tile: vec4<f32>,
     @location(9) @interpolate(flat) medium: f32,
+    // The cloud share at the quad's base; 1 for an unlit or per-pixel quad.
+    @location(10) @interpolate(flat) sun_cloud: f32,
 };
 
 @vertex
@@ -76,7 +80,21 @@ fn vs_main(in: VsIn, @builtin(vertex_index) vi: u32) -> VsOut {
     out.rect = in.uv;
     out.uv_tile = in.uv_tile;
     out.medium = in.medium;
+    // The base anchor is the bottom-edge midpoint, so a standing sprite is shaded as the ground under it.
+    out.sun_cloud = 1.0;
+    if ((in.flags & (FLAG_LIT | FLAG_CLOUD_PIXEL)) == FLAG_LIT) {
+        out.sun_cloud = billboard_sun_cloud(in.center - 0.5 * in.up);
+    }
     return out;
+}
+
+// A lit fragment's light, the cloud share taken here for a per-pixel quad.
+fn sprite_light(in: VsOut) -> vec3<f32> {
+    var sun_cloud = in.sun_cloud;
+    if ((in.flags & FLAG_CLOUD_PIXEL) != 0u) {
+        sun_cloud = billboard_sun_cloud(in.world_pos);
+    }
+    return shade_two_sided(in.world_pos, in.normal, in.clip.xy, sun_cloud);
 }
 
 @fragment
@@ -94,7 +112,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     var rgb = texel.rgb * in.color.rgb * in.color.a;
     let alpha = texel.a * in.color.a;
     if ((in.flags & FLAG_LIT) != 0u) {
-        rgb = rgb * shade_two_sided(in.world_pos, in.normal, in.clip.xy);
+        rgb = rgb * sprite_light(in);
     }
     // Hit-flash: lerp toward flash_color in premultiplied space (so the flash weights by the same
     // alpha the colour does). amount 0 mixes nothing — render-identical by construction.
@@ -123,7 +141,7 @@ fn fs_depth(in: VsOut) -> @location(0) vec4<f32> {
         // The colour `fs_main` adds: lit, then flashed.
         var rgb = texel.rgb * in.color.rgb * in.color.a;
         if ((in.flags & FLAG_LIT) != 0u) {
-            rgb = rgb * shade_two_sided(in.world_pos, in.normal, in.clip.xy);
+            rgb = rgb * sprite_light(in);
         }
         rgb = mix(rgb, in.flash.rgb * alpha, clamp(in.flash.a, 0.0, 1.0));
         weight = alpha * min(1.0, max(rgb.r, max(rgb.g, rgb.b)));

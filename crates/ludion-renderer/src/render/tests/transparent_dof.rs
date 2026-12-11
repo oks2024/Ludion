@@ -1056,6 +1056,7 @@ fn needs_gpu_a_non_finite_scene_texel_never_darkens_the_bloom() {
             texture: None,
             uv: crate::scene::SpriteInstance::FULL_UV,
             lit: false,
+            cloud_per_pixel: false,
             layer: 0,
             additive: true,
             flash: 0.0,

@@ -253,6 +253,11 @@ fn tilemap_expands_row_major_into_sprites() {
     let colors: Vec<[f32; 4]> = scene.sprites.iter().map(|s| s.color).collect();
     assert_eq!(colors, vec![red, blue, blue, red]);
 
+    assert!(
+        scene.sprites.iter().all(|s| s.cloud_per_pixel),
+        "a tilemap cell takes the cloud shadow per pixel"
+    );
+
     // Each cell is a `cell_size × cell_size` axis-aligned quad.
     for sprite in &scene.sprites {
         assert!((sprite.right.length() - 2.0).abs() < 1e-6);
@@ -3130,6 +3135,10 @@ fn a_default_sprite_carries_no_tiling_and_no_offset() {
     let sprite = only_sprite_at(&scroll_world(Sprite::default()), 0);
     assert_eq!(sprite.uv_repeat, [1.0, 1.0]);
     assert_eq!(sprite.uv_offset, [0.0, 0.0]);
+    assert!(
+        !sprite.cloud_per_pixel,
+        "a sprite takes the cloud shadow once, at its base"
+    );
 }
 
 /// `uv_scroll` is evaluated against the frame's own `SimTime`: two different `now`s give two

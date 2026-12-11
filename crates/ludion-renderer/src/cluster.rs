@@ -169,6 +169,7 @@ pub(crate) fn build_lights(
 
     let (scale, bias) = shell_ladder();
     let sun = scene.sun.as_ref();
+    let [cloud_shape, cloud_look] = scene.clouds.map_or([[0.0; 4]; 2], |c| c.lanes());
     let header = LightHeader {
         ambient: [scene.ambient[0], scene.ambient[1], scene.ambient[2], 1.0],
         grid: [
@@ -181,6 +182,8 @@ pub(crate) fn build_lights(
             [s.direction.x, s.direction.y, s.direction.z, 0.0]
         }),
         sun_color: sun.map_or([0.0; 4], |s| [s.color.x, s.color.y, s.color.z, 0.0]),
+        cloud_shape,
+        cloud_look,
     };
 
     let (mut table, mut indices, mut stats) = match build {
@@ -665,6 +668,13 @@ mod tests {
         let ty = tile_of(frag_pos.1, header.grid[1], CLUSTER_TILES_Y);
         let shell = shell_of(dist_sq, (header.grid[2], header.grid[3]));
         ((shell * CLUSTER_TILES_Y + ty) * CLUSTER_TILES_X + tx) as usize
+    }
+
+    #[test]
+    fn a_scene_without_clouds_keeps_the_cloud_lanes_zero() {
+        let scene = RenderScene::empty(EXTENT);
+        let header = build_lights(&scene, EXTENT, ClusterBuild::Culled).header;
+        assert_eq!([header.cloud_shape, header.cloud_look], [[0.0; 4]; 2]);
     }
 
     /// A light that occupies a small patch of screen at a settled distance bins into a handful of

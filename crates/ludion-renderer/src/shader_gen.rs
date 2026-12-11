@@ -23,12 +23,12 @@ pub const BRDF_SAMPLES: u32 = 256;
 
 /// `CLOUD_OCTAVES`, hoisted from WGSL `const CLOUD_OCTAVES: u32`.
 ///
-/// Declared in `decal_lit.wgsl`, `mesh.wgsl`, `shafts.wgsl`, `sky.wgsl`, `terrain.wgsl`.
+/// Declared in `decal_lit.wgsl`, `mesh.wgsl`, `particle.wgsl`, `rain.wgsl`, `shafts.wgsl`, `sky.wgsl`, `sprite.wgsl`, `terrain.wgsl`.
 pub const CLOUD_OCTAVES: u32 = 5;
 
 /// `CLOUD_PERIOD`, hoisted from WGSL `const CLOUD_PERIOD: u32`.
 ///
-/// Declared in `decal_lit.wgsl`, `mesh.wgsl`, `shafts.wgsl`, `sky.wgsl`, `terrain.wgsl`.
+/// Declared in `decal_lit.wgsl`, `mesh.wgsl`, `particle.wgsl`, `rain.wgsl`, `shafts.wgsl`, `sky.wgsl`, `sprite.wgsl`, `terrain.wgsl`.
 pub const CLOUD_PERIOD: u32 = 256;
 
 /// `CLUSTER_SLICES`, hoisted from WGSL `const CLUSTER_SLICES: u32`.
@@ -50,6 +50,11 @@ pub const CLUSTER_TILES_Y: u32 = 9;
 ///
 /// Declared in `sprite.wgsl`.
 pub const FLAG_ADDITIVE: u32 = 2;
+
+/// `FLAG_CLOUD_PIXEL`, hoisted from WGSL `const FLAG_CLOUD_PIXEL: u32`.
+///
+/// Declared in `sprite.wgsl`.
+pub const FLAG_CLOUD_PIXEL: u32 = 8;
 
 /// `FLAG_LIT`, hoisted from WGSL `const FLAG_LIT: u32`.
 ///
@@ -805,12 +810,16 @@ pub struct LightHeader {
     pub grid: [f32; 4],
     pub sun_direction: [f32; 4],
     pub sun_color: [f32; 4],
+    pub cloud_shape: [f32; 4],
+    pub cloud_look: [f32; 4],
 }
-const _: () = assert!(core::mem::size_of::<LightHeader>() == 64);
+const _: () = assert!(core::mem::size_of::<LightHeader>() == 96);
 const _: () = assert!(core::mem::offset_of!(LightHeader, ambient) == 0);
 const _: () = assert!(core::mem::offset_of!(LightHeader, grid) == 16);
 const _: () = assert!(core::mem::offset_of!(LightHeader, sun_direction) == 32);
 const _: () = assert!(core::mem::offset_of!(LightHeader, sun_color) == 48);
+const _: () = assert!(core::mem::offset_of!(LightHeader, cloud_shape) == 64);
+const _: () = assert!(core::mem::offset_of!(LightHeader, cloud_look) == 80);
 
 /// WGSL `struct LitParams`.
 ///
@@ -4192,7 +4201,7 @@ pub fn create_lights_light_list_cluster_table_cluster_lights_bgl(
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
                     has_dynamic_offset: false,
-                    min_binding_size: wgpu::BufferSize::new(64),
+                    min_binding_size: wgpu::BufferSize::new(96),
                 },
                 count: None,
             },

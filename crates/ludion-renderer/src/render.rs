@@ -3283,6 +3283,9 @@ impl Renderer {
                 if s.lit {
                     flags |= shader_gen::FLAG_LIT;
                 }
+                if s.cloud_per_pixel {
+                    flags |= shader_gen::FLAG_CLOUD_PIXEL;
+                }
                 if s.additive {
                     flags |= shader_gen::FLAG_ADDITIVE;
                 }
@@ -9292,6 +9295,7 @@ const SHADERS: [ShaderDesc; SHADER_COUNT] = [
             Snippet::TransparentLayer,
             Snippet::ClusterGrid,
             Snippet::Lights,
+            Snippet::Clouds,
             Snippet::BillboardLight,
             Snippet::Quad,
         ],
@@ -9314,6 +9318,7 @@ const SHADERS: [ShaderDesc; SHADER_COUNT] = [
             Snippet::TransparentLayer,
             Snippet::ClusterGrid,
             Snippet::Lights,
+            Snippet::Clouds,
             Snippet::BillboardLight,
             Snippet::Quad,
             Snippet::SoftFalloff,
@@ -9788,6 +9793,7 @@ const SHADERS: [ShaderDesc; SHADER_COUNT] = [
             Snippet::TransparentLayer,
             Snippet::ClusterGrid,
             Snippet::Lights,
+            Snippet::Clouds,
             Snippet::BillboardLight,
             Snippet::Quad,
             Snippet::RainOcclusion,
@@ -10007,8 +10013,9 @@ pub(crate) enum Snippet {
     /// `ProjectorDecal`, the unit-cube vertex, the angle fade and the map gradient clamp,
     /// binding-free (projector, decal_lit).
     Decal,
-    /// `shade_two_sided`, the light rule of a flat camera-facing billboard (sprite, and a lit
-    /// particle's centre); needs the `Camera` and `Lights` snippets ahead of it.
+    /// `shade_two_sided` and `billboard_sun_cloud`, the light rule of a flat camera-facing billboard
+    /// (sprite, a lit particle's centre, a rain streak); needs the `Camera`, `Lights` and `Clouds`
+    /// snippets ahead of it.
     BillboardLight,
     /// `sun_tap`, `local_tap`, `hg4pi` and `shade_billboard_shadowed`: `shade_two_sided` with one shadow tap
     /// per light and a forward-scatter lobe (rain); needs `Camera`, `Lights` and `ShadowBindings` ahead of it.

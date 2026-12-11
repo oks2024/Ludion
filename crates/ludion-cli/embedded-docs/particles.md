@@ -139,7 +139,8 @@ axis-aligned box of half-extents `extent`; `disc` releases uniformly across a di
   particle's colour is its albedo (`start_color`/`end_color`, lerped) times the light reaching its
   centre, evaluated once per particle with exactly the lit sprite's terms: the scene's flat ambient
   (`Environment.ambient`, else the default ambient), every point and spot light in range, and the
-  sun, all two-sided. There is no IBL or probe term. Both blends take it (additive lit motes add
+  sun, all two-sided; under `Environment.clouds` the sun is shaded by the cloud layer
+  (`ludion docs clouds`). There is no IBL or probe term. Both blends take it (additive lit motes add
   albedo × light). Alpha is untouched. Lit particles are unshadowed unless `shadowed: true`.
 - **`shadowed: true` (with `lit`) shades a particle's centre through the shadow maps.** Each centre
   takes one sun tap (the anchored map or the first covering cascade) and one tap per shadow-granted

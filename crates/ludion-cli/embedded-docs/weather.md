@@ -164,7 +164,8 @@ lower rate draws a subset of the same splashes. They are a function of the world
 
 ## Shadows and backlight
 **Both are on by default** (`shadowed: true`, `backlight: 0.6`); `shadowed: false` with `backlight: 0` renders the frame
-without them, byte for byte. A lit rain shades each streak (and each splash) once at its centre.
+without them, byte for byte. A lit rain shades each streak (and each splash) once at its centre; under
+`Environment.clouds` the sun is shaded by the cloud layer (`ludion docs clouds`).
 - **`shadowed`** multiplies the sun's term and each light's term by **one shadow tap** at that point: one compare tap in the
   sun's map (the cascade that covers the point, or the anchored map) and one in the local atlas for a light that holds a
   shadow grant (`cast_shadows: true`). No PCF or PCSS. A light without a shadow stays unshadowed, as does the sun

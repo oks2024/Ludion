@@ -106,10 +106,11 @@ fn particle_light(in: VsIn) -> vec3<f32> {
     let ndc = c.xy / max(abs(c.w), 1e-4);
     let frag = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5) / lights.grid.xy;
     let n = cross(in.right, in.up);
+    let cloud = billboard_sun_cloud(in.center);
     if (in.motion.w > 0.5) {
-        return shade_billboard_shadowed(in.center, n, frag, true, 0.0, 0.0);
+        return shade_billboard_shadowed(in.center, n, frag, true, 0.0, 0.0, cloud);
     }
-    return shade_two_sided(in.center, n, frag);
+    return shade_two_sided(in.center, n, frag, cloud);
 }
 
 struct VsOut {

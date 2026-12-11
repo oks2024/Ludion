@@ -101,6 +101,7 @@ fn shade_billboard_shadowed(
     shadowed: bool,
     backlight: f32,
     g: f32,
+    sun_cloud: f32,
 ) -> vec3<f32> {
     var acc = lights.ambient.rgb;
     let normal = normalize(n);
@@ -122,6 +123,6 @@ fn shade_billboard_shadowed(
     }
     let tap = select(1.0, sun_tap(p), shadowed);
     let lobe = mix(1.0, hg4pi(dot(sun.direction.xyz, v), g), backlight);
-    acc = acc + lights.sun_color.rgb * abs(dot(normal, lights.sun_direction.xyz)) * tap * lobe;
+    acc = acc + lights.sun_color.rgb * abs(dot(normal, lights.sun_direction.xyz)) * tap * lobe * sun_cloud;
     return acc;
 }

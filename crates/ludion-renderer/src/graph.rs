@@ -6987,6 +6987,7 @@ mod tests {
             texture: None,
             uv: crate::scene::SpriteInstance::FULL_UV,
             lit: false,
+            cloud_per_pixel: false,
             layer: 0,
             additive: false,
             flash: 0.0,

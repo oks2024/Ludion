@@ -1000,6 +1000,7 @@ fn extract_inner(
             texture,
             uv,
             lit: sprite.lit,
+            cloud_per_pixel: sprite.cloud_per_pixel,
             layer: sprite.layer,
             additive: sprite.additive,
             flash: sprite.flash,
@@ -3517,6 +3518,7 @@ fn extract_volleys(
                 texture,
                 uv,
                 lit: false,
+                cloud_per_pixel: false,
                 layer: kind.layer,
                 additive: kind.blend == SpriteBlend::Additive,
                 flash: 0.0,
@@ -4262,6 +4264,8 @@ pub(crate) struct PlacedSprite<'w> {
     pub(crate) uv: [f32; 4],
     /// Whether the quad takes light (the lit branch of `sprite.wgsl`).
     pub(crate) lit: bool,
+    /// [`SpriteInstance::cloud_per_pixel`]: `true` for a tilemap cell.
+    pub(crate) cloud_per_pixel: bool,
     /// Mirror the UV rect left↔right (applied at [`extract`], where the region UV is known).
     pub(crate) flip_x: bool,
     /// Mirror the UV rect top↔bottom.
@@ -4788,6 +4792,7 @@ pub(crate) fn place_with<'w>(
                 frame,
                 uv: SpriteInstance::FULL_UV,
                 lit: sprite.lit,
+                cloud_per_pixel: false,
                 flip_x: sprite.flip_x,
                 flip_y: sprite.flip_y,
                 layer: sprite.layer,
@@ -4835,6 +4840,7 @@ pub(crate) fn place_with<'w>(
                         frame: tile.frame.as_deref().map(Cow::Borrowed),
                         uv: SpriteInstance::FULL_UV,
                         lit: tile.lit,
+                        cloud_per_pixel: true,
                         flip_x: tile.flip_x,
                         flip_y: tile.flip_y,
                         // A tilemap shares one layer for the whole grid; its cells are axis-aligned and

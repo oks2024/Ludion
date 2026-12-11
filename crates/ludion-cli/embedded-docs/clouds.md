@@ -74,6 +74,9 @@ agree about where a cloud is.
   surface toward the sun meets the layer. The point is the one drawn: terrain's shadow rise lifts the
   shadow-map lookup only and does not move the cloud shadow. A sun with no shadow map is dimmed too. A
   viewmodel takes the share at the camera. `shadow` scales the dimming.
+- **Lit billboards** take the same dimming on the sun. A tilemap cell takes it per pixel; a lit sprite
+  once, at the midpoint of its bottom edge, so a standing sprite matches the ground under it; lit
+  particles and rain once per particle, streak or splash. Unlit billboards and world text never do.
 - **Light shafts** take the same share along each eye ray, so beams fall through the gaps. They need
   what shafts always need (`ludion docs atmosphere`).
 - **Ambient and sky reflections** blend toward `color` by `cover · shadow`: overcast shade is cool and
@@ -89,8 +92,6 @@ agree about where a cloud is.
 
 ## Gotchas
 
-- **Sprites, particles and rain ignore the cloud shadow.** A sunlit particle inside a cloud shadow
-  stays sunlit; a game that sees this is the reason to add it.
 - **Reflection-probe captures omit the layer** (`ludion docs reflection-probes`).
 - **A camera at or above `altitude` sees no clouds.**
 - **These keep the clear-sky sun:** the GI bake and its injected sun, the composite's haze colour, and

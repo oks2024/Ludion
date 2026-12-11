@@ -51,6 +51,10 @@ struct LightHeader {
     sun_direction: vec4<f32>,
     // rgb = the sun's premultiplied colour, zero for a sunless frame, w unused.
     sun_color: vec4<f32>,
+    // The cloud layer's lanes (`snippets/clouds.wgsl`), shading the sun on lit billboards.
+    // `cloud_look.z` is the gate: all zero without clouds.
+    cloud_shape: vec4<f32>,
+    cloud_look: vec4<f32>,
 };
 
 @group(1) @binding(0) var<uniform> lights: LightHeader;

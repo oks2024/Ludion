@@ -57,9 +57,9 @@ impl CloudData {
     }
 }
 
-/// The field's offset at `seconds` of game time: `drift` over that time plus `offset` metres. The field repeats every `256 · scale` metres, so the
-/// offset is wrapped to that in `f64`: it stays small however long the game runs, and the wrap does
-/// not move a cloud.
+/// The field's offset at `seconds` of game time: `drift` over that time plus `offset` metres. The
+/// field repeats every `256 · scale` metres, so the offset is wrapped to that in `f64`: it stays
+/// small however long the game runs, and the wrap does not move a cloud.
 pub fn drift_offset(
     drift: [f32; 2],
     offset: [f32; 2],
