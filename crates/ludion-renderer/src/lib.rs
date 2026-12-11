@@ -104,7 +104,8 @@ pub use blend::{
 };
 pub use camera_latch::CameraLatch;
 pub use clouds::{
-    CloudData, cloud_density, cloud_density_lod, cloud_sun_share, cloud_sun_share_lod, drift_offset,
+    CLOUD_PERIOD, CloudData, cloud_density, cloud_density_lod, cloud_sun_share,
+    cloud_sun_share_lod, drift_offset,
 };
 pub use cluster::{ClusterStats, cluster_stats};
 pub use compressed::{CompressedUploadError, check_compressed};

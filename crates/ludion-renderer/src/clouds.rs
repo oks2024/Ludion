@@ -16,7 +16,8 @@
 //! assert!((0.0..=1.0).contains(&cloud_density([10.0, -40.0], &clouds)));
 //! ```
 
-const CLOUD_PERIOD: u32 = 256;
+/// Cloud masses per repeat of the field, from the WGSL constant.
+pub const CLOUD_PERIOD: u32 = crate::shader_gen::CLOUD_PERIOD;
 const CLOUD_OCTAVES: u32 = 5;
 const CLOUD_WARP: f32 = 1.5;
 

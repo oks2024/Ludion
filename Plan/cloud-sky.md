@@ -1,9 +1,10 @@
 # Plan: Procedural cloud sky
 
-> Status: **01–03, 05, 06 and 07a shipped** (an external game's request 0041): `Environment.clouds`, one stateless cloud
+> Status: **01–03, 05, 06, 07a and 07b shipped** (an external game's request 0041): `Environment.clouds`, one stateless cloud
 > density with its CPU twin, the layer drawn by the sky pass, and the same density shading the sun on surfaces, gating
 > the light shafts and turning the ambient overcast; `ludion docs clouds`, the `cloud-sky` gallery scene and a
-> provisional budget; `Clouds.offset` and `Clouds.shadow`, and an overcast horizon; the cloud shadow on lit billboards.
+> provisional budget; `Clouds.offset` and `Clouds.shadow`, and an overcast horizon; the cloud shadow on lit billboards;
+> the `cloud_weather` example.
 
 ## Why
 
@@ -64,15 +65,15 @@ that has to agree with it.
     so the sky fraction a `ReflectionProbe` relights takes the same blend (`overcast_sky`) and no seam shows at its
     edge. Every blend sits behind a positive weight, which keeps its arithmetic out of a frame without clouds.
 11. **Cost.** One full density is 15 value noises. On the pinned Windows GPU at 1080p, `cloud-sky.yaml` against itself
-    without the layer: ground +0.12 ms, sky +0.18 ms, shafts +0.64 ms, GPU frame +0.94 ms
-    (`budgets/pinned-rtx3090-cloud-sky.toml`); the M4 likely 3–4 times that. It is per pixel, so crowd size does not
-    scale it beyond overdraw. The shafts' share is what decision 9's spacing costs, and the cheaper settings measured
-    give back the gaps (`needs_gpu_shafts_resolve_the_cloud_gaps`, error 0.046 as built, bound 0.09): half a cell
-    between shares reads 0.141 (shafts +0.42 ms), one octave a share 0.130 (+0.38 ms), and at least two march steps
-    between shares keeps 0.056 but saves little (+0.56 ms). The next lever is a per-frame cloud-share texture baked from
-    the one function, which the march reads with one fetch a step (a new graph pass); trigger: the M4 twin's
-    measurement, or a game's frame budget breaching. For the other passes: fewer warp octaves in the one function
-    (every consumer follows).
+    without the layer: ground +0.12 ms, sky and billboards +0.23 ms (the lit tilemap walls, about 15 % of the frame,
+    about 0.04 of it), shafts +0.58 ms, GPU frame +0.93 ms (`budgets/pinned-rtx3090-cloud-sky.toml`); the M4 likely 3–4
+    times that. It is per pixel, so crowd size does not scale it beyond overdraw. The shafts' share is what decision 9's
+    spacing costs, and the cheaper settings measured give back the gaps (`needs_gpu_shafts_resolve_the_cloud_gaps`, error
+    0.046 as built, bound 0.09): half a cell between shares reads 0.141 (shafts +0.42 ms), one octave a share 0.130
+    (+0.38 ms), and at least two march steps between shares keeps 0.056 but saves little (+0.56 ms). The next lever is a
+    per-frame cloud-share texture baked from the one function, which the march reads with one fetch a step (a new graph
+    pass); trigger: the M4 twin's measurement, or a game's frame budget breaching. For the other passes: fewer warp
+    octaves in the one function (every consumer follows).
 12. **Deferred: consumers that keep the clear-sky sun.** The GI bake and injection sun, the composite's haze colour and
     point/spot scatter do not read the layer.
 13. **No committed drift strip.** The golden pins the look and `needs_gpu_cloud_sky_drifts_without_flicker`
@@ -95,6 +96,8 @@ that has to agree with it.
     header's copy of the two lanes. A lit sprite takes it once, at the midpoint of its bottom edge, so a standing sprite
     is uniform and matches the ground under it; a tilemap cell is a surface and takes it per pixel; a particle, streak or
     splash takes it at the point its light is already evaluated at. Unlit billboards and world text take none.
+18. **A public period.** `Clouds::PERIOD_CELLS` and `Clouds::period_metres()`: a game that integrates `offset` needs the
+    period to wrap it. `ludion-engine`, which sees both crates, pins it to the WGSL `CLOUD_PERIOD` at compile time.
 
 ## Waves
 
@@ -103,6 +106,7 @@ that has to agree with it.
 - **03** — docs topic and component row, gallery scene, golden, `--frames` strip, budget.
 - **06** — `Clouds.offset`, `Clouds.shadow`, the overcast horizon band.
 - **07a** — the cloud shadow on lit billboards.
+- **07b** — the public period, the weather example, the docs for changing weather, billboards in the budget scene.
 
 ## Status
 
@@ -122,3 +126,6 @@ that has to agree with it.
 - **07a shipped.** GPU tests (`render/tests/clouds_billboards.rs`) pin that a standing sprite matches the ground under
   it, that a tilemap takes the shadow per pixel, that lit particles and rain take it, and that a frame without clouds or
   with `shadow: 0` is byte-identical.
+- **07b shipped.** The `cloud_weather` example with its twin-run hash test, `Clouds::period_metres()`, `ludion docs
+  clouds` on changing weather, day and night and per-scene constants, and lit tilemap walls and sprites in
+  `cloud-sky.yaml` (Windows golden re-blessed, budget re-measured). The macOS golden and budget twin are owed.

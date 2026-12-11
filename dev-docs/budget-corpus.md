@@ -82,9 +82,10 @@ worker count.
   that draw terrain (`shadow`, `scene`) plus `gpu_frame_ms` and `load_total_ms`. Measured on the RTX 3090 2026-12-10: `shadow`
   0.0532, `scene` 0.1874, `gpu_frame_ms` 0.5181 (ceiling 1.05), load 545.8 (ceiling 1100). Provisional: the M4 twin is owed.
 - `budgets/pinned-rtx3090-cloud-sky.toml` — the cloud layer's, calibrated on `examples/gallery/cloud-sky.yaml` (open ground
-  under broken cloud and a low shadowed sun with light shafts, `Plan/cloud-sky.md`), gating the passes the clouds are drawn in
-  (`[passes]` `scene` and `transparents`, `[post_groups] shafts`) plus `gpu_frame_ms`. Measured on the RTX 3090 2026-12-10:
-  `scene` 0.2068, `transparents` 0.1946, shafts 0.8883, `gpu_frame_ms` 1.6450 (ceiling 3.3), of which the clouds are 0.942.
+  under broken cloud and a low shadowed sun with light shafts, lit tilemap walls and lit sprites, `Plan/cloud-sky.md`), gating
+  the passes the clouds are drawn in (`[passes]` `scene` and `transparents`, `[post_groups] shafts`), the billboards'
+  `transparent_depth`, plus `gpu_frame_ms`. Measured on the RTX 3090 2026-12-10: `scene` 0.2120, `transparents` 0.2447,
+  `transparent_depth` 0.0102, shafts 0.8535, `gpu_frame_ms` 1.6769 (ceiling 3.4), of which the clouds are 0.927.
   Provisional: the M4 twin is owed.
 - `budgets/pinned-rtx3090-painterly.toml` — the painterly filter's, calibrated on `examples/gallery/painterly.yaml`
   (`Plan/painterly-filter.md`), gating `[post_groups] paint` plus `gpu_frame_ms`. Measured on the RTX 3090 2026-12-10 at the

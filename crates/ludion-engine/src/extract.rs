@@ -2637,6 +2637,9 @@ fn extract_environment(world: &World, ids: &EntityList) -> Option<EnvironmentDat
     })
 }
 
+// A game wraps `Clouds::offset` by the component's period, which must be the shader's.
+const _: () = assert!(crate::components::Clouds::PERIOD_CELLS == ludion_renderer::CLOUD_PERIOD);
+
 /// The cloud layer of the [`Environment`] that [`extract_environment`] takes, drifted to `now`.
 /// `now` is game time, so a held `GameClock` holds the clouds.
 fn extract_clouds(world: &World, ids: &EntityList, now: GameTime) -> Option<CloudData> {

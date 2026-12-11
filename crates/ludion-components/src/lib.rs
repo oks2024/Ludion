@@ -1473,7 +1473,8 @@ pub struct Environment {
 /// pure function of world `x`/`z`, the drift on the game clock and `seed`. The sky draws it, lit toward
 /// the scene's sun, and it dims that sun on meshes, terrain, lit billboards and light shafts and tints
 /// ambient and sky reflections, all by `shadow`. A camera at or above `altitude` sees no clouds.
-/// Drawing only: it changes neither the simulation nor its `WorldHash`.
+/// Drawing only: the drawn drift never enters `WorldHash` and the simulation cannot read the density,
+/// but a system that writes these fields writes hashed state, as with any component.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq)]
 pub struct Clouds {
     /// How much of the sky is covered, `[0, 1]` (default `0.5`): `0` draws nothing, `1` is overcast.
@@ -1535,6 +1536,18 @@ fn clouds_color_default() -> [f32; 3] {
 
 fn clouds_altitude_default() -> f32 {
     1000.0
+}
+
+impl Clouds {
+    /// The field repeats every this many cloud masses along `x` and `z`.
+    pub const PERIOD_CELLS: u32 = 256;
+
+    /// The field repeats every `period_metres()` along `x` and `z`, so a game that integrates
+    /// [`offset`](Clouds::offset) can wrap it with `rem_euclid(period_metres())` without moving a
+    /// cloud.
+    pub fn period_metres(&self) -> f32 {
+        Self::PERIOD_CELLS as f32 * self.scale
+    }
 }
 
 impl Default for Clouds {
@@ -10832,6 +10845,15 @@ mod tests {
         assert!(!out.contains("clouds"), "{out}");
         let again: Environment = serde_json::from_str(&out).unwrap();
         assert_eq!(serde_json::to_string(&again).unwrap(), out);
+    }
+
+    #[test]
+    fn clouds_period_scales_with_the_mass_size() {
+        let clouds = Clouds {
+            scale: 220.0,
+            ..Clouds::default()
+        };
+        assert_eq!(clouds.period_metres(), 56_320.0);
     }
 
     #[test]

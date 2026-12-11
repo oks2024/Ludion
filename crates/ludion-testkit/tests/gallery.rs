@@ -1465,8 +1465,8 @@ fn needs_gpu_figure_wave_strip_matches_committed_golden_at_exactly_one() {
 /// `cloud-sky.yaml`'s clouds move on the game clock and do not flicker: a strip renders the same
 /// bytes twice, neighbouring ticks look alike, and the difference from tick 0 grows with time.
 ///
-/// Mean absolute error between 480×270 cells below the label band, on the RTX 3090: 0.088 over one
-/// tick; 13.8, 18.9 and 21.0 against tick 0 at ticks 300, 600 and 900.
+/// Mean absolute error between 480×270 cells below the label band, on the RTX 3090: 0.104 over one
+/// tick; 15.6, 22.7 and 27.5 against tick 0 at ticks 300, 600 and 900.
 #[test]
 fn needs_gpu_cloud_sky_drifts_without_flicker() {
     const FRAMES: [u64; 6] = [0, 1, 2, 300, 600, 900];

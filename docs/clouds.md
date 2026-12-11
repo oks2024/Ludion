@@ -17,7 +17,8 @@ ludion render --scene examples/gallery/cloud-sky.yaml --frames 0,300,600,900 --w
 ```
 
 The strip has one labelled cell per tick listed, so the drift reads across it.
-`examples/gallery/cloud-sky.yaml` is open ground under broken cloud, with fog and shafts on.
+`examples/gallery/cloud-sky.yaml` is open ground under broken cloud, with fog and shafts on, lit
+tilemap walls and a stand of lit sprites.
 
 ## Format
 
@@ -57,7 +58,7 @@ Every field written out:
 | `scale` | `400.0` | `> 0`, metres | Size of one cloud mass. |
 | `softness` | `0.5` | `[0, 1]` | Edge softness: `0` is hard-edged, `1` is wispy. |
 | `drift` | `[3.0, 1.0]` | m/s on world `x`, `z` | The wind. |
-| `offset` | `[0.0, 0.0]` | metres on world `x`, `z` | Added to `drift · t`. Wind that changes is `drift: [0, 0]` and a game system integrating `offset`; the field repeats every `256 · scale` metres, so the integrated value can be wrapped to that. |
+| `offset` | `[0.0, 0.0]` | metres on world `x`, `z` | Added to `drift · t`. A game integrates it for wind that changes, wrapped to `Clouds::period_metres()` (see Weather that changes). |
 | `color` | `[0.45, 0.46, 0.48]` | linear HDR, `>= 0` (`L1263`) | Radiance of the shaded side; the sun adds to it. |
 | `shadow` | `1.0` | `[0, 1]` | How much the layer shades the sun, shafts and ambient; `0` leaves lighting as without clouds. |
 | `altitude` | `1000.0` | `> 0`, metres | World `y` of the layer. |
@@ -82,10 +83,47 @@ agree about where a cloud is.
 - **Ambient and sky reflections** blend toward `color` by `cover · shadow`: overcast shade is cool and
   even.
 
+## Weather that changes
+
+A constant wind is `drift`. A wind that changes during play is `drift: [0, 0]` and a game system that
+integrates `offset`: the drawn field sits at `drift · t + offset`, so writing a new `drift` at run
+time teleports it by `Δdrift · t`.
+
+```rust
+let period = clouds.period_metres();
+for (offset, speed) in clouds.offset.iter_mut().zip(wind) {
+    *offset = (*offset + speed * ctx.game_dt).rem_euclid(period);
+}
+```
+
+The wrap moves no cloud and keeps the value small however long the game runs. `cover`, `color`,
+`softness` and `shadow` may be eased freely. `crates/ludion/examples/cloud_weather.rs` does all of
+it, turning the sky from clear to storm and back.
+
+## Day and night
+
+`color` is an absolute radiance, not a tint of the sun: left alone, the clouds glow at night. The
+system that moves the `DirectionalLight` and the sky gradient scales it too, with a floor for the
+night sky:
+
+```rust
+let light = (sun_intensity / NOON_INTENSITY).max(NIGHT_FLOOR);
+clouds.color = DAY_COLOR.map(|channel| channel * light);
+```
+
+## Per-scene constants
+
+Set these per scene, not per frame; the clouds jump when one changes.
+
+- `scale` rescales the whole field about the world origin and changes its period.
+- `altitude` moves every ground shadow, which is found along the ray toward the sun.
+- `seed` swaps the field.
+
 ## Rules
 
-- **Drawing only.** The layer drifts on the game clock, so a held clock holds the clouds. Nothing of
-  it enters `WorldHash`, and the simulation cannot read it.
+- **Drawing only.** The layer drifts on the game clock, so a held clock holds the clouds. The drawn
+  drift never enters `WorldHash` and the simulation cannot read the density. `Environment` is a
+  component like any other, so a system that writes `clouds` writes hashed state.
 - **`cover: 0` renders identically to no layer.**
 - **`shadow: 0` lights the scene as with no layer;** the sky still draws it.
 - **The field repeats** every `256 · scale` metres.
