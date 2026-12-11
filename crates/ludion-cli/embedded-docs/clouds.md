@@ -81,7 +81,8 @@ agree about where a cloud is.
 - **Light shafts** take the same share along each eye ray, so beams fall through the gaps. They need
   what shafts always need (`ludion docs atmosphere`).
 - **Ambient and sky reflections** blend toward `color` by `cover · shadow`: overcast shade is cool and
-  even.
+  even. Only meshes and terrain take this blend; lit sprites, tilemaps and particles keep the flat
+  scene ambient.
 
 ## Weather that changes
 
@@ -92,7 +93,9 @@ time teleports it by `Δdrift · t`.
 ```rust
 let period = clouds.period_metres();
 for (offset, speed) in clouds.offset.iter_mut().zip(wind) {
-    *offset = (*offset + speed * ctx.game_dt).rem_euclid(period);
+    let wrapped = (*offset + speed * ctx.game_dt).rem_euclid(period);
+    // A tiny negative value rounds up to `period` itself.
+    *offset = if wrapped < period { wrapped } else { 0.0 };
 }
 ```
 

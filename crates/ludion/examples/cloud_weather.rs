@@ -53,6 +53,13 @@ fn wind(seconds: f32) -> [f32; 2] {
     [speed * math::cos(heading), speed * math::sin(heading)]
 }
 
+/// `metres` wrapped to `[0, period)`.
+pub fn wrap(metres: f32, period: f32) -> f32 {
+    let wrapped = metres.rem_euclid(period);
+    // A tiny negative value rounds up to `period` itself.
+    if wrapped < period { wrapped } else { 0.0 }
+}
+
 /// Eases the sky toward the current front and carries the cloud field downwind. A held clock has
 /// `game_dt == 0`, so the weather holds with the game. `scale`, `altitude` and `seed` stay as the
 /// scene authored them: changing one jumps the field.
@@ -79,7 +86,7 @@ fn weather(world: &mut World, ctx: &SystemCtx) {
 
     let period = clouds.period_metres();
     for (offset, speed) in clouds.offset.iter_mut().zip(wind(seconds)) {
-        *offset = (*offset + speed * ctx.game_dt).rem_euclid(period);
+        *offset = wrap(*offset + speed * ctx.game_dt, period);
     }
 }
 

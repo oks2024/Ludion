@@ -12,8 +12,9 @@
 //
 // The cloud layer (`shaders/snippets/clouds.wgsl`, composed likewise) is drawn over the gradient and
 // the disc when the scene has one. The masses fade out toward the horizon, and the band under them
-// takes the cloud colour by the cover, so an overcast sky meets the haze there. It is background only:
-// it is not part of the IBL prefilter.
+// takes the cloud colour by the cover. The haze does not read the layer, so fogged ground shows a step
+// at the horizon line (`Plan/cloud-sky.md` decision 6). The layer is background only: it is not part
+// of the IBL prefilter.
 
 struct Sky {
     // Inverse view-projection, to turn an NDC point back into a world-space view ray.

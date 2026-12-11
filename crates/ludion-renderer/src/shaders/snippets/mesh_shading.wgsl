@@ -69,8 +69,8 @@ struct EnvParams {
     // (s), y = the seed's bits, z = the ground weight (`Rain.ripples` × 0.3), w = the coat decals' base
     // weight (`Rain.ripples`).
     ripple: vec4<f32>,
-    // rgb = the cloud layer's colour, w = its cover (all zero without clouds): what the sky's diffuse and
-    // specular IBL blend toward.
+    // rgb = the cloud layer's colour, w = cover * shadow (all zero without clouds): what the sky's diffuse
+    // and specular IBL blend toward.
     clouds: vec4<f32>,
 };
 @group(3) @binding(0) var irradiance_tex: texture_cube<f32>;
@@ -593,7 +593,7 @@ fn shade(
     var acc: vec3<f32>;
     if (env.params.x > 0.5) {
         var irradiance = textureSampleLevel(irradiance_tex, env_samp, n, 0.0).rgb;
-        // Overcast: toward the cloud colour from every direction by the cover. `overcast_sky`'s guard,
+        // Overcast: toward the cloud colour from every direction by `env.clouds.w`. `overcast_sky`'s guard,
         // spelled here because not every pipeline composing this file has `specular_ibl.wgsl`.
         if (env.clouds.w > 0.0) {
             irradiance = mix(irradiance, env.clouds.rgb, env.clouds.w);

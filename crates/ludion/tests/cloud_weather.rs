@@ -69,6 +69,13 @@ fn the_fronts_arrive_and_the_offset_stays_within_one_period() {
 }
 
 #[test]
+fn a_tiny_negative_offset_wraps_inside_the_period() {
+    let period = Clouds::default().period_metres();
+    let wrapped = example::wrap(-1e-4, period);
+    assert!((0.0..period).contains(&wrapped), "offset {wrapped}");
+}
+
+#[test]
 fn an_offset_at_the_end_of_the_period_wraps() {
     let mut engine = engine();
     let clouds = engine

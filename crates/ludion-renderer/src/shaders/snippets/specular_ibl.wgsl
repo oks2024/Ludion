@@ -1,4 +1,4 @@
-// The clear sky blended toward the overcast: rgb = the cloud colour, w = the cover. The branch keeps
+// The clear sky blended toward the overcast: rgb = the cloud colour, w = cover * shadow. The branch keeps
 // the arithmetic out of a frame without clouds.
 fn overcast_sky(clear: vec3<f32>, overcast: vec4<f32>) -> vec3<f32> {
     if (overcast.w > 0.0) {

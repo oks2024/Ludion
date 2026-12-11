@@ -60,7 +60,7 @@ struct Reflections {
     gi_scale: vec4<f32>,
     // xyz = unit world-space camera forward, w = 1 under an orthographic projection (zero otherwise).
     view_forward: vec4<f32>,
-    // rgb = the cloud layer's colour, w = its cover; all zero without clouds.
+    // rgb = the cloud layer's colour, w = cover * shadow; all zero without clouds.
     overcast: vec4<f32>,
 }
 @group(0) @binding(7) var<uniform> reflections: Reflections;
