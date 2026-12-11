@@ -1,7 +1,7 @@
 // The `Environment`'s procedural cloud layer: one stateless density over world xz, on a horizontal
-// plane. The sky pass draws it, band-limited to the pixel (`cloud_density_lod`). Any other term that
-// has to agree with the drawn clouds (the sun on a surface, shafts, ambient) calls `cloud_density`:
-// the same field, so they cannot disagree about where a cloud is.
+// plane. The sky pass draws it, band-limited to the pixel, and the shafts take it band-limited to
+// their sample spacing (`cloud_density_lod`); the sun on a surface calls `cloud_density`. One field,
+// so they cannot disagree about where a cloud is.
 // `ludion-renderer/src/clouds.rs` holds its CPU twin, statement for statement.
 //
 // A snippet cannot read a per-shader uniform struct, so the layer arrives as two lanes, packed once on
@@ -69,10 +69,14 @@ fn cloud_fbm_lod(p: vec2<f32>, footprint: f32) -> f32 {
     var freq = 1u;
     for (var o = 0u; o < CLOUD_OCTAVES; o = o + 1u) {
         let shift = vec2<f32>(f32(o * 17u), f32(o * 59u));
-        var n = cloud_noise(p * f32(freq) + shift, CLOUD_PERIOD * freq);
         let keep = 1.0 - smoothstep(0.5, 1.0, footprint * f32(freq));
-        if (keep < 1.0) {
-            n = mix(0.5, n, keep);
+        // A dropped octave is its mean, and its noise is not evaluated.
+        var n = 0.5;
+        if (keep > 0.0) {
+            n = cloud_noise(p * f32(freq) + shift, CLOUD_PERIOD * freq);
+            if (keep < 1.0) {
+                n = mix(0.5, n, keep);
+            }
         }
         sum = sum + amp * n;
         norm = norm + amp;
@@ -95,8 +99,9 @@ fn cloud_density(xz: vec2<f32>, shape: vec4<f32>, look: vec4<f32>) -> f32 {
     return smoothstep(c - w, c + w, n);
 }
 
-// `cloud_density` band-limited to a pixel `footprint` base-octave cells wide, for a view of the layer
-// itself, where grazing rays would otherwise alias and shimmer as the clouds drift.
+// `cloud_density` band-limited to samples `footprint` base-octave cells apart, where the finer
+// octaves would alias: the sky's grazing pixels, which would shimmer as the clouds drift, and the
+// shaft march.
 fn cloud_density_lod(xz: vec2<f32>, shape: vec4<f32>, look: vec4<f32>, footprint: f32) -> f32 {
     let p = (xz - shape.xy) * shape.z;
     let warp = vec2<f32>(
@@ -130,4 +135,20 @@ fn cloud_sun_share(p: vec3<f32>, to_sun: vec3<f32>, shape: vec4<f32>, look: vec4
         return 1.0;
     }
     return 1.0 - cloud_density(hit.xy, shape, look);
+}
+
+// `cloud_sun_share` band-limited to samples `footprint` base-octave cells apart, for a march that
+// would alias on the finer octaves.
+fn cloud_sun_share_lod(
+    p: vec3<f32>,
+    to_sun: vec3<f32>,
+    shape: vec4<f32>,
+    look: vec4<f32>,
+    footprint: f32,
+) -> f32 {
+    let hit = cloud_plane_xz(p, to_sun, look.y);
+    if (!(to_sun.y > 0.0) || hit.w == 0.0) {
+        return 1.0;
+    }
+    return 1.0 - cloud_density_lod(hit.xy, shape, look, footprint);
 }

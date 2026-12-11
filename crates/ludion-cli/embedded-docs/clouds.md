@@ -92,7 +92,8 @@ agree about where a cloud is.
 - **The drawn layer thins toward the horizon:** it fades out below about 9 degrees of elevation and
   is gone below 2, so the horizon is the bare gradient however high the `cover`.
 - **Distant clouds in the sky are smoother than their shadows:** the sky drops detail finer than a
-  pixel, so it does not shimmer; the shadows and shafts keep the full field.
+  pixel, so it does not shimmer, and the shafts drop detail finer than their sampling; the ground
+  shadows keep the full field.
 
 ## Next
 

@@ -18,11 +18,15 @@
 #
 #                          clouds    none     delta
 #   scene (ground)         0.2068    0.0911   0.116
-#   transparents (sky)     0.2094    0.0123   0.197
-#   shafts                 0.4547    0.2273   0.227
-#   gpu frame              1.2444    0.7031   0.541
+#   transparents (sky)     0.1946    0.0123   0.182
+#   shafts                 0.8689    0.2273   0.642
+#   gpu frame              1.6450    0.7031   0.942
 #
-# 0.541 ms is 3.2 % of a 16.7 ms frame. Beside it, a crowd's `crowd_move` takes 8.51 ms, 51 %
+# The `none` column is kept from a run that held the card at full clocks: the march it takes has no
+# cloud code on its path, and the frame without the layer is light enough that the card now clocks
+# down under it.
+#
+# 0.942 ms is 5.6 % of a 16.7 ms frame. Beside it, a crowd's `crowd_move` takes 8.51 ms, 51 %
 # (`budgets/pinned-rtx3090-crowd-motors.toml`): that is CPU sim cost, while clouds are per-pixel GPU
 # work that does not grow with the crowd.
 #
@@ -30,18 +34,18 @@
 
 threads = 8
 
-# `gpu_frame_ms` read 1.4198 / 1.2440 / 1.2447 / 1.2437.
-gpu_frame_ms = 2.5       # 1.2444 measured (median of four)
+# `gpu_frame_ms` read 1.6432 / 1.6445 / 1.6455 / 1.6492.
+gpu_frame_ms = 3.3       # 1.6450 measured (median of four)
 
-# `scene` 0.2079 / 0.2068 / 0.2068 / 0.2068; `transparents`, which draws the sky,
-# 0.2099 / 0.2089 / 0.2099 / 0.2089.
+# `scene` 0.2068 in all four; `transparents`, which draws the sky,
+# 0.1946 / 0.1946 / 0.1946 / 0.1956.
 [passes]
 scene = 0.42          # 0.2068 measured (median of four)
-transparents = 0.42   # 0.2094 measured (median of four)
+transparents = 0.42   # 0.1946 measured (median of four)
 
-# The march and its blur: 0.4792 / 0.4741 / 0.4741 / 0.4731.
+# The march and its blur: 0.8852 / 0.8878 / 0.8888 / 0.8909.
 [post_groups]
-shafts = 0.95   # 0.4741 measured (median of four)
+shafts = 1.8    # 0.8883 measured (median of four)
 
 # Deliberately absent: the passes the layer does not touch, `load_total_ms`, `extract_ms` and
 # `[systems]` (the CLI links no game systems).

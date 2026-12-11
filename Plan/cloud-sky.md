@@ -34,9 +34,9 @@ that has to agree with it.
 6. **The sky draw.** Over the gradient and the disc, faded out from `dir.y = 0.15` down to `0.03` so the horizon seam
    with the haze stays the bare gradient. Grazing hits would alias and shimmer as the clouds drift, so the sky draws
    `cloud_density_lod`: each octave fades to its mean as the pixel's footprint on the layer (`fwidth`) grows from half
-   its cell to all of it, and a footprint of 0 is `cloud_density` bit for bit. Only the sky takes it; the ground, shafts
-   and ambient keep the full field. The domain warp and a hard `softness` still leave a few faint pixel-high lines low
-   in the sky, which the fade carries. Lit colour is `color` plus the sun scattered through a
+   its cell to all of it, and a footprint of 0 is `cloud_density` bit for bit. The sky and the shafts (decision 9) take
+   it; the ground keeps the full field (decision 14). The domain warp and a hard `softness` still leave a few faint
+   pixel-high lines low in the sky, which the fade carries. Lit colour is `color` plus the sun scattered through a
    Henyey-Greenstein lobe (scaled so isotropic is 1), reduced by a second density tap toward the sun. A camera above the
    layer sees none; probe captures drop it; secondary views keep it.
 7. **Deferred: a sim-side sun-share query.** The CPU twin lives in `ludion-renderer`; a query the sim reads would move it
@@ -45,24 +45,44 @@ that has to agree with it.
    `1 - cloud_density` where the ray toward the sun meets the layer, exactly 1 above the layer or with the sun at or
    below the horizon. Meshes, lit decals, terrain and the wrap term multiply the sun by it, behind a uniform gate, at the
    surface point (the camera eye for a viewmodel), never at the point the terrain's rise lifts: that lift belongs to the
-   shadow-map lookup alone. A sun with no shadow map is shaded too; clouds take the colour, not the map.
-9. **Shaft knots.** The march takes 5 cloud shares per ray (`CLOUD_SHAFT_KNOTS`, tunable) and interpolates per step. The
-   sun's rays are parallel, so the share varies slowly along the eye ray; a density evaluation per step would cost about
-   16M evaluations a frame at 32 steps and half resolution.
+   shadow-map lookup alone. A sun with no shadow map is shaded too; clouds take the colour, not the map. The wrap term
+   reuses the share `shade` computed (`Shaded.sun_cloud`) and evaluates its own only where `shade` had none.
+9. **Shaft shares, spaced on the layer.** Moving `t` metres along an eye ray moves the point looked up on the layer by
+   `t · |ray.xz − to_sun.xz · ray.y / to_sun.y|`, about `t` for a level ray, so a long march crosses many cloud masses and
+   a fixed few shares spread over it cannot show the gaps (five of them over 3750 m sat 937 m apart under 220 m clouds).
+   The march takes a share every quarter of a base-octave cell of layer (`SHAFT_CLOUD_CELLS`), never closer than its own
+   steps, as it reaches them, interpolating between the two around each step: at most `steps + 1` shares a ray.
+   `cloud_sun_share_lod` band-limits each to that spacing, and a dropped octave costs nothing. The beams are blurred at
+   half resolution, where finer detail does not show.
 10. **Overcast ambient.** Diffuse irradiance and the sky's specular IBL blend toward the cloud colour by `cover`: even
-    and direction-free, in the shading, so the IBL cache key stays static. Probe captures carry no layer.
-11. **Cost.** One density is 15 value noises. On the pinned Windows GPU at 1080p, `cloud-sky.yaml` against itself
-    without the layer: ground +0.12 ms (estimated 0.1–0.2), sky +0.20 ms, shafts +0.23 ms (estimated 0.15), GPU frame
-    +0.54 ms (`budgets/pinned-rtx3090-cloud-sky.toml`); the M4 likely 3–4 times that. It is per
-    pixel, so crowd size does not scale it beyond overdraw. If the budget breaches, the levers in order: fewer warp
-    octaves in the one function (every consumer follows), then a per-frame cloud-share texture baked from it (a new
-    graph pass).
+    and direction-free, in the shading, so the IBL cache key stays static. Probe captures carry no layer, so the sky
+    fraction a `ReflectionProbe` relights takes the same blend (`overcast_sky`) and no seam shows at its edge. Every
+    blend sits behind `cover > 0`, which keeps its arithmetic out of a frame without clouds.
+11. **Cost.** One full density is 15 value noises. On the pinned Windows GPU at 1080p, `cloud-sky.yaml` against itself
+    without the layer: ground +0.12 ms, sky +0.18 ms, shafts +0.64 ms, GPU frame +0.94 ms
+    (`budgets/pinned-rtx3090-cloud-sky.toml`); the M4 likely 3–4 times that. It is per pixel, so crowd size does not
+    scale it beyond overdraw. The shafts' share is what decision 9's spacing costs, and the cheaper settings measured
+    give back the gaps (`needs_gpu_shafts_resolve_the_cloud_gaps`, error 0.046 as built, bound 0.09): half a cell
+    between shares reads 0.141 (shafts +0.42 ms), one octave a share 0.130 (+0.38 ms), and at least two march steps
+    between shares keeps 0.056 but saves little (+0.56 ms). The next lever is a per-frame cloud-share texture baked from
+    the one function, which the march reads with one fetch a step (a new graph pass); trigger: the M4 twin's
+    measurement, or a game's frame budget breaching. For the other passes: fewer warp octaves in the one function
+    (every consumer follows).
 12. **Deferred: consumers that keep the clear-sky sun.** Lit billboards (sprites, particles, rain) ignore cloud shadow;
     the trigger is "a game sees sunlit particles inside a cloud shadow". The GI bake and injection sun, the composite's
     haze colour and point/spot scatter do not read the layer either.
 13. **No committed drift strip.** The golden pins the look and `needs_gpu_cloud_sky_drifts_without_flicker`
     (`ludion-testkit`'s `tests/gallery.rs`) pins the motion; the strip itself is generated on demand with
     `ludion render --frames`, as `ludion docs clouds` shows.
+14. **No band-limit on the ground.** A low sun on a slope stretches the lookup several metres per metre of ground, so far
+    ground could alias. On a 30° slope 3 km out under a 10° sun, one tick apart, the CPU twin gives 0.299 mean byte
+    difference at pixel centres, 0.242 supersampled and 0.207 band-limited: most of the change is the clouds moving, and a
+    footprint gets under the supersampled frame by over-blurring. It would also need `fwidth` hoisted out of the
+    non-uniform sun branch of every lit shader. `needs_gpu_ground_cloud_shadow_does_not_shimmer` bounds the GPU frame at
+    0.28 (it reads 0.227). Trigger to revisit: a game shows visible ground shimmer.
+15. **Soft edges.** The ground's partial shadow is pinned against the CPU twin. The sky's lit colour (the second tap and
+    the Henyey-Greenstein lobe) has no twin: its density twin is pinned where it reads 0 or 1, and shares the remap the
+    ground check pins.
 
 ## Waves
 
@@ -79,4 +99,7 @@ that has to agree with it.
   overcast ambient is even. The macOS goldens' byte identity is owed to the M4.
 - **03 shipped.** The `clouds` docs topic, `examples/gallery/cloud-sky.yaml` with its Windows golden, the drift test, the
   sky's band-limit (decision 6) with a GPU test that the horizon does not shimmer, and a provisional RTX 3090 budget
-  (the layer is 0.54 ms of GPU frame, decision 11). The macOS golden and budget twin are owed.
+  (the layer's cost is decision 11). The macOS golden and budget twin are owed.
+- **05 shipped.** Review fixes: the shafts resolve the cloud gaps (decision 9; the kept share's block error against a
+  fine integral fell from 0.183 to 0.046), a reflection probe's sky fraction follows the overcast (decision 10), the wrap
+  term shares `shade`'s lookup, and GPU tests pin the ground's shimmer and soft edges (decisions 14 and 15).

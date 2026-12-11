@@ -152,7 +152,7 @@ fn reflection_fill(pos: vec4<f32>) -> vec3<f32> {
                 textureLoad(probe_live, vec2<i32>(i32(k), i32(rows.z)), 0).xyz,
                 facing * facing,
             );
-            let sky = textureSampleLevel(refl_sky_cube, refl_samp, rd, sky_lod).rgb;
+            let sky = overcast_sky(textureSampleLevel(refl_sky_cube, refl_samp, rd, sky_lod).rgb, reflections.overcast);
             radiance = radiance + contribution * probe_relit(sampled, em, ratio, sky, sky_k);
             coverage = coverage + contribution;
             taken = taken + 1u;

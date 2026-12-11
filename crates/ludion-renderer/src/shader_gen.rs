@@ -31,11 +31,6 @@ pub const CLOUD_OCTAVES: u32 = 5;
 /// Declared in `decal_lit.wgsl`, `mesh.wgsl`, `shafts.wgsl`, `sky.wgsl`, `terrain.wgsl`.
 pub const CLOUD_PERIOD: u32 = 256;
 
-/// `CLOUD_SHAFT_KNOTS`, hoisted from WGSL `const CLOUD_SHAFT_KNOTS: u32`.
-///
-/// Declared in `shafts.wgsl`.
-pub const CLOUD_SHAFT_KNOTS: u32 = 5;
-
 /// `CLUSTER_SLICES`, hoisted from WGSL `const CLUSTER_SLICES: u32`.
 ///
 /// Declared in `decal_lit.wgsl`, `mesh.wgsl`, `particle.wgsl`, `probe_debug.wgsl`, `rain.wgsl`, `reflections.wgsl`, `sprite.wgsl`, `terrain.wgsl`.

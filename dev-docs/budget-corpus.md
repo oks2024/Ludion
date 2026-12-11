@@ -84,7 +84,7 @@ worker count.
 - `budgets/pinned-rtx3090-cloud-sky.toml` — the cloud layer's, calibrated on `examples/gallery/cloud-sky.yaml` (open ground
   under broken cloud and a low shadowed sun with light shafts, `Plan/cloud-sky.md`), gating the passes the clouds are drawn in
   (`[passes]` `scene` and `transparents`, `[post_groups] shafts`) plus `gpu_frame_ms`. Measured on the RTX 3090 2026-12-10:
-  `scene` 0.2068, `transparents` 0.2094, shafts 0.4741, `gpu_frame_ms` 1.2444 (ceiling 2.5), of which the clouds are 0.541.
+  `scene` 0.2068, `transparents` 0.1946, shafts 0.8883, `gpu_frame_ms` 1.6450 (ceiling 3.3), of which the clouds are 0.942.
   Provisional: the M4 twin is owed.
 - `budgets/pinned-rtx3090-painterly.toml` — the painterly filter's, calibrated on `examples/gallery/painterly.yaml`
   (`Plan/painterly-filter.md`), gating `[post_groups] paint` plus `gpu_frame_ms`. Measured on the RTX 3090 2026-12-10 at the

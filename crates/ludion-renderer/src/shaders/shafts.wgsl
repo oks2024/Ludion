@@ -249,27 +249,65 @@ fn sun_visibility(world_pos: vec3<f32>) -> f32 {
     return sun_visibility_cascaded(world_pos);
 }
 
-// Cloud shares taken along a ray. The sun's rays are parallel, so the share varies slowly along the eye
-// ray and a few knots stand for a density evaluation at every step.
-const CLOUD_SHAFT_KNOTS: u32 = 5u;
+// How far apart a march takes the sun's share through the clouds, in base-octave cells of the layer.
+// The beams are blurred at half resolution, where finer detail does not show.
+const SHAFT_CLOUD_CELLS: f32 = 0.25;
 
-// The sun's share through the clouds at evenly spaced points of `[0, end]` along the ray.
-fn shaft_cloud_knots(origin: vec3<f32>, ray: vec3<f32>, end: f32) -> array<f32, CLOUD_SHAFT_KNOTS> {
-    var knots: array<f32, CLOUD_SHAFT_KNOTS>;
-    for (var k: u32 = 0u; k < CLOUD_SHAFT_KNOTS; k = k + 1u) {
-        let t = f32(k) * end / f32(CLOUD_SHAFT_KNOTS - 1u);
-        knots[k] = cloud_sun_share(origin + ray * t, -shafts.sun_dir, shafts.cloud_shape, shafts.cloud_look);
-    }
-    return knots;
+// The share along one ray, from points `spacing` metres apart that are taken as the march reaches
+// them. The sun's rays are parallel, so moving along the eye ray moves the point looked up on the layer
+// at a constant rate: the spacing is a fixed distance on the layer, however far the march runs.
+struct ShaftCloud {
+    origin: vec3<f32>,
+    ray: vec3<f32>,
+    spacing: f32,
+    // The spacing in base-octave cells, which band-limits each share.
+    footprint: f32,
+    // The last point taken, at `index * spacing`, and the one before it.
+    index: u32,
+    t_a: f32,
+    s_a: f32,
+    t_b: f32,
+    s_b: f32,
+};
+
+// Whether the layer shades the march at all: clouds are on and the sun is above the horizon.
+fn shaft_cloudy() -> bool {
+    return shafts.cloud_look.z > 0.5 && -shafts.sun_dir.y > 0.0;
 }
 
-// The share at `t`, between the two knots around it. Written as a + (b - a) * f so equal knots give their
-// value exactly.
-fn shaft_cloud(knots: array<f32, CLOUD_SHAFT_KNOTS>, end: f32, t: f32) -> f32 {
-    var at = knots;
-    let x = clamp(t / max(end, 1e-4), 0.0, 1.0) * f32(CLOUD_SHAFT_KNOTS - 1u);
-    let k = min(u32(x), CLOUD_SHAFT_KNOTS - 2u);
-    return at[k] + (at[k + 1u] - at[k]) * (x - f32(k));
+fn shaft_cloud_share(origin: vec3<f32>, ray: vec3<f32>, t: f32, footprint: f32) -> f32 {
+    return cloud_sun_share_lod(
+        origin + ray * t,
+        -shafts.sun_dir,
+        shafts.cloud_shape,
+        shafts.cloud_look,
+        footprint,
+    );
+}
+
+// A march's shares before its first step; only for a `shaft_cloudy` frame.
+fn shaft_cloud_start(origin: vec3<f32>, ray: vec3<f32>, dt: f32) -> ShaftCloud {
+    let to_sun = -shafts.sun_dir;
+    // Metres moved on the layer per metre of ray.
+    let rate = length(ray.xz - to_sun.xz * (ray.y / to_sun.y));
+    let spacing = max(dt, SHAFT_CLOUD_CELLS / (shafts.cloud_shape.z * max(rate, 1e-6)));
+    let footprint = spacing * rate * shafts.cloud_shape.z;
+    let share = shaft_cloud_share(origin, ray, 0.0, footprint);
+    return ShaftCloud(origin, ray, spacing, footprint, 0u, 0.0, share, 0.0, share);
+}
+
+// The share at `t`, for `t` rising by at most `spacing` a call. Written as a + (b - a) * f so equal
+// shares give their value exactly.
+fn shaft_cloud(cloud: ptr<function, ShaftCloud>, t: f32) -> f32 {
+    for (var n: u32 = 0u; n < 2u && t > (*cloud).t_b; n = n + 1u) {
+        (*cloud).t_a = (*cloud).t_b;
+        (*cloud).s_a = (*cloud).s_b;
+        (*cloud).index = (*cloud).index + 1u;
+        (*cloud).t_b = f32((*cloud).index) * (*cloud).spacing;
+        (*cloud).s_b = shaft_cloud_share((*cloud).origin, (*cloud).ray, (*cloud).t_b, (*cloud).footprint);
+    }
+    let f = clamp((t - (*cloud).t_a) / max((*cloud).spacing, 1e-4), 0.0, 1.0);
+    return (*cloud).s_a + ((*cloud).s_b - (*cloud).s_a) * f;
 }
 
 // A coverage at or above this stops the march outright: an opaque stack blended in half-float may land
@@ -304,10 +342,10 @@ fn layered_march(source_uv: vec2<f32>, depth: f32, coverage: f32, layer_t: f32, 
     let past = 1.0 - coverage;
     let jitter = BAYER4[(u32(pos.y) % 4u) * 4u + (u32(pos.x) % 4u)];
     let dt = end / f32(shafts.steps);
-    let cloudy = shafts.cloud_look.z > 0.5;
-    var knots: array<f32, CLOUD_SHAFT_KNOTS>;
+    let cloudy = shaft_cloudy();
+    var cloud: ShaftCloud;
     if (cloudy) {
-        knots = shaft_cloud_knots(origin, ray, end);
+        cloud = shaft_cloud_start(origin, ray, dt);
     }
     var visible = 0.0;
     for (var i: u32 = 0u; i < shafts.steps; i = i + 1u) {
@@ -334,7 +372,7 @@ fn layered_march(source_uv: vec2<f32>, depth: f32, coverage: f32, layer_t: f32, 
             sample = sample * past;
         }
         if (cloudy) {
-            sample = sample * shaft_cloud(knots, end, t);
+            sample = sample * shaft_cloud(&cloud, t);
         }
         visible = visible + sample;
     }
@@ -376,10 +414,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     // exactly what `shafts_blur` averages away.
     let jitter = BAYER4[(u32(in.pos.y) % 4u) * 4u + (u32(in.pos.x) % 4u)];
     let dt = end / f32(shafts.steps);
-    let cloudy = shafts.cloud_look.z > 0.5;
-    var knots: array<f32, CLOUD_SHAFT_KNOTS>;
+    let cloudy = shaft_cloudy();
+    var cloud: ShaftCloud;
     if (cloudy) {
-        knots = shaft_cloud_knots(shafts.cam_pos, ray, end);
+        cloud = shaft_cloud_start(shafts.cam_pos, ray, dt);
     }
     var visible = 0.0;
     for (var i: u32 = 0u; i < shafts.steps; i = i + 1u) {
@@ -405,7 +443,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         );
         var sample = sun_visibility(shafts.cam_pos + ray * t) * transmittance * local;
         if (cloudy) {
-            sample = sample * shaft_cloud(knots, end, t);
+            sample = sample * shaft_cloud(&cloud, t);
         }
         visible = visible + sample;
     }

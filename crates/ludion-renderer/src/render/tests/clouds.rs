@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::clouds::{CloudData, cloud_density_lod, cloud_sun_share, drift_offset};
+use ludion_core::math::glam::Quat;
 
 const PX: u32 = 128;
 const SCALE: f32 = 200.0;
@@ -262,8 +263,12 @@ fn needs_gpu_zero_cover_leaves_a_lit_scene_alone() {
     assert_eq!(frame(None).rgba, frame(Some(clouds(0.0, 3.0))).rgba);
 }
 
-/// Away from cloud edges the ground agrees with the CPU twin: lit as without clouds where the share is
-/// 1, as with no sun where it is 0.
+/// The ground agrees with the CPU twin: lit as without clouds where the share is 1, as with no sun
+/// where it is 0 (both away from cloud edges), and on a soft edge that share of the way between them.
+///
+/// On the RTX 3090, 5 of the 2148 soft-edge pixels are more than 2 levels off, the worst by 7, all at
+/// a share between 0.1 and 0.9: the softness-0.05 ramp is steep enough there for the `f32` rounding
+/// of the hit position to show.
 #[test]
 fn needs_gpu_the_cloud_shadow_matches_the_cpu_twin() {
     let Some(renderer) = skip_or_renderer("the_cloud_shadow_matches_the_cpu_twin") else {
@@ -289,8 +294,28 @@ fn needs_gpu_the_cloud_shadow_matches_the_cpu_twin() {
         cloud_sun_share([hit.x, 0.0, hit.z], to_sun, &data)
     };
     let (mut clear, mut cloud) = (0, 0);
+    let (mut soft, mut off, mut worst) = (0, 0, 0);
     for y in 1..PX - 1 {
         for x in 1..PX - 1 {
+            let centre = share(x, y);
+            if centre > 0.0 && centre < 1.0 {
+                soft += 1;
+                let mut step = 0;
+                for (is, lit, dark) in pixel(&shaded, x, y)
+                    .into_iter()
+                    .zip(pixel(&lit, x, y))
+                    .zip(pixel(&dark, x, y))
+                    // Alpha is not light.
+                    .map(|((is, lit), dark)| (is, lit, dark))
+                    .take(3)
+                {
+                    let (lit, dark) = (linear_from_srgb8(lit), linear_from_srgb8(dark));
+                    let want = srgb8_round((dark + (lit - dark) * f64::from(centre)) as f32);
+                    step = step.max((i32::from(is) - want).abs());
+                }
+                off += u32::from(step > 2);
+                worst = worst.max(step);
+            }
             let around: Vec<f32> = (y - 1..=y + 1)
                 .flat_map(|j| (x - 1..=x + 1).map(move |i| (i, j)))
                 .map(|(i, j)| share(i, j))
@@ -309,7 +334,82 @@ fn needs_gpu_the_cloud_shadow_matches_the_cpu_twin() {
         }
     }
     assert!(clear > 500 && cloud > 500, "clear {clear}, cloud {cloud}");
+    println!("soft cloud edge: {soft} pixels, {off} over 2 levels, worst {worst}");
+    assert!(soft > 200, "{soft} pixels on a soft edge");
+    assert!(
+        off <= 10 && worst <= 8,
+        "soft edges off the twin: {off} pixels over 2 levels, worst {worst}"
+    );
     assert_ne!(lit.rgba, dark.rgba, "the sun lights the ground");
+}
+
+/// The cloud shadow on distant ground does not shimmer as the clouds drift. A low sun on a slope
+/// stretches the point looked up on the layer several metres per metre of ground, so a far pixel spans
+/// tens of metres of cloud. The ground reads the full-detail field, and nearly all of what one tick
+/// changes is the clouds moving, which no filter would remove.
+///
+/// Mean absolute difference per channel byte between the two ticks, on the RTX 3090: 0.227. The CPU
+/// twin of the sun term alone, which runs higher than the shaded frame, gives 0.299 sampled at pixel
+/// centres, 0.242 supersampled 8×8 (the ideal antialiased frame) and 0.207 band-limited to the pixel.
+/// The bound is read against the supersampled ideal, not against the sky's horizon bound.
+#[test]
+fn needs_gpu_ground_cloud_shadow_does_not_shimmer() {
+    const BOUND: f64 = 0.28;
+    let Some(renderer) = skip_or_renderer("ground_cloud_shadow_does_not_shimmer") else {
+        return;
+    };
+    // A 30 degree slope three kilometres out, facing the camera and a sun 10 degrees up behind it.
+    let slope = Quat::from_rotation_x(30.0_f32.to_radians());
+    let elevation = 10.0_f32.to_radians();
+    let frame = |clouds: Option<CloudData>| {
+        let mut scene = sunlit_ground();
+        scene.camera = crate::scene::RenderCamera {
+            view: Mat4::look_at_rh(Vec3::ZERO, Vec3::NEG_Z, Vec3::Y),
+            // About 1.4 mrad a pixel, as in the horizon test.
+            projection: Mat4::perspective_rh(10.0_f32.to_radians(), 1.0, 1.0, 10_000.0),
+            position: Vec3::ZERO,
+        };
+        scene.sun = Some(test_sun(
+            Vec3::new(0.0, -elevation.sin(), -elevation.cos()),
+            Vec3::ONE,
+            0.005,
+        ));
+        scene.meshes = vec![MeshInstance {
+            model: Mat4::from_translation(Vec3::new(0.0, 0.0, -3000.0))
+                * Mat4::from_quat(slope)
+                * Mat4::from_scale(Vec3::new(2000.0, 1.0, 2000.0)),
+            normal_matrix: Mat3::from_quat(slope),
+            ..ground(1.0)
+        }]
+        .into();
+        scene.clouds = clouds;
+        renderer.render(&scene, size()).expect("frame").rgba
+    };
+    let lit = frame(None);
+    assert!(
+        lit.chunks(4).all(|p| p[0] > 100),
+        "sunlit ground fills the frame"
+    );
+    let a = frame(Some(clouds(0.5, 3.0)));
+    let b = frame(Some(clouds(0.5, 3.0 + 1.0 / 60.0)));
+    let shaded = a
+        .chunks(4)
+        .zip(lit.chunks(4))
+        .filter(|(a, l)| a != l)
+        .count();
+    assert!(
+        shaded > 1000 && shaded < (PX * PX) as usize - 1000,
+        "the frame holds sun and cloud shadow: {shaded}"
+    );
+    assert_ne!(a, b, "the clouds drifted");
+    let mean = a
+        .iter()
+        .zip(&b)
+        .map(|(&a, &b)| f64::from(a.abs_diff(b)))
+        .sum::<f64>()
+        / a.len() as f64;
+    println!("ground cloud shadow difference over one tick: {mean}");
+    assert!(mean <= BOUND, "the ground shimmers: {mean}");
 }
 
 /// A wrapped mesh (the second sun term) and the terrain: full cover takes the whole sun, zero cover
@@ -379,6 +479,115 @@ fn needs_gpu_clouds_gate_the_shafts() {
             "ortho {ortho}"
         );
     }
+}
+
+/// The beams fall through the gaps: with clouds, the share of the clear in-scatter each part of the
+/// frame keeps matches a fine CPU integral of the sun's share along its eye ray. Uniform fog and no
+/// casters, so the clouds are all that shades the march.
+///
+/// Mean absolute error of the kept share over 8×8-pixel blocks, on the RTX 3090: 0.183 with five
+/// shares spread over the whole march, 0.046 with shares a quarter cell of layer apart.
+#[test]
+fn needs_gpu_shafts_resolve_the_cloud_gaps() {
+    const BOUND: f64 = 0.09;
+    const DENSITY: f32 = 0.003;
+    const BLOCK: u32 = 8;
+    let Some(renderer) = skip_or_renderer("shafts_resolve_the_cloud_gaps") else {
+        return;
+    };
+    let data = CloudData {
+        offset: [0.0; 2],
+        inv_scale: 1.0 / 120.0,
+        altitude: 300.0,
+        ..clouds(0.5, 0.0)
+    };
+    let position = Vec3::new(0.0, 2.0, 0.0);
+    let mut scene = RenderScene::empty((PX, PX));
+    scene.camera = crate::scene::RenderCamera {
+        view: Mat4::look_at_rh(position, position + Vec3::NEG_Z, Vec3::Y),
+        position,
+        ..origin_camera(PX, PX)
+    };
+    // A low sun ahead of the camera, in the forward lobe.
+    let elevation = 20.0_f32.to_radians();
+    scene.sun = Some(test_sun(
+        Vec3::new(0.0, -elevation.sin(), elevation.cos()),
+        Vec3::ONE,
+        0.002,
+    ));
+    scene.post = Some(PostData {
+        fog_density: DENSITY,
+        fog_color: [0.0; 3],
+        shafts: 0.5,
+        ..exact_post()
+    });
+    // What the shafts add, in linear light.
+    let term = |clouds: Option<CloudData>| -> Vec<f64> {
+        let mut on = scene.clone();
+        on.clouds = clouds;
+        let mut off = on.clone();
+        off.post.as_mut().expect("post").shafts = 0.0;
+        let on = renderer.render(&on, size()).expect("shafts on");
+        let off = renderer.render(&off, size()).expect("shafts off");
+        on.rgba
+            .chunks(4)
+            .zip(off.rgba.chunks(4))
+            .map(|(on, off)| {
+                assert!(on[0] < 255, "the term clips");
+                linear_from_srgb8(on[0]) - linear_from_srgb8(off[0])
+            })
+            .collect()
+    };
+    let clear = term(None);
+    let cloudy = term(Some(data));
+
+    let to_sun = (-scene.sun.as_ref().expect("a sun").direction).to_array();
+    let expected = |x: u32, y: u32| {
+        const SAMPLES: u32 = 1024;
+        let ray = ray_at(&scene, x, y);
+        let (mut kept, mut total) = (0.0_f64, 0.0_f64);
+        for i in 0..SAMPLES {
+            let t = (i as f32 + 0.5) / SAMPLES as f32 * 3.0 / DENSITY;
+            let weight = f64::from((-DENSITY * t).exp());
+            let share = cloud_sun_share((position + ray * t).to_array(), to_sun, &data);
+            kept += weight * f64::from(share);
+            total += weight;
+        }
+        kept / total
+    };
+
+    let (mut error, mut blocks) = (0.0, 0);
+    let (mut least, mut most) = (1.0_f64, 0.0_f64);
+    for top in (0..PX).step_by(BLOCK as usize) {
+        for left in (0..PX).step_by(BLOCK as usize) {
+            let pixels: Vec<(u32, u32)> = (top..top + BLOCK)
+                .flat_map(|y| (left..left + BLOCK).map(move |x| (x, y)))
+                .collect();
+            let at = |x: u32, y: u32| (y * PX + x) as usize;
+            // A dim in-scatter is too coarse in 8 bits to divide.
+            if pixels.iter().any(|&(x, y)| clear[at(x, y)] < 0.08) {
+                continue;
+            }
+            let (mut got, mut want) = (0.0, 0.0);
+            for &(x, y) in &pixels {
+                got += cloudy[at(x, y)] / clear[at(x, y)];
+                want += expected(x, y);
+            }
+            let (got, want) = (got / pixels.len() as f64, want / pixels.len() as f64);
+            error += (got - want).abs();
+            blocks += 1;
+            least = least.min(want);
+            most = most.max(want);
+        }
+    }
+    let error = error / f64::from(blocks);
+    println!("shaft cloud share error: {error} over {blocks} blocks, kept {least}..{most}");
+    assert!(blocks > 100, "{blocks} blocks carry the in-scatter");
+    assert!(
+        most - least >= 0.5,
+        "the frame spans the gaps: {least}..{most}"
+    );
+    assert!(error <= BOUND, "the beams miss the gaps: {error}");
 }
 
 /// Under full cover the ambient is even: a top and a side face seen at one angle shade alike, in the

@@ -123,10 +123,13 @@ fn cloud_fbm_lod(p: [f32; 2], footprint: f32) -> f32 {
     for o in 0..CLOUD_OCTAVES {
         let shift = [(o * 17) as f32, (o * 59) as f32];
         let at = [p[0] * freq as f32 + shift[0], p[1] * freq as f32 + shift[1]];
-        let mut n = cloud_noise(at, CLOUD_PERIOD * freq);
         let keep = 1.0 - smoothstep(0.5, 1.0, footprint * freq as f32);
-        if keep < 1.0 {
-            n = mix(0.5, n, keep);
+        let mut n = 0.5;
+        if keep > 0.0 {
+            n = cloud_noise(at, CLOUD_PERIOD * freq);
+            if keep < 1.0 {
+                n = mix(0.5, n, keep);
+            }
         }
         sum += amp * n;
         norm += amp;
@@ -217,6 +220,38 @@ pub fn cloud_sun_share(p: [f32; 3], to_sun: [f32; 3], data: &CloudData) -> f32 {
     1.0 - cloud_density([p[0] + to_sun[0] * t, p[2] + to_sun[2] * t], data)
 }
 
+/// [`cloud_sun_share`] band-limited to samples `footprint` base-octave cells apart, as the shafts
+/// march takes it: the CPU twin of the shader's `cloud_sun_share_lod`.
+///
+/// ```
+/// use ludion_renderer::{CloudData, cloud_sun_share, cloud_sun_share_lod};
+///
+/// let clouds = CloudData {
+///     offset: [0.0; 2],
+///     inv_scale: 1.0 / 400.0,
+///     cover: 0.5,
+///     softness: 0.5,
+///     altitude: 1000.0,
+///     color: [0.5; 3],
+/// };
+/// let (at, up) = ([120.0, 0.0, -35.0], [0.0, 1.0, 0.0]);
+/// assert_eq!(
+///     cloud_sun_share_lod(at, up, &clouds, 0.0),
+///     cloud_sun_share(at, up, &clouds)
+/// );
+/// ```
+pub fn cloud_sun_share_lod(p: [f32; 3], to_sun: [f32; 3], data: &CloudData, footprint: f32) -> f32 {
+    if to_sun[1] < 1e-5 {
+        return 1.0;
+    }
+    let t = (data.altitude - p[1]) / to_sun[1];
+    if t <= 0.0 {
+        return 1.0;
+    }
+    let xz = [p[0] + to_sun[0] * t, p[2] + to_sun[2] * t];
+    1.0 - cloud_density_lod(xz, data, footprint)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -236,6 +271,17 @@ mod tests {
 
     fn grid() -> impl Iterator<Item = [f32; 2]> {
         (0..64).flat_map(|j| (0..64).map(move |i| [i as f32 * 97.3 - 3000.0, j as f32 * 89.1]))
+    }
+
+    #[test]
+    fn a_footprint_of_zero_is_the_full_share() {
+        let to_sun = [0.3, 0.8, 0.2];
+        for xz in grid() {
+            let p = [xz[0], 3.0, xz[1]];
+            let full = cloud_sun_share(p, to_sun, &data(0.5));
+            let lod = cloud_sun_share_lod(p, to_sun, &data(0.5), 0.0);
+            assert_eq!(lod.to_bits(), full.to_bits(), "{xz:?}");
+        }
     }
 
     #[test]
@@ -387,12 +433,15 @@ mod tests {
             "let hit = cloud_plane_xz(p, to_sun, look.y);",
             "if (!(to_sun.y > 0.0) || hit.w == 0.0) {",
             "return 1.0 - cloud_density(hit.xy, shape, look);",
-            "var n = cloud_noise(p * f32(freq) + shift, CLOUD_PERIOD * freq);",
+            "var n = 0.5;",
+            "if (keep > 0.0) {",
+            "n = cloud_noise(p * f32(freq) + shift, CLOUD_PERIOD * freq);",
             "let keep = 1.0 - smoothstep(0.5, 1.0, footprint * f32(freq));",
             "n = mix(0.5, n, keep);",
             "cloud_fbm_lod(p + vec2<f32>(37.0, 11.0), footprint),",
             "cloud_fbm_lod(p + vec2<f32>(5.0, 71.0), footprint),",
             "let n = clamp(cloud_fbm_lod(p + CLOUD_WARP * warp, footprint), 0.0, 1.0);",
+            "return 1.0 - cloud_density_lod(hit.xy, shape, look, footprint);",
         ] {
             assert!(wgsl.contains(statement), "clouds.wgsl lost `{statement}`");
         }

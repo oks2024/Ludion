@@ -264,7 +264,7 @@ fn blend_fill(world: vec3<f32>, pos: vec4<f32>, nr: vec4<f32>, spec: vec4<f32>) 
                 textureLoad(blend_probe_live, vec2<i32>(i32(k), i32(rows.z)), 0).xyz,
                 facing * facing,
             );
-            let sky = textureSampleLevel(blend_sky_cube, env_samp, rd, sky_lod).rgb;
+            let sky = overcast_sky(textureSampleLevel(blend_sky_cube, env_samp, rd, sky_lod).rgb, env.clouds);
             radiance = radiance + contribution * probe_relit(sampled, em, ratio, sky, sky_k);
             coverage = coverage + contribution;
             taken = taken + 1u;
@@ -348,6 +348,8 @@ fn wrap_band(
     frag_pos: vec2<f32>,
     wrap: vec4<f32>,
     extent: vec3<f32>,
+    // `shade`'s `Shaded.sun_cloud`.
+    sun_cloud: f32,
 ) -> vec3<f32> {
     var direct_ao = 1.0;
     if (env.ao.x > 0.5 && env.ao.w > 0.0) {
@@ -398,11 +400,15 @@ fn wrap_band(
             }
             var visible = sun_shadow(sun_point, n);
             if (sun.cloud_look.z > 0.5) {
-                var cloud_point = world_pos;
-                if (is_viewmodel) {
-                    cloud_point = camera.cam_pos.xyz;
+                var share = sun_cloud;
+                if (share < 0.0) {
+                    var cloud_point = world_pos;
+                    if (is_viewmodel) {
+                        cloud_point = camera.cam_pos.xyz;
+                    }
+                    share = cloud_sun_share(cloud_point, l_sun, sun.cloud_shape, sun.cloud_look);
                 }
-                visible = visible * cloud_sun_share(cloud_point, l_sun, sun.cloud_shape, sun.cloud_look);
+                visible = visible * share;
             }
             sum += sun.color.rgb * visible * excess;
         }
@@ -518,7 +524,7 @@ fn shade_fragment(in: VsOut, front_facing: bool, with_rim: bool) -> CaptureOut {
     }
     if (in.wrap.a > 0.0 && !BLEND_UNLIT) {
         let diffuse = (1.0 - clamp(surface.y, 0.0, 1.0)) * albedo;
-        lit = lit + wrap_band(in.world_pos, shaded.n, diffuse, ao, in.clip.xy, in.wrap, in.wrap_extent);
+        lit = lit + wrap_band(in.world_pos, shaded.n, diffuse, ao, in.clip.xy, in.wrap, in.wrap_extent, shaded.sun_cloud);
     }
     if (SUN_CASCADE_VIEW && sun.cascade_count > 0u) {
         lit = lit * sun_cascade_tint(in.world_pos);

@@ -544,6 +544,9 @@ struct Shaded {
     roughness: f32,
     f0: vec3<f32>,
     specular_occlusion: f32,
+    // The sun's share through the clouds, or -1.0 where `shade` computed none (no clouds, or the
+    // surface faces away from the sun).
+    sun_cloud: f32,
 }
 
 fn shade(
@@ -590,8 +593,11 @@ fn shade(
     var acc: vec3<f32>;
     if (env.params.x > 0.5) {
         var irradiance = textureSampleLevel(irradiance_tex, env_samp, n, 0.0).rgb;
-        // Overcast: toward the cloud colour from every direction by the cover; weight 0 without clouds.
-        irradiance = mix(irradiance, env.clouds.rgb, env.clouds.w);
+        // Overcast: toward the cloud colour from every direction by the cover. `overcast_sky`'s guard,
+        // spelled here because not every pipeline composing this file has `specular_ibl.wgsl`.
+        if (env.clouds.w > 0.0) {
+            irradiance = mix(irradiance, env.clouds.rgb, env.clouds.w);
+        }
         let diffuse_ibl = irradiance * diffuse;
         acc = diffuse_ibl * env.params.y;
         // `Environment.ambient` is a flat floor under the sky's IBL, not scaled by `ibl_intensity`.
@@ -721,6 +727,7 @@ fn shade(
     // adds exactly nothing then; `ndl_sun > 0.0` also skips a back-facing (or NaN-direction) surface.
     let l_sun = normalize(-sun.direction.xyz);
     let ndl_sun = max(dot(n, l_sun), 0.0);
+    var sun_cloud = -1.0;
     if (ndl_sun > 0.0) {
         let h_sun = normalize(l_sun + v);
         let ndh_sun = max(dot(n, h_sun), 0.0);
@@ -739,7 +746,8 @@ fn shade(
             if (is_viewmodel) {
                 cloud_point = camera.cam_pos.xyz;
             }
-            shadow = shadow * cloud_sun_share(cloud_point, l_sun, sun.cloud_shape, sun.cloud_look);
+            sun_cloud = cloud_sun_share(cloud_point, l_sun, sun.cloud_shape, sun.cloud_look);
+            shadow = shadow * sun_cloud;
         }
         if (sun.disc_sin > 0.0) {
             // Representative point (Karis 2013): the direction inside the sun's disc closest to the
@@ -784,5 +792,5 @@ fn shade(
     if (env.ao.x > 0.5) {
         specular_occlusion = specular_occlusion * ao;
     }
-    return Shaded(acc, n, roughness, f0, specular_occlusion);
+    return Shaded(acc, n, roughness, f0, specular_occlusion, sun_cloud);
 }

@@ -92,6 +92,7 @@ pub(crate) fn fallback_cubes(device: &wgpu::Device) -> wgpu::TextureView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::clouds::CloudData;
     use crate::graph::FrameSize;
     use crate::ibl::tests::test_env;
     use crate::probe_capture::tests::{lit_scene, mesh, probe_at};
@@ -706,15 +707,13 @@ mod tests {
         );
     }
 
-    /// A probe that captured nothing but sky shades like no probe: its sky fraction is the live sky.
-    #[test]
-    fn needs_gpu_a_sky_only_probe_matches_no_probe() {
-        let Some(r) = renderer_or_skip("a sky-only probe over a glossy floor") else {
-            return;
-        };
+    /// The largest channel step between `room_scene`'s bare floor with and without a probe that
+    /// captured nothing but sky.
+    fn sky_only_probe_worst(r: &Renderer, clouds: Option<CloudData>) -> u8 {
         let size = FrameSize::native(64, 64);
         let mut scene = room_scene();
         scene.meshes.truncate(1);
+        scene.clouds = clouds;
         let bare = r.render(&scene, size).expect("render without a probe");
         let mut empty_world = scene.clone();
         empty_world.meshes.clear();
@@ -723,13 +722,48 @@ mod tests {
         let probed = r
             .render(&scene, size)
             .expect("render with a sky-only probe");
-        let worst = bare
-            .rgba
+        bare.rgba
             .iter()
             .zip(&probed.rgba)
             .map(|(a, b)| a.abs_diff(*b))
             .max()
-            .unwrap();
+            .unwrap()
+    }
+
+    /// A probe that captured nothing but sky shades like no probe: its sky fraction is the live sky.
+    #[test]
+    fn needs_gpu_a_sky_only_probe_matches_no_probe() {
+        let Some(r) = renderer_or_skip("a sky-only probe over a glossy floor") else {
+            return;
+        };
+        let worst = sky_only_probe_worst(&r, None);
         assert!(worst <= 3, "a sky-only probe moved a channel by {worst}");
+    }
+
+    /// Under clouds the sky a probe relights is the overcast one the floor outside it reflects, so
+    /// the probe's edge does not show. Relighting from the clear sky moves a channel by 108 at half cover.
+    #[test]
+    fn needs_gpu_a_sky_only_probe_under_clouds_matches_no_probe() {
+        let Some(r) = renderer_or_skip("a sky-only probe under clouds") else {
+            return;
+        };
+        for cover in [0.5, 1.0] {
+            let worst = sky_only_probe_worst(
+                &r,
+                Some(CloudData {
+                    offset: [0.0; 2],
+                    inv_scale: 1.0 / 200.0,
+                    cover,
+                    softness: 0.05,
+                    altitude: 1000.0,
+                    color: [0.8, 0.0, 0.0],
+                }),
+            );
+            println!("sky-only probe under cover {cover}: {worst}");
+            assert!(
+                worst <= 3,
+                "cover {cover}: a probe moved a channel by {worst}"
+            );
+        }
     }
 }
