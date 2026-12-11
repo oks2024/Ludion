@@ -1,6 +1,6 @@
 # Plan: Volumetric clouds and a physical sky (evaluation)
 
-> Status: **evaluation in progress; the atmosphere and slab-march spikes are in.** Nothing here is a shipped feature:
+> Status: **all three spikes are in and measured; the owner's verdicts are owed.** Nothing here is a shipped feature:
 > each spike is drawn only under a dev-only environment variable, with no schema change.
 
 ## Why
@@ -214,7 +214,179 @@ tier would be about 4 to 5 ms there.
 
 ## Candidate: full volumetric
 
-Not started: a 3D density marched with its own lighting, over the same coverage field.
+A deep layer standing on `altitude`, shaped by height profiles over the 2D field and carved by 3D noise, ray-marched per
+pixel in the sky draw. Stateless: no history, no new pass, no new texture, binding or bake; the jitter is a function of
+the screen pixel alone.
+
+### Model
+
+- **Layer**: bottom at `altitude`, `3.0 · scale` thick (660 m on the gallery). The cloud base is the plane the ground
+  shadow is cast from.
+- **Weather**: the slab's coverage bake and remap. A second read four mips up (about 2 base cells) gives the *regional*
+  coverage, and the type is `(1 − 0.7·regional) · (1 − cover²) · 1.3`, clamped: 0 stratus, 0.5 stratocumulus,
+  1 cumulus. Isolated cells stay cumulus, broad fields and high cover flatten.
+- **Height profile**, over the layer's depth: stratus fills 0 to 0.25, stratocumulus 0 to 0.45, cumulus up to a ceiling
+  of `0.2 + 0.8 · dome · (0.3 + 0.7·saturate(1.5·regional))`, so a mass's top climbs with how far inside it a point is and
+  with its breadth. Without the breadth term small cells stood as thin spires at `cover: 0.3`.
+- **Base shape**: the detail volume's Perlin-Worley remapped by its Worley fBm, stretched `(x − 0.62) · 3`, one tile per
+  `4 · scale`. The noise leaves at least 0.25 of the profile (0.6 for stratus). Density is
+  `shape · profile − (1 − coverage)`.
+- **Erosion**: the same volume's G/B fBm, one tile per `1 · scale`, wispy at the base and billowy above, remapping away
+  up to 0.55 of the density at the edges. The plan's starting tile of `0.5 · scale` has a 14 m lattice, too fine for the
+  march to keep at the gallery's elevations.
+- Both noises fade to their mean where a sample's footprint (the longer of the step and the pixel) outgrows their
+  lattice. Every tile divides the 256-cell period.
+- **Extinction**: 0.03 /m at density 1; stratus density is doubled, or an overcast lets the sun through as a white glare.
+  The slab's 0.04 read flat and grey over this depth, 0.02 washed the forms out.
+- **Primary march**: 128 uniform steps over the ray's path, cut at 40 km, start offset by interleaved gradient noise,
+  stopping below 0.01 transmittance. A step with no coverage costs one 2D read.
+- **Light march**: 8 steps toward the sun, each 1.5 times longer than the last and together one thickness; erosion on the
+  first half; then one coverage tap further out.
+- **Phase and multiple scattering**: the slab's two lobes and three octaves. No extra octave.
+- **Powder**: tried and left off. Schneider's `1 − exp(−2·depth)`, faded toward the sun, moves no pixel by more than
+  1/255 in either sky: from the ground, every sample that reaches the eye is already deep from the sun, where the term is
+  1. (With the exponent forced to 0.02 it moves the sky by 22 levels, so it is wired.)
+- **Ambient**: the slab's sky and ground-bounce sources, graded by the height within the local cloud, and reduced low in a
+  cloud by up to half where the regional coverage is high. Sun irradiance as the slab.
+- **Output and horizon**: the slab's composite. A camera at or above the bottom draws no clouds.
+- **Empty-space skip** (opt-in, off): coarse steps of four fine ones that test coverage alone, fine from the last empty
+  coarse sample, coarse again after 6 empty fine samples, at most `2 · steps` iterations.
+
+### Running it
+
+Code: `shaders/sky_volume.wgsl`, `shaders/snippets/cloud_march.wgsl`, `shaders/cloud_bake.wgsl` and `cloud_slab.rs`.
+
+```sh
+export LUDION_SPIKE_CLOUDS=volume         # with or without LUDION_SPIKE_ATMOSPHERE=1
+export LUDION_SPIKE_CLOUDS_STEPS=128      # primary steps (default 128)
+export LUDION_SPIKE_CLOUDS_JITTER=1       # 0 turns the start offset off
+export LUDION_SPIKE_CLOUDS_LIGHT_STEPS=8  # steps toward the sun (default 8)
+export LUDION_SPIKE_CLOUDS_SKIP=1         # the empty-space skip (default off)
+cargo run --release -p ludion-cli -- render --scene examples/gallery/cloud-sky.yaml --width 1920 --height 1080 --out sky.png
+cargo run --release -p ludion-cli -- profile --scene examples/gallery/cloud-sky.yaml --frames 120
+```
+
+`profile` always renders at 1920x1080 and ignores `--render-size`; `--scale 0.5` marches at 960x540.
+
+### Cost
+
+RTX 3090, 1920x1080, release, `examples/gallery/cloud-sky.yaml` (sky over 46 % of the frame): medians of four 120-frame
+runs, the configurations interleaved, in ms of GPU.
+
+| Configuration | frame | `transparents` |
+|---|---|---|
+| flat, gradient | 1.685 | 0.245 |
+| slab, gradient | 2.452 | 1.007 |
+| volume, gradient | 3.622 | 2.162 |
+| volume with skip, gradient | 3.786 | 2.325 |
+| flat, atmosphere | 1.895 | 0.449 |
+| slab, atmosphere | 2.664 | 1.221 |
+| volume, atmosphere | 3.849 | 2.376 |
+| volume with skip, atmosphere | 4.008 | 2.537 |
+| volume, gradient, `cover: 0.9` | 2.511 | 1.069 |
+| volume with skip, gradient, `cover: 0.9` | 2.514 | 1.072 |
+| volume, gradient, `cover: 0.3` | 2.359 | 0.918 |
+| volume with skip, gradient, `cover: 0.3` | 2.277 | 0.837 |
+
+The volume adds 1.94 to 1.95 ms over the flat layer, about 2.5 times the slab's addition. Broken cloud is its worst case:
+heavy cover turns rays opaque sooner, and thin cover leaves most steps with one read. The skip **costs** 0.16 ms on the
+gallery, saves 0.08 ms at `cover: 0.3` and is neutral at 0.9: the uniform march already crosses empty sky with one 2D
+read per step.
+
+### Memory
+
+Nothing new: the slab's coverage (42.7 MiB), detail (8 MiB) and the ambient LUT.
+
+### Stability and grain
+
+- No frame term: two renders of one tick are identical.
+- Mean difference between consecutive ticks (0 to 3), sky pixels, 8-bit levels: 0.012 (gradient) and 0.013 (atmosphere),
+  against the flat layer's 0.027 and 0.029. With fog and shafts off: 0.022 and 0.023 against 0.071 and 0.068, largest
+  single-pixel step 6 and 2 levels. The skip gives the same figures. No flicker or crawling was seen in the strips.
+
+Error against a 512-step march without jitter at the same light steps, gradient sky, authored sun, one tick, sky pixels
+(8-bit levels; SSIM over luma in an 11×11 window):
+
+| March (8 light steps) | MAE, scene | SSIM, scene | MAE, no haze | SSIM, no haze | worst 0.1 %, no haze | `transparents` ms |
+|---|---|---|---|---|---|---|
+| 32 steps, jitter | 0.732 | 0.9880 | 2.247 | 0.9423 | 84 | 0.710 |
+| 64 steps, jitter | 0.324 | 0.9960 | 0.947 | 0.9825 | 51 | 1.157 |
+| 128 steps, jitter | 0.138 | 0.9985 | 0.376 | 0.9945 | 22 | 2.162 |
+| 128 steps, none | 0.139 | 0.9985 | 0.376 | 0.9945 | 22 | 1.811 |
+| 128 steps, jitter, skip | 0.138 | 0.9985 | 0.376 | 0.9945 | 22 | 2.325 |
+| 192 steps, jitter | 0.080 | 0.9991 | 0.207 | 0.9973 | 7 | 3.201 |
+| 512 steps, none (reference) | 0 | 1 | 0 | 1 | 0 | 7.562 |
+
+| Light steps (128 primary), against 512 / 16 | MAE, scene | SSIM, scene | MAE, no haze | SSIM, no haze | `transparents` ms |
+|---|---|---|---|---|---|
+| 4 | 0.813 | 0.9966 | 2.710 | 0.9869 | 1.334 |
+| 8 | 0.194 | 0.9982 | 0.577 | 0.9940 | 2.162 |
+| 16 | 0.138 | 0.9985 | 0.376 | 0.9945 | 4.098 |
+| 512 / 16 (reference) | 0 | 1 | 0 | 1 | 13.263 |
+
+The skip matches the uniform march (mean difference 0.000 levels, largest 8). The large errors are not grain but sit on
+the rims of holes: the footprint follows the step length, so a coarser march fades the erosion and a hole changes shape
+(at 32 steps one is about three times as long). The jitter changes the error by nothing measurable at 128 steps and costs
+0.35 ms.
+
+### The stateless cost
+
+The stateless volume is close to its reference (SSIM 0.9985 in the scene) at 128 primary and 8 light steps, for 1.9 ms
+over the flat layer on the 3090; bringing the worst 0.1 % of the haze-free pixels from 22 levels to 7 takes 192 steps
+and another 1.0 ms. A 1/16 temporal
+reprojection would march a sixteenth of the pixels each frame: about 0.12 ms of march, plus a reprojection pass estimated
+at 0.1 to 0.2 ms, so 0.2 to 0.3 ms in all. It would buy about 1.6 to 1.7 ms on the 3090, and at the 5 to 7 times factor
+below about 8 to 11 ms on the M4, where it is the difference between a full-tier volume (about 10 to 14 ms) and none. The
+price is history in the renderer: ghosting, disocclusion handling, and a test mode that still has to march every pixel.
+
+### A reduced tier for the M4 (estimate, not built)
+
+A half-resolution march in a pass of its own with a depth-free upsample, 48 primary and 4 light steps, one erosion
+octave and a 1024² coverage (10.7 MiB). Measured proxy on the 3090, `--scale 0.5` with 48/4 steps and everything else
+unchanged: `transparents` 0.194 against the flat layer's 0.072 (gradient), 0.251 against 0.121 (atmosphere), so about
+0.12 to 0.13 ms for the march. At 5 to 7 times on the M4 that is 0.6 to 0.9 ms, plus about 0.1 ms for the upsample:
+**about 0.7 to 1.0 ms**. The 4 light steps carry a visible bias (the table above), and 48 primary steps sit between the
+32 and 64 rows.
+
+### Limits
+
+- Geometry that reaches into the layer is not handled: clouds are drawn only where no geometry was written.
+- No aerial perspective on the clouds.
+- A camera at or above `altitude` draws no clouds, and the layer is three scales deep, so mountains and flight are out.
+- The ground shadow, shafts, billboards and ambient still read the flat field. Over a 6 km square of the gallery's field
+  the flat coverage averages 0.66 and the volume's vertical opacity 0.59 (mean absolute difference 0.08). Where the field
+  is full the volume is 0.97 opaque; at coverage 0.5 to 0.98, 0.77; below 0.5, 0.02, so the faint outer ring of a shadow
+  has no cloud above it. 4.6 % of the ground is more than half shadowed under a cloud less than half opaque; the reverse
+  does not occur.
+- Erosion needs steps finer than its 27 m lattice: at 128 steps it is whole above about 22 degrees of elevation and gone
+  below about 11.
+
+### Look items (for the owner)
+
+- Away from the sun it reads as rounded cumulus with shaded bases; `cover` runs from separate puffs (0.3) through broken
+  cumulus (0.54) to a stratus ceiling (0.9).
+- The slab is close to it in that view, and its lit rims are brighter. The volume has more separate forms and finer
+  edges, and its overcast is darker than both the slab's and the flat layer's.
+- Toward the sun, under the gallery's fog and shafts, it differs little from the slab: more form, less bright rim.
+- Thin spots let the sun disc through where the slab hides it.
+- Faint vertical streaks in some masses (a 2D field extruded upward).
+- At a 1 degree sun the shaft march's rings show, as over the slab.
+
+## Comparison: cost and look
+
+Draft, for the verdict. RTX 3090 full tier at 1920x1080; the M4 column is an estimate of a reduced tier that is not
+built.
+
+| Layer | frame ms, gradient / atmosphere | over flat | M4 reduced tier, over flat | extra memory | SSIM at default steps, scene / no haze | Look |
+|---|---|---|---|---|---|---|
+| flat | 1.685 / 1.895 | 0 | 0 | none | exact (no march) | Crisp streaked sheet; thin at every angle. |
+| slab | 2.452 / 2.664 | +0.77 / +0.77 | about 0.5 ms | 51 MiB | 0.9987 / 0.9961 (against 256) | Soft domed masses; reads more covered than flat. |
+| volume, uniform | 3.622 / 3.849 | +1.94 / +1.95 | about 0.7 to 1.0 ms | 51 MiB | 0.9985 / 0.9945 (against 512) | Deep cumulus with shaded bases; type follows the field. |
+| volume, skip | 3.786 / 4.008 | +2.10 / +2.11 | no better than uniform | 51 MiB | 0.9985 / 0.9945 (against 512) | As uniform. |
+
+Images (scratch, not committed): `.build/spikes/volume/sheet-<sun>-<sky>.png` (flat, slab and volume side by side; suns
+at 60, 21, 6 and 1 degrees), `sheet-away-by-cover.png` (looking away from the sun at `cover` 0.3, 0.54 and 0.9) and
+`strip-<sky>-volume-<ticks>.png`.
 
 ## Verdicts
 

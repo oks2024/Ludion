@@ -1,4 +1,4 @@
-//! The slab cloud march's textures and its group 2, behind the dev-only `LUDION_SPIKE_CLOUDS=slab`
+//! The marched clouds' textures and their group 2, behind the dev-only `LUDION_SPIKE_CLOUDS=slab|volume`
 //! switch (`Plan/volumetric-clouds-and-sky.md`). Both textures depend only on constants, so they are
 //! computed once and never touched again.
 
@@ -14,20 +14,39 @@ const DETAIL_SIZE: u32 = 128;
 const COVERAGE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const DETAIL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
-/// How the march samples the slab.
+/// Which march draws the cloud layer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CloudSpikeKind {
+    /// A thin slab centred on the layer's altitude.
+    Slab,
+    /// A deep volume standing on the layer's altitude.
+    Volume,
+}
+
+/// How the march samples the layer.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct SlabMarch {
-    /// Primary steps along the ray's path through the slab.
+    /// Primary steps along the ray's path through the layer.
     pub(crate) steps: u32,
     /// Offset the march's start by a per-pixel noise.
     pub(crate) jitter: bool,
+    /// Steps toward the sun per lit sample; the volume only.
+    pub(crate) light_steps: u32,
+    /// Cross empty sky in coarse coverage-only steps; the volume only.
+    pub(crate) skip: bool,
 }
 
-impl Default for SlabMarch {
-    fn default() -> SlabMarch {
+impl SlabMarch {
+    pub(crate) fn default_for(kind: CloudSpikeKind) -> SlabMarch {
+        let (steps, light_steps) = match kind {
+            CloudSpikeKind::Slab => (64, 6),
+            CloudSpikeKind::Volume => (128, 8),
+        };
         SlabMarch {
-            steps: 64,
+            steps,
             jitter: true,
+            light_steps,
+            skip: false,
         }
     }
 }
@@ -123,9 +142,9 @@ fn group(
     let device = gpu.device();
     let flags = [
         f32::from(u8::from(atmosphere_sky)),
-        f32::from(u8::from(march.jitter)),
+        f32::from(u8::from(march.jitter) + 2 * u8::from(march.skip)),
         march.steps.max(1) as f32,
-        0.0,
+        march.light_steps.max(1) as f32,
     ];
     let params = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("cloud slab params"),

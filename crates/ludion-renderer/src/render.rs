@@ -36,7 +36,7 @@ mod ui_text;
 mod views;
 use crate::atmosphere::Atmosphere;
 use crate::cache_eviction::CacheEviction;
-use crate::cloud_slab::{CloudSlab, SlabMarch};
+use crate::cloud_slab::{CloudSlab, CloudSpikeKind, SlabMarch};
 use crate::compressed::{self, CompressedUploadError};
 use crate::compute_shader::ComputeShader;
 use crate::cull::{
@@ -575,8 +575,10 @@ pub struct GpuUploads {
 }
 
 /// A cloud evaluation and its resources (`Plan/volumetric-clouds-and-sky.md`).
-enum CloudSpike {
-    Slab(CloudSlab, SlabMarch),
+struct CloudSpike {
+    kind: CloudSpikeKind,
+    slab: CloudSlab,
+    march: SlabMarch,
 }
 
 /// The renderer: a reusable GPU context with all pipelines, mesh buffers, and the font atlas.
@@ -1058,14 +1060,23 @@ impl Renderer {
         // Dev-only evaluation switches (`Plan/volumetric-clouds-and-sky.md`), read here and nowhere else.
         let var = |name| std::env::var(name).ok();
         renderer.set_atmosphere_spike(var("LUDION_SPIKE_ATMOSPHERE").is_some_and(|v| v == "1"));
-        if var("LUDION_SPIKE_CLOUDS").is_some_and(|v| v == "slab") {
-            let default = SlabMarch::default();
-            renderer.set_slab_spike(Some(SlabMarch {
-                steps: var("LUDION_SPIKE_CLOUDS_STEPS")
-                    .and_then(|v| v.parse().ok())
-                    .unwrap_or(default.steps),
-                jitter: var("LUDION_SPIKE_CLOUDS_JITTER").map_or(default.jitter, |v| v != "0"),
-            }));
+        let kind = var("LUDION_SPIKE_CLOUDS").and_then(|v| match v.as_str() {
+            "slab" => Some(CloudSpikeKind::Slab),
+            "volume" => Some(CloudSpikeKind::Volume),
+            _ => None,
+        });
+        if let Some(kind) = kind {
+            let default = SlabMarch::default_for(kind);
+            let count = |name, or| var(name).and_then(|v| v.parse().ok()).unwrap_or(or);
+            renderer.set_cloud_spike(Some((
+                kind,
+                SlabMarch {
+                    steps: count("LUDION_SPIKE_CLOUDS_STEPS", default.steps),
+                    jitter: var("LUDION_SPIKE_CLOUDS_JITTER").map_or(default.jitter, |v| v != "0"),
+                    light_steps: count("LUDION_SPIKE_CLOUDS_LIGHT_STEPS", default.light_steps),
+                    skip: var("LUDION_SPIKE_CLOUDS_SKIP").map_or(default.skip, |v| v == "1"),
+                },
+            )));
         }
         Ok(renderer)
     }
@@ -1073,16 +1084,16 @@ impl Renderer {
     /// Draws the sky from the physical atmosphere, or from the authored gradient.
     pub(crate) fn set_atmosphere_spike(&mut self, on: bool) {
         self.atmosphere_sky = on;
-        let march = self
+        let spike = self
             .cloud_spike
             .as_ref()
-            .map(|CloudSpike::Slab(_, march)| *march);
-        self.set_slab_spike(march);
+            .map(|spike| (spike.kind, spike.march));
+        self.set_cloud_spike(spike);
     }
 
-    /// Marches the cloud layer as a slab, or draws the flat layer.
-    pub(crate) fn set_slab_spike(&mut self, march: Option<SlabMarch>) {
-        if !self.atmosphere_sky && march.is_none() {
+    /// Marches the cloud layer, or draws the flat one.
+    pub(crate) fn set_cloud_spike(&mut self, spike: Option<(CloudSpikeKind, SlabMarch)>) {
+        if !self.atmosphere_sky && spike.is_none() {
             self.atmosphere = None;
             self.cloud_spike = None;
             return;
@@ -1092,9 +1103,9 @@ impl Renderer {
         });
         let layout = self.layouts.get(LayoutId::CloudSlab);
         let previous = self.cloud_spike.take();
-        self.cloud_spike = march.map(|march| {
+        self.cloud_spike = spike.map(|(kind, march)| {
             let slab = match previous {
-                Some(CloudSpike::Slab(mut slab, _)) => {
+                Some(CloudSpike { mut slab, .. }) => {
                     slab.rebind(
                         &self.gpu,
                         layout,
@@ -1112,7 +1123,7 @@ impl Renderer {
                     self.atmosphere_sky,
                 ),
             };
-            CloudSpike::Slab(slab, march)
+            CloudSpike { kind, slab, march }
         });
     }
 
@@ -7224,10 +7235,13 @@ impl FrameRecorder<'_> {
             // `atmosphere` is only built under the dev-only evaluation switches
             // (`Plan/volumetric-clouds-and-sky.md`).
             match (&self.r.cloud_spike, &self.r.atmosphere) {
-                (Some(CloudSpike::Slab(slab, _)), Some(atmosphere)) => {
-                    rp.set_pipeline(self.r.pipeline(ShaderId::SkySlab));
+                (Some(spike), Some(atmosphere)) => {
+                    rp.set_pipeline(self.r.pipeline(match spike.kind {
+                        CloudSpikeKind::Slab => ShaderId::SkySlab,
+                        CloudSpikeKind::Volume => ShaderId::SkyVolume,
+                    }));
                     rp.set_bind_group(ATMOSPHERE_T_LUT_GROUP, atmosphere.bind_group(), &[]);
-                    rp.set_bind_group(SLAB_GROUP, slab.bind_group(), &[]);
+                    rp.set_bind_group(SLAB_GROUP, spike.slab.bind_group(), &[]);
                 }
                 (None, Some(atmosphere)) if self.r.atmosphere_sky => {
                     rp.set_pipeline(self.r.pipeline(ShaderId::SkyAtmosphere));
@@ -9190,6 +9204,7 @@ pub(crate) enum ShaderId {
     Sky,
     SkyAtmosphere,
     SkySlab,
+    SkyVolume,
     GroundMarker,
     Sprite,
     Particle,
@@ -9269,7 +9284,7 @@ struct ShaderDesc {
 }
 
 /// The number of renderer shaders — the length of [`SHADERS`] and of `Renderer::pipelines`.
-const SHADER_COUNT: usize = 61;
+const SHADER_COUNT: usize = 62;
 
 /// The per-shader registry, indexed by [`ShaderId`].
 ///
@@ -9383,6 +9398,23 @@ const SHADERS: [ShaderDesc; SHADER_COUNT] = [
         id: ShaderId::SkySlab,
         file_name: "sky_slab.wgsl",
         body: include_str!("shaders/sky_slab.wgsl"),
+        snippets: &[
+            Snippet::ViewRay,
+            Snippet::SkyGradient,
+            Snippet::Clouds,
+            Snippet::Atmosphere,
+            Snippet::CloudMarch,
+        ],
+        layouts: &[
+            Some(LayoutId::Sky),
+            Some(LayoutId::AtmosphereLuts),
+            Some(LayoutId::CloudSlab),
+        ],
+    },
+    ShaderDesc {
+        id: ShaderId::SkyVolume,
+        file_name: "sky_volume.wgsl",
+        body: include_str!("shaders/sky_volume.wgsl"),
         snippets: &[
             Snippet::ViewRay,
             Snippet::SkyGradient,
@@ -10175,9 +10207,9 @@ pub(crate) enum Snippet {
     /// The blended mesh's `@group(3)` reflection bindings and `ProbeList` (mesh, terrain).
     BlendEnv,
     /// The physical atmosphere's constants, table mappings and sky march, binding-free
-    /// (sky_atmosphere, sky_slab, the `atmosphere_lut.wgsl` compute).
+    /// (sky_atmosphere, sky_slab, sky_volume, the `atmosphere_lut.wgsl` compute).
     Atmosphere,
-    /// The cloud slab march's density, lighting and jitter helpers, binding-free (sky_slab).
+    /// The cloud march's density, lighting and jitter helpers, binding-free (sky_slab, sky_volume).
     CloudMarch,
 }
 
@@ -10875,7 +10907,7 @@ fn build_pipeline(
         ShaderId::TerrainReceiver => {
             return terrain_draw::build_terrain_receiver_pipeline(device, label, src, &layout);
         }
-        ShaderId::Sky | ShaderId::SkyAtmosphere | ShaderId::SkySlab => {
+        ShaderId::Sky | ShaderId::SkyAtmosphere | ShaderId::SkySlab | ShaderId::SkyVolume => {
             build_sky_pipeline(device, label, src, &layout)
         }
         ShaderId::GroundMarker => build_ground_marker_pipeline(device, label, src, &layout),

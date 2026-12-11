@@ -35,7 +35,8 @@ struct Sky {
 @group(1) @binding(2) var atmosphere_samp: sampler;
 
 struct SlabParams {
-    // x = 1 when the atmosphere is the sky, y = 1 jitters the march's start, z = primary steps.
+    // x = 1 when the atmosphere is the sky, y = bit 0 jitters the march's start and bit 1 skips empty
+    // sky (the volume only), z = primary steps, w = light steps (the volume only).
     flags: vec4<f32>,
 };
 @group(2) @binding(0) var<uniform> slab: SlabParams;
@@ -84,7 +85,7 @@ fn march_slab(
     let steps = u32(slab.flags.z);
     let dt = (t1 - t0) / f32(steps);
     var offset = 0.5;
-    if (slab.flags.y > 0.5) {
+    if ((u32(slab.flags.y) & 1u) != 0u) {
         offset = cloud_march_jitter(pixel);
     }
 
