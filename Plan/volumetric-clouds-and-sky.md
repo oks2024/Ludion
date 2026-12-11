@@ -537,5 +537,5 @@ Reprojection is what would put a full-tier volume on the M4; the stateless reduc
 22 levels to 7 takes 192 steps and another 1.0 ms.
 
 Statelessness buys that a tick reproduces exactly, that test mode needs no special case and marches what a game does,
-and that there is no ghosting or disocclusion to handle. These savings are the figure `Plan/temporal-rendering.md` has
-to weigh against that.
+and that there is no ghosting or disocclusion to handle. [`temporal-rendering.md`](temporal-rendering.md) (deferred)
+weighs these savings against that, and records the trigger.
