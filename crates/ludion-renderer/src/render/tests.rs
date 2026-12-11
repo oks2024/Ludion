@@ -9,6 +9,7 @@ mod atmosphere;
 mod blended;
 mod cascade_receiver_cull;
 mod cascade_split;
+mod cloud_slab;
 mod clouds;
 mod clouds_billboards;
 mod exposure;

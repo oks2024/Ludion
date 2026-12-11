@@ -46,6 +46,7 @@ mod atmosphere;
 mod blend;
 mod cache_eviction;
 mod camera_latch;
+mod cloud_slab;
 mod clouds;
 mod cluster;
 mod compressed;

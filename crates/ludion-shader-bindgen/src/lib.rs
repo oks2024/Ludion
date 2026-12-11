@@ -66,6 +66,7 @@ pub const RENDERER_SHADERS: &[&str] = &[
     "bloom_down.wgsl",
     "bloom_up.wgsl",
     "box_blur.wgsl",
+    "cloud_bake.wgsl",
     "composite.wgsl",
     "cull.wgsl",
     "debug_line.wgsl",
@@ -107,6 +108,7 @@ pub const RENDERER_SHADERS: &[&str] = &[
     "silhouette_mask.wgsl",
     "sky.wgsl",
     "sky_atmosphere.wgsl",
+    "sky_slab.wgsl",
     "smaa_blend.wgsl",
     "smaa_edges.wgsl",
     "smaa_weights.wgsl",
@@ -203,6 +205,7 @@ pub const RENDER_GRAPH_SHADERS: &[&str] = &["gradient.wgsl", "vignette.wgsl", "w
 /// the same order, which a renderer test pins.
 pub const COMPUTE_SHADERS: &[&str] = &[
     "atmosphere_lut.wgsl",
+    "cloud_bake.wgsl",
     "cull.wgsl",
     "exposure_meter.wgsl",
     "gi_bake.wgsl",
@@ -483,6 +486,17 @@ pub const COMPOSITIONS: &[(&str, &[&str])] = &[
         ],
     ),
     ("atmosphere_lut.wgsl", &["atmosphere.wgsl"]),
+    (
+        "sky_slab.wgsl",
+        &[
+            "view_ray.wgsl",
+            "sky_gradient.wgsl",
+            "clouds.wgsl",
+            "atmosphere.wgsl",
+            "cloud_march.wgsl",
+        ],
+    ),
+    ("cloud_bake.wgsl", &["clouds.wgsl"]),
     (
         "smaa_blend.wgsl",
         &[

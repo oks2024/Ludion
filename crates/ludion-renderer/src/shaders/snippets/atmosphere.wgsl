@@ -19,6 +19,13 @@ const ATMOSPHERE_OZONE_WIDTH: f32 = 30.0;
 const ATMOSPHERE_GROUND_ALBEDO: f32 = 0.3;
 const ATMOSPHERE_STEPS: u32 = 32u;
 const ATMOSPHERE_PI: f32 = 3.14159265358979;
+// The engine's lights have no 1/PI on the diffuse lobe (`mesh.wgsl`), so the sun's colour is the
+// radiance of a white surface facing the sun: the sun's irradiance over PI. `atmosphere_sky` is per
+// unit irradiance, so the gain that agrees with the lit ground is PI. 1.0 draws the sky PI times too
+// dim: a dusk sky under a high sun.
+const SKY_GAIN: f32 = 3.14159265;
+// The sun's limb darkening: the edge of the disc keeps 1 - this much of the centre's radiance.
+const SUN_LIMB_DARKENING: f32 = 0.6;
 
 struct AtmosphereMedium {
     rayleigh: vec3<f32>,
@@ -172,4 +179,39 @@ fn atmosphere_sky(
             * (sun * max(mu_sun, 0.0) / ATMOSPHERE_PI + psi);
     }
     return radiance;
+}
+
+// World units are metres and the planet's surface is y = 0.
+fn atmosphere_radius(world_y: f32) -> f32 {
+    return ATMOSPHERE_BOTTOM + max(world_y, 1.0) * 1e-3;
+}
+
+// The drawn sky background: the air under a sun of colour `sun_rgb`, and the sun's disc. `sun` is
+// (direction toward it, cos of the disc's half-angle) and `disc` is (intensity, 1 = draw).
+fn atmosphere_background(
+    dir: vec3<f32>,
+    cam_y: f32,
+    sun: vec4<f32>,
+    sun_rgb: vec3<f32>,
+    disc: vec2<f32>,
+    t_lut: texture_2d<f32>,
+    ms_lut: texture_2d<f32>,
+    samp: sampler,
+) -> vec3<f32> {
+    let cam_r = atmosphere_radius(cam_y);
+    var color = sun_rgb * SKY_GAIN * atmosphere_sky(dir, cam_r, sun.xyz, t_lut, ms_lut, samp);
+
+    if (disc.y > 0.5) {
+        let cos_ang = dot(dir, sun.xyz);
+        let edge = sun.w;
+        let soft = edge + (1.0 - edge) * 0.15 + 1e-5;
+        let d = smoothstep(edge, soft, cos_ang);
+        if (d > 0.0) {
+            // (angle from the centre / disc radius) squared, small-angle.
+            let r2 = clamp((1.0 - cos_ang) / max(1.0 - edge, 1e-7), 0.0, 1.0);
+            let limb = 1.0 - SUN_LIMB_DARKENING * (1.0 - sqrt(1.0 - r2));
+            color += sun_rgb * disc.x * d * limb * atmosphere_transmittance(t_lut, samp, cam_r, dir.y);
+        }
+    }
+    return color;
 }

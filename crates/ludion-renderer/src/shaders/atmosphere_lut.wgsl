@@ -1,15 +1,20 @@
-// The atmosphere's two look-up tables (`snippets/atmosphere.wgsl`). They depend only on the planet's
-// constants, so they are computed once: `transmittance` first, then `multiscatter`, which reads it.
+// The atmosphere's look-up tables (`snippets/atmosphere.wgsl`). They depend only on the planet's
+// constants, so they are computed once: `transmittance` first, then `multiscatter`, which reads it,
+// then `ambient`, which reads both.
 
 @group(0) @binding(0) var lut_transmittance_out: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(1) var lut_multiscatter_out: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(2) var lut_transmittance_in: texture_2d<f32>;
 @group(0) @binding(3) var lut_samp: sampler;
+@group(0) @binding(4) var lut_multiscatter_in: texture_2d<f32>;
+@group(0) @binding(5) var lut_ambient_out: texture_storage_2d<rgba16float, write>;
 
 const TRANSMITTANCE_STEPS: u32 = 40u;
 const MULTISCATTER_STEPS: u32 = 20u;
 // The sphere is sampled on a grid of this many azimuths by this many heights.
 const MULTISCATTER_GRID: u32 = 8u;
+// The upper hemisphere is sampled on a grid of this many azimuths by this many heights.
+const AMBIENT_GRID: u32 = 8u;
 
 @compute @workgroup_size(8, 8, 1)
 fn transmittance(@builtin(global_invocation_id) id: vec3<u32>) {
@@ -76,4 +81,29 @@ fn multiscatter(@builtin(global_invocation_id) id: vec3<u32>) {
     let samples = f32(MULTISCATTER_GRID * MULTISCATTER_GRID);
     let psi = (second / samples) / max(vec3<f32>(1.0) - f_ms / samples, vec3<f32>(1e-3));
     textureStore(lut_multiscatter_out, id.xy, vec4<f32>(psi, 1.0));
+}
+
+// The mean sky radiance over the upper hemisphere for a sun of unit irradiance, over the
+// multi-scatter table's mapping of (r, mu_sun): what lights a point from above.
+@compute @workgroup_size(8, 8, 1)
+fn ambient(@builtin(global_invocation_id) id: vec3<u32>) {
+    let size = textureDimensions(lut_ambient_out);
+    if (any(id.xy >= size)) {
+        return;
+    }
+    let uv = (vec2<f32>(id.xy) + 0.5) / vec2<f32>(size);
+    let params = atmosphere_multiscatter_params(uv, vec2<f32>(size));
+    let sun_dir = vec3<f32>(sqrt(max(1.0 - params.y * params.y, 0.0)), params.y, 0.0);
+    var sum = vec3<f32>(0.0);
+    for (var j = 0u; j < AMBIENT_GRID; j++) {
+        // Equal steps in height are equal solid angles.
+        let y = (f32(j) + 0.5) / f32(AMBIENT_GRID);
+        let flat_len = sqrt(max(1.0 - y * y, 0.0));
+        for (var i = 0u; i < AMBIENT_GRID; i++) {
+            let phi = 2.0 * ATMOSPHERE_PI * (f32(i) + 0.5) / f32(AMBIENT_GRID);
+            let dir = vec3<f32>(flat_len * cos(phi), y, flat_len * sin(phi));
+            sum += atmosphere_sky(dir, params.x, sun_dir, lut_transmittance_in, lut_multiscatter_in, lut_samp);
+        }
+    }
+    textureStore(lut_ambient_out, id.xy, vec4<f32>(sum / f32(AMBIENT_GRID * AMBIENT_GRID), 1.0));
 }

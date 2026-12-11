@@ -32,14 +32,6 @@ struct Sky {
 @group(1) @binding(1) var atmosphere_ms_lut: texture_2d<f32>;
 @group(1) @binding(2) var atmosphere_samp: sampler;
 
-// The engine's lights have no 1/PI on the diffuse lobe (`mesh.wgsl`), so `cloud_sun.rgb` is the
-// radiance of a white surface facing the sun: the sun's irradiance over PI. `atmosphere_sky` is per
-// unit irradiance, so the gain that agrees with the lit ground is PI. 1.0 draws the sky PI times too
-// dim: a dusk sky under a high sun.
-const SKY_GAIN: f32 = 3.14159265;
-// The sun's limb darkening: the edge of the disc keeps 1 - this much of the centre's radiance.
-const SUN_LIMB_DARKENING: f32 = 0.6;
-
 // Copied from `sky.wgsl`: the share of the sun's radiance the clouds scatter, and the forward lobe's
 // asymmetry.
 const CLOUD_SUN_SCATTER: f32 = 0.15;
@@ -72,24 +64,9 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 
     var color: vec3<f32>;
     if (sky.cloud_sun.w > 0.5) {
-        // World units are metres and the planet's surface is y = 0.
-        let cam_r = ATMOSPHERE_BOTTOM + max(sky.cam_pos.y, 1.0) * 1e-3;
-        color = sky.cloud_sun.rgb * SKY_GAIN * atmosphere_sky(
-            dir, cam_r, sky.sun_dir.xyz, atmosphere_t_lut, atmosphere_ms_lut, atmosphere_samp);
-
-        if (sky.disc.y > 0.5) {
-            let cos_ang = dot(dir, sky.sun_dir.xyz);
-            let edge = sky.sun_dir.w;
-            let soft = edge + (1.0 - edge) * 0.15 + 1e-5;
-            let d = smoothstep(edge, soft, cos_ang);
-            if (d > 0.0) {
-                // (angle from the centre / disc radius) squared, small-angle.
-                let r2 = clamp((1.0 - cos_ang) / max(1.0 - edge, 1e-7), 0.0, 1.0);
-                let limb = 1.0 - SUN_LIMB_DARKENING * (1.0 - sqrt(1.0 - r2));
-                color += sky.cloud_sun.rgb * sky.disc.x * d * limb
-                    * atmosphere_transmittance(atmosphere_t_lut, atmosphere_samp, cam_r, dir.y);
-            }
-        }
+        color = atmosphere_background(
+            dir, sky.cam_pos.y, sky.sun_dir, sky.cloud_sun.rgb, sky.disc.xy,
+            atmosphere_t_lut, atmosphere_ms_lut, atmosphere_samp);
     } else {
         color = sky_gradient(dir, sky.zenith.rgb, sky.horizon.rgb, sky.ground.rgb);
     }

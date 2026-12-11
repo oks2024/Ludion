@@ -1,5 +1,5 @@
-//! The physical atmosphere's two look-up tables, behind the dev-only `LUDION_SPIKE_ATMOSPHERE=1`
-//! switch (`Plan/volumetric-clouds-and-sky.md`). They depend only on the planet's constants
+//! The physical atmosphere's look-up tables, behind the dev-only `LUDION_SPIKE_ATMOSPHERE=1` and
+//! `LUDION_SPIKE_CLOUDS` switches (`Plan/volumetric-clouds-and-sky.md`). They depend only on the planet's constants
 //! (`shaders/snippets/atmosphere.wgsl`), so they are computed once and never touched again.
 
 use ludion_render_graph::Gpu;
@@ -9,12 +9,14 @@ use crate::shader_gen;
 
 const TRANSMITTANCE_SIZE: [u32; 2] = [256, 64];
 const MULTISCATTER_SIZE: [u32; 2] = [32, 32];
+const AMBIENT_SIZE: [u32; 2] = [32, 32];
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
 /// The baked tables and the sky pipeline's group 1 over them.
 pub(crate) struct Atmosphere {
     transmittance: wgpu::TextureView,
     multiscatter: wgpu::TextureView,
+    ambient: wgpu::TextureView,
     bind_group: wgpu::BindGroup,
 }
 
@@ -57,6 +59,7 @@ impl Atmosphere {
         };
         let transmittance = table("atmosphere transmittance", TRANSMITTANCE_SIZE);
         let multiscatter = table("atmosphere multiscatter", MULTISCATTER_SIZE);
+        let ambient = table("atmosphere ambient", AMBIENT_SIZE);
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("atmosphere"),
             mag_filter: wgpu::FilterMode::Linear,
@@ -94,10 +97,22 @@ impl Atmosphere {
             ],
         });
 
+        let ambient_pipeline = pipeline("ambient");
+        let ambient_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("atmosphere ambient"),
+            layout: &ambient_pipeline.get_bind_group_layout(shader_gen::LUT_AMBIENT_OUT_GROUP),
+            entries: &[
+                entry(shader_gen::LUT_AMBIENT_OUT_BINDING, &ambient),
+                entry(shader_gen::LUT_TRANSMITTANCE_IN_BINDING, &transmittance),
+                entry(shader_gen::LUT_MULTISCATTER_IN_BINDING, &multiscatter),
+                sampler_entry(shader_gen::LUT_SAMP_BINDING),
+            ],
+        });
+
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("atmosphere lut"),
         });
-        // Two passes: the second samples what the first wrote.
+        // One pass each: a table samples what the earlier ones wrote.
         for (pipeline, bind, size, workgroup) in [
             (
                 &transmittance_pipeline,
@@ -110,6 +125,12 @@ impl Atmosphere {
                 &multiscatter_bg,
                 MULTISCATTER_SIZE,
                 shader_gen::ATMOSPHERE_LUT_MULTISCATTER_WORKGROUP_SIZE,
+            ),
+            (
+                &ambient_pipeline,
+                &ambient_bg,
+                AMBIENT_SIZE,
+                shader_gen::ATMOSPHERE_LUT_AMBIENT_WORKGROUP_SIZE,
             ),
         ] {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -138,6 +159,7 @@ impl Atmosphere {
         Atmosphere {
             transmittance,
             multiscatter,
+            ambient,
             bind_group,
         }
     }
@@ -156,5 +178,10 @@ impl Atmosphere {
     #[allow(dead_code, reason = "the cloud evaluation passes light from it")]
     pub(crate) fn multiscatter(&self) -> &wgpu::TextureView {
         &self.multiscatter
+    }
+
+    /// The upper hemisphere's mean sky radiance for a unit sun, over (r, mu_sun).
+    pub(crate) fn ambient(&self) -> &wgpu::TextureView {
+        &self.ambient
     }
 }

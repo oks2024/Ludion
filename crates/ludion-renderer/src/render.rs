@@ -36,6 +36,7 @@ mod ui_text;
 mod views;
 use crate::atmosphere::Atmosphere;
 use crate::cache_eviction::CacheEviction;
+use crate::cloud_slab::{CloudSlab, SlabMarch};
 use crate::compressed::{self, CompressedUploadError};
 use crate::compute_shader::ComputeShader;
 use crate::cull::{
@@ -122,8 +123,8 @@ use crate::shader_gen::{
     MATERIAL_NORMAL, MATERIAL_OCCLUSION, MeshMaterial, PARTICLE_DEPTH_BINDING,
     PARTICLE_SAMPLER_BINDING, PARTICLE_TEX_BINDING, PARTICLE_TEX_GROUP, PARTICLE_VIEW_BINDING,
     PROFILES_BINDING, PROFILES_GROUP, ParticleView, RECT_TEX_GROUP, ResolveParams,
-    SHADOW_VIEW_BINDING, SHADOW_VIEW_GROUP, SKY_GROUP, SPRITE_TEX_GROUP, SRC_TEX_GROUP, SUN_GROUP,
-    Sky, Sun, UI_GROUP, Ui, UpsampleParams, UpscaleParams,
+    SHADOW_VIEW_BINDING, SHADOW_VIEW_GROUP, SKY_GROUP, SLAB_GROUP, SPRITE_TEX_GROUP, SRC_TEX_GROUP,
+    SUN_GROUP, Sky, Sun, UI_GROUP, Ui, UpsampleParams, UpscaleParams,
 };
 // The clustered-forward light payload: the light array, the header uniform and the per-cell index
 // tables (`Plan/clustered-forward.md`). The renderer's job with them is upload and bind; which
@@ -573,6 +574,11 @@ pub struct GpuUploads {
     pub mesh_assets: u64,
 }
 
+/// A cloud evaluation and its resources (`Plan/volumetric-clouds-and-sky.md`).
+enum CloudSpike {
+    Slab(CloudSlab, SlabMarch),
+}
+
 /// The renderer: a reusable GPU context with all pipelines, mesh buffers, and the font atlas.
 pub struct Renderer {
     gpu: Gpu,
@@ -700,8 +706,12 @@ pub struct Renderer {
     /// Consulted once per frame in [`Renderer::prepare_frame`] to resolve the mesh pass's group-3
     /// env inputs.
     ibl: Ibl,
-    /// The physical sky's tables; `None` draws the authored gradient.
+    /// The physical atmosphere's tables, built while either dev switch needs them.
     atmosphere: Option<Atmosphere>,
+    /// The sky is drawn from the atmosphere, else from the authored gradient.
+    atmosphere_sky: bool,
+    /// The cloud evaluation drawn in place of the flat layer.
+    cloud_spike: Option<CloudSpike>,
     /// The reflection probes' captures: resolved at the top of [`Renderer::prepare_frame`], bound by
     /// nothing yet.
     pub(crate) probes: Probes,
@@ -1017,6 +1027,8 @@ impl Renderer {
             ibl_body_override: None,
             ibl,
             atmosphere: None,
+            atmosphere_sky: false,
+            cloud_spike: None,
             probes: Probes::new(),
             capture_code_key: Cell::new(None),
             voxel_bake,
@@ -1043,16 +1055,65 @@ impl Renderer {
             split_sun_cascades: std::cell::Cell::new(false),
             meter_readback: std::cell::RefCell::new(None),
         };
-        // Dev-only evaluation switch (`Plan/volumetric-clouds-and-sky.md`), read here and nowhere else.
-        renderer
-            .set_atmosphere_spike(std::env::var("LUDION_SPIKE_ATMOSPHERE").is_ok_and(|v| v == "1"));
+        // Dev-only evaluation switches (`Plan/volumetric-clouds-and-sky.md`), read here and nowhere else.
+        let var = |name| std::env::var(name).ok();
+        renderer.set_atmosphere_spike(var("LUDION_SPIKE_ATMOSPHERE").is_some_and(|v| v == "1"));
+        if var("LUDION_SPIKE_CLOUDS").is_some_and(|v| v == "slab") {
+            let default = SlabMarch::default();
+            renderer.set_slab_spike(Some(SlabMarch {
+                steps: var("LUDION_SPIKE_CLOUDS_STEPS")
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(default.steps),
+                jitter: var("LUDION_SPIKE_CLOUDS_JITTER").map_or(default.jitter, |v| v != "0"),
+            }));
+        }
         Ok(renderer)
     }
 
-    /// Builds or drops the physical atmosphere the sky is drawn from.
+    /// Draws the sky from the physical atmosphere, or from the authored gradient.
     pub(crate) fn set_atmosphere_spike(&mut self, on: bool) {
-        self.atmosphere =
-            on.then(|| Atmosphere::new(&self.gpu, self.layouts.get(LayoutId::AtmosphereLuts)));
+        self.atmosphere_sky = on;
+        let march = self
+            .cloud_spike
+            .as_ref()
+            .map(|CloudSpike::Slab(_, march)| *march);
+        self.set_slab_spike(march);
+    }
+
+    /// Marches the cloud layer as a slab, or draws the flat layer.
+    pub(crate) fn set_slab_spike(&mut self, march: Option<SlabMarch>) {
+        if !self.atmosphere_sky && march.is_none() {
+            self.atmosphere = None;
+            self.cloud_spike = None;
+            return;
+        }
+        let atmosphere = self.atmosphere.get_or_insert_with(|| {
+            Atmosphere::new(&self.gpu, self.layouts.get(LayoutId::AtmosphereLuts))
+        });
+        let layout = self.layouts.get(LayoutId::CloudSlab);
+        let previous = self.cloud_spike.take();
+        self.cloud_spike = march.map(|march| {
+            let slab = match previous {
+                Some(CloudSpike::Slab(mut slab, _)) => {
+                    slab.rebind(
+                        &self.gpu,
+                        layout,
+                        atmosphere.ambient(),
+                        march,
+                        self.atmosphere_sky,
+                    );
+                    slab
+                }
+                None => CloudSlab::new(
+                    &self.gpu,
+                    layout,
+                    atmosphere.ambient(),
+                    march,
+                    self.atmosphere_sky,
+                ),
+            };
+            CloudSpike::Slab(slab, march)
+        });
     }
 
     /// Dev-only shader hot reload (`Plan/shader-bindgen.md` decisions 10–11, 16): rebuild everything
@@ -7160,12 +7221,19 @@ impl FrameRecorder<'_> {
         // emitted only when the scene has an `Environment` (else the clear color shows). Drawn after
         // opaque meshes but before sprites, so alpha sprites blend over the sky, not the clear color.
         if let Some(sky_bg) = &self.sky_bg {
-            // `atmosphere` is the dev-only evaluation switch (`Plan/volumetric-clouds-and-sky.md`).
-            if let Some(atmosphere) = &self.r.atmosphere {
-                rp.set_pipeline(self.r.pipeline(ShaderId::SkyAtmosphere));
-                rp.set_bind_group(ATMOSPHERE_T_LUT_GROUP, atmosphere.bind_group(), &[]);
-            } else {
-                rp.set_pipeline(self.r.pipeline(ShaderId::Sky));
+            // `atmosphere` is only built under the dev-only evaluation switches
+            // (`Plan/volumetric-clouds-and-sky.md`).
+            match (&self.r.cloud_spike, &self.r.atmosphere) {
+                (Some(CloudSpike::Slab(slab, _)), Some(atmosphere)) => {
+                    rp.set_pipeline(self.r.pipeline(ShaderId::SkySlab));
+                    rp.set_bind_group(ATMOSPHERE_T_LUT_GROUP, atmosphere.bind_group(), &[]);
+                    rp.set_bind_group(SLAB_GROUP, slab.bind_group(), &[]);
+                }
+                (None, Some(atmosphere)) if self.r.atmosphere_sky => {
+                    rp.set_pipeline(self.r.pipeline(ShaderId::SkyAtmosphere));
+                    rp.set_bind_group(ATMOSPHERE_T_LUT_GROUP, atmosphere.bind_group(), &[]);
+                }
+                _ => rp.set_pipeline(self.r.pipeline(ShaderId::Sky)),
             }
             rp.set_bind_group(SKY_GROUP, sky_bg, &[]);
             rp.draw(0..3, 0..1);
@@ -9121,6 +9189,7 @@ pub(crate) enum ShaderId {
     Prepass,
     Sky,
     SkyAtmosphere,
+    SkySlab,
     GroundMarker,
     Sprite,
     Particle,
@@ -9200,7 +9269,7 @@ struct ShaderDesc {
 }
 
 /// The number of renderer shaders — the length of [`SHADERS`] and of `Renderer::pipelines`.
-const SHADER_COUNT: usize = 60;
+const SHADER_COUNT: usize = 61;
 
 /// The per-shader registry, indexed by [`ShaderId`].
 ///
@@ -9309,6 +9378,23 @@ const SHADERS: [ShaderDesc; SHADER_COUNT] = [
             Snippet::Atmosphere,
         ],
         layouts: &[Some(LayoutId::Sky), Some(LayoutId::AtmosphereLuts)],
+    },
+    ShaderDesc {
+        id: ShaderId::SkySlab,
+        file_name: "sky_slab.wgsl",
+        body: include_str!("shaders/sky_slab.wgsl"),
+        snippets: &[
+            Snippet::ViewRay,
+            Snippet::SkyGradient,
+            Snippet::Clouds,
+            Snippet::Atmosphere,
+            Snippet::CloudMarch,
+        ],
+        layouts: &[
+            Some(LayoutId::Sky),
+            Some(LayoutId::AtmosphereLuts),
+            Some(LayoutId::CloudSlab),
+        ],
     },
     ShaderDesc {
         id: ShaderId::GroundMarker,
@@ -10089,13 +10175,15 @@ pub(crate) enum Snippet {
     /// The blended mesh's `@group(3)` reflection bindings and `ProbeList` (mesh, terrain).
     BlendEnv,
     /// The physical atmosphere's constants, table mappings and sky march, binding-free
-    /// (sky_atmosphere, the `atmosphere_lut.wgsl` compute).
+    /// (sky_atmosphere, sky_slab, the `atmosphere_lut.wgsl` compute).
     Atmosphere,
+    /// The cloud slab march's density, lighting and jitter helpers, binding-free (sky_slab).
+    CloudMarch,
 }
 
 impl Snippet {
     /// Every snippet.
-    pub(crate) const ALL: [Snippet; 42] = [
+    pub(crate) const ALL: [Snippet; 43] = [
         Snippet::Camera,
         Snippet::ClusterGrid,
         Snippet::Probes,
@@ -10138,6 +10226,7 @@ impl Snippet {
         Snippet::BlendEnv,
         Snippet::TerrainFar,
         Snippet::Atmosphere,
+        Snippet::CloudMarch,
     ];
 
     /// The snippet's file name under `shaders/snippets/`; its reload key is `snippets/<file name>`.
@@ -10185,6 +10274,7 @@ impl Snippet {
             Snippet::Wet => "wet.wgsl",
             Snippet::BlendEnv => "blend_env.wgsl",
             Snippet::Atmosphere => "atmosphere.wgsl",
+            Snippet::CloudMarch => "cloud_march.wgsl",
         }
     }
 
@@ -10235,6 +10325,7 @@ impl Snippet {
             Snippet::Wet => include_str!("shaders/snippets/wet.wgsl"),
             Snippet::BlendEnv => include_str!("shaders/snippets/blend_env.wgsl"),
             Snippet::Atmosphere => include_str!("shaders/snippets/atmosphere.wgsl"),
+            Snippet::CloudMarch => include_str!("shaders/snippets/cloud_march.wgsl"),
         }
     }
 }
@@ -10348,10 +10439,12 @@ enum LayoutId {
     TerrainReceiver,
     /// The physical sky's group 1: the atmosphere's two tables and their sampler.
     AtmosphereLuts,
+    /// The slab march's group 2: its parameters, noise textures, ambient table and sampler.
+    CloudSlab,
 }
 
 /// The number of bind group layouts — the length of [`LAYOUTS`] and of [`Layouts`].
-const LAYOUT_COUNT: usize = 61;
+const LAYOUT_COUNT: usize = 62;
 
 /// One row of the layout registry: a [`LayoutId`] and the generated constructor that builds it.
 struct LayoutDesc {
@@ -10609,6 +10702,10 @@ const LAYOUTS: [LayoutDesc; LAYOUT_COUNT] = [
         id: LayoutId::AtmosphereLuts,
         create: shader_gen::create_atmosphere_t_lut_atmosphere_ms_lut_atmosphere_samp_bgl,
     },
+    LayoutDesc {
+        id: LayoutId::CloudSlab,
+        create: shader_gen::create_slab_slab_coverage_slab_detail_slab_ambient_slab_samp_bgl,
+    },
 ];
 
 /// Every bind group layout, built once and indexed by [`LayoutId`].
@@ -10778,7 +10875,9 @@ fn build_pipeline(
         ShaderId::TerrainReceiver => {
             return terrain_draw::build_terrain_receiver_pipeline(device, label, src, &layout);
         }
-        ShaderId::Sky | ShaderId::SkyAtmosphere => build_sky_pipeline(device, label, src, &layout),
+        ShaderId::Sky | ShaderId::SkyAtmosphere | ShaderId::SkySlab => {
+            build_sky_pipeline(device, label, src, &layout)
+        }
         ShaderId::GroundMarker => build_ground_marker_pipeline(device, label, src, &layout),
         ShaderId::Sprite => build_sprite_pipeline(device, label, src, &layout),
         ShaderId::Particle => {
