@@ -120,6 +120,80 @@ fn composite_keeps_the_film_only_when_no_pass_follows_it() {
     }
 }
 
+const FILTER_WGSL: &str = include_str!("../../shaders/paint_filter.wgsl");
+
+/// The numbers of every `ctor(…)` literal of the `const` table `name`, in order.
+fn wgsl_table(name: &str, ctor: &str) -> Vec<f64> {
+    let (_, rest) = FILTER_WGSL
+        .split_once(&format!("const {name}:"))
+        .expect(name);
+    let (body, _) = rest.split_once("\n);").expect(name);
+    let (_, entries) = body.split_once("(\n").expect(name);
+    entries
+        .split(&format!("{ctor}("))
+        .skip(1)
+        .flat_map(|entry| entry.split_once(')').expect(name).0.split(','))
+        .map(|number| number.trim().parse().expect(name))
+        .collect()
+}
+
+fn wgsl_scalar(name: &str) -> f64 {
+    let (_, rest) = FILTER_WGSL
+        .split_once(&format!("const {name}: f32 = "))
+        .expect(name);
+    rest.split_once(';').expect(name).0.parse().expect(name)
+}
+
+#[test]
+fn the_filters_tap_tables_are_the_sector_polynomial_at_the_ring_places() {
+    let (zeta, eta) = (wgsl_scalar("PAINT_ZETA"), wgsl_scalar("PAINT_ETA"));
+    let (mut places, mut weights) = (Vec::new(), Vec::new());
+    for ring in 0..4 {
+        let radius = ((f64::from(ring) + 0.5) / 4.0).sqrt();
+        for spoke in 0..16 {
+            let turned = f64::from(spoke) * 22.5 + f64::from(ring % 2) * 11.25;
+            let (sin, cos) = turned.to_radians().sin_cos();
+            let (x, y) = (radius * cos, radius * sin);
+            places.extend([x, y]);
+
+            let mut sector = [0.0_f64; 8];
+            let (mut vx, mut vy) = (x, y);
+            for turn in 0..2 {
+                let xx = zeta - eta * vx * vx;
+                let yy = zeta - eta * vy * vy;
+                for (quarter, z) in [vy + xx, -vx + yy, -vy + xx, vx + yy].iter().enumerate() {
+                    sector[turn + 2 * quarter] = z.max(0.0).powi(2);
+                }
+                (vx, vy) = (
+                    (vx - vy) * std::f64::consts::FRAC_1_SQRT_2,
+                    (vx + vy) * std::f64::consts::FRAC_1_SQRT_2,
+                );
+            }
+            let falloff = (1.0 - 0.2 * (x * x + y * y)).powi(4);
+            let total: f64 = sector.iter().sum();
+            weights.extend(sector.map(|w| w * falloff / total));
+        }
+    }
+    for (name, ctor, expected) in [
+        ("PAINT_AT", "vec2<f32>", places),
+        ("PAINT_TAPS", "vec4<f32>", weights),
+    ] {
+        let written = wgsl_table(name, ctor);
+        assert_eq!(written.len(), expected.len(), "{name}");
+        for (i, (w, e)) in written.iter().zip(&expected).enumerate() {
+            assert!((w - e).abs() < 1e-8, "{name} number {i}: {w}, not {e}");
+        }
+    }
+    for tap in 0..64 {
+        let call = format!(
+            "PAINT_AT[{tap}], PAINT_TAPS[{}], PAINT_TAPS[{}]);",
+            2 * tap,
+            2 * tap + 1
+        );
+        assert_eq!(FILTER_WGSL.matches(&call).count(), 1, "{call}");
+    }
+}
+
 #[test]
 fn needs_gpu_paint_at_zero_is_the_unpainted_frame() {
     let Some(renderer) = skip_or_renderer("paint_at_zero_is_the_unpainted_frame") else {
@@ -179,6 +253,45 @@ fn needs_gpu_paint_flattens_detail_and_keeps_the_edge() {
     }
 
     let (flat, _) = stats(&painted, split + 16..split + 32, 16..112);
+    let (left, _) = stats(&painted, split - 3..split - 2, 16..112);
+    let (right, _) = stats(&painted, split + 2..split + 3, 16..112);
+    assert!(
+        right - left > (flat - checker) * 0.5,
+        "the split blurred: {left} | {right}, regions {checker} | {flat}"
+    );
+}
+
+/// The tap count does not grow with the radius, so a large stroke spreads its taps apart: it must
+/// still flatten the checker rather than alias it, and still stop at the edge.
+#[test]
+fn needs_gpu_a_large_stroke_flattens_and_keeps_the_edge() {
+    let Some(renderer) = skip_or_renderer("a_large_stroke_flattens_and_keeps_the_edge") else {
+        return;
+    };
+    const LARGE: u32 = 12;
+    let large = |paint: f32| PostData {
+        paint_size: LARGE as f32 / N as f32,
+        ..post(paint)
+    };
+    let mut scene = split_scene();
+    let plain = frame(&renderer, &mut scene, large(0.0));
+    let painted = frame(&renderer, &mut scene, large(1.0));
+    assert_eq!(painted.rgba, frame(&renderer, &mut scene, large(1.0)).rgba);
+    let split = N / 2;
+
+    let (_, before) = stats(&plain, 16..48, 16..112);
+    let (checker, after) = stats(&painted, 16..48, 16..112);
+    assert!(after < before / 4.0, "variance {before} -> {after}");
+
+    // The ellipse reaches `2 * LARGE` along its major axis, so the flat reference sits past that.
+    for y in 16..112 {
+        for x in split + 2 * LARGE..N - 2 * LARGE {
+            let drift = pixel_drift(&painted, &plain, x, y);
+            assert!(drift <= 1, "flat pixel ({x}, {y}) moved {drift}");
+        }
+    }
+
+    let (flat, _) = stats(&painted, split + 2 * LARGE..N - 2 * LARGE, 16..112);
     let (left, _) = stats(&painted, split - 3..split - 2, 16..112);
     let (right, _) = stats(&painted, split + 2..split + 3, 16..112);
     assert!(
@@ -277,6 +390,44 @@ fn needs_gpu_half_extent_paint_reproduces_flattens_and_keeps_the_edge() {
         right - left > (flat - checker) * 0.5,
         "the split blurred: {left} | {right}, regions {checker} | {flat}"
     );
+}
+
+/// The stroke follows the content, not the screen: after a camera pan of exactly one pixel the
+/// painted frame is the painted frame of before, one pixel over. A screen-anchored pattern would
+/// crawl under a moving camera.
+#[test]
+fn needs_gpu_a_one_pixel_pan_moves_the_strokes_with_the_picture() {
+    let Some(renderer) = skip_or_renderer("a_one_pixel_pan_moves_the_strokes") else {
+        return;
+    };
+    let mut meshes = Vec::new();
+    panel(&mut meshes, 10.0, 0..N as i32, true);
+    let mut scene = scene_of(meshes);
+    let before = frame(&renderer, &mut scene, post(1.0));
+    let pixel = 2.0 * 10.0 * 30.0_f32.to_radians().tan() / N as f32;
+    scene.camera.position = Vec3::new(pixel, 0.0, 0.0);
+    scene.camera.view = Mat4::from_translation(-scene.camera.position);
+    let after = frame(&renderer, &mut scene, post(1.0));
+
+    let (_, detail) = stats(&before, 16..112, 16..112);
+    assert!(
+        detail > 1.0,
+        "the painted checker must not be flat: {detail}"
+    );
+    let mut moved = 0;
+    for y in 16..112 {
+        for x in 16..112 {
+            let i = ((y * N + x) * 4) as usize;
+            let drift = (0..3)
+                .map(|c| after.rgba[i + c].abs_diff(before.rgba[i + 4 + c]))
+                .max()
+                .unwrap_or(0);
+            if drift > 2 {
+                moved += 1;
+            }
+        }
+    }
+    assert!(moved < 100, "{moved} of 9216 pixels did not follow the pan");
 }
 
 /// Painted and unpainted frames carry the same grain on a flat patch, wherever the last output pass

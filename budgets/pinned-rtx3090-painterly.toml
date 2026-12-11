@@ -1,0 +1,37 @@
+# Painterly filter budget — pinned RTX 3090, 1920x1080, release. PROVISIONAL: measured on that box only;
+# the macOS twin is owed and is measured on the M4, never derived from this file.
+#
+# Regression tripwires, NOT performance goals, so a failure means a real, reproducible slowdown — never
+# machine noise. All values are milliseconds. Re-calibrate deliberately (a re-bless event) if a cost
+# becomes intended and permanent — `ludion explain L4005`.
+#
+# **One budget file, one calibration scene.** This one is `examples/gallery/painterly.yaml`
+# (`Plan/painterly-filter.md` W3): `paint: 1.0` at `paint_size: 0.006` over a field of about 1,260
+# primitive meshes under fog and a shadowed sun. Checked at `full` quality (`paint_scale` 1.0) with:
+#
+#   ludion profile --scene examples/gallery/painterly.yaml --frames 120 --check budgets/pinned-rtx3090-painterly.toml
+#
+# **The ceilings are far above the medians, because the frame is too light to hold the GPU's clock.**
+# The same scene reads in bands: at the boost clock the `paint` group takes 0.41 ms of a 1.04 ms frame
+# (12 of 16 runs); with the clock lowered it has read 0.65, 1.05, 1.14 and, once, 2.85 ms of a 7.39 ms
+# frame. Each ceiling sits above the slowest run seen.
+#
+# Not budget keys, recorded here — the `paint` group at the boost clock, by radius (`paint_size`) and
+# `paint_scale`. The cost does not grow with the radius.
+#
+#   paint_size     1.0     0.5
+#   0.003         0.399      -
+#   0.006         0.411   0.147
+#   0.008         0.415   0.150
+#
+# At `0.5` most runs lowered the clock and read about 0.58 ms. The unpainted frame (`paint: 0.0`) takes
+# 0.56 ms at the boost clock.
+#
+# Measured 2026-12-10 over 120-frame runs at 1920x1080, sim.threads 8.
+
+threads = 8
+
+gpu_frame_ms = 9.0   # 1.042 measured at the boost clock
+
+[post_groups]
+paint = 3.5          # 0.411 measured at the boost clock

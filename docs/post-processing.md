@@ -237,7 +237,8 @@ anisotropy.
 **The painterly filter** — small detail flattened into stroke-like patches that follow the picture's
 edges, while strong outlines stay. It reads only the current frame (no history, no brush texture), so
 the strokes move with the content and a frame reproduces. It costs the `paint` budget group
-(`[post_groups] paint`).
+(`[post_groups] paint`). The filter reads a fixed number of taps per pixel, so its cost does not grow
+with `paint_size`.
 
 - **`paint`** — strength, `[0, 1]` (default `0.0` — off, and the gate: no pass is built). `1.0` shows
   the filtered picture; between, it mixes with the unfiltered one.

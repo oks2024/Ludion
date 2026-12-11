@@ -40,6 +40,16 @@ style-agnostic like the rest of that chain.
 9. **Absent means byte-identical, by construction.** With no `paint` authored, no pass is built and
    no existing uniform changes; the fields skip serialization at their defaults, so `WorldHash` and
    committed replays do not move.
+10. **A fixed tap set over the stroke ellipse, at full resolution.** `paint_filter` reads 65 taps a
+    pixel, the centre and four equal-area rings of 16 spokes (alternate rings turned half a spoke),
+    mapped onto the ellipse and fetched bilinearly, so its cost does not depend on the radius. The
+    offsets hang from the pixel centre and turn with the pixel's own tensor, with no noise and no frame
+    index, so the strokes still move with the picture. Rejected: an internal resolution tied to the
+    radius (it bounds the cost only by blurring edges, the look change of decision 6), a compute pass
+    over shared-memory tiles (the apron grows with the radius, so it is the same loop), and separable
+    or multi-scale sector statistics (the overlapping polynomial sectors are not separable). The
+    `paint_scale` presets stand: the cost is now proportional to the pixels and half extent still
+    saves about two thirds of it (Status).
 
 ## Waves
 
@@ -57,6 +67,9 @@ style-agnostic like the rest of that chain.
 - **Painted views and probe captures.** Trigger: a game authors a painted view.
 - **Transparent-layer distance in the falloff.** Trigger: a look where a near transparent layer is
   visibly painted at its background's strength.
+- **A prefiltered (half-extent) tap source** for radii where the tap spacing passes about 2 px
+  (render heights above 1080 with `paint_size` near 0.008). Trigger: the look sitting or a `--frames`
+  strip shows tap aliasing at large strokes.
 
 ## Status
 
@@ -64,16 +77,18 @@ style-agnostic like the rest of that chain.
   reduced path `paint_down → paint_tensor → paint_filter → paint_blend`.
 - **W3, acceptance:** `ludion docs post-processing` (the three fields) and `render-views` (ignored in a
   view); `examples/gallery/painterly.yaml` and its Windows golden, the unpainted frame being a `--set`
-  of `paint` to `0.0`. No budget file yet: the filter's cost is to be fixed first.
-- **Cost, measured before that fix:** RTX 3090, 1920x1080, release, medians of four 120-frame runs on
-  the gallery scene (`paint_size 0.006`, a 6.5 px radius). At `paint_scale 1.0` the `paint` group is
-  45.29 ms of a 45.85 ms GPU frame; at `0.5` it is 2.88 ms of 3.47 ms. `paint_filter` is nearly all of
-  it, its taps growing with the square of the radius. The aim of the fix is a cost roughly independent
-  of the radius; it re-blesses the golden and writes the budget.
+  of `paint` to `0.0`. Budget: `budgets/pinned-rtx3090-painterly.toml`.
+- **Cost:** RTX 3090, 1920x1080, release, 120-frame runs on the gallery scene. At `paint_scale 1.0`
+  the `paint` group is 0.40, 0.41 and 0.42 ms at `paint_size` 0.003, 0.006 and 0.008 at the boost
+  clock, in a 1.04 ms GPU frame; the frame is light enough for the GPU to lower its clock, which has
+  read up to 2.85 ms. At `0.5` and the boost clock it is 0.15 ms. A filter that walked the ellipse's
+  whole box took 45.29 ms at 0.006. A fixed tap set looped over function arrays still took about
+  16 ms: the sector accumulators stay in registers and the taps are unrolled, because naga's SPIR-V
+  backend copies a whole `const` array into function memory on each runtime index.
 - **Motion:** the camera rides `paths/painterly-dolly.path.yaml` at one centimetre a tick. Over ticks
   1–6 at 960x540 the painted frames change no more than the unpainted ones: mean absolute difference
-  between neighbours 0.93–0.94 of 255 against 0.95–0.97, pixels moving more than 16 steps 1.6% against
-  1.8%, second difference 1.54–1.56 against 1.61–1.63. A GPU test pins that a one-pixel pan moves the
+  between neighbours 0.87–0.89 of 255 against 0.95–0.97, pixels moving more than 16 steps 1.4% against
+  1.8%, second difference 1.39–1.41 against 1.61–1.63. A GPU test pins that a one-pixel pan moves the
   painted picture by one pixel.
-- **Owed:** the cost fix and the RTX 3090 budget, the human look sitting (the stroke, and the filter's
+- **Owed:** the human look sitting (the stroke, and the filter's
   sector constants), the M4 golden and budget twin, and the `paint_scale` schema fold-in (Deferred).

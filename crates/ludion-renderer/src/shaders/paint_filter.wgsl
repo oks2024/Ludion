@@ -6,7 +6,8 @@
 // Per pixel: smooth `paint_tensor`'s structure tensor, take the edge direction and the anisotropy
 // `A` from its eigenvalues, stretch the filter disc into an ellipse along the edge, split the ellipse
 // into eight overlapping sectors, and average the sector means weighted by how flat each sector is.
-// A sector straddling an edge has a large deviation and drops out, so the edge survives.
+// A sector straddling an edge has a large deviation and drops out, so the edge survives. The ellipse is
+// read at a fixed set of taps, so the cost does not depend on the radius.
 //
 // The statistics run on the square root of the linear colour, as the tensor does, and the result is
 // squared back. No `pow`, `exp` or trigonometry: their last bits differ between backends.
@@ -59,14 +60,219 @@ struct PaintFilterParams {
 @group(0) @binding(3) var paint_samp: sampler;
 @group(0) @binding(4) var<uniform> paint_params: PaintFilterParams;
 
-// The sector polynomial `max(0, x + zeta - eta·y²)²` on the unit disc. `zeta` is how far the sectors
-// overlap at the centre; `eta = (zeta + cos g) / sin² g` puts the zero crossing on the rim at
-// g = 3π/16.
+// The source of `PAINT_TAPS`' weights, which a test recomputes from them. `zeta` is how far the
+// sectors overlap at the centre; `eta = (zeta + cos g) / sin² g` puts the polynomial's zero crossing on
+// the rim at g = 3π/16.
 const PAINT_ZETA: f32 = 0.33;
 const PAINT_ETA: f32 = 3.763;
 // Scales a sector's summed deviation before the eighth power: about sqrt(255), so a deviation of a
 // few 8-bit steps already counts against a sector.
 const PAINT_SIGMA_SCALE: f32 = 16.0;
+// The tap set: the centre, then four rings at radius `sqrt((k - 0.5) / 4)` of the unit disc, k = 1..4,
+// so each ring tap stands for the same area, with 16 spokes a ring and every other ring turned half a
+// spoke. A tap's place `v` is fixed, so its weight in each sector is a constant: the sector polynomial
+// `max(0, x + PAINT_ZETA - PAINT_ETA * y²)²`, turned to each of the eight sectors, normalised over
+// them and scaled by a radial falloff `(1 - 0.2 |v|²)⁴`. The centre tap weighs 1/8 in every sector.
+//
+// Both tables are indexed by literals only: a runtime index into a `const` array makes naga's SPIR-V
+// copy the whole array into function memory first.
+const PAINT_AT: array<vec2<f32>, 64> = array<vec2<f32>, 64>(
+    vec2<f32>(0.353553391, 0.00000000),
+    vec2<f32>(0.326640741, 0.135299025),
+    vec2<f32>(0.250000000, 0.250000000),
+    vec2<f32>(0.135299025, 0.326640741),
+    vec2<f32>(0.00000000, 0.353553391),
+    vec2<f32>(-0.135299025, 0.326640741),
+    vec2<f32>(-0.250000000, 0.250000000),
+    vec2<f32>(-0.326640741, 0.135299025),
+    vec2<f32>(-0.353553391, 0.00000000),
+    vec2<f32>(-0.326640741, -0.135299025),
+    vec2<f32>(-0.250000000, -0.250000000),
+    vec2<f32>(-0.135299025, -0.326640741),
+    vec2<f32>(0.00000000, -0.353553391),
+    vec2<f32>(0.135299025, -0.326640741),
+    vec2<f32>(0.250000000, -0.250000000),
+    vec2<f32>(0.326640741, -0.135299025),
+    vec2<f32>(0.600605871, 0.119467936),
+    vec2<f32>(0.509169072, 0.340215897),
+    vec2<f32>(0.340215897, 0.509169072),
+    vec2<f32>(0.119467936, 0.600605871),
+    vec2<f32>(-0.119467936, 0.600605871),
+    vec2<f32>(-0.340215897, 0.509169072),
+    vec2<f32>(-0.509169072, 0.340215897),
+    vec2<f32>(-0.600605871, 0.119467936),
+    vec2<f32>(-0.600605871, -0.119467936),
+    vec2<f32>(-0.509169072, -0.340215897),
+    vec2<f32>(-0.340215897, -0.509169072),
+    vec2<f32>(-0.119467936, -0.600605871),
+    vec2<f32>(0.119467936, -0.600605871),
+    vec2<f32>(0.340215897, -0.509169072),
+    vec2<f32>(0.509169072, -0.340215897),
+    vec2<f32>(0.600605871, -0.119467936),
+    vec2<f32>(0.790569415, 0.00000000),
+    vec2<f32>(0.730390902, 0.302537817),
+    vec2<f32>(0.559016994, 0.559016994),
+    vec2<f32>(0.302537817, 0.730390902),
+    vec2<f32>(0.00000000, 0.790569415),
+    vec2<f32>(-0.302537817, 0.730390902),
+    vec2<f32>(-0.559016994, 0.559016994),
+    vec2<f32>(-0.730390902, 0.302537817),
+    vec2<f32>(-0.790569415, 0.00000000),
+    vec2<f32>(-0.730390902, -0.302537817),
+    vec2<f32>(-0.559016994, -0.559016994),
+    vec2<f32>(-0.302537817, -0.730390902),
+    vec2<f32>(0.00000000, -0.790569415),
+    vec2<f32>(0.302537817, -0.730390902),
+    vec2<f32>(0.559016994, -0.559016994),
+    vec2<f32>(0.730390902, -0.302537817),
+    vec2<f32>(0.917440622, 0.182490286),
+    vec2<f32>(0.777768604, 0.519688367),
+    vec2<f32>(0.519688367, 0.777768604),
+    vec2<f32>(0.182490286, 0.917440622),
+    vec2<f32>(-0.182490286, 0.917440622),
+    vec2<f32>(-0.519688367, 0.777768604),
+    vec2<f32>(-0.777768604, 0.519688367),
+    vec2<f32>(-0.917440622, 0.182490286),
+    vec2<f32>(-0.917440622, -0.182490286),
+    vec2<f32>(-0.777768604, -0.519688367),
+    vec2<f32>(-0.519688367, -0.777768604),
+    vec2<f32>(-0.182490286, -0.917440622),
+    vec2<f32>(0.182490286, -0.917440622),
+    vec2<f32>(0.519688367, -0.777768604),
+    vec2<f32>(0.777768604, -0.519688367),
+    vec2<f32>(0.917440622, -0.182490286),
+);
+// Per tap, sectors 0..3 then 4..7.
+const PAINT_TAPS: array<vec4<f32>, 128> = array<vec4<f32>, 128>(
+    vec4<f32>(0.00000000, 0.152395740, 0.00000000, 0.00000000),
+    vec4<f32>(0.00000000, 0.00000000, 0.598896410, 0.152395740),
+    vec4<f32>(0.00526341466, 0.446580531, 0.00000000, 0.00000000),
+    vec4<f32>(0.00000000, 0.00000000, 0.446580531, 0.00526341466),
+    vec4<f32>(0.152395740, 0.598896410, 0.00000000, 0.00000000),
+    vec4<f32>(0.00000000, 0.00000000, 0.152395740, 0.00000000),
+    vec4<f32>(0.446580531, 0.446580531, 0.00000000, 0.00526341466),
+    vec4<f32>(0.00000000, 0.00000000, 0.00526341466, 0.00000000),
+    vec4<f32>(0.598896410, 0.152395740, 0.00000000, 0.152395740),
+    vec4<f32>(0.00000000, 0.00000000, 0.00000000, 0.00000000),
+    vec4<f32>(0.446580531, 0.00526341466, 0.00526341466, 0.446580531),
+    vec4<f32>(0.00000000, 0.00000000, 0.00000000, 0.00000000),
+    vec4<f32>(0.152395740, 0.00000000, 0.152395740, 0.598896410),
+    vec4<f32>(0.00000000, 0.00000000, 0.00000000, 0.00000000),
+    vec4<f32>(0.00526341466, 0.00000000, 0.446580531, 0.446580531),
+    vec4<f32>(0.00000000, 0.00526341466, 0.00000000, 0.00000000),
+    vec4<f32>(0.00000000, 0.00000000, 0.598896410, 0.152395740),
+    vec4<f32>(0.00000000, 0.152395740, 0.00000000, 0.00000000),
+    vec4<f32>(0.00000000, 0.00000000, 0.446580531, 0.00526341466),
+    vec4<f32>(0.00526341466, 0.446580531, 0.00000000, 0.00000000),
+    vec4<f32>(0.00000000, 0.00000000, 0.152395740, 0.00000000),
+    vec4<f32>(0.152395740, 0.598896410, 0.00000000, 0.00000000),
+    vec4<f32>(0.00000000, 0.00000000, 0.00526341466, 0.00000000),
+    vec4<f32>(0.446580531, 0.446580531, 0.00000000, 0.00526341466),
+    vec4<f32>(0.00000000, 0.00000000, 0.00000000, 0.00000000),
+    vec4<f32>(0.598896410, 0.152395740, 0.00000000, 0.152395740),
+    vec4<f32>(0.00000000, 0.00000000, 0.00000000, 0.00000000),
+    vec4<f32>(0.446580531, 0.00526341466, 0.00526341466, 0.446580531),
+    vec4<f32>(0.00000000, 0.00000000, 0.00000000, 0.00000000),
+    vec4<f32>(0.152395740, 0.00000000, 0.152395740, 0.598896410),
+    vec4<f32>(0.00000000, 0.00526341466, 0.00000000, 0.00000000),
+    vec4<f32>(0.00526341466, 0.00000000, 0.446580531, 0.446580531),
+    vec4<f32>(0.00000000, 0.127982506, 0.00000000, 0.00000000),
+    vec4<f32>(0.00000000, 0.00000000, 0.604111634, 0.00000000),
+    vec4<f32>(0.00000000, 0.604111634, 0.00000000, 0.00000000),
+    vec4<f32>(0.00000000, 0.00000000, 0.127982506, 0.00000000),
+    vec4<f32>(0.127982506, 0.604111634, 0.00000000, 0.00000000),
+    vec4<f32>(0.00000000, 0.00000000, 0.00000000, 0.00000000),
+    vec4<f32>(0.604111634, 0.127982506, 0.00000000, 0.00000000),
+    vec4<f32>(0.00000000, 0.00000000, 0.00000000, 0.00000000),
+    vec4<f32>(0.604111634, 0.00000000, 0.00000000, 0.127982506),
+    vec4<f32>(0.00000000, 0.00000000, 0.00000000, 0.00000000),
+    vec4<f32>(0.127982506, 0.00000000, 0.00000000, 0.604111634),
+    vec4<f32>(0.00000000, 0.00000000, 0.00000000, 0.00000000),
+    vec4<f32>(0.00000000, 0.00000000, 0.127982506, 0.604111634),
+    vec4<f32>(0.00000000, 0.00000000, 0.00000000, 0.00000000),
+    vec4<f32>(0.00000000, 0.00000000, 0.604111634, 0.127982506),
+    vec4<f32>(0.00000000, 0.00000000, 0.00000000, 0.00000000),
+    vec4<f32>(0.00000000, 0.00000000, 0.604111634, 0.00000000),
+    vec4<f32>(0.00000000, 0.127982506, 0.00000000, 0.00000000),
+    vec4<f32>(0.00000000, 0.00000000, 0.127982506, 0.00000000),
+    vec4<f32>(0.00000000, 0.604111634, 0.00000000, 0.00000000),
+    vec4<f32>(0.00000000, 0.00000000, 0.00000000, 0.00000000),
+    vec4<f32>(0.127982506, 0.604111634, 0.00000000, 0.00000000),
+    vec4<f32>(0.00000000, 0.00000000, 0.00000000, 0.00000000),
+    vec4<f32>(0.604111634, 0.127982506, 0.00000000, 0.00000000),
+    vec4<f32>(0.00000000, 0.00000000, 0.00000000, 0.00000000),
+    vec4<f32>(0.604111634, 0.00000000, 0.00000000, 0.127982506),
+    vec4<f32>(0.00000000, 0.00000000, 0.00000000, 0.00000000),
+    vec4<f32>(0.127982506, 0.00000000, 0.00000000, 0.604111634),
+    vec4<f32>(0.00000000, 0.00000000, 0.00000000, 0.00000000),
+    vec4<f32>(0.00000000, 0.00000000, 0.127982506, 0.604111634),
+    vec4<f32>(0.00000000, 0.00000000, 0.00000000, 0.00000000),
+    vec4<f32>(0.00000000, 0.00000000, 0.604111634, 0.127982506),
+    vec4<f32>(0.00000000, 0.00000000, 0.00000000, 0.00000000),
+    vec4<f32>(0.00000000, 0.00000000, 0.586181641, 0.00000000),
+    vec4<f32>(0.00000000, 0.293090820, 0.00000000, 0.00000000),
+    vec4<f32>(0.00000000, 0.00000000, 0.293090820, 0.00000000),
+    vec4<f32>(0.00000000, 0.586181641, 0.00000000, 0.00000000),
+    vec4<f32>(0.00000000, 0.00000000, 0.00000000, 0.00000000),
+    vec4<f32>(0.293090820, 0.293090820, 0.00000000, 0.00000000),
+    vec4<f32>(0.00000000, 0.00000000, 0.00000000, 0.00000000),
+    vec4<f32>(0.586181641, 0.00000000, 0.00000000, 0.00000000),
+    vec4<f32>(0.00000000, 0.00000000, 0.00000000, 0.00000000),
+    vec4<f32>(0.293090820, 0.00000000, 0.00000000, 0.293090820),
+    vec4<f32>(0.00000000, 0.00000000, 0.00000000, 0.00000000),
+    vec4<f32>(0.00000000, 0.00000000, 0.00000000, 0.586181641),
+    vec4<f32>(0.00000000, 0.00000000, 0.00000000, 0.00000000),
+    vec4<f32>(0.00000000, 0.00000000, 0.293090820, 0.293090820),
+    vec4<f32>(0.00000000, 0.00000000, 0.00000000, 0.00000000),
+    vec4<f32>(0.00000000, 0.00000000, 0.586181641, 0.00000000),
+    vec4<f32>(0.00000000, 0.00000000, 0.00000000, 0.00000000),
+    vec4<f32>(0.00000000, 0.00000000, 0.293090820, 0.00000000),
+    vec4<f32>(0.00000000, 0.293090820, 0.00000000, 0.00000000),
+    vec4<f32>(0.00000000, 0.00000000, 0.00000000, 0.00000000),
+    vec4<f32>(0.00000000, 0.586181641, 0.00000000, 0.00000000),
+    vec4<f32>(0.00000000, 0.00000000, 0.00000000, 0.00000000),
+    vec4<f32>(0.293090820, 0.293090820, 0.00000000, 0.00000000),
+    vec4<f32>(0.00000000, 0.00000000, 0.00000000, 0.00000000),
+    vec4<f32>(0.586181641, 0.00000000, 0.00000000, 0.00000000),
+    vec4<f32>(0.00000000, 0.00000000, 0.00000000, 0.00000000),
+    vec4<f32>(0.293090820, 0.00000000, 0.00000000, 0.293090820),
+    vec4<f32>(0.00000000, 0.00000000, 0.00000000, 0.00000000),
+    vec4<f32>(0.00000000, 0.00000000, 0.00000000, 0.586181641),
+    vec4<f32>(0.00000000, 0.00000000, 0.00000000, 0.00000000),
+    vec4<f32>(0.00000000, 0.00000000, 0.293090820, 0.293090820),
+    vec4<f32>(0.00000000, 0.00305802543, 0.00000000, 0.00000000),
+    vec4<f32>(0.00000000, 0.00000000, 0.460192365, 0.00000000),
+    vec4<f32>(0.00000000, 0.460192365, 0.00000000, 0.00000000),
+    vec4<f32>(0.00000000, 0.00000000, 0.00305802543, 0.00000000),
+    vec4<f32>(0.00305802543, 0.460192365, 0.00000000, 0.00000000),
+    vec4<f32>(0.00000000, 0.00000000, 0.00000000, 0.00000000),
+    vec4<f32>(0.460192365, 0.00305802543, 0.00000000, 0.00000000),
+    vec4<f32>(0.00000000, 0.00000000, 0.00000000, 0.00000000),
+    vec4<f32>(0.460192365, 0.00000000, 0.00000000, 0.00305802543),
+    vec4<f32>(0.00000000, 0.00000000, 0.00000000, 0.00000000),
+    vec4<f32>(0.00305802543, 0.00000000, 0.00000000, 0.460192365),
+    vec4<f32>(0.00000000, 0.00000000, 0.00000000, 0.00000000),
+    vec4<f32>(0.00000000, 0.00000000, 0.00305802543, 0.460192365),
+    vec4<f32>(0.00000000, 0.00000000, 0.00000000, 0.00000000),
+    vec4<f32>(0.00000000, 0.00000000, 0.460192365, 0.00305802543),
+    vec4<f32>(0.00000000, 0.00000000, 0.00000000, 0.00000000),
+    vec4<f32>(0.00000000, 0.00000000, 0.460192365, 0.00000000),
+    vec4<f32>(0.00000000, 0.00305802543, 0.00000000, 0.00000000),
+    vec4<f32>(0.00000000, 0.00000000, 0.00305802543, 0.00000000),
+    vec4<f32>(0.00000000, 0.460192365, 0.00000000, 0.00000000),
+    vec4<f32>(0.00000000, 0.00000000, 0.00000000, 0.00000000),
+    vec4<f32>(0.00305802543, 0.460192365, 0.00000000, 0.00000000),
+    vec4<f32>(0.00000000, 0.00000000, 0.00000000, 0.00000000),
+    vec4<f32>(0.460192365, 0.00305802543, 0.00000000, 0.00000000),
+    vec4<f32>(0.00000000, 0.00000000, 0.00000000, 0.00000000),
+    vec4<f32>(0.460192365, 0.00000000, 0.00000000, 0.00305802543),
+    vec4<f32>(0.00000000, 0.00000000, 0.00000000, 0.00000000),
+    vec4<f32>(0.00305802543, 0.00000000, 0.00000000, 0.460192365),
+    vec4<f32>(0.00000000, 0.00000000, 0.00000000, 0.00000000),
+    vec4<f32>(0.00000000, 0.00000000, 0.00305802543, 0.460192365),
+    vec4<f32>(0.00000000, 0.00000000, 0.00000000, 0.00000000),
+    vec4<f32>(0.00000000, 0.00000000, 0.460192365, 0.00305802543),
+);
 
 fn paint_colour(at: vec2<i32>) -> vec3<f32> {
     return clamp(textureLoad(paint_src, at, 0).rgb, vec3<f32>(0.0), vec3<f32>(1.0));
@@ -82,6 +288,63 @@ fn paint_smoothed_tensor(uv: vec2<f32>, texel: vec2<f32>) -> vec3<f32> {
         }
     }
     return sum / 9.0;
+}
+
+// The eight sectors as the lanes of two `vec4`s, `lo` for 0..3 and `hi` for 4..7, so they stay in
+// registers: per half the weighted sum of colour, of the weight and of colour squared.
+struct PaintHalf {
+    r: vec4<f32>,
+    g: vec4<f32>,
+    b: vec4<f32>,
+    w: vec4<f32>,
+    rr: vec4<f32>,
+    gg: vec4<f32>,
+    bb: vec4<f32>,
+}
+
+fn paint_add(sum: ptr<function, PaintHalf>, weight: vec4<f32>, colour: vec3<f32>) {
+    let square = colour * colour;
+    (*sum).r += weight * colour.r;
+    (*sum).g += weight * colour.g;
+    (*sum).b += weight * colour.b;
+    (*sum).w += weight;
+    (*sum).rr += weight * square.r;
+    (*sum).gg += weight * square.g;
+    (*sum).bb += weight * square.b;
+}
+
+// One ring tap at `v` of the unit disc, the ellipse's half axes given in texture coordinates.
+fn paint_tap(
+    lo: ptr<function, PaintHalf>,
+    hi: ptr<function, PaintHalf>,
+    uv: vec2<f32>,
+    major_axis: vec2<f32>,
+    minor_axis: vec2<f32>,
+    v: vec2<f32>,
+    weight_lo: vec4<f32>,
+    weight_hi: vec4<f32>,
+) {
+    // Bilinear, so each tap also prefilters the gap to its neighbours.
+    let at = uv + major_axis * v.x + minor_axis * v.y;
+    let texel_colour = textureSampleLevel(paint_src, paint_samp, at, 0.0).rgb;
+    let colour = sqrt(clamp(texel_colour, vec3<f32>(0.0), vec3<f32>(1.0)));
+    paint_add(lo, weight_lo, colour);
+    paint_add(hi, weight_hi, colour);
+}
+
+// A half's four sector means weighted by flatness: `.rgb` their sum, `.a` the weights' sum. The centre
+// tap gives every sector a weight, so none divides by zero.
+fn paint_flattest(sum: PaintHalf) -> vec4<f32> {
+    let r = sum.r / sum.w;
+    let g = sum.g / sum.w;
+    let b = sum.b / sum.w;
+    let deviation = sqrt(abs(sum.rr / sum.w - r * r)) + sqrt(abs(sum.gg / sum.w - g * g))
+        + sqrt(abs(sum.bb / sum.w - b * b));
+    let sigma = deviation * PAINT_SIGMA_SCALE;
+    let sigma2 = sigma * sigma;
+    let sigma4 = sigma2 * sigma2;
+    let w = vec4<f32>(1.0) / (vec4<f32>(1.0) + sigma4 * sigma4);
+    return vec4<f32>(dot(r, w), dot(g, w), dot(b, w), dot(w, vec4<f32>(1.0)));
 }
 
 fn paint_kuwahara(p: vec2<i32>, uv: vec2<f32>, texel: vec2<f32>) -> vec3<f32> {
@@ -112,72 +375,84 @@ fn paint_kuwahara(p: vec2<i32>, uv: vec2<f32>, texel: vec2<f32>) -> vec3<f32> {
     let radius = paint_params.radius_px;
     let a = radius * clamp(1.0 + anisotropy, 0.1, 2.0);
     let b = radius * clamp(1.0 / (1.0 + anisotropy), 0.1, 2.0);
-    let cap = i32(ceil(2.0 * radius));
-    let box_x = sqrt(a * a * along.x * along.x + b * b * across.x * across.x);
-    let box_y = sqrt(a * a * along.y * along.y + b * b * across.y * across.y);
-    let half_x = min(i32(ceil(box_x)), cap);
-    let half_y = min(i32(ceil(box_y)), cap);
-    let last = vec2<i32>(textureDimensions(paint_src)) - vec2<i32>(1);
+    let major_axis = along * a * texel;
+    let minor_axis = across * b * texel;
 
-    // Per sector: the weighted sum of colour (`.w` the weight) and of colour squared.
-    var mean: array<vec4<f32>, 8>;
-    var square: array<vec3<f32>, 8>;
-    for (var j = -half_y; j <= half_y; j = j + 1) {
-        for (var i = -half_x; i <= half_x; i = i + 1) {
-            let offset = vec2<f32>(f32(i), f32(j));
-            var v = vec2<f32>(dot(offset, along) / a, dot(offset, across) / b);
-            let d2 = dot(v, v);
-            if (d2 > 1.0) {
-                continue;
-            }
-            // Sectors 0, 2, 4, 6 from the disc's axes, then 1, 3, 5, 7 from the axes turned 45°.
-            var weight: array<f32, 8>;
-            var total = 0.0;
-            for (var turn = 0; turn < 2; turn = turn + 1) {
-                let xx = PAINT_ZETA - PAINT_ETA * v.x * v.x;
-                let yy = PAINT_ZETA - PAINT_ETA * v.y * v.y;
-                var z = vec4<f32>(v.y + xx, -v.x + yy, -v.y + xx, v.x + yy);
-                z = max(z, vec4<f32>(0.0));
-                z = z * z;
-                weight[turn] = z.x;
-                weight[turn + 2] = z.y;
-                weight[turn + 4] = z.z;
-                weight[turn + 6] = z.w;
-                total = total + z.x + z.y + z.z + z.w;
-                v = vec2<f32>(v.x - v.y, v.x + v.y) * 0.70710678;
-            }
-            if (total <= 0.0) {
-                continue;
-            }
-            // A radial falloff close to a Gaussian, as a fourth power by squaring.
-            let t = 1.0 - 0.2 * d2;
-            let falloff = (t * t) * (t * t) / total;
-            let at = clamp(p + vec2<i32>(i, j), vec2<i32>(0), last);
-            let colour = sqrt(paint_colour(at));
-            for (var k = 0; k < 8; k = k + 1) {
-                let w = weight[k] * falloff;
-                mean[k] = mean[k] + vec4<f32>(colour * w, w);
-                square[k] = square[k] + colour * colour * w;
-            }
-        }
-    }
+    // The centre tap belongs to all eight sectors equally.
+    let centre = sqrt(paint_colour(p));
+    let share = vec4<f32>(0.125);
+    var lo: PaintHalf;
+    paint_add(&lo, share, centre);
+    var hi = lo;
+    // Unrolled with literal indices: naga's SPIR-V backend copies a whole `const` array into function
+    // memory on every runtime index.
+    paint_tap(&lo, &hi, uv, major_axis, minor_axis, PAINT_AT[0], PAINT_TAPS[0], PAINT_TAPS[1]);
+    paint_tap(&lo, &hi, uv, major_axis, minor_axis, PAINT_AT[1], PAINT_TAPS[2], PAINT_TAPS[3]);
+    paint_tap(&lo, &hi, uv, major_axis, minor_axis, PAINT_AT[2], PAINT_TAPS[4], PAINT_TAPS[5]);
+    paint_tap(&lo, &hi, uv, major_axis, minor_axis, PAINT_AT[3], PAINT_TAPS[6], PAINT_TAPS[7]);
+    paint_tap(&lo, &hi, uv, major_axis, minor_axis, PAINT_AT[4], PAINT_TAPS[8], PAINT_TAPS[9]);
+    paint_tap(&lo, &hi, uv, major_axis, minor_axis, PAINT_AT[5], PAINT_TAPS[10], PAINT_TAPS[11]);
+    paint_tap(&lo, &hi, uv, major_axis, minor_axis, PAINT_AT[6], PAINT_TAPS[12], PAINT_TAPS[13]);
+    paint_tap(&lo, &hi, uv, major_axis, minor_axis, PAINT_AT[7], PAINT_TAPS[14], PAINT_TAPS[15]);
+    paint_tap(&lo, &hi, uv, major_axis, minor_axis, PAINT_AT[8], PAINT_TAPS[16], PAINT_TAPS[17]);
+    paint_tap(&lo, &hi, uv, major_axis, minor_axis, PAINT_AT[9], PAINT_TAPS[18], PAINT_TAPS[19]);
+    paint_tap(&lo, &hi, uv, major_axis, minor_axis, PAINT_AT[10], PAINT_TAPS[20], PAINT_TAPS[21]);
+    paint_tap(&lo, &hi, uv, major_axis, minor_axis, PAINT_AT[11], PAINT_TAPS[22], PAINT_TAPS[23]);
+    paint_tap(&lo, &hi, uv, major_axis, minor_axis, PAINT_AT[12], PAINT_TAPS[24], PAINT_TAPS[25]);
+    paint_tap(&lo, &hi, uv, major_axis, minor_axis, PAINT_AT[13], PAINT_TAPS[26], PAINT_TAPS[27]);
+    paint_tap(&lo, &hi, uv, major_axis, minor_axis, PAINT_AT[14], PAINT_TAPS[28], PAINT_TAPS[29]);
+    paint_tap(&lo, &hi, uv, major_axis, minor_axis, PAINT_AT[15], PAINT_TAPS[30], PAINT_TAPS[31]);
+    paint_tap(&lo, &hi, uv, major_axis, minor_axis, PAINT_AT[16], PAINT_TAPS[32], PAINT_TAPS[33]);
+    paint_tap(&lo, &hi, uv, major_axis, minor_axis, PAINT_AT[17], PAINT_TAPS[34], PAINT_TAPS[35]);
+    paint_tap(&lo, &hi, uv, major_axis, minor_axis, PAINT_AT[18], PAINT_TAPS[36], PAINT_TAPS[37]);
+    paint_tap(&lo, &hi, uv, major_axis, minor_axis, PAINT_AT[19], PAINT_TAPS[38], PAINT_TAPS[39]);
+    paint_tap(&lo, &hi, uv, major_axis, minor_axis, PAINT_AT[20], PAINT_TAPS[40], PAINT_TAPS[41]);
+    paint_tap(&lo, &hi, uv, major_axis, minor_axis, PAINT_AT[21], PAINT_TAPS[42], PAINT_TAPS[43]);
+    paint_tap(&lo, &hi, uv, major_axis, minor_axis, PAINT_AT[22], PAINT_TAPS[44], PAINT_TAPS[45]);
+    paint_tap(&lo, &hi, uv, major_axis, minor_axis, PAINT_AT[23], PAINT_TAPS[46], PAINT_TAPS[47]);
+    paint_tap(&lo, &hi, uv, major_axis, minor_axis, PAINT_AT[24], PAINT_TAPS[48], PAINT_TAPS[49]);
+    paint_tap(&lo, &hi, uv, major_axis, minor_axis, PAINT_AT[25], PAINT_TAPS[50], PAINT_TAPS[51]);
+    paint_tap(&lo, &hi, uv, major_axis, minor_axis, PAINT_AT[26], PAINT_TAPS[52], PAINT_TAPS[53]);
+    paint_tap(&lo, &hi, uv, major_axis, minor_axis, PAINT_AT[27], PAINT_TAPS[54], PAINT_TAPS[55]);
+    paint_tap(&lo, &hi, uv, major_axis, minor_axis, PAINT_AT[28], PAINT_TAPS[56], PAINT_TAPS[57]);
+    paint_tap(&lo, &hi, uv, major_axis, minor_axis, PAINT_AT[29], PAINT_TAPS[58], PAINT_TAPS[59]);
+    paint_tap(&lo, &hi, uv, major_axis, minor_axis, PAINT_AT[30], PAINT_TAPS[60], PAINT_TAPS[61]);
+    paint_tap(&lo, &hi, uv, major_axis, minor_axis, PAINT_AT[31], PAINT_TAPS[62], PAINT_TAPS[63]);
+    paint_tap(&lo, &hi, uv, major_axis, minor_axis, PAINT_AT[32], PAINT_TAPS[64], PAINT_TAPS[65]);
+    paint_tap(&lo, &hi, uv, major_axis, minor_axis, PAINT_AT[33], PAINT_TAPS[66], PAINT_TAPS[67]);
+    paint_tap(&lo, &hi, uv, major_axis, minor_axis, PAINT_AT[34], PAINT_TAPS[68], PAINT_TAPS[69]);
+    paint_tap(&lo, &hi, uv, major_axis, minor_axis, PAINT_AT[35], PAINT_TAPS[70], PAINT_TAPS[71]);
+    paint_tap(&lo, &hi, uv, major_axis, minor_axis, PAINT_AT[36], PAINT_TAPS[72], PAINT_TAPS[73]);
+    paint_tap(&lo, &hi, uv, major_axis, minor_axis, PAINT_AT[37], PAINT_TAPS[74], PAINT_TAPS[75]);
+    paint_tap(&lo, &hi, uv, major_axis, minor_axis, PAINT_AT[38], PAINT_TAPS[76], PAINT_TAPS[77]);
+    paint_tap(&lo, &hi, uv, major_axis, minor_axis, PAINT_AT[39], PAINT_TAPS[78], PAINT_TAPS[79]);
+    paint_tap(&lo, &hi, uv, major_axis, minor_axis, PAINT_AT[40], PAINT_TAPS[80], PAINT_TAPS[81]);
+    paint_tap(&lo, &hi, uv, major_axis, minor_axis, PAINT_AT[41], PAINT_TAPS[82], PAINT_TAPS[83]);
+    paint_tap(&lo, &hi, uv, major_axis, minor_axis, PAINT_AT[42], PAINT_TAPS[84], PAINT_TAPS[85]);
+    paint_tap(&lo, &hi, uv, major_axis, minor_axis, PAINT_AT[43], PAINT_TAPS[86], PAINT_TAPS[87]);
+    paint_tap(&lo, &hi, uv, major_axis, minor_axis, PAINT_AT[44], PAINT_TAPS[88], PAINT_TAPS[89]);
+    paint_tap(&lo, &hi, uv, major_axis, minor_axis, PAINT_AT[45], PAINT_TAPS[90], PAINT_TAPS[91]);
+    paint_tap(&lo, &hi, uv, major_axis, minor_axis, PAINT_AT[46], PAINT_TAPS[92], PAINT_TAPS[93]);
+    paint_tap(&lo, &hi, uv, major_axis, minor_axis, PAINT_AT[47], PAINT_TAPS[94], PAINT_TAPS[95]);
+    paint_tap(&lo, &hi, uv, major_axis, minor_axis, PAINT_AT[48], PAINT_TAPS[96], PAINT_TAPS[97]);
+    paint_tap(&lo, &hi, uv, major_axis, minor_axis, PAINT_AT[49], PAINT_TAPS[98], PAINT_TAPS[99]);
+    paint_tap(&lo, &hi, uv, major_axis, minor_axis, PAINT_AT[50], PAINT_TAPS[100], PAINT_TAPS[101]);
+    paint_tap(&lo, &hi, uv, major_axis, minor_axis, PAINT_AT[51], PAINT_TAPS[102], PAINT_TAPS[103]);
+    paint_tap(&lo, &hi, uv, major_axis, minor_axis, PAINT_AT[52], PAINT_TAPS[104], PAINT_TAPS[105]);
+    paint_tap(&lo, &hi, uv, major_axis, minor_axis, PAINT_AT[53], PAINT_TAPS[106], PAINT_TAPS[107]);
+    paint_tap(&lo, &hi, uv, major_axis, minor_axis, PAINT_AT[54], PAINT_TAPS[108], PAINT_TAPS[109]);
+    paint_tap(&lo, &hi, uv, major_axis, minor_axis, PAINT_AT[55], PAINT_TAPS[110], PAINT_TAPS[111]);
+    paint_tap(&lo, &hi, uv, major_axis, minor_axis, PAINT_AT[56], PAINT_TAPS[112], PAINT_TAPS[113]);
+    paint_tap(&lo, &hi, uv, major_axis, minor_axis, PAINT_AT[57], PAINT_TAPS[114], PAINT_TAPS[115]);
+    paint_tap(&lo, &hi, uv, major_axis, minor_axis, PAINT_AT[58], PAINT_TAPS[116], PAINT_TAPS[117]);
+    paint_tap(&lo, &hi, uv, major_axis, minor_axis, PAINT_AT[59], PAINT_TAPS[118], PAINT_TAPS[119]);
+    paint_tap(&lo, &hi, uv, major_axis, minor_axis, PAINT_AT[60], PAINT_TAPS[120], PAINT_TAPS[121]);
+    paint_tap(&lo, &hi, uv, major_axis, minor_axis, PAINT_AT[61], PAINT_TAPS[122], PAINT_TAPS[123]);
+    paint_tap(&lo, &hi, uv, major_axis, minor_axis, PAINT_AT[62], PAINT_TAPS[124], PAINT_TAPS[125]);
+    paint_tap(&lo, &hi, uv, major_axis, minor_axis, PAINT_AT[63], PAINT_TAPS[126], PAINT_TAPS[127]);
 
-    var sum = vec3<f32>(0.0);
-    var sum_weight = 0.0;
-    for (var k = 0; k < 8; k = k + 1) {
-        if (mean[k].w <= 0.0) {
-            continue;
-        }
-        let m = mean[k].xyz / mean[k].w;
-        let deviation = sqrt(abs(square[k] / mean[k].w - m * m));
-        let sigma = (deviation.x + deviation.y + deviation.z) * PAINT_SIGMA_SCALE;
-        let sigma2 = sigma * sigma;
-        let sigma4 = sigma2 * sigma2;
-        let w = 1.0 / (1.0 + sigma4 * sigma4);
-        sum = sum + m * w;
-        sum_weight = sum_weight + w;
-    }
-    let encoded = sum / sum_weight;
+    let flattest = paint_flattest(lo) + paint_flattest(hi);
+    let encoded = flattest.rgb / flattest.a;
     return encoded * encoded;
 }
 

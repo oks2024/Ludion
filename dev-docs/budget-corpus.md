@@ -10,7 +10,7 @@ description: Catalogue of budgets/ files: calibration scene, gated keys and meas
 
 The `*-particles-stress`, `*-physics-stress`, `*-shmup-stress` and `*-sprite-stress` families,
 `pinned-rtx3090-crowd-motors.toml`, `pinned-rtx3090-formations.toml`, `pinned-rtx3090-terrain.toml`,
-`pinned-rtx3090-terrain-nav.toml`, `pinned-rtx3090-cloud-sky.toml` and vigil's E6 pair carry `threads = 8`; the rest state no
+`pinned-rtx3090-terrain-nav.toml`, `pinned-rtx3090-cloud-sky.toml`, `pinned-rtx3090-painterly.toml` and vigil's E6 pair carry `threads = 8`; the rest state no
 worker count.
 
 - `budgets/pinned-rtx3090.toml` / `budgets/pinned-apple-m4.toml` — the engine's own tripwire,
@@ -86,6 +86,10 @@ worker count.
   (`[passes]` `scene` and `transparents`, `[post_groups] shafts`) plus `gpu_frame_ms`. Measured on the RTX 3090 2026-12-10:
   `scene` 0.2068, `transparents` 0.2094, shafts 0.4741, `gpu_frame_ms` 1.2444 (ceiling 2.5), of which the clouds are 0.541.
   Provisional: the M4 twin is owed.
+- `budgets/pinned-rtx3090-painterly.toml` — the painterly filter's, calibrated on `examples/gallery/painterly.yaml`
+  (`Plan/painterly-filter.md`), gating `[post_groups] paint` plus `gpu_frame_ms`. Measured on the RTX 3090 2026-12-10 at the
+  boost clock: `paint` 0.411 (ceiling 3.5), `gpu_frame_ms` 1.042 (ceiling 9.0). The ceilings clear the runs where this light
+  frame let the GPU lower its clock (up to 2.85 and 7.39). Provisional: the M4 twin is owed.
 - `budgets/pinned-rtx3090-physics-settle.toml` / `budgets/pinned-apple-m4-physics-settle.toml` — the physics
   settle prime's, checked by `settle_bench.rs` (ignored; it reads the host's `pinned-<box>-physics-settle.toml`
   through `platform_budget`) on a primed 2,000-body jointed town. `[systems_max] physics_step` 12.0 and
