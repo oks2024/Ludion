@@ -11,8 +11,9 @@
 // horizon evaluate one sky, not two spellings of one.
 //
 // The cloud layer (`shaders/snippets/clouds.wgsl`, composed likewise) is drawn over the gradient and
-// the disc when the scene has one. It fades out toward the horizon, so the seam the haze meets is the
-// bare gradient. It is background only: it is not part of the IBL prefilter.
+// the disc when the scene has one. The masses fade out toward the horizon, and the band under them
+// takes the cloud colour by the cover, so an overcast sky meets the haze there. It is background only:
+// it is not part of the IBL prefilter.
 
 struct Sky {
     // Inverse view-projection, to turn an NDC point back into a world-space view ray.
@@ -87,8 +88,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         // The pixel's size on the layer. Taken before the hit branch: derivatives need uniform control flow.
         let footprint = max(fwidth(hit.x), fwidth(hit.y)) * sky.cloud_shape.z;
         if (hit.w > 0.5) {
-            let d = cloud_density_lod(hit.xy, sky.cloud_shape, sky.cloud_look, footprint)
-                * smoothstep(0.03, 0.15, dir.y);
+            let fade = smoothstep(0.03, 0.15, dir.y);
+            let d = cloud_density_lod(hit.xy, sky.cloud_shape, sky.cloud_look, footprint) * fade;
             var lit = sky.cloud_color.rgb;
             if (sky.cloud_sun.w > 0.5) {
                 // A second tap a quarter of a cloud mass toward the sun: less cloud there, more light.
@@ -101,6 +102,11 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
                 let d_sun = cloud_density_lod(toward, sky.cloud_shape, sky.cloud_look, footprint);
                 lit += sky.cloud_sun.rgb * CLOUD_SUN_SCATTER
                     * cloud_hg(dot(dir, sky.sun_dir.xyz), CLOUD_G) * (1.0 - d_sun);
+            }
+            // Overcast reaches the horizon: under the fade the gradient takes the cloud colour by the
+            // cover.
+            if (sky.cloud_shape.w > 0.0) {
+                color = mix(color, sky.cloud_color.rgb, sky.cloud_shape.w * (1.0 - fade));
             }
             color = mix(color, lit, d);
         }

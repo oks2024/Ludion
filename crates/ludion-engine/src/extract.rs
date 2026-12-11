@@ -2644,12 +2644,19 @@ fn extract_clouds(world: &World, ids: &EntityList, now: GameTime) -> Option<Clou
         .find_map(|(_, id)| get::<Environment>(world, id))?
         .clouds?;
     Some(CloudData {
-        offset: drift_offset(clouds.drift, clouds.seed, clouds.scale, now.seconds()),
+        offset: drift_offset(
+            clouds.drift,
+            clouds.offset,
+            clouds.seed,
+            clouds.scale,
+            now.seconds(),
+        ),
         inv_scale: 1.0 / clouds.scale,
         cover: clouds.cover,
         softness: clouds.softness,
         altitude: clouds.altitude,
         color: clouds.color,
+        shadow: clouds.shadow,
     })
 }
 
@@ -10195,6 +10202,27 @@ mod tests {
         let moved = (later.offset[0] - start.offset[0]).rem_euclid(period);
         assert!((moved - 6.0).abs() < 0.05, "one second at 6 m/s: {moved}");
         assert_eq!(later.offset[1], start.offset[1]);
+        assert_eq!(start.shadow, 1.0);
+
+        // An `offset` of one second of that drift, with no wind, is the same field.
+        let still = Clouds {
+            drift: [0.0, 0.0],
+            offset: [6.0, 0.0],
+            shadow: 0.25,
+            ..layer
+        };
+        world
+            .insert(
+                sky,
+                Environment {
+                    clouds: Some(still),
+                    ..Environment::default()
+                },
+            )
+            .unwrap();
+        let held = extract_clouds(&world, &EntityList::of(&world), at(0)).expect("a layer");
+        assert_eq!(held.offset, later.offset);
+        assert_eq!(held.shadow, 0.25);
     }
 
     fn game_tick(ticks: u64) -> GameTime {

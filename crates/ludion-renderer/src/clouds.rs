@@ -5,12 +5,13 @@
 //! use ludion_renderer::{CloudData, cloud_density, drift_offset};
 //!
 //! let clouds = CloudData {
-//!     offset: drift_offset([3.0, 1.0], 0, 400.0, 12.5),
+//!     offset: drift_offset([3.0, 1.0], [0.0; 2], 0, 400.0, 12.5),
 //!     inv_scale: 1.0 / 400.0,
 //!     cover: 0.5,
 //!     softness: 0.5,
 //!     altitude: 1000.0,
 //!     color: [0.45, 0.46, 0.48],
+//!     shadow: 1.0,
 //! };
 //! assert!((0.0..=1.0).contains(&cloud_density([10.0, -40.0], &clouds)));
 //! ```
@@ -34,35 +35,47 @@ pub struct CloudData {
     pub altitude: f32,
     /// The shaded side's linear HDR radiance.
     pub color: [f32; 3],
+    /// How much the layer shades the sun and the ambient, `[0, 1]`.
+    pub shadow: f32,
 }
 
 impl CloudData {
     /// The two uniform lanes every shader reading the layer takes:
-    /// `(offset.x, offset.y, 1/scale, cover)` and `(softness, altitude, 1 = on, 0)`.
+    /// `(offset.x, offset.y, 1/scale, cover)` and `(softness, altitude, 1 = on, shadow)`.
     pub fn lanes(&self) -> [[f32; 4]; 2] {
         [
             [self.offset[0], self.offset[1], self.inv_scale, self.cover],
-            [self.softness, self.altitude, 1.0, 0.0],
+            [self.softness, self.altitude, 1.0, self.shadow],
         ]
     }
 
-    /// `(color.rgb, cover)`: what the sky's ambient blends toward. All zero stands for no layer.
+    /// `(color.rgb, cover * shadow)`: what the sky's ambient blends toward and how far. A zero weight
+    /// stands for no layer.
     pub(crate) fn overcast_lane(&self) -> [f32; 4] {
-        [self.color[0], self.color[1], self.color[2], self.cover]
+        let weight = self.cover * self.shadow;
+        [self.color[0], self.color[1], self.color[2], weight]
     }
 }
 
-/// The field's offset at `seconds` of game time. The field repeats every `256 · scale` metres, so the
+/// The field's offset at `seconds` of game time: `drift` over that time plus `offset` metres. The field repeats every `256 · scale` metres, so the
 /// offset is wrapped to that in `f64`: it stays small however long the game runs, and the wrap does
 /// not move a cloud.
-pub fn drift_offset(drift: [f32; 2], seed: u32, scale: f32, seconds: f64) -> [f32; 2] {
+pub fn drift_offset(
+    drift: [f32; 2],
+    offset: [f32; 2],
+    seed: u32,
+    scale: f32,
+    seconds: f64,
+) -> [f32; 2] {
     let period = f64::from(CLOUD_PERIOD) * f64::from(scale);
     let cells = [
         cloud_pcg(seed) % CLOUD_PERIOD,
         cloud_pcg(seed ^ 0x9e37_79b9) % CLOUD_PERIOD,
     ];
     std::array::from_fn(|axis| {
-        let metres = f64::from(drift[axis]) * seconds + f64::from(cells[axis]) * f64::from(scale);
+        let metres = f64::from(drift[axis]) * seconds
+            + f64::from(offset[axis])
+            + f64::from(cells[axis]) * f64::from(scale);
         metres.rem_euclid(period) as f32
     })
 }
@@ -169,6 +182,7 @@ pub fn cloud_density(xz: [f32; 2], data: &CloudData) -> f32 {
 ///     softness: 0.5,
 ///     altitude: 1000.0,
 ///     color: [0.5; 3],
+///     shadow: 1.0,
 /// };
 /// let at = [120.0, -35.0];
 /// assert_eq!(cloud_density_lod(at, &clouds, 0.0), cloud_density(at, &clouds));
@@ -205,6 +219,7 @@ pub fn cloud_density_lod(xz: [f32; 2], data: &CloudData, footprint: f32) -> f32 
 ///     softness: 0.5,
 ///     altitude: 1000.0,
 ///     color: [0.5; 3],
+///     shadow: 1.0,
 /// };
 /// assert_eq!(cloud_sun_share([0.0; 3], [0.0, 1.0, 0.0], &overcast), 0.0);
 /// assert_eq!(cloud_sun_share([0.0, 2000.0, 0.0], [0.0, 1.0, 0.0], &overcast), 1.0);
@@ -217,7 +232,7 @@ pub fn cloud_sun_share(p: [f32; 3], to_sun: [f32; 3], data: &CloudData) -> f32 {
     if t <= 0.0 {
         return 1.0;
     }
-    1.0 - cloud_density([p[0] + to_sun[0] * t, p[2] + to_sun[2] * t], data)
+    1.0 - data.shadow * cloud_density([p[0] + to_sun[0] * t, p[2] + to_sun[2] * t], data)
 }
 
 /// [`cloud_sun_share`] band-limited to samples `footprint` base-octave cells apart, as the shafts
@@ -233,6 +248,7 @@ pub fn cloud_sun_share(p: [f32; 3], to_sun: [f32; 3], data: &CloudData) -> f32 {
 ///     softness: 0.5,
 ///     altitude: 1000.0,
 ///     color: [0.5; 3],
+///     shadow: 1.0,
 /// };
 /// let (at, up) = ([120.0, 0.0, -35.0], [0.0, 1.0, 0.0]);
 /// assert_eq!(
@@ -249,7 +265,7 @@ pub fn cloud_sun_share_lod(p: [f32; 3], to_sun: [f32; 3], data: &CloudData, foot
         return 1.0;
     }
     let xz = [p[0] + to_sun[0] * t, p[2] + to_sun[2] * t];
-    1.0 - cloud_density_lod(xz, data, footprint)
+    1.0 - data.shadow * cloud_density_lod(xz, data, footprint)
 }
 
 #[cfg(test)]
@@ -266,6 +282,7 @@ mod tests {
             softness: 0.5,
             altitude: 1000.0,
             color: [0.5; 3],
+            shadow: 1.0,
         }
     }
 
@@ -327,12 +344,12 @@ mod tests {
         let (drift, seed) = ([40.0, -25.0], 3);
         let period = f64::from(CLOUD_PERIOD) * f64::from(SCALE);
         // The first instant after t = 0 at which the x offset wraps.
-        let start = f64::from(drift_offset(drift, seed, SCALE, 0.0)[0]);
+        let start = f64::from(drift_offset(drift, [0.0; 2], seed, SCALE, 0.0)[0]);
         let wrap = (period - start) / f64::from(drift[0]);
         let step = 1.0 / 60.0;
         for t in [0.0, wrap - step * 0.5, 100.0 * wrap] {
             let at = |t: f64| CloudData {
-                offset: drift_offset(drift, seed, SCALE, t),
+                offset: drift_offset(drift, [0.0; 2], seed, SCALE, t),
                 ..data(0.5)
             };
             let (a, b) = (at(t), at(t + step));
@@ -341,12 +358,48 @@ mod tests {
                 assert!(diff < 0.05, "t={t} {xz:?}: {diff}");
             }
         }
-        let before = drift_offset(drift, seed, SCALE, wrap - step * 0.5)[0];
-        let after = drift_offset(drift, seed, SCALE, wrap + step * 0.5)[0];
+        let before = drift_offset(drift, [0.0; 2], seed, SCALE, wrap - step * 0.5)[0];
+        let after = drift_offset(drift, [0.0; 2], seed, SCALE, wrap + step * 0.5)[0];
         assert!(
             before > after,
             "the wrap instant is inside the step: {before} {after}"
         );
+    }
+
+    #[test]
+    fn offset_is_drift_integrated() {
+        let (drift, seed) = ([40.0, -25.0], 3);
+        // The last time is past the wrap on both axes: the period is 102.4 km.
+        for t in [0.0_f32, 12.0, 8192.0] {
+            let walked = drift.map(|d| d * t);
+            let by_offset = drift_offset([0.0; 2], walked, seed, SCALE, 0.0);
+            let by_drift = drift_offset(drift, [0.0; 2], seed, SCALE, f64::from(t));
+            for axis in 0..2 {
+                let diff = (by_offset[axis] - by_drift[axis]).abs();
+                assert!(diff < 1e-3, "t={t} axis {axis}: {diff}");
+            }
+        }
+    }
+
+    #[test]
+    fn shadow_scales_the_share() {
+        let to_sun = [0.3, 0.8, 0.2];
+        let full = data(0.5);
+        for xz in grid() {
+            let p = [xz[0], 3.0, xz[1]];
+            let t = (full.altitude - p[1]) / to_sun[1];
+            let hit = [p[0] + to_sun[0] * t, p[2] + to_sun[2] * t];
+            let whole = cloud_sun_share(p, to_sun, &full);
+            assert_eq!(whole.to_bits(), (1.0 - cloud_density(hit, &full)).to_bits());
+            for shadow in [0.0, 0.25, 0.7] {
+                let share = cloud_sun_share(p, to_sun, &CloudData { shadow, ..full });
+                let want = 1.0 - shadow * (1.0 - whole);
+                assert!((share - want).abs() < 1e-6, "{xz:?} {shadow}: {share}");
+                if shadow == 0.0 {
+                    assert_eq!(share, 1.0, "{xz:?}");
+                }
+            }
+        }
     }
 
     #[test]
@@ -365,7 +418,7 @@ mod tests {
     #[test]
     fn same_input_same_bits() {
         let d = CloudData {
-            offset: drift_offset([3.0, 1.0], 9, SCALE, 1234.5),
+            offset: drift_offset([3.0, 1.0], [0.0; 2], 9, SCALE, 1234.5),
             ..data(0.5)
         };
         for xz in grid() {
@@ -379,8 +432,8 @@ mod tests {
     #[test]
     fn the_seed_moves_the_field() {
         assert_ne!(
-            drift_offset([0.0; 2], 0, SCALE, 0.0),
-            drift_offset([0.0; 2], 1, SCALE, 0.0)
+            drift_offset([0.0; 2], [0.0; 2], 0, SCALE, 0.0),
+            drift_offset([0.0; 2], [0.0; 2], 1, SCALE, 0.0)
         );
     }
 
@@ -432,7 +485,7 @@ mod tests {
             "let t = (altitude - origin.y) / dir.y;",
             "let hit = cloud_plane_xz(p, to_sun, look.y);",
             "if (!(to_sun.y > 0.0) || hit.w == 0.0) {",
-            "return 1.0 - cloud_density(hit.xy, shape, look);",
+            "return 1.0 - look.w * cloud_density(hit.xy, shape, look);",
             "var n = 0.5;",
             "if (keep > 0.0) {",
             "n = cloud_noise(p * f32(freq) + shift, CLOUD_PERIOD * freq);",
@@ -441,7 +494,7 @@ mod tests {
             "cloud_fbm_lod(p + vec2<f32>(37.0, 11.0), footprint),",
             "cloud_fbm_lod(p + vec2<f32>(5.0, 71.0), footprint),",
             "let n = clamp(cloud_fbm_lod(p + CLOUD_WARP * warp, footprint), 0.0, 1.0);",
-            "return 1.0 - cloud_density_lod(hit.xy, shape, look, footprint);",
+            "return 1.0 - look.w * cloud_density_lod(hit.xy, shape, look, footprint);",
         ] {
             assert!(wgsl.contains(statement), "clouds.wgsl lost `{statement}`");
         }

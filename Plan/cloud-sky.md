@@ -1,8 +1,9 @@
 # Plan: Procedural cloud sky
 
-> Status: **01–03 shipped** (an external game's request 0041): `Environment.clouds`, one stateless cloud density with its
+> Status: **01–03, 05 and 06 shipped** (an external game's request 0041): `Environment.clouds`, one stateless cloud density with its
 > CPU twin, the layer drawn by the sky pass, and the same density shading the sun on surfaces, gating the light shafts
-> and turning the ambient overcast; `ludion docs clouds`, the `cloud-sky` gallery scene and a provisional budget.
+> and turning the ambient overcast; `ludion docs clouds`, the `cloud-sky` gallery scene and a provisional budget;
+> `Clouds.offset` and `Clouds.shadow`, and an overcast horizon.
 
 ## Why
 
@@ -18,21 +19,25 @@ that has to agree with it.
    field is not serialized, so existing scenes keep their canonical bytes and `WorldHash`.
 2. **One function, two lanes.** `shaders/snippets/clouds.wgsl` holds `cloud_density(xz, shape, look)` and
    `cloud_plane_xz(origin, dir, altitude)`; `ludion-renderer`'s `clouds.rs` holds the CPU twin.
-   `shape = (offset.x, offset.y, 1/scale, cover)`, `look = (softness, altitude, 1 = on, 0)`, packed once by
+   `shape = (offset.x, offset.y, 1/scale, cover)`, `look = (softness, altitude, 1 = on, shadow)`, packed once by
    `CloudData::lanes`. Every consumer takes those two lanes and calls that function (the sky with the view ray from the
    camera, a ground term with the ray from the surface toward the sun), so they agree by construction (the sky's
    band-limit, decision 6, only removes detail below a pixel). The layer is on
    `RenderScene`, not `EnvironmentData`, which keys the IBL bake: a moving offset never reaches that key.
 3. **Periodic lattice, wrapped offset.** The value noise repeats every 256 cells on the base octave; every octave is an
    integer multiple (lacunarity 2, whole-cell shifts, no rotation), so the field repeats every `256 · scale` metres. The
-   CPU computes `offset = rem_euclid(drift · t + seed_cells · scale, 256 · scale)` in `f64`, so a wrap moves nothing and
+   CPU computes `offset = rem_euclid(drift · t + offset + seed_cells · scale, 256 · scale)` in `f64`, so a wrap moves nothing and
    the shader never sees raw time or a large number. The hash is integer PCG; 5 octaves, one domain warp.
 4. **Coverage remap, exact at the ends.** `w = max(softness, 0.02) / 2`, `c = mix(1 + w, -w, cover)`,
    `d = smoothstep(c - w, c + w, n)`: cover 0 is clear everywhere, cover 1 is overcast.
 5. **Drawing only.** Time is extract's game-clock `now` (a held clock holds the clouds; present interpolation does not
    blend it). Nothing is hashed into `WorldHash` and the sim reads nothing.
-6. **The sky draw.** Over the gradient and the disc, faded out from `dir.y = 0.15` down to `0.03` so the horizon seam
-   with the haze stays the bare gradient. Grazing hits would alias and shimmer as the clouds drift, so the sky draws
+6. **The sky draw.** Over the gradient and the disc, the masses faded out from `dir.y = 0.15` down to `0.03`. Under that
+   fade the gradient blends toward `color` by `cover` (not `shadow`: it is what the sky looks like), so an overcast sky
+   has no clear strip at the horizon. The weight is full down to the horizon, so at high cover the line steps to
+   `sky_ground` below it and to the haze's gradient colour on fogged ground. Geometry normally hides the ground side;
+   trigger to revisit: the haze reading the layer (decision 12), since fogged ground seen from ground level is the visible
+   case. Grazing hits would alias and shimmer as the clouds drift, so the sky draws
    `cloud_density_lod`: each octave fades to its mean as the pixel's footprint on the layer (`fwidth`) grows from half
    its cell to all of it, and a footprint of 0 is `cloud_density` bit for bit. The sky and the shafts (decision 9) take
    it; the ground keeps the full field (decision 14). The domain warp and a hard `softness` still leave a few faint
@@ -42,7 +47,7 @@ that has to agree with it.
 7. **Deferred: a sim-side sun-share query.** The CPU twin lives in `ludion-renderer`; a query the sim reads would move it
    to a GPU-free crate.
 8. **The sun term, at the unlifted point.** `cloud_sun_share(p, to_sun, shape, look)` (and its CPU twin) is
-   `1 - cloud_density` where the ray toward the sun meets the layer, exactly 1 above the layer or with the sun at or
+   `1 - shadow · cloud_density` where the ray toward the sun meets the layer, exactly 1 above the layer or with the sun at or
    below the horizon. Meshes, lit decals, terrain and the wrap term multiply the sun by it, behind a uniform gate, at the
    surface point (the camera eye for a viewmodel), never at the point the terrain's rise lifts: that lift belongs to the
    shadow-map lookup alone. A sun with no shadow map is shaded too; clouds take the colour, not the map. The wrap term
@@ -54,10 +59,10 @@ that has to agree with it.
    steps, as it reaches them, interpolating between the two around each step: at most `steps + 1` shares a ray.
    `cloud_sun_share_lod` band-limits each to that spacing, and a dropped octave costs nothing. The beams are blurred at
    half resolution, where finer detail does not show.
-10. **Overcast ambient.** Diffuse irradiance and the sky's specular IBL blend toward the cloud colour by `cover`: even
+10. **Overcast ambient.** Diffuse irradiance and the sky's specular IBL blend toward the cloud colour by `cover · shadow`: even
     and direction-free, in the shading, so the IBL cache key stays static. Probe captures carry no layer, so the sky
     fraction a `ReflectionProbe` relights takes the same blend (`overcast_sky`) and no seam shows at its edge. Every
-    blend sits behind `cover > 0`, which keeps its arithmetic out of a frame without clouds.
+    blend sits behind a positive weight, which keeps its arithmetic out of a frame without clouds.
 11. **Cost.** One full density is 15 value noises. On the pinned Windows GPU at 1080p, `cloud-sky.yaml` against itself
     without the layer: ground +0.12 ms, sky +0.18 ms, shafts +0.64 ms, GPU frame +0.94 ms
     (`budgets/pinned-rtx3090-cloud-sky.toml`); the M4 likely 3–4 times that. It is per pixel, so crowd size does not
@@ -83,12 +88,17 @@ that has to agree with it.
 15. **Soft edges.** The ground's partial shadow is pinned against the CPU twin. The sky's lit colour (the second tap and
     the Henyey-Greenstein lobe) has no twin: its density twin is pinned where it reads 0 or 1, and shares the remap the
     ground check pins.
+16. **`offset` and `shadow`.** `offset` is metres added to the drift before the wrap. Varying wind needs it: changing
+    `drift` at runtime teleports the field by `Δdrift · t`, so a game sets `drift: [0, 0]` and integrates `offset`, and the
+    renderer stays stateless. `shadow` scales the share and the overcast weight, both on existing lanes: `0` lights the
+    scene as with no layer while the sky still draws it.
 
 ## Waves
 
 - **01** — the component, the density and its twin, the sky draw.
 - **02** — sun attenuation on surfaces, light shafts, ambient/IBL following cover.
 - **03** — docs topic and component row, gallery scene, golden, `--frames` strip, budget.
+- **06** — `Clouds.offset`, `Clouds.shadow`, the overcast horizon band.
 
 ## Status
 
@@ -103,3 +113,5 @@ that has to agree with it.
 - **05 shipped.** Review fixes: the shafts resolve the cloud gaps (decision 9; the kept share's block error against a
   fine integral fell from 0.183 to 0.046), a reflection probe's sky fraction follows the overcast (decision 10), the wrap
   term shares `shade`'s lookup, and GPU tests pin the ground's shimmer and soft edges (decisions 14 and 15).
+- **06 shipped.** `needs_gpu_zero_shadow_leaves_the_lighting_alone` and `needs_gpu_clouds_gate_the_shafts` (both
+  projections) pin that `shadow: 0` lights as no layer, `needs_gpu_overcast_reaches_the_horizon` the horizon band.

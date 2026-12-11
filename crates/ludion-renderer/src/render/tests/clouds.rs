@@ -15,12 +15,13 @@ fn size() -> FrameSize {
 /// Red clouds, so they cannot be mistaken for the blue sky.
 fn clouds(cover: f32, seconds: f64) -> CloudData {
     CloudData {
-        offset: drift_offset([20.0, 5.0], 1, SCALE, seconds),
+        offset: drift_offset([20.0, 5.0], [0.0; 2], 1, SCALE, seconds),
         inv_scale: 1.0 / SCALE,
         cover,
         softness: 0.05,
         altitude: 1000.0,
         color: [0.8, 0.0, 0.0],
+        shadow: 1.0,
     }
 }
 
@@ -203,7 +204,7 @@ fn needs_gpu_clouds_follow_the_clock() {
 /// [`clouds`] with masses small enough that a few tens of metres of ground hold clear and cloud.
 fn small_clouds(cover: f32) -> CloudData {
     CloudData {
-        offset: drift_offset([0.0; 2], 1, 15.0, 0.0),
+        offset: drift_offset([0.0; 2], [0.0; 2], 1, 15.0, 0.0),
         inv_scale: 1.0 / 15.0,
         altitude: 100.0,
         ..clouds(cover, 0.0)
@@ -261,6 +262,91 @@ fn needs_gpu_zero_cover_leaves_a_lit_scene_alone() {
         renderer.render(&scene, size()).expect("frame")
     };
     assert_eq!(frame(None).rgba, frame(Some(clouds(0.0, 3.0))).rgba);
+}
+
+/// The lit scene seen from above, so no sky pixel is in frame: with `shadow` 0 every term the layer
+/// reaches is as with no layer.
+#[test]
+fn needs_gpu_zero_shadow_leaves_the_lighting_alone() {
+    let Some(renderer) = skip_or_renderer("zero_shadow_leaves_the_lighting_alone") else {
+        return;
+    };
+    let frame = |clouds| {
+        let mut scene = sky(clouds);
+        let position = Vec3::new(0.0, 14.0, 14.0);
+        scene.camera = crate::scene::RenderCamera {
+            view: Mat4::look_at_rh(position, Vec3::ZERO, Vec3::Y),
+            position,
+            ..origin_camera(PX, PX)
+        };
+        for (x, y) in [(0, 0), (PX - 1, 0)] {
+            assert!(ray_at(&scene, x, y).y < 0.0, "the sky is out of frame");
+        }
+        scene.sun = Some(test_sun(Vec3::new(0.2, -0.6, 0.8), Vec3::ONE, 0.002));
+        scene.meshes = vec![
+            ground(400.0),
+            cube(Vec3::new(0.0, 1.0, 0.0), Vec3::splat(2.0), [0.5; 4]),
+        ]
+        .into();
+        scene.post = Some(PostData {
+            shafts: 8.0,
+            fog_density: 0.05,
+            ..exact_post()
+        });
+        renderer.render(&scene, size()).expect("frame").rgba
+    };
+    let bare = frame(None);
+    let data = clouds(0.8, 3.0);
+    assert_eq!(
+        frame(Some(CloudData {
+            shadow: 0.0,
+            ..data
+        })),
+        bare
+    );
+    assert_ne!(frame(Some(data)), bare, "the layer reaches this frame");
+}
+
+/// With full cover the band under the horizon fade is the cloud colour, with half cover half way to
+/// it, and below the horizon nothing changes.
+#[test]
+fn needs_gpu_overcast_reaches_the_horizon() {
+    let Some(renderer) = skip_or_renderer("overcast_reaches_the_horizon") else {
+        return;
+    };
+    let level = |clouds| {
+        let mut scene = sky(clouds);
+        scene.camera.view = Mat4::look_at_rh(Vec3::ZERO, Vec3::NEG_Z, Vec3::Y);
+        scene
+    };
+    let render = |clouds| renderer.render(&level(clouds), size()).expect("frame");
+    let bare = render(None);
+    let full = render(Some(clouds(1.0, 3.0)));
+    let half = render(Some(clouds(0.5, 3.0)));
+    let scene = level(None);
+    let (mut band, mut ground) = (0, 0);
+    for y in 0..PX {
+        for x in 0..PX {
+            let dir = ray_at(&scene, x, y);
+            let was = pixel(&bare, x, y);
+            let (is, mid) = (pixel(&full, x, y), pixel(&half, x, y));
+            if dir.y < 0.0 {
+                ground += 1;
+                assert_eq!(is, was, "({x}, {y}) is below the horizon");
+                assert_eq!(mid, was, "({x}, {y}) is below the horizon");
+            } else if dir.y < 0.03 {
+                band += 1;
+                assert!(was[2] > 150, "({x}, {y}) is bare sky: {was:?}");
+                assert!(is[0] > 200 && is[2] < 8, "({x}, {y}) is overcast: {is:?}");
+                let (red, blue) = (linear_from_srgb8(mid[0]), linear_from_srgb8(mid[2]));
+                assert!(
+                    (red - 0.4).abs() < 0.03 && (blue - 0.3).abs() < 0.03,
+                    "({x}, {y}) is half way: {mid:?}"
+                );
+            }
+        }
+    }
+    assert!(band > 100 && ground > 1000, "band {band}, ground {ground}");
 }
 
 /// The ground agrees with the CPU twin: lit as without clouds where the share is 1, as with no sun
@@ -451,20 +537,20 @@ fn needs_gpu_full_cover_takes_the_sun_off_wrap_and_terrain() {
 }
 
 /// Both shaft marches (the orthographic camera takes the layered one): full cover leaves nothing to
-/// scatter, zero cover everything.
+/// scatter, zero cover or zero shadow everything.
 #[test]
 fn needs_gpu_clouds_gate_the_shafts() {
     let Some(renderer) = skip_or_renderer("clouds_gate_the_shafts") else {
         return;
     };
     for ortho in [false, true] {
-        let frame = |cover: Option<f32>, intensity: f32| {
+        let frame = |clouds: Option<CloudData>, intensity: f32| {
             let mut scene = shafts_scene(PX, PX);
             if ortho {
                 scene.camera.projection = Mat4::orthographic_rh(-5.0, 5.0, -5.0, 5.0, 0.1, 1000.0);
             }
             scene.post = Some(shafts_post(intensity));
-            scene.clouds = cover.map(small_clouds);
+            scene.clouds = clouds;
             renderer.render(&scene, size()).expect("frame").rgba
         };
         assert_ne!(
@@ -472,10 +558,23 @@ fn needs_gpu_clouds_gate_the_shafts() {
             frame(None, 0.0),
             "ortho {ortho}: the shafts show"
         );
-        assert_eq!(frame(Some(0.0), 8.0), frame(None, 8.0), "ortho {ortho}");
         assert_eq!(
-            frame(Some(1.0), 8.0),
-            frame(Some(1.0), 0.0),
+            frame(Some(small_clouds(0.0)), 8.0),
+            frame(None, 8.0),
+            "ortho {ortho}"
+        );
+        let unshading = CloudData {
+            shadow: 0.0,
+            ..small_clouds(1.0)
+        };
+        assert_eq!(
+            frame(Some(unshading), 8.0),
+            frame(None, 8.0),
+            "ortho {ortho}"
+        );
+        assert_eq!(
+            frame(Some(small_clouds(1.0)), 8.0),
+            frame(Some(small_clouds(1.0)), 0.0),
             "ortho {ortho}"
         );
     }

@@ -7,7 +7,7 @@
 // A snippet cannot read a per-shader uniform struct, so the layer arrives as two lanes, packed once on
 // the CPU (`CloudData::lanes`):
 //   shape = (drift offset x, drift offset z, 1 / scale, cover)
-//   look  = (softness, altitude, 1 = on, 0)
+//   look  = (softness, altitude, 1 = on, shadow)
 //
 // The lattice repeats every CLOUD_PERIOD cells on the base octave: every octave frequency is an
 // integer multiple of it and every offset is a whole number of cells, with no rotation. The CPU wraps
@@ -128,13 +128,14 @@ fn cloud_plane_xz(origin: vec3<f32>, dir: vec3<f32>, altitude: f32) -> vec4<f32>
 }
 
 // The share of the sun that reaches `p` through the layer, `to_sun` pointing at the sun. Exactly 1
-// when the ray misses the plane: `p` is above the layer, or the sun is at or below the horizon.
+// when the ray misses the plane (`p` is above the layer, or the sun is at or below the horizon) or
+// the layer's `shadow` is 0.
 fn cloud_sun_share(p: vec3<f32>, to_sun: vec3<f32>, shape: vec4<f32>, look: vec4<f32>) -> f32 {
     let hit = cloud_plane_xz(p, to_sun, look.y);
     if (!(to_sun.y > 0.0) || hit.w == 0.0) {
         return 1.0;
     }
-    return 1.0 - cloud_density(hit.xy, shape, look);
+    return 1.0 - look.w * cloud_density(hit.xy, shape, look);
 }
 
 // `cloud_sun_share` band-limited to samples `footprint` base-octave cells apart, for a march that
@@ -150,5 +151,5 @@ fn cloud_sun_share_lod(
     if (!(to_sun.y > 0.0) || hit.w == 0.0) {
         return 1.0;
     }
-    return 1.0 - cloud_density_lod(hit.xy, shape, look, footprint);
+    return 1.0 - look.w * cloud_density_lod(hit.xy, shape, look, footprint);
 }

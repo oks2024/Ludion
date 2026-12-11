@@ -757,6 +757,7 @@ mod tests {
                     softness: 0.05,
                     altitude: 1000.0,
                     color: [0.8, 0.0, 0.0],
+                    shadow: 1.0,
                 }),
             );
             println!("sky-only probe under cover {cover}: {worst}");

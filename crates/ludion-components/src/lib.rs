@@ -1472,7 +1472,7 @@ pub struct Environment {
 /// A procedural cloud layer on an [`Environment`]: a horizontal plane at `altitude` whose density is a
 /// pure function of world `x`/`z`, the drift on the game clock and `seed`. The sky draws it, lit toward
 /// the scene's sun, and it dims that sun on meshes, terrain and light shafts and tints ambient and sky
-/// reflections; sprites, particles and rain ignore it. A camera at or above `altitude` sees no clouds.
+/// reflections, all by `shadow`; sprites, particles and rain ignore it. A camera at or above `altitude` sees no clouds.
 /// Drawing only: it changes neither the simulation nor its `WorldHash`.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq)]
 pub struct Clouds {
@@ -1492,9 +1492,18 @@ pub struct Clouds {
     /// Wind in metres per second along world `x` and `z`, on the game clock (default `[3.0, 1.0]`).
     #[serde(default = "clouds_drift_default")]
     pub drift: [f32; 2],
+    /// Metres along world `x` and `z` added to the drift (default `[0.0, 0.0]`); a game integrates it
+    /// for wind that changes.
+    #[serde(default)]
+    pub offset: [f32; 2],
     /// The shaded side's linear HDR radiance (default `[0.45, 0.46, 0.48]`); the sun adds to it.
     #[serde(default = "clouds_color_default")]
     pub color: [f32; 3],
+    /// How much the layer shades the sun, light shafts and ambient, `[0, 1]` (default `1.0`): `0`
+    /// leaves lighting as without clouds, the sky still draws them.
+    #[serde(default = "one")]
+    #[schemars(range(min = 0.0, max = 1.0))]
+    pub shadow: f32,
     /// World `y` of the layer in metres, validated `> 0` (default `1000.0`).
     #[serde(default = "clouds_altitude_default")]
     #[schemars(extend("exclusiveMinimum" = 0.0))]
@@ -1535,7 +1544,9 @@ impl Default for Clouds {
             scale: clouds_scale_default(),
             softness: clouds_softness_default(),
             drift: clouds_drift_default(),
+            offset: [0.0; 2],
             color: clouds_color_default(),
+            shadow: one(),
             altitude: clouds_altitude_default(),
             seed: 0,
         }
@@ -10841,7 +10852,7 @@ mod tests {
     #[test]
     fn out_of_range_clouds_scalars_are_schema_errors() {
         let registry = builtin_registry();
-        for field in ["cover: 1.5", "scale: 0.0"] {
+        for field in ["cover: 1.5", "scale: 0.0", "shadow: 1.5"] {
             let bad = format!(
                 "format: 1\nentities:\n  - components:\n      Environment:\n        clouds:\n          {field}\n"
             );
