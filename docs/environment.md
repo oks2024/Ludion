@@ -184,8 +184,9 @@ table above.
 - **No occlusion policy.** `Fade` is plumbing; deciding which entities fade, when, and with what
   hysteresis is the game's job — the engine only guarantees the dither is deterministic once you write
   the numbers.
-- **Sprites, billboards, and world-space text stay flat-ambient**, untouched by IBL — mixing stylized
-  flats with lit, reflective meshes is intended, not a gap.
+- **Sprites, billboards, and world-space text stay flat-ambient**, untouched by IBL. That is what
+  exists today, not a style rule: a game that needs lit sprites to take the sky's light is the reason
+  to add it.
 
 ## Next
 
