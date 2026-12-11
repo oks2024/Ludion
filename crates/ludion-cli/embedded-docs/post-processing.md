@@ -244,7 +244,7 @@ with `paint_size`.
   the filtered picture; between, it mixes with the unfiltered one.
 - **`paint_size`** — the filter radius as a fraction of the frame's height, `[0, 0.008]` (default
   `0.003`: about 3 px, a 6 px stroke at 1080p). Larger gives broader, flatter patches and swallows
-  thinner detail. The radius is never under one pixel, so `0.0` is the finest stroke.
+  thinner detail. The radius is never under one pixel at the filter's extent; `0.0` is the finest.
 - **`paint_near`** — metres from the camera over which the stroke fades in, `>= 0` (default `0.0`:
   even at every distance). What is close stays readable while the distance turns painterly.
 

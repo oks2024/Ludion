@@ -13763,8 +13763,8 @@ does not match anything the profiled engine could ever measure. Each table has i
   - `[systems]` and `[systems_max]`: the names the profiled engine registered its systems under.
   - `[passes]`: the frame graph's fixed pass names — `shadow`, `prepass`, `ssao`, `ssao_blur`,
     `scene`, `shafts`, `shafts_blur`, `dof_coc`, `dof`, `bloom_threshold`,
-    `bloom_down_1`..`bloom_down_5`, `bloom_up_0`..`bloom_up_4`, `composite`, `paint_tensor`,
-    `paint_filter`, `resolve`, `overlay`.
+    `bloom_down_1`..`bloom_down_5`, `bloom_up_0`..`bloom_up_4`, `composite`, `paint_down`,
+    `paint_tensor`, `paint_filter`, `paint_blend`, `resolve`, `overlay`.
   - `[post_groups]`: the post-process effect groups — `bloom`, `ssao`, `shafts`, `dof`, `paint`, `lens`.
   - `[views]`: the `RenderView` names the profiled scene renders (the report's `view:<name>` rows).
 

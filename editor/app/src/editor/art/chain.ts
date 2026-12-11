@@ -3,7 +3,7 @@
 // WHY THIS EXISTS. `Inspector.tsx` already edits `PostProcess` generically — schema in, widgets out.
 // What it structurally cannot show is the thing every look verdict in the post-process arc turned on:
 // a field's value does not tell you whether the effect is contributing. `PostChain::for_scene`
-// (crates/ludion-renderer/src/graph.rs) derives four of the effects out of the frame graph entirely
+// (crates/ludion-renderer/src/graph.rs) derives five of the effects out of the frame graph entirely
 // when their gate is neutral, and `shafts` needs two more things on top of its own field: a
 // `DirectionalLight` for the march to read, and a medium (`fog_density`) for it to scatter in. A scene
 // authoring `shafts: 0.02` with either missing renders nothing and reports no error, because "absence
@@ -408,7 +408,7 @@ export interface GraphDisagreement {
 /**
  * Cross-checks the derived states against the pass names `render.dump_graph` returns.
  *
- * Only the four pass-gating effects can disagree — every other effect is a branch inside a pass that
+ * Only the pass-gating effects can disagree —every other effect is a branch inside a pass that
  * is always built, so the graph has nothing to say about it. An empty result is agreement; anything
  * else the panel shows, because a model that quietly diverges from the engine is worse than no model.
  */

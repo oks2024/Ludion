@@ -2698,7 +2698,7 @@ pub struct PostProcess {
     /// about 3 px, a 6 px stroke at 1080p).
     ///
     /// Screen-relative so that supersampling does not change the look. The filter radius is never
-    /// under one pixel, so `0.0` means the finest stroke.
+    /// under one pixel at the filter's extent, so `0.0` means the finest stroke.
     #[serde(
         default = "paint_size_default",
         skip_serializing_if = "is_paint_size_default"

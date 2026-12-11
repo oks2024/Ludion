@@ -10323,7 +10323,7 @@
         ]
       },
       "paint_size": {
-        "description": "Painterly filter radius as a fraction of the frame height, in `[0, 0.008]` (default `0.003`,\nabout 3 px, a 6 px stroke at 1080p).\n\nScreen-relative so that supersampling does not change the look. The filter radius is never\nunder one pixel, so `0.0` means the finest stroke.",
+        "description": "Painterly filter radius as a fraction of the frame height, in `[0, 0.008]` (default `0.003`,\nabout 3 px, a 6 px stroke at 1080p).\n\nScreen-relative so that supersampling does not change the look. The filter radius is never\nunder one pixel at the filter's extent, so `0.0` means the finest stroke.",
         "type": "number",
         "format": "float",
         "minimum": 0.0,
