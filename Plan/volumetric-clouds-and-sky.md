@@ -1,7 +1,7 @@
 # Plan: Volumetric clouds and a physical sky (evaluation)
 
-> Status: **all three spikes are in and measured; the owner's verdicts are owed.** Nothing here is a shipped feature:
-> each spike is drawn only under a dev-only environment variable, with no schema change.
+> Status: **evaluation complete; awaiting the owner's two verdicts** ([Verdicts](#verdicts)). Nothing here is a shipped
+> feature: each spike is drawn only under a dev-only environment variable, with no schema change.
 
 ## Why
 
@@ -21,6 +21,112 @@ shipping code, each candidate is built as a throwaway spike, measured, and judge
 - The atmosphere is opt-in on `Environment` and driven by the `DirectionalLight`; the gradient stays the default.
 - Two verdicts by the owner. The flat layer stays the default, and at most two cloud modes survive.
 - The write-up weighs the stateless cost against what temporal reprojection would buy.
+
+## Verdicts
+
+Two independent questions: either answer works with either answer to the other. Costs are GPU time on the RTX 3090 at
+1920x1080 over what the engine draws today (the gradient sky and the flat layer, 1.685 ms a frame on
+`examples/gallery/cloud-sky.yaml`). The M4 figures are estimates; no reduced tier is built. The images are single
+frames. The sheet rows labelled "away" look away from the sun with fog and shafts off; the others are the gallery
+camera. Full numbers are in [Comparison: cost and look](#comparison-cost-and-look).
+
+### Q1, clouds
+
+Should the engine ship a ray-marched cloud mode beside the flat layer, and which one?
+
+| Option | RTX 3090 | M4, reduced tier (estimate) | Look | Known defects | Shipping |
+|---|---|---|---|---|---|
+| flat only | 0 | 0 | Crisp streaked sheet, thin at every angle; an overcast is one even grey. | No thickness. | Delete both marches. |
+| flat + slab | +0.77 ms | about 0.5 ms | Soft domed masses; away from the sun, puffs with lit rims. | Base 110 m (on the gallery) below the shadows' plane; reads more covered than flat at low angles; a faint halo arc near the sun at 21°; 51 MiB. | A mode, a tier, a half-resolution pass. |
+| flat + volume | +1.94 ms | about 0.7 to 1.0 ms | Rounded cumulus with shaded bases, more separate forms and finer edges than the slab; a darker overcast. | Faint vertical streaks; erosion gone below about 11° of elevation; the sun disc shows through thin spots; the reduced tier's 4 light steps have a visible bias; 51 MiB. | The same as the slab. |
+
+Sheet: [`artifacts/volumetric-clouds-and-sky-q1-clouds.png`](artifacts/volumetric-clouds-and-sky-q1-clouds.png), columns
+flat, slab, volume. Rows 1 and 2: sun at 21°, gradient then atmosphere. Rows 3 and 4: sun at 6°, the same pair. Rows 5
+and 6: away from the sun at `cover` 0.3. Rows 7 and 8: away at `cover` 0.9.
+
+- Toward the sun, under the gallery's fog and shafts (rows 1 to 4), the three differ least. The separation is in rows 5
+  to 8.
+- Under the atmosphere the two marches redden with a low sun and the flat layer does not (row 4). Their overcast there is
+  a warm brown-grey (row 8).
+- Neither march handles geometry reaching into the clouds, a camera at or above the cloud base, or aerial perspective on
+  the clouds.
+
+**What shipping takes**
+
+*Flat only:* delete the slab and volume shaders, `cloud_slab.rs`, the `LUDION_SPIKE_CLOUDS*` switches and the cloud
+march's ambient table. No schema, golden or budget change.
+
+*Slab or volume*, the same list for either:
+
+- **Schema:** a mode on `Clouds` (`mode: flat | slab`, or `flat | volume`), default `flat` and not serialized at the
+  default, so existing scenes keep their bytes and `WorldHash` (`Plan/cloud-sky.md` decision 1). Thickness stays derived
+  from `scale`. Schema snapshot re-bless.
+- **A tier:** how much a box spends is a host setting, never scene content. The precedent is the shadow axes of
+  `--quality` (`shadow_map_size`, `sun_cascades`, `pcf`; `ludion docs quality`): cloud axes for march resolution and
+  step counts, where `full` is the 3090 tier, a lower preset or an override file is the M4 tier, and `low` is the flat
+  layer. The preset does not follow the platform, so the M4's 60 fps holds at the preset its budget names.
+- **The reduced tier itself:** a half-resolution march pass in the frame graph and a depth-free upsample.
+- **iOS:** the flat layer.
+- **Bakes** only when a scene asks for the mode, so a flat scene pays neither the 51 MiB nor the load time (not
+  measured).
+- **Proof:** a gallery golden and a budget on the RTX 3090, and their twins on the M4. `ludion docs clouds` and
+  `quality`. The environment switches and the losing march deleted.
+
+**The flat field stays under either march**: the ground shadow, shafts, billboards and overcast ambient keep reading it.
+What shows:
+
+- *Slab:* a cloud does not sit where its shadow says, because the slab is centred on `altitude`. Standing its base on
+  `altitude`, as the volume does, would fix that; it is one offset, and its look has not been rendered. Do it as part of
+  shipping.
+- *Volume:* the base already is the shadows' plane. The faint outer ring of a shadow has no cloud above it, and 4.6 % of
+  the ground is more than half shadowed under a cloud less than half opaque. No fix is proposed: judge it in motion.
+- *Both:* `Clouds.color` still tints the overcast ambient, but does not shade the marched clouds, so an author tunes the
+  ambient and the sky separately, and a dark marched overcast can sit over ground lit by a pale `color`.
+
+**Recommendation (Planner, not a verdict):** flat + slab, with its base moved to `altitude`. Either march turns the
+streaked sheet into clouds with form (rows 5 to 8), and the slab gets there for 0.77 ms against the volume's 1.94. It
+also holds up better at the low step counts a reduced tier lives on (haze-free SSIM at 32 steps: 0.9815 against 0.9423,
+each against its own reference). Choose the volume if its separate cumulus and darker overcast are the look you want:
+its estimated reduced tier is only 0.2 to 0.5 ms dearer.
+
+**Owner verdict:** pending.
+
+### Q2, sky
+
+Should the physical atmosphere ship as an opt-in `Environment` mode beside the authored gradient?
+
+| Option | RTX 3090 | M4 (estimate) | Look | Known defects | Shipping |
+|---|---|---|---|---|---|
+| gradient only | 0 | 0 | Three authored colours; the same sky at every sun height. | An author hand-tunes each time of day. | Delete the atmosphere spike. |
+| add the atmosphere | +0.20 ms, growing with the sky's share of the screen | about 1.0 to 1.4 ms with the per-pixel march (the 5 to 7 times factor); the sky-view LUT tier is not estimated | Deeper blue overhead; the horizon and the sun's disc warm and redden as the sun sets. | Ground, ambient, haze and flat clouds stay at their authored colours at low sun; a thin brown band at the ground edge; `sky_ground` unused. | A mode, a sky-view LUT, and the sun, ambient and haze following. |
+
+Sheet: [`artifacts/volumetric-clouds-and-sky-q2-sky.png`](artifacts/volumetric-clouds-and-sky-q2-sky.png), columns
+gradient, atmosphere, with the flat cloud layer. Rows 1 to 3: sun at 21°, 6° and 1° (the reddening, and what fails to
+redden with it). Row 4: 21° without clouds. Row 5: away from the sun at 21°, `cover` 0.54.
+
+**What shipping takes**
+
+*Gradient only:* delete the atmosphere shaders, `atmosphere.rs` and `LUDION_SPIKE_ATMOSPHERE`. A marched cloud mode
+then loses its atmosphere path and lights from the gradient.
+
+*The atmosphere:*
+
+- **Schema:** a sky mode on `Environment` (`sky: gradient | atmosphere`), default `gradient` and not serialized at the
+  default, driven by the `DirectionalLight`. A scene without one keeps the gradient. Schema snapshot re-bless.
+- **The rest of the frame follows the sun:** the minimum set of
+  [Feeding IBL and aerial perspective from the atmosphere](#feeding-ibl-and-aerial-perspective-from-the-atmosphere).
+  Without it, row 2's orange horizon sits over noon-coloured ground. This is most of the work.
+- **A tier**, chosen as the cloud tier is (`--quality`, with the shadow axes as the precedent): the per-pixel march at
+  `full`; a 192×108 sky-view LUT at 16 steps and a smaller multi-scatter LUT below.
+- **iOS:** the gradient. The scene still authors the three gradient colours, as that fallback.
+- **Proof:** a gallery golden at a low sun and a budget on both pinned boxes; existing goldens do not move.
+  `ludion docs environment` (which states there is no physical mode), `lighting`, `clouds` and `quality`.
+
+**Recommendation (Planner, not a verdict):** add it as an opt-in mode, and only together with the minimum low-sun set.
+The sky alone costs 0.20 ms and is the one candidate that answers the sun's height by itself. Shipped without the rest it
+makes sunsets look broken rather than better, so if that work is not wanted now, keep the gradient and delete the spike.
+
+**Owner verdict:** pending.
 
 ## Candidate: physical atmosphere
 
@@ -93,9 +199,10 @@ to the rest of the renderer.
 ### Known gaps
 
 - The IBL, the haze and aerial perspective still read the gradient, so the ground's lighting and the horizon haze do not
-  match the new sky. The paper analysis of that is owed to the write-up.
+  match the new sky ([analysis](#feeding-ibl-and-aerial-perspective-from-the-atmosphere)).
 - The cloud layer's `color` is authored against the gradient and does not follow the sun's height.
-- Below the horizon the planet is the model's own Lambert ground; `sky_ground` is not used.
+- Below the horizon the planet is the model's own Lambert ground; `sky_ground` is not used. A faint band shows at the
+  ground edge.
 
 ## Candidate: slab march
 
@@ -186,8 +293,8 @@ over luma in an 11×11 window):
 | 256 steps, none (reference) | 0 | 1 | 0 | 1 | 0 | 3.133 |
 
 The scene's fog and shafts veil the sky; "no haze" is the same scene with both off. The jitter barely changes the error
-and costs 0.16 ms (neighbouring pixels stop sharing texels): it trades stripes for dither. What temporal reprojection
-would buy here is the step from 64 to 32 steps or fewer without the weave, so at most about 0.4 to 0.6 ms on the 3090.
+and costs 0.16 ms (neighbouring pixels stop sharing texels): it trades stripes for dither. What temporal state would
+buy is in [The stateless cost](#the-stateless-cost).
 
 ### A reduced tier for the M4 (estimate, not built)
 
@@ -205,6 +312,7 @@ tier would be about 4 to 5 ms there.
   thickness lower, so seen from the ground a cloud does not sit exactly where its shadow's caster would, and a shadow's
   darkness is not the slab's optical depth.
 - At low elevations a ray crosses several masses, so the sky reads more covered than the flat layer's.
+- A faint halo arc shows near the sun at 21°.
 
 ### Left for the volumetric spike
 
@@ -329,15 +437,7 @@ the rims of holes: the footprint follows the step length, so a coarser march fad
 (at 32 steps one is about three times as long). The jitter changes the error by nothing measurable at 128 steps and costs
 0.35 ms.
 
-### The stateless cost
-
-The stateless volume is close to its reference (SSIM 0.9985 in the scene) at 128 primary and 8 light steps, for 1.9 ms
-over the flat layer on the 3090; bringing the worst 0.1 % of the haze-free pixels from 22 levels to 7 takes 192 steps
-and another 1.0 ms. A 1/16 temporal
-reprojection would march a sixteenth of the pixels each frame: about 0.12 ms of march, plus a reprojection pass estimated
-at 0.1 to 0.2 ms, so 0.2 to 0.3 ms in all. It would buy about 1.6 to 1.7 ms on the 3090, and at the 5 to 7 times factor
-below about 8 to 11 ms on the M4, where it is the difference between a full-tier volume (about 10 to 14 ms) and none. The
-price is history in the renderer: ghosting, disocclusion handling, and a test mode that still has to march every pixel.
+What temporal state would buy is in [The stateless cost](#the-stateless-cost).
 
 ### A reduced tier for the M4 (estimate, not built)
 
@@ -374,8 +474,7 @@ unchanged: `transparents` 0.194 against the flat layer's 0.072 (gradient), 0.251
 
 ## Comparison: cost and look
 
-Draft, for the verdict. RTX 3090 full tier at 1920x1080; the M4 column is an estimate of a reduced tier that is not
-built.
+RTX 3090 full tier at 1920x1080; the M4 column is an estimate of a reduced tier that is not built.
 
 | Layer | frame ms, gradient / atmosphere | over flat | M4 reduced tier, over flat | extra memory | SSIM at default steps, scene / no haze | Look |
 |---|---|---|---|---|---|---|
@@ -384,10 +483,59 @@ built.
 | volume, uniform | 3.622 / 3.849 | +1.94 / +1.95 | about 0.7 to 1.0 ms | 51 MiB | 0.9985 / 0.9945 (against 512) | Deep cumulus with shaded bases; type follows the field. |
 | volume, skip | 3.786 / 4.008 | +2.10 / +2.11 | no better than uniform | 51 MiB | 0.9985 / 0.9945 (against 512) | As uniform. |
 
-Images (scratch, not committed): `.build/spikes/volume/sheet-<sun>-<sky>.png` (flat, slab and volume side by side; suns
-at 60, 21, 6 and 1 degrees), `sheet-away-by-cover.png` (looking away from the sun at `cover` 0.3, 0.54 and 0.9) and
-`strip-<sky>-volume-<ticks>.png`.
+Images: [`artifacts/volumetric-clouds-and-sky-q1-clouds.png`](artifacts/volumetric-clouds-and-sky-q1-clouds.png) and
+[`artifacts/volumetric-clouds-and-sky-q2-sky.png`](artifacts/volumetric-clouds-and-sky-q2-sky.png), laid out under
+[Verdicts](#verdicts).
 
-## Verdicts
+## Feeding IBL and aerial perspective from the atmosphere
 
-None yet.
+Paper analysis; none of it is built. Under the atmosphere spike only the sky answers the sun's height. The ground, the
+image-based lighting, the haze and the flat clouds keep their authored colours at a low sun, so they do not redden.
+Costs below are estimates of order of magnitude, not measurements. File paths are in `ludion-renderer` unless named.
+
+| Consumer | Reads today | Would read | Cost (estimate) | What breaks |
+|---|---|---|---|---|
+| Direct sun: surfaces, billboards, shafts, the clouds' sun scatter, GI bounce | The `DirectionalLight`'s authored `color · intensity` | The same, times the atmosphere's transmittance toward the sun | One 40-step integral on the CPU per frame: microseconds | The authored colour becomes the sun above the air. A hand-warmed sunset reddens twice, and noon dims and warms (about 0.87 in green and 0.76 in blue at the zenith, from the coefficients above). |
+| IBL cubes (`ibl.rs`, `shaders/ibl.wgsl`) | `sky_gradient` over the three sky colours, cached by those colours | A small sky cube drawn from the atmosphere, through the existing `prefilter_cube` path; irradiance needs a cube-source variant of its pass | A bake per change of the sun, so every frame under a moving one: 0.1 to 1 ms on the 3090 | The three sky colours stop lighting the scene; `ibl_intensity` may need retuning. |
+| Haze (`shaders/composite.wgsl`) | `L_ambient = mix(fog_color, sky_gradient(view_dir), fog_sky)` | A sky-view LUT along `view_dir`, the one the reduced sky tier draws | The 192×108 LUT: under 0.05 ms | `fog_color` stays authored, so only the `fog_sky` share reddens. A downward ray must not pick up the planet's ground. |
+| Flat clouds (`shaders/sky.wgsl`, `shaders/snippets/clouds.wgsl`, `clouds.rs`) | Authored `color` plus the sun's scatter; the overcast ambient blends toward `color` | `color` times the ambient LUT at this sun height over its value at a high sun; the scatter follows the direct sun | A texture read | `color` becomes the colour under a high sun. |
+| Reflection probes (`probe_store.rs`, `probe_shade.rs`) | Captures hold geometry only; the relight scales them by the live irradiance cube; the entry key hashes the environment and the sun | Nothing new: they follow the IBL cubes and the sun | A moving sun re-captures, as an authored change does today | Exported probe entries match the sun they were baked under. |
+| The sim's `light_exposure` query (`light_model.rs`; `light_exposure.rs` in `ludion-engine`) | The authored sun and the CPU twin of `sky_gradient` | The same transmittance and a CPU twin of the sky's irradiance | CPU only; the irradiance twin is the larger piece of work | Query answers change in an atmosphere scene. The twins must be bit-exact (`ludion_core::math`). |
+
+- **The sky draw and its disc keep the untransmitted sun.** The atmosphere march applies transmittance itself, so feeding
+  it the attenuated sun would count the air twice.
+- **Statelessness holds.** The transmittance, multi-scatter and ambient tables come from constants; the sky-view LUT, the
+  cubes and the sun factor are functions of this frame's sun. A bake may be cached by the sun it was made for, but an
+  older sun's bake is never reused, or a frame would depend on its history. Quantizing the sun's direction before it
+  reaches the bake is allowed.
+- **Goldens:** only atmosphere scenes move, and the mode is opt-in.
+- **Aerial perspective** on geometry would be Hillaire's froxel volume (about 32³, rebuilt each frame, one read per
+  fogged pixel; about 0.05 ms on the 3090). Real air removes only a few percent over the few kilometres of a game level
+  (about 5 % in green at 3 km from the coefficients above), far less than the gallery's authored fog (0.0008 /m). It is
+  not needed for a low sun to read correctly.
+
+**The minimum set** for a low sun to read correctly: the transmitted direct sun (with the sim query's twin), the IBL
+cubes from the atmosphere, the haze from the sky-view LUT, and the flat clouds' `color` factor. It is part of the
+shipping cost of Q2's atmosphere option.
+
+## The stateless cost
+
+Every candidate draws each frame from that frame's inputs alone. The alternative is temporal reprojection: march a
+sixteenth of the pixels each frame and reuse the rest from history, at an estimated march/16 plus a 0.1 to 0.2 ms
+reprojection pass.
+
+| Candidate | Default steps | SSIM, scene / no haze | Cost over today | Steps accumulation might allow | With 1/16 reprojection (estimate) | Saving, 3090 | Saving, M4 full tier |
+|---|---|---|---|---|---|---|---|
+| flat | no march | exact | 0 | not applicable | not applicable | none | none |
+| atmosphere | 32 | not measured | 0.20 ms | not applicable: the sky-view LUT is the stateless lever | not applicable | none | none |
+| slab | 64 | 0.9987 / 0.9961 (against 256) | 0.77 ms | 32 or fewer, without the weave | 0.15 to 0.25 ms | about 0.5 to 0.6 ms | about 3 to 4 ms |
+| volume | 128, 8 light | 0.9985 / 0.9945 (against 512) | 1.94 ms | 64 or fewer (not tried) | 0.2 to 0.3 ms | about 1.6 to 1.7 ms | about 8 to 11 ms |
+
+The M4 column applies the 5 to 7 times factor to a full tier (about 4 to 5 ms for the slab, 10 to 14 ms for the volume).
+Reprojection is what would put a full-tier volume on the M4; the stateless reduced tiers reach about 0.5 ms and 0.7 to
+1.0 ms by giving up resolution and steps instead. For the volume, bringing the worst 0.1 % of the haze-free pixels from
+22 levels to 7 takes 192 steps and another 1.0 ms.
+
+Statelessness buys that a tick reproduces exactly, that test mode needs no special case and marches what a game does,
+and that there is no ghosting or disocclusion to handle. These savings are the figure `Plan/temporal-rendering.md` has
+to weigh against that.
