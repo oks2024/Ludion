@@ -5,6 +5,7 @@ use ludion_core::math::glam::{Mat3, Mat4};
 use super::*;
 use crate::scene::{MeshInstance, RenderScene};
 
+mod atmosphere;
 mod blended;
 mod cascade_receiver_cull;
 mod cascade_split;

@@ -61,6 +61,7 @@ use std::path::Path;
 /// the generated header's source list is stable. `tests/real_shaders.rs` checks it against the
 /// directory, so a shader cannot be left out silently.
 pub const RENDERER_SHADERS: &[&str] = &[
+    "atmosphere_lut.wgsl",
     "blit.wgsl",
     "bloom_down.wgsl",
     "bloom_up.wgsl",
@@ -105,6 +106,7 @@ pub const RENDERER_SHADERS: &[&str] = &[
     "shafts.wgsl",
     "silhouette_mask.wgsl",
     "sky.wgsl",
+    "sky_atmosphere.wgsl",
     "smaa_blend.wgsl",
     "smaa_edges.wgsl",
     "smaa_weights.wgsl",
@@ -200,6 +202,7 @@ pub const RENDER_GRAPH_SHADERS: &[&str] = &["gradient.wgsl", "vignette.wgsl", "w
 /// together equal to [`RENDERER_SHADERS`]. The renderer's `ComputeShader::ALL` lists the same names in
 /// the same order, which a renderer test pins.
 pub const COMPUTE_SHADERS: &[&str] = &[
+    "atmosphere_lut.wgsl",
     "cull.wgsl",
     "exposure_meter.wgsl",
     "gi_bake.wgsl",
@@ -470,6 +473,16 @@ pub const COMPOSITIONS: &[(&str, &[&str])] = &[
         "sky.wgsl",
         &["view_ray.wgsl", "sky_gradient.wgsl", "clouds.wgsl"],
     ),
+    (
+        "sky_atmosphere.wgsl",
+        &[
+            "view_ray.wgsl",
+            "sky_gradient.wgsl",
+            "clouds.wgsl",
+            "atmosphere.wgsl",
+        ],
+    ),
+    ("atmosphere_lut.wgsl", &["atmosphere.wgsl"]),
     (
         "smaa_blend.wgsl",
         &[

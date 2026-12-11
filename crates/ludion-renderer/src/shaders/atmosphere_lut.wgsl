@@ -1,0 +1,79 @@
+// The atmosphere's two look-up tables (`snippets/atmosphere.wgsl`). They depend only on the planet's
+// constants, so they are computed once: `transmittance` first, then `multiscatter`, which reads it.
+
+@group(0) @binding(0) var lut_transmittance_out: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(1) var lut_multiscatter_out: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(2) var lut_transmittance_in: texture_2d<f32>;
+@group(0) @binding(3) var lut_samp: sampler;
+
+const TRANSMITTANCE_STEPS: u32 = 40u;
+const MULTISCATTER_STEPS: u32 = 20u;
+// The sphere is sampled on a grid of this many azimuths by this many heights.
+const MULTISCATTER_GRID: u32 = 8u;
+
+@compute @workgroup_size(8, 8, 1)
+fn transmittance(@builtin(global_invocation_id) id: vec3<u32>) {
+    let size = textureDimensions(lut_transmittance_out);
+    if (any(id.xy >= size)) {
+        return;
+    }
+    let params = atmosphere_transmittance_params((vec2<f32>(id.xy) + 0.5) / vec2<f32>(size));
+    let r = params.x;
+    let mu = params.y;
+    let dt = atmosphere_distance_to_top(r, mu) / f32(TRANSMITTANCE_STEPS);
+    var depth = vec3<f32>(0.0);
+    for (var i = 0u; i < TRANSMITTANCE_STEPS; i++) {
+        let t = (f32(i) + 0.5) * dt;
+        let here = sqrt(max(r * r + t * t + 2.0 * r * mu * t, 0.0));
+        depth += atmosphere_medium(here).extinction * dt;
+    }
+    textureStore(lut_transmittance_out, id.xy, vec4<f32>(exp(-depth), 1.0));
+}
+
+// Hillaire's multiple scattering: the second-order light and the share `f_ms` one more bounce keeps,
+// both averaged over the sphere with an isotropic phase, then summed as a geometric series.
+@compute @workgroup_size(8, 8, 1)
+fn multiscatter(@builtin(global_invocation_id) id: vec3<u32>) {
+    let size = textureDimensions(lut_multiscatter_out);
+    if (any(id.xy >= size)) {
+        return;
+    }
+    let uv = (vec2<f32>(id.xy) + 0.5) / vec2<f32>(size);
+    let params = atmosphere_multiscatter_params(uv, vec2<f32>(size));
+    let origin = vec3<f32>(0.0, params.x, 0.0);
+    let sun_dir = vec3<f32>(sqrt(max(1.0 - params.y * params.y, 0.0)), params.y, 0.0);
+    let isotropic = 1.0 / (4.0 * ATMOSPHERE_PI);
+    var second = vec3<f32>(0.0);
+    var f_ms = vec3<f32>(0.0);
+    for (var j = 0u; j < MULTISCATTER_GRID; j++) {
+        let y = 1.0 - 2.0 * (f32(j) + 0.5) / f32(MULTISCATTER_GRID);
+        let flat_len = sqrt(max(1.0 - y * y, 0.0));
+        for (var i = 0u; i < MULTISCATTER_GRID; i++) {
+            let phi = 2.0 * ATMOSPHERE_PI * (f32(i) + 0.5) / f32(MULTISCATTER_GRID);
+            let dir = vec3<f32>(flat_len * cos(phi), y, flat_len * sin(phi));
+            let dt = atmosphere_ray_length(params.x, y) / f32(MULTISCATTER_STEPS);
+            var throughput = vec3<f32>(1.0);
+            for (var s = 0u; s < MULTISCATTER_STEPS; s++) {
+                let p = origin + dir * ((f32(s) + 0.5) * dt);
+                let r = length(p);
+                let m = atmosphere_medium(r);
+                let scattering = m.rayleigh + vec3<f32>(m.mie);
+                let sun = atmosphere_transmittance(lut_transmittance_in, lut_samp, r, dot(p, sun_dir) / r);
+                let step_t = exp(-m.extinction * dt);
+                let integral = (vec3<f32>(1.0) - step_t) / max(m.extinction, vec3<f32>(1e-9));
+                second += throughput * scattering * integral * sun * isotropic;
+                f_ms += throughput * scattering * integral;
+                throughput *= step_t;
+            }
+            if (atmosphere_hits_ground(params.x, y)) {
+                let ground = origin + dir * atmosphere_ray_length(params.x, y);
+                let mu_sun = dot(normalize(ground), sun_dir);
+                let sun = atmosphere_transmittance(lut_transmittance_in, lut_samp, ATMOSPHERE_BOTTOM, mu_sun);
+                second += throughput * sun * max(mu_sun, 0.0) * ATMOSPHERE_GROUND_ALBEDO / ATMOSPHERE_PI;
+            }
+        }
+    }
+    let samples = f32(MULTISCATTER_GRID * MULTISCATTER_GRID);
+    let psi = (second / samples) / max(vec3<f32>(1.0) - f_ms / samples, vec3<f32>(1e-3));
+    textureStore(lut_multiscatter_out, id.xy, vec4<f32>(psi, 1.0));
+}

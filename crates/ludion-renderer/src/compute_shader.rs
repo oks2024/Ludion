@@ -11,6 +11,7 @@ use crate::render::{Snippet, compose_builtin};
 /// A compute shader and its composition.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum ComputeShader {
+    AtmosphereLut,
     Cull,
     ExposureMeter,
     GiBake,
@@ -21,7 +22,8 @@ pub(crate) enum ComputeShader {
 
 impl ComputeShader {
     /// Every compute shader, in the order of `ludion_shader_bindgen::COMPUTE_SHADERS` (sorted).
-    pub(crate) const ALL: [ComputeShader; 6] = [
+    pub(crate) const ALL: [ComputeShader; 7] = [
+        ComputeShader::AtmosphereLut,
         ComputeShader::Cull,
         ComputeShader::ExposureMeter,
         ComputeShader::GiBake,
@@ -33,6 +35,7 @@ impl ComputeShader {
     /// The body's file name under `shaders/`.
     pub(crate) fn file_name(self) -> &'static str {
         match self {
+            ComputeShader::AtmosphereLut => "atmosphere_lut.wgsl",
             ComputeShader::Cull => "cull.wgsl",
             ComputeShader::ExposureMeter => "exposure_meter.wgsl",
             ComputeShader::GiBake => "gi_bake.wgsl",
@@ -45,6 +48,7 @@ impl ComputeShader {
     /// The snippets composed ahead of the body, in order.
     pub(crate) fn snippets(self) -> &'static [Snippet] {
         match self {
+            ComputeShader::AtmosphereLut => &[Snippet::Atmosphere],
             ComputeShader::Ibl => &[Snippet::Math, Snippet::Dfg, Snippet::SkyGradient],
             ComputeShader::GiBake | ComputeShader::GiInject => &[Snippet::Math, Snippet::GiRays],
             ComputeShader::Cull | ComputeShader::ExposureMeter | ComputeShader::ProbeRelight => &[],
@@ -54,6 +58,7 @@ impl ComputeShader {
     /// The compiled-in body, minus the snippets.
     pub(crate) fn body_source(self) -> &'static str {
         match self {
+            ComputeShader::AtmosphereLut => include_str!("shaders/atmosphere_lut.wgsl"),
             ComputeShader::Cull => include_str!("shaders/cull.wgsl"),
             ComputeShader::ExposureMeter => include_str!("shaders/exposure_meter.wgsl"),
             ComputeShader::GiBake => include_str!("shaders/gi_bake.wgsl"),

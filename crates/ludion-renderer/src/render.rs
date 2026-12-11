@@ -34,6 +34,7 @@ use terrain_draw::CameraTerrain;
 mod ui_polygon;
 mod ui_text;
 mod views;
+use crate::atmosphere::Atmosphere;
 use crate::cache_eviction::CacheEviction;
 use crate::compressed::{self, CompressedUploadError};
 use crate::compute_shader::ComputeShader;
@@ -113,9 +114,9 @@ pub use views::{dump_scene_frame_graph_json, view_scene};
 // drift-tested against.
 use crate::shader_gen;
 use crate::shader_gen::{
-    ATLAS_TEX_GROUP, BONE_PALETTE_BINDING, BloomThreshold, CAMERA_BINDING, CAMERA_GROUP,
-    CLUSTER_LIGHTS_BINDING, CLUSTER_TABLE_BINDING, Camera, Composite, DownsampleParams,
-    ENV_BINDING, ENV_GROUP, ENV_SAMP_BINDING, EnvParams, IRRADIANCE_TEX_BINDING,
+    ATLAS_TEX_GROUP, ATMOSPHERE_T_LUT_GROUP, BONE_PALETTE_BINDING, BloomThreshold, CAMERA_BINDING,
+    CAMERA_GROUP, CLUSTER_LIGHTS_BINDING, CLUSTER_TABLE_BINDING, Camera, Composite,
+    DownsampleParams, ENV_BINDING, ENV_GROUP, ENV_SAMP_BINDING, EnvParams, IRRADIANCE_TEX_BINDING,
     LIGHT_LIST_BINDING, LIGHTS_BINDING, LIGHTS_GROUP, MATERIAL_ALPHA_MASK, MATERIAL_BASE_COLOR,
     MATERIAL_DOUBLE_SIDED, MATERIAL_EMISSIVE, MATERIAL_GROUP, MATERIAL_METALLIC_ROUGHNESS,
     MATERIAL_NORMAL, MATERIAL_OCCLUSION, MeshMaterial, PARTICLE_DEPTH_BINDING,
@@ -699,6 +700,8 @@ pub struct Renderer {
     /// Consulted once per frame in [`Renderer::prepare_frame`] to resolve the mesh pass's group-3
     /// env inputs.
     ibl: Ibl,
+    /// The physical sky's tables; `None` draws the authored gradient.
+    atmosphere: Option<Atmosphere>,
     /// The reflection probes' captures: resolved at the top of [`Renderer::prepare_frame`], bound by
     /// nothing yet.
     pub(crate) probes: Probes,
@@ -963,7 +966,7 @@ impl Renderer {
         let cull_pipelines = CullPipelines::new(gpu.device());
         let gi_inject = GiInject::new(&gpu);
 
-        Ok(Renderer {
+        let mut renderer = Renderer {
             gpu,
             layouts,
             pipelines,
@@ -1013,6 +1016,7 @@ impl Renderer {
             snippet_overrides: HashMap::new(),
             ibl_body_override: None,
             ibl,
+            atmosphere: None,
             probes: Probes::new(),
             capture_code_key: Cell::new(None),
             voxel_bake,
@@ -1038,7 +1042,17 @@ impl Renderer {
             cull_stats: std::cell::RefCell::new(None),
             split_sun_cascades: std::cell::Cell::new(false),
             meter_readback: std::cell::RefCell::new(None),
-        })
+        };
+        // Dev-only evaluation switch (`Plan/volumetric-clouds-and-sky.md`), read here and nowhere else.
+        renderer
+            .set_atmosphere_spike(std::env::var("LUDION_SPIKE_ATMOSPHERE").is_ok_and(|v| v == "1"));
+        Ok(renderer)
+    }
+
+    /// Builds or drops the physical atmosphere the sky is drawn from.
+    pub(crate) fn set_atmosphere_spike(&mut self, on: bool) {
+        self.atmosphere =
+            on.then(|| Atmosphere::new(&self.gpu, self.layouts.get(LayoutId::AtmosphereLuts)));
     }
 
     /// Dev-only shader hot reload (`Plan/shader-bindgen.md` decisions 10–11, 16): rebuild everything
@@ -7146,7 +7160,13 @@ impl FrameRecorder<'_> {
         // emitted only when the scene has an `Environment` (else the clear color shows). Drawn after
         // opaque meshes but before sprites, so alpha sprites blend over the sky, not the clear color.
         if let Some(sky_bg) = &self.sky_bg {
-            rp.set_pipeline(self.r.pipeline(ShaderId::Sky));
+            // `atmosphere` is the dev-only evaluation switch (`Plan/volumetric-clouds-and-sky.md`).
+            if let Some(atmosphere) = &self.r.atmosphere {
+                rp.set_pipeline(self.r.pipeline(ShaderId::SkyAtmosphere));
+                rp.set_bind_group(ATMOSPHERE_T_LUT_GROUP, atmosphere.bind_group(), &[]);
+            } else {
+                rp.set_pipeline(self.r.pipeline(ShaderId::Sky));
+            }
             rp.set_bind_group(SKY_GROUP, sky_bg, &[]);
             rp.draw(0..3, 0..1);
         }
@@ -9100,6 +9120,7 @@ pub(crate) enum ShaderId {
     ShadowCutout,
     Prepass,
     Sky,
+    SkyAtmosphere,
     GroundMarker,
     Sprite,
     Particle,
@@ -9179,7 +9200,7 @@ struct ShaderDesc {
 }
 
 /// The number of renderer shaders — the length of [`SHADERS`] and of `Renderer::pipelines`.
-const SHADER_COUNT: usize = 59;
+const SHADER_COUNT: usize = 60;
 
 /// The per-shader registry, indexed by [`ShaderId`].
 ///
@@ -9276,6 +9297,18 @@ const SHADERS: [ShaderDesc; SHADER_COUNT] = [
         body: include_str!("shaders/sky.wgsl"),
         snippets: &[Snippet::ViewRay, Snippet::SkyGradient, Snippet::Clouds],
         layouts: &[Some(LayoutId::Sky)],
+    },
+    ShaderDesc {
+        id: ShaderId::SkyAtmosphere,
+        file_name: "sky_atmosphere.wgsl",
+        body: include_str!("shaders/sky_atmosphere.wgsl"),
+        snippets: &[
+            Snippet::ViewRay,
+            Snippet::SkyGradient,
+            Snippet::Clouds,
+            Snippet::Atmosphere,
+        ],
+        layouts: &[Some(LayoutId::Sky), Some(LayoutId::AtmosphereLuts)],
     },
     ShaderDesc {
         id: ShaderId::GroundMarker,
@@ -10055,11 +10088,14 @@ pub(crate) enum Snippet {
     Wet,
     /// The blended mesh's `@group(3)` reflection bindings and `ProbeList` (mesh, terrain).
     BlendEnv,
+    /// The physical atmosphere's constants, table mappings and sky march, binding-free
+    /// (sky_atmosphere, the `atmosphere_lut.wgsl` compute).
+    Atmosphere,
 }
 
 impl Snippet {
     /// Every snippet.
-    pub(crate) const ALL: [Snippet; 41] = [
+    pub(crate) const ALL: [Snippet; 42] = [
         Snippet::Camera,
         Snippet::ClusterGrid,
         Snippet::Probes,
@@ -10101,6 +10137,7 @@ impl Snippet {
         Snippet::Wet,
         Snippet::BlendEnv,
         Snippet::TerrainFar,
+        Snippet::Atmosphere,
     ];
 
     /// The snippet's file name under `shaders/snippets/`; its reload key is `snippets/<file name>`.
@@ -10147,6 +10184,7 @@ impl Snippet {
             Snippet::TerrainFar => "terrain_far.wgsl",
             Snippet::Wet => "wet.wgsl",
             Snippet::BlendEnv => "blend_env.wgsl",
+            Snippet::Atmosphere => "atmosphere.wgsl",
         }
     }
 
@@ -10196,6 +10234,7 @@ impl Snippet {
             Snippet::TerrainFar => include_str!("shaders/snippets/terrain_far.wgsl"),
             Snippet::Wet => include_str!("shaders/snippets/wet.wgsl"),
             Snippet::BlendEnv => include_str!("shaders/snippets/blend_env.wgsl"),
+            Snippet::Atmosphere => include_str!("shaders/snippets/atmosphere.wgsl"),
         }
     }
 }
@@ -10307,10 +10346,12 @@ enum LayoutId {
     TerrainShadow,
     /// The terrain's receiver-id draw: the scene depth it tests against.
     TerrainReceiver,
+    /// The physical sky's group 1: the atmosphere's two tables and their sampler.
+    AtmosphereLuts,
 }
 
 /// The number of bind group layouts — the length of [`LAYOUTS`] and of [`Layouts`].
-const LAYOUT_COUNT: usize = 60;
+const LAYOUT_COUNT: usize = 61;
 
 /// One row of the layout registry: a [`LayoutId`] and the generated constructor that builds it.
 struct LayoutDesc {
@@ -10564,6 +10605,10 @@ const LAYOUTS: [LayoutDesc; LAYOUT_COUNT] = [
         id: LayoutId::TerrainReceiver,
         create: shader_gen::create_recv_depth_bgl,
     },
+    LayoutDesc {
+        id: LayoutId::AtmosphereLuts,
+        create: shader_gen::create_atmosphere_t_lut_atmosphere_ms_lut_atmosphere_samp_bgl,
+    },
 ];
 
 /// Every bind group layout, built once and indexed by [`LayoutId`].
@@ -10733,7 +10778,7 @@ fn build_pipeline(
         ShaderId::TerrainReceiver => {
             return terrain_draw::build_terrain_receiver_pipeline(device, label, src, &layout);
         }
-        ShaderId::Sky => build_sky_pipeline(device, label, src, &layout),
+        ShaderId::Sky | ShaderId::SkyAtmosphere => build_sky_pipeline(device, label, src, &layout),
         ShaderId::GroundMarker => build_ground_marker_pipeline(device, label, src, &layout),
         ShaderId::Sprite => build_sprite_pipeline(device, label, src, &layout),
         ShaderId::Particle => {

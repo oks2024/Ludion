@@ -42,6 +42,7 @@
 //! # Ok::<(), ludion_core::diagnostics::Diagnostic>(())
 //! ```
 
+mod atmosphere;
 mod blend;
 mod cache_eviction;
 mod camera_latch;

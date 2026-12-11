@@ -179,10 +179,10 @@ fn all_repo_shaders_reflect_and_unify() {
     // normal + depth group, and the probe relight kernel's, and the SSR blend's fill + normal +
     // specular + depth + trace group, and the local-shadow atlas debug view's, and the decal
     // projector's map group, the receiver-id pass's draw group and the lit decal pass's group, and the
-    // three SMAA passes' groups (edges, weights, blend), and the cull's two buffer groups (inputs, outputs), and the local-light in-scatter pair's two, and its GI volumes' group, and the ground-marker clip's profile group, and the rain's parameter group, and the mesh's environment group with the rain-occlusion map, and the anamorphic streak chain's two, and the exposure meter's, and the exposure meter view's, and the screen effect's, and the particle sheet's, and the terrain's group (params, height, normal, sampler, weights, layer arrays and their sampler, and the far ring's params, height, normal and weights), the terrain casters' group without the far ring, and the terrain receiver's depth group, and the painterly filter's four (tensor, filter, downsample, blend). Of
-    // them exactly seven are compute-only (exposure_meter, gi_bake, gi_inject, probe_relight, the IBL prefilter trio, the cull's pair): the emitter
+    // three SMAA passes' groups (edges, weights, blend), and the cull's two buffer groups (inputs, outputs), and the local-light in-scatter pair's two, and its GI volumes' group, and the ground-marker clip's profile group, and the rain's parameter group, and the mesh's environment group with the rain-occlusion map, and the anamorphic streak chain's two, and the exposure meter's, and the exposure meter view's, and the screen effect's, and the particle sheet's, and the terrain's group (params, height, normal, sampler, weights, layer arrays and their sampler, and the far ring's params, height, normal and weights), the terrain casters' group without the far ring, and the terrain receiver's depth group, and the painterly filter's four (tensor, filter, downsample, blend), and the atmosphere's two (its tables' compute group, the physical sky's table group). Of
+    // them exactly eight are compute-only (atmosphere_lut, exposure_meter, gi_bake, gi_inject, probe_relight, the IBL prefilter trio, the cull's pair): the emitter
     // skips the BGLs of the texture-bearing ones because their compute pipelines keep auto-derived layouts.
-    assert_eq!(reflection.bind_groups.len(), 67);
+    assert_eq!(reflection.bind_groups.len(), 69);
     let mut compute_only: Vec<&str> = reflection
         .bind_groups
         .iter()
@@ -197,6 +197,7 @@ fn all_repo_shaders_reflect_and_unify() {
     assert_eq!(
         compute_only,
         [
+            "atmosphere_lut.wgsl",
             "cull.wgsl",
             "cull.wgsl",
             "exposure_meter.wgsl",
