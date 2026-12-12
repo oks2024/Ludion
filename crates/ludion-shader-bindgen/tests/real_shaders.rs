@@ -167,7 +167,7 @@ fn all_repo_shaders_reflect_and_unify() {
             .is_some(),
         "the sprite texture group stays distinct from the atlas group despite the same shape"
     );
-    // Forty layouts across every renderer and render-graph shader — a count that moves whenever
+    // The layouts across every renderer and render-graph shader — a count that moves whenever
     // a shader gains or loses a group, so it is the tripwire that a new one was reflected on purpose.
     // Mesh/prepass's group 0 (`camera` + `bone_palette`) and shadow's (`shadow_view` + `bone_palette`)
     // are each a distinct name-set from ground-marker/sprite/particle/text's plain `camera`, so the
@@ -179,10 +179,10 @@ fn all_repo_shaders_reflect_and_unify() {
     // normal + depth group, and the probe relight kernel's, and the SSR blend's fill + normal +
     // specular + depth + trace group, and the local-shadow atlas debug view's, and the decal
     // projector's map group, the receiver-id pass's draw group and the lit decal pass's group, and the
-    // three SMAA passes' groups (edges, weights, blend), and the cull's two buffer groups (inputs, outputs), and the local-light in-scatter pair's two, and its GI volumes' group, and the ground-marker clip's profile group, and the rain's parameter group, and the mesh's environment group with the rain-occlusion map, and the anamorphic streak chain's two, and the exposure meter's, and the exposure meter view's, and the screen effect's, and the particle sheet's, and the terrain's group (params, height, normal, sampler, weights, layer arrays and their sampler, and the far ring's params, height, normal and weights), the terrain casters' group without the far ring, and the terrain receiver's depth group, and the painterly filter's four (tensor, filter, downsample, blend), and the atmosphere's two (its tables' compute group, the physical sky's table group), and the cloud slab's two (its noise textures' compute group, the march's group). Of
+    // three SMAA passes' groups (edges, weights, blend), and the cull's two buffer groups (inputs, outputs), and the local-light in-scatter pair's two, and its GI volumes' group, and the ground-marker clip's profile group, and the rain's parameter group, and the mesh's environment group with the rain-occlusion map, and the anamorphic streak chain's two, and the exposure meter's, and the exposure meter view's, and the screen effect's, and the particle sheet's, and the terrain's group (params, height, normal, sampler, weights, layer arrays and their sampler, and the far ring's params, height, normal and weights), the terrain casters' group without the far ring, and the terrain receiver's depth group, and the painterly filter's four (tensor, filter, downsample, blend), and the atmosphere's two (its tables' compute group, the physical sky's table group), and the cloud slab's four (its noise textures' compute group, the group the march, the composite and the volume share, the march's depth + tier group, and the composite's layer group). Of
     // them exactly nine are compute-only (atmosphere_lut, cloud_bake, exposure_meter, gi_bake, gi_inject, probe_relight, the IBL prefilter trio, the cull's pair): the emitter
     // skips the BGLs of the texture-bearing ones because their compute pipelines keep auto-derived layouts.
-    assert_eq!(reflection.bind_groups.len(), 71);
+    assert_eq!(reflection.bind_groups.len(), 73);
     let mut compute_only: Vec<&str> = reflection
         .bind_groups
         .iter()
