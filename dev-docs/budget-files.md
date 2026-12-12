@@ -51,6 +51,8 @@ The per-file catalogue (one entry per calibration scene and per-OS twin, with me
 - **`quality`: the calibration's preset.** An optional top-level key naming `low`, `medium`, `high` or
   `full` (anything else is `L4004`); absent means `full`. A report at another preset is `L4020`, and
   so is one naming none when the key is present. It sits above the first `[table]` like `threads`.
+  A file with a `[passes] cloud_march` ceiling also refuses (`L4020`) a report whose descriptor has
+  `cloud_slab` off, since the host drew the slab flat under the same preset name.
 - **The engine-level calibration rule:** every ceiling is set to roughly twice the median measured
   over 120 frames in `--release`, so a failure means a real, reproducible regression rather than
   machine noise (stated in every `budgets/pinned-*.toml` header, e.g. `pinned-apple-m4.toml` lines

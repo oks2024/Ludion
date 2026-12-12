@@ -90,6 +90,8 @@ everything else, including `build/` and Xcode's user data inside the project:
   `devicectl … --environment-variables` launch still outranks `[ios] quality`, so a device test
   needs no re-export (`ludion docs quality`). The flat cloud layer is a default in the same way:
   `[ios] cloud_slab = false` holds against a saved or requested preset, and `LUDION_QUALITY` lifts it.
+  A `--profile` launch applies neither shipped default: to measure what players see, name the preset
+  in `LUDION_QUALITY`, and profile a flat-cloud scene (or a quality file with `cloud_slab` off).
 - **Pick your own `bundle_id` before the first device install and keep it.** A free Apple team
   registers only a few app IDs a week; `ludion new` writes `com.example.<name>` as a placeholder.
 - **Refusals come before the build.** `L0024` for a flag combination or two `--replay` files of the same name, `L0023` for the manifest, an overlapping or occupied `--out`,

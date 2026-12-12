@@ -3129,9 +3129,9 @@ pub mod code {
     pub const BUDGET_GPU_UNMEASURED: DiagnosticCode = DiagnosticCode::new("L4019");
 
     /// `L4020` — a profile report measured at another quality preset than the budget names (`full`
-    /// when it names none), with anti-aliasing on, or at a sim worker count other than the budget's
-    /// `threads` key was checked against it, which refuses to compare it. Raised by the `ludion`
-    /// facade's budget check.
+    /// when it names none), with anti-aliasing on, with the cloud slab drawn flat under a
+    /// `cloud_march` ceiling, or at a sim worker count other than the budget's `threads` key was
+    /// checked against it, which refuses to compare it. Raised by the `ludion` facade's budget check.
     pub const BUDGET_QUALITY_MISMATCH: DiagnosticCode = DiagnosticCode::new("L4020");
 
     /// `L4021` — `ludion profile --perfetto` was given a report with no per-frame `samples` to build a
@@ -14298,6 +14298,11 @@ with it.
 
 An anti-aliased capture (`quality.anti_aliasing` other than `off`) is refused the same way: it pays
 passes the budget never measured.
+
+A budget with a `[passes] cloud_march` ceiling refuses a report whose descriptor says `cloud_slab` is
+off: the host drew the slab as the flat layer (an exported iOS app does unless told otherwise, under
+any preset name), so the pass never ran and its ceiling would pass unmeasured. Re-measure with the
+slab on, or with `LUDION_QUALITY` naming the preset.
 
 A budget's optional `threads` key names the sim worker count its CPU ceilings were calibrated at; a
 report at another count is refused, because the ceilings only hold there. A report carrying no count

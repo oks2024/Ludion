@@ -1700,7 +1700,9 @@ pub fn wants_whole_frame(check: Option<&Path>, flag: bool) -> bool {
 /// predates the field: it is compared against a budget without the key, and refused by one with it.
 /// An anti-aliased capture is refused for the same reason: it pays passes the budget never measured.
 /// A budget carrying a `threads` key refuses a report measured at another sim worker count the same
-/// way; a report with no count predates the field and is compared as before.
+/// way; a report with no count predates the field and is compared as before. A budget with a
+/// `cloud_march` pass ceiling refuses a report whose host drew the slab flat (`cloud_slab` off under
+/// the same preset name): the pass never ran, so its ceiling would pass unmeasured.
 #[cfg(feature = "wire")]
 pub fn check_budget_report(report: &ludion_engine::ProfileReport, budget_path: &Path) -> ExitCode {
     let budget = match ludion_engine::load_budget(budget_path) {
@@ -1729,6 +1731,12 @@ pub fn check_budget_report(report: &ludion_engine::ProfileReport, budget_path: &
             "{}",
             anti_aliasing_refusal(&quality.anti_aliasing, budget_path)
         );
+        return ExitCode::FAILURE;
+    }
+    if budget.passes.contains_key("cloud_march")
+        && report.quality.as_ref().is_some_and(|q| !q.cloud_slab)
+    {
+        eprintln!("{}", flat_clouds_refusal(budget_path));
         return ExitCode::FAILURE;
     }
     if let (Some(calibrated), Some(measured)) = (budget.threads, report.sim.threads)
@@ -1787,6 +1795,24 @@ fn anti_aliasing_refusal(mode: &str, budget: &Path) -> Diagnostic {
     .with_help(
         "a budget is calibrated with anti-aliasing off — re-measure with `--aa off` to \
          compare",
+    )
+}
+
+/// The `L4020` refusal to compare a report measured with the slab drawn flat against `budget`,
+/// which has a `cloud_march` ceiling.
+#[cfg(feature = "wire")]
+fn flat_clouds_refusal(budget: &Path) -> Diagnostic {
+    Diagnostic::new(
+        code::BUDGET_QUALITY_MISMATCH,
+        format!(
+            "this measurement's host drew the cloud slab flat (`cloud_slab` off), so it cannot be \
+             checked against `{}`, which has a `cloud_march` ceiling",
+            budget.display(),
+        ),
+    )
+    .with_help(
+        "re-measure with the slab on, or with `LUDION_QUALITY` naming the preset — an exported \
+         iOS app draws the slab flat by default",
     )
 }
 
@@ -2894,6 +2920,52 @@ mod budget_quality_tests {
             );
         }
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// A host that drew the slab flat keeps the preset's name, so only the descriptor's
+    /// `cloud_slab` tells a budget gating `cloud_march` that the pass never ran.
+    #[test]
+    fn flat_clouds_are_refused_only_against_a_cloud_march_ceiling() {
+        let report = |slab: bool| {
+            let mut report = report_at(Some("full"), AntiAliasing::Off);
+            report.quality.as_mut().expect("a descriptor").cloud_slab = slab;
+            // A measured GPU, so a `[passes]` budget is compared and not `L4019`.
+            report.gpu.available = true;
+            report.gpu.timestamps_supported = true;
+            report.gpu.passes = vec![ludion_engine::PassTiming {
+                name: if slab { "cloud_march" } else { "scene" }.to_string(),
+                median_ms: Some(0.1),
+            }];
+            report
+        };
+        let gated = std::env::temp_dir().join(format!(
+            "ludion-budget-cloud-march-{}.toml",
+            std::process::id()
+        ));
+        std::fs::write(&gated, "[passes]\ncloud_march = 0.5\n")
+            .expect("the scratch budget is writable");
+        assert_eq!(
+            check_budget_report(&report(false), &gated),
+            ExitCode::FAILURE
+        );
+        assert_eq!(
+            check_budget_report(&report(true), &gated),
+            ExitCode::SUCCESS
+        );
+        let _ = std::fs::remove_file(&gated);
+        let ungated = budget("flat-clouds");
+        assert_eq!(
+            check_budget_report(&report(false), &ungated),
+            ExitCode::SUCCESS
+        );
+        let _ = std::fs::remove_file(&ungated);
+
+        let diagnostic = flat_clouds_refusal(Path::new("budgets/x.toml"));
+        assert_eq!(diagnostic.code, code::BUDGET_QUALITY_MISMATCH);
+        let rendered = diagnostic.to_string();
+        assert!(rendered.starts_with("error[L4020]: "), "{rendered}");
+        assert!(rendered.contains("LUDION_QUALITY"), "{rendered}");
+        assert!(rendered.contains("x.toml"), "{rendered}");
     }
 
     /// A full-quality report is compared normally, and so is one from a host predating the

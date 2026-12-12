@@ -29,9 +29,9 @@
 # Print a slow-test list in every run summary, so the cost of a test can never go invisible again
 # (the pre-nextest suite grew to ~5.6 min with nobody able to name the expensive tests).
 #
-# `terminate-after = 10` is a 10-minute ceiling, ~3x the longest default-lane test (211 s,
-# 2026-10-03): several tests here legitimately run for minutes (the replay suites, the
-# scaffold-rebuilding CLI tests), but a hung one (an unkillable shutdown) must fail, not hold the lane.
+# `terminate-after = 10` is a 10-minute ceiling: several tests here legitimately run for minutes (the
+# replay suites, the scaffold-rebuilding CLI tests), but a hung one (an unkillable shutdown) must
+# fail, not hold the lane. A test that outgrows it gets its own override below.
 slow-timeout = { period = "60s", terminate-after = 10 }
 final-status-level = "slow"
 
@@ -110,6 +110,12 @@ test-group = 'wall-clock'
 [[profile.default.overrides]]
 filter = 'binary_id(=ludion-cli::export_windows)'
 slow-timeout = { period = "60s", terminate-after = 40 }
+
+# The gallery bless-then-test sweep renders every gallery scene twice: about 470 s alone, past the
+# default ceiling on a busy box. It precedes the GPU entry, which still groups it.
+[[profile.default.overrides]]
+filter = 'binary_id(=ludion-cli::it) & test(=test_cmd::needs_gpu_bless_then_test_passes_the_whole_gallery_at_exactly_one)'
+slow-timeout = { period = "60s", terminate-after = 20 }
 
 # `ludion-cli::new` runs `cargo test` over a freshly scaffolded project and `ludion-cli::dev` drives
 # the `ludion dev` hot-reload supervisor through several rebuilds; `ludion-cli::phase7` and

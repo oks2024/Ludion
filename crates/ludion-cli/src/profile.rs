@@ -164,10 +164,10 @@ fn capture_timeout() -> Duration {
 /// The shared `--json` / `--perfetto` / `--check` output facade for both [`run`] and [`run_attach`]:
 /// one report shape, two capture sources, one output pipeline.
 ///
-/// `--check` refuses a measurement taken below full quality rather than comparing it (the refusal
-/// lives in [`check_budget_report`], so it covers an attached host's own setting too): a budget is
-/// calibrated against everything the scene authors, and ceilings compared against frames that skipped
-/// an effect would pass for a reason nobody chose.
+/// `--check` refuses a measurement taken at another quality preset than the budget's rather than
+/// comparing it (the refusal lives in [`check_budget_report`], so it covers an attached host's own
+/// setting too): ceilings compared against frames that drew something else would pass or fail for a
+/// reason nobody chose.
 fn finish(
     report: &ProfileReport,
     json_out: Option<&Path>,

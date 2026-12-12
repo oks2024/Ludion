@@ -1531,8 +1531,8 @@ pub enum CloudMode {
     #[default]
     Flat,
     /// A ray-marched slab one cloud scale thick above `altitude`: masses with height, lit rims and
-    /// darker undersides. Costs more GPU time in the sky draw, and a one-time bake of its noise
-    /// textures the first frame a scene uses it.
+    /// darker undersides. Costs more GPU time, in a `cloud_march` pass of its own, and a one-time
+    /// bake of its noise textures the first frame a scene uses it.
     Slab,
 }
 

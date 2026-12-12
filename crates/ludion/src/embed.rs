@@ -133,13 +133,13 @@ pub struct StartOptions {
 
 impl StartOptions {
     /// The mesh-map source a hosted engine runs with: the named one, else `Cooked`.
-    fn live_textures(&self) -> ludion_engine::TextureSource {
+    pub(crate) fn live_textures(&self) -> ludion_engine::TextureSource {
         self.textures
             .unwrap_or(ludion_engine::TextureSource::Cooked)
     }
 
     /// The probe source a hosted engine runs with: the named one, else `Store`.
-    fn live_probes(&self) -> ludion_engine::ProbeSource {
+    pub(crate) fn live_probes(&self) -> ludion_engine::ProbeSource {
         self.probes.unwrap_or(ludion_engine::ProbeSource::Store)
     }
 }
@@ -908,7 +908,7 @@ fn stop_pair(options: &StartOptions) -> (Stopper, StopWait) {
 
 /// Applies the host-level render settings `options` names to the freshly built `engine`. An unset
 /// field leaves the builder's default alone.
-fn apply_host_settings(engine: &mut ludion_engine::Engine, options: &StartOptions) {
+pub(crate) fn apply_host_settings(engine: &mut ludion_engine::Engine, options: &StartOptions) {
     if let Some(mode) = options.anti_aliasing {
         engine.set_anti_aliasing(mode);
     }

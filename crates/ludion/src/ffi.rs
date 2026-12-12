@@ -264,7 +264,18 @@ unsafe fn try_start(
             )));
         }
     };
-    let options = StartOptions {
+    let options = start_options(params, quality, listen);
+    Embedded::start(builder, LaunchRoots { content, save }, surface, options)
+}
+
+/// The host options the C params name; `quality` is the params' string, already read.
+#[cfg_attr(not(feature = "wire"), allow(unused_variables))]
+fn start_options(
+    params: &LudionStartParams,
+    quality: Option<String>,
+    listen: Option<String>,
+) -> StartOptions {
+    StartOptions {
         paused: params.paused,
         size: (params.width != 0 && params.height != 0).then_some((params.width, params.height)),
         safe_rect: safe_rect(
@@ -284,10 +295,7 @@ unsafe fn try_start(
                 .collect(),
         ),
         ..StartOptions::default()
-    };
-    #[cfg(not(feature = "wire"))]
-    let _ = listen;
-    Embedded::start(builder, LaunchRoots { content, save }, surface, options)
+    }
 }
 
 /// The four C fields as a safe rect: all zero is the whole surface.
@@ -620,6 +628,7 @@ pub unsafe extern "C" fn ludion_stop(handle: *mut LudionEmbed) -> i32 {
 mod tests {
     use super::*;
     use crate::embed::test_game::{builder, content_root};
+    use ludion_engine::QualitySetting;
     use ludion_protocol::command::{InputInjectParams, QueryEntitiesParams, SimStepParams};
     use ludion_protocol::{Command, ResponseBody, WireHash};
     use std::ffi::CString;
@@ -645,6 +654,35 @@ mod tests {
             safe_height: 0,
             quality: std::ptr::null(),
             flat_clouds: false,
+        }
+    }
+
+    /// The C `flat_clouds` field turns the built engine's cloud slab off, and only when set.
+    #[test]
+    fn flat_clouds_in_the_start_params_reaches_the_engine() {
+        let content = content_root("ffi-flat-clouds");
+        let content_c = CString::new(content.to_str().unwrap()).unwrap();
+        let save_c = CString::new(content.join("save-root").to_str().unwrap()).unwrap();
+        for flat_clouds in [false, true] {
+            let params = LudionStartParams {
+                flat_clouds,
+                ..params(&content_c, &save_c)
+            };
+            let options = start_options(&params, None, None);
+            let mut engine = crate::prepare_game_engine(
+                builder(),
+                &content.join("scenes/main.yaml"),
+                None,
+                None,
+                QualitySetting::full(),
+                false,
+                options.live_textures(),
+                options.live_probes(),
+                None,
+            )
+            .unwrap_or_else(|_| panic!("the engine boots"));
+            crate::embed::apply_host_settings(&mut engine, &options);
+            assert_eq!(engine.quality().quality.cloud_slab, !flat_clouds);
         }
     }
 

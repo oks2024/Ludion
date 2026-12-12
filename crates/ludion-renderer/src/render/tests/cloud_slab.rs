@@ -431,9 +431,9 @@ fn lit(renderer: &Renderer, layer: Option<CloudData>) -> Vec<u8> {
         .rgba
 }
 
-/// A machine with `cloud_slab` off draws a slab layer as the flat one, byte for byte, and builds neither
-/// the march's textures nor the atmosphere's tables, also when it was switched off before its first
-/// slab frame; switching it on builds them then.
+/// A machine with `cloud_slab` off draws a slab layer as the flat one, byte for byte, and builds none
+/// of the march's textures, also when it was switched off before its first slab frame; switching it on
+/// builds them then. Neither way builds the atmosphere's tables, which only the atmosphere sky reads.
 #[test]
 fn needs_gpu_slab_off_draws_the_flat_layer_and_builds_nothing() {
     let Some(mut renderer) = skip_or_renderer("slab_off_draws_the_flat_layer") else {
@@ -640,6 +640,135 @@ fn needs_gpu_half_resolution_clouds_keep_the_rain_and_probe_inputs() {
         none != rainy(layer(0.8)),
         "the layer reaches the rain frame"
     );
+}
+
+/// A rain that draws nothing still schedules its map, which the sky draw has to step over to reach the
+/// march.
+#[test]
+fn needs_gpu_slab_clouds_under_a_rain_that_draws_nothing() {
+    let Some(renderer) = skip_or_renderer("slab_under_an_empty_rain") else {
+        return;
+    };
+    let mut scene = lit_scene(layer(0.8), false);
+    scene.rain = Some(crate::rain::RainData {
+        per_tile: 0,
+        splash_rate: 0.0,
+        wetness: 0.0,
+        ..super::rain::rain(1.0)
+    });
+    let empty = renderer
+        .render(&scene, FrameSize::native(PX, PX))
+        .expect("a slab frame under an empty rain")
+        .rgba;
+    let dry = lit(&renderer, layer(0.8));
+    assert!(empty == dry, "an empty rain leaves the slab frame alone");
+    assert!(dry != lit(&renderer, None), "the layer reaches the frame");
+}
+
+/// A secondary view smaller than the frame marches at its own extent: it is the image a frame of its
+/// size draws through its camera, and the main frame is the one without the view.
+#[test]
+fn needs_gpu_slab_in_a_view_of_another_size() {
+    const VIEW_PX: u32 = 64;
+    let Some(mut renderer) = skip_or_renderer("slab_in_a_view_of_another_size") else {
+        return;
+    };
+    tier(&mut renderer, 0.5, 64);
+    let look = Vec3::new(0.0, 0.4, -1.0);
+    let main = sky(look, Vec3::Y, layer(0.6));
+    let camera = crate::scene::RenderCamera {
+        view: Mat4::look_at_rh(Vec3::ZERO, Vec3::new(1.0, 0.6, 0.0), Vec3::Y),
+        ..origin_camera(VIEW_PX, VIEW_PX)
+    };
+    let mut viewed = main.clone();
+    viewed.views = vec![crate::scene::RenderViewData {
+        name: "feed".into(),
+        size: (VIEW_PX, VIEW_PX),
+        camera,
+        layers: u32::MAX,
+        lights: u32::MAX,
+        sun: true,
+        background: None,
+        unlit: false,
+        fog: true,
+        post: crate::scene::ViewPost::Scene,
+        screen_effects: Vec::new(),
+    }];
+
+    let size = FrameSize::native(PX, PX);
+    let alone = renderer.render(&main, size).expect("main").rgba;
+    let with_view = renderer.render(&viewed, size).expect("viewed").rgba;
+    assert!(with_view == alone, "the view leaves the main frame alone");
+
+    let view = renderer.render_view(&viewed, 0).expect("view").rgba;
+    let mut direct = main.clone();
+    direct.camera = camera;
+    let small = FrameSize::native(VIEW_PX, VIEW_PX);
+    let framed = renderer.render(&direct, small).expect("direct").rgba;
+    assert!(view == framed, "the view is its camera's frame");
+    direct.clouds = None;
+    let bare = renderer.render(&direct, small).expect("bare").rgba;
+    assert!(view != bare, "the layer reaches the view");
+}
+
+/// Under `render_scale` the march follows the render extent: the layer lands where it does at native,
+/// and no cover is still no layer.
+#[test]
+fn needs_gpu_slab_at_a_render_scale_below_one() {
+    let Some(mut renderer) = skip_or_renderer("slab_at_a_render_scale_below_one") else {
+        return;
+    };
+    tier(&mut renderer, 0.5, 64);
+    let scaled = FrameSize {
+        output: (PX, PX),
+        render: (PX * 3 / 4, PX * 3 / 4),
+    };
+    let frame = |layer, size| {
+        renderer
+            .render(&sky(Vec3::new(0.0, 0.5, -1.0), Vec3::Y, layer), size)
+            .expect("frame")
+            .rgba
+    };
+    let distance = |a: &[u8], b: &[u8]| {
+        a.iter()
+            .zip(b)
+            .map(|(a, b)| f64::from(a.abs_diff(*b)))
+            .sum::<f64>()
+            / a.len() as f64
+    };
+    let none = frame(None, scaled);
+    assert!(frame(layer(0.0), scaled) == none, "no cover, no layer");
+    let slab = frame(layer(0.54), scaled);
+    let native = frame(layer(0.54), FrameSize::native(PX, PX));
+    let (off_native, off_bare) = (distance(&slab, &native), distance(&slab, &none));
+    println!("render scale 0.75: {off_native} off native, {off_bare} off no layer");
+    assert!(
+        off_native < 0.5 * off_bare,
+        "{off_native} off native against {off_bare} off no layer"
+    );
+}
+
+/// One renderer taken up through the slab's altitude and back draws what it drew before.
+#[test]
+fn needs_gpu_slab_comes_back_after_a_flight_above_it() {
+    let Some(mut renderer) = skip_or_renderer("slab_comes_back_after_a_flight") else {
+        return;
+    };
+    tier(&mut renderer, 0.5, 64);
+    let frame = |height: f32| {
+        let mut scene = sky(Vec3::Y, Vec3::Z, layer(0.7));
+        let position = Vec3::new(0.0, height, 0.0);
+        scene.camera.position = position;
+        scene.camera.view = Mat4::look_at_rh(position, position + Vec3::Y, Vec3::Z);
+        renderer
+            .render(&scene, FrameSize::native(PX, PX))
+            .expect("frame")
+            .rgba
+    };
+    let below = frame(0.0);
+    let above = frame(1050.0);
+    assert!(above != below, "above the slab there is no cloud overhead");
+    assert!(frame(0.0) == below, "back below, the first image");
 }
 
 /// The tier can change in play: the step counts reach the march, and the baked textures stay the same.

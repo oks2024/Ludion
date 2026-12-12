@@ -8041,7 +8041,8 @@ impl FrameRecorder<'_> {
     /// The group the sky draw reads the cloud march through: the march (the graph schedules it
     /// before the rain map) and its sampler.
     fn cloud_layer_group(&self, pass: &RecordedPass<'_>) -> wgpu::BindGroup {
-        let rain = usize::from(self.rain_draw.is_some());
+        // `wet`, not `rain_draw`: the graph reads the map for a rain that draws nothing too.
+        let rain = usize::from(self.wet.is_some());
         let view = pass.inputs[pass.inputs.len() - 1 - rain];
         pass.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("cloud layer"),
