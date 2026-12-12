@@ -87,7 +87,8 @@ settled plan, nothing built; **rejected** — closed by design.
 
 - 3D character motor — designed (`Plan/character-controller.md`); 2D `move_and_slide` ships.
 - CCD — deferred (speculative contacts only; trigger: tunnelling the substep count can't fix).
-- Vehicles — deferred (open-world slice). Cloth, soft bodies, fluids, destruction — "each needs a
+- Vehicles — free-moving bodies (flying, hovering, sailing) have the thrust motor (`Plan/thrust-motor.md`); wheeled vehicles
+  deferred (open-world slice). Cloth, soft bodies, fluids, destruction — "each needs a
   written case".
 - Scale — single-threaded solver; the gate is 512 bodies, about 2k is the measured wall.
 

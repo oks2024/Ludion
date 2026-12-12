@@ -358,7 +358,8 @@ The thinnest thing a game can run.
 - The ragdoll: an assembly's parts as rigid bodies under its joint list, and the clip-to-ragdoll switch
   as game code. A `ragdoll` gallery scene with a replay.
 - The raycast-wheel vehicle body (chassis rigid body, per-wheel suspension ray, tyre model, a `kind:`
-  document for its tunables) stays on the open-world slice's schedule.
+  document for its tunables) stays on the open-world slice's schedule. A free-moving body with no wheels is
+  `Plan/thrust-motor.md`, kinematic and already built.
 - Verifiable by: the ragdoll replay reproducing on both boxes; a joint created by command surviving a
   snapshot/restore round trip.
 

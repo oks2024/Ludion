@@ -26,6 +26,10 @@
 //! (`PEEK_*`) and [`fade_occluders`] fades the `camera_pass` prop between the eye and the hero
 //! (`ludion docs camera`).
 //!
+//! **thrust-motor** — [`thrust_builder`] drives three bodies of one `ThrustMotor` each round a figure
+//! eight ([`eight`]) about two pillars, with a steering function per tuning: [`THRUST_HELD`],
+//! [`THRUST_FREE`] and [`THRUST_SPRUNG`] (`ludion docs thrust-motor`).
+//!
 //! **sequence-beat** — [`sequence_beat_builder`] opts into sequences and dialogue; [`play_beat`] binds the
 //! beat's four roles by `Name` and plays [`SEQUENCE_DOC`] between ticks, the instant the bare preview
 //! plays it, so a tick `T` of the driven run and `--at T` of `ludion render --sequence` agree until the
@@ -39,8 +43,8 @@
 #![allow(dead_code)]
 
 use ludion::prelude::{
-    Body, Collider, Joint, JointKind, JointMotor, JointPoses, PhysicsWorld, PoseBlend, Velocity,
-    debug_draw,
+    Body, Collider, Joint, JointKind, JointMotor, JointPoses, PhysicsWorld, PoseBlend,
+    ThrustIntent, ThrustLinear, ThrustTurn, Velocity, debug_draw, move_thrust,
 };
 use ludion_core::ids::EntityId;
 use ludion_ecs::{SystemCtx, World};
@@ -957,6 +961,143 @@ pub fn chase_builder() -> EngineBuilder {
         .query::<(&mut CameraRig,)>()
         .system("fade_occluders", fade_occluders)
         .query::<(&mut ludion_engine::Fade,)>()
+}
+
+// --- thrust-motor ------------------------------------------------------------------------------
+
+/// The scene, relative to the gallery root.
+pub const THRUST_SCENE: &str = "staged/thrust-motor.yaml";
+/// The bodies by document position in [`THRUST_SCENE`].
+pub const THRUST_HELD: EntityId = EntityId::new(3, 0);
+pub const THRUST_FREE: EntityId = EntityId::new(8, 0);
+pub const THRUST_SPRUNG: EntityId = EntityId::new(13, 0);
+/// The lane centre in x of each body.
+pub const THRUST_LANES: [(EntityId, f32); 3] = [
+    (THRUST_HELD, -13.0),
+    (THRUST_FREE, 0.0),
+    (THRUST_SPRUNG, 13.0),
+];
+/// Ticks of one figure eight.
+pub const THRUST_LAP: u64 = 600;
+/// Ticks of the whole run, two laps.
+pub const THRUST_TICKS: u64 = 1200;
+/// How far along the path `held` and `sprung` aim.
+const THRUST_AIM: u64 = 45;
+/// How far along the path `free` heads for: the half second its velocity gain of 2 trails by.
+const THRUST_LEAD: u64 = 30;
+
+/// The angle of the figure eight at `tick`.
+fn phase(tick: u64) -> f32 {
+    std::f32::consts::TAU * (tick % THRUST_LAP) as f32 / THRUST_LAP as f32
+}
+
+/// The path point of the lane centred on `x = lane` at `tick`, at `y = 0`.
+pub fn eight(lane: f32, tick: u64) -> [f32; 3] {
+    let a = phase(tick);
+    [
+        lane + 3.5 * ludion_core::math::sin(2.0 * a),
+        0.0,
+        8.0 * ludion_core::math::sin(a),
+    ]
+}
+
+/// The level vector from `at` to `to`: its length and its direction.
+fn aim_at(at: [f32; 3], to: [f32; 3]) -> (f32, [f32; 3]) {
+    let (x, z) = (to[0] - at[0], to[2] - at[2]);
+    let length = ludion_core::math::sqrt(x * x + z * z).max(1e-3);
+    (length, [x / length, 0.0, z / length])
+}
+
+fn dot3(a: [f32; 3], b: [f32; 3]) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+/// Grip and a slow turn: throttle by the distance, yaw by how far off the nose the aim is.
+pub fn steer_held(lane: f32, at: [f32; 3], rotation: [f32; 4], tick: u64) -> ThrustIntent {
+    let (distance, aim) = aim_at(at, eight(lane, tick + THRUST_AIM));
+    let forward = ludion_core::math::quat_rotate(rotation, [0.0, 0.0, -1.0]);
+    let side = dot3(
+        ludion_core::math::quat_rotate(rotation, [1.0, 0.0, 0.0]),
+        aim,
+    );
+    let yaw = if dot3(forward, aim) < 0.0 {
+        -side.signum()
+    } else {
+        (-3.0 * side).clamp(-1.0, 1.0)
+    };
+    ThrustIntent {
+        linear: ThrustLinear::Axes {
+            forward: (distance / 4.0).clamp(0.0, 1.0),
+            right: 0.0,
+            up: 0.0,
+        },
+        turn: ThrustTurn::Rates {
+            pitch: 0.0,
+            yaw,
+            roll: 0.0,
+        },
+    }
+}
+
+/// Strafe and lift: heads for the path point while facing the pillar of the lobe it is in.
+pub fn steer_free(lane: f32, at: [f32; 3], tick: u64) -> ThrustIntent {
+    let a = phase(tick);
+    let mut goal = eight(lane, tick + THRUST_LEAD);
+    goal[1] = 3.0 + 1.5 * ludion_core::math::cos(a);
+    let pillar = [lane, at[1], 5.7_f32.copysign(ludion_core::math::sin(a))];
+    ThrustIntent {
+        linear: ThrustLinear::Velocity(std::array::from_fn(|i| (goal[i] - at[i]) * 2.0)),
+        turn: ThrustTurn::Face {
+            direction: aim_at(at, pillar).1,
+            up: Some([0.0, 1.0, 0.0]),
+        },
+    }
+}
+
+/// Little grip: face the aim and drift, with a hop across the middle of the eight.
+pub fn steer_sprung(lane: f32, at: [f32; 3], tick: u64) -> ThrustIntent {
+    let goal = eight(lane, tick + THRUST_AIM);
+    let (distance, aim) = aim_at(at, goal);
+    ThrustIntent {
+        linear: ThrustLinear::Axes {
+            forward: (distance / 4.0).clamp(0.0, 1.0),
+            right: 0.0,
+            up: if goal[2].abs() < 2.0 { 1.0 } else { 0.0 },
+        },
+        turn: ThrustTurn::Face {
+            direction: aim,
+            up: None,
+        },
+    }
+}
+
+/// Moves the three bodies.
+pub fn drive_thrust(world: &mut World, ctx: &SystemCtx) {
+    let tick = ctx.game_frame.as_u64();
+    for (body, lane) in THRUST_LANES {
+        let pose = world
+            .get::<ludion_engine::Transform>(body)
+            .expect("the body is live")
+            .expect("the body has a Transform");
+        let at = pose.translation;
+        let intent = match body {
+            THRUST_HELD => {
+                let rotation = ludion_core::math::euler_xyz_degrees_to_quat(pose.rotation);
+                steer_held(lane, at, rotation, tick)
+            }
+            THRUST_FREE => steer_free(lane, at, tick),
+            _ => steer_sprung(lane, at, tick),
+        };
+        // The first tick has no physics world yet and returns `NoPhysicsWorld`.
+        let _ = move_thrust(world, body, intent);
+    }
+}
+
+/// The thrust-motor scene's engine.
+pub fn thrust_builder() -> EngineBuilder {
+    Engine::builder()
+        .system("drive_thrust", drive_thrust)
+        .query::<(&ludion_engine::Transform,)>()
 }
 
 // --- sequence-beat -----------------------------------------------------------------------------

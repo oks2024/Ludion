@@ -192,6 +192,7 @@ See `examples/gallery/ragdoll-pose-blend.yaml` (skinned, voxel and pinned ragdol
 ## Rules
 
 - An end may be `kinematic`: it is posed by its parent or `Transform`, never pushed, and the other end follows it (a sleeping part wakes).
+- A kinematic end pulls its load through static geometry unless the joint has a `break_impulse` (towed loads: `ludion docs thrust-motor`).
 - `a` and `b` must name two distinct bodies; every axis and the anchor must be finite; an axis must
   be non-zero; each `limits` pair must be ordered `[min, max]` with both finite; `break_impulse`, if
   set, must be strictly positive and finite as an `f32` — any violation is `L1183`, pointing at the

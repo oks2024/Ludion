@@ -113,7 +113,7 @@ worst frame and p99 (`ludion docs running`).
 
 A per-tick JSON Lines record of a scene driven by an input script, for asserting on motion without a
 picture. Three entry points print the same lines: `ludion trace --scene <FILE> [--script <FILE>]
---frames <N> [--channels motor,sensors,ai,ai_states,perception,nav,nav_states]` (built-ins only, no game systems), `cargo run -p <game> --
+--frames <N> [--channels motor,thrust,sensors,ai,ai_states,perception,nav,nav_states]` (built-ins only, no game systems), `cargo run -p <game> --
 --trace <N> [--scene …] [--script …] [--channels …]` (the game's systems run, so its motors move), and
 `ludion_engine::trace_with(builder, scene, &script, frames, &channels)` in a `cargo test`, with
 `write_jsonl` to print. The script is `ludion sim-hash --script`'s format (`ludion docs systems`).
@@ -127,6 +127,7 @@ picture. Three entry points print the same lines: `ludion trace --scene <FILE> [
   appear only when game code called `move_character` on it during that tick; otherwise the line is
   `channel`, `tick`, `entity`, `feet`. A call held to a lane (`ludion docs lane`) adds a last `lane` object: `s`, `ds`, `weight`, `lateral_error`, `pull_blocked`. `sensors`: one line per enter or exit (`phase` `exited` adds
   `cause`: `separated`, `despawned`, `removed`). Within a tick, motor lines precede sensor lines.
+- `thrust` (one line per `ThrustMotor` per tick, after the motor lines; fields in `ludion docs thrust-motor`).
 - `tick` is the frame the tick ran as; an input addressed to frame `N` applies at the start of tick
   `N`. A sensor line is tick `N`'s own physics step (`ludion docs physics-sensors` for the one-tick
   latency a game system sees). Entities print as their `name`, else `e<index>v<generation>`.

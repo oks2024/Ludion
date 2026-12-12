@@ -1,0 +1,592 @@
+# Feature: the thrust motor — three bodies follow a figure eight round two pillars each, one tuning
+# apiece: `held` (plane, high grip, slow turn), `free` (no plane, strafe and lift) and `sprung`
+# (sprung plane, little grip, bounce). For hovering, flying, floating or drifting bodies.
+# Each body is a kinematic box with a `MotorLean` pivot: a long hull, a pale nose at -Z and a dark
+# fin at +Z. The `sprung` body meets the low `bumper` at the outer end of its path. Bare, this scene
+# stands still; the game half is `crates/ludion-testkit/tests/common/mod.rs` (`thrust_builder`). Run
+# `--debug-draw thrust` to see each body's collider, velocity, heading, contacts and sprung plane.
+format: 1
+name: thrust-motor - three thrust motor tunings run figure eights round pillars
+seed: 1
+physics:
+  space: free
+entities:
+  - name: camera
+    components:
+      Transform:
+        translation:
+          - 0.0
+          - 23.5
+          - 24.0
+        rotation:
+          - -45.0
+          - 0.0
+          - 0.0
+      Camera:
+        projection:
+          type: perspective
+          fov_y_deg: 45.0
+  - name: sun
+    components:
+      Transform: {}
+      DirectionalLight:
+        direction:
+          - 0.5
+          - -0.8
+          - -0.35
+        color:
+          - 1.0
+          - 0.96
+          - 0.86
+        intensity: 1.4
+  - name: ground
+    components:
+      Transform:
+        scale:
+          - 60.0
+          - 1.0
+          - 40.0
+      Mesh:
+        shape: plane
+        color:
+          - 0.16
+          - 0.19
+          - 0.15
+          - 1.0
+        roughness: 0.9
+  - name: held
+    components:
+      Transform:
+        translation:
+          - -13.0
+          - 0.5
+          - 0.0
+        rotation:
+          - 0.0
+          - -138.8
+          - 0.0
+      Collider:
+        shape:
+          box:
+            half_extents:
+              - 0.6
+              - 0.3
+              - 1.2
+        body: kinematic
+      ThrustMotor:
+        max_speed: 6.0
+        acceleration: 8.0
+        drag: 0.5
+        grip: 6.0
+        turn_rate_deg: 100.0
+        turn_acceleration_deg: 200.0
+        plane:
+          axes: xz
+          at: 0.5
+  - name: held-lean
+    components:
+      Parent:
+        index: 3
+        generation: 0
+      Transform: {}
+      MotorLean:
+        turn_deg: 30.0
+        accel_deg: 8.0
+  - name: held-hull
+    components:
+      Parent:
+        index: 4
+        generation: 0
+      Transform:
+        scale:
+          - 1.0
+          - 0.4
+          - 2.2
+      Mesh:
+        shape: cube
+        color:
+          - 0.85
+          - 0.35
+          - 0.02
+          - 1.0
+        roughness: 0.5
+  - name: held-nose
+    components:
+      Parent:
+        index: 4
+        generation: 0
+      Transform:
+        translation:
+          - 0.0
+          - 0.0
+          - -1.35
+        scale:
+          - 0.7
+          - 0.35
+          - 0.5
+      Mesh:
+        shape: cube
+        color:
+          - 0.95
+          - 0.95
+          - 0.9
+          - 1.0
+        roughness: 0.5
+  - name: held-fin
+    components:
+      Parent:
+        index: 4
+        generation: 0
+      Transform:
+        translation:
+          - 0.0
+          - 0.5
+          - 0.8
+        scale:
+          - 0.12
+          - 0.7
+          - 0.6
+      Mesh:
+        shape: cube
+        color:
+          - 0.1
+          - 0.1
+          - 0.13
+          - 1.0
+        roughness: 0.6
+  - name: free
+    components:
+      Transform:
+        translation:
+          - 0.0
+          - 4.5
+          - 0.0
+        rotation:
+          - 0.0
+          - -138.8
+          - 0.0
+      Collider:
+        shape:
+          box:
+            half_extents:
+              - 0.6
+              - 0.3
+              - 1.2
+        body: kinematic
+      ThrustMotor:
+        max_speed: 7.0
+        acceleration: 14.0
+        strafe_acceleration: 14.0
+        lift_acceleration: 14.0
+        drag: 0.5
+        grip: 1.0
+        turn_rate_deg: 200.0
+  - name: free-lean
+    components:
+      Parent:
+        index: 8
+        generation: 0
+      Transform: {}
+      MotorLean:
+        turn_deg: 15.0
+        strafe_deg: 18.0
+        accel_deg: 8.0
+  - name: free-hull
+    components:
+      Parent:
+        index: 9
+        generation: 0
+      Transform:
+        scale:
+          - 1.0
+          - 0.4
+          - 2.2
+      Mesh:
+        shape: cube
+        color:
+          - 0.03
+          - 0.28
+          - 0.8
+          - 1.0
+        roughness: 0.5
+  - name: free-nose
+    components:
+      Parent:
+        index: 9
+        generation: 0
+      Transform:
+        translation:
+          - 0.0
+          - 0.0
+          - -1.35
+        scale:
+          - 0.7
+          - 0.35
+          - 0.5
+      Mesh:
+        shape: cube
+        color:
+          - 0.95
+          - 0.95
+          - 0.9
+          - 1.0
+        roughness: 0.5
+  - name: free-fin
+    components:
+      Parent:
+        index: 9
+        generation: 0
+      Transform:
+        translation:
+          - 0.0
+          - 0.5
+          - 0.8
+        scale:
+          - 0.12
+          - 0.7
+          - 0.6
+      Mesh:
+        shape: cube
+        color:
+          - 0.1
+          - 0.1
+          - 0.13
+          - 1.0
+        roughness: 0.6
+  - name: sprung
+    components:
+      Transform:
+        translation:
+          - 13.0
+          - 1.2
+          - 0.0
+        rotation:
+          - 0.0
+          - -138.8
+          - 0.0
+      Collider:
+        shape:
+          box:
+            half_extents:
+              - 0.6
+              - 0.3
+              - 1.2
+        body: kinematic
+      ThrustMotor:
+        max_speed: 7.0
+        acceleration: 10.0
+        lift_acceleration: 12.0
+        drag: 0.6
+        grip: 0.3
+        turn_rate_deg: 180.0
+        plane:
+          axes: xz
+          at: 1.2
+          spring:
+            response: 4.0
+            max_offset: 1.0
+        collision:
+          bounce:
+            restitution: 0.6
+  - name: sprung-lean
+    components:
+      Parent:
+        index: 13
+        generation: 0
+      Transform: {}
+      MotorLean:
+        turn_deg: 30.0
+        accel_deg: 8.0
+  - name: sprung-hull
+    components:
+      Parent:
+        index: 14
+        generation: 0
+      Transform:
+        scale:
+          - 1.0
+          - 0.4
+          - 2.2
+      Mesh:
+        shape: cube
+        color:
+          - 0.65
+          - 0.04
+          - 0.3
+          - 1.0
+        roughness: 0.5
+  - name: sprung-nose
+    components:
+      Parent:
+        index: 14
+        generation: 0
+      Transform:
+        translation:
+          - 0.0
+          - 0.0
+          - -1.35
+        scale:
+          - 0.7
+          - 0.35
+          - 0.5
+      Mesh:
+        shape: cube
+        color:
+          - 0.95
+          - 0.95
+          - 0.9
+          - 1.0
+        roughness: 0.5
+  - name: sprung-fin
+    components:
+      Parent:
+        index: 14
+        generation: 0
+      Transform:
+        translation:
+          - 0.0
+          - 0.5
+          - 0.8
+        scale:
+          - 0.12
+          - 0.7
+          - 0.6
+      Mesh:
+        shape: cube
+        color:
+          - 0.1
+          - 0.1
+          - 0.13
+          - 1.0
+        roughness: 0.6
+  - name: pillar-held-near
+    components:
+      Transform:
+        translation:
+          - -13.0
+          - 1.5
+          - 5.7
+      Collider:
+        shape:
+          box:
+            half_extents:
+              - 0.7
+              - 1.5
+              - 0.7
+        body: static
+  - name: pillar-held-far
+    components:
+      Transform:
+        translation:
+          - -13.0
+          - 1.5
+          - -5.7
+      Collider:
+        shape:
+          box:
+            half_extents:
+              - 0.7
+              - 1.5
+              - 0.7
+        body: static
+  - name: pillar-free-near
+    components:
+      Transform:
+        translation:
+          - 0.0
+          - 2.5
+          - 5.7
+      Collider:
+        shape:
+          box:
+            half_extents:
+              - 0.5
+              - 2.5
+              - 0.5
+        body: static
+  - name: pillar-free-far
+    components:
+      Transform:
+        translation:
+          - 0.0
+          - 2.5
+          - -5.7
+      Collider:
+        shape:
+          box:
+            half_extents:
+              - 0.5
+              - 2.5
+              - 0.5
+        body: static
+  - name: pillar-sprung-near
+    components:
+      Transform:
+        translation:
+          - 13.0
+          - 1.5
+          - 5.7
+      Collider:
+        shape:
+          box:
+            half_extents:
+              - 0.7
+              - 1.5
+              - 0.7
+        body: static
+  - name: pillar-sprung-far
+    components:
+      Transform:
+        translation:
+          - 13.0
+          - 1.5
+          - -5.7
+      Collider:
+        shape:
+          box:
+            half_extents:
+              - 0.7
+              - 1.5
+              - 0.7
+        body: static
+  - name: bumper
+    components:
+      Transform:
+        translation:
+          - 13.8
+          - 0.75
+          - 10.3
+      Collider:
+        shape:
+          box:
+            half_extents:
+              - 2.0
+              - 0.75
+              - 0.3
+        body: static
+  - name: pillar-held-near-mesh
+    components:
+      Parent:
+        index: 18
+        generation: 0
+      Transform:
+        scale:
+          - 1.4
+          - 3.0
+          - 1.4
+      Mesh:
+        shape: cube
+        color:
+          - 0.5
+          - 0.48
+          - 0.45
+          - 1.0
+        roughness: 0.8
+  - name: pillar-held-far-mesh
+    components:
+      Parent:
+        index: 19
+        generation: 0
+      Transform:
+        scale:
+          - 1.4
+          - 3.0
+          - 1.4
+      Mesh:
+        shape: cube
+        color:
+          - 0.5
+          - 0.48
+          - 0.45
+          - 1.0
+        roughness: 0.8
+  - name: pillar-free-near-mesh
+    components:
+      Parent:
+        index: 20
+        generation: 0
+      Transform:
+        scale:
+          - 1.0
+          - 5.0
+          - 1.0
+      Mesh:
+        shape: cube
+        color:
+          - 0.5
+          - 0.48
+          - 0.45
+          - 1.0
+        roughness: 0.8
+  - name: pillar-free-far-mesh
+    components:
+      Parent:
+        index: 21
+        generation: 0
+      Transform:
+        scale:
+          - 1.0
+          - 5.0
+          - 1.0
+      Mesh:
+        shape: cube
+        color:
+          - 0.5
+          - 0.48
+          - 0.45
+          - 1.0
+        roughness: 0.8
+  - name: pillar-sprung-near-mesh
+    components:
+      Parent:
+        index: 22
+        generation: 0
+      Transform:
+        scale:
+          - 1.4
+          - 3.0
+          - 1.4
+      Mesh:
+        shape: cube
+        color:
+          - 0.5
+          - 0.48
+          - 0.45
+          - 1.0
+        roughness: 0.8
+  - name: pillar-sprung-far-mesh
+    components:
+      Parent:
+        index: 23
+        generation: 0
+      Transform:
+        scale:
+          - 1.4
+          - 3.0
+          - 1.4
+      Mesh:
+        shape: cube
+        color:
+          - 0.5
+          - 0.48
+          - 0.45
+          - 1.0
+        roughness: 0.8
+  - name: bumper-mesh
+    components:
+      Parent:
+        index: 24
+        generation: 0
+      Transform:
+        scale:
+          - 4.0
+          - 1.5
+          - 0.6
+      Mesh:
+        shape: cube
+        color:
+          - 0.55
+          - 0.4
+          - 0.05
+          - 1.0
+        roughness: 0.8

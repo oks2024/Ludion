@@ -286,6 +286,7 @@ NavObstacle: { radius: 1.2 }   # enabled: false is ignored but keeps tracking it
 ## Feeding the motor
 
 `NavSteering` is a velocity: multiply by `dt`, move before physics, and let the moveset own gravity.
+A thrust motor takes it as is: `ThrustLinear::Velocity(steering.velocity)` (`ludion docs thrust-motor`).
 
 ```rust
 fn motor_mover(world: &mut World, ctx: &SystemCtx) {

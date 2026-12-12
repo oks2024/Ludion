@@ -39,12 +39,12 @@ const SNAP_DEG: f32 = 1e-3;
 /// lean ease to 0 and the roll holds its turn. A teleport keeps the lean.
 ///
 /// `strafe_deg` adds a roll into the motor's sideways push: a positive angle puts the right side down
-/// for a push to the right (a negative roll), a negative one leans away, and a turn alone never shows
-/// in it. The lean follows acceleration, so that of a held strafe fades as the body nears its steady
-/// sideways speed, like the pitch: faster with more `grip` and `drag`, and smoothed by `response`. A
-/// game that wants a held tilt writes the rotation of a pivot of its own, one without `MotorLean`. A
-/// motor with a `strafe_acceleration` of 0 cannot push sideways and gives none. The turn roll and the
-/// strafe roll add up, held within `-90..=90`.
+/// for a push to the right (a negative roll), a negative one leans away, and a turn alone shows in it
+/// by under a degree at ordinary settings. The lean follows acceleration, so that of a held strafe
+/// fades as the body nears its steady sideways speed, like the pitch: faster with more `grip` and
+/// `drag`, and smoothed by `response`. A game that wants a held tilt writes the rotation of a pivot of
+/// its own, one without `MotorLean`. A motor with a `strafe_acceleration` of 0 cannot push sideways
+/// and gives none. The turn roll and the strafe roll add up, held within `-90..=90`.
 ///
 /// The tilt stays as it was after `MotorLean` is removed, after the motor or its `ThrustMotor` is
 /// removed, and after the pivot is reparented to something that is not a motor. To reset it, zero the

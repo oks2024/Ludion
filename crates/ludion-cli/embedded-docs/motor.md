@@ -4,7 +4,7 @@ description: The 3D character motor — CharacterMotor capsule, move_character, 
 
 # Character motor
 
-**Scope:** a walking, jumping or crouching 3D character against a physics world: the `CharacterMotor` capsule, `move_character`, the `MoveReport` it returns, platform carry and conveyors, resize and teleport, the `motor` debug draw. Holding a motor to a path corridor is `ludion docs lane`. The 2D tier's `move_and_slide` is `ludion docs collision`; the bodies the motor walks on and pushes are `ludion docs physics`; trigger volumes are `ludion docs physics-sensors`; paths a platform follows are `ludion docs path`.
+**Scope:** a walking, jumping or crouching 3D character against a physics world: the `CharacterMotor` capsule, `move_character`, the `MoveReport` it returns, platform carry and conveyors, resize and teleport, the `motor` debug draw. Holding a motor to a path corridor is `ludion docs lane`. The 2D tier's `move_and_slide` is `ludion docs collision`; the bodies the motor walks on and pushes are `ludion docs physics`; trigger volumes are `ludion docs physics-sensors`; paths a platform follows are `ludion docs path`. A body that flies, hovers or drifts with inertia is `ludion docs thrust-motor`.
 
 The motor moves the character; the **moveset owns gravity, its own velocity and jump; an external push is the motor's** (`ludion docs motor-push`) — pass `move_character` the displacement you want this tick and read the report.
 

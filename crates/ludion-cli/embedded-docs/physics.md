@@ -211,6 +211,7 @@ its `Collider` changes, reported once per offender. Rapier mapping: `ludion devd
 - `ludion docs debug-draw` — the `colliders` category: every body as a wireframe, coloured by kind.
 - `ludion docs collision-layers` — which pairs never meet, and query filters.
 - `ludion docs physics-joints` — the `Joint` and `JointMotor` components.
+- `ludion docs thrust-motor` — a kinematic body moved by thrust, drag and turn rates.
 - `ludion docs physics-time-scale` — `scale_time`, `freeze`, hit-stop.
 - `ludion docs physics-scale` — the gated scales, the horde shape, `L4034`.
 - `ludion docs projectiles` — pooled 3D shots swept against physics and the `spatial3d` index.
