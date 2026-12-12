@@ -18,6 +18,7 @@ use super::hit::{HitScene, Top};
 use super::layout::ScrollRange;
 use super::layout_draw::{LayoutMemo, lay_out_group, layout_frame};
 use super::pointer::element_group;
+use super::slider::drawn_slider;
 use crate::components::{UiList, UiRadial, UiRect, UiShape, UiText};
 use crate::fonts::FontLibrary;
 
@@ -102,6 +103,10 @@ fn lowest_key(world: &World, entity: EntityId) -> Option<(i32, EntityId)> {
     }
     if let Some(c) = world.get::<UiRadial>(entity).ok().flatten() {
         take(c.visible, c.order);
+    }
+    if let Some((slider, _)) = drawn_slider(world, entity) {
+        let group = world.get::<UiGroup>(entity).ok().flatten();
+        take(group.is_some_and(|g| g.visible), slider.order);
     }
     order.map(|o| (o, entity))
 }

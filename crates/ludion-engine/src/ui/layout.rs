@@ -199,8 +199,8 @@ pub(crate) fn clean(value: f32) -> f32 {
     }
 }
 
-/// `L1617` for every `UiLayout` on an entity without a `UiGroup`, at
-/// `/entities/{i}/components/UiLayout`.
+/// `L1617` for every `UiLayout`, `UiScrollBar`, `UiValue` or `UiSlider` on an entity without what it
+/// needs, at `/entities/{i}/components/{Component}`.
 pub(crate) fn scene_ui_layout_diagnostics(scene: &Scene) -> Vec<Diagnostic> {
     let mut out = Vec::new();
     for (i, entity) in scene.entities.iter().enumerate() {
@@ -227,6 +227,31 @@ pub(crate) fn scene_ui_layout_diagnostics(scene: &Scene) -> Vec<Diagnostic> {
                 .with_help(
                     "add the missing `UiGroup` or `UiLayout`, or remove the `UiScrollBar`; `ludion explain L1617`",
                 ),
+            );
+        }
+        if has("UiValue") && !has("UiGroup") {
+            out.push(
+                Diagnostic::new(
+                    code::UI_GROUP_IGNORED,
+                    "this `UiValue` has no effect: its entity has no `UiGroup`".to_string(),
+                )
+                .with_path(format!("/entities/{i}/components/UiValue"))
+                .with_help("add a `UiGroup` or remove the `UiValue`; `ludion explain L1617`"),
+            );
+        }
+        if has("UiSlider") && !(has("UiGroup") && has("UiValue")) {
+            let missing = match (has("UiGroup"), has("UiValue")) {
+                (false, false) => "no `UiGroup` and no `UiValue`",
+                (false, true) => "no `UiGroup`",
+                _ => "no `UiValue`",
+            };
+            out.push(
+                Diagnostic::new(
+                    code::UI_GROUP_IGNORED,
+                    format!("this `UiSlider` has no effect: its entity has {missing}"),
+                )
+                .with_path(format!("/entities/{i}/components/UiSlider"))
+                .with_help("add what is missing or remove the `UiSlider`; `ludion explain L1617`"),
             );
         }
     }

@@ -20,7 +20,7 @@ fn focus_system(world: &mut World, ctx: &SystemCtx) {
     };
     let cursors: Vec<EntityId> = world.query_ids::<(&UiFocus,)>().map(|(id, _)| id).collect();
     for cursor in cursors {
-        if let Some(hit) = ui_focus_step(world, cursor, nav, ctx.time.rate()) {
+        if let Some(hit) = ui_focus_step(world, cursor, nav, ctx.time.rate()).activation {
             // `hit.item` was activated; `hit.index` is the entry index when it is a `UiList`.
         }
     }
@@ -41,8 +41,10 @@ Nothing runs unless the game calls the step: no engine system moves focus. `crat
 | `UiFocus` | `repeat_delay` | `0.4` | seconds a direction is held before it repeats; finite, `>= 0` (`L1624`) |
 | | `repeat_interval` | `0.1` | seconds between repeats; finite, `> 0` (`L1624`) |
 | | `deadzone` | `0.5` | stick magnitude ignored, in `[0, 1)` (`L1624`) |
-| `UiFocusState` | `focused` | none | engine-written: the focused item (or a focused `UiList`) |
+| `UiFocusState` | `focused` | none | the focused item (or a focused `UiList`): engine-written, and yours to write, for example when you open a submenu. For your write the step neither scrolls to the item nor records `last`: if you need them, set `UiLayout.scroll` and `UiFocusGroup.last` yourself |
 | | `held`, `held_ticks` | none, `0` | engine-written: the repeat latch |
+| | `edited`, `edited_value` | none, none | engine-written: the `UiValue` being edited and its last reported value (`ludion docs ui-value`) |
+| | `held_on` | none | engine-written: the `UiValue` the held direction was pressed on, the only one it steps |
 | | `scrolled` | `false` | engine-written: the pad moved content under the pointer; read and cleared by the next `ui_pointer_step` (or `ui_focus_step`), so a resting mouse keeps the pad's focus |
 
 ```yaml
@@ -69,9 +71,10 @@ Nothing runs unless the game calls the step: no engine system moves focus. `crat
 | `next_group` | edge | `Tab` (no `Shift`), `RightShoulder` |
 | `prev_group` | edge | `Shift+Tab`, `LeftShoulder` |
 | `activate` | edge | `Enter`, `Space`, `South` |
+| `coarse` | held level | `Shift`, `LeftTrigger` — big steps of a `UiValue` |
 | `back` | edge | `Escape`, `East` — ignored by the step, the game acts on it |
 
-`UiFocusNav::from_actions(&actions, input)` reads the reserved actions `ui_prev` (up), `ui_next` (down), `ui_left`, `ui_right` as held levels and `ui_next_group`, `ui_prev_group`, `ui_activate`, `ui_back` as presses; an action the map does not define keeps the `from_input` value, and `stick` always comes from the input. A struct literal works too: every field is public.
+`UiFocusNav::from_actions(&actions, input)` reads the reserved actions `ui_prev` (up), `ui_next` (down), `ui_left`, `ui_right`, `ui_coarse` as held levels and `ui_next_group`, `ui_prev_group`, `ui_activate`, `ui_back` as presses; an action the map does not define keeps the `from_input` value, and `stick` always comes from the input. A struct literal works too: every field is public.
 
 ## Rules
 
@@ -80,8 +83,9 @@ Nothing runs unless the game calls the step: no engine system moves focus. `crat
 - **Across panels** go by panel order `(order, id)`, never by screen position: with no item that way, right/down move to the next panel and left/up to the previous, without wrapping; `next_group`/`prev_group` wrap. Entering a panel lands on its `last` while it is still an item, else its first item.
 - **Live panels:** a panel counts while it and every ancestor group are `visible` and it has at least one item. A focus that died, stopped being an item or sits in a panel that stopped being live is repaired to the first live panel's entry item.
 - **Repeat:** the levels win over the stick, opposite pairs cancel (up/down before left/right); the stick past `deadzone` picks its dominant axis, ties vertical. A new direction fires at once; held, it fires again after `repeat_delay` and every `repeat_interval` after, converted to ticks at the tick rate (round half up, minimum 1). At 60 Hz with the defaults that is ticks 0, 24, 30, 36, … The latch lives in `UiFocusState`, which is hashed, so a rerun and a snapshot restore repeat identically.
-- **Scroll follows focus.** On every focus change the step writes the panel's `UiLayout.scroll` to the smallest value that shows the focused slot whole (its start when it is longer than the view), clamped to the scrollable range, and only when it differs. The step is the one focus-driven writer; the mouse wheel writes the same field through `ui_pointer_step` (`ludion docs ui-scroll`). In the example grid (two of four 180-tall rows shown, gap 8, padding 12) row 3 scrolls to `188` and row 4 to `376`.
+- **Scroll follows focus.** On every focus change it makes (not your write of `focused`) the step writes the panel's `UiLayout.scroll` to the smallest value that shows the focused slot whole (its start when it is longer than the view), clamped to the scrollable range, and only when it differs. The step is the one focus-driven writer; the mouse wheel writes the same field through `ui_pointer_step` (`ludion docs ui-scroll`). In the example grid (two of four 180-tall rows shown, gap 8, padding 12) row 3 scrolls to `188` and row 4 to `376`.
 - **A `UiList` is one item.** Focused, it keeps its own cursor: up/down (repeat included) go to its `navigate` and never leave the list; left/right and the group edges leave it; `activate` returns the list's index as `UiActivation.index` (none on a disabled entry). Any other item activates with `index: None`.
+- **A `UiValue` is one item.** Focused, the directions along its axis step it instead of moving focus; the cross axis and the group edges leave it. The step returns the change in `UiFocusResult.value` (`ludion docs ui-value`).
 - **Highlight is the game's job.** Read `UiFocusState.focused` and write the styles only when it changes (keep the last-styled id in a game component on the cursor); writing every tick churns the world hash and any diff.
 - Every write (`UiFocusState`, `UiFocusGroup.last`, `UiLayout.scroll`, a list's `selected`) happens only on change, so an idle menu leaves the hash untouched. Two cursors are two `UiFocus` entities, each stepped by its own call.
 - **Sim or presentation.** A cursor only sees panels of its own kind: a sim cursor the sim panels, a presentation cursor the presentation panels, and a panel's child of the other kind is not an item. Build the whole menu (cursor, panels, items) from one kind. Step a sim cursor from a sim system and a presentation cursor from a `presentation_system`: from a sim system its panels are invisible, so the step reports `L1626` once and moves nothing.
@@ -101,6 +105,7 @@ Nothing runs unless the game calls the step: no engine system moves focus. `crat
 
 - `ludion docs ui-layout` — the panels: slots, fit, scroll and clip.
 - `ludion docs ui-list` — `UiList`, the item a focused list hands its cursor to.
+- `ludion docs ui-value` — a number the arrows and the pad change.
 - `ludion docs ui-pointer` — the mouse over the same panels: hover, click, and a consumed flag.
 - `ludion docs input` — action maps and rebinding.
 - `ludion docs components-ui` — every UI component in one table.

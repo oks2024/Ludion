@@ -71,7 +71,7 @@ fn focus_system(world: &mut World, ctx: &SystemCtx) {
     };
     let cursors: Vec<EntityId> = world.query_ids::<(&UiFocus,)>().map(|(id, _)| id).collect();
     for cursor in cursors {
-        let activation = ui_focus_step(world, cursor, nav, ctx.time.rate());
+        let activation = ui_focus_step(world, cursor, nav, ctx.time.rate()).activation;
         let focused = world
             .get::<UiFocusState>(cursor)
             .ok()

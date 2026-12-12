@@ -23,6 +23,7 @@ use super::pointer::element_group;
 use super::scroll_bar::{BarBoxes, BarPart, DrawKey, bar_rows, draw_key, keys_of};
 use super::shape::path_contains;
 use super::shape::{shape_contains, shape_instances};
+use super::slider::{drawn_slider, slider_hit_row};
 use super::{radial_hit, radial_layout, ui_list_draw, ui_text_draw};
 use crate::components::{
     Anchor, UiList, UiRadial, UiRect, UiScrollBar, UiShape, UiText, UiWorldAnchor,
@@ -40,6 +41,8 @@ use ludion_font::FontFace;
 /// A `UiRect` is its one resolved rect, a `UiText` the bounding box of its glyph quads, a `UiList`
 /// its background panel (use [`list_hit`](crate::ui::list_hit) for the item index of an ungrouped
 /// list), a `UiRadial` its sectors and annulus ([`radial_hit`]; the group-placed box when grouped).
+/// A `UiSlider` beside a `UiGroup` and a `UiValue` is the group's whole box, through the group's
+/// scale, rotation, clip and visibility, whatever the drawn parts cover.
 /// An entity holding several UI components is hit when any of them is. The box is half-open
 /// and the clip test is `d < 0`, so a cursor exactly on a clip edge is outside.
 ///
@@ -91,7 +94,8 @@ pub fn ui_hit(
 /// (only sim elements are visible from a sim system);
 /// an overlay that must not block the pointer is hidden with `visible: false`.
 ///
-/// A drawn `UiScrollBar` (track or thumb) is a hit on its scroller entity. `None` over empty screen,
+/// A drawn `UiScrollBar` (track or thumb) is a hit on its scroller entity, and a `UiSlider` is
+/// picked anywhere in its group's box, with its own `order`. `None` over empty screen,
 /// for a non-finite cursor or when the camera does not resolve. One call
 /// resolves the camera, fonts and group layouts once, so it costs one pass over the entities.
 ///
@@ -427,6 +431,20 @@ impl<'w> HitScene<'w> {
                 }
             }
         }
+        if let Some((slider, _)) = drawn_slider(world, entity) {
+            let frame = self.base.frame();
+            let rows = slider_hit_row(
+                &frame,
+                &mut self.poses,
+                &mut self.groups,
+                entity,
+                slider,
+                &mut self.degraded,
+            );
+            if contains(&rows, cursor) {
+                take(slider.order);
+            }
+        }
         best
     }
 
@@ -670,6 +688,7 @@ fn has_ui(world: &World, id: EntityId) -> bool {
         || world.get::<UiShape>(id).ok().flatten().is_some()
         || world.get::<UiRadial>(id).ok().flatten().is_some()
         || world.get::<UiScrollBar>(id).ok().flatten().is_some()
+        || drawn_slider(world, id).is_some()
 }
 
 /// Tests the cursor against what [`hud::post`] left of one row: its bounding box (half-open) and its

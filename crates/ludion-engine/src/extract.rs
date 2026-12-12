@@ -58,7 +58,7 @@ use crate::components::{
     Mesh, MeshBlend, MeshGrid, MeshSource, ParentJoint, ParticleEmitter, PointLight, PostProcess,
     PostProfile, ProbeShape, Projection, ReflectionProbe, Rim, SkinBone, SpotLight, Sprite,
     SpriteBlend, Text, Tilemap, TonemapOperator, Transform, UiList, UiRadial, UiRect, UiScrollBar,
-    UiShape, UiText,
+    UiShape, UiSlider, UiText,
 };
 use crate::components::{AnimationLayer, AnimationLayers, BlendClock, LayerMode, layer_weight_at};
 use crate::components::{ExposureMode, GrainMotion, Metering};
@@ -1120,6 +1120,7 @@ fn extract_inner(
             TypeId::of::<UiRadial>(),
             TypeId::of::<SubtitleView>(),
             TypeId::of::<UiShape>(),
+            TypeId::of::<UiSlider>(),
         ],
     );
     for (index, id) in ui_carriers {
@@ -1577,6 +1578,17 @@ fn extract_inner(
                     degraded: &mut *degraded,
                 },
             );
+        }
+        if let Some((slider, value)) = ui::slider::drawn_slider(world, id) {
+            ui_entries.extend(ui::slider::slider_rows(
+                &hud,
+                &mut poses,
+                &mut groups,
+                id,
+                slider,
+                value,
+                degraded,
+            ));
         }
     }
     if world.component_count::<UiScrollBar>() > 0 {

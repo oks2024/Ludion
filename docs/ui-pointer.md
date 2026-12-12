@@ -64,6 +64,7 @@ For a read-only question, `math::ui_pick(world, viewport, cursor, now)` returns 
 - **Lists.** Hovering an enabled line of the focused `UiList` makes it the list's `selected`; this needs the list focused, so it needs `UiFocus`. A disabled line is never selected.
 - **Activation on release** over the item the button went down on returns `UiActivation { item, index }`; dragging off before the release cancels. For a `UiList`, `index` is the line under the release: a release on another line of the same list activates that line, a release on a disabled line or the title activates nothing. Any other item has `index: None`.
 - **Drag capture.** `consumed` is true while hovering UI, while a press that started on UI is held, and on its release tick: a press on a card dragged onto the ground and released there never reaches the world pick. A press that started on empty screen is not captured; dragged onto UI it is consumed by the hover only. A drag of a `UiDraggable` is also consumed through its release and reports that release as `drop`: the world sees it through `drop`, not the click pick.
+- **Values are clamped, not moved.** Each call holds every `UiValue` of the cursor's kind inside its range; no click or drag changes a value (`ludion docs ui-value`).
 - **Writes only on change.** `UiPointerState`, focus and a list's `selected` are written only when they change, so a still mouse leaves the hash untouched. A non-finite position hits nothing.
 - **Sim or presentation.** A cursor routes only over UI of its own kind: a sim cursor the sim elements, a presentation cursor the presentation ones, so hashed state never names a presentation entity. A presentation overlay drawn over a sim card does not block a sim cursor. Step a sim cursor from a sim system and a presentation cursor from a `presentation_system`: from a sim system a presentation cursor reports `L1627` once and writes nothing. A sim cursor places world-anchored UI with the sim camera only; without one those elements are skipped, `L1627`.
 - **Determinism.** The state is hashed sim state driven by recorded input. It depends on the render extent, as mouse positions already do: a recording carries both, so a replay at its recorded extent repeats exactly.
@@ -119,6 +120,7 @@ Without `UiFocusable` the component is ignored (`L1629`).
 
 - `ludion docs ui-focus` — the cursor, panels and items the pointer focuses.
 - `ludion docs ui-layout` — the panels: slots, fit, scroll and clip.
+- `ludion docs ui-value` — a number the arrows and the pad change.
 - `ludion docs ui-scroll` — the wheel over scrolling panels.
 - `ludion docs screen-ui` — the canvas, anchors and `order`.
 - `ludion docs tilemaps` — picking the cell a world drop lands on.

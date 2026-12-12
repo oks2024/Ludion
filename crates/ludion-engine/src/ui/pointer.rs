@@ -20,6 +20,7 @@ use super::hit::{BarGeometry, HitScene};
 use super::pixel_scale;
 use super::scroll::{WheelTarget, route_wheel, wheel_targets, write_scroll};
 use super::scroll_bar::{BarPart, canvas_point, fraction_at, thumb_offset};
+use super::value::clamp_values;
 use crate::components::{Anchor, UiList, UiRadial, UiRect, UiShape, UiText};
 use crate::diagnostics::{is_latched, report};
 
@@ -115,6 +116,8 @@ pub struct UiDrop {
 /// wheel scrolls nothing (a non-zero wheel still reports `wheel_consumed`). A bar that goes away
 /// mid-press moves nothing, and the release still activates nothing.
 ///
+/// Every `UiValue` of the cursor's kind is clamped into its range first; the mouse moves none.
+///
 /// The step writes [`UiPointerState`] on the cursor, only when it changes. A dead cursor returns the
 /// default and writes nothing; a presentation cursor stepped from a sim system reports `L1627` once
 /// and does the same. A sim cursor places world-anchored elements with a sim `Camera` only; without
@@ -133,6 +136,7 @@ pub fn ui_pointer_step(
         report_phase(world);
         return UiPointerResult::default();
     }
+    clamp_values(world, presentation);
     let before = world.get::<UiPointerState>(cursor).ok().flatten().copied();
     let prev = before.unwrap_or_default();
     let panels = collect_panels(world, now.rate(), presentation);

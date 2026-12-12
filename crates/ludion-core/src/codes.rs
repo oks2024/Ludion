@@ -2162,7 +2162,7 @@ pub mod code {
     pub const UI_GROUP_CYCLE: DiagnosticCode = DiagnosticCode::new("L1615");
     /// `L1616` — a `group` chain is deeper than the limit.
     pub const UI_GROUP_TOO_DEEP: DiagnosticCode = DiagnosticCode::new("L1616");
-    /// `L1617` — a `group`, `fill_group` or `fill` combination that has no effect, or a `UiLayout` or `UiScrollBar` without the components it needs.
+    /// `L1617` — a `group`, `fill_group` or `fill` combination that has no effect, or a `UiLayout`, `UiScrollBar`, `UiValue` or `UiSlider` without the components it needs.
     pub const UI_GROUP_IGNORED: DiagnosticCode = DiagnosticCode::new("L1617");
     /// `L1618` — a `UiText` or `UiList` `outline` has a non-finite or negative width, or a non-finite colour.
     pub const UI_TEXT_OUTLINE_INVALID: DiagnosticCode = DiagnosticCode::new("L1618");
@@ -2178,6 +2178,8 @@ pub mod code {
     pub const UI_LAYOUT_INVALID: DiagnosticCode = DiagnosticCode::new("L1623");
     /// `L1698` — a `UiScrollBar` has a non-finite or non-positive `width`, a non-finite or negative `min_thumb` or `corner_radius`, or a non-finite colour channel.
     pub const UI_SCROLL_BAR_INVALID: DiagnosticCode = DiagnosticCode::new("L1698");
+    /// `L1699` — a `UiValue` has a non-finite `min`, `max` or `value`, a `step` that is not finite and above 0, or a `big_step` that is not a positive whole multiple of `step`; or a `UiSlider` has a non-finite or negative length, a non-finite colour or a `disabled_opacity` outside `[0, 1]`.
+    pub const UI_VALUE_INVALID: DiagnosticCode = DiagnosticCode::new("L1699");
     /// `L1624` — a `UiFocus` has a non-finite or negative `repeat_delay`, a `repeat_interval` that is not above 0, or a `deadzone` outside `[0, 1)`.
     pub const UI_FOCUS_INVALID: DiagnosticCode = DiagnosticCode::new("L1624");
     /// `L1625` — a `UiFocusGroup` without `UiGroup` + `UiLayout`, or a `UiFocusable` that is not a laid-out child of a focus group; skipped.
@@ -10997,10 +10999,12 @@ A `UiRect` has `fill_group: true` without a `group` (pointer
 `/entities/{i}/components/UiRect/fill_group`), or has `fill: true` beside `group` or `fill_group`
 (`fill` wins and the group fields are ignored). A `UiLayout` on an entity without a `UiGroup` has no
 effect (pointer `/entities/{i}/components/UiLayout`). A `UiScrollBar` on an entity without a `UiGroup` and a
-`UiLayout` has no effect (pointer `/entities/{i}/components/UiScrollBar`).
+`UiLayout` has no effect (pointer `/entities/{i}/components/UiScrollBar`). A `UiValue` on an entity
+without a `UiGroup` has no effect (pointer `/entities/{i}/components/UiValue`). A `UiSlider` on an entity
+without a `UiGroup` and a `UiValue` draws and hits nothing (pointer `/entities/{i}/components/UiSlider`).
 
 Fix: set `group`, or drop `fill_group`; keep either `fill` or the group fields; add a `UiGroup` beside a
-`UiLayout`, or remove the `UiLayout`; give a `UiScrollBar` both, or remove it.",
+`UiLayout` or `UiValue`, or remove it; give a `UiScrollBar` or a `UiSlider` both of its needs, or remove it.",
     },
     CodeEntry {
         code: code::UI_TEXT_OUTLINE_INVALID,
@@ -11092,6 +11096,26 @@ A scene with one is refused.
 
 Fix: give `width` a finite positive size in canvas units, `min_thumb` and `corner_radius` finite values of 0 or
 more, and the colours finite linear straight RGBA.",
+    },
+    CodeEntry {
+        code: code::UI_VALUE_INVALID,
+        severity: Severity::Error,
+        title: "a UiValue or UiSlider is invalid",
+        explanation: "\
+A `UiValue` has a `min`, `max` or `value` that is not finite (pointer
+`/entities/{i}/components/UiValue/min`, `.../UiValue/max`, `.../UiValue/value`), a `step` that is not
+finite or not above 0 (`.../UiValue/step`), or a `big_step` that is not finite, not above 0 or not a
+whole multiple of `step` (`.../UiValue/big_step`). A scene with one is refused. `min >= max` is legal
+(a locked control), and so is a `value` off the step grid or outside the range.
+
+A `UiSlider` has a `track_width`, `corner_radius` or `thumb_size` entry that is not finite or is
+negative (`.../UiSlider/track_width`, `.../UiSlider/corner_radius`, `.../UiSlider/thumb_size`), a
+non-finite colour channel (`.../UiSlider/track_color`, `.../fill_color`, `.../thumb_color`), or a
+`disabled_opacity` outside `[0, 1]` (`.../UiSlider/disabled_opacity`).
+
+Fix: give `min`, `max` and `value` finite numbers, `step` a finite positive one, and `big_step` a whole
+number of steps, or drop it for 10 steps; give the `UiSlider` lengths of at least 0, finite colours and a
+`disabled_opacity` from 0 to 1.",
     },
     CodeEntry {
         code: code::UI_FOCUS_INVALID,
@@ -16294,6 +16318,7 @@ mod tests {
         code::UI_TEXT_SHADOW_INVALID,
         code::UI_LAYOUT_INVALID,
         code::UI_SCROLL_BAR_INVALID,
+        code::UI_VALUE_INVALID,
         code::UI_FOCUS_INVALID,
         code::UI_FOCUS_IGNORED,
         code::UI_FOCUS_PHASE,

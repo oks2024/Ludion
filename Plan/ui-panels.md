@@ -10,6 +10,9 @@
 > longer derives `Eq`.
 > **Chunk 5a mechanized** (wheel scrolling: S1–S6, docs topic `ui-scroll`, example `ui_scroll`).
 > **Chunk 5b mechanized** (`UiScrollBar`: S7–S13, `L1698`, `UiPointerState.thumb_grab`; the bar in `ui_scroll`).
+> **Chunk 6a mechanized** (`UiValue`: V1–V6, `L1699`).
+> **Chunk 6b mechanized** (`UiSlider`: V7–V12).
+> **Chunk 6c mechanized** (keyboard and pad: V13–V18, docs topic `ui-value`).
 > **Decision P11 is provisional — the owner has not confirmed it.**
 >
 > Owed: a gallery scene for ui-panels and its Windows/macOS goldens (a 24-card grid and an order menu
@@ -18,6 +21,8 @@
 > Owed: a gallery scene with Windows and macOS goldens for a scroll bar on a column and on a row, and a human look at the
 > bar's default colours and size (no gallery scene ships before a pinned machine can bless it).
 > Owed: a human check of trackpad scroll speed (`wheel_step` 40 canvas units per notch, fractional deltas proportional).
+> Owed: a gallery scene with Windows and macOS goldens for a slider, and a human look at its default colours and sizes.
+> Owed: a human feel check of a `UiValue`'s repeat and coarse (big step) speed on keyboard and pad.
 
 Asked for by an external game: many panels (a grid of unit cards, order menus), fully playable with a
 controller or with keyboard and mouse, and a click on UI that does not also reach the world.
@@ -117,7 +122,7 @@ second geometry source; wrap them in a layout); a focus `order` field (the slot 
 an engine-registered focus system (`Plan/ui-widgets.md` decision 4 — the game calls the step).
 
 **F2 (provisional). One step the game calls; directions by geometry, then by panel order.**
-`ui_focus_step(world, cursor, nav, rate) -> Option<UiActivation>` runs once per tick from a game system.
+`ui_focus_step(world, cursor, nav, rate) -> UiFocusResult` (V13) runs once per tick from a game system.
 `UiFocusNav` carries held levels `up`/`down`/`left`/`right`, the raw `stick`, and edges `next_group`,
 `prev_group`, `activate`, `back`; `from_input` binds arrows, d-pad, left stick, `Tab`/`Shift+Tab`,
 shoulders, `Enter`/`Space`/`South`, `Escape`/`East`; `from_actions` reads `ui_prev`/`ui_next` (up/down,
@@ -268,6 +273,87 @@ either call order; the pointer step clears it once read (and `ui_focus_step` on 
 calling the focus step does not lose hover focus. *Rejected:* keeping the last pointer position, written on every mouse move and changing the hash of
 every session with a moving mouse. Content moved by `ui_scroll_by` or a game's own write is not seen.
 
+**V1. `UiValue` owns its arithmetic**, as methods in `ludion-components`: it is meaningless without the fields, needs no
+`World`, and the engine and facade already see the crate. *Rejected:* `ludion-core` (five loose f64s), `ludion-engine`.
+
+**V2. Canonical f64: count in integers, divide once.** With the smallest `d` in `0..=12` for which `min` and `step` are
+both `n / 10^d` with integer `n`, a legal value is `(m + k*s) as f64 / 10^d`: both operands exact, one correctly rounded
+division, so the f64 the literal parses to, on every platform. With no such `d` (1/3, or an integer past 2^53):
+`min + k as f64 * step`, never an accumulated sum. `max` is returned as the field itself (a zero end as `+0.0`). In a
+range of more than 2^53 steps, one press may jump to an end.
+
+**V3. `big_step` absent means 10 steps.** Authored, it is a whole multiple of `step` (`L1699`), so a big step stays on the
+grid. A live write that is not one is rounded to a whole number of steps, at least 1.
+
+**V4. Only numbers that can never mean anything are errors:** a non-finite field, `step <= 0`, a `big_step` that is not a
+positive multiple of `step`. `min >= max` (a locked control) and a `value` off the grid or out of range are legal. No
+method panics on any field values, since a game writes them live.
+
+**V5. `UiValue` without `UiGroup` is `L1617`,** as `UiLayout` and `UiScrollBar` are: same cause, same fix.
+
+**V6. A step lands on a legal value in its direction, with a tolerance of `1e-3 * step`.** A value that close to a legal
+position counts as standing on it (an exactly equal position first, else the nearest), and a grid point that close
+below `max` is `max`, not a stop of its own. *Why:* games keep settings as f32,
+and `0.3f32 as f64` is 0.30000001192: compared exactly, the first press down would do nothing visible. Only the steps use
+the tolerance; clamping and fractions are exact, and a step returns a value the caller decides to write.
+
+**V7. `UiSlider` fields**, f32 canvas units, all with defaults: `direction` (`horizontal` | `vertical`), `track_width` 8
+(across the axis; 0 draws a thumb alone), `thumb_size: [along, across]` `[16, 16]` (one pair covers a round knob, a thin
+handle, and `[0, 0]` for a plain gauge), `corner_radius` 8 (all parts, at most half of each shorter side),
+`track_color`, `fill_color`, `thumb_color`, `disabled_opacity` 0.4, `order` 0. No `visible`, `group` or box of its own:
+the `UiGroup` beside it has them.
+
+**V8. One geometry, inside the box.** The thumb travels `box length - thumb length`. The track covers exactly that travel,
+inset by half a thumb at each end, so `fill length / track length` is `UiValue::fraction()`. Every extent across is capped
+at the box, the thumb's length at the box length. Vertical: min at the bottom.
+
+**V9. A plain `order`, not the bar's "after the topmost element".** A game needs both directions, a backdrop under the
+slider and a label over it. It sorts by `(order, slider entity id)`: a child spawned after it draws over it at the same
+`order`, and a backdrop in the same group needs a lower one (or belongs in the parent group).
+
+**V10. The whole group box is hit**, through the group's scale, rotation, clip and visibility, with the slider's draw key:
+a thin track would be hard to press, and V8 keeps everything drawn inside the box.
+
+**V11. Disabled and locked look the same:** every part's alpha times `disabled_opacity`. Both mean "cannot be moved". Such
+a slider is still hit and still blocks the world.
+
+**V12. Diagnostics.** Without `UiGroup` or `UiValue`: `L1617`, draws and hits nothing. Bad numbers: `L1699`. A
+`UiScrollBar` on the same entity needs its `UiLayout` and draws over the slider; no diagnostic.
+
+**V13. `ui_focus_step -> UiFocusResult { activation, value }`** (breaking, `Default`). `value: Option<UiValueChange
+{ item, value, committed }>`. The returns that were `None` are the default.
+
+**V14. A direction along the axis belongs to the control.** Axis: `UiSlider.direction`, horizontal without a slider.
+Right and up increase. At an end, locked or disabled it does nothing and focus stays. `coarse` uses `big_stepped`. The
+cross axis, group edges and activation are as for any item.
+
+**V15. The open edit is two hashed fields of `UiFocusState`**, skipped at default: `edited` and `edited_value`, the
+control the hold changed and the value last reported. The step reports whenever the control's value differs from
+`edited_value`, whoever wrote it. *Why the value too:* when `ui_pointer_step` runs first it does the clamp, and the focus
+step must still report it. `UiFocusState` does not derive `Eq`. The edit ends, and commits once, when the direction is
+released or replaced, or focus is no longer on the control. It is dropped with no report when the control is dead, hidden
+(own group or an ancestor), disabled, or has lost `UiGroup` or `UiValue`. A control that became locked still commits: a
+stock that fell to 0 is a real final value.
+
+**V16. A hold changes only the control it was pressed on.** `UiFocusState.held_on` is set when a new direction starts
+and the focused item, after group edges, is a `UiValue` control, whether or not it can step; it is never set for another
+item, so other UI keeps its hashes. The hold steps only while `held_on` is the focused control. Once focus is seen on
+another item, whoever moved it (that direction, Tab, the mouse, a repair, or the game writing `focused`, say to open a
+submenu), it is cleared until the direction is released or changes. *Why:* otherwise holding right across a row of
+buttons runs into a slider and changes a setting. Cross-axis moves are not affected.
+
+**V17. A tick that commits also steps.** When a tick ends an edit and a new direction fires on a control (right replaced
+by left; Tab and a new direction together), the result is the commit, with the value from before the step (after the
+live-range clamp), and the step happens in that tick, so the control's `value` is already one step past the reported
+commit. If the step changed the value, the edit reopens (`edited_value` the value before the step) and the next call
+reports the preview, or the commit if the direction is already released. *Why:* the result carries one change, and
+deferring the step lost a direction held for exactly one tick. *Rejected:* merging both into one report, which would
+commit a value of the next edit.
+
+**V18. Live range.** Both UI steps set each `UiValue` of the cursor's kind to `clamped(value)`, writing only a change,
+never snapping, so a mouse-only game has it. Cost: one walk of the `UiValue` column; with none in the world it is an empty
+query, with no allocation.
+
 ## Amendment to `Plan/ui-widgets.md`
 
 Its Deferred entries "Widget tree / layout engine", "Engine-side focus across several live lists",
@@ -286,6 +372,10 @@ triggers fired, the widget tree stays refused (P11), input routing becomes one c
 - **4 — drag and drop.** D1–D4.
 - **5a — wheel scrolling.** S1–S6, docs topic `ui-scroll`, example `ui_scroll`.
 - **5b — scroll bars.** S7–S13, `L1698`, `thumb_grab`; the bar and a thumb drag in the `ui_scroll` example. Done.
+- **6a — value.** `UiValue` and its arithmetic, V1–V6, `L1699`.
+- **6b — slider draw.** `UiSlider`: track, fill and thumb, its hit box and place among the scroll neighbours, V7–V12.
+- **6c — keyboard and pad.** The focus step changes a `UiValue`, preview and commit, live range, docs topic `ui-value`,
+  V13–V18.
 
 ## Deferred / non-goals
 

@@ -74,6 +74,7 @@ pub mod trail;
 pub mod tween;
 pub mod ui;
 pub mod ui_shape;
+pub mod ui_value;
 pub mod validators;
 
 pub use ai_levels::{AiFocus, AiLevels, register_ai_levels_components};
@@ -150,6 +151,7 @@ pub use ui::{
     UiTweenTrack, UiWorldAnchor,
 };
 pub use ui_shape::{UiDash, UiLineCap, UiLineJoin, UiShape, UiShapeType, UiStroke};
+pub use ui_value::{UiSlider, UiSliderDirection, UiValue};
 
 /// An entity's human-readable name — the world-side home of a scene entity's `name:` field.
 ///
@@ -7807,6 +7809,14 @@ pub fn builtin_registry() -> Registry {
     registry
         .register::<ludion_physics::ThrustMotorState>("ThrustMotorState")
         .expect("unique");
+    // A stepped number beside a `UiGroup`, appended after `ThrustMotorState`.
+    registry
+        .register_validated::<UiValue>("UiValue")
+        .expect("unique");
+    // The drawn form of a `UiValue`, appended after it: read by extract and `ui_hit`.
+    registry
+        .register_validated::<UiSlider>("UiSlider")
+        .expect("unique");
     // Read only by a sim system: physics, path_follow, camera_rig, pose_blend.
     for name in SIM_ONLY_COMPONENTS {
         registry.mark_sim_only(name).expect("registered above");
@@ -8401,12 +8411,14 @@ mod tests {
                 "UiScrollBar",
                 "ThrustMotor",
                 "ThrustMotorState",
+                "UiValue",
+                "UiSlider",
             ]
         );
         assert_eq!(
             registry.len(),
-            114,
-            "appending the thrust motor state grows the registry to 114"
+            116,
+            "appending the UI slider grows the registry to 116"
         );
     }
 
@@ -13383,7 +13395,14 @@ entities:
             ("UiGroup", vec![("/group", false, true, true)]),
             ("UiShape", vec![("/group", false, true, true)]),
             ("UiFocusGroup", vec![("/last", false, true, true)]),
-            ("UiFocusState", vec![("/focused", false, true, true)]),
+            (
+                "UiFocusState",
+                vec![
+                    ("/edited", false, true, true),
+                    ("/focused", false, true, true),
+                    ("/held_on", false, true, true),
+                ],
+            ),
             (
                 "UiPointerState",
                 vec![

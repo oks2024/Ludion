@@ -92,7 +92,7 @@ fn ui_system(world: &mut World, ctx: &SystemCtx) {
     let pointer = UiPointer::from_input(input, extent);
     let cursors: Vec<EntityId> = world.query_ids::<(&UiFocus,)>().map(|(id, _)| id).collect();
     for cursor in cursors {
-        let pad = ui_focus_step(world, cursor, nav, ctx.time.rate());
+        let pad = ui_focus_step(world, cursor, nav, ctx.time.rate()).activation;
         let mouse = ui_pointer_step(world, cursor, pointer, ctx.time).activation;
         let focused = world
             .get::<UiFocusState>(cursor)

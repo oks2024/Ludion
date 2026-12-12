@@ -16,7 +16,8 @@ use super::hud::{HudFrame, UiEntry, apply_group};
 use super::layout::{ScrollRange, UiLayoutResult, clean};
 use super::pixel_scale;
 use super::scroll::counted_groups_from;
-use crate::components::{UiList, UiRadial, UiRect, UiShape, UiText};
+use super::slider::drawn_slider;
+use crate::components::{UiList, UiRadial, UiRect, UiShape, UiSlider, UiText};
 use crate::entity_list::EntityList;
 use crate::hierarchy::WorldAffines;
 
@@ -113,6 +114,7 @@ pub(crate) fn keys_of(world: &World, ids: &EntityList) -> BTreeMap<EntityId, (i3
             TypeId::of::<UiList>(),
             TypeId::of::<UiRadial>(),
             TypeId::of::<UiShape>(),
+            TypeId::of::<UiSlider>(),
         ],
     );
     bar_keys(world, elements.into_iter().map(|(_, id)| id))
@@ -163,6 +165,8 @@ fn bar_keys(
                 .flatten()
                 .filter(|c| c.visible)
                 .map(|c| (c.order, c.group)),
+            // The slider's own group starts the chain, so a hidden one counts for nothing.
+            drawn_slider(world, element).map(|(slider, _)| (slider.order, Some(element))),
         ];
         for (order, group) in named.into_iter().flatten() {
             let key = (order, element);
@@ -188,6 +192,36 @@ pub(crate) fn draw_key(
     (order, row, 1 + (MAX_GROUP_DEPTH - xf.depth) as u32)
 }
 
+/// A filled rounded box keyed `key`, at `canvas` (`[x, y, w, h]` in canvas units from the top-left
+/// of `box_px`), its `corner_radius` at most half of each side. Not yet placed by the group.
+pub(crate) fn rounded_box(
+    key: (i32, EntityId),
+    box_px: [f32; 4],
+    pixel_scale: f32,
+    canvas: [f32; 4],
+    corner_radius: f32,
+    color: [f32; 4],
+) -> UiEntry {
+    let ps = pixel_scale;
+    let (x, y) = (box_px[0] + canvas[0] * ps, box_px[1] + canvas[1] * ps);
+    let half_size = [canvas[2] * ps * 0.5, canvas[3] * ps * 0.5];
+    let radius = (clean(corner_radius) * ps)
+        .min(half_size[0])
+        .min(half_size[1]);
+    (
+        key.0,
+        key.1,
+        UiInstance::Shape {
+            origin_px: [x + half_size[0], y + half_size[1]],
+            geometry: UiShapeGeometry::RoundedBox { half_size, radius },
+            fill: Some(color),
+            stroke: None,
+            clip: UiClip::NONE,
+            rotation: UiRotation::NONE,
+        },
+    )
+}
+
 /// The track row then the thumb row of scroller `id`, drawn as `key` with the scroller's clip,
 /// scale, rotation and opacity. Empty while the group does not resolve, is hidden or has no bar to
 /// draw. The scroller's own tween is already in its resolved box, so the rows are not tweened again.
@@ -210,25 +244,7 @@ pub(crate) fn bar_rows(
         frame.record_element(key.1, anchor);
     }
     let ps = pixel_scale(frame.viewport);
-    let row = |canvas: [f32; 4], color: [f32; 4]| {
-        let (x, y) = (xf.box_px[0] + canvas[0] * ps, xf.box_px[1] + canvas[1] * ps);
-        let half_size = [canvas[2] * ps * 0.5, canvas[3] * ps * 0.5];
-        let radius = (clean(bar.corner_radius) * ps)
-            .min(half_size[0])
-            .min(half_size[1]);
-        (
-            key.0,
-            key.1,
-            UiInstance::Shape {
-                origin_px: [x + half_size[0], y + half_size[1]],
-                geometry: UiShapeGeometry::RoundedBox { half_size, radius },
-                fill: Some(color),
-                stroke: None,
-                clip: UiClip::NONE,
-                rotation: UiRotation::NONE,
-            },
-        )
-    };
+    let row = |canvas, color| rounded_box(key, xf.box_px, ps, canvas, bar.corner_radius, color);
     let mut rows = vec![
         row(boxes.track, bar.track_color),
         row(boxes.thumb, bar.thumb_color),

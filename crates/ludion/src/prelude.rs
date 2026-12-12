@@ -66,8 +66,9 @@
 //!   (`ludion docs ui-shapes`).
 //! - **UI focus** — one controller cursor ([`UiFocus`]) across several [`UiFocusGroup`] panels of
 //!   [`UiFocusable`] items: build a [`UiFocusNav`] and call [`ui_focus_step`] once per tick, which
-//!   moves focus, repeats a held direction, scrolls the panel and returns a [`UiActivation`]
-//!   (`ludion docs ui-focus`).
+//!   moves focus, repeats a held direction, scrolls the panel and returns a [`UiFocusResult`]: the
+//!   [`UiActivation`] and, on a focused [`UiValue`], the [`UiValueChange`] the directions made
+//!   (`ludion docs ui-focus`, `ludion docs ui-value`).
 //! - **UI pointer** — the mouse over those panels: build a [`UiPointer`] and call
 //!   [`ui_pointer_step`] once per tick, before the game's world pick, which hovers and focuses the
 //!   topmost item, returns an activation on a click and writes [`UiPointerState`], whose `consumed`
@@ -334,25 +335,25 @@ pub use ludion_engine::{
     TransformHierarchy, TurnSpec, UiAnchorBehind, UiAnchorShow, UiClipShape, UiClock, UiEase,
     UiFocus, UiFocusDir, UiFocusGroup, UiFocusState, UiFocusable, UiGroup, UiLayout,
     UiLayoutDirection, UiLayoutFit, UiList, UiListItem, UiPointerState, UiRect, UiScrollBar,
-    UiSlot, UiText, UiTween, UiTweenField, UiTweenRepeat, UiTweenTrack, UiWorldAnchor,
-    VOLLEY_MAX_BULLETS, VOLLEY_SALT, VerticalAnchor, Viewmodel, ViewmodelLens, Visibility, Volley,
-    VolleyCenter, VolleyShape, WindowMode, WorldPose, ZoneSweep, add_fov_kick, add_kick, add_look,
-    add_look_counts, add_trauma, advance_volleys, animation_events, blend_clocks, builtin_registry,
-    bullet_age, bullet_is_alive, bullet_position, camera_occluders, camera_relative,
-    camera_relative_yaw, character_fit, character_fit_ignoring, check_path, crossfade, debug_draw,
-    despawn_instance, dialogue_update, emit_noise, fade_ik_target, fade_layer, first_person_eye,
-    fits_character, forget, forget_all, lane_error_colour, lane_frame, lane_relative,
-    load_assembly, melee_step, move_character, move_character_with, move_characters, move_thrust,
-    nav_distance, nav_link_done, nav_path, nav_project, nav_random_point, nav_raycast,
-    nav_reachable, nav_steer, nav_update, orbit_eye, path_follow, path_follower_motion,
-    pending_push_displacement, perception_update, play_layer, play_patterns, play_sound,
-    posed_joint_world, prepare_map, prepare_prefab, prewarm_prefab, probe_character_ground,
-    projectiles_step, push_character, reparent, report_diagnostic, report_full_diagnostic,
-    report_stimulus, resize_character, resume_character, revert_prefab, set_character_posture,
-    set_clip_speed, set_layer_params, set_look, snap_rig, spawn_map, spawn_prefab,
-    spawn_projectile, stimuli, suspend_character, switch_skin_to_ragdoll, switch_to_ragdoll,
-    teleport_character, turn_character, unpack_prefab, validate_pattern_docs, volley_hits,
-    water_depth_at, world_transform,
+    UiSlider, UiSliderDirection, UiSlot, UiText, UiTween, UiTweenField, UiTweenRepeat,
+    UiTweenTrack, UiValue, UiWorldAnchor, VOLLEY_MAX_BULLETS, VOLLEY_SALT, VerticalAnchor,
+    Viewmodel, ViewmodelLens, Visibility, Volley, VolleyCenter, VolleyShape, WindowMode, WorldPose,
+    ZoneSweep, add_fov_kick, add_kick, add_look, add_look_counts, add_trauma, advance_volleys,
+    animation_events, blend_clocks, builtin_registry, bullet_age, bullet_is_alive, bullet_position,
+    camera_occluders, camera_relative, camera_relative_yaw, character_fit, character_fit_ignoring,
+    check_path, crossfade, debug_draw, despawn_instance, dialogue_update, emit_noise,
+    fade_ik_target, fade_layer, first_person_eye, fits_character, forget, forget_all,
+    lane_error_colour, lane_frame, lane_relative, load_assembly, melee_step, move_character,
+    move_character_with, move_characters, move_thrust, nav_distance, nav_link_done, nav_path,
+    nav_project, nav_random_point, nav_raycast, nav_reachable, nav_steer, nav_update, orbit_eye,
+    path_follow, path_follower_motion, pending_push_displacement, perception_update, play_layer,
+    play_patterns, play_sound, posed_joint_world, prepare_map, prepare_prefab, prewarm_prefab,
+    probe_character_ground, projectiles_step, push_character, reparent, report_diagnostic,
+    report_full_diagnostic, report_stimulus, resize_character, resume_character, revert_prefab,
+    set_character_posture, set_clip_speed, set_layer_params, set_look, snap_rig, spawn_map,
+    spawn_prefab, spawn_projectile, stimuli, suspend_character, switch_skin_to_ragdoll,
+    switch_to_ragdoll, teleport_character, turn_character, unpack_prefab, validate_pattern_docs,
+    volley_hits, water_depth_at, world_transform,
 };
 pub use ludion_engine::{AnimEdge, AnimGate, AnimGraph, AnimGraphState, AnimState};
 pub use ludion_engine::{Playhead, Tween, TweenClock, TweenField, TweenTrack};
@@ -369,8 +370,8 @@ pub use ludion_engine::components::{MAX_OUTER_PROFILE, OuterProfile};
 pub use ludion_engine::components::{UiDraggable, UiDropTarget};
 pub use ludion_engine::ui::UiNav;
 pub use ludion_engine::ui::{
-    UiActivation, UiDrag, UiDrop, UiFocusNav, UiPointer, UiPointerResult, ui_focus_step,
-    ui_pointer_step, ui_scroll_by,
+    UiActivation, UiDrag, UiDrop, UiFocusNav, UiFocusResult, UiPointer, UiPointerResult,
+    UiValueChange, ui_focus_step, ui_pointer_step, ui_scroll_by,
 };
 pub use ludion_engine::{AimKind, RadialEvent, UiRadial, UiRadialItem, UiRadialNav};
 pub use ludion_engine::{BlendDepth, MeshBlend};

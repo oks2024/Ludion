@@ -13533,11 +13533,11 @@
   "UiFocusState": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "UiFocusState",
-    "description": "What the engine writes beside a [`UiFocus`]: the focused item and the held-direction repeat\nlatch. Hashed sim state, so a rerun and a snapshot restore repeat identically. Engine-written; a\ngame reads `focused` to style the highlight.\n\n```\nuse ludion_components::UiFocusState;\n\nlet state: UiFocusState = serde_json::from_value(serde_json::json!({})).unwrap();\nassert_eq!(state, UiFocusState::default());\n```",
+    "description": "What the engine writes beside a [`UiFocus`]: the focused item and the held-direction repeat\nlatch. Hashed sim state, so a rerun and a snapshot restore repeat identically. Engine-written; a\ngame reads `focused` to style the highlight, and may write it, for example when it opens a\nsubmenu; the step neither scrolls to that write nor records [`UiFocusGroup::last`] for it, so a\ngame that needs them sets `UiLayout.scroll` and `last` itself.\n\n```\nuse ludion_components::UiFocusState;\n\nlet state: UiFocusState = serde_json::from_value(serde_json::json!({})).unwrap();\nassert_eq!(state, UiFocusState::default());\n```",
     "type": "object",
     "properties": {
       "focused": {
-        "description": "The focused item, or a focused `UiList` (default none).",
+        "description": "The focused item, or a focused `UiList` (default none). A game may write it; a direction\nheld over the write does not step a `UiValue` it lands on, and the step neither scrolls to\nthe item nor records `UiFocusGroup.last`, which a game that needs them sets itself.",
         "type": [
           "object",
           "null"
@@ -13580,6 +13580,62 @@
       "scrolled": {
         "description": "The last `ui_focus_step` moved content under the pointer (it scrolled a panel or moved a\n`UiList` window), so a still mouse does not take focus for it. Content moved by `ui_scroll_by`\nor a game writing `scroll` is not seen here. `ui_pointer_step` clears it once read, and the\nnext `ui_focus_step` does too (default `false`).",
         "type": "boolean"
+      },
+      "edited": {
+        "description": "The `UiValue` control the held direction has changed and whose edit is not yet committed\n(default none).",
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "index": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "generation": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "index",
+          "generation"
+        ],
+        "x-entity-ref": {
+          "allow_self": false
+        }
+      },
+      "edited_value": {
+        "description": "The value `ui_focus_step` last reported for `edited` (default none).",
+        "type": [
+          "number",
+          "null"
+        ],
+        "format": "double"
+      },
+      "held_on": {
+        "description": "The `UiValue` control the held direction was pressed on, the only one it steps. Cleared once\nfocus is seen elsewhere, whoever moved it (a game may write `focused`), until the direction\nis released or changes (default none).",
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "index": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "generation": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "index",
+          "generation"
+        ],
+        "x-entity-ref": {
+          "allow_self": false
+        }
       }
     },
     "$defs": {
@@ -15657,6 +15713,121 @@
       }
     }
   },
+  "UiSlider": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "UiSlider",
+    "description": "The drawn track, fill and thumb of the [`UiValue`] beside it, along the box of the `UiGroup` on\nthe same entity. Without either one it draws and hits nothing (`L1617`). Lengths are canvas units.\nThe arrows and the pad move the value through `ui_focus_step`; the mouse does not.\n\nEverything stays inside the box: the thumb travels `box length - thumb length`, the track covers\nthat travel, inset by half a thumb at each end, and the fill's share of the track is\n[`UiValue::fraction`]. The slider sorts among the group's other elements by `(order, entity id)`,\nso a backdrop in the same group needs a lower `order`. The whole group box is hit, through its\nscale, rotation, clip and visibility. While the value is disabled or locked, every part's alpha\nis multiplied by `disabled_opacity`; the slider is still hit.\n\n```yaml\ncomponents:\n  UiGroup:\n    anchor: top_left\n    offset:\n      - 24.0\n      - 80.0\n    size:\n      - 24.0\n      - 200.0\n  UiValue:\n    value: 60.0\n  UiSlider:\n    direction: vertical\n    thumb_size:\n      - 8.0\n      - 24.0\n```\n\n```\nuse ludion_components::{UiSlider, UiSliderDirection};\n\nlet slider: UiSlider = serde_json::from_value(serde_json::json!({})).unwrap();\nassert_eq!(slider, UiSlider::default());\nassert_eq!(slider.direction, UiSliderDirection::Horizontal);\nassert_eq!(slider.track_width, 8.0);\n```",
+    "type": "object",
+    "properties": {
+      "direction": {
+        "description": "The axis the value runs along (default `horizontal`).",
+        "$ref": "#/$defs/UiSliderDirection"
+      },
+      "track_width": {
+        "description": "Track and fill extent across the axis, finite and `>= 0` (default `8`); `0` draws the thumb\nalone. Capped at the box.",
+        "type": "number",
+        "format": "float",
+        "default": 8.0
+      },
+      "thumb_size": {
+        "description": "Thumb `[along, across]` the axis, finite and `>= 0` (default `[16, 16]`); `[0, 0]` leaves a\nplain gauge. Capped at the box.",
+        "type": "array",
+        "items": {
+          "type": "number",
+          "format": "float"
+        },
+        "minItems": 2,
+        "maxItems": 2,
+        "default": [
+          16.0,
+          16.0
+        ]
+      },
+      "corner_radius": {
+        "description": "Canvas units rounding every part, finite and `>= 0` (default `8`); at most half of each\npart's shorter side.",
+        "type": "number",
+        "format": "float",
+        "default": 8.0
+      },
+      "track_color": {
+        "description": "Linear straight RGBA of the track (default `[0, 0, 0, 0.4]`).",
+        "type": "array",
+        "items": {
+          "type": "number",
+          "format": "float"
+        },
+        "minItems": 4,
+        "maxItems": 4,
+        "default": [
+          0.0,
+          0.0,
+          0.0,
+          0.4000000059604645
+        ]
+      },
+      "fill_color": {
+        "description": "Linear straight RGBA of the filled part (default `[1, 1, 1, 0.4]`).",
+        "type": "array",
+        "items": {
+          "type": "number",
+          "format": "float"
+        },
+        "minItems": 4,
+        "maxItems": 4,
+        "default": [
+          1.0,
+          1.0,
+          1.0,
+          0.4000000059604645
+        ]
+      },
+      "thumb_color": {
+        "description": "Linear straight RGBA of the thumb (default `[1, 1, 1, 1]`).",
+        "type": "array",
+        "items": {
+          "type": "number",
+          "format": "float"
+        },
+        "minItems": 4,
+        "maxItems": 4,
+        "default": [
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ]
+      },
+      "disabled_opacity": {
+        "description": "Alpha multiplier while the value is disabled or locked, in `[0, 1]` (default `0.4`).",
+        "type": "number",
+        "format": "float",
+        "default": 0.4000000059604645
+      },
+      "order": {
+        "description": "Draw order among the UI elements (default `0`).",
+        "type": "integer",
+        "format": "int32",
+        "default": 0
+      }
+    },
+    "$defs": {
+      "UiSliderDirection": {
+        "description": "The axis a [`UiSlider`] runs along.",
+        "oneOf": [
+          {
+            "description": "The minimum is at the left.",
+            "type": "string",
+            "const": "horizontal"
+          },
+          {
+            "description": "The minimum is at the bottom.",
+            "type": "string",
+            "const": "vertical"
+          }
+        ]
+      }
+    }
+  },
   "UiSlot": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "UiSlot",
@@ -16122,6 +16293,50 @@
             "const": "game"
           }
         ]
+      }
+    }
+  },
+  "UiValue": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "UiValue",
+    "description": "A number a UI control adjusts: a volume, a count, a ratio. It sits beside a `UiGroup`; without\none it has no effect (`L1617`).\n\nThe legal values are `min`, `min + step`, `min + 2 * step`, and so on up to `max`, which is legal\neven when the last step is shorter; a grid point within a thousandth of a step of `max` is `max`.\nThe control is locked while `min >= max`: stepping leaves `value` alone. A `value` off the grid\nbut inside the range is kept as written until a step moves it. One outside the range is not kept:\nboth UI steps (`ui_focus_step`, `ui_pointer_step`) clamp it on their next call. A step method\nreturns the new value and writes nothing; the caller decides to store it. In a range of more than\n2^53 steps, one press may jump to an end.\n\n```yaml\ncomponents:\n  UiGroup:\n    anchor: top_left\n    offset:\n      - 24.0\n      - 24.0\n    size:\n      - 320.0\n      - 40.0\n  UiValue:\n    min: 0.0\n    max: 1.0\n    step: 0.1\n    big_step: 0.5\n    value: 0.7\n```\n\n```\nuse ludion_components::UiValue;\n\nlet mut volume = UiValue { max: 1.0, step: 0.1, ..UiValue::default() };\nfor _ in 0..3 {\n    volume.value = volume.stepped(1);\n}\nassert_eq!(volume.value, 0.3); // not 0.30000000000000004\n```",
+    "type": "object",
+    "properties": {
+      "min": {
+        "description": "The lowest legal value, finite (default `0`).",
+        "type": "number",
+        "format": "double",
+        "default": 0.0
+      },
+      "max": {
+        "description": "The highest legal value, finite; at or below `min` the control is locked (default `100`).",
+        "type": "number",
+        "format": "double",
+        "default": 100.0
+      },
+      "step": {
+        "description": "Distance between legal values, finite and above 0 (default `1`).",
+        "type": "number",
+        "format": "double",
+        "default": 1.0
+      },
+      "big_step": {
+        "description": "Distance of a big step, above 0 and a whole multiple of `step` (default: 10 steps).",
+        "type": [
+          "number",
+          "null"
+        ],
+        "format": "double"
+      },
+      "value": {
+        "description": "The current value, finite; it may be off the grid or outside the range (default `0`).",
+        "type": "number",
+        "format": "double",
+        "default": 0.0
+      },
+      "enabled": {
+        "description": "`false` asks the callers that take input to leave the value alone; the arithmetic ignores it\n(default `true`).",
+        "type": "boolean"
       }
     }
   },

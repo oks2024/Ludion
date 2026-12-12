@@ -113,10 +113,10 @@ impl UiNav {
 
 /// One tick's focus intent across several panels, fed to `ui_focus_step`.
 ///
-/// The directions are **levels** (held this tick): the step's repeat latch turns a held direction
-/// into one move now and repeats after `UiFocus.repeat_delay`. `stick` is the raw left stick (`+y`
-/// up), read past `UiFocus.deadzone` when no direction is held. The group and activation fields are
-/// **edges** (pressed this tick). Built by [`UiFocusNav::from_input`] under the engine's fixed
+/// The directions and `coarse` are **levels** (held this tick): the step's repeat latch turns a held
+/// direction into one move now and repeats after `UiFocus.repeat_delay`. `stick` is the raw left
+/// stick (`+y` up), read past `UiFocus.deadzone` when no direction is held. The group and activation
+/// fields are **edges** (pressed this tick). Built by [`UiFocusNav::from_input`] under the engine's fixed
 /// bindings, by [`UiFocusNav::from_actions`] from the action layer, or by hand.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct UiFocusNav {
@@ -138,13 +138,16 @@ pub struct UiFocusNav {
     pub activate: bool,
     /// Leave this menu; the step ignores it, the game acts on it.
     pub back: bool,
+    /// A step of a focused `UiValue` is a big one while this is held.
+    pub coarse: bool,
 }
 
 impl UiFocusNav {
     /// Reads this tick's focus intent under the engine's default bindings: the arrows and the d-pad
     /// held are the directions, the left stick is `stick`, `Tab` (without `Shift`) or
     /// `RightShoulder` pressed is `next_group`, `Shift+Tab` or `LeftShoulder` pressed is
-    /// `prev_group`, and `activate`/`back` are [`UiNav::from_input`]'s.
+    /// `prev_group`, `Shift` or `LeftTrigger` held is `coarse`, and `activate`/`back` are
+    /// [`UiNav::from_input`]'s.
     ///
     /// # Example
     ///
@@ -175,13 +178,14 @@ impl UiFocusNav {
             prev_group: (tab && shift) || pad.was_pressed(GamepadButton::LeftShoulder),
             activate: nav.activate,
             back: nav.back,
+            coarse: shift || pad.is_held(GamepadButton::LeftTrigger),
         }
     }
 
     /// Reads this tick's focus intent from the action layer, so a player's rebinds reach it.
     ///
-    /// The directions read [`held`](Actions::held) of `ui_prev` (up), `ui_next` (down), `ui_left`
-    /// and `ui_right`; the edges read [`pressed`](Actions::pressed) of `ui_next_group`,
+    /// The levels read [`held`](Actions::held) of `ui_prev` (up), `ui_next` (down), `ui_left`,
+    /// `ui_right` and `ui_coarse`; the edges read [`pressed`](Actions::pressed) of `ui_next_group`,
     /// `ui_prev_group`, `ui_activate` and `ui_back`. A field whose action the map does not define
     /// keeps [`from_input`](UiFocusNav::from_input)'s value; `stick` always comes from the input.
     ///
@@ -231,6 +235,7 @@ impl UiFocusNav {
             prev_group: edge("ui_prev_group", default.prev_group),
             activate: edge("ui_activate", default.activate),
             back: edge("ui_back", default.back),
+            coarse: level("ui_coarse", default.coarse),
         }
     }
 }
@@ -1180,7 +1185,9 @@ impl SemanticValidate for UiFocus {
 
 /// What the engine writes beside a [`UiFocus`]: the focused item and the held-direction repeat
 /// latch. Hashed sim state, so a rerun and a snapshot restore repeat identically. Engine-written; a
-/// game reads `focused` to style the highlight.
+/// game reads `focused` to style the highlight, and may write it, for example when it opens a
+/// submenu; the step neither scrolls to that write nor records [`UiFocusGroup::last`] for it, so a
+/// game that needs them sets `UiLayout.scroll` and `last` itself.
 ///
 /// ```
 /// use ludion_components::UiFocusState;
@@ -1188,9 +1195,11 @@ impl SemanticValidate for UiFocus {
 /// let state: UiFocusState = serde_json::from_value(serde_json::json!({})).unwrap();
 /// assert_eq!(state, UiFocusState::default());
 /// ```
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, Default, PartialEq)]
 pub struct UiFocusState {
-    /// The focused item, or a focused `UiList` (default none).
+    /// The focused item, or a focused `UiList` (default none). A game may write it; a direction
+    /// held over the write does not step a `UiValue` it lands on, and the step neither scrolls to
+    /// the item nor records `UiFocusGroup.last`, which a game that needs them sets itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Option<ludion_ecs::EntityRefSchema>")]
     pub focused: Option<EntityId>,
@@ -1206,6 +1215,20 @@ pub struct UiFocusState {
     /// next `ui_focus_step` does too (default `false`).
     #[serde(default, skip_serializing_if = "is_false")]
     pub scrolled: bool,
+    /// The `UiValue` control the held direction has changed and whose edit is not yet committed
+    /// (default none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<ludion_ecs::EntityRefSchema>")]
+    pub edited: Option<EntityId>,
+    /// The value `ui_focus_step` last reported for `edited` (default none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edited_value: Option<f64>,
+    /// The `UiValue` control the held direction was pressed on, the only one it steps. Cleared once
+    /// focus is seen elsewhere, whoever moved it (a game may write `focused`), until the direction
+    /// is released or changes (default none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<ludion_ecs::EntityRefSchema>")]
+    pub held_on: Option<EntityId>,
 }
 
 /// What `ui_pointer_step` writes on a pointer cursor: the element under the pointer, its focus
@@ -2314,10 +2337,15 @@ mod tests {
         let state: UiFocusState = serde_json::from_value(json!({})).unwrap();
         assert_eq!(serde_json::to_value(state).unwrap(), json!({}));
         let full = json!({
-            "focused": { "index": 7, "generation": 0 }, "held": "left", "held_ticks": 3
+            "focused": { "index": 7, "generation": 0 }, "held": "left", "held_ticks": 3,
+            "scrolled": true, "edited": { "index": 7, "generation": 0 }, "edited_value": 0.5,
+            "held_on": { "index": 7, "generation": 0 }
         });
         let parsed: UiFocusState = serde_json::from_value(full.clone()).unwrap();
         assert_eq!(parsed.held, Some(UiFocusDir::Left));
+        assert_eq!(parsed.edited, parsed.focused);
+        assert_eq!(parsed.edited_value, Some(0.5));
+        assert_eq!(parsed.held_on, parsed.focused);
         assert_eq!(serde_json::to_value(parsed).unwrap(), full);
         let item: UiFocusable = serde_json::from_value(json!({})).unwrap();
         assert_eq!(serde_json::to_value(item).unwrap(), json!({}));
@@ -2504,10 +2532,12 @@ mod tests {
         input.apply(InputEvent::KeyDown { key: Key::D });
         input.apply(InputEvent::KeyDown { key: Key::E });
         input.apply(InputEvent::KeyDown { key: Key::Up });
+        input.apply(InputEvent::KeyDown { key: Key::Shift });
         actions.resolve(&input);
         let nav = UiFocusNav::from_actions(&actions, &input);
         assert!(nav.right && nav.next_group, "the rebound keys read");
         assert!(nav.up, "an undefined `ui_prev` falls back to the Up key");
+        assert!(nav.coarse, "an undefined `ui_coarse` falls back to Shift");
         input.begin_tick();
         actions.resolve(&input);
         let nav = UiFocusNav::from_actions(&actions, &input);
@@ -2520,6 +2550,50 @@ mod tests {
         input.apply(InputEvent::KeyDown { key: Key::Tab });
         actions.resolve(&input);
         assert!(!UiFocusNav::from_actions(&actions, &input).next_group);
+
+        // A defined `ui_coarse` replaces Shift.
+        let doc: InputActionsDoc = serde_json::from_value(json!({
+            "actions": { "ui_coarse": { "kind": "button", "bindings": [{ "key": "C" }] } }
+        }))
+        .unwrap();
+        let mut actions = Actions::new(ActionMap::compile(&doc, TickRate::DEFAULT).unwrap());
+        let mut input = InputState::default();
+        input.begin_tick();
+        input.apply(InputEvent::KeyDown { key: Key::Shift });
+        actions.resolve(&input);
+        assert!(!UiFocusNav::from_actions(&actions, &input).coarse);
+        input.begin_tick();
+        input.apply(InputEvent::KeyDown { key: Key::C });
+        actions.resolve(&input);
+        assert!(UiFocusNav::from_actions(&actions, &input).coarse);
+    }
+
+    #[test]
+    fn shift_and_the_left_trigger_are_coarse() {
+        use ludion_sim::{GamepadAxis, InputEvent, TRIGGER_THRESHOLD};
+
+        let coarse = |event: InputEvent| {
+            let mut input = InputState::default();
+            input.begin_tick();
+            input.apply(event);
+            UiFocusNav::from_input(&input).coarse
+        };
+        let trigger = |value: f32| InputEvent::GamepadAxis {
+            axis: GamepadAxis::LeftTrigger,
+            value,
+        };
+        assert!(!UiFocusNav::from_input(&InputState::default()).coarse);
+        assert!(coarse(InputEvent::KeyDown { key: Key::Shift }));
+        assert!(coarse(trigger(TRIGGER_THRESHOLD)));
+        assert!(coarse(trigger(1.0)));
+        assert!(!coarse(trigger(TRIGGER_THRESHOLD - 0.01)));
+
+        let mut input = InputState::default();
+        input.begin_tick();
+        input.apply(InputEvent::KeyDown { key: Key::Shift });
+        input.apply(InputEvent::KeyDown { key: Key::Tab });
+        let nav = UiFocusNav::from_input(&input);
+        assert!(nav.prev_group && !nav.next_group && nav.coarse);
     }
 
     fn tween(track: Value) -> Value {

@@ -1,7 +1,8 @@
 //! UI focus across panels (`Plan/ui-panels.md` F1–F4): [`ui_focus_step`] moves one cursor's focus
 //! over the [`UiFocusable`] items of every live [`UiFocusGroup`] panel, by slot geometry inside a
 //! panel and by panel order across panels, with a held-direction repeat latch kept in
-//! [`UiFocusState`]. The scene check reports focus components that have no effect (`L1625`).
+//! [`UiFocusState`]; along a focused `UiValue`'s axis the direction steps the value instead. The
+//! scene check reports focus components that have no effect (`L1625`).
 
 use std::collections::BTreeSet;
 
@@ -20,9 +21,19 @@ use super::group::{MAX_GROUP_DEPTH, reference};
 use super::layout::ScrollRange;
 use super::layout_draw::{LayoutMemo, lay_out_group, layout_frame};
 use super::ui_list_window;
-use crate::components::UiList;
+use super::value::{UiValueChange, clamp_values, editable, value_control, value_step};
+use crate::components::{UiList, UiValue};
 use crate::diagnostics::{is_latched, report};
 use crate::fonts::FontLibrary;
+
+/// What [`ui_focus_step`] returns for one tick.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct UiFocusResult {
+    /// `activate` fired over the focused item.
+    pub activation: Option<UiActivation>,
+    /// The focused `UiValue` changed, or its edit ended.
+    pub value: Option<UiValueChange>,
+}
 
 /// What [`ui_focus_step`] returns when `activate` fired over the focused item.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,18 +77,29 @@ impl Panel {
     }
 }
 
-/// Moves `cursor`'s focus for one tick and returns an activation, if any. A game system calls it
-/// once per tick per cursor; nothing runs unless it does.
+/// Moves `cursor`'s focus for one tick and returns what it did besides: an activation and a changed
+/// value. A game system calls it once per tick per cursor; nothing runs unless it does.
 ///
 /// `cursor` carries [`UiFocus`]; the step writes [`UiFocusState`] beside it, each panel's
 /// [`UiFocusGroup::last`] when focus leaves that panel, the focused panel's `UiLayout.scroll` so the
 /// focused slot shows whole, and a focused `UiList`'s `selected`. Each is written only when it
-/// changes. A dead cursor or one without `UiFocus` returns `None` and writes nothing.
+/// changes. A dead cursor or one without `UiFocus` returns the default and writes nothing.
+///
+/// A focused `UiValue` takes the directions along its axis (its `UiSlider.direction`, horizontal
+/// without one; right and up increase): each repeat steps the value, by the big step while `coarse`
+/// is held, and focus stays, also at an end or on a locked or disabled control. A hold changes only
+/// the control it was pressed on, also when the game writes [`UiFocusState::focused`] mid-hold.
+/// [`UiFocusResult::value`] reports each change with `committed: false`, then once with
+/// `committed: true` when the direction is released or replaced or focus leaves; a control that is
+/// despawned, hidden, disabled or no longer one is dropped unreported. A direction newly pressed in
+/// the tick that commits steps at once: the result is the commit, with the value from before that
+/// step, and the new edit is reported from the next call. Every `UiValue` of the cursor's kind is
+/// first clamped into its range.
 ///
 /// A cursor only sees panels of its own kind: a sim cursor the sim panels, a presentation cursor the
 /// presentation panels, and a panel's child of the other kind is not an item. Call it for a
 /// presentation cursor from a presentation system; from a sim system its panels are invisible, so it
-/// reports `L1626` once and returns `None`.
+/// reports `L1626` once and returns the default.
 ///
 /// Within one tick, a group edge moves first, then a fired direction, then `activate` on the final
 /// focus. Panel geometry is the authored `UiGroup.size` (or the fitted size); tweens are ignored, so
@@ -87,22 +109,33 @@ pub fn ui_focus_step(
     cursor: EntityId,
     nav: UiFocusNav,
     rate: TickRate,
-) -> Option<UiActivation> {
+) -> UiFocusResult {
     if !world.is_alive(cursor) {
-        return None;
+        return UiFocusResult::default();
     }
     let presentation = is_presentation(cursor);
     if presentation && world.phase() == Phase::Sim {
         report_phase(world);
-        return None;
+        return UiFocusResult::default();
     }
-    let focus = *world.get::<UiFocus>(cursor).ok().flatten()?;
+    let Some(focus) = world.get::<UiFocus>(cursor).ok().flatten().copied() else {
+        return UiFocusResult::default();
+    };
+    clamp_values(world, presentation);
     let before = world.get::<UiFocusState>(cursor).ok().flatten().copied();
     let mut state = before.unwrap_or_default();
     state.scrolled = false;
     let mut panels = collect_panels(world, rate, presentation);
 
     let dir = resolve_dir(&nav, focus.deadzone);
+    let fresh = dir != state.held;
+    let mut edit = state
+        .edited
+        .zip(state.edited_value)
+        .filter(|&(id, _)| editable(world, id));
+    if edit.is_none() {
+        (state.edited, state.edited_value) = (None, None);
+    }
     let (held, held_ticks, fired) = latch(
         state.held,
         state.held_ticks,
@@ -149,11 +182,32 @@ pub fn ui_focus_step(
         }
     }
 
+    let here = at.map(|(p, i)| panels[p].items[i]);
+    if fresh {
+        state.held_on = here.filter(|&item| held.is_some() && value_control(world, item).is_some());
+    } else if state.held_on != here {
+        state.held_on = None;
+    }
+    let ended = edit.is_some_and(|(id, _)| fresh || here != Some(id));
+    // The commit is read before this tick's step moves the value.
+    let mut value = None;
+    if ended {
+        value = report_value(world, &mut state, edit.take(), true);
+    }
+
     if fired && let (Some(dir), Some((p, i))) = (held, at) {
         let item = panels[p].items[i];
         let vertical = matches!(dir, UiFocusDir::Up | UiFocusDir::Down);
         let list = world.get::<UiList>(item).ok().flatten().cloned();
-        if let Some(mut list) = list.filter(|_| vertical) {
+        if let Some(steps) = value_step(world, item, dir) {
+            if state.held_on == Some(item)
+                && let Some(old) = step_value(world, item, steps, nav.coarse)
+                && edit.is_none()
+            {
+                (state.edited, state.edited_value) = (Some(item), Some(old));
+                edit = Some((item, old));
+            }
+        } else if let Some(mut list) = list.filter(|_| vertical) {
             let original = list.clone();
             list.navigate(UiNav {
                 prev: dir == UiFocusDir::Up,
@@ -178,6 +232,9 @@ pub fn ui_focus_step(
     }
 
     state.focused = at.map(|(p, i)| panels[p].items[i]);
+    if state.held_on != state.focused {
+        state.held_on = None;
+    }
     for (panel, old) in moved_panels {
         if let Ok(Some(group)) = world.get_mut::<UiFocusGroup>(panels[panel].id)
             && group.last != Some(old)
@@ -203,6 +260,11 @@ pub fn ui_focus_step(
             layout.scroll = target;
             state.scrolled |= target.to_bits() != panel.scroll.to_bits();
         }
+    }
+
+    // After a commit, an edit this tick's step opened is first reported on the next.
+    if !ended {
+        value = report_value(world, &mut state, edit, false);
     }
 
     let activation = if nav.activate
@@ -235,7 +297,47 @@ pub fn ui_focus_step(
             }
         }
     }
-    activation
+    UiFocusResult { activation, value }
+}
+
+/// Steps an enabled control and returns the value it had, if it moved.
+fn step_value(world: &mut World, item: EntityId, steps: i64, coarse: bool) -> Option<f64> {
+    let control = value_control(world, item).filter(|control| control.enabled)?;
+    let old = control.value;
+    let new = if coarse {
+        control.big_stepped(steps)
+    } else {
+        control.stepped(steps)
+    };
+    if new == old {
+        return None;
+    }
+    world.get_mut::<UiValue>(item).ok().flatten()?.value = new;
+    Some(old)
+}
+
+/// The tick's report on the open `edit`: its commit when it `ended`, else its value when that
+/// differs from the one last reported, whoever wrote it.
+fn report_value(
+    world: &World,
+    state: &mut UiFocusState,
+    edit: Option<(EntityId, f64)>,
+    ended: bool,
+) -> Option<UiValueChange> {
+    let (item, reported) = edit?;
+    let value = value_control(world, item)?.value;
+    if ended {
+        (state.edited, state.edited_value) = (None, None);
+    } else if value != reported {
+        state.edited_value = Some(value);
+    } else {
+        return None;
+    }
+    Some(UiValueChange {
+        item,
+        value,
+        committed: ended,
+    })
 }
 
 fn write_list(world: &mut World, item: EntityId, list: UiList, original: &UiList) {
@@ -380,7 +482,7 @@ pub(crate) fn collect_panels(world: &World, rate: TickRate, presentation: bool) 
 
 /// Whether the group and every ancestor group are `visible`; a chain that loops or runs past
 /// [`MAX_GROUP_DEPTH`] is not shown.
-fn shown(world: &World, id: EntityId) -> bool {
+pub(super) fn shown(world: &World, id: EntityId) -> bool {
     let mut seen = BTreeSet::new();
     let mut current = Some(id);
     while let Some(at) = current {

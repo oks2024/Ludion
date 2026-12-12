@@ -46,12 +46,14 @@ pub(crate) mod radial;
 pub(crate) mod scroll;
 pub(crate) mod scroll_bar;
 pub(crate) mod shape;
+pub(crate) mod slider;
 pub(crate) mod subtitle;
+pub(crate) mod value;
 
 use std::borrow::Cow;
 use std::ops::Range;
 
-pub use focus::{UiActivation, ui_focus_step};
+pub use focus::{UiActivation, UiFocusResult, ui_focus_step};
 pub use hit::{ui_hit, ui_pick};
 pub use layout::{UiLayoutResult, ui_layout};
 pub use ludion_components::ui::{UiFocusNav, UiNav, UiPointer};
@@ -59,6 +61,7 @@ pub use pointer::{UiDrag, UiDrop, UiPointerResult, ui_pointer_step};
 pub use radial::{RadialItemLayout, RadialLayout, radial_hit, radial_layout};
 pub use scroll::ui_scroll_by;
 pub use shape::ui_shape_hit;
+pub use value::UiValueChange;
 
 use crate::components::{Anchor, TextOutline, TextShadow, UiList, UiRect, UiText};
 use crate::tween::{lerp_lanes, track_progress};

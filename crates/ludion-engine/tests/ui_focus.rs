@@ -184,7 +184,7 @@ fn setup() -> (Engine, Ui) {
 }
 
 fn step(engine: &mut Engine, ui: &Ui, nav: UiFocusNav) -> Option<UiActivation> {
-    ui_focus_step(engine.world_mut(), ui.cursor, nav, TickRate::DEFAULT)
+    ui_focus_step(engine.world_mut(), ui.cursor, nav, TickRate::DEFAULT).activation
 }
 
 fn idle() -> UiFocusNav {
