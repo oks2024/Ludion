@@ -16,8 +16,8 @@ use crate::{Inputs, LodSpec, MeshArtifact, State, mesh_reference};
 /// Recorded here because it shapes every generated level.
 pub const SIMPLIFY_TARGET_ERROR: f32 = 1e-2;
 
-/// The relative error the sloppy fallback may spend: loose enough that a coarse level reaches its
-/// target on a mesh the plain pass cannot collapse.
+/// The relative error the last two passes may spend: loose enough that a coarse level reaches its
+/// target on a mesh the bounded passes cannot collapse.
 pub const SLOPPY_TARGET_ERROR: f32 = 1.0;
 
 /// Simplifies `base` to about `ratio` of its triangles (`ratio` in (0, 1), exclusive) and returns the
@@ -27,9 +27,13 @@ pub const SLOPPY_TARGET_ERROR: f32 = 1.0;
 /// `normals` collapses like a smooth one while a UV or normal seam keeps one vertex per side. The
 /// simplifier is handed that indexing: it collapses a seam along itself, and every surviving corner
 /// keeps its own side's normal, uv, tangent, emissive, metallic, porosity, roughness, skin weights
-/// and bone indices. Three passes are tried in order, each taking over when the one before leaves
+/// and bone indices. Four passes are tried in order, each taking over when the one before leaves
 /// more than 10% above the target: seam-preserving, then permissive (collapses may cross a seam, so
-/// a texture may smear on the triangles beside it), then `simplify_sloppy`, which ignores topology.
+/// a texture may smear on the triangles beside it), then permissive again at the loose error bound,
+/// which still collapses edge by edge, then `simplify_sloppy`, which ignores topology
+/// and runs over position-welded vertices, so there every corner takes the attributes of the first
+/// base vertex at its position. A triangle that repeats an earlier one, corner positions and winding
+/// alike, is dropped: the two sides of a collapsed seam would otherwise draw twice in one plane.
 /// The level is indexed, its vertices in first-use order. A base without `normals` gives a level
 /// without, which the loader computes flat. `joints` are the base's. The result may sit above the
 /// target when no pass reaches it, and is empty only for a base with no triangles.
@@ -38,26 +42,26 @@ pub fn simplify_level(base: &MeshDocument, ratio: f64) -> MeshDocument {
     let positions: Vec<f32> = base.positions.iter().map(|&p| p as f32).collect();
     let target = ((ratio * base.indices.len() as f64).round() as usize / 3 * 3).max(3);
     let welded = weld_identical(base);
+    let at_position = first_at_position(&positions);
     let over = |kept: &[u32]| kept.len() > target + target / 10;
 
     let kept = match VertexDataAdapter::new(typed_to_bytes(&positions), 12, 0) {
         Ok(adapter) => {
-            let pass = |options| {
-                simplify(
-                    &welded,
-                    &adapter,
-                    target,
-                    SIMPLIFY_TARGET_ERROR,
-                    options,
-                    None,
-                )
-            };
-            let mut kept = pass(SimplifyOptions::None);
+            let pass = |options, error| simplify(&welded, &adapter, target, error, options, None);
+            let mut kept = pass(SimplifyOptions::None, SIMPLIFY_TARGET_ERROR);
             if over(&kept) {
-                kept = pass(SimplifyOptions::Permissive);
+                kept = pass(SimplifyOptions::Permissive, SIMPLIFY_TARGET_ERROR);
             }
             if over(&kept) {
-                kept = simplify_sloppy(&welded, &adapter, target, SLOPPY_TARGET_ERROR, None);
+                kept = pass(SimplifyOptions::Permissive, SLOPPY_TARGET_ERROR);
+            }
+            if over(&kept) {
+                let shadow: Vec<u32> = base
+                    .indices
+                    .iter()
+                    .map(|&index| at_position[index as usize])
+                    .collect();
+                kept = simplify_sloppy(&shadow, &adapter, target, SLOPPY_TARGET_ERROR, None);
             }
             kept
         }
@@ -67,8 +71,15 @@ pub fn simplify_level(base: &MeshDocument, ratio: f64) -> MeshDocument {
     let mut slot_of: BTreeMap<u32, u32> = BTreeMap::new();
     let mut rows: Vec<usize> = Vec::new();
     let mut indices: Vec<u32> = Vec::new();
+    let mut drawn: BTreeSet<[u32; 3]> = BTreeSet::new();
     for tri in kept.chunks_exact(3) {
-        if tri[0] == tri[1] || tri[1] == tri[2] || tri[0] == tri[2] {
+        let mut placed = [0, 1, 2].map(|corner| at_position[tri[corner] as usize]);
+        if placed[0] == placed[1] || placed[1] == placed[2] || placed[0] == placed[2] {
+            continue;
+        }
+        let lowest = (0..3).min_by_key(|&corner| placed[corner]).unwrap_or(0);
+        placed.rotate_left(lowest);
+        if !drawn.insert(placed) {
             continue;
         }
         for &vertex in tri {
@@ -104,6 +115,20 @@ pub fn simplify_level(base: &MeshDocument, ratio: f64) -> MeshDocument {
         indices,
         ..base.clone()
     }
+}
+
+/// For every vertex, the first vertex at a bit-identical position.
+fn first_at_position(positions: &[f32]) -> Vec<u32> {
+    let mut first_at: BTreeMap<[u32; 3], u32> = BTreeMap::new();
+    positions
+        .chunks_exact(3)
+        .enumerate()
+        .map(|(v, p)| {
+            *first_at
+                .entry([p[0].to_bits(), p[1].to_bits(), p[2].to_bits()])
+                .or_insert(v as u32)
+        })
+        .collect()
 }
 
 /// `base.indices` with every vertex replaced by the first one whose whole attribute row is
@@ -763,6 +788,23 @@ mod tests {
         assert!(level.indices.len() as f64 <= base.indices.len() as f64 * 0.3);
         assert!(!level.indices.is_empty());
         ludion_scene::check_mesh(&ludion_scene::emit_mesh(&level)).expect("a valid level");
+    }
+
+    #[test]
+    fn no_level_draws_one_triangle_twice() {
+        for ratio in [0.5, 0.25, 0.02] {
+            let level = simplify_level(&seamed(16), ratio);
+            let mut drawn = BTreeSet::new();
+            for tri in level.indices.chunks_exact(3) {
+                let mut placed = [0, 1, 2].map(|corner| {
+                    let v = tri[corner] as usize;
+                    [0, 1, 2].map(|axis| level.positions[v * 3 + axis].to_bits())
+                });
+                let lowest = (0..3).min_by_key(|&corner| placed[corner]).unwrap();
+                placed.rotate_left(lowest);
+                assert!(drawn.insert(placed), "ratio {ratio} repeats a triangle");
+            }
+        }
     }
 
     #[test]
