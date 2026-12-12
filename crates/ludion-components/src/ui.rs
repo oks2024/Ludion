@@ -257,10 +257,14 @@ pub struct UiPointer {
     /// Wheel notches this tick, `[x, y]`, fractional from a trackpad; positive moves the content
     /// right and down.
     pub wheel: [f32; 2],
+    /// A wheel step of a `UiValue` is a big one while this is held; scrolling and dragging ignore
+    /// it. A game with a rebound `ui_coarse` copies [`UiFocusNav::coarse`] here.
+    pub coarse: bool,
 }
 
 impl UiPointer {
-    /// Reads this tick's pointer: the mouse position and [`MouseButton::Left`].
+    /// Reads this tick's pointer: the mouse position and [`MouseButton::Left`], with `Shift` or
+    /// `LeftTrigger` held as `coarse`, as [`UiFocusNav::from_input`] does.
     ///
     /// # Example
     ///
@@ -287,6 +291,8 @@ impl UiPointer {
             held: mouse.is_held(MouseButton::Left),
             released: mouse.was_released(MouseButton::Left),
             wheel: mouse.wheel(),
+            coarse: input.is_held(Key::Shift)
+                || input.gamepad().is_held(GamepadButton::LeftTrigger),
         }
     }
 }
@@ -1229,6 +1235,12 @@ pub struct UiFocusState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Option<ludion_ecs::EntityRefSchema>")]
     pub held_on: Option<EntityId>,
+    /// The `UiSlider` the mouse holds, which the next `ui_focus_step` reads once and never steps: a
+    /// direction pressed on it is spent. `ui_pointer_step` writes it on every call of a drag
+    /// (default none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<ludion_ecs::EntityRefSchema>")]
+    pub grabbed: Option<EntityId>,
 }
 
 /// What `ui_pointer_step` writes on a pointer cursor: the element under the pointer, its focus
@@ -1285,14 +1297,30 @@ pub struct UiPointerState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Option<ludion_ecs::EntityRefSchema>")]
     pub drag_ghost: Option<EntityId>,
-    /// A scroller took this tick's wheel, even at its end, so a camera zoom skips it; separate from
-    /// `consumed` (default `false`).
+    /// A scroller or a control took this tick's wheel, even at its end, so a camera zoom skips it;
+    /// separate from `consumed` (default `false`).
     #[serde(default, skip_serializing_if = "is_false")]
     pub wheel_consumed: bool,
-    /// While a press that started on a scroll bar is held: the distance along the track, in canvas
-    /// units, from the thumb's start to the pointer (default none).
+    /// The part of a `UiValue` step the wheel has turned on the hovered control and not taken yet,
+    /// below 1 in size (default `0`).
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub wheel_rest: f32,
+    /// While a press on a scroll bar or a `UiSlider` is held: the distance along the track, in
+    /// canvas units, from the thumb's start (a slider's minimum end) to the pointer (default none).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thumb_grab: Option<f32>,
+    /// The `UiSlider` that press holds; none for a scroll bar (default none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<ludion_ecs::EntityRefSchema>")]
+    pub grabbed_slider: Option<EntityId>,
+    /// The `UiValue` control a drag or the wheel has changed and whose edit is not yet committed
+    /// (default none). It may outlive the press by one call.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<ludion_ecs::EntityRefSchema>")]
+    pub edited: Option<EntityId>,
+    /// The value `ui_pointer_step` last reported for `edited` (default none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edited_value: Option<f64>,
 }
 
 /// Makes a focus item draggable: a press on it that moves past `threshold` is a drag carrying
@@ -2339,13 +2367,14 @@ mod tests {
         let full = json!({
             "focused": { "index": 7, "generation": 0 }, "held": "left", "held_ticks": 3,
             "scrolled": true, "edited": { "index": 7, "generation": 0 }, "edited_value": 0.5,
-            "held_on": { "index": 7, "generation": 0 }
+            "held_on": { "index": 7, "generation": 0 }, "grabbed": { "index": 7, "generation": 0 }
         });
         let parsed: UiFocusState = serde_json::from_value(full.clone()).unwrap();
         assert_eq!(parsed.held, Some(UiFocusDir::Left));
         assert_eq!(parsed.edited, parsed.focused);
         assert_eq!(parsed.edited_value, Some(0.5));
         assert_eq!(parsed.held_on, parsed.focused);
+        assert_eq!(parsed.grabbed, parsed.focused);
         assert_eq!(serde_json::to_value(parsed).unwrap(), full);
         let item: UiFocusable = serde_json::from_value(json!({})).unwrap();
         assert_eq!(serde_json::to_value(item).unwrap(), json!({}));
@@ -2367,13 +2396,20 @@ mod tests {
             "drag_from": [12.0, 34.0],
             "dragging": true,
             "drop_hover": { "index": 7, "generation": 0 },
-            "drag_ghost": { "index": 8, "generation": 0 }
+            "drag_ghost": { "index": 8, "generation": 0 },
+            "thumb_grab": 4.0,
+            "grabbed_slider": { "index": 9, "generation": 0 },
+            "edited": { "index": 9, "generation": 0 },
+            "edited_value": 0.5,
+            "wheel_rest": -0.25
         });
         let parsed: UiPointerState = serde_json::from_value(full.clone()).unwrap();
         assert!(parsed.consumed);
         assert_eq!(parsed.line, Some(2));
         assert_eq!(parsed.drag_from, Some([12.0, 34.0]));
         assert!(parsed.dragging);
+        assert_eq!(parsed.grabbed_slider, parsed.edited);
+        assert_eq!(parsed.edited_value, Some(0.5));
         assert_eq!(serde_json::to_value(parsed).unwrap(), full);
     }
 
@@ -2441,6 +2477,15 @@ mod tests {
         });
         let right = UiPointer::from_input(&input, (1920, 1080));
         assert!(!right.pressed && !right.held && !right.released);
+        assert!(!right.coarse);
+
+        input.apply(InputEvent::KeyDown { key: Key::Shift });
+        assert!(UiPointer::from_input(&input, (1920, 1080)).coarse);
+        input.apply(InputEvent::KeyUp { key: Key::Shift });
+        input.apply(InputEvent::GamepadButtonDown {
+            button: GamepadButton::LeftTrigger,
+        });
+        assert!(UiPointer::from_input(&input, (1920, 1080)).coarse);
     }
 
     #[test]

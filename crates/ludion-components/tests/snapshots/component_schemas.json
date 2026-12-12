@@ -13731,6 +13731,30 @@
         "x-entity-ref": {
           "allow_self": false
         }
+      },
+      "grabbed": {
+        "description": "The `UiSlider` the mouse holds, which the next `ui_focus_step` reads once and never steps: a\ndirection pressed on it is spent. `ui_pointer_step` writes it on every call of a drag\n(default none).",
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "index": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "generation": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "index",
+          "generation"
+        ],
+        "x-entity-ref": {
+          "allow_self": false
+        }
       }
     },
     "$defs": {
@@ -14575,16 +14599,77 @@
         }
       },
       "wheel_consumed": {
-        "description": "A scroller took this tick's wheel, even at its end, so a camera zoom skips it; separate from\n`consumed` (default `false`).",
+        "description": "A scroller or a control took this tick's wheel, even at its end, so a camera zoom skips it;\nseparate from `consumed` (default `false`).",
         "type": "boolean"
       },
+      "wheel_rest": {
+        "description": "The part of a `UiValue` step the wheel has turned on the hovered control and not taken yet,\nbelow 1 in size (default `0`).",
+        "type": "number",
+        "format": "float"
+      },
       "thumb_grab": {
-        "description": "While a press that started on a scroll bar is held: the distance along the track, in canvas\nunits, from the thumb's start to the pointer (default none).",
+        "description": "While a press on a scroll bar or a `UiSlider` is held: the distance along the track, in\ncanvas units, from the thumb's start (a slider's minimum end) to the pointer (default none).",
         "type": [
           "number",
           "null"
         ],
         "format": "float"
+      },
+      "grabbed_slider": {
+        "description": "The `UiSlider` that press holds; none for a scroll bar (default none).",
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "index": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "generation": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "index",
+          "generation"
+        ],
+        "x-entity-ref": {
+          "allow_self": false
+        }
+      },
+      "edited": {
+        "description": "The `UiValue` control a drag or the wheel has changed and whose edit is not yet committed\n(default none). It may outlive the press by one call.",
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "index": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "generation": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "index",
+          "generation"
+        ],
+        "x-entity-ref": {
+          "allow_self": false
+        }
+      },
+      "edited_value": {
+        "description": "The value `ui_pointer_step` last reported for `edited` (default none).",
+        "type": [
+          "number",
+          "null"
+        ],
+        "format": "double"
       }
     }
   },
@@ -15811,7 +15896,7 @@
   "UiSlider": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "UiSlider",
-    "description": "The drawn track, fill and thumb of the [`UiValue`] beside it, along the box of the `UiGroup` on\nthe same entity. Without either one it draws and hits nothing (`L1617`). Lengths are canvas units.\nThe arrows and the pad move the value through `ui_focus_step`; the mouse does not.\n\nEverything stays inside the box: the thumb travels `box length - thumb length`, the track covers\nthat travel, inset by half a thumb at each end, and the fill's share of the track is\n[`UiValue::fraction`]. The slider sorts among the group's other elements by `(order, entity id)`,\nso a backdrop in the same group needs a lower `order`. The whole group box is hit, through its\nscale, rotation, clip and visibility. While the value is disabled or locked, every part's alpha\nis multiplied by `disabled_opacity`; the slider is still hit.\n\n```yaml\ncomponents:\n  UiGroup:\n    anchor: top_left\n    offset:\n      - 24.0\n      - 80.0\n    size:\n      - 24.0\n      - 200.0\n  UiValue:\n    value: 60.0\n  UiSlider:\n    direction: vertical\n    thumb_size:\n      - 8.0\n      - 24.0\n```\n\n```\nuse ludion_components::{UiSlider, UiSliderDirection};\n\nlet slider: UiSlider = serde_json::from_value(serde_json::json!({})).unwrap();\nassert_eq!(slider, UiSlider::default());\nassert_eq!(slider.direction, UiSliderDirection::Horizontal);\nassert_eq!(slider.track_width, 8.0);\n```",
+    "description": "The drawn track, fill and thumb of the [`UiValue`] beside it, along the box of the `UiGroup` on\nthe same entity. Without either one it draws and hits nothing (`L1617`). Lengths are canvas units.\nThe arrows and the pad move the value through `ui_focus_step`, and a drag through\n`ui_pointer_step`.\n\nEverything stays inside the box: the thumb travels `box length - thumb length`, the track covers\nthat travel, inset by half a thumb at each end, and the fill's share of the track is\n[`UiValue::fraction`]. The slider sorts among the group's other elements by `(order, entity id)`,\nso a backdrop in the same group needs a lower `order`. The whole group box is hit, through its\nscale, rotation, clip and visibility. While the value is disabled or locked, every part's alpha\nis multiplied by `disabled_opacity`; the slider is still hit.\n\n```yaml\ncomponents:\n  UiGroup:\n    anchor: top_left\n    offset:\n      - 24.0\n      - 80.0\n    size:\n      - 24.0\n      - 200.0\n  UiValue:\n    value: 60.0\n  UiSlider:\n    direction: vertical\n    thumb_size:\n      - 8.0\n      - 24.0\n```\n\n```\nuse ludion_components::{UiSlider, UiSliderDirection};\n\nlet slider: UiSlider = serde_json::from_value(serde_json::json!({})).unwrap();\nassert_eq!(slider, UiSlider::default());\nassert_eq!(slider.direction, UiSliderDirection::Horizontal);\nassert_eq!(slider.track_width, 8.0);\n```",
     "type": "object",
     "properties": {
       "direction": {
@@ -16432,6 +16517,12 @@
       "enabled": {
         "description": "`false` asks the callers that take input to leave the value alone; the arithmetic ignores it\n(default `true`).",
         "type": "boolean"
+      },
+      "wheel_steps": {
+        "description": "Steps one mouse wheel notch moves the value while the pointer is over the control, unless a\nscroller is under it; `0` leaves the wheel alone (default `0`).",
+        "type": "integer",
+        "format": "uint32",
+        "minimum": 0
       }
     }
   },

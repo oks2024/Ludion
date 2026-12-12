@@ -1,13 +1,14 @@
 //! Pointer routing (`Plan/ui-panels.md` P1–P6): [`ui_pointer_step`] finds the topmost UI element
 //! under one cursor's mouse, moves that cursor's focus to its item, turns a press and release over
-//! the same item into an activation or a drag of a [`UiDraggable`] into a drop, and records in
-//! [`UiPointerState`] whether UI took the pointer.
+//! the same item into an activation or a drag of a [`UiDraggable`] into a drop, drags a scroll bar
+//! or a `UiSlider`, steps a `UiValue` with the wheel, and records in [`UiPointerState`] whether UI
+//! took the pointer.
 
 use std::collections::BTreeSet;
 
 use ludion_components::ui::{
-    UiDraggable, UiDropTarget, UiFocusGroup, UiFocusState, UiFocusable, UiGroup, UiPointer,
-    UiPointerState, UiWorldAnchor,
+    UiDraggable, UiDropTarget, UiFocus, UiFocusGroup, UiFocusState, UiFocusable, UiGroup,
+    UiPointer, UiPointerState, UiWorldAnchor,
 };
 use ludion_core::codes::code;
 use ludion_core::ids::EntityId;
@@ -20,8 +21,9 @@ use super::hit::{BarGeometry, HitScene};
 use super::pixel_scale;
 use super::scroll::{WheelTarget, route_wheel, wheel_targets, write_scroll};
 use super::scroll_bar::{BarPart, canvas_point, fraction_at, thumb_offset};
-use super::value::clamp_values;
-use crate::components::{Anchor, UiList, UiRadial, UiRect, UiShape, UiText};
+use super::slider::{SliderRun, drawn_slider};
+use super::value::{UiValueChange, clamp_values, editable, value_control, wheel_steps};
+use crate::components::{Anchor, UiList, UiRadial, UiRect, UiShape, UiText, UiValue};
 use crate::diagnostics::{is_latched, report};
 
 /// The reference canvas height `UiDraggable.threshold` and `UiGroup.offset` are measured in.
@@ -32,8 +34,9 @@ const CANVAS_HEIGHT: f32 = 1080.0;
 pub struct UiPointerResult {
     /// UI took the pointer this tick: the game's world pick skips it.
     pub consumed: bool,
-    /// A scroller took this tick's wheel, even at its end, or a non-zero wheel arrived while a scroll
-    /// bar's thumb is grabbed: a camera zoom skips it. Separate from `consumed`.
+    /// A scroller or a control took this tick's wheel, even at its end, or a non-zero wheel arrived
+    /// while a scroll bar's or a slider's thumb is grabbed: a camera zoom skips it. Separate from
+    /// `consumed`.
     pub wheel_consumed: bool,
     /// The topmost element of the cursor's kind under the pointer.
     pub hovered: Option<EntityId>,
@@ -46,6 +49,9 @@ pub struct UiPointerResult {
     pub drag: Option<UiDrag>,
     /// The release that ended a drag.
     pub drop: Option<UiDrop>,
+    /// A `UiValue` the mouse changed, or whose edit ended: a `committed: false` preview while a
+    /// `UiSlider` is dragged, then one commit. A wheel change commits at once.
+    pub value: Option<UiValueChange>,
 }
 
 /// A press on a [`UiDraggable`] that has moved past its threshold.
@@ -116,7 +122,25 @@ pub struct UiDrop {
 /// wheel scrolls nothing (a non-zero wheel still reports `wheel_consumed`). A bar that goes away
 /// mid-press moves nothing, and the release still activates nothing.
 ///
-/// Every `UiValue` of the cursor's kind is clamped into its range first; the mouse moves none.
+/// A press on a `UiSlider` of the cursor's kind holds the pointer the same way, and the value
+/// follows it: a press on the thumb keeps the grab point along the axis, one elsewhere in the box
+/// centres the thumb there. The slider takes the press from a label or an icon in its group, not
+/// from a focus item in it. The mouse never activates it from a press in its box (a press on a
+/// caption outside the box activates the item); its item takes focus, also when the control is
+/// disabled or locked, and those change nothing. [`UiPointerResult::value`] reports each change
+/// with `committed: false`, then once with `committed: true` when the press ends; a control that is
+/// despawned, hidden, disabled or no longer one is dropped unreported. A press takes over an open
+/// edit of `ui_focus_step` on the same control, and the keys do not step a held slider.
+///
+/// The wheel also steps a `UiValue` that opted in (`wheel_steps > 0`), when no scroller is under
+/// the pointer: the control is the first `UiGroup` with `UiValue` of the cursor's kind up the
+/// `group` chain from `hovered`. Positive `wheel[1]` adds; with `coarse` and no vertical part the
+/// horizontal one counts, and each step is a big one. Parts of a step add up on
+/// `UiPointerState.wheel_rest`. A change is reported `committed: true` in the same call, or, when
+/// the call already reports another control's commit, by the next one. It takes over an open edit
+/// of `ui_focus_step` on the control, and moves no focus. Nothing steps while a thumb is grabbed.
+///
+/// Every `UiValue` of the cursor's kind is clamped into its range first.
 ///
 /// The step writes [`UiPointerState`] on the cursor, only when it changes. A dead cursor returns the
 /// default and writes nothing; a presentation cursor stepped from a sim system reports `L1627` once
@@ -165,7 +189,8 @@ pub fn ui_pointer_step(
     let grab_prev = prev
         .thumb_grab
         .filter(|g| g.is_finite() && !pointer.pressed && (pointer.held || pointer.released));
-    let (top, line, skipped, mut wheel_targets, grab, drag_write) =
+    let held_slider = prev.grabbed_slider.filter(|_| grab_prev.is_some());
+    let (top, line, skipped, mut wheel_targets, grab, drag_write, slider, slider_value) =
         match HitScene::new(world, pointer.viewport, now, Some(presentation)) {
             Some(mut scene) => {
                 let top = match prev.drag_ghost {
@@ -176,10 +201,15 @@ pub fn ui_pointer_step(
                     }
                     None => scene.top_where(Some(presentation), pointer.position, |_| true),
                 };
+                let pressed_run = top.filter(|t| pointer.pressed && !t.bar).and_then(|t| {
+                    let at = pointer.position;
+                    pressed_slider(&mut scene, world, t.id, &panels, presentation, at)
+                });
                 let scroller = if pointer.pressed {
                     top.filter(|t| t.bar).map(|t| t.id)
                 } else {
-                    prev.press.filter(|_| grab_prev.is_some())
+                    prev.press
+                        .filter(|_| grab_prev.is_some() && held_slider.is_none())
                 };
                 let geometry = scroller.and_then(|id| scene.bar_geometry(id).map(|g| (id, g)));
                 let mut grab = grab_prev;
@@ -191,7 +221,20 @@ pub fn ui_pointer_step(
                             BarPart::Track => Some(g.boxes.thumb[2 + g.range.axis] * 0.5),
                         }
                     });
+                    if let Some((_, run, along)) = pressed_run {
+                        grab = Some(run.grab(along));
+                    }
                 }
+                let placed = pressed_run.or_else(|| {
+                    let id = held_slider?;
+                    let (run, along, _) = scene.slider_at(id, pointer.position)?;
+                    Some((id, run, along))
+                });
+                let slider = pressed_run.map(|(id, ..)| id).or(held_slider);
+                let slider_value = placed.zip(grab).and_then(|((id, run, along), grab)| {
+                    let (_, control) = drawn_slider(world, id)?;
+                    run.value_at(control, along, grab)
+                });
                 let drag_write = geometry.zip(grab).and_then(|((id, g), grab)| {
                     let scroll = thumb_scroll(&g, along_track(&g, pointer)?, grab)?;
                     Some((id, g.range, scroll))
@@ -211,9 +254,28 @@ pub fn ui_pointer_step(
                 } else {
                     Vec::new()
                 };
-                (top, line, scene.skips_anchored(), targets, grab, drag_write)
+                let skipped = scene.skips_anchored();
+                (
+                    top,
+                    line,
+                    skipped,
+                    targets,
+                    grab,
+                    drag_write,
+                    slider,
+                    slider_value,
+                )
             }
-            None => (None, None, false, Vec::new(), grab_prev, None),
+            None => (
+                None,
+                None,
+                false,
+                Vec::new(),
+                grab_prev,
+                None,
+                held_slider,
+                None,
+            ),
         };
     let hovered = top.map(|t| t.id);
     let wheel_before: Vec<WheelTarget> = wheel_targets.clone();
@@ -225,6 +287,8 @@ pub fn ui_pointer_step(
     let item = top
         .filter(|t| !t.bar && grab.is_none())
         .and_then(|t| item_of(world, t.id, &panels));
+    // A held slider keeps its item, so a release over it is no new hover.
+    let slider_item = slider.and_then(|s| item_of(world, s, &panels));
     let pressed_on = if pointer.pressed { hovered } else { prev.press };
     let press = pressed_on.filter(|_| pointer.held);
     let consumed =
@@ -305,6 +369,10 @@ pub fn ui_pointer_step(
         && ((prev.item != Some(item) && !pad_scrolled) || pointer.pressed)
     {
         focus_item(world, cursor, item, &panels);
+    } else if pointer.pressed
+        && let Some(item) = slider_item
+    {
+        focus_item(world, cursor, item, &panels);
     }
     if !dragging
         && let (Some(list_id), Some(l)) = (hovered, line)
@@ -321,7 +389,7 @@ pub fn ui_pointer_step(
         place_ghost(world, ghost, pointer);
     }
 
-    let wheel_consumed = if grab.is_some() {
+    let mut wheel_consumed = if grab.is_some() {
         wheel_live
     } else {
         route_wheel(&mut wheel_targets, pointer.wheel)
@@ -333,6 +401,56 @@ pub fn ui_pointer_step(
         write_scroll(world, id, range, scroll);
     }
 
+    let kept = grab.is_some() && pointer.held && !pointer.released;
+    let adopted = hand_over(
+        world,
+        cursor,
+        slider.filter(|_| pointer.pressed),
+        slider.filter(|&s| kept && world.is_alive(s)),
+    );
+    let (mut edit, mut value) = slider_edit(
+        world,
+        SliderTick {
+            open: prev.edited.zip(prev.edited_value),
+            open_held: prev.edited.is_some() && prev.edited == held_slider,
+            slider,
+            wanted: slider_value,
+            adopted,
+            kept,
+        },
+    );
+
+    // A grab clears the rest, and so does a scroller that takes the wheel. An idle mouse with no
+    // rest walks nothing.
+    let mut wheel_rest = 0.0;
+    if grab.is_none() && (wheel_live || prev.wheel_rest != 0.0) && wheel_targets.is_empty() {
+        let over = top.filter(|t| !t.bar).map(|t| t.id);
+        if let Some(control) = wheel_control(world, over, presentation) {
+            let rest = if wheel_control(world, prev.hovered, presentation) == Some(control) {
+                prev.wheel_rest
+            } else {
+                0.0
+            };
+            wheel_consumed |= wheel_live;
+            let turn = WheelTurn {
+                control,
+                pointer,
+                rest,
+            };
+            wheel_rest = wheel_value(world, cursor, turn, &mut edit, &mut value);
+        }
+    }
+
+    // One commit per value: the keys' open edit of a control just committed closes with it.
+    if let Some(done) = value.filter(|v| v.committed)
+        && let Ok(Some(focus)) = world.get::<UiFocusState>(cursor)
+        && focus.edited == Some(done.item)
+        && let Ok(Some(focus)) = world.get_mut::<UiFocusState>(cursor)
+    {
+        (focus.edited, focus.edited_value) = (None, None);
+    }
+
+    let item = if slider.is_some() { slider_item } else { item };
     let state = UiPointerState {
         hovered,
         item,
@@ -345,7 +463,11 @@ pub fn ui_pointer_step(
         drop_hover,
         drag_ghost,
         wheel_consumed,
+        wheel_rest,
         thumb_grab: grab.filter(|_| pointer.held && !pointer.released),
+        grabbed_slider: slider.filter(|_| kept),
+        edited: edit.map(|(id, _)| id),
+        edited_value: edit.map(|(_, reported)| reported),
     };
     if before != Some(state) && !(before.is_none() && state == UiPointerState::default()) {
         match world.get_mut::<UiPointerState>(cursor) {
@@ -363,7 +485,204 @@ pub fn ui_pointer_step(
         activation,
         drag,
         drop,
+        value,
     }
+}
+
+/// The slider a press on `top` takes, with its run and the pointer along it: up the `group` chain,
+/// the first drawn slider of the cursor's kind, unless a focus item comes first or the pointer is
+/// outside the slider's box.
+fn pressed_slider(
+    scene: &mut HitScene<'_>,
+    world: &World,
+    top: EntityId,
+    panels: &[Panel],
+    presentation: bool,
+    position: [f32; 2],
+) -> Option<(EntityId, SliderRun, f32)> {
+    let slider =
+        |id: EntityId| is_presentation(id) == presentation && drawn_slider(world, id).is_some();
+    let taken = group_chain(world, top)
+        .find(|&id| slider(id) || panels.iter().any(|panel| panel.items.contains(&id)))?;
+    if !slider(taken) {
+        return None;
+    }
+    let (run, along, inside) = scene.slider_at(taken, position)?;
+    inside.then_some((taken, run, along))
+}
+
+/// Settles the cursor's `UiFocusState` with the mouse: a press or a wheel change on `pressed` takes
+/// over an open keyboard edit of it, returning the value last reported, and `kept` is the slider the
+/// keys must not step. A cursor without `UiFocus` is untouched.
+fn hand_over(
+    world: &mut World,
+    cursor: EntityId,
+    pressed: Option<EntityId>,
+    kept: Option<EntityId>,
+) -> Option<f64> {
+    world.get::<UiFocus>(cursor).ok().flatten()?;
+    let before = world.get::<UiFocusState>(cursor).ok().flatten().copied();
+    let mut state = before.unwrap_or_default();
+    let mut adopted = None;
+    if pressed.is_some() && state.edited == pressed {
+        adopted = state.edited_value;
+        (state.edited, state.edited_value, state.held_on) = (None, None, None);
+    }
+    state.grabbed = kept;
+    if state != before.unwrap_or_default() {
+        match world.get_mut::<UiFocusState>(cursor) {
+            Ok(Some(written)) => *written = state,
+            _ => {
+                let _ = world.insert(cursor, state);
+            }
+        }
+    }
+    adopted
+}
+
+/// What one tick knows about the pointer's edit of a slider.
+struct SliderTick {
+    /// The open edit and the value last reported for it.
+    open: Option<(EntityId, f64)>,
+    /// The open edit's press is still the one going on.
+    open_held: bool,
+    /// The slider this tick's press or hold is on.
+    slider: Option<EntityId>,
+    /// The value the pointer asks of `slider`.
+    wanted: Option<f64>,
+    /// The value `ui_focus_step` last reported for an edit this press took over.
+    adopted: Option<f64>,
+    /// The press goes on after this tick.
+    kept: bool,
+}
+
+/// Writes the dragged value and returns the edit left open and this tick's report. An edit whose
+/// press has ended commits first, with the value from before this tick's write, and an edit opened
+/// behind that commit is reported from the next call.
+fn slider_edit(
+    world: &mut World,
+    tick: SliderTick,
+) -> (Option<(EntityId, f64)>, Option<UiValueChange>) {
+    let drawn = |world: &World, id| editable(world, id) && drawn_slider(world, id).is_some();
+    let mut edit = tick.open.filter(|&(id, _)| {
+        editable(world, id) && (tick.slider != Some(id) || drawn_slider(world, id).is_some())
+    });
+    let mut report = None;
+    if !tick.open_held
+        && let Some((id, _)) = edit.take()
+    {
+        report = change(world, id, true);
+    }
+    if let Some(id) = tick.slider.filter(|&id| drawn(world, id))
+        && let Some(before) = value_control(world, id).map(|control| control.value)
+    {
+        let mut wrote = false;
+        if let Some(wanted) = tick.wanted
+            && let Ok(Some(control)) = world.get_mut::<UiValue>(id)
+        {
+            control.value = wanted;
+            wrote = true;
+        }
+        if edit.is_none() && (wrote || tick.adopted.is_some()) {
+            edit = Some((id, tick.adopted.unwrap_or(before)));
+        }
+    }
+    if report.is_none()
+        && let Some((id, reported)) = edit
+        && let Some(now) = change(world, id, !tick.kept)
+    {
+        if now.committed {
+            (edit, report) = (None, Some(now));
+        } else if now.value != reported {
+            (edit, report) = (Some((id, now.value)), Some(now));
+        }
+    }
+    (edit, report)
+}
+
+/// The control the wheel over `hovered` belongs to: the first of the cursor's kind up its `group`
+/// chain, if it opted in.
+fn wheel_control(world: &World, hovered: Option<EntityId>, presentation: bool) -> Option<EntityId> {
+    let control = group_chain(world, hovered?)
+        .find(|&id| is_presentation(id) == presentation && value_control(world, id).is_some())?;
+    value_control(world, control)
+        .filter(|c| c.wheel_steps > 0)
+        .map(|_| control)
+}
+
+/// One tick's wheel over an opted-in control.
+struct WheelTurn {
+    control: EntityId,
+    pointer: UiPointer,
+    /// The fraction of a step left by earlier ticks.
+    rest: f32,
+}
+
+/// Steps the control with this tick's wheel and returns the fraction of a step to keep, none at the
+/// end the wheel pushes to or on a control that cannot move. `edit` and `report` are
+/// [`slider_edit`]'s: the change commits at once unless `report` is already about another control,
+/// which leaves it as the open edit for the next call.
+fn wheel_value(
+    world: &mut World,
+    cursor: EntityId,
+    turn: WheelTurn,
+    edit: &mut Option<(EntityId, f64)>,
+    report: &mut Option<UiValueChange>,
+) -> f32 {
+    let WheelTurn {
+        control: id,
+        pointer,
+        rest,
+    } = turn;
+    if !editable(world, id) {
+        return 0.0;
+    }
+    let Some(control) = value_control(world, id).filter(|c| !c.is_locked()) else {
+        return 0.0;
+    };
+    let [x, y] = pointer.wheel.map(|c| if c.is_finite() { c } else { 0.0 });
+    let notches = if y == 0.0 && pointer.coarse { x } else { y };
+    let turned = notches * control.wheel_steps as f32;
+    if turned == 0.0 {
+        return rest;
+    }
+    let (steps, rest) = wheel_steps(rest, turned);
+    let before = control.value;
+    let to = if pointer.coarse {
+        control.big_stepped(steps)
+    } else {
+        control.stepped(steps)
+    };
+    let pushed = UiValue {
+        value: to,
+        ..control.clone()
+    };
+    let at_end = pushed.stepped(if turned > 0.0 { 1 } else { -1 }) == to;
+    let rest = if at_end { 0.0 } else { rest };
+    if to == before {
+        return rest;
+    }
+    let adopted = hand_over(world, cursor, Some(id), None);
+    let Ok(Some(written)) = world.get_mut::<UiValue>(id) else {
+        return rest;
+    };
+    written.value = to;
+    if report.is_none_or(|r| r.item == id) {
+        *report = change(world, id, true);
+        edit.take_if(|&mut (on, _)| on == id);
+    } else {
+        *edit = Some((id, adopted.unwrap_or(before)));
+    }
+    rest
+}
+
+/// The report of control `id` as it stands.
+fn change(world: &World, id: EntityId, committed: bool) -> Option<UiValueChange> {
+    value_control(world, id).map(|control| UiValueChange {
+        item: id,
+        value: control.value,
+        committed,
+    })
 }
 
 /// The pointer along `geometry`'s track in canvas units from the group box's top-left, if finite.

@@ -72,6 +72,10 @@ pub struct UiValue {
     /// (default `true`).
     #[serde(default = "default_enabled", skip_serializing_if = "is_true")]
     pub enabled: bool,
+    /// Steps one mouse wheel notch moves the value while the pointer is over the control, unless a
+    /// scroller is under it; `0` leaves the wheel alone (default `0`).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub wheel_steps: u32,
 }
 
 fn default_max() -> f64 {
@@ -90,6 +94,10 @@ fn is_true(value: &bool) -> bool {
     *value
 }
 
+fn is_zero(value: &u32) -> bool {
+    *value == 0
+}
+
 impl Default for UiValue {
     fn default() -> Self {
         UiValue {
@@ -99,6 +107,7 @@ impl Default for UiValue {
             big_step: None,
             value: 0.0,
             enabled: default_enabled(),
+            wheel_steps: 0,
         }
     }
 }
@@ -448,7 +457,8 @@ pub enum UiSliderDirection {
 
 /// The drawn track, fill and thumb of the [`UiValue`] beside it, along the box of the `UiGroup` on
 /// the same entity. Without either one it draws and hits nothing (`L1617`). Lengths are canvas units.
-/// The arrows and the pad move the value through `ui_focus_step`; the mouse does not.
+/// The arrows and the pad move the value through `ui_focus_step`, and a drag through
+/// `ui_pointer_step`.
 ///
 /// Everything stays inside the box: the thumb travels `box length - thumb length`, the track covers
 /// that travel, inset by half a thumb at each end, and the fill's share of the track is
@@ -680,11 +690,24 @@ mod tests {
         let written = json!({ "min": 0.0, "max": 100.0, "step": 1.0, "value": 0.0 });
         assert_eq!(serde_json::to_value(&empty).unwrap(), written);
         let full = json!({
-            "min": -1.0, "max": 1.0, "step": 0.1, "big_step": 0.5, "value": 0.3, "enabled": false
+            "min": -1.0, "max": 1.0, "step": 0.1, "big_step": 0.5, "value": 0.3, "enabled": false,
+            "wheel_steps": 5
         });
         let parsed: UiValue = serde_json::from_value(full.clone()).unwrap();
         assert_eq!(serde_json::to_value(&parsed).unwrap(), full);
         assert!(UiValue::validate_semantics(&full).is_empty());
+    }
+
+    #[test]
+    fn wheel_steps_is_a_count() {
+        for bad in [json!(-1), json!(1.5)] {
+            let value = json!({ "wheel_steps": bad });
+            assert!(serde_json::from_value::<UiValue>(value).is_err(), "{bad}");
+        }
+        let schema = serde_json::to_value(schemars::schema_for!(UiValue)).unwrap();
+        let field = &schema["properties"]["wheel_steps"];
+        assert_eq!(field["type"], "integer", "{field}");
+        assert_eq!(field["minimum"].as_f64(), Some(0.0), "{field}");
     }
 
     #[test]

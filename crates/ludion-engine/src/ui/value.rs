@@ -8,7 +8,8 @@ use ludion_ecs::{World, is_presentation};
 use super::focus::shown;
 use crate::components::{UiSlider, UiSliderDirection, UiValue};
 
-/// A change of a `UiValue` that [`ui_focus_step`](super::ui_focus_step) reports.
+/// A change of a `UiValue` that [`ui_focus_step`](super::ui_focus_step) and
+/// [`ui_pointer_step`](super::ui_pointer_step) report.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct UiValueChange {
     /// The control.
@@ -52,6 +53,25 @@ pub(crate) fn editable(world: &World, id: EntityId) -> bool {
     value_control(world, id).is_some_and(|control| control.enabled) && shown(world, id)
 }
 
+/// A sum of fractions this close to a whole step is that step: ten tenths make one.
+const WHOLE: f32 = 1e-4;
+
+/// Whole steps to take now and the fraction left, for `turned` steps on top of `rest`, which a
+/// wheel that reverses drops. A sum past the `i64` range saturates and leaves nothing.
+pub(crate) fn wheel_steps(rest: f32, turned: f32) -> (i64, f32) {
+    let rest = if rest * turned < 0.0 { 0.0 } else { rest };
+    let mut sum = rest + turned;
+    if (sum - sum.round()).abs() <= WHOLE {
+        sum = sum.round();
+    }
+    if !sum.is_finite() {
+        return (sum as i64, 0.0);
+    }
+    let whole = sum.trunc();
+    // `+ 0.0`: the rest is hashed, and the sign of a zero is not to leak into it.
+    (whole as i64, sum - whole + 0.0)
+}
+
 /// The steps `dir` asks of the control `id`: `+1` or `-1` along its axis (right and up increase),
 /// `None` across it or for an item that is no control.
 pub(crate) fn value_step(world: &World, id: EntityId, dir: UiFocusDir) -> Option<i64> {
@@ -67,5 +87,58 @@ pub(crate) fn value_step(world: &World, id: EntityId, dir: UiFocusDir) -> Option
         (UiSliderDirection::Horizontal, UiFocusDir::Left)
         | (UiSliderDirection::Vertical, UiFocusDir::Down) => Some(-1),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The whole steps and the final rest after `turns`, from nothing.
+    fn after(turns: &[f32]) -> (i64, f32) {
+        turns.iter().fold((0, 0.0), |(total, rest), &turned| {
+            let (steps, rest) = wheel_steps(rest, turned);
+            (total + steps, rest)
+        })
+    }
+
+    #[test]
+    fn fractions_add_up_to_whole_steps() {
+        assert_eq!(after(&[0.1; 10]), (1, 0.0));
+        // Twelve twelfths fall short of one in f32.
+        assert_eq!(after(&[1.0 / 12.0; 12]), (1, 0.0));
+        assert_eq!(after(&[-1.0 / 12.0; 12]), (-1, 0.0));
+        assert_eq!(after(&[0.25; 4]), (1, 0.0));
+        assert_eq!(after(&[-0.25; 4]), (-1, 0.0));
+        assert_eq!(after(&[0.25; 3]), (0, 0.75));
+        assert_eq!(wheel_steps(0.75, 1.5), (2, 0.25));
+        assert_eq!(wheel_steps(-0.75, -1.5), (-2, -0.25));
+    }
+
+    #[test]
+    fn a_reversal_drops_the_rest() {
+        assert_eq!(wheel_steps(0.75, -0.5), (0, -0.5));
+        assert_eq!(wheel_steps(-0.75, 0.5), (0, 0.5));
+        assert_eq!(wheel_steps(0.75, -1.0), (-1, 0.0));
+    }
+
+    #[test]
+    fn whole_notches_leave_no_rest() {
+        for turned in [1.0, -1.0, 5.0, -15.0] {
+            let (steps, rest) = wheel_steps(0.0, turned);
+            assert_eq!((steps as f32, rest.to_bits()), (turned, 0), "{turned}");
+        }
+    }
+
+    #[test]
+    fn a_huge_turn_saturates_and_leaves_nothing() {
+        for (turned, steps) in [
+            (1e30, i64::MAX),
+            (-1e30, i64::MIN),
+            (f32::INFINITY, i64::MAX),
+            (f32::NEG_INFINITY, i64::MIN),
+        ] {
+            assert_eq!(wheel_steps(0.5, turned), (steps, 0.0), "{turned}");
+        }
     }
 }

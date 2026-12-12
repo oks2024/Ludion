@@ -677,7 +677,7 @@ fn a_label_draws_over_the_slider_and_a_lower_order_backdrop_under_it() {
 }
 
 #[test]
-fn a_column_of_sliders_is_laid_out_clicked_and_focused_and_no_value_changes() {
+fn a_column_of_sliders_is_laid_out_clicked_and_focused_and_never_activated() {
     let mut engine = engine();
     let panel = spawn(&mut engine, group([100.0, 100.0], [240.0, 200.0]));
     add(&mut engine, panel, UiLayout::default());
@@ -718,11 +718,16 @@ fn a_column_of_sliders_is_laid_out_clicked_and_focused_and_no_value_changes() {
     for (i, &id) in sliders.iter().enumerate() {
         let (down, up) = click(&mut engine, cursor, thumbs[i]);
         assert_eq!((down.hovered, down.item), (Some(id), Some(id)));
-        assert_eq!(up.activation.map(|a| a.item), Some(id));
+        assert_eq!((up.activation, up.value), (None, None), "a still thumb");
         assert_eq!(focused(&engine), Some(id));
     }
-    let (down, _) = click(&mut engine, cursor, [110.0, 110.0]);
+    // The label passes the press to its slider, which centres the thumb there.
+    let (down, up) = click(&mut engine, cursor, [110.0, 110.0]);
     assert_eq!((down.hovered, down.item), (Some(label), Some(sliders[0])));
+    assert_eq!((down.activation, up.activation), (None, None));
+    let report = |r: &UiPointerResult| r.value.map(|c| (c.item, c.value, c.committed));
+    assert_eq!(report(&down), Some((sliders[0], 1.0, false)));
+    assert_eq!(report(&up), Some((sliders[0], 1.0, true)));
 
     for (nav, expected) in [
         (
@@ -749,9 +754,9 @@ fn a_column_of_sliders_is_laid_out_clicked_and_focused_and_no_value_changes() {
             TickRate::DEFAULT,
         );
     }
-    for id in sliders {
+    for (id, expected) in sliders.into_iter().zip([1.0, 50.0]) {
         let after = engine.world().get::<UiValue>(id).unwrap().unwrap();
-        assert_eq!(*after, value(50.0));
+        assert_eq!(*after, value(expected));
     }
 }
 

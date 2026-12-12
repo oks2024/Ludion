@@ -45,6 +45,7 @@ Nothing runs unless the game calls the step: no engine system moves focus. `crat
 | | `held`, `held_ticks` | none, `0` | engine-written: the repeat latch |
 | | `edited`, `edited_value` | none, none | engine-written: the `UiValue` being edited and its last reported value (`ludion docs ui-value`) |
 | | `held_on` | none | engine-written: the `UiValue` the held direction was pressed on, the only one it steps |
+| | `grabbed` | none | engine-written by `ui_pointer_step`: the slider the mouse holds, read once by the next step, which never steps it |
 | | `scrolled` | `false` | engine-written: the pad moved content under the pointer; read and cleared by the next `ui_pointer_step` (or `ui_focus_step`), so a resting mouse keeps the pad's focus |
 
 ```yaml

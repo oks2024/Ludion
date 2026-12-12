@@ -20,13 +20,14 @@ use super::group::{GroupXf, UiGroups, clip_contains, cos_sin};
 use super::hud::{self, Grouping, HudElement, HudFrame, UiEntry};
 use super::layout::ScrollRange;
 use super::pointer::element_group;
-use super::scroll_bar::{BarBoxes, BarPart, DrawKey, bar_rows, draw_key, keys_of};
+use super::scroll_bar::{BarBoxes, BarPart, DrawKey, bar_rows, canvas_point, draw_key, keys_of};
 use super::shape::path_contains;
 use super::shape::{shape_contains, shape_instances};
-use super::slider::{drawn_slider, slider_hit_row};
-use super::{radial_hit, radial_layout, ui_list_draw, ui_text_draw};
+use super::slider::{SliderRun, drawn_slider, slider_hit_row};
+use super::{pixel_scale, radial_hit, radial_layout, ui_list_draw, ui_text_draw};
 use crate::components::{
-    Anchor, UiList, UiRadial, UiRect, UiScrollBar, UiShape, UiText, UiWorldAnchor,
+    Anchor, UiList, UiRadial, UiRect, UiScrollBar, UiShape, UiSliderDirection, UiText,
+    UiWorldAnchor,
 };
 use crate::entity_list::EntityList;
 use crate::fonts::FontLibrary;
@@ -611,6 +612,42 @@ impl<'w> HitScene<'w> {
             boxes: self.groups.bar(id)?,
             range: self.groups.scroll_range(id)?,
         })
+    }
+
+    /// The thumb run of the slider on `id` as drawn this query, how far along it `position` is from
+    /// the minimum end, canvas units, and whether `position` is inside the slider's box. `None`
+    /// where [`Self::bar_geometry`] is, and for a non-finite `position`.
+    pub(crate) fn slider_at(
+        &mut self,
+        id: EntityId,
+        position: [f32; 2],
+    ) -> Option<(SliderRun, f32, bool)> {
+        let (slider, value) = drawn_slider(self.base.world, id)?;
+        let xf = self.group(id).filter(|xf| xf.visible)?;
+        if self.skip_anchored && xf.anchor.is_some() {
+            return None;
+        }
+        let ps = pixel_scale(self.base.viewport);
+        let size = [xf.box_px[2] / ps, xf.box_px[3] / ps];
+        let canvas = canvas_point(position, &xf, ps);
+        let along = match slider.direction {
+            UiSliderDirection::Horizontal => canvas[0],
+            UiSliderDirection::Vertical => size[1] - canvas[1],
+        };
+        if !along.is_finite() {
+            return None;
+        }
+        let run = SliderRun::of(slider, size, value.fraction() as f32);
+        let frame = self.base.frame();
+        let rows = slider_hit_row(
+            &frame,
+            &mut self.poses,
+            &mut self.groups,
+            id,
+            slider,
+            &mut self.degraded,
+        );
+        Some((run, along, contains(&rows, position)))
     }
 
     /// The scroll range of laid-out group `id`, from the layout this query's hit tests used.

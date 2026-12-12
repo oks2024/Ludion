@@ -13,6 +13,8 @@
 > **Chunk 6a mechanized** (`UiValue`: V1–V6, `L1699`).
 > **Chunk 6b mechanized** (`UiSlider`: V7–V12).
 > **Chunk 6c mechanized** (keyboard and pad: V13–V18, docs topic `ui-value`).
+> **Chunk 6d mechanized** (mouse drag: V19–V25).
+> **Chunk 6e mechanized** (wheel on a value: V26–V30).
 > **Decision P11 is provisional — the owner has not confirmed it.**
 >
 > Owed: a gallery scene for ui-panels and its Windows/macOS goldens (a 24-card grid and an order menu
@@ -23,6 +25,8 @@
 > Owed: a human check of trackpad scroll speed (`wheel_step` 40 canvas units per notch, fractional deltas proportional).
 > Owed: a gallery scene with Windows and macOS goldens for a slider, and a human look at its default colours and sizes.
 > Owed: a human feel check of a `UiValue`'s repeat and coarse (big step) speed on keyboard and pad.
+> Owed: a human feel check of dragging a slider with the mouse.
+> Owed: a human feel check of stepping a `UiValue` with a mouse wheel and a trackpad; try Shift+wheel on macOS for the big step.
 
 Asked for by an external game: many panels (a grid of unit cards, order menus), fully playable with a
 controller or with keyboard and mouse, and a click on UI that does not also reach the world.
@@ -354,6 +358,85 @@ commit a value of the next edit.
 never snapping, so a mouse-only game has it. Cost: one walk of the `UiValue` column; with none in the world it is an empty
 query, with no allocation.
 
+**V19. The scroll bar's capture, with its owner named.** A slider press uses `press` + `thumb_grab` as a bar press does
+(distance along the axis, canvas units, from the thumb's minimum end to the pointer). `UiPointerState` gains, skipped at
+default, `grabbed_slider` (the slider the capture holds) and `edited` + `edited_value` (the open edit and its last reported
+value, as in `UiFocusState`). *Why the id:* `press` may be a label over the slider, which can die mid-drag, and one entity
+can carry both a bar and a slider. *Why the edit is separate:* it can outlive its capture by one call. While held there is
+no activation, line, `UiDraggable`, drop or wheel, as for the bar, and `UiPointerState.item` stays the held slider's item,
+so a release over it is no new hover and takes no focus back.
+
+**V20. What a press takes.** Up the group chain from the topmost element, the first entity that is a live panel's focus
+item or a drawn slider of the cursor's kind wins; on one entity the slider wins. So a button inside the group clicks, a
+draggable item inside it drags, and a label or icon passes the press to the slider, also when the slider entity carries
+`UiDraggable`. A scroll bar on top keeps its press. The slider takes it only if the pointer is inside its own box: a
+caption drawn outside the box is an ordinary click on the item, else it would send the value to an end.
+
+**V21. Thumb or rest.** Inside the thumb's span along the axis, whatever the position across, the grab point is kept.
+Elsewhere the thumb centres at the pointer at once. *Why along only:* the whole box is hit, so a press just above a thin
+thumb must not move it.
+
+**V22. The value moves only when the thumb must.** The wanted offset is `along - grab`, unclamped. Within `1e-3` canvas
+units of the drawn offset nothing is written, at the ends too. Else the value is `at_fraction(fraction_at(..))`, written if
+it differs. The result depends on the pointer, not on the current value, so a still pointer settles whatever the range, and
+a still press keeps an off-grid value. No travel: never a write. A value the game writes during the drag is replaced, as a
+held bar wins over a pad scroll.
+
+**V23. Reports.** Every change since the last report is a `committed: false`, the clamp included once the edit is open.
+When the capture ends an open edit commits once; a press and release in one tick gives that one report. Previews are always
+followed by one commit or a drop, also if the thumb came back to where it started. A press that changed nothing reports
+nothing. Not editable any more (dead, hidden, disabled, a component lost): the edit is dropped and nothing is written, but
+the capture stays and the release is consumed. If it becomes editable again under the same press, the drag goes on as a
+new edit, as a bar that returns does. Locked still commits.
+
+**V24. One owner per control.** A press on a control with an open keyboard edit takes it over: the pointer's `edited` and
+`edited_value` start from the focus state's, which are cleared, and `held_on` is cleared, so the hold is spent. One commit,
+from the pointer. While a slider is held, each pointer step sets `UiFocusState.grabbed` to it, wherever the focus is;
+`ui_focus_step` reads and clears it and never steps that control: a direction on it is spent. *Why read once:* a game that
+stops calling the pointer step mid-drag blocks the keys for one call, not for ever. Focus moved away mid-drag, by Tab or
+by the game writing `focused`, leaves the drag alone and the keys free on the other control; focus coming back finds the
+slider still blocked.
+
+**V25. A slider is never activated by the mouse from a press in its box,** enabled, disabled or locked; a press there
+focuses its item in all three cases and consumes the pointer. A press on a caption outside the box activates the item. A disabled or locked one changes nothing. *Why:* otherwise disabling a control would make
+it start returning activations. The keyboard's `activate` is unchanged.
+
+**Nothing waits for the `value` slot** (the principle of V17). When a call commits an old edit and a new press also moves a
+value, the write happens in that call: the result is the old commit, with the value from before the write, and the new edit
+opens with `edited_value` = its control's value before the write. The next call reports the preview, or the commit if the
+press has already ended. So an edit with no live capture, including an abandoned drag, is committed by the next call.
+
+**V26. `UiValue.wheel_steps: u32`, steps per notch, default 0: off,** skipped at default. On `UiValue`, not `UiSlider`,
+so a stepper with no drawn track can have it. *Why not `wheel_step`:* that name is a distance in canvas units on
+`UiLayout`; this is a count. An integer needs no validator; a trackpad's fraction is in the wheel, not in the field. Off
+by default: a wheel passing over a settings page must not change a setting.
+
+**V27. Any scroller under the pointer wins,** whatever the axis and also at its end. Else the first control (`UiGroup` +
+`UiValue`) up the group chain from the topmost element takes the wheel, if it opted in; the walk does not go past a
+control that did not. Items and buttons inside the group do not block it. The wheel moves no focus. `wheel_consumed` is
+true whenever an opted-in control is under the pointer and the wheel turned, also at an end, disabled or locked.
+
+**V28. Up increases.** The vertical wheel counts; positive `wheel[1]` (turned away from the user) adds. With `coarse` and
+no vertical part, the horizontal part counts.
+
+**V29. Fractions accumulate** in `UiPointerState.wheel_rest`, in steps, below 1 in size, skipped at 0. Whole steps are
+taken towards zero, after snapping a sum within `1e-4` of an integer, so ten tenths make one step. It is cleared when the
+pointer is over another control or none, when the wheel reverses (before adding), when the value is at the end it is
+pushed to, when the control is not editable or is locked, when a scroller takes the wheel, and while a slider or bar is
+held. It is kept over ticks without wheel: a slow trackpad sends nothing on most ticks and would otherwise never make a
+step. It is constant at rest, so the hash is still. If the game stops calling the step, less than one step is left, and
+the next call clears it unless the pointer is on the same control. "The same control" is derived from `prev.hovered`, so
+no second id is stored.
+
+**V30. Each wheel change commits at once,** `committed: true` in the tick it changes: there is no end to wait for. With an
+open keyboard edit on the control, a wheel change takes it over as a press does (V24); the commit closes the edit and the
+hold is spent. A wheel tick that changes nothing leaves the edit alone. Nothing waits for the `value` slot: if the call
+already commits an abandoned edit on another control, the wheel still steps now and opens the pointer's edit
+(`edited_value` = the value before the step, or the keys' last reported value after a takeover), and the next call
+commits it. An open pointer edit without a capture on the same control is closed by the wheel's own commit.
+`UiPointer.coarse` (`from_input`: Shift or the left trigger, as `UiFocusNav`) makes the step `big_stepped`; it applies to
+the wheel only, as a drag already places the value. A game with a rebound `ui_coarse` copies `nav.coarse` into it.
+
 ## Amendment to `Plan/ui-widgets.md`
 
 Its Deferred entries "Widget tree / layout engine", "Engine-side focus across several live lists",
@@ -376,6 +459,8 @@ triggers fired, the widget tree stays refused (P11), input routing becomes one c
 - **6b — slider draw.** `UiSlider`: track, fill and thumb, its hit box and place among the scroll neighbours, V7–V12.
 - **6c — keyboard and pad.** The focus step changes a `UiValue`, preview and commit, live range, docs topic `ui-value`,
   V13–V18.
+- **6d — mouse drag.** A press on a slider holds the pointer and the value follows it, one commit, V19–V25.
+- **6e — wheel.** The wheel steps a `UiValue` that opted in, one commit per change, V26–V30.
 
 ## Deferred / non-goals
 

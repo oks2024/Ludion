@@ -13415,6 +13415,7 @@ entities:
                 vec![
                     ("/edited", false, true, true),
                     ("/focused", false, true, true),
+                    ("/grabbed", false, true, true),
                     ("/held_on", false, true, true),
                 ],
             ),
@@ -13424,6 +13425,8 @@ entities:
                     ("/drag_ghost", false, true, true),
                     ("/drag_source", false, true, true),
                     ("/drop_hover", false, true, true),
+                    ("/edited", false, true, true),
+                    ("/grabbed_slider", false, true, true),
                     ("/hovered", false, true, true),
                     ("/item", false, true, true),
                     ("/press", false, true, true),

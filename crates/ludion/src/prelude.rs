@@ -68,7 +68,8 @@
 //!   [`UiFocusable`] items: build a [`UiFocusNav`] and call [`ui_focus_step`] once per tick, which
 //!   moves focus, repeats a held direction, scrolls the panel and returns a [`UiFocusResult`]: the
 //!   [`UiActivation`] and, on a focused [`UiValue`], the [`UiValueChange`] the directions made
-//!   (`ludion docs ui-focus`, `ludion docs ui-value`).
+//!   (`ludion docs ui-focus`, `ludion docs ui-value`). The pointer step drags a `UiSlider` and
+//!   returns the same [`UiValueChange`].
 //! - **UI pointer** — the mouse over those panels: build a [`UiPointer`] and call
 //!   [`ui_pointer_step`] once per tick, before the game's world pick, which hovers and focuses the
 //!   topmost item, returns an activation on a click and writes [`UiPointerState`], whose `consumed`

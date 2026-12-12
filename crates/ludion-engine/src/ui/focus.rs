@@ -125,6 +125,8 @@ pub fn ui_focus_step(
     let before = world.get::<UiFocusState>(cursor).ok().flatten().copied();
     let mut state = before.unwrap_or_default();
     state.scrolled = false;
+    // Read once: a game that stops calling `ui_pointer_step` mid-drag blocks the keys for one call.
+    let grabbed = state.grabbed.take();
     let mut panels = collect_panels(world, rate, presentation);
 
     let dir = resolve_dir(&nav, focus.deadzone);
@@ -186,6 +188,9 @@ pub fn ui_focus_step(
     if fresh {
         state.held_on = here.filter(|&item| held.is_some() && value_control(world, item).is_some());
     } else if state.held_on != here {
+        state.held_on = None;
+    }
+    if grabbed.is_some() && state.held_on == grabbed {
         state.held_on = None;
     }
     let ended = edit.is_some_and(|(id, _)| fresh || here != Some(id));
