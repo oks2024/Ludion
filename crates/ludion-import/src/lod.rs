@@ -23,70 +23,68 @@ pub const SLOPPY_TARGET_ERROR: f32 = 1.0;
 /// Simplifies `base` to about `ratio` of its triangles (`ratio` in (0, 1), exclusive) and returns the
 /// level as a document with no `lods`.
 ///
-/// Vertices at one position are welded for the simplifier (a faceted mesh gives every corner its own
-/// normal, which would pin every edge), and `simplify_sloppy` takes over when the plain pass leaves
-/// more than 10% above the target. The level is unindexed: every output triangle owns three vertices
-/// (`indices` is `0..n`) and each corner takes the normal, uv, tangent, emissive, metallic, porosity, roughness,
-/// skin weights and bone indices of the first base vertex at its position, so a texture may smear
-/// along a UV seam. A base without `normals` gives a level without, which the loader computes flat
-/// (a smooth base keeps smooth normals). `joints` are the base's. The
-/// result may sit above the target when neither pass reaches it, and is empty only for a base with
-/// no triangles.
+/// Vertices are welded only where every attribute is bit-identical, so a faceted base without
+/// `normals` collapses like a smooth one while a UV or normal seam keeps one vertex per side. The
+/// simplifier is handed that indexing: it collapses a seam along itself, and every surviving corner
+/// keeps its own side's normal, uv, tangent, emissive, metallic, porosity, roughness, skin weights
+/// and bone indices. Three passes are tried in order, each taking over when the one before leaves
+/// more than 10% above the target: seam-preserving, then permissive (collapses may cross a seam, so
+/// a texture may smear on the triangles beside it), then `simplify_sloppy`, which ignores topology.
+/// The level is indexed, its vertices in first-use order. A base without `normals` gives a level
+/// without, which the loader computes flat. `joints` are the base's. The result may sit above the
+/// target when no pass reaches it, and is empty only for a base with no triangles.
 #[must_use]
 pub fn simplify_level(base: &MeshDocument, ratio: f64) -> MeshDocument {
-    let vertex_count = base.positions.len() / 3;
     let positions: Vec<f32> = base.positions.iter().map(|&p| p as f32).collect();
     let target = ((ratio * base.indices.len() as f64).round() as usize / 3 * 3).max(3);
-
-    let mut first_at: BTreeMap<[u32; 3], u32> = BTreeMap::new();
-    let canonical: Vec<u32> = (0..vertex_count)
-        .map(|v| {
-            let key = [
-                positions[v * 3].to_bits(),
-                positions[v * 3 + 1].to_bits(),
-                positions[v * 3 + 2].to_bits(),
-            ];
-            *first_at.entry(key).or_insert(v as u32)
-        })
-        .collect();
-    let shadow: Vec<u32> = base
-        .indices
-        .iter()
-        .map(|&index| canonical[index as usize])
-        .collect();
+    let welded = weld_identical(base);
+    let over = |kept: &[u32]| kept.len() > target + target / 10;
 
     let kept = match VertexDataAdapter::new(typed_to_bytes(&positions), 12, 0) {
         Ok(adapter) => {
-            let plain = simplify(
-                &shadow,
-                &adapter,
-                target,
-                SIMPLIFY_TARGET_ERROR,
-                SimplifyOptions::None,
-                None,
-            );
-            if plain.len() > target + target / 10 {
-                simplify_sloppy(&shadow, &adapter, target, SLOPPY_TARGET_ERROR, None)
-            } else {
-                plain
+            let pass = |options| {
+                simplify(
+                    &welded,
+                    &adapter,
+                    target,
+                    SIMPLIFY_TARGET_ERROR,
+                    options,
+                    None,
+                )
+            };
+            let mut kept = pass(SimplifyOptions::None);
+            if over(&kept) {
+                kept = pass(SimplifyOptions::Permissive);
             }
+            if over(&kept) {
+                kept = simplify_sloppy(&welded, &adapter, target, SLOPPY_TARGET_ERROR, None);
+            }
+            kept
         }
-        Err(_) => shadow,
+        Err(_) => welded,
     };
-    let corners: Vec<usize> = kept
-        .chunks_exact(3)
-        .filter(|tri| tri[0] != tri[1] && tri[1] != tri[2] && tri[0] != tri[2])
-        .flatten()
-        .map(|&index| index as usize)
-        .collect();
+
+    let mut slot_of: BTreeMap<u32, u32> = BTreeMap::new();
+    let mut rows: Vec<usize> = Vec::new();
+    let mut indices: Vec<u32> = Vec::new();
+    for tri in kept.chunks_exact(3) {
+        if tri[0] == tri[1] || tri[1] == tri[2] || tri[0] == tri[2] {
+            continue;
+        }
+        for &vertex in tri {
+            let slot = *slot_of.entry(vertex).or_insert_with(|| {
+                rows.push(vertex as usize);
+                (rows.len() - 1) as u32
+            });
+            indices.push(slot);
+        }
+    }
 
     let gather_f64 = |values: &Option<Vec<f64>>, width: usize| {
-        values
-            .as_ref()
-            .map(|values| gather(values, &corners, width))
+        values.as_ref().map(|values| gather(values, &rows, width))
     };
     MeshDocument {
-        positions: gather(&base.positions, &corners, 3),
+        positions: gather(&base.positions, &rows, 3),
         normals: gather_f64(&base.normals, 3),
         uvs: gather_f64(&base.uvs, 2),
         tangents: gather_f64(&base.tangents, 4),
@@ -96,16 +94,62 @@ pub fn simplify_level(base: &MeshDocument, ratio: f64) -> MeshDocument {
         roughness: gather_f64(&base.roughness, 1),
         skin: base.skin.as_ref().map(|skin| MeshSkin {
             joints: skin.joints.clone(),
-            weights: gather(&skin.weights, &corners, 4),
-            bone_indices: gather(&skin.bone_indices, &corners, 4),
+            weights: gather(&skin.weights, &rows, 4),
+            bone_indices: gather(&skin.bone_indices, &rows, 4),
         }),
         lods: Vec::new(),
         // The caller derives a level's tags with `level_surfaces`; a carried base run would not
         // match the level's triangles.
         surfaces: None,
-        indices: (0..corners.len() as u32).collect(),
+        indices,
         ..base.clone()
     }
+}
+
+/// `base.indices` with every vertex replaced by the first one whose whole attribute row is
+/// bit-identical to its own.
+fn weld_identical(base: &MeshDocument) -> Vec<u32> {
+    let vertex_count = base.positions.len() / 3;
+    let mut columns: Vec<(&[f64], usize)> = vec![(&base.positions, 3)];
+    for (values, width) in [
+        (&base.normals, 3),
+        (&base.uvs, 2),
+        (&base.tangents, 4),
+        (&base.emissive, 1),
+        (&base.metallic, 1),
+        (&base.porosity, 1),
+        (&base.roughness, 1),
+    ] {
+        if let Some(values) = values {
+            columns.push((values, width));
+        }
+    }
+    let mut first_at: BTreeMap<Vec<u64>, u32> = BTreeMap::new();
+    let canonical: Vec<u32> = (0..vertex_count)
+        .map(|v| {
+            let mut key: Vec<u64> = Vec::new();
+            for (values, width) in &columns {
+                key.extend(
+                    values[v * width..(v + 1) * width]
+                        .iter()
+                        .map(|x| x.to_bits()),
+                );
+            }
+            if let Some(skin) = &base.skin {
+                key.extend(skin.weights[v * 4..(v + 1) * 4].iter().map(|x| x.to_bits()));
+                key.extend(
+                    skin.bone_indices[v * 4..(v + 1) * 4]
+                        .iter()
+                        .map(|&bone| u64::from(bone)),
+                );
+            }
+            *first_at.entry(key).or_insert(v as u32)
+        })
+        .collect();
+    base.indices
+        .iter()
+        .map(|&index| canonical[index as usize])
+        .collect()
 }
 
 /// The `width`-wide rows of `values` at `rows`, in that order.
@@ -634,15 +678,99 @@ mod tests {
     }
 
     #[test]
-    fn a_faceted_base_reaches_its_target_with_unshared_corners() {
+    fn a_faceted_base_reaches_its_target_and_shares_its_corners() {
         let base = faceted(&grid(16));
         let level = simplify_level(&base, 0.25);
         assert!(level.indices.len() as f64 <= base.indices.len() as f64 * 0.3);
         assert!(!level.indices.is_empty() && level.indices.len().is_multiple_of(3));
-        let expected: Vec<u32> = (0..level.indices.len() as u32).collect();
-        assert_eq!(level.indices, expected);
+        assert!(level.positions.len() / 3 < level.indices.len());
         assert!(level.normals.is_none());
         ludion_scene::check_mesh(&ludion_scene::emit_mesh(&level)).expect("a valid level");
+    }
+
+    /// The grid cut into two UV charts along the column `x = n / 2`: the vertices on the cut are
+    /// duplicated, and the right-hand chart's uvs are offset by `(2, 0)`.
+    fn seamed(n: usize) -> MeshDocument {
+        let mut base = grid(n);
+        let side = n + 1;
+        let cut = n / 2;
+        let rows: Vec<usize> = (0..side).map(|y| y * side + cut).collect();
+        let first_copy = (base.positions.len() / 3) as u32;
+        let skin = base.skin.as_mut().unwrap();
+        base.positions
+            .extend(gather(&base.positions.clone(), &rows, 3));
+        for values in [&mut base.normals, &mut base.uvs, &mut base.tangents] {
+            let values = values.as_mut().unwrap();
+            let width = values.len() / (side * side);
+            values.extend(gather(&values.clone(), &rows, width));
+        }
+        for values in [
+            &mut base.emissive,
+            &mut base.metallic,
+            &mut base.porosity,
+            &mut base.roughness,
+        ] {
+            let values = values.as_mut().unwrap();
+            values.extend(gather(&values.clone(), &rows, 1));
+        }
+        skin.weights.extend(gather(&skin.weights.clone(), &rows, 4));
+        skin.bone_indices
+            .extend(gather(&skin.bone_indices.clone(), &rows, 4));
+        // Triangles right of the cut take the copies, and the whole right chart moves in uv.
+        for tri in base.indices.chunks_exact_mut(3) {
+            let right = tri.iter().any(|&i| i as usize % side > cut);
+            if right {
+                for index in tri {
+                    if *index as usize % side == cut {
+                        *index = first_copy + (*index as usize / side) as u32;
+                    }
+                }
+            }
+        }
+        let uvs = base.uvs.as_mut().unwrap();
+        for v in 0..uvs.len() / 2 {
+            let column = if v < side * side { v % side } else { cut + 1 };
+            if column > cut {
+                uvs[v * 2] += 2.0;
+            }
+        }
+        base
+    }
+
+    #[test]
+    fn a_uv_seam_keeps_each_side_in_its_own_chart() {
+        let base = seamed(16);
+        let level = simplify_level(&base, 0.25);
+        assert!(level.indices.len() as f64 <= base.indices.len() as f64 * 0.3);
+        let uvs = level.uvs.as_ref().unwrap();
+        for tri in level.indices.chunks_exact(3) {
+            let right = tri.iter().filter(|&&i| uvs[i as usize * 2] >= 2.0).count();
+            assert!(right == 0 || right == 3, "a triangle spans both charts");
+        }
+        ludion_scene::check_mesh(&ludion_scene::emit_mesh(&level)).expect("a valid level");
+    }
+
+    #[test]
+    fn a_faceted_base_with_its_own_normal_per_corner_still_reaches_its_target() {
+        let mut base = faceted(&grid(16));
+        // One distinct normal per triangle, so no two corners at a position weld.
+        let normals: Vec<f64> = (0..base.indices.len() / 3)
+            .flat_map(|t| [[t as f64 * 1e-3, 0.0, 1.0]; 3])
+            .flatten()
+            .collect();
+        base.normals = Some(normals);
+        let level = simplify_level(&base, 0.25);
+        assert!(level.indices.len() as f64 <= base.indices.len() as f64 * 0.3);
+        assert!(!level.indices.is_empty());
+        ludion_scene::check_mesh(&ludion_scene::emit_mesh(&level)).expect("a valid level");
+    }
+
+    #[test]
+    fn a_level_never_carries_more_vertices_than_its_base() {
+        for base in [grid(16), faceted(&grid(16)), seamed(16)] {
+            let level = simplify_level(&base, 0.25);
+            assert!(level.positions.len() < base.positions.len());
+        }
     }
 
     #[test]
