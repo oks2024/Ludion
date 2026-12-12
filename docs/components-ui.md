@@ -6,7 +6,7 @@ description: The UiRect/UiText/UiList screen-space UI and world-space Text compo
 
 **Scope:** the fields and defaults of the screen-space UI primitives and world `Text`, split out of
 `ludion docs components` (registry rules and drift safety live there). The wider topics — the
-reference canvas, anchors, draw order, and the selectable-menu widget's cursor/activation/windowing —
+reference canvas, anchors, draw order and the menu widget —
 are `ludion docs screen-ui` and `ludion docs ui-list`.
 
 | Component | Fields (default) |
@@ -24,12 +24,13 @@ are `ludion docs screen-ui` and `ludion docs ui-list`.
 | `UiSlot` | on a laid-out child: `order` (`0`) — lower takes an earlier slot, ties by entity id; no effect outside a laid-out group. See `ludion docs ui-layout` |
 | `UiScrollBar` | beside a `UiGroup` + `UiLayout`: `width` (`8`), `min_thumb` (`24`), `corner_radius` (`4`), `track_color`, `thumb_color` — a track and thumb on the right edge of a column or grid, the bottom of a row, drawn while the content overflows; its gutter (`width + gap`) is always reserved; drag scrolls. A bad value is `L1698`, no `UiGroup` or `UiLayout` `L1617`. See `ludion docs ui-scroll` |
 | `UiValue` | beside a `UiGroup`: `min` (`0`), `max` (`100`), `step` (`1`), `big_step` (10 steps; else a whole multiple of `step`), `value` (`0`), `enabled` (`true`), `wheel_steps` (`0` = off; steps per wheel notch) — a number adjusted in steps; legal values are `min + k * step` and `max`, locked when `min >= max`, an off-grid `value` is kept until a step. A bad value is `L1699`, no `UiGroup` `L1617`. See `ludion docs ui-value` |
-| `UiSlider` | beside a `UiGroup` + `UiValue`: `direction` (`horizontal`; `vertical` has min at the bottom), `track_width` (`8`), `thumb_size` `[along, across]` (`[16, 16]`), `corner_radius` (`8`), `track_color`, `fill_color`, `thumb_color`, `disabled_opacity` (`0.4`, also when locked), `order` (`0`) — draws the value inside the group box; the whole box is hit. A backdrop on the same group needs a lower `order`. `ui_focus_step` and a drag in `ui_pointer_step` move it (`ludion docs ui-value`). A bad value is `L1699`, no `UiGroup` or `UiValue` `L1617` |
+| `UiSlider` | beside a `UiGroup` + `UiValue`: `direction` (`horizontal`; `vertical` has min at the bottom), `track_width` (`8`), `thumb_size` `[along, across]` (`[16, 16]`), `corner_radius` (`8`), `track_color`, `fill_color`, `thumb_color`, `disabled_opacity` (`0.4`, also when locked), `order` (`0`) — draws the value inside the group box; the whole box is hit. A backdrop on the same group needs a lower `order`. See `ludion docs ui-value`. A bad value is `L1699`, no `UiGroup` or `UiValue` `L1617` |
+| `UiValueStep` | on a UI element: `target: EntityId` (required), `steps` (`1`; negative goes down, `0` is `L1699`), `big` (`false`) — a button that steps `target`'s `UiValue`. No element or no `UiValue` on the target is `L1617`. See `ludion docs ui-value-step` |
 | `UiFocusGroup` | beside a `UiGroup` + `UiLayout`: `order` (`0`, panels sort by it then entity id), `last` (engine-written) — makes the layout a focus panel; missing either is `L1625`. See `ludion docs ui-focus` |
 | `UiFocusable` | `{}` on a laid-out child of a `UiFocusGroup` panel — an item the focus can reach; anywhere else `L1625`. See `ludion docs ui-focus` |
 | `UiFocus` | one cursor: `repeat_delay` (`0.4` s), `repeat_interval` (`0.1` s), `deadzone` (`0.5`); bad values `L1624`. Moved only by the game's `ui_focus_step` call. See `ludion docs ui-focus` |
-| `UiFocusState` | engine-written beside `UiFocus`: `focused`, the held direction and its tick count, the open `UiValue` edit (`edited`, `edited_value`, `held_on`), the slider the mouse holds (`grabbed`), and `scrolled` (the pad moved content under the pointer, so a still mouse keeps focus) — hashed; read `focused` to style the highlight, and a game may write it. See `ludion docs ui-focus` |
-| `UiPointerState` | engine-written on a pointer cursor by `ui_pointer_step`: `hovered`, `item`, `line`, `press`, `consumed`, `wheel_consumed`, `wheel_rest`, `thumb_grab` (grab distance of a held bar or slider), `grabbed_slider`, the dragged edit (`edited`, `edited_value`) — hashed; a world pick skips the pointer while `consumed`. See `ludion docs ui-pointer` |
+| `UiFocusState` | engine-written beside `UiFocus`: `focused`, the held direction and its tick count, the open `UiValue` edit (`edited`, `edited_value`, `held_on`), the control the mouse holds (`grabbed`), and `scrolled` (the pad moved content under the pointer, so a still mouse keeps focus) — hashed; read `focused` to style the highlight, and a game may write it. See `ludion docs ui-focus` |
+| `UiPointerState` | engine-written on a pointer cursor by `ui_pointer_step`: `hovered`, `item`, `line`, `press`, `consumed`, `wheel_consumed`, `wheel_rest`, `thumb_grab` (grab distance of a held bar or slider), `grabbed_slider`, `step_button`, `step_ticks`, the open edit (`edited`, `edited_value`) — hashed. See `ludion docs ui-pointer` |
 | `Text` | `text: String` (`""`), `size: f32` (`1.0`), `color: [f32;4]` (white; RGB `>=0`, alpha `0..=1`: `L1263`), `font: Option<String>` (as `UiText`), `key`/`args` (as `UiText`; `ludion docs localization`) |
 
 **World `Text` draws on top of the scene with no depth test, in scene order** — a wall in front of a label does not hide it, and two overlapping labels stack by entity order, not by distance. Fog, beams and DoF use the label's own distance, so a label seen through a wall is fogged as far as it actually is.
@@ -46,7 +47,7 @@ are `ludion docs screen-ui` and `ludion docs ui-list`.
 - `ludion docs ui-groups` — `UiGroup` and the `group` field.
 - `ludion docs ui-layout` — `UiLayout`: columns, rows, grids, fit and scroll.
 - `ludion docs ui-focus` — one controller cursor across `UiFocusGroup` panels.
-- `ludion docs ui-value` — a `UiValue` changed by the arrows, pad and mouse.
+- `ludion docs ui-value` — a `UiValue` changed by the arrows, pad, mouse and step buttons.
 - `ludion docs ui-pointer` — the mouse over those panels: topmost hit, clicks, a consumed flag.
 - `ludion docs ui-scroll` — the mouse wheel scrolling them.
 - `ludion docs fonts` — baked faces and the `font` field.

@@ -151,7 +151,7 @@ pub use ui::{
     UiTweenTrack, UiWorldAnchor,
 };
 pub use ui_shape::{UiDash, UiLineCap, UiLineJoin, UiShape, UiShapeType, UiStroke};
-pub use ui_value::{UiSlider, UiSliderDirection, UiValue};
+pub use ui_value::{UiSlider, UiSliderDirection, UiValue, UiValueStep};
 
 /// An entity's human-readable name — the world-side home of a scene entity's `name:` field.
 ///
@@ -7825,6 +7825,10 @@ pub fn builtin_registry() -> Registry {
     registry
         .register::<ludion_physics::MotorLeanState>("MotorLeanState")
         .expect("unique");
+    // A button that steps a `UiValue`, appended after `MotorLeanState`: read by both UI steps.
+    registry
+        .register_validated::<UiValueStep>("UiValueStep")
+        .expect("unique");
     // Read only by a sim system: physics, path_follow, camera_rig, pose_blend, motor_lean.
     for name in SIM_ONLY_COMPONENTS {
         registry.mark_sim_only(name).expect("registered above");
@@ -8427,12 +8431,13 @@ mod tests {
                 "UiSlider",
                 "MotorLean",
                 "MotorLeanState",
+                "UiValueStep",
             ]
         );
         assert_eq!(
             registry.len(),
-            118,
-            "appending the motor lean and its state grows the registry to 118"
+            119,
+            "appending the value step button grows the registry to 119"
         );
     }
 
@@ -13407,6 +13412,7 @@ entities:
                     ("/target", false, false, false),
                 ],
             ),
+            ("UiValueStep", vec![("/target", false, false, false)]),
             ("UiGroup", vec![("/group", false, true, true)]),
             ("UiShape", vec![("/group", false, true, true)]),
             ("UiFocusGroup", vec![("/last", false, true, true)]),
@@ -13430,6 +13436,7 @@ entities:
                     ("/hovered", false, true, true),
                     ("/item", false, true, true),
                     ("/press", false, true, true),
+                    ("/step_button", false, true, true),
                 ],
             ),
             ("UiDraggable", vec![("/ghost", false, true, true)]),

@@ -14,7 +14,7 @@ description: Player settings — volumes, quality, AA, window, rumble, brightnes
 2. A menu system writes `world.resource_mut::<Settings>()`: `request_bus_volume(Bus, f32)`,
    `request_master_volume`, `request_quality(QualityPreset)`, `request_anti_aliasing` (beats `--aa` this session),
    `request_window_mode(WindowMode)`, `request_rumble`, `request_brightness`, `request_subtitles`,
-   `request_subtitle_scale`, `request_language(&str)`, then `save()` (several calls in a frame are one write).
+   `request_subtitle_scale`, `request_language(&str)`, then `save()` (several calls in a frame are one write). The menu control that edits a number is `ludion docs ui-value`.
 3. It reads `world.resource::<SettingsView>()` (`volume`, `quality`, `anti_aliasing`, `window_mode`, `live_window_mode` for the window as it is now,
    `rumble`, `brightness`, `subtitles`, `subtitle_scale`, `language`).
 4. `cargo run -p ludion --example settings_menu` shows two boots on one scratch directory.

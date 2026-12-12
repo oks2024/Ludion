@@ -6,7 +6,7 @@ use ludion_core::ids::EntityId;
 use ludion_ecs::{World, is_presentation};
 
 use super::focus::shown;
-use crate::components::{UiSlider, UiSliderDirection, UiValue};
+use crate::components::{UiSlider, UiSliderDirection, UiValue, UiValueStep};
 
 /// A change of a `UiValue` that [`ui_focus_step`](super::ui_focus_step) and
 /// [`ui_pointer_step`](super::ui_pointer_step) report.
@@ -51,6 +51,19 @@ pub(crate) fn value_control(world: &World, id: EntityId) -> Option<&UiValue> {
 /// Whether an edit can go on: a control that is enabled and shown.
 pub(crate) fn editable(world: &World, id: EntityId) -> bool {
     value_control(world, id).is_some_and(|control| control.enabled) && shown(world, id)
+}
+
+/// The control the button `id` steps and the button itself: none when either is gone or the target
+/// is of the other kind.
+pub(crate) fn step_target(
+    world: &World,
+    id: EntityId,
+    presentation: bool,
+) -> Option<(EntityId, UiValueStep)> {
+    let button = *world.get::<UiValueStep>(id).ok().flatten()?;
+    let target = button.target;
+    (is_presentation(target) == presentation && value_control(world, target).is_some())
+        .then_some((target, button))
 }
 
 /// A sum of fractions this close to a whole step is that step: ten tenths make one.

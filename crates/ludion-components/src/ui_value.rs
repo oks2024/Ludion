@@ -7,6 +7,7 @@
 
 use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
+use ludion_core::ids::EntityId;
 use ludion_core::number::engine_number;
 use ludion_ecs::SemanticValidate;
 use schemars::JsonSchema;
@@ -624,6 +625,86 @@ impl SemanticValidate for UiSlider {
     }
 }
 
+/// Makes a UI element a button that steps the [`UiValue`] on `target`: a minus, a plus, a "+10".
+/// `ui_pointer_step` steps on the press and repeats while the button is held, at the cursor's
+/// [`UiFocus`](crate::ui::UiFocus) repeat times, committing once; `activate` on a focused button
+/// makes one step through `ui_focus_step`. Neither returns an activation. It draws nothing: put it
+/// beside a `UiRect`, `UiText`, `UiList`, `UiShape`, `UiRadial` or `UiGroup` (`L1617`). A button has
+/// no `enabled` of its own: that is the target's.
+///
+/// ```yaml
+/// components:
+///   UiRect:
+///     size: [40.0, 40.0]
+///     group: { index: 3, generation: 0 }
+///   UiValueStep:
+///     target: { index: 3, generation: 0 }
+///     steps: -1
+/// ```
+///
+/// ```
+/// use ludion_components::{UiValue, UiValueStep};
+///
+/// let volume = UiValue { max: 1.0, step: 0.1, value: 0.5, ..UiValue::default() };
+/// let minus: UiValueStep = serde_json::from_value(serde_json::json!({
+///     "target": { "index": 3, "generation": 0 },
+///     "steps": -1,
+/// }))
+/// .unwrap();
+/// assert_eq!(minus.next(&volume, false), 0.4);
+/// assert_eq!(minus.next(&volume, true), 0.0); // a big step is ten of them
+/// ```
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UiValueStep {
+    /// The entity whose [`UiValue`] the button steps.
+    #[schemars(with = "ludion_ecs::EntityRefSchema")]
+    pub target: EntityId,
+    /// Steps per press; negative goes down, `0` is refused (`L1699`) (default `1`).
+    #[serde(default = "default_steps")]
+    pub steps: i32,
+    /// `true` counts `steps` in big steps (default `false`).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub big: bool,
+}
+
+fn default_steps() -> i32 {
+    1
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
+}
+
+impl UiValueStep {
+    /// Where one step of this button takes `value`, written nowhere. `coarse`, the held big-step
+    /// modifier, makes any button big and adds nothing to one that already is.
+    pub fn next(&self, value: &UiValue, coarse: bool) -> f64 {
+        let steps = i64::from(self.steps);
+        if self.big || coarse {
+            value.big_stepped(steps)
+        } else {
+            value.stepped(steps)
+        }
+    }
+}
+
+impl SemanticValidate for UiValueStep {
+    /// Rejects `steps: 0`, which could never step (`L1699`, `/steps`).
+    fn validate_semantics(value: &Value) -> Vec<Diagnostic> {
+        if value.get("steps").and_then(Value::as_i64) != Some(0) {
+            return Vec::new();
+        }
+        vec![
+            Diagnostic::new(
+                code::UI_VALUE_INVALID,
+                "the `UiValueStep` steps must not be 0",
+            )
+            .with_path("/steps")
+            .with_help("give a positive or negative count; `ludion explain L1699`"),
+        ]
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1116,5 +1197,81 @@ mod tests {
             "disabled_opacity": 1.0,
         });
         assert!(slider_pointers(edges).is_empty());
+    }
+
+    fn button(steps: i32, big: bool) -> UiValueStep {
+        UiValueStep {
+            target: EntityId::new(3, 0),
+            steps,
+            big,
+        }
+    }
+
+    #[test]
+    fn a_step_button_round_trips_and_defaults_to_one_small_step_up() {
+        let target = json!({ "index": 3, "generation": 0 });
+        let short: UiValueStep = serde_json::from_value(json!({ "target": target })).unwrap();
+        assert_eq!(short, button(1, false));
+        assert_eq!(
+            serde_json::to_value(short).unwrap(),
+            json!({ "target": target, "steps": 1 })
+        );
+        let full = json!({ "target": target, "steps": -5, "big": true });
+        let parsed: UiValueStep = serde_json::from_value(full.clone()).unwrap();
+        assert_eq!(parsed, button(-5, true));
+        assert_eq!(serde_json::to_value(parsed).unwrap(), full);
+        assert!(serde_json::from_value::<UiValueStep>(json!({ "steps": 1 })).is_err());
+    }
+
+    #[test]
+    fn zero_steps_is_l1699() {
+        let out = UiValueStep::validate_semantics(&json!({ "steps": 0 }));
+        let found: Vec<_> = out
+            .iter()
+            .map(|d| (d.code.as_str(), d.path.as_deref()))
+            .collect();
+        assert_eq!(found, [("L1699", Some("/steps"))]);
+        for clean in [json!({}), json!({ "steps": 1 }), json!({ "steps": -1 })] {
+            assert!(
+                UiValueStep::validate_semantics(&clean).is_empty(),
+                "{clean}"
+            );
+        }
+    }
+
+    #[test]
+    fn coarse_or_big_takes_big_steps_and_the_two_do_not_add() {
+        let ui = UiValue {
+            big_step: Some(10.0),
+            value: 50.0,
+            ..UiValue::default()
+        };
+        for (big, coarse, up, down) in [
+            (false, false, 52.0, 48.0),
+            (false, true, 70.0, 30.0),
+            (true, false, 70.0, 30.0),
+            (true, true, 70.0, 30.0),
+        ] {
+            let case = format!("big {big} coarse {coarse}");
+            assert_eq!(button(2, big).next(&ui, coarse), up, "{case}");
+            assert_eq!(button(-2, big).next(&ui, coarse), down, "{case}");
+        }
+    }
+
+    #[test]
+    fn a_button_stops_at_the_ends_and_leaves_a_locked_value() {
+        let top = with(&range(0.0, 250.0, 100.0), 250.0);
+        assert_eq!(button(1, false).next(&top, false), 250.0);
+        assert_eq!(button(-1, false).next(&top, false), 200.0);
+        let bottom = with(&top, 0.0);
+        assert_eq!(button(-1, false).next(&bottom, false), 0.0);
+        assert_eq!(button(9, false).next(&bottom, false), 250.0);
+        let off_grid = with(&range(0.0, 1.0, 0.1), 0.25);
+        assert_eq!(button(1, false).next(&off_grid, false), 0.3);
+        assert_eq!(button(-1, false).next(&off_grid, false), 0.2);
+        let locked = with(&range(5.0, 5.0, 1.0), 3.0);
+        assert_eq!(button(1, false).next(&locked, false), 3.0);
+        assert_eq!(button(1, true).next(&locked, false), 3.0);
+        assert_eq!(button(0, false).next(&top, false), 250.0);
     }
 }

@@ -138,7 +138,7 @@ pub struct UiFocusNav {
     pub activate: bool,
     /// Leave this menu; the step ignores it, the game acts on it.
     pub back: bool,
-    /// A step of a focused `UiValue` is a big one while this is held.
+    /// A step of a focused `UiValue` or step button is a big one while this is held.
     pub coarse: bool,
 }
 
@@ -257,8 +257,8 @@ pub struct UiPointer {
     /// Wheel notches this tick, `[x, y]`, fractional from a trackpad; positive moves the content
     /// right and down.
     pub wheel: [f32; 2],
-    /// A wheel step of a `UiValue` is a big one while this is held; scrolling and dragging ignore
-    /// it. A game with a rebound `ui_coarse` copies [`UiFocusNav::coarse`] here.
+    /// Wheel steps of a `UiValue` and `UiValueStep` buttons are big ones while this is held;
+    /// scrolling and dragging ignore it. A game with a rebound `ui_coarse` copies [`UiFocusNav::coarse`] here.
     pub coarse: bool,
 }
 
@@ -1235,9 +1235,9 @@ pub struct UiFocusState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Option<ludion_ecs::EntityRefSchema>")]
     pub held_on: Option<EntityId>,
-    /// The `UiSlider` the mouse holds, which the next `ui_focus_step` reads once and never steps: a
-    /// direction pressed on it is spent. `ui_pointer_step` writes it on every call of a drag
-    /// (default none).
+    /// The control the mouse holds, a `UiSlider` or a step button's target, which the next
+    /// `ui_focus_step` reads once and never steps: a direction or an `activate` on it is spent.
+    /// `ui_pointer_step` writes it on every call of the press (default none).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Option<ludion_ecs::EntityRefSchema>")]
     pub grabbed: Option<EntityId>,
@@ -1313,14 +1313,22 @@ pub struct UiPointerState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Option<ludion_ecs::EntityRefSchema>")]
     pub grabbed_slider: Option<EntityId>,
-    /// The `UiValue` control a drag or the wheel has changed and whose edit is not yet committed
-    /// (default none). It may outlive the press by one call.
+    /// The `UiValue` control a drag, the wheel or a step button has changed and whose edit is not
+    /// yet committed (default none). It may outlive the press by one call.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Option<ludion_ecs::EntityRefSchema>")]
     pub edited: Option<EntityId>,
     /// The value `ui_pointer_step` last reported for `edited` (default none).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edited_value: Option<f64>,
+    /// The `UiValueStep` button the press holds (default none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<ludion_ecs::EntityRefSchema>")]
+    pub step_button: Option<EntityId>,
+    /// Calls the held button has been under the pointer since the press, the repeat clock
+    /// (default `0`).
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub step_ticks: u32,
 }
 
 /// Makes a focus item draggable: a press on it that moves past `threshold` is a drag carrying

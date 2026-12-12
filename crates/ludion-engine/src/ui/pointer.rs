@@ -1,8 +1,8 @@
 //! Pointer routing (`Plan/ui-panels.md` P1–P6): [`ui_pointer_step`] finds the topmost UI element
 //! under one cursor's mouse, moves that cursor's focus to its item, turns a press and release over
 //! the same item into an activation or a drag of a [`UiDraggable`] into a drop, drags a scroll bar
-//! or a `UiSlider`, steps a `UiValue` with the wheel, and records in [`UiPointerState`] whether UI
-//! took the pointer.
+//! or a `UiSlider`, steps a `UiValue` with the wheel or a `UiValueStep` button, and records in
+//! [`UiPointerState`] whether UI took the pointer.
 
 use std::collections::BTreeSet;
 
@@ -12,18 +12,20 @@ use ludion_components::ui::{
 };
 use ludion_core::codes::code;
 use ludion_core::ids::EntityId;
-use ludion_core::time::SimTime;
+use ludion_core::time::{SimTime, TickRate};
 use ludion_ecs::{Phase, World, is_presentation};
 
-use super::focus::{Panel, UiActivation, collect_panels, focus_item};
+use super::focus::{Panel, UiActivation, collect_panels, focus_item, repeats, seconds_to_ticks};
 use super::group::MAX_GROUP_DEPTH;
 use super::hit::{BarGeometry, HitScene};
 use super::pixel_scale;
 use super::scroll::{WheelTarget, route_wheel, wheel_targets, write_scroll};
 use super::scroll_bar::{BarPart, canvas_point, fraction_at, thumb_offset};
 use super::slider::{SliderRun, drawn_slider};
-use super::value::{UiValueChange, clamp_values, editable, value_control, wheel_steps};
-use crate::components::{Anchor, UiList, UiRadial, UiRect, UiShape, UiText, UiValue};
+use super::value::{
+    UiValueChange, clamp_values, editable, step_target, value_control, wheel_steps,
+};
+use crate::components::{Anchor, UiList, UiRadial, UiRect, UiShape, UiText, UiValue, UiValueStep};
 use crate::diagnostics::{is_latched, report};
 
 /// The reference canvas height `UiDraggable.threshold` and `UiGroup.offset` are measured in.
@@ -35,22 +37,23 @@ pub struct UiPointerResult {
     /// UI took the pointer this tick: the game's world pick skips it.
     pub consumed: bool,
     /// A scroller or a control took this tick's wheel, even at its end, or a non-zero wheel arrived
-    /// while a scroll bar's or a slider's thumb is grabbed: a camera zoom skips it. Separate from
-    /// `consumed`.
+    /// while a scroll bar's or a slider's thumb is grabbed or a `UiValueStep` button held: a camera
+    /// zoom skips it. Separate from `consumed`.
     pub wheel_consumed: bool,
     /// The topmost element of the cursor's kind under the pointer.
     pub hovered: Option<EntityId>,
     /// The focus item `hovered` belongs to.
     pub item: Option<EntityId>,
     /// A release over the item the button went down on: that item, and for a `UiList` the line.
-    /// Never set by the release that ends a drag.
+    /// Never set by the release that ends a drag or a press a `UiValueStep` button took.
     pub activation: Option<UiActivation>,
     /// The drag in progress: every held tick past the threshold, not the release tick.
     pub drag: Option<UiDrag>,
     /// The release that ended a drag.
     pub drop: Option<UiDrop>,
     /// A `UiValue` the mouse changed, or whose edit ended: a `committed: false` preview while a
-    /// `UiSlider` is dragged, then one commit. A wheel change commits at once.
+    /// `UiSlider` is dragged or a `UiValueStep` button held, then one commit. A wheel change
+    /// commits at once.
     pub value: Option<UiValueChange>,
 }
 
@@ -132,6 +135,16 @@ pub struct UiDrop {
 /// despawned, hidden, disabled or no longer one is dropped unreported. A press takes over an open
 /// edit of `ui_focus_step` on the same control, and the keys do not step a held slider.
 ///
+/// A press on a `UiValueStep` button of the cursor's kind steps its `target`'s `UiValue` at once,
+/// then repeats at the cursor's `UiFocus` times (the defaults without one) while the pointer is on
+/// the button; off it nothing steps and the repeat clock stands still. It holds the pointer the
+/// same way, and takes the press from a slider or item above it in the `group` chain. `coarse`
+/// makes every step big. [`UiPointerResult::value`] reports each change with `committed: false`,
+/// then once with `committed: true` when the press ends, for the target; a target that can no
+/// longer be edited is dropped unreported, and a button that goes away stops stepping. A press
+/// takes over an open edit of `ui_focus_step` on the target, and the keys do not step it while the
+/// button is held. A button whose target is of the other kind takes the press and does nothing.
+///
 /// The wheel also steps a `UiValue` that opted in (`wheel_steps > 0`), when no scroller is under
 /// the pointer: the control is the first `UiGroup` with `UiValue` of the cursor's kind up the
 /// `group` chain from `hovered`. Positive `wheel[1]` adds; with `coarse` and no vertical part the
@@ -185,12 +198,12 @@ pub fn ui_pointer_step(
     let mut was_dragging = prev.dragging;
 
     let wheel_live = pointer.wheel.iter().any(|&c| c.is_finite() && c != 0.0);
-    // A thumb grab lasts from the press on a bar to its release; a press starts a new one.
-    let grab_prev = prev
-        .thumb_grab
-        .filter(|g| g.is_finite() && !pointer.pressed && (pointer.held || pointer.released));
+    // A thumb grab or a held button lasts from the press to its release; a press starts a new one.
+    let holding = !pointer.pressed && (pointer.held || pointer.released);
+    let grab_prev = prev.thumb_grab.filter(|g| g.is_finite() && holding);
     let held_slider = prev.grabbed_slider.filter(|_| grab_prev.is_some());
-    let (top, line, skipped, mut wheel_targets, grab, drag_write, slider, slider_value) =
+    let held_button = prev.step_button.filter(|_| holding);
+    let (top, line, skipped, mut wheel_targets, grab, drag_write, slider, slider_value, taken) =
         match HitScene::new(world, pointer.viewport, now, Some(presentation)) {
             Some(mut scene) => {
                 let top = match prev.drag_ghost {
@@ -201,10 +214,14 @@ pub fn ui_pointer_step(
                     }
                     None => scene.top_where(Some(presentation), pointer.position, |_| true),
                 };
-                let pressed_run = top.filter(|t| pointer.pressed && !t.bar).and_then(|t| {
-                    let at = pointer.position;
-                    pressed_slider(&mut scene, world, t.id, &panels, presentation, at)
-                });
+                let taken = top
+                    .filter(|t| !t.bar && (pointer.pressed || held_button.is_some()))
+                    .and_then(|t| taker(world, t.id, &panels, presentation));
+                let pressed_run = pressed_slider(
+                    &mut scene,
+                    taken.filter(|_| pointer.pressed),
+                    pointer.position,
+                );
                 let scroller = if pointer.pressed {
                     top.filter(|t| t.bar).map(|t| t.id)
                 } else {
@@ -239,10 +256,13 @@ pub fn ui_pointer_step(
                     let scroll = thumb_scroll(&g, along_track(&g, pointer)?, grab)?;
                     Some((id, g.range, scroll))
                 });
+                let captured = grab.is_some()
+                    || held_button.is_some()
+                    || matches!(taken, Some(Taken::Button(_)));
                 let line = top
-                    .filter(|t| !t.bar && grab.is_none())
+                    .filter(|t| !t.bar && !captured)
                     .and_then(|t| scene.list_line(t.id, pointer.position));
-                let targets = if wheel_live && grab.is_none() {
+                let targets = if wheel_live && !captured {
                     wheel_targets(
                         &mut scene,
                         world,
@@ -264,6 +284,7 @@ pub fn ui_pointer_step(
                     drag_write,
                     slider,
                     slider_value,
+                    taken,
                 )
             }
             None => (
@@ -275,20 +296,56 @@ pub fn ui_pointer_step(
                 None,
                 held_slider,
                 None,
+                None,
             ),
         };
+    let button = if pointer.pressed {
+        match taken {
+            Some(Taken::Button(id)) => Some(id),
+            _ => None,
+        }
+    } else {
+        held_button
+    };
+    // Never decided by looking the button up: the press stays captured when it is gone.
+    let captured = grab.is_some() || button.is_some();
+    let on_button = button.is_some_and(|b| matches!(taken, Some(Taken::Button(id)) if id == b));
+    let live = pointer.held && !pointer.released;
+    let ticks = if pointer.pressed {
+        0
+    } else {
+        prev.step_ticks.saturating_add(u32::from(on_button && live))
+    };
+    let fires = button.is_some()
+        && (pointer.pressed
+            || (on_button && live && {
+                let (delay, interval) = repeat_times(world, cursor, now.rate());
+                repeats(ticks, delay, interval)
+            }));
+    let target = button.and_then(|b| step_target(world, b, presentation));
+    let stepped = target.filter(|_| fires).and_then(|(id, button)| {
+        let control = value_control(world, id)?;
+        let to = button.next(control, pointer.coarse);
+        (to != control.value).then_some(to)
+    });
+    let control = slider.or(target.map(|(id, _)| id));
+    let wanted = if button.is_some() {
+        stepped
+    } else {
+        slider_value
+    };
     let hovered = top.map(|t| t.id);
     let wheel_before: Vec<WheelTarget> = wheel_targets.clone();
     if skipped && world.entities().any(|id| world.has::<UiWorldAnchor>(id)) {
         report_camera(world);
     }
     // A press on a scroll bar focuses, drags and activates nothing: it is not an item, and nothing
-    // is while a thumb is grabbed.
+    // is while a thumb or a button is held.
     let item = top
-        .filter(|t| !t.bar && grab.is_none())
+        .filter(|t| !t.bar && !captured)
         .and_then(|t| item_of(world, t.id, &panels));
-    // A held slider keeps its item, so a release over it is no new hover.
-    let slider_item = slider.and_then(|s| item_of(world, s, &panels));
+    // A held slider or button keeps its item, so a release over it is no new hover.
+    let held_item = slider.or(button).and_then(|s| item_of(world, s, &panels));
     let pressed_on = if pointer.pressed { hovered } else { prev.press };
     let press = pressed_on.filter(|_| pointer.held);
     let consumed =
@@ -370,7 +427,7 @@ pub fn ui_pointer_step(
     {
         focus_item(world, cursor, item, &panels);
     } else if pointer.pressed
-        && let Some(item) = slider_item
+        && let Some(item) = held_item
     {
         focus_item(world, cursor, item, &panels);
     }
@@ -389,7 +446,7 @@ pub fn ui_pointer_step(
         place_ghost(world, ghost, pointer);
     }
 
-    let mut wheel_consumed = if grab.is_some() {
+    let mut wheel_consumed = if captured {
         wheel_live
     } else {
         route_wheel(&mut wheel_targets, pointer.wheel)
@@ -401,20 +458,30 @@ pub fn ui_pointer_step(
         write_scroll(world, id, range, scroll);
     }
 
-    let kept = grab.is_some() && pointer.held && !pointer.released;
+    let kept = captured && live;
     let adopted = hand_over(
         world,
         cursor,
-        slider.filter(|_| pointer.pressed),
-        slider.filter(|&s| kept && world.is_alive(s)),
+        // A held button may be retargeted onto a control the keys are editing.
+        control.filter(|_| pointer.pressed || button.is_some()),
+        // A button that is gone still owns the edit its press opened.
+        control
+            .or(prev.edited.filter(|_| button.is_some()))
+            .filter(|&c| kept && world.is_alive(c)),
     );
-    let (mut edit, mut value) = slider_edit(
+    let open_held = match (prev.edited, held_button) {
+        (Some(open), Some(_)) => target.is_none_or(|(id, _)| id == open),
+        (Some(open), None) => held_slider == Some(open),
+        (None, _) => false,
+    };
+    let (mut edit, mut value) = held_edit(
         world,
-        SliderTick {
+        HeldTick {
             open: prev.edited.zip(prev.edited_value),
-            open_held: prev.edited.is_some() && prev.edited == held_slider,
-            slider,
-            wanted: slider_value,
+            open_held,
+            control,
+            slider: slider.is_some(),
+            wanted,
             adopted,
             kept,
         },
@@ -423,7 +490,7 @@ pub fn ui_pointer_step(
     // A grab clears the rest, and so does a scroller that takes the wheel. An idle mouse with no
     // rest walks nothing.
     let mut wheel_rest = 0.0;
-    if grab.is_none() && (wheel_live || prev.wheel_rest != 0.0) && wheel_targets.is_empty() {
+    if !captured && (wheel_live || prev.wheel_rest != 0.0) && wheel_targets.is_empty() {
         let over = top.filter(|t| !t.bar).map(|t| t.id);
         if let Some(control) = wheel_control(world, over, presentation) {
             let rest = if wheel_control(world, prev.hovered, presentation) == Some(control) {
@@ -450,7 +517,11 @@ pub fn ui_pointer_step(
         (focus.edited, focus.edited_value) = (None, None);
     }
 
-    let item = if slider.is_some() { slider_item } else { item };
+    let item = if slider.is_some() || button.is_some() {
+        held_item
+    } else {
+        item
+    };
     let state = UiPointerState {
         hovered,
         item,
@@ -468,6 +539,8 @@ pub fn ui_pointer_step(
         grabbed_slider: slider.filter(|_| kept),
         edited: edit.map(|(id, _)| id),
         edited_value: edit.map(|(_, reported)| reported),
+        step_button: button.filter(|_| kept),
+        step_ticks: if kept && button.is_some() { ticks } else { 0 },
     };
     if before != Some(state) && !(before.is_none() && state == UiPointerState::default()) {
         match world.get_mut::<UiPointerState>(cursor) {
@@ -489,31 +562,50 @@ pub fn ui_pointer_step(
     }
 }
 
-/// The slider a press on `top` takes, with its run and the pointer along it: up the `group` chain,
-/// the first drawn slider of the cursor's kind, unless a focus item comes first or the pointer is
-/// outside the slider's box.
+/// What takes a press: a drawn slider or a step button.
+#[derive(Clone, Copy)]
+enum Taken {
+    Slider(EntityId),
+    Button(EntityId),
+}
+
+/// The control that takes the press or holds the pointer over `top`: up its `group` chain, the
+/// first drawn slider or step button of the cursor's kind, unless a focus item comes first. On one
+/// entity the slider comes before the button, and both before the item.
+fn taker(world: &World, top: EntityId, panels: &[Panel], presentation: bool) -> Option<Taken> {
+    for id in group_chain(world, top) {
+        if is_presentation(id) == presentation {
+            if drawn_slider(world, id).is_some() {
+                return Some(Taken::Slider(id));
+            }
+            if world.has::<UiValueStep>(id) {
+                return Some(Taken::Button(id));
+            }
+        }
+        if panels.iter().any(|panel| panel.items.contains(&id)) {
+            return None;
+        }
+    }
+    None
+}
+
+/// The slider a press that `taken` takes is on, with its run and the pointer along it: none when
+/// the pointer is outside the slider's box.
 fn pressed_slider(
     scene: &mut HitScene<'_>,
-    world: &World,
-    top: EntityId,
-    panels: &[Panel],
-    presentation: bool,
+    taken: Option<Taken>,
     position: [f32; 2],
 ) -> Option<(EntityId, SliderRun, f32)> {
-    let slider =
-        |id: EntityId| is_presentation(id) == presentation && drawn_slider(world, id).is_some();
-    let taken = group_chain(world, top)
-        .find(|&id| slider(id) || panels.iter().any(|panel| panel.items.contains(&id)))?;
-    if !slider(taken) {
+    let Some(Taken::Slider(id)) = taken else {
         return None;
-    }
-    let (run, along, inside) = scene.slider_at(taken, position)?;
-    inside.then_some((taken, run, along))
+    };
+    let (run, along, inside) = scene.slider_at(id, position)?;
+    inside.then_some((id, run, along))
 }
 
 /// Settles the cursor's `UiFocusState` with the mouse: a press or a wheel change on `pressed` takes
-/// over an open keyboard edit of it, returning the value last reported, and `kept` is the slider the
-/// keys must not step. A cursor without `UiFocus` is untouched.
+/// over an open keyboard edit of it, returning the value last reported, and `kept` is the control
+/// the keys must not step. A cursor without `UiFocus` is untouched.
 fn hand_over(
     world: &mut World,
     cursor: EntityId,
@@ -540,15 +632,17 @@ fn hand_over(
     adopted
 }
 
-/// What one tick knows about the pointer's edit of a slider.
-struct SliderTick {
+/// What one tick knows about the pointer's edit of the control it holds.
+struct HeldTick {
     /// The open edit and the value last reported for it.
     open: Option<(EntityId, f64)>,
     /// The open edit's press is still the one going on.
     open_held: bool,
-    /// The slider this tick's press or hold is on.
-    slider: Option<EntityId>,
-    /// The value the pointer asks of `slider`.
+    /// The control this tick's press or hold is on.
+    control: Option<EntityId>,
+    /// A slider holds it, so an edit of it goes on only while it is drawn.
+    slider: bool,
+    /// The value the pointer asks of `control`.
     wanted: Option<f64>,
     /// The value `ui_focus_step` last reported for an edit this press took over.
     adopted: Option<f64>,
@@ -556,24 +650,26 @@ struct SliderTick {
     kept: bool,
 }
 
-/// Writes the dragged value and returns the edit left open and this tick's report. An edit whose
-/// press has ended commits first, with the value from before this tick's write, and an edit opened
-/// behind that commit is reported from the next call.
-fn slider_edit(
+/// Writes the dragged or stepped value and returns the edit left open and this tick's report. An
+/// edit whose press has ended commits first, with the value from before this tick's write, and an
+/// edit opened behind that commit is reported from the next call.
+fn held_edit(
     world: &mut World,
-    tick: SliderTick,
+    tick: HeldTick,
 ) -> (Option<(EntityId, f64)>, Option<UiValueChange>) {
-    let drawn = |world: &World, id| editable(world, id) && drawn_slider(world, id).is_some();
-    let mut edit = tick.open.filter(|&(id, _)| {
-        editable(world, id) && (tick.slider != Some(id) || drawn_slider(world, id).is_some())
-    });
+    let can = |world: &World, id| {
+        editable(world, id) && (!tick.slider || drawn_slider(world, id).is_some())
+    };
+    let mut edit = tick
+        .open
+        .filter(|&(id, _)| editable(world, id) && (tick.control != Some(id) || can(world, id)));
     let mut report = None;
     if !tick.open_held
         && let Some((id, _)) = edit.take()
     {
         report = change(world, id, true);
     }
-    if let Some(id) = tick.slider.filter(|&id| drawn(world, id))
+    if let Some(id) = tick.control.filter(|&id| can(world, id))
         && let Some(before) = value_control(world, id).map(|control| control.value)
     {
         let mut wrote = false;
@@ -600,6 +696,16 @@ fn slider_edit(
     (edit, report)
 }
 
+/// The cursor's repeat delay and interval in ticks: its `UiFocus`, or the default one.
+fn repeat_times(world: &World, cursor: EntityId, rate: TickRate) -> (u32, u32) {
+    let focus = world.get::<UiFocus>(cursor).ok().flatten().copied();
+    let focus = focus.unwrap_or_default();
+    (
+        seconds_to_ticks(focus.repeat_delay, rate),
+        seconds_to_ticks(focus.repeat_interval, rate),
+    )
+}
+
 /// The control the wheel over `hovered` belongs to: the first of the cursor's kind up its `group`
 /// chain, if it opted in.
 fn wheel_control(world: &World, hovered: Option<EntityId>, presentation: bool) -> Option<EntityId> {
@@ -620,7 +726,7 @@ struct WheelTurn {
 
 /// Steps the control with this tick's wheel and returns the fraction of a step to keep, none at the
 /// end the wheel pushes to or on a control that cannot move. `edit` and `report` are
-/// [`slider_edit`]'s: the change commits at once unless `report` is already about another control,
+/// [`held_edit`]'s: the change commits at once unless `report` is already about another control,
 /// which leaves it as the open edit for the next call.
 fn wheel_value(
     world: &mut World,

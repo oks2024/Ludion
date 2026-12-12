@@ -162,6 +162,7 @@ model and pivot rule; the canvas coordinate model, `UiRect` and `UiText` themsel
 ## Next
 
 - `ludion docs screen-ui` — `UiRect`/`UiText`: the canvas, anchors, draw order, and driving a HUD.
+- `ludion docs ui-value` — a number a menu changes: sliders and step buttons.
 - `ludion docs fonts` — the `font` field: baked faces and proportional measurement.
 - `ludion docs systems` — the system contract and the determinism rules.
 - `ludion docs components` — declaring components, and the built-in visual set.

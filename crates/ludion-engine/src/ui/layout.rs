@@ -199,8 +199,9 @@ pub(crate) fn clean(value: f32) -> f32 {
     }
 }
 
-/// `L1617` for every `UiLayout`, `UiScrollBar`, `UiValue` or `UiSlider` on an entity without what it
-/// needs, at `/entities/{i}/components/{Component}`.
+/// `L1617` for every `UiLayout`, `UiScrollBar`, `UiValue`, `UiSlider` or `UiValueStep` on an entity
+/// without what it needs, at `/entities/{i}/components/{Component}`, and for a `UiValueStep` whose
+/// target has no `UiValue`, at its `/target`.
 pub(crate) fn scene_ui_layout_diagnostics(scene: &Scene) -> Vec<Diagnostic> {
     let mut out = Vec::new();
     for (i, entity) in scene.entities.iter().enumerate() {
@@ -253,6 +254,53 @@ pub(crate) fn scene_ui_layout_diagnostics(scene: &Scene) -> Vec<Diagnostic> {
                 .with_path(format!("/entities/{i}/components/UiSlider"))
                 .with_help("add what is missing or remove the `UiSlider`; `ludion explain L1617`"),
             );
+        }
+        if let Some((_, button)) = entity.components.iter().find(|(n, _)| n == "UiValueStep") {
+            // An index outside the scene is the reference check's to report.
+            let target = button
+                .get("target")
+                .and_then(|t| t.get("index"))
+                .and_then(serde_json::Value::as_u64)
+                .and_then(|index| usize::try_from(index).ok())
+                .and_then(|index| Some((index, scene.entities.get(index)?)));
+            if let Some((index, target)) = target
+                && !target.components.iter().any(|(n, _)| n == "UiValue")
+            {
+                let named = target
+                    .name
+                    .as_ref()
+                    .map_or_else(String::new, |name| format!(" (`{name}`)"));
+                out.push(
+                    Diagnostic::new(
+                        code::UI_GROUP_IGNORED,
+                        format!(
+                            "this `UiValueStep` steps nothing: its target, entity {index}{named}, \
+                             has no `UiValue`"
+                        ),
+                    )
+                    .with_path(format!("/entities/{i}/components/UiValueStep/target"))
+                    .with_help(
+                        "point `target` at the entity carrying the `UiValue`; `ludion explain L1617`",
+                    ),
+                );
+            }
+            let element = [
+                "UiRect", "UiText", "UiList", "UiShape", "UiRadial", "UiGroup",
+            ];
+            if !element.iter().any(|component| has(component)) {
+                out.push(
+                    Diagnostic::new(
+                        code::UI_GROUP_IGNORED,
+                        "this `UiValueStep` cannot be pressed: its entity is no UI element"
+                            .to_string(),
+                    )
+                    .with_path(format!("/entities/{i}/components/UiValueStep"))
+                    .with_help(
+                        "add a `UiRect`, `UiText` or `UiGroup` beside it, or remove the \
+                         `UiValueStep`; `ludion explain L1617`",
+                    ),
+                );
+            }
         }
     }
     out

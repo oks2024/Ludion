@@ -87,6 +87,7 @@ Nothing runs unless the game calls the step: no engine system moves focus. `crat
 - **Scroll follows focus.** On every focus change it makes (not your write of `focused`) the step writes the panel's `UiLayout.scroll` to the smallest value that shows the focused slot whole (its start when it is longer than the view), clamped to the scrollable range, and only when it differs. The step is the one focus-driven writer; the mouse wheel writes the same field through `ui_pointer_step` (`ludion docs ui-scroll`). In the example grid (two of four 180-tall rows shown, gap 8, padding 12) row 3 scrolls to `188` and row 4 to `376`.
 - **A `UiList` is one item.** Focused, it keeps its own cursor: up/down (repeat included) go to its `navigate` and never leave the list; left/right and the group edges leave it; `activate` returns the list's index as `UiActivation.index` (none on a disabled entry). Any other item activates with `index: None`.
 - **A `UiValue` is one item.** Focused, the directions along its axis step it instead of moving focus; the cross axis and the group edges leave it. The step returns the change in `UiFocusResult.value` (`ludion docs ui-value`).
+- **A step button** (`UiValueStep`) takes `activate` as one committed step of its target, with no activation and no repeat (`ludion docs ui-value-step`).
 - **Highlight is the game's job.** Read `UiFocusState.focused` and write the styles only when it changes (keep the last-styled id in a game component on the cursor); writing every tick churns the world hash and any diff.
 - Every write (`UiFocusState`, `UiFocusGroup.last`, `UiLayout.scroll`, a list's `selected`) happens only on change, so an idle menu leaves the hash untouched. Two cursors are two `UiFocus` entities, each stepped by its own call.
 - **Sim or presentation.** A cursor only sees panels of its own kind: a sim cursor the sim panels, a presentation cursor the presentation panels, and a panel's child of the other kind is not an item. Build the whole menu (cursor, panels, items) from one kind. Step a sim cursor from a sim system and a presentation cursor from a `presentation_system`: from a sim system its panels are invisible, so the step reports `L1626` once and moves nothing.
@@ -107,6 +108,7 @@ Nothing runs unless the game calls the step: no engine system moves focus. `crat
 - `ludion docs ui-layout` — the panels: slots, fit, scroll and clip.
 - `ludion docs ui-list` — `UiList`, the item a focused list hands its cursor to.
 - `ludion docs ui-value` — a number the arrows and the pad change.
+- `ludion docs ui-value-step` — minus, plus and "+10" buttons for that number.
 - `ludion docs ui-pointer` — the mouse over the same panels: hover, click, and a consumed flag.
 - `ludion docs input` — action maps and rebinding.
 - `ludion docs components-ui` — every UI component in one table.

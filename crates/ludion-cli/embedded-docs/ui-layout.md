@@ -73,4 +73,5 @@ The grid is 904 × 768 (6 × 140 + 5 × 8 + 24 wide); at 1920×1080 card 23 draw
 - `ludion docs ui-focus` — a controller cursor across laid-out panels, with scroll following focus.
 - `ludion docs ui-pointer` — the mouse over laid-out panels: topmost hit, clicks, a consumed flag.
 - `ludion docs ui-scroll` — the mouse wheel scrolling them.
+- `ludion docs ui-value` — a slider or a stepper in a laid-out panel.
 - `crates/ludion/examples/ui_layout.rs` — the card grid and order menu, printed at 16:9 and 21:9.

@@ -256,6 +256,7 @@ mod ui_shape;
 mod ui_slice;
 mod ui_slider;
 mod ui_value;
+mod ui_value_button;
 mod ui_value_drag;
 mod ui_value_focus;
 mod ui_value_wheel;

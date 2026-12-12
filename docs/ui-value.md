@@ -4,7 +4,7 @@ description: UI values: the arrows, pad and mouse change a UiValue, with live pr
 
 # UI values
 
-**Scope:** a number a menu changes (a volume, a count, a ratio) driven by the arrows, the pad, a dragged slider and the wheel. The cursor, panels and repeat are `ludion docs ui-focus`; the pointer is `ludion docs ui-pointer`; the fields of `UiValue` and `UiSlider` are `ludion docs components-ui`.
+**Scope:** a number a menu changes (a volume, a count, a ratio) driven by the arrows, the pad, a dragged slider, the wheel and step buttons.
 
 ## The loop
 
@@ -48,7 +48,6 @@ fn options_system(world: &mut World, ctx: &SystemCtx) {
         return;
     };
     let extent = world.resource::<RenderExtent>().map_or((1920, 1080), |e| e.size());
-    // Copy the intent out so the borrows end before the steps write the world.
     let nav = UiFocusNav::from_input(input);
     let pointer = UiPointer::from_input(input, extent);
     let cursors: Vec<EntityId> = world.query_ids::<(&UiFocus,)>().map(|(id, _)| id).collect();
@@ -62,7 +61,9 @@ fn options_system(world: &mut World, ctx: &SystemCtx) {
 }
 ```
 
-3. Show the number in a `UiText` of your own, written from `UiValue.value` when it differs. The engine draws the slider and no text.
+3. Show the number in a `UiText` of your own, written from `UiValue.value` (not only from the result) when it differs. The engine draws the slider and no text.
+
+`crates/ludion/examples/ui_value.rs` is the copyable whole: a level slider, a quantity stepper with a live maximum and a scrolling list of sliders, run by mouse and by pad (`cargo run -p ludion --example ui_value`).
 
 ## Format
 
@@ -72,32 +73,36 @@ fn options_system(world: &mut World, ctx: &SystemCtx) {
 | --- | --- |
 | `item` | the control |
 | `value` | its value now |
-| `committed` | `false`: a live preview, the edit goes on. `true`: the edit ended, the moment to save |
+| `committed` | `false`: a live preview, the edit goes on. `true`: the edit ended, the moment to save (`ludion docs settings`) |
 
-The big step is held with `UiFocusNav.coarse`: `Shift` or `LeftTrigger` under `from_input`; `from_actions` reads the action `ui_coarse` when the map defines it.
+The big step is held with `coarse`: `Shift` or `LeftTrigger` under either `from_input`; `UiFocusNav::from_actions` reads `ui_coarse` when the map defines it, and `pointer.coarse = nav.coarse;` passes a rebound one to the mouse (wheel steps and step buttons; scrolling and dragging ignore it).
 
 ## The mouse
 
 `ui_pointer_step` drags a `UiSlider`; a `UiValue` without one is clicked like any item.
 
 - **Press** inside the slider's box takes the pointer until release, however far it goes. On the thumb (by its span along the axis) the grab point is kept; elsewhere the thumb centres under the pointer at once. The value then follows the pointer, past the ends too, and a value you write during the drag is replaced. A still pointer writes nothing, so an off-grid value survives a click on the thumb. While it is held, `item` stays the slider's, and the pointer moves no focus or list line, drags no `UiDraggable`, and its wheel does nothing.
-- **What takes the press.** The first of these up the `group` chain from the topmost element: a focus item (the slider entity counts as itself, so it wins over its own `UiDraggable`) or a drawn slider. A label or icon passes the press to the slider; a focusable or draggable child keeps it; a scroll bar on top keeps it. A caption drawn outside the box is an ordinary click on the item.
+- **What takes the press.** The first up the `group` chain from the topmost element: a drawn slider, a step button or a focus item; on one entity in that order (a slider wins over its own `UiDraggable`). A label or icon passes the press up; a focusable or draggable child keeps it; a button inside a control wins over the control; a scroll bar on top keeps it. A caption drawn outside the box is an ordinary click on the item.
 - **One edit, one commit.** A change reports `committed: false`, then the end of the press reports `committed: true` once, also if the value came back; a press and release in one tick report the commit alone. A press that changes nothing reports nothing. Stopping the step mid-drag leaves the edit: the next call with no button held commits it. A pointer step that stops mid-drag and resumes with the button held carries on the old drag, even if a release went unseen; a scroll bar does the same.
-- **Dropped, never committed:** a control that is despawned, hidden, disabled or has lost `UiValue`, `UiGroup` or `UiSlider`. The press stays captured and the release is consumed; if it becomes editable again, the drag goes on as a new edit. A control that became locked still commits.
-- **Never activated from the box.** The mouse never activates the item from a press in a slider's box; a press on a caption outside the box activates the item. A press in the box focuses the item and consumes the pointer, also on a disabled or locked one; `activate` still works.
+- **Dropped, never committed:** as for the keys (Rules), and a control that has lost `UiSlider`. The press stays captured and the release is consumed; if it becomes editable again, the drag goes on as a new edit. A control that became locked still commits.
+- **Never activated from the box.** A press in a slider's box focuses the item and consumes the pointer, also on a disabled or locked one; `activate` still works.
 - **Keys and mouse.** A press on a control with an open keyboard edit takes it over (one commit, from the pointer). While the slider is held, directions on it are spent: they do not step it even after the release, until released and pressed again. Focus moved elsewhere mid-drag leaves the drag alone and the keys free there.
-- **A new press while an old edit is open** reports the old commit and moves at once; the new edit is reported from the next call.
+- **A new press while an old edit is open** commits it and moves at once, as a reversal does (Rules).
 
 ## The wheel
 
 `UiValue.wheel_steps` is how many steps one notch moves the control under the pointer. `0`, the default, leaves the wheel alone, so a wheel passing over a settings page changes nothing. No `UiSlider` is needed.
 
 - **Who wins.** A scroller under the pointer takes the wheel, whatever its axis and also at its end (`ludion docs ui-scroll`). Otherwise the first `UiGroup` with `UiValue` up the `group` chain from the topmost element takes it, if it opted in: the wheel over a label or a button of the control is over the control, and a control that did not opt in stops the walk. The wheel moves no focus.
-- **Direction.** The wheel turned away from the user (`wheel[1] > 0`) increases. With `UiPointer.coarse` the step is a big one, and a wheel with no vertical part counts its horizontal one. `from_input` sets `coarse` from `Shift` or `LeftTrigger`; a game with a rebound `ui_coarse` passes it on with `pointer.coarse = nav.coarse;`.
+- **Direction.** The wheel turned away from the user (`wheel[1] > 0`) increases. With `UiPointer.coarse` the step is a big one, and a wheel with no vertical part counts its horizontal one.
 - **Commits at once.** A change reports `committed: true` in the same call. If that call already reports another control's commit, the value steps now and its commit comes from the next call. A change takes over an open keyboard edit of the control as a press does; a wheel that changes nothing leaves the edit alone.
 - **Parts of a notch** (a trackpad) add up in `UiPointerState.wheel_rest`, over ticks without wheel too. It is dropped when the pointer leaves the control, the wheel reverses, the value is at the end the wheel pushes to, the control is disabled or locked, a scroller takes the wheel, or a thumb is held.
 - **`wheel_consumed`** is true whenever an opted-in control is under the pointer and the wheel turned, also at an end, disabled or locked.
 - **While a thumb is held** (a slider or a scroll bar) the wheel steps nothing.
+
+## Step buttons
+
+A step button (`UiValueStep`) is a minus, plus or "+10" element the mouse presses to step a control's `UiValue`. For a pad make the **control**, not the button, the focus item: `ludion docs ui-value-step`.
 
 ## Rules
 
@@ -109,18 +114,22 @@ The big step is held with `UiFocusNav.coarse`: `Shift` or `LeftTrigger` under `f
 - **A reversal commits and steps in one tick.** The result is the commit, with the value from before the new step, so on that tick the control's `value` is already one step past it. The new edit is reported from the next call; a step that changes nothing opens none. Tab with a new direction does the same on the next control.
 - **Live range.** `ui_focus_step` and `ui_pointer_step` both clamp every `UiValue` of the cursor's kind into `min..max`, without snapping, so a game may move the bounds at any time. The clamp is reported only for the control being edited, as `committed: false`. During a drag the value follows the pointer on the new range: the committed value is inside it, but is not the old value clamped.
 - **Skipping the step** freezes the edit: the next call commits a direction released meanwhile, or carries on with one still held. A game that skips a step while an edit is open can see one commit repeated.
-- The edit lives in `UiFocusState` (`edited`, `edited_value`, `held_on`), which is hashed, so a rerun and a snapshot restore repeat identically.
+- The edit is hashed (`UiFocusState.edited`, `edited_value`, `held_on`).
+- **Cancel.** `value` changes live, during the edit. A dialog with Cancel keeps its own copy to restore, reads `UiValue.value` when the player confirms, and ignores the commits before that.
+- **Sim or presentation.** The cursor, panels, controls and buttons are all sim entities or all presentation ones (`ludion docs ui-focus`). For a menu over a paused game, hold the gameplay clock rather than sending `sim.pause`, which stops the sim ticking, menu input included (`ludion docs game-clock`).
 
 ## Gotchas
 
 - **Two sliders side by side:** left and right stay in the focused one. Put them in a column, or leave with Tab, the shoulders or the cross axis.
-- **Size `big_step` to the range.** There is no acceleration: crossing in `n = range / step` repeats takes `repeat_delay + (n - 2) * repeat_interval` seconds, with the step or the big step. With the defaults, `0..100` by `1` is 10.2 s and by `10` is 1.2 s; `0..100000` with the default big step of `10` is over 16 minutes, with `big_step: 5000` it is 2.2 s.
+- **Size `big_step` to the range.** There is no acceleration: crossing in `n` repeats takes `repeat_delay + (n - 2) * repeat_interval` seconds (`0..100` by `1`: 10.2 s).
 - **Write the range before the value.** Set `min` and `max` before, or together with, `value`, and before the next UI step: a range that shrinks even briefly loses the value for good (loading a save is the usual case).
 - **f32 settings.** A value stored as f32 counts as on its grid point within 1e-3 of a step; one whose rounding error exceeds that keeps one press that only lands on the grid.
-- **The text does not follow by itself.** A value clamped by a lowered bound is reported only mid-edit, so update the number from `UiValue.value`, not only from the result.
+- Limits: no acceleration; no repeat on `activate`; no wrap-around; no touch; the left button only; the number's text is the game's.
+- Without a `UiSlider` the axis is horizontal, so up and down do not step a spinner with its buttons above and below. A `UiSlider` with `direction: vertical`, `track_width: 0` and `thumb_size: [0, 0]` draws nothing and gives it up and down; its box still drags, so a press on the control outside its buttons sets the value from the pointer's height.
 
 ## Next
 
+- `ludion docs ui-value-step` — minus, plus and "+10" buttons.
 - `ludion docs ui-focus` — the cursor, panels, repeat and bindings.
 - `ludion docs ui-pointer` — the mouse over the same panels and the drag's state.
 - `ludion docs components-ui` — every field of `UiValue` and `UiSlider`.

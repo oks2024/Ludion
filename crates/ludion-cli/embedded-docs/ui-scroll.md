@@ -34,7 +34,7 @@ if !r.wheel_consumed {
 - **Innermost that can move.** Each axis goes to the innermost scroller under the pointer that can still move that way. At an end it hands over to the next scroller outward, in either direction; the hand-over is stateless, every tick starts again from the innermost, so a long wheel never gets stuck inside.
 - **Axes.** A column or grid takes the vertical wheel only. A row takes the horizontal wheel, and a vertical wheel only when no vertical scroller (column or grid) is under the pointer at all, so a mouse wheel moves a row of cards. A column at its end does not hand the vertical wheel to a row. A horizontal wheel over a lone column moves nothing.
 - **Gaps.** The wheel over the gap between rows scrolls the list behind it. A panel drawn over the list (a higher `order`) blocks it; hide a decorative overlay with `visible: false`.
-- **Controls.** A `UiValue` with `wheel_steps` takes the wheel only with no scroller under the pointer (`ludion docs ui-value`).
+- **Controls.** A `UiValue` with `wheel_steps` takes the wheel only with no scroller under the pointer. A scrolling list of sliders: `crates/ludion/examples/ui_value.rs`.
 - **Clamped.** The scroll stays in `[0, content − view]`, measured from the layout as drawn. A scroll authored past the maximum steps back from the maximum, and nothing is written at an end.
 - **`wheel_consumed` against `consumed`.** `consumed` is the click: UI took the press. `wheel_consumed` is true whenever a scroller was under the pointer and took the wheel, **even when it is already at an end**, so a camera zoom never fires through a list that merely ran out. A group that does not overflow, does not clip, or has `wheel_step: 0` is no scroller. An opted-in `UiValue` with no scroller under the pointer also sets it.
 - **Trackpads.** Fractional deltas scroll proportionally: `0.25` of a notch is `10` canvas units at the default step.
@@ -86,3 +86,4 @@ A bad value is `L1698`; a bar without a `UiGroup` or a `UiLayout` has no effect 
 - `ludion docs ui-layout` — `UiLayout`: slots, fit, scroll and clip.
 - `ludion docs ui-pointer` — the pointer step and its `consumed` flag.
 - `ludion docs ui-focus` — scroll following a pad's focus.
+- `ludion docs ui-value` — `UiValue` sliders, also in a scrolling list.

@@ -13733,7 +13733,7 @@
         }
       },
       "grabbed": {
-        "description": "The `UiSlider` the mouse holds, which the next `ui_focus_step` reads once and never steps: a\ndirection pressed on it is spent. `ui_pointer_step` writes it on every call of a drag\n(default none).",
+        "description": "The control the mouse holds, a `UiSlider` or a step button's target, which the next\n`ui_focus_step` reads once and never steps: a direction or an `activate` on it is spent.\n`ui_pointer_step` writes it on every call of the press (default none).",
         "type": [
           "object",
           "null"
@@ -14640,7 +14640,7 @@
         }
       },
       "edited": {
-        "description": "The `UiValue` control a drag or the wheel has changed and whose edit is not yet committed\n(default none). It may outlive the press by one call.",
+        "description": "The `UiValue` control a drag, the wheel or a step button has changed and whose edit is not\nyet committed (default none). It may outlive the press by one call.",
         "type": [
           "object",
           "null"
@@ -14670,6 +14670,36 @@
           "null"
         ],
         "format": "double"
+      },
+      "step_button": {
+        "description": "The `UiValueStep` button the press holds (default none).",
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "index": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "generation": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "index",
+          "generation"
+        ],
+        "x-entity-ref": {
+          "allow_self": false
+        }
+      },
+      "step_ticks": {
+        "description": "Calls the held button has been under the pointer since the press, the repeat clock\n(default `0`).",
+        "type": "integer",
+        "format": "uint32",
+        "minimum": 0
       }
     }
   },
@@ -16525,6 +16555,48 @@
         "minimum": 0
       }
     }
+  },
+  "UiValueStep": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "UiValueStep",
+    "description": "Makes a UI element a button that steps the [`UiValue`] on `target`: a minus, a plus, a \"+10\".\n`ui_pointer_step` steps on the press and repeats while the button is held, at the cursor's\n[`UiFocus`](crate::ui::UiFocus) repeat times, committing once; `activate` on a focused button\nmakes one step through `ui_focus_step`. Neither returns an activation. It draws nothing: put it\nbeside a `UiRect`, `UiText`, `UiList`, `UiShape`, `UiRadial` or `UiGroup` (`L1617`). A button has\nno `enabled` of its own: that is the target's.\n\n```yaml\ncomponents:\n  UiRect:\n    size: [40.0, 40.0]\n    group: { index: 3, generation: 0 }\n  UiValueStep:\n    target: { index: 3, generation: 0 }\n    steps: -1\n```\n\n```\nuse ludion_components::{UiValue, UiValueStep};\n\nlet volume = UiValue { max: 1.0, step: 0.1, value: 0.5, ..UiValue::default() };\nlet minus: UiValueStep = serde_json::from_value(serde_json::json!({\n    \"target\": { \"index\": 3, \"generation\": 0 },\n    \"steps\": -1,\n}))\n.unwrap();\nassert_eq!(minus.next(&volume, false), 0.4);\nassert_eq!(minus.next(&volume, true), 0.0); // a big step is ten of them\n```",
+    "type": "object",
+    "properties": {
+      "target": {
+        "description": "The entity whose [`UiValue`] the button steps.",
+        "type": "object",
+        "properties": {
+          "index": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "generation": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "index",
+          "generation"
+        ],
+        "x-entity-ref": {
+          "allow_self": false
+        }
+      },
+      "steps": {
+        "description": "Steps per press; negative goes down, `0` is refused (`L1699`) (default `1`).",
+        "type": "integer",
+        "format": "int32",
+        "default": 1
+      },
+      "big": {
+        "description": "`true` counts `steps` in big steps (default `false`).",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "target"
+    ]
   },
   "UiWorldAnchor": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",

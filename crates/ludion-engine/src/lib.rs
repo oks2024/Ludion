@@ -224,8 +224,8 @@ pub use components::{
     UiClock, UiDraggable, UiDropTarget, UiEase, UiFocus, UiFocusDir, UiFocusGroup, UiFocusState,
     UiFocusable, UiGroup, UiLayout, UiLayoutDirection, UiLayoutFit, UiList, UiListItem,
     UiPointerState, UiRect, UiScrollBar, UiSlider, UiSliderDirection, UiSlot, UiText, UiTween,
-    UiTweenField, UiTweenRepeat, UiTweenTrack, UiValue, UiWorldAnchor, Viewmodel, ViewmodelLens,
-    Visibility, builtin_registry, crossfade,
+    UiTweenField, UiTweenRepeat, UiTweenTrack, UiValue, UiValueStep, UiWorldAnchor, Viewmodel,
+    ViewmodelLens, Visibility, builtin_registry, crossfade,
 };
 pub use components::{AnimGraphState, PoseSnapshot, SnapshotPart};
 pub use components::{

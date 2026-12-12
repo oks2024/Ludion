@@ -15,6 +15,8 @@
 > **Chunk 6c mechanized** (keyboard and pad: V13–V18, docs topic `ui-value`).
 > **Chunk 6d mechanized** (mouse drag: V19–V25).
 > **Chunk 6e mechanized** (wheel on a value: V26–V30).
+> **Chunk 6f mechanized** (step buttons: V31–V37, docs topic `ui-value-step`).
+> **Chunk 6g mechanized** (example `ui_value`).
 > **Decision P11 is provisional — the owner has not confirmed it.**
 >
 > Owed: a gallery scene for ui-panels and its Windows/macOS goldens (a 24-card grid and an order menu
@@ -27,6 +29,7 @@
 > Owed: a human feel check of a `UiValue`'s repeat and coarse (big step) speed on keyboard and pad.
 > Owed: a human feel check of dragging a slider with the mouse.
 > Owed: a human feel check of stepping a `UiValue` with a mouse wheel and a trackpad; try Shift+wheel on macOS for the big step.
+> Owed: a human feel check of holding a step button.
 
 Asked for by an external game: many panels (a grid of unit cards, order menus), fully playable with a
 controller or with keyboard and mouse, and a click on UI that does not also reach the world.
@@ -434,8 +437,51 @@ hold is spent. A wheel tick that changes nothing leaves the edit alone. Nothing 
 already commits an abandoned edit on another control, the wheel still steps now and opens the pointer's edit
 (`edited_value` = the value before the step, or the keys' last reported value after a takeover), and the next call
 commits it. An open pointer edit without a capture on the same control is closed by the wheel's own commit.
-`UiPointer.coarse` (`from_input`: Shift or the left trigger, as `UiFocusNav`) makes the step `big_stepped`; it applies to
-the wheel only, as a drag already places the value. A game with a rebound `ui_coarse` copies `nav.coarse` into it.
+`UiPointer.coarse` (`from_input`: Shift or the left trigger, as `UiFocusNav`) makes the step `big_stepped`; wheel steps
+and step buttons (V31) read it, scrolling and dragging ignore it, as a drag already places the value. A game with a rebound `ui_coarse` copies `nav.coarse` into it.
+
+**V31. A step button is a component**, `UiValueStep { target, steps, big }`, on any UI element. `target` is required;
+`steps` is a signed count, default 1; `big`, default false and skipped at default, counts in big steps. One function
+decides a step, `UiValueStep::next(value, coarse)`: `big_stepped(steps)` when `big || coarse`, else `stepped(steps)`.
+`coarse` makes any button big and adds nothing to one that is; it is read at every step of a hold. `steps: 0` can never
+mean anything: `L1699` at `/steps`, and a live 0 does nothing. The button has no `enabled`: it is the target's.
+
+**V32. What a press takes** is V20's walk with one more candidate: the first entity up the group chain from the topmost
+element that is a drawn slider, a step button of the cursor's kind, or a focus item; on one entity slider, then button,
+then item. So a label on a button presses the button, and a button inside a focusable control wins over the control. No
+"inside its own box" test: a button has no track to jump along.
+
+**V33. The hold.** The press steps at once, then after `repeat_delay` and every `repeat_interval` of the cursor's
+`UiFocus` (the default one without), on the ticks the keys would use. The button holds the pointer until release as a
+slider does: no activation, line, drag, drop, wheel or focus move; the press focuses the button's item. The release tick
+does not step. Off the button nothing steps and the repeat clock stands still; back on it the clock goes on, with no
+immediate step. "On it" means V32's walk from the topmost element finds this button. *Why:* leaving is how a player stops
+a repeat without releasing; a clock that ran on would step on return at an unrelated moment.
+
+**V34. One edit, one commit**, through `UiPointerState.edited`, with the target as `item`. Each step is a
+`committed: false`, the end of the press commits once; press and release in one tick give the commit alone; a press that
+changes nothing reports nothing. At an end the hold goes on and steps again if the range grows. A target that is dead,
+hidden, disabled or no longer a control drops the edit, as V23. A button that is hidden, dead or without its component is
+simply no longer under the pointer: nothing steps, the edit stays open and commits at the release. *Why not a drop:* the
+control is alive and its steps were previewed; a game that hides "+" at the maximum must not lose the save. The press
+stays captured and the release is consumed in every case. A `target` rewritten mid-hold commits the old control and steps
+the new one as a new edit.
+
+**V35. A button never activates**, by mouse or by `activate`, whatever the state of its target. *Why:* V25's reason, and
+one input has one outcome; the result is in `value`. A slider's `activate` still activates: the key has nothing to do
+with its value.
+
+**V36. `activate` makes one step, committed at once, and does not repeat.** *Why no repeat:* `UiFocusNav.activate` is an
+edge; a repeat needs a held twin of it in every input path, a second latch and a second way to end an edit, for something
+the pad already has: make the control the focus item and hold left or right. When the call already reports another
+control's commit, the step happens now and the next call commits it (V30's rule). The keys keep one open edit: with
+another control's edit still open and unreported, `activate` is spent.
+
+**V37. One owner per control.** A press takes over an open keyboard edit of the target (V24), and while the button is
+held `UiFocusState.grabbed` is the target: neither a direction nor `activate` on any button steps it. `activate` that
+moves a value takes over an open `UiPointerState.edited` on that target. One commit per value, whichever step reports it.
+A sim cursor ignores a presentation button; a button whose target is of the other kind takes the press and does nothing,
+so hashed state never depends on a presentation entity.
 
 ## Amendment to `Plan/ui-widgets.md`
 
@@ -461,6 +507,10 @@ triggers fired, the widget tree stays refused (P11), input routing becomes one c
   V13–V18.
 - **6d — mouse drag.** A press on a slider holds the pointer and the value follows it, one commit, V19–V25.
 - **6e — wheel.** The wheel steps a `UiValue` that opted in, one commit per change, V26–V30.
+- **6f — step buttons.** `UiValueStep`: any element as a minus or plus, held to repeat, docs topic
+  `ui-value-step`, V31–V37.
+- **6g — example.** `ui_value`: a level slider, a quantity stepper with a live bound and a scrolling list of sliders,
+  run by mouse and by pad; the `ui-*` topics link to `ui-value`.
 
 ## Deferred / non-goals
 

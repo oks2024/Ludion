@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 
 use ludion_components::ui::{
     UiFocus, UiFocusDir, UiFocusGroup, UiFocusNav, UiFocusState, UiFocusable, UiGroup, UiLayout,
-    UiNav,
+    UiNav, UiPointerState,
 };
 use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
@@ -21,17 +21,17 @@ use super::group::{MAX_GROUP_DEPTH, reference};
 use super::layout::ScrollRange;
 use super::layout_draw::{LayoutMemo, lay_out_group, layout_frame};
 use super::ui_list_window;
-use super::value::{UiValueChange, clamp_values, editable, value_control, value_step};
-use crate::components::{UiList, UiValue};
+use super::value::{UiValueChange, clamp_values, editable, step_target, value_control, value_step};
+use crate::components::{UiList, UiValue, UiValueStep};
 use crate::diagnostics::{is_latched, report};
 use crate::fonts::FontLibrary;
 
 /// What [`ui_focus_step`] returns for one tick.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct UiFocusResult {
-    /// `activate` fired over the focused item.
+    /// `activate` fired over the focused item, unless it is a `UiValueStep` button.
     pub activation: Option<UiActivation>,
-    /// The focused `UiValue` changed, or its edit ended.
+    /// The focused `UiValue` changed or its edit ended, or `activate` stepped a button's target.
     pub value: Option<UiValueChange>,
 }
 
@@ -95,6 +95,11 @@ impl Panel {
 /// the tick that commits steps at once: the result is the commit, with the value from before that
 /// step, and the new edit is reported from the next call. Every `UiValue` of the cursor's kind is
 /// first clamped into its range.
+///
+/// `activate` on a focused `UiValueStep` button makes one step of its target, committed at once,
+/// and returns no activation; it does not repeat, and a target the mouse holds is not stepped. When
+/// the call already reports another control's commit, the step happens now and the next call commits
+/// it. It takes over an open edit of `ui_pointer_step` on the target.
 ///
 /// A cursor only sees panels of its own kind: a sim cursor the sim panels, a presentation cursor the
 /// presentation panels, and a panel's child of the other kind is not an item. Call it for a
@@ -193,7 +198,8 @@ pub fn ui_focus_step(
     if grabbed.is_some() && state.held_on == grabbed {
         state.held_on = None;
     }
-    let ended = edit.is_some_and(|(id, _)| fresh || here != Some(id));
+    // `held` is none for an edit an `activate` left behind another commit.
+    let ended = edit.is_some_and(|(id, _)| fresh || held.is_none() || here != Some(id));
     // The commit is read before this tick's step moves the value.
     let mut value = None;
     if ended {
@@ -272,7 +278,35 @@ pub fn ui_focus_step(
         value = report_value(world, &mut state, edit, false);
     }
 
+    let button = state
+        .focused
+        .filter(|&item| nav.activate && world.has::<UiValueStep>(item));
+    if let Some(button) = button
+        && let Some((id, step)) = step_target(world, button, presentation)
+        && grabbed != Some(id)
+        // One edit slot: another control's open edit must still get its commit.
+        && state.edited.is_none_or(|open| open == id)
+        && editable(world, id)
+        && let Some(control) = value_control(world, id)
+    {
+        let (before_step, to) = (control.value, step.next(control, nav.coarse));
+        if to != before_step
+            && let Ok(Some(written)) = world.get_mut::<UiValue>(id)
+        {
+            written.value = to;
+            let reported = take_pointer_edit(world, cursor, id);
+            // As the wheel: this control's commit, unless the call already reports another's.
+            if value.is_none_or(|r| r.item == id) {
+                value = report_value(world, &mut state, Some((id, before_step)), true);
+            } else {
+                (state.edited, state.edited_value) =
+                    (Some(id), Some(reported.unwrap_or(before_step)));
+            }
+        }
+    }
+
     let activation = if nav.activate
+        && button.is_none()
         && let Some(item) = state.focused
     {
         match world.get::<UiList>(item).ok().flatten().cloned() {
@@ -303,6 +337,18 @@ pub fn ui_focus_step(
         }
     }
     UiFocusResult { activation, value }
+}
+
+/// Closes the pointer's open edit of `id`, which `activate` takes over, and returns the value it
+/// last reported.
+fn take_pointer_edit(world: &mut World, cursor: EntityId, id: EntityId) -> Option<f64> {
+    let pointer = world.get::<UiPointerState>(cursor).ok().flatten()?;
+    if pointer.edited != Some(id) {
+        return None;
+    }
+    let pointer = world.get_mut::<UiPointerState>(cursor).ok().flatten()?;
+    pointer.edited = None;
+    pointer.edited_value.take()
 }
 
 /// Steps an enabled control and returns the value it had, if it moved.
@@ -550,14 +596,18 @@ fn latch(
         Some(dir) if held != Some(dir) => (Some(dir), 0, true),
         Some(dir) => {
             let ticks = held_ticks.saturating_add(1);
-            let fire = ticks >= delay && (ticks - delay).is_multiple_of(interval.max(1));
-            (Some(dir), ticks, fire)
+            (Some(dir), ticks, repeats(ticks, delay, interval))
         }
     }
 }
 
+/// Whether a hold `ticks` old fires again: at `delay` ticks and every `interval` ticks after.
+pub(crate) fn repeats(ticks: u32, delay: u32, interval: u32) -> bool {
+    ticks >= delay && (ticks - delay).is_multiple_of(interval.max(1))
+}
+
 /// Seconds to ticks: round half up, minimum one — as input actions convert their timings.
-fn seconds_to_ticks(seconds: f32, rate: TickRate) -> u32 {
+pub(crate) fn seconds_to_ticks(seconds: f32, rate: TickRate) -> u32 {
     let ticks = ((f64::from(seconds) * f64::from(rate.hz())) + 0.5).floor();
     (ticks as u32).max(1)
 }
