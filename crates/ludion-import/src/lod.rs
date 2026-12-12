@@ -34,6 +34,12 @@ pub const SLOPPY_TARGET_ERROR: f32 = 1.0;
 /// and runs over position-welded vertices, so there every corner takes the attributes of the first
 /// base vertex at its position. A triangle that repeats an earlier one, corner positions and winding
 /// alike, is dropped: the two sides of a collapsed seam would otherwise draw twice in one plane.
+///
+/// A collapse across a seam can leave a triangle whose corners sit in different UV islands, which
+/// would sample a stripe across the atlas. Such a triangle is moved whole into the island most of
+/// its corners can reach: a corner takes the vertex of that island at its position, or, when the
+/// island has none there, keeps its position, normal and skin and takes the uv and tangent of the
+/// island's nearest vertex, so the texture stretches locally instead.
 /// The level is indexed, its vertices in first-use order. A base without `normals` gives a level
 /// without, which the loader computes flat. `joints` are the base's. The result may sit above the
 /// target when no pass reaches it, and is empty only for a base with no triangles.
@@ -68,8 +74,15 @@ pub fn simplify_level(base: &MeshDocument, ratio: f64) -> MeshDocument {
         Err(_) => welded,
     };
 
-    let mut slot_of: BTreeMap<u32, u32> = BTreeMap::new();
+    let islands = base
+        .uvs
+        .as_ref()
+        .map(|uvs| Islands::of(base, uvs, &at_position));
+    // A level vertex is a pair: the base vertex giving position, normal, scalars and skin, and the
+    // one giving uv and tangent.
+    let mut slot_of: BTreeMap<[u32; 2], u32> = BTreeMap::new();
     let mut rows: Vec<usize> = Vec::new();
+    let mut charts: Vec<usize> = Vec::new();
     let mut indices: Vec<u32> = Vec::new();
     let mut drawn: BTreeSet<[u32; 3]> = BTreeSet::new();
     for tri in kept.chunks_exact(3) {
@@ -82,9 +95,15 @@ pub fn simplify_level(base: &MeshDocument, ratio: f64) -> MeshDocument {
         if !drawn.insert(placed) {
             continue;
         }
-        for &vertex in tri {
-            let slot = *slot_of.entry(vertex).or_insert_with(|| {
-                rows.push(vertex as usize);
+        let corners = [tri[0], tri[1], tri[2]];
+        let pairs = match &islands {
+            Some(islands) => islands.in_one_island(corners, &positions),
+            None => corners.map(|vertex| [vertex, vertex]),
+        };
+        for pair in pairs {
+            let slot = *slot_of.entry(pair).or_insert_with(|| {
+                rows.push(pair[0] as usize);
+                charts.push(pair[1] as usize);
                 (rows.len() - 1) as u32
             });
             indices.push(slot);
@@ -94,11 +113,14 @@ pub fn simplify_level(base: &MeshDocument, ratio: f64) -> MeshDocument {
     let gather_f64 = |values: &Option<Vec<f64>>, width: usize| {
         values.as_ref().map(|values| gather(values, &rows, width))
     };
+    let gather_chart = |values: &Option<Vec<f64>>, width: usize| {
+        values.as_ref().map(|values| gather(values, &charts, width))
+    };
     MeshDocument {
         positions: gather(&base.positions, &rows, 3),
         normals: gather_f64(&base.normals, 3),
-        uvs: gather_f64(&base.uvs, 2),
-        tangents: gather_f64(&base.tangents, 4),
+        uvs: gather_chart(&base.uvs, 2),
+        tangents: gather_chart(&base.tangents, 4),
         emissive: gather_f64(&base.emissive, 1),
         metallic: gather_f64(&base.metallic, 1),
         porosity: gather_f64(&base.porosity, 1),
@@ -114,6 +136,122 @@ pub fn simplify_level(base: &MeshDocument, ratio: f64) -> MeshDocument {
         surfaces: None,
         indices,
         ..base.clone()
+    }
+}
+
+/// The UV islands of a base mesh: vertices joined by a triangle, or sharing a position and a uv.
+struct Islands {
+    /// The island of every base vertex, named by its lowest vertex.
+    of_vertex: Vec<u32>,
+    /// The base vertices at each position, ascending, under the position's first vertex.
+    at: BTreeMap<u32, Vec<u32>>,
+    /// The base vertices of each island, ascending.
+    members: BTreeMap<u32, Vec<u32>>,
+    at_position: Vec<u32>,
+}
+
+impl Islands {
+    fn of(base: &MeshDocument, uvs: &[f64], at_position: &[u32]) -> Islands {
+        let vertex_count = at_position.len();
+        let mut parent: Vec<u32> = (0..vertex_count as u32).collect();
+        fn root(parent: &mut [u32], mut v: u32) -> u32 {
+            while parent[v as usize] != v {
+                parent[v as usize] = parent[parent[v as usize] as usize];
+                v = parent[v as usize];
+            }
+            v
+        }
+        // The lower root wins, so an island is named by its lowest vertex.
+        let join = |parent: &mut [u32], a: u32, b: u32| {
+            let (a, b) = (root(parent, a), root(parent, b));
+            parent[a.max(b) as usize] = a.min(b);
+        };
+        for tri in base.indices.chunks_exact(3) {
+            join(&mut parent, tri[0], tri[1]);
+            join(&mut parent, tri[1], tri[2]);
+        }
+        let mut same_texel: BTreeMap<(u32, [u64; 2]), u32> = BTreeMap::new();
+        for v in 0..vertex_count {
+            let key = (
+                at_position[v],
+                [uvs[v * 2].to_bits(), uvs[v * 2 + 1].to_bits()],
+            );
+            let first = *same_texel.entry(key).or_insert(v as u32);
+            join(&mut parent, first, v as u32);
+        }
+        let of_vertex: Vec<u32> = (0..vertex_count as u32)
+            .map(|v| root(&mut parent, v))
+            .collect();
+        let mut at: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+        let mut members: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+        for v in 0..vertex_count {
+            at.entry(at_position[v]).or_default().push(v as u32);
+            members.entry(of_vertex[v]).or_default().push(v as u32);
+        }
+        Islands {
+            of_vertex,
+            at,
+            members,
+            at_position: at_position.to_vec(),
+        }
+    }
+
+    /// The base vertices at `vertex`'s position.
+    fn here(&self, vertex: u32) -> &[u32] {
+        &self.at[&self.at_position[vertex as usize]]
+    }
+
+    /// The triangle's corners as `[position source, uv source]` pairs, all three uv sources in one
+    /// island. A triangle already in one island is returned as it is.
+    fn in_one_island(&self, corners: [u32; 3], positions: &[f32]) -> [[u32; 2]; 3] {
+        let island = |vertex: u32| self.of_vertex[vertex as usize];
+        if island(corners[0]) == island(corners[1]) && island(corners[1]) == island(corners[2]) {
+            return corners.map(|vertex| [vertex, vertex]);
+        }
+        // The island reaching the most corners; among equals, the one a corner already sits in,
+        // then the lowest.
+        let reached = |candidate: u32| {
+            corners
+                .iter()
+                .filter(|&&corner| self.here(corner).iter().any(|&v| island(v) == candidate))
+                .count()
+        };
+        let candidates: BTreeSet<u32> = corners
+            .iter()
+            .flat_map(|&corner| self.here(corner).iter().map(|&v| island(v)))
+            .collect();
+        let chosen = candidates
+            .into_iter()
+            .max_by_key(|&candidate| {
+                let kept = corners.iter().any(|&corner| island(corner) == candidate);
+                (reached(candidate), kept, std::cmp::Reverse(candidate))
+            })
+            .unwrap_or_else(|| island(corners[0]));
+        corners.map(|corner| {
+            if island(corner) == chosen {
+                return [corner, corner];
+            }
+            match self.here(corner).iter().find(|&&v| island(v) == chosen) {
+                Some(&twin) => [twin, twin],
+                None => [corner, self.nearest(chosen, corner, positions)],
+            }
+        })
+    }
+
+    /// The vertex of `island` closest to `vertex`, the lowest among equals.
+    fn nearest(&self, island: u32, vertex: u32, positions: &[f32]) -> u32 {
+        let at = |v: u32| &positions[v as usize * 3..v as usize * 3 + 3];
+        let target = at(vertex);
+        let mut best = (f32::INFINITY, vertex);
+        for &member in &self.members[&island] {
+            let p = at(member);
+            let (dx, dy, dz) = (p[0] - target[0], p[1] - target[1], p[2] - target[2]);
+            let distance = dx * dx + dy * dy + dz * dz;
+            if distance < best.0 {
+                best = (distance, member);
+            }
+        }
+        best.1
     }
 }
 
@@ -803,6 +941,21 @@ mod tests {
                 let lowest = (0..3).min_by_key(|&corner| placed[corner]).unwrap();
                 placed.rotate_left(lowest);
                 assert!(drawn.insert(placed), "ratio {ratio} repeats a triangle");
+            }
+        }
+    }
+
+    #[test]
+    fn no_triangle_spans_two_uv_islands_at_any_ratio() {
+        for ratio in [0.5, 0.25, 0.1, 0.02] {
+            let level = simplify_level(&seamed(16), ratio);
+            let uvs = level.uvs.as_ref().unwrap();
+            for tri in level.indices.chunks_exact(3) {
+                let right = tri.iter().filter(|&&i| uvs[i as usize * 2] >= 2.0).count();
+                assert!(
+                    right == 0 || right == 3,
+                    "ratio {ratio}: a triangle spans both charts"
+                );
             }
         }
     }
