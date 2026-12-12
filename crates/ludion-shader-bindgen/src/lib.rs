@@ -108,7 +108,8 @@ pub const RENDERER_SHADERS: &[&str] = &[
     "silhouette_mask.wgsl",
     "sky.wgsl",
     "sky_atmosphere.wgsl",
-    "sky_slab.wgsl",
+    "sky_cloud_layer.wgsl",
+    "sky_cloud_march.wgsl",
     "sky_volume.wgsl",
     "smaa_blend.wgsl",
     "smaa_edges.wgsl",
@@ -488,13 +489,25 @@ pub const COMPOSITIONS: &[(&str, &[&str])] = &[
     ),
     ("atmosphere_lut.wgsl", &["atmosphere.wgsl"]),
     (
-        "sky_slab.wgsl",
+        "sky_cloud_layer.wgsl",
         &[
             "view_ray.wgsl",
             "sky_gradient.wgsl",
             "clouds.wgsl",
             "atmosphere.wgsl",
             "cloud_march.wgsl",
+            "slab_sky.wgsl",
+        ],
+    ),
+    (
+        "sky_cloud_march.wgsl",
+        &[
+            "view_ray.wgsl",
+            "sky_gradient.wgsl",
+            "clouds.wgsl",
+            "atmosphere.wgsl",
+            "cloud_march.wgsl",
+            "slab_sky.wgsl",
         ],
     ),
     (

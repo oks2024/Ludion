@@ -283,6 +283,10 @@ pub mod pass {
     /// Everything drawn after the reflections: the sky, ground markers, sprites, particles and
     /// text, depth-tested against the opaque depth and writing none. No mesh is transparent.
     pub const TRANSPARENTS: &str = "transparents";
+    /// The slab clouds' march, at a fraction of the render extent: in-scattered light in RGB and
+    /// transmittance in alpha, which the sky draw in [`TRANSPARENTS`] composites at full resolution.
+    /// Present only when [`PostChain::cloud_march`](super::PostChain::cloud_march) is set.
+    pub const CLOUD_MARCH: &str = "cloud_march";
     /// The transparent layer: sprites, particles and world text redrawn right after
     /// [`TRANSPARENTS`] into an `Rg16Float` target holding weighted view distance and coverage,
     /// so a later reader can place a transparent's own distance where `scene_depth` only has the
@@ -922,6 +926,11 @@ pub struct PostChain {
     /// The value is the fraction of the render extent they run at
     /// ([`QualityParams::paint_scale`](crate::QualityParams::paint_scale)).
     pub paint: Option<f32>,
+    /// The scene draws slab clouds over a procedural sky: the fraction of the render extent the march
+    /// runs at ([`QualityParams::cloud_scale`](crate::QualityParams::cloud_scale)), at any scale up
+    /// to `1.0`. It schedules the [`pass::CLOUD_MARCH`] pass. `None` for flat clouds, no clouds, a
+    /// camera at or above the layer, a `background`, and the dev volume switch.
+    pub cloud_march: Option<f32>,
     /// The scene enables the anamorphic streaks: the ten [`pass::LENS_DOWN`]/[`pass::LENS_UP`] passes
     /// are added behind the bloom chain and `composite` gains its eighth optional input. False leaves
     /// the graph with neither, so a frame that authors no streak is graph-identical to one from before
@@ -1180,6 +1189,15 @@ impl PostChain {
                 .post
                 .is_some_and(|post| post.paint > 0.0)
                 .then_some(QualityParams::FULL.paint_scale),
+            // The sky is drawn (an environment and no background) and its layer is a slab the
+            // camera sits under; at or above the altitude nothing is drawn.
+            cloud_march: (scene.environment.is_some()
+                && scene.background.is_none()
+                && scene.clouds.is_some_and(|clouds| {
+                    clouds.mode == crate::clouds::CloudMode::Slab
+                        && scene.camera.position.y < clouds.altitude
+                }))
+            .then_some(QualityParams::FULL.cloud_scale),
             anamorphic: scene.post.is_some_and(|post| post.anamorphic > 0.0),
             exposure_meter: scene.post.is_some_and(|post| post.meter.is_some()),
             // The injection's three-part predicate lives in `gi_inject.rs`, beside the pass that
@@ -1388,6 +1406,11 @@ impl PostChain {
             dof: self.dof && quality.dof,
             // Never dropped: the filter is the game's art direction; a machine only sizes it.
             paint: self.paint.map(|_| params.paint_scale),
+            // Off is the flat layer: the sky draws as if the scene authored `mode: flat`.
+            cloud_march: self
+                .cloud_march
+                .filter(|_| quality.cloud_slab)
+                .map(|_| params.cloud_scale),
             // Off removes the trace and its pyramids; on re-sizes them to this machine's extent.
             ssr: self.ssr.filter(|_| quality.ssr).map(|_| params.ssr_scale),
             ssr_view: self.ssr_view.filter(|_| self.ssr.is_some() && quality.ssr),
@@ -1420,6 +1443,16 @@ impl PostChain {
 
 /// The extent the reduced painterly passes run at: the render extent × `scale`, at least 1×1.
 fn paint_extent(size: FrameSize, scale: f32) -> (u32, u32) {
+    scaled_render_extent(size, scale)
+}
+
+/// The extent the `cloud_march` pass runs at: the render extent × `scale`, at least 1×1. The one
+/// rounding the graph and the recorder share.
+pub(crate) fn cloud_march_extent(size: FrameSize, scale: f32) -> (u32, u32) {
+    scaled_render_extent(size, scale)
+}
+
+fn scaled_render_extent(size: FrameSize, scale: f32) -> (u32, u32) {
     let scaled = |n: u32| ((n as f32 * scale).round() as u32).max(1);
     (scaled(size.render.0), scaled(size.render.1))
 }
@@ -1880,6 +1913,12 @@ pub fn build_frame_graph(size: FrameSize, chain: PostChain) -> (RenderGraph, Res
         });
         (input, tensor, small_and_filtered)
     });
+    // Declared after the paint transients, so a frame without the cloud march keeps its resource
+    // list. In-scattered light and transmittance need the half-float range.
+    let cloud_march = chain.cloud_march.map(|scale| {
+        let (w, h) = cloud_march_extent(size, scale);
+        graph.transient(pass::CLOUD_MARCH, TextureDesc::hdr_color(w, h))
+    });
 
     // Everything the scene pass samples, in the order `record_scene` unpacks `pass.inputs`. Every
     // entry is conditional, so the recorder indexes by which flags are set rather than by a fixed
@@ -2109,13 +2148,28 @@ pub fn build_frame_graph(size: FrameSize, chain: PostChain) -> (RenderGraph, Res
     // The two passes that draw the rain read the map after the relight table, so `record_blended`'s
     // input indices do not move.
     let mut blended_reads = blended_reads;
+    // The sky's cloud read follows the relight table and precedes the rain map, which the recorders
+    // take from the end; `transparent_depth` draws no sky and reads neither.
+    let mut transparents_reads = blended_reads.clone();
+    transparents_reads.extend(cloud_march);
     if let Some(map) = rain_occlusion {
         blended_reads.push(map);
+        transparents_reads.push(map);
+    }
+    // The cloud march reads the opaque depth to skip the texels geometry covers, and the sky draw
+    // reads its result.
+    if let Some(march) = cloud_march {
+        graph.add_external_pass(
+            pass::CLOUD_MARCH,
+            pass::CLOUD_MARCH,
+            vec![scene_depth],
+            vec![march],
+        );
     }
     graph.add_external_pass_with_depth(
         pass::TRANSPARENTS,
         pass::TRANSPARENTS,
-        blended_reads.clone(),
+        transparents_reads,
         vec![scene],
         scene_depth,
     );
@@ -3125,6 +3179,8 @@ mod tests {
                 dof: bits & 16 != 0,
                 // Content like `ui`: no quality switch masks it, so it varies and survives.
                 paint: (bits & 2 != 0).then_some(QualityParams::FULL.paint_scale),
+                // `LOW` draws the flat layer, so the march leaves; `FULL` keeps its scale.
+                cloud_march: (bits & 4 != 0).then_some(QualityParams::FULL.cloud_scale),
                 anamorphic: bits & 8 != 0,
                 // Content like `ui`: no quality switch masks it.
                 exposure_meter: bits & 1 != 0,
@@ -3203,6 +3259,7 @@ mod tests {
                     shadow_map: None,
                     ssr: None,
                     paint: chain.paint.map(|_| QualityParams::LOW.paint_scale),
+                    cloud_march: None,
                     ..chain
                 },
                 "LOW must clear the six effects of {chain:?}, re-size paint and nothing else",
@@ -6130,6 +6187,146 @@ mod tests {
             ..PostChain::default()
         };
         assert_eq!(view.paint_reduced(), None);
+    }
+
+    // --- Slab cloud march ------------------------------------------------------------------
+
+    fn marched(scale: f32) -> PostChain {
+        PostChain {
+            cloud_march: Some(scale),
+            ..PostChain::default()
+        }
+    }
+
+    #[test]
+    fn for_scene_marks_slab_clouds_under_the_layer_over_a_sky() {
+        use crate::clouds::{CloudData, CloudMode};
+        let layer = |mode, altitude| CloudData {
+            offset: [0.0; 2],
+            inv_scale: 0.01,
+            cover: 0.5,
+            softness: 0.5,
+            altitude,
+            color: [1.0; 3],
+            shadow: 0.5,
+            mode,
+        };
+        let mut scene = RenderScene::empty((64, 64));
+        scene.environment = Some(crate::scene::EnvironmentData {
+            sky_zenith: [0.2, 0.4, 0.9],
+            sky_horizon: [0.8, 0.8, 0.9],
+            sky_ground: [0.2; 3],
+            sun_disc_size: 0.0,
+            sun_disc_intensity: 0.0,
+            ambient: [0.1; 3],
+            ibl_intensity: 1.0,
+        });
+        scene.camera.position.y = 2.0;
+        let chain = |scene: &RenderScene| PostChain::for_scene(scene).cloud_march;
+        assert_eq!(chain(&scene), None, "no layer");
+        scene.clouds = Some(layer(CloudMode::Flat, 300.0));
+        assert_eq!(chain(&scene), None, "a flat layer");
+        scene.clouds = Some(layer(CloudMode::Slab, 300.0));
+        assert_eq!(chain(&scene), Some(QualityParams::FULL.cloud_scale));
+        scene.clouds = Some(layer(CloudMode::Slab, 2.0));
+        assert_eq!(
+            chain(&scene),
+            None,
+            "a camera at the altitude draws nothing"
+        );
+        scene.clouds = Some(layer(CloudMode::Slab, 300.0));
+        scene.environment = None;
+        assert_eq!(chain(&scene), None, "no sky");
+    }
+
+    #[test]
+    fn masking_sizes_the_cloud_march_and_the_toggle_removes_it() {
+        for params in [
+            QualityParams::FULL,
+            QualityParams::HIGH,
+            QualityParams::MEDIUM,
+        ] {
+            let chain = marched(1.0).masked(&Quality::FULL, &params);
+            assert_eq!(chain.cloud_march, Some(params.cloud_scale));
+        }
+        let low = marched(1.0).masked(&Quality::LOW, &QualityParams::LOW);
+        assert_eq!(low.cloud_march, None);
+        // A quality file may ask for the render extent: the pass still runs, at that size.
+        let scale_one = QualityParams {
+            cloud_scale: 1.0,
+            ..QualityParams::MEDIUM
+        };
+        assert_eq!(
+            marched(1.0).masked(&Quality::FULL, &scale_one).cloud_march,
+            Some(1.0)
+        );
+        assert_eq!(
+            PostChain::default()
+                .masked(&Quality::FULL, &QualityParams::MEDIUM)
+                .cloud_march,
+            None,
+            "a machine never turns the march on"
+        );
+    }
+
+    /// The march is one pass and one half-float transient at the scaled extent, right before
+    /// `transparents`, which reads it between the relight table and the rain map; `transparent_depth`
+    /// reads neither.
+    #[test]
+    fn the_cloud_march_precedes_the_transparents_and_is_read_before_the_rain_map() {
+        let size = FrameSize::native(961, 541);
+        let base = PostChain::default();
+        let (off, _) = build_frame_graph(size, base);
+        let (on, _) = build_frame_graph(size, marched(0.5));
+        let mut passes = pass_names(&off);
+        let at = passes.iter().position(|p| *p == "transparents").unwrap();
+        passes.insert(at, "cloud_march");
+        assert_eq!(pass_names(&on), passes);
+        assert_eq!(schedule(&on).unwrap().order_names(), passes);
+        let mut resources = resource_names(&off);
+        resources.push("cloud_march");
+        assert_eq!(resource_names(&on), resources);
+        assert_eq!(reads_of(&on, "cloud_march"), ["scene_depth"]);
+        assert_eq!(writes_of(&on, "cloud_march"), ["cloud_march"]);
+        assert_eq!(reads_of(&on, "transparents"), ["cloud_march"]);
+        let r = on
+            .resources()
+            .iter()
+            .find(|r| r.name == "cloud_march")
+            .unwrap();
+        assert_eq!((r.desc.extent.width, r.desc.extent.height), (481, 271));
+        assert_eq!(r.desc.format, TextureDesc::hdr_color(1, 1).format);
+        assert_eq!(cloud_march_extent(FrameSize::native(1, 1), 0.25), (1, 1));
+
+        // Reads follow `[lighting tail, relight table, cloud, rain map]`.
+        let rainy = PostChain {
+            rain: true,
+            blended: true,
+            shadow_map: Some(256),
+            probe_relight: true,
+            transparent_cover: true,
+            fog: true,
+            ..marched(0.5)
+        };
+        let (graph, _) = build_frame_graph(size, rainy);
+        let without = PostChain {
+            cloud_march: None,
+            ..rainy
+        };
+        let (plain, _) = build_frame_graph(size, without);
+        let tail = reads_of(&plain, "transparents");
+        let reads = reads_of(&graph, "transparents");
+        let rain = tail.len() - 1;
+        assert_eq!(reads.len(), tail.len() + 1);
+        assert_eq!(reads[..rain], tail[..rain]);
+        assert_eq!(reads[rain], "cloud_march");
+        assert_eq!(reads[rain + 1], tail[rain], "the rain map stays last");
+        assert_eq!(
+            reads_of(&graph, "transparent_depth"),
+            reads_of(&plain, "transparent_depth"),
+            "the layer pass draws no sky"
+        );
+        assert!(!reads_of(&graph, "transparent_depth").contains(&"cloud_march"));
     }
 
     // --- Sub-native rendering (Plan/scalability.md) ---------------------------------------

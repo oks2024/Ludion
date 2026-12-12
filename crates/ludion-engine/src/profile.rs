@@ -2204,11 +2204,11 @@ pub fn load_budget(path: &Path) -> Result<Budget, Diagnostic> {
 /// shadow or a `multiply`/`add` decal, `decals_lit` only for an `alpha` or `coat` decal, `decal_receivers`
 /// only for a decal that lists receiver meshes, `transparent_depth` only for a scene with a
 /// sprite, particle or world text under fog or depth of field, `cull` only for a scene with a world
-/// mesh and culling on, `rain_occlusion` only for a scene with a `Rain`, `lens_down_1..5` and `lens_up_0..4` only for a scene with anamorphic streaks).
+/// mesh and culling on, `rain_occlusion` only for a scene with a `Rain`, `lens_down_1..5` and `lens_up_0..4` only for a scene with anamorphic streaks, `cloud_march` only for slab clouds).
 /// Static and scene-independent, unlike
 /// [`SimProfile::systems`]: a report's own `gpu.passes` list is *not* the producible set, because a
 /// missing adapter or a UI-free scene leaves it incomplete without that being a budget-key mistake.
-const KNOWN_PASS_NAMES: [&str; 71] = [
+const KNOWN_PASS_NAMES: [&str; 72] = [
     ludion_renderer::graph::pass::CULL,
     ludion_renderer::graph::pass::SHADOW,
     ludion_renderer::graph::pass::LOCAL_SHADOW,
@@ -2265,6 +2265,7 @@ const KNOWN_PASS_NAMES: [&str; 71] = [
     ludion_renderer::graph::pass::LENS_UP[2],
     ludion_renderer::graph::pass::LENS_UP[3],
     ludion_renderer::graph::pass::LENS_UP[4],
+    ludion_renderer::graph::pass::CLOUD_MARCH,
     ludion_renderer::graph::pass::COMPOSITE,
     ludion_renderer::graph::pass::PAINT_DOWN,
     ludion_renderer::graph::pass::PAINT_TENSOR,
@@ -5861,6 +5862,7 @@ gpu_frame_max_ms = 9.5
             transparent_medium: true,
             dof: true,
             paint: Some(ludion_renderer::QualityParams::LOW.paint_scale),
+            cloud_march: Some(ludion_renderer::QualityParams::HIGH.cloud_scale),
             anamorphic: true,
             exposure_meter: true,
             gi_inject: Some([4, 4, 4]),

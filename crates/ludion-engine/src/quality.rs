@@ -30,6 +30,7 @@
 //! gi_dynamic = false
 //! shadows = true
 //! ssr = false
+//! cloud_slab = true
 //!
 //! [params]
 //! ssao_samples = 8
@@ -47,6 +48,9 @@
 //! rain_density = 0.4
 //! ssr_scale = 0.25
 //! paint_scale = 0.5
+//! cloud_scale = 0.5
+//! cloud_steps = 40
+//! cloud_light_steps = 6
 //! ```
 //!
 //! `[params]` names every axis a preset modulates. Each count is bounded by its own
@@ -65,6 +69,8 @@
 //! `ssr_scale` is the fourth and reads the same way: the reflection trace's extent as a fraction of
 //! the output extent, so cheaper is smaller and `full`'s `0.5` is its ceiling. `paint_scale` is the
 //! painterly filter's extent as a fraction of the *render* extent, bounded `0.5..=1.0`.
+//! `cloud_scale` is the slab cloud march's extent as a fraction of the render extent (`0.25..=1.0`);
+//! `cloud_steps` (`1..=64`) and `cloud_light_steps` (`1..=6`) are its view and light step counts.
 //!
 //! Unknown keys and unknown sections are rejected, not ignored: a file written against a build that
 //! knows more effects than this one must fail loudly here rather than render at a quality it does not
@@ -191,6 +197,7 @@ impl QualitySetting {
             gi_dynamic: self.quality.gi_dynamic,
             shadows: self.quality.shadows,
             ssr: self.quality.ssr,
+            cloud_slab: self.quality.cloud_slab,
             ssao_samples: params.ssao_samples,
             shaft_steps: params.shaft_steps,
             dof_taps: params.dof_taps,
@@ -203,6 +210,9 @@ impl QualitySetting {
             render_scale: params.render_scale,
             ssr_scale: params.ssr_scale,
             paint_scale: params.paint_scale,
+            cloud_scale: params.cloud_scale,
+            cloud_steps: params.cloud_steps,
+            cloud_light_steps: params.cloud_light_steps,
             lod_bias: params.lod_bias,
             ibl_specular_size: params.ibl_specular_size,
             anti_aliasing: anti_aliasing.name().to_string(),
@@ -402,6 +412,8 @@ struct Effects {
     shadows: Option<bool>,
     #[serde(default)]
     ssr: Option<bool>,
+    #[serde(default)]
+    cloud_slab: Option<bool>,
 }
 
 /// The `[params]` table: every axis a preset modulates. Each overrides the base preset's, and an
@@ -439,6 +451,12 @@ struct Params {
     ssr_scale: Option<f32>,
     #[serde(default)]
     paint_scale: Option<f32>,
+    #[serde(default)]
+    cloud_scale: Option<f32>,
+    #[serde(default)]
+    cloud_steps: Option<u32>,
+    #[serde(default)]
+    cloud_light_steps: Option<u32>,
 }
 
 /// How many rays the GI bake's hit cache holds per probe, and therefore the granularity `gi_rays`
@@ -487,6 +505,7 @@ fn parse_override_file(text: &str, path: &Path) -> Result<(Quality, QualityParam
         quality.gi_dynamic = effects.gi_dynamic.unwrap_or(quality.gi_dynamic);
         quality.shadows = effects.shadows.unwrap_or(quality.shadows);
         quality.ssr = effects.ssr.unwrap_or(quality.ssr);
+        quality.cloud_slab = effects.cloud_slab.unwrap_or(quality.cloud_slab);
     }
     if let Some(overrides) = document.params {
         for (key, value, axis, ceiling) in [
@@ -543,6 +562,18 @@ fn parse_override_file(text: &str, path: &Path) -> Result<(Quality, QualityParam
                 overrides.gi_rays,
                 &mut params.gi_rays,
                 QualityParams::FULL.gi_rays,
+            ),
+            (
+                "cloud_steps",
+                overrides.cloud_steps,
+                &mut params.cloud_steps,
+                QualityParams::FULL.cloud_steps,
+            ),
+            (
+                "cloud_light_steps",
+                overrides.cloud_light_steps,
+                &mut params.cloud_light_steps,
+                QualityParams::FULL.cloud_light_steps,
             ),
         ] {
             let Some(value) = value else { continue };
@@ -717,6 +748,20 @@ fn parse_override_file(text: &str, path: &Path) -> Result<(Quality, QualityParam
             }
             params.paint_scale = scale;
         }
+        // The slab march's extent, a fraction of the render extent like `paint_scale`. The floor is
+        // a quarter: below it the composite's four-tap filter reads texels sixteen pixels apart.
+        if let Some(scale) = overrides.cloud_scale {
+            if !scale.is_finite() || !(0.25..=1.0).contains(&scale) {
+                return Err(invalid(format!(
+                    "`{}` sets `cloud_scale` to {scale}, which is outside 0.25..=1.0: it is the \
+                     fraction of the render extent the slab cloud march runs at, so 1.0 is the \
+                     finest march a machine may ask for, and below 0.25 the composite has too \
+                     little left to resample from",
+                    path.display(),
+                )));
+            }
+            params.cloud_scale = scale;
+        }
     }
     Ok((quality, params))
 }
@@ -726,9 +771,9 @@ fn invalid(message: String) -> Diagnostic {
     Diagnostic::new(code::QUALITY_SETTING_INVALID, message).with_help(format!(
         "use one of the presets ({}), or the path to a TOML override file (an optional `preset = \
          \"...\"` base, an optional `[effects]` table of \
-         `ssao`/`shafts`/`dof`/`gi_dynamic`/`shadows`/`ssr` booleans, and an optional `[params]` table of \
-         `ssao_samples`/`shaft_steps`/`dof_taps`/`shadow_map_size`/`sun_cascades`/`local_shadow_atlas_size`/`ibl_specular_size`/`pcf`/`gi_rays` \
-         counts plus the `gi_probe_scale`, `render_scale`, `particle_density`, `rain_density`, `ssr_scale` and `paint_scale` multipliers); a host's `--quality` \
+         `ssao`/`shafts`/`dof`/`gi_dynamic`/`shadows`/`ssr`/`cloud_slab` booleans, and an optional `[params]` table of \
+         `ssao_samples`/`shaft_steps`/`dof_taps`/`shadow_map_size`/`sun_cascades`/`local_shadow_atlas_size`/`ibl_specular_size`/`pcf`/`gi_rays`/`cloud_steps`/`cloud_light_steps` \
+         counts plus the `gi_probe_scale`, `render_scale`, `particle_density`, `rain_density`, `ssr_scale`, `paint_scale` and `cloud_scale` multipliers); a host's `--quality` \
          flag beats {QUALITY_ENV} either way",
         preset_list(),
     ))
@@ -893,6 +938,12 @@ mod tests {
         assert_eq!(full.ssr_scale, params.ssr_scale);
         assert_eq!(full.paint_scale, params.paint_scale);
         assert_eq!(low.paint_scale, QualityParams::LOW.paint_scale);
+        assert_eq!(full.cloud_steps, params.cloud_steps);
+        assert_eq!(low.cloud_scale, QualityParams::LOW.cloud_scale);
+        assert!(
+            full.cloud_slab && !low.cloud_slab,
+            "the toggle is read from the resolved Quality"
+        );
         assert_eq!(full.ibl_specular_size, params.ibl_specular_size);
         assert!(
             full.ssr && !low.ssr,
@@ -1020,12 +1071,11 @@ mod tests {
             },
             "no preset means the full base",
         );
-        // Every toggle `[effects]` can spell, turned off against the full base: `Quality::LOW`
-        // except that the full base's `ssr` is switched off too.
+        // Every toggle `[effects]` can spell, turned off against the full base.
         assert_eq!(
             effects_of(
                 "preset = \"full\"\n[effects]\nssao = false\nshafts = false\ndof = false\n\
-                 gi_dynamic = false\nshadows = false\nssr = false\n",
+                 gi_dynamic = false\nshadows = false\nssr = false\ncloud_slab = false\n",
             ),
             Quality::LOW,
         );
@@ -1112,6 +1162,9 @@ mod tests {
                 ssr_scale: QualityParams::FULL.ssr_scale,
                 paint_scale: QualityParams::FULL.paint_scale,
                 lod_bias: QualityParams::FULL.lod_bias,
+                cloud_scale: QualityParams::FULL.cloud_scale,
+                cloud_steps: QualityParams::FULL.cloud_steps,
+                cloud_light_steps: QualityParams::FULL.cloud_light_steps,
             },
             "every axis at once — the table names them all",
         );
@@ -1244,6 +1297,46 @@ mod tests {
             1.0,
             "a machine may buy the full-extent filter back on the low base",
         );
+    }
+
+    #[test]
+    fn the_cloud_axes_are_bounded_and_the_toggle_overrides() {
+        let path = Path::new("quality.toml");
+        for bad in ["0.1", "0.24", "1.5", "0.0", "-0.5", "nan"] {
+            let diagnostic = parse_override_file(&format!("[params]\ncloud_scale = {bad}\n"), path)
+                .expect_err("an out-of-range cloud scale must be refused");
+            assert_eq!(diagnostic.code, code::QUALITY_SETTING_INVALID);
+            assert!(
+                diagnostic.message.contains("0.25..=1.0"),
+                "{}",
+                diagnostic.message
+            );
+        }
+        for scale in [0.25, 0.5, 1.0] {
+            assert_eq!(
+                params_of(&format!("[params]\ncloud_scale = {scale:?}\n")).cloud_scale,
+                scale
+            );
+        }
+        for (key, ceiling) in [("cloud_steps", 64), ("cloud_light_steps", 6)] {
+            for bad in [0, ceiling + 1] {
+                let diagnostic = parse_override_file(&format!("[params]\n{key} = {bad}\n"), path)
+                    .expect_err("an out-of-range step count must be refused");
+                assert_eq!(diagnostic.code, code::QUALITY_SETTING_INVALID);
+                assert!(
+                    diagnostic.message.contains(&format!("1..={ceiling}")),
+                    "{}",
+                    diagnostic.message,
+                );
+            }
+        }
+        assert_eq!(params_of("[params]\ncloud_steps = 12\n").cloud_steps, 12);
+        assert_eq!(
+            params_of("[params]\ncloud_light_steps = 2\n").cloud_light_steps,
+            2
+        );
+        assert!(!effects_of("[effects]\ncloud_slab = false\n").cloud_slab);
+        assert!(effects_of("preset = \"low\"\n[effects]\ncloud_slab = true\n").cloud_slab);
     }
 
     /// **`render_scale` is the other multiplier, and it reads the ordinary way round.** It names the

@@ -1,8 +1,9 @@
-// The sky with the cloud layer marched as a slab (`snippets/cloud_march.wgsl`) in place of the flat
-// plane: what `Clouds.mode: slab` draws. The slab stands on the layer's altitude, one cloud scale
-// thick. The background is the authored gradient, or the physical atmosphere under the dev-only
-// `LUDION_SPIKE_ATMOSPHERE=1` switch (`Plan/volumetric-clouds-and-sky.md`). It holds no state: the
-// march depends on the frame data and the pixel alone.
+// What the slab-cloud sky draw and its march pass share: the `Sky` uniform, the
+// atmosphere tables, the slab's parameters and textures, the march, and the pieces around it (the
+// background, the band at the horizon, the composite). Composed after `view_ray`, `sky_gradient`,
+// `clouds`, `atmosphere` and `cloud_march` (sky_cloud_march, sky_cloud_layer). The march's
+// output is the light the slab scatters toward the eye (rgb) and the share of the background that
+// gets through it (a), apart from the background, which the composite multiplies.
 
 struct Sky {
     // Inverse view-projection, to turn an NDC point back into a world-space view ray.
@@ -44,6 +45,16 @@ struct SlabParams {
 @group(2) @binding(2) var slab_detail: texture_3d<f32>;
 @group(2) @binding(3) var slab_ambient: texture_2d<f32>;
 @group(2) @binding(4) var slab_samp: sampler;
+
+// How far the composite's upsample taps stand from a pixel's own position, in texels of the march.
+const CLOUD_FILTER_TAP: f32 = 0.5;
+
+// The coverage field is read at the footprint of the step this many steps along the ray would take,
+// however few the march takes. Read at its own step, a 40 or 64 step march picks a coverage mip so
+// blurred along a long, low ray that the small distant clouds fall below the threshold and vanish; at
+// 128 the mip matches a 256-step march at the same resolution to within 1 % of the covered share, and
+// 256 measured the same. A march of this many steps or more reads its own step.
+const SLAB_FOOTPRINT_STEPS: f32 = 128.0;
 
 // The march ends here however flat the ray.
 const SLAB_MAX_DISTANCE: f32 = 40000.0;
@@ -112,6 +123,7 @@ fn march_slab(
     }
     let steps = u32(slab.flags.z);
     let dt = (t1 - t0) / f32(steps);
+    let dt_cov = (t1 - t0) / max(f32(steps), SLAB_FOOTPRINT_STEPS);
     var offset = 0.5;
     // An orthographic camera sees one direction, so one colour: a jitter would dither it.
     if ((u32(slab.flags.y) & 1u) != 0u && sky.view_forward.w < 0.5) {
@@ -151,7 +163,7 @@ fn march_slab(
     for (var i = 0u; i < steps; i++) {
         let t = t0 + (f32(i) + offset) * dt;
         let p = origin + dir * t;
-        let footprint = max(dt, t * pixel_angle);
+        let footprint = max(dt_cov, t * pixel_angle);
         let density = slab_density(
             slab_coverage, slab_detail, slab_samp, p, bottom, top,
             shape, sky.cloud_look, footprint);
@@ -189,14 +201,19 @@ fn march_slab(
     return vec4<f32>(scattered, through);
 }
 
-@fragment
-fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
-    let world_h = sky.inv_view_proj * vec4<f32>(in.ndc, 1.0, 1.0);
-    let dir = normalize(view_from_eye(world_h.xyz / world_h.w - sky.cam_pos.xyz, sky.view_forward));
-    // The angle a pixel spans. Taken here: derivatives need uniform control flow.
-    let pixel_angle = length(fwidth(dir)) * 0.7;
+// The unit world-space view ray through an NDC point.
+fn slab_view_dir(ndc: vec2<f32>) -> vec3<f32> {
+    let world_h = sky.inv_view_proj * vec4<f32>(ndc, 1.0, 1.0);
+    return normalize(view_from_eye(world_h.xyz / world_h.w - sky.cam_pos.xyz, sky.view_forward));
+}
 
-    let physical = slab.flags.x > 0.5 && sky.cloud_sun.w > 0.5;
+// Whether the atmosphere is the sky.
+fn slab_physical() -> bool {
+    return slab.flags.x > 0.5 && sky.cloud_sun.w > 0.5;
+}
+
+// The sky behind the clouds along `dir`: the authored gradient and the sun's disc, or the atmosphere.
+fn slab_background(dir: vec3<f32>, physical: bool) -> vec3<f32> {
     var color: vec3<f32>;
     if (physical) {
         color = atmosphere_background(
@@ -212,27 +229,39 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
             color = color + vec3<f32>(sky.disc.x) * d;
         }
     }
+    return color;
+}
 
-    if (sky.cloud_look.z > 0.5) {
-        let bottom = sky.cloud_look.y;
-        // A camera at or above the layer draws no clouds, like the flat layer above its plane.
-        if (sky.cam_pos.y < bottom && dir.y > 1e-5) {
-            let fade = smoothstep(0.03, 0.15, dir.y);
-            // Overcast reaches the horizon, as in the flat layer.
-            if (sky.cloud_shape.w > 0.0) {
-                color = mix(color, sky.cloud_color.rgb, sky.cloud_shape.w * (1.0 - fade));
-            }
-            if (fade > 0.0) {
-                var shape = sky.cloud_shape;
-                shape.w = slab_cover_cut(shape.w, dir.y);
-                let cloud = march_slab(
-                    dir, in.clip.xy, pixel_angle, physical, bottom,
-                    bottom + SLAB_THICKNESS / sky.cloud_shape.z, shape);
-                // `color * a + rgb`, faded by `fade`, in the form that adds exactly 0 for a clear ray.
-                color += (cloud.rgb - color * (1.0 - cloud.a)) * fade;
-            }
-        }
+// Whether a ray sees the layer at all. A camera at or above it draws no clouds, like the flat layer
+// above its plane.
+fn slab_drawn(dir: vec3<f32>) -> bool {
+    return sky.cloud_look.z > 0.5 && sky.cam_pos.y < sky.cloud_look.y && dir.y > 1e-5;
+}
+
+// How far the layer's own look has taken over from the background along `dir`.
+fn slab_fade(dir: vec3<f32>) -> f32 {
+    return smoothstep(0.03, 0.15, dir.y);
+}
+
+// An overcast reaches the horizon, as in the flat layer.
+fn slab_band(color: vec3<f32>, fade: f32) -> vec3<f32> {
+    if (sky.cloud_shape.w > 0.0) {
+        return mix(color, sky.cloud_color.rgb, sky.cloud_shape.w * (1.0 - fade));
     }
+    return color;
+}
 
-    return vec4<f32>(color, 1.0);
+// The march of the layer along `dir`, with its cover cut toward the horizon.
+fn slab_trace(dir: vec3<f32>, pixel: vec2<f32>, pixel_angle: f32, physical: bool) -> vec4<f32> {
+    let bottom = sky.cloud_look.y;
+    var shape = sky.cloud_shape;
+    shape.w = slab_cover_cut(shape.w, dir.y);
+    return march_slab(
+        dir, pixel, pixel_angle, physical, bottom,
+        bottom + SLAB_THICKNESS / sky.cloud_shape.z, shape);
+}
+
+// `color * a + rgb`, faded by `fade`, in the form that adds exactly 0 for a clear ray.
+fn slab_composite(color: vec3<f32>, cloud: vec4<f32>, fade: f32) -> vec3<f32> {
+    return color + (cloud.rgb - color * (1.0 - cloud.a)) * fade;
 }

@@ -153,6 +153,24 @@ fn needs_gpu_slab_is_seen_from_just_under_its_base() {
         frame(altitude + 50.0, 0.0),
         "from above"
     );
+    // At or above the altitude the slab is not marched, so the frame is the flat layer's.
+    let as_mode = |height: f32, mode: CloudMode| {
+        let mut scene = sky(Vec3::Y, Vec3::Z, Some(clouds(1.0, mode)));
+        scene.camera.position = Vec3::new(0.0, height, 0.0);
+        scene.camera.view = Mat4::look_at_rh(
+            scene.camera.position,
+            scene.camera.position + Vec3::Y,
+            Vec3::Z,
+        );
+        renderer.render(&scene, size).expect("frame").rgba
+    };
+    for height in [altitude, altitude + 50.0] {
+        assert_eq!(
+            as_mode(height, CloudMode::Slab),
+            as_mode(height, CloudMode::Flat),
+            "slab against flat from {height}"
+        );
+    }
 }
 
 /// An orthographic camera sees the sky along one direction, so the slab is one colour; a sprite still
@@ -380,5 +398,382 @@ fn check_clear_and_overcast(renderer: &Renderer, mode: CloudMode, kind: &str, at
     assert!(
         hidden < open,
         "{kind}, atmosphere {atmosphere}: {hidden} under cloud, {open} clear"
+    );
+}
+
+/// The slab marched in its own pass at `cloud_scale` of the render extent, with `steps` view steps.
+fn tier(renderer: &mut Renderer, cloud_scale: f32, steps: u32) {
+    renderer.set_quality(
+        Quality::FULL,
+        QualityParams {
+            cloud_scale,
+            cloud_steps: steps,
+            ..QualityParams::FULL
+        },
+    );
+}
+
+fn slab_off(renderer: &mut Renderer, quality: Quality, params: QualityParams) {
+    renderer.set_quality(
+        Quality {
+            cloud_slab: false,
+            ..quality
+        },
+        params,
+    );
+}
+
+fn lit(renderer: &Renderer, layer: Option<CloudData>) -> Vec<u8> {
+    renderer
+        .render(&lit_scene(layer, false), FrameSize::native(PX, PX))
+        .expect("frame")
+        .rgba
+}
+
+/// A machine with `cloud_slab` off draws a slab layer as the flat one, byte for byte, and builds neither
+/// the march's textures nor the atmosphere's tables, also when it was switched off before its first
+/// slab frame; switching it on builds them then.
+#[test]
+fn needs_gpu_slab_off_draws_the_flat_layer_and_builds_nothing() {
+    let Some(mut renderer) = skip_or_renderer("slab_off_draws_the_flat_layer") else {
+        return;
+    };
+    for (quality, params) in [
+        (Quality::FULL, QualityParams::FULL),
+        (Quality::LOW, QualityParams::LOW),
+    ] {
+        slab_off(&mut renderer, quality, params);
+        let flat = lit(&renderer, Some(clouds(0.6, CloudMode::Flat)));
+        let slab = lit(&renderer, layer(0.6));
+        assert!(
+            slab == flat,
+            "a slab layer under cloud_slab off is the flat layer"
+        );
+        assert!(renderer.cloud_march.get().is_none(), "no slab bake");
+        assert!(renderer.atmosphere.get().is_none(), "no atmosphere tables");
+    }
+
+    // A fresh renderer switched from full to low before its first slab frame.
+    let Some(mut fresh) = skip_or_renderer("slab_off_before_the_first_frame") else {
+        return;
+    };
+    fresh.set_quality(Quality::FULL, QualityParams::FULL);
+    fresh.set_quality(Quality::LOW, QualityParams::LOW);
+    let low_slab = lit(&fresh, layer(0.6));
+    let low_flat = lit(&fresh, Some(clouds(0.6, CloudMode::Flat)));
+    assert!(low_slab == low_flat);
+    assert!(fresh.cloud_march.get().is_none() && fresh.atmosphere.get().is_none());
+
+    fresh.set_quality(Quality::FULL, QualityParams::FULL);
+    lit(&fresh, layer(0.6));
+    assert!(
+        fresh.cloud_march.get().is_some(),
+        "switching on builds the slab"
+    );
+    assert!(fresh.atmosphere.get().is_some());
+}
+
+/// A layer with no cover is the frame with no layer, byte for byte.
+#[test]
+fn needs_gpu_half_resolution_zero_cover_leaves_the_frame_alone() {
+    let Some(mut renderer) = skip_or_renderer("half_resolution_zero_cover") else {
+        return;
+    };
+    tier(&mut renderer, 0.5, 64);
+    for ortho in [false, true] {
+        let frame = |layer| {
+            renderer
+                .render(&lit_scene(layer, ortho), FrameSize::native(PX, PX))
+                .expect("frame")
+                .rgba
+        };
+        assert!(frame(None) == frame(layer(0.0)), "ortho {ortho}");
+        assert!(
+            frame(None) != frame(layer(0.8)),
+            "ortho {ortho}: the layer reaches the frame"
+        );
+    }
+}
+
+/// A thin column and rails against the sky, with the exact post: the geometry's pixels, and the frame's.
+fn thin(layer: Option<CloudData>) -> RenderScene {
+    let mut scene = sky(Vec3::new(0.0, 0.5, -1.0), Vec3::Y, layer);
+    scene.camera.position = Vec3::new(0.0, 2.0, 0.0);
+    scene.camera.view = Mat4::look_at_rh(
+        scene.camera.position,
+        scene.camera.position + Vec3::new(0.0, 0.5, -1.0),
+        Vec3::Y,
+    );
+    scene.meshes = (0..7)
+        .map(|i| {
+            cube(
+                Vec3::new(-6.0 + 2.0 * i as f32, 8.0, -20.0),
+                Vec3::new(0.05 + 0.12 * (i % 3) as f32, 14.0, 0.05),
+                [0.5; 4],
+            )
+        })
+        .collect::<Vec<_>>()
+        .into();
+    scene
+}
+
+/// The pixels a thin geometry covers.
+fn covered(renderer: &Renderer) -> Vec<bool> {
+    let size = FrameSize::native(PX, PX);
+    let with = renderer.render(&thin(None), size).expect("with").rgba;
+    let mut empty = thin(None);
+    empty.meshes = Vec::new().into();
+    let without = renderer.render(&empty, size).expect("without").rgba;
+    with.chunks(4)
+        .zip(without.chunks(4))
+        .map(|(a, b)| a != b)
+        .collect()
+}
+
+/// The march ignores geometry and the composite runs under the full-resolution
+/// depth test, so every pixel the geometry covers is the pixel the full-resolution march draws.
+#[test]
+fn needs_gpu_half_resolution_leaves_covered_pixels_alone() {
+    let Some(mut renderer) = skip_or_renderer("half_resolution_covered_pixels") else {
+        return;
+    };
+    let mask = covered(&renderer);
+    assert!(
+        mask.iter().filter(|&&m| m).count() > 20,
+        "the columns cover pixels"
+    );
+    let frame = |renderer: &Renderer| {
+        renderer
+            .render(&thin(layer(0.7)), FrameSize::native(PX, PX))
+            .expect("frame")
+            .rgba
+    };
+    tier(&mut renderer, 1.0, 64);
+    let full = frame(&renderer);
+    tier(&mut renderer, 0.5, 64);
+    let half = frame(&renderer);
+    assert!(
+        half != full,
+        "the sky differs, so the comparison means something"
+    );
+    for (i, covered) in mask.iter().enumerate() {
+        if *covered {
+            assert_eq!(half[4 * i..4 * i + 4], full[4 * i..4 * i + 4], "pixel {i}");
+        }
+    }
+}
+
+/// The march skips the texels geometry covers on every side; a frame without the skip has the same bytes.
+#[test]
+fn needs_gpu_the_covered_texel_skip_changes_no_byte() {
+    let Some(mut renderer) = skip_or_renderer("covered_texel_skip") else {
+        return;
+    };
+    let frame = |renderer: &Renderer| {
+        renderer
+            .render(&thin(layer(0.7)), FrameSize::native(PX, PX))
+            .expect("frame")
+            .rgba
+    };
+    for scale in [0.5, 0.75, 0.25] {
+        tier(&mut renderer, scale, 64);
+        renderer.cloud_skip = true;
+        let skipped = frame(&renderer);
+        renderer.cloud_skip = false;
+        let marched = frame(&renderer);
+        assert!(skipped == marched, "scale {scale}");
+    }
+}
+
+/// An orthographic camera sees one direction, so half-resolution clouds are one colour too.
+#[test]
+fn needs_gpu_half_resolution_ortho_slab_is_one_colour() {
+    let Some(mut renderer) = skip_or_renderer("half_resolution_ortho_slab") else {
+        return;
+    };
+    tier(&mut renderer, 0.5, 64);
+    let look = Vec3::new(0.0, 0.5, -1.0).normalize();
+    let mut scene = sky(look, Vec3::Y, layer(0.54));
+    scene.camera.projection = Mat4::orthographic_rh(-8.0, 8.0, -8.0, 8.0, 0.1, 1000.0);
+    let image = renderer
+        .render(&scene, FrameSize::native(PX, PX))
+        .expect("frame");
+    let corner = pixel(&image, 2, 2);
+    for (x, y) in [(PX - 3, 2), (2, PX - 3), (PX - 3, PX - 3), (PX / 2, PX / 2)] {
+        assert_eq!(pixel(&image, x, y), corner, "a different colour at {x},{y}");
+    }
+}
+
+/// Rain and a reflection probe with the march at half the render extent: the sky draw reads the march
+/// before the rain map, so the rain is what it is with no layer at all.
+#[test]
+fn needs_gpu_half_resolution_clouds_keep_the_rain_and_probe_inputs() {
+    let Some(mut renderer) = skip_or_renderer("half_resolution_rain_and_probes") else {
+        return;
+    };
+    tier(&mut renderer, 0.5, 64);
+    let rainy = |layer| {
+        let mut scene = lit_scene(layer, false);
+        scene.rain = Some(super::rain::rain(1.0));
+        scene.probes = vec![crate::ProbeData {
+            entity: ludion_core::ids::EntityId::new(1, 0),
+            position: Vec3::new(0.0, 4.0, 0.0),
+            rotation: ludion_core::math::glam::Quat::IDENTITY,
+            volume: crate::ProbeVolume::Box {
+                extent: Vec3::new(15.0, 5.0, 6.0),
+            },
+            blend: 0.0,
+            priority: 0,
+        }];
+        renderer
+            .render(&scene, FrameSize::native(PX, PX))
+            .expect("a rain frame at half resolution")
+            .rgba
+    };
+    let none = rainy(None);
+    assert!(
+        none == rainy(layer(0.0)),
+        "the rain frame is the one with no layer"
+    );
+    assert!(none != lit(&renderer, None), "the rain is drawn");
+    assert!(
+        none != rainy(layer(0.8)),
+        "the layer reaches the rain frame"
+    );
+}
+
+/// The tier can change in play: the step counts reach the march, and the baked textures stay the same.
+#[test]
+fn needs_gpu_a_quality_change_in_play_changes_the_steps_without_a_rebake() {
+    let Some(mut renderer) = skip_or_renderer("quality_change_in_play") else {
+        return;
+    };
+    let size = FrameSize::native(PX, PX);
+    let frame = |renderer: &Renderer| {
+        renderer
+            .render(&sky(Vec3::new(0.0, 0.4, -1.0), Vec3::Y, layer(0.6)), size)
+            .expect("frame")
+            .rgba
+    };
+    tier(&mut renderer, 1.0, 64);
+    let before = frame(&renderer);
+    let baked = renderer.cloud_march.get().expect("baked") as *const _;
+    tier(&mut renderer, 1.0, 6);
+    let coarse = frame(&renderer);
+    assert!(coarse != before, "six steps draw another image");
+    assert!(std::ptr::eq(
+        renderer.cloud_march.get().expect("baked"),
+        baked
+    ));
+    tier(&mut renderer, 1.0, 64);
+    assert!(frame(&renderer) == before, "back to the first image");
+}
+
+/// The dev volume switch ignores the tier: the same bytes at every preset.
+#[test]
+fn needs_gpu_the_volume_switch_ignores_the_tier() {
+    let Some(mut renderer) = skip_or_renderer("volume_switch_ignores_the_tier") else {
+        return;
+    };
+    renderer.set_cloud_volume(Some(SlabMarch::default_for(CloudMarchKind::Volume)));
+    let size = FrameSize::native(PX, PX);
+    let frame = |renderer: &Renderer| {
+        renderer
+            .render(
+                &sky(
+                    Vec3::new(0.0, 0.4, -1.0),
+                    Vec3::Y,
+                    Some(clouds(0.6, CloudMode::Flat)),
+                ),
+                size,
+            )
+            .expect("frame")
+            .rgba
+    };
+    let full = frame(&renderer);
+    for (quality, params) in [
+        (Quality::MEDIUM, QualityParams::MEDIUM),
+        (Quality::LOW, QualityParams::LOW),
+    ] {
+        renderer.set_quality(quality, params);
+        assert!(frame(&renderer) == full);
+    }
+}
+
+/// The march at half the render extent is a function of the frame alone: neighbouring drift offsets differ
+/// about as little as they do at the render extent, and distant ones differ far more.
+#[test]
+fn needs_gpu_half_resolution_clouds_drift_without_flicker() {
+    let Some(mut renderer) = skip_or_renderer("half_resolution_drift") else {
+        return;
+    };
+    let size = FrameSize::native(PX, PX);
+    let at = |renderer: &Renderer, metres: f32| {
+        let mut data = clouds(0.54, CloudMode::Slab);
+        data.offset = [metres, 0.0];
+        renderer
+            .render(&sky(Vec3::new(0.0, 0.5, -1.0), Vec3::Y, Some(data)), size)
+            .expect("frame")
+            .rgba
+    };
+    let distance = |a: &[u8], b: &[u8]| {
+        a.iter()
+            .zip(b)
+            .map(|(a, b)| f64::from(a.abs_diff(*b)))
+            .sum::<f64>()
+            / a.len() as f64
+    };
+    let steps = |renderer: &Renderer| {
+        (
+            distance(&at(renderer, 100.0), &at(renderer, 101.0)),
+            distance(&at(renderer, 100.0), &at(renderer, 160.0)),
+        )
+    };
+    // The reference is the march at scale 1.0, set here and not read from a preset.
+    tier(&mut renderer, 1.0, 64);
+    let (full_one, _) = steps(&renderer);
+    tier(&mut renderer, 0.5, 64);
+    let (half_one, half_far) = steps(&renderer);
+    println!("one tick: full {full_one}, half {half_one}; sixty ticks: half {half_far}");
+    assert!(
+        half_one <= 1.5 * full_one + 0.05,
+        "half {half_one} against full {full_one}"
+    );
+    assert!(
+        half_far > 10.0 * half_one,
+        "the clouds move: {half_far} against {half_one}"
+    );
+}
+
+/// Half resolution at 64 steps stays close to the render extent at 256 steps on a sky frame.
+#[test]
+fn needs_gpu_half_resolution_is_close_to_the_render_extent_on_a_sky_frame() {
+    let Some(mut renderer) = skip_or_renderer("half_resolution_is_close_to_the_render_extent")
+    else {
+        return;
+    };
+    let size = FrameSize::native(PX, PX);
+    let frame = |renderer: &Renderer| {
+        renderer
+            .render(&sky(Vec3::new(0.0, 0.5, -1.0), Vec3::Y, layer(0.54)), size)
+            .expect("frame")
+            .rgba
+    };
+    // The reference is the march at scale 1.0, set here and not read from a preset.
+    tier(&mut renderer, 1.0, 256);
+    let full = frame(&renderer);
+    tier(&mut renderer, 0.5, 64);
+    let half = frame(&renderer);
+    let mean = full
+        .iter()
+        .zip(&half)
+        .map(|(a, b)| f64::from(a.abs_diff(*b)))
+        .sum::<f64>()
+        / full.len() as f64;
+    println!("half against the render extent: mean absolute difference {mean}");
+    // Measured 4.50 on this 128 px frame, where half resolution is 64 px across.
+    assert!(
+        mean < 6.0,
+        "half resolution drifted from the render extent by {mean}"
     );
 }

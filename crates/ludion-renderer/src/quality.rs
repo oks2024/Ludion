@@ -75,6 +75,10 @@ pub struct Quality {
     /// zeroes the flag `reflections` reads, so the pass falls back to the sky fill it blends
     /// against — exactly what a scene with `ssr: 0` renders.
     pub ssr: bool,
+    /// Ray-march `Clouds.mode: slab` layers. False draws a slab scene as the flat layer, exactly
+    /// what the same scene renders authored with `mode: flat`: no slab bake, no `cloud_march`
+    /// pass, no atmosphere tables the slab pulls in.
+    pub cloud_slab: bool,
 }
 
 impl Quality {
@@ -87,6 +91,7 @@ impl Quality {
         gi_dynamic: true,
         shadows: true,
         ssr: true,
+        cloud_slab: true,
     };
 
     /// Equal to [`FULL`](Quality::FULL): every effect a scene authors still runs at this preset, and
@@ -108,6 +113,7 @@ impl Quality {
         gi_dynamic: false,
         shadows: false,
         ssr: false,
+        cloud_slab: false,
     };
 
     /// Every name [`preset`](Quality::preset) accepts, cheapest first — the list a host prints when
@@ -321,6 +327,16 @@ pub struct QualityParams {
     /// chain's own thresholds pick, never hold a finer level than they imply. A mesh without a chain
     /// is untouched at every preset.
     pub lod_bias: f32,
+    /// Fraction of the **render** extent the slab cloud march runs at (`cloud_march`,
+    /// [`PostChain::cloud_march`](crate::PostChain)); the sky draw composites it back at the full
+    /// extent. Follows `render_scale`. Cheaper is *smaller*; `0.5` is what `full` draws, and a
+    /// quality file may ask for up to `1.0`, the render extent.
+    pub cloud_scale: f32,
+    /// View-ray steps of the slab march (`flags.z` in `snippets/slab_sky.wgsl`), `1..=64`. A count,
+    /// so cheaper is smaller.
+    pub cloud_steps: u32,
+    /// Light-ray steps per view-ray step of the slab march (`flags.w`), `1..=6`.
+    pub cloud_light_steps: u32,
 }
 
 impl QualityParams {
@@ -355,6 +371,9 @@ impl QualityParams {
         ssr_scale: 0.5,
         paint_scale: 1.0,
         lod_bias: 0.0,
+        cloud_scale: 0.5,
+        cloud_steps: 64,
+        cloud_light_steps: 6,
     };
 
     /// A modest discount on the three modulated axes. Each estimator pairs a count-free *direction*
@@ -393,6 +412,9 @@ impl QualityParams {
         ssr_scale: QualityParams::FULL.ssr_scale,
         paint_scale: QualityParams::FULL.paint_scale,
         lod_bias: QualityParams::FULL.lod_bias,
+        cloud_scale: QualityParams::FULL.cloud_scale,
+        cloud_steps: QualityParams::FULL.cloud_steps,
+        cloud_light_steps: QualityParams::FULL.cloud_light_steps,
     };
 
     /// Roughly half of [`FULL`](QualityParams::FULL) on every modulated axis — the cheapest the
@@ -424,6 +446,9 @@ impl QualityParams {
         ssr_scale: QualityParams::FULL.ssr_scale,
         paint_scale: QualityParams::FULL.paint_scale,
         lod_bias: 0.5,
+        cloud_scale: 0.5,
+        cloud_steps: 40,
+        cloud_light_steps: 6,
     };
 
     /// [`Quality::LOW`] turns ambient occlusion, light shafts, depth of field and the sun's shadows
@@ -793,6 +818,12 @@ mod tests {
                 low.rain_density <= high.rain_density,
                 "a cheaper preset must never draw more rain streaks ({cheaper} vs {dearer})",
             );
+            assert!(
+                low.cloud_scale <= high.cloud_scale
+                    && low.cloud_steps <= high.cloud_steps
+                    && low.cloud_light_steps <= high.cloud_light_steps,
+                "a cheaper preset must never march more of the slab ({cheaper} vs {dearer})",
+            );
         }
         // The strict half: every modulated axis genuinely moves across the three presets that render
         // the effects, so nothing here is an alias wearing a second name.
@@ -1030,6 +1061,7 @@ mod tests {
                 gi_dynamic: true,
                 shadows: true,
                 ssr: true,
+                cloud_slab: true,
             },
         );
         assert_eq!(
@@ -1041,6 +1073,7 @@ mod tests {
                 gi_dynamic: false,
                 shadows: false,
                 ssr: false,
+                cloud_slab: false,
             },
         );
     }

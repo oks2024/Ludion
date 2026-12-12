@@ -71,8 +71,8 @@ Every field written out:
 
 `flat` draws a sheet at `altitude`: crisp, streaked, the cheapest. `slab` draws masses with height, lit
 rims and darker undersides: a ray-marched slab one `scale` thick standing on `altitude`, so a cloud's
-shadow falls from its base. Pick it when the sky is in view and its cost is affordable: about 0.9 ms
-more GPU in the sky draw at 1080p on the pinned RTX 3090, growing with
+shadow falls from its base. Pick it when the sky is in view and its cost is affordable: about 0.3 ms
+more GPU at 1080p on the pinned RTX 3090 at `full` (0.56 ms for the march and the sky draw on `cloud-slab`, against 0.24 ms for the flat layer there), growing with
 the sky's share of the screen. The first frame that draws a slab bakes its noise textures once
 (51 MiB, kept for the renderer's life, about 6 to 7 ms); a scene that never asks bakes nothing.
 
@@ -83,6 +83,12 @@ the sky's share of the screen. The first frame that draws a slab bakes its noise
   darken the sky colours too (see Day and night). Under the physical sky (dev switch) the atmosphere
   lights them at every cover.
 - **An orthographic camera** sees the sky along one direction, so the slab is one colour.
+- **By preset** (`ludion docs quality`): the slab is marched in its own pass at half the render extent and
+  composited at full resolution, so geometry edges stay sharp and nothing is carried between frames. `full` and
+  `high` march 64 steps (about 0.56 ms of GPU on `cloud-slab` at 1080p on the pinned RTX 3090, 0.87 ms on a view
+  filled with sky); `medium` marches 40 (0.40 and 0.61 ms) and shows faint vertical streaks on a low cloud bank
+  and a little grain on small clouds' edges; `low` draws the flat layer, so a machine at `low` sees `flat`:
+  check a slab scene there too.
 
 ## What reads the layer
 

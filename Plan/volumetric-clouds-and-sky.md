@@ -27,7 +27,7 @@ shipping code, each candidate is built as a throwaway spike, measured, and judge
 
 Two independent questions: either answer works with either answer to the other. Costs are GPU time on the RTX 3090 at
 1920x1080 over what the engine draws today (the gradient sky and the flat layer, 1.685 ms a frame on
-`examples/gallery/cloud-sky.yaml`). The M4 figures are estimates; no reduced tier is built. The images are single
+`examples/gallery/cloud-sky.yaml`). The M4 figures are estimates; the slab's tier is built and measured on the 3090 only. The images are single
 frames. The sheet rows labelled "away" look away from the sun with fog and shafts off; the others are the gallery
 camera. Full numbers are in [Comparison: cost and look](#comparison-cost-and-look).
 
@@ -74,9 +74,10 @@ march's ambient table. No schema, golden or budget change.
   from `scale`. Schema snapshot re-bless.
 - **A tier:** how much a box spends is a host setting, never scene content. The precedent is the shadow axes of
   `--quality` (`shadow_map_size`, `sun_cascades`, `pcf`; `ludion docs quality`): cloud axes for march resolution and
-  step counts, where `full` is the 3090 tier, a lower preset or an override file is the M4 tier, and `low` is the flat
-  layer. The preset does not follow the platform, so the M4's 60 fps holds at the preset its budget names.
-- **The reduced tier itself:** a half-resolution march pass in the frame graph and a depth-free upsample.
+  step counts, where `full` and `high` draw the slab at half the extent, `medium` marches fewer steps, an override file
+  can ask for more, and `low` is the flat layer. The preset does not follow the platform, so the M4's 60 fps holds at the preset its budget names.
+- **The tier's march:** a `cloud_march` pass in the frame graph (built, `Plan/cloud-sky.md` decision 20), upsampled by a
+  four-tap tent under the depth test.
 - **iOS:** the flat layer.
 - **Bakes** only when a scene asks for the mode, so a flat scene pays neither the 51 MiB nor the load time (not
   measured).
@@ -259,7 +260,7 @@ pass; the jitter is a function of the screen pixel alone.
 
 ### Running it
 
-Code: `shaders/sky_slab.wgsl`, `shaders/snippets/cloud_march.wgsl`, `shaders/cloud_bake.wgsl` and `cloud_slab.rs`.
+Code: `shaders/sky_cloud_march.wgsl`, `shaders/sky_cloud_layer.wgsl`, `shaders/snippets/slab_sky.wgsl`, `shaders/snippets/cloud_march.wgsl`, `shaders/cloud_bake.wgsl` and `cloud_slab.rs`.
 
 A scene opts in with `mode: slab` on its `clouds`; the march is 64 steps with 6 toward the sun and a jitter. The dev
 switches that remain: `LUDION_SPIKE_CLOUDS=volume` draws every layer as the volume (with `_STEPS`, `_JITTER`,
@@ -327,13 +328,18 @@ The scene's fog and shafts veil the sky; "no haze" is the same scene with both o
 and costs 0.16 ms (neighbouring pixels stop sharing texels): it trades stripes for dither. What temporal state would
 buy is in [The stateless cost](#the-stateless-cost).
 
-### A reduced tier for the M4 (estimate, not built)
+### The slab's quality tier (built; the M4 column stays an estimate)
 
-A half-resolution march in a pass of its own with a depth-free upsample, 32 primary and 3 light steps, a 1024² coverage
-(10.7 MiB) and one detail octave. From the 3090's 0.76 ms: a quarter of the pixels, 0.43 for 32 steps (measured), about
-0.6 for the shorter light march and detail (guessed), so about 0.05 ms. Two scenes budgeted on both boxes (`rain-heavy`,
-`render-views`) take 5 to 7 times the 3090's GPU time on the M4, giving about 0.35 ms for the march and 0.1 ms for the upsample: **about 0.5 ms**. The full
-tier would be about 4 to 5 ms there.
+`Clouds.mode: slab` has a tier (`Plan/cloud-sky.md` decision 20): the march runs in its own `cloud_march` pass at
+half the render extent, 40 to 64 steps and 6 light steps, and the sky draw composites it at full resolution through a
+four-tap tent inside its own depth test; `low` draws the flat layer. Measured on the RTX 3090 at 1080p, `cloud_march`
+plus `transparents` (`cloud-slab` | `away-0.54`, the worst sky scene): `full` and `high` (0.5, 64/6) 0.56 | 0.87 ms,
+`medium` (0.5, 40/6) 0.40 | 0.61, against 1.11 | 2.48 for the full-resolution draw at 64 steps. Against a
+supersampled reference, `high` and `medium` score SSIM 0.9971 and 0.9963 on `away-0.54` (sky only); the coverage
+footprint matters more than the resolution (decision 20). **M4 estimate, not a measurement:** at 5 to 7 times the
+3090's GPU time (the ratio two budgeted scenes show), `full` and `high` would take about 2.8 to 3.9 ms on
+`cloud-slab` and 4.4 to 6.1 ms on a view filled with sky, `medium` 2.0 to 2.8 and 3.1 to 4.3 ms. The ratio comes from
+scenes that are not march-bound, so the figure is loose; it is to be replaced on the pinned M4.
 
 ### Limits
 
@@ -507,7 +513,8 @@ unchanged: `transparents` 0.194 against the flat layer's 0.072 (gradient), 0.251
 
 ## Comparison: cost and look
 
-RTX 3090 full tier at 1920x1080; the M4 column is an estimate of a reduced tier that is not built.
+RTX 3090 at 1920x1080 at the evaluation's full-resolution settings; the M4 column is an estimate of a reduced tier (the
+slab's is built since: see its Cost section).
 
 | Layer | frame ms, gradient / atmosphere | over flat | M4 reduced tier, over flat | extra memory | SSIM at default steps, scene / no haze | Look |
 |---|---|---|---|---|---|---|

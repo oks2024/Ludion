@@ -702,6 +702,24 @@ pub struct QualityProfile {
     #[serde(default = "default_paint_scale")]
     #[schemars(skip)]
     pub paint_scale: f32,
+    /// Whether this machine draws a slab-mode cloud layer as a slab (`false`: the flat layer).
+    /// Outside the typed schema like `paint_scale`; a report without it was drawn with the slab.
+    #[serde(default = "default_true")]
+    #[schemars(skip)]
+    pub cloud_slab: bool,
+    /// The slab cloud march's extent as a fraction of the **render** extent. Outside the typed
+    /// schema; a report without it was drawn at `1.0`.
+    #[serde(default = "default_paint_scale")]
+    #[schemars(skip)]
+    pub cloud_scale: f32,
+    /// View-ray steps of the slab cloud march. Outside the typed schema; absent means `64`.
+    #[serde(default = "default_cloud_steps")]
+    #[schemars(skip)]
+    pub cloud_steps: u32,
+    /// Light-ray steps of the slab cloud march. Outside the typed schema; absent means `6`.
+    #[serde(default = "default_cloud_light_steps")]
+    #[schemars(skip)]
+    pub cloud_light_steps: u32,
     /// Octaves added to every camera's mesh LOD bias; `0.0` leaves a chain's own thresholds, `1.0`
     /// halves every switch distance. A coarser pick draws fewer triangles, so two reports at
     /// different biases are not comparable.
@@ -717,6 +735,18 @@ pub struct QualityProfile {
 
 fn default_paint_scale() -> f32 {
     1.0
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_cloud_steps() -> u32 {
+    64
+}
+
+fn default_cloud_light_steps() -> u32 {
+    6
 }
 
 fn default_anti_aliasing() -> String {
@@ -1711,6 +1741,10 @@ mod tests {
             render_scale: 1.0,
             ssr_scale: 0.5,
             paint_scale: 0.5,
+            cloud_slab: true,
+            cloud_scale: 0.5,
+            cloud_steps: 32,
+            cloud_light_steps: 4,
             lod_bias: 0.0,
             ibl_specular_size: 256,
             anti_aliasing: "smaa".into(),
@@ -1728,6 +1762,26 @@ mod tests {
             "a report without the key was drawn with no AA"
         );
         assert_eq!(parsed.paint_scale, 1.0);
+
+        let mut older = serde_json::to_value(&full).unwrap();
+        for key in [
+            "cloud_slab",
+            "cloud_scale",
+            "cloud_steps",
+            "cloud_light_steps",
+        ] {
+            older.as_object_mut().unwrap().remove(key);
+        }
+        let parsed: QualityProfile = serde_json::from_value(older).unwrap();
+        assert!(parsed.cloud_slab);
+        assert_eq!(
+            (
+                parsed.cloud_scale,
+                parsed.cloud_steps,
+                parsed.cloud_light_steps
+            ),
+            (1.0, 64, 6)
+        );
 
         let medium = QualityProfile {
             preset: "medium".into(),

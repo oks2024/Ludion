@@ -712,6 +712,9 @@ pub struct Renderer {
     /// The volume march the dev switch `LUDION_SPIKE_CLOUDS=volume` draws in place of every cloud
     /// layer's own mode, with its parameters.
     volume_march: Option<SlabMarch>,
+    /// Whether the cloud march skips the texels geometry covers. Off only under a test that
+    /// proves the skip changes no pixel.
+    cloud_skip: bool,
     /// The reflection probes' captures: resolved at the top of [`Renderer::prepare_frame`], bound by
     /// nothing yet.
     pub(crate) probes: Probes,
@@ -1030,6 +1033,7 @@ impl Renderer {
             atmosphere_sky: false,
             cloud_march: std::cell::OnceCell::new(),
             volume_march: None,
+            cloud_skip: true,
             probes: Probes::new(),
             capture_code_key: Cell::new(None),
             voxel_bake,
@@ -1087,16 +1091,30 @@ impl Renderer {
     }
 
     /// The march that draws `scene`'s cloud layer, if its sky is drawn: the volume switch over the
-    /// layer's own mode.
+    /// layer's own mode. A machine whose quality turns the slab off draws every layer flat, and a
+    /// camera at or above the slab's altitude sees none of it, so it is not marched.
     fn sky_march(&self, scene: &RenderScene) -> Option<CloudMarchKind> {
         let clouds = scene.clouds?;
         if self.volume_march.is_some() {
             Some(CloudMarchKind::Volume)
-        } else if clouds.mode == crate::clouds::CloudMode::Slab {
+        } else if clouds.mode == crate::clouds::CloudMode::Slab
+            && self.quality.cloud_slab
+            && scene.camera.position.y < clouds.altitude
+        {
             Some(CloudMarchKind::Slab)
         } else {
             None
         }
+    }
+
+    /// The march parameters the layer draws with: the volume switch's own, else the slab's, whose step
+    /// counts follow the quality tier.
+    fn slab_march(&self) -> SlabMarch {
+        self.volume_march.unwrap_or_else(|| SlabMarch {
+            steps: self.quality_params.cloud_steps,
+            light_steps: self.quality_params.cloud_light_steps,
+            ..SlabMarch::default_for(CloudMarchKind::Slab)
+        })
     }
 
     /// Builds what a sky drawn with `march` binds, once: the atmosphere's tables when the sky or the
@@ -1114,8 +1132,7 @@ impl Renderer {
                     &self.gpu,
                     self.layouts.get(LayoutId::CloudSlab),
                     atmosphere.ambient(),
-                    self.volume_march
-                        .unwrap_or_else(|| SlabMarch::default_for(CloudMarchKind::Slab)),
+                    self.slab_march(),
                     self.atmosphere_sky,
                 )
             });
@@ -1560,6 +1577,9 @@ impl Renderer {
     pub fn set_quality(&mut self, quality: Quality, params: QualityParams) {
         self.quality = quality;
         self.quality_params = params;
+        if let Some(slab) = self.cloud_march.get() {
+            slab.set_march(&self.gpu, self.slab_march());
+        }
     }
 
     /// Sets the anti-aliasing every following frame applies after `composite`
@@ -1687,6 +1707,8 @@ impl Renderer {
         let chain = PostChain::for_scene(scene).masked(&self.quality, &self.quality_params);
         PostChain {
             aa: self.anti_aliasing,
+            // The dev volume draws every layer itself, at the full extent, at every preset.
+            cloud_march: chain.cloud_march.filter(|_| self.volume_march.is_none()),
             // A chain keeps the pass with the frustum test off, so levels select identically on and
             // off; a device that cannot place a level run draws level 0 only.
             cull: chain
@@ -5347,6 +5369,7 @@ impl PassRecorder for FrameRecorder<'_> {
                     bytemuck::bytes_of(&composite),
                 );
             }
+            pass::CLOUD_MARCH => self.record_cloud_march(pass),
             pass::PAINT_DOWN => self.record_paint_down(pass),
             pass::PAINT_TENSOR => self.record_paint_tensor(pass),
             pass::PAINT_FILTER => self.record_paint_filter(pass),
@@ -7228,6 +7251,10 @@ impl FrameRecorder<'_> {
             );
         }
 
+        let cloud_layer = (self.sky_bg.is_some()
+            && matches!(self.sky_march, Some(CloudMarchKind::Slab)))
+        .then(|| self.cloud_layer_group(pass));
+
         // A `blend_depth: nearest` group breaks this pass, so `record_blended` may hand back a reopened one.
         let main = blended::MainPass {
             label: "transparents",
@@ -7248,11 +7275,14 @@ impl FrameRecorder<'_> {
             ) {
                 (Some(kind), Some(atmosphere), Some(march)) => {
                     rp.set_pipeline(self.r.pipeline(match kind {
-                        CloudMarchKind::Slab => ShaderId::SkySlab,
+                        CloudMarchKind::Slab => ShaderId::SkyCloudLayer,
                         CloudMarchKind::Volume => ShaderId::SkyVolume,
                     }));
                     rp.set_bind_group(ATMOSPHERE_T_LUT_GROUP, atmosphere.bind_group(), &[]);
                     rp.set_bind_group(SLAB_GROUP, march.bind_group(), &[]);
+                    if let Some(layer) = &cloud_layer {
+                        rp.set_bind_group(shader_gen::CLOUD_LAYER_GROUP, layer, &[]);
+                    }
                 }
                 (None, Some(atmosphere), _) if self.r.atmosphere_sky => {
                     rp.set_pipeline(self.r.pipeline(ShaderId::SkyAtmosphere));
@@ -7933,6 +7963,82 @@ impl FrameRecorder<'_> {
     /// This frame's [`later_pass_owns_film`].
     fn later_pass_owns_film(&self) -> bool {
         later_pass_owns_film(self.has_paint, self.has_smaa, self.resample_owns_output)
+    }
+
+    /// The slab march at its own extent: the light the layer scatters and the transmittance,
+    /// `(0, 0, 0, 1)` where nothing is marched. The sky draw composites it.
+    fn record_cloud_march(&self, pass: &mut RecordedPass<'_>) {
+        let clear = wgpu::Color {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: 1.0,
+        };
+        let (Some(sky_bg), Some(atmosphere), Some(march)) = (
+            &self.sky_bg,
+            self.r.atmosphere.get(),
+            self.r.cloud_march.get(),
+        ) else {
+            drop(pass.begin_clear(clear));
+            return;
+        };
+        let target = pass.colors()[0].extent;
+        let tier = shader_gen::CloudTier {
+            extent: [
+                target.width as f32,
+                target.height as f32,
+                f32::from(u8::from(self.r.cloud_skip)),
+                0.0,
+            ],
+        };
+        let tier_buf = init_buffer(
+            pass.device,
+            wgpu::BufferUsages::UNIFORM,
+            bytemuck::bytes_of(&tier),
+        );
+        let depth_bg = pass.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("cloud march depth"),
+            layout: self.r.layouts.get(LayoutId::CloudDepth),
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: shader_gen::CLOUD_DEPTH_BINDING,
+                    resource: wgpu::BindingResource::TextureView(pass.inputs[0]),
+                },
+                wgpu::BindGroupEntry {
+                    binding: shader_gen::CLOUD_TIER_BINDING,
+                    resource: tier_buf.as_entire_binding(),
+                },
+            ],
+        });
+        let format = pass.colors()[0].format;
+        let mut rp = pass.begin_clear(clear);
+        rp.set_pipeline(self.r.pipelines[ShaderId::SkyCloudMarch as usize].for_target(format));
+        rp.set_bind_group(SKY_GROUP, sky_bg, &[]);
+        rp.set_bind_group(ATMOSPHERE_T_LUT_GROUP, atmosphere.bind_group(), &[]);
+        rp.set_bind_group(SLAB_GROUP, march.bind_group(), &[]);
+        rp.set_bind_group(shader_gen::CLOUD_DEPTH_GROUP, &depth_bg, &[]);
+        rp.draw(0..3, 0..1);
+    }
+
+    /// The group the sky draw reads the cloud march through: the march (the graph schedules it
+    /// before the rain map) and its sampler.
+    fn cloud_layer_group(&self, pass: &RecordedPass<'_>) -> wgpu::BindGroup {
+        let rain = usize::from(self.rain_draw.is_some());
+        let view = pass.inputs[pass.inputs.len() - 1 - rain];
+        pass.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("cloud layer"),
+            layout: self.r.layouts.get(LayoutId::CloudLayer),
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: shader_gen::CLOUD_LAYER_BINDING,
+                    resource: wgpu::BindingResource::TextureView(view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: shader_gen::CLOUD_LAYER_SAMP_BINDING,
+                    resource: wgpu::BindingResource::Sampler(&self.r.linear_sampler),
+                },
+            ],
+        })
     }
 
     fn record_paint_tensor(&self, pass: &mut RecordedPass<'_>) {
@@ -9214,8 +9320,9 @@ pub(crate) enum ShaderId {
     Prepass,
     Sky,
     SkyAtmosphere,
-    SkySlab,
     SkyVolume,
+    SkyCloudMarch,
+    SkyCloudLayer,
     GroundMarker,
     Sprite,
     Particle,
@@ -9295,7 +9402,7 @@ struct ShaderDesc {
 }
 
 /// The number of renderer shaders — the length of [`SHADERS`] and of `Renderer::pipelines`.
-const SHADER_COUNT: usize = 62;
+const SHADER_COUNT: usize = 63;
 
 /// The per-shader registry, indexed by [`ShaderId`].
 ///
@@ -9406,23 +9513,6 @@ const SHADERS: [ShaderDesc; SHADER_COUNT] = [
         layouts: &[Some(LayoutId::Sky), Some(LayoutId::AtmosphereLuts)],
     },
     ShaderDesc {
-        id: ShaderId::SkySlab,
-        file_name: "sky_slab.wgsl",
-        body: include_str!("shaders/sky_slab.wgsl"),
-        snippets: &[
-            Snippet::ViewRay,
-            Snippet::SkyGradient,
-            Snippet::Clouds,
-            Snippet::Atmosphere,
-            Snippet::CloudMarch,
-        ],
-        layouts: &[
-            Some(LayoutId::Sky),
-            Some(LayoutId::AtmosphereLuts),
-            Some(LayoutId::CloudSlab),
-        ],
-    },
-    ShaderDesc {
         id: ShaderId::SkyVolume,
         file_name: "sky_volume.wgsl",
         body: include_str!("shaders/sky_volume.wgsl"),
@@ -9437,6 +9527,44 @@ const SHADERS: [ShaderDesc; SHADER_COUNT] = [
             Some(LayoutId::Sky),
             Some(LayoutId::AtmosphereLuts),
             Some(LayoutId::CloudSlab),
+        ],
+    },
+    ShaderDesc {
+        id: ShaderId::SkyCloudMarch,
+        file_name: "sky_cloud_march.wgsl",
+        body: include_str!("shaders/sky_cloud_march.wgsl"),
+        snippets: &[
+            Snippet::ViewRay,
+            Snippet::SkyGradient,
+            Snippet::Clouds,
+            Snippet::Atmosphere,
+            Snippet::CloudMarch,
+            Snippet::SlabSky,
+        ],
+        layouts: &[
+            Some(LayoutId::Sky),
+            Some(LayoutId::AtmosphereLuts),
+            Some(LayoutId::CloudSlab),
+            Some(LayoutId::CloudDepth),
+        ],
+    },
+    ShaderDesc {
+        id: ShaderId::SkyCloudLayer,
+        file_name: "sky_cloud_layer.wgsl",
+        body: include_str!("shaders/sky_cloud_layer.wgsl"),
+        snippets: &[
+            Snippet::ViewRay,
+            Snippet::SkyGradient,
+            Snippet::Clouds,
+            Snippet::Atmosphere,
+            Snippet::CloudMarch,
+            Snippet::SlabSky,
+        ],
+        layouts: &[
+            Some(LayoutId::Sky),
+            Some(LayoutId::AtmosphereLuts),
+            Some(LayoutId::CloudSlab),
+            Some(LayoutId::CloudLayer),
         ],
     },
     ShaderDesc {
@@ -10218,15 +10346,19 @@ pub(crate) enum Snippet {
     /// The blended mesh's `@group(3)` reflection bindings and `ProbeList` (mesh, terrain).
     BlendEnv,
     /// The physical atmosphere's constants, table mappings and sky march, binding-free
-    /// (sky_atmosphere, sky_slab, sky_volume, the `atmosphere_lut.wgsl` compute).
+    /// (sky_atmosphere, sky_volume, the `atmosphere_lut.wgsl` compute).
     Atmosphere,
-    /// The cloud march's density, lighting and jitter helpers, binding-free (sky_slab, sky_volume).
+    /// The cloud march's density, lighting and jitter helpers, binding-free (sky_volume,
+    /// sky_cloud_march).
     CloudMarch,
+    /// The slab sky's `@group(0..2)` bindings, march and the pieces around it (sky_cloud_march,
+    /// sky_cloud_layer).
+    SlabSky,
 }
 
 impl Snippet {
     /// Every snippet.
-    pub(crate) const ALL: [Snippet; 43] = [
+    pub(crate) const ALL: [Snippet; 44] = [
         Snippet::Camera,
         Snippet::ClusterGrid,
         Snippet::Probes,
@@ -10270,6 +10402,7 @@ impl Snippet {
         Snippet::TerrainFar,
         Snippet::Atmosphere,
         Snippet::CloudMarch,
+        Snippet::SlabSky,
     ];
 
     /// The snippet's file name under `shaders/snippets/`; its reload key is `snippets/<file name>`.
@@ -10318,6 +10451,7 @@ impl Snippet {
             Snippet::BlendEnv => "blend_env.wgsl",
             Snippet::Atmosphere => "atmosphere.wgsl",
             Snippet::CloudMarch => "cloud_march.wgsl",
+            Snippet::SlabSky => "slab_sky.wgsl",
         }
     }
 
@@ -10369,6 +10503,7 @@ impl Snippet {
             Snippet::BlendEnv => include_str!("shaders/snippets/blend_env.wgsl"),
             Snippet::Atmosphere => include_str!("shaders/snippets/atmosphere.wgsl"),
             Snippet::CloudMarch => include_str!("shaders/snippets/cloud_march.wgsl"),
+            Snippet::SlabSky => include_str!("shaders/snippets/slab_sky.wgsl"),
         }
     }
 }
@@ -10484,10 +10619,14 @@ enum LayoutId {
     AtmosphereLuts,
     /// The slab march's group 2: its parameters, noise textures, ambient table and sampler.
     CloudSlab,
+    /// The cloud march's group 3: the opaque depth and the pass's extent.
+    CloudDepth,
+    /// The cloud march's composite, group 3: the march and its sampler.
+    CloudLayer,
 }
 
 /// The number of bind group layouts — the length of [`LAYOUTS`] and of [`Layouts`].
-const LAYOUT_COUNT: usize = 62;
+const LAYOUT_COUNT: usize = 64;
 
 /// One row of the layout registry: a [`LayoutId`] and the generated constructor that builds it.
 struct LayoutDesc {
@@ -10749,6 +10888,14 @@ const LAYOUTS: [LayoutDesc; LAYOUT_COUNT] = [
         id: LayoutId::CloudSlab,
         create: shader_gen::create_slab_slab_coverage_slab_detail_slab_ambient_slab_samp_bgl,
     },
+    LayoutDesc {
+        id: LayoutId::CloudDepth,
+        create: shader_gen::create_cloud_depth_cloud_tier_bgl,
+    },
+    LayoutDesc {
+        id: LayoutId::CloudLayer,
+        create: shader_gen::create_cloud_layer_cloud_layer_samp_bgl,
+    },
 ];
 
 /// Every bind group layout, built once and indexed by [`LayoutId`].
@@ -10918,7 +11065,7 @@ fn build_pipeline(
         ShaderId::TerrainReceiver => {
             return terrain_draw::build_terrain_receiver_pipeline(device, label, src, &layout);
         }
-        ShaderId::Sky | ShaderId::SkyAtmosphere | ShaderId::SkySlab | ShaderId::SkyVolume => {
+        ShaderId::Sky | ShaderId::SkyAtmosphere | ShaderId::SkyVolume | ShaderId::SkyCloudLayer => {
             build_sky_pipeline(device, label, src, &layout)
         }
         ShaderId::GroundMarker => build_ground_marker_pipeline(device, label, src, &layout),
@@ -10941,6 +11088,7 @@ fn build_pipeline(
         | ShaderId::DofCoc
         | ShaderId::Dof
         | ShaderId::BoxBlur
+        | ShaderId::SkyCloudMarch
         | ShaderId::Threshold
         | ShaderId::BloomDown
         | ShaderId::BloomUp

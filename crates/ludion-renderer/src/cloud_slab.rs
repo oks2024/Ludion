@@ -55,6 +55,10 @@ impl SlabMarch {
 /// The sky pipeline's group 2 over the baked noise textures, which the bind group keeps alive.
 pub(crate) struct CloudSlab {
     bind_group: wgpu::BindGroup,
+    /// The parameters in group 2: rewritten when the quality tier changes the step counts, so the
+    /// textures are never baked twice.
+    params: wgpu::Buffer,
+    atmosphere_sky: bool,
 }
 
 impl CloudSlab {
@@ -77,7 +81,7 @@ impl CloudSlab {
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
-        let bind_group = group(
+        let (bind_group, params) = group(
             gpu,
             layout,
             [&coverage, &detail, ambient],
@@ -85,12 +89,34 @@ impl CloudSlab {
             march,
             atmosphere_sky,
         );
-        CloudSlab { bind_group }
+        CloudSlab {
+            bind_group,
+            params,
+            atmosphere_sky,
+        }
+    }
+
+    /// Writes new step counts into the parameters.
+    pub(crate) fn set_march(&self, gpu: &Gpu, march: SlabMarch) {
+        gpu.queue().write_buffer(
+            &self.params,
+            0,
+            bytemuck::cast_slice(&flags(march, self.atmosphere_sky)),
+        );
     }
 
     pub(crate) fn bind_group(&self) -> &wgpu::BindGroup {
         &self.bind_group
     }
+}
+
+fn flags(march: SlabMarch, atmosphere_sky: bool) -> [f32; 4] {
+    [
+        f32::from(u8::from(atmosphere_sky)),
+        f32::from(u8::from(march.jitter) + 2 * u8::from(march.skip)),
+        march.steps.max(1) as f32,
+        march.light_steps.max(1) as f32,
+    ]
 }
 
 fn group(
@@ -100,14 +126,9 @@ fn group(
     sampler: &wgpu::Sampler,
     march: SlabMarch,
     atmosphere_sky: bool,
-) -> wgpu::BindGroup {
+) -> (wgpu::BindGroup, wgpu::Buffer) {
     let device = gpu.device();
-    let flags = [
-        f32::from(u8::from(atmosphere_sky)),
-        f32::from(u8::from(march.jitter) + 2 * u8::from(march.skip)),
-        march.steps.max(1) as f32,
-        march.light_steps.max(1) as f32,
-    ];
+    let flags = flags(march, atmosphere_sky);
     let params = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("cloud slab params"),
         size: std::mem::size_of_val(&flags) as u64,
@@ -120,7 +141,7 @@ fn group(
         binding,
         resource: wgpu::BindingResource::TextureView(view),
     };
-    device.create_bind_group(&wgpu::BindGroupDescriptor {
+    let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("cloud slab"),
         layout,
         entries: &[
@@ -136,7 +157,8 @@ fn group(
                 resource: wgpu::BindingResource::Sampler(sampler),
             },
         ],
-    })
+    });
+    (bind_group, params)
 }
 
 /// The coverage field (every mip computed at its own footprint) and the detail noise.

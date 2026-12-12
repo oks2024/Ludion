@@ -35,12 +35,12 @@ visibly *leaves the graph* without rendering.
 A setting's value is either a preset name or **the path to a TOML override file**. There is no third
 form — anything that is not a preset name is read as a path.
 
-| preset | `ssao` | `shafts` | `dof` | `gi_dynamic` | `shadows` |
-| --- | --- | --- | --- | --- | --- |
-| `low` | off | off | off | off | off |
-| `medium` | on | on | on | on | on |
-| `high` | on | on | on | on | on |
-| `full` (default) | on | on | on | on | on |
+| preset | `ssao` | `shafts` | `dof` | `gi_dynamic` | `shadows` | `ssr` | `cloud_slab` |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `low` | off | off | off | off | off | off | off |
+| `medium` | on | on | on | on | on | on | on |
+| `high` | on | on | on | on | on | on | on |
+| `full` (default) | on | on | on | on | on | on | on |
 
 Names are case-insensitive. Only `low` changes *which* effects are drawn; `medium` and `high` keep
 every effect and make each work less hard:
@@ -83,6 +83,27 @@ chain is untouched. The profile's `quality` descriptor carries it.
 at before being blended back; only `low` lowers it, since a half-extent stroke is softer and blockier.
 No preset turns the filter off.
 
+**The cloud axes** tune `Clouds.mode: slab` (`ludion docs clouds`). `cloud_slab` off draws every slab layer as the flat
+layer, byte for byte as if the scene authored `mode: flat`, and a machine that never draws a slab bakes none of its
+textures. Otherwise the slab is marched in its own pass, `cloud_march`, at `cloud_scale` of the render extent (any
+value up to `1.0`), and the sky draw composites it back at full resolution through a four-tap tent: silhouettes of
+geometry stay sharp, SMAA and the transparents are untouched, and the image depends on the frame alone (no temporal
+state). `cloud_steps` and `cloud_light_steps` are the view and the sun-ward step counts. However few view steps run,
+the coverage is read at the footprint 128 steps would give, so the small distant clouds a long low ray crosses are
+not blurred away. A game that changes the quality in play keeps the baked textures; only the step counts change.
+
+| preset | `cloud_slab` | `cloud_scale` | `cloud_steps` | `cloud_light_steps` |
+| --- | --- | --- | --- | --- |
+| `low` | off (the flat layer) | 0.5 | 40 | 6 |
+| `medium` | on | 0.5 | 40 | 6 |
+| `high` | on | 0.5 | 64 | 6 |
+| `full` (default) | on | 0.5 | 64 | 6 |
+
+`full` and `high` draw the slab the same: no setting with more steps or more pixels came visibly closer to a
+supersampled reference (SSIM gains of at most 0.0012, for 1.3 to 2.5 times the time). `medium`'s 40 steps leave faint vertical streaks on a low cloud bank and a
+little grain on small clouds' edges; its picture is otherwise the same and costs about 70 % of `high`'s.
+`low` turns the slab off, so check a slab scene there too: it shows the flat layer.
+
 **The two GI axes still cost at `low`.** `gi_dynamic: false` removes the per-frame injection, not the
 bake, so a scene with a `GiVolume` bakes sky visibility and bounce at every preset, and both axes land
 in its pixels there.
@@ -114,6 +135,10 @@ optional; an absent one keeps the base's, and an absent `preset` means `full`.
 | `params.rain_density` | float, `0.0..=1.0` | fraction of a `Rain`'s streaks drawn (`1.0` is all of them; wetness and occlusion are untouched) |
 | `params.ssr_scale` | float, `0.25..=0.5` | fraction of the output extent the reflection trace runs at (`0.5` at every preset) |
 | `params.paint_scale` | float, `0.5..=1.0` | fraction of the render extent the painterly filter runs at (`0.5` at `low`, `1.0` otherwise) |
+| `effects.cloud_slab` | bool | draw `Clouds.mode: slab` as a slab (off ⇒ the flat layer) |
+| `params.cloud_scale` | float, `0.25..=1.0` | fraction of the render extent the slab march runs at (a `cloud_march` pass at this size) |
+| `params.cloud_steps` | int, `1..=64` | view steps of the slab march |
+| `params.cloud_light_steps` | int, `1..=6` | steps toward the sun per lit sample |
 
 A complete file — `low`, but with contact shadows at half `medium`'s samples:
 
@@ -144,8 +169,8 @@ ssao_samples = 4
   list *and* the unreadable file), never a silent fall back to `full`. Unknown preset, unreadable
   path, malformed TOML, wrong-typed value and unknown key are all this code.
 - **Unknown keys and sections in an override file are refused**, so a file written for a newer build
-  fails loudly rather than describe a quality that is not rendered. `[params]` accepts exactly the
-  nine keys above.
+  fails loudly rather than describe a quality that is not rendered. `[params]` accepts only the
+  keys above.
 - **`full` is the ceiling.** Every `[params]` count is at most its `full` value and at least `1`;
   otherwise `L0016` naming the range. A quality only ever spends less than the scene authors.
   `render_scale` is bounded the same way (`1.0` is native; above it is the host's `--scale`).
