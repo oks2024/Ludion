@@ -95,6 +95,7 @@ Human tooling (editor, viewer, designer workflows) is a supported, welcome use c
 - **Vertical slice before general systems.** Classic failure mode: six months on a beautiful render graph with no game on top.
 - First milestone: *agent-built Breakout/Sokoban with dynamic lighting, end-to-end, verified by golden tests — plus a human attaching the live viewer to the running game over the wire protocol.* Touches windowing, input, ECS, frame graph, post stack, text rendering, test harness, protocol, and frame streaming — brutally finite, and the command core gets a second client from day one.
 - Every renderer feature must justify itself by appearing in the current slice.
+- **A game asks, every game gets.** One real game's need justifies a feature, but the feature is built for any game with a similar need: no game or genre assumption in its API, mechanism in the engine, policy in the game. Generic means reusable, never speculative: no option without a plausible user.
 - Defer: editing tools (gizmos, in-viewer manipulation — viewer itself is *not* deferred), glTF/asset import pipeline, audio (beyond minimal), networking, embedded scripting language (deferred indefinitely, see Pillar 6), exotic rendering features (mesh shaders, RT).
 
 ## Anti-Goals
