@@ -17,7 +17,7 @@ use ludion_renderer::{UiClip, UiClipBox};
 use ludion_scene::Scene;
 
 use super::hud::{HudFrame, pre_group, world_anchor_delta};
-use super::layout::UiLayoutResult;
+use super::layout::{ScrollRange, UiLayoutResult};
 use super::layout_draw::LayoutMemo;
 use super::{canvas_anchor_px, group_delta, pixel_scale, resolve_ui_rect, ui_layout};
 use crate::hierarchy::WorldAffines;
@@ -71,6 +71,9 @@ pub(crate) struct UiGroups {
     chain: Vec<EntityId>,
     /// Built on the first group carrying a `UiLayout`; `None` keeps every child on the group box.
     layouts: Option<LayoutMemo>,
+    /// The scroll range of every laid-out group, from the same `ui_layout` result that places the
+    /// slots.
+    ranges: BTreeMap<EntityId, ScrollRange>,
 }
 
 impl UiGroups {
@@ -148,6 +151,9 @@ impl UiGroups {
                 .as_ref()
                 .map(|(layout, _)| (*layout, sizes.as_slice()));
             let (xf, result) = compose(frame, poses, at, group, parent, place, laid, degraded);
+            if let (Some(result), Some((layout, _))) = (&result, &children) {
+                self.ranges.insert(at, ScrollRange::of(layout, result));
+            }
             if let (Some(result), Some((_, children)), Some(memo)) =
                 (result, &children, self.layouts.as_mut())
             {
@@ -173,6 +179,11 @@ impl UiGroups {
             parent = Some(xf);
         }
         parent
+    }
+
+    /// The scroll range of laid-out group `id`; valid after `resolve(id)`.
+    pub(crate) fn scroll_range(&self, id: EntityId) -> Option<ScrollRange> {
+        self.ranges.get(&id).copied()
     }
 
     /// The box `child` resolves against inside `group`: its slot when `group` lays it out, else the

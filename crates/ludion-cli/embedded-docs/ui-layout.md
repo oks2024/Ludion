@@ -20,6 +20,7 @@ Put a `UiLayout` beside a `UiGroup`, give each child `group: <that entity>` as u
 | `padding` | `0` | uniform inset of the group box before the first slot; finite and `>= 0` (`L1623`) |
 | `fit` | `none` | `width`, `height` or `both`: on that axis the group's size becomes content + 2 × padding, replacing `UiGroup.size` |
 | `scroll` | `0` | canvas units the slots move back along the scroll axis; finite (`L1623`) |
+| `wheel_step` | `40` | canvas units per mouse-wheel notch on a clipped, overflowing group; `0` opts out; finite and `>= 0` (`L1623`). See `ludion docs ui-scroll` |
 
 A card grid with an order menu, both pinned to corners at any aspect:
 
@@ -70,4 +71,5 @@ The grid is 904 × 768 (6 × 140 + 5 × 8 + 24 wide); at 1920×1080 card 23 draw
 - `ludion docs screen-ui` — anchors, the canvas, `order`.
 - `ludion docs ui-focus` — a controller cursor across laid-out panels, with scroll following focus.
 - `ludion docs ui-pointer` — the mouse over laid-out panels: topmost hit, clicks, a consumed flag.
+- `ludion docs ui-scroll` — the mouse wheel scrolling them.
 - `crates/ludion/examples/ui_layout.rs` — the card grid and order menu, printed at 16:9 and 21:9.

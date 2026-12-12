@@ -7,19 +7,18 @@ use std::collections::BTreeSet;
 
 use ludion_components::ui::{
     UiFocus, UiFocusDir, UiFocusGroup, UiFocusNav, UiFocusState, UiFocusable, UiGroup, UiLayout,
-    UiLayoutDirection, UiNav,
+    UiNav,
 };
 use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
 use ludion_core::ids::EntityId;
-use ludion_core::math::glam::Mat4;
 use ludion_core::time::TickRate;
 use ludion_ecs::{Phase, World, is_presentation};
 use ludion_scene::Scene;
 
 use super::group::{MAX_GROUP_DEPTH, reference};
-use super::hud::HudFrame;
-use super::layout_draw::LayoutMemo;
+use super::layout::ScrollRange;
+use super::layout_draw::{LayoutMemo, layout_frame};
 use super::ui_layout;
 use crate::components::UiList;
 use crate::diagnostics::{is_latched, report};
@@ -321,19 +320,7 @@ pub(crate) fn collect_panels(world: &World, rate: TickRate, presentation: bool) 
     let locale = fonts
         .filter(|library| library.has_locale_overrides())
         .map(|_| crate::localization::active_locale(world));
-    let frame = HudFrame {
-        world,
-        view: Mat4::IDENTITY,
-        projection: Mat4::IDENTITY,
-        viewport: (1920, 1080),
-        real_frame: 0,
-        game_frame: 0,
-        rate,
-        anchor_views: Default::default(),
-        anchor_record: None,
-        fonts,
-        locale: locale.as_deref(),
-    };
+    let frame = layout_frame(world, rate, fonts, locale.as_deref());
     let mut memo = LayoutMemo::new(world);
     let mut panels = Vec::new();
     for (_, id) in ids {
@@ -350,7 +337,8 @@ pub(crate) fn collect_panels(world: &World, rate: TickRate, presentation: bool) 
         let children = memo.child_sizes(&frame, id);
         let sizes: Vec<[f32; 2]> = children.iter().map(|&(_, size)| size).collect();
         let result = ui_layout(layout, group.size, &sizes);
-        let axis = usize::from(layout.direction != UiLayoutDirection::Row);
+        let range = ScrollRange::of(layout, &result);
+        let axis = range.axis;
         let mut items = Vec::new();
         let mut rects = Vec::new();
         for (&(child, _), &slot) in children.iter().zip(&result.slots) {
@@ -358,7 +346,7 @@ pub(crate) fn collect_panels(world: &World, rate: TickRate, presentation: bool) 
                 && world.get::<UiFocusable>(child).ok().flatten().is_some()
             {
                 let mut rect = slot;
-                rect[axis] += result.scroll;
+                rect[axis] += range.scroll;
                 items.push(child);
                 rects.push(rect);
             }
@@ -378,9 +366,9 @@ pub(crate) fn collect_panels(world: &World, rate: TickRate, presentation: bool) 
             rects,
             axis,
             padding,
-            view: (result.size[axis] - 2.0 * padding).max(0.0),
-            scroll: result.scroll,
-            max_scroll: result.max_scroll,
+            view: range.view,
+            scroll: range.scroll,
+            max_scroll: range.max,
             scroll_field: layout.scroll,
         });
     }

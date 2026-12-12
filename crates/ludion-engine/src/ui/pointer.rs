@@ -17,6 +17,7 @@ use ludion_ecs::{Phase, World, is_presentation};
 use super::focus::{Panel, UiActivation, collect_panels, focus_item};
 use super::group::MAX_GROUP_DEPTH;
 use super::hit::HitScene;
+use super::scroll::{WheelTarget, route_wheel, wheel_targets, write_scroll};
 use crate::components::{Anchor, UiList, UiRadial, UiRect, UiShape, UiText};
 use crate::diagnostics::{is_latched, report};
 
@@ -28,6 +29,9 @@ const CANVAS_HEIGHT: f32 = 1080.0;
 pub struct UiPointerResult {
     /// UI took the pointer this tick: the game's world pick skips it.
     pub consumed: bool,
+    /// A scroller took this tick's wheel, even at its end: a camera zoom skips it. Separate from
+    /// `consumed`.
+    pub wheel_consumed: bool,
     /// The topmost element of the cursor's kind under the pointer.
     pub hovered: Option<EntityId>,
     /// The focus item `hovered` belongs to.
@@ -92,6 +96,17 @@ pub struct UiDrop {
 /// carries `UiFocusable` or `UiFocusGroup`, is not shown. A source that dies or loses `UiDraggable`
 /// mid-press cancels: no drop, no activation.
 ///
+/// The wheel (`UiPointer::wheel`, notches; positive moves content right and down) scrolls the
+/// `UiLayout` groups under the pointer: a scroller is a group that clips, has `wheel_step > 0` and
+/// overflows. Each axis goes to the innermost scroller that can still move that way, else the next
+/// one out; a vertical wheel with no column scroller moves a row. The pointer finds its scroller
+/// through the pick, or through a clipped box holding it when the pick lands in a gap or on a
+/// backdrop behind the scroller; a panel drawn over the scroller blocks the wheel. Positions are
+/// picked against the layout as last drawn: the scroll is written after the pick, so hover and
+/// focus follow it on the next tick, and the step never writes scroll for focus. A scroller at its
+/// end still takes the wheel ([`UiPointerResult::wheel_consumed`]). Call it once per tick per
+/// cursor, or the wheel scrolls twice.
+///
 /// The step writes [`UiPointerState`] on the cursor, only when it changes. A dead cursor returns the
 /// default and writes nothing; a presentation cursor stepped from a sim system reports `L1627` once
 /// and does the same. A sim cursor places world-anchored elements with a sim `Camera` only; without
@@ -122,22 +137,37 @@ pub fn ui_pointer_step(
     let mut from = prev.drag_from.filter(|_| dragged.is_some());
     let mut was_dragging = prev.dragging;
 
-    let (hovered, line, skipped) =
+    let wheel_live = pointer.wheel.iter().any(|&c| c.is_finite() && c != 0.0);
+    let (top, line, skipped, mut wheel_targets) =
         match HitScene::new(world, pointer.viewport, now, Some(presentation)) {
             Some(mut scene) => {
-                let hovered = match prev.drag_ghost {
+                let top = match prev.drag_ghost {
                     Some(ghost) => {
-                        scene.pick_where(Some(presentation), pointer.position, |element| {
+                        scene.top_where(Some(presentation), pointer.position, |element| {
                             group_chain(world, element).all(|at| at != ghost)
                         })
                     }
-                    None => scene.pick(Some(presentation), pointer.position),
+                    None => scene.top_where(Some(presentation), pointer.position, |_| true),
                 };
-                let line = hovered.and_then(|h| scene.list_line(h, pointer.position));
-                (hovered, line, scene.skips_anchored())
+                let line = top.and_then(|(_, h)| scene.list_line(h, pointer.position));
+                let targets = if wheel_live {
+                    wheel_targets(
+                        &mut scene,
+                        world,
+                        presentation,
+                        pointer.position,
+                        top,
+                        prev.drag_ghost,
+                    )
+                } else {
+                    Vec::new()
+                };
+                (top, line, scene.skips_anchored(), targets)
             }
-            None => (None, None, false),
+            None => (None, None, false, Vec::new()),
         };
+    let hovered = top.map(|(_, id)| id);
+    let wheel_before: Vec<WheelTarget> = wheel_targets.clone();
     if skipped && world.entities().any(|id| world.has::<UiWorldAnchor>(id)) {
         report_camera(world);
     }
@@ -236,6 +266,11 @@ pub fn ui_pointer_step(
         place_ghost(world, ghost, pointer);
     }
 
+    let wheel_consumed = route_wheel(&mut wheel_targets, pointer.wheel);
+    for (moved, was) in wheel_targets.iter().zip(&wheel_before) {
+        write_scroll(world, moved.id, was.range, moved.range.scroll);
+    }
+
     let state = UiPointerState {
         hovered,
         item,
@@ -247,6 +282,7 @@ pub fn ui_pointer_step(
         dragging: dragging && pointer.held,
         drop_hover,
         drag_ghost,
+        wheel_consumed,
     };
     if before != Some(state) && !(before.is_none() && state == UiPointerState::default()) {
         match world.get_mut::<UiPointerState>(cursor) {
@@ -258,6 +294,7 @@ pub fn ui_pointer_step(
     }
     UiPointerResult {
         consumed,
+        wheel_consumed,
         hovered,
         item,
         activation,

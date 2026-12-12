@@ -70,7 +70,7 @@ model and pivot rule; the canvas coordinate model, `UiRect` and `UiText` themsel
 
 ## Rules
 
-- **`max_visible` windows a long list — default `0` is unlimited.** Set above `0`, and once the list
+- **`max_visible` windows a long list — default `0` is unlimited.** It has no scroll offset, so a mouse wheel does not move it; build a long mouse list from laid-out rows (`ludion docs ui-scroll`). Set above `0`, and once the list
   holds more items than that, only `max_visible` are drawn, in a window recomputed every frame from
   `selected`: the cursor is kept centred (`start = selected − max_visible/2`) and clamped at both
   ends, so there is no scroll state to desync — it's pure arithmetic, `ui_list_window(&list) ->

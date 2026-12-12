@@ -250,6 +250,7 @@ mod ui_pointer;
 mod ui_radial;
 mod ui_shape;
 mod ui_slice;
+mod ui_wheel;
 mod view_blend;
 mod viewmodel;
 mod voxelizer;

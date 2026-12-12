@@ -45,13 +45,14 @@ For a read-only question, `math::ui_pick(world, viewport, cursor, now)` returns 
 | `line` | none | the hovered `UiList` line |
 | `press` | none | the topmost element when the button went down, while it is held |
 | `consumed` | `false` | UI took the pointer this tick: the world pick skips it |
+| `wheel_consumed` | `false` | a scroller took the wheel this tick, at an end too: a camera zoom skips it |
 | `drag_source` | none | the `UiDraggable` item pressed, while the button is held |
 | `drag_from` | none | the render pixel it was pressed at, while held; none with a `drag_source` is a cancelled press |
 | `dragging` | `false` | the press has moved past the threshold |
 | `drop_hover` | none | the accepting `UiDropTarget` under the pointer while dragging |
 | `drag_ghost` | none | the ghost being shown |
 
-`UiPointer` is one tick's mouse: `position` (render-target pixels), `viewport` (the extent it is measured in), and the left button's `pressed`/`held`/`released`. `UiPointer::from_input(input, extent)` fills it; a struct literal works too.
+`UiPointer` is one tick's mouse: `position` (render-target pixels), `viewport` (the extent it is measured in), the left button's `pressed`/`held`/`released` and the `wheel` (notches). `UiPointer::from_input(input, extent)` fills it; a struct literal works too.
 
 ## Rules
 
@@ -111,11 +112,12 @@ Without `UiFocusable` the component is ignored (`L1629`).
 - A visible alpha-0 full-screen overlay (a fade, a damage flash) swallows every world click; hide it with `visible: false`.
 - **Order the systems.** A world pick registered before the UI system reads last tick's `consumed`, and a click on a card selects the ground on its first tick.
 - **Mouse and pad together:** call `ui_focus_step` and `ui_pointer_step` on the same cursor each tick; the pad moves focus, and the mouse moves it again only when the pointer reaches another item or presses.
-- Limits: the left button only; no wheel routing (write `UiLayout.scroll` from the wheel yourself); no touch; no opt-out component for a drawn element that should pass clicks; no pad or keyboard drag; no auto-scroll while dragging.
+- Limits: the left button only; wheel scrolling is `ludion docs ui-scroll`; no touch; no opt-out component for a drawn element that should pass clicks; no pad or keyboard drag; no auto-scroll while dragging.
 
 ## Next
 
 - `ludion docs ui-focus` — the cursor, panels and items the pointer focuses.
 - `ludion docs ui-layout` — the panels: slots, fit, scroll and clip.
+- `ludion docs ui-scroll` — the wheel over scrolling panels.
 - `ludion docs screen-ui` — the canvas, anchors and `order`.
 - `ludion docs tilemaps` — picking the cell a world drop lands on.

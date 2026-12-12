@@ -977,6 +977,7 @@ fn pointer_driver(world: &mut World, ctx: &SystemCtx) {
         pressed: f == 5 || f == 30,
         held: (5..25).contains(&f) || f == 30,
         released: f == 25 || f == 31,
+        ..UiPointer::default()
     };
     for cursor in cursors {
         ui_pointer_step(world, cursor, pointer, ctx.time);
@@ -1778,6 +1779,7 @@ fn drag_driver(world: &mut World, ctx: &SystemCtx) {
         pressed: f == 5,
         held: (5..25).contains(&f),
         released: f == 25,
+        ..UiPointer::default()
     };
     for cursor in cursors {
         ui_pointer_step(world, cursor, pointer, ctx.time);

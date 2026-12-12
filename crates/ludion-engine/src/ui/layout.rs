@@ -128,6 +128,47 @@ pub fn ui_layout(layout: &UiLayout, group_size: [f32; 2], children: &[[f32; 2]])
     }
 }
 
+/// How far a laid-out group scrolls, canvas units.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ScrollRange {
+    /// The scroll axis: 0 for a row, 1 for a column or grid.
+    pub axis: usize,
+    /// The visible length along `axis`, padding excluded.
+    pub view: f32,
+    /// The scroll applied.
+    pub scroll: f32,
+    /// The largest scroll, 0 when the content fits.
+    pub max: f32,
+}
+
+impl ScrollRange {
+    pub(crate) fn of(layout: &UiLayout, result: &UiLayoutResult) -> Self {
+        let axis = usize::from(layout.direction != UiLayoutDirection::Row);
+        ScrollRange {
+            axis,
+            view: (result.size[axis] - 2.0 * clean(layout.padding)).max(0.0),
+            scroll: result.scroll,
+            max: result.max_scroll,
+        }
+    }
+
+    /// Whether there is anything to scroll. `fit` can leave a rounding residue in `max`, so a
+    /// fitted group must not count as overflowing.
+    pub(crate) fn overflows(&self) -> bool {
+        self.max > 0.01
+    }
+
+    /// `scroll + delta` clamped to the range, so an infinite `delta` reaches an end; a NaN `delta`
+    /// leaves the scroll as is.
+    pub(crate) fn moved(&self, delta: f32) -> f32 {
+        if delta.is_nan() {
+            self.scroll
+        } else {
+            (self.scroll + delta).clamp(0.0, self.max)
+        }
+    }
+}
+
 /// A finite positive number, else 0.
 fn clean(value: f32) -> f32 {
     if value.is_finite() && value > 0.0 {
@@ -179,6 +220,7 @@ mod tests {
             padding,
             fit,
             scroll: 0.0,
+            ..UiLayout::default()
         }
     }
 
@@ -392,5 +434,18 @@ mod tests {
         let ys: Vec<f32> = ordered.slots.iter().map(|slot| slot[1]).collect();
         assert_eq!(ys, [0.0, 30.0, 40.0]);
         assert_eq!(ordered.slots[0][3], 30.0);
+    }
+
+    #[test]
+    fn a_fitted_layout_can_leave_a_float_residue_that_is_not_overflow() {
+        let fitted = UiLayout {
+            gap: 0.1,
+            padding: 7.7,
+            fit: UiLayoutFit::Both,
+            ..UiLayout::default()
+        };
+        let result = ui_layout(&fitted, [10.0, 10.0], &[[190.7, 17.17]; 3]);
+        assert!(result.max_scroll > 0.0, "{}", result.max_scroll);
+        assert!(!ScrollRange::of(&fitted, &result).overflows());
     }
 }

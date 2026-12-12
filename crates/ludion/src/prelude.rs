@@ -73,7 +73,9 @@
 //!   topmost item, returns an activation on a click and writes [`UiPointerState`], whose `consumed`
 //!   tells the world pick to skip the pointer (`ludion docs ui-pointer`). Drag and drop: a
 //!   [`UiDraggable`] item dragged onto a [`UiDropTarget`] or the world comes back as a [`UiDrag`]
-//!   while held and a [`UiDrop`] on release.
+//!   while held and a [`UiDrop`] on release. The wheel scrolls a clipped, overflowing `UiLayout`
+//!   under the pointer (`UiPointerResult::wheel_consumed`), and [`ui_scroll_by`] scrolls one from
+//!   code.
 //! - **ECS surface** — [`World`] (and its `query`/`get`/`spawn` methods), [`Registry`], [`Schedule`],
 //!   [`SystemCtx`], [`Parent`], and the [`Component`] marker. A [`Transform`] is local under a
 //!   [`Parent`]: [`world_transform`] reads the composed [`WorldPose`] (never stored, never hashed)
@@ -361,7 +363,7 @@ pub use ludion_engine::components::{UiDraggable, UiDropTarget};
 pub use ludion_engine::ui::UiNav;
 pub use ludion_engine::ui::{
     UiActivation, UiDrag, UiDrop, UiFocusNav, UiPointer, UiPointerResult, ui_focus_step,
-    ui_pointer_step,
+    ui_pointer_step, ui_scroll_by,
 };
 pub use ludion_engine::{AimKind, RadialEvent, UiRadial, UiRadialItem, UiRadialNav};
 pub use ludion_engine::{BlendDepth, MeshBlend};

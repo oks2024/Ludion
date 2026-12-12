@@ -249,6 +249,9 @@ pub struct UiPointer {
     pub held: bool,
     /// The button came up this tick.
     pub released: bool,
+    /// Wheel notches this tick, `[x, y]`, fractional from a trackpad; positive moves the content
+    /// right and down.
+    pub wheel: [f32; 2],
 }
 
 impl UiPointer {
@@ -265,6 +268,10 @@ impl UiPointer {
     /// input.apply(InputEvent::MouseDown { button: MouseButton::Left });
     /// let pointer = UiPointer::from_input(&input, (1920, 1080));
     /// assert!(pointer.pressed && pointer.held && !pointer.released);
+    /// assert_eq!(pointer.wheel, [0.0, 0.0]);
+    ///
+    /// input.apply(InputEvent::MouseWheel { delta: [0.0, -1.5] });
+    /// assert_eq!(UiPointer::from_input(&input, (1920, 1080)).wheel, [0.0, -1.5]);
     /// ```
     pub fn from_input(input: &InputState, viewport: (u32, u32)) -> Self {
         let mouse = input.mouse();
@@ -274,6 +281,7 @@ impl UiPointer {
             pressed: mouse.was_pressed(MouseButton::Left),
             held: mouse.is_held(MouseButton::Left),
             released: mouse.was_released(MouseButton::Left),
+            wheel: mouse.wheel(),
         }
     }
 }
@@ -877,6 +885,23 @@ pub struct UiLayout {
     /// `[0, max(0, content − inner)]` when applied (default `0`).
     #[serde(default, skip_serializing_if = "is_zero_f32")]
     pub scroll: f32,
+    /// Canvas units scrolled per wheel notch when the group clips and its content overflows; finite
+    /// and `>= 0`, `0` opts the group out of the wheel (default `40`).
+    #[serde(
+        default = "default_wheel_step",
+        skip_serializing_if = "is_default_wheel_step"
+    )]
+    pub wheel_step: f32,
+}
+
+const WHEEL_STEP: f32 = 40.0;
+
+fn default_wheel_step() -> f32 {
+    WHEEL_STEP
+}
+
+fn is_default_wheel_step(step: &f32) -> bool {
+    *step == WHEEL_STEP
 }
 
 /// The place of a laid-out child among its [`UiLayout`] siblings: lower `order` takes an earlier
@@ -1105,6 +1130,10 @@ pub struct UiPointerState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Option<ludion_ecs::EntityRefSchema>")]
     pub drag_ghost: Option<EntityId>,
+    /// A scroller took this tick's wheel, even at its end, so a camera zoom skips it; separate from
+    /// `consumed` (default `false`).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub wheel_consumed: bool,
 }
 
 /// Makes a focus item draggable: a press on it that moves past `threshold` is a drag carrying
@@ -1297,13 +1326,15 @@ impl Default for UiLayout {
             padding: 0.0,
             fit: UiLayoutFit::None,
             scroll: 0.0,
+            wheel_step: WHEEL_STEP,
         }
     }
 }
 
 impl SemanticValidate for UiLayout {
-    /// Rejects a `gap` or `padding` that is non-finite or negative, a non-finite `scroll`, and
-    /// `columns: 0` on a `grid` (`L1623`, `/gap`, `/padding`, `/scroll`, `/columns`).
+    /// Rejects a `gap`, `padding` or `wheel_step` that is non-finite or negative, a non-finite
+    /// `scroll`, and `columns: 0` on a `grid` (`L1623`, `/gap`, `/padding`, `/wheel_step`,
+    /// `/scroll`, `/columns`).
     fn validate_semantics(value: &Value) -> Vec<Diagnostic> {
         let mut out = Vec::new();
         let mut reject = |pointer: &str, what: &str| {
@@ -1314,7 +1345,7 @@ impl SemanticValidate for UiLayout {
             );
         };
         let number = |field: &str| value.get(field).and_then(Value::as_f64).map(engine_number);
-        for field in ["gap", "padding"] {
+        for field in ["gap", "padding", "wheel_step"] {
             if let Some(extent) = number(field)
                 && !(extent.is_finite() && extent >= 0.0)
             {
@@ -1884,8 +1915,8 @@ mod tests {
     }
 
     #[test]
-    fn layout_gap_and_padding_are_l1623() {
-        for field in ["gap", "padding"] {
+    fn layout_gap_padding_and_wheel_step_are_l1623() {
+        for field in ["gap", "padding", "wheel_step"] {
             for bad in [json!(-1.0), json!(1e300)] {
                 let value = json!({ field: bad });
                 let out = UiLayout::validate_semantics(&value);
@@ -1893,6 +1924,25 @@ mod tests {
             }
             assert!(UiLayout::validate_semantics(&json!({ field: 0.0 })).is_empty());
         }
+    }
+
+    #[test]
+    fn layout_wheel_step_round_trips_and_skips_its_default() {
+        for step in [0.0, 25.0] {
+            let value =
+                json!({ "direction": "column", "gap": 0.0, "padding": 0.0, "wheel_step": step });
+            let parsed: UiLayout = serde_json::from_value(value.clone()).unwrap();
+            assert_eq!(parsed.wheel_step, step);
+            assert_eq!(serde_json::to_value(&parsed).unwrap(), value);
+        }
+        let explicit: UiLayout = serde_json::from_value(json!({ "wheel_step": 40.0 })).unwrap();
+        assert_eq!(explicit, UiLayout::default());
+        assert!(
+            serde_json::to_value(&explicit)
+                .unwrap()
+                .get("wheel_step")
+                .is_none()
+        );
     }
 
     #[test]

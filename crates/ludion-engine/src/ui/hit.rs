@@ -15,8 +15,9 @@ use ludion_core::time::{GameClock, GameTime, SimTime, TickRate};
 use ludion_ecs::World;
 use ludion_renderer::{SpriteInstance, UiClip, UiInstance, UiRotation};
 
-use super::group::{UiGroups, clip_contains, cos_sin};
+use super::group::{GroupXf, UiGroups, clip_contains, cos_sin};
 use super::hud::{self, Grouping, HudElement, HudFrame, UiEntry};
+use super::layout::ScrollRange;
 use super::pointer::element_group;
 use super::shape::path_contains;
 use super::shape::{shape_contains, shape_instances};
@@ -428,6 +429,16 @@ impl<'w> HitScene<'w> {
         cursor: [f32; 2],
         keep: impl Fn(EntityId) -> bool,
     ) -> Option<EntityId> {
+        self.top_where(kind, cursor, keep).map(|(_, id)| id)
+    }
+
+    /// The `(order, id)` of the topmost element [`Self::pick_where`] returns.
+    pub(crate) fn top_where(
+        &mut self,
+        kind: Option<bool>,
+        cursor: [f32; 2],
+        keep: impl Fn(EntityId) -> bool,
+    ) -> Option<(i32, EntityId)> {
         if !cursor.iter().all(|c| c.is_finite()) {
             return None;
         }
@@ -451,7 +462,20 @@ impl<'w> HitScene<'w> {
                 best = Some((order, id));
             }
         }
-        best.map(|(_, id)| id)
+        best
+    }
+
+    /// Group `id` as resolved for this query.
+    pub(crate) fn group(&mut self, id: EntityId) -> Option<GroupXf> {
+        let frame = self.base.frame();
+        self.groups
+            .resolve(&frame, &mut self.poses, id, &mut self.degraded)
+    }
+
+    /// The scroll range of laid-out group `id`, from the layout this query's hit tests used.
+    pub(crate) fn scroll_range(&mut self, id: EntityId) -> Option<ScrollRange> {
+        self.group(id)?;
+        self.groups.scroll_range(id)
     }
 
     /// The tweened list, its background row after [`hud::post`], and the unplaced background box.

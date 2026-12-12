@@ -2155,7 +2155,7 @@ pub mod code {
     pub const UI_SHAPE_INVALID: DiagnosticCode = DiagnosticCode::new("L1621");
     /// `L1622` — a `UiText` or `UiList` `shadow` has a non-finite offset or colour, or a softness that is non-finite or outside `[0, 1]`.
     pub const UI_TEXT_SHADOW_INVALID: DiagnosticCode = DiagnosticCode::new("L1622");
-    /// `L1623` — a `UiLayout` has a non-finite or negative `gap` or `padding`, a non-finite `scroll`, or `columns: 0` on a grid.
+    /// `L1623` — a `UiLayout` has a non-finite or negative `gap`, `padding` or `wheel_step`, a non-finite `scroll`, or `columns: 0` on a grid.
     pub const UI_LAYOUT_INVALID: DiagnosticCode = DiagnosticCode::new("L1623");
     /// `L1624` — a `UiFocus` has a non-finite or negative `repeat_delay`, a `repeat_interval` that is not above 0, or a `deadzone` outside `[0, 1)`.
     pub const UI_FOCUS_INVALID: DiagnosticCode = DiagnosticCode::new("L1624");
@@ -11003,12 +11003,12 @@ Fix: give `offset` finite canvas units, `color` finite linear straight RGBA, and
         severity: Severity::Error,
         title: "a UiLayout is invalid",
         explanation: "\
-A `UiLayout` has a `gap` or `padding` that is not finite or is below 0 (pointer
-`/entities/{i}/components/UiLayout/gap`, `.../UiLayout/padding`), a `scroll` that is not finite
-(`.../UiLayout/scroll`), or `columns: 0` with `direction: grid` (`.../UiLayout/columns`). A scene with
-one is refused.
+A `UiLayout` has a `gap`, `padding` or `wheel_step` that is not finite or is below 0 (pointer
+`/entities/{i}/components/UiLayout/gap`, `.../UiLayout/padding`, `.../UiLayout/wheel_step`), a
+`scroll` that is not finite (`.../UiLayout/scroll`), or `columns: 0` with `direction: grid`
+(`.../UiLayout/columns`). A scene with one is refused.
 
-Fix: give `gap` and `padding` finite canvas units of 0 or more, `scroll` a finite value (it is clamped to
+Fix: give `gap`, `padding` and `wheel_step` finite canvas units of 0 or more, `scroll` a finite value (it is clamped to
 the content when applied), and a grid at least 1 column.",
     },
     CodeEntry {

@@ -8,11 +8,13 @@
 > **Chunk 4b mechanized** (docs topic `ui-pointer` drag and drop section, example `ui_drag_drop`).
 > **Chunk 4c mechanized** (review fixes: same-tick release, ghost refusal, D4); `UiPointerState` no
 > longer derives `Eq`.
+> **Chunk 5a mechanized** (wheel scrolling: S1–S6, docs topic `ui-scroll`, example `ui_scroll`; scroll bars are chunk 5b).
 > **Decision P11 is provisional — the owner has not confirmed it.**
 >
 > Owed: a gallery scene for ui-panels and its Windows/macOS goldens (a 24-card grid and an order menu
 > at 16:9 and 21:9). No gallery scene or golden ships before a pinned machine can bless it; layout is
 > proven meanwhile by exact numeric rect tests and CPU asserts on extract and `ui_hit`.
+> Owed: a human check of trackpad scroll speed (`wheel_step` 40 canvas units per notch, fractional deltas proportional).
 
 Asked for by an external game: many panels (a grid of unit cards, order menus), fully playable with a
 controller or with keyboard and mouse, and a click on UI that does not also reach the world.
@@ -139,7 +141,7 @@ identically; nothing is written while nothing changes.
 **F4 (provisional). Scroll follows focus; activation is a return value; `UiList` is one item.**
 On every focus change the step writes the panel's `UiLayout.scroll` to the smallest value that shows the
 focused slot whole (its start when larger than the view), clamped, only when it differs — the one writer
-of focus-driven scroll; a game's wheel writes the same field. `activate` returns `UiActivation { item,
+of focus-driven scroll; the wheel, routed by `ui_pointer_step` (S1–S6), writes the same field. `activate` returns `UiActivation { item,
 index }`. A focused `UiList` keeps its own cursor: up/down (repeat included) go to `UiList::navigate`, so
 they never leave the list; left/right and the group edges leave it; `activate` returns the list's
 `navigate` result as `index` (none on a disabled item). `back` is the game's.
@@ -205,6 +207,36 @@ with `math::camera_ray` and `ray_tilemap_cell`/`ray_plane`. The optional `ghost`
 `selected`; `drop_hover` is the hover signal. *Why:* dragging across a strip must leave no hashed
 side effect.
 
+**S1 (provisional). A scroller is a clipping `UiGroup` with a `UiLayout` that overflows.**
+The wheel moves only a group whose `clip` is not `none`, whose `wheel_step` is above 0 and whose content
+exceeds its view on the scroll axis (y for `column`/`grid`, x for `row`). `UiList` is not one: it has no
+scroll offset.
+
+**S2 (provisional). `UiLayout.wheel_step`, canvas units per notch, default 40.**
+Canvas units, like `scroll` and `gap`, so a notch is the same distance at any render extent; `0`
+opts a group out (a game that scrolls it itself), a bad value is `L1623`. Fractional deltas scale it, so
+a trackpad scrolls proportionally. `UiPointer` gains `wheel` (notches).
+
+**S3 (provisional). Hand-over is stateless.** Each tick the wheel goes to the innermost
+scroller under the pointer that can still move that way, else the next one out; a vertical wheel moves a
+row only when no column or grid scroller is under the pointer at all (a column at its end does not hand
+over to a row). No capture or timer, so nothing is hashed beyond the scroll and a replay
+repeats exactly. *Rejected:* locking the wheel to the scroller it started in (hidden state, a stuck
+inner list).
+
+**S4 (provisional). `UiPointerState.wheel_consumed` stays true at an end.** A scroller
+that took the wheel but could not move still takes it, so a camera zoom does not fire through a list
+that ran out. Separate from `consumed` (the click), which a hovered list does not imply for the wheel.
+
+**S5 (provisional). Gaps scroll, covering panels block, one `ScrollRange`.** Over the gap
+between rows the list behind still scrolls (the pick returns the backdrop, the walk starts from the
+scroller holding the cursor); a panel drawn over a scroller blocks it. Layout, hit and the wheel share
+one `ScrollRange`, so the limit is the one drawn.
+
+**S6 (provisional). `ui_scroll_by(world, group, delta) -> f32`** is the same clamped
+write for a game's own input (a stick, Page Up/Down on a page without focusable items); it returns the
+distance applied and measures authored sizes, with no clock or viewport, as the focus step does.
+
 ## Amendment to `Plan/ui-widgets.md`
 
 Its Deferred entries "Widget tree / layout engine", "Engine-side focus across several live lists",
@@ -221,10 +253,12 @@ triggers fired, the widget tree stays refused (P11), input routing becomes one c
 - **2 — focus.** F1–F4, scripted pad and keyboard tests reaching every item.
 - **3 — pointer.** P1–P6 and an example where a card click does not select the ground.
 - **4 — drag and drop.** D1–D4.
+- **5a — wheel scrolling.** S1–S6, docs topic `ui-scroll`, example `ui_scroll`.
+- **5b — scroll bars.** Approved, not started.
 
 ## Deferred / non-goals
 
 - Flex grow/shrink, wrapping rows of mixed sizes, per-child alignment fields — trigger: a screen the
   three directions plus child anchors cannot express.
-- Scroll bars and inertial scrolling — trigger: a sitting judging scroll unreadable without a cue.
+- Inertial scrolling — trigger: a sitting judging the wheel or trackpad unpleasant without it.
 - Gallery scene and goldens — owed (Status).

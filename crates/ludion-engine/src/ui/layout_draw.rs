@@ -8,12 +8,37 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use ludion_components::ui::{UiGroup, UiLayout, UiSlot, UiWorldAnchor};
 use ludion_core::ids::EntityId;
+use ludion_core::math::glam::Mat4;
+use ludion_core::time::TickRate;
 use ludion_ecs::World;
 
 use super::hud::HudFrame;
 use super::hud::face_of;
 use super::{measure_ui_list, ui_layout, ui_text_extent};
 use crate::components::{UiList, UiRect, UiText};
+use crate::fonts::FontLibrary;
+
+/// The frame a layout is measured under outside drawing: no camera, the authored 1080p canvas.
+pub(crate) fn layout_frame<'w>(
+    world: &'w World,
+    rate: TickRate,
+    fonts: Option<&'w FontLibrary>,
+    locale: Option<&'w str>,
+) -> HudFrame<'w> {
+    HudFrame {
+        world,
+        view: Mat4::IDENTITY,
+        projection: Mat4::IDENTITY,
+        viewport: (1920, 1080),
+        real_frame: 0,
+        game_frame: 0,
+        rate,
+        anchor_views: Default::default(),
+        anchor_record: None,
+        fonts,
+        locale,
+    }
+}
 
 /// One extract's layout memo: the children index, measured group sizes and the slot of every
 /// laid-out `(group, child)` pair in layout pixels.

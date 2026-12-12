@@ -13663,6 +13663,11 @@
         "description": "Canvas units the slots move back along the scroll axis, clamped to\n`[0, max(0, content − inner)]` when applied (default `0`).",
         "type": "number",
         "format": "float"
+      },
+      "wheel_step": {
+        "description": "Canvas units scrolled per wheel notch when the group clips and its content overflows; finite\nand `>= 0`, `0` opts the group out of the wheel (default `40`).",
+        "type": "number",
+        "format": "float"
       }
     },
     "$defs": {
@@ -14243,6 +14248,10 @@
         "x-entity-ref": {
           "allow_self": false
         }
+      },
+      "wheel_consumed": {
+        "description": "A scroller took this tick's wheel, even at its end, so a camera zoom skips it; separate from\n`consumed` (default `false`).",
+        "type": "boolean"
       }
     }
   },
