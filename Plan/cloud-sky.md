@@ -59,7 +59,11 @@ that has to agree with it.
    The march takes a share every quarter of a base-octave cell of layer (`SHAFT_CLOUD_CELLS`), never closer than its own
    steps, as it reaches them, interpolating between the two around each step: at most `steps + 1` shares a ray.
    `cloud_sun_share_lod` band-limits each to that spacing, and a dropped octave costs nothing. The beams are blurred at
-   half resolution, where finer detail does not show.
+   half resolution, where finer detail does not show. **Past the layer's plane** an upward ray from below keeps the share
+   where it left through the layer (`t` clamped to `0.999` of the plane's distance): the share is 1 once the point is
+   above the plane, and the jump there was smeared along the whole ray by the interpolation, as a dark eye at the sun
+   and rings that moved with the spacing. The cloud drawn there hides the lit air behind it, so nothing is lost. One
+   rule in shared code serves both modes (08a).
 10. **Overcast ambient.** Diffuse irradiance and the sky's specular IBL blend toward the cloud colour by `cover ·
     shadow`: even and direction-free, in the shading, so the IBL cache key stays static. Probe captures carry no layer,
     so the sky fraction a `ReflectionProbe` relights takes the same blend (`overcast_sky`) and no seam shows at its
@@ -98,6 +102,20 @@ that has to agree with it.
     splash takes it at the point its light is already evaluated at. Unlit billboards and world text take none.
 18. **A public period.** `Clouds::PERIOD_CELLS` and `Clouds::period_metres()`: a game that integrates `offset` needs the
     period to wrap it. `ludion-engine`, which sees both crates, pins it to the WGSL `CLOUD_PERIOD` at compile time.
+19. **A marched mode.** `Clouds.mode: flat | slab` (`CloudMode`, default `flat`, not serialized at the default) chooses
+    only how the sky draws the layer; the ground shadows, shafts and ambient read the same density field in both. `slab`
+    is the sky draw's own march of a slab one cloud scale thick standing on `altitude` (`Plan/volumetric-clouds-and-sky.md`):
+    a pipeline choice on the CPU, with the baked coverage and detail textures built the first frame a scene asks, so a flat
+    scene bakes nothing and keeps its bytes. A ray's cover is cut by up to 20 % toward the horizon on broken cover only
+    (smoothstep 0.25 to 0.5 in, 0.6 to 0.85 out, the cut fading with elevation up to 0.6), because a ray at a low angle
+    runs many scales sideways through a slab and would close every gap; cover from 0.75 up stays closed. Thinning the slab
+    instead turned low clouds into streaks. An orthographic camera sees one direction, so the march does not jitter.
+    **Ambient, an owner decision of 2026-12-11** that amends "lighting derived from sun and sky": a slab's shaded side
+    is lit by the sky's own colours for broken cloud and eases into `color` as the authored cover closes (smoothstep 0.5
+    to 0.9; `color` scaled 0.75 at the base to 1.6 at the top, so a sunless overcast seen from below lands within 10 % of
+    the flat layer's, 2 % measured). So `color` is the radiance of an overcast's shaded side in both modes, and in `slab`
+    it does not change broken clouds: darken the sky colours too. The physical atmosphere (dev switch) keeps its own
+    ambient at every cover.
 
 ## Waves
 
@@ -107,6 +125,7 @@ that has to agree with it.
 - **06** — `Clouds.offset`, `Clouds.shadow`, the overcast horizon band.
 - **07a** — the cloud shadow on lit billboards.
 - **07b** — the public period, the weather example, the docs for changing weather, billboards in the budget scene.
+- **08a** — `Clouds.mode: slab` shipped from the slab spike, the shaft plane rule (decision 9), a `cloud-slab` gallery scene.
 
 ## Status
 
@@ -129,3 +148,12 @@ that has to agree with it.
 - **07b shipped.** The `cloud_weather` example with its twin-run hash test, `Clouds::period_metres()`, `ludion docs
   clouds` on changing weather, day and night and per-scene constants, and lit tilemap walls and sprites in
   `cloud-sky.yaml` (Windows golden re-blessed, budget re-measured). The macOS golden and budget twin are owed.
+- **08a shipped (mechanized; the owner's look and the M4 goldens are owed).** `Clouds.mode` (`CloudMode`), the lazily
+  baked slab pipeline, the cover cut and ambient blend (decision 19) and the shaft plane rule (decision 9) are in. The
+  shaft rule moved the `cloud-sky` Windows golden (only the haze around the sun changes) and the component schema
+  snapshot, and `examples/gallery/cloud-slab.yaml` has its own golden and drift test. The shaft march costs 0.85 ms on
+  `cloud-sky` at 1080p, against 0.83 without the rule, inside its 1.7 ms ceiling. The slab adds about 0.9 ms of GPU
+  over the flat layer there and bakes in about 6 to 7 ms once. GPU tests pin bake on demand, `cover: 0` identity, the
+  camera just under the base, one colour under an orthographic camera, the clear share at a low angle (0.22 against
+  0.04 without the cut), the overcast against the flat layer (within 2 %), the easing of `cover`, and the shaft gaps
+  at the sun (0.040 against 0.080 without the rule). The macOS goldens and budget twins are owed.

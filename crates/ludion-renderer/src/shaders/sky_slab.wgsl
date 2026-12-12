@@ -1,8 +1,8 @@
 // The sky with the cloud layer marched as a slab (`snippets/cloud_march.wgsl`) in place of the flat
-// plane. Drawn only under the dev-only `LUDION_SPIKE_CLOUDS=slab` switch
-// (`Plan/volumetric-clouds-and-sky.md`). The background is the physical atmosphere when its switch is
-// on too, else the authored gradient. It holds no state: the march depends on the frame data and the
-// pixel alone.
+// plane: what `Clouds.mode: slab` draws. The slab stands on the layer's altitude, one cloud scale
+// thick. The background is the authored gradient, or the physical atmosphere under the dev-only
+// `LUDION_SPIKE_ATMOSPHERE=1` switch (`Plan/volumetric-clouds-and-sky.md`). It holds no state: the
+// march depends on the frame data and the pixel alone.
 
 struct Sky {
     // Inverse view-projection, to turn an NDC point back into a world-space view ray.
@@ -22,8 +22,8 @@ struct Sky {
     // The cloud layer's two lanes (`clouds.wgsl`); cloud_look.z = 0 draws no clouds.
     cloud_shape: vec4<f32>,
     cloud_look: vec4<f32>,
-    // rgb = the shaded side's radiance, w = pad. The flat layer's shade colour: it tints the band at
-    // the horizon, and the slab itself is lit from the sun and the sky instead.
+    // rgb = the shaded side's radiance, w = pad. It tints the band at the horizon, and the slab's
+    // shaded side takes it as the cover closes (SLAB_COLOR_FROM..SLAB_COLOR_TO).
     cloud_color: vec4<f32>,
     // rgb = the sun's radiance, w = 1 when the scene has a sun.
     cloud_sun: vec4<f32>,
@@ -36,7 +36,7 @@ struct Sky {
 
 struct SlabParams {
     // x = 1 when the atmosphere is the sky, y = bit 0 jitters the march's start and bit 1 skips empty
-    // sky (the volume only), z = primary steps, w = light steps (the volume only).
+    // sky (the volume only), z = primary steps, w = steps toward the sun.
     flags: vec4<f32>,
 };
 @group(2) @binding(0) var<uniform> slab: SlabParams;
@@ -49,6 +49,33 @@ struct SlabParams {
 const SLAB_MAX_DISTANCE: f32 = 40000.0;
 // The ground under the layer, for the light it sends back up.
 const SLAB_GROUND_ALBEDO: f32 = 0.25;
+
+// What lights the slab's shaded side: the sky's own colours for broken cloud, easing into `color`
+// (the radiance of an overcast's shaded side) as the authored cover closes over
+// SLAB_COLOR_FROM..SLAB_COLOR_TO. A thin or broken cloud takes the sky's colour and lit rims; an
+// overcast takes `color`, so the sky, the horizon band and the ground's ambient follow one number
+// and a dark storm does not sit over pale ground. The atmosphere keeps its own ambient at every cover.
+const SLAB_COLOR_FROM: f32 = 0.5;
+const SLAB_COLOR_TO: f32 = 0.9;
+// `color` scaled at the base and the top of the slab: a thick medium lit from all sides has radiance
+// near its source, so a sunless overcast seen from below lands near `color`.
+const SLAB_COLOR_BASE: f32 = 0.75;
+const SLAB_COLOR_TOP: f32 = 1.6;
+// A ray this far above the horizon sees the slab's full cover. Lower rays cross far more slab than
+// sky overhead and would close every gap, so broken cover is cut by up to SLAB_CUT toward the horizon.
+// The cut fades in over SLAB_CUT_IN (sparse cover has no gap to keep) and out over SLAB_CUT_OUT
+// (cover that closed the sky stays closed).
+const SLAB_CUT: f32 = 0.2;
+const SLAB_CUT_IN: vec2<f32> = vec2<f32>(0.25, 0.5);
+const SLAB_CUT_OUT: vec2<f32> = vec2<f32>(0.6, 0.85);
+const SLAB_CUT_FULL_ELEVATION: f32 = 0.6;
+
+// `cover` seen along a ray with this `dir.y`.
+fn slab_cover_cut(cover: f32, dir_y: f32) -> f32 {
+    let broken = smoothstep(SLAB_CUT_IN.x, SLAB_CUT_IN.y, cover)
+        * (1.0 - smoothstep(SLAB_CUT_OUT.x, SLAB_CUT_OUT.y, cover));
+    return cover * (1.0 - SLAB_CUT * broken * (1.0 - smoothstep(0.0, SLAB_CUT_FULL_ELEVATION, dir_y)));
+}
 
 struct VsOut {
     @builtin(position) clip: vec4<f32>,
@@ -74,6 +101,7 @@ fn march_slab(
     physical: bool,
     bottom: f32,
     top: f32,
+    shape: vec4<f32>,
 ) -> vec4<f32> {
     let origin = sky.cam_pos.xyz;
     let span = slab_interval(origin, dir, bottom, top);
@@ -85,7 +113,8 @@ fn march_slab(
     let steps = u32(slab.flags.z);
     let dt = (t1 - t0) / f32(steps);
     var offset = 0.5;
-    if ((u32(slab.flags.y) & 1u) != 0u) {
+    // An orthographic camera sees one direction, so one colour: a jitter would dither it.
+    if ((u32(slab.flags.y) & 1u) != 0u && sky.view_forward.w < 0.5) {
         offset = cloud_march_jitter(pixel);
     }
 
@@ -125,12 +154,17 @@ fn march_slab(
         let footprint = max(dt, t * pixel_angle);
         let density = slab_density(
             slab_coverage, slab_detail, slab_samp, p, bottom, top,
-            sky.cloud_shape, sky.cloud_look, footprint);
+            shape, sky.cloud_look, footprint);
         if (density <= 0.0) {
             continue;
         }
         let h = (p.y - bottom) / (top - bottom);
         var source = above * mix(0.15, 1.0, h) + below * (1.0 - h) * 0.5;
+        if (!physical) {
+            let lit = sky.cloud_color.rgb * mix(SLAB_COLOR_BASE, SLAB_COLOR_TOP, h);
+            // The authored cover, not the cut one: the sky around the layer follows what the scene says.
+            source = mix(source, lit, smoothstep(SLAB_COLOR_FROM, SLAB_COLOR_TO, sky.cloud_shape.w));
+        }
         if (has_sun) {
             var sun = irradiance;
             if (physical) {
@@ -139,7 +173,7 @@ fn march_slab(
             }
             let depth = slab_light_depth(
                 slab_coverage, slab_detail, slab_samp, p, sun_dir, bottom, top,
-                sky.cloud_shape, sky.cloud_look);
+                shape, sky.cloud_look, u32(slab.flags.w));
             source += sun * slab_sun_scatter(cos_sun, depth);
         }
         // Cloud droplets absorb almost nothing: the source integrated over the step, all of the
@@ -180,9 +214,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     }
 
     if (sky.cloud_look.z > 0.5) {
-        let thickness = SLAB_THICKNESS / sky.cloud_shape.z;
-        let bottom = sky.cloud_look.y - 0.5 * thickness;
-        // A camera inside or above the slab draws no clouds, like the flat layer above its plane.
+        let bottom = sky.cloud_look.y;
+        // A camera at or above the layer draws no clouds, like the flat layer above its plane.
         if (sky.cam_pos.y < bottom && dir.y > 1e-5) {
             let fade = smoothstep(0.03, 0.15, dir.y);
             // Overcast reaches the horizon, as in the flat layer.
@@ -190,8 +223,11 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
                 color = mix(color, sky.cloud_color.rgb, sky.cloud_shape.w * (1.0 - fade));
             }
             if (fade > 0.0) {
+                var shape = sky.cloud_shape;
+                shape.w = slab_cover_cut(shape.w, dir.y);
                 let cloud = march_slab(
-                    dir, in.clip.xy, pixel_angle, physical, bottom, bottom + thickness);
+                    dir, in.clip.xy, pixel_angle, physical, bottom,
+                    bottom + SLAB_THICKNESS / sky.cloud_shape.z, shape);
                 // `color * a + rgb`, faded by `fade`, in the form that adds exactly 0 for a clear ray.
                 color += (cloud.rgb - color * (1.0 - cloud.a)) * fade;
             }

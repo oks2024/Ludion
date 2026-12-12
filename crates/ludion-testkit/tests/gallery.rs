@@ -1462,13 +1462,24 @@ fn needs_gpu_figure_wave_strip_matches_committed_golden_at_exactly_one() {
     }
 }
 
-/// `cloud-sky.yaml`'s clouds move on the game clock and do not flicker: a strip renders the same
-/// bytes twice, neighbouring ticks look alike, and the difference from tick 0 grows with time.
+/// `cloud-sky.yaml`'s clouds move on the game clock and do not flicker.
 ///
 /// Mean absolute error between 480×270 cells below the label band, on the RTX 3090: 0.104 over one
 /// tick; 15.6, 22.7 and 27.5 against tick 0 at ticks 300, 600 and 900.
 #[test]
 fn needs_gpu_cloud_sky_drifts_without_flicker() {
+    assert_clouds_drift_without_flicker("cloud-sky");
+}
+
+/// `cloud-slab.yaml`'s marched slab drifts the same way: its jitter is fixed on the screen, so it adds no flicker.
+#[test]
+fn needs_gpu_cloud_slab_drifts_without_flicker() {
+    assert_clouds_drift_without_flicker("cloud-slab");
+}
+
+/// A gallery scene's clouds move on the game clock and do not flicker: a strip renders the same
+/// bytes twice, neighbouring ticks look alike, and the difference from tick 0 grows with time.
+fn assert_clouds_drift_without_flicker(name: &str) {
     const FRAMES: [u64; 6] = [0, 1, 2, 300, 600, 900];
     const CELL: (u32, u32) = (480, 270);
     /// Rows holding the burned-in `frame N` label, which differs between cells by construction.
@@ -1476,7 +1487,7 @@ fn needs_gpu_cloud_sky_drifts_without_flicker() {
     const ONE_TICK_MAE: f64 = 0.2;
     const MOVED_MAE: f64 = 10.0;
 
-    let scene = gallery_dir().join("cloud-sky.yaml");
+    let scene = gallery_dir().join(format!("{name}.yaml"));
     let render = || {
         ludion_engine::render_frame_strip(
             &scene,
@@ -1490,18 +1501,18 @@ fn needs_gpu_cloud_sky_drifts_without_flicker() {
     let strip = match render() {
         Ok(outcome) => outcome.image,
         Err(diagnostics) if is_skip(&diagnostics) => {
-            eprintln!("SKIPPED cloud_sky_drift: {}", skip_note(&diagnostics));
+            eprintln!("SKIPPED {name} drift: {}", skip_note(&diagnostics));
             return;
         }
-        Err(diagnostics) => panic!("the cloud sky strip render failed: {diagnostics:?}"),
+        Err(diagnostics) => panic!("the {name} strip render failed: {diagnostics:?}"),
     };
-    let out = scratch_dir("cloud_sky_drift").join("strip.png");
+    let out = scratch_dir(&format!("{name}_drift")).join("strip.png");
     strip.write_png(&out).expect("the strip writes");
-    println!("cloud sky strip: {}", out.display());
+    println!("{name} strip: {}", out.display());
     let again = render().expect("the second strip renders").image;
     assert!(
         again.rgba == strip.rgba,
-        "the same ticks must render the same bytes"
+        "{name}: the same ticks must render the same bytes"
     );
 
     let cells: Vec<DecodedImage> = (0..FRAMES.len() as u32)
@@ -1524,14 +1535,14 @@ fn needs_gpu_cloud_sky_drifts_without_flicker() {
 
     let one_tick = [mae(0, 1), mae(1, 2)];
     let drifted = [mae(0, 3), mae(0, 4), mae(0, 5)];
-    println!("cloud sky mae: one tick {one_tick:?}, against tick 0 {drifted:?}");
+    println!("{name} mae: one tick {one_tick:?}, against tick 0 {drifted:?}");
     assert!(
         one_tick.iter().all(|&m| m <= ONE_TICK_MAE),
-        "one tick of drift must be nearly invisible: mae {one_tick:?}"
+        "{name}: one tick of drift must be nearly invisible: mae {one_tick:?}"
     );
     assert!(
         drifted[0] < drifted[1] && drifted[1] < drifted[2] && drifted[2] >= MOVED_MAE,
-        "the clouds must keep moving away from tick 0: mae {drifted:?}"
+        "{name}: the clouds must keep moving away from tick 0: mae {drifted:?}"
     );
 }
 

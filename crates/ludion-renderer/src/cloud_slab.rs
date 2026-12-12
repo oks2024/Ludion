@@ -1,6 +1,7 @@
-//! The marched clouds' textures and their group 2, behind the dev-only `LUDION_SPIKE_CLOUDS=slab|volume`
-//! switch (`Plan/volumetric-clouds-and-sky.md`). Both textures depend only on constants, so they are
-//! computed once and never touched again.
+//! The marched clouds' textures and their group 2: the slab a scene draws with `Clouds.mode: slab`, and
+//! the volume the dev switch `LUDION_SPIKE_CLOUDS=volume` draws instead (`Plan/volumetric-clouds-and-sky.md`).
+//! Both textures depend only on constants, so they are baked once, the first frame a scene asks, and
+//! never touched again.
 
 use ludion_render_graph::Gpu;
 
@@ -16,10 +17,10 @@ const DETAIL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
 /// Which march draws the cloud layer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum CloudSpikeKind {
-    /// A thin slab centred on the layer's altitude.
+pub(crate) enum CloudMarchKind {
+    /// A slab one cloud scale thick above the layer's altitude.
     Slab,
-    /// A deep volume standing on the layer's altitude.
+    /// A deep volume standing on the layer's altitude; dev switch only.
     Volume,
 }
 
@@ -30,17 +31,17 @@ pub(crate) struct SlabMarch {
     pub(crate) steps: u32,
     /// Offset the march's start by a per-pixel noise.
     pub(crate) jitter: bool,
-    /// Steps toward the sun per lit sample; the volume only.
+    /// Steps toward the sun per lit sample.
     pub(crate) light_steps: u32,
     /// Cross empty sky in coarse coverage-only steps; the volume only.
     pub(crate) skip: bool,
 }
 
 impl SlabMarch {
-    pub(crate) fn default_for(kind: CloudSpikeKind) -> SlabMarch {
+    pub(crate) fn default_for(kind: CloudMarchKind) -> SlabMarch {
         let (steps, light_steps) = match kind {
-            CloudSpikeKind::Slab => (64, 6),
-            CloudSpikeKind::Volume => (128, 8),
+            CloudMarchKind::Slab => (64, 6),
+            CloudMarchKind::Volume => (128, 8),
         };
         SlabMarch {
             steps,
@@ -51,16 +52,13 @@ impl SlabMarch {
     }
 }
 
-/// The baked noise textures and the sky pipeline's group 2 over them.
+/// The sky pipeline's group 2 over the baked noise textures, which the bind group keeps alive.
 pub(crate) struct CloudSlab {
-    coverage: wgpu::TextureView,
-    detail: wgpu::TextureView,
-    sampler: wgpu::Sampler,
     bind_group: wgpu::BindGroup,
 }
 
 impl CloudSlab {
-    /// Computes the textures and binds them to `layout` with the atmosphere's `ambient` table.
+    /// Bakes the textures and binds them to `layout` with the atmosphere's `ambient` table.
     pub(crate) fn new(
         gpu: &Gpu,
         layout: &wgpu::BindGroupLayout,
@@ -87,47 +85,11 @@ impl CloudSlab {
             march,
             atmosphere_sky,
         );
-        CloudSlab {
-            coverage,
-            detail,
-            sampler,
-            bind_group,
-        }
-    }
-
-    /// Rebuilds group 2 for another march or sky, keeping the textures.
-    pub(crate) fn rebind(
-        &mut self,
-        gpu: &Gpu,
-        layout: &wgpu::BindGroupLayout,
-        ambient: &wgpu::TextureView,
-        march: SlabMarch,
-        atmosphere_sky: bool,
-    ) {
-        self.bind_group = group(
-            gpu,
-            layout,
-            [&self.coverage, &self.detail, ambient],
-            &self.sampler,
-            march,
-            atmosphere_sky,
-        );
+        CloudSlab { bind_group }
     }
 
     pub(crate) fn bind_group(&self) -> &wgpu::BindGroup {
         &self.bind_group
-    }
-
-    /// The raw 2D field over one period, with its mips.
-    #[allow(dead_code, reason = "the volumetric evaluation pass reads it")]
-    pub(crate) fn coverage(&self) -> &wgpu::TextureView {
-        &self.coverage
-    }
-
-    /// The tileable 3D detail noise.
-    #[allow(dead_code, reason = "the volumetric evaluation pass reads it")]
-    pub(crate) fn detail(&self) -> &wgpu::TextureView {
-        &self.detail
     }
 }
 

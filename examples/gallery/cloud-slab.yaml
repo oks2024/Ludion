@@ -1,0 +1,633 @@
+# Feature: the cloud layer drawn as a ray-marched slab, `mode: slab` (ludion docs clouds), over the
+# same open ground and shadows as cloud-sky. Looking toward the sun's side of the sky through a thin
+# fog. What to read in the image: puffs with height, lit rims and darker undersides over blue gaps; the
+# masses keep their separate shapes toward the horizon instead of closing into one sheet; beams in the
+# haze that fall through the gaps, and no ring or dark eye around the sun; and the same patches of sun
+# and shade on the plain, the columns and the billboards as cloud-sky, because the shadows read the
+# same density field in both modes. The clouds drift on the game clock:
+#   ludion render --scene examples/gallery/cloud-slab.yaml --frames 0,300,600,900
+#     --width 1920 --height 270 --out strip.png
+format: 1
+name: "cloud-slab - broken cloud as a marched slab, with its shadows and beams"
+entities:
+  - name: camera
+    components:
+      Transform:
+        translation:
+          - 0.0
+          - 55.0
+          - 0.0
+        rotation:
+          - -5.0
+          - 0.0
+          - 0.0
+      Camera:
+        projection:
+          type: perspective
+          fov_y_deg: 60.0
+        far: 4000.0
+  - name: environment
+    components:
+      Environment:
+        sky_zenith:
+          - 0.06
+          - 0.16
+          - 0.5
+        sky_horizon:
+          - 0.32
+          - 0.46
+          - 0.68
+        sky_ground:
+          - 0.22
+          - 0.2
+          - 0.17
+        sun_disc_size: 2.0
+        sun_disc_intensity: 8.0
+        ibl_intensity: 0.35
+        clouds:
+          cover: 0.54
+          scale: 220.0
+          softness: 0.2
+          drift:
+            - 12.0
+            - 4.0
+          altitude: 280.0
+          mode: slab
+  - name: post
+    components:
+      PostProcess:
+        tonemap: aces
+        exposure: 0.75
+        fog_density: 0.0008
+        fog_sky: 1.0
+        fog_anisotropy: 0.6
+        shafts: 1.0
+  - name: sun
+    components:
+      DirectionalLight:
+        direction:
+          - 0.35
+          - -0.36
+          - 0.86
+        color:
+          - 1.0
+          - 0.93
+          - 0.82
+        intensity: 2.5
+        shadow_far: 2000.0
+        cascades: 4
+        shadow_distance: 800.0
+  - name: ground
+    components:
+      Transform:
+        scale:
+          - 4000.0
+          - 1.0
+          - 4000.0
+      Mesh:
+        shape: plane
+        color:
+          - 0.2
+          - 0.24
+          - 0.12
+          - 1.0
+  - name: column-1
+    components:
+      Transform:
+        translation:
+          - -35.0
+          - 15.0
+          - -120.0
+        scale:
+          - 8.0
+          - 30.0
+          - 8.0
+      Mesh:
+        shape: cube
+        color:
+          - 0.45
+          - 0.4
+          - 0.33
+          - 1.0
+  - name: column-2
+    components:
+      Transform:
+        translation:
+          - 30.0
+          - 10.0
+          - -90.0
+        scale:
+          - 6.0
+          - 20.0
+          - 6.0
+      Mesh:
+        shape: cube
+        color:
+          - 0.45
+          - 0.4
+          - 0.33
+          - 1.0
+  - name: column-3
+    components:
+      Transform:
+        translation:
+          - 90.0
+          - 25.0
+          - -220.0
+        scale:
+          - 14.0
+          - 50.0
+          - 14.0
+      Mesh:
+        shape: cube
+        color:
+          - 0.45
+          - 0.4
+          - 0.33
+          - 1.0
+  - name: column-4
+    components:
+      Transform:
+        translation:
+          - -110.0
+          - 20.0
+          - -300.0
+        scale:
+          - 12.0
+          - 40.0
+          - 12.0
+      Mesh:
+        shape: cube
+        color:
+          - 0.45
+          - 0.4
+          - 0.33
+          - 1.0
+  - name: hall
+    components:
+      Transform:
+        translation:
+          - 40.0
+          - 12.0
+          - -480.0
+        scale:
+          - 120.0
+          - 24.0
+          - 30.0
+      Mesh:
+        shape: cube
+        color:
+          - 0.4
+          - 0.3
+          - 0.25
+          - 1.0
+  - name: marker
+    components:
+      Transform:
+        translation:
+          - -12.0
+          - 4.0
+          - -150.0
+        scale:
+          - 4.0
+          - 8.0
+          - 4.0
+      Mesh:
+        shape: cube
+        color:
+          - 0.5
+          - 0.12
+          - 0.08
+          - 1.0
+  - name: wall-left
+    components:
+      Transform:
+        translation:
+          - -168.0
+          - 54.0
+          - -165.0
+      Tilemap:
+        cell_size: 4.0
+        legend:
+          s:
+            color:
+              - 0.46
+              - 0.41
+              - 0.34
+              - 1.0
+            lit: true
+          t:
+            color:
+              - 0.38
+              - 0.34
+              - 0.29
+              - 1.0
+            lit: true
+          w:
+            color:
+              - 0.2
+              - 0.23
+              - 0.28
+              - 1.0
+            lit: true
+        rows:
+          - ssttssttssttssttssttsstt
+          - twsswtswttwstwsswtswttws
+          - ssttssttssttssttssttsstt
+          - ttssttssttssttssttssttss
+          - swttwstwsswtswttwstwsswt
+          - ttssttssttssttssttssttss
+          - ssttssttssttssttssttsstt
+          - twsswtswttwstwsswtswttws
+          - ssttssttssttssttssttsstt
+          - ttssttssttssttssttssttss
+          - swttwstwsswtswttwstwsswt
+          - ttssttssttssttssttssttss
+          - ssttssttssttssttssttsstt
+          - twsswtswttwstwsswtswttws
+  - name: wall-right
+    components:
+      Transform:
+        translation:
+          - 83.0
+          - 54.0
+          - -165.0
+      Tilemap:
+        cell_size: 4.0
+        legend:
+          s:
+            color:
+              - 0.46
+              - 0.41
+              - 0.34
+              - 1.0
+            lit: true
+          t:
+            color:
+              - 0.38
+              - 0.34
+              - 0.29
+              - 1.0
+            lit: true
+          w:
+            color:
+              - 0.2
+              - 0.23
+              - 0.28
+              - 1.0
+            lit: true
+        rows:
+          - ssttssttssttssttssttss
+          - twsswtswttwstwsswtswtt
+          - ssttssttssttssttssttss
+          - ttssttssttssttssttsstt
+          - swttwstwsswtswttwstwss
+          - ttssttssttssttssttsstt
+          - ssttssttssttssttssttss
+          - twsswtswttwstwsswtswtt
+          - ssttssttssttssttssttss
+          - ttssttssttssttssttsstt
+          - swttwstwsswtswttwstwss
+          - ttssttssttssttssttsstt
+          - ssttssttssttssttssttss
+          - twsswtswttwstwsswtswtt
+  - name: figure-01
+    components:
+      Transform:
+        translation:
+          - -52.0
+          - 4.0
+          - -110.0
+      Sprite:
+        size:
+          - 3.0
+          - 8.0
+        color:
+          - 0.75
+          - 0.35
+          - 0.15
+          - 1.0
+        lit: true
+  - name: figure-02
+    components:
+      Transform:
+        translation:
+          - -22.0
+          - 4.0
+          - -118.0
+      Sprite:
+        size:
+          - 3.0
+          - 8.0
+        color:
+          - 0.72
+          - 0.68
+          - 0.58
+          - 1.0
+        lit: true
+  - name: figure-03
+    components:
+      Transform:
+        translation:
+          - 4.0
+          - 4.0
+          - -108.0
+      Sprite:
+        size:
+          - 3.0
+          - 8.0
+        color:
+          - 0.2
+          - 0.36
+          - 0.58
+          - 1.0
+        lit: true
+  - name: figure-04
+    components:
+      Transform:
+        translation:
+          - 14.0
+          - 4.0
+          - -135.0
+      Sprite:
+        size:
+          - 3.0
+          - 8.0
+        color:
+          - 0.75
+          - 0.35
+          - 0.15
+          - 1.0
+        lit: true
+  - name: figure-05
+    components:
+      Transform:
+        translation:
+          - 52.0
+          - 4.0
+          - -125.0
+      Sprite:
+        size:
+          - 3.0
+          - 8.0
+        color:
+          - 0.72
+          - 0.68
+          - 0.58
+          - 1.0
+        lit: true
+  - name: figure-06
+    components:
+      Transform:
+        translation:
+          - -62.0
+          - 4.0
+          - -170.0
+      Sprite:
+        size:
+          - 3.0
+          - 8.0
+        color:
+          - 0.2
+          - 0.36
+          - 0.58
+          - 1.0
+        lit: true
+  - name: figure-07
+    components:
+      Transform:
+        translation:
+          - -36.0
+          - 4.0
+          - -160.0
+      Sprite:
+        size:
+          - 3.0
+          - 8.0
+        color:
+          - 0.75
+          - 0.35
+          - 0.15
+          - 1.0
+        lit: true
+  - name: figure-08
+    components:
+      Transform:
+        translation:
+          - -2.0
+          - 4.0
+          - -185.0
+      Sprite:
+        size:
+          - 3.0
+          - 8.0
+        color:
+          - 0.72
+          - 0.68
+          - 0.58
+          - 1.0
+        lit: true
+  - name: figure-09
+    components:
+      Transform:
+        translation:
+          - 22.0
+          - 4.0
+          - -172.0
+      Sprite:
+        size:
+          - 3.0
+          - 8.0
+        color:
+          - 0.2
+          - 0.36
+          - 0.58
+          - 1.0
+        lit: true
+  - name: figure-10
+    components:
+      Transform:
+        translation:
+          - 55.0
+          - 4.0
+          - -158.0
+      Sprite:
+        size:
+          - 3.0
+          - 8.0
+        color:
+          - 0.75
+          - 0.35
+          - 0.15
+          - 1.0
+        lit: true
+  - name: figure-11
+    components:
+      Transform:
+        translation:
+          - -48.0
+          - 4.0
+          - -225.0
+      Sprite:
+        size:
+          - 3.0
+          - 8.0
+        color:
+          - 0.72
+          - 0.68
+          - 0.58
+          - 1.0
+        lit: true
+  - name: figure-12
+    components:
+      Transform:
+        translation:
+          - -20.0
+          - 4.0
+          - -240.0
+      Sprite:
+        size:
+          - 3.0
+          - 8.0
+        color:
+          - 0.2
+          - 0.36
+          - 0.58
+          - 1.0
+        lit: true
+  - name: figure-13
+    components:
+      Transform:
+        translation:
+          - 10.0
+          - 4.0
+          - -215.0
+      Sprite:
+        size:
+          - 3.0
+          - 8.0
+        color:
+          - 0.75
+          - 0.35
+          - 0.15
+          - 1.0
+        lit: true
+  - name: figure-14
+    components:
+      Transform:
+        translation:
+          - 40.0
+          - 4.0
+          - -250.0
+      Sprite:
+        size:
+          - 3.0
+          - 8.0
+        color:
+          - 0.72
+          - 0.68
+          - 0.58
+          - 1.0
+        lit: true
+  - name: figure-15
+    components:
+      Transform:
+        translation:
+          - 66.0
+          - 4.0
+          - -195.0
+      Sprite:
+        size:
+          - 3.0
+          - 8.0
+        color:
+          - 0.2
+          - 0.36
+          - 0.58
+          - 1.0
+        lit: true
+  - name: figure-16
+    components:
+      Transform:
+        translation:
+          - -70.0
+          - 4.0
+          - -300.0
+      Sprite:
+        size:
+          - 3.0
+          - 8.0
+        color:
+          - 0.75
+          - 0.35
+          - 0.15
+          - 1.0
+        lit: true
+  - name: figure-17
+    components:
+      Transform:
+        translation:
+          - -34.0
+          - 4.0
+          - -320.0
+      Sprite:
+        size:
+          - 3.0
+          - 8.0
+        color:
+          - 0.72
+          - 0.68
+          - 0.58
+          - 1.0
+        lit: true
+  - name: figure-18
+    components:
+      Transform:
+        translation:
+          - 0.0
+          - 4.0
+          - -290.0
+      Sprite:
+        size:
+          - 3.0
+          - 8.0
+        color:
+          - 0.2
+          - 0.36
+          - 0.58
+          - 1.0
+        lit: true
+  - name: figure-19
+    components:
+      Transform:
+        translation:
+          - 30.0
+          - 4.0
+          - -340.0
+      Sprite:
+        size:
+          - 3.0
+          - 8.0
+        color:
+          - 0.75
+          - 0.35
+          - 0.15
+          - 1.0
+        lit: true
+  - name: figure-20
+    components:
+      Transform:
+        translation:
+          - 62.0
+          - 4.0
+          - -310.0
+      Sprite:
+        size:
+          - 3.0
+          - 8.0
+        color:
+          - 0.72
+          - 0.68
+          - 0.58
+          - 1.0
+        lit: true

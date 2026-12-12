@@ -5,7 +5,7 @@
 // the march step and the pixel at that distance. Levels of detail are explicit, because derivatives
 // are invalid inside a march. `Plan/volumetric-clouds-and-sky.md`.
 
-// The slab's thickness in cloud scales, centred on the layer's altitude.
+// The slab's thickness in cloud scales, standing on the layer's altitude.
 const SLAB_THICKNESS: f32 = 1.0;
 // One tile of the detail noise, in cloud scales. A divisor of CLOUD_PERIOD, so the detail does not
 // jump when the drift offset wraps.
@@ -23,7 +23,6 @@ const SLAB_EXTINCTION: f32 = 0.04;
 const SLAB_PHASE_FORWARD: f32 = 0.8;
 const SLAB_PHASE_BACK: f32 = -0.3;
 const SLAB_PHASE_BACK_WEIGHT: f32 = 0.3;
-const SLAB_LIGHT_STEPS: u32 = 6u;
 // The first light step in slab thicknesses; each next one is this many times longer.
 const SLAB_LIGHT_FIRST: f32 = 0.03;
 const SLAB_LIGHT_GROWTH: f32 = 1.7;
@@ -126,7 +125,7 @@ fn slab_density(
     return clamp(carved / (1.0 - 0.5 * (SLAB_ERODE_LOW + SLAB_ERODE_HIGH)), 0.0, 1.0);
 }
 
-// Optical depth from `p` toward the sun: six growing steps, then one long tap of the coverage alone
+// Optical depth from `p` toward the sun: `steps` growing steps, then one long tap of the coverage alone
 // for the cloud further out.
 fn slab_light_depth(
     coverage: texture_2d<f32>,
@@ -138,12 +137,13 @@ fn slab_light_depth(
     top: f32,
     shape: vec4<f32>,
     look: vec4<f32>,
+    steps: u32,
 ) -> f32 {
     let thickness = top - bottom;
     var step_len = SLAB_LIGHT_FIRST * thickness;
     var t = 0.0;
     var depth = 0.0;
-    for (var i = 0u; i < SLAB_LIGHT_STEPS; i++) {
+    for (var i = 0u; i < steps; i++) {
         let at = p + sun_dir * (t + 0.5 * step_len);
         depth += slab_density(coverage, detail, samp, at, bottom, top, shape, look, step_len) * step_len;
         t += step_len;

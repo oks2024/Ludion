@@ -2,7 +2,7 @@
 //! ambient.
 
 use super::*;
-use crate::clouds::{CloudData, cloud_density_lod, cloud_sun_share, drift_offset};
+use crate::clouds::{CloudData, CloudMode, cloud_density_lod, cloud_sun_share, drift_offset};
 use ludion_core::math::glam::Quat;
 
 pub(super) const PX: u32 = 128;
@@ -22,6 +22,7 @@ fn clouds(cover: f32, seconds: f64) -> CloudData {
         altitude: 1000.0,
         color: [0.8, 0.0, 0.0],
         shadow: 1.0,
+        mode: CloudMode::Flat,
     }
 }
 
@@ -585,10 +586,20 @@ fn needs_gpu_clouds_gate_the_shafts() {
 /// casters, so the clouds are all that shades the march.
 ///
 /// Mean absolute error of the kept share over 8×8-pixel blocks, on the RTX 3090: 0.183 with five
-/// shares spread over the whole march, 0.046 with shares a quarter cell of layer apart.
+/// shares spread over the whole march, 0.047 with shares a quarter cell of layer apart, and 0.040 looking
+/// at the sun, where it is 0.080 without the plane rule (a sample past the layer keeps the share where
+/// the ray left it).
 #[test]
 fn needs_gpu_shafts_resolve_the_cloud_gaps() {
-    const BOUND: f64 = 0.09;
+    for at_sun in [false, true] {
+        shafts_resolve_the_cloud_gaps(at_sun);
+    }
+}
+
+/// With `at_sun`, the camera looks straight at the sun, where the march's share is the same along the
+/// whole eye ray.
+fn shafts_resolve_the_cloud_gaps(at_sun: bool) {
+    const BOUND: f64 = 0.06;
     const DENSITY: f32 = 0.003;
     const BLOCK: u32 = 8;
     let Some(renderer) = skip_or_renderer("shafts_resolve_the_cloud_gaps") else {
@@ -609,6 +620,10 @@ fn needs_gpu_shafts_resolve_the_cloud_gaps() {
     };
     // A low sun ahead of the camera, in the forward lobe.
     let elevation = 20.0_f32.to_radians();
+    if at_sun {
+        let toward = Vec3::new(0.0, elevation.sin(), -elevation.cos());
+        scene.camera.view = Mat4::look_at_rh(position, position + toward, Vec3::Y);
+    }
     scene.sun = Some(test_sun(
         Vec3::new(0.0, -elevation.sin(), elevation.cos()),
         Vec3::ONE,
@@ -648,6 +663,12 @@ fn needs_gpu_shafts_resolve_the_cloud_gaps() {
         for i in 0..SAMPLES {
             let t = (i as f32 + 0.5) / SAMPLES as f32 * 3.0 / DENSITY;
             let weight = f64::from((-DENSITY * t).exp());
+            // Past the layer's plane the share is the one where the ray left through it.
+            let t = if ray.y > 0.0 {
+                t.min((data.altitude - position.y) / ray.y * 0.999)
+            } else {
+                t
+            };
             let share = cloud_sun_share((position + ray * t).to_array(), to_sun, &data);
             kept += weight * f64::from(share);
             total += weight;
@@ -680,7 +701,9 @@ fn needs_gpu_shafts_resolve_the_cloud_gaps() {
         }
     }
     let error = error / f64::from(blocks);
-    println!("shaft cloud share error: {error} over {blocks} blocks, kept {least}..{most}");
+    println!(
+        "shaft cloud share error: {error} over {blocks} blocks, kept {least}..{most}, at the sun {at_sun}"
+    );
     assert!(blocks > 100, "{blocks} blocks carry the in-scatter");
     assert!(
         most - least >= 0.5,

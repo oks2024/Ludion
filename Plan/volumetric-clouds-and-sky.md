@@ -1,7 +1,8 @@
 # Plan: Volumetric clouds and a physical sky (evaluation)
 
-> Status: **evaluation complete; awaiting the owner's two verdicts** ([Verdicts](#verdicts)). Nothing here is a shipped
-> feature: each spike is drawn only under a dev-only environment variable, with no schema change.
+> Status: **evaluation complete; verdicts in 2026-12-11** ([Verdicts](#verdicts)). The slab ships as `Clouds.mode: slab`
+> (`Plan/cloud-sky.md` decision 19; shipped in wave 08a); the volume stays dormant behind `LUDION_SPIKE_CLOUDS=volume`; the
+> atmosphere stays behind `LUDION_SPIKE_ATMOSPHERE=1`, an opt-in to come, not started.
 
 ## Why
 
@@ -30,6 +31,16 @@ Two independent questions: either answer works with either answer to the other. 
 frames. The sheet rows labelled "away" look away from the sun with fog and shafts off; the others are the gallery
 camera. Full numbers are in [Comparison: cost and look](#comparison-cost-and-look).
 
+### Owner verdicts (2026-12-11)
+
+- **Q1: flat + slab, ship it.** The slab becomes `Clouds.mode: slab` beside the flat layer. The volume stays in the code
+  behind its dev switch, dormant until the slab has shipped; the owner then decides whether it is deleted or kept.
+- **Slab ambient (decision 4 of wave 08a): a blend.** The slab's shaded side takes the sky's own colours for broken
+  cloud and eases into `color` as the authored cover closes (0.5 to 0.9), so `color` is an overcast's radiance in both
+  modes. This amends "lighting derived from sun and sky" for the slab's overcast; the atmosphere keeps its own ambient.
+- **Q2: the atmosphere as an opt-in,** only together with the low-sun set (the sunset sky and the lighting that follows
+  it). Not started.
+
 ### Q1, clouds
 
 Should the engine ship a ray-marched cloud mode beside the flat layer, and which one?
@@ -37,7 +48,7 @@ Should the engine ship a ray-marched cloud mode beside the flat layer, and which
 | Option | RTX 3090 | M4, reduced tier (estimate) | Look | Known defects | Shipping |
 |---|---|---|---|---|---|
 | flat only | 0 | 0 | Crisp streaked sheet, thin at every angle; an overcast is one even grey. | No thickness. | Delete both marches. |
-| flat + slab | +0.77 ms | about 0.5 ms | Soft domed masses; away from the sun, puffs with lit rims. | Base 110 m (on the gallery) below the shadows' plane; reads more covered than flat at low angles; a faint halo arc near the sun at 21°; 51 MiB. | A mode, a tier, a half-resolution pass. |
+| flat + slab | +0.77 ms | about 0.5 ms | Soft domed masses; away from the sun, puffs with lit rims. | As evaluated: base 110 m (on the gallery) below the shadows' plane, and reads more covered than flat at low angles; both fixed in the shipped mode, and the halo arc seen near the sun at 21° was the shaft march's, fixed for both modes (the slab section below); 51 MiB. | A mode, a tier, a half-resolution pass. |
 | flat + volume | +1.94 ms | about 0.7 to 1.0 ms | Rounded cumulus with shaded bases, more separate forms and finer edges than the slab; a darker overcast. | Faint vertical streaks; erosion gone below about 11° of elevation; the sun disc shows through thin spots; the reduced tier's 4 light steps have a visible bias; 51 MiB. | The same as the slab. |
 
 Sheet: [`artifacts/volumetric-clouds-and-sky-q1-clouds.png`](artifacts/volumetric-clouds-and-sky-q1-clouds.png), columns
@@ -89,7 +100,7 @@ also holds up better at the low step counts a reduced tier lives on (haze-free S
 each against its own reference). Choose the volume if its separate cumulus and darker overcast are the look you want:
 its estimated reduced tier is only 0.2 to 0.5 ms dearer.
 
-**Owner verdict:** pending.
+**Owner verdict:** see [Owner verdicts (2026-12-11)](#owner-verdicts-2026-12-11).
 
 ### Q2, sky
 
@@ -126,7 +137,7 @@ then loses its atmosphere path and lights from the gradient.
 The sky alone costs 0.20 ms and is the one candidate that answers the sun's height by itself. Shipped without the rest it
 makes sunsets look broken rather than better, so if that work is not wanted now, keep the gradient and delete the spike.
 
-**Owner verdict:** pending.
+**Owner verdict:** see [Owner verdicts (2026-12-11)](#owner-verdicts-2026-12-11).
 
 ## Candidate: physical atmosphere
 
@@ -193,8 +204,8 @@ shrink the multi-scatter LUT. The sky's cost then barely depends on the resoluti
 ### Exposed for the cloud spikes
 
 `atmosphere.wgsl` is binding-free: `atmosphere_transmittance` gives the sunlight reaching any point, `atmosphere_sky`
-the radiance along any ray and `atmosphere_background` the drawn sky with its disc. `Atmosphere` hands out the LUT views
-to the rest of the renderer.
+the radiance along any ray and `atmosphere_background` the drawn sky with its disc. `Atmosphere` hands out its ambient LUT
+to the rest of the renderer; the sky bind group keeps the others.
 
 ### Known gaps
 
@@ -214,8 +225,14 @@ pass; the jitter is a function of the screen pixel alone.
 - **Coverage bake**: the field's raw value (domain warp included, before `cover`/`softness`) over one 256-cell period, a
   2048² `rgba16float` with every mip computed at its own footprint. The drift offset, the seed and the remap are applied
   at lookup, so it stays stateless. A texel is 1/8 cell, so the field's two finest octaves are not in it.
-- **Slab**: `1.0 · scale` thick, centred on `altitude`. The plan's starting 1.5 closed most of the holes at the gallery
-  camera's low angles.
+- **Slab**: `1.0 · scale` thick, standing on `altitude`, the plane the ground shadows read. The plan's starting 1.5 closed
+  most of the holes at the gallery camera's low angles.
+- **Cover cut**: a ray at elevation `e` crosses `cos e / sin e` scales sideways through the slab and nearly always meets a
+  mass, so the slab read more covered than the flat layer toward the horizon (clear share at cover 0.54, softness 0.2:
+  0.03 at 10° against the flat layer's 0.31). The cause is geometry, not the field. Thinning the slab to `scale · dir.y`
+  restores the share but turns low clouds into thin streaks; the cover is cut instead, by up to 20 % toward the horizon and
+  on broken cover only (`Plan/cloud-sky.md` decision 19). The GPU test measures the clear share at 12° and cover 0.54 as
+  0.22 with the cut and 0.04 without it; cover 0.75 and up stays closed.
 - **Height profile**: a rounded base (over the lowest 15 %) and a top that tapers and climbs with how far inside a mass
   the point is (the same threshold over a ramp 0.15 wider), so masses dome.
 - **Detail**: a 128³ `rgba8unorm` tileable noise (Perlin-Worley, and Worley fBm at two higher frequencies), one tile per
@@ -231,19 +248,25 @@ pass; the jitter is a function of the screen pixel alone.
   analytically over each step. No powder term (not tried).
 - **Light sources**: the sun's irradiance is `PI ·` its colour in both sky modes, through the transmittance LUT under the
   atmosphere. The ambient from above is the ambient LUT, or the gradient's colour two thirds of the way from horizon to zenith, rising from 15 % at the base to
-  full at the top; a ground bounce (albedo 0.25, the sun dimmed by the cover) lights the base.
-- **Horizon**: the march fades out as the flat layer does, and the band under it takes `color` by the cover. `color` does
-  not shade the slab.
-- A camera at or above the slab's bottom draws no clouds.
+  full at the top; a ground bounce (albedo 0.25, the sun dimmed by the cover) lights the base. Outside the atmosphere
+  that sky ambient eases into `color` as the cover closes (below).
+- **Horizon**: the march fades out as the flat layer does, and the band under it takes `color` by the cover.
+- **Ambient (owner decision 2026-12-11)**: the light on the shaded side is the sky's, mixed toward `color` (0.75 at the
+  base to 1.6 at the top) by `smoothstep(0.5, 0.9, cover)`. A sunless cover-1 zenith then reads 2 % under the flat
+  layer's. Under the atmosphere switch the LUT ambient stays at every cover.
+- A camera at or above the altitude draws no clouds, like the flat layer. An orthographic camera sees one direction, so
+  the march does not jitter.
 
 ### Running it
 
 Code: `shaders/sky_slab.wgsl`, `shaders/snippets/cloud_march.wgsl`, `shaders/cloud_bake.wgsl` and `cloud_slab.rs`.
 
+A scene opts in with `mode: slab` on its `clouds`; the march is 64 steps with 6 toward the sun and a jitter. The dev
+switches that remain: `LUDION_SPIKE_CLOUDS=volume` draws every layer as the volume (with `_STEPS`, `_JITTER`,
+`_LIGHT_STEPS` and `_SKIP` for the volume only), and `LUDION_SPIKE_ATMOSPHERE=1` draws the sky from the atmosphere under
+flat, slab and volume. The look kit (`.exarch/spikes/cloud-look/`) selects the slab through `<scene>-slab.yaml`.
+
 ```sh
-export LUDION_SPIKE_CLOUDS=slab        # with or without LUDION_SPIKE_ATMOSPHERE=1
-export LUDION_SPIKE_CLOUDS_STEPS=64    # primary steps (default 64)
-export LUDION_SPIKE_CLOUDS_JITTER=1    # 0 turns the start offset off
 cargo run --release -p ludion-cli -- render --scene examples/gallery/cloud-sky.yaml --width 1920 --height 1080 --out sky.png
 cargo run --release -p ludion-cli -- profile --scene examples/gallery/cloud-sky.yaml --frames 120 --render-size 1920x1080
 ```
@@ -266,7 +289,15 @@ is cheaper: rays turn opaque sooner.
 
 ### Memory
 
-Coverage 42.7 MiB (2048² with mips), detail 8 MiB, ambient LUT 8 KiB. The bakes run once when the renderer is built.
+Coverage 42.7 MiB (2048² with mips), detail 8 MiB, ambient LUT 8 KiB. The bakes run once, the first frame a scene
+draws a slab (or the volume). On the RTX 3090 at 1080x1080, submit and wait, the first slab frame takes 12.1 ms (median of 12 runs, against 5.0 ms steady) in a
+renderer that has already drawn flat frames, so the bake is about 7 ms.
+In a fresh process (12 runs each, driver shader cache warm) the first frame takes 13.3 ms for the slab (12.2 to 22.2)
+against 8.0 ms for flat (7.2 to 12.0), 5 ms apart; the box was noisier in the second half of the runs. A player's first launch also pays the driver's compile of the slab pipeline,
+which these runs could not show: a first run right after a shader change once took 150 ms, and changing the shader on
+purpose reproduced only 15 to 21 ms (with the renderer's creation 0.9 s against 0.43 s), so the 150 ms is unexplained
+and may include another job on the card. As shipped (the slab on `cloud-slab.yaml`
+against `cloud-sky.yaml`, 1920x1080, two interleaved runs each), the sky draw goes from 0.245 to 1.130 ms, +0.885 ms.
 
 ### Stability and grain
 
@@ -308,17 +339,19 @@ tier would be about 4 to 5 ms there.
 
 - Geometry that reaches into the slab is not handled: the clouds are drawn only where no geometry was written.
 - No aerial perspective on the clouds.
-- The ground shadow, shafts, billboards and ambient still read the flat field at `altitude`. The slab's base is half a
-  thickness lower, so seen from the ground a cloud does not sit exactly where its shadow's caster would, and a shadow's
-  darkness is not the slab's optical depth.
-- At low elevations a ray crosses several masses, so the sky reads more covered than the flat layer's.
-- A faint halo arc shows near the sun at 21°.
+- The ground shadow, shafts, billboards and ambient still read the flat field at `altitude`, where the slab's base now
+  stands, so a cloud's shadow falls from its base; a shadow's darkness is not the slab's optical depth.
+- The cover cut keeps the share of clear sky near the flat layer's at low angles, but it is a fit, not physics.
+- The halo arc near the sun at 21° was not the slab's: it was the shaft march, whose share jumped where the eye ray
+  passes the layer's plane and was smeared along the whole ray (the dark eye at the sun, rings that moved with the
+  spacing). The flat layer had it too, hidden by its busier sky. One rule in shared code fixed both
+  (`Plan/cloud-sky.md` decision 9); it cost the shaft march 0.83 to 0.85 ms on `cloud-sky` at 1080p.
 
-### Left for the volumetric spike
+### Shared with the volumetric spike
 
 `cloud_march.wgsl` (binding-free): `slab_interval`, `cloud_march_jitter`, `cloud_coverage` and its LOD, `slab_density`,
-`slab_light_depth`, `cloud_phase_hg`, `slab_sun_scatter`. `CloudSlab` hands out the coverage and detail views,
-`Atmosphere` the ambient LUT.
+`slab_light_depth`, `cloud_phase_hg`, `slab_sun_scatter`. `CloudSlab` holds the bind group over the coverage and detail
+textures, `Atmosphere` the ambient LUT.
 
 ## Candidate: full volumetric
 

@@ -264,6 +264,8 @@ struct ShaftCloud {
     footprint: f32,
     // The last point taken, at `index * spacing`, and the one before it.
     index: u32,
+    // Where the ray leaves through the layer (`shaft_cloud_exit`).
+    t_exit: f32,
     t_a: f32,
     s_a: f32,
     t_b: f32,
@@ -285,6 +287,17 @@ fn shaft_cloud_share(origin: vec3<f32>, ray: vec3<f32>, t: f32, footprint: f32) 
     );
 }
 
+// Where an upward ray from below leaves through the layer, just short of its plane; a huge distance
+// for a ray that does not. Past it the share is 1 (the point is above the plane) and the jump there
+// would be smeared over the whole ray by the interpolation, so a sample past it keeps the share where
+// the ray left: the cloud drawn there hides the lit air behind it.
+fn shaft_cloud_exit(origin: vec3<f32>, ray: vec3<f32>) -> f32 {
+    if (ray.y > 0.0 && origin.y < shafts.cloud_look.y) {
+        return (shafts.cloud_look.y - origin.y) / ray.y * 0.999;
+    }
+    return 1e30;
+}
+
 // A march's shares before its first step; only for a `shaft_cloudy` frame.
 fn shaft_cloud_start(origin: vec3<f32>, ray: vec3<f32>, dt: f32) -> ShaftCloud {
     let to_sun = -shafts.sun_dir;
@@ -292,8 +305,9 @@ fn shaft_cloud_start(origin: vec3<f32>, ray: vec3<f32>, dt: f32) -> ShaftCloud {
     let rate = length(ray.xz - to_sun.xz * (ray.y / to_sun.y));
     let spacing = max(dt, SHAFT_CLOUD_CELLS / (shafts.cloud_shape.z * max(rate, 1e-6)));
     let footprint = spacing * rate * shafts.cloud_shape.z;
+    let t_exit = shaft_cloud_exit(origin, ray);
     let share = shaft_cloud_share(origin, ray, 0.0, footprint);
-    return ShaftCloud(origin, ray, spacing, footprint, 0u, 0.0, share, 0.0, share);
+    return ShaftCloud(origin, ray, spacing, footprint, 0u, t_exit, 0.0, share, 0.0, share);
 }
 
 // The share at `t`, for `t` rising by at most `spacing` a call. Written as a + (b - a) * f so equal
@@ -303,8 +317,13 @@ fn shaft_cloud(cloud: ptr<function, ShaftCloud>, t: f32) -> f32 {
         (*cloud).t_a = (*cloud).t_b;
         (*cloud).s_a = (*cloud).s_b;
         (*cloud).index = (*cloud).index + 1u;
+        let past = (*cloud).t_b >= (*cloud).t_exit;
         (*cloud).t_b = f32((*cloud).index) * (*cloud).spacing;
-        (*cloud).s_b = shaft_cloud_share((*cloud).origin, (*cloud).ray, (*cloud).t_b, (*cloud).footprint);
+        // Past the exit the share no longer changes: carry it instead of looking it up.
+        if (!past) {
+            let at = min((*cloud).t_b, (*cloud).t_exit);
+            (*cloud).s_b = shaft_cloud_share((*cloud).origin, (*cloud).ray, at, (*cloud).footprint);
+        }
     }
     let f = clamp((t - (*cloud).t_a) / max((*cloud).spacing, 1e-4), 0.0, 1.0);
     return (*cloud).s_a + ((*cloud).s_b - (*cloud).s_a) * f;

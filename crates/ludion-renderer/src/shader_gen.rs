@@ -201,11 +201,6 @@ pub const SAMPLES: u32 = 9216;
 /// Declared in `medium_scatter.wgsl`.
 pub const SCATTER_UNSHADOWED: u32 = 4294967295;
 
-/// `SLAB_LIGHT_STEPS`, hoisted from WGSL `const SLAB_LIGHT_STEPS: u32`.
-///
-/// Declared in `sky_slab.wgsl`, `sky_volume.wgsl`.
-pub const SLAB_LIGHT_STEPS: u32 = 6;
-
 /// `SLAB_OCTAVES`, hoisted from WGSL `const SLAB_OCTAVES: u32`.
 ///
 /// Declared in `sky_slab.wgsl`, `sky_volume.wgsl`.

@@ -1497,7 +1497,9 @@ pub struct Clouds {
     /// for wind that changes.
     #[serde(default)]
     pub offset: [f32; 2],
-    /// The shaded side's linear HDR radiance (default `[0.45, 0.46, 0.48]`); the sun adds to it.
+    /// The linear HDR radiance of an overcast's shaded side (default `[0.45, 0.46, 0.48]`): the more
+    /// the sky is covered, the more the clouds, the horizon and the ambient light take it; the sun
+    /// adds to it. In [`CloudMode::Slab`], broken clouds are shaded by the sky's own colours instead.
     #[serde(default = "clouds_color_default")]
     pub color: [f32; 3],
     /// How much the layer shades the sun, light shafts and ambient, `[0, 1]` (default `1.0`): `0`
@@ -1512,6 +1514,23 @@ pub struct Clouds {
     /// Picks the cloud field (default `0`).
     #[serde(default)]
     pub seed: u32,
+    /// How the sky draws the layer (default [`CloudMode::Flat`]).
+    #[serde(default, skip_serializing_if = "is_default_cloud_mode")]
+    pub mode: CloudMode,
+}
+
+/// How the sky draws a [`Clouds`] layer. The ground shadows, light shafts and ambient read the same
+/// density field in both modes, so they do not change with it.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum CloudMode {
+    /// A flat sheet at `altitude`, shaded from the sun and `color`. The cheapest.
+    #[default]
+    Flat,
+    /// A ray-marched slab one cloud scale thick above `altitude`: masses with height, lit rims and
+    /// darker undersides. Costs more GPU time in the sky draw, and a one-time bake of its noise
+    /// textures the first frame a scene uses it.
+    Slab,
 }
 
 fn clouds_cover_default() -> f32 {
@@ -1562,6 +1581,7 @@ impl Default for Clouds {
             shadow: one(),
             altitude: clouds_altitude_default(),
             seed: 0,
+            mode: CloudMode::Flat,
         }
     }
 }
@@ -7205,6 +7225,9 @@ fn metering_clip_default() -> [f32; 2] {
 fn exposure_range_default() -> [f32; 2] {
     [-2.0, 2.0]
 }
+fn is_default_cloud_mode(value: &CloudMode) -> bool {
+    *value == CloudMode::Flat
+}
 fn is_default_exposure_mode(value: &ExposureMode) -> bool {
     *value == ExposureMode::Manual
 }
@@ -10845,6 +10868,30 @@ mod tests {
         assert!(!out.contains("clouds"), "{out}");
         let again: Environment = serde_json::from_str(&out).unwrap();
         assert_eq!(serde_json::to_string(&again).unwrap(), out);
+    }
+
+    #[test]
+    fn cloud_mode_is_skipped_at_the_default_and_round_trips() {
+        let flat = serde_json::to_value(Clouds::default()).unwrap();
+        assert!(flat.get("mode").is_none(), "{flat}");
+        let slab = Clouds {
+            mode: CloudMode::Slab,
+            ..Clouds::default()
+        };
+        let json = serde_json::to_value(slab).unwrap();
+        assert_eq!(json["mode"], "slab");
+        assert_eq!(serde_json::from_value::<Clouds>(json).unwrap(), slab);
+    }
+
+    #[test]
+    fn an_unknown_cloud_mode_is_a_schema_error() {
+        let registry = builtin_registry();
+        let bad = "format: 1\nentities:\n  - components:\n      Environment:\n        clouds:\n          mode: volume\n";
+        let diagnostics = ludion_scene::check(bad, &registry).unwrap_err();
+        assert!(
+            diagnostics.iter().any(|d| d.code.as_str() == "L1014"),
+            "{diagnostics:?}"
+        );
     }
 
     #[test]

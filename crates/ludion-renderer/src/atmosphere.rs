@@ -1,6 +1,7 @@
-//! The physical atmosphere's look-up tables, behind the dev-only `LUDION_SPIKE_ATMOSPHERE=1` and
-//! `LUDION_SPIKE_CLOUDS` switches (`Plan/volumetric-clouds-and-sky.md`). They depend only on the planet's constants
-//! (`shaders/snippets/atmosphere.wgsl`), so they are computed once and never touched again.
+//! The physical atmosphere's look-up tables, behind the dev-only `LUDION_SPIKE_ATMOSPHERE=1` switch
+//! (`Plan/volumetric-clouds-and-sky.md`). They depend only on the planet's constants
+//! (`shaders/snippets/atmosphere.wgsl`), so they are baked once, the first frame whose sky needs them
+//! (the sky itself, or a marched cloud layer lit from them), and never touched again.
 
 use ludion_render_graph::Gpu;
 
@@ -12,10 +13,9 @@ const MULTISCATTER_SIZE: [u32; 2] = [32, 32];
 const AMBIENT_SIZE: [u32; 2] = [32, 32];
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
-/// The baked tables and the sky pipeline's group 1 over them.
+/// The sky pipeline's group 1 over the baked tables, which the bind group keeps alive, and the ambient
+/// table the marched clouds bind.
 pub(crate) struct Atmosphere {
-    transmittance: wgpu::TextureView,
-    multiscatter: wgpu::TextureView,
     ambient: wgpu::TextureView,
     bind_group: wgpu::BindGroup,
 }
@@ -157,8 +157,6 @@ impl Atmosphere {
             ],
         });
         Atmosphere {
-            transmittance,
-            multiscatter,
             ambient,
             bind_group,
         }
@@ -166,18 +164,6 @@ impl Atmosphere {
 
     pub(crate) fn bind_group(&self) -> &wgpu::BindGroup {
         &self.bind_group
-    }
-
-    /// The transmittance table, for another pass lit by the same atmosphere.
-    #[allow(dead_code, reason = "the cloud evaluation passes light from it")]
-    pub(crate) fn transmittance(&self) -> &wgpu::TextureView {
-        &self.transmittance
-    }
-
-    /// The multi-scatter table.
-    #[allow(dead_code, reason = "the cloud evaluation passes light from it")]
-    pub(crate) fn multiscatter(&self) -> &wgpu::TextureView {
-        &self.multiscatter
     }
 
     /// The upper hemisphere's mean sky radiance for a unit sun, over (r, mu_sun).

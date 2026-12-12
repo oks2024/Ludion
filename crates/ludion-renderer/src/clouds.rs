@@ -12,6 +12,7 @@
 //!     altitude: 1000.0,
 //!     color: [0.45, 0.46, 0.48],
 //!     shadow: 1.0,
+//!     mode: ludion_renderer::CloudMode::Flat,
 //! };
 //! assert!((0.0..=1.0).contains(&cloud_density([10.0, -40.0], &clouds)));
 //! ```
@@ -38,6 +39,18 @@ pub struct CloudData {
     pub color: [f32; 3],
     /// How much the layer shades the sun and the ambient, `[0, 1]`.
     pub shadow: f32,
+    /// How the sky draws the layer.
+    pub mode: CloudMode,
+}
+
+/// How the sky draws the layer; the ground shadows read the same field in both.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum CloudMode {
+    /// A flat sheet at the altitude.
+    #[default]
+    Flat,
+    /// A ray-marched slab above the altitude.
+    Slab,
 }
 
 impl CloudData {
@@ -184,6 +197,7 @@ pub fn cloud_density(xz: [f32; 2], data: &CloudData) -> f32 {
 ///     altitude: 1000.0,
 ///     color: [0.5; 3],
 ///     shadow: 1.0,
+///     mode: ludion_renderer::CloudMode::Flat,
 /// };
 /// let at = [120.0, -35.0];
 /// assert_eq!(cloud_density_lod(at, &clouds, 0.0), cloud_density(at, &clouds));
@@ -221,6 +235,7 @@ pub fn cloud_density_lod(xz: [f32; 2], data: &CloudData, footprint: f32) -> f32 
 ///     altitude: 1000.0,
 ///     color: [0.5; 3],
 ///     shadow: 1.0,
+///     mode: ludion_renderer::CloudMode::Flat,
 /// };
 /// assert_eq!(cloud_sun_share([0.0; 3], [0.0, 1.0, 0.0], &overcast), 0.0);
 /// assert_eq!(cloud_sun_share([0.0, 2000.0, 0.0], [0.0, 1.0, 0.0], &overcast), 1.0);
@@ -250,6 +265,7 @@ pub fn cloud_sun_share(p: [f32; 3], to_sun: [f32; 3], data: &CloudData) -> f32 {
 ///     altitude: 1000.0,
 ///     color: [0.5; 3],
 ///     shadow: 1.0,
+///     mode: ludion_renderer::CloudMode::Flat,
 /// };
 /// let (at, up) = ([120.0, 0.0, -35.0], [0.0, 1.0, 0.0]);
 /// assert_eq!(
@@ -284,6 +300,7 @@ mod tests {
             altitude: 1000.0,
             color: [0.5; 3],
             shadow: 1.0,
+            mode: CloudMode::Flat,
         }
     }
 

@@ -4133,7 +4133,7 @@
             ]
           },
           "color": {
-            "description": "The shaded side's linear HDR radiance (default `[0.45, 0.46, 0.48]`); the sun adds to it.",
+            "description": "The linear HDR radiance of an overcast's shaded side (default `[0.45, 0.46, 0.48]`): the more\nthe sky is covered, the more the clouds, the horizon and the ambient light take it; the sun\nadds to it. In [`CloudMode::Slab`], broken clouds are shaded by the sky's own colours instead.",
             "type": "array",
             "items": {
               "type": "number",
@@ -4168,8 +4168,27 @@
             "format": "uint32",
             "minimum": 0,
             "default": 0
+          },
+          "mode": {
+            "description": "How the sky draws the layer (default [`CloudMode::Flat`]).",
+            "$ref": "#/$defs/CloudMode"
           }
         }
+      },
+      "CloudMode": {
+        "description": "How the sky draws a [`Clouds`] layer. The ground shadows, light shafts and ambient read the same\ndensity field in both modes, so they do not change with it.",
+        "oneOf": [
+          {
+            "description": "A flat sheet at `altitude`, shaded from the sun and `color`. The cheapest.",
+            "type": "string",
+            "const": "flat"
+          },
+          {
+            "description": "A ray-marched slab one cloud scale thick above `altitude`: masses with height, lit rims and\ndarker undersides. Costs more GPU time in the sky draw, and a one-time bake of its noise\ntextures the first frame a scene uses it.",
+            "type": "string",
+            "const": "slab"
+          }
+        ]
       }
     }
   },

@@ -1,12 +1,12 @@
-//! The marched clouds behind the dev-only evaluation switch.
+//! The marched clouds: the slab `Clouds.mode: slab` draws, and the volume behind its dev switch.
 
 use super::*;
-use crate::cloud_slab::{CloudSpikeKind, SlabMarch};
-use crate::clouds::CloudData;
+use crate::cloud_slab::{CloudMarchKind, SlabMarch};
+use crate::clouds::{CloudData, CloudMode};
 
 const PX: u32 = 128;
 
-fn clouds(cover: f32) -> CloudData {
+fn clouds(cover: f32, mode: CloudMode) -> CloudData {
     CloudData {
         offset: [0.0; 2],
         inv_scale: 1.0 / 200.0,
@@ -15,6 +15,7 @@ fn clouds(cover: f32) -> CloudData {
         altitude: 1000.0,
         color: [0.2, 0.2, 0.22],
         shadow: 1.0,
+        mode,
     }
 }
 
@@ -40,54 +41,334 @@ fn sky(look: Vec3, up: Vec3, clouds: Option<CloudData>) -> RenderScene {
     scene
 }
 
+/// A slab layer at this cover.
+fn layer(cover: f32) -> Option<CloudData> {
+    Some(clouds(cover, CloudMode::Slab))
+}
+
+/// A flat frame leaves the baked textures and the atmosphere unbuilt; the first slab frame builds them.
+#[test]
+fn needs_gpu_slab_mode_bakes_on_demand() {
+    let Some(renderer) = skip_or_renderer("slab_mode_bakes_on_demand") else {
+        return;
+    };
+    let size = FrameSize::native(PX, PX);
+    let look = Vec3::new(0.0, 0.4, -1.0);
+    for flat in [None, Some(clouds(0.5, CloudMode::Flat))] {
+        renderer
+            .render(&sky(look, Vec3::Y, flat), size)
+            .expect("flat");
+        assert!(
+            renderer.cloud_march.get().is_none(),
+            "a flat frame bakes nothing"
+        );
+        assert!(renderer.atmosphere.get().is_none());
+    }
+    renderer
+        .render(&sky(look, Vec3::Y, layer(0.5)), size)
+        .expect("slab");
+    assert!(renderer.cloud_march.get().is_some(), "the slab frame bakes");
+    assert!(renderer.atmosphere.get().is_some());
+}
+
+/// A lit scene under a sky: ground, a block, a sprite, fog and shafts, every term a layer could reach.
+fn lit_scene(layer: Option<CloudData>, ortho: bool) -> RenderScene {
+    let mut scene = sky(Vec3::new(0.0, 0.35, -1.0), Vec3::Y, layer);
+    let position = Vec3::new(0.0, 3.0, 12.0);
+    scene.camera = crate::scene::RenderCamera {
+        view: Mat4::look_at_rh(position, position + Vec3::new(0.0, 0.35, -1.0), Vec3::Y),
+        position,
+        ..origin_camera(PX, PX)
+    };
+    if ortho {
+        scene.camera.projection = Mat4::orthographic_rh(-8.0, 8.0, -8.0, 8.0, 0.1, 1000.0);
+    }
+    scene.sun = Some(test_sun(Vec3::new(0.2, -0.6, 0.8), Vec3::ONE, 0.002));
+    scene.meshes = vec![
+        ground(40.0),
+        cube(Vec3::new(0.0, 1.0, 0.0), Vec3::splat(2.0), [0.5; 4]),
+    ]
+    .into();
+    scene.sprites = vec![sized_sprite(
+        Vec3::new(3.0, 2.0, 3.0),
+        2.0,
+        [1.0, 0.5, 0.2, 1.0],
+        false,
+    )];
+    scene.post = Some(PostData {
+        shafts: 8.0,
+        fog_density: 0.05,
+        ..exact_post()
+    });
+    scene
+}
+
+/// `cover: 0` marches to nothing: the frame is the one with no layer, byte for byte.
+#[test]
+fn needs_gpu_zero_cover_slab_leaves_a_lit_scene_alone() {
+    let Some(renderer) = skip_or_renderer("zero_cover_slab_leaves_a_lit_scene_alone") else {
+        return;
+    };
+    for ortho in [false, true] {
+        let frame = |layer| {
+            renderer
+                .render(&lit_scene(layer, ortho), FrameSize::native(PX, PX))
+                .expect("frame")
+                .rgba
+        };
+        assert_eq!(frame(None), frame(layer(0.0)), "ortho {ortho}");
+        assert_ne!(
+            frame(None),
+            frame(layer(0.8)),
+            "ortho {ortho}: the layer reaches this frame"
+        );
+    }
+}
+
+/// The slab stands on the altitude, so a camera under it, near or far, sees it and one at or above sees
+/// nothing, as with the flat layer.
+#[test]
+fn needs_gpu_slab_is_seen_from_just_under_its_base() {
+    let Some(renderer) = skip_or_renderer("slab_is_seen_from_just_under_its_base") else {
+        return;
+    };
+    let size = FrameSize::native(PX, PX);
+    let frame = |height: f32, cover: f32| {
+        let mut scene = sky(Vec3::Y, Vec3::Z, layer(cover));
+        scene.camera.position = Vec3::new(0.0, height, 0.0);
+        scene.camera.view = Mat4::look_at_rh(
+            scene.camera.position,
+            scene.camera.position + Vec3::Y,
+            Vec3::Z,
+        );
+        renderer.render(&scene, size).expect("frame").rgba
+    };
+    let altitude = 1000.0;
+    for height in [altitude - 0.4 * 200.0, altitude - 1.0] {
+        assert_ne!(frame(height, 1.0), frame(height, 0.0), "from {height}");
+    }
+    assert_eq!(frame(altitude, 1.0), frame(altitude, 0.0), "from the base");
+    assert_eq!(
+        frame(altitude + 50.0, 1.0),
+        frame(altitude + 50.0, 0.0),
+        "from above"
+    );
+}
+
+/// An orthographic camera sees the sky along one direction, so the slab is one colour; a sprite still
+/// draws over it.
+#[test]
+fn needs_gpu_ortho_slab_is_one_colour_under_a_sprite() {
+    let Some(renderer) = skip_or_renderer("ortho_slab_is_one_colour_under_a_sprite") else {
+        return;
+    };
+    let look = Vec3::new(0.0, 0.5, -1.0).normalize();
+    let mut scene = sky(look, Vec3::Y, layer(0.54));
+    scene.camera.projection = Mat4::orthographic_rh(-8.0, 8.0, -8.0, 8.0, 0.1, 1000.0);
+    let bare = renderer
+        .render(&scene, FrameSize::native(PX, PX))
+        .expect("bare");
+    let corner = pixel(&bare, 2, 2);
+    for (x, y) in [(PX - 3, 2), (2, PX - 3), (PX - 3, PX - 3), (PX / 2, PX / 2)] {
+        assert_eq!(pixel(&bare, x, y), corner, "a different colour at {x},{y}");
+    }
+    scene.sprites = vec![sized_sprite(look * 20.0, 6.0, [1.0, 0.0, 0.0, 1.0], false)];
+    let over = renderer
+        .render(&scene, FrameSize::native(PX, PX))
+        .expect("over");
+    assert_ne!(
+        pixel(&over, PX / 2, PX / 2),
+        corner,
+        "the sprite draws over the sky"
+    );
+    assert_eq!(pixel(&over, 2, 2), corner);
+}
+
+/// Easing the weather moves no frame by much more than its neighbours do: the cover cut and the cover
+/// threshold have no step in them.
+#[test]
+fn needs_gpu_cover_eases_without_a_jump() {
+    let Some(renderer) = skip_or_renderer("cover_eases_without_a_jump") else {
+        return;
+    };
+    let size = FrameSize::native(PX, PX);
+    let up = 12.0_f32.to_radians();
+    let frame = |cover: f32| {
+        let mut scene = sky(Vec3::new(0.0, up.sin(), -up.cos()), Vec3::Y, layer(cover));
+        scene.camera.projection = Mat4::perspective_rh(10.0_f32.to_radians(), 1.0, 0.1, 1000.0);
+        renderer.render(&scene, size).expect("frame").rgba
+    };
+    let distance = |a: &[u8], b: &[u8]| {
+        a.iter()
+            .zip(b)
+            .map(|(a, b)| f64::from(a.abs_diff(*b)))
+            .sum::<f64>()
+            / a.len() as f64
+    };
+    for from in [0.22_f32, 0.82] {
+        let frames: Vec<_> = (0..=12).map(|i| frame(from + 0.005 * i as f32)).collect();
+        let mut steps: Vec<f64> = frames.windows(2).map(|w| distance(&w[0], &w[1])).collect();
+        let worst = steps.iter().copied().fold(0.0, f64::max);
+        steps.sort_by(f64::total_cmp);
+        let median = steps[steps.len() / 2];
+        println!("cover {from}: median step {median}, worst {worst}");
+        assert!(
+            worst <= 2.0 * median + 0.05,
+            "cover {from}: a step of {worst} against a median {median}"
+        );
+    }
+}
+
+/// The share of the sky behind the layer that gets through it (1 clear, 0 closed) at each pixel of a
+/// frame looking at a bright sun disc: the frame with the disc minus the frame without it, over the same
+/// difference with no layer. The disc is not a light (the sun's colour is zero) and the ambient the
+/// layer takes from the sky does not read the disc, so the clouds' own radiance cancels out, whatever
+/// it is, and only the background they hide is left.
+fn transmittance(renderer: &Renderer, data: CloudData, position: Vec3, elevation: f32) -> Vec<f64> {
+    let look = Vec3::new(0.0, elevation.sin(), -elevation.cos());
+    let frame = |data: Option<CloudData>, disc: bool| {
+        let mut scene = sky(look, Vec3::Y, data);
+        scene.camera.position = position;
+        scene.camera.view = Mat4::look_at_rh(position, position + look, Vec3::Y);
+        scene.camera.projection = Mat4::perspective_rh(5.0_f32.to_radians(), 1.0, 0.1, 1000.0);
+        scene.sun = Some(test_sun(-look, Vec3::ZERO, 0.005));
+        let environment = scene.environment.as_mut().expect("environment");
+        environment.sun_disc_size = if disc { 20.0 } else { 0.001 };
+        environment.sun_disc_intensity = 0.5;
+        renderer
+            .render(&scene, FrameSize::native(PX, PX))
+            .expect("frame")
+    };
+    let channel = |image: &RenderedImage| -> Vec<f64> {
+        image
+            .rgba
+            .chunks(4)
+            .map(|p| linear_from_srgb8(p[1]))
+            .collect()
+    };
+    let (bare_on, bare_off) = (channel(&frame(None, true)), channel(&frame(None, false)));
+    let (on, off) = (
+        channel(&frame(Some(data), true)),
+        channel(&frame(Some(data), false)),
+    );
+    (0..on.len())
+        .map(|i| ((on[i] - off[i]) / (bare_on[i] - bare_off[i])).clamp(0.0, 1.0))
+        .collect()
+}
+
+/// The sky the slab leaves clear at a low angle stays near the flat layer's: a ray there crosses many
+/// scales of cloud sideways and, uncut, would close every gap. Masses of 200 m at 1000 m, a narrow camera
+/// 12 degrees up, ten offsets; a pixel is clear where under 0.3 of the sky is hidden.
+///
+/// The share is measured against a sun disc behind the layer (see [`transmittance`]), since the clouds'
+/// own brightness at cover 0.54 is mostly the sky's and cannot stand for their opacity. On the
+/// RTX 3090: 0.22 clear with the cut, 0.04 without it.
+#[test]
+fn needs_gpu_slab_keeps_gaps_at_a_low_angle() {
+    const FLOOR: f64 = 0.1;
+    let Some(renderer) = skip_or_renderer("slab_keeps_gaps_at_a_low_angle") else {
+        return;
+    };
+    let data = CloudData {
+        softness: 0.2,
+        ..clouds(0.54, CloudMode::Slab)
+    };
+    let (mut clear, mut total) = (0usize, 0usize);
+    for i in 0..10 {
+        let share = transmittance(
+            &renderer,
+            data,
+            Vec3::new(437.0 * i as f32, 0.0, 191.0 * i as f32),
+            12.0_f32.to_radians(),
+        );
+        clear += share.iter().filter(|&&t| t > 0.7).count();
+        total += share.len();
+    }
+    let clear = clear as f64 / total as f64;
+    println!("slab clear share at 12 degrees: {clear}");
+    assert!(
+        clear > FLOOR,
+        "the slab closed the sky at a low angle: {clear} clear"
+    );
+}
+
+/// A sunless overcast seen from below is the layer's `color`, as the flat layer draws it: the slab's
+/// shaded side takes `color` as the cover closes.
+#[test]
+fn needs_gpu_slab_overcast_matches_the_flat_layer() {
+    let Some(renderer) = skip_or_renderer("slab_overcast_matches_the_flat_layer") else {
+        return;
+    };
+    let zenith = |mode| {
+        let mut scene = sky(Vec3::Y, Vec3::Z, Some(clouds(1.0, mode)));
+        scene.sun = None;
+        scene.post = Some(PostData {
+            exposure: 0.5,
+            ..exact_post()
+        });
+        let image = renderer
+            .render(&scene, FrameSize::native(PX, PX))
+            .expect("frame");
+        linear_from_srgb8(pixel(&image, PX / 2, PX / 2)[1])
+    };
+    let (flat, slab) = (zenith(CloudMode::Flat), zenith(CloudMode::Slab));
+    println!("sunless overcast at the zenith: flat {flat}, slab {slab}");
+    assert!(
+        (slab - flat).abs() <= 0.1 * flat,
+        "the slab's overcast is {slab} against the flat layer's {flat}"
+    );
+}
+
 /// No cover marches to exactly the background; full cover is a grey ceiling.
 ///
 /// The frame is 8-bit, so a NaN cannot be read back as one; the composite writes it as black, which
 /// the lower bound on the overcast pixel catches.
 #[test]
-fn needs_gpu_cloud_spikes_clear_is_the_background_and_overcast_is_grey() {
-    let Some(mut renderer) = skip_or_renderer("cloud_spikes_clear_is_the_background") else {
+fn needs_gpu_marched_clouds_clear_is_the_background_and_overcast_is_grey() {
+    let Some(mut renderer) = skip_or_renderer("marched_clouds_clear_is_the_background") else {
         return;
     };
-    for kind in [CloudSpikeKind::Slab, CloudSpikeKind::Volume] {
-        renderer.set_cloud_spike(Some((kind, SlabMarch::default_for(kind))));
-        for atmosphere in [false, true] {
-            renderer.set_atmosphere_spike(atmosphere);
-            check_clear_and_overcast(&mut renderer, kind, atmosphere);
-        }
+    for atmosphere in [false, true] {
+        renderer.set_atmosphere_spike(atmosphere);
+        // The slab through the layer's mode, the volume through the switch over a flat layer.
+        renderer.set_cloud_volume(None);
+        check_clear_and_overcast(&renderer, CloudMode::Slab, "slab", atmosphere);
+        renderer.set_cloud_volume(Some(SlabMarch::default_for(CloudMarchKind::Volume)));
+        check_clear_and_overcast(&renderer, CloudMode::Flat, "volume", atmosphere);
     }
 }
 
-fn check_clear_and_overcast(renderer: &mut Renderer, kind: CloudSpikeKind, atmosphere: bool) {
+fn check_clear_and_overcast(renderer: &Renderer, mode: CloudMode, kind: &str, atmosphere: bool) {
     let size = FrameSize::native(PX, PX);
+    let layer = |cover| Some(clouds(cover, mode));
     // Low enough to take in the horizon band as well as the marched sky.
     let look = Vec3::new(0.0, 0.4, -1.0);
     let none = renderer
         .render(&sky(look, Vec3::Y, None), size)
         .expect("none");
     let clear = renderer
-        .render(&sky(look, Vec3::Y, Some(clouds(0.0))), size)
+        .render(&sky(look, Vec3::Y, layer(0.0)), size)
         .expect("clear");
-    assert!(clear.rgba == none.rgba, "{kind:?}, atmosphere {atmosphere}");
+    assert!(clear.rgba == none.rgba, "{kind}, atmosphere {atmosphere}");
 
     let overcast = renderer
-        .render(&sky(Vec3::Y, Vec3::Z, Some(clouds(1.0))), size)
+        .render(&sky(Vec3::Y, Vec3::Z, layer(1.0)), size)
         .expect("overcast");
     let zenith = pixel(&overcast, PX / 2, PX / 2);
     let [r, g, b, _] = zenith.map(i32::from);
     let (low, high) = (r.min(g).min(b), r.max(g).max(b));
     assert!(
         low > 10 && high < 250,
-        "{kind:?}, atmosphere {atmosphere}: {zenith:?}"
+        "{kind}, atmosphere {atmosphere}: {zenith:?}"
     );
     assert!(
         high - low < 40,
-        "{kind:?}, atmosphere {atmosphere}: {zenith:?}"
+        "{kind}, atmosphere {atmosphere}: {zenith:?}"
     );
     // Looking at the sun: the overcast hides it, and its own ceiling is darker than the disc.
     let toward_sun = Vec3::new(0.0, 1.0, -0.7);
-    let at_sun = |renderer: &mut Renderer, cover| {
-        let mut scene = sky(toward_sun, Vec3::Z, Some(clouds(cover)));
+    let at_sun = |cover| {
+        let mut scene = sky(toward_sun, Vec3::Z, layer(cover));
         let environment = scene.environment.as_mut().expect("environment");
         environment.sun_disc_size = 5.0;
         environment.sun_disc_intensity = 8.0;
@@ -95,9 +376,9 @@ fn check_clear_and_overcast(renderer: &mut Renderer, kind: CloudSpikeKind, atmos
         let [r, g, b, _] = pixel(&image, PX / 2, PX / 2).map(u32::from);
         r + g + b
     };
-    let (open, hidden) = (at_sun(renderer, 0.0), at_sun(renderer, 1.0));
+    let (open, hidden) = (at_sun(0.0), at_sun(1.0));
     assert!(
         hidden < open,
-        "{kind:?}, atmosphere {atmosphere}: {hidden} under cloud, {open} clear"
+        "{kind}, atmosphere {atmosphere}: {hidden} under cloud, {open} clear"
     );
 }

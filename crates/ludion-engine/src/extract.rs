@@ -2661,6 +2661,10 @@ fn extract_clouds(world: &World, ids: &EntityList, now: GameTime) -> Option<Clou
         altitude: clouds.altitude,
         color: clouds.color,
         shadow: clouds.shadow,
+        mode: match clouds.mode {
+            crate::components::CloudMode::Flat => ludion_renderer::CloudMode::Flat,
+            crate::components::CloudMode::Slab => ludion_renderer::CloudMode::Slab,
+        },
     })
 }
 

@@ -1,5 +1,5 @@
 ---
-description: The Environment cloud layer: its fields, cloud shadows, shafts, overcast light and limits
+description: The Environment cloud layer: fields, flat and slab modes, cloud shadows, shafts, overcast, limits
 ---
 
 # Clouds
@@ -18,7 +18,8 @@ ludion render --scene examples/gallery/cloud-sky.yaml --frames 0,300,600,900 --w
 
 The strip has one labelled cell per tick listed, so the drift reads across it.
 `examples/gallery/cloud-sky.yaml` is open ground under broken cloud, with fog and shafts on, lit
-tilemap walls and a stand of lit sprites.
+tilemap walls and a stand of lit sprites; `examples/gallery/cloud-slab.yaml` is the same scene with
+`mode: slab`.
 
 ## Format
 
@@ -50,6 +51,7 @@ Every field written out:
           shadow: 1.0
           altitude: 1000.0
           seed: 0
+          mode: flat
 ```
 
 | Field | Default | Range | Meaning |
@@ -59,10 +61,28 @@ Every field written out:
 | `softness` | `0.5` | `[0, 1]` | Edge softness: `0` is hard-edged, `1` is wispy. |
 | `drift` | `[3.0, 1.0]` | m/s on world `x`, `z` | The wind. |
 | `offset` | `[0.0, 0.0]` | metres on world `x`, `z` | Added to `drift · t`. A game integrates it for wind that changes, wrapped to `Clouds::period_metres()` (see Weather that changes). |
-| `color` | `[0.45, 0.46, 0.48]` | linear HDR, `>= 0` (`L1263`) | Radiance of the shaded side; the sun adds to it. |
+| `color` | `[0.45, 0.46, 0.48]` | linear HDR, `>= 0` (`L1263`) | Radiance of an overcast's shaded side: the more the sky is covered, the more the clouds, the horizon and the ambient light take it; the sun adds to it. In `slab` mode, broken clouds are shaded by the sky's own colours instead (see Slab mode). |
 | `shadow` | `1.0` | `[0, 1]` | How much the layer shades the sun, shafts and ambient; `0` leaves lighting as without clouds. |
 | `altitude` | `1000.0` | `> 0`, metres | World `y` of the layer. |
 | `seed` | `0` | `u32` | Picks the cloud field. |
+| `mode` | `flat` | `flat`, `slab` | How the sky draws the layer; the shadows, shafts and ambient read the same field in both. Not written at `flat`. |
+
+## Slab mode
+
+`flat` draws a sheet at `altitude`: crisp, streaked, the cheapest. `slab` draws masses with height, lit
+rims and darker undersides: a ray-marched slab one `scale` thick standing on `altitude`, so a cloud's
+shadow falls from its base. Pick it when the sky is in view and its cost is affordable: about 0.9 ms
+more GPU in the sky draw at 1080p on the pinned RTX 3090, growing with
+the sky's share of the screen. The first frame that draws a slab bakes its noise textures once
+(51 MiB, kept for the renderer's life, about 6 to 7 ms); a scene that never asks bakes nothing.
+
+- **Broken cloud toward the horizon** is cut back a little so gaps stay: a ray there crosses far more
+  cloud than one overhead. Cover from 0.75 up stays closed.
+- **`color` and the sky.** Broken clouds are shaded by the sky's own colours, easing into `color` between
+  `cover` 0.5 and 0.9. So in `slab`, `color` does not change the clouds at `cover` 0.5 or below:
+  darken the sky colours too (see Day and night). Under the physical sky (dev switch) the atmosphere
+  lights them at every cover.
+- **An orthographic camera** sees the sky along one direction, so the slab is one colour.
 
 ## What reads the layer
 
@@ -106,12 +126,14 @@ it, turning the sky from clear to storm and back.
 ## Day and night
 
 `color` is an absolute radiance, not a tint of the sun: left alone, the clouds glow at night. The
-system that moves the `DirectionalLight` and the sky gradient scales it too, with a floor for the
-night sky:
+system that moves the `DirectionalLight` scales it with a floor for the night sky. In `slab` mode it
+scales the sky colours the same way, since they shade broken clouds:
 
 ```rust
 let light = (sun_intensity / NOON_INTENSITY).max(NIGHT_FLOOR);
 clouds.color = DAY_COLOR.map(|channel| channel * light);
+environment.sky_zenith = DAY_ZENITH.map(|channel| channel * light);
+environment.sky_horizon = DAY_HORIZON.map(|channel| channel * light);
 ```
 
 ## Per-scene constants
@@ -135,6 +157,8 @@ Set these per scene, not per frame; the clouds jump when one changes.
 
 - **Reflection-probe captures omit the layer** (`ludion docs reflection-probes`).
 - **A camera at or above `altitude` sees no clouds.**
+- **Slab limits:** geometry that reaches into the slab is not handled (clouds draw only where no
+  geometry was written), and the clouds take no haze or aerial perspective.
 - **These keep the clear-sky sun:** the GI bake and its injected sun, the composite's haze colour, and
   point and spot light scatter.
 - **No sim-side query** answers how much sun reaches a point.

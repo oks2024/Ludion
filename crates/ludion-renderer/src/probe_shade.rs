@@ -758,6 +758,7 @@ mod tests {
                     altitude: 1000.0,
                     color: [0.8, 0.0, 0.0],
                     shadow: 1.0,
+                    mode: crate::clouds::CloudMode::Flat,
                 }),
             );
             println!("sky-only probe under cover {cover}: {worst}");
