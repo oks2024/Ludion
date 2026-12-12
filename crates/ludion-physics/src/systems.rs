@@ -939,6 +939,7 @@ fn write<P: PhysicsPose, R: ParentPose>(
         .then_some(primed.world)
     });
     if let Some(mut physics) = adopted {
+        physics.note_pose_time(world);
         physics.last_write_frame = Some(ctx.frame.as_u64());
         physics.last_write_held = held;
         world.insert_resource(physics);
@@ -957,6 +958,7 @@ fn write<P: PhysicsPose, R: ParentPose>(
         &inputs.surface_cells,
         &inputs.mesh_surfaces,
     );
+    physics.note_pose_time(world);
     physics.last_write_frame = Some(ctx.frame.as_u64());
     physics.last_write_held = held;
     apply(world, &mut physics, &inputs);

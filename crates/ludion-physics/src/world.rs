@@ -339,7 +339,17 @@ const PHYSICS_BLOB_MAGIC: [u8; 4] = *b"LPB1";
 
 /// The layout version of a tagged blob's body (the field set of `SnapshotOwned`). A blob written
 /// at another version is refused rather than decoded positionally into the wrong shape.
+///
+/// The one exception is the pose clock's tail ([`POSE_TIME_MARKER`]): it is written only when it
+/// differs from `last_step_dt`, which is the default unless time is scaled, held or frozen, so a
+/// blob without it is byte-identical to one written before the tail existed and every committed
+/// replay stays valid. Any later field bumps the version.
 pub const PHYSICS_BLOB_VERSION: u32 = 2;
+
+/// Ends a blob whose pose clock is not its default: the clock as an `f32` in little-endian bytes
+/// comes right before it. A body never ends in it: its last field is `last_write_held`, one 0 byte
+/// or a `u64` frame count whose top bytes are 0.
+const POSE_TIME_MARKER: [u8; 4] = *b"LPT1";
 
 /// The snapshot as written. Borrowed, because the solver state is not `Clone`.
 #[derive(Serialize)]
@@ -364,7 +374,7 @@ struct SnapshotRef<'a> {
 
 /// The snapshot as read — the same fields in the same order, so the two encode identically. The
 /// encoding is positional: **any field change here, or in a type it holds, bumps
-/// [`PHYSICS_BLOB_VERSION`].**
+/// [`PHYSICS_BLOB_VERSION`]** (the pose clock's tail is the one exception, see there).
 #[derive(Deserialize)]
 struct SnapshotOwned {
     rapier: RapierWorld,
@@ -607,6 +617,10 @@ pub struct PhysicsWorld {
     pub(crate) frozen: bool,
     /// See [`last_step_dt`](PhysicsWorld::last_step_dt). Rides the snapshot.
     pub(crate) last_step_dt: f32,
+    /// The gameplay seconds the colliders' last pose change took: what a kinematic obstacle's
+    /// solver velocity must be divided by to read per gameplay second. It adds up the ticks a
+    /// frozen step left pending. Rides the snapshot as an optional tail.
+    pub(crate) pose_time: f32,
     /// The `(sensor, other)` pairs overlapping as of the last non-frozen step, sorted ascending —
     /// the baseline `collect_sensors` diffs against. Rides the snapshot, the `touching` precedent.
     pub(crate) sensing: Vec<(EntityId, EntityId)>,
@@ -709,6 +723,7 @@ impl PhysicsWorld {
             time_scale: 1.0,
             frozen: false,
             last_step_dt: seconds_per_tick(tick_rate),
+            pose_time: seconds_per_tick(tick_rate),
             sensing: Vec::new(),
             occupants: Vec::new(),
             sensor_events: Vec::new(),
@@ -802,6 +817,18 @@ impl PhysicsWorld {
         } else {
             seconds_per_tick(self.tick_rate) * clock.map_or(1.0, |clock| clock.applied_scale())
         }
+    }
+
+    /// Records the gameplay time the poses written this tick took, before the write pass moves
+    /// `last_write_held` (which [`gameplay_dt`](PhysicsWorld::gameplay_dt) compares against). A step
+    /// that was frozen left its ticks pending, so they add up until one runs.
+    pub(crate) fn note_pose_time(&mut self, world: &World) {
+        let passed = self.gameplay_dt(world);
+        self.pose_time = if self.last_step_dt > 0.0 {
+            passed
+        } else {
+            self.pose_time + passed
+        };
     }
 
     /// Applies a scene's `physics:` block: gravity, the solver and stabilization iteration counts,
@@ -1652,7 +1679,13 @@ impl PhysicsWorld {
             last_write_frame: self.last_write_frame,
             last_write_held: self.last_write_held,
         };
-        bincode::serialize_into(out, &body).map_err(|why| PhysicsError::Encode(why.to_string()))
+        bincode::serialize_into(&mut *out, &body)
+            .map_err(|why| PhysicsError::Encode(why.to_string()))?;
+        if self.pose_time.to_bits() != self.last_step_dt.to_bits() {
+            out.extend_from_slice(&self.pose_time.to_le_bytes());
+            out.extend_from_slice(&POSE_TIME_MARKER);
+        }
+        Ok(())
     }
 
     /// Rebuilds a world from [`to_bytes`](PhysicsWorld::to_bytes), stepping at `tick_rate`.
@@ -1672,12 +1705,18 @@ impl PhysicsWorld {
             ));
         };
         let body = check_blob_tag(rest)?;
-        // `bincode::deserialize` is this chain plus `allow_trailing_bytes`; a blob with a tail is corrupt.
+        let (body, tail) = split_pose_time(body)?;
+        // `bincode::deserialize` is this chain plus `allow_trailing_bytes`; anything else after the body is corrupt.
         let snapshot: SnapshotOwned = bincode::DefaultOptions::new()
             .with_fixint_encoding()
             .reject_trailing_bytes()
             .deserialize(body)
-            .map_err(|why| PhysicsError::Decode(why.to_string()))?;
+            .map_err(|why| {
+                PhysicsError::Decode(format!(
+                    "the blob's body does not decode ({why}); a blob ends in its body or in an \
+                     8-byte pose clock tail, an f32 and the marker LPT1"
+                ))
+            })?;
         let mut world = PhysicsWorld {
             rapier: snapshot.rapier,
             table: snapshot.table,
@@ -1722,6 +1761,7 @@ impl PhysicsWorld {
             time_scale: 1.0,
             frozen: false,
             last_step_dt: snapshot.last_step_dt,
+            pose_time: tail.unwrap_or(snapshot.last_step_dt),
             occupants: snapshot.sensing.iter().map(|pair| pair.1).collect(),
             sensing: snapshot.sensing,
             sensor_events: snapshot.sensor_events,
@@ -3927,6 +3967,26 @@ fn check_blob_tag(rest: &[u8]) -> Result<&[u8], PhysicsError> {
     Ok(body)
 }
 
+/// Splits a blob's pose clock tail off `body`: the body and the clock, `None` when the blob has no
+/// tail.
+fn split_pose_time(body: &[u8]) -> Result<(&[u8], Option<f32>), PhysicsError> {
+    let Some(without) = body.strip_suffix(&POSE_TIME_MARKER) else {
+        return Ok((body, None));
+    };
+    let Some((rest, value)) = without.split_last_chunk::<4>() else {
+        return Err(PhysicsError::Decode(
+            "the blob ends in a pose clock marker with no clock before it".to_string(),
+        ));
+    };
+    let time = f32::from_le_bytes(*value);
+    if !time.is_finite() || time < 0.0 {
+        return Err(PhysicsError::Decode(format!(
+            "the blob's pose clock is {time}, which is not a finite time of zero or more seconds"
+        )));
+    }
+    Ok((rest, Some(time)))
+}
+
 /// The inverse of [`entity_bits`].
 pub(crate) fn entity_from_bits(bits: u128) -> EntityId {
     EntityId::new(bits as u32, (bits >> 32) as u32)
@@ -3950,6 +4010,94 @@ mod tests {
 
     fn pin_offset() -> usize {
         10
+    }
+
+    /// The bytes after the tag, so a layout change shows as a different length or hash.
+    fn body_of(bytes: &[u8]) -> &[u8] {
+        let pin = usize::from(u16::from_le_bytes([bytes[8], bytes[9]]));
+        &bytes[10 + pin..]
+    }
+
+    fn fnv1a(bytes: &[u8]) -> u64 {
+        bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+            (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
+        })
+    }
+
+    fn stepped_at_scale_one() -> PhysicsWorld {
+        let mut world = PhysicsWorld::new(TickRate::DEFAULT);
+        for _ in 0..3 {
+            world.step();
+        }
+        world
+    }
+
+    /// Recorded before the pose clock was added: a world at the default clock writes the same
+    /// bytes, so blobs written before the tail existed still decode, and the version, which rides
+    /// the replay content hash, does not move.
+    #[test]
+    fn a_default_clock_writes_the_bytes_it_always_did() {
+        let default = PhysicsWorld::new(TickRate::DEFAULT).to_bytes().unwrap();
+        assert_eq!(body_of(&default).len(), 1850);
+        assert_eq!(fnv1a(body_of(&default)), 0x15a6_51f9_d0dd_8ddf);
+        let stepped = stepped_at_scale_one().to_bytes().unwrap();
+        assert_eq!(body_of(&stepped).len(), 1850);
+        assert_eq!(fnv1a(body_of(&stepped)), 0xcfd6_128f_8922_2daf);
+    }
+
+    #[test]
+    fn a_pose_clock_off_its_default_rides_the_blob_as_a_tail() {
+        let mut world = PhysicsWorld::new(TickRate::DEFAULT);
+        world.pose_time = 0.25;
+        let bytes = world.to_bytes().unwrap();
+        let plain = PhysicsWorld::new(TickRate::DEFAULT).to_bytes().unwrap();
+        assert_eq!(bytes.len(), plain.len() + 8);
+        assert_eq!(&bytes[..plain.len()], &plain[..]);
+        assert!(bytes.ends_with(b"LPT1"));
+        let back = PhysicsWorld::from_bytes(&bytes, TickRate::DEFAULT).unwrap();
+        assert_eq!(back.pose_time, 0.25);
+        assert_eq!(back.to_bytes().unwrap(), bytes);
+    }
+
+    #[test]
+    fn a_blob_without_a_tail_reads_the_default_clock() {
+        let world = PhysicsWorld::from_bytes(&tagged_blob(), TickRate::DEFAULT).unwrap();
+        assert_eq!(world.pose_time, world.last_step_dt);
+    }
+
+    #[test]
+    fn a_partial_or_unknown_tail_is_refused_with_a_readable_error() {
+        let mut world = PhysicsWorld::new(TickRate::DEFAULT);
+        world.pose_time = 0.25;
+        let tailed = world.to_bytes().unwrap();
+        let plain = tagged_blob();
+        let mut cases: Vec<(String, Vec<u8>)> = (1..8)
+            .map(|k| {
+                (format!("{k} bytes of the tail"), {
+                    let mut bytes = plain.clone();
+                    bytes.extend_from_slice(&tailed[tailed.len() - k..]);
+                    bytes
+                })
+            })
+            .collect();
+        let mut other = tailed.clone();
+        let end = other.len();
+        other[end - 4..].copy_from_slice(b"LPT2");
+        cases.push(("8 bytes with another marker".to_string(), other));
+        for value in [f32::NAN, f32::INFINITY, -1.0] {
+            let mut bytes = plain.clone();
+            bytes.extend_from_slice(&value.to_le_bytes());
+            bytes.extend_from_slice(b"LPT1");
+            cases.push((format!("a clock of {value}"), bytes));
+        }
+        for (name, bytes) in cases {
+            let Err(PhysicsError::Decode(why)) =
+                PhysicsWorld::from_bytes(&bytes, TickRate::DEFAULT)
+            else {
+                panic!("{name} must be refused");
+            };
+            assert!(why.len() > 30, "{name}: the error says too little: {why}");
+        }
     }
 
     #[test]

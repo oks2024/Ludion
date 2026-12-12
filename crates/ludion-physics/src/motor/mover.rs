@@ -39,7 +39,7 @@ const MIN_MOVE: f32 = 1e-5;
 const REST_NOISE: f32 = 1e-6;
 /// The least a hit normal may oppose the motion for the skin back-off along the motion to stay
 /// bounded.
-const MIN_OPPOSING: f32 = 0.2;
+pub(crate) const MIN_OPPOSING: f32 = 0.2;
 /// Two wall normals of one entity closer than this are one wall: coplanar triangles of a mesh.
 const WALL_SAME_PLANE: f32 = 0.999;
 
@@ -461,12 +461,12 @@ fn probe_reach(snap: f32, skin: f32, snap_allowed: bool) -> f32 {
 pub(crate) fn motor_filter(
     physics: &PhysicsWorld,
     entity: EntityId,
-    motor: &CharacterMotor,
+    layer: Option<&str>,
     partners: Partners,
 ) -> QueryFilter {
     let mut filter = QueryFilter::new().exclude(entity).body_layers_only();
     filter.partners.extend_from_slice(partners.as_slice());
-    for name in physics.ignored_by(motor.layer.as_deref()) {
+    for name in physics.ignored_by(layer) {
         filter = filter.ignore_layer(name);
     }
     filter
@@ -638,7 +638,12 @@ impl<'a> Solver<'a> {
         };
         let margin = 2.0 * motor.skin_width + 1e-3;
         let filter = physics
-            .sweep_filter(&motor_filter(physics, entity, motor, Partners::NONE))
+            .sweep_filter(&motor_filter(
+                physics,
+                entity,
+                motor.layer.as_deref(),
+                Partners::NONE,
+            ))
             .expect("a motor's ignored layers come from the layer table")
             .with_partners(motor_partners(world, entity));
         Solver {
@@ -759,8 +764,14 @@ impl<'a> Solver<'a> {
     fn pinned(&self, prop: EntityId, direction: [f32; 3], need: f32) -> bool {
         let limit = need + self.skin;
         self.timed(QueryKind::PropFree, || {
-            self.physics
-                .prop_free_distance(prop, direction, limit, &self.filter, self.gathered())
+            self.physics.prop_free_distance(
+                prop,
+                direction,
+                limit,
+                &self.filter,
+                self.gathered(),
+                |_| false,
+            )
         }) < limit
     }
 

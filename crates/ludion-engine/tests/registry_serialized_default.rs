@@ -42,6 +42,13 @@ fn fixtures(name: &str) -> Vec<Value> {
             "part": "a",
             "root": entity_ref(),
         })],
+        "ThrustMotor" => vec![
+            json!({}),
+            json!({
+                "collision": { "bounce": { "restitution": 0.5 } },
+                "plane": { "axes": "xz", "at": 1.0 },
+            }),
+        ],
         "SkinBone" => vec![json!({ "skin": entity_ref(), "bone": "b" })],
         "UiWorldAnchor" => vec![json!({ "target": entity_ref() })],
         "UiGroup" => vec![json!({ "group": entity_ref() })],

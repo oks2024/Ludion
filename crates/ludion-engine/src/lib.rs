@@ -163,6 +163,7 @@ pub mod sweep;
 pub mod target_assist;
 mod terrain;
 mod terrain_draw;
+mod thrust;
 mod tick_observer;
 mod trace;
 pub mod trail;
@@ -423,7 +424,7 @@ pub use scene_check::{
     scene_hierarchy_body_diagnostics, scene_layer_diagnostics, scene_light_exposure_diagnostics,
     scene_local_light_diagnostics, scene_motor_diagnostics, scene_physics_diagnostics,
     scene_prefab_clip_diagnostics, scene_sensor_diagnostics, scene_sun_diagnostics,
-    scene_surface_diagnostics, scene_terrain_diagnostics,
+    scene_surface_diagnostics, scene_terrain_diagnostics, scene_thrust_motor_diagnostics,
 };
 pub use scene_nav::scene_nav_config;
 pub use screen_effect::scene_screen_effect_diagnostics;
@@ -449,6 +450,7 @@ pub use sweep::{
 };
 pub use target_assist::target_assist_step;
 pub use terrain::{terrain_cache_dir, water_depth_at};
+pub use thrust::move_thrust;
 pub use tick_observer::TickObserver;
 pub use trace::{
     AiStatesRecord, AiTransitionRecord, ForgetTraceRecord, GroundRecord, LaneRecord, MotorRecord,

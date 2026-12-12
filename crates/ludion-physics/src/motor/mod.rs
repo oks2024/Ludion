@@ -32,6 +32,8 @@ pub(crate) use component::{
 };
 pub(crate) use gather::Gather;
 pub use ignore::IgnoreCollisions;
+pub(crate) use ignore::motor_partners;
+pub(crate) use mover::{MIN_OPPOSING, motor_filter};
 pub use mover::{
     MoveConstraint, ground_probe_reach, move_character, move_character_with, probe_character_ground,
 };

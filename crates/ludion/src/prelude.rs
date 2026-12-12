@@ -215,6 +215,12 @@
 //!   debug-draw category (`ludion docs motor`). [`LaneConstraint`] holds a motor to a `kind: path`
 //!   lane; the `LANE_*` constants are the colours (and [`LANE_ERROR_FULL`], the error that reaches
 //!   the full off-lane colour) of the `lane` debug-draw category (`ludion docs lane`).
+//! - **Thrust motor** — [`ThrustMotor`] gives a kinematic body inertial 3D motion: [`move_thrust`]
+//!   takes a [`ThrustIntent`] (linear [`ThrustLinear`], turn [`ThrustTurn`]) once per tick from a
+//!   system registered before the physics systems, integrates its `Velocity` and orientation within
+//!   the motor's limits (optionally held to a [`ThrustPlane`]) and against the physics world (a
+//!   [`ThrustCollision`] slides, stops or bounces it), and returns a [`ThrustReport`] with its
+//!   [`ThrustContact`]s or a [`ThrustError`].
 //! - **Audio** — [`AudioQueue`] (the resource a system pushes into) and [`AudioEvent`] (a sound
 //!   path and a gain). Draining and playback are the engine's job; a system only pushes.
 //!   [`play_sound`] queues a plain one-shot in one call; positional and loop calls stay on
@@ -336,16 +342,17 @@ pub use ludion_engine::{
     camera_relative_yaw, character_fit, character_fit_ignoring, check_path, crossfade, debug_draw,
     despawn_instance, dialogue_update, emit_noise, fade_ik_target, fade_layer, first_person_eye,
     fits_character, forget, forget_all, lane_error_colour, lane_frame, lane_relative,
-    load_assembly, melee_step, move_character, move_character_with, move_characters, nav_distance,
-    nav_link_done, nav_path, nav_project, nav_random_point, nav_raycast, nav_reachable, nav_steer,
-    nav_update, orbit_eye, path_follow, path_follower_motion, pending_push_displacement,
-    perception_update, play_layer, play_patterns, play_sound, posed_joint_world, prepare_map,
-    prepare_prefab, prewarm_prefab, probe_character_ground, projectiles_step, push_character,
-    reparent, report_diagnostic, report_full_diagnostic, report_stimulus, resize_character,
-    resume_character, revert_prefab, set_character_posture, set_clip_speed, set_layer_params,
-    set_look, snap_rig, spawn_map, spawn_prefab, spawn_projectile, stimuli, suspend_character,
-    switch_skin_to_ragdoll, switch_to_ragdoll, teleport_character, turn_character, unpack_prefab,
-    validate_pattern_docs, volley_hits, water_depth_at, world_transform,
+    load_assembly, melee_step, move_character, move_character_with, move_characters, move_thrust,
+    nav_distance, nav_link_done, nav_path, nav_project, nav_random_point, nav_raycast,
+    nav_reachable, nav_steer, nav_update, orbit_eye, path_follow, path_follower_motion,
+    pending_push_displacement, perception_update, play_layer, play_patterns, play_sound,
+    posed_joint_world, prepare_map, prepare_prefab, prewarm_prefab, probe_character_ground,
+    projectiles_step, push_character, reparent, report_diagnostic, report_full_diagnostic,
+    report_stimulus, resize_character, resume_character, revert_prefab, set_character_posture,
+    set_clip_speed, set_layer_params, set_look, snap_rig, spawn_map, spawn_prefab,
+    spawn_projectile, stimuli, suspend_character, switch_skin_to_ragdoll, switch_to_ragdoll,
+    teleport_character, turn_character, unpack_prefab, validate_pattern_docs, volley_hits,
+    water_depth_at, world_transform,
 };
 pub use ludion_engine::{AnimEdge, AnimGate, AnimGraph, AnimGraphState, AnimState};
 pub use ludion_engine::{Playhead, Tween, TweenClock, TweenField, TweenTrack};
@@ -421,8 +428,9 @@ pub use ludion_physics::{
     PhysicsWorld, PlatformCarry, PlatformPose, PointHit, Posture, PostureReport, PostureShape,
     QueryFilter, QueryHit, QueryLayers, ResizeReport, ResumeReport, SensorEvent, SensorPhase,
     SurfaceHit, SurfaceId, SurfaceOverlay, SurfacePart, SurfaceTable, SurfaceTag, SurfaceVelocity,
-    Sweep, SweepFilter, SweepHit, TurnReport, height_in_force, motor_capsule_segment,
-    motor_in_force, teleport_kinematic,
+    Sweep, SweepFilter, SweepHit, ThrustCollision, ThrustContact, ThrustError, ThrustIntent,
+    ThrustLinear, ThrustMotor, ThrustMotorState, ThrustPlane, ThrustReport, ThrustTurn, TurnReport,
+    height_in_force, motor_capsule_segment, motor_in_force, teleport_kinematic,
 };
 pub use ludion_projectiles as projectiles;
 pub use ludion_spatial::{

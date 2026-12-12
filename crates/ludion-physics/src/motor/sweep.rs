@@ -18,7 +18,7 @@ use crate::world::{
 
 /// How far along the cast direction a hit's normal must oppose it to count as blocking: a surface
 /// the capsule only touches while moving away reports distance 0 and is skipped.
-const BLOCKING: f32 = -1e-4;
+pub(crate) const BLOCKING: f32 = -1e-4;
 
 /// The same test for a prop resting on the ground: its cast reports the floor it touches with a
 /// normal a few thousandths off vertical, which must not read as a wall in its way.
@@ -156,7 +156,7 @@ impl PhysicsWorld {
 
     /// How far `prop` can travel along `direction` (unit) before a non-rigid collider stops it,
     /// up to `limit`. A prop whose shape cannot be cast (a compound or a mesh) is taken as free.
-    /// `filter` already excludes the motor.
+    /// `filter` already excludes the motor; `skip` names further entities that never stop it.
     pub(crate) fn prop_free_distance(
         &self,
         prop: EntityId,
@@ -164,6 +164,7 @@ impl PhysicsWorld {
         limit: f32,
         filter: &SweepFilter,
         gather: Option<&Gather>,
+        skip: impl Fn(EntityId) -> bool,
     ) -> f32 {
         let Some((shape, translation, rotation)) = self.shape_and_pose(prop) else {
             return limit;
@@ -188,7 +189,10 @@ impl PhysicsWorld {
                 let along = hit.normal[0] * direction[0]
                     + hit.normal[1] * direction[1]
                     + hit.normal[2] * direction[2];
-                hit.entity != prop && !self.is_rigid(hit.entity) && along < PROP_BLOCKING
+                hit.entity != prop
+                    && !skip(hit.entity)
+                    && !self.is_rigid(hit.entity)
+                    && along < PROP_BLOCKING
             })
             .map_or(limit, |hit| hit.distance)
     }

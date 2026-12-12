@@ -89,7 +89,10 @@ The blob opens with a tag (`LPB1`, `PHYSICS_BLOB_VERSION`, the rapier pin's vers
 field change in `SnapshotOwned` or a type it holds bumps the version, and `from_bytes` refuses a
 blob of another version or pin (`Decode`, `L3033`). An untagged blob (a keyframe recorded
 before the tag) is refused (`Decode`). The version rides the replay
-content hash; the pin does not. A
+content hash; the pin does not. The one exception to the version rule is the pose clock, the gameplay
+time of the colliders' last pose change: it follows the body as an optional 8-byte tail (an `f32` and
+`LPT1`), written only when it differs from `last_step_dt`, so blobs written before the tail existed
+still decode and the version does not move; any later field bumps the version. A
 game edit is detected by comparing a component against **the exact bits the component read back
 after the mirror last wrote it** (a lossy pose type, `Transform`'s Euler degrees, reports different
 bits than the solver held) — never a prediction — so a difference is an edit by definition and an

@@ -228,6 +228,7 @@ mod terrain_reload;
 mod terrain_t0_bench;
 mod terrain_valley;
 mod textured_particles;
+mod thrust_motor;
 mod tick_observer;
 mod tilemap;
 mod trace;

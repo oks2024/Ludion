@@ -820,6 +820,80 @@ pub fn scene_motor_diagnostics(scene: &Scene) -> Vec<Diagnostic> {
     diagnostics
 }
 
+/// Every `L1791`/`L1792`/`L1793` a checked scene's thrust motors report: no usable `Collider`
+/// beside the motor or a `CharacterMotor` on the same entity, a scene with no `physics:` block, and
+/// a `Parent`. The field rules (`L1790`) are reported by the component's validator.
+pub fn scene_thrust_motor_diagnostics(scene: &Scene) -> Vec<Diagnostic> {
+    let mut diagnostics = Vec::new();
+    for (index, entity) in scene.entities.iter().enumerate() {
+        let find = |wanted: &str| {
+            entity
+                .components
+                .iter()
+                .find(|(name, _)| name == wanted)
+                .map(|(_, value)| value)
+        };
+        if find("ThrustMotor").is_none() {
+            continue;
+        }
+        let at = format!("/entities/{index}/components");
+        match find("Collider") {
+            None => diagnostics.push(thrust_no_collider(
+                "has no Collider",
+                format!("{at}/ThrustMotor"),
+            )),
+            Some(value) => {
+                // A collider that does not parse is reported by its own validator.
+                if let Ok(collider) =
+                    serde_json::from_value::<ludion_spatial::Collider>(value.clone())
+                    && let Some(fault) = ludion_physics::thrust_collider_fault(Some(&collider))
+                {
+                    diagnostics.push(thrust_no_collider(fault, format!("{at}/Collider")));
+                }
+            }
+        }
+        if find("CharacterMotor").is_some() {
+            diagnostics.push(thrust_no_collider(
+                "also has a CharacterMotor",
+                format!("{at}/ThrustMotor"),
+            ));
+        }
+        if scene.physics.is_none() {
+            diagnostics.push(
+                Diagnostic::new(
+                    code::THRUST_MOTOR_NO_PHYSICS_SCENE,
+                    "this thrust motor belongs to the physics solver, but the scene has no \
+                     `physics:` block to install it",
+                )
+                .with_path(format!("{at}/ThrustMotor"))
+                .with_help("add `physics: { space: free }` to the scene"),
+            );
+        }
+        if find("Parent").is_some() {
+            diagnostics.push(
+                Diagnostic::new(
+                    code::THRUST_MOTOR_PARENTED,
+                    "this thrust motor has a `Parent`; it writes a world-space pose and velocity, \
+                     so it must be a root entity",
+                )
+                .with_path(format!("{at}/Parent"))
+                .with_help("remove the `Parent` and follow the body from game code"),
+            );
+        }
+    }
+    diagnostics
+}
+
+/// An `L1791` whose message follows "this thrust motor's entity".
+fn thrust_no_collider(fault: &str, pointer: String) -> Diagnostic {
+    Diagnostic::new(
+        code::THRUST_MOTOR_NO_COLLIDER,
+        format!("this `ThrustMotor` entity {fault}; the motor needs a sphere, box, capsule, cylinder, convex or compound kinematic, non-sensor 3D `Collider` and no `CharacterMotor`"),
+    )
+    .with_path(pointer)
+    .with_help("give it a `Collider` with `body: kinematic` and `sensor: false`; remove any `CharacterMotor`")
+}
+
 /// Every `L1307`/`L1308`/`L1309`/`L1554` a checked scene's camera rigs report: a `CameraRig` on an
 /// entity with no `Camera`, a second rig (the pointer is at the second, the message names both
 /// entities), a rig on an entity with a `Parent` and a `CameraZone` with no sensor collider. The field rules (`L1304`) are reported
@@ -1832,6 +1906,7 @@ pub fn scene_engine_diagnostics(project_root: &Path, scene: &Scene) -> Vec<Diagn
     diagnostics.extend(scene_hierarchy_body_diagnostics(scene));
     diagnostics.extend(scene_physics_diagnostics(scene));
     diagnostics.extend(scene_motor_diagnostics(scene));
+    diagnostics.extend(scene_thrust_motor_diagnostics(scene));
     diagnostics.extend(scene_physics_scale_diagnostics(scene));
     diagnostics.extend(scene_camera_rig_diagnostics(scene));
     diagnostics.extend(scene_audio_listener_diagnostics(scene));
@@ -2590,6 +2665,92 @@ entities:
         assert_eq!(
             found[0].path.as_deref(),
             Some("/entities/0/components/CharacterMotor")
+        );
+    }
+
+    const THRUST_BODY: &str = "      ThrustMotor: {}\n      Collider:\n        shape:\n          sphere:\n            radius: 0.5\n        body: kinematic\n";
+
+    #[test]
+    fn a_clean_thrust_scene_reports_nothing() {
+        let scene = motor_scene(LAYERS, THRUST_BODY);
+        assert!(scene_thrust_motor_diagnostics(&scene).is_empty());
+    }
+
+    #[test]
+    fn a_thrust_motor_on_a_kinematic_compound_collider_is_clean() {
+        let scene = motor_scene(
+            LAYERS,
+            "      ThrustMotor: {}\n      Collider:\n        shape:\n          compound:\n            parts:\n              - shape:\n                  sphere:\n                    radius: 0.5\n        body: kinematic\n",
+        );
+        assert!(scene_thrust_motor_diagnostics(&scene).is_empty());
+    }
+
+    #[test]
+    fn a_thrust_motor_without_a_collider_is_l1791_at_the_motor() {
+        let scene = motor_scene(LAYERS, "      ThrustMotor: {}\n");
+        let found = scene_thrust_motor_diagnostics(&scene);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].code, code::THRUST_MOTOR_NO_COLLIDER);
+        assert_eq!(
+            found[0].path.as_deref(),
+            Some("/entities/0/components/ThrustMotor")
+        );
+    }
+
+    #[test]
+    fn a_thrust_motor_on_a_static_collider_is_l1791_at_the_collider() {
+        let scene = motor_scene(
+            LAYERS,
+            "      ThrustMotor: {}\n      Collider:\n        shape:\n          sphere:\n            radius: 0.5\n        body: static\n",
+        );
+        let found = scene_thrust_motor_diagnostics(&scene);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].code, code::THRUST_MOTOR_NO_COLLIDER);
+        assert_eq!(
+            found[0].path.as_deref(),
+            Some("/entities/0/components/Collider")
+        );
+    }
+
+    #[test]
+    fn a_thrust_motor_beside_a_character_motor_is_l1791_at_the_motor() {
+        let scene = motor_scene(
+            LAYERS,
+            &format!("{THRUST_BODY}      CharacterMotor: {{}}\n"),
+        );
+        let found = scene_thrust_motor_diagnostics(&scene);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].code, code::THRUST_MOTOR_NO_COLLIDER);
+        assert_eq!(
+            found[0].path.as_deref(),
+            Some("/entities/0/components/ThrustMotor")
+        );
+    }
+
+    #[test]
+    fn a_thrust_motor_without_a_physics_block_is_l1792() {
+        let scene = motor_scene("", THRUST_BODY);
+        let found = scene_thrust_motor_diagnostics(&scene);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].code, code::THRUST_MOTOR_NO_PHYSICS_SCENE);
+        assert_eq!(
+            found[0].path.as_deref(),
+            Some("/entities/0/components/ThrustMotor")
+        );
+    }
+
+    #[test]
+    fn a_parented_thrust_motor_is_l1793() {
+        let scene = motor_scene(
+            LAYERS,
+            &format!("{THRUST_BODY}      Parent:\n        index: 1\n        generation: 0\n"),
+        );
+        let found = scene_thrust_motor_diagnostics(&scene);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].code, code::THRUST_MOTOR_PARENTED);
+        assert_eq!(
+            found[0].path.as_deref(),
+            Some("/entities/0/components/Parent")
         );
     }
 

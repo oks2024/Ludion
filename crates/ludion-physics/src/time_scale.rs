@@ -214,6 +214,19 @@ impl PhysicsWorld {
     pub fn last_step_dt(&self) -> f32 {
         self.last_step_dt
     }
+
+    /// What a kinematic obstacle's solver velocity is multiplied by to read per gameplay second:
+    /// the solver measured it over its own step, the pose change took `pose_time` of gameplay.
+    /// `0` when the last step was frozen, `1` when no pose time is known.
+    pub(crate) fn obstacle_time(&self) -> f32 {
+        if self.last_step_dt <= 0.0 {
+            0.0
+        } else if self.pose_time.is_finite() && self.pose_time > 0.0 {
+            self.last_step_dt / self.pose_time
+        } else {
+            1.0
+        }
+    }
 }
 
 impl PhysicsWorld {

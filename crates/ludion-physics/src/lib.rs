@@ -165,6 +165,16 @@
 //! rotates. The capsule's dimensions live in the motor alone; an entity with a `Collider` as well
 //! keeps only the motor's (`L1295`), and an invalid motor gets no body (`L1294`).
 //!
+//! # Thrust motor
+//!
+//! A [`ThrustMotor`] moves a kinematic body by thrust, drag and turn rate: [`move_thrust`] integrates
+//! its [`Velocity`](ludion_spatial::Velocity) and orientation under a per-tick [`ThrustIntent`] and
+//! writes the pose. Forward is local `-Z`, right `+X`, up `+Y`; a tick turns, then applies thrust, drag
+//! and grip along the new axes, then the speed cap. An optional [`ThrustPlane`] locks the body to a
+//! plane. The body collides: it never enters an obstacle it can avoid, and a [`ThrustCollision`] says
+//! whether it slides along, stops at or bounces off what it meets, with every contact in the
+//! [`ThrustReport`]. It looks through every collider below it in the hierarchy.
+//!
 //! # What is not here
 //!
 //! `ludion-spatial`'s 2D index and its four queries are untouched by this crate and answer a
@@ -190,6 +200,7 @@ mod surface_tag;
 mod sweep;
 mod systems;
 mod terrain;
+mod thrust;
 mod time_scale;
 mod wireframe;
 mod world;
@@ -225,6 +236,11 @@ pub use systems::{
     sync_mesh_surfaces, teleport_kinematic,
 };
 pub use terrain::{Terrain, TerrainGrid, TerrainGrids, TerrainLoader};
+pub use thrust::{
+    ThrustCollision, ThrustContact, ThrustError, ThrustIntent, ThrustLinear, ThrustMotor,
+    ThrustMotorState, ThrustPlane, ThrustReport, ThrustTurn, move_thrust, thrust_collider_fault,
+    thrust_motor_fault,
+};
 pub use time_scale::MIN_TIME_SCALE;
 pub use wireframe::{WireBody, feature_edges};
 pub use world::{

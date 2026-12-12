@@ -30,7 +30,7 @@ use crate::instantiate::EngineHooks;
 use crate::scene_check::{
     prefab_singleton_diagnostics, scene_atlas_diagnostics, scene_hierarchy_body_diagnostics,
     scene_layer_diagnostics, scene_motor_diagnostics, scene_sensor_diagnostics,
-    scene_surface_diagnostics,
+    scene_surface_diagnostics, scene_thrust_motor_diagnostics,
 };
 use crate::skin_bone::{BonePose, apply_bone_poses, spawn_poses};
 
@@ -527,6 +527,7 @@ impl PrefabLibrary {
         diagnostics.extend(scene_surface_diagnostics(&body));
         diagnostics.extend(scene_sensor_diagnostics(&body));
         diagnostics.extend(scene_motor_diagnostics(&body));
+        diagnostics.extend(scene_thrust_motor_diagnostics(&body));
         diagnostics.extend(scene_atlas_diagnostics(&self.root, &body));
         let poses = match spawn_poses(ludion_assets::AssetRoot::content(&self.root), &body) {
             Ok(poses) => poses,

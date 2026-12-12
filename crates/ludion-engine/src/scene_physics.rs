@@ -519,6 +519,83 @@ pub(crate) fn report_scaled_colliders(world: &mut World) {
     }
 }
 
+/// Reports a thrust motor's faults once per entity: a field out of range (`L1790`), no usable
+/// collider or a `CharacterMotor` beside it (`L1791`) and a `Parent` (`L1793`); and, once per
+/// world, a world with no physics step (`L1792`). Returns at once in a world with no `ThrustMotor`.
+pub(crate) fn report_thrust_motors(world: &mut World, physics_installed: bool) {
+    if world.component_count::<ludion_physics::ThrustMotor>() == 0 {
+        return;
+    }
+    if !physics_installed
+        && !crate::diagnostics::is_latched(world, code::THRUST_MOTOR_NO_PHYSICS_SCENE, "world")
+    {
+        crate::diagnostics::report(
+            world,
+            code::THRUST_MOTOR_NO_PHYSICS_SCENE,
+            "world",
+            "this world has a thrust motor but no physics step, so it never moves: add \
+             `physics: { space: free }` to the scene",
+        );
+    }
+    let ids: Vec<EntityId> = world
+        .query_ids::<(&ludion_physics::ThrustMotor,)>()
+        .map(|(id, _)| id)
+        .collect();
+    for id in ids {
+        let key = crate::diagnostics::offender_key(world, id);
+        let named = entity_label(world, id);
+        if !crate::diagnostics::is_latched(world, code::THRUST_MOTOR_INVALID, &key) {
+            let invalid = world
+                .get::<ludion_physics::ThrustMotor>(id)
+                .ok()
+                .flatten()
+                .and_then(ludion_physics::thrust_motor_fault);
+            if let Some((at, reason)) = invalid {
+                crate::diagnostics::report(
+                    world,
+                    code::THRUST_MOTOR_INVALID,
+                    key.clone(),
+                    format!("{named} has a thrust motor field out of range at `{at}`: {reason}"),
+                );
+            }
+        }
+        if !crate::diagnostics::is_latched(world, code::THRUST_MOTOR_NO_COLLIDER, &key) {
+            let fault =
+                ludion_physics::thrust_collider_fault(world.get::<Collider>(id).ok().flatten())
+                    .or_else(|| {
+                        world
+                            .has::<CharacterMotor>(id)
+                            .then_some("also has a CharacterMotor")
+                    });
+            if let Some(fault) = fault {
+                crate::diagnostics::report(
+                    world,
+                    code::THRUST_MOTOR_NO_COLLIDER,
+                    key.clone(),
+                    format!(
+                        "{named} has a thrust motor but {fault}; it needs a sphere, box, capsule, \
+                         cylinder, convex or compound kinematic, non-sensor 3D Collider and no \
+                         CharacterMotor"
+                    ),
+                );
+            }
+        }
+        if world.has::<Parent>(id)
+            && !crate::diagnostics::is_latched(world, code::THRUST_MOTOR_PARENTED, &key)
+        {
+            crate::diagnostics::report(
+                world,
+                code::THRUST_MOTOR_PARENTED,
+                key,
+                format!(
+                    "{named} is a thrust motor under a Parent; it writes a world-space pose, so it \
+                     must be a root entity"
+                ),
+            );
+        }
+    }
+}
+
 /// The inputs of the last [`report_unrun_colliders`] scan: collider rows, character motor rows,
 /// physics step installed, game systems present, `SpatialIndex` present.
 struct UnrunScan((usize, usize, bool, bool, bool));
@@ -1262,6 +1339,125 @@ mod tests {
         );
         report_unrun_colliders(&mut installed, true, false);
         assert!(reported_codes(&mut installed).is_empty());
+    }
+
+    fn world_with_thrust_motor(collider: Option<Collider>) -> (World, EntityId) {
+        let mut world = World::new();
+        world.insert_resource(Diagnostics::default());
+        let id = world.spawn();
+        world
+            .insert(id, ludion_physics::ThrustMotor::default())
+            .unwrap();
+        if let Some(collider) = collider {
+            world.insert(id, collider).unwrap();
+        }
+        (world, id)
+    }
+
+    fn kinematic_sphere() -> Collider {
+        Collider {
+            shape: Shape::Sphere { radius: 0.5 },
+            body: Body::new_kinematic(),
+            layer: None,
+            sensor: false,
+        }
+    }
+
+    #[test]
+    fn a_healthy_thrust_motor_reports_nothing() {
+        let (mut world, _) = world_with_thrust_motor(Some(kinematic_sphere()));
+        report_thrust_motors(&mut world, true);
+        assert!(reported_codes(&mut world).is_empty());
+        let mut bare = World::new();
+        bare.insert_resource(Diagnostics::default());
+        report_thrust_motors(&mut bare, false);
+        assert!(reported_codes(&mut bare).is_empty());
+    }
+
+    #[test]
+    fn a_thrust_motor_with_no_collider_reports_l1791_once() {
+        let (mut world, _) = world_with_thrust_motor(None);
+        for _ in 0..3 {
+            report_thrust_motors(&mut world, true);
+        }
+        assert_eq!(reported_codes(&mut world), [code::THRUST_MOTOR_NO_COLLIDER]);
+    }
+
+    #[test]
+    fn a_thrust_motor_beside_a_character_motor_reports_l1791() {
+        let (mut world, id) = world_with_thrust_motor(Some(kinematic_sphere()));
+        world.insert(id, CharacterMotor::default()).unwrap();
+        report_thrust_motors(&mut world, true);
+        assert_eq!(reported_codes(&mut world), [code::THRUST_MOTOR_NO_COLLIDER]);
+    }
+
+    #[test]
+    fn a_thrust_motor_without_a_physics_step_reports_l1792_once_per_world() {
+        let (mut world, _) = world_with_thrust_motor(Some(kinematic_sphere()));
+        let other = world.spawn();
+        world
+            .insert(other, ludion_physics::ThrustMotor::default())
+            .unwrap();
+        world.insert(other, kinematic_sphere()).unwrap();
+        for _ in 0..3 {
+            report_thrust_motors(&mut world, false);
+        }
+        assert_eq!(
+            reported_codes(&mut world),
+            [code::THRUST_MOTOR_NO_PHYSICS_SCENE]
+        );
+    }
+
+    #[test]
+    fn a_parented_thrust_motor_reports_l1793_once() {
+        let (mut world, id) = world_with_thrust_motor(Some(kinematic_sphere()));
+        let parent = world.spawn();
+        world.insert(id, Parent(parent)).unwrap();
+        for _ in 0..3 {
+            report_thrust_motors(&mut world, true);
+        }
+        assert_eq!(reported_codes(&mut world), [code::THRUST_MOTOR_PARENTED]);
+    }
+
+    #[test]
+    fn an_out_of_range_thrust_motor_reports_l1790_once() {
+        let (mut world, id) = world_with_thrust_motor(Some(kinematic_sphere()));
+        world
+            .get_mut::<ludion_physics::ThrustMotor>(id)
+            .unwrap()
+            .unwrap()
+            .drag = -1.0;
+        for _ in 0..3 {
+            report_thrust_motors(&mut world, true);
+        }
+        assert_eq!(reported_codes(&mut world), [code::THRUST_MOTOR_INVALID]);
+    }
+
+    #[test]
+    fn a_non_finite_thrust_motor_field_reports_l1790_once_naming_the_field() {
+        type Set = fn(&mut ludion_physics::ThrustMotor);
+        let cases: [(&str, Set); 2] = [
+            ("drag", |motor| motor.drag = f32::NAN),
+            ("acceleration", |motor| motor.acceleration = f32::INFINITY),
+        ];
+        for (field, set) in cases {
+            let (mut world, id) = world_with_thrust_motor(Some(kinematic_sphere()));
+            set(world
+                .get_mut::<ludion_physics::ThrustMotor>(id)
+                .unwrap()
+                .unwrap());
+            for _ in 0..3 {
+                report_thrust_motors(&mut world, true);
+            }
+            let reported = world.resource_mut::<Diagnostics>().unwrap().take();
+            assert_eq!(reported.len(), 1, "{field}: {reported:?}");
+            assert_eq!(reported[0].code, code::THRUST_MOTOR_INVALID);
+            assert!(
+                reported[0].message.contains(&format!("`{field}`")),
+                "{field}: {}",
+                reported[0].message
+            );
+        }
     }
 
     #[test]

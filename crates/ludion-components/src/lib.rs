@@ -7799,6 +7799,14 @@ pub fn builtin_registry() -> Registry {
     registry
         .register_validated::<UiScrollBar>("UiScrollBar")
         .expect("unique");
+    // The thrust motor (`ludion-physics`), appended after `UiScrollBar`: read by `move_thrust`.
+    registry
+        .register_validated::<ludion_physics::ThrustMotor>("ThrustMotor")
+        .expect("unique");
+    // The thrust motor's engine-written remainder, appended after `ThrustMotor`.
+    registry
+        .register::<ludion_physics::ThrustMotorState>("ThrustMotorState")
+        .expect("unique");
     // Read only by a sim system: physics, path_follow, camera_rig, pose_blend.
     for name in SIM_ONLY_COMPONENTS {
         registry.mark_sim_only(name).expect("registered above");
@@ -7807,7 +7815,7 @@ pub fn builtin_registry() -> Registry {
 }
 
 /// The built-ins whose engine-owned consumer is a sim-phase system.
-const SIM_ONLY_COMPONENTS: [&str; 38] = [
+const SIM_ONLY_COMPONENTS: [&str; 40] = [
     "Collider",
     "Velocity",
     "Joint",
@@ -7846,6 +7854,8 @@ const SIM_ONLY_COMPONENTS: [&str; 38] = [
     "NavObstacle",
     "NavObstacleState",
     "Terrain",
+    "ThrustMotor",
+    "ThrustMotorState",
 ];
 
 #[cfg(test)]
@@ -7914,6 +7924,8 @@ mod tests {
             "NavObstacle",
             "NavObstacleState",
             "Terrain",
+            "ThrustMotor",
+            "ThrustMotorState",
         ];
         expected.sort_unstable();
         assert_eq!(marked, expected);
@@ -8387,12 +8399,14 @@ mod tests {
                 "UiDraggable",
                 "UiDropTarget",
                 "UiScrollBar",
+                "ThrustMotor",
+                "ThrustMotorState",
             ]
         );
         assert_eq!(
             registry.len(),
-            112,
-            "appending the scroll bar grows the registry to 112"
+            114,
+            "appending the thrust motor state grows the registry to 114"
         );
     }
 
@@ -10147,6 +10161,7 @@ mod tests {
         clean::<ReflectionProbe>("ReflectionProbe");
         clean::<ludion_physics::CharacterMotor>("CharacterMotor");
         clean::<ludion_physics::SurfaceVelocity>("SurfaceVelocity");
+        clean::<ludion_physics::ThrustMotor>("ThrustMotor");
         clean::<LaneConstraint>("LaneConstraint");
         clean::<ludion_camera::CameraRig>("CameraRig");
         clean::<DirectionalLight>("DirectionalLight");

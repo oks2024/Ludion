@@ -2291,6 +2291,7 @@ impl Engine {
             physics_installed,
             game_systems,
         );
+        scene_physics::report_thrust_motors(self.driver.world_mut(), physics_installed);
         crate::patterns::report_unrun_patterns(self.driver.world_mut(), game_systems);
         crate::melee::report_unrun_melee(self.driver.world_mut(), game_systems);
         crate::formation::report_unrun_formation(self.driver.world_mut(), game_systems);

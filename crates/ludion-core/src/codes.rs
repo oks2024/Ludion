@@ -1859,6 +1859,25 @@ pub mod code {
     /// the tangent. A warning, raised when a lane first loads the path.
     pub const LANE_PATH_VERTICAL: DiagnosticCode = DiagnosticCode::new("L1303");
 
+    /// `L1790` — a `ThrustMotor` field is out of range: a speed, acceleration, drag, grip or turn rate
+    /// is negative or not finite, `turn_acceleration_deg` or `skin_width` is not positive, a bounce's
+    /// `restitution` is outside `0..=1`, or the plane's `at` is not finite. Raised at the field's
+    /// pointer.
+    pub const THRUST_MOTOR_INVALID: DiagnosticCode = DiagnosticCode::new("L1790");
+
+    /// `L1791` — a `ThrustMotor` has no usable collider: none beside it, or one that is not
+    /// kinematic, is a sensor, is 2D or is not a sphere, box, capsule, cylinder, convex hull or
+    /// compound; or the entity also carries a `CharacterMotor`. Raised by `check-scene` and once per entity at runtime.
+    pub const THRUST_MOTOR_NO_COLLIDER: DiagnosticCode = DiagnosticCode::new("L1791");
+
+    /// `L1792` — a `ThrustMotor` exists but the scene has no `physics:` block. Raised by
+    /// `check-scene` and once per world at runtime.
+    pub const THRUST_MOTOR_NO_PHYSICS_SCENE: DiagnosticCode = DiagnosticCode::new("L1792");
+
+    /// `L1793` — a `ThrustMotor` entity has a `Parent`. Raised by `check-scene` and once per
+    /// entity at runtime.
+    pub const THRUST_MOTOR_PARENTED: DiagnosticCode = DiagnosticCode::new("L1793");
+
     /// `L1304` — a `CameraRig` field is out of range: a half-life, slack, distance, decay or limit is
     /// negative or not finite, a window, speed, frequency or exponent is not positive, an offset is
     /// not finite, `pitch_limit_deg` is outside (0, 90), a `chase` or `follow` `distance` is not
@@ -9857,6 +9876,51 @@ Fix: tilt the span so it keeps some horizontal travel, or shorten it; a lane is 
 run along the ground, not for ladders or shafts.",
     },
     CodeEntry {
+        code: code::THRUST_MOTOR_INVALID,
+        severity: Severity::Error,
+        title: "a thrust motor field is out of range",
+        explanation: "A `ThrustMotor` field is out of range. `max_speed`, `acceleration`, `strafe_acceleration`,
+`lift_acceleration`, `drag`, `grip` and `turn_rate_deg` must be finite and >= 0;
+`turn_acceleration_deg`, when set, and `skin_width` must be finite and > 0; a bounce's `restitution`
+must lie within 0..=1; the plane's `at` must be finite. The pointer names the field. A motor built in Rust with such a value gets `ThrustError::InvalidMotor`
+from `move_thrust` and moves nothing.
+
+Fix: bring the field into range; leave `turn_acceleration_deg` out to reach the turn rate at once.",
+    },
+    CodeEntry {
+        code: code::THRUST_MOTOR_NO_COLLIDER,
+        severity: Severity::Error,
+        title: "a thrust motor has no usable collider",
+        explanation: "A `ThrustMotor` sweeps its entity's collider against the physics world and writes the pose, so
+it needs a kinematic collider. The entity has no `Collider`, or its `Collider` is not `kinematic`, is a
+sensor, is a 2D shape, or is not a sphere, box, capsule, cylinder, convex hull or compound. A
+`CharacterMotor` on the same entity also raises this: the two motors would both drive the body. For a
+missing collider or a `CharacterMotor` the pointer names the `ThrustMotor`; otherwise it names the
+`Collider`. Raised by `check-scene` and once per entity at runtime.
+
+Fix: give the entity a sphere, box, capsule, cylinder, convex or compound 3D `Collider` with `body: kinematic` and `sensor: false`, and remove any
+`CharacterMotor`.",
+    },
+    CodeEntry {
+        code: code::THRUST_MOTOR_NO_PHYSICS_SCENE,
+        severity: Severity::Error,
+        title: "a thrust motor needs a physics block",
+        explanation: "The scene has a `ThrustMotor` but no `physics:` block, so no physics world is installed and the
+motor never moves anything. Raised by `check-scene` and once per world at runtime.
+
+Fix: add a `physics:` block to the scene.",
+    },
+    CodeEntry {
+        code: code::THRUST_MOTOR_PARENTED,
+        severity: Severity::Error,
+        title: "a thrust motor entity has a parent",
+        explanation: "A `ThrustMotor` entity has a `Parent`. Its velocity is in world axes and its pose is written
+into a world-space body, so a parent transform would make the two disagree. Raised by `check-scene` and
+once per entity at runtime.
+
+Fix: remove the `Parent`, or move the motor onto the root entity of the hierarchy.",
+    },
+    CodeEntry {
         code: code::CAMERA_RIG_INVALID,
         severity: Severity::Error,
         title: "a camera rig field is out of range",
@@ -16128,6 +16192,10 @@ mod tests {
         code::LANE_PATH_UNLOADED,
         code::LANE_WITHOUT_MOTOR,
         code::LANE_PATH_VERTICAL,
+        code::THRUST_MOTOR_INVALID,
+        code::THRUST_MOTOR_NO_COLLIDER,
+        code::THRUST_MOTOR_NO_PHYSICS_SCENE,
+        code::THRUST_MOTOR_PARENTED,
         code::CAMERA_RIG_INVALID,
         code::CAMERA_RIG_TARGET_MISSING,
         code::CAMERA_RIG_PATH_UNLOADED,

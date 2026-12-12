@@ -12753,6 +12753,176 @@
       }
     }
   },
+  "ThrustMotor": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "ThrustMotor",
+    "description": "Tunables of a body that moves by thrust, drag and turn rate, with no ground contact needed.\n`move_thrust` integrates them each tick; the entity must be a root, carry a\nkinematic, non-sensor [`Collider`](ludion_spatial::Collider), and have no `CharacterMotor`.\n\nAxes: forward is local `-Z`, right `+X`, up `+Y`. The velocity is the entity's\n[`Velocity`](ludion_spatial::Velocity), so a game launches or knocks the body back by writing it.\n\n```yaml\ncomponents:\n  ThrustMotor:\n    max_speed: 30.0\n    acceleration: 40.0\n    drag: 0.4\n    turn_rate_deg: 180.0\n    plane: { axes: xz, at: 0.0 }\n```",
+    "type": "object",
+    "properties": {
+      "max_speed": {
+        "description": "The speed cap, in m/s (default `20`; finite, `>= 0`). A speed above it (a lowered cap, a\nknockback) bleeds off instead of snapping.",
+        "type": "number",
+        "format": "float",
+        "default": 20.0
+      },
+      "acceleration": {
+        "description": "The thrust along local `-Z` (forward) and `+Z` (reverse) at full intent, in m/s² (default\n`20`; finite, `>= 0`).",
+        "type": "number",
+        "format": "float",
+        "default": 20.0
+      },
+      "strafe_acceleration": {
+        "description": "The thrust along local `X` at full intent, in m/s² (default `0`: no sidestep; finite, `>= 0`).",
+        "type": "number",
+        "format": "float",
+        "default": 0.0
+      },
+      "lift_acceleration": {
+        "description": "The thrust along local `Y` at full intent, in m/s² (default `0`; finite, `>= 0`).",
+        "type": "number",
+        "format": "float",
+        "default": 0.0
+      },
+      "drag": {
+        "description": "How fast the velocity decays along every axis, in 1/s (default `0.5`; finite, `>= 0`).",
+        "type": "number",
+        "format": "float",
+        "default": 0.5
+      },
+      "grip": {
+        "description": "The extra decay of the sideways and vertical velocity, in 1/s: higher values make the\nvelocity follow the nose, `0` lets the body drift (default `2`; finite, `>= 0`).",
+        "type": "number",
+        "format": "float",
+        "default": 2.0
+      },
+      "turn_rate_deg": {
+        "description": "The turn rate at full intent, in degrees per second (default `120`; finite, `>= 0`).",
+        "type": "number",
+        "format": "float",
+        "default": 120.0
+      },
+      "turn_acceleration_deg": {
+        "description": "How fast the turn rate builds, in degrees per second squared; `None` reaches the rate at once\n(default `None`; otherwise finite, `> 0`).",
+        "type": [
+          "number",
+          "null"
+        ],
+        "format": "float"
+      },
+      "plane": {
+        "description": "Confines the body to a plane; `None` is free 3D.",
+        "anyOf": [
+          {
+            "$ref": "#/$defs/ThrustPlane"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "collision": {
+        "description": "What the body does on meeting an obstacle (default `slide`).",
+        "$ref": "#/$defs/ThrustCollision"
+      },
+      "skin_width": {
+        "description": "The gap kept to obstacles, in metres (default `0.01`; finite, `> 0`). Keep it at `0.01` or\nmore when the world reaches 50 km: there a position rounds by up to 3.4 mm, and a smaller\nskin can fall under the half skin at which depenetration starts and jitter.",
+        "type": "number",
+        "format": "float"
+      }
+    },
+    "$defs": {
+      "ThrustPlane": {
+        "description": "A hard plane a [`ThrustMotor`] is locked to: the body stays at `at` on the plane's normal, only\nturns about it, and ignores pitch, roll and lift.\n\n```yaml\nplane: { axes: xy, at: 0.0 }\n```",
+        "type": "object",
+        "properties": {
+          "axes": {
+            "description": "The plane the body moves in.",
+            "$ref": "#/$defs/Plane"
+          },
+          "at": {
+            "description": "The world coordinate along the plane's normal the body is held at (default `0`; finite).",
+            "type": "number",
+            "format": "float",
+            "default": 0.0
+          }
+        },
+        "required": [
+          "axes"
+        ]
+      },
+      "Plane": {
+        "description": "The plane every 2D query lives in — collision, and any engine feature that turns a 2D angle into\na world direction.\n\nA game chooses it once through the engine builder's `plane`, which inserts it as a world\nresource; nothing reads it per frame off a hashed component, and nothing overrides it at\nruntime. **An absent resource means [`Plane::Xz`]**, so a world built without one is a\nground-plane game.\n\n[`Xz`](Plane::Xz) is the ground plane a top-down or 3D-eyed game moves on; [`Xy`](Plane::Xy) is\nthe plane sprites and tilemaps already draw on, so a side-scrolling sprite game collides where\nits content actually sits instead of stacking every collider at one depth.",
+        "oneOf": [
+          {
+            "description": "World `x` and `z` — the ground plane.",
+            "type": "string",
+            "const": "xz"
+          },
+          {
+            "description": "World `x` and `y` — the plane sprites and tilemaps draw on.",
+            "type": "string",
+            "const": "xy"
+          }
+        ]
+      },
+      "ThrustCollision": {
+        "description": "What a [`ThrustMotor`] body does when its motion meets an obstacle.\n\n```yaml\ncollision: stop\n```\n```yaml\ncollision: { bounce: { restitution: 0.5 } }\n```",
+        "oneOf": [
+          {
+            "description": "Keep the motion along the obstacle's surface and lose the part into it.",
+            "type": "string",
+            "const": "slide"
+          },
+          {
+            "description": "Lose all motion at the first contact of the tick.",
+            "type": "string",
+            "const": "stop"
+          },
+          {
+            "description": "Return the part of the speed into the obstacle, scaled by `restitution`.",
+            "type": "object",
+            "properties": {
+              "bounce": {
+                "type": "object",
+                "properties": {
+                  "restitution": {
+                    "description": "The share of the closing speed given back (`0..=1`).",
+                    "type": "number",
+                    "format": "float"
+                  }
+                },
+                "required": [
+                  "restitution"
+                ]
+              }
+            },
+            "required": [
+              "bounce"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      }
+    }
+  },
+  "ThrustMotorState": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "ThrustMotorState",
+    "description": "What `move_thrust` carries from one tick to the next. Engine-written; it rides the world hash\nand the snapshot.\n\n`remainder` is the part of the last move that a position too coarse to hold it dropped. Far\nfrom the origin an `f32` metre has coarse steps (3.9 mm at 50 km), so a slow body's per-tick move\nwould round to nothing or to a whole step; adding the remainder back keeps its mean speed.",
+    "type": "object",
+    "properties": {
+      "remainder": {
+        "description": "The move owed to the body, in metres, world space; less than one position step per axis.",
+        "type": "array",
+        "items": {
+          "type": "number",
+          "format": "float"
+        },
+        "minItems": 3,
+        "maxItems": 3
+      }
+    }
+  },
   "Tilemap": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Tilemap",

@@ -120,7 +120,7 @@ pub(super) fn headroom(
             &shape,
             centre,
             [0.0, 0.0, 0.0, 1.0],
-            &motor_filter(physics, entity, motor, partners),
+            &motor_filter(physics, entity, motor.layer.as_deref(), partners),
         )
         .unwrap_or_default()
         .into_iter()
@@ -160,7 +160,7 @@ pub(super) fn fit_blocker(
             &shape,
             centre,
             lying_rotation(yaw),
-            &motor_filter(physics, entity, &force.motor, partners),
+            &motor_filter(physics, entity, force.motor.layer.as_deref(), partners),
         )
         .unwrap_or_default()
         .into_iter()

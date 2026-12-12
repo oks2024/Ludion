@@ -1,6 +1,8 @@
 //! [`Plane`]: which two world axes a game's 2D queries live in.
 
 use ludion_ecs::World;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 
 /// The plane every 2D query lives in — collision, and any engine feature that turns a 2D angle into
 /// a world direction.
@@ -13,7 +15,8 @@ use ludion_ecs::World;
 /// [`Xz`](Plane::Xz) is the ground plane a top-down or 3D-eyed game moves on; [`Xy`](Plane::Xy) is
 /// the plane sprites and tilemaps already draw on, so a side-scrolling sprite game collides where
 /// its content actually sits instead of stacking every collider at one depth.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
 pub enum Plane {
     /// World `x` and `z` — the ground plane.
     #[default]
@@ -93,5 +96,11 @@ mod tests {
         assert_eq!(Plane::of(&world), Plane::Xz);
         world.insert_resource(Plane::Xy);
         assert_eq!(Plane::of(&world), Plane::Xy);
+    }
+
+    #[test]
+    fn serializes_as_snake_case_names() {
+        assert_eq!(serde_json::to_string(&Plane::Xz).unwrap(), "\"xz\"");
+        assert_eq!(serde_json::from_str::<Plane>("\"xy\"").unwrap(), Plane::Xy);
     }
 }
