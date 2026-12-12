@@ -124,6 +124,12 @@ pub fn thrust_motor_fault(motor: &ThrustMotor) -> Option<(&'static str, String)>
 /// crossing path or a body at rest falls to the next tick's depenetration, and an obstacle that moves
 /// more than half the body's extent along its motion in one tick can pass a body at rest.
 ///
+/// **Seams.** Abutting boxes, cylinders and convex shapes meet a body as one surface: a part lying
+/// wholly outside a flat face of an obstacle is not stopped by what is below that face's plane
+/// (meshes, heightfields and terrain have no such faces here). A step blocks when its top is above
+/// the body's underside, which rides 2 mm to one skin over a floor, so a lip lower than that gap
+/// is not in the way and a step of a skin or more always is in that of a body resting one skin up.
+///
 /// **Far from the origin.** The move a position's precision drops (3.9 mm at 50 km) is kept in
 /// [`ThrustMotorState`] and added back next tick, so a slow body keeps its speed there instead of
 /// stalling or running fast. A position rounds by up to 3.4 mm, so keep `skin_width` at `0.01` or
@@ -841,6 +847,8 @@ fn displace(
         let longest = mover.approach_reach(travel, tick.time_left, rotation, direction);
         let at = add(start, moved);
         let mut passed = Vec::new();
+        // Each solid hit's gap and the face it meets.
+        let mut faces = Vec::new();
         let mut blocker: Option<(Touch, Resolved, f32, f32)> = None;
         for touch in mover.hits(
             at,
@@ -854,6 +862,9 @@ fn displace(
                     passed.push((touch, resolved.normal));
                 }
                 Some(resolved) => {
+                    if let Some((_, face)) = touch.face {
+                        faces.push((touch.gap, face));
+                    }
                     let opposing = -dot(touch.normal, direction);
                     // The body stops at the smallest `gap - backoff`, which is not always the
                     // nearest hit: the back-off is 1 to 5 skins by the angle.
@@ -904,7 +915,13 @@ fn displace(
         let advance = share.clamp(0.0, travel);
         moved = add(moved, scale(direction, advance));
         tick.time_left = (tick.time_left - advance / speed).max(0.0);
-        let refined = mover.refine(add(start, moved), rotation, &touch, direction);
+        let before: Vec<[f32; 3]> = faces
+            .iter()
+            .filter(|(gap, _)| *gap < touch.gap)
+            .map(|&(_, face)| face)
+            .collect();
+        let at = add(start, moved);
+        let refined = mover.refine(at, rotation, &touch, direction, &before, advance);
         let normal = mover.resolve(refined).map_or(resolved.normal, |r| r.normal);
         if matches!(tick.collision, ThrustCollision::Bounce { .. }) && advance > skin {
             tick.planes.clear();

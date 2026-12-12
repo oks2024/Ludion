@@ -6,11 +6,12 @@ use ludion_core::ids::EntityId;
 use ludion_core::math::sqrt;
 use ludion_ecs::{Parent, World};
 use ludion_spatial::Collider;
-use rapier3d::prelude::{BoundingVolume, Pose, SharedShape};
+use rapier3d::prelude::{BoundingVolume, Pose, SharedShape, Vector};
 
 use super::component::ThrustMotor;
-use crate::motor::sweep::BLOCKING;
+use crate::motor::sweep::{BLOCKING, clean_normal};
 use crate::motor::{CharacterMotor, Gather, motor_filter, motor_partners};
+use crate::queries::QueryHit;
 use crate::surface_tag::SurfaceId;
 use crate::sweep::{Partners, SweepFilter};
 use crate::world::{
@@ -28,6 +29,11 @@ const MAX_GATHER: f32 = 1e6;
 /// The most `Parent` links followed from a candidate; a longer chain is a cycle. Matches
 /// `MAX_HIERARCHY_DEPTH` in `ludion-engine`, which this crate cannot see.
 const MAX_ANCESTORS: usize = 64;
+/// How far outside a face plane a part must be to count as clear of it: above the rounding of a
+/// pose near the origin, and small enough that a part level with a face is not clear of it.
+const CLEAR: f32 = 1e-5;
+/// The dot above which two unit normals are of one face.
+const SAME_FACE: f32 = 0.999;
 
 /// One obstacle meeting: from a cast (`gap` is the distance travelled to it) or from a contact
 /// query (`gap` is the signed clearance, negative inside).
@@ -38,6 +44,11 @@ pub(super) struct Touch {
     pub point: [f32; 3],
     /// World normal pointing out of the obstacle.
     pub normal: [f32; 3],
+    /// The index of the body part that made it.
+    pub part: usize,
+    /// From a cast: the obstacle's flat face the part meets, as its distance along the cast and
+    /// its normal; `None` when it has none, and from a contact query.
+    pub face: Option<(f32, [f32; 3])>,
 }
 
 /// A normal usable for a push: unit length, and for a body in a plane lying in it.
@@ -277,7 +288,7 @@ impl<'a> Mover<'a> {
         length: f32,
     ) -> Vec<Touch> {
         let mut found = Vec::new();
-        for (pose, shape) in &self.parts {
+        for (part, (pose, shape)) in self.parts.iter().enumerate() {
             let (translation, turned) = place(at, rotation, pose);
             let hits = self.physics.shape_hits(
                 &**shape,
@@ -293,12 +304,20 @@ impl<'a> Mover<'a> {
                 if self.looks_through(hit.entity) {
                     continue;
                 }
+                let (never, face) = self.entry(&hit, part, at, rotation, direction, length);
+                // A cast returns one hit per collider, so on a compound the dropped one can
+                // hide a part other than the one the face has the body clear of.
+                if never && !self.is_compound(hit.entity) {
+                    continue;
+                }
                 if dot(hit.normal, direction) < BLOCKING {
                     found.push(Touch {
                         entity: hit.entity,
                         gap: hit.distance,
                         point: hit.point,
                         normal: hit.normal,
+                        part,
+                        face,
                     });
                 }
             }
@@ -309,7 +328,7 @@ impl<'a> Mover<'a> {
     /// Every contact of every part within `prediction`.
     fn contacts(&self, at: [f32; 3], rotation: [f32; 4], prediction: f32) -> Vec<Touch> {
         let mut found = Vec::new();
-        for (pose, shape) in &self.parts {
+        for (part, (pose, shape)) in self.parts.iter().enumerate() {
             let (translation, turned) = place(at, rotation, pose);
             let contacts = self.physics.capsule_contacts(
                 &**shape,
@@ -328,6 +347,8 @@ impl<'a> Mover<'a> {
                     gap: contact.dist,
                     point: contact.point,
                     normal: contact.normal,
+                    part,
+                    face: None,
                 });
             }
         }
@@ -368,10 +389,48 @@ impl<'a> Mover<'a> {
         })
     }
 
-    /// `touch`'s normal at the pose a cast stopped at, from a contact query a few skins wide;
-    /// `touch`'s own (the cast's) when the query does not find the surface or its normal does not
-    /// oppose `direction`.
+    /// The normal to answer `touch` with at the pose `at` its cast stopped at, `advance` along
+    /// it. A part that lies wholly outside a flat face of the obstacle cannot be stopped by what
+    /// is below that face's plane, so an edge or end face met there is a seam, answered by the
+    /// face: one shared with `before`, the faces other hits of the cast meet first, in the order
+    /// they meet them, and of several the face met first; else the face this hit's part crosses
+    /// last, while it has not reached it. Otherwise the normal of a contact query.
     pub(super) fn refine(
+        &self,
+        at: [f32; 3],
+        rotation: [f32; 4],
+        touch: &Touch,
+        direction: [f32; 3],
+        before: &[[f32; 3]],
+        advance: f32,
+    ) -> [f32; 3] {
+        // The place in `before`, and the normal, of the shared face met first.
+        let mut shared: Option<(usize, [f32; 3])> = None;
+        self.clear_faces(
+            touch.entity,
+            touch.point,
+            touch.part,
+            at,
+            rotation,
+            |n, _| {
+                if let Some(order) = before.iter().position(|b| dot(*b, n) > SAME_FACE)
+                    && shared.is_none_or(|(first, _)| order < first)
+                {
+                    shared = Some((order, n));
+                }
+            },
+        );
+        let shared = shared.map(|(_, n)| n);
+        match (shared, touch.face) {
+            (Some(face), _) => face,
+            (None, Some((reach, face))) if reach > advance => face,
+            _ => self.contact_normal(at, rotation, touch, direction),
+        }
+    }
+
+    /// `touch`'s normal from a contact query a few skins wide at `at`; `touch`'s own (the cast's)
+    /// when the query does not find the surface or its normal does not oppose `direction`.
+    fn contact_normal(
         &self,
         at: [f32; 3],
         rotation: [f32; 4],
@@ -389,6 +448,117 @@ impl<'a> Mover<'a> {
                 (dot(resolved.normal, direction) < BLOCKING).then_some(contact.normal)
             })
             .unwrap_or(touch.normal)
+    }
+
+    /// The built collider of `entity`.
+    fn collider(&self, entity: EntityId) -> Option<&rapier3d::prelude::Collider> {
+        let entry = self.physics.entry(entity)?;
+        self.physics.rapier.colliders.get(entry.collider)
+    }
+
+    fn is_compound(&self, entity: EntityId) -> bool {
+        self.collider(entity)
+            .is_some_and(|collider| collider.shape().as_compound().is_some())
+    }
+
+    /// Calls `each` with every flat face of the obstacle of `entity` whose plane has part `part`
+    /// of the body, posed at `at`, wholly on its outer side: its world normal and the clearance to
+    /// it. For a compound obstacle the faces are those of the part nearest `point`. A mesh, a
+    /// heightfield and a round shape have no faces here.
+    fn clear_faces(
+        &self,
+        entity: EntityId,
+        point: [f32; 3],
+        part: usize,
+        at: [f32; 3],
+        rotation: [f32; 4],
+        mut each: impl FnMut([f32; 3], f32),
+    ) {
+        let Some(collider) = self.collider(entity) else {
+            return;
+        };
+        let (local, shape) = &self.parts[part];
+        let Some(support) = shape.as_support_map() else {
+            return;
+        };
+        let mut solid = collider.shape();
+        let mut pose = *collider.position();
+        if let Some(compound) = solid.as_compound() {
+            let near = pose.inverse_transform_point(to_vector(point));
+            let distance =
+                |(local, part): &&(Pose, SharedShape)| part.distance_to_point(local, near, true);
+            let Some((local, inner)) = compound
+                .shapes()
+                .iter()
+                .min_by(|a, b| distance(a).total_cmp(&distance(b)))
+            else {
+                return;
+            };
+            pose *= *local;
+            solid = &**inner;
+        }
+        let relative = pose.inv_mul(&(crate::world::to_pose(at, rotation) * *local));
+        let back = relative.rotation.inverse();
+        let mut face = |normal: Vector, offset: f32| {
+            let lowest = relative * support.local_support_point(back * -normal);
+            let clear = lowest.dot(normal) - offset;
+            if clear > CLEAR {
+                each(clean_normal(from_vector(pose.rotation * normal)), clear);
+            }
+        };
+        if let Some(cuboid) = solid.as_cuboid() {
+            for axis in 0..3 {
+                for side in [1.0, -1.0] {
+                    let mut normal = Vector::ZERO;
+                    normal[axis] = side;
+                    face(normal, cuboid.half_extents[axis]);
+                }
+            }
+        } else if let Some(hull) = solid.as_convex_polyhedron() {
+            for side in hull.faces() {
+                let vertex = hull.vertices_adj_to_face()[side.first_vertex_or_edge as usize];
+                face(side.normal, side.normal.dot(hull.points()[vertex as usize]));
+            }
+        } else if let Some(cylinder) = solid.as_cylinder() {
+            for side in [1.0, -1.0] {
+                face(Vector::new(0.0, side, 0.0), cylinder.half_height);
+            }
+        }
+    }
+
+    /// What a cast of `length` along unit `direction` does with the face planes of `hit`'s
+    /// obstacle that part `part` starts outside of: whether one still separates them at its end,
+    /// so the part cannot meet the obstacle; and the face the part crosses last, the one it really
+    /// meets.
+    fn entry(
+        &self,
+        hit: &QueryHit,
+        part: usize,
+        at: [f32; 3],
+        rotation: [f32; 4],
+        direction: [f32; 3],
+        length: f32,
+    ) -> (bool, Option<(f32, [f32; 3])>) {
+        let mut never = false;
+        let mut last: Option<(f32, [f32; 3])> = None;
+        self.clear_faces(
+            hit.entity,
+            hit.point,
+            part,
+            at,
+            rotation,
+            |normal, clear| {
+                let closing = -dot(normal, direction);
+                never |= clear - closing * length > CLEAR;
+                if closing > -BLOCKING && self.resolve(normal).is_some() {
+                    let reach = clear / closing;
+                    if last.is_none_or(|(far, _)| reach > far) {
+                        last = Some((reach, normal));
+                    }
+                }
+            },
+        );
+        (never, last)
     }
 
     /// Whether `touch` is a rigid prop free to be pushed `need` metres along `direction` (unit).
