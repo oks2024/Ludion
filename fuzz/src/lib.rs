@@ -280,6 +280,7 @@ fn round_trip(kind: &str, source: &str) -> bool {
             |doc| s::emit_prefab(doc, &Registry::new()),
         ),
         "path" => canonical(kind, source, s::check_path, s::emit_path),
+        "patrol" => canonical(kind, source, s::check_patrol, s::emit_patrol),
         "animation" => canonical(kind, source, s::check_animation, s::emit_animation),
         "sprite" => canonical(kind, source, s::check_sprite, s::emit_sprite),
         "palette" => canonical(kind, source, s::check_palette, s::emit_palette),
@@ -296,9 +297,29 @@ fn round_trip(kind: &str, source: &str) -> bool {
             s::check_origin_document,
             s::emit_origin_document,
         ),
+        "paired" => canonical(kind, source, s::check_paired, s::emit_paired),
         _ => return false,
     }
     true
+}
+
+/// `KINDS` rows checked `Here` with neither a [`round_trip`] arm nor a [`CHECK_ONLY`] entry.
+fn uncovered_kinds() -> Vec<&'static str> {
+    KINDS
+        .iter()
+        .filter(|entry| matches!(entry.check, KindCheck::Here(_)))
+        .map(|entry| entry.name)
+        .filter(|name| !CHECK_ONLY.contains(name) && !round_trip(name, ""))
+        .collect()
+}
+
+fn assert_kinds_covered() {
+    let missing = uncovered_kinds();
+    assert!(
+        missing.is_empty(),
+        "KINDS rows {missing:?} have no arm in fuzz `round_trip` (fuzz/src/lib.rs) and are not in \
+         CHECK_ONLY: add an arm and a seed in fuzz/corpus/kind_roundtrip/"
+    );
 }
 
 static KINDS_COVERED: Once = Once::new();
@@ -307,19 +328,7 @@ static KINDS_COVERED: Once = Once::new();
 /// re-checks and re-emits byte-identical. A `Here` row with neither an emitter arm nor a
 /// `CHECK_ONLY` entry panics on the first input, so a kind added to the table cannot go unfuzzed.
 pub fn kind_roundtrip(data: &[u8]) {
-    KINDS_COVERED.call_once(|| {
-        for entry in KINDS {
-            if matches!(entry.check, KindCheck::Here(_))
-                && !round_trip(entry.name, "")
-                && !CHECK_ONLY.contains(&entry.name)
-            {
-                panic!(
-                    "KINDS row `{}` has no arm in fuzz `round_trip` and is not in CHECK_ONLY",
-                    entry.name
-                );
-            }
-        }
-    });
+    KINDS_COVERED.call_once(assert_kinds_covered);
     let source = String::from_utf8_lossy(data);
     let Some(kind) = ludion_scene::peek_kind(&source) else {
         return;
@@ -396,4 +405,13 @@ pub fn font_bake(data: &[u8]) {
     };
     let _ = ludion_font::bake::bake(&source(FontMode::Sdf, 16, Some(2)), data, "f.yaml", "f");
     let _ = ludion_font::bake::bake(&source(FontMode::Bitmap, 8, None), data, "f.yaml", "f");
+}
+
+#[cfg(test)]
+mod tests {
+    /// Runs on every push, so a new kind without an arm fails there and not in the nightly run.
+    #[test]
+    fn every_checked_kind_has_a_round_trip_arm() {
+        super::assert_kinds_covered();
+    }
 }

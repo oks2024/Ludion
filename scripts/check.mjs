@@ -17,7 +17,7 @@
 //   (no flag)        every gate: the cheap node gates, the Rust gates (fmt, clippy, nextest +
 //                    doctests, the derived-import sync, the drift gates, the check-docs smoke, mobile,
 //                    vigil's own workspace — fmt, clippy, nextest, doctests, run from games/vigil/ —
-//                    the editor host, fuzz fmt + clippy) and the editor frontend (oxlint, tsc, vitest, schema-drift),
+//                    the editor host, fuzz fmt + clippy + test) and the editor frontend (oxlint, tsc, vitest, schema-drift),
 //                    (the test lanes build first, so the deps prune runs between build and execution),
 //                    then the quiet `fps-gate` tail: the 1080p delivery fps gates, alone on the box
 //   --rust-only      the Rust gates only — fastest for Rust-only edits
@@ -531,7 +531,7 @@ const tauriFmtStep    = { name: 'tauri-fmt',    cmd: 'cargo', args: ['fmt', ...T
 const tauriClippyStep = { name: 'tauri-clippy', cmd: 'cargo', args: ['clippy', ...TAURI_MANIFEST, '--all-targets', '--all-features', '--', '-D', 'warnings'], log: 'tauri-clippy.log' };
 const tauriTestStep   = { name: 'tauri-test',   cmd: 'cargo', args: ['test', ...TAURI_MANIFEST], log: 'tauri-test.log' };
 
-// The fuzz crate, fmt + clippy. `fuzz/` is a detached workspace with its own lock and target dir and
+// The fuzz crate, fmt + clippy + its unit test (every document kind has a fuzz arm). `fuzz/` is a detached workspace with its own lock and target dir and
 // a nightly pin in its own toolchain file; run from the root, `--manifest-path` leaves rustup on the
 // root's stable pin, so this lints the targets without a nightly or a sanitizer runtime (clippy
 // subsumes a plain check). Running the fuzzers stays scheduled (ci/scripts/fuzz.*). Mirrors the
@@ -539,6 +539,7 @@ const tauriTestStep   = { name: 'tauri-test',   cmd: 'cargo', args: ['test', ...
 const FUZZ_MANIFEST = ['--manifest-path', 'fuzz/Cargo.toml'];
 const fuzzFmtStep = { name: 'fuzz-fmt', cmd: 'cargo', args: ['fmt', ...FUZZ_MANIFEST, '--all', '--', '--check'], log: 'fuzz-fmt.log' };
 const fuzzClippyStep = { name: 'fuzz-clippy', cmd: 'cargo', args: ['clippy', ...FUZZ_MANIFEST, '--all-targets', '--locked', '--', '-D', 'warnings'], log: 'fuzz-clippy.log' };
+const fuzzTestStep = { name: 'fuzz-test', cmd: 'cargo', args: ['test', ...FUZZ_MANIFEST, '--lib', '--locked'], log: 'fuzz-test.log' };
 
 // The gate scripts' own tests (ci/scripts/gate-scripts.test.mjs): the canary's probes, that no gate
 // writes a tracked file (schema-drift's own test runs in the node lane), the single-run lock, and the
@@ -906,7 +907,7 @@ function printHistory() {
 }
 
 // ── reporting ───────────────────────────────────────────────────────────────
-const ORDER = ['privacy', 'size', 'claude-md', 'ecs-budget', 'lists-in-step', 'diagnostic-prints', 'atomic-writes', 'schedule-comments', 'physics-features', 'fmt', 'vigil-fmt', 'voxel-kit', 'vigil-node', 'vigil-lab', 'commit-wrapper', 'pin-ritual', 'shader-drift', 'bins', 'import-sync', ...DRIFT_GATES, 'vigil-textures', 'check-docs', 'clippy', 'test-build', 'test', 'doctest', 'vigil-clippy', 'vigil-test-build', 'vigil-test', 'vigil-doctest', 'mobile', 'tauri-fmt', 'tauri-clippy', 'tauri-test', 'fuzz-fmt', 'fuzz-clippy', 'gate-scripts', 'npm-deps', 'oxlint', 'tsc', 'vitest', 'schema-drift', 'schema-drift-test', 'fps-gate', 'denylist', 'package', 'doc', 'thread-identity', 'vigil-thread-identity', 'probe', 'public-tree', 'soak'];
+const ORDER = ['privacy', 'size', 'claude-md', 'ecs-budget', 'lists-in-step', 'diagnostic-prints', 'atomic-writes', 'schedule-comments', 'physics-features', 'fmt', 'vigil-fmt', 'voxel-kit', 'vigil-node', 'vigil-lab', 'commit-wrapper', 'pin-ritual', 'shader-drift', 'bins', 'import-sync', ...DRIFT_GATES, 'vigil-textures', 'check-docs', 'clippy', 'test-build', 'test', 'doctest', 'vigil-clippy', 'vigil-test-build', 'vigil-test', 'vigil-doctest', 'mobile', 'tauri-fmt', 'tauri-clippy', 'tauri-test', 'fuzz-fmt', 'fuzz-clippy', 'fuzz-test', 'gate-scripts', 'npm-deps', 'oxlint', 'tsc', 'vitest', 'schema-drift', 'schema-drift-test', 'fps-gate', 'denylist', 'package', 'doc', 'thread-identity', 'vigil-thread-identity', 'probe', 'public-tree', 'soak'];
 const YELLOW = '\x1b[33m'; const GREEN = '\x1b[32m'; const RED = '\x1b[31m'; const DIM = '\x1b[2m'; const BOLD = '\x1b[1m'; const RST = '\x1b[0m';
 
 function line(r) {
@@ -1053,7 +1054,7 @@ async function main() {
     lanes.push(inScope('heavy') ? heavyLane() : Promise.resolve(['shader-drift', 'bins', 'import-sync', ...DRIFT_GATES, 'vigil-textures', 'check-docs', 'clippy', 'test-build', 'test', 'doctest', ...VIGIL_CARGO_STEPS, 'mobile'].map(outOfScope)));
     lanes.push(inScope('tauri') ? tauriLane() : Promise.resolve(['tauri-fmt', 'tauri-clippy', 'tauri-test'].map(outOfScope)));
     // detached workspace, own target/ and lock
-    lanes.push(inScope('fuzz') ? runChainAll([fuzzFmtStep, fuzzClippyStep]) : Promise.resolve(['fuzz-fmt', 'fuzz-clippy'].map(outOfScope)));
+    lanes.push(inScope('fuzz') ? runChainAll([fuzzFmtStep, fuzzClippyStep, fuzzTestStep]) : Promise.resolve(['fuzz-fmt', 'fuzz-clippy', 'fuzz-test'].map(outOfScope)));
   }
   if (runFrontend || runSchema) lanes.push(nodeLane());
 

@@ -42,7 +42,7 @@ cd fuzz && cargo fuzz run scene_parse -- -max_total_time=300
 
 The scheduled CI job (`ci/scripts/fuzz.{ps1,sh}`, run nightly by the private TeamCity configs) runs every target `cargo fuzz list` prints with a time budget.
 
-Every push compiles this crate with a stable `cargo check --manifest-path fuzz/Cargo.toml --all-targets --locked`, run from the repository root so the root's stable pin applies (`scripts/check.mjs` `fuzz-check`, the `fuzz targets` step in `ci.yml`); never `cd fuzz` for it.
+Every push lints this crate and runs its unit test (every checked document kind has a `kind_roundtrip` arm) on the stable pin: `cargo clippy` and `cargo test --lib` with `--manifest-path fuzz/Cargo.toml --locked`, run from the repository root so the root's toolchain applies (`scripts/check.mjs` `fuzz-fmt`, `fuzz-clippy` and `fuzz-test`, the `fuzz` steps in `ci.yml`); never `cd fuzz` for it.
 
 ### Windows note (why the fallback driver exists)
 

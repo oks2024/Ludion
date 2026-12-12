@@ -1,0 +1,18 @@
+format: 1
+kind: patrol
+name: yard
+mode: ping_pong
+points:
+  - at:
+      - 0.0
+      - 0.0
+      - 0.0
+    wait: 1.5
+    look:
+      - yaw_deg: 45.0
+        hold: 0.5
+  - at:
+      - 4.0
+      - 0.0
+      - -3.0
+    tag: gate

@@ -1,0 +1,40 @@
+format: 1
+kind: paired
+name: choke
+roles:
+  instigator:
+    assembly: humanoid.assembly.yaml
+    clip: carry
+    posture: standing
+    scale: 1.25
+  spot:
+    assembly: crate.assembly.yaml
+    align_only: true
+  target:
+    assembly: humanoid.assembly.yaml
+    clip: idle
+align:
+  reference: instigator
+  moves: split
+  ticks: 12
+  offsets:
+    spot:
+      translation:
+        - 1.0
+        - 0.0
+        - 0.0
+      yaw_deg: 0.0
+    target:
+      translation:
+        - 0.0
+        - 0.0
+        - -0.6
+      yaw_deg: 180.0
+events:
+  - name: grab
+    t: 0.25
+contacts:
+  - a: instigator/lower-arm-r
+    b: target/head
+    at: grab
+    max_gap: 1.0

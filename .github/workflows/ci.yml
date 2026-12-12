@@ -253,15 +253,19 @@ jobs:
         if: runner.os != 'Linux'
         run: cargo test --manifest-path editor/app/src-tauri/Cargo.toml
 
-      # The fuzz targets, fmt + clippy: `fuzz/` is a detached workspace with its own lock and target
+      # The fuzz crate, fmt + clippy + unit test: `fuzz/` is a detached workspace with its own lock and target
       # dir, and run from the root `--manifest-path` keeps rustup on the stable pin, so no nightly or
       # sanitizer runtime is needed. Running the fuzzers is not here (see the note at the end of this
-      # file). Mirrors scripts/check.mjs `fuzz-fmt` and `fuzz-clippy`.
+      # file). Mirrors scripts/check.mjs `fuzz-fmt`, `fuzz-clippy` and
+      # `fuzz-test`.
       - name: fuzz - cargo fmt --check
         run: cargo fmt --manifest-path fuzz/Cargo.toml --all -- --check
 
       - name: fuzz - cargo clippy
         run: cargo clippy --manifest-path fuzz/Cargo.toml --all-targets --locked -- -D warnings
+
+      - name: fuzz - cargo test
+        run: cargo test --manifest-path fuzz/Cargo.toml --lib --locked
 
   packaging:
     name: packaging (${{ matrix.os }})
@@ -469,7 +473,7 @@ jobs:
       - name: vitest
         run: npx vitest run
 
-# Not here on purpose: *running* the fuzzers (the lint is the `fuzz` steps in the `check` job).
+# Not here on purpose: *running* the fuzzers (the lint and unit test are the `fuzz` steps in the `check` job).
 # Coverage-guided fuzzing is unbounded work, so it needs a scheduled trigger of its own, not this
 # on-demand file. It also needs the quarantined nightly pinned in fuzz/rust-toolchain.toml (outside
 # the workspace's stable pin), a `cargo install cargo-fuzz` with nothing to cache it, and an ASan
