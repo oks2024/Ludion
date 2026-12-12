@@ -8,7 +8,7 @@
 
 use std::collections::BTreeMap;
 
-use ludion_components::ui::{UiClipShape, UiGroup, UiLayout, UiWorldAnchor};
+use ludion_components::ui::{UiClipShape, UiGroup, UiLayout, UiScrollBar, UiWorldAnchor};
 use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
 use ludion_core::ids::EntityId;
@@ -18,8 +18,9 @@ use ludion_scene::Scene;
 
 use super::hud::{HudFrame, pre_group, world_anchor_delta};
 use super::layout::{ScrollRange, UiLayoutResult};
-use super::layout_draw::LayoutMemo;
-use super::{canvas_anchor_px, group_delta, pixel_scale, resolve_ui_rect, ui_layout};
+use super::layout_draw::{LayoutMemo, lay_out_group};
+use super::scroll_bar::{BarBoxes, bar_boxes};
+use super::{canvas_anchor_px, group_delta, pixel_scale, resolve_ui_rect};
 use crate::hierarchy::WorldAffines;
 
 /// The most groups one element may sit inside.
@@ -74,6 +75,8 @@ pub(crate) struct UiGroups {
     /// The scroll range of every laid-out group, from the same `ui_layout` result that places the
     /// slots.
     ranges: BTreeMap<EntityId, ScrollRange>,
+    /// The track and thumb of every scroller with a bar to draw, beside its range.
+    bars: BTreeMap<EntityId, BarBoxes>,
 }
 
 impl UiGroups {
@@ -153,6 +156,10 @@ impl UiGroups {
             let (xf, result) = compose(frame, poses, at, group, parent, place, laid, degraded);
             if let (Some(result), Some((layout, _))) = (&result, &children) {
                 self.ranges.insert(at, ScrollRange::of(layout, result));
+                let bar = frame.world.get::<UiScrollBar>(at).ok().flatten();
+                if let Some(boxes) = bar.and_then(|bar| bar_boxes(bar, layout, result)) {
+                    self.bars.insert(at, boxes);
+                }
             }
             if let (Some(result), Some((_, children)), Some(memo)) =
                 (result, &children, self.layouts.as_mut())
@@ -184,6 +191,11 @@ impl UiGroups {
     /// The scroll range of laid-out group `id`; valid after `resolve(id)`.
     pub(crate) fn scroll_range(&self, id: EntityId) -> Option<ScrollRange> {
         self.ranges.get(&id).copied()
+    }
+
+    /// The bar boxes of scroller `id`; valid after `resolve(id)`.
+    pub(crate) fn bar(&self, id: EntityId) -> Option<BarBoxes> {
+        self.bars.get(&id).copied()
     }
 
     /// The box `child` resolves against inside `group`: its slot when `group` lays it out, else the
@@ -236,7 +248,7 @@ fn compose(
     let motion = pre_group(frame, id, group, degraded);
     let mut size = motion.size;
     let result = laid.map(|(layout, sizes)| {
-        let result = ui_layout(layout, motion.size, sizes);
+        let result = lay_out_group(frame.world, id, layout, motion.size, sizes);
         if layout.fit.fits_x() {
             size[0] = result.size[0];
         }

@@ -43,6 +43,7 @@ Nothing runs unless the game calls the step: no engine system moves focus. `crat
 | | `deadzone` | `0.5` | stick magnitude ignored, in `[0, 1)` (`L1624`) |
 | `UiFocusState` | `focused` | none | engine-written: the focused item (or a focused `UiList`) |
 | | `held`, `held_ticks` | none, `0` | engine-written: the repeat latch |
+| | `scrolled` | `false` | engine-written: the pad moved content under the pointer; read and cleared by the next `ui_pointer_step` (or `ui_focus_step`), so a resting mouse keeps the pad's focus |
 
 ```yaml
   - name: grid

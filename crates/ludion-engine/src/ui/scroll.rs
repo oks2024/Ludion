@@ -14,11 +14,10 @@ use ludion_core::time::TickRate;
 use ludion_ecs::{World, is_presentation};
 
 use super::group::{MAX_GROUP_DEPTH, clip_contains};
-use super::hit::HitScene;
+use super::hit::{HitScene, Top};
 use super::layout::ScrollRange;
-use super::layout_draw::{LayoutMemo, layout_frame};
+use super::layout_draw::{LayoutMemo, lay_out_group, layout_frame};
 use super::pointer::element_group;
-use super::ui_layout;
 use crate::components::{UiList, UiRadial, UiRect, UiShape, UiText};
 use crate::fonts::FontLibrary;
 
@@ -52,7 +51,16 @@ pub(crate) fn groups_from(
 /// nothing above it, and the hidden group itself is not yielded). Unlike the resolved
 /// `GroupXf.visible`, a group the scroller culled still counts.
 fn counted_groups(world: &World, element: EntityId) -> impl Iterator<Item = EntityId> + '_ {
-    groups_from(world, element_group(world, element)).take_while(|&at| {
+    counted_groups_from(world, element_group(world, element))
+}
+
+/// [`counted_groups`] for a start group already known: `start`, then each group up the chain, up to
+/// and not including the first whose `UiGroup.visible` is false.
+pub(crate) fn counted_groups_from(
+    world: &World,
+    start: Option<EntityId>,
+) -> impl Iterator<Item = EntityId> + '_ {
+    groups_from(world, start).take_while(|&at| {
         world
             .get::<UiGroup>(at)
             .ok()
@@ -109,7 +117,7 @@ pub(crate) fn wheel_targets(
     world: &World,
     presentation: bool,
     cursor: [f32; 2],
-    hovered: Option<(i32, EntityId)>,
+    hovered: Option<Top>,
     ghost: Option<EntityId>,
 ) -> Vec<WheelTarget> {
     if !cursor.iter().all(|c| c.is_finite()) || world.component_count::<UiLayout>() == 0 {
@@ -142,7 +150,7 @@ pub(crate) fn wheel_targets(
         let Some(&floor) = floors.get(&id) else {
             continue;
         };
-        if hovered.is_some_and(|h| floor <= h) || scroller(scene, id).is_none() {
+        if hovered.is_some_and(|h| floor <= (h.key.0, h.key.1)) || scroller(scene, id).is_none() {
             continue;
         }
         let Some(xf) = scene.group(id) else { continue };
@@ -160,7 +168,13 @@ pub(crate) fn wheel_targets(
     }
     let from = match start {
         Some((_, _, id)) => Some(id),
-        None => hovered.and_then(|(_, id)| element_group(world, id)),
+        None => hovered.and_then(|top| {
+            if top.bar {
+                Some(top.id)
+            } else {
+                element_group(world, top.id)
+            }
+        }),
     };
     groups_from(world, from)
         .filter_map(|id| scroller(scene, id))
@@ -275,7 +289,10 @@ pub fn ui_scroll_by(world: &mut World, group: EntityId, delta: f32) -> f32 {
             .into_iter()
             .map(|(_, size)| size)
             .collect();
-        ScrollRange::of(layout, &ui_layout(layout, authored.size, &sizes))
+        ScrollRange::of(
+            layout,
+            &lay_out_group(world, group, layout, authored.size, &sizes),
+        )
     };
     let to = range.moved(delta);
     if !write_scroll(world, group, range, to) {

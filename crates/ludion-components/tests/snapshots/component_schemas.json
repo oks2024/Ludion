@@ -13406,6 +13406,10 @@
         "type": "integer",
         "format": "uint32",
         "minimum": 0
+      },
+      "scrolled": {
+        "description": "The last `ui_focus_step` moved content under the pointer (it scrolled a panel or moved a\n`UiList` window), so a still mouse does not take focus for it. Content moved by `ui_scroll_by`\nor a game writing `scroll` is not seen here. `ui_pointer_step` clears it once read, and the\nnext `ui_focus_step` does too (default `false`).",
+        "type": "boolean"
       }
     },
     "$defs": {
@@ -14252,6 +14256,14 @@
       "wheel_consumed": {
         "description": "A scroller took this tick's wheel, even at its end, so a camera zoom skips it; separate from\n`consumed` (default `false`).",
         "type": "boolean"
+      },
+      "thumb_grab": {
+        "description": "While a press that started on a scroll bar is held: the distance along the track, in canvas\nunits, from the thumb's start to the pointer (default none).",
+        "type": [
+          "number",
+          "null"
+        ],
+        "format": "float"
       }
     }
   },
@@ -14911,6 +14923,64 @@
             "type": "string",
             "const": "hidden"
           }
+        ]
+      }
+    }
+  },
+  "UiScrollBar": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "UiScrollBar",
+    "description": "A scroll bar on the trailing edge of a scrolling [`UiLayout`] group: a track and a thumb showing\nthe visible fraction and the position. The edge is the right for `column` and `grid`, the bottom\nfor `row`. The gutter (`width` + the layout's `gap`, inside the padding) is always reserved, with\nor without overflow; the track and thumb draw only while the content overflows. Without a\n`UiGroup` and a `UiLayout` on the entity it has no effect (`L1617`). The bar draws right after the\ntopmost element the group holds, and a pointer over it hits the group's entity. Pressing the thumb\nand dragging scrolls the list; pressing the track centres the thumb there and drags on. The bar\nholds the pointer until release and never focuses, activates or drags a row.\n\n```yaml\ncomponents:\n  UiGroup: { anchor: top_left, offset: [24, 24], size: [400, 300], clip: rect }\n  UiLayout: { gap: 4, padding: 8 }\n  UiScrollBar: { width: 8, min_thumb: 24 }\n```\n\n```\nuse ludion_components::UiScrollBar;\n\nlet bar: UiScrollBar = serde_json::from_value(serde_json::json!({})).unwrap();\nassert_eq!(bar, UiScrollBar::default());\nassert_eq!(bar.width, 8.0);\n```",
+    "type": "object",
+    "properties": {
+      "width": {
+        "description": "Canvas units across the scroll axis, finite and above 0 (default `8`).",
+        "type": "number",
+        "format": "float",
+        "default": 8.0
+      },
+      "min_thumb": {
+        "description": "Shortest thumb along the scroll axis, finite and `>= 0` (default `24`); a view shorter than\nthis caps it.",
+        "type": "number",
+        "format": "float",
+        "default": 24.0
+      },
+      "corner_radius": {
+        "description": "Canvas units rounding the track and thumb, finite and `>= 0` (default `4`); at most half the\nshorter side.",
+        "type": "number",
+        "format": "float",
+        "default": 4.0
+      },
+      "track_color": {
+        "description": "Linear straight RGBA of the track (default `[0, 0, 0, 0.4]`).",
+        "type": "array",
+        "items": {
+          "type": "number",
+          "format": "float"
+        },
+        "minItems": 4,
+        "maxItems": 4,
+        "default": [
+          0.0,
+          0.0,
+          0.0,
+          0.4000000059604645
+        ]
+      },
+      "thumb_color": {
+        "description": "Linear straight RGBA of the thumb (default `[1, 1, 1, 0.6]`).",
+        "type": "array",
+        "items": {
+          "type": "number",
+          "format": "float"
+        },
+        "minItems": 4,
+        "maxItems": 4,
+        "default": [
+          1.0,
+          1.0,
+          1.0,
+          0.6000000238418579
         ]
       }
     }

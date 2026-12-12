@@ -1,10 +1,10 @@
 ---
-description: UI wheel scrolling: which layout group a mouse wheel moves, wheel_step, hand-over, wheel_consumed
+description: UI scrolling: the mouse wheel (wheel_step, hand-over, wheel_consumed) and UiScrollBar
 ---
 
-# UI wheel scrolling
+# UI wheel scrolling and scroll bars
 
-**Scope:** a long list or grid the mouse wheel and a trackpad scroll, with no code to move `UiLayout.scroll`, and a world camera zoom that skips a wheel UI took. The panel is `ludion docs ui-layout`, the pointer step `ludion docs ui-pointer`, scroll following a pad's focus `ludion docs ui-focus`.
+**Scope:** a long list or grid the mouse wheel, a trackpad and a scroll bar scroll, with no code to move `UiLayout.scroll`, and a world camera zoom that skips a wheel UI took. The panel is `ludion docs ui-layout`, the pointer step `ludion docs ui-pointer`, scroll following a pad's focus `ludion docs ui-focus`.
 
 ## The loop
 
@@ -19,7 +19,7 @@ if !r.wheel_consumed {
 }
 ```
 
-`crates/ludion/examples/ui_scroll.rs` is the copyable whole: a clipped list of 200 rows, a scripted wheel to its end and past it, a zoom that moves only off the list, a page by key (`cargo run -p ludion --example ui_scroll`).
+`crates/ludion/examples/ui_scroll.rs` is the copyable whole: a clipped list of 200 rows with a bar, a scripted wheel to its end and past it, a zoom that moves only off the list, a page by key, a thumb drag and a track press (`cargo run -p ludion --example ui_scroll`).
 
 ## Format
 
@@ -38,16 +38,47 @@ if !r.wheel_consumed {
 - **`wheel_consumed` against `consumed`.** `consumed` is the click: UI took the press. `wheel_consumed` is true whenever a scroller was under the pointer and took the wheel, **even when it is already at an end**, so a camera zoom never fires through a list that merely ran out. It is false for a scroller that does not overflow, does not clip, or has `wheel_step: 0`.
 - **Trackpads.** Fractional deltas scroll proportionally: `0.25` of a notch is `10` canvas units at the default step.
 - **Hover and focus follow on the next tick.** The scroll moves the rows under a still mouse; the hover, and with `UiFocus` the focus, update when the next step runs. The pad's focus step still scrolls to its item, wheel or not.
-- **The left button.** Holding it (a drag included) does not stop the wheel.
+- **The left button.** Holding it (a drag included) does not stop the wheel, except while a scroll bar is held.
 - **`ui_scroll_by(world, group, delta) -> f32`** scrolls a laid-out group by canvas units, clamped, and returns the distance applied (0 at an end, for a dead entity, a NaN delta or a refused write; an infinite delta reaches the end). For a pad stick or Page Up/Down on a page without focusable items. It measures the authored sizes, not the viewport, and ignores `clip` and `wheel_step`.
 - **Determinism.** The scroll is hashed state driven by recorded input; a cursor scrolls only lists of its own kind, sim or presentation, as it routes the pointer.
+
+## Scroll bar
+
+`UiScrollBar` beside a `UiGroup` + `UiLayout` draws a track and a thumb on the scroller's trailing edge:
+
+```yaml
+components:
+  UiGroup: { anchor: top_left, offset: [24, 24], size: [400, 300], clip: rect }
+  UiLayout: { gap: 4, padding: 8 }
+  UiScrollBar: { width: 8, min_thumb: 24 }
+```
+
+| field | default | meaning |
+| --- | --- | --- |
+| `width` | `8` | canvas units across the scroll axis; finite and above 0 |
+| `min_thumb` | `24` | shortest thumb along the axis; finite and `>= 0`; a view shorter than it caps it |
+| `corner_radius` | `4` | rounds track and thumb; finite and `>= 0`, at most half the shorter side |
+| `track_color` | `[0, 0, 0, 0.4]` | linear straight RGBA |
+| `thumb_color` | `[1, 1, 1, 0.6]` | linear straight RGBA |
+
+A bad value is `L1698`; a bar without a `UiGroup` or a `UiLayout` has no effect (`L1617`).
+
+- **Edge.** Right for `column` and `grid`, bottom for `row`. The track and thumb draw only while the content overflows.
+- **The gutter is always reserved.** `width + gap`, inside the padding, is taken from the slots with or without overflow, so adding a bar narrows the slots even when nothing overflows, and a list that grows into overflow never shifts its rows. A `column` or `row` slot spans what is left, but an authored row width is kept, so size rows to the box minus the padding and the gutter. A `grid` keeps its cell size too: a fixed-size grid leaves the bar's `width + gap` free, or uses `fit: width`, or its last column sits under the bar.
+- **Draw order.** It draws just above its scroller's topmost element; a panel above the rows covers it. There is no `order` field.
+- **Thumb and track.** Press the thumb and drag: the list follows the pointer along the track, which may leave the bar. Press the track: the thumb centres there and the drag goes on. The bar holds the pointer until release: no focus, selection, activation, `UiDraggable` drag or drop, and the wheel scrolls nothing while it is held (a non-zero wheel still reports `wheel_consumed`).
+- **Pad and keyboard.** The thumb follows the scroll whoever writes it (wheel, focus step, `ui_scroll_by`, a game's own write): there is nothing to call.
+- **No pointer step.** A bar still draws and follows the scroll.
+- **State.** `UiPointerState.hovered` is the scroller entity over the bar (no `item`, no `line`). `UiPointerState.thumb_grab` is the distance along the track, in canvas units, from the thumb's start to the pointer while a bar press is held.
 
 ## Gotchas
 
 - A game that already writes `UiLayout.scroll` from the wheel now scrolls twice: delete that code, or set `wheel_step: 0` on the group.
 - **`UiPointer` has a field `wheel`.** A struct literal needs it, or `..Default::default()`.
 - A `UiList` with `max_visible` windows around its selection and has no scroll offset, so the wheel does not move it: build a long mouse list from laid-out rows.
-- Limits: no inertial scrolling; no scroll bar.
+- **The public `ui_layout` knows no bar.** A game calling it directly gets slots without the gutter, so they do not match what draws.
+- **A bar on a group without a `clip` still draws,** but the wheel does not scroll that group: only a clipped, overflowing layout is a scroller.
+- Limits: no inertial scrolling; no page-repeat on a track press; no hover or pressed colours.
 
 ## Next
 

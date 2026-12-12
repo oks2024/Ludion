@@ -9,13 +9,23 @@
 #[allow(dead_code)]
 mod example;
 
-use example::{MAX_SCROLL, ROW, ROWS, Sample, run, script};
+use example::{LIST_WIDTH, MAX_SCROLL, ROW, ROW_WIDTH, ROWS, Sample, run, script};
+use ludion::prelude::UiScrollBar;
 use ludion_core::par;
 
 const THREAD_COUNTS: [usize; 3] = [1, 2, 8];
 
 fn samples() -> Vec<Sample> {
     run(&script()).expect("the example runs").1
+}
+
+#[test]
+fn no_row_runs_under_the_bar() {
+    let gutter = UiScrollBar::default().width; // the layout's `gap` is 0
+    assert!(
+        ROW_WIDTH + gutter <= LIST_WIDTH,
+        "{ROW_WIDTH} + {gutter} > {LIST_WIDTH}"
+    );
 }
 
 #[test]
@@ -76,10 +86,42 @@ fn the_background_moves_only_off_the_list() {
 #[test]
 fn a_page_by_key_moves_a_view() {
     let samples = samples();
-    let [.., before, page] = samples.as_slice() else {
-        panic!("script too short");
-    };
-    assert_eq!(page.scroll - before.scroll, 400.0);
+    let at = samples
+        .iter()
+        .position(|s| s.label == "page down")
+        .expect("the page step");
+    assert_eq!(samples[at].scroll - samples[at - 1].scroll, 400.0);
+}
+
+#[test]
+fn a_thumb_drag_reaches_the_last_row_and_activates_nothing() {
+    let samples = samples();
+    let sample = |label: &str| samples.iter().find(|s| s.label == label).unwrap();
+    let grab = sample("press the thumb");
+    assert_eq!(grab.scroll, 3920.0, "a press on the thumb moves nothing");
+    assert!(grab.thumb_grab.is_some());
+    let end = sample("drag the thumb past the end");
+    assert_eq!(end.scroll, MAX_SCROLL);
+    assert_eq!(end.rows.1, ROWS);
+    assert!(end.thumb_grab.is_some(), "the grab holds off the bar");
+    assert_eq!(sample("release").thumb_grab, None);
+    assert_eq!(samples.last().unwrap().activations, 0);
+}
+
+#[test]
+fn a_track_press_centres_the_thumb_and_scrolls_nothing_else() {
+    let samples = samples();
+    let press = samples
+        .iter()
+        .find(|s| s.label == "press the track near the top")
+        .unwrap();
+    assert!(
+        (0.0..MAX_SCROLL / 4.0).contains(&press.scroll) && press.scroll > 0.0,
+        "{}",
+        press.scroll
+    );
+    assert!(press.thumb_grab.is_some());
+    assert_eq!(press.background, -2.0);
 }
 
 #[test]

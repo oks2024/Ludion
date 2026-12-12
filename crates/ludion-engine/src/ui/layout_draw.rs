@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use ludion_components::ui::{UiGroup, UiLayout, UiSlot, UiWorldAnchor};
+use ludion_components::ui::{UiGroup, UiLayout, UiScrollBar, UiSlot, UiWorldAnchor};
 use ludion_core::ids::EntityId;
 use ludion_core::math::glam::Mat4;
 use ludion_core::time::TickRate;
@@ -14,7 +14,8 @@ use ludion_ecs::World;
 
 use super::hud::HudFrame;
 use super::hud::face_of;
-use super::{measure_ui_list, ui_layout, ui_text_extent};
+use super::layout::{UiLayoutResult, clean, lay_out};
+use super::{measure_ui_list, ui_text_extent};
 use crate::components::{UiList, UiRect, UiText};
 use crate::fonts::FontLibrary;
 
@@ -38,6 +39,28 @@ pub(crate) fn layout_frame<'w>(
         fonts,
         locale,
     }
+}
+
+/// The cross-axis space a scroll bar reserves: its `width` and the layout's `gap`, 0 without a bar
+/// or when its width is unusable.
+pub(crate) fn gutter_of(layout: &UiLayout, bar: Option<&UiScrollBar>) -> f32 {
+    match bar.map(|bar| clean(bar.width)) {
+        Some(width) if width > 0.0 => width + clean(layout.gap),
+        _ => 0.0,
+    }
+}
+
+/// Lays `id`'s children out with the gutter of the `UiScrollBar` on the same entity. Every layout
+/// consumer goes through it, so draw, focus and scroll agree on the slots.
+pub(crate) fn lay_out_group(
+    world: &World,
+    id: EntityId,
+    layout: &UiLayout,
+    size: [f32; 2],
+    children: &[[f32; 2]],
+) -> UiLayoutResult {
+    let bar = world.get::<UiScrollBar>(id).ok().flatten();
+    lay_out(layout, gutter_of(layout, bar), size, children)
 }
 
 /// One extract's layout memo: the children index, measured group sizes and the slot of every
@@ -181,7 +204,7 @@ impl LayoutMemo {
             .into_iter()
             .map(|(_, size)| size)
             .collect();
-        let size = ui_layout(layout, group.size, &sizes).size;
+        let size = lay_out_group(world, id, layout, group.size, &sizes).size;
         self.sizes.insert(id, Some(size));
         Some(size)
     }

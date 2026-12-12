@@ -16,8 +16,10 @@ use ludion_ecs::{Phase, World, is_presentation};
 
 use super::focus::{Panel, UiActivation, collect_panels, focus_item};
 use super::group::MAX_GROUP_DEPTH;
-use super::hit::HitScene;
+use super::hit::{BarGeometry, HitScene};
+use super::pixel_scale;
 use super::scroll::{WheelTarget, route_wheel, wheel_targets, write_scroll};
+use super::scroll_bar::{BarPart, canvas_point, fraction_at, thumb_offset};
 use crate::components::{Anchor, UiList, UiRadial, UiRect, UiShape, UiText};
 use crate::diagnostics::{is_latched, report};
 
@@ -29,8 +31,8 @@ const CANVAS_HEIGHT: f32 = 1080.0;
 pub struct UiPointerResult {
     /// UI took the pointer this tick: the game's world pick skips it.
     pub consumed: bool,
-    /// A scroller took this tick's wheel, even at its end: a camera zoom skips it. Separate from
-    /// `consumed`.
+    /// A scroller took this tick's wheel, even at its end, or a non-zero wheel arrived while a scroll
+    /// bar's thumb is grabbed: a camera zoom skips it. Separate from `consumed`.
     pub wheel_consumed: bool,
     /// The topmost element of the cursor's kind under the pointer.
     pub hovered: Option<EntityId>,
@@ -107,6 +109,12 @@ pub struct UiDrop {
 /// end still takes the wheel ([`UiPointerResult::wheel_consumed`]). Call it once per tick per
 /// cursor, or the wheel scrolls twice.
 ///
+/// A press on a scroll bar's thumb, or on its track, which centres the thumb there, holds the
+/// pointer until release: the pointer may leave the bar and the list follows its position along the
+/// track, and nothing else is hovered into focus, selected, activated, dragged or dropped, and the
+/// wheel scrolls nothing (a non-zero wheel still reports `wheel_consumed`). A bar that goes away
+/// mid-press moves nothing, and the release still activates nothing.
+///
 /// The step writes [`UiPointerState`] on the cursor, only when it changes. A dead cursor returns the
 /// default and writes nothing; a presentation cursor stepped from a sim system reports `L1627` once
 /// and does the same. A sim cursor places world-anchored elements with a sim `Camera` only; without
@@ -128,6 +136,17 @@ pub fn ui_pointer_step(
     let before = world.get::<UiPointerState>(cursor).ok().flatten().copied();
     let prev = before.unwrap_or_default();
     let panels = collect_panels(world, now.rate(), presentation);
+    let scrolled = world
+        .get::<UiFocusState>(cursor)
+        .ok()
+        .flatten()
+        .is_some_and(|s| s.scrolled);
+    if scrolled {
+        // Read once: a game that stops calling `ui_focus_step` must not keep hover focus suppressed.
+        if let Ok(Some(focus_state)) = world.get_mut::<UiFocusState>(cursor) {
+            focus_state.scrolled = false;
+        }
+    }
 
     // A source without `drag_from` is a cancelled press, remembered until its release.
     let mut source = prev.drag_source.filter(|&s| world.is_alive(s));
@@ -138,7 +157,11 @@ pub fn ui_pointer_step(
     let mut was_dragging = prev.dragging;
 
     let wheel_live = pointer.wheel.iter().any(|&c| c.is_finite() && c != 0.0);
-    let (top, line, skipped, mut wheel_targets) =
+    // A thumb grab lasts from the press on a bar to its release; a press starts a new one.
+    let grab_prev = prev
+        .thumb_grab
+        .filter(|g| g.is_finite() && !pointer.pressed && (pointer.held || pointer.released));
+    let (top, line, skipped, mut wheel_targets, grab, drag_write) =
         match HitScene::new(world, pointer.viewport, now, Some(presentation)) {
             Some(mut scene) => {
                 let top = match prev.drag_ghost {
@@ -149,8 +172,30 @@ pub fn ui_pointer_step(
                     }
                     None => scene.top_where(Some(presentation), pointer.position, |_| true),
                 };
-                let line = top.and_then(|(_, h)| scene.list_line(h, pointer.position));
-                let targets = if wheel_live {
+                let scroller = if pointer.pressed {
+                    top.filter(|t| t.bar).map(|t| t.id)
+                } else {
+                    prev.press.filter(|_| grab_prev.is_some())
+                };
+                let geometry = scroller.and_then(|id| scene.bar_geometry(id).map(|g| (id, g)));
+                let mut grab = grab_prev;
+                if pointer.pressed {
+                    grab = geometry.and_then(|(id, g)| {
+                        let along = along_track(&g, pointer)?;
+                        match scene.bar_part(id, pointer.position)? {
+                            BarPart::Thumb => Some(along - g.boxes.thumb[g.range.axis]),
+                            BarPart::Track => Some(g.boxes.thumb[2 + g.range.axis] * 0.5),
+                        }
+                    });
+                }
+                let drag_write = geometry.zip(grab).and_then(|((id, g), grab)| {
+                    let scroll = thumb_scroll(&g, along_track(&g, pointer)?, grab)?;
+                    Some((id, g.range, scroll))
+                });
+                let line = top
+                    .filter(|t| !t.bar && grab.is_none())
+                    .and_then(|t| scene.list_line(t.id, pointer.position));
+                let targets = if wheel_live && grab.is_none() {
                     wheel_targets(
                         &mut scene,
                         world,
@@ -162,16 +207,20 @@ pub fn ui_pointer_step(
                 } else {
                     Vec::new()
                 };
-                (top, line, scene.skips_anchored(), targets)
+                (top, line, scene.skips_anchored(), targets, grab, drag_write)
             }
-            None => (None, None, false, Vec::new()),
+            None => (None, None, false, Vec::new(), grab_prev, None),
         };
-    let hovered = top.map(|(_, id)| id);
+    let hovered = top.map(|t| t.id);
     let wheel_before: Vec<WheelTarget> = wheel_targets.clone();
     if skipped && world.entities().any(|id| world.has::<UiWorldAnchor>(id)) {
         report_camera(world);
     }
-    let item = hovered.and_then(|h| item_of(world, h, &panels));
+    // A press on a scroll bar focuses, drags and activates nothing: it is not an item, and nothing
+    // is while a thumb is grabbed.
+    let item = top
+        .filter(|t| !t.bar && grab.is_none())
+        .and_then(|t| item_of(world, t.id, &panels));
     let pressed_on = if pointer.pressed { hovered } else { prev.press };
     let press = pressed_on.filter(|_| pointer.held);
     let consumed =
@@ -240,20 +289,22 @@ pub fn ui_pointer_step(
         None
     };
 
-    // Owned reads are done; the writes follow.
+    // Owned reads are done; the writes follow. A pad scroll moved content under a still pointer:
+    // the pointer records what it sees but leaves focus alone, unless a press asks for it.
+    let pad_scrolled = scrolled && !pointer.pressed;
     if dragging {
         // Focus may have followed the pointer off the source before the threshold.
         if !was_dragging && let Some(source) = source {
             focus_item(world, cursor, source, &panels);
         }
     } else if let Some(item) = item
-        && (prev.item != Some(item) || pointer.pressed)
+        && ((prev.item != Some(item) && !pad_scrolled) || pointer.pressed)
     {
         focus_item(world, cursor, item, &panels);
     }
     if !dragging
         && let (Some(list_id), Some(l)) = (hovered, line)
-        && (line != prev.line || hovered != prev.hovered || pointer.pressed)
+        && ((line != prev.line || hovered != prev.hovered) && !pad_scrolled || pointer.pressed)
     {
         follow_line(world, cursor, list_id, l);
     }
@@ -266,9 +317,16 @@ pub fn ui_pointer_step(
         place_ghost(world, ghost, pointer);
     }
 
-    let wheel_consumed = route_wheel(&mut wheel_targets, pointer.wheel);
+    let wheel_consumed = if grab.is_some() {
+        wheel_live
+    } else {
+        route_wheel(&mut wheel_targets, pointer.wheel)
+    };
     for (moved, was) in wheel_targets.iter().zip(&wheel_before) {
         write_scroll(world, moved.id, was.range, moved.range.scroll);
+    }
+    if let Some((id, range, scroll)) = drag_write {
+        write_scroll(world, id, range, scroll);
     }
 
     let state = UiPointerState {
@@ -283,6 +341,7 @@ pub fn ui_pointer_step(
         drop_hover,
         drag_ghost,
         wheel_consumed,
+        thumb_grab: grab.filter(|_| pointer.held && !pointer.released),
     };
     if before != Some(state) && !(before.is_none() && state == UiPointerState::default()) {
         match world.get_mut::<UiPointerState>(cursor) {
@@ -301,6 +360,40 @@ pub fn ui_pointer_step(
         drag,
         drop,
     }
+}
+
+/// The pointer along `geometry`'s track in canvas units from the group box's top-left, if finite.
+fn along_track(geometry: &BarGeometry, pointer: UiPointer) -> Option<f32> {
+    let canvas = canvas_point(
+        pointer.position,
+        &geometry.xf,
+        pixel_scale(pointer.viewport),
+    );
+    Some(canvas[geometry.range.axis]).filter(|c| c.is_finite())
+}
+
+/// The scroll that puts the thumb `grab` canvas units under the pointer at `along`, or `None` when
+/// the thumb has no travel or already sits within 1e-3 of there. A grab longer than the thumb is held to it, so a
+/// thumb that shrank stays under the pointer.
+fn thumb_scroll(geometry: &BarGeometry, along: f32, grab: f32) -> Option<f32> {
+    let (axis, boxes) = (geometry.range.axis, geometry.boxes);
+    let (start, track, thumb) = (
+        boxes.track[axis],
+        boxes.track[2 + axis],
+        boxes.thumb[2 + axis],
+    );
+    if track - thumb <= 0.0 {
+        return None;
+    }
+    let fraction = fraction_at(track, thumb, along - start - grab.min(thumb));
+    let max = geometry.range.max;
+    if fraction <= 0.0 || fraction >= 1.0 {
+        // At an end the thumb offset hides a long list's remaining scroll: compare the scroll itself.
+        let end = if fraction <= 0.0 { 0.0 } else { max };
+        return (geometry.range.scroll != end).then_some(end);
+    }
+    let target = thumb_offset(track, thumb, fraction);
+    ((target - (boxes.thumb[axis] - start)).abs() > 1e-3).then_some(fraction * max)
 }
 
 /// `element`, then each group up its `group` chain, stopping at a cycle or [`MAX_GROUP_DEPTH`].

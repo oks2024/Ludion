@@ -7,6 +7,7 @@
 //! from what is drawn.
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 
 use ludion_core::diagnostics::Diagnostic;
 use ludion_core::ids::EntityId;
@@ -19,10 +20,13 @@ use super::group::{GroupXf, UiGroups, clip_contains, cos_sin};
 use super::hud::{self, Grouping, HudElement, HudFrame, UiEntry};
 use super::layout::ScrollRange;
 use super::pointer::element_group;
+use super::scroll_bar::{BarBoxes, BarPart, DrawKey, bar_rows, draw_key, keys_of};
 use super::shape::path_contains;
 use super::shape::{shape_contains, shape_instances};
 use super::{radial_hit, radial_layout, ui_list_draw, ui_text_draw};
-use crate::components::{Anchor, UiList, UiRadial, UiRect, UiShape, UiText, UiWorldAnchor};
+use crate::components::{
+    Anchor, UiList, UiRadial, UiRect, UiScrollBar, UiShape, UiText, UiWorldAnchor,
+};
 use crate::entity_list::EntityList;
 use crate::fonts::FontLibrary;
 use crate::hierarchy::WorldAffines;
@@ -38,6 +42,9 @@ use ludion_font::FontFace;
 /// list), a `UiRadial` its sectors and annulus ([`radial_hit`]; the group-placed box when grouped).
 /// An entity holding several UI components is hit when any of them is. The box is half-open
 /// and the clip test is `d < 0`, so a cursor exactly on a clip edge is outside.
+///
+/// A scroller's drawn `UiScrollBar` track and thumb count as the scroller entity: the same rows
+/// extract draws.
 ///
 /// `false` for an invisible element or group, a world anchor that hides the element, a dead
 /// entity, a non-finite cursor or a world whose camera does not resolve. The camera is the
@@ -84,7 +91,8 @@ pub fn ui_hit(
 /// (only sim elements are visible from a sim system);
 /// an overlay that must not block the pointer is hidden with `visible: false`.
 ///
-/// `None` over empty screen, for a non-finite cursor or when the camera does not resolve. One call
+/// A drawn `UiScrollBar` (track or thumb) is a hit on its scroller entity. `None` over empty screen,
+/// for a non-finite cursor or when the camera does not resolve. One call
 /// resolves the camera, fonts and group layouts once, so it costs one pass over the entities.
 ///
 /// # Example
@@ -125,6 +133,31 @@ fn unrotate(p: [f32; 2], rotation: &UiRotation) -> [f32; 2] {
     [px + c * dx + s * dy, py - s * dx + c * dy]
 }
 
+/// The topmost drawn thing a hit test found on one entity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Hit {
+    pub key: DrawKey,
+    /// Whether it is the entity's scroll bar rather than one of its elements.
+    pub bar: bool,
+}
+
+/// The topmost drawn thing under a cursor: the greatest [`DrawKey`], on the entity `id`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Top {
+    pub key: DrawKey,
+    pub bar: bool,
+    pub id: EntityId,
+}
+
+/// A scroll bar as drawn: its group's resolved transform, its boxes in canvas units and the scroll
+/// range they stand for.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct BarGeometry {
+    pub xf: GroupXf,
+    pub boxes: BarBoxes,
+    pub range: ScrollRange,
+}
+
 /// What every hit test in one query shares: the camera, fonts and locale, the resolved group
 /// transforms with their layout memo, and the world poses, world tweens applied as extract draws
 /// them. Built once per query and never kept across a world write.
@@ -136,6 +169,10 @@ pub(crate) struct HitScene<'w> {
     degraded: Vec<(String, Diagnostic)>,
     /// A sim cursor without a sim camera: world-anchored elements are never hit.
     skip_anchored: bool,
+    /// The cursor kind this scene picks for, which decides whose elements key a bar.
+    kind: Option<bool>,
+    /// Each scroll bar's `(order, id)` of the element it draws after, built on first use.
+    bar_keys: Option<BTreeMap<EntityId, (i32, EntityId)>>,
 }
 
 /// The owned inputs of the [`HudFrame`] every test runs under; the locale is owned, so the frame is
@@ -224,6 +261,8 @@ impl<'w> HitScene<'w> {
             groups: UiGroups::default(),
             degraded: Vec::new(),
             skip_anchored,
+            kind,
+            bar_keys: None,
         })
     }
 
@@ -247,9 +286,21 @@ impl<'w> HitScene<'w> {
             .is_some_and(|xf| xf.anchor.is_some())
     }
 
-    /// The greatest `order` among `entity`'s UI components under `cursor`, or `None` when none is.
+    /// The topmost of `entity`'s UI components and scroll bar under `cursor`, or `None` when none is.
     /// The caller has checked that `entity` is alive and `cursor` finite.
-    pub(crate) fn hit(&mut self, entity: EntityId, cursor: [f32; 2]) -> Option<i32> {
+    pub(crate) fn hit(&mut self, entity: EntityId, cursor: [f32; 2]) -> Option<Hit> {
+        let element = self.element_hit(entity, cursor).map(|order| Hit {
+            key: (order, entity, 0),
+            bar: false,
+        });
+        let bar = self
+            .bar_hit(entity, cursor)
+            .map(|key| Hit { key, bar: true });
+        element.into_iter().chain(bar).max_by_key(|hit| hit.key)
+    }
+
+    /// The greatest `order` among `entity`'s UI components under `cursor`.
+    fn element_hit(&mut self, entity: EntityId, cursor: [f32; 2]) -> Option<i32> {
         if self.skip_anchored && self.world_anchored(entity) {
             return None;
         }
@@ -379,6 +430,59 @@ impl<'w> HitScene<'w> {
         best
     }
 
+    /// The bar keys of this scene's elements, built once: a sim cursor counts sim entities only, so
+    /// hashed state never depends on a presentation row.
+    fn bar_key_map(&mut self) -> &BTreeMap<EntityId, (i32, EntityId)> {
+        let world = self.base.world;
+        let kind = self.kind;
+        self.bar_keys.get_or_insert_with(|| {
+            let ids = match kind {
+                Some(false) => EntityList::sim(world),
+                None | Some(true) => EntityList::of(world),
+            };
+            keys_of(world, &ids)
+        })
+    }
+
+    /// The draw key and rows of scroller `entity`'s bar, empty without one to draw.
+    fn bar_draw(&mut self, entity: EntityId) -> Option<(DrawKey, Vec<UiEntry>)> {
+        let world = self.base.world;
+        let bar: &UiScrollBar = world.get::<UiScrollBar>(entity).ok().flatten()?;
+        let xf = self.group(entity)?;
+        if self.skip_anchored && xf.anchor.is_some() {
+            return None;
+        }
+        let key = draw_key(self.bar_key_map(), entity, &xf);
+        let frame = self.base.frame();
+        let rows = bar_rows(
+            &frame,
+            &mut self.poses,
+            &mut self.groups,
+            entity,
+            bar,
+            (key.0, key.1),
+            &mut self.degraded,
+        );
+        Some((key, rows))
+    }
+
+    /// The key of `entity`'s scroll bar when `cursor` is over its track or thumb.
+    fn bar_hit(&mut self, entity: EntityId, cursor: [f32; 2]) -> Option<DrawKey> {
+        let (key, rows) = self.bar_draw(entity)?;
+        (0..rows.len())
+            .any(|i| contains(&rows[i..=i], cursor))
+            .then_some(key)
+    }
+
+    /// Which part of `entity`'s scroll bar `cursor` is over, the thumb first.
+    pub(crate) fn bar_part(&mut self, entity: EntityId, cursor: [f32; 2]) -> Option<BarPart> {
+        let (_, rows) = self.bar_draw(entity)?;
+        [(1, BarPart::Thumb), (0, BarPart::Track)]
+            .into_iter()
+            .find(|&(i, _)| rows.get(i..=i).is_some_and(|row| contains(row, cursor)))
+            .map(|(_, part)| part)
+    }
+
     /// The line of `entity`'s `UiList` under `cursor`, grouped or not, as [`list_hit`](super::list_hit)
     /// answers it for the list as drawn: the cursor maps from the placed panel back onto the
     /// unplaced one. `None` off the list, outside its clip, or over the title or a gap.
@@ -429,16 +533,16 @@ impl<'w> HitScene<'w> {
         cursor: [f32; 2],
         keep: impl Fn(EntityId) -> bool,
     ) -> Option<EntityId> {
-        self.top_where(kind, cursor, keep).map(|(_, id)| id)
+        self.top_where(kind, cursor, keep).map(|top| top.id)
     }
 
-    /// The `(order, id)` of the topmost element [`Self::pick_where`] returns.
+    /// The topmost element or scroll bar [`Self::pick_where`] returns.
     pub(crate) fn top_where(
         &mut self,
         kind: Option<bool>,
         cursor: [f32; 2],
         keep: impl Fn(EntityId) -> bool,
-    ) -> Option<(i32, EntityId)> {
+    ) -> Option<Top> {
         if !cursor.iter().all(|c| c.is_finite()) {
             return None;
         }
@@ -451,15 +555,19 @@ impl<'w> HitScene<'w> {
             Some(true) => world.presentation_entities().collect(),
             Some(false) => world.entities().collect(),
         };
-        let mut best: Option<(i32, EntityId)> = None;
+        let mut best: Option<Top> = None;
         for id in ids {
             if !has_ui(world, id) || !keep(id) {
                 continue;
             }
-            if let Some(order) = self.hit(id, cursor)
-                && best.is_none_or(|b| (order, id) > b)
+            if let Some(hit) = self.hit(id, cursor)
+                && best.is_none_or(|b| hit.key > b.key)
             {
-                best = Some((order, id));
+                best = Some(Top {
+                    key: hit.key,
+                    bar: hit.bar,
+                    id,
+                });
             }
         }
         best
@@ -470,6 +578,21 @@ impl<'w> HitScene<'w> {
         let frame = self.base.frame();
         self.groups
             .resolve(&frame, &mut self.poses, id, &mut self.degraded)
+    }
+
+    /// The placement, boxes and range of scroller `id`'s bar as drawn this query, `None` while it
+    /// draws nothing: hidden, no overflow, no bar, or skipped for want of an anchor camera.
+    pub(crate) fn bar_geometry(&mut self, id: EntityId) -> Option<BarGeometry> {
+        self.base.world.get::<UiScrollBar>(id).ok().flatten()?;
+        let xf = self.group(id).filter(|xf| xf.visible)?;
+        if self.skip_anchored && xf.anchor.is_some() {
+            return None;
+        }
+        Some(BarGeometry {
+            xf,
+            boxes: self.groups.bar(id)?,
+            range: self.groups.scroll_range(id)?,
+        })
     }
 
     /// The scroll range of laid-out group `id`, from the layout this query's hit tests used.
@@ -546,6 +669,7 @@ fn has_ui(world: &World, id: EntityId) -> bool {
         || world.get::<UiList>(id).ok().flatten().is_some()
         || world.get::<UiShape>(id).ok().flatten().is_some()
         || world.get::<UiRadial>(id).ok().flatten().is_some()
+        || world.get::<UiScrollBar>(id).ok().flatten().is_some()
 }
 
 /// Tests the cursor against what [`hud::post`] left of one row: its bounding box (half-open) and its

@@ -18,8 +18,8 @@ use ludion_scene::Scene;
 
 use super::group::{MAX_GROUP_DEPTH, reference};
 use super::layout::ScrollRange;
-use super::layout_draw::{LayoutMemo, layout_frame};
-use super::ui_layout;
+use super::layout_draw::{LayoutMemo, lay_out_group, layout_frame};
+use super::ui_list_window;
 use crate::components::UiList;
 use crate::diagnostics::{is_latched, report};
 use crate::fonts::FontLibrary;
@@ -99,6 +99,7 @@ pub fn ui_focus_step(
     let focus = *world.get::<UiFocus>(cursor).ok().flatten()?;
     let before = world.get::<UiFocusState>(cursor).ok().flatten().copied();
     let mut state = before.unwrap_or_default();
+    state.scrolled = false;
     let mut panels = collect_panels(world, rate, presentation);
 
     let dir = resolve_dir(&nav, focus.deadzone);
@@ -159,6 +160,7 @@ pub fn ui_focus_step(
                 next: dir == UiFocusDir::Down,
                 ..UiNav::default()
             });
+            state.scrolled |= ui_list_window(&list) != ui_list_window(&original);
             write_list(world, item, list, &original);
         } else if let Some(next) = nearest(&panels[p].rects, i, dir) {
             at = Some((p, next));
@@ -199,6 +201,7 @@ pub fn ui_focus_step(
             && let Ok(Some(layout)) = world.get_mut::<UiLayout>(panel.id)
         {
             layout.scroll = target;
+            state.scrolled |= target.to_bits() != panel.scroll.to_bits();
         }
     }
 
@@ -336,7 +339,7 @@ pub(crate) fn collect_panels(world: &World, rate: TickRate, presentation: bool) 
         }
         let children = memo.child_sizes(&frame, id);
         let sizes: Vec<[f32; 2]> = children.iter().map(|&(_, size)| size).collect();
-        let result = ui_layout(layout, group.size, &sizes);
+        let result = lay_out_group(world, id, layout, group.size, &sizes);
         let range = ScrollRange::of(layout, &result);
         let axis = range.axis;
         let mut items = Vec::new();

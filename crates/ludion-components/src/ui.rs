@@ -904,6 +904,132 @@ fn is_default_wheel_step(step: &f32) -> bool {
     *step == WHEEL_STEP
 }
 
+/// A scroll bar on the trailing edge of a scrolling [`UiLayout`] group: a track and a thumb showing
+/// the visible fraction and the position. The edge is the right for `column` and `grid`, the bottom
+/// for `row`. The gutter (`width` + the layout's `gap`, inside the padding) is always reserved, with
+/// or without overflow; the track and thumb draw only while the content overflows. Without a
+/// `UiGroup` and a `UiLayout` on the entity it has no effect (`L1617`). The bar draws right after the
+/// topmost element the group holds, and a pointer over it hits the group's entity. Pressing the thumb
+/// and dragging scrolls the list; pressing the track centres the thumb there and drags on. The bar
+/// holds the pointer until release and never focuses, activates or drags a row.
+///
+/// ```yaml
+/// components:
+///   UiGroup: { anchor: top_left, offset: [24, 24], size: [400, 300], clip: rect }
+///   UiLayout: { gap: 4, padding: 8 }
+///   UiScrollBar: { width: 8, min_thumb: 24 }
+/// ```
+///
+/// ```
+/// use ludion_components::UiScrollBar;
+///
+/// let bar: UiScrollBar = serde_json::from_value(serde_json::json!({})).unwrap();
+/// assert_eq!(bar, UiScrollBar::default());
+/// assert_eq!(bar.width, 8.0);
+/// ```
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+pub struct UiScrollBar {
+    /// Canvas units across the scroll axis, finite and above 0 (default `8`).
+    #[serde(default = "default_bar_width")]
+    pub width: f32,
+    /// Shortest thumb along the scroll axis, finite and `>= 0` (default `24`); a view shorter than
+    /// this caps it.
+    #[serde(default = "default_bar_min_thumb")]
+    pub min_thumb: f32,
+    /// Canvas units rounding the track and thumb, finite and `>= 0` (default `4`); at most half the
+    /// shorter side.
+    #[serde(default = "default_bar_corner_radius")]
+    pub corner_radius: f32,
+    /// Linear straight RGBA of the track (default `[0, 0, 0, 0.4]`).
+    #[serde(default = "default_bar_track_color")]
+    pub track_color: [f32; 4],
+    /// Linear straight RGBA of the thumb (default `[1, 1, 1, 0.6]`).
+    #[serde(default = "default_bar_thumb_color")]
+    pub thumb_color: [f32; 4],
+}
+
+fn default_bar_width() -> f32 {
+    8.0
+}
+
+fn default_bar_min_thumb() -> f32 {
+    24.0
+}
+
+fn default_bar_corner_radius() -> f32 {
+    4.0
+}
+
+fn default_bar_track_color() -> [f32; 4] {
+    [0.0, 0.0, 0.0, 0.4]
+}
+
+fn default_bar_thumb_color() -> [f32; 4] {
+    [1.0, 1.0, 1.0, 0.6]
+}
+
+impl Default for UiScrollBar {
+    fn default() -> Self {
+        UiScrollBar {
+            width: default_bar_width(),
+            min_thumb: default_bar_min_thumb(),
+            corner_radius: default_bar_corner_radius(),
+            track_color: default_bar_track_color(),
+            thumb_color: default_bar_thumb_color(),
+        }
+    }
+}
+
+impl SemanticValidate for UiScrollBar {
+    /// Rejects a `width` that is non-finite or not above 0, a `min_thumb` or `corner_radius` that is
+    /// non-finite or negative, and a non-finite colour channel (`L1698`, `/width`, `/min_thumb`,
+    /// `/corner_radius`, `/track_color`, `/thumb_color`).
+    fn validate_semantics(value: &Value) -> Vec<Diagnostic> {
+        let mut out = Vec::new();
+        let mut reject = |pointer: &str, what: &str| {
+            out.push(
+                Diagnostic::new(code::UI_SCROLL_BAR_INVALID, what.to_string())
+                    .with_path(pointer)
+                    .with_help("fix the field; `ludion explain L1698`"),
+            );
+        };
+        let number = |field: &str| value.get(field).and_then(Value::as_f64).map(engine_number);
+        if let Some(width) = number("width")
+            && !(width.is_finite() && width > 0.0)
+        {
+            reject(
+                "/width",
+                "the `UiScrollBar` width must be finite and above 0",
+            );
+        }
+        for field in ["min_thumb", "corner_radius"] {
+            if let Some(extent) = number(field)
+                && !(extent.is_finite() && extent >= 0.0)
+            {
+                reject(
+                    &format!("/{field}"),
+                    &format!("the `UiScrollBar` {field} must be finite and at least 0"),
+                );
+            }
+        }
+        for field in ["track_color", "thumb_color"] {
+            if let Some(color) = value.get(field).and_then(Value::as_array)
+                && color
+                    .iter()
+                    .filter_map(Value::as_f64)
+                    .map(engine_number)
+                    .any(|channel| !channel.is_finite())
+            {
+                reject(
+                    &format!("/{field}"),
+                    &format!("the `UiScrollBar` {field} must have finite channels"),
+                );
+            }
+        }
+        out
+    }
+}
+
 /// The place of a laid-out child among its [`UiLayout`] siblings: lower `order` takes an earlier
 /// slot, and equal orders (an absent `UiSlot` counts as `0`) fall back to ascending entity id.
 /// Outside a laid-out group it has no effect.
@@ -1074,6 +1200,12 @@ pub struct UiFocusState {
     /// Ticks the direction has been held since it first fired (default `0`).
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub held_ticks: u32,
+    /// The last `ui_focus_step` moved content under the pointer (it scrolled a panel or moved a
+    /// `UiList` window), so a still mouse does not take focus for it. Content moved by `ui_scroll_by`
+    /// or a game writing `scroll` is not seen here. `ui_pointer_step` clears it once read, and the
+    /// next `ui_focus_step` does too (default `false`).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub scrolled: bool,
 }
 
 /// What `ui_pointer_step` writes on a pointer cursor: the element under the pointer, its focus
@@ -1134,6 +1266,10 @@ pub struct UiPointerState {
     /// `consumed` (default `false`).
     #[serde(default, skip_serializing_if = "is_false")]
     pub wheel_consumed: bool,
+    /// While a press that started on a scroll bar is held: the distance along the track, in canvas
+    /// units, from the thumb's start to the pointer (default none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thumb_grab: Option<f32>,
 }
 
 /// Makes a focus item draggable: a press on it that moves past `threshold` is a drag carrying
@@ -1923,6 +2059,42 @@ mod tests {
                 assert_eq!(pointers(&out, "L1623"), [format!("/{field}")], "{value}");
             }
             assert!(UiLayout::validate_semantics(&json!({ field: 0.0 })).is_empty());
+        }
+    }
+
+    #[test]
+    fn scroll_bar_empty_is_the_default_and_valid() {
+        let empty: UiScrollBar = serde_json::from_value(json!({})).unwrap();
+        assert_eq!(empty, UiScrollBar::default());
+        assert!(UiScrollBar::validate_semantics(&json!({})).is_empty());
+        let full = json!({
+            "width": 6.0, "min_thumb": 0.0, "corner_radius": 0.0,
+            "track_color": [0.0, 0.0, 0.0, 0.0], "thumb_color": [1.0, 0.5, 0.0, 1.0]
+        });
+        let parsed: UiScrollBar = serde_json::from_value(full.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&parsed).unwrap(), full);
+        assert!(UiScrollBar::validate_semantics(&full).is_empty());
+    }
+
+    #[test]
+    fn scroll_bar_bad_fields_are_l1698() {
+        for (field, bad) in [
+            ("width", json!(0.0)),
+            ("width", json!(-2.0)),
+            ("width", json!(1e300)),
+            ("min_thumb", json!(-1.0)),
+            ("min_thumb", json!(1e300)),
+            ("corner_radius", json!(-0.5)),
+            ("corner_radius", json!(1e300)),
+            ("track_color", json!([0.0, 0.0, 0.0, 1e300])),
+            ("thumb_color", json!([1e300, 0.0, 0.0, 1.0])),
+        ] {
+            let value = json!({ field: bad });
+            let out = UiScrollBar::validate_semantics(&value);
+            assert_eq!(pointers(&out, "L1698"), [format!("/{field}")], "{value}");
+        }
+        for field in ["min_thumb", "corner_radius"] {
+            assert!(UiScrollBar::validate_semantics(&json!({ field: 0.0 })).is_empty());
         }
     }
 

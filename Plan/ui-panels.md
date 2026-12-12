@@ -8,12 +8,15 @@
 > **Chunk 4b mechanized** (docs topic `ui-pointer` drag and drop section, example `ui_drag_drop`).
 > **Chunk 4c mechanized** (review fixes: same-tick release, ghost refusal, D4); `UiPointerState` no
 > longer derives `Eq`.
-> **Chunk 5a mechanized** (wheel scrolling: S1–S6, docs topic `ui-scroll`, example `ui_scroll`; scroll bars are chunk 5b).
+> **Chunk 5a mechanized** (wheel scrolling: S1–S6, docs topic `ui-scroll`, example `ui_scroll`).
+> **Chunk 5b mechanized** (`UiScrollBar`: S7–S13, `L1698`, `UiPointerState.thumb_grab`; the bar in `ui_scroll`).
 > **Decision P11 is provisional — the owner has not confirmed it.**
 >
 > Owed: a gallery scene for ui-panels and its Windows/macOS goldens (a 24-card grid and an order menu
 > at 16:9 and 21:9). No gallery scene or golden ships before a pinned machine can bless it; layout is
 > proven meanwhile by exact numeric rect tests and CPU asserts on extract and `ui_hit`.
+> Owed: a gallery scene with Windows and macOS goldens for a scroll bar on a column and on a row, and a human look at the
+> bar's default colours and size (no gallery scene ships before a pinned machine can bless it).
 > Owed: a human check of trackpad scroll speed (`wheel_step` 40 canvas units per notch, fractional deltas proportional).
 
 Asked for by an external game: many panels (a grid of unit cards, order menus), fully playable with a
@@ -173,7 +176,7 @@ UI stays UI's through its release tick. A non-finite position hits nothing.
 **P5 (provisional). Focus.** An element's item is itself or the first group up its `group` chain that
 is an item of a live panel. With `UiFocus` on the cursor, focus moves when the hovered item changes and
 on a press (a resting mouse never re-steals it), never writing scroll; a hovered enabled line of the
-focused `UiList` becomes its `selected` when the hovered line changes and on a press.
+focused `UiList` becomes its `selected` when the hovered line changes and on a press. A pad scroll or `UiList` window move under a still mouse sets `UiFocusState.scrolled`, and that tick's change of hovered item or line does not move focus or `selected` (a press always does).
 
 **P6 (provisional). Activation on release over the pressed item** returns `UiActivation { item, index }`
 (`index` the released-on `UiList` line; a disabled line activates nothing). Works without `UiFocus`.
@@ -237,6 +240,34 @@ one `ScrollRange`, so the limit is the one drawn.
 write for a game's own input (a stick, Page Up/Down on a page without focusable items); it returns the
 distance applied and measures authored sizes, with no clock or viewport, as the focus step does.
 
+**S7 (provisional). `UiScrollBar` is its own component** beside `UiGroup` + `UiLayout`, not fields on `UiLayout`. A
+scroller without a bar stays byte-identical in scenes and hash, a game that wants none writes nothing, and the colours
+and size belong to the look, not to the placement. Without either neighbour it is `L1617`; bad values are `L1698`.
+
+**S8 (provisional). The gutter is always reserved.** `width + gap`, inside the padding, is taken from the slots with or
+without overflow. *Why:* a list that grows into overflow would otherwise narrow every row when the bar appears. The cost:
+adding a bar narrows the slots of a list that fits, and the public `ui_layout` knows no bar. Grid cells keep the largest child's size, so a fixed-size grid whose cells fill the box has its last column under the bar: leave `width + gap` free, or use `fit: width`. An authored row width is kept likewise.
+
+**S9 (provisional). No `order` field.** The bar draws right after the topmost element its scroller holds. *Why:* rows may
+carry any `order` and greater ids, so no fixed number promises "above the rows"; a panel above every row still covers it.
+
+**S10 (provisional). A bar hit is the scroller entity.** `hovered` reports the scroller, with no `item` and no `line`, so
+a press on the bar focuses, activates and drags nothing and the wheel over it scrolls its list.
+
+**S11 (provisional). A track press centres the thumb and drags on.** One press starts one grab, the half-thumb distance
+when it landed on the track, so the thumb sits under the pointer at once and a press-and-drag is one gesture. No
+page-repeat: it would need a timer in hashed state.
+
+**S12 (provisional). The bar captures the pointer until release,** and `UiPointerState.thumb_grab` (the distance along the
+track from the thumb's start to the pointer) is the only state. The pointer may leave the bar; the wheel scrolls nothing
+while grabbed, and the release activates nothing.
+
+**S13 (provisional). `UiFocusState.scrolled`.** A pad scroll moves rows under a resting mouse, and the pointer step then
+saw a new hover and took the focus back. `ui_focus_step` records that it moved content and the pointer step reads it, in
+either call order; the pointer step clears it once read (and `ui_focus_step` on its next call), so a game that stops
+calling the focus step does not lose hover focus. *Rejected:* keeping the last pointer position, written on every mouse move and changing the hash of
+every session with a moving mouse. Content moved by `ui_scroll_by` or a game's own write is not seen.
+
 ## Amendment to `Plan/ui-widgets.md`
 
 Its Deferred entries "Widget tree / layout engine", "Engine-side focus across several live lists",
@@ -254,7 +285,7 @@ triggers fired, the widget tree stays refused (P11), input routing becomes one c
 - **3 — pointer.** P1–P6 and an example where a card click does not select the ground.
 - **4 — drag and drop.** D1–D4.
 - **5a — wheel scrolling.** S1–S6, docs topic `ui-scroll`, example `ui_scroll`.
-- **5b — scroll bars.** Approved, not started.
+- **5b — scroll bars.** S7–S13, `L1698`, `thumb_grab`; the bar and a thumb drag in the `ui_scroll` example. Done.
 
 ## Deferred / non-goals
 

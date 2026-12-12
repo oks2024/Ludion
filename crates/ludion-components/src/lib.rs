@@ -145,8 +145,9 @@ pub use tween::{Playhead, Tween, TweenClock, TweenField, TweenTrack};
 pub use ui::{
     TextOutline, TextShadow, UiAnchorBehind, UiAnchorShow, UiClipShape, UiClock, UiDraggable,
     UiDropTarget, UiEase, UiFocus, UiFocusDir, UiFocusGroup, UiFocusNav, UiFocusState, UiFocusable,
-    UiGroup, UiLayout, UiLayoutDirection, UiLayoutFit, UiNav, UiPointer, UiPointerState, UiSlice,
-    UiSliceCenter, UiSlot, UiTween, UiTweenField, UiTweenRepeat, UiTweenTrack, UiWorldAnchor,
+    UiGroup, UiLayout, UiLayoutDirection, UiLayoutFit, UiNav, UiPointer, UiPointerState,
+    UiScrollBar, UiSlice, UiSliceCenter, UiSlot, UiTween, UiTweenField, UiTweenRepeat,
+    UiTweenTrack, UiWorldAnchor,
 };
 pub use ui_shape::{UiDash, UiLineCap, UiLineJoin, UiShape, UiShapeType, UiStroke};
 
@@ -7794,6 +7795,10 @@ pub fn builtin_registry() -> Registry {
     registry
         .register_validated::<UiDropTarget>("UiDropTarget")
         .expect("unique");
+    // A scroll bar over a scrolling `UiLayout`, appended after `UiDropTarget`: read by extract and `ui_hit`.
+    registry
+        .register_validated::<UiScrollBar>("UiScrollBar")
+        .expect("unique");
     // Read only by a sim system: physics, path_follow, camera_rig, pose_blend.
     for name in SIM_ONLY_COMPONENTS {
         registry.mark_sim_only(name).expect("registered above");
@@ -8381,12 +8386,13 @@ mod tests {
                 "Playhead",
                 "UiDraggable",
                 "UiDropTarget",
+                "UiScrollBar",
             ]
         );
         assert_eq!(
             registry.len(),
-            111,
-            "appending the drag and drop pair grows the registry to 111"
+            112,
+            "appending the scroll bar grows the registry to 112"
         );
     }
 

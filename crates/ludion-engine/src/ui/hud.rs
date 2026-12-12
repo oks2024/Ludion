@@ -70,7 +70,7 @@ pub(crate) struct AnchorRecord {
 }
 
 impl HudFrame<'_> {
-    fn record_element(&self, element: EntityId, anchor: EntityId) {
+    pub(crate) fn record_element(&self, element: EntityId, anchor: EntityId) {
         if let Some(record) = &self.anchor_record {
             record.borrow_mut().by_element.insert(element, anchor);
         }
@@ -833,7 +833,7 @@ fn resolve_grouping(
 /// A rotated group (decision 50) maps each instance about its pivot `P` (its rotation pivot, else its
 /// bounds centre) to `P' = A(P)`: the axis-aligned geometry scales about `P` onto `P'`, and the
 /// rotation adds `Θ` about `P'`. An unrotated group takes the plain scale-and-translate path.
-fn apply_group(entries: &mut [UiEntry], start: usize, group: Option<GroupXf>) {
+pub(crate) fn apply_group(entries: &mut [UiEntry], start: usize, group: Option<GroupXf>) {
     let Some(xf) = group else {
         return;
     };

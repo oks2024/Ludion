@@ -6,7 +6,9 @@
 //! and calls `ui_pointer_step`, which moves `UiLayout.scroll` for a wheel over the list and reports
 //! `wheel_consumed`. The background value (a camera zoom stand-in) changes only on a tick where UI
 //! did not take the wheel, even when the list is already at its end. Page Down scrolls one page
-//! with `ui_scroll_by`.
+//! with `ui_scroll_by`. A `UiScrollBar` on the list draws a track and thumb in its gutter: pressing
+//! the thumb and dragging scrolls the list, pressing the track centres the thumb there, and neither
+//! activates a row.
 //!
 //! The headless `main` drives a scripted wheel over the engine's real input route and prints the
 //! scroll, the rows in view and the background value after each step.
@@ -30,11 +32,19 @@ pub const VIEW: f32 = 400.0;
 /// The most the list scrolls: its content minus its box.
 pub const MAX_SCROLL: f32 = ROWS as f32 * ROW - VIEW;
 const LIST_OFFSET: [f32; 2] = [100.0, 100.0];
+/// The list box's width, and its rows': the box minus the bar's 8-unit gutter. A row keeps the width
+/// it is authored with, so a wider one would run under the bar.
+pub const LIST_WIDTH: f32 = 300.0;
+pub const ROW_WIDTH: f32 = LIST_WIDTH - 8.0;
+/// The bar's track runs down the list box's right edge, 8 units wide.
+const BAR_X: f32 = LIST_OFFSET[0] + LIST_WIDTH - 4.0;
 
 /// Game state on the cursor entity: the world's zoom, moved by a wheel UI did not take.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, Default, PartialEq)]
 pub struct Background {
     pub value: f32,
+    /// Activations `ui_pointer_step` reported: none while a scroll bar is pressed.
+    pub activations: u32,
 }
 
 pub fn game() -> EngineBuilder {
@@ -60,10 +70,11 @@ fn ui_system(world: &mut World, ctx: &SystemCtx) {
         .collect();
     for cursor in cursors {
         let result = ui_pointer_step(world, cursor, pointer, ctx.time);
-        if !result.wheel_consumed
-            && let Ok(Some(background)) = world.get_mut::<Background>(cursor)
-        {
-            background.value += pointer.wheel[1];
+        if let Ok(Some(background)) = world.get_mut::<Background>(cursor) {
+            if !result.wheel_consumed {
+                background.value += pointer.wheel[1];
+            }
+            background.activations += u32::from(result.activation.is_some());
         }
         if page_down {
             for &list in &lists {
@@ -92,18 +103,20 @@ pub fn spawn_panel(world: &mut World) -> Panel {
         UiGroup {
             anchor: Anchor::TopLeft,
             offset: LIST_OFFSET,
-            size: [300.0, VIEW],
+            size: [LIST_WIDTH, VIEW],
             clip: UiClipShape::Rect,
             ..UiGroup::default()
         },
     );
     // `wheel_step` keeps its default of 40 canvas units per notch.
     world.insert(list, UiLayout::default()).unwrap();
+    // The bar's gutter is reserved on the right edge, 8 canvas units wide.
+    world.insert(list, UiScrollBar::default()).unwrap();
     for n in 1..=ROWS {
         let row = spawn_with(
             world,
             UiGroup {
-                size: [300.0, ROW],
+                size: [ROW_WIDTH, ROW],
                 group: Some(list),
                 ..UiGroup::default()
             },
@@ -154,6 +167,22 @@ pub fn wheel(delta: [f32; 2]) -> Tick {
     vec![InputEvent::MouseWheel { delta }]
 }
 
+/// A left press at `position`, held.
+pub fn press(position: [f32; 2]) -> Tick {
+    vec![
+        InputEvent::MouseMove { position },
+        InputEvent::MouseDown {
+            button: MouseButton::Left,
+        },
+    ]
+}
+
+pub fn release() -> Tick {
+    vec![InputEvent::MouseUp {
+        button: MouseButton::Left,
+    }]
+}
+
 pub fn page_down() -> Tick {
     vec![
         InputEvent::KeyDown { key: Key::PageDown },
@@ -162,7 +191,7 @@ pub fn page_down() -> Tick {
 }
 
 /// The scripted run: a notch, a fractional notch, a long wheel to the end and past it, the wheel
-/// over empty screen, then a page by key.
+/// over empty screen, a page by key, then a thumb drag to the end and a press on the track.
 pub fn script() -> Vec<(&'static str, Tick)> {
     vec![
         ("hover the list", move_to(OVER_LIST)),
@@ -176,6 +205,11 @@ pub fn script() -> Vec<(&'static str, Tick)> {
         ("hover the list", move_to(OVER_LIST)),
         ("wheel up 100", wheel([0.0, 100.0])),
         ("page down", page_down()),
+        ("press the thumb", press([BAR_X, 300.0])),
+        ("drag the thumb past the end", move_to([BAR_X, 900.0])),
+        ("release", release()),
+        ("press the track near the top", press([BAR_X, 200.0])),
+        ("release the track", release()),
     ]
 }
 
@@ -188,6 +222,9 @@ pub struct Sample {
     pub rows: (usize, usize),
     pub background: f32,
     pub wheel_consumed: bool,
+    pub activations: u32,
+    /// `UiPointerState.thumb_grab`: set while a press on the bar is held.
+    pub thumb_grab: Option<f32>,
     pub hash: u64,
 }
 
@@ -228,11 +265,18 @@ pub fn run(script: &[(&'static str, Tick)]) -> Result<(Panel, Vec<Sample>), Stri
             .ok()
             .flatten()
             .is_some_and(|state| state.wheel_consumed);
-        let background = world
+        let state = world
+            .get::<UiPointerState>(panel.cursor)
+            .ok()
+            .flatten()
+            .and_then(|state| state.thumb_grab);
+        let tally = world
             .get::<Background>(panel.cursor)
             .ok()
             .flatten()
-            .map_or(0.0, |b| b.value);
+            .copied();
+        let background = tally.map_or(0.0, |b| b.value);
+        let activations = tally.map_or(0, |b| b.activations);
         let first = (scroll / ROW).floor() as usize + 1;
         let last = (((scroll + VIEW) / ROW).ceil() as usize).min(ROWS);
         let hash = engine.world_hash().map_err(|d| d.to_string())?.as_u64();
@@ -242,6 +286,8 @@ pub fn run(script: &[(&'static str, Tick)]) -> Result<(Panel, Vec<Sample>), Stri
             rows: (first, last),
             background,
             wheel_consumed: consumed,
+            activations,
+            thumb_grab: state,
             hash,
         });
     }
@@ -258,8 +304,15 @@ fn main() -> ExitCode {
     };
     for (tick, s) in samples.iter().enumerate() {
         println!(
-            "tick {tick:2}: {:<28} scroll {:7.1}  rows {:3}..{:3}  background {:5.2}  wheel taken by UI: {}",
-            s.label, s.scroll, s.rows.0, s.rows.1, s.background, s.wheel_consumed
+            "tick {tick:2}: {:<28} scroll {:7.1}  rows {:3}..{:3}  background {:5.2}  wheel taken by UI: {:<5}  grab {:?}  activations {}",
+            s.label,
+            s.scroll,
+            s.rows.0,
+            s.rows.1,
+            s.background,
+            s.wheel_consumed,
+            s.thumb_grab,
+            s.activations
         );
     }
     ExitCode::SUCCESS

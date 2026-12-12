@@ -57,8 +57,8 @@ use crate::components::{
     Environment, GiDynamic, GiVolume, GroundMarker, GroundMarkerGrid, GroundMarkerShape, MapWrap,
     Mesh, MeshBlend, MeshGrid, MeshSource, ParentJoint, ParticleEmitter, PointLight, PostProcess,
     PostProfile, ProbeShape, Projection, ReflectionProbe, Rim, SkinBone, SpotLight, Sprite,
-    SpriteBlend, Text, Tilemap, TonemapOperator, Transform, UiList, UiRadial, UiRect, UiShape,
-    UiText,
+    SpriteBlend, Text, Tilemap, TonemapOperator, Transform, UiList, UiRadial, UiRect, UiScrollBar,
+    UiShape, UiText,
 };
 use crate::components::{AnimationLayer, AnimationLayers, BlendClock, LayerMode, layer_weight_at};
 use crate::components::{ExposureMode, GrainMotion, Metering};
@@ -1577,6 +1577,30 @@ fn extract_inner(
                     degraded: &mut *degraded,
                 },
             );
+        }
+    }
+    if world.component_count::<UiScrollBar>() > 0 {
+        let keys = ui::scroll_bar::keys_of(world, &ids);
+        let mut bars: Vec<(ui::scroll_bar::DrawKey, EntityId)> = Vec::new();
+        for (_, id) in ids.with_any(world, &[TypeId::of::<UiScrollBar>()]) {
+            if let Some(xf) = groups.resolve(&hud, &mut poses, id, degraded) {
+                bars.push((ui::scroll_bar::draw_key(&keys, id, &xf), id));
+            }
+        }
+        bars.sort_unstable();
+        for (key, id) in bars {
+            if let Some(bar) = get::<UiScrollBar>(world, id) {
+                let rows = ui::scroll_bar::bar_rows(
+                    &hud,
+                    &mut poses,
+                    &mut groups,
+                    id,
+                    bar,
+                    (key.0, key.1),
+                    degraded,
+                );
+                ui_entries.extend(rows);
+            }
         }
     }
     // Pinned, documented order: ascending `order`, ties broken by ascending `EntityId` — screen

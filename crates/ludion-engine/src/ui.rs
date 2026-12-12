@@ -44,6 +44,7 @@ pub(crate) mod pointer;
 pub(crate) mod polygon;
 pub(crate) mod radial;
 pub(crate) mod scroll;
+pub(crate) mod scroll_bar;
 pub(crate) mod shape;
 pub(crate) mod subtitle;
 

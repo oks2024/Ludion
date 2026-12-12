@@ -46,6 +46,7 @@ For a read-only question, `math::ui_pick(world, viewport, cursor, now)` returns 
 | `press` | none | the topmost element when the button went down, while it is held |
 | `consumed` | `false` | UI took the pointer this tick: the world pick skips it |
 | `wheel_consumed` | `false` | a scroller took the wheel this tick, at an end too: a camera zoom skips it |
+| `thumb_grab` | none | while a press that started on a `UiScrollBar` is held: canvas units along the track from the thumb's start to the pointer (`ludion docs ui-scroll`) |
 | `drag_source` | none | the `UiDraggable` item pressed, while the button is held |
 | `drag_from` | none | the render pixel it was pressed at, while held; none with a `drag_source` is a cancelled press |
 | `dragging` | `false` | the press has moved past the threshold |
@@ -59,7 +60,7 @@ For a read-only question, `math::ui_pick(world, viewport, cursor, now)` returns 
 - **Topmost wins.** The hovered element is the greatest `(order, entity id)` among the elements under the pointer, the key extract draws by, so the last drawn wins; an entity's `order` is the greatest of its UI components under the pointer. Group clips, layout scroll, culling and `visible` apply exactly as drawn.
 - **Every visible element blocks.** A decorative overlay drawn over a card takes the pointer; hide it with `visible: false` to let clicks through.
 - **The item** is the hovered element itself, or the first group up its `group` chain that is an item of a live focus panel — a card's `fill_group` face resolves to the card.
-- **Hover focuses on change.** With `UiFocus` on the cursor, focus moves when the hovered item changes and on a press; a mouse resting on one card never takes focus back from the pad. The pointer never writes `UiLayout.scroll` (the item is already on screen).
+- **Hover focuses on change.** With `UiFocus` on the cursor, focus moves when the hovered item changes and on a press; a mouse resting on one card never takes focus back from the pad, even when the pad's own scroll or `UiList` window moves another item under it (`UiFocusState.scrolled`). Its focus move never writes `UiLayout.scroll` (the item is already on screen); the wheel and a scroll bar do (`ludion docs ui-scroll`).
 - **Lists.** Hovering an enabled line of the focused `UiList` makes it the list's `selected`; this needs the list focused, so it needs `UiFocus`. A disabled line is never selected.
 - **Activation on release** over the item the button went down on returns `UiActivation { item, index }`; dragging off before the release cancels. For a `UiList`, `index` is the line under the release: a release on another line of the same list activates that line, a release on a disabled line or the title activates nothing. Any other item has `index: None`.
 - **Drag capture.** `consumed` is true while hovering UI, while a press that started on UI is held, and on its release tick: a press on a card dragged onto the ground and released there never reaches the world pick. A press that started on empty screen is not captured; dragged onto UI it is consumed by the hover only. A drag of a `UiDraggable` is also consumed through its release and reports that release as `drop`: the world sees it through `drop`, not the click pick.
@@ -111,7 +112,7 @@ Without `UiFocusable` the component is ignored (`L1629`).
 
 - A visible alpha-0 full-screen overlay (a fade, a damage flash) swallows every world click; hide it with `visible: false`.
 - **Order the systems.** A world pick registered before the UI system reads last tick's `consumed`, and a click on a card selects the ground on its first tick.
-- **Mouse and pad together:** call `ui_focus_step` and `ui_pointer_step` on the same cursor each tick; the pad moves focus, and the mouse moves it again only when the pointer reaches another item or presses.
+- **Mouse and pad together:** call `ui_focus_step` and `ui_pointer_step` on the same cursor each tick; the pad moves focus, and the mouse moves it again only when the pointer reaches another item or presses (a pad scroll under a still mouse does not count; `ui_scroll_by` and a game's own `scroll` writes do).
 - Limits: the left button only; wheel scrolling is `ludion docs ui-scroll`; no touch; no opt-out component for a drawn element that should pass clicks; no pad or keyboard drag; no auto-scroll while dragging.
 
 ## Next

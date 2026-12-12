@@ -248,6 +248,7 @@ mod ui_layout;
 mod ui_list_nav;
 mod ui_pointer;
 mod ui_radial;
+mod ui_scroll_bar;
 mod ui_shape;
 mod ui_slice;
 mod ui_wheel;

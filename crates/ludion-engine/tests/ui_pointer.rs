@@ -1838,3 +1838,388 @@ fn restore_while_dragging_a_ghost_continues() {
         "the restored run matches"
     );
 }
+
+/// A clipped column: `rows` focusable rows of 200 × 50 in a 200 × 100 view at (100, 100), so the
+/// content scrolls by 50 per row past the second. The mouse rests at `REST`, over the first row.
+const REST: [f32; 2] = [150.0, 125.0];
+
+struct Column {
+    panel: EntityId,
+    rows: Vec<EntityId>,
+    cursor: EntityId,
+}
+
+fn build_column(world: &mut World, rows: usize) -> Column {
+    let panel = world.spawn();
+    world
+        .insert(
+            panel,
+            UiGroup {
+                offset: [100.0, 100.0],
+                size: [200.0, 100.0],
+                clip: UiClipShape::Rect,
+                ..UiGroup::default()
+            },
+        )
+        .unwrap();
+    world
+        .insert(
+            panel,
+            UiLayout {
+                wheel_step: 40.0,
+                ..UiLayout::default()
+            },
+        )
+        .unwrap();
+    world.insert(panel, UiFocusGroup::default()).unwrap();
+    let rows = (0..rows)
+        .map(|_| {
+            let row = world.spawn();
+            world
+                .insert(
+                    row,
+                    UiRect {
+                        size: [200.0, 50.0],
+                        group: Some(panel),
+                        ..UiRect::default()
+                    },
+                )
+                .unwrap();
+            world.insert(row, UiFocusable {}).unwrap();
+            row
+        })
+        .collect();
+    let cursor = world.spawn();
+    world.insert(cursor, UiFocus::default()).unwrap();
+    Column {
+        panel,
+        rows,
+        cursor,
+    }
+}
+
+fn column(rows: usize) -> (Engine, Column) {
+    let mut engine = Engine::builder().build().expect("boots");
+    engine.load_inline_scene(SCENE).expect("the scene loads");
+    let column = build_column(engine.world_mut(), rows);
+    (engine, column)
+}
+
+fn pad_down(on: bool) -> UiFocusNav {
+    UiFocusNav {
+        down: on,
+        ..UiFocusNav::default()
+    }
+}
+
+/// One tick of a cursor driven by both the pad and the mouse, in either call order.
+fn tick(
+    engine: &mut Engine,
+    cursor: EntityId,
+    nav: UiFocusNav,
+    pointer: UiPointer,
+    focus_first: bool,
+) {
+    let world = engine.world_mut();
+    if focus_first {
+        ui_focus_step(world, cursor, nav, TickRate::DEFAULT);
+        ui_pointer_step(world, cursor, pointer, now());
+    } else {
+        ui_pointer_step(world, cursor, pointer, now());
+        ui_focus_step(world, cursor, nav, TickRate::DEFAULT);
+    }
+}
+
+fn focus_of(engine: &Engine, cursor: EntityId) -> Option<EntityId> {
+    engine
+        .world()
+        .get::<UiFocusState>(cursor)
+        .unwrap()
+        .and_then(|s| s.focused)
+}
+
+fn scroll_of(engine: &Engine, id: EntityId) -> f32 {
+    engine.world().get::<UiLayout>(id).unwrap().unwrap().scroll
+}
+
+/// Focus on row 0 under the resting mouse, then two pad presses: row 2, scrolled to 50.
+fn pad_to_row_two(engine: &mut Engine, c: &Column, focus_first: bool) {
+    tick(engine, c.cursor, pad_down(false), at(REST), focus_first);
+    assert_eq!(focus_of(engine, c.cursor), Some(c.rows[0]));
+    for _ in 0..2 {
+        tick(engine, c.cursor, pad_down(true), at(REST), focus_first);
+        tick(engine, c.cursor, pad_down(false), at(REST), focus_first);
+    }
+}
+
+#[test]
+fn a_pad_scroll_under_a_resting_mouse_keeps_the_pads_focus() {
+    for focus_first in [true, false] {
+        let (mut engine, c) = column(5);
+        pad_to_row_two(&mut engine, &c, focus_first);
+        assert_eq!(scroll_of(&engine, c.panel), 50.0);
+        for _ in 0..5 {
+            tick(
+                &mut engine,
+                c.cursor,
+                pad_down(false),
+                at(REST),
+                focus_first,
+            );
+            assert_eq!(
+                focus_of(&engine, c.cursor),
+                Some(c.rows[2]),
+                "focus_first {focus_first}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_second_pointer_step_in_the_tick_of_a_pad_scroll_keeps_the_pads_focus() {
+    let (mut engine, c) = column(5);
+    tick(&mut engine, c.cursor, pad_down(false), at(REST), true);
+    tick(&mut engine, c.cursor, pad_down(true), at(REST), true);
+    tick(&mut engine, c.cursor, pad_down(false), at(REST), true);
+    ui_focus_step(
+        engine.world_mut(),
+        c.cursor,
+        pad_down(true),
+        TickRate::DEFAULT,
+    );
+    assert_eq!(scroll_of(&engine, c.panel), 50.0);
+    for _ in 0..2 {
+        ui_pointer_step(engine.world_mut(), c.cursor, at(REST), now());
+        assert_eq!(focus_of(&engine, c.cursor), Some(c.rows[2]));
+    }
+}
+
+#[test]
+fn a_mouse_that_then_moves_takes_focus_to_its_row() {
+    for focus_first in [true, false] {
+        let (mut engine, c) = column(5);
+        pad_to_row_two(&mut engine, &c, focus_first);
+        for _ in 0..3 {
+            tick(
+                &mut engine,
+                c.cursor,
+                pad_down(false),
+                at(REST),
+                focus_first,
+            );
+        }
+        // Scrolled to 50: y 175 shows row 2, which the pad already focused; y 125 shows row 1.
+        for (y, row) in [(175.0, 2), (125.0, 1)] {
+            tick(
+                &mut engine,
+                c.cursor,
+                pad_down(false),
+                at([150.0, y]),
+                focus_first,
+            );
+            assert_eq!(focus_of(&engine, c.cursor), Some(c.rows[row]));
+        }
+    }
+}
+
+#[test]
+fn a_press_on_the_tick_of_a_pad_scroll_focuses_the_pressed_row() {
+    // Pointer first would press the row the old scroll shows and then let the pad move off it.
+    let (mut engine, c) = column(5);
+    tick(&mut engine, c.cursor, pad_down(false), at(REST), true);
+    tick(&mut engine, c.cursor, pad_down(true), at(REST), true);
+    tick(&mut engine, c.cursor, pad_down(false), at(REST), true);
+    // The next press scrolls to row 2 and clicks in one tick: the row now under the mouse is row 1.
+    tick(&mut engine, c.cursor, pad_down(true), down(REST), true);
+    assert_eq!(scroll_of(&engine, c.panel), 50.0);
+    assert_eq!(focus_of(&engine, c.cursor), Some(c.rows[1]));
+}
+
+#[test]
+fn a_held_pad_direction_reaches_the_last_row_under_a_resting_mouse() {
+    for focus_first in [true, false] {
+        let (mut engine, c) = column(12);
+        tick(
+            &mut engine,
+            c.cursor,
+            pad_down(false),
+            at(REST),
+            focus_first,
+        );
+        for _ in 0..1200 {
+            tick(&mut engine, c.cursor, pad_down(true), at(REST), focus_first);
+        }
+        assert_eq!(
+            focus_of(&engine, c.cursor),
+            Some(c.rows[11]),
+            "focus_first {focus_first}"
+        );
+    }
+}
+
+#[test]
+fn a_wheel_scroll_still_moves_focus_to_the_new_row() {
+    let (mut engine, c) = column(5);
+    tick(&mut engine, c.cursor, pad_down(false), at(REST), true);
+    assert_eq!(focus_of(&engine, c.cursor), Some(c.rows[0]));
+    let wheel = UiPointer {
+        wheel: [0.0, -1.0],
+        ..at(REST)
+    };
+    tick(&mut engine, c.cursor, pad_down(false), wheel, true);
+    assert_eq!(scroll_of(&engine, c.panel), 40.0);
+    tick(&mut engine, c.cursor, pad_down(false), at(REST), true);
+    assert_eq!(focus_of(&engine, c.cursor), Some(c.rows[1]));
+}
+
+#[test]
+fn a_list_window_moved_by_the_pad_keeps_selected_under_a_resting_mouse() {
+    for focus_first in [true, false] {
+        let mut engine = Engine::builder().build().expect("boots");
+        engine.load_inline_scene(SCENE).expect("the scene loads");
+        let world = engine.world_mut();
+        let panel = world.spawn();
+        world
+            .insert(
+                panel,
+                UiGroup {
+                    offset: [100.0, 100.0],
+                    size: [300.0, 300.0],
+                    ..UiGroup::default()
+                },
+            )
+            .unwrap();
+        world.insert(panel, UiLayout::default()).unwrap();
+        world.insert(panel, UiFocusGroup::default()).unwrap();
+        let list = world.spawn();
+        world
+            .insert(
+                list,
+                UiList {
+                    items: (0..10)
+                        .map(|i| UiListItem {
+                            text: format!("ITEM {i}"),
+                            ..UiListItem::default()
+                        })
+                        .collect(),
+                    max_visible: 3,
+                    group: Some(panel),
+                    ..UiList::default()
+                },
+            )
+            .unwrap();
+        world.insert(list, UiFocusable {}).unwrap();
+        let cursor = world.spawn();
+        world.insert(cursor, UiFocus::default()).unwrap();
+
+        let rest = [105.0, 104.0];
+        tick(&mut engine, cursor, pad_down(false), at(rest), focus_first);
+        assert_eq!(focus_of(&engine, cursor), Some(list));
+        assert_eq!(pointer_state(&engine, cursor).unwrap().line, Some(0));
+        for _ in 0..4 {
+            tick(&mut engine, cursor, pad_down(true), at(rest), focus_first);
+            tick(&mut engine, cursor, pad_down(false), at(rest), focus_first);
+        }
+        for _ in 0..3 {
+            tick(&mut engine, cursor, pad_down(false), at(rest), focus_first);
+        }
+        let selected = engine
+            .world()
+            .get::<UiList>(list)
+            .unwrap()
+            .unwrap()
+            .selected;
+        assert_eq!(selected, 4, "focus_first {focus_first}");
+    }
+}
+
+/// The pad scrolls the column under a mouse that rests, then leaves, then rests again.
+fn pad_pointer_driver(world: &mut World, ctx: &SystemCtx) {
+    drive_pad_and_pointer(world, ctx, false);
+}
+
+fn pointer_then_pad_driver(world: &mut World, ctx: &SystemCtx) {
+    drive_pad_and_pointer(world, ctx, true);
+}
+
+fn drive_pad_and_pointer(world: &mut World, ctx: &SystemCtx, pointer_first: bool) {
+    let cursors: Vec<EntityId> = world.query_ids::<(&UiFocus,)>().map(|(id, _)| id).collect();
+    let f = ctx.frame.0 % 60;
+    let nav = pad_down(f % 6 == 3 && f < 40);
+    let position = if (45..52).contains(&f) {
+        [150.0, 105.0]
+    } else {
+        REST
+    };
+    for cursor in cursors {
+        if pointer_first {
+            ui_pointer_step(world, cursor, at(position), ctx.time);
+        }
+        ui_focus_step(world, cursor, nav, ctx.time.rate());
+        if !pointer_first {
+            ui_pointer_step(world, cursor, at(position), ctx.time);
+        }
+    }
+}
+
+fn scripted_pad_bare(pointer_first: bool) -> Engine {
+    let driver = if pointer_first {
+        pointer_then_pad_driver
+    } else {
+        pad_pointer_driver
+    };
+    let mut engine = Engine::builder()
+        .system("pad_pointer_driver", driver)
+        .build()
+        .expect("boots");
+    engine.load_inline_scene(SCENE).expect("the scene loads");
+    engine
+}
+
+fn scripted_pad(pointer_first: bool) -> Engine {
+    let mut engine = scripted_pad_bare(pointer_first);
+    build_column(engine.world_mut(), 8);
+    engine
+}
+
+#[test]
+fn a_pad_scroll_run_repeats_and_restores_its_hash_trace() {
+    // The pointer step reads and clears the flag, so only with it first does a tick end with it set.
+    for pointer_first in [false, true] {
+        let whole = trace(&mut scripted_pad(pointer_first), 120);
+        assert_eq!(whole, trace(&mut scripted_pad(pointer_first), 120));
+
+        // Split on the first tick that ends with the flag set, or with the column scrolled.
+        let mut first = scripted_pad(pointer_first);
+        let mut split = 0;
+        loop {
+            first.advance_live();
+            split += 1;
+            let reached = if pointer_first {
+                first
+                    .world_mut()
+                    .query_ids::<(&UiFocusState,)>()
+                    .any(|(_, (s,))| s.scrolled)
+            } else {
+                first
+                    .world_mut()
+                    .query_ids::<(&UiLayout,)>()
+                    .any(|(_, (l,))| l.scroll > 0.0)
+            };
+            assert!(split < 120, "the pad never scrolled");
+            if reached {
+                break;
+            }
+        }
+        let snapshot = snapshot_of(&mut first);
+        let mut restored = scripted_pad_bare(pointer_first);
+        restored
+            .execute(Command::EngineRestore(EngineRestoreParams { snapshot }))
+            .expect("restores");
+        assert_eq!(
+            trace(&mut restored, (whole.len() - split) as u64),
+            whole[split..],
+            "the restored run matches, pointer_first {pointer_first}"
+        );
+    }
+}

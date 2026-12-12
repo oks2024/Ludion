@@ -55,12 +55,13 @@ The grid is 904 × 768 (6 × 140 + 5 × 8 + 24 wide); at 1920×1080 card 23 draw
 - **Collapse.** A child that draws nothing — `visible: false`, empty text, an empty list, a zero size, a despawned entity — takes no slot and no gap.
 - **Not laid out**, placed against the group box as before: a `fill`/`fill_group` rect naming the group (the panel's backdrop; the same entity's text or list naming another laid-out group still takes a slot there), an entity with a `UiWorldAnchor`, and every `UiShape` and `UiRadial` (wrap one in a card group to lay it out).
 - **Scroll.** The axis is x for `row`, y for `column` and `grid`. The applied value is clamped to `[0, max(0, content − inner)]` when drawn, never reported. A fitted scroll axis has nothing to scroll.
+- **Scroll bar.** A `UiScrollBar` reserves `width + gap` inside the padding on the scroll axis's far side, overflow or not; the public `ui_layout` does not know it. See `ludion docs ui-scroll`.
 - **Clip culling.** Under a group with a `clip`, a slot that does not overlap the group box (touching an edge from outside counts as out) is neither drawn nor hit; partly visible slots draw cut by the clip. Without a clip every slot draws, scrolled or not.
 - The group's `scale`, `rotation`, `opacity` and `visible` apply to laid-out children like any grouped element.
 
 ## Gotchas
 
-- A grid cell is the largest child on each axis, so one oversized card widens every column.
+- A grid cell is the largest child on each axis, so one oversized card widens every column. Under a `UiScrollBar` a fixed-size grid whose cells fill the box puts its last column under the bar: leave the bar's `width + gap` free, or use `fit: width` (`ludion docs ui-scroll`).
 - A size `UiTween` on a laid-out card grows it past its slot over its neighbours: slots use authored sizes and the layout does not reflow.
 - `fit` replaces only the fitted axis; on the other axis `UiGroup.size` (and its size tween) still holds, and a `column` stretches its slots across it.
 - No flex grow/shrink/wrap: slots are packed, never distributed. Controller focus and stick navigation across laid-out panels are `ludion docs ui-focus`.

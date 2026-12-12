@@ -2143,7 +2143,7 @@ pub mod code {
     pub const UI_GROUP_CYCLE: DiagnosticCode = DiagnosticCode::new("L1615");
     /// `L1616` — a `group` chain is deeper than the limit.
     pub const UI_GROUP_TOO_DEEP: DiagnosticCode = DiagnosticCode::new("L1616");
-    /// `L1617` — a `group`, `fill_group` or `fill` combination that has no effect, or a `UiLayout` without a `UiGroup`.
+    /// `L1617` — a `group`, `fill_group` or `fill` combination that has no effect, or a `UiLayout` or `UiScrollBar` without the components it needs.
     pub const UI_GROUP_IGNORED: DiagnosticCode = DiagnosticCode::new("L1617");
     /// `L1618` — a `UiText` or `UiList` `outline` has a non-finite or negative width, or a non-finite colour.
     pub const UI_TEXT_OUTLINE_INVALID: DiagnosticCode = DiagnosticCode::new("L1618");
@@ -2157,6 +2157,8 @@ pub mod code {
     pub const UI_TEXT_SHADOW_INVALID: DiagnosticCode = DiagnosticCode::new("L1622");
     /// `L1623` — a `UiLayout` has a non-finite or negative `gap`, `padding` or `wheel_step`, a non-finite `scroll`, or `columns: 0` on a grid.
     pub const UI_LAYOUT_INVALID: DiagnosticCode = DiagnosticCode::new("L1623");
+    /// `L1698` — a `UiScrollBar` has a non-finite or non-positive `width`, a non-finite or negative `min_thumb` or `corner_radius`, or a non-finite colour channel.
+    pub const UI_SCROLL_BAR_INVALID: DiagnosticCode = DiagnosticCode::new("L1698");
     /// `L1624` — a `UiFocus` has a non-finite or negative `repeat_delay`, a `repeat_interval` that is not above 0, or a `deadzone` outside `[0, 1)`.
     pub const UI_FOCUS_INVALID: DiagnosticCode = DiagnosticCode::new("L1624");
     /// `L1625` — a `UiFocusGroup` without `UiGroup` + `UiLayout`, or a `UiFocusable` that is not a laid-out child of a focus group; skipped.
@@ -10929,10 +10931,11 @@ Fix: flatten the nesting to 8 groups or fewer.",
 A `UiRect` has `fill_group: true` without a `group` (pointer
 `/entities/{i}/components/UiRect/fill_group`), or has `fill: true` beside `group` or `fill_group`
 (`fill` wins and the group fields are ignored). A `UiLayout` on an entity without a `UiGroup` has no
-effect (pointer `/entities/{i}/components/UiLayout`).
+effect (pointer `/entities/{i}/components/UiLayout`). A `UiScrollBar` on an entity without a `UiGroup` and a
+`UiLayout` has no effect (pointer `/entities/{i}/components/UiScrollBar`).
 
 Fix: set `group`, or drop `fill_group`; keep either `fill` or the group fields; add a `UiGroup` beside a
-`UiLayout`, or remove the `UiLayout`.",
+`UiLayout`, or remove the `UiLayout`; give a `UiScrollBar` both, or remove it.",
     },
     CodeEntry {
         code: code::UI_TEXT_OUTLINE_INVALID,
@@ -11010,6 +11013,20 @@ A `UiLayout` has a `gap`, `padding` or `wheel_step` that is not finite or is bel
 
 Fix: give `gap`, `padding` and `wheel_step` finite canvas units of 0 or more, `scroll` a finite value (it is clamped to
 the content when applied), and a grid at least 1 column.",
+    },
+    CodeEntry {
+        code: code::UI_SCROLL_BAR_INVALID,
+        severity: Severity::Error,
+        title: "a UiScrollBar is invalid",
+        explanation: "\
+A `UiScrollBar` has a `width` that is not finite or not above 0 (pointer
+`/entities/{i}/components/UiScrollBar/width`), a `min_thumb` or `corner_radius` that is not finite or
+is below 0 (`.../UiScrollBar/min_thumb`, `.../UiScrollBar/corner_radius`), or a `track_color` or
+`thumb_color` with a non-finite channel (`.../UiScrollBar/track_color`, `.../UiScrollBar/thumb_color`).
+A scene with one is refused.
+
+Fix: give `width` a finite positive size in canvas units, `min_thumb` and `corner_radius` finite values of 0 or
+more, and the colours finite linear straight RGBA.",
     },
     CodeEntry {
         code: code::UI_FOCUS_INVALID,
@@ -16204,6 +16221,7 @@ mod tests {
         code::UI_SHAPE_INVALID,
         code::UI_TEXT_SHADOW_INVALID,
         code::UI_LAYOUT_INVALID,
+        code::UI_SCROLL_BAR_INVALID,
         code::UI_FOCUS_INVALID,
         code::UI_FOCUS_IGNORED,
         code::UI_FOCUS_PHASE,
