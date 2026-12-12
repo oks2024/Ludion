@@ -1,11 +1,16 @@
 //! Localization (`ludion docs localization`): `kind: strings`, `kind: locales`, the active locale
-//! and keyed `UiText`/`Text`/`UiList`/`UiRadial`. Every test writes its docs to a fresh temp root.
+//! and keyed `UiText`/`Text`/`UiList`/`UiRadial`/`UiTooltip`. Every test writes its docs to a fresh temp root.
 
 use std::path::{Path, PathBuf};
 
 use ludion_core::codes::code;
 use ludion_core::ids::EntityId;
-use ludion_engine::components::{Text, UiList, UiListItem, UiRadial, UiRadialItem, UiText};
+use ludion_ecs::{SystemCtx, World};
+use ludion_engine::components::{
+    Text, UiList, UiListItem, UiPointerState, UiRadial, UiRadialItem, UiRect, UiText, UiTooltip,
+    UiTooltipView,
+};
+use ludion_engine::ui::{UiTooltipResult, ui_tooltip_step};
 use ludion_engine::{Diagnostics, Engine, EngineBuilder, extract, localization};
 use ludion_protocol::command::{
     AssetReloadParams, EngineRestoreParams, SceneSaveParams, SimStepParams,
@@ -935,4 +940,435 @@ fn rebuilt_items_compare_equal_after_resolution() {
     let (_, radial) = the_radial(&mut engine);
     assert!(radial.items[0].resolved.is_some());
     assert!(radial.items == new_wheel);
+}
+
+const TOOLTIP_SCENE: &str = "format: 1
+seed: 1
+entities:
+  - name: tip
+    components:
+      UiRect: {}
+      UiTooltip:
+        text: Tip (authored)
+        key: hud.start
+";
+
+fn the_tooltip(engine: &mut Engine) -> (EntityId, UiTooltip) {
+    let id = engine
+        .world_mut()
+        .query_ids::<(&UiTooltip,)>()
+        .map(|(id, _)| id)
+        .min()
+        .unwrap();
+    (
+        id,
+        engine
+            .world()
+            .get::<UiTooltip>(id)
+            .unwrap()
+            .unwrap()
+            .clone(),
+    )
+}
+
+#[test]
+fn a_keyed_tooltip_resolves_follows_the_locale_and_falls_back() {
+    let (mut engine, _root) = boot("tooltip-resolve", TOOLTIP_SCENE);
+    tick(&mut engine);
+    let (id, tip) = the_tooltip(&mut engine);
+    assert_eq!(tip.shown(), "Start game");
+    assert_eq!(tip.text, "Tip (authored)");
+
+    localization::set_locale(engine.world_mut(), "fr");
+    tick(&mut engine);
+    assert_eq!(the_tooltip(&mut engine).1.shown(), "Demarrer le jeu");
+
+    engine
+        .world_mut()
+        .get_mut::<UiTooltip>(id)
+        .unwrap()
+        .unwrap()
+        .key = Some("hud.only_en".into());
+    tick(&mut engine);
+    assert_eq!(the_tooltip(&mut engine).1.shown(), "English only");
+    assert_eq!(
+        reported(&engine, code::STRING_FELL_BACK),
+        ["string_fell_back:fr/hud.only_en"]
+    );
+}
+
+#[test]
+fn text_args_fill_a_tooltip_alone_and_beside_a_text() {
+    let scene = "format: 1
+seed: 1
+entities:
+  - name: alone
+    components:
+      UiRect: {}
+      UiTooltip:
+        key: hud.ammo
+  - name: both
+    components:
+      UiText:
+        key: hud.ammo
+      UiTooltip:
+        key: tool.axe.detail
+";
+    let (mut engine, _root) = boot("tooltip-args", scene);
+    let mut ids: Vec<EntityId> = engine
+        .world_mut()
+        .query_ids::<(&UiTooltip,)>()
+        .map(|(id, _)| id)
+        .collect();
+    ids.sort();
+    let world = engine.world_mut();
+    assert!(localization::set_text_args(
+        world,
+        ids[0],
+        &[("count", "3")]
+    ));
+    assert!(localization::set_text_args(
+        world,
+        ids[1],
+        &[("count", "7")]
+    ));
+    tick(&mut engine);
+    let shown = |engine: &Engine, id| {
+        let tip = engine.world().get::<UiTooltip>(id).unwrap().unwrap();
+        tip.shown().to_string()
+    };
+    assert_eq!(shown(&engine, ids[0]), "Ammo 3");
+    assert_eq!(shown(&engine, ids[1]), "7 left");
+    assert_eq!(the_ui_text(&mut engine).shown(), "Ammo 7");
+}
+
+#[test]
+fn a_missing_tooltip_key_shows_nothing_and_a_text_still_shows_the_key() {
+    let scene = "format: 1
+seed: 1
+entities:
+  - name: a
+    components:
+      UiRect: {}
+      UiTooltip:
+        text: Tip (authored)
+        key: no.such
+  - name: b
+    components:
+      UiText:
+        key: no.such
+";
+    let (mut engine, _root) = boot("tooltip-missing", scene);
+    for _ in 0..3 {
+        tick(&mut engine);
+    }
+    assert_eq!(the_tooltip(&mut engine).1.shown(), "");
+    assert_eq!(the_ui_text(&mut engine).shown(), "no.such");
+    assert_eq!(
+        reported(&engine, code::STRING_MISSING),
+        ["string_missing:no.such"]
+    );
+}
+
+#[test]
+fn a_hot_reload_adding_the_key_brings_the_tooltip_text() {
+    let scene = TOOLTIP_SCENE.replace("hud.start", "hud.new");
+    let (mut engine, root) = boot("tooltip-reload", &scene);
+    tick(&mut engine);
+    assert_eq!(the_tooltip(&mut engine).1.shown(), "");
+    write(
+        &root,
+        "strings/en.yaml",
+        &format!("{STRINGS_EN}  hud.new: Fresh\n"),
+    );
+    engine
+        .execute(Command::AssetReload(AssetReloadParams {
+            path: Some("strings/en.yaml".to_string()),
+        }))
+        .unwrap();
+    tick(&mut engine);
+    assert_eq!(the_tooltip(&mut engine).1.shown(), "Fresh");
+}
+
+#[test]
+fn clearing_a_tooltip_key_brings_the_authored_text_back() {
+    let (mut engine, _root) = boot("tooltip-clear", TOOLTIP_SCENE);
+    tick(&mut engine);
+    let (id, _) = the_tooltip(&mut engine);
+    engine
+        .world_mut()
+        .get_mut::<UiTooltip>(id)
+        .unwrap()
+        .unwrap()
+        .key = None;
+    tick(&mut engine);
+    let (_, tip) = the_tooltip(&mut engine);
+    assert_eq!(tip.resolved, None);
+    assert_eq!(tip.shown(), "Tip (authored)");
+}
+
+#[test]
+fn a_keyed_tooltip_without_the_opt_in_shows_its_text_and_warns_once() {
+    let root = fresh_dir("tooltip-no-opt-in");
+    let mut engine = Engine::builder().project_root(&root).build().unwrap();
+    engine.load_inline_scene(TOOLTIP_SCENE).unwrap();
+    for _ in 0..3 {
+        tick(&mut engine);
+    }
+    let (_, tip) = the_tooltip(&mut engine);
+    assert_eq!(tip.resolved, None);
+    assert_eq!(tip.shown(), "Tip (authored)");
+    assert_eq!(reported(&engine, code::LOCALIZATION_NOT_ENABLED).len(), 1);
+}
+
+#[test]
+fn a_restore_resolves_a_tooltip_before_the_first_tick() {
+    let (mut engine, _root) = boot("tooltip-restore", TOOLTIP_SCENE);
+    tick(&mut engine);
+    localization::set_locale(engine.world_mut(), "fr");
+    tick(&mut engine);
+    let snapshot = snapshot_of(&mut engine);
+    localization::set_locale(engine.world_mut(), "en");
+    tick(&mut engine);
+    restore(&mut engine, snapshot);
+    assert_eq!(the_tooltip(&mut engine).1.shown(), "Demarrer le jeu");
+}
+
+#[test]
+fn a_resolved_tooltip_is_not_hashed() {
+    let (mut engine, _root) = boot("tooltip-hash", TOOLTIP_SCENE);
+    tick(&mut engine);
+    let resolved = engine.world_hash().unwrap();
+    let (id, tip) = the_tooltip(&mut engine);
+    assert!(tip.resolved.is_some());
+    engine
+        .world_mut()
+        .get_mut::<UiTooltip>(id)
+        .unwrap()
+        .unwrap()
+        .resolved = None;
+    assert_eq!(engine.world_hash().unwrap(), resolved);
+    tick(&mut engine);
+    assert_eq!(the_tooltip(&mut engine).1.shown(), "Start game");
+    let settled = engine.world_hash().unwrap();
+    for _ in 0..3 {
+        tick(&mut engine);
+    }
+    assert_eq!(engine.world_hash().unwrap(), settled);
+}
+
+/// No keyed text anywhere in the scene, so only what a test spawns looks strings up.
+const CAMERA_SCENE: &str = "format: 1
+seed: 1
+entities:
+  - name: cam
+    components:
+      Transform: {}
+      Camera: {}
+";
+
+/// What [`drive`] does before it steps the tooltip of `cursor`.
+struct Drive {
+    cursor: EntityId,
+    element: EntityId,
+    /// The key the element's tooltip is replaced whole with on a tick, if it is replaced.
+    replace: fn(u64) -> Option<&'static str>,
+    ticks: u64,
+    results: Vec<UiTooltipResult>,
+}
+
+fn keyed(key: &str) -> UiTooltip {
+    UiTooltip {
+        key: Some(key.into()),
+        ..UiTooltip::default()
+    }
+}
+
+/// Spawns what a tooltip needs: a button with `tooltip`, and a cursor showing it at once.
+fn hovered(
+    world: &mut World,
+    new: fn(&mut World) -> EntityId,
+    tooltip: UiTooltip,
+) -> (EntityId, EntityId) {
+    let element = new(world);
+    let rect = UiRect {
+        size: [40.0, 40.0],
+        ..UiRect::default()
+    };
+    world.insert(element, rect).unwrap();
+    world.insert(element, tooltip).unwrap();
+    let cursor = new(world);
+    let view = UiTooltipView {
+        delay: 0.0,
+        next_delay: 0.0,
+        ..UiTooltipView::default()
+    };
+    world.insert(cursor, view).unwrap();
+    let pointer = UiPointerState {
+        hovered: Some(element),
+        ..UiPointerState::default()
+    };
+    world.insert(cursor, pointer).unwrap();
+    (element, cursor)
+}
+
+/// Replaces the tooltip, then steps it: a game system after `localize_text`.
+fn drive(world: &mut World, ctx: &SystemCtx) {
+    let Some(drive) = world.resource_mut::<Drive>() else {
+        return;
+    };
+    drive.ticks += 1;
+    let (cursor, element, key) = (drive.cursor, drive.element, (drive.replace)(drive.ticks));
+    if let Some(key) = key {
+        world.insert(element, keyed(key)).unwrap();
+    }
+    let result = ui_tooltip_step(world, cursor, ctx.time);
+    world.resource_mut::<Drive>().unwrap().results.push(result);
+}
+
+fn driven(name: &str, replace: fn(u64) -> Option<&'static str>) -> (Engine, PathBuf) {
+    let root = root_with_tables(name);
+    let mut engine = game(&root).system("drive", drive).build().unwrap();
+    engine.load_inline_scene(CAMERA_SCENE).unwrap();
+    let world = engine.world_mut();
+    let (element, cursor) = hovered(world, World::spawn, keyed("hud.start"));
+    world.insert_resource(Drive {
+        cursor,
+        element,
+        replace,
+        ticks: 0,
+        results: Vec::new(),
+    });
+    (engine, root)
+}
+
+/// Runs six ticks, asserting that the tooltip stays up and that each tick draws `text(tick)`;
+/// returns the hash after each.
+fn stays_up(engine: &mut Engine, root: &Path, text: fn(u64) -> &'static str) -> Vec<u64> {
+    let element = engine.world().resource::<Drive>().unwrap().element;
+    let hashes = (1..=6)
+        .map(|tick| {
+            engine.advance_live();
+            assert_eq!(drawn_texts(engine, root), [text(tick)], "tick {tick}");
+            engine.world_hash().unwrap().as_u64()
+        })
+        .collect();
+    let results = &engine.world().resource::<Drive>().unwrap().results;
+    for (at, result) in results.iter().enumerate() {
+        assert_eq!(result.source, Some(element), "tick {}", at + 1);
+        assert_eq!(result.changed, at == 0, "tick {}", at + 1);
+    }
+    hashes
+}
+
+#[test]
+fn a_shown_keyed_tooltip_replaced_whole_once_stays_up() {
+    let (mut engine, root) = driven("tooltip-once", |tick| (tick == 3).then_some("hud.start"));
+    stays_up(&mut engine, &root, |_| "Start game");
+}
+
+#[test]
+fn a_keyed_tooltip_replaced_every_tick_stays_up_and_hashes_as_one_left_alone() {
+    let (mut engine, root) = driven("tooltip-every", |_| Some("hud.start"));
+    let replaced = stays_up(&mut engine, &root, |_| "Start game");
+    let (mut left, root) = driven("tooltip-left", |_| None);
+    assert_eq!(stays_up(&mut left, &root, |_| "Start game"), replaced);
+    assert!(replaced.windows(2).all(|pair| pair[0] == pair[1]));
+}
+
+#[test]
+fn a_shown_tooltip_replaced_with_another_key_changes_in_place() {
+    let (mut engine, root) = driven("tooltip-other", |tick| (tick == 3).then_some("hud.only_en"));
+    stays_up(&mut engine, &root, |tick| {
+        if tick < 3 {
+            "Start game"
+        } else {
+            "English only"
+        }
+    });
+}
+
+#[test]
+fn a_replaced_tooltip_with_a_key_in_no_locale_shows_nothing_and_warns_once() {
+    let (mut engine, root) = driven("tooltip-unknown", |_| Some("no.such"));
+    for _ in 0..4 {
+        engine.advance_live();
+        assert!(drawn_texts(&engine, &root).is_empty());
+    }
+    assert_eq!(
+        reported(&engine, code::STRING_MISSING),
+        ["string_missing:no.such"]
+    );
+}
+
+/// Spawns a keyed presentation tooltip on its first run, then steps it.
+fn present(world: &mut World, ctx: &SystemCtx) {
+    let found = world
+        .query_ids::<(&UiTooltipView,)>()
+        .map(|(id, _)| id)
+        .next();
+    let cursor = match found {
+        Some(cursor) => cursor,
+        None => hovered(world, World::spawn_presentation, keyed("hud.start")).1,
+    };
+    ui_tooltip_step(world, cursor, ctx.time);
+}
+
+/// The sim looks a string up from tick 3 on and keeps it in hashed state.
+fn sim_reads(world: &mut World, _ctx: &SystemCtx) {
+    let ticks = world.resource::<SimTicks>().map_or(0, |t| t.0) + 1;
+    world.insert_resource(SimTicks(ticks));
+    if ticks >= 3 {
+        let text = localization::text(world, "hud.start");
+        let ids: Vec<EntityId> = world.query_ids::<(&UiText,)>().map(|(id, _)| id).collect();
+        for id in ids {
+            world.get_mut::<UiText>(id).unwrap().unwrap().text = text.clone();
+        }
+    }
+}
+
+struct SimTicks(u64);
+
+#[test]
+fn a_presentation_tooltip_spawned_in_play_shows_its_string_and_follows_the_locale() {
+    let root = root_with_tables("tooltip-presentation");
+    let mut engine = game(&root)
+        .presentation_system("present", present)
+        .build()
+        .unwrap();
+    engine.load_inline_scene(CAMERA_SCENE).unwrap();
+    for _ in 0..2 {
+        engine.advance_live();
+        assert_eq!(drawn_texts(&engine, &root), ["Start game"]);
+    }
+    localization::set_locale(engine.world_mut(), "fr");
+    engine.advance_live();
+    assert_eq!(drawn_texts(&engine, &root), ["Demarrer le jeu"]);
+}
+
+/// The first lookup of the session, which builds the string index, is a presentation system's: the
+/// sim then reads the same string and hashes as it does without that system.
+#[test]
+fn a_presentation_lookup_changes_no_sim_result_or_hash() {
+    let run = |name: &str, presented: bool| {
+        let root = root_with_tables(name);
+        let mut builder = game(&root).system("reads", sim_reads);
+        if presented {
+            builder = builder.presentation_system("present", present);
+        }
+        let mut engine = builder.build().unwrap();
+        engine.load_inline_scene(CAMERA_SCENE).unwrap();
+        let label = engine.world_mut().spawn();
+        engine.world_mut().insert(label, UiText::default()).unwrap();
+        let hashes: Vec<u64> = (0..5)
+            .map(|_| {
+                engine.advance_live();
+                engine.world_hash().unwrap().as_u64()
+            })
+            .collect();
+        (hashes, the_ui_text(&mut engine).text)
+    };
+    let without = run("tooltip-sim-alone", false);
+    assert_eq!(without.1, "Start game");
+    assert_eq!(run("tooltip-sim-presented", true), without);
 }

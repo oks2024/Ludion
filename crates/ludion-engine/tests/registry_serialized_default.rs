@@ -52,6 +52,18 @@ fn fixtures(name: &str) -> Vec<Value> {
         "SkinBone" => vec![json!({ "skin": entity_ref(), "bone": "b" })],
         "UiWorldAnchor" => vec![json!({ "target": entity_ref() })],
         "UiValueStep" => vec![json!({ "target": entity_ref() })],
+        "UiTooltip" => vec![
+            json!({}),
+            json!({ "text": "a", "key": "k", "args": { "n": "1" } }),
+        ],
+        "UiTooltipView" => vec![
+            json!({}),
+            json!({
+                "side": "left",
+                "font": "body",
+                "stroke": { "width": 2.0, "color": [0.0, 0.0, 0.0, 1.0] },
+            }),
+        ],
         "UiGroup" => vec![json!({ "group": entity_ref() })],
         "UiRadial" => vec![
             json!({}),

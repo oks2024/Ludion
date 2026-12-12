@@ -338,7 +338,8 @@ pub use ludion_engine::{
     TimelineEntry, TrackRig, Transform, TransformHierarchy, TurnSpec, UiAnchorBehind, UiAnchorShow,
     UiClipShape, UiClock, UiEase, UiFocus, UiFocusDir, UiFocusGroup, UiFocusState, UiFocusable,
     UiGroup, UiLayout, UiLayoutDirection, UiLayoutFit, UiList, UiListItem, UiPointerState, UiRect,
-    UiScrollBar, UiSlider, UiSliderDirection, UiSlot, UiText, UiTween, UiTweenField, UiTweenRepeat,
+    UiScrollBar, UiSlider, UiSliderDirection, UiSlot, UiText, UiTooltip, UiTooltipInterrupt,
+    UiTooltipSide, UiTooltipState, UiTooltipView, UiTween, UiTweenField, UiTweenRepeat,
     UiTweenTrack, UiValue, UiValueStep, UiWorldAnchor, VOLLEY_MAX_BULLETS, VOLLEY_SALT,
     VerticalAnchor, Viewmodel, ViewmodelLens, Visibility, Volley, VolleyCenter, VolleyShape,
     WindowMode, WorldPose, ZoneSweep, add_fov_kick, add_kick, add_look, add_look_counts,
@@ -374,7 +375,7 @@ pub use ludion_engine::components::{UiDraggable, UiDropTarget};
 pub use ludion_engine::ui::UiNav;
 pub use ludion_engine::ui::{
     UiActivation, UiDrag, UiDrop, UiFocusNav, UiFocusResult, UiPointer, UiPointerResult,
-    UiValueChange, ui_focus_step, ui_pointer_step, ui_scroll_by,
+    UiTooltipResult, UiValueChange, ui_focus_step, ui_pointer_step, ui_scroll_by, ui_tooltip_step,
 };
 pub use ludion_engine::{AimKind, RadialEvent, UiRadial, UiRadialItem, UiRadialNav};
 pub use ludion_engine::{BlendDepth, MeshBlend};

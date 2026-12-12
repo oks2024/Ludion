@@ -1,0 +1,135 @@
+# Feature: text tooltips, `UiTooltipView` on a cursor and `UiTooltip` on an element:
+# - A button at the top edge: no room above, so its tooltip goes below; an outlined box.
+# - A card turned 15 degrees and cut by its group's clip: the tooltip sits beside what shows of it,
+#   its text wrapped at the view's `wrap_width`.
+# The `UiTooltipState`s are authored, so a still render shows both.
+format: 1
+name: ui-tooltip - an outlined tooltip under a top-edge button and a wrapped one by a clipped card
+entities:
+  - name: camera
+    components:
+      Transform:
+        translation:
+          - 0.0
+          - 0.0
+          - 5.0
+      Camera: {}
+  - name: backdrop
+    components:
+      UiRect:
+        fill: true
+        color:
+          - 0.06
+          - 0.07
+          - 0.1
+          - 1.0
+        order: 0
+  - name: delete-button
+    components:
+      UiRect:
+        offset:
+          - 870.0
+          - 6.0
+        size:
+          - 180.0
+          - 56.0
+        color:
+          - 0.55
+          - 0.15
+          - 0.15
+          - 1.0
+        order: 1
+      UiTooltip:
+        text: Delete the whole save
+  - name: delete-label
+    components:
+      UiText:
+        offset:
+          - 888.0
+          - 22.0
+        text: Delete
+        size: 24.0
+        order: 2
+  - name: card-panel
+    components:
+      UiGroup:
+        offset:
+          - 500.0
+          - 400.0
+        size:
+          - 300.0
+          - 220.0
+        rotation: 15.0
+        clip: rect
+  - name: panel-back
+    components:
+      UiRect:
+        fill_group: true
+        group:
+          index: 4
+          generation: 0
+        color:
+          - 0.15
+          - 0.2
+          - 0.3
+          - 1.0
+        order: 1
+  - name: card
+    components:
+      UiRect:
+        offset:
+          - 140.0
+          - 70.0
+        size:
+          - 260.0
+          - 90.0
+        color:
+          - 0.25
+          - 0.45
+          - 0.35
+          - 1.0
+        group:
+          index: 4
+          generation: 0
+        order: 2
+      UiTooltip:
+        text: "A rotated, clipped card whose tooltip text is long enough to wrap over several rows."
+  - name: button-cursor
+    components:
+      UiTooltipView:
+        stroke:
+          width: 3.0
+          color:
+            - 0.95
+            - 0.75
+            - 0.2
+            - 1.0
+      UiTooltipState:
+        source:
+          index: 2
+          generation: 0
+        shown: true
+  - name: card-cursor
+    components:
+      UiTooltipView:
+        side: right
+        gap: 16.0
+        wrap_width: 260.0
+        size: 22.0
+        padding: 14.0
+        corner_radius: 10.0
+        color:
+          - 0.9
+          - 0.95
+          - 1.0
+          - 1.0
+        background:
+          - 0.02
+          - 0.1
+          - 0.18
+          - 0.95
+      UiTooltipState:
+        source:
+          index: 6
+          generation: 0
+        shown: true

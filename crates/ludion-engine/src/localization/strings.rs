@@ -47,13 +47,11 @@ fn refresh(world: &mut World) {
 }
 
 /// `key` in `locale`: that locale's text, else the default locale's (`L5132`, once per
-/// locale/key), else the key itself (`L5133`, once per key).
-pub(crate) fn resolve(world: &mut World, locale: &str, key: &str) -> String {
+/// locale/key), else none (`L5133`, once per key).
+fn lookup(world: &mut World, locale: &str, key: &str) -> Option<String> {
     refresh(world);
     let default = default_locale(world);
-    let Some(index) = world.resource::<StringIndex>() else {
-        return key.to_owned();
-    };
+    let index = world.resource::<StringIndex>()?;
     let lookup = |wanted: &str| {
         index
             .by_locale
@@ -62,7 +60,7 @@ pub(crate) fn resolve(world: &mut World, locale: &str, key: &str) -> String {
             .cloned()
     };
     if let Some(text) = lookup(locale) {
-        return text;
+        return Some(text);
     }
     if locale != default
         && let Some(text) = lookup(&default)
@@ -76,18 +74,20 @@ pub(crate) fn resolve(world: &mut World, locale: &str, key: &str) -> String {
             )
             .with_help("add the key to a `kind: strings` doc for that locale"),
         );
-        return text;
+        return Some(text);
     }
     report_full(
         world,
         format!("string_missing:{key}"),
         Diagnostic::new(
             code::STRING_MISSING,
-            format!("string `{key}` is in no locale; showing the key itself"),
+            format!(
+                "string `{key}` is in no locale; text shows the key itself, a tooltip shows nothing"
+            ),
         )
         .with_help("add the key to a `kind: strings` doc; see `ludion docs localization`"),
     );
-    key.to_owned()
+    None
 }
 
 /// One piece of a parsed template.
@@ -181,11 +181,23 @@ pub(crate) fn format(text: &str, args: &[(&str, &str)]) -> (String, Vec<String>)
     (out, missing)
 }
 
-/// Resolves `key` in the active locale and fills `args`, warning `L5134` once per missing name.
+/// Resolves `key` in the active locale and fills `args`, warning `L5134` once per missing name. A
+/// key no locale has is filled as its own text.
 pub(crate) fn render(world: &mut World, key: &str, args: &[(&str, &str)]) -> String {
     let active = locale(world);
-    let text = resolve(world, &active, key);
-    let (out, missing) = format(&text, args);
+    let text = lookup(world, &active, key).unwrap_or_else(|| key.to_owned());
+    fill(world, key, &text, args)
+}
+
+/// [`render`], but none for a key no locale has.
+pub(crate) fn render_known(world: &mut World, key: &str, args: &[(&str, &str)]) -> Option<String> {
+    let active = locale(world);
+    let text = lookup(world, &active, key)?;
+    Some(fill(world, key, &text, args))
+}
+
+fn fill(world: &mut World, key: &str, text: &str, args: &[(&str, &str)]) -> String {
+    let (out, missing) = format(text, args);
     for name in missing {
         report_full(
             world,

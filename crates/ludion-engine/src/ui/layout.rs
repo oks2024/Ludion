@@ -199,13 +199,33 @@ pub(crate) fn clean(value: f32) -> f32 {
     }
 }
 
-/// `L1617` for every `UiLayout`, `UiScrollBar`, `UiValue`, `UiSlider` or `UiValueStep` on an entity
-/// without what it needs, at `/entities/{i}/components/{Component}`, and for a `UiValueStep` whose
+/// `L1617` for every `UiLayout`, `UiScrollBar`, `UiValue`, `UiSlider`, `UiValueStep` or `UiTooltip`
+/// on an entity without what it needs, at `/entities/{i}/components/{Component}`, and for a `UiValueStep` whose
 /// target has no `UiValue`, at its `/target`.
 pub(crate) fn scene_ui_layout_diagnostics(scene: &Scene) -> Vec<Diagnostic> {
     let mut out = Vec::new();
     for (i, entity) in scene.entities.iter().enumerate() {
         let has = |component: &str| entity.components.iter().any(|(n, _)| n == component);
+        let is_element = || {
+            [
+                "UiRect", "UiText", "UiList", "UiShape", "UiRadial", "UiGroup",
+            ]
+            .iter()
+            .any(|component| has(component))
+        };
+        if has("UiTooltip") && !is_element() {
+            out.push(
+                Diagnostic::new(
+                    code::UI_GROUP_IGNORED,
+                    "this `UiTooltip` has no effect: its entity is no UI element".to_string(),
+                )
+                .with_path(format!("/entities/{i}/components/UiTooltip"))
+                .with_help(
+                    "add a `UiRect`, `UiText` or `UiGroup` beside it, or remove the `UiTooltip`; \
+                     `ludion explain L1617`",
+                ),
+            );
+        }
         if has("UiLayout") && !has("UiGroup") {
             out.push(
                 Diagnostic::new(
@@ -284,10 +304,7 @@ pub(crate) fn scene_ui_layout_diagnostics(scene: &Scene) -> Vec<Diagnostic> {
                     ),
                 );
             }
-            let element = [
-                "UiRect", "UiText", "UiList", "UiShape", "UiRadial", "UiGroup",
-            ];
-            if !element.iter().any(|component| has(component)) {
+            if !is_element() {
                 out.push(
                     Diagnostic::new(
                         code::UI_GROUP_IGNORED,

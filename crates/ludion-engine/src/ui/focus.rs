@@ -20,6 +20,7 @@ use ludion_scene::Scene;
 use super::group::{MAX_GROUP_DEPTH, reference};
 use super::layout::ScrollRange;
 use super::layout_draw::{LayoutMemo, lay_out_group, layout_frame};
+use super::tooltip::note_input;
 use super::ui_list_window;
 use super::value::{UiValueChange, clamp_values, editable, step_target, value_control, value_step};
 use crate::components::{UiList, UiValue, UiValueStep};
@@ -335,6 +336,12 @@ pub fn ui_focus_step(
                 let _ = world.insert(cursor, state);
             }
         }
+    }
+    // This call's edges, not the held direction: a stick held on would take the tooltip back from
+    // the mouse every tick.
+    let input = fired || nav.next_group || nav.prev_group || nav.activate;
+    if input && state.focused.is_some() {
+        note_input(world, cursor, |tooltip| tooltip.by_focus = true);
     }
     UiFocusResult { activation, value }
 }

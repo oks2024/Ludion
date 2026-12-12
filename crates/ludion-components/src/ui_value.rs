@@ -635,10 +635,17 @@ impl SemanticValidate for UiSlider {
 /// ```yaml
 /// components:
 ///   UiRect:
-///     size: [40.0, 40.0]
-///     group: { index: 3, generation: 0 }
+///     size:
+///       - 40.0
+///       - 40.0
+///     # The control's group.
+///     group:
+///       index: 3
+///       generation: 0
 ///   UiValueStep:
-///     target: { index: 3, generation: 0 }
+///     target:
+///       index: 3
+///       generation: 0
 ///     steps: -1
 /// ```
 ///

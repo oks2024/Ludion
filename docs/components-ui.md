@@ -31,6 +31,9 @@ are `ludion docs screen-ui` and `ludion docs ui-list`.
 | `UiFocus` | one cursor: `repeat_delay` (`0.4` s), `repeat_interval` (`0.1` s), `deadzone` (`0.5`); bad values `L1624`. Moved only by the game's `ui_focus_step` call. See `ludion docs ui-focus` |
 | `UiFocusState` | engine-written beside `UiFocus`: `focused`, the held direction and its tick count, the open `UiValue` edit (`edited`, `edited_value`, `held_on`), the control the mouse holds (`grabbed`), and `scrolled` (the pad moved content under the pointer, so a still mouse keeps focus) — hashed; read `focused` to style the highlight, and a game may write it. See `ludion docs ui-focus` |
 | `UiPointerState` | engine-written on a pointer cursor by `ui_pointer_step`: `hovered`, `item`, `line`, `press`, `consumed`, `wheel_consumed`, `wheel_rest`, `thumb_grab` (grab distance of a held bar or slider), `grabbed_slider`, `step_button`, `step_ticks`, the open edit (`edited`, `edited_value`) — hashed. See `ludion docs ui-pointer` |
+| `UiTooltip` | on a UI element: `text` (`""`), `key`/`args` — see `ludion docs ui-tooltip` |
+| `UiTooltipView` | on a cursor: delays, side, box and text style of its tooltips. Bad number: `L1637` |
+| `UiTooltipState` | engine-written beside it: `source`, `shown`, `by_focus` — hashed |
 | `Text` | `text: String` (`""`), `size: f32` (`1.0`), `color: [f32;4]` (white; RGB `>=0`, alpha `0..=1`: `L1263`), `font: Option<String>` (as `UiText`), `key`/`args` (as `UiText`; `ludion docs localization`) |
 
 **World `Text` draws on top of the scene with no depth test, in scene order** — a wall in front of a label does not hide it, and two overlapping labels stack by entity order, not by distance. Fog, beams and DoF use the label's own distance, so a label seen through a wall is fogged as far as it actually is.

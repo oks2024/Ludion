@@ -526,11 +526,30 @@ pub struct UiTweenTrack {
 ///
 /// ```yaml
 /// components:
-///   UiRect: { anchor: center, size: [200, 40] }
+///   UiRect:
+///     anchor: center
+///     size:
+///       - 200.0
+///       - 40.0
 ///   UiTween:
 ///     tracks:
-///       - { field: opacity, from: [0.0], to: [1.0], start: 0, duration: 0.25, ease: out_quad }
-///       - { field: offset, from: [0.0, 24.0], to: [0.0, 0.0], duration: 0.25, ease: out_back }
+///       - field: opacity
+///         from:
+///           - 0.0
+///         to:
+///           - 1.0
+///         start: 0
+///         duration: 0.25
+///         ease: out_quad
+///       - field: offset
+///         from:
+///           - 0.0
+///           - 24.0
+///         to:
+///           - 0.0
+///           - 0.0
+///         duration: 0.25
+///         ease: out_back
 /// ```
 ///
 /// ```
@@ -580,12 +599,31 @@ pub enum UiAnchorBehind {
 ///
 /// ```yaml
 /// components:
-///   UiRect: { anchor: bottom_center, offset: [0, -12], size: [80, 8] }
+///   UiRect:
+///     anchor: bottom_center
+///     offset:
+///       - 0.0
+///       - -12.0
+///     size:
+///       - 80.0
+///       - 8.0
 ///   UiWorldAnchor:
-///     target: { index: 3, generation: 0 }
-///     world_offset: [0.0, 2.0, 0.0]
-///     fade: [20.0, 40.0]
-///     distance_scale: [5.0, 40.0, 1.0, 0.5]
+///     # The entity the element follows.
+///     target:
+///       index: 3
+///       generation: 0
+///     world_offset:
+///       - 0.0
+///       - 2.0
+///       - 0.0
+///     fade:
+///       - 20.0
+///       - 40.0
+///     distance_scale:
+///       - 5.0
+///       - 40.0
+///       - 1.0
+///       - 0.5
 /// ```
 ///
 /// ```
@@ -691,7 +729,15 @@ pub struct UiSlice {
 ///
 /// ```yaml
 /// components:
-///   UiGroup: { anchor: top_right, offset: [-24, 24], size: [360, 360], opacity: 0.9 }
+///   UiGroup:
+///     anchor: top_right
+///     offset:
+///       - -24.0
+///       - 24.0
+///     size:
+///       - 360.0
+///       - 360.0
+///     opacity: 0.9
 /// ```
 ///
 /// ```
@@ -862,8 +908,21 @@ impl SemanticValidate for UiGroup {
 ///
 /// ```yaml
 /// components:
-///   UiGroup: { anchor: top_left, offset: [24, 24], size: [400, 400], clip: rect }
-///   UiLayout: { direction: grid, columns: 6, gap: 8, padding: 12, fit: both }
+///   UiGroup:
+///     anchor: top_left
+///     offset:
+///       - 24.0
+///       - 24.0
+///     size:
+///       - 400.0
+///       - 400.0
+///     clip: rect
+///   UiLayout:
+///     direction: grid
+///     columns: 6
+///     gap: 8.0
+///     padding: 12.0
+///     fit: both
 /// ```
 ///
 /// ```
@@ -926,9 +985,21 @@ fn is_default_wheel_step(step: &f32) -> bool {
 ///
 /// ```yaml
 /// components:
-///   UiGroup: { anchor: top_left, offset: [24, 24], size: [400, 300], clip: rect }
-///   UiLayout: { gap: 4, padding: 8 }
-///   UiScrollBar: { width: 8, min_thumb: 24 }
+///   UiGroup:
+///     anchor: top_left
+///     offset:
+///       - 24.0
+///       - 24.0
+///     size:
+///       - 400.0
+///       - 300.0
+///     clip: rect
+///   UiLayout:
+///     gap: 4.0
+///     padding: 8.0
+///   UiScrollBar:
+///     width: 8.0
+///     min_thumb: 24.0
 /// ```
 ///
 /// ```
@@ -1047,7 +1118,8 @@ impl SemanticValidate for UiScrollBar {
 ///
 /// ```yaml
 /// components:
-///   UiSlot: { order: 3 }
+///   UiSlot:
+///     order: 3
 /// ```
 ///
 /// ```
@@ -1068,7 +1140,14 @@ pub struct UiSlot {
 ///
 /// ```yaml
 /// components:
-///   UiGroup: { group: 12, size: [140, 180] }
+///   UiGroup:
+///     # The panel: a `UiGroup` with `UiLayout` and `UiFocusGroup`.
+///     group:
+///       index: 12
+///       generation: 0
+///     size:
+///       - 140.0
+///       - 180.0
 ///   UiFocusable: {}
 /// ```
 ///
@@ -1090,9 +1169,16 @@ pub struct UiFocusable {}
 ///
 /// ```yaml
 /// components:
-///   UiGroup: { size: [900, 400], clip: rect }
-///   UiLayout: { direction: grid, columns: 6 }
-///   UiFocusGroup: { order: 1 }
+///   UiGroup:
+///     size:
+///       - 900.0
+///       - 400.0
+///     clip: rect
+///   UiLayout:
+///     direction: grid
+///     columns: 6
+///   UiFocusGroup:
+///     order: 1
 /// ```
 ///
 /// ```
@@ -1119,7 +1205,10 @@ pub struct UiFocusGroup {
 ///
 /// ```yaml
 /// components:
-///   UiFocus: { repeat_delay: 0.4, repeat_interval: 0.1, deadzone: 0.5 }
+///   UiFocus:
+///     repeat_delay: 0.4
+///     repeat_interval: 0.1
+///     deadzone: 0.5
 /// ```
 ///
 /// ```
@@ -1249,7 +1338,14 @@ pub struct UiFocusState {
 /// identically. Engine-written; a game reads `consumed` to skip its world pick.
 ///
 /// ```yaml
-/// UiPointerState: { hovered: 12, item: 12, consumed: true }
+/// UiPointerState:
+///   hovered:
+///     index: 12
+///     generation: 0
+///   item:
+///     index: 12
+///     generation: 0
+///   consumed: true
 /// ```
 ///
 /// ```
@@ -1337,7 +1433,9 @@ pub struct UiPointerState {
 /// ```yaml
 /// components:
 ///   UiFocusable: {}
-///   UiDraggable: { payload: shoot, threshold: 12.0 }
+///   UiDraggable:
+///     payload: shoot
+///     threshold: 12.0
 /// ```
 ///
 /// ```
@@ -1405,7 +1503,10 @@ impl SemanticValidate for UiDraggable {
 ///
 /// ```yaml
 /// components:
-///   UiDropTarget: { accepts: [shoot, wait] }
+///   UiDropTarget:
+///     accepts:
+///       - shoot
+///       - wait
 /// ```
 ///
 /// ```

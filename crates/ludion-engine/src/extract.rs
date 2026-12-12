@@ -20,6 +20,7 @@ use std::sync::Arc;
 use ludion_assets::AssetRoot;
 use ludion_assets::Image;
 use ludion_assets::cube::CubeLut;
+use ludion_components::UiTooltipView;
 use ludion_core::codes::code;
 use ludion_core::collections::StableMap;
 use ludion_core::diagnostics::{Diagnostic, pointer_token};
@@ -1591,6 +1592,53 @@ fn extract_inner(
             ));
         }
     }
+    // Tooltips are read off the elements' rows, before the bars add rows under the same ids, and
+    // appended after the sort, above every element.
+    let mut tooltips: Vec<(Option<EntityId>, UiInstance)> = Vec::new();
+    if world.component_count::<UiTooltipView>() > 0 {
+        let sources =
+            ui::tooltip_draw::sources(&hud, &mut poses, &mut groups, &ids, &ui_entries, degraded);
+        for source in sources {
+            let name = source.view.font.as_deref();
+            let face = fonts.face(name, locale);
+            let Some(laid) = ui::tooltip_draw::lay_out(face, &source, viewport) else {
+                continue;
+            };
+            let draws = resolve_faces(
+                FaceSite {
+                    fonts: &fonts,
+                    name,
+                    locale,
+                    texture_site: TextureSite::Font(source.index, "UiTooltipView"),
+                    outline: None,
+                    size: source.view.size,
+                    viewport,
+                    key: &crate::diagnostics::offender_key(world, source.cursor),
+                },
+                &ui::faces_in(&laid.quads),
+                project_root,
+                assets,
+                &mut textures,
+                &mut path_index,
+                &mut errors,
+                degraded,
+            );
+            tooltips.extend(laid.panel.map(|panel| (laid.key, panel)));
+            for (quads, font, outline) in ui::text_runs(laid.quads, &draws) {
+                let text = UiInstance::Text {
+                    color: source.view.color.map(ui::layout::clean),
+                    text: source.text.to_owned(),
+                    quads,
+                    font,
+                    clip: UiClip::NONE,
+                    outline,
+                    shadow: None,
+                    rotation: UiRotation::NONE,
+                };
+                tooltips.push((laid.key, text));
+            }
+        }
+    }
     if world.component_count::<UiScrollBar>() > 0 {
         let keys = ui::scroll_bar::keys_of(world, &ids);
         let mut bars: Vec<(ui::scroll_bar::DrawKey, EntityId)> = Vec::new();
@@ -1619,22 +1667,35 @@ fn extract_inner(
     // space has no view depth to sort by instead. This is the determinism contract for
     // `RenderScene.ui` (mirrors the extract-determinism guarantee every other field already has).
     ui_entries.sort_by_key(|(order, id, _)| (*order, *id));
-    let ui_orders: Vec<i32> = ui_entries.iter().map(|e| e.0).collect();
+    let mut ui_orders: Vec<i32> = ui_entries.iter().map(|e| e.0).collect();
+    // A screen effect above every element is above the tooltips too.
+    let top = ui_orders.last().copied().unwrap_or(0);
+    ui_orders.resize(ui_orders.len() + tooltips.len(), top);
+    let keyed_tooltip = tooltips.iter().any(|(key, _)| key.is_some());
     // Keys for the world-anchored rows, parallel to `ui`; empty when no row is anchored.
-    let (ui_keys, ui_anchors) = match hud.anchor_record.take().map(|r| r.into_inner()) {
-        Some(record) if !record.by_element.is_empty() => (
-            ui_entries
-                .iter()
-                .map(|(_, id, _)| record.by_element.get(id).copied())
-                .collect(),
-            record.anchors.into_values().collect(),
-        ),
-        _ => (Vec::new(), Vec::new()),
-    };
-    let ui: Vec<UiInstance> = ui_entries
+    let (mut ui_keys, ui_anchors): (Vec<_>, Vec<_>) =
+        match hud.anchor_record.take().map(|r| r.into_inner()) {
+            Some(record) if !record.by_element.is_empty() || keyed_tooltip => (
+                ui_entries
+                    .iter()
+                    .map(|(_, id, _)| record.by_element.get(id).copied())
+                    .collect(),
+                record.anchors.into_values().collect(),
+            ),
+            _ => (Vec::new(), Vec::new()),
+        };
+    let mut ui: Vec<UiInstance> = ui_entries
         .into_iter()
         .map(|(_, _, instance)| instance)
         .collect();
+    // With no element row at all, the parallel list starts empty.
+    let keyed = !ui_keys.is_empty() || keyed_tooltip;
+    for (key, instance) in tooltips {
+        ui.push(instance);
+        if keyed {
+            ui_keys.push(key);
+        }
+    }
 
     // World text resolves its face's atlas here, after the UI, so a face shared by a `UiText` and a
     // `Text` is one `textures` entry.

@@ -74,6 +74,7 @@ pub mod trail;
 pub mod tween;
 pub mod ui;
 pub mod ui_shape;
+pub mod ui_tooltip;
 pub mod ui_value;
 pub mod validators;
 
@@ -151,6 +152,7 @@ pub use ui::{
     UiTweenTrack, UiWorldAnchor,
 };
 pub use ui_shape::{UiDash, UiLineCap, UiLineJoin, UiShape, UiShapeType, UiStroke};
+pub use ui_tooltip::{UiTooltip, UiTooltipInterrupt, UiTooltipSide, UiTooltipState, UiTooltipView};
 pub use ui_value::{UiSlider, UiSliderDirection, UiValue, UiValueStep};
 
 /// An entity's human-readable name — the world-side home of a scene entity's `name:` field.
@@ -7829,6 +7831,16 @@ pub fn builtin_registry() -> Registry {
     registry
         .register_validated::<UiValueStep>("UiValueStep")
         .expect("unique");
+    // The text shown beside an element, appended after `UiValueStep`: written by `localize_text`.
+    registry.register::<UiTooltip>("UiTooltip").expect("unique");
+    // The timing and look of a cursor's tooltips, appended after `UiTooltip`.
+    registry
+        .register_validated::<UiTooltipView>("UiTooltipView")
+        .expect("unique");
+    // A cursor's tooltip state, appended after `UiTooltipView`: written by the three UI steps.
+    registry
+        .register::<UiTooltipState>("UiTooltipState")
+        .expect("unique");
     // Read only by a sim system: physics, path_follow, camera_rig, pose_blend, motor_lean.
     for name in SIM_ONLY_COMPONENTS {
         registry.mark_sim_only(name).expect("registered above");
@@ -8432,12 +8444,15 @@ mod tests {
                 "MotorLean",
                 "MotorLeanState",
                 "UiValueStep",
+                "UiTooltip",
+                "UiTooltipView",
+                "UiTooltipState",
             ]
         );
         assert_eq!(
             registry.len(),
-            119,
-            "appending the value step button grows the registry to 119"
+            122,
+            "appending the tooltip state grows the registry to 122"
         );
     }
 
@@ -13416,6 +13431,7 @@ entities:
             ("UiGroup", vec![("/group", false, true, true)]),
             ("UiShape", vec![("/group", false, true, true)]),
             ("UiFocusGroup", vec![("/last", false, true, true)]),
+            ("UiTooltipState", vec![("/source", false, true, true)]),
             (
                 "UiFocusState",
                 vec![

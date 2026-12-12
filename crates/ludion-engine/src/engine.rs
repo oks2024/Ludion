@@ -4686,6 +4686,10 @@ impl Engine {
         world.allow_presentation_writes::<AudioQueue>();
         world.allow_presentation_writes::<crate::prefab::PrefabLibrary>();
         world.allow_presentation_writes::<crate::patterns::PatternSystemsRan>();
+        world.allow_presentation_writes::<crate::ui::tooltip::TooltipSteps>();
+        world.allow_presentation_writes::<crate::ui::tooltip::TooltipPointers>();
+        // A cache of the loaded string docs, so whoever refreshes it writes the same value.
+        world.allow_presentation_writes::<crate::localization::StringIndex>();
         world.set_entity_label::<crate::components::Name>();
     }
 
@@ -9733,6 +9737,17 @@ impl Engine {
         // The docs are committed: resolve keyed text so the first extract after a load or restore
         // already shows it.
         crate::localization::resolve_pass(self.driver.world_mut());
+        // A rebuilt session draws its tooltip until the first tick, and after it only if the game
+        // still steps it. A load has no step yet: an authored shown state stays drawn.
+        if !matches!(kind, Rebuild::Load { .. }) {
+            self.driver
+                .world_mut()
+                .insert_resource(crate::ui::tooltip::TooltipSteps::default());
+        }
+        // A rebuilt session has seen no pointer.
+        self.driver
+            .world_mut()
+            .insert_resource(crate::ui::tooltip::TooltipPointers::default());
         // Last: the prime reads the finished world (collider meshes, prefab placements). A restore
         // carries its own `PhysicsWorld`.
         if matches!(kind, Rebuild::Load { .. } | Rebuild::Switch { .. }) {

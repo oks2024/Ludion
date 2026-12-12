@@ -133,3 +133,4 @@ A step button (`UiValueStep`) is a minus, plus or "+10" element the mouse presse
 - `ludion docs ui-focus` — the cursor, panels, repeat and bindings.
 - `ludion docs ui-pointer` — the mouse over the same panels and the drag's state.
 - `ludion docs components-ui` — every field of `UiValue` and `UiSlider`.
+- `ludion docs ui-tooltip` — text shown beside a control.

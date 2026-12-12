@@ -5,17 +5,17 @@
 //! [`EngineBuilder::dialogue`](crate::EngineBuilder::dialogue) implies). `kind: strings` holds one
 //! locale's key → text map, `kind: locales` names the default. The active locale is the hashed
 //! [`LocaleState`] component on one lazily spawned entity, so it rides snapshots and checkpoints;
-//! [`set_locale`] changes it. A [`UiText`], [`Text`], [`UiList`] or [`UiRadial`] with a key shows
-//! the key's string through the engine's `localize_text` system, which writes the runtime-only
-//! resolved fields and **never** the authored strings — a scene saved under any locale is
-//! byte-identical.
+//! [`set_locale`] changes it. A [`UiText`], [`Text`], [`UiList`], [`UiRadial`] or [`UiTooltip`] with
+//! a key shows the key's string through the engine's `localize_text` system, which writes the
+//! runtime-only resolved fields and **never** the authored strings — a scene saved under any locale
+//! is byte-identical. A key in no locale shows itself, except on a tooltip, which shows nothing.
 
 mod docs;
 mod strings;
 
 use std::collections::BTreeMap;
 
-use ludion_components::{Text, UiList, UiRadial, UiText};
+use ludion_components::{Text, UiList, UiRadial, UiText, UiTooltip};
 use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
 use ludion_core::ids::EntityId;
@@ -30,7 +30,7 @@ pub(crate) use docs::{
     LOCALES_KIND, STRINGS_KIND, install_content_docs, key_tables, string_in,
     validate_localization_docs,
 };
-pub(crate) use strings::{StringIndex, literals, render};
+pub(crate) use strings::{StringIndex, literals, render, render_known};
 
 #[cfg(test)]
 #[path = "content_tests.rs"]
@@ -147,8 +147,9 @@ pub fn active_locale(world: &World) -> String {
         .unwrap_or_else(|| default_locale(world))
 }
 
-/// Sets the `{name}` placeholder values of `entity`'s keyed [`UiText`] and [`Text`]. Returns whether
-/// the entity has either.
+/// Sets the `{name}` placeholder values of `entity`'s keyed [`UiText`], [`Text`] and [`UiTooltip`].
+/// Returns whether the entity has any of them. Each takes the whole map, replacing its own, so on a
+/// label that also has a tooltip pass the names of both; a name a string does not use is ignored.
 ///
 /// # Example
 /// ```
@@ -176,7 +177,13 @@ pub fn set_text_args(world: &mut World, entity: EntityId, args: &[(&str, &str)])
     if let Ok(Some(text)) = world.get_mut::<Text>(entity) {
         found = true;
         if text.args != next {
-            text.args = next;
+            text.args.clone_from(&next);
+        }
+    }
+    if let Ok(Some(tooltip)) = world.get_mut::<UiTooltip>(entity) {
+        found = true;
+        if tooltip.args != next {
+            tooltip.args = next;
         }
     }
     found
@@ -199,7 +206,7 @@ impl Line {
     }
 }
 
-/// What one keyed (or formerly keyed) `UiText` or `Text` needs resolved.
+/// What one keyed (or formerly keyed) `UiText`, `Text` or `UiTooltip` needs resolved.
 struct Job {
     id: EntityId,
     line: Line,
@@ -225,20 +232,23 @@ fn resolve(
     args: &BTreeMap<String, String>,
 ) -> Option<String> {
     let key = key?;
-    let args: Vec<(&str, &str)> = args
-        .iter()
+    Some(render(world, key, &borrowed(args)))
+}
+
+fn borrowed(args: &BTreeMap<String, String>) -> Vec<(&str, &str)> {
+    args.iter()
         .map(|(name, value)| (name.as_str(), value.as_str()))
-        .collect();
-    Some(render(world, key, &args))
+        .collect()
 }
 
 fn resolve_line(world: &mut World, line: &Line) -> Option<String> {
     resolve(world, line.key.as_deref(), &line.args)
 }
 
-/// Resolves every keyed `UiText`, `Text`, `UiList` and `UiRadial` into its runtime-only resolved
-/// fields, in that order and in `EntityId` order within each, and clears a resolved field where the
-/// key is gone. The authored strings are never written. A no-op without `.localization()`.
+/// Resolves every keyed `UiText`, `UiTooltip`, `Text`, `UiList` and `UiRadial` into its
+/// runtime-only resolved fields, in that order and in `EntityId` order within each, and clears a
+/// resolved field where the key is gone. A tooltip whose key is in no locale resolves to the empty
+/// string. The authored strings are never written. A no-op without `.localization()`.
 pub fn localize_text(world: &mut World, _ctx: &SystemCtx) {
     resolve_pass(world);
 }
@@ -266,6 +276,7 @@ pub(crate) fn resolve_pass(world: &mut World) {
             t.resolved = next;
         }
     }
+    resolve_tooltips(world);
     let mut texts: Vec<Job> = world
         .query_ids::<(&Text,)>()
         .filter(|(_, (t,))| t.key.is_some() || t.resolved.is_some())
@@ -285,6 +296,53 @@ pub(crate) fn resolve_pass(world: &mut World) {
     }
     resolve_lists(world);
     resolve_radials(world);
+}
+
+fn resolve_tooltips(world: &mut World) {
+    let mut tooltips: Vec<Job> = world
+        .query_ids::<(&UiTooltip,)>()
+        .filter(|(_, (t,))| t.key.is_some() || t.resolved.is_some())
+        .map(|(id, (t,))| Job {
+            id,
+            line: Line::new(&t.key, &t.args, &t.resolved),
+        })
+        .collect();
+    tooltips.sort_by_key(|job| job.id);
+    for job in tooltips {
+        write_tooltip(world, job.id, &job.line);
+    }
+}
+
+/// Resolves the one tooltip on `id`, which `ui_tooltip_step` does for the tooltip it is on: that
+/// covers a component replaced after `localize_text` ran, and a presentation element, which the
+/// sim system never sees. A no-op without `.localization()`.
+pub(crate) fn resolve_tooltip(world: &mut World, id: EntityId) {
+    if world.resource::<LocalizationEnabled>().is_none() {
+        return;
+    }
+    let Some(line) = world
+        .get::<UiTooltip>(id)
+        .ok()
+        .flatten()
+        .filter(|t| t.key.is_some() || t.resolved.is_some())
+        .map(|t| Line::new(&t.key, &t.args, &t.resolved))
+    else {
+        return;
+    };
+    write_tooltip(world, id, &line);
+}
+
+/// Writes what `line` resolves to, only when it differs.
+fn write_tooltip(world: &mut World, id: EntityId, line: &Line) {
+    let next = line
+        .key
+        .as_deref()
+        .map(|key| render_known(world, key, &borrowed(&line.args)).unwrap_or_default());
+    if next != line.resolved
+        && let Ok(Some(t)) = world.get_mut::<UiTooltip>(id)
+    {
+        t.resolved = next;
+    }
 }
 
 fn resolve_lists(world: &mut World) {
@@ -386,6 +444,7 @@ fn any_component<T: ludion_ecs::Component>(world: &World, test: impl Fn(&T) -> b
 pub(crate) fn has_keys(world: &World) -> bool {
     any_component::<UiText>(world, |t| t.key.is_some())
         || any_component::<Text>(world, |t| t.key.is_some())
+        || any_component::<UiTooltip>(world, |t| t.key.is_some())
         || any_component::<UiList>(world, |l| {
             l.title_key.is_some() || l.items.iter().any(|item| item.key.is_some())
         })
@@ -408,7 +467,7 @@ pub(crate) fn report_unopted_keys(world: &mut World) {
             "localization_not_enabled",
             Diagnostic::new(
                 code::LOCALIZATION_NOT_ENABLED,
-                "a text component (`UiText`, `Text`, `UiList`, `UiRadial`) has a string key, but the engine did not opt in to localization; its authored text is drawn",
+                "a text component (`UiText`, `Text`, `UiList`, `UiRadial`, `UiTooltip`) has a string key, but the engine did not opt in to localization; its authored text is drawn",
             )
             .with_help("add `.localization()` to the engine builder; see `ludion docs localization`"),
         );

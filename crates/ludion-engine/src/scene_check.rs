@@ -1747,8 +1747,9 @@ pub fn font_table_faults(project_root: &Path) -> Vec<(String, Diagnostic)> {
 /// `project_root`: a `font` naming a face the table lacks (`L1254`, with the nearest name), and one
 /// `L1256` **warning** per text field whose chars the resolved table face has no glyph for (line
 /// breaks are not chars and a tab lays out as a space). Coverage is checked for table faces only,
-/// never the embedded 8×8 face, whose gaps draw blank by design. The table's own faults come from
-/// [`font_table_faults`].
+/// never the embedded 8×8 face, whose gaps draw blank by design. A `UiTooltip` has no `font` of its
+/// own: it is checked against the face of the first `UiTooltipView` in scene order, else `default`.
+/// The table's own faults come from [`font_table_faults`].
 ///
 /// Errors and warnings come back together; `Diagnostic::severity` tells them apart.
 pub fn scene_font_diagnostics(project_root: &Path, scene: &Scene) -> Vec<Diagnostic> {
@@ -1758,6 +1759,16 @@ pub fn scene_font_diagnostics(project_root: &Path, scene: &Scene) -> Vec<Diagnos
     let mut diagnostics: Vec<Diagnostic> = Vec::new();
     // Built on the first keyed component: a scene with no keyed text never walks the content root.
     let mut strings: Option<ludion_ecs::World> = None;
+    // Only the first view's font is checked: which cursor shows a tooltip is not known from the
+    // scene. An unknown name is reported at the view, so tooltips skip it.
+    let tooltip_font = scene
+        .entities
+        .iter()
+        .flat_map(|entity| &entity.components)
+        .find(|(name, _)| name == "UiTooltipView")
+        .and_then(|(_, value)| value.get("font"))
+        .and_then(serde_json::Value::as_str)
+        .filter(|font| library.contains(font));
     for (index, entity) in scene.entities.iter().enumerate() {
         for (name, value) in &entity.components {
             let items = || {
@@ -1770,7 +1781,9 @@ pub fn scene_font_diagnostics(project_root: &Path, scene: &Scene) -> Vec<Diagnos
             };
             let mut found = TextStrings::default();
             match name.as_str() {
-                "Text" | "UiText" => found.take(value, "key", "text", ""),
+                "Text" | "UiText" | "UiTooltip" => found.take(value, "key", "text", ""),
+                // No strings of its own: only its `font` is checked.
+                "UiTooltipView" => {}
                 "UiList" => {
                     found.take(value, "title_key", "title", "");
                     for (k, item) in items() {
@@ -1788,7 +1801,11 @@ pub fn scene_font_diagnostics(project_root: &Path, scene: &Scene) -> Vec<Diagnos
             }
             let TextStrings { fields, keys } = found;
             let base = format!("/entities/{index}/components/{name}");
-            let font = value.get("font").and_then(serde_json::Value::as_str);
+            let font = if name == "UiTooltip" {
+                tooltip_font
+            } else {
+                value.get("font").and_then(serde_json::Value::as_str)
+            };
             for (pointer, key) in keys {
                 let strings = strings.get_or_insert_with(|| {
                     let mut world = ludion_ecs::World::new();

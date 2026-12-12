@@ -2183,8 +2183,9 @@ pub struct RenderScene {
     /// World-space text runs.
     pub texts: Vec<TextRun>,
     /// Resolved screen-space UI elements (rects and text), pre-sorted by `(order, EntityId)` — the
-    /// pinned draw order (screen space has no view depth to sort by instead). Empty for a UI-free
-    /// scene, which keeps the overlay pass unbuilt (`Plan/phase-14-ui.md` decision 5).
+    /// pinned draw order (screen space has no view depth to sort by instead). Tooltip rows follow all
+    /// of them, ascending by cursor. Empty for a UI-free scene, which keeps the overlay pass unbuilt
+    /// (`Plan/phase-14-ui.md` decision 5).
     pub ui: Vec<UiInstance>,
     /// The scene's world-space voxelization (a `GiVolume` singleton opts in), or `None` for a scene
     /// that authors none — in which case nothing is voxelized and the pipeline is the one that

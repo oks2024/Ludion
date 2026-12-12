@@ -126,5 +126,6 @@ Without `UiFocusable` the component is ignored (`L1629`).
 - `ludion docs ui-layout` — the panels: slots, fit, scroll and clip.
 - `ludion docs ui-value` — a number the arrows, pad, mouse and step buttons change.
 - `ludion docs ui-scroll` — the wheel over scrolling panels.
+- `ludion docs ui-tooltip` — text shown beside the hovered element.
 - `ludion docs screen-ui` — the canvas, anchors and `order`.
 - `ludion docs tilemaps` — picking the cell a world drop lands on.

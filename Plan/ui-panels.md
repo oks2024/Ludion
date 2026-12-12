@@ -17,6 +17,7 @@
 > **Chunk 6e mechanized** (wheel on a value: V26–V30).
 > **Chunk 6f mechanized** (step buttons: V31–V37, docs topic `ui-value-step`).
 > **Chunk 6g mechanized** (example `ui_value`).
+> **Chunks 7a–7c mechanized** (text tooltips: T1–T9, `L1637`, docs topic `ui-tooltip`).
 > **Decision P11 is provisional — the owner has not confirmed it.**
 >
 > Owed: a gallery scene for ui-panels and its Windows/macOS goldens (a 24-card grid and an order menu
@@ -483,6 +484,51 @@ moves a value takes over an open `UiPointerState.edited` on that target. One com
 A sim cursor ignores a presentation button; a button whose target is of the other kind takes the press and does nothing,
 so hashed state never depends on a presentation entity.
 
+### Tooltips
+
+Asked for by an external game: a short text beside a UI element the mouse rests on or the pad focuses.
+
+**T1. Two components and a state.** `UiTooltip` (`text`, `key`, `args`) sits on any UI element; `UiTooltipView`, the
+timing, placement and look, on the cursor; `UiTooltipState`, engine-written and hashed, beside it. *Why the timing is on
+the cursor:* a menu should feel uniform, and two players may want different delays or sizes. No per-element delay. A
+cursor without a view writes no tooltip state, so a world without one keeps its hash.
+
+**T2. Its own step,** `ui_tooltip_step(world, cursor, time)`, after the focus and pointer steps and the systems that write
+text. It counts the sim's real ticks, so it runs over a held `GameClock`. Times are absolute ticks and state is written
+only on a change: an idle wait leaves the hash still.
+
+**T3. The last input owns it.** The focused item after keys or pad, else the hovered element; the input steps say what the
+player did (`by_focus`, `interrupt`) and the tooltip step never infers it. A focus moved by the mouse is not pad focus,
+and a hover moved by a pad scroll is not the mouse's. A game's write of `focused` is no input.
+*Why `interrupt` rather than reading the pointer state:* a press and release in one tick leave no trace there, and a
+pointer step that stops mid-press would leave it set for ever.
+
+**T4. Nearest up the group chain**, of the cursor's kind; an empty tooltip stops the walk, so it mutes a panel's for one
+child. A second tooltip soon after one went away waits `next_delay`; a press or a scroll closes that window. A press hides
+until the element changes, because the player is acting, not reading; `activate` and a pad value change keep it.
+
+**T5. Text changes in place** with no new wait. Empty text shows nothing, and so does a key in no locale: the key is for
+the author (`L5133`), not the player. Disabled and locked controls keep their tooltips.
+
+**T6. A stopped step takes its tooltip off the screen.** The step records the tick in an unhashed resource, and drawing
+reads it. A rebuild other than a load installs it empty, so a restored tooltip draws until the first tick. *Why not
+"the source is still drawn":* a HUD element stays on screen in a mode where the game runs no UI step. *Why a resource:* a
+skipped field would be copied with a checkpoint's columns and carry another world's tick.
+
+**T7. Placement is in extract**, never hashed (the extent is not sim state). The box sits beside the visible part of the
+element, read from the rows already emitted for it, on the preferred side, its opposite or the other two, then clamped;
+nothing is remembered between frames. It draws above all UI and is never picked. A faded element (opacity exactly 0) has
+none; an authored alpha of 0 is not a fade.
+
+**T8. Two cursors show two tooltips.** *Why:* they are two players or two layers of UI, and picking one would let hashed
+state depend on a presentation entity, or starve a player.
+
+**T9. Not built,** each with its trigger:
+- Tooltips on the lines of a `UiList` or the items of a `UiRadial` — a screen whose items cannot be elements of their own.
+- Styled runs in the text — a tooltip that needs two styles or an icon.
+- A box that follows the pointer — a game or a sitting that judges the fixed box wrong.
+- Touch — touch input in the engine.
+
 ## Amendment to `Plan/ui-widgets.md`
 
 Its Deferred entries "Widget tree / layout engine", "Engine-side focus across several live lists",
@@ -511,6 +557,9 @@ triggers fired, the widget tree stays refused (P11), input routing becomes one c
   `ui-value-step`, V31–V37.
 - **6g — example.** `ui_value`: a level slider, a quantity stepper with a live bound and a scrolling list of sliders,
   run by mouse and by pad; the `ui-*` topics link to `ui-value`.
+- **7a — tooltip components.** `UiTooltip`, `UiTooltipView`, `L1637`, localisation and the scene checks, T1.
+- **7b — tooltip step.** `ui_tooltip_step`, `UiTooltipState`, T2–T6 and T8, scripted and model tests.
+- **7c — tooltip draw.** Placement and extract, numeric tests, a staged gallery scene, docs topic `ui-tooltip`, T7.
 
 ## Deferred / non-goals
 

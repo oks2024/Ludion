@@ -662,7 +662,7 @@ pub mod code {
     /// `L1714` — a dialogue line names a speaker no `kind: dialogue` doc defines.
     pub const DIALOGUE_UNKNOWN_SPEAKER: DiagnosticCode = DiagnosticCode::new("L1714");
     /// `L1715` — a line `text` or speaker `name` key, or a text component's string key (`UiText`,
-    /// `Text`, `UiList`, `UiRadial`), is missing from the default locale's strings.
+    /// `Text`, `UiList`, `UiRadial`, `UiTooltip`), is missing from the default locale's strings.
     pub const STRING_KEY_MISSING_DEFAULT: DiagnosticCode = DiagnosticCode::new("L1715");
     /// `L1716` — a translation uses different `{placeholders}` than the default locale's text. A
     /// warning.
@@ -2177,7 +2177,7 @@ pub mod code {
     pub const UI_GROUP_CYCLE: DiagnosticCode = DiagnosticCode::new("L1615");
     /// `L1616` — a `group` chain is deeper than the limit.
     pub const UI_GROUP_TOO_DEEP: DiagnosticCode = DiagnosticCode::new("L1616");
-    /// `L1617` — a `group`, `fill_group` or `fill` combination that has no effect, or a `UiLayout`, `UiScrollBar`, `UiValue`, `UiSlider` or `UiValueStep` without the components it needs.
+    /// `L1617` — a `group`, `fill_group` or `fill` combination that has no effect, or a `UiLayout`, `UiScrollBar`, `UiValue`, `UiSlider`, `UiValueStep` or `UiTooltip` without the components it needs.
     pub const UI_GROUP_IGNORED: DiagnosticCode = DiagnosticCode::new("L1617");
     /// `L1618` — a `UiText` or `UiList` `outline` has a non-finite or negative width, or a non-finite colour.
     pub const UI_TEXT_OUTLINE_INVALID: DiagnosticCode = DiagnosticCode::new("L1618");
@@ -2195,13 +2195,15 @@ pub mod code {
     pub const UI_SCROLL_BAR_INVALID: DiagnosticCode = DiagnosticCode::new("L1698");
     /// `L1699` — a `UiValue` has a non-finite `min`, `max` or `value`, a `step` that is not finite and above 0, or a `big_step` that is not a positive whole multiple of `step`; a `UiSlider` has a non-finite or negative length, a non-finite colour or a `disabled_opacity` outside `[0, 1]`; or a `UiValueStep` has `steps: 0`.
     pub const UI_VALUE_INVALID: DiagnosticCode = DiagnosticCode::new("L1699");
+    /// `L1637` — a `UiTooltipView` has a non-finite or negative delay, `gap`, `wrap_width`, `padding` or `corner_radius`, a `size` that is not finite and above 0, a non-finite colour channel or a bad `stroke`.
+    pub const UI_TOOLTIP_INVALID: DiagnosticCode = DiagnosticCode::new("L1637");
     /// `L1624` — a `UiFocus` has a non-finite or negative `repeat_delay`, a `repeat_interval` that is not above 0, or a `deadzone` outside `[0, 1)`.
     pub const UI_FOCUS_INVALID: DiagnosticCode = DiagnosticCode::new("L1624");
     /// `L1625` — a `UiFocusGroup` without `UiGroup` + `UiLayout`, or a `UiFocusable` that is not a laid-out child of a focus group; skipped.
     pub const UI_FOCUS_IGNORED: DiagnosticCode = DiagnosticCode::new("L1625");
     /// `L1626` — `ui_focus_step` ran for a presentation cursor from a sim system, where its panels are invisible; nothing moved.
     pub const UI_FOCUS_PHASE: DiagnosticCode = DiagnosticCode::new("L1626");
-    /// `L1627` — `ui_pointer_step` could not see what it routes from the sim phase: a presentation cursor (nothing routed), or world-anchored UI with no sim `Camera` (those elements skipped).
+    /// `L1627` — `ui_pointer_step` or `ui_tooltip_step` could not see what it works on from the sim phase: a presentation cursor (nothing done), or, for the pointer step only, world-anchored UI with no sim `Camera` (those elements skipped).
     pub const UI_POINTER_PHASE: DiagnosticCode = DiagnosticCode::new("L1627");
     /// `L1628` — a `UiDraggable` has an empty `payload` or a `threshold` that is not finite and above 0, or a `UiDropTarget` has an empty `accepts` or an empty string in it.
     pub const UI_DRAG_INVALID: DiagnosticCode = DiagnosticCode::new("L1628");
@@ -3326,7 +3328,8 @@ pub mod code {
     /// `L5132` — a string had no text in the active locale and fell back to the default locale's.
     /// A warning, once per locale and key.
     pub const STRING_FELL_BACK: DiagnosticCode = DiagnosticCode::new("L5132");
-    /// `L5133` — a string key is in no locale, so the key itself is shown. A warning, once per key.
+    /// `L5133` — a string key is in no locale, so the key itself is shown; a `UiTooltip` shows
+    /// nothing. A warning, once per key.
     pub const STRING_MISSING: DiagnosticCode = DiagnosticCode::new("L5133");
     /// `L5134` — a string has a `{placeholder}` the caller passed no argument for; it stays
     /// literal. A warning, once per placeholder.
@@ -3341,7 +3344,7 @@ pub mod code {
     /// `L5138` — a line's voice file did not read at all, so it is silent and lasts its reading
     /// time. A warning, once per path.
     pub const DIALOGUE_VOICE_UNREADABLE: DiagnosticCode = DiagnosticCode::new("L5138");
-    /// `L5139` — a text component (`UiText`, `Text`, `UiList`, `UiRadial`) has a string key, but the
+    /// `L5139` — a text component (`UiText`, `Text`, `UiList`, `UiRadial`, `UiTooltip`) has a string key, but the
     /// engine did not opt in with `.localization()`, so its authored text is drawn. A warning, once
     /// per engine.
     pub const LOCALIZATION_NOT_ENABLED: DiagnosticCode = DiagnosticCode::new("L5139");
@@ -11053,10 +11056,13 @@ without a `UiGroup` and a `UiValue` draws and hits nothing (pointer `/entities/{
 A `UiValueStep` whose `target` entity has no `UiValue` steps nothing (pointer
 `/entities/{i}/components/UiValueStep/target`), and one on an entity without a `UiRect`, `UiText`,
 `UiList`, `UiShape`, `UiRadial` or `UiGroup` cannot be pressed (pointer `/entities/{i}/components/UiValueStep`).
+A `UiTooltip` on an entity without one of those six elements is beside nothing (pointer
+`/entities/{i}/components/UiTooltip`).
 
 Fix: set `group`, or drop `fill_group`; keep either `fill` or the group fields; add a `UiGroup` beside a
 `UiLayout` or `UiValue`, or remove it; give a `UiScrollBar` or a `UiSlider` both of its needs, or remove it;
-point a `UiValueStep` at the entity carrying the `UiValue` and put it beside an element.",
+point a `UiValueStep` at the entity carrying the `UiValue` and put it beside an element; put a `UiTooltip`
+beside an element, or remove it.",
     },
     CodeEntry {
         code: code::UI_TEXT_OUTLINE_INVALID,
@@ -11172,6 +11178,21 @@ number of steps, or drop it for 10 steps; give the `UiSlider` lengths of at leas
 `disabled_opacity` from 0 to 1.",
     },
     CodeEntry {
+        code: code::UI_TOOLTIP_INVALID,
+        severity: Severity::Error,
+        title: "a UiTooltipView is invalid",
+        explanation: "\
+A `UiTooltipView` has a `delay`, `focus_delay`, `next_delay`, `gap`, `wrap_width`, `padding` or
+`corner_radius` that is not finite or is below 0 (pointer `/entities/{i}/components/UiTooltipView/{field}`),
+a `size` that is not finite or not above 0 (`.../UiTooltipView/size`), a `color` or `background` with a
+non-finite channel (`.../UiTooltipView/color`, `.../background`), or a `stroke` with a non-finite number or a
+`width` that is not above 0 (`.../UiTooltipView/stroke/width`, `.../stroke/color/{n}`). A scene with one is
+refused.
+
+Fix: give delays and lengths finite values of 0 or more, `size` a finite positive one and colours finite
+linear RGBA; give `stroke` a width above 0, or drop it.",
+    },
+    CodeEntry {
         code: code::UI_FOCUS_INVALID,
         severity: Severity::Error,
         title: "a UiFocus is invalid",
@@ -11213,20 +11234,21 @@ Fix: call `ui_focus_step` for a presentation cursor from a presentation system, 
     CodeEntry {
         code: code::UI_POINTER_PHASE,
         severity: Severity::Warning,
-        title: "a pointer cursor cannot see what it routes from the sim phase",
+        title: "a UI cursor cannot see what it works on from the sim phase",
         explanation: "\
-Presentation entities are invisible to a sim system, so a sim-phase `ui_pointer_step` misses them in two
-cases, each raised once:
+Presentation entities are invisible to a sim system, so a sim-phase `ui_pointer_step` or
+`ui_tooltip_step` misses them in two cases, each raised once:
 
 - The cursor is a presentation entity. A cursor only routes over UI of its own kind, so the step returns
-  the default result and writes nothing: the pointer neither hovers nor clicks.
+  the default result and writes nothing: the pointer neither hovers nor clicks, and `ui_tooltip_step`,
+  which raises it under its own key, shows no tooltip.
 - The cursor is a sim entity, world-anchored UI exists (a `UiWorldAnchor` on a sim entity) and the only
   `Camera` is a presentation entity, or there is none. A sim cursor places world-anchored elements with
   a sim camera only, since hashed state never reads a presentation row; without one those elements are
-  skipped. Screen-anchored UI routes as usual.
+  skipped. Screen-anchored UI routes as usual. Only `ui_pointer_step` raises this case.
 
 Fix: put the `Camera` on a sim entity, or make the menu (cursor, panels and elements) presentation
-entities and call `ui_pointer_step` from a presentation system.",
+entities and call `ui_pointer_step` and `ui_tooltip_step` from a presentation system.",
     },
     CodeEntry {
         code: code::UI_DRAG_INVALID,
@@ -14913,7 +14935,8 @@ Fix: add the speaker under `speakers:`, or correct the id.",
         title: "a string key is missing from the default locale",
         explanation: "\
 A dialogue line `text`, a speaker `name` or a text component's key (`UiText`/`Text` `key`, a
-`UiList` `title_key` or item `key`, a `UiRadial` item `key` or `detail_key`) is a string-table key,
+`UiList` `title_key` or item `key`, a `UiRadial` item `key` or `detail_key`, a `UiTooltip` `key`) is a
+string-table key,
 and the default locale has no text for it (pointer `dialogue/{doc path}/lines/{id}/text`,
 `.../speakers/{id}/name` or, in `check-scene`, the key field itself, such as
 `/entities/{n}/components/UiList/items/{k}/key`). The default locale is the fallback for every
@@ -15024,8 +15047,8 @@ Fix: add the key to a `kind: strings` doc for the active locale.",
         severity: Severity::Warning,
         title: "a string key is missing everywhere",
         explanation: "\
-A string key is in no locale's table, so the key itself is shown in its place. A warning, reported
-once per key.
+A string key is in no locale's table, so the key itself is shown in its place; a `UiTooltip` shows
+nothing. A warning, reported once per key.
 
 Fix: add the key to a `kind: strings` doc, or correct the key.",
     },
@@ -15107,7 +15130,7 @@ Fix: list the locale under `locales:` in the `kind: locales` doc, or correct the
         severity: Severity::Warning,
         title: "keyed text on an engine without localization",
         explanation: "\
-A text component (`UiText`, `Text`, `UiList`, `UiRadial`) has a string key, but the engine did
+A text component (`UiText`, `Text`, `UiList`, `UiRadial`, `UiTooltip`) has a string key, but the engine did
 not opt in with `.localization()` (or `.dialogue()`), so nothing resolves it and the authored text
 is drawn. A warning, reported once per engine.
 
@@ -16381,6 +16404,7 @@ mod tests {
         code::UI_LAYOUT_INVALID,
         code::UI_SCROLL_BAR_INVALID,
         code::UI_VALUE_INVALID,
+        code::UI_TOOLTIP_INVALID,
         code::UI_FOCUS_INVALID,
         code::UI_FOCUS_IGNORED,
         code::UI_FOCUS_PHASE,

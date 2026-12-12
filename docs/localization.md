@@ -1,11 +1,11 @@
 ---
-description: Localization: kind strings/locales, active locale, keyed UiText/Text/UiList/UiRadial, args
+description: Localization: kind strings/locales, active locale, keyed UiText/Text/UiList/UiRadial/UiTooltip, args
 ---
 
 # Localization (strings, locales, keyed text)
 
 **Scope:** string tables (`kind: strings`), the shipped-locale list (`kind: locales`), the active locale and
-keys on `UiText`, `Text`, `UiList` and `UiRadial`. Voiced and queued lines that use the same tables are `ludion docs dialogue`; faces and the
+keys on `UiText`, `Text`, `UiList`, `UiRadial` and `UiTooltip`. Voiced and queued lines that use the same tables are `ludion docs dialogue`; faces and the
 `font` field are `ludion docs fonts`; the UI components are `ludion docs components-ui`.
 
 ## The loop
@@ -50,7 +50,7 @@ the fallback for every other locale and the one a dialogue line's keys must exis
 
 ## Keyed text
 
-`UiText` and `Text` take `key` (a string-table key) and `args` (placeholder values; usually set through `set_text_args`).
+`UiText`, `Text` and `UiTooltip` take `key` (a string-table key) and `args` (placeholder values; usually set through `set_text_args`).
 The engine never writes `text`: it resolves into a runtime-only `resolved` field, and every consumer (layout, wrap,
 hit test, bounds, draw) reads `shown()`, which is `resolved` when set, else `text`. So:
 
@@ -60,7 +60,7 @@ hit test, bounds, draw) reads `shown()`, which is `resolved` when set, else `tex
 - Clearing `key` clears `resolved`; the authored `text` draws again.
 
 Lookup is the active locale, then the default locale (`L5132`, once per locale and key), then the key itself (`L5133`,
-once per key). A missing argument leaves `{name}` and warns `L5134` once. Text re-resolves every tick, so a strings doc
+once per key); a `UiTooltip` shows nothing instead of the key (`ludion docs ui-tooltip`). A missing argument leaves `{name}` and warns `L5134` once. Text re-resolves every tick, so a strings doc
 hot reload (`asset.reload`) shows on the next tick.
 
 `UiList` and `UiRadial` resolve the same way, with the same fallbacks and warnings. A list takes `title_key` beside
@@ -110,7 +110,7 @@ whose string has characters that locale's `default` face chain lacks (skipped wi
 
 A bare render host (`ludion render`, a `GoldenTest`, a gallery discovery run) has no engine builder, so it loads the
 content root's `kind: strings` and `kind: locales` docs itself and resolves keyed text before it extracts. A scene
-with no key on a `UiText`, `Text`, `UiList` or `UiRadial` skips this, so a malformed strings file beside it cannot
+with no key on a `UiText`, `Text`, `UiList`, `UiRadial` or `UiTooltip` skips this, so a malformed strings file beside it cannot
 break its render.
 
 - `ludion render --scene <scene> --locale fr` renders in a locale; absent, the folder's default locale. It is refused
@@ -123,14 +123,17 @@ break its render.
 ## check-scene
 
 `ludion check-scene` loads the content root's `kind: strings` and `kind: locales` docs when the scene has a key on a
-`UiText`, `Text`, `UiList` or `UiRadial`. A key the default locale lacks is `L1715` (error, at the key field:
+`UiText`, `Text`, `UiList`, `UiRadial` or `UiTooltip`. A key the default locale lacks is `L1715` (error, at the key field:
 `.../key`, `.../title_key`, `.../items/0/key`, `.../items/0/detail_key`). Each locale's string, with `{placeholders}`
 removed, is checked against that locale's face: characters it lacks are `L1256` (warning) naming the locale. A locale
-without the key is checked with the default's string. An unkeyed line is checked once, against the base face.
+without the key is checked with the default's string. An unkeyed line is checked once, against the base face. A tooltip's face is the first `UiTooltipView`'s.
 
 ## Gotchas
 
 - A keyed text on an engine without `.localization()` draws its authored `text` and warns `L5139` once.
+- Keyed text on a presentation entity is not re-resolved in play, since `localize_text` is a sim system: spawned in play it
+  draws its authored `text`, and one from the scene keeps the locale it loaded with. A `UiTooltip` is the exception:
+  `ui_tooltip_step` resolves it.
 - `localization::text` and `format_text` resolve a key for game code (a toast, a log line); they use the active locale.
 - A system that writes list or wheel items after `localize_text` in the same tick draws the authored text of a changed
   keyed item for that frame, as `set_text_args` does: call `.localization()` after the systems that write items.

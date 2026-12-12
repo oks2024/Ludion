@@ -13503,7 +13503,7 @@
   "UiDraggable": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "UiDraggable",
-    "description": "Makes a focus item draggable: a press on it that moves past `threshold` is a drag carrying\n`payload`. The item needs `UiFocusable` (`L1629`).\n\n```yaml\ncomponents:\n  UiFocusable: {}\n  UiDraggable: { payload: shoot, threshold: 12.0 }\n```\n\n```\nuse ludion_components::UiDraggable;\n\nlet card: UiDraggable = serde_json::from_value(serde_json::json!({ \"payload\": \"shoot\" })).unwrap();\nassert_eq!(card.threshold, 8.0);\nassert_eq!(card.ghost, None);\n```",
+    "description": "Makes a focus item draggable: a press on it that moves past `threshold` is a drag carrying\n`payload`. The item needs `UiFocusable` (`L1629`).\n\n```yaml\ncomponents:\n  UiFocusable: {}\n  UiDraggable:\n    payload: shoot\n    threshold: 12.0\n```\n\n```\nuse ludion_components::UiDraggable;\n\nlet card: UiDraggable = serde_json::from_value(serde_json::json!({ \"payload\": \"shoot\" })).unwrap();\nassert_eq!(card.threshold, 8.0);\nassert_eq!(card.ghost, None);\n```",
     "type": "object",
     "properties": {
       "payload": {
@@ -13547,7 +13547,7 @@
   "UiDropTarget": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "UiDropTarget",
-    "description": "Marks a UI element, or a group of them, as accepting drops of the listed payloads.\n\n```yaml\ncomponents:\n  UiDropTarget: { accepts: [shoot, wait] }\n```\n\n```\nuse ludion_components::UiDropTarget;\n\nlet cell: UiDropTarget =\n    serde_json::from_value(serde_json::json!({ \"accepts\": [\"shoot\"] })).unwrap();\nassert_eq!(cell.accepts, [\"shoot\"]);\n```",
+    "description": "Marks a UI element, or a group of them, as accepting drops of the listed payloads.\n\n```yaml\ncomponents:\n  UiDropTarget:\n    accepts:\n      - shoot\n      - wait\n```\n\n```\nuse ludion_components::UiDropTarget;\n\nlet cell: UiDropTarget =\n    serde_json::from_value(serde_json::json!({ \"accepts\": [\"shoot\"] })).unwrap();\nassert_eq!(cell.accepts, [\"shoot\"]);\n```",
     "type": "object",
     "properties": {
       "accepts": {
@@ -13565,7 +13565,7 @@
   "UiFocus": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "UiFocus",
-    "description": "A focus cursor's tunables: the held-direction repeat and the stick deadzone. One entity with\n`UiFocus` is one cursor; the engine writes its [`UiFocusState`] beside it.\n\n```yaml\ncomponents:\n  UiFocus: { repeat_delay: 0.4, repeat_interval: 0.1, deadzone: 0.5 }\n```\n\n```\nuse ludion_components::UiFocus;\n\nlet focus: UiFocus = serde_json::from_value(serde_json::json!({})).unwrap();\nassert_eq!(focus, UiFocus::default());\nassert_eq!(focus.repeat_delay, 0.4);\n```",
+    "description": "A focus cursor's tunables: the held-direction repeat and the stick deadzone. One entity with\n`UiFocus` is one cursor; the engine writes its [`UiFocusState`] beside it.\n\n```yaml\ncomponents:\n  UiFocus:\n    repeat_delay: 0.4\n    repeat_interval: 0.1\n    deadzone: 0.5\n```\n\n```\nuse ludion_components::UiFocus;\n\nlet focus: UiFocus = serde_json::from_value(serde_json::json!({})).unwrap();\nassert_eq!(focus, UiFocus::default());\nassert_eq!(focus.repeat_delay, 0.4);\n```",
     "type": "object",
     "properties": {
       "repeat_delay": {
@@ -13591,7 +13591,7 @@
   "UiFocusGroup": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "UiFocusGroup",
-    "description": "Makes a [`UiLayout`] a focus panel: its [`UiFocusable`] laid-out children are its items, in slot\norder. Panels are ordered by `order`, then entity id. Needs `UiGroup` + `UiLayout` on the same\nentity (`L1625`).\n\n```yaml\ncomponents:\n  UiGroup: { size: [900, 400], clip: rect }\n  UiLayout: { direction: grid, columns: 6 }\n  UiFocusGroup: { order: 1 }\n```\n\n```\nuse ludion_components::UiFocusGroup;\n\nlet panel: UiFocusGroup = serde_json::from_value(serde_json::json!({})).unwrap();\nassert_eq!(panel, UiFocusGroup::default());\nassert_eq!(panel.last, None);\n```",
+    "description": "Makes a [`UiLayout`] a focus panel: its [`UiFocusable`] laid-out children are its items, in slot\norder. Panels are ordered by `order`, then entity id. Needs `UiGroup` + `UiLayout` on the same\nentity (`L1625`).\n\n```yaml\ncomponents:\n  UiGroup:\n    size:\n      - 900.0\n      - 400.0\n    clip: rect\n  UiLayout:\n    direction: grid\n    columns: 6\n  UiFocusGroup:\n    order: 1\n```\n\n```\nuse ludion_components::UiFocusGroup;\n\nlet panel: UiFocusGroup = serde_json::from_value(serde_json::json!({})).unwrap();\nassert_eq!(panel, UiFocusGroup::default());\nassert_eq!(panel.last, None);\n```",
     "type": "object",
     "properties": {
       "order": {
@@ -13788,14 +13788,14 @@
   "UiFocusable": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "UiFocusable",
-    "description": "Marks a laid-out child of a [`UiFocusGroup`] panel as an item the focus can reach. Anywhere else\nit has no effect (`L1625`).\n\n```yaml\ncomponents:\n  UiGroup: { group: 12, size: [140, 180] }\n  UiFocusable: {}\n```\n\n```\nuse ludion_components::UiFocusable;\n\nlet item: UiFocusable = serde_json::from_value(serde_json::json!({})).unwrap();\nassert_eq!(item, UiFocusable {});\n```",
+    "description": "Marks a laid-out child of a [`UiFocusGroup`] panel as an item the focus can reach. Anywhere else\nit has no effect (`L1625`).\n\n```yaml\ncomponents:\n  UiGroup:\n    # The panel: a `UiGroup` with `UiLayout` and `UiFocusGroup`.\n    group:\n      index: 12\n      generation: 0\n    size:\n      - 140.0\n      - 180.0\n  UiFocusable: {}\n```\n\n```\nuse ludion_components::UiFocusable;\n\nlet item: UiFocusable = serde_json::from_value(serde_json::json!({})).unwrap();\nassert_eq!(item, UiFocusable {});\n```",
     "type": "object",
     "properties": {}
   },
   "UiGroup": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "UiGroup",
-    "description": "A screen-space box that other UI elements anchor inside, scale, fade and hide as one unit. It\ndraws nothing: it resolves like a [`UiRect`](crate::UiRect) (`anchor`, `offset`, `size`), and a\n`UiRect`, `UiText`, `UiList` or another `UiGroup` with `group: <this entity>` anchors against that\nbox instead of the canvas. `scale` (about the box centre), `opacity` and `visible: false` compose\nonto every descendant through nesting of up to 8 groups. `order` stays global; a group never\nreorders its children. `UiTween` (offset, size, scale, opacity) and `UiWorldAnchor` work on a\ngroup.\n\n```yaml\ncomponents:\n  UiGroup: { anchor: top_right, offset: [-24, 24], size: [360, 360], opacity: 0.9 }\n```\n\n```\nuse ludion_components::UiGroup;\n\nlet group: UiGroup = serde_json::from_value(serde_json::json!({})).unwrap();\nassert_eq!(group, UiGroup::default());\nassert_eq!(group.size, [100.0, 100.0]);\nassert!(group.visible);\n```",
+    "description": "A screen-space box that other UI elements anchor inside, scale, fade and hide as one unit. It\ndraws nothing: it resolves like a [`UiRect`](crate::UiRect) (`anchor`, `offset`, `size`), and a\n`UiRect`, `UiText`, `UiList` or another `UiGroup` with `group: <this entity>` anchors against that\nbox instead of the canvas. `scale` (about the box centre), `opacity` and `visible: false` compose\nonto every descendant through nesting of up to 8 groups. `order` stays global; a group never\nreorders its children. `UiTween` (offset, size, scale, opacity) and `UiWorldAnchor` work on a\ngroup.\n\n```yaml\ncomponents:\n  UiGroup:\n    anchor: top_right\n    offset:\n      - -24.0\n      - 24.0\n    size:\n      - 360.0\n      - 360.0\n    opacity: 0.9\n```\n\n```\nuse ludion_components::UiGroup;\n\nlet group: UiGroup = serde_json::from_value(serde_json::json!({})).unwrap();\nassert_eq!(group, UiGroup::default());\nassert_eq!(group.size, [100.0, 100.0]);\nassert!(group.visible);\n```",
     "type": "object",
     "properties": {
       "anchor": {
@@ -13978,7 +13978,7 @@
   "UiLayout": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "UiLayout",
-    "description": "Arranges the direct children of the [`UiGroup`] on the same entity in a column, a row or a grid.\nSlots pack from the top-left of the group box inset by `padding`, `gap` apart; a child resolves\ninside its slot as it would inside a group box, so its own anchor aligns it there. `fit` sizes the\ngroup to its content on the chosen axes, and `scroll` offsets the slots along the scroll axis (x\nfor `row`, y for `column` and `grid`); the group's `clip` cuts the overflow. Without a `UiGroup`\non the entity it has no effect (`L1617`). Extract and `ui_hit` place the group's children by it\nevery frame, so what draws and what hits share one slot.\n\n```yaml\ncomponents:\n  UiGroup: { anchor: top_left, offset: [24, 24], size: [400, 400], clip: rect }\n  UiLayout: { direction: grid, columns: 6, gap: 8, padding: 12, fit: both }\n```\n\n```\nuse ludion_components::{UiLayout, UiLayoutDirection};\n\nlet layout: UiLayout = serde_json::from_value(serde_json::json!({})).unwrap();\nassert_eq!(layout, UiLayout::default());\nassert_eq!(layout.direction, UiLayoutDirection::Column);\nassert_eq!(layout.columns, 1);\n```",
+    "description": "Arranges the direct children of the [`UiGroup`] on the same entity in a column, a row or a grid.\nSlots pack from the top-left of the group box inset by `padding`, `gap` apart; a child resolves\ninside its slot as it would inside a group box, so its own anchor aligns it there. `fit` sizes the\ngroup to its content on the chosen axes, and `scroll` offsets the slots along the scroll axis (x\nfor `row`, y for `column` and `grid`); the group's `clip` cuts the overflow. Without a `UiGroup`\non the entity it has no effect (`L1617`). Extract and `ui_hit` place the group's children by it\nevery frame, so what draws and what hits share one slot.\n\n```yaml\ncomponents:\n  UiGroup:\n    anchor: top_left\n    offset:\n      - 24.0\n      - 24.0\n    size:\n      - 400.0\n      - 400.0\n    clip: rect\n  UiLayout:\n    direction: grid\n    columns: 6\n    gap: 8.0\n    padding: 12.0\n    fit: both\n```\n\n```\nuse ludion_components::{UiLayout, UiLayoutDirection};\n\nlet layout: UiLayout = serde_json::from_value(serde_json::json!({})).unwrap();\nassert_eq!(layout, UiLayout::default());\nassert_eq!(layout.direction, UiLayoutDirection::Column);\nassert_eq!(layout.columns, 1);\n```",
     "type": "object",
     "properties": {
       "direction": {
@@ -14421,7 +14421,7 @@
   "UiPointerState": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "UiPointerState",
-    "description": "What `ui_pointer_step` writes on a pointer cursor: the element under the pointer, its focus\nitem and `UiList` line, the element the button went down on, and whether UI took the pointer this\ntick. Hashed sim state driven by recorded input, so a rerun and a snapshot restore repeat\nidentically. Engine-written; a game reads `consumed` to skip its world pick.\n\n```yaml\nUiPointerState: { hovered: 12, item: 12, consumed: true }\n```\n\n```\nuse ludion_components::UiPointerState;\n\nlet state: UiPointerState = serde_json::from_value(serde_json::json!({})).unwrap();\nassert_eq!(state, UiPointerState::default());\n```",
+    "description": "What `ui_pointer_step` writes on a pointer cursor: the element under the pointer, its focus\nitem and `UiList` line, the element the button went down on, and whether UI took the pointer this\ntick. Hashed sim state driven by recorded input, so a rerun and a snapshot restore repeat\nidentically. Engine-written; a game reads `consumed` to skip its world pick.\n\n```yaml\nUiPointerState:\n  hovered:\n    index: 12\n    generation: 0\n  item:\n    index: 12\n    generation: 0\n  consumed: true\n```\n\n```\nuse ludion_components::UiPointerState;\n\nlet state: UiPointerState = serde_json::from_value(serde_json::json!({})).unwrap();\nassert_eq!(state, UiPointerState::default());\n```",
     "type": "object",
     "properties": {
       "hovered": {
@@ -15366,7 +15366,7 @@
   "UiScrollBar": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "UiScrollBar",
-    "description": "A scroll bar on the trailing edge of a scrolling [`UiLayout`] group: a track and a thumb showing\nthe visible fraction and the position. The edge is the right for `column` and `grid`, the bottom\nfor `row`. The gutter (`width` + the layout's `gap`, inside the padding) is always reserved, with\nor without overflow; the track and thumb draw only while the content overflows. Without a\n`UiGroup` and a `UiLayout` on the entity it has no effect (`L1617`). The bar draws right after the\ntopmost element the group holds, and a pointer over it hits the group's entity. Pressing the thumb\nand dragging scrolls the list; pressing the track centres the thumb there and drags on. The bar\nholds the pointer until release and never focuses, activates or drags a row.\n\n```yaml\ncomponents:\n  UiGroup: { anchor: top_left, offset: [24, 24], size: [400, 300], clip: rect }\n  UiLayout: { gap: 4, padding: 8 }\n  UiScrollBar: { width: 8, min_thumb: 24 }\n```\n\n```\nuse ludion_components::UiScrollBar;\n\nlet bar: UiScrollBar = serde_json::from_value(serde_json::json!({})).unwrap();\nassert_eq!(bar, UiScrollBar::default());\nassert_eq!(bar.width, 8.0);\n```",
+    "description": "A scroll bar on the trailing edge of a scrolling [`UiLayout`] group: a track and a thumb showing\nthe visible fraction and the position. The edge is the right for `column` and `grid`, the bottom\nfor `row`. The gutter (`width` + the layout's `gap`, inside the padding) is always reserved, with\nor without overflow; the track and thumb draw only while the content overflows. Without a\n`UiGroup` and a `UiLayout` on the entity it has no effect (`L1617`). The bar draws right after the\ntopmost element the group holds, and a pointer over it hits the group's entity. Pressing the thumb\nand dragging scrolls the list; pressing the track centres the thumb there and drags on. The bar\nholds the pointer until release and never focuses, activates or drags a row.\n\n```yaml\ncomponents:\n  UiGroup:\n    anchor: top_left\n    offset:\n      - 24.0\n      - 24.0\n    size:\n      - 400.0\n      - 300.0\n    clip: rect\n  UiLayout:\n    gap: 4.0\n    padding: 8.0\n  UiScrollBar:\n    width: 8.0\n    min_thumb: 24.0\n```\n\n```\nuse ludion_components::UiScrollBar;\n\nlet bar: UiScrollBar = serde_json::from_value(serde_json::json!({})).unwrap();\nassert_eq!(bar, UiScrollBar::default());\nassert_eq!(bar.width, 8.0);\n```",
     "type": "object",
     "properties": {
       "width": {
@@ -16041,7 +16041,7 @@
   "UiSlot": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "UiSlot",
-    "description": "The place of a laid-out child among its [`UiLayout`] siblings: lower `order` takes an earlier\nslot, and equal orders (an absent `UiSlot` counts as `0`) fall back to ascending entity id.\nOutside a laid-out group it has no effect.\n\n```yaml\ncomponents:\n  UiSlot: { order: 3 }\n```\n\n```\nuse ludion_components::UiSlot;\n\nlet slot: UiSlot = serde_json::from_value(serde_json::json!({})).unwrap();\nassert_eq!(slot.order, 0);\n```",
+    "description": "The place of a laid-out child among its [`UiLayout`] siblings: lower `order` takes an earlier\nslot, and equal orders (an absent `UiSlot` counts as `0`) fall back to ascending entity id.\nOutside a laid-out group it has no effect.\n\n```yaml\ncomponents:\n  UiSlot:\n    order: 3\n```\n\n```\nuse ludion_components::UiSlot;\n\nlet slot: UiSlot = serde_json::from_value(serde_json::json!({})).unwrap();\nassert_eq!(slot.order, 0);\n```",
     "type": "object",
     "properties": {
       "order": {
@@ -16308,10 +16308,286 @@
       }
     }
   },
+  "UiTooltip": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "UiTooltip",
+    "description": "The text to show beside a UI element. Empty text shows nothing.\n\n```yaml\ncomponents:\n  UiRect:\n    size:\n      - 40.0\n      - 40.0\n  UiTooltip:\n    text: Open the map\n```\n\n```\nuse ludion_components::UiTooltip;\n\nlet tooltip: UiTooltip = serde_json::from_value(serde_json::json!({\n    \"text\": \"Open the map\",\n}))\n.unwrap();\nassert_eq!(tooltip.shown(), \"Open the map\");\n```",
+    "type": "object",
+    "properties": {
+      "text": {
+        "description": "The text to show (default `\"\"` — an empty tooltip shows nothing).",
+        "type": "string",
+        "default": ""
+      },
+      "key": {
+        "description": "The string-table key (`kind: strings`) the shown text comes from, resolved in the active locale\n(default none). The engine never writes `text`, which shows only without a key or without\n`.localization()`: a key in no locale shows nothing (`L5133`). The resolved string is the\nruntime-only `resolved` (read it through `shown`). See `ludion docs localization`.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "args": {
+        "description": "Values for the `{name}` placeholders of the keyed string (default none). Game code sets it\nthrough `localization::set_text_args`; it is hashed and snapshotted.",
+        "type": "object",
+        "additionalProperties": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  "UiTooltipState": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "UiTooltipState",
+    "description": "What the engine writes beside a [`UiTooltipView`]: the tooltip that is up or awaited. Hashed sim\nstate, so a rerun and a snapshot restore continue identically. Engine-written; a game reads\n`source` and `shown`, and may write `by_focus: true` to have the first tooltip of a menu it opens\nfollow the focus.\n\n```\nuse ludion_components::UiTooltipState;\n\nlet state: UiTooltipState = serde_json::from_value(serde_json::json!({})).unwrap();\nassert_eq!(state, UiTooltipState::default());\nassert_eq!(serde_json::to_value(state).unwrap(), serde_json::json!({}));\n```",
+    "type": "object",
+    "properties": {
+      "source": {
+        "description": "The element whose tooltip is up or awaited (default none).",
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "index": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "generation": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "index",
+          "generation"
+        ],
+        "x-entity-ref": {
+          "allow_self": false
+        }
+      },
+      "due": {
+        "description": "The tick the wait for `source` ends; none with a `source` after a press (default none).",
+        "type": [
+          "integer",
+          "null"
+        ],
+        "format": "uint64",
+        "minimum": 0
+      },
+      "shown": {
+        "description": "The tooltip of `source` is up (default `false`).",
+        "type": "boolean"
+      },
+      "hid": {
+        "description": "The tick the last tooltip went away; none while one is up (default none).",
+        "type": [
+          "integer",
+          "null"
+        ],
+        "format": "uint64",
+        "minimum": 0
+      },
+      "by_focus": {
+        "description": "The last input was the keys or pad, so the focused item is followed rather than the hovered\nelement (default `false`). `ui_focus_step` sets it when a direction fires, a group edge\narrives or `activate` is pressed and it ends with a focused item; `ui_pointer_step` clears it\nwhen the hovered element changes, the button is used or the wheel is taken. A game writing\n`UiFocusState.focused` leaves it alone: a pad player gets the new item's tooltip after\n`focus_delay`, a mouse player keeps the hovered one. A game may write `true`, for the first\ntooltip of a menu it opens to follow the focus.",
+        "type": "boolean"
+      },
+      "interrupt": {
+        "description": "The press or wheel of the last `ui_pointer_step`, which the next `ui_tooltip_step` takes\n(default none).",
+        "anyOf": [
+          {
+            "$ref": "#/$defs/UiTooltipInterrupt"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "$defs": {
+      "UiTooltipInterrupt": {
+        "description": "What the player did that a tooltip gives way to. Written by `ui_pointer_step`, read once by\n`ui_tooltip_step`.\n\n```\nuse ludion_components::UiTooltipInterrupt;\n\nlet interrupt: UiTooltipInterrupt = serde_json::from_value(serde_json::json!(\"press\")).unwrap();\nassert_eq!(interrupt, UiTooltipInterrupt::Press);\n```",
+        "oneOf": [
+          {
+            "description": "The button was pressed, held or released.",
+            "type": "string",
+            "const": "press"
+          },
+          {
+            "description": "The wheel was taken by a scroller or a control.",
+            "type": "string",
+            "const": "scroll"
+          }
+        ]
+      }
+    }
+  },
+  "UiTooltipView": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "UiTooltipView",
+    "description": "The timing, placement and look of every [`UiTooltip`] of one cursor. It sits on the cursor\nentity: the one with [`UiFocus`](crate::ui::UiFocus), or a pointer-only cursor. Lengths are\ncanvas units, delays are seconds and colours are linear RGBA.\n\n```yaml\ncomponents:\n  UiFocus: {}\n  UiTooltipView:\n    delay: 0.4\n    side: below\n    stroke:\n      width: 1.0\n      color:\n        - 1.0\n        - 1.0\n        - 1.0\n        - 0.4\n```\n\n```\nuse ludion_components::{UiTooltipSide, UiTooltipView};\n\nlet view: UiTooltipView = serde_json::from_value(serde_json::json!({ \"gap\": 4.0 })).unwrap();\nassert_eq!(view, UiTooltipView { gap: 4.0, ..UiTooltipView::default() });\nassert_eq!(view.side, UiTooltipSide::Above);\n```",
+    "type": "object",
+    "properties": {
+      "delay": {
+        "description": "Seconds the pointer rests on an element before its tooltip shows (default `0.5`).",
+        "type": "number",
+        "format": "float",
+        "default": 0.5
+      },
+      "focus_delay": {
+        "description": "The same for an element focused by keys or pad (default `0.5`).",
+        "type": "number",
+        "format": "float",
+        "default": 0.5
+      },
+      "next_delay": {
+        "description": "The delay used instead when another tooltip was showing just before (default `0.1`).",
+        "type": "number",
+        "format": "float",
+        "default": 0.10000000149011612
+      },
+      "side": {
+        "description": "The preferred side of the element (default `above`).",
+        "$ref": "#/$defs/UiTooltipSide",
+        "default": "above"
+      },
+      "gap": {
+        "description": "The distance between the element and the box (default `8`).",
+        "type": "number",
+        "format": "float",
+        "default": 8.0
+      },
+      "wrap_width": {
+        "description": "The widest text row; `0` is no wrap (default `420`).",
+        "type": "number",
+        "format": "float",
+        "default": 420.0
+      },
+      "font": {
+        "description": "Logical face name, resolved through the content root's `fonts.yaml`; absent → the table's\n`default` entry, else the built-in 8×8 face.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "size": {
+        "description": "The glyph cell height, above 0 (default `20`).",
+        "type": "number",
+        "format": "float",
+        "default": 20.0
+      },
+      "color": {
+        "description": "The colour of the text (default opaque white).",
+        "type": "array",
+        "items": {
+          "type": "number",
+          "format": "float"
+        },
+        "minItems": 4,
+        "maxItems": 4,
+        "default": [
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ]
+      },
+      "background": {
+        "description": "The colour of the box; alpha `0` draws none (default `[0.02, 0.02, 0.03, 0.95]`).",
+        "type": "array",
+        "items": {
+          "type": "number",
+          "format": "float"
+        },
+        "minItems": 4,
+        "maxItems": 4,
+        "default": [
+          0.019999999552965164,
+          0.019999999552965164,
+          0.029999999329447746,
+          0.949999988079071
+        ]
+      },
+      "padding": {
+        "description": "How far the box reaches beyond the text on every side (default `10`).",
+        "type": "number",
+        "format": "float",
+        "default": 10.0
+      },
+      "corner_radius": {
+        "description": "The corner radius of the box (default `4`).",
+        "type": "number",
+        "format": "float",
+        "default": 4.0
+      },
+      "stroke": {
+        "description": "The outline of the box (default none).",
+        "anyOf": [
+          {
+            "$ref": "#/$defs/UiStroke"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "$defs": {
+      "UiTooltipSide": {
+        "description": "The side of its element a tooltip prefers.\n\n```yaml\ncomponents:\n  UiTooltipView:\n    side: left\n```\n\n```\nuse ludion_components::UiTooltipSide;\n\nlet side: UiTooltipSide = serde_json::from_value(serde_json::json!(\"below\")).unwrap();\nassert_eq!(side, UiTooltipSide::Below);\nassert_eq!(UiTooltipSide::default(), UiTooltipSide::Above);\n```",
+        "oneOf": [
+          {
+            "description": "Above the element.",
+            "type": "string",
+            "const": "above"
+          },
+          {
+            "description": "Below the element.",
+            "type": "string",
+            "const": "below"
+          },
+          {
+            "description": "Left of the element.",
+            "type": "string",
+            "const": "left"
+          },
+          {
+            "description": "Right of the element.",
+            "type": "string",
+            "const": "right"
+          }
+        ]
+      },
+      "UiStroke": {
+        "description": "An outline centred on a [`UiShape`]'s edge.",
+        "type": "object",
+        "properties": {
+          "width": {
+            "description": "The width in canvas units, above 0.",
+            "type": "number",
+            "format": "float"
+          },
+          "color": {
+            "description": "Linear RGBA.",
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "float"
+            },
+            "minItems": 4,
+            "maxItems": 4
+          }
+        },
+        "required": [
+          "width",
+          "color"
+        ]
+      }
+    }
+  },
   "UiTween": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "UiTween",
-    "description": "Animates a screen-space element (`UiRect`, `UiText` or `UiList` on the same entity) closed-form\nfrom a frame stamp. Nothing is written per tick: `extract` samples each track at the current\nframe, so an element with no tween draws exactly as before.\n\nTracks apply in list order; a later track on the same field wins. A track whose field the element\ncannot take is skipped with `L2300`. A wrong arity, non-finite value or negative `duration` is\n`L1610`.\n\n```yaml\ncomponents:\n  UiRect: { anchor: center, size: [200, 40] }\n  UiTween:\n    tracks:\n      - { field: opacity, from: [0.0], to: [1.0], start: 0, duration: 0.25, ease: out_quad }\n      - { field: offset, from: [0.0, 24.0], to: [0.0, 0.0], duration: 0.25, ease: out_back }\n```\n\n```\nuse ludion_components::ui::{UiTween, UiTweenField};\n\nlet tween: UiTween = serde_json::from_value(serde_json::json!({\n    \"tracks\": [{ \"field\": \"opacity\", \"from\": [0.0], \"to\": [1.0] }]\n})).unwrap();\nassert_eq!(tween.tracks[0].field, UiTweenField::Opacity);\nassert_eq!(tween.tracks[0].duration, 1.0);\n```",
+    "description": "Animates a screen-space element (`UiRect`, `UiText` or `UiList` on the same entity) closed-form\nfrom a frame stamp. Nothing is written per tick: `extract` samples each track at the current\nframe, so an element with no tween draws exactly as before.\n\nTracks apply in list order; a later track on the same field wins. A track whose field the element\ncannot take is skipped with `L2300`. A wrong arity, non-finite value or negative `duration` is\n`L1610`.\n\n```yaml\ncomponents:\n  UiRect:\n    anchor: center\n    size:\n      - 200.0\n      - 40.0\n  UiTween:\n    tracks:\n      - field: opacity\n        from:\n          - 0.0\n        to:\n          - 1.0\n        start: 0\n        duration: 0.25\n        ease: out_quad\n      - field: offset\n        from:\n          - 0.0\n          - 24.0\n        to:\n          - 0.0\n          - 0.0\n        duration: 0.25\n        ease: out_back\n```\n\n```\nuse ludion_components::ui::{UiTween, UiTweenField};\n\nlet tween: UiTween = serde_json::from_value(serde_json::json!({\n    \"tracks\": [{ \"field\": \"opacity\", \"from\": [0.0], \"to\": [1.0] }]\n})).unwrap();\nassert_eq!(tween.tracks[0].field, UiTweenField::Opacity);\nassert_eq!(tween.tracks[0].duration, 1.0);\n```",
     "type": "object",
     "properties": {
       "tracks": {
@@ -16559,7 +16835,7 @@
   "UiValueStep": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "UiValueStep",
-    "description": "Makes a UI element a button that steps the [`UiValue`] on `target`: a minus, a plus, a \"+10\".\n`ui_pointer_step` steps on the press and repeats while the button is held, at the cursor's\n[`UiFocus`](crate::ui::UiFocus) repeat times, committing once; `activate` on a focused button\nmakes one step through `ui_focus_step`. Neither returns an activation. It draws nothing: put it\nbeside a `UiRect`, `UiText`, `UiList`, `UiShape`, `UiRadial` or `UiGroup` (`L1617`). A button has\nno `enabled` of its own: that is the target's.\n\n```yaml\ncomponents:\n  UiRect:\n    size: [40.0, 40.0]\n    group: { index: 3, generation: 0 }\n  UiValueStep:\n    target: { index: 3, generation: 0 }\n    steps: -1\n```\n\n```\nuse ludion_components::{UiValue, UiValueStep};\n\nlet volume = UiValue { max: 1.0, step: 0.1, value: 0.5, ..UiValue::default() };\nlet minus: UiValueStep = serde_json::from_value(serde_json::json!({\n    \"target\": { \"index\": 3, \"generation\": 0 },\n    \"steps\": -1,\n}))\n.unwrap();\nassert_eq!(minus.next(&volume, false), 0.4);\nassert_eq!(minus.next(&volume, true), 0.0); // a big step is ten of them\n```",
+    "description": "Makes a UI element a button that steps the [`UiValue`] on `target`: a minus, a plus, a \"+10\".\n`ui_pointer_step` steps on the press and repeats while the button is held, at the cursor's\n[`UiFocus`](crate::ui::UiFocus) repeat times, committing once; `activate` on a focused button\nmakes one step through `ui_focus_step`. Neither returns an activation. It draws nothing: put it\nbeside a `UiRect`, `UiText`, `UiList`, `UiShape`, `UiRadial` or `UiGroup` (`L1617`). A button has\nno `enabled` of its own: that is the target's.\n\n```yaml\ncomponents:\n  UiRect:\n    size:\n      - 40.0\n      - 40.0\n    # The control's group.\n    group:\n      index: 3\n      generation: 0\n  UiValueStep:\n    target:\n      index: 3\n      generation: 0\n    steps: -1\n```\n\n```\nuse ludion_components::{UiValue, UiValueStep};\n\nlet volume = UiValue { max: 1.0, step: 0.1, value: 0.5, ..UiValue::default() };\nlet minus: UiValueStep = serde_json::from_value(serde_json::json!({\n    \"target\": { \"index\": 3, \"generation\": 0 },\n    \"steps\": -1,\n}))\n.unwrap();\nassert_eq!(minus.next(&volume, false), 0.4);\nassert_eq!(minus.next(&volume, true), 0.0); // a big step is ten of them\n```",
     "type": "object",
     "properties": {
       "target": {
@@ -16601,7 +16877,7 @@
   "UiWorldAnchor": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "UiWorldAnchor",
-    "description": "Pins a screen-space element to a 3D target: `extract` projects the target through the camera as\ndrawn and moves the element there, its `anchor` becoming its pivot on the projected point (the\n`offset` still adds, in canvas units). Off screen it clamps to the edge, inset by `margin`.\nA target that is dead or has no pose draws nothing. A `fill: true` rect ignores anchors (`L2300`).\n\n```yaml\ncomponents:\n  UiRect: { anchor: bottom_center, offset: [0, -12], size: [80, 8] }\n  UiWorldAnchor:\n    target: { index: 3, generation: 0 }\n    world_offset: [0.0, 2.0, 0.0]\n    fade: [20.0, 40.0]\n    distance_scale: [5.0, 40.0, 1.0, 0.5]\n```\n\n```\nuse ludion_components::ui::{UiAnchorBehind, UiWorldAnchor};\n\nlet anchor: UiWorldAnchor = serde_json::from_value(serde_json::json!({ \"target\": { \"index\": 1, \"generation\": 0 } })).unwrap();\nassert_eq!(anchor.margin, 48.0);\nassert_eq!(anchor.behind, UiAnchorBehind::Clamp);\n```",
+    "description": "Pins a screen-space element to a 3D target: `extract` projects the target through the camera as\ndrawn and moves the element there, its `anchor` becoming its pivot on the projected point (the\n`offset` still adds, in canvas units). Off screen it clamps to the edge, inset by `margin`.\nA target that is dead or has no pose draws nothing. A `fill: true` rect ignores anchors (`L2300`).\n\n```yaml\ncomponents:\n  UiRect:\n    anchor: bottom_center\n    offset:\n      - 0.0\n      - -12.0\n    size:\n      - 80.0\n      - 8.0\n  UiWorldAnchor:\n    # The entity the element follows.\n    target:\n      index: 3\n      generation: 0\n    world_offset:\n      - 0.0\n      - 2.0\n      - 0.0\n    fade:\n      - 20.0\n      - 40.0\n    distance_scale:\n      - 5.0\n      - 40.0\n      - 1.0\n      - 0.5\n```\n\n```\nuse ludion_components::ui::{UiAnchorBehind, UiWorldAnchor};\n\nlet anchor: UiWorldAnchor = serde_json::from_value(serde_json::json!({ \"target\": { \"index\": 1, \"generation\": 0 } })).unwrap();\nassert_eq!(anchor.margin, 48.0);\nassert_eq!(anchor.behind, UiAnchorBehind::Clamp);\n```",
     "type": "object",
     "properties": {
       "target": {

@@ -109,6 +109,7 @@ Nothing runs unless the game calls the step: no engine system moves focus. `crat
 - `ludion docs ui-list` — `UiList`, the item a focused list hands its cursor to.
 - `ludion docs ui-value` — a number the arrows and the pad change.
 - `ludion docs ui-value-step` — minus, plus and "+10" buttons for that number.
+- `ludion docs ui-tooltip` — text shown beside the focused item.
 - `ludion docs ui-pointer` — the mouse over the same panels: hover, click, and a consumed flag.
 - `ludion docs input` — action maps and rebinding.
 - `ludion docs components-ui` — every UI component in one table.

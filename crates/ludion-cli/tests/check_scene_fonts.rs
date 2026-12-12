@@ -366,3 +366,68 @@ fn a_fallback_cycle_in_the_table_is_l1253() {
     assert!(!output.status.success());
     assert!(stderr(&output).contains("L1253"), "{}", stderr(&output));
 }
+
+#[test]
+fn a_missing_tooltip_key_is_l1715_at_its_key() {
+    let dir = keyed_root("tooltip-missing", None);
+    let output = check(
+        &dir,
+        "  - name: button\n    components:\n      UiRect: {}\n      UiTooltip:\n        key: hud.nope\n",
+    );
+    assert!(!output.status.success(), "stderr was: {}", stderr(&output));
+    let err = stderr(&output);
+    assert!(err.contains("L1715"), "stderr was: {err}");
+    assert!(
+        err.contains("/entities/0/components/UiTooltip/key"),
+        "stderr was: {err}"
+    );
+}
+
+/// A tooltip before the view that gives it its face: `body` is the ASCII-only Silkscreen.
+fn tooltip_scene(tooltip: &str) -> String {
+    format!(
+        "  - name: button\n    components:\n      UiRect: {{}}\n      UiTooltip:\n        {tooltip}\n  \
+         - name: cursor\n    components:\n      UiTooltipView:\n        font: body\n"
+    )
+}
+
+#[test]
+fn a_tooltip_glyph_the_view_face_lacks_warns_l1256() {
+    let dir = keyed_root("tooltip-glyph", None);
+    let literal = check(&dir, &tooltip_scene("text: \"\u{2603}\""));
+    assert!(literal.status.success(), "stderr was: {}", stderr(&literal));
+    let err = stderr(&literal);
+    assert!(err.contains("L1256"), "stderr was: {err}");
+    assert!(
+        err.contains("/entities/0/components/UiTooltip/text"),
+        "stderr was: {err}"
+    );
+
+    let keyed = check(&dir, &tooltip_scene("key: hud.start"));
+    assert!(keyed.status.success(), "stderr was: {}", stderr(&keyed));
+    let err = stderr(&keyed);
+    assert!(err.contains("L1256"), "stderr was: {err}");
+    assert!(err.contains("in locale `fr`"), "stderr was: {err}");
+    assert!(
+        err.contains("/entities/0/components/UiTooltip/key"),
+        "stderr was: {err}"
+    );
+}
+
+#[test]
+fn an_unknown_tooltip_view_font_is_one_l1254_at_the_view() {
+    let dir = keyed_root("tooltip-unknown", None);
+    let output = check(
+        &dir,
+        "  - name: button\n    components:\n      UiRect: {}\n      UiTooltip:\n        text: HI\n  \
+         - name: cursor\n    components:\n      UiTooltipView:\n        font: bdoy\n",
+    );
+    assert!(!output.status.success());
+    let err = stderr(&output);
+    assert_eq!(err.matches("L1254").count(), 1, "stderr was: {err}");
+    assert!(
+        err.contains("/entities/1/components/UiTooltipView/font"),
+        "stderr was: {err}"
+    );
+    assert!(!err.contains("UiTooltip/font"), "stderr was: {err}");
+}

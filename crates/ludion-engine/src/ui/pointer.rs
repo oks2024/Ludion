@@ -6,6 +6,7 @@
 
 use std::collections::BTreeSet;
 
+use ludion_components::UiTooltipInterrupt;
 use ludion_components::ui::{
     UiDraggable, UiDropTarget, UiFocus, UiFocusGroup, UiFocusState, UiFocusable, UiGroup,
     UiPointer, UiPointerState, UiWorldAnchor,
@@ -22,6 +23,7 @@ use super::pixel_scale;
 use super::scroll::{WheelTarget, route_wheel, wheel_targets, write_scroll};
 use super::scroll_bar::{BarPart, canvas_point, fraction_at, thumb_offset};
 use super::slider::{SliderRun, drawn_slider};
+use super::tooltip::{note_input, note_pointer};
 use super::value::{
     UiValueChange, clamp_values, editable, step_target, value_control, wheel_steps,
 };
@@ -550,6 +552,19 @@ pub fn ui_pointer_step(
             }
         }
     }
+    let used = pointer.pressed || pointer.held || pointer.released;
+    note_pointer(world, cursor, pointer.position, pointer.viewport);
+    note_input(world, cursor, |tooltip| {
+        tooltip.interrupt = if used {
+            Some(UiTooltipInterrupt::Press)
+        } else {
+            wheel_consumed.then_some(UiTooltipInterrupt::Scroll)
+        };
+        // A hover the pad's scroll moved is not the mouse's.
+        if (hovered != prev.hovered && !pad_scrolled) || used || wheel_consumed {
+            tooltip.by_focus = false;
+        }
+    });
     UiPointerResult {
         consumed,
         wheel_consumed,
@@ -826,7 +841,7 @@ fn thumb_scroll(geometry: &BarGeometry, along: f32, grab: f32) -> Option<f32> {
 }
 
 /// `element`, then each group up its `group` chain, stopping at a cycle or [`MAX_GROUP_DEPTH`].
-fn group_chain(world: &World, element: EntityId) -> impl Iterator<Item = EntityId> + '_ {
+pub(super) fn group_chain(world: &World, element: EntityId) -> impl Iterator<Item = EntityId> + '_ {
     let mut seen = BTreeSet::new();
     std::iter::successors(Some(element), move |&at| {
         if at == element {

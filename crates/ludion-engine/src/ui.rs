@@ -48,6 +48,8 @@ pub(crate) mod scroll_bar;
 pub(crate) mod shape;
 pub(crate) mod slider;
 pub(crate) mod subtitle;
+pub(crate) mod tooltip;
+pub(crate) mod tooltip_draw;
 pub(crate) mod value;
 
 use std::borrow::Cow;
@@ -61,6 +63,7 @@ pub use pointer::{UiDrag, UiDrop, UiPointerResult, ui_pointer_step};
 pub use radial::{RadialItemLayout, RadialLayout, radial_hit, radial_layout};
 pub use scroll::ui_scroll_by;
 pub use shape::ui_shape_hit;
+pub use tooltip::{UiTooltipResult, ui_tooltip_drawn, ui_tooltip_step};
 pub use value::UiValueChange;
 
 use crate::components::{Anchor, TextOutline, TextShadow, UiList, UiRect, UiText};
