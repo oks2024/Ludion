@@ -72,15 +72,27 @@ pub fn thrust_motor_fault(motor: &ThrustMotor) -> Option<(&'static str, String)>
 /// static or rigid obstacle has surface speed `0`; a kinematic one its velocity at the contact from
 /// the last step, except that another thrust motor, a `CharacterMotor` or any collider below one
 /// stops the body without shoving it (only its retreat counts). A rigid prop free to move does not
-/// block: it is reported and pushed by the physics step; a pinned one blocks like a wall. A body in
-/// a plane resolves contacts in the plane, and an obstacle above or below it does not block. A
-/// shape with several parts (`compound`) gives each part its own contact.
+/// block: it is reported and pushed by the physics step; a pinned one blocks like a wall. A body
+/// hard-locked to a plane resolves contacts in the plane, and an obstacle above or below it does
+/// not block. A shape with several parts (`compound`) gives each part its own contact.
+///
+/// **A sprung plane.** With a [`ThrustSpring`](super::ThrustSpring) the body may leave the plane's
+/// `at` along its normal and is brought back, while its orientation stays in the plane. `up` thrust
+/// lifts it off; the normal part of a desired velocity is ignored, but a written `Velocity`'s is
+/// kept and damped. `drag`, `grip` and `max_speed` act in the plane only. Contacts are resolved in
+/// full 3D: a floor blocks and can push the body up. The spring's `max_offset` is a wall at rest
+/// that the sweep meets like any other, with no contact reported: outward speed is lost, whatever
+/// the collision mode, so a ramp taller than it blocks the body. A body already beyond it (`at`
+/// ran away or jumped) is first swept back, with no speed gained; only an obstacle may hold or push
+/// it beyond. The damping is against the world, so a moving `at` is trailed by about
+/// `2 * speed / response`. With `collision: stop` a floor the spring presses on holds the body in
+/// place.
 ///
 /// **One speed rule.** After every response the speed is at most the larger of `incoming` (the
-/// tick's speed after thrust and drag, before any contact), the motor's `max_speed` and `fastest`
-/// (the largest whole surface velocity of an obstacle answered this tick that moves into the
-/// body; a self-driven obstacle counts `0`). The part that answers the contacts is kept first and
-/// the free part takes what is left, so a body is never left moving into a plane. A bounce adds
+/// tick's speed after thrust, drag and the spring, before any contact), the motor's `max_speed` and
+/// `fastest` (the largest whole surface velocity of an obstacle answered this tick that moves into
+/// the body; a self-driven obstacle counts `0`). The part that answers the contacts is kept first
+/// and the free part takes what is left, so a body is never left moving into a plane. A bounce adds
 /// no speed past it, and a motor with `max_speed` near `0` can be overrun by a closing wedge:
 /// the body is held at the wall's speed and reads `stuck`. Two planes that nearly oppose (normals
 /// within about 8° of opposite) squeeze: across the gap, along the line between the two walls,
@@ -214,13 +226,17 @@ pub fn move_thrust<P: PhysicsPose>(
         .map_err(|reason| ThrustError::NoCollider { entity, reason })?;
     let dt = physics.gameplay_dt(world);
     if dt == 0.0 {
-        return Ok(ThrustReport {
+        let report = ThrustReport {
             velocity: velocity.linear,
             angular_velocity: velocity.angular,
             speed: length(velocity.linear),
             moved: [0.0; 3],
             ..ThrustReport::default()
-        });
+        };
+        if let Some(physics) = world.resource_mut::<PhysicsWorld>() {
+            physics.record_thrust_report(entity, &report);
+        }
+        return Ok(report);
     }
 
     let stored = world
@@ -245,6 +261,7 @@ pub fn move_thrust<P: PhysicsPose>(
         velocity.angular,
         &intent,
         dt,
+        owed,
     );
     let mover = mover.gather_around(position, length(step.displacement));
     let mut placed = displace(&mover, &motor, position, owed, rotation, &step, dt);
@@ -282,11 +299,7 @@ pub fn move_thrust<P: PhysicsPose>(
     } else {
         let _ = world.insert(entity, state);
     }
-    let serial = tick_serial(world);
-    if let Some(physics) = world.resource_mut::<PhysicsWorld>() {
-        physics.carried.insert(entity, serial);
-    }
-    Ok(ThrustReport {
+    let report = ThrustReport {
         velocity: placed.velocity,
         angular_velocity: placed.angular,
         speed: length(placed.velocity),
@@ -294,7 +307,13 @@ pub fn move_thrust<P: PhysicsPose>(
         contacts: placed.contacts,
         stuck: placed.stuck,
         turn_blocked: placed.turn_blocked,
-    })
+    };
+    let serial = tick_serial(world);
+    if let Some(physics) = world.resource_mut::<PhysicsWorld>() {
+        physics.carried.insert(entity, serial);
+        physics.record_thrust_report(entity, &report);
+    }
+    Ok(report)
 }
 
 /// Where a tick leaves the body.
@@ -337,11 +356,14 @@ struct Tick<'a, 'w> {
     collision: ThrustCollision,
     /// A bounce closing slower than this slides instead: a body pressed on a wall would chatter.
     chatter: f32,
+    /// The speed a spring gave this tick: a bounce closing under twice its part along the normal
+    /// slides too.
+    pull: [f32; 3],
     /// How far from the origin, on its worst axis, the body or a kinematic obstacle touched this
     /// tick is: the positions whose rounding the wall speeds carry. It only grows.
     distance: f32,
     dt: f32,
-    /// The speed the tick began with, after thrust and drag and before any contact.
+    /// The speed the tick began with, after thrust, drag and the spring, before any contact.
     entry: f32,
     max_speed: f32,
     /// The largest surface velocity at a contact answered this tick whose obstacle moves into the
@@ -406,7 +428,9 @@ impl Tick<'_, '_> {
             // would otherwise add speed at every one of the six hits. So does a body wedged
             // between near-opposite planes, which has no room to bounce in.
             ThrustCollision::Bounce { restitution }
-                if u - along >= self.chatter && (u <= 0.0 || !repeat) && !self.opposed(normal) =>
+                if u - along >= self.chatter.max(2.0 * dot(self.pull, normal).abs())
+                    && (u <= 0.0 || !repeat)
+                    && !self.opposed(normal) =>
             {
                 self.bounce(normal, u, restitution);
             }
@@ -436,6 +460,14 @@ impl Tick<'_, '_> {
         {
             self.held.push(normal);
         }
+    }
+
+    /// Holds `normal` whatever the velocity does, and last, so [`Tick::motion`] ends with no part
+    /// into it: projecting off a slanted held plane leaves a rounding residue outward, which would
+    /// meet the limit again at distance 0 until the hits run out.
+    fn hold_last(&mut self, normal: [f32; 3]) {
+        self.held.retain(|known| dot(*known, normal) <= SAME_PLANE);
+        self.held.push(normal);
     }
 
     /// The velocity without its part into each normal held, which is the move the rest of the
@@ -661,9 +693,40 @@ impl Tick<'_, '_> {
     }
 }
 
+/// The far side of a sprung plane: the body may be `max_offset` from `at` along `normal` either
+/// way. The sweep meets it as a wall at rest, by position, so it needs no memory.
+#[derive(Clone, Copy)]
+struct Limit {
+    normal: [f32; 3],
+    at: f32,
+    max_offset: f32,
+}
+
+impl Limit {
+    /// The distance along unit `direction` from `start + moved` to the limit `motion` heads for,
+    /// with that limit's inward normal.
+    fn ahead(
+        &self,
+        start: [f32; 3],
+        moved: [f32; 3],
+        motion: [f32; 3],
+        direction: [f32; 3],
+    ) -> Option<(f32, [f32; 3])> {
+        let toward = dot(motion, self.normal);
+        if toward == 0.0 {
+            return None;
+        }
+        let side = if toward > 0.0 { 1.0 } else { -1.0 };
+        let offset = (dot(start, self.normal) - self.at) + dot(moved, self.normal);
+        let room = (self.max_offset - side * offset).max(0.0);
+        let distance = room / dot(direction, self.normal).abs();
+        Some((distance, scale(self.normal, -side)))
+    }
+}
+
 /// Moves the body through one tick of `step` against the world, and returns where it ends: the one
 /// place a displacement is applied. It first clears the new pose of overlaps, then holds the body
-/// to its plane, then sweeps the velocity, answering each hit.
+/// to its plane or within its spring's limit, then sweeps the velocity, answering each hit.
 fn displace(
     mover: &Mover<'_>,
     motor: &ThrustMotor,
@@ -712,6 +775,7 @@ fn displace(
         mover,
         collision: motor.collision,
         chatter: 2.0 * strongest * dt,
+        pull: step.pull,
         distance: farthest(start),
         dt,
         entry: length(step.velocity),
@@ -754,6 +818,14 @@ fn displace(
         }
     }
 
+    let limit = motor.plane.and_then(|plane| {
+        plane.spring.map(|spring| Limit {
+            normal: plane.axes.normal(),
+            at: plane.at,
+            max_offset: spring.max_offset,
+        })
+    });
+    let height = limit.map(|limit| dot(moved, limit.normal).to_bits());
     for _ in 0..MAX_HITS {
         let motion = tick.motion();
         let speed = length(motion);
@@ -802,11 +874,27 @@ fn displace(
                 }
             }
         }
-        let reached = blocker.map_or(travel, |(_, _, _, share)| share.clamp(0.0, travel));
+        let mut reached = blocker.map_or(travel, |(_, _, _, share)| share.clamp(0.0, travel));
+        let wall = limit
+            .and_then(|limit| limit.ahead(start, moved, motion, direction))
+            .filter(|&(distance, _)| distance < reached);
+        if let Some((distance, _)) = wall {
+            reached = distance;
+        }
         for (touch, normal) in passed {
             if touch.gap <= reached + skin {
                 tick.note(&touch, normal);
             }
+        }
+        if let Some((_, inward)) = wall {
+            moved = add(moved, scale(direction, reached));
+            tick.time_left = (tick.time_left - reached / speed).max(0.0);
+            if matches!(tick.collision, ThrustCollision::Bounce { .. }) && reached > skin {
+                tick.planes.clear();
+            }
+            tick.slide(inward, 0.0);
+            tick.hold_last(inward);
+            continue;
         }
         let Some((touch, resolved, _, share)) = blocker else {
             moved = add(moved, scale(motion, tick.time_left));
@@ -834,7 +922,14 @@ fn displace(
     }
     let mut position = add(start, moved);
     let mut planar = [false; 3];
-    if let (Some(plane), true) = (&motor.plane, on_plane) {
+    // A sprung body is put on `at` only once at rest there and when nothing but the snap moved it
+    // along the normal: pinned after meeting a ramp, the climb would be undone.
+    let resting = limit.is_none_or(|limit| {
+        step.settled
+            && found.position.map(f32::to_bits) == from.map(f32::to_bits)
+            && height == Some(dot(moved, limit.normal).to_bits())
+    });
+    if let (Some(plane), true) = (&motor.plane, on_plane && resting) {
         for ((coordinate, axis), held) in position
             .iter_mut()
             .zip(plane.axes.normal())

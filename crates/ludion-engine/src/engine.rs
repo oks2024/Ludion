@@ -2283,6 +2283,7 @@ impl Engine {
                     | crate::path_follow::SYSTEM_NAME
                     | crate::sequences::SYSTEM_NAME
                     | crate::pose_blend::SYSTEM_NAME
+                    | crate::motor_lean::SYSTEM_NAME
                     | crate::camera_rig::SYSTEM_NAME => (physics, game),
                     _ => (physics, true),
                 });
@@ -2292,6 +2293,7 @@ impl Engine {
             game_systems,
         );
         scene_physics::report_thrust_motors(self.driver.world_mut(), physics_installed);
+        crate::motor_lean::report_undriven_leans(self.driver.world_mut());
         crate::patterns::report_unrun_patterns(self.driver.world_mut(), game_systems);
         crate::melee::report_unrun_melee(self.driver.world_mut(), game_systems);
         crate::formation::report_unrun_formation(self.driver.world_mut(), game_systems);
@@ -7946,6 +7948,8 @@ impl Engine {
                     crate::sequences::describe_entry()
                 } else if name == crate::pose_blend::SYSTEM_NAME {
                     crate::pose_blend::describe_entry()
+                } else if name == crate::motor_lean::SYSTEM_NAME {
+                    crate::motor_lean::describe_entry()
                 } else if name == crate::camera_rig::SYSTEM_NAME {
                     crate::camera_rig::describe_entry()
                 } else {

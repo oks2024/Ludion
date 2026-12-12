@@ -46,7 +46,7 @@ fn fixtures(name: &str) -> Vec<Value> {
             json!({}),
             json!({
                 "collision": { "bounce": { "restitution": 0.5 } },
-                "plane": { "axes": "xz", "at": 1.0 },
+                "plane": { "axes": "xz", "at": 1.0, "spring": { "response": 2.0, "max_offset": 0.5 } },
             }),
         ],
         "SkinBone" => vec![json!({ "skin": entity_ref(), "bone": "b" })],

@@ -212,6 +212,7 @@ pub(crate) struct RunArgs {
     /// Instead of hosting, trace this game's scene: drive N ticks with the game's own systems
     /// running (so a `CharacterMotor` moves) and print a per-tick JSON Lines trace to stdout, then
     /// exit. Channel `motor` is one line per motor entity per tick with its feet and `MoveReport`;
+    /// `thrust` is one line per `ThrustMotor` entity per tick with its pose and `ThrustReport`;
     /// `sensors` is one line per sensor enter/exit. Two runs print identical bytes; compare two
     /// runs, never a committed trace. `ludion docs verify-loop` has the record shapes.
     #[arg(long, value_name = "FRAMES", conflicts_with_all = ["window", "profile"])]
@@ -219,7 +220,7 @@ pub(crate) struct RunArgs {
     /// With `--trace`, a JSON input script (the `ludion sim-hash --script` format) to drive the run.
     #[arg(long, value_name = "FILE", requires = "trace")]
     script: Option<PathBuf>,
-    /// With `--trace`, the comma-separated channels to print: `motor`, `sensors`, `ai`, `ai_states`, `perception`, `nav`, `nav_states`.
+    /// With `--trace`, the comma-separated channels to print: `motor`, `thrust`, `sensors`, `ai`, `ai_states`, `perception`, `nav`, `nav_states`.
     /// Default: every channel.
     #[arg(long, value_delimiter = ',', requires = "trace")]
     channels: Vec<ludion_engine::TraceChannel>,

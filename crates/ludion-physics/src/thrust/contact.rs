@@ -143,7 +143,11 @@ impl<'a> Mover<'a> {
             filter,
             gather: None,
             skin: motor.skin_width,
-            plane: motor.plane.as_ref().map(|plane| plane.axes.normal()),
+            // A sprung body leaves its plane, so its contacts are resolved in full 3D.
+            plane: motor
+                .plane
+                .filter(|plane| plane.spring.is_none())
+                .map(|plane| plane.axes.normal()),
             bound: sqrt(reach.x * reach.x + reach.y * reach.y + reach.z * reach.z),
             fastest: 0.0,
             obstacle_time: 1.0,

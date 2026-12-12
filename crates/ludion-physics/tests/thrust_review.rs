@@ -12,8 +12,8 @@ use ludion_core::time::{FrameIndex, GameClock, TickRate};
 use ludion_ecs::{Schedule, SystemCtx, SystemPanic, World};
 use ludion_physics::{
     NoParent, ParentPose, PhysicsPose, PhysicsSettings, PhysicsSpace, PhysicsWorld,
-    ThrustCollision, ThrustContact, ThrustIntent, ThrustLinear, ThrustMotor, ThrustPlane,
-    ThrustReport, ThrustTurn, install, move_thrust,
+    ThrustCollision, ThrustContact, ThrustIntent, ThrustLinear, ThrustMotor, ThrustMotorState,
+    ThrustPlane, ThrustReport, ThrustSpring, ThrustTurn, install, move_thrust,
 };
 use ludion_spatial::{Body, Collider, Plane, Shape, Velocity};
 
@@ -194,6 +194,7 @@ fn on_plane(motor: ThrustMotor) -> ThrustMotor {
         plane: Some(ThrustPlane {
             axes: Plane::Xz,
             at: 0.0,
+            spring: None,
         }),
         ..motor
     }
@@ -875,12 +876,45 @@ const MODES: [(&str, ThrustCollision); 4] = [
     ("bounce 1", ThrustCollision::Bounce { restitution: 1.0 }),
 ];
 
+/// What holds the body in an energy room.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Space {
+    Free,
+    Locked,
+    Sprung,
+}
+
 const ENERGY_TICKS: usize = 60;
 const ENERGY_SEEDS: u64 = 30;
 
+/// The speed a sprung tick of `g` seconds begins with, for a motor with no drag or thrust: the
+/// in-plane speed, and the normal speed the documented formula gives from the body as it is.
+fn sprung_entry(scene: &Scene, body: EntityId, spring: ThrustSpring, at: f32, g: f32) -> f32 {
+    let v = scene
+        .world
+        .get::<Velocity>(body)
+        .unwrap()
+        .map_or([0.0; 3], |v| v.linear);
+    let owed = scene
+        .world
+        .get::<ThrustMotorState>(body)
+        .unwrap()
+        .map_or(0.0, |s| s.remainder[1]);
+    let x = ((scene.at(body)[1] - at) + owed).clamp(-spring.max_offset, spring.max_offset);
+    let h = spring.response * g;
+    let next = (v[1] / (1.0 + h) - spring.response * h * x / (1.0 + h)) / (1.0 + h);
+    len([v[0], next, v[2]])
+}
+
 /// Runs one room and returns the largest amount by which a tick came over its bound (negative:
 /// the least margin under it).
-fn energy_room(seed: u64, collision: ThrustCollision, flat: bool, timing: Option<&Timing>) -> f32 {
+fn energy_room(
+    seed: u64,
+    collision: ThrustCollision,
+    space: Space,
+    timing: Option<&Timing>,
+) -> f32 {
+    let flat = space == Space::Locked;
     let mut rng = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
     let mut scene = Scene::new();
     room(&mut scene, 6.0);
@@ -923,6 +957,17 @@ fn energy_room(seed: u64, collision: ThrustCollision, flat: bool, timing: Option
         },
         rnd(&mut rng) * 80.0 - 40.0,
     ];
+    let spring = (space == Space::Sprung).then(|| ThrustSpring {
+        response: 0.5 + rnd(&mut rng) * 19.5,
+        max_offset: 0.2 + rnd(&mut rng) * 2.8,
+    });
+    if let Some(spring) = spring {
+        motor.plane = Some(ThrustPlane {
+            axes: Plane::Xz,
+            at: 0.0,
+            spring: Some(spring),
+        });
+    }
     let shape = wall([0.6, 0.2, 0.9]);
     let body = scene.thrust_body([0.0; 3], shape, motor, v);
     scene.step();
@@ -935,12 +980,40 @@ fn energy_room(seed: u64, collision: ThrustCollision, flat: bool, timing: Option
         ..ThrustIntent::default()
     };
     let (mut previous, mut worst, mut time) = (len(v), f32::NEG_INFINITY, 0.0);
+    let mut at = 0.0;
     for n in 0..ENERGY_TICKS {
         let (physics, clock) = timing.map_or((1.0, 1.0), |t| ((t.physics)(n), (t.clock)(n)));
         let g = scene.begin_scaled(clock);
+        // In a moving room a sprung body's `at` swings a metre either side.
+        if let (Some(spring), true) = (spring, timing.is_some()) {
+            at = sin(2.0 * time);
+            let mut motor = scene
+                .world
+                .get::<ThrustMotor>(body)
+                .unwrap()
+                .unwrap()
+                .clone();
+            motor.plane = Some(ThrustPlane {
+                axes: Plane::Xz,
+                at,
+                spring: Some(spring),
+            });
+            scene.world.insert(body, motor).unwrap();
+        }
+        let entry = spring.map_or(previous, |spring| sprung_entry(&scene, body, spring, at, g));
         let report = scene.drive(body, intent);
         let fastest = scripted_speed(&scripts, &report.contacts);
-        let bound = speed_bound(previous, 0.0, fastest) + 1e-2 + 1e-5 * previous;
+        let bound = speed_bound(entry, 0.0, fastest) + 1e-2 + 1e-5 * previous;
+        // With `at` still, contacts never add to what the spring stored at the start.
+        if let (Some(spring), true) = (spring, timing.is_none()) {
+            let stored = spring.response * spring.max_offset;
+            assert!(
+                report.speed * report.speed <= len(v) * len(v) + stored * stored + 1e-2,
+                "seed {seed} tick {n}: {} m/s from {} with {stored} stored",
+                report.speed,
+                len(v)
+            );
+        }
         assert!(
             report.velocity.iter().all(|c| c.is_finite()),
             "seed {seed} tick {n}: velocity {:?}",
@@ -966,12 +1039,12 @@ fn energy_room(seed: u64, collision: ThrustCollision, flat: bool, timing: Option
 fn energy_arm(timing: Option<&Timing>) -> f32 {
     let mut worst = f32::NEG_INFINITY;
     for (name, collision) in MODES {
-        for flat in [false, true] {
+        for space in [Space::Free, Space::Locked, Space::Sprung] {
             for seed in 1..=ENERGY_SEEDS {
-                let over = energy_room(seed, collision, flat, timing);
+                let over = energy_room(seed, collision, space, timing);
                 assert!(
                     over <= 0.0,
-                    "{name}, plane {flat}, seed {seed}, {}: a tick passed its bound by {over} m/s",
+                    "{name}, {space:?}, seed {seed}, {}: a tick passed its bound by {over} m/s",
                     timing.map_or("static only", |t| t.name)
                 );
                 worst = worst.max(over);

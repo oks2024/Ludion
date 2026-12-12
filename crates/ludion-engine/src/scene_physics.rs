@@ -166,6 +166,7 @@ pub(crate) fn prime(
 pub(crate) fn install(schedule: &mut Schedule, physics: Option<&ScenePhysics>) {
     if let Some(physics) = physics {
         crate::pose_blend::install(schedule);
+        crate::motor_lean::install(schedule);
         ludion_physics::install::<Transform, TransformHierarchy>(schedule, settings(physics));
     }
 }
@@ -174,7 +175,8 @@ pub(crate) fn install(schedule: &mut Schedule, physics: Option<&ScenePhysics>) {
 /// this tick's platform pose; then `sequence_update` when `sequences` is set, above every game
 /// system so a dialogue key starts the same tick; then the registered Sim `systems`, in registration order; then the
 /// physics triple when `physics` is `Some` — after every game system (`Plan/physics.md` W2), preceded by
-/// [`pose_blend`](crate::pose_blend) so a weight a game writes this tick drives this tick's motor — then
+/// [`pose_blend`](crate::pose_blend) so a weight a game writes this tick drives this tick's motor and
+/// `motor_lean` so a child pivot follows this tick's `move_thrust` before the solver reads it — then
 /// [`camera_rig`](crate::camera_rig) always, so the camera reads this tick's settled target pose;
 /// then the Presentation `systems`. Both engine systems are no-ops on an empty query, so every
 /// world rebuild yields the same schedule shape. The engine and the bare host share this one
@@ -863,6 +865,7 @@ mod tests {
             [
                 crate::path_follow::SYSTEM_NAME,
                 crate::pose_blend::SYSTEM_NAME,
+                crate::motor_lean::SYSTEM_NAME,
                 WRITE,
                 STEP,
                 MIRROR,

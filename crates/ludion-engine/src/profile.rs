@@ -3819,6 +3819,7 @@ entities:
             [
                 "path_follow",
                 "pose_blend",
+                "motor_lean",
                 ludion_physics::WRITE,
                 ludion_physics::STEP,
                 ludion_physics::MIRROR,

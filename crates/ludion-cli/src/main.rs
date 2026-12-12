@@ -329,9 +329,10 @@ enum Command {
     ///
     /// Channel `motor` writes one line per `CharacterMotor` entity per tick: the tick, the entity,
     /// its feet and the tick's `MoveReport` (`grounded`, `landed`, `ground`, `walls`, …). Channel
-    /// `sensors` writes one line per sensor enter/exit of the tick. `tick` is the frame the tick ran
-    /// as. This command runs no game systems, so a motor reports only when a game moves it: use the
-    /// game binary's `--trace` for that. Two runs of the same scene and script print identical bytes
+    /// `thrust` writes one line per `ThrustMotor` entity per tick: its pose, plane offset, leans and
+    /// `ThrustReport`. Channel `sensors` writes one line per sensor enter/exit of the tick. `tick` is
+    /// the frame the tick ran as. This command runs no game systems, so a motor reports only when a
+    /// game moves it: use the game binary's `--trace` for that. Two runs of the same scene and script print identical bytes
     /// within one build; compare two runs, never a committed trace.
     Trace {
         /// Path to the scene file (strict-subset YAML).
@@ -343,8 +344,8 @@ enum Command {
         /// How many fixed ticks to trace.
         #[arg(long)]
         frames: u64,
-        /// Comma-separated channels to print: `motor`, `sensors`, `ai`, `ai_states`, `perception`, `nav`,
-        /// `nav_states` (the ai, perception and nav channels need a game's systems: a game's `--trace`).
+        /// Comma-separated channels to print: `motor`, `thrust`, `sensors`, `ai`, `ai_states`, `perception`,
+        /// `nav`, `nav_states` (the ai, perception and nav channels need a game's systems: a game's `--trace`).
         /// Default: `motor,sensors`.
         #[arg(long, value_delimiter = ',', default_values = ["motor", "sensors"])]
         channels: Vec<ludion_engine::TraceChannel>,

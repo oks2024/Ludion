@@ -509,6 +509,7 @@ fn plane_motor() -> ThrustMotor {
         plane: Some(ThrustPlane {
             axes: Plane::Xz,
             at: 0.0,
+            spring: None,
         }),
         ..coasting()
     }

@@ -131,11 +131,18 @@ impl Default for ThrustMotor {
     }
 }
 
-/// A hard plane a [`ThrustMotor`] is locked to: the body stays at `at` on the plane's normal, only
-/// turns about it, and ignores pitch, roll and lift.
+/// The plane a [`ThrustMotor`] moves in: the body turns only about its normal and ignores pitch and
+/// roll. Without a `spring` it is locked to `at` on that normal and ignores lift too.
 ///
 /// ```yaml
 /// plane: { axes: xy, at: 0.0 }
+/// ```
+///
+/// With a `spring` the body may leave `at` along the normal, through lift thrust, a written velocity
+/// or a contact, and returns to it; see [`ThrustSpring`].
+///
+/// ```yaml
+/// plane: { axes: xz, at: 0.0, spring: { response: 4.0, max_offset: 1.0 } }
 /// ```
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq)]
 pub struct ThrustPlane {
@@ -144,6 +151,43 @@ pub struct ThrustPlane {
     /// The world coordinate along the plane's normal the body is held at (default `0`; finite).
     #[serde(default)]
     pub at: f32,
+    /// Lets the body leave `at` along the normal and brings it back; `None` is the hard lock.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spring: Option<ThrustSpring>,
+}
+
+/// A critically damped return to a [`ThrustPlane`]'s `at`, integrated by implicit Euler so it is
+/// stable at any `dt` and does not overshoot from rest.
+///
+/// With `x` the offset from `at` along the plane's normal, `v` the speed along it, `w = response`,
+/// `h = w * dt` and `a` the lift acceleration, a tick gives
+/// `v' = (v / (1 + h) + (a * dt - w * h * x) / (1 + h)) / (1 + h)` and moves the body by `v' * dt`.
+///
+/// - **Lag.** The damping is against the world, not against the speed of `at`: an `at` moving at
+///   `s` m/s is trailed by about `2 * s / response` metres.
+/// - **Lift.** Held, it settles `lift_acceleration / response²` metres off `at`, at most
+///   `max_offset`.
+///
+/// ```yaml
+/// spring: { response: 4.0, max_offset: 1.0 }
+/// ```
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq)]
+#[serde(default)]
+pub struct ThrustSpring {
+    /// How fast the body returns, in 1/s (default `4`; finite, `> 0`).
+    pub response: f32,
+    /// How far the body may be from `at`, in metres, either way (default `1`; finite, `> 0`). Only
+    /// an obstacle may hold or push it farther.
+    pub max_offset: f32,
+}
+
+impl Default for ThrustSpring {
+    fn default() -> Self {
+        ThrustSpring {
+            response: 4.0,
+            max_offset: 1.0,
+        }
+    }
 }
 
 /// What a game asks of a [`ThrustMotor`] for one tick. The default coasts and holds the heading.
@@ -159,7 +203,8 @@ pub struct ThrustIntent {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ThrustLinear {
     /// Thrust per local axis, each clamped to `-1..=1`: `forward` along `-Z`, `right` along `+X`,
-    /// `up` along `+Y`.
+    /// `up` along `+Y`. In a plane `up` is ignored, unless the [`ThrustPlane`] has a spring:
+    /// then it is lift along the plane's normal.
     Axes {
         /// Forward (positive) or reverse (negative) thrust.
         forward: f32,
@@ -169,7 +214,8 @@ pub enum ThrustLinear {
         up: f32,
     },
     /// A world-space velocity to reach and hold. Each local axis moves toward it by as much as its
-    /// thrust allows; an axis with no thrust (`strafe_acceleration` of `0`) cannot reach it.
+    /// thrust allows; an axis with no thrust (`strafe_acceleration` of `0`) cannot reach it. In a
+    /// plane its part along the normal is ignored, spring or not.
     Velocity([f32; 3]),
 }
 
@@ -264,6 +310,27 @@ pub(crate) fn check(motor: &ThrustMotor) -> Result<(), (&'static str, String)> {
             format!("`plane.at` is {}; it must be finite", plane.at),
         ));
     }
+    if let Some(spring) = motor.plane.and_then(|plane| plane.spring) {
+        for (pointer, name, value) in [
+            (
+                "/plane/spring/response",
+                "plane.spring.response",
+                spring.response,
+            ),
+            (
+                "/plane/spring/max_offset",
+                "plane.spring.max_offset",
+                spring.max_offset,
+            ),
+        ] {
+            if !(value.is_finite() && value > 0.0) {
+                return Err((
+                    pointer,
+                    format!("`{name}` is {value}; it must be finite and > 0"),
+                ));
+            }
+        }
+    }
     if !(motor.skin_width.is_finite() && motor.skin_width > 0.0) {
         return Err((
             "/skin_width",
@@ -287,8 +354,9 @@ pub(crate) fn check(motor: &ThrustMotor) -> Result<(), (&'static str, String)> {
 impl SemanticValidate for ThrustMotor {
     /// Rejects the first out-of-range field (`L1790`) at its pointer: speeds, accelerations, drag,
     /// grip and `turn_rate_deg` finite and non-negative, `turn_acceleration_deg` and `skin_width`
-    /// finite and positive, `plane.at` finite, a bounce's `restitution` within `0..=1`. A value that does not deserialize is left to the
-    /// schema.
+    /// finite and positive, `plane.at` finite, a `plane.spring`'s `response` and `max_offset` finite and
+    /// positive, a bounce's `restitution` within `0..=1`. A value that does not deserialize is left to
+    /// the schema.
     fn validate_semantics(value: &Value) -> Vec<Diagnostic> {
         let Ok(motor) = serde_json::from_value::<ThrustMotor>(value.clone()) else {
             return Vec::new();
@@ -306,8 +374,9 @@ pub(crate) fn motor_invalid(reason: &str, pointer: &str) -> Diagnostic {
         .with_path(pointer.to_string())
         .with_help(
             "keep every speed, acceleration, drag, grip and turn rate finite and >= 0, \
-             `turn_acceleration_deg` and `skin_width` finite and > 0, `plane.at` finite and a \
-             bounce's `restitution` within 0..=1",
+             `turn_acceleration_deg`, `skin_width`, `plane.spring.response` and \
+             `plane.spring.max_offset` finite and > 0, `plane.at` finite and a bounce's \
+             `restitution` within 0..=1",
         )
 }
 
@@ -355,6 +424,7 @@ mod tests {
             plane: Some(ThrustPlane {
                 axes: Plane::Xy,
                 at: f32::NAN,
+                spring: None,
             }),
             ..ThrustMotor::default()
         };

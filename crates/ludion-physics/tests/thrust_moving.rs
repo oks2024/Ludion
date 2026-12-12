@@ -521,6 +521,7 @@ fn tracking(plane: bool) -> ThrustMotor {
         plane: plane.then_some(ThrustPlane {
             axes: Plane::Xz,
             at: 0.0,
+            spring: None,
         }),
         ..ThrustMotor::default()
     }
@@ -593,6 +594,7 @@ fn pressed_scene(at: f32, plane: bool) -> (Scene, EntityId, f32) {
         plane: plane.then_some(ThrustPlane {
             axes: Plane::Xz,
             at: 0.0,
+            spring: None,
         }),
         ..ThrustMotor::default()
     };

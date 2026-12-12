@@ -42,6 +42,7 @@ use crate::surface_tag::{CellSurfaces, SurfaceId, SurfaceTable};
 use crate::systems::place_cells;
 use crate::systems::{CollisionLayers, DEFAULT_SLEEP_AFTER_TICKS, PhysicsSettings};
 use crate::terrain::{TerrainGrid, edge_walls};
+use crate::thrust::ThrustReport;
 
 /// Gravity applied to every rigid body when nothing else is asked for: one standard gravity down
 /// the world's `y` axis.
@@ -645,6 +646,9 @@ pub struct PhysicsWorld {
     /// Each motor's last `move_character` report and the frame it ran in. Never hashed or
     /// snapshotted: a restore empties it.
     pub(crate) move_reports: StableMap<EntityId, (FrameIndex, MoveReport)>,
+    /// Each thrust motor's last `move_thrust` report and the frame it ran in. Never hashed or
+    /// snapshotted: a restore empties it.
+    pub(crate) thrust_reports: StableMap<EntityId, (FrameIndex, ThrustReport)>,
     /// The motors that have moved since the write pass last ran, each with the tick it moved in:
     /// platform carry and push play once per tick. Not hashed or serialized: an entry lasts until
     /// the next write or the end of its tick, and a restore starts from neither.
@@ -732,6 +736,7 @@ impl PhysicsWorld {
             last_write_held: None,
             last_step_primed: false,
             move_reports: StableMap::new(),
+            thrust_reports: StableMap::new(),
             carried: BTreeMap::new(),
             wire_edges: Mutex::default(),
             #[cfg(feature = "profiler")]
@@ -1770,6 +1775,7 @@ impl PhysicsWorld {
             last_write_held: snapshot.last_write_held,
             last_step_primed: false,
             move_reports: StableMap::new(),
+            thrust_reports: StableMap::new(),
             carried: BTreeMap::new(),
             wire_edges: Mutex::default(),
             #[cfg(feature = "profiler")]
@@ -2088,6 +2094,7 @@ impl PhysicsWorld {
                 } else {
                     retired.push(entry.entity);
                     self.move_reports.remove(&entry.entity);
+                    self.thrust_reports.remove(&entry.entity);
                     self.rapier.remove_body(entry.body);
                 }
             }
@@ -2970,10 +2977,40 @@ impl PhysicsWorld {
     /// The last `move_character` call's report for `entity` and the frame it ran in, overwritten
     /// by every call. Never hashed or snapshotted: a restore empties it, and a retired entity's
     /// entry is dropped.
+    ///
+    /// Never read it in a game system: it is empty after a restore, so the simulation would diverge.
     pub fn last_move_report(&self, entity: EntityId) -> Option<(FrameIndex, &MoveReport)> {
         self.move_reports
             .get(&entity)
             .map(|(frame, report)| (*frame, report))
+    }
+
+    /// Keeps `report` as `entity`'s, stamped with the frame of the tick the call ran in.
+    pub(crate) fn record_thrust_report(&mut self, entity: EntityId, report: &ThrustReport) {
+        let frame = FrameIndex(self.last_write_frame.map_or(0, |at| at + 1));
+        self.thrust_reports.insert(entity, (frame, report.clone()));
+    }
+
+    /// The report of `entity`'s `move_thrust` call in the last completed tick, `None` when it made
+    /// no successful one. For reads between ticks: during a tick's game systems the last completed
+    /// tick is the previous one, and a report stored this tick reads as `None`. Never hashed or
+    /// snapshotted: a restore empties it, and a retired entity's entry is dropped.
+    ///
+    /// Never read it in a game system: it is empty after a restore, so the simulation would diverge.
+    ///
+    /// ```
+    /// use ludion_core::ids::EntityId;
+    /// use ludion_core::time::TickRate;
+    /// use ludion_physics::PhysicsWorld;
+    ///
+    /// let physics = PhysicsWorld::new(TickRate::DEFAULT);
+    /// assert!(physics.thrust_report(EntityId::new(1, 0)).is_none());
+    /// ```
+    pub fn thrust_report(&self, entity: EntityId) -> Option<&ThrustReport> {
+        self.thrust_reports
+            .get(&entity)
+            .filter(|(frame, _)| Some(frame.0) == self.last_write_frame)
+            .map(|(_, report)| report)
     }
 
     /// Fills the lane of `entity`'s stored report: the engine's `move_character` knows it only after
@@ -4261,6 +4298,24 @@ mod tests {
         tunables.friction = 0.5;
         assert!(!world.retune_in_place(entity, &edited, None));
         assert_eq!(world.friction(entity), Some(0.05));
+    }
+
+    #[test]
+    fn a_retired_thrust_motor_leaves_the_report_map() {
+        let mut world = PhysicsWorld::new(TickRate::DEFAULT);
+        let entity = EntityId::new(1, 0);
+        world.create(
+            entity,
+            &rigid_ball(None),
+            [0.0; 3],
+            [0.0, 0.0, 0.0, 1.0],
+            None,
+            Ok(None),
+        );
+        world.record_thrust_report(entity, &ThrustReport::default());
+        assert!(world.thrust_reports.contains_key(&entity));
+        world.retire(&[]);
+        assert!(!world.thrust_reports.contains_key(&entity));
     }
 
     #[test]

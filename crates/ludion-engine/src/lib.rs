@@ -93,6 +93,7 @@ mod mesh_asset;
 mod mesh_check;
 pub mod model_sheet;
 mod motor;
+mod motor_lean;
 mod nav;
 mod nav_blockers;
 mod nav_group;
@@ -423,9 +424,10 @@ pub use scene_check::{
     scene_audio_diagnostics, scene_camera_offset_diagnostics, scene_camera_rig_diagnostics,
     scene_engine_diagnostics, scene_font_diagnostics, scene_ground_marker_clip_diagnostics,
     scene_hierarchy_body_diagnostics, scene_layer_diagnostics, scene_light_exposure_diagnostics,
-    scene_local_light_diagnostics, scene_motor_diagnostics, scene_physics_diagnostics,
-    scene_prefab_clip_diagnostics, scene_sensor_diagnostics, scene_sun_diagnostics,
-    scene_surface_diagnostics, scene_terrain_diagnostics, scene_thrust_motor_diagnostics,
+    scene_local_light_diagnostics, scene_motor_diagnostics, scene_motor_lean_diagnostics,
+    scene_physics_diagnostics, scene_prefab_clip_diagnostics, scene_sensor_diagnostics,
+    scene_sun_diagnostics, scene_surface_diagnostics, scene_terrain_diagnostics,
+    scene_thrust_motor_diagnostics,
 };
 pub use scene_nav::scene_nav_config;
 pub use screen_effect::scene_screen_effect_diagnostics;
@@ -451,13 +453,17 @@ pub use sweep::{
 };
 pub use target_assist::target_assist_step;
 pub use terrain::{terrain_cache_dir, water_depth_at};
-pub use thrust::move_thrust;
+pub use thrust::{
+    THRUST_CONTACT, THRUST_FORWARD, THRUST_FREE, THRUST_LIMIT, THRUST_NORMAL, THRUST_PLANE,
+    THRUST_STUCK, THRUST_VELOCITY, move_thrust,
+};
 pub use tick_observer::TickObserver;
 pub use trace::{
-    AiStatesRecord, AiTransitionRecord, ForgetTraceRecord, GroundRecord, LaneRecord, MotorRecord,
-    NavPlanRecord, NavStateRecord, NoiseTraceRecord, PerceptionRecord, PlatformRecord,
-    RememberTraceRecord, ReportRecord, SensorRecord, SightTraceRecord, SurfaceRecord, TraceChannel,
-    TraceRecord, load_input_script, trace, trace_with, write_jsonl,
+    AiStatesRecord, AiTransitionRecord, ForgetTraceRecord, GroundRecord, LaneRecord, LeanRecord,
+    MotorRecord, NavPlanRecord, NavStateRecord, NoiseTraceRecord, PerceptionRecord, PlatformRecord,
+    RememberTraceRecord, ReportRecord, SensorRecord, SightTraceRecord, SurfaceRecord,
+    ThrustContactRecord, ThrustRecord, ThrustReportRecord, TraceChannel, TraceRecord,
+    load_input_script, trace, trace_with, write_jsonl,
 };
 pub use transition::{RESIDUE_MAX_RECORDS_PER_SCENE, RESIDUE_MAX_SCENES, SceneSwitch, SwitchTo};
 pub use views_sheet::views_sheet;

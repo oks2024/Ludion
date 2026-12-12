@@ -7284,6 +7284,72 @@
       }
     }
   },
+  "MotorLean": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "MotorLean",
+    "description": "Tunables of a pivot that leans with the [`ThrustMotor`](super::ThrustMotor) it hangs from: it\nrolls into turns and sideways pushes and pitches with forward acceleration. Put it on a **direct child** of the motor\nentity, and put the mesh on that child or below it; the motor's own collider stays level.\n\nEach tick the engine writes the pivot's `Transform.rotation` as `[pitch, 0, roll]`, overwriting\nany edit: put a fixed offset on a child of the pivot. The lean is part of the sim, so\n`world_transform` of a muzzle or a seat below the pivot is the drawn pose.\n\n**Same-tick reads.** No system order gives this tick's body with this tick's lean: the lean is\nwritten after every game system, so a socket read after `move_thrust` mixes this tick's body with\nlast tick's lean. Read the socket **before** `move_thrust`, in a system registered ahead of the\none that drives the motor: body and lean are then both last tick's, exactly the pose last drawn.\n\nThe roll follows the motor's turn rate about its up, the pitch the change of its\n[`Velocity`](ludion_spatial::Velocity) along its forward, each as a fraction of the motor's\nlimit. A tick that skips `move_thrust` leaves the velocity unchanged, so the pitch and the strafe\nlean ease to 0 and the roll holds its turn. A teleport keeps the lean.\n\n`strafe_deg` adds a roll into the motor's sideways push: a positive angle puts the right side down\nfor a push to the right (a negative roll), a negative one leans away, and a turn alone never shows\nin it. The lean follows acceleration, so that of a held strafe fades as the body nears its steady\nsideways speed, like the pitch: faster with more `grip` and `drag`, and smoothed by `response`. A\ngame that wants a held tilt writes the rotation of a pivot of its own, one without `MotorLean`. A\nmotor with a `strafe_acceleration` of 0 cannot push sideways and gives none. The turn roll and the\nstrafe roll add up, held within `-90..=90`.\n\nThe tilt stays as it was after `MotorLean` is removed, after the motor or its `ThrustMotor` is\nremoved, and after the pivot is reparented to something that is not a motor. To reset it, zero the\npivot's `Transform.rotation` and remove `MotorLeanState`; a pivot that still leans then starts\nlevel again.\n\n```yaml\ncomponents:\n  Parent:\n    index: 0\n    generation: 0\n  Transform: {}\n  MotorLean:\n    turn_deg: 30.0\n    strafe_deg: 12.0\n    accel_deg: 8.0\n    response: 6.0\n```",
+    "type": "object",
+    "properties": {
+      "turn_deg": {
+        "description": "The roll at the motor's full turn rate, in degrees; negative leans out of the turn\n(default `25`; finite, within `-90..=90`).",
+        "type": "number",
+        "format": "float",
+        "default": 25.0
+      },
+      "strafe_deg": {
+        "description": "The roll at the motor's full sideways push, in degrees, into the push; negative leans away\nfrom it (default `0`: none; finite, within `-90..=90`).",
+        "type": "number",
+        "format": "float"
+      },
+      "accel_deg": {
+        "description": "The pitch at the motor's full forward acceleration, in degrees, nose up; negative drops the\nnose instead (default `5`; finite, within `-90..=90`).",
+        "type": "number",
+        "format": "float",
+        "default": 5.0
+      },
+      "response": {
+        "description": "How fast the lean follows its target, in 1/s (default `6`; finite, `> 0`).",
+        "type": "number",
+        "format": "float",
+        "default": 6.0
+      }
+    }
+  },
+  "MotorLeanState": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "MotorLeanState",
+    "description": "The angles of a [`MotorLean`] pivot and the velocity they were last computed from.\nEngine-written; it rides the world hash and the snapshot.",
+    "type": "object",
+    "properties": {
+      "roll_deg": {
+        "description": "The roll, in degrees; positive is left side down.",
+        "type": "number",
+        "format": "float",
+        "default": 0.0
+      },
+      "pitch_deg": {
+        "description": "The pitch, in degrees; positive is nose up.",
+        "type": "number",
+        "format": "float",
+        "default": 0.0
+      },
+      "velocity": {
+        "description": "The motor's linear velocity on the last tick, world space.",
+        "type": "array",
+        "items": {
+          "type": "number",
+          "format": "float"
+        },
+        "minItems": 3,
+        "maxItems": 3,
+        "default": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      }
+    }
+  },
   "Name": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Name",
@@ -12832,7 +12898,7 @@
     },
     "$defs": {
       "ThrustPlane": {
-        "description": "A hard plane a [`ThrustMotor`] is locked to: the body stays at `at` on the plane's normal, only\nturns about it, and ignores pitch, roll and lift.\n\n```yaml\nplane: { axes: xy, at: 0.0 }\n```",
+        "description": "The plane a [`ThrustMotor`] moves in: the body turns only about its normal and ignores pitch and\nroll. Without a `spring` it is locked to `at` on that normal and ignores lift too.\n\n```yaml\nplane: { axes: xy, at: 0.0 }\n```\n\nWith a `spring` the body may leave `at` along the normal, through lift thrust, a written velocity\nor a contact, and returns to it; see [`ThrustSpring`].\n\n```yaml\nplane: { axes: xz, at: 0.0, spring: { response: 4.0, max_offset: 1.0 } }\n```",
         "type": "object",
         "properties": {
           "axes": {
@@ -12844,6 +12910,17 @@
             "type": "number",
             "format": "float",
             "default": 0.0
+          },
+          "spring": {
+            "description": "Lets the body leave `at` along the normal and brings it back; `None` is the hard lock.",
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ThrustSpring"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -12864,6 +12941,24 @@
             "const": "xy"
           }
         ]
+      },
+      "ThrustSpring": {
+        "description": "A critically damped return to a [`ThrustPlane`]'s `at`, integrated by implicit Euler so it is\nstable at any `dt` and does not overshoot from rest.\n\nWith `x` the offset from `at` along the plane's normal, `v` the speed along it, `w = response`,\n`h = w * dt` and `a` the lift acceleration, a tick gives\n`v' = (v / (1 + h) + (a * dt - w * h * x) / (1 + h)) / (1 + h)` and moves the body by `v' * dt`.\n\n- **Lag.** The damping is against the world, not against the speed of `at`: an `at` moving at\n  `s` m/s is trailed by about `2 * s / response` metres.\n- **Lift.** Held, it settles `lift_acceleration / response²` metres off `at`, at most\n  `max_offset`.\n\n```yaml\nspring: { response: 4.0, max_offset: 1.0 }\n```",
+        "type": "object",
+        "properties": {
+          "response": {
+            "description": "How fast the body returns, in 1/s (default `4`; finite, `> 0`).",
+            "type": "number",
+            "format": "float",
+            "default": 4.0
+          },
+          "max_offset": {
+            "description": "How far the body may be from `at`, in metres, either way (default `1`; finite, `> 0`). Only\nan obstacle may hold or push it farther.",
+            "type": "number",
+            "format": "float",
+            "default": 1.0
+          }
+        }
       },
       "ThrustCollision": {
         "description": "What a [`ThrustMotor`] body does when its motion meets an obstacle.\n\n```yaml\ncollision: stop\n```\n```yaml\ncollision: { bounce: { restitution: 0.5 } }\n```",

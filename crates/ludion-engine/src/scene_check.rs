@@ -884,6 +884,69 @@ pub fn scene_thrust_motor_diagnostics(scene: &Scene) -> Vec<Diagnostic> {
     diagnostics
 }
 
+/// Every `L1795` a checked scene's motor leans report: no `Parent`, a parent with no
+/// `ThrustMotor`, no `Transform`, or a presentation entity. The field rules (`L1794`) are reported by
+/// the component's validator. A pivot that is driven, carries no `MotorLeanState` and has a
+/// non-zero `Transform.rotation` gets the `L1796` warning: the lean overwrites it.
+pub fn scene_motor_lean_diagnostics(scene: &Scene) -> Vec<Diagnostic> {
+    let mut diagnostics = Vec::new();
+    for (index, entity) in scene.entities.iter().enumerate() {
+        let find = |wanted: &str| {
+            entity
+                .components
+                .iter()
+                .find(|(name, _)| name == wanted)
+                .map(|(_, value)| value)
+        };
+        if find("MotorLean").is_none() {
+            continue;
+        }
+        let parent = find("Parent")
+            .and_then(|value| value.get("index"))
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|parent| usize::try_from(parent).ok())
+            .and_then(|parent| scene.entities.get(parent));
+        let fault = if entity.presentation {
+            Some("is on a presentation entity, which the sim cannot write")
+        } else if find("Parent").is_none() {
+            Some("has no `Parent`")
+        } else if !parent.is_some_and(|p| p.components.iter().any(|(n, _)| n == "ThrustMotor")) {
+            Some("is not a direct child of a `ThrustMotor` entity")
+        } else if find("Transform").is_none() {
+            Some("has no `Transform` to write")
+        } else {
+            None
+        };
+        let rotated = find("Transform")
+            .and_then(|transform| transform.get("rotation"))
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|angles| angles.iter().any(|a| a.as_f64() != Some(0.0)));
+        if let Some(fault) = fault {
+            diagnostics.push(
+                Diagnostic::new(
+                    code::MOTOR_LEAN_UNDRIVEN,
+                    format!("this `MotorLean` {fault}, so nothing leans it"),
+                )
+                .with_path(format!("/entities/{index}/components/MotorLean"))
+                .with_help(
+                    "move the `MotorLean` and a `Transform` to a direct child of the `ThrustMotor` \
+                     entity",
+                ),
+            );
+        } else if rotated && find("MotorLeanState").is_none() {
+            diagnostics.push(
+                Diagnostic::new(
+                    code::MOTOR_LEAN_ROTATION_OVERWRITTEN,
+                    "the lean overwrites this pivot's rotation on the first tick",
+                )
+                .with_path(format!("/entities/{index}/components/Transform/rotation"))
+                .with_help("put the mesh, with its rotation, on a child of the pivot"),
+            );
+        }
+    }
+    diagnostics
+}
+
 /// An `L1791` whose message follows "this thrust motor's entity".
 fn thrust_no_collider(fault: &str, pointer: String) -> Diagnostic {
     Diagnostic::new(
@@ -1907,6 +1970,7 @@ pub fn scene_engine_diagnostics(project_root: &Path, scene: &Scene) -> Vec<Diagn
     diagnostics.extend(scene_physics_diagnostics(scene));
     diagnostics.extend(scene_motor_diagnostics(scene));
     diagnostics.extend(scene_thrust_motor_diagnostics(scene));
+    diagnostics.extend(scene_motor_lean_diagnostics(scene));
     diagnostics.extend(scene_physics_scale_diagnostics(scene));
     diagnostics.extend(scene_camera_rig_diagnostics(scene));
     diagnostics.extend(scene_audio_listener_diagnostics(scene));
@@ -2125,7 +2189,7 @@ fn text_field<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ludion_core::diagnostics::DiagnosticCode;
+    use ludion_core::diagnostics::{DiagnosticCode, Severity};
 
     fn unknown_font_help(table: Option<&str>) -> String {
         let dir = std::env::temp_dir().join(format!(
@@ -2752,6 +2816,108 @@ entities:
             found[0].path.as_deref(),
             Some("/entities/0/components/Parent")
         );
+    }
+
+    const PIVOT: &str = "      Parent:\n        index: 1\n        generation: 0\n      Transform: {}\n      MotorLean: {}\n";
+
+    /// A pivot under `base`, which carries `motor`.
+    fn pivot_scene(motor: &str) -> Scene {
+        let source = format!(
+            "format: 1\nseed: 1\n{LAYERS}entities:\n  - name: pivot\n    components:\n{PIVOT}  - name: base\n    components:\n{motor}"
+        );
+        ludion_scene::check(&source, &crate::builtin_registry())
+            .unwrap_or_else(|errors| panic!("fixture scene invalid: {errors:?}"))
+    }
+
+    fn assert_l1795(scene: &Scene) {
+        let found = scene_motor_lean_diagnostics(scene);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].code, code::MOTOR_LEAN_UNDRIVEN);
+        assert_eq!(
+            found[0].path.as_deref(),
+            Some("/entities/0/components/MotorLean")
+        );
+    }
+
+    #[test]
+    fn a_clean_motor_lean_reports_nothing() {
+        let scene = pivot_scene(THRUST_BODY);
+        assert!(scene_motor_lean_diagnostics(&scene).is_empty());
+        assert!(
+            !scene_engine_diagnostics(Path::new("."), &scene)
+                .iter()
+                .any(|d| d.code == code::MOTOR_LEAN_UNDRIVEN)
+        );
+    }
+
+    /// [`PIVOT`] turned by 30 degrees of yaw.
+    fn turned_pivot() -> String {
+        PIVOT.replace(
+            "Transform: {}\n",
+            "Transform:\n        rotation:\n          - 0.0\n          - 30.0\n          - 0.0\n",
+        )
+    }
+
+    /// The scene of [`pivot_scene`] with `pivot` as the leaning entity's components.
+    fn pivot_scene_of(pivot: &str, motor: &str) -> Scene {
+        let source = format!(
+            "format: 1\nseed: 1\n{LAYERS}entities:\n  - name: pivot\n    components:\n{pivot}  - name: base\n    components:\n{motor}"
+        );
+        ludion_scene::check(&source, &crate::builtin_registry())
+            .unwrap_or_else(|errors| panic!("fixture scene invalid: {errors:?}"))
+    }
+
+    #[test]
+    fn an_authored_pivot_rotation_is_an_l1796_warning_at_the_rotation() {
+        let scene = pivot_scene_of(&turned_pivot(), THRUST_BODY);
+        let found = scene_motor_lean_diagnostics(&scene);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].code, code::MOTOR_LEAN_ROTATION_OVERWRITTEN);
+        assert_eq!(found[0].severity, Severity::Warning);
+        assert_eq!(
+            found[0].path.as_deref(),
+            Some("/entities/0/components/Transform/rotation")
+        );
+    }
+
+    #[test]
+    fn a_zero_pivot_rotation_is_not_warned_about() {
+        let pivot = turned_pivot().replace("30.0", "0.0");
+        let scene = pivot_scene_of(&pivot, THRUST_BODY);
+        assert!(scene_motor_lean_diagnostics(&scene).is_empty());
+    }
+
+    #[test]
+    fn a_leaned_rotation_saved_with_its_state_is_not_warned_about() {
+        let pivot = format!("{}      MotorLeanState: {{}}\n", turned_pivot());
+        let scene = pivot_scene_of(&pivot, THRUST_BODY);
+        assert!(scene_motor_lean_diagnostics(&scene).is_empty());
+    }
+
+    #[test]
+    fn an_undriven_turned_pivot_reports_only_l1795() {
+        assert_l1795(&pivot_scene_of(&turned_pivot(), "      Transform: {}\n"));
+    }
+
+    #[test]
+    fn a_motor_lean_with_no_parent_is_l1795() {
+        assert_l1795(&motor_scene(
+            LAYERS,
+            "      Transform: {}\n      MotorLean: {}\n",
+        ));
+    }
+
+    #[test]
+    fn a_motor_lean_under_a_parent_without_a_motor_is_l1795() {
+        assert_l1795(&pivot_scene("      Transform: {}\n"));
+    }
+
+    #[test]
+    fn a_motor_lean_beside_the_motor_is_l1795() {
+        assert_l1795(&motor_scene(
+            LAYERS,
+            &format!("{THRUST_BODY}      MotorLean: {{}}\n"),
+        ));
     }
 
     #[test]

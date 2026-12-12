@@ -7817,7 +7817,15 @@ pub fn builtin_registry() -> Registry {
     registry
         .register_validated::<UiSlider>("UiSlider")
         .expect("unique");
-    // Read only by a sim system: physics, path_follow, camera_rig, pose_blend.
+    // The motor's leaning child pivot, appended after `UiSlider`: read by `motor_lean`.
+    registry
+        .register_validated::<ludion_physics::MotorLean>("MotorLean")
+        .expect("unique");
+    // Its engine-written angles, appended after `MotorLean`.
+    registry
+        .register::<ludion_physics::MotorLeanState>("MotorLeanState")
+        .expect("unique");
+    // Read only by a sim system: physics, path_follow, camera_rig, pose_blend, motor_lean.
     for name in SIM_ONLY_COMPONENTS {
         registry.mark_sim_only(name).expect("registered above");
     }
@@ -7825,7 +7833,7 @@ pub fn builtin_registry() -> Registry {
 }
 
 /// The built-ins whose engine-owned consumer is a sim-phase system.
-const SIM_ONLY_COMPONENTS: [&str; 40] = [
+const SIM_ONLY_COMPONENTS: [&str; 42] = [
     "Collider",
     "Velocity",
     "Joint",
@@ -7866,6 +7874,8 @@ const SIM_ONLY_COMPONENTS: [&str; 40] = [
     "Terrain",
     "ThrustMotor",
     "ThrustMotorState",
+    "MotorLean",
+    "MotorLeanState",
 ];
 
 #[cfg(test)]
@@ -7936,6 +7946,8 @@ mod tests {
             "Terrain",
             "ThrustMotor",
             "ThrustMotorState",
+            "MotorLean",
+            "MotorLeanState",
         ];
         expected.sort_unstable();
         assert_eq!(marked, expected);
@@ -8413,12 +8425,14 @@ mod tests {
                 "ThrustMotorState",
                 "UiValue",
                 "UiSlider",
+                "MotorLean",
+                "MotorLeanState",
             ]
         );
         assert_eq!(
             registry.len(),
-            116,
-            "appending the UI slider grows the registry to 116"
+            118,
+            "appending the motor lean and its state grows the registry to 118"
         );
     }
 
@@ -10174,6 +10188,7 @@ mod tests {
         clean::<ludion_physics::CharacterMotor>("CharacterMotor");
         clean::<ludion_physics::SurfaceVelocity>("SurfaceVelocity");
         clean::<ludion_physics::ThrustMotor>("ThrustMotor");
+        clean::<ludion_physics::MotorLean>("MotorLean");
         clean::<LaneConstraint>("LaneConstraint");
         clean::<ludion_camera::CameraRig>("CameraRig");
         clean::<DirectionalLight>("DirectionalLight");

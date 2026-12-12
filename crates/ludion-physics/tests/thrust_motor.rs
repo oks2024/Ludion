@@ -11,8 +11,8 @@ use ludion_core::math::{acos, euler_xyz_degrees_to_quat, quat_rotate, sin_cos, s
 use ludion_core::time::{FrameIndex, GameClock, TickRate};
 use ludion_ecs::{Parent, Schedule, SystemCtx, SystemPanic, World};
 use ludion_physics::{
-    CharacterMotor, NoParent, PhysicsSpace, ThrustError, ThrustIntent, ThrustLinear, ThrustMotor,
-    ThrustPlane, ThrustReport, ThrustTurn, install, move_thrust,
+    CharacterMotor, NoParent, PhysicsSpace, PhysicsWorld, ThrustError, ThrustIntent, ThrustLinear,
+    ThrustMotor, ThrustPlane, ThrustReport, ThrustTurn, install, move_thrust,
 };
 use ludion_spatial::{Body, Collider, Plane, Shape, Velocity};
 
@@ -370,7 +370,11 @@ fn thrust_a_plane_pulls_an_off_plane_tilted_start_onto_it() {
     for (axes, at, normal) in [(Plane::Xz, 2.0, 1), (Plane::Xy, 1.0, 2)] {
         let mut body = rig_at(
             ThrustMotor {
-                plane: Some(ThrustPlane { axes, at }),
+                plane: Some(ThrustPlane {
+                    axes,
+                    at,
+                    spring: None,
+                }),
                 ..ThrustMotor::default()
             },
             TestPose {
@@ -417,6 +421,7 @@ fn thrust_a_plane_turns_to_face_a_flat_direction_and_ignores_the_normal_part() {
         plane: Some(ThrustPlane {
             axes: Plane::Xz,
             at: 0.0,
+            spring: None,
         }),
         ..ThrustMotor::default()
     });
@@ -507,6 +512,45 @@ fn thrust_a_held_clock_changes_no_bits_of_pose_or_velocity() {
         pose.rotation.map(f32::to_bits)
     );
     assert_eq!(bits(body.velocity().linear), bits(velocity.linear));
+}
+
+fn physics(body: &Rig) -> &PhysicsWorld {
+    body.world.resource::<PhysicsWorld>().unwrap()
+}
+
+#[test]
+fn thrust_report_is_kept_for_the_tick_of_the_call_only() {
+    let mut body = rig(ThrustMotor::default());
+    assert!(physics(&body).thrust_report(body.body).is_none());
+    let returned = body.drive(thrust(1.0));
+    assert_eq!(physics(&body).thrust_report(body.body), Some(&returned));
+    body.tick();
+    assert!(physics(&body).thrust_report(body.body).is_none());
+}
+
+#[test]
+fn thrust_report_of_a_held_clock_is_stored_with_nothing_moved() {
+    let mut body = rig(ThrustMotor::default());
+    body.set_velocity([0.0, 0.0, -8.0]);
+    body.fold(None, true);
+    let returned = move_thrust::<TestPose>(&mut body.world, body.body, thrust(1.0)).unwrap();
+    body.run();
+    let stored = physics(&body).thrust_report(body.body).expect("stored");
+    assert_eq!(stored, &returned);
+    assert_eq!(stored.velocity, [0.0, 0.0, -8.0]);
+    assert_eq!(stored.moved, [0.0; 3]);
+    assert!(stored.contacts.is_empty());
+}
+
+#[test]
+fn thrust_reports_never_reach_the_snapshot_bytes() {
+    let mut body = rig(ThrustMotor::default());
+    body.drive(thrust(1.0));
+    let live = physics(&body).to_bytes().unwrap();
+    let restored = PhysicsWorld::from_bytes(&live, TickRate::DEFAULT).unwrap();
+    assert!(physics(&body).thrust_report(body.body).is_some());
+    assert!(restored.thrust_report(body.body).is_none());
+    assert_eq!(restored.to_bytes().unwrap(), live);
 }
 
 #[test]
@@ -699,10 +743,12 @@ fn thrust_coasting_never_changes_the_rotation_bits() {
         Some(ThrustPlane {
             axes: Plane::Xz,
             at: 0.0,
+            spring: None,
         }),
         Some(ThrustPlane {
             axes: Plane::Xy,
             at: 0.0,
+            spring: None,
         }),
     ] {
         let mut body = rig_at(

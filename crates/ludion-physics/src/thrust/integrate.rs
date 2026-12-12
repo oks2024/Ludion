@@ -14,7 +14,9 @@ use core::f32::consts::{FRAC_PI_2, PI};
 use ludion_core::math::{atan2, exp, exp_m1, quat_mul, quat_rotate, sin_cos, sqrt};
 use ludion_spatial::Plane;
 
-use super::component::{ThrustIntent, ThrustLinear, ThrustMotor, ThrustTurn};
+use super::component::{
+    ThrustIntent, ThrustLinear, ThrustMotor, ThrustPlane, ThrustSpring, ThrustTurn,
+};
 
 const IDENTITY: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 const FORWARD: [f32; 3] = [0.0, 0.0, -1.0];
@@ -27,6 +29,10 @@ const NOSE_ON_NORMAL: f32 = 1e-3;
 /// angle is twice that `w`, so a planar turn treats an error within twice the band of a half turn
 /// the same way.
 const HALF_TURN_BAND: f32 = 1e-5;
+/// A sprung body this close to `at`, in metres, and this slow along the normal, in m/s, with no
+/// lift, comes to rest: the spring alone would creep toward `at` forever.
+const SETTLE_OFFSET: f32 = 1e-4;
+const SETTLE_SPEED: f32 = 1e-3;
 
 /// One integrated tick.
 #[derive(Clone, Copy, Debug)]
@@ -35,12 +41,18 @@ pub(super) struct Step {
     pub velocity: [f32; 3],
     pub angular: [f32; 3],
     pub displacement: [f32; 3],
-    /// What puts the body back on its plane's coordinate: along the plane's normal, zero off a plane.
+    /// What puts the body back on its plane's coordinate, or within a spring's limit: along the
+    /// plane's normal, zero off a plane.
     pub snap: [f32; 3],
+    /// The speed a spring gave this tick, along the normal; zero without one.
+    pub pull: [f32; 3],
+    /// A spring brought the body to rest on `at` this tick.
+    pub settled: bool,
 }
 
 /// Integrates one tick of `dt > 0` seconds from a world `position`, `rotation`, `velocity` and
-/// `angular` velocity under `intent`.
+/// `angular` velocity under `intent`. `owed` is the move the position is too coarse to hold.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn integrate(
     motor: &ThrustMotor,
     position: [f32; 3],
@@ -49,6 +61,7 @@ pub(super) fn integrate(
     angular: [f32; 3],
     intent: &ThrustIntent,
     dt: f32,
+    owed: [f32; 3],
 ) -> Step {
     let original = rotation;
     let q = normalize_quat(rotation);
@@ -65,20 +78,80 @@ pub(super) fn integrate(
     // the heading; only a pose off its plane is snapped onto it.
     let still = angular == [0.0; 3] && motor.plane.as_ref().is_none_or(|p| in_plane(p.axes, q));
     let rotation = if still { original } else { turned };
-    let (velocity, displacement) = translate(motor, rotation, velocity, intent, dt);
-    let snap = match &motor.plane {
-        Some(plane) => {
+    let incoming = velocity;
+    let (mut velocity, mut displacement) = translate(motor, rotation, velocity, intent, dt);
+    let mut snap = [0.0; 3];
+    let mut pull = [0.0; 3];
+    let mut settled = false;
+    if let Some(plane) = &motor.plane {
+        if let Some(tune) = plane.spring {
+            let lift = match intent.linear {
+                ThrustLinear::Axes { up, .. } => up.clamp(-1.0, 1.0) * motor.lift_acceleration,
+                ThrustLinear::Velocity(_) => 0.0,
+            };
+            let sprung = spring(plane, tune, position, owed, incoming, lift, dt);
+            velocity = add(velocity, sprung.velocity);
+            displacement = scale(velocity, dt);
+            snap = sprung.snap;
+            pull = sprung.pull;
+            settled = sprung.settled;
+        } else {
             let n = plane.axes.normal();
-            scale(n, plane.at - dot(position, n))
+            snap = scale(n, plane.at - dot(position, n));
         }
-        None => [0.0; 3],
-    };
+    }
     Step {
         rotation,
         velocity,
         angular,
         displacement,
         snap,
+        pull,
+        settled,
+    }
+}
+
+/// The part of one tick a [`ThrustSpring`] owns: everything along the plane's normal.
+struct Sprung {
+    velocity: [f32; 3],
+    snap: [f32; 3],
+    pull: [f32; 3],
+    settled: bool,
+}
+
+/// One implicit Euler step of a critically damped spring toward the plane's `at`, from the normal
+/// part of `velocity` under `lift` m/s².
+fn spring(
+    plane: &ThrustPlane,
+    tune: ThrustSpring,
+    position: [f32; 3],
+    owed: [f32; 3],
+    velocity: [f32; 3],
+    lift: f32,
+    dt: f32,
+) -> Sprung {
+    let n = plane.axes.normal();
+    // With the owed move: far from the origin a position alone is a whole step off.
+    let x0 = (dot(position, n) - plane.at) + dot(owed, n);
+    let x = x0.clamp(-tune.max_offset, tune.max_offset);
+    let v = dot(velocity, n);
+    let w = tune.response;
+    let h = w * dt;
+    let keep = 1.0 + h;
+    // Grouped so a huge `response` stays finite: `h / keep` is at most 1, `w / keep` at most `1 / dt`.
+    let pull = x * (h / keep) * (w / keep);
+    let mut next = (v / keep + lift * dt / keep) / keep - pull;
+    let mut snap = scale(n, x - x0);
+    let settled = lift == 0.0 && x0.abs() < SETTLE_OFFSET && v.abs() < SETTLE_SPEED;
+    if settled {
+        next = 0.0;
+        snap = scale(n, -x0);
+    }
+    Sprung {
+        velocity: scale(n, next),
+        snap,
+        pull: scale(n, pull),
+        settled,
     }
 }
 
@@ -365,7 +438,7 @@ fn translate(
 }
 
 /// One axis of the closed-form response: `v` under constant thrust `a` and decay `k` for `dt`.
-fn respond(v: f32, a: f32, k: f32, dt: f32) -> f32 {
+pub(super) fn respond(v: f32, a: f32, k: f32, dt: f32) -> f32 {
     if k == 0.0 {
         v + a * dt
     } else {
@@ -449,7 +522,7 @@ mod tests {
         intent: &ThrustIntent,
         dt: f32,
     ) -> Step {
-        integrate(motor, [0.0; 3], q, v, [0.0; 3], intent, dt)
+        integrate(motor, [0.0; 3], q, v, [0.0; 3], intent, dt, [0.0; 3])
     }
 
     fn forward_thrust() -> ThrustIntent {
@@ -524,6 +597,7 @@ mod tests {
             plane: Some(super::super::component::ThrustPlane {
                 axes: Plane::Xy,
                 at: 0.0,
+                spring: None,
             }),
             ..ThrustMotor::default()
         };

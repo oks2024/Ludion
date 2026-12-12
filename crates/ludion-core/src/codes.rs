@@ -1861,8 +1861,8 @@ pub mod code {
 
     /// `L1790` — a `ThrustMotor` field is out of range: a speed, acceleration, drag, grip or turn rate
     /// is negative or not finite, `turn_acceleration_deg` or `skin_width` is not positive, a bounce's
-    /// `restitution` is outside `0..=1`, or the plane's `at` is not finite. Raised at the field's
-    /// pointer.
+    /// `restitution` is outside `0..=1`, the plane's `at` is not finite, or its spring's `response` or
+    /// `max_offset` is not positive. Raised at the field's pointer.
     pub const THRUST_MOTOR_INVALID: DiagnosticCode = DiagnosticCode::new("L1790");
 
     /// `L1791` — a `ThrustMotor` has no usable collider: none beside it, or one that is not
@@ -1877,6 +1877,21 @@ pub mod code {
     /// `L1793` — a `ThrustMotor` entity has a `Parent`. Raised by `check-scene` and once per
     /// entity at runtime.
     pub const THRUST_MOTOR_PARENTED: DiagnosticCode = DiagnosticCode::new("L1793");
+
+    /// `L1794` — a `MotorLean` field is out of range: `turn_deg`, `strafe_deg` or `accel_deg` is
+    /// outside `-90..=90`, or `response` is not positive and finite. Raised at the field's pointer, and once
+    /// per entity at runtime.
+    pub const MOTOR_LEAN_INVALID: DiagnosticCode = DiagnosticCode::new("L1794");
+
+    /// `L1795` — a `MotorLean` entity that nothing leans: it has no `Parent`, its parent has no
+    /// `ThrustMotor`, it has no `Transform`, or it is a presentation entity. Raised by
+    /// `check-scene` and once per entity at runtime.
+    pub const MOTOR_LEAN_UNDRIVEN: DiagnosticCode = DiagnosticCode::new("L1795");
+
+    /// `L1796` — a warning: a `MotorLean` pivot is authored with a rotation, which the lean
+    /// overwrites on its first tick. A pivot that carries `MotorLeanState` is a saved running
+    /// world and is not reported. Raised by `check-scene`.
+    pub const MOTOR_LEAN_ROTATION_OVERWRITTEN: DiagnosticCode = DiagnosticCode::new("L1796");
 
     /// `L1304` — a `CameraRig` field is out of range: a half-life, slack, distance, decay or limit is
     /// negative or not finite, a window, speed, frequency or exponent is not positive, an offset is
@@ -9885,7 +9900,8 @@ run along the ground, not for ladders or shafts.",
         explanation: "A `ThrustMotor` field is out of range. `max_speed`, `acceleration`, `strafe_acceleration`,
 `lift_acceleration`, `drag`, `grip` and `turn_rate_deg` must be finite and >= 0;
 `turn_acceleration_deg`, when set, and `skin_width` must be finite and > 0; a bounce's `restitution`
-must lie within 0..=1; the plane's `at` must be finite. The pointer names the field. A motor built in Rust with such a value gets `ThrustError::InvalidMotor`
+must lie within 0..=1; the plane's `at` must be finite; its spring's `response` and `max_offset`
+must be finite and > 0. The pointer names the field. A motor built in Rust with such a value gets `ThrustError::InvalidMotor`
 from `move_thrust` and moves nothing.
 
 Fix: bring the field into range; leave `turn_acceleration_deg` out to reach the turn rate at once.",
@@ -9922,6 +9938,38 @@ into a world-space body, so a parent transform would make the two disagree. Rais
 once per entity at runtime.
 
 Fix: remove the `Parent`, or move the motor onto the root entity of the hierarchy.",
+    },
+    CodeEntry {
+        code: code::MOTOR_LEAN_INVALID,
+        severity: Severity::Error,
+        title: "a motor lean field is out of range",
+        explanation: "A `MotorLean` field is out of range. `turn_deg`, `strafe_deg` and `accel_deg` must be finite and
+within -90..=90; `response` must be finite and > 0. The pointer names the field. A lean built in Rust with such a value
+is skipped, so the pivot keeps its pose.
+
+Fix: bring the field into range; a negative angle is allowed and leans the other way.",
+    },
+    CodeEntry {
+        code: code::MOTOR_LEAN_UNDRIVEN,
+        severity: Severity::Error,
+        title: "a motor lean that nothing drives",
+        explanation: "A `MotorLean` pivot is leaned by the `ThrustMotor` on its direct parent. This one is never
+written: it has no `Parent`, its parent has no `ThrustMotor`, it has no `Transform`, or it is a
+presentation entity. A `MotorLean` beside the `ThrustMotor` itself is the first case. Raised by
+`check-scene` and once per entity at runtime.
+
+Fix: put the `MotorLean` and a `Transform` on a child of the motor entity, not on the motor or a
+grandchild.",
+    },
+    CodeEntry {
+        code: code::MOTOR_LEAN_ROTATION_OVERWRITTEN,
+        severity: Severity::Warning,
+        title: "a motor lean pivot has an authored rotation",
+        explanation: "A `MotorLean` pivot has a non-zero `Transform.rotation` in the scene. The lean writes that
+rotation every tick, so the authored one is lost on the first. A scene saved from a running world
+carries `MotorLeanState` and a leaned rotation, and is not reported.
+
+Fix: leave the pivot's rotation at zero and put the mesh, with its rotation, on a child of the pivot.",
     },
     CodeEntry {
         code: code::CAMERA_RIG_INVALID,
@@ -16229,6 +16277,9 @@ mod tests {
         code::THRUST_MOTOR_NO_COLLIDER,
         code::THRUST_MOTOR_NO_PHYSICS_SCENE,
         code::THRUST_MOTOR_PARENTED,
+        code::MOTOR_LEAN_INVALID,
+        code::MOTOR_LEAN_UNDRIVEN,
+        code::MOTOR_LEAN_ROTATION_OVERWRITTEN,
         code::CAMERA_RIG_INVALID,
         code::CAMERA_RIG_TARGET_MISSING,
         code::CAMERA_RIG_PATH_UNLOADED,
@@ -16810,6 +16861,7 @@ mod tests {
             code::COLLIDER_SCALE_IGNORED,
             code::CHARACTER_MOTOR_POSTURE_FALLBACK,
             code::LANE_PATH_VERTICAL,
+            code::MOTOR_LEAN_ROTATION_OVERWRITTEN,
             code::CAMERA_RIG_TARGET_MISSING,
             code::CAMERA_RIG_COLLISION_NO_PHYSICS,
             code::CAMERA_RIG_COLLISION_STUCK,

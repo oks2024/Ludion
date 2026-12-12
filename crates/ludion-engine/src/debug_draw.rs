@@ -39,6 +39,9 @@ pub(crate) const LOCAL_SHADOWS: &str = "local_shadows";
 /// extracted scene, not from the world.
 pub(crate) const CULL: &str = "cull";
 
+/// The host-side `thrust` category: what each `ThrustMotor` did in the last tick.
+pub(crate) const THRUST: &str = "thrust";
+
 /// The category [`segments`] draws from the live `PhysicsWorld`'s colliders.
 pub(crate) const COLLIDERS: &str = "colliders";
 
@@ -646,7 +649,8 @@ pub(crate) fn pen_lines(
 /// `perception:memory` pick one part. `local_shadows`
 /// is the exception: the engine appends it after extract, because it needs the camera's grants.
 /// `surfaces` is drawn from the live `PhysicsWorld` like `colliders`, each segment tinted by the
-/// surface a hit there reports.
+/// surface a hit there reports. `thrust` draws each `ThrustMotor` the last tick moved from the report
+/// the physics world kept.
 pub(crate) fn segments(world: &World, filter: &DebugCategories) -> Vec<DebugSegment> {
     if *filter == DebugCategories::None {
         return Vec::new();
@@ -684,6 +688,12 @@ pub(crate) fn segments(world: &World, filter: &DebugCategories) -> Vec<DebugSegm
             .or_default()
             .extend(crate::scene_physics::surface_debug_lines(world));
     }
+    if filter.enables(THRUST) {
+        categories
+            .entry(THRUST)
+            .or_default()
+            .extend(crate::thrust::debug_lines(world));
+    }
     let parts = crate::nav::NavDebugParts {
         grid: filter.enables(NAV) || filter.enables(NAV_GRID),
         routes: filter.enables(NAV) || filter.enables(NAV_ROUTES),
@@ -719,7 +729,7 @@ pub(crate) fn segments(world: &World, filter: &DebugCategories) -> Vec<DebugSegm
 /// entity has a `Parent`, `probes` when any has a `ReflectionProbe` and `colliders` when the
 /// physics world holds a body, `surfaces` when the scene declares surfaces, `nav` and its five sub-filters when there is something
 /// to draw for them, `perception` and its four sub-filters likewise, `local_shadows` when any point or spot light casts and `cull` when
-/// any entity has a `Mesh`, sorted.
+/// any entity has a `Mesh`, `thrust` when the last tick moved a `ThrustMotor`, sorted.
 pub(crate) fn drawn(world: &World) -> Vec<&'static str> {
     let mut names: Vec<&'static str> = world
         .resource::<DebugDraw>()
@@ -738,6 +748,9 @@ pub(crate) fn drawn(world: &World) -> Vec<&'static str> {
         .is_some_and(|physics| !physics.surface_names().is_empty())
     {
         names.push(SURFACES);
+    }
+    if crate::thrust::debug_present(world) {
+        names.push(THRUST);
     }
     names.extend(crate::nav::debug_present(world));
     names.extend(crate::perception_debug::debug_present(world));

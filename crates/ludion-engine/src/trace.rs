@@ -1,7 +1,8 @@
 //! The numeric trace: a per-tick JSON Lines record of a scene driven by an input script.
 //!
-//! Seven channels. `motor` writes one line per [`CharacterMotor`] entity per tick — the tick, the
-//! entity's name, its feet and the tick's [`MoveReport`]. `sensors` writes one line per
+//! Eight channels. `motor` writes one line per [`CharacterMotor`] entity per tick — the tick, the
+//! entity's name, its feet and the tick's [`MoveReport`]. `thrust` writes one line per `ThrustMotor` entity
+//! per tick — its pose, its offset from its plane, the tick's [`ThrustReport`] and its leans. `sensors` writes one line per
 //! [`SensorEvent`] the tick's physics step produced. `ai` writes one line per `ludion-ai` state
 //! transition and `ai_states` one per agent per tick (`ludion docs ai`). `perception` writes the sight, noise
 //! and memory changes of the engine's perception (`ludion docs perception`). `nav` writes one line per route
@@ -23,11 +24,12 @@ use ludion_components::{NavAgent, NavSteering};
 use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
 use ludion_core::ids::EntityId;
-use ludion_ecs::World;
+use ludion_core::math::quat_rotate;
+use ludion_ecs::{Parent, World};
 use ludion_nav::PathStatus;
 use ludion_physics::{
-    CharacterMotor, ExitCause, GroundHit, MoveReport, PhysicsWorld, SensorEvent, SensorPhase,
-    SurfaceHit,
+    CharacterMotor, ExitCause, GroundHit, MotorLeanState, MoveReport, PhysicsPose, PhysicsWorld,
+    SensorEvent, SensorPhase, SurfaceHit, ThrustMotor, ThrustReport,
 };
 use ludion_protocol::Command;
 use ludion_protocol::command::{InputInjectParams, SimStepParams};
@@ -46,6 +48,8 @@ use crate::perception::PerceptionResults;
 pub enum TraceChannel {
     /// One line per `CharacterMotor` entity per tick.
     Motor,
+    /// One line per `ThrustMotor` entity per tick.
+    Thrust,
     /// One line per sensor event of the tick.
     Sensors,
     /// One line per `ludion-ai` state transition, with its cause.
@@ -62,8 +66,9 @@ pub enum TraceChannel {
 
 impl TraceChannel {
     /// Every channel, the default selection.
-    pub const ALL: [TraceChannel; 7] = [
+    pub const ALL: [TraceChannel; 8] = [
         TraceChannel::Motor,
+        TraceChannel::Thrust,
         TraceChannel::Sensors,
         TraceChannel::Ai,
         TraceChannel::AiStates,
@@ -79,6 +84,7 @@ impl FromStr for TraceChannel {
     fn from_str(name: &str) -> Result<Self, String> {
         match name {
             "motor" => Ok(TraceChannel::Motor),
+            "thrust" => Ok(TraceChannel::Thrust),
             "sensors" => Ok(TraceChannel::Sensors),
             "ai" => Ok(TraceChannel::Ai),
             "ai_states" => Ok(TraceChannel::AiStates),
@@ -86,7 +92,7 @@ impl FromStr for TraceChannel {
             "nav" => Ok(TraceChannel::Nav),
             "nav_states" => Ok(TraceChannel::NavStates),
             other => Err(format!(
-                "unknown trace channel `{other}`; the channels are `motor`, `sensors`, `ai`, `ai_states`, `perception`, `nav` and `nav_states`"
+                "unknown trace channel `{other}`; the channels are `motor`, `thrust`, `sensors`, `ai`, `ai_states`, `perception`, `nav` and `nav_states`"
             )),
         }
     }
@@ -124,6 +130,8 @@ pub fn load_input_script(path: &Path) -> Result<InputScript, Diagnostic> {
 pub enum TraceRecord {
     /// A motor entity's tick.
     Motor(MotorRecord),
+    /// A thrust motor's tick.
+    Thrust(ThrustRecord),
     /// A sensor transition.
     Sensors(SensorRecord),
     /// An agent's state transition.
@@ -341,6 +349,76 @@ pub struct PlatformRecord {
     pub surface: [f32; 3],
 }
 
+/// A thrust motor's tick: its pose after it and, when game code moved it, what the move did.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ThrustRecord {
+    /// The tick the line describes: the frame index the tick ran as.
+    pub tick: u64,
+    /// The entity's `Name`, else its id.
+    pub entity: String,
+    /// The entity's `Transform` translation.
+    pub position: [f32; 3],
+    /// The body's local `-Z` in the world: the heading.
+    pub forward: [f32; 3],
+    /// The body's local `+Y` in the world.
+    pub up: [f32; 3],
+    /// The distance from the plane's `at` along its normal; absent without a plane.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub offset: Option<f32>,
+    /// The tick's `ThrustReport`; absent without a successful `move_thrust` call this tick.
+    #[serde(flatten)]
+    pub report: Option<ThrustReportRecord>,
+    /// The direct children that lean, by id.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub leans: Vec<LeanRecord>,
+}
+
+/// A `ThrustReport` as one trace line carries it.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ThrustReportRecord {
+    /// The linear velocity after the tick, in world m/s.
+    pub velocity: [f32; 3],
+    /// The angular velocity after the tick, in world rad/s.
+    pub angular_velocity: [f32; 3],
+    /// The length of `velocity`.
+    pub speed: f32,
+    /// The translation change the call wrote.
+    pub moved: [f32; 3],
+    /// The obstacles the tick pushed from or met.
+    pub contacts: Vec<ThrustContactRecord>,
+    /// The body overlaps an obstacle and no pose within reach is clear.
+    pub stuck: bool,
+    /// A turn was undone because the body would have overlapped an obstacle.
+    pub turn_blocked: bool,
+}
+
+/// One obstacle a thrust motor met.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ThrustContactRecord {
+    /// The obstacle's `Name`, else its id.
+    pub entity: String,
+    /// The world point on its surface.
+    pub point: [f32; 3],
+    /// The surface normal, pointing out of the obstacle.
+    pub normal: [f32; 3],
+    /// The closing speed before the response, in m/s.
+    pub impact_speed: f32,
+    /// The obstacle's surface tag.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub surface: Option<String>,
+}
+
+/// A leaning child's stored state.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct LeanRecord {
+    /// The child's `Name`, else its id.
+    pub entity: String,
+    /// The roll, in degrees; positive is left side down.
+    pub roll_deg: f32,
+    /// The pitch, in degrees; positive is nose up.
+    pub pitch_deg: f32,
+}
+
 /// One sensor transition.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct SensorRecord {
@@ -548,6 +626,92 @@ fn motor_records(world: &World, tick: u64, out: &mut Vec<TraceRecord>) {
             entity: label(world, entity),
             feet,
             report,
+        }));
+    }
+}
+
+fn thrust_report_record(world: &World, report: &ThrustReport) -> ThrustReportRecord {
+    ThrustReportRecord {
+        velocity: report.velocity,
+        angular_velocity: report.angular_velocity,
+        speed: report.speed,
+        moved: report.moved,
+        contacts: report
+            .contacts
+            .iter()
+            .map(|contact| ThrustContactRecord {
+                entity: label(world, contact.entity),
+                point: contact.point,
+                normal: contact.normal,
+                impact_speed: contact.impact_speed,
+                surface: surface_label(world, contact.surface),
+            })
+            .collect(),
+        stuck: report.stuck,
+        turn_blocked: report.turn_blocked,
+    }
+}
+
+/// The leaning children by `(parent, child)`; empty, at one component count, in a scene with none.
+fn leaning_children(world: &World) -> Vec<(EntityId, EntityId)> {
+    if world.component_count::<MotorLeanState>() == 0 {
+        return Vec::new();
+    }
+    let mut leans: Vec<(EntityId, EntityId)> = world
+        .entities()
+        .filter(|child| world.has::<MotorLeanState>(*child))
+        .filter_map(|child| Some((world.get::<Parent>(child).ok().flatten()?.0, child)))
+        .collect();
+    leans.sort();
+    leans
+}
+
+fn thrust_records(world: &World, tick: u64, out: &mut Vec<TraceRecord>) {
+    let mut motors: Vec<EntityId> = world
+        .entities()
+        .filter(|entity| world.has::<ThrustMotor>(*entity))
+        .collect();
+    if motors.is_empty() {
+        return;
+    }
+    motors.sort();
+    let leans = leaning_children(world);
+    let physics = world.resource::<PhysicsWorld>();
+    for entity in motors {
+        let (position, rotation) = match world.get::<Transform>(entity) {
+            Ok(Some(transform)) => (transform.translation, transform.rotation_quat()),
+            _ => ([0.0; 3], [0.0, 0.0, 0.0, 1.0]),
+        };
+        let offset = world
+            .get::<ThrustMotor>(entity)
+            .ok()
+            .flatten()
+            .and_then(|motor| motor.plane)
+            .map(|plane| crate::thrust::plane_offset(plane, position));
+        let report = physics
+            .and_then(|physics| physics.thrust_report(entity))
+            .map(|report| thrust_report_record(world, report));
+        let leans = leans
+            .iter()
+            .filter(|(parent, _)| *parent == entity)
+            .filter_map(|&(_, child)| {
+                let state = world.get::<MotorLeanState>(child).ok().flatten()?;
+                Some(LeanRecord {
+                    entity: label(world, child),
+                    roll_deg: state.roll_deg,
+                    pitch_deg: state.pitch_deg,
+                })
+            })
+            .collect();
+        out.push(TraceRecord::Thrust(ThrustRecord {
+            tick,
+            entity: label(world, entity),
+            position,
+            forward: quat_rotate(rotation, [0.0, 0.0, -1.0]),
+            up: quat_rotate(rotation, [0.0, 1.0, 0.0]),
+            offset,
+            report,
+            leans,
         }));
     }
 }
@@ -879,14 +1043,15 @@ fn event_name(payload: &serde_json::Value) -> String {
 ///
 /// Each tick is stepped alone, then read: `tick` is the frame index the tick ran as (an input
 /// addressed to frame `N` applies at the start of tick `N`). Within a tick the `motor` lines come
-/// first, ordered by entity id, then the `sensors` lines in the physics world's `(sensor, other)`
+/// first, ordered by entity id, then the `thrust` lines likewise, then the `sensors` lines in the physics world's `(sensor, other)`
 /// order, then the `ai` and `ai_states` lines as `ai_tick` recorded them (machines in schedule
 /// order, agents ascending; a tick the game held prints none), then the `perception` lines
 /// (`sight` changes by `(perceiver, zone, target)`, `noise` deliveries by `(listener, noise)` on a
 /// tick whose gameplay time advanced, then `forget` and `remember` lines by record entity), then the
 /// `nav` lines in plan order (ascending entity; only where `nav_steer` runs) and the `nav_states` lines
 /// by ascending entity, whatever order `channels` names them in. A motor line carries the `MoveReport` only when
-/// game code called `move_character` on that entity during the tick. A sensor line is the tick's own
+/// game code called `move_character` on that entity during the tick, and a thrust line the
+/// `ThrustReport` only when a `move_thrust` call on it succeeded. A sensor line is the tick's own
 /// physics step. No physics world means no sensor lines.
 ///
 /// # Errors
@@ -954,6 +1119,7 @@ pub fn trace(
     }
 
     let motor = channels.contains(&TraceChannel::Motor);
+    let thrust = channels.contains(&TraceChannel::Thrust);
     let sensors = channels.contains(&TraceChannel::Sensors);
     let ai = channels.contains(&TraceChannel::Ai);
     let ai_states = channels.contains(&TraceChannel::AiStates);
@@ -978,6 +1144,9 @@ pub fn trace(
         }))?;
         if motor {
             motor_records(engine.world(), tick, &mut records);
+        }
+        if thrust {
+            thrust_records(engine.world(), tick, &mut records);
         }
         if sensors {
             sensor_records(engine.world(), tick, &mut records);

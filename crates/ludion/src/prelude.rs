@@ -221,7 +221,8 @@
 //!   system registered before the physics systems, integrates its `Velocity` and orientation within
 //!   the motor's limits (optionally held to a [`ThrustPlane`]) and against the physics world (a
 //!   [`ThrustCollision`] slides, stops or bounces it), and returns a [`ThrustReport`] with its
-//!   [`ThrustContact`]s or a [`ThrustError`].
+//!   [`ThrustContact`]s or a [`ThrustError`]. A [`MotorLean`] on a direct child rolls it into turns
+//!   and pitches it with acceleration, writing [`MotorLeanState`].
 //! - **Audio** — [`AudioQueue`] (the resource a system pushes into) and [`AudioEvent`] (a sound
 //!   path and a gain). Draining and playback are the engine's job; a system only pushes.
 //!   [`play_sound`] queues a plain one-shot in one call; positional and loop calls stay on
@@ -331,11 +332,12 @@ pub use ludion_engine::{
     SequenceEvents, Settings, SettingsView, ShakeConfig, Shutdown, SightPoint, SightSample,
     SightSampleRecord, SightTarget, SightZone, SkinBone, SpotLight, Springs, Sprite, SpriteBlend,
     Static, Stimulus, StimulusRecord, Subtitles, SurfaceNoise, SuspendInfo, SweepShape, SwitchTo,
-    Text, TextOutline, TextShadow, TileAppearance, Tilemap, TimelineEntry, TrackRig, Transform,
-    TransformHierarchy, TurnSpec, UiAnchorBehind, UiAnchorShow, UiClipShape, UiClock, UiEase,
-    UiFocus, UiFocusDir, UiFocusGroup, UiFocusState, UiFocusable, UiGroup, UiLayout,
-    UiLayoutDirection, UiLayoutFit, UiList, UiListItem, UiPointerState, UiRect, UiScrollBar,
-    UiSlider, UiSliderDirection, UiSlot, UiText, UiTween, UiTweenField, UiTweenRepeat,
+    THRUST_CONTACT, THRUST_FORWARD, THRUST_FREE, THRUST_LIMIT, THRUST_NORMAL, THRUST_PLANE,
+    THRUST_STUCK, THRUST_VELOCITY, Text, TextOutline, TextShadow, TileAppearance, Tilemap,
+    TimelineEntry, TrackRig, Transform, TransformHierarchy, TurnSpec, UiAnchorBehind, UiAnchorShow,
+    UiClipShape, UiClock, UiEase, UiFocus, UiFocusDir, UiFocusGroup, UiFocusState, UiFocusable,
+    UiGroup, UiLayout, UiLayoutDirection, UiLayoutFit, UiList, UiListItem, UiPointerState, UiRect,
+    UiScrollBar, UiSlider, UiSliderDirection, UiSlot, UiText, UiTween, UiTweenField, UiTweenRepeat,
     UiTweenTrack, UiValue, UiWorldAnchor, VOLLEY_MAX_BULLETS, VOLLEY_SALT, VerticalAnchor,
     Viewmodel, ViewmodelLens, Visibility, Volley, VolleyCenter, VolleyShape, WindowMode, WorldPose,
     ZoneSweep, add_fov_kick, add_kick, add_look, add_look_counts, add_trauma, advance_volleys,
@@ -425,13 +427,14 @@ pub use single::SingleExt;
 pub use ludion_physics::{
     Blast, BlastHit, CellSurfaces, CharacterMotor, CharacterMotorState, ContactEvent, ContactPhase,
     ExitCause, Falloff, GroundHit, GroundProbe, IgnoreCollisions, JointBroken, LaneEnd, LaneFrame,
-    LaneReport, LayerSet, MotorError, MoveConstraint, MoveReport, PartSurface, PhysicsError,
-    PhysicsWorld, PlatformCarry, PlatformPose, PointHit, Posture, PostureReport, PostureShape,
-    QueryFilter, QueryHit, QueryLayers, ResizeReport, ResumeReport, SensorEvent, SensorPhase,
-    SurfaceHit, SurfaceId, SurfaceOverlay, SurfacePart, SurfaceTable, SurfaceTag, SurfaceVelocity,
-    Sweep, SweepFilter, SweepHit, ThrustCollision, ThrustContact, ThrustError, ThrustIntent,
-    ThrustLinear, ThrustMotor, ThrustMotorState, ThrustPlane, ThrustReport, ThrustTurn, TurnReport,
-    height_in_force, motor_capsule_segment, motor_in_force, teleport_kinematic,
+    LaneReport, LayerSet, MotorError, MotorLean, MotorLeanState, MoveConstraint, MoveReport,
+    PartSurface, PhysicsError, PhysicsWorld, PlatformCarry, PlatformPose, PointHit, Posture,
+    PostureReport, PostureShape, QueryFilter, QueryHit, QueryLayers, ResizeReport, ResumeReport,
+    SensorEvent, SensorPhase, SurfaceHit, SurfaceId, SurfaceOverlay, SurfacePart, SurfaceTable,
+    SurfaceTag, SurfaceVelocity, Sweep, SweepFilter, SweepHit, ThrustCollision, ThrustContact,
+    ThrustError, ThrustIntent, ThrustLinear, ThrustMotor, ThrustMotorState, ThrustPlane,
+    ThrustReport, ThrustSpring, ThrustTurn, TurnReport, height_in_force, motor_capsule_segment,
+    motor_in_force, teleport_kinematic,
 };
 pub use ludion_projectiles as projectiles;
 pub use ludion_spatial::{

@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use ludion_core::ids::EntityId;
 use rapier3d::parry::shape::Shape;
 use rapier3d::prelude::{Pose, Vector};
 
@@ -190,6 +191,37 @@ impl PhysicsWorld {
                 emit,
             );
         }
+    }
+
+    /// Calls `emit(from, to)` once per wireframe segment of `entity`'s collider, drawn as
+    /// [`collider_wireframe`](PhysicsWorld::collider_wireframe) draws it at the pose the physics
+    /// world holds for it. Emits nothing for an entity with no body, or for a terrain.
+    ///
+    /// ```
+    /// use ludion_core::ids::EntityId;
+    /// use ludion_core::time::TickRate;
+    /// use ludion_physics::PhysicsWorld;
+    ///
+    /// let world = PhysicsWorld::new(TickRate::DEFAULT);
+    /// let mut segments = 0;
+    /// world.body_wireframe(EntityId::new(1, 0), &mut |_, _| segments += 1);
+    /// assert_eq!(segments, 0);
+    /// ```
+    pub fn body_wireframe(&self, entity: EntityId, emit: &mut dyn FnMut([f32; 3], [f32; 3])) {
+        let Some(entry) = self.entry(entity).filter(|entry| !is_terrain(entry)) else {
+            return;
+        };
+        let Some(collider) = self.rapier.colliders.get(entry.collider) else {
+            return;
+        };
+        let mut sink = |_: WireBody, a: [f32; 3], b: [f32; 3]| emit(a, b);
+        self.shape_wireframe(
+            collider.shape(),
+            collider.position(),
+            WireBody::Kinematic,
+            entry.mesh_hash,
+            &mut sink,
+        );
     }
 
     /// Calls `emit(surface, from, to)` once per wireframe segment, each tagged with the surface a
