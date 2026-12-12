@@ -193,8 +193,9 @@ ssao_samples = 4
   what reads it; the sun keeps lighting.
 - **Golden images are pinned at `full`.** The harness renders every golden at full explicitly, so a
   machine's setting can never move a committed image. `ludion docs verify-loop` is that gate.
-- **A budget check requires `full`.** `profile --check` refuses a non-full capture: ceilings are
-  calibrated against everything the scene authors.
+- **A budget check requires the preset the budget names,** `full` when it names none (a top-level
+  `quality = "medium"`). `profile --check` refuses a capture at another with `L4020`: ceilings
+  describe the frames of one preset.
 
 ## Textures: source or cooked
 

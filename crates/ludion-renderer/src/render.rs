@@ -701,8 +701,10 @@ pub struct Renderer {
     /// Consulted once per frame in [`Renderer::prepare_frame`] to resolve the mesh pass's group-3
     /// env inputs.
     ibl: Ibl,
-    /// The physical atmosphere's tables, built the first frame whose sky needs them and kept.
+    /// The physical atmosphere's tables, built the first frame the atmosphere sky is drawn and kept.
     atmosphere: std::cell::OnceCell<Atmosphere>,
+    /// What a march binds in the tables' place under the gradient sky.
+    no_atmosphere: std::cell::OnceCell<Atmosphere>,
     /// The sky is drawn from the atmosphere (the dev switch `LUDION_SPIKE_ATMOSPHERE`), else from the
     /// authored gradient.
     atmosphere_sky: bool,
@@ -1030,6 +1032,7 @@ impl Renderer {
             ibl_body_override: None,
             ibl,
             atmosphere: std::cell::OnceCell::new(),
+            no_atmosphere: std::cell::OnceCell::new(),
             atmosphere_sky: false,
             cloud_march: std::cell::OnceCell::new(),
             volume_march: None,
@@ -1090,6 +1093,16 @@ impl Renderer {
         self.cloud_march = std::cell::OnceCell::new();
     }
 
+    /// What the sky and the march bind for the atmosphere: its tables, or without the atmosphere sky
+    /// the placeholders.
+    fn atmosphere_binding(&self) -> Option<&Atmosphere> {
+        if self.atmosphere_sky {
+            self.atmosphere.get()
+        } else {
+            self.no_atmosphere.get()
+        }
+    }
+
     /// The march that draws `scene`'s cloud layer, if its sky is drawn: the volume switch over the
     /// layer's own mode. A machine whose quality turns the slab off draws every layer flat, and a
     /// camera at or above the slab's altitude sees none of it, so it is not marched.
@@ -1117,15 +1130,20 @@ impl Renderer {
         })
     }
 
-    /// Builds what a sky drawn with `march` binds, once: the atmosphere's tables when the sky or the
-    /// march reads them, and the march's baked textures.
+    /// Builds what a sky drawn with `march` binds, once: the atmosphere's tables under the atmosphere
+    /// sky, else a march's placeholders for them, and the march's baked textures.
     fn ensure_sky_resources(&self, march: Option<CloudMarchKind>) {
         if march.is_none() && !self.atmosphere_sky {
             return;
         }
-        let atmosphere = self
-            .atmosphere
-            .get_or_init(|| Atmosphere::new(&self.gpu, self.layouts.get(LayoutId::AtmosphereLuts)));
+        let layout = self.layouts.get(LayoutId::AtmosphereLuts);
+        let atmosphere = if self.atmosphere_sky {
+            self.atmosphere
+                .get_or_init(|| Atmosphere::new(&self.gpu, layout))
+        } else {
+            self.no_atmosphere
+                .get_or_init(|| Atmosphere::placeholder(&self.gpu, layout))
+        };
         if march.is_some() {
             self.cloud_march.get_or_init(|| {
                 CloudSlab::new(
@@ -7270,7 +7288,7 @@ impl FrameRecorder<'_> {
         if let Some(sky_bg) = &self.sky_bg {
             match (
                 self.sky_march,
-                self.r.atmosphere.get(),
+                self.r.atmosphere_binding(),
                 self.r.cloud_march.get(),
             ) {
                 (Some(kind), Some(atmosphere), Some(march)) => {
@@ -7976,7 +7994,7 @@ impl FrameRecorder<'_> {
         };
         let (Some(sky_bg), Some(atmosphere), Some(march)) = (
             &self.sky_bg,
-            self.r.atmosphere.get(),
+            self.r.atmosphere_binding(),
             self.r.cloud_march.get(),
         ) else {
             drop(pass.begin_clear(clear));

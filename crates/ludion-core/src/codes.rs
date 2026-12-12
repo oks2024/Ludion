@@ -3126,9 +3126,10 @@ pub mod code {
     /// `ludion-engine`'s budget check — a gate that measured nothing must not read as a pass.
     pub const BUDGET_GPU_UNMEASURED: DiagnosticCode = DiagnosticCode::new("L4019");
 
-    /// `L4020` — a profile report measured below full quality, with anti-aliasing on, or at a sim
-    /// worker count other than the budget's `threads` key was checked against it, which refuses to
-    /// compare it. Raised by the `ludion` facade's budget check.
+    /// `L4020` — a profile report measured at another quality preset than the budget names (`full`
+    /// when it names none), with anti-aliasing on, or at a sim worker count other than the budget's
+    /// `threads` key was checked against it, which refuses to compare it. Raised by the `ludion`
+    /// facade's budget check.
     pub const BUDGET_QUALITY_MISMATCH: DiagnosticCode = DiagnosticCode::new("L4020");
 
     /// `L4021` — `ludion profile --perfetto` was given a report with no per-frame `samples` to build a
@@ -13752,7 +13753,8 @@ Fix: correct the JSON at the reported position and match the record shape above.
 A profile budget file could not be read, or its contents are not valid budget TOML.
 
 `ludion profile --check <budget.toml>` compares the measured medians against a budget file:
-optional `frame_total_ms`, `frame_total_max_ms`, `post_total_ms`, `cluster_build_ms`,
+optional `threads` and `quality` keys (the conditions it was calibrated at; `quality` is `low`,
+`medium`, `high` or `full`), `frame_total_ms`, `frame_total_max_ms`, `post_total_ms`, `cluster_build_ms`,
 `extract_ms`, `load_total_ms` and `whole_frame_p99_ms` scalars, a `[systems]` table of per-system ceilings, a `[systems_max]` table of
 per-system worst-frame ceilings, a `[passes]` table of per-GPU-pass ceilings, and a
 `[post_groups]` table of per-effect ceilings. Every value is a number of milliseconds.
@@ -14257,16 +14259,18 @@ CPU-only budget — remove the GPU lines from the file.",
     CodeEntry {
         code: code::BUDGET_QUALITY_MISMATCH,
         severity: Severity::Error,
-        title: "a reduced-quality, anti-aliased or thread-mismatched profile report cannot be checked against a budget",
+        title: "a profile report measured in other conditions than its budget cannot be checked against it",
         explanation: "\
-A profile report measured below full quality, with anti-aliasing on, or at a different sim worker
-count than the budget names, was handed to a budget check, which refuses it.
+A profile report measured at another quality preset than the budget names, with anti-aliasing on,
+or at a different sim worker count than the budget names, was handed to a budget check, which
+refuses it.
 
-A budget is calibrated against everything the scene authors, so its ceilings describe frames a
-reduced-quality run never rendered: the comparison would pass for a reason nobody chose, which is
-worse than not running it. The refusal reads off the report's own `quality` descriptor, so it covers
-an `--attach` capture of someone else's host exactly as it covers a local run. A report carrying no
-descriptor predates the field and is compared as before.
+A budget's ceilings describe the frames of one preset: its optional `quality` key, or `full` when it
+names none. Any other comparison would pass or fail for a reason nobody chose, which is worse than
+not running it. The refusal reads off the report's own `quality` descriptor, so it covers an
+`--attach` capture of someone else's host exactly as it covers a local run. A report carrying no
+descriptor predates the field: it is compared against a budget without the key, and refused by one
+with it.
 
 An anti-aliased capture (`quality.anti_aliasing` other than `off`) is refused the same way: it pays
 passes the budget never measured.
@@ -14275,8 +14279,8 @@ A budget's optional `threads` key names the sim worker count its CPU ceilings we
 report at another count is refused, because the ceilings only hold there. A report carrying no count
 predates the field and is compared as before.
 
-Fix: re-measure at `--quality full` (or with `LUDION_QUALITY` unset), with `--aa off`, and with
-`--threads <N>` set to the budget's `threads`, and check that report.",
+Fix: re-measure with `--quality` set to the budget's `quality` (`full` when it has none), with
+`--aa off`, and with `--threads <N>` set to the budget's `threads`, and check that report.",
     },
     CodeEntry {
         code: code::PROFILE_SAMPLES_MISSING,

@@ -2116,6 +2116,10 @@ pub struct Budget {
     /// refused by the facade's check (`L4020`). [`check_budget`] does not read it.
     #[serde(default)]
     pub threads: Option<usize>,
+    /// The quality preset the ceilings were calibrated at, `full` when absent; a report measured at
+    /// another is refused by the facade's check (`L4020`). [`check_budget`] does not read it.
+    #[serde(default)]
+    pub quality: Option<String>,
     /// Ceiling on the median sim-frame total, in milliseconds.
     #[serde(default)]
     pub frame_total_ms: Option<f64>,
@@ -2185,14 +2189,29 @@ pub struct Budget {
     pub views: BTreeMap<String, f64>,
 }
 
-/// Reads and parses a budget file. Any read error or malformed TOML is an `L4004`.
+/// Reads and parses a budget file. Any read error, malformed TOML or `quality` that names no preset
+/// is an `L4004`.
 ///
 /// # Errors
 /// One `L4004` [`Diagnostic`] when the file cannot be read or is not a valid budget.
 pub fn load_budget(path: &Path) -> Result<Budget, Diagnostic> {
     let text = std::fs::read_to_string(path)
         .map_err(|error| budget_invalid(path, format!("could not read the file: {error}")))?;
-    toml::from_str(&text).map_err(|error| budget_invalid(path, error.to_string()))
+    let budget: Budget =
+        toml::from_str(&text).map_err(|error| budget_invalid(path, error.to_string()))?;
+    let presets = ludion_renderer::Quality::PRESET_NAMES;
+    if let Some(quality) = &budget.quality
+        && !presets.contains(&quality.as_str())
+    {
+        return Err(budget_invalid(
+            path,
+            format!(
+                "`quality = \"{quality}\"` names no preset; use one of {}",
+                presets.join(", ")
+            ),
+        ));
+    }
+    Ok(budget)
 }
 
 /// The frame graph's fixed pass names — the full universe
@@ -2891,7 +2910,7 @@ fn budget_invalid(path: &Path, detail: String) -> Diagnostic {
         ),
     )
     .with_help(
-        "a budget is TOML: optional `frame_total_ms`, `frame_total_max_ms`, `post_total_ms`, \
+        "a budget is TOML: optional `threads` and `quality` keys, `frame_total_ms`, `frame_total_max_ms`, `post_total_ms`, \
          `cluster_build_ms`, `extract_ms`, `load_total_ms`, `gpu_frame_ms`, `gpu_frame_max_ms` and `whole_frame_p99_ms` scalars, and `[systems]`, \
          `[systems_max]`, `[passes]`, `[post_groups]` and `[views]` tables of millisecond ceilings — see \
          `ludion explain L4004`",
@@ -5288,12 +5307,17 @@ entities:
         for path in files {
             let budget = load_budget(&path).unwrap_or_else(|d| panic!("{}: {d}", path.display()));
             let text = std::fs::read_to_string(&path).expect("readable budget file");
-            if text.lines().any(|line| line.trim().starts_with("threads")) {
-                assert!(
-                    budget.threads.is_some(),
-                    "{}: `threads` is read as a system or pass name; the key must sit above the first table",
-                    path.display()
-                );
+            for (key, read) in [
+                ("threads", budget.threads.is_some()),
+                ("quality", budget.quality.is_some()),
+            ] {
+                if text.lines().any(|line| line.trim().starts_with(key)) {
+                    assert!(
+                        read,
+                        "{}: `{key}` is read as a system or pass name; the key must sit above the first table",
+                        path.display()
+                    );
+                }
             }
             // Every producible name measured near zero: only an unknown key can produce a diagnostic.
             let mut report = loaded_report(0.0);
@@ -5504,6 +5528,24 @@ entities:
     fn unreadable_budget_file_is_l4004() {
         let diagnostic = load_budget(Path::new("does/not/exist.toml")).unwrap_err();
         assert_eq!(diagnostic.code, code::BUDGET_FILE_INVALID);
+    }
+
+    #[test]
+    fn a_quality_that_names_no_preset_is_l4004() {
+        let path =
+            std::env::temp_dir().join(format!("ludion-budget-quality-{}.toml", std::process::id()));
+        for name in ["custom", "ultra", "Medium"] {
+            std::fs::write(&path, format!("quality = \"{name}\"\n")).expect("writable");
+            let diagnostic = load_budget(&path).expect_err("not a preset name");
+            assert_eq!(diagnostic.code, code::BUDGET_FILE_INVALID);
+            let rendered = diagnostic.to_string();
+            assert!(rendered.contains(name), "{rendered}");
+            assert!(rendered.contains("low, medium, high, full"), "{rendered}");
+        }
+        std::fs::write(&path, "quality = \"medium\"\n").expect("writable");
+        let budget = load_budget(&path).expect("a preset name");
+        assert_eq!(budget.quality.as_deref(), Some("medium"));
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

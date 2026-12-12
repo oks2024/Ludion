@@ -1691,22 +1691,35 @@ pub fn wants_whole_frame(check: Option<&Path>, flag: bool) -> bool {
 /// [`ludion_engine::check_budget`] core. An unreadable or
 /// invalid budget file is an `L4004`; any over-budget line an `L4005`, and either exits non-zero.
 ///
-/// **A report measured below full quality is refused rather than compared.** A budget is calibrated
-/// against everything the scene authors, so its ceilings describe frames a reduced-quality run never
-/// rendered: the comparison would pass for a reason nobody chose, which is worse than not running it.
-/// The refusal reads off the report's own [`quality`](ludion_engine::ProfileReport::quality)
-/// descriptor, so it covers an `--attach` capture of someone else's host exactly as it covers a local
-/// run. A report carrying no descriptor at all predates the field and is compared as before. An
-/// anti-aliased capture is refused for the same reason: it pays passes the budget never measured.
+/// **A report measured at another quality preset than the budget's is refused rather than
+/// compared.** A budget's ceilings describe the frames of one preset, its `quality` key or `full`
+/// when it names none: any other comparison would pass or fail for a reason nobody chose, which is
+/// worse than not running it. The refusal reads off the report's own
+/// [`quality`](ludion_engine::ProfileReport::quality) descriptor, so it covers an `--attach` capture
+/// of someone else's host exactly as it covers a local run. A report carrying no descriptor at all
+/// predates the field: it is compared against a budget without the key, and refused by one with it.
+/// An anti-aliased capture is refused for the same reason: it pays passes the budget never measured.
 /// A budget carrying a `threads` key refuses a report measured at another sim worker count the same
 /// way; a report with no count predates the field and is compared as before.
 #[cfg(feature = "wire")]
 pub fn check_budget_report(report: &ludion_engine::ProfileReport, budget_path: &Path) -> ExitCode {
-    let full = ludion_engine::QualitySetting::FULL_LABEL;
-    if let Some(quality) = &report.quality
-        && quality.preset != full
-    {
-        eprintln!("{}", quality_refusal(&quality.preset, budget_path));
+    let budget = match ludion_engine::load_budget(budget_path) {
+        Ok(budget) => budget,
+        Err(diagnostic) => {
+            eprintln!("{diagnostic}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let expected = budget
+        .quality
+        .as_deref()
+        .unwrap_or(ludion_engine::QualitySetting::FULL_LABEL);
+    let measured = report
+        .quality
+        .as_ref()
+        .map(|quality| quality.preset.as_str());
+    if measured.map_or(budget.quality.is_some(), |preset| preset != expected) {
+        eprintln!("{}", quality_refusal(measured, expected, budget_path));
         return ExitCode::FAILURE;
     }
     if let Some(quality) = &report.quality
@@ -1718,13 +1731,6 @@ pub fn check_budget_report(report: &ludion_engine::ProfileReport, budget_path: &
         );
         return ExitCode::FAILURE;
     }
-    let budget = match ludion_engine::load_budget(budget_path) {
-        Ok(budget) => budget,
-        Err(diagnostic) => {
-            eprintln!("{diagnostic}");
-            return ExitCode::FAILURE;
-        }
-    };
     if let (Some(calibrated), Some(measured)) = (budget.threads, report.sim.threads)
         && measured != calibrated
     {
@@ -1748,22 +1754,23 @@ pub fn check_budget_report(report: &ludion_engine::ProfileReport, budget_path: &
     ExitCode::FAILURE
 }
 
-/// The `L4020` refusal to compare a report measured at `preset` against `budget`.
+/// The `L4020` refusal to compare a report measured at the preset `measured`, `None` when it names
+/// none, against `budget`, calibrated at `expected`.
 #[cfg(feature = "wire")]
-fn quality_refusal(preset: &str, budget: &Path) -> Diagnostic {
-    let full = ludion_engine::QualitySetting::FULL_LABEL;
+fn quality_refusal(measured: Option<&str>, expected: &str, budget: &Path) -> Diagnostic {
+    let taken = measured.map_or_else(
+        || "names no quality preset".to_string(),
+        |preset| format!("was taken at quality `{preset}`"),
+    );
     Diagnostic::new(
         code::BUDGET_QUALITY_MISMATCH,
         format!(
-            "this measurement was taken at quality `{preset}`, so it cannot be checked against \
-             `{}`",
+            "this measurement {taken}, so it cannot be checked against `{}`, calibrated at \
+             `{expected}`",
             budget.display(),
         ),
     )
-    .with_help(format!(
-        "a budget is calibrated against everything the scene authors — re-measure at \
-         `--quality {full}` (or with `LUDION_QUALITY` unset) to compare"
-    ))
+    .with_help(format!("re-measure with `--quality {expected}` to compare"))
 }
 
 /// The `L4020` refusal to compare a report measured with anti-aliasing `mode` against `budget`.
@@ -2851,12 +2858,42 @@ mod budget_quality_tests {
     /// The refusal is a coded diagnostic, and its first line leads with the code.
     #[test]
     fn the_quality_refusal_is_coded_and_names_both_sides() {
-        let diagnostic = quality_refusal("low", Path::new("budgets/x.toml"));
+        let diagnostic = quality_refusal(Some("low"), "medium", Path::new("budgets/x.toml"));
         assert_eq!(diagnostic.code, code::BUDGET_QUALITY_MISMATCH);
         let rendered = diagnostic.to_string();
         assert!(rendered.starts_with("error[L4020]: "), "{rendered}");
         assert!(rendered.contains("`low`"), "{rendered}");
+        assert!(rendered.contains("`medium`"), "{rendered}");
+        assert!(rendered.contains("--quality medium"), "{rendered}");
         assert!(rendered.contains("x.toml"), "{rendered}");
+    }
+
+    /// A budget naming a preset compares that preset only: not `full`, and not a report that names
+    /// none, since nothing proves what it rendered.
+    #[test]
+    fn a_budget_naming_a_preset_compares_that_preset_only() {
+        let path =
+            std::env::temp_dir().join(format!("ludion-budget-medium-{}.toml", std::process::id()));
+        std::fs::write(&path, "quality = \"medium\"\nframe_total_ms = 16.6\n")
+            .expect("the scratch budget is writable");
+        assert_eq!(
+            check_budget_report(&report_at(Some("medium"), AntiAliasing::Off), &path),
+            ExitCode::SUCCESS,
+        );
+        let others = [
+            Some("full"),
+            Some("high"),
+            Some(QualitySetting::CUSTOM_LABEL),
+            None,
+        ];
+        for preset in others {
+            assert_eq!(
+                check_budget_report(&report_at(preset, AntiAliasing::Off), &path),
+                ExitCode::FAILURE,
+                "{preset:?} must be refused, not compared",
+            );
+        }
+        let _ = std::fs::remove_file(&path);
     }
 
     /// A full-quality report is compared normally, and so is one from a host predating the

@@ -1,0 +1,37 @@
+# Marched cloud slab budget at `medium` — pinned RTX 3090, 1920x1080, release. PROVISIONAL: measured on that box
+# only; the macOS twin is owed and is measured on the M4, never derived from this file.
+#
+# Regression tripwires, NOT performance goals. Each ceiling below is roughly twice the median of four
+# `ludion profile --frames 120` runs in `--release` on the pinned RTX 3090, so a failure means a real,
+# reproducible slowdown — never machine noise. All values are milliseconds. Re-calibrate deliberately
+# (a re-bless event) if a cost becomes intended and permanent — `ludion explain L4005`.
+#
+# **One budget file, one calibration scene.** `examples/gallery/cloud-slab.yaml` (`Plan/cloud-sky.md`)
+# at `medium`: 40 march steps in place of 64, and the preset's other savings. Checked with:
+#
+#   ludion profile --scene examples/gallery/cloud-slab.yaml --frames 120 --quality medium --check budgets/pinned-rtx3090-cloud-slab-medium.toml
+#
+# Not budget keys, recorded here. The slab against the same scene with `mode: flat`, both at `full`:
+# march plus sky draw 0.566 against 0.245, GPU frame 2.027 against 1.702 (+0.33 ms). The worst view
+# measured (`Plan/artifacts/cloud-slab-worst-view.yaml`), march plus sky draw: 0.87 at `full`,
+# 0.61 at `medium` (re-measured 0.85 and 0.59).
+#
+# Measured 2026-12-12, sim.threads 8. The `cloud_march` pass is the slab; `transparents` composites it
+# and draws the billboards.
+
+threads = 8
+quality = "medium"
+
+# `gpu_frame_ms` read 1.5074 / 1.5126 / 1.5092 / 1.5124.
+gpu_frame_ms = 3.0       # 1.5108 measured (median of four)
+
+# `scene` 0.2089 in all four. `transparents` 0.0655 / 0.0666 / 0.0666 / 0.0666. `cloud_march` 0.3318 /
+# 0.3328 / 0.3323 / 0.3348.
+[passes]
+scene = 0.42                # 0.2089 measured (median of four)
+transparents = 0.13         # 0.0666 measured (median of four)
+cloud_march = 0.67          # 0.3325 measured (median of four)
+
+# The march of the shafts and its blur: 0.5560 / 0.5581 / 0.5571 / 0.5581.
+[post_groups]
+shafts = 1.1    # 0.5576 measured (median of four)

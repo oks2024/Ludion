@@ -48,6 +48,9 @@ The per-file catalogue (one entry per calibration scene and per-OS twin, with me
   field) is compared as before. It must sit above the first `[table]` — below one it parses as a
   system or pass named `threads` and arms nothing (a corpus test pins this). It is stated only where
   a measurement records the count; re-measuring a keyless CPU-bearing file adds it.
+- **`quality`: the calibration's preset.** An optional top-level key naming `low`, `medium`, `high` or
+  `full` (anything else is `L4004`); absent means `full`. A report at another preset is `L4020`, and
+  so is one naming none when the key is present. It sits above the first `[table]` like `threads`.
 - **The engine-level calibration rule:** every ceiling is set to roughly twice the median measured
   over 120 frames in `--release`, so a failure means a real, reproducible regression rather than
   machine noise (stated in every `budgets/pinned-*.toml` header, e.g. `pinned-apple-m4.toml` lines
@@ -157,6 +160,8 @@ ludion profile --scene examples/gallery/lights.yaml --frames 120 --check budgets
 ludion profile --scene examples/gallery/post-full.yaml --frames 120 --check budgets/pinned-apple-m4-post-full.toml
 ludion profile --scene examples/gallery/lights-stress.yaml --frames 120 --check budgets/pinned-rtx3090-lights-stress.toml
 ludion profile --scene examples/gallery/physics-stress.yaml --frames 300 --check budgets/pinned-rtx3090-physics-stress.toml
+ludion profile --scene examples/gallery/cloud-slab.yaml --frames 120 --check budgets/pinned-rtx3090-cloud-slab.toml
+ludion profile --scene examples/gallery/cloud-slab.yaml --frames 120 --quality medium --check budgets/pinned-rtx3090-cloud-slab-medium.toml
 ludion image-stats examples/gallery/goldens/windows/*.png --check budgets/image-stats-windows.toml
 cargo run --release -p vigil -- --scene scenes/budget-horde.yaml --profile 120 --profile-check budgets/pinned-apple-m4.toml   # from games/vigil/
 cargo run --release -p shmup-stress -- --scene games/shmup-stress/scenes/steady-drawn.yaml --profile 200 --profile-check budgets/pinned-rtx3090-sprite-stress.toml

@@ -76,8 +76,8 @@ pub struct Quality {
     /// against — exactly what a scene with `ssr: 0` renders.
     pub ssr: bool,
     /// Ray-march `Clouds.mode: slab` layers. False draws a slab scene as the flat layer, exactly
-    /// what the same scene renders authored with `mode: flat`: no slab bake, no `cloud_march`
-    /// pass, no atmosphere tables the slab pulls in.
+    /// what the same scene renders authored with `mode: flat`: no slab bake and no
+    /// `cloud_march` pass.
     pub cloud_slab: bool,
 }
 

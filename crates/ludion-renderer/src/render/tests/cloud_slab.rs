@@ -46,7 +46,8 @@ fn layer(cover: f32) -> Option<CloudData> {
     Some(clouds(cover, CloudMode::Slab))
 }
 
-/// A flat frame leaves the baked textures and the atmosphere unbuilt; the first slab frame builds them.
+/// A flat frame bakes nothing; the first slab frame bakes its textures, and no atmosphere tables under
+/// the gradient sky.
 #[test]
 fn needs_gpu_slab_mode_bakes_on_demand() {
     let Some(renderer) = skip_or_renderer("slab_mode_bakes_on_demand") else {
@@ -68,7 +69,7 @@ fn needs_gpu_slab_mode_bakes_on_demand() {
         .render(&sky(look, Vec3::Y, layer(0.5)), size)
         .expect("slab");
     assert!(renderer.cloud_march.get().is_some(), "the slab frame bakes");
-    assert!(renderer.atmosphere.get().is_some());
+    assert!(renderer.atmosphere.get().is_none(), "no atmosphere tables");
 }
 
 /// A lit scene under a sky: ground, a block, a sprite, fog and shafts, every term a layer could reach.
@@ -470,7 +471,6 @@ fn needs_gpu_slab_off_draws_the_flat_layer_and_builds_nothing() {
         fresh.cloud_march.get().is_some(),
         "switching on builds the slab"
     );
-    assert!(fresh.atmosphere.get().is_some());
 }
 
 /// A layer with no cover is the frame with no layer, byte for byte.

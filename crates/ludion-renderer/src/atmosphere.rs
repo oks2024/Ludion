@@ -1,7 +1,8 @@
 //! The physical atmosphere's look-up tables, behind the dev-only `LUDION_SPIKE_ATMOSPHERE=1` switch
 //! (`Plan/volumetric-clouds-and-sky.md`). They depend only on the planet's constants
-//! (`shaders/snippets/atmosphere.wgsl`), so they are baked once, the first frame whose sky needs them
-//! (the sky itself, or a marched cloud layer lit from them), and never touched again.
+//! (`shaders/snippets/atmosphere.wgsl`), so they are baked once, the first frame the atmosphere sky is
+//! drawn, and never touched again. A marched cloud layer under the gradient sky binds 1x1
+//! placeholders instead, which its shaders never sample.
 
 use ludion_render_graph::Gpu;
 
@@ -13,8 +14,8 @@ const MULTISCATTER_SIZE: [u32; 2] = [32, 32];
 const AMBIENT_SIZE: [u32; 2] = [32, 32];
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
-/// The sky pipeline's group 1 over the baked tables, which the bind group keeps alive, and the ambient
-/// table the marched clouds bind.
+/// The sky pipeline's group 1 over the tables, which the bind group keeps alive, and the ambient table
+/// the marched clouds bind.
 pub(crate) struct Atmosphere {
     ambient: wgpu::TextureView,
     bind_group: wgpu::BindGroup,
@@ -38,34 +39,12 @@ impl Atmosphere {
                 cache: None,
             })
         };
-        let table = |label: &str, [width, height]: [u32; 2]| {
-            device
-                .create_texture(&wgpu::TextureDescriptor {
-                    label: Some(label),
-                    size: wgpu::Extent3d {
-                        width,
-                        height,
-                        depth_or_array_layers: 1,
-                    },
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format: FORMAT,
-                    usage: wgpu::TextureUsages::STORAGE_BINDING
-                        | wgpu::TextureUsages::TEXTURE_BINDING,
-                    view_formats: &[],
-                })
-                .create_view(&wgpu::TextureViewDescriptor::default())
-        };
+        let written = wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING;
+        let table = |label, size| table(device, label, size, written);
         let transmittance = table("atmosphere transmittance", TRANSMITTANCE_SIZE);
         let multiscatter = table("atmosphere multiscatter", MULTISCATTER_SIZE);
         let ambient = table("atmosphere ambient", AMBIENT_SIZE);
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("atmosphere"),
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            ..Default::default()
-        });
+        let sampler = sampler(device);
         let entry = |binding, view| wgpu::BindGroupEntry {
             binding,
             resource: wgpu::BindingResource::TextureView(view),
@@ -147,18 +126,27 @@ impl Atmosphere {
         }
         gpu.queue().submit(Some(encoder.finish()));
 
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("atmosphere sky"),
-            layout,
-            entries: &[
-                entry(shader_gen::ATMOSPHERE_T_LUT_BINDING, &transmittance),
-                entry(shader_gen::ATMOSPHERE_MS_LUT_BINDING, &multiscatter),
-                sampler_entry(shader_gen::ATMOSPHERE_SAMP_BINDING),
-            ],
-        });
+        let bind_group = sky_group(device, layout, [&transmittance, &multiscatter], &sampler);
         Atmosphere {
             ambient,
             bind_group,
+        }
+    }
+
+    /// The same bindings over 1x1 tables with nothing computed, for a march that samples none of them.
+    pub(crate) fn placeholder(gpu: &Gpu, layout: &wgpu::BindGroupLayout) -> Atmosphere {
+        let device = gpu.device();
+        let empty = |label| table(device, label, [1, 1], wgpu::TextureUsages::TEXTURE_BINDING);
+        let transmittance = empty("atmosphere transmittance placeholder");
+        let multiscatter = empty("atmosphere multiscatter placeholder");
+        Atmosphere {
+            ambient: empty("atmosphere ambient placeholder"),
+            bind_group: sky_group(
+                device,
+                layout,
+                [&transmittance, &multiscatter],
+                &sampler(device),
+            ),
         }
     }
 
@@ -170,4 +158,62 @@ impl Atmosphere {
     pub(crate) fn ambient(&self) -> &wgpu::TextureView {
         &self.ambient
     }
+}
+
+fn table(
+    device: &wgpu::Device,
+    label: &str,
+    [width, height]: [u32; 2],
+    usage: wgpu::TextureUsages,
+) -> wgpu::TextureView {
+    device
+        .create_texture(&wgpu::TextureDescriptor {
+            label: Some(label),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: FORMAT,
+            usage,
+            view_formats: &[],
+        })
+        .create_view(&wgpu::TextureViewDescriptor::default())
+}
+
+fn sampler(device: &wgpu::Device) -> wgpu::Sampler {
+    device.create_sampler(&wgpu::SamplerDescriptor {
+        label: Some("atmosphere"),
+        mag_filter: wgpu::FilterMode::Linear,
+        min_filter: wgpu::FilterMode::Linear,
+        ..Default::default()
+    })
+}
+
+/// The sky pipeline's group 1.
+fn sky_group(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    [transmittance, multiscatter]: [&wgpu::TextureView; 2],
+    sampler: &wgpu::Sampler,
+) -> wgpu::BindGroup {
+    let view = |binding, view| wgpu::BindGroupEntry {
+        binding,
+        resource: wgpu::BindingResource::TextureView(view),
+    };
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("atmosphere sky"),
+        layout,
+        entries: &[
+            view(shader_gen::ATMOSPHERE_T_LUT_BINDING, transmittance),
+            view(shader_gen::ATMOSPHERE_MS_LUT_BINDING, multiscatter),
+            wgpu::BindGroupEntry {
+                binding: shader_gen::ATMOSPHERE_SAMP_BINDING,
+                resource: wgpu::BindingResource::Sampler(sampler),
+            },
+        ],
+    })
 }

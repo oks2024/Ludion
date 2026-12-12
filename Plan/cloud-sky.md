@@ -194,3 +194,34 @@ that has to agree with it.
   decision 20: the axes and toggle, the `cloud_march` pass and its composite for every slab scene, the covered-texel
   skip, tier changes in play, and GPU tests in `render/tests/cloud_slab.rs`. The in-draw march (`sky_slab.wgsl`) is
   gone; the `cloud-slab` Windows golden is re-blessed for the new draw and `cloud-sky` is unchanged.
+- **08b2.** A budget file may name the preset it was calibrated at (`quality = "medium"`, absent = `full`);
+  `profile --check` and `--profile-check` refuse a report at another with `L4020`. The RTX 3090 budgets are
+  `budgets/pinned-rtx3090-cloud-slab.toml` (`full`) and `-cloud-slab-medium.toml`. The 150 ms first slab frame was
+  the driver compiling the slab's compute pipelines inside it (`Plan/volumetric-clouds-and-sky.md`); the atmosphere's
+  tables are now built only under the atmosphere sky, and `ludion docs clouds` says how to hide what is left.
+
+### Owed to the M4
+
+Target: 60 fps at 1920x1080 at the preset its budget names. Release, four runs each, on a plugged-in machine
+with nothing else on the GPU; record `sim.threads` from each report. The measuring command:
+
+```
+cargo run --release -p ludion-cli -- profile --scene <scene> --frames 120 --threads 8 [--quality <preset>] --json <out.json>
+```
+
+1. `examples/gallery/cloud-slab.yaml` at `medium` and `high` (`full` marches the clouds as `high` does; measure it
+   once for the rest of the frame): `gpu_frame_ms`, `cloud_march`, `transparents`, `scene`, `shafts`.
+2. The same scene with `mode: flat` (a scratch copy) and `examples/gallery/cloud-sky.yaml`, both at `full`: the
+   baseline and the owed `cloud-sky` twin.
+3. `Plan/artifacts/cloud-slab-worst-view.yaml` at `medium` and `high`.
+4. The first frame of the slab scene in a fresh process, right after a build whose cloud shaders changed, and again
+   warm: `load.gpu_upload_ms`, `load.first_frame_ms` and `load.renderer_init_ms` of a `--frames 1` report. The
+   slab's compile and bake show in `gpu_upload_ms`; `first_frame_ms` does not move with them.
+5. Decide the preset: the highest whose frame fits 16.7 ms in both item 1 (with fog and shafts) and item 3. If
+   `medium` does not, the slab is not ready there: report it, do not raise the ceiling. Then write the `apple-m4`
+   budget twin naming that preset.
+6. Bless the macOS `cloud-slab` and `cloud-sky` goldens:
+   `cargo run --release -p ludion-cli -- test --dir examples/gallery --filter cloud- --bless`.
+7. `cargo nextest run -p ludion-renderer needs_gpu_the_cloud_shadow_matches_the_cpu_twin`. It failed once on an M5
+   (not a pinned machine: 8 soft-edge pixels, the worst 9 levels off). Record the M4's result and figures; do not
+   loosen the tolerance there.

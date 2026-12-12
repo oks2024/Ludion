@@ -73,8 +73,7 @@ Every field written out:
 rims and darker undersides: a ray-marched slab one `scale` thick standing on `altitude`, so a cloud's
 shadow falls from its base. Pick it when the sky is in view and its cost is affordable: about 0.3 ms
 more GPU at 1080p on the pinned RTX 3090 at `full` (0.56 ms for the march and the sky draw on `cloud-slab`, against 0.24 ms for the flat layer there), growing with
-the sky's share of the screen. The first frame that draws a slab bakes its noise textures once
-(51 MiB, kept for the renderer's life, about 6 to 7 ms); a scene that never asks bakes nothing.
+the sky's share of the screen.
 
 - **Broken cloud toward the horizon** is cut back a little so gaps stay: a ray there crosses far more
   cloud than one overhead. Cover from 0.75 up stays closed.
@@ -82,6 +81,12 @@ the sky's share of the screen. The first frame that draws a slab bakes its noise
   `cover` 0.5 and 0.9. So in `slab`, `color` does not change the clouds at `cover` 0.5 or below:
   darken the sky colours too (see Day and night). Under the physical sky (dev switch) the atmosphere
   lights them at every cover.
+- **The first slab frame** of a run builds the slab's bake pipelines and noise textures (51 MiB, kept for the
+  renderer's life); a scene that never asks builds nothing. That frame takes about 8 ms longer than a steady one,
+  and about 100 ms longer when the driver has not cached the shaders (a first launch, or the first after a driver
+  or engine update). It is paid by whichever frame draws a slab first: the scene's first image, a switch of `mode`
+  in play, a change to a first slab scene. To hide it, draw one slab frame behind a loading screen or a fade; a
+  later switch then shows no hitch.
 - **An orthographic camera** sees the sky along one direction, so the slab is one colour.
 - **By preset** (`ludion docs quality`): the slab is marched in its own pass at half the render extent and
   composited at full resolution, so geometry edges stay sharp and nothing is carried between frames. `full` and

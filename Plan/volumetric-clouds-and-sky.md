@@ -294,10 +294,17 @@ Coverage 42.7 MiB (2048² with mips), detail 8 MiB, ambient LUT 8 KiB. The bakes
 draws a slab (or the volume). On the RTX 3090 at 1080x1080, submit and wait, the first slab frame takes 12.1 ms (median of 12 runs, against 5.0 ms steady) in a
 renderer that has already drawn flat frames, so the bake is about 7 ms.
 In a fresh process (12 runs each, driver shader cache warm) the first frame takes 13.3 ms for the slab (12.2 to 22.2)
-against 8.0 ms for flat (7.2 to 12.0), 5 ms apart; the box was noisier in the second half of the runs. A player's first launch also pays the driver's compile of the slab pipeline,
-which these runs could not show: a first run right after a shader change once took 150 ms, and changing the shader on
-purpose reproduced only 15 to 21 ms (with the renderer's creation 0.9 s against 0.43 s), so the 150 ms is unexplained
-and may include another job on the card. As shipped (the slab on `cloud-slab.yaml`
+against 8.0 ms for flat (7.2 to 12.0), 5 ms apart; the box was noisier in the second half of the runs. A player's first launch also pays the driver's compile of the slab's pipelines, which these
+runs could not show. Forced by a per-run salt in one shader at a time (ten fresh processes each, 1920x1080), that
+compile explains the 150 ms once seen after a shader change. The bake's compute pipelines cost about 98 ms inside the
+first slab frame and the atmosphere tables' about 50 ms, so a cold first slab frame takes about 163 ms against 25 ms
+with a warm driver cache; the cost sits in `load.gpu_upload_ms`, not `first_frame_ms`, and nothing is deferred to
+first use. A gradient sky samples none of those tables, so they are now built only under the atmosphere sky: a cold first
+slab frame takes about 119 ms against 22 ms warm, and a running scene switched from flat to slab hitches by about
+100 ms cold, 8 ms warm, and not at all once one slab frame has been drawn. The
+earlier attempt changed only a draw shader: the slab's two render pipelines are built with every other at renderer
+start, for flat scenes too, and cost 7 ms warm and 86 ms cold there. Revisit that when a game's start time matters.
+As shipped (the slab on `cloud-slab.yaml`
 against `cloud-sky.yaml`, 1920x1080, two interleaved runs each), the sky draw goes from 0.245 to 1.130 ms, +0.885 ms.
 
 ### Stability and grain
