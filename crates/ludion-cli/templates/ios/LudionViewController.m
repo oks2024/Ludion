@@ -165,6 +165,7 @@
         .safe_width = size[4],
         .safe_height = size[5],
         .quality = "{{quality}}",
+        .flat_clouds = {{flat_clouds}},
     };
     _game = ludion_game_start(&params);
     if (_game == NULL) {

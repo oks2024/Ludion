@@ -294,11 +294,7 @@ fn export_ios(
     let debug = options.debug;
     let project = canonical_project(project)?;
     let manifest = manifest::load(&project)?;
-    let substitutions = Substitutions {
-        name: &manifest.name,
-        bundle_id: manifest.ios_bundle_id()?,
-        quality: manifest.ios_quality()?.unwrap_or_default(),
-    };
+    let substitutions = Substitutions::from_manifest(&manifest)?;
     let out = resolve_out(out, &project)?;
     toolchain(target)?;
     let cook = crate::cook::CookRequest {
@@ -1185,14 +1181,26 @@ struct Substitutions<'a> {
     bundle_id: &'a str,
     /// `{{quality}}`: the `[ios]` quality preset, empty when the manifest names none.
     quality: &'a str,
+    /// `{{flat_clouds}}`: `true` unless `[ios] cloud_slab = true`.
+    flat_clouds: bool,
 }
 
-impl Substitutions<'_> {
+impl<'a> Substitutions<'a> {
+    fn from_manifest(manifest: &'a manifest::Manifest) -> Result<Self, Diagnostic> {
+        Ok(Substitutions {
+            name: &manifest.name,
+            bundle_id: manifest.ios_bundle_id()?,
+            quality: manifest.ios_quality()?.unwrap_or_default(),
+            flat_clouds: !manifest.ios_cloud_slab(),
+        })
+    }
+
     /// The dumb `{{…}}` substitution.
     fn apply(&self, body: &str) -> String {
         body.replace("{{name}}", self.name)
             .replace("{{bundle_id}}", self.bundle_id)
             .replace("{{quality}}", self.quality)
+            .replace("{{flat_clouds}}", &self.flat_clouds.to_string())
     }
 }
 
@@ -1552,6 +1560,7 @@ mod tests {
             name: "probe",
             bundle_id: "dev.ludion.probe",
             quality: "",
+            flat_clouds: true,
         };
 
         write_ios_export(&out, &project, &manifest, &substitutions, &archive, &[]).unwrap();
@@ -1596,6 +1605,7 @@ mod tests {
             name,
             bundle_id: "dev.ludion.probe",
             quality: "",
+            flat_clouds: true,
         };
         write_ios_export(
             &root.join("out"),
@@ -1610,6 +1620,40 @@ mod tests {
     fn touch(path: &Path) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, "x").unwrap();
+    }
+
+    #[test]
+    fn the_app_asks_for_flat_clouds_unless_the_manifest_takes_the_slab() {
+        let (root, project) = bare_project("clouds");
+        let out = root.join("out");
+        for (line, flat) in [
+            ("", true),
+            ("cloud_slab = false\n", true),
+            ("cloud_slab = true\n", false),
+        ] {
+            std::fs::write(
+                project.join("ludion.toml"),
+                format!(
+                    "name = \"probe\"\ndefault_scene = \"scenes/main.yaml\"\n[ios]\nbundle_id = \"a.b\"\n{line}"
+                ),
+            )
+            .unwrap();
+            let manifest = manifest::load(&project).unwrap();
+            let substitutions = Substitutions::from_manifest(&manifest).unwrap();
+            let archive = root.join("libgame.a");
+            write_ios_export(&out, &project, &manifest, &substitutions, &archive, &[]).unwrap();
+            let controller = TEMPLATES
+                .iter()
+                .find(|t| t.rel_path.ends_with("LudionViewController.m"))
+                .unwrap();
+            let body = std::fs::read_to_string(out.join(substitutions.apply(controller.rel_path)))
+                .unwrap();
+            assert!(
+                body.contains(&format!(".flat_clouds = {flat},")),
+                "{line:?}: {body}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -1823,6 +1867,7 @@ mod tests {
             name: "probe",
             bundle_id: "dev.ludion.probe",
             quality: "",
+            flat_clouds: true,
         };
         let mut expected: Vec<String> = TEMPLATES
             .iter()
@@ -1919,6 +1964,7 @@ mod tests {
             name: "probe",
             bundle_id: "dev.ludion.probe",
             quality: "",
+            flat_clouds: true,
         };
         write_ios_export(
             &root.join("out"),
@@ -2029,6 +2075,7 @@ roots = [\"assets/derived\"]
             name: "probe",
             bundle_id: "dev.ludion.probe",
             quality: "",
+            flat_clouds: true,
         };
 
         let held = crate::sync::lock_imports(&project, &manifest.imports).unwrap();
@@ -2080,6 +2127,7 @@ roots = [\"assets/derived\"]
                     name: "vigil",
                     bundle_id: "dev.ludion.vigil",
                     quality: "medium",
+                    flat_clouds: false,
                 }
                 .apply(text);
                 assert!(!out.contains("{{"), "{}: {out}", template.rel_path);

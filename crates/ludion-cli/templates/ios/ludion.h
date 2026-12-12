@@ -39,6 +39,7 @@ typedef struct {
     bool paused;                // start the engine paused
     uint32_t safe_x, safe_y, safe_width, safe_height;  // the safe area in pixels; all zero = whole surface
     const char *quality;        // the shipped render quality, below LUDION_QUALITY; NULL or "" = none
+    bool flat_clouds;           // draw slab clouds flat unless LUDION_QUALITY names a quality
 } LudionStartParams;
 
 typedef struct {

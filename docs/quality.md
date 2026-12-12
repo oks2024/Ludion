@@ -91,6 +91,7 @@ geometry stay sharp, SMAA and the transparents are untouched, and the image depe
 state). `cloud_steps` and `cloud_light_steps` are the view and the sun-ward step counts. However few view steps run,
 the coverage is read at the footprint 128 steps would give, so the small distant clouds a long low ray crosses are
 not blurred away. A game that changes the quality in play keeps the baked textures; only the step counts change.
+An exported iOS app has `cloud_slab` off under every preset unless `[ios] cloud_slab = true` or `LUDION_QUALITY` names one.
 
 | preset | `cloud_slab` | `cloud_scale` | `cloud_steps` | `cloud_light_steps` |
 | --- | --- | --- | --- | --- |

@@ -100,6 +100,9 @@ pub struct IosSection {
     /// The render quality preset the app ships with (`medium`); absent is `full`. Whoever launches
     /// the app can still override it with `LUDION_QUALITY`.
     pub quality: Option<String>,
+    /// Whether the app draws `slab` clouds as the slab; absent is `false`, the flat layer.
+    /// `LUDION_QUALITY` overrides it at launch.
+    pub cloud_slab: Option<bool>,
 }
 
 /// The `[windows]` table.
@@ -535,6 +538,14 @@ impl Manifest {
             ))),
         }
     }
+
+    /// `[ios] cloud_slab`, `false` when the manifest does not say.
+    pub fn ios_cloud_slab(&self) -> bool {
+        self.ios
+            .as_ref()
+            .and_then(|ios| ios.cloud_slab)
+            .unwrap_or(false)
+    }
 }
 
 #[cfg(test)]
@@ -578,6 +589,19 @@ mod tests {
             parse("name = \"a\"\ndefault_scene = \"s/a.yaml\"\n[ios]\nbundle_id = \"a.b\"\n")
                 .unwrap();
         assert_eq!(none.ios_quality().unwrap(), None);
+    }
+
+    #[test]
+    fn the_ios_cloud_slab_is_off_unless_named() {
+        let with = |line: &str| {
+            parse(&format!(
+                "name = \"a\"\ndefault_scene = \"s/a.yaml\"\n[ios]\nbundle_id = \"a.b\"\n{line}"
+            ))
+            .unwrap()
+        };
+        assert!(!with("").ios_cloud_slab());
+        assert!(!with("cloud_slab = false\n").ios_cloud_slab());
+        assert!(with("cloud_slab = true\n").ios_cloud_slab());
     }
 
     #[test]

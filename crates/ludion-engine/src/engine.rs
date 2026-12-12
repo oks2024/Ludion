@@ -426,6 +426,9 @@ pub struct Engine {
     /// Whether a host flag named the quality, so a settings request persists but does not apply
     /// ([`pin_quality`](Engine::pin_quality)).
     quality_pinned: bool,
+    /// Whether an unpinned quality draws slab clouds as the flat layer
+    /// ([`default_to_flat_clouds`](Engine::default_to_flat_clouds)).
+    flat_clouds: bool,
     /// The window host's channel for window-mode changes
     /// ([`set_window_mode_sender`](Engine::set_window_mode_sender)); unset headless.
     window_mode_sender: Option<crossbeam_channel::Sender<crate::WindowMode>>,
@@ -1021,6 +1024,7 @@ impl Engine {
             anti_aliasing_settings: None,
             brightness_settings: 0.0,
             quality_pinned: false,
+            flat_clouds: false,
             window_mode_sender: None,
             window_mode_reports: None,
             live_window_mode: None,
@@ -1397,6 +1401,9 @@ impl Engine {
     /// already in use as well as to one this engine has yet to create.
     pub fn set_quality(&mut self, setting: QualitySetting) {
         self.quality = setting;
+        if self.flat_clouds && !self.quality_pinned {
+            self.quality.quality.cloud_slab = false;
+        }
         if let Some(renderer) = self.renderer.as_mut() {
             renderer.set_quality(self.quality.quality, self.quality.params);
         }
@@ -6211,6 +6218,25 @@ impl Engine {
         if named || self.settings.graphics.quality.is_none() {
             self.set_quality(setting);
         }
+    }
+
+    /// Makes this host draw a `slab` cloud layer as the flat one, under the current quality and any
+    /// later unpinned one, so neither a saved preset nor a settings request turns the slab on. A
+    /// pinned quality keeps its own `cloud_slab`, so call this after
+    /// [`apply_startup_quality`](Engine::apply_startup_quality).
+    ///
+    /// # Example
+    /// ```
+    /// use ludion_engine::{Engine, QualitySetting};
+    ///
+    /// let mut engine = Engine::new();
+    /// engine.default_to_flat_clouds();
+    /// engine.set_quality(QualitySetting::full());
+    /// assert!(!engine.quality().quality.cloud_slab);
+    /// ```
+    pub fn default_to_flat_clouds(&mut self) {
+        self.flat_clouds = true;
+        self.set_quality(self.quality.clone());
     }
 
     /// Wires the one-directional channel to the window host: each change of the game's

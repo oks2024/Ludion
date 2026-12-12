@@ -96,6 +96,9 @@ pub struct StartOptions {
     /// The quality a packaged build ships with, used when neither `quality` nor `LUDION_QUALITY`
     /// chooses one — so whoever launches the build can still override it.
     pub packaged_quality: Option<String>,
+    /// Draw `slab` clouds flat unless the quality is named
+    /// ([`Engine::default_to_flat_clouds`](ludion_engine::Engine::default_to_flat_clouds)).
+    pub flat_clouds: bool,
     /// The host's anti-aliasing mode, in place of the builder default. A game's runtime request still
     /// beats it.
     pub anti_aliasing: Option<ludion_engine::AntiAliasing>,
@@ -908,6 +911,10 @@ fn stop_pair(options: &StartOptions) -> (Stopper, StopWait) {
 fn apply_host_settings(engine: &mut ludion_engine::Engine, options: &StartOptions) {
     if let Some(mode) = options.anti_aliasing {
         engine.set_anti_aliasing(mode);
+    }
+    // After the startup quality, which pins a named one past this default.
+    if options.flat_clouds {
+        engine.default_to_flat_clouds();
     }
 }
 

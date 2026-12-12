@@ -52,6 +52,7 @@ attaches): `xcrun simctl io <udid> screenshot m.png` writes the portrait framebu
 | `[audio] voices_per_sound`, `voices_total` | Optional voice caps (defaults 4 and 64; `ludion docs audio`). The manifest ships in the app's content, so the app honours them. |
 | `[ios] bundle_id` | The app's identifier, `A-Z a-z 0-9 . -` only (`_` is refused). |
 | `[ios] quality` | Optional: the render quality preset the app ships with (`low`, `medium`, `high`, `full`; absent is `full`). A preset name only — no override file. |
+| `[ios] cloud_slab` | Optional: `true` draws `Clouds.mode: slab` as the slab; absent or `false` draws the flat layer, whichever preset the player picks (`ludion docs clouds`). |
 | `[windows] icon` | Optional: a project-relative `.ico`, the Windows player's app icon. |
 
 The export folder (`--out`; new, empty, or holding a previous export's `.ludion-export` marker,
@@ -87,7 +88,8 @@ everything else, including `build/` and Xcode's user data inside the project:
   or the export fails naming the recipe.
 - **The shipped quality is a default, not a lock.** `LUDION_QUALITY` in the Xcode scheme or a
   `devicectl … --environment-variables` launch still outranks `[ios] quality`, so a device test
-  needs no re-export (`ludion docs quality`).
+  needs no re-export (`ludion docs quality`). The flat cloud layer is a default in the same way:
+  `[ios] cloud_slab = false` holds against a saved or requested preset, and `LUDION_QUALITY` lifts it.
 - **Pick your own `bundle_id` before the first device install and keep it.** A free Apple team
   registers only a few app IDs a week; `ludion new` writes `com.example.<name>` as a placeholder.
 - **Refusals come before the build.** `L0024` for a flag combination or two `--replay` files of the same name, `L0023` for the manifest, an overlapping or occupied `--out`,

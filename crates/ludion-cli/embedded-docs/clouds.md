@@ -89,6 +89,7 @@ the sky's share of the screen. The first frame that draws a slab bakes its noise
   filled with sky); `medium` marches 40 (0.40 and 0.61 ms) and shows faint vertical streaks on a low cloud bank
   and a little grain on small clouds' edges; `low` draws the flat layer, so a machine at `low` sees `flat`:
   check a slab scene there too.
+- **On iOS** an exported app draws the flat layer unless `[ios] cloud_slab = true` (`ludion docs export`).
 
 ## What reads the layer
 

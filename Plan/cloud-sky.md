@@ -117,32 +117,35 @@ that has to agree with it.
     it does not change broken clouds: darken the sky colours too. The physical atmosphere (dev switch) keeps its own
     ambient at every cover.
 
-20. **A quality tier for the slab.** `Quality::cloud_slab` (off only at `low`: the sky draws the layer flat, byte for byte as
-    the scene authored `mode: flat`, with no bake) and `QualityParams::{cloud_scale, cloud_steps, cloud_light_steps}`.
-    The slab has one draw: the march runs in its own `cloud_march` pass over a half-float transient at `cloud_scale` of
-    the render extent, at any scale up to `1.0` (`PostChain::cloud_march` from `for_scene`, `masked` and `frame_chain`,
-    like `paint_scale`), reading the opaque depth only to skip the texels whose whole composite footprint is covered by
-    geometry, and the sky draw (`sky_cloud_layer.wgsl`) composites it at full resolution inside its own depth test, so
-    silhouettes stay sharp and no cloud bleeds onto geometry. The march outputs in-scattered light (rgb) and
-    transmittance (a); the background, the horizon band and the sun disc stay a function of the view direction that the
-    composite multiplies, so stars and bodies can later sit between them. The filter is a four-tap tent at half a march
-    texel and the jitter stays on. Values: `full` = `high` 0.5 / 64 / 6, `medium` 0.5 / 40 / 6. `full` and `high`
-    draw the slab the same: nothing with more steps (96, 128) or more pixels (0.75, 1.0) was visibly closer to the
-    reference, and the best (0.75 / 96) gained at most 0.0012 SSIM (0.0006 on `away-0.54`, 0.0012 on `low-sun`) for 1.3 to 2.5 times the time (2.18 ms against 0.87 on `away-0.54`; 0.5 / 96 costs 1.11). The coverage mip is read at the
-    footprint `SLAB_FOOTPRINT_STEPS` = 128 steps would give: read at the march's own step, 40 or 64 steps picked a mip
-    so blurred along a long low ray that small distant clouds fell below the threshold (covered share in `away-0.3`,
-    a 256-step march at the render extent 0.1264, the supersampled reference 0.1358: 0.1202 at `high` and 0.1177 at
-    `medium` with the old cap of 56, 0.1276 and 0.1271 with 128; 256 measured the same, the cap costs 0.06 ms at most,
-    and no 1080p setting reaches 0.1358). `medium` keeps faint vertical streaks on a low bank and a little grain on small
-    clouds' edges (40 steps with the jitter); no crawl in a 0.05° per frame pan.
-    **The reference** is the same march at 3840x2160 and 512 steps, box-filtered to 1080p: a plain 256-step march at
-    the render extent is itself aliased at cloud edges (it lacks about 7 % of the covered pixels in `away-0.3`), so a variant measured against it is rewarded for sharing its aliasing. Against the supersampled
-    one, SSIM on the sky-only twins of `away-0.54`: `high` 0.9971, `medium` 0.9963, 0.75 / 96 0.9977 (all at the cap of 128
-    or 256); `high` at the old cap of 56 0.9956. The tier keeps no temporal state;
-    `LUDION_SPIKE_CLOUDS=volume` ignores it. A quality change in play rewrites the step counts in the slab's parameter
-    buffer and never re-bakes. Measured on the pinned RTX 3090 at 1080p (`cloud_march` plus `transparents`, `cloud-slab` |
-    `away-0.54`, median of four runs): `full` and `high` 0.56 | 0.87 ms, `medium` 0.40 | 0.61, against 1.11 | 2.48 for
-    the in-draw march the tier replaced. The M4 figure is an estimate, not a measurement.
+20. **A quality tier for the slab.** `Quality::cloud_slab` (off only at `low`: the sky draws the layer flat, byte for byte
+    as the scene authored `mode: flat`, with no bake) and `QualityParams::{cloud_scale, cloud_steps, cloud_light_steps}`.
+    An exported iOS app also draws the flat layer unless `[ios] cloud_slab = true`, under any saved or requested preset;
+    `LUDION_QUALITY` overrides that default. The slab has one draw: the march runs in its own `cloud_march` pass over a
+    half-float transient at `cloud_scale` of the render extent, at any scale up to `1.0` (`PostChain::cloud_march` from
+    `for_scene`, `masked` and `frame_chain`, like `paint_scale`), reading the opaque depth only to skip the texels whose
+    whole composite footprint is covered by geometry, and the sky draw (`sky_cloud_layer.wgsl`) composites it at full
+    resolution inside its own depth test, so silhouettes stay sharp and no cloud bleeds onto geometry. The march outputs
+    in-scattered light (rgb) and transmittance (a); the background, the horizon band and the sun disc stay a function of
+    the view direction that the composite multiplies, so stars and bodies can later sit between them. The filter is a
+    four-tap tent at half a march texel and the jitter stays on. Values: `full` = `high` 0.5 / 64 / 6, `medium` 0.5 / 40 /
+    6. `full` and `high` draw the slab the same: nothing with more steps (96, 128) or more pixels (0.75, 1.0) was visibly
+    closer to the reference, and the best (0.75 / 96) gained at most 0.0012 SSIM (0.0006 on `away-0.54`, 0.0012 on
+    `low-sun`) for 1.3 to 2.5 times the time (2.18 ms against 0.87 on `away-0.54`; 0.5 / 96 costs 1.11). The coverage mip
+    is read at the footprint `SLAB_FOOTPRINT_STEPS` = 128 steps would give: read at the march's own step, 40 or 64 steps
+    picked a mip so blurred along a long low ray that small distant clouds fell below the threshold (covered share in
+    `away-0.3`, a 256-step march at the render extent 0.1264, the supersampled reference 0.1358: 0.1202 at `high` and
+    0.1177 at `medium` with the old cap of 56, 0.1276 and 0.1271 with 128; 256 measured the same, the cap costs 0.06 ms at
+    most, and no 1080p setting reaches 0.1358). `medium` keeps faint vertical streaks on a low bank and a little grain on
+    small clouds' edges (40 steps with the jitter); no crawl in a 0.05° per frame pan.
+    **The reference** is the same march at 3840x2160 and 512 steps, box-filtered to 1080p: a plain 256-step march at the
+    render extent is itself aliased at cloud edges (it lacks about 7 % of the covered pixels in `away-0.3`), so a variant
+    measured against it is rewarded for sharing its aliasing. Against the supersampled one, SSIM on the sky-only twins of
+    `away-0.54`: `high` 0.9971, `medium` 0.9963, 0.75 / 96 0.9977 (all at the cap of 128 or 256); `high` at the old cap of
+    56 0.9956. The tier keeps no temporal state; `LUDION_SPIKE_CLOUDS=volume` ignores it. A quality change in play
+    rewrites the step counts in the slab's parameter buffer and never re-bakes. Measured on the pinned RTX 3090 at 1080p
+    (`cloud_march` plus `transparents`, `cloud-slab` | `away-0.54`, median of four runs): `full` and `high` 0.56 | 0.87
+    ms, `medium` 0.40 | 0.61, against 1.11 | 2.48 for the in-draw march the tier replaced. The M4 figure is an estimate,
+    not a measurement.
     **Golden:** `cloud-slab` was re-blessed for the new draw. Its one failing tile, a small blue gap in the low bank,
     reads the same at `cloud_scale` 1.0 (mean difference 0.65 against 2.2 to the old golden), so the fainter gap is the
     footprint cap bringing back cloud the old draw missed, not the half resolution.

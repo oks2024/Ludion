@@ -155,6 +155,9 @@ pub struct LudionStartParams {
     /// The render quality the build ships with (`PRESET|FILE`), used when `LUDION_QUALITY` names
     /// none; null or empty is none.
     pub quality: *const c_char,
+    /// Draw a `slab` cloud layer as the flat one, whatever preset the player picks; a quality
+    /// `LUDION_QUALITY` names keeps its own.
+    pub flat_clouds: bool,
 }
 
 /// Every `GamepadButton`, by the index C names it with.
@@ -271,6 +274,7 @@ unsafe fn try_start(
             params.safe_height,
         ),
         packaged_quality: quality,
+        flat_clouds: params.flat_clouds,
         #[cfg(feature = "wire")]
         listen,
         #[cfg(feature = "wire")]
@@ -640,6 +644,7 @@ mod tests {
             safe_width: 0,
             safe_height: 0,
             quality: std::ptr::null(),
+            flat_clouds: false,
         }
     }
 
