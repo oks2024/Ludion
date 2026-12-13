@@ -129,6 +129,10 @@ the last bit across OS and arch; render (`extract`) builds every model matrix fr
 (resize, fits, teleport). The behaviour
 is `ludion docs motor`; the carry-after-slide order is load-bearing and explained there.
 
+A collider's `user_data` holds the entity in its low 64 bits and, in the high 64, the bits of the
+`CharacterMotor` above it (the outermost) plus one, `0` for none. `sync_collider_owners` writes it in
+the physics write pass; `entity_from_bits` reads the low half only.
+
 ## Shapes and layers
 
 The shape table, `aabb`/heightfield layout, mesh colliders and `CollisionLayers`: `ludion devdocs physics-shapes`.

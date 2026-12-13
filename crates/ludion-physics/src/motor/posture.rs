@@ -83,6 +83,7 @@ pub fn set_character_posture<P: PhysicsPose>(
         };
         if let Some(blocker) = fit_blocker(
             physics,
+            world,
             entity,
             &target,
             feet,

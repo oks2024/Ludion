@@ -3,6 +3,7 @@
 
 use bincode::Options;
 use core::fmt;
+use std::any::TypeId;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
@@ -13,7 +14,7 @@ use ludion_core::ids::EntityId;
 use ludion_core::math::euler_xyz_degrees_to_quat;
 use ludion_core::suggest::nearest;
 use ludion_core::time::{FrameIndex, GameClock, TickRate, TickSerial};
-use ludion_ecs::World;
+use ludion_ecs::{Parent, World};
 use ludion_spatial::{
     AxisLock, Body, Collider, CombineRule, CompoundPart, Joint, JointKind, JointMotor, Plane,
     RigidBody, Shape, Velocity,
@@ -35,7 +36,8 @@ use crate::joints::{
 };
 use crate::layer_set::LayerSet;
 use crate::meshes::TriangleMesh;
-use crate::motor::{LaneReport, MotorQueryStats, MoveReport};
+use crate::motor::family::outermost_motor;
+use crate::motor::{CharacterMotor, LaneReport, MotorQueryStats, MoveReport};
 use crate::queries::QueryFilter;
 use crate::sensors::SensorEvent;
 use crate::surface_tag::{CellSurfaces, SurfaceId, SurfaceTable};
@@ -3069,6 +3071,38 @@ impl PhysicsWorld {
         self.resolve_query_masks(false);
     }
 
+    /// Records in each body's colliders the outermost `CharacterMotor` above it, or none. Colliders
+    /// are in the blob, so a restored world knows the owner of a child despawned since.
+    pub(crate) fn sync_collider_owners(&mut self, world: &World) {
+        let parented = world
+            .entity_indices_with(TypeId::of::<Parent>())
+            .next()
+            .is_some();
+        let parents = world.read_column::<Parent>();
+        let motors = world.read_column::<CharacterMotor>();
+        for entry in &self.table {
+            let owner = parented
+                .then(|| outermost_motor(&parents, &motors, entry.entity))
+                .flatten();
+            let data = collider_bits(entry.entity, owner);
+            let Some(body) = self.rapier.bodies.get(entry.body) else {
+                continue;
+            };
+            for &handle in body.colliders() {
+                // Read first: `get_mut` puts the collider in the solver's modified set.
+                if self
+                    .rapier
+                    .colliders
+                    .get(handle)
+                    .is_some_and(|collider| collider.user_data != data)
+                    && let Some(collider) = self.rapier.colliders.get_mut(handle)
+                {
+                    collider.user_data = data;
+                }
+            }
+        }
+    }
+
     /// Resolves each entity's `QueryLayers` to a bitmask under the current layer table. An entity
     /// naming an undeclared layer gets mask `0` and one `L1186` rejection, and keeps its body.
     fn resolve_query_masks(&mut self, report: bool) {
@@ -3986,10 +4020,22 @@ pub(crate) fn to_pose(translation: [f32; 3], rotation: [f32; 4]) -> Pose {
     )
 }
 
-/// A collider's `user_data`, encoding `entity` so [`collect_contacts`](PhysicsWorld::collect_contacts)
-/// can map a contact pair's two colliders back to entities without a second lookup table.
+/// The low 64 bits of a collider's `user_data`, encoding `entity` so
+/// [`collect_contacts`](PhysicsWorld::collect_contacts) can map a contact pair's two colliders back
+/// to entities without a second lookup table.
 fn entity_bits(entity: EntityId) -> u128 {
     u128::from(entity.index()) | (u128::from(entity.generation()) << 32)
+}
+
+/// A collider's whole `user_data`: [`entity_bits`] in the low 64 bits, and in the high 64 the bits
+/// of the motor that owns it plus one, `0` for none.
+fn collider_bits(entity: EntityId, owner: Option<EntityId>) -> u128 {
+    entity_bits(entity) | owner.map_or(0, |motor| (entity_bits(motor) + 1) << 64)
+}
+
+/// Whether [`PhysicsWorld::sync_collider_owners`] recorded `motor` as the owner in `user_data`.
+pub(crate) fn owned_by(user_data: u128, motor: EntityId) -> bool {
+    user_data >> 64 == entity_bits(motor) + 1
 }
 
 /// Validates a tagged blob's version and solver pin (the bytes after the magic) and returns the
@@ -4056,6 +4102,19 @@ mod tests {
 
     use super::*;
     use crate::systems::{DEFAULT_SOLVER_ITERATIONS, DEFAULT_STABILIZATION_ITERATIONS};
+
+    #[test]
+    fn an_owner_leaves_the_entity_bits_of_user_data_alone() {
+        let body = EntityId::new(7, 3);
+        let motor = EntityId::new(0, 0);
+        let bare = collider_bits(body, None);
+        let owned = collider_bits(body, Some(motor));
+        assert_eq!(bare, entity_bits(body));
+        assert_eq!(owned as u64, bare as u64);
+        assert_eq!(entity_from_bits(owned), body);
+        assert!(owned_by(owned, motor) && !owned_by(bare, motor));
+        assert!(!owned_by(owned, body));
+    }
 
     fn tagged_blob() -> Vec<u8> {
         PhysicsWorld::new(TickRate::DEFAULT).to_bytes().unwrap()

@@ -4,11 +4,12 @@
 
 use ludion_core::ids::EntityId;
 use ludion_core::math::sqrt;
-use ludion_ecs::{Parent, World};
+use ludion_ecs::World;
 use ludion_spatial::Collider;
 use rapier3d::prelude::{BoundingVolume, Pose, SharedShape, Vector};
 
 use super::component::ThrustMotor;
+use crate::motor::family::lineage;
 use crate::motor::sweep::{BLOCKING, clean_normal};
 use crate::motor::{CharacterMotor, Gather, motor_filter, motor_partners};
 use crate::queries::QueryHit;
@@ -26,9 +27,6 @@ const MIN_FLAT: f32 = 0.2;
 const GATHER_SLACK: f32 = 0.05;
 /// The longest travel a gather box is sized for; a longer move falls back to the BVH.
 const MAX_GATHER: f32 = 1e6;
-/// The most `Parent` links followed from a candidate; a longer chain is a cycle. Matches
-/// `MAX_HIERARCHY_DEPTH` in `ludion-engine`, which this crate cannot see.
-const MAX_ANCESTORS: usize = 64;
 /// How far outside a face plane a part must be to count as clear of it: above the rounding of a
 /// pose near the origin, and small enough that a part level with a face is not clear of it.
 const CLEAR: f32 = 1e-5;
@@ -645,26 +643,8 @@ impl<'a> Mover<'a> {
         (-deepest.gap > self.skin).then_some(deepest)
     }
 
-    /// `entity` and every live ancestor of it, nearest first; stops at a root, a dead parent or
-    /// [`MAX_ANCESTORS`] links.
     fn lineage(&self, entity: EntityId) -> impl Iterator<Item = EntityId> + '_ {
-        let mut next = Some(entity);
-        let mut links = 0;
-        std::iter::from_fn(move || {
-            let current = next?;
-            next = if links < MAX_ANCESTORS {
-                links += 1;
-                self.world
-                    .get_unrecorded::<Parent>(current)
-                    .ok()
-                    .flatten()
-                    .map(|parent| parent.0)
-                    .filter(|parent| self.world.is_alive(*parent))
-            } else {
-                None
-            };
-            Some(current)
-        })
+        lineage(self.world, entity)
     }
 
     /// Whether the motor's queries skip `candidate`: it is dead, or this motor's body is among its

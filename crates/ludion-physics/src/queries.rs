@@ -15,6 +15,7 @@ use rapier3d::prelude::{
 use crate::motor::Gather;
 use crate::motor::capsule_box::{self, LocalHit, QuerySegment};
 use crate::motor::capsule_grid::{self, GridCast};
+use crate::motor::family::QuerySieve;
 use crate::motor::query_stats::{QueryKind, count};
 use crate::surface_tag::SurfaceId;
 use crate::sweep::SweepFilter;
@@ -402,7 +403,7 @@ impl PhysicsWorld {
         origin: [f32; 3],
         unit_dir: [f32; 3],
         max_distance: f32,
-        filter: &SweepFilter,
+        filter: &impl QuerySieve,
         gather: Option<&Gather>,
     ) -> Vec<QueryHit> {
         let ray = Ray::new(to_vector(origin), to_vector(unit_dir));
@@ -440,6 +441,9 @@ impl PhysicsWorld {
                     .rapier
                     .query_pipeline()
                     .intersect_ray(ray, max_distance, true)
+                    .filter(|(_, collider, _)| {
+                        !filter.looks_through(entity_from_bits(collider.user_data), collider)
+                    })
                     .filter_map(|(_, collider, intersection)| hit(collider, intersection))
                     .collect(),
             };
@@ -521,7 +525,7 @@ impl PhysicsWorld {
         rotation: [f32; 4],
         unit_dir: [f32; 3],
         max_distance: f32,
-        filter: &SweepFilter,
+        filter: &impl QuerySieve,
         gather: Option<&Gather>,
         exact_boxes: bool,
     ) -> Result<Vec<QueryHit>, PhysicsError> {
@@ -553,7 +557,7 @@ impl PhysicsWorld {
         rotation: [f32; 4],
         unit_dir: [f32; 3],
         max_distance: f32,
-        filter: &SweepFilter,
+        filter: &impl QuerySieve,
         gather: Option<&Gather>,
         exact_boxes: bool,
     ) -> Vec<QueryHit> {
@@ -566,7 +570,7 @@ impl PhysicsWorld {
         let segment = exact_boxes.then(|| QuerySegment::of(query_shape)).flatten();
         let pipeline = self.rapier.query_pipeline();
         let mut hits = Vec::new();
-        self.visit(gather, swept, |collider| {
+        self.visit(gather, swept, filter, |collider| {
             let entity = entity_from_bits(collider.user_data);
             if filter.drops(self, entity, collider) {
                 return;
@@ -692,6 +696,20 @@ impl PhysicsWorld {
         Ok(self.overlap_hits(&*built, translation, rotation, &drops, None))
     }
 
+    /// [`overlap`](PhysicsWorld::overlap) with the filter already resolved.
+    pub(crate) fn overlap_sieved(
+        &self,
+        shape: &Shape,
+        translation: [f32; 3],
+        rotation: [f32; 4],
+        sieve: &impl QuerySieve,
+    ) -> Result<Vec<EntityId>, PhysicsError> {
+        check_finite("translation", &translation)?;
+        check_rotation(rotation)?;
+        let built = self.query_shape(shape)?;
+        Ok(self.overlap_hits(&*built, translation, rotation, sieve, None))
+    }
+
     /// `shape` built as a query shape: [`PhysicsError::QueryInput`] for a composite,
     /// [`PhysicsError::QueryShape`] for one the solver cannot build.
     fn query_shape(&self, shape: &Shape) -> Result<SharedShape, PhysicsError> {
@@ -703,13 +721,13 @@ impl PhysicsWorld {
 
     /// [`overlap`](PhysicsWorld::overlap) past the input checks, with the filter resolved and
     /// `query_shape` built: rapier's `intersect_shape` test, over `gather` when it covers the
-    /// shape's box (the gather has already applied `drops`).
+    /// shape's box (the gather has already applied `drops` and `looks_through`).
     fn overlap_hits(
         &self,
         query_shape: &dyn ParryShape,
         translation: [f32; 3],
         rotation: [f32; 4],
-        drops: &SweepFilter,
+        drops: &impl QuerySieve,
         gather: Option<&Gather>,
     ) -> Vec<EntityId> {
         let start = to_pose(translation, rotation);
@@ -731,7 +749,8 @@ impl PhysicsWorld {
                 .intersect_shape(start, query_shape)
                 .filter_map(|(_, collider)| {
                     let entity = entity_from_bits(collider.user_data);
-                    (!drops.drops(self, entity, collider)).then_some(entity)
+                    (!drops.drops(self, entity, collider) && !drops.looks_through(entity, collider))
+                        .then_some(entity)
                 })
                 .collect(),
         };

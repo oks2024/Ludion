@@ -9,9 +9,9 @@ use rapier3d::prelude::{BoundingVolume, SharedShape};
 use crate::motor::Gather;
 use crate::motor::capsule_box::{self, LocalContact, QuerySegment};
 use crate::motor::capsule_grid;
+use crate::motor::family::QuerySieve;
 use crate::motor::query_stats::{QueryKind, count};
 use crate::queries::{QueryHit, check_cast, check_ray};
-use crate::sweep::SweepFilter;
 use crate::world::{
     PhysicsWorld, cmp_triple, entity_from_bits, from_vector, shape_builder, to_pose,
 };
@@ -67,7 +67,7 @@ impl PhysicsWorld {
         rotation: [f32; 4],
         direction: [f32; 3],
         length: f32,
-        filter: &SweepFilter,
+        filter: &impl QuerySieve,
         gather: Option<&Gather>,
         skip: impl Fn(&QueryHit) -> bool,
     ) -> Option<QueryHit> {
@@ -95,7 +95,7 @@ impl PhysicsWorld {
         center: [f32; 3],
         rotation: [f32; 4],
         prediction: f32,
-        filter: &SweepFilter,
+        filter: &impl QuerySieve,
         gather: Option<&Gather>,
     ) -> Vec<Contact> {
         let at = to_pose(center, rotation);
@@ -103,7 +103,7 @@ impl PhysicsWorld {
         let segment = QuerySegment::of(shape);
         let pipeline = self.rapier.query_pipeline();
         let mut contacts = Vec::new();
-        self.visit(gather, aabb, |collider| {
+        self.visit(gather, aabb, filter, |collider| {
             let entity = entity_from_bits(collider.user_data);
             if filter.drops(self, entity, collider) {
                 return;
@@ -162,7 +162,7 @@ impl PhysicsWorld {
         prop: EntityId,
         direction: [f32; 3],
         limit: f32,
-        filter: &SweepFilter,
+        filter: &impl QuerySieve,
         gather: Option<&Gather>,
         skip: impl Fn(EntityId) -> bool,
     ) -> f32 {
@@ -203,7 +203,7 @@ impl PhysicsWorld {
         &self,
         origin: [f32; 3],
         length: f32,
-        filter: &SweepFilter,
+        filter: &impl QuerySieve,
         gather: Option<&Gather>,
     ) -> Option<QueryHit> {
         let unit_dir = check_ray(origin, [0.0, -1.0, 0.0], length).ok()?;

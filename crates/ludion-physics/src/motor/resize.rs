@@ -3,15 +3,17 @@
 
 use ludion_core::ids::EntityId;
 use ludion_core::math::sin_cos;
-use ludion_ecs::World;
+use ludion_ecs::{Parent, World};
 use ludion_spatial::Shape;
 
 use super::component::{CharacterMotor, CharacterMotorState, check, in_force, motor_in_force};
+use super::family::MotorFilter;
 use super::ignore::motor_partners;
 use super::mover::motor_filter;
 use super::report::{MotorError, ResizeReport};
 use super::shape::{InForce, lying_centre, lying_rotation};
 use crate::pose::PhysicsPose;
+use crate::queries::QueryFilter;
 use crate::sweep::Partners;
 use crate::systems::teleport_kinematic;
 use crate::world::PhysicsWorld;
@@ -104,6 +106,7 @@ fn checked<P: PhysicsPose>(
 /// floor: the floor never blocks, while a skin of clearance at the top is still required.
 pub(super) fn headroom(
     physics: &PhysicsWorld,
+    world: &World,
     entity: EntityId,
     motor: &CharacterMotor,
     feet: [f32; 3],
@@ -115,13 +118,38 @@ pub(super) fn headroom(
         radius: motor.radius,
     };
     let centre = [feet[0], feet[1] + motor.skin_width + h / 2.0, feet[2]];
+    let filter = motor_filter(physics, entity, motor.layer.as_deref(), partners);
+    first_blocker(
+        physics,
+        world,
+        entity,
+        &filter,
+        &shape,
+        centre,
+        [0.0, 0.0, 0.0, 1.0],
+    )
+}
+
+/// The lowest-id collider `filter` keeps that overlaps `shape` and does not sit below `entity`;
+/// `None` also for a pose that is not finite.
+fn first_blocker(
+    physics: &PhysicsWorld,
+    world: &World,
+    entity: EntityId,
+    filter: &QueryFilter,
+    shape: &Shape,
+    centre: [f32; 3],
+    rotation: [f32; 4],
+) -> Option<EntityId> {
+    let parents = world.read_column::<Parent>();
+    let filter = MotorFilter {
+        base: physics.sweep_filter(filter).ok()?,
+        world,
+        motor: entity,
+        parents: &parents,
+    };
     physics
-        .overlap(
-            &shape,
-            centre,
-            [0.0, 0.0, 0.0, 1.0],
-            &motor_filter(physics, entity, motor.layer.as_deref(), partners),
-        )
+        .overlap_sieved(shape, centre, rotation, &filter)
         .unwrap_or_default()
         .into_iter()
         .min()
@@ -133,6 +161,7 @@ pub(super) fn headroom(
 /// are the entities the test looks through.
 pub(super) fn fit_blocker(
     physics: &PhysicsWorld,
+    world: &World,
     entity: EntityId,
     force: &InForce,
     feet: [f32; 3],
@@ -142,6 +171,7 @@ pub(super) fn fit_blocker(
     let Some(lying) = &force.lying else {
         return headroom(
             physics,
+            world,
             entity,
             &force.motor,
             feet,
@@ -155,16 +185,16 @@ pub(super) fn fit_blocker(
     };
     let mut centre = lying_centre(lying, feet, yaw);
     centre[1] += force.motor.skin_width;
-    physics
-        .overlap(
-            &shape,
-            centre,
-            lying_rotation(yaw),
-            &motor_filter(physics, entity, force.motor.layer.as_deref(), partners),
-        )
-        .unwrap_or_default()
-        .into_iter()
-        .min()
+    let filter = motor_filter(physics, entity, force.motor.layer.as_deref(), partners);
+    first_blocker(
+        physics,
+        world,
+        entity,
+        &filter,
+        &shape,
+        centre,
+        lying_rotation(yaw),
+    )
 }
 
 /// Sets the height in force of `entity`'s motor capsule to `height`, metres, feet to crown.
@@ -208,7 +238,7 @@ pub fn resize_character<P: PhysicsPose>(
         let partners = motor_partners(world, entity);
         let blocker = world
             .resource::<PhysicsWorld>()
-            .and_then(|physics| headroom(physics, entity, &motor, feet, height, partners));
+            .and_then(|physics| headroom(physics, world, entity, &motor, feet, height, partners));
         if blocker.is_some() {
             return Ok(ResizeReport {
                 height: current,
@@ -265,6 +295,7 @@ pub fn fits_character<P: PhysicsPose>(
         .ok_or(MotorError::NoPhysicsWorld)?;
     Ok(headroom(
         physics,
+        world,
         entity,
         &motor,
         feet,
@@ -324,7 +355,7 @@ pub fn teleport_character<P: PhysicsPose>(
         && check(&motor).is_ok()
         && world.resource::<PhysicsWorld>().is_some_and(|physics| {
             let partners = motor_partners(world, entity);
-            headroom(physics, entity, &base, feet, motor.height, partners).is_none()
+            headroom(physics, world, entity, &base, feet, motor.height, partners).is_none()
         });
     place::<P>(world, entity, feet, yaw, restores);
     Ok(())

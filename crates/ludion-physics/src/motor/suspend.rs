@@ -108,7 +108,9 @@ fn blocker(
         .resource::<PhysicsWorld>()
         .ok_or(MotorError::NoPhysicsWorld)?;
     let partners = ignore.map_or_else(|| motor_partners(world, entity), Partners::from_slice);
-    Ok(fit_blocker(physics, entity, resting, feet, yaw, partners))
+    Ok(fit_blocker(
+        physics, world, entity, resting, feet, yaw, partners,
+    ))
 }
 
 /// Whether `entity`'s capsule fits standing on `feet`: the lowest-id collider in the way, `None`

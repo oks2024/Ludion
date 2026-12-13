@@ -106,6 +106,8 @@ mod mesh_grid;
 mod model_sheet;
 mod motor_batch;
 mod motor_lean;
+mod motor_own_children;
+mod motor_own_children_restore;
 mod nav;
 mod nav_avoidance;
 mod nav_bench;

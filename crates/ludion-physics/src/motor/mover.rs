@@ -7,7 +7,7 @@ use std::rc::Rc;
 use ludion_core::ids::EntityId;
 use ludion_core::math::{cos, sqrt};
 use ludion_core::time::FrameIndex;
-use ludion_ecs::World;
+use ludion_ecs::{Parent, ReadColumn, World};
 use ludion_spatial::ParentPose;
 use rapier3d::prelude::{BoundingVolume, SharedShape};
 
@@ -15,6 +15,7 @@ use super::carry::{rigid_carry, rotate, rotate_yaw};
 use super::component::{
     CharacterMotor, CharacterMotorState, PlatformPose, check_in_force, in_force,
 };
+use super::family::{MotorFilter, lineage};
 use super::gather::Gather;
 use super::ignore::motor_partners;
 use super::push::{clip, due_push};
@@ -27,7 +28,7 @@ use super::surface::SurfaceVelocity;
 use super::sweep::{Capsule, Contact};
 use crate::pose::PhysicsPose;
 use crate::queries::{QueryFilter, QueryHit};
-use crate::sweep::{Partners, SweepFilter};
+use crate::sweep::Partners;
 use crate::world::cmp_triple;
 use crate::world::{PhysicsWorld, tick_serial, to_pose};
 
@@ -126,7 +127,8 @@ impl MoveConstraint for AxisLock {
 /// after the motor is carried next tick.
 ///
 /// Casts see colliders as of the last step, and skip sensors ([`QueryFilter::include_sensors`] is
-/// never set). The motor's own capsule and the layers its `layer` ignores are excluded.
+/// never set). The motor's own capsule, every collider below it in the `Parent` hierarchy and the
+/// layers its `layer` ignores are excluded.
 ///
 /// This function draws nothing: the engine's wrapper draws the `motor` debug category.
 ///
@@ -167,7 +169,15 @@ pub fn move_character_with<P: PhysicsPose, R: ParentPose>(
         let physics = world
             .resource::<PhysicsWorld>()
             .ok_or(MotorError::NoPhysicsWorld)?;
-        let solver = Solver::new(&*world, physics, entity, &prepared.checked, prepared.yaw);
+        let parents = world.read_column::<Parent>();
+        let solver = Solver::new(
+            &*world,
+            physics,
+            entity,
+            &prepared.checked,
+            prepared.yaw,
+            &parents,
+        );
         let outcome = solver.solve(
             prepared.feet,
             prepared.displacement,
@@ -251,7 +261,7 @@ pub(super) fn prepare<P: PhysicsPose, R: ParentPose>(
         .ok_or(MotorError::NoPhysicsWorld)?;
     let tick = physics.last_write_frame.map_or(0, |frame| frame + 1);
     let carried = physics.has_carried(world, entity);
-    let carry = plan_carry::<P, R>(world, physics, state, carried);
+    let carry = plan_carry::<P, R>(world, physics, entity, state, carried);
     let mut displacement = displacement;
     let mut push = None;
     if let Some((moved, after)) = due_push(
@@ -426,7 +436,8 @@ pub fn probe_character_ground<P: PhysicsPose>(
     } else {
         0.0
     };
-    let solver = Solver::new(world, physics, entity, &checked, yaw);
+    let parents = world.read_column::<Parent>();
+    let solver = Solver::new(world, physics, entity, &checked, yaw, &parents);
     let lift = solver.step_height;
     let origin = [feet[0], feet[1] + lift, feet[2]];
     let reach = lift + solver.snap + solver.skin;
@@ -489,12 +500,15 @@ fn world_pose<P: PhysicsPose, R: ParentPose>(
 fn plan_carry<P: PhysicsPose, R: ParentPose>(
     world: &World,
     physics: &PhysicsWorld,
+    entity: EntityId,
     state: Option<&CharacterMotorState>,
     carried: bool,
 ) -> Option<CarryPlan> {
     let state = state.filter(|state| state.grounded && !carried)?;
     let (ground, stored) = (state.ground?, state.platform?);
-    if physics.is_rigid(ground) {
+    // Now below the motor, the support is something it holds: carrying would throw the motor by
+    // the jump the support made.
+    if physics.is_rigid(ground) || lineage(world, ground).skip(1).any(|a| a == entity) {
         return None;
     }
     let (translation, rotation) = world_pose::<P, R>(world, ground)?;
@@ -573,7 +587,7 @@ pub(super) struct Solver<'a> {
     /// The ECS world, for the spawn rank that breaks equal-gap contact ties: the motor runs before
     /// the write, so the physics world's own rank table may not be filled yet.
     world: &'a World,
-    filter: SweepFilter,
+    filter: MotorFilter<'a>,
     /// The colliders around the solve's start, walked once; empty outside `solve`.
     gather: OnceCell<Rc<Gather>>,
     /// The motor's capsule, the skin-inflated one `contacts` queries and the wider one `refine`
@@ -628,6 +642,7 @@ impl<'a> Solver<'a> {
         entity: EntityId,
         force: &InForce,
         yaw: f32,
+        parents: &'a ReadColumn<'a, Parent>,
     ) -> Self {
         let motor = &force.motor;
         let capsule = Capsule {
@@ -649,7 +664,12 @@ impl<'a> Solver<'a> {
         Solver {
             physics,
             world,
-            filter,
+            filter: MotorFilter {
+                base: filter,
+                world,
+                motor: entity,
+                parents,
+            },
             gather: OnceCell::new(),
             shape: capsule.built(physics),
             inflated: Capsule {
@@ -1105,7 +1125,10 @@ impl<'a> Solver<'a> {
     /// This solver with `entity`'s collider ignored as well.
     fn without(&self, entity: EntityId) -> Solver<'a> {
         Solver {
-            filter: self.filter.exclude_also(entity),
+            filter: MotorFilter {
+                base: self.filter.base.exclude_also(entity),
+                ..self.filter
+            },
             gather: self.gather.clone(),
             shape: self.shape.clone(),
             inflated: self.inflated.clone(),

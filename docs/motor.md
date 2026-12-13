@@ -54,7 +54,7 @@ The defaults are human scale; a 1 m platformer character overrides the first fiv
 
 ### Platform carry
 
-A motor that ended its last call grounded on a `static` or `kinematic` support (or another motor) is carried **once per tick, on its first call**: the support's translation and its yaw about its own pivot since the stored pose (read through the derived world pose, so parented platforms work), plus its `SurfaceVelocity` times the gameplay `dt` (zero while a clock hold freezes it). The yaw also turns the rider. The carry is swept like a move: it stops at walls and ceilings and never steps. The surface displacement is swept first against everything, the support's own collider included (a belt's end stop holds the rider); the rigid part follows with the support excluded.
+A motor that ended its last call grounded on a `static` or `kinematic` support (or another motor) is carried **once per tick, on its first call**: the support's translation and its yaw about its own pivot since the stored pose (read through the derived world pose, so parented platforms work), plus its `SurfaceVelocity` times the gameplay `dt` (zero while a clock hold freezes it). A support that has been put below the motor since then (`Parent`) no longer carries it. The yaw also turns the rider. The carry is swept like a move: it stops at walls and ceilings and never steps. The surface displacement is swept first against everything, the support's own collider included (a belt's end stop holds the rider); the rigid part follows with the support excluded.
 
 **Why after the slide.** Casts see colliders as of the last step, so the support sits at its previous pose. Sliding and probing in that frame keeps the rider's relation to its support exact; carrying first would put a rider on a descending platform inside the stale collider and depenetration would push it up every tick.
 
@@ -162,6 +162,9 @@ Knockback is `push_character`, a decaying push velocity the motor plays out on i
 ## Freshness
 
 Casts and overlaps see the last completed physics step. A press or wall coming at the character is seen one tick late: one tick of overlap, then depenetration, and `stuck` up to a tick late; the platform carry is the explicit exception. Queries skip sensors by default, so the motor never stands on, or reports, a trigger volume (`ludion docs physics-sensors`). The motor's own capsule and the layers its `layer` ignores (`ludion docs collision-layers`) are excluded from its casts.
+
+No query of the motor sees a collider below it in the `Parent` hierarchy, at any depth: a hurtbox, a shield or a picked-up prop never obstructs its own character.
+A prop held by a `Joint` is not below it: at the feet the character rides it, unless named in `IgnoreCollisions`.
 
 ## Debug draw
 

@@ -496,6 +496,18 @@ game crate, and the tooling knows `games/*`).
     through `state.yaw_deg`, not the posed yaw; at weight 0 it is bit-identical to before. `aim()` and
     `yaw_deg()` keep the framed yaw. **Why:** a peek must not turn the stick; the framing offset is a view,
     not a heading.
+41. **The motor looks through its own subtree** (mechanized). No collider below a `CharacterMotor` in the
+    `Parent` hierarchy, at any depth, is an obstacle to any of its queries, single or batch. The
+    hierarchy is read live; a collider despawned since the last write pass is recognised by the owner
+    that pass recorded in its `user_data`: low 64 bits the entity, high 64 the owning motor's bits
+    plus one, `0` for none. **Why there and not a new field in the physics blob:** colliders are already
+    in the blob, so the owner restores with them, with no version bump, and a despawned child is still
+    recognised after a restore. **Why the outermost motor:** motors can be nested (a suspended one
+    riding another), and the outer one is the one that can walk. **Cost** (release, unpinned machine,
+    2,000 motors, against the code before): the move batch +0.9 % at most (guide +1.5 %); a whole crowd
+    tick +0.85 % median at 1 thread over 11 rounds (guide +1 %), at the limit rather than under it:
+    slower in every round, mean +1.33 %, p99 +2.26 %, about 0.08 ms of 9.4 ms. At 8 threads no cost
+    showed. Pinned budgets decide.
 
 ### W3 — Camera rigs and vigil
 

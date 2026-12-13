@@ -942,6 +942,7 @@ fn write<P: PhysicsPose, R: ParentPose>(
         physics.note_pose_time(world);
         physics.last_write_frame = Some(ctx.frame.as_u64());
         physics.last_write_held = held;
+        physics.sync_collider_owners(world);
         world.insert_resource(physics);
         return;
     }
@@ -962,6 +963,7 @@ fn write<P: PhysicsPose, R: ParentPose>(
     physics.last_write_frame = Some(ctx.frame.as_u64());
     physics.last_write_held = held;
     apply(world, &mut physics, &inputs);
+    physics.sync_collider_owners(world);
     world.insert_resource(physics);
 }
 
@@ -1024,6 +1026,7 @@ pub fn prime<P: PhysicsPose, R: ParentPose>(
     physics.last_write_frame = Some(frame.as_u64());
     physics.last_write_held = world.resource::<GameClock>().map(|clock| clock.held());
     apply(world, &mut physics, &inputs);
+    physics.sync_collider_owners(world);
     physics.prime_detection();
     world.insert_resource(PrimedPhysics {
         world: physics,

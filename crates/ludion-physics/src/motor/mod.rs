@@ -6,6 +6,7 @@ pub(crate) mod capsule_box;
 pub(crate) mod capsule_grid;
 mod carry;
 mod component;
+pub(crate) mod family;
 mod gather;
 #[cfg(test)]
 mod grid_bench;

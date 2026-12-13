@@ -91,7 +91,7 @@ pub fn turn_character<P: PhysicsPose>(
     let mut blocked_by = None;
     for step in 1..=steps as u32 {
         let at = current + delta * step as f32 / steps;
-        if let Some(blocker) = fit_blocker(physics, entity, &force, feet, at, partners) {
+        if let Some(blocker) = fit_blocker(physics, world, entity, &force, feet, at, partners) {
             blocked_by = Some(blocker);
             break;
         }

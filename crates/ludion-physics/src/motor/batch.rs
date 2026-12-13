@@ -3,7 +3,7 @@
 use ludion_core::collections::StableSet;
 use ludion_core::ids::EntityId;
 use ludion_core::par;
-use ludion_ecs::World;
+use ludion_ecs::{Parent, World};
 use ludion_spatial::ParentPose;
 
 use super::component::PlatformPose;
@@ -103,6 +103,7 @@ pub fn move_characters<P: PhysicsPose, R: ParentPose>(
         let Some(physics) = shared.resource::<PhysicsWorld>() else {
             return;
         };
+        let parents = shared.read_column::<Parent>();
         par::par_chunks(&mut slots, MOTOR_CHUNK, |_, chunk| {
             for slot in chunk {
                 let prepared = &slot.prepared;
@@ -112,6 +113,7 @@ pub fn move_characters<P: PhysicsPose, R: ParentPose>(
                     slot.entity,
                     &prepared.checked,
                     prepared.yaw,
+                    &parents,
                 )
                 .solve(
                     prepared.feet,

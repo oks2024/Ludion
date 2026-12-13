@@ -8,11 +8,13 @@
 
 use rapier3d::prelude::{Aabb, BoundingVolume, Collider, ColliderHandle};
 
+use super::family::QuerySieve;
+#[cfg(test)]
 use crate::sweep::SweepFilter;
 use crate::world::{PhysicsWorld, entity_from_bits};
 
 /// Every collider whose BVH leaf box meets `bounds` and that neither the query pipeline's own
-/// filter nor the gathering [`SweepFilter`] drops.
+/// filter nor the gathering [`QuerySieve`] drops or looks through.
 pub(crate) struct Gather {
     bounds: Aabb,
     leaves: Vec<(Aabb, ColliderHandle)>,
@@ -33,7 +35,7 @@ impl Gather {
 
 impl PhysicsWorld {
     /// Walks the BVH once over `bounds`, keeping what `filter` does not drop.
-    pub(crate) fn gather(&self, bounds: Aabb, filter: &SweepFilter) -> Gather {
+    pub(crate) fn gather(&self, bounds: Aabb, filter: &impl QuerySieve) -> Gather {
         let pipeline = self.rapier.query_pipeline();
         let mut leaves = Vec::new();
         for leaf in pipeline.bvh.leaves(|node| node.aabb().intersects(&bounds)) {
@@ -42,6 +44,7 @@ impl PhysicsWorld {
             };
             if !pipeline.filter.test(pipeline.bodies, handle, collider)
                 || filter.drops(self, entity_from_bits(collider.user_data), collider)
+                || filter.looks_through(entity_from_bits(collider.user_data), collider)
             {
                 continue;
             }
@@ -55,7 +58,13 @@ impl PhysicsWorld {
 
     /// Runs `f` on every collider the BVH walk over `q` would yield past the pipeline's filter:
     /// from `gather` when it covers `q`, else from the BVH itself.
-    pub(crate) fn visit(&self, gather: Option<&Gather>, q: Aabb, f: impl FnMut(&Collider)) {
+    pub(crate) fn visit(
+        &self,
+        gather: Option<&Gather>,
+        q: Aabb,
+        filter: &impl QuerySieve,
+        mut f: impl FnMut(&Collider),
+    ) {
         match gather.filter(|g| g.covers(&q)) {
             Some(gather) => self
                 .gathered(gather, |leaf| leaf.intersects(&q))
@@ -65,7 +74,11 @@ impl PhysicsWorld {
                 .query_pipeline()
                 .intersect_aabb_conservative(q)
                 .map(|(_, collider)| collider)
-                .for_each(f),
+                .for_each(|collider| {
+                    if !filter.looks_through(entity_from_bits(collider.user_data), collider) {
+                        f(collider);
+                    }
+                }),
         }
     }
 
