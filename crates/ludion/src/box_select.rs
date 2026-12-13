@@ -3,7 +3,8 @@
 //!
 //! The rectangle is inclusive on all four edges, and a backward drag is the same rectangle. An item
 //! is selected exactly when [`world_to_pixel`](crate::math::world_to_pixel) returns a pixel inside
-//! the rectangle — the final test shares its code path, so the two agree bit for bit — and, for an
+//! the rectangle — the final test shares its code path, so the two agree bit for bit at any distance
+//! from the world origin — and, for an
 //! orthographic camera, its centre is in front of the camera plane (`world_to_pixel` projects points
 //! behind an orthographic eye; a perspective camera already drops them). A BVH prune skips the items
 //! that are clearly outside.
@@ -39,9 +40,13 @@
 //! assert_eq!(out, [Handle::slot(0, 0)]);
 //! ```
 
-use crate::math::{Projection, clip_to_pixel, view_and_projection};
+use crate::math::{Projection, clip_to_pixel, sub_cell, view_and_projection};
 use ludion_core::math::glam::Vec3;
+use ludion_engine::cell_origin;
 use ludion_spatial::spatial3d::{Filter, Frustum, Handle, Index3d};
+
+/// How far, in metres, a plane shifted out of the camera's cell is widened.
+const CELL_PAD: f32 = 1.0 / 64.0;
 
 /// A dragged rectangle in render-target pixels (origin top-left, +Y down), the space
 /// [`world_to_pixel`](crate::math::world_to_pixel) returns and `InputState`'s `mouse().position()`
@@ -96,8 +101,10 @@ pub fn select_in_screen_rect(
     if !rect.min.iter().chain(&rect.max).all(|v| v.is_finite()) {
         return;
     }
+    // Everything but the index is relative to the camera's cell, as in `world_to_pixel`.
+    let cell = cell_origin(camera.translation);
     let Some((view, proj)) = view_and_projection(
-        camera.translation,
+        sub_cell(camera.translation, cell),
         camera.rotation_deg,
         camera.projection,
         camera.near,
@@ -129,6 +136,9 @@ pub fn select_in_screen_rect(
     } else {
         frustum
     };
+    let Some(frustum) = to_world(frustum, cell) else {
+        return;
+    };
     let inside = |p: [f32; 2]| {
         rect.min[0] <= p[0] && p[0] <= rect.max[0] && rect.min[1] <= p[1] && p[1] <= rect.max[1]
     };
@@ -136,10 +146,29 @@ pub fn select_in_screen_rect(
         &frustum,
         filter,
         |item| {
-            let center = item.volume.center();
+            let center = sub_cell(item.volume.center(), cell);
             let in_front = !ortho || (view * Vec3::from_array(center).extend(1.0)).z < 0.0;
             in_front && clip_to_pixel(view_proj, center, camera.viewport).is_some_and(inside)
         },
         out,
     );
+}
+
+/// The cell-relative `frustum` in the index's world space. The prune only has to be conservative, so
+/// each plane is also pushed out by [`CELL_PAD`] to cover the rounding of the shift. A zero cell
+/// returns `frustum` itself.
+fn to_world(frustum: Frustum, cell: [f32; 3]) -> Option<Frustum> {
+    if cell == [0.0; 3] {
+        return Some(frustum);
+    }
+    let planes: Vec<[f32; 4]> = frustum
+        .planes()
+        .iter()
+        .map(|&[x, y, z, d]| {
+            let shift = x * cell[0] + y * cell[1] + z * cell[2];
+            let pad = CELL_PAD * (x.abs() + y.abs() + z.abs());
+            [x, y, z, d - shift + pad]
+        })
+        .collect();
+    Frustum::new(&planes)
 }

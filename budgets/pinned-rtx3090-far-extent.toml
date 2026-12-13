@@ -1,0 +1,28 @@
+# Far-extent budget — pinned RTX 3090, 1920x1080, release. PROVISIONAL: measured on that box only;
+# the macOS twin is owed and is measured on the M4, never derived from this file.
+#
+# Regression tripwires, NOT performance goals. Each ceiling below is roughly twice the median
+# measured by `ludion profile --scene … --frames 120` in `--release` on the pinned RTX 3090, so a
+# failure means a real, reproducible slowdown — never machine noise. All values are milliseconds.
+# Re-calibrate deliberately (a re-bless event) if a cost becomes intended and permanent —
+# `ludion explain L4005`.
+#
+# **One budget file, one calibration scene.** This one is `examples/gallery/staged/far-extent.yaml`:
+# rigid bodies, static geometry and a shadowed sun about 50 km from the world origin. Checked with:
+#
+#   ludion profile --scene examples/gallery/staged/far-extent.yaml --frames 120 --check budgets/pinned-rtx3090-far-extent.toml
+#
+# Measured 2026-12-13 over four warm 120-frame runs at 1920x1080, sim.threads 8. The first run after
+# the release build read about four times higher on every GPU line and is discarded.
+
+threads = 8
+
+gpu_frame_ms = 0.9       # 0.4389 measured (median of four)
+# The sim schedule alone (the CLI links no game systems). The ceiling is the 0.5 ms floor of
+# `pinned-rtx3090.toml`, which the budget corpus test also requires.
+frame_total_ms = 0.5     # 0.0735 measured (median of four; 0.072-0.092)
+
+# `shadow` 0.0092 / 0.0102 / 0.0092 / 0.0092 and `scene` 0.1096 on all four runs.
+[passes]
+shadow = 0.02   # 0.0092 measured (median of four)
+scene = 0.22    # 0.1096 measured (median of four)

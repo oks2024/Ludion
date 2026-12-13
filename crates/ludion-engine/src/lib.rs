@@ -435,6 +435,7 @@ pub use render::{
 };
 pub use render_extent::RenderExtent;
 pub use render_layers::scene_render_layer_diagnostics;
+pub use render_origin::cell_origin;
 pub use render_size::{
     MAX_HEIGHT as MAX_RENDER_HEIGHT, MAX_WIDTH as MAX_RENDER_WIDTH, RENDER_SIZE_ENV,
     resolve_startup_render_size,

@@ -36,6 +36,9 @@ use crate::world::{PhysicsWorld, tick_serial, to_pose};
 const DEPENETRATION_PASSES: usize = 4;
 /// A displacement shorter than this is not worth a cast.
 const MIN_MOVE: f32 = 1e-5;
+/// Per axis, no remainder is kept nearer the origin than this: the rounding there is far below every
+/// motor threshold, and zero keeps those positions bit for bit.
+const REMAINDER_FROM: f32 = 512.0;
 /// Height differences under this are float rounding of the ground ray, not motion.
 const REST_NOISE: f32 = 1e-6;
 /// The least a hit normal may oppose the motion for the skin back-off along the motion to stay
@@ -263,6 +266,11 @@ pub(super) fn prepare<P: PhysicsPose, R: ParentPose>(
     let carried = physics.has_carried(world, entity);
     let carry = plan_carry::<P, R>(world, physics, entity, state, carried);
     let mut displacement = displacement;
+    let owed = state.map_or([0.0; 3], |state| state.remainder);
+    // Adding a zero would turn a `-0.0` into `+0.0`.
+    if owed != [0.0; 3] && owed.iter().all(|c| c.is_finite()) {
+        displacement = add(displacement, owed);
+    }
     let mut push = None;
     if let Some((moved, after)) = due_push(
         state,
@@ -341,6 +349,7 @@ pub(super) fn apply<P: PhysicsPose>(
                 outcome.report.grounded,
             );
         }
+        state.remainder = outcome.remainder;
         if outcome.carry_skipped {
             return;
         }
@@ -542,6 +551,8 @@ enum Class {
 pub(super) struct Outcome {
     feet: [f32; 3],
     pub(super) report: MoveReport,
+    /// The move owed to the feet, for the next call.
+    remainder: [f32; 3],
     /// A carry was planned but the move was stuck, so it was not applied.
     carry_skipped: bool,
 }
@@ -554,6 +565,8 @@ struct Slide {
     /// Each wall with the distance travelled when it was hit, for ordering.
     walls: Vec<(f32, SurfaceHit)>,
     travel: f32,
+    /// What the feet's adds rounded away.
+    lost: [f32; 3],
 }
 
 /// The platform carry decided at the start of a call: the support, its pose then and now, and its
@@ -580,6 +593,47 @@ fn sort_by_gap_then_rank(contacts: &mut [Contact], rank: impl Fn(EntityId) -> u6
             .then_with(|| cmp_triple(&a.normal, &b.normal))
             .then_with(|| cmp_triple(&a.point, &b.point))
     });
+}
+
+/// Adds `step` to the feet, and to `lost` what the add rounded away.
+fn travel(feet: &mut [f32; 3], step: [f32; 3], lost: &mut [f32; 3]) {
+    let moved_to = add(*feet, step);
+    for axis in 0..3 {
+        lost[axis] += step[axis] - (moved_to[axis] - feet[axis]);
+    }
+    *feet = moved_to;
+}
+
+/// The part of `lost` the next move owes: under one position step per axis, only on axes far from
+/// the origin, not the height of grounded feet, and nothing into a `surface` the move met.
+fn owed_after<'a>(
+    lost: [f32; 3],
+    feet: [f32; 3],
+    grounded: bool,
+    surfaces: impl Iterator<Item = &'a SurfaceHit>,
+) -> [f32; 3] {
+    let held = |mut owed: [f32; 3]| {
+        for axis in 0..3 {
+            if feet[axis].abs() < REMAINDER_FROM || (axis == 1 && grounded) {
+                owed[axis] = 0.0;
+            }
+        }
+        owed
+    };
+    let mut clamped = lost;
+    for (owed, coordinate) in clamped.iter_mut().zip(feet) {
+        let step = coordinate.abs() * f32::EPSILON;
+        *owed = owed.clamp(-step, step);
+    }
+    let free = surfaces.fold(held(clamped), |left, surface| {
+        let along = dot(left, surface.normal);
+        if along < 0.0 {
+            sub(left, scale(surface.normal, along))
+        } else {
+            left
+        }
+    });
+    held(free)
 }
 
 pub(super) struct Solver<'a> {
@@ -1066,9 +1120,16 @@ impl<'a> Solver<'a> {
             ceiling,
             stepped,
             mut walls,
+            lost,
             ..
         } = slide;
         walls.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.entity.cmp(&b.1.entity)));
+        let remainder = if stuck {
+            [0.0; 3]
+        } else {
+            let surfaces = walls.iter().map(|(_, wall)| wall).chain(&ceiling);
+            owed_after(lost, feet, grounded, surfaces)
+        };
         let report = MoveReport {
             grounded,
             landed: grounded && !was_grounded,
@@ -1093,6 +1154,7 @@ impl<'a> Solver<'a> {
         Outcome {
             feet,
             report,
+            remainder,
             carry_skipped,
         }
     }
@@ -1169,7 +1231,7 @@ impl<'a> Solver<'a> {
             let from = *feet;
             let reach = length + self.skin;
             let Some(hit) = self.cast(QueryKind::CastSlide, *feet, direction, reach, true) else {
-                *feet = add(*feet, remaining);
+                travel(feet, remaining, &mut slide.lost);
                 break;
             };
             // Stop a full skin short of the surface *along its normal*, so a grazing approach does not
@@ -1177,7 +1239,7 @@ impl<'a> Solver<'a> {
             let opposing = -dot(normalize(hit.normal), direction);
             let backoff = self.skin / opposing.max(MIN_OPPOSING);
             let advance = (hit.distance - backoff).clamp(0.0, length);
-            *feet = add(*feet, scale(direction, advance));
+            travel(feet, scale(direction, advance), &mut slide.lost);
             slide.travel += advance;
             let leftover = scale(direction, length - advance);
             let normal = self.refine(*feet, hit.entity, hit.point, hit.normal);

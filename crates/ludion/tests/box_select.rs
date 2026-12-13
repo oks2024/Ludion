@@ -470,3 +470,72 @@ fn a_finite_huge_rect_selects_like_world_to_pixel() {
         assert_eq!(got, reference(&index, &camera, rect, 3), "{name}");
     }
 }
+
+/// A 0.5 m body at `(x, 1, z)` with neighbours 0.3 to 2 m away, seen from 10 m at `yaw` degrees:
+/// what a drag box of half size 0.5 px around the body's pixel selects, and what `world_to_pixel`
+/// says it should.
+fn pick_one_of_a_cluster(
+    projection: Projection,
+    x: f32,
+    z: f32,
+    yaw: f32,
+) -> (Vec<Handle>, Vec<Handle>) {
+    let body = [x, 1.0, z];
+    let offsets = [
+        [0.0, 0.0, 0.0],
+        [0.3, 0.0, 0.0],
+        [-0.5, 0.0, 0.0],
+        [0.0, 0.4, 0.0],
+        [0.0, 0.0, 0.8],
+        [2.0, 0.0, 0.0],
+        [-1.2, 0.6, 0.0],
+    ];
+    let index = index_of(offsets.iter().enumerate().map(|(i, o)| Item {
+        handle: Handle::slot(i as u32, 0),
+        volume: Volume::Sphere {
+            center: [body[0] + o[0], body[1] + o[1], body[2] + o[2]],
+            radius: 0.25,
+        },
+        layers: 1,
+    }));
+    let radians = yaw * (std::f32::consts::PI / 180.0);
+    let camera = ScreenCamera {
+        translation: [
+            body[0] + 10.0 * ludion::math::sin(radians),
+            body[1] + 2.0,
+            body[2] + 10.0 * ludion::math::cos(radians),
+        ],
+        rotation_deg: [-11.31, yaw, 0.0],
+        projection,
+        ..perspective()
+    };
+    let p = pixel(&camera, body).expect("the body is in front");
+    let rect = ScreenRect::from_drag([p[0] - 0.5, p[1] - 0.5], [p[0] + 0.5, p[1] + 0.5]);
+    (
+        select(&index, &camera, rect, 1),
+        reference(&index, &camera, rect, 1),
+    )
+}
+
+#[test]
+fn a_tight_box_picks_the_body_50_km_out() {
+    let far = 49_999.713;
+    for projection in [
+        Projection::Perspective { fov_y_deg: 50.0 },
+        Projection::Orthographic { height: 10.0 },
+    ] {
+        for (x, z) in [(far, -far), (-far, far), (far, far), (-far, -far)] {
+            let (mut missed, mut wrong) = (0, 0);
+            for yaw in 0..360 {
+                let (got, expected) = pick_one_of_a_cluster(projection, x, z, yaw as f32);
+                missed += usize::from(!got.contains(&Handle::slot(0, 0)));
+                wrong += usize::from(got != expected);
+            }
+            assert_eq!(
+                (missed, wrong),
+                (0, 0),
+                "{projection:?} at ({x}, {z}), of 360 yaws"
+            );
+        }
+    }
+}

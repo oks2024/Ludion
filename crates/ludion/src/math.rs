@@ -14,7 +14,8 @@
 //! (`crates/ludion-engine/src/extract.rs`) and the editor gizmo's projection
 //! (`editor/app/src/editor/gizmo/camera.ts`); the deterministic (libm-trig) build differs from the
 //! renderer's glam-std-trig matrix by well under a pixel — sim determinism outranks last-bit
-//! agreement with the render matrix.
+//! agreement with the render matrix. Like the renderer, the camera matrix is built around a 1024 m cell
+//! near the camera ([`ludion_engine::cell_origin`]), so results hold world precision at any distance.
 //!
 //! This module also re-exports [`ludion_core::math`], so one `use ludion::math` brings the
 //! deterministic transcendentals (`math::sin`, `math::sqrt`, `math::glam`, …) alongside these helpers.
@@ -134,6 +135,7 @@ use ludion_core::math::{
     self,
     glam::{Mat4, Quat, Vec3, Vec4},
 };
+use ludion_engine::cell_origin;
 
 use crate::prelude::{Plane, Tilemap};
 
@@ -171,6 +173,9 @@ pub struct Ray {
 /// pixels, origin top-left, `+Y` down; `cam_rotation_deg` is Euler XYZ degrees, matching
 /// `Transform.rotation`.
 ///
+/// The result holds world precision at any distance: the matrix is built around a 1024 m cell near the
+/// camera, as the renderer does.
+///
 /// Returns `None` when the camera cannot produce a ray: a zero-size `viewport`, a non-finite or
 /// degenerate projection (e.g. `fov_y_deg` of 0 or a non-positive orthographic `height`), or a
 /// non-invertible view·projection matrix. A `near`/`far` that is not finite with `0 < near < far`
@@ -203,8 +208,9 @@ pub fn camera_ray(
     viewport: (u32, u32),
 ) -> Option<Ray> {
     let (vw, vh) = viewport;
+    let cell = cell_origin(cam_translation);
     let view_proj = view_proj_matrix(
-        cam_translation,
+        sub_cell(cam_translation, cell),
         cam_rotation_deg,
         projection,
         near,
@@ -229,7 +235,7 @@ pub fn camera_ray(
         return None;
     }
     Some(Ray {
-        origin: near_pt.to_array(),
+        origin: add_cell(near_pt.to_array(), cell),
         dir: (delta / len).to_array(),
     })
 }
@@ -239,6 +245,9 @@ pub fn camera_ray(
 /// The inverse of [`camera_ray`], with the same argument order: pixels are render-target pixels,
 /// origin top-left, `+Y` down, and edge-relative — the centre of pixel `i` is `i + 0.5`. The result
 /// may lie outside the `viewport`; the caller decides what to do with it.
+///
+/// The result holds world precision at any distance: the matrix is built around a 1024 m cell near the
+/// camera, as the renderer does.
 ///
 /// Returns `None` when the camera is degenerate (as [`camera_ray`]) or the point is at or behind the
 /// camera plane (non-positive or non-finite homogeneous `w`).
@@ -269,15 +278,16 @@ pub fn world_to_pixel(
     point: [f32; 3],
     viewport: (u32, u32),
 ) -> Option<[f32; 2]> {
+    let cell = cell_origin(cam_translation);
     let view_proj = view_proj_matrix(
-        cam_translation,
+        sub_cell(cam_translation, cell),
         cam_rotation_deg,
         projection,
         near,
         far,
         viewport,
     )?;
-    clip_to_pixel(view_proj, point, viewport)
+    clip_to_pixel(view_proj, sub_cell(point, cell), viewport)
 }
 
 /// The pixel `point` projects to through a built `view_proj`, or `None` at or behind the camera
@@ -306,6 +316,9 @@ pub(crate) fn clip_to_pixel(
 /// projection is not finite. The result carries the pixel, whether it is `on_screen`, whether the point
 /// is `behind` the camera, its `distance` and the clockwise `angle_deg` toward it.
 ///
+/// The result holds world precision at any distance: the matrix is built around a 1024 m cell near the
+/// camera, as the renderer does.
+///
 /// # Example
 ///
 /// ```
@@ -332,15 +345,26 @@ pub fn world_anchor(
     viewport: (u32, u32),
     margin: f32,
 ) -> Option<WorldAnchorPlacement> {
+    let cell = cell_origin(cam_translation);
     let (view, proj) = view_and_projection(
-        cam_translation,
+        sub_cell(cam_translation, cell),
         cam_rotation_deg,
         projection,
         near,
         far,
         viewport,
     )?;
-    place_world_anchor(view, proj, point, viewport, margin)
+    place_world_anchor(view, proj, sub_cell(point, cell), viewport, margin)
+}
+
+/// `p` relative to the cell `o`. Subtracting a zero axis keeps `p`'s bits.
+pub(crate) fn sub_cell(p: [f32; 3], o: [f32; 3]) -> [f32; 3] {
+    [p[0] - o[0], p[1] - o[1], p[2] - o[2]]
+}
+
+/// `p` back in world space. Zero axes are skipped: `-0.0 + 0.0` would be `+0.0`.
+fn add_cell(p: [f32; 3], o: [f32; 3]) -> [f32; 3] {
+    std::array::from_fn(|a| if o[a] == 0.0 { p[a] } else { p[a] + o[a] })
 }
 
 /// The `(x, z)` point where `ray` crosses the `y = 0` ground plane, or `None` when it cannot.
@@ -1183,5 +1207,271 @@ mod tests {
         }
 
         assert_eq!(ray([128.0, 128.0], (0, 0)), None);
+    }
+
+    /// `camera_ray`, `world_to_pixel` and `world_anchor` as computed around the world origin.
+    mod unrebased {
+        use super::*;
+
+        pub fn ray(cam: &Cam, screen: [f32; 2]) -> Ray {
+            let view_proj = view_proj_matrix(
+                cam.translation,
+                cam.rotation,
+                cam.projection,
+                NEAR,
+                FAR,
+                VIEWPORT,
+            )
+            .unwrap();
+            let inv = math::mat4_inverse(view_proj);
+            let (w, h) = (VIEWPORT.0 as f32, VIEWPORT.1 as f32);
+            let near_pt = unproject(screen, 0.0, w, h, inv).unwrap();
+            let far_pt = unproject(screen, 1.0, w, h, inv).unwrap();
+            let delta = far_pt - near_pt;
+            Ray {
+                origin: near_pt.to_array(),
+                dir: (delta / math::sqrt(delta.dot(delta))).to_array(),
+            }
+        }
+
+        pub fn pixel(cam: &Cam, point: [f32; 3]) -> Option<[f32; 2]> {
+            let view_proj = view_proj_matrix(
+                cam.translation,
+                cam.rotation,
+                cam.projection,
+                NEAR,
+                FAR,
+                VIEWPORT,
+            )?;
+            clip_to_pixel(view_proj, point, VIEWPORT)
+        }
+
+        pub fn anchor(cam: &Cam, point: [f32; 3]) -> Option<WorldAnchorPlacement> {
+            let (view, proj) = view_and_projection(
+                cam.translation,
+                cam.rotation,
+                cam.projection,
+                NEAR,
+                FAR,
+                VIEWPORT,
+            )?;
+            place_world_anchor(view, proj, point, VIEWPORT, MARGIN)
+        }
+    }
+
+    const NEAR: f32 = 0.1;
+    const FAR: f32 = 1000.0;
+    const VIEWPORT: (u32, u32) = (1280, 720);
+    const MARGIN: f32 = 48.0;
+    const PIXELS: [[f32; 2]; 5] = [
+        [640.0, 360.0],
+        [0.0, 0.0],
+        [1280.0, 720.0],
+        [317.5, 601.25],
+        [1100.0, 44.0],
+    ];
+
+    #[derive(Clone, Copy, Debug)]
+    struct Cam {
+        translation: [f32; 3],
+        rotation: [f32; 3],
+        projection: Projection,
+    }
+
+    impl Cam {
+        /// A perspective and an orthographic camera, pitched down and yawed, at `translation`.
+        fn both(translation: [f32; 3]) -> [Cam; 2] {
+            [
+                Projection::Perspective { fov_y_deg: 50.0 },
+                Projection::Orthographic { height: 20.0 },
+            ]
+            .map(|projection| Cam {
+                translation,
+                rotation: [-30.0, 20.0, 0.0],
+                projection,
+            })
+        }
+
+        fn ray(&self, screen: [f32; 2]) -> Ray {
+            let Cam {
+                translation,
+                rotation,
+                projection,
+            } = *self;
+            camera_ray(
+                translation,
+                rotation,
+                projection,
+                NEAR,
+                FAR,
+                screen,
+                VIEWPORT,
+            )
+            .unwrap()
+        }
+
+        fn pixel(&self, point: [f32; 3]) -> Option<[f32; 2]> {
+            let Cam {
+                translation,
+                rotation,
+                projection,
+            } = *self;
+            world_to_pixel(
+                translation,
+                rotation,
+                projection,
+                NEAR,
+                FAR,
+                point,
+                VIEWPORT,
+            )
+        }
+
+        fn anchor(&self, point: [f32; 3]) -> Option<WorldAnchorPlacement> {
+            let Cam {
+                translation,
+                rotation,
+                projection,
+            } = *self;
+            world_anchor(
+                translation,
+                rotation,
+                projection,
+                NEAR,
+                FAR,
+                point,
+                VIEWPORT,
+                MARGIN,
+            )
+        }
+    }
+
+    fn ray_bits(ray: Ray) -> [[u32; 3]; 2] {
+        [ray.origin.map(f32::to_bits), ray.dir.map(f32::to_bits)]
+    }
+
+    fn pixel_bits(pixel: Option<[f32; 2]>) -> Option<[u32; 2]> {
+        pixel.map(|p| p.map(f32::to_bits))
+    }
+
+    fn anchor_bits(anchor: Option<WorldAnchorPlacement>) -> Option<([u32; 4], bool, bool)> {
+        anchor.map(|a| {
+            (
+                [a.pixel[0], a.pixel[1], a.distance, a.angle_deg].map(f32::to_bits),
+                a.on_screen,
+                a.behind,
+            )
+        })
+    }
+
+    /// Points in front of, beside and behind a camera at `at` looking down and forward.
+    fn around(at: [f32; 3]) -> [[f32; 3]; 4] {
+        [
+            [0.0, -5.0, -10.0],
+            [-4.5, -8.25, -16.0],
+            [30.0, 2.0, -6.0],
+            [1.0, 3.0, 12.0],
+        ]
+        .map(|o| [at[0] + o[0], at[1] + o[1], at[2] + o[2]])
+    }
+
+    #[test]
+    fn picking_far_from_the_origin_matches_the_origin() {
+        let c = [3.25, 7.5, -12.0];
+        let add = |p: [f32; 3], s: [f32; 3]| [p[0] + s[0], p[1] + s[1], p[2] + s[2]];
+        let far = 51_200.0;
+        let shifts = [
+            [far, 0.0, 0.0],
+            [-far, 0.0, 0.0],
+            [0.0, far, 0.0],
+            [0.0, -far, 0.0],
+            [0.0, 0.0, far],
+            [0.0, 0.0, -far],
+            [far, -10_240.0, -far],
+        ];
+        for shift in shifts {
+            for (near, moved) in Cam::both(c).into_iter().zip(Cam::both(add(c, shift))) {
+                for screen in PIXELS {
+                    let (at, got) = (near.ray(screen), moved.ray(screen));
+                    let expected = Ray {
+                        origin: add(at.origin, shift),
+                        dir: at.dir,
+                    };
+                    assert_eq!(ray_bits(got), ray_bits(expected), "{moved:?} {screen:?}");
+                }
+                for point in around(c) {
+                    let shifted = add(point, shift);
+                    assert_eq!(
+                        pixel_bits(moved.pixel(shifted)),
+                        pixel_bits(near.pixel(point)),
+                        "{moved:?} {point:?}"
+                    );
+                    assert_eq!(
+                        anchor_bits(moved.anchor(shifted)),
+                        anchor_bits(near.anchor(point)),
+                        "{moved:?} {point:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn picking_within_512_m_is_unchanged() {
+        let eyes = [
+            [0.0, 0.0, 0.0],
+            [-0.0, 7.5, -0.0],
+            [511.99, -512.0, 3.0],
+            [-512.0, 512.0, -511.99],
+            [-511.99, -0.0, 512.0],
+            [3.25, 7.5, -12.0],
+        ];
+        for cam in eyes.into_iter().flat_map(Cam::both) {
+            for screen in PIXELS {
+                assert_eq!(
+                    ray_bits(cam.ray(screen)),
+                    ray_bits(unrebased::ray(&cam, screen)),
+                    "{cam:?} {screen:?}"
+                );
+            }
+            for point in around(cam.translation)
+                .into_iter()
+                .chain([[-0.0, -0.0, -0.0]])
+            {
+                assert_eq!(
+                    pixel_bits(cam.pixel(point)),
+                    pixel_bits(unrebased::pixel(&cam, point)),
+                    "{cam:?} {point:?}"
+                );
+                assert_eq!(
+                    anchor_bits(cam.anchor(point)),
+                    anchor_bits(unrebased::anchor(&cam, point)),
+                    "{cam:?} {point:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_ground_pick_50_km_out_is_within_a_centimetre() {
+        // 30 m from the target, looking straight at it: the centre ray must land on it.
+        let target = [50_000.5, 0.0, 50_000.5];
+        let pitch = 58.0 * DEG_TO_RAD;
+        let cam = Cam {
+            translation: [
+                target[0],
+                30.0 * math::sin(pitch),
+                target[2] + 30.0 * math::cos(pitch),
+            ],
+            rotation: [-58.0, 0.0, 0.0],
+            projection: Projection::Perspective { fov_y_deg: 50.0 },
+        };
+        let screen = [640.0, 360.0];
+        let error = |ray: Ray| {
+            let [x, z] = ray_ground_plane(&ray).expect("looking down at the ground");
+            math::sqrt((x - target[0]) * (x - target[0]) + (z - target[2]) * (z - target[2]))
+        };
+        let after = error(cam.ray(screen));
+        assert!(after < 0.01, "off by {after} m");
     }
 }

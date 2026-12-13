@@ -2762,6 +2762,16 @@
         },
         "minItems": 3,
         "maxItems": 3
+      },
+      "remainder": {
+        "description": "The move the last one owed the feet, which the next adds: the part the feet were too coarse\nto hold. World metres, under one position step per axis, zero on an axis within 512 m of the\norigin.",
+        "type": "array",
+        "items": {
+          "type": "number",
+          "format": "float"
+        },
+        "minItems": 3,
+        "maxItems": 3
       }
     },
     "$defs": {

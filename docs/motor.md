@@ -34,7 +34,7 @@ The worked example is `games/character-course`: its `src/lib.rs` controller is t
 
 The defaults are human scale; a 1 m platformer character overrides the first five as in the preset column. An out-of-range field is L1294 at its JSON Pointer (`/step_height`); the cross-field rules (`step_height < height`, `height ≥ 2 * radius`) are not reachable by the JSON Schema.
 
-`CharacterMotorState` is engine-written (grounded, ground entity, the ground's last pose, a height override, the posture in force, the last carry tick). It rides the world hash and the snapshot; a game never edits it except through the motor functions.
+`CharacterMotorState` is engine-written (grounded, ground entity, the ground's last pose, a height override, the posture in force, the push left, the move still owed to the feet). It rides the world hash and the snapshot; a game never edits it except through the motor functions.
 
 `SurfaceVelocity { velocity: [x, y, z] }` — a conveyor's velocity in m/s in the **collider's local frame** (it turns with the entity). It acts only on a `static` or `kinematic` collider (L1299 otherwise).
 
@@ -49,6 +49,8 @@ The defaults are human scale; a 1 m platformer character overrides the first fiv
 5. **Platform carry**, below.
 
 **`stepped` is the per-tick climb.** A slow walk spreads one step over two or three ticks, each reporting its share; a moveset summing climbs must sum across ticks. It is `Some` only when the feet actually rose that tick.
+
+**Far from the origin.** Beyond 512 m on an axis, where `f32` feet are too coarse to hold a small step, the motor carries the part a move lost into the next (`CharacterMotorState.remainder`), so slow walks keep their speed at 50 km. Within 512 m nothing is carried; a teleport and a suspend drop it. Move a far character with `teleport_character`, not a `Transform` write, or it keeps one stale remainder of up to 6 mm.
 
 **Props.** A free (dynamic) prop is pushed by the capsule; a pinned prop blocks like a wall; a rigid body never pushes the character; a game pushes it with `push_character` (`ludion docs motor-push`). `move_character_with(…, Some(&mut constraint))` takes a `MoveConstraint` whose `project(feet, step)` reshapes every applied horizontal displacement, the platform carry included (a lane, a rail, a plane lock); it may also return a capped `correction`, swept along its own axis and reported through `corrected`. Vertical motion and depenetration are never shaped.
 

@@ -209,6 +209,11 @@ pub struct CharacterMotorState {
     /// decayed and clipped by the motor's first move of each tick.
     #[serde(skip_serializing_if = "is_zero_vec")]
     pub push: [f32; 3],
+    /// The move the last one owed the feet, which the next adds: the part the feet were too coarse
+    /// to hold. World metres, under one position step per axis, zero on an axis within 512 m of the
+    /// origin.
+    #[serde(skip_serializing_if = "is_zero_vec")]
+    pub remainder: [f32; 3],
 }
 
 fn is_zero_vec(value: &[f32; 3]) -> bool {

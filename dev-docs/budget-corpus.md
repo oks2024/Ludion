@@ -10,7 +10,7 @@ description: Catalogue of budgets/ files: calibration scene, gated keys and meas
 
 The `*-particles-stress`, `*-physics-stress`, `*-shmup-stress` and `*-sprite-stress` families,
 `pinned-rtx3090-crowd-motors.toml`, `pinned-rtx3090-formations.toml`, `pinned-rtx3090-terrain.toml`,
-`pinned-rtx3090-terrain-nav.toml`, `pinned-rtx3090-cloud-sky.toml`, `pinned-rtx3090-cloud-slab.toml` and its `-medium` twin, `pinned-rtx3090-painterly.toml` and vigil's E6 pair carry `threads = 8`; the rest state no
+`pinned-rtx3090-terrain-nav.toml`, `pinned-rtx3090-far-extent.toml`, `pinned-rtx3090-cloud-sky.toml`, `pinned-rtx3090-cloud-slab.toml` and its `-medium` twin, `pinned-rtx3090-painterly.toml` and vigil's E6 pair carry `threads = 8`; the rest state no
 worker count.
 
 - `budgets/pinned-rtx3090.toml` / `budgets/pinned-apple-m4.toml` — the engine's own tripwire,
@@ -81,6 +81,10 @@ worker count.
   terrain at 1 m with five layers, a river and its 1 km far ring under a shadowed sun, `Plan/terrain.md` T5), gating the passes
   that draw terrain (`shadow`, `scene`) plus `gpu_frame_ms` and `load_total_ms`. Measured on the RTX 3090 2026-12-10: `shadow`
   0.0532, `scene` 0.1874, `gpu_frame_ms` 0.5181 (ceiling 1.05), load 545.8 (ceiling 1100). Provisional: the M4 twin is owed.
+- `budgets/pinned-rtx3090-far-extent.toml` — simulation far from the origin, calibrated on
+  `examples/gallery/staged/far-extent.yaml` (rigid bodies and a shadowed sun about 50 km out), gating `[passes]` `shadow`
+  and `scene`, `gpu_frame_ms` and `frame_total_ms`. Measured on the RTX 3090 2026-12-13: `shadow` 0.0092, `scene` 0.1096,
+  `gpu_frame_ms` 0.4389 (ceiling 0.9), `frame_total_ms` 0.0735 (ceiling 0.5). Provisional: the M4 twin is owed.
 - `budgets/pinned-rtx3090-cloud-sky.toml` — the cloud layer's, calibrated on `examples/gallery/cloud-sky.yaml` (open ground
   under broken cloud and a low shadowed sun with light shafts, lit tilemap walls and lit sprites, `Plan/cloud-sky.md`), gating
   the passes the clouds are drawn in (`[passes]` `scene` and `transparents`, `[post_groups] shafts`), the billboards'

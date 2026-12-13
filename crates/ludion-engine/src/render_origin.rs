@@ -1,5 +1,6 @@
 //! Where the engine puts the render origin ([`RenderScene::origin`]): presentation state chosen
-//! from the camera, per axis. Simulation code never reads it.
+//! from the camera, per axis. Simulation code never reads the scene's origin; [`cell_origin`] is a
+//! pure function of an eye position that picking uses too.
 //!
 //! [`RenderScene::origin`]: ludion_renderer::RenderScene::origin
 
@@ -33,6 +34,19 @@ pub(crate) fn next_origin(previous: Option<Vec3>, eye: Vec3) -> Vec3 {
         axis(previous.map(|p| p.y), eye.y),
         axis(previous.map(|p| p.z), eye.z),
     )
+}
+
+/// The origin a camera at `eye` gets with no previous frame: zero on an axis within 512 m of the
+/// world origin, else that coordinate rounded to a multiple of 1024 m. Camera math built around it
+/// (`eye - cell_origin(eye)` is exact) keeps world precision at any distance.
+///
+/// ```
+/// use ludion_engine::cell_origin;
+///
+/// assert_eq!(cell_origin([100.0, 2.0, 50_003.0]), [0.0, 0.0, 49.0 * 1024.0]);
+/// ```
+pub fn cell_origin(eye: [f32; 3]) -> [f32; 3] {
+    next_origin(None, Vec3::from_array(eye)).to_array()
 }
 
 #[cfg(test)]
@@ -102,6 +116,29 @@ mod tests {
         for moves in moved_at {
             assert_eq!(moves.len(), 49);
             assert!(moves.windows(2).all(|w| (w[1] - w[0] - CELL).abs() <= 5.0));
+        }
+    }
+
+    #[test]
+    fn cell_origin_is_the_origin_with_nothing_to_keep() {
+        for eye in [
+            0.0,
+            511.9,
+            -511.9,
+            512.1,
+            -512.1,
+            51_200.3,
+            -51_200.3,
+            f32::NAN,
+        ] {
+            for eye in [[eye, 0.0, 0.0], [0.0, eye, 0.0], [eye, -eye, eye]] {
+                let expected = next_origin(None, Vec3::from_array(eye)).to_array();
+                assert_eq!(
+                    cell_origin(eye).map(f32::to_bits),
+                    expected.map(f32::to_bits),
+                    "{eye:?}"
+                );
+            }
         }
     }
 

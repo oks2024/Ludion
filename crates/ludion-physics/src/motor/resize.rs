@@ -380,6 +380,7 @@ pub(super) fn place<P: PhysicsPose>(
         state.ground = None;
         state.platform = None;
         state.push = [0.0; 3];
+        state.remainder = [0.0; 3];
         if restore_height {
             state.height = None;
             state.posture = None;

@@ -1,0 +1,433 @@
+# Feature: simulation far from the origin (`ludion docs large-worlds`) - rigid bodies, static
+# geometry and a shadowed sun about 50 km out, watched by a camera 25 m away: a ground slab, a low
+# wall, a stack of six that settles, a box dropped from 5 m, a ball rolling down a ramp, and three
+# frictionless boxes sliding at 1, 4.7 and 10 m/s. The bodies move bare, from their authored
+# `Velocity`, with no game code. The speeds sit where rigid bodies are reliable at 50 km (from about
+# 4.7 m/s); the 1 m/s box is a few percent off there.
+# Staged outside the golden gallery: no golden (none is blessed on the second pinned platform).
+# Its cost is gated by `budgets/pinned-rtx3090-far-extent.toml`.
+format: 1
+name: far-extent - rigid bodies 50 km from the origin
+physics:
+  space: free
+entities:
+  - name: camera
+    components:
+      Transform:
+        translation:
+          - 49900.0
+          - 9.0
+          - -49877.0
+        rotation:
+          - -19.0
+          - 0.0
+          - 0.0
+      Camera:
+        projection:
+          type: perspective
+          fov_y_deg: 45.0
+        near: 0.1
+  - name: sun
+    components:
+      Transform:
+        translation:
+          - 49900.0
+          - 0.0
+          - -49900.0
+      DirectionalLight:
+        direction:
+          - 0.45
+          - -0.75
+          - -0.4
+        color:
+          - 1.0
+          - 0.96
+          - 0.86
+        intensity: 2.0
+        shadow_near: -60.0
+        shadow_far: 60.0
+  - name: ground
+    components:
+      Transform:
+        translation:
+          - 49900.0
+          - -0.5
+          - -49900.0
+      Collider:
+        shape:
+          box:
+            half_extents:
+              - 32.0
+              - 0.5
+              - 20.0
+        body: static
+  - name: wall
+    components:
+      Transform:
+        translation:
+          - 49898.0
+          - 0.5
+          - -49908.0
+      Collider:
+        shape:
+          box:
+            half_extents:
+              - 6.0
+              - 0.5
+              - 0.25
+        body: static
+  - name: ramp
+    components:
+      Transform:
+        translation:
+          - 49909.0
+          - 0.75
+          - -49904.5
+        rotation:
+          - 0.0
+          - 0.0
+          - 15.0
+      Collider:
+        shape:
+          box:
+            half_extents:
+              - 3.0
+              - 0.15
+              - 1.0
+        body: static
+  - name: stack-1
+    components:
+      Transform:
+        translation:
+          - 49896.0
+          - 0.5
+          - -49901.5
+      Collider:
+        shape:
+          box:
+            half_extents:
+              - 0.5
+              - 0.5
+              - 0.5
+        body:
+          rigid: {}
+      Mesh:
+        shape: cube
+        color:
+          - 0.75
+          - 0.42
+          - 0.12
+          - 1.0
+        roughness: 0.7
+  - name: stack-2
+    components:
+      Transform:
+        translation:
+          - 49896.0
+          - 1.5
+          - -49901.5
+      Collider:
+        shape:
+          box:
+            half_extents:
+              - 0.5
+              - 0.5
+              - 0.5
+        body:
+          rigid: {}
+      Mesh:
+        shape: cube
+        color:
+          - 0.75
+          - 0.48
+          - 0.12
+          - 1.0
+        roughness: 0.7
+  - name: stack-3
+    components:
+      Transform:
+        translation:
+          - 49896.0
+          - 2.5
+          - -49901.5
+      Collider:
+        shape:
+          box:
+            half_extents:
+              - 0.5
+              - 0.5
+              - 0.5
+        body:
+          rigid: {}
+      Mesh:
+        shape: cube
+        color:
+          - 0.75
+          - 0.42
+          - 0.12
+          - 1.0
+        roughness: 0.7
+  - name: stack-4
+    components:
+      Transform:
+        translation:
+          - 49896.0
+          - 3.5
+          - -49901.5
+      Collider:
+        shape:
+          box:
+            half_extents:
+              - 0.5
+              - 0.5
+              - 0.5
+        body:
+          rigid: {}
+      Mesh:
+        shape: cube
+        color:
+          - 0.75
+          - 0.48
+          - 0.12
+          - 1.0
+        roughness: 0.7
+  - name: stack-5
+    components:
+      Transform:
+        translation:
+          - 49896.0
+          - 4.5
+          - -49901.5
+      Collider:
+        shape:
+          box:
+            half_extents:
+              - 0.5
+              - 0.5
+              - 0.5
+        body:
+          rigid: {}
+      Mesh:
+        shape: cube
+        color:
+          - 0.75
+          - 0.42
+          - 0.12
+          - 1.0
+        roughness: 0.7
+  - name: stack-6
+    components:
+      Transform:
+        translation:
+          - 49896.0
+          - 5.5
+          - -49901.5
+      Collider:
+        shape:
+          box:
+            half_extents:
+              - 0.5
+              - 0.5
+              - 0.5
+        body:
+          rigid: {}
+      Mesh:
+        shape: cube
+        color:
+          - 0.75
+          - 0.48
+          - 0.12
+          - 1.0
+        roughness: 0.7
+  - name: dropped
+    components:
+      Transform:
+        translation:
+          - 49902.0
+          - 5.5
+          - -49901.5
+      Collider:
+        shape:
+          box:
+            half_extents:
+              - 0.5
+              - 0.5
+              - 0.5
+        body:
+          rigid: {}
+      Mesh:
+        shape: cube
+        color:
+          - 0.7
+          - 0.16
+          - 0.14
+          - 1.0
+        roughness: 0.7
+  - name: slider-slow
+    components:
+      Transform:
+        translation:
+          - 49886.0
+          - 0.5
+          - -49898.0
+      Collider:
+        shape:
+          box:
+            half_extents:
+              - 0.5
+              - 0.5
+              - 0.5
+        body:
+          rigid:
+            friction: 0.0
+            friction_combine: min
+      Mesh:
+        shape: cube
+        color:
+          - 0.1
+          - 0.45
+          - 0.75
+          - 1.0
+        roughness: 0.7
+      Velocity:
+        linear:
+          - 1.0
+          - 0.0
+          - 0.0
+  - name: slider-medium
+    components:
+      Transform:
+        translation:
+          - 49886.0
+          - 0.5
+          - -49896.0
+      Collider:
+        shape:
+          box:
+            half_extents:
+              - 0.5
+              - 0.5
+              - 0.5
+        body:
+          rigid:
+            friction: 0.0
+            friction_combine: min
+      Mesh:
+        shape: cube
+        color:
+          - 0.1
+          - 0.6
+          - 0.35
+          - 1.0
+        roughness: 0.7
+      Velocity:
+        linear:
+          - 4.7
+          - 0.0
+          - 0.0
+  - name: slider-fast
+    components:
+      Transform:
+        translation:
+          - 49886.0
+          - 0.5
+          - -49894.0
+      Collider:
+        shape:
+          box:
+            half_extents:
+              - 0.5
+              - 0.5
+              - 0.5
+        body:
+          rigid:
+            friction: 0.0
+            friction_combine: min
+      Mesh:
+        shape: cube
+        color:
+          - 0.55
+          - 0.2
+          - 0.65
+          - 1.0
+        roughness: 0.7
+      Velocity:
+        linear:
+          - 10.0
+          - 0.0
+          - 0.0
+  - name: ball
+    components:
+      Transform:
+        translation:
+          - 49911.25
+          - 2.125
+          - -49904.5
+      Collider:
+        shape:
+          sphere:
+            radius: 0.5
+        body:
+          rigid: {}
+      Mesh:
+        shape: sphere
+        color:
+          - 0.85
+          - 0.8
+          - 0.7
+          - 1.0
+        roughness: 0.7
+  - name: ground-mesh
+    components:
+      Parent:
+        index: 2
+        generation: 0
+      Transform:
+        scale:
+          - 64.0
+          - 1.0
+          - 40.0
+      Mesh:
+        shape: cube
+        color:
+          - 0.17
+          - 0.2
+          - 0.16
+          - 1.0
+        roughness: 0.7
+  - name: wall-mesh
+    components:
+      Parent:
+        index: 3
+        generation: 0
+      Transform:
+        scale:
+          - 12.0
+          - 1.0
+          - 0.5
+      Mesh:
+        shape: cube
+        color:
+          - 0.5
+          - 0.48
+          - 0.45
+          - 1.0
+        roughness: 0.7
+  - name: ramp-mesh
+    components:
+      Parent:
+        index: 4
+        generation: 0
+      Transform:
+        scale:
+          - 6.0
+          - 0.3
+          - 2.0
+      Mesh:
+        shape: cube
+        color:
+          - 0.55
+          - 0.45
+          - 0.3
+          - 1.0
+        roughness: 0.7

@@ -1,11 +1,11 @@
 ---
-description: Drawing far from the world origin, what a move costs, and what a second far view shows
+description: Far from the world origin: drawing, move costs, far views, and what simulation holds
 ---
 
 # Large worlds
 
-**Scope:** drawing a scene kilometres from the world origin. The camera is `ludion docs camera`,
-secondary views `ludion docs render-views`, probes `ludion docs reflection-probes`.
+**Scope:** drawing and simulating a scene kilometres from the world origin. The camera is
+`ludion docs camera`, secondary views `ludion docs render-views`, probes `ludion docs reflection-probes`.
 
 ## What happens
 
@@ -15,8 +15,9 @@ until the camera is 768 m from it. Positions are reduced by it on the CPU, so th
 numbers. Windows, streams, screenshots and `ludion render` (views, sweeps and frame strips too) do the
 same.
 
-It is drawing only. Coordinates stay `f32` world metres in scene files, code and the protocol, and a
-moved origin changes no hash, replay or snapshot.
+The origin is drawing only. Coordinates stay `f32` world metres in scene files, code and the
+protocol, and a moved origin changes no hash, replay or snapshot. What the simulation does with those
+coordinates far out is in "Simulation far from the origin".
 
 **How far:** pictures of scenes moved 51 km along x and z, or 10 km up, match the ones at the origin
 (local-light and sun shadows, decals, ground markers, fog, sprites and world text, terrain,
@@ -76,8 +77,41 @@ A scene whose first probe is more than 512 m from the world origin needs `ludion
 
 ## Simulation far from the origin
 
-Physics, queries and projectiles work in `f32` world coordinates. This page covers drawing only and
-says nothing about them.
+Physics, queries and projectiles work in `f32` world coordinates, whose step at 50 km is 3.9 mm per
+axis. Measured to 50 km on x and z and to 10 km up or down. Beyond that, a tall stack (10 boxes) 50 km
+up stands but does not settle: its top creeps about 5 cm in 10 s. `examples/gallery/staged/far-extent.yaml` in the engine checkout is a
+scene 50 km out to run.
+
+What holds:
+
+- **Queries:** ray and shape casts give no false hit at ±1 mm of an edge (distance error 0.001 mm);
+  `spatial3d` queries equal brute force and the same queries at the origin.
+- **Contacts:** resting and falling boxes end within 3.5 mm of the origin run; stacks of 3, 5 and 10
+  boxes within 1.8, 5.6 and 12.7 mm, and come to rest.
+- **Projectiles:** hits at 50 and 1000 m/s with no miss or false hit, hit point within 2 mm; a muzzle
+  start point within 1.6 mm.
+- **`CharacterMotor` and `ThrustMotor`:** slow motion keeps its speed. A 10 s walk asked to move 0.100 m
+  moves 0.1016 m, and 10 m is 10 m (`ludion docs motor`, `ludion docs thrust-motor`).
+- **Picking:** `camera_ray`, `world_to_pixel`, `world_anchor` and `box_select` are exact to `f32` world
+  precision at any distance; a ground pick 30 m away is within 3.9 mm.
+- **Hierarchy and nav:** `Parent` chains within 3 mm; the nav grid, paths and steering are unaffected.
+- **Determinism:** the same `WorldHash` across runs and at 1, 2 and 8 threads.
+
+What does not, at 50 km and default settings:
+
+| moves by | reliable | stops or jumps |
+| --- | --- | --- |
+| rigid body | from about 4.7 m/s; 1 to 2 m/s runs about 6 % slow | below about 0.47 m/s stops; 0.5 to 1 m/s can run up to 2 times fast |
+| your own `translation += v * dt` | 1.2 m/s, within a few percent | 0.1 m/s stops |
+| projectile | 1.2 m/s, 2.3 % slow | 0.1 m/s stops |
+
+- Rigid bodies are limited because the physics engine works in `f32`. Resting bodies come to rest as at
+  the origin, with no visible jump.
+- A ball-joint chain opens up to 11.7 mm (4.2 mm at the origin).
+- The camera `follow` spring sits up to 57 mm off and moves in 3.9 mm steps.
+
+So move slow things with a motor, or (for what is not a rigid body) as a local offset under a far
+`Parent`; keep `skin_width` >= 0.01; author no gap smaller than 1 cm at 50 km.
 
 ## Next
 

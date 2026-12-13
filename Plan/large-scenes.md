@@ -1,6 +1,6 @@
-# Plan: Large scenes — drawing far from the world origin
+# Plan: Large scenes — drawing and simulating far from the world origin
 
-> Status: **drawing around a render origin is mechanized** (see Status). What a game author reads is
+> Status: **drawing around a render origin and the simulation extent to 50 km are mechanized** (see Status). What a game author reads is
 > `ludion docs large-worlds`; the engine side is `ludion devdocs engine-image-paths`.
 
 ## The request
@@ -65,7 +65,12 @@ The extra 0.012 ms near the origin is the stream camera being resolved once more
 - **An origin per view.** A second view far from the main camera shows ragged decals from 10 km and
   striped local shadows from 15 km (`ludion docs large-worlds` holds the table). Trigger: a game
   that needs two views kilometres apart.
-- **Simulation far from the origin** — physics, queries, projectiles — is not covered by this plan.
+- **Slow motion the `f32` simulation cannot hold** at 50 km, measured and documented, not fixed:
+  rigid bodies are reliable from about 4.7 m/s, stop below about 0.47 m/s and can run up to twice as
+  fast between 0.5 and 1 m/s and about 6 % slow at 1 to 2 m/s (inside the physics engine; resting bodies
+  sleep as at the origin); slow projectiles and plain
+  `translation += v * dt` stop at 0.1 m/s; a tall stack 50 km up stands but does not settle, its top
+  creeping about 5 cm in 10 s. Numbers in `ludion docs large-worlds`.
 
 ## Status
 
@@ -75,4 +80,13 @@ The extra 0.012 ms near the origin is the stream camera being resolved once more
   'test(large_world)'`; the move benches are ignored tests in `origin_move_bench`).
 - **IK-held items:** GI and the probes solve socket IK around the world origin, so a move
   voxelises nothing.
+- **Simulation extent to 50 km:** `CharacterMotor` carries the move its `f32` feet could not hold
+  (`CharacterMotorState.remainder`, beyond 512 m on an axis only, so nearer worlds hash as before);
+  `camera_ray`, `world_to_pixel`, `world_anchor` and `box_select` build their matrix around the
+  camera's 1024 m cell (`ludion_engine::cell_origin`), bit-identical within 512 m. Tests at ±50 km on
+  every axis: `motor_far`, `far_extent` (physics), `spatial3d_far`, the projectiles' `far`, and
+  `large_extent` in the engine (`cargo nextest run -p <crate> --test <name>`; the engine's run as
+  `-p ludion-engine -E 'test(large_extent)'`). `examples/gallery/staged/far-extent.yaml` is a scene of
+  moving bodies 50 km out, tested by `far_extent_scene`, with a provisional budget,
+  `budgets/pinned-rtx3090-far-extent.toml`. Numbers and limits: `docs/large-worlds.md`.
 - **Not measured:** the second pinned platform; thin edges in motion through a second view.
