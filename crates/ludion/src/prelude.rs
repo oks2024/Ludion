@@ -146,8 +146,8 @@
 //!   flyer, plus separation from `spatial3d` neighbours; with a [`NavGoal`] a walker follows a planned
 //!   [`NavRoute`] instead, and [`nav_path`] answers one-off [`PathRequest`]s. A [`NavLink`] adds an off-mesh edge (a ladder): a routed walker stops `at_link` until the game calls [`nav_link_done`]. A guard with a [`PatrolFollower`] walks a `kind: patrol` document as nav legs when [`patrol_update`] is scheduled between `nav_update` and `nav_steer`; [`patrol_motion`] reads its facing and [`patrol_route`] the loaded [`PatrolDocument`]. The `ludion::nav` module (not in the prelude, which would clash with a game's own `nav`) holds the grid and flow-field types (`NavGrid`,
 //!   `FlowCache`, `FlowField`).
-//! - **Cover** — the opt-in places beside the static physics colliders where a body can stand
-//!   protected: `Engine::builder().cover(`[`CoverConfig`]`)` with [`CoverLevel`]s, and [`cover_update`]
+//! - **Cover** — the opt-in places beside the static and resting physics colliders where a body can
+//!   stand protected: `Engine::builder().cover(`[`CoverConfig`]`)` with [`CoverLevel`]s, and [`cover_update`]
 //!   scheduled before whatever reads the [`Cover`] resource (a [`CoverSpot`] is a point of one place).
 //!   The `ludion::cover` module holds `Place` and what a body can do from one.
 //! - **Rigid-body dynamics** — the second tier of the same [`Collider`] surface: a 3D [`Shape`] or
@@ -309,7 +309,7 @@ pub use ludion_engine::{
     AudioQueue, AudioZone, AudioZoneBed, AudioZoneBusGains, AudioZoneReverb, AudioZoneShape,
     BlendClock, BlendCurve, BlendIn, BuildStamp, BulletKind, Bus, Camera, CameraOffset, CameraRig,
     CameraZone, CategoryGains, ChaseRig, CheckpointConfig, CheckpointInfo, Checkpoints, ClipAnchor,
-    ClipEvent, CloudMode, Clouds, Cover, CoverConfig, CoverLevel, CoverSpot, CursorLock,
+    ClipEvent, CloudMode, Clouds, Cover, CoverConfig, CoverLevel, CoverRest, CoverSpot, CursorLock,
     CursorMode, DebugCategories, DebugPen, Decal, DecalBlend, DecalMap, DecalReceiverSet,
     Diagnostics, DialogueConfig, DialogueEvents, DirectionalLight, DocStore, DropShadow, EmitShape,
     Engine, EngineBuilder, Environment, Fade, FirstPersonRig, FollowRig, FollowerMotion,

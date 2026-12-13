@@ -1,12 +1,15 @@
-//! What [`Cover`](crate::Cover) is derived from: [`CoverConfig`], and the static solids of a
-//! [`PhysicsWorld`] as a [`CoverWorld`].
+//! What [`Cover`](crate::Cover) is derived from: [`CoverConfig`], and the static and resting
+//! solids of a [`PhysicsWorld`] as a [`CoverWorld`].
 
 use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
+use ludion_core::ids::EntityId;
 use ludion_cover::{CoverSolid, CoverWorld, Ground, SideSegment, SolidSource};
 use ludion_physics::{LayerSet, PhysicsWorld, Solid, SolidPick, SolidView};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+
+use crate::cover_rest::Pose;
 
 /// A protected height that means something to the game, by name.
 ///
@@ -25,11 +28,11 @@ pub struct CoverLevel {
     pub height: f32,
 }
 
-/// Which static bodies offer cover, what a body is and what counts as protecting it. Metres and
+/// Which bodies offer cover, what a body is and what counts as protecting it. Metres and
 /// degrees.
 ///
-/// Every static body protects and blocks; only those on one of [`layers`](Self::layers) offer a
-/// place.
+/// Every static body protects and blocks, and so does a kinematic or rigid body that rests on one
+/// of [`layers`](Self::layers); only bodies on those layers offer a place.
 ///
 /// # Example
 /// ```
@@ -46,8 +49,10 @@ pub struct CoverLevel {
 /// ```
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct CoverConfig {
-    /// The layers whose static bodies offer cover, by body layer or `QueryLayers`; `["default"]`
-    /// by default, never empty.
+    /// The layers whose bodies offer cover, by body layer or `QueryLayers`; `["default"]`
+    /// by default, never empty. A kinematic or rigid body on one of them counts once it has rested
+    /// ([`rest_ticks`](Self::rest_ticks)): every such body without an engine motor, a standing
+    /// character included, also with `["default"]`.
     pub layers: LayerSet,
     /// The standing body's radius; 0.4 is a standing adult.
     pub radius: f32,
@@ -95,6 +100,13 @@ pub struct CoverConfig {
     pub vault_depth: f32,
     /// How far under the floor it starts from a vaulting body may land. Zero: no vault.
     pub vault_drop: f32,
+    /// The speed, in metres per second, under which a moving body counts toward rest. It is how
+    /// fast any point of the body goes, so turning counts too.
+    pub rest_speed: f32,
+    /// How many ticks a kinematic or rigid body on one of [`layers`](Self::layers) rests before it
+    /// gives cover, at the start of a level too. Every body on a named layer counts, a standing
+    /// character without an engine motor included, also with the default `["default"]`. 1 to 65535.
+    pub rest_ticks: u32,
 }
 
 impl Default for CoverConfig {
@@ -151,6 +163,8 @@ impl Default for CoverConfig {
             vault_height,
             vault_depth,
             vault_drop,
+            rest_speed: 0.05,
+            rest_ticks: 15,
         }
     }
 }
@@ -183,6 +197,31 @@ impl CoverConfig {
                 format!("/{}", fault.field),
                 fault.to_string(),
                 format!("make `{}` {}", fault.field, fault.allowed),
+            ));
+        }
+        if !(self.rest_speed > 0.0 && self.rest_speed.is_finite()) {
+            return Err(invalid(
+                "/rest_speed".to_owned(),
+                format!("cover `rest_speed` is {}, not a speed", self.rest_speed),
+                "make `rest_speed` above 0, e.g. 0.05".to_owned(),
+            ));
+        }
+        if self.rest_ticks == 0 {
+            return Err(invalid(
+                "/rest_ticks".to_owned(),
+                "cover `rest_ticks` is 0, so a body would never have to rest".to_owned(),
+                "make `rest_ticks` 1 or more, e.g. 15".to_owned(),
+            ));
+        }
+        // `CoverRest::rest` counts 1/65536 of a tick in a `u32`.
+        if self.rest_ticks > u32::from(u16::MAX) {
+            return Err(invalid(
+                "/rest_ticks".to_owned(),
+                format!(
+                    "cover `rest_ticks` is {}, more than a rest can count",
+                    self.rest_ticks
+                ),
+                "make `rest_ticks` at most 65535; 15 is a quarter second".to_owned(),
             ));
         }
         if self.layers.is_empty() {
@@ -230,6 +269,8 @@ impl CoverConfig {
             vault_height,
             vault_depth,
             vault_drop,
+            rest_speed: _,
+            rest_ticks: _,
         } = self;
         ludion_cover::CoverConfig {
             radius: *radius,
@@ -263,19 +304,32 @@ impl CoverConfig {
     }
 }
 
-/// The static solids of one physics world, each marked by whether it offers cover.
-pub(crate) struct StaticSolids<'w> {
+/// The solids of one physics world that cover reads, each marked by whether it offers.
+pub(crate) struct CoverSolids<'w> {
     physics: &'w PhysicsWorld,
     solids: Vec<CoverSolid>,
+    /// Where each of `solids` is read: a mover at its settled pose, a static at its own (`None`).
+    poses: Vec<Option<Pose>>,
 }
 
-impl<'w> StaticSolids<'w> {
-    /// `solids` must be the list just read from `physics`; `offers` says which of them offer.
+impl<'w> CoverSolids<'w> {
+    /// `solids`, ascending, must be what `physics` holds at `settled`'s poses; `settled` ascends
+    /// too, and `offers` says which solids offer.
     pub(crate) fn new(
         physics: &'w PhysicsWorld,
         solids: &[Solid],
+        settled: &[(EntityId, Pose)],
         offers: impl Fn(&Solid) -> bool,
     ) -> Self {
+        let poses = solids
+            .iter()
+            .map(|solid| {
+                settled
+                    .binary_search_by_key(&solid.entity, |&(entity, _)| entity)
+                    .ok()
+                    .map(|i| settled[i].1)
+            })
+            .collect();
         let solids = solids
             .iter()
             .map(|solid| CoverSolid {
@@ -286,17 +340,28 @@ impl<'w> StaticSolids<'w> {
                 hollow: solid.hollow,
             })
             .collect();
-        Self { physics, solids }
+        Self {
+            physics,
+            solids,
+            poses,
+        }
+    }
+
+    fn pick(&self, solid: usize) -> SolidPick {
+        SolidPick {
+            entity: self.solids[solid].entity,
+            pose: self.poses[solid],
+        }
     }
 }
 
-/// A few solids of a [`StaticSolids`], posed about a local origin.
+/// A few solids of a [`CoverSolids`], posed about a local origin.
 pub(crate) struct Local<'w> {
     view: SolidView<'w>,
     offers: Vec<bool>,
 }
 
-impl CoverWorld for StaticSolids<'_> {
+impl CoverWorld for CoverSolids<'_> {
     type Local<'a>
         = Local<'a>
     where
@@ -307,24 +372,23 @@ impl CoverWorld for StaticSolids<'_> {
     }
 
     fn local(&self, origin: [f32; 3], picks: &[usize]) -> Local<'_> {
-        let chosen: Vec<SolidPick> = picks
-            .iter()
-            .map(|&i| SolidPick {
-                entity: self.solids[i].entity,
-                pose: None,
-            })
-            .collect();
+        let chosen: Vec<SolidPick> = picks.iter().map(|&i| self.pick(i)).collect();
         Local {
             view: self
                 .physics
                 .solid_view(origin, &chosen)
-                .expect("the picks are solids this world just listed, at their own poses"),
+                .expect("the picks are solids this world just listed, at poses it gave"),
             offers: picks.iter().map(|&i| self.solids[i].offers).collect(),
         }
     }
 
     fn side_cells(&self, solid: usize, max_tilt_deg: f32) -> Option<Vec<[i32; 2]>> {
-        side_cells(self.physics, &self.solids[solid], max_tilt_deg)
+        side_cells(
+            self.physics,
+            &self.solids[solid],
+            self.pick(solid),
+            max_tilt_deg,
+        )
     }
 }
 
@@ -333,18 +397,15 @@ impl CoverWorld for StaticSolids<'_> {
 fn side_cells(
     physics: &PhysicsWorld,
     solid: &CoverSolid,
+    pick: SolidPick,
     max_tilt_deg: f32,
 ) -> Option<Vec<[i32; 2]>> {
     let cell = ludion_cover::CELL;
     let at: [i32; 3] =
         std::array::from_fn(|i| ((solid.min[i] + solid.max[i]) * 0.5 / cell).round() as i32);
-    let pick = SolidPick {
-        entity: solid.entity,
-        pose: None,
-    };
     let view = physics
         .solid_view(at.map(|c| c as f32 * cell), &[pick])
-        .expect("a solid this world just listed, at its own pose");
+        .expect("a solid this world just listed, at a pose it gave");
     let cells = view.side_cells(0, cell, max_tilt_deg)?;
     Some(
         cells
@@ -463,6 +524,8 @@ mod tests {
             vault_height: 18.0,
             vault_depth: 19.0,
             vault_drop: 20.0,
+            rest_speed: 22.0,
+            rest_ticks: 23,
         };
         let expected = ludion_cover::CoverConfig {
             radius: 1.0,

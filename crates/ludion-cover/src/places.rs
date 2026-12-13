@@ -1,5 +1,7 @@
 //! From groups to places: each group's profile along its line, split by level.
 
+use std::cmp::Ordering;
+
 use ludion_core::ids::EntityId;
 use ludion_core::math::sqrt;
 use ludion_core::par;
@@ -10,7 +12,7 @@ use crate::runs::{BISECT, FLOOR_STEP, TOP_STEP};
 use crate::{CoverConfig, CoverWorld, EDGE, End, Moves, Run, all_runs, join, place_moves};
 
 /// How near another side's end has to come for the side to go on around a curve.
-const TURN_REACH: f64 = 0.07;
+pub(crate) const TURN_REACH: f64 = 0.07;
 /// The most a side turns there.
 const TURN_DEG: f64 = 35.0;
 /// Far enough apart to order the two copies at a joint, and far less than [`EDGE`].
@@ -482,6 +484,33 @@ struct Survey<'a> {
     ends: [Grid; 2],
 }
 
+/// The left (`end` 0) or right (`end` 1) end of a side, and the floor there.
+fn end_point(side: &Side<'_>, end: usize) -> (P, f64) {
+    let (point, sample) = if end == 0 {
+        (side.a, side.run.samples.first())
+    } else {
+        (side.b, side.run.samples.last())
+    };
+    (point, sample.map_or(0.0, |sample| side.floor(sample)))
+}
+
+/// Whether `other` starts where `own` ends (`end` 1), or ends where it starts (`end` 0), turned a
+/// little.
+pub(crate) fn turns_into(
+    own: &Side<'_>,
+    other: &Side<'_>,
+    end: usize,
+    config: &CoverConfig,
+) -> bool {
+    let (point, floor) = end_point(own, end);
+    let (near, height) = end_point(other, 1 - end);
+    let turn = angle_between(own.out, other.out);
+    length(sub(near, point)) <= TURN_REACH
+        && turn > f64::from(config.join_angle_deg) + SLACK
+        && turn <= TURN_DEG
+        && (height - floor).abs() <= f64::from(config.step_height)
+}
+
 /// Whether another side starts where `side` ends (`end` 1), or ends where it starts (`end` 0),
 /// turned a little: the side goes on around a curve.
 fn turns(
@@ -491,29 +520,13 @@ fn turns(
     end: usize,
     config: &CoverConfig,
 ) -> bool {
-    let at = |s: &Side<'_>, end: usize| -> (P, f64) {
-        let (point, sample) = if end == 0 {
-            (s.a, s.run.samples.first())
-        } else {
-            (s.b, s.run.samples.last())
-        };
-        (point, sample.map_or(0.0, |sample| s.floor(sample)))
-    };
     let own = &sides[side];
-    let (point, floor) = at(own, end);
+    let (point, _) = end_point(own, end);
     let reach = [TURN_REACH; 2];
     ends[1 - end]
         .within(sub(point, reach), add(point, reach, 1.0))
         .filter(|&i| i != side)
-        .any(|i| {
-            let other = &sides[i];
-            let (near, height) = at(other, 1 - end);
-            let turn = angle_between(own.out, other.out);
-            length(sub(near, point)) <= TURN_REACH
-                && turn > f64::from(config.join_angle_deg) + SLACK
-                && turn <= TURN_DEG
-                && (height - floor).abs() <= f64::from(config.step_height)
-        })
+        .any(|i| turns_into(own, &sides[i], end, config))
 }
 
 /// Why a stretch of group `g` ends on its left (`end` 0) or its right (`end` 1).
@@ -775,6 +788,18 @@ fn place(survey: &Survey<'_>, g: usize, stretch: Stretch, config: &CoverConfig) 
 /// # }
 /// ```
 pub fn join_runs(runs: &[Run], config: &CoverConfig) -> Vec<Place> {
+    let runs: Vec<&Run> = runs.iter().collect();
+    let mut places: Vec<Place> = join(&runs, config)
+        .into_iter()
+        .map(|(place, _)| place)
+        .collect();
+    places.sort_by(by_place);
+    places
+}
+
+/// The places that runs make, in the order of their groups, each with the index of one run of its
+/// group.
+pub(crate) fn join(runs: &[&Run], config: &CoverConfig) -> Vec<(Place, usize)> {
     let sides = join::absorb(runs, config);
     let groups = groups(&sides, config);
     let marks: Vec<Vec<Mark>> = groups.iter().map(|g| profile(&sides, g)).collect();
@@ -799,25 +824,52 @@ pub fn join_runs(runs: &[Run], config: &CoverConfig) -> Vec<Place> {
         ends,
     };
     let survey = &survey;
-    let mut places: Vec<Place> = survey
+    survey
         .stretches
         .iter()
         .enumerate()
-        .flat_map(|(g, found)| found.iter().map(move |&s| place(survey, g, s, config)))
-        .collect();
-    let key = |p: &Place| {
-        let [a, b] = [p.a, p.b];
-        [a[0], a[1], a[2], b[0], b[1], b[2], p.facing[0], p.facing[1]]
-    };
-    places.sort_by(|p, q| {
-        key(p)
-            .iter()
-            .zip(key(q))
-            .map(|(x, y)| x.total_cmp(&y))
+        .flat_map(|(g, found)| {
+            let run = survey.sides[survey.groups[g].sides[0]].index;
+            found
+                .iter()
+                .map(move |&s| (place(survey, g, s, config), run))
+        })
+        .collect()
+}
+
+/// The order of places: `(a, b, facing, level)`, and then all else they say but their moves, so
+/// that the order of a list is a function of the set of its places.
+pub(crate) fn by_place(p: &Place, q: &Place) -> Ordering {
+    fn floats(x: &[f32], y: &[f32]) -> Ordering {
+        x.iter()
+            .zip(y)
+            .map(|(x, y)| x.total_cmp(y))
             .find(|o| o.is_ne())
-            .unwrap_or_else(|| p.level.cmp(&q.level))
-    });
-    places
+            .unwrap_or_else(|| x.len().cmp(&y.len()))
+    }
+    let openings = || {
+        p.openings
+            .iter()
+            .zip(&q.openings)
+            .map(|(x, y)| {
+                floats(
+                    &[x.from, x.to, x.bottom, x.top],
+                    &[y.from, y.to, y.bottom, y.top],
+                )
+            })
+            .find(|o| o.is_ne())
+            .unwrap_or_else(|| p.openings.len().cmp(&q.openings.len()))
+    };
+    floats(&p.a, &q.a)
+        .then_with(|| floats(&p.b, &q.b))
+        .then_with(|| floats(&p.facing, &q.facing))
+        .then_with(|| p.level.cmp(&q.level))
+        .then_with(|| p.height.total_cmp(&q.height))
+        .then_with(|| p.ends.map(|e| e as u8).cmp(&q.ends.map(|e| e as u8)))
+        .then_with(|| floats(&p.extent, &q.extent))
+        .then_with(openings)
+        .then_with(|| floats(p.floor.as_flattened(), q.floor.as_flattened()))
+        .then_with(|| p.sources.cmp(&q.sources))
 }
 
 /// The places of a world: [`join_runs`] of [`all_runs`], each with its

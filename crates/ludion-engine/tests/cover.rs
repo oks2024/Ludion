@@ -9,14 +9,16 @@ use ludion_core::codes::code;
 use ludion_core::ids::EntityId;
 use ludion_core::par;
 use ludion_core::rng::DeterministicRng;
+use ludion_core::time::{FrameIndex, TickRate};
 use ludion_cover::Place;
+use ludion_ecs::SystemCtx;
 use ludion_engine::live::{StampedCommand, run_live, shutdown_channel};
 use ludion_engine::{
-    CheckpointConfig, Checkpoints, Cover, CoverConfig, CoverLevel, CoverSpot, Egress,
+    CheckpointConfig, Checkpoints, Cover, CoverConfig, CoverLevel, CoverRest, CoverSpot, Egress,
     EgressChannels, Engine, EngineBuilder, Name, RestoreOutcome, SceneSwitch, Transform,
     cover_update,
 };
-use ludion_physics::{CharacterMotor, LayerSet, QueryLayers};
+use ludion_physics::{LayerSet, QueryLayers};
 use ludion_protocol::command::{
     EngineRestoreParams, SimStepParams, StreamSubscribeParams, SubscribeMode,
 };
@@ -29,17 +31,17 @@ use ludion_spatial::{Body, Collider, RigidBody, Shape};
 
 /// One body to spawn.
 #[derive(Clone)]
-struct Thing {
-    name: &'static str,
-    at: [f32; 3],
-    yaw: f32,
-    shape: Shape,
-    body: Body,
-    layer: Option<&'static str>,
-    query_layers: Vec<&'static str>,
+pub(crate) struct Thing {
+    pub(crate) name: &'static str,
+    pub(crate) at: [f32; 3],
+    pub(crate) yaw: f32,
+    pub(crate) shape: Shape,
+    pub(crate) body: Body,
+    pub(crate) layer: Option<&'static str>,
+    pub(crate) query_layers: Vec<&'static str>,
 }
 
-fn thing(name: &'static str, at: [f32; 3], half: [f32; 3]) -> Thing {
+pub(crate) fn thing(name: &'static str, at: [f32; 3], half: [f32; 3]) -> Thing {
     Thing {
         name,
         at,
@@ -52,28 +54,28 @@ fn thing(name: &'static str, at: [f32; 3], half: [f32; 3]) -> Thing {
 }
 
 /// A 40 m floor whose top is at y = 0.
-fn floor() -> Thing {
+pub(crate) fn floor() -> Thing {
     thing("floor", [0.0, -0.5, 0.0], [20.0, 0.5, 20.0])
 }
 
 /// A 4 m wall, 1.5 m high, along x about `(x, z)`.
-fn wall(name: &'static str, x: f32, z: f32) -> Thing {
+pub(crate) fn wall(name: &'static str, x: f32, z: f32) -> Thing {
     thing(name, [x, 0.75, z], [2.0, 0.75, 0.25])
 }
 
 /// Where a body stands on the `-z` side of the wall at the origin.
-const FRONT: [f32; 3] = [0.0, 0.0, -0.7];
+pub(crate) const FRONT: [f32; 3] = [0.0, 0.0, -0.7];
 
-fn names(names: &[&str]) -> LayerSet {
+pub(crate) fn names(names: &[&str]) -> LayerSet {
     LayerSet::from(names.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>())
 }
 
-fn config() -> CoverConfig {
+pub(crate) fn config() -> CoverConfig {
     CoverConfig::default()
 }
 
 /// A scene with physics and no entities; `layers` are the names declared besides `default`.
-fn empty_scene(layers: &[&str]) -> String {
+pub(crate) fn empty_scene(layers: &[&str]) -> String {
     let mut out = "format: 1\nseed: 1\nphysics:\n  space: free\n".to_owned();
     if !layers.is_empty() {
         out += "  layers:\n";
@@ -84,7 +86,7 @@ fn empty_scene(layers: &[&str]) -> String {
     out + "entities: []\n"
 }
 
-fn spawn(engine: &mut Engine, thing: &Thing) -> EntityId {
+pub(crate) fn spawn(engine: &mut Engine, thing: &Thing) -> EntityId {
     let world = engine.world_mut();
     let id = world.spawn();
     world.insert(id, Name(thing.name.to_owned())).unwrap();
@@ -112,14 +114,14 @@ fn spawn(engine: &mut Engine, thing: &Thing) -> EntityId {
     id
 }
 
-fn builder(config: CoverConfig) -> EngineBuilder {
+pub(crate) fn builder(config: CoverConfig) -> EngineBuilder {
     Engine::builder()
         .cover(config)
         .system("cover_update", cover_update)
 }
 
 /// An engine on a scene with `layers` declared and `things` spawned, not yet ticked.
-fn engine_of(config: CoverConfig, layers: &[&str], things: &[Thing]) -> Engine {
+pub(crate) fn engine_of(config: CoverConfig, layers: &[&str], things: &[Thing]) -> Engine {
     let mut engine = builder(config).build().expect("boots");
     engine.load_inline_scene(&empty_scene(layers)).unwrap();
     for thing in things {
@@ -129,22 +131,22 @@ fn engine_of(config: CoverConfig, layers: &[&str], things: &[Thing]) -> Engine {
 }
 
 /// The two ticks it takes a change to show: physics takes it in, then cover reads it.
-fn settle(engine: &mut Engine) {
+pub(crate) fn settle(engine: &mut Engine) {
     engine.advance_live();
     engine.advance_live();
 }
 
-fn built(config: CoverConfig, layers: &[&str], things: &[Thing]) -> Engine {
+pub(crate) fn built(config: CoverConfig, layers: &[&str], things: &[Thing]) -> Engine {
     let mut engine = engine_of(config, layers, things);
     settle(&mut engine);
     engine
 }
 
-fn cover(engine: &Engine) -> &Cover {
+pub(crate) fn cover(engine: &Engine) -> &Cover {
     engine.world().resource::<Cover>().expect("cover is on")
 }
 
-fn entity(engine: &Engine, name: &str) -> EntityId {
+pub(crate) fn entity(engine: &Engine, name: &str) -> EntityId {
     let world = engine.world();
     world
         .entities()
@@ -157,7 +159,7 @@ fn name_of(engine: &Engine, id: EntityId) -> String {
 }
 
 /// The places with their sources as sorted names, since entity ids differ between worlds.
-fn named(engine: &Engine) -> Vec<(Place, Vec<String>)> {
+pub(crate) fn named(engine: &Engine) -> Vec<(Place, Vec<String>)> {
     cover(engine)
         .places()
         .iter()
@@ -176,7 +178,7 @@ fn named(engine: &Engine) -> Vec<(Place, Vec<String>)> {
 }
 
 /// A list that is worth comparing: not empty, with a place in front of the wall at the origin.
-fn checked(engine: &Engine) -> Vec<(Place, Vec<String>)> {
+pub(crate) fn checked(engine: &Engine) -> Vec<(Place, Vec<String>)> {
     let list = named(engine);
     assert!(!list.is_empty(), "no places");
     assert!(
@@ -186,7 +188,7 @@ fn checked(engine: &Engine) -> Vec<(Place, Vec<String>)> {
     list
 }
 
-fn sources(list: &[(Place, Vec<String>)]) -> Vec<&str> {
+pub(crate) fn sources(list: &[(Place, Vec<String>)]) -> Vec<&str> {
     let mut all: Vec<&str> = list
         .iter()
         .flat_map(|(_, s)| s.iter().map(String::as_str))
@@ -222,7 +224,7 @@ fn follows(
     assert_eq!(cover(engine).rebuilds(), rebuilds + 1, "{what}: idle ticks");
 }
 
-fn transform(engine: &mut Engine, name: &str, edit: impl FnOnce(&mut Transform)) {
+pub(crate) fn transform(engine: &mut Engine, name: &str, edit: impl FnOnce(&mut Transform)) {
     let id = entity(engine, name);
     edit(
         engine
@@ -233,7 +235,7 @@ fn transform(engine: &mut Engine, name: &str, edit: impl FnOnce(&mut Transform))
     );
 }
 
-fn collider(engine: &mut Engine, name: &str, edit: impl FnOnce(&mut Collider)) {
+pub(crate) fn collider(engine: &mut Engine, name: &str, edit: impl FnOnce(&mut Collider)) {
     let id = entity(engine, name);
     edit(engine.world_mut().get_mut::<Collider>(id).unwrap().unwrap());
 }
@@ -352,10 +354,13 @@ fn the_places_follow_the_geometry() {
 // --- H2: derived state leaves the hash alone --------------------------------------------------
 
 fn moving_things() -> Vec<Thing> {
+    // Off the cover layer, so no rest state enters the hash.
     let mut falling = thing("falling", [6.0, 4.0, 0.0], [0.5, 0.5, 0.5]);
     falling.body = Body::Rigid(RigidBody::default());
+    falling.layer = Some("other");
     let mut tumbling = thing("tumbling", [6.3, 6.0, 0.2], [0.5, 0.5, 0.5]);
     tumbling.body = Body::Rigid(RigidBody::default());
+    tumbling.layer = Some("other");
     vec![floor(), wall("a", 0.0, 0.0), falling, tumbling]
 }
 
@@ -370,16 +375,28 @@ fn hashes(engine: &mut Engine, ticks: usize) -> Vec<u64> {
 
 #[test]
 fn cover_is_invisible_to_the_world_hash() {
-    let mut with = engine_of(config(), &[], &moving_things());
+    let mut with = engine_of(config(), &["other"], &moving_things());
     let mut without = Engine::builder()
         .system("cover_update", cover_update)
         .build()
         .expect("boots");
-    without.load_inline_scene(&empty_scene(&[])).unwrap();
+    without.load_inline_scene(&empty_scene(&["other"])).unwrap();
     for thing in &moving_things() {
         spawn(&mut without, thing);
     }
+    let y = |engine: &Engine| {
+        let id = entity(engine, "falling");
+        engine
+            .world()
+            .get::<Transform>(id)
+            .unwrap()
+            .unwrap()
+            .translation[1]
+    };
+    let before = y(&without);
     assert_eq!(hashes(&mut with, 20), hashes(&mut without, 20));
+    assert!(y(&with) < before - 0.1, "the bodies move");
+    assert_eq!(with.world().component_count::<CoverRest>(), 0);
     checked(&with);
     assert!(without.world().resource::<Cover>().is_none());
 }
@@ -426,7 +443,7 @@ fn checkpoint_builder() -> EngineBuilder {
     builder(config()).checkpoints(CheckpointConfig::default())
 }
 
-fn checkpoint_engine(things: &[Thing]) -> Engine {
+pub(crate) fn checkpoint_engine(things: &[Thing]) -> Engine {
     let mut engine = checkpoint_builder().build().expect("boots");
     engine.load_inline_scene(&empty_scene(&[])).unwrap();
     for thing in things {
@@ -436,19 +453,19 @@ fn checkpoint_engine(things: &[Thing]) -> Engine {
     engine
 }
 
-fn checkpoints(engine: &mut Engine) -> &mut Checkpoints {
+pub(crate) fn checkpoints(engine: &mut Engine) -> &mut Checkpoints {
     engine
         .world_mut()
         .resource_mut::<Checkpoints>()
         .expect("checkpoints are enabled")
 }
 
-fn capture(engine: &mut Engine) {
+pub(crate) fn capture(engine: &mut Engine) {
     checkpoints(engine).capture("cp");
     engine.advance_live();
 }
 
-fn restore(engine: &mut Engine) {
+pub(crate) fn restore(engine: &mut Engine) {
     checkpoints(engine).restore("cp");
     engine.advance_live();
     assert!(
@@ -461,7 +478,7 @@ fn restore(engine: &mut Engine) {
 }
 
 /// A second rebuild, so that a kept cover's count differs from a fresh one's.
-fn rebuild_again(engine: &mut Engine) {
+pub(crate) fn rebuild_again(engine: &mut Engine) {
     let cover = engine.world_mut().resource_mut::<Cover>().unwrap();
     let config = cover.config().clone();
     cover.set_config(config).unwrap();
@@ -582,49 +599,6 @@ fn the_places_do_not_depend_on_the_thread_count() {
     ];
     let run = |threads| par::with_threads(threads, || checked(&built(config(), &[], &things)));
     assert_eq!(run(1), run(8));
-}
-
-// --- H6: what does not count ------------------------------------------------------------------
-
-#[test]
-fn only_static_solids_count() {
-    let things = [floor(), wall("a", 0.0, 0.0)];
-    let plain = checked(&built(config(), &[], &things));
-
-    let spot = [0.0, 0.5, -0.75];
-    let mut kinematic = thing("kinematic", spot, [0.4, 0.5, 0.2]);
-    kinematic.body = Body::new_kinematic();
-    let mut rigid = thing("rigid", [1.2, 0.5, -0.75], [0.4, 0.5, 0.2]);
-    rigid.body = Body::Rigid(RigidBody::default());
-    let mut engine = engine_of(config(), &[], &things);
-    spawn(&mut engine, &kinematic);
-    spawn(&mut engine, &rigid);
-    let world = engine.world_mut();
-    let motor = world.spawn();
-    world.insert(motor, Name("motor".to_owned())).unwrap();
-    let at = Transform {
-        translation: [-1.2, 0.0, -0.7],
-        ..Transform::default()
-    };
-    world.insert(motor, at).unwrap();
-    world.insert(motor, CharacterMotor::default()).unwrap();
-    let sensor = spawn(
-        &mut engine,
-        &thing("sensor", [0.0, 0.5, 0.75], [0.4, 0.5, 0.2]),
-    );
-    engine
-        .world_mut()
-        .get_mut::<Collider>(sensor)
-        .unwrap()
-        .unwrap()
-        .sensor = true;
-    settle(&mut engine);
-    assert_eq!(checked(&engine), plain);
-
-    // The control: a static box at that spot does change them.
-    spawn(&mut engine, &thing("box", spot, [0.4, 0.5, 0.2]));
-    settle(&mut engine);
-    assert_ne!(named(&engine), plain);
 }
 
 // --- H7: layers -------------------------------------------------------------------------------
@@ -855,7 +829,7 @@ fn the_reads_match_a_scan() {
 #[test]
 fn a_bad_config_names_its_field() {
     type Edit = fn(&mut CoverConfig);
-    let cases: [(&str, Edit); 28] = [
+    let cases: [(&str, Edit); 32] = [
         ("/radius", |c| c.radius = -1.0),
         ("/height", |c| c.height = -1.0),
         ("/min_width", |c| c.min_width = 0.0),
@@ -874,6 +848,10 @@ fn a_bad_config_names_its_field() {
         ("/vault_height", |c| c.vault_height = -1.0),
         ("/vault_depth", |c| c.vault_depth = -1.0),
         ("/vault_drop", |c| c.vault_drop = -1.0),
+        ("/rest_speed", |c| c.rest_speed = 0.0),
+        ("/rest_speed", |c| c.rest_speed = f32::INFINITY),
+        ("/rest_ticks", |c| c.rest_ticks = 0),
+        ("/rest_ticks", |c| c.rest_ticks = 65_536),
         ("/max_face_tilt_deg", |c| c.max_face_tilt_deg = 90.0),
         ("/max_slope_deg", |c| c.max_slope_deg = 90.0),
         ("/join_angle_deg", |c| c.join_angle_deg = -1.0),
@@ -962,7 +940,7 @@ fn cover_lines(engine: Engine) -> Vec<(String, String, String)> {
 }
 
 /// Adds a static every third tick, so the cover is rebuilt several times.
-fn grow(world: &mut ludion_ecs::World, ctx: &ludion_ecs::SystemCtx) {
+fn grow(world: &mut ludion_ecs::World, ctx: &SystemCtx) {
     let frame = ctx.frame.as_u64();
     if frame == 0 || !frame.is_multiple_of(3) {
         return;
@@ -1049,4 +1027,81 @@ fn a_layer_with_no_side_is_reported_once() {
 fn a_correct_scene_reports_nothing() {
     let lines = cover_lines(growing(config(), &[], &[floor(), wall("a", 0.0, 0.0)]));
     assert_eq!(lines, []);
+}
+
+// --- what a tick costs, over 500 props ------------------------------------------------------
+
+#[test]
+#[ignore = "benchmark: run explicitly in release with --ignored --nocapture"]
+#[allow(clippy::disallowed_methods)]
+fn cover_tick_with_500_props() {
+    const SAMPLES: usize = 50;
+    let mut things = vec![thing("floor", [0.0, -0.5, 0.0], [60.0, 0.5, 60.0])];
+    things.extend((0..500).map(|i| {
+        let at = [
+            -48.0 + 4.0 * (i % 25) as f32,
+            0.75,
+            -47.5 + 5.0 * (i / 25) as f32,
+        ];
+        thing("prop", at, [1.0, 0.75, 0.5])
+    }));
+    let mut engine = built(config(), &[], &things);
+    let prop = entity(&engine, "prop");
+    let ctx = SystemCtx::new(FrameIndex::new(0), TickRate::DEFAULT);
+    let median = |mut samples: Vec<Duration>| {
+        samples.sort_unstable();
+        samples[samples.len() / 2].as_secs_f64() * 1_000.0
+    };
+    let tick = |engine: &mut Engine| {
+        let start = std::time::Instant::now();
+        cover_update(engine.world_mut(), &ctx);
+        start.elapsed()
+    };
+    let idle = median((0..SAMPLES).map(|_| tick(&mut engine)).collect());
+    let rebuilds = cover(&engine).rebuilds();
+    let moved = median(
+        (0..SAMPLES)
+            .map(|step| {
+                let by = if step.is_multiple_of(2) { 1.0 } else { -1.0 };
+                engine
+                    .world_mut()
+                    .get_mut::<Transform>(prop)
+                    .unwrap()
+                    .unwrap()
+                    .translation[0] += by;
+                // Physics takes the move in at the end of this tick; cover reads it below.
+                engine.advance_live();
+                tick(&mut engine)
+            })
+            .collect(),
+    );
+    assert!(cover(&engine).rebuilds() > rebuilds);
+    println!("cover_update over 500 props: idle {idle:.3} ms, one prop moved {moved:.3} ms");
+
+    // The same with fifty kinematic crates at rest between the props.
+    things.extend((0..50).map(|i| {
+        let at = [
+            -46.0 + 4.0 * (i % 25) as f32,
+            0.75,
+            -45.0 + 5.0 * (i / 25) as f32,
+        ];
+        let mut crate_ = thing("mover", at, [0.5, 0.75, 0.5]);
+        crate_.body = Body::new_kinematic();
+        crate_
+    }));
+    let mut engine = built(config(), &[], &things);
+    for _ in 0..40 {
+        engine.advance_live();
+    }
+    let settled = engine
+        .world()
+        .entities()
+        .filter_map(|e| engine.world().get::<CoverRest>(e).unwrap())
+        .filter(|rest| rest.settled)
+        .count();
+    assert_eq!(settled, 50);
+    let rebuilds = cover(&engine).rebuilds();
+    let idle = median((0..SAMPLES).map(|_| tick(&mut engine)).collect());
+    assert_eq!(cover(&engine).rebuilds(), rebuilds, "idle");
+    println!("cover_update over 500 props and 50 resting movers: idle {idle:.3} ms");
 }

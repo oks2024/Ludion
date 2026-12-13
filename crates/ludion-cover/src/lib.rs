@@ -57,6 +57,13 @@
 //! the landing for each spot. A move is a fact about geometry alone ([`Moves`]). [`places`] fills
 //! them in; [`Place::id`] does not cover them.
 //!
+//! # Kept up to date
+//!
+//! [`LocalPlaces`] holds the list of [`places`] and, given the entities whose solids changed,
+//! works only what is near them again: their runs, the runs joined with those, and the moves of
+//! the places beside them. The list is bit for bit that of [`places`], and [`Delta`] says what
+//! changed. A long wall is one cluster of runs, and is joined whole.
+//!
 //! # Known limits
 //!
 //! - A face that leans, over a floor that climbs along it, is cut into short places, and a
@@ -134,6 +141,7 @@
 
 mod config;
 mod join;
+mod local;
 mod moves;
 mod places;
 mod runs;
@@ -143,6 +151,9 @@ mod station;
 use ludion_core::ids::EntityId;
 
 pub use config::{ConfigFault, CoverConfig, Level};
+#[doc(hidden)]
+pub use local::related_pairs;
+pub use local::{Delta, LocalPlaces};
 #[doc(hidden)]
 pub use moves::place_moves_unskipped;
 pub use moves::{Moves, Vault, VaultPoint, moves_reach, place_moves};

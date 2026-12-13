@@ -1,12 +1,13 @@
 //! The numeric trace: a per-tick JSON Lines record of a scene driven by an input script.
 //!
-//! Eight channels. `motor` writes one line per [`CharacterMotor`] entity per tick — the tick, the
+//! Nine channels. `motor` writes one line per [`CharacterMotor`] entity per tick — the tick, the
 //! entity's name, its feet and the tick's [`MoveReport`]. `thrust` writes one line per `ThrustMotor` entity
 //! per tick — its pose, its offset from its plane, the tick's [`ThrustReport`] and its leans. `sensors` writes one line per
 //! [`SensorEvent`] the tick's physics step produced. `ai` writes one line per `ludion-ai` state
 //! transition and `ai_states` one per agent per tick (`ludion docs ai`). `perception` writes the sight, noise
 //! and memory changes of the engine's perception (`ludion docs perception`). `nav` writes one line per route
-//! plan `nav_steer` attempts and `nav_states` one per `NavAgent` per tick (`ludion docs nav`). One function, [`trace`], builds the records;
+//! plan `nav_steer` attempts and `nav_states` one per `NavAgent` per tick (`ludion docs nav`). `cover` writes one
+//! line per `cover_update` that changed a solid (`ludion docs cover-places`). One function, [`trace`], builds the records;
 //! `ludion trace`, a game binary's `--trace` and a game's `cargo test` ([`trace_with`]) all call it,
 //! so they print the same lines. Two runs of the same scene, script and build are byte-identical:
 //! compare two runs, never a committed trace.
@@ -38,6 +39,7 @@ use serde::Serialize;
 
 use crate::builder::EngineBuilder;
 use crate::components::{Name, Perceiver, Sense, StimulusRecord, Transform};
+use crate::cover::{CoverLog, CoverTrace};
 use crate::engine::Engine;
 use crate::hierarchy::world_transform;
 use crate::nav::{NavPlanLog, NavTrace};
@@ -62,11 +64,13 @@ pub enum TraceChannel {
     Nav,
     /// One line per `NavAgent` per tick: mode, goal, route status, position and velocity.
     NavStates,
+    /// One line per `cover_update` that changed a solid: how the places changed, and why.
+    Cover,
 }
 
 impl TraceChannel {
     /// Every channel, the default selection.
-    pub const ALL: [TraceChannel; 8] = [
+    pub const ALL: [TraceChannel; 9] = [
         TraceChannel::Motor,
         TraceChannel::Thrust,
         TraceChannel::Sensors,
@@ -75,6 +79,7 @@ impl TraceChannel {
         TraceChannel::Perception,
         TraceChannel::Nav,
         TraceChannel::NavStates,
+        TraceChannel::Cover,
     ];
 }
 
@@ -91,8 +96,9 @@ impl FromStr for TraceChannel {
             "perception" => Ok(TraceChannel::Perception),
             "nav" => Ok(TraceChannel::Nav),
             "nav_states" => Ok(TraceChannel::NavStates),
+            "cover" => Ok(TraceChannel::Cover),
             other => Err(format!(
-                "unknown trace channel `{other}`; the channels are `motor`, `thrust`, `sensors`, `ai`, `ai_states`, `perception`, `nav` and `nav_states`"
+                "unknown trace channel `{other}`; the channels are `motor`, `thrust`, `sensors`, `ai`, `ai_states`, `perception`, `nav`, `nav_states` and `cover`"
             )),
         }
     }
@@ -144,6 +150,8 @@ pub enum TraceRecord {
     Nav(NavPlanRecord),
     /// A nav agent's state after a tick.
     NavStates(NavStateRecord),
+    /// A change of the cover places.
+    Cover(CoverRecord),
 }
 
 /// A perception line: the `event` field comes right after `channel`.
@@ -505,6 +513,33 @@ pub struct NavPlanRecord {
     pub blockers: u32,
 }
 
+/// One `cover_update` that changed a solid: the `cover` channel.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct CoverRecord {
+    /// The frame index the tick ran as.
+    pub tick: u64,
+    /// Places there are after it.
+    pub places: usize,
+    /// Places that are gone, or differ.
+    pub removed: usize,
+    /// Places that are new, or differ.
+    pub added: usize,
+    /// The solids that changed, by ascending entity; empty with `all`.
+    pub causes: Vec<CoverCauseRecord>,
+    /// A first build or a new config: every place was worked again.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub all: bool,
+}
+
+/// One changed solid of a [`CoverRecord`].
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct CoverCauseRecord {
+    /// The entity's `Name`, else its id.
+    pub entity: String,
+    /// `added`, `removed`, `changed` (a static or a swapped shape), `settled`, `moving` or `layers`.
+    pub why: &'static str,
+}
+
 /// One `NavAgent` after a tick: the `nav_states` channel.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct NavStateRecord {
@@ -746,6 +781,26 @@ fn nav_plan_records(world: &World, logs: Vec<NavPlanLog>, out: &mut Vec<TraceRec
             waypoints,
             links,
             blockers,
+        }));
+    }
+}
+
+fn cover_records(world: &World, logs: Vec<CoverLog>, out: &mut Vec<TraceRecord>) {
+    for log in logs {
+        out.push(TraceRecord::Cover(CoverRecord {
+            tick: log.tick,
+            places: log.places,
+            removed: log.removed,
+            added: log.added,
+            causes: log
+                .causes
+                .into_iter()
+                .map(|(entity, why)| CoverCauseRecord {
+                    entity: label(world, entity),
+                    why: why.as_str(),
+                })
+                .collect(),
+            all: log.all,
         }));
     }
 }
@@ -1048,8 +1103,8 @@ fn event_name(payload: &serde_json::Value) -> String {
 /// order, agents ascending; a tick the game held prints none), then the `perception` lines
 /// (`sight` changes by `(perceiver, zone, target)`, `noise` deliveries by `(listener, noise)` on a
 /// tick whose gameplay time advanced, then `forget` and `remember` lines by record entity), then the
-/// `nav` lines in plan order (ascending entity; only where `nav_steer` runs) and the `nav_states` lines
-/// by ascending entity, whatever order `channels` names them in. A motor line carries the `MoveReport` only when
+/// `nav` lines in plan order (ascending entity; only where `nav_steer` runs), the `nav_states` lines
+/// by ascending entity and the `cover` line (only where `cover_update` runs), whatever order `channels` names them in. A motor line carries the `MoveReport` only when
 /// game code called `move_character` on that entity during the tick, and a thrust line the
 /// `ThrustReport` only when a `move_thrust` call on it succeeded. A sensor line is the tick's own
 /// physics step. No physics world means no sensor lines.
@@ -1134,6 +1189,10 @@ pub fn trace(
     if nav {
         engine.world_mut().insert_resource(NavTrace::default());
     }
+    let cover = channels.contains(&TraceChannel::Cover);
+    if cover {
+        engine.world_mut().insert_resource(CoverTrace::default());
+    }
     let mut records = Vec::new();
     let mut perception = perception_on.then(PerceptionDiff::default);
     for _ in 0..frames {
@@ -1166,6 +1225,10 @@ pub fn trace(
         }
         if nav_states {
             nav_state_records(engine.world(), tick, &mut records);
+        }
+        if cover && let Some(sink) = engine.world_mut().resource_mut::<CoverTrace>() {
+            let taken = sink.take();
+            cover_records(engine.world(), taken, &mut records);
         }
     }
     Ok(records)

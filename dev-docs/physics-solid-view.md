@@ -9,6 +9,8 @@ description: SolidView in ludion-physics — colliders posed about a local origi
 
 - `PhysicsWorld::solids(&SweepFilter) -> Vec<Solid>`: the solid colliders, ascending entity, world-space boxes. `layers` is the collider's membership bits OR its query-only mask (bit 0 with no layer table); `revision` is the one `static_bodies` reports; `hollow` is true for a triangle mesh only.
 - `PhysicsWorld::solid_view(origin, &[SolidPick]) -> Result<SolidView, PhysicsError>`: the picked solids, each at its own pose or an override. Refuses, naming the entity: no body, a sensor, a second pick of one entity, a non-finite or non-unit pose.
+- `PhysicsWorld::solid_pose(entity)`: the body's pose, translation and quaternion, without a `Transform`'s lost bits.
+- `PhysicsWorld::solid_at(SolidPick) -> Result<Solid, PhysicsError>`: the `solids` entry for one body at its own pose or an override, bit for bit, refusing what `solid_view` refuses.
 - `SolidView::slice(solid, height, min, max, out)`: the segments in which `y = height` cuts one solid, those with a point in the closed xz box, unclipped, `a` on the left seen from outside.
 - `SolidView::floor_below(point, max_drop)`: the highest surface at or below the point; equal heights go to the more upright normal, then by normal value, then entity.
 - `SolidView::floor_heights(min, max, max_slope_deg, out)`: the sorted, disjoint height intervals of the floor surfaces cut to a box: the faces `floor_below` accepts, no steeper than the limit, polygon-clipped, merged when they touch. Buried surfaces count, so it says where a floor can be. Cost is the triangles in the box.

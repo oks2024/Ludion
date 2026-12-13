@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use ludion_core::ids::EntityId;
 use ludion_core::math::f64::{atan2, sqrt};
 
+use crate::places::{TURN_REACH, turns_into};
 use crate::{CoverConfig, EDGE, End, Run, Sample};
 
 /// A horizontal position or direction, `[x, z]`.
@@ -54,6 +55,8 @@ pub(crate) fn angle_between(u: P, v: P) -> f64 {
 /// A run in world positions.
 pub(crate) struct Side<'a> {
     pub(crate) run: &'a Run,
+    /// Which of the runs it was made of.
+    pub(crate) index: usize,
     /// Where `s = 0` is.
     start: P,
     /// From `a` towards `b`.
@@ -67,7 +70,7 @@ pub(crate) struct Side<'a> {
 }
 
 impl<'a> Side<'a> {
-    fn new(run: &'a Run) -> Self {
+    pub(crate) fn new(index: usize, run: &'a Run) -> Self {
         let world = |p: [f32; 2]| {
             [
                 f64::from(run.origin[0]) + f64::from(p[0]),
@@ -87,6 +90,7 @@ impl<'a> Side<'a> {
         let (a, b) = (add(start, along, -edge(0)), add(end, along, edge(1)));
         Side {
             run,
+            index,
             start,
             along,
             out,
@@ -216,7 +220,7 @@ impl Grid {
 }
 
 /// The box of two points, `margin` wider all round.
-fn around(p: P, q: P, margin: f64) -> (P, P) {
+pub(crate) fn around(p: P, q: P, margin: f64) -> (P, P) {
     (
         [p[0].min(q[0]) - margin, p[1].min(q[1]) - margin],
         [p[0].max(q[0]) + margin, p[1].max(q[1]) + margin],
@@ -239,8 +243,12 @@ fn covers(keeper: &Side<'_>, run: &Side<'_>, config: &CoverConfig) -> bool {
 }
 
 /// The runs as sides in value order, without those that lie within another.
-pub(crate) fn absorb<'a>(runs: &'a [Run], config: &CoverConfig) -> Vec<Side<'a>> {
-    let mut sides: Vec<Side<'a>> = runs.iter().map(Side::new).collect();
+pub(crate) fn absorb<'a>(runs: &[&'a Run], config: &CoverConfig) -> Vec<Side<'a>> {
+    let mut sides: Vec<Side<'a>> = runs
+        .iter()
+        .enumerate()
+        .map(|(i, &run)| Side::new(i, run))
+        .collect();
     sides.sort_by(by_value);
     let mut longest: Vec<usize> = (0..sides.len()).collect();
     longest.sort_by(|&i, &j| {
@@ -305,19 +313,43 @@ fn continuation(run: &Side<'_>, next: &Side<'_>, config: &CoverConfig) -> Option
     (step <= f64::from(config.step_height) + SLACK).then_some((gap.abs(), apart, angle))
 }
 
+/// Whether two sides can act on each other in the join: one covers the other, one continues the
+/// other, or one has an end near enough the other's for the side to go on around a curve.
+pub(crate) fn related(p: &Side<'_>, q: &Side<'_>, config: &CoverConfig) -> bool {
+    [(p, q), (q, p)].into_iter().any(|(a, b)| {
+        covers(a, b, config)
+            || continuation(a, b, config).is_some()
+            || turns_into(a, b, 0, config)
+            || turns_into(a, b, 1, config)
+    })
+}
+
+/// How far from a side's left end [`link`] looks for the next one.
+fn link_margin(side: &Side<'_>, config: &CoverConfig) -> f64 {
+    // How far a side may drift off its neighbour per metre of overlap.
+    let drift = f64::from(config.join_angle_deg).to_radians();
+    f64::from(config.join_gap) + f64::from(config.join_offset) + drift * side.length()
+}
+
+/// The box of a side such that those of two [`related`] sides meet. A side is found by its left
+/// end through whole cells, so it may lie up to a cell outside the other's margin.
+pub(crate) fn index_box(side: &Side<'_>, config: &CoverConfig) -> (P, P) {
+    let margin = link_margin(side, config)
+        .max(f64::from(config.join_offset) + ABSORB_SLACK)
+        .max(TURN_REACH);
+    // The added cell is spare: the pair tests already need the two runs that near.
+    around(side.a, side.b, margin + CELL_SIZE)
+}
+
 /// For each side the one that continues it, the best pairs first.
 fn link(sides: &[Side<'_>], config: &CoverConfig) -> Vec<Option<usize>> {
     let mut lefts = Grid::default();
     for (i, side) in sides.iter().enumerate() {
         lefts.insert(side.a, i);
     }
-    // How far a side may drift off its neighbour per metre of overlap.
-    let drift = f64::from(config.join_angle_deg).to_radians();
     let mut pairs = Vec::new();
     for (i, side) in sides.iter().enumerate() {
-        let margin =
-            f64::from(config.join_gap) + f64::from(config.join_offset) + drift * side.length();
-        let (min, max) = around(side.a, side.b, margin);
+        let (min, max) = around(side.a, side.b, link_margin(side, config));
         for j in lefts.within(min, max) {
             if i == j {
                 continue;

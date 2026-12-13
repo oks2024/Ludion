@@ -11,7 +11,7 @@ use std::ops::Range;
 use ludion_core::ids::EntityId;
 use rapier3d::parry::partitioning::{Bvh, BvhBuildStrategy};
 use rapier3d::parry::shape::Shape as ParryShape;
-use rapier3d::prelude::{Aabb, Collider};
+use rapier3d::prelude::{Aabb, Collider, Pose};
 
 use self::geometry::{Frame, Grid, Hull, Triangles, hull, loosen, margin};
 use crate::queries::{check_finite, check_rotation};
@@ -263,6 +263,10 @@ fn push_parts<'w>(
     });
 }
 
+fn refuse(entity: EntityId, why: &str) -> PhysicsError {
+    PhysicsError::QueryInput(format!("entity {entity:?} {why}"))
+}
+
 impl PhysicsWorld {
     fn solid_layers(&self, entity: EntityId, collider: &Collider) -> u32 {
         let member = if self.has_layer_table() {
@@ -297,20 +301,95 @@ impl PhysicsWorld {
                     return None;
                 }
                 let pose = self.rapier.bodies.get(entry.body)?.position();
-                let aabb = collider.shape().compute_aabb(pose);
-                Some(Solid {
-                    entity: entry.entity,
-                    fixed: entry.kind == BodyKind::Fixed,
-                    layers: self.solid_layers(entry.entity, collider),
-                    min: from_vector(aabb.mins),
-                    max: from_vector(aabb.maxs),
-                    revision: pose_revision(entry.collider, pose.translation, pose.rotation),
-                    hollow: collider.shape().as_trimesh().is_some(),
-                })
+                Some(self.listed(entry, collider, pose))
             })
             .collect();
         solids.sort_by_key(|s| s.entity);
         solids
+    }
+
+    /// The entry [`solids`](Self::solids) holds for a body posed at `pose`.
+    fn listed(&self, entry: &BodyEntry, collider: &Collider, pose: &Pose) -> Solid {
+        let aabb = collider.shape().compute_aabb(pose);
+        Solid {
+            entity: entry.entity,
+            fixed: entry.kind == BodyKind::Fixed,
+            layers: self.solid_layers(entry.entity, collider),
+            min: from_vector(aabb.mins),
+            max: from_vector(aabb.maxs),
+            revision: pose_revision(entry.collider, pose.translation, pose.rotation),
+            hollow: collider.shape().as_trimesh().is_some(),
+        }
+    }
+
+    /// The body, collider and pose `pick` names.
+    fn picked(&self, pick: &SolidPick) -> Result<(&BodyEntry, &Collider, Pose), PhysicsError> {
+        let refuse = |why: &str| refuse(pick.entity, why);
+        let found = self.entry(pick.entity).and_then(|entry| {
+            Some((
+                entry,
+                self.rapier.colliders.get(entry.collider)?,
+                self.rapier.bodies.get(entry.body)?,
+            ))
+        });
+        let Some((entry, collider, body)) = found else {
+            return Err(refuse("has no body"));
+        };
+        if collider.is_sensor() {
+            return Err(refuse("is a sensor, which is not solid"));
+        }
+        let pose = match pick.pose {
+            Some((translation, rotation)) => {
+                check_finite("translation", &translation)
+                    .and_then(|()| check_rotation(rotation))
+                    .map_err(|fault| match fault {
+                        PhysicsError::QueryInput(why) => refuse(&format!("has a bad pose: {why}")),
+                        other => other,
+                    })?;
+                to_pose(translation, rotation)
+            }
+            None => *body.position(),
+        };
+        Ok((entry, collider, pose))
+    }
+
+    /// The pose of `entity`'s body, translation and unit quaternion `[x, y, z, w]`, as of the last
+    /// completed step; `None` if it has no body.
+    ///
+    /// # Example
+    /// ```
+    /// use ludion_core::ids::EntityId;
+    /// use ludion_core::time::TickRate;
+    /// use ludion_physics::PhysicsWorld;
+    ///
+    /// let world = PhysicsWorld::new(TickRate::DEFAULT);
+    /// assert_eq!(world.solid_pose(EntityId::new(0, 0)), None);
+    /// ```
+    pub fn solid_pose(&self, entity: EntityId) -> Option<([f32; 3], [f32; 4])> {
+        let entry = self.entry(entity)?;
+        let pose = self.rapier.bodies.get(entry.body)?.position();
+        let r = pose.rotation;
+        Some((from_vector(pose.translation), [r.x, r.y, r.z, r.w]))
+    }
+
+    /// The entry [`solids`](Self::solids) would hold for `pick`'s body at `pick`'s pose.
+    ///
+    /// # Errors
+    /// [`PhysicsError::QueryInput`] for what [`solid_view`](Self::solid_view) refuses in a pick.
+    ///
+    /// # Example
+    /// ```
+    /// use ludion_core::ids::EntityId;
+    /// use ludion_core::time::TickRate;
+    /// use ludion_physics::{PhysicsError, PhysicsWorld, SolidPick};
+    ///
+    /// let world = PhysicsWorld::new(TickRate::DEFAULT);
+    /// let ghost = SolidPick { entity: EntityId::new(0, 0), pose: None };
+    /// assert!(matches!(world.solid_at(ghost), Err(PhysicsError::QueryInput(_))));
+    /// ```
+    pub fn solid_at(&self, pick: SolidPick) -> Result<Solid, PhysicsError> {
+        let (entry, collider, pose) = self.picked(&pick)?;
+        Ok(self.listed(entry, collider, &pose))
     }
 
     /// The solids `picks` name, at their poses, in coordinates relative to `origin`. Put `origin`
@@ -342,9 +421,6 @@ impl PhysicsWorld {
         check_finite("origin", &origin)?;
         let mut picks = picks.to_vec();
         picks.sort_by_key(|p| p.entity);
-        let refuse = |entity: EntityId, why: &str| {
-            PhysicsError::QueryInput(format!("entity {entity:?} {why}"))
-        };
         if let Some(pair) = picks.windows(2).find(|w| w[0].entity == w[1].entity) {
             return Err(refuse(pair[0].entity, "is picked twice"));
         }
@@ -352,33 +428,7 @@ impl PhysicsWorld {
         let mut parts = Vec::new();
         let mut ranges = Vec::with_capacity(picks.len());
         for pick in &picks {
-            let found = self.entry(pick.entity).and_then(|entry: &BodyEntry| {
-                Some((
-                    entry,
-                    self.rapier.colliders.get(entry.collider)?,
-                    self.rapier.bodies.get(entry.body)?,
-                ))
-            });
-            let Some((entry, collider, body)) = found else {
-                return Err(refuse(pick.entity, "has no body"));
-            };
-            if collider.is_sensor() {
-                return Err(refuse(pick.entity, "is a sensor, which is not solid"));
-            }
-            let pose = match pick.pose {
-                Some((translation, rotation)) => {
-                    check_finite("translation", &translation)
-                        .and_then(|()| check_rotation(rotation))
-                        .map_err(|fault| match fault {
-                            PhysicsError::QueryInput(why) => {
-                                refuse(pick.entity, &format!("has a bad pose: {why}"))
-                            }
-                            other => other,
-                        })?;
-                    to_pose(translation, rotation)
-                }
-                None => *body.position(),
-            };
+            let (entry, collider, pose) = self.picked(pick)?;
             let t = from_vector(pose.translation);
             let local: [f32; 3] = std::array::from_fn(|i| t[i] - origin[i]);
             let r = pose.rotation;

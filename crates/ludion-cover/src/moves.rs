@@ -5,6 +5,7 @@
 //! from the standing line.
 
 use ludion_core::math::{cos, sqrt};
+use ludion_core::par;
 
 use crate::runs::{TOP_STEP, to_cell};
 use crate::station::{SEAM_NUDGE, walk};
@@ -28,6 +29,8 @@ const D_ERROR_SHARE: f32 = 0.4;
 /// How far over `vault_height` a side has to be to end a vault march early: more than what the
 /// rounding of a longer plane can take away.
 const TOO_HIGH: f32 = 1e-3;
+/// How many stations of one place, or intervals between them, a thread takes at a time.
+const ROW_CHUNK: usize = 8;
 /// Slack in counting how many steps cover a length.
 const COUNT_SLACK: f32 = 1e-4;
 
@@ -458,10 +461,10 @@ impl<S: SolidSource> Frame<'_, S> {
     /// The stretches of the place where `test` passes, each with what it found, a change located
     /// to 1 cm. Two neighbouring stations for which `cut` holds are in different rows; those for
     /// which `differ` holds have stations between them.
-    fn rows<T: Copy>(
+    fn rows<T: Copy + Send + Sync>(
         &self,
-        test: impl Fn(f32) -> Option<T>,
-        differ: impl Fn(&T, &T) -> bool,
+        test: impl Fn(f32) -> Option<T> + Sync,
+        differ: impl Fn(&T, &T) -> bool + Sync,
         cut: impl Fn(&T, &T) -> bool,
     ) -> Vec<Vec<(f32, T)>> {
         fn between<T: Copy>(
@@ -490,14 +493,35 @@ impl<S: SolidSource> Frame<'_, S> {
         } else {
             0
         };
+        // The even stations, then what lies between each two: the same tests at the same `t`
+        // whatever the thread count. A short place is one chunk and stays on this thread.
+        let indices: Vec<u32> = (0..=count).collect();
+        let even: Vec<(f32, Option<T>)> = par::par_map_chunks(&indices, ROW_CHUNK, |_, chunk| {
+            chunk
+                .iter()
+                .map(|&i| {
+                    let t = self.length * (i as f32 / count.max(1) as f32);
+                    (t, test(t))
+                })
+                .collect::<Vec<_>>()
+        })
+        .concat();
+        let changes = par::par_map_chunks(&indices[..count as usize], ROW_CHUNK, |_, chunk| {
+            chunk
+                .iter()
+                .map(|&i| {
+                    let mut out = Vec::new();
+                    let [a, b] = [even[i as usize], even[i as usize + 1]];
+                    between(a, b, &test, &differ, &mut out);
+                    out
+                })
+                .collect::<Vec<_>>()
+        });
         let mut all: Vec<(f32, Option<T>)> = Vec::new();
-        for i in 0..=count {
-            let t = self.length * (i as f32 / count.max(1) as f32);
-            let next = (t, test(t));
-            if let Some(&last) = all.last() {
-                between(last, next, &test, &differ, &mut all);
-            }
-            all.push(next);
+        let mut changes = changes.into_iter().flatten();
+        for station in even {
+            all.push(station);
+            all.extend(changes.next().into_iter().flatten());
         }
         let mut rows: Vec<Vec<(f32, T)>> = Vec::new();
         let mut open = false;
@@ -627,10 +651,16 @@ pub fn place_moves_unskipped<W: CoverWorld>(
     moves_of(world, place, config, false)
 }
 
-fn moves_of<W: CoverWorld>(world: &W, place: &Place, config: &CoverConfig, skip: bool) -> Moves {
-    let Some(level) = config.levels.get(place.level) else {
-        return Moves::default();
-    };
+/// A place about its own origin, a multiple of the cell near its middle.
+struct AboutOrigin {
+    origin: [f32; 3],
+    /// The place, its points and floor relative to `origin`.
+    place: Place,
+    along: [f32; 2],
+    length: f32,
+}
+
+fn about_origin(place: &Place) -> AboutOrigin {
     let origin: [f32; 3] = std::array::from_fn(|i| to_cell((place.a[i] + place.b[i]) * 0.5));
     let mut local = place.clone();
     local.a = std::array::from_fn(|i| place.a[i] - origin[i]);
@@ -645,36 +675,78 @@ fn moves_of<W: CoverWorld>(world: &W, place: &Place, config: &CoverConfig, skip:
     } else {
         [-local.facing[1], local.facing[0]]
     };
-
-    let ends = local.extent.map(|t| {
-        [
-            local.a[0] + along[0] * t,
-            local.a[1],
-            local.a[2] + along[1] * t,
-        ]
-    });
-    let heights = [local.b[1]]
-        .into_iter()
-        .chain(local.floor.iter().map(|p| p[1]));
-    let (mut min, mut max) = (ends[0], ends[0]);
-    for point in [ends[1]]
-        .into_iter()
-        .chain(heights.map(|y| [ends[0][0], y, ends[0][2]]))
-    {
-        min = std::array::from_fn(|i| min[i].min(point[i]));
-        max = std::array::from_fn(|i| max[i].max(point[i]));
+    AboutOrigin {
+        origin,
+        place: local,
+        along,
+        length,
     }
-    let reach = moves_reach(config);
+}
+
+/// The box of a place that [`moves_reach`] widens: a solid beyond it changes none of its moves.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct MovesBox {
+    origin: [f32; 3],
+    /// Relative to `origin`.
+    min: [f32; 3],
+    max: [f32; 3],
+}
+
+impl MovesBox {
+    pub(crate) fn of(place: &Place) -> Self {
+        let about = about_origin(place);
+        Self::around(about.origin, &about.place, about.along)
+    }
+
+    /// `local` is the place relative to `origin`.
+    fn around(origin: [f32; 3], local: &Place, along: [f32; 2]) -> Self {
+        let ends = local.extent.map(|t| {
+            [
+                local.a[0] + along[0] * t,
+                local.a[1],
+                local.a[2] + along[1] * t,
+            ]
+        });
+        let heights = [local.b[1]]
+            .into_iter()
+            .chain(local.floor.iter().map(|p| p[1]));
+        let (mut min, mut max) = (ends[0], ends[0]);
+        for point in [ends[1]]
+            .into_iter()
+            .chain(heights.map(|y| [ends[0][0], y, ends[0][2]]))
+        {
+            min = std::array::from_fn(|i| min[i].min(point[i]));
+            max = std::array::from_fn(|i| max[i].max(point[i]));
+        }
+        Self { origin, min, max }
+    }
+
+    /// Whether a solid with the box `min..max`, in the world, is one the moves depend on.
+    pub(crate) fn touches(&self, min: [f32; 3], max: [f32; 3], config: &CoverConfig) -> bool {
+        let reach = moves_reach(config);
+        (0..3).all(|k| {
+            min[k] - self.origin[k] <= self.max[k] + reach[k]
+                && max[k] - self.origin[k] >= self.min[k] - reach[k]
+        })
+    }
+}
+
+fn moves_of<W: CoverWorld>(world: &W, place: &Place, config: &CoverConfig, skip: bool) -> Moves {
+    let Some(level) = config.levels.get(place.level) else {
+        return Moves::default();
+    };
+    let AboutOrigin {
+        origin,
+        place: local,
+        along,
+        length,
+    } = about_origin(place);
+    let reach_box = MovesBox::around(origin, &local, along);
     let picks: Vec<usize> = world
         .solids()
         .iter()
         .enumerate()
-        .filter(|(_, solid)| {
-            (0..3).all(|k| {
-                solid.min[k] - origin[k] <= max[k] + reach[k]
-                    && solid.max[k] - origin[k] >= min[k] - reach[k]
-            })
-        })
+        .filter(|(_, solid)| reach_box.touches(solid.min, solid.max, config))
         .map(|(i, _)| i)
         .collect();
 

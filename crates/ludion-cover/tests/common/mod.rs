@@ -1,5 +1,7 @@
 //! A [`CoverWorld`] over a `PhysicsWorld`, and the scenes the tests build.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use ludion_core::diagnostics::Diagnostic;
 use ludion_core::ids::EntityId;
 use ludion_core::math::{euler_xyz_degrees_to_quat, sin_cos, sqrt};
@@ -139,8 +141,15 @@ pub fn shifted<T>(shift: V, build: impl FnOnce() -> T) -> T {
 
 pub struct Scene {
     world: World,
+    schedule: Schedule,
+    ticks: u64,
+    shift: V,
     solids: Vec<CoverSolid>,
-    /// In the order of the things.
+    /// Each body as it is now, unshifted.
+    pub things: BTreeMap<EntityId, Thing>,
+    /// The entities edited since the last [`Scene::settle`].
+    edited: BTreeSet<EntityId>,
+    /// In the order the things were added, the removed ones included.
     pub entities: Vec<EntityId>,
 }
 
@@ -160,58 +169,91 @@ impl Scene {
                     Diagnostic::new(ludion_core::codes::code::COLLIDER_MESH_UNAVAILABLE, path)
                 })
         })));
-        let mut entities = Vec::new();
-        let shift = SHIFT.get();
-        for thing in things {
-            let entity = world.spawn();
-            let pose = TestPose {
-                translation: std::array::from_fn(|i| thing.at[i] + shift[i]),
-                rotation: euler_xyz_degrees_to_quat(thing.degrees),
-            };
-            world.insert(entity, pose).unwrap();
-            let collider = Collider {
-                shape: thing.shape.clone(),
-                body: Body::new_static(),
-                layer: None,
-                sensor: false,
-            };
-            world.insert(entity, collider).unwrap();
-            entities.push(entity);
-        }
         let mut schedule = Schedule::new();
         install::<TestPose, NoParent>(&mut schedule, PhysicsSpace::Free);
-        schedule.run(
-            &mut world,
-            &SystemCtx::new(FrameIndex::new(0), TickRate::DEFAULT),
+        let mut scene = Scene {
+            world,
+            schedule,
+            ticks: 0,
+            shift: SHIFT.get(),
+            solids: Vec::new(),
+            things: BTreeMap::new(),
+            edited: BTreeSet::new(),
+            entities: Vec::new(),
+        };
+        for thing in things {
+            scene.add(thing.clone());
+        }
+        scene.settle();
+        scene
+    }
+
+    /// The pose and collider of `entity` as its thing has them; noted as edited.
+    fn put(&mut self, entity: EntityId) {
+        let thing = &self.things[&entity];
+        let pose = TestPose {
+            translation: std::array::from_fn(|i| thing.at[i] + self.shift[i]),
+            rotation: euler_xyz_degrees_to_quat(thing.degrees),
+        };
+        let collider = Collider {
+            shape: thing.shape.clone(),
+            body: Body::new_static(),
+            layer: None,
+            sensor: false,
+        };
+        self.world.insert(entity, pose).unwrap();
+        self.world.insert(entity, collider).unwrap();
+        self.edited.insert(entity);
+    }
+
+    pub fn add(&mut self, thing: Thing) -> EntityId {
+        let entity = self.world.spawn();
+        self.things.insert(entity, thing);
+        self.entities.push(entity);
+        self.put(entity);
+        entity
+    }
+
+    pub fn remove(&mut self, entity: EntityId) {
+        self.things.remove(&entity).expect("a live thing");
+        self.world.despawn(entity).unwrap();
+        self.edited.insert(entity);
+    }
+
+    /// Changes the thing of `entity`: its pose, shape or whether it offers.
+    pub fn edit(&mut self, entity: EntityId, change: impl FnOnce(&mut Thing)) {
+        change(self.things.get_mut(&entity).expect("a live thing"));
+        self.put(entity);
+    }
+
+    /// Lets physics take the edits in, and returns the entities edited, ascending.
+    pub fn settle(&mut self) -> Vec<EntityId> {
+        self.schedule.run(
+            &mut self.world,
+            &SystemCtx::new(FrameIndex::new(self.ticks), TickRate::DEFAULT),
         );
-        if let Some(panic) = world.resource::<SystemPanic>() {
+        self.ticks += 1;
+        if let Some(panic) = self.world.resource::<SystemPanic>() {
             panic!("{} panicked: {}", panic.system, panic.message);
         }
-        let physics = world.resource_mut::<PhysicsWorld>().expect("bodies");
-        assert_eq!(physics.body_count(), things.len());
+        let physics = self.world.resource_mut::<PhysicsWorld>().expect("bodies");
+        assert_eq!(physics.body_count(), self.things.len());
         let rejected = physics.take_rejections();
         assert!(rejected.is_empty(), "{rejected:?}");
-        let physics = world.resource::<PhysicsWorld>().unwrap();
+        let physics = self.world.resource::<PhysicsWorld>().unwrap();
         let filter = physics.sweep_filter(&QueryFilter::new()).unwrap();
-        let solids = physics
+        self.solids = physics
             .solids(&filter)
             .into_iter()
-            .map(|solid| {
-                let thing = entities.iter().position(|&e| e == solid.entity).unwrap();
-                CoverSolid {
-                    entity: solid.entity,
-                    min: solid.min,
-                    max: solid.max,
-                    offers: things[thing].offers,
-                    hollow: solid.hollow,
-                }
+            .map(|solid| CoverSolid {
+                entity: solid.entity,
+                min: solid.min,
+                max: solid.max,
+                offers: self.things[&solid.entity].offers,
+                hollow: solid.hollow,
             })
             .collect();
-        Scene {
-            world,
-            solids,
-            entities,
-        }
+        std::mem::take(&mut self.edited).into_iter().collect()
     }
 
     pub fn physics(&self) -> &PhysicsWorld {

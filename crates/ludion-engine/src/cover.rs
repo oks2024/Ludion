@@ -1,12 +1,15 @@
 //! The engine's host for cover: [`Cover`] and the [`cover_update`] system, which keeps the places
-//! of the static physics colliders ([`ludion_cover::places`]).
+//! of the static physics colliders and of the movable bodies that rest
+//! ([`ludion_cover::places`]), working again only what is near a change
+//! ([`ludion_cover::LocalPlaces`]).
 //!
 //! A game opts in with `Engine::builder().cover(config)` and schedules
 //! `.system("cover_update", cover_update)` before the systems that read cover. The engine installs
 //! a [`Cover`] resource at every world build, empty until the first `cover_update` that finds
-//! physics. The places are derived state: not hashed, not snapshotted. A checkpoint restore keeps
-//! the [`Cover`] while the statics (shapes included), layer table and config are unchanged; every
-//! other rebuild of the world gets a fresh one.
+//! physics. The places are derived state: not hashed, not snapshotted; the rest of a movable body
+//! ([`CoverRest`](ludion_components::CoverRest)) is both. A checkpoint restore keeps the [`Cover`]
+//! while the statics (shapes included), the rest states and their bodies, the layer table and the
+//! config are unchanged; every other rebuild of the world gets a fresh one.
 
 use std::collections::BTreeMap;
 
@@ -14,17 +17,77 @@ use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
 use ludion_core::ids::EntityId;
 use ludion_core::math::sqrt;
-use ludion_cover::{CoverWorld, Place};
+use ludion_cover::{CoverWorld, Delta, LocalPlaces, Place};
 use ludion_ecs::{SystemCtx, World};
-use ludion_physics::{PhysicsWorld, QueryFilter, Solid, SweepFilter};
+use ludion_physics::{PhysicsWorld, QueryFilter, Solid, SolidPick, SweepFilter};
 
-use crate::cover_source::{CoverConfig, StaticSolids};
+use crate::cover_rest::{self, Movers};
+use crate::cover_source::{CoverConfig, CoverSolids};
 use crate::diagnostics::report_full;
 
 /// Edge of one cell of the place index, seen from above.
 const BUCKET: f32 = 16.0;
 /// How much farther than asked [`Cover::spot_at`] looks, so rounding at a cell's edge drops nothing.
 const SEARCH_PAD: f32 = 1.0;
+
+/// Why one entity's solid changed what cover derives from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Why {
+    Added,
+    Removed,
+    /// A static, or a swapped shape.
+    Changed,
+    /// A mover came to rest.
+    Settled,
+    Moving,
+    Layers,
+}
+
+impl Why {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Why::Added => "added",
+            Why::Removed => "removed",
+            Why::Changed => "changed",
+            Why::Settled => "settled",
+            Why::Moving => "moving",
+            Why::Layers => "layers",
+        }
+    }
+}
+
+/// What the last update that changed a solid did.
+#[derive(Default)]
+pub(crate) struct Change {
+    pub(crate) delta: Delta,
+    /// By ascending entity; empty when `all`.
+    pub(crate) causes: Vec<(EntityId, Why)>,
+    /// A first build or a new config: everything was worked.
+    pub(crate) all: bool,
+}
+
+/// One [`Change`] as the `cover` trace prints it.
+pub(crate) struct CoverLog {
+    pub(crate) tick: u64,
+    pub(crate) places: usize,
+    pub(crate) removed: usize,
+    pub(crate) added: usize,
+    pub(crate) causes: Vec<(EntityId, Why)>,
+    pub(crate) all: bool,
+}
+
+/// The opt-in `cover` trace sink: a plain resource, never hashed or snapshotted, present only while
+/// traced.
+#[derive(Default)]
+pub(crate) struct CoverTrace {
+    pub(crate) updates: Vec<CoverLog>,
+}
+
+impl CoverTrace {
+    pub(crate) fn take(&mut self) -> Vec<CoverLog> {
+        std::mem::take(&mut self.updates)
+    }
+}
 
 /// A point of one place.
 ///
@@ -44,7 +107,7 @@ pub struct CoverSpot {
     pub along: f32,
 }
 
-/// The places of the static geometry: config, the list and the index over it.
+/// The places of the static and resting geometry: config, the list and the index over it.
 ///
 /// Installed by the engine when the builder is given `.cover(..)`, and empty until
 /// [`cover_update`] has read a physics world.
@@ -62,14 +125,17 @@ pub struct Cover {
     /// What the places were last derived from: the static solids, and each configured layer's
     /// filter, `None` for a name the scene does not declare.
     solids: Vec<Solid>,
+    /// Whether each of `solids` offered.
+    offers: Vec<bool>,
     layers: Vec<Option<SweepFilter>>,
     stale: bool,
-    places: Vec<Place>,
+    local: LocalPlaces,
     /// `(id, index into places)`, sorted.
     ids: Vec<(u64, u32)>,
     /// The indices of the places whose box meets each occupied `[x, z]` cell.
     cells: BTreeMap<[i32; 2], Vec<u32>>,
     rebuilds: u64,
+    last: Change,
 }
 
 impl Cover {
@@ -87,15 +153,18 @@ impl Cover {
     /// ```
     pub fn new(config: CoverConfig) -> Result<Self, Diagnostic> {
         config.validate()?;
+        let local = LocalPlaces::new(config.rules());
         Ok(Self {
             config,
             solids: Vec::new(),
+            offers: Vec::new(),
             layers: Vec::new(),
             stale: true,
-            places: Vec::new(),
+            local,
             ids: Vec::new(),
             cells: BTreeMap::new(),
             rebuilds: 0,
+            last: Change::default(),
         })
     }
 
@@ -144,7 +213,7 @@ impl Cover {
     /// assert!(cover.places().is_empty());
     /// ```
     pub fn places(&self) -> &[Place] {
-        &self.places
+        self.local.places()
     }
 
     /// The place with this id, `None` when there is none.
@@ -158,7 +227,7 @@ impl Cover {
     /// ```
     pub fn place(&self, id: u64) -> Option<&Place> {
         let at = self.ids.binary_search_by_key(&id, |entry| entry.0).ok()?;
-        Some(&self.places[self.ids[at].1 as usize])
+        Some(&self.places()[self.ids[at].1 as usize])
     }
 
     /// The places whose standing line, seen from above, meets the box `min..max` and whose floor
@@ -180,7 +249,7 @@ impl Cover {
         }
         self.near([min[0], min[2]], [max[0], max[2]])
             .into_iter()
-            .map(|i| &self.places[i as usize])
+            .map(|i| &self.places()[i as usize])
             .filter(|place| meets(place, min, max))
             .collect()
     }
@@ -206,7 +275,7 @@ impl Cover {
             [point[0] - reach, point[2] - reach],
             [point[0] + reach, point[2] + reach],
         ) {
-            let place = &self.places[i as usize];
+            let place = &self.places()[i as usize];
             let [dx, dz] = [place.b[0] - place.a[0], place.b[2] - place.a[2]];
             let long = sqrt(dx * dx + dz * dz);
             let along = if long > 0.0 {
@@ -275,14 +344,15 @@ impl Cover {
 
     fn index(&mut self) {
         self.ids = self
-            .places
+            .local
+            .places()
             .iter()
             .enumerate()
             .map(|(i, place)| (place.id, i as u32))
             .collect();
         self.ids.sort_unstable();
         self.cells.clear();
-        for (i, place) in self.places.iter().enumerate() {
+        for (i, place) in self.local.places().iter().enumerate() {
             let x = [place.a[0], place.b[0]];
             let z = [place.a[2], place.b[2]];
             for cx in cell(x[0].min(x[1]))..=cell(x[0].max(x[1])) {
@@ -293,26 +363,37 @@ impl Cover {
         }
     }
 
-    /// Rebuilds when the statics, a layer or the config differ from what the places came from, and
-    /// returns what to report, keyed by layer name.
-    fn update(&mut self, physics: &PhysicsWorld) -> Vec<(String, Diagnostic)> {
+    /// Rebuilds when the statics, a resting mover, a layer or the config differ from what the
+    /// places came from, and returns what to report, keyed by layer name, and whether
+    /// [`last`](Self::last) is new: a solid changed, or everything was worked.
+    fn update(
+        &mut self,
+        physics: &PhysicsWorld,
+        movers: &Movers,
+    ) -> (Vec<(String, Diagnostic)>, bool) {
         let fixed = QueryFilter::new().only_fixed();
         let filter = physics
             .sweep_filter(&fixed)
             .expect("a filter that names no layer");
-        let solids = physics.solids(&filter);
+        let mut solids = physics.solids(&filter);
+        let statics: Vec<EntityId> = solids.iter().map(|s| s.entity).collect();
+        solids.extend(movers.settled.iter().filter_map(|&(entity, pose)| {
+            let pose = Some(pose);
+            physics.solid_at(SolidPick { entity, pose }).ok()
+        }));
+        solids.sort_by_key(|solid| solid.entity);
         let layers: Vec<Option<SweepFilter>> = self
             .config
             .layers
             .iter()
             .map(|name| {
                 physics
-                    .sweep_filter(&fixed.clone().include_layer(name))
+                    .sweep_filter(&QueryFilter::new().include_layer(name))
                     .ok()
             })
             .collect();
         if !self.stale && solids == self.solids && layers == self.layers {
-            return Vec::new();
+            return (Vec::new(), false);
         }
         // Per known layer the entities on it, ascending; a filter with no included layer would
         // keep everything, so an unknown name has none.
@@ -323,19 +404,69 @@ impl Cover {
                 None => Vec::new(),
             })
             .collect();
-        let source = StaticSolids::new(physics, &solids, |solid| {
+        let source = CoverSolids::new(physics, &solids, &movers.settled, |solid| {
             on_layer
                 .iter()
                 .any(|entities| entities.binary_search(&solid.entity).is_ok())
         });
-        self.places = derive_places(&source, &self.config.rules());
+        let offers: Vec<bool> = source.solids().iter().map(|s| s.offers).collect();
+        // A new config, or the first update: everything is worked, whatever changed.
+        let all = self.stale;
+        if all {
+            self.local = LocalPlaces::new(self.config.rules());
+        }
+        let changed = changed((&self.solids, &self.offers), (&solids, &offers));
+        let causes = if all {
+            Vec::new()
+        } else {
+            changed
+                .iter()
+                .map(|&entity| (entity, self.why(physics, movers, &solids, entity)))
+                .collect()
+        };
+        let delta = self.local.update(&source, &changed);
+        let new = all || !changed.is_empty();
+        if new {
+            self.last = Change { delta, causes, all };
+        }
         self.index();
-        let reports = self.reports(physics, &layers, &on_layer, !solids.is_empty());
+        let reports = self.reports(physics, &layers, &on_layer, &movers.all, &statics);
         self.solids = solids;
+        self.offers = offers;
         self.layers = layers;
         self.stale = false;
         self.rebuilds += 1;
-        reports
+        (reports, new)
+    }
+
+    /// Why `entity`, whose entry differs between the last solids and `solids`, does.
+    fn why(
+        &self,
+        physics: &PhysicsWorld,
+        movers: &Movers,
+        solids: &[Solid],
+        entity: EntityId,
+    ) -> Why {
+        let find = |list: &[Solid]| {
+            let at = list.binary_search_by_key(&entity, |s| s.entity).ok()?;
+            Some(list[at])
+        };
+        let mover = movers.all.binary_search(&entity).is_ok();
+        match (find(&self.solids), find(solids)) {
+            (None, _) if mover => Why::Settled,
+            (None, _) => Why::Added,
+            (Some(_), None) if mover => Why::Moving,
+            (Some(old), None) => {
+                let now = physics.solid_at(SolidPick { entity, pose: None });
+                match now {
+                    Ok(now) if now.layers != old.layers => Why::Layers,
+                    _ => Why::Removed,
+                }
+            }
+            // The same solid under another layer table or config offers differently.
+            (Some(old), Some(new)) if old.layers != new.layers || old == new => Why::Layers,
+            (Some(_), Some(_)) => Why::Changed,
+        }
     }
 
     fn reports(
@@ -343,7 +474,8 @@ impl Cover {
         physics: &PhysicsWorld,
         layers: &[Option<SweepFilter>],
         on_layer: &[Vec<EntityId>],
-        any_static: bool,
+        movers: &[EntityId],
+        statics: &[EntityId],
     ) -> Vec<(String, Diagnostic)> {
         let mut reports = Vec::new();
         for (i, name) in self.config.layers.iter().enumerate() {
@@ -363,14 +495,22 @@ impl Cover {
                 reports.push((name.to_owned(), diagnostic));
                 continue;
             }
-            let entities = &on_layer[i];
-            let gives_a_place = self.places.iter().any(|place| {
+            // A mover on the layer may give places later, so the layer is not warned about.
+            if on_layer[i].iter().any(|e| movers.binary_search(e).is_ok()) {
+                continue;
+            }
+            let entities: Vec<EntityId> = on_layer[i]
+                .iter()
+                .copied()
+                .filter(|entity| statics.binary_search(entity).is_ok())
+                .collect();
+            let gives_a_place = self.places().iter().any(|place| {
                 place
                     .sources
                     .iter()
                     .any(|source| entities.binary_search(source).is_ok())
             });
-            if !any_static || gives_a_place {
+            if statics.is_empty() || gives_a_place {
                 continue;
             }
             let message = match entities.len() {
@@ -404,9 +544,30 @@ impl Cover {
     }
 }
 
-/// From the solids and the rules to the places; nothing else may depend on how they were made.
-fn derive_places(source: &impl CoverWorld, rules: &ludion_cover::CoverConfig) -> Vec<Place> {
-    ludion_cover::places(source, rules)
+/// The entities whose solid was added, removed or changed, or that offer differently, ascending:
+/// one walk over two lists in ascending entity order, each solid with whether it offers.
+fn changed(before: (&[Solid], &[bool]), after: (&[Solid], &[bool])) -> Vec<EntityId> {
+    let mut changed = Vec::new();
+    let (mut i, mut j) = (0, 0);
+    while i < before.0.len() || j < after.0.len() {
+        match (before.0.get(i), after.0.get(j)) {
+            (Some(old), Some(new)) if old.entity == new.entity => {
+                if old != new || before.1[i] != after.1[j] {
+                    changed.push(new.entity);
+                }
+                (i, j) = (i + 1, j + 1);
+            }
+            (Some(old), new) if new.is_none_or(|new| old.entity < new.entity) => {
+                changed.push(old.entity);
+                i += 1;
+            }
+            (_, new) => {
+                changed.extend(new.map(|new| new.entity));
+                j += 1;
+            }
+        }
+    }
+    changed
 }
 
 fn cell(v: f32) -> i32 {
@@ -440,15 +601,21 @@ fn meets(place: &Place, min: [f32; 3], max: [f32; 3]) -> bool {
     from <= to
 }
 
-/// Keeps the [`Cover`] current: the places are rebuilt whenever a static collider was added,
-/// removed, moved, edited or re-layered, or the config was replaced. A tick with no such change
-/// only reads the statics. A no-op in a game that configured no cover.
+/// Keeps the [`Cover`] current: whenever a static collider was added, removed, moved, edited or
+/// re-layered, or a movable body came to rest or left it, the places near it are worked again, and
+/// after a replaced config all of them. A tick with no such change only reads the statics and the
+/// movers. A no-op in a game that configured no cover.
 ///
 /// **Schedule it before the systems that read cover.** It reads the physics state of the last
 /// completed step (the physics systems run after the game's), so a static spawned at tick N is
-/// followed at tick N + 1. Only static colliders count: kinematic and rigid bodies, character
-/// motors and sensors neither offer, protect nor block. A layer name the scene does not declare
-/// reports `L4151` once and offers nothing.
+/// followed at tick N + 1.
+///
+/// A kinematic or rigid body counts while it rests, when it is not a sensor, is on a configured
+/// layer and has no `CharacterMotor` or `ThrustMotor`: after
+/// [`rest_ticks`](CoverConfig::rest_ticks) below [`rest_speed`](CoverConfig::rest_speed). This
+/// system writes its [`CoverRest`](ludion_components::CoverRest). A moving body neither offers,
+/// protects nor blocks. A layer name the scene does not declare reports `L4151` once and offers
+/// nothing.
 ///
 /// # Example
 /// ```
@@ -461,28 +628,46 @@ fn meets(place: &Place, min: [f32; 3], max: [f32; 3]) -> bool {
 ///     .unwrap();
 /// # let _ = engine;
 /// ```
-pub fn cover_update(world: &mut World, _ctx: &SystemCtx) {
-    run(world, false);
+pub fn cover_update(world: &mut World, ctx: &SystemCtx) {
+    run(world, Some(ctx));
 }
 
 /// `cover_update`'s body for the built-in hosts, which extract over a world no schedule ticks:
 /// before the first tick the places come from the physics the scene's load primed.
+/// It writes nothing and shows the statics only.
 pub(crate) fn refresh(world: &mut World) {
-    run(world, true);
+    run(world, None);
 }
 
-fn run(world: &mut World, primed: bool) {
+fn run(world: &mut World, ticked: Option<&SystemCtx>) {
     let Some(mut cover) = world.remove_resource::<Cover>() else {
         return;
     };
-    let physics = if primed {
-        crate::ground_marker_clip::physics_of(world)
-    } else {
-        world.resource::<PhysicsWorld>()
+    let movers = match ticked {
+        Some(ctx) => cover_rest::update(world, ctx, &cover.config),
+        None => Movers::default(),
     };
-    let reports = physics
-        .map(|physics| cover.update(physics))
+    let physics = if ticked.is_some() {
+        world.resource::<PhysicsWorld>()
+    } else {
+        crate::ground_marker_clip::physics_of(world)
+    };
+    let (reports, changed) = physics
+        .map(|physics| cover.update(physics, &movers))
         .unwrap_or_default();
+    if let Some(ctx) = ticked
+        && changed
+        && let Some(sink) = world.resource_mut::<CoverTrace>()
+    {
+        sink.updates.push(CoverLog {
+            tick: ctx.frame.as_u64(),
+            places: cover.places().len(),
+            removed: cover.last.delta.removed.len(),
+            added: cover.last.delta.added.len(),
+            causes: cover.last.causes.clone(),
+            all: cover.last.all,
+        });
+    }
     world.insert_resource(cover);
     for (layer, diagnostic) in reports {
         report_full(world, layer, diagnostic);

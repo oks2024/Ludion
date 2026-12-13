@@ -10,7 +10,7 @@ use crate::parse::node_to_value;
 use crate::yaml::{Node, NodeValue};
 
 /// `CoverConfig`'s field names in declaration order (pinned by a `ludion-engine` test).
-pub const COVER_KEY_ORDER: [&str; 22] = [
+pub const COVER_KEY_ORDER: [&str; 24] = [
     "layers",
     "radius",
     "height",
@@ -33,6 +33,8 @@ pub const COVER_KEY_ORDER: [&str; 22] = [
     "vault_height",
     "vault_depth",
     "vault_drop",
+    "rest_speed",
+    "rest_ticks",
 ];
 
 /// `CoverLevel`'s field names in declaration order (pinned by a `ludion-engine` test).

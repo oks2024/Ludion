@@ -345,7 +345,8 @@ enum Command {
         #[arg(long)]
         frames: u64,
         /// Comma-separated channels to print: `motor`, `thrust`, `sensors`, `ai`, `ai_states`, `perception`,
-        /// `nav`, `nav_states` (the ai, perception and nav channels need a game's systems: a game's `--trace`).
+        /// `nav`, `nav_states`, `cover` (the ai, perception, nav and cover channels need a game's systems: a
+        /// game's `--trace`).
         /// Default: `motor,sensors`.
         #[arg(long, value_delimiter = ',', default_values = ["motor", "sensors"])]
         channels: Vec<ludion_engine::TraceChannel>,

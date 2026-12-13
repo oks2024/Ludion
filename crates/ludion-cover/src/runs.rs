@@ -277,22 +277,29 @@ fn origin_of(solid: &CoverSolid, cell: Option<[i32; 2]>) -> [f32; 3] {
     }
 }
 
-/// The indices of the solids a unit's runs depend on, ascending.
-fn neighbourhood(solids: &[CoverSolid], unit: Unit, config: &CoverConfig) -> Vec<usize> {
-    let own = solids[unit.solid];
-    let (mut min, mut max) = (own.min, own.max);
-    if let Some([x, z]) = unit.cell {
+/// The box of a unit: its solid's, cut to its cell.
+pub(crate) fn unit_box(solid: &CoverSolid, cell: Option<[i32; 2]>) -> ([f32; 3], [f32; 3]) {
+    let (mut min, mut max) = (solid.min, solid.max);
+    if let Some([x, z]) = cell {
         for (axis, cell) in [(0, x), (2, z)] {
             min[axis] = min[axis].max(cell as f32 * CELL);
             max[axis] = max[axis].min((cell + 1) as f32 * CELL);
         }
     }
+    (min, max)
+}
+
+/// Whether the box of `solid` meets the box `min..max` widened by `reach`.
+pub(crate) fn meets(min: [f32; 3], max: [f32; 3], reach: [f32; 3], solid: &CoverSolid) -> bool {
+    (0..3).all(|k| solid.min[k] <= max[k] + reach[k] && solid.max[k] >= min[k] - reach[k])
+}
+
+/// The indices of the solids a unit's runs depend on, ascending.
+fn neighbourhood(solids: &[CoverSolid], unit: Unit, config: &CoverConfig) -> Vec<usize> {
+    let (min, max) = unit_box(&solids[unit.solid], unit.cell);
     let reach = reach(config);
     (0..solids.len())
-        .filter(|&i| {
-            let other = solids[i];
-            (0..3).all(|k| other.min[k] <= max[k] + reach[k] && other.max[k] >= min[k] - reach[k])
-        })
+        .filter(|&i| meets(min, max, reach, &solids[i]))
         .collect()
 }
 

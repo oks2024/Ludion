@@ -4815,6 +4815,35 @@ impl Engine {
             )
     }
 
+    /// Whether what a cover derived from the departing world's resting movers holds for
+    /// `restored`: the same [`CoverRest`](ludion_components::CoverRest)s with equal values, each on
+    /// the same body.
+    fn movers_carry(&self, restored: &World) -> bool {
+        use ludion_components::CoverRest;
+        use ludion_physics::PhysicsWorld;
+        let rests = |world: &World| -> Vec<(ludion_core::ids::EntityId, CoverRest)> {
+            let mut rests: Vec<_> = world
+                .entities()
+                .filter_map(|entity| Some((entity, *world.get::<CoverRest>(entity).ok()??)))
+                .collect();
+            rests.sort_unstable_by_key(|&(entity, _)| entity);
+            rests
+        };
+        let departing = rests(self.driver.world());
+        if departing != rests(restored) {
+            return false;
+        }
+        let entities: Vec<_> = departing.iter().map(|&(entity, _)| entity).collect();
+        entities.is_empty()
+            || matches!(
+                (
+                    self.driver.world().resource::<PhysicsWorld>(),
+                    restored.resource::<PhysicsWorld>(),
+                ),
+                (Some(a), Some(b)) if a.bodies_match(b, &entities)
+            )
+    }
+
     /// Installs [`Actions`](ludion_sim::Actions) compiled from the loaded `kind: input-actions`
     /// document unless the world already holds one (a `carry_resource` moved it across a switch).
     /// Called after every world (re)build, once the doc stores are in; a no-op for a game that did
@@ -9468,7 +9497,8 @@ impl Engine {
             }
         }
         // A checkpoint restore that changes nothing the grid and the places are derived from keeps
-        // them, warm caches included; the comparison walks every static, so only this row pays for it.
+        // them, warm caches included; the comparison walks every static and resting mover, so only
+        // this row pays for it.
         let statics_kept = matches!(kind, Rebuild::Checkpoint { .. })
             && (departed_nav.is_some() || departed_cover.is_some())
             && self.statics_carry(driver.world(), scene_physics.as_ref());
@@ -9477,7 +9507,9 @@ impl Engine {
                 .as_ref()
                 .is_some_and(|departed| self.nav_config.as_ref() == Some(departed.config()));
         let kept_cover = departed_cover.filter(|departed| {
-            statics_kept && self.cover_config.as_ref() == Some(departed.config())
+            statics_kept
+                && self.cover_config.as_ref() == Some(departed.config())
+                && self.movers_carry(driver.world())
         });
         self.restore_end(RestorePhase::Carry);
         self.restore_begin(RestorePhase::Swap);

@@ -1,5 +1,6 @@
-//! What the cover build costs, phase by phase, over five scenes, and the check that leaving part
-//! of the vault march out changes no answer.
+//! What the cover build costs, phase by phase, over five scenes, what one change to a kept list
+//! costs ([`LocalPlaces`]), and the check that leaving part of the vault march out changes no
+//! answer.
 //!
 //! The benchmark is ignored by default; run it in release:
 //!
@@ -7,7 +8,7 @@
 //! cargo test --release -p ludion-cover --test build_bench -- --ignored --nocapture
 //! ```
 //!
-//! `COVER_BENCH_SCENE` keeps the scenes whose name starts with it.
+//! `COVER_BENCH_SCENE` keeps the scenes and cases whose name starts with it.
 
 #[allow(dead_code)]
 mod common;
@@ -19,8 +20,8 @@ use common::{Scene, Thing, blocks, box_mesh, crowd, ground};
 use ludion_core::par;
 use ludion_core::rng::DeterministicRng;
 use ludion_cover::{
-    CoverConfig, CoverWorld, Place, all_runs, join_runs, place_moves, place_moves_unskipped,
-    places, unit_runs, units,
+    CoverConfig, CoverWorld, LocalPlaces, Place, all_runs, join_runs, place_moves,
+    place_moves_unskipped, places, unit_runs, units,
 };
 use ludion_physics::TriangleMesh;
 
@@ -253,5 +254,185 @@ fn cover_build() {
                 found.len(),
             );
         }
+    }
+}
+
+/// Updates measured for each case and thread count.
+const UPDATES: usize = 50;
+
+/// The edits before update `step` of a case.
+type Edit = fn(&mut Scene, usize);
+
+/// A wall 50 m long and `high` with its front at `z = 0`, as `tiles` boxes, and a crate touching
+/// it, which is the last thing.
+fn crate_at_wall(high: f32, tiles: usize) -> Scene {
+    let width = 50.0 / tiles as f32;
+    let mut things = vec![ground(40.0)];
+    things.extend((0..tiles).map(|i| {
+        let x = -25.0 + width * i as f32;
+        Thing::span([x, 0.0, -0.3], [x + width, high, 0.0])
+    }));
+    things.push(Thing::cuboid([0.0, 0.5, 0.5], [0.5; 3]));
+    Scene::new(&things)
+}
+
+fn crate_on_the_level() -> Scene {
+    let mesh = level();
+    let things = [
+        Thing::mesh([0.0; 3], "level"),
+        Thing::cuboid([0.0, 0.5, 0.0], [0.5; 3]),
+    ];
+    Scene::with_meshes(&things, vec![("level", mesh)])
+}
+
+fn crate_beside_wide_ground() -> Scene {
+    Scene::new(&[
+        Thing::cuboid([0.0, -0.5, 0.0], [5_000.0, 0.5, 5_000.0]),
+        Thing::cuboid([0.0, 0.5, 0.0], [0.5; 3]),
+    ])
+}
+
+/// Moves the last thing 0.5 m along `x`, five times one way and five back.
+fn slide_the_crate(scene: &mut Scene, step: usize) {
+    let by = if (step / 5).is_multiple_of(2) {
+        0.5
+    } else {
+        -0.5
+    };
+    scene.edit(*scene.entities.last().unwrap(), |t| t.at[0] += by);
+}
+
+/// A different prop each time.
+fn prop(step: usize) -> usize {
+    1 + step * 9 % 500
+}
+
+fn move_a_prop(scene: &mut Scene, step: usize) {
+    scene.edit(scene.entities[prop(step)], |t| t.at[0] += 1.0);
+}
+
+fn tip_a_prop(scene: &mut Scene, step: usize) {
+    scene.edit(scene.entities[prop(step)], |t| t.degrees[0] += 15.0);
+}
+
+fn move_twenty_props(scene: &mut Scene, step: usize) {
+    let by = if step.is_multiple_of(2) { 1.0 } else { -1.0 };
+    for i in 0..20 {
+        scene.edit(scene.entities[1 + i * 23], |t| t.at[0] += by);
+    }
+}
+
+const CASES: [(&str, Build, Edit); 8] = [
+    (
+        "one prop of 500 moved 1 m",
+        || Scene::new(&props()),
+        move_a_prop,
+    ),
+    ("one prop tipped", || Scene::new(&props()), tip_a_prop),
+    (
+        "20 props moved at once",
+        || Scene::new(&props()),
+        move_twenty_props,
+    ),
+    (
+        "crate along a 50 m wall",
+        || crate_at_wall(2.0, 1),
+        slide_the_crate,
+    ),
+    (
+        "crate along 100 tiles of 0.5 m",
+        || crate_at_wall(2.0, 100),
+        slide_the_crate,
+    ),
+    (
+        "crate along a 50 m wall 1 m high",
+        || crate_at_wall(1.0, 1),
+        slide_the_crate,
+    ),
+    (
+        "crate in the level mesh",
+        crate_on_the_level,
+        slide_the_crate,
+    ),
+    (
+        "crate beside a 10 km ground",
+        crate_beside_wide_ground,
+        slide_the_crate,
+    ),
+];
+
+#[test]
+#[ignore = "benchmark: run explicitly in release with --ignored --nocapture"]
+fn cover_local_update() {
+    let config = CoverConfig::default();
+    let only = std::env::var("COVER_BENCH_SCENE").unwrap_or_default();
+    println!(
+        "| case | threads | runs ms | join ms | moves ms | merge ms | total ms | places \
+         | largest cluster | median cluster |"
+    );
+    println!("|---|---|---|---|---|---|---|---|---|---|");
+    for (name, scene, edit) in CASES {
+        if !name.starts_with(&only) {
+            continue;
+        }
+        for threads in THREADS {
+            let mut scene = scene();
+            let mut kept = LocalPlaces::new(config.clone());
+            let samples: Vec<[Duration; 4]> = par::with_threads(threads, || {
+                kept.update(&scene, &[]);
+                (0..UPDATES)
+                    .map(|step| {
+                        edit(&mut scene, step);
+                        let changed = scene.settle();
+                        let mut marks = Vec::with_capacity(3);
+                        let start = now();
+                        std::hint::black_box(kept.update_marked(&scene, &changed, &mut || {
+                            marks.push(lap(start));
+                        }));
+                        let total = lap(start);
+                        [
+                            marks[0],
+                            marks[1] - marks[0],
+                            marks[2] - marks[1],
+                            total - marks[2],
+                        ]
+                    })
+                    .collect()
+            });
+            assert_eq!(
+                format!("{:?}", kept.places()),
+                format!("{:?}", places(&scene, &config)),
+                "{name}"
+            );
+            let mut clusters = kept.cluster_sizes();
+            clusters.sort_unstable();
+            let phase = |k: usize| median(samples.iter().map(|s| s[k]).collect());
+            println!(
+                "| {name} | {threads} | {:.3} | {:.3} | {:.3} | {:.3} | {:.3} | {} | {} | {} |",
+                phase(0),
+                phase(1),
+                phase(2),
+                phase(3),
+                median(samples.iter().map(|s| s.iter().sum()).collect()),
+                kept.places().len(),
+                clusters.last().copied().unwrap_or(0),
+                clusters.get(clusters.len() / 2).copied().unwrap_or(0),
+            );
+        }
+    }
+    for (name, scene, _) in SCENES {
+        if !name.starts_with(&only) {
+            continue;
+        }
+        let mut kept = LocalPlaces::new(config.clone());
+        kept.update(&scene(), &[]);
+        let mut clusters = kept.cluster_sizes();
+        clusters.sort_unstable();
+        println!(
+            "clusters of {name}: {} of them, largest {}, median {}",
+            clusters.len(),
+            clusters.last().copied().unwrap_or(0),
+            clusters.get(clusters.len() / 2).copied().unwrap_or(0),
+        );
     }
 }

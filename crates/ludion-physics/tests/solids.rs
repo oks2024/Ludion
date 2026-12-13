@@ -1798,3 +1798,39 @@ fn t8_a_view_refuses_what_it_cannot_pose() {
         "`origin` must be finite",
     );
 }
+
+#[test]
+fn solid_at_is_the_listed_solid() {
+    let mut rng = DeterministicRng::new(SEED);
+    let items = shapes(&mut rng)
+        .into_iter()
+        .filter(|(name, _)| *name != "mesh")
+        .map(|(_, authored)| Item::Shape(random_at(&mut rng, 40.0), authored.shape))
+        .collect();
+    let (world, _) = build(items, Vec::new());
+    let physics = physics(&world);
+    let filter = physics.sweep_filter(&QueryFilter::new()).unwrap();
+    let listed = physics.solids(&filter);
+    assert!(listed.len() >= 6, "{listed:?}");
+    for solid in listed {
+        let entity = solid.entity;
+        let own = SolidPick { entity, pose: None };
+        assert_eq!(physics.solid_at(own).unwrap(), solid);
+        let pose = physics.solid_pose(entity);
+        assert!(pose.is_some());
+        assert_eq!(physics.solid_at(SolidPick { entity, pose }).unwrap(), solid);
+        let (translation, rotation) = pose.unwrap();
+        let moved = Some((
+            [translation[0] + 1.0, translation[1], translation[2]],
+            rotation,
+        ));
+        let moved = physics
+            .solid_at(SolidPick {
+                entity,
+                pose: moved,
+            })
+            .unwrap();
+        assert_ne!(moved.min, solid.min);
+        assert_ne!(moved.revision, solid.revision);
+    }
+}

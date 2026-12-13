@@ -61,6 +61,7 @@ pub mod components;
 mod cooked_maps;
 mod cover;
 mod cover_debug;
+mod cover_rest;
 mod cover_source;
 mod cursor_lock;
 mod debug_draw;
@@ -215,22 +216,22 @@ pub use components::PairedAction;
 pub use components::SubtitleView;
 pub use components::{AimKind, RadialEvent, UiRadial, UiRadialItem, UiRadialNav};
 pub use components::{
-    Anchor, Animation, AudioEmitter, Camera, CameraOffset, ClipAnchor, CloudMode, Clouds, Decal,
-    DecalBlend, DecalMap, DecalReceiverSet, DirectionalLight, DropShadow, EmitShape, Environment,
-    Fade, GiDynamic, GiVolume, GroundMarker, GroundMarkerGrid, GroundMarkerShape,
-    GroundMarkerStyle, MapWrap, Mesh, MeshGrid, MeshSource, Name, NavAgent, NavAvoidance,
-    NavBlocker, NavBlockerMode, NavBlockerShape, NavGoal, NavLink, NavObstacle, NavObstacleState,
-    NavReplan, NavRoute, NavRouteStatus, NavSteering, PARTICLE_MAX_LIVE_PER_EMITTER, ParentJoint,
-    ParticleBlend, ParticleEmitter, ParticleFlipbook, ParticleFlipbookMode, Perceiver, PointLight,
-    PostProcess, ProbeShape, Projection, ReflectionProbe, Require, Residue, SightPoint,
-    SightTarget, SightZone, SkinBone, SpotLight, Sprite, SpriteBlend, Static, Text, TextOutline,
-    TextShadow, TileAppearance, Tilemap, Transform, UiAnchorBehind, UiAnchorShow, UiClipShape,
-    UiClock, UiDraggable, UiDropTarget, UiEase, UiFocus, UiFocusDir, UiFocusGroup, UiFocusState,
-    UiFocusable, UiGroup, UiLayout, UiLayoutDirection, UiLayoutFit, UiList, UiListItem,
-    UiPointerState, UiRect, UiScrollBar, UiSlider, UiSliderDirection, UiSlot, UiText, UiTooltip,
-    UiTooltipInterrupt, UiTooltipSide, UiTooltipState, UiTooltipView, UiTween, UiTweenField,
-    UiTweenRepeat, UiTweenTrack, UiValue, UiValueStep, UiWorldAnchor, Viewmodel, ViewmodelLens,
-    Visibility, builtin_registry, crossfade,
+    Anchor, Animation, AudioEmitter, Camera, CameraOffset, ClipAnchor, CloudMode, Clouds,
+    CoverRest, Decal, DecalBlend, DecalMap, DecalReceiverSet, DirectionalLight, DropShadow,
+    EmitShape, Environment, Fade, GiDynamic, GiVolume, GroundMarker, GroundMarkerGrid,
+    GroundMarkerShape, GroundMarkerStyle, MapWrap, Mesh, MeshGrid, MeshSource, Name, NavAgent,
+    NavAvoidance, NavBlocker, NavBlockerMode, NavBlockerShape, NavGoal, NavLink, NavObstacle,
+    NavObstacleState, NavReplan, NavRoute, NavRouteStatus, NavSteering,
+    PARTICLE_MAX_LIVE_PER_EMITTER, ParentJoint, ParticleBlend, ParticleEmitter, ParticleFlipbook,
+    ParticleFlipbookMode, Perceiver, PointLight, PostProcess, ProbeShape, Projection,
+    ReflectionProbe, Require, Residue, SightPoint, SightTarget, SightZone, SkinBone, SpotLight,
+    Sprite, SpriteBlend, Static, Text, TextOutline, TextShadow, TileAppearance, Tilemap, Transform,
+    UiAnchorBehind, UiAnchorShow, UiClipShape, UiClock, UiDraggable, UiDropTarget, UiEase, UiFocus,
+    UiFocusDir, UiFocusGroup, UiFocusState, UiFocusable, UiGroup, UiLayout, UiLayoutDirection,
+    UiLayoutFit, UiList, UiListItem, UiPointerState, UiRect, UiScrollBar, UiSlider,
+    UiSliderDirection, UiSlot, UiText, UiTooltip, UiTooltipInterrupt, UiTooltipSide,
+    UiTooltipState, UiTooltipView, UiTween, UiTweenField, UiTweenRepeat, UiTweenTrack, UiValue,
+    UiValueStep, UiWorldAnchor, Viewmodel, ViewmodelLens, Visibility, builtin_registry, crossfade,
 };
 pub use components::{AnimGraphState, PoseSnapshot, SnapshotPart};
 pub use components::{
@@ -467,11 +468,12 @@ pub use thrust::{
 };
 pub use tick_observer::TickObserver;
 pub use trace::{
-    AiStatesRecord, AiTransitionRecord, ForgetTraceRecord, GroundRecord, LaneRecord, LeanRecord,
-    MotorRecord, NavPlanRecord, NavStateRecord, NoiseTraceRecord, PerceptionRecord, PlatformRecord,
-    RememberTraceRecord, ReportRecord, SensorRecord, SightTraceRecord, SurfaceRecord,
-    ThrustContactRecord, ThrustRecord, ThrustReportRecord, TraceChannel, TraceRecord,
-    load_input_script, trace, trace_with, write_jsonl,
+    AiStatesRecord, AiTransitionRecord, CoverCauseRecord, CoverRecord, ForgetTraceRecord,
+    GroundRecord, LaneRecord, LeanRecord, MotorRecord, NavPlanRecord, NavStateRecord,
+    NoiseTraceRecord, PerceptionRecord, PlatformRecord, RememberTraceRecord, ReportRecord,
+    SensorRecord, SightTraceRecord, SurfaceRecord, ThrustContactRecord, ThrustRecord,
+    ThrustReportRecord, TraceChannel, TraceRecord, load_input_script, trace, trace_with,
+    write_jsonl,
 };
 pub use transition::{RESIDUE_MAX_RECORDS_PER_SCENE, RESIDUE_MAX_SCENES, SceneSwitch, SwitchTo};
 pub use views_sheet::views_sheet;

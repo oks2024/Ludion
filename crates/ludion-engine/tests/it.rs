@@ -45,6 +45,7 @@ mod collision_plane;
 mod command_panic;
 mod cooked_textures;
 mod cover;
+mod cover_rest;
 mod cover_scene;
 mod crowd_bench;
 mod crowd_driver;

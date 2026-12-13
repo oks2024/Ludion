@@ -1274,21 +1274,29 @@ impl PhysicsWorld {
     /// assert!(world.statics_match(&world));
     /// ```
     pub fn statics_match(&self, other: &PhysicsWorld) -> bool {
-        fn rows(world: &PhysicsWorld) -> Vec<(&BodyEntry, &RapierCollider, [u32; 7])> {
-            world
-                .table
-                .iter()
-                .filter(|entry| entry.kind == BodyKind::Fixed)
-                .filter_map(|entry| {
-                    let collider = world.rapier.colliders.get(entry.collider)?;
-                    let pose = world.rapier.bodies.get(entry.body)?.position();
-                    let (t, r) = (pose.translation, pose.rotation);
-                    let bits = [t.x, t.y, t.z, r.x, r.y, r.z, r.w].map(f32::to_bits);
-                    Some((entry, collider, bits))
-                })
-                .collect()
-        }
-        let (mine, theirs) = (rows(self), rows(other));
+        self.rows_match(other, |entry| entry.kind == BodyKind::Fixed)
+    }
+
+    /// [`statics_match`](PhysicsWorld::statics_match) over the bodies of `entities`, ascending,
+    /// whatever their kind. A body in one world only makes it false.
+    ///
+    /// # Example
+    /// ```
+    /// use ludion_core::ids::EntityId;
+    /// use ludion_core::time::TickRate;
+    /// use ludion_physics::PhysicsWorld;
+    ///
+    /// let world = PhysicsWorld::new(TickRate::DEFAULT);
+    /// assert!(world.bodies_match(&world, &[EntityId::new(0, 0)]));
+    /// ```
+    pub fn bodies_match(&self, other: &PhysicsWorld, entities: &[EntityId]) -> bool {
+        self.rows_match(other, |entry| entities.binary_search(&entry.entity).is_ok())
+    }
+
+    /// Whether the bodies `keep` picks are the same in both worlds.
+    fn rows_match(&self, other: &PhysicsWorld, keep: impl Fn(&BodyEntry) -> bool) -> bool {
+        let mine = self.rows_of(&keep);
+        let theirs = other.rows_of(&keep);
         mine.len() == theirs.len()
             && mine.iter().zip(&theirs).all(|(a, b)| {
                 a.0.entity == b.0.entity
@@ -1300,6 +1308,23 @@ impl PhysicsWorld {
                     && self.query_mask(a.0.entity) == other.query_mask(b.0.entity)
                     && a.1.is_sensor() == b.1.is_sensor()
             })
+    }
+
+    fn rows_of(
+        &self,
+        keep: &impl Fn(&BodyEntry) -> bool,
+    ) -> Vec<(&BodyEntry, &RapierCollider, [u32; 7])> {
+        self.table
+            .iter()
+            .filter(|entry| keep(entry))
+            .filter_map(|entry| {
+                let collider = self.rapier.colliders.get(entry.collider)?;
+                let pose = self.rapier.bodies.get(entry.body)?.position();
+                let (t, r) = (pose.translation, pose.rotation);
+                let bits = [t.x, t.y, t.z, r.x, r.y, r.z, r.w].map(f32::to_bits);
+                Some((entry, collider, bits))
+            })
+            .collect()
     }
 
     /// The parry shape `entity`'s collider was built as, or `None` if it has no body.

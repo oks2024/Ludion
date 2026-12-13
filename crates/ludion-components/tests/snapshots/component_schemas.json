@@ -3402,6 +3402,88 @@
       }
     }
   },
+  "CoverRest": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "CoverRest",
+    "description": "Where `cover_update` has a kinematic or rigid body on a cover layer: counting its rest, or\nsettled and giving places at its settled pose. Engine-written and hashed, so a restore resumes\nexactly. Poses are read from the physics world.\n\n```yaml\ncomponents:\n  CoverRest: {}\n```\n\n# Example\n```\nuse ludion_components::CoverRest;\n\nlet fresh = CoverRest::default();\nassert!(!fresh.settled);\nassert_eq!(fresh.rotation, [0.0, 0.0, 0.0, 1.0]);\n```",
+    "type": "object",
+    "properties": {
+      "translation": {
+        "description": "The settled translation, or where the count started.",
+        "type": "array",
+        "items": {
+          "type": "number",
+          "format": "float"
+        },
+        "minItems": 3,
+        "maxItems": 3,
+        "default": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "rotation": {
+        "description": "The settled rotation, or where the count started, a quaternion `[x, y, z, w]`.",
+        "type": "array",
+        "items": {
+          "type": "number",
+          "format": "float"
+        },
+        "minItems": 4,
+        "maxItems": 4,
+        "default": [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      },
+      "last_translation": {
+        "description": "The translation read last tick.",
+        "type": "array",
+        "items": {
+          "type": "number",
+          "format": "float"
+        },
+        "minItems": 3,
+        "maxItems": 3,
+        "default": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "last_rotation": {
+        "description": "The rotation read last tick.",
+        "type": "array",
+        "items": {
+          "type": "number",
+          "format": "float"
+        },
+        "minItems": 4,
+        "maxItems": 4,
+        "default": [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      },
+      "rest": {
+        "description": "The time counted so far, in 1/65536 of a tick.",
+        "type": "integer",
+        "format": "uint32",
+        "minimum": 0,
+        "default": 0
+      },
+      "settled": {
+        "description": "Whether the body rests, and so gives places.",
+        "type": "boolean",
+        "default": false
+      }
+    }
+  },
   "Decal": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Decal",

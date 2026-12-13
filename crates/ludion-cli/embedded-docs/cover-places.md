@@ -1,15 +1,15 @@
 ---
-description: Cover places — where a body stands protected beside static colliders, and its moves
+description: Cover places — where a body stands protected beside static and resting colliders, and its moves
 ---
 
-# Cover places: where a body can stand behind the static geometry
+# Cover places: where a body can stand behind the geometry
 
-**Scope:** `CoverConfig`, `Engine::builder().cover`, `cover_update`, the `Cover` resource, `CoverSpot`, the
-scene's `cover:` block and `--debug-draw cover`. Colliders and layers are `ludion docs physics` and
+**Scope:** `CoverConfig`, `Engine::builder().cover`, `cover_update`, the `Cover` resource, `CoverSpot`,
+bodies that move (`CoverRest`), the scene's `cover:` block and `--debug-draw cover`. Colliders and layers are `ludion docs physics` and
 `ludion docs collision-layers`. The engine reports facts about geometry; **choosing where to stand is the
 game's**: there is no score.
 
-A **place** is a straight standing line along the side of static geometry: where a body's centre stands,
+A **place** is a straight standing line along the side of static or resting geometry: where a body's centre stands,
 with the side ahead of it (`facing`). It has a **level** (how high it is protected), two **ends** (`a` left,
 `b` right, and why each ends there), **openings** above the protected height, and **moves**: what a body can
 do from it (lean, step out, see over, vault). A **spot** (`CoverSpot`) is a place's id plus metres along it.
@@ -51,7 +51,7 @@ Metres and degrees. A value outside its range is `L4150`, at `/{field}` (`/cover
 
 | field | default | what it sets, and why that value | valid |
 |---|---|---|---|
-| `layers` | `["default"]` | layers whose static bodies **offer** places, by body layer or `QueryLayers` | not empty, no empty or repeated name |
+| `layers` | `["default"]` | layers whose bodies **offer** places, by body layer or `QueryLayers`; **every** kinematic or rigid body on one counts once at rest, a standing character without an engine motor included, also with the default | not empty, no empty or repeated name |
 | `radius` | 0.4 | the standing body's radius: a standing adult | above 0 |
 | `height` | 1.8 | its height: a standing adult | at least twice `radius` |
 | `levels` | `low` 0.8, `high` 1.7 | the protected heights that have a name; less `level_tolerance`, each still hides its own sight point (0.7 crouched, 1.6 standing) | 1 to 8, unique names, ascending, above 0 |
@@ -73,13 +73,40 @@ Metres and degrees. A value outside its range is `L4150`, at `/{field}` (`/cover
 | `vault_height` | 1.2 | the highest obstacle a body vaults; 0: no vault | 0 or above |
 | `vault_depth` | 1.0 | the deepest obstacle it vaults; 0: no vault | 0 or above |
 | `vault_drop` | 1.0 | how far below its start it may land; 0: no vault | 0 or above |
+| `rest_speed` | 0.05 | the speed under which a moving body counts toward rest: a body creeping slower settles | above 0 |
+| `rest_ticks` | 15 | the ticks a kinematic or rigid body rests before it gives cover: a quarter second | 1 to 65535 |
 
 `Cover::set_config` replaces the config; the next `cover_update` rebuilds.
 
+## Bodies that move
+
+**A kinematic or rigid body on a named layer gives cover only after `rest_ticks` (15) ticks at rest, at the
+start of a level too.** While it moves it neither gives, blocks nor protects; once it rests again it gives
+places at its new pose. A tipped table gives the places of a tipped table.
+
+- Who counts: a body that is not static, not a sensor, on a named layer the scene declares (body layer or
+  `QueryLayers`), on an entity with **no engine motor**. A `CharacterMotor` or `ThrustMotor` body never counts.
+  Neither does a body below one in the `Parent` hierarchy (a shield, a hurtbox, a held prop).
+  **Every other body on a named layer counts, a standing character included**, also with the default
+  `["default"]`: put characters and other bodies that should not count on a layer of their own.
+- At rest: for `rest_ticks`, slower than `rest_speed` (0.05 m/s, at the fastest point, so turning counts) and
+  within 1 cm of where the count started (at the defaults a steady creep needs under 0.04 m/s). A body the
+  physics puts to sleep settles at once. A settled body that stays within 2 cm of where it settled keeps its
+  places, whatever its speed; past that it starts again.
+- Clocks: a held frame (`GameClock::hold`) and a hit-stop (`PhysicsWorld::freeze`) count no rest, but motion is
+  still noticed. A hold still steps the physics, so a long one can put a body to sleep, which settles it. Under a slowed clock the speed and the count follow gameplay time, so a body rests after the
+  same gameplay time as at full speed.
+- The pose is read from the physics world as of the last completed step: a body pushed at tick N loses its
+  places at tick N + 1.
+- The rest state is a `CoverRest` component that `cover_update` writes: hashed and snapshotted, so a restored
+  world has the places of the uninterrupted one. Do not author it.
+
 ## Rules
 
-- **Only static colliders count.** A character, a sensor and anything that moves neither gives nor blocks cover.
-- Statics off the named layers offer no place but still block and protect.
+- **Motor bodies and sensors never count.** A motor body and a sensor neither give nor block cover.
+  A character without an engine motor does count when it rests on a named layer.
+- Statics off the named layers offer no place but still block and protect; so does a body on a named layer
+  once it rests. A body that moves off the named layers neither gives nor blocks.
 - The side of a triangle mesh faces the way its triangles wind: a one-sided fence gives cover on one side only,
   and an inside-out mesh loses its outer places.
 - A place at least as wide as the body hides all of it. A narrower one leaves its edges out, by at most
@@ -87,17 +114,24 @@ Metres and degrees. A value outside its range is `L4150`, at `/{field}` (`/cover
 - A gap up to `join_gap` is closed, **and can still be seen through**; a wider one splits the place.
 - A vault means a landing on the far side. Climbing onto an obstacle and standing there is not reported.
   No navigation link is made from a vault.
-- A change to the statics is followed on the next tick: the places come from the physics of the last step.
-- Every static change rebuilds the whole list, so batch large runtime changes.
-- Places are derived state: never hashed, never saved.
+- A change is followed on the next tick: the places come from the physics of the last step.
+- A change costs what is near it: the changed solid and its neighbours are worked again, with the runs joined
+  to theirs and the moves beside them; `set_config` rebuilds everything. Indicative, measured on an unpinned
+  machine: one prop moved among 500 takes under 0.5 ms. A long wall of tiles or in one piece is redone whole, and
+  some cases are dearer, over that 0.5 ms: a crate along a 50 m wall that can be vaulted takes up to 1.5 ms, and a
+  crate in a level made as one dense mesh up to 2.3 ms.
+- Places are derived state: never hashed, never saved. Only `CoverRest` is.
 - `L4151`: a name in `layers` is not a layer of the scene; the others still give places.
 - `L4152` (warning): a layer is the source of no place though the scene has static bodies. Either none is on it,
-  or none has a side at least `min_width` wide that reaches a level, with floor beside it.
+  or none has a side at least `min_width` wide that reaches a level, with floor beside it. A layer with a
+  movable body on it is not reported.
+- `--trace` with the `cover` channel prints a line per update that changed a solid: the places, how many went
+  and came, and per solid why (`added`, `removed`, `changed`, `settled`, `moving`, `layers`).
 
 ## Seeing it: the scene block and debug draw
 
-A scene may carry a `cover:` block, read only by the built-in hosts (`ludion render`, `ludion check-scene`);
-a game's engine ignores it. Write only what differs from the defaults; `levels` replaces the list. It needs a
+A scene may carry a `cover:` block, read only by the built-in hosts (`ludion render`, `ludion check-scene`),
+which show the statics only; a game's engine ignores it. Write only what differs from the defaults; `levels` replaces the list. It needs a
 `physics:` block, and `--set` cannot reach it. A bad key, type or value is `L4150` at `/cover/...`; an
 undeclared layer is `L4151` at `/cover/layers/{i}`.
 
