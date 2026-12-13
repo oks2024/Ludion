@@ -61,6 +61,7 @@ pub mod components;
 mod cooked_maps;
 mod cover;
 mod cover_debug;
+mod cover_query;
 mod cover_rest;
 mod cover_source;
 mod cursor_lock;
@@ -157,6 +158,7 @@ mod secondary_view;
 pub mod sequences;
 mod settings;
 mod shutdown;
+mod sight_line;
 mod silhouette;
 mod skin_bone;
 mod skin_ik;
@@ -251,6 +253,10 @@ pub use components::{Playhead, Tween, TweenClock, TweenField, TweenTrack};
 pub use components::{UiDash, UiLineCap, UiLineJoin, UiShape, UiShapeType, UiStroke};
 pub use cooked_maps::TextureSource;
 pub use cover::{Cover, CoverSpot, cover_update};
+pub use cover_query::{
+    CoverCandidate, CoverExposure, CoverNeighbour, CoverRequest, CoverThreat, cover_candidates,
+    cover_candidates_marked, cover_neighbours,
+};
 pub use cover_source::{CoverConfig, CoverLevel};
 pub use cursor_lock::CursorLock;
 pub use debug_draw::{DebugCategories, DebugDraw, DebugPen, debug_draw};
@@ -333,6 +339,7 @@ pub use motor::{
 pub use nav::{
     Nav, NavClass, NavConfig, NavPath, PathRequest, nav_distance, nav_link_done, nav_path,
     nav_project, nav_random_point, nav_raycast, nav_reachable, nav_steer, nav_update,
+    route_search_settled,
 };
 pub use nav_group::nav_group_step;
 pub use paired::{

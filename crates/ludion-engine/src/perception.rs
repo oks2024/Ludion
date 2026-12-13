@@ -32,13 +32,14 @@ use ludion_core::ids::EntityId;
 use ludion_core::math;
 use ludion_core::suggest::nearest;
 use ludion_ecs::{SystemCtx, World};
-use ludion_physics::{LayerSet, PhysicsWorld, QueryFilter, SurfaceId, Sweep};
+use ludion_physics::{LayerSet, PhysicsWorld, QueryFilter, SurfaceId};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::diagnostics::report_full;
 use crate::hierarchy::world_transform;
+use crate::sight_line::{self, Cast, SightRay, blockers};
 
 const DEG_TO_RAD: f32 = core::f32::consts::PI / 180.0;
 const RAD_TO_DEG: f32 = 180.0 / core::f32::consts::PI;
@@ -1852,67 +1853,27 @@ impl Frame<'_> {
         all_known.then(|| blockers(blocked_by.as_slice(), see_through, distance, max_range))
     }
 
-    /// Casts every ray, grouped by blocker set, and folds the drafts into samples in draft order.
+    /// Casts every ray ([`sight_line::cast`]) and folds the drafts into samples in draft order.
     /// Also returns the rays cast, a re-cast after a self-hit included.
     fn finish(&self, mut drafts: Vec<Draft>) -> (Vec<SightSample>, u32) {
-        struct Ray {
-            sweep: Sweep,
-            perceiver: EntityId,
-            target: EntityId,
-        }
-        let mut rays: Vec<Ray> = Vec::new();
-        let mut groups: BTreeMap<Vec<String>, Vec<usize>> = BTreeMap::new();
+        let mut rays: Vec<SightRay> = Vec::new();
         for draft in &mut drafts {
             for point in &mut draft.points {
                 let Some(set) = &point.blockers else { continue };
                 if !point.inside || set.is_empty() {
                     continue;
                 }
-                let at = rays.len();
-                rays.push(Ray {
-                    sweep: Sweep::new(draft.eye, sub(point.world, draft.eye), 0.0)
-                        .excluding(draft.target),
-                    perceiver: draft.perceiver,
-                    target: draft.target,
+                point.ray = Some(rays.len());
+                rays.push(SightRay {
+                    from: draft.eye,
+                    to: point.world,
+                    layers: set.clone(),
+                    owner: Some(draft.perceiver),
+                    target: Some(draft.target),
                 });
-                groups.entry(set.clone()).or_default().push(at);
-                point.ray = Some(at);
             }
         }
-        let mut outcomes = vec![Cast::Clear; rays.len()];
-        let mut cast_count = 0u32;
-        if let Some(physics) = self.physics {
-            for (set, members) in &groups {
-                let layers = LayerSet::from(set.clone());
-                let Ok(filter) = physics.sweep_filter(&QueryFilter::new().include_set(&layers))
-                else {
-                    for &at in members {
-                        outcomes[at] = Cast::Blocked(None);
-                    }
-                    continue;
-                };
-                let sweeps: Vec<Sweep> = members.iter().map(|&at| rays[at].sweep).collect();
-                let mut hits = vec![None; sweeps.len()];
-                physics.first_hits(&sweeps, &filter, &mut hits);
-                cast_count += sweeps.len() as u32;
-                for (&at, hit) in members.iter().zip(hits) {
-                    let ray = &rays[at];
-                    // The eye inside the perceiver's own blocking collider is not a blocker.
-                    let hit = match hit {
-                        Some(h) if h.entity == ray.perceiver => {
-                            cast_count += 1;
-                            physics.first_hit_skipping(
-                                &ray.sweep,
-                                &filter,
-                                &[ray.perceiver, ray.target],
-                            )
-                        }
-                        other => other,
-                    };
-                    outcomes[at] = hit.map_or(Cast::Clear, |h| Cast::Blocked(Some(h.entity)));
-                }
-            }
-        }
+        let (outcomes, cast_count) = sight_line::cast(self.physics, &rays);
         let samples = drafts
             .into_iter()
             .map(|draft| {
@@ -1955,33 +1916,6 @@ impl Frame<'_> {
             .collect();
         (samples, cast_count)
     }
-}
-
-/// How one line-of-sight ray ended: clear, or stopped by an entity (`None` when the filter could
-/// not be built, which is treated as blocked).
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Cast {
-    Clear,
-    Blocked(Option<EntityId>),
-}
-
-/// The layers that block a point: `blocked_by` less `see_through` when the point is within
-/// `max_range` of the eye, sorted and deduplicated. An empty result means nothing blocks the point.
-fn blockers(
-    blocked_by: &[String],
-    see_through: &[String],
-    distance: f32,
-    max_range: f32,
-) -> Vec<String> {
-    let strip = max_range > 0.0 && distance <= max_range;
-    let mut set: Vec<String> = blocked_by
-        .iter()
-        .filter(|name| !(strip && see_through.contains(name)))
-        .cloned()
-        .collect();
-    set.sort();
-    set.dedup();
-    set
 }
 
 /// The distance in metres between [`zone_reach`]'s samples along one bearing.

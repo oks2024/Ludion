@@ -327,39 +327,17 @@ pub fn find_path_linked_with(
         {
             best = (h, open.g, open.node);
         }
-        let (steps, costs) = (grid.raw_links(open.node), grid.raw_costs(open.node));
-        for dir in 0..NEIGHBORS.len() {
-            let l = steps[dir];
-            if l == NO_LINK {
-                continue;
-            }
-            let ng = open.g + costs[dir];
+        relax(grid, links, open.node, open.g, |l, ng, via| {
             if ng > opts.max_cost || ng >= s.g(l) {
-                continue;
+                return;
             }
-            s.set(l, ng, open.node, NO_LINK);
+            s.set(l, ng, open.node, via);
             s.heap.push(Reverse(Open {
                 f: ng + h_of(l, to.0),
                 g: ng,
                 node: l,
             }));
-        }
-        for edge in links.out_edges(NodeId(open.node)) {
-            let l = edge.to.0;
-            if l as usize >= n || grid.is_blocked(NodeId(l)) {
-                continue;
-            }
-            let ng = open.g + edge.cost + grid.entry_cost(open.node, l);
-            if ng > opts.max_cost || ng >= s.g(l) {
-                continue;
-            }
-            s.set(l, ng, open.node, edge.tag);
-            s.heap.push(Reverse(Open {
-                f: ng + h_of(l, to.0),
-                g: ng,
-                node: l,
-            }));
-        }
+        });
     }
 
     let end = if reached {
@@ -829,6 +807,189 @@ pub(crate) fn pull_split(
     out
 }
 
+/// Every edge out of `node`, reached at cost `g`: the node it leads to, the cost there, and the tag
+/// of the off-mesh link that carries it ([`NO_LINK`] for a grid step).
+fn relax(
+    grid: &NavGrid,
+    links: &NavLinks,
+    node: u32,
+    g: f32,
+    mut visit: impl FnMut(u32, f32, u32),
+) {
+    let (steps, costs) = (grid.raw_links(node), grid.raw_costs(node));
+    for dir in 0..NEIGHBORS.len() {
+        if steps[dir] != NO_LINK {
+            visit(steps[dir], g + costs[dir], NO_LINK);
+        }
+    }
+    for edge in links.out_edges(NodeId(node)) {
+        let l = edge.to.0;
+        if l as usize >= grid.node_count() || grid.is_blocked(NodeId(l)) {
+            continue;
+        }
+        visit(l, g + edge.cost + grid.entry_cost(node, l), edge.tag);
+    }
+}
+
+/// The arrays of [`route_costs`], kept between searches so a warm search does not allocate. Each node's
+/// entries count only when stamped with the current search's epoch, so a search touches only the nodes it
+/// reaches and its answer does not depend on what the scratch held before.
+#[derive(Debug, Default)]
+pub struct RouteScratch {
+    stamp: Vec<u32>,
+    epoch: u32,
+    best: Vec<f32>,
+    done: Vec<bool>,
+    heap: BinaryHeap<Reverse<Open>>,
+    settled: u32,
+}
+
+impl RouteScratch {
+    /// How many nodes the last search settled.
+    ///
+    /// ```
+    /// assert_eq!(ludion_nav::RouteScratch::default().settled(), 0);
+    /// ```
+    pub fn settled(&self) -> u32 {
+        self.settled
+    }
+
+    /// Starts a search over `n` nodes: grows the arrays if needed and invalidates every entry.
+    fn begin(&mut self, n: usize) {
+        if self.stamp.len() < n {
+            self.stamp.resize(n, 0);
+            self.best.resize(n, f32::INFINITY);
+            self.done.resize(n, false);
+        }
+        self.epoch = self.epoch.wrapping_add(1);
+        if self.epoch == 0 {
+            self.stamp.fill(0);
+            self.epoch = 1;
+        }
+        self.heap.clear();
+        self.settled = 0;
+    }
+
+    /// The cheapest cost found to `i`, `INFINITY` when this search has not reached it or `i` is out of
+    /// range.
+    fn best(&self, i: usize) -> f32 {
+        if self.stamp.get(i) == Some(&self.epoch) {
+            self.best[i]
+        } else {
+            f32::INFINITY
+        }
+    }
+
+    fn done(&self, i: usize) -> bool {
+        self.stamp.get(i) == Some(&self.epoch) && self.done[i]
+    }
+
+    fn reach(&mut self, i: u32, cost: f32) {
+        let i = i as usize;
+        self.stamp[i] = self.epoch;
+        self.best[i] = cost;
+        self.done[i] = false;
+    }
+}
+
+/// The cost of the cheapest route from `from` to each node of `to`, over the edges
+/// [`find_path_linked`] walks, in the order of `to`: one Dijkstra search for all of them.
+///
+/// The search stops once the first `need` nodes of `to` that can be reached are known: every node
+/// before the `need`-th of them is settled. It also stops when every node is settled or the frontier
+/// passes `max_cost`. A node not settled by then is `INFINITY`; with `need = to.len()` that is exactly
+/// the nodes with no route within `max_cost`. An id out of range is `INFINITY` and, like any node with
+/// no route before the `need`-th, keeps the search going to the end of the flood.
+///
+/// The cut is exact because Dijkstra settles nodes in cost order and a settled cost is final: the nodes
+/// left out come after the `need`-th reachable one in `to`, whatever they would cost.
+///
+/// ```
+/// use ludion_nav::{ColumnSource, FloorSample, GridParams, NavGrid, NavLinks, RouteScratch, route_costs};
+///
+/// struct Flat;
+/// impl ColumnSource for Flat {
+///     fn column(&self, _i: u32, _j: u32, _c: [f32; 2], out: &mut Vec<FloorSample>) {
+///         out.push(FloorSample { y: 0.0, normal: [0.0, 1.0, 0.0], headroom: f32::INFINITY });
+///     }
+/// }
+/// let params = GridParams {
+///     origin: [0.0, 0.0],
+///     cell_size: 1.0,
+///     nx: 4,
+///     nz: 1,
+///     agent_height: 1.8,
+///     max_step: 0.3,
+///     max_slope_deg: 45.0,
+/// };
+/// let grid = NavGrid::build(params, &Flat);
+/// let a = grid.node_at([0.5, 0.0, 0.5]).unwrap();
+/// let b = grid.node_at([3.5, 0.0, 0.5]).unwrap();
+/// let links = NavLinks::default();
+/// let mut scratch = RouteScratch::default();
+/// assert_eq!(route_costs(&grid, &links, a, &[b, a], 2, 10.0, &mut scratch), [3.0, 0.0]);
+/// assert_eq!(route_costs(&grid, &links, a, &[b], 1, 2.0, &mut scratch), [f32::INFINITY]);
+/// // Only the first is needed: the search stops at it.
+/// assert_eq!(route_costs(&grid, &links, a, &[a, b], 1, 10.0, &mut scratch), [0.0, f32::INFINITY]);
+/// assert_eq!(scratch.settled(), 1);
+/// ```
+pub fn route_costs(
+    grid: &NavGrid,
+    links: &NavLinks,
+    from: NodeId,
+    to: &[NodeId],
+    need: usize,
+    max_cost: f32,
+    scratch: &mut RouteScratch,
+) -> Vec<f32> {
+    let n = grid.node_count();
+    let s = scratch;
+    s.begin(n);
+    // `to[..cursor]` are all settled.
+    let mut cursor = 0;
+    let advance = |s: &RouteScratch, cursor: &mut usize| {
+        while to.get(*cursor).is_some_and(|node| s.done(node.0 as usize)) {
+            *cursor += 1;
+        }
+        *cursor >= need || *cursor == to.len()
+    };
+    if (from.0 as usize) < n && !advance(s, &mut cursor) {
+        s.reach(from.0, 0.0);
+        s.heap.push(Reverse(Open {
+            f: 0.0,
+            g: 0.0,
+            node: from.0,
+        }));
+    }
+    while let Some(Reverse(open)) = s.heap.pop() {
+        if open.g > s.best(open.node as usize) {
+            continue;
+        }
+        s.done[open.node as usize] = true;
+        s.settled += 1;
+        if advance(s, &mut cursor) {
+            break;
+        }
+        relax(grid, links, open.node, open.g, |l, ng, _| {
+            if ng > max_cost || ng >= s.best(l as usize) {
+                return;
+            }
+            s.reach(l, ng);
+            s.heap.push(Reverse(Open {
+                f: ng,
+                g: ng,
+                node: l,
+            }));
+        });
+    }
+    to.iter()
+        .map(|node| {
+            let i = node.0 as usize;
+            if s.done(i) { s.best(i) } else { f32::INFINITY }
+        })
+        .collect()
+}
+
 /// The node nearest `p` within `max_dist` (3D distance to the node position): the node under `p` when
 /// there is one, else the closest in the surrounding columns, ties by node id.
 pub fn nearest_node(grid: &NavGrid, p: [f32; 3], max_dist: f32) -> Option<NodeId> {
@@ -990,5 +1151,75 @@ mod tests {
             assert_eq!(got, want, "search {k}, epoch {}", scratch.epoch);
         }
         assert!(scratch.epoch < 8, "the epoch wrapped: {}", scratch.epoch);
+    }
+
+    /// Two nodes of the walled grid per round, and their costs from a third.
+    fn walled_routes(grid: &NavGrid, k: u32, scratch: &mut RouteScratch) -> Vec<f32> {
+        let n = grid.node_count() as u32;
+        let from = NodeId((k * 7) % n);
+        let to = [
+            NodeId((4 * n - 1 - k * 5) % n),
+            NodeId((k * 11 + 3) % n),
+            NodeId(k % n),
+        ];
+        let need = 1 + (k as usize % to.len());
+        let max_cost = if k.is_multiple_of(3) {
+            6.0
+        } else {
+            f32::INFINITY
+        };
+        route_costs(
+            grid,
+            &NavLinks::default(),
+            from,
+            &to,
+            need,
+            max_cost,
+            scratch,
+        )
+    }
+
+    #[test]
+    fn a_route_scratch_never_changes_an_answer() {
+        let params = |nx, nz| GridParams {
+            origin: [0.0, 0.0],
+            cell_size: 1.0,
+            nx,
+            nz,
+            agent_height: 1.8,
+            max_step: 0.3,
+            max_slope_deg: 45.0,
+        };
+        let grid = NavGrid::build(params(12, 8), &Walled);
+        // Larger, so it leaves entries at every id of the small one.
+        let other = NavGrid::build(params(20, 20), &Walled);
+        let fresh: Vec<Vec<f32>> = (0..24)
+            .map(|k| walled_routes(&grid, k, &mut RouteScratch::default()))
+            .collect();
+        let costs: Vec<f32> = fresh.iter().flatten().copied().collect();
+        assert!(costs.iter().any(|c| c.is_finite() && *c > 0.0));
+        assert!(costs.iter().any(|c| c.is_infinite()));
+
+        let mut reused = RouteScratch::default();
+        for (k, want) in fresh.iter().enumerate() {
+            let k = k as u32;
+            assert_eq!(&walled_routes(&grid, k, &mut reused), want, "reused, {k}");
+            walled_routes(&other, k + 1, &mut reused);
+            assert_eq!(&walled_routes(&grid, k, &mut reused), want, "dirtied, {k}");
+        }
+
+        // Entries stamped 1 are left behind, and the epoch comes back to 1 after the wrap.
+        let mut wrapped = RouteScratch::default();
+        walled_routes(&other, 1, &mut wrapped);
+        wrapped.epoch = u32::MAX - 1;
+        for (k, want) in fresh.iter().enumerate() {
+            assert_eq!(
+                &walled_routes(&grid, k as u32, &mut wrapped),
+                want,
+                "epoch {}, search {k}",
+                wrapped.epoch
+            );
+        }
+        assert!(wrapped.epoch < 24, "the epoch wrapped: {}", wrapped.epoch);
     }
 }

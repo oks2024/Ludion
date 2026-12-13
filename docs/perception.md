@@ -195,7 +195,7 @@ Declare layers `wall`, `cover_low`, `cover_high`, `cover_overhead` under `physic
 | crouch | 0.7 | `wall`, `cover_low`, `cover_high` |
 | prone | 0.2 | `wall`, `cover_low`, `cover_high` |
 
-Low cover hides crouch and prone from a ray that passes through it; high cover hides all three. Add `cover_overhead` to a prone point's `blocked_by` and `see_through: [cover_overhead]` on the inner zone so a guard close enough sees under a table.
+Low cover hides crouch and prone from a ray that passes through it; high cover hides all three. Add `cover_overhead` to a prone point's `blocked_by` and `see_through: [cover_overhead]` on the inner zone so a guard close enough sees under a table. `cover_candidates` tests the same points from a threat's eye (`ludion docs cover-places`).
 
 ## Tracing
 

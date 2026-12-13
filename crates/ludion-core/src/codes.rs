@@ -3245,6 +3245,10 @@ pub mod code {
     /// `L4152` — a `CoverConfig.layers` layer is the source of no place, though the scene has static
     /// bodies. A **warning**, reported once per name by `cover_update`.
     pub const COVER_LAYER_WITHOUT_SIDE: DiagnosticCode = DiagnosticCode::new("L4152");
+    /// `L4153` — a cover query was given something it cannot use: a non-finite point, an empty or
+    /// oversized list, a bad limit, an undeclared layer or nav class, an unknown place, or no
+    /// `Cover` resource. An **error**, returned to the caller.
+    pub const COVER_REQUEST_INVALID: DiagnosticCode = DiagnosticCode::new("L4153");
 
     /// `L4033` — a `ProjectileLook::Mesh` asset or `ProjectileLook::Voxel` model cannot be drawn: at `build` the file does not
     /// exist (an **error**, refused with a nearest-name suggestion); at extract it failed to load
@@ -10763,6 +10767,19 @@ Fix: put a static body on the layer with a side at least `min_width` wide that r
 level, with floor beside it.",
     },
     CodeEntry {
+        code: code::COVER_REQUEST_INVALID,
+        severity: Severity::Error,
+        title: "a cover query is invalid",
+        explanation: "\
+`cover_candidates` or `cover_neighbours` was given something it cannot use, and the pointer names it:
+a non-finite number, a region whose `max` is below its `min`, `threats` or `postures` empty or over 8,
+a posture with no point or over 8, a `blocked_by` name that is not a physics layer, a `spacing`,
+`max_cost`, `max_results`, `max_distance` or `class` outside what it may be, an unknown
+`/spot/place`, or (empty pointer) a game that configured no cover.
+
+Fix: change the field the pointer names; a game opts in with `Engine::builder().cover(..)`.",
+    },
+    CodeEntry {
         code: code::INPUT_BINDING_SOURCES,
         severity: Severity::Error,
         title: "a binding has zero or several sources",
@@ -16707,6 +16724,7 @@ mod tests {
         code::COVER_CONFIG_INVALID,
         code::COVER_LAYER_UNKNOWN,
         code::COVER_LAYER_WITHOUT_SIDE,
+        code::COVER_REQUEST_INVALID,
         code::PERCEPTION_CONFIG_INVALID,
         code::PERCEPTION_DEFERRED,
         code::PROJECTILE_LOOK_ASSET,

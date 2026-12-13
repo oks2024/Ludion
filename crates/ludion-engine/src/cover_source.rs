@@ -88,6 +88,8 @@ pub struct CoverConfig {
     /// The farthest apart two probed stations are; features narrower than this may be missed.
     pub station_spacing: f32,
     /// How far to the side of where it stands a body can bring its eyes and arms. Zero: no lean.
+    /// [`cover_candidates`](crate::cover_candidates) tests a leaning body as its sight points moved
+    /// this far along the place, out past the end; a point offset sideways keeps its offset.
     pub lean_reach: f32,
     /// The highest protection a standing body sees over. Zero: nothing is seen over.
     pub over_height: f32,

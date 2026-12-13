@@ -5,7 +5,7 @@ description: Cover places — where a body stands protected beside static and re
 # Cover places: where a body can stand behind the geometry
 
 **Scope:** `CoverConfig`, `Engine::builder().cover`, `cover_update`, the `Cover` resource, `CoverSpot`,
-bodies that move (`CoverRest`), the scene's `cover:` block and `--debug-draw cover`. Colliders and layers are `ludion docs physics` and
+bodies that move (`CoverRest`), `cover_candidates` and `cover_neighbours`, the scene's `cover:` block and `--debug-draw cover`. Colliders and layers are `ludion docs physics` and
 `ludion docs collision-layers`. The engine reports facts about geometry; **choosing where to stand is the
 game's**: there is no score.
 
@@ -45,6 +45,113 @@ fn take_cover(world: &mut World, _ctx: &SystemCtx) {
 place within the distance, `position(spot)` where the body stands there (`None` once the place is gone).
 `Place` and `Moves` are in `ludion::cover`.
 
+## Choosing a spot: candidates and neighbours
+
+Two reads any system can make; they report facts and **never a score**.
+
+`cover_candidates(world, &CoverRequest)` gives the spots in a region, each tested against every threat and posture.
+`CoverRequest::new(from, min, max, threats, postures)` takes the required fields: distances are measured, and the
+route search starts, at `from`; a `CoverThreat` is an `eye` and the `entity` whose own collider never blocks it;
+a posture is 1 to 8 `SightPoint`s. Set `body` to the asker, so its own collider hides nothing, and `spacing`
+(1 m, at least 5 cm), `class`, `max_cost` (infinite) and `max_results` (16, at most 256) as wanted.
+
+- **Spot frame.** A posture's points are in the spot's frame: origin at the feet, `-z` toward the side, `+x`
+  from `a` to `b` (the convention of a `SightTarget` on a body facing the side). `Cover::sight_point(spot, offset)`
+  gives a point in the world.
+- **Spots and spacing.** A place is asked every `spacing` from `a`, and at `b`, so both ends, where leaning
+  happens, are always candidates. Only spots inside the region count.
+- `position`, `distance` (straight, from `from`), `over` (a standing body sees over the side here), `held_by`
+  (the holder of a conflicting spot on the place; always `None`).
+- **`exposure`** has one entry per threat and posture, `[threat * postures.len() + posture]`. Bit `i` of
+  `hidden` is set when point `i` is blocked: a ray from the eye to the point against the point's `blocked_by`,
+  the test perception makes. A point with an empty `blocked_by` is never hidden.
+- **Lean.** `lean[0]` (past `a`) and `lean[1]` (past `b`) are `Some` only for the spot at that end of a place
+  whose `moves.lean` allows it. The body stays at the end spot and its sight points move `lean_reach` out along
+  the line, past the end; a point offset sideways keeps its offset. "Hidden standing, seen leaning left" is
+  `hidden == all && lean[0] != Some(all)`.
+- **Over** adds no ray: read it with a standing posture's mask.
+- **Route cost.** With a `class` (`""` is the first nav class) and a nav grid, `cost` is the walking cost from
+  `from` and a spot with no route within `max_cost` is dropped. Without a grid `cost` is `None` and nothing is
+  dropped.
+- **Order.** By distance, then place id, then `along`; spots are cut to `max_results` **before** any ray.
+
+`cover_neighbours(world, spot, max_distance, class)` gives every other place within reach, one spot each: with a
+grid the spot cheapest to walk to (sampled every grid cell) and `max_distance` bounds the cost; else the nearest
+in a straight line. Ordered by cost (else distance), id, `along`.
+
+Both read the places of the last `cover_update` and the colliders of the last physics step. A request they cannot
+use is `L4153` at the pointer of the field.
+
+**Budget** (inferred, not measured on a pinned machine): at most `max_results * threats * points * 3` rays, where
+`points` is the sum over the postures; 16 results, 2 threats and 3 points with leans at the ends is about 150
+rays, 25 to 75 µs on one thread. The route search is the larger part. It stops once the first `max_results`
+reachable spots by distance are known, so it settles every node cheaper than the costliest of those: about 10k
+for 30 m at 0.5 m cells, a few hundred µs. A spot without a route that sorts before the cut (nearer than the
+last spot returned) still makes it walk all it can reach within `max_cost`. 40 agents a tick is a few ms with
+costs, under 1 ms without. Keep the region tight. Ask for costs only when choosing, stagger the agents, and
+bound `max_cost`.
+
+An agent that hides crouched from one threat, preferring a spot it can lean out of, then the cheapest:
+
+```rust
+use ludion::prelude::*;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+/// An agent that wants cover from the eye at `threat`; `place` stays 0 until it has chosen.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy)]
+struct Hider {
+    threat: [f32; 3],
+    place: u64,
+    along: f32,
+}
+
+fn choose_cover(world: &mut World, _ctx: &SystemCtx) {
+    let hiders: Vec<(EntityId, Hider, [f32; 3])> = world
+        .query_ids::<(&Hider, &Transform)>()
+        .map(|(id, (hider, transform))| (id, *hider, transform.translation))
+        .collect();
+    let posture = |height: f32| {
+        vec![SightPoint {
+            offset: [0.0, height, 0.0],
+            blocked_by: vec!["default".to_string()].into(),
+        }]
+    };
+    for (id, hider, from) in hiders {
+        let threat = CoverThreat {
+            eye: hider.threat,
+            entity: None,
+        };
+        let mut request = CoverRequest::new(
+            from,
+            [from[0] - 15.0, from[1] - 1.0, from[2] - 15.0],
+            [from[0] + 15.0, from[1] + 2.0, from[2] + 15.0],
+            vec![threat],
+            vec![posture(0.7), posture(1.6)], // crouched, standing
+        );
+        request.body = Some(id);
+        request.class = Some(String::new()); // route costs, when there is a nav grid
+        request.max_results = 64;
+        let found = cover_candidates(world, &request).expect("a valid request");
+        // One threat: exposure 0 is crouched, 1 standing; each posture has one point.
+        let rank = |c: &CoverCandidate| {
+            let leans = c.exposure[1].lean.iter().flatten().any(|&hidden| hidden == 0);
+            (!leans, c.cost.unwrap_or(c.distance))
+        };
+        let best = found
+            .iter()
+            .filter(|c| c.exposure[0].hidden == 1)
+            .min_by(|a, b| {
+                let (a, b) = (rank(a), rank(b));
+                a.0.cmp(&b.0).then(a.1.total_cmp(&b.1))
+            });
+        if let (Some(best), Some(hider)) = (best, world.component_mut::<Hider>(id)) {
+            (hider.place, hider.along) = (best.spot.place, best.spot.along);
+        }
+    }
+}
+```
+
 ## Format
 
 Metres and degrees. A value outside its range is `L4150`, at `/{field}` (`/cover/{field}` in a scene).
@@ -67,7 +174,7 @@ Metres and degrees. A value outside its range is `L4150`, at `/{field}` (`/cover
 | `join_angle_deg` | 10 | how far two such sides may differ in angle | 0 to 80 |
 | `depth` | 1.0 | how far behind a side a solid still protects | above 0 |
 | `station_spacing` | 0.25 | the farthest apart two probed points are: narrower features may be missed | above 0 |
-| `lean_reach` | 0.8 | how far to the side a body brings its eyes and arms; 0: no lean | 0 or above |
+| `lean_reach` | 0.8 | how far to the side a body brings its eyes and arms (`cover_candidates` moves the sight points this far out past the end; a sideways offset is kept); 0: no lean | 0 or above |
 | `over_height` | 1.3 | the highest protection a standing body sees over; 0: none | 0 or above |
 | `sight_height` | 1.6 | a standing body's sight point: it sees over only where the opening above the side holds this height | above 0, at most `height` |
 | `vault_height` | 1.2 | the highest obstacle a body vaults; 0: no vault | 0 or above |

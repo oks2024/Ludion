@@ -5,8 +5,9 @@ mod common;
 use common::*;
 use ludion_core::rng::DeterministicRng;
 use ludion_nav::{
-    ColumnSource, FlowField, NEIGHBORS, NavGrid, NodeId, PathOptions, PathStatus, find_path,
-    line_exit, nearest_node, reachable_within, string_pull, walkable_line,
+    ColumnSource, FlowField, NEIGHBORS, NavGrid, NavLinks, NavOverlay, NodeId, OffMeshLink,
+    PathOptions, PathStatus, RouteScratch, find_path, find_path_linked, line_exit, nearest_node,
+    reachable_within, route_costs, string_pull, walkable_line,
 };
 
 /// 32x32 ground with two walls, an unreachable ledge, and a deck at y=1.5 reached by a ramp.
@@ -465,4 +466,58 @@ fn the_corner_guard_changes_no_pull_and_no_line_off_cell_corners() {
         }
     }
     assert!(pulls > 300 && lines > 2000, "{pulls} pulls, {lines} lines");
+}
+
+#[test]
+fn route_costs_match_one_search_per_goal() {
+    let mut grid = NavGrid::build(params(32, 32), &world());
+    let mut overlay = NavOverlay::new(grid.node_count());
+    let node = |grid: &NavGrid, i, j, y| grid.node_at(at(i, j, y)).unwrap();
+    for j in 0..10 {
+        overlay.block(node(&grid, 6, j, 0.0).0);
+    }
+    for j in 12..18 {
+        overlay.cost(node(&grid, 16, j, 0.0).0, 2.5);
+    }
+    assert!(grid.set_overlay(Some(overlay)));
+    // The ledge at y=3 is reached by its link only.
+    let (foot, top) = (node(&grid, 2, 24, 0.0), node(&grid, 2, 26, 3.0));
+    let links = NavLinks::new(vec![OffMeshLink {
+        from: foot,
+        to: top,
+        cost: 4.0,
+        bidirectional: true,
+        tag: 3,
+    }]);
+    let n = grid.node_count() as u32;
+    let mut state = 11u64;
+    let opts = PathOptions {
+        partial: false,
+        max_expanded: u32::MAX,
+        ..PathOptions::default()
+    };
+    let mut reached = 0;
+    let mut scratch = RouteScratch::default();
+    for round in 0..60 {
+        let from = NodeId(lcg(&mut state) % n);
+        let mut to: Vec<NodeId> = (0..8).map(|_| NodeId(lcg(&mut state) % n)).collect();
+        to.extend([top, from, NodeId(n + 5)]);
+        let max_cost = if round % 2 == 0 { f32::INFINITY } else { 14.0 };
+        let got = route_costs(&grid, &links, from, &to, to.len(), max_cost, &mut scratch);
+        assert_eq!(got.len(), to.len());
+        for (&goal, &cost) in to.iter().zip(&got) {
+            let path = find_path_linked(&grid, &links, from, goal, &opts);
+            let want = if path.status == PathStatus::Complete && path.cost <= max_cost {
+                path.cost
+            } else {
+                f32::INFINITY
+            };
+            assert!(
+                cost == want || (cost - want).abs() <= 1e-4 * want,
+                "{from:?} -> {goal:?} under {max_cost}: {cost} vs {want}"
+            );
+            reached += u32::from(cost.is_finite() && goal == top && from != top);
+        }
+    }
+    assert!(reached > 10, "the link's ledge is routed to: {reached}");
 }

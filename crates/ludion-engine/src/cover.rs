@@ -276,14 +276,7 @@ impl Cover {
             [point[0] + reach, point[2] + reach],
         ) {
             let place = &self.places()[i as usize];
-            let [dx, dz] = [place.b[0] - place.a[0], place.b[2] - place.a[2]];
-            let long = sqrt(dx * dx + dz * dz);
-            let along = if long > 0.0 {
-                (((point[0] - place.a[0]) * dx + (point[2] - place.a[2]) * dz) / long)
-                    .clamp(0.0, long)
-            } else {
-                0.0
-            };
+            let along = nearest_along(place, point);
             let at = place.at(along);
             let d: [f32; 3] = std::array::from_fn(|k| point[k] - at[k]);
             let distance = sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
@@ -568,6 +561,23 @@ fn changed(before: (&[Solid], &[bool]), after: (&[Solid], &[bool])) -> Vec<Entit
         }
     }
     changed
+}
+
+/// The length of the place's standing line seen from above, as [`Place::at`] measures it.
+pub(crate) fn length(place: &Place) -> f32 {
+    let [dx, dz] = [place.b[0] - place.a[0], place.b[2] - place.a[2]];
+    sqrt(dx * dx + dz * dz)
+}
+
+/// `point` projected onto the place's line, seen from above, in metres from `a`.
+pub(crate) fn nearest_along(place: &Place, point: [f32; 3]) -> f32 {
+    let [dx, dz] = [place.b[0] - place.a[0], place.b[2] - place.a[2]];
+    let long = length(place);
+    if long > 0.0 {
+        (((point[0] - place.a[0]) * dx + (point[2] - place.a[2]) * dz) / long).clamp(0.0, long)
+    } else {
+        0.0
+    }
 }
 
 fn cell(v: f32) -> i32 {

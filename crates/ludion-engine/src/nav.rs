@@ -26,6 +26,8 @@
 //! the derived link table every call; routes plan across it, and a walker that reaches a link start stops
 //! with `NavRoute.status = at_link` until the game calls [`nav_link_done`]. The engine never moves the body.
 
+use std::cell::RefCell;
+
 use ludion_ai::{AiLevel, AiRate, GroupMember, rate_due};
 use ludion_components::nav_route::{NavGoal, NavReplan, NavRoute, NavRouteStatus};
 use ludion_components::{
@@ -43,9 +45,9 @@ use ludion_ecs::{SystemCtx, World};
 use ludion_nav::{
     AvoidAgent, AvoidNeighbor, CellRect, Chokepoints, Clearance, CoarseScratch, ColumnSource,
     FloorSample, FlowCache, GridParams, NavGrid, NavLinks, NodeId, NodeMark, OffMeshLink, OrcaLine,
-    PathOptions, PathScratch, PathStatus, SectorGraph, WindowQuery, WindowScratch, avoid_velocity,
-    find_path_linked_with, find_path_window, line_exit, nearest_node, reachable_within,
-    string_pull_marked, string_pull_window, walkable_line,
+    PathOptions, PathScratch, PathStatus, RouteScratch, SectorGraph, WindowQuery, WindowScratch,
+    avoid_velocity, find_path_linked_with, find_path_window, line_exit, nearest_node,
+    reachable_within, string_pull_marked, string_pull_window, walkable_line,
 };
 use ludion_physics::{LayerSet, PhysicsError, PhysicsWorld, QueryFilter, StaticBody};
 use ludion_renderer::DebugSegment;
@@ -1518,6 +1520,76 @@ fn nav_class<'a>(
             ))
         })?;
     Ok((&nav.grids[index], &nav.tables[index]))
+}
+
+/// The grid and links route queries search: `None` before the grids exist, the list of class names
+/// for an unknown `class`.
+fn route_grid<'a>(
+    world: &'a World,
+    class: &str,
+) -> Result<Option<(&'a NavGrid, &'a LinkTable)>, String> {
+    match nav_class(world, class) {
+        Ok(found) => Ok(Some(found)),
+        Err(error) if error.code == code::NAV_NOT_READY => Ok(None),
+        Err(_) => Err(world
+            .resource::<Nav>()
+            .map_or_else(String::new, |nav| nav.config.class_names())),
+    }
+}
+
+/// The cell size of the `class` grid, with [`route_costs`]' `None` and error.
+pub(crate) fn route_cell_size(world: &World, class: &str) -> Result<Option<f32>, String> {
+    Ok(route_grid(world, class)?.map(|(grid, _)| grid.params().cell_size))
+}
+
+thread_local! {
+    // Safe on a deterministic path: a search reads only what it stamped itself, so its answer depends on
+    // neither the thread nor what the scratch held. Per thread, because queries only take `&World`.
+    static ROUTE_SCRATCH: RefCell<RouteScratch> = RefCell::new(RouteScratch::default());
+}
+
+/// How many nodes the last route search of the cover queries settled on this thread.
+#[doc(hidden)]
+pub fn route_search_settled() -> u32 {
+    ROUTE_SCRATCH.with(|scratch| scratch.borrow().settled())
+}
+
+/// The route costs from `from` to each point of `to` along the `class` grid ([`ludion_nav::route_costs`],
+/// with its `need`), ends snapping within one metre as [`nav_path`]'s do; a point with no node, or not
+/// reached when the search stops, is `INFINITY`. `None` before the grids exist, the list of class names
+/// for an unknown `class`.
+pub(crate) fn route_costs(
+    world: &World,
+    class: &str,
+    from: [f32; 3],
+    to: &[[f32; 3]],
+    need: usize,
+    max_cost: f32,
+) -> Result<Option<Vec<f32>>, String> {
+    let Some((grid, table)) = route_grid(world, class)? else {
+        return Ok(None);
+    };
+    let snap = |p: [f32; 3]| nearest_node(grid, p, 1.0);
+    let Some(start) = snap(from) else {
+        return Ok(Some(vec![f32::INFINITY; to.len()]));
+    };
+    let ends: Vec<Option<NodeId>> = to.iter().map(|&p| snap(p)).collect();
+    // A point with no node has no route: left out, it never holds the search open.
+    let goals: Vec<NodeId> = ends.iter().flatten().copied().collect();
+    let search = |scratch: &mut RouteScratch| {
+        ludion_nav::route_costs(grid, &table.links, start, &goals, need, max_cost, scratch)
+    };
+    let mut costs = ROUTE_SCRATCH
+        .with(|scratch| match scratch.try_borrow_mut() {
+            Ok(mut scratch) => search(&mut scratch),
+            Err(_) => search(&mut RouteScratch::default()),
+        })
+        .into_iter();
+    Ok(Some(
+        ends.iter()
+            .map(|end| end.and_then(|_| costs.next()).unwrap_or(f32::INFINITY))
+            .collect(),
+    ))
 }
 
 fn bad_request(path: &str, what: String, help: &str) -> Diagnostic {
