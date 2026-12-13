@@ -4679,15 +4679,15 @@ impl Engine {
         self.emit_audio(frame, AudioMessage::StopAllLoops);
     }
 
-    /// Declares what a presentation system may touch on the new world: the diagnostics and audio
-    /// outboxes and the prefab library (the only resources it may write, the library only through
-    /// `spawn_prefab`), and `Name` as the label its refusals quote.
+    /// Declares which resources a presentation system may write on the new world, and `Name` as the
+    /// label its refusals quote.
     /// Called after every world (re)build — the [`install_audio_queue`](Engine::install_audio_queue)
     /// mold.
     fn install_presentation_rules(&mut self) {
         let world = self.driver.world_mut();
         world.allow_presentation_writes::<crate::Diagnostics>();
         world.allow_presentation_writes::<AudioQueue>();
+        // Only through `spawn_prefab`.
         world.allow_presentation_writes::<crate::prefab::PrefabLibrary>();
         world.allow_presentation_writes::<crate::patterns::PatternSystemsRan>();
         world.allow_presentation_writes::<crate::ui::tooltip::TooltipSteps>();

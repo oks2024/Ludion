@@ -55,6 +55,7 @@ fn fixtures(name: &str) -> Vec<Value> {
         "UiTooltip" => vec![
             json!({}),
             json!({ "text": "a", "key": "k", "args": { "n": "1" } }),
+            json!({ "panel": entity_ref() }),
         ],
         "UiTooltipView" => vec![
             json!({}),

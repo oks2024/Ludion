@@ -1,9 +1,11 @@
 //! Drawing the tooltip [`ui_tooltip_drawn`] names, for each cursor: the visible box of its element,
 //! taken from the rows extract emitted for it, the placement of the tooltip beside that box, and the
-//! rows that draw it.
+//! rows that draw it. A panel's rows are the ones extract set aside for it, moved there as one.
+
+use std::collections::BTreeMap;
 
 use ludion_components::ui::{UiGroup, UiTween, UiTweenField};
-use ludion_components::{UiShape, UiTooltip, UiTooltipSide, UiTooltipState, UiTooltipView};
+use ludion_components::{UiShape, UiTooltipSide, UiTooltipState, UiTooltipView};
 use ludion_core::diagnostics::Diagnostic;
 use ludion_core::ids::EntityId;
 use ludion_ecs::World;
@@ -15,7 +17,7 @@ use super::hud::{HudFrame, UiEntry, apply_group, bounds};
 use super::layout::clean;
 use super::pointer::element_group;
 use super::scroll_bar::rounded_box;
-use super::tooltip::{TooltipPointers, ui_tooltip_drawn};
+use super::tooltip::{Content, TooltipPointers, content, ui_tooltip_drawn};
 use super::{FontFace, pixel_scale, ui_tween_sample};
 use crate::components::{UiList, UiRect, UiText};
 use crate::entity_list::EntityList;
@@ -154,36 +156,60 @@ fn area(polygon: &[[f32; 2]]) -> f32 {
     twice.abs() * 0.5
 }
 
+/// The corners of `row`'s box, turned by its rotation; none for a row with no finite box.
+fn corners(row: &UiEntry) -> Option<Vec<[f32; 2]>> {
+    let [l, t, r, b] = bounds(std::slice::from_ref(row))?;
+    let rotation = rotation_and_clip(&row.2).0;
+    let mut polygon = vec![[l, t], [r, t], [r, b], [l, b]];
+    if rotation.radians != 0.0 {
+        let (c, s) = cos_sin(rotation.radians);
+        let pivot = rotation.pivot_px;
+        for p in &mut polygon {
+            let [dx, dy] = [p[0] - pivot[0], p[1] - pivot[1]];
+            *p = [pivot[0] + c * dx - s * dy, pivot[1] + s * dx + c * dy];
+        }
+    }
+    polygon
+        .iter()
+        .flatten()
+        .all(|v| v.is_finite())
+        .then_some(polygon)
+}
+
+fn rotation_and_clip(row: &UiInstance) -> (&UiRotation, &UiClip) {
+    match row {
+        UiInstance::Rect { rotation, clip, .. }
+        | UiInstance::Text { rotation, clip, .. }
+        | UiInstance::Shape { rotation, clip, .. }
+        | UiInstance::Polygon { rotation, clip, .. } => (rotation, clip),
+    }
+}
+
+/// `[x, y, w, h]` around `points`; none when empty.
+fn around(points: impl IntoIterator<Item = [f32; 2]>) -> Option<[f32; 4]> {
+    points
+        .into_iter()
+        .fold(None, |out: Option<[f32; 4]>, [x, y]| {
+            Some(match out {
+                None => [x, y, x, y],
+                Some(o) => [o[0].min(x), o[1].min(y), o[2].max(x), o[3].max(y)],
+            })
+        })
+        .map(|[l, t, r, b]| [l, t, r - l, b - t])
+}
+
 /// The box `[x, y, w, h]` around what shows of `rows` on a `screen` of that size, each turned by its
 /// rotation and cut by its clips and the screen, and whether the screen cut any of them. `None` when
 /// nothing shows. A row with no area that nothing cuts counts as a point.
 pub(crate) fn visible_box(rows: &[UiEntry], screen: [f32; 2]) -> Option<([f32; 4], bool)> {
-    let mut out: Option<[f32; 4]> = None;
+    let mut shown = Vec::new();
     let mut off_screen = false;
     for row in rows {
-        let Some([l, t, r, b]) = bounds(std::slice::from_ref(row)) else {
+        let Some(mut polygon) = corners(row) else {
             continue;
         };
-        let (rotation, clip) = match &row.2 {
-            UiInstance::Rect { rotation, clip, .. }
-            | UiInstance::Text { rotation, clip, .. }
-            | UiInstance::Shape { rotation, clip, .. }
-            | UiInstance::Polygon { rotation, clip, .. } => (rotation, clip),
-        };
-        let mut polygon = vec![[l, t], [r, t], [r, b], [l, b]];
-        if rotation.radians != 0.0 {
-            let (c, s) = cos_sin(rotation.radians);
-            let pivot = rotation.pivot_px;
-            for p in &mut polygon {
-                let [dx, dy] = [p[0] - pivot[0], p[1] - pivot[1]];
-                *p = [pivot[0] + c * dx - s * dy, pivot[1] + s * dx + c * dy];
-            }
-        }
-        if polygon.iter().flatten().any(|v| !v.is_finite()) {
-            continue;
-        }
         let mut cut = false;
-        for clip in clip.boxes.iter().flatten() {
+        for clip in rotation_and_clip(&row.2).1.boxes.iter().flatten() {
             let (next, clipped) = clip_planes(polygon, box_planes(clip));
             polygon = next;
             cut |= clipped;
@@ -201,23 +227,18 @@ pub(crate) fn visible_box(rows: &[UiEntry], screen: [f32; 2]) -> Option<([f32; 4
         if polygon.is_empty() || ((cut || by_screen) && area(&polygon) <= 0.0) {
             continue;
         }
-        for [x, y] in polygon {
-            out = Some(match out {
-                None => [x, y, x, y],
-                Some(o) => [o[0].min(x), o[1].min(y), o[2].max(x), o[3].max(y)],
-            });
-        }
+        shown.extend(polygon);
     }
-    out.map(|[l, t, r, b]| ([l, t, r - l, b - t], off_screen))
+    around(shown).map(|box_px| (box_px, off_screen))
 }
 
-/// A tooltip to draw: its cursor, its style and text, and the box of its element.
+/// A tooltip to draw: its cursor, its style and content, and the box of its element.
 pub(crate) struct Source<'w> {
     pub cursor: EntityId,
     /// The cursor's place in the scene, for a diagnostic.
     pub index: usize,
     pub view: &'w UiTooltipView,
-    pub text: &'w str,
+    pub content: Content<'w>,
     /// The visible box of the element, pixels.
     pub box_px: [f32; 4],
     /// The anchor that moves the element, if any.
@@ -226,6 +247,45 @@ pub(crate) struct Source<'w> {
     rigid: bool,
     /// The pointer that raised the tooltip, pixels.
     avoid: Option<[f32; 2]>,
+}
+
+/// The panels some cursor's tooltip shows: what [`UiGroups::reveal`] takes, before any group
+/// resolves.
+pub(crate) fn panels(world: &World, ids: &EntityList) -> Vec<EntityId> {
+    ids.with::<UiTooltipView>(world)
+        .filter_map(|(_, cursor)| {
+            let source = ui_tooltip_drawn(world, cursor).filter(|&id| world.is_alive(id))?;
+            match content(world, source)? {
+                Content::Panel(panel) => Some(panel),
+                Content::Text(_) => None,
+            }
+        })
+        .collect()
+}
+
+/// The cursor each panel is drawn for: of all whose tooltip is up, drawn or not, the one that came
+/// up last. So the panel never moves to a cursor whose content it no longer holds.
+pub(crate) fn winners(world: &World, ids: &EntityList) -> BTreeMap<EntityId, EntityId> {
+    let mut best: BTreeMap<EntityId, (Option<u64>, EntityId)> = BTreeMap::new();
+    for (_, cursor) in ids.with::<UiTooltipView>(world) {
+        let Some(source) = ui_tooltip_drawn(world, cursor).filter(|&id| world.is_alive(id)) else {
+            continue;
+        };
+        let Some(Content::Panel(panel)) = content(world, source) else {
+            continue;
+        };
+        let state = get::<UiTooltipState>(world, cursor);
+        let due = state.and_then(|state| state.due);
+        // Taken from it on this tick, and it has not been stepped since.
+        if due.is_none() && state.is_some_and(|state| state.panel.is_some()) {
+            continue;
+        }
+        let held = best.entry(panel).or_insert((due, cursor));
+        *held = (*held).max((due, cursor));
+    }
+    best.into_iter()
+        .map(|(panel, (_, cursor))| (panel, cursor))
+        .collect()
 }
 
 /// The tooltips to draw, ascending by cursor. `entries` holds the elements' rows, before the scroll
@@ -248,12 +308,21 @@ pub(crate) fn sources<'w>(
         let Some(source) = ui_tooltip_drawn(world, cursor).filter(|&id| world.is_alive(id)) else {
             continue;
         };
-        let Some(text) = get::<UiTooltip>(world, source)
-            .map(UiTooltip::shown)
-            .filter(|text| !text.is_empty())
-        else {
+        let Some(content) = content(world, source) else {
             continue;
         };
+        // A panel is drawn whole and elsewhere, so an element of one has no box to be beside.
+        let chain = if world.has::<UiGroup>(source) {
+            Some(source)
+        } else {
+            element_group(world, source)
+        };
+        if chain.is_some_and(|group| {
+            groups.resolve(frame, poses, group, degraded);
+            groups.panel_of(group).is_some()
+        }) {
+            continue;
+        }
         if faded(frame, poses, groups, source, degraded) {
             continue;
         }
@@ -279,7 +348,8 @@ pub(crate) fn sources<'w>(
             .as_ref()
             .and_then(|record| record.borrow().by_element.get(&source).copied())
             .or_else(|| xf.and_then(|xf| xf.anchor));
-        let by_focus = get::<UiTooltipState>(world, cursor).is_some_and(|state| state.by_focus);
+        let state = get::<UiTooltipState>(world, cursor);
+        let by_focus = state.is_some_and(|state| state.by_focus);
         let avoid = world
             .resource::<TooltipPointers>()
             .filter(|_| !by_focus)
@@ -289,7 +359,7 @@ pub(crate) fn sources<'w>(
             cursor,
             index,
             view,
-            text,
+            content,
             box_px,
             anchor,
             rigid: !off_screen,
@@ -364,8 +434,45 @@ pub(crate) struct Laid {
     pub key: Option<EntityId>,
 }
 
-/// Lays the tooltip of `source` out beside its element. `None` when there is nothing to draw.
-pub(crate) fn lay_out(face: &FontFace, source: &Source<'_>, viewport: (u32, u32)) -> Option<Laid> {
+/// Moves the rows of a panel, resolved as `xf`, beside the element of `source`: in `(order, id)`
+/// order, each with the anchor whose motion it takes under presentation blending.
+pub(crate) fn lay_out_panel(
+    source: &Source<'_>,
+    xf: &GroupXf,
+    mut rows: Vec<UiEntry>,
+    viewport: (u32, u32),
+) -> Vec<(Option<EntityId>, UiInstance)> {
+    let mut whole = [(0, source.cursor, group_box(xf.box_px))];
+    apply_group(&mut whole, 0, Some(*xf));
+    let Some([x, y, w, h]) = corners(&whole[0]).and_then(around) else {
+        return Vec::new();
+    };
+    let placed = place_beside(
+        source.box_px,
+        [w, h],
+        source.view.side,
+        clean(source.view.gap) * pixel_scale(viewport),
+        [viewport.0 as f32, viewport.1 as f32],
+        source.avoid,
+    );
+    let delta = [placed.at[0] - x, placed.at[1] - y];
+    let key = source.anchor.filter(|_| source.rigid && !placed.clamped);
+    rows.sort_by_key(|&(order, id, _)| (order, id));
+    rows.into_iter()
+        .map(|(_, _, mut row)| {
+            row.translate(delta);
+            (key, row)
+        })
+        .collect()
+}
+
+/// Lays the text tooltip of `source` out beside its element. `None` when there is nothing to draw.
+pub(crate) fn lay_out(
+    face: &FontFace,
+    source: &Source<'_>,
+    text: &str,
+    viewport: (u32, u32),
+) -> Option<Laid> {
     let view = source.view;
     let size = clean(view.size);
     if size == 0.0 {
@@ -376,10 +483,10 @@ pub(crate) fn lay_out(face: &FontFace, source: &Source<'_>, viewport: (u32, u32)
     let padding = clean(view.padding);
     let stroke = view.stroke.as_ref().filter(|s| clean(s.width) > 0.0);
     let outline = stroke.map_or(0.0, |s| s.width);
-    let mut laid = layout(face, source.text, size, clean(view.wrap_width));
+    let mut laid = layout(face, text, size, clean(view.wrap_width));
     let widest = screen[0] / ps - 2.0 * padding - outline;
     if laid.extent()[0] > widest {
-        laid = layout(face, source.text, size, widest.max(1.0));
+        laid = layout(face, text, size, widest.max(1.0));
     }
     if laid.line_count() == 0 {
         return None;

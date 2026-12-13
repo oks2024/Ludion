@@ -16,7 +16,7 @@ use ludion_ecs::World;
 use ludion_renderer::{UiClip, UiClipBox};
 use ludion_scene::Scene;
 
-use super::hud::{HudFrame, pre_group, world_anchor_delta};
+use super::hud::{HudFrame, UiEntry, pre_group, world_anchor_delta};
 use super::layout::{ScrollRange, UiLayoutResult};
 use super::layout_draw::{LayoutMemo, lay_out_group};
 use super::scroll_bar::{BarBoxes, bar_boxes};
@@ -62,6 +62,8 @@ pub(crate) struct GroupXf {
     pub clip: UiClip,
     /// The outermost group's entity when its world anchor placed this chain.
     pub anchor: Option<EntityId>,
+    /// The revealed tooltip panel this chain hangs from, whose rows are set aside.
+    pub panel: Option<EntityId>,
 }
 
 /// One extract's memo of resolved groups (`None`: not a live, acyclic `UiGroup` chain within the
@@ -77,6 +79,8 @@ pub(crate) struct UiGroups {
     ranges: BTreeMap<EntityId, ScrollRange>,
     /// The track and thumb of every scroller with a bar to draw, beside its range.
     bars: BTreeMap<EntityId, BarBoxes>,
+    /// The tooltip panels resolved as visible, each with the rows set aside for it.
+    panels: BTreeMap<EntityId, Vec<UiEntry>>,
 }
 
 impl UiGroups {
@@ -153,7 +157,10 @@ impl UiGroups {
             let laid = children
                 .as_ref()
                 .map(|(layout, _)| (*layout, sizes.as_slice()));
-            let (xf, result) = compose(frame, poses, at, group, parent, place, laid, degraded);
+            let revealed = self.panels.contains_key(&at);
+            let (xf, result) = compose(
+                frame, poses, at, group, parent, place, laid, revealed, degraded,
+            );
             if let (Some(result), Some((layout, _))) = (&result, &children) {
                 self.ranges.insert(at, ScrollRange::of(layout, result));
                 let bar = frame.world.get::<UiScrollBar>(at).ok().flatten();
@@ -186,6 +193,46 @@ impl UiGroups {
             parent = Some(xf);
         }
         parent
+    }
+
+    /// Makes each of `panels`, top-level groups authored hidden, resolve as visible: a tooltip
+    /// panel, drawn without the world changing. Call it before the first [`resolve`](Self::resolve).
+    pub(crate) fn reveal(&mut self, panels: impl IntoIterator<Item = EntityId>) {
+        debug_assert!(self.memo.is_empty());
+        self.panels
+            .extend(panels.into_iter().map(|panel| (panel, Vec::new())));
+    }
+
+    /// The revealed panel `group` is or hangs from; valid after `resolve(group)`.
+    pub(crate) fn panel_of(&self, group: EntityId) -> Option<EntityId> {
+        self.memo.get(&group).copied().flatten()?.panel
+    }
+
+    /// Moves `entries[start..]`, the rows of an element in `group`, aside when a revealed panel holds
+    /// them. `group` is resolved already.
+    pub(crate) fn stow(&mut self, group: EntityId, entries: &mut Vec<UiEntry>, start: usize) {
+        if self.panels.is_empty() {
+            return;
+        }
+        if let Some(panel) = self.panel_of(group)
+            && let Some(rows) = self.panels.get_mut(&panel)
+        {
+            rows.extend(entries.drain(start..));
+        }
+    }
+
+    /// The rows set aside for each revealed panel.
+    pub(crate) fn take_panels(&mut self) -> BTreeMap<EntityId, Vec<UiEntry>> {
+        std::mem::take(&mut self.panels)
+    }
+
+    /// The greatest `(order, id)` of the rows set aside for `panel`.
+    pub(crate) fn panel_top(&self, panel: EntityId) -> Option<(i32, EntityId)> {
+        self.panels
+            .get(&panel)?
+            .iter()
+            .map(|&(order, id, _)| (order, id))
+            .max()
     }
 
     /// The scroll range of laid-out group `id`; valid after `resolve(id)`.
@@ -243,6 +290,7 @@ fn compose(
     parent: Option<GroupXf>,
     place: Place,
     laid: Option<(&UiLayout, &[[f32; 2]])>,
+    revealed: bool,
     degraded: &mut Vec<(String, Diagnostic)>,
 ) -> (GroupXf, Option<UiLayoutResult>) {
     let motion = pre_group(frame, id, group, degraded);
@@ -268,7 +316,7 @@ fn compose(
         box_px[1] += delta[1];
     }
     let mut opacity = motion.opacity;
-    let mut visible = group.visible && !place.culled;
+    let mut visible = (group.visible || revealed) && !place.culled;
     let mut anchor_scale = 1.0;
     let mut anchor_turn_deg = 0.0;
     let mut anchored = None;
@@ -319,6 +367,7 @@ fn compose(
         depth: 0,
         clip: UiClip::NONE,
         anchor: None,
+        panel: None,
     });
     let scale = if anchor_scale != 1.0 {
         motion.scale * anchor_scale
@@ -377,6 +426,7 @@ fn compose(
         depth: outer.depth + 1,
         clip,
         anchor: anchored.or(outer.anchor),
+        panel: if revealed { Some(id) } else { outer.panel },
     };
     (xf, result)
 }

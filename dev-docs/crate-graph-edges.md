@@ -30,6 +30,7 @@ ludion                 → ai, assets{watch}(wire), audio, core, cover, ecs, eng
       projectiles, protocol, render-graph, scene, server(wire), sim, spatial,
       window(apple-rumble|window)  [clap(wire), crossbeam-channel, ctrlc, schemars, serde,
       serde_json, wgpu, winit(window)]
+    dev: renderer
 ludion-ai              → core, ecs  [schemars, serde, serde_json]
 ludion-assets          → core  [crossbeam-channel(watch), ktx2, notify(watch), png, serde,
       xxhash-rust]

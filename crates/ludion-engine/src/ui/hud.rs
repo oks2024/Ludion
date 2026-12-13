@@ -656,6 +656,8 @@ fn multiply_alpha(instances: &mut [UiEntry], opacity: f32) {
 /// An element inside a [`UiGroup`] first moves by [`group_delta`] into the group's box, takes the
 /// same tween scale, then the group's affine and opacity; its own world anchor is skipped (`L2300`)
 /// and an invisible group removes it. An element with no `group` takes exactly the path above.
+///
+/// The rows of an element of a revealed tooltip panel are then set aside in `grouping.groups`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn post(
     frame: &HudFrame<'_>,
@@ -667,12 +669,41 @@ pub(crate) fn post(
     start: usize,
     mut grouping: Grouping<'_>,
 ) {
+    place(
+        frame,
+        poses,
+        id,
+        element,
+        anchor,
+        entries,
+        start,
+        &mut grouping,
+    );
+    // A `fill: true` rect ignores its `group`, so no panel holds it.
+    if let Some(group) = grouping.group
+        && !matches!(element, HudElement::Rect { fill: true })
+    {
+        grouping.groups.stow(group, entries, start);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn place(
+    frame: &HudFrame<'_>,
+    poses: &mut WorldAffines,
+    id: EntityId,
+    element: HudElement,
+    anchor: Anchor,
+    entries: &mut Vec<UiEntry>,
+    start: usize,
+    grouping: &mut Grouping<'_>,
+) {
     if start >= entries.len() {
         return;
     }
     let world = frame.world;
     let authored_rotation = grouping.rotation_deg;
-    let group_xf = resolve_grouping(frame, poses, id, element, &mut grouping);
+    let group_xf = resolve_grouping(frame, poses, id, element, grouping);
     if let Some((xf, in_box)) = &group_xf {
         let group = grouping.group.expect("a resolved grouping names its group");
         if !xf.visible || grouping.groups.culled(group, id) {
@@ -1267,6 +1298,7 @@ mod tests {
             depth: 1,
             clip: UiClip::NONE,
             anchor: None,
+            panel: None,
         }
     }
 

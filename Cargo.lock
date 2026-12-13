@@ -1653,6 +1653,7 @@ dependencies = [
  "ludion-projectiles",
  "ludion-protocol",
  "ludion-render-graph",
+ "ludion-renderer",
  "ludion-scene",
  "ludion-server",
  "ludion-sim",

@@ -1,6 +1,8 @@
 //! `ui_tooltip_step`: which element's tooltip is up, tick by tick, under the mouse and the keys,
 //! its hashed state, and when a host draws it. Waits are exact ticks at 60 Hz.
 
+use std::collections::BTreeMap;
+
 use ludion_core::codes::code;
 use ludion_core::ids::EntityId;
 use ludion_core::par;
@@ -10,7 +12,7 @@ use ludion_ecs::{SystemCtx, World};
 use ludion_engine::components::{
     Anchor, UiClipShape, UiDraggable, UiFocus, UiFocusGroup, UiFocusState, UiFocusable, UiGroup,
     UiLayout, UiLayoutDirection, UiList, UiListItem, UiPointerState, UiRadial, UiRect, UiScrollBar,
-    UiTooltip, UiTooltipState, UiTooltipView,
+    UiTooltip, UiTooltipState, UiTooltipView, UiWorldAnchor,
 };
 use ludion_engine::ui::{
     UiFocusNav, UiPointer, UiTooltipResult, ui_focus_step, ui_pointer_step, ui_scroll_by,
@@ -77,6 +79,13 @@ fn tip(text: &str) -> UiTooltip {
     }
 }
 
+fn paneled(panel: EntityId) -> UiTooltip {
+    UiTooltip {
+        panel: Some(panel),
+        ..UiTooltip::default()
+    }
+}
+
 fn group(offset: [f32; 2], size: [f32; 2], parent: Option<EntityId>) -> UiGroup {
     UiGroup {
         anchor: Anchor::TopLeft,
@@ -104,6 +113,13 @@ fn spawn<T: ludion_ecs::Component>(world: &mut World, component: T) -> EntityId 
     let id = world.spawn();
     add(world, id, component);
     id
+}
+
+/// A tooltip panel: a top-level group authored hidden.
+fn hidden_panel(world: &mut World) -> EntityId {
+    let mut shape = group([1600.0, 900.0], [200.0, 100.0], None);
+    shape.visible = false;
+    spawn(world, shape)
 }
 
 /// A focus panel laid out in `direction`.
@@ -1767,7 +1783,7 @@ impl Model {
         &mut self,
         tick: u64,
         found: Option<EntityId>,
-        has_text: bool,
+        has_content: bool,
         delays: [u64; 3],
     ) -> Option<EntityId> {
         let [delay, focus, next] = delays;
@@ -1793,7 +1809,7 @@ impl Model {
         }
         let up = self
             .source
-            .filter(|_| !self.pressed && tick >= self.from + self.wait && has_text);
+            .filter(|_| !self.pressed && tick >= self.from + self.wait && has_content);
         if up.is_some() {
             self.last_up = Some(tick);
         }
@@ -1804,12 +1820,29 @@ impl Model {
 /// The nested layout the random play runs over.
 struct Arena {
     world: World,
-    cursor: EntityId,
+    cursors: [EntityId; 2],
     /// Every element, with the groups above it, nearest first.
     elements: Vec<(EntityId, Vec<EntityId>)>,
     with_tooltip: Vec<EntityId>,
     items: Vec<EntityId>,
     spots: Vec<[f32; 2]>,
+    /// The test's own record of what each tooltip holds, and of the panels.
+    content: BTreeMap<EntityId, Held>,
+    panels: [Panel; 3],
+}
+
+#[derive(Clone, Copy)]
+enum Held {
+    Text(bool),
+    Panel(usize),
+}
+
+/// One of the panels the arena's tooltips name: `id` is refused while dead or visible.
+#[derive(Clone, Copy)]
+struct Panel {
+    id: EntityId,
+    alive: bool,
+    visible: bool,
 }
 
 fn arena(view: UiTooltipView) -> Arena {
@@ -1849,11 +1882,33 @@ fn arena(view: UiTooltipView) -> Arena {
         .filter(|(_, (rect,))| rect.group == Some(list))
         .map(|(id, _)| id)
         .collect();
-    let cursor = spawn(w, UiFocus::default());
-    add(w, cursor, view);
+    let cursors = [(); 2].map(|()| {
+        let cursor = spawn(w, UiFocus::default());
+        add(w, cursor, view.clone());
+        cursor
+    });
+    let panels = [(); 3].map(|()| Panel {
+        id: hidden_panel(w),
+        alive: true,
+        visible: false,
+    });
+    // `a` and `d` share a panel; `e` and the list have their own.
+    let content = BTreeMap::from([
+        (row, Held::Text(true)),
+        (a, Held::Panel(0)),
+        (b, Held::Text(false)),
+        (d, Held::Panel(0)),
+        (e, Held::Panel(1)),
+        (list, Held::Panel(2)),
+    ]);
+    for (&id, &held) in &content {
+        if let Held::Panel(i) = held {
+            add(w, id, paneled(panels[i].id));
+        }
+    }
     let mut arena = Arena {
         world,
-        cursor,
+        cursors,
         elements: vec![
             (row, vec![]),
             (a, vec![row]),
@@ -1878,6 +1933,8 @@ fn arena(view: UiTooltipView) -> Arena {
             [650.0, 120.0],
             EMPTY,
         ],
+        content,
+        panels,
     };
     let rows = rows.into_iter().map(|row| (row, vec![list]));
     arena.elements.extend(rows);
@@ -1889,6 +1946,52 @@ impl Arena {
         match self.world.get::<UiRect>(id).unwrap() {
             Some(rect) => rect.visible,
             None => self.world.get::<UiGroup>(id).unwrap().unwrap().visible,
+        }
+    }
+
+    fn has_content(&self, id: EntityId) -> bool {
+        match self.content[&id] {
+            Held::Text(full) => full,
+            Held::Panel(i) => self.panels[i].alive && !self.panels[i].visible,
+        }
+    }
+
+    fn set_held(&mut self, id: EntityId, held: Held) {
+        let tooltip = match held {
+            Held::Text(full) => tip(if full { "x" } else { "" }),
+            Held::Panel(i) => paneled(self.panels[i].id),
+        };
+        add(&mut self.world, id, tooltip);
+        self.content.insert(id, held);
+    }
+
+    /// Shows or hides a panel, kills it, or puts a new one in a dead one's place.
+    fn change_panel(&mut self, rng: &mut DeterministicRng) {
+        let i = rng.gen_range_usize(0..self.panels.len());
+        if !self.panels[i].alive {
+            self.panels[i] = Panel {
+                id: hidden_panel(&mut self.world),
+                alive: true,
+                visible: false,
+            };
+            let users: Vec<EntityId> = self
+                .content
+                .iter()
+                .filter(|(_, held)| matches!(held, Held::Panel(at) if *at == i))
+                .map(|(&id, _)| id)
+                .collect();
+            for id in users {
+                self.set_held(id, Held::Panel(i));
+            }
+        } else if rng.gen_range_u32(0..8) == 0 {
+            self.world.despawn(self.panels[i].id).unwrap();
+            self.panels[i].alive = false;
+        } else {
+            // Shown now and then, hidden again sooner.
+            let visible = rng.gen_range_u32(0..6) == 0;
+            let id = self.panels[i].id;
+            self.world.get_mut::<UiGroup>(id).unwrap().unwrap().visible = visible;
+            self.panels[i].visible = visible;
         }
     }
 
@@ -1916,7 +2019,74 @@ impl Arena {
     }
 }
 
-fn play(seed: u64) -> u64 {
+/// One cursor of the random play: its own input, and the model of its tooltip.
+struct Player {
+    cursor: EntityId,
+    model: Model,
+    spot: [f32; 2],
+    down: bool,
+    hovered: Option<EntityId>,
+    steered: bool,
+    before: Option<EntityId>,
+    /// The panel the model has up for this cursor.
+    panel: Option<EntityId>,
+    mouse: UiPointer,
+    nav: UiFocusNav,
+    input: bool,
+}
+
+impl Player {
+    fn roll(&mut self, rng: &mut DeterministicRng, arena: &mut Arena) {
+        if rng.gen_range_u32(0..6) == 0 {
+            self.spot = arena.spots[rng.gen_range_usize(0..arena.spots.len())];
+        }
+        let pressed = !self.down && rng.gen_range_u32(0..25) == 0;
+        let released = (pressed && rng.gen_range_u32(0..2) == 0)
+            || (self.down && rng.gen_range_u32(0..3) == 0);
+        self.down = (self.down || pressed) && !released;
+        let notches = if rng.gen_range_u32(0..25) == 0 {
+            if rng.gen_range_u32(0..2) == 0 {
+                1.0
+            } else {
+                -1.0
+            }
+        } else {
+            0.0
+        };
+        self.mouse = UiPointer {
+            pressed,
+            held: self.down,
+            released,
+            wheel: [0.0, notches],
+            ..pointer(self.spot)
+        };
+        // Every direction is a tap, so each one fires.
+        let mut nav = UiFocusNav::default();
+        let roll = rng.gen_range_u32(0..30);
+        let direction = !self.steered && roll < 3;
+        match roll {
+            0 if direction => nav.up = true,
+            1 if direction => nav.right = true,
+            2 if direction => nav.left = true,
+            3 => nav.next_group = true,
+            4 => nav.prev_group = true,
+            5 => nav.activate = true,
+            _ => {}
+        }
+        self.nav = nav;
+        self.steered = direction;
+        self.input = direction || (3..6).contains(&roll);
+
+        if rng.gen_range_u32(0..25) == 0 {
+            let item = arena.items[rng.gen_range_usize(0..arena.items.len())];
+            if let Some(focus) = arena.world.get_mut::<UiFocusState>(self.cursor).unwrap() {
+                focus.focused = Some(item);
+            }
+        }
+    }
+}
+
+fn play(seed: u64) -> (u64, u64, u64) {
     let mut rng = DeterministicRng::new(seed);
     let seconds = [[0.1, 0.2, 0.05], [0.2, 0.1, 0.0], [0.0, 0.1, 0.05]][rng.gen_range_usize(0..3)];
     let delays = seconds.map(|s: f32| (f64::from(s) * 60.0).round() as u64);
@@ -1927,65 +2097,35 @@ fn play(seed: u64) -> u64 {
         ..UiTooltipView::default()
     });
     let order = ORDERS[rng.gen_range_usize(0..ORDERS.len())];
-    let cursor = arena.cursor;
-    let mut model = Model::default();
-    let (mut spot, mut down, mut hovered, mut steered, mut before) =
-        (EMPTY, false, None, false, None);
-    let mut shows = 0;
+    let mut players = arena.cursors.map(|cursor| Player {
+        cursor,
+        model: Model::default(),
+        spot: EMPTY,
+        down: false,
+        hovered: None,
+        steered: false,
+        before: None,
+        panel: None,
+        mouse: pointer(EMPTY),
+        nav: UiFocusNav::default(),
+        input: false,
+    });
+    let (mut shows, mut panel_shows, mut taken) = (0, 0, 0);
     for tick in 0..80 {
-        if rng.gen_range_u32(0..6) == 0 {
-            spot = arena.spots[rng.gen_range_usize(0..arena.spots.len())];
-        }
-        let pressed = !down && rng.gen_range_u32(0..25) == 0;
-        let released =
-            (pressed && rng.gen_range_u32(0..2) == 0) || (down && rng.gen_range_u32(0..3) == 0);
-        down = (down || pressed) && !released;
-        let notches = if rng.gen_range_u32(0..25) == 0 {
-            if rng.gen_range_u32(0..2) == 0 {
-                1.0
-            } else {
-                -1.0
-            }
-        } else {
-            0.0
-        };
-        let mouse = UiPointer {
-            pressed,
-            held: down,
-            released,
-            wheel: [0.0, notches],
-            ..pointer(spot)
-        };
-        // Every direction is a tap, so each one fires.
-        let mut nav = UiFocusNav::default();
-        let roll = rng.gen_range_u32(0..30);
-        let direction = !steered && roll < 3;
-        match roll {
-            0 if direction => nav.up = true,
-            1 if direction => nav.right = true,
-            2 if direction => nav.left = true,
-            3 => nav.next_group = true,
-            4 => nav.prev_group = true,
-            5 => nav.activate = true,
-            _ => {}
-        }
-        steered = direction;
-        let input = direction || (3..6).contains(&roll);
-
-        if rng.gen_range_u32(0..25) == 0 {
-            let item = arena.items[rng.gen_range_usize(0..arena.items.len())];
-            if let Some(focus) = arena.world.get_mut::<UiFocusState>(cursor).unwrap() {
-                focus.focused = Some(item);
-            }
+        for player in &mut players {
+            player.roll(&mut rng, &mut arena);
         }
         if rng.gen_range_u32(0..20) == 0 {
             let id = arena.with_tooltip[rng.gen_range_usize(0..arena.with_tooltip.len())];
-            let text = if rng.gen_range_u32(0..2) == 0 {
-                ""
-            } else {
-                "x"
+            let held = match rng.gen_range_u32(0..6) {
+                0 => Held::Text(false),
+                1 | 2 => Held::Text(true),
+                _ => Held::Panel(rng.gen_range_usize(0..arena.panels.len())),
             };
-            arena.world.get_mut::<UiTooltip>(id).unwrap().unwrap().text = text.into();
+            arena.set_held(id, held);
+        }
+        if rng.gen_range_u32(0..20) == 0 {
+            arena.change_panel(&mut rng);
         }
         if rng.gen_range_u32(0..12) == 0 {
             let id = arena.elements[rng.gen_range_usize(0..arena.elements.len())].0;
@@ -1994,76 +2134,442 @@ fn play(seed: u64) -> u64 {
             arena.set_visible(id, visible);
         }
 
-        for call in order {
-            let context = format!("seed {seed} tick {tick} order {order:?}");
-            match call {
-                Call::Pointer => {
-                    let result = ui_pointer_step(&mut arena.world, cursor, mouse, now(tick));
-                    let used = mouse.pressed || mouse.held || mouse.released;
-                    model.interrupt = if used {
-                        Some(true)
-                    } else {
-                        result.wheel_consumed.then_some(false)
-                    };
-                    if result.hovered != hovered || used || result.wheel_consumed {
-                        model.by_focus = false;
+        let first = rng.gen_range_usize(0..2);
+        for at in [first, 1 - first] {
+            for call in order {
+                let context = format!("seed {seed} tick {tick} order {order:?} cursor {at}");
+                let player = &mut players[at];
+                let cursor = player.cursor;
+                let model = &mut player.model;
+                match call {
+                    Call::Pointer => {
+                        let mouse = player.mouse;
+                        let result = ui_pointer_step(&mut arena.world, cursor, mouse, now(tick));
+                        let used = mouse.pressed || mouse.held || mouse.released;
+                        model.interrupt = if used {
+                            Some(true)
+                        } else {
+                            result.wheel_consumed.then_some(false)
+                        };
+                        if result.hovered != player.hovered || used || result.wheel_consumed {
+                            model.by_focus = false;
+                        }
+                        player.hovered = result.hovered;
                     }
-                    hovered = result.hovered;
-                }
-                Call::Focus => {
-                    ui_focus_step(&mut arena.world, cursor, nav, TickRate::DEFAULT);
-                    let focused = arena
-                        .world
-                        .get::<UiFocusState>(cursor)
-                        .unwrap()
-                        .and_then(|s| s.focused);
-                    if input && focused.is_some() {
-                        model.by_focus = true;
-                    }
-                }
-                Call::Tooltip => {
-                    let start = if model.by_focus {
-                        arena
+                    Call::Focus => {
+                        ui_focus_step(&mut arena.world, cursor, player.nav, TickRate::DEFAULT);
+                        let focused = arena
                             .world
                             .get::<UiFocusState>(cursor)
                             .unwrap()
-                            .and_then(|s| s.focused)
-                    } else {
-                        arena
+                            .and_then(|s| s.focused);
+                        if player.input && focused.is_some() {
+                            model.by_focus = true;
+                        }
+                    }
+                    Call::Tooltip => {
+                        let start = if model.by_focus {
+                            arena
+                                .world
+                                .get::<UiFocusState>(cursor)
+                                .unwrap()
+                                .and_then(|s| s.focused)
+                        } else {
+                            arena
+                                .world
+                                .get::<UiPointerState>(cursor)
+                                .unwrap()
+                                .and_then(|s| s.hovered)
+                        };
+                        let found = arena.candidate(start);
+                        let has_content = found.is_some_and(|id| arena.has_content(id));
+                        if found != model.source {
+                            player.panel = None;
+                        }
+                        let expected = model.step(tick, found, has_content, delays);
+                        let result = ui_tooltip_step(&mut arena.world, cursor, now(tick));
+                        let state = arena.world.get::<UiTooltipState>(cursor).unwrap().copied();
+                        assert_eq!(
+                            (result.source, result.changed),
+                            (expected, expected != player.before),
+                            "{context}: {state:?}"
+                        );
+                        let showed = result.changed && expected.is_some();
+                        let held = expected.and_then(|id| match arena.content[&id] {
+                            Held::Panel(i) => Some(arena.panels[i].id),
+                            Held::Text(_) => None,
+                        });
+                        shows += u64::from(showed);
+                        panel_shows += u64::from(showed && held.is_some());
+                        player.before = expected;
+                        let takes = held.is_some() && player.panel != held;
+                        player.panel = held;
+                        // The other cursor on that panel stays without one, as after a press.
+                        let other = &mut players[1 - at];
+                        if takes && other.panel == held {
+                            other.model.pressed = true;
+                            other.panel = None;
+                            taken += 1;
+                        }
+                        let holders: Vec<EntityId> = arena
                             .world
-                            .get::<UiPointerState>(cursor)
-                            .unwrap()
-                            .and_then(|s| s.hovered)
-                    };
-                    let found = arena.candidate(start);
-                    let has_text = found.is_some_and(|id| {
-                        !arena
-                            .world
-                            .get::<UiTooltip>(id)
-                            .unwrap()
-                            .unwrap()
-                            .text
-                            .is_empty()
-                    });
-                    let expected = model.step(tick, found, has_text, delays);
-                    let result = ui_tooltip_step(&mut arena.world, cursor, now(tick));
-                    let state = arena.world.get::<UiTooltipState>(cursor).unwrap().copied();
-                    assert_eq!(
-                        (result.source, result.changed),
-                        (expected, expected != before),
-                        "{context}: {state:?}"
-                    );
-                    shows += u64::from(result.changed && expected.is_some());
-                    before = expected;
+                            .query_ids::<(&UiTooltipState,)>()
+                            .filter(|(_, (s,))| s.shown && s.due.is_some())
+                            .filter_map(|(_, (s,))| s.panel)
+                            .collect();
+                        assert!(
+                            holders.len() < 2 || holders[0] != holders[1],
+                            "{context}: two hold one panel"
+                        );
+                    }
                 }
             }
         }
     }
-    shows
+    (shows, panel_shows, taken)
 }
 
 #[test]
 fn random_play_agrees_with_the_model() {
-    let shows: u64 = (0..300).map(play).sum();
+    let (shows, panels, taken) = (0..300).map(play).fold((0, 0, 0), |sum, one| {
+        (sum.0 + one.0, sum.1 + one.1, sum.2 + one.2)
+    });
     assert!(shows > 1000, "the play shows tooltips: {shows}");
+    assert!(panels > 300, "and panels: {panels}");
+    assert!(taken > 50, "and takes them from each other: {taken}");
+}
+
+// ---- panels ----
+
+impl Rig {
+    fn set_tooltip(&mut self, id: EntityId, tooltip: UiTooltip) {
+        add(self.world(), id, tooltip);
+    }
+
+    /// [`Rig::buttons`], each with a panel of its own.
+    fn paneled_buttons(&mut self) -> ([EntityId; 3], [EntityId; 3]) {
+        let (_, items) = self.buttons();
+        let panels = items.map(|item| {
+            let panel = hidden_panel(self.world());
+            self.set_tooltip(item, paneled(panel));
+            panel
+        });
+        (items, panels)
+    }
+
+    fn set_panel_visible(&mut self, panel: EntityId, visible: bool) {
+        self.world()
+            .get_mut::<UiGroup>(panel)
+            .unwrap()
+            .unwrap()
+            .visible = visible;
+    }
+
+    fn refused(&self) -> usize {
+        self.engine
+            .world()
+            .resource::<Diagnostics>()
+            .unwrap()
+            .reported(code::UI_TOOLTIP_PANEL_REFUSED)
+            .count()
+    }
+}
+
+#[test]
+fn a_panel_waits_keeps_the_window_and_gives_way_like_a_text() {
+    let mut rig = Rig::new();
+    let ([a, b, c], _) = rig.paneled_buttons();
+    rig.hovers_after(A, DELAY, a);
+    rig.hovers_after(B, NEXT, b);
+    assert_eq!(rig.step(tap(B)), None, "a press");
+    rig.stays_down(DELAY + 10);
+    // A press closes the window.
+    rig.hovers_after(C, DELAY, c);
+    assert_eq!(rig.hover(EMPTY), None);
+    rig.hovers_after(A, NEXT, a);
+    rig.key(right());
+    assert_eq!(rig.source, None, "the keys took it to the next button");
+    for _ in 0..NEXT {
+        rig.rest();
+    }
+    assert_eq!(rig.source, Some(b));
+
+    let mut rig = Rig::new();
+    let world = rig.world();
+    let list = scroller(world, [600.0, 100.0]);
+    let panel = hidden_panel(world);
+    add(world, list, paneled(panel));
+    rig.hovers_after([650.0, 120.0], DELAY, list);
+    let first = rig.step(wheel([650.0, 120.0], -1.0));
+    assert_eq!(first, None, "a wheel the list takes");
+    rig.shows_after(first, DELAY, list);
+}
+
+#[test]
+fn a_stopped_step_takes_its_panel_off_the_screen() {
+    let mut h = hosted(false);
+    let panel = hidden_panel(h.engine.world_mut());
+    add(h.engine.world_mut(), h.element, paneled(panel));
+    assert_eq!(h.tick(2), Some(h.element));
+    h.set(Some(false));
+    assert_eq!(h.tick(1), None);
+    h.set(Some(true));
+    assert_eq!(h.tick(1), Some(h.element));
+}
+
+#[test]
+fn a_text_becomes_a_panel_and_back_while_up() {
+    let mut rig = Rig::new();
+    let (_, [a, ..]) = rig.buttons();
+    rig.hovers_after(A, DELAY, a);
+    let panel = hidden_panel(rig.world());
+    rig.set_tooltip(a, paneled(panel));
+    let taken = rig.tick;
+    rig.stays_up(5, a);
+    assert_eq!(rig.state().panel, Some(panel));
+    assert_eq!(rig.state().due, Some(taken), "it took the panel");
+    rig.set_tooltip(a, tip("a"));
+    rig.stays_up(5, a);
+    assert_eq!(rig.state().panel, None);
+    assert_eq!(rig.state().due, Some(taken), "it never went down");
+}
+
+#[test]
+fn two_elements_sharing_a_panel_report_the_second_as_changed() {
+    for (view, wait) in [(view(), NEXT), (instant(), 0)] {
+        let mut rig = Rig::new();
+        let cursor = rig.cursor;
+        add(rig.world(), cursor, view);
+        let (_, [a, b, _]) = rig.buttons();
+        let panel = hidden_panel(rig.world());
+        rig.set_tooltip(a, paneled(panel));
+        rig.set_tooltip(b, paneled(panel));
+        let first = rig.hover(A);
+        if wait > 0 {
+            rig.shows_after(first, DELAY, a);
+        } else {
+            assert_eq!(first, Some(a));
+        }
+        let mut result = rig.drive(pointer(B), UiFocusNav::default());
+        for _ in 0..wait {
+            assert_eq!(result.source, None);
+            result = rig.drive(pointer(B), UiFocusNav::default());
+        }
+        assert_eq!((result.source, result.changed), (Some(b), true));
+    }
+}
+
+#[test]
+fn a_panel_refused_after_the_wait_takes_it_down_and_coming_back_shows_at_once() {
+    let mut rig = Rig::new();
+    let ([a, ..], [panel, ..]) = rig.paneled_buttons();
+    rig.hovers_after(A, DELAY, a);
+    let due = rig.state().due;
+    rig.set_panel_visible(panel, true);
+    assert_eq!(rig.rest(), None);
+    rig.stays_down(10);
+    assert_eq!(rig.state().due, due);
+    rig.set_panel_visible(panel, false);
+    let back = rig.tick;
+    assert_eq!(rig.rest(), Some(a));
+    assert_eq!(rig.state().due, Some(back), "the tick it came up");
+
+    // Dead while shown.
+    rig.world().despawn(panel).unwrap();
+    assert_eq!(rig.rest(), None);
+    let next = hidden_panel(rig.world());
+    rig.set_tooltip(a, paneled(next));
+    assert_eq!(rig.rest(), Some(a));
+
+    // Shown before the wait ends and hidden after it.
+    let mut rig = Rig::new();
+    let ([a, ..], [panel, ..]) = rig.paneled_buttons();
+    rig.hover(A);
+    rig.set_panel_visible(panel, true);
+    rig.stays_down(DELAY + 10);
+    rig.set_panel_visible(panel, false);
+    assert_eq!(rig.rest(), Some(a));
+}
+
+#[test]
+fn a_panel_that_is_also_the_drag_ghost_is_not_reported_while_dragged() {
+    let mut rig = Rig::new();
+    let (_, [a, ..]) = rig.buttons();
+    let both = hidden_panel(rig.world());
+    rig.set_tooltip(a, paneled(both));
+    let draggable = UiDraggable {
+        payload: "a".into(),
+        threshold: 8.0,
+        ghost: Some(both),
+    };
+    add(rig.world(), a, draggable);
+    rig.hovers_after(A, DELAY, a);
+    // Press, drag inside the button so that it stays hovered, then off it, and release.
+    let inside = [A[0] + 15.0, A[1]];
+    assert_eq!(rig.step(press([A[0] - 5.0, A[1]])), None);
+    for at in [inside, inside, inside, EMPTY, inside] {
+        assert_eq!(rig.step(hold(at)), None);
+        assert_eq!(rig.refused(), 0, "while dragging");
+    }
+    assert_eq!(rig.step(release(inside)), None);
+    rig.stays_down(5);
+    assert_eq!(rig.refused(), 0);
+}
+
+/// The panel a case makes for the button `a`, refused.
+type Refusal = fn(&mut World, EntityId) -> EntityId;
+
+#[test]
+fn each_refused_panel_shows_nothing_and_reports_once() {
+    let cases: [(&str, Refusal); 9] = [
+        ("dead", |w, _| {
+            let id = hidden_panel(w);
+            w.despawn(id).unwrap();
+            id
+        }),
+        ("no group", |w, _| {
+            spawn(w, rect([0.0, 0.0], [10.0, 10.0], None))
+        }),
+        ("a nested group", |w, _| {
+            let outer = hidden_panel(w);
+            let mut inner = group([0.0, 0.0], [10.0, 10.0], Some(outer));
+            inner.visible = false;
+            spawn(w, inner)
+        }),
+        ("above the element", |w, a| {
+            // A hidden group above it would hide the element, so the group is visible: the
+            // ancestor rule is what refuses it first.
+            let row = w.get::<UiRect>(a).unwrap().unwrap().group.unwrap();
+            w.remove::<UiFocusGroup>(row).unwrap();
+            row
+        }),
+        ("focusable", |w, _| {
+            let id = hidden_panel(w);
+            add(w, id, UiFocusable {});
+            id
+        }),
+        ("a focus group", |w, _| {
+            let id = hidden_panel(w);
+            add(w, id, UiFocusGroup::default());
+            id
+        }),
+        ("anchored", |w, a| {
+            let id = hidden_panel(w);
+            let anchor: UiWorldAnchor = serde_json::from_value(serde_json::json!({
+                "target": { "index": a.index, "generation": a.generation }
+            }))
+            .unwrap();
+            add(w, id, anchor);
+            id
+        }),
+        ("visible", |w, _| {
+            spawn(w, group([1600.0, 900.0], [10.0, 10.0], None))
+        }),
+        ("the other kind", |w, _| {
+            let id = w.spawn_presentation();
+            let mut shape = group([0.0, 0.0], [10.0, 10.0], None);
+            shape.visible = false;
+            add(w, id, shape);
+            id
+        }),
+    ];
+    for (name, make) in cases {
+        let mut rig = Rig::new();
+        let (_, [a, ..]) = rig.buttons();
+        let panel = make(rig.world(), a);
+        // The text does not stand in.
+        rig.set_tooltip(
+            a,
+            UiTooltip {
+                panel: Some(panel),
+                ..tip("a")
+            },
+        );
+        rig.hover(A);
+        assert_eq!(rig.refused(), 1, "{name}: reported before the wait ends");
+        rig.stays_down(DELAY + 10);
+        assert_eq!(rig.refused(), 1, "{name}: not again on a later tick");
+    }
+}
+
+#[test]
+fn a_sim_cursor_never_reads_a_presentation_panel() {
+    let run = |alive: bool| {
+        let mut h = hosted(false);
+        let world = h.engine.world_mut();
+        let panel = world.spawn_presentation();
+        add(world, h.element, paneled(panel));
+        if !alive {
+            world.despawn(panel).unwrap();
+        }
+        let trace = trace(&mut h.engine, 20);
+        assert_eq!(h.drawn(), None);
+        trace
+    };
+    assert_eq!(run(true), run(false));
+}
+
+/// [`scripted`] with a panel for every tooltip, one of them shared.
+fn scripted_panels() -> Engine {
+    let mut engine = scripted(true);
+    let world = engine.world_mut();
+    let mut users: Vec<EntityId> = world
+        .query_ids::<(&UiTooltip,)>()
+        .map(|(id, _)| id)
+        .collect();
+    users.sort_unstable();
+    let shared = hidden_panel(world);
+    let other = hidden_panel(world);
+    for (i, id) in users.into_iter().enumerate() {
+        add(world, id, paneled(if i == 1 { other } else { shared }));
+    }
+    engine
+}
+
+#[test]
+fn a_panel_script_replays_on_any_thread_count_and_over_a_restore() {
+    let whole = par::with_threads(1, || trace(&mut scripted_panels(), 180));
+    assert_eq!(
+        whole,
+        par::with_threads(8, || trace(&mut scripted_panels(), 180))
+    );
+
+    // 40 has the panel of A up.
+    let split = 40;
+    let mut first = scripted_panels();
+    assert_eq!(trace(&mut first, split), whole[..split]);
+    let cursor = first.world().resource::<Cursor>().unwrap().0;
+    assert!(ui_tooltip_drawn(first.world(), cursor).is_some());
+    let snapshot = match first.execute(Command::EngineSnapshot).unwrap().body {
+        ResponseBody::Snapshot { snapshot } => snapshot,
+        other => panic!("expected a snapshot, got {other:?}"),
+    };
+    let mut restored = scripted_bare();
+    restored
+        .execute(Command::EngineRestore(EngineRestoreParams { snapshot }))
+        .expect("restores");
+    restored.world_mut().insert_resource(Cursor(cursor));
+    assert_eq!(
+        trace(&mut restored, whole.len() - split),
+        whole[split..],
+        "a snapshot"
+    );
+
+    let named = || CheckpointNameParams { name: "tip".into() };
+    let mut h = hosted(false);
+    let panel = hidden_panel(h.engine.world_mut());
+    add(h.engine.world_mut(), h.element, paneled(panel));
+    assert_eq!(h.tick(2), Some(h.element));
+    h.engine
+        .execute(Command::CheckpointCapture(named()))
+        .expect("captures");
+    let held = h.hash();
+    h.set(Some(false));
+    h.tick(3);
+    h.engine
+        .execute(Command::CheckpointRestore(named()))
+        .expect("restores");
+    assert_eq!(h.hash(), held);
+    h.set(Some(true));
+    assert_eq!(h.tick(1), Some(h.element));
 }

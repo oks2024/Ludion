@@ -8,7 +8,7 @@ use ludion_core::ids::EntityId;
 use ludion_core::math::glam::{Mat4, Vec3};
 
 use crate::blend::{BlendData, keys};
-use crate::scene::{RenderScene, UiInstance};
+use crate::scene::RenderScene;
 
 /// Where a world point lands on screen, from [`place_world_anchor_in`].
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -197,63 +197,8 @@ pub(crate) fn blend_ui_anchors(
     for (row, key) in out.ui.iter_mut().zip(keys(&next_data.ui, next.ui.len())) {
         let Some(key) = key else { continue };
         if let Ok(i) = deltas.binary_search_by_key(&key, |(id, _)| *id) {
-            translate(row, deltas[i].1);
+            row.translate(deltas[i].1);
         }
-    }
-}
-
-/// Moves one row by `d` pixels: geometry origins, a rotation's pivot (only when it turns) and every
-/// clip box. Offsets and sizes are relative and stay.
-fn translate(row: &mut UiInstance, d: [f32; 2]) {
-    let (clip, rotation) = match row {
-        UiInstance::Rect {
-            rect_px,
-            clip,
-            rotation,
-            ..
-        } => {
-            rect_px[0] += d[0];
-            rect_px[1] += d[1];
-            (clip, rotation)
-        }
-        UiInstance::Text {
-            quads,
-            clip,
-            rotation,
-            ..
-        } => {
-            for q in quads {
-                q.pos = [
-                    q.pos[0] + d[0],
-                    q.pos[1] + d[1],
-                    q.pos[2] + d[0],
-                    q.pos[3] + d[1],
-                ];
-            }
-            (clip, rotation)
-        }
-        UiInstance::Shape {
-            origin_px,
-            clip,
-            rotation,
-            ..
-        }
-        | UiInstance::Polygon {
-            origin_px,
-            clip,
-            rotation,
-            ..
-        } => {
-            *origin_px = [origin_px[0] + d[0], origin_px[1] + d[1]];
-            (clip, rotation)
-        }
-    };
-    if rotation.radians != 0.0 {
-        rotation.pivot_px = [rotation.pivot_px[0] + d[0], rotation.pivot_px[1] + d[1]];
-    }
-    for b in clip.boxes.iter_mut().flatten() {
-        b.rect_px[0] += d[0];
-        b.rect_px[1] += d[1];
     }
 }
 
@@ -261,7 +206,7 @@ fn translate(row: &mut UiInstance, d: [f32; 2]) {
 mod tests {
     use super::*;
     use crate::blend::{UiAnchorBlend, blend};
-    use crate::scene::{UiClip, UiClipBox, UiRotation};
+    use crate::scene::{UiClip, UiClipBox, UiInstance, UiRotation};
     use ludion_font::GlyphQuad;
 
     const BOX: [f32; 4] = [0.0, 0.0, 200.0, 100.0];

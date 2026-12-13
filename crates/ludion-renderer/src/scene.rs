@@ -1342,6 +1342,80 @@ pub enum UiInstance {
     },
 }
 
+impl UiInstance {
+    /// Moves the row by `d` pixels: geometry origins, a rotation's pivot (only when it turns) and
+    /// every clip box. Offsets and sizes are relative and stay.
+    ///
+    /// ```
+    /// use ludion_renderer::{SpriteInstance, UiClip, UiInstance, UiRotation};
+    ///
+    /// let mut row = UiInstance::Rect {
+    ///     rect_px: [10.0, 20.0, 30.0, 40.0],
+    ///     texture: None,
+    ///     color: [1.0; 4],
+    ///     uv: SpriteInstance::FULL_UV,
+    ///     clip: UiClip::NONE,
+    ///     view: None,
+    ///     rotation: UiRotation::NONE,
+    /// };
+    /// row.translate([5.0, -5.0]);
+    /// let UiInstance::Rect { rect_px, .. } = row else { unreachable!() };
+    /// assert_eq!(rect_px, [15.0, 15.0, 30.0, 40.0]);
+    /// ```
+    pub fn translate(&mut self, d: [f32; 2]) {
+        let (clip, rotation) = match self {
+            UiInstance::Rect {
+                rect_px,
+                clip,
+                rotation,
+                ..
+            } => {
+                rect_px[0] += d[0];
+                rect_px[1] += d[1];
+                (clip, rotation)
+            }
+            UiInstance::Text {
+                quads,
+                clip,
+                rotation,
+                ..
+            } => {
+                for q in quads {
+                    q.pos = [
+                        q.pos[0] + d[0],
+                        q.pos[1] + d[1],
+                        q.pos[2] + d[0],
+                        q.pos[3] + d[1],
+                    ];
+                }
+                (clip, rotation)
+            }
+            UiInstance::Shape {
+                origin_px,
+                clip,
+                rotation,
+                ..
+            }
+            | UiInstance::Polygon {
+                origin_px,
+                clip,
+                rotation,
+                ..
+            } => {
+                *origin_px = [origin_px[0] + d[0], origin_px[1] + d[1]];
+                (clip, rotation)
+            }
+        };
+        if rotation.radians != 0.0 {
+            rotation.pivot_px = [rotation.pivot_px[0] + d[0], rotation.pivot_px[1] + d[1]];
+        }
+        for b in clip.boxes.iter_mut().flatten() {
+            b.rect_px[0] += d[0];
+            b.rect_px[1] += d[1];
+        }
+    }
+}
+
 /// An asset mesh's CPU-side vertex data — the mesh analog of [`TextureImage`]: plain data (flat
 /// float/index lists), no wgpu type, referenced by index from [`MeshShape::Asset`].
 ///

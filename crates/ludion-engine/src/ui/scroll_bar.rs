@@ -355,6 +355,7 @@ mod tests {
             depth: 1,
             clip: UiClip::NONE,
             anchor: None,
+            panel: None,
         };
         let ps = 1.5;
         let (c, s) = cos_sin(xf.rotation);

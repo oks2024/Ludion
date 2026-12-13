@@ -674,7 +674,7 @@ fn scroll_target(
 /// `UiFocusable` whose entity names no `UiFocusGroup` entity in a `UiRect` (not `fill`/`fill_group`),
 /// `UiText`, `UiList` or `UiGroup` `group`. `L1629` for a `UiDraggable` without `UiFocusable`, and
 /// for a `ghost` that is not a top-level `UiGroup`, is the source or an ancestor of it, or carries
-/// `UiFocusable` or `UiFocusGroup`.
+/// `UiFocusable` or `UiFocusGroup`. `L1638` for a `UiTooltip.panel` the engine would refuse.
 pub(crate) fn scene_ui_focus_diagnostics(scene: &Scene) -> Vec<Diagnostic> {
     let has = |index: usize, component: &str| {
         scene
@@ -740,25 +740,8 @@ pub(crate) fn scene_ui_focus_diagnostics(scene: &Scene) -> Vec<Diagnostic> {
                     ),
                 );
             }
-            let top_level = |ghost: usize| {
-                scene.entities.get(ghost).is_some_and(|entity| {
-                    entity.components.iter().any(|(name, value)| {
-                        name == "UiGroup"
-                            && value.get("group").is_none_or(serde_json::Value::is_null)
-                    })
-                })
-            };
-            let refused = ghost_reference(draggable).and_then(|ghost| {
-                if !top_level(ghost) {
-                    Some("it must name an entity with a `UiGroup` that has no `group`")
-                } else if scene_chain(scene, i).any(|at| at == ghost) {
-                    Some("it is the draggable item or one of its `group` ancestors")
-                } else if has(ghost, "UiFocusable") || has(ghost, "UiFocusGroup") {
-                    Some("it carries `UiFocusable` or `UiFocusGroup`, so hiding it takes focus items")
-                } else {
-                    None
-                }
-            });
+            let refused = ghost_reference(draggable)
+                .and_then(|ghost| scene_floating_refusal(scene, ghost, i));
             if let Some(why) = refused {
                 out.push(
                     Diagnostic::new(
@@ -773,8 +756,68 @@ pub(crate) fn scene_ui_focus_diagnostics(scene: &Scene) -> Vec<Diagnostic> {
                 );
             }
         }
+        if let Some((_, tooltip)) = entity.components.iter().find(|(n, _)| n == "UiTooltip")
+            && let Some(panel) = entity_index(tooltip, "panel")
+            && let Some(why) = scene_panel_refusal(scene, panel, i)
+        {
+            out.push(
+                Diagnostic::new(
+                    code::UI_TOOLTIP_PANEL_REFUSED,
+                    format!("this `UiTooltip` panel is never shown: {why}"),
+                )
+                .with_path(format!("/entities/{i}/components/UiTooltip/panel"))
+                .with_help(
+                    "point `panel` at a top-level `UiGroup` of its own, authored `visible: false`; \
+                     `ludion explain L1638`",
+                ),
+            );
+        }
     }
     out
+}
+
+/// The static twin of the pointer step's `floating_refusal`, without its kind test.
+fn scene_floating_refusal(scene: &Scene, id: usize, source: usize) -> Option<&'static str> {
+    let components = &scene.entities.get(id)?.components;
+    let has = |component: &str| components.iter().any(|(n, _)| n == component);
+    let Some((_, group)) = components.iter().find(|(n, _)| n == "UiGroup") else {
+        return Some("it has no `UiGroup`");
+    };
+    if group.get("group").is_some_and(|g| !g.is_null()) {
+        Some("its `UiGroup` has a `group`")
+    } else if scene_chain(scene, source).any(|at| at == id) {
+        Some("it is the element or one of its `group` ancestors")
+    } else if has("UiFocusable") || has("UiFocusGroup") {
+        Some("it carries `UiFocusable` or `UiFocusGroup`")
+    } else {
+        None
+    }
+}
+
+/// Why the engine refuses `panel` as the tooltip of `source`. A sim element naming a presentation
+/// panel is already `L1036`, so it is not repeated.
+fn scene_panel_refusal(scene: &Scene, panel: usize, source: usize) -> Option<&'static str> {
+    let entity = scene.entities.get(panel)?;
+    match (
+        scene.entities.get(source)?.presentation,
+        entity.presentation,
+    ) {
+        (false, true) => return None,
+        (true, false) => return Some("it is not of the element's kind, sim or presentation"),
+        _ => {}
+    }
+    scene_floating_refusal(scene, panel, source).or_else(|| {
+        let component = |name: &str| entity.components.iter().find(|(n, _)| n == name);
+        if component("UiWorldAnchor").is_some() {
+            return Some("it carries `UiWorldAnchor`");
+        }
+        // An absent `visible` is true.
+        component("UiGroup")
+            .is_some_and(|(_, group)| {
+                group.get("visible").and_then(serde_json::Value::as_bool) != Some(false)
+            })
+            .then_some("it is `visible: true`")
+    })
 }
 
 /// Entity `index`, then each group up its `group` chain: the static twin of the pointer step's walk.
@@ -805,7 +848,12 @@ fn scene_chain(scene: &Scene, index: usize) -> impl Iterator<Item = usize> + '_ 
 
 /// The scene index a `UiDraggable`'s `ghost` field names, if it has one.
 fn ghost_reference(draggable: &serde_json::Value) -> Option<usize> {
-    let index = draggable.get("ghost")?.get("index")?.as_u64()?;
+    entity_index(draggable, "ghost")
+}
+
+/// The scene index the entity reference `field` of a component names, if it has one.
+fn entity_index(component: &serde_json::Value, field: &str) -> Option<usize> {
+    let index = component.get(field)?.get("index")?.as_u64()?;
     usize::try_from(index).ok()
 }
 

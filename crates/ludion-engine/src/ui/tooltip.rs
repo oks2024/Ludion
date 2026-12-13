@@ -1,20 +1,21 @@
-//! Text tooltips: [`ui_tooltip_step`] decides, once per tick and cursor, which element's
+//! Tooltips: [`ui_tooltip_step`] decides, once per tick and cursor, which element's
 //! [`UiTooltip`] is up, and keeps that in the cursor's hashed [`UiTooltipState`]. The pointer and
 //! focus steps tell it what the player did ([`note_input`]).
 
 use std::collections::BTreeMap;
 
-use ludion_components::ui::{UiFocusState, UiGroup, UiPointerState};
+use ludion_components::ui::{UiFocusState, UiGroup, UiPointerState, UiWorldAnchor};
 use ludion_components::{UiShape, UiTooltip, UiTooltipInterrupt, UiTooltipState, UiTooltipView};
 use ludion_core::codes::code;
+use ludion_core::diagnostics::Diagnostic;
 use ludion_core::ids::EntityId;
 use ludion_core::time::{SimTime, TickRate, TickSerial};
 use ludion_ecs::{Component, Phase, World, is_presentation};
 
 use super::focus::seconds_to_ticks;
-use super::pointer::group_chain;
+use super::pointer::{floating_refusal, group_chain};
 use crate::components::{UiList, UiRadial, UiRect, UiText};
-use crate::diagnostics::{is_latched, report};
+use crate::diagnostics::{is_latched, offender_key, report, report_full};
 use crate::localization::resolve_tooltip;
 
 /// What [`ui_tooltip_step`] returns for one tick.
@@ -73,16 +74,23 @@ pub(super) fn note_pointer(
 /// It needs a [`UiTooltipView`] on the cursor: without one it returns the default, and resets a
 /// leftover state.
 ///
+/// A tooltip is a `text` or a `panel`: a top-level `UiGroup` the game owns and authors
+/// `visible: false`, which drawing shows beside the element without writing it. The game fills it
+/// when this reports `changed`. A refused panel (`L1638`) shows nothing. A panel belongs to the
+/// cursor whose tooltip came up on it last, within one tick the one stepped last: the others report
+/// none at their next step and stay without it until their own tooltip comes up again, since the
+/// panel holds the taker's content. Two players who read cards at the same time need a panel each.
+///
 /// The element looked at is the focused one when the last input was the keys or pad
 /// ([`UiTooltipState::by_focus`]), else the hovered one. It must be drawn: itself and every group
 /// above it visible. The tooltip is the first one of the cursor's kind found on it or up its
-/// `group` chain; an empty one stops the search, so it mutes a panel's tooltip for one child.
+/// `group` chain; one with no content stops the search, so it mutes a panel's tooltip for one child.
 ///
 /// It shows after `delay` seconds on the element, or `focus_delay` for the keys or pad. Moving on to
 /// another element while one is up, or within that time of one going away, waits `next_delay`
 /// instead. A press hides it until the element changes; a wheel the UI takes restarts the wait.
-/// Text going empty hides it at once, and text coming back after the wait shows at once. Disabled
-/// and locked controls have tooltips like any other.
+/// Text going empty or a panel going refused hides it at once, and content coming back after the
+/// wait shows at once. Disabled and locked controls have tooltips like any other.
 ///
 /// The hover and focus are believed as last written: a game leaving pointer mode stops calling this
 /// too, or hides the element. A cursor that stops being stepped draws no tooltip.
@@ -172,15 +180,27 @@ pub fn ui_tooltip_step(world: &mut World, cursor: EntityId, now: SimTime) -> UiT
     }
     if let Some(source) = state.source {
         resolve_tooltip(world, source);
+        // Only while it could show: a drag holds its ghost visible, which refuses it as a panel.
+        if state.due.is_some() {
+            report_refused_panel(world, source);
+        }
     }
     let up = state.due.is_some_and(|due| at >= due)
-        && state.source.is_some_and(|id| {
-            world
-                .get::<UiTooltip>(id)
-                .ok()
-                .flatten()
-                .is_some_and(|tooltip| !tooltip.shown().is_empty())
-        });
+        && state.source.is_some_and(|id| content(world, id).is_some());
+    let panel = match state
+        .source
+        .filter(|_| up)
+        .and_then(|id| content(world, id))
+    {
+        Some(Content::Panel(panel)) => Some(panel),
+        _ => None,
+    };
+    let takes = panel.is_some() && (!state.shown || state.panel != panel);
+    if up && (!state.shown || takes) {
+        // The tick it came up: what orders two cursors sharing a panel.
+        state.due = Some(at);
+    }
+    state.panel = panel;
     if state.shown && !up {
         state.hid = Some(at);
     }
@@ -191,10 +211,97 @@ pub fn ui_tooltip_step(world: &mut World, cursor: EntityId, now: SimTime) -> UiT
 
     let source = state.source.filter(|_| state.shown);
     write(world, cursor, before, state);
+    if let Some(panel) = panel.filter(|_| takes) {
+        take_panel(world, cursor, panel);
+    }
     UiTooltipResult {
         source,
         changed: source != was,
     }
+}
+
+/// Every other cursor showing `panel` loses it. With no `due` it is down from its next step, and
+/// stays so until its tooltip comes up again: the card holds the taker's content.
+fn take_panel(world: &mut World, cursor: EntityId, panel: EntityId) {
+    let losers: Vec<EntityId> = world
+        .query_ids::<(&UiTooltipState,)>()
+        .filter(|&(id, (state,))| {
+            id != cursor && state.shown && state.panel == Some(panel) && state.due.is_some()
+        })
+        .map(|(id, _)| id)
+        .collect();
+    for id in losers {
+        if let Ok(Some(state)) = world.get_mut::<UiTooltipState>(id) {
+            state.due = None;
+        }
+    }
+}
+
+/// What a tooltip shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Content<'w> {
+    Text(&'w str),
+    Panel(EntityId),
+}
+
+/// What the tooltip on `source` shows; none for an empty text or a refused panel.
+pub(super) fn content(world: &World, source: EntityId) -> Option<Content<'_>> {
+    let tooltip = world.get::<UiTooltip>(source).ok().flatten()?;
+    match tooltip.panel {
+        Some(panel) => panel_refusal(world, panel, source)
+            .is_none()
+            .then_some(Content::Panel(panel)),
+        None => Some(tooltip.shown())
+            .filter(|text| !text.is_empty())
+            .map(Content::Text),
+    }
+}
+
+/// Why `panel` cannot be the tooltip of `source`.
+fn panel_refusal(world: &World, panel: EntityId, source: EntityId) -> Option<&'static str> {
+    floating_refusal(world, panel, source).or_else(|| {
+        if world.has::<UiWorldAnchor>(panel) {
+            Some("it carries `UiWorldAnchor`")
+        } else {
+            world
+                .get::<UiGroup>(panel)
+                .ok()
+                .flatten()
+                .is_some_and(|group| group.visible)
+                .then_some("it is `visible: true`")
+        }
+    })
+}
+
+/// `L1638`, once per element.
+fn report_refused_panel(world: &mut World, source: EntityId) {
+    let Some(panel) = world
+        .get::<UiTooltip>(source)
+        .ok()
+        .flatten()
+        .and_then(|tooltip| tooltip.panel)
+    else {
+        return;
+    };
+    let Some(why) = panel_refusal(world, panel, source) else {
+        return;
+    };
+    let key = format!("{}/ui-tooltip-panel", offender_key(world, source));
+    if is_latched(world, code::UI_TOOLTIP_PANEL_REFUSED, &key) {
+        return;
+    }
+    report_full(
+        world,
+        key,
+        Diagnostic::new(
+            code::UI_TOOLTIP_PANEL_REFUSED,
+            format!("the `UiTooltip.panel` {panel} of {source} is never shown: {why}"),
+        )
+        .with_help(
+            "point `panel` at a top-level `UiGroup` of its own, authored `visible: false`; \
+             `ludion explain L1638`",
+        ),
+    );
 }
 
 /// The element whose tooltip `cursor` draws. Host observation: a sim rule must not read it.
@@ -343,4 +450,82 @@ fn report_phase(world: &mut World) {
          invisible, so no tooltip was decided: call it from a presentation system, or make the menu \
          sim entities",
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ludion_components::ui::{UiFocusGroup, UiFocusable};
+
+    fn hidden() -> UiGroup {
+        UiGroup {
+            visible: false,
+            ..UiGroup::default()
+        }
+    }
+
+    fn group(world: &mut World, group: UiGroup) -> EntityId {
+        let id = world.spawn();
+        world.insert(id, group).unwrap();
+        id
+    }
+
+    /// Each reason a panel is refused for is its own, the ancestor one for a hidden ancestor too.
+    #[test]
+    fn a_refused_panel_says_why() {
+        let mut world = World::new();
+        let above = group(&mut world, hidden());
+        let element = world.spawn();
+        let rect = UiRect {
+            group: Some(above),
+            ..UiRect::default()
+        };
+        world.insert(element, rect).unwrap();
+        let why = |world: &World, panel| panel_refusal(world, panel, element);
+
+        assert_eq!(
+            why(&world, above),
+            Some("it is the element or one of its `group` ancestors")
+        );
+        let fine = group(&mut world, hidden());
+        assert_eq!(why(&world, fine), None);
+        let dead = group(&mut world, hidden());
+        world.despawn(dead).unwrap();
+        assert_eq!(why(&world, dead), Some("it is dead"));
+        let bare = world.spawn();
+        assert_eq!(why(&world, bare), Some("it has no `UiGroup`"));
+        let nested = group(
+            &mut world,
+            UiGroup {
+                group: Some(fine),
+                ..hidden()
+            },
+        );
+        assert_eq!(why(&world, nested), Some("its `UiGroup` has a `group`"));
+        let focusable = group(&mut world, hidden());
+        world.insert(focusable, UiFocusable {}).unwrap();
+        let focus_group = group(&mut world, hidden());
+        world.insert(focus_group, UiFocusGroup::default()).unwrap();
+        for panel in [focusable, focus_group] {
+            assert_eq!(
+                why(&world, panel),
+                Some("it carries `UiFocusable` or `UiFocusGroup`")
+            );
+        }
+        let anchored = group(&mut world, hidden());
+        let anchor: UiWorldAnchor = serde_json::from_value(serde_json::json!({
+            "target": { "index": element.index, "generation": element.generation }
+        }))
+        .unwrap();
+        world.insert(anchored, anchor).unwrap();
+        assert_eq!(why(&world, anchored), Some("it carries `UiWorldAnchor`"));
+        let visible = group(&mut world, UiGroup::default());
+        assert_eq!(why(&world, visible), Some("it is `visible: true`"));
+        let other = world.spawn_presentation();
+        world.insert(other, hidden()).unwrap();
+        assert_eq!(
+            why(&world, other),
+            Some("it is not of the element's kind, sim or presentation")
+        );
+    }
 }

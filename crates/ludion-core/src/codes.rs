@@ -2195,7 +2195,7 @@ pub mod code {
     pub const UI_SCROLL_BAR_INVALID: DiagnosticCode = DiagnosticCode::new("L1698");
     /// `L1699` — a `UiValue` has a non-finite `min`, `max` or `value`, a `step` that is not finite and above 0, or a `big_step` that is not a positive whole multiple of `step`; a `UiSlider` has a non-finite or negative length, a non-finite colour or a `disabled_opacity` outside `[0, 1]`; or a `UiValueStep` has `steps: 0`.
     pub const UI_VALUE_INVALID: DiagnosticCode = DiagnosticCode::new("L1699");
-    /// `L1637` — a `UiTooltipView` has a non-finite or negative delay, `gap`, `wrap_width`, `padding` or `corner_radius`, a `size` that is not finite and above 0, a non-finite colour channel or a bad `stroke`.
+    /// `L1637` — a `UiTooltip` has a `panel` beside a `key` or a non-empty `text`; or a `UiTooltipView` has a non-finite or negative delay, `gap`, `wrap_width`, `padding` or `corner_radius`, a `size` that is not finite and above 0, a non-finite colour channel or a bad `stroke`.
     pub const UI_TOOLTIP_INVALID: DiagnosticCode = DiagnosticCode::new("L1637");
     /// `L1624` — a `UiFocus` has a non-finite or negative `repeat_delay`, a `repeat_interval` that is not above 0, or a `deadzone` outside `[0, 1)`.
     pub const UI_FOCUS_INVALID: DiagnosticCode = DiagnosticCode::new("L1624");
@@ -2209,6 +2209,8 @@ pub mod code {
     pub const UI_DRAG_INVALID: DiagnosticCode = DiagnosticCode::new("L1628");
     /// `L1629` — a `UiDraggable` without `UiFocusable`, or whose `ghost` is not a top-level `UiGroup`, holds the source or holds focus; ignored.
     pub const UI_DRAG_IGNORED: DiagnosticCode = DiagnosticCode::new("L1629");
+    /// `L1638` — a `UiTooltip.panel` the engine cannot show; the tooltip shows nothing.
+    pub const UI_TOOLTIP_PANEL_REFUSED: DiagnosticCode = DiagnosticCode::new("L1638");
     /// `L2302` — a UI element's `group` could not be resolved; drawn ungrouped.
     pub const UI_GROUP_UNRESOLVED: DiagnosticCode = DiagnosticCode::new("L2302");
     /// `L2303` — more than two clipping groups in a UI element's chain; the outer ones are dropped.
@@ -4429,7 +4431,8 @@ write
         title: "invalid entity reference in scene",
         explanation: "\
 A scene entity's component carries an entity reference that does not name a valid entity in the
-scene: `Parent`'s implicit link, or `Joint`'s `a`/`b`.
+scene: `Parent`'s implicit link, `Joint`'s `a`/`b`, `UiDraggable.ghost`, `UiTooltip.panel` or any
+other field that holds a reference.
 
 Such a reference names another entity by that entity's **document position** — its 0-based index in
 the scene's `entities` sequence — written as `{index: <position>, generation: 0}`. The engine
@@ -11225,9 +11228,11 @@ number of steps, or drop it for 10 steps; give the `UiSlider` lengths of at leas
     CodeEntry {
         code: code::UI_TOOLTIP_INVALID,
         severity: Severity::Error,
-        title: "a UiTooltipView is invalid",
+        title: "a UiTooltip or UiTooltipView is invalid",
         explanation: "\
-A `UiTooltipView` has a `delay`, `focus_delay`, `next_delay`, `gap`, `wrap_width`, `padding` or
+A `UiTooltip` has a `panel` and also a `key` or a non-empty `text` (pointer
+`/entities/{i}/components/UiTooltip/panel`): a tooltip shows one or the other. Or a `UiTooltipView` \
+has a `delay`, `focus_delay`, `next_delay`, `gap`, `wrap_width`, `padding` or
 `corner_radius` that is not finite or is below 0 (pointer `/entities/{i}/components/UiTooltipView/{field}`),
 a `size` that is not finite or not above 0 (`.../UiTooltipView/size`), a `color` or `background` with a
 non-finite channel (`.../UiTooltipView/color`, `.../background`), or a `stroke` with a non-finite number or a
@@ -11235,7 +11240,7 @@ non-finite channel (`.../UiTooltipView/color`, `.../background`), or a `stroke` 
 refused.
 
 Fix: give delays and lengths finite values of 0 or more, `size` a finite positive one and colours finite
-linear RGBA; give `stroke` a width above 0, or drop it.",
+linear RGBA; give `stroke` a width above 0, or drop it. Keep the `panel` or the `text` and `key`, not both.",
     },
     CodeEntry {
         code: code::UI_FOCUS_INVALID,
@@ -11323,6 +11328,22 @@ item or panel with it. The drag works; only the ghost is not shown.
 
 Fix: add `UiFocusable` to the draggable item, or remove `UiDraggable`; point `ghost` at a `UiGroup`
 without a `group` that is nothing else's panel or item, or remove it.",
+    },
+    CodeEntry {
+        code: code::UI_TOOLTIP_PANEL_REFUSED,
+        severity: Severity::Warning,
+        title: "a UI tooltip panel cannot be shown",
+        explanation: "\
+A `UiTooltip.panel` (pointer `/entities/{i}/components/UiTooltip/panel`) names an entity the engine
+cannot show beside the element, so the tooltip shows nothing; it does not fall back to the `text`.
+The panel is refused when it is dead; is not of the element's kind (sim or presentation); has no
+`UiGroup`, or one with a `group` (it is placed on the screen canvas, so it must be top-level); is the
+element or one of its `group` ancestors; carries `UiFocusable`, `UiFocusGroup` or `UiWorldAnchor`; or
+is `visible: true` (an absent `visible` is true). A visible panel draws as the ordinary group it is.
+At runtime it is reported once per element.
+
+Fix: point `panel` at a `UiGroup` of its own with `visible: false`, no `group`, no focus or anchor
+component and the element's kind, or remove it.",
     },
     CodeEntry {
         code: code::UI_GROUP_UNRESOLVED,
@@ -16456,6 +16477,7 @@ mod tests {
         code::UI_POINTER_PHASE,
         code::UI_DRAG_INVALID,
         code::UI_DRAG_IGNORED,
+        code::UI_TOOLTIP_PANEL_REFUSED,
         code::UI_GROUP_UNRESOLVED,
         code::UI_CLIP_NESTING,
         code::UI_TEXT_OUTLINE_CLAMPED,
@@ -16981,6 +17003,7 @@ mod tests {
             code::UI_FOCUS_PHASE,
             code::UI_POINTER_PHASE,
             code::UI_DRAG_IGNORED,
+            code::UI_TOOLTIP_PANEL_REFUSED,
             code::UI_GROUP_UNRESOLVED,
             code::UI_CLIP_NESTING,
             code::UI_TEXT_OUTLINE_CLAMPED,

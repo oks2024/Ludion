@@ -1112,6 +1112,9 @@ fn extract_inner(
     let settings = world.resource::<crate::SettingsView>();
     let subtitles_on = settings.is_none_or(|view| view.subtitles());
     let subtitle_scale = settings.map_or(1.0, |view| view.subtitle_scale());
+    if world.component_count::<UiTooltipView>() > 0 {
+        groups.reveal(ui::tooltip_draw::panels(world, &ids));
+    }
     let ui_carriers = ids.with_any(
         world,
         &[
@@ -1581,6 +1584,7 @@ fn extract_inner(
             );
         }
         if let Some((slider, value)) = ui::slider::drawn_slider(world, id) {
+            let slider_start = ui_entries.len();
             ui_entries.extend(ui::slider::slider_rows(
                 &hud,
                 &mut poses,
@@ -1590,60 +1594,28 @@ fn extract_inner(
                 value,
                 degraded,
             ));
+            groups.stow(id, &mut ui_entries, slider_start);
         }
     }
-    // Tooltips are read off the elements' rows, before the bars add rows under the same ids, and
-    // appended after the sort, above every element.
-    let mut tooltips: Vec<(Option<EntityId>, UiInstance)> = Vec::new();
-    if world.component_count::<UiTooltipView>() > 0 {
-        let sources =
-            ui::tooltip_draw::sources(&hud, &mut poses, &mut groups, &ids, &ui_entries, degraded);
-        for source in sources {
-            let name = source.view.font.as_deref();
-            let face = fonts.face(name, locale);
-            let Some(laid) = ui::tooltip_draw::lay_out(face, &source, viewport) else {
-                continue;
-            };
-            let draws = resolve_faces(
-                FaceSite {
-                    fonts: &fonts,
-                    name,
-                    locale,
-                    texture_site: TextureSite::Font(source.index, "UiTooltipView"),
-                    outline: None,
-                    size: source.view.size,
-                    viewport,
-                    key: &crate::diagnostics::offender_key(world, source.cursor),
-                },
-                &ui::faces_in(&laid.quads),
-                project_root,
-                assets,
-                &mut textures,
-                &mut path_index,
-                &mut errors,
-                degraded,
-            );
-            tooltips.extend(laid.panel.map(|panel| (laid.key, panel)));
-            for (quads, font, outline) in ui::text_runs(laid.quads, &draws) {
-                let text = UiInstance::Text {
-                    color: source.view.color.map(ui::layout::clean),
-                    text: source.text.to_owned(),
-                    quads,
-                    font,
-                    clip: UiClip::NONE,
-                    outline,
-                    shadow: None,
-                    rotation: UiRotation::NONE,
-                };
-                tooltips.push((laid.key, text));
-            }
-        }
-    }
+    // Tooltip elements are measured off their rows before the bars add rows under the same ids. The
+    // tooltips are drawn after them, since a panel is only then complete, and appended after the sort,
+    // above every element.
+    let sources = if world.component_count::<UiTooltipView>() > 0 {
+        ui::tooltip_draw::sources(&hud, &mut poses, &mut groups, &ids, &ui_entries, degraded)
+    } else {
+        Vec::new()
+    };
     if world.component_count::<UiScrollBar>() > 0 {
-        let keys = ui::scroll_bar::keys_of(world, &ids);
+        let mut keys = ui::scroll_bar::keys_of(world, &ids);
         let mut bars: Vec<(ui::scroll_bar::DrawKey, EntityId)> = Vec::new();
         for (_, id) in ids.with_any(world, &[TypeId::of::<UiScrollBar>()]) {
             if let Some(xf) = groups.resolve(&hud, &mut poses, id, degraded) {
+                // A revealed panel is hidden to `keys_of`, so its own bar takes its topmost row.
+                if xf.panel == Some(id)
+                    && let Some(top) = groups.panel_top(id)
+                {
+                    keys.insert(id, top);
+                }
                 bars.push((ui::scroll_bar::draw_key(&keys, id, &xf), id));
             }
         }
@@ -1659,7 +1631,66 @@ fn extract_inner(
                     (key.0, key.1),
                     degraded,
                 );
+                let start = ui_entries.len();
                 ui_entries.extend(rows);
+                groups.stow(id, &mut ui_entries, start);
+            }
+        }
+    }
+    let mut tooltips: Vec<(Option<EntityId>, UiInstance)> = Vec::new();
+    let winners = ui::tooltip_draw::winners(world, &ids);
+    let mut panels = groups.take_panels();
+    for source in sources {
+        match source.content {
+            ui::tooltip::Content::Panel(panel) => {
+                if winners.get(&panel) == Some(&source.cursor)
+                    && let Some(rows) = panels.remove(&panel)
+                    && let Some(xf) = groups.resolve(&hud, &mut poses, panel, degraded)
+                {
+                    tooltips.extend(ui::tooltip_draw::lay_out_panel(
+                        &source, &xf, rows, viewport,
+                    ));
+                }
+            }
+            ui::tooltip::Content::Text(shown) => {
+                let name = source.view.font.as_deref();
+                let face = fonts.face(name, locale);
+                let Some(laid) = ui::tooltip_draw::lay_out(face, &source, shown, viewport) else {
+                    continue;
+                };
+                let draws = resolve_faces(
+                    FaceSite {
+                        fonts: &fonts,
+                        name,
+                        locale,
+                        texture_site: TextureSite::Font(source.index, "UiTooltipView"),
+                        outline: None,
+                        size: source.view.size,
+                        viewport,
+                        key: &crate::diagnostics::offender_key(world, source.cursor),
+                    },
+                    &ui::faces_in(&laid.quads),
+                    project_root,
+                    assets,
+                    &mut textures,
+                    &mut path_index,
+                    &mut errors,
+                    degraded,
+                );
+                tooltips.extend(laid.panel.map(|panel| (laid.key, panel)));
+                for (quads, font, outline) in ui::text_runs(laid.quads, &draws) {
+                    let text = UiInstance::Text {
+                        color: source.view.color.map(ui::layout::clean),
+                        text: shown.to_owned(),
+                        quads,
+                        font,
+                        clip: UiClip::NONE,
+                        outline,
+                        shadow: None,
+                        rotation: UiRotation::NONE,
+                    };
+                    tooltips.push((laid.key, text));
+                }
             }
         }
     }

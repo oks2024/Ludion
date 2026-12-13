@@ -1,4 +1,4 @@
-//! Text tooltips: [`UiTooltip`], the text of one element, [`UiTooltipView`], the timing,
+//! Tooltips: [`UiTooltip`], the text or panel of one element, [`UiTooltipView`], the timing,
 //! placement and look of every tooltip of one cursor, and [`UiTooltipState`], which tooltip is up
 //! or awaited.
 
@@ -13,7 +13,9 @@ use serde_json::Value;
 use crate::as_stored_f32;
 use crate::ui_shape::UiStroke;
 
-/// The text to show beside a UI element. Empty text shows nothing.
+/// What to show beside a UI element: a `text`, or a `panel` the game owns. Never both (`L1637`).
+/// Neither is legal and shows nothing: a game may fill the text live, or use an empty tooltip to mute
+/// a panel's tooltip for one child.
 ///
 /// ```yaml
 /// components:
@@ -23,6 +25,22 @@ use crate::ui_shape::UiStroke;
 ///       - 40.0
 ///   UiTooltip:
 ///     text: Open the map
+/// ```
+///
+/// A panel is a top-level `UiGroup` authored `visible: false`: an item card, a tech description, a
+/// key picture. The engine times it like a text and draws it beside the element, and never writes
+/// it. The game fills it when `ui_tooltip_step` reports `changed`.
+///
+/// ```yaml
+/// components:
+///   UiRect:
+///     size:
+///       - 40.0
+///       - 40.0
+///   UiTooltip:
+///     panel:
+///       index: 1 # the scene entity holding the card's `UiGroup`
+///       generation: 0
 /// ```
 ///
 /// ```
@@ -55,6 +73,34 @@ pub struct UiTooltip {
     #[serde(skip)]
     #[schemars(skip)]
     pub resolved: Option<String>,
+    /// A top-level `UiGroup` shown beside the element instead of a text (default none). It is authored
+    /// `visible: false` and the engine never writes it. Set this or `text`/`key`, not both (`L1637`);
+    /// a panel the engine cannot show draws nothing (`L1638`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<ludion_ecs::EntityRefSchema>")]
+    pub panel: Option<EntityId>,
+}
+
+impl SemanticValidate for UiTooltip {
+    /// Rejects (`L1637`, `/panel`) a `panel` beside a `key` or a non-empty `text`.
+    fn validate_semantics(value: &Value) -> Vec<Diagnostic> {
+        let set = |field: &str| value.get(field).is_some_and(|v| !v.is_null());
+        let text = value
+            .get("text")
+            .and_then(Value::as_str)
+            .is_some_and(|text| !text.is_empty());
+        if !set("panel") || !(text || set("key")) {
+            return Vec::new();
+        }
+        vec![
+            Diagnostic::new(
+                code::UI_TOOLTIP_INVALID,
+                "a `UiTooltip` with a `panel` takes no `text` or `key`",
+            )
+            .with_path("/panel")
+            .with_help("keep the panel or the text, not both; `ludion explain L1637`"),
+        ]
+    }
 }
 
 impl UiTooltip {
@@ -272,12 +318,20 @@ pub struct UiTooltipState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Option<ludion_ecs::EntityRefSchema>")]
     pub source: Option<EntityId>,
-    /// The tick the wait for `source` ends; none with a `source` after a press (default none).
+    /// The tick the wait for `source` ends, or the later tick its tooltip came up when the text or
+    /// panel arrived after the wait, or it took a panel; none with a `source` after a press, or after
+    /// another cursor took its panel (default none).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub due: Option<u64>,
     /// The tooltip of `source` is up (default `false`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub shown: bool,
+    /// The panel the tooltip that is up shows; none for a text, and while none is up (default none).
+    /// Of two cursors on one panel the one that came up last keeps it: the other's `due` is cleared,
+    /// so it is down from its next step until its own tooltip comes up again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<ludion_ecs::EntityRefSchema>")]
+    pub panel: Option<EntityId>,
     /// The tick the last tooltip went away; none while one is up (default none).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hid: Option<u64>,
@@ -316,6 +370,10 @@ mod tests {
             key: Some("k".into()),
             args: [("n".to_string(), "1".to_string())].into(),
             resolved: None,
+            panel: Some(EntityId {
+                index: 4,
+                generation: 2,
+            }),
         };
         let value = serde_json::to_value(&tooltip).unwrap();
         assert_eq!(serde_json::from_value::<UiTooltip>(value).unwrap(), tooltip);
@@ -359,6 +417,34 @@ mod tests {
     }
 
     #[test]
+    fn a_panel_is_absent_when_none_and_is_one_content() {
+        let panel = json!({ "index": 1, "generation": 0 });
+        assert!(
+            serde_json::to_value(UiTooltip::default())
+                .unwrap()
+                .get("panel")
+                .is_none()
+        );
+        let found = |value: Value| {
+            UiTooltip::validate_semantics(&value)
+                .into_iter()
+                .inspect(|d| assert_eq!(d.code.as_str(), "L1637"))
+                .map(|d| d.path.unwrap())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(found(json!({ "panel": panel, "text": "a" })), ["/panel"]);
+        assert_eq!(found(json!({ "panel": panel, "key": "k" })), ["/panel"]);
+        for clean in [
+            json!({}),
+            json!({ "text": "a", "key": "k" }),
+            json!({ "panel": panel }),
+            json!({ "panel": panel, "text": "" }),
+        ] {
+            assert!(found(clean.clone()).is_empty(), "{clean}");
+        }
+    }
+
+    #[test]
     fn a_state_round_trips_and_serializes_nothing_at_default() {
         assert_eq!(
             serde_json::from_value::<UiTooltipState>(json!({})).unwrap(),
@@ -375,6 +461,10 @@ mod tests {
             }),
             due: Some(40),
             shown: true,
+            panel: Some(EntityId {
+                index: 4,
+                generation: 0,
+            }),
             hid: Some(2),
             by_focus: true,
             interrupt: Some(UiTooltipInterrupt::Scroll),

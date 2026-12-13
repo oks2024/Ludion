@@ -16311,7 +16311,7 @@
   "UiTooltip": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "UiTooltip",
-    "description": "The text to show beside a UI element. Empty text shows nothing.\n\n```yaml\ncomponents:\n  UiRect:\n    size:\n      - 40.0\n      - 40.0\n  UiTooltip:\n    text: Open the map\n```\n\n```\nuse ludion_components::UiTooltip;\n\nlet tooltip: UiTooltip = serde_json::from_value(serde_json::json!({\n    \"text\": \"Open the map\",\n}))\n.unwrap();\nassert_eq!(tooltip.shown(), \"Open the map\");\n```",
+    "description": "What to show beside a UI element: a `text`, or a `panel` the game owns. Never both (`L1637`).\nNeither is legal and shows nothing: a game may fill the text live, or use an empty tooltip to mute\na panel's tooltip for one child.\n\n```yaml\ncomponents:\n  UiRect:\n    size:\n      - 40.0\n      - 40.0\n  UiTooltip:\n    text: Open the map\n```\n\nA panel is a top-level `UiGroup` authored `visible: false`: an item card, a tech description, a\nkey picture. The engine times it like a text and draws it beside the element, and never writes\nit. The game fills it when `ui_tooltip_step` reports `changed`.\n\n```yaml\ncomponents:\n  UiRect:\n    size:\n      - 40.0\n      - 40.0\n  UiTooltip:\n    panel:\n      index: 1 # the scene entity holding the card's `UiGroup`\n      generation: 0\n```\n\n```\nuse ludion_components::UiTooltip;\n\nlet tooltip: UiTooltip = serde_json::from_value(serde_json::json!({\n    \"text\": \"Open the map\",\n}))\n.unwrap();\nassert_eq!(tooltip.shown(), \"Open the map\");\n```",
     "type": "object",
     "properties": {
       "text": {
@@ -16331,6 +16331,30 @@
         "type": "object",
         "additionalProperties": {
           "type": "string"
+        }
+      },
+      "panel": {
+        "description": "A top-level `UiGroup` shown beside the element instead of a text (default none). It is authored\n`visible: false` and the engine never writes it. Set this or `text`/`key`, not both (`L1637`);\na panel the engine cannot show draws nothing (`L1638`).",
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "index": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "generation": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "index",
+          "generation"
+        ],
+        "x-entity-ref": {
+          "allow_self": false
         }
       }
     }
@@ -16366,7 +16390,7 @@
         }
       },
       "due": {
-        "description": "The tick the wait for `source` ends; none with a `source` after a press (default none).",
+        "description": "The tick the wait for `source` ends, or the later tick its tooltip came up when the text or\npanel arrived after the wait, or it took a panel; none with a `source` after a press, or after\nanother cursor took its panel (default none).",
         "type": [
           "integer",
           "null"
@@ -16377,6 +16401,30 @@
       "shown": {
         "description": "The tooltip of `source` is up (default `false`).",
         "type": "boolean"
+      },
+      "panel": {
+        "description": "The panel the tooltip that is up shows; none for a text, and while none is up (default none).\nOf two cursors on one panel the one that came up last keeps it: the other's `due` is cleared,\nso it is down from its next step until its own tooltip comes up again.",
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "index": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "generation": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "index",
+          "generation"
+        ],
+        "x-entity-ref": {
+          "allow_self": false
+        }
       },
       "hid": {
         "description": "The tick the last tooltip went away; none while one is up (default none).",

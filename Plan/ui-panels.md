@@ -17,7 +17,7 @@
 > **Chunk 6e mechanized** (wheel on a value: V26–V30).
 > **Chunk 6f mechanized** (step buttons: V31–V37, docs topic `ui-value-step`).
 > **Chunk 6g mechanized** (example `ui_value`).
-> **Chunks 7a–7c mechanized** (text tooltips: T1–T9, `L1637`, docs topic `ui-tooltip`).
+> **Chunks 7a–7e mechanized** (tooltips, text and panel: T1–T13, `L1637`, `L1638`, docs topic `ui-tooltip`, example `ui_tooltip`).
 > **Decision P11 is provisional — the owner has not confirmed it.**
 >
 > Owed: a gallery scene for ui-panels and its Windows/macOS goldens (a 24-card grid and an order menu
@@ -525,9 +525,35 @@ state depend on a presentation entity, or starve a player.
 
 **T9. Not built,** each with its trigger:
 - Tooltips on the lines of a `UiList` or the items of a `UiRadial` — a screen whose items cannot be elements of their own.
-- Styled runs in the text — a tooltip that needs two styles or an icon.
+- Styled runs in the text — a tooltip that needs two styles in one run of text.
 - A box that follows the pointer — a game or a sitting that judges the fixed box wrong.
 - Touch — touch input in the engine.
+
+**T10. A panel is shown by extract; nothing is written to the world.** `UiTooltip.panel` names a top-level `UiGroup`
+authored `visible: false`: an item card, a description, a key picture. Extract resolves it as visible in its own
+`UiGroups`, sets its rows aside and moves them by one translation to the place T7 gives its group box. Every other
+reader still sees it hidden, so it is never picked, focused or scrolled and no hash moves. The game fills it when the
+step reports `changed`. *Rejected:* a step write, as for the drag ghost (D3): the sim knows neither the render extent nor
+the fitted size, so it cannot flip or clamp; every move would be hashed, a step that stops would leave the panel on
+screen (T6 again), and pick, focus and wheel would each need an exclusion.
+
+**T11. Panel or text, and refusals.** Both is `L1637`, and a live write of both shows the panel; neither is legal, for a
+text filled live or a child that mutes. A panel that is dead, of the other kind, without a `UiGroup`, nested, the element
+or above it, in the focus system, world-anchored or `visible: true` is `L1638` and shows nothing. *Why no fall back to
+the text:* a scene would ship with a card nobody sees and no sign of it. The kind is checked first, from the id alone,
+so a sim cursor never reads a presentation entity.
+
+**T12. Two cursors, one panel: the last to come up owns it,** within a tick the one stepped last. A cursor whose
+tooltip goes up on a panel, or that switches to it while up, takes it: `UiTooltipState.panel` names it, its `due`
+becomes this tick and the other holders' `due` is cleared, so they go down at their next step and stay without it until
+their own tooltip comes up again. *Why the panel does not go back:* it holds the other element's content, and the step
+of the first reports no change, so the game would not refill it. So who owns a panel never depends on what is drawn: if
+the owner's element is culled or faded, nobody draws it. Drawing takes the greatest `(due, cursor)`, for the authored
+states no step has run on. Two players who read cards at the same time need a panel each.
+
+**T13. A panel's box is its group box this frame:** fitted, scaled, the bounds of a rotated one; no clip or screen edge
+cuts it, a child outside it draws but does not count, and only `side`, `gap` and the delays of the view apply. Its rows
+are tooltip rows (T7), sorted among themselves by `(order, id)`.
 
 ## Amendment to `Plan/ui-widgets.md`
 
@@ -560,6 +586,9 @@ triggers fired, the widget tree stays refused (P11), input routing becomes one c
 - **7a — tooltip components.** `UiTooltip`, `UiTooltipView`, `L1637`, localisation and the scene checks, T1.
 - **7b — tooltip step.** `ui_tooltip_step`, `UiTooltipState`, T2–T6 and T8, scripted and model tests.
 - **7c — tooltip draw.** Placement and extract, numeric tests, a staged gallery scene, docs topic `ui-tooltip`, T7.
+- **7d — tooltip panels.** `UiTooltip.panel`, `L1638`, the reveal in extract, T10–T13.
+- **7e — example.** `ui_tooltip`: two settings with text tooltips and a grid of items sharing one card, run by mouse and
+  by pad; the topic covers panels.
 
 ## Deferred / non-goals
 

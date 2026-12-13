@@ -393,7 +393,7 @@ pub fn ui_pointer_step(
     let drag_ghost = carried
         .and_then(|(_, d)| d.ghost)
         .zip(source)
-        .filter(|&(g, source)| is_ghost(world, g, source, presentation))
+        .filter(|&(g, source)| floating_refusal(world, g, source).is_none())
         .map(|(g, _)| g);
 
     let activation = if pointer.released
@@ -888,18 +888,32 @@ fn crossed(from: [f32; 2], to: [f32; 2], viewport: (u32, u32), threshold: f32) -
     x * x + y * y >= threshold * threshold
 }
 
-/// A top-level `UiGroup` of the cursor's kind that moving and hiding cannot take `source` or a
-/// focus item with.
-fn is_ghost(world: &World, id: EntityId, source: EntityId, presentation: bool) -> bool {
-    is_presentation(id) == presentation
-        && !group_chain(world, source).any(|at| at == id)
-        && !world.has::<UiFocusable>(id)
-        && !world.has::<UiFocusGroup>(id)
-        && world
-            .get::<UiGroup>(id)
-            .ok()
-            .flatten()
-            .is_some_and(|g| g.group.is_none())
+/// Why `id` cannot float for `source`, as a drag ghost or a tooltip panel does: `None` for a
+/// top-level `UiGroup` of the source's kind that moving and hiding cannot take `source` or a focus
+/// item with. The kind is told from the id alone, so a sim cursor never reads a presentation entity.
+pub(super) fn floating_refusal(
+    world: &World,
+    id: EntityId,
+    source: EntityId,
+) -> Option<&'static str> {
+    if is_presentation(id) != is_presentation(source) {
+        return Some("it is not of the element's kind, sim or presentation");
+    }
+    if !world.is_alive(id) {
+        return Some("it is dead");
+    }
+    let Some(group) = world.get::<UiGroup>(id).ok().flatten() else {
+        return Some("it has no `UiGroup`");
+    };
+    if group.group.is_some() {
+        Some("its `UiGroup` has a `group`")
+    } else if group_chain(world, source).any(|at| at == id) {
+        Some("it is the element or one of its `group` ancestors")
+    } else if world.has::<UiFocusable>(id) || world.has::<UiFocusGroup>(id) {
+        Some("it carries `UiFocusable` or `UiFocusGroup`")
+    } else {
+        None
+    }
 }
 
 /// Shows the ghost with its box centred on the pointer, writing only a change.

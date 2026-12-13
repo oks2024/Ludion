@@ -9,9 +9,10 @@ use ludion_core::time::{SimTime, TickRate};
 use ludion_ecs::{SystemCtx, World};
 use ludion_engine::components::{
     Anchor, UiAnchorBehind, UiAnchorShow, UiClipShape, UiEase, UiFocus, UiFocusGroup, UiFocusState,
-    UiFocusable, UiGroup, UiLayout, UiLayoutDirection, UiList, UiListItem, UiRadial, UiRadialItem,
-    UiRect, UiScrollBar, UiShape, UiShapeType, UiStroke, UiText, UiTooltip, UiTooltipState,
-    UiTooltipView, UiTween, UiTweenField, UiTweenRepeat, UiTweenTrack, UiWorldAnchor,
+    UiFocusable, UiGroup, UiLayout, UiLayoutDirection, UiLayoutFit, UiList, UiListItem,
+    UiPointerState, UiRadial, UiRadialItem, UiRect, UiScrollBar, UiShape, UiShapeType, UiStroke,
+    UiText, UiTooltip, UiTooltipSide, UiTooltipState, UiTooltipView, UiTween, UiTweenField,
+    UiTweenRepeat, UiTweenTrack, UiWorldAnchor,
 };
 use ludion_engine::ui::{
     UiFocusNav, UiPointer, ui_focus_step, ui_pick, ui_pointer_step, ui_tooltip_step,
@@ -1510,4 +1511,1094 @@ fn the_staged_gallery_scene_shows_both_its_tooltips() {
     for [x, y, w, h] in panels {
         assert!(x >= 0.0 && y >= 0.0 && x + w <= 1920.0 && y + h <= 1080.0);
     }
+}
+
+// ---- panels ----
+
+const EXTENTS: [(u32, u32); 4] = [(1920, 1080), (2560, 1080), (320, 180), (1080, 1920)];
+const CARD: [f32; 4] = [0.3, 0.6, 0.9, 1.0];
+const HIDDEN_COLOR: [f32; 4] = [0.9, 0.1, 0.9, 1.0];
+
+fn paneled(panel: EntityId) -> UiTooltip {
+    UiTooltip {
+        panel: Some(panel),
+        ..UiTooltip::default()
+    }
+}
+
+fn hidden(offset: [f32; 2], size: [f32; 2]) -> UiGroup {
+    UiGroup {
+        visible: false,
+        ..group(offset, size)
+    }
+}
+
+/// A rect of `color` over the whole box of `panel`.
+fn fill(engine: &mut Engine, panel: EntityId, color: [f32; 4]) {
+    spawn(
+        engine,
+        UiRect {
+            group: Some(panel),
+            fill_group: true,
+            color,
+            ..UiRect::default()
+        },
+    );
+}
+
+/// A 40 × 40 element at `offset` with `panel` as its tooltip.
+fn paneled_element(engine: &mut Engine, offset: [f32; 2], panel: EntityId) -> EntityId {
+    let id = spawn(engine, rect(offset, [40.0, 40.0]));
+    add(engine, id, paneled(panel));
+    id
+}
+
+/// `[x, y, w, h]` around every row, on screen or not.
+#[track_caller]
+fn around(rows: &[UiInstance]) -> [f32; 4] {
+    let mut out = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+    for [l, t, r, b] in rows.iter().filter_map(row_box) {
+        out = [out[0].min(l), out[1].min(t), out[2].max(r), out[3].max(b)];
+    }
+    [out[0], out[1], out[2] - out[0], out[3] - out[1]]
+}
+
+/// The colours of the rect rows, in draw order.
+fn colors(rows: &[UiInstance]) -> Vec<[f32; 4]> {
+    rows.iter()
+        .filter_map(|row| match row {
+            UiInstance::Rect { color, .. } => Some(*color),
+            _ => None,
+        })
+        .collect()
+}
+
+#[track_caller]
+fn close(found: [f32; 4], wanted: [f32; 4], what: &str) {
+    for i in 0..4 {
+        assert!(
+            (found[i] - wanted[i]).abs() < 0.05,
+            "{what}: {found:?} != {wanted:?}"
+        );
+    }
+}
+
+/// `panel` sits on the first side of `element` it fits on, `side` first, and on screen.
+#[track_caller]
+fn placed(
+    panel: [f32; 4],
+    element: [f32; 4],
+    side: UiTooltipSide,
+    viewport: (u32, u32),
+    what: &str,
+) {
+    use UiTooltipSide::{Above, Below, Left, Right};
+    let [_, _, w, h] = panel;
+    let [ex, ey, ew, eh] = element;
+    let [sw, sh] = [viewport.0 as f32, viewport.1 as f32];
+    let gap = GAP * sh / 1080.0;
+    let order = match side {
+        Above => [Above, Below, Right, Left],
+        Below => [Below, Above, Right, Left],
+        Left => [Left, Right, Below, Above],
+        Right => [Right, Left, Below, Above],
+    };
+    let side = order
+        .into_iter()
+        .find(|side| match side {
+            Above => ey - gap - h >= 0.0,
+            Below => ey + eh + gap + h <= sh,
+            Left => ex - gap - w >= 0.0,
+            Right => ex + ew + gap + w <= sw,
+        })
+        .expect("a side fits");
+    let [cx, cy] = [ex + ew * 0.5 - w * 0.5, ey + eh * 0.5 - h * 0.5];
+    let ideal = match side {
+        Above => [cx, ey - gap - h],
+        Below => [cx, ey + eh + gap],
+        Left => [ex - gap - w, cy],
+        Right => [ex + ew + gap, cy],
+    };
+    let at = [ideal[0].min(sw - w).max(0.0), ideal[1].min(sh - h).max(0.0)];
+    close(panel, [at[0], at[1], w, h], what);
+}
+
+/// A panel with a background over its box: fixed, fitted to its content, scaled or rotated. Its
+/// size, in canvas units, comes with it.
+fn boxed_panel(engine: &mut Engine, kind: usize) -> (EntityId, [f32; 2]) {
+    let mut shape = hidden([0.0, 0.0], [200.0, 100.0]);
+    let mut size = [200.0, 100.0];
+    match kind {
+        0 => {}
+        1 => shape.size = [10.0, 10.0],
+        2 => {
+            shape.scale = 1.5;
+            size = [300.0, 150.0];
+        }
+        _ => {
+            shape.rotation = 30.0;
+            let (sin, cos) = ludion_core::math::sin_cos(30f32.to_radians());
+            size = [200.0 * cos + 100.0 * sin, 200.0 * sin + 100.0 * cos];
+        }
+    }
+    let panel = spawn(engine, shape);
+    fill(engine, panel, CARD);
+    if kind == 1 {
+        add(engine, panel, fitted());
+        for _ in 0..3 {
+            spawn(
+                engine,
+                UiRect {
+                    group: Some(panel),
+                    ..rect([0.0, 0.0], [150.0, 30.0])
+                },
+            );
+        }
+        size = [150.0, 90.0];
+    }
+    (panel, size)
+}
+
+fn fitted() -> UiLayout {
+    UiLayout {
+        fit: UiLayoutFit::Both,
+        gap: 0.0,
+        padding: 0.0,
+        ..UiLayout::default()
+    }
+}
+
+#[test]
+fn a_panel_is_placed_beside_its_element_at_every_edge_side_and_extent() {
+    use UiTooltipSide::{Above, Below, Left, Right};
+    let places = [
+        Anchor::TopLeft,
+        Anchor::TopCenter,
+        Anchor::TopRight,
+        Anchor::CenterLeft,
+        Anchor::Center,
+        Anchor::CenterRight,
+        Anchor::BottomLeft,
+        Anchor::BottomCenter,
+        Anchor::BottomRight,
+    ];
+    for kind in 0..4 {
+        for anchor in places {
+            let mut engine = engine();
+            let source = spawn(
+                &mut engine,
+                UiRect {
+                    anchor,
+                    size: [40.0, 40.0],
+                    ..UiRect::default()
+                },
+            );
+            let (panel, size) = boxed_panel(&mut engine, kind);
+            add(&mut engine, source, paneled(panel));
+            let cursor = cursor(&mut engine, UiTooltipView::default(), source);
+            let root = engine.project_root().to_path_buf();
+            for side in [Above, Below, Left, Right] {
+                let view = UiTooltipView {
+                    side,
+                    ..UiTooltipView::default()
+                };
+                add(&mut engine, cursor, view);
+                for viewport in EXTENTS {
+                    let what = format!("kind {kind} {anchor:?} {side:?} {viewport:?}");
+                    let rows = tooltip_in(&mut engine, cursor, viewport, &root);
+                    let found = around(&rows);
+                    let ps = viewport.1 as f32 / 1080.0;
+                    let [w, h] = [size[0] * ps, size[1] * ps];
+                    close([0.0, 0.0, found[2], found[3]], [0.0, 0.0, w, h], &what);
+                    add(&mut engine, cursor, UiTooltipState::default());
+                    let element = union_box(&scene_of(&engine, viewport, &root).ui, viewport);
+                    add(&mut engine, cursor, shown(source));
+                    placed(found, element, side, viewport, &what);
+                }
+            }
+        }
+    }
+}
+
+/// `row` moved by `d`: its geometry, its clip boxes and the pivot of a turned one.
+fn moved(row: &UiInstance, d: [f32; 2]) -> UiInstance {
+    let mut row = row.clone();
+    let (clip, rotation) = match &mut row {
+        UiInstance::Rect {
+            rect_px,
+            clip,
+            rotation,
+            ..
+        } => {
+            rect_px[0] += d[0];
+            rect_px[1] += d[1];
+            (clip, rotation)
+        }
+        UiInstance::Text {
+            quads,
+            clip,
+            rotation,
+            ..
+        } => {
+            for q in quads {
+                q.pos = [
+                    q.pos[0] + d[0],
+                    q.pos[1] + d[1],
+                    q.pos[2] + d[0],
+                    q.pos[3] + d[1],
+                ];
+            }
+            (clip, rotation)
+        }
+        UiInstance::Shape {
+            origin_px,
+            clip,
+            rotation,
+            ..
+        }
+        | UiInstance::Polygon {
+            origin_px,
+            clip,
+            rotation,
+            ..
+        } => {
+            origin_px[0] += d[0];
+            origin_px[1] += d[1];
+            (clip, rotation)
+        }
+    };
+    if rotation.radians != 0.0 {
+        rotation.pivot_px[0] += d[0];
+        rotation.pivot_px[1] += d[1];
+    }
+    for b in clip.boxes.iter_mut().flatten() {
+        b.rect_px[0] += d[0];
+        b.rect_px[1] += d[1];
+    }
+    row
+}
+
+/// A panel with every kind of child, nested groups, a clip, sliders and a scroller with a bar.
+fn rich_panel(engine: &mut Engine, visible: bool) -> EntityId {
+    let mut shape = group([200.0, 200.0], [400.0, 400.0]);
+    shape.clip = UiClipShape::Rect;
+    shape.visible = visible;
+    let panel = spawn(engine, shape);
+    add(engine, panel, UiValue::default());
+    add(engine, panel, UiSlider::default());
+    fill(engine, panel, CARD);
+    let child = |offset, size| UiRect {
+        group: Some(panel),
+        ..rect(offset, size)
+    };
+    spawn(
+        engine,
+        UiRect {
+            order: 1,
+            ..child([10.0, 10.0], [40.0, 40.0])
+        },
+    );
+    // Cut by the panel's own clip.
+    spawn(engine, child([380.0, 10.0], [60.0, 20.0]));
+    spawn(
+        engine,
+        UiRect {
+            visible: false,
+            color: HIDDEN_COLOR,
+            ..child([10.0, 60.0], [40.0, 40.0])
+        },
+    );
+    spawn(
+        engine,
+        UiText {
+            group: Some(panel),
+            offset: [10.0, 110.0],
+            text: "label".into(),
+            size: 16.0,
+            ..UiText::default()
+        },
+    );
+    spawn(
+        engine,
+        UiList {
+            group: Some(panel),
+            offset: [120.0, 110.0],
+            items: ["one", "two"].map(item).to_vec(),
+            ..UiList::default()
+        },
+    );
+    spawn(
+        engine,
+        UiShape {
+            group: Some(panel),
+            anchor: Anchor::TopLeft,
+            offset: [40.0, 240.0],
+            shape: UiShapeType::Circle { radius: 20.0 },
+            fill: Some([1.0; 4]),
+            ..UiShape::default()
+        },
+    );
+    spawn(
+        engine,
+        UiRadial {
+            group: Some(panel),
+            items: ["n", "s"]
+                .map(|text| UiRadialItem {
+                    text: text.into(),
+                    ..UiRadialItem::default()
+                })
+                .to_vec(),
+            ..UiRadial::default()
+        },
+    );
+    let nested = |offset, size| UiGroup {
+        group: Some(panel),
+        ..group(offset, size)
+    };
+    let slider = spawn(engine, nested([200.0, 200.0], [150.0, 20.0]));
+    add(engine, slider, UiValue::default());
+    add(engine, slider, UiSlider::default());
+    let gone = spawn(
+        engine,
+        UiGroup {
+            visible: false,
+            ..nested([10.0, 280.0], [40.0, 40.0])
+        },
+    );
+    spawn(
+        engine,
+        UiRect {
+            group: Some(gone),
+            color: HIDDEN_COLOR,
+            ..rect([0.0, 0.0], [40.0, 40.0])
+        },
+    );
+    let mut clipped = nested([60.0, 280.0], [40.0, 40.0]);
+    clipped.clip = UiClipShape::Rect;
+    let clipped = spawn(engine, clipped);
+    spawn(
+        engine,
+        UiRect {
+            group: Some(clipped),
+            ..rect([0.0, 0.0], [80.0, 80.0])
+        },
+    );
+    let mut scroller = nested([200.0, 240.0], [100.0, 80.0]);
+    scroller.clip = UiClipShape::Rect;
+    let scroller = spawn(engine, scroller);
+    scrolling_rows(engine, scroller);
+    panel
+}
+
+/// Makes `id` a scrolled scroller of four rows with a bar.
+fn scrolling_rows(engine: &mut Engine, id: EntityId) {
+    add(
+        engine,
+        id,
+        UiLayout {
+            scroll: 20.0,
+            ..UiLayout::default()
+        },
+    );
+    add(engine, id, UiScrollBar::default());
+    for _ in 0..4 {
+        spawn(
+            engine,
+            UiRect {
+                group: Some(id),
+                ..rect([0.0, 0.0], [80.0, 40.0])
+            },
+        );
+    }
+}
+
+/// A panel that is itself a scroller with a bar.
+fn scroller_panel(engine: &mut Engine, visible: bool) -> EntityId {
+    let mut shape = group([200.0, 200.0], [100.0, 80.0]);
+    shape.clip = UiClipShape::Rect;
+    shape.visible = visible;
+    let panel = spawn(engine, shape);
+    scrolling_rows(engine, panel);
+    panel
+}
+
+#[test]
+fn every_row_of_a_panel_is_the_row_of_the_visible_one_moved_by_one_delta() {
+    type Build = fn(&mut Engine, bool) -> EntityId;
+    for (name, build) in [
+        ("rich", rich_panel as Build),
+        ("scroller", scroller_panel as Build),
+    ] {
+        // The same world twice: the panel authored visible, and hidden under a tooltip.
+        let world = |visible: bool| {
+            let mut engine = engine();
+            let source = spawn(&mut engine, rect([900.0, 800.0], [40.0, 40.0]));
+            let panel = build(&mut engine, visible);
+            add(&mut engine, source, paneled(panel));
+            (engine, source)
+        };
+        let (visible, _) = world(true);
+        let authored = &ui_in(&visible, HD)[1..];
+        let (mut engine, source) = world(false);
+        let cursor = cursor(&mut engine, UiTooltipView::default(), source);
+        let rows = tooltip(&mut engine, cursor);
+        assert_eq!(rows.len(), authored.len(), "{name}");
+        assert!(rows.len() >= 5, "{name}: {}", rows.len());
+        assert!(!colors(&rows).contains(&HIDDEN_COLOR), "{name}");
+        let [from, to] = [origin(&authored[0]), origin(&rows[0])];
+        let delta = [to[0] - from[0], to[1] - from[1]];
+        assert!(delta != [0.0, 0.0], "{name}");
+        let wanted: Vec<UiInstance> = authored.iter().map(|row| moved(row, delta)).collect();
+        assert_eq!(rows, wanted, "{name}");
+    }
+}
+
+#[test]
+fn the_element_of_a_panel_may_be_scrolled_anchored_or_clamped() {
+    // Half of the element is scrolled out.
+    let mut scrolling = engine();
+    let [first, ..] = scrolled(&mut scrolling, 50.0);
+    let visible = union_box(&ui_in(&scrolling, HD)[..1], HD);
+    let (panel, _) = boxed_panel(&mut scrolling, 0);
+    add(&mut scrolling, first, paneled(panel));
+    let cursor_id = cursor(&mut scrolling, UiTooltipView::default(), first);
+    placed(
+        around(&tooltip(&mut scrolling, cursor_id)),
+        visible,
+        UiTooltipSide::Above,
+        HD,
+        "scrolled",
+    );
+
+    // World-anchored, under blending: the panel moves with the element unless it is clamped.
+    for (width, still) in [(200.0, false), (1900.0, true)] {
+        let mut engine = Engine::builder()
+            .system("move", slide_target)
+            .build()
+            .expect("the game builds");
+        engine.load_inline_scene(SCENE).expect("the scene loads");
+        let element = engine.world_mut().spawn_presentation();
+        marker([40.0, 20.0])(&mut engine, element);
+        let panel = engine.world_mut().spawn_presentation();
+        add(&mut engine, panel, hidden([0.0, 0.0], [width, 40.0]));
+        let background = engine.world_mut().spawn_presentation();
+        add(
+            &mut engine,
+            background,
+            UiRect {
+                group: Some(panel),
+                fill_group: true,
+                ..UiRect::default()
+            },
+        );
+        add(&mut engine, element, paneled(panel));
+        let anchor = anchored_to(&engine, UiAnchorBehind::Clamp, [0.0; 3]);
+        add(&mut engine, element, anchor);
+        let view = engine.world_mut().spawn_presentation();
+        add(&mut engine, view, UiTooltipView::default());
+        add(&mut engine, view, shown(element));
+        let (prev_scene, prev) = present(&mut engine);
+        let (next, data) = present(&mut engine);
+        let mid = blend(&prev_scene, &prev, &next, &data, 0.5);
+        assert_eq!(next.ui.len(), 2);
+        assert_eq!(data.ui.len(), 2);
+        let step = [0, 1].map(|i| origin(&mid.ui[i])[0] - origin(&next.ui[i])[0]);
+        assert!(step[0] != 0.0, "{step:?}");
+        if still {
+            assert_eq!(step[1], 0.0, "{width}");
+        } else {
+            assert!((step[0] - step[1]).abs() < 1e-3, "{width}: {step:?}");
+        }
+    }
+}
+
+#[test]
+fn a_panel_growing_past_the_edge_changes_side_once_and_stays_on_screen() {
+    let mut engine = engine();
+    let panel = spawn(&mut engine, hidden([0.0, 0.0], [10.0, 10.0]));
+    add(&mut engine, panel, fitted());
+    let source = paneled_element(&mut engine, [1880.0, 90.0], panel);
+    let cursor_id = cursor(&mut engine, UiTooltipView::default(), source);
+    let mut sides = Vec::new();
+    for i in 0..40 {
+        spawn(
+            &mut engine,
+            UiRect {
+                group: Some(panel),
+                ..rect([0.0, 0.0], [60.0, 20.0])
+            },
+        );
+        let [x, y, w, h] = around(&tooltip(&mut engine, cursor_id));
+        assert!(
+            x >= 0.0 && y >= 0.0 && x + w <= 1920.0 && y + h <= 1080.0,
+            "{i}: {x} {y} {w} {h}"
+        );
+        let above = y + h <= 90.0;
+        if sides.last() != Some(&above) {
+            sides.push(above);
+        }
+    }
+    assert_eq!(sides, [true, false]);
+}
+
+#[test]
+fn panels_draw_over_every_element_in_their_cursors_turn() {
+    let mut engine = engine();
+    spawn(
+        &mut engine,
+        UiRect {
+            order: i32::MAX,
+            ..rect([0.0, 0.0], [1920.0, 1080.0])
+        },
+    );
+    let texted = element(&mut engine, [200.0, 500.0], [40.0, 40.0], "text");
+    let panel = spawn(&mut engine, hidden([0.0, 0.0], [100.0, 100.0]));
+    let [green, red] = [[0.0, 1.0, 0.0, 1.0], [1.0, 0.0, 0.0, 1.0]];
+    for (order, color) in [(5, green), (0, red)] {
+        spawn(
+            &mut engine,
+            UiRect {
+                order,
+                group: Some(panel),
+                color,
+                ..rect([0.0, 0.0], [50.0, 50.0])
+            },
+        );
+    }
+    let carded = paneled_element(&mut engine, [900.0, 500.0], panel);
+    cursor(&mut engine, UiTooltipView::default(), carded);
+    cursor(&mut engine, UiTooltipView::default(), texted);
+    let rows = ui_in(&engine, HD);
+    let tail = &rows[rows.len() - 4..];
+    assert_eq!(colors(&tail[..2]), [red, green], "by (order, id)");
+    assert!(matches!(tail[2], UiInstance::Shape { .. }), "{tail:?}");
+    assert!(matches!(&tail[3], UiInstance::Text { text, .. } if text == "text"));
+}
+
+/// The x centre of the one card drawn among `rows`.
+#[track_caller]
+fn card_centre(rows: &[UiInstance]) -> f32 {
+    let found: Vec<[f32; 4]> = rows
+        .iter()
+        .filter_map(|row| match row {
+            UiInstance::Rect { color, rect_px, .. } if *color == CARD => Some(*rect_px),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(found.len(), 1, "drawn once: {found:?}");
+    found[0][0] + found[0][2] * 0.5
+}
+
+#[test]
+fn a_shared_panel_goes_to_the_cursor_that_came_up_last() {
+    let up = |source, due| UiTooltipState {
+        due: Some(due),
+        ..shown(source)
+    };
+    let mut shared = engine();
+    let panel = spawn(&mut shared, hidden([0.0, 0.0], [100.0, 60.0]));
+    fill(&mut shared, panel, CARD);
+    let a = paneled_element(&mut shared, [300.0, 500.0], panel);
+    let b = paneled_element(&mut shared, [900.0, 500.0], panel);
+    let low = cursor(&mut shared, UiTooltipView::default(), a);
+    let high = cursor(&mut shared, UiTooltipView::default(), b);
+    let mut at = |low_due, high_due| {
+        add(&mut shared, low, up(a, low_due));
+        add(&mut shared, high, up(b, high_due));
+        card_centre(&ui_in(&shared, HD))
+    };
+    assert_eq!(at(10, 20), 920.0, "the later one");
+    assert_eq!(at(20, 10), 320.0, "whichever its cursor");
+    assert_eq!(at(10, 10), 920.0, "a tie goes to the greater cursor");
+
+    // The winner's element is culled: nobody draws the panel, which holds the winner's content.
+    let mut culling = engine();
+    let [.., culled] = scrolled(&mut culling, 0.0);
+    let panel = spawn(&mut culling, hidden([0.0, 0.0], [100.0, 60.0]));
+    fill(&mut culling, panel, CARD);
+    let a = paneled_element(&mut culling, [300.0, 800.0], panel);
+    add(&mut culling, culled, paneled(panel));
+    let first = cursor(&mut culling, UiTooltipView::default(), a);
+    let second = cursor(&mut culling, UiTooltipView::default(), culled);
+    add(&mut culling, first, up(a, 10));
+    add(&mut culling, second, up(culled, 20));
+    let rows = ui_in(&culling, HD);
+    assert!(!colors(&rows).contains(&CARD), "{rows:?}");
+}
+
+/// Two cursors, `low` and `high` by id, on elements `a` and `b` that share a panel whose one line
+/// the game fills with the element's name on `changed`.
+struct Sharing {
+    engine: Engine,
+    panel: EntityId,
+    line: EntityId,
+    elements: [EntityId; 2],
+    /// The clipping group around `b`.
+    around_b: EntityId,
+    cursors: [EntityId; 2],
+    tick: u64,
+}
+
+const NAMES: [&str; 2] = ["a", "b"];
+/// The x centres of the two elements.
+const CENTRES: [f32; 2] = [320.0, 920.0];
+
+impl Sharing {
+    fn new() -> Sharing {
+        let mut engine = engine();
+        let panel = spawn(&mut engine, hidden([0.0, 0.0], [120.0, 40.0]));
+        let line = card_line(&mut engine, panel);
+        let a = paneled_element(&mut engine, [300.0, 500.0], panel);
+        let mut shape = group([900.0, 500.0], [40.0, 40.0]);
+        shape.clip = UiClipShape::Rect;
+        let around_b = spawn(&mut engine, shape);
+        let b = paneled_element(&mut engine, [0.0, 0.0], panel);
+        engine
+            .world_mut()
+            .get_mut::<UiRect>(b)
+            .unwrap()
+            .unwrap()
+            .group = Some(around_b);
+        let view = UiTooltipView {
+            delay: 0.0,
+            focus_delay: 0.0,
+            next_delay: 0.0,
+            ..UiTooltipView::default()
+        };
+        let cursors = [(); 2].map(|()| spawn(&mut engine, view.clone()));
+        Sharing {
+            engine,
+            panel,
+            line,
+            elements: [a, b],
+            around_b,
+            cursors,
+            tick: 0,
+        }
+    }
+
+    /// One tick: the cursors of `order` are stepped in turn, each over the element its hover
+    /// names, and the game fills the card on `changed`. Returns what each reported, in cursor
+    /// order, after checking that a drawn card holds the content of the element it is beside.
+    #[track_caller]
+    fn tick(
+        &mut self,
+        order: [usize; 2],
+        hovers: [Option<usize>; 2],
+    ) -> [(Option<usize>, bool); 2] {
+        let mut results = [(None, false); 2];
+        for cursor in order {
+            let (id, tick) = (self.cursors[cursor], self.tick);
+            let hovered = hovers[cursor].map(|i| self.elements[i]);
+            let world = self.engine.world_mut();
+            let pointer = UiPointerState {
+                hovered,
+                ..UiPointerState::default()
+            };
+            world.insert(id, pointer).unwrap();
+            let result = ui_tooltip_step(world, id, now(tick));
+            let source = result
+                .source
+                .map(|source| self.elements.iter().position(|&id| id == source).unwrap());
+            if result.changed
+                && let Some(i) = source
+            {
+                write_line(&mut self.engine, self.line, NAMES[i]);
+            }
+            results[cursor] = (source, result.changed);
+        }
+        self.tick += 1;
+        self.drawn();
+        results
+    }
+
+    /// The element the card is drawn beside.
+    #[track_caller]
+    fn drawn(&self) -> Option<usize> {
+        card_beside(&self.engine)
+    }
+}
+
+/// The line of text of a shared card.
+fn card_line(engine: &mut Engine, panel: EntityId) -> EntityId {
+    spawn(
+        engine,
+        UiText {
+            group: Some(panel),
+            size: 16.0,
+            ..UiText::default()
+        },
+    )
+}
+
+fn write_line(engine: &mut Engine, line: EntityId, name: &str) {
+    let world = engine.world_mut();
+    world.get_mut::<UiText>(line).unwrap().unwrap().text = name.into();
+}
+
+/// Which element of [`Sharing`] a card is drawn beside, after checking it holds that element's
+/// name; at most one card is drawn.
+#[track_caller]
+fn card_beside(engine: &Engine) -> Option<usize> {
+    let drawn: Vec<(String, f32)> = ui_in(engine, HD)
+        .iter()
+        .filter_map(|row| match row {
+            UiInstance::Text { text, quads, .. } => Some((text.clone(), quads[0].pos[0])),
+            _ => None,
+        })
+        .collect();
+    assert!(drawn.len() <= 1, "drawn once: {drawn:?}");
+    let (name, left) = drawn.first()?;
+    // The card is centred on its element, its text at the card's left edge.
+    let beside = CENTRES
+        .iter()
+        .position(|centre| (left - (centre - 60.0)).abs() < 0.01)
+        .unwrap_or_else(|| panic!("beside nothing: {left}"));
+    assert_eq!(name, NAMES[beside], "the card beside {}", NAMES[beside]);
+    Some(beside)
+}
+
+#[test]
+fn a_shared_panel_never_goes_back_to_the_cursor_that_lost_it() {
+    const A: Option<usize> = Some(0);
+    const B: Option<usize> = Some(1);
+    type Gone = fn(&mut Sharing) -> Option<usize>;
+    let gone: [(&str, Gone); 3] = [
+        ("leaves", |_| None),
+        ("is culled", |s| {
+            let world = s.engine.world_mut();
+            let rect = world.get_mut::<UiRect>(s.elements[1]).unwrap().unwrap();
+            rect.offset = [0.0, 200.0];
+            B
+        }),
+        ("is faded out", |s| {
+            let world = s.engine.world_mut();
+            let group = world.get_mut::<UiGroup>(s.around_b).unwrap().unwrap();
+            group.opacity = 0.0;
+            B
+        }),
+    ];
+    for order in [[0, 1], [1, 0]] {
+        for (what, gone) in gone {
+            let what = format!("B {what}, stepped {order:?}");
+            let mut s = Sharing::new();
+            assert_eq!(s.tick(order, [A, None])[0], (A, true), "{what}");
+            assert_eq!(s.drawn(), A, "{what}");
+            assert_eq!(s.tick(order, [A, B])[1], (B, true), "{what}");
+            assert_eq!(s.drawn(), B, "{what}");
+
+            // Stepped after B, A has not yet learned of it: it learns on this tick at the latest.
+            let on_b = gone(&mut s);
+            let first = s.tick(order, [A, on_b])[0];
+            if order == [0, 1] {
+                assert_eq!(first, (None, true), "{what}: A reports the loss");
+            }
+            for _ in 0..3 {
+                assert_eq!(s.tick(order, [A, on_b])[0], (None, false), "{what}: once");
+                assert_ne!(s.drawn(), A, "{what}");
+            }
+
+            assert_eq!(s.tick(order, [None, on_b])[0].0, None, "{what}");
+            assert_eq!(s.tick(order, [A, on_b])[0], (A, true), "{what}: A returns");
+            assert_eq!(s.drawn(), A, "{what}");
+        }
+
+        // Both come up on the same tick: the cursor stepped last has the panel.
+        let what = format!("together, stepped {order:?}");
+        let mut s = Sharing::new();
+        s.tick(order, [A, B]);
+        assert_eq!(s.drawn(), Some(order[1]), "{what}");
+        for _ in 0..3 {
+            s.tick(order, [A, B]);
+            assert_eq!(s.drawn(), Some(order[1]), "{what}");
+        }
+    }
+}
+
+#[test]
+fn a_panel_whose_owner_goes_before_the_loser_is_stepped_is_not_drawn() {
+    let mut s = Sharing::new();
+    s.tick([0, 1], [Some(0), None]);
+    s.tick([0, 1], [Some(0), Some(1)]);
+    s.engine.world_mut().despawn(s.elements[1]).unwrap();
+    assert_eq!(s.drawn(), None);
+}
+
+#[test]
+fn a_cursor_switched_to_a_shared_panel_takes_it_on_that_tick() {
+    for from_panel in [false, true] {
+        let what = format!("from a panel: {from_panel}");
+        let mut s = Sharing::new();
+        let [a, _] = s.elements;
+        if from_panel {
+            let other = spawn(&mut s.engine, hidden([0.0, 0.0], [120.0, 40.0]));
+            add(&mut s.engine, a, paneled(other));
+        } else {
+            add(&mut s.engine, a, tip("plain"));
+        }
+        let ticks = |s: &mut Sharing, hovers| {
+            for cursor in 0..2 {
+                let (id, tick) = (s.cursors[cursor], s.tick);
+                let hovered: [Option<usize>; 2] = hovers;
+                let pointer = UiPointerState {
+                    hovered: hovered[cursor].map(|i| s.elements[i]),
+                    ..UiPointerState::default()
+                };
+                s.engine.world_mut().insert(id, pointer).unwrap();
+                ui_tooltip_step(s.engine.world_mut(), id, now(tick));
+            }
+            s.tick += 1;
+        };
+        ticks(&mut s, [Some(0), None]);
+        ticks(&mut s, [Some(0), Some(1)]);
+        write_line(&mut s.engine, s.line, "b");
+        // The game switches A to the shared panel and fills it in the same tick.
+        let panel = s.panel;
+        add(&mut s.engine, a, paneled(panel));
+        write_line(&mut s.engine, s.line, "a");
+        for _ in 0..3 {
+            ticks(&mut s, [Some(0), Some(1)]);
+            assert_eq!(s.drawn(), Some(0), "{what}");
+        }
+    }
+}
+
+#[test]
+fn a_cursor_whose_content_arrives_after_its_wait_wins_the_panel() {
+    let mut engine = engine();
+    let panel = spawn(&mut engine, hidden([0.0, 0.0], [100.0, 60.0]));
+    fill(&mut engine, panel, CARD);
+    paneled_element(&mut engine, [300.0, 500.0], panel);
+    let b = element(&mut engine, [900.0, 500.0], [40.0, 40.0], "");
+    let view = UiTooltipView {
+        delay: 0.1,
+        ..UiTooltipView::default()
+    };
+    let late = spawn(&mut engine, view.clone());
+    let early = spawn(&mut engine, view);
+    let step = |engine: &mut Engine, cursor, at, tick| {
+        let world = engine.world_mut();
+        ui_pointer_step(world, cursor, mouse(at), now(tick));
+        ui_tooltip_step(world, cursor, now(tick)).source
+    };
+    // `late` rests on `b`, which has nothing to show until tick 30; `early` comes up in between.
+    for tick in 0..30 {
+        assert_eq!(step(&mut engine, late, [920.0, 520.0], tick), None);
+        if tick >= 15 {
+            step(&mut engine, early, [320.0, 520.0], tick);
+        }
+    }
+    assert_eq!(card_centre(&ui_in(&engine, HD)), 320.0);
+    add(&mut engine, b, paneled(panel));
+    assert_eq!(step(&mut engine, late, [920.0, 520.0], 30), Some(b));
+    // `early` has lost the panel, so it is down.
+    assert_eq!(step(&mut engine, early, [320.0, 520.0], 30), None);
+    assert_eq!(card_centre(&ui_in(&engine, HD)), 920.0);
+}
+
+#[test]
+fn a_shown_panel_takes_no_pointer_focus_or_wheel() {
+    let mut engine = engine();
+    let under = spawn(&mut engine, rect([0.0, 0.0], [1920.0, 1080.0]));
+    let mut shape = hidden([400.0, 300.0], [200.0, 80.0]);
+    shape.clip = UiClipShape::Rect;
+    let panel = spawn(&mut engine, shape);
+    add(&mut engine, panel, UiLayout::default());
+    let inner = spawn(
+        &mut engine,
+        UiGroup {
+            group: Some(panel),
+            ..group([0.0, 0.0], [200.0, 40.0])
+        },
+    );
+    add(&mut engine, inner, UiFocusGroup::default());
+    add(&mut engine, inner, UiLayout::default());
+    let item = spawn(
+        &mut engine,
+        UiRect {
+            group: Some(inner),
+            ..rect([0.0, 0.0], [200.0, 40.0])
+        },
+    );
+    add(&mut engine, item, UiFocusable {});
+    for _ in 0..4 {
+        spawn(
+            &mut engine,
+            UiRect {
+                group: Some(panel),
+                ..rect([0.0, 0.0], [200.0, 40.0])
+            },
+        );
+    }
+    let source = paneled_element(&mut engine, [900.0, 700.0], panel);
+    let cursor_id = cursor(&mut engine, UiTooltipView::default(), source);
+    add(&mut engine, cursor_id, UiFocus::default());
+    let [x, y, w, h] = around(&tooltip(&mut engine, cursor_id));
+    // Where it is drawn, and where it is authored.
+    for point in [[x + w * 0.5, y + h * 0.5], [500.0, 320.0]] {
+        assert_eq!(ui_pick(engine.world(), HD, point, now(0)), Some(under));
+        let mut pointer = mouse(point);
+        pointer.wheel = [0.0, -1.0];
+        let result = ui_pointer_step(engine.world_mut(), cursor_id, pointer, now(0));
+        assert_eq!(result.hovered, Some(under));
+        assert!(!result.wheel_consumed);
+    }
+    let down = UiFocusNav {
+        down: true,
+        ..UiFocusNav::default()
+    };
+    ui_focus_step(engine.world_mut(), cursor_id, down, TickRate::DEFAULT);
+    let focused = engine
+        .world()
+        .get::<UiFocusState>(cursor_id)
+        .unwrap()
+        .and_then(|state| state.focused);
+    assert_eq!(focused, None);
+}
+
+#[test]
+fn an_extract_writes_nothing_and_an_authored_state_draws_the_panel() {
+    let scene = "\
+format: 1
+entities:
+  - name: button
+    components:
+      UiRect: {}
+      UiTooltip:
+        panel:
+          index: 1
+          generation: 0
+  - name: card
+    components:
+      UiGroup:
+        visible: false
+        size:
+          - 100.0
+          - 60.0
+  - name: face
+    components:
+      UiRect:
+        group:
+          index: 1
+          generation: 0
+        fill_group: true
+  - name: cursor
+    components:
+      UiTooltipView: {}
+      UiTooltipState:
+        source:
+          index: 0
+          generation: 0
+        shown: true
+";
+    let mut engine = Engine::builder().build().expect("boots");
+    engine.load_inline_scene(scene).expect("the scene loads");
+    let state = |engine: &mut Engine| {
+        let groups: Vec<UiGroup> = engine
+            .world_mut()
+            .query_ids::<(&UiGroup,)>()
+            .map(|(_, (group,))| group.clone())
+            .collect();
+        (engine.world_hash().unwrap().as_u64(), groups)
+    };
+    let before = state(&mut engine);
+    // The button, and the card beside it.
+    assert_eq!(ui_in(&engine, HD).len(), 2);
+    assert_eq!(state(&mut engine), before);
+}
+
+#[test]
+fn a_card_filled_on_changed_always_belongs_to_the_element_it_is_beside() {
+    let mut engine = engine();
+    let panel = spawn(&mut engine, hidden([0.0, 0.0], [120.0, 40.0]));
+    let text = spawn(
+        &mut engine,
+        UiText {
+            group: Some(panel),
+            text: "nobody".into(),
+            size: 16.0,
+            ..UiText::default()
+        },
+    );
+    let sources = [300.0, 900.0].map(|x| paneled_element(&mut engine, [x, 500.0], panel));
+    let names = ["left", "right"];
+    let cursor_id = spawn(
+        &mut engine,
+        UiTooltipView {
+            delay: 0.1,
+            next_delay: 0.05,
+            ..UiTooltipView::default()
+        },
+    );
+    let mut seen = [0, 0];
+    for tick in 0..120 {
+        // Twenty ticks on each element, then some on neither.
+        let at = match tick % 50 {
+            0..20 => [320.0, 520.0],
+            20..40 => [920.0, 520.0],
+            _ => [1500.0, 900.0],
+        };
+        let world = engine.world_mut();
+        ui_pointer_step(world, cursor_id, mouse(at), now(tick));
+        let result = ui_tooltip_step(world, cursor_id, now(tick));
+        if result.changed
+            && let Some(source) = result.source
+        {
+            let i = sources.iter().position(|&id| id == source).unwrap();
+            world.get_mut::<UiText>(text).unwrap().unwrap().text = names[i].into();
+        }
+        let drawn: Vec<(String, f32)> = ui_in(&engine, HD)
+            .iter()
+            .filter_map(|row| match row {
+                UiInstance::Text { text, quads, .. } => Some((text.clone(), quads[0].pos[0])),
+                _ => None,
+            })
+            .collect();
+        match result.source {
+            None => assert!(drawn.is_empty(), "tick {tick}: {drawn:?}"),
+            Some(source) => {
+                let i = sources.iter().position(|&id| id == source).unwrap();
+                let [(name, left)] = &drawn[..] else {
+                    panic!("tick {tick}: {drawn:?}");
+                };
+                assert_eq!(name, names[i], "tick {tick}");
+                // The card is centred on its element, its text at the card's left edge.
+                let centre = [320.0, 920.0][i];
+                assert!((left - (centre - 60.0)).abs() < 0.01, "tick {tick}: {left}");
+                seen[i] += 1;
+            }
+        }
+    }
+    assert!(seen[0] > 10 && seen[1] > 10, "{seen:?}");
+}
+
+#[test]
+fn panels_not_shown_leave_the_world_as_drawn_without_them() {
+    let world = |panels: bool| {
+        let mut engine = engine();
+        let (panel, _) = boxed_panel(&mut engine, 1);
+        let source = element(&mut engine, [500.0, 500.0], [40.0, 40.0], "hello");
+        let other = spawn(&mut engine, rect([900.0, 500.0], [40.0, 40.0]));
+        let content = if panels {
+            paneled(panel)
+        } else {
+            UiTooltip::default()
+        };
+        add(&mut engine, other, content);
+        // A text tooltip is up; the panel's element is only waited on.
+        cursor(&mut engine, UiTooltipView::default(), source);
+        let waiting = spawn(&mut engine, UiTooltipView::default());
+        add(
+            &mut engine,
+            waiting,
+            UiTooltipState {
+                shown: false,
+                ..shown(other)
+            },
+        );
+        engine
+    };
+    let [with, without] = [world(true), world(false)];
+    let root = with.project_root().to_path_buf();
+    assert_eq!(scene_of(&with, HD, &root), scene_of(&without, HD, &root));
 }

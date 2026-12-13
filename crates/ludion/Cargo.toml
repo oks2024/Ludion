@@ -101,3 +101,7 @@ ludion-scene = { path = "../ludion-scene", version = "0.1.0" }
 # game's own dependencies, since the facade does not re-export the macros.
 serde = { workspace = true }
 schemars = { workspace = true }
+
+[dev-dependencies]
+# `tests/ui_tooltip_example.rs` reads the extracted UI rows, to check where the example's card draws.
+ludion-renderer = { path = "../ludion-renderer", version = "0.1.0" }

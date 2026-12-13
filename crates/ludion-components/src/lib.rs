@@ -7832,7 +7832,9 @@ pub fn builtin_registry() -> Registry {
         .register_validated::<UiValueStep>("UiValueStep")
         .expect("unique");
     // The text shown beside an element, appended after `UiValueStep`: written by `localize_text`.
-    registry.register::<UiTooltip>("UiTooltip").expect("unique");
+    registry
+        .register_validated::<UiTooltip>("UiTooltip")
+        .expect("unique");
     // The timing and look of a cursor's tooltips, appended after `UiTooltip`.
     registry
         .register_validated::<UiTooltipView>("UiTooltipView")
@@ -13431,7 +13433,13 @@ entities:
             ("UiGroup", vec![("/group", false, true, true)]),
             ("UiShape", vec![("/group", false, true, true)]),
             ("UiFocusGroup", vec![("/last", false, true, true)]),
-            ("UiTooltipState", vec![("/source", false, true, true)]),
+            (
+                "UiTooltipState",
+                vec![
+                    ("/panel", false, true, true),
+                    ("/source", false, true, true),
+                ],
+            ),
             (
                 "UiFocusState",
                 vec![
@@ -13456,6 +13464,7 @@ entities:
                 ],
             ),
             ("UiDraggable", vec![("/ghost", false, true, true)]),
+            ("UiTooltip", vec![("/panel", false, true, true)]),
         ] {
             let info = registry.get(component).expect("registered");
             let fields: Vec<(&str, bool, bool, bool)> = info
