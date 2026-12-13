@@ -309,7 +309,11 @@ mod tests {
     }
 
     fn drawn(engine: &Engine) -> Vec<DebugSegment> {
-        segments(engine.world(), &DebugCategories::parse("thrust"))
+        segments(
+            engine.world(),
+            &DebugCategories::parse("thrust"),
+            ludion_core::math::glam::Vec3::ZERO,
+        )
     }
 
     fn of(drawn: &[DebugSegment], colour: [f32; 4]) -> Vec<DebugSegment> {
@@ -538,8 +542,22 @@ mod tests {
         assert!(!drawn(&engine).is_empty());
         let pen = engine.world().resource::<DebugDraw>().unwrap();
         assert!(pen.drawn().all(|category| category != THRUST));
-        assert!(segments(engine.world(), &DebugCategories::None).is_empty());
-        assert!(segments(engine.world(), &DebugCategories::parse("motor")).is_empty());
+        assert!(
+            segments(
+                engine.world(),
+                &DebugCategories::None,
+                ludion_core::math::glam::Vec3::ZERO
+            )
+            .is_empty()
+        );
+        assert!(
+            segments(
+                engine.world(),
+                &DebugCategories::parse("motor"),
+                ludion_core::math::glam::Vec3::ZERO
+            )
+            .is_empty()
+        );
     }
 
     /// Per-tick world hashes and the final snapshot of a driven body meeting a wall.

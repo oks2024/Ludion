@@ -8,6 +8,10 @@
 //! what every one-shot extract runs once, so "kept" and "rebuilt" are the same code and the same
 //! order (ascending `EntityId`; a `Mesh`, then its grid cells row-major).
 //!
+//! A frame around another render origin changes only translations and fade heights, so
+//! [`StaticScene::move_to`] recomputes those from the fold (never by shifting the previous ones,
+//! which would accumulate rounding) and keeps the rest.
+//!
 //! An entity is **held** when it carries `Static`, is eligible ([`static_ineligibility`], no skinned
 //! asset), every `Parent` ancestor carries `Static`, and neither it nor an ancestor is *posed*
 //! (`ParentJoint`, `SkinBone`, or a prefab root's `Animation`: poses the journal never sees).
@@ -22,18 +26,19 @@ use ludion_core::codes::code;
 use ludion_core::collections::{StableMap, StableSet};
 use ludion_core::diagnostics::Diagnostic;
 use ludion_core::ids::EntityId;
+use ludion_core::math::glam::Vec3;
 use ludion_core::time::FrameIndex;
 use ludion_ecs::{Parent, World};
 use ludion_renderer::{MeshData, MeshInstance, MeshShape, StaticRange};
 
 use crate::components::{
     Animation, AnimationLayers, GiDynamic, Mesh, MeshGrid, MeshSource, ParentJoint,
-    ParticleEmitter, PointLight, SkinBone, SpotLight, Sprite, Static, Text, Tilemap,
+    ParticleEmitter, PointLight, SkinBone, SpotLight, Sprite, Static, Text, Tilemap, Transform,
 };
 use crate::entity_list::EntityList;
 use crate::extract::{
     MeshInherit, MeshKind, PlacedMesh, PlacedMeshSource, SceneAssets, mesh_instance,
-    place_mesh_parts, placed_mesh, render_model,
+    place_mesh_parts, placed_mesh, render_model, render_translation,
 };
 use crate::hierarchy::{FrameVisibility, MAX_HIERARCHY_DEPTH, WorldAffines};
 use crate::prefab::PrefabInstance;
@@ -80,17 +85,24 @@ pub(crate) struct Frame<'a> {
     pub(crate) ids: &'a EntityList,
     pub(crate) assets: &'a mut dyn SceneAssets,
     pub(crate) poses: &'a mut WorldAffines,
+    /// The table around the world origin, for a frame that bakes GI or probes off it.
+    pub(crate) world_poses: Option<&'a mut WorldAffines>,
+    /// Whether the frame bakes GI or probes, so held placements must be in world space.
+    pub(crate) needs_world: bool,
     pub(crate) visibility: &'a FrameVisibility,
 }
 
 /// One placed mesh of a held entity.
 struct Part {
-    /// The placement with its source stripped to a primitive; [`Part::placed`] restores it.
+    /// The placement with its source stripped to a primitive; [`Part::placed`] restores it. Only
+    /// GI reads it: in world space unless placed off the world origin with no world table.
     placed: PlacedMesh<'static>,
     /// The mesh document the part draws, when it is not a primitive.
     asset: Option<(MeshKind, String, Arc<MeshData>)>,
     /// The instance, its shape a placeholder for an asset until the flat lists are built.
     instance: MeshInstance,
+    /// The inherited `Fade.height_min`, before the origin is taken off it.
+    height_min: f32,
 }
 
 impl Part {
@@ -152,6 +164,10 @@ struct PrefabUse {
 #[derive(Default)]
 pub(crate) struct StaticScene {
     epoch: Option<u64>,
+    /// The origin the held instances are relative to.
+    origin: Vec3,
+    /// Whether every held placement is in world space, and so can feed GI.
+    world_placed: bool,
     entries: StableMap<EntityId, Entry>,
     /// The keys of `entries`, ascending; rebuilt with the flat lists.
     held_sorted: Vec<EntityId>,
@@ -252,10 +268,21 @@ impl StaticScene {
         degraded: &mut Vec<(String, Diagnostic)>,
     ) -> RefreshCounts {
         let world = frame.world;
+        let origin = frame.poses.origin();
+        // What is classified now is in world space at the world origin, or through the table.
+        let in_world = origin == Vec3::ZERO || frame.world_poses.is_some();
+        let feed = if frame.needs_world && !self.world_placed {
+            Feed::Full
+        } else {
+            feed
+        };
+        let from = self.origin;
+        self.origin = origin;
         let mut todo: StableSet<EntityId> = StableSet::default();
         let mut written = Vec::new();
         let mut frame_at = FrameIndex::ZERO;
         let full = matches!(feed, Feed::Full);
+        self.world_placed = in_world && (full || self.world_placed);
         match feed {
             Feed::Full => {
                 self.clear();
@@ -315,15 +342,78 @@ impl StaticScene {
         for report in self.loose.as_inner().values().flatten() {
             degraded.push(report.clone());
         }
+        // A full refresh just placed everything around `origin`.
+        let moving = !full && origin != from;
+        if moving {
+            self.move_to(frame);
+        }
         let mut flattened = 0;
         if changed {
             self.flatten();
             flattened = self.flat.instances.len() as u32;
+        } else if moving {
+            self.move_flat();
         }
         RefreshCounts {
             reclassified: todo.len() as u32,
             flattened,
         }
+    }
+
+    /// Recomputes every held instance's translation and fade height around `frame`'s origin.
+    /// Rotation, scale, normal matrix, colour and asset do not depend on it.
+    fn move_to(&mut self, frame: &mut Frame<'_>) {
+        let world = frame.world;
+        let origin = frame.poses.origin();
+        let transforms = world.read_column::<Transform>();
+        let meshes = world.read_column::<Mesh>();
+        let grids = world.read_column::<MeshGrid>();
+        let mut translations = Vec::new();
+        for (&id, entry) in self.entries.iter_mut() {
+            translations.clear();
+            let grid = grids.get(id);
+            if entry.chain.is_empty() && grid.is_none() {
+                // A root's matrix has its translation verbatim, so no matrix is built.
+                let translation = render_translation(&transforms, world, frame.poses, id);
+                translations.push(translation.extend(1.0));
+            } else {
+                let (model, normal_matrix) = render_model(world, frame.poses, id);
+                place_mesh_parts(
+                    meshes.get(id),
+                    grid,
+                    model,
+                    normal_matrix,
+                    |_, model, _, _| translations.push(model.w_axis),
+                );
+            }
+            debug_assert_eq!(
+                translations.len(),
+                entry.parts.len(),
+                "a held static changed"
+            );
+            for (part, &translation) in entry.parts.iter_mut().zip(&translations) {
+                part.instance.model.w_axis = translation;
+                part.instance.fade_height_min = part.height_min - origin.y;
+            }
+        }
+    }
+
+    /// Writes the moved translations into a new flat list, in [`flatten`](StaticScene::flatten)'s
+    /// order: the old list may still be held by a scene the presenter draws.
+    fn move_flat(&mut self) {
+        let mut instances: Vec<MeshInstance> = self.flat.instances.to_vec();
+        let mut slots = instances.iter_mut();
+        for (_, entry) in &self.entries {
+            if entry.hidden {
+                continue;
+            }
+            for (part, slot) in entry.parts.iter().zip(&mut slots) {
+                slot.model.w_axis = part.instance.model.w_axis;
+                slot.fade_height_min = part.instance.fade_height_min;
+            }
+        }
+        self.flat.instances = instances.into();
+        self.flat.range = self.flat.range.moved(self.origin);
     }
 
     /// How many entities are held.
@@ -545,6 +635,10 @@ fn classify(frame: &mut Frame<'_>, inherit: &mut MeshInherit, id: EntityId) -> C
     }
 
     let (model, normal_matrix) = render_model(world, frame.poses, id);
+    let in_world = frame
+        .world_poses
+        .as_deref_mut()
+        .map(|poses| render_model(world, poses, id));
     let dynamic = world.has::<GiDynamic>(id);
     let (hidden, casts) = (frame.visibility.hidden(id), frame.visibility.casts(id));
     let mut sites = Vec::new();
@@ -557,9 +651,15 @@ fn classify(frame: &mut Frame<'_>, inherit: &mut MeshInherit, id: EntityId) -> C
             sites.push((site, model, normal, m));
         },
     );
+    let mut world_sites = Vec::new();
+    if let Some((model, normal_matrix)) = in_world {
+        place_mesh_parts(mesh, grid, model, normal_matrix, |_, model, normal, _| {
+            world_sites.push((model, normal));
+        });
+    }
     let mut parts = Vec::with_capacity(sites.len());
     let mut loaded: StableMap<String, Arc<MeshData>> = StableMap::default();
-    for (site, model, normal, m) in sites {
+    for (part, (site, model, normal, m)) in sites.into_iter().enumerate() {
         let placed = placed_mesh(id, 0, site, model, normal, m, dynamic);
         if !placed.model.is_finite() {
             return Class::Loose(None);
@@ -607,7 +707,9 @@ fn classify(frame: &mut Frame<'_>, inherit: &mut MeshInherit, id: EntityId) -> C
                 (Some((kind, rel.to_string(), data)), MeshShape::Asset(0))
             }
         };
-        let (fade, rim, medium) = inherit.resolve(world, &placed);
+        let (mut fade, rim, medium) = inherit.resolve(world, &placed);
+        let height_min = fade.height_min;
+        fade.height_min -= frame.poses.origin().y;
         let assets: &[Arc<MeshData>] = match &asset {
             Some((_, _, data)) => std::slice::from_ref(data),
             None => &[],
@@ -624,13 +726,20 @@ fn classify(frame: &mut Frame<'_>, inherit: &mut MeshInherit, id: EntityId) -> C
             rain_occluder,
             0,
         );
+        let (model, normal_matrix) = world_sites
+            .get(part)
+            .copied()
+            .unwrap_or((placed.model, placed.normal_matrix));
         parts.push(Part {
             placed: PlacedMesh {
                 source: PlacedMeshSource::Primitive(MeshShape::Cube),
+                model,
+                normal_matrix,
                 ..placed
             },
             asset,
             instance,
+            height_min,
         });
     }
     Class::Held(Entry {

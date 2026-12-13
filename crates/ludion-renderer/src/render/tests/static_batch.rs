@@ -4,7 +4,7 @@
 
 use super::gpu_cull::{casting_light, chained_asset, oracle_counts, visible_world};
 use super::*;
-use crate::render::static_batch::{RunKey, StaticUpdate, changed_spans};
+use crate::render::static_batch::{RunKey, StaticUpdate, build, changed_spans, translate};
 use crate::scene::StaticRange;
 
 fn perspective() -> Mat4 {
@@ -198,6 +198,21 @@ fn needs_gpu_the_static_buffers_patch_rebuild_and_remap() {
     check(&scene, StaticUpdate::Rebuilt, "first frame");
     check(&scene, StaticUpdate::Quiet, "same scene");
 
+    // The same set placed around another origin: translations only.
+    let built = scene.statics;
+    let shift = |scene: &mut RenderScene, by: f32| {
+        for mesh in &mut scene.meshes.make_owned()[..k] {
+            mesh.model.w_axis.x += by;
+        }
+        scene.statics = built.moved(Vec3::new(by, 0.0, 0.0));
+    };
+    let slots = k as u32;
+    shift(&mut scene, 0.25);
+    check(&scene, StaticUpdate::Moved { slots }, "an origin move");
+    check(&scene, StaticUpdate::Quiet, "after the move");
+    shift(&mut scene, -0.25);
+    check(&scene, StaticUpdate::Moved { slots }, "a move back");
+
     scene.meshes[2].model.w_axis.x += 0.5;
     statics(&mut scene, k, 1);
     check(
@@ -282,4 +297,49 @@ fn needs_gpu_cull_stats_match_the_oracle_with_statics() {
         seen > 0 && seen < world,
         "the camera culls some: {seen} of {world}"
     );
+}
+
+/// **A move patches exactly what a rebuild would write.** The statics of the mirrored, wrapped and
+/// chained fixture are placed tens of kilometres away: the translated raws equal a build's byte for
+/// byte, and the cull items and runs do not change.
+#[test]
+fn needs_gpu_translated_static_raws_equal_a_rebuild() {
+    let Some(renderer) = skip_or_renderer("translated_static_raws_equal_a_rebuild") else {
+        return;
+    };
+    let (mut scene, k) = static_scene(true);
+    for (i, mesh) in scene.meshes.make_owned().iter_mut().enumerate() {
+        // Wrap lanes hold half-extents measured through the translation.
+        if i % 2 == 0 {
+            mesh.wrap = 0.5;
+        }
+        mesh.model *= Mat4::from_rotation_y(0.3 + i as f32 * 0.17);
+        mesh.fade_height_min = i as f32 - 2.0;
+    }
+    let assets = renderer.resolve_mesh_assets(&scene, CacheEviction::Keep);
+    let near = scene.meshes.slice(..k).to_vec();
+    let (runs, mut raws, items) = build(&near, &assets);
+    for offset in [
+        Vec3::new(-10_240.3, -1_024.7, 10_240.9),
+        Vec3::new(51_200.1, 3.3, -51_200.7),
+    ] {
+        let mut far = near.clone();
+        for mesh in &mut far {
+            mesh.model.w_axis += offset.extend(0.0);
+            mesh.fade_height_min += offset.y;
+        }
+        let (far_runs, far_raws, far_items) = build(&far, &assets);
+        translate(&runs, &mut raws, &far, &assets);
+        assert_eq!(far_runs, runs, "{offset}: the layout");
+        assert_eq!(
+            bytemuck::cast_slice::<_, u8>(&raws),
+            bytemuck::cast_slice::<_, u8>(&far_raws),
+            "{offset}: the instances"
+        );
+        assert_eq!(
+            bytemuck::cast_slice::<_, u8>(&items),
+            bytemuck::cast_slice::<_, u8>(&far_items),
+            "{offset}: the cull items"
+        );
+    }
 }

@@ -11,6 +11,7 @@ fn light_fill(scene: &mut RenderScene, world: Vec3) {
     scene.probes = vec![ProbeData {
         entity: ludion_core::ids::EntityId::new(1, 0),
         position: world + Vec3::new(-6.0, 2.0, 0.0),
+        world_position: world + Vec3::new(-6.0, 2.0, 0.0),
         rotation: ludion_core::math::glam::Quat::IDENTITY,
         volume: ProbeVolume::Box {
             extent: Vec3::new(5.0, 3.0, 5.0),

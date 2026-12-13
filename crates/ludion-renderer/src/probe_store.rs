@@ -25,6 +25,8 @@ use ludion_core::diagnostics::Diagnostic;
 use ludion_core::math::glam::{Mat4, Vec3};
 use ludion_render_graph::Gpu;
 
+use crate::gi_bake::{lights_signature, static_lights, static_spots};
+use crate::probe_capture::{capture_world, face_scene};
 use crate::quality::{Quality, QualityParams};
 use crate::scene::{MeshData, MeshInstance, MeshShape, MeshTexture, RenderScene};
 
@@ -102,6 +104,8 @@ pub(crate) fn world_key(
     face: u32,
 ) -> u64 {
     let RenderScene {
+        // keys are made origin-independent separately
+        origin: _,
         // per face; the capture point enters through `probe_key`
         camera: _,
         // a debug-only frustum for the camera cull view; probe capture prepares no cull and draws
@@ -152,6 +156,8 @@ pub(crate) fn world_key(
         // keyed by its content hash and parameters, and only when there is a ground
         terrain,
         gi,
+        // the light lists are hashed above; these are where the GI bake reads them
+        gi_lights: _,
         // keyed through the instances that read it, by value rather than by offset
         bone_palette,
         // CPU-only lens data, always `None` here: `face_scene` drops the gun and its lens
@@ -358,6 +364,28 @@ pub(crate) fn probe_key(world: u64, position: Vec3) -> u64 {
         bytes.extend_from_slice(&c.to_le_bytes());
     }
     content_hash(&bytes)
+}
+
+/// The keys of what `scene` bakes, at a fixed quality, code key and face size: the GI bake's light
+/// signature as the frame and as a probe face ask for it, the capture world's key and each probe's
+/// store key. For `ludion-engine`'s tests, which pin them.
+#[doc(hidden)]
+pub fn bake_keys(scene: &RenderScene) -> ([u64; 2], u64, Vec<u64>) {
+    let lights = |scene: &RenderScene| {
+        lights_signature(
+            &static_lights(&scene.lights, &scene.gi_lights.points),
+            &static_spots(&scene.spot_lights, &scene.gi_lights),
+            scene.sun.as_ref(),
+        )
+    };
+    let face = face_scene(capture_world(scene), Vec3::ZERO, 0);
+    let world = world_key(&face, &Quality::FULL, &QualityParams::MEDIUM, 0, 64);
+    let probes = scene
+        .probes
+        .iter()
+        .map(|probe| probe_key(world, probe.world_position))
+        .collect();
+    ([lights(scene), lights(&face)], world, probes)
 }
 
 /// The entry path of `key` under `dir`.
@@ -1186,6 +1214,7 @@ mod tests {
                 f.scene.probes = vec![ProbeData {
                     entity: ludion_core::ids::EntityId::new(3, 0),
                     position: f.position,
+                    world_position: f.position,
                     rotation: Quat::from_rotation_y(0.5),
                     volume: ProbeVolume::Box {
                         extent: Vec3::splat(4.0),

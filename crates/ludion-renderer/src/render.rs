@@ -2085,12 +2085,13 @@ impl Renderer {
         // scene authored — so the readback's `count`-shaped flat order is this one's.
         let gi = &scaled_lattice(gi, self.quality_params.gi_probe_scale);
         let rays = self.quality_params.gi_rays;
-        let lights = static_lights(&scene.lights);
-        let spots = static_spots(&scene.spot_lights);
+        let lights = static_lights(&scene.lights, &scene.gi_lights.points);
+        let spots = static_spots(&scene.spot_lights, &scene.gi_lights);
         let mut readback = self.gi_bake.resolve_and_read(
             &self.gpu,
             &BakeInput {
                 grid,
+                origin: scene.origin,
                 gi,
                 albedo: &voxel.albedo,
                 occupancy: &voxel.emissive_occupancy,
@@ -2110,6 +2111,7 @@ impl Renderer {
                 &self.gpu,
                 Some(BakeInput {
                     grid,
+                    origin: scene.origin,
                     gi,
                     albedo: &voxel.albedo,
                     occupancy: &voxel.emissive_occupancy,
@@ -2126,6 +2128,7 @@ impl Renderer {
                 &self.gpu,
                 InjectInput {
                     grid,
+                    origin: scene.origin,
                     gi,
                     albedo: &voxel.albedo,
                     hits,
@@ -2536,8 +2539,8 @@ impl Renderer {
                 // allocation.
                 let (bake_lights, bake_spots) = match scene.gi {
                     Some(_) => (
-                        static_lights(&scene.lights),
-                        static_spots(&scene.spot_lights),
+                        static_lights(&scene.lights, &scene.gi_lights.points),
+                        static_spots(&scene.spot_lights, &scene.gi_lights),
                     ),
                     None => (Vec::new(), Vec::new()),
                 };
@@ -2551,6 +2554,7 @@ impl Renderer {
                 let bake_input = match (scene.voxel.as_deref(), gi.as_ref(), voxel.as_ref()) {
                     (Some(grid), Some(gi), Some(voxel)) => Some(BakeInput {
                         grid,
+                        origin: scene.origin,
                         gi,
                         albedo: &voxel.albedo,
                         occupancy: &voxel.emissive_occupancy,
@@ -2585,6 +2589,7 @@ impl Renderer {
                 &self.gpu,
                 InjectInput {
                     grid,
+                    origin: scene.origin,
                     gi,
                     albedo: &voxel.albedo,
                     hits,
@@ -2635,7 +2640,9 @@ impl Renderer {
                 if gpu.remap(&batch.static_buckets, self.gpu.queue())
                     && matches!(
                         self.last_static_update.get(),
-                        StaticUpdate::Quiet | StaticUpdate::Patched { .. }
+                        StaticUpdate::Quiet
+                            | StaticUpdate::Patched { .. }
+                            | StaticUpdate::Moved { .. }
                     )
                 {
                     self.last_static_update.set(StaticUpdate::Remapped);

@@ -55,6 +55,7 @@ pub(crate) fn assembly_ik_goals(
     data: &AssemblyData,
     model: Mat4,
     now: GameTime,
+    origin: Vec3,
 ) -> Vec<IkGoal> {
     if data.ik.is_empty() {
         return Vec::new();
@@ -83,7 +84,7 @@ pub(crate) fn assembly_ik_goals(
             continue;
         }
         let aim = if target.point.is_some() || target.entity.is_some() {
-            let Some(point) = target_point(world, target, to_assembly) else {
+            let Some(point) = target_point(world, target, origin, to_assembly) else {
                 continue;
             };
             IkAim::Point(point)
@@ -107,17 +108,22 @@ pub(crate) fn assembly_ik_goals(
     goals
 }
 
-/// A `point` target, or an `entity` target's world position plus `offset`, through `to_local`.
+/// A `point` target, or an `entity` target's world position plus `offset`, through `to_local`, both
+/// taken relative to `origin` (the space `to_local` reads).
 /// `None` for a direction target or a null, dead or `Transform`-less entity.
 pub(crate) fn target_point(
     world: &World,
     target: &IkTarget,
+    origin: Vec3,
     to_local: impl Fn(V3) -> V3,
 ) -> Option<V3> {
     if let Some(point) = target.point {
-        Some(to_local(point.map(f64::from)))
+        let origin = origin.to_array();
+        Some(to_local(
+            [0, 1, 2].map(|i| f64::from(point[i]) - f64::from(origin[i])),
+        ))
     } else if let Some(target_id) = target.entity {
-        let affine = crate::hierarchy::world_affine(world, target_id)?;
+        let affine = crate::hierarchy::affine_around(world, target_id, origin)?;
         Some(to_local(
             affine.transform_point(target.offset).map(f64::from),
         ))
@@ -192,6 +198,7 @@ pub(crate) fn apply_assembly_ground(
     model: Mat4,
     goals: &[IkGoal],
     placed: &mut [(Mat4, Mat3)],
+    scene_origin: Vec3,
 ) -> usize {
     let Some(ground) = data.ground else {
         return 0;
@@ -234,9 +241,14 @@ pub(crate) fn apply_assembly_ground(
         }
         let local = point_of(&placed[parts[1]].0, effector.map(|c| c as f32));
         let e = transform_point(&cols, local);
-        let origin = [e[0] as f32, (floor + reach) as f32, e[2] as f32];
+        // Physics is in world space; `model` is relative to the scene's origin.
+        let from = crate::hierarchy::world_point(
+            [e[0] as f32, (floor + reach) as f32, e[2] as f32],
+            scene_origin,
+        )
+        .to_array();
         casts += 1;
-        let Ok(hits) = physics.ray_cast(origin, [0.0, -1.0, 0.0], (2.0 * reach) as f32, &filter)
+        let Ok(hits) = physics.ray_cast(from, [0.0, -1.0, 0.0], (2.0 * reach) as f32, &filter)
         else {
             continue;
         };

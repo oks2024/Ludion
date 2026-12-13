@@ -72,6 +72,7 @@ mod look_motion;
 mod mesh;
 mod mipgen;
 mod presenter;
+mod prev_tick;
 mod probe;
 mod probe_capture;
 mod probe_relight;
@@ -139,7 +140,7 @@ pub use probe::{MAX_PROBES, ProbeData, ProbeVolume, probe_rank};
 pub use probe_capture::{
     AxisIrradiance, ProbeIrradiance, ProbeReadback, ProbeResolve, ResolvedProbe,
 };
-pub use probe_store::{PROBE_BAKE_VERSION, ProbePrune, prune_store};
+pub use probe_store::{PROBE_BAKE_VERSION, ProbePrune, bake_keys, prune_store};
 pub use projector::{
     DecalStats, OCCLUSION_ATLAS_MAX, OCCLUSION_TILE, OcclusionAtlas, ProjectorBlend, ProjectorKind,
     decal_stats, footprint_bound, occlusion_atlas, occlusion_bias, occlusion_view,
@@ -156,13 +157,13 @@ pub use scene::{
     BlendMode, BlendedMesh, CookedMap, DEFAULT_AMBIENT, DEFAULT_POROSITY,
     DROP_SHADOW_ANCHOR_TOLERANCE, DebugSegment, DecalBlend, DecalInstance, DecalMaps,
     DecalReceivers, DropShadowInstance, EnvironmentData, FontDraw, GROUND_MARKER_LIFT, GiData,
-    GlyphOutline, GlyphShadow, GroundMarkerInstance, GroundMarkerShape, GroundMarkerStyle,
-    LocalShadowData, LodSettings, LutData, MAX_GI_TEXTURE_AXIS, MAX_RENDER_VIEWS,
-    MAX_SILHOUETTE_STYLES, MapImage, MeshData, MeshInstance, MeshLod, MeshShape, MeshTexture,
-    MeshTextures, MeterData, MeterWeighting, ParticleInstance, PointLightData, PostData,
-    ProbeWorld, RenderCamera, RenderScene, RenderViewData, SilhouetteMesh, SilhouettePattern,
-    SilhouetteStyle, Silhouettes, SkinJoint, SpotLightData, SpriteInstance, StaticRange,
-    SunCascadeConfig, SunData, TERRAIN_RECEIVER, TextRun, TextureImage, TextureWrap,
+    GiLightPoses, GlyphOutline, GlyphShadow, GroundMarkerInstance, GroundMarkerShape,
+    GroundMarkerStyle, LocalShadowData, LodSettings, LutData, MAX_GI_TEXTURE_AXIS,
+    MAX_RENDER_VIEWS, MAX_SILHOUETTE_STYLES, MapImage, MeshData, MeshInstance, MeshLod, MeshShape,
+    MeshTexture, MeshTextures, MeterData, MeterWeighting, ParticleInstance, PointLightData,
+    PostData, ProbeWorld, RenderCamera, RenderScene, RenderViewData, SilhouetteMesh,
+    SilhouettePattern, SilhouetteStyle, Silhouettes, SkinJoint, SpotLightData, SpriteInstance,
+    StaticRange, SunCascadeConfig, SunData, TERRAIN_RECEIVER, TextRun, TextureImage, TextureWrap,
     TonemapOperator, TrailPoint, TrailStrip, UiClip, UiClipBox, UiInstance, UiRotation,
     UiShapeGeometry, UiShapeStroke, ViewPost, WorldVoxelGrid, aspect_ratio, drop_shadow_fade,
 };

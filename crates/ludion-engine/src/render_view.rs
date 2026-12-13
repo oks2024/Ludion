@@ -104,6 +104,7 @@ pub(crate) fn camera(
     scene: Option<EntityId>,
     pose: &ViewPose,
     viewport: (u32, u32),
+    origin: Vec3,
 ) -> RenderCamera {
     let scene_camera = scene
         .and_then(|id| world.get::<Camera>(id).ok().flatten())
@@ -114,7 +115,7 @@ pub(crate) fn camera(
         Projection::Orthographic { .. } => default_fov_y_deg(),
     });
     let (near, far) = scene_camera.depth_range();
-    let translation = Vec3::from(pose.translation);
+    let translation = Vec3::from(pose.translation) - origin;
     // The same decomposition `build_camera` applies to a camera entity's `Transform`, so a pose a
     // client read off the scene camera reproduces that camera's framing exactly.
     let model =
@@ -215,7 +216,7 @@ mod tests {
     #[test]
     fn a_world_with_no_camera_still_yields_an_override_camera() {
         let world = World::new();
-        let built = camera(&world, None, &pose(), (1280, 720));
+        let built = camera(&world, None, &pose(), (1280, 720), Vec3::ZERO);
         assert_eq!(built.position, Vec3::new(1.0, 2.0, 3.0));
         assert!(built.projection.is_finite());
         assert!(built.view.is_finite());
@@ -242,7 +243,7 @@ mod tests {
     #[test]
     fn an_equal_near_and_far_stays_finite() {
         let (world, id) = world_with_camera(1.0, 1.0);
-        let built = camera(&world, Some(id), &pose(), (256, 256));
+        let built = camera(&world, Some(id), &pose(), (256, 256), Vec3::ZERO);
         assert!(built.projection.is_finite());
     }
 
@@ -250,7 +251,7 @@ mod tests {
     #[test]
     fn an_inverted_depth_range_takes_the_default_planes() {
         let (world, id) = world_with_camera(5.0, 1.0);
-        let built = camera(&world, Some(id), &pose(), (256, 256));
+        let built = camera(&world, Some(id), &pose(), (256, 256), Vec3::ZERO);
         let default = Camera::default();
         let expected = Mat4::perspective_rh(
             default_fov_y_deg().to_radians(),

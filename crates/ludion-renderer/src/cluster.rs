@@ -913,6 +913,7 @@ mod tests {
         let probe = |entity, position, rotation, volume| ProbeData {
             entity: EntityId::new(entity, 0),
             position,
+            world_position: position,
             rotation,
             volume,
             blend: 0.5,

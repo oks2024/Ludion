@@ -34,8 +34,10 @@ impl ProbeVolume {
 pub struct ProbeData {
     /// The owning entity, the rank key's last tie-break.
     pub entity: EntityId,
-    /// World-space capture point and volume centre.
+    /// Capture point and volume centre, relative to the scene's origin.
     pub position: Vec3,
+    /// [`position`](ProbeData::position) in world space: what the probe's store key hashes.
+    pub world_position: Vec3,
     /// World-space orientation of a box volume.
     pub rotation: Quat,
     /// Influence and parallax volume.
@@ -224,6 +226,7 @@ mod tests {
         ProbeData {
             entity: EntityId::new(entity, 0),
             position: Vec3::ZERO,
+            world_position: Vec3::ZERO,
             rotation: Quat::IDENTITY,
             volume,
             blend: 0.5,

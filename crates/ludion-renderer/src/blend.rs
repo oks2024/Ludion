@@ -12,6 +12,7 @@
 use ludion_core::ids::EntityId;
 use ludion_core::math::glam::{Mat3, Mat4, Quat};
 
+use crate::prev_tick::PrevTick;
 use crate::scene::{RenderCamera, RenderScene, SpotLightData};
 use crate::shared_prefix::SharedPrefix;
 use crate::ui_anchor::blend_ui_anchors;
@@ -159,6 +160,9 @@ pub struct CameraBlend {
 /// holds the same key (a perspective field of view lerps, an orthographic projection takes the
 /// newer tick); a layered frame's source scene blends when both ticks are layered.
 ///
+/// The two scenes may have different [`RenderScene::origin`]s: the previous tick is converted where
+/// it is read, and the result has the newer one's.
+///
 /// ```
 /// use ludion_renderer::{BlendData, RenderScene, blend};
 /// let scene = RenderScene::empty((64, 64));
@@ -189,27 +193,22 @@ pub fn blend(
     {
         return next.clone();
     }
-    let poses = Poses {
-        prev,
-        next: next_data,
-    };
+    let prev = PrevTick::new(prev_scene, prev, next.origin);
     let mut out = next.clone();
-    blend_items(prev_scene, prev, next, next_data, poses, alpha, &mut out);
+    blend_items(prev, next, next_data, next_data, alpha, &mut out);
 
     // A layered frame's views draw from its unfiltered source: blend that with the outer poses.
-    if let (Some(prev_layered), Some(next_layered), Some(prev_source), Some(next_source)) = (
-        prev.layered.as_deref(),
+    if let (Some(prev_source), Some(next_layered), Some(next_source)) = (
+        prev.layered(),
         next_data.layered.as_deref(),
-        prev_scene.layered.as_deref(),
         next.layered.as_deref(),
     ) && let Some(mut source) = out.layered.take()
     {
         blend_items(
-            &prev_source.scene,
-            prev_layered,
+            prev_source,
             &next_source.scene,
             next_layered,
-            poses,
+            next_data,
             alpha,
             &mut source.scene,
         );
@@ -220,19 +219,19 @@ pub fn blend(
         let Some(n) = next_data.views.get(i).and_then(Option::as_ref) else {
             continue;
         };
-        let Some(p) = prev.views.iter().flatten().find(|p| p.key == n.key) else {
+        let Some(p) = prev.view_camera(n.key) else {
             continue;
         };
-        blend_camera(p, n, &next_data.snaps, alpha, &mut view.camera);
+        blend_camera(&p, n, &next_data.snaps, alpha, &mut view.camera);
     }
 
-    let locals_moved = blend_viewmodel(prev_scene, prev, next_data, alpha, &mut out);
+    let locals_moved = blend_viewmodel(prev, next_data, alpha, &mut out);
 
     // The drawn camera the viewmodel composes onto: the blended one, else the newer tick's when
     // only a local pose or flash centre moved.
     let mut camera_model = None;
-    if let (Some(p), Some(n)) = (&prev.camera, &next_data.camera) {
-        camera_model = blend_camera(p, n, &next_data.snaps, alpha, &mut out.camera);
+    if let (Some(p), Some(n)) = (prev.camera(), &next_data.camera) {
+        camera_model = blend_camera(&p, n, &next_data.snaps, alpha, &mut out.camera);
     }
     if camera_model.is_none() && locals_moved {
         camera_model = next_data.camera.map(|c| c.model);
@@ -274,28 +273,19 @@ fn blend_camera(
     Some(model)
 }
 
-/// The two ticks' pose tables and snaps: what moves an item, apart from the keys that name its entity.
-#[derive(Clone, Copy)]
-struct Poses<'a> {
-    prev: &'a BlendData,
-    next: &'a BlendData,
-}
-
 /// Moves every keyed list of `out` (a clone of `next`) from the newer tick's pose toward the pose at
-/// `alpha`. `prev_keys` and `next_keys` hold the per-list keys of the two scenes; `poses` supplies the
-/// poses and snaps they resolve against (the same data for the main lists, the outer data for a
-/// layered source's).
+/// `alpha`. `prev` and `next_keys` hold the per-list keys of the two scenes; `outer` supplies the
+/// newer tick's poses and snaps they resolve against (the same data for the main lists, the outer
+/// data for a layered source's).
 fn blend_items(
-    prev_scene: &RenderScene,
-    prev_keys: &BlendData,
+    prev: PrevTick<'_>,
     next: &RenderScene,
     next_keys: &BlendData,
-    poses: Poses<'_>,
+    outer: &BlendData,
     alpha: f32,
     out: &mut RenderScene,
 ) {
-    let delta =
-        |key: Option<EntityId>| -> Option<Mat4> { delta_for(poses.prev, poses.next, key?, alpha) };
+    let delta = |key: Option<EntityId>| -> Option<Mat4> { delta_for(prev, outer, key?, alpha) };
 
     // The shared leading meshes are statics, which are unkeyed: only the owned tail moves.
     let (shared, tail) = out.meshes.tail_mut();
@@ -391,43 +381,21 @@ fn blend_items(
             inst.world_to_box = inst.box_to_world.inverse();
         }
     }
-    let prev_trails: Vec<(EntityId, &crate::scene::TrailStrip)> =
-        keys(&prev_keys.trails, prev_scene.trails.len())
-            .zip(&prev_scene.trails)
-            .filter_map(|(key, strip)| Some((key?, strip)))
-            .collect();
     for (strip, key) in out
         .trails
         .iter_mut()
         .zip(keys(&next_keys.trails, next.trails.len()))
     {
         let Some(key) = key else { continue };
-        if poses.next.snaps.binary_search(&key).is_ok() {
+        if outer.snaps.binary_search(&key).is_ok() {
             continue;
         }
-        if let Some((_, prev)) = prev_trails.iter().find(|(k, _)| *k == key) {
-            crate::trail::blend_strip(prev, strip, alpha);
-        }
+        crate::trail::blend_strip(prev, key, strip, alpha);
     }
 
-    blend_particles(
-        prev_scene,
-        prev_keys,
-        next,
-        next_keys,
-        &poses.next.snaps,
-        alpha,
-        out,
-    );
-    blend_bullets(
-        prev_scene,
-        prev_keys,
-        next_keys,
-        &poses.next.snaps,
-        alpha,
-        out,
-    );
-    blend_projectiles(prev_scene, prev_keys, next_keys, alpha, out);
+    blend_particles(prev, next, next_keys, &outer.snaps, alpha, out);
+    blend_bullets(prev, next_keys, &outer.snaps, alpha, out);
+    blend_projectiles(prev, next_keys, alpha, out);
 }
 
 /// Interpolates the viewmodel's camera-local poses and flash centres between the two ticks, so a
@@ -435,18 +403,18 @@ fn blend_items(
 /// occurrence with the n-th), flash particles by [`InstanceKey`]; a snapped owner takes the newer
 /// local. Returns whether anything changed, which means `out` needs a fresh compose.
 fn blend_viewmodel(
-    prev_scene: &RenderScene,
-    prev: &BlendData,
+    prev: PrevTick<'_>,
     next_data: &BlendData,
     alpha: f32,
     out: &mut RenderScene,
 ) -> bool {
-    let (Some(prev_vm), Some(_)) = (&prev_scene.viewmodel, &out.viewmodel) else {
+    let (Some(prev_vm), Some(_)) = (prev.viewmodel(), &out.viewmodel) else {
         return false;
     };
-    let keyed_particles = prev.particles.len() <= prev_scene.particles.len()
+    let prev_keys = prev.particle_keys();
+    let keyed_particles = prev_keys.len() <= prev.particle_len()
         && next_data.particles.len() <= out.particles.len()
-        && sorted(&prev.particles, |k| *k)
+        && sorted(prev_keys, |k| *k)
         && sorted(&next_data.particles, |k| *k);
     let Some(mut vm) = out.viewmodel.take() else {
         return false;
@@ -488,7 +456,7 @@ fn blend_viewmodel(
             let Some(old) = prev_vm
                 .particles
                 .iter()
-                .find(|p| prev.particles.get(p.particle as usize) == Some(key))
+                .find(|p| prev_keys.get(p.particle as usize) == Some(key))
             else {
                 continue;
             };
@@ -557,26 +525,24 @@ fn matched<T>(
 }
 
 fn blend_particles(
-    prev_scene: &RenderScene,
-    prev: &BlendData,
+    prev: PrevTick<'_>,
     next: &RenderScene,
     next_data: &BlendData,
     snaps: &[EntityId],
     alpha: f32,
     out: &mut RenderScene,
 ) {
-    if prev.particles.len() > prev_scene.particles.len()
-        || next_data.particles.len() > next.particles.len()
-    {
+    let prev_keys = prev.particle_keys();
+    if prev_keys.len() > prev.particle_len() || next_data.particles.len() > next.particles.len() {
         return;
     }
     matched(
-        &prev.particles,
+        prev_keys,
         &next_data.particles,
         |k| *k,
         snaps,
         |i, j| {
-            let (a, b) = (&prev_scene.particles[i], &next.particles[j]);
+            let (a, b) = (prev.particle(i), &next.particles[j]);
             let o = &mut out.particles[j];
             o.center = a.center.lerp(b.center, alpha);
             o.size = a.size + (b.size - a.size) * alpha;
@@ -588,8 +554,7 @@ fn blend_particles(
 }
 
 fn blend_bullets(
-    prev_scene: &RenderScene,
-    prev: &BlendData,
+    prev: PrevTick<'_>,
     next_data: &BlendData,
     snaps: &[EntityId],
     alpha: f32,
@@ -597,18 +562,17 @@ fn blend_bullets(
 ) {
     let in_range =
         |list: &[(InstanceKey, u32)], len: usize| list.iter().all(|(_, s)| (*s as usize) < len);
-    if !in_range(&prev.bullets, prev_scene.sprites.len())
-        || !in_range(&next_data.bullets, out.sprites.len())
-    {
+    let prev_keys = prev.bullet_keys();
+    if !in_range(prev_keys, prev.sprite_len()) || !in_range(&next_data.bullets, out.sprites.len()) {
         return;
     }
     matched(
-        &prev.bullets,
+        prev_keys,
         &next_data.bullets,
         |(k, _)| *k,
         snaps,
         |i, j| {
-            let a = prev_scene.sprites[prev.bullets[i].1 as usize].center;
+            let a = prev.sprite_center(prev_keys[i].1 as usize);
             let o = &mut out.sprites[next_data.bullets[j].1 as usize];
             o.center = a.lerp(o.center, alpha);
         },
@@ -617,35 +581,28 @@ fn blend_bullets(
 
 /// Lerps each pool shot found in both ticks (by its `index << 32 | generation` key) between its two
 /// positions; a birth or death takes the newer tick. A shot has no owner, so nothing snaps it.
-fn blend_projectiles(
-    prev_scene: &RenderScene,
-    prev: &BlendData,
-    next_data: &BlendData,
-    alpha: f32,
-    out: &mut RenderScene,
-) {
+fn blend_projectiles(prev: PrevTick<'_>, next_data: &BlendData, alpha: f32, out: &mut RenderScene) {
     let in_range = |list: &[(u64, ProjectileItem)], meshes: usize, particles: usize| {
         list.iter().all(|(_, item)| match *item {
             ProjectileItem::Mesh(i) | ProjectileItem::Posed(i) => (i as usize) < meshes,
             ProjectileItem::Particle(i) => (i as usize) < particles,
         })
     };
-    if !in_range(
-        &prev.projectiles,
-        prev_scene.meshes.len(),
-        prev_scene.particles.len(),
-    ) || !in_range(
-        &next_data.projectiles,
-        out.meshes.len(),
-        out.particles.len(),
-    ) || !prev.projectiles.windows(2).all(|w| w[0].0 < w[1].0)
+    let prev_keys = prev.projectile_keys();
+    if !in_range(prev_keys, prev.mesh_len(), prev.particle_len())
+        || !in_range(
+            &next_data.projectiles,
+            out.meshes.len(),
+            out.particles.len(),
+        )
+        || !prev_keys.windows(2).all(|w| w[0].0 < w[1].0)
         || !next_data.projectiles.windows(2).all(|w| w[0].0 < w[1].0)
     {
         return;
     }
     let (mut i, mut j) = (0, 0);
-    while i < prev.projectiles.len() && j < next_data.projectiles.len() {
-        let ((ka, a), (kb, b)) = (prev.projectiles[i], next_data.projectiles[j]);
+    while i < prev_keys.len() && j < next_data.projectiles.len() {
+        let ((ka, a), (kb, b)) = (prev_keys[i], next_data.projectiles[j]);
         match ka.cmp(&kb) {
             std::cmp::Ordering::Less => i += 1,
             std::cmp::Ordering::Greater => j += 1,
@@ -655,7 +612,7 @@ fn blend_projectiles(
                         ProjectileItem::Mesh(a) | ProjectileItem::Posed(a),
                         ProjectileItem::Mesh(b),
                     ) => {
-                        let from = prev_scene.meshes[a as usize].model.w_axis;
+                        let from = prev.mesh_model(a as usize).w_axis;
                         let o = &mut out.meshes[b as usize].model.w_axis;
                         *o = from.lerp(*o, alpha);
                     }
@@ -664,8 +621,7 @@ fn blend_projectiles(
                         ProjectileItem::Posed(b),
                     ) => {
                         let next = &mut out.meshes[b as usize];
-                        let model =
-                            trs_lerp(prev_scene.meshes[a as usize].model, next.model, alpha);
+                        let model = trs_lerp(prev.mesh_model(a as usize), next.model, alpha);
                         let (scale, rotation, _) = model.to_scale_rotation_translation();
                         if model.is_finite() && scale.abs().min_element() >= 1e-12 {
                             next.model = model;
@@ -674,7 +630,7 @@ fn blend_projectiles(
                         }
                     }
                     (ProjectileItem::Particle(a), ProjectileItem::Particle(b)) => {
-                        let from = prev_scene.particles[a as usize].center;
+                        let from = prev.particle(a as usize).center;
                         let o = &mut out.particles[b as usize].center;
                         *o = from.lerp(*o, alpha);
                     }
@@ -696,7 +652,7 @@ pub(crate) fn keys(
     (0..len).map(move |i| if keyed { list[i] } else { None })
 }
 
-fn pose_of(poses: &[(EntityId, Mat4)], key: EntityId) -> Option<Mat4> {
+pub(crate) fn pose_of(poses: &[(EntityId, Mat4)], key: EntityId) -> Option<Mat4> {
     poses
         .binary_search_by_key(&key, |(id, _)| *id)
         .ok()
@@ -705,11 +661,11 @@ fn pose_of(poses: &[(EntityId, Mat4)], key: EntityId) -> Option<Mat4> {
 
 /// The world-space delta taking `key`'s newer pose to its pose at `alpha`; `None` when the item
 /// should stay exactly where the newer tick put it.
-fn delta_for(prev: &BlendData, next: &BlendData, key: EntityId, alpha: f32) -> Option<Mat4> {
+fn delta_for(prev: PrevTick<'_>, next: &BlendData, key: EntityId, alpha: f32) -> Option<Mat4> {
     if next.snaps.binary_search(&key).is_ok() {
         return None;
     }
-    let w_prev = pose_of(&prev.poses, key)?;
+    let w_prev = prev.pose(key)?;
     let w_next = pose_of(&next.poses, key)?;
     if w_prev == w_next {
         return None;

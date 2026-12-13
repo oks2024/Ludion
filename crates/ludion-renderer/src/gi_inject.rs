@@ -47,6 +47,7 @@ use crate::gi_bake::{
 use crate::gi_bin::{BinBuild, build_bin};
 use crate::scene::{GiData, PointLightData, RenderScene, SpotLightData, WorldVoxelGrid};
 use crate::shader_gen::{self, GiInjectParams, Light};
+use ludion_core::math::glam::Vec3;
 
 /// The compute shader's workgroup edge: one workgroup injects a 4×4×4 block of probes — the bake's
 /// own shape, over the bake's own lattice.
@@ -111,6 +112,8 @@ fn dynamic_lights(lights: &[PointLightData], spots: &[SpotLightData]) -> Vec<Lig
 pub(crate) struct InjectInput<'a> {
     /// The voxelization the cached hits index into — its origin, cell size and extent.
     pub grid: &'a WorldVoxelGrid,
+    /// The frame's render origin: the space the lights are in, and the one `grid` is moved into.
+    pub origin: Vec3,
     /// The authored knobs and the probe lattice `ludion-engine` sized from `grid`.
     pub gi: &'a GiData,
     /// `voxel_bake.rs`'s per-cell albedo texture for `grid` — the `albedo` of the outgoing radiance.
@@ -275,7 +278,8 @@ impl GiInject {
         let bin_build = BinBuild::Culled;
         #[cfg(test)]
         let bin_build = self.bin_build.get();
-        let bin = build_bin(input.grid, &lights, bin_build);
+        let corner = input.grid.origin - input.origin;
+        let bin = build_bin(input.grid, corner, &lights, bin_build);
 
         // wgpu rejects a zero-sized buffer binding, and naga sizes a runtime array as exactly one
         // element; the predicate guarantees at least one marked light, but a padded zero costs one
@@ -289,12 +293,7 @@ impl GiInject {
         }
 
         let params = GiInjectParams {
-            grid: [
-                input.grid.origin.x,
-                input.grid.origin.y,
-                input.grid.origin.z,
-                input.grid.cell_size,
-            ],
+            grid: [corner.x, corner.y, corner.z, input.grid.cell_size],
             counts: [
                 input.gi.count[0],
                 input.gi.count[1],
@@ -659,7 +658,7 @@ mod tests {
     use crate::graph::{FrameSize, PostChain, build_frame_graph, pass};
     use crate::quality::{Quality, QualityParams};
     use crate::render::Renderer;
-    use crate::scene::{MeshInstance, MeshShape};
+    use crate::scene::{GiLightPoses, MeshInstance, MeshShape};
     use crate::voxel_bake::VoxelBake;
     use ludion_core::math::glam::{Mat3, Mat4, Vec3};
     use std::sync::Arc;
@@ -1055,7 +1054,7 @@ mod tests {
         // culled bin must both light some and drop lights at some, or the two runs below are the
         // same loop wearing different names.
         let premultiplied_lights: Vec<Light> = lights.iter().map(premultiplied).collect();
-        let bin = build_bin(&grid, &premultiplied_lights, BinBuild::Culled);
+        let bin = build_bin(&grid, grid.origin, &premultiplied_lights, BinBuild::Culled);
         let mut lit = 0usize;
         let mut culled_somewhere = 0usize;
         for z in 0..grid.extent[2] {
@@ -1632,12 +1631,13 @@ mod tests {
             .resolve(gpu, Some(grid))
             .expect("a Some grid uploads its textures");
         let bake = GiBake::new(gpu);
-        let statics = static_lights(lights);
-        let spot_statics = static_spots(spots);
+        let statics = static_lights(lights, &[]);
+        let spot_statics = static_spots(spots, &GiLightPoses::default());
         let resolved = bake.resolve(
             gpu,
             Some(BakeInput {
                 grid,
+                origin: Vec3::ZERO,
                 gi,
                 albedo: &voxel.albedo,
                 occupancy: &voxel.emissive_occupancy,
@@ -1662,6 +1662,7 @@ mod tests {
                 gpu,
                 InjectInput {
                     grid,
+                    origin: Vec3::ZERO,
                     gi,
                     albedo: &voxel.albedo,
                     hits,

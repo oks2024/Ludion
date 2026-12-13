@@ -630,6 +630,12 @@ impl AssetCache {
             .map(|(_, grid)| grid.clone())
     }
 
+    /// The signature the retained voxelization was built under.
+    #[cfg(test)]
+    pub(crate) fn voxelization_signature(&self) -> Option<u64> {
+        self.voxelization.as_ref().map(|(signature, _)| *signature)
+    }
+
     /// The retained voxelization, whatever signature built it, when this cache is holding the GI
     /// baseline — the voxelizer's second chance after [`voxelization`](AssetCache::voxelization)
     /// misses, and the read that records staleness.

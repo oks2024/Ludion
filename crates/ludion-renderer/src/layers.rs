@@ -208,6 +208,16 @@ impl RenderScene {
             lights: retain_by(&mut self.lights, &keep.lights),
             spot_lights: retain_by(&mut self.spot_lights, &keep.spot_lights),
         };
+        // Empty stands for "the lights' own positions"; a filled list is parallel to its lights.
+        if !self.gi_lights.points.is_empty() {
+            retain_by(&mut self.gi_lights.points, &keep.lights);
+        }
+        if !self.gi_lights.spots.is_empty() {
+            retain_by(&mut self.gi_lights.spots, &keep.spot_lights);
+        }
+        if !self.gi_lights.spot_directions.is_empty() {
+            retain_by(&mut self.gi_lights.spot_directions, &keep.spot_lights);
+        }
         if static_dropped {
             let kept = keep.meshes[..statics.count].iter().filter(|&&k| k).count();
             self.statics = StaticRange::of(
@@ -646,6 +656,7 @@ mod tests {
         probed.probes = vec![crate::probe::ProbeData {
             entity: EntityId::new(1, 0),
             position: Vec3::ZERO,
+            world_position: Vec3::ZERO,
             rotation: ludion_core::math::glam::Quat::IDENTITY,
             volume: crate::probe::ProbeVolume::Sphere { radius: 1.0 },
             blend: 0.5,
@@ -733,6 +744,7 @@ mod tests {
         scene.probes = vec![crate::probe::ProbeData {
             entity: EntityId::new(1, 0),
             position: Vec3::ZERO,
+            world_position: Vec3::ZERO,
             rotation: ludion_core::math::glam::Quat::IDENTITY,
             volume: crate::probe::ProbeVolume::Sphere { radius: 1.0 },
             blend: 0.5,

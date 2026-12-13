@@ -26,6 +26,8 @@ struct RigLatch {
     offset: Option<CameraOffset>,
     key: EntityId,
     aspect: f32,
+    /// The packet scene's origin; the rig and its target stay in world space.
+    origin: Vec3,
 }
 
 impl CameraLatch for RigLatch {
@@ -40,7 +42,8 @@ impl CameraLatch for RigLatch {
         let (near, far) = camera.depth_range();
         let (rotation, translation, projection) = compose_camera(
             rotation_quat(view.rotation_deg),
-            Vec3::from(view.translation),
+            // Before the offset composes, as extraction does: a zero look matches bit for bit.
+            Vec3::from(view.translation) - self.origin,
             &camera,
             self.offset.as_ref(),
         );
@@ -64,7 +67,12 @@ impl CameraLatch for RigLatch {
 
 /// The latch for the scene's single camera when it carries a posed first-person or chase
 /// `CameraRig` with no `Parent`, a perspective projection and a live target; `None` otherwise.
-pub(crate) fn collect(world: &World, viewport: (u32, u32)) -> Option<Arc<dyn CameraLatch>> {
+/// It resolves around `origin`, the packet scene's.
+pub(crate) fn collect(
+    world: &World,
+    viewport: (u32, u32),
+    origin: Vec3,
+) -> Option<Arc<dyn CameraLatch>> {
     let ids = EntityList::of(world);
     let key = single_camera(world, &ids).ok()??;
     if world.has::<Parent>(key) {
@@ -90,6 +98,7 @@ pub(crate) fn collect(world: &World, viewport: (u32, u32)) -> Option<Arc<dyn Cam
         offset: crate::camera_offset::active(world, &ids),
         key,
         aspect: aspect_ratio(viewport),
+        origin,
     }))
 }
 

@@ -658,8 +658,8 @@ pub(crate) fn pen_lines(
 /// surface a hit there reports. `thrust` draws each `ThrustMotor` the last tick moved from the report
 /// the physics world kept. `cover` is drawn from the [`Cover`](crate::Cover) resource: every place's
 /// standing line, its openings and its moves; `cover:places`, `cover:openings` and `cover:moves`
-/// pick one part.
-pub(crate) fn segments(world: &World, filter: &DebugCategories) -> Vec<DebugSegment> {
+/// pick one part. Every segment is built in world space and returned relative to `origin`.
+pub(crate) fn segments(world: &World, filter: &DebugCategories, origin: Vec3) -> Vec<DebugSegment> {
     if *filter == DebugCategories::None {
         return Vec::new();
     }
@@ -721,7 +721,7 @@ pub(crate) fn segments(world: &World, filter: &DebugCategories) -> Vec<DebugSegm
         blockers: filter.enables(NAV) || filter.enables(NAV_BLOCKERS),
     };
     if parts.grid || parts.routes || parts.flow || parts.links || parts.blockers {
-        let eye = crate::extract::stream_camera(world, (1, 1), None)
+        let eye = crate::extract::stream_camera(world, (1, 1), None, Vec3::ZERO)
             .ok()
             .map(|camera| camera.position.to_array());
         categories
@@ -741,7 +741,12 @@ pub(crate) fn segments(world: &World, filter: &DebugCategories) -> Vec<DebugSegm
             .or_default()
             .extend(crate::perception_debug::debug_lines(world, parts));
     }
-    categories.into_values().flatten().collect()
+    let mut lines: Vec<DebugSegment> = categories.into_values().flatten().collect();
+    for line in &mut lines {
+        line.a = (Vec3::from(line.a) - origin).to_array();
+        line.b = (Vec3::from(line.b) - origin).to_array();
+    }
+    lines
 }
 
 /// The categories the world has drawn: what [`DebugDraw::drawn`] lists plus `hierarchy` when any
@@ -1080,10 +1085,10 @@ mod tests {
         debug_draw(&mut world, "b").line([0.0; 3], [1.0; 3], RED);
         debug_draw(&mut world, "a").cross([0.0; 3], 1.0, RED);
         world.resource_mut::<DebugDraw>().unwrap().end_tick();
-        assert!(segments(&world, &DebugCategories::None).is_empty());
-        assert_eq!(segments(&world, &DebugCategories::All).len(), 4);
+        assert!(segments(&world, &DebugCategories::None, Vec3::ZERO).is_empty());
+        assert_eq!(segments(&world, &DebugCategories::All, Vec3::ZERO).len(), 4);
         let only_b = DebugCategories::parse("b");
-        assert_eq!(segments(&world, &only_b).len(), 1);
+        assert_eq!(segments(&world, &only_b, Vec3::ZERO).len(), 1);
     }
 
     /// A parent at `(1, 0, 0)` and a child one metre above it, in local space.
@@ -1118,13 +1123,13 @@ mod tests {
     #[test]
     fn the_hierarchy_category_draws_parent_to_child_world_lines() {
         let world = family();
-        let lines = segments(&world, &DebugCategories::parse("hierarchy"));
+        let lines = segments(&world, &DebugCategories::parse("hierarchy"), Vec3::ZERO);
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0].a, [1.0, 0.0, 0.0]);
         assert_eq!(lines[0].b, [1.0, 1.0, 0.0]);
-        assert_eq!(segments(&world, &DebugCategories::All).len(), 1);
-        assert!(segments(&world, &DebugCategories::None).is_empty());
-        assert!(segments(&world, &DebugCategories::parse("path")).is_empty());
+        assert_eq!(segments(&world, &DebugCategories::All, Vec3::ZERO).len(), 1);
+        assert!(segments(&world, &DebugCategories::None, Vec3::ZERO).is_empty());
+        assert!(segments(&world, &DebugCategories::parse("path"), Vec3::ZERO).is_empty());
     }
 
     #[test]
@@ -1171,7 +1176,7 @@ mod tests {
         let boxed = with_probe(ProbeShape::Box {
             extent: [1.0, 2.0, 3.0],
         });
-        let lines = segments(&boxed, &probes);
+        let lines = segments(&boxed, &probes, Vec3::ZERO);
         assert_eq!(lines.len(), 12 + 3);
         let red = ludion_renderer::PROBE_VIEW_PALETTE[0].map(ludion_sprite::srgb_decode);
         assert!(
@@ -1181,9 +1186,9 @@ mod tests {
         );
         assert!(lines.iter().any(|l| l.a == [0.0, 0.0, 0.0]));
         let sphere = with_probe(ProbeShape::Sphere { radius: 2.0 });
-        assert_eq!(segments(&sphere, &probes).len(), 96 + 3);
-        assert!(segments(&sphere, &DebugCategories::None).is_empty());
-        assert!(segments(&sphere, &DebugCategories::parse("path")).is_empty());
+        assert_eq!(segments(&sphere, &probes, Vec3::ZERO).len(), 96 + 3);
+        assert!(segments(&sphere, &DebugCategories::None, Vec3::ZERO).is_empty());
+        assert!(segments(&sphere, &DebugCategories::parse("path"), Vec3::ZERO).is_empty());
     }
 
     #[test]
@@ -1203,7 +1208,7 @@ mod tests {
             };
             world.insert(id, probe).unwrap();
         }
-        let lines = segments(&world, &DebugCategories::parse("probes"));
+        let lines = segments(&world, &DebugCategories::parse("probes"), Vec3::ZERO);
         assert_eq!(lines.len(), count * 15);
         let red = ludion_renderer::PROBE_VIEW_PALETTE[0].map(ludion_sprite::srgb_decode);
         assert_eq!(lines[0].color, [red[0], red[1], red[2], 1.0]);

@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 
 use ludion_core::diagnostics::Diagnostic;
 use ludion_core::ids::EntityId;
-use ludion_core::math::glam::Mat4;
+use ludion_core::math::glam::{Mat4, Vec3};
 use ludion_core::time::{GameClock, GameTime, SimTime, TickRate};
 use ludion_ecs::World;
 use ludion_renderer::{SpriteInstance, UiClip, UiInstance, UiRotation};
@@ -230,7 +230,8 @@ impl<'w> HitScene<'w> {
             Some(false) => EntityList::sim(world),
             None | Some(true) => EntityList::of(world),
         };
-        let camera = crate::extract::resolve_camera(world, &ids, viewport, None).ok()?;
+        let camera =
+            crate::extract::resolve_camera(world, &ids, viewport, None, Vec3::ZERO).ok()?;
         let skip_anchored = kind == Some(false)
             && crate::extract::single_camera(world, &ids)
                 .ok()

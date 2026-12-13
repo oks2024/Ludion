@@ -13,7 +13,7 @@ use super::mirror::{
 use super::tree::{TerrainPatchRaw, TerrainTree};
 use super::{
     FAR_BLEND_CELLS, PATCH_QUADS, SHADOW_MAX_PATCHES, TerrainDraw, TerrainDrawError, TerrainFar,
-    TerrainLayer, TerrainLayerMaps, TerrainProjection,
+    TerrainLayer, TerrainLayerMaps, TerrainProjection, TreeCache,
 };
 use crate::cull::Frustum;
 use crate::gi_bake::f16_to_f32;
@@ -240,6 +240,65 @@ impl Surface<'_> {
         }
         panic!("no triangle of patch {:?} holds ({x}, {z})", patch.cell);
     }
+}
+
+/// The positions a draw holds, naming every field of it and of what it nests, so that a new one
+/// stops this compiling until it is called a position or given a reason not to be one. The engine's
+/// `extract_origin_tests::classify` cannot name these private fields.
+fn positions(draw: &TerrainDraw) -> Vec3 {
+    let TerrainDraw {
+        size: _,    // grid points per side
+        spacing: _, // metres between points
+        origin,     // position
+        heights: _, // relative to `origin`
+        normals: _,
+        layers,
+        weights: _, // per-point layer mix
+        weights_hash: _,
+        maps,
+        maps_hash: _,
+        content_hash: _,
+        cast_shadows: _,
+        far,
+        tree,
+    } = draw;
+    let TreeCache {
+        walkable: _, // bounds over `heights`, relative to `origin`
+        extended: _, // the same over the far ring
+    } = tree;
+    for TerrainLayer {
+        base_color: _,
+        roughness: _,
+        metallic: _,
+        porosity: _,
+    } in layers.iter()
+    {}
+    for TerrainLayerMaps {
+        albedo: _,  // pixels
+        surface: _, // pixels
+        tiling: _,  // repeats per metre
+        projection: _,
+        normal_scale: _,
+        occlusion_strength: _,
+    } in maps.iter()
+    {}
+    if let Some(TerrainFar {
+        size: _,
+        spacing: _,
+        heights: _, // relative to the draw's `origin`
+        normals: _,
+        weights: _,
+        content_hash: _,
+        weights_hash: _,
+    }) = far
+    {}
+    *origin
+}
+
+#[test]
+fn the_origin_is_a_draws_only_position() {
+    let at = Vec3::new(7.0, 3.0, -5.0);
+    assert_eq!(positions(&draw_of(&grid([5, 5], 1.0), at)), at);
 }
 
 #[test]

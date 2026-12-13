@@ -35,11 +35,12 @@ use ludion_protocol::command::ViewPose;
 use ludion_renderer::{
     BlendData, BlendMode, BlendedMesh, CameraBlend, DebugSegment, DecalBlend, DecalInstance,
     DecalMaps, DecalReceivers, DropShadowInstance, EnvironmentData, FontDraw, GROUND_MARKER_LIFT,
-    GiData, GroundMarkerInstance, InstanceKey, LocalShadowData, MAX_SUN_CASCADES, MapImage,
-    MeshData, MeshInstance, MeshShape, MeshTexture, ParticleInstance, PointLightData, PostData,
-    ProbeData, ProbeVolume, ProjectileItem, QualityParams, RenderCamera, RenderScene, SharedPrefix,
-    SkinJoint, SpotLightData, SpriteInstance, SunCascadeConfig, SunData, TERRAIN_RECEIVER,
-    TerrainDraw, TextRun, TextureImage, TextureWrap, UiInstance, WorldVoxelGrid, aspect_ratio,
+    GiData, GiLightPoses, GroundMarkerInstance, InstanceKey, LocalShadowData, MAX_SUN_CASCADES,
+    MapImage, MeshData, MeshInstance, MeshShape, MeshTexture, ParticleInstance, PointLightData,
+    PostData, ProbeData, ProbeVolume, ProjectileItem, QualityParams, RenderCamera, RenderScene,
+    SharedPrefix, SkinJoint, SpotLightData, SpriteInstance, SunCascadeConfig, SunData,
+    TERRAIN_RECEIVER, TerrainDraw, TextRun, TextureImage, TextureWrap, UiInstance, WorldVoxelGrid,
+    aspect_ratio,
 };
 use ludion_renderer::{CloudData, DEFAULT_POROSITY, LodSettings, drift_offset};
 use ludion_renderer::{UiClip, UiRotation};
@@ -744,6 +745,7 @@ pub(crate) fn extract_through(
         now,
         particle_density,
         view,
+        Vec3::ZERO,
         degraded,
         None,
         None,
@@ -752,7 +754,8 @@ pub(crate) fn extract_through(
 }
 
 /// [`extract_through`], also recording the poses and per-item keys a display-rate blend needs into
-/// `blend` when given. The returned scene is identical either way.
+/// `blend` when given. The returned scene is identical either way. Its positions, and the recorded
+/// ones, are relative to `origin` ([`RenderScene::origin`]).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn extract_through_blend(
     world: &World,
@@ -762,6 +765,7 @@ pub(crate) fn extract_through_blend(
     now: SimTime,
     particle_density: f32,
     view: Option<&ViewPose>,
+    origin: Vec3,
     degraded: &mut Vec<(String, Diagnostic)>,
     blend: Option<&mut BlendData>,
     projectiles: Option<&mut ProjectileDraw>,
@@ -789,6 +793,7 @@ pub(crate) fn extract_through_blend(
         now,
         particle_density,
         view,
+        origin,
         degraded,
         blend,
         projectiles,
@@ -808,6 +813,7 @@ fn extract_inner(
     now: SimTime,
     particle_density: f32,
     view: Option<&ViewPose>,
+    origin: Vec3,
     degraded: &mut Vec<(String, Diagnostic)>,
     blend: Option<&mut BlendData>,
     projectiles: Option<&mut ProjectileDraw>,
@@ -828,7 +834,7 @@ fn extract_inner(
         rate: sim_now.rate(),
     };
     let ids = EntityList::of(world);
-    let mut camera = resolve_camera(world, &ids, viewport, view).map_err(|d| vec![d])?;
+    let mut camera = resolve_camera(world, &ids, viewport, view, origin).map_err(|d| vec![d])?;
     crate::camera_offset::report(world, &ids, degraded);
     crate::tween::report(world, &ids, degraded);
     let viewmodel_frame = crate::viewmodel::FrameViewmodel::of(world, &ids);
@@ -845,13 +851,19 @@ fn extract_inner(
     // (the sizing-rule seam; see [`place`]). `atlases` outlives the call because placement and the
     // texture resolution below ask the same atlases for different halves of the same region.
     let mut atlases = AtlasCache::default();
-    let mut poses = WorldAffines::new();
+    let mut poses = WorldAffines::at(origin);
     assets.extract_end(ExtractPhase::Place);
     assets.extract_begin(ExtractPhase::Poses);
     let (skin_followers, socket_palettes) =
         place_poses(world, &ids, assets, &mut poses, now, clocks);
     assets.extract_end(ExtractPhase::Poses);
     assets.extract_begin(ExtractPhase::Place);
+    // What GI and the probes bake is read in world space. At the world origin `poses` is that
+    // table, so a second one is built only off it.
+    let gi_volume = extract_gi_volume(world, &ids);
+    let needs_world = gi_volume.is_some() || world.component_count::<ReflectionProbe>() != 0;
+    let mut world_poses =
+        (needs_world && origin != Vec3::ZERO).then(|| poses.at_origin(Vec3::ZERO));
     // The visibility of this frame, before the placement: a kept static bakes its own.
     let visibility = FrameVisibility::of(world, &ids);
     // The statics are the prefix of the mesh lists; off, or one-shot, this is a fresh scene refreshed
@@ -864,6 +876,8 @@ fn extract_inner(
             ids: &ids,
             assets,
             poses: &mut poses,
+            world_poses: world_poses.as_mut(),
+            needs_world,
             visibility: &visibility,
         },
         feed,
@@ -871,7 +885,6 @@ fn extract_inner(
     );
     // The GI voxelizer's view of the statics is resolved only for a scene that has a `GiVolume`,
     // and only when the static set changed; its error surfaces at the GI stage below.
-    let gi_volume = extract_gi_volume(world, &ids);
     let static_gi = match gi_volume {
         Some(_) => statics.ensure_gi(&ids, assets),
         None => Ok(()),
@@ -1107,6 +1120,7 @@ fn extract_inner(
         frame_layers.as_ref(),
         &mut errors,
         degraded,
+        origin,
     );
     hud.anchor_views = ui::hud::anchor_views(&hud, &view_table, &ids, &mut poses);
     let settings = world.resource::<crate::SettingsView>();
@@ -1801,7 +1815,8 @@ fn extract_inner(
         if visibility.hidden(mesh.id) {
             continue;
         }
-        let (fade, rim, medium) = inherit.resolve(world, mesh);
+        let (mut fade, rim, medium) = inherit.resolve(world, mesh);
+        fade.height_min -= origin.y;
         let cast_shadows = visibility.casts(mesh.id);
         let rain_occluder = crate::rain::rain_occluder(world, mesh.id, cast_shadows);
         let mut character: Option<Arc<CharacterData>> = None;
@@ -1895,6 +1910,7 @@ fn extract_inner(
                     &data,
                     mesh.model,
                     now,
+                    origin,
                     &mut assembly_counts,
                 );
                 for (part, (local, local_normal)) in placed.into_iter().enumerate() {
@@ -2045,6 +2061,7 @@ fn extract_inner(
             &mesh_owners,
             viewport,
             viewmodel_emitters,
+            origin,
         )
     });
     let silhouettes =
@@ -2053,8 +2070,14 @@ fn extract_inner(
     assets.extract_end(ExtractPhase::Meshes);
 
     assets.extract_begin(ExtractPhase::Skin);
-    let (bone_palette, skin_counts) =
-        pose_skins(world, &skin_jobs, &mesh_assets, now, &socket_palettes);
+    let (bone_palette, skin_counts) = pose_skins(
+        world,
+        &skin_jobs,
+        &mesh_assets,
+        now,
+        origin,
+        &socket_palettes,
+    );
     debug_assert_eq!(bone_palette.len(), skin_joints);
     assets.extract_skin(skin_counts);
     assets.extract_end(ExtractPhase::Skin);
@@ -2122,12 +2145,19 @@ fn extract_inner(
             static_gi.map_err(|diagnostics| gi_volume_errors(diagnostics, index))?;
             let resolved = statics.gi().expect("ensure_gi succeeded");
             assets.observe_begin(LoadPhase::Voxelize);
-            let ground = terrain
-                .as_ref()
-                .map(|(_, draw)| crate::voxelizer::TerrainGi::of(draw));
+            let wp = world_poses.as_mut().unwrap_or(&mut poses);
+            let ground = terrain.as_ref().map(|(id, draw)| {
+                let corner = Vec3::from(render_pose(world, wp, *id).translation());
+                crate::voxelizer::TerrainGi::of(draw, corner)
+            });
+            // Placed again in world space only off the world origin, where `placed.meshes` is not.
+            let moved = (origin != Vec3::ZERO).then(|| {
+                let drawn = viewmodel_camera.map(|_| &viewmodel_frame);
+                place_gi_meshes(world, &ids, wp, statics.held_ids(), drawn)
+            });
             let voxel = crate::voxelizer::voxelize(
                 resolved,
-                &placed.meshes,
+                moved.as_deref().unwrap_or(&placed.meshes),
                 ground.as_ref(),
                 volume.cell_size,
                 assets,
@@ -2182,17 +2212,39 @@ fn extract_inner(
         now,
         particle_density,
         CameraBasis::from_view(camera.view),
-        viewmodel_camera.map(|cam| (&viewmodel_frame, crate::viewmodel::camera_frame(world, cam))),
+        viewmodel_camera.map(|cam| {
+            (
+                &viewmodel_frame,
+                crate::viewmodel::camera_frame(world, cam, origin),
+            )
+        }),
         collect.then_some(&mut particle_keys),
     );
-    let (trails, trail_ids) = crate::trail::extract_trails(world, &ids, &visibility, now);
+    let (trails, trail_ids) = crate::trail::extract_trails(world, &ids, &visibility, now, origin);
     assets.extract_end(ExtractPhase::Particles);
     assets.extract_begin(ExtractPhase::Lights);
+    let mut gi_lights = match world_poses.as_mut() {
+        Some(wp) if gi_volume.is_some() => GiLightPoses {
+            points: world_positions(world, wp, placed.lights.iter().map(|(id, _)| *id)),
+            spots: world_positions(world, wp, placed.spot_lights.iter().map(|(id, _)| *id)),
+            spot_directions: Vec::new(),
+        },
+        _ => GiLightPoses::default(),
+    };
     let lights = extract_lights(placed.lights);
     let spot_lights = extract_spot_lights(placed.spot_lights);
-    let probes = extract_probes(world, &ids, &mut poses);
-    let sun = extract_sun(world, &ids);
-    let post = extract_post(world, &ids, now);
+    if gi_volume.is_some() {
+        // At the world origin the frame's positions are the world's.
+        if world_poses.is_none() {
+            gi_lights.points = lights.iter().map(|light| light.position).collect();
+            gi_lights.spots = spot_lights.iter().map(|spot| spot.position).collect();
+        }
+        // An aim is the same around every origin: the frame's own serves.
+        gi_lights.spot_directions = spot_lights.iter().map(|spot| spot.direction).collect();
+    }
+    let probes = extract_probes(world, &ids, &mut poses, world_poses.as_mut());
+    let sun = extract_sun(world, &ids, origin);
+    let post = extract_post(world, &ids, now, origin);
     let lut = extract_lut(world, &ids, project_root, assets)?;
     crate::secondary_view::resolve_view_posts(
         &mut view_table,
@@ -2201,6 +2253,7 @@ fn extract_inner(
         now,
         project_root,
         assets,
+        origin,
     )?;
     assets.extract_end(ExtractPhase::Lights);
     let screen_effects = crate::screen_effect::extract_screen_effects(
@@ -2224,6 +2277,7 @@ fn extract_inner(
     }
     debug_assert!(meshes.as_slices().0.len() <= static_flat.range.count);
     let mut scene = RenderScene {
+        origin,
         prewarm: Vec::new(),
         camera,
         cull_camera: None,
@@ -2259,11 +2313,12 @@ fn extract_inner(
         voxel,
         terrain: terrain.map(|(_, draw)| draw),
         gi,
+        gi_lights,
         bone_palette,
         viewmodel,
         views,
         rain: crate::rain::extract_rain(world, &ids, now, degraded),
-        clouds: extract_clouds(world, &ids, now),
+        clouds: extract_clouds(world, &ids, now, origin),
         layered: None,
         screen_effects: screen_effects.frame,
     };
@@ -2318,7 +2373,10 @@ fn extract_inner(
     };
     assets.extract_end(ExtractPhase::Projectiles);
     if let (Some(cam), Some(_)) = (viewmodel_camera, &scene.viewmodel) {
-        ludion_renderer::compose_viewmodel(&mut scene, drawn_camera_model(world, &ids, cam));
+        ludion_renderer::compose_viewmodel(
+            &mut scene,
+            drawn_camera_model(world, &ids, cam, origin),
+        );
     }
     let static_instances_copied = if scene.meshes.shares(&static_flat.instances) {
         0
@@ -2591,7 +2649,7 @@ fn fill_blend(
         .collect();
     // Clip poses keep the newer tick (display-paced-present decision 15), so the pose table holds
     // stored transforms, not the clip-posed ones in `poses`.
-    let mut stored = WorldAffines::new();
+    let mut stored = WorldAffines::at(poses.origin());
     blend.poses = unique
         .iter()
         .map(|&id| (id, render_pose(world, &mut stored, id).model()))
@@ -2706,7 +2764,7 @@ pub(crate) fn gi_volume_skips(
     let Some((index, _)) = extract_gi_volume(world, &ids) else {
         return Ok(None);
     };
-    let placed = place_uncached(world, &ids, camera, project_root, now);
+    let placed = place_uncached(world, &ids, camera, project_root, now, Vec3::ZERO);
     let mut cache = AssetCache::new();
     let mut assets = CachedAssets {
         root: project_root,
@@ -2737,11 +2795,12 @@ fn gi_volume_errors(diagnostics: Vec<Diagnostic>, index: usize) -> Vec<Diagnosti
 /// else uses) and ignores any others: the 16-point-light-cap posture, no error (plan decision 5).
 /// Produces plain [`SunData`] for `RenderScene.sun`: `mesh.wgsl` reads it as the directional light
 /// term and as the light-space matrix the shadow pass renders and samples through.
-fn extract_sun(world: &World, ids: &EntityList) -> Option<SunData> {
+fn extract_sun(world: &World, ids: &EntityList, origin: Vec3) -> Option<SunData> {
     let (id, sun) = ids
         .with::<DirectionalLight>(world)
         .find_map(|(_, id)| get::<DirectionalLight>(world, id).map(|sun| (id, sun)))?;
-    let pose = render_pose(world, &mut WorldAffines::new(), id);
+    // A table of its own: the sun draws from the stored pose, not the extract's posed one.
+    let pose = render_pose(world, &mut WorldAffines::at(origin), id);
     Some(build_sun(sun, Vec3::from(pose.translation())))
 }
 
@@ -2770,7 +2829,12 @@ const _: () = assert!(crate::components::Clouds::PERIOD_CELLS == ludion_renderer
 
 /// The cloud layer of the [`Environment`] that [`extract_environment`] takes, drifted to `now`.
 /// `now` is game time, so a held `GameClock` holds the clouds.
-fn extract_clouds(world: &World, ids: &EntityList, now: GameTime) -> Option<CloudData> {
+fn extract_clouds(
+    world: &World,
+    ids: &EntityList,
+    now: GameTime,
+    origin: Vec3,
+) -> Option<CloudData> {
     let clouds = ids
         .with::<Environment>(world)
         .find_map(|(_, id)| get::<Environment>(world, id))?
@@ -2786,7 +2850,7 @@ fn extract_clouds(world: &World, ids: &EntityList, now: GameTime) -> Option<Clou
         inv_scale: 1.0 / clouds.scale,
         cover: clouds.cover,
         softness: clouds.softness,
-        altitude: clouds.altitude,
+        altitude: clouds.altitude - origin.y,
         color: clouds.color,
         shadow: clouds.shadow,
         mode: match clouds.mode {
@@ -2801,8 +2865,8 @@ fn extract_clouds(world: &World, ids: &EntityList, now: GameTime) -> Option<Clou
 /// wins, the rest are ignored, and absence is meaningful (the renderer falls back to its own shipped
 /// post defaults, which are field for field the ones `PostProcess::default()` carries — a test in
 /// `ludion-renderer` pins the two together).
-fn extract_post(world: &World, ids: &EntityList, now: GameTime) -> Option<PostData> {
-    main_post(world, ids).map(|(_, post)| post_data(post, now))
+fn extract_post(world: &World, ids: &EntityList, now: GameTime, origin: Vec3) -> Option<PostData> {
+    main_post(world, ids).map(|(_, post)| post_data(post, now, origin))
 }
 
 /// The `PostProcess` that images the main frame and its entity index: the lowest-`EntityId` one
@@ -2816,7 +2880,7 @@ fn main_post<'w>(world: &'w World, ids: &EntityList) -> Option<(usize, &'w PostP
 }
 
 /// One `PostProcess` as the renderer's baked imaging.
-pub(crate) fn post_data(post: &PostProcess, now: GameTime) -> PostData {
+pub(crate) fn post_data(post: &PostProcess, now: GameTime, origin: Vec3) -> PostData {
     PostData {
         bloom_threshold: post.bloom_threshold,
         bloom_strength: post.bloom_strength,
@@ -2849,7 +2913,7 @@ pub(crate) fn post_data(post: &PostProcess, now: GameTime) -> PostData {
         fog_density: post.fog_density,
         fog_color: post.fog_color,
         fog_start: post.fog_start,
-        fog_height: post.fog_height,
+        fog_height: post.fog_height - origin.y,
         fog_height_falloff: post.fog_height_falloff,
         fog_albedo: post.fog_albedo,
         fog_sky: post.fog_sky,
@@ -2989,7 +3053,13 @@ fn extract_ground_markers(
                     id,
                     marker.shape,
                     clip,
-                    (pose.translation(), pose.quat(), pose.scale()[0]),
+                    // The cast runs in the physics world.
+                    (
+                        crate::hierarchy::world_point(pose.translation(), poses.origin())
+                            .to_array(),
+                        pose.quat(),
+                        pose.scale()[0],
+                    ),
                     degraded,
                 )
             });
@@ -3472,13 +3542,23 @@ fn extract_particles(
         match gun {
             Some(inverse) => emitters.push((
                 id,
-                emitter,
+                Cow::Borrowed(emitter),
                 crate::viewmodel::camera_local(inverse, pose.model()),
                 local_basis,
                 true,
                 texture,
             )),
-            None => emitters.push((id, emitter, pose.transform(), basis, false, texture)),
+            None => {
+                // The floor is a height, so off the world origin the emitter is a lowered copy.
+                let lowered = match poses.origin().y {
+                    0.0 => Cow::Borrowed(emitter),
+                    lift => Cow::Owned(ParticleEmitter {
+                        floor: emitter.floor - lift,
+                        ..emitter.clone()
+                    }),
+                };
+                emitters.push((id, lowered, pose.transform(), basis, false, texture));
+            }
         }
     }
 
@@ -3811,10 +3891,25 @@ fn spot_light_data(light: &SpotLight, position: Vec3, dynamic: bool) -> Option<S
     })
 }
 
+/// Where each of `ids` is in world space, through `world_poses`.
+fn world_positions(
+    world: &World,
+    world_poses: &mut WorldAffines,
+    ids: impl Iterator<Item = EntityId>,
+) -> Vec<Vec3> {
+    ids.map(|id| Vec3::from(render_pose(world, world_poses, id).translation()))
+        .collect()
+}
+
 /// Builds [`ProbeData`] from a `ReflectionProbe` at `pose`, or `None` for a value `L1274` refuses
 /// (a Rust-built world skips validation). The pose gives the position and orientation; scale is
 /// ignored, the size lives in the shape.
-fn probe_data(probe: &ReflectionProbe, pose: &RenderPose, entity: EntityId) -> Option<ProbeData> {
+fn probe_data(
+    probe: &ReflectionProbe,
+    pose: &RenderPose,
+    world_position: Vec3,
+    entity: EntityId,
+) -> Option<ProbeData> {
     let positive = |v: f32| v.is_finite() && v > 0.0;
     let volume = match probe.shape {
         ProbeShape::Box { extent } if extent.into_iter().all(positive) => ProbeVolume::Box {
@@ -3829,6 +3924,7 @@ fn probe_data(probe: &ReflectionProbe, pose: &RenderPose, entity: EntityId) -> O
     Some(ProbeData {
         entity,
         position: Vec3::from(pose.translation()),
+        world_position,
         rotation: pose.quat(),
         volume,
         blend: probe.blend,
@@ -3837,16 +3933,23 @@ fn probe_data(probe: &ReflectionProbe, pose: &RenderPose, entity: EntityId) -> O
 }
 
 /// Every usable [`ReflectionProbe`] in ascending-`EntityId` order (the order `ids` carries),
-/// unranked: `ludion_renderer::probe_rank` orders them.
+/// unranked: `ludion_renderer::probe_rank` orders them. `world_poses` is the table around the world
+/// origin; `None` when `poses` is it.
 pub(crate) fn extract_probes(
     world: &World,
     ids: &EntityList,
     poses: &mut WorldAffines,
+    mut world_poses: Option<&mut WorldAffines>,
 ) -> Vec<ProbeData> {
     ids.with::<ReflectionProbe>(world)
         .filter_map(|(_, id)| {
             let probe = get::<ReflectionProbe>(world, id)?;
-            probe_data(probe, &render_pose(world, poses, id), id)
+            let pose = render_pose(world, poses, id);
+            let world_position = match world_poses.as_deref_mut() {
+                Some(world_poses) => render_pose(world, world_poses, id).translation(),
+                None => pose.translation(),
+            };
+            probe_data(probe, &pose, Vec3::from(world_position), id)
         })
         .collect()
 }
@@ -3878,6 +3981,18 @@ pub(crate) fn any_local_shadow_caster(world: &World) -> bool {
         })
 }
 
+/// The origin a frozen probe world would take from its own content: the 1024 m cell nearest its
+/// first probe in entity order, so zero within 512 m of the world origin.
+#[cfg(test)]
+pub(crate) fn probe_world_origin(world: &World) -> Vec3 {
+    let ids = EntityList::of(world);
+    let first = extract_probes(world, &ids, &mut WorldAffines::new(), None)
+        .first()
+        .map_or(Vec3::ZERO, |probe| probe.position);
+    // Adding zero turns a rounded `-0.0` into `+0.0`.
+    (first / 1024.0).round() * 1024.0 + Vec3::ZERO
+}
+
 /// Segments in one great circle of a sphere probe's volume.
 const PROBE_CIRCLE_SEGMENTS: usize = 32;
 /// Half-length of the cross that marks a probe's capture point.
@@ -3889,7 +4004,7 @@ const PROBE_UNSHADED_COLOR: [f32; 4] = [0.25, 0.25, 0.25, 1.0];
 /// by rank like the `probe_index` view. Linear RGBA, as `DebugSegment.color` is.
 pub(crate) fn probe_debug_lines(world: &World) -> Vec<DebugSegment> {
     let ids = EntityList::of(world);
-    let mut probes = extract_probes(world, &ids, &mut WorldAffines::new());
+    let mut probes = extract_probes(world, &ids, &mut WorldAffines::new(), None);
     // The renderer keeps the first `MAX_PROBES` in entity order and ranks those.
     let held = probes.len().min(ludion_renderer::MAX_PROBES);
     probes[..held].sort_by(ludion_renderer::probe_rank);
@@ -4432,6 +4547,7 @@ pub(crate) fn place_uncached<'w>(
     camera: &RenderCamera,
     project_root: AssetRoot<'_>,
     now: SimTime,
+    origin: Vec3,
 ) -> Placed<'w> {
     let fonts = font_library(world, project_root);
     let mut cache = AssetCache::new();
@@ -4440,7 +4556,7 @@ pub(crate) fn place_uncached<'w>(
         cache: &mut cache,
     };
     let mut atlases = AtlasCache::default();
-    let mut poses = WorldAffines::new();
+    let mut poses = WorldAffines::at(origin);
     place(
         world,
         ids,
@@ -4785,6 +4901,50 @@ pub(crate) fn placed_mesh<'a>(
     }
 }
 
+/// The meshes the voxelizer reads of those [`place_with`] places, around `world_poses`' origin: the
+/// same order and the same filters, for the `Mesh` and `MeshGrid` carriers that are neither `held`
+/// nor `GiDynamic` nor part of a `drawn` viewmodel.
+pub(crate) fn place_gi_meshes<'w>(
+    world: &'w World,
+    ids: &EntityList,
+    world_poses: &mut WorldAffines,
+    held: &[EntityId],
+    drawn: Option<&crate::viewmodel::FrameViewmodel>,
+) -> Vec<PlacedMesh<'w>> {
+    let cols = PlaceColumns::of(world);
+    let mut meshes = Vec::new();
+    let carriers = [TypeId::of::<Mesh>(), TypeId::of::<MeshGrid>()];
+    for (index, id) in ids.with_any(world, &carriers) {
+        if held.binary_search(&id).is_ok()
+            || cols.gi_dynamic.get(id).is_some()
+            || drawn.is_some_and(|viewmodel| viewmodel.contains(id))
+        {
+            continue;
+        }
+        let pose = render_pose_with(&cols.transform, world, world_poses, id);
+        place_mesh_parts(
+            cols.mesh.get(id),
+            cols.mesh_grid.get(id),
+            pose.model(),
+            pose.normal_matrix(),
+            |site, model, normal_matrix, mesh| {
+                if model.is_finite() {
+                    meshes.push(placed_mesh(
+                        id,
+                        index,
+                        site,
+                        model,
+                        normal_matrix,
+                        mesh,
+                        false,
+                    ));
+                }
+            },
+        );
+    }
+    meshes
+}
+
 /// The placement half of [`place`], after [`place_poses`].
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn place_with<'w>(
@@ -5125,6 +5285,16 @@ pub(crate) fn render_model(world: &World, poses: &mut WorldAffines, id: EntityId
     (pose.model(), pose.normal_matrix())
 }
 
+/// The translation [`render_model`] places `id` at, without building its matrices.
+pub(crate) fn render_translation(
+    transforms: &ReadColumn<'_, Transform>,
+    world: &World,
+    poses: &mut WorldAffines,
+    id: EntityId,
+) -> Vec3 {
+    Vec3::from(render_pose_with(transforms, world, poses, id).translation())
+}
+
 fn render_pose(world: &World, poses: &mut WorldAffines, id: EntityId) -> RenderPose {
     render_pose_with(&world.read_column(), world, poses, id)
 }
@@ -5141,7 +5311,9 @@ fn render_pose_with(
         local: if affine.is_some() {
             Transform::default()
         } else {
-            transforms.get(id).copied().unwrap_or_default()
+            let mut local = transforms.get(id).copied().unwrap_or_default();
+            local.translation = (Vec3::from(local.translation) - poses.origin()).to_array();
+            local
         },
         affine,
     }
@@ -5177,6 +5349,7 @@ pub(crate) fn skin_palette(
     skin_model: Mat4,
     followed: Option<&[(&str, Mat4)]>,
     now: GameTime,
+    origin: Vec3,
     scratch: &mut Vec<Mat4>,
     out: &mut Vec<Mat4>,
 ) -> PalettePath {
@@ -5191,7 +5364,7 @@ pub(crate) fn skin_palette(
     let followed_skin = followed.is_some_and(|f| !f.is_empty());
     let ik_goals = match character {
         Some(data) if !followed_skin => {
-            crate::skin_ik::skin_ik_goals(world, skin, &data.ik, skin_model, held_now)
+            crate::skin_ik::skin_ik_goals(world, skin, &data.ik, skin_model, held_now, origin)
         }
         _ => Vec::new(),
     };
@@ -5303,6 +5476,7 @@ fn pose_skins(
     jobs: &[SkinJob],
     mesh_assets: &[Arc<MeshData>],
     now: GameTime,
+    origin: Vec3,
     socketed: &SocketPalettes,
 ) -> (Vec<Mat4>, SkinCounts) {
     let total: usize = jobs
@@ -5333,6 +5507,7 @@ fn pose_skins(
                         job.model,
                         job.followed,
                         now,
+                        origin,
                         &mut scratch,
                         &mut out,
                     ),
@@ -5399,6 +5574,7 @@ pub(crate) fn posed_joint_model(
         skin_model,
         followed,
         now,
+        Vec3::ZERO,
         &mut scratch,
         &mut out,
     )
@@ -5576,6 +5752,7 @@ fn pose_each(
     now: GameTime,
     store: &mut SocketPalettes,
 ) -> bool {
+    let origin = poses.origin();
     *store = SocketPalettes::default();
     let mut stale = false;
     let mut resolved: ResolvedSocketAssets = StableMap::new();
@@ -5619,7 +5796,7 @@ fn pose_each(
                 };
                 let placed = placements.entry(skin).or_insert_with(|| {
                     let model = render_pose(world, poses, skin).model();
-                    assembly_part_models(world, skin, &data, model, now)
+                    assembly_part_models(world, skin, &data, model, now, origin)
                 });
                 let pivot = Vec3::from(data.parts[part].pivot);
                 assembly_levels.push((id, placed[part].0 * Mat4::from_translation(pivot)));
@@ -5682,6 +5859,7 @@ fn pose_each(
                         job.model,
                         followers.get(&job.skin).map(Vec::as_slice),
                         now,
+                        origin,
                         &mut scratch,
                         &mut out,
                     );
@@ -6642,12 +6820,21 @@ pub(crate) fn resolve_camera(
     ids: &EntityList,
     viewport: (u32, u32),
     view: Option<&ViewPose>,
+    origin: Vec3,
 ) -> Result<RenderCamera, Diagnostic> {
     let scene = single_camera(world, ids)?;
     match (view, scene) {
-        (Some(pose), scene) => Ok(crate::render_view::camera(world, scene, pose, viewport)),
-        (None, None) => Ok(RenderCamera::default_framing(viewport)),
-        (None, Some(id)) => Ok(build_camera(world, ids, id, viewport)),
+        (Some(pose), scene) => Ok(crate::render_view::camera(
+            world, scene, pose, viewport, origin,
+        )),
+        (None, None) => {
+            // The default framing is a world pose looking at the world origin: both ends move.
+            let mut camera = RenderCamera::default_framing(viewport);
+            camera.position -= origin;
+            camera.view = Mat4::look_at_rh(camera.position, Vec3::ZERO - origin, Vec3::Y);
+            Ok(camera)
+        }
+        (None, Some(id)) => Ok(build_camera(world, ids, id, viewport, origin)),
     }
 }
 
@@ -6660,8 +6847,9 @@ pub(crate) fn stream_camera(
     world: &World,
     viewport: (u32, u32),
     view: Option<&ViewPose>,
+    origin: Vec3,
 ) -> Result<RenderCamera, Diagnostic> {
-    resolve_camera(world, &EntityList::of(world), viewport, view)
+    resolve_camera(world, &EntityList::of(world), viewport, view, origin)
 }
 
 /// The single camera's `(height, near, far)` when it is an orthographic one with `pixel_snap` on, or
@@ -6735,8 +6923,8 @@ pub(crate) fn compose_camera(
 
 /// The camera entity's own world model, without any presentation offset: the frame a viewmodel
 /// item's local pose is measured in.
-pub(crate) fn camera_entity_model(world: &World, id: EntityId) -> Mat4 {
-    render_pose(world, &mut WorldAffines::new(), id).model()
+pub(crate) fn camera_entity_model(world: &World, id: EntityId, origin: Vec3) -> Mat4 {
+    render_pose(world, &mut WorldAffines::at(origin), id).model()
 }
 
 /// The camera's rig pose with the active presentation offset composed on, and its projection.
@@ -6745,8 +6933,9 @@ fn drawn_pose(
     ids: &EntityList,
     id: EntityId,
     cam: &Camera,
+    origin: Vec3,
 ) -> (Quat, Vec3, Projection) {
-    let pose = render_pose(world, &mut WorldAffines::new(), id);
+    let pose = render_pose(world, &mut WorldAffines::at(origin), id);
     let offset = crate::camera_offset::active(world, ids);
     compose_camera(
         pose.quat(),
@@ -6758,9 +6947,14 @@ fn drawn_pose(
 
 /// The drawn camera's world model (camera space to world): the one transform a viewmodel item is
 /// composed onto. [`build_camera`] inverts exactly this matrix.
-pub(crate) fn drawn_camera_model(world: &World, ids: &EntityList, id: EntityId) -> Mat4 {
+pub(crate) fn drawn_camera_model(
+    world: &World,
+    ids: &EntityList,
+    id: EntityId,
+    origin: Vec3,
+) -> Mat4 {
     let cam = get::<Camera>(world, id).cloned().unwrap_or_default();
-    let (rotation, translation, _) = drawn_pose(world, ids, id, &cam);
+    let (rotation, translation, _) = drawn_pose(world, ids, id, &cam, origin);
     Mat4::from_rotation_translation(rotation, translation)
 }
 
@@ -6808,7 +7002,9 @@ fn muzzle_point(
         ));
         return None;
     };
-    let cam_inverse = crate::viewmodel::camera_inverse(crate::viewmodel::camera_frame(world, cam));
+    let origin = poses.origin();
+    let cam_inverse =
+        crate::viewmodel::camera_inverse(crate::viewmodel::camera_frame(world, cam, origin));
     let local =
         crate::viewmodel::camera_local(&cam_inverse, render_pose(world, poses, muzzle).model())
             .translation;
@@ -6818,7 +7014,7 @@ fn muzzle_point(
         .y;
     let k = lens_focal / scene.camera.projection.y_axis.y;
     Some(
-        drawn_camera_model(world, ids, cam).transform_point3(Vec3::new(
+        drawn_camera_model(world, ids, cam, origin).transform_point3(Vec3::new(
             local[0] * k,
             local[1] * k,
             local[2],
@@ -6833,10 +7029,11 @@ pub(crate) fn build_camera(
     ids: &EntityList,
     id: EntityId,
     viewport: (u32, u32),
+    origin: Vec3,
 ) -> RenderCamera {
     let cam = get::<Camera>(world, id).cloned().unwrap_or_default();
     let (near, far) = cam.depth_range();
-    let (rotation, translation, cam_projection) = drawn_pose(world, ids, id, &cam);
+    let (rotation, translation, cam_projection) = drawn_pose(world, ids, id, &cam, origin);
     let model = Mat4::from_rotation_translation(rotation, translation);
     #[allow(clippy::disallowed_methods)] // render-side: GPU matrix, never reaches a hash
     let view = model.inverse();
@@ -8126,8 +8323,17 @@ pub(crate) fn assembly_part_models(
     data: &AssemblyData,
     model: Mat4,
     now: GameTime,
+    origin: Vec3,
 ) -> Vec<(Mat4, Mat3)> {
-    assembly_part_models_counted(world, id, data, model, now, &mut AssemblyCounts::default())
+    assembly_part_models_counted(
+        world,
+        id,
+        data,
+        model,
+        now,
+        origin,
+        &mut AssemblyCounts::default(),
+    )
 }
 
 /// [`assembly_part_models`], adding what it did to `counts`: the mesh loop's twin, so the drawn
@@ -8138,13 +8344,14 @@ pub(crate) fn assembly_part_models_counted(
     data: &AssemblyData,
     model: Mat4,
     now: GameTime,
+    origin: Vec3,
     counts: &mut AssemblyCounts,
 ) -> Vec<(Mat4, Mat3)> {
     let held_now = held_for(world, id, now);
     let (pose, crossfade) = animation_pose(world, id, data, held_now);
     let layers = assembly_layer_poses(world, id, data, held_now);
     let mut placed = part_placements_layered(data, pose, crossfade, &layers);
-    let ik_goals = crate::assembly_ik::assembly_ik_goals(world, id, data, model, held_now);
+    let ik_goals = crate::assembly_ik::assembly_ik_goals(world, id, data, model, held_now, origin);
     counts.instances += 1;
     counts.parts_posed += placed.len() as u32;
     counts.layers_sampled += layers.len() as u32;
@@ -8160,6 +8367,7 @@ pub(crate) fn assembly_part_models_counted(
             model,
             &ik_goals,
             &mut placed,
+            origin,
         ) as u32;
     }
     placed
@@ -8975,6 +9183,7 @@ mod tests {
             tick_zero(),
             ludion_renderer::QualityParams::FULL.particle_density,
             None,
+            Vec3::ZERO,
             &mut degraded,
             None,
             None,
@@ -9833,7 +10042,8 @@ mod tests {
                         },
                     )
                     .unwrap();
-                let camera = build_camera(&world, &EntityList::of(&world), id, (320, 180));
+                let camera =
+                    build_camera(&world, &EntityList::of(&world), id, (320, 180), Vec3::ZERO);
                 assert!(
                     finite(&camera),
                     "{label} {projection:?}: {:?}",
@@ -10255,7 +10465,7 @@ mod tests {
             .unwrap();
 
         let ids = EntityList::of(&world);
-        let sun = extract_sun(&world, &ids).expect("a sun is present");
+        let sun = extract_sun(&world, &ids, Vec3::ZERO).expect("a sun is present");
         assert_eq!(
             sun.color,
             Vec3::new(0.1, 0.2, 0.3),
@@ -10264,7 +10474,7 @@ mod tests {
 
         let empty = World::new();
         let empty_ids = EntityList::of(&empty);
-        assert!(extract_sun(&empty, &empty_ids).is_none());
+        assert!(extract_sun(&empty, &empty_ids, Vec3::ZERO).is_none());
     }
 
     /// With multiple environments, extract takes the lowest live `EntityId` (first in the pinned
@@ -10316,11 +10526,11 @@ mod tests {
 
         let at = |ticks| GameTime::from_ticks(ticks, TickRate::DEFAULT);
         let mut world = World::new();
-        assert!(extract_clouds(&world, &EntityList::of(&world), at(0)).is_none());
+        assert!(extract_clouds(&world, &EntityList::of(&world), at(0), Vec3::ZERO).is_none());
 
         let sky = world.spawn();
         world.insert(sky, Environment::default()).unwrap();
-        assert!(extract_clouds(&world, &EntityList::of(&world), at(0)).is_none());
+        assert!(extract_clouds(&world, &EntityList::of(&world), at(0), Vec3::ZERO).is_none());
 
         let layer = Clouds {
             drift: [6.0, 0.0],
@@ -10336,8 +10546,8 @@ mod tests {
             )
             .unwrap();
         let ids = EntityList::of(&world);
-        let start = extract_clouds(&world, &ids, at(0)).expect("a layer");
-        let later = extract_clouds(&world, &ids, at(60)).expect("a layer");
+        let start = extract_clouds(&world, &ids, at(0), Vec3::ZERO).expect("a layer");
+        let later = extract_clouds(&world, &ids, at(60), Vec3::ZERO).expect("a layer");
         assert_eq!(start.inv_scale, 1.0 / layer.scale);
         let period = 256.0 * layer.scale;
         let moved = (later.offset[0] - start.offset[0]).rem_euclid(period);
@@ -10361,7 +10571,8 @@ mod tests {
                 },
             )
             .unwrap();
-        let held = extract_clouds(&world, &EntityList::of(&world), at(0)).expect("a layer");
+        let held =
+            extract_clouds(&world, &EntityList::of(&world), at(0), Vec3::ZERO).expect("a layer");
         assert_eq!(held.offset, later.offset);
         assert_eq!(held.shadow, 0.25);
     }
@@ -10390,7 +10601,11 @@ mod tests {
             )
             .unwrap();
         let ids = EntityList::of(&world);
-        let tick = |now: GameTime| extract_post(&world, &ids, now).unwrap().grain_tick;
+        let tick = |now: GameTime| {
+            extract_post(&world, &ids, now, Vec3::ZERO)
+                .unwrap()
+                .grain_tick
+        };
         assert_eq!(tick(game_tick(4)), Some(4));
         assert_eq!(tick(game_tick(5)), Some(5));
 
@@ -10414,7 +10629,9 @@ mod tests {
             )
             .unwrap();
         assert_eq!(
-            extract_post(&world, &ids, game_tick(4)).unwrap().grain_tick,
+            extract_post(&world, &ids, game_tick(4), Vec3::ZERO)
+                .unwrap()
+                .grain_tick,
             None
         );
     }
@@ -10451,7 +10668,8 @@ mod tests {
             .unwrap();
 
         let ids = EntityList::of(&world);
-        let post = extract_post(&world, &ids, game_tick(0)).expect("a post-process is present");
+        let post = extract_post(&world, &ids, game_tick(0), Vec3::ZERO)
+            .expect("a post-process is present");
         assert_eq!(
             post.bloom_strength, 0.25,
             "the lowest-EntityId PostProcess wins"
@@ -10460,7 +10678,7 @@ mod tests {
 
         let empty = World::new();
         let empty_ids = EntityList::of(&empty);
-        assert!(extract_post(&empty, &empty_ids, game_tick(0)).is_none());
+        assert!(extract_post(&empty, &empty_ids, game_tick(0), Vec3::ZERO).is_none());
     }
 
     /// **The other half of the byte-identity claim.** A default `PostProcess` extracts to exactly
@@ -10481,7 +10699,7 @@ mod tests {
         let ids = EntityList::of(&world);
 
         assert_eq!(
-            extract_post(&world, &ids, game_tick(0)),
+            extract_post(&world, &ids, game_tick(0), Vec3::ZERO),
             Some(PostData::default()),
             "the component's defaults and the renderer's fallback must be one set of numbers",
         );
@@ -10556,7 +10774,8 @@ mod tests {
             )
             .unwrap();
         let ids = EntityList::of(&world);
-        let post = extract_post(&world, &ids, game_tick(0)).expect("a post-process is present");
+        let post = extract_post(&world, &ids, game_tick(0), Vec3::ZERO)
+            .expect("a post-process is present");
         assert_eq!(
             post,
             PostData {
@@ -10618,7 +10837,7 @@ mod tests {
         // The authored defaults are the renderer's own, field for field.
         world.insert(entity, PostProcess::default()).unwrap();
         assert_eq!(
-            extract_post(&world, &ids, game_tick(0)),
+            extract_post(&world, &ids, game_tick(0), Vec3::ZERO),
             Some(PostData::default()),
             "a default `PostProcess` is the renderer's default `PostData`"
         );
@@ -10648,7 +10867,9 @@ mod tests {
                 )
                 .unwrap();
             assert_eq!(
-                extract_post(&world, &ids, game_tick(0)).unwrap().tonemap,
+                extract_post(&world, &ids, game_tick(0), Vec3::ZERO)
+                    .unwrap()
+                    .tonemap,
                 expected,
                 "{authored:?} must map across the boundary"
             );
@@ -12149,13 +12370,14 @@ mod tests {
 
             let ids = EntityList::of(&world);
             let camera = single_camera(&world, &ids).unwrap().unwrap();
-            let camera = build_camera(&world, &ids, camera, (320, 180));
+            let camera = build_camera(&world, &ids, camera, (320, 180), Vec3::ZERO);
             let placed = place_uncached(
                 &world,
                 &ids,
                 &camera,
                 ludion_assets::AssetRoot::content(&dir),
                 tick_zero(),
+                Vec3::ZERO,
             );
             let mut cache = AssetCache::new();
             let mut assets = CachedAssets {

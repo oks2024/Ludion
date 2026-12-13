@@ -107,7 +107,7 @@ pub(crate) fn face_scene(scene: &RenderScene, position: Vec3, face: u32) -> Rend
 }
 
 /// The scene a capture reads its world from: the frozen probe world when the scene carries one.
-fn capture_world(scene: &RenderScene) -> &RenderScene {
+pub(crate) fn capture_world(scene: &RenderScene) -> &RenderScene {
     scene.probe_world.as_ref().map_or(scene, ProbeWorld::scene)
 }
 
@@ -221,7 +221,7 @@ fn store_keys(r: &Renderer, scene: &RenderScene, face_size: u32) -> Vec<u64> {
     let world = r.probes.world_key(r, scene, face_size);
     scene.probes[..scene.probes.len().min(MAX_PROBES)]
         .iter()
-        .map(|probe| probe_store::probe_key(world, probe.position))
+        .map(|probe| probe_store::probe_key(world, probe.world_position))
         .collect()
 }
 
@@ -467,7 +467,8 @@ impl Probes {
             let mut baked = [[0.0; 3]; 6];
             let captured = r.observed_phase(observer, FramePhase::ProbeBake, || {
                 for face in 0..6 {
-                    let derived = face_scene(capture_world(scene), probe.position, face);
+                    let world = capture_world(scene);
+                    let derived = face_scene(world, probe.world_position - world.origin, face);
                     // The irradiance is a property of the capture point, not of a face: face 0 reads it.
                     let measured = r.capture_probe_face(
                         &derived,
@@ -645,10 +646,16 @@ pub(crate) mod tests {
         }
     }
 
+    fn move_probe(scene: &mut RenderScene) {
+        scene.probes[0].position.x += 1.0;
+        scene.probes[0].world_position.x += 1.0;
+    }
+
     pub(crate) fn probe_at(entity: u32, position: Vec3) -> ProbeData {
         ProbeData {
             entity: EntityId::new(entity, 0),
             position,
+            world_position: position,
             rotation: Quat::IDENTITY,
             volume: ProbeVolume::Sphere { radius: 5.0 },
             blend: 0.5,
@@ -1072,9 +1079,30 @@ pub(crate) mod tests {
         assert!(array_bytes(&r) == frozen);
         assert_eq!(r.probe_keys(&scene), key);
 
-        scene.probes[0].position.x += 1.0;
+        move_probe(&mut scene);
         resolve(&r, &scene);
         assert_eq!(r.probe_resolve().resolve, 2, "a moved probe");
+    }
+
+    /// The frozen world keeps its own origin, so the point a face is drawn from comes from where
+    /// the probe is in the world, not from where the frame's origin puts it.
+    #[test]
+    fn needs_gpu_a_frame_around_another_origin_captures_the_same_faces() {
+        let mut captured = Vec::new();
+        for origin in [Vec3::ZERO, Vec3::new(1024.0, 0.0, -1024.0)] {
+            let Some(r) = renderer_or_skip("the capture point") else {
+                return;
+            };
+            let mut scene = lit_scene();
+            scene.probe_world = Some(ProbeWorld::new(scene.clone()));
+            scene.origin = origin;
+            for probe in &mut scene.probes {
+                probe.position -= origin;
+            }
+            resolve(&r, &scene);
+            captured.push(array_bytes(&r));
+        }
+        assert!(captured[0] == captured[1]);
     }
 
     /// A probe recapture reads the frozen world, which names neither the sprite texture nor the decal
@@ -1149,7 +1177,7 @@ pub(crate) mod tests {
         assert!(held.textures >= 1 && held.mesh_maps >= 1, "{held:?}");
         assert_eq!(r.probe_resolve().resolve, 1);
 
-        scene.probes[0].position.x += 1.0;
+        move_probe(&mut scene);
         r.render(&scene, size).unwrap();
         assert_eq!(r.probe_resolve().resolve, 2, "the probe was not recaptured");
         assert_eq!(

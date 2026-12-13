@@ -180,6 +180,7 @@ mod tests {
         scene.probes = vec![ProbeData {
             entity: EntityId::new(1, 0),
             position: Vec3::new(0.0, 4.0, 0.0),
+            world_position: Vec3::new(0.0, 4.0, 0.0),
             rotation: Quat::IDENTITY,
             volume: ProbeVolume::Box {
                 extent: Vec3::new(15.0, 5.0, 6.0),
@@ -239,6 +240,7 @@ mod tests {
         ProbeData {
             entity: EntityId::new(entity, 0),
             position: Vec3::new(0.0, 4.0, 0.0),
+            world_position: Vec3::new(0.0, 4.0, 0.0),
             rotation: Quat::IDENTITY,
             volume: ProbeVolume::Box { extent },
             blend: 0.0,

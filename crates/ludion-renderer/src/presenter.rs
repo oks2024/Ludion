@@ -781,6 +781,8 @@ mod tests {
         presents: usize,
         /// The camera's x position at each render.
         cam_xs: Vec<f32>,
+        /// The scene's origin at each render.
+        origins: Vec<Vec3>,
     }
 
     /// Renders are logged; `present` blocks on `gate` until a token arrives (or the sender drops),
@@ -795,6 +797,7 @@ mod tests {
             let mut log = self.log.lock().unwrap();
             log.renders.push(packet.frame.0);
             log.cam_xs.push(packet.scene.camera.position.x);
+            log.origins.push(packet.scene.origin);
             if let Some(mesh) = packet.scene.meshes.first() {
                 log.xs.push(mesh.model.w_axis.x);
             }
@@ -1028,6 +1031,40 @@ mod tests {
         // Back-to-back renders can land within f32 resolution of alpha, so only require monotone.
         assert!(xs.windows(2).all(|w| w[0] <= w[1]), "rising: {xs:?}");
         assert!(xs.last() > xs.first(), "no progress: {xs:?}");
+    }
+
+    #[test]
+    fn two_packets_with_different_origins_blend_in_the_newer_space() {
+        let (presenter, log, gate_tx) = spawn_fake();
+        let far = Duration::from_secs(10);
+        let now = Instant::now();
+        // World x = 1 around zero, then world x = 2 around 1024: halfway through the second tick.
+        presenter.publish(blendable(1, now, far, false));
+        until("frame 1 rendered", || {
+            log.lock().unwrap().renders.len() == 1
+        });
+        let origin = Vec3::new(1024.0, 0.0, 0.0);
+        let mut second = blendable(2, now.checked_sub(far / 2).unwrap(), far, false);
+        let mut scene = (*second.scene).clone();
+        let model = Mat4::from_translation(Vec3::new(2.0, 0.0, 0.0) - origin);
+        scene.origin = origin;
+        scene.meshes = Default::default();
+        scene.meshes.push(mesh_at(model));
+        second.scene = Arc::new(scene);
+        second.blend = Some(Arc::new(BlendData {
+            poses: vec![(KEY, model)],
+            meshes: vec![Some(KEY)].into(),
+            ..BlendData::default()
+        }));
+        presenter.publish(second);
+        gate_tx.send(()).unwrap();
+        until("a blended render", || {
+            log.lock().unwrap().renders.len() >= 2
+        });
+        let log = log.lock().unwrap();
+        assert_eq!(log.origins[1], origin);
+        let midpoint = 1.5 - origin.x;
+        assert!((log.xs[1] - midpoint).abs() < 0.05, "{:?}", log.xs);
     }
 
     #[test]

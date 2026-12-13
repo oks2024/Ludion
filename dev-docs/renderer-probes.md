@@ -40,6 +40,7 @@ description: Reflection probes in the renderer: capture, ranked shading, the pro
   Colour = the no-probe gray 64 mixed toward `PROBE_VIEW_PALETTE[rank % 8]` (sRGB) by that contribution, so a barely-weighted probe reads near gray; black only where there is no surface.
 
 ## Rules
+- The frozen world is a whole scene around its own `origin`, which never follows the frame's: a store key hashes `ProbeData::world_position`, and a face is drawn from `world_position` minus the frozen origin, not from the frame-relative `position`. The engine freezes around the world origin; the origin a world's own content gives (`probe_world_origin`) is test-only.
 - Probe shape, blend, priority and rotation shade but never rebake: the capture is world-axis-aligned and keyed on position (`Probe store`).
 
 ## Verify

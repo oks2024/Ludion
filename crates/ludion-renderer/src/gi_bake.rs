@@ -75,13 +75,15 @@ use std::cell::RefCell;
 use bytemuck::Zeroable;
 use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
+use ludion_core::math::glam::Vec3;
 use ludion_render_graph::{Gpu, engine_limits};
 
 use crate::cluster::packed_spot;
 use crate::compute_shader::ComputeShader;
 use crate::gi_bin::{BinBuild, build_bin};
 use crate::scene::{
-    GiData, MAX_GI_TEXTURE_AXIS, PointLightData, SpotLightData, SunData, WorldVoxelGrid,
+    GiData, GiLightPoses, MAX_GI_TEXTURE_AXIS, PointLightData, SpotLightData, SunData,
+    WorldVoxelGrid,
 };
 use crate::shader_gen::{self, GiBakeParams, Light};
 
@@ -210,6 +212,9 @@ pub(crate) struct ResolvedGi {
 pub(crate) struct BakeInput<'a> {
     /// The voxelization the rays march through — its origin, cell size and stamped hash.
     pub grid: &'a WorldVoxelGrid,
+    /// The frame's render origin. Everything else here is in world space; only the sampling
+    /// transform handed back is in the frame's.
+    pub origin: Vec3,
     /// The authored knobs and the probe lattice `ludion-engine` sized from `grid`.
     pub gi: &'a GiData,
     /// `voxel_bake.rs`'s per-cell albedo texture for `grid` — the `albedo` of `L_out`.
@@ -446,6 +451,7 @@ impl GiBake {
 
         let (baked, _) = self.bake_or_cached(gpu, &input);
         let (sample_origin, sample_scale) = probe_sampling(input.gi);
+        let sample_origin = (Vec3::from(sample_origin) - input.origin).to_array();
         ResolvedGi {
             probes: probe_view(&baked.probes, "gi probe view"),
             bounce: match &baked.bounce {
@@ -640,7 +646,7 @@ impl GiBake {
         // switch: the line above is then the only one that exists.
         #[cfg(test)]
         let bin_build = self.bin_build.get();
-        let bin = build_bin(input.grid, &lights, bin_build);
+        let bin = build_bin(input.grid, input.grid.origin, &lights, bin_build);
 
         // wgpu rejects a zero-sized buffer binding, and naga sizes a runtime array as exactly one
         // element; an empty scene uploads a single zeroed light the shader never reaches, because
@@ -1108,7 +1114,7 @@ pub(crate) fn premultiplied(light: &PointLightData) -> Light {
 /// the same volume, and the key says so rather than re-baking. Symmetrically, the sun's
 /// `light_space` and `bias` are *excluded* — they are camera-fitted and change every frame the
 /// camera moves, and the bake never reads either.
-fn lights_signature(
+pub(crate) fn lights_signature(
     lights: &[PointLightData],
     spots: &[SpotLightData],
     sun: Option<&SunData>,
@@ -1250,25 +1256,43 @@ pub(crate) fn scaled_lattice(gi: &GiData, scale: f32) -> GiData {
 }
 
 /// The static light subset a bake is entitled to see: every light whose entity carries no
-/// `GiDynamic` marker, in the extract order it arrived in.
+/// `GiDynamic` marker, in the extract order it arrived in, each at its `world` position
+/// ([`GiLightPoses`](crate::GiLightPoses); empty keeps the light's own).
 ///
 /// **This filter is the bake-thrash fix**, and it is why it is a named function rather than an
 /// inline `filter` at each call site: a marked light is injected per frame, so it must reach neither
 /// the volumes (it would be counted twice) nor [`lights_signature`] (its per-frame motion would
 /// invalidate the bake on every frame — precisely the cost the marker exists to remove). Callers
 /// building a [`BakeInput`] apply it; nothing downstream re-checks the tag.
-pub(crate) fn static_lights(lights: &[PointLightData]) -> Vec<PointLightData> {
+pub(crate) fn static_lights(lights: &[PointLightData], world: &[Vec3]) -> Vec<PointLightData> {
     lights
         .iter()
-        .filter(|light| !light.dynamic)
-        .copied()
+        .enumerate()
+        .filter(|(_, light)| !light.dynamic)
+        .map(|(index, &light)| PointLightData {
+            position: world.get(index).copied().unwrap_or(light.position),
+            ..light
+        })
         .collect()
 }
 
 /// The spot half of [`static_lights`]: every spot whose entity carries no `GiDynamic` marker, in
 /// extract order. Callers building a [`BakeInput`] apply it, for the same reason.
-pub(crate) fn static_spots(spots: &[SpotLightData]) -> Vec<SpotLightData> {
-    spots.iter().filter(|spot| !spot.dynamic).copied().collect()
+pub(crate) fn static_spots(spots: &[SpotLightData], poses: &GiLightPoses) -> Vec<SpotLightData> {
+    spots
+        .iter()
+        .enumerate()
+        .filter(|(_, spot)| !spot.dynamic)
+        .map(|(index, &spot)| SpotLightData {
+            position: poses.spots.get(index).copied().unwrap_or(spot.position),
+            direction: poses
+                .spot_directions
+                .get(index)
+                .copied()
+                .unwrap_or(spot.direction),
+            ..spot
+        })
+        .collect()
 }
 
 /// A 1×1×1 volume bound on frames that baked nothing — valid to bind, never sampled (the flag is
@@ -1667,6 +1691,7 @@ mod tests {
             gpu,
             Some(BakeInput {
                 grid,
+                origin: Vec3::ZERO,
                 gi: &gi,
                 albedo: &voxel.albedo,
                 occupancy: &voxel.emissive_occupancy,
@@ -1966,6 +1991,7 @@ mod tests {
                 &gpu,
                 Some(BakeInput {
                     grid: &grid,
+                    origin: Vec3::ZERO,
                     gi,
                     albedo: &voxel.albedo,
                     occupancy: &voxel.emissive_occupancy,
@@ -2021,6 +2047,7 @@ mod tests {
                 &gpu,
                 Some(BakeInput {
                     grid: &grid,
+                    origin: Vec3::ZERO,
                     gi: &gi,
                     albedo: &voxel.albedo,
                     occupancy: &voxel.emissive_occupancy,
@@ -2079,6 +2106,7 @@ mod tests {
             &gpu,
             Some(BakeInput {
                 grid: &grid,
+                origin: Vec3::ZERO,
                 gi: &gi,
                 albedo: &voxel.albedo,
                 occupancy: &voxel.emissive_occupancy,
@@ -2128,6 +2156,7 @@ mod tests {
         let bake = GiBake::new(&gpu);
         let input = BakeInput {
             grid: &grid,
+            origin: Vec3::ZERO,
             gi: &gi,
             albedo: &voxel.albedo,
             occupancy: &voxel.emissive_occupancy,
@@ -2176,6 +2205,7 @@ mod tests {
                 &gpu,
                 &BakeInput {
                     grid: &grid,
+                    origin: Vec3::ZERO,
                     gi: &gi,
                     albedo: &voxel.albedo,
                     occupancy: &voxel.emissive_occupancy,
@@ -2220,6 +2250,7 @@ mod tests {
                 &gpu,
                 Some(BakeInput {
                     grid: &grid,
+                    origin: Vec3::ZERO,
                     gi,
                     albedo: &voxel.albedo,
                     occupancy: &voxel.emissive_occupancy,
@@ -2301,6 +2332,7 @@ mod tests {
                 &gpu,
                 Some(BakeInput {
                     grid: &grid,
+                    origin: Vec3::ZERO,
                     gi: &gi,
                     albedo: &voxel.albedo,
                     occupancy: &voxel.emissive_occupancy,
@@ -2484,7 +2516,7 @@ mod tests {
         // grid's own cells — the culled bin must both light some of them and drop lights at some of
         // them, or the two bakes below are the same loop wearing different names.
         let premultiplied_lights: Vec<Light> = lights.iter().map(premultiplied).collect();
-        let bin = build_bin(&grid, &premultiplied_lights, BinBuild::Culled);
+        let bin = build_bin(&grid, grid.origin, &premultiplied_lights, BinBuild::Culled);
         assert_eq!(bin.table.len(), BIN_CELLS);
         let mut lit = 0usize;
         let mut culled_somewhere = 0usize;
@@ -2515,6 +2547,7 @@ mod tests {
                 &gpu,
                 Some(BakeInput {
                     grid: &grid,
+                    origin: Vec3::ZERO,
                     gi: &gi,
                     albedo: &voxel.albedo,
                     occupancy: &voxel.emissive_occupancy,
@@ -2630,6 +2663,7 @@ mod tests {
                 &gpu,
                 Some(BakeInput {
                     grid: &grid,
+                    origin: Vec3::ZERO,
                     gi: &gi,
                     albedo: &voxel.albedo,
                     occupancy: &voxel.emissive_occupancy,
@@ -2696,6 +2730,7 @@ mod tests {
                 &gpu,
                 Some(BakeInput {
                     grid: &grid,
+                    origin: Vec3::ZERO,
                     gi: &gi,
                     albedo: &voxel.albedo,
                     occupancy: &voxel.emissive_occupancy,
@@ -2713,7 +2748,7 @@ mod tests {
         };
 
         let mixed = [torch, lamp];
-        let filtered = static_lights(&mixed);
+        let filtered = static_lights(&mixed, &[]);
         assert_eq!(filtered, vec![torch], "the marker is what the filter reads");
 
         let with_marked = bake_of(&filtered);
@@ -2751,11 +2786,12 @@ mod tests {
         gi.bounce = 1.0;
 
         let run = |lights: &[PointLightData]| {
-            let statics = static_lights(lights);
+            let statics = static_lights(lights, &[]);
             bake.resolve(
                 &gpu,
                 Some(BakeInput {
                     grid: &grid,
+                    origin: Vec3::ZERO,
                     gi: &gi,
                     albedo: &voxel.albedo,
                     occupancy: &voxel.emissive_occupancy,
@@ -2818,6 +2854,7 @@ mod tests {
                 &gpu,
                 Some(BakeInput {
                     grid: &grid,
+                    origin: Vec3::ZERO,
                     gi: &gi,
                     albedo: &voxel.albedo,
                     occupancy: &voxel.emissive_occupancy,
@@ -2889,6 +2926,7 @@ mod tests {
             &gpu,
             Some(BakeInput {
                 grid: &grid,
+                origin: Vec3::ZERO,
                 gi: &gi,
                 albedo: &voxel.albedo,
                 occupancy: &voxel.emissive_occupancy,
@@ -2925,6 +2963,7 @@ mod tests {
                 &gpu,
                 Some(BakeInput {
                     grid: &grid,
+                    origin: Vec3::ZERO,
                     gi,
                     albedo: &voxel.albedo,
                     occupancy: &voxel.emissive_occupancy,
@@ -3003,6 +3042,7 @@ mod tests {
                 &gpu,
                 Some(BakeInput {
                     grid,
+                    origin: Vec3::ZERO,
                     gi,
                     albedo: &voxel.albedo,
                     occupancy: &voxel.emissive_occupancy,
@@ -3103,6 +3143,7 @@ mod tests {
             gpu,
             Some(BakeInput {
                 grid,
+                origin: Vec3::ZERO,
                 gi: &gi,
                 albedo: &voxel.albedo,
                 occupancy: &voxel.emissive_occupancy,
@@ -3426,6 +3467,7 @@ mod tests {
             &gpu,
             Some(BakeInput {
                 grid: &grid,
+                origin: Vec3::ZERO,
                 gi: &gi,
                 albedo: &voxel.albedo,
                 occupancy: &voxel.emissive_occupancy,
@@ -3565,7 +3607,11 @@ mod tests {
         spot.dynamic = true;
         let no_spot = lights_signature(&points, &[], None);
         assert_eq!(
-            lights_signature(&points, &static_spots(&[spot]), None),
+            lights_signature(
+                &points,
+                &static_spots(&[spot], &GiLightPoses::default()),
+                None
+            ),
             no_spot
         );
         for edit in [
@@ -3577,7 +3623,11 @@ mod tests {
             let mut moved = spot;
             edit(&mut moved);
             assert_eq!(
-                lights_signature(&points, &static_spots(&[moved]), None),
+                lights_signature(
+                    &points,
+                    &static_spots(&[moved], &GiLightPoses::default()),
+                    None
+                ),
                 no_spot,
                 "a marked spot's motion must not re-key the bake"
             );
@@ -3587,7 +3637,11 @@ mod tests {
             ..spot
         };
         assert_ne!(
-            lights_signature(&points, &static_spots(&[unmarked]), None),
+            lights_signature(
+                &points,
+                &static_spots(&[unmarked], &GiLightPoses::default()),
+                None
+            ),
             no_spot,
             "unmarking the spot puts it in the bake and its key"
         );

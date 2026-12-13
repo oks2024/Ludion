@@ -122,6 +122,7 @@ pass list, exactly like `Environment`'s sky and IBL.
   cross-invocation reduction, a fixed ray order — but the accumulation is GPU float arithmetic, so it
   sits exactly where `ibl.rs`'s prefilter sits: bit-identical across repeated renders on one adapter,
   never claimed bit-identical across OSes or GPUs.
+- **What is baked is in world space; the frame is relative to `RenderScene::origin`.** `voxel`, `gi` and `gi_lights` (light positions and spot aims as the tick gave them) never move with the origin or a presentation blend, so neither re-keys a voxelisation or a bake. Only `probe_sampling`'s origin and injection (its grid corner and bins) subtract `scene.origin`. A new GI input read from the frame's own lists would rebake on every move.
 
 ## Gotchas
 

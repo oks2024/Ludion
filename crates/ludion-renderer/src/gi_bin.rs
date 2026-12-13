@@ -35,6 +35,8 @@
 //! value rather than only a loop bound must carry a cross-process fixture as its gate.** The
 //! determinism is nearly free today; keeping it is what keeps that door open.
 
+use ludion_core::math::glam::Vec3;
+
 use crate::scene::WorldVoxelGrid;
 use crate::shader_gen::Light;
 
@@ -104,7 +106,8 @@ pub(crate) enum BinBuild {
     Degenerate,
 }
 
-/// Bins `lights` over `grid`'s world box.
+/// Bins `lights` over `grid`'s box, its corner taken at `corner`: the grid's own origin in the
+/// space the lights are in.
 ///
 /// `lights` is the caller's already-premultiplied array in its own pinned order (the bake's static
 /// subset, or the injection's dynamic one); the indices this returns address it directly, so the
@@ -113,8 +116,13 @@ pub(crate) enum BinBuild {
 /// Sequential on the calling thread by design: at most a few hundred lights over 16 384 cells is
 /// microseconds, `ludion_core::par` is deliberately unused, and thread-count invariance is therefore
 /// trivial rather than argued.
-pub(crate) fn build_bin(grid: &WorldVoxelGrid, lights: &[Light], build: BinBuild) -> LightBin {
-    let params = params_for(grid);
+pub(crate) fn build_bin(
+    grid: &WorldVoxelGrid,
+    corner: Vec3,
+    lights: &[Light],
+    build: BinBuild,
+) -> LightBin {
+    let params = params_for(grid, corner);
     let (table, indices) = match build {
         BinBuild::Culled => cull(&params, lights, voxel_cell(grid)),
         #[cfg(test)]
@@ -137,7 +145,7 @@ fn voxel_cell(grid: &WorldVoxelGrid) -> f32 {
 
 /// Where the bin sits and how big its cells are: [`BIN_DIMS`] cells over the grid's world box, with
 /// each axis's cell size floored at [`MIN_CELL_IN_VOXELS`] voxel cells.
-fn params_for(grid: &WorldVoxelGrid) -> GiBinParams {
+fn params_for(grid: &WorldVoxelGrid, corner: Vec3) -> GiBinParams {
     let voxel = voxel_cell(grid);
     let inv_cell: [f32; 3] = std::array::from_fn(|axis| {
         let span = grid.extent[axis] as f32 * voxel;
@@ -145,7 +153,7 @@ fn params_for(grid: &WorldVoxelGrid) -> GiBinParams {
         1.0 / cell
     });
     GiBinParams {
-        origin: [grid.origin.x, grid.origin.y, grid.origin.z, 0.0],
+        origin: [corner.x, corner.y, corner.z, 0.0],
         inv_cell: [inv_cell[0], inv_cell[1], inv_cell[2], 0.0],
         dims: [BIN_DIMS[0], BIN_DIMS[1], BIN_DIMS[2], 0],
     }
@@ -336,7 +344,7 @@ mod tests {
     /// of stacking slivers.
     #[test]
     fn the_cell_size_is_the_box_over_a_fixed_count_with_a_one_voxel_floor() {
-        let wide = params_for(&grid(Vec3::ZERO, 0.5, [128, 64, 128]));
+        let wide = params_for(&grid(Vec3::ZERO, 0.5, [128, 64, 128]), Vec3::ZERO);
         // 128 cells × 0.5 = 64 world units over 32 bins ⇒ 2.0 units per bin cell.
         assert_eq!(wide.inv_cell[0], 0.5);
         // 64 × 0.5 = 32 over 16 ⇒ 2.0.
@@ -344,7 +352,7 @@ mod tests {
 
         // A two-cell-tall interior: 2 × 0.5 = 1.0 world unit over 16 bins would be 0.0625 — under
         // the voxel cell, so the floor takes it to 0.5.
-        let thin = params_for(&grid(Vec3::ZERO, 0.5, [128, 2, 128]));
+        let thin = params_for(&grid(Vec3::ZERO, 0.5, [128, 2, 128]), Vec3::ZERO);
         assert_eq!(thin.inv_cell[1], 2.0);
     }
 
@@ -365,7 +373,7 @@ mod tests {
                 )
             })
             .collect();
-        let bin = build_bin(&world, &lights, BinBuild::Culled);
+        let bin = build_bin(&world, world.origin, &lights, BinBuild::Culled);
 
         let mut expected_offset = 0u32;
         for (cell, &[offset, count]) in bin.table.iter().enumerate() {
@@ -402,12 +410,13 @@ mod tests {
     #[test]
     fn a_light_is_filed_where_it_can_reach_and_absent_where_it_cannot() {
         let world = grid(Vec3::ZERO, 1.0, [64, 16, 64]);
-        let params = params_for(&world);
+        let params = params_for(&world, world.origin);
         // 64 units over 32 bins ⇒ 2-unit cells on x/z; 16 over 16 ⇒ 1-unit on y.
         assert_eq!(params.inv_cell, [0.5, 1.0, 0.5, 0.0]);
 
         let bin = build_bin(
             &world,
+            world.origin,
             &[light(Vec3::new(32.0, 8.0, 32.0), 3.0)],
             BinBuild::Culled,
         );
@@ -445,7 +454,7 @@ mod tests {
                 0.25 + rng.next_f32(),
                 [40 + (rng.next_f32() * 60.0) as u32, 12, 40],
             );
-            let params = params_for(&world);
+            let params = params_for(&world, world.origin);
             let span = Vec3::new(
                 world.extent[0] as f32 * world.cell_size,
                 world.extent[1] as f32 * world.cell_size,
@@ -465,7 +474,7 @@ mod tests {
                     )
                 })
                 .collect();
-            let bin = build_bin(&world, &lights, BinBuild::Culled);
+            let bin = build_bin(&world, world.origin, &lights, BinBuild::Culled);
 
             for _ in 0..2000 {
                 // Evaluation points are voxel cell centres, exactly what both consumers look up.
@@ -516,8 +525,8 @@ mod tests {
             })
             .collect();
 
-        let first = build_bin(&world, &lights, BinBuild::Culled);
-        let second = build_bin(&world, &lights, BinBuild::Culled);
+        let first = build_bin(&world, world.origin, &lights, BinBuild::Culled);
+        let second = build_bin(&world, world.origin, &lights, BinBuild::Culled);
         assert_eq!(
             bytemuck::bytes_of(&first.params),
             bytemuck::bytes_of(&second.params)
@@ -535,7 +544,7 @@ mod tests {
         let lights: Vec<Light> = (0..5)
             .map(|i| light(Vec3::new(i as f32 * 4.0, 2.0, 0.0), 1.5))
             .collect();
-        let bin = build_bin(&world, &lights, BinBuild::Degenerate);
+        let bin = build_bin(&world, world.origin, &lights, BinBuild::Degenerate);
 
         assert_eq!(bin.table.len(), BIN_CELLS);
         assert!(
@@ -545,7 +554,7 @@ mod tests {
         );
         assert_eq!(bin.indices, (0..5).collect::<Vec<u32>>());
         // And it is genuinely a superset of the culled build, cell for cell.
-        let culled = build_bin(&world, &lights, BinBuild::Culled);
+        let culled = build_bin(&world, world.origin, &lights, BinBuild::Culled);
         for index in 0..5u32 {
             for cell in cells_of(&culled, index) {
                 assert!(cells_of(&bin, index).contains(&cell));
@@ -561,6 +570,7 @@ mod tests {
         let world = grid(Vec3::ZERO, 1.0, [32, 8, 32]);
         let bin = build_bin(
             &world,
+            world.origin,
             &[light(Vec3::new(f32::NAN, 0.0, 0.0), 2.0)],
             BinBuild::Culled,
         );
@@ -571,7 +581,12 @@ mod tests {
     /// The caller pads the buffers for wgpu; the tables say the padding is never read.
     #[test]
     fn an_empty_light_set_bins_to_an_empty_table() {
-        let bin = build_bin(&grid(Vec3::ZERO, 1.0, [16, 8, 16]), &[], BinBuild::Culled);
+        let bin = build_bin(
+            &grid(Vec3::ZERO, 1.0, [16, 8, 16]),
+            Vec3::ZERO,
+            &[],
+            BinBuild::Culled,
+        );
         assert_eq!(bin.table.len(), BIN_CELLS);
         assert!(bin.table.iter().all(|&[_, count]| count == 0));
         assert!(bin.indices.is_empty());

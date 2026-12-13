@@ -1775,6 +1775,20 @@ impl WorldVoxelGrid {
     }
 }
 
+/// The lights' poses as the GI bake reads them, parallel to [`RenderScene::lights`] and
+/// [`RenderScene::spot_lights`]: positions in world space, aims as the tick gave them. No render
+/// origin moves them and no presentation blend touches them, so neither re-keys a bake. An empty
+/// list means the lights' own values.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct GiLightPoses {
+    /// Where each point light is.
+    pub points: Vec<Vec3>,
+    /// Where each spot light is.
+    pub spots: Vec<Vec3>,
+    /// Where each spot light aims.
+    pub spot_directions: Vec<Vec3>,
+}
+
 /// The scene's global-illumination parameters — plain data for the renderer, resolved from the
 /// lowest-`EntityId` `GiVolume` component alongside the [`WorldVoxelGrid`] it sizes.
 ///
@@ -1898,8 +1912,13 @@ pub struct StaticRange {
     pub count: usize,
     /// Leading entries of [`RenderScene::mesh_assets`] that the static instances reference.
     pub assets: usize,
-    /// Content hash of the static instances and their assets; `0` with no statics.
+    /// Content hash of the static instances and their assets; `0` with no statics. After
+    /// [`moved`](StaticRange::moved), a hash of `content` and the origin.
     pub key: u64,
+    /// The content hash of the set as it was built: unchanged by [`moved`](StaticRange::moved), so a
+    /// consumer that finds it (with `count`) equal and `key` different has only translations and
+    /// fade heights to update.
+    pub content: u64,
     /// Some `cast_shadows` is `false` among the static instances.
     pub some_not_casting: bool,
     /// Some `rain_occluder` is `false` among the static instances.
@@ -1986,7 +2005,26 @@ impl StaticRange {
             bytes.extend_from_slice(&asset.hash.to_le_bytes());
         }
         range.key = ludion_assets::content_hash(&bytes);
+        range.content = range.key;
         range
+    }
+
+    /// The range of the same set placed around `origin`: every instance differs from the built one in
+    /// its translation and `fade_height_min` only. No statics stay as they are.
+    #[must_use]
+    pub fn moved(self, origin: Vec3) -> StaticRange {
+        if self.count == 0 {
+            return self;
+        }
+        let mut bytes = [0; 20];
+        bytes[..8].copy_from_slice(&self.content.to_le_bytes());
+        for (chunk, value) in bytes[8..].chunks_exact_mut(4).zip(origin.to_array()) {
+            chunk.copy_from_slice(&value.to_bits().to_le_bytes());
+        }
+        StaticRange {
+            key: ludion_assets::content_hash(&bytes),
+            ..self
+        }
     }
 }
 
@@ -2148,6 +2186,9 @@ pub struct RenderViewData {
 /// Everything the renderer needs to draw one frame — plain data, no ECS, no paths.
 #[derive(Clone, PartialEq, Debug)]
 pub struct RenderScene {
+    /// The world point the scene's positions are relative to; zero means world space. Absolute
+    /// heights (particle floors, fade and fog heights, cloud altitude) are relative to its `y`.
+    pub origin: Vec3,
     /// The resolved camera.
     pub camera: RenderCamera,
     /// The camera the camera cull view tests against when it is not the drawn one; `None` culls
@@ -2238,7 +2279,9 @@ pub struct RenderScene {
     /// them). No render code reads this yet.
     pub probes: Vec<ProbeData>,
     /// The frame-0 world the probe captures read instead of this frame's meshes, lights and sky; the
-    /// probe list, positions included, stays live. `None` captures this scene itself.
+    /// probe list, positions included, stays live. `None` captures this scene itself. It has its
+    /// own [`origin`](RenderScene::origin), chosen from the world's content and never from this
+    /// scene's.
     pub probe_world: Option<ProbeWorld>,
     /// The single directional "sun" (lowest-`EntityId` `DirectionalLight`), or `None` for a sunless
     /// scene (a zeroed `Sun` uniform, byte-identical to the pre-sun pipeline).
@@ -2270,14 +2313,19 @@ pub struct RenderScene {
     /// `Arc`-shared with the engine's voxelization cache: an extract whose instances are unchanged
     /// hands on the same grid rather than rasterizing the world again, so a live `GiVolume` scene
     /// pays the rasterization once, not once per frame.
+    ///
+    /// In world space whatever [`origin`](RenderScene::origin) is, so a move rasterizes nothing.
     pub voxel: Option<Arc<WorldVoxelGrid>>,
     /// The ground to draw, in the scene pass and the prepass, in every secondary view and probe
     /// face. `None` draws no ground, and the frame is then identical to one without the field.
     pub terrain: Option<TerrainDraw>,
     /// The authored global-illumination parameters and the probe lattice they size over
     /// [`voxel`](RenderScene::voxel), or `None` when there is no grid to place probes around. Never
-    /// `Some` while `voxel` is `None`: the lattice is a function of the grid's own box.
+    /// `Some` while `voxel` is `None`: the lattice is a function of the grid's own box. In world
+    /// space, like the grid, whatever [`origin`](RenderScene::origin) is.
     pub gi: Option<GiData>,
+    /// The world positions the GI bake reads its lights at; in world space, like the grid.
+    pub gi_lights: GiLightPoses,
     /// Model-space bone matrices for every skinned instance, packed back-to-back in extract order.
     /// The renderer prepends an identity matrix at upload time, so [`MeshInstance::bone_offset`]
     /// indexes the uploaded buffer directly (`0` = identity, this list's entries start at `1`). Empty
@@ -2311,6 +2359,7 @@ impl RenderScene {
     /// the −Z axis, with a 60° vertical FOV. Deterministic and independent of scene content.
     pub fn empty(viewport: (u32, u32)) -> RenderScene {
         RenderScene {
+            origin: Vec3::ZERO,
             camera: RenderCamera::default_framing(viewport),
             cull_camera: None,
             lod: LodSettings::default(),
@@ -2346,6 +2395,7 @@ impl RenderScene {
             voxel: None,
             terrain: None,
             gi: None,
+            gi_lights: GiLightPoses::default(),
             bone_palette: Vec::new(),
             viewmodel: None,
             views: Vec::new(),
@@ -2371,6 +2421,23 @@ impl RenderCamera {
         let forward = -Vec3::new(view.x_axis.z, view.y_axis.z, view.z_axis.z);
         let f = forward.normalize_or_zero();
         [f.x, f.y, f.z, 1.0]
+    }
+
+    /// The same camera in a space whose points are `shift` lower: what it saw at `p` it sees at
+    /// `p - shift`.
+    ///
+    /// ```
+    /// use ludion_core::math::glam::Vec3;
+    /// use ludion_renderer::RenderCamera;
+    ///
+    /// let camera = RenderCamera::default_framing((16, 9));
+    /// let moved = camera.moved_by(Vec3::new(1024.0, 0.0, 0.0));
+    /// assert_eq!(moved.position, camera.position - Vec3::new(1024.0, 0.0, 0.0));
+    /// ```
+    pub fn moved_by(mut self, shift: Vec3) -> RenderCamera {
+        self.position -= shift;
+        self.view.w_axis += self.view.transform_vector3(shift).extend(0.0);
+        self
     }
 
     /// The documented default framing for a scene with no camera (see [`RenderScene::empty`]).

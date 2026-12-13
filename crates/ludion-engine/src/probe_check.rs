@@ -182,7 +182,7 @@ fn world_probes(scene: &Scene) -> Option<Vec<(usize, ProbeData)>> {
     let world = ludion_scene::instantiate(&stripped, &crate::builtin_registry()).ok()?;
     let ids: Vec<EntityId> = ludion_scene::instantiated_ids(&stripped);
     let live = EntityList::of(&world);
-    let probes = crate::extract::extract_probes(&world, &live, &mut WorldAffines::new());
+    let probes = crate::extract::extract_probes(&world, &live, &mut WorldAffines::new(), None);
     Some(
         probes
             .into_iter()

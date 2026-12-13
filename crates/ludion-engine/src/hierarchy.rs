@@ -18,6 +18,7 @@ use std::collections::BTreeSet;
 use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
 use ludion_core::ids::EntityId;
+use ludion_core::math::glam::Vec3;
 use ludion_core::math::{Affine3, Trs, euler_xyz_degrees_to_quat, quat_to_euler_xyz_degrees};
 use ludion_ecs::{ChildMap, PRESENTATION_BASE, Parent, World, is_presentation};
 use ludion_renderer::DebugSegment;
@@ -315,6 +316,7 @@ pub fn world_affine(world: &World, entity: EntityId) -> Option<Affine3> {
 
 /// A value per entity slot, valid only for the generation it was stored under. Dense, so a lookup
 /// is an index; the sim and presentation ranges each get their own vector.
+#[derive(Clone)]
 struct SlotTable<T: Copy> {
     sim: Vec<Option<(u32, T)>>,
     presentation: Vec<Option<(u32, T)>>,
@@ -494,7 +496,11 @@ type Memo = (Option<Affine3>, u32);
 /// **posed joint** ([`set_posed_joint`](WorldAffines::set_posed_joint)) that replaces its rest
 /// joint level; one set on an already memoized child is detected by `pose_sockets` (extract.rs),
 /// which clears the memo and reruns.
+///
+/// Every affine it returns is relative to its `origin`: the subtraction happens once, on the affine
+/// that starts a fold, so a chain far from the world origin composes on small numbers.
 pub(crate) struct WorldAffines {
+    origin: Vec3,
     memo: SlotTable<Memo>,
     posed: SlotTable<Trs>,
     posed_joint: SlotTable<Affine3>,
@@ -502,10 +508,31 @@ pub(crate) struct WorldAffines {
 
 impl WorldAffines {
     pub(crate) fn new() -> Self {
+        Self::at(Vec3::ZERO)
+    }
+
+    /// Folds relative to the world point `origin`.
+    pub(crate) fn at(origin: Vec3) -> Self {
         Self {
+            origin,
             memo: SlotTable::new(),
             posed: SlotTable::new(),
             posed_joint: SlotTable::new(),
+        }
+    }
+
+    /// The world point the returned affines are relative to.
+    pub(crate) fn origin(&self) -> Vec3 {
+        self.origin
+    }
+
+    /// The same posed locals and joints around another origin, with nothing memoized.
+    pub(crate) fn at_origin(&self, origin: Vec3) -> Self {
+        Self {
+            origin,
+            memo: SlotTable::new(),
+            posed: self.posed.clone(),
+            posed_joint: self.posed_joint.clone(),
         }
     }
 
@@ -547,7 +574,11 @@ impl WorldAffines {
     /// bit. Walks up only to the first memoized ancestor, with no allocation.
     pub(crate) fn parented(&mut self, world: &World, entity: EntityId) -> Option<Affine3> {
         if !world.has::<Parent>(entity) {
-            return self.posed.get(entity).map(|trs| trs.to_affine());
+            let origin = self.origin;
+            return self
+                .posed
+                .get(entity)
+                .map(|trs| relative(trs.to_affine(), origin));
         }
         if self.posed.get(entity).is_none() {
             local(world, entity)?;
@@ -594,14 +625,14 @@ impl WorldAffines {
                 })
             {
                 acc = Some(match acc {
-                    None => joint,
+                    None => relative(joint, self.origin),
                     Some(parent) => parent.mul_affine(&joint),
                 });
             }
             if let Some(level) = self.level(world, *node) {
                 let level = level.to_affine();
                 acc = Some(match acc {
-                    None => level,
+                    None => relative(level, self.origin),
                     Some(parent) => parent.mul_affine(&level),
                 });
             }
@@ -613,6 +644,27 @@ impl WorldAffines {
             acc
         }
     }
+}
+
+/// `affine` with its translation moved into the space around `origin`. A plain subtraction: a zero
+/// origin leaves every bit alone.
+fn relative(mut affine: Affine3, origin: Vec3) -> Affine3 {
+    affine.cols[3] = (Vec3::from(affine.cols[3]) - origin).to_array();
+    affine
+}
+
+/// [`world_affine`] as render draws it around `origin`: folded from the relative root, not
+/// subtracted from the world-space result, which has already rounded.
+pub(crate) fn affine_around(world: &World, entity: EntityId, origin: Vec3) -> Option<Affine3> {
+    WorldAffines::at(origin)
+        .parented(world, entity)
+        .or_else(|| local(world, entity).map(|t| relative(level_trs(&t).to_affine(), origin)))
+}
+
+/// The world point of a position relative to `origin`. Subtracting the negated origin rather than
+/// adding it keeps a `-0.0` under a zero origin.
+pub(crate) fn world_point(translation: [f32; 3], origin: Vec3) -> Vec3 {
+    Vec3::from(translation) - (Vec3::ZERO - origin)
 }
 
 /// The world pose as a [`Transform`]: the stored value verbatim for a root (or an entity degraded
@@ -1499,6 +1551,89 @@ mod tests {
                 assert_eq!(got, None);
             }
         }
+    }
+
+    #[test]
+    fn a_zero_origin_equals_world_affine_bitwise() {
+        let mut world = World::new();
+        let root = spawn(&mut world, at(-0.0), None);
+        let child = spawn(&mut world, at(1.5), Some(root));
+        let got = WorldAffines::at(Vec3::ZERO)
+            .parented(&world, child)
+            .unwrap();
+        let expected = world_affine(&world, child).unwrap();
+        let bits = |a: Affine3| a.cols.map(|c| c.map(f32::to_bits));
+        assert_eq!(bits(got), bits(expected));
+    }
+
+    /// A rotating three-level chain 50 km out: folding relative to a nearby origin keeps the f64
+    /// answer, which composing at world size and subtracting afterwards does not.
+    #[test]
+    fn a_chain_far_out_is_exact_around_its_origin() {
+        use ludion_core::math::glam::{DMat4, DQuat};
+        let origin = Vec3::new(51_200.0, 1_024.0, -51_200.0);
+        let levels = [
+            ([51_203.5, 1_024.25, -51_198.0], [10.0, 33.0, 5.0]),
+            ([3.0, 0.5, -2.0], [0.0, 71.0, 12.0]),
+            ([1.25, 2.0, 0.75], [23.0, -41.0, 0.0]),
+        ];
+        let mut world = World::new();
+        let mut parent = None;
+        let mut exact = DMat4::IDENTITY;
+        for (translation, rotation) in levels {
+            let transform = Transform {
+                translation,
+                rotation,
+                ..Transform::default()
+            };
+            parent = Some(spawn(&mut world, transform, parent));
+            let q = euler_xyz_degrees_to_quat(rotation).map(f64::from);
+            exact *= DMat4::from_rotation_translation(
+                DQuat::from_array(q).normalize(),
+                Vec3::from(translation).as_dvec3(),
+            );
+        }
+        let leaf = parent.unwrap();
+        let expected = exact.w_axis.truncate() - origin.as_dvec3();
+        let error = |a: Affine3| (Vec3::from(a.cols[3]).as_dvec3() - expected).length();
+
+        let near = WorldAffines::at(origin).parented(&world, leaf).unwrap();
+        assert!(error(near) < 5e-4, "{}", error(near));
+        let late = WorldAffines::new().parented(&world, leaf).unwrap();
+        let late = relative(late, origin);
+        assert!(error(late) > 5e-4, "{}", error(late));
+    }
+
+    /// The origin is subtracted once: by whichever level starts the fold, and never again when a
+    /// fold resumes from a memoized ancestor.
+    #[test]
+    fn each_start_of_a_fold_subtracts_the_origin_once() {
+        let origin = Vec3::new(100.0, 0.0, 0.0);
+        let moved = |x: f32| Trs {
+            translation: [x, 0.0, 0.0],
+            ..Trs::IDENTITY
+        };
+        let mut world = World::new();
+        let root = spawn(&mut world, at(103.0), None);
+        let child = spawn(&mut world, at(1.0), Some(root));
+        let grandchild = spawn(&mut world, at(1.0), Some(child));
+        let x = |a: Option<Affine3>| a.unwrap().cols[3][0];
+
+        let mut poses = WorldAffines::at(origin);
+        assert_eq!(x(poses.parented(&world, child)), 4.0);
+        assert_eq!(x(poses.parented(&world, grandchild)), 5.0);
+
+        let mut posed = WorldAffines::at(origin);
+        posed.set_posed(root, moved(110.0));
+        assert_eq!(x(posed.parented(&world, root)), 10.0);
+        assert_eq!(x(posed.parented(&world, grandchild)), 12.0);
+
+        // A parent with no `Transform` leaves the child's joint level to start the fold.
+        let bare = world.spawn();
+        let socket = spawn(&mut world, at(1.0), Some(bare));
+        let mut jointed = WorldAffines::at(origin);
+        jointed.set_posed_joint(socket, moved(107.0).to_affine());
+        assert_eq!(x(jointed.parented(&world, socket)), 8.0);
     }
 
     /// A `ParentJoint` chain over a real rig: `parented` equals `world_affine` bit for bit, with the

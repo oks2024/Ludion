@@ -43,7 +43,7 @@ use crate::entity_list::EntityList;
 use crate::extract::{
     PlacedMesh, PlacedMeshSource, PlacedSprite, build_camera, place_uncached, single_camera,
 };
-use crate::hierarchy::FrameVisibility;
+use crate::hierarchy::{FrameVisibility, world_point};
 use crate::voxel_mesh::grid_box;
 
 /// A clipped point whose homogeneous `w` is at or below this threshold is dropped from the screen
@@ -80,6 +80,9 @@ pub(crate) enum BoundsCamera<'a> {
 /// `RenderView`'s own camera and `size`, which replace `render_size` for the projection and the
 /// echo; it never consults the scene's main camera, and reports every renderable (no layer filter).
 ///
+/// `origin` is the point frames are extracted around: boxes are placed and projected relative to it,
+/// as the picture is, and only the reported boxes go back to world space.
+///
 /// # Errors
 /// - `L2101` if the world has more than one camera (identical to a render); not for a named view.
 /// - `L2102` if the world has no camera and no override (a screen rect needs a real viewpoint); not
@@ -91,13 +94,20 @@ pub(crate) fn compute(
     project_root: AssetRoot<'_>,
     cache: &mut AssetCache,
     camera: BoundsCamera<'_>,
+    origin: Vec3,
 ) -> Result<([u32; 2], Vec<EntityBounds>), Diagnostic> {
     let ids = EntityList::of(world);
     let (camera, render_size) = match camera {
         BoundsCamera::Named(name) => {
             let (mut errors, mut degraded) = (Vec::new(), Vec::new());
-            let table =
-                crate::secondary_view::extract_views(world, &ids, None, &mut errors, &mut degraded);
+            let table = crate::secondary_view::extract_views(
+                world,
+                &ids,
+                None,
+                &mut errors,
+                &mut degraded,
+                origin,
+            );
             if let Some(error) = errors.into_iter().next() {
                 return Err(error);
             }
@@ -108,12 +118,15 @@ pub(crate) fn compute(
         BoundsCamera::Override(pose) => {
             let scene = single_camera(world, &ids)?;
             (
-                crate::render_view::camera(world, scene, pose, render_size),
+                crate::render_view::camera(world, scene, pose, render_size, origin),
                 render_size,
             )
         }
         BoundsCamera::Scene => match single_camera(world, &ids)? {
-            Some(id) => (build_camera(world, &ids, id, render_size), render_size),
+            Some(id) => (
+                build_camera(world, &ids, id, render_size, origin),
+                render_size,
+            ),
             None => return Err(no_camera()),
         },
     };
@@ -127,6 +140,7 @@ pub(crate) fn compute(
         &camera,
         project_root,
         SimTime::from_ticks(0, TickRate::DEFAULT),
+        origin,
     );
     let view_proj = camera.projection * camera.view;
     let (width, height) = render_size;
@@ -153,11 +167,12 @@ pub(crate) fn compute(
 
         let Some(aabb) = aabb else { continue };
         let (screen_rect, on_screen) = project(&aabb, view_proj, width, height);
+        let world_of = |corner: Vec3| world_point(corner.to_array(), origin).to_array();
         entities.push(EntityBounds {
             entity: id,
             world_aabb: WorldAabb {
-                min: aabb.min.to_array(),
-                max: aabb.max.to_array(),
+                min: world_of(aabb.min),
+                max: world_of(aabb.max),
             },
             screen_rect,
             on_screen,

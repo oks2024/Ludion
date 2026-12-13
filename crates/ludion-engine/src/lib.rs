@@ -76,6 +76,8 @@ mod entity_list;
 mod extract;
 #[doc(hidden)]
 pub mod extract_observer;
+#[cfg(test)]
+mod extract_origin_tests;
 mod field_diff;
 mod font_sheet;
 pub mod fonts;
@@ -102,6 +104,14 @@ mod motor_lean;
 mod nav;
 mod nav_blockers;
 mod nav_group;
+#[cfg(test)]
+mod origin_bake_tests;
+#[cfg(test)]
+mod origin_move_bench;
+#[cfg(test)]
+mod origin_present_tests;
+#[cfg(test)]
+mod origin_static_tests;
 mod paired;
 mod paired_doc;
 mod paired_sheet;

@@ -8,6 +8,7 @@ use ludion_core::ids::EntityId;
 use ludion_core::math::glam::{Mat4, Vec3};
 
 use crate::blend::{BlendData, keys};
+use crate::prev_tick::PrevTick;
 use crate::scene::RenderScene;
 
 /// Where a world point lands on screen, from [`place_world_anchor_in`].
@@ -143,7 +144,7 @@ fn lerp3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
 /// blended) against the blended camera and point: each row moves by the screen delta between the
 /// anchor's placement at the blended state and at the newer tick's.
 pub(crate) fn blend_ui_anchors(
-    prev: &BlendData,
+    prev: PrevTick<'_>,
     next: &RenderScene,
     next_data: &BlendData,
     alpha: f32,
@@ -154,15 +155,11 @@ pub(crate) fn blend_ui_anchors(
     }
     let mut deltas: Vec<(EntityId, [f32; 2])> = Vec::new();
     for a in &next_data.ui_anchors {
-        let point = match prev
-            .ui_anchors
-            .binary_search_by_key(&a.anchor, |p| p.anchor)
-        {
-            Ok(i)
-                if prev.ui_anchors[i].target == a.target
-                    && next_data.snaps.binary_search(&a.target).is_err() =>
+        let point = match prev.anchor(a.anchor) {
+            Some(p)
+                if p.target == a.target && next_data.snaps.binary_search(&a.target).is_err() =>
             {
-                lerp3(prev.ui_anchors[i].point, a.point, alpha)
+                lerp3(p.point, a.point, alpha)
             }
             _ => a.point,
         };
@@ -380,7 +377,8 @@ mod tests {
         let mut out = next_scene.clone();
         let (v, _) = camera_at(0.5);
         out.camera.view = v;
-        blend_ui_anchors(&prev, &next_scene, &next, 0.5, &mut out);
+        let previous = PrevTick::new(&next_scene, &prev, next_scene.origin);
+        blend_ui_anchors(previous, &next_scene, &next, 0.5, &mut out);
         near(rect_xy(&out, 0), placed(0.5, point));
     }
 
@@ -471,7 +469,9 @@ mod tests {
         let next = data(vec![Some(id(1))], vec![a]);
         let mut out = next_scene.clone();
         out.views[0].camera.view = camera_at(0.5).0;
-        blend_ui_anchors(&BlendData::default(), &next_scene, &next, 0.5, &mut out);
+        let none = BlendData::default();
+        let previous = PrevTick::new(&next_scene, &none, next_scene.origin);
+        blend_ui_anchors(previous, &next_scene, &next, 0.5, &mut out);
         near(rect_xy(&out, 0), placed(0.5, point));
     }
 

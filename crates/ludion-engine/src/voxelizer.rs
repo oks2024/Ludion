@@ -187,7 +187,8 @@ pub(crate) struct TerrainGi<'a> {
 }
 
 impl<'a> TerrainGi<'a> {
-    pub(crate) fn of(draw: &'a TerrainDraw) -> Self {
+    /// `corner` is the terrain's world position: the draw's own origin is the frame's.
+    pub(crate) fn of(draw: &'a TerrainDraw, corner: Vec3) -> Self {
         let mut means = [[0.0; 3]; TERRAIN_MAX_LAYERS];
         for (index, (mean, layer)) in means.iter_mut().zip(draw.layers()).enumerate() {
             let map = draw
@@ -200,7 +201,7 @@ impl<'a> TerrainGi<'a> {
         TerrainGi {
             size: draw.size(),
             spacing: draw.spacing(),
-            origin: draw.origin(),
+            origin: corner,
             heights: draw.heights(),
             weights: draw.weights(),
             means,

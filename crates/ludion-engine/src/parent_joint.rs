@@ -799,6 +799,7 @@ fn posed_assembly_part(
         &data,
         affine_mat4(&entity_affine),
         now,
+        Vec3::ZERO,
     );
     let level = placed[index].0 * Mat4::from_translation(Vec3::from(data.parts[index].pivot));
     let affine = entity_affine.mul_affine(&crate::extract::mat4_affine(level));

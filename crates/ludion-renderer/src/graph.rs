@@ -5409,6 +5409,7 @@ mod tests {
         scene.probes = vec![crate::ProbeData {
             entity: ludion_core::ids::EntityId::new(1, 0),
             position: Default::default(),
+            world_position: Default::default(),
             rotation: Default::default(),
             volume: crate::ProbeVolume::Sphere { radius: 1.0 },
             blend: 0.0,

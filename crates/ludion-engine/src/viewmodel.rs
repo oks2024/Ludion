@@ -12,7 +12,7 @@ use ludion_camera::{CameraRig, RigMode};
 use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
 use ludion_core::ids::EntityId;
-use ludion_core::math::glam::{DMat4, Mat3, Mat4};
+use ludion_core::math::glam::{DMat4, Mat3, Mat4, Vec3};
 use ludion_core::math::{Affine3, quat_to_euler_xyz_degrees};
 use ludion_ecs::{SemanticValidate, World};
 use ludion_renderer::{MeshInstance, SharedPrefix, ViewmodelData, ViewmodelLocal, aspect_ratio};
@@ -177,6 +177,7 @@ pub(crate) fn report(
 /// camera-local pose; `None` when the frame draws no composed mesh and no flagged particle
 /// (`has_particles`). `owners` is parallel to `meshes`. Only the owned tail is walked: the shared
 /// static prefix is never flagged.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn apply(
     world: &World,
     cam: EntityId,
@@ -185,10 +186,11 @@ pub(crate) fn apply(
     owners: &SharedPrefix<EntityId>,
     viewport: (u32, u32),
     has_particles: bool,
+    origin: Vec3,
 ) -> Option<ViewmodelData> {
     let camera = world.get::<Camera>(cam).ok().flatten().cloned()?;
     let (lens, _) = lens(world, cam);
-    let cam_model = camera_frame(world, cam);
+    let cam_model = camera_frame(world, cam, origin);
     let cam_inverse = camera_inverse(cam_model);
     let cam_rotation_t = Mat3::from_mat4(cam_model).transpose();
     let mut locals = Vec::new();
@@ -238,9 +240,9 @@ pub(crate) fn apply(
 /// The frame a viewmodel item's local pose is measured in: the camera entity's rotation and
 /// translation with its scale dropped, matching the rotation-translation `compose_viewmodel`
 /// places locals onto. A scaled camera's scale stays in its children's locals.
-pub(crate) fn camera_frame(world: &World, cam: EntityId) -> Mat4 {
+pub(crate) fn camera_frame(world: &World, cam: EntityId, origin: Vec3) -> Mat4 {
     let (_, rotation, translation) =
-        crate::extract::camera_entity_model(world, cam).to_scale_rotation_translation();
+        crate::extract::camera_entity_model(world, cam, origin).to_scale_rotation_translation();
     Mat4::from_rotation_translation(rotation, translation)
 }
 

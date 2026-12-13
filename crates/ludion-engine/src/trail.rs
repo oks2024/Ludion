@@ -21,6 +21,7 @@ use ludion_core::codes::code;
 use ludion_core::collections::StableMap;
 use ludion_core::diagnostics::Diagnostic;
 use ludion_core::ids::EntityId;
+use ludion_core::math::glam::Vec3;
 use ludion_core::time::{GameClock, GameTime, Q16_PER_TICK, SimTime, TickRate};
 use ludion_ecs::{Registry, World};
 use ludion_renderer::{TrailPoint, TrailStrip};
@@ -149,12 +150,14 @@ pub fn trail_points(samples: &TrailRing, now: GameTime) -> Vec<TrailPoint> {
 }
 
 /// One [`TrailStrip`] per visible [`Trail`] in `ids` order with at least two samples, aged at
-/// gameplay instant `now`, with the entity carrying each.
+/// gameplay instant `now`, with the entity carrying each. Points are relative to `origin`; the
+/// history they are copied from stays in world space.
 pub(crate) fn extract_trails(
     world: &World,
     ids: &EntityList,
     visibility: &crate::hierarchy::FrameVisibility,
     now: GameTime,
+    origin: Vec3,
 ) -> (Vec<TrailStrip>, Vec<EntityId>) {
     let Some(history) = world.resource::<TrailHistory>() else {
         return (Vec::new(), Vec::new());
@@ -174,8 +177,13 @@ pub(crate) fn extract_trails(
         if ring.len() < 2 {
             continue;
         }
+        let mut points = trail_points(ring, now);
+        for point in &mut points {
+            point.tip = (Vec3::from(point.tip) - origin).to_array();
+            point.base = (Vec3::from(point.base) - origin).to_array();
+        }
         strips.push(TrailStrip {
-            points: trail_points(ring, now),
+            points,
             time: now.seconds(),
             life: trail.life,
             color: trail.color,

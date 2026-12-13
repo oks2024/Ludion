@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
 use ludion_core::ids::EntityId;
+use ludion_core::math::glam::Vec3;
 use ludion_core::time::GameTime;
 use ludion_ecs::World;
 use ludion_renderer::{MAX_RENDER_VIEWS, RenderViewData, ViewPost};
@@ -43,6 +44,7 @@ pub(crate) fn extract_views(
     layers: Option<&crate::render_layers::FrameLayers>,
     errors: &mut Vec<Diagnostic>,
     degraded: &mut Vec<(String, Diagnostic)>,
+    origin: Vec3,
 ) -> ViewTable {
     let mut table = ViewTable::default();
     if world.component_count::<RenderView>() == 0 {
@@ -112,7 +114,7 @@ pub(crate) fn extract_views(
         table.views.push(RenderViewData {
             name: view.name.clone(),
             size,
-            camera: crate::extract::build_camera(world, &EntityList::empty(), id, size),
+            camera: crate::extract::build_camera(world, &EntityList::empty(), id, size, origin),
             layers: layers.map_or(u32::MAX, |layers| layers.view_mask(view)),
             lights: layers.map_or(u32::MAX, |layers| layers.view_lights_mask(view)),
             sun: view.sun,
@@ -142,6 +144,7 @@ pub(crate) fn resolve_view_posts(
     now: GameTime,
     project_root: AssetRoot<'_>,
     assets: &mut dyn SceneAssets,
+    origin: Vec3,
 ) -> Result<(), Vec<Diagnostic>> {
     if table.profile_refs.is_empty() {
         return Ok(());
@@ -170,7 +173,7 @@ pub(crate) fn resolve_view_posts(
         match lut_for(index, post, project_root, assets) {
             Ok(lut) => {
                 table.views[slot].post = ViewPost::Profile {
-                    post: Box::new(post_data(post, now)),
+                    post: Box::new(post_data(post, now, origin)),
                     lut,
                 };
             }

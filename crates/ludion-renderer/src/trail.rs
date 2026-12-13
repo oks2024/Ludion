@@ -2,6 +2,9 @@
 //! tail-clipped band the scene pass draws, and [`blend_strip`] moves a strip to a present instant
 //! between two ticks.
 
+use ludion_core::ids::EntityId;
+
+use crate::prev_tick::PrevTick;
 use crate::scene::{TrailPoint, TrailStrip};
 
 /// One band vertex: a world point and its faded linear RGBA (straight alpha).
@@ -52,16 +55,17 @@ pub(crate) fn strip_vertices(strip: &TrailStrip, out: &mut Vec<TrailVertex>) {
     }
 }
 
-/// Moves `next`, the newer tick's strip, to the instant `alpha` between `prev`'s tick and its own:
+/// Moves `next`, the newer tick's strip keyed `key`, to the instant `alpha` between `prev`'s tick
+/// and its own:
 /// the head pair is lerped between the two strips' newest points, and every older point is
 /// younger by the gameplay time that instant lags `next`. A held clock (no gameplay time between
 /// the strips) leaves `next` unchanged.
-pub(crate) fn blend_strip(prev: &TrailStrip, next: &mut TrailStrip, alpha: f32) {
-    let shift = ((1.0 - f64::from(alpha)) * (next.time - prev.time)) as f32;
-    let (Some(old), Some(head)) = (prev.points.first(), next.points.first()) else {
+pub(crate) fn blend_strip(prev: PrevTick<'_>, key: EntityId, next: &mut TrailStrip, alpha: f32) {
+    let (Some((old, time)), Some(head)) = (prev.trail(key), next.points.first()) else {
         return;
     };
-    if shift <= 0.0 || !shift.is_finite() {
+    let lag = ((1.0 - f64::from(alpha)) * (next.time - time)) as f32;
+    if lag <= 0.0 || !lag.is_finite() {
         return;
     }
     let lerp = |o: [f32; 3], n: [f32; 3]| [0, 1, 2].map(|i| o[i] + (n[i] - o[i]) * alpha);
@@ -72,13 +76,15 @@ pub(crate) fn blend_strip(prev: &TrailStrip, next: &mut TrailStrip, alpha: f32) 
     };
     next.points[0] = head;
     for point in &mut next.points[1..] {
-        point.age = (point.age - shift).max(head.age);
+        point.age = (point.age - lag).max(head.age);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::blend::BlendData;
+    use crate::scene::RenderScene;
 
     const TICK: f32 = 1.0 / 60.0;
 
@@ -182,12 +188,25 @@ mod tests {
         prev
     }
 
+    /// [`blend_strip`] with `prev` as the previous tick's strip, both around one origin.
+    fn blend_from(prev: &TrailStrip, next: &mut TrailStrip, alpha: f32) {
+        let key = EntityId::new(1, 0);
+        let mut scene = RenderScene::empty((64, 64));
+        scene.trails.push(prev.clone());
+        let data = BlendData {
+            trails: vec![Some(key)],
+            ..BlendData::default()
+        };
+        let previous = PrevTick::new(&scene, &data, scene.origin);
+        blend_strip(previous, key, next, alpha);
+    }
+
     #[test]
     fn half_way_the_head_sits_between_the_two_ticks() {
         let next = strip(10, TICK, 0.0, 0.1);
         let prev = previous(&next);
         let mut out = next.clone();
-        blend_strip(&prev, &mut out, 0.5);
+        blend_from(&prev, &mut out, 0.5);
         assert_eq!(out.points[0].tip, [8.5, 1.0, 0.0]);
         assert_eq!(out.points[0].base, [8.5, 0.0, 0.0]);
         assert_eq!(out.points[0].age, 0.0);
@@ -210,7 +229,7 @@ mod tests {
     fn at_alpha_one_the_strip_is_unchanged() {
         let next = strip(10, TICK, 0.0, 0.1);
         let mut out = next.clone();
-        blend_strip(&previous(&next), &mut out, 1.0);
+        blend_from(&previous(&next), &mut out, 1.0);
         assert_eq!(out, next);
     }
 
@@ -218,7 +237,7 @@ mod tests {
     fn a_held_clock_moves_nothing() {
         let next = strip(10, TICK, 0.0, 0.1);
         let mut out = next.clone();
-        blend_strip(&next.clone(), &mut out, 0.25);
+        blend_from(&next.clone(), &mut out, 0.25);
         assert_eq!(out, next);
     }
 }

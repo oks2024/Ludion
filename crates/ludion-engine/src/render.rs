@@ -638,7 +638,8 @@ fn extract_driver(
         driver.time(),
         quality.particle_density,
     )?;
-    render_scene.debug_lines = crate::debug_draw::segments(driver.world(), debug);
+    render_scene.debug_lines =
+        crate::debug_draw::segments(driver.world(), debug, render_scene.origin);
     if debug.enables(crate::debug_draw::CULL) {
         let marks = ludion_renderer::cull_marks(&render_scene, quality.lod_bias, true);
         render_scene.debug_lines.extend(marks);

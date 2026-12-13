@@ -6,13 +6,15 @@
 //! frame's packed buffers ([`StaticCopy`]) and only the dynamics are written from the CPU, so the
 //! frame layout, the cull and every direct draw are the ones a scene without statics has. A quiet
 //! frame costs one key compare; a moved static is patched slot-wise; a membership or bucket change
-//! rebuilds.
+//! rebuilds. A render origin move changes `key` but not `content`: only the translation, the fade
+//! height and (for a wrap instance, whose lanes hold rounded half-extents) the normal lanes are
+//! rewritten, and the instance buffer is uploaded whole; the cull items hold no position.
 
 use std::ops::Range;
 
 use bytemuck::Pod;
 
-use super::mesh_batch::{MeshInstanceRaw, instance_raw, is_mirrored};
+use super::mesh_batch::{MeshInstanceRaw, instance_normal_lanes, instance_raw, is_mirrored};
 use super::{MeshAssetGpu, init_buffer};
 use crate::cull::{AssetBounds, instance_bounds, instance_lod_radii};
 use crate::gpu_cull::cull_item;
@@ -142,11 +144,14 @@ pub(crate) enum StaticUpdate {
     Rebuilt,
     /// Only the frame's bucket numbering moved: the cull items were rewritten.
     Remapped,
+    /// Only the render origin moved: this many slots got new translations, the items none.
+    Moved { slots: u32 },
 }
 
 /// The persistent static buffers and their CPU mirrors.
 pub(super) struct StaticGpu {
     key: u64,
+    content: u64,
     count: usize,
     runs: Vec<StaticRun>,
     raws: Vec<MeshInstanceRaw>,
@@ -159,7 +164,7 @@ pub(super) struct StaticGpu {
 
 /// The runs, packed instances and cull items of `statics`, in frame packing order. An out-of-range
 /// asset, or an asset with nothing to draw, is dropped exactly as the dynamic batch drops it.
-fn build(
+pub(super) fn build(
     statics: &[MeshInstance],
     assets: &[MeshAssetGpu],
 ) -> (Vec<StaticRun>, Vec<MeshInstanceRaw>, Vec<CullItem>) {
@@ -215,6 +220,29 @@ fn build(
     (runs, raws, items)
 }
 
+/// Writes the positions of `statics`, the set `runs` was built from placed around another origin,
+/// into `raws`: the same bytes [`build`] would give.
+pub(super) fn translate(
+    runs: &[StaticRun],
+    raws: &mut [MeshInstanceRaw],
+    statics: &[MeshInstance],
+    assets: &[MeshAssetGpu],
+) {
+    let mut asset_bounds: Option<Vec<AssetBounds>> = None;
+    for run in runs {
+        for (raw, &source) in raws[run.first as usize..].iter_mut().zip(&run.sources) {
+            let m = &statics[source as usize];
+            raw.model[3] = m.model.w_axis.to_array();
+            raw.fade[1] = m.fade_height_min;
+            if m.wrap > 0.0 {
+                let bounds = asset_bounds
+                    .get_or_insert_with(|| assets.iter().map(|a| a.bounds.clone()).collect());
+                raw.normal = instance_normal_lanes(m, bounds);
+            }
+        }
+    }
+}
+
 /// The maximal runs of slots where `new` differs bytewise from `old` (equal lengths).
 pub(super) fn changed_spans<T: Pod>(old: &[T], new: &[T]) -> Vec<Range<usize>> {
     debug_assert_eq!(old.len(), new.len());
@@ -265,6 +293,18 @@ impl StaticGpu {
         {
             return StaticUpdate::Quiet;
         }
+        if let Some(gpu) = slot.as_mut()
+            && gpu.content == range.content
+            && gpu.count == range.count
+        {
+            let statics = scene.meshes.slice(..range.count);
+            translate(&gpu.runs, &mut gpu.raws, &statics, assets);
+            queue.write_buffer(&gpu.instances, 0, bytemuck::cast_slice(&gpu.raws));
+            gpu.key = range.key;
+            return StaticUpdate::Moved {
+                slots: gpu.raws.len() as u32,
+            };
+        }
         let (runs, raws, mut items) = build(&scene.meshes.slice(..range.count), assets);
         if let Some(gpu) = slot.as_mut()
             && layout_eq(&gpu.runs, &runs)
@@ -295,6 +335,7 @@ impl StaticGpu {
                 );
             }
             gpu.key = range.key;
+            gpu.content = range.content;
             gpu.count = range.count;
             gpu.runs = runs;
             gpu.raws = raws;
@@ -305,6 +346,7 @@ impl StaticGpu {
         }
         *slot = Some(StaticGpu {
             key: range.key,
+            content: range.content,
             count: range.count,
             instances: persistent(device, bytemuck::cast_slice(&raws)),
             items_buf: persistent(device, bytemuck::cast_slice(&items)),

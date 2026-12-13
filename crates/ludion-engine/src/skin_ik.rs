@@ -9,7 +9,7 @@
 
 use ludion_components::{IkTargets, ik_target_weight_at};
 use ludion_core::ids::EntityId;
-use ludion_core::math::glam::{Mat3, Mat4, Vec4};
+use ludion_core::math::glam::{Mat3, Mat4, Vec3, Vec4};
 use ludion_core::time::GameTime;
 use ludion_ecs::World;
 use ludion_renderer::SkinJoint;
@@ -33,6 +33,7 @@ pub(crate) fn skin_ik_goals(
     chains: &[CharacterIkChain],
     skin_model: Mat4,
     now: GameTime,
+    scene_origin: Vec3,
 ) -> Vec<SkinIkGoal> {
     if chains.is_empty() {
         return Vec::new();
@@ -60,7 +61,7 @@ pub(crate) fn skin_ik_goals(
         if weight.is_nan() || weight <= 0.0 {
             continue;
         }
-        let Some(point) = target_point(world, target, to_skin) else {
+        let Some(point) = target_point(world, target, scene_origin, to_skin) else {
             continue;
         };
         goals.push((index, point, weight.min(1.0)));

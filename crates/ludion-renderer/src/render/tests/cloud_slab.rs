@@ -618,6 +618,7 @@ fn needs_gpu_half_resolution_clouds_keep_the_rain_and_probe_inputs() {
         scene.probes = vec![crate::ProbeData {
             entity: ludion_core::ids::EntityId::new(1, 0),
             position: Vec3::new(0.0, 4.0, 0.0),
+            world_position: Vec3::new(0.0, 4.0, 0.0),
             rotation: ludion_core::math::glam::Quat::IDENTITY,
             volume: crate::ProbeVolume::Box {
                 extent: Vec3::new(15.0, 5.0, 6.0),

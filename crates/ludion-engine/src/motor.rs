@@ -580,7 +580,11 @@ entities:
         for _ in 0..ticks {
             engine.advance_live();
         }
-        let drawn = segments(engine.world(), &DebugCategories::parse("motor"));
+        let drawn = segments(
+            engine.world(),
+            &DebugCategories::parse("motor"),
+            ludion_core::math::glam::Vec3::ZERO,
+        );
         drop(engine);
         let _ = std::fs::remove_dir_all(&dir);
         drawn

@@ -42,6 +42,14 @@ is `ludion devdocs ludion-renderer`; the tick-to-pixels path for a *live* subscr
   through `ludion_scene::emit` rather than formatting floats itself, so the harness never grows a
   second float formatter.
 
+- **A `RenderScene`'s positions are relative to its `origin`** — zero in every host today, so they
+  are world positions. Extraction subtracts it where a world value enters: at the root of each
+  hierarchy (`WorldAffines::at`, never after composing, which would round at the world's size) and on
+  each absolute value read outside a fold (targets, trail points, ray origins, particle floors, fade,
+  fog and cloud heights). The subtraction is componentwise `x - origin`, so zero changes no bit.
+  Simulation callers of those helpers pass zero. A new position field must be subtracted and named
+  in `extract_origin_tests::classify`, which stops compiling until it is.
+
 ## Dataflow
 
 **`extract()`** walks `World::entities()` in ascending slot order, converts Euler-degree rotations to
@@ -56,6 +64,8 @@ defaults, so partial YAML instantiates cleanly and `check-scene` gets a schema p
 `EntityId`, as the prefix of `meshes`/`mesh_owners`/`mesh_assets`, so every consumer that indexes meshes is
 unchanged. `RenderScene.statics` names that range (count, mesh assets, a content key). With
 `set_static_scene(false)` extract rebuilds the same prefix every frame, so the scene is identical either way.
+An origin move recomputes only the held translations and fade heights and keys the range by `content`
+and the origin (`StaticRange::moved`), so the renderer rewrites those lanes and keeps runs and cull items.
 
 It also resolves `UiRect`/`UiText` entities: `ui.rs` turns each element's `anchor`/`offset`/
 `size-or-measured-text` into a pixel-space rect against the render target's actual `(width, height)`

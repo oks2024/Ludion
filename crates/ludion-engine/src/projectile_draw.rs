@@ -416,11 +416,14 @@ impl ProjectileDraw {
         self.seen.clear();
     }
 
-    /// The offset to add to the shot's simulated `position` this frame.
+    /// The offset to add to the shot's drawn position this frame. `position` is its simulated
+    /// world position, which the sighting keeps; `relative` is that point in the scene's space,
+    /// which `muzzle` is in.
     fn offset(
         &mut self,
         id: ProjectileId,
         position: Vec3,
+        relative: Vec3,
         muzzle: Option<Vec3>,
         priming: bool,
     ) -> Vec3 {
@@ -437,7 +440,7 @@ impl ProjectileDraw {
                     offset: if priming {
                         Vec3::ZERO
                     } else {
-                        muzzle.map_or(Vec3::ZERO, |m| m - position)
+                        muzzle.map_or(Vec3::ZERO, |m| m - relative)
                     },
                 };
                 self.seen[slot] = Some(seen);
@@ -457,7 +460,7 @@ impl ProjectileDraw {
 
 /// Appends the live shots to `scene` (meshes, then particles) and returns their blend keys,
 /// ascending. A world with no pool, or an empty one, returns nothing and leaves `scene` untouched.
-/// `muzzle` is the world point a new shot starts drawing from (see
+/// `muzzle` is the point, relative to `scene.origin`, a new shot starts drawing from (see
 /// [`ProjectileVisuals::muzzle`]).
 ///
 /// Called after the scene's own lists are built and before the viewmodel is composed: appending
@@ -497,7 +500,8 @@ pub(crate) fn extract_projectiles(
         };
         let (position, velocity) = (Vec3::from(position), Vec3::from(velocity));
         let from = muzzle.filter(|_| draw.visuals.of(tag).from_muzzle);
-        let position = position + draw.offset(id, position, from, priming);
+        let relative = position - scene.origin;
+        let position = relative + draw.offset(id, position, relative, from, priming);
         let visual = draw.visuals.of(tag);
         let speed = velocity.length();
         let dir = if speed > 0.0 {
@@ -1102,20 +1106,38 @@ entities:
         let muzzle = Some(Vec3::new(0.0, -1.0, 0.0));
         let start = Vec3::ZERO;
         assert_eq!(
-            draw.offset(id, start, muzzle, false),
+            draw.offset(id, start, start, muzzle, false),
             Vec3::new(0.0, -1.0, 0.0)
         );
-        let half = draw.offset(id, Vec3::new(0.0, 0.0, -2.0), muzzle, false);
+        let half = draw.offset(
+            id,
+            Vec3::new(0.0, 0.0, -2.0),
+            Vec3::new(0.0, 0.0, -2.0),
+            muzzle,
+            false,
+        );
         assert!(
             (half - Vec3::new(0.0, -0.5, 0.0)).length() < 1e-6,
             "{half:?}"
         );
         assert_eq!(
-            draw.offset(id, Vec3::new(0.0, 0.0, -4.0), muzzle, false),
+            draw.offset(
+                id,
+                Vec3::new(0.0, 0.0, -4.0),
+                Vec3::new(0.0, 0.0, -4.0),
+                muzzle,
+                false
+            ),
             Vec3::ZERO
         );
         assert_eq!(
-            draw.offset(id, Vec3::new(0.0, 0.0, -9.0), muzzle, false),
+            draw.offset(
+                id,
+                Vec3::new(0.0, 0.0, -9.0),
+                Vec3::new(0.0, 0.0, -9.0),
+                muzzle,
+                false
+            ),
             Vec3::ZERO
         );
         // A reused slot with a new generation is a new shot.
@@ -1124,7 +1146,7 @@ entities:
             generation: 2,
         };
         assert_eq!(
-            draw.offset(next, start, muzzle, false),
+            draw.offset(next, start, start, muzzle, false),
             Vec3::new(0.0, -1.0, 0.0)
         );
         // A shot first seen while priming has none; D = 0 disables convergence.
@@ -1132,13 +1154,13 @@ entities:
             index: 4,
             generation: 0,
         };
-        assert_eq!(draw.offset(other, start, muzzle, true), Vec3::ZERO);
+        assert_eq!(draw.offset(other, start, start, muzzle, true), Vec3::ZERO);
         draw.visuals.converge_distance = 0.0;
         let last = ProjectileId {
             index: 5,
             generation: 0,
         };
-        assert_eq!(draw.offset(last, start, muzzle, false), Vec3::ZERO);
+        assert_eq!(draw.offset(last, start, start, muzzle, false), Vec3::ZERO);
     }
 
     #[test]

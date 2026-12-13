@@ -128,6 +128,7 @@ fn needs_gpu_a_view_does_not_resolve_the_probes_again() {
     let probe = ProbeData {
         entity: ludion_core::ids::EntityId::new(1, 0),
         position: Vec3::new(0.0, 1.5, 0.0),
+        world_position: Vec3::new(0.0, 1.5, 0.0),
         rotation: Quat::IDENTITY,
         volume: ProbeVolume::Sphere { radius: 5.0 },
         blend: 0.5,
@@ -161,6 +162,7 @@ fn needs_gpu_a_layered_view_does_not_resolve_the_probes_again() {
     let probe = ProbeData {
         entity: ludion_core::ids::EntityId::new(1, 0),
         position: Vec3::new(0.0, 1.5, 0.0),
+        world_position: Vec3::new(0.0, 1.5, 0.0),
         rotation: Quat::IDENTITY,
         volume: ProbeVolume::Sphere { radius: 5.0 },
         blend: 0.5,
