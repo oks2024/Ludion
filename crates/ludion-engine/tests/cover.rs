@@ -829,7 +829,7 @@ fn the_reads_match_a_scan() {
 #[test]
 fn a_bad_config_names_its_field() {
     type Edit = fn(&mut CoverConfig);
-    let cases: [(&str, Edit); 32] = [
+    let cases: [(&str, Edit); 36] = [
         ("/radius", |c| c.radius = -1.0),
         ("/height", |c| c.height = -1.0),
         ("/min_width", |c| c.min_width = 0.0),
@@ -852,6 +852,10 @@ fn a_bad_config_names_its_field() {
         ("/rest_speed", |c| c.rest_speed = f32::INFINITY),
         ("/rest_ticks", |c| c.rest_ticks = 0),
         ("/rest_ticks", |c| c.rest_ticks = 65_536),
+        ("/spot_spacing", |c| c.spot_spacing = 0.0),
+        ("/spot_spacing", |c| c.spot_spacing = f32::NAN),
+        ("/hold_drift", |c| c.hold_drift = -1.0),
+        ("/hold_drift", |c| c.hold_drift = f32::INFINITY),
         ("/max_face_tilt_deg", |c| c.max_face_tilt_deg = 90.0),
         ("/max_slope_deg", |c| c.max_slope_deg = 90.0),
         ("/join_angle_deg", |c| c.join_angle_deg = -1.0),

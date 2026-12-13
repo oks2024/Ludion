@@ -109,6 +109,14 @@ pub struct CoverConfig {
     /// gives cover, at the start of a level too. Every body on a named layer counts, a standing
     /// character without an engine motor included, also with the default `["default"]`. 1 to 65535.
     pub rest_ticks: u32,
+    /// Two spots on one place conflict when they are closer than this along it: only one of them
+    /// is held. 0.8, twice the default [`radius`](Self::radius), keeps two such bodies apart.
+    pub spot_spacing: f32,
+    /// The farthest a hold follows its place from where it was claimed, before it is lost. 0.4 is
+    /// one default [`radius`](Self::radius): past it the body no longer stands where it was
+    /// protected. Under [`join_offset`](Self::join_offset) a wall that is joined anew may lose
+    /// holds.
+    pub hold_drift: f32,
 }
 
 impl Default for CoverConfig {
@@ -167,6 +175,8 @@ impl Default for CoverConfig {
             vault_drop,
             rest_speed: 0.05,
             rest_ticks: 15,
+            spot_spacing: 0.8,
+            hold_drift: 0.4,
         }
     }
 }
@@ -226,6 +236,23 @@ impl CoverConfig {
                 "make `rest_ticks` at most 65535; 15 is a quarter second".to_owned(),
             ));
         }
+        if !(self.spot_spacing > 0.0 && self.spot_spacing.is_finite()) {
+            return Err(invalid(
+                "/spot_spacing".to_owned(),
+                format!(
+                    "cover `spot_spacing` is {}, not a distance",
+                    self.spot_spacing
+                ),
+                "make `spot_spacing` above 0, e.g. 0.8".to_owned(),
+            ));
+        }
+        if !(self.hold_drift >= 0.0 && self.hold_drift.is_finite()) {
+            return Err(invalid(
+                "/hold_drift".to_owned(),
+                format!("cover `hold_drift` is {}, not a distance", self.hold_drift),
+                "make `hold_drift` 0 or above, e.g. 0.4".to_owned(),
+            ));
+        }
         if self.layers.is_empty() {
             return Err(invalid(
                 "/layers".to_owned(),
@@ -273,6 +300,8 @@ impl CoverConfig {
             vault_drop,
             rest_speed: _,
             rest_ticks: _,
+            spot_spacing: _,
+            hold_drift: _,
         } = self;
         ludion_cover::CoverConfig {
             radius: *radius,
@@ -528,6 +557,8 @@ mod tests {
             vault_drop: 20.0,
             rest_speed: 22.0,
             rest_ticks: 23,
+            spot_spacing: 24.0,
+            hold_drift: 25.0,
         };
         let expected = ludion_cover::CoverConfig {
             radius: 1.0,

@@ -3249,6 +3249,9 @@ pub mod code {
     /// oversized list, a bad limit, an undeclared layer or nav class, an unknown place, or no
     /// `Cover` resource. An **error**, returned to the caller.
     pub const COVER_REQUEST_INVALID: DiagnosticCode = DiagnosticCode::new("L4153");
+    /// `L4154` — a `CoverHolder` wants a spot whose `along` is not a finite number. An **error**,
+    /// reported once by `cover_update`; the claim is refused.
+    pub const COVER_HOLDER_INVALID: DiagnosticCode = DiagnosticCode::new("L4154");
 
     /// `L4033` — a `ProjectileLook::Mesh` asset or `ProjectileLook::Voxel` model cannot be drawn: at `build` the file does not
     /// exist (an **error**, refused with a nearest-name suggestion); at extract it failed to load
@@ -10780,6 +10783,16 @@ a posture with no point or over 8, a `blocked_by` name that is not a physics lay
 Fix: change the field the pointer names; a game opts in with `Engine::builder().cover(..)`.",
     },
     CodeEntry {
+        code: code::COVER_HOLDER_INVALID,
+        severity: Severity::Error,
+        title: "a cover claim is invalid",
+        explanation: "\
+A `CoverHolder.want` has an `along` that is NaN or infinite. The claim is refused with the reason
+`invalid`, and this is reported once per session.
+
+Fix: write a finite number of metres, such as the `along` of a `cover_candidates` result.",
+    },
+    CodeEntry {
         code: code::INPUT_BINDING_SOURCES,
         severity: Severity::Error,
         title: "a binding has zero or several sources",
@@ -16725,6 +16738,7 @@ mod tests {
         code::COVER_LAYER_UNKNOWN,
         code::COVER_LAYER_WITHOUT_SIDE,
         code::COVER_REQUEST_INVALID,
+        code::COVER_HOLDER_INVALID,
         code::PERCEPTION_CONFIG_INVALID,
         code::PERCEPTION_DEFERRED,
         code::PROJECTILE_LOOK_ASSET,

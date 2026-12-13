@@ -13,6 +13,8 @@
 
 use std::collections::BTreeMap;
 
+use ludion_components::CoverHoldReason;
+pub use ludion_components::CoverSpot;
 use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
 use ludion_core::ids::EntityId;
@@ -21,6 +23,7 @@ use ludion_cover::{CoverWorld, Delta, LocalPlaces, Place};
 use ludion_ecs::{SystemCtx, World};
 use ludion_physics::{PhysicsWorld, QueryFilter, Solid, SolidPick, SweepFilter};
 
+use crate::cover_hold;
 use crate::cover_rest::{self, Movers};
 use crate::cover_source::{CoverConfig, CoverSolids};
 use crate::diagnostics::report_full;
@@ -89,22 +92,65 @@ impl CoverTrace {
     }
 }
 
-/// A point of one place.
+/// A hold that [`cover_update`] took away this tick.
 ///
 /// # Example
 /// ```
-/// use ludion_engine::CoverSpot;
+/// use ludion_components::CoverHoldReason;
+/// use ludion_engine::{CoverLost, CoverSpot};
+/// use ludion_ecs::World;
 ///
-/// let spot = CoverSpot { place: 7, along: 0.5 };
-/// let copy = spot;
-/// assert_eq!(copy, spot);
+/// let lost = CoverLost {
+///     entity: World::new().spawn(),
+///     spot: CoverSpot { place: 1, along: 0.0 },
+///     reason: CoverHoldReason::Moving,
+/// };
+/// assert_eq!(lost, lost.clone());
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct CoverSpot {
-    /// The place's [`id`](Place::id).
-    pub place: u64,
-    /// Metres from the place's `a` toward its `b`.
-    pub along: f32,
+pub struct CoverLost {
+    /// The holder.
+    pub entity: EntityId,
+    /// The spot it held last.
+    pub spot: CoverSpot,
+    /// Why it is gone.
+    pub reason: CoverHoldReason,
+}
+
+/// The holds lost in the last tick of [`cover_update`]: a resource, rewritten by every ticked
+/// run, neither hashed nor snapshotted. A held frame resolves nothing and leaves it empty, so
+/// each loss is here for exactly one tick. The record is the
+/// [`CoverHolder`](ludion_components::CoverHolder); this is that tick's convenience.
+///
+/// # Example
+/// ```
+/// use ludion_engine::{CoverConfig, CoverEvents, Engine, cover_update};
+///
+/// let mut engine = Engine::builder()
+///     .cover(CoverConfig::default())
+///     .system("cover_update", cover_update)
+///     .build()
+///     .unwrap();
+/// engine.advance_live();
+/// assert!(engine.world().resource::<CoverEvents>().unwrap().lost().is_empty());
+/// ```
+#[derive(Clone, Debug, Default)]
+pub struct CoverEvents {
+    lost: Vec<CoverLost>,
+}
+
+impl CoverEvents {
+    /// The holds lost this tick, by ascending entity.
+    ///
+    /// # Example
+    /// ```
+    /// use ludion_engine::CoverEvents;
+    ///
+    /// assert!(CoverEvents::default().lost().is_empty());
+    /// ```
+    pub fn lost(&self) -> &[CoverLost] {
+        &self.lost
+    }
 }
 
 /// The places of the static and resting geometry: config, the list and the index over it.
@@ -134,6 +180,8 @@ pub struct Cover {
     ids: Vec<(u64, u32)>,
     /// The indices of the places whose box meets each occupied `[x, z]` cell.
     cells: BTreeMap<[i32; 2], Vec<u32>>,
+    /// The entities on any configured layer at the last rebuild, ascending.
+    on_layer: Vec<EntityId>,
     rebuilds: u64,
     last: Change,
 }
@@ -163,6 +211,7 @@ impl Cover {
             local,
             ids: Vec::new(),
             cells: BTreeMap::new(),
+            on_layer: Vec::new(),
             rebuilds: 0,
             last: Change::default(),
         })
@@ -424,12 +473,21 @@ impl Cover {
         }
         self.index();
         let reports = self.reports(physics, &layers, &on_layer, &movers.all, &statics);
+        let mut on_any: Vec<EntityId> = on_layer.into_iter().flatten().collect();
+        on_any.sort_unstable();
+        on_any.dedup();
+        self.on_layer = on_any;
         self.solids = solids;
         self.offers = offers;
         self.layers = layers;
         self.stale = false;
         self.rebuilds += 1;
         (reports, new)
+    }
+
+    /// Whether `entity` was on a configured layer when the places were last derived.
+    pub(crate) fn on_a_layer(&self, entity: EntityId) -> bool {
+        self.on_layer.binary_search(&entity).is_ok()
     }
 
     /// Why `entity`, whose entry differs between the last solids and `solids`, does.
@@ -624,7 +682,10 @@ fn meets(place: &Place, min: [f32; 3], max: [f32; 3]) -> bool {
 /// layer and has no `CharacterMotor` or `ThrustMotor`: after
 /// [`rest_ticks`](CoverConfig::rest_ticks) below [`rest_speed`](CoverConfig::rest_speed). This
 /// system writes its [`CoverRest`](ludion_components::CoverRest). A moving body neither offers,
-/// protects nor blocks. A layer name the scene does not declare reports `L4151` once and offers
+/// protects nor blocks.
+///
+/// Then, on a tick the gameplay clock advances, it resolves every
+/// [`CoverHolder`](ludion_components::CoverHolder) and rewrites [`CoverEvents`]. A layer name the scene does not declare reports `L4151` once and offers
 /// nothing.
 ///
 /// # Example
@@ -677,6 +738,14 @@ fn run(world: &mut World, ticked: Option<&SystemCtx>) {
             causes: cover.last.causes.clone(),
             all: cover.last.all,
         });
+    }
+    if let Some(ctx) = ticked {
+        let lost = if ctx.game_advanced() {
+            cover_hold::resolve(world, ctx, &cover, &movers)
+        } else {
+            Vec::new()
+        };
+        world.insert_resource(CoverEvents { lost });
     }
     world.insert_resource(cover);
     for (layer, diagnostic) in reports {

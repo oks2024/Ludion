@@ -42,6 +42,7 @@ pub mod animation_layers;
 pub mod attack_places;
 pub mod audio;
 pub mod blend_clock;
+pub mod cover_holder;
 pub mod cover_rest;
 pub mod formation;
 pub mod ground_marker_clip;
@@ -93,6 +94,7 @@ pub use audio::{
     ListenerOrientation, ReverbPreset,
 };
 pub use blend_clock::{BlendClock, LayerPhase};
+pub use cover_holder::{CoverHoldReason, CoverHoldState, CoverHolder, CoverSpot};
 pub use cover_rest::CoverRest;
 pub use formation::{
     Formation, FormationBlock, FormationCustom, FormationFill, FormationLayout, FormationSlot,
@@ -7847,6 +7849,10 @@ pub fn builtin_registry() -> Registry {
         .expect("unique");
     // A movable body's rest, appended after `UiTooltipState`: written by `cover_update`.
     registry.register::<CoverRest>("CoverRest").expect("unique");
+    // A cover claim, appended after `CoverRest`: written by `cover_update`.
+    registry
+        .register::<CoverHolder>("CoverHolder")
+        .expect("unique");
     // Read only by a sim system: physics, path_follow, camera_rig, pose_blend, motor_lean.
     for name in SIM_ONLY_COMPONENTS {
         registry.mark_sim_only(name).expect("registered above");
@@ -7855,7 +7861,7 @@ pub fn builtin_registry() -> Registry {
 }
 
 /// The built-ins whose engine-owned consumer is a sim-phase system.
-const SIM_ONLY_COMPONENTS: [&str; 43] = [
+const SIM_ONLY_COMPONENTS: [&str; 44] = [
     "Collider",
     "Velocity",
     "Joint",
@@ -7899,6 +7905,7 @@ const SIM_ONLY_COMPONENTS: [&str; 43] = [
     "MotorLean",
     "MotorLeanState",
     "CoverRest",
+    "CoverHolder",
 ];
 
 #[cfg(test)]
@@ -7972,6 +7979,7 @@ mod tests {
             "MotorLean",
             "MotorLeanState",
             "CoverRest",
+            "CoverHolder",
         ];
         expected.sort_unstable();
         assert_eq!(marked, expected);
@@ -8456,12 +8464,13 @@ mod tests {
                 "UiTooltipView",
                 "UiTooltipState",
                 "CoverRest",
+                "CoverHolder",
             ]
         );
         assert_eq!(
             registry.len(),
-            123,
-            "appending the cover rest grows the registry to 123"
+            124,
+            "appending the cover holder grows the registry to 124"
         );
     }
 

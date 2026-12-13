@@ -3402,6 +3402,233 @@
       }
     }
   },
+  "CoverHolder": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "CoverHolder",
+    "description": "An agent's claim on a cover spot. Write `want` only: claim a spot, `None` to release, another\nspot to switch. `cover_update` writes every other field, each omitted when default.\n\n```yaml\ncomponents:\n  CoverHolder: {}\n```\n\n# Example\n```\nuse ludion_components::{CoverHoldState, CoverHolder, CoverSpot};\n\nlet holder = CoverHolder {\n    want: Some(CoverSpot { place: 1, along: 0.5 }),\n    ..CoverHolder::default()\n};\nassert_eq!(holder.state, CoverHoldState::Idle);\nassert_eq!(\n    serde_json::to_value(&holder).unwrap(),\n    serde_json::json!({ \"want\": { \"place\": 1, \"along\": 0.5 } })\n);\n```",
+    "type": "object",
+    "properties": {
+      "want": {
+        "description": "The game's intent; `None` releases.",
+        "anyOf": [
+          {
+            "$ref": "#/$defs/CoverSpot"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "state": {
+        "description": "What came of it.",
+        "$ref": "#/$defs/CoverHoldState"
+      },
+      "reason": {
+        "description": "Why, when refused or lost.",
+        "anyOf": [
+          {
+            "$ref": "#/$defs/CoverHoldReason"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "spot": {
+        "description": "Held: the spot now; its place id may differ from `want`'s.",
+        "anyOf": [
+          {
+            "$ref": "#/$defs/CoverSpot"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "point": {
+        "description": "Held: where the body stands now, the anchor matched each tick.",
+        "type": [
+          "array",
+          "null"
+        ],
+        "items": {
+          "type": "number",
+          "format": "float"
+        },
+        "minItems": 3,
+        "maxItems": 3
+      },
+      "origin": {
+        "description": "Held: the point at the claim; drift is measured from it.",
+        "type": [
+          "array",
+          "null"
+        ],
+        "items": {
+          "type": "number",
+          "format": "float"
+        },
+        "minItems": 3,
+        "maxItems": 3
+      },
+      "facing": {
+        "description": "Held: the place's facing at the claim.",
+        "type": [
+          "array",
+          "null"
+        ],
+        "items": {
+          "type": "number",
+          "format": "float"
+        },
+        "minItems": 2,
+        "maxItems": 2
+      },
+      "sources": {
+        "description": "Held: the place's sources at the last match, for the loss reason.",
+        "type": "array",
+        "items": {
+          "description": "A reference to another entity by its generational EntityId.",
+          "type": "object",
+          "properties": {
+            "index": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "generation": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "index",
+            "generation"
+          ],
+          "x-entity-ref": {
+            "allow_self": false
+          }
+        },
+        "x-entity-ref-collection": true
+      },
+      "claimed": {
+        "description": "The `want` this state belongs to.",
+        "anyOf": [
+          {
+            "$ref": "#/$defs/CoverSpot"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "since": {
+        "description": "The game tick of the claim (held), the refusal or the loss.",
+        "type": "integer",
+        "format": "uint64",
+        "minimum": 0
+      }
+    },
+    "additionalProperties": false,
+    "$defs": {
+      "CoverSpot": {
+        "description": "A point of one cover place.\n\n# Example\n```\nuse ludion_components::CoverSpot;\n\nlet spot = CoverSpot { place: 7, along: 0.5 };\nlet copy = spot;\nassert_eq!(copy, spot);\n```",
+        "type": "object",
+        "properties": {
+          "place": {
+            "description": "The place's id.",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "along": {
+            "description": "Metres from the place's `a` toward its `b`.",
+            "type": "number",
+            "format": "float"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "place",
+          "along"
+        ]
+      },
+      "CoverHoldState": {
+        "description": "Where a [`CoverHolder`] stands with its spot, written only by `cover_update`.\n\n# Example\n```\nuse ludion_components::CoverHoldState;\n\nassert_eq!(CoverHoldState::default(), CoverHoldState::Idle);\n```",
+        "oneOf": [
+          {
+            "description": "No spot wanted.",
+            "type": "string",
+            "const": "idle"
+          },
+          {
+            "description": "The spot is this holder's.",
+            "type": "string",
+            "const": "held"
+          },
+          {
+            "description": "The claim was not accepted.",
+            "type": "string",
+            "const": "refused"
+          },
+          {
+            "description": "The spot was held and is not any more.",
+            "type": "string",
+            "const": "lost"
+          }
+        ]
+      },
+      "CoverHoldReason": {
+        "description": "Why a claim was refused or a hold lost.\n\n# Example\n```\nuse ludion_components::CoverHoldReason;\n\nlet json = serde_json::to_string(&CoverHoldReason::UnknownPlace).unwrap();\nassert_eq!(json, \"\\\"unknown_place\\\"\");\n```",
+        "oneOf": [
+          {
+            "description": "Refused: another holder's spot is too close.",
+            "type": "string",
+            "const": "taken"
+          },
+          {
+            "description": "Refused: no place has the wanted id.",
+            "type": "string",
+            "const": "unknown_place"
+          },
+          {
+            "description": "Refused: `along` is not a number.",
+            "type": "string",
+            "const": "invalid"
+          },
+          {
+            "description": "Lost: a body the place came from moves.",
+            "type": "string",
+            "const": "moving"
+          },
+          {
+            "description": "Lost: a body the place came from is gone.",
+            "type": "string",
+            "const": "removed"
+          },
+          {
+            "description": "Lost: a body the place came from left the cover layers.",
+            "type": "string",
+            "const": "layers"
+          },
+          {
+            "description": "Lost: the geometry changed, so no place is where the holder stands.",
+            "type": "string",
+            "const": "changed"
+          },
+          {
+            "description": "Lost: the place went too far from where it was claimed. This is about position only: a\nturn past `join_angle_deg` from the claim is `changed`.",
+            "type": "string",
+            "const": "drift"
+          },
+          {
+            "description": "Lost: two holds came to be too close, and the other was earlier.",
+            "type": "string",
+            "const": "conflict"
+          }
+        ]
+      }
+    }
+  },
   "CoverRest": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "CoverRest",

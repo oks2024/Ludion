@@ -1,7 +1,8 @@
 //! The cover query benchmark: 40 askers among 500 props on a 0.5 m nav grid, each asking
 //! `cover_candidates` for 16 spots against 2 threats and 2 postures (3 points), with a route class
 //! and without, at 1 and 8 threads. It prints the median per query and the rays, and for the costed
-//! query the share spent gathering the spots, searching their routes and casting the rays.
+//! query the share spent gathering the spots, searching their routes and casting the rays. Then it
+//! times a tick of all 40 costed queries, serially and issued from one system over `par`.
 //!
 //! Ignored by default so CI stays fast; run it explicitly, in release:
 //!
@@ -17,28 +18,34 @@ use std::time::{Duration, Instant};
 use ludion_components::SightPoint;
 use ludion_core::par;
 use ludion_engine::{
-    CoverCandidate, CoverRequest, CoverThreat, Engine, NavConfig, cover_candidates,
+    CoverCandidate, CoverRequest, CoverThreat, Engine, EngineBuilder, NavConfig, cover_candidates,
     cover_candidates_marked, nav_update,
 };
 
 use crate::cover::{builder, config, cover, empty_scene, names, settle, spawn, thing};
+use crate::cover_query::{Answers, Asker, ask_all, spawn_asker};
 
-const PROPS: usize = 500;
-const ASKERS: usize = 40;
-const ROUNDS: usize = 5;
+pub(crate) const PROPS: usize = 500;
+pub(crate) const ASKERS: usize = 40;
+pub(crate) const ROUNDS: usize = 5;
 
 #[allow(clippy::disallowed_methods)]
-fn now() -> Instant {
+pub(crate) fn now() -> Instant {
     Instant::now()
 }
 
 #[allow(clippy::disallowed_methods)]
-fn lap(start: Instant) -> Duration {
+pub(crate) fn lap(start: Instant) -> Duration {
     start.elapsed()
 }
 
 fn walking() -> Engine {
-    let mut engine = builder(config())
+    walking_on(builder(config()))
+}
+
+/// The benchmark's scene on `builder`, settled.
+pub(crate) fn walking_on(builder: EngineBuilder) -> Engine {
+    let mut engine = builder
         .nav(NavConfig {
             origin: [-60.0, -60.0],
             cell_size: 0.5,
@@ -66,25 +73,39 @@ fn walking() -> Engine {
     engine
 }
 
-fn request(asker: usize, class: bool) -> CoverRequest {
-    let from = [
+pub(crate) fn origin_of(asker: usize) -> [f32; 3] {
+    [
         -40.0 + 11.0 * (asker % 8) as f32,
         0.0,
         -35.0 + 15.0 * (asker / 8) as f32,
-    ];
+    ]
+}
+
+pub(crate) fn threats_of(from: [f32; 3]) -> Asker {
+    let eye = |x: f32, z: f32| [from[0] + x, 1.6, from[2] + z];
+    Asker {
+        threats: [eye(20.0, 6.0), eye(-7.0, -18.0)],
+    }
+}
+
+fn request(asker: usize, class: bool) -> CoverRequest {
+    let from = origin_of(asker);
+    request_at(from, &threats_of(from), class)
+}
+
+pub(crate) fn request_at(from: [f32; 3], asker: &Asker, class: bool) -> CoverRequest {
     let point = |height: f32| SightPoint {
         offset: [0.0, height, 0.0],
         blocked_by: names(&["default"]),
-    };
-    let threat = |x: f32, z: f32| CoverThreat {
-        eye: [from[0] + x, 1.6, from[2] + z],
-        entity: None,
     };
     let mut request = CoverRequest::new(
         from,
         [from[0] - 10.0, -1.0, from[2] - 10.0],
         [from[0] + 10.0, 3.0, from[2] + 10.0],
-        vec![threat(20.0, 6.0), threat(-7.0, -18.0)],
+        asker
+            .threats
+            .map(|eye| CoverThreat { eye, entity: None })
+            .to_vec(),
         vec![vec![point(0.7)], vec![point(1.6), point(1.1)]],
     );
     request.class = class.then(String::new);
@@ -119,9 +140,50 @@ fn shares(engine: &Engine) -> [f64; 3] {
     parts.map(median)
 }
 
-fn median(mut samples: Vec<f64>) -> f64 {
+pub(crate) fn median(mut samples: Vec<f64>) -> f64 {
     samples.sort_by(f64::total_cmp);
     samples[samples.len() / 2]
+}
+
+/// The median milliseconds of a tick of all the costed queries: serially, then over `par` at 1 and 8
+/// threads, whose answers must be the serial ones.
+fn per_tick() {
+    let mut engine = walking();
+    let ids: Vec<_> = (0..ASKERS)
+        .map(|asker| {
+            let from = origin_of(asker);
+            spawn_asker(&mut engine, from, threats_of(from))
+        })
+        .collect();
+    let timed = |tick: &dyn Fn() -> Answers| {
+        let mut ms = Vec::new();
+        let mut answers = Answers::new();
+        for _ in 0..ROUNDS {
+            let start = now();
+            answers = tick();
+            ms.push(lap(start).as_secs_f64() * 1_000.0);
+        }
+        (median(ms), answers)
+    };
+    let (ms, serial) = timed(&|| {
+        ids.iter()
+            .enumerate()
+            .map(|(asker, &id)| {
+                let request = request(asker, true);
+                (id, cover_candidates(engine.world(), &request))
+            })
+            .collect()
+    });
+    println!("{ASKERS} costed queries a tick, serial: median {ms:.3} ms");
+    for threads in [1, 8] {
+        let (ms, together) = par::with_threads(threads, || {
+            timed(&|| ask_all(engine.world(), |from, asker| request_at(from, asker, true)))
+        });
+        assert_eq!(together, serial, "{threads} thread(s)");
+        println!(
+            "{ASKERS} costed queries a tick, over par, {threads} thread(s): median {ms:.3} ms"
+        );
+    }
 }
 
 #[test]
@@ -165,4 +227,5 @@ fn cover_query_bench() {
         }
         assert_eq!(answers[0], answers[1], "1 and 8 threads answer the same");
     }
+    per_tick();
 }

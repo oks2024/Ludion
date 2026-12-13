@@ -61,6 +61,7 @@ pub mod components;
 mod cooked_maps;
 mod cover;
 mod cover_debug;
+mod cover_hold;
 mod cover_query;
 mod cover_rest;
 mod cover_source;
@@ -229,21 +230,22 @@ pub use components::SubtitleView;
 pub use components::{AimKind, RadialEvent, UiRadial, UiRadialItem, UiRadialNav};
 pub use components::{
     Anchor, Animation, AudioEmitter, Camera, CameraOffset, ClipAnchor, CloudMode, Clouds,
-    CoverRest, Decal, DecalBlend, DecalMap, DecalReceiverSet, DirectionalLight, DropShadow,
-    EmitShape, Environment, Fade, GiDynamic, GiVolume, GroundMarker, GroundMarkerGrid,
-    GroundMarkerShape, GroundMarkerStyle, MapWrap, Mesh, MeshGrid, MeshSource, Name, NavAgent,
-    NavAvoidance, NavBlocker, NavBlockerMode, NavBlockerShape, NavGoal, NavLink, NavObstacle,
-    NavObstacleState, NavReplan, NavRoute, NavRouteStatus, NavSteering,
-    PARTICLE_MAX_LIVE_PER_EMITTER, ParentJoint, ParticleBlend, ParticleEmitter, ParticleFlipbook,
-    ParticleFlipbookMode, Perceiver, PointLight, PostProcess, ProbeShape, Projection,
-    ReflectionProbe, Require, Residue, SightPoint, SightTarget, SightZone, SkinBone, SpotLight,
-    Sprite, SpriteBlend, Static, Text, TextOutline, TextShadow, TileAppearance, Tilemap, Transform,
-    UiAnchorBehind, UiAnchorShow, UiClipShape, UiClock, UiDraggable, UiDropTarget, UiEase, UiFocus,
-    UiFocusDir, UiFocusGroup, UiFocusState, UiFocusable, UiGroup, UiLayout, UiLayoutDirection,
-    UiLayoutFit, UiList, UiListItem, UiPointerState, UiRect, UiScrollBar, UiSlider,
-    UiSliderDirection, UiSlot, UiText, UiTooltip, UiTooltipInterrupt, UiTooltipSide,
-    UiTooltipState, UiTooltipView, UiTween, UiTweenField, UiTweenRepeat, UiTweenTrack, UiValue,
-    UiValueStep, UiWorldAnchor, Viewmodel, ViewmodelLens, Visibility, builtin_registry, crossfade,
+    CoverHoldReason, CoverHoldState, CoverHolder, CoverRest, Decal, DecalBlend, DecalMap,
+    DecalReceiverSet, DirectionalLight, DropShadow, EmitShape, Environment, Fade, GiDynamic,
+    GiVolume, GroundMarker, GroundMarkerGrid, GroundMarkerShape, GroundMarkerStyle, MapWrap, Mesh,
+    MeshGrid, MeshSource, Name, NavAgent, NavAvoidance, NavBlocker, NavBlockerMode,
+    NavBlockerShape, NavGoal, NavLink, NavObstacle, NavObstacleState, NavReplan, NavRoute,
+    NavRouteStatus, NavSteering, PARTICLE_MAX_LIVE_PER_EMITTER, ParentJoint, ParticleBlend,
+    ParticleEmitter, ParticleFlipbook, ParticleFlipbookMode, Perceiver, PointLight, PostProcess,
+    ProbeShape, Projection, ReflectionProbe, Require, Residue, SightPoint, SightTarget, SightZone,
+    SkinBone, SpotLight, Sprite, SpriteBlend, Static, Text, TextOutline, TextShadow,
+    TileAppearance, Tilemap, Transform, UiAnchorBehind, UiAnchorShow, UiClipShape, UiClock,
+    UiDraggable, UiDropTarget, UiEase, UiFocus, UiFocusDir, UiFocusGroup, UiFocusState,
+    UiFocusable, UiGroup, UiLayout, UiLayoutDirection, UiLayoutFit, UiList, UiListItem,
+    UiPointerState, UiRect, UiScrollBar, UiSlider, UiSliderDirection, UiSlot, UiText, UiTooltip,
+    UiTooltipInterrupt, UiTooltipSide, UiTooltipState, UiTooltipView, UiTween, UiTweenField,
+    UiTweenRepeat, UiTweenTrack, UiValue, UiValueStep, UiWorldAnchor, Viewmodel, ViewmodelLens,
+    Visibility, builtin_registry, crossfade,
 };
 pub use components::{AnimGraphState, PoseSnapshot, SnapshotPart};
 pub use components::{
@@ -262,7 +264,7 @@ pub use components::{IkTarget, IkTargets, fade_ik_target, ik_target_weight, ik_t
 pub use components::{Playhead, Tween, TweenClock, TweenField, TweenTrack};
 pub use components::{UiDash, UiLineCap, UiLineJoin, UiShape, UiShapeType, UiStroke};
 pub use cooked_maps::TextureSource;
-pub use cover::{Cover, CoverSpot, cover_update};
+pub use cover::{Cover, CoverEvents, CoverLost, CoverSpot, cover_update};
 pub use cover_query::{
     CoverCandidate, CoverExposure, CoverNeighbour, CoverRequest, CoverThreat, cover_candidates,
     cover_candidates_marked, cover_neighbours,

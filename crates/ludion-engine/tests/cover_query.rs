@@ -2,7 +2,7 @@
 //! `cover_neighbours`, and the sight ray test they share with perception.
 
 use ludion_components::{Perceiver, SightPoint, SightTarget};
-use ludion_core::diagnostics::DiagnosticCode;
+use ludion_core::diagnostics::{Diagnostic, DiagnosticCode};
 use ludion_core::ids::EntityId;
 use ludion_core::par;
 use ludion_core::rng::DeterministicRng;
@@ -16,6 +16,8 @@ use ludion_engine::{
 use ludion_nav::{NodeId, PathStatus, RouteScratch, nearest_node, route_costs};
 use ludion_sim::InputScript;
 use ludion_spatial::{Body, Collider, Shape};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 use xxhash_rust::xxh3::xxh3_64;
 
 use crate::cover::{
@@ -132,7 +134,8 @@ fn perception_engine() -> Engine {
     engine
 }
 
-/// Per tick: rays cast, a digest of the samples, the world hash.
+/// Per tick: rays cast, a digest of the samples, the world hash. A change that moves the world hash
+/// re-records the 60 hashes here with the rest.
 const PERCEPTION_TICKS: [(u32, u64, u64); 60] = [
     (0, 9955011658969135613, 10005918470538163058),
     (19, 14734302483824622976, 5895785726296602199),
@@ -1360,6 +1363,100 @@ fn a_reused_scratch_never_changes_an_answer() {
     assert_eq!(run(8), run(1));
 }
 
+// --- many agents at once --------------------------------------------------------------------
+
+/// What an asking agent holds besides where it stands: its two threats' eyes.
+#[derive(Serialize, Deserialize, JsonSchema)]
+pub(crate) struct Asker {
+    pub(crate) threats: [[f32; 3]; 2],
+}
+
+pub(crate) type Answers = Vec<(EntityId, Result<Vec<CoverCandidate>, Diagnostic>)>;
+
+/// Rows per chunk, so part of the determinism contract.
+const CHUNK: usize = 4;
+
+/// Every [`Asker`]'s query, issued over `par` and folded back in agent order.
+pub(crate) fn ask_all(
+    world: &World,
+    request: impl Fn([f32; 3], &Asker) -> CoverRequest + Sync,
+) -> Answers {
+    world.par_join_fold::<(&Asker, &Transform), Answers, Answers>(
+        CHUNK,
+        |rows| {
+            rows.map(|(id, (asker, at))| {
+                let request = request(at.translation, asker);
+                (id, cover_candidates(world, &request))
+            })
+            .collect()
+        },
+        Vec::new(),
+        |mut all, part| {
+            all.extend(part);
+            all
+        },
+    )
+}
+
+pub(crate) fn spawn_asker(engine: &mut Engine, from: [f32; 3], asker: Asker) -> EntityId {
+    let world = engine.world_mut();
+    let id = world.spawn();
+    let at = Transform {
+        translation: from,
+        ..Transform::default()
+    };
+    world.insert(id, at).unwrap();
+    world.insert(id, asker).unwrap();
+    id
+}
+
+#[test]
+fn queries_issued_in_parallel_answer_as_the_serial_ones() {
+    let mut rng = DeterministicRng::new(41);
+    let mut engine = walking(&random_boxes(&mut rng, 12, &["default"]));
+    let request = |from: [f32; 3], asker: &Asker| {
+        let mut request = CoverRequest::new(
+            from,
+            [-15.0, -1.0, -15.0],
+            [15.0, 3.0, 15.0],
+            asker.threats.map(eye).to_vec(),
+            vec![at_height(CROUCHED), at_height(STANDING)],
+        );
+        request.class = Some(String::new());
+        request
+    };
+    let mut alone = Answers::new();
+    for _ in 0..12 {
+        let from = [
+            random(&mut rng, -12.0, 12.0),
+            0.0,
+            random(&mut rng, -12.0, 12.0),
+        ];
+        let threats = std::array::from_fn(|_| {
+            [
+                random(&mut rng, -15.0, 15.0),
+                1.6,
+                random(&mut rng, -15.0, 15.0),
+            ]
+        });
+        let asked = request(from, &Asker { threats });
+        let id = spawn_asker(&mut engine, from, Asker { threats });
+        alone.push((id, cover_candidates(engine.world(), &asked)));
+    }
+    for (_, answer) in &alone {
+        let found = answer.as_ref().expect("a valid request");
+        assert!(!found.is_empty() && found.iter().all(|c| c.cost.is_some()));
+    }
+    for threads in [1, 8] {
+        par::with_threads(threads, || {
+            // Twice, so the second runs on warm route scratches.
+            for _ in 0..2 {
+                assert_eq!(ask_all(engine.world(), request), alone, "{threads} threads");
+            }
+        });
+    }
+}
+
 // --- determinism, order and bounds ----------------------------------------------------------
 
 #[test]
@@ -1510,6 +1607,15 @@ fn each_unusable_field_is_reported_at_its_pointer() {
         spoil(&mut request);
         assert_eq!(failed(&engine, &request), path);
     }
+    let mut request = good();
+    request.class = Some("giant".into());
+    let help = cover_candidates(engine.world(), &request)
+        .unwrap_err()
+        .help
+        .unwrap();
+    assert!(help.contains("the nav config defines no class"), "{help}");
+    assert!(help.contains("`NavConfig.classes`"), "{help}");
+
     let mut request = good();
     request.postures[0][0].blocked_by = names(&["glas"]);
     let error = cover_candidates(engine.world(), &request).unwrap_err();

@@ -3,7 +3,10 @@
 //! ([`cover_neighbours`]). Both only read the world, and report facts: weighing them is the
 //! game's.
 
-use ludion_components::SightPoint;
+use std::any::TypeId;
+use std::collections::BTreeMap;
+
+use ludion_components::{CoverHoldState, CoverHolder, SightPoint};
 use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
 use ludion_core::ids::EntityId;
@@ -13,6 +16,7 @@ use ludion_ecs::World;
 use ludion_physics::{PhysicsWorld, QueryFilter};
 
 use crate::cover::{Cover, CoverSpot, length, nearest_along};
+use crate::cover_hold::conflicts;
 use crate::nav;
 use crate::sight_line::{self, Cast, SightRay, blockers};
 
@@ -164,8 +168,10 @@ pub struct CoverCandidate {
     pub distance: f32,
     /// The route cost from `from`; `None` without a class or a nav grid.
     pub cost: Option<f32>,
-    /// The holder of a spot on this place that conflicts with this one, the nearest; on a tie, the
-    /// lower entity.
+    /// The [`CoverHolder`](ludion_components::CoverHolder) whose held spot conflicts with this
+    /// one: on the same place and closer than
+    /// [`spot_spacing`](crate::CoverConfig::spot_spacing) along it. The nearest; on a tie, the
+    /// lower entity. The asker's own hold ([`body`](CoverRequest::body)) is not shown.
     pub held_by: Option<EntityId>,
     /// Whether a standing body sees over the side here (one of
     /// [`Moves::over`](ludion_cover::Moves::over), bounds included).
@@ -298,10 +304,16 @@ fn not_negative(path: &str, value: f32) -> Result<(), Diagnostic> {
 }
 
 fn unknown_class(class: &str, names: String) -> Diagnostic {
+    let help = if names.is_empty() {
+        "the nav config defines no class: leave the class empty, or add one to `NavConfig.classes`"
+            .to_string()
+    } else {
+        format!("use one of: {names}")
+    };
     invalid(
         "/class",
         format!("navigation class `{class}` is not defined"),
-        format!("use one of: {names}"),
+        help,
     )
 }
 
@@ -476,8 +488,53 @@ fn candidates(
     found.truncate(request.max_results as usize);
     mark();
 
+    let held = held_spots(world, request.body);
+    for (_, candidate) in &mut found {
+        let spot = candidate.spot;
+        candidate.held_by = held
+            .get(&spot.place)
+            .and_then(|holds| nearest_hold(holds, spot, cover.config().spot_spacing));
+    }
+
     let rays = expose(cover.config().lean_reach, physics, request, &mut found);
     Ok((found.into_iter().map(|(_, c)| c).collect(), rays))
+}
+
+/// The spots held by anyone but `asker`, by place, each place's holders by ascending entity.
+fn held_spots(world: &World, asker: Option<EntityId>) -> BTreeMap<u64, Vec<(EntityId, CoverSpot)>> {
+    let mut holders: Vec<(EntityId, CoverSpot)> = world
+        .entity_indices_with(TypeId::of::<CoverHolder>())
+        .filter_map(|index| world.live_id_at(index))
+        .filter(|&entity| Some(entity) != asker)
+        .filter_map(|entity| {
+            let holder = world.component::<CoverHolder>(entity)?;
+            let held = holder.state == CoverHoldState::Held;
+            Some((entity, holder.spot.filter(|_| held)?))
+        })
+        .collect();
+    holders.sort_unstable_by_key(|&(entity, _)| entity);
+    let mut by_place: BTreeMap<u64, Vec<(EntityId, CoverSpot)>> = BTreeMap::new();
+    for (entity, spot) in holders {
+        by_place.entry(spot.place).or_default().push((entity, spot));
+    }
+    by_place
+}
+
+/// Of one place's `holds`, the nearest that conflicts with `spot`; the first of two as near.
+fn nearest_hold(
+    holds: &[(EntityId, CoverSpot)],
+    spot: CoverSpot,
+    spacing: f32,
+) -> Option<EntityId> {
+    holds
+        .iter()
+        .filter(|(_, held)| conflicts(*held, spot, spacing))
+        .min_by(|(_, a), (_, b)| {
+            (a.along - spot.along)
+                .abs()
+                .total_cmp(&(b.along - spot.along).abs())
+        })
+        .map(|&(entity, _)| entity)
 }
 
 /// Which mask of a [`CoverExposure`] a ray's answer goes to: the standing one, or a lean.
@@ -604,8 +661,8 @@ pub fn cover_neighbours(
     };
     let origin = own.at(spot.along);
     // Height is bounded too: every route edge costs at least its 3D length and each end snaps within
-    // 1 m, so no place farther on any axis is within `max_distance`.
-    let reach = max_distance + REACH_PAD + cell.unwrap_or(0.0);
+    // 1 m, which `REACH_PAD` covers, so no place farther on any axis is within `max_distance`.
+    let reach = max_distance + REACH_PAD;
     let near: Vec<&Place> = cover
         .places_in(origin.map(|v| v - reach), origin.map(|v| v + reach))
         .into_iter()

@@ -1523,7 +1523,7 @@ fn nav_class<'a>(
 }
 
 /// The grid and links route queries search: `None` before the grids exist, the list of class names
-/// for an unknown `class`.
+/// for an unknown `class`, empty when the config defines none.
 fn route_grid<'a>(
     world: &'a World,
     class: &str,
@@ -1533,6 +1533,7 @@ fn route_grid<'a>(
         Err(error) if error.code == code::NAV_NOT_READY => Ok(None),
         Err(_) => Err(world
             .resource::<Nav>()
+            .filter(|nav| !nav.config.classes.is_empty())
             .map_or_else(String::new, |nav| nav.config.class_names())),
     }
 }

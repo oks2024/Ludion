@@ -488,7 +488,7 @@ fn moving_bodies() -> Vec<Thing> {
     vec![floor(), wall("a", 0.0, 0.0), falling, tumbling, sliding]
 }
 
-fn moving_engine(cover: Option<CoverConfig>) -> Engine {
+pub(crate) fn moving_engine(cover: Option<CoverConfig>) -> Engine {
     let mut builder = Engine::builder()
         .system("slide", slide)
         .system("cover_update", cover_update);
