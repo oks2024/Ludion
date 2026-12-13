@@ -33,7 +33,7 @@ pub(crate) enum GridCast {
 }
 
 /// The closest points of segments `p1..q1` and `p2..q2`, the first on the first.
-fn segment_segment(p1: Vector, q1: Vector, p2: Vector, q2: Vector) -> (Vector, Vector) {
+pub(crate) fn segment_segment(p1: Vector, q1: Vector, p2: Vector, q2: Vector) -> (Vector, Vector) {
     let (d1, d2, r) = (q1 - p1, q2 - p2, p1 - p2);
     let (a, e, f) = (d1.dot(d1), d2.dot(d2), d2.dot(r));
     let (s, t) = if a <= DEGENERATE {
@@ -103,7 +103,7 @@ fn closest_on_triangle(p: Vector, a: Vector, b: Vector, c: Vector) -> Vector {
 }
 
 /// The closest points of segment `p0..p1` and triangle `abc`: on the segment, then on the triangle.
-fn segment_triangle_closest(
+pub(crate) fn segment_triangle_closest(
     a: Vector,
     b: Vector,
     c: Vector,

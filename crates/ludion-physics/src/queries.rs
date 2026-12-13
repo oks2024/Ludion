@@ -122,7 +122,7 @@ const UNIT_ROTATION_TOLERANCE: f32 = 1e-4;
 
 /// `Err(QueryInput)` unless `rotation` is finite and a unit quaternion (within
 /// [`UNIT_ROTATION_TOLERANCE`]). The value is never renormalized; it passes through as given.
-fn check_rotation(rotation: [f32; 4]) -> Result<(), PhysicsError> {
+pub(crate) fn check_rotation(rotation: [f32; 4]) -> Result<(), PhysicsError> {
     check_finite("rotation", &rotation)?;
     let norm_sq = rotation[0] * rotation[0]
         + rotation[1] * rotation[1]

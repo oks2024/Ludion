@@ -120,6 +120,10 @@ pub use host::{HostOptions, host_scene};
 /// Agent behaviour: hierarchical state machines, gameplay-time timers, squads (`ludion docs ai`).
 pub use ludion_ai as ai;
 pub use ludion_core::collections;
+/// What [`prelude::Cover`] lists: the places and what a body can do from each.
+pub mod cover {
+    pub use ludion_cover::{Moves, Opening, Place, PlaceEnd, Vault, VaultPoint};
+}
 /// The dialogue line queue and subtitles (`ludion docs dialogue`).
 pub use ludion_engine::dialogue;
 /// String tables, locales and keyed text (`ludion docs localization`).

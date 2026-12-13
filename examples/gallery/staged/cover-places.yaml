@@ -1,0 +1,831 @@
+# Feature: cover places — where a body can stand behind the static colliders, drawn from the
+# `cover:` block with no game. `--debug-draw cover` shows every part; `cover:places`,
+# `cover:openings` and `cover:moves` show one. Colliders on the `cover` layer offer places (the
+# wall with a window, the two walls of a doorway, two crates, a barrel, the walls along the ramp
+# and along the stairs). Ground, ramp and stairs are on `default`: they offer none and still hold
+# the body up and block. Each collider has a `-look` twin that draws it.
+format: 1
+name: cover-places - every case of a cover place around walls crates and a barrel
+seed: 1
+physics:
+  space: free
+  layers:
+    - name: cover
+cover:
+  layers:
+    - cover
+entities:
+  - name: camera
+    components:
+      Transform:
+        translation:
+          - 1.5
+          - 13.0
+          - 13.0
+        rotation:
+          - -45.0
+          - 0.0
+          - 0.0
+      Camera:
+        projection:
+          type: perspective
+          fov_y_deg: 45.0
+  - name: sun
+    components:
+      Transform: {}
+      DirectionalLight:
+        direction:
+          - 0.4
+          - -0.8
+          - -0.4
+        color:
+          - 1.0
+          - 0.96
+          - 0.88
+        intensity: 1.4
+  - name: ground
+    components:
+      Transform:
+        translation:
+          - 1.0
+          - -0.5
+          - 0.0
+      Collider:
+        shape:
+          box:
+            half_extents:
+              - 18.0
+              - 0.5
+              - 12.0
+        body: static
+  - name: ground-look
+    components:
+      Transform:
+        translation:
+          - 1.0
+          - -0.5
+          - 0.0
+        scale:
+          - 36.0
+          - 1.0
+          - 24.0
+      Mesh:
+        shape: cube
+        color:
+          - 0.025
+          - 0.032
+          - 0.025
+          - 1.0
+        roughness: 0.9
+  - name: window-left
+    components:
+      Transform:
+        translation:
+          - -8.0
+          - 1.3
+          - -4.125
+      Collider:
+        shape:
+          box:
+            half_extents:
+              - 1.0
+              - 1.3
+              - 0.125
+        body: static
+        layer: cover
+  - name: window-left-look
+    components:
+      Transform:
+        translation:
+          - -8.0
+          - 1.3
+          - -4.125
+        scale:
+          - 2.0
+          - 2.6
+          - 0.25
+      Mesh:
+        shape: cube
+        color:
+          - 0.12
+          - 0.11
+          - 0.1
+          - 1.0
+        roughness: 0.9
+  - name: window-sill
+    components:
+      Transform:
+        translation:
+          - -6.25
+          - 0.5
+          - -4.125
+      Collider:
+        shape:
+          box:
+            half_extents:
+              - 0.75
+              - 0.5
+              - 0.125
+        body: static
+        layer: cover
+  - name: window-sill-look
+    components:
+      Transform:
+        translation:
+          - -6.25
+          - 0.5
+          - -4.125
+        scale:
+          - 1.5
+          - 1.0
+          - 0.25
+      Mesh:
+        shape: cube
+        color:
+          - 0.12
+          - 0.11
+          - 0.1
+          - 1.0
+        roughness: 0.9
+  - name: window-lintel
+    components:
+      Transform:
+        translation:
+          - -6.25
+          - 2.3
+          - -4.125
+      Collider:
+        shape:
+          box:
+            half_extents:
+              - 0.75
+              - 0.3
+              - 0.125
+        body: static
+        layer: cover
+  - name: window-lintel-look
+    components:
+      Transform:
+        translation:
+          - -6.25
+          - 2.3
+          - -4.125
+        scale:
+          - 1.5
+          - 0.6
+          - 0.25
+      Mesh:
+        shape: cube
+        color:
+          - 0.12
+          - 0.11
+          - 0.1
+          - 1.0
+        roughness: 0.9
+  - name: window-right
+    components:
+      Transform:
+        translation:
+          - -4.25
+          - 1.3
+          - -4.125
+      Collider:
+        shape:
+          box:
+            half_extents:
+              - 1.25
+              - 1.3
+              - 0.125
+        body: static
+        layer: cover
+  - name: window-right-look
+    components:
+      Transform:
+        translation:
+          - -4.25
+          - 1.3
+          - -4.125
+        scale:
+          - 2.5
+          - 2.6
+          - 0.25
+      Mesh:
+        shape: cube
+        color:
+          - 0.12
+          - 0.11
+          - 0.1
+          - 1.0
+        roughness: 0.9
+  - name: door-left
+    components:
+      Transform:
+        translation:
+          - 3.2
+          - 1.3
+          - -4.125
+      Collider:
+        shape:
+          box:
+            half_extents:
+              - 1.2
+              - 1.3
+              - 0.125
+        body: static
+        layer: cover
+  - name: door-left-look
+    components:
+      Transform:
+        translation:
+          - 3.2
+          - 1.3
+          - -4.125
+        scale:
+          - 2.4
+          - 2.6
+          - 0.25
+      Mesh:
+        shape: cube
+        color:
+          - 0.12
+          - 0.11
+          - 0.1
+          - 1.0
+        roughness: 0.9
+  - name: door-right
+    components:
+      Transform:
+        translation:
+          - 6.8
+          - 1.3
+          - -4.125
+      Collider:
+        shape:
+          box:
+            half_extents:
+              - 1.2
+              - 1.3
+              - 0.125
+        body: static
+        layer: cover
+  - name: door-right-look
+    components:
+      Transform:
+        translation:
+          - 6.8
+          - 1.3
+          - -4.125
+        scale:
+          - 2.4
+          - 2.6
+          - 0.25
+      Mesh:
+        shape: cube
+        color:
+          - 0.12
+          - 0.11
+          - 0.1
+          - 1.0
+        roughness: 0.9
+  - name: crate
+    components:
+      Transform:
+        translation:
+          - -8.5
+          - 0.5
+          - 3.0
+      Collider:
+        shape:
+          box:
+            half_extents:
+              - 0.6
+              - 0.5
+              - 0.45
+        body: static
+        layer: cover
+  - name: crate-look
+    components:
+      Transform:
+        translation:
+          - -8.5
+          - 0.5
+          - 3.0
+        scale:
+          - 1.2
+          - 1.0
+          - 0.9
+      Mesh:
+        shape: cube
+        color:
+          - 0.11
+          - 0.065
+          - 0.03
+          - 1.0
+        roughness: 0.9
+  - name: crate-turned
+    components:
+      Transform:
+        translation:
+          - -5.0
+          - 0.7
+          - 3.0
+        rotation:
+          - 0.0
+          - 30.0
+          - 0.0
+      Collider:
+        shape:
+          box:
+            half_extents:
+              - 0.7
+              - 0.7
+              - 0.7
+        body: static
+        layer: cover
+  - name: crate-turned-look
+    components:
+      Transform:
+        translation:
+          - -5.0
+          - 0.7
+          - 3.0
+        rotation:
+          - 0.0
+          - 30.0
+          - 0.0
+        scale:
+          - 1.4
+          - 1.4
+          - 1.4
+      Mesh:
+        shape: cube
+        color:
+          - 0.11
+          - 0.065
+          - 0.03
+          - 1.0
+        roughness: 0.9
+  - name: barrel
+    components:
+      Transform:
+        translation:
+          - -2.0
+          - 0.65
+          - 3.0
+      Collider:
+        shape:
+          cylinder:
+            half_height: 0.65
+            radius: 0.6
+        body: static
+        layer: cover
+  - name: barrel-look-0
+    components:
+      Transform:
+        translation:
+          - -2.0
+          - 0.65
+          - 3.0
+        scale:
+          - 1.1591
+          - 1.3
+          - 0.3106
+      Mesh:
+        shape: cube
+        color:
+          - 0.04
+          - 0.07
+          - 0.11
+          - 1.0
+        roughness: 0.9
+  - name: barrel-look-1
+    components:
+      Transform:
+        translation:
+          - -2.0
+          - 0.65
+          - 3.0
+        rotation:
+          - 0.0
+          - 30.0
+          - 0.0
+        scale:
+          - 1.1591
+          - 1.301
+          - 0.3106
+      Mesh:
+        shape: cube
+        color:
+          - 0.04
+          - 0.07
+          - 0.11
+          - 1.0
+        roughness: 0.9
+  - name: barrel-look-2
+    components:
+      Transform:
+        translation:
+          - -2.0
+          - 0.65
+          - 3.0
+        rotation:
+          - 0.0
+          - 60.0
+          - 0.0
+        scale:
+          - 1.1591
+          - 1.302
+          - 0.3106
+      Mesh:
+        shape: cube
+        color:
+          - 0.04
+          - 0.07
+          - 0.11
+          - 1.0
+        roughness: 0.9
+  - name: barrel-look-3
+    components:
+      Transform:
+        translation:
+          - -2.0
+          - 0.65
+          - 3.0
+        rotation:
+          - 0.0
+          - 90.0
+          - 0.0
+        scale:
+          - 1.1591
+          - 1.303
+          - 0.3106
+      Mesh:
+        shape: cube
+        color:
+          - 0.04
+          - 0.07
+          - 0.11
+          - 1.0
+        roughness: 0.9
+  - name: barrel-look-4
+    components:
+      Transform:
+        translation:
+          - -2.0
+          - 0.65
+          - 3.0
+        rotation:
+          - 0.0
+          - 120.0
+          - 0.0
+        scale:
+          - 1.1591
+          - 1.304
+          - 0.3106
+      Mesh:
+        shape: cube
+        color:
+          - 0.04
+          - 0.07
+          - 0.11
+          - 1.0
+        roughness: 0.9
+  - name: barrel-look-5
+    components:
+      Transform:
+        translation:
+          - -2.0
+          - 0.65
+          - 3.0
+        rotation:
+          - 0.0
+          - 150.0
+          - 0.0
+        scale:
+          - 1.1591
+          - 1.305
+          - 0.3106
+      Mesh:
+        shape: cube
+        color:
+          - 0.04
+          - 0.07
+          - 0.11
+          - 1.0
+        roughness: 0.9
+  - name: ramp-wall
+    components:
+      Transform:
+        translation:
+          - 3.0
+          - 1.75
+          - 0.85
+      Collider:
+        shape:
+          box:
+            half_extents:
+              - 2.0
+              - 1.75
+              - 0.15
+        body: static
+        layer: cover
+  - name: ramp-wall-look
+    components:
+      Transform:
+        translation:
+          - 3.0
+          - 1.75
+          - 0.85
+        scale:
+          - 4.0
+          - 3.5
+          - 0.3
+      Mesh:
+        shape: cube
+        color:
+          - 0.12
+          - 0.11
+          - 0.1
+          - 1.0
+        roughness: 0.9
+  - name: ramp
+    components:
+      Transform:
+        translation:
+          - 3.0855
+          - 0.7651
+          - 2.5
+        rotation:
+          - 0.0
+          - 0.0
+          - 20.0
+      Collider:
+        shape:
+          box:
+            half_extents:
+              - 3.0
+              - 0.25
+              - 1.5
+        body: static
+  - name: ramp-look
+    components:
+      Transform:
+        translation:
+          - 3.0855
+          - 0.7651
+          - 2.5
+        rotation:
+          - 0.0
+          - 0.0
+          - 20.0
+        scale:
+          - 6.0
+          - 0.5
+          - 3.0
+      Mesh:
+        shape: cube
+        color:
+          - 0.07
+          - 0.07
+          - 0.08
+          - 1.0
+        roughness: 0.9
+  - name: stairs-wall
+    components:
+      Transform:
+        translation:
+          - 10.0
+          - 1.5
+          - 0.85
+      Collider:
+        shape:
+          box:
+            half_extents:
+              - 2.0
+              - 1.5
+              - 0.15
+        body: static
+        layer: cover
+  - name: stairs-wall-look
+    components:
+      Transform:
+        translation:
+          - 10.0
+          - 1.5
+          - 0.85
+        scale:
+          - 4.0
+          - 3.0
+          - 0.3
+      Mesh:
+        shape: cube
+        color:
+          - 0.12
+          - 0.11
+          - 0.1
+          - 1.0
+        roughness: 0.9
+  - name: step-1
+    components:
+      Transform:
+        translation:
+          - 8.5
+          - 0.1
+          - 2.5
+      Collider:
+        shape:
+          box:
+            half_extents:
+              - 0.3
+              - 0.1
+              - 1.5
+        body: static
+  - name: step-1-look
+    components:
+      Transform:
+        translation:
+          - 8.5
+          - 0.1
+          - 2.5
+        scale:
+          - 0.6
+          - 0.2
+          - 3.0
+      Mesh:
+        shape: cube
+        color:
+          - 0.07
+          - 0.07
+          - 0.08
+          - 1.0
+        roughness: 0.9
+  - name: step-2
+    components:
+      Transform:
+        translation:
+          - 9.1
+          - 0.2
+          - 2.5
+      Collider:
+        shape:
+          box:
+            half_extents:
+              - 0.3
+              - 0.2
+              - 1.5
+        body: static
+  - name: step-2-look
+    components:
+      Transform:
+        translation:
+          - 9.1
+          - 0.2
+          - 2.5
+        scale:
+          - 0.6
+          - 0.4
+          - 3.0
+      Mesh:
+        shape: cube
+        color:
+          - 0.07
+          - 0.07
+          - 0.08
+          - 1.0
+        roughness: 0.9
+  - name: step-3
+    components:
+      Transform:
+        translation:
+          - 9.7
+          - 0.3
+          - 2.5
+      Collider:
+        shape:
+          box:
+            half_extents:
+              - 0.3
+              - 0.3
+              - 1.5
+        body: static
+  - name: step-3-look
+    components:
+      Transform:
+        translation:
+          - 9.7
+          - 0.3
+          - 2.5
+        scale:
+          - 0.6
+          - 0.6
+          - 3.0
+      Mesh:
+        shape: cube
+        color:
+          - 0.07
+          - 0.07
+          - 0.08
+          - 1.0
+        roughness: 0.9
+  - name: step-4
+    components:
+      Transform:
+        translation:
+          - 10.3
+          - 0.4
+          - 2.5
+      Collider:
+        shape:
+          box:
+            half_extents:
+              - 0.3
+              - 0.4
+              - 1.5
+        body: static
+  - name: step-4-look
+    components:
+      Transform:
+        translation:
+          - 10.3
+          - 0.4
+          - 2.5
+        scale:
+          - 0.6
+          - 0.8
+          - 3.0
+      Mesh:
+        shape: cube
+        color:
+          - 0.07
+          - 0.07
+          - 0.08
+          - 1.0
+        roughness: 0.9
+  - name: step-5
+    components:
+      Transform:
+        translation:
+          - 10.9
+          - 0.5
+          - 2.5
+      Collider:
+        shape:
+          box:
+            half_extents:
+              - 0.3
+              - 0.5
+              - 1.5
+        body: static
+  - name: step-5-look
+    components:
+      Transform:
+        translation:
+          - 10.9
+          - 0.5
+          - 2.5
+        scale:
+          - 0.6
+          - 1.0
+          - 3.0
+      Mesh:
+        shape: cube
+        color:
+          - 0.07
+          - 0.07
+          - 0.08
+          - 1.0
+        roughness: 0.9
+  - name: step-6
+    components:
+      Transform:
+        translation:
+          - 12.1
+          - 0.6
+          - 2.5
+      Collider:
+        shape:
+          box:
+            half_extents:
+              - 0.9
+              - 0.6
+              - 1.5
+        body: static
+  - name: step-6-look
+    components:
+      Transform:
+        translation:
+          - 12.1
+          - 0.6
+          - 2.5
+        scale:
+          - 1.8
+          - 1.2
+          - 3.0
+      Mesh:
+        shape: cube
+        color:
+          - 0.07
+          - 0.07
+          - 0.08
+          - 1.0
+        roughness: 0.9

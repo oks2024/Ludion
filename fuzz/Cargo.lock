@@ -805,6 +805,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ludion-cover"
+version = "0.1.0"
+dependencies = [
+ "ludion-core",
+ "xxhash-rust",
+]
+
+[[package]]
 name = "ludion-ecs"
 version = "0.1.0"
 dependencies = [
@@ -826,6 +834,7 @@ dependencies = [
  "ludion-camera",
  "ludion-components",
  "ludion-core",
+ "ludion-cover",
  "ludion-ecs",
  "ludion-font",
  "ludion-nav",

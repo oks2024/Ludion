@@ -27,6 +27,7 @@ ludion-sprite = { path = "../ludion-sprite", version = "0.1.0" }
 ludion-terrain = { path = "../ludion-terrain", version = "0.1.0" }
 ludion-spatial = { path = "../ludion-spatial", version = "0.1.0" }
 ludion-ai = { path = "../ludion-ai", version = "0.1.0" }
+ludion-cover = { path = "../ludion-cover", version = "0.1.0" }
 ludion-nav = { path = "../ludion-nav", version = "0.1.0" }
 ludion-projectiles = { path = "../ludion-projectiles", version = "0.1.0" }
 ludion-slots = { path = "../ludion-slots", version = "0.1.0" }

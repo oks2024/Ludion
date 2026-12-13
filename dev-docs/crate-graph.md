@@ -34,6 +34,7 @@ the strict/permissive clippy split that rides on this graph is in `determinism`.
 - `crates/ludion-projectiles/` — pooled 3D projectiles: a fixed-capacity SoA pool with generational ids, and a deterministic swept step against the physics world and the `spatial3d` index (hit responses, events, pool digest). Depends on core + physics + spatial; sim-side, GPU-free.
 - `crates/ludion-ai/` — hierarchical state machine over a game enum (`Machine`, `Mind<M>`, `ai_tick`), gameplay-time `Timer`/`Cooldown`, `Group`/`GroupMember` squads; depends on core and ecs; sim-side, GPU-free; its faults reach the engine through the `AiFaults` resource.
 - `crates/ludion-nav/` — layered 2.5D walkability grid from an abstract column source + cached bounded flow fields; depends on core; sim-side, GPU-free.
+- `crates/ludion-cover/` — cover derived from posed solids: the `SolidSource`/`CoverWorld` traits it reads them through, the runs it finds along their sides, the places it joins them into and what a body can do from each. Depends on core; sim-side, GPU-free.
 - `crates/ludion-slots/` — formation slots: block, wedge and custom layouts, exact integer min-cost assignment of agents to slots, and the slot table's gap hold/fill, phantom and joiner rules. Depends on core; sim-side, GPU-free, not hashed.
 - `crates/ludion-protocol/` — wire types: envelope, `Command` surface, replay format, schema hash.
 - `crates/ludion-render-graph/` — headless wgpu frame graph, dump-graph/timings JSON.

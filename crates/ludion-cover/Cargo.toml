@@ -1,0 +1,21 @@
+[package]
+name = "ludion-cover"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Cover for the Ludion game engine: runs of protected standing room found along the sides of posed solids."
+keywords = ["ludion", "cover", "game-ai", "determinism", "game-engine"]
+categories = ["game-engines", "simulation"]
+
+[dependencies]
+ludion-core = { path = "../ludion-core", version = "0.1.0" }
+xxhash-rust.workspace = true
+
+[dev-dependencies]
+ludion-physics = { path = "../ludion-physics", version = "0.1.0" }
+ludion-ecs = { path = "../ludion-ecs", version = "0.1.0" }
+ludion-spatial = { path = "../ludion-spatial", version = "0.1.0" }
+serde.workspace = true
+schemars.workspace = true

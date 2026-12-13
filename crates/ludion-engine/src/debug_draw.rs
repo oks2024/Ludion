@@ -48,6 +48,12 @@ pub(crate) const COLLIDERS: &str = "colliders";
 /// The category [`segments`] draws from the live `PhysicsWorld`'s colliders, tinted by surface.
 pub(crate) const SURFACES: &str = "surfaces";
 
+/// The host-side `cover` category and its sub-filters; `cover` alone enables all three parts.
+pub(crate) const COVER: &str = "cover";
+pub(crate) const COVER_PLACES: &str = "cover:places";
+pub(crate) const COVER_OPENINGS: &str = "cover:openings";
+pub(crate) const COVER_MOVES: &str = "cover:moves";
+
 /// The host-side `nav` category and its sub-filters; `nav` alone enables all five parts.
 pub(crate) const NAV: &str = "nav";
 pub(crate) const NAV_GRID: &str = "nav:grid";
@@ -650,7 +656,9 @@ pub(crate) fn pen_lines(
 /// is the exception: the engine appends it after extract, because it needs the camera's grants.
 /// `surfaces` is drawn from the live `PhysicsWorld` like `colliders`, each segment tinted by the
 /// surface a hit there reports. `thrust` draws each `ThrustMotor` the last tick moved from the report
-/// the physics world kept.
+/// the physics world kept. `cover` is drawn from the [`Cover`](crate::Cover) resource: every place's
+/// standing line, its openings and its moves; `cover:places`, `cover:openings` and `cover:moves`
+/// pick one part.
 pub(crate) fn segments(world: &World, filter: &DebugCategories) -> Vec<DebugSegment> {
     if *filter == DebugCategories::None {
         return Vec::new();
@@ -694,6 +702,17 @@ pub(crate) fn segments(world: &World, filter: &DebugCategories) -> Vec<DebugSegm
             .or_default()
             .extend(crate::thrust::debug_lines(world));
     }
+    let parts = crate::cover_debug::CoverDebugParts {
+        places: filter.enables(COVER) || filter.enables(COVER_PLACES),
+        openings: filter.enables(COVER) || filter.enables(COVER_OPENINGS),
+        moves: filter.enables(COVER) || filter.enables(COVER_MOVES),
+    };
+    if parts.any() {
+        categories
+            .entry(COVER)
+            .or_default()
+            .extend(crate::cover_debug::debug_lines(world, parts));
+    }
     let parts = crate::nav::NavDebugParts {
         grid: filter.enables(NAV) || filter.enables(NAV_GRID),
         routes: filter.enables(NAV) || filter.enables(NAV_ROUTES),
@@ -729,7 +748,8 @@ pub(crate) fn segments(world: &World, filter: &DebugCategories) -> Vec<DebugSegm
 /// entity has a `Parent`, `probes` when any has a `ReflectionProbe` and `colliders` when the
 /// physics world holds a body, `surfaces` when the scene declares surfaces, `nav` and its five sub-filters when there is something
 /// to draw for them, `perception` and its four sub-filters likewise, `local_shadows` when any point or spot light casts and `cull` when
-/// any entity has a `Mesh`, `thrust` when the last tick moved a `ThrustMotor`, sorted.
+/// any entity has a `Mesh`, `thrust` when the last tick moved a `ThrustMotor`, `cover` and its three
+/// sub-filters when there is something to draw for them, sorted.
 pub(crate) fn drawn(world: &World) -> Vec<&'static str> {
     let mut names: Vec<&'static str> = world
         .resource::<DebugDraw>()
@@ -753,6 +773,7 @@ pub(crate) fn drawn(world: &World) -> Vec<&'static str> {
         names.push(THRUST);
     }
     names.extend(crate::nav::debug_present(world));
+    names.extend(crate::cover_debug::debug_present(world));
     names.extend(crate::perception_debug::debug_present(world));
     if crate::extract::any_local_shadow_caster(world) {
         names.push(LOCAL_SHADOWS);

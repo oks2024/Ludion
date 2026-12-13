@@ -355,6 +355,7 @@ is gated.
 ## Next
 
 - `ludion docs motor` — the capsule that applies a steering velocity.
+- `ludion docs cover-places` — where a body can stand protected, to walk to.
 - `--debug-draw nav` (`nav:grid`, `nav:routes`, `nav:flow`, `nav:links`, `nav:blockers`) draws the class grids, routes, flow arrows, link arcs and blocker boxes: `ludion docs debug-draw`.
 - `ludion docs spatial-3d` — the index separation reads.
 - `ludion docs patrol` — guards that walk `kind: patrol` routes as nav legs.

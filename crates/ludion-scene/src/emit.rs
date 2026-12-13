@@ -6,7 +6,8 @@
 //! - **LF line endings**, 2-space indent, block style everywhere; the only flow forms are the
 //!   empty `[]` and `{}`.
 //! - **Stable key order.** Top-level: `format`, `name`, `generated_from`, `seed`, `physics`,
-//!   `nav` (omitted when absent; keys in `NavConfig` field order), `render_layers` (omitted when empty), `preload` (omitted when empty), `entities` (a present `physics:` block itself orders `space`, `gravity`, `solver_iterations`,
+//!   `nav` (omitted when absent; keys in `NavConfig` field order),
+//!   `cover` (omitted when absent; keys in `CoverConfig` field order), `render_layers` (omitted when empty), `preload` (omitted when empty), `entities` (a present `physics:` block itself orders `space`, `gravity`, `solver_iterations`,
 //!   `stabilization_iterations`, `sleep_after_ticks`, `layers`, skipping absent fields). Entity:
 //!   `name`, `presentation` (only when true), `components`. Components: registry registration order (unregistered names follow, in
 //!   document order). Component fields: schema property order — i.e. struct declaration order —
@@ -59,6 +60,11 @@ pub(crate) fn emit(scene: &Scene, registry: &Registry) -> String {
         out.push_str("nav:");
         let schema = crate::nav_block::nav_schema();
         write_after_key(&mut out, nav, Some(SchemaCursor::new(schema)), 0);
+    }
+    if let Some(cover) = &scene.cover {
+        out.push_str("cover:");
+        let schema = crate::cover_block::cover_schema();
+        write_after_key(&mut out, cover, Some(SchemaCursor::new(schema)), 0);
     }
     if !scene.render_layers.is_empty() {
         out.push_str("render_layers:\n");

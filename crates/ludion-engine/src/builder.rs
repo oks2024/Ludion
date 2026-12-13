@@ -143,6 +143,7 @@ pub struct EngineBuilder {
     resource_carriers: Vec<ResourceCarrier>,
     projectile_config: Option<crate::ProjectileConfig>,
     nav_config: Option<crate::NavConfig>,
+    cover_config: Option<crate::CoverConfig>,
     perception_config: Option<crate::PerceptionConfig>,
     dialogue_config: Option<crate::DialogueConfig>,
     localization: bool,
@@ -199,6 +200,7 @@ impl EngineBuilder {
             resource_carriers: Vec::new(),
             projectile_config: None,
             nav_config: None,
+            cover_config: None,
             perception_config: None,
             dialogue_config: None,
             localization: false,
@@ -1232,6 +1234,30 @@ impl EngineBuilder {
         self
     }
 
+    /// Opts the game into cover: the engine installs a [`Cover`](crate::Cover) resource built from
+    /// `config` at every world build. Schedule [`cover_update`](crate::cover_update) before the
+    /// systems that read cover. The last call wins; [`build`](EngineBuilder::build) refuses an
+    /// invalid config with `L4150`.
+    ///
+    /// Every world gets its own: a `carry_resource::<Cover>()` has no effect.
+    ///
+    /// # Example
+    /// ```
+    /// use ludion_engine::{CoverConfig, Engine, cover_update};
+    ///
+    /// let engine = Engine::builder()
+    ///     .cover(CoverConfig { radius: 0.3, ..CoverConfig::default() })
+    ///     .system("cover_update", cover_update)
+    ///     .build()
+    ///     .unwrap();
+    /// # let _ = engine;
+    /// ```
+    #[must_use]
+    pub fn cover(mut self, config: crate::CoverConfig) -> Self {
+        self.cover_config = Some(config);
+        self
+    }
+
     /// Opts into sight: installs `config` and an empty [`PerceptionResults`](crate::PerceptionResults)
     /// at every world build. Schedule [`perception_update`](crate::perception_update) after the
     /// systems that move perceivers and targets. The last call wins; [`build`](EngineBuilder::build)
@@ -1575,6 +1601,9 @@ impl EngineBuilder {
         if let Some(config) = &self.nav_config {
             config.validate()?;
         }
+        if let Some(config) = &self.cover_config {
+            config.validate()?;
+        }
         if let Some(config) = &self.perception_config {
             config.validate()?;
         }
@@ -1659,6 +1688,7 @@ impl EngineBuilder {
         engine.resource_carriers = self.resource_carriers;
         engine.projectile_config = self.projectile_config;
         engine.nav_config = self.nav_config;
+        engine.cover_config = self.cover_config;
         engine.perception_config = self.perception_config;
         engine.dialogue_config = self.dialogue_config;
         engine.localization = self.localization;
@@ -1669,6 +1699,7 @@ impl EngineBuilder {
         }
         engine.install_projectiles();
         engine.install_nav();
+        engine.install_cover();
         engine.install_perception();
         engine.install_localization();
         engine.install_dialogue();

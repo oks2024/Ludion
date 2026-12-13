@@ -1206,13 +1206,8 @@ impl PhysicsWorld {
             .filter_map(|entry| {
                 let collider = self.rapier.colliders.get(entry.collider)?;
                 let aabb = collider.compute_aabb();
-                let (index, generation) = entry.collider.into_raw_parts();
                 let pose = self.rapier.bodies.get(entry.body)?.position();
-                let (t, r) = (pose.translation, pose.rotation);
-                let mut revision = (u64::from(index) << 32) | u64::from(generation);
-                for bits in [t.x, t.y, t.z, r.x, r.y, r.z, r.w].map(f32::to_bits) {
-                    revision = (revision ^ u64::from(bits)).wrapping_mul(0x0000_0100_0000_01b3);
-                }
+                let revision = pose_revision(entry.collider, pose.translation, pose.rotation);
                 Some(StaticBody {
                     entity: entry.entity,
                     min: from_vector(aabb.mins),
@@ -1220,6 +1215,11 @@ impl PhysicsWorld {
                     revision,
                 })
             })
+    }
+
+    /// Whether a scene layer table is in force; without one a collider's groups are all bits.
+    pub(crate) fn has_layer_table(&self) -> bool {
+        self.layers.is_some()
     }
 
     /// A fingerprint of everything a static-only visibility query reads from the statics: each
@@ -3939,6 +3939,22 @@ fn engaged(pair: &ContactPair) -> bool {
 /// The running tick; the default in a world no sim driver ticks.
 pub(crate) fn tick_serial(world: &World) -> TickSerial {
     world.resource::<TickSerial>().copied().unwrap_or_default()
+}
+
+/// The `revision` of a body posed at `translation` and `rotation` with `collider`: it changes when
+/// the collider is rebuilt (a new handle) or any bit of the pose does.
+pub(crate) fn pose_revision(
+    collider: ColliderHandle,
+    translation: Vector,
+    rotation: Rotation,
+) -> u64 {
+    let (index, generation) = collider.into_raw_parts();
+    let (t, r) = (translation, rotation);
+    let mut revision = (u64::from(index) << 32) | u64::from(generation);
+    for bits in [t.x, t.y, t.z, r.x, r.y, r.z, r.w].map(f32::to_bits) {
+        revision = (revision ^ u64::from(bits)).wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    revision
 }
 
 pub(crate) fn cmp_triple(a: &[f32; 3], b: &[f32; 3]) -> std::cmp::Ordering {

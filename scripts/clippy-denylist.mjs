@@ -124,6 +124,7 @@ export const CRATES = {
   'crates/ludion-components': 'sim',
   'crates/ludion-cook': 'strict',
   'crates/ludion-core': 'strict',
+  'crates/ludion-cover': 'sim',
   'crates/ludion-ecs': 'sim',
   'crates/ludion-engine': 'strict',
   'crates/ludion-font': 'sim',

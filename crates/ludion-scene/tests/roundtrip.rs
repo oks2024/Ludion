@@ -256,6 +256,7 @@ fn scene() -> impl Strategy<Value = Scene> {
                     seed,
                     physics,
                     nav: None,
+                    cover: None,
                     preload,
                     render_layers: Vec::new(),
                     entities,
@@ -405,6 +406,7 @@ proptest! {
             seed: None,
             physics: None,
             nav: None,
+            cover: None,
             preload: Vec::new(),
             render_layers: Vec::new(),
             entities: vec![SceneEntity {
@@ -432,6 +434,7 @@ proptest! {
             seed: None,
             physics: None,
             nav: None,
+            cover: None,
             preload: Vec::new(),
             render_layers: Vec::new(),
             entities: vec![],
@@ -514,6 +517,7 @@ fn generated_from_round_trips_between_name_and_seed() {
         seed: Some(3),
         physics: None,
         nav: None,
+        cover: None,
         preload: Vec::new(),
         render_layers: Vec::new(),
         entities: vec![],
@@ -820,4 +824,45 @@ fn nav_block_is_not_overridable() {
         errors[0].help.as_deref().unwrap().contains("nav"),
         "{errors:?}"
     );
+}
+
+/// `cover` emits between `nav` and `render_layers` in `CoverConfig` field order (a level list
+/// included), unknown keys after the known ones in document order, and re-emits idempotently.
+#[test]
+fn cover_block_emits_canonically_and_is_idempotent() {
+    let registry = registry();
+    let text = "format: 1\ncover:\n  radius: 0.3\n  zzz: 1\n  levels:\n    - height: 0.9\n      name: waist\n  layers:\n    - wall\nnav:\n  nx: 4\nentities: []\n";
+    let scene = parse(text).unwrap();
+    let canonical = emit(&scene, &registry);
+    assert_eq!(
+        canonical,
+        "format: 1\nnav:\n  nx: 4\ncover:\n  layers:\n    - wall\n  radius: 0.3\n  levels:\n    - name: waist\n      height: 0.9\n  zzz: 1\nentities: []\n"
+    );
+    let again = parse(&canonical).unwrap();
+    assert_eq!(again, scene);
+    assert_eq!(emit(&again, &registry), canonical);
+}
+
+/// A non-mapping `cover` is a type mismatch at `/cover`.
+#[test]
+fn cover_block_must_be_a_mapping() {
+    let errors = parse("format: 1\ncover: 3\nentities: []\n").unwrap_err();
+    let hit = errors
+        .iter()
+        .find(|d| d.path.as_deref() == Some("/cover"))
+        .unwrap_or_else(|| panic!("no diagnostic at /cover: {errors:?}"));
+    assert_eq!(hit.code.as_str(), "L1009");
+}
+
+/// `--set` cannot reach the cover block.
+#[test]
+fn cover_block_is_not_overridable() {
+    let mut scene = parse("format: 1\ncover:\n  radius: 0.3\nentities: []\n").unwrap();
+    let over = ludion_scene::SceneOverride {
+        pointer: "/cover/radius".to_string(),
+        value: json!(0.5),
+    };
+    let errors = ludion_scene::apply_overrides(&mut scene, &[over]).unwrap_err();
+    // Refused as a block, not as a key the document does not have.
+    assert!(errors[0].message.contains("cannot write"), "{errors:?}");
 }

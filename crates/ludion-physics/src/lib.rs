@@ -176,6 +176,13 @@
 //! along, stops at or bounces off what it meets, with every contact in the [`ThrustReport`]. It
 //! looks through every collider below it in the hierarchy.
 //!
+//! # Solid view
+//!
+//! [`PhysicsWorld::solids`] lists the solid colliders, and [`PhysicsWorld::solid_view`] poses a
+//! chosen set of them about a local origin and answers horizontal slices, the floor below a point,
+//! room for an upright body and the blocked heights of a vertical rectangle. See
+//! `ludion devdocs physics-solid-view`.
+//!
 //! # What is not here
 //!
 //! `ludion-spatial`'s 2D index and its four queries are untouched by this crate and answer a
@@ -197,6 +204,7 @@ mod motor;
 mod pose;
 mod queries;
 mod sensors;
+mod solids;
 mod surface_tag;
 mod sweep;
 mod systems;
@@ -225,6 +233,7 @@ pub use motor::{
 pub use pose::PhysicsPose;
 pub use queries::{PointHit, QueryFilter, QueryHit, ShapeQueries};
 pub use sensors::{ExitCause, SensorEvent, SensorPhase};
+pub use solids::{FIT_SLACK, SliceSegment, Solid, SolidFloor, SolidPick, SolidView};
 pub use surface_tag::{
     CellSurfaces, MAX_SURFACES, PartSurface, SurfaceId, SurfaceOverlay, SurfacePart, SurfaceTable,
     SurfaceTag,

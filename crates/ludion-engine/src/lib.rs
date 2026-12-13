@@ -59,6 +59,9 @@ mod collider_mesh;
 mod commands;
 pub mod components;
 mod cooked_maps;
+mod cover;
+mod cover_debug;
+mod cover_source;
 mod cursor_lock;
 mod debug_draw;
 pub mod diagnostics;
@@ -143,6 +146,7 @@ mod rumble;
 mod run_recording;
 mod run_save;
 mod scene_check;
+mod scene_cover;
 mod scene_nav;
 mod scene_physics;
 mod scene_session;
@@ -245,6 +249,8 @@ pub use components::{IkTarget, IkTargets, fade_ik_target, ik_target_weight, ik_t
 pub use components::{Playhead, Tween, TweenClock, TweenField, TweenTrack};
 pub use components::{UiDash, UiLineCap, UiLineJoin, UiShape, UiShapeType, UiStroke};
 pub use cooked_maps::TextureSource;
+pub use cover::{Cover, CoverSpot, cover_update};
+pub use cover_source::{CoverConfig, CoverLevel};
 pub use cursor_lock::CursorLock;
 pub use debug_draw::{DebugCategories, DebugDraw, DebugPen, debug_draw};
 pub use diagnostics::{
@@ -430,6 +436,7 @@ pub use scene_check::{
     scene_sun_diagnostics, scene_surface_diagnostics, scene_terrain_diagnostics,
     scene_thrust_motor_diagnostics,
 };
+pub use scene_cover::scene_cover_config;
 pub use scene_nav::scene_nav_config;
 pub use screen_effect::scene_screen_effect_diagnostics;
 pub use sculpt_mesh::{SculptStats, read_sculpt_sources};

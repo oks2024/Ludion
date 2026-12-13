@@ -41,6 +41,7 @@ ludion-projectiles   → core, physics, spatial
                                        pooled 3D projectiles: SoA pool, swept step, hit events
 ludion-terrain       → core, scene, texgen  kind: terrain document: parse, canonical write, schema, validation, height bake
 ludion-slots         → core            formation slots: layouts, exact assignment, gap and joiner rules
+ludion-cover         → core            cover runs and places from an abstract source of posed solids
 ludion-render-graph  → core  [wgpu]    virtual resources, pass scheduling, transient aliasing,
                                        dump-graph / dump-timings JSON
 ludion-renderer      → core, render-graph, assets [wgpu]

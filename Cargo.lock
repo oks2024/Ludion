@@ -1645,6 +1645,7 @@ dependencies = [
  "ludion-assets",
  "ludion-audio",
  "ludion-core",
+ "ludion-cover",
  "ludion-ecs",
  "ludion-engine",
  "ludion-nav",
@@ -1805,6 +1806,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "ludion-cover"
+version = "0.1.0"
+dependencies = [
+ "ludion-core",
+ "ludion-ecs",
+ "ludion-physics",
+ "ludion-spatial",
+ "schemars",
+ "serde",
+ "xxhash-rust",
+]
+
+[[package]]
 name = "ludion-ecs"
 version = "0.1.0"
 dependencies = [
@@ -1827,6 +1841,7 @@ dependencies = [
  "ludion-components",
  "ludion-cook",
  "ludion-core",
+ "ludion-cover",
  "ludion-ecs",
  "ludion-font",
  "ludion-nav",

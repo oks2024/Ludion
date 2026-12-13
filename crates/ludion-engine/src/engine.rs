@@ -236,6 +236,9 @@ pub struct Engine {
     /// The game's nav config ([`EngineBuilder::nav`](crate::EngineBuilder::nav)), already validated at
     /// build; `None` installs no grid.
     pub(crate) nav_config: Option<crate::NavConfig>,
+    /// The game's cover config ([`EngineBuilder::cover`](crate::EngineBuilder::cover)), already
+    /// validated at build; `None` installs no places.
+    pub(crate) cover_config: Option<crate::CoverConfig>,
     /// The game's perception config ([`EngineBuilder::perception`](crate::EngineBuilder::perception)),
     /// already validated at build; `None` installs no results.
     pub(crate) perception_config: Option<crate::PerceptionConfig>,
@@ -964,6 +967,7 @@ impl Engine {
             resource_carriers: Vec::new(),
             projectile_config: None,
             nav_config: None,
+            cover_config: None,
             perception_config: None,
             dialogue_config: None,
             localization: false,
@@ -4781,18 +4785,27 @@ impl Engine {
         }
     }
 
-    /// Whether `departed`'s grid is still what sampling `restored` would give: the nav config, the
-    /// layer table that resolves its ignored layers and every static collider (shape, pose, layers,
-    /// flags) are all unchanged. A restore drops a runtime `set_config`, so a differing config never carries.
-    fn nav_carries(
-        &self,
-        departed: &crate::Nav,
-        restored: &World,
-        restored_physics: Option<&ScenePhysics>,
-    ) -> bool {
+    /// Installs the configured [`Cover`](crate::Cover) into the current world unless it already
+    /// holds one. Called after every world (re)build, so a restored world gets fresh places; a
+    /// no-op for a game that configured none.
+    pub(crate) fn install_cover(&mut self) {
+        let Some(config) = &self.cover_config else {
+            return;
+        };
+        if self.driver.world().resource::<crate::Cover>().is_some() {
+            return;
+        }
+        if let Ok(cover) = crate::Cover::new(config.clone()) {
+            self.driver.world_mut().insert_resource(cover);
+        }
+    }
+
+    /// Whether what is derived from the departing world's statics holds for `restored`: the layer
+    /// table and every static collider (shape, pose, layers, flags) are unchanged. Walks every
+    /// static. A restore drops a runtime `set_config`, so the caller also compares configs.
+    fn statics_carry(&self, restored: &World, restored_physics: Option<&ScenePhysics>) -> bool {
         use ludion_physics::PhysicsWorld;
-        self.nav_config.as_ref() == Some(departed.config())
-            && self.scene_physics.as_ref() == restored_physics
+        self.scene_physics.as_ref() == restored_physics
             && matches!(
                 (
                     self.driver.world().resource::<PhysicsWorld>(),
@@ -8162,6 +8175,7 @@ impl Engine {
             seed,
             physics: self.scene_physics.clone(),
             nav: authored.and_then(|scene| scene.nav.clone()),
+            cover: authored.and_then(|scene| scene.cover.clone()),
             render_layers: authored.map_or_else(Vec::new, |scene| scene.render_layers.clone()),
             preload: authored.map_or_else(Vec::new, |scene| scene.preload.clone()),
             entities,
@@ -9412,6 +9426,9 @@ impl Engine {
             }
             Rebuild::Load { .. } | Rebuild::Switch { .. } => None,
         };
+        // Out on every kind: two worlds' solids can share a `revision` with different shapes, so
+        // a carrier must find nothing to move.
+        let departed_cover = self.driver.world_mut().remove_resource::<crate::Cover>();
         let departed_fonts = match kind {
             Rebuild::Checkpoint { .. } => self
                 .driver
@@ -9450,12 +9467,18 @@ impl Engine {
                 }
             }
         }
-        // A checkpoint restore that changes nothing the grid is sampled from keeps the whole nav,
-        // warm caches included; the comparison walks every static, so only this row pays for it.
-        let carry_nav = matches!(kind, Rebuild::Checkpoint { .. })
-            && departed_nav.as_ref().is_some_and(|departed| {
-                self.nav_carries(departed, driver.world(), scene_physics.as_ref())
-            });
+        // A checkpoint restore that changes nothing the grid and the places are derived from keeps
+        // them, warm caches included; the comparison walks every static, so only this row pays for it.
+        let statics_kept = matches!(kind, Rebuild::Checkpoint { .. })
+            && (departed_nav.is_some() || departed_cover.is_some())
+            && self.statics_carry(driver.world(), scene_physics.as_ref());
+        let carry_nav = statics_kept
+            && departed_nav
+                .as_ref()
+                .is_some_and(|departed| self.nav_config.as_ref() == Some(departed.config()));
+        let kept_cover = departed_cover.filter(|departed| {
+            statics_kept && self.cover_config.as_ref() == Some(departed.config())
+        });
         self.restore_end(RestorePhase::Carry);
         self.restore_begin(RestorePhase::Swap);
         self.driver = driver;
@@ -9506,6 +9529,12 @@ impl Engine {
                     nav.inherit(departed);
                 }
             }
+        }
+        match kept_cover {
+            Some(cover) => {
+                self.driver.world_mut().insert_resource(cover);
+            }
+            None => self.install_cover(),
         }
         self.restore_end(RestorePhase::Nav);
         self.restore_begin(RestorePhase::Services);

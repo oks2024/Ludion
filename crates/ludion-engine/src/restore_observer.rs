@@ -46,7 +46,7 @@ pub enum RestorePhase {
     /// The engine resource installs from `frame_timeline` through `install_projectiles`.
     Install,
     /// The carried nav's insert on a checkpoint restore that keeps it, else `install_nav` and the
-    /// departed nav's inherit, which drops its caches.
+    /// departed nav's inherit, which drops its caches; then the carried cover or `install_cover`.
     Nav,
     /// The service installs, `install_perception` through `install_plane`.
     Services,

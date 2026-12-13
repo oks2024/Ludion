@@ -211,6 +211,7 @@ fn emit_component(registry: &Registry, name: &str, value: Value) -> String {
         seed: None,
         physics: None,
         nav: None,
+        cover: None,
         preload: Vec::new(),
         render_layers: Vec::new(),
         entities: vec![SceneEntity {

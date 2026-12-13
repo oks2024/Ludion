@@ -109,6 +109,7 @@ mod assembly;
 mod atlas;
 mod blend_space;
 mod clip_eval;
+mod cover_block;
 mod doc;
 mod emit;
 mod envelope;
@@ -172,6 +173,7 @@ pub use clip_eval::{
     ClipSampler, PartPose, clip_phase, flipbook_frame, joint_pose, part_pose, sample_channel,
     sample_rotation, slerp, track as clip_track,
 };
+pub use cover_block::{COVER_KEY_ORDER, COVER_LEVEL_KEY_ORDER};
 pub use expand::{
     ExpandedInstance, ExpandedScene, identical, merge_partial, mixed_root_diagnostic, partial_diff,
 };
@@ -280,6 +282,10 @@ pub struct Scene {
     /// erased mapping, every key optional. Only the built-in hosts read it; a game's engine
     /// configures nav itself. Emitted after `physics` in `NavConfig` field order.
     pub nav: Option<serde_json::Value>,
+    /// The scene's optional `cover:` block: a `CoverConfig` as an erased mapping, every key
+    /// optional. Only the built-in hosts read it; a game's engine configures cover itself.
+    /// Emitted after `nav` in `CoverConfig` field order.
+    pub cover: Option<serde_json::Value>,
     /// The scene's `render_layers:` block (`Plan/secondary-views.md` D14): the render layer names it
     /// authors, declared once. Validation only: `check-scene` reports `L2376` for an undeclared name,
     /// extract still interns names per frame. Emitted after `physics`, omitted when empty.

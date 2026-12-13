@@ -3233,6 +3233,16 @@ pub mod code {
     /// `NavConfig.classes` does not define. An **error** from the queries; a **warning** from `nav_steer`
     /// (the agent stands still) and `nav_update` (a link entry), reported once per offender.
     pub const NAV_CLASS_UNKNOWN: DiagnosticCode = DiagnosticCode::new("L4147");
+    /// `L4150` — a `CoverConfig` value is invalid: a number outside its range, a bad level list, or
+    /// `layers` empty or with an empty or repeated name. An **error**, from `build()`, `Cover::new` and
+    /// `Cover::set_config`.
+    pub const COVER_CONFIG_INVALID: DiagnosticCode = DiagnosticCode::new("L4150");
+    /// `L4151` — a `CoverConfig.layers` name is not a layer of the scene. An **error**, reported once
+    /// per name by `cover_update`; the other layers still give places.
+    pub const COVER_LAYER_UNKNOWN: DiagnosticCode = DiagnosticCode::new("L4151");
+    /// `L4152` — a `CoverConfig.layers` layer is the source of no place, though the scene has static
+    /// bodies. A **warning**, reported once per name by `cover_update`.
+    pub const COVER_LAYER_WITHOUT_SIDE: DiagnosticCode = DiagnosticCode::new("L4152");
 
     /// `L4033` — a `ProjectileLook::Mesh` asset or `ProjectileLook::Voxel` model cannot be drawn: at `build` the file does not
     /// exist (an **error**, refused with a nearest-name suggestion); at extract it failed to load
@@ -10715,6 +10725,41 @@ still and `nav_update` skips the link entry, each reporting once per offender. T
 Fix: use a name from `NavConfig.classes`, or leave the class empty for the first class.",
     },
     CodeEntry {
+        code: code::COVER_CONFIG_INVALID,
+        severity: Severity::Error,
+        title: "the cover config is invalid",
+        explanation: "\
+`CoverConfig` holds a value its field does not allow (pointer `/{field}`), or `layers` is empty or has
+an empty or repeated name (`/layers`, `/layers/{i}`). `build()` and `Cover::new` refuse the config;
+`Cover::set_config` keeps the old one. A scene's `cover:` block is checked the same way (pointer
+`/cover/{field}`), with unknown keys, wrong types and a missing `physics:` block.
+
+Fix: change the field the pointer names to what the message says it may hold.",
+    },
+    CodeEntry {
+        code: code::COVER_LAYER_UNKNOWN,
+        severity: Severity::Error,
+        title: "a cover layer is not a layer of the scene",
+        explanation: "\
+A `CoverConfig.layers` name is neither `default` nor declared under the scene's `physics.layers`
+(pointer `/layers/{i}`, `/cover/layers/{i}` in a scene). That layer offers no cover; the others still do, and every static body still
+protects and blocks. The help carries the nearest declared name.
+
+Fix: declare the layer under `physics.layers`, or correct the name in the config.",
+    },
+    CodeEntry {
+        code: code::COVER_LAYER_WITHOUT_SIDE,
+        severity: Severity::Warning,
+        title: "a cover layer gives no place",
+        explanation: "\
+The scene has static bodies and a `CoverConfig.layers` layer is behind none of the places (pointer
+`/layers/{i}`): either no static body is on the layer (by `Collider.layer` or `QueryLayers`), or those
+on it have no side a body can stand at.
+
+Fix: put a static body on the layer with a side at least `min_width` wide that reaches the lowest
+level, with floor beside it.",
+    },
+    CodeEntry {
         code: code::INPUT_BINDING_SOURCES,
         severity: Severity::Error,
         title: "a binding has zero or several sources",
@@ -16637,6 +16682,9 @@ mod tests {
         code::NAV_LINK_UNSNAPPED,
         code::NAV_NOT_AT_LINK,
         code::NAV_CLASS_UNKNOWN,
+        code::COVER_CONFIG_INVALID,
+        code::COVER_LAYER_UNKNOWN,
+        code::COVER_LAYER_WITHOUT_SIDE,
         code::PERCEPTION_CONFIG_INVALID,
         code::PERCEPTION_DEFERRED,
         code::PROJECTILE_LOOK_ASSET,
@@ -16915,6 +16963,7 @@ mod tests {
             code::PATROL_WITHOUT_AGENT,
             code::NAV_LINK_UNSNAPPED,
             code::NAV_CLASS_UNKNOWN,
+            code::COVER_LAYER_WITHOUT_SIDE,
             code::INPUT_ACTION_UNKNOWN,
             code::INPUT_OVERRIDE_UNKNOWN,
             code::INPUT_OVERRIDE_INVALID,

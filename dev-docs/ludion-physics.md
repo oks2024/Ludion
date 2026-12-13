@@ -133,6 +133,8 @@ is `ludion docs motor`; the carry-after-slide order is load-bearing and explaine
 
 The shape table, `aabb`/heightfield layout, mesh colliders and `CollisionLayers`: `ludion devdocs physics-shapes`.
 
+Posed solids about a local origin, and their slice, floor, fit and blocked-heights probes: `ludion devdocs physics-solid-view`.
+
 ## Tunables
 
 | authored field | where it lands |

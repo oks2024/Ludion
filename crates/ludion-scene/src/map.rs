@@ -1644,6 +1644,7 @@ pub fn generate_traced(
             seed: map.seed,
             physics: map.physics.clone(),
             nav: None,
+            cover: None,
             render_layers: Vec::new(),
             preload: Vec::new(),
             entities,

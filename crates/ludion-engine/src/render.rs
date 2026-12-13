@@ -554,6 +554,7 @@ fn scene_file_world(
     let project_root = path.parent().unwrap_or(Path::new("."));
     let (scene, mut world) = expanded_world(project_root, registry, &scene)?;
     crate::scene_nav::install(&mut world, &scene)?;
+    crate::scene_cover::install(&mut world, &scene)?;
     Ok((scene, world, applied_overrides))
 }
 
@@ -626,6 +627,9 @@ fn extract_driver(
     }
     if driver.world().resource::<crate::Nav>().is_some() {
         crate::nav::refresh(driver.world_mut());
+    }
+    if driver.world().resource::<crate::Cover>().is_some() {
+        crate::cover::refresh(driver.world_mut());
     }
     let mut render_scene = extract_at(
         driver.world(),
