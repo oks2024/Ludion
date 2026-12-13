@@ -55,6 +55,12 @@ struct RainParams {
     cull_planes: array<vec4<f32>, 6>,
     // x = how far past a box the geometry drawn for it reaches (m), y = the cull flag (0 or 1), zw unused.
     cull: vec4<f32>,
+    // xyz = the whole tiles below the scene's origin, w unused: added to a tile before its hash.
+    hash_tile: vec4<i32>,
+    // xy = the whole splash cells (x, z) below the scene's origin, zw unused.
+    hash_splash: vec4<i32>,
+    // xyz = the origin's remainder past `hash_tile` (m): a tile starts that far below its multiple, w unused.
+    phase: vec4<f32>,
 };
 
 @group(3) @binding(0) var<uniform> rain: RainParams;
@@ -116,15 +122,16 @@ fn rain_vertex(vi: u32, ii: u32, shade: bool) -> RainVert {
         i32(tile_index / (nxz * nxz)),
         i32((tile_index / nxz) % nxz),
     );
-    let tile_lo = vec3<f32>(tile) * rain.shape.x;
+    let tile_lo = vec3<f32>(tile) * rain.shape.x - rain.phase.xyz;
     if (!rain_in_frustum(tile_lo, tile_lo + vec3<f32>(rain.shape.x))) {
         return culled_vert();
     }
 
+    let world_tile = tile + rain.hash_tile.xyz;
     var h = pcg(rain.counts.w);
-    h = pcg(h ^ bitcast<u32>(tile.x));
-    h = pcg(h ^ bitcast<u32>(tile.y));
-    h = pcg(h ^ bitcast<u32>(tile.z));
+    h = pcg(h ^ bitcast<u32>(world_tile.x));
+    h = pcg(h ^ bitcast<u32>(world_tile.y));
+    h = pcg(h ^ bitcast<u32>(world_tile.z));
     h = pcg(h ^ k);
     let hx = unit_hash(pcg(h + 1u));
     let hz = unit_hash(pcg(h + 2u));
@@ -142,7 +149,7 @@ fn rain_vertex(vi: u32, ii: u32, shade: bool) -> RainVert {
         (f32(tile.x) + fract(hx + time * rain.wind.x * g / cell)) * cell,
         (f32(tile.y) + 1.0 - fall) * cell,
         (f32(tile.z) + fract(hz + time * rain.wind.z * g / cell)) * cell,
-    );
+    ) - rain.phase.xyz;
     let vel = vec3<f32>(rain.wind.x * g, -speed, rain.wind.z * g);
 
     // Fade over the last 15 % of the radius and of the height band.
@@ -211,9 +218,10 @@ fn splash_vertex(vi: u32, si: u32, shade: bool) -> RainVert {
     let n = u32(rain.splash_grid.z);
     let cell = rain.splash_grid.xy + vec2<i32>(i32(s % n), i32(s / n));
 
+    let world_cell = cell + rain.hash_splash.xy;
     var h = pcg(rain.counts.w ^ 0x85ebca6bu);
-    h = pcg(h ^ bitcast<u32>(cell.x));
-    h = pcg(h ^ bitcast<u32>(cell.y));
+    h = pcg(h ^ bitcast<u32>(world_cell.x));
+    h = pcg(h ^ bitcast<u32>(world_cell.y));
     let time = rain.shape.y;
     let u = time / SPLASH_SLOT + unit_hash(pcg(h + 1u));
     let age = fract(u);

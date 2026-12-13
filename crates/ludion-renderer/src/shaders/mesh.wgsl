@@ -503,7 +503,7 @@ fn shade_fragment(in: VsOut, front_facing: bool, with_rim: bool) -> CaptureOut {
         surface.x = wet_roughness(surface.x, surface.y, wet);
         // Standing water ripples where the ground is wet, so covered ground stays still.
         if (env.ripple.z > 0.0 && wet > 0.0) {
-            normal = ripple_normal(normal, geometric, in.world_pos, env.ripple.x, bitcast<u32>(env.ripple.y), env.ripple.z * wet);
+            normal = ripple_normal(normal, geometric, in.world_pos, env.ripple.x, bitcast<u32>(env.ripple.y), env.ripple_lattice, env.ripple.z * wet);
         }
     }
 

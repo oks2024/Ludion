@@ -44,6 +44,7 @@ use crate::cull::{
     Aabb, AssetBounds, CullVolume, Frustum, cull, local_bounds, scene_instance_bounds,
 };
 use crate::graph::PostChain;
+use crate::lattice::lattice;
 use crate::quality::{MAX_SUN_CASCADES, Quality, QualityParams};
 use crate::scene::{MeshInstance, MeshShape, RenderCamera, RenderScene, SunCascadeConfig};
 
@@ -174,6 +175,7 @@ pub fn fit_sun_cascades(
     let bounds = split_depths(&config, count, camera_near, camera_far, shafts, fog);
 
     let rotation = sun_rotation(sun.direction);
+    let origin_light = along_light(rotation, scene.origin);
     let view_to_world = camera.view.inverse();
 
     // Full drawn box: the debug view (it tints by the boxes), a shadowed rain (every cascade, drops with
@@ -227,11 +229,23 @@ pub fn fit_sun_cascades(
             far,
             &config,
             rotation,
+            origin_light,
             view_to_world,
             tile,
         );
     }
     Some(out)
+}
+
+/// `origin` along the light's x and y, in `f64`: what anchors the texel grid at the world's zero.
+fn along_light(rotation: Mat4, origin: Vec3) -> [f64; 2] {
+    [0, 1].map(|row| {
+        rotation
+            .row(row)
+            .truncate()
+            .as_dvec3()
+            .dot(origin.as_dvec3())
+    })
 }
 
 /// The world-to-light rotation the cascades are fitted in: `up` is Z for a near-vertical sun, else Y.
@@ -478,7 +492,7 @@ fn slice_corners(
     std::array::from_fn(|i| at(if i < 4 { near } else { far }, i % 4))
 }
 
-/// One cascade's box: the slice's view-space bounding sphere, snapped to the texel lattice of
+/// One cascade's box: the slice's view-space bounding sphere, snapped to the world's texel lattice of
 /// `rotation`. Its caster box narrows that box in xy to the light-space footprint of `receivers`
 /// (the region whose points read the cascade) plus its pad and
 /// [`SUN_CASCADE_CASTER_MARGIN_TEXELS`], over the same depth range; `None`, or an empty intersection
@@ -491,6 +505,7 @@ fn fit_cascade(
     far: f32,
     config: &SunCascadeConfig,
     rotation: Mat4,
+    origin_light: [f64; 2],
     view_to_world: Mat4,
     tile: u32,
 ) -> SunCascade {
@@ -505,8 +520,12 @@ fn fit_cascade(
     let half = texel * tile as f32 * 0.5;
 
     let light = rotation.transform_point3(view_to_world.transform_point3(centre));
-    let snapped_x = (light.x / texel).floor() * texel;
-    let snapped_y = (light.y / texel).floor() * texel;
+    let snap = |v: f32, origin: f64| {
+        let phase = lattice(origin, texel).1;
+        ((v + phase) / texel).floor() * texel - phase
+    };
+    let snapped_x = snap(light.x, origin_light[0]);
+    let snapped_y = snap(light.y, origin_light[1]);
 
     let depth = -light.z;
     let reach = (0.5 * (config.shadow_far - config.shadow_near)).max(radius);
@@ -597,6 +616,7 @@ pub(crate) fn fragment_only_caster_spaces(
                 cascade.far,
                 &config,
                 rotation,
+                along_light(rotation, scene.origin),
                 view_to_world,
                 tile,
             )

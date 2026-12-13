@@ -328,6 +328,7 @@ Runnable: `crates/ludion/examples/camera_offset.rs`.
 - `ludion docs path` — authoring the rail; `ludion docs game-clock` — holds
 - `ludion docs lane`, `ludion docs motor` — the character the camera follows and the stick it reads
 - `ludion docs debug-draw` — seeing the rig
+- `ludion docs large-worlds` — a camera kilometres from the world origin
 - `ludion docs sequences` — camera keys that write a rig and restore it
 - `examples/gallery/camera-chase.yaml` — a chase boom pulled in by a pillar and a ceiling, two overlapping zones, a `camera_pass` prop that fades and a corner peek, driven by `crates/ludion-testkit/tests/common/mod.rs`: `cargo run -p ludion-testkit --example camera_chase -- --scene examples/gallery/camera-chase.yaml --window --debug-draw camera`
 - `games/character-course` — the course as the in-game proof: behind and side rigs, zone sensors, a snap and a shake on respawn, `camera_relative`

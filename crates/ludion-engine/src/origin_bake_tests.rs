@@ -8,13 +8,16 @@ use serde_json::{Value, json};
 use ludion_assets::AssetRoot;
 use ludion_core::math::glam::Vec3;
 use ludion_core::time::{SimTime, TickRate};
+use ludion_projectiles::ProjectileDesc;
 use ludion_renderer::{FrameSize, RenderCamera, RenderScene, blend};
 
 use crate::entity_list::EntityList;
 use crate::extract_origin_tests::{FAR, VIEWPORT, block_yaml, content_root, drive, step};
 use crate::hierarchy::WorldAffines;
 use crate::voxelizer::rasterization_count;
-use crate::{Engine, ProbeSource};
+use crate::{
+    Engine, ProbeSource, ProjectileConfig, ProjectileVisual, ProjectileVisuals, Projectiles,
+};
 
 /// The origins every key and count is compared across, for a world `FAR[world]` out.
 fn origins(world: usize) -> [Vec3; 4] {
@@ -183,7 +186,9 @@ fn keys(engine: &mut Engine, origin: Vec3) -> Keys {
     }
 }
 
-/// The values the engine keyed this world by before it knew of a render origin: what a store holds.
+/// What a store holds for these worlds. `voxel`, `grid` and `lights` are the values from before the
+/// engine knew of a render origin; `world` and `probes` come from a probe world frozen around the
+/// origin its content gives, which for worlds this far out is not zero.
 #[test]
 fn the_keys_of_a_world_around_origin_zero_are_pinned() {
     let root = root("bake-pin");
@@ -192,15 +197,15 @@ fn the_keys_of_a_world_around_origin_zero_are_pinned() {
             voxel: 0x7df1_71b0_aee3_a902,
             grid: 0x8922_a01d_1c09_3926,
             lights: [0x78ca_30e4_12d0_6cac; 2],
-            world: 0x29d8_94db_e7b2_e547,
-            probes: vec![0x76a4_b71a_f488_3ddc, 0xc5b3_c2d8_2c1d_2804],
+            world: 0x542a_b9ad_f502_5e57,
+            probes: vec![0x3b5f_dd2e_5151_caef, 0x7f09_7667_7472_00fb],
         },
         Keys {
             voxel: 0xbe5b_740c_1e09_a9d0,
             grid: 0x454c_0445_5116_8a98,
             lights: [0x55d2_8592_164e_df2b; 2],
-            world: 0xad0a_d17c_e4ab_200b,
-            probes: vec![0x5cc6_a965_905b_5108, 0x3b9e_56d0_a4b7_9789],
+            world: 0x5b84_66c5_7b6c_c035,
+            probes: vec![0x9695_0ec8_ae36_6a83, 0x2649_0066_240d_d40f],
         },
     ];
     for (at, pinned) in WORLDS.into_iter().zip(pinned) {
@@ -214,24 +219,13 @@ fn the_keys_of_a_world_around_origin_zero_are_pinned() {
 fn the_keys_are_the_same_around_every_origin() {
     let root = root("bake-keys");
     for (index, at) in WORLDS.into_iter().enumerate() {
-        for from_content in [false, true] {
-            let fresh = |origin: Vec3| {
-                let mut engine = engine(&root, &world(at));
-                if from_content {
-                    engine.set_probe_origin_from_content();
-                }
-                keys(&mut engine, origin)
-            };
-            let around_zero = fresh(Vec3::ZERO);
-            let mut moved = engine(&root, &world(at));
-            if from_content {
-                moved.set_probe_origin_from_content();
-            }
-            for origin in origins(index) {
-                let case = format!("{at:?} around {origin:?}, content {from_content}");
-                assert_eq!(fresh(origin), around_zero, "a fresh engine: {case}");
-                assert_eq!(keys(&mut moved, origin), around_zero, "a move: {case}");
-            }
+        let fresh = |origin: Vec3| keys(&mut engine(&root, &world(at)), origin);
+        let around_zero = fresh(Vec3::ZERO);
+        let mut moved = engine(&root, &world(at));
+        for origin in origins(index) {
+            let case = format!("{at:?} around {origin:?}");
+            assert_eq!(fresh(origin), around_zero, "a fresh engine: {case}");
+            assert_eq!(keys(&mut moved, origin), around_zero, "a move: {case}");
         }
     }
     let _ = std::fs::remove_dir_all(&root);
@@ -320,6 +314,7 @@ fn layered(at: [f32; 3]) -> Value {
 fn a_layer_filter_keeps_the_bake_positions_beside_their_lights() {
     let root = root("bake-layers");
     let mut engine = engine(&root, &layered(WORLDS[1]));
+    engine.set_render_origin(Vec3::ZERO);
     let scene = engine
         .extract_render_scene(VIEWPORT.0, VIEWPORT.1)
         .expect("extracts");
@@ -459,6 +454,7 @@ fn needs_gpu_a_blended_frame_turns_an_unmoved_spot_and_bakes_nothing() {
     let Some(mut engine) = with_gpu(engine(&root, &world(WORLDS[0]))) else {
         return;
     };
+    engine.set_render_origin(Vec3::ZERO);
     let prev = engine.extract_present_scene().expect("extracts");
     step(&mut engine);
     engine.set_render_origin(Vec3::from(FAR[0]));
@@ -539,31 +535,109 @@ fn room(t: [f32; 3]) -> Value {
 }
 
 /// Exact with the probe world frozen around the origin its content gives, which at `t` is `t`.
-/// Frozen around the world origin, its faces are drawn in world f32 `t` out: one level.
 #[test]
 fn needs_gpu_a_gi_room_looks_the_same_around_its_own_origin() {
     let root = root("bake-picture");
-    for (from_content, levels) in [(true, 0), (false, 1)] {
-        let picture = |t: [f32; 3]| {
-            let engine = with_gpu(engine(&root, &room(t)));
-            engine.map(|mut engine| {
-                if from_content {
-                    engine.set_probe_origin_from_content();
-                }
-                frame(&mut engine, Vec3::from(t))
-            })
-        };
-        let Some(still) = picture([0.0; 3]) else {
-            return;
-        };
-        for t in FAR {
-            let moved = picture(t).expect("a renderer");
-            let worst = still.iter().zip(&moved).map(|(a, b)| a.abs_diff(*b)).max();
-            assert!(
-                worst <= Some(levels),
-                "{worst:?} at {t:?}, content {from_content}"
-            );
-        }
+    let picture = |t: [f32; 3]| {
+        let engine = with_gpu(engine(&root, &room(t)));
+        engine.map(|mut engine| frame(&mut engine, Vec3::from(t)))
+    };
+    let Some(still) = picture([0.0; 3]) else {
+        return;
+    };
+    for t in FAR {
+        let moved = picture(t).expect("a renderer");
+        let worst = still.iter().zip(&moved).map(|(a, b)| a.abs_diff(*b)).max();
+        assert!(worst <= Some(0), "{worst:?} at {t:?}");
     }
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A first-person camera with a muzzle, and a probe at `probe_x`: the frozen probe world's origin
+/// follows it, the frame's stays zero.
+fn muzzle_world(probe_x: f32) -> Value {
+    let of = |index: u32| json!({"index": index, "generation": 0});
+    json!({"format": 1, "seed": 1, "entities": [
+        {"name": "camera", "components": {
+            "Transform": {"translation": [0.0, 1.6, 0.0]},
+            "Camera": {},
+            "CameraRig": {"target": of(1), "rig": {"mode": {"first_person": {}}}},
+        }},
+        {"name": "hero", "components": {"Transform": {}}},
+        {"name": "muzzle", "presentation": true, "components": {
+            "Parent": of(0),
+            "Transform": {"translation": [0.2, -0.2, -0.7]},
+            "Viewmodel": {},
+        }},
+        {"name": "probe", "components": {
+            "Transform": {"translation": [probe_x, 0.0, 0.0]},
+            "ReflectionProbe": {},
+        }},
+    ]})
+}
+
+/// The shot store and the drawn shot positions after a freeze before a tick, then after a freeze
+/// beside a frame, with the probe world's origin either the frame's or `apart` from it.
+fn sightings(apart: bool) -> (Vec<(String, Vec<Vec3>)>, bool) {
+    let mut engine = Engine::builder()
+        .projectiles(ProjectileConfig {
+            capacity: 8,
+            ..ProjectileConfig::default()
+        })
+        .projectile_visuals(ProjectileVisuals {
+            muzzle: Some("muzzle".to_string()),
+            fallback: ProjectileVisual {
+                from_muzzle: true,
+                ..ProjectileVisual::default()
+            },
+            ..ProjectileVisuals::default()
+        })
+        .build()
+        .expect("boots");
+    engine
+        .load_inline_scene(&block_yaml(&muzzle_world(if apart {
+            51200.0
+        } else {
+            100.0
+        })))
+        .expect("the fixture loads");
+    let drawn = |engine: &mut Engine| {
+        let (scene, _) = engine.extract_present_scene().expect("extracts");
+        let centers = scene.particles.iter().map(|p| p.center).collect();
+        (format!("{:?}", engine.projectile_draw), centers)
+    };
+    // Standing shots, so a tick moves nothing and the runs sight them at the same point.
+    let fire = |engine: &mut Engine, x: f32| {
+        engine
+            .world_mut()
+            .resource_mut::<Projectiles>()
+            .expect("the pool")
+            .spawn(ProjectileDesc::new([x, 2.0, -3.0], [0.0; 3]))
+            .expect("room in the pool");
+    };
+    let mut seen = vec![drawn(&mut engine)];
+    let mut wrote = false;
+    for x in [1.0, 2.0] {
+        fire(&mut engine, x);
+        engine.probe_world_stale();
+        let before = format!("{:?}", engine.projectile_draw);
+        step(&mut engine);
+        wrote |= before != format!("{:?}", engine.projectile_draw);
+        seen.push(drawn(&mut engine));
+        fire(&mut engine, x + 0.5);
+        engine.probe_world_stale();
+        seen.push(drawn(&mut engine));
+    }
+    (seen, wrote)
+}
+
+#[test]
+fn a_one_shot_extract_around_another_origin_writes_no_sighting() {
+    let (together, _) = sightings(false);
+    let (apart, wrote) = sightings(true);
+    assert_eq!(together.len(), apart.len());
+    for (step, (together, apart)) in together.iter().zip(&apart).enumerate() {
+        assert_eq!(together, apart, "at {step}");
+    }
+    assert!(!wrote, "the freeze before a tick wrote a sighting");
 }

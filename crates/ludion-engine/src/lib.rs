@@ -106,9 +106,15 @@ mod nav;
 mod nav_blockers;
 mod nav_group;
 #[cfg(test)]
+mod origin_acceptance_tests;
+#[cfg(test)]
 mod origin_bake_tests;
 #[cfg(test)]
 mod origin_move_bench;
+#[cfg(test)]
+mod origin_on_tests;
+#[cfg(test)]
+mod origin_pattern_tests;
 #[cfg(test)]
 mod origin_present_tests;
 #[cfg(test)]
@@ -147,6 +153,7 @@ mod recording;
 mod render;
 pub mod render_extent;
 mod render_layers;
+mod render_origin;
 mod render_size;
 mod render_view;
 mod replay;

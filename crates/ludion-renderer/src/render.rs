@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet};
 use bytemuck::{Pod, Zeroable};
 use ludion_assets::cooked::{CompressedFormat, CompressedImage, CookTarget};
 use ludion_core::diagnostics::Diagnostic;
-use ludion_core::math::glam::{Mat4, Vec3};
+use ludion_core::math::glam::{Mat4, Vec3, Vec4};
 use ludion_core::time::FrameIndex;
 use ludion_render_graph::{
     FrameSinks, FrameTiming, Gpu, PassRecorder, PassTimingRing, RecordedPass, RenderedImage,
@@ -2926,7 +2926,9 @@ impl Renderer {
             .rain
             .then_some(scene.rain.as_ref())
             .flatten()
-            .map(|rain| rain::WetFrame::new(rain, scene.camera.position, chain.rain_view));
+            .map(|rain| {
+                rain::WetFrame::new(rain, scene.camera.position, scene.origin, chain.rain_view)
+            });
         let text_draws = self.build_text_draws(scene, device, &textures);
         let screen_effects: Vec<ScreenEffectData> = scene
             .screen_effects
@@ -4103,6 +4105,7 @@ impl Renderer {
                 [w.wetness, 1.0, w.half_extent, f32::from(w.debug)]
             }),
             ripple: wet.wet_frame().map_or([0.0; 4], |w| w.ripple),
+            ripple_lattice: wet.wet_frame().map_or([0.0; 4], |w| w.ripple_lattice),
             clouds: env.overcast,
         };
         let params_buf = init_buffer(
@@ -4209,13 +4212,20 @@ impl Renderer {
         scene: &RenderScene,
         env: &crate::scene::EnvironmentData,
     ) -> wgpu::BindGroup {
-        let inv_view_proj = scene.depth_view_proj().inverse();
+        let mut inv_view_proj = scene.depth_view_proj().inverse();
+        let mut cam_pos = scene.camera.position;
+        let [cloud_shape, mut cloud_look] = scene.clouds.map_or([[0.0; 4]; 2], |c| c.lanes());
+        // The sky reads its eye and layer heights as altitudes, so they are raised to world height.
+        if scene.origin.y != 0.0 {
+            cam_pos.y += scene.origin.y;
+            inv_view_proj = sky_ray_matrix(inv_view_proj, scene.camera.position, cam_pos);
+            cloud_look[1] += scene.origin.y;
+        }
         // Disc only when a sun is present AND a size is authored; direction points toward the sun.
         let (sun_dir, has_disc) = match &scene.sun {
             Some(s) => (-s.direction, f32::from(env.sun_disc_size > 0.0)),
             None => (Vec3::Z, 0.0),
         };
-        let [cloud_shape, cloud_look] = scene.clouds.map_or([[0.0; 4]; 2], |c| c.lanes());
         let cloud_color = scene.clouds.map_or([0.0; 3], |c| c.color);
         let cloud_sun = scene
             .sun
@@ -4224,7 +4234,7 @@ impl Renderer {
         let rgb = |c: [f32; 3]| [c[0], c[1], c[2], 0.0];
         let sky = Sky {
             inv_view_proj: inv_view_proj.to_cols_array_2d(),
-            cam_pos: scene.camera.position.extend(1.0).to_array(),
+            cam_pos: cam_pos.extend(1.0).to_array(),
             zenith: rgb(env.sky_zenith),
             horizon: rgb(env.sky_horizon),
             ground: rgb(env.sky_ground),
@@ -4243,6 +4253,21 @@ impl Renderer {
         );
         uniform_bind_group(device, self.layouts.get(LayoutId::Sky), &sky_buf)
     }
+}
+
+/// The matrix a sky shader unprojects its far plane through when its eye is at `eye` and `inv` was
+/// made for an eye at `cam`: every pixel keeps its direction. The ray is 1e6 long, because the shader
+/// recovers it by subtracting the eye, which may be tens of kilometres up.
+fn sky_ray_matrix(inv: Mat4, cam: Vec3, eye: Vec3) -> Mat4 {
+    let ray = |column: Vec4| column.truncate() - column.w * cam;
+    let centre = ray(inv.z_axis + inv.w_axis);
+    let k = 1.0e6 / centre.length();
+    Mat4::from_cols(
+        (k * ray(inv.x_axis)).extend(0.0),
+        (k * ray(inv.y_axis)).extend(0.0),
+        Vec4::ZERO,
+        (eye + k * centre).extend(1.0),
+    )
 }
 
 /// The view-space depth of a world point (its z in the camera's view space).

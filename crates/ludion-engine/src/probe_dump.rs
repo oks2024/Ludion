@@ -110,7 +110,8 @@ pub fn render_probe_dump(
                 .spans
                 .get(readback.slot as usize)
                 .map(|span| span.as_secs_f64() * 1000.0);
-            let mut probe = dumped(&store, readback, key, data.volume, data.position.to_array());
+            let position = crate::hierarchy::world_point(data.position.to_array(), scene.origin);
+            let mut probe = dumped(&store, readback, key, data.volume, position.to_array());
             probe.capture_ms = capture_ms;
             probe
         })

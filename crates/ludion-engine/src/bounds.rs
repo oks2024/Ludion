@@ -80,8 +80,9 @@ pub(crate) enum BoundsCamera<'a> {
 /// `RenderView`'s own camera and `size`, which replace `render_size` for the projection and the
 /// echo; it never consults the scene's main camera, and reports every renderable (no layer filter).
 ///
-/// `origin` is the point frames are extracted around: boxes are placed and projected relative to it,
-/// as the picture is, and only the reported boxes go back to world space.
+/// `origin` gives the point a frame through a camera at a world point is extracted around: boxes are
+/// placed and projected relative to it, as the picture is, and only the reported boxes go back to
+/// world space.
 ///
 /// # Errors
 /// - `L2101` if the world has more than one camera (identical to a render); not for a named view.
@@ -94,10 +95,10 @@ pub(crate) fn compute(
     project_root: AssetRoot<'_>,
     cache: &mut AssetCache,
     camera: BoundsCamera<'_>,
-    origin: Vec3,
+    origin: impl Fn(Vec3) -> Vec3,
 ) -> Result<([u32; 2], Vec<EntityBounds>), Diagnostic> {
     let ids = EntityList::of(world);
-    let (camera, render_size) = match camera {
+    let resolve = |origin: Vec3| match camera {
         BoundsCamera::Named(name) => {
             let (mut errors, mut degraded) = (Vec::new(), Vec::new());
             let table = crate::secondary_view::extract_views(
@@ -113,23 +114,26 @@ pub(crate) fn compute(
             }
             let index = crate::render::find_view(&table.views, name)?;
             let view = &table.views[index];
-            (view.camera, view.size)
+            Ok((view.camera, view.size))
         }
         BoundsCamera::Override(pose) => {
             let scene = single_camera(world, &ids)?;
-            (
+            Ok((
                 crate::render_view::camera(world, scene, pose, render_size, origin),
                 render_size,
-            )
+            ))
         }
         BoundsCamera::Scene => match single_camera(world, &ids)? {
-            Some(id) => (
+            Some(id) => Ok((
                 build_camera(world, &ids, id, render_size, origin),
                 render_size,
-            ),
-            None => return Err(no_camera()),
+            )),
+            None => Err(no_camera()),
         },
     };
+    // The camera at zero says where it stands; it is then rebuilt around the origin that gives.
+    let origin = origin(resolve(Vec3::ZERO)?.0.position);
+    let (camera, render_size) = resolve(origin)?;
 
     // Placement at the clip's first instant, the tick-0 rule `extract` (the three-argument wrapper)
     // follows: a bound is a query with no sim time of its own, and reporting one against an invented

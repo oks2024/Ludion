@@ -716,8 +716,9 @@ pub struct EnvParams {
     pub wet: [f32; 4],
     pub ripple: [f32; 4],
     pub clouds: [f32; 4],
+    pub ripple_lattice: [f32; 4],
 }
-const _: () = assert!(core::mem::size_of::<EnvParams>() == 192);
+const _: () = assert!(core::mem::size_of::<EnvParams>() == 208);
 const _: () = assert!(core::mem::offset_of!(EnvParams, params) == 0);
 const _: () = assert!(core::mem::offset_of!(EnvParams, ao) == 16);
 const _: () = assert!(core::mem::offset_of!(EnvParams, gi_origin) == 32);
@@ -727,6 +728,7 @@ const _: () = assert!(core::mem::offset_of!(EnvParams, wet_view) == 80);
 const _: () = assert!(core::mem::offset_of!(EnvParams, wet) == 144);
 const _: () = assert!(core::mem::offset_of!(EnvParams, ripple) == 160);
 const _: () = assert!(core::mem::offset_of!(EnvParams, clouds) == 176);
+const _: () = assert!(core::mem::offset_of!(EnvParams, ripple_lattice) == 192);
 
 /// WGSL `struct ExposureMeterDebug`.
 ///
@@ -1240,8 +1242,11 @@ pub struct RainParams {
     pub shade: [f32; 4],
     pub cull_planes: [[f32; 4]; 6],
     pub cull: [f32; 4],
+    pub hash_tile: [i32; 4],
+    pub hash_splash: [i32; 4],
+    pub phase: [f32; 4],
 }
-const _: () = assert!(core::mem::size_of::<RainParams>() == 336);
+const _: () = assert!(core::mem::size_of::<RainParams>() == 384);
 const _: () = assert!(core::mem::offset_of!(RainParams, base) == 0);
 const _: () = assert!(core::mem::offset_of!(RainParams, counts) == 16);
 const _: () = assert!(core::mem::offset_of!(RainParams, shape) == 32);
@@ -1255,6 +1260,9 @@ const _: () = assert!(core::mem::offset_of!(RainParams, splash) == 192);
 const _: () = assert!(core::mem::offset_of!(RainParams, shade) == 208);
 const _: () = assert!(core::mem::offset_of!(RainParams, cull_planes) == 224);
 const _: () = assert!(core::mem::offset_of!(RainParams, cull) == 320);
+const _: () = assert!(core::mem::offset_of!(RainParams, hash_tile) == 336);
+const _: () = assert!(core::mem::offset_of!(RainParams, hash_splash) == 352);
+const _: () = assert!(core::mem::offset_of!(RainParams, phase) == 368);
 
 /// WGSL `struct RecvDraw`.
 ///
@@ -4079,7 +4087,7 @@ pub fn create_irradiance_tex_env_brdf_lut_env_samp_env_ao_tex_gi_tex_gi_bounce_r
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
                     has_dynamic_offset: false,
-                    min_binding_size: wgpu::BufferSize::new(192),
+                    min_binding_size: wgpu::BufferSize::new(208),
                 },
                 count: None,
             },
@@ -4196,7 +4204,7 @@ pub fn create_irradiance_tex_env_brdf_lut_env_samp_env_ao_tex_gi_tex_gi_bounce_r
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
                     has_dynamic_offset: false,
-                    min_binding_size: wgpu::BufferSize::new(192),
+                    min_binding_size: wgpu::BufferSize::new(208),
                 },
                 count: None,
             },
@@ -5087,7 +5095,7 @@ pub fn create_rain_rain_occlusion_bgl(device: &wgpu::Device) -> wgpu::BindGroupL
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
                     has_dynamic_offset: false,
-                    min_binding_size: wgpu::BufferSize::new(336),
+                    min_binding_size: wgpu::BufferSize::new(384),
                 },
                 count: None,
             },

@@ -30,12 +30,14 @@ fn unit_hash(h: u32) -> f32 {
     return f32(h >> 8u) * (1.0 / 16777216.0);
 }
 
-// The height gradient at world `xz`.
-fn ripple_slope(xz: vec2<f32>, time: f32, seed: u32) -> vec2<f32> {
-    let cell = vec2<i32>(floor(xz / RIPPLE_CELL));
+// The height gradient at `xz`, relative to the scene's origin. `lattice` is `EnvParams.ripple_lattice`: the
+// pattern is the world's, so the point moves by the phase and each cell's hash by the origin's cells.
+fn ripple_slope(xz: vec2<f32>, time: f32, seed: u32, lattice: vec4<f32>) -> vec2<f32> {
+    let at = xz + lattice.xy;
+    let cell = vec2<i32>(floor(at / RIPPLE_CELL));
     let k = 6.283185307179586 / RIPPLE_WAVELENGTH;
     var sum = vec2<f32>(0.0);
-    let o = xz - vec2<f32>(cell) * RIPPLE_CELL;
+    let o = at - vec2<f32>(cell) * RIPPLE_CELL;
     let lo = select(vec2<i32>(0), vec2<i32>(-1), o < vec2<f32>(RIPPLE_REACH));
     let hi = select(vec2<i32>(0), vec2<i32>(1), o > vec2<f32>(RIPPLE_CELL - RIPPLE_REACH));
     for (var dj = lo.y; dj <= hi.y; dj++) {
@@ -43,15 +45,15 @@ fn ripple_slope(xz: vec2<f32>, time: f32, seed: u32) -> vec2<f32> {
             let i = cell.x + di;
             let j = cell.y + dj;
             var h = pcg(seed ^ 0x9e3779b9u);
-            h = pcg(h ^ bitcast<u32>(i));
-            h = pcg(h ^ bitcast<u32>(j));
+            h = pcg(h ^ bitcast<u32>(i + bitcast<i32>(lattice.z)));
+            h = pcg(h ^ bitcast<u32>(j + bitcast<i32>(lattice.w)));
             let phase = unit_hash(pcg(h + 1u));
             let origin = vec2<f32>(
                 (f32(i) + unit_hash(pcg(h + 2u))) * RIPPLE_CELL,
                 (f32(j) + unit_hash(pcg(h + 3u))) * RIPPLE_CELL,
             );
             let age = fract(time / RIPPLE_PERIOD + phase);
-            let delta = xz - origin;
+            let delta = at - origin;
             let d = length(delta);
             let x = d - age * RIPPLE_RADIUS;
             let u = x / RIPPLE_WINDOW;
@@ -65,10 +67,18 @@ fn ripple_slope(xz: vec2<f32>, time: f32, seed: u32) -> vec2<f32> {
     return sum;
 }
 
-// `n` leaned by the ripple slope at `world`, at `weight`; only up-facing surfaces ripple (`geometric` is
+// `n` leaned by the ripple slope at `world` (with `ripple_slope`'s `lattice`), at `weight`; only up-facing surfaces ripple (`geometric` is
 // the unperturbed normal).
-fn ripple_normal(n: vec3<f32>, geometric: vec3<f32>, world: vec3<f32>, time: f32, seed: u32, weight: f32) -> vec3<f32> {
-    let s = ripple_slope(world.xz, time, seed);
+fn ripple_normal(
+    n: vec3<f32>,
+    geometric: vec3<f32>,
+    world: vec3<f32>,
+    time: f32,
+    seed: u32,
+    lattice: vec4<f32>,
+    weight: f32,
+) -> vec3<f32> {
+    let s = ripple_slope(world.xz, time, seed, lattice);
     let up = smoothstep(0.7, 0.95, geometric.y);
     return normalize(n + weight * up * vec3<f32>(-s.x, 0.0, -s.y));
 }

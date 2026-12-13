@@ -590,7 +590,7 @@ impl Renderer {
         let queue = self.gpu.queue();
         let mut terrain = self.terrain.borrow_mut();
         terrain.prepare(&self.gpu, draw)?;
-        terrain.write_params(queue, draw);
+        terrain.write_params(queue, draw, scene.origin);
         let held = "prepare holds a terrain";
         let mut patches = std::mem::take(&mut terrain.scratch);
         patches.clear();

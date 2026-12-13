@@ -2188,6 +2188,8 @@ pub struct RenderViewData {
 pub struct RenderScene {
     /// The world point the scene's positions are relative to; zero means world space. Absolute
     /// heights (particle floors, fade and fog heights, cloud altitude) are relative to its `y`.
+    /// The engine chooses it near the camera, so a host gets a world position back as
+    /// `position + origin`; the fields documented as world space are exempt.
     pub origin: Vec3,
     /// The resolved camera.
     pub camera: RenderCamera,

@@ -352,7 +352,7 @@ fn project(scene: &RenderScene, world: Vec3) -> Option<(f32, f32)> {
 fn kept_drops(scene: &RenderScene) -> Vec<(IVec3, u32, Vec3, (f32, f32))> {
     let rain = scene.rain.expect("the scene has rain");
     let cam = scene.camera.position;
-    let layout = rain_layout(&rain, cam);
+    let layout = rain_layout(&rain, cam, Vec3::ZERO);
     let mut kept = Vec::new();
     for ix in 0..layout.n_xz as i32 {
         for iy in 0..layout.n_y as i32 {

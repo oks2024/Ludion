@@ -8,9 +8,10 @@ use super::{
 };
 use crate::cull::Frustum;
 use crate::graph::FrameSize;
+use crate::lattice::lattice;
 use crate::rain::{
-    RainData, occlusion_view, rain_cull_margin, rain_draw_per_tile, rain_layout, splash_layout,
-    splash_probability,
+    RIPPLE_CELL, RainData, SPLASH_CELL, occlusion_view, rain_cull_margin, rain_draw_per_tile,
+    rain_layout, splash_layout, splash_probability, tile_lattice,
 };
 use crate::scene::RenderScene;
 use ludion_core::math::glam::Vec3;
@@ -41,6 +42,8 @@ pub(super) struct WetFrame {
     pub(super) debug: bool,
     /// `EnvParams.ripple`: game time, the seed's bits, the ground weight and the decal base weight.
     pub(super) ripple: [f32; 4],
+    /// `EnvParams.ripple_lattice`: the origin's x and z remainders, then its whole cells' bits.
+    pub(super) ripple_lattice: [f32; 4],
 }
 
 /// The group-3 flavour a shading bind group is built for.
@@ -72,9 +75,9 @@ impl<'a> WetInput<'a> {
 }
 
 impl WetFrame {
-    pub(super) fn new(rain: &RainData, camera: Vec3, debug: bool) -> Self {
+    pub(super) fn new(rain: &RainData, camera: Vec3, origin: Vec3, debug: bool) -> Self {
         Self {
-            view: occlusion_view(rain, camera).to_cols_array_2d(),
+            view: occlusion_view(rain, camera, origin).to_cols_array_2d(),
             wetness: rain.wetness,
             half_extent: rain.radius,
             debug,
@@ -84,8 +87,23 @@ impl WetFrame {
                 rain.ripples * 0.3,
                 rain.ripples,
             ],
+            ripple_lattice: ripple_lattice(origin),
         }
     }
+}
+
+/// The [`lattice`] of the ripple cells on the world's x and z, as the shader reads it.
+fn ripple_lattice(origin: Vec3) -> [f32; 4] {
+    let (x, z) = (
+        lattice(origin.x, RIPPLE_CELL),
+        lattice(origin.z, RIPPLE_CELL),
+    );
+    [
+        x.1,
+        z.1,
+        f32::from_bits(x.0 as u32),
+        f32::from_bits(z.0 as u32),
+    ]
 }
 
 impl Renderer {
@@ -103,18 +121,26 @@ impl Renderer {
             per_tile: rain_draw_per_tile(rain.per_tile, self.quality_params.rain_density),
             ..*rain
         };
-        let layout = rain_layout(&thinned, scene.camera.position);
+        let layout = rain_layout(&thinned, scene.camera.position, scene.origin);
+        let (shift, phase) = tile_lattice(scene.origin, rain.cell);
         let density = self.quality_params.rain_density;
         let splashes = splash_layout(rain, scene.camera.position, density);
         if layout.instances == 0 && splashes.instances == 0 && rain.wetness <= 0.0 {
             return None;
         }
-        let occlusion_view = occlusion_view(rain, scene.camera.position).to_cols_array_2d();
+        let occlusion_view =
+            occlusion_view(rain, scene.camera.position, scene.origin).to_cols_array_2d();
         let proj_y = scene.camera.projection.y_axis.y.abs().max(1e-6);
         let pixel = 2.0 / (proj_y * size.render.1.max(1) as f32);
         // The matrix of the same scene's camera uniform, so each view culls by its own frustum.
         let cull_planes = Frustum::from_view_proj(scene.depth_view_proj()).planes();
         let culls = cull_planes.iter().all(|p| p.is_finite());
+        let splash_x = lattice(scene.origin.x, SPLASH_CELL);
+        let splash_z = lattice(scene.origin.z, SPLASH_CELL);
+        debug_assert!(
+            splash_x.1 == 0.0 && splash_z.1 == 0.0,
+            "splash hash takes whole cells only: the origin must stay on the 1024 m grid"
+        );
         let params = shader_gen::RainParams {
             base: [layout.base.x, layout.base.y, layout.base.z, 0],
             counts: [layout.n_xz, layout.n_y, layout.per_tile, rain.seed],
@@ -154,6 +180,9 @@ impl Renderer {
                 0.0,
                 0.0,
             ],
+            hash_tile: [shift.x, shift.y, shift.z, 0],
+            hash_splash: [splash_x.0, splash_z.0, 0, 0],
+            phase: [phase.x, phase.y, phase.z, 0.0],
         };
         let buffer = init_buffer(
             device,
@@ -309,4 +338,17 @@ pub(super) fn build_rain_pipeline(
         multiview_mask: None,
         cache: None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_origin_grid_has_no_splash_phase() {
+        for cells in [-50, -1, 0, 1, 29, 4096] {
+            let origin = cells as f32 * 1024.0;
+            assert_eq!(lattice(origin, SPLASH_CELL).1, 0.0, "{origin}");
+        }
+    }
 }

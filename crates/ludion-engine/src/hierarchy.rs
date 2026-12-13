@@ -536,6 +536,11 @@ impl WorldAffines {
         }
     }
 
+    /// Drops every posed joint, so `ParentJoint` children ride their rest joint again.
+    pub(crate) fn clear_posed_joints(&mut self) {
+        self.posed_joint = SlotTable::new();
+    }
+
     /// Drops every memoized fold, keeping the posed locals and joints.
     pub(crate) fn clear_memo(&mut self) {
         self.memo = SlotTable::new();

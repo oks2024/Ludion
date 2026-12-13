@@ -4,9 +4,9 @@
 //! → instantiate → tick → extract → render → blocking readback, all on one thread with no
 //! concurrency, so determinism is trivial. It ticks the world a caller-chosen number of times (0 by
 //! default — a static scene, byte-identical to every prior render) before extracting: the sim
-//! advances the world, `extract_at()` snapshots it at that sim time, and the renderer turns the
+//! advances the world, the extraction snapshots it at that sim time, and the renderer turns the
 //! snapshot into pixels. The ticked schedule is always `Schedule::new()`'s empty one — no game
-//! systems ever run here — so ticking moves nothing by itself; it exists for the things `extract_at`
+//! systems ever run here — so ticking moves nothing by itself; it exists for the things the extraction
 //! reads straight off sim time, such as an assembly clip or a burst particle emitter, which is why
 //! `ludion render --frames` needs no game to show motion.
 //!
@@ -37,7 +37,7 @@ use crate::builder::EngineBuilder;
 use crate::builtin_registry;
 use crate::debug_draw::{DebugCategories, DebugDraw};
 use crate::engine::Engine;
-use crate::extract::extract_at;
+use crate::extract::extract_from_camera;
 use crate::quality::QualitySetting;
 use crate::sequences::{SequenceEnd, SequencePreview};
 
@@ -74,7 +74,7 @@ pub struct RenderOutcome {
 /// Every failure is a `Vec<Diagnostic>`:
 /// - `L1015` if the file cannot be read; `L1001`–`L1014` for parse/validation problems.
 /// - `L0004`/`L0006` for instantiation problems.
-/// - `L1101`/`L1102`/`L2101` from [`extract_at`].
+/// - `L1101`/`L1102`/`L2101` from extraction.
 /// - `L2003`/`L2004`/`L2005` from the GPU (adapter, device, or readback).
 pub fn render_scene(
     path: &Path,
@@ -102,9 +102,9 @@ pub fn render_scene(
 /// Identical to [`render_scene`] but uses the caller's registry instead of the built-in one — the
 /// seam a *game* golden test needs, since its scene names custom components that the built-in
 /// registry would reject with `L1013`. Only the built-in visual components are actually drawn
-/// (`extract_at` reads them by type); a game component is validated and instantiated but invisible,
+/// (extraction reads them by type); a game component is validated and instantiated but invisible,
 /// and no game schedule is ever installed here — `frames` ticks `Schedule::new()`'s empty one, so it
-/// moves nothing but the sim clock [`extract_at`] is given and, when the scene authors a `physics:`
+/// moves nothing but the sim clock the extraction is given and, when the scene authors a `physics:`
 /// block, the bare physics driver (`crate::scene_physics::bare_driver`) (`ludion render --frames`,
 /// the instrument for judging a burst emitter, an assembly clip, or a physics-driven `SkinBone`
 /// ragdoll without writing a test). `frames = 0` is a static tick-0 frame, byte-identical to every
@@ -387,7 +387,7 @@ pub fn gpu_uploads(engine: &mut Engine) -> Result<GpuUploads, Diagnostic> {
 ///
 /// [`render_scene_with_registry`]'s game-side twin, and the seam behind a game binary's
 /// `--render-out --frames N` and `ludion_testkit`'s `GoldenTest::with_builder`: where that path can
-/// only show what tick 0 draws (plus whatever `extract_at` reads off the sim clock), this one shows
+/// only show what tick 0 draws (plus whatever the extraction reads off the sim clock), this one shows
 /// the game — an early wave, a midboss entry — because the systems that spawn it actually ran.
 ///
 /// `width`/`height` default to the engine's own [`render_size`](Engine::render_size) when `None`.
@@ -569,7 +569,7 @@ fn scene_file_world(
 /// second, weaker check here.
 ///
 /// `frames` ticks the world that many times, over the empty built-in `Schedule` (no game systems
-/// are ever installed here), before [`extract_at`] snapshots it at the sim time that reaches.
+/// are ever installed here), before the extraction snapshots it at the sim time that reaches.
 /// [`render_scene_with_registry`] threads its own caller's count through; `dump_scene_graph_json` and
 /// `crate::voxel_sheet::render_voxel_sheet` pass `0` and keep their static tick-0 frame.
 ///
@@ -631,7 +631,7 @@ fn extract_driver(
     if driver.world().resource::<crate::Cover>().is_some() {
         crate::cover::refresh(driver.world_mut());
     }
-    let mut render_scene = extract_at(
+    let mut render_scene = extract_from_camera(
         driver.world(),
         size.output,
         ludion_assets::AssetRoot::content(project_root),

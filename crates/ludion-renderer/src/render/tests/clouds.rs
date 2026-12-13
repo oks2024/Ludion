@@ -15,7 +15,7 @@ pub(super) fn size() -> FrameSize {
 /// Red clouds, so they cannot be mistaken for the blue sky.
 fn clouds(cover: f32, seconds: f64) -> CloudData {
     CloudData {
-        offset: drift_offset([20.0, 5.0], [0.0; 2], 1, SCALE, seconds),
+        offset: drift_offset([20.0, 5.0], [0.0; 2], 1, SCALE, seconds, [0.0; 2]),
         inv_scale: 1.0 / SCALE,
         cover,
         softness: 0.05,
@@ -205,7 +205,7 @@ fn needs_gpu_clouds_follow_the_clock() {
 /// [`clouds`] with masses small enough that a few tens of metres of ground hold clear and cloud.
 pub(super) fn small_clouds(cover: f32) -> CloudData {
     CloudData {
-        offset: drift_offset([0.0; 2], [0.0; 2], 1, 15.0, 0.0),
+        offset: drift_offset([0.0; 2], [0.0; 2], 1, 15.0, 0.0, [0.0; 2]),
         inv_scale: 1.0 / 15.0,
         altitude: 100.0,
         ..clouds(cover, 0.0)

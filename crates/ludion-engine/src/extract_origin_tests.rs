@@ -165,7 +165,8 @@ pub(crate) fn scene(t: [f32; 3]) -> Value {
         // 4
         entity(
             "sky",
-            json!({"Environment": {"clouds": {"altitude": h(280.0)}}}),
+            // The cloud field is anchored to the world: translating the world translates it too.
+            json!({"Environment": {"clouds": {"altitude": h(280.0), "offset": [t[0], t[2]]}}}),
         ),
         // 5
         entity(

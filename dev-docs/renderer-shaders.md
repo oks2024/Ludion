@@ -118,6 +118,14 @@ sends `asset.reload` over the live connection instead of the usual rebuild→sna
 sub-second edit→pixels against the ~3.1 s release rebuild path. The designer-facing version of that
 loop is `ludion docs designer-flow`.
 
+## World-anchored patterns
+A shader's positions are relative to the scene's render origin, so a pattern tied to the world (a
+tile hash, a texture repeat, a texel grid) must go through `ludion_renderer::lattice(origin, cell)`:
+add its `phase` to the position before the `floor` and its `cells` to the cell that is hashed. A
+repeat that only wraps needs the origin's fraction, computed in `f64` on the CPU. At origin zero both
+add nothing, so no golden moves. `scene.origin` is per scene: a secondary view or probe face uses its
+own.
+
 ## Gotchas
 - A hand edit to `shader_gen.rs` is not a shortcut — it reverts, or diverges and fails `--check`,
   the moment anyone regenerates. Edit the `.wgsl` in `shaders/` and regenerate.

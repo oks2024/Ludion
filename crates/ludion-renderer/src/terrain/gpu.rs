@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use bytemuck::Zeroable;
 use ludion_core::diagnostics::Diagnostic;
+use ludion_core::math::glam::Vec3;
 use ludion_render_graph::Gpu;
 
 use super::maps::{LayerArrays, layer_arrays};
@@ -226,9 +227,9 @@ impl TerrainGpu {
         Ok(())
     }
 
-    /// Writes `draw`'s parameter uniform, after [`TerrainGpu::prepare`]; every frame of one terrain
-    /// writes the same bytes.
-    pub(crate) fn write_params(&self, queue: &wgpu::Queue, draw: &TerrainDraw) {
+    /// Writes `draw`'s parameter uniform for a scene around `scene_origin`, after
+    /// [`TerrainGpu::prepare`]; every frame of one terrain around one origin writes the same bytes.
+    pub(crate) fn write_params(&self, queue: &wgpu::Queue, draw: &TerrainDraw, scene_origin: Vec3) {
         let size = draw.size();
         let spacing = draw.spacing();
         let mut layers = [shader_gen::TerrainLayerParams::zeroed(); TERRAIN_MAX_LAYERS];
@@ -241,6 +242,11 @@ impl TerrainGpu {
             slot.metallic_porosity[2] = maps.normal_scale;
             slot.metallic_porosity[3] = maps.occlusion_strength;
             slot.tiling[0] = maps.tiling;
+            // The maps repeat from the world's zero, not the scene's: the origin's own fraction of a
+            // repeat, in `f64`, moves the coordinate back there.
+            for (lane, origin) in slot.tiling[1..].iter_mut().zip(scene_origin.to_array()) {
+                *lane = (f64::from(origin) * f64::from(maps.tiling)).rem_euclid(1.0) as f32;
+            }
             for (bit, set) in [
                 (shader_gen::TERRAIN_ALBEDO_MAP, maps.albedo.is_some()),
                 (shader_gen::TERRAIN_SURFACE_MAP, maps.surface.is_some()),

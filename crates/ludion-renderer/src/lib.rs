@@ -64,6 +64,7 @@ mod gpu_cull;
 pub mod grade_model;
 pub mod graph;
 mod ibl;
+mod lattice;
 mod layers;
 pub mod light_model;
 mod lobe;
@@ -125,6 +126,7 @@ pub use graph::{
     AntiAliasing, CullShape, FrameSize, PostChain, RenderScale, build_frame_graph,
     dump_frame_graph_json,
 };
+pub use lattice::lattice;
 pub use layers::{DEFAULT_LAYER_BIT, Keep, LayerMasks, LayeredSource, Remap, split_layers};
 pub use local_shadow::{
     LocalShadowStats, is_valid_atlas_edge, local_shadow_marks, local_shadow_stats,

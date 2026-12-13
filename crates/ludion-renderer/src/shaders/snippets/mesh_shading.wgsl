@@ -72,6 +72,9 @@ struct EnvParams {
     // rgb = the cloud layer's colour, w = cover * shadow (all zero without clouds): what the sky's diffuse
     // and specular IBL blend toward.
     clouds: vec4<f32>,
+    // Where the ripple lattice sits from the scene's origin: xy = the origin's x and z remainder past a whole
+    // ripple cell (m), zw = its whole cells as `i32` bits, as `ripple.y` carries the seed.
+    ripple_lattice: vec4<f32>,
 };
 @group(3) @binding(0) var irradiance_tex: texture_cube<f32>;
 // Binding 1 (the specular cube) is the `reflections` pass's; binding 2, the split-sum BRDF LUT, is read by

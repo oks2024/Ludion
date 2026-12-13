@@ -90,7 +90,7 @@
 //! struct TerrainLayerParams {
 //!     base_roughness: vec4<f32>,
 //!     metallic_porosity: vec4<f32>, // z normal scale, w occlusion strength
-//!     tiling: vec4<f32>,            // x repeats per metre
+//!     tiling: vec4<f32>,            // x repeats per metre, yzw the scene origin's repeat fraction
 //!     flags: vec4<u32>,             // x: bit 0 albedo map, bit 1 surface map, bit 2 triplanar
 //! } // 64 bytes
 //!

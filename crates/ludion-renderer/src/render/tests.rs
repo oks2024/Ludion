@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use ludion_core::math::glam::{Mat3, Mat4};
+use ludion_core::math::glam::{Mat3, Mat4, Vec4};
 
 use super::*;
 use crate::scene::{MeshInstance, RenderScene};
@@ -14737,4 +14737,35 @@ fn needs_gpu_render_frame_reports_prepare_phases_in_order() {
         .filter(|phase| *phase != FramePhase::ProbeBake)
         .collect();
     assert_eq!(top_level, expected);
+}
+
+#[test]
+fn the_raised_sky_matrix_keeps_every_direction() {
+    let cam = Vec3::new(3.0, 2.0, -5.0);
+    let view = Mat4::look_at_rh(cam, cam + Vec3::new(0.6, 0.3, -1.0), Vec3::Y);
+    // The sky vertex shaders' arithmetic.
+    let direction = |inv: Mat4, eye: Vec3, x: f32, y: f32| {
+        let far = inv * Vec4::new(x, y, 1.0, 1.0);
+        (far.truncate() / far.w - eye).normalize()
+    };
+    for near in [0.05, 0.5] {
+        for far in [100.0, 50_000.0] {
+            let inv = (Mat4::perspective_rh(1.1, 16.0 / 9.0, near, far) * view).inverse();
+            for height in [-300.0, 700.0, 10_240.0, 50_000.0] {
+                let eye = cam + Vec3::Y * height;
+                let raised = sky_ray_matrix(inv, cam, eye);
+                for x in [-1.0, -0.3, 0.0, 0.6, 1.0] {
+                    for y in [-1.0, 0.0, 0.7, 1.0] {
+                        let want = direction(inv, cam, x, y);
+                        let got = direction(raised, eye, x, y);
+                        let off = want.cross(got).length();
+                        assert!(
+                            off <= 1e-5 && want.dot(got) > 0.0,
+                            "near {near} far {far} height {height} at {x},{y}: {off} rad"
+                        );
+                    }
+                }
+            }
+        }
+    }
 }

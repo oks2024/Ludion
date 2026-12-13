@@ -5,7 +5,7 @@
 //! use ludion_renderer::{CloudData, cloud_density, drift_offset};
 //!
 //! let clouds = CloudData {
-//!     offset: drift_offset([3.0, 1.0], [0.0; 2], 0, 400.0, 12.5),
+//!     offset: drift_offset([3.0, 1.0], [0.0; 2], 0, 400.0, 12.5, [0.0; 2]),
 //!     inv_scale: 1.0 / 400.0,
 //!     cover: 0.5,
 //!     softness: 0.5,
@@ -71,15 +71,17 @@ impl CloudData {
     }
 }
 
-/// The field's offset at `seconds` of game time: `drift` over that time plus `offset` metres. The
-/// field repeats every `256 · scale` metres, so the offset is wrapped to that in `f64`: it stays
-/// small however long the game runs, and the wrap does not move a cloud.
+/// The field's offset at `seconds` of game time: `drift` over that time plus `offset` metres, seen
+/// from the scene's `origin` (world `x`, `z`). The field repeats every `256 · scale` metres, so the
+/// offset is wrapped to that in `f64`: it stays small however long the game runs or however far out
+/// the origin is, and the wrap does not move a cloud.
 pub fn drift_offset(
     drift: [f32; 2],
     offset: [f32; 2],
     seed: u32,
     scale: f32,
     seconds: f64,
+    origin: [f32; 2],
 ) -> [f32; 2] {
     let period = f64::from(CLOUD_PERIOD) * f64::from(scale);
     let cells = [
@@ -89,7 +91,8 @@ pub fn drift_offset(
     std::array::from_fn(|axis| {
         let metres = f64::from(drift[axis]) * seconds
             + f64::from(offset[axis])
-            + f64::from(cells[axis]) * f64::from(scale);
+            + f64::from(cells[axis]) * f64::from(scale)
+            - f64::from(origin[axis]);
         metres.rem_euclid(period) as f32
     })
 }
@@ -362,12 +365,12 @@ mod tests {
         let (drift, seed) = ([40.0, -25.0], 3);
         let period = f64::from(CLOUD_PERIOD) * f64::from(SCALE);
         // The first instant after t = 0 at which the x offset wraps.
-        let start = f64::from(drift_offset(drift, [0.0; 2], seed, SCALE, 0.0)[0]);
+        let start = f64::from(drift_offset(drift, [0.0; 2], seed, SCALE, 0.0, [0.0; 2])[0]);
         let wrap = (period - start) / f64::from(drift[0]);
         let step = 1.0 / 60.0;
         for t in [0.0, wrap - step * 0.5, 100.0 * wrap] {
             let at = |t: f64| CloudData {
-                offset: drift_offset(drift, [0.0; 2], seed, SCALE, t),
+                offset: drift_offset(drift, [0.0; 2], seed, SCALE, t, [0.0; 2]),
                 ..data(0.5)
             };
             let (a, b) = (at(t), at(t + step));
@@ -376,8 +379,8 @@ mod tests {
                 assert!(diff < 0.05, "t={t} {xz:?}: {diff}");
             }
         }
-        let before = drift_offset(drift, [0.0; 2], seed, SCALE, wrap - step * 0.5)[0];
-        let after = drift_offset(drift, [0.0; 2], seed, SCALE, wrap + step * 0.5)[0];
+        let before = drift_offset(drift, [0.0; 2], seed, SCALE, wrap - step * 0.5, [0.0; 2])[0];
+        let after = drift_offset(drift, [0.0; 2], seed, SCALE, wrap + step * 0.5, [0.0; 2])[0];
         assert!(
             before > after,
             "the wrap instant is inside the step: {before} {after}"
@@ -390,8 +393,8 @@ mod tests {
         // The last time is past the wrap on both axes: the period is 102.4 km.
         for t in [0.0_f32, 12.0, 8192.0] {
             let walked = drift.map(|d| d * t);
-            let by_offset = drift_offset([0.0; 2], walked, seed, SCALE, 0.0);
-            let by_drift = drift_offset(drift, [0.0; 2], seed, SCALE, f64::from(t));
+            let by_offset = drift_offset([0.0; 2], walked, seed, SCALE, 0.0, [0.0; 2]);
+            let by_drift = drift_offset(drift, [0.0; 2], seed, SCALE, f64::from(t), [0.0; 2]);
             for axis in 0..2 {
                 let diff = (by_offset[axis] - by_drift[axis]).abs();
                 assert!(diff < 1e-3, "t={t} axis {axis}: {diff}");
@@ -436,7 +439,7 @@ mod tests {
     #[test]
     fn same_input_same_bits() {
         let d = CloudData {
-            offset: drift_offset([3.0, 1.0], [0.0; 2], 9, SCALE, 1234.5),
+            offset: drift_offset([3.0, 1.0], [0.0; 2], 9, SCALE, 1234.5, [0.0; 2]),
             ..data(0.5)
         };
         for xz in grid() {
@@ -450,8 +453,8 @@ mod tests {
     #[test]
     fn the_seed_moves_the_field() {
         assert_ne!(
-            drift_offset([0.0; 2], [0.0; 2], 0, SCALE, 0.0),
-            drift_offset([0.0; 2], [0.0; 2], 1, SCALE, 0.0)
+            drift_offset([0.0; 2], [0.0; 2], 0, SCALE, 0.0, [0.0; 2]),
+            drift_offset([0.0; 2], [0.0; 2], 1, SCALE, 0.0, [0.0; 2])
         );
     }
 

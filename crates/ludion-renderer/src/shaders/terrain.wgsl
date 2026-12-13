@@ -85,9 +85,11 @@ struct TerrainTexel {
 
 // The maps of layer `slot` on the plane whose tangent coordinate is `p`, with the world position's
 // screen gradients on that plane; `n` is the geometric normal as (tangent u, tangent v, plane axis),
-// and so is the returned normal (the whiteout blend). A map the layer lacks reads as neutral.
+// and so is the returned normal (the whiteout blend). A map the layer lacks reads as neutral. `offset`
+// is `TerrainLayerParams.tiling.yzw` on the same plane: the maps are the world's, not the scene's.
 fn terrain_plane(
     slot: u32,
+    offset: vec2<f32>,
     p: vec2<f32>,
     dx: vec2<f32>,
     dy: vec2<f32>,
@@ -95,7 +97,7 @@ fn terrain_plane(
 ) -> TerrainTexel {
     let layer = terrain.layers[slot];
     let tiling = layer.tiling.x;
-    let uv = p * tiling;
+    let uv = p * tiling + offset;
     var texel = TerrainTexel(vec3<f32>(1.0), 1.0, 1.0, n);
     if ((layer.flags.x & TERRAIN_ALBEDO_MAP) != 0u) {
         texel.albedo = textureSampleGrad(terrain_albedo, terrain_layer_sampler, uv, slot, dx * tiling, dy * tiling).rgb;
@@ -145,16 +147,17 @@ fn terrain_layer_texel(
         w = planes;
     }
     var sum = TerrainTexel(vec3<f32>(0.0), 0.0, 0.0, vec3<f32>(0.0));
+    let offset = terrain.layers[slot].tiling.yzw;
     if (w.x > 0.0) {
-        let texel = terrain_plane(slot, terrain_plane_x(p).xy, terrain_plane_x(dx).xy, terrain_plane_x(dy).xy, terrain_plane_x(n));
+        let texel = terrain_plane(slot, terrain_plane_x(offset).xy, terrain_plane_x(p).xy, terrain_plane_x(dx).xy, terrain_plane_x(dy).xy, terrain_plane_x(n));
         terrain_accumulate(&sum, texel, terrain_plane_x(texel.normal), w.x);
     }
     if (w.y > 0.0) {
-        let texel = terrain_plane(slot, p.xz, dx.xz, dy.xz, n.xzy);
+        let texel = terrain_plane(slot, offset.xz, p.xz, dx.xz, dy.xz, n.xzy);
         terrain_accumulate(&sum, texel, texel.normal.xzy, w.y);
     }
     if (w.z > 0.0) {
-        let texel = terrain_plane(slot, terrain_plane_z(p).xy, terrain_plane_z(dx).xy, terrain_plane_z(dy).xy, terrain_plane_z(n));
+        let texel = terrain_plane(slot, terrain_plane_z(offset).xy, terrain_plane_z(p).xy, terrain_plane_z(dx).xy, terrain_plane_z(dy).xy, terrain_plane_z(n));
         terrain_accumulate(&sum, texel, terrain_plane_z(texel.normal), w.z);
     }
     return sum;
@@ -247,7 +250,7 @@ fn terrain_shade(clip: vec4<f32>, world_pos: vec3<f32>, rise: f32, point: Terrai
     let roughness = wet_roughness(surface.roughness, surface.metallic, wet);
     var normal = surface.normal;
     if (env.ripple.z > 0.0 && wet > 0.0) {
-        normal = ripple_normal(normal, geometric, world_pos, env.ripple.x, bitcast<u32>(env.ripple.y), env.ripple.z * wet);
+        normal = ripple_normal(normal, geometric, world_pos, env.ripple.x, bitcast<u32>(env.ripple.y), env.ripple_lattice, env.ripple.z * wet);
     }
     sun_shadow_lift = rise;
     let shaded = shade(

@@ -42,7 +42,7 @@ use ludion_renderer::{
     TERRAIN_RECEIVER, TerrainDraw, TextRun, TextureImage, TextureWrap, UiInstance, WorldVoxelGrid,
     aspect_ratio,
 };
-use ludion_renderer::{CloudData, DEFAULT_POROSITY, LodSettings, drift_offset};
+use ludion_renderer::{CloudData, DEFAULT_POROSITY, LodSettings, drift_offset, lattice};
 use ludion_renderer::{UiClip, UiRotation};
 use ludion_scene::{AtlasDocument, AtlasFilter, ClipSampler, FontMode};
 
@@ -56,11 +56,11 @@ use crate::components::SubtitleView;
 use crate::components::{
     Animation, BlendDepth, Camera, CameraOffset, ClipAnchor, Decal,
     DecalBlend as DecalBlendAuthored, DecalMap, DecalReceiverSet, DirectionalLight, DropShadow,
-    Environment, GiDynamic, GiVolume, GroundMarker, GroundMarkerGrid, GroundMarkerShape, MapWrap,
-    Mesh, MeshBlend, MeshGrid, MeshSource, ParentJoint, ParticleEmitter, PointLight, PostProcess,
-    PostProfile, ProbeShape, Projection, ReflectionProbe, Rim, SkinBone, SpotLight, Sprite,
-    SpriteBlend, Text, Tilemap, TonemapOperator, Transform, UiList, UiRadial, UiRect, UiScrollBar,
-    UiShape, UiSlider, UiText,
+    Environment, GiDynamic, GiVolume, GroundMarker, GroundMarkerGrid, GroundMarkerShape, IkTargets,
+    MapWrap, Mesh, MeshBlend, MeshGrid, MeshSource, ParentJoint, ParticleEmitter, PointLight,
+    PostProcess, PostProfile, ProbeShape, Projection, ReflectionProbe, Rim, SkinBone, SpotLight,
+    Sprite, SpriteBlend, Text, Tilemap, TonemapOperator, Transform, UiList, UiRadial, UiRect,
+    UiScrollBar, UiShape, UiSlider, UiText,
 };
 use crate::components::{AnimationLayer, AnimationLayers, BlendClock, LayerMode, layer_weight_at};
 use crate::components::{ExposureMode, GrainMotion, Metering};
@@ -710,10 +710,40 @@ pub fn extract_at(
         &mut cache,
         now,
         particle_density,
-        // The public extract is every CLI, golden and offline path: a host's view override is not
-        // theirs to see, which is what keeps every committed image a function of the scene.
+        // No host view override here: that keeps every offline image a function of the scene.
         None,
         &mut Vec::new(),
+    )
+}
+
+/// [`extract_at`] around the origin a host's first frame of the scene would have, for the headless
+/// renderers of whole scenes. Assets drawn near zero keep [`extract_at`].
+pub(crate) fn extract_from_camera(
+    world: &World,
+    viewport: (u32, u32),
+    project_root: AssetRoot<'_>,
+    now: SimTime,
+    particle_density: f32,
+) -> Result<RenderScene, Vec<Diagnostic>> {
+    let mut cache = AssetCache::new();
+    cache.prefetch(project_root, &asset_refs(world, project_root));
+    // Without a camera the origin stays zero, and the extraction reports why.
+    let camera = stream_camera(world, viewport, None, Vec3::ZERO);
+    let eye = camera.map_or(Vec3::ZERO, |camera| camera.position);
+    let origin = crate::render_origin::next_origin(None, eye);
+    extract_through_blend(
+        world,
+        viewport,
+        project_root,
+        &mut cache,
+        now,
+        particle_density,
+        None,
+        origin,
+        &mut Vec::new(),
+        None,
+        None,
+        None,
     )
 }
 
@@ -856,14 +886,30 @@ fn extract_inner(
     assets.extract_begin(ExtractPhase::Poses);
     let (skin_followers, socket_palettes) =
         place_poses(world, &ids, assets, &mut poses, now, clocks);
-    assets.extract_end(ExtractPhase::Poses);
-    assets.extract_begin(ExtractPhase::Place);
     // What GI and the probes bake is read in world space. At the world origin `poses` is that
     // table, so a second one is built only off it.
     let gi_volume = extract_gi_volume(world, &ids);
     let needs_world = gi_volume.is_some() || world.component_count::<ReflectionProbe>() != 0;
     let mut world_poses =
         (needs_world && origin != Vec3::ZERO).then(|| poses.at_origin(Vec3::ZERO));
+    if let Some(world_poses) = world_poses.as_mut()
+        && world.component_count::<IkTargets>() != 0
+    {
+        // IK solved around `origin` rounds differently than around zero, where GI reads it.
+        world_poses.clear_posed_joints();
+        pose_sockets(world, &ids, assets, world_poses, now);
+    }
+    assets.extract_end(ExtractPhase::Poses);
+    assets.extract_begin(ExtractPhase::Place);
+    #[cfg(test)]
+    GI_JOINTS.set(
+        ids.with::<ParentJoint>(world)
+            .filter_map(|(_, id)| {
+                let table = world_poses.as_ref().unwrap_or(&poses);
+                Some((id, table.posed_joint(id)?))
+            })
+            .collect(),
+    );
     // The visibility of this frame, before the placement: a kept static bakes its own.
     let visibility = FrameVisibility::of(world, &ids);
     // The statics are the prefix of the mesh lists; off, or one-shot, this is a fresh scene refreshed
@@ -1085,9 +1131,12 @@ fn extract_inner(
         let half_w = half_h * aspect;
         camera.projection = Mat4::orthographic_rh(-half_w, half_w, -half_h, half_h, near, far);
         let texel = 1.0 / ppu;
+        // The grid is the world's, so it sits `phase` below the origin's multiples of a texel.
+        let (phase_x, phase_y) = (lattice(origin.x, texel).1, lattice(origin.y, texel).1);
+        let snap = |v: f32, phase: f32| ((v + phase) / texel).round() * texel - phase;
         for sprite in &mut sprites {
-            sprite.center.x = (sprite.center.x / texel).round() * texel;
-            sprite.center.y = (sprite.center.y / texel).round() * texel;
+            sprite.center.x = snap(sprite.center.x, phase_x);
+            sprite.center.y = snap(sprite.center.y, phase_y);
         }
     }
     assets.extract_end(ExtractPhase::Sprites);
@@ -2846,6 +2895,7 @@ fn extract_clouds(
             clouds.seed,
             clouds.scale,
             now.seconds(),
+            [origin.x, origin.z],
         ),
         inv_scale: 1.0 / clouds.scale,
         cover: clouds.cover,
@@ -3983,7 +4033,6 @@ pub(crate) fn any_local_shadow_caster(world: &World) -> bool {
 
 /// The origin a frozen probe world would take from its own content: the 1024 m cell nearest its
 /// first probe in entity order, so zero within 512 m of the world origin.
-#[cfg(test)]
 pub(crate) fn probe_world_origin(world: &World) -> Vec3 {
     let ids = EntityList::of(world);
     let first = extract_probes(world, &ids, &mut WorldAffines::new(), None)
@@ -4779,6 +4828,13 @@ pub(crate) fn place<'w>(
         skin_followers,
         &[],
     )
+}
+
+// The posed socket joints of the table GI read in this thread's last extract.
+#[cfg(test)]
+thread_local! {
+    pub(crate) static GI_JOINTS: std::cell::RefCell<Vec<(EntityId, Affine3)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// The animation half of [`place`]: prefab part poses, then `ParentJoint` socket joints. Returns the

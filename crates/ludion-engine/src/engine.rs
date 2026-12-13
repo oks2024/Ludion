@@ -347,11 +347,12 @@ pub struct Engine {
     /// captured around; `Some` only while that mode is in force. Host render state, never hashed,
     /// snapshotted or recorded.
     pub(crate) frozen_cull: Option<(Vec3, ludion_renderer::RenderCamera)>,
-    /// The world point frames are extracted around ([`RenderScene::origin`]). Render-only.
-    render_origin: Vec3,
-    /// Whether a frozen probe world takes its origin from its content rather than the world origin.
+    /// The world point the last frame was extracted around ([`RenderScene::origin`]), `None`
+    /// before a world's first frame. Render-only (`crate::render_origin`).
+    render_origin: Option<Vec3>,
+    /// An origin a test puts in place of the rule's.
     #[cfg(test)]
-    probe_origin_from_content: bool,
+    forced_origin: Option<Vec3>,
     /// The host's debug-draw filter ([`set_debug_draw`](Engine::set_debug_draw)): which categories the
     /// stream's [`RenderScene`] carries. Host render state like `view_override`, never in a world.
     debug_draw: crate::DebugCategories,
@@ -1009,9 +1010,9 @@ impl Engine {
             view_override: None,
             cull_from: CullFrom::View,
             frozen_cull: None,
-            render_origin: Vec3::ZERO,
+            render_origin: None,
             #[cfg(test)]
-            probe_origin_from_content: false,
+            forced_origin: None,
             debug_draw: crate::DebugCategories::None,
             debug_view: None,
             render_scale_override: None,
@@ -1226,14 +1227,15 @@ impl Engine {
     /// The camera diagnostic (`L2101`, an ambiguous scene) when `Frozen` cannot resolve the stream
     /// camera; nothing changes then.
     pub fn set_cull_from(&mut self, mode: CullFrom) -> Result<(), Diagnostic> {
+        let origin = self.render_origin.unwrap_or(Vec3::ZERO);
         self.frozen_cull = match mode {
             CullFrom::Frozen => Some((
-                self.render_origin,
+                origin,
                 crate::extract::stream_camera(
                     self.driver.world(),
                     self.render_size,
                     self.view_override.as_ref(),
-                    self.render_origin,
+                    origin,
                 )?,
             )),
             CullFrom::View | CullFrom::Game => None,
@@ -1447,16 +1449,11 @@ impl Engine {
             .set_observer(Some(Box::new(crate::profile::LoadClock::default())));
     }
 
-    /// Moves the point frames are extracted around.
+    /// Holds the render origin at `origin`, whatever the rule says.
     #[cfg(test)]
     pub(crate) fn set_render_origin(&mut self, origin: Vec3) {
-        self.render_origin = origin;
-    }
-
-    /// Freezes the next probe world around the origin its own content gives.
-    #[cfg(test)]
-    pub(crate) fn set_probe_origin_from_content(&mut self) {
-        self.probe_origin_from_content = true;
+        self.forced_origin = Some(origin);
+        self.render_origin = Some(origin);
     }
 
     /// Attaches `observer` as the load observer.
@@ -1689,7 +1686,7 @@ impl Engine {
         self.probe_world = if self.named_probes().is_empty() {
             None
         } else {
-            let origin = self.frozen_origin();
+            let origin = crate::extract::probe_world_origin(self.driver.world());
             let (width, height) = self.render_size;
             self.extract_render_scene_inner(width, height, false, None, origin)
                 .ok()
@@ -1697,13 +1694,27 @@ impl Engine {
         };
     }
 
-    /// The origin a frozen probe world is extracted around. It never follows the frame's.
-    fn frozen_origin(&self) -> Vec3 {
+    /// The render origin's rule as the next frame applies it to a camera at a world point. Stores
+    /// nothing.
+    fn origin_rule(&self) -> impl Fn(Vec3) -> Vec3 + use<> {
+        let previous = self.render_origin;
         #[cfg(test)]
-        if self.probe_origin_from_content {
-            return crate::extract::probe_world_origin(self.driver.world());
+        let forced = self.forced_origin;
+        move |eye| {
+            #[cfg(test)]
+            if let Some(origin) = forced {
+                return origin;
+            }
+            crate::render_origin::next_origin(previous, eye)
         }
-        Vec3::ZERO
+    }
+
+    /// The origin of a frame drawn at `width` × `height` through `view`, else the scene's camera.
+    /// Zero without a camera.
+    fn next_render_origin(&self, width: u32, height: u32, view: Option<&ViewPose>) -> Vec3 {
+        let camera =
+            crate::extract::stream_camera(self.driver.world(), (width, height), view, Vec3::ZERO);
+        self.origin_rule()(camera.map_or(Vec3::ZERO, |camera| camera.position))
     }
 
     /// Everything that must happen before a tick runs: the probe world freeze, and, only when a tick
@@ -7796,7 +7807,8 @@ impl Engine {
             .is_none()
             .then(|| {
                 let world = self.driver.world();
-                crate::camera_latch::collect(world, (width, height), self.render_origin)
+                let origin = self.render_origin.unwrap_or(Vec3::ZERO);
+                crate::camera_latch::collect(world, (width, height), origin)
             })
             .flatten()
     }
@@ -7825,7 +7837,9 @@ impl Engine {
         use_view: bool,
         mut blend: Option<&mut BlendData>,
     ) -> Result<RenderScene, Vec<Diagnostic>> {
-        let origin = self.render_origin;
+        let view = use_view.then_some(self.view_override.as_ref()).flatten();
+        let origin = self.next_render_origin(width, height, view);
+        self.render_origin = Some(origin);
         let mut scene =
             self.extract_render_scene_inner(width, height, use_view, blend.as_deref_mut(), origin)?;
         if let Some(blend) = blend {
@@ -7833,7 +7847,7 @@ impl Engine {
         }
         if !scene.probes.is_empty() {
             if self.probe_world_pending || self.probe_world.is_none() {
-                let frozen = self.frozen_origin();
+                let frozen = crate::extract::probe_world_origin(self.driver.world());
                 let world = if scene.origin == frozen {
                     scene.clone()
                 } else {
@@ -7850,7 +7864,8 @@ impl Engine {
     }
 
     /// The extract around `origin` without the probe world attached: what a freeze stores. Around
-    /// another point than the frame's it is one-shot, and leaves the kept static scene alone.
+    /// another point than the frame's it is one-shot, and leaves the kept static scene and the
+    /// shot sightings alone.
     fn extract_render_scene_inner(
         &mut self,
         width: u32,
@@ -7873,12 +7888,17 @@ impl Engine {
         // with — the axis is spent here, in extract, and never reaches `ludion-renderer` at all.
         let now = self.driver.time();
         let particle_density = self.quality.params.particle_density;
+        // A freeze before the first frame compares with the origin that frame will take.
+        let frame_origin = self
+            .render_origin
+            .unwrap_or_else(|| self.next_render_origin(width, height, None));
         // Disjoint field borrows: the view override, the world (through the driver), the project root
         // and the cache are four separate fields, so this borrows each without aliasing `self`.
         let view = use_view.then_some(self.view_override.as_ref()).flatten();
         // The journal drains before the world is borrowed shared; off, extract builds its own.
         let sim_frame = self.driver.frame();
-        let kept = self.static_scene_on && origin == self.render_origin;
+        let one_shot = origin != frame_origin;
+        let kept = self.static_scene_on && !one_shot;
         let feed = kept.then(|| {
             self.static_scene
                 .feed(self.driver.world_mut(), self.present_epoch, sim_frame)
@@ -7886,7 +7906,9 @@ impl Engine {
         let world = self.driver.world();
         let root = AssetRoot::content(&self.project_root);
         let cache = &mut self.asset_cache;
-        let projectile_draw = &mut self.projectile_draw;
+        // A one-shot sights shots in a copy: the frame's offsets are measured in the frame's space.
+        let mut copy = one_shot.then(|| self.projectile_draw.clone());
+        let projectile_draw = copy.as_mut().unwrap_or(&mut self.projectile_draw);
         let mut degraded = Vec::new();
         if prefetched {
             let misses = cache.cook_misses();
@@ -7980,13 +8002,14 @@ impl Engine {
             }
             _ => crate::bounds::BoundsCamera::Scene,
         };
+        let origin = self.origin_rule();
         crate::bounds::compute(
             self.driver.world(),
             size,
             AssetRoot::content(&self.project_root),
             &mut self.asset_cache,
             camera,
-            self.render_origin,
+            origin,
         )
     }
 
@@ -9851,6 +9874,7 @@ impl Engine {
         self.probe_world_stale();
         self.prefab_prewarm = crate::prefab_prewarm::PrewarmState::default();
         self.present_epoch = self.present_epoch.wrapping_add(1);
+        self.render_origin = None;
         self.projectile_draw.reset_convergence();
         // Prefetched at the first extract, not here: headless rebuilds (replay verification, sim
         // hashing) never draw, and must not pay the decode bill.

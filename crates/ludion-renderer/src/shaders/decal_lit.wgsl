@@ -164,7 +164,7 @@ fn lit_sample(in: LitVsOut) -> LitSample {
         n = normalize(mat3x3<f32>(t, b, n_r) * scaled);
     }
     if (in.ripple > 0.0) {
-        n = ripple_normal(n, n_r, world, env.ripple.x, bitcast<u32>(env.ripple.y), in.ripple);
+        n = ripple_normal(n, n_r, world, env.ripple.x, bitcast<u32>(env.ripple.y), env.ripple_lattice, in.ripple);
     }
 
     var out: LitSample;

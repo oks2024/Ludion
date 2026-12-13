@@ -41,11 +41,11 @@ Two structures already scale correctly and stay as they are: the spatial index i
 grid unbounded in extent, and the clustered light grid is camera-anchored. The shadow window is
 anchored to the sun entity's transform and already follows the player by parenting.
 
-**Coordinates are f32 and stay f32.** At 1 km from the origin an f32 ulp is about 0.06 mm; at 10 km
-about 0.6 mm. A city-sized world needs no origin rebasing and no f64 sim. The plan records the
-threshold, not a mechanism: camera-relative rendering (subtract the camera position on the CPU,
-f32 on the GPU) is the first lever if vertex jitter is ever observed past ~10 km, and an f64 sim is
-never on the table — it would move every hash and slow every system for a case no slice has.
+**Coordinates are f32 and stay f32.** The simulation, the files and the wire hold `f32` world
+metres, and an `f64` sim is never on the table — it would move every hash and slow every system for a
+case no slice has. Drawing far from the world origin is handled by a render origin
+(`Plan/large-scenes.md`), so regions may sit anywhere within 50 km of the origin as far as the
+picture is concerned. That plan does not cover the simulation far from the origin.
 
 ## What vigil gains (the first consumer)
 

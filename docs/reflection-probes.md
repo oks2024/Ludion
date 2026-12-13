@@ -154,6 +154,9 @@ let builder = Engine::builder().probe_bake_worlds(move |engine, i| {
 - `L1279` is a warning, not a failure: the pixels are the same, the load is slower. Bake the store, or
   pass `--probes rebake` while iterating on a look.
 - `ludion bake-probes` on a game's scene fails `L1013`; use the game binary's `--bake-probes`.
+- A scene whose first probe (in entity order) is more than 512 m from the world origin on an axis
+  needs `bake-probes` once: its probes are captured around that probe's 1024 m cell, so an entry baked
+  around the world origin no longer matches.
 - `--probe`/`--bake-probe` take a `Name`; an unnamed probe cannot be forced, and an unknown name is
   `L1280`.
 - A bake is keyed by the quality it ran at (`--quality`); bake at the quality the game will run.

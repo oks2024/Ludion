@@ -42,13 +42,28 @@ is `ludion devdocs ludion-renderer`; the tick-to-pixels path for a *live* subscr
   through `ludion_scene::emit` rather than formatting floats itself, so the harness never grows a
   second float formatter.
 
-- **A `RenderScene`'s positions are relative to its `origin`** — zero in every host today, so they
-  are world positions. Extraction subtracts it where a world value enters: at the root of each
+- **A `RenderScene`'s positions are relative to its `origin`** (next section). Extraction subtracts it where a world value enters: at the root of each
   hierarchy (`WorldAffines::at`, never after composing, which would round at the world's size) and on
   each absolute value read outside a fold (targets, trail points, ray origins, particle floors, fade,
   fog and cloud heights). The subtraction is componentwise `x - origin`, so zero changes no bit.
   Simulation callers of those helpers pass zero. A new position field must be subtracted and named
   in `extract_origin_tests::classify`, which stops compiling until it is.
+
+## The render origin
+
+- **Rule** (`render_origin::next_origin`, per axis): within 512 m of the world origin it is zero; else
+  the previous one is kept while the camera is within 768 m of it; else the 1024 m cell nearest the
+  camera. No setting.
+- **State** is `Engine.render_origin`, presentation only: never hashed, snapshotted, recorded or on the
+  wire, and no system reads it. Every extract through the stream camera or the scene camera stores
+  it, dumps and screenshots included; secondary views share it. `render.bounds` applies the rule
+  without storing. A world rebuild (load, switch, restore, reload) forgets it.
+- **The headless renderers of a whole scene** (`render`, `--views`, `--sweep`, `--steps`, dumps of a
+  scene file) have no engine to store it and apply the rule to the stream camera of the frame they
+  draw (`extract::extract_from_camera`). `extract` and `extract_at` keep zero, for the asset sheets,
+  which draw near it; a path that draws a whole scene through them is wrong far from the origin.
+- **The frozen probe world** takes its origin from the first probe instead, never from the camera.
+- Anything printed or sent to a client is in world space: `hierarchy::world_point`.
 
 ## Dataflow
 

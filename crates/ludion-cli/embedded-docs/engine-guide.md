@@ -26,6 +26,7 @@ report `L0008` from a game project.
 - `ludion docs tilemaps` — the `Tilemap` glyph grid, read by the renderer and your logic.
 - `ludion docs collision` — 2D colliders, the spatial index, move-and-slide.
 - `ludion docs physics` — rigid bodies; `collision-layers`, `physics-joints`, `physics-sensors`, `physics-time-scale`, `physics-scale`, `motor`, `motor-push`, `thrust-motor`, `thrust-motor-pivot`, `thrust-motor-recipes`, `lane`, `camera`.
+- `ludion docs large-worlds` — drawing far from the world origin, and a second view far away.
 - `ludion docs cover-places` — where a body stands protected behind geometry: places, queries, holds.
 - `ludion docs hierarchy` — parent/child transforms; `prefabs`, `prefab-instances` beside it.
 - `ludion docs visuals` — how a scene looks: eight topics, from materials to the imaging chain.

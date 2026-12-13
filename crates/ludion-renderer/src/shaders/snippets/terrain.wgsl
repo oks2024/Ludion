@@ -5,7 +5,8 @@ struct TerrainLayerParams {
     base_roughness: vec4<f32>,
     // x = metallic, y = porosity, z = normal scale, w = occlusion strength.
     metallic_porosity: vec4<f32>,
-    // x = map repeats per metre.
+    // x = map repeats per metre, yzw = the fraction of a repeat the scene's origin is past a multiple,
+    // per world axis.
     tiling: vec4<f32>,
     // x = the `TERRAIN_*_MAP` and `TERRAIN_TRIPLANAR` bits.
     flags: vec4<u32>,
