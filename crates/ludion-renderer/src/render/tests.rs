@@ -29,6 +29,7 @@ mod screen_effect;
 mod shaft_layer;
 mod silhouette;
 mod skin_bounds;
+mod ssr_origin;
 mod static_batch;
 mod terrain;
 mod textured_particles;

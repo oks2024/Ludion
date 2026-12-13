@@ -1299,8 +1299,9 @@ pub struct Reflections {
     pub gi_scale: [f32; 4],
     pub view_forward: [f32; 4],
     pub overcast: [f32; 4],
+    pub eye_offset: [f32; 4],
 }
-const _: () = assert!(core::mem::size_of::<Reflections>() == 160);
+const _: () = assert!(core::mem::size_of::<Reflections>() == 176);
 const _: () = assert!(core::mem::offset_of!(Reflections, inv_view_proj) == 0);
 const _: () = assert!(core::mem::offset_of!(Reflections, cam_pos) == 64);
 const _: () = assert!(core::mem::offset_of!(Reflections, env) == 80);
@@ -1308,6 +1309,7 @@ const _: () = assert!(core::mem::offset_of!(Reflections, gi_origin) == 96);
 const _: () = assert!(core::mem::offset_of!(Reflections, gi_scale) == 112);
 const _: () = assert!(core::mem::offset_of!(Reflections, view_forward) == 128);
 const _: () = assert!(core::mem::offset_of!(Reflections, overcast) == 144);
+const _: () = assert!(core::mem::offset_of!(Reflections, eye_offset) == 160);
 
 /// WGSL `struct RelightParams`.
 ///
@@ -5275,7 +5277,7 @@ pub fn create_refl_normal_refl_specular_refl_depth_refl_sky_cube_refl_brdf_lut_r
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
                     has_dynamic_offset: false,
-                    min_binding_size: wgpu::BufferSize::new(160),
+                    min_binding_size: wgpu::BufferSize::new(176),
                 },
                 count: None,
             },

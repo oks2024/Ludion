@@ -62,6 +62,8 @@ struct Reflections {
     view_forward: vec4<f32>,
     // rgb = the cloud layer's colour, w = cover * shadow; all zero without clouds.
     overcast: vec4<f32>,
+    // Added to a reconstructed position to give the world one; zero unless `cam_pos` is relative.
+    eye_offset: vec4<f32>,
 }
 @group(0) @binding(7) var<uniform> reflections: Reflections;
 
@@ -84,14 +86,15 @@ fn reflection_fill(pos: vec4<f32>) -> vec3<f32> {
     let size = vec2<f32>(textureDimensions(refl_depth));
     let ndc = vec2<f32>(2.0 * (pos.x / size.x) - 1.0, 1.0 - 2.0 * (pos.y / size.y));
     let clip = reflections.inv_view_proj * vec4<f32>(ndc, depth, 1.0);
-    let world = clip.xyz / clip.w;
+    let rel = clip.xyz / clip.w;
+    let world = rel + reflections.eye_offset.xyz;
 
     let nr = textureLoad(refl_normal, p, 0);
     let n = normalize(nr.xyz);
     // The sign of the roughness flags a skinned surface (`mesh.wgsl`).
     let roughness = abs(nr.w);
     let spec = textureLoad(refl_specular, p, 0);
-    let v = normalize(view_to_eye(reflections.cam_pos.xyz - world, reflections.view_forward));
+    let v = normalize(view_to_eye(reflections.cam_pos.xyz - rel, reflections.view_forward));
     let ndv = max(dot(n, v), 1e-4);
     let r = reflect(-v, n);
     // The cube and probe lookups follow the lobe's dominant direction, not the mirror ray.
@@ -112,7 +115,7 @@ fn reflection_fill(pos: vec4<f32>) -> vec3<f32> {
     }
     var fill = sky_fill;
     if (probe_count > 0u) {
-        let cell = cluster_cell(pos.xy, dot(world - reflections.cam_pos.xyz, world - reflections.cam_pos.xyz), probe_list.grid);
+        let cell = cluster_cell(pos.xy, dot(rel - reflections.cam_pos.xyz, rel - reflections.cam_pos.xyz), probe_list.grid);
         var mask = probe_mask[cell];
         var coverage = 0.0;
         var radiance = vec3<f32>(0.0);
@@ -123,7 +126,7 @@ fn reflection_fill(pos: vec4<f32>) -> vec3<f32> {
         let sky_k = select(0.0, reflections.env.y, env_on);
         // Lowest set bit first is rank order. Only a positive weight takes one of the four slots, so
         // a spuriously binned probe is skipped.
-        let view_dist = length(world - reflections.cam_pos.xyz);
+        let view_dist = length(rel - reflections.cam_pos.xyz);
         loop {
             if (mask == 0u || taken >= 4u || coverage >= 1.0) {
                 break;

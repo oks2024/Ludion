@@ -10,6 +10,56 @@
 //! `shaders/snippets/ssr.wgsl`): screen edge, ray length, hit thickness, back-facing hits and the
 //! roughness fade. Off-screen is exactly 0.
 
+use ludion_core::math::glam::{Mat4, Vec3, Vec4};
+
+use crate::scene::RenderScene;
+use crate::viewmodel::world_depth_remap;
+
+/// Past this distance from the origin on any axis, a position reconstructed from depth in world
+/// space is too coarse for the reflection passes, which then work relative to the camera.
+pub(crate) const CAMERA_RELATIVE_BEYOND: f32 = 64.0;
+
+/// What the `reflections`, `ssr_trace` and `ssr_blend` passes upload. A position reconstructed
+/// through `inv_view_proj` plus `offset` is a world one; `view_proj` and `cam_pos` share the
+/// reconstructed space.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct ReflectionSpace {
+    pub view_proj: Mat4,
+    pub inv_view_proj: Mat4,
+    pub cam_pos: Vec3,
+    pub offset: Vec3,
+}
+
+impl ReflectionSpace {
+    /// The space for the camera `scene` is recorded with; `ssr` is whether this view traces.
+    // The threshold exists only because forward depth goldens were blessed with the absolute
+    // matrices.
+    pub(crate) fn of(scene: &RenderScene, ssr: bool) -> ReflectionSpace {
+        let camera = &scene.camera;
+        if !ssr || camera.position.abs().max_element() <= CAMERA_RELATIVE_BEYOND {
+            let view_proj = scene.depth_view_proj();
+            return ReflectionSpace {
+                view_proj,
+                inv_view_proj: view_proj.inverse(),
+                cam_pos: camera.position,
+                offset: Vec3::ZERO,
+            };
+        }
+        let mut view = camera.view;
+        view.w_axis = Vec4::W;
+        let mut view_proj = camera.projection * view;
+        if let Some(data) = &scene.viewmodel {
+            view_proj = world_depth_remap(data.depth_slice) * view_proj;
+        }
+        ReflectionSpace {
+            view_proj,
+            inv_view_proj: view_proj.inverse(),
+            cam_pos: Vec3::ZERO,
+            offset: camera.position,
+        }
+    }
+}
+
 /// The march's iteration cap (the WGSL's `SSR_MAX_ITERS`).
 #[cfg_attr(not(test), allow(dead_code))] // the CPU twin of ssr_trace.wgsl; outside tests only the sync test reads it
 pub(crate) const SSR_MAX_ITERS: u32 = 128;
@@ -74,6 +124,83 @@ pub(crate) fn confidence(
 mod tests {
     use super::*;
     use ludion_render_graph::Gpu;
+
+    /// A scene whose camera sits at `eye` looking down −Z, tilted a little.
+    fn scene_at(eye: Vec3, orthographic: bool, viewmodel_slice: Option<f32>) -> RenderScene {
+        let mut scene = RenderScene::empty((16, 9));
+        scene.camera = crate::RenderCamera {
+            view: Mat4::look_at_rh(eye, eye + Vec3::new(0.2, -0.3, -1.0), Vec3::Y),
+            projection: if orthographic {
+                Mat4::orthographic_rh(-8.0, 8.0, -4.5, 4.5, 0.1, 100.0)
+            } else {
+                Mat4::perspective_rh(1.0, 16.0 / 9.0, 0.1, 100.0)
+            },
+            position: eye,
+        };
+        scene.viewmodel = viewmodel_slice.map(|depth_slice| crate::ViewmodelData {
+            fov_y_deg: 60.0,
+            near: 0.01,
+            depth_slice,
+            projection: Mat4::perspective_rh(1.0, 16.0 / 9.0, 0.01, 100.0),
+            locals: Vec::new(),
+            particles: Vec::new(),
+        });
+        scene
+    }
+
+    fn absolute(scene: &RenderScene) -> ReflectionSpace {
+        let view_proj = scene.depth_view_proj();
+        ReflectionSpace {
+            view_proj,
+            inv_view_proj: view_proj.inverse(),
+            cam_pos: scene.camera.position,
+            offset: Vec3::ZERO,
+        }
+    }
+
+    #[test]
+    fn reflections_stay_in_world_space_up_to_the_line_and_without_ssr() {
+        let line = CAMERA_RELATIVE_BEYOND;
+        for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
+            for side in [-1.0, 1.0] {
+                for distance in [line - 0.5, line] {
+                    let scene = scene_at(axis * side * distance, false, None);
+                    assert_eq!(ReflectionSpace::of(&scene, true), absolute(&scene));
+                }
+                let beyond = scene_at(axis * side * (line + 0.5), false, None);
+                assert_eq!(
+                    ReflectionSpace::of(&beyond, true).offset,
+                    beyond.camera.position
+                );
+                assert_eq!(ReflectionSpace::of(&beyond, false), absolute(&beyond));
+            }
+        }
+    }
+
+    #[test]
+    fn a_camera_relative_space_reconstructs_the_world_position() {
+        let eye = Vec3::new(-200.0, 3.0, 90.0);
+        for orthographic in [false, true] {
+            for slice in [None, Some(0.1)] {
+                let scene = scene_at(eye, orthographic, slice);
+                let space = ReflectionSpace::of(&scene, true);
+                assert_eq!((space.cam_pos, space.offset), (Vec3::ZERO, eye));
+                let world = eye + Vec3::new(1.0, -2.0, -6.0);
+                let clip = scene.depth_view_proj() * world.extend(1.0);
+                let ndc = clip.truncate() / clip.w;
+                let back = space.inv_view_proj.project_point3(ndc) + space.offset;
+                assert!(
+                    back.distance(world) < 0.01,
+                    "ortho {orthographic}, slice {slice:?}: {back} for {world}"
+                );
+                let relative = space.view_proj.project_point3(world - space.offset);
+                assert!(
+                    relative.distance(ndc) < 1e-4,
+                    "ortho {orthographic}, slice {slice:?}: {relative} for {ndc}"
+                );
+            }
+        }
+    }
 
     fn look() -> SsrLook {
         SsrLook {

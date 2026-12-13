@@ -2990,6 +2990,7 @@ impl Renderer {
             post: scene.post.unwrap_or_default(),
             view_proj,
             inv_view_proj: view_proj.inverse(),
+            reflection_space: crate::ssr_trace::ReflectionSpace::of(scene, chain.ssr.is_some()),
             camera_position: scene.camera.position,
             view_forward: scene.camera.view_forward_lane(),
             proj_y: scene.camera.projection.y_axis.y,
@@ -5104,6 +5105,8 @@ struct FrameRecorder<'a> {
     /// already on the CPU (`Plan/post-process-pipeline.md`). Uploaded on every frame, fog or
     /// not, because the composite's uniform has one shape.
     inv_view_proj: Mat4,
+    /// The matrices and camera position of the reflection passes.
+    reflection_space: crate::ssr_trace::ReflectionSpace,
     /// The camera's world position — the other end of the ray the fog integrates along.
     camera_position: Vec3,
     /// [`RenderCamera::view_forward_lane`]: the one view direction of an orthographic camera.
@@ -6224,8 +6227,9 @@ impl FrameRecorder<'_> {
         let mut env = self.resolved_env.params;
         env[3] = self.gi_strengths.sky_visibility;
         let uniform = shader_gen::Reflections {
-            inv_view_proj: self.inv_view_proj.to_cols_array_2d(),
-            cam_pos: self.camera_position.extend(1.0).to_array(),
+            inv_view_proj: self.reflection_space.inv_view_proj.to_cols_array_2d(),
+            cam_pos: self.reflection_space.cam_pos.extend(1.0).to_array(),
+            eye_offset: self.reflection_space.offset.extend(0.0).to_array(),
             env,
             gi_origin: self.resolved_gi.origin,
             gi_scale: self.resolved_gi.scale,
@@ -7176,8 +7180,8 @@ impl FrameRecorder<'_> {
     /// binding order), then the BRDF LUT.
     fn record_ssr_blend(&self, pass: &mut RecordedPass<'_>) {
         let uniform = shader_gen::SsrBlendParams {
-            inv_view_proj: self.inv_view_proj.to_cols_array_2d(),
-            cam_pos: self.camera_position.extend(1.0).to_array(),
+            inv_view_proj: self.reflection_space.inv_view_proj.to_cols_array_2d(),
+            cam_pos: self.reflection_space.cam_pos.extend(1.0).to_array(),
             look: [
                 crate::ssr_trace::SsrLook::from_post(&self.post).intensity,
                 self.viewmodel_slice,
@@ -7828,9 +7832,9 @@ impl FrameRecorder<'_> {
         let target = pass.colors()[0].extent;
         let levels = crate::ssr_pyramid::levels((target.width, target.height));
         let params = shader_gen::SsrTrace {
-            view_proj: self.view_proj.to_cols_array_2d(),
-            inv_view_proj: self.inv_view_proj.to_cols_array_2d(),
-            cam_pos: self.camera_position.extend(1.0).to_array(),
+            view_proj: self.reflection_space.view_proj.to_cols_array_2d(),
+            inv_view_proj: self.reflection_space.inv_view_proj.to_cols_array_2d(),
+            cam_pos: self.reflection_space.cam_pos.extend(1.0).to_array(),
             proj_levels: [
                 self.proj_y,
                 levels as f32,
