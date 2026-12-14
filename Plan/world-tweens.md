@@ -4,7 +4,10 @@
 > `ludion::math`, the extract wiring, `L1640`/`L1641`/`L2310`/`L2311`; only the component schema
 > snapshot moved (no protocol hash, golden, replay or budget). **Usage surface shipped (2026-12-10)**
 > — `ludion docs world-tweens`, `examples/gallery/world-tweens.yaml` (its pinned goldens are owed),
-> the `world_tween_playback` example.
+> the `world_tween_playback` example. **Mesh tracks (2026-12-14, an external game's request 0006)** —
+> `color`/`flash` on a `Mesh` without a `Sprite`, an `emissive` track, `L2311` narrowed plus the
+> inert-emissive case, `examples/gallery/staged/world-tweens-mesh.yaml` (its pinned goldens are
+> owed); only the component schema snapshot moved.
 
 An external game's request 0001 asks for motion over world entities that the game can run at its own
 tempo, jump and rewind. `Tween` is the world twin of `UiTween` (`Plan/ui-hud.md`). This plan is the
@@ -14,7 +17,9 @@ design of record.
 
 1. **Extract-only, closed-form.** `Tween` replaces `Transform.translation`/`rotation`/`scale` and
    `Sprite.color`/`flash` at draw time. Nothing is written to the world, so the stored values and the
-   world hash are those of an untweened world.
+   world hash are those of an untweened world. It also replaces `Mesh.color`/`flash`/`emissive`;
+   for `color` and `flash` a `Sprite` on the entity takes priority over its `Mesh`. *Provisionally
+   approved by the Driver, owner to confirm (an external game's request 0006).*
 2. **`Playhead` is a component, not a resource.** It sits on an entity, usually a presentation one:
    a presentation system cannot write resources (`L0028`), and several playheads can run at once.
 3. **Units.** `start` is `u64` ticks (as `UiTween`), `duration` is seconds, `Playhead.at` is `f64`
@@ -34,8 +39,10 @@ design of record.
    and the lights, decals and particles of the batch, follow. They are posed before clip poses, so a
    clip-posed prefab part wins over its `Tween`.
 8. **An unresolved playhead** (dead entity, no `Playhead`, non-finite `at`) skips the whole `Tween`
-   with the degraded warning `L2310`. A `color`/`flash` track without a `Sprite` is skipped with
-   `L2311`.
+   with the degraded warning `L2310`. `L2311` skips a `color`/`flash` track with neither `Sprite`
+   nor `Mesh`, an `emissive` track without a `Mesh`, and an `emissive` track on a mesh whose
+   document authors material. *Provisionally approved by the Driver, owner to confirm (an external
+   game's request 0006).*
 9. **Why not sequences.** A sequence is a `kind: sequence` document of authored beats, and seeking one
    is a snapshot restore over the wire. A tween is a value of a clock the game owns, cheap to sample
    at any position every frame. `Plan/sequencer.md` is unchanged.
@@ -57,5 +64,7 @@ design of record.
 - Under display-paced present the blend pose table holds stored transforms, so a tweened pose updates
   at tick rate there, as clip poses do.
 - A `Static` entity's kept meshes do not follow a `Tween`.
+- A `flash_color` track (no user).
+- `MeshGrid` legend cells and GI injection keep stored values.
 - A sim entity may carry a `Tween` (hashed as data, as `UiTween` is); presentation is the intended
   home.

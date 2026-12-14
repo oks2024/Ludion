@@ -1985,6 +1985,9 @@ fn extract_inner(
                         medium,
                         porosity: mesh.porosity.unwrap_or(DEFAULT_POROSITY),
                     };
+                    if instance.use_vertex_material && matches!(mesh.site, MeshSite::Component) {
+                        crate::tween::report_inert_emissive(world, mesh.id, degraded);
+                    }
                     let mode = blend_route.mode(
                         world,
                         mesh.id,
@@ -2058,6 +2061,9 @@ fn extract_inner(
                 rain_occluder,
                 bone_offset,
             );
+            if instance.use_vertex_material && matches!(mesh.site, MeshSite::Component) {
+                crate::tween::report_inert_emissive(world, mesh.id, degraded);
+            }
             let document_blend = matches!(shape, MeshShape::Asset(idx) if mesh_assets[idx].blend);
             match blend_route.mode(
                 world,
@@ -5056,21 +5062,24 @@ pub(crate) fn place_with<'w>(
 
         let (mesh, grid) = (cols.mesh.get(id), cols.mesh_grid.get(id));
         if places_mesh && (mesh.is_some() || grid.is_some()) {
+            let over = match mesh {
+                Some(_) => crate::tween::mesh(world, id, clocks),
+                None => Default::default(),
+            };
             place_mesh_parts(
                 mesh,
                 grid,
                 pose.model(),
                 pose.normal_matrix(),
                 |site, model, normal_matrix, mesh| {
-                    placed.meshes.push(placed_mesh(
-                        id,
-                        index,
-                        site,
-                        model,
-                        normal_matrix,
-                        mesh,
-                        dynamic,
-                    ));
+                    let mut part =
+                        placed_mesh(id, index, site, model, normal_matrix, mesh, dynamic);
+                    if matches!(site, MeshSite::Component) {
+                        part.color = over.color.unwrap_or(part.color);
+                        part.flash = over.flash.unwrap_or(part.flash);
+                        part.material[2] = over.emissive.unwrap_or(part.material[2]);
+                    }
+                    placed.meshes.push(part);
                 },
             );
         }

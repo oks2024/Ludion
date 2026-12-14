@@ -13598,7 +13598,7 @@
   "Tween": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Tween",
-    "description": "Animates a world entity's `Transform` and `Sprite` closed-form from a clock position. Nothing is\nwritten back: `extract` samples the tracks when it draws, so the stored components, and the world\nhash, are what they would be without it.\n\nAmong the tracks on one field, the one with the latest `start` not after the clock position plays;\nbefore the first `start` the first track's `from` holds, and after a `once` track ends its `to`\nholds until the next one starts. Two tracks on one field with the same `start`, a wrong arity, a\nnon-finite value or a negative `duration` are `L1640`. A `color` or `flash` track on an entity\nwithout a `Sprite` is skipped with `L2311`.\n\n```yaml\ncomponents:\n  Transform: { translation: [0.0, 1.0, 0.0] }\n  Sprite: { size: [1.0, 1.0] }\n  Tween:\n    clock: game\n    tracks:\n      - { field: translation, from: [0.0, 1.0, 0.0], to: [4.0, 1.0, 0.0], duration: 0.5, ease: out_quad }\n      - { field: flash, from: [1.0], to: [0.0], start: 30, duration: 0.25 }\n```\n\n```\nuse ludion_components::tween::{Tween, TweenClock};\n\nlet tween: Tween = serde_json::from_value(serde_json::json!({\n    \"tracks\": [{ \"field\": \"scale\", \"from\": [1.0, 1.0, 1.0], \"to\": [2.0, 2.0, 2.0] }]\n})).unwrap();\nassert_eq!(tween.clock, TweenClock::Real);\nassert_eq!(tween.tracks.len(), 1);\n```",
+    "description": "Animates a world entity's `Transform`, `Sprite` and `Mesh` closed-form from a clock position.\nNothing is written back: `extract` samples the tracks when it draws, so the stored components,\nand the world hash, are what they would be without it.\n\nAmong the tracks on one field, the one with the latest `start` not after the clock position plays;\nbefore the first `start` the first track's `from` holds, and after a `once` track ends its `to`\nholds until the next one starts. Two tracks on one field with the same `start`, a wrong arity, a\nnon-finite value, a negative `emissive` or a negative `duration` are `L1640`. `color`/`flash`\nwith neither a `Sprite` nor a `Mesh`, or `emissive` without a `Mesh` or on a mesh that authors\nits own material, is skipped with `L2311`.\n\n```yaml\ncomponents:\n  Transform: { translation: [0.0, 1.0, 0.0] }\n  Sprite: { size: [1.0, 1.0] }\n  Tween:\n    clock: game\n    tracks:\n      - { field: translation, from: [0.0, 1.0, 0.0], to: [4.0, 1.0, 0.0], duration: 0.5, ease: out_quad }\n      - { field: flash, from: [1.0], to: [0.0], start: 30, duration: 0.25 }\n```\n\n```\nuse ludion_components::tween::{Tween, TweenClock};\n\nlet tween: Tween = serde_json::from_value(serde_json::json!({\n    \"tracks\": [{ \"field\": \"scale\", \"from\": [1.0, 1.0, 1.0], \"to\": [2.0, 2.0, 2.0] }]\n})).unwrap();\nassert_eq!(tween.clock, TweenClock::Real);\nassert_eq!(tween.tracks.len(), 1);\n```",
     "type": "object",
     "properties": {
       "clock": {
@@ -13713,7 +13713,7 @@
         ]
       },
       "TweenField": {
-        "description": "What a [`TweenTrack`] animates. Each field **replaces** the stored value it names.\n\n```\nuse ludion_components::tween::TweenField;\n\nassert_eq!(TweenField::Translation.arity(), 3);\nassert_eq!(TweenField::Color.arity(), 4);\nassert_eq!(TweenField::Flash.arity(), 1);\n```",
+        "description": "What a [`TweenTrack`] animates. Each field **replaces** the stored value it names.\n\n```\nuse ludion_components::tween::TweenField;\n\nassert_eq!(TweenField::Translation.arity(), 3);\nassert_eq!(TweenField::Color.arity(), 4);\nassert_eq!(TweenField::Flash.arity(), 1);\nassert_eq!(TweenField::Emissive.arity(), 1);\n```",
         "oneOf": [
           {
             "description": "`Transform.translation` (3).",
@@ -13731,14 +13731,19 @@
             "const": "scale"
           },
           {
-            "description": "`Sprite.color`, linear RGBA (4).",
+            "description": "`Sprite.color`, or the entity's `Mesh.color` without a `Sprite`, linear RGBA (4).",
             "type": "string",
             "const": "color"
           },
           {
-            "description": "`Sprite.flash` (1).",
+            "description": "`Sprite.flash`, or the entity's `Mesh.flash` without a `Sprite` (1).",
             "type": "string",
             "const": "flash"
+          },
+          {
+            "description": "`Mesh.emissive` (1), validated `>= 0`.",
+            "type": "string",
+            "const": "emissive"
           }
         ]
       },

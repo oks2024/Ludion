@@ -45,4 +45,4 @@ components:
 - `ludion docs screen-ui` — the canvas and anchors a tween moves within.
 - `ludion docs game-clock` — the two clocks.
 - `ludion docs sequences` — a ui key writes a `UiTween` on a timeline.
-- `ludion docs world-tweens` — the world twin, over `Transform` and `Sprite`.
+- `ludion docs world-tweens` — the world twin, over `Transform`, `Sprite` and `Mesh`.

@@ -8,8 +8,10 @@ use ludion_core::time::TickRate;
 use ludion_ecs::{World, is_presentation};
 
 use crate::components::{
-    Playhead, Sprite, Transform, Tween, TweenClock, TweenField, TweenTrack, UiEase, UiTweenRepeat,
+    Mesh, MeshSource, Playhead, Sprite, Transform, Tween, TweenClock, TweenField, TweenTrack,
+    UiEase, UiTweenRepeat,
 };
+use crate::diagnostics::Diagnostics;
 use crate::entity_list::EntityList;
 use crate::hierarchy::{WorldAffines, level_trs};
 
@@ -200,8 +202,103 @@ pub(crate) fn sprite(
     )
 }
 
-/// Latches the tweens extract does not apply: an unresolved playhead (`L2310`), and `color` or
-/// `flash` tracks without a `Sprite` (`L2311`). The key names the entity, so each reports once.
+/// What `id`'s [`Tween`] draws in place of its `Mesh`'s stored color, flash and emissive.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct MeshTween {
+    pub(crate) color: Option<[f32; 4]>,
+    pub(crate) flash: Option<f32>,
+    pub(crate) emissive: Option<f32>,
+}
+
+/// The [`MeshTween`] of `id`. A `Sprite` on the entity keeps `color` and `flash`.
+pub(crate) fn mesh(world: &World, id: EntityId, clocks: TweenClocks) -> MeshTween {
+    if world.component_count::<Tween>() == 0 {
+        return MeshTween::default();
+    }
+    let Some(tween) = world.get::<Tween>(id).ok().flatten() else {
+        return MeshTween::default();
+    };
+    let Some(at) = clocks.position(world, tween) else {
+        return MeshTween::default();
+    };
+    let sample = |field| tween_sample(tween, field, at, clocks.rate);
+    let sprite = world.get::<Sprite>(id).ok().flatten().is_some();
+    MeshTween {
+        color: sample(TweenField::Color).filter(|_| !sprite),
+        flash: sample(TweenField::Flash).filter(|_| !sprite).map(|v| v[0]),
+        emissive: sample(TweenField::Emissive).map(|v| v[0]),
+    }
+}
+
+/// Latches `L2311` for an `emissive` track on a mesh that authors its own material, where the shader
+/// reads the vertex material and not the instance's. Call it for such an instance of `id`'s `Mesh`.
+pub(crate) fn report_inert_emissive(
+    world: &World,
+    id: EntityId,
+    degraded: &mut Vec<(String, Diagnostic)>,
+) {
+    if world.component_count::<Tween>() == 0 {
+        return;
+    }
+    let emissive = world.get::<Tween>(id).ok().flatten().is_some_and(|tween| {
+        tween
+            .tracks
+            .iter()
+            .any(|track| track.field == TweenField::Emissive)
+    });
+    if !emissive {
+        return;
+    }
+    let mut key = crate::diagnostics::offender_key(world, id);
+    key.push_str("/tween-emissive");
+    let latched = world
+        .resource::<Diagnostics>()
+        .is_some_and(|seen| seen.is_latched(code::TWEEN_FIELD_UNSUPPORTED, &key));
+    if latched {
+        return;
+    }
+    let sculpt = world
+        .get::<Mesh>(id)
+        .ok()
+        .flatten()
+        .is_some_and(|mesh| matches!(mesh.shape, MeshSource::Sculpt(_)));
+    let (cause, fix) = if sculpt {
+        (
+            "a sculpt always authors its material",
+            "drive the glow with `flash` toward an HDR `flash_color`",
+        )
+    } else {
+        (
+            "a palette or document sets `roughness`, `metallic`, `emissive` or `porosity`",
+            "drop those fields (or put the glow in the palette), or drive it with `flash` toward \
+             an HDR `flash_color`",
+        )
+    };
+    degraded.push((
+        key,
+        Diagnostic::new(
+            code::TWEEN_FIELD_UNSUPPORTED,
+            format!(
+                "{id}'s `Tween` `emissive` track has no effect: its mesh authors its own material \
+                 ({cause}); the track is skipped"
+            ),
+        )
+        .with_help(format!("{fix}; `ludion explain L2311`")),
+    ));
+}
+
+/// `a`, `a` and `b`, or `a`, `b` and `c`, each backquoted.
+fn listed(names: &[&str]) -> String {
+    let quoted: Vec<String> = names.iter().map(|name| format!("`{name}`")).collect();
+    match quoted.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        _ => quoted.concat(),
+    }
+}
+
+/// Latches the tweens extract does not apply: an unresolved playhead (`L2310`), and tracks with no
+/// component to apply to (`L2311`) — `color`/`flash` without a `Sprite` or a `Mesh`, `emissive`
+/// without a `Mesh`. The key names the entity, so each reports once.
 pub(crate) fn report(world: &World, ids: &EntityList, degraded: &mut Vec<(String, Diagnostic)>) {
     if world.component_count::<Tween>() == 0 {
         return;
@@ -229,24 +326,34 @@ pub(crate) fn report(world: &World, ids: &EntityList, degraded: &mut Vec<(String
             ));
         }
         let has = |field| tween.tracks.iter().any(|track| track.field == field);
-        let (color, flash) = (has(TweenField::Color), has(TweenField::Flash));
-        if (color || flash) && world.get::<Sprite>(id).ok().flatten().is_none() {
-            let fields = match (color, flash) {
-                (true, true) => "`color` and `flash`",
-                (true, false) => "`color`",
-                _ => "`flash`",
-            };
+        let has_sprite = world.get::<Sprite>(id).ok().flatten().is_some();
+        let has_mesh = world.get::<Mesh>(id).ok().flatten().is_some();
+        let tintable = has_sprite || has_mesh;
+        let unapplied: Vec<&str> = [
+            (TweenField::Color, "color", tintable),
+            (TweenField::Flash, "flash", tintable),
+            (TweenField::Emissive, "emissive", has_mesh),
+        ]
+        .into_iter()
+        .filter(|&(field, _, applies)| !applies && has(field))
+        .map(|(_, name, _)| name)
+        .collect();
+        if !unapplied.is_empty() {
+            let fields = listed(&unapplied);
             let key = crate::diagnostics::offender_key(world, id);
             degraded.push((
                 format!("{key}/tween-field"),
                 Diagnostic::new(
                     code::TWEEN_FIELD_UNSUPPORTED,
                     format!(
-                        "{id} carries a `Tween` track on {fields} without a `Sprite`; \
+                        "{id} carries a `Tween` track on {fields} with nothing to apply it to; \
                          the track is skipped"
                     ),
                 )
-                .with_help("move the track to an entity with a `Sprite`; `ludion explain L2311`"),
+                .with_help(
+                    "`color` and `flash` need a `Sprite` or a `Mesh`, `emissive` a `Mesh`; \
+                     `ludion explain L2311`",
+                ),
             ));
         }
     }
@@ -349,6 +456,17 @@ mod tests {
         assert_eq!(flash(&tween, 0.0), Some(1.0));
         assert_eq!(flash(&tween, 60.0), Some(5.0));
         assert_eq!(flash(&tween, 120.0), Some(6.0));
+    }
+
+    #[test]
+    fn an_emissive_track_samples_one_lane() {
+        let tween = tween(json!([
+            { "field": "emissive", "from": [0.0], "to": [4.0], "duration": 1.0 }
+        ]));
+        assert_eq!(
+            tween_sample(&tween, TweenField::Emissive, 30.0, TickRate::DEFAULT),
+            Some([2.0, 0.0, 0.0, 0.0])
+        );
     }
 
     #[test]

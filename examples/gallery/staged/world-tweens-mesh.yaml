@@ -1,0 +1,192 @@
+# Feature: Tween on a `Mesh` — `color`, `flash` and `emissive` tracks sampled at a position the game
+# owns (`ludion docs world-tweens`). Presentation only: nothing is written back and the sim hash does
+# not see it. The playhead stands at 150.25 ticks. Staged, outside the golden suite, until a pinned
+# machine blesses its image.
+#
+# - flash-cube: a white flash about half spent over a blue cube.
+# - glow-sphere: an orange sphere half way up an emissive ping-pong.
+# - tint-voxel: the lantern model, its palette colours multiplied by a warm tint.
+# - flash-assembly: the humanoid assembly, every part under one flash.
+format: 1
+name: "world-tweens-mesh - Tween: mesh color, flash and emissive on a playhead"
+entities:
+  - name: camera
+    components:
+      Transform:
+        translation:
+          - 0.0
+          - 3.5
+          - 9.0
+        rotation:
+          - -18.0
+          - 0.0
+          - 0.0
+      Camera:
+        projection:
+          type: perspective
+          fov_y_deg: 45.0
+  - name: ground
+    components:
+      Transform:
+        translation:
+          - 0.0
+          - 0.0
+          - 0.0
+        scale:
+          - 14.0
+          - 1.0
+          - 14.0
+      Mesh:
+        shape: plane
+        color:
+          - 0.5
+          - 0.55
+          - 0.6
+          - 1.0
+  - name: key-light
+    components:
+      Transform:
+        translation:
+          - 1.0
+          - 5.0
+          - 4.0
+      PointLight:
+        color:
+          - 1.0
+          - 0.96
+          - 0.9
+        intensity: 2.0
+        range: 22.0
+  - name: clock
+    presentation: true
+    components:
+      Playhead:
+        at: 150.25
+  - name: flash-cube
+    presentation: true
+    components:
+      Transform:
+        translation:
+          - -4.2
+          - 0.8
+          - 0.0
+        rotation:
+          - 0.0
+          - 25.0
+          - 0.0
+        scale:
+          - 1.4
+          - 1.4
+          - 1.4
+      Mesh:
+        shape: cube
+        color:
+          - 0.2
+          - 0.35
+          - 0.8
+          - 1.0
+      Tween:
+        clock:
+          playhead:
+            index: 3
+            generation: 0
+        tracks:
+          - field: flash
+            from:
+              - 1.0
+            to:
+              - 0.0
+            start: 138
+            duration: 0.4
+  - name: glow-sphere
+    presentation: true
+    components:
+      Transform:
+        translation:
+          - -1.4
+          - 1.0
+          - 0.0
+        scale:
+          - 1.8
+          - 1.8
+          - 1.8
+      Mesh:
+        shape: sphere
+        color:
+          - 0.9
+          - 0.45
+          - 0.1
+          - 1.0
+      Tween:
+        clock:
+          playhead:
+            index: 3
+            generation: 0
+        tracks:
+          - field: emissive
+            from:
+              - 0.0
+            to:
+              - 2.0
+            repeat: ping_pong
+  - name: tint-voxel
+    presentation: true
+    components:
+      Transform:
+        translation:
+          - 1.4
+          - 0.0
+          - 0.0
+        scale:
+          - 0.45
+          - 0.45
+          - 0.45
+      Mesh:
+        shape:
+          voxel: voxels/lantern.voxel.yaml
+      Tween:
+        clock:
+          playhead:
+            index: 3
+            generation: 0
+        tracks:
+          - field: color
+            from:
+              - 1.0
+              - 1.0
+              - 1.0
+              - 1.0
+            to:
+              - 1.0
+              - 0.45
+              - 0.3
+              - 1.0
+            repeat: ping_pong
+  - name: flash-assembly
+    presentation: true
+    components:
+      Transform:
+        translation:
+          - 4.2
+          - 0.0
+          - 0.0
+        scale:
+          - 0.2
+          - 0.2
+          - 0.2
+      Mesh:
+        shape:
+          assembly: voxels/humanoid.assembly.yaml
+      Tween:
+        clock:
+          playhead:
+            index: 3
+            generation: 0
+        tracks:
+          - field: flash
+            from:
+              - 1.0
+            to:
+              - 0.0
+            start: 135
+            duration: 0.5

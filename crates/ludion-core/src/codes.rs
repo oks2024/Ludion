@@ -2163,7 +2163,8 @@ pub mod code {
     pub const PLAYHEAD_INVALID: DiagnosticCode = DiagnosticCode::new("L1641");
     /// `L2310` — a `Tween` playhead clock names no usable `Playhead`; the stored values are drawn.
     pub const TWEEN_PLAYHEAD_UNRESOLVED: DiagnosticCode = DiagnosticCode::new("L2310");
-    /// `L2311` — a `Tween` `color` or `flash` track on an entity without a `Sprite`; skipped.
+    /// `L2311` — a `Tween` `color`, `flash` or `emissive` track that does not apply to its entity;
+    /// skipped.
     pub const TWEEN_FIELD_UNSUPPORTED: DiagnosticCode = DiagnosticCode::new("L2311");
     /// `L1612` — a `UiRect` `uv_rect` or `slice` holds a bad number.
     pub const UI_RECT_SAMPLING_INVALID: DiagnosticCode = DiagnosticCode::new("L1612");
@@ -11047,10 +11048,15 @@ Fix: point the clock at a live entity with a `Playhead`, and advance it with a f
         severity: Severity::Warning,
         title: "a tween track does not apply to its entity",
         explanation: "\
-A `Tween` has a `color` or `flash` track on an entity without a `Sprite`. The track is skipped and the
-entity draws as if it were absent. Reported once per entity, as a degraded warning at render time.
+A `Tween` track does not apply to its entity: a `color` or `flash` track on an entity with neither a
+`Sprite` nor a `Mesh`; an `emissive` track on an entity without a `Mesh`; or an `emissive` track on a
+mesh that authors its own material (a palette or document sets `roughness`, `metallic`, `emissive` or
+`porosity`). The track is skipped and the entity draws as if it were absent. A `color` track is a tint
+that multiplies the palette or vertex colour, so it applies to every mesh. Reported once per entity,
+as a degraded warning at render time.
 
-Fix: move the track to an entity with a `Sprite`, or remove it.",
+Fix: move the track to an entity with a `Sprite` or a `Mesh`; for `emissive` on a mesh with its own
+material, drop the document's material fields or animate `color` or `flash` instead.",
     },
     CodeEntry {
         code: code::UI_RECT_SAMPLING_INVALID,

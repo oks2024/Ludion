@@ -1,5 +1,5 @@
-//! The world motion components: [`Tween`], closed-form tracks over a `Transform` and a `Sprite`,
-//! and [`Playhead`], a clock the game writes.
+//! The world motion components: [`Tween`], closed-form tracks over a `Transform`, a `Sprite` and a
+//! `Mesh`, and [`Playhead`], a clock the game writes.
 
 use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
@@ -22,6 +22,7 @@ use crate::ui::{
 /// assert_eq!(TweenField::Translation.arity(), 3);
 /// assert_eq!(TweenField::Color.arity(), 4);
 /// assert_eq!(TweenField::Flash.arity(), 1);
+/// assert_eq!(TweenField::Emissive.arity(), 1);
 /// ```
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -32,10 +33,12 @@ pub enum TweenField {
     Rotation,
     /// `Transform.scale` (3).
     Scale,
-    /// `Sprite.color`, linear RGBA (4).
+    /// `Sprite.color`, or the entity's `Mesh.color` without a `Sprite`, linear RGBA (4).
     Color,
-    /// `Sprite.flash` (1).
+    /// `Sprite.flash`, or the entity's `Mesh.flash` without a `Sprite` (1).
     Flash,
+    /// `Mesh.emissive` (1), validated `>= 0`.
+    Emissive,
 }
 
 impl TweenField {
@@ -48,7 +51,7 @@ impl TweenField {
         match self {
             TweenField::Translation | TweenField::Rotation | TweenField::Scale => 3,
             TweenField::Color => 4,
-            TweenField::Flash => 1,
+            TweenField::Flash | TweenField::Emissive => 1,
         }
     }
 }
@@ -112,15 +115,16 @@ pub struct TweenTrack {
     pub repeat: UiTweenRepeat,
 }
 
-/// Animates a world entity's `Transform` and `Sprite` closed-form from a clock position. Nothing is
-/// written back: `extract` samples the tracks when it draws, so the stored components, and the world
-/// hash, are what they would be without it.
+/// Animates a world entity's `Transform`, `Sprite` and `Mesh` closed-form from a clock position.
+/// Nothing is written back: `extract` samples the tracks when it draws, so the stored components,
+/// and the world hash, are what they would be without it.
 ///
 /// Among the tracks on one field, the one with the latest `start` not after the clock position plays;
 /// before the first `start` the first track's `from` holds, and after a `once` track ends its `to`
 /// holds until the next one starts. Two tracks on one field with the same `start`, a wrong arity, a
-/// non-finite value or a negative `duration` are `L1640`. A `color` or `flash` track on an entity
-/// without a `Sprite` is skipped with `L2311`.
+/// non-finite value, a negative `emissive` or a negative `duration` are `L1640`. `color`/`flash`
+/// with neither a `Sprite` nor a `Mesh`, or `emissive` without a `Mesh` or on a mesh that authors
+/// its own material, is skipped with `L2311`.
 ///
 /// ```yaml
 /// components:
@@ -206,9 +210,9 @@ fn non_finite(value: &Value) -> bool {
 
 impl SemanticValidate for Tween {
     /// Rejects a track whose `from`/`to` length is not its field's arity, a non-finite number, a
-    /// negative `duration`, or a `field` and `start` an earlier track already has (`L1640`, pointers
-    /// `/tracks/{n}/from`, `/tracks/{n}/to/{i}`, `/tracks/{n}/duration`, `/tracks/{n}/start`). A
-    /// wrong *shape* is the schema's job.
+    /// negative `emissive` or `duration`, or a `field` and `start` an earlier track already has
+    /// (`L1640`, pointers `/tracks/{n}/from`, `/tracks/{n}/to/{i}`, `/tracks/{n}/duration`,
+    /// `/tracks/{n}/start`). A wrong *shape* is the schema's job.
     fn validate_semantics(value: &Value) -> Vec<Diagnostic> {
         let mut out = Vec::new();
         let mut reject = |pointer: String, what: String| {
@@ -240,11 +244,23 @@ impl SemanticValidate for Tween {
                         ),
                     );
                 }
-                for (i, _) in items.iter().enumerate().filter(|(_, v)| non_finite(v)) {
-                    reject(
-                        format!("/tracks/{n}/{key}/{i}"),
-                        format!("track {n} `{key}` component {i} must be finite"),
-                    );
+                for (i, v) in items.iter().enumerate() {
+                    let pointer = format!("/tracks/{n}/{key}/{i}");
+                    let number = v.as_f64().map(engine_number);
+                    if non_finite(v) {
+                        reject(
+                            pointer,
+                            format!("track {n} `{key}` component {i} must be finite"),
+                        );
+                    } else if field == Some(TweenField::Emissive) && number.is_some_and(|x| x < 0.0)
+                    {
+                        reject(
+                            pointer,
+                            format!(
+                                "track {n} `{key}` component {i} must be at least 0 for `emissive`"
+                            ),
+                        );
+                    }
                 }
             }
             if let Some(duration) = track.get("duration").and_then(Value::as_f64) {
@@ -322,6 +338,20 @@ mod tests {
                 "/tracks/2/to",
             ]
         );
+    }
+
+    #[test]
+    fn a_negative_emissive_is_l1640() {
+        let track = |from: f32, to: f32| {
+            json!({ "tracks": [
+                { "field": "emissive", "from": [from], "to": [to] }
+            ]})
+        };
+        assert_eq!(
+            paths(&Tween::validate_semantics(&track(-0.5, 1.0)), "L1640"),
+            ["/tracks/0/from/0"]
+        );
+        assert!(Tween::validate_semantics(&track(0.0, 4.0)).is_empty());
     }
 
     #[test]
