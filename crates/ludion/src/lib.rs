@@ -417,8 +417,9 @@ pub(crate) struct RunArgs {
     /// engine's default extent stands. Every stage of the frame path costs in proportion to the pixel
     /// count, so this is the knob that shrinks readback, encode, socket write, decode and blit at
     /// once, where `--quality` lowers GPU work only. Deliberately **not** `--width`/`--height`, which
-    /// belong to `--replay-frames`. Applies to hosting; a value that is not a `WIDTHxHEIGHT` extent
-    /// is `L0017` and refuses to start.
+    /// size the images `--replay-frames` and `--render-out` write. Applies to hosting and
+    /// `--render-out` (where `--width`/`--height` win per axis); a value that is not a
+    /// `WIDTHxHEIGHT` extent is `L0017` and refuses to start.
     #[arg(long, value_name = "WxH")]
     render_size: Option<String>,
 }
@@ -459,7 +460,8 @@ pub(crate) struct RunArgs {
 /// a one-line summary, then exiting 0 when clean and non-zero otherwise; nothing is instantiated and
 /// no adapter is requested. `--render-out <PNG>` renders the same scene through this game's own
 /// engine over [`ludion_engine::render_scene_with_builder`] and writes the frame, at
-/// `--width`/`--height` or else the builder's render size, after `--frames <N>` ticks of the
+/// `--width`/`--height`, else `--render-size`/`LUDION_RENDER_SIZE`, else the builder's render size
+/// (per axis), after `--frames <N>` ticks — which see that extent as `RenderExtent` — of the
 /// **game's** schedule — so the frame can show an early wave or a boss phase, which the CLI's
 /// built-in-only `ludion render --frames` can never reach. Both exist because the CLI's
 /// `check-scene` and `render` link no game code, so every scene naming a game component fails them
@@ -485,10 +487,12 @@ pub(crate) struct RunArgs {
 ///
 /// `--render-size <WxH>` resolves this machine's render extent through
 /// [`ludion_engine::resolve_startup_render_size`] the same way (`L0017` on a malformed value, from
-/// the flag or from `LUDION_RENDER_SIZE`), and applies it to the **hosted** engine: every streamed
-/// frame and every dimensionless `render.screenshot` is produced at that extent, so it is the one
+/// the flag or from `LUDION_RENDER_SIZE`), and applies it to the **hosted** engine and to
+/// `--render-out`. Hosted, every streamed frame and every dimensionless `render.screenshot` is
+/// produced at that extent, so it is the one
 /// knob that shrinks readback, encode, socket write, decode and blit together. It is spelled
-/// `--render-size` rather than `--width`/`--height` because those two are `--replay-frames`'s. The
+/// `--render-size` rather than `--width`/`--height` because those two size the images
+/// `--replay-frames` and `--render-out` write. The
 /// extent is sim input (`RenderExtent`): a recording carries it in its header and every applied
 /// `render.size`, and a game that never reads it hashes identically at every extent — but **a game's mouse
 /// input arrives as render-target pixels**, so a session played at one extent is a different input
@@ -668,13 +672,17 @@ pub(crate) fn run_short_circuit(
     };
 
     // And the render extent, on the same terms: resolved before any mode runs so a malformed value
-    // refuses to start whatever the process was going to do. Only hosting applies it — a replay's
-    // frames and a `--profile` run are artifacts compared against other machines' copies, so neither
-    // takes its size from this box.
-    if let Err(invalid) = ludion_engine::resolve_startup_render_size(args.render_size.as_deref()) {
-        eprintln!("{invalid}");
-        return Ok(ExitCode::FAILURE);
-    }
+    // refuses to start whatever the process was going to do. Hosting and `--render-out` apply it; a
+    // replay's frames and a `--profile` run are artifacts compared against other machines' copies,
+    // so neither takes its size from this box.
+    let render_size = match ludion_engine::resolve_startup_render_size(args.render_size.as_deref())
+    {
+        Ok(render_size) => render_size,
+        Err(invalid) => {
+            eprintln!("{invalid}");
+            return Ok(ExitCode::FAILURE);
+        }
+    };
 
     // The builder's default scene must agree with the manifest the export and the editor read, even
     // when `--scene` names another.
@@ -742,7 +750,7 @@ pub(crate) fn run_short_circuit(
     // registry, written as a PNG. The one mode here that needs a GPU without hosting anything.
     if let Some(out) = &args.render_out {
         return Ok(run_render_out(
-            builder,
+            with_render_size(builder, render_size),
             &scene,
             out,
             args.width,
@@ -1427,6 +1435,15 @@ fn run_check_scene(builder: EngineBuilder, scene: &Path) -> ExitCode {
     );
     let _ = std::io::stdout().flush();
     ExitCode::SUCCESS
+}
+
+/// The builder with the host's `--render-size` / `LUDION_RENDER_SIZE` extent over its own.
+#[cfg(feature = "wire")]
+fn with_render_size(builder: EngineBuilder, render_size: Option<(u32, u32)>) -> EngineBuilder {
+    match render_size {
+        Some((width, height)) => builder.render_size(width, height),
+        None => builder,
+    }
 }
 
 /// Runs `--render-out`: the exit-code wrapper around [`render_scene_out`], reporting whatever it
@@ -3453,6 +3470,29 @@ entities:
             "load 5712 ms: scene 290, docs 120, mesh 830, texture 1050, other 12, voxelize 300, \
              first frame 400, unattributed 2710 (47%)"
         );
+    }
+
+    /// `--render-size` sizes `--render-out`'s ticks and image when `--width`/`--height` are absent,
+    /// and either flag wins over it on its own axis. No GPU: the extent is settled before the
+    /// render.
+    #[test]
+    fn render_size_applies_to_render_out_under_width_and_height_per_axis() {
+        let scene = fixture("render-size").join("scene.yaml");
+        let flag = ludion_engine::resolve_startup_render_size(Some("960x540")).unwrap();
+        let extent = |width, height| {
+            ludion_engine::engine_at_output_extent(
+                with_render_size(game().render_size(640, 360), flag),
+                &scene,
+                width,
+                height,
+                1,
+            )
+            .unwrap()
+            .render_size()
+        };
+        assert_eq!(extent(None, None), (960, 540));
+        assert_eq!(extent(Some(1440), None), (1440, 540));
+        assert_eq!(extent(None, Some(900)), (960, 900));
     }
 
     /// `--render-out` writes a PNG at the requested extent. Skips gracefully on an adapterless

@@ -7,6 +7,7 @@
 //! built-in schedule is frame 0 with nothing but the sim clock moved, and the second assertion pins
 //! that difference.
 
+use ludion::math::resolve_ui_rect_of;
 use ludion::prelude::*;
 
 /// One unit of eastward drift per tick: a hashed component moving is what "the game ran" means here.
@@ -63,6 +64,41 @@ fn the_builders_schedule_runs_once_per_frame() {
         drifter_x(&mut engine),
         7.0,
         "seven ticks of the game's own schedule must move the world seven times"
+    );
+}
+
+/// What a system saw on one tick: the extent, and the right edge of a right-anchored rect.
+#[derive(Default)]
+struct Seen(Vec<((u32, u32), f32)>);
+
+fn record_extent(world: &mut World, _ctx: &SystemCtx) {
+    let extent = world.resource::<RenderExtent>().copied().unwrap().size();
+    let rect = UiRect {
+        anchor: Anchor::TopRight,
+        offset: [0.0, 0.0],
+        size: [100.0, 100.0],
+        ..UiRect::default()
+    };
+    let [x, _, width, _] = resolve_ui_rect_of(&rect, extent);
+    if world.resource::<Seen>().is_none() {
+        world.insert_resource(Seen::default());
+    }
+    world
+        .resource_mut::<Seen>()
+        .unwrap()
+        .0
+        .push((extent, x + width));
+}
+
+#[test]
+fn every_tick_sees_the_output_extent() {
+    let scene = scene_file("extent");
+    let builder = Engine::builder().system("record_extent", record_extent);
+    let engine =
+        ludion_engine::engine_at_output_extent(builder, &scene, Some(1440), Some(900), 3).unwrap();
+    assert_eq!(
+        engine.world().resource::<Seen>().unwrap().0,
+        [((1440, 900), 1440.0); 3]
     );
 }
 

@@ -429,9 +429,9 @@ pub use ragdoll_recover::{RagdollToAssembly, ragdoll_landing, switch_ragdoll_to_
 pub use rain::scene_rain_diagnostics;
 pub use render::{
     BuilderRenderOutcome, RenderOutcome, SequencePreviewOutcome, SequencePreviewWorld,
-    ViewsOutcome, dump_scene_graph_json, engine_at_frame, find_view, gpu_uploads, render_scene,
-    render_scene_views, render_scene_with_builder, render_scene_with_registry,
-    render_sequence_preview, sequence_preview_world,
+    ViewsOutcome, dump_scene_graph_json, engine_at_frame, engine_at_output_extent, find_view,
+    gpu_uploads, render_scene, render_scene_views, render_scene_with_builder,
+    render_scene_with_registry, render_sequence_preview, sequence_preview_world,
 };
 pub use render_extent::RenderExtent;
 pub use render_layers::scene_render_layer_diagnostics;

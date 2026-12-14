@@ -83,7 +83,9 @@ within 5 s is reported as `L4022` and the host exits non-zero. Peers attach to t
   rustc-style and then `<path>: OK (N entities, M components)` or `<path>: N errors found` (errors
   only: a warning prints and never fails), and exits 0 or 1 — no GPU, no window, nothing
   instantiated; it opens every mesh, voxel, sculpt, assembly, collider-mesh, mesh-texture and decal-map file the scene names (`L1101`). `--render-out` writes one frame of the same scene to that PNG at
-  **`--width`/`--height`** (default: the builder's render size), after **`--frames <N>`** ticks of
+  **`--width`/`--height`** (each axis falling back to **`--render-size`** / `LUDION_RENDER_SIZE`,
+  then the builder's render size). The image extent is also the `RenderExtent` your systems see, so anchored UI
+  lays out as in a window of that size. It renders after **`--frames <N>`** ticks of
   **your game's own schedule** — `N` game ticks, systems and all, so the frame can be
   an early wave or a boss phase rather than the scene at rest. `--quality` applies, and no adapter
   means `L2003`. A one-line load summary (milliseconds per phase, then what was decoded) goes to

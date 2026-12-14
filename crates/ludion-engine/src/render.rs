@@ -13,7 +13,7 @@
 //! [`render_scene_with_builder`] is the other half of that story, for the one caller that holds the
 //! game: it builds the *game's* engine and ticks the *game's* schedule, so frame N is the world a
 //! player would be looking at N ticks in rather than frame 0 with the clock moved. Its CPU half,
-//! [`engine_at_frame`], stops before the GPU so a headless test can read the ticked world.
+//! [`engine_at_output_extent`], stops before the GPU so a headless test can read the ticked world.
 //!
 //! Scene validation, instantiation, and extraction are all CPU-only and happen **before** the GPU is
 //! requested, so a broken scene fails with its diagnostics without ever touching an adapter.
@@ -36,7 +36,7 @@ use ludion_sim::SimDriver;
 use crate::builder::EngineBuilder;
 use crate::builtin_registry;
 use crate::debug_draw::{DebugCategories, DebugDraw};
-use crate::engine::Engine;
+use crate::engine::{DEFAULT_RENDER_SIZE, Engine};
 use crate::extract::extract_from_camera;
 use crate::quality::QualitySetting;
 use crate::sequences::{SequenceEnd, SequencePreview};
@@ -331,8 +331,9 @@ pub struct BuilderRenderOutcome {
 }
 
 /// Builds `builder`'s engine rooted at `path`'s directory, loads that scene, and runs `frames` ticks
-/// of the **game's own schedule** — the CPU half of [`render_scene_with_builder`], and the one place
-/// a game frame is advanced for an offline render.
+/// of the **game's own schedule**. The ticks see the builder's render size (else the default extent)
+/// as their [`RenderExtent`](crate::RenderExtent); a render at another size uses
+/// [`engine_at_output_extent`].
 ///
 /// [`render_scene_with_registry`] installs `Schedule::new()`'s empty schedule instead, so its frame
 /// N is frame 0 with nothing but the sim clock moved. Here every system the builder registered runs,
@@ -358,6 +359,40 @@ pub fn engine_at_frame(
         }))
         .map_err(|d| vec![d])?;
     Ok(engine)
+}
+
+/// [`engine_at_frame`] for a render at `width`×`height`: the ticks see that extent as their
+/// [`RenderExtent`](crate::RenderExtent), as they would in a window of that size, so layout and
+/// cursor math agree with the image. The CPU half of [`render_scene_with_builder`].
+///
+/// Each axis left `None` comes from the builder's [`render_size`](EngineBuilder::render_size), else
+/// the engine's default. The result is the engine's own [`render_size`](Engine::render_size).
+///
+/// ```no_run
+/// # use ludion_core::diagnostics::Diagnostic;
+/// # use ludion_engine::{Engine, engine_at_output_extent};
+/// # fn demo() -> Result<(), Vec<Diagnostic>> {
+/// let scene = std::path::Path::new("scenes/main.yaml");
+/// let engine = engine_at_output_extent(Engine::builder(), scene, Some(1440), Some(900), 60)?;
+/// assert_eq!(engine.render_size(), (1440, 900));
+/// # Ok(()) }
+/// ```
+///
+/// # Errors
+/// As [`engine_at_frame`].
+pub fn engine_at_output_extent(
+    builder: EngineBuilder,
+    path: &Path,
+    width: Option<u32>,
+    height: Option<u32>,
+    frames: u64,
+) -> Result<Engine, Vec<Diagnostic>> {
+    let (default_width, default_height) = builder.render_size_hint().unwrap_or(DEFAULT_RENDER_SIZE);
+    let builder = builder.render_size(
+        width.unwrap_or(default_width),
+        height.unwrap_or(default_height),
+    );
+    engine_at_frame(builder, path, frames)
 }
 
 /// The cumulative GPU uploads of `engine`'s renderer, creating it if it has none (`L2003`/`L2004`
@@ -390,7 +425,8 @@ pub fn gpu_uploads(engine: &mut Engine) -> Result<GpuUploads, Diagnostic> {
 /// only show what tick 0 draws (plus whatever the extraction reads off the sim clock), this one shows
 /// the game — an early wave, a midboss entry — because the systems that spawn it actually ran.
 ///
-/// `width`/`height` default to the engine's own [`render_size`](Engine::render_size) when `None`.
+/// The output extent is also the extent the ticks see ([`engine_at_output_extent`]): `width`/`height`
+/// default, per axis, to the builder's [`render_size`](EngineBuilder::render_size) when `None`.
 /// `quality` is installed on the engine before the render, so the frame extent is the host's own
 /// (that output extent at this engine's render scale), exactly as a live screenshot's is. `debug`
 /// chooses the debug-draw categories the frame shows ([`DebugCategories::None`] for the frame as
@@ -408,14 +444,10 @@ pub fn render_scene_with_builder(
     frames: u64,
     debug: &DebugCategories,
 ) -> Result<BuilderRenderOutcome, Vec<Diagnostic>> {
-    let mut engine = engine_at_frame(builder, path, frames)?;
+    let mut engine = engine_at_output_extent(builder, path, width, height, frames)?;
     engine.set_quality(quality.clone());
     engine.set_debug_draw(debug.clone());
-    let (default_width, default_height) = engine.render_size();
-    let size = (
-        width.unwrap_or(default_width),
-        height.unwrap_or(default_height),
-    );
+    let size = engine.render_size();
     let png = engine.render_png(size.0, size.1).map_err(|d| vec![d])?;
     let load = crate::profile::finish_load(&mut engine);
     let adapter = engine.adapter_label().map_err(|d| vec![d])?;

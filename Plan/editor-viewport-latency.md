@@ -10,6 +10,8 @@
 > the render ceiling, RAW inside its own spread. Outcomes recorded in the private frame-transport notebook.
 > Written from a codebase investigation; every claim carries `file:line` evidence so a fresh instance
 > can re-verify rather than trust.
+> Offscreen renders (`--render-out`, builder goldens) tick at their output extent; `--render-size`
+> applies to `--render-out`.
 
 ## Trigger
 
