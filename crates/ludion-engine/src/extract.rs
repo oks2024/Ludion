@@ -1633,7 +1633,9 @@ fn extract_inner(
                 &hud,
                 &mut poses,
                 id,
-                ui::hud::HudElement::Shape,
+                ui::hud::HudElement::Shape {
+                    gradient: shape.gradient.is_some(),
+                },
                 shape.anchor,
                 &mut ui_entries,
                 hud_start,

@@ -271,7 +271,10 @@ pub use components::{
 };
 pub use components::{IkTarget, IkTargets, fade_ik_target, ik_target_weight, ik_target_weight_at};
 pub use components::{Playhead, Tween, TweenClock, TweenField, TweenTrack};
-pub use components::{UiDash, UiLineCap, UiLineJoin, UiShape, UiShapeType, UiStroke};
+pub use components::{
+    UiDash, UiGlow, UiGlowFalloff, UiGradient, UiLineCap, UiLineJoin, UiShape, UiShapeType,
+    UiStroke,
+};
 pub use cooked_maps::TextureSource;
 pub use cover::{Cover, CoverEvents, CoverLost, CoverSpot, cover_update};
 pub use cover_query::{

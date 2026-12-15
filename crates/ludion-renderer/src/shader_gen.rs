@@ -6992,6 +6992,9 @@ pub const UI_SHAPE_VS_MAIN_INPUTS: &[(u32, wgpu::VertexFormat)] = &[
     (8, wgpu::VertexFormat::Float32x4),
     (9, wgpu::VertexFormat::Float32x4),
     (10, wgpu::VertexFormat::Float32x4),
+    (11, wgpu::VertexFormat::Float32x4),
+    (12, wgpu::VertexFormat::Float32x4),
+    (13, wgpu::VertexFormat::Float32x4),
 ];
 
 /// `ui_text.wgsl`'s `vs_main` `@location` inputs, in location order.

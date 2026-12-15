@@ -16176,7 +16176,7 @@
   "UiShape": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "UiShape",
-    "description": "An analytic screen-space shape: one SDF-drawn primitive with a fill and a stroke. Screen space, like\n[`UiRect`](crate::UiRect): the 1080-unit canvas, `anchor` + `offset`, `group`, `UiTween` and\n`UiWorldAnchor`.\n\nThe shape's local `(0, 0)` sits at the anchor point plus `offset`; scale and `rotation` pivot there,\nnot on a bounds centre. `line` and `arc` draw only their `stroke`; the other kinds draw `fill`,\n`stroke` or both. A shape with neither draws nothing.\n\n```\nuse ludion_components::{UiShape, UiShapeType};\n\nlet shape: UiShape = serde_json::from_value(serde_json::json!({\n    \"shape\": { \"type\": \"ring\", \"radius\": 40, \"thickness\": 6, \"sweep_deg\": 270 },\n    \"fill\": [1, 1, 1, 1]\n})).unwrap();\nassert!(matches!(shape.shape, UiShapeType::Ring { sweep_deg, .. } if sweep_deg == 270.0));\n```",
+    "description": "An analytic screen-space shape: one SDF-drawn primitive with a fill and a stroke. Screen space, like\n[`UiRect`](crate::UiRect): the 1080-unit canvas, `anchor` + `offset`, `group`, `UiTween` and\n`UiWorldAnchor`.\n\nThe shape's local `(0, 0)` sits at the anchor point plus `offset`; scale and `rotation` pivot there,\nnot on a bounds centre. `line` and `arc` draw only their `stroke`; the other kinds draw `fill`,\n`stroke` or both. A shape with neither draws nothing. `gradient`, `feather` and `glow` only change how\nit draws; they never change the hit area.\n\n```\nuse ludion_components::{UiShape, UiShapeType};\n\nlet shape: UiShape = serde_json::from_value(serde_json::json!({\n    \"shape\": { \"type\": \"ring\", \"radius\": 40, \"thickness\": 6, \"sweep_deg\": 270 },\n    \"fill\": [1, 1, 1, 1]\n})).unwrap();\nassert!(matches!(shape.shape, UiShapeType::Ring { sweep_deg, .. } if sweep_deg == 270.0));\n```",
     "type": "object",
     "properties": {
       "anchor": {
@@ -16259,6 +16259,33 @@
         "anyOf": [
           {
             "$ref": "#/$defs/UiDash"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "gradient": {
+        "description": "A radial colour ramp that replaces `fill` (default none). Not allowed on `line`, `arc` or `polyline`.",
+        "anyOf": [
+          {
+            "$ref": "#/$defs/UiGradient"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "feather": {
+        "description": "Fades the shape's edge inward over this many canvas units, 0 or more (default `0`: hard edge).",
+        "type": "number",
+        "format": "float"
+      },
+      "glow": {
+        "description": "A halo outside the edge (default none).",
+        "anyOf": [
+          {
+            "$ref": "#/$defs/UiGlow"
           },
           {
             "type": "null"
@@ -16671,6 +16698,93 @@
         "required": [
           "on",
           "off"
+        ]
+      },
+      "UiGradient": {
+        "description": "A radial colour ramp from the shape's origin, replacing `fill`.",
+        "type": "object",
+        "properties": {
+          "inner": {
+            "description": "Linear RGBA at the origin.",
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "float"
+            },
+            "minItems": 4,
+            "maxItems": 4
+          },
+          "outer": {
+            "description": "Linear RGBA at `radius` and beyond.",
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "float"
+            },
+            "minItems": 4,
+            "maxItems": 4
+          },
+          "radius": {
+            "description": "Where `outer` is reached, in canvas units, above 0 (default the shape's outer extent).",
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "float"
+          }
+        },
+        "required": [
+          "inner",
+          "outer"
+        ]
+      },
+      "UiGlow": {
+        "description": "A halo drawn outside a [`UiShape`]'s edge, fading to transparent over `width`.",
+        "type": "object",
+        "properties": {
+          "color": {
+            "description": "Linear RGBA at the edge.",
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "float"
+            },
+            "minItems": 4,
+            "maxItems": 4
+          },
+          "width": {
+            "description": "How far the halo reaches past the edge, in canvas units, 0 or more.",
+            "type": "number",
+            "format": "float"
+          },
+          "falloff": {
+            "description": "The fade curve (default smooth).",
+            "$ref": "#/$defs/UiGlowFalloff"
+          }
+        },
+        "required": [
+          "color",
+          "width"
+        ]
+      },
+      "UiGlowFalloff": {
+        "description": "How a [`UiGlow`] fades from the shape's edge to nothing.",
+        "oneOf": [
+          {
+            "description": "A straight ramp.",
+            "type": "string",
+            "const": "linear"
+          },
+          {
+            "description": "A smooth ease in-out, `1 - smoothstep` (the default).",
+            "type": "string",
+            "const": "smooth"
+          },
+          {
+            "description": "A fast exponential tail.",
+            "type": "string",
+            "const": "exp"
+          }
         ]
       }
     }

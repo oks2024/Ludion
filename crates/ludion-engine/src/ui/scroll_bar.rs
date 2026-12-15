@@ -9,7 +9,7 @@ use ludion_components::ui::{UiLayout, UiScrollBar};
 use ludion_core::diagnostics::Diagnostic;
 use ludion_core::ids::EntityId;
 use ludion_ecs::World;
-use ludion_renderer::{UiClip, UiInstance, UiRotation, UiShapeGeometry};
+use ludion_renderer::{UiClip, UiInstance, UiRotation, UiShapeGeometry, UiShapeSoft};
 
 use super::group::{GroupXf, MAX_GROUP_DEPTH, UiGroups, cos_sin};
 use super::hud::{HudFrame, UiEntry, apply_group};
@@ -216,6 +216,7 @@ pub(crate) fn rounded_box(
             geometry: UiShapeGeometry::RoundedBox { half_size, radius },
             fill: Some(color),
             stroke: None,
+            soft: UiShapeSoft::NONE,
             clip: UiClip::NONE,
             rotation: UiRotation::NONE,
         },

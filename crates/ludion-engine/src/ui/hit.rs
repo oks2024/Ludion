@@ -389,7 +389,9 @@ impl<'w> HitScene<'w> {
                 for row in rows.rows {
                     let entries = self.place(
                         entity,
-                        HudElement::Shape,
+                        HudElement::Shape {
+                            gradient: shape.gradient.is_some(),
+                        },
                         (shape.anchor, shape.group, false, shape.rotation),
                         row,
                     );
@@ -741,15 +743,17 @@ fn contains(entries: &[UiEntry], cursor: [f32; 2]) -> bool {
         geometry,
         fill,
         stroke,
+        soft,
         clip,
         rotation,
+        ..
     } = &entries[0].2
     {
         // The origin is the pivot, so the cursor turns back about it and the SDF takes it relative.
         let [x, y] = unrotate(cursor, rotation);
         return shape_contains(
             geometry,
-            fill.is_some(),
+            fill.is_some() || soft.gradient.is_some(),
             stroke.map(|s| s.width_px),
             [x - origin_px[0], y - origin_px[1]],
         ) && clip_contains(clip, cursor);

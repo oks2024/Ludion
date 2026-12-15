@@ -7,15 +7,15 @@
 
 use ludion_core::math::{hypot, sin_cos};
 use ludion_renderer::{
-    UiClip, UiInstance, UiPathJoin, UiPathStroke, UiRotation, UiShapeGeometry, UiShapeStroke,
-    ui_dash_runs,
+    UiClip, UiGlowCurve, UiInstance, UiPathJoin, UiPathStroke, UiRotation, UiShapeGeometry,
+    UiShapeGlow, UiShapeGradient, UiShapeSoft, UiShapeStroke, ui_dash_runs,
 };
 
 use super::dash::{outlines, path_length};
 use super::group::cos_sin;
 use super::polygon::{PolygonFault, dedup_points, polygon_contains, stroke_contains, triangulate};
 use super::{canvas_anchor_px, pixel_scale};
-use crate::components::{UiLineCap, UiLineJoin, UiShape, UiShapeType};
+use crate::components::{UiGlowFalloff, UiLineCap, UiLineJoin, UiShape, UiShapeType};
 
 const TAU: f32 = std::f32::consts::TAU;
 
@@ -218,6 +218,7 @@ fn analytic_rows(shape: &UiShape, viewport: (u32, u32), out: &mut ShapeRows) {
         origin_px,
         geometry,
         fill,
+        soft,
         clip,
         rotation,
         ..
@@ -229,13 +230,14 @@ fn analytic_rows(shape: &UiShape, viewport: (u32, u32), out: &mut ShapeRows) {
     if !matches!(
         shape.shape,
         UiShapeType::Line { .. } | UiShapeType::Arc { .. }
-    ) && fill.is_some()
+    ) && (fill.is_some() || soft.gradient.is_some())
     {
         out.rows.push(UiInstance::Shape {
             origin_px,
             geometry,
             fill,
             stroke: None,
+            soft,
             clip,
             rotation,
         });
@@ -394,7 +396,7 @@ fn analytic_instance(shape: &UiShape, viewport: (u32, u32)) -> Option<UiInstance
         }
         UiShapeType::Polygon { .. } | UiShapeType::Polyline { .. } => return None,
     };
-    if fill.is_none() && stroke.is_none() {
+    if fill.is_none() && stroke.is_none() && shape.gradient.is_none() {
         return None;
     }
     Some(UiInstance::Shape {
@@ -402,9 +404,43 @@ fn analytic_instance(shape: &UiShape, viewport: (u32, u32)) -> Option<UiInstance
         geometry,
         fill,
         stroke,
+        soft: soft_px(shape, &geometry, ps),
         clip: UiClip::NONE,
         rotation: UiRotation::NONE,
     })
+}
+
+/// The feather, glow and gradient of `shape` in pixels. A gradient without a `radius` reaches its outer
+/// stop at the geometry's outer extent.
+fn soft_px(shape: &UiShape, geometry: &UiShapeGeometry, ps: f32) -> UiShapeSoft {
+    let glow = shape.glow.filter(|g| g.width > 0.0).map(|g| UiShapeGlow {
+        width_px: g.width * ps,
+        color: g.color,
+        curve: match g.falloff {
+            UiGlowFalloff::Linear => UiGlowCurve::Linear,
+            UiGlowFalloff::Smooth => UiGlowCurve::Smooth,
+            UiGlowFalloff::Exp => UiGlowCurve::Exp,
+        },
+    });
+    let gradient = shape.gradient.map(|g| UiShapeGradient {
+        inner: g.inner,
+        outer: g.outer,
+        radius_px: g.radius.map_or_else(
+            || match *geometry {
+                UiShapeGeometry::Sector { radius_outer, .. } => radius_outer,
+                UiShapeGeometry::RoundedBox { half_size, .. } => hypot(half_size[0], half_size[1]),
+                UiShapeGeometry::Segment {
+                    a, b, half_width, ..
+                } => hypot(a[0], a[1]).max(hypot(b[0], b[1])) + half_width,
+            },
+            |r| r * ps,
+        ),
+    });
+    UiShapeSoft {
+        feather_px: shape.feather * ps,
+        glow,
+        gradient,
+    }
 }
 
 /// A sector about `origin_px` as `extract` draws it: `start_deg` and `sweep_deg` are clock degrees, a
@@ -434,6 +470,7 @@ pub(crate) fn sector_instance(
         },
         fill,
         stroke,
+        soft: UiShapeSoft::NONE,
         clip: UiClip::NONE,
         rotation: UiRotation::NONE,
     }
@@ -596,8 +633,14 @@ pub fn ui_shape_hit(shape: &UiShape, viewport: (u32, u32), cursor: [f32; 2]) -> 
                 geometry,
                 fill,
                 stroke,
+                soft,
                 ..
-            } => shape_contains(geometry, fill.is_some(), stroke.map(|s| s.width_px), local),
+            } => shape_contains(
+                geometry,
+                fill.is_some() || soft.gradient.is_some(),
+                stroke.map(|s| s.width_px),
+                local,
+            ),
             UiInstance::Polygon {
                 points,
                 closed,

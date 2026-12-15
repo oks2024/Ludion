@@ -7,7 +7,11 @@
 // position about the pivot; the fragment's local position stays the unrotated one, so the SDF never
 // inverse-rotates. Kinds: 0 sector (disc, annulus, slice), 1 segment (capsule or butt-ended box),
 // 2 rounded box. Coverage: fill `clamp(0.5 - d, 0, 1)`, stroke `clamp(0.5 - (|d| - w/2), 0, 1)`, the
-// stroke over the fill. The Rust twin is `ludion-engine`'s `ui/shape.rs`.
+// stroke over the fill. Soft options (all zero when absent, which leaves the lines above exact): `soft.x`
+// feather ramps the coverage over 1 + feather px, `soft.w` > 0 draws a radial gradient from the origin to
+// that radius in place of `fill` (mixed premultiplied), `soft.y` > 0 adds a glow of that width under
+// everything drawn, its curve `soft.z` (0 linear, 1 smooth, 2 exp). The Rust twin is `ludion-engine`'s
+// `ui/shape.rs`.
 
 struct Ui {
     // xy = viewport pixel extent; zw = padding to a 16-byte uniform.
@@ -33,6 +37,10 @@ struct VsIn {
     @location(9) clip_t: vec4<f32>,
     // The instance's rotation: (cos, sin, pivot_x, pivot_y), (1, 0, 0, 0) when unrotated.
     @location(10) rot: vec4<f32>,
+    // (feather_px, glow_width_px, glow curve, gradient_radius_px); zeros when absent.
+    @location(11) soft: vec4<f32>,
+    @location(12) glow: vec4<f32>,
+    @location(13) grad_outer: vec4<f32>,
 };
 
 struct VsOut {
@@ -47,6 +55,9 @@ struct VsOut {
     @location(7) @interpolate(flat) cl_b: vec4<f32>,
     @location(8) @interpolate(flat) cl_r: vec4<f32>,
     @location(9) @interpolate(flat) cl_t: vec4<f32>,
+    @location(10) @interpolate(flat) soft: vec4<f32>,
+    @location(11) @interpolate(flat) glow: vec4<f32>,
+    @location(12) @interpolate(flat) grad_outer: vec4<f32>,
 };
 
 fn rounded_box_sdf(p: vec2<f32>, rect: vec4<f32>, radius: f32) -> f32 {
@@ -97,6 +108,9 @@ fn vs_main(in: VsIn, @builtin(vertex_index) vi: u32) -> VsOut {
     out.cl_b = in.clip_b;
     out.cl_r = in.clip_r;
     out.cl_t = in.clip_t;
+    out.soft = in.soft;
+    out.glow = in.glow;
+    out.grad_outer = in.grad_outer;
     return out;
 }
 
@@ -127,6 +141,18 @@ fn segment_sdf(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>, hw: f32, round: bool) -
     return rounded_box_sdf(local, vec4<f32>(-len * 0.5, -hw, len, hw * 2.0), 0.0);
 }
 
+// The glow's fade: 1 at the edge (t = 0), 0 at its reach (t = 1).
+fn glow_curve(t: f32, curve: f32) -> f32 {
+    if curve < 0.5 {
+        return 1.0 - t;
+    }
+    if curve < 1.5 {
+        return 1.0 - t * t * (3.0 - 2.0 * t);
+    }
+    let e = exp(-4.0);
+    return (exp(-4.0 * t) - e) / (1.0 - e);
+}
+
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let kind = in.s0.z;
@@ -139,12 +165,35 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         d = rounded_box_sdf(in.lp, vec4<f32>(-in.s1.x, -in.s1.y, in.s1.x * 2.0, in.s1.y * 2.0), in.s1.z);
     }
     let w = in.s0.w;
-    let cf = clamp(0.5 - d, 0.0, 1.0);
-    let cs = select(0.0, clamp(0.5 - (abs(d) - w * 0.5), 0.0, 1.0), w > 0.0);
+    var cf = clamp(0.5 - d, 0.0, 1.0);
+    var cs = select(0.0, clamp(0.5 - (abs(d) - w * 0.5), 0.0, 1.0), w > 0.0);
+    if in.soft.x > 0.0 {
+        let k = 1.0 + in.soft.x;
+        cf = clamp((0.5 - d) / k, 0.0, 1.0);
+        cs = select(0.0, clamp((0.5 - (abs(d) - w * 0.5)) / k, 0.0, 1.0), w > 0.0);
+    }
+    var fill = in.fill;
+    if in.soft.w > 0.0 {
+        let t = clamp(length(in.lp) / in.soft.w, 0.0, 1.0);
+        let pm = mix(
+            vec4<f32>(in.fill.rgb * in.fill.a, in.fill.a),
+            vec4<f32>(in.grad_outer.rgb * in.grad_outer.a, in.grad_outer.a),
+            t,
+        );
+        fill = vec4<f32>(select(vec3<f32>(0.0), pm.rgb / pm.a, pm.a > 0.0), pm.a);
+    }
     let a_s = in.stroke_color.a * cs;
-    let a_f = in.fill.a * cf;
-    let rgb = in.stroke_color.rgb * a_s + in.fill.rgb * a_f * (1.0 - a_s);
-    let a = a_s + a_f * (1.0 - a_s);
+    let a_f = fill.a * cf;
+    var rgb = in.stroke_color.rgb * a_s + fill.rgb * a_f * (1.0 - a_s);
+    var a = a_s + a_f * (1.0 - a_s);
+    if in.soft.y > 0.0 {
+        let has_fill = in.soft.w > 0.0 || any(in.fill != vec4<f32>(0.0));
+        let dd = min(select(1e9, d, has_fill), select(1e9, abs(d) - w * 0.5, w > 0.0));
+        let t = clamp(dd / in.soft.y, 0.0, 1.0);
+        let g = in.glow.a * glow_curve(t, in.soft.z);
+        rgb = rgb + in.glow.rgb * g * (1.0 - a);
+        a = a + g * (1.0 - a);
+    }
     let cov = clip_cov(in.clip.xy, in.cl_a, in.cl_b, in.cl_r, in.cl_t);
     return vec4<f32>(rgb * cov, a * cov);
 }

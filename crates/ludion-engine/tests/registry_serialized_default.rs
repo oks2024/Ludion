@@ -83,6 +83,12 @@ fn fixtures(name: &str) -> Vec<Value> {
                 "stroke": { "width": 2.0, "color": [0.0, 0.0, 0.0, 1.0] },
                 "rotation": 15.0,
             }),
+            json!({
+                "shape": { "type": "circle", "radius": 20.0 },
+                "gradient": { "inner": [1.0, 0.0, 0.0, 1.0], "outer": [0.0, 0.0, 1.0, 0.0], "radius": 30.0 },
+                "feather": 4.0,
+                "glow": { "color": [1.0, 1.0, 0.0, 0.5], "width": 12.0, "falloff": "linear" },
+            }),
         ],
         "SubtitleView" => vec![
             json!({}),

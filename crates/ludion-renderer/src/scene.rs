@@ -1225,6 +1225,59 @@ pub struct UiShapeStroke {
     pub color: [f32; 4],
 }
 
+/// How a [`UiShapeGlow`] fades from the edge to nothing.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum UiGlowCurve {
+    /// A straight ramp.
+    Linear,
+    /// A smooth ease in-out, `1 - smoothstep`.
+    Smooth,
+    /// A fast exponential tail.
+    Exp,
+}
+
+/// A halo outside a [`UiInstance::Shape`]'s drawn edge.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct UiShapeGlow {
+    /// How far the halo reaches, in pixels, above 0.
+    pub width_px: f32,
+    /// Linear RGBA at the edge, straight alpha.
+    pub color: [f32; 4],
+    /// The fade curve.
+    pub curve: UiGlowCurve,
+}
+
+/// A radial colour ramp from a [`UiInstance::Shape`]'s origin.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct UiShapeGradient {
+    /// Linear RGBA at the origin, straight alpha.
+    pub inner: [f32; 4],
+    /// Linear RGBA at `radius_px` and beyond, straight alpha.
+    pub outer: [f32; 4],
+    /// Where `outer` is reached, in pixels, above 0.
+    pub radius_px: f32,
+}
+
+/// The soft-edge options of a [`UiInstance::Shape`].
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct UiShapeSoft {
+    /// The edge ramps inward over `1 + feather_px` pixels; 0 is today's hard edge.
+    pub feather_px: f32,
+    /// A halo outside everything the shape draws.
+    pub glow: Option<UiShapeGlow>,
+    /// Replaces the fill.
+    pub gradient: Option<UiShapeGradient>,
+}
+
+impl UiShapeSoft {
+    /// No feather, glow or gradient.
+    pub const NONE: UiShapeSoft = UiShapeSoft {
+        feather_px: 0.0,
+        glow: None,
+        gradient: None,
+    };
+}
+
 /// How a [`UiPathStroke`] turns at a corner.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum UiPathJoin {
@@ -1313,6 +1366,8 @@ pub enum UiInstance {
         fill: Option<[f32; 4]>,
         /// The edge outline, or `None`.
         stroke: Option<UiShapeStroke>,
+        /// Feather, glow and gradient; the gradient draws in place of `fill`.
+        soft: UiShapeSoft,
         /// The fragment clip from the element's `UiGroup` chain.
         clip: UiClip,
         /// The element's rotation; when rotated `pivot_px == origin_px`.

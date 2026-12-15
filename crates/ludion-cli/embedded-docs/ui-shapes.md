@@ -1,12 +1,12 @@
 ---
-description: UiShape: line, circle, ring, arc, wedge, rounded_rect, polygon, polyline; fill, stroke, joins, hit
+description: UiShape: line, circle, ring, arc, wedge, rounded_rect, polygon, polyline; fill, glow, gradient
 ---
 
 # Screen shapes: `UiShape`
 
 **Scope:** `UiShape`, one SDF-drawn primitive in screen space. It shares `UiRect`'s canvas, anchors, `order`,
 `group`, `UiTween` and `UiWorldAnchor` (`ludion docs screen-ui`, `ludion docs ui-groups`,
-`ludion docs ui-tweens`). Dashes are not drawn.
+`ludion docs ui-tweens`). Soft edges: `feather`, `glow` and a radial `gradient` on the analytic kinds.
 
 ## The loop
 
@@ -40,6 +40,7 @@ Lengths are canvas units; angles are clock degrees (0 is 12 o'clock, clockwise).
 | `polyline` | `points`, `closed` (`false`), `join` (`miter`), `cap: butt|round` (`butt`) | stroke only; see Polylines |
 
 Other fields: `anchor` (`top_left`), `offset` (`[0,0]`, +Y down), `group`, `fill: [r,g,b,a]`, `stroke: {width, color}`,
+`feather`, `glow`, `gradient` (see Soft edges),
 `dash: {on, off}` (none; see Dashes), `rotation` (degrees clockwise, `0`), `order` (`0`), `visible` (`true`). A shape with neither fill nor stroke
 draws nothing; so does `sweep_deg: 0` and a zero-length butt line.
 
@@ -56,7 +57,38 @@ draws nothing; so does `sweep_deg: 0` and a zero-length butt line.
   when there is no fill, and always on `line`/`arc`); `size` is `L2300`. There is no `sweep_deg` track.
 - **Hit:** `ludion::math::ui_shape_hit(&shape, viewport, cursor)` tests the fill (`d < 0`) or the stroke band
   for the ungrouped, untweened shape with its own `rotation` turned back. `ui_hit` adds group, tween, anchor
-  and clip. Both agree with the draw to the 1 px anti-aliasing band.
+  and clip. Both agree with the draw to the 1 px anti-aliasing band. They ignore `glow` and `feather`, and
+  so do element bounds and layout: a cursor in the halo misses.
+
+## Soft edges, glow and gradients
+
+```yaml
+  - name: orb
+    components:
+      UiShape:
+        anchor: center
+        shape: { type: circle, radius: 60 }
+        gradient: { inner: [1.0, 0.9, 0.5, 1.0], outer: [0.9, 0.3, 0.1, 0.0] }
+        feather: 6
+        glow: { color: [1.0, 0.6, 0.2, 0.6], width: 40, falloff: exp }
+```
+
+- `feather` (`0`, canvas units): fades coverage inward from the edge over `1 + feather` px. A band thinner than
+  the feather never reaches full opacity: its peak coverage is `(0.5 + half_width) / (1 + feather)`, with
+  `half_width` in px.
+- `glow: {color, width, falloff}`: a halo reaching `width` past the drawn edge, fading from `color` to nothing;
+  `falloff` is `linear`, `smooth` (default) or `exp`. It follows the fill and the stroke, including a
+  stroke-only `line` or `arc`, and is drawn behind the shape, so it shows through a translucent fill. `smooth`
+  is `1 - smoothstep` (an ease in-out). The glow fills everything outside the drawn edge within `width`,
+  including a ring's hole and a wedge's missing sweep, and shows under a transparent gradient stop. A shape
+  with only `glow` (no fill, gradient or stroke) draws nothing, without a warning.
+- `gradient: {inner, outer, radius}`: a radial ramp from the origin, `inner` there and `outer` at `radius`
+  and beyond, replacing `fill` (with both, the gradient wins). `radius` defaults to the shape's `radius` for a
+  circle, ring or wedge and to the half-diagonal for a `rounded_rect`. Not on `line`, `arc` or `polyline`.
+- Not yet on `polygon` or `polyline`, nor `glow`/`feather` with a `dash`: `L1621`. A negative `feather` or glow
+  `width`, or a gradient `radius <= 0`, is `L1621` too. Absent fields draw exactly as before.
+- **Tweens:** `opacity` multiplies the glow and both gradient stops; `scale` scales `feather`, the glow
+  `width` and `gradient.radius`; a `color` track on a gradient shape is skipped (`L2300`).
 
 ## Polygons
 

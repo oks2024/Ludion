@@ -2159,7 +2159,7 @@ pub mod code {
     pub const UI_TWEEN_INVALID: DiagnosticCode = DiagnosticCode::new("L1610");
     /// `L1611` — a `UiWorldAnchor` has a non-finite number, a negative `margin`, or a bad `fade` or `distance_scale`.
     pub const UI_WORLD_ANCHOR_INVALID: DiagnosticCode = DiagnosticCode::new("L1611");
-    /// `L2300` — a `UiTween` or `UiWorldAnchor` names something its element cannot take; skipped.
+    /// `L2300` — a `UiTween` or `UiWorldAnchor` names something its element cannot take (a `color` track on a `UiShape` with a `gradient`, for one); skipped.
     pub const UI_MOTION_UNSUPPORTED: DiagnosticCode = DiagnosticCode::new("L2300");
     /// `L1640` — a `Tween` track has the wrong `from`/`to` arity, a non-finite value, a negative
     /// `duration`, or shares its `field` and `start` with another track.
@@ -2191,7 +2191,7 @@ pub mod code {
     pub const UI_RADIAL_INVALID: DiagnosticCode = DiagnosticCode::new("L1619");
     /// `L1620` — a `UiRect`, `UiText` or `UiGroup` `rotation` is not finite.
     pub const UI_ROTATION_INVALID: DiagnosticCode = DiagnosticCode::new("L1620");
-    /// `L1621` — a `UiShape` has a non-finite number, a bad radius, thickness, sweep, size or stroke width, a fill or missing stroke on a stroke-only kind, a bad polygon (non-finite or over 256 points, or a stroke), or a bad `dash`.
+    /// `L1621` — a `UiShape` has a non-finite number, a bad radius, thickness, sweep, size or stroke width, a fill or missing stroke on a stroke-only kind, a bad polygon (non-finite or over 256 points, or a stroke), a bad `dash`, a bad `feather`, `glow` or `gradient`, or any of those three on a polygon or polyline, or a `glow` or non-zero `feather` on a shape with a `dash`.
     pub const UI_SHAPE_INVALID: DiagnosticCode = DiagnosticCode::new("L1621");
     /// `L1622` — a `UiText` or `UiList` `shadow` has a non-finite offset or colour, or a softness that is non-finite or outside `[0, 1]`.
     pub const UI_TEXT_SHADOW_INVALID: DiagnosticCode = DiagnosticCode::new("L1622");
@@ -11040,8 +11040,9 @@ Fix: write finite numbers, a `margin` of zero or more canvas units, a `fade` or 
         severity: Severity::Warning,
         title: "a UI tween or world anchor does not apply to its element",
         explanation: "\
-A `UiTween` track names a field its element cannot take (`scale` and `color` need a `UiRect` or
-`UiText`, `size` needs a `UiRect`), or a `UiWorldAnchor` sits on a `fill: true` rect, which ignores its
+A `UiTween` track names a field its element cannot take (`scale` needs a `UiRect`, `UiText`, `UiShape` or
+`UiGroup`; `color` needs a `UiRect`, a `UiText` or a `UiShape` without a `gradient`; `size` needs a
+`UiRect` or `UiGroup`), or a `UiWorldAnchor` sits on a `fill: true` rect, which ignores its
 anchor. The track or anchor is skipped and the element draws as if it were absent. Reported once per
 entity and field, as a degraded warning at render time.
 
@@ -11238,11 +11239,16 @@ not in `(0, radius]`; a `wedge` `inner_radius` outside `[0, radius)`; a `sweep_d
 negative `size` component or `corner_radius`; a stroke `width` that is not above 0; a `fill` on a `line` or
 `arc` (they draw only their stroke); a `line` or `arc` with no `stroke`; a `polygon` point that is not
 finite, more than 256 `polygon` points, or a `stroke` on a `polygon`; a bad `dash` (a non-finite `on` or
-`off`, an `on` not above 0, a negative `off`, or a `dash` with no `stroke`). The pointer
+`off`, an `on` not above 0, a negative `off`, or a `dash` with no `stroke`); a negative `feather` or
+`glow.width`; a `gradient.radius` that is not above 0; a `gradient` on a `line`, `arc` or `polyline`; or a
+`feather`, `glow` or `gradient` on a `polygon` or `polyline`; or a `glow` or non-zero `feather` with a
+`dash`. The pointer
 (`/entities/{i}/components/UiShape/{field}`) names the field. A scene with one is refused.
 
 Fix: correct the field; give a `line` or `arc` a `stroke` and drop its `fill`; give a `dash` an `on` above 0,
-an `off` of 0 or more, and a `stroke`.",
+an `off` of 0 or more, and a `stroke`; keep `feather` and `glow.width` at 0 or more, give a `gradient` a
+fill-able shape (not a `line`, `arc` or `polyline`), and draw soft edges on a circle, ring, arc, wedge,
+rounded_rect or line; drop the `dash` or the `glow` and `feather` that go with it.",
     },
     CodeEntry {
         code: code::UI_TEXT_SHADOW_INVALID,

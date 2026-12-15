@@ -3,7 +3,7 @@ use std::sync::Arc;
 use ludion_core::math::glam::{Mat3, Mat4, Vec4};
 
 use super::*;
-use crate::scene::{MeshInstance, RenderScene};
+use crate::scene::{MeshInstance, RenderScene, UiShapeGradient};
 
 mod atmosphere;
 mod blended;
@@ -876,10 +876,10 @@ fn ui_rotation_packs_cos_sin_and_pivot() {
 }
 
 /// An unclipped, unrotated shape packs the identity clip and rotation, and the instance struct is the
-/// eleven `vec4`s the shader declares.
+/// fourteen `vec4`s the shader declares.
 #[test]
 fn ui_shape_raw_packs_identity_clip_and_rotation() {
-    assert_eq!(std::mem::size_of::<UiShapeInstanceRaw>(), 11 * 16);
+    assert_eq!(std::mem::size_of::<UiShapeInstanceRaw>(), 14 * 16);
     let raw = ui_shape_raw(
         [100.0, 50.0],
         &UiShapeGeometry::Sector {
@@ -890,9 +890,14 @@ fn ui_shape_raw_packs_identity_clip_and_rotation() {
         },
         Some([1.0; 4]),
         None,
+        &UiShapeSoft::NONE,
         &UiClip::NONE,
         &UiRotation::NONE,
     );
+    assert_eq!(raw.soft, [0.0; 4]);
+    assert_eq!(raw.glow_color, [0.0; 4]);
+    assert_eq!(raw.gradient_outer, [0.0; 4]);
+    assert_eq!(raw.fill, [1.0; 4]);
     assert_eq!(raw.clip_t, [1.0, 0.0, 1.0, 0.0]);
     assert_eq!(raw.rot, [1.0, 0.0, 0.0, 0.0]);
     assert_eq!(raw.stroke_color, [0.0; 4]);
@@ -918,6 +923,7 @@ fn ui_shape_raw_packs_the_sector_mid_angle() {
             width_px: 4.0,
             color: [0.0, 1.0, 0.0, 1.0],
         }),
+        &UiShapeSoft::NONE,
         &UiClip::NONE,
         &UiRotation::NONE,
     );
@@ -929,6 +935,44 @@ fn ui_shape_raw_packs_the_sector_mid_angle() {
     assert_eq!(raw.s1, [30.0, 20.0, 0.0, 0.0]);
     assert_eq!(raw.s0[3], 4.0);
     assert_eq!(raw.stroke_color, [0.0, 1.0, 0.0, 1.0]);
+}
+
+/// Feather, glow and gradient pack into the three soft rows, the gradient's inner stop replaces the fill
+/// row, and the quad pads by the glow width on each side.
+#[test]
+fn ui_shape_raw_packs_soft_options() {
+    let soft = UiShapeSoft {
+        feather_px: 3.0,
+        glow: Some(UiShapeGlow {
+            width_px: 10.0,
+            color: [1.0, 0.5, 0.25, 0.75],
+            curve: UiGlowCurve::Exp,
+        }),
+        gradient: Some(UiShapeGradient {
+            inner: [0.1, 0.2, 0.3, 0.4],
+            outer: [0.5, 0.6, 0.7, 0.8],
+            radius_px: 20.0,
+        }),
+    };
+    let raw = ui_shape_raw(
+        [100.0, 50.0],
+        &UiShapeGeometry::Sector {
+            radius_outer: 20.0,
+            radius_inner: 0.0,
+            start: 0.0,
+            sweep: std::f32::consts::TAU,
+        },
+        Some([1.0; 4]),
+        None,
+        &soft,
+        &UiClip::NONE,
+        &UiRotation::NONE,
+    );
+    assert_eq!(raw.soft, [3.0, 10.0, 2.0, 20.0]);
+    assert_eq!(raw.glow_color, [1.0, 0.5, 0.25, 0.75]);
+    assert_eq!(raw.gradient_outer, [0.5, 0.6, 0.7, 0.8]);
+    assert_eq!(raw.fill, [0.1, 0.2, 0.3, 0.4]);
+    assert_eq!(raw.rect, [69.0, 19.0, 62.0, 62.0]);
 }
 
 /// `local_bounds` for each geometry, padded by half the stroke.

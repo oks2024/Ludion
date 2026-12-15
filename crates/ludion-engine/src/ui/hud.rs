@@ -158,12 +158,17 @@ pub(crate) fn anchor_views(
 /// Which element a tween or anchor sits on, which decides the fields it can take.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum HudElement {
-    Rect { fill: bool },
+    Rect {
+        fill: bool,
+    },
     Text,
     List,
     Radial,
     Group,
-    Shape,
+    /// `gradient`: the shape's colour is its gradient, which a `color` track cannot replace.
+    Shape {
+        gradient: bool,
+    },
 }
 
 impl HudElement {
@@ -176,12 +181,16 @@ impl HudElement {
             UiTweenField::Scale => !matches!(self, HudElement::List),
             UiTweenField::Rotation => matches!(
                 self,
-                HudElement::Rect { .. } | HudElement::Text | HudElement::Group | HudElement::Shape
+                HudElement::Rect { .. }
+                    | HudElement::Text
+                    | HudElement::Group
+                    | HudElement::Shape { .. }
             ),
-            UiTweenField::Color => matches!(
-                self,
-                HudElement::Rect { .. } | HudElement::Text | HudElement::Shape
-            ),
+            UiTweenField::Color => match self {
+                HudElement::Rect { .. } | HudElement::Text => true,
+                HudElement::Shape { gradient } => !gradient,
+                _ => false,
+            },
             UiTweenField::Size => matches!(self, HudElement::Rect { .. } | HudElement::Group),
         }
     }
@@ -216,7 +225,7 @@ fn element_name(element: HudElement) -> &'static str {
         HudElement::List => "UiList",
         HudElement::Radial => "UiRadial",
         HudElement::Group => "UiGroup",
-        HudElement::Shape => "UiShape",
+        HudElement::Shape { .. } => "UiShape",
     }
 }
 
@@ -292,7 +301,7 @@ fn sample(
                     element_name(element),
                 ),
             )
-            .with_help("`color` needs a `UiRect` or `UiText`, `scale` and `rotation` a `UiRect`, `UiText` or `UiGroup`, `size` a `UiRect` or `UiGroup`, and a `UiRadial` takes none (tween its group); `ludion explain L2300`"),
+            .with_help("`color` needs a `UiRect`, `UiText` or a `UiShape` without a `gradient`, `scale` and `rotation` a `UiRect`, `UiText` or `UiGroup`, `size` a `UiRect` or `UiGroup`, and a `UiRadial` takes none (tween its group); `ludion explain L2300`"),
         ));
     }
     let at = |field: UiTweenField| {
@@ -349,7 +358,10 @@ pub(crate) fn pre_shape<'a>(
     shape: &'a UiShape,
     degraded: &mut Vec<(String, Diagnostic)>,
 ) -> Cow<'a, UiShape> {
-    let s = sample(frame, id, HudElement::Shape, degraded);
+    let element = HudElement::Shape {
+        gradient: shape.gradient.is_some(),
+    };
+    let s = sample(frame, id, element, degraded);
     if s.opacity.is_none() && s.offset.is_none() && s.color.is_none() {
         return Cow::Borrowed(shape);
     }
@@ -374,6 +386,13 @@ pub(crate) fn pre_shape<'a>(
         }
         if let Some(stroke) = &mut out.stroke {
             fade(&mut stroke.color, opacity);
+        }
+        if let Some(glow) = &mut out.glow {
+            fade(&mut glow.color, opacity);
+        }
+        if let Some(gradient) = &mut out.gradient {
+            fade(&mut gradient.inner, opacity);
+            fade(&mut gradient.outer, opacity);
         }
     }
     Cow::Owned(out)
@@ -562,6 +581,7 @@ pub(crate) fn transform_instances(
                 origin_px,
                 geometry,
                 stroke,
+                soft,
                 rotation,
                 ..
             } => {
@@ -570,6 +590,7 @@ pub(crate) fn transform_instances(
                 if let Some(stroke) = stroke {
                     stroke.width_px *= scale;
                 }
+                scale_soft(soft, scale);
                 turn(rotation);
             }
             UiInstance::Polygon {
@@ -606,6 +627,17 @@ fn scale_points(points: &mut [[f32; 2]], k: f32) {
     }
 }
 
+/// Scales every length of a shape's soft options by `k`.
+fn scale_soft(soft: &mut ludion_renderer::UiShapeSoft, k: f32) {
+    soft.feather_px *= k;
+    if let Some(glow) = &mut soft.glow {
+        glow.width_px *= k;
+    }
+    if let Some(gradient) = &mut soft.gradient {
+        gradient.radius_px *= k;
+    }
+}
+
 fn multiply_alpha(instances: &mut [UiEntry], opacity: f32) {
     for (_, _, instance) in instances {
         match instance {
@@ -624,12 +656,21 @@ fn multiply_alpha(instances: &mut [UiEntry], opacity: f32) {
                     shadow.color[3] *= opacity;
                 }
             }
-            UiInstance::Shape { fill, stroke, .. } => {
+            UiInstance::Shape {
+                fill, stroke, soft, ..
+            } => {
                 if let Some(fill) = fill {
                     fill[3] *= opacity;
                 }
                 if let Some(stroke) = stroke {
                     stroke.color[3] *= opacity;
+                }
+                if let Some(glow) = &mut soft.glow {
+                    glow.color[3] *= opacity;
+                }
+                if let Some(gradient) = &mut soft.gradient {
+                    gradient.inner[3] *= opacity;
+                    gradient.outer[3] *= opacity;
                 }
             }
             UiInstance::Polygon { fill, stroke, .. } => {
@@ -742,7 +783,7 @@ fn place(
     // A shape scales and turns about its origin, not its bounds centre (decision 55).
     let centre = match (element, &entries[start].2) {
         (
-            HudElement::Shape,
+            HudElement::Shape { .. },
             UiInstance::Shape { origin_px, .. } | UiInstance::Polygon { origin_px, .. },
         ) => *origin_px,
         _ => [(b[0] + b[2]) * 0.5, (b[1] + b[3]) * 0.5],
@@ -947,6 +988,7 @@ fn rotate_into_group(instances: &mut [UiEntry], xf: &GroupXf) {
                 origin_px,
                 geometry,
                 stroke,
+                soft,
                 ..
             } => {
                 *origin_px = moved;
@@ -954,6 +996,7 @@ fn rotate_into_group(instances: &mut [UiEntry], xf: &GroupXf) {
                 if let Some(stroke) = stroke {
                     stroke.width_px *= xf.scale;
                 }
+                scale_soft(soft, xf.scale);
             }
             UiInstance::Polygon {
                 origin_px,
@@ -1460,6 +1503,7 @@ mod tests {
                     width_px: 4.0,
                     color: [0.0, 0.0, 0.0, 1.0],
                 }),
+                soft: ludion_renderer::UiShapeSoft::NONE,
                 clip: UiClip::NONE,
                 rotation: UiRotation::NONE,
             },
@@ -1504,6 +1548,65 @@ mod tests {
         assert_eq!(origin, [210.0, 120.0]);
         assert_eq!((outer, inner, stroke), (80.0, 60.0, 8.0));
         assert_eq!(rotation, UiRotation::NONE);
+    }
+
+    fn soft_row() -> UiEntry {
+        use ludion_renderer::{UiGlowCurve, UiShapeGlow, UiShapeGradient, UiShapeSoft};
+        let mut row = shape_row([100.0, 50.0]);
+        let UiInstance::Shape { soft, .. } = &mut row.2 else {
+            unreachable!()
+        };
+        *soft = UiShapeSoft {
+            feather_px: 3.0,
+            glow: Some(UiShapeGlow {
+                width_px: 10.0,
+                color: [1.0, 0.0, 0.0, 0.8],
+                curve: UiGlowCurve::Smooth,
+            }),
+            gradient: Some(UiShapeGradient {
+                inner: [1.0, 1.0, 1.0, 1.0],
+                outer: [0.0, 0.0, 0.0, 0.5],
+                radius_px: 20.0,
+            }),
+        };
+        row
+    }
+
+    fn soft_of(row: &UiEntry) -> ludion_renderer::UiShapeSoft {
+        let UiInstance::Shape { soft, .. } = &row.2 else {
+            unreachable!()
+        };
+        *soft
+    }
+
+    #[test]
+    fn a_scaled_group_scales_a_shapes_feather_glow_and_gradient_on_both_paths() {
+        let plain = GroupXf {
+            scale: 2.0,
+            ..identity_xf()
+        };
+        let rotated = GroupXf {
+            rotation: 0.3,
+            ..plain
+        };
+        for xf in [plain, rotated] {
+            let mut rows = vec![soft_row()];
+            apply_group(&mut rows, 0, Some(xf));
+            let soft = soft_of(&rows[0]);
+            assert_eq!(soft.feather_px, 6.0);
+            assert_eq!(soft.glow.unwrap().width_px, 20.0);
+            assert_eq!(soft.gradient.unwrap().radius_px, 40.0);
+        }
+    }
+
+    #[test]
+    fn a_groups_opacity_fades_a_shapes_glow_and_both_gradient_stops() {
+        let mut rows = vec![soft_row()];
+        multiply_alpha(&mut rows, 0.5);
+        let soft = soft_of(&rows[0]);
+        assert_eq!(soft.glow.unwrap().color[3], 0.4);
+        let gradient = soft.gradient.unwrap();
+        assert_eq!((gradient.inner[3], gradient.outer[3]), (0.5, 0.25));
     }
 
     #[test]
@@ -1583,7 +1686,7 @@ mod tests {
             &frame,
             &mut WorldAffines::new(),
             EntityId::new(0, 0),
-            HudElement::Shape,
+            HudElement::Shape { gradient: false },
             Anchor::TopLeft,
             &mut rows,
             0,
@@ -1603,10 +1706,10 @@ mod tests {
 
     #[test]
     fn element_support_matrix() {
-        assert!(HudElement::Shape.supports(UiTweenField::Scale));
-        assert!(HudElement::Shape.supports(UiTweenField::Rotation));
-        assert!(HudElement::Shape.supports(UiTweenField::Color));
-        assert!(!HudElement::Shape.supports(UiTweenField::Size));
+        assert!(HudElement::Shape { gradient: false }.supports(UiTweenField::Scale));
+        assert!(HudElement::Shape { gradient: false }.supports(UiTweenField::Rotation));
+        assert!(HudElement::Shape { gradient: false }.supports(UiTweenField::Color));
+        assert!(!HudElement::Shape { gradient: false }.supports(UiTweenField::Size));
         let rect = HudElement::Rect { fill: false };
         assert!(rect.supports(UiTweenField::Size));
         assert!(!HudElement::Text.supports(UiTweenField::Size));

@@ -73,7 +73,8 @@ use crate::scene::{
     DebugSegment, DecalMaps, DropShadowInstance, FontDraw, GroundMarkerInstance, MapImage,
     MeshData, MeshShape, MeshTexture, MeshTextures, ParticleInstance, PostData, RenderScene,
     SpriteInstance, TERRAIN_RECEIVER, TextureImage, TextureWrap, TonemapOperator, TrailStrip,
-    UiClip, UiClipBox, UiInstance, UiRotation, UiShapeGeometry, UiShapeStroke,
+    UiClip, UiClipBox, UiGlowCurve, UiInstance, UiRotation, UiShapeGeometry, UiShapeGlow,
+    UiShapeSoft, UiShapeStroke,
 };
 use crate::screen_effect::{ScreenEffectData, effect_params, ui_segments};
 use crate::shader_reload::{
@@ -292,7 +293,7 @@ struct UiRectInstanceRaw {
 /// One screen-space UI shape instance, matching `ui_shape.wgsl`'s `VsIn`: the bounds quad
 /// `[x, y, w, h]`; `s0 = [origin_x, origin_y, kind, stroke_width]` (kind 0 sector, 1 segment, 2 box);
 /// `s1`/`s2` the kind's parameters (see [`ui_shape_raw`]); the fill and stroke colours (zeros when
-/// none); the packed clip and the rotation, as on [`UiRectInstanceRaw`].
+/// none); the packed clip and the rotation, as on [`UiRectInstanceRaw`]; then the soft rows.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable, PartialEq, Debug)]
 struct UiShapeInstanceRaw {
@@ -307,16 +308,22 @@ struct UiShapeInstanceRaw {
     clip_r: [f32; 4],
     clip_t: [f32; 4],
     rot: [f32; 4],
+    /// `[feather_px, glow_width_px, falloff (0 linear, 1 smooth, 2 exp), gradient_radius_px]`;
+    /// zeros when the shape has no soft options.
+    soft: [f32; 4],
+    glow_color: [f32; 4],
+    gradient_outer: [f32; 4],
 }
 
 /// Packs a [`UiInstance::Shape`]'s parts. The quad is the geometry's bounds padded by 1 px of
-/// anti-aliasing; a sector's `s2` is `[sin m, cos m, sin h, cos h]` for the mid angle `m` and half
+/// anti-aliasing plus the glow width; a sector's `s2` is `[sin m, cos m, sin h, cos h]` for the mid angle `m` and half
 /// sweep `h`, and `s1[2]` flags a sweep of a whole turn.
 fn ui_shape_raw(
     origin_px: [f32; 2],
     geometry: &UiShapeGeometry,
     fill: Option<[f32; 4]>,
     stroke: Option<UiShapeStroke>,
+    soft: &UiShapeSoft,
     clip: &UiClip,
     rotation: &UiRotation,
 ) -> UiShapeInstanceRaw {
@@ -358,23 +365,37 @@ fn ui_shape_raw(
         }
     };
     let [clip_a, clip_b, clip_r, clip_t] = ui_clip_raw(clip);
+    let pad = 1.0 + soft.glow.map_or(0.0, |g| g.width_px);
+    let curve = |g: &UiShapeGlow| match g.curve {
+        UiGlowCurve::Linear => 0.0,
+        UiGlowCurve::Smooth => 1.0,
+        UiGlowCurve::Exp => 2.0,
+    };
     UiShapeInstanceRaw {
         rect: [
-            origin_px[0] + l - 1.0,
-            origin_px[1] + t - 1.0,
-            r - l + 2.0,
-            b - t + 2.0,
+            origin_px[0] + l - pad,
+            origin_px[1] + t - pad,
+            r - l + 2.0 * pad,
+            b - t + 2.0 * pad,
         ],
         s0: [origin_px[0], origin_px[1], kind, stroke_w],
         s1,
         s2,
-        fill: fill.unwrap_or([0.0; 4]),
+        fill: soft.gradient.map_or(fill.unwrap_or([0.0; 4]), |g| g.inner),
         stroke_color: stroke.map_or([0.0; 4], |s| s.color),
         clip_a,
         clip_b,
         clip_r,
         clip_t,
         rot: ui_rotation_raw(rotation),
+        soft: [
+            soft.feather_px,
+            soft.glow.map_or(0.0, |g| g.width_px),
+            soft.glow.as_ref().map_or(0.0, curve),
+            soft.gradient.map_or(0.0, |g| g.radius_px),
+        ],
+        glow_color: soft.glow.map_or([0.0; 4], |g| g.color),
+        gradient_outer: soft.gradient.map_or([0.0; 4], |g| g.outer),
     }
 }
 
@@ -3824,12 +3845,13 @@ impl Renderer {
                         geometry,
                         fill,
                         stroke,
+                        soft,
                         clip,
                         rotation,
                     }) = ui.get(i)
                     {
                         raws.push(ui_shape_raw(
-                            *origin_px, geometry, *fill, *stroke, clip, rotation,
+                            *origin_px, geometry, *fill, *stroke, soft, clip, rotation,
                         ));
                         i += 1;
                     }
@@ -11474,7 +11496,7 @@ const TRAIL_VERTEX_ATTRS: [wgpu::VertexAttribute; 4] =
 /// locations 0-7.
 /// UI-shape per-instance attributes (`UiShapeInstanceRaw`: rect, three kind rows, fill, stroke colour,
 /// clip a, b, r, t, rot), one `Float32x4` each.
-const UI_SHAPE_INSTANCE_ATTRS: [wgpu::VertexAttribute; 11] = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x4, 8 => Float32x4, 9 => Float32x4, 10 => Float32x4];
+const UI_SHAPE_INSTANCE_ATTRS: [wgpu::VertexAttribute; 14] = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x4, 8 => Float32x4, 9 => Float32x4, 10 => Float32x4, 11 => Float32x4, 12 => Float32x4, 13 => Float32x4];
 const UI_RECT_INSTANCE_ATTRS: [wgpu::VertexAttribute; 8] = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x4];
 /// Debug-line per-vertex attributes (`DebugLineVertexRaw`: position/color), locations 0-1.
 const DEBUG_LINE_VERTEX_ATTRS: [wgpu::VertexAttribute; 2] =

@@ -10,12 +10,15 @@ use ludion_core::ids::EntityId;
 use ludion_core::time::{SimTime, TickRate};
 use ludion_engine::Engine;
 use ludion_engine::components::{
-    Anchor, UiDash, UiLineCap, UiLineJoin, UiRect, UiShape, UiShapeType, UiStroke,
+    Anchor, UiDash, UiGlow, UiGlowFalloff, UiGradient, UiLineCap, UiLineJoin, UiRect, UiShape,
+    UiShapeType, UiStroke,
 };
 use ludion_engine::ui::{ui_hit, ui_tween_sample};
 use ludion_protocol::Command;
 use ludion_protocol::command::SimStepParams;
-use ludion_renderer::{RenderScene, UiClip, UiInstance, UiRotation, UiShapeGeometry};
+use ludion_renderer::{
+    RenderScene, UiClip, UiGlowCurve, UiInstance, UiRotation, UiShapeGeometry, UiShapeSoft,
+};
 
 const SCENE: &str = "\
 format: 1
@@ -101,6 +104,68 @@ fn shapes(scene: &RenderScene) -> Vec<&UiInstance> {
         .iter()
         .filter(|instance| matches!(instance, UiInstance::Shape { .. }))
         .collect()
+}
+
+/// Pinned before `feather`, `glow` and `gradient` existed: a scene that never names them hashes to
+/// the same `WorldHash` after they were added.
+#[test]
+fn a_scene_without_soft_fields_keeps_its_world_hash() {
+    let entities = "
+  - components:
+      UiShape:
+        shape:
+          type: circle
+          radius: 40.0
+        fill:
+          - 1.0
+          - 0.5
+          - 0.25
+          - 1.0
+        stroke:
+          width: 4.0
+          color:
+            - 1.0
+            - 1.0
+            - 1.0
+            - 1.0
+        dash:
+          on: 8.0
+          off: 4.0
+  - components:
+      UiShape:
+        shape:
+          type: ring
+          radius: 100.0
+          thickness: 20.0
+          sweep_deg: 270.0
+        fill:
+          - 0.1
+          - 0.2
+          - 0.3
+          - 1.0
+  - components:
+      UiShape:
+        shape:
+          type: line
+          from:
+            - 0.0
+            - 0.0
+          to:
+            - 120.0
+            - 40.0
+        stroke:
+          width: 6.0
+          color:
+            - 1.0
+            - 0.0
+            - 0.0
+            - 1.0
+";
+    let scene = [SCENE, entities].concat();
+    let mut engine = Engine::builder().build().expect("the engine builds");
+    engine.load_inline_scene(&scene).expect("the scene loads");
+    let hash = engine.world_hash().expect("the world hashes").to_string();
+    assert_eq!(hash, "c940c9f8c9e811c7");
 }
 
 #[test]
@@ -776,4 +841,192 @@ fn ui_hit_misses_in_a_dash_gap() {
     assert!(hit(10.0), "on a dash");
     assert!(!hit(30.0), "in a gap");
     assert!(hit(50.0), "on the next dash");
+}
+
+fn glowing_disc() -> UiShape {
+    UiShape {
+        feather: 10.0,
+        glow: Some(UiGlow {
+            color: [1.0, 0.5, 0.0, 0.5],
+            width: 100.0,
+            falloff: UiGlowFalloff::Exp,
+        }),
+        ..disc(40.0, 0)
+    }
+}
+
+fn soft_of(scene: &RenderScene) -> (UiShapeSoft, Option<[f32; 4]>) {
+    let [UiInstance::Shape { soft, fill, .. }] = shapes(scene)[..] else {
+        panic!("one shape");
+    };
+    (*soft, *fill)
+}
+
+#[test]
+fn soft_fields_extract_in_pixels_with_the_gradient_default_reaching_the_outer_extent() {
+    let mut engine = engine();
+    let gradient = UiGradient {
+        inner: [1.0, 0.0, 0.0, 1.0],
+        outer: [0.0, 0.0, 1.0, 0.0],
+        radius: None,
+    };
+    spawn(
+        &mut engine,
+        UiShape {
+            gradient: Some(gradient),
+            ..glowing_disc()
+        },
+    );
+    let ps = engine.render_size().1 as f32 / 1080.0;
+    let (soft, _) = soft_of(&extract(&mut engine));
+    assert!((soft.feather_px - 10.0 * ps).abs() < 1e-4);
+    let glow = soft.glow.expect("a glow");
+    assert!((glow.width_px - 100.0 * ps).abs() < 1e-3);
+    assert_eq!(
+        (glow.color, glow.curve),
+        ([1.0, 0.5, 0.0, 0.5], UiGlowCurve::Exp)
+    );
+    let g = soft.gradient.expect("a gradient");
+    assert_eq!((g.inner, g.outer), (gradient.inner, gradient.outer));
+    assert!((g.radius_px - 40.0 * ps).abs() < 1e-3, "{}", g.radius_px);
+}
+
+#[test]
+fn a_zero_width_glow_and_absent_fields_extract_as_none() {
+    let mut engine = engine();
+    spawn(
+        &mut engine,
+        UiShape {
+            glow: Some(UiGlow {
+                color: [1.0; 4],
+                width: 0.0,
+                falloff: UiGlowFalloff::Linear,
+            }),
+            ..disc(40.0, 0)
+        },
+    );
+    assert_eq!(soft_of(&extract(&mut engine)).0, UiShapeSoft::NONE);
+}
+
+#[test]
+fn a_colour_track_on_a_gradient_shape_is_skipped_with_one_l2300() {
+    let mut engine = engine();
+    let gradient = UiGradient {
+        inner: [1.0, 0.0, 0.0, 1.0],
+        outer: [0.0, 0.0, 1.0, 1.0],
+        radius: Some(30.0),
+    };
+    let id = spawn(
+        &mut engine,
+        UiShape {
+            fill: None,
+            gradient: Some(gradient),
+            ..disc(40.0, 0)
+        },
+    );
+    let tween = track(UiTweenField::Color, &[0.0; 4], &[0.0, 1.0, 0.0, 1.0]);
+    engine.world_mut().insert(id, tween).unwrap();
+    step(&mut engine, 30);
+    let (soft, fill) = soft_of(&extract(&mut engine));
+    let kept = soft.gradient.expect("the gradient stays");
+    assert_eq!((kept.inner, kept.outer), (gradient.inner, gradient.outer));
+    assert_eq!(fill, None);
+    extract(&mut engine);
+    let reported = engine
+        .world()
+        .resource::<ludion_engine::Diagnostics>()
+        .map_or(0, |d| {
+            d.reported(ludion_core::codes::code::UI_MOTION_UNSUPPORTED)
+                .count()
+        });
+    assert_eq!(reported, 1);
+}
+
+#[test]
+fn a_colour_track_on_a_plain_circle_still_replaces_the_fill() {
+    let mut engine = engine();
+    let id = spawn(&mut engine, disc(40.0, 0));
+    let to = [0.0, 1.0, 0.0, 1.0];
+    engine
+        .world_mut()
+        .insert(id, track(UiTweenField::Color, &to, &to))
+        .unwrap();
+    step(&mut engine, 30);
+    assert_eq!(soft_of(&extract(&mut engine)).1, Some(to));
+}
+
+#[test]
+fn an_opacity_track_fades_the_glow_and_both_gradient_stops() {
+    let mut engine = engine();
+    let id = spawn(
+        &mut engine,
+        UiShape {
+            fill: None,
+            gradient: Some(UiGradient {
+                inner: [1.0; 4],
+                outer: [1.0; 4],
+                radius: Some(30.0),
+            }),
+            ..glowing_disc()
+        },
+    );
+    engine
+        .world_mut()
+        .insert(id, track(UiTweenField::Opacity, &[0.5], &[0.5]))
+        .unwrap();
+    step(&mut engine, 30);
+    let (soft, _) = soft_of(&extract(&mut engine));
+    let g = soft.gradient.unwrap();
+    assert_eq!((g.inner[3], g.outer[3]), (0.5, 0.5));
+    assert_eq!(soft.glow.unwrap().color[3], 0.25);
+}
+
+#[test]
+fn ui_hit_ignores_glow_and_feather() {
+    let mut engine = engine();
+    let plain = spawn(&mut engine, disc(40.0, 0));
+    let soft = spawn(&mut engine, glowing_disc());
+    let (w, h) = engine.render_size();
+    let ps = h as f32 / 1080.0;
+    let now = SimTime::from_ticks(0, TickRate::DEFAULT);
+    for r in [0.0, 39.0, 41.0, 80.0] {
+        let at = [w as f32 * 0.5 + r * ps, h as f32 * 0.5];
+        let hit = |id| ui_hit(engine.world(), id, engine.render_size(), at, now);
+        assert_eq!(hit(soft), hit(plain), "radius {r}");
+    }
+}
+
+#[test]
+fn a_gradient_only_shape_hits_inside_and_misses_in_its_glow() {
+    let mut engine = engine();
+    let mut shape = glowing_disc();
+    shape.fill = None;
+    shape.gradient = Some(UiGradient {
+        inner: [1.0; 4],
+        outer: [0.0; 4],
+        radius: None,
+    });
+    let id = spawn(&mut engine, shape.clone());
+    let (w, h) = engine.render_size();
+    let ps = h as f32 / 1080.0;
+    let now = SimTime::from_ticks(0, TickRate::DEFAULT);
+    for (r, want) in [(0.0, true), (39.0, true), (50.0, false)] {
+        let at = [w as f32 * 0.5 + r * ps, h as f32 * 0.5];
+        assert_eq!(
+            ui_hit(engine.world(), id, engine.render_size(), at, now),
+            want,
+            "ui_hit at radius {r}"
+        );
+    }
+    let viewport = engine.render_size();
+    assert!(ludion_engine::ui::ui_shape_hit(
+        &shape,
+        viewport,
+        [viewport.0 as f32 * 0.5 + 10.0 * ps, viewport.1 as f32 * 0.5]
+    ));
+    assert!(!ludion_engine::ui::ui_shape_hit(
+        &shape,
+        viewport,
+        [viewport.0 as f32 * 0.5 + 50.0 * ps, viewport.1 as f32 * 0.5]
+    ));
 }

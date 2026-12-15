@@ -155,7 +155,10 @@ pub use ui::{
     UiScrollBar, UiSlice, UiSliceCenter, UiSlot, UiSpan, UiTween, UiTweenField, UiTweenRepeat,
     UiTweenTrack, UiWorldAnchor,
 };
-pub use ui_shape::{UiDash, UiLineCap, UiLineJoin, UiShape, UiShapeType, UiStroke};
+pub use ui_shape::{
+    UiDash, UiGlow, UiGlowFalloff, UiGradient, UiLineCap, UiLineJoin, UiShape, UiShapeType,
+    UiStroke,
+};
 pub use ui_tooltip::{UiTooltip, UiTooltipInterrupt, UiTooltipSide, UiTooltipState, UiTooltipView};
 pub use ui_value::{UiSlider, UiSliderDirection, UiValue, UiValueStep};
 

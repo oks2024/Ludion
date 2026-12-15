@@ -167,6 +167,49 @@ fn is_zero(value: &f32) -> bool {
     value.to_bits() == 0.0f32.to_bits()
 }
 
+/// How a [`UiGlow`] fades from the shape's edge to nothing.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum UiGlowFalloff {
+    /// A straight ramp.
+    Linear,
+    /// A smooth ease in-out, `1 - smoothstep` (the default).
+    #[default]
+    Smooth,
+    /// A fast exponential tail.
+    Exp,
+}
+
+impl UiGlowFalloff {
+    fn is_smooth(&self) -> bool {
+        *self == UiGlowFalloff::Smooth
+    }
+}
+
+/// A halo drawn outside a [`UiShape`]'s edge, fading to transparent over `width`.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq)]
+pub struct UiGlow {
+    /// Linear RGBA at the edge.
+    pub color: [f32; 4],
+    /// How far the halo reaches past the edge, in canvas units, 0 or more.
+    pub width: f32,
+    /// The fade curve (default smooth).
+    #[serde(default, skip_serializing_if = "UiGlowFalloff::is_smooth")]
+    pub falloff: UiGlowFalloff,
+}
+
+/// A radial colour ramp from the shape's origin, replacing `fill`.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq)]
+pub struct UiGradient {
+    /// Linear RGBA at the origin.
+    pub inner: [f32; 4],
+    /// Linear RGBA at `radius` and beyond.
+    pub outer: [f32; 4],
+    /// Where `outer` is reached, in canvas units, above 0 (default the shape's outer extent).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub radius: Option<f32>,
+}
+
 /// An outline centred on a [`UiShape`]'s edge.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq)]
 pub struct UiStroke {
@@ -227,7 +270,8 @@ pub(crate) fn stroke_problems(stroke: &Value, owner: &str) -> (bool, Vec<(String
 ///
 /// The shape's local `(0, 0)` sits at the anchor point plus `offset`; scale and `rotation` pivot there,
 /// not on a bounds centre. `line` and `arc` draw only their `stroke`; the other kinds draw `fill`,
-/// `stroke` or both. A shape with neither draws nothing.
+/// `stroke` or both. A shape with neither draws nothing. `gradient`, `feather` and `glow` only change how
+/// it draws; they never change the hit area.
 ///
 /// ```
 /// use ludion_components::{UiShape, UiShapeType};
@@ -262,6 +306,15 @@ pub struct UiShape {
     /// Cuts the `stroke` into dashes (default none: solid). Needs a `stroke`; a bad one is `L1621`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dash: Option<UiDash>,
+    /// A radial colour ramp that replaces `fill` (default none). Not allowed on `line`, `arc` or `polyline`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gradient: Option<UiGradient>,
+    /// Fades the shape's edge inward over this many canvas units, 0 or more (default `0`: hard edge).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub feather: f32,
+    /// A halo outside the edge (default none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub glow: Option<UiGlow>,
     /// Degrees clockwise on screen about the origin (default `0`; non-finite is `L1620`).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub rotation: f32,
@@ -283,6 +336,9 @@ impl Default for UiShape {
             fill: None,
             stroke: None,
             dash: None,
+            gradient: None,
+            feather: 0.0,
+            glow: None,
             rotation: 0.0,
             order: 0,
             visible: true,
@@ -295,7 +351,9 @@ impl SemanticValidate for UiShape {
     /// `(0, radius]`; a wedge `inner_radius` outside `[0, radius)`; a `sweep_deg` outside `[0, 360]`; a
     /// negative `size` or `corner_radius`; a stroke `width` not above 0; and a `fill` on, or no `stroke`
     /// for, a `line`, `arc` or `polyline`. A `polygon` or `polyline` with a non-finite point or over 256
-    /// points is rejected too (too few points is not an error). A non-finite `rotation` is `L1620`.
+    /// points is rejected too (too few points is not an error). A negative `feather` or glow `width`, a
+    /// gradient `radius` not above 0, a `gradient` on a `line`, `arc` or `polyline`, any soft field on a
+    /// `polygon` or `polyline`, and a `glow` or non-zero `feather` with a `dash` are rejected as well. A non-finite `rotation` is `L1620`.
     fn validate_semantics(value: &Value) -> Vec<Diagnostic> {
         let mut out = Vec::new();
         crate::ui::validate_rotation(value, &mut out);
@@ -397,6 +455,27 @@ impl SemanticValidate for UiShape {
                 }
             }
         }
+        if let Some(v) = value.get("feather") {
+            check_finite("/feather", "feather", v, &mut reject);
+        }
+        if let Some(glow) = value.get("glow").filter(|g| !g.is_null()) {
+            for (key, what) in [("color", "glow color"), ("width", "glow width")] {
+                if let Some(v) = glow.get(key) {
+                    check_finite(&format!("/glow/{key}"), what, v, &mut reject);
+                }
+            }
+        }
+        if let Some(gradient) = value.get("gradient").filter(|g| !g.is_null()) {
+            for (key, what) in [
+                ("inner", "gradient inner"),
+                ("outer", "gradient outer"),
+                ("radius", "gradient radius"),
+            ] {
+                if let Some(v) = gradient.get(key) {
+                    check_finite(&format!("/gradient/{key}"), what, v, &mut reject);
+                }
+            }
+        }
         if let Some(stroke) = value.get("stroke") {
             let (stroke_finite, problems) = stroke_problems(stroke, "UiShape");
             finite &= stroke_finite;
@@ -489,6 +568,70 @@ impl SemanticValidate for UiShape {
                 );
             }
         }
+        let present = |key: &str| value.get(key).is_some_and(|v| !v.is_null());
+        if number(Some(value), "feather", 0.0) < 0.0 {
+            reject(
+                "/feather".into(),
+                "the `UiShape` `feather` must not be negative".into(),
+            );
+        }
+        if number(value.get("glow"), "width", 0.0) < 0.0 {
+            reject(
+                "/glow/width".into(),
+                "the `UiShape` glow `width` must not be negative".into(),
+            );
+        }
+        if value
+            .get("gradient")
+            .and_then(|g| g.get("radius"))
+            .and_then(Value::as_f64)
+            .is_some_and(|r| engine_number(r) <= 0.0)
+        {
+            reject(
+                "/gradient/radius".into(),
+                "the `UiShape` gradient `radius` must be above 0".into(),
+            );
+        }
+        if present("gradient") && matches!(kind, "line" | "arc" | "polyline") {
+            reject(
+                "/gradient".into(),
+                format!("a `{kind}` draws only its stroke; a `gradient` needs a fill-able shape"),
+            );
+        }
+        if matches!(kind, "polygon" | "polyline") {
+            for field in ["feather", "glow", "gradient"] {
+                let set = if field == "feather" {
+                    number(Some(value), field, 0.0) != 0.0
+                } else {
+                    present(field)
+                };
+                if set {
+                    reject(
+                        format!("/{field}"),
+                        format!(
+                            "`{field}` on a `{kind}` is not supported yet; use a circle, ring, arc, wedge, rounded_rect or line"
+                        ),
+                    );
+                }
+            }
+        }
+        if value.get("dash").is_some_and(|d| !d.is_null()) {
+            for field in ["glow", "feather"] {
+                let set = if field == "feather" {
+                    number(Some(value), field, 0.0) != 0.0
+                } else {
+                    present(field)
+                };
+                if set {
+                    reject(
+                        format!("/{field}"),
+                        format!(
+                            "`{field}` with a `dash` is not supported yet; drop the `dash` or the `{field}`"
+                        ),
+                    );
+                }
+            }
+        }
         if let Some(dash) = value.get("dash").filter(|d| !d.is_null()) {
             if stroke.is_none() {
                 reject(
@@ -523,6 +666,212 @@ mod tests {
             .into_iter()
             .map(|d| (d.code.as_str().to_string(), d.path.unwrap_or_default()))
             .collect()
+    }
+
+    fn soft() -> Value {
+        json!({
+            "shape": { "type": "circle", "radius": 20.0 },
+            "fill": [1.0, 1.0, 1.0, 1.0],
+            "gradient": { "inner": [1.0, 0.0, 0.0, 1.0], "outer": [0.0, 0.0, 1.0, 0.0], "radius": 30.0 },
+            "feather": 4.0,
+            "glow": { "color": [1.0, 1.0, 0.0, 0.5], "width": 12.0, "falloff": "exp" }
+        })
+    }
+
+    #[test]
+    fn the_soft_fields_round_trip_and_omit_their_defaults() {
+        let shape: UiShape = serde_json::from_value(soft()).unwrap();
+        assert_eq!(shape.glow.unwrap().falloff, UiGlowFalloff::Exp);
+        let out = serde_json::to_value(&shape).unwrap();
+        for key in ["gradient", "feather", "glow"] {
+            assert_eq!(out[key], soft()[key], "{key}");
+        }
+        let mut plain = soft();
+        plain["glow"]["falloff"] = json!("smooth");
+        plain["gradient"].as_object_mut().unwrap().remove("radius");
+        let shape: UiShape = serde_json::from_value(plain).unwrap();
+        let out = serde_json::to_value(&shape).unwrap();
+        assert!(out["glow"].get("falloff").is_none());
+        assert!(out["gradient"].get("radius").is_none());
+        assert_eq!(serde_json::from_value::<UiShape>(out).unwrap(), shape);
+    }
+
+    #[test]
+    fn a_dash_rejects_glow_and_feather_but_takes_a_gradient() {
+        let dashed = |extra: Value| {
+            let mut v = json!({
+                "shape": { "type": "circle", "radius": 20.0 },
+                "stroke": { "width": 2.0, "color": [1.0, 1.0, 1.0, 1.0] },
+                "dash": { "on": 4.0, "off": 2.0 }
+            });
+            v.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            codes_at(v)
+        };
+        let gradient =
+            json!({ "gradient": { "inner": [1.0, 1.0, 1.0, 1.0], "outer": [0.0, 0.0, 0.0, 0.0] } });
+        assert!(dashed(gradient).is_empty());
+        let glow = json!({ "glow": { "color": [1.0, 1.0, 1.0, 1.0], "width": 4.0 } });
+        assert_eq!(dashed(glow), [("L1621".to_string(), "/glow".to_string())]);
+        assert_eq!(
+            dashed(json!({ "feather": 2.0 })),
+            [("L1621".to_string(), "/feather".to_string())]
+        );
+        assert!(dashed(json!({ "feather": 0.0 })).is_empty());
+    }
+
+    #[test]
+    fn absent_soft_fields_write_no_keys() {
+        let out = serde_json::to_value(UiShape::default()).unwrap();
+        for key in ["feather", "glow", "gradient"] {
+            assert!(out.get(key).is_none(), "{key}");
+        }
+        let zero: UiShape = serde_json::from_value(json!({ "feather": 0.0 })).unwrap();
+        assert!(serde_json::to_value(zero).unwrap().get("feather").is_none());
+    }
+
+    #[test]
+    fn the_soft_fields_round_trip_through_canonical_yaml() {
+        let registry = crate::builtin_registry();
+        let text = ludion_scene::emit(
+            &ludion_scene::parse(SOFT_SCENE).expect("the scene parses"),
+            &registry,
+        );
+        assert_eq!(text, SOFT_SCENE);
+    }
+
+    const SOFT_SCENE: &str = "\
+format: 1
+entities:
+  - components:
+      UiShape:
+        shape:
+          type: circle
+          radius: 20.0
+        fill:
+          - 1.0
+          - 1.0
+          - 1.0
+          - 1.0
+        gradient:
+          inner:
+            - 1.0
+            - 0.0
+            - 0.0
+            - 1.0
+          outer:
+            - 0.0
+            - 0.0
+            - 1.0
+            - 0.0
+          radius: 30.0
+        feather: 4.0
+        glow:
+          color:
+            - 1.0
+            - 1.0
+            - 0.0
+            - 0.5
+          width: 12.0
+          falloff: exp
+";
+
+    #[test]
+    fn each_bad_soft_field_names_its_pointer() {
+        let l1621 = |at: &str| ("L1621".to_string(), at.to_string());
+        let with = |edit: &dyn Fn(&mut Value)| {
+            let mut v = soft();
+            edit(&mut v);
+            v
+        };
+        let stroke = json!({ "width": 2, "color": [1, 1, 1, 1] });
+        let line = json!({ "type": "line", "from": [0, 0], "to": [4, 0] });
+        let poly = json!({ "type": "polygon", "points": [[0, 0], [4, 0], [0, 4]] });
+        for (value, at) in [
+            (with(&|v| v["feather"] = json!(-1.0)), "/feather"),
+            (with(&|v| v["feather"] = json!(1e300)), "/feather"),
+            (with(&|v| v["glow"]["width"] = json!(-1.0)), "/glow/width"),
+            (with(&|v| v["glow"]["width"] = json!(1e300)), "/glow/width"),
+            (
+                with(&|v| v["glow"]["color"] = json!([1.0, 1e300, 0.0, 1.0])),
+                "/glow/color/1",
+            ),
+            (
+                with(&|v| v["gradient"]["inner"] = json!([1e300, 0.0, 0.0, 1.0])),
+                "/gradient/inner/0",
+            ),
+            (
+                with(&|v| v["gradient"]["outer"] = json!([0.0, 0.0, 1e300, 1.0])),
+                "/gradient/outer/2",
+            ),
+            (
+                with(&|v| v["gradient"]["radius"] = json!(0.0)),
+                "/gradient/radius",
+            ),
+            (
+                with(&|v| v["gradient"]["radius"] = json!(-2.0)),
+                "/gradient/radius",
+            ),
+            (
+                with(&|v| {
+                    v["shape"] = line.clone();
+                    v.as_object_mut().unwrap().remove("fill");
+                    v.as_object_mut().unwrap().remove("feather");
+                    v.as_object_mut().unwrap().remove("glow");
+                    v["stroke"] = stroke.clone();
+                }),
+                "/gradient",
+            ),
+            (
+                with(&|v| {
+                    v["shape"] = poly.clone();
+                    v.as_object_mut().unwrap().remove("glow");
+                    v.as_object_mut().unwrap().remove("gradient");
+                }),
+                "/feather",
+            ),
+            (
+                with(&|v| {
+                    v["shape"] = poly.clone();
+                    v.as_object_mut().unwrap().remove("gradient");
+                    v["feather"] = json!(0.0);
+                }),
+                "/glow",
+            ),
+            (
+                with(&|v| {
+                    v["shape"] = poly.clone();
+                    v.as_object_mut().unwrap().remove("glow");
+                    v["feather"] = json!(0.0);
+                }),
+                "/gradient",
+            ),
+        ] {
+            let got = codes_at(value.clone());
+            assert!(got.contains(&l1621(at)), "{value}: {got:?}");
+        }
+    }
+
+    #[test]
+    fn soft_fields_that_are_allowed_are_accepted() {
+        assert!(codes_at(soft()).is_empty(), "gradient with fill");
+        let stroke = json!({ "width": 2, "color": [1, 1, 1, 1] });
+        for shape in [
+            json!({ "type": "line", "from": [0, 0], "to": [4, 0] }),
+            json!({ "type": "arc", "radius": 10 }),
+        ] {
+            let got = codes_at(json!({
+                "shape": shape, "stroke": stroke,
+                "feather": 3.0, "glow": { "color": [1, 1, 1, 1], "width": 0.0 }
+            }));
+            assert!(got.is_empty(), "{got:?}");
+        }
+        let got = codes_at(json!({
+            "shape": { "type": "polygon", "points": [[0, 0], [4, 0], [0, 4]] },
+            "fill": [1, 1, 1, 1], "feather": 0.0, "glow": null, "gradient": null
+        }));
+        assert!(got.is_empty(), "{got:?}");
     }
 
     #[test]

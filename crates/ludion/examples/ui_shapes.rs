@@ -87,4 +87,39 @@ fn main() {
     assert!(ui_shape_hit(&dashed, viewport, [10.0, 2.0]));
     assert!(!ui_shape_hit(&dashed, viewport, [30.0, 2.0]));
     println!("dash: dash hit, gap miss");
+
+    // A feathered ring with a glow, and a gradient disc inside it. Neither feather nor glow changes the hit
+    // area: the cursor inside the halo but outside the geometry misses.
+    let halo = UiShape {
+        anchor: Anchor::Center,
+        shape: UiShapeType::Ring {
+            radius: 80.0,
+            thickness: 14.0,
+            start_deg: 0.0,
+            sweep_deg: 360.0,
+        },
+        fill: Some([1.0, 0.8, 0.2, 1.0]),
+        feather: 3.0,
+        glow: Some(UiGlow {
+            color: [1.0, 0.6, 0.1, 0.7],
+            width: 24.0,
+            falloff: UiGlowFalloff::Exp,
+        }),
+        ..UiShape::default()
+    };
+    let disc = UiShape {
+        anchor: Anchor::Center,
+        shape: UiShapeType::Circle { radius: 50.0 },
+        gradient: Some(UiGradient {
+            inner: [1.0, 1.0, 0.8, 1.0],
+            outer: [1.0, 0.4, 0.1, 0.0],
+            radius: None,
+        }),
+        ..UiShape::default()
+    };
+    let on_ring = ui_shape_hit(&halo, viewport, [960.0, 540.0 - 72.0]);
+    let in_glow = ui_shape_hit(&halo, viewport, [960.0, 540.0 - 90.0]);
+    assert!(on_ring && !in_glow);
+    assert!(ui_shape_hit(&disc, viewport, [960.0, 540.0 + 10.0]));
+    println!("glow: ring band hit {on_ring}, 10 px into the glow hit {in_glow}");
 }

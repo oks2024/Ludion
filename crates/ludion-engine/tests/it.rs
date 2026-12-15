@@ -269,6 +269,7 @@ mod ui_scroll_bar;
 mod ui_shape;
 mod ui_slice;
 mod ui_slider;
+mod ui_soft_draw;
 mod ui_span_grow;
 mod ui_tooltip;
 mod ui_tooltip_draw;

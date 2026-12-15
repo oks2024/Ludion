@@ -340,6 +340,7 @@ mod tests {
                 },
                 fill: Some([1.0; 4]),
                 stroke: None,
+                soft: crate::scene::UiShapeSoft::NONE,
                 clip: UiClip::NONE,
                 rotation: UiRotation::NONE,
             },
