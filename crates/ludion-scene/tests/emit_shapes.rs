@@ -207,6 +207,7 @@ fn assert_schema_shape(component: &str, pointer: &str, keyword: &str) {
 fn emit_component(registry: &Registry, name: &str, value: Value) -> String {
     let scene = Scene {
         name: None,
+        base: None,
         generated_from: None,
         seed: None,
         physics: None,

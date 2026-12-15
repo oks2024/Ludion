@@ -13,7 +13,7 @@ use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
 use ludion_core::suggest;
 use ludion_ecs::Registry;
-use ludion_scene::{ExpandedScene, Scene};
+use ludion_scene::{BasedScene, ExpandedScene, Scene};
 
 use crate::prefab::{prefab_key, read_prefab_text};
 use ludion_components::validators::PREFAB_SINGLETONS;
@@ -133,6 +133,74 @@ pub fn expand_scene(
         let key = prefab_key(path).map_err(|mut found| found.swap_remove(0))?;
         read_prefab_text(project_root, &key)
     })
+}
+
+/// Flattens `scene`, written at the content-root path `key`, through its `base:` chain, reading
+/// each base file from `project_root`. `key` is `""` for a document with no file.
+///
+/// The combined scene is what [`expand_scene`] takes next; map its diagnostics, and the ones of any
+/// pass run over the expansion, back to the files that wrote them with [`BasedScene::locate`]. A
+/// scene without `base:` flattens to itself.
+///
+/// # Errors
+/// `L1852`–`L1854` for a base loop, an unreadable base and a base that is not a scene, the base
+/// file's own codes, and `L1855` for a singleton the scene repeats from a base.
+///
+/// # Example
+/// ```
+/// use ludion_engine::flatten_scene;
+///
+/// let root = std::env::temp_dir().join(format!("ludion-flatten-scene-doc-{}", std::process::id()));
+/// std::fs::create_dir_all(&root).unwrap();
+/// std::fs::write(
+///     root.join("main.yaml"),
+///     "format: 1\nseed: 7\nentities:\n  - name: sun\n    components: {}\n",
+/// )
+/// .unwrap();
+/// let registry = ludion_engine::builtin_registry();
+/// let scene = ludion_scene::check(
+///     "format: 1\nbase: main.yaml\nentities:\n  - name: rock\n    components: {}\n",
+///     &registry,
+/// )
+/// .unwrap();
+/// let based = flatten_scene(&root, &registry, &scene, "variant.yaml").unwrap();
+/// assert_eq!(based.scene.entities.len(), 2);
+/// assert_eq!(based.scene.seed, Some(7));
+/// # std::fs::remove_dir_all(&root).ok();
+/// ```
+pub fn flatten_scene(
+    project_root: &Path,
+    registry: &Registry,
+    scene: &Scene,
+    key: &str,
+) -> Result<BasedScene, Vec<Diagnostic>> {
+    flatten_scene_with(registry, scene, key, &mut |path| {
+        read_scene_text(project_root, path)
+    })
+}
+
+/// [`flatten_scene`] over any `resolve`, which gets each base's content-root path.
+pub(crate) fn flatten_scene_with(
+    registry: &Registry,
+    scene: &Scene,
+    key: &str,
+    resolve: &mut dyn FnMut(&str) -> Result<String, String>,
+) -> Result<BasedScene, Vec<Diagnostic>> {
+    let based = ludion_scene::flatten_base(scene, key, registry, resolve)?;
+    let singletons = ludion_components::validators::base_singleton_diagnostics(&based);
+    if singletons.is_empty() {
+        Ok(based)
+    } else {
+        Err(singletons)
+    }
+}
+
+/// Reads the scene file at content-root path `key` under `root`, or says why it cannot be read.
+pub(crate) fn read_scene_text(root: &Path, key: &str) -> Result<String, String> {
+    if let Some(refusal) = ludion_core::paths::content_refusal(key) {
+        return Err(refusal.describe().to_owned());
+    }
+    std::fs::read_to_string(root.join(key)).map_err(|error| error.to_string())
 }
 
 /// [`expand_scene`] over any `resolve`, which gets each prefab path as written.

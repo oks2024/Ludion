@@ -21,9 +21,10 @@ use crate::render_layers;
 use crate::yaml::{self, Node, NodeValue};
 use crate::{FORMAT_VERSION, Scene, SceneEntity};
 
-const SCENE_KEYS: [&str; 10] = [
+const SCENE_KEYS: [&str; 11] = [
     "format",
     "name",
+    "base",
     "generated_from",
     "seed",
     "physics",
@@ -87,6 +88,15 @@ pub(crate) fn parse(source: &str) -> Result<Scene, Vec<Diagnostic>> {
                     &entry.node,
                     "/name",
                     "the scene name",
+                    code::SCENE_TYPE_MISMATCH,
+                    &mut diagnostics,
+                );
+            }
+            "base" => {
+                scene.base = envelope::expect_string(
+                    &entry.node,
+                    "/base",
+                    "the base scene path",
                     code::SCENE_TYPE_MISMATCH,
                     &mut diagnostics,
                 );

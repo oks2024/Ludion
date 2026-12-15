@@ -1342,6 +1342,7 @@ impl Engine {
             docs,
             prefab_library: None,
             prefab_placements: Vec::new(),
+            base_provenance: None,
             kind: Rebuild::Checkpoint {
                 residue: restored.residue,
                 authored_names: slot.authored_names.clone(),

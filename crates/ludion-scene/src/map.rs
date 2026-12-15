@@ -1512,6 +1512,7 @@ pub fn generate_traced(
     for (fi, (path, scene)) in fragments.iter().enumerate() {
         let pointer = format!("/fragments/{fi}");
         for (key, present) in [
+            ("base", scene.base.is_some()),
             ("physics", scene.physics.is_some()),
             ("seed", scene.seed.is_some()),
             ("preload", !scene.preload.is_empty()),
@@ -1640,6 +1641,7 @@ pub fn generate_traced(
     Ok((
         Scene {
             name: map.name.clone(),
+            base: None,
             generated_from: map.source.clone(),
             seed: map.seed,
             physics: map.physics.clone(),

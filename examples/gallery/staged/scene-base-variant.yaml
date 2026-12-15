@@ -1,0 +1,34 @@
+# Feature: a scene on a base — loads as `scene-base.yaml`'s header and entities, then the two
+# props below. The camera, sun, sky, grade and ground are inherited, not repeated.
+format: 1
+name: scene-base-variant - two props on the shared setup
+base: scene-base.yaml
+entities:
+  - name: crate
+    components:
+      Transform:
+        translation:
+          - -1.5
+          - 0.5
+          - 0.0
+      Mesh:
+        shape: cube
+        color:
+          - 0.2
+          - 0.35
+          - 0.8
+          - 1.0
+  - name: ball
+    components:
+      Transform:
+        translation:
+          - 1.5
+          - 0.5
+          - 0.0
+      Mesh:
+        shape: sphere
+        color:
+          - 0.9
+          - 0.45
+          - 0.1
+          - 1.0

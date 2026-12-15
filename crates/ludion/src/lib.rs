@@ -1390,13 +1390,32 @@ fn run_check_scene(builder: EngineBuilder, scene: &Path) -> ExitCode {
     // The passes read other files (an `atlas` + `frame` pair names a region of a document on disk),
     // so they are rooted where the engine is. Prefab instances expand first, so the passes see what
     // loads; each diagnostic is mapped back to the document.
+    let file_name = scene
+        .file_name()
+        .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+    let based = match ludion_engine::flatten_scene(
+        engine.project_root(),
+        engine.registry(),
+        &document,
+        &file_name,
+    ) {
+        Ok(based) => based,
+        Err(errors) => return report_diagnostics(scene, &errors),
+    };
     let expanded =
-        match ludion_engine::expand_scene(engine.project_root(), engine.registry(), &document) {
+        match ludion_engine::expand_scene(engine.project_root(), engine.registry(), &based.scene) {
             Ok(expanded) => expanded,
-            Err(errors) => return report_diagnostics(scene, &errors),
+            Err(errors) => {
+                let located: Vec<Diagnostic> =
+                    errors.into_iter().map(|d| based.locate(d)).collect();
+                return report_diagnostics(scene, &located);
+            }
         };
     let located = |errors: Vec<Diagnostic>| -> Vec<Diagnostic> {
-        errors.into_iter().map(|d| expanded.locate(d)).collect()
+        errors
+            .into_iter()
+            .map(|d| based.locate(expanded.locate(d)))
+            .collect()
     };
     let document = &expanded.scene;
     let font_faults = ludion_engine::font_table_faults(engine.project_root());
@@ -1413,11 +1432,15 @@ fn run_check_scene(builder: EngineBuilder, scene: &Path) -> ExitCode {
             document, config,
         )));
     }
-    found.extend(ludion_engine::scene_prefab_clip_diagnostics(
-        engine.project_root(),
-        engine.registry(),
-        &expanded,
-    ));
+    found.extend(
+        ludion_engine::scene_prefab_clip_diagnostics(
+            engine.project_root(),
+            engine.registry(),
+            &expanded,
+        )
+        .into_iter()
+        .map(|d| based.locate(d)),
+    );
     if let Some(exit) = fail_on_errors(scene, &found) {
         return exit;
     }

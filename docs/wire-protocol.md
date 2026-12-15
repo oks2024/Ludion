@@ -78,7 +78,7 @@ then `{v,id,method,params}` → `{id, ok|error, frame, game_frame}`. Stamp a `st
 never `frame`, which is late by every frame the game has held this session. `engine.describe` returns
 the full component and method surface in one call — plus a `documents` object,
 `{"<kind>": <JSON Schema>}` for every registered data-doc kind (`ludion docs data-docs`), the same
-schema the host validates a `kind:` file against.
+schema the host validates a `kind:` file against. A scene loaded from a `base:` adds a `scene_base` section (`ludion docs scene-format`).
 
 A request is strict: an unknown field in `params` (or an unknown envelope key) is refused with `L3001`,
 its `path` naming the field (`/params/hsh`) and its `help` suggesting the nearest valid one, rather

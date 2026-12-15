@@ -252,6 +252,7 @@ fn scene() -> impl Strategy<Value = Scene> {
                 }
                 Scene {
                     name,
+                    base: None,
                     generated_from,
                     seed,
                     physics,
@@ -402,6 +403,7 @@ proptest! {
         let registry = registry();
         let s = Scene {
             name: None,
+            base: None,
             generated_from: None,
             seed: None,
             physics: None,
@@ -430,6 +432,7 @@ proptest! {
         let registry = registry();
         let s = Scene {
             name: Some(text.clone()),
+            base: None,
             generated_from: None,
             seed: None,
             physics: None,
@@ -513,6 +516,7 @@ fn generated_from_round_trips_between_name_and_seed() {
     let registry = registry();
     let scene = Scene {
         name: Some("plaza".into()),
+        base: None,
         generated_from: Some("plaza.map.yaml".into()),
         seed: Some(3),
         physics: None,

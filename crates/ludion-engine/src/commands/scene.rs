@@ -34,7 +34,8 @@ pub(crate) fn resolve_in_root(engine: &Engine, path: &str) -> Result<PathBuf, Di
 ///
 /// The engine's stored scene reference is the scene's **text**, inline
 /// ([`SceneRef::Inline`]), not the path it was read from. Holding the canonical text (Pillar 2) is
-/// what makes a recording self-contained: the replay header embeds the scene verbatim, so
+/// what makes a recording self-contained: the replay header embeds the scene (flattened through its
+/// `base:`, when it has one), so
 /// `ludion replay` reproduces the identical world — and `WorldHash` sequence — from any directory or
 /// machine, with no dependency on the recording host's paths. (A `SceneRef::Path` header is still
 /// *accepted* on replay for hand-authored sessions; the engine simply never *writes* one.)
@@ -42,7 +43,14 @@ pub(crate) fn load(
     engine: &mut Engine,
     params: SceneLoadParams,
 ) -> Result<ResponseBody, Diagnostic> {
-    let resolved = resolve_in_root(engine, &params.path)?;
+    let entity_count = load_path(engine, params.path)?;
+    Ok(ResponseBody::SceneLoaded { entity_count })
+}
+
+/// The body of [`load`]: reads the scene at content-root `path`, loads it and tells the
+/// `scene.changed` subscribers. Returns the entity count.
+pub(crate) fn load_path(engine: &mut Engine, path: String) -> Result<u32, Diagnostic> {
+    let resolved = resolve_in_root(engine, &path)?;
     let document = std::fs::read_to_string(&resolved).map_err(|error| {
         Diagnostic::new(
             code::SCENE_IO,
@@ -54,18 +62,18 @@ pub(crate) fn load(
         )
     })?;
     let base = document.clone();
-    let count = engine.load_scene_document(document).map_err(collapse)?;
+    let count = engine
+        .load_scene_document(document, &path)
+        .map_err(collapse)?;
     engine.set_scene_base(resolved, base);
-    engine.set_current_scene_path(Some(params.path.clone()));
+    engine.set_current_scene_path(Some(path.clone()));
     // The world was replaced — notify `scene.changed` subscribers (dropped if none are open).
     engine.push_event(Event::SceneChanged(SceneChangedData {
         kind: SceneChangeKind::Load,
-        path: Some(params.path),
+        path: Some(path),
         request_id: engine.current_request(),
     }));
-    Ok(ResponseBody::SceneLoaded {
-        entity_count: count,
-    })
+    Ok(count)
 }
 
 /// `scene.save` — write the current world to `path` through the canonical YAML writer. Every
@@ -74,17 +82,17 @@ pub(crate) fn load(
 /// write-only generator output (`L1267`). Then the destination is read: a `kind:` document there is
 /// `L3059`, and a scene there bearing `generated_from:` is `L1267` — both even with `force`. Unless
 /// `force`, a destination whose text differs from both the output and the text this session last
-/// loaded or saved there is `L3058`. Checker findings over the written text ride the response and
+/// loaded or saved there is `L3058`. A session loaded through `base:` saves the derived scene: its
+/// `base:` and its own entities only, refusing a save onto a file of the base chain (`L1852`), an
+/// edited or destroyed inherited entity (`L1856`) and an own entity referencing an inherited one
+/// (`L1857`); the session's own text stays the flattened scene. Checker findings over the written text ride the response and
 /// never block the write: refusing would strand live work, and the file loads regardless.
 pub(crate) fn save(
     engine: &mut Engine,
     params: SceneSaveParams,
 ) -> Result<ResponseBody, Diagnostic> {
     let resolved = resolve_in_root(engine, &params.path)?;
-    let scene = engine.world_to_scene()?;
-    if let Some(generator) = &scene.generated_from {
-        return Err(generated_refusal(&params.path, generator));
-    }
+    let scene = save_scene(engine, &params.path)?;
     let existing = match std::fs::read(&resolved) {
         Ok(bytes) => Some(bytes),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
@@ -144,7 +152,7 @@ pub(crate) fn save(
             }
         }
     }
-    let (_, diagnostics) = check_document(engine, &yaml);
+    let (_, diagnostics) = check_document(engine, &yaml, &params.path);
     ludion_core::atomic::write_atomic(&resolved, &yaml)
         .map_err(|error| write_failure(&resolved, &error))?;
     engine.set_scene_base(resolved, yaml);
@@ -160,6 +168,65 @@ pub(crate) fn save(
         path: params.path,
         diagnostics,
     })
+}
+
+/// The scene a save to `path` writes, with every refusal that precedes the destination read.
+pub(crate) fn save_scene(engine: &Engine, path: &str) -> Result<ludion_scene::Scene, Diagnostic> {
+    let scene = engine.world_to_scene()?;
+    if let Some(generator) = &scene.generated_from {
+        return Err(generated_refusal(path, generator));
+    }
+    derive_for_save(engine, scene, path)
+}
+
+/// The scene a save writes: `scene` itself, or for a based session the derived file.
+fn derive_for_save(
+    engine: &Engine,
+    scene: ludion_scene::Scene,
+    path: &str,
+) -> Result<ludion_scene::Scene, Diagnostic> {
+    let Some(held) = engine.base_provenance() else {
+        return Ok(scene);
+    };
+    let key = ludion_scene::normalize_prefab_path(path);
+    if held.layers.contains(&key) {
+        return Err(Diagnostic::new(
+            code::SCENE_BASE_CYCLE,
+            format!("`{path}` is a base of this scene; saving there would make it its own base"),
+        )
+        .with_path("/params/path")
+        .with_help("save the scene under another name, or edit the base file directly"));
+    }
+    let changed = held.changed(engine.world(), engine.registry());
+    if !changed.is_empty() {
+        return Err(collapse(changed));
+    }
+    let same_directory =
+        |a: &str, b: &str| a.rsplit_once('/').map(|d| d.0) == b.rsplit_once('/').map(|d| d.0);
+    let base = if same_directory(&key, &held.key) {
+        held.base.clone()
+    } else {
+        ludion_core::paths::relative_to(&key, &held.layers[0]).ok_or_else(|| {
+            Diagnostic::new(
+                code::SCENE_BASE_UNRESOLVED,
+                format!(
+                    "cannot write a `base:` path from `{path}` to `{}`",
+                    held.layers[0]
+                ),
+            )
+            .with_path("/params/path")
+            .with_help("save the scene in a directory whose path is plain, without `..` segments")
+        })?
+    };
+    ludion_scene::derive_scene(
+        &scene,
+        &held.inherited_mask(&scene),
+        &held.own_header,
+        &held.base_header,
+        &base,
+        engine.registry(),
+    )
+    .map_err(collapse)
 }
 
 fn generated_refusal(path: &str, generator: &str) -> Diagnostic {
@@ -221,18 +288,24 @@ pub(crate) fn check(
             });
         }
     };
-    let (valid, diagnostics) = check_document(engine, &document);
+    let (valid, diagnostics) = check_document(engine, &document, &params.path);
     Ok(ResponseBody::SceneChecked { valid, diagnostics })
 }
 
-/// What `scene.check` reports over `document`: whether it is free of errors, and every diagnostic.
-fn check_document(engine: &Engine, document: &str) -> (bool, Vec<Diagnostic>) {
-    let checked = ludion_scene::check(document, engine.registry()).and_then(|scene| {
-        crate::scene_check::expand_scene(engine.project_root(), engine.registry(), &scene)
+/// What `scene.check` reports over `document`, the scene file at content-root path `key`: whether
+/// it is free of errors, and every diagnostic, each located in the file that wrote it.
+fn check_document(engine: &Engine, document: &str, key: &str) -> (bool, Vec<Diagnostic>) {
+    let registry = engine.registry();
+    let root = engine.project_root();
+    let checked = ludion_scene::check(document, registry).and_then(|scene| {
+        let based = crate::scene_check::flatten_scene(root, registry, &scene, key)?;
+        match crate::scene_check::expand_scene(root, registry, &based.scene) {
+            Ok(expanded) => Ok((based, expanded)),
+            Err(errors) => Err(errors.into_iter().map(|d| based.locate(d)).collect()),
+        }
     });
     match checked {
-        Ok(expanded) => {
-            let root = engine.project_root();
+        Ok((based, expanded)) => {
             let mut diagnostics: Vec<Diagnostic> = crate::scene_check::font_table_faults(root)
                 .into_iter()
                 .map(|(_, fault)| fault)
@@ -240,7 +313,7 @@ fn check_document(engine: &Engine, document: &str) -> (bool, Vec<Diagnostic>) {
             diagnostics.extend(
                 crate::scene_check::scene_engine_diagnostics(root, &expanded.scene)
                     .into_iter()
-                    .map(|d| expanded.locate(d)),
+                    .map(|d| based.locate(expanded.locate(d))),
             );
             if let Some(config) = engine.world().resource::<crate::PerceptionConfig>() {
                 diagnostics.extend(
@@ -249,14 +322,14 @@ fn check_document(engine: &Engine, document: &str) -> (bool, Vec<Diagnostic>) {
                         config,
                     )
                     .into_iter()
-                    .map(|d| expanded.locate(d)),
+                    .map(|d| based.locate(expanded.locate(d))),
                 );
             }
-            diagnostics.extend(crate::scene_check::scene_prefab_clip_diagnostics(
-                root,
-                engine.registry(),
-                &expanded,
-            ));
+            diagnostics.extend(
+                crate::scene_check::scene_prefab_clip_diagnostics(root, registry, &expanded)
+                    .into_iter()
+                    .map(|d| based.locate(d)),
+            );
             (
                 !diagnostics.iter().any(|d| d.severity.is_error()),
                 diagnostics,

@@ -50,7 +50,7 @@ const PREFAB_KEYS: [&str; 8] = [
     "blends",
     "entities",
 ];
-const SCENE_ONLY_KEYS: [&str; 4] = ["seed", "physics", "render_layers", "preload"];
+const SCENE_ONLY_KEYS: [&str; 5] = ["base", "seed", "physics", "render_layers", "preload"];
 
 /// A parsed `kind: prefab` document.
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -119,15 +119,7 @@ impl PrefabDocument {
         for clip in &mut self.clips {
             clip.file = ludion_core::paths::sibling(key, &clip.file);
         }
-        for entity in &mut self.entities {
-            rebase_components(&mut entity.components, key, registry);
-            if let Some(instance) = entity.instance.as_deref_mut() {
-                instance.prefab = ludion_core::paths::sibling(key, &instance.prefab);
-                for components in instance.overrides.values_mut() {
-                    rebase_components(components, key, registry);
-                }
-            }
-        }
+        rebase_entities(&mut self.entities, key, registry);
     }
 
     /// Writes an instance's collapsed edits into this prefab, so a fresh instance of it equals the
@@ -661,6 +653,20 @@ pub(crate) fn check_blends(doc: &PrefabDocument, clips: &[AnimationDocument]) ->
         &mut diagnostics,
     );
     diagnostics
+}
+
+/// Rebases every entity's asset paths, and each instance entry's `prefab` and override paths,
+/// against the document `key`.
+pub(crate) fn rebase_entities(entities: &mut [SceneEntity], key: &str, registry: &Registry) {
+    for entity in entities {
+        rebase_components(&mut entity.components, key, registry);
+        if let Some(instance) = entity.instance.as_deref_mut() {
+            instance.prefab = ludion_core::paths::sibling(key, &instance.prefab);
+            for components in instance.overrides.values_mut() {
+                rebase_components(components, key, registry);
+            }
+        }
+    }
 }
 
 fn rebase_components(components: &mut [(String, Value)], key: &str, registry: &Registry) {

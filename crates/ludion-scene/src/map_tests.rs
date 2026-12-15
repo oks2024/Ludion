@@ -1244,7 +1244,7 @@ fn a_map_physics_block_reaches_the_generated_scene() {
 }
 
 #[test]
-fn a_fragment_with_physics_or_seed_is_l1021_at_the_fragment() {
+fn a_fragment_with_physics_seed_or_base_is_l1021_at_the_fragment() {
     let map = parse_map(FLOOR_3X3).expect("map parses");
     let with_physics =
         parse("format: 1\nphysics:\n  space: free\nentities: []\n").expect("the fragment parses");
@@ -1252,7 +1252,15 @@ fn a_fragment_with_physics_or_seed_is_l1021_at_the_fragment() {
         seed: Some(3),
         ..Scene::default()
     };
-    for (fragment, key) in [(with_physics, "physics"), (with_seed, "seed")] {
+    let with_base = Scene {
+        base: Some("common.yaml".to_string()),
+        ..Scene::default()
+    };
+    for (fragment, key) in [
+        (with_physics, "physics"),
+        (with_seed, "seed"),
+        (with_base, "base"),
+    ] {
         let diagnostics = generate(
             &map,
             &kit(),

@@ -294,6 +294,10 @@ pub struct Engine {
     /// `scene.save`'s conflict base. Outside the world, the snapshot and `WorldHash`; a dev restart
     /// carries it in the scene-session sidecar.
     scene_bases: BTreeMap<PathBuf, String>,
+    /// The inherited entities of the loaded scene's `base:` files, read through
+    /// [`Engine::base_provenance`] only while it still matches the session's scene text. Outside
+    /// the world, the snapshot and every recording.
+    base_provenance: Option<crate::base_provenance::BaseProvenance>,
     /// The project-root-relative path the current world was loaded or switched from; `None` before
     /// the first load or switch, and after `engine.restore` or `load_inline_scene` (the world no
     /// longer comes from a file). What a restart's `scene.changed` names.
@@ -995,6 +999,7 @@ impl Engine {
             scene_name: None,
             project_root,
             scene_bases: BTreeMap::new(),
+            base_provenance: None,
             current_scene_path: None,
             scene_session_file: None,
             scene_session_stamp: None,
@@ -3773,7 +3778,7 @@ impl Engine {
         };
         let path = self.run_recording_path(name);
         let host_state = (self.current_scene_path.clone(), self.driver.speed());
-        if let Err(errors) = self.load_scene_carrying_profile(text) {
+        if let Err(errors) = self.load_scene_carrying_profile(text, "") {
             let detail = errors
                 .first()
                 .map_or_else(String::new, |d| d.message.clone());
@@ -4287,7 +4292,7 @@ impl Engine {
         self.replay_prefab_epoch = 0;
         self.replay_prefab_next_epoch = 0;
         self.set_render_size(render_size.0, render_size.1);
-        match self.load_scene_with_profile(return_text.clone(), profile_text.clone()) {
+        match self.load_scene_with_profile(return_text.clone(), &return_to, profile_text.clone()) {
             Ok(_) => {
                 self.set_scene_base(resolved, return_text);
                 self.set_current_scene_path(Some(return_to));
@@ -4301,7 +4306,7 @@ impl Engine {
                     "the scene from before the replay was reloaded instead",
                 );
                 if let Some(text) = fallback_text
-                    && self.load_scene_with_profile(text, profile_text).is_ok()
+                    && self.load_scene_with_profile(text, "", profile_text).is_ok()
                 {
                     self.set_current_scene_path(fallback_path);
                 }
@@ -4585,7 +4590,8 @@ impl Engine {
         // A live, recording run writes the switch as a record when it succeeded (both the clean and the
         // `L3020`-degraded cases — the switch happened). A rejected switch writes no record.
         let record_error = if recording && outcome.is_ok() {
-            self.record_scene_switch(frame, &scene_path, &target_text)
+            let flattened = self.current_scene_text().unwrap_or_default();
+            self.record_scene_switch(frame, &scene_path, &flattened)
         } else {
             None
         };
@@ -4683,6 +4689,11 @@ impl Engine {
             crate::recording::write_scene_switch(&mut recorder, frame, scene_path, document);
         self.recorder = Some(recorder);
         result.err().map(io_to_diagnostic)
+    }
+
+    /// Whether a replay is driving, so no scene or base is read from disk.
+    pub(crate) fn replaying_scenes(&self) -> bool {
+        self.replay_prefab_text.is_some() || self.replay_scene_text.is_some()
     }
 
     /// Installs the replay off-disk scene-text source (see [`replay_scene_text`](Engine::replay_scene_text)),
@@ -6562,6 +6573,41 @@ impl Engine {
             .map(String::as_str)
     }
 
+    /// The inherited-entity record of the loaded scene's `base:` files, while the session's scene
+    /// is still the text it was built for; a later load of another scene leaves a stale record that
+    /// reads as absent.
+    pub(crate) fn base_provenance(&self) -> Option<&crate::base_provenance::BaseProvenance> {
+        let held = self.base_provenance.as_ref()?;
+        let Some(SceneRef::Inline { document }) = &self.scene else {
+            return None;
+        };
+        (ludion_assets::content_hash(document.as_bytes()) == held.document_hash).then_some(held)
+    }
+
+    /// The scene a reload of `path` must reload: the loaded scene's path when `path` is one of its
+    /// `base:` files.
+    ///
+    /// # Errors
+    /// `L1858` while a recording is armed: the world would be replaced off the record.
+    pub(crate) fn base_reload_target(&self, path: &str) -> Result<Option<String>, Diagnostic> {
+        let Some(held) = self.base_provenance() else {
+            return Ok(None);
+        };
+        let key = ludion_scene::normalize_prefab_path(path);
+        if !held.layers.contains(&key) {
+            return Ok(None);
+        }
+        if self.recorder.is_some() {
+            return Err(Diagnostic::new(
+                ludion_core::codes::code::SCENE_BASE_RELOAD_RECORDING,
+                format!("reloading the base scene `{key}` while recording would desynchronize the replay"),
+            )
+            .with_path(key)
+            .with_help("stop recording first; a committed replay carries the flattened scene"));
+        }
+        Ok(Some(held.key.clone()))
+    }
+
     pub(crate) fn set_scene_base(&mut self, resolved: PathBuf, text: String) {
         self.scene_bases.insert(base_key(&resolved), text);
     }
@@ -6907,7 +6953,7 @@ impl Engine {
     /// # Errors
     /// Every parse/validation/instantiation diagnostic the scene produced.
     pub fn load_inline_scene(&mut self, document: &str) -> Result<u32, Vec<Diagnostic>> {
-        let count = self.load_scene_document(document.to_string())?;
+        let count = self.load_scene_document(document.to_string(), "")?;
         self.current_scene_path = None;
         Ok(count)
     }
@@ -6918,25 +6964,35 @@ impl Engine {
     /// This is the session's world-reset point, matching the replay header which captures the scene
     /// reference and seed as the session's starting conditions.
     ///
-    /// The engine stores `document` inline ([`SceneRef::Inline`]); the checked parse seeds
-    /// `Engine.authored`.
-    pub(crate) fn load_scene_document(&mut self, document: String) -> Result<u32, Vec<Diagnostic>> {
+    /// The engine stores `document` inline ([`SceneRef::Inline`]) — flattened through its `base:`
+    /// when it has one, so a recording or restart needs no base file; the checked parse seeds
+    /// `Engine.authored`. `key` is the content-root path the document was read from (`""` for an
+    /// inline one), which its `base:` resolves against.
+    pub(crate) fn load_scene_document(
+        &mut self,
+        document: String,
+        key: &str,
+    ) -> Result<u32, Vec<Diagnostic>> {
         self.load_begin(LoadPhase::Scene);
         let profile_text = if self.boot_profile_pending {
             self.emit_profile_text()
         } else {
             None
         };
-        let loaded = self.instantiate_and_commit(document, profile_text);
+        let loaded = self.instantiate_and_commit(document, key, profile_text);
         self.load_end(LoadPhase::Scene);
         loaded
     }
 
     /// [`load_scene_document`](Engine::load_scene_document) that installs the live profile, unsaved
     /// writes included, instead of re-reading the save from disk: a run's reset keeps the profile.
-    fn load_scene_carrying_profile(&mut self, document: String) -> Result<u32, Vec<Diagnostic>> {
+    fn load_scene_carrying_profile(
+        &mut self,
+        document: String,
+        key: &str,
+    ) -> Result<u32, Vec<Diagnostic>> {
         let profile_text = self.emit_profile_text();
-        self.load_scene_with_profile(document, profile_text)
+        self.load_scene_with_profile(document, key, profile_text)
     }
 
     /// [`load_scene_carrying_profile`](Engine::load_scene_carrying_profile) with the profile text
@@ -6944,10 +7000,11 @@ impl Engine {
     fn load_scene_with_profile(
         &mut self,
         document: String,
+        key: &str,
         profile_text: Option<String>,
     ) -> Result<u32, Vec<Diagnostic>> {
         self.load_begin(LoadPhase::Scene);
-        let loaded = self.instantiate_and_commit(document, profile_text);
+        let loaded = self.instantiate_and_commit(document, key, profile_text);
         self.load_end(LoadPhase::Scene);
         loaded
     }
@@ -6971,18 +7028,25 @@ impl Engine {
     fn instantiate_and_commit(
         &mut self,
         document: String,
+        key: &str,
         profile_text: Option<String>,
     ) -> Result<u32, Vec<Diagnostic>> {
         let mut reads = self.load_reads();
+        let replaying = self.replaying_scenes();
+        let root = self.project_root().to_path_buf();
         let Instantiated {
+            document,
             source,
             scene,
             mut world,
             placements: prefab_placements,
+            provenance: base_provenance,
         } = instantiate_named_world(
             &document,
+            key,
             &self.registry,
-            self.project_root(),
+            &root,
+            &mut |path| base_text(replaying, &root, path),
             &mut |path| reads.resolve(path),
         )?;
         // The data-doc stores are engine configuration derived from committed content, not world
@@ -7016,6 +7080,7 @@ impl Engine {
             docs,
             prefab_library: Some(prefab_library),
             prefab_placements,
+            base_provenance,
             kind: Rebuild::Load {
                 authored: authored_names(&scene),
                 source: Box::new(source),
@@ -8135,6 +8200,9 @@ impl Engine {
         if let Some(perception) = crate::perception::describe_section(self.driver.world()) {
             doc["perception"] = perception;
         }
+        if let Some(provenance) = self.base_provenance() {
+            doc["scene_base"] = provenance.describe(self.driver.world());
+        }
         doc
     }
 
@@ -8286,6 +8354,7 @@ impl Engine {
         });
         let scene = Scene {
             name: self.scene_name.clone(),
+            base: None,
             generated_from,
             seed,
             physics: self.scene_physics.clone(),
@@ -8438,6 +8507,24 @@ impl Engine {
     /// ```
     pub fn scene_text(&self) -> Result<String, Diagnostic> {
         Ok(ludion_scene::emit(&self.world_to_scene()?, self.registry()))
+    }
+
+    /// The text `scene.save` would write to `path` (relative to the content root), without
+    /// writing. For a session loaded through `base:` that is the derived file — `base:` and the
+    /// scene's own entities — where [`Engine::scene_text`] is the flattened scene.
+    ///
+    /// # Errors
+    /// The refusals `scene.save` makes before it reads the destination: `L1267`, `L1852`,
+    /// `L1856`, `L1857`.
+    ///
+    /// ```
+    /// let mut engine = ludion_engine::Engine::new();
+    /// let text = engine.save_text("scene.yaml").unwrap();
+    /// assert_eq!(text, engine.scene_text().unwrap());
+    /// ```
+    pub fn save_text(&self, path: &str) -> Result<String, Diagnostic> {
+        let scene = crate::commands::scene::save_scene(self, path)?;
+        Ok(ludion_scene::emit(&scene, self.registry()))
     }
 
     // --- Snapshot / restore ---------------------------------------------------------------------
@@ -9381,12 +9468,17 @@ pub(crate) type Placed = (EntityId, InstanceTransform);
 
 /// What [`instantiate_named_world`] builds.
 pub(crate) struct Instantiated {
-    /// The checked document, before instance expansion — what `Engine.authored` holds.
+    /// The text the session stores: the document verbatim, or flattened through its `base:`.
+    pub(crate) document: String,
+    /// The checked document flattened through its `base:`, before instance expansion — what
+    /// `Engine.authored` holds.
     pub(crate) source: Scene,
     /// The flat scene that was instantiated; positions and names match `world`.
     pub(crate) scene: Scene,
     pub(crate) world: World,
     pub(crate) placements: Vec<Placed>,
+    /// The inherited-entity record of a scene with a `base:`; `None` without one.
+    pub(crate) provenance: Option<crate::base_provenance::BaseProvenance>,
 }
 
 /// A world rebuilt off to the side, every fallible step already behind it, waiting for
@@ -9404,6 +9496,8 @@ pub(crate) struct PreparedWorld {
     /// Each top-level instance's root and the placement its entry gave it; empty on a restore, which
     /// has no document behind it.
     pub(crate) prefab_placements: Vec<Placed>,
+    /// The record of a based scene's inherited entities; `None` leaves the engine's record alone.
+    pub(crate) base_provenance: Option<crate::base_provenance::BaseProvenance>,
     pub(crate) kind: Rebuild,
 }
 
@@ -9474,6 +9568,7 @@ impl Engine {
             docs,
             prefab_library: None,
             prefab_placements: Vec::new(),
+            base_provenance: None,
             kind: Rebuild::Restore {
                 doc_reloads: restored.doc_reloads,
                 residue: restored.residue,
@@ -9508,6 +9603,7 @@ impl Engine {
             docs,
             prefab_library,
             prefab_placements,
+            base_provenance,
             mut kind,
         } = prepared;
         self.restore_begin(RestorePhase::Carry);
@@ -9616,6 +9712,9 @@ impl Engine {
         }
         self.seed = seed;
         self.scene = scene;
+        if base_provenance.is_some() {
+            self.base_provenance = base_provenance;
+        }
         self.authored = match &mut kind {
             Rebuild::Load { source, .. } => {
                 std::sync::OnceLock::from(Some(std::mem::take(&mut **source)))
@@ -9941,17 +10040,36 @@ impl Engine {
 /// `source` is the checked document before expansion.
 pub(crate) fn instantiate_named_world(
     document: &str,
+    key: &str,
     registry: &Registry,
     project_root: &Path,
+    base: &mut dyn FnMut(&str) -> Result<String, String>,
     resolve: &mut dyn FnMut(&str) -> Result<String, Diagnostic>,
 ) -> Result<Instantiated, Vec<Diagnostic>> {
-    let scene = ludion_scene::check(document, registry)?;
-    let expanded = crate::scene_check::expand_scene_with(registry, &scene, resolve)?;
+    let checked = ludion_scene::check(document, registry)?;
+    let based = crate::scene_check::flatten_scene_with(registry, &checked, key, base)?;
+    let scene = based.scene.clone();
+    let expanded =
+        crate::scene_check::expand_scene_with(registry, &scene, resolve).map_err(|errors| {
+            errors
+                .into_iter()
+                .map(|d| based.locate(d))
+                .collect::<Vec<_>>()
+        })?;
     let unreadable = crate::mesh_check::missing_collider_meshes(project_root, &expanded.scene);
     if !unreadable.is_empty() {
-        return Err(unreadable.into_iter().map(|d| expanded.locate(d)).collect());
+        return Err(unreadable
+            .into_iter()
+            .map(|d| based.locate(expanded.locate(d)))
+            .collect());
     }
-    let (world, ids) = instantiate_expanded_world(&expanded, registry, project_root)?;
+    let (world, ids) =
+        instantiate_expanded_world(&expanded, registry, project_root).map_err(|errors| {
+            errors
+                .into_iter()
+                .map(|d| based.locate(d))
+                .collect::<Vec<_>>()
+        })?;
     let placements = expanded
         .instances
         .iter()
@@ -9961,11 +10079,21 @@ pub(crate) fn instantiate_named_world(
             Some((ids[instance.parts.start], entry.transform.clone()))
         })
         .collect();
+    let document = if based.layers.is_empty() {
+        document.to_string()
+    } else {
+        ludion_scene::emit(&scene, registry)
+    };
+    let provenance = crate::base_provenance::BaseProvenance::build(
+        &based, &checked, &expanded, &ids, &world, registry, key, &document,
+    );
     Ok(Instantiated {
+        document,
         source: scene,
         scene: expanded.scene,
         world,
         placements,
+        provenance,
     })
 }
 
@@ -10026,6 +10154,15 @@ pub(crate) fn instantiate_expanded_world(
     }
     crate::parent_joint::install(&mut world, project_root);
     Ok((world, ids))
+}
+
+/// Reads the base scene at content-root path `key`; a replay holds its scenes flattened, so it
+/// never reads one.
+pub(crate) fn base_text(replaying: bool, root: &Path, key: &str) -> Result<String, String> {
+    if replaying {
+        return Err("a replay holds its scenes flattened, so it never reads a base".to_owned());
+    }
+    crate::scene_check::read_scene_text(root, key)
 }
 
 /// The `Name`s a scene document authors — the provenance a residue capture reads (see

@@ -388,6 +388,7 @@ pub(crate) fn scope(
     let entities = flatten_ids(world, registry, &ids, &|id| !stubs.contains(&id))?;
     let mut scene = Scene {
         name: None,
+        base: None,
         generated_from: None,
         seed: None,
         physics: None,
@@ -898,6 +899,7 @@ impl<'a> Collapser<'a> {
             .collect();
         let probe = Scene {
             name: None,
+            base: None,
             generated_from: None,
             seed: None,
             physics: None,
@@ -1149,6 +1151,7 @@ impl<'a> Collapser<'a> {
         let registry = self.live.registry;
         let candidate = Scene {
             name: None,
+            base: None,
             generated_from: None,
             seed: None,
             physics: None,
@@ -1579,6 +1582,7 @@ impl<'a> Collapser<'a> {
             .collect();
         let probe = Scene {
             name: None,
+            base: None,
             generated_from: None,
             seed: None,
             physics: None,
@@ -1630,6 +1634,7 @@ impl<'a> Collapser<'a> {
         }
         let whole = Scene {
             name: None,
+            base: None,
             generated_from: None,
             seed: None,
             physics: None,

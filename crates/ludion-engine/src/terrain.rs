@@ -557,7 +557,7 @@ heights:
             .project_root(content_root.to_path_buf())
             .build()
             .expect("boots");
-        engine.load_scene_document(scene).expect("loads");
+        engine.load_scene_document(scene, "").expect("loads");
         engine
     }
 

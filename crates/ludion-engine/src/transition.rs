@@ -518,15 +518,22 @@ fn rebuild(
     // (c) Instantiate the target district into a LOCAL world (the `scene.load` front half, shared via
     //     `instantiate_named_world`). A load/validation failure discards this local value — the live
     //     driver is never touched — so the sim runs on in the current district.
+    let replaying = engine.replaying_scenes();
+    let root = engine.project_root().to_path_buf();
+    let key = arrival.scene_path.as_deref().unwrap_or("");
     let Instantiated {
+        document,
         source,
         scene,
         mut world,
         placements: prefab_placements,
+        provenance: base_provenance,
     } = instantiate_named_world(
         target_text,
+        key,
         engine.registry(),
-        engine.project_root(),
+        &root,
+        &mut |path| crate::engine::base_text(replaying, &root, path),
         &mut |path| reads.resolve(path),
     )
     .map_err(&unresolved)?;
@@ -687,9 +694,7 @@ fn rebuild(
     // profile off `profile_text`. The session logs are left intact — a switch is mid-session, the
     // opposite of `scene.load`. This is the point of no return, and the commit cannot fail: every
     // fallible check is above it.
-    let scene_ref = SceneRef::Inline {
-        document: target_text.to_string(),
-    };
+    let scene_ref = SceneRef::Inline { document };
     let seed = engine.seed();
     engine.commit_world(PreparedWorld {
         driver,
@@ -700,6 +705,7 @@ fn rebuild(
         docs,
         prefab_library: Some(prefab_library),
         prefab_placements,
+        base_provenance,
         kind: Rebuild::Switch {
             authored: crate::engine::authored_names(&scene),
             profile_text,

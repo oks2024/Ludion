@@ -21,6 +21,7 @@
 //! ```yaml
 //! format: 1
 //! name: "level-1"      # optional
+//! base: "common.yaml"  # optional, a scene whose header and entities this one follows
 //! seed: 42             # optional, seeds the sim's DeterministicRng
 //! entities:
 //!   - name: "paddle"   # optional
@@ -107,6 +108,7 @@ use serde_json::Value;
 mod animation;
 mod assembly;
 mod atlas;
+mod base;
 mod blend_space;
 mod clip_eval;
 mod cover_block;
@@ -166,6 +168,7 @@ pub use atlas::{
     ATLAS_FORMAT_VERSION, ATLAS_SOURCE_FORMAT_VERSION, AtlasDocument, AtlasFilter, AtlasRegion,
     AtlasSourceDocument, AtlasSourceInput, Flipbook,
 };
+pub use base::{BaseLayer, BasedScene};
 pub use blend_space::{
     BlendWeights, MAX_BLEND_POINTS, blend_weights_1d, blend_weights_2d, triangulate,
 };
@@ -263,6 +266,9 @@ pub const FORMAT_VERSION: u64 = 1;
 pub struct Scene {
     /// Optional human-readable scene name.
     pub name: Option<String>,
+    /// Optional path of the base scene, relative to this file. The scene loads as the base's
+    /// header and entities followed by its own; see [`flatten_base`].
+    pub base: Option<String>,
     /// Optional provenance marker: the map source file this scene was generated from (the
     /// `map.rs` compiler sets it to the `.map.yaml` file name). Emitted after `name:`, serde-default
     /// so hand-authored scenes omit it. It marks the file as **generated — edit the source, not
@@ -642,6 +648,100 @@ pub fn expand(
     resolve: &mut dyn FnMut(&str) -> Result<String, Diagnostic>,
 ) -> Result<ExpandedScene, Vec<Diagnostic>> {
     expand::expand(scene, registry, resolve)
+}
+
+/// Flattens a scene through its `base:` chain into one combined scene.
+///
+/// `path` is the scene's own content-root path and `resolve` maps a base's content-root path to that
+/// file's text, or to the reason it cannot be read (this crate reads no file). The combined scene is
+/// the deepest base's entries first, then each nearer base's, then the scene's own; a header key the
+/// scene writes replaces the base's whole key (an empty `render_layers` counts as not written, so a
+/// scene cannot clear an inherited list) and the others are inherited, except `preload`, the union
+/// of the chain (bases first, duplicates dropped). `name` and
+/// `generated_from` stay the scene's own. A base's `base:`, asset and prefab paths resolve against
+/// the file that writes them. Entity references name positions in their own document, so the scene's
+/// shift past the base entries; it cannot reference a base entity. `scene` must have passed
+/// [`check`]; a scene without `base:` flattens to itself. Run it before [`expand`].
+///
+/// # Errors
+/// `L1852` for a loop of bases, `L1853` for a base that cannot be read, `L1854` for a base that is
+/// not a scene, the base file's own codes (named `` in `<path>`: `` with a `related` link to the
+/// `base:` that pulled it in) and `L1231` for two instance entries named alike across files. Use
+/// [`BasedScene::locate`] to point a diagnostic of the combined scene back at its file.
+///
+/// # Example
+/// ```
+/// use std::collections::BTreeMap;
+/// use ludion_ecs::Registry;
+///
+/// let registry = Registry::new();
+/// let files = BTreeMap::from([(
+///     "world/common.yaml",
+///     "format: 1\nseed: 7\nentities:\n  - name: sun\n    components: {}\n",
+/// )]);
+/// let source = "format: 1\nbase: common.yaml\nentities:\n  - name: rock\n    components: {}\n";
+/// let scene = ludion_scene::check(source, &registry).unwrap();
+/// let based = ludion_scene::flatten_base(&scene, "world/level.yaml", &registry, &mut |path| {
+///     files.get(path).map(|text| text.to_string()).ok_or_else(|| "no such file".to_owned())
+/// })
+/// .unwrap();
+/// assert_eq!(based.scene.seed, Some(7));
+/// assert_eq!(based.scene.entities[0].name.as_deref(), Some("sun"));
+/// assert_eq!(based.own, 1..2);
+/// assert_eq!(based.layers[0].path, "world/common.yaml");
+/// ```
+pub fn flatten_base(
+    scene: &Scene,
+    path: &str,
+    registry: &Registry,
+    resolve: &mut dyn FnMut(&str) -> Result<String, String>,
+) -> Result<BasedScene, Vec<Diagnostic>> {
+    base::flatten_base(scene, path, registry, resolve)
+}
+
+/// The derived file a save writes from a combined scene: entries where `inherited[i]` is true (the
+/// bases' own) are dropped and the references of the kept entries re-pointed into the kept entries.
+/// A header key is written when `own_header` (the derived scene as written, entities cleared) wrote
+/// it or `combined` moved it off `base_header` ([`BasedScene::header`]); `base` is the derived
+/// file's `base:` text.
+///
+/// # Errors
+/// `L1857` for each reference from a kept entry to an inherited one, pointing at the component.
+///
+/// # Example
+/// ```
+/// use ludion_ecs::Registry;
+///
+/// let registry = Registry::new();
+/// let source = "format: 1\nbase: common.yaml\nentities:\n  - name: rock\n    components: {}\n";
+/// let scene = ludion_scene::check(source, &registry).unwrap();
+/// let common = "format: 1\nseed: 7\nentities:\n  - name: sun\n    components: {}\n";
+/// let based = ludion_scene::flatten_base(&scene, "level.yaml", &registry, &mut |_| {
+///     Ok(common.to_owned())
+/// })
+/// .unwrap();
+/// // The base's entry is inherited; the file keeps only the derived scene's own.
+/// let inherited = [true, false];
+/// let mut own_header = scene.clone();
+/// own_header.entities.clear();
+/// let derived = ludion_scene::derive_scene(
+///     &based.scene, &inherited, &own_header, &based.header, "common.yaml", &registry,
+/// )
+/// .unwrap();
+/// assert_eq!(derived.base.as_deref(), Some("common.yaml"));
+/// assert_eq!(derived.seed, None, "the inherited seed is not written");
+/// assert_eq!(derived.entities.len(), 1);
+/// assert_eq!(derived.entities[0].name.as_deref(), Some("rock"));
+/// ```
+pub fn derive_scene(
+    combined: &Scene,
+    inherited: &[bool],
+    own_header: &Scene,
+    base_header: &Scene,
+    base: &str,
+    registry: &Registry,
+) -> Result<Scene, Vec<Diagnostic>> {
+    base::derive_scene(combined, inherited, own_header, base_header, base, registry)
 }
 
 /// Spawns an [`ExpandedScene`] into an existing [`World`], like [`instantiate_into`] on its flat

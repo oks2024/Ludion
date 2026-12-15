@@ -26,8 +26,9 @@ use crate::yaml::pointer_token;
 use crate::{Scene, SceneEntity};
 
 /// The scene document's top-level keys, for nearest-match suggestions.
-const SCENE_KEYS: [&str; 9] = [
+const SCENE_KEYS: [&str; 10] = [
     "name",
+    "base",
     "generated_from",
     "seed",
     "physics",
@@ -295,6 +296,11 @@ fn write(scene: &mut Scene, segments: &[String], pointer: &str, value: &Value) -
             pointer,
             "/preload",
             "the preload list is scene configuration; edit the scene file",
+        )),
+        "base" => Err(not_overridable(
+            pointer,
+            "/base",
+            "the base scene is scene configuration; edit the scene file",
         )),
         "name" => write_optional_string(&mut scene.name, segments, pointer, value, "/name"),
         "generated_from" => write_optional_string(

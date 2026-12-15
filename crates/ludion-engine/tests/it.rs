@@ -206,6 +206,8 @@ mod run_recording;
 mod run_save;
 mod save_dir_walk;
 mod scatter_bench;
+mod scene_base;
+mod scene_base_gallery;
 mod scene_paths;
 mod sequence_audio;
 mod sequence_clock;

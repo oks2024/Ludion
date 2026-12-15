@@ -78,6 +78,18 @@ pub(crate) fn reload(
         return Ok(ResponseBody::AssetsReloaded { paths: vec![path] });
     }
 
+    // A file of the loaded scene's `base:` chain reloads the scene itself, from disk. Before the cache
+    // and prefab branches: a base is a scene, which neither of them may parse as a prefab.
+    if let Some(scene) = engine.base_reload_target(&path)? {
+        crate::commands::scene::load_path(engine, scene)?;
+        let bytes = std::fs::read(engine.project_root().join(&path)).unwrap_or_default();
+        engine.push_event(Event::AssetReloaded(AssetReloadedData {
+            path: path.clone(),
+            hash: format!("{:016x}", ludion_assets::content_hash(&bytes)),
+        }));
+        return Ok(ResponseBody::AssetsReloaded { paths: vec![path] });
+    }
+
     let root = engine.project_root().to_path_buf();
     if let Some(key) = engine
         .asset_cache()

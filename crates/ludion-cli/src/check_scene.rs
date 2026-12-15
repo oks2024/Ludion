@@ -333,12 +333,25 @@ fn run_scene(
     // own directory, the content root a host boots with: a scene checks exactly as it loads. They
     // live in `ludion-engine` because a game binary's `--check-scene` and the wire `scene.check`
     // run the same list.
-    let expanded = match ludion_engine::expand_scene(scene_root(path), &registry, &scene) {
-        Ok(expanded) => expanded,
+    let file_name = path
+        .file_name()
+        .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+    let based = match ludion_engine::flatten_scene(scene_root(path), &registry, &scene, &file_name)
+    {
+        Ok(based) => based,
         Err(errors) => return reporter.fail(errors),
     };
+    let expanded = match ludion_engine::expand_scene(scene_root(path), &registry, &based.scene) {
+        Ok(expanded) => expanded,
+        Err(errors) => {
+            return reporter.fail(errors.into_iter().map(|d| based.locate(d)).collect());
+        }
+    };
     let located = |errors: Vec<Diagnostic>| -> Vec<Diagnostic> {
-        errors.into_iter().map(|d| expanded.locate(d)).collect()
+        errors
+            .into_iter()
+            .map(|d| based.locate(expanded.locate(d)))
+            .collect()
     };
     let scene = &expanded.scene;
     let font_faults = ludion_engine::font_table_faults(scene_root(path));
@@ -355,18 +368,18 @@ fn run_scene(
         scene_root(path),
         scene,
     ));
-    found.extend(ludion_engine::scene_prefab_clip_diagnostics(
-        scene_root(path),
-        &registry,
-        &expanded,
-    ));
+    found.extend(
+        ludion_engine::scene_prefab_clip_diagnostics(scene_root(path), &registry, &expanded)
+            .into_iter()
+            .map(|d| based.locate(d)),
+    );
     if let Some(exit) = fail_or_warn(&mut reporter, found) {
         return exit;
     }
     let placement_report = placement.map(|options| {
         let report = placement::lint(scene_root(path), &expanded, options);
         for warning in &report.diagnostics {
-            reporter.warn(warning.clone());
+            reporter.warn(based.locate(warning.clone()));
         }
         (report, options)
     });

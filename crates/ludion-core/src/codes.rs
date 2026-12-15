@@ -2620,6 +2620,30 @@ pub mod code {
     /// was added or re-pointed after the scene loaded, and a tick has passed without a load.
     pub const TERRAIN_NOT_LOADED: DiagnosticCode = DiagnosticCode::new("L1851");
 
+    /// `L1852` — scenes' `base:` keys form a loop, directly or through a chain of bases.
+    pub const SCENE_BASE_CYCLE: DiagnosticCode = DiagnosticCode::new("L1852");
+
+    /// `L1853` — a scene's base cannot be read: a missing or unreadable file, an empty path, or a
+    /// path leaving the content root.
+    pub const SCENE_BASE_UNRESOLVED: DiagnosticCode = DiagnosticCode::new("L1853");
+
+    /// `L1854` — a scene's `base:` names a file that is not a scene document.
+    pub const SCENE_BASE_NOT_SCENE: DiagnosticCode = DiagnosticCode::new("L1854");
+
+    /// `L1855` — an entity of a derived scene carries a scene-wide singleton its base already
+    /// carries.
+    pub const SCENE_BASE_SINGLETON: DiagnosticCode = DiagnosticCode::new("L1855");
+
+    /// `L1856` — a save of a based scene was refused: an inherited entity was edited or destroyed.
+    pub const SCENE_BASE_INHERITED_CHANGED: DiagnosticCode = DiagnosticCode::new("L1856");
+
+    /// `L1857` — a save of a based scene was refused: an entity of the derived scene references an
+    /// inherited one.
+    pub const SCENE_BASE_INHERITED_REFERENCE: DiagnosticCode = DiagnosticCode::new("L1857");
+
+    /// `L1858` — a base scene file cannot be reloaded while a recording is armed.
+    pub const SCENE_BASE_RELOAD_RECORDING: DiagnosticCode = DiagnosticCode::new("L1858");
+
     /// `L4400` — warning: a formation has more members than slots; the members past the slot count
     /// stand where they are with status `unassigned`.
     pub const FORMATION_UNASSIGNED: DiagnosticCode = DiagnosticCode::new("L4400");
@@ -15836,6 +15860,71 @@ Fix: give the scene a `physics:` block, or name the document in the scene's `Ter
 loads.",
     },
     CodeEntry {
+        code: code::SCENE_BASE_CYCLE,
+        severity: Severity::Error,
+        title: "scene bases form a loop",
+        explanation: "A scene's `base:` names a scene whose own `base:` chain leads back to it, so the base
+could never finish loading. The message shows the loop as `a.yaml -> b.yaml -> a.yaml`.
+
+Fix: remove the `base:` key that closes the loop.",
+    },
+    CodeEntry {
+        code: code::SCENE_BASE_UNRESOLVED,
+        severity: Severity::Error,
+        title: "a scene's base cannot be read",
+        explanation: "A scene's `base:` names a file that cannot be read: it does not exist, is unreadable, the
+path is empty, or it leaves the content root. The path is relative to the file that writes it.
+
+Fix: point `base:` at an existing scene file inside the content root.",
+    },
+    CodeEntry {
+        code: code::SCENE_BASE_NOT_SCENE,
+        severity: Severity::Error,
+        title: "a scene's base is not a scene",
+        explanation: "A scene's `base:` names a file that is another kind of document (a prefab, a sprite, a
+map...), which has a `kind:` key. Only a scene can be a base.
+
+Fix: name a scene file, or remove the `base:` key.",
+    },
+    CodeEntry {
+        code: code::SCENE_BASE_SINGLETON,
+        severity: Severity::Error,
+        title: "a derived scene repeats a singleton its base carries",
+        explanation: "A scene-wide singleton (`Camera`, `DirectionalLight`, `Environment`, `PostProcess`,
+`GiVolume`) on an entity of the derived scene is already carried by an entity of its base, so the
+combined scene would hold two. A `Camera` is exempt when either entity also carries `RenderView`.
+
+Fix: edit the singleton in the base, or drop it from the base.",
+    },
+    CodeEntry {
+        code: code::SCENE_BASE_INHERITED_CHANGED,
+        severity: Severity::Error,
+        title: "an inherited entity was changed, the based scene cannot be saved",
+        explanation: "A scene with a `base:` saves as its own entities only, and a derived scene has no
+overrides, so an entity it inherited from a base that was edited or destroyed in the session has
+nowhere to be written.
+
+Fix: make the change in the base file and `asset.reload` it, or undo the change in the session.",
+    },
+    CodeEntry {
+        code: code::SCENE_BASE_INHERITED_REFERENCE,
+        severity: Severity::Error,
+        title: "an entity of a derived scene references an inherited one",
+        explanation: "Entity references in a scene file name positions in that same file, so an entity of a
+derived scene cannot point at an entity its base wrote.
+
+Fix: drop the reference, or author both entities in the base.",
+    },
+    CodeEntry {
+        code: code::SCENE_BASE_RELOAD_RECORDING,
+        severity: Severity::Error,
+        title: "a base scene cannot be reloaded while recording",
+        explanation: "Reloading a base file reloads the current scene from disk, which replaces the world
+without a recorded command, so a replay would diverge.
+
+Fix: stop the recording first, or reload the base before recording.",
+    },
+    CodeEntry {
         code: code::TERRAIN_DUPLICATE,
         severity: Severity::Error,
         title: "more than one Terrain in a scene",
@@ -16645,6 +16734,13 @@ mod tests {
         code::TERRAIN_RELOAD_RECORDING,
         code::TERRAIN_LAYER_MAPS,
         code::TERRAIN_NOT_LOADED,
+        code::SCENE_BASE_CYCLE,
+        code::SCENE_BASE_UNRESOLVED,
+        code::SCENE_BASE_NOT_SCENE,
+        code::SCENE_BASE_SINGLETON,
+        code::SCENE_BASE_INHERITED_CHANGED,
+        code::SCENE_BASE_INHERITED_REFERENCE,
+        code::SCENE_BASE_RELOAD_RECORDING,
         code::FORMATION_UNASSIGNED,
         code::FORMATION_SETUP_INVALID,
         code::FORMATION_MEMBER_STRANDED,

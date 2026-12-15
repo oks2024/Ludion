@@ -5,7 +5,7 @@
 //!
 //! - **LF line endings**, 2-space indent, block style everywhere; the only flow forms are the
 //!   empty `[]` and `{}`.
-//! - **Stable key order.** Top-level: `format`, `name`, `generated_from`, `seed`, `physics`,
+//! - **Stable key order.** Top-level: `format`, `name`, `base`, `generated_from`, `seed`, `physics`,
 //!   `nav` (omitted when absent; keys in `NavConfig` field order),
 //!   `cover` (omitted when absent; keys in `CoverConfig` field order), `render_layers` (omitted when empty), `preload` (omitted when empty), `entities` (a present `physics:` block itself orders `space`, `gravity`, `solver_iterations`,
 //!   `stabilization_iterations`, `sleep_after_ticks`, `layers`, skipping absent fields). Entity:
@@ -41,6 +41,11 @@ pub(crate) fn emit(scene: &Scene, registry: &Registry) -> String {
     if let Some(name) = &scene.name {
         out.push_str("name: ");
         out.push_str(&scalar_string(name));
+        out.push('\n');
+    }
+    if let Some(base) = &scene.base {
+        out.push_str("base: ");
+        out.push_str(&scalar_string(base));
         out.push('\n');
     }
     if let Some(generated_from) = &scene.generated_from {

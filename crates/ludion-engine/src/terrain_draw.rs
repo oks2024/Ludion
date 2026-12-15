@@ -532,7 +532,7 @@ entities:
         let dir = scratch_with("shares", DOCUMENT);
         let mut engine = Engine::builder().project_root(dir).build().expect("boots");
         engine
-            .load_scene_document(SCENE.to_string())
+            .load_scene_document(SCENE.to_string(), "")
             .expect("loads");
         let loaded = crate::terrain::loaded(engine.world(), SOURCE)
             .expect("loaded")
@@ -676,7 +676,7 @@ entities:
             .build()
             .expect("boots");
         engine
-            .load_scene_document(SCENE.replace(SOURCE, &source))
+            .load_scene_document(SCENE.replace(SOURCE, &source), "")
             .expect("loads");
         let loaded = crate::terrain::loaded(engine.world(), &source)
             .expect("loaded")

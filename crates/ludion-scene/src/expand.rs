@@ -109,6 +109,7 @@ pub(crate) fn expand(
     let expanded = ExpandedScene {
         scene: Scene {
             name: scene.name.clone(),
+            base: scene.base.clone(),
             generated_from: scene.generated_from.clone(),
             seed: scene.seed,
             physics: scene.physics.clone(),

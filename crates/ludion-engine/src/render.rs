@@ -584,7 +584,17 @@ fn scene_file_world(
         return Err(diagnostics);
     }
     let project_root = path.parent().unwrap_or(Path::new("."));
-    let (scene, mut world) = expanded_world(project_root, registry, &scene)?;
+    let file_name = path
+        .file_name()
+        .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+    let based = crate::scene_check::flatten_scene(project_root, registry, &scene, &file_name)?;
+    let (scene, mut world) =
+        expanded_world(project_root, registry, &based.scene).map_err(|errors| {
+            errors
+                .into_iter()
+                .map(|d| based.locate(d))
+                .collect::<Vec<_>>()
+        })?;
     crate::scene_nav::install(&mut world, &scene)?;
     crate::scene_cover::install(&mut world, &scene)?;
     Ok((scene, world, applied_overrides))

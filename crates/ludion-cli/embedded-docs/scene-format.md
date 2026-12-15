@@ -45,6 +45,7 @@ root**: the directory of the scene the engine was started with (its `--scene`, o
 ```yaml
 format: 1              # required; the only supported version (else L1012)
 name: "level-1"        # optional string
+base: "common.yaml"    # optional; a scene this one loads on top of — § Base scenes
 seed: 42               # optional non-negative integer; seeds the sim's DeterministicRng (0 if absent)
 physics:               # optional; declares rigid-body physics — `ludion docs physics`
   space: free
@@ -68,9 +69,26 @@ entities:              # required shape: a sequence of mappings (use `entities: 
   - components: {}
 ```
 
-- Top-level keys: exactly `format`, `name`, `generated_from`, `seed`, `physics`, `nav`, `cover`, `render_layers`, `preload`, `entities`. Entity keys: exactly `name`, `presentation`, `components`. Anything else is `L1010`; a missing `format` is `L1011`. An entry with a `prefab:` key is an instance of a prefab file, not a plain entity (`ludion docs prefab-instances`).
+- Top-level keys: exactly `format`, `name`, `base`, `generated_from`, `seed`, `physics`, `nav`, `cover`, `render_layers`, `preload`, `entities`. Entity keys: exactly `name`, `presentation`, `components`. Anything else is `L1010`; a missing `format` is `L1011`. An entry with a `prefab:` key is an instance of a prefab file, not a plain entity (`ludion docs prefab-instances`).
 - Component *names* must exist in the component registry (`L1013`, with nearest-match suggestion). Component *values* are validated against that component's JSON Schema (`L1014`): wrong types, missing required fields, undeclared fields (typos are errors), out-of-range values — each with a JSON Pointer like `/entities/0/components/Transform/yy` and a fix suggestion.
 - Entity order is data: entities instantiate (and re-emit) in document order.
+
+### Base scenes
+
+A scene that names a `base:` loads as the base's header and entities followed by its own — one setup shared by a family of scenes. Prefabs refuse singletons; a base is how a derived scene gets them.
+
+- **Path.** `base:` resolves against the file it is written in, like a prefab path. A base may name a base; the chain loads deepest first. Prefabs, map fragments and render overrides refuse the key.
+- **Base paths.** A base's own asset, prefab, preload and `base:` paths resolve as if that base were the started scene, against the base's file: `levels/a.yaml` with `base: ../common/setup.yaml` loads a `Mesh` path of `setup.yaml` against `common/`.
+- **Entities.** The bases' entries come first (deepest base first), then the scene's own. An entity reference in a derived scene is a position in its own `entities:`; it cannot point at a base entity.
+- **Header.** A key the derived scene writes replaces the base's whole key; an omitted key inherits (`seed`, `physics`, `nav`, `cover`, `render_layers`, `preload`). `preload` is the union of the chain (bases first, duplicates dropped; a save drops an own entry a base already lists); `render_layers`, `seed`, `nav`, `cover` and `physics` replace whole, so a derived `physics:` drops the base's block, its `layers` included. `name` and `generated_from` are never inherited.
+- **Singletons.** `Camera`, `DirectionalLight`, `Environment`, `PostProcess` or `GiVolume` in two files of the chain (derived and base, or two bases) is `L1855`, located in the nearer file. A `Camera` with a `RenderView` (a secondary view) is exempt.
+- **Save.** `scene.save` writes `base:` and the scene's own entities; header keys equal to the base's are omitted, and load → save → load is byte-identical. Editing or destroying an inherited entity refuses the save (`L1856`); an own entity referencing an inherited one refuses it (`L1857`). There is no `overrides:` or `removed:` for base entities.
+- **Reload.** `asset.reload` of any file in the chain reloads the current scene from disk; refused while recording (`L1858`).
+- **Replays.** A based session stores and records its flattened text; a replay never reads a base file.
+- **Describe.** `engine.describe` carries an optional `scene_base` section — the scene, its base, the layer files and the inherited entities — for clients that show them read-only.
+- **Faults.** `L1852` a cycle (also saving onto a chain file), `L1853` an unreadable base, `L1854` a base that is not a scene. `ludion explain L18xx` for each.
+
+Example: `examples/gallery/staged/scene-base.yaml` and `scene-base-variant.yaml`.
 
 ### Canonical serialization
 
@@ -137,6 +155,9 @@ These `cargo run -p ludion-cli -- …` lines work in the engine checkout; from a
 
 ## Gotchas
 
+- An inherited `render_layers` list cannot be cleared by a derived scene: an empty list counts as omitted.
+- `scene.save` of a based scene refuses (`L1856`) once any inherited entity differs from what its base authored, including state a system writes (a moving body, an animated or followed transform). Save from a session that has not stepped since load (an editor edits paused), or move such entities into the derived scene.
+- A base hot reload drops unsaved edits, as `scene.load` does.
 - `seed` must be a non-negative integer (`L1009` otherwise); it configures the sim RNG and therefore changes `sim-hash` output.
 - `format: 1` plus `entities: []` is the minimal valid document; an empty file is `L1011`.
 - Indentation is spaces; a tab is an `L1001` syntax error, often reported at a confusing position.

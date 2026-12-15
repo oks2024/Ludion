@@ -43,6 +43,7 @@ pub mod attack_places;
 pub mod audio;
 mod audio_occlusion;
 mod audio_zones;
+mod base_provenance;
 pub mod bisect;
 mod blend_clock;
 mod blend_space;
@@ -459,14 +460,14 @@ pub use rumble::{Rumble, RumbleEffect};
 pub use run_recording::{RunRecording, RunRecordingConfig, RunRecordingEntry, RunRecordingRequest};
 pub use run_save::{BuildStamp, ResumeOutcome, RunSave, RunSaveEntry, RunSaveRequest, SuspendInfo};
 pub use scene_check::{
-    expand_scene, font_table_faults, prefab_singleton_diagnostics, scene_atlas_diagnostics,
-    scene_audio_diagnostics, scene_camera_offset_diagnostics, scene_camera_rig_diagnostics,
-    scene_engine_diagnostics, scene_font_diagnostics, scene_ground_marker_clip_diagnostics,
-    scene_hierarchy_body_diagnostics, scene_layer_diagnostics, scene_light_exposure_diagnostics,
-    scene_local_light_diagnostics, scene_motor_diagnostics, scene_motor_lean_diagnostics,
-    scene_physics_diagnostics, scene_prefab_clip_diagnostics, scene_sensor_diagnostics,
-    scene_sun_diagnostics, scene_surface_diagnostics, scene_terrain_diagnostics,
-    scene_thrust_motor_diagnostics,
+    expand_scene, flatten_scene, font_table_faults, prefab_singleton_diagnostics,
+    scene_atlas_diagnostics, scene_audio_diagnostics, scene_camera_offset_diagnostics,
+    scene_camera_rig_diagnostics, scene_engine_diagnostics, scene_font_diagnostics,
+    scene_ground_marker_clip_diagnostics, scene_hierarchy_body_diagnostics,
+    scene_layer_diagnostics, scene_light_exposure_diagnostics, scene_local_light_diagnostics,
+    scene_motor_diagnostics, scene_motor_lean_diagnostics, scene_physics_diagnostics,
+    scene_prefab_clip_diagnostics, scene_sensor_diagnostics, scene_sun_diagnostics,
+    scene_surface_diagnostics, scene_terrain_diagnostics, scene_thrust_motor_diagnostics,
 };
 pub use scene_cover::scene_cover_config;
 pub use scene_nav::scene_nav_config;

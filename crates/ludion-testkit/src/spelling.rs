@@ -343,7 +343,7 @@ fn is_generated(text: &str) -> bool {
 /// Asserts that loading and saving every hand-authored scene and prefab under `project/<root>`
 /// respells no value (S1 of `Plan/audits/2026-10-03-scene-text.md`).
 ///
-/// Scenes go through `scene.load` and `Engine::scene_text`, prefabs through `check_prefab` and
+/// Scenes go through `scene.load` and `Engine::save_text` (the text `scene.save` writes), prefabs through `check_prefab` and
 /// `emit_prefab`. Files with a top-level `generated_from:` and any other `kind:` are skipped; each
 /// has its own gate. With `LUDION_BLESS=1`, same-value respellings are rewritten in place (only
 /// the scalar's characters change); a changed or dropped value is never blessed.
@@ -396,7 +396,7 @@ pub fn assert_saves_respell_nothing(project: &Path, roots: &[&str], builder: Eng
             None => engine
                 .execute(Command::SceneLoad(SceneLoadParams { path: rel.clone() }))
                 .map_err(|err| err.to_string())
-                .and_then(|_| engine.scene_text().map_err(|err| err.to_string())),
+                .and_then(|_| engine.save_text(&rel).map_err(|err| err.to_string())),
             Some("prefab") => ludion_scene::check_prefab(&source, engine.registry())
                 .map(|doc| ludion_scene::emit_prefab(&doc, engine.registry()))
                 .map_err(|errs| {
