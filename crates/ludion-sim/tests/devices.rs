@@ -1,5 +1,5 @@
-//! The device and focus facts: the three recorded events, the `last_device` fold, and what a
-//! rebuilt world carries over.
+//! The device, focus and cursor-presence facts: the four recorded events, the `last_device` fold,
+//! and what a rebuilt world carries over.
 
 use ludion_core::par;
 use ludion_core::time::FrameIndex;
@@ -244,7 +244,38 @@ fn focus_is_a_level_with_a_one_tick_edge() {
 }
 
 #[test]
-fn the_three_events_have_pinned_wire_forms() {
+fn cursor_presence_is_a_level_with_a_one_tick_edge() {
+    let leave = InputEvent::CursorInside { inside: false };
+    let enter = InputEvent::CursorInside { inside: true };
+    let mut input = InputState::default();
+    assert!(input.mouse().inside() && !input.mouse().inside_changed());
+
+    tick(&mut input, &[leave]);
+    assert!(!input.mouse().inside() && input.mouse().inside_changed());
+    assert!(!input.is_idle());
+    tick(&mut input, &[]);
+    assert!(!input.mouse().inside() && !input.mouse().inside_changed());
+
+    tick(&mut input, &[enter]);
+    assert!(input.mouse().inside() && input.mouse().inside_changed());
+    // The tick-start copy still differs from the default until the next tick.
+    assert!(!input.is_idle());
+    tick(&mut input, &[]);
+    assert!(input.is_idle());
+
+    tick(&mut input, &[leave, enter]);
+    assert!(!input.mouse().inside_changed());
+
+    let at = InputEvent::MouseMove {
+        position: [40.0, 7.0],
+    };
+    tick(&mut input, &[at, leave]);
+    assert_eq!(input.mouse().position(), [40.0, 7.0]);
+    assert!(input.focused() && !input.focus_changed());
+}
+
+#[test]
+fn the_device_events_have_pinned_wire_forms() {
     let cases = [
         (
             connected(GamepadFamily::Xbox),
@@ -270,6 +301,10 @@ fn the_three_events_have_pinned_wire_forms() {
             InputEvent::Focus { gained: false },
             json!({"kind": "focus", "gained": false}),
         ),
+        (
+            InputEvent::CursorInside { inside: false },
+            json!({"kind": "cursor_inside", "inside": false}),
+        ),
     ];
     for (event, wire) in cases {
         assert_eq!(serde_json::to_value(event).unwrap(), wire);
@@ -287,6 +322,10 @@ fn the_three_events_have_pinned_wire_forms() {
     script.push(FrameIndex::new(1), connected(GamepadFamily::Nintendo));
     script.push(FrameIndex::new(2), InputEvent::Focus { gained: false });
     script.push(FrameIndex::new(3), InputEvent::GamepadDisconnected);
+    script.push(
+        FrameIndex::new(4),
+        InputEvent::CursorInside { inside: false },
+    );
     let text = serde_json::to_string(&script).unwrap();
     assert_eq!(serde_json::from_str::<InputScript>(&text).unwrap(), script);
 }
@@ -331,15 +370,18 @@ fn setting_the_device_facts_takes_them_without_edges_or_held_input() {
             connected(GamepadFamily::Playstation),
             axis(GamepadAxis::LeftStickX, 1.0),
             InputEvent::Focus { gained: false },
+            InputEvent::CursorInside { inside: false },
         ],
     );
     assert!(live.device_changed() && live.focus_changed());
+    assert!(live.mouse().inside_changed());
     assert_eq!(
         live.devices(),
         DeviceFacts {
             pad: Some(GamepadFamily::Playstation),
             last_device: Device::Gamepad,
             focused: false,
+            cursor_inside: false,
         }
     );
 
@@ -350,12 +392,13 @@ fn setting_the_device_facts_takes_them_without_edges_or_held_input() {
     assert!(fresh.gamepad().connected());
     assert_eq!(fresh.gamepad().family(), Some(GamepadFamily::Playstation));
     assert!(!fresh.device_changed() && !fresh.focus_changed());
+    assert!(!fresh.mouse().inside() && !fresh.mouse().inside_changed());
     assert!(!fresh.is_held(Key::W) && fresh.is_held(Key::A));
     assert_eq!(fresh.gamepad().left_stick(), [0.0, 0.0]);
 
     // And back to nothing connected.
     fresh.set_devices(DeviceFacts::default());
-    assert!(!fresh.gamepad().connected() && fresh.focused());
+    assert!(!fresh.gamepad().connected() && fresh.focused() && fresh.mouse().inside());
     assert_eq!(fresh.last_device(), Device::KeyboardMouse);
     assert!(!fresh.device_changed() && !fresh.focus_changed());
 }
@@ -375,13 +418,25 @@ fn device_facts_have_a_strict_serde_form() {
         pad: Some(GamepadFamily::Xbox),
         last_device: Device::KeyboardMouse,
         focused: true,
+        cursor_inside: true,
     };
     let text = serde_json::to_string(&facts).unwrap();
     assert_eq!(
         text,
         r#"{"pad":"xbox","last_device":"keyboard_mouse","focused":true}"#
     );
+    // The field is omitted when inside, and an entry without it reads as inside.
     assert_eq!(serde_json::from_str::<DeviceFacts>(&text).unwrap(), facts);
+    let outside = DeviceFacts {
+        cursor_inside: false,
+        ..facts
+    };
+    let text = serde_json::to_string(&outside).unwrap();
+    assert_eq!(
+        text,
+        r#"{"pad":"xbox","last_device":"keyboard_mouse","focused":true,"cursor_inside":false}"#
+    );
+    assert_eq!(serde_json::from_str::<DeviceFacts>(&text).unwrap(), outside);
     for bad in [
         r#"{"pad":null,"focused":true}"#,
         r#"{"pad":null,"last_device":"gamepad","focused":true,"extra":1}"#,
@@ -396,21 +451,26 @@ struct Seen {
     gamepad: bool,
     connected: bool,
     focused: bool,
+    inside: bool,
     changes: u32,
 }
 
 fn observe(world: &mut World, _ctx: &SystemCtx) {
     let input = world.resource::<InputState>().unwrap();
-    let (gamepad, pad, focused) = (
+    let (gamepad, pad, focused, inside) = (
         input.last_device() == Device::Gamepad,
         input.gamepad().connected(),
         input.focused(),
+        input.mouse().inside(),
     );
-    let changed = u32::from(input.device_changed()) + u32::from(input.focus_changed());
+    let changed = u32::from(input.device_changed())
+        + u32::from(input.focus_changed())
+        + u32::from(input.mouse().inside_changed());
     for (seen,) in world.query::<(&mut Seen,)>() {
         seen.gamepad = gamepad;
         seen.connected = pad;
         seen.focused = focused;
+        seen.inside = inside;
         seen.changes += changed;
     }
 }
@@ -427,8 +487,16 @@ fn trace(threads: usize) -> (Vec<WorldHash>, Seen) {
         let mut script = InputScript::new();
         script.push(FrameIndex::new(2), connected(GamepadFamily::Xbox));
         script.push(FrameIndex::new(4), motion(9.0, 0.0));
+        script.push(
+            FrameIndex::new(5),
+            InputEvent::CursorInside { inside: false },
+        );
         script.push(FrameIndex::new(6), axis(GamepadAxis::RightStickX, 1.0));
         script.push(FrameIndex::new(8), InputEvent::Focus { gained: false });
+        script.push(
+            FrameIndex::new(9),
+            InputEvent::CursorInside { inside: true },
+        );
         script.push(FrameIndex::new(10), InputEvent::GamepadDisconnected);
         script.push(FrameIndex::new(12), InputEvent::Focus { gained: true });
         let config = SimConfig {
@@ -456,7 +524,8 @@ fn device_facts_give_identical_hash_traces_at_any_thread_count() {
             gamepad: false,
             connected: false,
             focused: true,
-            changes: 6,
+            inside: true,
+            changes: 8,
         }
     );
     for threads in [1, 2, 8] {

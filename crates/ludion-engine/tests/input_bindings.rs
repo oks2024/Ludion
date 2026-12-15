@@ -538,6 +538,7 @@ fn a_run_save_resume_keeps_the_machines_device_facts() {
             pad: Some(GamepadFamily::Xbox),
             last_device: Device::KeyboardMouse,
             focused: true,
+            cursor_inside: true,
         }
     );
     assert!(!input.device_changed() && !input.focus_changed());

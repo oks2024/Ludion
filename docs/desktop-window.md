@@ -36,7 +36,7 @@ fn main() -> std::process::ExitCode {
 | Named extent | `--render-size`, `LUDION_RENDER_SIZE` or an explicit `EngineBuilder::render_size` always wins. |
 | Fullscreen | Borderless. Alt+Enter or F11 on Windows, Ctrl+Cmd+F on macOS, plus the green button. The chord is consumed and never reaches `InputState`. |
 | Fullscreen at start | `--fullscreen` (needs `--window`) beats `LUDION_FULLSCREEN=1\|0`, which beats the builder's `.fullscreen(true)`. A malformed value is `L0037`. The player's `display.window` (`ludion docs settings`) sits below the flag and the environment and above the builder; the Alt+Enter chord does not write it, and `SettingsView::live_window_mode()` reports the window's actual mode after it. A `Settings::request_window_mode` always applies. |
-| Cursor | Hides after 2 s idle and returns on motion; `.cursor(CursorMode::Visible)` opts out; `CursorMode::Locked` grabs and hides it for mouse look (`ludion docs input` § Mouse look). |
+| Cursor | Hides after 2 s idle and returns on motion; `.cursor(CursorMode::Visible)` opts out; `CursorMode::Locked` grabs and hides it for mouse look (`ludion docs input` § Mouse look). Leaving and entering the window is the recorded `cursor_inside` event (`ludion docs input` § Devices and focus). |
 
 ## Rules
 

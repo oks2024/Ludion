@@ -342,15 +342,28 @@ pub struct DeviceFacts {
     pub last_device: Device,
     /// Whether the window has keyboard focus.
     pub focused: bool,
+    /// Whether the cursor is inside the window.
+    #[serde(default = "inside_default", skip_serializing_if = "is_inside")]
+    pub cursor_inside: bool,
+}
+
+// Omitted when true, so a header written without the field stays byte-identical and reads inside.
+fn inside_default() -> bool {
+    true
+}
+
+fn is_inside(inside: &bool) -> bool {
+    *inside
 }
 
 impl Default for DeviceFacts {
-    /// No pad, the keyboard and mouse, focused: what a headless session knows.
+    /// No pad, the keyboard and mouse, focused, cursor inside: what a headless session knows.
     fn default() -> Self {
         DeviceFacts {
             pad: None,
             last_device: Device::KeyboardMouse,
             focused: true,
+            cursor_inside: true,
         }
     }
 }
@@ -571,6 +584,12 @@ pub enum InputEvent {
         /// Whether the window now has focus.
         gained: bool,
     },
+    /// The cursor entered (`true`) or left (`false`) the window. The last position is kept while
+    /// it is outside.
+    CursorInside {
+        /// Whether the cursor is now inside the window.
+        inside: bool,
+    },
 }
 
 /// One scripted input: an [`InputEvent`] addressed to the [`FrameIndex`] at which it applies.
@@ -697,6 +716,11 @@ pub struct MouseState {
     #[serde(with = "f32x2_bits", skip_serializing_if = "all_zero_bits_x2")]
     #[schemars(with = "[u32; 2]")]
     delta: [f32; 2],
+    // Stored inverted so the default (inside) is the skipped value.
+    #[serde(skip_serializing_if = "is_default")]
+    outside: bool,
+    #[serde(skip_serializing_if = "is_default")]
+    tick_start_outside: bool,
 }
 
 fn all_zero_bits(values: &[f32]) -> bool {
@@ -720,6 +744,30 @@ impl MouseState {
             && all_zero_bits(&self.position)
             && all_zero_bits(&self.wheel)
             && all_zero_bits(&self.delta)
+            && !self.outside
+            && !self.tick_start_outside
+    }
+
+    /// Whether the cursor is inside the window, as the recorded events say (always, headless).
+    /// [`position`](MouseState::position) keeps its last value while outside.
+    ///
+    /// # Example
+    /// ```
+    /// use ludion_sim::{InputEvent, InputState};
+    ///
+    /// let mut input = InputState::default();
+    /// input.begin_tick();
+    /// input.apply(InputEvent::CursorInside { inside: false });
+    /// assert!(!input.mouse().inside());
+    /// assert!(input.mouse().inside_changed());
+    /// ```
+    pub fn inside(&self) -> bool {
+        !self.outside
+    }
+
+    /// Whether [`inside`](MouseState::inside) differs from what it was when the tick started.
+    pub fn inside_changed(&self) -> bool {
+        self.outside != self.tick_start_outside
     }
 
     /// The current position, in render-target pixels (origin top-left, +Y down).
@@ -1097,6 +1145,7 @@ impl InputState {
             pad: self.gamepad.family,
             last_device: self.last_device,
             focused: self.focused(),
+            cursor_inside: self.mouse.inside(),
         }
     }
 
@@ -1110,6 +1159,8 @@ impl InputState {
         self.tick_start_device = facts.last_device;
         self.unfocused = !facts.focused;
         self.tick_start_unfocused = !facts.focused;
+        self.mouse.outside = !facts.cursor_inside;
+        self.mouse.tick_start_outside = !facts.cursor_inside;
     }
 
     /// Whether `key` is currently down.
@@ -1230,6 +1281,7 @@ impl InputState {
         self.gamepad.released.clear();
         self.tick_start_device = self.last_device;
         self.tick_start_unfocused = self.unfocused;
+        self.mouse.tick_start_outside = self.mouse.outside;
     }
 
     /// Applies one event.
@@ -1336,6 +1388,7 @@ impl InputState {
                 }
             }
             InputEvent::Focus { gained } => self.unfocused = !gained,
+            InputEvent::CursorInside { inside } => self.mouse.outside = !inside,
         }
     }
 }

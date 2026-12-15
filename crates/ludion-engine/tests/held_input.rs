@@ -1,8 +1,8 @@
 //! Held input across the three rebuilds: a scene switch carries the held
 //! keys, the cursor and the pending injected events; `engine.restore` continues the snapshot's held
 //! input; `scene.load` starts a new session with none. Edges never re-fire after a carry.
-//! The device facts (pad, last device, focus) stand across a load too, and a recording's header
-//! carries them to its replay.
+//! The device facts (pad, last device, focus, cursor presence) stand across a load too, and a
+//! recording's header carries them to its replay.
 
 use ludion_core::ids::EntityId;
 use ludion_ecs::{SystemCtx, World};
@@ -461,6 +461,7 @@ fn plugged(family: GamepadFamily, last_device: Device) -> DeviceFacts {
         pad: Some(family),
         last_device,
         focused: false,
+        cursor_inside: true,
     }
 }
 
@@ -539,10 +540,13 @@ fn see_devices(world: &mut World, _ctx: &SystemCtx) {
     };
     let bits = u32::from(input.gamepad().connected())
         | u32::from(input.focused()) << 1
-        | u32::from(input.last_device() == Device::Gamepad) << 2;
-    let edges = u32::from(input.device_changed()) + u32::from(input.focus_changed());
+        | u32::from(input.last_device() == Device::Gamepad) << 2
+        | u32::from(!input.mouse().inside()) << 3;
+    let edges = u32::from(input.device_changed())
+        + u32::from(input.focus_changed())
+        + u32::from(input.mouse().inside_changed());
     for (player,) in world.query::<(&mut Player,)>() {
-        player.hp = player.hp.wrapping_mul(31).wrapping_add(bits + 8 * edges);
+        player.hp = player.hp.wrapping_mul(31).wrapping_add(bits + 16 * edges);
     }
 }
 
@@ -553,21 +557,26 @@ fn device_game(root: &Path) -> EngineBuilder {
         .project_root(root)
 }
 
-/// Loads the start scene (again, when `engine` has already run), records six ticks with a focus
-/// gain on the way, and returns the live per-frame trace and the file.
-fn record_after_load(
-    engine: &mut Engine,
-) -> (
+type Recording = (
     Vec<(ludion_core::time::FrameIndex, ludion_sim::WorldHash)>,
     Vec<u8>,
-) {
+);
+
+/// [`record_after_load_with`] a focus gain on the way.
+fn record_after_load(engine: &mut Engine) -> Recording {
+    record_after_load_with(engine, &[(2, json!({ "kind": "focus", "gained": true }))])
+}
+
+/// Loads the start scene (again, when `engine` has already run), records six ticks, injecting
+/// each event before its tick, and returns the live per-frame trace and the file.
+fn record_after_load_with(engine: &mut Engine, events: &[(u32, Value)]) -> Recording {
     load_start(engine);
     let sink = SharedSink::default();
     engine.set_recording(sink.clone()).unwrap();
     let mut trace = vec![(engine.frame(), engine.world_hash().unwrap())];
     for tick in 0..6 {
-        if tick == 2 {
-            inject(engine, None, json!({ "kind": "focus", "gained": true }));
+        for (_, event) in events.iter().filter(|(at, _)| *at == tick) {
+            inject(engine, None, event.clone());
         }
         engine.advance_live();
         trace.push((engine.frame(), engine.world_hash().unwrap()));
@@ -597,6 +606,51 @@ fn a_recording_armed_after_device_events_replays_with_them() {
     // The facts reach the hash, so a replay without them could not have matched.
     let mut bare = device_game(&dir).build().expect("boots");
     let (without, _) = record_after_load(&mut bare);
+    assert_ne!(without[1], live[1]);
+}
+
+fn cursor(inside: bool) -> Value {
+    json!({ "kind": "cursor_inside", "inside": inside })
+}
+
+#[test]
+fn a_headless_cursor_is_inside_until_an_event_says_otherwise() {
+    let dir = fresh_dir("headless-cursor");
+    let mut engine = booted(&dir);
+    engine.advance_live();
+    let mouse = input(&engine).mouse();
+    assert!(mouse.inside() && !mouse.inside_changed());
+
+    inject(&mut engine, None, cursor(false));
+    engine.advance_live();
+    let mouse = input(&engine).mouse();
+    assert!(!mouse.inside() && mouse.inside_changed());
+
+    engine.advance_live();
+    let mouse = input(&engine).mouse();
+    assert!(!mouse.inside() && !mouse.inside_changed());
+}
+
+#[test]
+fn a_cursor_outside_replays_from_the_header_and_the_trace() {
+    let dir = fresh_dir("record-cursor");
+    let events = [(2, cursor(true)), (4, cursor(false))];
+    let mut engine = device_game(&dir).build().expect("boots");
+    load_start(&mut engine);
+    inject(&mut engine, None, cursor(false));
+    engine.advance_live();
+
+    let (live, bytes) = record_after_load_with(&mut engine, &events);
+    let reader = ReplayReader::new(&bytes).unwrap();
+    assert_eq!(
+        reader.header().save_docs.get("input-devices").unwrap(),
+        r#"{"pad":null,"last_device":"keyboard_mouse","focused":true,"cursor_inside":false}"#
+    );
+    let replayed = replay_hashes_with(device_game(&dir), &bytes, &dir).unwrap();
+    assert_eq!(replayed, live);
+
+    let mut bare = device_game(&dir).build().expect("boots");
+    let (without, _) = record_after_load_with(&mut bare, &events);
     assert_ne!(without[1], live[1]);
 }
 

@@ -33,7 +33,9 @@ left and right are one key, held while either is down; Cmd/Super is not mapped),
 `MouseState` carries the same level/edge vocabulary:
 
 - `input.mouse().position()` — `[f32; 2]` in **render-target pixels, origin top-left, +Y down**
-  (level: it persists until the next move). This is the pixel space the aim recipe below unprojects.
+  (level: it persists until the next move, and keeps its last value when the cursor leaves the
+  window; `inside()` / `inside_changed()` tell, see Devices and focus). This is the pixel space the
+  aim recipe below unprojects.
 - `input.mouse().is_held(MouseButton::Left)`, `was_pressed`, `was_released` — buttons, exactly like
   keys (`MouseButton` is `Left` / `Right` / `Middle` / `Back` / `Forward`).
 - `input.mouse().wheel()` — `[f32; 2]`, this frame's accumulated scroll (an edge-like accumulator:
@@ -262,22 +264,28 @@ a `UiList` row per action, `capture` on activation, `save` once bound, and a sec
 
 Capture lives out-of-sim in the window (`--window`) and the
 editor; a plain `ludion serve` / a headless test has nothing feeding it, so `InputState` stays at its
-default — mouse at `[0, 0]`, no buttons, zero sticks, no pad connected and always focused. A game
-reading input headless simply sees no action. That is the correct degrade, and it is what every golden/CI run relies on. Drive input in a
-test by scripting it (an `InputScript`, or `input.inject` over the wire) — the same data the window
-records, so a test and a live session run the identical path.
+default — mouse at `[0, 0]`, no buttons, zero sticks, no pad connected, always focused, cursor
+inside. A game reading input headless simply sees no action. That is the correct degrade, and it is
+what every golden/CI run relies on. Drive input in a test by scripting it (an `InputScript`, or
+`input.inject` over the wire) — the same data the window records, so a test and a live session run
+the identical path.
 
 ## Devices and focus
 
-Three recorded events say what the machine is doing. They are ordinary `input.inject` events, so a
-replay reproduces them. The native windows (`run --window`, `launch`, the attach viewer) emit them;
-the editor viewer and the iOS host send none yet.
+Four recorded events say what the machine is doing. They are ordinary `input.inject` events, so a
+replay reproduces them. The native windows (`run --window`, `launch`, the attach viewer) emit all
+four; the editor viewer and the iOS host send none yet.
 
 | event | when the window sends it |
 |---|---|
 | `{"kind": "gamepad_connected", "family": "xbox"}` | player one's pad is there at the start, is plugged in, or is promoted. `family` comes from the USB vendor id: `xbox`, `playstation`, `nintendo`, else `generic` |
 | `{"kind": "gamepad_disconnected"}` | player one's pad unplugs; a promoted pad's `gamepad_connected` follows |
 | `{"kind": "focus", "gained": false}` | the window loses focus (`true`: gets it back) |
+| `{"kind": "cursor_inside", "inside": false}` | the cursor leaves the window's client area (`true`: comes back) |
+
+A window reports the cursor outside until it first sees it (an enter, or a move over the window),
+then follows enter and leave, sending only changes and independently of focus. A host that sends
+nothing (headless, the editor) leaves the sim's default, inside.
 
 Releases come first, in the same tick. On focus loss the window releases every key and mouse button
 it had forwarded as down, so an Alt-Tab mid-hold never leaves the hero walking; a key still held on
@@ -287,7 +295,9 @@ synthesizes no release of its own.
 
 **Reads.** `input.gamepad().connected()`, and `input.gamepad().family()` (`Some(GamepadFamily)` only
 while connected). `input.focused()` (true until told otherwise) and `input.focus_changed()` (true on
-the tick the focus differs from the tick's start). `input.last_device()` is a `Device`
+the tick the focus differs from the tick's start). `input.mouse().inside()` (true until told
+otherwise; `position()` is the last one seen) and `input.mouse().inside_changed()`. Presence and
+focus are independent. `input.last_device()` is a `Device`
 (`KeyboardMouse` by default, or `Gamepad`), and `input.device_changed()` is true on the tick it
 differs from the tick's start (there and back in one tick is no change). The last event wins:
 
@@ -309,12 +319,13 @@ if lost_pad || tabbed_away {
 }
 ```
 
-**Across rebuilds.** The pad and its family, the last device and the focus describe the machine, not
-what is held: a scene switch, a checkpoint, `scene.load` and a run-save resume keep the live ones
-(the last two still drop held input) and report no change. `engine.restore` and a replay seek take
-the snapshot's. A recording's header carries the ones at its start (`save_docs`, omitted at the
-defaults) and a replay installs them; after in-window playback the machine's own come back.
-`input.devices()` / `set_devices(facts)` read and replace them as one `DeviceFacts`.
+**Across rebuilds.** The pad and its family, the last device, the focus and the cursor presence
+describe the machine, not what is held: a scene switch, a checkpoint, `scene.load` and a run-save
+resume keep the live ones (the last two still drop held input) and report no change.
+`engine.restore` and a replay seek take the snapshot's. A recording's header carries the ones at its
+start (`save_docs`, omitted at the defaults) and a replay installs them; after in-window playback
+the machine's own come back. `input.devices()` / `set_devices(facts)` read and replace them as one
+`DeviceFacts` (`cursor_inside` omitted when true).
 
 ## Prompt glyphs
 

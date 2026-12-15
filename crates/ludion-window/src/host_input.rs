@@ -1,7 +1,7 @@
 //! The one device-event → `input.inject` path both native window hosts share: this crate's attach
-//! viewer and the `ludion` facade's in-process window. Routing keyboard, mouse, raw motion and focus events
-//! through the same code is what makes a session recorded through either window carry the same
-//! events.
+//! viewer and the `ludion` facade's in-process window. Routing keyboard, mouse, raw motion, focus and
+//! cursor presence events through the same code is what makes a session recorded through either
+//! window carry the same events.
 
 use std::time::Instant;
 
@@ -32,7 +32,8 @@ impl HostStamp {
 }
 
 /// Maps winit window events to `input.inject` event `Value`s, remembering what is held so a focus
-/// loss can release it. Both focus edges are events themselves.
+/// loss can release it. Both focus edges are events themselves, and so is the cursor leaving or
+/// entering the window.
 #[derive(Default)]
 pub struct HostInput {
     keys: KeyMapper,
@@ -43,6 +44,10 @@ pub struct HostInput {
     motion_at: Option<Instant>,
     /// Every raw count ever added, in `f64`: the one counter the late latch cuts against.
     total: [f64; 2],
+    /// The last `cursor_inside` sent; `None` before the first.
+    reported: Option<bool>,
+    /// An enter, a leave or a move has placed the cursor.
+    confirmed: bool,
 }
 
 impl HostInput {
@@ -115,6 +120,24 @@ impl HostInput {
     ) {
         self.flush_motion(&mut emit);
         let stamp = HostStamp::arrived(at);
+        // The position cannot be queried, so the cursor is outside until something places it. A
+        // move places it only once: a captured drag keeps moving outside the window.
+        match event {
+            WindowEvent::CursorEntered { .. } => {
+                self.confirmed = true;
+                self.report(true, stamp, &mut emit);
+            }
+            WindowEvent::CursorLeft { .. } => {
+                self.confirmed = true;
+                self.report(false, stamp, &mut emit);
+            }
+            WindowEvent::CursorMoved { .. } if !self.confirmed => {
+                self.confirmed = true;
+                self.report(true, stamp, &mut emit);
+            }
+            _ if self.reported.is_none() => self.report(false, stamp, &mut emit),
+            _ => {}
+        }
         match event {
             WindowEvent::KeyboardInput {
                 event,
@@ -151,11 +174,23 @@ impl HostInput {
             _ => {}
         }
     }
+
+    /// Sends the cursor presence if it changed.
+    fn report(&mut self, inside: bool, stamp: HostStamp, emit: &mut impl FnMut(Value, HostStamp)) {
+        if self.reported.replace(inside) != Some(inside) {
+            emit(cursor_inside_event(inside), stamp);
+        }
+    }
 }
 
 /// The `input.inject` event `Value` for the window gaining or losing focus.
 fn focus_event(gained: bool) -> Value {
     serde_json::json!({"kind": "focus", "gained": gained})
+}
+
+/// The `input.inject` event `Value` for the cursor entering or leaving the window.
+fn cursor_inside_event(inside: bool) -> Value {
+    serde_json::json!({"kind": "cursor_inside", "inside": inside})
 }
 
 #[cfg(test)]
@@ -232,12 +267,14 @@ mod tests {
         };
         let mut out = Vec::new();
         input.route(&event, None, |_, _| None, |v, s| out.push((v, s)));
-        assert_eq!(out.len(), 2);
+        assert_eq!(out.len(), 3);
         assert_eq!(out[0].1.motion_total, Some([3.5, -1.0]));
+        assert_eq!(out[1].0, cursor_inside_event(false));
         assert_eq!(out[1].1.motion_total, None);
+        assert_eq!(out[2].1.motion_total, None);
         input.motion(0.5, 0.0, None);
         input.flush_motion(|_, s| out.push((Value::Null, s)));
-        assert_eq!(out[2].1.motion_total, Some([4.0, -1.0]));
+        assert_eq!(out[3].1.motion_total, Some([4.0, -1.0]));
     }
 
     #[test]
@@ -262,6 +299,7 @@ mod tests {
             out,
             vec![
                 motion_json(3.0, 0.0),
+                cursor_inside_event(false),
                 serde_json::json!({"kind": "mouse_down", "button": "left"}),
             ]
         );
@@ -279,7 +317,10 @@ mod tests {
         );
         assert_eq!(
             out,
-            vec![serde_json::json!({"kind": "focus", "gained": true})]
+            vec![
+                cursor_inside_event(false),
+                serde_json::json!({"kind": "focus", "gained": true}),
+            ]
         );
         out.clear();
         input.route(
@@ -291,5 +332,121 @@ mod tests {
         let mut expected = expected_release();
         expected.push(serde_json::json!({"kind": "focus", "gained": false}));
         assert_eq!(out, expected);
+    }
+
+    /// Routes `event` with a cursor that always maps to (1, 2) and returns what it emitted.
+    fn routed(input: &mut HostInput, event: WindowEvent) -> Vec<Value> {
+        let mut out = Vec::new();
+        input.route(&event, None, |_, _| Some([1.0, 2.0]), |v, _| out.push(v));
+        out
+    }
+
+    fn entered() -> WindowEvent {
+        WindowEvent::CursorEntered {
+            device_id: winit::event::DeviceId::dummy(),
+        }
+    }
+
+    fn left() -> WindowEvent {
+        WindowEvent::CursorLeft {
+            device_id: winit::event::DeviceId::dummy(),
+        }
+    }
+
+    fn moved() -> WindowEvent {
+        WindowEvent::CursorMoved {
+            device_id: winit::event::DeviceId::dummy(),
+            position: winit::dpi::PhysicalPosition::new(10.0, 20.0),
+        }
+    }
+
+    // A `KeyEvent` cannot be built outside winit, so a mouse button stands in for "any other
+    // event".
+    fn pressed() -> WindowEvent {
+        WindowEvent::MouseInput {
+            device_id: winit::event::DeviceId::dummy(),
+            state: ElementState::Pressed,
+            button: MouseButton::Left,
+        }
+    }
+
+    #[test]
+    fn the_first_routed_event_reports_the_cursor_outside_once() {
+        let mut input = HostInput::default();
+        let down = serde_json::json!({"kind": "mouse_down", "button": "left"});
+        assert_eq!(
+            routed(&mut input, pressed()),
+            vec![cursor_inside_event(false), down]
+        );
+        let released = WindowEvent::MouseInput {
+            device_id: winit::event::DeviceId::dummy(),
+            state: ElementState::Released,
+            button: MouseButton::Left,
+        };
+        assert_eq!(
+            routed(&mut input, released),
+            vec![serde_json::json!({"kind": "mouse_up", "button": "left"})]
+        );
+    }
+
+    #[test]
+    fn a_first_move_proves_the_cursor_inside() {
+        let mut input = HostInput::default();
+        assert_eq!(
+            routed(&mut input, WindowEvent::Focused(true)),
+            vec![cursor_inside_event(false), focus_event(true)]
+        );
+        let at = mouse::mouse_move_event([1.0, 2.0]);
+        assert_eq!(
+            routed(&mut input, moved()),
+            vec![cursor_inside_event(true), at.clone()]
+        );
+        assert_eq!(routed(&mut input, left()), vec![cursor_inside_event(false)]);
+        assert_eq!(routed(&mut input, moved()), vec![at]);
+    }
+
+    #[test]
+    fn route_emits_a_leave_and_an_enter_once_each() {
+        let mut input = HostInput::default();
+        assert_eq!(
+            routed(&mut input, entered()),
+            vec![cursor_inside_event(true)]
+        );
+        assert!(routed(&mut input, entered()).is_empty());
+        assert_eq!(routed(&mut input, left()), vec![cursor_inside_event(false)]);
+        assert!(routed(&mut input, left()).is_empty());
+        assert_eq!(
+            routed(&mut input, entered()),
+            vec![cursor_inside_event(true)]
+        );
+    }
+
+    #[test]
+    fn focus_changes_never_send_presence() {
+        let mut input = held_input();
+        routed(&mut input, entered());
+        routed(&mut input, left());
+        let mut expected = expected_release();
+        expected.push(focus_event(false));
+        assert_eq!(routed(&mut input, WindowEvent::Focused(false)), expected);
+        assert_eq!(
+            routed(&mut input, WindowEvent::Focused(true)),
+            vec![focus_event(true)]
+        );
+        assert_eq!(
+            routed(&mut input, entered()),
+            vec![cursor_inside_event(true)]
+        );
+    }
+
+    #[test]
+    fn motion_precedes_a_routed_leave() {
+        let mut input = HostInput::default();
+        routed(&mut input, entered());
+        input.motion(3.0, 0.0, None);
+        assert_eq!(
+            routed(&mut input, left()),
+            vec![motion_json(3.0, 0.0), cursor_inside_event(false)]
+        );
     }
 }

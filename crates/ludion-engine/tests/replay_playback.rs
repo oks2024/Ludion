@@ -891,6 +891,7 @@ fn playback_runs_on_the_recordings_devices_and_returns_to_the_machines() {
                 pad: Some(GamepadFamily::Xbox),
                 last_device: Device::Gamepad,
                 focused: false,
+                cursor_inside: true,
             }
         );
     }
