@@ -108,7 +108,7 @@ draws `ch`, and each `GlyphQuad` carries its `face` index. `ludion docs localiza
   resolution the same text lands on 1.5 and is uneven.
 - **Outline.** An SDF face outlines up to its `spread_px` less one screen pixel; a bitmap face dilates by whole source pixels (1 to 4), so an outline is crisp where the face is. Past either limit it clamps with `L2304` (`ludion docs screen-ui`).
 - **Shadow.** An SDF face blurs a `shadow` by its `softness`; a bitmap face draws it hard and a `softness` there is ignored with `L2307` (`ludion docs screen-ui`).
-- **Small SDF text** (≈12 px on screen) loses thin strokes; keep body text at 14 px or more.
+- **Small SDF text** keeps every stroke: coverage integrates over one screen pixel, so 12 px and below holds at any position and UI canvas scale. The practical lower limit is legibility, not stroke loss.
 - **Measure with the face you draw with.** Every helper — `measure_ui_text`, `wrap_ui_text`,
   `measure_ui_list`, `list_hit`, `resolve_ui_text`/`resolve_ui_list` — takes the resolved `&FontFace`
   first: `let lib = world.resource::<FontLibrary>().cloned().unwrap_or_default(); lib.face(Some("body"), None)`.

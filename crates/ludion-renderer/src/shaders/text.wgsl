@@ -1,4 +1,4 @@
-// Text pass: world-space textured quads sampling a font atlas (bitmap, or a thresholded SDF), alpha-blended, unlit.
+// Text pass: world-space textured quads sampling a font atlas (bitmap, or SDF with a pixel-wide edge ramp), alpha-blended, unlit.
 //
 // Vertices are generated on the CPU (one quad per glyph, positioned in world space with atlas UVs);
 // this shader just projects them and modulates the atlas coverage by the text color.
@@ -19,6 +19,7 @@ struct VsIn {
     @location(0) position: vec3<f32>,
     @location(1) uv: vec2<f32>,
     @location(2) color: vec4<f32>,
+    // 0 = bitmap, > 0 = SDF with that spread in texels.
     @location(3) sdf: f32,
 };
 

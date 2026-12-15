@@ -26,6 +26,7 @@ mod particle_shadows;
 mod rain;
 mod rim;
 mod screen_effect;
+mod sdf_coverage;
 mod shaft_layer;
 mod silhouette;
 mod skin_bounds;
@@ -37,6 +38,22 @@ mod transparent_dof;
 mod transparent_medium;
 mod viewmodel;
 mod views;
+
+/// The text passes' `sdf` attribute: 0 for bitmap faces, the spread (at least 1) for SDF ones.
+#[test]
+fn sdf_attr_carries_the_spread() {
+    let face = |sdf, spread_px| {
+        Some(FontDraw {
+            texture: 0,
+            sdf,
+            spread_px,
+        })
+    };
+    assert_eq!(sdf_attr(None), 0.0);
+    assert_eq!(sdf_attr(face(false, 6)), 0.0);
+    assert_eq!(sdf_attr(face(true, 6)), 6.0);
+    assert_eq!(sdf_attr(face(true, 0)), 1.0);
+}
 
 /// The decision-16 mapping-drift guard: the string this crate composes and compiles for every
 /// shader (its snippets + body, from `include_str!`) must be byte-identical to what the bindgen

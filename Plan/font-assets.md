@@ -13,7 +13,12 @@
 > `list_hit` proof, the `font_text` example, the `fonts` docs topic. The eager table load and the
 > embedded atlas as a dedicated upload are recorded decisions (19, 20); the `L1256` coverage warning
 > covers table faces only. The Exit's "SSIM 1.0 on the RTX 3090" and the human gate are owed.
-> **W4's in-repo half is mechanized:** breakout's pause menu draws and hit-tests with its own baked Inter (`scenes/fonts.yaml`, `scenes/fonts/`), `run.lrp` re-recorded (the `UiList` now serializes `font: body`), a macOS `menu.png` golden, and a proportional `list_hit` click proven through record→replay; The external game's adoption is external. `discover` skips the `kind: fonts` table so `fonts.yaml` can sit at the gallery root. Authored 2026-09-30
+> **W4's in-repo half is mechanized:** breakout's pause menu draws and hit-tests with its own baked Inter (`scenes/fonts.yaml`, `scenes/fonts/`), `run.lrp` re-recorded (the `UiList` now serializes `font: body`), a macOS `menu.png` golden, and a proportional `list_hit` click proven through record→replay; The external game's adoption is external. `discover` skips the `kind: fonts` table so `fonts.yaml` can sit at the gallery root. **SDF coverage, shipped 2026-12-14** (requested by an external game): glyph coverage is a one-screen-pixel
+> linear ramp shared by world `Text` and UI fill, outline and soft shadow (`glyph.wgsl`), so small text keeps
+> every stroke at any offset and the soft shadow falls off linearly. No API, schema or font-source change.
+> Owed on the M4 and the RTX 3090: a re-bless of 9 goldens: the gallery's `ui-fonts`, `ui-fonts-1080`,
+> `ui-text-outline`, `ui-text-shadow`, `localization`, `localization-fr`, `font-fallback` and `subtitles-driven`,
+> and breakout's `menu`. Authored 2026-09-30
 > from `Plan/engine-gap-map.md` "Recommended order" item 3 (font assets) and external-game request 0009
 > (`0009-ttf-fonts.md` in the external game request folder, priority *painful*, filed 2026-09-24). This line
 > becomes the shipping log as waves land.
@@ -338,9 +343,10 @@ Each wave one commit, independently landable; `node scripts/check.mjs` green at 
 
 ## Risks
 
-- **SDF quality at the golden's 960×540** (12 px text) — thin strokes wash out. Mitigation: tune
-  `em_px`/`spread_px`; bitmap mode for tiny text; MSDF as the recorded upgrade. The two-resolution
-  golden exposes it at bless time.
+- **SDF quality at small sizes — resolved.** Coverage is a linear ramp one screen pixel wide, sized
+  from the uv derivatives × `spread_px`; `ludion-renderer`'s `sdf_coverage.rs` measures it at
+  12, 13.3 and 14 px over 16 sub-pixel offsets. MSDF stays the recorded upgrade for soft corners
+  only (see Deferred).
 - **Cross-arch bake identity** — one differing byte fails `atlas-drift` on the M4. Owned code with
   basic IEEE ops is the mitigation; the gate is the detector.
 - **Wave 1 refactors every text path under a byte-identity gate** — a different expression order

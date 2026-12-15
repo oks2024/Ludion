@@ -3,7 +3,7 @@
 // Vertices are generated on the CPU, one quad per glyph in pixel space with atlas UVs; the quads come
 // from `ludion_font::layout` via extract, the same layout `ludion_engine::ui::measure_ui_text`
 // measures (+Y down, newlines advance +Y). The vertex stage converts pixel coordinates to NDC (top-left origin, +Y down
-// → NDC +Y up). The atlas group and the fragment stage (coverage, bitmap alpha or the thresholded SDF,
+// → NDC +Y up). The atlas group and the fragment stage (coverage, bitmap alpha or the SDF's pixel-wide ramp,
 // modulated by the text color) come from `shaders/snippets/glyph.wgsl`, shared with `text.wgsl`.
 
 struct Ui {
@@ -18,6 +18,7 @@ struct VsIn {
     @location(0) position: vec2<f32>,
     @location(1) uv: vec2<f32>,
     @location(2) color: vec4<f32>,
+    // 0 = bitmap, > 0 = SDF with that spread in texels.
     @location(3) sdf: f32,
     // The analytic clip (see `clip_cov`): two boxes, then (radius_a, radius_b, on_a, on_b).
     @location(4) clip_a: vec4<f32>,
@@ -102,15 +103,15 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let clip = clip_cov(in.clip.xy, in.cl_a, in.cl_b, in.cl_r, in.cl_t);
     // Uniform-flow samples for the SDF path, before the outline branch.
     let raw = textureSample(atlas_tex, atlas_sampler, in.uv).a;
-    let w = max(fwidth(raw), 1e-4) * 0.7;
+    let w = sdf_half_px(in.uv, in.sdf);
     if in.ol_param.x < 0.5 {
         return vec4<f32>(in.color.rgb, in.color.a * coverage * clip);
     }
     var fill_cov: f32;
     var out_cov: f32;
     if in.sdf > 0.5 {
-        fill_cov = smoothstep(0.5 - w, 0.5 + w, raw);
-        out_cov = smoothstep(in.ol_param.y - w, in.ol_param.y + w, raw);
+        fill_cov = sdf_ramp(raw, 0.5, w);
+        out_cov = sdf_ramp(raw, in.ol_param.y, w);
     } else {
         let texel = 1.0 / vec2<f32>(textureDimensions(atlas_tex, 0));
         let k = i32(in.ol_param.y);
@@ -134,13 +135,13 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 fn fs_soft_shadow(in: VsOut) -> @location(0) vec4<f32> {
     let clip = clip_cov(in.clip.xy, in.cl_a, in.cl_b, in.cl_r, in.cl_t);
     let raw = textureSample(atlas_tex, atlas_sampler, in.uv).a;
-    let w = max(fwidth(raw), 1e-4) * 0.7;
+    let w = sdf_half_px(in.uv, in.sdf);
     // A soft shadow widens each edge by a fraction of the field band below it; the lower
     // bound stays above 0, so coverage is 0 at the quad's padded edge.
     let hf = in.ol_param.z * max(0.5 - 2.0 * w, 0.0);
     let ho = in.ol_param.z * max(in.ol_param.y - 2.0 * w, 0.0);
-    let fill_cov = smoothstep(0.5 - w - hf, 0.5 + w + hf, raw);
-    let out_cov = smoothstep(in.ol_param.y - w - ho, in.ol_param.y + w + ho, raw);
+    let fill_cov = sdf_ramp(raw, 0.5, w + hf);
+    let out_cov = sdf_ramp(raw, in.ol_param.y, w + ho);
     let af = in.color.a * fill_cov;
     let ao = in.ol_color.a * out_cov;
     let a = af + ao * (1.0 - af);

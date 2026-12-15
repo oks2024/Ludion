@@ -1052,8 +1052,8 @@ pub struct PointLightData {
 }
 
 /// How a text run samples a baked font's atlas: `texture` indexes [`RenderScene::textures`], and
-/// `sdf` selects the linear-sampled, thresholded path over the nearest-sampled bitmap one. A run
-/// without one draws the renderer's embedded 8x8 atlas.
+/// `sdf` selects the linear-sampled, pixel-integrated coverage path over the nearest-sampled bitmap
+/// one. A run without one draws the renderer's embedded 8x8 atlas.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct FontDraw {
     /// Index into [`RenderScene::textures`] of the face's atlas image.

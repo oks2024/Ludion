@@ -252,6 +252,13 @@ struct TextVertexRaw {
     sdf: f32,
 }
 
+/// The `sdf` vertex attribute of both text passes: the SDF's baked spread in atlas texels (at least
+/// 1, so `> 0.5` selects the SDF path), or `0.0` for a bitmap face.
+fn sdf_attr(font: Option<FontDraw>) -> f32 {
+    font.filter(|f| f.sdf)
+        .map_or(0.0, |f| f.spread_px.max(1) as f32)
+}
+
 /// One weapon-trail triangle-list vertex: world position, straight linear RGBA, `additive` (`1.0`
 /// withholds the output alpha under the premultiplied blend) and the medium scale. Matches
 /// `trail.wgsl`'s `VsIn`.
@@ -3677,7 +3684,7 @@ impl Renderer {
         let mut i = 0;
         while i < scene.texts.len() {
             let font = scene.texts[i].font;
-            let sdf = font.is_some_and(|f| f.sdf);
+            let sdf = sdf_attr(font);
             let mut verts: Vec<TextVertexRaw> = Vec::new();
             while let Some(run) = scene.texts.get(i).filter(|run| run.font == font) {
                 let z = run.position.z;
@@ -3688,7 +3695,7 @@ impl Renderer {
                         position: [x, y, z],
                         uv: [u, v],
                         color: run.color,
-                        sdf: f32::from(sdf),
+                        sdf,
                     };
                     let tl = vert(l, t, u0, v0);
                     let tr = vert(r, t, u1, v0);
@@ -3874,7 +3881,7 @@ impl Renderer {
                 }
                 UiInstance::Text { font, .. } => {
                     let face = *font;
-                    let sdf = face.is_some_and(|f| f.sdf);
+                    let sdf_spread = sdf_attr(face);
                     let mut verts: Vec<UiTextVertexRaw> = Vec::new();
                     let mut soft: Vec<std::ops::Range<u32>> = Vec::new();
                     let (atlas_dims, spread_px) = match face {
@@ -3903,7 +3910,7 @@ impl Renderer {
                             &mut verts,
                             quads,
                             *color,
-                            sdf,
+                            sdf_spread,
                             clip,
                             rotation,
                             outline.as_ref().map(|o| (o, spread_px, atlas_dims)),

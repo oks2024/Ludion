@@ -7,8 +7,9 @@ use bytemuck::{Pod, Zeroable};
 use ludion_font::GlyphQuad;
 
 /// One screen-space UI text vertex: a pixel-space position, an atlas UV, a linear RGBA color, the
-/// SDF flag (0.0 bitmap, 1.0 signed-distance atlas), the packed clip and the outline (colour, the
-/// glyph's original uv rect, and `[on, sdf edge or bitmap radius, 0, 0]`; all zero when unoutlined).
+/// SDF spread (0.0 bitmap, > 0 the signed-distance atlas's baked spread in texels), the packed clip
+/// and the outline (colour, the glyph's original uv rect, and `[on, sdf edge or bitmap radius, 0, 0]`;
+/// all zero when unoutlined).
 /// Matches `ui_text.wgsl`'s `VsIn`.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -52,12 +53,13 @@ pub(super) fn push_ui_text_verts(
     verts: &mut Vec<UiTextVertexRaw>,
     quads: &[GlyphQuad],
     color: [f32; 4],
-    sdf: bool,
+    sdf_spread: f32,
     clip: &UiClip,
     rotation: &UiRotation,
     outline: Option<(&GlyphOutline, u32, [u32; 2])>,
     shadow: Option<&GlyphShadow>,
 ) -> usize {
+    let sdf = sdf_spread > 0.5;
     let [clip_a, clip_b, clip_r, clip_t] = ui_clip_raw(clip);
     let turn = (rotation.radians != 0.0).then(|| ui_cos_sin(rotation.radians));
     let place = |x: f32, y: f32| match turn {
@@ -83,7 +85,7 @@ pub(super) fn push_ui_text_verts(
         push_pass(
             verts,
             quads,
-            sdf,
+            sdf_spread,
             outline,
             &place,
             offset,
@@ -116,7 +118,7 @@ pub(super) fn push_ui_text_verts(
 fn push_pass(
     verts: &mut Vec<UiTextVertexRaw>,
     quads: &[GlyphQuad],
-    sdf: bool,
+    sdf_spread: f32,
     outline: Option<(&GlyphOutline, u32, [u32; 2])>,
     place: &dyn Fn(f32, f32) -> [f32; 2],
     offset: [f32; 2],
@@ -131,7 +133,7 @@ fn push_pass(
         let mut ol_rect = [0.0; 4];
         if let Some((o, _, dims)) = outline {
             ol_rect = [u0.min(u1), v0.min(v1), u0.max(u1), v0.max(v1)];
-            if !sdf {
+            if sdf_spread <= 0.5 {
                 // Grow one axis outward by `texels`: `d` is the uv step (signed like the span), and
                 // the same step scaled by the quad's pixels per uv unit is the position step.
                 let grow = |lo: &mut f32, hi: &mut f32, p_lo: &mut f32, p_hi: &mut f32, n: u32| {
@@ -160,7 +162,7 @@ fn push_pass(
             position: place(x, y),
             uv: [u, v],
             color,
-            sdf: f32::from(sdf),
+            sdf: sdf_spread,
             clip_a,
             clip_b,
             clip_r,
@@ -202,7 +204,7 @@ mod tests {
                 &mut verts,
                 &quads,
                 [1.0; 4],
-                false,
+                0.0,
                 &UiClip::NONE,
                 &UiRotation::NONE,
                 None,
@@ -231,7 +233,7 @@ mod tests {
             &mut verts,
             &test_quads("", 8.0),
             [1.0; 4],
-            false,
+            0.0,
             &UiClip::NONE,
             &UiRotation::NONE,
             None,
@@ -243,7 +245,7 @@ mod tests {
             &mut verts,
             &test_quads("ééé", 8.0),
             [1.0; 4],
-            false,
+            0.0,
             &UiClip::NONE,
             &UiRotation::NONE,
             None,
@@ -263,7 +265,7 @@ mod tests {
             &mut plain,
             &quads,
             [1.0; 4],
-            false,
+            0.0,
             &UiClip::NONE,
             &UiRotation::NONE,
             None,
@@ -285,7 +287,7 @@ mod tests {
             &mut grown,
             &quads,
             [1.0; 4],
-            false,
+            0.0,
             &UiClip::NONE,
             &UiRotation::NONE,
             Some((&outline, 0, dims)),
@@ -311,7 +313,7 @@ mod tests {
             &mut sdf,
             &quads,
             [1.0; 4],
-            true,
+            8.0,
             &UiClip::NONE,
             &UiRotation::NONE,
             Some((&outline, 8, dims)),
@@ -334,7 +336,7 @@ mod tests {
                 verts,
                 &quads,
                 [1.0; 4],
-                false,
+                0.0,
                 &UiClip::NONE,
                 rotation,
                 None,
@@ -389,7 +391,7 @@ mod tests {
             &mut verts,
             quads,
             [1.0; 4],
-            sdf,
+            if sdf { 6.0 } else { 0.0 },
             &UiClip::NONE,
             rotation,
             outline,
@@ -503,7 +505,7 @@ mod tests {
                 &mut Vec::new(),
                 &quads,
                 [1.0; 4],
-                sdf,
+                if sdf { 6.0 } else { 0.0 },
                 &UiClip::NONE,
                 &UiRotation::NONE,
                 outline,
