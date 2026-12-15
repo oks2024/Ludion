@@ -315,7 +315,7 @@ pub fn spawn_panels(world: &mut World) -> Panels {
                     ..UiRect::default()
                 },
             );
-            world.insert(cell, UiSlot { order }).unwrap();
+            world.insert(cell, UiSlot { order, grow: 0.0 }).unwrap();
             world
                 .insert(
                     cell,

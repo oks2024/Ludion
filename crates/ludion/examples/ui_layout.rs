@@ -162,11 +162,13 @@ pub fn run() -> Result<Vec<Frame>, String> {
         &layout_of(grid_id).ok_or("the grid has a layout")?,
         grid.size,
         &[[140.0, 180.0]; 24],
+        &[],
     );
     let menu_layout = math::ui_layout(
         &layout_of(menu_id).ok_or("the menu has a layout")?,
         menu.size,
         &[[280.0, 48.0]; 5],
+        &[],
     );
 
     let now = SimTime::from_ticks(engine.frame().as_u64(), TickRate::DEFAULT);

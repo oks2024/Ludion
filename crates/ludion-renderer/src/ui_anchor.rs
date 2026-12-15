@@ -182,7 +182,13 @@ pub(crate) fn blend_ui_anchors(
         ) else {
             continue;
         };
-        let delta = [now.pixel[0] - then.pixel[0], now.pixel[1] - then.pixel[1]];
+        let delta = [0, 1].map(|i| {
+            if a.follows[i] {
+                now.pixel[i] - then.pixel[i]
+            } else {
+                0.0
+            }
+        });
         if delta.iter().all(|d| d.is_finite()) && delta != [0.0, 0.0] {
             deltas.push((a.anchor, delta));
         }
@@ -259,6 +265,7 @@ mod tests {
             view: None,
             box_px: BOX,
             inset_px: 4.0,
+            follows: [true; 2],
         }
     }
 
@@ -350,6 +357,20 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn an_axis_the_rows_do_not_follow_stays_put() {
+        let (ps, p, ns, mut n) = moving_point();
+        n.ui_anchors[0].follows = [false, true];
+        assert_eq!(
+            blend(&ps, &p, &ns, &n, 0.5),
+            ns,
+            "the point moves along x only"
+        );
+        n.ui_anchors[0].follows = [true, false];
+        let out = blend(&ps, &p, &ns, &n, 0.5);
+        near(rect_xy(&out, 0), placed(0.0, [1.0, 0.0, 0.0]));
     }
 
     #[test]

@@ -127,7 +127,7 @@ pub(crate) fn anchor_views(
         if !rect.visible || out.contains_key(&views.entities[slot]) {
             continue;
         }
-        let mut box_px = rect_box(frame, poses, &mut groups, rect, &mut scratch);
+        let mut box_px = rect_box(frame, poses, &mut groups, id, rect, &mut scratch);
         if let Some(group) = rect.group
             && !rect.fill
             && !rect.fill_group
@@ -751,7 +751,7 @@ fn place(
     let mut opacity = 1.0;
     let mut distance_scale = 1.0;
     if let Some(a) = world_anchor {
-        match world_anchor_delta(frame, poses, id, a, anchor, grouping.degraded) {
+        match world_anchor_delta(frame, poses, id, a, anchor, [true; 2], grouping.degraded) {
             None => return entries.truncate(start),
             Some(place) => {
                 frame.record_element(id, id);
@@ -992,6 +992,7 @@ pub(crate) fn world_anchor_delta(
     id: EntityId,
     a: &UiWorldAnchor,
     anchor: Anchor,
+    follows: [bool; 2],
     degraded: &mut Vec<(String, Diagnostic)>,
 ) -> Option<AnchorPlace> {
     let (p, alpha, record) = placement(frame, poses, id, a, degraded)?;
@@ -1003,7 +1004,10 @@ pub(crate) fn world_anchor_delta(
         return None;
     }
     if let Some(table) = &frame.anchor_record {
-        table.borrow_mut().anchors.insert(id, record);
+        table
+            .borrow_mut()
+            .anchors
+            .insert(id, UiAnchorBlend { follows, ..record });
     }
     let pivot = canvas_anchor_px(anchor, frame.viewport);
     Some(AnchorPlace {
@@ -1070,6 +1074,7 @@ fn placement(
         view,
         box_px,
         inset_px,
+        follows: [true; 2],
     };
     Some((placed, alpha, record))
 }
@@ -1088,11 +1093,13 @@ pub(crate) fn face_of<'a>(
 }
 
 /// The pixel box a rect resolves to, before `post`: its canvas rect, or the group's box for a
-/// `fill_group` rect (a group that cannot resolve leaves the canvas rect, and `post` reports it).
+/// `fill_group` rect (a group that cannot resolve leaves the canvas rect, and `post` reports it). A
+/// rect in a grown slot takes the slot's length on the main axis.
 pub(crate) fn rect_box(
     frame: &HudFrame<'_>,
     poses: &mut WorldAffines,
     groups: &mut UiGroups,
+    id: EntityId,
     rect: &UiRect,
     degraded: &mut Vec<(String, Diagnostic)>,
 ) -> [f32; 4] {
@@ -1101,6 +1108,19 @@ pub(crate) fn rect_box(
         Some(group) if rect.fill_group && !rect.fill => groups
             .resolve(frame, poses, group, degraded)
             .map_or(rect_px, |g| g.box_px),
+        Some(group) if !rect.fill => {
+            if groups.resolve(frame, poses, group, degraded).is_none() {
+                return rect_px;
+            }
+            match groups.grown(group, id) {
+                Some((axis, length)) => {
+                    let mut grown = rect.clone();
+                    grown.size[axis] = length;
+                    super::resolve_ui_rect_of(&grown, frame.viewport)
+                }
+                None => rect_px,
+            }
+        }
         _ => rect_px,
     }
 }

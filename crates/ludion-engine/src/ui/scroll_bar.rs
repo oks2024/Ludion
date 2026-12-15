@@ -275,7 +275,7 @@ mod tests {
     fn boxes(layout: &UiLayout, bar: &UiScrollBar, group: [f32; 2], rows: usize) -> BarBoxes {
         let gutter = super::super::layout_draw::gutter_of(layout, Some(bar));
         let children = vec![[100.0, 40.0]; rows];
-        let result = lay_out(layout, gutter, group, &children);
+        let result = lay_out(layout, gutter, group, &children, &[]);
         bar_boxes(bar, layout, &result).expect("overflows")
     }
 
@@ -307,7 +307,7 @@ mod tests {
             ..UiLayout::default()
         };
         let gutter = super::super::layout_draw::gutter_of(&layout, Some(&bar()));
-        let result = lay_out(&layout, gutter, [100.0, 60.0], &[[50.0, 20.0]; 6]);
+        let result = lay_out(&layout, gutter, [100.0, 60.0], &[[50.0, 20.0]; 6], &[]);
         let b = bar_boxes(&bar(), &layout, &result).unwrap();
         let view = 90.0;
         assert_eq!(b.track, [5.0, 47.0, view, 8.0]);
@@ -376,9 +376,9 @@ mod tests {
     #[test]
     fn nothing_draws_without_overflow_or_width() {
         let layout = column(0.0, 0.0, 0.0);
-        let result = lay_out(&layout, 8.0, [100.0, 100.0], &[[50.0, 20.0]; 2]);
+        let result = lay_out(&layout, 8.0, [100.0, 100.0], &[[50.0, 20.0]; 2], &[]);
         assert_eq!(bar_boxes(&bar(), &layout, &result), None);
-        let result = lay_out(&layout, 0.0, [100.0, 100.0], &[[50.0, 20.0]; 20]);
+        let result = lay_out(&layout, 0.0, [100.0, 100.0], &[[50.0, 20.0]; 20], &[]);
         let flat = UiScrollBar {
             width: 0.0,
             ..bar()

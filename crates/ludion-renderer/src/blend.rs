@@ -95,6 +95,8 @@ pub struct UiAnchorBlend {
     pub box_px: [f32; 4],
     /// The edge inset in pixels the placement used.
     pub inset_px: f32,
+    /// Whether the rows follow the anchor on x and y; an axis the layout pins stays put.
+    pub follows: [bool; 2],
 }
 
 /// The scene item that draws one pool projectile.

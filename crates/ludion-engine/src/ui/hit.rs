@@ -324,6 +324,7 @@ impl<'w> HitScene<'w> {
                 &frame,
                 &mut self.poses,
                 &mut self.groups,
+                entity,
                 &rect,
                 &mut self.degraded,
             );

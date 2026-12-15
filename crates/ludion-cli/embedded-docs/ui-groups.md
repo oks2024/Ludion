@@ -29,6 +29,23 @@ A child names it by entity ref: `UiRect: { anchor: center, size: [16, 16], group
 | `group` | none | the outer group this one nests in |
 | `clip` | `none` | `rect`, `circle` or `rounded_rect: { corner_radius }` (canvas units, `>= 0`, else `L1614`); cuts descendants to the box |
 
+## Span
+
+`UiSpan` beside a `UiGroup` stretches it between insets from its parent box (the canvas for a top-level group), so it follows the window's width:
+
+```yaml
+components:
+  UiGroup: { anchor: bottom_left, offset: [0, -24], size: [1, 64] }
+  UiSpan: { x: [24, 320] }
+```
+
+- `x` is `[left, right]`, `y` is `[top, bottom]`, both optional, in canvas units. Insets have any sign (negative bleeds out); a non-finite one is `L1614`.
+- A spanned axis replaces `anchor`, `offset`, `size` and an offset or size tween on that axis; the other axis is placed as usual, and `scale`, `rotation` and `opacity` still apply.
+- A `UiWorldAnchor` moves a spanned group on its unspanned axis only; its fade, scale, turn and visibility still apply.
+- A resolved length below 0 draws 0 long and reports the degraded warning `L2309`, once something resolves the group.
+- A spanned axis is not fitted: `UiSpan` wins over the group's `UiLayout.fit` there (`L1617`).
+- On a child of a laid-out group the span is ignored (`L1617`); size that child with `UiSlot.grow` (`ludion docs ui-layout`).
+
 ## Rules
 
 - **Nesting composes:** scales and opacities multiply, rotations add (each group turns about its own centre), boxes nest, `visible` is the conjunction. A chain is at most 8 groups: a deeper one, or a `group` cycle, is refused by `check-scene` (`L1616`, `L1615`).
@@ -58,6 +75,6 @@ components:
 ## See also
 
 - `ludion docs screen-ui` — the canvas, anchors and `order`.
-- `ludion docs ui-layout` — a group that places its children in a column, row or grid.
+- `ludion docs ui-layout` — a group that places its children in a column, row or grid, with `grow` weights.
 - `ludion docs ui-tweens`, `ludion docs ui-world-anchor` — HUD motion.
 - `crates/ludion/examples/ui_groups.rs` — a radar group with a pop-in tween.

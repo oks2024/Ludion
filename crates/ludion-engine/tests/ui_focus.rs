@@ -273,7 +273,7 @@ fn card_slot(engine: &Engine, ui: &Ui, k: usize) -> [f32; 4] {
         .unwrap()
         .unwrap()
         .clone();
-    ui_layout(&layout, GRID_SIZE, &[CARD; 24]).slots[k]
+    ui_layout(&layout, GRID_SIZE, &[CARD; 24], &[]).slots[k]
 }
 
 #[test]

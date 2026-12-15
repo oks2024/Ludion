@@ -1116,6 +1116,13 @@ impl SemanticValidate for UiScrollBar {
 /// slot, and equal orders (an absent `UiSlot` counts as `0`) fall back to ascending entity id.
 /// Outside a laid-out group it has no effect.
 ///
+/// `grow` is the child's weight for the room left in a `row` or `column`: the inner main-axis
+/// length left after packing is shared among the slots by weight. A grown `UiRect` or nested
+/// `UiGroup` takes its slot's main-axis length; text and lists keep their size and sit in the wider
+/// slot by their anchor. A `grid` ignores `grow`, nothing shrinks, and `grow` is the one way to
+/// size a laid-out child from outside: its `UiSpan` is ignored. A grown axis is not fitted: the slot
+/// length wins over the child's own `UiLayout.fit` on that axis.
+///
 /// ```yaml
 /// components:
 ///   UiSlot:
@@ -1128,11 +1135,99 @@ impl SemanticValidate for UiScrollBar {
 /// let slot: UiSlot = serde_json::from_value(serde_json::json!({})).unwrap();
 /// assert_eq!(slot.order, 0);
 /// ```
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, Default, PartialEq)]
 pub struct UiSlot {
     /// Sort key among the group's children, negative allowed (default `0`).
     #[serde(default)]
     pub order: i32,
+    /// The weight this slot takes of the leftover main-axis length, `>= 0`, `row` and `column` only
+    /// (default `0`: the child keeps its size).
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub grow: f32,
+}
+
+impl SemanticValidate for UiSlot {
+    /// Rejects a `grow` that is non-finite or negative (`L1623`, `/grow`).
+    fn validate_semantics(value: &Value) -> Vec<Diagnostic> {
+        let mut out = Vec::new();
+        if let Some(grow) = value.get("grow").and_then(Value::as_f64).map(engine_number)
+            && !(grow.is_finite() && grow >= 0.0)
+        {
+            out.push(
+                Diagnostic::new(
+                    code::UI_LAYOUT_INVALID,
+                    "the `UiSlot` grow must be finite and at least 0".to_string(),
+                )
+                .with_path("/grow")
+                .with_help("fix the field; `ludion explain L1623`"),
+            );
+        }
+        out
+    }
+}
+
+/// Stretches a [`UiGroup`] across its parent box (the canvas for a top-level group): each given axis
+/// is `[start_inset, end_inset]` in canvas units from the parent's left and right (`x`) or top and
+/// bottom (`y`) edges. On that axis it replaces `anchor`, `offset`, `size` and a size or offset tween;
+/// the other axis is placed as usual. Insets may be any finite number, and a negative one bleeds
+/// past the parent. A span whose length comes out below 0 draws 0 long and reports `L2309`.
+///
+/// A spanned axis is not fitted: `UiSpan` wins over the group's own `UiLayout.fit` there (`L1617`).
+/// On a child of a laid-out group the span is ignored, because the slot places it
+/// (`L1617`); size it from outside with [`UiSlot::grow`]. Focus and `ui_scroll_by` measure spans on
+/// the 1920×1080 reference canvas, so hashed state never depends on the render extent.
+///
+/// ```yaml
+/// components:
+///   UiGroup: {}
+///   UiSpan:
+///     x:
+///       - 24.0
+///       - 320.0
+/// ```
+///
+/// ```
+/// use ludion_components::UiSpan;
+///
+/// let span: UiSpan = serde_json::from_value(serde_json::json!({ "x": [24.0, 320.0] })).unwrap();
+/// assert_eq!(span.x, Some([24.0, 320.0]));
+/// assert_eq!(span.y, None);
+/// ```
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, Default, PartialEq)]
+pub struct UiSpan {
+    /// `[left_inset, right_inset]` (default none: `anchor`, `offset` and `size` place the x axis).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x: Option<[f32; 2]>,
+    /// `[top_inset, bottom_inset]` (default none: `anchor`, `offset` and `size` place the y axis).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub y: Option<[f32; 2]>,
+}
+
+impl SemanticValidate for UiSpan {
+    /// Rejects a non-finite inset (`L1614`, `/x/{0|1}`, `/y/{0|1}`).
+    fn validate_semantics(value: &Value) -> Vec<Diagnostic> {
+        let mut out = Vec::new();
+        for axis in ["x", "y"] {
+            let Some(insets) = value.get(axis).and_then(Value::as_array) else {
+                continue;
+            };
+            for (index, inset) in insets.iter().enumerate().take(2) {
+                if let Some(inset) = inset.as_f64().map(engine_number)
+                    && !inset.is_finite()
+                {
+                    out.push(
+                        Diagnostic::new(
+                            code::UI_GROUP_INVALID,
+                            format!("the `UiSpan` {axis} insets must be finite"),
+                        )
+                        .with_path(format!("/{axis}/{index}"))
+                        .with_help("fix the field; `ludion explain L1614`"),
+                    );
+                }
+            }
+        }
+        out
+    }
 }
 
 /// Marks a laid-out child of a [`UiFocusGroup`] panel as an item the focus can reach. Anywhere else
@@ -2190,6 +2285,23 @@ mod tests {
         }
         let ok = json!({ "clip": { "rounded_rect": { "corner_radius": 0.0 } } });
         assert!(UiGroup::validate_semantics(&ok).is_empty());
+    }
+
+    #[test]
+    fn a_non_finite_span_inset_is_l1614_and_a_negative_one_is_fine() {
+        let out = UiSpan::validate_semantics(&json!({ "x": [0.0, 1e300], "y": [-1e300, 0.0] }));
+        assert_eq!(pointers(&out, "L1614"), ["/x/1", "/y/0"]);
+        let bleed = json!({ "x": [-20.0, -20.0] });
+        assert!(UiSpan::validate_semantics(&bleed).is_empty());
+    }
+
+    #[test]
+    fn a_non_finite_or_negative_slot_grow_is_l1623() {
+        for bad in [json!(-1.0), json!(1e300)] {
+            let out = UiSlot::validate_semantics(&json!({ "grow": bad }));
+            assert_eq!(pointers(&out, "L1623"), ["/grow"]);
+        }
+        assert!(UiSlot::validate_semantics(&json!({ "grow": 0.0 })).is_empty());
     }
 
     #[test]

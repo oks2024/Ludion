@@ -2172,13 +2172,13 @@ pub mod code {
     pub const UI_RECT_SAMPLING_IGNORED: DiagnosticCode = DiagnosticCode::new("L1613");
     /// `L2301` — a `UiRect` nine-slice border does not fit its region or rect; drawn clamped.
     pub const UI_SLICE_CLAMPED: DiagnosticCode = DiagnosticCode::new("L2301");
-    /// `L1614` — a `UiGroup` `scale` or `opacity` is out of range.
+    /// `L1614` — a `UiGroup` `scale` or `opacity` is out of range, or a `UiSpan` inset is not finite.
     pub const UI_GROUP_INVALID: DiagnosticCode = DiagnosticCode::new("L1614");
     /// `L1615` — `group` references form a cycle.
     pub const UI_GROUP_CYCLE: DiagnosticCode = DiagnosticCode::new("L1615");
     /// `L1616` — a `group` chain is deeper than the limit.
     pub const UI_GROUP_TOO_DEEP: DiagnosticCode = DiagnosticCode::new("L1616");
-    /// `L1617` — a `group`, `fill_group` or `fill` combination that has no effect, or a `UiLayout`, `UiScrollBar`, `UiValue`, `UiSlider`, `UiValueStep` or `UiTooltip` without the components it needs.
+    /// `L1617` — a `group`, `fill_group` or `fill` combination that has no effect, or a `UiLayout`, `UiScrollBar`, `UiValue`, `UiSlider`, `UiValueStep` or `UiTooltip` without the components it needs, or a `UiSpan` without a `UiGroup`, on a laid-out child or against a `fit` axis.
     pub const UI_GROUP_IGNORED: DiagnosticCode = DiagnosticCode::new("L1617");
     /// `L1618` — a `UiText` or `UiList` `outline` has a non-finite or negative width, or a non-finite colour.
     pub const UI_TEXT_OUTLINE_INVALID: DiagnosticCode = DiagnosticCode::new("L1618");
@@ -2190,7 +2190,7 @@ pub mod code {
     pub const UI_SHAPE_INVALID: DiagnosticCode = DiagnosticCode::new("L1621");
     /// `L1622` — a `UiText` or `UiList` `shadow` has a non-finite offset or colour, or a softness that is non-finite or outside `[0, 1]`.
     pub const UI_TEXT_SHADOW_INVALID: DiagnosticCode = DiagnosticCode::new("L1622");
-    /// `L1623` — a `UiLayout` has a non-finite or negative `gap`, `padding` or `wheel_step`, a non-finite `scroll`, or `columns: 0` on a grid.
+    /// `L1623` — a `UiLayout` has a non-finite or negative `gap`, `padding` or `wheel_step`, a non-finite `scroll`, or `columns: 0` on a grid, or a `UiSlot` `grow` is non-finite or negative.
     pub const UI_LAYOUT_INVALID: DiagnosticCode = DiagnosticCode::new("L1623");
     /// `L1698` — a `UiScrollBar` has a non-finite or non-positive `width`, a non-finite or negative `min_thumb` or `corner_radius`, or a non-finite colour channel.
     pub const UI_SCROLL_BAR_INVALID: DiagnosticCode = DiagnosticCode::new("L1698");
@@ -2208,7 +2208,7 @@ pub mod code {
     pub const UI_POINTER_PHASE: DiagnosticCode = DiagnosticCode::new("L1627");
     /// `L1628` — a `UiDraggable` has an empty `payload` or a `threshold` that is not finite and above 0, or a `UiDropTarget` has an empty `accepts` or an empty string in it.
     pub const UI_DRAG_INVALID: DiagnosticCode = DiagnosticCode::new("L1628");
-    /// `L1629` — a `UiDraggable` without `UiFocusable`, or whose `ghost` is not a top-level `UiGroup`, holds the source or holds focus; ignored.
+    /// `L1629` — a `UiDraggable` without `UiFocusable`, or whose `ghost` is not a top-level `UiGroup`, holds the source, holds focus or carries a `UiSpan`; ignored.
     pub const UI_DRAG_IGNORED: DiagnosticCode = DiagnosticCode::new("L1629");
     /// `L1638` — a `UiTooltip.panel` the engine cannot show; the tooltip shows nothing.
     pub const UI_TOOLTIP_PANEL_REFUSED: DiagnosticCode = DiagnosticCode::new("L1638");
@@ -2226,6 +2226,8 @@ pub mod code {
     pub const UI_TEXT_SHADOW_SOFTNESS_IGNORED: DiagnosticCode = DiagnosticCode::new("L2307");
     /// `L2308` — a `UiWorldAnchor` `camera` names no view that renders this frame; the anchor draws nothing.
     pub const UI_ANCHOR_CAMERA_UNRESOLVED: DiagnosticCode = DiagnosticCode::new("L2308");
+    /// `L2309` — a `UiSpan` resolved to a length below 0 at this render extent; the axis draws 0 long.
+    pub const UI_SPAN_NEGATIVE: DiagnosticCode = DiagnosticCode::new("L2309");
 
     /// `L1341` — a `Static` entity holds something the static path cannot; it takes the dynamic path.
     pub const STATIC_INELIGIBLE: DiagnosticCode = DiagnosticCode::new("L1341");
@@ -11099,10 +11101,12 @@ Fix: shrink the `border` or `scale`, or enlarge the rect.",
         explanation: "\
 A `UiGroup` `scale` (pointer `/entities/{i}/components/UiGroup/scale`) is non-finite or not above zero,
 or its `opacity` is non-finite or outside 0..1, or a `clip: { rounded_rect: { corner_radius } }` radius
-(pointer `.../UiGroup/clip/rounded_rect/corner_radius`) is non-finite or negative. A scene with one is
+(pointer `.../UiGroup/clip/rounded_rect/corner_radius`) is non-finite or negative. A `UiSpan` inset
+(pointer `/entities/{i}/components/UiSpan/x/{0|1}` or `.../y/{0|1}`) is not finite. A scene with one is
 refused.
 
-Fix: write a positive finite `scale`, an `opacity` between 0 and 1 and a `corner_radius` of 0 or more.",
+Fix: write a positive finite `scale`, an `opacity` between 0 and 1, a `corner_radius` of 0 or more and finite
+span insets (negative is allowed).",
     },
     CodeEntry {
         code: code::UI_GROUP_CYCLE,
@@ -11141,12 +11145,16 @@ A `UiValueStep` whose `target` entity has no `UiValue` steps nothing (pointer
 `/entities/{i}/components/UiValueStep/target`), and one on an entity without a `UiRect`, `UiText`,
 `UiList`, `UiShape`, `UiRadial` or `UiGroup` cannot be pressed (pointer `/entities/{i}/components/UiValueStep`).
 A `UiTooltip` on an entity without one of those six elements is beside nothing (pointer
-`/entities/{i}/components/UiTooltip`).
+`/entities/{i}/components/UiTooltip`). A `UiSpan` on an entity without a `UiGroup` has no effect (pointer
+`/entities/{i}/components/UiSpan`), and so does one on a group that a `UiLayout` places, whose slot sizes
+it (the same pointer). A `UiSpan` axis beside a `UiLayout` `fit` on that axis overrides the fit (pointer
+`/entities/{i}/components/UiLayout/fit`).
 
 Fix: set `group`, or drop `fill_group`; keep either `fill` or the group fields; add a `UiGroup` beside a
 `UiLayout` or `UiValue`, or remove it; give a `UiScrollBar` or a `UiSlider` both of its needs, or remove it;
 point a `UiValueStep` at the entity carrying the `UiValue` and put it beside an element; put a `UiTooltip`
-beside an element, or remove it.",
+beside an element, or remove it; give a `UiSpan` a `UiGroup`, size a laid-out child with `UiSlot.grow`
+instead of `UiSpan`, and drop either the `fit` or the span on a shared axis.",
     },
     CodeEntry {
         code: code::UI_TEXT_OUTLINE_INVALID,
@@ -11220,10 +11228,11 @@ Fix: give `offset` finite canvas units, `color` finite linear straight RGBA, and
 A `UiLayout` has a `gap`, `padding` or `wheel_step` that is not finite or is below 0 (pointer
 `/entities/{i}/components/UiLayout/gap`, `.../UiLayout/padding`, `.../UiLayout/wheel_step`), a
 `scroll` that is not finite (`.../UiLayout/scroll`), or `columns: 0` with `direction: grid`
-(`.../UiLayout/columns`). A scene with one is refused.
+(`.../UiLayout/columns`), or a `UiSlot` has a `grow` that is not finite or is below 0 (pointer
+`/entities/{i}/components/UiSlot/grow`). A scene with one is refused.
 
 Fix: give `gap`, `padding` and `wheel_step` finite canvas units of 0 or more, `scroll` a finite value (it is clamped to
-the content when applied), and a grid at least 1 column.",
+the content when applied), a grid at least 1 column and `grow` 0 or more.",
     },
     CodeEntry {
         code: code::UI_SCROLL_BAR_INVALID,
@@ -11360,7 +11369,8 @@ A `UiDraggable` sits on an entity without `UiFocusable` (pointer
 (`.../UiDraggable/ghost`): the ghost is positioned on the screen canvas, so it must be a top-level
 group. A ghost is also refused when it is the draggable item itself or one of its `group` ancestors,
 or carries `UiFocusable` or `UiFocusGroup`: the drag hides its ghost on release, which would take the
-item or panel with it. The drag works; only the ghost is not shown.
+item or panel with it. A ghost carrying `UiSpan` is refused too: a span replaces the offset that
+carries the ghost, so it could not follow the pointer. The drag works; only the ghost is not shown.
 
 Fix: add `UiFocusable` to the draggable item, or remove `UiDraggable`; point `ghost` at a `UiGroup`
 without a `group` that is nothing else's panel or item, or remove it.",
@@ -11464,6 +11474,19 @@ warning at render time.
 
 Fix: point `camera` at an enabled `Camera` + `RenderView` entity and show it in a `UiRect` with
 `view` set to that entity (`ludion docs ui-world-anchor`).",
+    },
+    CodeEntry {
+        code: code::UI_SPAN_NEGATIVE,
+        severity: Severity::Warning,
+        title: "a UiSpan resolves to a negative length",
+        explanation: "\
+A `UiSpan` axis takes its group from `start_inset` to `end_inset` inside the parent box. The two
+insets together are longer than the parent on this axis at this render extent, so the group draws 0
+long there. The length depends on the extent (a canvas is `1080 * aspect` units wide), so only a
+running engine can report it. Reported once per element as a degraded warning; the message names the
+parent length and the extent.
+
+Fix: shrink the insets, give the parent a larger size, or keep the group off narrow extents.",
     },
     CodeEntry {
         code: code::STATIC_INELIGIBLE,
@@ -16521,6 +16544,7 @@ mod tests {
         code::UI_DASH_TOO_DENSE,
         code::UI_TEXT_SHADOW_SOFTNESS_IGNORED,
         code::UI_ANCHOR_CAMERA_UNRESOLVED,
+        code::UI_SPAN_NEGATIVE,
         code::STATIC_INELIGIBLE,
         code::STATIC_PARENT_NOT_STATIC,
         code::STATIC_REWRITTEN,
@@ -17049,6 +17073,7 @@ mod tests {
             code::UI_DASH_TOO_DENSE,
             code::UI_TEXT_SHADOW_SOFTNESS_IGNORED,
             code::UI_ANCHOR_CAMERA_UNRESOLVED,
+            code::UI_SPAN_NEGATIVE,
             code::STATIC_INELIGIBLE,
             code::STATIC_PARENT_NOT_STATIC,
             code::STATIC_REWRITTEN,

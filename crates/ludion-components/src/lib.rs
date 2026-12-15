@@ -152,7 +152,7 @@ pub use ui::{
     TextOutline, TextShadow, UiAnchorBehind, UiAnchorShow, UiClipShape, UiClock, UiDraggable,
     UiDropTarget, UiEase, UiFocus, UiFocusDir, UiFocusGroup, UiFocusNav, UiFocusState, UiFocusable,
     UiGroup, UiLayout, UiLayoutDirection, UiLayoutFit, UiNav, UiPointer, UiPointerState,
-    UiScrollBar, UiSlice, UiSliceCenter, UiSlot, UiTween, UiTweenField, UiTweenRepeat,
+    UiScrollBar, UiSlice, UiSliceCenter, UiSlot, UiSpan, UiTween, UiTweenField, UiTweenRepeat,
     UiTweenTrack, UiWorldAnchor,
 };
 pub use ui_shape::{UiDash, UiLineCap, UiLineJoin, UiShape, UiShapeType, UiStroke};
@@ -7764,7 +7764,9 @@ pub fn builtin_registry() -> Registry {
         .register_validated::<UiLayout>("UiLayout")
         .expect("unique");
     // A laid-out child's slot order, appended after `UiLayout`: read by extract and `ui_hit`.
-    registry.register::<UiSlot>("UiSlot").expect("unique");
+    registry
+        .register_validated::<UiSlot>("UiSlot")
+        .expect("unique");
     // A focus item marker, appended after `UiSlot`: read by `ui_focus_step`.
     registry
         .register::<UiFocusable>("UiFocusable")
@@ -7853,6 +7855,11 @@ pub fn builtin_registry() -> Registry {
     registry
         .register::<CoverHolder>("CoverHolder")
         .expect("unique");
+    // A group stretched across its parent box, appended after `CoverHolder`: read by extract,
+    // `ui_hit` and `ui_focus_step`.
+    registry
+        .register_validated::<UiSpan>("UiSpan")
+        .expect("unique");
     // Read only by a sim system: physics, path_follow, camera_rig, pose_blend, motor_lean.
     for name in SIM_ONLY_COMPONENTS {
         registry.mark_sim_only(name).expect("registered above");
@@ -7912,6 +7919,19 @@ const SIM_ONLY_COMPONENTS: [&str; 44] = [
 mod tests {
     use super::*;
     use ludion_ecs::World;
+
+    /// An ungrown `UiSlot` writes only `order`, so an existing scene and its hash are unchanged.
+    #[test]
+    fn ui_slot_grow_is_omitted_at_zero() {
+        let slot = UiSlot {
+            order: 3,
+            grow: 0.0,
+        };
+        assert_eq!(
+            serde_json::to_value(slot).unwrap(),
+            serde_json::json!({"order": 3})
+        );
+    }
 
     /// An absent `Mesh.porosity` writes no key, so every existing scene and hash is unchanged.
     #[test]
@@ -8465,12 +8485,13 @@ mod tests {
                 "UiTooltipState",
                 "CoverRest",
                 "CoverHolder",
+                "UiSpan",
             ]
         );
         assert_eq!(
             registry.len(),
-            124,
-            "appending the cover holder grows the registry to 124"
+            125,
+            "appending the UI span grows the registry to 125"
         );
     }
 

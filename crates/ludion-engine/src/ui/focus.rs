@@ -19,7 +19,7 @@ use ludion_scene::Scene;
 
 use super::group::{MAX_GROUP_DEPTH, reference};
 use super::layout::ScrollRange;
-use super::layout_draw::{LayoutMemo, lay_out_group, layout_frame};
+use super::layout_draw::{LayoutMemo, layout_frame};
 use super::tooltip::note_input;
 use super::ui_list_window;
 use super::value::{UiValueChange, clamp_values, editable, step_target, value_control, value_step};
@@ -108,8 +108,9 @@ impl Panel {
 /// reports `L1626` once and returns the default.
 ///
 /// Within one tick, a group edge moves first, then a fired direction, then `activate` on the final
-/// focus. Panel geometry is the authored `UiGroup.size` (or the fitted size); tweens are ignored, so
-/// the result never depends on the render extent or the clock.
+/// focus. Panel geometry is the authored `UiGroup.size` (or the fitted size), with a `UiSpan` and a
+/// grown `UiSlot` resolved on the 1920×1080 reference canvas rather than the render extent; tweens
+/// are ignored, so the result never depends on the render extent or the clock.
 pub fn ui_focus_step(
     world: &mut World,
     cursor: EntityId,
@@ -487,7 +488,7 @@ pub(crate) fn collect_panels(world: &World, rate: TickRate, presentation: bool) 
     let mut memo = LayoutMemo::new(world);
     let mut panels = Vec::new();
     for (_, id) in ids {
-        let (Some(group), Some(layout), Some(focus_group)) = (
+        let (Some(_), Some(layout), Some(focus_group)) = (
             world.get::<UiGroup>(id).ok().flatten(),
             world.get::<UiLayout>(id).ok().flatten(),
             world.get::<UiFocusGroup>(id).ok().flatten(),
@@ -498,13 +499,12 @@ pub(crate) fn collect_panels(world: &World, rate: TickRate, presentation: bool) 
             continue;
         }
         let children = memo.child_sizes(&frame, id);
-        let sizes: Vec<[f32; 2]> = children.iter().map(|&(_, size)| size).collect();
-        let result = lay_out_group(world, id, layout, group.size, &sizes);
+        let result = memo.reference_layout(&frame, id, layout, &children);
         let range = ScrollRange::of(layout, &result);
         let axis = range.axis;
         let mut items = Vec::new();
         let mut rects = Vec::new();
-        for (&(child, _), &slot) in children.iter().zip(&result.slots) {
+        for (&(child, ..), &slot) in children.iter().zip(&result.slots) {
             if is_presentation(child) == presentation
                 && world.get::<UiFocusable>(child).ok().flatten().is_some()
             {
@@ -674,7 +674,7 @@ fn scroll_target(
 /// `UiFocusable` whose entity names no `UiFocusGroup` entity in a `UiRect` (not `fill`/`fill_group`),
 /// `UiText`, `UiList` or `UiGroup` `group`. `L1629` for a `UiDraggable` without `UiFocusable`, and
 /// for a `ghost` that is not a top-level `UiGroup`, is the source or an ancestor of it, or carries
-/// `UiFocusable` or `UiFocusGroup`. `L1638` for a `UiTooltip.panel` the engine would refuse.
+/// `UiFocusable`, `UiFocusGroup` or `UiSpan`. `L1638` for a `UiTooltip.panel` the engine would refuse.
 pub(crate) fn scene_ui_focus_diagnostics(scene: &Scene) -> Vec<Diagnostic> {
     let has = |index: usize, component: &str| {
         scene
@@ -740,8 +740,10 @@ pub(crate) fn scene_ui_focus_diagnostics(scene: &Scene) -> Vec<Diagnostic> {
                     ),
                 );
             }
-            let refused = ghost_reference(draggable)
-                .and_then(|ghost| scene_floating_refusal(scene, ghost, i));
+            let refused = ghost_reference(draggable).and_then(|ghost| {
+                scene_floating_refusal(scene, ghost, i)
+                    .or_else(|| has(ghost, "UiSpan").then_some("it carries a `UiSpan`"))
+            });
             if let Some(why) = refused {
                 out.push(
                     Diagnostic::new(
@@ -1125,7 +1127,8 @@ entities:
     #[test]
     fn scene_check_refuses_a_ghost_holding_the_source_or_focus() {
         // 0 a plain root, 1 the panel in it; items 2–4 name as ghost the root, the panel and the
-        // focusable 5; item 6 names the clean group 7. A self ghost never loads (`L1017`).
+        // focusable 5; item 6 names the clean group 7 and item 8 the spanned group 9. A self ghost
+        // never loads (`L1017`).
         let at = |field: &str, index: usize| {
             format!("        {field}:\n          index: {index}\n          generation: 0\n")
         };
@@ -1156,6 +1159,8 @@ entities:
             format!("{group}      UiFocusable: {{}}\n"),
             item(7),
             group.to_string(),
+            item(9),
+            format!("{group}      UiSpan: {{}}\n"),
         ]
         .concat();
         let found: Vec<String> = scene_ui_focus_diagnostics(&scene(&text))
@@ -1164,6 +1169,6 @@ entities:
             .filter_map(|d| d.path.clone())
             .collect();
         let ghost = |i: usize| format!("/entities/{i}/components/UiDraggable/ghost");
-        assert_eq!(found, [ghost(2), ghost(3), ghost(4)]);
+        assert_eq!(found, [ghost(2), ghost(3), ghost(4), ghost(8)]);
     }
 }

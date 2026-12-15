@@ -54,6 +54,56 @@ fn a_grid_of_zero_columns_is_l1623() {
     );
 }
 
+const SPANNED: &str = "      UiSpan:\n        x:\n          - 24.0\n          - 320.0\n";
+
+#[test]
+fn a_span_without_a_group_is_l1617() {
+    let out = diagnostics(SPANNED);
+    assert_eq!(
+        found(&out),
+        [("L1617", "/entities/0/components/UiSpan".to_string())]
+    );
+}
+
+#[test]
+fn a_span_on_a_group_is_clean_and_a_fit_on_the_same_axis_is_l1617() {
+    let out = diagnostics(&format!("      UiGroup: {{}}\n{SPANNED}"));
+    assert!(out.is_empty(), "{:?}", found(&out));
+    let out = diagnostics(&format!(
+        "      UiGroup: {{}}\n      UiLayout:\n        fit: height\n{SPANNED}"
+    ));
+    assert!(out.is_empty(), "{:?}", found(&out));
+    let out = diagnostics(&format!(
+        "      UiGroup: {{}}\n      UiLayout:\n        fit: both\n{SPANNED}"
+    ));
+    assert_eq!(
+        found(&out),
+        [("L1617", "/entities/0/components/UiLayout/fit".to_string())]
+    );
+    assert!(out[0].message.contains("on x"), "{}", out[0].message);
+}
+
+#[test]
+fn a_span_on_a_laid_out_child_is_l1617() {
+    let out = diagnostics(&format!(
+        "      UiGroup: {{}}\n      UiLayout: {{}}\n  - components:\n      UiGroup:\n        group:\n          index: 0\n          generation: 0\n{SPANNED}"
+    ));
+    assert_eq!(
+        found(&out),
+        [("L1617", "/entities/1/components/UiSpan".to_string())]
+    );
+    assert!(out[0].message.contains("slot"), "{}", out[0].message);
+}
+
+#[test]
+fn a_negative_grow_is_l1623() {
+    let out = diagnostics("      UiSlot:\n        grow: -1.0\n");
+    assert_eq!(
+        found(&out),
+        [("L1623", "/entities/0/components/UiSlot/grow".to_string())]
+    );
+}
+
 // --- extract and `ui_hit` (`Plan/ui-panels.md` L3–L6) ---
 
 use ludion_components::ui::{UiClipShape, UiGroup};
@@ -615,7 +665,14 @@ fn cards(engine: &mut Engine, g: EntityId, slotted: bool) -> Vec<EntityId> {
         .map(|i| {
             let card = spawn(engine, rect([10.0 * (i + 1) as f32, 10.0], g));
             if slotted {
-                add(engine, card, UiSlot { order: i });
+                add(
+                    engine,
+                    card,
+                    UiSlot {
+                        order: i,
+                        grow: 0.0,
+                    },
+                );
             }
             card
         })
@@ -646,7 +703,14 @@ fn a_card_spawned_after_a_despawn_takes_the_freed_id_unless_a_slot_orders_it() {
     let deck = cards(&mut engine, g, true);
     engine.world_mut().despawn(deck[2]).unwrap();
     let new = spawn(&mut engine, rect([99.0, 10.0], g));
-    add(&mut engine, new, UiSlot { order: 10 });
+    add(
+        &mut engine,
+        new,
+        UiSlot {
+            order: 10,
+            grow: 0.0,
+        },
+    );
     assert_eq!(new.index, deck[2].index);
     assert_eq!(
         boxes(&ui_at(&engine, HD)),
@@ -668,11 +732,32 @@ fn equal_slot_orders_fall_back_to_ascending_entity_id() {
     let mut engine = engine();
     let g = column(&mut engine);
     let a = spawn(&mut engine, rect([10.0, 10.0], g));
-    add(&mut engine, a, UiSlot { order: 5 });
+    add(
+        &mut engine,
+        a,
+        UiSlot {
+            order: 5,
+            grow: 0.0,
+        },
+    );
     let b = spawn(&mut engine, rect([20.0, 10.0], g));
-    add(&mut engine, b, UiSlot { order: 5 });
+    add(
+        &mut engine,
+        b,
+        UiSlot {
+            order: 5,
+            grow: 0.0,
+        },
+    );
     let first = spawn(&mut engine, rect([30.0, 10.0], g));
-    add(&mut engine, first, UiSlot { order: -1 });
+    add(
+        &mut engine,
+        first,
+        UiSlot {
+            order: -1,
+            grow: 0.0,
+        },
+    );
     let unslotted = spawn(&mut engine, rect([40.0, 10.0], g));
     assert!(a < b && b < first && first < unslotted);
     assert_eq!(

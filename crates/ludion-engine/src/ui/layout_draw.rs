@@ -6,16 +6,19 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use ludion_components::ui::{UiGroup, UiLayout, UiScrollBar, UiSlot, UiWorldAnchor};
+use ludion_components::ui::{
+    UiGroup, UiLayout, UiLayoutDirection, UiLayoutFit, UiScrollBar, UiSlot, UiSpan, UiWorldAnchor,
+};
 use ludion_core::ids::EntityId;
 use ludion_core::math::glam::Mat4;
 use ludion_core::time::TickRate;
 use ludion_ecs::World;
 
+use super::group::MAX_GROUP_DEPTH;
 use super::hud::HudFrame;
 use super::hud::face_of;
 use super::layout::{UiLayoutResult, clean, lay_out};
-use super::{measure_ui_list, ui_text_extent};
+use super::{CANVAS_HEIGHT, canvas_width, measure_ui_list, ui_text_extent};
 use crate::components::{UiList, UiRect, UiText};
 use crate::fonts::FontLibrary;
 
@@ -50,6 +53,19 @@ pub(crate) fn gutter_of(layout: &UiLayout, bar: Option<&UiScrollBar>) -> f32 {
     }
 }
 
+/// A laid-out child: its entity, its authored (or fitted) size and its `UiSlot.grow`.
+pub(crate) type SlotChild = (EntityId, [f32; 2], f32);
+
+/// `fit` without the axes sized from outside (a `UiSpan` or a grown slot), which win over it.
+pub(crate) fn unfit(fit: UiLayoutFit, axes: [bool; 2]) -> UiLayoutFit {
+    match (fit.fits_x() && !axes[0], fit.fits_y() && !axes[1]) {
+        (true, true) => UiLayoutFit::Both,
+        (true, false) => UiLayoutFit::Width,
+        (false, true) => UiLayoutFit::Height,
+        (false, false) => UiLayoutFit::None,
+    }
+}
+
 /// Lays `id`'s children out with the gutter of the `UiScrollBar` on the same entity. Every layout
 /// consumer goes through it, so draw, focus and scroll agree on the slots.
 pub(crate) fn lay_out_group(
@@ -57,10 +73,12 @@ pub(crate) fn lay_out_group(
     id: EntityId,
     layout: &UiLayout,
     size: [f32; 2],
-    children: &[[f32; 2]],
+    children: &[SlotChild],
 ) -> UiLayoutResult {
     let bar = world.get::<UiScrollBar>(id).ok().flatten();
-    lay_out(layout, gutter_of(layout, bar), size, children)
+    let sizes: Vec<[f32; 2]> = children.iter().map(|&(_, size, _)| size).collect();
+    let grow: Vec<f32> = children.iter().map(|&(_, _, grow)| grow).collect();
+    lay_out(layout, gutter_of(layout, bar), size, &sizes, &grow)
 }
 
 /// One extract's layout memo: the children index, measured group sizes and the slot of every
@@ -72,6 +90,8 @@ pub(crate) struct LayoutMemo {
     /// A nested group's authored or fitted size, `None` while it is being measured.
     sizes: BTreeMap<EntityId, Option<[f32; 2]>>,
     pub slots: BTreeMap<(EntityId, EntityId), [f32; 4]>,
+    /// The main axis and canvas length of every slot grown by `UiSlot.grow`.
+    pub grown: BTreeMap<(EntityId, EntityId), (usize, f32)>,
     pub culled: BTreeSet<(EntityId, EntityId)>,
 }
 
@@ -111,25 +131,111 @@ impl LayoutMemo {
             children,
             sizes: BTreeMap::new(),
             slots: BTreeMap::new(),
+            grown: BTreeMap::new(),
             culled: BTreeSet::new(),
         }
     }
 
-    /// The children `group` lays out, in slot order, each with its authored size; a child that draws
+    /// The children `group` lays out, in slot order, each with its authored size and grow weight; a child that draws
     /// nothing or is placed against the group box (a `fill`/`fill_group` rect naming `group`, a world
     /// anchor) is left out.
-    pub(crate) fn child_sizes(
-        &mut self,
-        frame: &HudFrame<'_>,
-        group: EntityId,
-    ) -> Vec<(EntityId, [f32; 2])> {
+    pub(crate) fn child_sizes(&mut self, frame: &HudFrame<'_>, group: EntityId) -> Vec<SlotChild> {
         let ids = self.children.get(&group).cloned().unwrap_or_default();
         ids.into_iter()
             .filter_map(|child| {
                 let size = self.child_size(frame, group, child)?;
-                (size != [0.0, 0.0]).then_some((child, size))
+                let grow = frame
+                    .world
+                    .get::<UiSlot>(child)
+                    .ok()
+                    .flatten()
+                    .map_or(0.0, |slot| slot.grow);
+                (size != [0.0, 0.0]).then_some((child, size, grow))
             })
             .collect()
+    }
+
+    /// Lays `id` out on the reference canvas, where the sim's UI state is measured so it never
+    /// depends on the render extent: a `UiSpan` resolves against the parent's reference size or the
+    /// 1920×1080 canvas, and a grown group takes its slot's length. `frame` is a [`layout_frame`].
+    pub(crate) fn reference_layout(
+        &mut self,
+        frame: &HudFrame<'_>,
+        id: EntityId,
+        layout: &UiLayout,
+        children: &[SlotChild],
+    ) -> UiLayoutResult {
+        self.reference_layout_at(frame, id, layout, children, 0)
+    }
+
+    fn reference_layout_at(
+        &mut self,
+        frame: &HudFrame<'_>,
+        id: EntityId,
+        layout: &UiLayout,
+        children: &[SlotChild],
+        depth: usize,
+    ) -> UiLayoutResult {
+        let (size, outside) = self.reference_size(frame, id, depth);
+        let layout = UiLayout {
+            fit: unfit(layout.fit, outside),
+            ..layout.clone()
+        };
+        lay_out_group(frame.world, id, &layout, size, children)
+    }
+
+    /// Group `id`'s given size on the reference canvas, and the axes sized from outside. A group past
+    /// [`MAX_GROUP_DEPTH`] keeps its authored size.
+    fn reference_size(
+        &mut self,
+        frame: &HudFrame<'_>,
+        id: EntityId,
+        depth: usize,
+    ) -> ([f32; 2], [bool; 2]) {
+        let world = frame.world;
+        let Some(group) = world.get::<UiGroup>(id).ok().flatten() else {
+            return ([0.0, 0.0], [false, false]);
+        };
+        let mut size = group.size;
+        let mut outside = [false, false];
+        if depth >= MAX_GROUP_DEPTH {
+            return (size, outside);
+        }
+        let parent = group.group.filter(|&outer| {
+            world.is_alive(outer) && world.get::<UiGroup>(outer).ok().flatten().is_some()
+        });
+        let laid = parent.and_then(|outer| {
+            let layout = world.get::<UiLayout>(outer).ok().flatten()?;
+            Some((outer, layout))
+        });
+        if let Some((outer, layout)) = laid {
+            // The slot places a laid-out child; only its grow sizes it.
+            if layout.direction != UiLayoutDirection::Grid {
+                let children = self.child_sizes(frame, outer);
+                let index = children
+                    .iter()
+                    .position(|&(child, _, grow)| child == id && clean(grow) > 0.0);
+                if let Some(index) = index {
+                    let axis = usize::from(layout.direction != UiLayoutDirection::Row);
+                    let result =
+                        self.reference_layout_at(frame, outer, layout, &children, depth + 1);
+                    size[axis] = result.slots[index][2 + axis];
+                    outside[axis] = true;
+                }
+            }
+        } else if let Some(span) = world.get::<UiSpan>(id).ok().flatten() {
+            let within = match parent {
+                Some(outer) => self.reference_size(frame, outer, depth + 1).0,
+                None => [canvas_width(frame.viewport), CANVAS_HEIGHT],
+            };
+            for (axis, insets) in [span.x, span.y].into_iter().enumerate() {
+                if let Some([start, end]) = insets {
+                    size[axis] = (within[axis] - start - end).max(0.0);
+                    outside[axis] = true;
+                }
+            }
+        }
+        (size, outside)
     }
 
     fn child_size(
@@ -199,12 +305,8 @@ impl LayoutMemo {
             return Some(group.size);
         };
         self.sizes.insert(id, None);
-        let sizes: Vec<[f32; 2]> = self
-            .child_sizes(frame, id)
-            .into_iter()
-            .map(|(_, size)| size)
-            .collect();
-        let size = lay_out_group(world, id, layout, group.size, &sizes).size;
+        let children = self.child_sizes(frame, id);
+        let size = lay_out_group(world, id, layout, group.size, &children).size;
         self.sizes.insert(id, Some(size));
         Some(size)
     }

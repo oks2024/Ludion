@@ -40,7 +40,7 @@ if !r.wheel_consumed {
 - **Trackpads.** Fractional deltas scroll proportionally: `0.25` of a notch is `10` canvas units at the default step.
 - **Hover and focus follow on the next tick.** The scroll moves the rows under a still mouse; the hover, and with `UiFocus` the focus, update when the next step runs. The pad's focus step still scrolls to its item, wheel or not.
 - **The left button.** Holding it (a drag included) does not stop the wheel, except while a scroll bar is held.
-- **`ui_scroll_by(world, group, delta) -> f32`** scrolls a laid-out group by canvas units, clamped, and returns the distance applied (0 at an end, for a dead entity, a NaN delta or a refused write; an infinite delta reaches the end). For a pad stick or Page Up/Down on a page without focusable items. It measures the authored sizes, not the viewport, and ignores `clip` and `wheel_step`.
+- **`ui_scroll_by(world, group, delta) -> f32`** scrolls a laid-out group by canvas units, clamped, and returns the distance applied (0 at an end, for a dead entity, a NaN delta or a refused write; an infinite delta reaches the end). For a pad stick or Page Up/Down on a page without focusable items. It measures the authored sizes, with spans and grown slots on the 1920×1080 reference canvas (the wheel and the bar follow the drawn extent), and ignores `clip` and `wheel_step`.
 - **Determinism.** The scroll is hashed state driven by recorded input; a cursor scrolls only lists of its own kind, sim or presentation, as it routes the pointer.
 
 ## Scroll bar

@@ -8,7 +8,9 @@
 
 use std::collections::BTreeMap;
 
-use ludion_components::ui::{UiClipShape, UiGroup, UiLayout, UiScrollBar, UiWorldAnchor};
+use ludion_components::ui::{
+    UiClipShape, UiGroup, UiLayout, UiLayoutDirection, UiScrollBar, UiSpan, UiWorldAnchor,
+};
 use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
 use ludion_core::ids::EntityId;
@@ -17,10 +19,12 @@ use ludion_renderer::{UiClip, UiClipBox};
 use ludion_scene::Scene;
 
 use super::hud::{HudFrame, UiEntry, pre_group, world_anchor_delta};
-use super::layout::{ScrollRange, UiLayoutResult};
-use super::layout_draw::{LayoutMemo, lay_out_group};
+use super::layout::{ScrollRange, UiLayoutResult, clean};
+use super::layout_draw::{LayoutMemo, SlotChild, lay_out_group, unfit};
 use super::scroll_bar::{BarBoxes, bar_boxes};
-use super::{canvas_anchor_px, group_delta, pixel_scale, resolve_ui_rect};
+use super::{
+    CANVAS_HEIGHT, canvas_anchor_px, canvas_width, group_delta, pixel_scale, resolve_ui_rect,
+};
 use crate::hierarchy::WorldAffines;
 
 /// The most groups one element may sit inside.
@@ -133,6 +137,11 @@ impl UiGroups {
             let slot = group.group.map(|outer| (outer, at));
             let place = Place {
                 slot: slot.and_then(|key| self.layouts.as_ref()?.slots.get(&key).copied()),
+                grown: slot.and_then(|key| self.layouts.as_ref()?.grown.get(&key).copied()),
+                laid_out: layouts_on
+                    && group.group.is_some_and(|outer| {
+                        frame.world.get::<UiLayout>(outer).ok().flatten().is_some()
+                    }),
                 culled: slot.is_some_and(|key| {
                     self.layouts
                         .as_ref()
@@ -150,13 +159,9 @@ impl UiGroups {
                     .get_or_insert_with(|| LayoutMemo::new(frame.world));
                 (layout, memo.child_sizes(frame, at))
             });
-            let sizes: Vec<[f32; 2]> = children
-                .iter()
-                .flat_map(|(_, children)| children.iter().map(|(_, size)| *size))
-                .collect();
             let laid = children
                 .as_ref()
-                .map(|(layout, _)| (*layout, sizes.as_slice()));
+                .map(|(layout, children)| (*layout, children.as_slice()));
             let revealed = self.panels.contains_key(&at);
             let (xf, result) = compose(
                 frame, poses, at, group, parent, place, laid, revealed, degraded,
@@ -168,24 +173,29 @@ impl UiGroups {
                     self.bars.insert(at, boxes);
                 }
             }
+            let layout_direction = children.as_ref().map(|(layout, _)| layout.direction);
             if let (Some(result), Some((_, children)), Some(memo)) =
                 (result, &children, self.layouts.as_mut())
             {
                 let ps = pixel_scale(frame.viewport);
                 let clips = group.clip != UiClipShape::None;
-                for ((child, _), (s, shown)) in children
+                let axis = usize::from(layout_direction != Some(UiLayoutDirection::Row));
+                for (&(child, _, grow), (s, shown)) in children
                     .iter()
                     .zip(result.slots.iter().zip(&result.in_view))
                 {
+                    if clean(grow) > 0.0 && layout_direction != Some(UiLayoutDirection::Grid) {
+                        memo.grown.insert((at, child), (axis, s[2 + axis]));
+                    }
                     let slot_px = [
                         xf.box_px[0] + s[0] * ps,
                         xf.box_px[1] + s[1] * ps,
                         s[2] * ps,
                         s[3] * ps,
                     ];
-                    memo.slots.insert((at, *child), slot_px);
+                    memo.slots.insert((at, child), slot_px);
                     if clips && !shown {
-                        memo.culled.insert((at, *child));
+                        memo.culled.insert((at, child));
                     }
                 }
             }
@@ -254,6 +264,12 @@ impl UiGroups {
             .unwrap_or(xf.box_px)
     }
 
+    /// The axis and canvas length of `child`'s slot in `group` when its `UiSlot.grow` sizes it;
+    /// valid after `resolve(group)`.
+    pub(crate) fn grown(&self, group: EntityId, child: EntityId) -> Option<(usize, f32)> {
+        self.layouts.as_ref()?.grown.get(&(group, child)).copied()
+    }
+
     /// Whether `group` clips and lays `child` out in a slot outside its box, so it neither draws nor
     /// hits.
     pub(crate) fn culled(&self, group: EntityId, child: EntityId) -> bool {
@@ -263,11 +279,14 @@ impl UiGroups {
     }
 }
 
-/// Where a nested group sits in its parent: the slot box when the parent lays it out, and whether
-/// the parent's clip culls that slot.
+/// Where a nested group sits in its parent: the slot box when the parent lays it out, the main
+/// axis and length of a grown slot, and whether the parent's clip culls that slot. `laid_out` marks
+/// a parent with a `UiLayout`, whose children ignore `UiSpan`.
 #[derive(Clone, Copy, Default)]
 struct Place {
     slot: Option<[f32; 4]>,
+    grown: Option<(usize, f32)>,
+    laid_out: bool,
     culled: bool,
 }
 
@@ -279,8 +298,10 @@ fn group_of(world: &World, id: EntityId) -> Option<&UiGroup> {
     }
 }
 
-/// Composes group `id` onto `parent`. With `laid` (its `UiLayout` and its children's sizes) a
-/// fitted axis takes the content size, and the layout comes back for the caller to place slots.
+/// Composes group `id` onto `parent`. With `laid` (its `UiLayout` and its children) a
+/// fitted axis takes the content size, and the layout comes back for the caller to place slots. An
+/// axis sized from outside (a grown slot or a `UiSpan`) is not fitted; a span that resolves below 0
+/// draws 0 long with `L2309`. A world anchor does not move a spanned axis.
 #[allow(clippy::too_many_arguments)]
 fn compose(
     frame: &HudFrame<'_>,
@@ -289,14 +310,62 @@ fn compose(
     group: &UiGroup,
     parent: Option<GroupXf>,
     place: Place,
-    laid: Option<(&UiLayout, &[[f32; 2]])>,
+    laid: Option<(&UiLayout, &[SlotChild])>,
     revealed: bool,
     degraded: &mut Vec<(String, Diagnostic)>,
 ) -> (GroupXf, Option<UiLayoutResult>) {
     let motion = pre_group(frame, id, group, degraded);
     let mut size = motion.size;
-    let result = laid.map(|(layout, sizes)| {
-        let result = lay_out_group(frame.world, id, layout, motion.size, sizes);
+    let ps = pixel_scale(frame.viewport);
+    let parent_px = parent.map_or_else(
+        || {
+            let canvas = [canvas_width(frame.viewport) * ps, CANVAS_HEIGHT * ps];
+            [0.0, 0.0, canvas[0], canvas[1]]
+        },
+        |outer| outer.box_px,
+    );
+    let mut outside = [false, false];
+    let mut spanned: [Option<(f32, f32)>; 2] = [None, None];
+    if let Some((axis, length)) = place.grown {
+        size[axis] = length;
+        outside[axis] = true;
+    } else if !place.laid_out
+        && let Some(span) = frame.world.get::<UiSpan>(id).ok().flatten()
+    {
+        for (axis, insets) in [span.x, span.y].into_iter().enumerate() {
+            let Some([start, end]) = insets else {
+                continue;
+            };
+            let within = parent_px[2 + axis] / ps;
+            let mut length = within - start - end;
+            if length < 0.0 {
+                length = 0.0;
+                let key = crate::diagnostics::offender_key(frame.world, id);
+                let (width, height) = frame.viewport;
+                let along = ["x", "y"][axis];
+                degraded.push((
+                    format!("{key}/ui-span"),
+                    Diagnostic::new(
+                        code::UI_SPAN_NEGATIVE,
+                        format!(
+                            "{id} has a `UiSpan` {along} of [{start}, {end}] in a parent \
+                             {within} units long at {width}x{height}, so it draws 0 long there"
+                        ),
+                    )
+                    .with_help("shrink the insets or enlarge the parent; `ludion explain L2309`"),
+                ));
+            }
+            size[axis] = length;
+            outside[axis] = true;
+            spanned[axis] = Some((start, length));
+        }
+    }
+    let result = laid.map(|(layout, children)| {
+        let layout = UiLayout {
+            fit: unfit(layout.fit, outside),
+            ..layout.clone()
+        };
+        let result = lay_out_group(frame.world, id, &layout, size, children);
         if layout.fit.fits_x() {
             size[0] = result.size[0];
         }
@@ -314,6 +383,12 @@ fn compose(
         );
         box_px[0] += delta[0];
         box_px[1] += delta[1];
+    }
+    for (axis, span) in spanned.into_iter().enumerate() {
+        if let Some((start, length)) = span {
+            box_px[axis] = parent_px[axis] + start * ps;
+            box_px[2 + axis] = length * ps;
+        }
     }
     let mut opacity = motion.opacity;
     let mut visible = (group.visible || revealed) && !place.culled;
@@ -334,12 +409,19 @@ fn compose(
                 .with_help("anchor the outermost group; `ludion explain L2300`"),
             ));
         } else {
-            match world_anchor_delta(frame, poses, id, anchor, group.anchor, degraded) {
+            // A span replaces the anchor on its axis.
+            let follows = spanned.map(|span| span.is_none());
+            let placed =
+                world_anchor_delta(frame, poses, id, anchor, group.anchor, follows, degraded);
+            match placed {
                 None => visible = false,
                 Some(place) => {
                     anchored = Some(id);
-                    box_px[0] += place.delta[0];
-                    box_px[1] += place.delta[1];
+                    for axis in 0..2 {
+                        if follows[axis] {
+                            box_px[axis] += place.delta[axis];
+                        }
+                    }
                     opacity *= place.alpha;
                     if place.scale != 1.0 {
                         // Scale about the projected point: shift the box so scaling about its centre
@@ -347,8 +429,11 @@ fn compose(
                         let pivot = canvas_anchor_px(group.anchor, frame.viewport);
                         let q = [pivot[0] + place.delta[0], pivot[1] + place.delta[1]];
                         let c = [box_px[0] + box_px[2] * 0.5, box_px[1] + box_px[3] * 0.5];
-                        box_px[0] += (1.0 - place.scale) * (q[0] - c[0]);
-                        box_px[1] += (1.0 - place.scale) * (q[1] - c[1]);
+                        for axis in 0..2 {
+                            if follows[axis] {
+                                box_px[axis] += (1.0 - place.scale) * (q[axis] - c[axis]);
+                            }
+                        }
                         anchor_scale = place.scale;
                     }
                     anchor_turn_deg = place.turn_deg;

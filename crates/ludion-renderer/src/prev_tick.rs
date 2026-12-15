@@ -236,6 +236,7 @@ mod tests {
                 view: None,
                 box_px: [0.0, 0.0, 10.0, 10.0],
                 inset_px: 0.0,
+                follows: [true; 2],
             }],
             ..BlendData::default()
         };

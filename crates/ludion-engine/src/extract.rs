@@ -1205,7 +1205,7 @@ fn extract_inner(
             let rect_motion = ui::hud::pre_rect(&hud, id, rect, degraded);
             let rect = &*rect_motion;
             let view = shown.slot();
-            let rect_px = ui::hud::rect_box(&hud, &mut poses, &mut groups, rect, degraded);
+            let rect_px = ui::hud::rect_box(&hud, &mut poses, &mut groups, id, rect, degraded);
             // The UV sub-rect the rect samples. A loose `texture:` or an untextured fill samples the
             // whole image (byte-identical to the pre-atlas path); an `atlas` + `frame` reference
             // narrows it to that region, resolved through the same `resolve_atlas_frame` and the

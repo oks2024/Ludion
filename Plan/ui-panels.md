@@ -18,10 +18,11 @@
 > **Chunk 6f mechanized** (step buttons: V31–V37, docs topic `ui-value-step`).
 > **Chunk 6g mechanized** (example `ui_value`).
 > **Chunks 7a–7e mechanized** (tooltips, text and panel: T1–T13, `L1637`, `L1638`, docs topic `ui-tooltip`, example `ui_tooltip`).
+> **Chunks 8a–8b mechanized** (relative sizing: `UiSpan`, `UiSlot.grow`, R1–R6, `L2309`, example `ui_bar`); R1–R6 provisional with P11.
 > **Decision P11 is provisional — the owner has not confirmed it.**
 >
 > Owed: a gallery scene for ui-panels and its Windows/macOS goldens (a 24-card grid and an order menu
-> at 16:9 and 21:9). No gallery scene or golden ships before a pinned machine can bless it; layout is
+> at 16:9 and 21:9, and a spanned bar at 16:9, 21:9 and 4:3). No gallery scene or golden ships before a pinned machine can bless it; layout is
 > proven meanwhile by exact numeric rect tests and CPU asserts on extract and `ui_hit`.
 > Owed: a gallery scene with Windows and macOS goldens for a scroll bar on a column and on a row, and a human look at the
 > bar's default colours and size (no gallery scene ships before a pinned machine can bless it).
@@ -555,6 +556,37 @@ states no step has run on. Two players who read cards at the same time need a pa
 cuts it, a child outside it draws but does not count, and only `side`, `gap` and the delays of the view apply. Its rows
 are tooltip rows (T7), sorted among themselves by `(order, id)`.
 
+### Relative sizing
+
+Asked for by an external game: a bar of equal buttons that fills whatever width the window gives it, with the sim UI tree the
+same at every window size.
+
+**R1. `UiSpan { x, y }` is a pair of insets from the parent box, per axis.** Each `[start, end]` is in canvas units from
+the parent group box (the canvas for a top-level group), any finite sign, so a negative one bleeds out. It replaces
+`anchor`, `offset`, `size`, an offset or size tween and a `UiWorldAnchor`'s position on that axis; scale, rotation and
+opacity (the anchor's too) still apply. A
+non-finite inset is `L1614`. *Why an inset span and not a fraction:* insets pin to margins and to corner widgets.
+
+**R2. A negative resolved length draws 0 long and reports `L2309`** (new), once something resolves the group. *Why:* the
+length depends on the extent, so no scene check can see it.
+
+**R3. A span on a laid-out child is ignored** (`L1617`); `UiSlot.grow` sizes it. *Why:* one way to size a laid-out child.
+
+**R4. An axis set from outside is not fitted.** A span, or a grown slot, wins over the group's own `fit` on that axis;
+span and `fit` on one axis is `L1617`. *Why:* otherwise the two fight.
+
+**R5. `grow` shares the leftover of a `row` or `column` by weight.** The inner main length less the packed content goes
+to each child on top of its size; with none left the layout packs as before (overflow, scroll), a grown axis has no
+scroll, `grid` ignores it, nothing shrinks and a collapsed child takes no share. A grown `UiRect` (not
+`fill`/`fill_group`) or nested `UiGroup` takes the slot's main length; text and lists keep their size and anchor in the
+slot, as do a shape or radial on the same entity. `grow` is finite and `>= 0` (`L1623`). *Why weights:* they cover equal shares, fixed plus fill and 2:1 with one
+field, with no `share` mode (Pillar 6), and `grow` is not written at 0, so no hash moves (P11(c)).
+
+**R6. Sim reads resolve on the 1920×1080 reference canvas.** `ui_focus_step` and `ui_scroll_by` measure spans and grown
+slots there; draw, `ui_hit`, the pointer, scroll bars and tooltips use the real extent. A wheel at the end of a spanned
+scroll axis can clamp differently per extent. Scroll-follow measures there too, so in a spanned scrolling row or column
+off 16:9 the focused item may not be shown whole. *Why:* the two write hashed state, which never depends on the extent.
+
 ## Amendment to `Plan/ui-widgets.md`
 
 Its Deferred entries "Widget tree / layout engine", "Engine-side focus across several live lists",
@@ -589,10 +621,13 @@ triggers fired, the widget tree stays refused (P11), input routing becomes one c
 - **7d — tooltip panels.** `UiTooltip.panel`, `L1638`, the reveal in extract, T10–T13.
 - **7e — example.** `ui_tooltip`: two settings with text tooltips and a grid of items sharing one card, run by mouse and
   by pad; the topic covers panels.
+- **8a — span and grow.** `UiSpan`, `UiSlot.grow`, `L2309`, R1–R6.
+- **8b — docs and example.** topics `ui-layout`/`ui-groups`, example `ui_bar`, a spanned drag ghost refused (`L1629`).
 
 ## Deferred / non-goals
 
-- Flex grow/shrink, wrapping rows of mixed sizes, per-child alignment fields — trigger: a screen the
-  three directions plus child anchors cannot express.
+- Flex shrink, wrapping rows of mixed sizes, per-child alignment fields, grid grow — trigger: a screen the
+  three directions plus child anchors cannot express. *Provisional, owner to confirm:* grow weights (R5) fired that
+  trigger for sharing only.
 - Inertial scrolling — trigger: a sitting judging the wheel or trackpad unpleasant without it.
 - Gallery scene and goldens — owed (Status).

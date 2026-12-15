@@ -2,14 +2,16 @@
 //! children's sizes to one slot per child, in canvas units relative to the group box's top-left.
 //! Column, row and grid slots pack from the box inset by `padding`, `gap` apart; `fit` replaces the
 //! group's size by content + 2 × padding on its axes; `scroll` is clamped to the overflow along the
-//! scroll axis, and each slot reports whether it overlaps the box. Bad numbers count as 0, so the
+//! scroll axis, and each slot reports whether it overlaps the box. In a row or column the main-axis
+//! room left after packing is shared among the children by their `UiSlot.grow` weight (a fitted or
+//! overflowing axis has none, a grid ignores it, nothing shrinks). Bad numbers count as 0, so the
 //! function never fails; the validator reports them (`L1623`). The scene check reports a `UiLayout`
 //! without a `UiGroup` (`L1617`).
 
 use ludion_components::ui::{UiLayout, UiLayoutDirection};
 use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
-use ludion_scene::Scene;
+use ludion_scene::{Scene, SceneEntity};
 
 /// What [`ui_layout`] returns, in canvas units.
 #[derive(Clone, Debug, PartialEq)]
@@ -17,7 +19,7 @@ pub struct UiLayoutResult {
     /// The group's effective size `[w, h]`: content + 2 × padding on a fitted axis, the given size
     /// otherwise.
     pub size: [f32; 2],
-    /// The slots' extent, padding excluded.
+    /// The slots' extent, padding excluded: the whole inner length on a grown main axis.
     pub content: [f32; 2],
     /// The scroll applied, clamped to `[0, max_scroll]`.
     pub scroll: f32,
@@ -31,7 +33,9 @@ pub struct UiLayoutResult {
     pub in_view: Vec<bool>,
 }
 
-/// Lays out `children` (each `[w, h]`, in order) inside a group of `group_size` by `layout`. Extract
+/// Lays out `children` (each `[w, h]`, in order) inside a group of `group_size` by `layout`.
+/// `grow[i]` is the weight of `children[i]`, its `UiSlot.grow`; a missing, non-finite or negative
+/// weight is 0, so `&[]` grows nothing. Extract
 /// and [`ui_hit`](crate::ui::ui_hit) call it for every group carrying a `UiLayout` and place the
 /// group's children in the slots it returns. It reserves no scroll bar gutter: a group that also
 /// carries a `UiScrollBar` is laid out with the gutter by the engine, so call it only for a group
@@ -44,13 +48,18 @@ pub struct UiLayoutResult {
 /// use ludion_engine::ui::ui_layout;
 ///
 /// let menu = UiLayout { gap: 4.0, padding: 12.0, fit: UiLayoutFit::Both, ..UiLayout::default() };
-/// let result = ui_layout(&menu, [0.0, 0.0], &[[200.0, 40.0], [280.0, 40.0], [120.0, 40.0]]);
+/// let result = ui_layout(&menu, [0.0, 0.0], &[[200.0, 40.0], [280.0, 40.0], [120.0, 40.0]], &[]);
 /// assert_eq!(result.size, [304.0, 152.0]);
 /// assert_eq!(result.slots[1], [12.0, 56.0, 280.0, 40.0]);
 /// assert!(result.in_view.iter().all(|&shown| shown));
 /// ```
-pub fn ui_layout(layout: &UiLayout, group_size: [f32; 2], children: &[[f32; 2]]) -> UiLayoutResult {
-    lay_out(layout, 0.0, group_size, children)
+pub fn ui_layout(
+    layout: &UiLayout,
+    group_size: [f32; 2],
+    children: &[[f32; 2]],
+    grow: &[f32],
+) -> UiLayoutResult {
+    lay_out(layout, 0.0, group_size, children, grow)
 }
 
 /// [`ui_layout`] with `gutter` canvas units reserved on the trailing edge of the cross axis: a fitted
@@ -63,6 +72,7 @@ pub(crate) fn lay_out(
     gutter: f32,
     group_size: [f32; 2],
     children: &[[f32; 2]],
+    grow: &[f32],
 ) -> UiLayoutResult {
     let p = clean(layout.padding);
     let g = clean(layout.gap);
@@ -108,6 +118,25 @@ pub(crate) fn lay_out(
         (size[0] - 2.0 * p - reserved(0)).max(0.0),
         (size[1] - 2.0 * p - reserved(1)).max(0.0),
     ];
+    let weights: Vec<f32> = (0..n)
+        .map(|i| grow.get(i).map_or(0.0, |&w| clean(w)))
+        .collect();
+    let total: f32 = weights.iter().sum();
+    // A fitted main axis has no room to share, whatever its rounding says.
+    let fitted = if axis == 0 {
+        layout.fit.fits_x()
+    } else {
+        layout.fit.fits_y()
+    };
+    let leftover = if layout.direction == UiLayoutDirection::Grid || fitted || total <= 0.0 {
+        0.0
+    } else {
+        (inner[axis] - content[axis]).max(0.0)
+    };
+    let mut content = content;
+    if leftover > 0.0 {
+        content[axis] = inner[axis];
+    }
     let max_scroll = (content[axis] - inner[axis]).max(0.0);
     let requested = if layout.scroll.is_finite() {
         layout.scroll
@@ -119,9 +148,14 @@ pub(crate) fn lay_out(
     let mut slots = Vec::with_capacity(n);
     let mut run = 0.0f32;
     for (i, child) in sizes.iter().enumerate() {
+        let length = if leftover > 0.0 {
+            child[axis] + leftover * (weights[i] / total)
+        } else {
+            child[axis]
+        };
         let slot = match layout.direction {
-            UiLayoutDirection::Column => [p, p + run - scroll, inner[0], child[1]],
-            UiLayoutDirection::Row => [p + run - scroll, p, child[0], inner[1]],
+            UiLayoutDirection::Column => [p, p + run - scroll, inner[0], length],
+            UiLayoutDirection::Row => [p + run - scroll, p, length, inner[1]],
             UiLayoutDirection::Grid => {
                 let (c, r) = ((i % columns) as f32, (i / columns) as f32);
                 [
@@ -132,7 +166,7 @@ pub(crate) fn lay_out(
                 ]
             }
         };
-        run = run + child[axis] + g;
+        run = run + length + g;
         slots.push(slot);
     }
     let in_view = slots
@@ -199,9 +233,10 @@ pub(crate) fn clean(value: f32) -> f32 {
     }
 }
 
-/// `L1617` for every `UiLayout`, `UiScrollBar`, `UiValue`, `UiSlider`, `UiValueStep` or `UiTooltip`
-/// on an entity without what it needs, at `/entities/{i}/components/{Component}`, and for a `UiValueStep` whose
-/// target has no `UiValue`, at its `/target`.
+/// `L1617` for every `UiLayout`, `UiScrollBar`, `UiValue`, `UiSlider`, `UiValueStep`, `UiTooltip`
+/// or `UiSpan` on an entity without what it needs, at `/entities/{i}/components/{Component}`, for a
+/// `UiValueStep` whose target has no `UiValue`, at its `/target`, for a `UiSpan` on a laid-out child,
+/// and for a `UiLayout.fit` on an axis the same entity's `UiSpan` sizes, at its `/fit`.
 pub(crate) fn scene_ui_layout_diagnostics(scene: &Scene) -> Vec<Diagnostic> {
     let mut out = Vec::new();
     for (i, entity) in scene.entities.iter().enumerate() {
@@ -226,6 +261,7 @@ pub(crate) fn scene_ui_layout_diagnostics(scene: &Scene) -> Vec<Diagnostic> {
                 ),
             );
         }
+        span_diagnostics(scene, i, entity, &mut out);
         if has("UiLayout") && !has("UiGroup") {
             out.push(
                 Diagnostic::new(
@@ -323,6 +359,58 @@ pub(crate) fn scene_ui_layout_diagnostics(scene: &Scene) -> Vec<Diagnostic> {
     out
 }
 
+/// The `L1617`s of the `UiSpan` on `entity`, scene index `i`.
+fn span_diagnostics(scene: &Scene, i: usize, entity: &SceneEntity, out: &mut Vec<Diagnostic>) {
+    let value = |name: &str| {
+        entity
+            .components
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, value)| value)
+    };
+    let Some(span) = value("UiSpan") else {
+        return;
+    };
+    let ignored = |message: &str, help: &str| {
+        Diagnostic::new(code::UI_GROUP_IGNORED, message.to_string())
+            .with_path(format!("/entities/{i}/components/UiSpan"))
+            .with_help(format!("{help}; `ludion explain L1617`"))
+    };
+    let Some(group) = value("UiGroup") else {
+        out.push(ignored(
+            "this `UiSpan` has no effect: its entity has no `UiGroup` to stretch",
+            "add a `UiGroup` or remove the `UiSpan`",
+        ));
+        return;
+    };
+    let laid = super::group::reference(group)
+        .and_then(|at| scene.entities.get(at))
+        .is_some_and(|outer| outer.components.iter().any(|(n, _)| n == "UiLayout"));
+    if laid {
+        out.push(ignored(
+            "this `UiSpan` is ignored: the `UiLayout` of its group places it in a slot",
+            "remove the `UiSpan` and size the child with `UiSlot.grow`",
+        ));
+        return;
+    }
+    let fit = value("UiLayout")
+        .and_then(|layout| layout.get("fit"))
+        .and_then(serde_json::Value::as_str);
+    for (axis, fits) in [("x", "width"), ("y", "height")] {
+        let spanned = span.get(axis).is_some_and(|insets| !insets.is_null());
+        if spanned && fit.is_some_and(|fit| fit == fits || fit == "both") {
+            out.push(
+                Diagnostic::new(
+                    code::UI_GROUP_IGNORED,
+                    format!("this `UiLayout.fit` is ignored on {axis}: the `UiSpan` sizes it"),
+                )
+                .with_path(format!("/entities/{i}/components/UiLayout/fit"))
+                .with_help("drop the `fit` or the span on that axis; `ludion explain L1617`"),
+            );
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -370,6 +458,7 @@ mod tests {
             &layout(UiLayoutDirection::Grid, 6, 8.0, 12.0, UiLayoutFit::Both),
             [0.0, 0.0],
             &[[140.0, 180.0]; 24],
+            &[],
         );
         assert_eq!(grid.size, [904.0, 768.0]);
         assert_eq!(grid.content, [880.0, 744.0]);
@@ -381,6 +470,7 @@ mod tests {
             &layout(UiLayoutDirection::Column, 1, 4.0, 12.0, UiLayoutFit::Both),
             [0.0, 0.0],
             &[[280.0, 48.0]; 5],
+            &[],
         );
         assert_eq!(menu.size, [304.0, 280.0]);
         assert_eq!(menu.slots[4], [12.0, 220.0, 280.0, 48.0]);
@@ -414,6 +504,7 @@ mod tests {
             &layout(UiLayoutDirection::Column, 1, 4.0, 12.0, UiLayoutFit::Height),
             [400.0, 100.0],
             &[[120.0, 48.0], [280.0, 48.0]],
+            &[],
         );
         assert_eq!(result.size, [400.0, 124.0]);
         assert_eq!(
@@ -426,7 +517,12 @@ mod tests {
     fn scroll_is_clamped_and_slots_outside_the_box_are_out_of_view() {
         let base = layout(UiLayoutDirection::Column, 1, 10.0, 10.0, UiLayoutFit::None);
         let children = [[280.0, 40.0]; 10];
-        let result = ui_layout(&scrolled(base.clone(), 100.0), [300.0, 200.0], &children);
+        let result = ui_layout(
+            &scrolled(base.clone(), 100.0),
+            [300.0, 200.0],
+            &children,
+            &[],
+        );
         assert_eq!(result.content, [280.0, 490.0]);
         assert_eq!(result.max_scroll, 310.0);
         assert_eq!(result.scroll, 100.0);
@@ -442,11 +538,16 @@ mod tests {
             assert_eq!(result.in_view[slot], shown, "slot {slot}");
         }
 
-        let far = ui_layout(&scrolled(base.clone(), 1000.0), [300.0, 200.0], &children);
+        let far = ui_layout(
+            &scrolled(base.clone(), 1000.0),
+            [300.0, 200.0],
+            &children,
+            &[],
+        );
         assert_eq!(far.scroll, 310.0);
         assert_eq!(far.slots[9], [10.0, 150.0, 280.0, 40.0]);
         for bad in [-5.0, f32::NAN] {
-            let result = ui_layout(&scrolled(base.clone(), bad), [300.0, 200.0], &children);
+            let result = ui_layout(&scrolled(base.clone(), bad), [300.0, 200.0], &children, &[]);
             assert_eq!(result.scroll, 0.0, "{bad}");
         }
 
@@ -454,7 +555,7 @@ mod tests {
             fit: UiLayoutFit::Height,
             ..scrolled(base, 100.0)
         };
-        let result = ui_layout(&fitted, [300.0, 200.0], &children);
+        let result = ui_layout(&fitted, [300.0, 200.0], &children, &[]);
         assert_eq!(result.max_scroll, 0.0);
         assert_eq!(result.scroll, 0.0);
     }
@@ -464,7 +565,7 @@ mod tests {
         let children = [[50.0, 20.0], [70.0, 30.0], [30.0, 10.0]];
         let row = |fit| layout(UiLayoutDirection::Row, 1, 5.0, 4.0, fit);
 
-        let wide = ui_layout(&row(UiLayoutFit::Width), [100.0, 100.0], &children);
+        let wide = ui_layout(&row(UiLayoutFit::Width), [100.0, 100.0], &children, &[]);
         assert_eq!(wide.size, [168.0, 100.0]);
         assert_eq!(
             wide.slots,
@@ -475,7 +576,7 @@ mod tests {
             ]
         );
 
-        let both = ui_layout(&row(UiLayoutFit::Both), [100.0, 100.0], &children);
+        let both = ui_layout(&row(UiLayoutFit::Both), [100.0, 100.0], &children, &[]);
         assert_eq!(both.size, [168.0, 38.0]);
         assert!(both.slots.iter().all(|slot| slot[3] == 30.0));
 
@@ -483,6 +584,7 @@ mod tests {
             &scrolled(row(UiLayoutFit::Height), 20.0),
             [100.0, 50.0],
             &children,
+            &[],
         );
         assert_eq!(tall.max_scroll, 68.0);
         assert_eq!(tall.scroll, 20.0);
@@ -499,7 +601,7 @@ mod tests {
             let bar = bar_of(result.size);
             result.slots.iter().all(|&slot| !overlaps(slot, bar))
         };
-        let fitted = lay_out(&grid, gutter, [0.0, 100.0], &cells);
+        let fitted = lay_out(&grid, gutter, [0.0, 100.0], &cells, &[]);
         assert_eq!(fitted.size[0], 4.0 * 100.0 + 3.0 * 8.0 + gutter);
         assert!(clear(&fitted));
         assert!(fitted.slots.iter().all(|slot| slot[2] == 100.0));
@@ -513,11 +615,18 @@ mod tests {
             gutter,
             [4.0 * 100.0 + 3.0 * 8.0 + gutter, 100.0],
             &cells,
+            &[],
         );
         assert!(clear(&free));
         assert!(free.slots.iter().all(|slot| slot[2] == 100.0));
 
-        let full = lay_out(&fixed, gutter, [4.0 * 100.0 + 3.0 * 8.0, 100.0], &cells);
+        let full = lay_out(
+            &fixed,
+            gutter,
+            [4.0 * 100.0 + 3.0 * 8.0, 100.0],
+            &cells,
+            &[],
+        );
         assert!(full.slots.iter().all(|slot| slot[2] == 100.0));
         assert!(!clear(&full), "cells that fill the box sit under the bar");
     }
@@ -528,6 +637,7 @@ mod tests {
             &layout(UiLayoutDirection::Column, 1, 4.0, 6.0, UiLayoutFit::Both),
             [100.0, 100.0],
             &[],
+            &[],
         );
         assert_eq!(empty.size, [12.0, 12.0]);
         assert_eq!(empty.content, [0.0, 0.0]);
@@ -537,6 +647,7 @@ mod tests {
             &layout(UiLayoutDirection::Grid, 3, 0.0, 0.0, UiLayoutFit::Both),
             [0.0, 0.0],
             &[[10.0, 10.0]; 7],
+            &[],
         );
         assert_eq!(seven.content, [30.0, 30.0]);
         assert_eq!(seven.slots[6], [0.0, 20.0, 10.0, 10.0]);
@@ -545,6 +656,7 @@ mod tests {
             &layout(UiLayoutDirection::Grid, 2, 2.0, 0.0, UiLayoutFit::Both),
             [0.0, 0.0],
             &[[10.0, 40.0], [30.0, 5.0], [20.0, 20.0]],
+            &[],
         );
         assert_eq!(mixed.content, [62.0, 82.0]);
         assert_eq!(
@@ -561,11 +673,13 @@ mod tests {
             &layout(UiLayoutDirection::Grid, 0, 0.0, 0.0, UiLayoutFit::Both),
             [0.0, 0.0],
             &children,
+            &[],
         );
         let one = ui_layout(
             &layout(UiLayoutDirection::Grid, 1, 0.0, 0.0, UiLayoutFit::Both),
             [0.0, 0.0],
             &children,
+            &[],
         );
         assert_eq!(zero, one);
 
@@ -573,12 +687,14 @@ mod tests {
             &layout(UiLayoutDirection::Column, 1, 0.0, 0.0, UiLayoutFit::Both),
             [0.0, 0.0],
             &[[0.0, 0.0], [10.0, 20.0], [0.0, 0.0]],
+            &[],
         );
         for bad in [-3.0, f32::NAN, f32::INFINITY] {
             let dirty = ui_layout(
                 &layout(UiLayoutDirection::Column, 1, bad, bad, UiLayoutFit::Both),
                 [bad, bad],
                 &[[bad, -1.0], [10.0, 20.0], [f32::NAN, bad]],
+                &[],
             );
             assert_eq!(dirty, clean, "{bad}");
         }
@@ -587,6 +703,7 @@ mod tests {
             &layout(UiLayoutDirection::Column, 1, 0.0, 0.0, UiLayoutFit::Both),
             [0.0, 0.0],
             &[[5.0, 30.0], [5.0, 10.0], [5.0, 20.0]],
+            &[],
         );
         let ys: Vec<f32> = ordered.slots.iter().map(|slot| slot[1]).collect();
         assert_eq!(ys, [0.0, 30.0, 40.0]);
@@ -601,7 +718,7 @@ mod tests {
             fit: UiLayoutFit::Both,
             ..UiLayout::default()
         };
-        let result = ui_layout(&fitted, [10.0, 10.0], &[[190.7, 17.17]; 3]);
+        let result = ui_layout(&fitted, [10.0, 10.0], &[[190.7, 17.17]; 3], &[]);
         assert!(result.max_scroll > 0.0, "{}", result.max_scroll);
         assert!(!ScrollRange::of(&fitted, &result).overflows());
     }
@@ -610,16 +727,16 @@ mod tests {
     fn a_gutter_grows_a_fitted_cross_axis_and_narrows_the_rows() {
         let children = [[100.0, 40.0]; 3];
         let fitted = layout(UiLayoutDirection::Column, 1, 4.0, 6.0, UiLayoutFit::Both);
-        let plain = lay_out(&fitted, 0.0, [0.0, 0.0], &children);
-        let barred = lay_out(&fitted, 12.0, [0.0, 0.0], &children);
+        let plain = lay_out(&fitted, 0.0, [0.0, 0.0], &children, &[]);
+        let barred = lay_out(&fitted, 12.0, [0.0, 0.0], &children, &[]);
         // The cross axis (x for a column) grows by the gutter; the scroll axis does not.
         assert_eq!(barred.size, [plain.size[0] + 12.0, plain.size[1]]);
         assert_eq!(barred.content, plain.content);
         assert_eq!(barred.slots, plain.slots);
 
         let open = layout(UiLayoutDirection::Column, 1, 4.0, 6.0, UiLayoutFit::None);
-        let plain = lay_out(&open, 0.0, [200.0, 100.0], &children);
-        let barred = lay_out(&open, 12.0, [200.0, 100.0], &children);
+        let plain = lay_out(&open, 0.0, [200.0, 100.0], &children, &[]);
+        let barred = lay_out(&open, 12.0, [200.0, 100.0], &children, &[]);
         assert_eq!(barred.size, plain.size);
         for (a, b) in plain.slots.iter().zip(&barred.slots) {
             assert_eq!([b[0], b[1], b[3]], [a[0], a[1], a[3]]);
@@ -627,8 +744,8 @@ mod tests {
         }
 
         let row = layout(UiLayoutDirection::Row, 1, 0.0, 0.0, UiLayoutFit::None);
-        let plain = lay_out(&row, 0.0, [200.0, 100.0], &children);
-        let barred = lay_out(&row, 12.0, [200.0, 100.0], &children);
+        let plain = lay_out(&row, 0.0, [200.0, 100.0], &children, &[]);
+        let barred = lay_out(&row, 12.0, [200.0, 100.0], &children, &[]);
         assert_eq!(barred.slots[0][3], plain.slots[0][3] - 12.0);
         assert_eq!(barred.slots[0][2], plain.slots[0][2]);
     }
@@ -644,10 +761,100 @@ mod tests {
                 let l = scrolled(layout(direction, 3, 3.7, 5.1, fit), 17.3);
                 let children = [[41.3, 17.7], [9.1, 30.0], [12.0, 12.5], [7.7, 8.8]];
                 assert_eq!(
-                    lay_out(&l, 0.0, [120.0, 60.0], &children),
-                    ui_layout(&l, [120.0, 60.0], &children)
+                    lay_out(&l, 0.0, [120.0, 60.0], &children, &[]),
+                    ui_layout(&l, [120.0, 60.0], &children, &[])
                 );
             }
+        }
+    }
+
+    /// A row's slots as `[x, width]`.
+    fn spans(result: &UiLayoutResult) -> Vec<[f32; 2]> {
+        result.slots.iter().map(|s| [s[0], s[2]]).collect()
+    }
+
+    #[test]
+    fn grow_shares_the_leftover_after_gap_and_padding_equally() {
+        let row = layout(UiLayoutDirection::Row, 1, 8.0, 12.0, UiLayoutFit::None);
+        let result = ui_layout(&row, [400.0, 88.0], &[[1.0, 64.0]; 3], &[1.0; 3]);
+        assert_eq!(
+            result.slots,
+            [
+                [12.0, 12.0, 120.0, 64.0],
+                [140.0, 12.0, 120.0, 64.0],
+                [268.0, 12.0, 120.0, 64.0]
+            ]
+        );
+        assert_eq!(result.content[0], 376.0);
+        assert_eq!((result.max_scroll, result.scroll), (0.0, 0.0));
+    }
+
+    #[test]
+    fn grow_weights_fixed_and_fill_children() {
+        let row = layout(UiLayoutDirection::Row, 1, 0.0, 0.0, UiLayoutFit::None);
+        let children = [[10.0, 10.0]; 2];
+        let weighted = ui_layout(&row, [110.0, 10.0], &children, &[2.0, 1.0]);
+        assert_eq!(spans(&weighted), [[0.0, 70.0], [70.0, 40.0]]);
+        let fill = ui_layout(&row, [100.0, 10.0], &[[30.0, 10.0]; 2], &[0.0, 1.0]);
+        assert_eq!(spans(&fill), [[0.0, 30.0], [30.0, 70.0]]);
+        // Missing and unusable weights are 0.
+        for bad in [f32::NAN, f32::INFINITY, -1.0] {
+            let result = ui_layout(&row, [100.0, 10.0], &[[30.0, 10.0]; 3], &[bad, 1.0]);
+            assert_eq!(
+                spans(&result),
+                [[0.0, 30.0], [30.0, 40.0], [70.0, 30.0]],
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn grow_shares_a_column_along_y() {
+        let column = layout(UiLayoutDirection::Column, 1, 10.0, 0.0, UiLayoutFit::None);
+        let result = ui_layout(&column, [50.0, 210.0], &[[20.0, 40.0]; 2], &[1.0; 2]);
+        assert_eq!(
+            result.slots,
+            [[0.0, 0.0, 50.0, 100.0], [0.0, 110.0, 50.0, 100.0]]
+        );
+    }
+
+    #[test]
+    fn grow_does_nothing_on_a_fitted_or_overflowing_axis_or_a_grid() {
+        let children = [[60.0, 20.0]; 3];
+        for (l, size) in [
+            (
+                layout(UiLayoutDirection::Row, 1, 4.0, 6.0, UiLayoutFit::Width),
+                [500.0, 40.0],
+            ),
+            (
+                scrolled(
+                    layout(UiLayoutDirection::Row, 1, 4.0, 6.0, UiLayoutFit::None),
+                    30.0,
+                ),
+                [100.0, 40.0],
+            ),
+            (
+                layout(UiLayoutDirection::Grid, 2, 4.0, 6.0, UiLayoutFit::None),
+                [500.0, 400.0],
+            ),
+        ] {
+            assert_eq!(
+                ui_layout(&l, size, &children, &[1.0; 3]),
+                ui_layout(&l, size, &children, &[]),
+                "{l:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_gutter_does_not_change_the_main_axis_leftover() {
+        let column = layout(UiLayoutDirection::Column, 1, 4.0, 6.0, UiLayoutFit::None);
+        let children = [[100.0, 40.0]; 2];
+        let plain = lay_out(&column, 0.0, [200.0, 200.0], &children, &[1.0; 2]);
+        let barred = lay_out(&column, 12.0, [200.0, 200.0], &children, &[1.0; 2]);
+        assert_eq!(barred.content[1], plain.content[1]);
+        for (a, b) in plain.slots.iter().zip(&barred.slots) {
+            assert_eq!([b[1], b[3]], [a[1], a[3]]);
         }
     }
 }

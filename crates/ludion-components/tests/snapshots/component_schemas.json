@@ -16365,7 +16365,7 @@
   "UiSlot": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "UiSlot",
-    "description": "The place of a laid-out child among its [`UiLayout`] siblings: lower `order` takes an earlier\nslot, and equal orders (an absent `UiSlot` counts as `0`) fall back to ascending entity id.\nOutside a laid-out group it has no effect.\n\n```yaml\ncomponents:\n  UiSlot:\n    order: 3\n```\n\n```\nuse ludion_components::UiSlot;\n\nlet slot: UiSlot = serde_json::from_value(serde_json::json!({})).unwrap();\nassert_eq!(slot.order, 0);\n```",
+    "description": "The place of a laid-out child among its [`UiLayout`] siblings: lower `order` takes an earlier\nslot, and equal orders (an absent `UiSlot` counts as `0`) fall back to ascending entity id.\nOutside a laid-out group it has no effect.\n\n`grow` is the child's weight for the room left in a `row` or `column`: the inner main-axis\nlength left after packing is shared among the slots by weight. A grown `UiRect` or nested\n`UiGroup` takes its slot's main-axis length; text and lists keep their size and sit in the wider\nslot by their anchor. A `grid` ignores `grow`, nothing shrinks, and `grow` is the one way to\nsize a laid-out child from outside: its `UiSpan` is ignored. A grown axis is not fitted: the slot\nlength wins over the child's own `UiLayout.fit` on that axis.\n\n```yaml\ncomponents:\n  UiSlot:\n    order: 3\n```\n\n```\nuse ludion_components::UiSlot;\n\nlet slot: UiSlot = serde_json::from_value(serde_json::json!({})).unwrap();\nassert_eq!(slot.order, 0);\n```",
     "type": "object",
     "properties": {
       "order": {
@@ -16373,6 +16373,45 @@
         "type": "integer",
         "format": "int32",
         "default": 0
+      },
+      "grow": {
+        "description": "The weight this slot takes of the leftover main-axis length, `>= 0`, `row` and `column` only\n(default `0`: the child keeps its size).",
+        "type": "number",
+        "format": "float"
+      }
+    }
+  },
+  "UiSpan": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "UiSpan",
+    "description": "Stretches a [`UiGroup`] across its parent box (the canvas for a top-level group): each given axis\nis `[start_inset, end_inset]` in canvas units from the parent's left and right (`x`) or top and\nbottom (`y`) edges. On that axis it replaces `anchor`, `offset`, `size` and a size or offset tween;\nthe other axis is placed as usual. Insets may be any finite number, and a negative one bleeds\npast the parent. A span whose length comes out below 0 draws 0 long and reports `L2309`.\n\nA spanned axis is not fitted: `UiSpan` wins over the group's own `UiLayout.fit` there (`L1617`).\nOn a child of a laid-out group the span is ignored, because the slot places it\n(`L1617`); size it from outside with [`UiSlot::grow`]. Focus and `ui_scroll_by` measure spans on\nthe 1920×1080 reference canvas, so hashed state never depends on the render extent.\n\n```yaml\ncomponents:\n  UiGroup: {}\n  UiSpan:\n    x:\n      - 24.0\n      - 320.0\n```\n\n```\nuse ludion_components::UiSpan;\n\nlet span: UiSpan = serde_json::from_value(serde_json::json!({ \"x\": [24.0, 320.0] })).unwrap();\nassert_eq!(span.x, Some([24.0, 320.0]));\nassert_eq!(span.y, None);\n```",
+    "type": "object",
+    "properties": {
+      "x": {
+        "description": "`[left_inset, right_inset]` (default none: `anchor`, `offset` and `size` place the x axis).",
+        "type": [
+          "array",
+          "null"
+        ],
+        "items": {
+          "type": "number",
+          "format": "float"
+        },
+        "minItems": 2,
+        "maxItems": 2
+      },
+      "y": {
+        "description": "`[top_inset, bottom_inset]` (default none: `anchor`, `offset` and `size` place the y axis).",
+        "type": [
+          "array",
+          "null"
+        ],
+        "items": {
+          "type": "number",
+          "format": "float"
+        },
+        "minItems": 2,
+        "maxItems": 2
       }
     }
   },

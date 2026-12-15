@@ -97,7 +97,7 @@ Nothing runs unless the game calls the step: no engine system moves focus. `crat
 
 - **Focus needs a layout.** A hand-placed element under a plain `UiGroup` is never an item; wrap it in a laid-out panel.
 - **No cross-panel geometry.** Right from the grid's right edge goes to the next panel in `order`, wherever it is drawn: set `order` to match the screen.
-- Panel geometry is the authored `UiGroup.size` (or the fitted size): a size `UiTween` on a group is ignored, so the result never depends on the clock or the render extent.
+- Panel geometry is the authored `UiGroup.size` (or the fitted size): a size `UiTween` on a group is ignored, so the result never depends on the clock or the render extent. Spans and grown slots resolve on the 1920×1080 reference canvas for the same reason, and so does scroll follow: in a spanned scrolling row or column off 16:9, the focused item may not be shown whole.
 - Calling the step twice in one tick advances the latch twice: a held direction then repeats at double speed.
 - **Unreachable items.** An item whose element is `UiWorldAnchor`'d, has an empty `UiText`, or is `visible: false` is never reached; the cursor skips it silently.
 - **A `UiList` gets its own panel.** Beside other items, its up/down never leave it, so items above or below it in a column are unreachable by direction; put it alone in a panel and cross with left/right or the group edges.

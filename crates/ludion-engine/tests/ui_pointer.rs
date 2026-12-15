@@ -16,7 +16,7 @@ use ludion_engine::Engine;
 use ludion_engine::components::{
     Camera, Transform, UiClipShape, UiDraggable, UiDropTarget, UiFocus, UiFocusGroup, UiFocusState,
     UiFocusable, UiGroup, UiLayout, UiLayoutDirection, UiList, UiListItem, UiPointerState,
-    UiRadial, UiRect, UiShape, UiText, UiWorldAnchor,
+    UiRadial, UiRect, UiShape, UiSpan, UiText, UiWorldAnchor,
 };
 use ludion_engine::diagnostics::Diagnostics;
 use ludion_engine::ui::{
@@ -281,7 +281,7 @@ fn card_centre(engine: &Engine, ui: &Ui, k: usize) -> [f32; 2] {
         .unwrap()
         .unwrap()
         .clone();
-    let s = ui_layout(&layout, GRID_SIZE, &[CARD; 24]).slots[k];
+    let s = ui_layout(&layout, GRID_SIZE, &[CARD; 24], &[]).slots[k];
     [s[0] + s[2] / 2.0, s[1] + s[3] / 2.0]
 }
 
@@ -1180,7 +1180,7 @@ fn strip_layout() -> UiLayout {
 
 /// Cell `k`'s centre in pixels at [`VIEWPORT`].
 fn cell_centre(k: usize) -> [f32; 2] {
-    let s = ui_layout(&strip_layout(), STRIP_SIZE, &[CELL; 3]).slots[k];
+    let s = ui_layout(&strip_layout(), STRIP_SIZE, &[CELL; 3], &[]).slots[k];
     [
         STRIP_AT[0] + s[0] + s[2] / 2.0,
         STRIP_AT[1] + s[1] + s[3] / 2.0,
@@ -1643,6 +1643,16 @@ fn a_ghost_holding_the_source_or_focus_is_not_shown() {
         }
         assert_ghost_skipped(&mut engine, &palette, palette.ghost);
     }
+}
+
+#[test]
+fn a_spanned_ghost_is_not_shown() {
+    let (mut engine, palette) = palette();
+    engine
+        .world_mut()
+        .insert(palette.ghost, UiSpan::default())
+        .unwrap();
+    assert_ghost_skipped(&mut engine, &palette, palette.ghost);
 }
 
 #[test]

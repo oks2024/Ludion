@@ -335,7 +335,15 @@ fn nested(rig: &mut Rig, inner_step: f32) -> (EntityId, EntityId) {
             ..Spec::default()
         },
     );
-    world.insert(inner.id, UiSlot { order: -1 }).unwrap();
+    world
+        .insert(
+            inner.id,
+            UiSlot {
+                order: -1,
+                grow: 0.0,
+            },
+        )
+        .unwrap();
     (outer.id, inner.id)
 }
 

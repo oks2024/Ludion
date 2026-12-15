@@ -16,7 +16,7 @@ use ludion_ecs::{World, is_presentation};
 use super::group::{MAX_GROUP_DEPTH, clip_contains};
 use super::hit::{HitScene, Top};
 use super::layout::ScrollRange;
-use super::layout_draw::{LayoutMemo, lay_out_group, layout_frame};
+use super::layout_draw::{LayoutMemo, layout_frame};
 use super::pointer::element_group;
 use super::slider::drawn_slider;
 use crate::components::{UiList, UiRadial, UiRect, UiShape, UiText};
@@ -248,7 +248,8 @@ pub(crate) fn write_scroll(
 /// `delta` reaches the end it points to.
 ///
 /// For a game's own scroll input, such as a key, a bar drag or a focus jump. It has no clock or
-/// viewport: the range comes from the authored sizes, as in [`ui_focus_step`](super::ui_focus_step),
+/// viewport: the range comes from the authored sizes, spans and grown slots on the 1920×1080
+/// reference canvas, as in [`ui_focus_step`](super::ui_focus_step),
 /// and it ignores `clip` and `wheel_step`. A stored `scroll` past the maximum steps back from the
 /// maximum.
 ///
@@ -278,7 +279,7 @@ pub fn ui_scroll_by(world: &mut World, group: EntityId, delta: f32) -> f32 {
         return 0.0;
     }
     let range = {
-        let (Some(authored), Some(layout)) = (
+        let (Some(_), Some(layout)) = (
             world.get::<UiGroup>(group).ok().flatten(),
             world.get::<UiLayout>(group).ok().flatten(),
         ) else {
@@ -289,14 +290,11 @@ pub fn ui_scroll_by(world: &mut World, group: EntityId, delta: f32) -> f32 {
             .filter(|library| library.has_locale_overrides())
             .map(|_| crate::localization::active_locale(world));
         let frame = layout_frame(world, TickRate::DEFAULT, fonts, locale.as_deref());
-        let sizes: Vec<[f32; 2]> = LayoutMemo::new(world)
-            .child_sizes(&frame, group)
-            .into_iter()
-            .map(|(_, size)| size)
-            .collect();
+        let mut memo = LayoutMemo::new(world);
+        let children = memo.child_sizes(&frame, group);
         ScrollRange::of(
             layout,
-            &lay_out_group(world, group, layout, authored.size, &sizes),
+            &memo.reference_layout(&frame, group, layout, &children),
         )
     };
     let to = range.moved(delta);

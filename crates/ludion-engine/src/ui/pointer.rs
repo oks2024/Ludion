@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 use ludion_components::UiTooltipInterrupt;
 use ludion_components::ui::{
     UiDraggable, UiDropTarget, UiFocus, UiFocusGroup, UiFocusState, UiFocusable, UiGroup,
-    UiPointer, UiPointerState, UiWorldAnchor,
+    UiPointer, UiPointerState, UiSpan, UiWorldAnchor,
 };
 use ludion_core::codes::code;
 use ludion_core::ids::EntityId;
@@ -393,7 +393,10 @@ pub fn ui_pointer_step(
     let drag_ghost = carried
         .and_then(|(_, d)| d.ghost)
         .zip(source)
-        .filter(|&(g, source)| floating_refusal(world, g, source).is_none())
+        // A span overrides the offset that carries a ghost, so it could not follow the pointer.
+        .filter(|&(g, source)| {
+            floating_refusal(world, g, source).is_none() && !world.has::<UiSpan>(g)
+        })
         .map(|(g, _)| g);
 
     let activation = if pointer.released
