@@ -1901,8 +1901,11 @@ pub mod code {
     /// `look_deg_per_count`, `kick_deg`, `fov_kick_deg`, `roll_deg` or `fov_offset_deg` is not
     /// finite, a `kick` half-life is negative, `fov_y_deg` is outside (0, 180), `trauma` is
     /// outside [0, 1], `collision.radius` or `framing.distance` is not positive, another
-    /// `collision`, `recenter` or `framing` field is negative or not finite. Raised by the component's validator and, for a
-    /// rig built in Rust, once per entity at runtime.
+    /// `collision`, `recenter` or `framing` field is negative or not finite. In `pan`, `pitch_deg`
+    /// is outside (0, 90), `distance` or `distance_min` is not positive, `distance_max` is below
+    /// `distance_min`, `pan_speed` is negative, `zoom_step` is outside [0, 1), `bounds.min` is above
+    /// `bounds.max`, or another of its fields, `pan` or `zoom_notches` is not finite. Raised by the
+    /// component's validator and, for a rig built in Rust, once per entity at runtime.
     pub const CAMERA_RIG_INVALID: DiagnosticCode = DiagnosticCode::new("L1304");
 
     /// `L1305` — a `CameraRig` `target` names an entity that no longer exists. A warning raised once
@@ -10009,7 +10012,10 @@ Fix: leave the pivot's rotation at zero and put the mesh, with its rotation, on 
 half-life is negative or not finite; `fov_y_deg` is outside (0, 180); `trauma` is outside [0, 1];
 `collision.radius` or `framing.distance` is not positive; `collision.min_distance`, `skin`,
 `recover_delay` or `recover_half_life`, a chase `recenter` field or `framing.half_life` is negative or
-not finite; `framing.weight` or a framing offset is not finite. The pointer
+not finite; `framing.weight` or a framing offset is not finite. In `pan`, `pitch_deg` is outside
+(0, 90); `distance` or `distance_min` is not a positive finite number; `distance_max` is below
+`distance_min`; `pan_speed` is negative; `zoom_step` is outside [0, 1); `bounds.min` is above
+`bounds.max`; `yaw_deg`, `focus`, `ground_y`, a bound, `pan` or `zoom_notches` is not finite. The pointer
 names the field. A rig built in Rust with such a value is reported once per entity at runtime and
 holds, so the camera stays where it was.
 

@@ -2,10 +2,10 @@
 
 use ludion_camera::{
     Blend, BlendCurve, BlendIn, CameraRig, ChaseRig, FirstPersonRig, FollowRig, Framing,
-    KickConfig, LookAhead, Recenter, RigCollision, RigCollisionConfig, RigConfig, RigInput,
-    RigMode, RigOutput, Springs, TrackRig, add_fov_kick, add_kick, add_look, add_look_counts,
-    add_trauma, camera_relative, camera_relative_yaw, look_from_counts, orbit_eye, resolved_camera,
-    set_look, snap_rig, step_rig,
+    KickConfig, LookAhead, PanBounds, PanRig, Recenter, RigCollision, RigCollisionConfig,
+    RigConfig, RigInput, RigMode, RigOutput, Springs, TrackRig, add_fov_kick, add_kick, add_look,
+    add_look_counts, add_pan, add_trauma, add_zoom, camera_relative, camera_relative_yaw,
+    look_from_counts, orbit_eye, resolved_camera, set_look, snap_rig, step_rig,
 };
 use ludion_core::math::{euler_xyz_degrees_to_quat, quat_rotate};
 use ludion_core::time::FrameIndex;
@@ -1966,4 +1966,373 @@ fn recenter_never_turns_below_min_speed_and_stays_off_by_default() {
     assert_eq!(slow.state.yaw_deg, 0.0);
     assert_eq!(off.state.yaw_deg, 0.0);
     assert_eq!(off.state.look_idle, 0.0);
+}
+
+// ── pan ──────────────────────────────────────────────────────────────────────────────────────────
+
+fn pan_rig(pan: PanRig) -> CameraRig {
+    rig_with(boom_cfg(RigMode::Pan(pan), 0.0))
+}
+
+/// One tick of a `pan` rig: no target, no path.
+fn pan_tick(rig: &mut CameraRig, frame: u64, game_dt: f32) -> RigOutput {
+    let input = RigInput {
+        target: None,
+        path: None,
+        game_dt,
+        dt: DT,
+        game_frame: FrameIndex::new(frame),
+        camera_fov_y_deg: None,
+        collision: None,
+    };
+    step_rig(rig, &input).expect("a pan rig needs no target")
+}
+
+/// The focus after `ticks` ticks of `stick`.
+fn panned(pan: PanRig, stick: [f32; 2], ticks: u64) -> [f32; 2] {
+    let mut rig = pan_rig(pan);
+    for k in 0..ticks {
+        add_pan(&mut rig, stick[0], stick[1]);
+        pan_tick(&mut rig, k, DT);
+    }
+    rig.state.pan_focus.expect("in pan")
+}
+
+fn focus_eye(pan: &PanRig, focus: [f32; 2], distance: f32) -> [f32; 3] {
+    orbit_eye(
+        [focus[0], pan.ground_y, focus[1]],
+        pan.yaw_deg,
+        pan.pitch_deg,
+        distance,
+    )
+}
+
+#[test]
+fn pan_with_no_target_poses_at_the_authored_focus_and_distance_on_the_first_tick() {
+    let pan = PanRig {
+        focus: [3.0, -4.0],
+        ground_y: 1.5,
+        yaw_deg: 30.0,
+        ..PanRig::default()
+    };
+    let mut rig = pan_rig(pan.clone());
+    let out = pan_tick(&mut rig, 0, DT);
+    assert!(near(
+        out.translation,
+        focus_eye(&pan, pan.focus, 20.0),
+        1e-5
+    ));
+    assert_eq!(rig.state.pan_focus, Some([3.0, -4.0]));
+    assert_eq!(rig.state.pan_distance, Some(20.0));
+    let aim = rig.aim().unwrap();
+    assert_eq!((aim.yaw_deg, aim.pitch_deg), (30.0, 55.0));
+    // The authored distance is clamped to the limits.
+    let mut far = pan_rig(PanRig {
+        distance: 500.0,
+        ..PanRig::default()
+    });
+    pan_tick(&mut far, 0, DT);
+    assert_eq!(far.state.pan_distance, Some(60.0));
+}
+
+#[test]
+fn pan_speed_scales_with_the_distance() {
+    let at = |distance| {
+        panned(
+            PanRig {
+                distance,
+                ..PanRig::default()
+            },
+            [1.0, 0.0],
+            30,
+        )[0]
+    };
+    let (near_by, far_off) = (at(10.0), at(20.0));
+    // 0.75 distances a second for half a second.
+    assert!((near_by - 3.75).abs() < 1e-3, "{near_by}");
+    assert!((far_off - 2.0 * near_by).abs() < 1e-3, "{far_off}");
+}
+
+#[test]
+fn a_forward_stick_moves_the_focus_along_the_view_yaw() {
+    let at = |yaw_deg| {
+        panned(
+            PanRig {
+                yaw_deg,
+                ..PanRig::default()
+            },
+            [0.0, 1.0],
+            30,
+        )
+    };
+    let [x, z] = at(0.0);
+    assert!(x.abs() < 1e-4 && z < -7.0, "{x} {z}");
+    let [x, z] = at(90.0);
+    assert!(x < -7.0 && z.abs() < 1e-4, "{x} {z}");
+}
+
+#[test]
+fn many_notches_stop_exactly_on_the_distance_limits() {
+    let mut rig = pan_rig(PanRig::default());
+    add_zoom(&mut rig, 1.0);
+    pan_tick(&mut rig, 0, DT);
+    let one_in = rig.state.pan_distance.unwrap();
+    assert!((one_in - 18.0).abs() < 1e-4, "{one_in}");
+    add_zoom(&mut rig, 100.0);
+    pan_tick(&mut rig, 1, DT);
+    assert_eq!(rig.state.pan_distance, Some(5.0));
+    add_zoom(&mut rig, -100.0);
+    pan_tick(&mut rig, 2, DT);
+    assert_eq!(rig.state.pan_distance, Some(60.0));
+}
+
+#[test]
+fn a_focus_pushed_past_the_bounds_stops_on_the_edge() {
+    let pan = PanRig {
+        bounds: Some(PanBounds {
+            min: [-2.0, -3.0],
+            max: [2.0, 3.0],
+        }),
+        ..PanRig::default()
+    };
+    assert_eq!(panned(pan.clone(), [1.0, 1.0], 120), [2.0, -3.0]);
+    assert_eq!(panned(pan, [-1.0, -1.0], 120), [-2.0, 3.0]);
+}
+
+#[test]
+fn the_pan_intents_are_consumed_and_other_modes_drop_them() {
+    let mut rig = pan_rig(PanRig::default());
+    add_pan(&mut rig, 1.0, 0.0);
+    add_pan(&mut rig, f32::NAN, 0.5);
+    add_zoom(&mut rig, 1.0);
+    add_zoom(&mut rig, f32::INFINITY);
+    assert_eq!((rig.pan, rig.zoom_notches), ([1.0, 0.5], 1.0));
+    add_look(&mut rig, 4.0, 4.0);
+    pan_tick(&mut rig, 0, DT);
+    assert_eq!((rig.pan, rig.zoom_notches), ([0.0; 2], 0.0));
+    assert_eq!(rig.look_deg, [0.0; 2]);
+
+    let mut follow = follow_rig();
+    let mut twin = follow_rig();
+    add_pan(&mut follow, 1.0, 1.0);
+    add_zoom(&mut follow, 3.0);
+    let out = fp_tick(&mut follow, [0.0; 3], 0);
+    assert_eq!(out, fp_tick(&mut twin, [0.0; 3], 0));
+    assert_eq!(follow, twin);
+}
+
+#[test]
+fn a_tick_that_poses_nothing_still_consumes_the_pan_intents() {
+    let mut rig = follow_rig();
+    add_pan(&mut rig, 1.0, 1.0);
+    add_zoom(&mut rig, 3.0);
+    let input = RigInput {
+        target: None,
+        path: None,
+        game_dt: DT,
+        dt: DT,
+        game_frame: FrameIndex::ZERO,
+        camera_fov_y_deg: None,
+        collision: None,
+    };
+    assert_eq!(step_rig(&mut rig, &input), None);
+    assert_eq!((rig.pan, rig.zoom_notches), ([0.0; 2], 0.0));
+}
+
+#[test]
+fn a_held_clock_still_pans_by_sim_time_and_freezes_trauma() {
+    let mut rig = pan_rig(PanRig::default());
+    pan_tick(&mut rig, 0, DT);
+    add_trauma(&mut rig, 0.5);
+    add_pan(&mut rig, 1.0, 0.0);
+    pan_tick(&mut rig, 0, 0.0);
+    let [x, _] = rig.state.pan_focus.unwrap();
+    assert!((x - 0.75 * 20.0 * DT).abs() < 1e-5, "{x}");
+    assert_eq!(rig.trauma, 0.5);
+    assert_eq!(rig.state.shake_time, 0.0);
+    pan_tick(&mut rig, 1, DT);
+    assert!(rig.trauma < 0.5);
+}
+
+#[test]
+fn a_snap_keeps_the_focus_and_distance_and_a_yaw_rewrite_blends() {
+    let mut rig = pan_rig(PanRig::default());
+    add_pan(&mut rig, 1.0, 1.0);
+    add_zoom(&mut rig, 3.0);
+    for k in 0..10 {
+        pan_tick(&mut rig, k, DT);
+    }
+    let held = (rig.state.pan_focus, rig.state.pan_distance);
+    snap_rig(&mut rig);
+    pan_tick(&mut rig, 10, DT);
+    assert_eq!((rig.state.pan_focus, rig.state.pan_distance), held);
+    assert!(rig.state.blend.is_none());
+
+    let before = rig.aim().unwrap().eye;
+    rig.rig = boom_cfg(
+        RigMode::Pan(PanRig {
+            yaw_deg: 90.0,
+            focus: [100.0, 100.0],
+            distance: 55.0,
+            ..PanRig::default()
+        }),
+        1.0,
+    );
+    let out = pan_tick(&mut rig, 11, DT);
+    assert_eq!((rig.state.pan_focus, rig.state.pan_distance), held);
+    assert!(rig.state.blend.is_some());
+    assert!(
+        near(out.translation, before, 1e-5),
+        "starts at the old pose"
+    );
+    for k in 12..80 {
+        pan_tick(&mut rig, k, DT);
+    }
+    assert!(rig.state.blend.is_none());
+    assert_eq!(rig.aim().unwrap().yaw_deg, 90.0);
+}
+
+#[test]
+fn chase_to_pan_blends_and_starts_under_the_old_aim() {
+    let target = [4.0, 1.0, -6.0];
+    let mut rig = chase_rig(ChaseRig::default());
+    for k in 0..5 {
+        fp_tick(&mut rig, target, k);
+    }
+    let old = rig.aim().unwrap();
+    let forward = old.forward();
+    let along = -old.eye[1] / forward[1];
+    let under = [
+        old.eye[0] + forward[0] * along,
+        old.eye[2] + forward[2] * along,
+    ];
+    rig.rig = boom_cfg(RigMode::Pan(PanRig::default()), 1.0);
+    let out = fp_tick(&mut rig, target, 5);
+    assert_eq!(rig.state.pan_focus, Some(under));
+    assert_eq!(rig.state.pan_distance, Some(20.0));
+    assert!(rig.state.pivot.is_none());
+    assert!(
+        near(out.translation, old.eye, 1e-5),
+        "starts at the old pose"
+    );
+    for k in 6..80 {
+        fp_tick(&mut rig, target, k);
+    }
+    let out = fp_tick(&mut rig, target, 80);
+    assert!(near(
+        out.translation,
+        focus_eye(&PanRig::default(), under, 20.0),
+        1e-4
+    ));
+}
+
+#[test]
+fn pan_to_follow_blends_from_the_pan_pose_and_drops_the_pan_state() {
+    let mut rig = pan_rig(PanRig::default());
+    add_pan(&mut rig, 1.0, 0.0);
+    for k in 0..10 {
+        pan_tick(&mut rig, k, DT);
+    }
+    let old = rig.aim().unwrap().eye;
+    rig.rig = boom_cfg(RigMode::Follow(FollowRig::default()), 1.0);
+    let out = fp_tick(&mut rig, [0.0; 3], 10);
+    assert!(near(out.translation, old, 1e-5), "starts at the old pose");
+    assert!(rig.state.blend.is_some());
+    assert_eq!(rig.state.pan_focus, None);
+    assert_eq!(rig.state.pan_distance, None);
+}
+
+#[test]
+fn pan_keeps_the_anchor_at_the_target_height_for_the_next_mode() {
+    let target = [0.0, 5.0, 0.0];
+    let mut rig = pan_rig(PanRig::default());
+    for k in 0..3 {
+        fp_tick(&mut rig, [0.0; 3], k);
+    }
+    // The target climbs while the rig pans.
+    for k in 3..6 {
+        fp_tick(&mut rig, target, k);
+    }
+    rig.rig = boom_cfg(RigMode::Follow(FollowRig::default()), 0.0);
+    fp_tick(&mut rig, target, 6);
+    let offset = rig.rig.focus_offset;
+    let focus = [offset[0], target[1] + offset[1], offset[2]];
+    assert_eq!(rig.state.pivot, Some(focus));
+
+    let mut rig = fp_rig();
+    fp_tick(&mut rig, [0.0; 3], 0);
+    fp_tick(&mut rig, target, 1);
+    rig.rig = boom_cfg(RigMode::Follow(FollowRig::default()), 0.0);
+    fp_tick(&mut rig, target, 2);
+    assert_eq!(rig.state.pivot, Some(focus));
+
+    // A scene that starts in pan takes the height on its first tick, a held one included.
+    let mut rig = pan_rig(PanRig::default());
+    fp_tick(&mut rig, target, 0);
+    assert_eq!(rig.state.anchor_y, target[1]);
+}
+
+#[test]
+fn trauma_and_roll_move_the_pan_output_but_never_the_aim() {
+    let mut rig = pan_rig(PanRig::default());
+    let calm = pan_tick(&mut rig, 0, DT);
+    let aim = rig.aim().unwrap();
+    add_trauma(&mut rig, 1.0);
+    rig.roll_deg = 10.0;
+    let shaken = pan_tick(&mut rig, 1, DT);
+    assert_ne!(shaken, calm);
+    assert_eq!(rig.aim().unwrap(), aim);
+}
+
+#[test]
+fn a_restored_pan_rig_resumes_bit_exact_mid_pan() {
+    let mut rig = pan_rig(PanRig::default());
+    let drive = |rig: &mut CameraRig, k: u64| {
+        add_pan(rig, 0.3, 0.9);
+        add_zoom(rig, if k.is_multiple_of(5) { -1.0 } else { 0.0 });
+        pan_tick(rig, k, DT)
+    };
+    for k in 0..25 {
+        drive(&mut rig, k);
+    }
+    let mut restored: CameraRig =
+        serde_json::from_value(serde_json::to_value(&rig).unwrap()).unwrap();
+    assert_eq!(restored, rig);
+    for k in 25..60 {
+        assert_eq!(drive(&mut rig, k), drive(&mut restored, k), "tick {k}");
+    }
+    assert_eq!(restored, rig);
+}
+
+#[test]
+fn an_empty_document_has_no_pan_keys_and_a_pan_document_round_trips() {
+    let empty = serde_json::to_value(CameraRig::default()).unwrap();
+    for pointer in [
+        "/pan",
+        "/zoom_notches",
+        "/state/pan_focus",
+        "/state/pan_distance",
+    ] {
+        assert_eq!(empty.pointer(pointer), None, "{pointer}");
+    }
+    let rig: CameraRig = serde_json::from_value(serde_json::json!({
+        "rig": { "mode": { "pan": {} } }
+    }))
+    .unwrap();
+    assert_eq!(rig.rig.mode, RigMode::Pan(PanRig::default()));
+    let written = serde_json::to_value(&rig).unwrap();
+    assert_eq!(written.pointer("/rig/mode/pan/bounds"), None);
+    assert_eq!(
+        written.pointer("/rig/mode/pan/pitch_deg"),
+        Some(&55.0.into())
+    );
+    let bounded = pan_rig(PanRig {
+        bounds: Some(PanBounds {
+            min: [-1.0, -1.0],
+            max: [1.0, 1.0],
+        }),
+        ..PanRig::default()
+    });
+    let again: CameraRig = serde_json::from_value(serde_json::to_value(&bounded).unwrap()).unwrap();
+    assert_eq!(again, bounded);
 }

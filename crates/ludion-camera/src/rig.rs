@@ -39,8 +39,8 @@ fn is_default_sensitivity(v: &f32) -> bool {
 }
 
 /// The rig on the camera entity. `rig` is the authored configuration (writing a different value
-/// starts a timed blend), `shake` survives switches, `trauma`, `grounded` and `look_deg` are
-/// game-written inputs, `state` is engine-written. The kick, roll and FOV channels are game-written
+/// starts a timed blend), `shake` survives switches, `trauma`, `grounded`, `look_deg`, `pan` and
+/// `zoom_notches` are game-written inputs, `state` is engine-written. The kick, roll and FOV channels are game-written
 /// too (the engine decays only the two kicks) and apply after aim. Every field defaults, so older documents keep loading.
 ///
 /// # Example
@@ -76,6 +76,15 @@ pub struct CameraRig {
     /// usually through [`add_look`]; the rig applies and zeroes it on each tick it poses.
     #[serde(skip_serializing_if = "look_is_zero")]
     pub look_deg: [f32; 2],
+    /// Pan stick `[right, forward]` in the posed yaw frame for `pan`: magnitude 1 is full speed,
+    /// not clamped. The game writes it each tick, usually through [`add_pan`]; every mode zeroes it
+    /// on each tick it poses, and only `pan` reads it.
+    #[serde(skip_serializing_if = "look_is_zero")]
+    pub pan: [f32; 2],
+    /// Zoom notches for `pan`, positive in (closer). The game writes it, usually through
+    /// [`add_zoom`]; consumed like `pan`.
+    #[serde(skip_serializing_if = "zero")]
+    pub zoom_notches: f32,
     /// Degrees of look per raw mouse count: the one sensitivity the sim ([`add_look_counts`]) and a
     /// late-latching presenter share.
     #[serde(skip_serializing_if = "is_default_sensitivity")]
@@ -116,6 +125,8 @@ impl Default for CameraRig {
             trauma: 0.0,
             grounded: true,
             look_deg: [0.0; 2],
+            pan: [0.0; 2],
+            zoom_notches: 0.0,
             look_deg_per_count: Self::DEFAULT_LOOK_DEG_PER_COUNT,
             kick: KickConfig::default(),
             kick_deg: [0.0; 3],
@@ -207,6 +218,45 @@ pub fn add_look(rig: &mut CameraRig, yaw_deg: f32, pitch_deg: f32) {
     }
     if pitch_deg.is_finite() {
         rig.look_deg[1] += pitch_deg;
+    }
+}
+
+/// Adds a stick `[right, forward]` to the rig's pending [`CameraRig::pan`]; a non-finite component
+/// is ignored.
+///
+/// # Example
+///
+/// ```
+/// use ludion_camera::{CameraRig, add_pan};
+///
+/// let mut rig = CameraRig::default();
+/// add_pan(&mut rig, 0.0, 1.0);
+/// assert_eq!(rig.pan, [0.0, 1.0]);
+/// ```
+pub fn add_pan(rig: &mut CameraRig, x: f32, y: f32) {
+    if x.is_finite() {
+        rig.pan[0] += x;
+    }
+    if y.is_finite() {
+        rig.pan[1] += y;
+    }
+}
+
+/// Adds zoom notches (positive is closer) to the rig's pending [`CameraRig::zoom_notches`]; a
+/// non-finite value is ignored.
+///
+/// # Example
+///
+/// ```
+/// use ludion_camera::{CameraRig, add_zoom};
+///
+/// let mut rig = CameraRig::default();
+/// add_zoom(&mut rig, 2.0);
+/// assert_eq!(rig.zoom_notches, 2.0);
+/// ```
+pub fn add_zoom(rig: &mut CameraRig, notches: f32) {
+    if notches.is_finite() {
+        rig.zoom_notches += notches;
     }
 }
 
@@ -408,6 +458,9 @@ pub enum RigMode {
     Chase(ChaseRig),
     /// The boom holds a fixed world yaw, pitch and distance from the sprung pivot.
     Follow(FollowRig),
+    /// The camera looks down at a free focus point on a ground plane, moved by
+    /// [`CameraRig::pan`] and zoomed by [`CameraRig::zoom_notches`]; no target.
+    Pan(PanRig),
 }
 
 impl Default for RigMode {
@@ -521,6 +574,62 @@ impl Default for FollowRig {
             distance: 10.0,
         }
     }
+}
+
+/// The `pan` mode: a fixed world yaw and pitch over a focus point on the plane `y = ground_y`, at a
+/// game-zoomed distance.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct PanRig {
+    /// Pitch in degrees looking down; in `(0, 90)`.
+    pub pitch_deg: f32,
+    /// World yaw in degrees (0 puts the eye on the focus's +Z side). Rewriting it turns the map
+    /// view, blended over `blend_in`.
+    pub yaw_deg: f32,
+    /// The `[x, z]` focus a fresh state snaps to.
+    pub focus: [f32; 2],
+    /// The distance from focus to eye a fresh state snaps to, in metres; above 0.
+    pub distance: f32,
+    /// The closest zoom in metres; above 0.
+    pub distance_min: f32,
+    /// The farthest zoom in metres; at least `distance_min`.
+    pub distance_max: f32,
+    /// Pan speed in distances per second: a full stick moves the focus `pan_speed × distance` metres
+    /// a second.
+    pub pan_speed: f32,
+    /// One zoom notch in multiplies the distance by `1 - zoom_step`; in `[0, 1)`.
+    pub zoom_step: f32,
+    /// Height of the ground plane the focus sits on.
+    pub ground_y: f32,
+    /// The rectangle the focus is clamped to; `None` is unbounded.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bounds: Option<PanBounds>,
+}
+
+impl Default for PanRig {
+    fn default() -> Self {
+        Self {
+            pitch_deg: 55.0,
+            yaw_deg: 0.0,
+            focus: [0.0; 2],
+            distance: 20.0,
+            distance_min: 5.0,
+            distance_max: 60.0,
+            pan_speed: 0.75,
+            zoom_step: 0.1,
+            ground_y: 0.0,
+            bounds: None,
+        }
+    }
+}
+
+/// An `[x, z]` rectangle on the ground plane.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq)]
+pub struct PanBounds {
+    /// The lowest `[x, z]` of the focus.
+    pub min: [f32; 2],
+    /// The highest `[x, z]` of the focus; at least `min` on both axes.
+    pub max: [f32; 2],
 }
 
 /// Critically damped spring half-lives, in gameplay seconds (`0` is rigid).
@@ -721,6 +830,12 @@ pub struct RigState {
     /// The pivot spring's velocity, per axis.
     #[serde(skip_serializing_if = "zero3")]
     pub pivot_velocity: [f32; 3],
+    /// The `[x, z]` focus of a `pan` rig; `None` in other modes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pan_focus: Option<[f32; 2]>,
+    /// The focus-to-eye distance of a `pan` rig; `None` in other modes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pan_distance: Option<f32>,
     /// The sprung eye position (the orbit eye in `chase` and `follow`).
     pub eye: [f32; 3],
     /// The eye spring's velocity, per axis.

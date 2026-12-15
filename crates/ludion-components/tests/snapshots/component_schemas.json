@@ -901,7 +901,7 @@
   "CameraRig": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "CameraRig",
-    "description": "The rig on the camera entity. `rig` is the authored configuration (writing a different value\nstarts a timed blend), `shake` survives switches, `trauma`, `grounded` and `look_deg` are\ngame-written inputs, `state` is engine-written. The kick, roll and FOV channels are game-written\ntoo (the engine decays only the two kicks) and apply after aim. Every field defaults, so older documents keep loading.\n\n# Example\n\n```\nuse ludion_camera::{CameraRig, RigMode};\n\nlet rig: CameraRig = serde_json::from_value(serde_json::json!({\n    \"rig\": { \"mode\": { \"track\": { \"path\": \"paths/behind-1.path.yaml\", \"offset\": [0.0, 2.2, 4.5] } } },\n    \"trauma\": 0.25,\n}))\n.unwrap();\nlet RigMode::Track(track) = &rig.rig.mode else { unreachable!() };\nassert_eq!(track.offset, [0.0, 2.2, 4.5]);\nassert_eq!(rig.rig.springs.position_half_life, 0.15);\n```",
+    "description": "The rig on the camera entity. `rig` is the authored configuration (writing a different value\nstarts a timed blend), `shake` survives switches, `trauma`, `grounded`, `look_deg`, `pan` and\n`zoom_notches` are game-written inputs, `state` is engine-written. The kick, roll and FOV channels are game-written\ntoo (the engine decays only the two kicks) and apply after aim. Every field defaults, so older documents keep loading.\n\n# Example\n\n```\nuse ludion_camera::{CameraRig, RigMode};\n\nlet rig: CameraRig = serde_json::from_value(serde_json::json!({\n    \"rig\": { \"mode\": { \"track\": { \"path\": \"paths/behind-1.path.yaml\", \"offset\": [0.0, 2.2, 4.5] } } },\n    \"trauma\": 0.25,\n}))\n.unwrap();\nlet RigMode::Track(track) = &rig.rig.mode else { unreachable!() };\nassert_eq!(track.offset, [0.0, 2.2, 4.5]);\nassert_eq!(rig.rig.springs.position_half_life, 0.15);\n```",
     "type": "object",
     "properties": {
       "target": {
@@ -1010,6 +1010,21 @@
         },
         "minItems": 2,
         "maxItems": 2
+      },
+      "pan": {
+        "description": "Pan stick `[right, forward]` in the posed yaw frame for `pan`: magnitude 1 is full speed,\nnot clamped. The game writes it each tick, usually through [`add_pan`]; every mode zeroes it\non each tick it poses, and only `pan` reads it.",
+        "type": "array",
+        "items": {
+          "type": "number",
+          "format": "float"
+        },
+        "minItems": 2,
+        "maxItems": 2
+      },
+      "zoom_notches": {
+        "description": "Zoom notches for `pan`, positive in (closer). The game writes it, usually through\n[`add_zoom`]; consumed like `pan`.",
+        "type": "number",
+        "format": "float"
       },
       "look_deg_per_count": {
         "description": "Degrees of look per raw mouse count: the one sensitivity the sim ([`add_look_counts`]) and a\nlate-latching presenter share.",
@@ -1215,6 +1230,19 @@
               "follow"
             ],
             "additionalProperties": false
+          },
+          {
+            "description": "The camera looks down at a free focus point on a ground plane, moved by\n[`CameraRig::pan`] and zoomed by [`CameraRig::zoom_notches`]; no target.",
+            "type": "object",
+            "properties": {
+              "pan": {
+                "$ref": "#/$defs/PanRig"
+              }
+            },
+            "required": [
+              "pan"
+            ],
+            "additionalProperties": false
           }
         ]
       },
@@ -1386,6 +1414,115 @@
             "default": 10.0
           }
         }
+      },
+      "PanRig": {
+        "description": "The `pan` mode: a fixed world yaw and pitch over a focus point on the plane `y = ground_y`, at a\ngame-zoomed distance.",
+        "type": "object",
+        "properties": {
+          "pitch_deg": {
+            "description": "Pitch in degrees looking down; in `(0, 90)`.",
+            "type": "number",
+            "format": "float",
+            "default": 55.0
+          },
+          "yaw_deg": {
+            "description": "World yaw in degrees (0 puts the eye on the focus's +Z side). Rewriting it turns the map\nview, blended over `blend_in`.",
+            "type": "number",
+            "format": "float",
+            "default": 0.0
+          },
+          "focus": {
+            "description": "The `[x, z]` focus a fresh state snaps to.",
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "float"
+            },
+            "minItems": 2,
+            "maxItems": 2,
+            "default": [
+              0.0,
+              0.0
+            ]
+          },
+          "distance": {
+            "description": "The distance from focus to eye a fresh state snaps to, in metres; above 0.",
+            "type": "number",
+            "format": "float",
+            "default": 20.0
+          },
+          "distance_min": {
+            "description": "The closest zoom in metres; above 0.",
+            "type": "number",
+            "format": "float",
+            "default": 5.0
+          },
+          "distance_max": {
+            "description": "The farthest zoom in metres; at least `distance_min`.",
+            "type": "number",
+            "format": "float",
+            "default": 60.0
+          },
+          "pan_speed": {
+            "description": "Pan speed in distances per second: a full stick moves the focus `pan_speed × distance` metres\na second.",
+            "type": "number",
+            "format": "float",
+            "default": 0.75
+          },
+          "zoom_step": {
+            "description": "One zoom notch in multiplies the distance by `1 - zoom_step`; in `[0, 1)`.",
+            "type": "number",
+            "format": "float",
+            "default": 0.10000000149011612
+          },
+          "ground_y": {
+            "description": "Height of the ground plane the focus sits on.",
+            "type": "number",
+            "format": "float",
+            "default": 0.0
+          },
+          "bounds": {
+            "description": "The rectangle the focus is clamped to; `None` is unbounded.",
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PanBounds"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "PanBounds": {
+        "description": "An `[x, z]` rectangle on the ground plane.",
+        "type": "object",
+        "properties": {
+          "min": {
+            "description": "The lowest `[x, z]` of the focus.",
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "float"
+            },
+            "minItems": 2,
+            "maxItems": 2
+          },
+          "max": {
+            "description": "The highest `[x, z]` of the focus; at least `min` on both axes.",
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "float"
+            },
+            "minItems": 2,
+            "maxItems": 2
+          }
+        },
+        "required": [
+          "min",
+          "max"
+        ]
       },
       "Springs": {
         "description": "Critically damped spring half-lives, in gameplay seconds (`0` is rigid).",
@@ -1725,6 +1862,27 @@
             },
             "minItems": 3,
             "maxItems": 3
+          },
+          "pan_focus": {
+            "description": "The `[x, z]` focus of a `pan` rig; `None` in other modes.",
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "number",
+              "format": "float"
+            },
+            "minItems": 2,
+            "maxItems": 2
+          },
+          "pan_distance": {
+            "description": "The focus-to-eye distance of a `pan` rig; `None` in other modes.",
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "float"
           },
           "eye": {
             "description": "The sprung eye position (the orbit eye in `chase` and `follow`).",
@@ -2176,6 +2334,19 @@
               "follow"
             ],
             "additionalProperties": false
+          },
+          {
+            "description": "The camera looks down at a free focus point on a ground plane, moved by\n[`CameraRig::pan`] and zoomed by [`CameraRig::zoom_notches`]; no target.",
+            "type": "object",
+            "properties": {
+              "pan": {
+                "$ref": "#/$defs/PanRig"
+              }
+            },
+            "required": [
+              "pan"
+            ],
+            "additionalProperties": false
           }
         ]
       },
@@ -2347,6 +2518,115 @@
             "default": 10.0
           }
         }
+      },
+      "PanRig": {
+        "description": "The `pan` mode: a fixed world yaw and pitch over a focus point on the plane `y = ground_y`, at a\ngame-zoomed distance.",
+        "type": "object",
+        "properties": {
+          "pitch_deg": {
+            "description": "Pitch in degrees looking down; in `(0, 90)`.",
+            "type": "number",
+            "format": "float",
+            "default": 55.0
+          },
+          "yaw_deg": {
+            "description": "World yaw in degrees (0 puts the eye on the focus's +Z side). Rewriting it turns the map\nview, blended over `blend_in`.",
+            "type": "number",
+            "format": "float",
+            "default": 0.0
+          },
+          "focus": {
+            "description": "The `[x, z]` focus a fresh state snaps to.",
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "float"
+            },
+            "minItems": 2,
+            "maxItems": 2,
+            "default": [
+              0.0,
+              0.0
+            ]
+          },
+          "distance": {
+            "description": "The distance from focus to eye a fresh state snaps to, in metres; above 0.",
+            "type": "number",
+            "format": "float",
+            "default": 20.0
+          },
+          "distance_min": {
+            "description": "The closest zoom in metres; above 0.",
+            "type": "number",
+            "format": "float",
+            "default": 5.0
+          },
+          "distance_max": {
+            "description": "The farthest zoom in metres; at least `distance_min`.",
+            "type": "number",
+            "format": "float",
+            "default": 60.0
+          },
+          "pan_speed": {
+            "description": "Pan speed in distances per second: a full stick moves the focus `pan_speed × distance` metres\na second.",
+            "type": "number",
+            "format": "float",
+            "default": 0.75
+          },
+          "zoom_step": {
+            "description": "One zoom notch in multiplies the distance by `1 - zoom_step`; in `[0, 1)`.",
+            "type": "number",
+            "format": "float",
+            "default": 0.10000000149011612
+          },
+          "ground_y": {
+            "description": "Height of the ground plane the focus sits on.",
+            "type": "number",
+            "format": "float",
+            "default": 0.0
+          },
+          "bounds": {
+            "description": "The rectangle the focus is clamped to; `None` is unbounded.",
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PanBounds"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "PanBounds": {
+        "description": "An `[x, z]` rectangle on the ground plane.",
+        "type": "object",
+        "properties": {
+          "min": {
+            "description": "The lowest `[x, z]` of the focus.",
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "float"
+            },
+            "minItems": 2,
+            "maxItems": 2
+          },
+          "max": {
+            "description": "The highest `[x, z]` of the focus; at least `min` on both axes.",
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "float"
+            },
+            "minItems": 2,
+            "maxItems": 2
+          }
+        },
+        "required": [
+          "min",
+          "max"
+        ]
       },
       "Springs": {
         "description": "Critically damped spring half-lives, in gameplay seconds (`0` is rigid).",

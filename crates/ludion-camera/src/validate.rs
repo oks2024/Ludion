@@ -5,7 +5,7 @@ use ludion_core::diagnostics::Diagnostic;
 use ludion_ecs::SemanticValidate;
 use serde_json::Value;
 
-use crate::rig::{CameraRig, RigConfig, RigMode};
+use crate::rig::{CameraRig, PanRig, RigConfig, RigMode};
 
 const NOT_NEGATIVE: &str = "must be a finite number, not negative";
 const POSITIVE: &str = "must be a finite number above 0";
@@ -80,7 +80,7 @@ fn config_violations(config: &RigConfig) -> Vec<(&'static str, &'static str)> {
                 );
             }
         }
-        RigMode::Chase(_) | RigMode::Follow(_) => {}
+        RigMode::Chase(_) | RigMode::Follow(_) | RigMode::Pan(_) => {}
     }
     for (axis, value) in config.focus_offset.into_iter().enumerate() {
         finite(
@@ -134,6 +134,7 @@ fn config_violations(config: &RigConfig) -> Vec<(&'static str, &'static str)> {
                 found.push(("/mode/follow/yaw_deg", FINITE));
             }
         }
+        RigMode::Pan(pan) => pan_violations(pan, &mut found),
         RigMode::Track(_) | RigMode::FirstPerson(_) => {}
     }
     if let Some(fov) = config.fov_y_deg
@@ -170,6 +171,61 @@ fn config_violations(config: &RigConfig) -> Vec<(&'static str, &'static str)> {
     found
 }
 
+/// The `pan` mode's range rules, appended to `found`.
+fn pan_violations(pan: &PanRig, found: &mut Vec<(&'static str, &'static str)>) {
+    if !(pan.pitch_deg > 0.0 && pan.pitch_deg < 90.0) {
+        found.push((
+            "/mode/pan/pitch_deg",
+            "must be between 0 and 90 degrees, exclusive",
+        ));
+    }
+    for (pointer, value) in [
+        ("/mode/pan/yaw_deg", pan.yaw_deg),
+        ("/mode/pan/focus/0", pan.focus[0]),
+        ("/mode/pan/focus/1", pan.focus[1]),
+        ("/mode/pan/ground_y", pan.ground_y),
+    ] {
+        if !value.is_finite() {
+            found.push((pointer, FINITE));
+        }
+    }
+    for (pointer, value) in [
+        ("/mode/pan/distance", pan.distance),
+        ("/mode/pan/distance_min", pan.distance_min),
+    ] {
+        if !(value.is_finite() && value > 0.0) {
+            found.push((pointer, POSITIVE));
+        }
+    }
+    if !pan.distance_max.is_finite() {
+        found.push(("/mode/pan/distance_max", FINITE));
+    } else if pan.distance_max < pan.distance_min {
+        found.push(("/mode/pan/distance_max", "must be at least `distance_min`"));
+    }
+    if !(pan.pan_speed.is_finite() && pan.pan_speed >= 0.0) {
+        found.push(("/mode/pan/pan_speed", NOT_NEGATIVE));
+    }
+    if !(pan.zoom_step >= 0.0 && pan.zoom_step < 1.0) {
+        found.push(("/mode/pan/zoom_step", "must be at least 0 and below 1"));
+    }
+    let Some(bounds) = &pan.bounds else {
+        return;
+    };
+    let min_at = ["/mode/pan/bounds/min/0", "/mode/pan/bounds/min/1"];
+    let max_at = ["/mode/pan/bounds/max/0", "/mode/pan/bounds/max/1"];
+    for axis in 0..2 {
+        let (min, max) = (bounds.min[axis], bounds.max[axis]);
+        if !min.is_finite() {
+            found.push((min_at[axis], FINITE));
+        }
+        if !max.is_finite() {
+            found.push((max_at[axis], FINITE));
+        } else if max < min {
+            found.push((max_at[axis], "must be at least `min`"));
+        }
+    }
+}
+
 /// Every field of `rig` that breaks a range rule, as `(JSON Pointer, rule)` in declaration order.
 fn violations(rig: &CameraRig) -> Vec<(String, &'static str)> {
     let mut found: Vec<(String, &'static str)> = config_violations(&rig.rig)
@@ -203,6 +259,14 @@ fn violations(rig: &CameraRig) -> Vec<(String, &'static str)> {
         if !value.is_finite() {
             found.push((format!("/look_deg/{axis}"), FINITE));
         }
+    }
+    for (axis, value) in rig.pan.into_iter().enumerate() {
+        if !value.is_finite() {
+            found.push((format!("/pan/{axis}"), FINITE));
+        }
+    }
+    if !rig.zoom_notches.is_finite() {
+        found.push(("/zoom_notches".to_string(), FINITE));
     }
     for (pointer, value) in [
         ("/kick/half_life", rig.kick.half_life),
@@ -283,7 +347,10 @@ fn diagnostic(what: &str, pointer: &str, rule: &str) -> Diagnostic {
          `eye_offset`, `enter_pitch_deg`, chase and follow `yaw_deg` and `pitch_deg`, `look_deg`, \
          `look_deg_per_count`, `kick_deg`, `fov_kick_deg`, `roll_deg` and `fov_offset_deg` finite, \
          `collision.radius` and `framing.distance` above 0, the other `collision`, `recenter` and \
-         `framing.half_life` fields non-negative, and `framing.weight` and its offsets finite",
+         `framing.half_life` fields non-negative, and `framing.weight` and its offsets finite; for \
+         `pan`, `pitch_deg` inside (0, 90), `distance` and `distance_min` above 0, `distance_max` \
+         at least `distance_min`, `pan_speed` non-negative, `zoom_step` in [0, 1), `bounds.min` <= \
+         `bounds.max`, and `yaw_deg`, `focus`, `ground_y`, `bounds`, `pan` and `zoom_notches` finite",
     )
 }
 
@@ -312,7 +379,10 @@ impl SemanticValidate for CameraRig {
     /// below `pitch_min_deg`; `enter_pitch_deg` and their yaws not finite; `fov_y_deg`
     /// outside `(0, 180)`; `trauma` outside `[0, 1]`; `collision.radius` or `framing.distance` not
     /// positive; the other `collision` fields, the `recenter` fields and `framing.half_life`
-    /// negative or not finite; `framing.weight` and its offsets not finite. A value that does not deserialize is left to
+    /// negative or not finite; `framing.weight` and its offsets not finite; `pan` `pitch_deg` outside
+    /// `(0, 90)`, `distance` or `distance_min` not positive, `distance_max` below `distance_min`,
+    /// `pan_speed` negative, `zoom_step` outside `[0, 1)`, `bounds.min` above `bounds.max`, its
+    /// other fields, `pan` and `zoom_notches` not finite. A value that does not deserialize is left to
     /// the schema.
     fn validate_semantics(value: &Value) -> Vec<Diagnostic> {
         let Ok(rig) = serde_json::from_value::<CameraRig>(value.clone()) else {
@@ -661,6 +731,62 @@ mod tests {
         assert_eq!(
             invalid_field(&rig).map(|(pointer, _)| pointer).as_deref(),
             Some("/rig/mode/first_person/enter_pitch_deg")
+        );
+    }
+
+    #[test]
+    fn pan_fields_are_checked() {
+        for (pan, pointer) in [
+            (json!({"pitch_deg": 90.0}), "/rig/mode/pan/pitch_deg"),
+            (json!({"pitch_deg": 0.0}), "/rig/mode/pan/pitch_deg"),
+            (json!({"distance": 0.0}), "/rig/mode/pan/distance"),
+            (json!({"distance_min": -1.0}), "/rig/mode/pan/distance_min"),
+            (
+                json!({"distance_min": 8.0, "distance_max": 7.0}),
+                "/rig/mode/pan/distance_max",
+            ),
+            (json!({"pan_speed": -0.5}), "/rig/mode/pan/pan_speed"),
+            (json!({"zoom_step": 1.0}), "/rig/mode/pan/zoom_step"),
+            (
+                json!({"bounds": {"min": [0.0, 2.0], "max": [1.0, 1.0]}}),
+                "/rig/mode/pan/bounds/max/1",
+            ),
+        ] {
+            let value = json!({"rig": {"mode": {"pan": pan}}});
+            let found = pointers(value.clone());
+            assert_eq!(found.len(), 1, "{value}");
+            assert_eq!(found[0].1.as_deref(), Some(pointer), "{value}");
+        }
+        assert!(pointers(json!({"rig": {"mode": {"pan": {}}}})).is_empty());
+        for (rig, pointer) in [
+            (
+                CameraRig {
+                    pan: [0.0, f32::NAN],
+                    ..CameraRig::default()
+                },
+                "/pan/1",
+            ),
+            (
+                CameraRig {
+                    zoom_notches: f32::INFINITY,
+                    ..CameraRig::default()
+                },
+                "/zoom_notches",
+            ),
+        ] {
+            assert_eq!(
+                invalid_field(&rig).map(|(pointer, _)| pointer).as_deref(),
+                Some(pointer)
+            );
+        }
+        let mut rig = CameraRig::default();
+        rig.rig.mode = RigMode::Pan(PanRig {
+            yaw_deg: f32::NAN,
+            ..PanRig::default()
+        });
+        assert_eq!(
+            invalid_field(&rig).map(|(pointer, _)| pointer).as_deref(),
+            Some("/rig/mode/pan/yaw_deg")
         );
     }
 

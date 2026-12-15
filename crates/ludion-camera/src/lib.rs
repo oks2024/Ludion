@@ -22,6 +22,11 @@
 //! and `follow` eye before collision, and `chase` can turn back behind the target's motion
 //! ([`Recenter`]).
 //!
+//! The `pan` mode has no target: it looks down at a free focus point on a ground plane from a fixed
+//! yaw and pitch ([`PanRig`]). The game writes a stick and zoom notches ([`add_pan`], [`add_zoom`]);
+//! the rig scales pan by distance and sim time, clamps the zoom and the focus rectangle
+//! ([`PanBounds`]), and keeps focus and distance in its state.
+//!
 //! The crate owns the types and the maths. The engine registers the component, resolves the target
 //! and the path (a [`ludion_scene::PathSampler`]), calls [`step_rig`] and writes the result to the
 //! camera's `Transform` and `Camera`. [`camera_relative`] maps a stick to world directions from the
@@ -36,6 +41,7 @@
 mod collision;
 mod first_person;
 mod orbit;
+mod pan;
 mod relative;
 mod rig;
 mod shake;
@@ -51,9 +57,9 @@ pub use orbit::orbit_eye;
 pub use relative::{camera_relative, camera_relative_yaw};
 pub use rig::{
     Aim, Blend, BlendCurve, BlendIn, CameraRig, ChaseRig, FirstPersonRig, FollowRig, Framing,
-    KickConfig, LookAhead, Pose, Recenter, RigCollisionConfig, RigConfig, RigMode, RigState,
-    ShakeConfig, Springs, TrackRig, VerticalAnchor, add_fov_kick, add_kick, add_look,
-    add_look_counts, add_trauma, look_from_counts, set_look, snap_rig,
+    KickConfig, LookAhead, PanBounds, PanRig, Pose, Recenter, RigCollisionConfig, RigConfig,
+    RigMode, RigState, ShakeConfig, Springs, TrackRig, VerticalAnchor, add_fov_kick, add_kick,
+    add_look, add_look_counts, add_pan, add_trauma, add_zoom, look_from_counts, set_look, snap_rig,
 };
 pub use step::{ResolvedCamera, RigInput, RigOutput, resolved_camera, step_rig};
 pub use track::{rig_focus, track_eye};

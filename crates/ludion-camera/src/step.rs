@@ -10,6 +10,7 @@ use ludion_scene::PathSampler;
 use crate::collision::{RigCollision, collide, held_eye, release};
 use crate::first_person::{apply_look, first_person_eye, looked};
 use crate::orbit::{chase_look, chased, clamp_pitch, orbit_eye};
+use crate::pan;
 use crate::rig::{Aim, Blend, CameraRig, Framing, Pose, Recenter, RigMode, RigState};
 use crate::shake::shake_noise;
 use crate::spring::{damp, decay, ease, lerp_pose, spring_step, wrap180};
@@ -54,8 +55,9 @@ pub struct RigOutput {
     pub stuck: bool,
 }
 
-/// Advances `rig` one tick and returns the camera pose, or `None` (touching nothing, so the engine
-/// holds the last pose) when there is no target or, in `track` mode, no path.
+/// Advances `rig` one tick and returns the camera pose, or `None` (touching nothing but the pan
+/// intents, so the engine holds the last pose) when there is no target or, in `track` mode, no path. A `pan` rig needs
+/// neither.
 ///
 /// A rig without `state.last_applied`, or flagged by [`snap_rig`](crate::snap_rig), snaps; a `rig`
 /// that differs from `last_applied` starts a blend from the current pose. Springs, look-ahead, the
@@ -64,7 +66,8 @@ pub struct RigOutput {
 /// tick it poses, held clock included, and places the eye rigidly on the target. A `chase` or
 /// `follow` rig springs only a pivot toward the focus (`position_half_life`) and hangs the eye on a
 /// boom from it at unsprung angles: `chase` applies and zeroes `look_deg` like `first_person`,
-/// `follow` zeroes it unread and holds its authored yaw and pitch.
+/// `follow` zeroes it unread and holds its authored yaw and pitch. Every call zeroes `pan` and
+/// `zoom_notches`; `pan` alone reads them, on every tick it poses, moving its focus by sim `dt`.
 ///
 /// # Example
 ///
@@ -92,10 +95,18 @@ pub struct RigOutput {
 /// assert!((out.translation[1] - 2.2).abs() < 1e-5 && (out.translation[2] + 5.5).abs() < 1e-5);
 /// ```
 pub fn step_rig(rig: &mut CameraRig, input: &RigInput) -> Option<RigOutput> {
-    let target = input.target?;
+    // Before any early return: intents never outlive the tick they were written for.
+    let stick = std::mem::take(&mut rig.pan);
+    let notches = std::mem::take(&mut rig.zoom_notches);
+    let target = match (&rig.rig.mode, input.target) {
+        (_, Some(target)) => target,
+        // A stand-in no `pan` stage reads.
+        (RigMode::Pan(pan), None) => [pan.focus[0], pan.ground_y, pan.focus[1]],
+        (_, None) => return None,
+    };
     let sampler = match &rig.rig.mode {
         RigMode::Track(_) => Some(input.path?),
-        RigMode::FirstPerson(_) | RigMode::Chase(_) | RigMode::Follow(_) => None,
+        RigMode::FirstPerson(_) | RigMode::Chase(_) | RigMode::Follow(_) | RigMode::Pan(_) => None,
     };
     match &rig.rig.mode {
         RigMode::FirstPerson(fp) => {
@@ -114,6 +125,7 @@ pub fn step_rig(rig: &mut CameraRig, input: &RigInput) -> Option<RigOutput> {
             rig.state.yaw_deg = wrap180(follow.yaw_deg);
             rig.state.pitch_deg = follow.pitch_deg;
         }
+        RigMode::Pan(_) => rig.look_deg = [0.0; 2],
         RigMode::Track(_) => {}
     }
 
@@ -124,15 +136,20 @@ pub fn step_rig(rig: &mut CameraRig, input: &RigInput) -> Option<RigOutput> {
         .is_some_and(|blend| unusable_blend(blend, input.game_frame));
     let snapped = rig.state.snap || rig.state.last_applied.is_none() || bad_blend;
     if snapped {
-        snap(rig, target, sampler);
+        snap(rig, target, input.target, sampler);
     } else if rig.state.last_applied.as_ref() != Some(&rig.rig) {
         switch(rig, target, sampler, input);
     }
     if !snapped && input.game_dt > 0.0 {
-        advance(rig, target, sampler, input.game_dt);
+        advance(rig, target, input.target, sampler, input.game_dt);
     }
     if let RigMode::FirstPerson(fp) = &rig.rig.mode {
         rig.state.eye = first_person_eye(fp, target, rig.state.yaw_deg);
+    }
+    if let RigMode::Pan(pan) = &rig.rig.mode {
+        // The posed yaw, as `camera_relative` reads it; the authored one before any pose.
+        let yaw = rig.state.pose.as_ref().map_or(pan.yaw_deg, |p| p.yaw_deg);
+        pan::drive(&mut rig.state, pan, stick, notches, yaw, input.dt);
     }
     let mut live = Pose {
         eye: rig.state.eye,
@@ -249,7 +266,7 @@ pub fn resolved_camera(
                     (pose.yaw_deg, pose.pitch_deg) = (yaw, pitch);
                 }
             }
-            RigMode::Track(_) | RigMode::Follow(_) => {}
+            RigMode::Track(_) | RigMode::Follow(_) | RigMode::Pan(_) => {}
         }
     }
     Some(ResolvedCamera {
@@ -276,6 +293,13 @@ fn unusable_blend(blend: &Blend, frame: FrameIndex) -> bool {
 
 /// Re-initialises the projection and the springs at rest on the desired pose of the current config.
 fn rest_on_desired(rig: &mut CameraRig, target: [f32; 3], sampler: Option<&PathSampler>) {
+    let aim = rig.aim();
+    if let RigMode::Pan(pan) = &rig.rig.mode {
+        pan::rest(&mut rig.state, pan, aim);
+        return;
+    }
+    rig.state.pan_focus = None;
+    rig.state.pan_distance = None;
     let state = &rig.state;
     let sampler = match (&rig.rig.mode, sampler) {
         (RigMode::FirstPerson(fp), _) => {
@@ -317,6 +341,7 @@ fn rest_on_desired(rig: &mut CameraRig, target: [f32; 3], sampler: Option<&PathS
         }
         (RigMode::Track(_), Some(sampler)) => sampler,
         (RigMode::Track(_), None) => return,
+        (RigMode::Pan(_), _) => unreachable!("handled above"),
     };
     let last = (state.yaw_deg, state.pitch_deg);
     let Desired {
@@ -361,7 +386,7 @@ fn boom(rig: &CameraRig, yaw_deg: f32, pitch_deg: f32) -> Option<Boom> {
     let (distance, chase) = match &rig.rig.mode {
         RigMode::Chase(chase) => (chase.distance, Some(chase)),
         RigMode::Follow(follow) => (follow.distance, None),
-        RigMode::Track(_) | RigMode::FirstPerson(_) => return None,
+        RigMode::Track(_) | RigMode::FirstPerson(_) | RigMode::Pan(_) => return None,
     };
     let pivot = state.pivot?;
     let w = state.framing_weight;
@@ -433,10 +458,20 @@ fn recenter(state: &mut RigState, cfg: &Recenter, velocity: [f32; 2], speed: f32
     }
 }
 
-fn snap(rig: &mut CameraRig, target: [f32; 3], sampler: Option<&PathSampler>) {
-    rig.state.anchor_y = target[1];
-    rig.state.look_ahead = [0.0; 2];
-    rig.state.last_target = Some(target);
+/// `seen` is the live target, `None` for a `pan` rig without one.
+fn snap(
+    rig: &mut CameraRig,
+    target: [f32; 3],
+    seen: Option<[f32; 3]>,
+    sampler: Option<&PathSampler>,
+) {
+    if !matches!(rig.rig.mode, RigMode::Pan(_)) {
+        rig.state.anchor_y = target[1];
+        rig.state.look_ahead = [0.0; 2];
+    } else if let Some(seen) = seen {
+        rig.state.anchor_y = seen[1];
+    }
+    rig.state.last_target = seen;
     rest_on_desired(rig, target, sampler);
     rig.state.blend = None;
     release(&mut rig.state);
@@ -473,14 +508,23 @@ fn switch(rig: &mut CameraRig, target: [f32; 3], sampler: Option<&PathSampler>, 
     rig.state.last_applied = Some(rig.rig.clone());
 }
 
-fn advance(rig: &mut CameraRig, target: [f32; 3], sampler: Option<&PathSampler>, dt: f32) {
+fn advance(
+    rig: &mut CameraRig,
+    target: [f32; 3],
+    seen: Option<[f32; 3]>,
+    sampler: Option<&PathSampler>,
+    dt: f32,
+) {
     rig.trauma = (rig.trauma - rig.shake.decay_per_second * dt).max(0.0);
     rig.state.shake_time += f64::from(dt);
     let kick = &rig.kick;
     rig.kick_deg = rig.kick_deg.map(|x| decay(x, kick.half_life, dt));
     rig.fov_kick_deg = decay(rig.fov_kick_deg, kick.fov_half_life, dt);
-    if matches!(rig.rig.mode, RigMode::FirstPerson(_)) {
-        rig.state.last_target = Some(target);
+    if matches!(rig.rig.mode, RigMode::FirstPerson(_) | RigMode::Pan(_)) {
+        if let Some(seen) = seen {
+            rig.state.anchor_y = seen[1];
+        }
+        rig.state.last_target = seen;
         return;
     }
 

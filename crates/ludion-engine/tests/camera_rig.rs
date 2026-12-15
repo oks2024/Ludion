@@ -15,7 +15,8 @@ use ludion_ecs::{SystemCtx, World};
 use ludion_engine::live::{StampedCommand, run_live, shutdown_channel};
 use ludion_engine::{
     Camera, CameraOffset, CameraRig, ChaseRig, DebugCategories, Egress, EgressChannels, Engine,
-    Name, RigConfig, RigMode, Transform, add_kick, add_look, add_trauma, set_look, snap_rig,
+    Name, RigConfig, RigMode, Transform, add_kick, add_look, add_pan, add_trauma, add_zoom,
+    orbit_eye, set_look, snap_rig,
 };
 use ludion_protocol::command::{
     EngineRestoreParams, SimStepParams, StreamSubscribeParams, SubscribeMode,
@@ -2026,4 +2027,204 @@ fn camera_occluders_returns_the_sorted_props_between_the_eye_and_the_target() {
     assert!(ludion_engine::camera_occluders(world, cam, &bad, 0.2).is_err());
     let none = ludion_engine::camera_occluders(world, named(world, "hero"), &layers, 0.2);
     assert_eq!(none.unwrap(), vec![], "no rig on the hero");
+}
+
+// ---- pan ----
+
+/// A camera over a ground plane, with no other entity; `rig_extra` adds `CameraRig` lines.
+fn pan_scene(rig_extra: &str) -> String {
+    format!(
+        "format: 1\nseed: 3\nentities:\n  - name: cam\n    components:\n      Transform: {{}}\n      Camera: {{}}\n      CameraRig:\n{rig_extra}        rig:\n          mode:\n            pan:\n              focus:\n                - 4.0\n                - -2.0\n              yaw_deg: 30.0\n              bounds:\n                min:\n                  - -40.0\n                  - -40.0\n                max:\n                  - 40.0\n                  - 40.0\n"
+    )
+}
+
+/// A stick that turns with the frame and a notch in or out every 20th tick.
+fn steer(world: &mut World, ctx: &SystemCtx) {
+    let cam = named(world, "cam");
+    let rig = world.get_mut::<CameraRig>(cam).unwrap().unwrap();
+    let frame = ctx.frame.as_u64();
+    if frame == 0 {
+        return;
+    }
+    let angle = frame as f32 * 0.05;
+    add_pan(
+        rig,
+        ludion_core::math::cos(angle),
+        ludion_core::math::sin(angle),
+    );
+    if frame.is_multiple_of(20) {
+        add_zoom(rig, if frame.is_multiple_of(40) { -2.0 } else { 3.0 });
+    }
+}
+
+fn pan_engine(tag: &str) -> Engine {
+    engine_for(tag, &[], &pan_scene(""), &[("steer", steer)])
+}
+
+#[test]
+fn a_pan_rig_poses_the_camera_with_no_target_and_moves_under_the_game() {
+    let mut engine = pan_engine("pan-pose");
+    engine.advance_live();
+    let start = orbit_eye([4.0, 0.0, -2.0], 30.0, 55.0, 20.0);
+    assert!(
+        distance(eye_of(&engine), start) < 1e-4,
+        "{:?}",
+        eye_of(&engine)
+    );
+    advance(&mut engine, 30);
+    assert!(distance(eye_of(&engine), start) > 2.0);
+    let rig = rig_of(&engine);
+    let [x, z] = rig.state.pan_focus.expect("in pan");
+    let eye = orbit_eye([x, 0.0, z], 30.0, 55.0, rig.state.pan_distance.unwrap());
+    assert!(distance(eye_of(&engine), eye) < 1e-4);
+    assert_eq!((rig.pan, rig.zoom_notches), ([0.0; 2], 0.0));
+}
+
+#[test]
+fn a_pan_rig_whose_target_is_despawned_keeps_panning_and_reports_nothing() {
+    let target = "        target:\n          index: 1\n          generation: 0\n";
+    let scene = format!(
+        "{}  - name: hero\n    components:\n      Transform: {{}}\n",
+        pan_scene(target)
+    );
+    let systems: Systems = &[("despawn", despawn_hero), ("steer", steer)];
+    let mut engine = engine_for("pan-dead", &[], &scene, systems);
+    advance(&mut engine, 20);
+    let before = eye_of(&engine);
+    advance(&mut engine, 5);
+    assert!(distance(eye_of(&engine), before) > 0.5, "still panning");
+    let lines = log_lines(engine_for("pan-dead-log", &[], &scene, systems), 20);
+    assert!(reported(&lines, "L1305").is_empty(), "{lines:?}");
+}
+
+fn pan_hashes(tag: &str) -> Vec<u64> {
+    let mut engine = pan_engine(tag);
+    (0..120)
+        .map(|_| {
+            engine.advance_live();
+            engine.world_hash().unwrap().as_u64()
+        })
+        .collect()
+}
+
+#[test]
+fn a_pan_run_hashes_the_same_twice_and_at_one_and_eight_threads() {
+    let first = pan_hashes("pan-hash-a");
+    assert_eq!(first, pan_hashes("pan-hash-b"));
+    let distinct: std::collections::BTreeSet<u64> = first.iter().copied().collect();
+    assert!(distinct.len() > 100, "a flat trace proves nothing");
+    #[allow(clippy::disallowed_methods)]
+    let [one, eight] = std::thread::scope(|scope| {
+        [(1, "pan-hash-t1"), (8, "pan-hash-t8")]
+            .map(|(n, tag)| scope.spawn(move || par::with_threads(n, || pan_hashes(tag))))
+            .map(|handle| {
+                handle
+                    .join()
+                    .unwrap_or_else(|payload| std::panic::resume_unwind(payload))
+            })
+    });
+    assert_eq!(one, eight);
+    assert_eq!(one, first);
+}
+
+#[test]
+fn a_snapshot_restore_mid_pan_resumes_the_same_hashes() {
+    const AT: usize = 45;
+    const TICKS: usize = 120;
+    let reference = pan_hashes("pan-restore-ref");
+    let mut before = pan_engine("pan-restore-a");
+    advance(&mut before, AT);
+    let snapshot = match before.execute(Command::EngineSnapshot).unwrap().body {
+        ResponseBody::Snapshot { snapshot } => snapshot,
+        other => panic!("expected a snapshot, got {other:?}"),
+    };
+    let mut resumed = pan_engine("pan-restore-b");
+    match resumed
+        .execute(Command::EngineRestore(EngineRestoreParams { snapshot }))
+        .unwrap()
+        .body
+    {
+        ResponseBody::Restored { .. } => {}
+        other => panic!("expected a restore, got {other:?}"),
+    }
+    assert!(rig_of(&resumed).state.pan_focus.is_some());
+    assert_eq!(resumed.world_hash().unwrap().as_u64(), reference[AT - 1]);
+    assert_eq!(reference.len(), TICKS);
+    for (tick, expected) in reference.iter().enumerate().skip(AT) {
+        resumed.advance_live();
+        assert_eq!(
+            resumed.world_hash().unwrap().as_u64(),
+            *expected,
+            "tick {tick}"
+        );
+    }
+}
+
+#[test]
+fn the_camera_category_draws_a_pan_rig_without_perturbing_the_hash() {
+    let mut engine = pan_engine("pan-draw");
+    engine.set_debug_draw(DebugCategories::parse("camera"));
+    let drawn: Vec<u64> = (0..120)
+        .map(|_| {
+            engine.advance_live();
+            engine.world_hash().unwrap().as_u64()
+        })
+        .collect();
+    assert!(engine.debug_draw_drawn().contains(&"camera"));
+    assert_eq!(drawn, pan_hashes("pan-draw-off"));
+}
+
+#[test]
+fn a_zone_takes_a_pan_rig_over_and_hands_it_back() {
+    let scene = zone_scene(PHYSICS, 0.0, &zone("z", 5.0, 15.0, 1, 8.0)).replace(
+        "            chase:\n              distance: 5.0\n",
+        "            pan: {}\n",
+    );
+    let mut engine = zone_engine("pan-zone", &scene, &[("walk", walk_to_twenty)]);
+    let z = named(engine.world(), "z");
+    advance(&mut engine, 100);
+    let rig = rig_of(&engine);
+    assert_eq!(rig.state.zone, Some(z));
+    assert_eq!(chase_distance(&rig), 8.0);
+    assert_eq!((rig.state.pan_focus, rig.state.pan_distance), (None, None));
+    advance(&mut engine, 200);
+    let rig = rig_of(&engine);
+    assert_eq!(rig.state.zone, None);
+    assert!(matches!(rig.rig.mode, RigMode::Pan(_)), "the base is back");
+    assert!(rig.state.pan_focus.is_some());
+}
+
+/// Despawns the hero at frame 8, holds the stick for a second of held chase rig, then switches the
+/// rig to `pan` at frame 70.
+fn hold_then_pan(world: &mut World, ctx: &SystemCtx, stick: f32) {
+    despawn_hero(world, ctx);
+    let cam = named(world, "cam");
+    let rig = world.get_mut::<CameraRig>(cam).unwrap().unwrap();
+    match ctx.frame.as_u64() {
+        10..70 => add_pan(rig, stick, 0.0),
+        70 => rig.rig.mode = RigMode::Pan(Default::default()),
+        _ => {}
+    }
+}
+
+fn hold_stick_then_pan(world: &mut World, ctx: &SystemCtx) {
+    hold_then_pan(world, ctx, 1.0);
+}
+
+fn hold_idle_then_pan(world: &mut World, ctx: &SystemCtx) {
+    hold_then_pan(world, ctx, 0.0);
+}
+
+#[test]
+fn input_written_over_a_held_rig_does_not_pile_up_into_the_switch_to_pan() {
+    let scene = "format: 1\nseed: 3\nentities:\n  - name: cam\n    components:\n      Transform: {}\n      Camera: {}\n      CameraRig:\n        target:\n          index: 1\n          generation: 0\n        rig:\n          mode:\n            chase: {}\n  - name: hero\n    components:\n      Transform: {}\n";
+    let focus = |tag, system: fn(&mut World, &SystemCtx)| {
+        let mut engine = engine_for(tag, &[], scene, &[("hold", system)]);
+        advance(&mut engine, 80);
+        rig_of(&engine).state.pan_focus.expect("in pan")
+    };
+    assert_eq!(
+        focus("pan-pile", hold_stick_then_pan),
+        focus("pan-pile-idle", hold_idle_then_pan)
+    );
 }

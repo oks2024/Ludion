@@ -18,12 +18,17 @@
 //! A `first_person`, `chase` or `follow` rig needs only a live target: no path, no `L1306`. Look is
 //! applied on every tick the rig poses, a held clock included.
 //!
+//! A `pan` rig needs no target and no path: its `target` only places it in [`ludion_camera::CameraZone`]s,
+//! so without a live one zones are skipped and nothing reports `L1305`. It never casts for collision
+//! (no `L1550` to `L1552`).
+//!
 //! The `camera` debug-draw category shows, for `track`, the track, the search window, the projection,
 //! the desired and actual eye, the focus, the anchor, the look-ahead and a running blend; for
 //! `first_person`, the target, its line to the eye, the eye, a 2 m aim ray and a running blend; for
 //! `chase` and `follow`, the focus, the sprung pivot, the boom from the pivot to the eye, the eye and
-//! a running blend. While a collision pull-in holds the boom short, the collided eye and its line to
-//! the uncollided eye draw too. A held rig draws nothing.
+//! a running blend; for `pan`, the focus on the ground, its line to the eye, the eye, the bounds
+//! rectangle and a running blend. While a collision pull-in holds the boom short, the collided eye
+//! and its line to the uncollided eye draw too. A held rig draws nothing.
 //!
 //! With `collision.enabled` the stage casts a sphere through [`PhysicsWorld::shape_cast`], excluding
 //! the target entity (its child colliders are not excluded: put them on an ignored layer); sensors
@@ -134,6 +139,7 @@ pub fn camera_rig(world: &mut World, ctx: &SystemCtx) {
                  rig on the camera entity"
             ),
         );
+        drop_intents(world, entity);
         return;
     }
     if world.has::<Parent>(entity) {
@@ -147,6 +153,7 @@ pub fn camera_rig(world: &mut World, ctx: &SystemCtx) {
                  make the camera a root entity"
             ),
         );
+        drop_intents(world, entity);
         return;
     }
     let Ok(Some(rig)) = world
@@ -167,35 +174,44 @@ pub fn camera_rig(world: &mut World, ctx: &SystemCtx) {
             .with_path(pointer)
             .with_help("give the field a value in range; `ludion explain L1304` lists the rules"),
         );
+        drop_intents(world, entity);
         return;
     }
     let track_path = match &rig.rig.mode {
-        RigMode::Track(track) if track.path.is_empty() => return,
+        RigMode::Track(track) if track.path.is_empty() => {
+            drop_intents(world, entity);
+            return;
+        }
         RigMode::Track(track) => Some(track.path.clone()),
-        RigMode::FirstPerson(_) | RigMode::Chase(_) | RigMode::Follow(_) => None,
+        RigMode::FirstPerson(_) | RigMode::Chase(_) | RigMode::Follow(_) | RigMode::Pan(_) => None,
     };
-    let Some(target) = rig.target else {
+    // The live target and its position.
+    let target = rig.target.and_then(|id| {
+        crate::hierarchy::world_transform(world, id).map(|pose| (id, pose.trs.translation))
+    });
+    if target.is_none() && !matches!(rig.rig.mode, RigMode::Pan(_)) {
+        if let Some(missing) = rig.target {
+            let key = crate::diagnostics::offender_key(world, entity);
+            crate::diagnostics::report(
+                world,
+                code::CAMERA_RIG_TARGET_MISSING,
+                key,
+                format!(
+                    "the `CameraRig` on {entity} follows {missing}, which does not exist; the \
+                     camera holds its pose until `target` names a live entity"
+                ),
+            );
+        }
+        drop_intents(world, entity);
         return;
-    };
-    let Some(target_position) =
-        crate::hierarchy::world_transform(world, target).map(|pose| pose.trs.translation)
-    else {
-        let key = crate::diagnostics::offender_key(world, entity);
-        crate::diagnostics::report(
-            world,
-            code::CAMERA_RIG_TARGET_MISSING,
-            key,
-            format!(
-                "the `CameraRig` on {entity} follows {target}, which does not exist; the camera \
-                 holds its pose until `target` names a live entity"
-            ),
-        );
-        return;
-    };
+    }
     let sampler = match &track_path {
         Some(path) => match load_sampler(world, entity, path) {
             Some(sampler) => Some(sampler),
-            None => return,
+            None => {
+                drop_intents(world, entity);
+                return;
+            }
         },
         None => None,
     };
@@ -208,20 +224,25 @@ pub fn camera_rig(world: &mut World, ctx: &SystemCtx) {
         _ => None,
     };
     let mut rig = rig;
-    if !crate::sequences::overrides_camera(world, entity) {
-        crate::camera_zone::apply(world, entity, &mut rig, target, target_position);
+    if let Some((id, position)) = target
+        && !crate::sequences::overrides_camera(world, entity)
+    {
+        crate::camera_zone::apply(world, entity, &mut rig, id, position);
     }
     let cut = rig.state.snap || rig.state.last_applied.is_none();
     let own = crate::sequences::entity_clock(world, entity, ctx);
+    // Read after the zones, which may have swapped the mode.
+    let collides = rig.rig.collision.enabled && !matches!(rig.rig.mode, RigMode::Pan(_));
     let physics = world.resource::<PhysicsWorld>();
-    let no_physics = rig.rig.collision.enabled && physics.is_none();
-    let cast = physics
-        .filter(|_| rig.rig.collision.enabled)
-        .map(|physics| PhysicsRigCollision::new(physics, &rig.rig.collision, target));
+    let no_physics = collides && physics.is_none();
+    let cast = target
+        .filter(|_| collides)
+        .zip(physics)
+        .map(|((id, _), physics)| PhysicsRigCollision::new(physics, &rig.rig.collision, id));
     let output = step_rig(
         &mut rig,
         &RigInput {
-            target: Some(target_position),
+            target: target.map(|(_, position)| position),
             path: sampler.as_deref(),
             game_dt: own.dt,
             dt: ctx.dt,
@@ -241,12 +262,17 @@ pub fn camera_rig(world: &mut World, ctx: &SystemCtx) {
         );
     }
     if let Some(output) = &output {
-        match &sampler {
-            Some(sampler) => draw(world, &rig, sampler, target_position, output.translation),
-            None if matches!(rig.rig.mode, RigMode::Chase(_) | RigMode::Follow(_)) => {
-                draw_orbit(world, &rig, target_position, output.translation);
+        let eye = output.translation;
+        match (target, &sampler) {
+            _ if matches!(rig.rig.mode, RigMode::Pan(_)) => draw_pan(world, &rig, eye),
+            (Some((_, at)), Some(sampler)) => draw(world, &rig, sampler, at, eye),
+            (Some((_, at)), None)
+                if matches!(rig.rig.mode, RigMode::Chase(_) | RigMode::Follow(_)) =>
+            {
+                draw_orbit(world, &rig, at, eye);
             }
-            None => draw_first_person(world, &rig, target_position, output.translation),
+            (Some((_, at)), None) => draw_first_person(world, &rig, at, eye),
+            (None, _) => {}
         }
     }
     if let Ok(Some(stored)) = world.get_mut::<CameraRig>(entity) {
@@ -269,6 +295,15 @@ pub fn camera_rig(world: &mut World, ctx: &SystemCtx) {
         })) = world.get_mut::<Camera>(entity)
     {
         *fov_y_deg = fov;
+    }
+}
+
+/// Zeroes the pan and zoom intents of a rig that holds without reaching [`step_rig`], which would
+/// have consumed them.
+fn drop_intents(world: &mut World, entity: EntityId) {
+    if let Ok(Some(rig)) = world.get_mut::<CameraRig>(entity) {
+        rig.pan = [0.0; 2];
+        rig.zoom_notches = 0.0;
     }
 }
 
@@ -494,6 +529,35 @@ fn draw_orbit(world: &mut World, rig: &CameraRig, target: [f32; 3], eye: [f32; 3
         .cross(eye, CROSS, EYE);
     if state.boom.is_some() {
         pen.cross(eye, CROSS, PULLED).line(eye, state.eye, PULLED);
+    }
+    if let Some(blend) = &state.blend {
+        pen.cross(blend.from.eye, CROSS, BLEND)
+            .line(blend.from.eye, eye, BLEND);
+    }
+}
+
+/// Draws a `pan` rig's `camera` primitives: the focus on the ground, its line to the eye, the eye,
+/// the bounds rectangle and, while one runs, the blend's source eye.
+fn draw_pan(world: &mut World, rig: &CameraRig, eye: [f32; 3]) {
+    let RigMode::Pan(pan) = &rig.rig.mode else {
+        return;
+    };
+    let state = &rig.state;
+    let Some([x, z]) = state.pan_focus else {
+        return;
+    };
+    let focus = [x, pan.ground_y, z];
+    let mut pen = debug_draw(world, CATEGORY);
+    pen.cross(focus, CROSS, FOCUS)
+        .line(focus, eye, FOCUS)
+        .cross(eye, CROSS, EYE);
+    if let Some(bounds) = &pan.bounds {
+        let ([x0, z0], [x1, z1]) = (bounds.min, bounds.max);
+        let corner = |x, z| [x, pan.ground_y, z];
+        pen.line(corner(x0, z0), corner(x1, z0), TRACK)
+            .line(corner(x1, z0), corner(x1, z1), TRACK)
+            .line(corner(x1, z1), corner(x0, z1), TRACK)
+            .line(corner(x0, z1), corner(x0, z0), TRACK);
     }
     if let Some(blend) = &state.blend {
         pen.cross(blend.from.eye, CROSS, BLEND)
