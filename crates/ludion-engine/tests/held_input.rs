@@ -6,8 +6,12 @@
 
 use ludion_core::ids::EntityId;
 use ludion_ecs::{SystemCtx, World};
-use ludion_engine::{Engine, EngineBuilder, SceneSwitch, replay_hashes_with};
-use ludion_protocol::command::{EngineRestoreParams, InputInjectParams, SceneLoadParams};
+use ludion_engine::{
+    Engine, EngineBuilder, SceneSwitch, drive_hashes, replay_hashes_with, replay_with,
+};
+use ludion_protocol::command::{
+    EngineRestoreParams, InputInjectParams, SceneLoadParams, SimStepParams,
+};
 use ludion_protocol::replay::{ReplayReader, ReplayRecord, ReplayWriter};
 use ludion_protocol::{Command, ResponseBody};
 use ludion_sim::{Device, DeviceFacts, GamepadFamily, InputState, Key};
@@ -195,6 +199,75 @@ fn a_restore_continues_the_snapshots_held_input() {
     assert!(!input(&engine).is_held(Key::W));
     restore(&mut engine, snapshot_of(&mut fresh));
     assert!(input(&engine).is_held(Key::W));
+}
+
+fn mouse_move(x: f32, y: f32) -> Value {
+    json!({ "kind": "mouse_move", "position_bits": [x.to_bits(), y.to_bits()] })
+}
+
+#[test]
+fn a_headless_engine_has_not_seen_a_position() {
+    let dir = fresh_dir("unseen");
+    let mut engine = booted(&dir);
+    for _ in 0..10 {
+        engine.advance_live();
+    }
+    assert!(!input(&engine).mouse().position_seen());
+}
+
+#[test]
+fn a_restore_continues_the_snapshots_seen_position() {
+    let dir = fresh_dir("seen");
+    let mut engine = booted(&dir);
+    inject(&mut engine, None, mouse_move(0.0, 0.0));
+    engine.advance_live();
+    assert!(input(&engine).mouse().position_seen());
+    let snapshot = snapshot_of(&mut engine);
+
+    let mut fresh = switch_game(&dir).build().expect("boots");
+    assert!(!input(&fresh).mouse().position_seen());
+    restore(&mut fresh, snapshot);
+    assert!(input(&fresh).mouse().position_seen());
+}
+
+#[test]
+fn a_replay_sees_the_position_from_the_recorded_mouse_move_on() {
+    const MOVE_AT: u64 = 3;
+    let dir = fresh_dir("replay-seen");
+    let mut engine = booted(&dir);
+    let sink = SharedSink::default();
+    engine.set_recording(sink.clone()).unwrap();
+    let step = |ticks| Command::SimStep(SimStepParams { ticks, hash: false });
+    drive_hashes(
+        &mut engine,
+        vec![
+            step(MOVE_AT),
+            Command::InputInject(InputInjectParams {
+                frame: None,
+                event: mouse_move(0.0, 0.0),
+            }),
+            step(4),
+        ],
+    )
+    .unwrap();
+    engine.stop_recording().unwrap();
+    let bytes = sink.0.lock().unwrap().clone();
+
+    let mut seen = Vec::new();
+    replay_with(
+        switch_game(&dir),
+        &bytes,
+        &dir,
+        |engine: &mut Engine, frame| {
+            seen.push((frame.as_u64(), input(engine).mouse().position_seen()));
+            Ok(std::ops::ControlFlow::Continue(()))
+        },
+    )
+    .unwrap();
+    assert!(!seen.is_empty());
+    for (frame, seen) in seen {
+        assert_eq!(seen, frame > MOVE_AT, "frame {frame}");
+    }
 }
 
 #[test]

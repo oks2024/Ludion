@@ -214,9 +214,9 @@
 //!   orbits it on a boom in [`ChaseRig`] (look-driven) or [`FollowRig`] (fixed angles) mode
 //!   ([`add_look`], [`set_look`], [`CameraRig::aim`]), looks down at a free focus on a ground plane
 //!   in [`PanRig`] mode ([`add_pan`], [`add_zoom`], [`drag_pan`],
-//!   [`set_pan_cursor`], [`glide_pan`], [`PanBounds`]), and has post-aim recoil, roll and FOV channels
+//!   [`set_pan_cursor`], [`glide_pan`], [`edge_pan_stick`], [`wheel_zoom_pan`], [`PanBounds`]), and has post-aim recoil, roll and FOV channels
 //!   ([`add_kick`], [`add_fov_kick`]); a game writes its `trauma` with [`add_trauma`]
-//!   and cuts to the desired pose with [`snap_rig`] (`ludion docs camera`).
+//!   and cuts to the desired pose with [`snap_rig`] (`ludion docs camera`; pan: `ludion docs camera-pan`).
 //! - **Paths** — [`PathFollower`] moves an entity along a `kind: path` document, [`path_follow`] is the
 //!   system that does it, and [`PathSampler`] is the arc-length access to a path's positions and
 //!   directions (`ludion docs path`).
@@ -360,19 +360,19 @@ pub use ludion_engine::{
     animation_events, blend_clocks, builtin_registry, bullet_age, bullet_is_alive, bullet_position,
     camera_occluders, camera_relative, camera_relative_yaw, character_fit, character_fit_ignoring,
     check_path, cover_candidates, cover_neighbours, cover_update, crossfade, debug_draw,
-    despawn_instance, dialogue_update, drag_pan, emit_noise, fade_ik_target, fade_layer,
-    first_person_eye, fits_character, forget, forget_all, glide_pan, lane_error_colour, lane_frame,
-    lane_relative, load_assembly, melee_step, move_character, move_character_with, move_characters,
-    move_thrust, nav_distance, nav_link_done, nav_path, nav_project, nav_random_point, nav_raycast,
-    nav_reachable, nav_steer, nav_update, orbit_eye, path_follow, path_follower_motion,
-    pending_push_displacement, perception_update, play_layer, play_patterns, play_sound,
-    posed_joint_world, prepare_map, prepare_prefab, prewarm_prefab, probe_character_ground,
-    projectiles_step, push_character, reparent, report_diagnostic, report_full_diagnostic,
-    report_stimulus, resize_character, resume_character, revert_prefab, set_character_posture,
-    set_clip_speed, set_layer_params, set_look, set_pan_cursor, snap_rig, spawn_map, spawn_prefab,
-    spawn_projectile, stimuli, suspend_character, switch_skin_to_ragdoll, switch_to_ragdoll,
-    teleport_character, turn_character, unpack_prefab, validate_pattern_docs, volley_hits,
-    water_depth_at, world_transform,
+    despawn_instance, dialogue_update, drag_pan, edge_pan_stick, emit_noise, fade_ik_target,
+    fade_layer, first_person_eye, fits_character, forget, forget_all, glide_pan, lane_error_colour,
+    lane_frame, lane_relative, load_assembly, melee_step, move_character, move_character_with,
+    move_characters, move_thrust, nav_distance, nav_link_done, nav_path, nav_project,
+    nav_random_point, nav_raycast, nav_reachable, nav_steer, nav_update, orbit_eye, path_follow,
+    path_follower_motion, pending_push_displacement, perception_update, play_layer, play_patterns,
+    play_sound, posed_joint_world, prepare_map, prepare_prefab, prewarm_prefab,
+    probe_character_ground, projectiles_step, push_character, reparent, report_diagnostic,
+    report_full_diagnostic, report_stimulus, resize_character, resume_character, revert_prefab,
+    set_character_posture, set_clip_speed, set_layer_params, set_look, set_pan_cursor, snap_rig,
+    spawn_map, spawn_prefab, spawn_projectile, stimuli, suspend_character, switch_skin_to_ragdoll,
+    switch_to_ragdoll, teleport_character, turn_character, unpack_prefab, validate_pattern_docs,
+    volley_hits, water_depth_at, wheel_zoom_pan, world_transform,
 };
 pub use ludion_engine::{AnimEdge, AnimGate, AnimGraph, AnimGraphState, AnimState};
 pub use ludion_engine::{Playhead, Tween, TweenClock, TweenField, TweenTrack};

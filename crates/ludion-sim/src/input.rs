@@ -721,6 +721,9 @@ pub struct MouseState {
     outside: bool,
     #[serde(skip_serializing_if = "is_default")]
     tick_start_outside: bool,
+    // Skipped when false so a snapshot taken before any `mouse_move` stays free of the key.
+    #[serde(skip_serializing_if = "is_default")]
+    position_seen: bool,
 }
 
 fn all_zero_bits(values: &[f32]) -> bool {
@@ -746,6 +749,7 @@ impl MouseState {
             && all_zero_bits(&self.delta)
             && !self.outside
             && !self.tick_start_outside
+            && !self.position_seen
     }
 
     /// Whether the cursor is inside the window, as the recorded events say (always, headless).
@@ -763,6 +767,23 @@ impl MouseState {
     /// ```
     pub fn inside(&self) -> bool {
         !self.outside
+    }
+
+    /// Whether a `mouse_move` has been recorded; false headless until one arrives, so
+    /// [`position`](MouseState::position) is not yet a real cursor. Never cleared once set.
+    ///
+    /// # Example
+    /// ```
+    /// use ludion_sim::{InputEvent, InputState};
+    ///
+    /// let mut input = InputState::default();
+    /// input.begin_tick();
+    /// assert!(!input.mouse().position_seen());
+    /// input.apply(InputEvent::MouseMove { position: [0.0, 0.0] });
+    /// assert!(input.mouse().position_seen());
+    /// ```
+    pub fn position_seen(&self) -> bool {
+        self.position_seen
     }
 
     /// Whether [`inside`](MouseState::inside) differs from what it was when the tick started.
@@ -1306,6 +1327,7 @@ impl InputState {
             }
             InputEvent::MouseMove { position } => {
                 self.mouse.position = position;
+                self.mouse.position_seen = true;
             }
             InputEvent::MouseDown { button } => {
                 self.last_device = Device::KeyboardMouse;
@@ -2097,6 +2119,62 @@ mod tests {
         let json = serde_json::to_value(&input).unwrap();
         let back: InputState = serde_json::from_value(json).unwrap();
         assert_eq!(back.mouse().delta()[0].to_bits(), 0x8000_0000);
+    }
+
+    #[test]
+    fn position_seen_is_false_by_default_and_through_other_events() {
+        let mut input = InputState::default();
+        assert!(!input.mouse().position_seen());
+        input.begin_tick();
+        input.apply(InputEvent::KeyDown { key: Key::W });
+        input.apply(InputEvent::MouseDown {
+            button: MouseButton::Left,
+        });
+        input.apply(InputEvent::MouseWheel { delta: [0.0, 1.0] });
+        input.apply(InputEvent::MouseMotion { delta: [1.0, 1.0] });
+        input.apply(InputEvent::CursorInside { inside: false });
+        assert!(!input.mouse().position_seen());
+    }
+
+    #[test]
+    fn a_mouse_move_sets_position_seen_and_nothing_clears_it() {
+        let mut input = InputState::default();
+        input.begin_tick();
+        input.apply(InputEvent::MouseMove {
+            position: [0.0, 0.0],
+        });
+        assert!(input.mouse().position_seen());
+        input.begin_tick();
+        input.apply(InputEvent::CursorInside { inside: false });
+        input.apply(InputEvent::Focus { gained: false });
+        input.begin_tick();
+        assert!(input.mouse().position_seen());
+    }
+
+    #[test]
+    fn a_seen_position_at_the_origin_is_not_idle() {
+        let mut input = InputState::default();
+        assert!(input.is_idle());
+        input.apply(InputEvent::MouseMove {
+            position: [0.0, 0.0],
+        });
+        assert!(!input.is_idle());
+    }
+
+    #[test]
+    fn position_seen_is_omitted_at_its_default_and_round_trips_when_true() {
+        let mut input = InputState::default();
+        let json = serde_json::to_value(&input).unwrap();
+        assert!(!json.to_string().contains("position_seen"), "{json}");
+
+        input.apply(InputEvent::MouseMove {
+            position: [3.0, 4.0],
+        });
+        let json = serde_json::to_value(&input).unwrap();
+        assert!(json.to_string().contains("position_seen"), "{json}");
+        let back: InputState = serde_json::from_value(json).unwrap();
+        assert!(back.mouse().position_seen());
+        assert_eq!(back.mouse().position(), [3.0, 4.0]);
     }
 
     #[test]

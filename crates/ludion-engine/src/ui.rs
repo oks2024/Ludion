@@ -78,7 +78,7 @@ use ludion_font::{GlyphQuad, TextLayout, YAxis, fold_line_breaks, layout};
 use ludion_renderer::{FontDraw, GlyphOutline, GlyphShadow};
 
 /// The reference canvas is always this many units tall; width is `CANVAS_HEIGHT * aspect`.
-const CANVAS_HEIGHT: f32 = 1080.0;
+pub(crate) const CANVAS_HEIGHT: f32 = 1080.0;
 
 /// The reference canvas width, in canvas units, for a `viewport` (width, height) in pixels —
 /// `1080 * aspect`, guarding a zero height the same way [`ludion_renderer::aspect_ratio`] does.

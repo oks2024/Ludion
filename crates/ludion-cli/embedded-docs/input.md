@@ -277,10 +277,11 @@ a `UiList` row per action, `capture` on activation, `save` once bound, and a sec
 Capture lives out-of-sim in the window (`--window`) and the
 editor; a plain `ludion serve` / a headless test has nothing feeding it, so `InputState` stays at its
 default — mouse at `[0, 0]`, no buttons, zero sticks, no pad connected, always focused, cursor
-inside. A game reading input headless simply sees no action. That is the correct degrade, and it is
+inside, position not seen. A game reading input headless simply sees no action. That is the correct degrade, and it is
 what every golden/CI run relies on. Drive input in a test by scripting it (an `InputScript`, or
 `input.inject` over the wire) — the same data the window records, so a test and a live session run
-the identical path.
+the identical path. A recording made before the mouse state carried `position_seen` is refused with
+`L3010`; re-record it.
 
 ## Devices and focus
 
@@ -310,7 +311,9 @@ synthesizes no release of its own.
 **Reads.** `input.gamepad().connected()`, and `input.gamepad().family()` (`Some(GamepadFamily)` only
 while connected). `input.focused()` (true until told otherwise) and `input.focus_changed()` (true on
 the tick the focus differs from the tick's start). `input.mouse().inside()` (true until told
-otherwise; `position()` is the last one seen) and `input.mouse().inside_changed()`. Presence and
+otherwise; `position()` is the last one seen) and `input.mouse().inside_changed()`. `input.mouse().position_seen()` is false until the first
+`mouse_move`, which is always the case headless, so a feature that reads the cursor position (edge
+pan) gates on it. Presence and
 focus are independent. `input.last_device()` is a `Device`
 (`KeyboardMouse` by default, or `Gamepad`), and `input.device_changed()` is true on the tick it
 differs from the tick's start (there and back in one tick is no change). The last event wins:

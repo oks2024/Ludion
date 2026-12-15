@@ -122,6 +122,7 @@ mod origin_static_tests;
 mod paired;
 mod paired_doc;
 mod paired_sheet;
+mod pan_input;
 mod parent_joint;
 pub mod particles;
 mod path_follow;
@@ -372,6 +373,7 @@ pub use paired_sheet::{
     MAX_PAIRED_STRIP, MIN_PAIRED_STRIP, PairedPhase, PairedSheetOutcome, PairedSheetRequest,
     render_paired_sheet,
 };
+pub use pan_input::{edge_pan_stick, wheel_zoom_pan};
 pub use parent_joint::{posed_joint_world, scene_parent_joint_diagnostics, sim_posed_joint_probe};
 pub use path_follow::{
     FollowerMotion, PathFollower, PathMode, PathOrient, path_follow, path_follower_motion,
