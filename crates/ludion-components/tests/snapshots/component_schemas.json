@@ -901,7 +901,7 @@
   "CameraRig": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "CameraRig",
-    "description": "The rig on the camera entity. `rig` is the authored configuration (writing a different value\nstarts a timed blend), `shake` survives switches, `trauma`, `grounded`, `look_deg`, `pan` and\n`zoom_notches` are game-written inputs, `state` is engine-written. The kick, roll and FOV channels are game-written\ntoo (the engine decays only the two kicks) and apply after aim. Every field defaults, so older documents keep loading.\n\n# Example\n\n```\nuse ludion_camera::{CameraRig, RigMode};\n\nlet rig: CameraRig = serde_json::from_value(serde_json::json!({\n    \"rig\": { \"mode\": { \"track\": { \"path\": \"paths/behind-1.path.yaml\", \"offset\": [0.0, 2.2, 4.5] } } },\n    \"trauma\": 0.25,\n}))\n.unwrap();\nlet RigMode::Track(track) = &rig.rig.mode else { unreachable!() };\nassert_eq!(track.offset, [0.0, 2.2, 4.5]);\nassert_eq!(rig.rig.springs.position_half_life, 0.15);\n```",
+    "description": "The rig on the camera entity. `rig` is the authored configuration (writing a different value\nstarts a timed blend), `shake` survives switches, `trauma`, `grounded`, `look_deg`, `pan`,\n`zoom_notches`, `cursor`, `drag` and `glide` are game-written inputs, `state` is engine-written. The kick, roll and FOV channels are game-written\ntoo (the engine decays only the two kicks) and apply after aim. Every field defaults, so older documents keep loading.\n\n# Example\n\n```\nuse ludion_camera::{CameraRig, RigMode};\n\nlet rig: CameraRig = serde_json::from_value(serde_json::json!({\n    \"rig\": { \"mode\": { \"track\": { \"path\": \"paths/behind-1.path.yaml\", \"offset\": [0.0, 2.2, 4.5] } } },\n    \"trauma\": 0.25,\n}))\n.unwrap();\nlet RigMode::Track(track) = &rig.rig.mode else { unreachable!() };\nassert_eq!(track.offset, [0.0, 2.2, 4.5]);\nassert_eq!(rig.rig.springs.position_half_life, 0.15);\n```",
     "type": "object",
     "properties": {
       "target": {
@@ -1025,6 +1025,34 @@
         "description": "Zoom notches for `pan`, positive in (closer). The game writes it, usually through\n[`add_zoom`]; consumed like `pan`.",
         "type": "number",
         "format": "float"
+      },
+      "cursor": {
+        "description": "The cursor in render-target pixels (origin top-left, +Y down, as `MouseState::position`\nreports it) for `pan`: zoom keeps the ground point under it fixed, and `drag` holds that\npoint there. The game writes it each tick, usually through [`set_pan_cursor`] or\n[`drag_pan`]; consumed like `pan`.",
+        "type": [
+          "array",
+          "null"
+        ],
+        "items": {
+          "type": "number",
+          "format": "float"
+        },
+        "minItems": 2,
+        "maxItems": 2
+      },
+      "drag": {
+        "description": "The drag is held this tick, for `pan`: the ground point grabbed on the first such tick stays\nunder `cursor`, and a tick without it releases. The game writes it, usually through\n[`drag_pan`]; consumed like `pan`.",
+        "type": "boolean"
+      },
+      "glide": {
+        "description": "A one-shot request for `pan`: bring a ground point inside a screen rectangle by the nearest\nfocus, glided to on the mode's `glide_half_life`. The game writes it, usually through\n[`glide_pan`]; consumed like `pan`.",
+        "anyOf": [
+          {
+            "$ref": "#/$defs/PanGlideRequest"
+          },
+          {
+            "type": "null"
+          }
+        ]
       },
       "look_deg_per_count": {
         "description": "Degrees of look per raw mouse count: the one sensitivity the sim ([`add_look_counts`]) and a\nlate-latching presenter share.",
@@ -1475,6 +1503,12 @@
             "format": "float",
             "default": 0.10000000149011612
           },
+          "glide_half_life": {
+            "description": "Seconds for a glide ([`CameraRig::glide`]) to halve its remaining distance, on sim time; `0`\narrives on the request's tick.",
+            "type": "number",
+            "format": "float",
+            "default": 0.25
+          },
           "ground_y": {
             "description": "Height of the ground plane the focus sits on.",
             "type": "number",
@@ -1740,6 +1774,60 @@
           }
         }
       },
+      "PanGlideRequest": {
+        "description": "A one-shot `pan` request: bring the ground point `point` inside `rect` by the nearest focus.",
+        "type": "object",
+        "properties": {
+          "point": {
+            "description": "The `[x, z]` of a point on the pan's `ground_y`.",
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "float"
+            },
+            "minItems": 2,
+            "maxItems": 2
+          },
+          "rect": {
+            "description": "Where in the view the point must end up.",
+            "$ref": "#/$defs/ViewRect"
+          }
+        },
+        "required": [
+          "point",
+          "rect"
+        ]
+      },
+      "ViewRect": {
+        "description": "A rectangle of the view as fractions of its width and height (not pixels; compare\n`box_select::ScreenRect`), origin top-left, +Y down.",
+        "type": "object",
+        "properties": {
+          "min": {
+            "description": "The top-left corner, each in `[0, 1]`.",
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "float"
+            },
+            "minItems": 2,
+            "maxItems": 2
+          },
+          "max": {
+            "description": "The bottom-right corner, each in `[0, 1]` and at least `min`.",
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "float"
+            },
+            "minItems": 2,
+            "maxItems": 2
+          }
+        },
+        "required": [
+          "min",
+          "max"
+        ]
+      },
       "KickConfig": {
         "description": "How fast the kicks return to centre, in gameplay seconds (`0` is an instant return).",
         "type": "object",
@@ -1883,6 +1971,30 @@
               "null"
             ],
             "format": "float"
+          },
+          "pan_grab": {
+            "description": "The `[x, z]` of the ground point a held `pan` drag grabbed; `None` without one.",
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "number",
+              "format": "float"
+            },
+            "minItems": 2,
+            "maxItems": 2
+          },
+          "pan_glide": {
+            "description": "The glide a `pan` rig is running toward a requested view; `None` at rest.",
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PanGlide"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "eye": {
             "description": "The sprung eye position (the orbit eye in `chase` and `follow`).",
@@ -2058,6 +2170,36 @@
             ]
           }
         }
+      },
+      "PanGlide": {
+        "description": "A running `pan` glide: the focus eases to `goal` on a critically damped spring.",
+        "type": "object",
+        "properties": {
+          "goal": {
+            "description": "The `[x, z]` focus the glide arrives on.",
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "float"
+            },
+            "minItems": 2,
+            "maxItems": 2
+          },
+          "velocity": {
+            "description": "The focus spring's velocity, per axis.",
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "float"
+            },
+            "minItems": 2,
+            "maxItems": 2
+          }
+        },
+        "required": [
+          "goal",
+          "velocity"
+        ]
       },
       "Blend": {
         "description": "A running blend: the frozen source pose and the clock it plays against.",
@@ -2578,6 +2720,12 @@
             "type": "number",
             "format": "float",
             "default": 0.10000000149011612
+          },
+          "glide_half_life": {
+            "description": "Seconds for a glide ([`CameraRig::glide`]) to halve its remaining distance, on sim time; `0`\narrives on the request's tick.",
+            "type": "number",
+            "format": "float",
+            "default": 0.25
           },
           "ground_y": {
             "description": "Height of the ground plane the focus sits on.",

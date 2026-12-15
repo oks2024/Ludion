@@ -20,14 +20,15 @@
 //!
 //! A `pan` rig needs no target and no path: its `target` only places it in [`ludion_camera::CameraZone`]s,
 //! so without a live one zones are skipped and nothing reports `L1305`. It never casts for collision
-//! (no `L1550` to `L1552`).
+//! (no `L1550` to `L1552`). Its cursor drag and zoom cast through the [`RenderExtent`] and the
+//! `Camera`'s projection; a glide request springs the focus on sim time, held clock included.
 //!
 //! The `camera` debug-draw category shows, for `track`, the track, the search window, the projection,
 //! the desired and actual eye, the focus, the anchor, the look-ahead and a running blend; for
 //! `first_person`, the target, its line to the eye, the eye, a 2 m aim ray and a running blend; for
 //! `chase` and `follow`, the focus, the sprung pivot, the boom from the pivot to the eye, the eye and
-//! a running blend; for `pan`, the focus on the ground, its line to the eye, the eye, the bounds
-//! rectangle and a running blend. While a collision pull-in holds the boom short, the collided eye
+//! a running blend; for `pan`, the focus on the ground, its line to the eye, the eye, a running
+//! glide's line to its goal, the bounds rectangle and a running blend. While a collision pull-in holds the boom short, the collided eye
 //! and its line to the uncollided eye draw too. A held rig draws nothing.
 //!
 //! With `collision.enabled` the stage casts a sphere through [`PhysicsWorld::shape_cast`], excluding
@@ -56,6 +57,7 @@ use serde_json::Value;
 use crate::components::{Camera, Projection, Transform};
 use crate::debug_draw::debug_draw;
 use crate::path_follow::PathLibrary;
+use crate::render_extent::RenderExtent;
 
 pub(crate) const SYSTEM_NAME: &str = "camera_rig";
 const CATEGORY: &str = "camera";
@@ -115,9 +117,8 @@ pub fn camera_rig(world: &mut World, ctx: &SystemCtx) {
     let Some(entity) = ids.next() else {
         return;
     };
-    let second = ids.next();
-    drop(ids);
-    if let Some(other) = second {
+    let others: Vec<EntityId> = ids.collect();
+    if let Some(&other) = others.first() {
         crate::diagnostics::report(
             world,
             code::CAMERA_RIG_DUPLICATE,
@@ -127,6 +128,10 @@ pub fn camera_rig(world: &mut World, ctx: &SystemCtx) {
                  keep one rig, on the camera entity"
             ),
         );
+    }
+    // An extra rig never consumes its intents, so it would jump on becoming the active one.
+    for &other in &others {
+        drop_intents(world, other);
     }
     if !world.has::<Camera>(entity) {
         let key = crate::diagnostics::offender_key(world, entity);
@@ -216,13 +221,18 @@ pub fn camera_rig(world: &mut World, ctx: &SystemCtx) {
         None => None,
     };
 
-    let camera_fov_y_deg = match world.get::<Camera>(entity) {
+    let (camera_fov_y_deg, camera_ortho_height) = match world.get::<Camera>(entity) {
         Ok(Some(Camera {
             projection: Projection::Perspective { fov_y_deg },
             ..
-        })) => Some(*fov_y_deg),
-        _ => None,
+        })) => (Some(*fov_y_deg), None),
+        Ok(Some(Camera {
+            projection: Projection::Orthographic { height, .. },
+            ..
+        })) => (None, Some(*height)),
+        _ => (None, None),
     };
+    let viewport = world.resource::<RenderExtent>().map(RenderExtent::size);
     let mut rig = rig;
     if let Some((id, position)) = target
         && !crate::sequences::overrides_camera(world, entity)
@@ -248,6 +258,8 @@ pub fn camera_rig(world: &mut World, ctx: &SystemCtx) {
             dt: ctx.dt,
             game_frame: own.frame,
             camera_fov_y_deg,
+            viewport,
+            camera_ortho_height,
             collision: cast.as_ref().map(|cast| cast as &dyn RigCollision),
         },
     );
@@ -298,12 +310,17 @@ pub fn camera_rig(world: &mut World, ctx: &SystemCtx) {
     }
 }
 
-/// Zeroes the pan and zoom intents of a rig that holds without reaching [`step_rig`], which would
-/// have consumed them.
+/// Zeroes the pan intents of a rig that holds or never runs, so [`step_rig`], which would have
+/// consumed them, is not reached.
 fn drop_intents(world: &mut World, entity: EntityId) {
     if let Ok(Some(rig)) = world.get_mut::<CameraRig>(entity) {
         rig.pan = [0.0; 2];
         rig.zoom_notches = 0.0;
+        rig.cursor = None;
+        rig.drag = false;
+        rig.glide = None;
+        // A held rig reads no drag, so a grab kept across the hold would pull the next press.
+        rig.state.pan_grab = None;
     }
 }
 
@@ -551,6 +568,10 @@ fn draw_pan(world: &mut World, rig: &CameraRig, eye: [f32; 3]) {
     pen.cross(focus, CROSS, FOCUS)
         .line(focus, eye, FOCUS)
         .cross(eye, CROSS, EYE);
+    if let Some(glide) = &state.pan_glide {
+        let goal = [glide.goal[0], pan.ground_y, glide.goal[1]];
+        pen.line(focus, goal, DESIRED).cross(goal, CROSS, DESIRED);
+    }
     if let Some(bounds) = &pan.bounds {
         let ([x0, z0], [x1, z1]) = (bounds.min, bounds.max);
         let corner = |x, z| [x, pan.ground_y, z];

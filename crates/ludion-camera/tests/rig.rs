@@ -3,9 +3,10 @@
 use ludion_camera::{
     Blend, BlendCurve, BlendIn, CameraRig, ChaseRig, FirstPersonRig, FollowRig, Framing,
     KickConfig, LookAhead, PanBounds, PanRig, Recenter, RigCollision, RigCollisionConfig,
-    RigConfig, RigInput, RigMode, RigOutput, Springs, TrackRig, add_fov_kick, add_kick, add_look,
-    add_look_counts, add_pan, add_trauma, add_zoom, camera_relative, camera_relative_yaw,
-    look_from_counts, orbit_eye, resolved_camera, set_look, snap_rig, step_rig,
+    RigConfig, RigInput, RigMode, RigOutput, Springs, TrackRig, ViewRect, add_fov_kick, add_kick,
+    add_look, add_look_counts, add_pan, add_trauma, add_zoom, camera_relative, camera_relative_yaw,
+    drag_pan, glide_pan, look_from_counts, orbit_eye, resolved_camera, set_look, set_pan_cursor,
+    snap_rig, step_rig,
 };
 use ludion_core::math::{euler_xyz_degrees_to_quat, quat_rotate};
 use ludion_core::time::FrameIndex;
@@ -65,6 +66,8 @@ fn tick(rig: &mut CameraRig, path: &PathSampler, target: [f32; 3], frame: u64) -
         dt: DT,
         game_frame: FrameIndex::new(frame),
         camera_fov_y_deg: None,
+        viewport: None,
+        camera_ortho_height: None,
         collision: None,
     };
     step_rig(rig, &input).expect("target and path present")
@@ -557,6 +560,8 @@ fn run(held: u64) -> CameraRig {
             dt: DT,
             game_frame: FrameIndex::new(12),
             camera_fov_y_deg: None,
+            viewport: None,
+            camera_ortho_height: None,
             collision: None,
         };
         step_rig(&mut rig, &input).unwrap();
@@ -737,6 +742,8 @@ fn no_target_or_no_path_returns_none_and_touches_nothing() {
         dt: DT,
         game_frame: FrameIndex::new(1),
         camera_fov_y_deg: None,
+        viewport: None,
+        camera_ortho_height: None,
         collision: None,
     };
     assert_eq!(step_rig(&mut rig, &input), None);
@@ -829,6 +836,8 @@ fn fp_tick_dt(rig: &mut CameraRig, target: [f32; 3], frame: u64, game_dt: f32) -
         dt: DT,
         game_frame: FrameIndex::new(frame),
         camera_fov_y_deg: None,
+        viewport: None,
+        camera_ortho_height: None,
         collision: None,
     };
     step_rig(rig, &input).expect("target present")
@@ -1657,6 +1666,8 @@ fn tick_with(
         dt: DT,
         game_frame: FrameIndex::new(frame),
         camera_fov_y_deg: None,
+        viewport: None,
+        camera_ortho_height: None,
         collision,
     };
     step_rig(rig, &input).expect("target present")
@@ -1807,6 +1818,8 @@ fn track_collision_casts_from_the_focus() {
         dt: DT,
         game_frame: FrameIndex::new(1),
         camera_fov_y_deg: None,
+        viewport: None,
+        camera_ortho_height: None,
         collision: Some(&wall),
     };
     let out = step_rig(&mut rig, &input).unwrap();
@@ -1983,6 +1996,8 @@ fn pan_tick(rig: &mut CameraRig, frame: u64, game_dt: f32) -> RigOutput {
         dt: DT,
         game_frame: FrameIndex::new(frame),
         camera_fov_y_deg: None,
+        viewport: None,
+        camera_ortho_height: None,
         collision: None,
     };
     step_rig(rig, &input).expect("a pan rig needs no target")
@@ -2133,6 +2148,8 @@ fn a_tick_that_poses_nothing_still_consumes_the_pan_intents() {
         dt: DT,
         game_frame: FrameIndex::ZERO,
         camera_fov_y_deg: None,
+        viewport: None,
+        camera_ortho_height: None,
         collision: None,
     };
     assert_eq!(step_rig(&mut rig, &input), None);
@@ -2312,6 +2329,11 @@ fn an_empty_document_has_no_pan_keys_and_a_pan_document_round_trips() {
         "/zoom_notches",
         "/state/pan_focus",
         "/state/pan_distance",
+        "/cursor",
+        "/drag",
+        "/state/pan_grab",
+        "/glide",
+        "/state/pan_glide",
     ] {
         assert_eq!(empty.pointer(pointer), None, "{pointer}");
     }
@@ -2335,4 +2357,461 @@ fn an_empty_document_has_no_pan_keys_and_a_pan_document_round_trips() {
     });
     let again: CameraRig = serde_json::from_value(serde_json::to_value(&bounded).unwrap()).unwrap();
     assert_eq!(again, bounded);
+}
+
+// ── pan: cursor drag and zoom ────────────────────────────────────────────────────────────────────
+
+const VIEWPORT: (u32, u32) = (1280, 720);
+const CENTRE: [f32; 2] = [640.0, 360.0];
+
+/// One tick of a `pan` rig that can cast a cursor: a 60° lens, or an orthographic one.
+fn pan_cursor_tick(rig: &mut CameraRig, frame: u64, game_dt: f32, ortho: Option<f32>) -> RigOutput {
+    let input = RigInput {
+        target: None,
+        path: None,
+        game_dt,
+        dt: DT,
+        game_frame: FrameIndex::new(frame),
+        camera_fov_y_deg: Some(60.0),
+        viewport: Some(VIEWPORT),
+        camera_ortho_height: ortho,
+        collision: None,
+    };
+    step_rig(rig, &input).expect("a pan rig needs no target")
+}
+
+/// A rig already posed, at frame 0.
+fn posed_pan(pan: PanRig) -> CameraRig {
+    let mut rig = pan_rig(pan);
+    pan_cursor_tick(&mut rig, 0, DT, None);
+    rig
+}
+
+fn drag_tick(rig: &mut CameraRig, frame: u64, pixel: [f32; 2]) {
+    drag_pan(rig, pixel);
+    pan_cursor_tick(rig, frame, DT, None);
+}
+
+fn focus_bits(rig: &CameraRig) -> [u32; 2] {
+    rig.state.pan_focus.expect("in pan").map(f32::to_bits)
+}
+
+#[test]
+fn a_press_grabs_and_a_tick_without_drag_releases() {
+    let mut rig = posed_pan(PanRig::default());
+    drag_tick(&mut rig, 1, [900.0, 500.0]);
+    assert!(rig.state.pan_grab.is_some());
+    assert_eq!((rig.cursor, rig.drag), (None, false));
+    set_pan_cursor(&mut rig, [900.0, 500.0]);
+    pan_cursor_tick(&mut rig, 2, DT, None);
+    assert_eq!(rig.state.pan_grab, None);
+    assert_eq!((rig.cursor, rig.drag), (None, false));
+
+    drag_pan(&mut rig, [f32::NAN, 0.0]);
+    set_pan_cursor(&mut rig, [0.0, f32::INFINITY]);
+    assert_eq!((rig.cursor, rig.drag), (None, false));
+
+    let mut follow = follow_rig();
+    drag_pan(&mut follow, [10.0, 10.0]);
+    fp_tick(&mut follow, [0.0; 3], 0);
+    assert_eq!((follow.cursor, follow.drag), (None, false));
+    assert_eq!(follow.state.pan_grab, None);
+}
+
+#[test]
+fn a_still_cursor_leaves_the_focus_unchanged_bit_for_bit() {
+    let mut rig = posed_pan(PanRig {
+        focus: [3.3, -7.7],
+        yaw_deg: 37.0,
+        ..PanRig::default()
+    });
+    drag_tick(&mut rig, 1, [211.0, 613.0]);
+    let pressed = focus_bits(&rig);
+    for k in 2..20 {
+        drag_tick(&mut rig, k, [211.0, 613.0]);
+        assert_eq!(focus_bits(&rig), pressed, "tick {k}");
+    }
+}
+
+#[test]
+fn zoom_goes_toward_the_cursor_and_the_centre_is_no_cursor() {
+    let zoomed = |cursor: Option<[f32; 2]>, notches: f32| {
+        let mut rig = posed_pan(PanRig::default());
+        if let Some(cursor) = cursor {
+            set_pan_cursor(&mut rig, cursor);
+        }
+        add_zoom(&mut rig, notches);
+        pan_cursor_tick(&mut rig, 1, DT, None);
+        rig.state.pan_focus.unwrap()
+    };
+    let plain = zoomed(None, 2.0);
+    let centred = zoomed(Some(CENTRE), 2.0);
+    assert!(
+        (0..2).all(|i| (plain[i] - centred[i]).abs() < 1e-4),
+        "{centred:?}"
+    );
+    let [x, z] = zoomed(Some([1200.0, 360.0]), 2.0);
+    assert!(x > 0.5 && z.abs() < 1e-3, "{x} {z}");
+    let [x, _] = zoomed(Some([1200.0, 360.0]), -2.0);
+    assert!(x < -0.5, "{x}");
+    // An orthographic zoom changes the distance only.
+    let mut rig = posed_pan(PanRig::default());
+    pan_cursor_tick(&mut rig, 1, DT, Some(20.0));
+    let before = focus_bits(&rig);
+    set_pan_cursor(&mut rig, [1200.0, 100.0]);
+    add_zoom(&mut rig, 2.0);
+    pan_cursor_tick(&mut rig, 2, DT, Some(20.0));
+    assert_eq!(focus_bits(&rig), before);
+}
+
+#[test]
+fn a_zoom_past_the_limit_shifts_nothing() {
+    let mut rig = posed_pan(PanRig::default());
+    add_zoom(&mut rig, 100.0);
+    pan_cursor_tick(&mut rig, 1, DT, None);
+    assert_eq!(rig.state.pan_distance, Some(5.0));
+    let before = focus_bits(&rig);
+    set_pan_cursor(&mut rig, [1200.0, 100.0]);
+    add_zoom(&mut rig, 3.0);
+    pan_cursor_tick(&mut rig, 2, DT, None);
+    assert_eq!(focus_bits(&rig), before);
+}
+
+#[test]
+fn a_drag_past_the_bounds_stops_on_the_edge_and_keeps_the_grab() {
+    let mut rig = posed_pan(PanRig {
+        bounds: Some(PanBounds {
+            min: [-2.0, -3.0],
+            max: [2.0, 3.0],
+        }),
+        ..PanRig::default()
+    });
+    drag_tick(&mut rig, 1, CENTRE);
+    let grab = rig.state.pan_grab;
+    drag_tick(&mut rig, 2, [0.0, 360.0]);
+    assert_eq!(rig.state.pan_focus.unwrap()[0], 2.0);
+    assert_eq!(rig.state.pan_grab, grab);
+}
+
+#[test]
+fn a_held_grab_ignores_the_stick() {
+    let mut rig = posed_pan(PanRig::default());
+    drag_tick(&mut rig, 1, [800.0, 500.0]);
+    let pressed = focus_bits(&rig);
+    for k in 2..10 {
+        add_pan(&mut rig, 1.0, 1.0);
+        drag_tick(&mut rig, k, [800.0, 500.0]);
+    }
+    assert_eq!(focus_bits(&rig), pressed);
+    // Nor does it move while the cursor is over the sky.
+    let mut level = posed_pan(PanRig {
+        pitch_deg: 10.0,
+        ..PanRig::default()
+    });
+    drag_tick(&mut level, 1, [640.0, 600.0]);
+    let (grab, held) = (level.state.pan_grab, focus_bits(&level));
+    add_pan(&mut level, 1.0, 1.0);
+    drag_tick(&mut level, 2, [640.0, 0.0]);
+    assert_eq!((level.state.pan_grab, focus_bits(&level)), (grab, held));
+}
+
+#[test]
+fn a_held_clock_still_drags() {
+    let mut rig = posed_pan(PanRig::default());
+    drag_tick(&mut rig, 1, CENTRE);
+    drag_pan(&mut rig, [800.0, 500.0]);
+    pan_cursor_tick(&mut rig, 1, 0.0, None);
+    let [x, z] = rig.state.pan_focus.unwrap();
+    assert!(x < -0.5 && z < -0.5, "{x} {z}");
+}
+
+#[test]
+fn a_snap_keeps_the_grab_and_leaving_pan_drops_it() {
+    let mut rig = posed_pan(PanRig::default());
+    drag_tick(&mut rig, 1, [800.0, 500.0]);
+    let grab = rig.state.pan_grab;
+    snap_rig(&mut rig);
+    drag_tick(&mut rig, 2, [800.0, 500.0]);
+    assert_eq!(rig.state.pan_grab, grab);
+
+    rig.rig = boom_cfg(RigMode::Follow(FollowRig::default()), 1.0);
+    fp_tick(&mut rig, [0.0; 3], 3);
+    assert_eq!(rig.state.pan_grab, None);
+}
+
+#[test]
+fn a_restored_pan_rig_resumes_bit_exact_mid_drag() {
+    let mut rig = posed_pan(PanRig::default());
+    let drive = |rig: &mut CameraRig, k: u64| {
+        let t = k as f32;
+        drag_pan(rig, [400.0 + 7.0 * t, 300.0 + 3.0 * t]);
+        add_zoom(rig, if k.is_multiple_of(5) { -1.0 } else { 0.0 });
+        pan_cursor_tick(rig, k, DT, None)
+    };
+    for k in 1..25 {
+        drive(&mut rig, k);
+    }
+    assert!(rig.state.pan_grab.is_some());
+    let mut restored: CameraRig =
+        serde_json::from_value(serde_json::to_value(&rig).unwrap()).unwrap();
+    assert_eq!(restored, rig);
+    for k in 25..60 {
+        assert_eq!(drive(&mut rig, k), drive(&mut restored, k), "tick {k}");
+    }
+    assert_eq!(restored, rig);
+}
+
+const SHOWN: ViewRect = ViewRect {
+    min: [0.2, 0.1],
+    max: [0.8, 0.7],
+};
+
+fn glide_tick(rig: &mut CameraRig, frame: u64, point: [f32; 2], rect: ViewRect) -> RigOutput {
+    glide_pan(rig, point, rect);
+    pan_cursor_tick(rig, frame, DT, None)
+}
+
+/// Ticks with no request until the glide clears; the tick count.
+fn settle(rig: &mut CameraRig, from: u64) -> u64 {
+    let mut k = from;
+    while rig.state.pan_glide.is_some() {
+        pan_cursor_tick(rig, k, DT, None);
+        k += 1;
+        assert!(k < from + 180, "a glide must arrive within 3 s");
+    }
+    k
+}
+
+#[test]
+fn a_point_already_in_the_rect_moves_nothing() {
+    let mut rig = posed_pan(PanRig::default());
+    let before = focus_bits(&rig);
+    for k in 1..31 {
+        glide_tick(&mut rig, k, [0.0, 0.0], SHOWN);
+        assert_eq!(rig.state.pan_glide, None);
+        assert_eq!(focus_bits(&rig), before);
+    }
+}
+
+#[test]
+fn a_point_outside_glides_monotonically_and_arrives_exactly() {
+    let mut rig = posed_pan(PanRig::default());
+    let start = rig.state.pan_focus.unwrap();
+    glide_tick(&mut rig, 1, [30.0, -10.0], SHOWN);
+    let glide = rig.state.pan_glide.expect("a glide runs");
+    let towards = [0, 1].map(|i| (glide.goal[i] - start[i]).signum());
+    let mut gap = [f32::INFINITY; 2];
+    let mut k = 2;
+    while rig.state.pan_glide.is_some() {
+        let focus = rig.state.pan_focus.unwrap();
+        for i in 0..2 {
+            let left = (glide.goal[i] - focus[i]) * towards[i];
+            assert!(left >= 0.0, "overshoot on axis {i} at tick {k}");
+            assert!(left <= gap[i], "moved away on axis {i} at tick {k}");
+            gap[i] = left;
+        }
+        pan_cursor_tick(&mut rig, k, DT, None);
+        k += 1;
+        assert!(k < 182, "arrives within 3 s");
+    }
+    assert_eq!(rig.state.pan_focus, Some(glide.goal));
+    assert!(glide.goal != start);
+}
+
+#[test]
+fn the_hand_cancels_a_glide_and_beats_a_request_on_its_tick() {
+    let running = || {
+        let mut rig = posed_pan(PanRig::default());
+        glide_tick(&mut rig, 1, [30.0, 0.0], SHOWN);
+        glide_tick(&mut rig, 2, [30.0, 0.0], SHOWN);
+        assert!(rig.state.pan_glide.is_some());
+        rig
+    };
+    let mut rig = running();
+    add_pan(&mut rig, 1.0, 0.0);
+    pan_cursor_tick(&mut rig, 3, DT, None);
+    assert_eq!(rig.state.pan_glide, None);
+    let mut rig = running();
+    add_zoom(&mut rig, 1.0);
+    pan_cursor_tick(&mut rig, 3, DT, None);
+    assert_eq!(rig.state.pan_glide, None);
+    let mut rig = running();
+    drag_pan(&mut rig, [700.0, 400.0]);
+    pan_cursor_tick(&mut rig, 3, DT, None);
+    assert_eq!(rig.state.pan_glide, None);
+    // A request on the tick of a stick is ignored.
+    let mut rig = posed_pan(PanRig::default());
+    add_pan(&mut rig, 0.0, 1.0);
+    glide_pan(&mut rig, [30.0, 0.0], SHOWN);
+    pan_cursor_tick(&mut rig, 1, DT, None);
+    assert_eq!(rig.state.pan_glide, None);
+}
+
+#[test]
+fn a_second_request_replaces_the_goal_and_keeps_the_velocity() {
+    let mut rig = posed_pan(PanRig::default());
+    glide_tick(&mut rig, 1, [30.0, 0.0], SHOWN);
+    for k in 2..12 {
+        pan_cursor_tick(&mut rig, k, DT, None);
+    }
+    let old = rig.state.pan_glide.expect("running");
+    assert!(old.velocity[0] > 0.0);
+    let mut at_rest = rig.clone();
+    at_rest.state.pan_glide.as_mut().unwrap().velocity = [0.0; 2];
+    glide_tick(&mut rig, 12, [-30.0, 0.0], SHOWN);
+    glide_tick(&mut at_rest, 12, [-30.0, 0.0], SHOWN);
+    let new = rig.state.pan_glide.expect("replaced");
+    assert!(new.goal[0] < 0.0 && new.goal != old.goal);
+    assert_ne!(rig.state.pan_focus, at_rest.state.pan_focus);
+}
+
+#[test]
+fn a_glide_ends_on_the_bounds_edge() {
+    let pan = PanRig {
+        bounds: Some(PanBounds {
+            min: [-5.0, -5.0],
+            max: [5.0, 5.0],
+        }),
+        ..PanRig::default()
+    };
+    let mut rig = posed_pan(pan);
+    glide_tick(&mut rig, 1, [40.0, 0.0], SHOWN);
+    assert_eq!(rig.state.pan_glide.map(|g| g.goal[0]), Some(5.0));
+    settle(&mut rig, 2);
+    assert_eq!(rig.state.pan_focus.map(|f| f[0]), Some(5.0));
+}
+
+#[test]
+fn a_zero_half_life_arrives_on_the_request_tick() {
+    let mut rig = posed_pan(PanRig {
+        glide_half_life: 0.0,
+        ..PanRig::default()
+    });
+    let before = focus_bits(&rig);
+    glide_tick(&mut rig, 1, [30.0, 0.0], SHOWN);
+    assert_eq!(rig.state.pan_glide, None);
+    assert_ne!(focus_bits(&rig), before);
+}
+
+#[test]
+fn the_latest_valid_request_wins_a_met_one_ends_the_glide_a_dropped_one_is_ignored() {
+    let mut rig = posed_pan(PanRig::default());
+    glide_tick(&mut rig, 1, [30.0, 0.0], SHOWN);
+    glide_tick(&mut rig, 2, [30.0, 0.0], SHOWN);
+    assert!(rig.state.pan_glide.is_some());
+    let focus = rig.state.pan_focus.unwrap();
+    glide_tick(&mut rig, 3, focus, SHOWN);
+    assert_eq!(rig.state.pan_glide, None, "a met request ends the glide");
+
+    let top = ViewRect {
+        min: [0.2, 0.0],
+        max: [0.8, 0.7],
+    };
+    let shallow = PanRig {
+        pitch_deg: 30.0,
+        ..PanRig::default()
+    };
+    let mut rig = posed_pan(shallow);
+    let low = ViewRect {
+        min: [0.2, 0.3],
+        ..top
+    };
+    glide_tick(&mut rig, 1, [30.0, 0.0], low);
+    let running = rig.state.pan_glide.expect("a glide runs");
+    glide_tick(&mut rig, 2, [-30.0, 0.0], top);
+    let after = rig
+        .state
+        .pan_glide
+        .expect("a dropped request leaves it running");
+    assert_eq!(after.goal, running.goal);
+}
+
+#[test]
+fn a_held_tick_still_glides() {
+    let mut rig = posed_pan(PanRig::default());
+    glide_pan(&mut rig, [30.0, 0.0], SHOWN);
+    pan_cursor_tick(&mut rig, 1, 0.0, None);
+    for k in 2..40 {
+        pan_cursor_tick(&mut rig, k, 0.0, None);
+    }
+    let focus = rig.state.pan_focus.unwrap();
+    assert!(focus[0] > 1.0, "{focus:?}");
+}
+
+#[test]
+fn a_request_without_a_view_or_reaching_the_horizon_is_dropped() {
+    let mut rig = posed_pan(PanRig::default());
+    let before = focus_bits(&rig);
+    glide_pan(&mut rig, [30.0, 0.0], SHOWN);
+    pan_tick(&mut rig, 1, DT);
+    assert_eq!((rig.state.pan_glide, focus_bits(&rig)), (None, before));
+
+    let top = ViewRect {
+        min: [0.2, 0.0],
+        max: [0.8, 0.7],
+    };
+    let shallow = PanRig {
+        pitch_deg: 30.0,
+        ..PanRig::default()
+    };
+    let mut rig = posed_pan(shallow.clone());
+    let before = focus_bits(&rig);
+    glide_tick(&mut rig, 1, [30.0, 0.0], top);
+    assert_eq!((rig.state.pan_glide, focus_bits(&rig)), (None, before));
+    let mut rig = posed_pan(shallow);
+    glide_tick(
+        &mut rig,
+        1,
+        [30.0, 0.0],
+        ViewRect {
+            min: [0.2, 0.3],
+            ..top
+        },
+    );
+    assert!(rig.state.pan_glide.is_some());
+    let mut rig = posed_pan(PanRig {
+        pitch_deg: 55.0,
+        ..PanRig::default()
+    });
+    glide_tick(&mut rig, 1, [30.0, 0.0], top);
+    assert!(rig.state.pan_glide.is_some());
+}
+
+#[test]
+fn leaving_pan_clears_the_glide_and_a_restore_resumes_bit_exact() {
+    let mut rig = posed_pan(PanRig::default());
+    glide_tick(&mut rig, 1, [30.0, 0.0], SHOWN);
+    for k in 2..10 {
+        pan_cursor_tick(&mut rig, k, DT, None);
+    }
+    assert!(rig.state.pan_glide.is_some());
+    let mut restored: CameraRig =
+        serde_json::from_value(serde_json::to_value(&rig).unwrap()).unwrap();
+    assert_eq!(restored, rig);
+    for k in 10..60 {
+        assert_eq!(
+            pan_cursor_tick(&mut rig, k, DT, None),
+            pan_cursor_tick(&mut restored, k, DT, None),
+            "tick {k}"
+        );
+    }
+    assert_eq!(restored, rig);
+
+    let mut rig = posed_pan(PanRig::default());
+    glide_tick(&mut rig, 1, [30.0, 0.0], SHOWN);
+    rig.rig = boom_cfg(RigMode::Follow(FollowRig::default()), 1.0);
+    fp_tick(&mut rig, [0.0; 3], 3);
+    assert_eq!(rig.state.pan_glide, None);
+}
+
+#[test]
+fn the_glide_intent_is_consumed_in_every_mode() {
+    let mut rig = posed_pan(PanRig::default());
+    glide_pan(&mut rig, [30.0, 0.0], SHOWN);
+    pan_cursor_tick(&mut rig, 1, DT, None);
+    assert_eq!(rig.glide, None);
+    let mut rig = rig_with(boom_cfg(RigMode::Follow(FollowRig::default()), 0.0));
+    glide_pan(&mut rig, [30.0, 0.0], SHOWN);
+    fp_tick(&mut rig, [0.0; 3], 0);
+    assert_eq!(rig.glide, None);
 }

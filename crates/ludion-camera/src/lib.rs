@@ -25,7 +25,10 @@
 //! The `pan` mode has no target: it looks down at a free focus point on a ground plane from a fixed
 //! yaw and pitch ([`PanRig`]). The game writes a stick and zoom notches ([`add_pan`], [`add_zoom`]);
 //! the rig scales pan by distance and sim time, clamps the zoom and the focus rectangle
-//! ([`PanBounds`]), and keeps focus and distance in its state.
+//! ([`PanBounds`]), and keeps focus and distance in its state. With a cursor pixel
+//! ([`set_pan_cursor`], [`drag_pan`]) zoom keeps the ground point under it fixed, and a held drag
+//! keeps the grabbed point there. [`glide_pan`] asks for a ground point inside a screen rectangle
+//! ([`ViewRect`]) and the focus glides to the nearest one that does it; the hand cancels the glide.
 //!
 //! The crate owns the types and the maths. The engine registers the component, resolves the target
 //! and the path (a [`ludion_scene::PathSampler`]), calls [`step_rig`] and writes the result to the
@@ -57,9 +60,11 @@ pub use orbit::orbit_eye;
 pub use relative::{camera_relative, camera_relative_yaw};
 pub use rig::{
     Aim, Blend, BlendCurve, BlendIn, CameraRig, ChaseRig, FirstPersonRig, FollowRig, Framing,
-    KickConfig, LookAhead, PanBounds, PanRig, Pose, Recenter, RigCollisionConfig, RigConfig,
-    RigMode, RigState, ShakeConfig, Springs, TrackRig, VerticalAnchor, add_fov_kick, add_kick,
-    add_look, add_look_counts, add_pan, add_trauma, add_zoom, look_from_counts, set_look, snap_rig,
+    KickConfig, LookAhead, PanBounds, PanGlide, PanGlideRequest, PanRig, Pose, Recenter,
+    RigCollisionConfig, RigConfig, RigMode, RigState, ShakeConfig, Springs, TrackRig,
+    VerticalAnchor, ViewRect, add_fov_kick, add_kick, add_look, add_look_counts, add_pan,
+    add_trauma, add_zoom, drag_pan, glide_pan, look_from_counts, set_look, set_pan_cursor,
+    snap_rig,
 };
 pub use step::{ResolvedCamera, RigInput, RigOutput, resolved_camera, step_rig};
 pub use track::{rig_focus, track_eye};

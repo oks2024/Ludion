@@ -1,14 +1,187 @@
 //! The `pan` pose: the eye on a boom from a free focus point on a ground plane, at a fixed authored
 //! yaw and pitch.
+//!
+//! The cursor features cast a ray through the live pan pose (the eye [`place`] builds, authored yaw
+//! and pitch), so kick, roll, the FOV channels, shake and a running blend are not part of it.
 
-use ludion_core::math::{powf, sin_cos};
+use ludion_core::math::{powf, sin_cos, sqrt, tan};
 
 use crate::orbit::orbit_eye;
 use crate::relative::camera_relative_yaw;
-use crate::rig::{Aim, PanRig, RigState};
-use crate::spring::wrap180;
+use crate::rig::{Aim, PanGlide, PanGlideRequest, PanRig, RigState};
+use crate::spring::{spring_step, wrap180};
 
 const DEG_TO_RAD: f32 = core::f32::consts::PI / 180.0;
+/// `sin(1°)`: a ray descending less than this meets the ground too far out to anchor on.
+const MIN_DESCENT: f32 = 0.017_452_406;
+/// A glide this close (metres, per axis) to its goal arrives on it exactly.
+const GLIDE_REST: f32 = 1e-3;
+
+/// The game's intents for one pan tick.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PanIntents {
+    pub(crate) stick: [f32; 2],
+    pub(crate) notches: f32,
+    pub(crate) cursor: Option<[f32; 2]>,
+    pub(crate) drag: bool,
+    pub(crate) glide: Option<PanGlideRequest>,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Lens {
+    Perspective { tan_half_fov: f32 },
+    Orthographic { half_height: f32 },
+}
+
+/// The lens and render extent a cursor ray is cast through.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct CursorView {
+    lens: Lens,
+    width: f32,
+    height: f32,
+}
+
+impl CursorView {
+    /// Orthographic when `ortho_height` is given, else perspective from `fov_y_deg`; `None`
+    /// without a usable lens or a non-empty `viewport`.
+    pub(crate) fn new(
+        viewport: Option<(u32, u32)>,
+        ortho_height: Option<f32>,
+        fov_y_deg: Option<f32>,
+    ) -> Option<Self> {
+        let (width, height) = viewport.filter(|&(w, h)| w > 0 && h > 0)?;
+        let lens = match ortho_height {
+            Some(view_height) => {
+                (view_height > 0.0 && view_height.is_finite()).then_some(Lens::Orthographic {
+                    half_height: view_height * 0.5,
+                })?
+            }
+            None => {
+                let fov = fov_y_deg.filter(|&fov| fov > 0.0 && fov < 180.0)?;
+                Lens::Perspective {
+                    tan_half_fov: tan(fov * DEG_TO_RAD * 0.5),
+                }
+            }
+        };
+        Some(Self {
+            lens,
+            width: width as f32,
+            height: height as f32,
+        })
+    }
+}
+
+/// Where the ray through `cursor` meets the ground, as `[x, z]` from the focus of a pan eye
+/// `distance` out; it does not depend on where the focus is. `None` for a ray descending under 1°.
+fn cursor_offset(
+    pan: &PanRig,
+    view: CursorView,
+    cursor: [f32; 2],
+    distance: f32,
+) -> Option<[f32; 2]> {
+    let nx = 2.0 * cursor[0] / view.width - 1.0;
+    let ny = 1.0 - 2.0 * cursor[1] / view.height;
+    let aspect = view.width / view.height;
+    let yaw = wrap180(pan.yaw_deg);
+    let (sy, cy) = sin_cos(yaw * DEG_TO_RAD);
+    let (sp, cp) = sin_cos(pan.pitch_deg * DEG_TO_RAD);
+    let forward = [-sy * cp, -sp, -cy * cp];
+    let right = [cy, 0.0, -sy];
+    let up = [-sy * sp, cp, -cy * sp];
+    let across = |base: [f32; 3], x: f32, y: f32| -> [f32; 3] {
+        std::array::from_fn(|i| base[i] + x * right[i] + y * up[i])
+    };
+    let pivot = [0.0, pan.ground_y, 0.0];
+    let (origin, dir) = match view.lens {
+        Lens::Perspective { tan_half_fov: t } => (
+            orbit_eye(pivot, yaw, pan.pitch_deg, distance),
+            across(forward, nx * t * aspect, ny * t),
+        ),
+        // Every parallel ray along the boom is the same line, so the origin stays at the focus and
+        // the hit is exactly the same at any distance.
+        Lens::Orthographic { half_height: h } => (across(pivot, nx * h * aspect, ny * h), forward),
+    };
+    let length = sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
+    let descent = dir[1] / length;
+    if descent >= -MIN_DESCENT || descent.is_nan() {
+        return None;
+    }
+    let s = (pan.ground_y - origin[1]) / dir[1];
+    let hit = [origin[0] + s * dir[0], origin[2] + s * dir[2]];
+    hit.iter().all(|v| v.is_finite()).then_some(hit)
+}
+
+/// The nearest focus, at `distance`, that puts the request's point inside its rectangle, clamped to
+/// the bounds; `focus` itself when it already does. `None` when a corner of the rectangle meets no
+/// ground (no view, or a ray descending under 1°).
+///
+/// The rectangle's corners, as ground offsets from the focus, form a quad `Q0`; the point is inside
+/// iff `point - focus` is in it, so the focus must lie in `T = point - Q0`: it stays when inside `T`
+/// and otherwise moves to the closest point on `T`'s edges.
+fn glide_goal(
+    pan: &PanRig,
+    view: Option<CursorView>,
+    request: PanGlideRequest,
+    focus: [f32; 2],
+    distance: f32,
+) -> Option<[f32; 2]> {
+    let view = view?;
+    let (min, max) = (request.rect.min, request.rect.max);
+    let corners = [
+        [min[0], min[1]],
+        [max[0], min[1]],
+        [max[0], max[1]],
+        [min[0], max[1]],
+    ];
+    let mut quad = [[0.0; 2]; 4];
+    for (slot, corner) in quad.iter_mut().zip(corners) {
+        let px = [corner[0] * view.width, corner[1] * view.height];
+        let offset = cursor_offset(pan, view, px, distance)?;
+        *slot = [request.point[0] - offset[0], request.point[1] - offset[1]];
+    }
+    let edge = |i: usize| (quad[i], quad[(i + 1) % 4]);
+    let cross = |a: [f32; 2], b: [f32; 2]| a[0] * b[1] - a[1] * b[0];
+    let area = (0..4).map(|i| {
+        let (a, b) = edge(i);
+        cross(a, b)
+    });
+    let doubled_area = area.sum::<f32>().abs();
+    let sides: [f32; 4] = std::array::from_fn(|i| {
+        let (a, b) = edge(i);
+        cross(
+            [b[0] - a[0], b[1] - a[1]],
+            [focus[0] - a[0], focus[1] - a[1]],
+        )
+    });
+    let inside =
+        doubled_area > 1e-9 && (sides.iter().all(|&c| c >= 0.0) || sides.iter().all(|&c| c <= 0.0));
+    let goal = if inside {
+        focus
+    } else {
+        let mut best = (f32::INFINITY, focus);
+        for i in 0..4 {
+            let (a, b) = edge(i);
+            let ab = [b[0] - a[0], b[1] - a[1]];
+            let length_sq = ab[0] * ab[0] + ab[1] * ab[1];
+            let t = if length_sq > 0.0 {
+                (((focus[0] - a[0]) * ab[0] + (focus[1] - a[1]) * ab[1]) / length_sq)
+                    .clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let at = [a[0] + t * ab[0], a[1] + t * ab[1]];
+            let (dx, dz) = (at[0] - focus[0], at[1] - focus[1]);
+            let gap = dx * dx + dz * dz;
+            if gap < best.0 {
+                best = (gap, at);
+            }
+        }
+        best.1
+    };
+    goal.iter()
+        .all(|v| v.is_finite())
+        .then(|| clamp_focus(pan, goal))
+}
 
 /// The focus a rig entering `pan` without pan state starts on: the ground point under `aim`, else
 /// the authored focus. A hit farther from the eye than a fully zoomed-out pan eye is from its focus
@@ -71,22 +244,78 @@ pub(crate) fn rest(state: &mut RigState, pan: &PanRig, aim: Option<Aim>) {
     state.pivot_velocity = [0.0; 3];
 }
 
-/// One tick of the game's intents: the notches zoom, then the stick, mapped through `yaw_deg`, moves
-/// the focus at `pan_speed` distances a second.
+/// One tick of the game's intents: the notches zoom (toward the cursor, when it meets the ground),
+/// the stick, mapped through `yaw_deg`, moves the focus at `pan_speed` distances a second, and a
+/// held drag overrides both to keep the grabbed point under the cursor. A glide request, ignored on
+/// a tick the hand (stick, notches, drag) is on, starts a spring to the nearest focus that shows
+/// its point inside its rectangle; the hand also cancels a running glide. The glide spring runs on
+/// sim `dt`. The bounds clamp last and never move the grab.
 pub(crate) fn drive(
     state: &mut RigState,
     pan: &PanRig,
-    stick: [f32; 2],
-    notches: f32,
+    intents: PanIntents,
+    view: Option<CursorView>,
     yaw_deg: f32,
     dt: f32,
 ) {
-    let zoomed = state.pan_distance.unwrap_or(pan.distance) * powf(1.0 - pan.zoom_step, notches);
-    let distance = clamp_distance(pan, zoomed);
-    let [x, _, z] = camera_relative_yaw(stick, yaw_deg);
+    let d0 = state.pan_distance.unwrap_or(pan.distance);
+    let hand = intents.stick != [0.0; 2] || intents.notches != 0.0 || intents.drag;
+    if hand {
+        state.pan_glide = None;
+    } else if let Some(request) = intents.glide {
+        let focus = state.pan_focus.unwrap_or(pan.focus);
+        let goal = glide_goal(pan, view, request, focus, clamp_distance(pan, d0));
+        // The latest valid request wins: one already met ends the glide, a dropped one is ignored.
+        if let Some(goal) = goal {
+            state.pan_glide = (goal != focus).then(|| PanGlide {
+                goal,
+                velocity: state.pan_glide.map_or([0.0; 2], |glide| glide.velocity),
+            });
+        }
+    }
+    let distance = clamp_distance(pan, d0 * powf(1.0 - pan.zoom_step, intents.notches));
+    let offset = |at: f32| {
+        view.zip(intents.cursor)
+            .and_then(|(view, cursor)| cursor_offset(pan, view, cursor, at))
+    };
+    let start = state.pan_focus.unwrap_or(pan.focus);
+    let mut focus = start;
+    if intents.notches != 0.0
+        && let (Some(before), Some(after)) = (offset(d0), offset(distance))
+    {
+        focus = [0, 1].map(|i| focus[i] + (before[i] - after[i]));
+    }
+    let [x, _, z] = camera_relative_yaw(intents.stick, yaw_deg);
     let reach = pan.pan_speed * distance * dt;
-    let [fx, fz] = state.pan_focus.unwrap_or(pan.focus);
-    place(state, pan, [fx + x * reach, fz + z * reach], distance);
+    focus = [focus[0] + x * reach, focus[1] + z * reach];
+
+    if intents.drag && intents.cursor.is_some() {
+        let under = offset(distance);
+        let grab = state.pan_grab.or_else(|| {
+            let at = clamp_focus(pan, focus);
+            under.map(|off| [0, 1].map(|i| at[i] + off[i]))
+        });
+        if let Some(grab) = grab {
+            // The press tick takes the same expression, so a still cursor moves no bit.
+            focus = under.map_or(start, |off| [0, 1].map(|i| grab[i] - off[i]));
+        }
+        state.pan_grab = grab;
+    } else {
+        state.pan_grab = None;
+    }
+    if let Some(glide) = state.pan_glide {
+        let goal = clamp_focus(pan, glide.goal);
+        let mut next = focus;
+        let mut velocity = glide.velocity;
+        for i in 0..2 {
+            (next[i], velocity[i]) =
+                spring_step(focus[i], velocity[i], goal[i], pan.glide_half_life, dt);
+        }
+        let arrived = (0..2).all(|i| (goal[i] - next[i]).abs() < GLIDE_REST);
+        state.pan_glide = (!arrived).then_some(PanGlide { goal, velocity });
+        focus = if arrived { goal } else { next };
+    }
+    place(state, pan, focus, distance);
 }
 
 #[cfg(test)]
@@ -120,6 +349,120 @@ mod tests {
         assert_eq!(entering_focus(&pan, aim([0.0, 5.0, 0.0], -30.0)), pan.focus);
         assert_eq!(entering_focus(&pan, aim([0.0, -5.0, 0.0], 30.0)), pan.focus);
     }
+
+    fn lenses() -> [CursorView; 2] {
+        [(None, Some(60.0)), (Some(12.0), None)]
+            .map(|(ortho, fov)| CursorView::new(Some((1280, 720)), ortho, fov).expect("a lens"))
+    }
+
+    #[test]
+    fn the_centre_pixel_is_the_focus() {
+        let pan = PanRig {
+            yaw_deg: 137.0,
+            ground_y: 1.5,
+            ..PanRig::default()
+        };
+        for view in lenses() {
+            let off = cursor_offset(&pan, view, [640.0, 360.0], 20.0).expect("looking down");
+            assert!(off.iter().all(|v| v.abs() < 1e-4), "{off:?}");
+        }
+    }
+
+    #[test]
+    fn a_ray_above_the_horizon_meets_nothing() {
+        let pan = PanRig {
+            pitch_deg: 10.0,
+            ..PanRig::default()
+        };
+        let [perspective, _] = lenses();
+        assert_eq!(cursor_offset(&pan, perspective, [640.0, 0.0], 20.0), None);
+        // Orthographic rays are parallel: only the pitch decides.
+        let level = PanRig {
+            pitch_deg: 0.5,
+            ..PanRig::default()
+        };
+        for view in lenses() {
+            assert_eq!(cursor_offset(&level, view, [640.0, 360.0], 20.0), None);
+        }
+    }
+
+    #[test]
+    fn an_orthographic_offset_ignores_the_distance() {
+        let pan = PanRig::default();
+        let [_, ortho] = lenses();
+        let at = |distance| cursor_offset(&pan, ortho, [100.0, 650.0], distance);
+        assert!(at(8.0).is_some());
+        assert_eq!(at(8.0), at(40.0));
+    }
+
+    #[test]
+    fn a_degenerate_lens_or_viewport_casts_nothing() {
+        let size = Some((1280, 720));
+        assert!(CursorView::new(None, None, Some(60.0)).is_none());
+        assert!(CursorView::new(Some((0, 720)), None, Some(60.0)).is_none());
+        assert!(CursorView::new(size, None, None).is_none());
+        assert!(CursorView::new(size, None, Some(180.0)).is_none());
+        assert!(CursorView::new(size, None, Some(f32::NAN)).is_none());
+        assert!(CursorView::new(size, Some(0.0), Some(60.0)).is_none());
+        assert!(CursorView::new(size, Some(f32::INFINITY), None).is_none());
+    }
+
+    fn request(point: [f32; 2], min: [f32; 2], max: [f32; 2]) -> PanGlideRequest {
+        PanGlideRequest {
+            point,
+            rect: crate::rig::ViewRect { min, max },
+        }
+    }
+
+    #[test]
+    fn a_point_at_the_centre_of_the_full_view_needs_no_move() {
+        let pan = PanRig::default();
+        for view in lenses() {
+            let goal = glide_goal(
+                &pan,
+                Some(view),
+                request([3.0, 4.0], [0.0, 0.3], [1.0, 1.0]),
+                [3.0, 4.0],
+                20.0,
+            );
+            assert_eq!(goal, Some([3.0, 4.0]));
+        }
+    }
+
+    #[test]
+    fn a_single_point_rect_puts_the_point_on_it() {
+        let pan = PanRig {
+            yaw_deg: 137.0,
+            ..PanRig::default()
+        };
+        for view in lenses() {
+            let centre = request([20.0, -8.0], [0.5, 0.5], [0.5, 0.5]);
+            let goal = glide_goal(&pan, Some(view), centre, [0.0, 0.0], 20.0).expect("a goal");
+            let off = cursor_offset(&pan, view, CENTRE_PX, 20.0).expect("looking down");
+            assert!(off.iter().all(|v| v.abs() < 1e-4));
+            assert!(
+                (goal[0] - 20.0).abs() < 1e-3 && (goal[1] + 8.0).abs() < 1e-3,
+                "{goal:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_rect_corner_above_the_horizon_has_no_goal() {
+        let pan = PanRig {
+            pitch_deg: 30.0,
+            ..PanRig::default()
+        };
+        let [perspective, _] = lenses();
+        let top = request([0.0, 0.0], [0.2, 0.0], [0.8, 0.7]);
+        assert_eq!(
+            glide_goal(&pan, Some(perspective), top, [5.0, 5.0], 20.0),
+            None
+        );
+        assert_eq!(glide_goal(&pan, None, top, [5.0, 5.0], 20.0), None);
+    }
+
+    const CENTRE_PX: [f32; 2] = [640.0, 360.0];
 
     #[test]
     fn a_nearly_level_aim_enters_on_the_authored_focus_inside_the_bounds() {

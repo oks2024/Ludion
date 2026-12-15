@@ -1903,8 +1903,10 @@ pub mod code {
     /// outside [0, 1], `collision.radius` or `framing.distance` is not positive, another
     /// `collision`, `recenter` or `framing` field is negative or not finite. In `pan`, `pitch_deg`
     /// is outside (0, 90), `distance` or `distance_min` is not positive, `distance_max` is below
-    /// `distance_min`, `pan_speed` is negative, `zoom_step` is outside [0, 1), `bounds.min` is above
-    /// `bounds.max`, or another of its fields, `pan` or `zoom_notches` is not finite. Raised by the
+    /// `distance_min`, `pan_speed` is negative, `zoom_step` is outside [0, 1), `glide_half_life` is
+    /// negative, `bounds.min` is above `bounds.max`, a `glide` rect is outside [0, 1] or has `min`
+    /// above `max`, or another of its fields, `pan`, `zoom_notches`, `cursor` or the `glide` point is
+    /// not finite. Raised by the
     /// component's validator and, for a rig built in Rust, once per entity at runtime.
     pub const CAMERA_RIG_INVALID: DiagnosticCode = DiagnosticCode::new("L1304");
 
@@ -10014,8 +10016,9 @@ half-life is negative or not finite; `fov_y_deg` is outside (0, 180); `trauma` i
 `recover_delay` or `recover_half_life`, a chase `recenter` field or `framing.half_life` is negative or
 not finite; `framing.weight` or a framing offset is not finite. In `pan`, `pitch_deg` is outside
 (0, 90); `distance` or `distance_min` is not a positive finite number; `distance_max` is below
-`distance_min`; `pan_speed` is negative; `zoom_step` is outside [0, 1); `bounds.min` is above
-`bounds.max`; `yaw_deg`, `focus`, `ground_y`, a bound, `pan` or `zoom_notches` is not finite. The pointer
+`distance_min`; `pan_speed` is negative; `zoom_step` is outside [0, 1); `glide_half_life` is
+negative; `bounds.min` is above `bounds.max`; a `glide` rect is outside [0, 1] or has `min` above
+`max`; `yaw_deg`, `focus`, `ground_y`, a bound, `pan`, `zoom_notches`, `cursor` or the `glide` point is not finite. The pointer
 names the field. A rig built in Rust with such a value is reported once per entity at runtime and
 holds, so the camera stays where it was.
 

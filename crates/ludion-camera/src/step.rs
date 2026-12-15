@@ -36,6 +36,11 @@ pub struct RigInput<'a> {
     pub game_frame: FrameIndex,
     /// The camera's current vertical field of view in degrees, when it is perspective.
     pub camera_fov_y_deg: Option<f32>,
+    /// The render extent in pixels, for a `pan` cursor; `None` (or a zero side) turns the cursor
+    /// drag and zoom toward the cursor off.
+    pub viewport: Option<(u32, u32)>,
+    /// The camera's orthographic view height, when it is orthographic.
+    pub camera_ortho_height: Option<f32>,
     /// The sphere cast the collision stage uses, or `None` to skip the stage (the crate has no
     /// physics of its own).
     pub collision: Option<&'a dyn RigCollision>,
@@ -66,8 +71,10 @@ pub struct RigOutput {
 /// tick it poses, held clock included, and places the eye rigidly on the target. A `chase` or
 /// `follow` rig springs only a pivot toward the focus (`position_half_life`) and hangs the eye on a
 /// boom from it at unsprung angles: `chase` applies and zeroes `look_deg` like `first_person`,
-/// `follow` zeroes it unread and holds its authored yaw and pitch. Every call zeroes `pan` and
-/// `zoom_notches`; `pan` alone reads them, on every tick it poses, moving its focus by sim `dt`.
+/// `follow` zeroes it unread and holds its authored yaw and pitch. Every call zeroes `pan`,
+/// `zoom_notches`, `cursor`, `drag` and `glide`; `pan` alone reads them, on every tick it poses: the
+/// stick moves its focus and a glide springs it by sim `dt`, the cursor anchors drag and zoom with
+/// no `dt`.
 ///
 /// # Example
 ///
@@ -89,6 +96,8 @@ pub struct RigOutput {
 ///     dt: 1.0 / 60.0,
 ///     game_frame: FrameIndex::ZERO,
 ///     camera_fov_y_deg: None,
+///     viewport: None,
+///     camera_ortho_height: None,
 ///     collision: None,
 /// };
 /// let out = step_rig(&mut rig, &input).unwrap();
@@ -96,16 +105,30 @@ pub struct RigOutput {
 /// ```
 pub fn step_rig(rig: &mut CameraRig, input: &RigInput) -> Option<RigOutput> {
     // Before any early return: intents never outlive the tick they were written for.
-    let stick = std::mem::take(&mut rig.pan);
-    let notches = std::mem::take(&mut rig.zoom_notches);
+    let intents = pan::PanIntents {
+        stick: std::mem::take(&mut rig.pan),
+        notches: std::mem::take(&mut rig.zoom_notches),
+        cursor: rig.cursor.take(),
+        drag: std::mem::take(&mut rig.drag),
+        glide: rig.glide.take(),
+    };
     let target = match (&rig.rig.mode, input.target) {
         (_, Some(target)) => target,
         // A stand-in no `pan` stage reads.
         (RigMode::Pan(pan), None) => [pan.focus[0], pan.ground_y, pan.focus[1]],
-        (_, None) => return None,
+        (_, None) => {
+            rig.state.pan_grab = None;
+            return None;
+        }
     };
     let sampler = match &rig.rig.mode {
-        RigMode::Track(_) => Some(input.path?),
+        RigMode::Track(_) => match input.path {
+            Some(path) => Some(path),
+            None => {
+                rig.state.pan_grab = None;
+                return None;
+            }
+        },
         RigMode::FirstPerson(_) | RigMode::Chase(_) | RigMode::Follow(_) | RigMode::Pan(_) => None,
     };
     match &rig.rig.mode {
@@ -149,7 +172,12 @@ pub fn step_rig(rig: &mut CameraRig, input: &RigInput) -> Option<RigOutput> {
     if let RigMode::Pan(pan) = &rig.rig.mode {
         // The posed yaw, as `camera_relative` reads it; the authored one before any pose.
         let yaw = rig.state.pose.as_ref().map_or(pan.yaw_deg, |p| p.yaw_deg);
-        pan::drive(&mut rig.state, pan, stick, notches, yaw, input.dt);
+        let view = pan::CursorView::new(
+            input.viewport,
+            input.camera_ortho_height,
+            rig.rig.fov_y_deg.or(input.camera_fov_y_deg),
+        );
+        pan::drive(&mut rig.state, pan, intents, view, yaw, input.dt);
     }
     let mut live = Pose {
         eye: rig.state.eye,
@@ -232,6 +260,8 @@ pub struct ResolvedCamera {
 ///     dt: 1.0 / 60.0,
 ///     game_frame: FrameIndex::ZERO,
 ///     camera_fov_y_deg: None,
+///     viewport: None,
+///     camera_ortho_height: None,
 ///     collision: None,
 /// };
 /// let out = step_rig(&mut rig, &input).unwrap();
@@ -300,6 +330,8 @@ fn rest_on_desired(rig: &mut CameraRig, target: [f32; 3], sampler: Option<&PathS
     }
     rig.state.pan_focus = None;
     rig.state.pan_distance = None;
+    rig.state.pan_grab = None;
+    rig.state.pan_glide = None;
     let state = &rig.state;
     let sampler = match (&rig.rig.mode, sampler) {
         (RigMode::FirstPerson(fp), _) => {

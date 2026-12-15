@@ -15,8 +15,8 @@ use ludion_ecs::{SystemCtx, World};
 use ludion_engine::live::{StampedCommand, run_live, shutdown_channel};
 use ludion_engine::{
     Camera, CameraOffset, CameraRig, ChaseRig, DebugCategories, Egress, EgressChannels, Engine,
-    Name, RigConfig, RigMode, Transform, add_kick, add_look, add_pan, add_trauma, add_zoom,
-    orbit_eye, set_look, snap_rig,
+    Name, RigConfig, RigMode, Transform, ViewRect, add_kick, add_look, add_pan, add_trauma,
+    add_zoom, drag_pan, glide_pan, orbit_eye, set_look, set_pan_cursor, snap_rig,
 };
 use ludion_protocol::command::{
     EngineRestoreParams, SimStepParams, StreamSubscribeParams, SubscribeMode,
@@ -2227,4 +2227,234 @@ fn input_written_over_a_held_rig_does_not_pile_up_into_the_switch_to_pan() {
         focus("pan-pile", hold_stick_then_pan),
         focus("pan-pile-idle", hold_idle_then_pan)
     );
+}
+
+/// A press, a drag along a curve, a zoom at the cursor, a release and a second press, by frame.
+fn drag_steer(world: &mut World, ctx: &SystemCtx) {
+    let cam = named(world, "cam");
+    let rig = world.get_mut::<CameraRig>(cam).unwrap().unwrap();
+    let frame = ctx.frame.as_u64();
+    let t = frame as f32 * 0.1;
+    let pixel = [
+        640.0 + 250.0 * ludion_core::math::cos(t),
+        400.0 + 150.0 * ludion_core::math::sin(t),
+    ];
+    match frame {
+        5..40 | 80..120 => drag_pan(rig, pixel),
+        40..60 => {
+            set_pan_cursor(rig, pixel);
+            if frame.is_multiple_of(4) {
+                add_zoom(rig, if frame.is_multiple_of(8) { -2.0 } else { 3.0 });
+            }
+        }
+        _ => {}
+    }
+}
+
+fn drag_engine(tag: &str) -> Engine {
+    engine_for(tag, &[], &pan_scene(""), &[("steer", drag_steer)])
+}
+
+fn drag_hashes(tag: &str) -> Vec<u64> {
+    let mut engine = drag_engine(tag);
+    (0..120)
+        .map(|_| {
+            engine.advance_live();
+            engine.world_hash().unwrap().as_u64()
+        })
+        .collect()
+}
+
+#[test]
+fn a_drag_run_hashes_the_same_twice_and_at_one_and_eight_threads() {
+    let first = drag_hashes("drag-hash-a");
+    assert_eq!(first, drag_hashes("drag-hash-b"));
+    #[allow(clippy::disallowed_methods)]
+    let [one, eight] = std::thread::scope(|scope| {
+        [(1, "drag-hash-t1"), (8, "drag-hash-t8")]
+            .map(|(n, tag)| scope.spawn(move || par::with_threads(n, || drag_hashes(tag))))
+            .map(|handle| {
+                handle
+                    .join()
+                    .unwrap_or_else(|payload| std::panic::resume_unwind(payload))
+            })
+    });
+    assert_eq!(one, eight);
+    assert_eq!(one, first);
+}
+
+/// A press, an invalid config that holds the rig while the game lets go, then a press elsewhere.
+fn hold_mid_drag(world: &mut World, ctx: &SystemCtx) {
+    let cam = named(world, "cam");
+    let rig = world.get_mut::<CameraRig>(cam).unwrap().unwrap();
+    if let RigMode::Pan(pan) = &mut rig.rig.mode {
+        pan.glide_half_life = if (15..25).contains(&ctx.frame.as_u64()) {
+            -1.0
+        } else {
+            0.25
+        };
+    }
+    match ctx.frame.as_u64() {
+        5..15 => drag_pan(rig, [500.0, 300.0]),
+        25.. => drag_pan(rig, [900.0, 500.0]),
+        _ => {}
+    }
+}
+
+#[test]
+fn a_hold_drops_the_grab_so_the_next_press_does_not_jump_the_focus() {
+    let mut engine = engine_for("hold-grab", &[], &pan_scene(""), &[("hold", hold_mid_drag)]);
+    advance(&mut engine, 25);
+    assert_eq!(rig_of(&engine).state.pan_grab, None, "held ticks drop it");
+    let held = rig_of(&engine).state.pan_focus.unwrap();
+    advance(&mut engine, 1);
+    assert_eq!(rig_of(&engine).state.pan_focus.unwrap(), held);
+}
+
+#[test]
+fn a_snapshot_restore_mid_drag_resumes_the_same_hashes() {
+    const AT: usize = 25;
+    let reference = drag_hashes("drag-restore-ref");
+    let mut before = drag_engine("drag-restore-a");
+    advance(&mut before, AT);
+    let snapshot = match before.execute(Command::EngineSnapshot).unwrap().body {
+        ResponseBody::Snapshot { snapshot } => snapshot,
+        other => panic!("expected a snapshot, got {other:?}"),
+    };
+    let mut resumed = drag_engine("drag-restore-b");
+    match resumed
+        .execute(Command::EngineRestore(EngineRestoreParams { snapshot }))
+        .unwrap()
+        .body
+    {
+        ResponseBody::Restored { .. } => {}
+        other => panic!("expected a restore, got {other:?}"),
+    }
+    assert!(rig_of(&resumed).state.pan_grab.is_some(), "mid-drag");
+    for (tick, expected) in reference.iter().enumerate().skip(AT) {
+        resumed.advance_live();
+        assert_eq!(
+            resumed.world_hash().unwrap().as_u64(),
+            *expected,
+            "tick {tick}"
+        );
+    }
+}
+
+/// A glide request, a replacing one mid-glide, a stick tick that cancels, then a request again.
+fn glide_steer(world: &mut World, ctx: &SystemCtx) {
+    let cam = named(world, "cam");
+    let rig = world.get_mut::<CameraRig>(cam).unwrap().unwrap();
+    let rect = ViewRect {
+        min: [0.2, 0.1],
+        max: [0.8, 0.7],
+    };
+    match ctx.frame.as_u64() {
+        5 => glide_pan(rig, [30.0, 5.0], rect),
+        20 => glide_pan(rig, [-25.0, 12.0], rect),
+        40 => add_pan(rig, 1.0, 0.0),
+        60 => glide_pan(rig, [10.0, -20.0], rect),
+        _ => {}
+    }
+}
+
+fn glide_engine(tag: &str) -> Engine {
+    engine_for(tag, &[], &pan_scene(""), &[("steer", glide_steer)])
+}
+
+fn glide_hashes(tag: &str) -> Vec<u64> {
+    let mut engine = glide_engine(tag);
+    (0..120)
+        .map(|_| {
+            engine.advance_live();
+            engine.world_hash().unwrap().as_u64()
+        })
+        .collect()
+}
+
+#[test]
+fn a_glide_run_hashes_the_same_twice_and_at_one_and_eight_threads() {
+    let first = glide_hashes("glide-hash-a");
+    assert_eq!(first, glide_hashes("glide-hash-b"));
+    #[allow(clippy::disallowed_methods)]
+    let [one, eight] = std::thread::scope(|scope| {
+        [(1, "glide-hash-t1"), (8, "glide-hash-t8")]
+            .map(|(n, tag)| scope.spawn(move || par::with_threads(n, || glide_hashes(tag))))
+            .map(|handle| {
+                handle
+                    .join()
+                    .unwrap_or_else(|payload| std::panic::resume_unwind(payload))
+            })
+    });
+    assert_eq!(one, eight);
+    assert_eq!(one, first);
+}
+
+#[test]
+fn a_snapshot_restore_mid_glide_resumes_the_same_hashes() {
+    const AT: usize = 12;
+    let reference = glide_hashes("glide-restore-ref");
+    let mut before = glide_engine("glide-restore-a");
+    advance(&mut before, AT);
+    let snapshot = match before.execute(Command::EngineSnapshot).unwrap().body {
+        ResponseBody::Snapshot { snapshot } => snapshot,
+        other => panic!("expected a snapshot, got {other:?}"),
+    };
+    let mut resumed = glide_engine("glide-restore-b");
+    match resumed
+        .execute(Command::EngineRestore(EngineRestoreParams { snapshot }))
+        .unwrap()
+        .body
+    {
+        ResponseBody::Restored { .. } => {}
+        other => panic!("expected a restore, got {other:?}"),
+    }
+    assert!(rig_of(&resumed).state.pan_glide.is_some(), "mid-glide");
+    for (tick, expected) in reference.iter().enumerate().skip(AT) {
+        resumed.advance_live();
+        assert_eq!(
+            resumed.world_hash().unwrap().as_u64(),
+            *expected,
+            "tick {tick}"
+        );
+    }
+}
+
+/// Writes every pan intent to both rigs.
+fn steer_both(world: &mut World, _: &SystemCtx) {
+    for name in ["cam", "other"] {
+        let id = named(world, name);
+        let rig = world.get_mut::<CameraRig>(id).unwrap().unwrap();
+        add_pan(rig, 0.5, 0.5);
+        add_zoom(rig, 1.0);
+        drag_pan(rig, [700.0, 500.0]);
+        glide_pan(
+            rig,
+            [9.0, 9.0],
+            ViewRect {
+                min: [0.0; 2],
+                max: [1.0; 2],
+            },
+        );
+    }
+}
+
+#[test]
+fn an_extra_rig_never_keeps_its_pan_intents() {
+    let other = "  - name: other\n    components:\n      Transform: {}\n      Camera: {}\n      CameraRig:\n        rig:\n          mode:\n            pan: {}\n";
+    let scene = format!("{}{other}", pan_scene(""));
+    let mut engine = engine_for("pan-extra", &[], &scene, &[("steer", steer_both)]);
+    for tick in 0..10 {
+        engine.advance_live();
+        let world = engine.world();
+        let rig = world
+            .get::<CameraRig>(named(world, "other"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (rig.pan, rig.zoom_notches, rig.cursor, rig.drag, rig.glide),
+            ([0.0; 2], 0.0, None, false, None),
+            "tick {tick}"
+        );
+    }
 }

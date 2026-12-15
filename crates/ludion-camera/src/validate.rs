@@ -208,6 +208,9 @@ fn pan_violations(pan: &PanRig, found: &mut Vec<(&'static str, &'static str)>) {
     if !(pan.zoom_step >= 0.0 && pan.zoom_step < 1.0) {
         found.push(("/mode/pan/zoom_step", "must be at least 0 and below 1"));
     }
+    if !(pan.glide_half_life.is_finite() && pan.glide_half_life >= 0.0) {
+        found.push(("/mode/pan/glide_half_life", NOT_NEGATIVE));
+    }
     let Some(bounds) = &pan.bounds else {
         return;
     };
@@ -267,6 +270,32 @@ fn violations(rig: &CameraRig) -> Vec<(String, &'static str)> {
     }
     if !rig.zoom_notches.is_finite() {
         found.push(("/zoom_notches".to_string(), FINITE));
+    }
+    for (axis, value) in rig.cursor.into_iter().flatten().enumerate() {
+        if !value.is_finite() {
+            found.push((format!("/cursor/{axis}"), FINITE));
+        }
+    }
+    if let Some(glide) = &rig.glide {
+        for (axis, value) in glide.point.into_iter().enumerate() {
+            if !value.is_finite() {
+                found.push((format!("/glide/point/{axis}"), FINITE));
+            }
+        }
+        let (min, max) = (glide.rect.min, glide.rect.max);
+        for axis in 0..2 {
+            for (name, value) in [("min", min[axis]), ("max", max[axis])] {
+                if !(0.0..=1.0).contains(&value) {
+                    found.push((
+                        format!("/glide/rect/{name}/{axis}"),
+                        "must be between 0 and 1",
+                    ));
+                }
+            }
+            if min[axis] > max[axis] {
+                found.push((format!("/glide/rect/max/{axis}"), "must be at least `min`"));
+            }
+        }
     }
     for (pointer, value) in [
         ("/kick/half_life", rig.kick.half_life),
@@ -349,8 +378,9 @@ fn diagnostic(what: &str, pointer: &str, rule: &str) -> Diagnostic {
          `collision.radius` and `framing.distance` above 0, the other `collision`, `recenter` and \
          `framing.half_life` fields non-negative, and `framing.weight` and its offsets finite; for \
          `pan`, `pitch_deg` inside (0, 90), `distance` and `distance_min` above 0, `distance_max` \
-         at least `distance_min`, `pan_speed` non-negative, `zoom_step` in [0, 1), `bounds.min` <= \
-         `bounds.max`, and `yaw_deg`, `focus`, `ground_y`, `bounds`, `pan` and `zoom_notches` finite",
+         at least `distance_min`, `pan_speed` non-negative, `zoom_step` in [0, 1), `glide_half_life` non-negative, `bounds.min` <= \
+         `bounds.max`, a `glide` rect inside [0, 1] with `min` <= `max`, and `yaw_deg`, `focus`, \
+         `ground_y`, `bounds`, `pan`, `zoom_notches`, `cursor` and the `glide` point finite",
     )
 }
 
@@ -381,8 +411,9 @@ impl SemanticValidate for CameraRig {
     /// positive; the other `collision` fields, the `recenter` fields and `framing.half_life`
     /// negative or not finite; `framing.weight` and its offsets not finite; `pan` `pitch_deg` outside
     /// `(0, 90)`, `distance` or `distance_min` not positive, `distance_max` below `distance_min`,
-    /// `pan_speed` negative, `zoom_step` outside `[0, 1)`, `bounds.min` above `bounds.max`, its
-    /// other fields, `pan` and `zoom_notches` not finite. A value that does not deserialize is left to
+    /// `pan_speed` negative, `zoom_step` outside `[0, 1)`, `glide_half_life` negative, `bounds.min` above `bounds.max`, its
+    /// other fields, `pan`, `zoom_notches`, `cursor` and the `glide` point not finite; a `glide` rect
+    /// outside `[0, 1]` or with `min` above `max`. A value that does not deserialize is left to
     /// the schema.
     fn validate_semantics(value: &Value) -> Vec<Diagnostic> {
         let Ok(rig) = serde_json::from_value::<CameraRig>(value.clone()) else {
@@ -734,6 +765,13 @@ mod tests {
         );
     }
 
+    fn glide(point: [f32; 2], min: [f32; 2], max: [f32; 2]) -> crate::PanGlideRequest {
+        crate::PanGlideRequest {
+            point,
+            rect: crate::ViewRect { min, max },
+        }
+    }
+
     #[test]
     fn pan_fields_are_checked() {
         for (pan, pointer) in [
@@ -747,6 +785,10 @@ mod tests {
             ),
             (json!({"pan_speed": -0.5}), "/rig/mode/pan/pan_speed"),
             (json!({"zoom_step": 1.0}), "/rig/mode/pan/zoom_step"),
+            (
+                json!({"glide_half_life": -0.1}),
+                "/rig/mode/pan/glide_half_life",
+            ),
             (
                 json!({"bounds": {"min": [0.0, 2.0], "max": [1.0, 1.0]}}),
                 "/rig/mode/pan/bounds/max/1",
@@ -772,6 +814,34 @@ mod tests {
                     ..CameraRig::default()
                 },
                 "/zoom_notches",
+            ),
+            (
+                CameraRig {
+                    cursor: Some([0.0, f32::NAN]),
+                    ..CameraRig::default()
+                },
+                "/cursor/1",
+            ),
+            (
+                CameraRig {
+                    glide: Some(glide([0.0, f32::NAN], [0.2, 0.2], [0.8, 0.8])),
+                    ..CameraRig::default()
+                },
+                "/glide/point/1",
+            ),
+            (
+                CameraRig {
+                    glide: Some(glide([0.0, 0.0], [0.6, 0.2], [0.4, 0.8])),
+                    ..CameraRig::default()
+                },
+                "/glide/rect/max/0",
+            ),
+            (
+                CameraRig {
+                    glide: Some(glide([0.0, 0.0], [0.2, 0.2], [0.8, 1.5])),
+                    ..CameraRig::default()
+                },
+                "/glide/rect/max/1",
             ),
         ] {
             assert_eq!(
