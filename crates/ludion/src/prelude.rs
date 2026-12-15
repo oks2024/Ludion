@@ -283,8 +283,9 @@
 //! - **Player settings** — [`Settings`]: the resource an options menu sets (`request_bus_volume`,
 //!   `request_window_mode`, `request_quality`, `request_anti_aliasing`, `save()`); [`SettingsView`] reads
 //!   the values in force; [`WindowMode`] and [`QualityPreset`] name the choices. `ludion docs settings`.
-//! - **Pointer lock** — [`CursorLock`], which a system sets with `lock()`/`release()`; the in-process
-//!   window grabs and hides the pointer, and focus loss frees it. `CursorMode::Locked` starts locked.
+//! - **Pointer lock** — [`CursorLock`], which a system sets with `lock()`/`confine()`/`release()`
+//!   ([`CursorGrab`]); the in-process window locks and hides the pointer, or keeps a visible one inside
+//!   the window, and focus loss frees it. `CursorMode::Locked` / `Confined` start that way.
 //! - **Rumble** — [`Rumble`], which a system fills with `play(`[`RumbleEffect`]`)`/`stop_all()`; the
 //!   in-process window plays it on the primary pad (Windows) and stops it on focus loss.
 //! - **Diagnostics & ids** — [`Diagnostic`], [`DiagnosticCode`], [`EntityId`], and the channel a
@@ -314,26 +315,26 @@ pub use ludion_engine::{
     CameraZone, CategoryGains, ChaseRig, CheckpointConfig, CheckpointInfo, Checkpoints, ClipAnchor,
     ClipEvent, CloudMode, Clouds, Cover, CoverCandidate, CoverConfig, CoverEvents, CoverExposure,
     CoverHoldReason, CoverHoldState, CoverHolder, CoverLevel, CoverLost, CoverNeighbour,
-    CoverRequest, CoverRest, CoverSpot, CoverThreat, CursorLock, CursorMode, DebugCategories,
-    DebugPen, Decal, DecalBlend, DecalMap, DecalReceiverSet, Diagnostics, DialogueConfig,
-    DialogueEvents, DirectionalLight, DocStore, DropShadow, EmitShape, Engine, EngineBuilder,
-    Environment, Fade, FirstPersonRig, FollowRig, FollowerMotion, FontLibrary, Framing,
-    GameIdentity, GiDynamic, GroundMarker, GroundMarkerGrid, GroundMarkerShape, GroundMarkerStyle,
-    HeardNoise, Hearing, IkTarget, IkTargets, Keep, KickConfig, LANE_ANCHOR, LANE_ERROR_FULL,
-    LANE_FORWARD, LANE_LATERAL, LANE_OFF, LANE_ON, LANE_PATH, LaneConstraint, LaneEnds, LaneInput,
-    LayerMode, LayerPhase, ListenerOrientation, Look, LookAhead, MOTOR_AIRBORNE, MOTOR_CARRY,
-    MOTOR_CEILING, MOTOR_GROUND_NORMAL, MOTOR_GROUNDED, MOTOR_PROBE, MOTOR_STUCK, MOTOR_WALL,
-    MapSpawn, MapWrap, MeleeArc, MeleeHit, MeleePose, MeleeSwing, MeleeSwingState, Mesh, MeshGrid,
-    MeshSource, Mirror, MixLayer, MotionSegment, Name, Nav, NavAgent, NavAvoidance, NavBlocker,
-    NavBlockerMode, NavBlockerShape, NavClass, NavConfig, NavGoal, NavLink, NavObstacle,
-    NavObstacleState, NavPath, NavReplan, NavRoute, NavRouteStatus, NavSteering, NoInterpolate,
-    Noise, NoiseId, NoiseRecord, NoiseZone, NoiseZoneShape, PARTICLE_MAX_LIVE_PER_EMITTER,
-    ParentJoint, ParticleBlend, ParticleEmitter, ParticleFlipbook, ParticleFlipbookMode,
-    PathDocument, PathFollower, PathFrame, PathInterpolation, PathMetric, PathMode, PathOrient,
-    PathRequest, PathSampler, PathStatus, PatternDoc, PatternPlayer, PendingNoise, Perceiver,
-    PerceiverMemory, PerceiverStatus, PerceptionConfig, PerceptionResults, PerceptionState,
-    PlaybackControls, PlaybackInput, PlaybackOutcome, PlaybackSpeed, PointLight, PostProcess,
-    PrefabApplied, PrefabInstance, PrefabPrewarm, PrefabReverted, ProbeCoverage,
+    CoverRequest, CoverRest, CoverSpot, CoverThreat, CursorGrab, CursorLock, CursorMode,
+    DebugCategories, DebugPen, Decal, DecalBlend, DecalMap, DecalReceiverSet, Diagnostics,
+    DialogueConfig, DialogueEvents, DirectionalLight, DocStore, DropShadow, EmitShape, Engine,
+    EngineBuilder, Environment, Fade, FirstPersonRig, FollowRig, FollowerMotion, FontLibrary,
+    Framing, GameIdentity, GiDynamic, GroundMarker, GroundMarkerGrid, GroundMarkerShape,
+    GroundMarkerStyle, HeardNoise, Hearing, IkTarget, IkTargets, Keep, KickConfig, LANE_ANCHOR,
+    LANE_ERROR_FULL, LANE_FORWARD, LANE_LATERAL, LANE_OFF, LANE_ON, LANE_PATH, LaneConstraint,
+    LaneEnds, LaneInput, LayerMode, LayerPhase, ListenerOrientation, Look, LookAhead,
+    MOTOR_AIRBORNE, MOTOR_CARRY, MOTOR_CEILING, MOTOR_GROUND_NORMAL, MOTOR_GROUNDED, MOTOR_PROBE,
+    MOTOR_STUCK, MOTOR_WALL, MapSpawn, MapWrap, MeleeArc, MeleeHit, MeleePose, MeleeSwing,
+    MeleeSwingState, Mesh, MeshGrid, MeshSource, Mirror, MixLayer, MotionSegment, Name, Nav,
+    NavAgent, NavAvoidance, NavBlocker, NavBlockerMode, NavBlockerShape, NavClass, NavConfig,
+    NavGoal, NavLink, NavObstacle, NavObstacleState, NavPath, NavReplan, NavRoute, NavRouteStatus,
+    NavSteering, NoInterpolate, Noise, NoiseId, NoiseRecord, NoiseZone, NoiseZoneShape,
+    PARTICLE_MAX_LIVE_PER_EMITTER, ParentJoint, ParticleBlend, ParticleEmitter, ParticleFlipbook,
+    ParticleFlipbookMode, PathDocument, PathFollower, PathFrame, PathInterpolation, PathMetric,
+    PathMode, PathOrient, PathRequest, PathSampler, PathStatus, PatternDoc, PatternPlayer,
+    PendingNoise, Perceiver, PerceiverMemory, PerceiverStatus, PerceptionConfig, PerceptionResults,
+    PerceptionState, PlaybackControls, PlaybackInput, PlaybackOutcome, PlaybackSpeed, PointLight,
+    PostProcess, PrefabApplied, PrefabInstance, PrefabPrewarm, PrefabReverted, ProbeCoverage,
     ProbeCoverageEntry, ProbeRefreeze, ProbeShape, Profile, ProjectileConfig, ProjectileLook,
     ProjectileVisual, ProjectileVisuals, Projectiles, Projection, QualityPreset, RampSpec,
     Recenter, ReflectionProbe, RenderExtent, ReplayEntry, ReplayPlayback, ReplayPlaybackConfig,

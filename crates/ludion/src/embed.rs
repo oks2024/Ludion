@@ -26,6 +26,7 @@ use crossbeam_channel::{Receiver, Sender};
 use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
 use ludion_core::letterbox::HostRect;
+use ludion_engine::CursorGrab;
 #[cfg(feature = "wire")]
 use ludion_engine::Engine;
 #[cfg(feature = "wire")]
@@ -308,7 +309,7 @@ pub struct Embedded {
     ended: Receiver<()>,
     render_fault: Receiver<Diagnostic>,
     #[cfg_attr(not(feature = "window"), allow(dead_code))]
-    cursor_lock: Receiver<bool>,
+    cursor_lock: Receiver<CursorGrab>,
     #[cfg_attr(not(feature = "window"), allow(dead_code))]
     window_mode: Receiver<ludion_engine::WindowMode>,
     /// The sender the window host reports the window's actual mode with.
@@ -346,7 +347,7 @@ struct Boot {
     /// The engine's channel for a fatal render fault, armed in `run_boot`.
     render_fault: Sender<Diagnostic>,
     /// The engine's channel for pointer-lock changes, armed in `run_boot`.
-    cursor_lock: Sender<bool>,
+    cursor_lock: Sender<CursorGrab>,
     /// The engine's channel for the player's window-mode requests, armed in `run_boot`.
     window_mode: Sender<ludion_engine::WindowMode>,
     /// The window host's reports of the actual window mode, armed in `run_boot`.
@@ -505,7 +506,7 @@ impl Embedded {
         let (ended_tx, ended) = crossbeam_channel::bounded::<()>(0);
 
         let (fault_tx, render_fault) = crossbeam_channel::bounded::<Diagnostic>(1);
-        let (lock_tx, cursor_lock) = crossbeam_channel::unbounded::<bool>();
+        let (lock_tx, cursor_lock) = crossbeam_channel::unbounded::<CursorGrab>();
         let (window_mode_tx, window_mode) =
             crossbeam_channel::unbounded::<ludion_engine::WindowMode>();
         let (window_mode_report_tx, window_mode_reports) =
@@ -592,10 +593,10 @@ impl Embedded {
         self.render_fault.clone()
     }
 
-    /// Where the engine reports each change of the game's pointer-lock request (`true` locks,
-    /// `false` releases); the sender drops with the engine.
+    /// Where the engine reports each change of the game's pointer-grab request; the sender drops
+    /// with the engine.
     #[cfg_attr(not(feature = "window"), allow(dead_code))]
-    pub(crate) fn cursor_lock_requests(&self) -> Receiver<bool> {
+    pub(crate) fn cursor_lock_requests(&self) -> Receiver<CursorGrab> {
         self.cursor_lock.clone()
     }
 
@@ -1781,7 +1782,7 @@ mod tests {
             .cursor_lock_requests()
             .recv_timeout(Duration::from_secs(10))
             .expect("the request reaches the host's channel");
-        assert!(request);
+        assert_eq!(request, CursorGrab::Locked);
         embedded.stop();
     }
 

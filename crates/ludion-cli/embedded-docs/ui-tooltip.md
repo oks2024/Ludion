@@ -116,7 +116,7 @@ Use `text` for words in one style, a `panel` for anything laid out (an item card
 
 ## Rules
 
-**Which element.** The focused one after key or pad input (`by_focus`), else the hovered one. Keys or pad take over on a direction, a shoulder or Tab panel change, or `activate` on a focused item; the mouse on a hovered-element change, its button or a taken wheel. A still mouse takes nothing back.
+**Which element.** The focused one after key or pad input (`by_focus`), else the hovered one (for the mouse, none while the cursor is outside the window). Keys or pad take over on a direction, a shoulder or Tab panel change, or `activate` on a focused item; the mouse on a hovered-element change, its button or a taken wheel. A still mouse takes nothing back.
 
 - A game's write of `UiFocusState.focused`, and the focus a menu opens with, are not input. A pad player gets the new item's tooltip after `focus_delay`; a mouse player keeps the hovered one; a fresh cursor shows none for the focused item until the first input. To have it follow the focus, write `by_focus: true` (insert the state if absent). The mouse still takes it back when the hovered element changes, as when the menu appears under it.
 - Up the `group` chain from that element, the **nearest** `UiTooltip` of the cursor's kind (sim or presentation) wins, so a label in a button shows the button's. An **empty** one mutes those above it. The element must be visible, and every group above it. Disabled and locked controls have them too.

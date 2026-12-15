@@ -58,6 +58,18 @@ left and right are one key, held while either is down; Cmd/Super is not mapped),
 - Headless: a no-op. Only the in-process window (`run --window`, `launch`) applies the lock; the
   attach viewer and the editor do not.
 
+## Confining the cursor
+
+- `.cursor(CursorMode::Confined)` starts confined; a system calls `CursorLock::confine()`.
+- One request: `lock()`, `confine()`, `release()`, last call wins.
+- The pointer stays visible and inside the window; `position()` keeps tracking. Focus loss frees it
+  and focus regain confines it again, as with a lock.
+- Windows uses the OS confine. macOS uses a soft confine: the pointer is locked in place and the host
+  moves it from device motion, clamped to the window.
+- Headless: a no-op.
+- `cargo run -p ludion --example cursor_confine` runs a view that scrolls while the pointer rests at
+  a window edge.
+
 ## Gamepad — `input.gamepad()`
 
 Player one's pad (the capture layer forwards the first connected pad only; when it unplugs, the
@@ -284,8 +296,10 @@ four; the editor viewer and the iOS host send none yet.
 | `{"kind": "cursor_inside", "inside": false}` | the cursor leaves the window's client area (`true`: comes back) |
 
 A window reports the cursor outside until it first sees it (an enter, or a move over the window),
-then follows enter and leave, sending only changes and independently of focus. A host that sends
-nothing (headless, the editor) leaves the sim's default, inside.
+so expect a leave edge at window open and after a `ludion dev` restart: UI hover waits for the
+first move over the window. It then follows enter and leave, sending only changes and independently
+of focus. A locked or soft-confined pointer is reported inside at once, an OS-confined one once the
+cursor has moved. A host that sends nothing (headless, the editor) leaves the sim's default, inside.
 
 Releases come first, in the same tick. On focus loss the window releases every key and mouse button
 it had forwarded as down, so an Alt-Tab mid-hold never leaves the hero walking; a key still held on

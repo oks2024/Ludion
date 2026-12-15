@@ -57,7 +57,7 @@ For a read-only question, `math::ui_pick(world, viewport, cursor, now)` returns 
 | `drop_hover` | none | the accepting `UiDropTarget` under the pointer while dragging |
 | `drag_ghost` | none | the ghost being shown |
 
-`UiPointer` is one tick's mouse: `position` (render-target pixels), `viewport` (the extent it is measured in), the left button's `pressed`/`held`/`released`, the `wheel` (notches) and `coarse` (`Shift` or `LeftTrigger`: wheel steps and step buttons are big ones; scrolling and dragging ignore it). `UiPointer::from_input(input, extent)` fills it; a struct literal works too.
+`UiPointer` is one tick's mouse: `position` (render-target pixels), `viewport` (the extent it is measured in), the left button's `pressed`/`held`/`released`, the `wheel` (notches) and `coarse` (`Shift` or `LeftTrigger`: wheel steps and step buttons are big ones; scrolling and dragging ignore it). `UiPointer::from_input(input, extent)` fills it; a struct literal works too. Outside the window (the recorded `cursor_inside`, `ludion docs input`) with the left button up, `from_input` writes a NaN position and no wheel, so nothing is hovered, consumed or scrolled and a tooltip goes down; a held press keeps tracking through its release. A hand-built pointer does the same with a non-finite position.
 
 ## Rules
 

@@ -25,6 +25,7 @@ use ludion_engine::ui::{
 };
 use ludion_protocol::command::EngineRestoreParams;
 use ludion_protocol::{Command, ResponseBody};
+use ludion_sim::{InputEvent, InputState, MouseButton};
 use serde_json::Value;
 
 const SCENE: &str = "\
@@ -2232,4 +2233,75 @@ fn a_pad_scroll_run_repeats_and_restores_its_hash_trace() {
             "the restored run matches, pointer_first {pointer_first}"
         );
     }
+}
+
+/// One tick of a window's events, read as `from_input` reads it.
+fn window_tick(input: &mut InputState, events: &[InputEvent]) -> UiPointer {
+    input.begin_tick();
+    for event in events {
+        input.apply(*event);
+    }
+    UiPointer::from_input(input, VIEWPORT)
+}
+
+const LEAVE: InputEvent = InputEvent::CursorInside { inside: false };
+const ENTER: InputEvent = InputEvent::CursorInside { inside: true };
+
+#[test]
+fn leaving_the_window_unhovers_and_returning_hovers_again() {
+    let (mut engine, ui) = setup();
+    let position = card_centre(&engine, &ui, 3);
+    let mut input = InputState::default();
+    let pointer = window_tick(&mut input, &[InputEvent::MouseMove { position }]);
+    let over = step(&mut engine, &ui, pointer);
+    assert_eq!(over.item, Some(ui.cards[3]));
+    assert!(over.consumed);
+    assert_eq!(focused(&engine, &ui), Some(ui.cards[3]));
+
+    let pointer = window_tick(&mut input, &[LEAVE]);
+    let out = step(&mut engine, &ui, pointer);
+    assert_eq!((out.hovered, out.item, out.consumed), (None, None, false));
+    assert_eq!(focused(&engine, &ui), Some(ui.cards[3]));
+    let state = pointer_state(&engine, ui.cursor);
+    assert_eq!(state.and_then(|s| s.hovered), None);
+    // serde_json writes a NaN as `null`, and unset fields are skipped.
+    let json = serde_json::to_string(&state.expect("a state")).unwrap();
+    assert!(!json.contains("null"), "no NaN is stored: {json}");
+    snapshot_of(&mut engine);
+
+    let pointer = window_tick(&mut input, &[ENTER]);
+    let back = step(&mut engine, &ui, pointer);
+    assert_eq!(back.item, Some(ui.cards[3]));
+}
+
+#[test]
+fn a_drag_held_outside_the_window_keeps_tracking_and_drops() {
+    let (mut engine, palette) = palette();
+    let from = card_centre(&engine, &palette.ui, 0);
+    let button = MouseButton::Left;
+    let mut input = InputState::default();
+    let pointer = window_tick(
+        &mut input,
+        &[
+            InputEvent::MouseMove { position: from },
+            InputEvent::MouseDown { button },
+        ],
+    );
+    step(&mut engine, &palette.ui, pointer);
+    let to = plus(from, 20.0);
+    let pointer = window_tick(&mut input, &[InputEvent::MouseMove { position: to }]);
+    step(&mut engine, &palette.ui, pointer);
+
+    let pointer = window_tick(&mut input, &[LEAVE]);
+    let out = step(&mut engine, &palette.ui, pointer);
+    assert_eq!(out.drag.expect("still dragging").ghost_offset, [20.0, 0.0]);
+
+    let pointer = window_tick(&mut input, &[InputEvent::MouseUp { button }]);
+    let released = step(&mut engine, &palette.ui, pointer);
+    assert_eq!(released.drop.expect("a drop").position, to);
+
+    let pointer = window_tick(&mut input, &[]);
+    let gone = step(&mut engine, &palette.ui, pointer);
+    assert_eq!((gone.hovered, gone.consumed), (None, false));
+    assert_no_drag_state(&engine, &palette);
 }

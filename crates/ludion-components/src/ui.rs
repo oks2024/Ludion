@@ -244,7 +244,8 @@ impl UiFocusNav {
 /// is measured against, and the left button's edges and level.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct UiPointer {
-    /// The pointer, render-target pixels, top-left origin, `+Y` down.
+    /// The pointer, render-target pixels, top-left origin, `+Y` down. Non-finite while the cursor
+    /// is outside the window with the button up: it hits nothing.
     pub position: [f32; 2],
     /// The render extent `position` is measured in.
     pub viewport: (u32, u32),
@@ -266,6 +267,10 @@ impl UiPointer {
     /// Reads this tick's pointer: the mouse position and [`MouseButton::Left`], with `Shift` or
     /// `LeftTrigger` held as `coarse`, as [`UiFocusNav::from_input`] does.
     ///
+    /// Outside the window ([`InputState::mouse`]'s `inside` false) with the left button up, the
+    /// position is NaN and the wheel zero, so the pointer leaves the UI; a held press keeps its
+    /// position through its release tick.
+    ///
     /// # Example
     ///
     /// ```
@@ -284,13 +289,21 @@ impl UiPointer {
     /// ```
     pub fn from_input(input: &InputState, viewport: (u32, u32)) -> Self {
         let mouse = input.mouse();
+        let pressed = mouse.was_pressed(MouseButton::Left);
+        let held = mouse.is_held(MouseButton::Left);
+        let released = mouse.was_released(MouseButton::Left);
+        let gone = !mouse.inside() && !pressed && !held && !released;
         UiPointer {
-            position: mouse.position(),
+            position: if gone {
+                [f32::NAN; 2]
+            } else {
+                mouse.position()
+            },
             viewport,
-            pressed: mouse.was_pressed(MouseButton::Left),
-            held: mouse.is_held(MouseButton::Left),
-            released: mouse.was_released(MouseButton::Left),
-            wheel: mouse.wheel(),
+            pressed,
+            held,
+            released,
+            wheel: if gone { [0.0; 2] } else { mouse.wheel() },
             coarse: input.is_held(Key::Shift)
                 || input.gamepad().is_held(GamepadButton::LeftTrigger),
         }
@@ -2707,6 +2720,44 @@ mod tests {
             button: GamepadButton::LeftTrigger,
         });
         assert!(UiPointer::from_input(&input, (1920, 1080)).coarse);
+    }
+
+    #[test]
+    fn pointer_from_input_leaves_outside_the_window_unless_the_button_is_down() {
+        use ludion_sim::{InputEvent, MouseButton};
+
+        let read = |input: &InputState| UiPointer::from_input(input, (1920, 1080));
+        let gone = |p: UiPointer| p.position.iter().all(|c| c.is_nan()) && p.wheel == [0.0; 2];
+        let button = MouseButton::Left;
+        let mut input = InputState::default();
+        input.begin_tick();
+        input.apply(InputEvent::MouseMove {
+            position: [12.0, 34.0],
+        });
+        input.apply(InputEvent::CursorInside { inside: false });
+        input.apply(InputEvent::MouseWheel { delta: [0.0, -1.0] });
+        assert!(gone(read(&input)));
+
+        input.begin_tick();
+        input.apply(InputEvent::MouseDown { button });
+        assert_eq!(read(&input).position, [12.0, 34.0]);
+        input.begin_tick();
+        assert_eq!(read(&input).position, [12.0, 34.0]);
+        input.begin_tick();
+        input.apply(InputEvent::MouseUp { button });
+        let up = read(&input);
+        assert!(up.released);
+        assert_eq!(up.position, [12.0, 34.0]);
+        input.begin_tick();
+        assert!(gone(read(&input)));
+
+        input.apply(InputEvent::MouseDown { button });
+        input.apply(InputEvent::MouseUp { button });
+        assert_eq!(read(&input).position, [12.0, 34.0], "a tap");
+
+        input.begin_tick();
+        input.apply(InputEvent::CursorInside { inside: true });
+        assert_eq!(read(&input).position, [12.0, 34.0]);
     }
 
     #[test]

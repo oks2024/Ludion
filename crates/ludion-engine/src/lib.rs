@@ -327,6 +327,7 @@ pub use ludion_components::{
 };
 pub use ludion_components::{PostProfile, ViewBackground, ViewShading};
 pub use ludion_components::{ScreenEffect, ScreenEffectPreset, ScreenEffectTarget, ScreenMaskKind};
+pub use ludion_core::cursor::CursorGrab;
 pub use ludion_nav::PathStatus;
 pub use ludion_protocol::replay::GameIdentity;
 pub use ludion_scene::Mirror;

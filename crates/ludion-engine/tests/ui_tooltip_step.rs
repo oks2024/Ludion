@@ -23,6 +23,7 @@ use ludion_engine::{
 };
 use ludion_protocol::command::{CheckpointNameParams, EngineRestoreParams, SimStepParams};
 use ludion_protocol::{Command, ResponseBody};
+use ludion_sim::{InputEvent, InputState};
 
 const SCENE: &str = "\
 format: 1
@@ -458,6 +459,20 @@ fn a_zero_delay_shows_on_the_same_tick() {
     assert_eq!(rig.hover(A), Some(a));
     assert_eq!(rig.hover(EMPTY), None);
     assert_eq!(rig.key(right()), Some(b));
+}
+
+#[test]
+fn leaving_the_window_takes_the_tooltip_down() {
+    let mut rig = Rig::new();
+    let (_, [a, ..]) = rig.buttons();
+    let cursor = rig.cursor;
+    add(rig.world(), cursor, instant());
+    assert_eq!(rig.hover(A), Some(a));
+    let mut input = InputState::default();
+    input.begin_tick();
+    input.apply(InputEvent::MouseMove { position: A });
+    input.apply(InputEvent::CursorInside { inside: false });
+    assert_eq!(rig.step(UiPointer::from_input(&input, HD)), None);
 }
 
 #[test]

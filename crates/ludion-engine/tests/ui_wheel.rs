@@ -18,6 +18,7 @@ use ludion_engine::ui::{
 };
 use ludion_protocol::command::EngineRestoreParams;
 use ludion_protocol::{Command, ResponseBody};
+use ludion_sim::{InputEvent, InputState};
 use serde_json::Value;
 
 const SCENE: &str = "\
@@ -223,6 +224,22 @@ fn a_column_scrolls_a_notch_each_way() {
     assert!(rig.wheel(OVER_LIST, [0.0, -1.0]).wheel_consumed);
     assert_eq!(rig.scroll(list.id), 40.0);
     rig.wheel(OVER_LIST, [0.0, 1.0]);
+    assert_eq!(rig.scroll(list.id), 0.0);
+}
+
+#[test]
+fn a_wheel_outside_the_window_scrolls_nothing() {
+    let mut rig = Rig::new();
+    let list = rig.list(&Spec::default());
+    let mut input = InputState::default();
+    input.begin_tick();
+    input.apply(InputEvent::MouseMove {
+        position: OVER_LIST,
+    });
+    input.apply(InputEvent::CursorInside { inside: false });
+    input.apply(InputEvent::MouseWheel { delta: [0.0, -1.0] });
+    let result = rig.step(UiPointer::from_input(&input, VIEWPORT));
+    assert!(!result.wheel_consumed);
     assert_eq!(rig.scroll(list.id), 0.0);
 }
 

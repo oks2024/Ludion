@@ -401,12 +401,12 @@ pub struct Engine {
     /// source. Lives here rather than in the world so a district switch or restore does not forget it;
     /// same status as the others.
     anti_aliasing_game: Option<AntiAliasing>,
-    /// The pointer lock the game last requested through [`CursorLock`](crate::CursorLock). Lives here
+    /// The pointer grab the game last requested through [`CursorLock`](crate::CursorLock). Lives here
     /// so a world rebuild does not forget it; host state, never hashed or snapshotted.
-    cursor_lock_game: Option<bool>,
+    cursor_lock_game: Option<crate::CursorGrab>,
     /// The window host's channel for [`cursor_lock_game`](Engine::cursor_lock_request) changes
     /// ([`set_cursor_lock_sender`](Engine::set_cursor_lock_sender)); unset headless.
-    cursor_lock_sender: Option<crossbeam_channel::Sender<bool>>,
+    cursor_lock_sender: Option<crossbeam_channel::Sender<crate::CursorGrab>>,
     /// The window host's pad-thread channel for [`Rumble`](crate::Rumble) commands
     /// ([`set_rumble_sender`](Engine::set_rumble_sender)); unset headless.
     rumble_sender: Option<crossbeam_channel::Sender<ludion_core::rumble::RumbleCommand>>,
@@ -6337,10 +6337,10 @@ impl Engine {
     }
 
     /// Wires the one-directional channel to the window host: each change of the game's
-    /// [`CursorLock`](crate::CursorLock) request is sent here (`true` locks, `false` releases), once
-    /// per change. A host installs this before the engine moves onto the sim thread; a headless/test
+    /// [`CursorLock`](crate::CursorLock) request is sent here as its [`CursorGrab`](crate::CursorGrab)
+    /// mode, once per change. A host installs this before the engine moves onto the sim thread; a headless/test
     /// engine leaves it unset and the request stays a silent no-op.
-    pub fn set_cursor_lock_sender(&mut self, sender: crossbeam_channel::Sender<bool>) {
+    pub fn set_cursor_lock_sender(&mut self, sender: crossbeam_channel::Sender<crate::CursorGrab>) {
         self.cursor_lock_sender = Some(sender);
     }
 
@@ -6369,9 +6369,9 @@ impl Engine {
         self.rumble_intensity
     }
 
-    /// The pointer lock the game last requested through [`CursorLock`](crate::CursorLock), `None`
+    /// The pointer grab the game last requested through [`CursorLock`](crate::CursorLock), `None`
     /// before any request.
-    pub fn cursor_lock_request(&self) -> Option<bool> {
+    pub fn cursor_lock_request(&self) -> Option<crate::CursorGrab> {
         self.cursor_lock_game
     }
 

@@ -91,6 +91,10 @@ pub enum CursorMode {
     /// system releases or re-locks it through [`CursorLock`](crate::CursorLock). Only the in-process
     /// window applies it.
     Locked,
+    /// Start with the pointer confined: visible, kept inside the window while focused; no idle hide.
+    /// A system switches through [`CursorLock`](crate::CursorLock). Only the in-process window
+    /// applies it.
+    Confined,
 }
 
 /// Builds an [`Engine`] that hosts a game's components and systems on top of the built-in core.
@@ -2024,6 +2028,8 @@ mod tests {
         assert_eq!(set.cursor_hint(), CursorMode::Visible);
         let locked = Engine::builder().cursor(CursorMode::Locked);
         assert_eq!(locked.cursor_hint(), CursorMode::Locked);
+        let confined = Engine::builder().cursor(CursorMode::Confined);
+        assert_eq!(confined.cursor_hint(), CursorMode::Confined);
     }
 
     #[test]

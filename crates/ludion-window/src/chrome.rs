@@ -9,6 +9,7 @@
 use std::time::{Duration, Instant};
 
 use ludion_core::codes::code;
+use ludion_core::cursor::CursorGrab;
 use ludion_core::diagnostics::Diagnostic;
 use winit::dpi::LogicalSize;
 use winit::event::ElementState;
@@ -156,6 +157,8 @@ impl CursorAutoHide {
 pub enum GrabAction {
     /// Grab and hide the pointer.
     Lock,
+    /// Keep the visible pointer inside the window.
+    Confine,
     /// Free and show the pointer.
     Release,
 }
@@ -167,6 +170,8 @@ pub enum HostOp {
     Recentre,
     /// Grab the pointer in `Locked` mode.
     Lock,
+    /// Confine the visible pointer; the host falls back to a soft confine where the OS cannot.
+    Confine,
     /// Hide the cursor.
     Hide,
     /// Free the pointer grab.
@@ -184,65 +189,166 @@ impl GrabAction {
     pub fn ops(self) -> &'static [HostOp] {
         match self {
             GrabAction::Lock => &[HostOp::Recentre, HostOp::Lock, HostOp::Hide],
+            GrabAction::Confine => &[HostOp::Confine, HostOp::Show],
             GrabAction::Release => &[HostOp::Unlock, HostOp::Show, HostOp::RestartIdle],
         }
     }
 }
 
-/// Whether the pointer is grabbed: it is when the game wants it locked *and* the window is focused,
-/// so focus loss always frees the pointer and focus regain re-locks it. Each input returns the
-/// action to take, only when the state changes.
+/// The grab in force: the game's wanted [`CursorGrab`] while the window is focused, else released,
+/// so focus loss always frees the pointer and focus regain re-applies it. Each input returns the
+/// actions to run in order, empty when nothing changes.
 #[derive(Debug)]
 pub struct PointerGrab {
-    wanted: bool,
+    wanted: CursorGrab,
     focused: bool,
-    applied: bool,
+    applied: CursorGrab,
 }
 
 impl PointerGrab {
     /// `wanted` is the game's initial request; ungrabbed until [`start`](Self::start) seeds the window's focus.
-    pub fn new(wanted: bool) -> Self {
+    pub fn new(wanted: CursorGrab) -> Self {
         Self {
             wanted,
             focused: true,
-            applied: false,
+            applied: CursorGrab::Released,
         }
     }
 
-    /// The initial action, once the window exists; `focused` is its focus at that moment.
-    pub fn start(&mut self, focused: bool) -> Option<GrabAction> {
+    /// The initial actions, once the window exists; `focused` is its focus at that moment.
+    pub fn start(&mut self, focused: bool) -> &'static [GrabAction] {
         self.focused = focused;
         self.settle()
     }
 
-    /// The game asked to lock (`true`) or release (`false`) the pointer.
-    pub fn request(&mut self, lock: bool) -> Option<GrabAction> {
-        self.wanted = lock;
+    /// The game asked for a grab mode.
+    pub fn request(&mut self, grab: CursorGrab) -> &'static [GrabAction] {
+        self.wanted = grab;
         self.settle()
     }
 
     /// The window gained or lost focus.
-    pub fn focus(&mut self, focused: bool) -> Option<GrabAction> {
+    pub fn focus(&mut self, focused: bool) -> &'static [GrabAction] {
         self.focused = focused;
         self.settle()
     }
 
-    /// Whether the pointer is currently grabbed.
-    pub fn is_locked(&self) -> bool {
+    /// The grab currently in force.
+    pub fn applied(&self) -> CursorGrab {
         self.applied
     }
 
-    fn settle(&mut self) -> Option<GrabAction> {
-        let target = self.wanted && self.focused;
-        if target == self.applied {
+    /// Whether the pointer is currently locked (a confined pointer is not).
+    pub fn is_locked(&self) -> bool {
+        self.applied == CursorGrab::Locked
+    }
+
+    /// The OS refused a [`GrabAction::Confine`], so the pointer is still free; the next focus
+    /// change or request tries again.
+    pub fn confine_failed(&mut self) {
+        self.applied = CursorGrab::Released;
+    }
+
+    /// Whether an idle cursor may hide: only a free pointer's, since a locked one is hidden
+    /// already and a confined one is there to be seen.
+    pub fn idle_hide_allowed(&self) -> bool {
+        self.applied == CursorGrab::Released
+    }
+
+    fn settle(&mut self) -> &'static [GrabAction] {
+        use CursorGrab::{Confined, Locked, Released};
+        let target = if self.focused { self.wanted } else { Released };
+        let from = std::mem::replace(&mut self.applied, target);
+        match (from, target) {
+            (Released, Released) | (Locked, Locked) | (Confined, Confined) => &[],
+            (Released, Locked) => &[GrabAction::Lock],
+            (Released, Confined) => &[GrabAction::Confine],
+            (Locked | Confined, Released) => &[GrabAction::Release],
+            (Locked, Confined) => &[GrabAction::Release, GrabAction::Confine],
+            (Confined, Locked) => &[GrabAction::Release, GrabAction::Lock],
+        }
+    }
+}
+
+/// The pointer position of a soft confine, for where the OS cannot confine: the host keeps the OS
+/// pointer disassociated from the mouse, feeds raw motion here and warps the pointer to the result.
+/// All in physical pixels.
+#[derive(Debug)]
+pub struct SoftConfine {
+    pos: [f64; 2],
+    size: (u32, u32),
+    warped: Option<[i32; 2]>,
+    /// Neither an OS cursor position nor device motion has arrived since the start.
+    seed_unproven: bool,
+}
+
+impl SoftConfine {
+    /// Where a confine puts the pointer, soft or not: its `last` known spot, else the centre of a
+    /// `size` window.
+    pub fn seeded(last: Option<[f64; 2]>, size: (u32, u32)) -> Self {
+        let centre = [f64::from(size.0 / 2), f64::from(size.1 / 2)];
+        Self::new(last.unwrap_or(centre), size)
+    }
+
+    /// Starts at `seed`, clamped into a `size` window; the host places the pointer at
+    /// [`position`](Self::position) itself.
+    pub fn new(seed: [f64; 2], size: (u32, u32)) -> Self {
+        let mut confine = Self {
+            pos: seed,
+            size,
+            warped: None,
+            seed_unproven: true,
+        };
+        confine.clamp();
+        confine.warped = Some(confine.position());
+        confine
+    }
+
+    /// The clamped position, rounded to a pixel.
+    pub fn position(&self) -> [i32; 2] {
+        self.pos.map(|v| v.round() as i32)
+    }
+
+    /// Moves by raw device motion, stopping at the window's edges.
+    pub fn motion(&mut self, dx: f64, dy: f64) {
+        self.seed_unproven = false;
+        self.pos[0] += dx;
+        self.pos[1] += dy;
+        self.clamp();
+    }
+
+    /// The OS reported the pointer at `spot`. The seed may be stale (an unfocused window hears no
+    /// moves), so the first report before any device motion restarts the confine there and returns
+    /// where to place the pointer, which the seed may have moved away. Every other report is stale.
+    pub fn os_moved(&mut self, spot: [f64; 2]) -> Option<[i32; 2]> {
+        if !std::mem::take(&mut self.seed_unproven) {
             return None;
         }
-        self.applied = target;
-        Some(if target {
-            GrabAction::Lock
-        } else {
-            GrabAction::Release
-        })
+        self.pos = spot;
+        self.clamp();
+        self.warped = Some(self.position());
+        self.warped
+    }
+
+    /// The window changed size.
+    pub fn resize(&mut self, size: (u32, u32)) {
+        self.size = size;
+        self.clamp();
+    }
+
+    /// Where to warp the pointer: `Some` only when the pixel differs from the last one returned (or
+    /// seeded), so a pointer pressed against an edge is never warped again.
+    pub fn take_warp(&mut self) -> Option<[i32; 2]> {
+        let next = self.position();
+        (self.warped.replace(next) != Some(next)).then_some(next)
+    }
+
+    fn clamp(&mut self) {
+        let max = [self.size.0, self.size.1].map(|side| f64::from(side.saturating_sub(1)));
+        self.pos = [
+            self.pos[0].clamp(0.0, max[0]),
+            self.pos[1].clamp(0.0, max[1]),
+        ];
     }
 }
 
@@ -371,10 +477,19 @@ mod tests {
     const PRESSED: ElementState = ElementState::Pressed;
     const RELEASED: ElementState = ElementState::Released;
 
+    const LOCK: &[GrabAction] = &[GrabAction::Lock];
+    const CONFINE: &[GrabAction] = &[GrabAction::Confine];
+    const RELEASE: &[GrabAction] = &[GrabAction::Release];
+
     #[test]
     fn a_grab_starts_only_when_wanted() {
-        assert_eq!(PointerGrab::new(true).start(true), Some(GrabAction::Lock));
-        assert_eq!(PointerGrab::new(false).start(true), None);
+        assert_eq!(PointerGrab::new(CursorGrab::Locked).start(true), LOCK);
+        assert_eq!(PointerGrab::new(CursorGrab::Confined).start(true), CONFINE);
+        assert!(
+            PointerGrab::new(CursorGrab::Released)
+                .start(true)
+                .is_empty()
+        );
     }
 
     #[test]
@@ -383,6 +498,7 @@ mod tests {
             GrabAction::Lock.ops(),
             [HostOp::Recentre, HostOp::Lock, HostOp::Hide]
         );
+        assert_eq!(GrabAction::Confine.ops(), [HostOp::Confine, HostOp::Show]);
         assert_eq!(
             GrabAction::Release.ops(),
             [HostOp::Unlock, HostOp::Show, HostOp::RestartIdle]
@@ -391,44 +507,125 @@ mod tests {
 
     #[test]
     fn an_unfocused_start_does_not_grab_until_focus() {
-        let mut grab = PointerGrab::new(true);
-        assert_eq!(grab.start(false), None);
-        assert_eq!(grab.focus(true), Some(GrabAction::Lock));
+        let mut grab = PointerGrab::new(CursorGrab::Locked);
+        assert!(grab.start(false).is_empty());
+        assert_eq!(grab.focus(true), LOCK);
     }
 
     #[test]
     fn focus_loss_releases_and_regain_relocks() {
-        let mut grab = PointerGrab::new(true);
+        let mut grab = PointerGrab::new(CursorGrab::Locked);
         grab.start(true);
-        assert_eq!(grab.focus(false), Some(GrabAction::Release));
+        assert_eq!(grab.focus(false), RELEASE);
         assert!(!grab.is_locked());
-        assert_eq!(grab.focus(true), Some(GrabAction::Lock));
+        assert_eq!(grab.focus(true), LOCK);
         assert!(grab.is_locked());
     }
 
     #[test]
-    fn a_release_request_survives_refocus() {
-        let mut grab = PointerGrab::new(true);
+    fn focus_loss_releases_a_confine_and_regain_reconfines() {
+        let mut grab = PointerGrab::new(CursorGrab::Confined);
         grab.start(true);
-        assert_eq!(grab.request(false), Some(GrabAction::Release));
-        assert_eq!(grab.focus(true), None);
+        assert!(!grab.is_locked());
+        assert_eq!(grab.focus(false), RELEASE);
+        assert_eq!(grab.applied(), CursorGrab::Released);
+        assert_eq!(grab.focus(true), CONFINE);
+        assert_eq!(grab.applied(), CursorGrab::Confined);
+    }
+
+    #[test]
+    fn switching_between_lock_and_confine_releases_first() {
+        let mut grab = PointerGrab::new(CursorGrab::Locked);
+        grab.start(true);
+        assert_eq!(
+            grab.request(CursorGrab::Confined),
+            [GrabAction::Release, GrabAction::Confine]
+        );
+        assert_eq!(
+            grab.request(CursorGrab::Locked),
+            [GrabAction::Release, GrabAction::Lock]
+        );
+    }
+
+    #[test]
+    fn a_release_request_survives_refocus() {
+        let mut grab = PointerGrab::new(CursorGrab::Locked);
+        grab.start(true);
+        assert_eq!(grab.request(CursorGrab::Released), RELEASE);
+        assert!(grab.focus(true).is_empty());
     }
 
     #[test]
     fn a_lock_request_waits_for_focus() {
-        let mut grab = PointerGrab::new(false);
+        let mut grab = PointerGrab::new(CursorGrab::Released);
         grab.start(true);
         grab.focus(false);
-        assert_eq!(grab.request(true), None);
-        assert_eq!(grab.focus(true), Some(GrabAction::Lock));
+        assert!(grab.request(CursorGrab::Locked).is_empty());
+        assert_eq!(grab.focus(true), LOCK);
     }
 
     #[test]
     fn a_repeated_request_is_a_no_op() {
-        let mut grab = PointerGrab::new(false);
+        let mut grab = PointerGrab::new(CursorGrab::Released);
         grab.start(true);
-        assert_eq!(grab.request(true), Some(GrabAction::Lock));
-        assert_eq!(grab.request(true), None);
+        assert_eq!(grab.request(CursorGrab::Locked), LOCK);
+        assert!(grab.request(CursorGrab::Locked).is_empty());
+        grab.request(CursorGrab::Confined);
+        assert!(grab.request(CursorGrab::Confined).is_empty());
+    }
+
+    #[test]
+    fn only_a_free_pointer_may_idle_hide() {
+        let mut grab = PointerGrab::new(CursorGrab::Released);
+        grab.start(true);
+        assert!(grab.idle_hide_allowed());
+        grab.request(CursorGrab::Confined);
+        assert!(!grab.idle_hide_allowed());
+        grab.request(CursorGrab::Released);
+        assert!(grab.idle_hide_allowed());
+        grab.request(CursorGrab::Locked);
+        assert!(!grab.idle_hide_allowed());
+    }
+
+    #[test]
+    fn a_confine_seeds_at_the_last_spot_else_the_centre() {
+        assert_eq!(SoftConfine::seeded(None, (100, 80)).position(), [50, 40]);
+        let outside = Some([300.0, 10.0]);
+        assert_eq!(SoftConfine::seeded(outside, (100, 80)).position(), [99, 10]);
+    }
+
+    #[test]
+    fn a_soft_confine_clamps_at_every_edge_without_rewarping() {
+        for (push, at) in [
+            ([-500.0, 0.0], [0, 50]),
+            ([500.0, 0.0], [99, 50]),
+            ([0.0, -500.0], [50, 0]),
+            ([0.0, 500.0], [50, 79]),
+        ] {
+            let mut confine = SoftConfine::new([50.0, 50.0], (100, 80));
+            assert_eq!(confine.take_warp(), None);
+            confine.motion(push[0], push[1]);
+            assert_eq!(confine.take_warp(), Some(at));
+            confine.motion(push[0], push[1]);
+            assert_eq!(confine.take_warp(), None);
+        }
+    }
+
+    #[test]
+    fn sub_pixel_motion_warps_only_once_it_crosses_a_pixel() {
+        let mut confine = SoftConfine::new([10.0, 10.0], (100, 80));
+        confine.motion(0.3, 0.0);
+        assert_eq!(confine.take_warp(), None);
+        confine.motion(0.3, 0.0);
+        assert_eq!(confine.take_warp(), Some([11, 10]));
+    }
+
+    #[test]
+    fn a_shrink_reclamps_with_one_warp() {
+        let mut confine = SoftConfine::new([90.0, 70.0], (100, 80));
+        confine.resize((60, 40));
+        assert_eq!(confine.take_warp(), Some([59, 39]));
+        assert_eq!(confine.take_warp(), None);
     }
 
     fn route(

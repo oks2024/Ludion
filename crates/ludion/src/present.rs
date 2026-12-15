@@ -48,16 +48,17 @@ use std::time::{Duration, Instant};
 use crossbeam_channel::{Receiver, Sender};
 use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
-use ludion_engine::CursorMode;
 use ludion_engine::live::SIM_STOP_GRACE;
+use ludion_engine::{CursorGrab, CursorMode};
 use ludion_window::chrome::{
     self, CursorAutoHide, ExtentDebounce, FullscreenChord, GrabAction, HostOp, HostPlatform,
-    KeyRoute, PointerGrab, dev_title, game_title,
+    KeyRoute, PointerGrab, SoftConfine, dev_title, game_title,
 };
 use ludion_window::host_input::{HostInput, HostStamp};
 use ludion_window::mouse;
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition};
+use winit::error::ExternalError;
 use winit::event::{DeviceEvent, DeviceId, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{ModifiersState, PhysicalKey};
@@ -199,7 +200,13 @@ pub(crate) fn host_windowed(source: Source, options: StartOptions, role: WindowR
         modifiers: ModifiersState::empty(),
         chord: FullscreenChord::default(),
         cursor: None,
-        grab: PointerGrab::new(cursor == CursorMode::Locked),
+        grab: PointerGrab::new(match cursor {
+            CursorMode::Locked => CursorGrab::Locked,
+            CursorMode::Confined => CursorGrab::Confined,
+            CursorMode::AutoHide | CursorMode::Visible => CursorGrab::Released,
+        }),
+        soft: None,
+        last_cursor: None,
         extent: ExtentDebounce::default(),
         last_reported_mode: None,
     };
@@ -268,8 +275,8 @@ enum HostEvent {
     RenderFault(Diagnostic),
     /// The boot thread has ended, however it did: exit the loop.
     Ended,
-    /// The game asked to lock (`true`) or release (`false`) the pointer.
-    CursorLock(bool),
+    /// The game asked for a pointer grab mode.
+    CursorLock(CursorGrab),
     /// The game asked for a window mode (the player's options menu).
     WindowMode(ludion_engine::WindowMode),
 }
@@ -327,8 +334,12 @@ struct App {
     chord: FullscreenChord,
     /// Built with the window.
     cursor: Option<CursorAutoHide>,
-    /// Whether the pointer is grabbed (game request and window focus).
+    /// The pointer grab in force (game request and window focus).
     grab: PointerGrab,
+    /// Set while a confine is soft: the OS cannot confine, so the host moves the pointer.
+    soft: Option<SoftConfine>,
+    /// The pointer's last known position in physical pixels, a soft confine's start.
+    last_cursor: Option<[f64; 2]>,
     /// Settles drag-resizes before the render extent follows the window.
     extent: ExtentDebounce,
     /// The window mode last reported to the engine, so a report goes out only on change.
@@ -430,8 +441,8 @@ impl App {
         let focused = window.has_focus();
         self.window = Some(window);
         self.report_window_mode();
-        let action = self.grab.start(focused);
-        self.apply_grab(action);
+        let actions = self.grab.start(focused);
+        self.apply_grab(actions);
         Ok(())
     }
 
@@ -451,26 +462,33 @@ impl App {
         }
     }
 
-    /// Locked on macOS and Windows (relative mode / a 1×1 clip at the centre). Recentre first: see
-    /// `GrabAction::ops`. Where `Locked` is unsupported the pointer is only hidden. Every call is
-    /// best-effort.
+    /// Runs the grab actions in order. Locked on macOS and Windows (relative mode / a 1×1 clip at
+    /// the centre); recentre first, see `GrabAction::ops`. Where `Locked` is unsupported the pointer
+    /// is only hidden. A confine the OS cannot do (macOS) is a soft one: the pointer is locked in
+    /// place, visible, and the host moves it from device motion. A grab also reports the pointer
+    /// inside the window once its position is known. Every call is best-effort.
     // The window host owns the wall clock; the cursor timer never touches the sim.
     #[allow(clippy::disallowed_methods)]
-    fn apply_grab(&mut self, action: Option<GrabAction>) {
+    fn apply_grab(&mut self, actions: &[GrabAction]) {
         let Some(window) = self.window.clone() else {
             return;
         };
-        let Some(action) = action else {
+        if actions.is_empty() {
             return;
-        };
-        for op in action.ops() {
+        }
+        for op in actions.iter().flat_map(|action| action.ops()) {
             match op {
                 HostOp::Recentre => self.recentre(),
                 HostOp::Lock => {
                     let _ = window.set_cursor_grab(CursorGrabMode::Locked);
                 }
+                HostOp::Confine => self.confine(&window),
                 HostOp::Hide => window.set_cursor_visible(false),
                 HostOp::Unlock => {
+                    if let Some(soft) = self.soft.take() {
+                        self.last_cursor = Some(soft.position().map(f64::from));
+                    }
+                    self.input.soft_cursor(false);
                     let _ = window.set_cursor_grab(CursorGrabMode::None);
                 }
                 HostOp::Show => window.set_cursor_visible(true),
@@ -480,13 +498,69 @@ impl App {
             }
         }
         self.look_motion.set_locked(self.grab.is_locked());
+        let input_tx = &self.input_tx;
+        self.input
+            .grabbed(self.grab.applied(), Some(Instant::now()), |value, stamp| {
+                let _ = input_tx.send((value, stamp));
+            });
+    }
+
+    /// The OS confine, which clamps the pointer and reports it itself, else the soft one, which
+    /// starts at a spot the host picks.
+    fn confine(&mut self, window: &Window) {
+        match window.set_cursor_grab(CursorGrabMode::Confined) {
+            Ok(()) => {}
+            Err(ExternalError::NotSupported(_)) => {
+                let seed = SoftConfine::seeded(self.last_cursor, self.surface_size);
+                self.input.soft_cursor(true);
+                self.place_soft(window, seed.position());
+                self.soft = Some(seed);
+            }
+            Err(_) => self.grab.confine_failed(),
+        }
+    }
+
+    /// Warps a soft-confined pointer and tells the sim where it now is.
+    fn place_soft(&mut self, window: &Window, at: [i32; 2]) {
+        warp_and_hold(window, at);
+        self.route_cursor(at);
+    }
+
+    /// Tells the sim of a pointer position the host chose.
+    // The arrival instant is host-side only: it never reaches the sim, a hash or a replay.
+    #[allow(clippy::disallowed_methods)]
+    fn route_cursor(&mut self, at: [i32; 2]) {
+        let (embedded, surface_size) = (self.embedded.as_ref(), self.surface_size);
+        let input_tx = &self.input_tx;
+        self.input.host_cursor(
+            at,
+            Some(Instant::now()),
+            |x, y| map_cursor(embedded, surface_size, x, y),
+            |value, stamp| {
+                let _ = input_tx.send((value, stamp));
+            },
+        );
+    }
+
+    /// Tells the sim a confine's position that no frame could place when it was chosen.
+    fn retry_cursor(&mut self, now: Instant) {
+        let (embedded, surface_size) = (self.embedded.as_ref(), self.surface_size);
+        let input_tx = &self.input_tx;
+        self.input.retry_host_cursor(
+            Some(now),
+            |x, y| map_cursor(embedded, surface_size, x, y),
+            |value, stamp| {
+                let _ = input_tx.send((value, stamp));
+            },
+        );
     }
 
     /// Moves the pointer to the window's centre.
-    fn recentre(&self) {
+    fn recentre(&mut self) {
         if let Some(window) = &self.window {
             let (w, h) = self.surface_size;
             let _ = window.set_cursor_position(PhysicalPosition::new(w / 2, h / 2));
+            self.last_cursor = Some([f64::from(w / 2), f64::from(h / 2)]);
         }
     }
 
@@ -546,6 +620,12 @@ impl App {
     }
 }
 
+/// Places a soft-confined pointer and locks it there again: macOS re-associates the mouse on a warp.
+fn warp_and_hold(window: &Window, [x, y]: [i32; 2]) {
+    let _ = window.set_cursor_position(PhysicalPosition::new(x, y));
+    let _ = window.set_cursor_grab(CursorGrabMode::Locked);
+}
+
 /// Maps a cursor position in window-surface physical pixels to render-target pixels, against the
 /// window's current size and the size of the frame the render thread last presented — the same
 /// two dimensions the blit letterboxes against. `None` before a surface is attached or before
@@ -586,6 +666,12 @@ impl ApplicationHandler<HostEvent> for App {
             let now = Instant::now();
             self.input.motion(delta.0, delta.1, Some(now));
             self.look_motion.store(self.input.motion_total(), Some(now));
+            if let (Some(soft), Some(window)) = (&mut self.soft, &self.window) {
+                // Device deltas are taken as logical points, which holds on macOS, the only
+                // platform that soft-confines: Windows has the OS confine.
+                let scale = window.scale_factor();
+                soft.motion(delta.0 * scale, delta.1 * scale);
+            }
         }
     }
 
@@ -597,9 +683,9 @@ impl ApplicationHandler<HostEvent> for App {
                 self.request_stop();
             }
             HostEvent::Ended => event_loop.exit(),
-            HostEvent::CursorLock(lock) => {
-                let action = self.grab.request(lock);
-                self.apply_grab(action);
+            HostEvent::CursorLock(grab) => {
+                let actions = self.grab.request(grab);
+                self.apply_grab(actions);
             }
             // A request always applies: a start flag decides only the start.
             HostEvent::WindowMode(mode) => {
@@ -627,8 +713,14 @@ impl ApplicationHandler<HostEvent> for App {
             event_loop.exit();
             return;
         }
-        let locked = self.grab.is_locked();
-        if !locked
+        if let Some(at) = self.soft.as_mut().and_then(SoftConfine::take_warp)
+            && let Some(window) = self.window.clone()
+        {
+            self.place_soft(&window, at);
+        }
+        self.retry_cursor(now);
+        let may_hide = self.grab.idle_hide_allowed();
+        if may_hide
             && let Some(cursor) = &mut self.cursor
             && let Some(visible) = cursor.poll(now)
             && let Some(window) = &self.window
@@ -642,12 +734,13 @@ impl ApplicationHandler<HostEvent> for App {
         }
         let next = [
             self.stop_timer.deadline(),
-            if locked {
-                None
-            } else {
+            if may_hide {
                 self.cursor.as_ref().and_then(CursorAutoHide::deadline)
+            } else {
+                None
             },
             self.extent.deadline(),
+            self.input.retry_deadline(now),
         ]
         .into_iter()
         .flatten()
@@ -667,6 +760,9 @@ impl ApplicationHandler<HostEvent> for App {
             WindowEvent::CloseRequested => self.request_stop(),
             WindowEvent::Resized(size) => {
                 self.surface_size = (size.width, size.height);
+                if let Some(soft) = &mut self.soft {
+                    soft.resize(self.surface_size);
+                }
                 // The render thread reconfigures the swapchain on its next present; nothing to
                 // redraw here, since the sim thread — not this one — paints the window.
                 // The render extent follows once the drag settles (`about_to_wait`).
@@ -715,17 +811,28 @@ impl ApplicationHandler<HostEvent> for App {
                     embedded.stop_rumble();
                 }
                 self.route_input(&event);
-                let action = self.grab.focus(focused);
-                self.apply_grab(action);
+                let actions = self.grab.focus(focused);
+                self.apply_grab(actions);
             }
             // Locked: the cursor position is frozen, so nothing is forwarded and the auto-hide idles.
-            WindowEvent::CursorMoved { .. } if self.grab.is_locked() => {}
-            WindowEvent::CursorMoved { .. } => {
+            // A confined pointer moves and routes like a free one, except under a soft confine,
+            // where the router drops these stale positions; `os_moved` picks out the one that is not.
+            WindowEvent::CursorMoved { position, .. } if self.grab.is_locked() => {
+                self.last_cursor = Some([position.x, position.y]);
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                self.last_cursor = Some([position.x, position.y]);
                 if let Some(cursor) = &mut self.cursor
                     && let Some(visible) = cursor.on_motion(Instant::now())
                     && let Some(window) = &self.window
                 {
                     window.set_cursor_visible(visible);
+                }
+                if let Some(soft) = &mut self.soft
+                    && let Some(at) = soft.os_moved([position.x, position.y])
+                    && let Some(window) = self.window.clone()
+                {
+                    self.place_soft(&window, at);
                 }
                 self.route_input(&event);
             }
@@ -760,7 +867,7 @@ fn spawn_waiter_thread(
     ctrl_c: Receiver<()>,
     ended: Receiver<()>,
     render_fault: Receiver<Diagnostic>,
-    cursor_lock: Receiver<bool>,
+    cursor_lock: Receiver<CursorGrab>,
     window_mode: Receiver<ludion_engine::WindowMode>,
     internal_stop: Receiver<()>,
     proxy: EventLoopProxy<HostEvent>,
