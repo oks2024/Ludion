@@ -263,3 +263,12 @@ Serve a hand scene in the editor (`node scripts/editor.mjs <project>`), Level De
 - [ ] Mixed prefab (sim `Collider` root, presentation visual): delete the root, Ctrl+Z: each its own kind.
 - [ ] Delete a parented sim subtree, Ctrl+Z, Ctrl+Y: still works.
 - [ ] Ctrl+S: the saved YAML has `presentation: true` on the restored parts.
+
+## Scene bases (an external game's request 0010)
+Walk: `Plan/walks/scene-base-editor.md`. Serve a project whose default scene has `base:` (the staged `scene-base-variant.yaml`), Level Designer view:
+- [ ] Inherited rows in the hierarchy are tagged `base`; the root shows the base file and **Open base**.
+- [ ] Select an inherited entity: the inspector is read-only with the "Inherited from" note, no gizmo, Destroy disabled.
+- [ ] Move an own entity, Ctrl+S: the derived file changes only that entity, the base file is untouched.
+- [ ] Edit the base on disk with an own edit pending: no reload, the banner shows `L1859`.
+- [ ] Lighter view: the inherited sun card is read-only with the note and **Open base**; the rebake lever still works.
+- [ ] **Open base** with unsaved edits asks to discard; accepted, the base loads untagged and editable.

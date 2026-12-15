@@ -34,6 +34,7 @@ pub(crate) fn restore(
     let report = engine.restore_from_value(&params.snapshot)?;
     // The restored world is not the file's: a later restart names no path.
     engine.set_current_scene_path(None);
+    engine.assume_base_edits();
     // The world was replaced — notify `scene.changed` subscribers (dropped if none are open).
     engine.push_event(Event::SceneChanged(SceneChangedData {
         kind: SceneChangeKind::Restore,

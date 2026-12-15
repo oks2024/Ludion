@@ -53,6 +53,9 @@ import {
   type ContextVoxel,
 } from './terminal/context';
 import { docParts } from './shell/docpath';
+import { canEditSelection, inheritedFrom, parseSceneBase, type SceneBase } from './editor/scene-base';
+import { pickScene } from './shell/sceneList';
+import { ask } from '@tauri-apps/plugin-dialog';
 
 /** The editor's play/edit toggle (Plan/phase-6-editing.md design decision #6). Edit mode pausing the
  *  sim is an editor convention enforced here, not by the engine -- a running world stays editable
@@ -383,6 +386,8 @@ export default function App() {
   const [entityCount, setEntityCount] = useState(0);
   // A mode/save command failure surfaced by the session strip (the 42px strip has no room inline).
   const [sessionError, setSessionError] = useState<DiagnosticView | null>(null);
+  // The served scene's `base:` provenance (`engine.describe` → `scene_base`); null for a plain scene.
+  const [sceneBase, setSceneBase] = useState<SceneBase | null>(null);
   // The Voxel Artist view's contributions to the shell: its `voxel` context block (the persona's
   // file promises it exists) and its status-bar line. Both are view-owned, App-held, because the
   // context file and the status bar are.
@@ -444,6 +449,7 @@ export default function App() {
     setSessionError(null);
     setFrameStatus(NO_FRAMES);
     setEntityCount(0);
+    setSceneBase(null);
   }, [clearReconnectTimer]);
 
   // The project's own game, host-spawned at the game slot (decision 5, `Plan/editor-open-project.md`).
@@ -653,6 +659,27 @@ export default function App() {
     };
   }, [client, selection, activeView]);
 
+  // `engine.describe` is heavy, so the provenance is read on connect and on each `scene.changed`,
+  // never polled. A failure reads as "no base" without a banner.
+  const refreshSceneBase = useCallback(async (active: ProtocolClient): Promise<void> => {
+    try {
+      const next = parseSceneBase(await active.call({ method: 'engine.describe' }));
+      if (clientRef.current === active) {
+        setSceneBase(next);
+      }
+    } catch {
+      if (clientRef.current === active) {
+        setSceneBase(null);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    if (client !== null) {
+      void refreshSceneBase(client);
+    }
+  }, [client, refreshSceneBase]);
+
   // Tracks the served scene's dirty state via the `scene.changed` event channel (Plan/phase-6-editing):
   // any mutation clears once the engine confirms it landed, and a non-null `path` in the
   // event prefills the save-path input so a fresh session doesn't need the human to type it in.
@@ -668,6 +695,7 @@ export default function App() {
       if (!sub.accepts(event.sub)) {
         return;
       }
+      void refreshSceneBase(client);
       // Another client may reuse one of our request ids, so an own save matches by id and the path
       // it sent. See `sceneChangeOutcome`.
       const outcome = sceneChangeOutcome(event.data, ownSaveIdsRef.current, savePathRef.current);
@@ -699,7 +727,31 @@ export default function App() {
       offEvent();
       sub.close();
     };
-  }, [client]);
+  }, [client, refreshSceneBase]);
+
+  // Opens a base layer through the scene picker's discard-confirm path.
+  const handleOpenBase = useCallback(
+    async (path: string): Promise<void> => {
+      const active = clientRef.current;
+      if (active === null) {
+        return;
+      }
+      try {
+        const outcome = await pickScene(path, {
+          dirty,
+          savePath,
+          confirm: (message) => ask(message, { title: 'Discard changes?', kind: 'warning' }),
+          load: (p) => active.call({ method: 'scene.load', params: { path: p } }),
+        });
+        if (outcome === 'loaded') {
+          setSessionError(null);
+        }
+      } catch (err) {
+        setSessionError(toDiagnostic(err));
+      }
+    },
+    [dirty, savePath],
+  );
 
   // Subscribe to the engine's `log` channel and surface warn/error entries as a banner. Its whole
   // reason to exist: the live loop reports a render failure (a missing texture, a bad extract) as an
@@ -792,11 +844,11 @@ export default function App() {
 
   const handleDuplicate = useCallback(async (): Promise<void> => {
     const active = clientRef.current;
-    if (active === null || selection === null) {
+    if (active === null || selection === null || !canEditSelection(sceneBase, [selection])) {
       return;
     }
     finishSpawn(await duplicateEntity(selection, (cmd) => active.call(cmd)));
-  }, [selection, finishSpawn]);
+  }, [selection, sceneBase, finishSpawn]);
 
   // Destroy reports its whole cascade through the group path. On success clear the selection (only if
   // it's still the entity we just destroyed); on a partial failure the records that landed are still
@@ -804,7 +856,7 @@ export default function App() {
   const handleDestroy = useCallback(async (): Promise<void> => {
     const active = clientRef.current;
     const victim = selection;
-    if (active === null || victim === null) {
+    if (active === null || victim === null || !canEditSelection(sceneBase, [victim])) {
       return;
     }
     const result = await destroyEntity(victim, (cmd) => active.call(cmd));
@@ -817,7 +869,7 @@ export default function App() {
       setUndoError(null);
       setSelection((current) => (current !== null && sameEntity(current, victim) ? null : current));
     }
-  }, [selection, handleMutationGroup]);
+  }, [selection, sceneBase, handleMutationGroup]);
 
   // A gizmo drag reports its ONE undo entry here (decision #7) — deliberately NOT through
   // `handleMutation`: the drag's throttled preview `component.set`s bypass the undo stack entirely, and
@@ -1279,6 +1331,8 @@ export default function App() {
           onMutation={handleMutation}
           sceneName={sceneName}
           onLighterContext={setLighterContext}
+          sceneBase={sceneBase}
+          onOpenBase={(path) => void handleOpenBase(path)}
           onEditEntry={handleEditEntry}
           onDirty={handleDirty}
           connection={connection}
@@ -1326,9 +1380,18 @@ export default function App() {
               onEditGroup={handleEditGroup}
               onEntityCount={setEntityCount}
               sceneName={sceneName}
+              sceneBase={sceneBase}
+              onOpenBase={(path) => void handleOpenBase(path)}
             />
             <PrefabBrowser root={sceneRoot} mode={mode} onPlace={(rel, x, y) => void handlePlacePrefab(rel, x, y)} />
-            <Inspector client={session.client} selection={selection} onMutation={handleMutation} mode={mode} />
+            <Inspector
+              client={session.client}
+              selection={selection}
+              onMutation={handleMutation}
+              mode={mode}
+              sceneBase={sceneBase}
+              onOpenBase={(path) => void handleOpenBase(path)}
+            />
           </div>
 
           {/* Center column: viewport (+ relocated editor controls) over the kit shelf. */}
@@ -1347,6 +1410,7 @@ export default function App() {
               pointer={pointer}
               onPointerChange={setPointer}
               placeResolverRef={placeResolverRef}
+              selectionLocked={inheritedFrom(sceneBase, selection) !== null}
             />
             <PalettePanel
               mode={mode}
@@ -1354,6 +1418,7 @@ export default function App() {
               onSpawn={(command) => void handleSpawn(command)}
               onDuplicate={() => void handleDuplicate()}
               onDestroy={() => void handleDestroy()}
+              selectionLocked={selection !== null && !canEditSelection(sceneBase, [selection])}
             />
           </div>
 

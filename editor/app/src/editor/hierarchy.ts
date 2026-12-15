@@ -339,12 +339,16 @@ function instanceName(rootRow: HierarchyRow | undefined, link: PrefabLink): stri
 }
 
 /**
- * The legal reparent targets for `subject`: every entity except itself and its own descendants
- * (parenting to a descendant would create a cycle; the editor simply doesn't offer it), plus a leading
- * "none" option (un-parent). Cycle-safe: descendant collection walks the raw `Parent` graph with a
+ * The legal reparent targets for `subject`: every entity except itself, its descendants (a cycle) and
+ * any `locked` entity (an own child of an inherited entity is a reference the save refuses), plus a
+ * leading "none" option (un-parent). Cycle-safe: descendant collection walks the raw `Parent` graph with a
  * visited set, so an existing cycle elsewhere can't make it loop forever.
  */
-export function parentOptions(rows: readonly HierarchyRow[], subject: EntityId): ParentOption[] {
+export function parentOptions(
+  rows: readonly HierarchyRow[],
+  subject: EntityId,
+  locked: (entity: EntityId) => boolean = () => false,
+): ParentOption[] {
   const subjectKey = entityKey(subject);
   const childrenByParent = new Map<string, string[]>();
   for (const row of rows) {
@@ -376,7 +380,7 @@ export function parentOptions(rows: readonly HierarchyRow[], subject: EntityId):
 
   const options: ParentOption[] = [{ entity: null, label: '(none)' }];
   for (const row of [...rows].sort(byIndex)) {
-    if (excluded.has(entityKey(row.entity))) {
+    if (excluded.has(entityKey(row.entity)) || locked(row.entity)) {
       continue;
     }
     options.push({ entity: row.entity, label: displayName(row) });
@@ -404,10 +408,18 @@ export function reparentCommand(subject: EntityId, current: EntityId | null, cho
 /**
  * The command for dropping `subject` onto `target` (`null` = the scene-root row, un-parent), or `null`
  * when the drop is refused or a no-op: `target` must be a legal reparent option (never `subject` or one
- * of its descendants) and differ from the parent `subject` already has.
+ * of its descendants) and differ from the parent `subject` already has; a `locked` subject is never moved.
  */
-export function dropCommand(rows: readonly HierarchyRow[], subject: EntityId, target: EntityId | null): Command | null {
-  const legal = parentOptions(rows, subject).some((o) => sameEntity(o.entity, target));
+export function dropCommand(
+  rows: readonly HierarchyRow[],
+  subject: EntityId,
+  target: EntityId | null,
+  locked: (entity: EntityId) => boolean = () => false,
+): Command | null {
+  if (locked(subject)) {
+    return null;
+  }
+  const legal = parentOptions(rows, subject, locked).some((o) => sameEntity(o.entity, target));
   if (!legal) {
     return null;
   }

@@ -10,8 +10,8 @@ use ludion_core::time::FrameIndex;
 use ludion_ecs::{SystemCtx, World};
 use ludion_engine::{Engine, EngineBuilder, Name, SceneSwitch, replay_hashes_with};
 use ludion_protocol::command::{
-    AssetReloadParams, ComponentSetParams, EntityDestroyParams, SceneCheckParams, SceneLoadParams,
-    SceneSaveParams, SimStepParams,
+    AssetReloadParams, CheckpointNameParams, ComponentSetParams, EntityDestroyParams,
+    EntitySpawnParams, SceneCheckParams, SceneLoadParams, SceneSaveParams, SimStepParams,
 };
 use ludion_protocol::{Command, ResponseBody};
 use ludion_sim::WorldHash;
@@ -646,6 +646,88 @@ fn reloading_a_base_file_reloads_the_scene_from_disk() {
     // An unrelated file is ignored.
     std::fs::write(root.join("other.yaml"), "format: 1\nentities: []\n").unwrap();
     assert!(reload(&mut engine, "other.yaml").unwrap().is_empty());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_checkpoint_restore_counts_as_unsaved_own_edits() {
+    let root = save_root("restore-flag");
+    let mut engine = plain(&root)
+        .checkpoints(ludion_engine::CheckpointConfig::default())
+        .build()
+        .unwrap();
+    load(&mut engine, "svariant.yaml").unwrap();
+    save(&mut engine, "svariant.yaml").unwrap();
+    let slot = || CheckpointNameParams {
+        name: "a".to_owned(),
+    };
+    engine.execute(Command::CheckpointCapture(slot())).unwrap();
+    engine.execute(Command::CheckpointRestore(slot())).unwrap();
+    step(&mut engine, 1);
+    let refused = reload(&mut engine, "sbase.yaml").unwrap_err();
+    assert_eq!(refused.code.to_string(), "L1859");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_base_reload_refuses_to_discard_unsaved_own_edits() {
+    let root = save_root("unsaved");
+    let mut engine = plain(&root).build().unwrap();
+    load(&mut engine, "svariant.yaml").unwrap();
+    let extra = |n: u32| {
+        SBASE.replace(
+            "  - name: hud\n",
+            &format!("  - name: extra{n}\n    components:\n      Transform: {{}}\n  - name: hud\n"),
+        )
+    };
+
+    // An edit to an inherited entity never blocks: it cannot be saved anyway.
+    let eye = id_of(&mut engine, "eye");
+    set_component(&mut engine, eye, "Transform", moved());
+    std::fs::write(root.join("sbase.yaml"), extra(1)).unwrap();
+    reload(&mut engine, "sbase.yaml").unwrap();
+    assert!(names(&mut engine).contains(&"extra1".to_owned()));
+
+    // An edit to an own entity does.
+    let own = id_of(&mut engine, "crate");
+    set_component(&mut engine, own, "Transform", moved());
+    std::fs::write(root.join("sbase.yaml"), extra(2)).unwrap();
+    let hash = engine.world_hash().unwrap();
+    let refused = reload(&mut engine, "sbase.yaml").unwrap_err();
+    assert_eq!(refused.code.to_string(), "L1859");
+    assert_eq!(refused.path.as_deref(), Some("sbase.yaml"));
+    assert_eq!(engine.world_hash().unwrap(), hash);
+    assert!(!names(&mut engine).contains(&"extra2".to_owned()));
+
+    // A save clears it.
+    save(&mut engine, "svariant.yaml").unwrap();
+    reload(&mut engine, "sbase.yaml").unwrap();
+    assert!(names(&mut engine).contains(&"extra2".to_owned()));
+
+    // A spawn counts; a load clears it.
+    engine
+        .execute(Command::EntitySpawn(EntitySpawnParams {
+            name: Some("fresh".to_owned()),
+            components: std::collections::BTreeMap::new(),
+            presentation: false,
+        }))
+        .unwrap();
+    std::fs::write(root.join("sbase.yaml"), extra(3)).unwrap();
+    assert_eq!(
+        reload(&mut engine, "sbase.yaml")
+            .unwrap_err()
+            .code
+            .to_string(),
+        "L1859"
+    );
+    load(&mut engine, "svariant.yaml").unwrap();
+    reload(&mut engine, "sbase.yaml").unwrap();
+
+    // Stepping is not an edit.
+    step(&mut engine, 2);
+    std::fs::write(root.join("sbase.yaml"), extra(4)).unwrap();
+    reload(&mut engine, "sbase.yaml").unwrap();
+    assert!(names(&mut engine).contains(&"extra4".to_owned()));
     let _ = std::fs::remove_dir_all(&root);
 }
 

@@ -18,6 +18,8 @@ interface PalettePanelProps {
   readonly onDuplicate: () => void;
   /** Destroy the current selection (and un-parent its children). */
   readonly onDestroy: () => void;
+  /** The selection is inherited from a base scene: it can only be duplicated or destroyed there. */
+  readonly selectionLocked?: boolean;
 }
 
 /** A generic mark per archetype id (the kit is hand-maintained, so a small icon map is fine). Missing
@@ -71,7 +73,7 @@ const FALLBACK_ICON: ReactNode = (
   </svg>
 );
 
-export function PalettePanel({ mode, selection, onSpawn, onDuplicate, onDestroy }: PalettePanelProps) {
+export function PalettePanel({ mode, selection, onSpawn, onDuplicate, onDestroy, selectionLocked = false }: PalettePanelProps) {
   const editing = mode === 'edit';
   const hasSelection = selection !== null;
   return (
@@ -80,10 +82,22 @@ export function PalettePanel({ mode, selection, onSpawn, onDuplicate, onDestroy 
         Kit library
         <span className="count">{ARCHETYPES.length} parts</span>
         <div className="head-actions">
-          <button type="button" className="icon-btn" disabled={!editing || !hasSelection} onClick={onDuplicate}>
+          <button
+            type="button"
+            className="icon-btn"
+            disabled={!editing || !hasSelection || selectionLocked}
+            title={selectionLocked ? 'inherited from the base — edit it there' : undefined}
+            onClick={onDuplicate}
+          >
             Duplicate
           </button>
-          <button type="button" className="icon-btn" disabled={!editing || !hasSelection} onClick={onDestroy}>
+          <button
+            type="button"
+            className="icon-btn"
+            disabled={!editing || !hasSelection || selectionLocked}
+            title={selectionLocked ? 'inherited from the base — edit it there' : undefined}
+            onClick={onDestroy}
+          >
             Destroy
           </button>
         </div>

@@ -939,6 +939,43 @@ button.project-name:hover {
   font-size: 11px;
 }
 
+.tree-row.inherited {
+  color: var(--text-3);
+}
+
+.tree-row .flag.base {
+  flex: 0 0 auto;
+  color: var(--text-3);
+  font-size: 10px;
+}
+
+.tree-root .base-chip {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-3);
+  font-size: 11px;
+  font-weight: 400;
+}
+
+.tree-root .base-chip button,
+.insp-open-base {
+  padding: 1px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-2);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.tree-root .base-chip button:hover,
+.insp-open-base:hover {
+  color: var(--text);
+  border-color: var(--accent);
+}
+
 .tree-row.selected {
   background: var(--accent-dim);
   color: var(--text);
@@ -1085,6 +1122,16 @@ button.project-name:hover {
   padding: 16px 12px;
   color: var(--text-3);
   font-size: 12px;
+}
+
+.insp-inherited {
+  padding: 10px 12px 6px;
+  color: var(--text-3);
+  font-size: 12px;
+}
+
+.insp-open-base {
+  margin: 0 12px 8px;
 }
 
 .card {
@@ -4341,6 +4388,9 @@ button.project-name:hover {
 }
 
 .lt-fields {
+  border: 0;
+  margin: 0;
+  padding: 0;
   display: flex;
   flex-direction: column;
   gap: 7px;
@@ -4528,6 +4578,12 @@ button.project-name:hover {
   font-size: 10.5px;
   line-height: 1.5;
   text-wrap: pretty;
+}
+
+.lt-inherited {
+  margin: 0 0 6px;
+  color: var(--text-3);
+  font-size: 12px;
 }
 
 .lt-foot-warn {

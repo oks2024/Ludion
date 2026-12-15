@@ -231,6 +231,12 @@ describe('buildTree', () => {
 // --- parentOptions -----------------------------------------------------------------------------------
 
 describe('parentOptions', () => {
+  it('omits locked rows, keeping (none)', () => {
+    const rows = [row(0, 'a', null), row(1, 'b', null), row(2, 'c', null)];
+    const options = parentOptions(rows, E(0), (e) => e.index === 1);
+    expect(options.map((o) => o.entity?.index ?? null)).toEqual([null, 2]);
+  });
+
   it('leads with a "none" option', () => {
     const options = parentOptions([row(0, 'a', null)], E(0));
     expect(options[0]).toEqual({ entity: null, label: '(none)' });
@@ -309,6 +315,13 @@ describe('reparentCommand', () => {
 
 describe('dropCommand', () => {
   const rows = [row(0, 'root', null), row(1, 'mid', E(0)), row(2, 'leaf', E(1)), row(3, 'other', null)];
+
+  it('refuses a locked subject and a locked target', () => {
+    const locked = (e: EntityId): boolean => e.index === 2 || e.index === 3;
+    expect(dropCommand(rows, E(2), E(0), locked)).toBeNull();
+    expect(dropCommand(rows, E(1), E(3), locked)).toBeNull();
+    expect(dropCommand(rows, E(1), null, locked)).not.toBeNull();
+  });
 
   it('drops onto a legal target as a world-keeping reparent', () => {
     expect(dropCommand(rows, E(2), E(3))).toEqual({

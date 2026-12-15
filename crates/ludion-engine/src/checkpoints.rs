@@ -1099,6 +1099,7 @@ impl Engine {
             return Err(diagnostic);
         }
         self.set_current_scene_path(slot.scene_path.clone());
+        self.assume_base_edits();
         self.push_event(Event::SceneChanged(SceneChangedData {
             kind: SceneChangeKind::CheckpointRestore,
             path: slot.scene_path.clone(),

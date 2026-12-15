@@ -14,6 +14,8 @@
 //     back with `component.set`, and every successful mutation is reported through `onMutation` with
 //     the exact command sent and the body it resolved with (the body carries the `previous` value the
 //     undo stack needs — reporting it is load-bearing).
+// An entity inherited from the scene's `base:` keeps the read-only face in either mode, with a note
+// naming its layer file and an Open base button.
 //
 // Selection is lifted to `App` (props + local `useState`, no context) so the viewport's selection
 // overlay reads the same handle: this component renders the current `selection` and reports clicks via
@@ -31,6 +33,7 @@ import { DiagnosticBanner } from './DiagnosticBanner';
 import { usePolling } from './usePolling';
 import { FieldWidget, type FieldCommit } from './FieldWidgets';
 import { useComponentCommit, type MutationReport } from './useComponentCommit';
+import { baseToOpen, inheritedFrom, type SceneBase } from '../editor/scene-base';
 import { deriveFields, valueAtPath, type FieldDescriptor } from './inspect-fields';
 
 interface InspectorProps {
@@ -39,6 +42,9 @@ interface InspectorProps {
   readonly onMutation: (report: MutationReport) => void;
   /** Play = read-only pretty-print; edit = widget forms wired to `component.set`. */
   readonly mode: EditorMode;
+  /** The served scene's `base:` provenance; an inherited selection is read-only here. */
+  readonly sceneBase?: SceneBase | null;
+  readonly onOpenBase?: (path: string) => void;
 }
 
 /** How often the entity list refreshes (~3 Hz) — the low-Hz poll the architecture doc prescribes in
@@ -52,13 +58,14 @@ export function entityKey(entity: { index: number; generation: number }): string
   return `${entity.index}:${entity.generation}`;
 }
 
-export function Inspector({ client, selection, onMutation, mode }: InspectorProps) {
+export function Inspector({ client, selection, onMutation, mode, sceneBase = null, onOpenBase }: InspectorProps) {
   // The registry's component schemas (name → JSON Schema), fetched once. Their keys are the component
   // names the poll asks `query.entities` to include.
   const [componentSchemas, setComponentSchemas] = useState<Record<string, unknown> | null>(null);
   const [entities, setEntities] = useState<readonly EntityMatch[]>([]);
   const [error, setError] = useState<DiagnosticView | null>(null);
   const selectedKey = selection === null ? null : entityKey(selection);
+  const inheritedFile = inheritedFrom(sceneBase, selection);
   // Kept as a ref so field handlers report through the latest `onMutation` without threading it into
   // the commit callback's dependency chain.
   const onMutationRef = useRef(onMutation);
@@ -116,7 +123,19 @@ export function Inspector({ client, selection, onMutation, mode }: InspectorProp
           <p className="insp-hint">Select an entity to inspect its components.</p>
         ) : (
           <div className="insp-body">
-            {mode === 'edit' ? (
+            {inheritedFile !== null && sceneBase !== null && (
+              <>
+                <p className="insp-inherited">
+                  Inherited from <code>{inheritedFile}</code> — read-only here; edit it in the base.
+                </p>
+                {onOpenBase !== undefined && (
+                  <button type="button" className="insp-open-base" onClick={() => onOpenBase(baseToOpen(sceneBase, selection))}>
+                    Open base
+                  </button>
+                )}
+              </>
+            )}
+            {mode === 'edit' && inheritedFile === null ? (
               <EditableComponents
                 client={client}
                 entity={selected.entity}

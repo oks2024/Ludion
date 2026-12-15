@@ -5,6 +5,9 @@
 // `<select>`'s edit-mode gating, the pointer-driven drag-to-reparent, and reporting the entity count
 // up to the status bar.
 //
+// In a based scene (`scene-base.ts`) inherited rows carry a `base` tag and cannot be dragged, reparented
+// onto, or edited; the scene-root row names the base and opens it.
+//
 // Drag uses pointer events, not HTML5 drag-and-drop: Tauri on Windows intercepts DnD while the window's
 // drag-drop handling is on. No pointer capture — it would starve the other rows' `pointerenter`.
 //
@@ -44,6 +47,7 @@ import { reparentEntries } from './mutations';
 import { runInstanceAction, revertPartPointer, type InstanceOp } from './prefab-actions';
 import { canRevertPointer, parseOverrides, shouldRefresh } from './prefab-overrides';
 import type { UndoEntry } from './undo';
+import { inheritedFrom, type SceneBase } from './scene-base';
 
 interface HierarchyPanelProps {
   readonly client: ProtocolClient;
@@ -56,6 +60,10 @@ interface HierarchyPanelProps {
   readonly onEntityCount: (count: number) => void;
   /** The scene root label (scene file basename), or null before a scene path is known. */
   readonly sceneName: string | null;
+  /** The served scene's `base:` provenance, or null for a plain scene. */
+  readonly sceneBase?: SceneBase | null;
+  /** Opens a base layer (discard-confirm included); `App` owns the load. */
+  readonly onOpenBase?: (path: string) => void;
 }
 
 const POLL_INTERVAL_MS = 300;
@@ -75,7 +83,7 @@ interface DragSession {
   active: boolean;
 }
 
-export function HierarchyPanel({ client, mode, selection, onSelect, onEditGroup, onEntityCount, sceneName }: HierarchyPanelProps) {
+export function HierarchyPanel({ client, mode, selection, onSelect, onEditGroup, onEntityCount, sceneName, sceneBase = null, onOpenBase }: HierarchyPanelProps) {
   const [rows, setRows] = useState<readonly HierarchyRow[]>([]);
   const [error, setError] = useState<DiagnosticView | null>(null);
 
@@ -155,9 +163,11 @@ export function HierarchyPanel({ client, mode, selection, onSelect, onEditGroup,
   const tree = useMemo(() => buildTree(rows, overrides, collapsed), [rows, overrides, collapsed]);
   const selectedKey = selection === null ? null : entityKey(selection);
   const selectedRow = useMemo(() => rows.find((r) => entityKey(r.entity) === selectedKey) ?? null, [rows, selectedKey]);
+  const locked = useCallback((e: EntityId): boolean => inheritedFrom(sceneBase, e) !== null, [sceneBase]);
+  const selectedLocked = selectedRow !== null && locked(selectedRow.entity);
   const options = useMemo(
-    () => (selectedRow === null ? [] : parentOptions(rows, selectedRow.entity)),
-    [rows, selectedRow],
+    () => (selectedRow === null ? [] : parentOptions(rows, selectedRow.entity, locked)),
+    [rows, selectedRow, locked],
   );
 
   // One reparent path for the `<select>` and the drop: send `entity.reparent`, read back the local
@@ -246,6 +256,8 @@ export function HierarchyPanel({ client, mode, selection, onSelect, onEditGroup,
   const hoverRef = useRef<string | null>(null);
   const rowsRef = useRef(rows);
   rowsRef.current = rows;
+  const lockedRef = useRef(locked);
+  lockedRef.current = locked;
   const [drag, setDrag] = useState<{ subject: EntityId; key: string | null } | null>(null);
 
   const setHover = useCallback((key: string | null): void => {
@@ -265,7 +277,7 @@ export function HierarchyPanel({ client, mode, selection, onSelect, onEditGroup,
   };
 
   const startPress = (e: React.PointerEvent, subject: EntityId): void => {
-    if (mode !== 'edit' || e.button !== 0) {
+    if (mode !== 'edit' || e.button !== 0 || lockedRef.current(subject)) {
       return;
     }
     const s: DragSession = { startX: e.clientX, startY: e.clientY, active: false };
@@ -288,7 +300,7 @@ export function HierarchyPanel({ client, mode, selection, onSelect, onEditGroup,
       if (!s.active || target === undefined) {
         return;
       }
-      const command = dropCommand(rowsRef.current, subject, target);
+      const command = dropCommand(rowsRef.current, subject, target, lockedRef.current);
       if (command !== null) {
         void commitReparent(command);
       }
@@ -307,7 +319,7 @@ export function HierarchyPanel({ client, mode, selection, onSelect, onEditGroup,
     if (drag === null || drag.key !== key) {
       return '';
     }
-    return dropCommand(rows, drag.subject, target) === null ? ' drop-refused' : ' drop-target';
+    return dropCommand(rows, drag.subject, target, locked) === null ? ' drop-refused' : ' drop-target';
   };
 
   return (
@@ -329,6 +341,22 @@ export function HierarchyPanel({ client, mode, selection, onSelect, onEditGroup,
         >
           <span className="caret">▾</span>
           {sceneName ?? 'scene'}
+          {sceneBase !== null && (
+            <span className="base-chip">
+              base: {sceneBase.base}
+              {onOpenBase !== undefined && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onOpenBase(sceneBase.layers[0]!);
+                  }}
+                >
+                  Open base
+                </button>
+              )}
+            </span>
+          )}
         </div>
         <ul className="tree">
           {tree.map((outline) => {
@@ -358,6 +386,11 @@ export function HierarchyPanel({ client, mode, selection, onSelect, onEditGroup,
                     <span className="glyph">◆</span>
                     <span className="name">{outline.name}</span>
                     <span className="source">{outline.source}</span>
+                    {inheritedFrom(sceneBase, outline.root) !== null && (
+                      <span className="flag base" title={`inherited from ${inheritedFrom(sceneBase, outline.root)}`}>
+                        base
+                      </span>
+                    )}
                     <span className="parts">{outline.parts}</span>
                     {outline.status?.placementDiffers === true && (
                       <span className="flag placement" title="placement differs from the prefab's">
@@ -380,6 +413,7 @@ export function HierarchyPanel({ client, mode, selection, onSelect, onEditGroup,
             }
             const { row, depth, dangling, cyclic, overridden } = outline;
             const key = entityKey(row.entity);
+            const inheritedFile = inheritedFrom(sceneBase, row.entity);
             const title = dangling
               ? 'parent is missing -- scene.save will refuse this dangling reference'
               : cyclic
@@ -389,7 +423,7 @@ export function HierarchyPanel({ client, mode, selection, onSelect, onEditGroup,
               <li key={key}>
                 <button
                   type="button"
-                  className={(key === selectedKey ? 'tree-row selected' : 'tree-row') + dropClass(key, row.entity)}
+                  className={(key === selectedKey ? 'tree-row selected' : 'tree-row') + (inheritedFile !== null ? ' inherited' : '') + dropClass(key, row.entity)}
                   style={{ paddingLeft: 8 + depth * 14 }}
                   title={title}
                   onClick={() => onSelect(row.entity)}
@@ -399,6 +433,11 @@ export function HierarchyPanel({ client, mode, selection, onSelect, onEditGroup,
                 >
                   <span className="node-dot" />
                   <span className="name">{displayName(row)}</span>
+                  {inheritedFile !== null && (
+                    <span className="flag base" title={`inherited from ${inheritedFile}`}>
+                      base
+                    </span>
+                  )}
                   {dangling === true && <span className="flag dangling">!</span>}
                   {cyclic === true && <span className="flag cyclic">↻</span>}
                   {overridden === true && (
@@ -414,7 +453,7 @@ export function HierarchyPanel({ client, mode, selection, onSelect, onEditGroup,
         {tree.length === 0 && <div className="tree-empty">no entities</div>}
       </div>
 
-      {mode === 'edit' && selectedLink !== null && (
+      {mode === 'edit' && selectedLink !== null && !selectedLocked && (
         <div className="instance-actions">
           <span className="instance-name">{instanceName}</span>
           <button type="button" disabled={busy} title="writes the prefab file; not undoable" onClick={() => void runAction('apply')}>
@@ -458,7 +497,7 @@ export function HierarchyPanel({ client, mode, selection, onSelect, onEditGroup,
         </div>
       )}
 
-      {mode === 'edit' && selectedRow !== null && (
+      {mode === 'edit' && selectedRow !== null && !selectedLocked && (
         <div className="reparent">
           <span>parent</span>
           <select

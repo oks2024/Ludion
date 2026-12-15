@@ -51,7 +51,7 @@
 // shell primitives (`main-row`, `col`, `col-side`, `col-center`, `col-term`, `panel-head`,
 // `icon-btn`, `field*`) are reused as-is.
 
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { ContextCamera } from '../terminal/context';
 import type { Command, GiRebakeMode, ResponseBody } from '@ludion/protocol';
 import type { EditorMode, EntityId } from '../App';
@@ -76,6 +76,8 @@ import {
 } from '../editor/art/target';
 import { beginCompare, endCompare, type CompareSession } from '../editor/compare';
 import { LighterPanel, type GiHold } from '../editor/light/LighterPanel';
+import { canHold, lighterLocks } from '../editor/light/locks';
+import type { SceneBase } from '../editor/scene-base';
 import {
   BOUNCE_AB,
   effectiveGi,
@@ -120,6 +122,10 @@ export interface LighterViewProps {
   /** The current project's name, validated through `project_info`; `null` before it resolves. */
   readonly projectName: string | null;
   readonly onOpenProjectSwitcher: () => void;
+  /** The based session's provenance, or `null` for a plain scene. */
+  readonly sceneBase?: SceneBase | null;
+  /** Loads a layer file as the session's scene ("Open base"). */
+  readonly onOpenBase?: (path: string) => void;
 }
 
 /** How often the live components refresh (~3 Hz) — the inspector's cadence, over three components on
@@ -191,6 +197,11 @@ export function LighterView(props: LighterViewProps) {
 
   /** Bit 0 of the newest frame header, through the store the viewport already writes. */
   const giStale = useSyncExternalStore(subscribeFrameStatus, () => getFrameStatus().giStale);
+
+  const locks = useMemo(
+    () => lighterLocks(props.sceneBase ?? null, { target: target?.entity ?? null, sun, selection }),
+    [props.sceneBase, target, sun, selection],
+  );
 
   const onMutationRef = useRef(onMutation);
   onMutationRef.current = onMutation;
@@ -428,7 +439,7 @@ export function LighterView(props: LighterViewProps) {
 
   const press = useCallback(
     (hold: GiHold): void => {
-      if (target === null) {
+      if (target === null || !canHold(locks)) {
         return;
       }
       release(); // a press while one is already held releases the first rather than stacking
@@ -453,7 +464,7 @@ export function LighterView(props: LighterViewProps) {
         setError(toDiagnostic(err));
       });
     },
-    [client, target, authored, live, release, resetBase],
+    [client, target, locks, authored, live, release, resetBase],
   );
 
   /** The card's one write path, at either cadence, refused while a comparison holds the component.
@@ -499,7 +510,7 @@ export function LighterView(props: LighterViewProps) {
    * — so one Ctrl+Z takes the volume back out with no special case here.
    */
   const enableGi = useCallback((): void => {
-    if (target === null || authored) {
+    if (target === null || authored || locks.target !== null) {
       return;
     }
     const command = componentSet(target.entity, GI_VOLUME, {});
@@ -512,7 +523,7 @@ export function LighterView(props: LighterViewProps) {
         setResolveTick((tick) => tick + 1);
       })
       .catch((err: unknown) => setError(toDiagnostic(err)));
-  }, [client, target, authored, resetBase]);
+  }, [client, target, authored, resetBase, locks.target]);
 
   /**
    * The `GiDynamic` toggle: one write per press, no preview cadence.
@@ -524,6 +535,9 @@ export function LighterView(props: LighterViewProps) {
    */
   const toggleDynamic = useCallback(
     (entity: EntityId, next: boolean): void => {
+      if (locks.selection !== null) {
+        return;
+      }
       const command: Command = next
         ? componentSet(entity, GI_DYNAMIC, {})
         : { method: 'component.remove', params: { entity: entityRef(entity), component: GI_DYNAMIC } };
@@ -538,7 +552,7 @@ export function LighterView(props: LighterViewProps) {
         })
         .catch((err: unknown) => setError(toDiagnostic(err)));
     },
-    [client],
+    [client, locks.selection],
   );
 
   /** The lever's two writers. Neither is a mutation: `render.gi_rebake` moves host session state, so
@@ -594,6 +608,9 @@ export function LighterView(props: LighterViewProps) {
           holding={holding}
           onHoldStart={press}
           onHoldEnd={release}
+          locks={locks}
+          sceneBase={props.sceneBase ?? null}
+          onOpenBase={props.onOpenBase}
           sun={sun}
           sunValue={valueFor(sunValue, sun)}
           lights={lights}
@@ -622,6 +639,7 @@ export function LighterView(props: LighterViewProps) {
           client={client}
           mode={props.mode}
           selection={selection}
+          selectionLocked={locks.selection !== null}
           onSelect={props.onSelect}
           onEditEntry={props.onEditEntry}
           onDirty={props.onDirty}

@@ -10,6 +10,9 @@
 //! `AssetsReloaded` reply. So a host can forward *everything* under the asset root and the engine
 //! ignores what it does not hold; there is no cross-thread sharing of cache membership.
 //!
+//! A reload of a base file of the loaded scene reloads the scene, and is refused while that scene
+//! holds unsaved edits to its own entities (`L1859`).
+//!
 //! A reload of the scene's terrain document, or of a file it reads, rebuilds the terrain (after the
 //! font branch); a bad edit keeps the last good one and recording refuses it (`L1784`).
 //!
@@ -28,7 +31,7 @@ use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
 use ludion_protocol::ResponseBody;
 use ludion_protocol::command::AssetReloadParams;
-use ludion_protocol::event::{AssetReloadedData, Event};
+use ludion_protocol::event::{AssetReloadedData, Event, LogEvent};
 
 use crate::engine::Engine;
 
@@ -80,7 +83,17 @@ pub(crate) fn reload(
 
     // A file of the loaded scene's `base:` chain reloads the scene itself, from disk. Before the cache
     // and prefab branches: a base is a scene, which neither of them may parse as a prefab.
-    if let Some(scene) = engine.base_reload_target(&path)? {
+    let target = match engine.base_reload_target(&path) {
+        Ok(target) => target,
+        Err(d) => {
+            if d.code == code::SCENE_BASE_RELOAD_UNSAVED {
+                // The host watcher drops the reply, so the log channel is what a client sees.
+                engine.push_event(Event::Log(LogEvent::from_diagnostic(d.clone())));
+            }
+            return Err(d);
+        }
+    };
+    if let Some(scene) = target {
         crate::commands::scene::load_path(engine, scene)?;
         let bytes = std::fs::read(engine.project_root().join(&path)).unwrap_or_default();
         engine.push_event(Event::AssetReloaded(AssetReloadedData {

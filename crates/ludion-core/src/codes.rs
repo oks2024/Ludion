@@ -2644,6 +2644,10 @@ pub mod code {
     /// `L1858` — a base scene file cannot be reloaded while a recording is armed.
     pub const SCENE_BASE_RELOAD_RECORDING: DiagnosticCode = DiagnosticCode::new("L1858");
 
+    /// `L1859` — a base scene file was not reloaded: the scene holds unsaved edits to its own
+    /// entities.
+    pub const SCENE_BASE_RELOAD_UNSAVED: DiagnosticCode = DiagnosticCode::new("L1859");
+
     /// `L4400` — warning: a formation has more members than slots; the members past the slot count
     /// stand where they are with status `unassigned`.
     pub const FORMATION_UNASSIGNED: DiagnosticCode = DiagnosticCode::new("L4400");
@@ -15925,6 +15929,17 @@ without a recorded command, so a replay would diverge.
 Fix: stop the recording first, or reload the base before recording.",
     },
     CodeEntry {
+        code: code::SCENE_BASE_RELOAD_UNSAVED,
+        severity: Severity::Error,
+        title: "a base scene reload would discard unsaved edits",
+        explanation: "Reloading a base file reloads the current scene from disk, which would drop the edits made
+to the scene's own entities since it was loaded or saved. Edits to inherited entities do not count:
+they cannot be saved (`L1856`).
+
+Fix: `scene.save` the scene, then reload the base again (save it again or send `asset.reload`); or
+`scene.load` the scene to discard the edits and pick up the base.",
+    },
+    CodeEntry {
         code: code::TERRAIN_DUPLICATE,
         severity: Severity::Error,
         title: "more than one Terrain in a scene",
@@ -16741,6 +16756,7 @@ mod tests {
         code::SCENE_BASE_INHERITED_CHANGED,
         code::SCENE_BASE_INHERITED_REFERENCE,
         code::SCENE_BASE_RELOAD_RECORDING,
+        code::SCENE_BASE_RELOAD_UNSAVED,
         code::FORMATION_UNASSIGNED,
         code::FORMATION_SETUP_INVALID,
         code::FORMATION_MEMBER_STRANDED,

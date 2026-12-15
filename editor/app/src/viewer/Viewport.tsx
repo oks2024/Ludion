@@ -142,6 +142,8 @@ interface ViewportProps {
    *  or on the sky), the same ray chain as the armed 3D pointer; cleared on unmount. Place-by-drag
    *  reads it at drop time. */
   readonly placeResolverRef?: MutableRefObject<PlaceResolver | null>;
+  /** The selection is inherited from a base scene: no entity gizmo (a click still selects). */
+  readonly selectionLocked?: boolean;
 }
 
 /** Resolves a client-space drop position to the world point under it, or `null` for no hit. */
@@ -204,6 +206,7 @@ export function Viewport({
   onPointerChange,
   onCamera,
   placeResolverRef,
+  selectionLocked = false,
 }: ViewportProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -1041,7 +1044,7 @@ export function Viewport({
       // Entity gizmo path.
       const layout = layoutRef.current;
       const base = transformRef.current;
-      if (layout === null || base === null || selection === null) {
+      if (selectionLocked || layout === null || base === null || selection === null) {
         return; // no entity gizmo present — let the click-pick handler run
       }
       const hit = hitTest(point, layout);
@@ -1061,7 +1064,7 @@ export function Viewport({
         suppressClickRef.current = true;
       }
     },
-    [mode, selection, injectMouse, coalescer],
+    [mode, selection, selectionLocked, injectMouse, coalescer],
   );
 
   // Fire-and-forget a preview set (throttled, latest-wins); transient failures are ignored like input.
@@ -1396,7 +1399,7 @@ export function Viewport({
           />
         )}
 
-        {gizmoLayout !== null && canvasBox !== null && <GizmoOverlay layout={gizmoLayout} box={canvasBox} />}
+        {gizmoLayout !== null && canvasBox !== null && !selectionLocked && <GizmoOverlay layout={gizmoLayout} box={canvasBox} />}
         {markerLayout !== null && canvasBox !== null && (
           <GizmoOverlay layout={markerLayout} box={canvasBox} variant="pointer" />
         )}

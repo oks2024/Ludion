@@ -39,6 +39,8 @@ pub(crate) struct BaseProvenance {
     /// The bases' merged header.
     pub(crate) base_header: Scene,
     inherited: Vec<Inherited>,
+    /// A world-editing command touched an own entity since load or save; a save clears it.
+    pub(crate) own_edited: bool,
 }
 
 fn presentation(entry: &SceneEntity) -> bool {
@@ -118,7 +120,12 @@ impl BaseProvenance {
             own_header,
             base_header: based.header.clone(),
             inherited,
+            own_edited: false,
         })
+    }
+
+    pub(crate) fn inherits(&self, id: EntityId) -> bool {
+        self.inherited.iter().any(|item| item.id == id)
     }
 
     /// One `L1856` per inherited entity destroyed or changed since load.

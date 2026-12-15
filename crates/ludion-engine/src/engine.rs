@@ -6588,7 +6588,8 @@ impl Engine {
     /// `base:` files.
     ///
     /// # Errors
-    /// `L1858` while a recording is armed: the world would be replaced off the record.
+    /// `L1858` while a recording is armed: the world would be replaced off the record; `L1859` while
+    /// the scene holds unsaved edits to its own entities.
     pub(crate) fn base_reload_target(&self, path: &str) -> Result<Option<String>, Diagnostic> {
         let Some(held) = self.base_provenance() else {
             return Ok(None);
@@ -6605,7 +6606,59 @@ impl Engine {
             .with_path(key)
             .with_help("stop recording first; a committed replay carries the flattened scene"));
         }
+        if held.own_edited {
+            return Err(Diagnostic::new(
+                ludion_core::codes::code::SCENE_BASE_RELOAD_UNSAVED,
+                format!(
+                    "reloading the base scene `{key}` would discard unsaved edits to `{}`",
+                    held.key
+                ),
+            )
+            .with_path(key)
+            .with_help(
+                "`scene.save` the scene, then save the base again or `asset.reload` it; \
+                 or `scene.load` the scene to discard the edits",
+            ));
+        }
         Ok(Some(held.key.clone()))
+    }
+
+    /// Marks the based scene as holding an unsaved own-entity edit when `command` (applied, in whole
+    /// or part) edits an own entity or spawns one.
+    fn note_base_edit(&mut self, command: &ludion_protocol::Command) {
+        use ludion_protocol::Command;
+        let Some(held) = self.base_provenance() else {
+            return;
+        };
+        let own = |id: ludion_core::ids::EntityId| !held.inherits(id);
+        let edited = match command {
+            Command::ComponentSet(p) => own(p.entity),
+            Command::ComponentRemove(p) => own(p.entity),
+            Command::EntityDestroy(p) => own(p.entity),
+            Command::EntityReparent(p) => own(p.entity),
+            Command::PrefabRevert(p) => own(p.instance),
+            Command::PrefabUnpack(p) => own(p.instance),
+            Command::PrefabDespawn(p) => own(p.root),
+            Command::EntitySpawn(_) | Command::PrefabSpawn(_) | Command::MapSpawn(_) => true,
+            _ => false,
+        };
+        if edited && let Some(held) = self.base_provenance.as_mut() {
+            held.own_edited = true;
+        }
+    }
+
+    /// Forgets the unsaved own edits of a based scene: it was just saved.
+    pub(crate) fn clear_base_edits(&mut self) {
+        if let Some(held) = self.base_provenance.as_mut() {
+            held.own_edited = false;
+        }
+    }
+
+    /// Assumes unsaved own edits: a restored world differs from the files unless proven otherwise.
+    pub(crate) fn assume_base_edits(&mut self) {
+        if let Some(held) = self.base_provenance.as_mut() {
+            held.own_edited = true;
+        }
     }
 
     pub(crate) fn set_scene_base(&mut self, resolved: PathBuf, text: String) {
@@ -6749,6 +6802,9 @@ impl Engine {
         // The panicking tick is the last one the step ran, so the frame has advanced past it.
         let panicked_at = matches!(&applied.result, Err(d) if d.code == code::SYSTEM_PANICKED)
             .then(|| FrameIndex::new(self.frame().as_u64() - 1));
+        if let Some(mutated) = &applied.mutated {
+            self.note_base_edit(mutated);
+        }
         self.record(
             applied.mutated.as_ref(),
             drain_frame,

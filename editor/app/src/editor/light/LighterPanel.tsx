@@ -27,6 +27,9 @@
 // edit does. The list beside them exists because a bare light entity has no mesh, so `render.bounds`
 // has no AABB for it and the viewport cannot pick it (see `lights.ts`).
 //
+// A based scene's inherited entities are read-only here: a locked card shows the layer file that
+// authored it and offers Open base (`locks.ts` decides which).
+//
 // The classes this panel introduces are prefixed `lt-`; the shell primitives (`panel-head`, `field`,
 // `icon-btn`, `count`) are reused as-is.
 
@@ -37,9 +40,12 @@ import { DiagnosticBanner } from '../../viewer/DiagnosticBanner';
 import type { DiagnosticView } from '../../viewer/diagnostic';
 import { FieldWidget, type FieldCommit } from '../../viewer/FieldWidgets';
 import { ComponentForm, entityKey } from '../../viewer/Inspector';
+import { stringifyWire } from '../../protocol/wireJson';
 import { deriveFields, type FieldDescriptor } from '../../viewer/inspect-fields';
 import type { MutationReport } from '../../viewer/useComponentCommit';
 import type { EntityId } from '../undo';
+import { inheritedFrom, type SceneBase } from '../scene-base';
+import { NO_LOCKS, type LighterLocks } from './locks';
 import type { MaterializationTarget } from '../art/target';
 import {
   COST_BADGE,
@@ -113,6 +119,11 @@ export interface LighterPanelProps {
   readonly error: DiagnosticView | null;
   readonly onDismissError: () => void;
   readonly onError: (diagnostic: DiagnosticView) => void;
+  /** The layer file behind each inherited card; omitted for a plain scene. */
+  readonly locks?: LighterLocks;
+  /** Per-row provenance for the lights list. */
+  readonly sceneBase?: SceneBase | null;
+  readonly onOpenBase?: (path: string) => void;
 }
 
 /** What the GI card's chip says. `bounce` wears the warm fill rather than a second accent tone: it is
@@ -176,8 +187,31 @@ function sameEntity(a: EntityId, b: EntityId): boolean {
   return a.index === b.index && a.generation === b.generation;
 }
 
+/** Why a card is read-only, and the way to the file that owns it. */
+function InheritedNote({ file, onOpenBase }: { readonly file: string; readonly onOpenBase?: (path: string) => void }) {
+  return (
+    <>
+      <p className="lt-inherited">
+        Inherited from <code>{file}</code> — edit it in the base.
+      </p>
+      {onOpenBase !== undefined && (
+        <button type="button" className="icon-btn" onClick={() => onOpenBase(file)}>
+          Open base
+        </button>
+      )}
+    </>
+  );
+}
+
+/** A locked component's values, read-only — the Inspector's play-mode face. */
+function ReadOnlyValue({ value }: { readonly value: Record<string, unknown> }) {
+  return <pre className="card-json">{stringifyWire(value, 2)}</pre>;
+}
+
 export function LighterPanel(props: LighterPanelProps) {
   const { gi, authored, target, schemas, onCommit, onError } = props;
+  const locks = props.locks ?? NO_LOCKS;
+  const giLocked = locks.target !== null;
 
   // What the engine actually bakes with: the scene's values over the serde defaults, so an
   // unauthored component still shows the numbers the frame renders through.
@@ -245,7 +279,9 @@ export function LighterPanel(props: LighterPanelProps) {
             )}
           </div>
 
-          {!authored && target !== null && (
+          {giLocked && <InheritedNote file={locks.target!} onOpenBase={props.onOpenBase} />}
+
+          {!authored && target !== null && !giLocked && (
             <div className="lt-enable">
               <button type="button" className="icon-btn" onClick={props.onEnableGi}>
                 Enable GI
@@ -260,7 +296,7 @@ export function LighterPanel(props: LighterPanelProps) {
             onRebakeNow={props.onRebakeNow}
           />
 
-          <div className="lt-fields">
+          <fieldset className="lt-fields" disabled={giLocked}>
             {GI_FIELD_ORDER.map((row) =>
               row.name === 'probe_spacing' || row.name === 'cell_size' ? (
                 <StepRow
@@ -271,7 +307,7 @@ export function LighterPanel(props: LighterPanelProps) {
                   warm={row.cost === 'revoxelize'}
                   current={effective[row.name]}
                   authored={authored}
-                  disabled={target === null}
+                  disabled={target === null || giLocked}
                   commit={onCommit}
                 />
               ) : (
@@ -287,11 +323,11 @@ export function LighterPanel(props: LighterPanelProps) {
                   holding={props.holding}
                   onHoldStart={props.onHoldStart}
                   onHoldEnd={props.onHoldEnd}
-                  disabled={target === null}
+                  disabled={target === null || giLocked}
                 />
               ),
             )}
-          </div>
+          </fieldset>
 
           <p className="lt-foot">
             At Auto an edit applies on the next frame — voxelize and bake re-run on their own when
@@ -320,16 +356,23 @@ export function LighterPanel(props: LighterPanelProps) {
             <p className="lt-hint">Reading the sun…</p>
           ) : (
             <>
-              <ComponentForm
-                key={`${entityKey(props.sun)}:${DIRECTIONAL_LIGHT}`}
-                client={props.client}
-                entity={props.sun}
-                name={DIRECTIONAL_LIGHT}
-                schema={schemas?.[DIRECTIONAL_LIGHT]}
-                value={props.sunValue}
-                onReport={props.onReport}
-                onError={onError}
-              />
+              {locks.sun !== null ? (
+                <>
+                  <InheritedNote file={locks.sun} onOpenBase={props.onOpenBase} />
+                  <ReadOnlyValue value={props.sunValue} />
+                </>
+              ) : (
+                <ComponentForm
+                  key={`${entityKey(props.sun)}:${DIRECTIONAL_LIGHT}`}
+                  client={props.client}
+                  entity={props.sun}
+                  name={DIRECTIONAL_LIGHT}
+                  schema={schemas?.[DIRECTIONAL_LIGHT]}
+                  value={props.sunValue}
+                  onReport={props.onReport}
+                  onError={onError}
+                />
+              )}
               {/* Each light card asks the same question, and the one that answers no says why —
                   a control that is merely missing is indistinguishable from a broken one. */}
               {!offersGiDynamicToggle(DIRECTIONAL_LIGHT) && <p className="lt-foot">{SUN_ALWAYS_BAKES}</p>}
@@ -350,6 +393,7 @@ export function LighterPanel(props: LighterPanelProps) {
               {props.lights.map((entry) => {
                 const on = props.selection !== null && sameEntity(props.selection, entry.entity);
                 const term = giLightTerm(entry.dynamic);
+                const from = inheritedFrom(props.sceneBase ?? null, entry.entity);
                 return (
                   <button
                     key={entityKey(entry.entity)}
@@ -367,6 +411,11 @@ export function LighterPanel(props: LighterPanelProps) {
                         {term}
                       </span>
                     )}
+                    {from !== null && (
+                      <span className="lt-chip lt-chip-off" title={`inherited from ${from}`}>
+                        base
+                      </span>
+                    )}
                     <span className="lt-light-id">{entityLabel(entry.entity)}</span>
                   </button>
                 );
@@ -377,7 +426,12 @@ export function LighterPanel(props: LighterPanelProps) {
 
         <div className="lt-section">
           <div className="lt-section-head">Selected light</div>
-          {props.selection !== null && props.pointLight !== null ? (
+          {props.selection !== null && locks.selection !== null && (props.pointLight !== null || props.spotLight !== null) ? (
+            <>
+              <InheritedNote file={locks.selection} onOpenBase={props.onOpenBase} />
+              <ReadOnlyValue value={(props.pointLight ?? props.spotLight)!} />
+            </>
+          ) : props.selection !== null && props.pointLight !== null ? (
             <>
               <ComponentForm
                 key={`${entityKey(props.selection)}:${POINT_LIGHT}`}
