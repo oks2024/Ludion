@@ -74,7 +74,9 @@ use ludion_core::diagnostics::Diagnostic;
 use ludion_core::math::glam::Mat4;
 use ludion_core::time::TickRate;
 pub use ludion_font::FontFace;
-use ludion_font::{GlyphQuad, TextLayout, YAxis, fold_line_breaks, layout};
+use ludion_font::{
+    GlyphQuad, GlyphRule, LaidGlyph, LayoutLine, TextLayout, YAxis, fold_line_breaks, layout,
+};
 use ludion_renderer::{FontDraw, GlyphOutline, GlyphShadow};
 
 /// The reference canvas is always this many units tall; width is `CANVAS_HEIGHT * aspect`.
@@ -337,8 +339,78 @@ fn ui_text_block<'f>(
 /// cannot disagree.
 pub(crate) fn ui_text_draw(face: &FontFace, text: &UiText, viewport: (u32, u32)) -> Vec<GlyphQuad> {
     let (laid, rect) = ui_text_block(face, text, viewport);
+    block_glyphs(&laid, rect, text, viewport)
+}
+
+fn block_glyphs(
+    laid: &TextLayout<'_>,
+    rect: [f32; 4],
+    text: &UiText,
+    viewport: (u32, u32),
+) -> Vec<GlyphQuad> {
     let cell_px = text.size * pixel_scale(viewport);
     laid.quads([rect[0], rect[1]], cell_px, YAxis::Down)
+}
+
+/// The pen span in font units from `line`'s first drawn glyph to its last; `None` if all whitespace.
+fn drawn_span(line: &LayoutLine) -> Option<(i64, i64)> {
+    let drawn = |g: &LaidGlyph| !g.ch.is_whitespace();
+    let first = line.glyphs.iter().position(drawn)?;
+    let last = line.glyphs.iter().rposition(drawn)?;
+    let pen = |glyphs: &[LaidGlyph]| glyphs.iter().map(|g| i64::from(g.advance_units)).sum();
+    Some((pen(&line.glyphs[..first]), pen(&line.glyphs[..=last])))
+}
+
+/// Everything a [`UiText`] inks: the [`ui_text_draw`] glyph quads, then its underline and strike
+/// bars, from one layout. The bars are face 0: a text drawn wholly by a fallback face still gets a
+/// face-0 run holding only them.
+pub(crate) fn ui_text_ink(face: &FontFace, text: &UiText, viewport: (u32, u32)) -> Vec<GlyphQuad> {
+    let (laid, rect) = ui_text_block(face, text, viewport);
+    let mut quads = block_glyphs(&laid, rect, text, viewport);
+    let scale = pixel_scale(viewport);
+    let cell = text.size * scale;
+    let unit = cell / face.line_units() as f32;
+    let ascender = face.document().ascender;
+    for (decoration, strikes) in [(text.underline, false), (text.strike, true)] {
+        let Some(decoration) = decoration else {
+            continue;
+        };
+        let thickness = decoration.thickness.unwrap_or(text.size / 16.0);
+        if thickness <= 0.0 {
+            continue;
+        }
+        // At least a pixel, so a bar on small text stays visible.
+        let height = (thickness * scale).max(1.0);
+        for (row, line) in laid.lines().iter().enumerate() {
+            let Some((start, end)) = drawn_span(line) else {
+                continue;
+            };
+            let left = rect[0] + start as f32 * unit;
+            let width = (end - start) as f32 * unit;
+            let baseline = rect[1] + row as f32 * cell + ascender as f32 * unit;
+            let top = if strikes {
+                let x_height = face
+                    .glyph('x')
+                    .and_then(|g| g.bounds)
+                    .map_or(ascender as f32 * 0.5, |b| b[3] as f32)
+                    * unit;
+                baseline - 0.5 * x_height - 0.5 * height
+            } else {
+                baseline + 0.08 * cell
+            };
+            quads.push(GlyphQuad {
+                ch: '\0',
+                pos: [left, top, left + width, top + height],
+                uv: [0.0, 0.0, width, height],
+                face: 0,
+                rule: Some(GlyphRule {
+                    color: decoration.color,
+                    outline_px: 0.0,
+                }),
+            });
+        }
+    }
+    quads
 }
 
 /// One chain face's resolved atlas and outline, index-aligned with [`FontFace::chain`].
@@ -404,6 +476,14 @@ pub(crate) fn text_runs(
 /// The most whole source pixels a bitmap outline dilates by.
 const BITMAP_OUTLINE_MAX: f32 = 4.0;
 
+/// Screen pixels per atlas texel of `face` drawn at `size_canvas`:
+/// `size * scale * units_per_em / (em_px * line_units)`.
+pub(crate) fn pixels_per_texel(face: &FontFace, size_canvas: f32, viewport: (u32, u32)) -> f32 {
+    let doc = face.document();
+    size_canvas * pixel_scale(viewport) * doc.units_per_em as f32
+        / (doc.atlas.em_px as f32 * face.line_units() as f32)
+}
+
 /// Resolves a text `outline` to the renderer's atlas-texel form, or `None` when it draws nothing
 /// (no outline, width 0, alpha 0).
 ///
@@ -428,9 +508,7 @@ pub(crate) fn resolve_outline(
         return None;
     }
     let scale = pixel_scale(viewport);
-    let doc = face.document();
-    let ppt = size_canvas * scale * doc.units_per_em as f32
-        / (doc.atlas.em_px as f32 * face.line_units() as f32);
+    let ppt = pixels_per_texel(face, size_canvas, viewport);
     let texels = outline.width * scale / ppt;
     let (resolved, widest) = if sdf_spread > 0 {
         let max = (sdf_spread as f32 - 1.0 / ppt).max(0.0);

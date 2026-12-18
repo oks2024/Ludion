@@ -443,6 +443,11 @@ pub(crate) fn pre_text<'a>(
     }
     if let Some(opacity) = s.opacity {
         fade(&mut out.color, opacity);
+        for decoration in [&mut out.underline, &mut out.strike] {
+            if let Some(color) = decoration.as_mut().and_then(|d| d.color.as_mut()) {
+                fade(color, opacity);
+            }
+        }
     }
     Cow::Owned(out)
 }
@@ -532,7 +537,11 @@ pub(crate) fn bounds(instances: &[UiEntry]) -> Option<[f32; 4]> {
     for (_, _, instance) in instances {
         match instance {
             UiInstance::Rect { rect_px: r, .. } => grow([r[0], r[1], r[0] + r[2], r[1] + r[3]]),
-            UiInstance::Text { quads, .. } => quads.iter().for_each(|q| grow(q.pos)),
+            // Bars are ink, not extent: a decorated text turns about the same centre.
+            UiInstance::Text { quads, .. } => quads
+                .iter()
+                .filter(|q| q.rule.is_none())
+                .for_each(|q| grow(q.pos)),
             UiInstance::Shape {
                 origin_px: o,
                 geometry,
@@ -682,11 +691,17 @@ fn multiply_alpha(instances: &mut [UiEntry], opacity: f32) {
             UiInstance::Rect { color, .. } => color[3] *= opacity,
             UiInstance::Text {
                 color,
+                quads,
                 outline,
                 shadow,
                 ..
             } => {
                 color[3] *= opacity;
+                for rule in quads.iter_mut().filter_map(|q| q.rule.as_mut()) {
+                    if let Some(color) = &mut rule.color {
+                        color[3] *= opacity;
+                    }
+                }
                 if let Some(outline) = outline {
                     outline.color[3] *= opacity;
                 }
@@ -1294,6 +1309,7 @@ mod tests {
                     pos,
                     uv: [0.0; 4],
                     face: 0,
+                    rule: None,
                 }],
                 font: None,
                 clip: UiClip::NONE,
@@ -1333,6 +1349,22 @@ mod tests {
         let rows = vec![rect(10.0, 10.0, 10.0, 10.0), text([0.0, 15.0, 4.0, 40.0])];
         assert_eq!(bounds(&rows), Some([0.0, 10.0, 20.0, 40.0]));
         assert_eq!(bounds(&[]), None);
+    }
+
+    #[test]
+    fn a_rule_quad_does_not_grow_the_bounds() {
+        let mut rows = vec![text([0.0, 0.0, 4.0, 8.0])];
+        let UiInstance::Text { quads, .. } = &mut rows[0].2 else {
+            unreachable!()
+        };
+        let mut rule = quads[0];
+        rule.pos = [-5.0, 9.0, 50.0, 10.0];
+        rule.rule = Some(ludion_font::GlyphRule {
+            color: None,
+            outline_px: 0.0,
+        });
+        quads.push(rule);
+        assert_eq!(bounds(&rows), Some([0.0, 0.0, 4.0, 8.0]));
     }
 
     #[test]

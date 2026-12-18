@@ -17118,6 +17118,28 @@
           }
         ]
       },
+      "underline": {
+        "description": "A bar under each row's baseline (default none). Ink only.",
+        "anyOf": [
+          {
+            "$ref": "#/$defs/TextDecoration"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "strike": {
+        "description": "A bar through the middle of each row's lowercase letters (default none). Ink only, drawn over\n`underline`.",
+        "anyOf": [
+          {
+            "$ref": "#/$defs/TextDecoration"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
       "rotation": {
         "description": "Rotation about the centre of the glyph bounds, degrees, clockwise on screen (default `0`).",
         "type": "number",
@@ -17248,6 +17270,33 @@
           "offset",
           "color"
         ]
+      },
+      "TextDecoration": {
+        "description": "An underline or strike bar of a [`UiText`](crate::UiText): one per wrapped row, as wide as the\nrow. Ink only: layout and hit tests ignore it.\n\n```\nuse ludion_components::TextDecoration;\n\nlet strike: TextDecoration =\n    serde_json::from_value(serde_json::json!({ \"thickness\": 3.0 })).unwrap();\nassert_eq!(strike.color, None);\nassert_eq!(strike.thickness, Some(3.0));\n```",
+        "type": "object",
+        "properties": {
+          "color": {
+            "description": "Linear straight RGBA of the bar (default: the text colour, tweens and opacity included).",
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "number",
+              "format": "float"
+            },
+            "minItems": 4,
+            "maxItems": 4
+          },
+          "thickness": {
+            "description": "Bar thickness in canvas units, finite and `>= 0` (default `size / 16`). `0` draws nothing.",
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "float"
+          }
+        }
       }
     }
   },

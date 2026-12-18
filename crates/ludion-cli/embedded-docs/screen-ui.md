@@ -116,7 +116,7 @@ measured block for free, and an empty `text: ""` is legal and draws nothing (a c
 label's text between `""` and a message rather than adding or removing the entity). `visible: false`
 (default `true`) is the same off switch `UiRect` offers, orthogonal to an empty `text`.
 
-`UiText.wrap_width`, outline, shadow and `rotation` are `ludion docs ui-text-styles`.
+`UiText.wrap_width`, outline, shadow, `underline`/`strike` and `rotation` are `ludion docs ui-text-styles`.
 
 **Order.** Every `UiRect`/`UiText` in a scene draws in one pass, sorted by `(order, EntityId)` —
 higher `order` draws later, i.e. on top; a tie breaks on ascending `EntityId` (pinned, reproducible).

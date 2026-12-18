@@ -1913,6 +1913,67 @@ pub(crate) fn validate_text_shadow(value: &Value, out: &mut Vec<Diagnostic>) {
     }
 }
 
+/// An underline or strike bar of a [`UiText`](crate::UiText): one per wrapped row, as wide as the
+/// row. Ink only: layout and hit tests ignore it.
+///
+/// ```
+/// use ludion_components::TextDecoration;
+///
+/// let strike: TextDecoration =
+///     serde_json::from_value(serde_json::json!({ "thickness": 3.0 })).unwrap();
+/// assert_eq!(strike.color, None);
+/// assert_eq!(strike.thickness, Some(3.0));
+/// ```
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, Default, PartialEq)]
+pub struct TextDecoration {
+    /// Linear straight RGBA of the bar (default: the text colour, tweens and opacity included).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<[f32; 4]>,
+    /// Bar thickness in canvas units, finite and `>= 0` (default `size / 16`). `0` draws nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thickness: Option<f32>,
+}
+
+/// Rejects an `underline` or `strike` with a `thickness` that is non-finite or negative, or a
+/// non-finite `color` channel (`L1639`, `/underline/thickness`, `/strike/color`, ...).
+pub(crate) fn validate_text_decorations(value: &Value, out: &mut Vec<Diagnostic>) {
+    for name in ["underline", "strike"] {
+        let Some(decoration) = value.get(name) else {
+            continue;
+        };
+        let mut reject = |field: &str, what: String| {
+            out.push(
+                Diagnostic::new(code::UI_TEXT_DECORATION_INVALID, what)
+                    .with_path(format!("/{name}/{field}"))
+                    .with_help("fix the field; `ludion explain L1639`"),
+            );
+        };
+        if let Some(thickness) = decoration
+            .get("thickness")
+            .and_then(Value::as_f64)
+            .map(engine_number)
+            && !(thickness.is_finite() && thickness >= 0.0)
+        {
+            reject(
+                "thickness",
+                format!("the text {name} thickness must be finite and at least 0"),
+            );
+        }
+        if let Some(color) = decoration.get("color").and_then(Value::as_array)
+            && color
+                .iter()
+                .filter_map(Value::as_f64)
+                .map(engine_number)
+                .any(|channel| !channel.is_finite())
+        {
+            reject(
+                "color",
+                format!("the text {name} color must have finite channels"),
+            );
+        }
+    }
+}
+
 /// Rejects a `rotation` that is not finite (`L1620`, `/rotation`). Shared by `UiRect`, `UiText` and
 /// `UiGroup`.
 pub(crate) fn validate_rotation(value: &Value, out: &mut Vec<Diagnostic>) {

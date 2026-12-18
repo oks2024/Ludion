@@ -49,6 +49,17 @@ pub struct GlyphQuad {
     pub uv: [f32; 4],
     /// The chain index of the face whose atlas `uv` addresses (0 is the primary).
     pub face: u8,
+    /// Set for a solid bar drawn as ink in the glyph stream; `uv` is then its local pixel frame.
+    pub rule: Option<GlyphRule>,
+}
+
+/// A solid bar (an underline or a strike) carried as a [`GlyphQuad`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GlyphRule {
+    /// Linear straight RGBA; `None` takes the run's colour.
+    pub color: Option<[f32; 4]>,
+    /// The reach of the run's outline around the bar, in the quad's pixels (`0` for none).
+    pub outline_px: f32,
 }
 
 /// Text shaped against a face: lines of glyphs, ready to measure or to turn into quads.
@@ -351,6 +362,7 @@ impl TextLayout<'_> {
                             (r[1] + r[3]) as f32 / atlas_h,
                         ],
                         face: laid.face,
+                        rule: None,
                     });
                 }
                 pen_x += laid.advance_units as f32 * unit;

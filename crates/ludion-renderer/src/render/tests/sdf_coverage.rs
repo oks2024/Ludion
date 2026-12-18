@@ -105,6 +105,7 @@ impl Glyph {
                 (oy + h) as f32 / ATLAS[1] as f32,
             ],
             face: 0,
+            rule: None,
         }
     }
 

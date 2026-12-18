@@ -3,7 +3,8 @@
 //!
 //! A game system calls [`Checkpoints::capture`] and [`Checkpoints::restore`] from hashed state; the
 //! engine drains them at the frame boundary. The slot is kept by a restore, so the same checkpoint
-//! serves every death.
+//! serves every death. A refused restore carries a `kind`, which the game turns into the player's
+//! words.
 //!
 //! Everything above the `main` divider is copyable. Run it headless:
 //!
@@ -52,6 +53,18 @@ pub fn game() -> EngineBuilder {
         .components(|reg| reg.register::<Progress>("Progress"))
         .checkpoints(CheckpointConfig::default())
         .system("advance", advance)
+}
+
+/// The player's line for a refused restore. The words come from `kind`, never from `reason`; the
+/// `_` arm covers kinds added later.
+fn refusal_line(kind: RefusalKind) -> &'static str {
+    match kind {
+        RefusalKind::OtherBuild => "This save is from another version of the game.",
+        RefusalKind::Unreadable => "This save is damaged or missing.",
+        RefusalKind::NoHost => "Saving is not available here.",
+        RefusalKind::Recording => "Stop the recording to load.",
+        _ => "This save could not be loaded.",
+    }
 }
 
 const SCENE: &str = concat!(
@@ -114,7 +127,26 @@ fn main() -> ExitCode {
     println!("world hash matches the captured world: {same_world}");
     println!("the frame kept counting: {frame_kept}; the slot is kept: {slot_kept}");
 
-    if same_world && frame_kept && slot_kept {
+    engine
+        .world_mut()
+        .resource_mut::<Checkpoints>()
+        .unwrap()
+        .restore("nowhere");
+    engine.advance_live();
+    let refused = match engine
+        .world()
+        .resource::<Checkpoints>()
+        .unwrap()
+        .last_restore()
+    {
+        Some(RestoreOutcome::Refused { kind, .. }) => Some(*kind),
+        _ => None,
+    };
+    if let Some(kind) = refused {
+        println!("{}", refusal_line(kind));
+    }
+
+    if same_world && frame_kept && slot_kept && refused == Some(RefusalKind::Other) {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE

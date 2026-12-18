@@ -23,6 +23,8 @@
 > marker (lead or jitter under `present_interpolation`, decisions 8 and 102–106). W8 (an external game's request 0011): `feather`, `glow`,
 > `gradient` on `UiShape`, all kinds (`ui_shape.wgsl` soft rows, the polygon vertex soft rows), glow tweens `glow_color`/`glow_width`
 > (decisions 107–112); mechanized; the staged `ui-soft-shapes` golden is owed on the RTX 3090 and its macOS twin on the M4, and an owner look is owed.
+> W9: `underline`/`strike` on `UiText` (`TextDecoration`, `GlyphQuad.rule`, `L1639`, `docs/ui-text-styles.md`, example `font_text`);
+> mechanized; only the component schema snapshot moved; the staged `ui-text-decorations` golden is owed on the RTX 3090 and its macOS twin on the M4.
 
 An external game's request 0020 asks for rotation, shapes, clipping, tweens and world-anchored HUD
 elements. This plan is the design of record. The fired triggers it answers: UI animation
@@ -544,6 +546,9 @@ meaning open.
 - **W7b — anchor blend keys** (decisions 102–106): `BlendData.ui`/`ui_anchors`, placement in `ludion-renderer`; live look owed.
 - **W8 — soft shapes** (decisions 107–112): `feather`, `glow`, radial `gradient` on every `UiShape` kind, glow tweens; the staged
   `ui-soft-shapes` scene, `docs/ui-shapes.md`, example `ui_shapes`. The component schema snapshot moved; no protocol hash, `WorldHash` or replay.
+- **W9 — text decorations:** `underline`/`strike` on `UiText` (`TextDecoration`), a bar per wrapped row as a `GlyphQuad.rule` quad in
+  the text's run, `L1639`; the staged `ui-text-decorations` scene, `docs/ui-text-styles.md`, example `font_text`. The component schema
+  snapshot moved; no protocol hash, `WorldHash` or replay.
 
 ## Owner rulings (2026-11-19)
 

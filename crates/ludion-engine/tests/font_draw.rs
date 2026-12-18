@@ -180,6 +180,69 @@ fn needs_gpu_ui_text_outline_draws_under_the_fill() {
     assert!(red > 100, "the outline drew only {red} red pixels");
 }
 
+/// An underline draws a bar under the glyph rows, and under an outline the bar gets the outline's
+/// colour around it.
+#[test]
+fn needs_gpu_ui_text_underline_draws_under_the_row() {
+    let dir = root("underline");
+    let scene = |extra: &str| {
+        format!(
+            "{CAMERA}  - components:\n      UiText:\n        text: \"HHHH\"\n        size: 64\n{extra}        offset:\n          - 40.0\n          - 60.0\n"
+        )
+    };
+    let render = |name: &str, scene: &str| {
+        let path = dir.join(name);
+        std::fs::write(&path, scene).unwrap();
+        render_scene(&path, FrameSize::native(VIEWPORT.0, VIEWPORT.1), false)
+    };
+    let plain = match render("plain.yaml", &scene("")) {
+        Ok(outcome) => outcome,
+        Err(errors) if ludion_core::require_gpu::is_no_adapter(&errors) => {
+            eprintln!("SKIPPED: no GPU adapter available");
+            return;
+        }
+        Err(errors) => panic!("render failed: {errors:?}"),
+    };
+    let underlined = render("underlined.yaml", &scene("        underline: {}\n")).unwrap();
+    let [x0, y0, x1, y1] =
+        diff_bounds(&plain.image.rgba, &underlined.image.rgba, plain.image.width)
+            .expect("the underline drew nothing");
+    let text = ludion_engine::components::UiText {
+        text: "HHHH".to_string(),
+        offset: [40.0, 60.0],
+        size: 64.0,
+        ..Default::default()
+    };
+    let face = ludion_engine::ui::FontFace::embedded();
+    let [left, top, width, height] = resolve_ui_text(face, &text, VIEWPORT);
+    let baseline = top + height * face.document().ascender as f32 / face.line_units() as f32;
+    assert!(
+        (x0 as f32 - left).abs() <= 1.0 && (x1 as f32 + 1.0 - (left + width)).abs() <= 1.0,
+        "the bar spans {x0}..{x1}, the row {left}..{}",
+        left + width
+    );
+    assert!(
+        y0 as f32 >= baseline && (y1 as f32) < baseline + 0.08 * height + 2.0 + 1.0,
+        "the bar is at {y0}..{y1}, the baseline at {baseline}"
+    );
+
+    let outlined = render(
+        "outlined.yaml",
+        &scene(&format!("{}        underline: {{}}\n", outline_yaml(4.0))),
+    )
+    .unwrap();
+    let pixel = |x: u32, y: u32| {
+        let n = ((y * outlined.image.width + x) * 4) as usize;
+        outlined.image.rgba[n..n + 3].to_vec()
+    };
+    let middle = (x0 + x1) / 2;
+    let below = pixel(middle, y1 + 1);
+    assert!(
+        below[0] > 200 && below[1] < 10 && below[2] < 10,
+        "below the bar: {below:?}"
+    );
+}
+
 /// A black `shadow:` block at `offset` canvas units.
 fn shadow_yaml(offset: [f32; 2], alpha: f32, softness: f32) -> String {
     format!(

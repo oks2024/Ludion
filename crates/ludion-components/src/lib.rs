@@ -149,11 +149,11 @@ pub use target_assist::{
 pub use trail::{TRAIL_MAX_LIFE, TRAIL_MAX_SAMPLES, Trail, register_trail_components};
 pub use tween::{Playhead, Tween, TweenClock, TweenField, TweenTrack};
 pub use ui::{
-    TextOutline, TextShadow, UiAnchorBehind, UiAnchorShow, UiClipShape, UiClock, UiDraggable,
-    UiDropTarget, UiEase, UiFocus, UiFocusDir, UiFocusGroup, UiFocusNav, UiFocusState, UiFocusable,
-    UiGroup, UiLayout, UiLayoutDirection, UiLayoutFit, UiNav, UiPointer, UiPointerState,
-    UiScrollBar, UiSlice, UiSliceCenter, UiSlot, UiSpan, UiTween, UiTweenField, UiTweenRepeat,
-    UiTweenTrack, UiWorldAnchor,
+    TextDecoration, TextOutline, TextShadow, UiAnchorBehind, UiAnchorShow, UiClipShape, UiClock,
+    UiDraggable, UiDropTarget, UiEase, UiFocus, UiFocusDir, UiFocusGroup, UiFocusNav, UiFocusState,
+    UiFocusable, UiGroup, UiLayout, UiLayoutDirection, UiLayoutFit, UiNav, UiPointer,
+    UiPointerState, UiScrollBar, UiSlice, UiSliceCenter, UiSlot, UiSpan, UiTween, UiTweenField,
+    UiTweenRepeat, UiTweenTrack, UiWorldAnchor,
 };
 pub use ui_shape::{
     UiDash, UiGlow, UiGlowFalloff, UiGradient, UiLineCap, UiLineJoin, UiShape, UiShapeType,
@@ -5822,6 +5822,13 @@ pub struct UiText {
     /// ignore it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shadow: Option<TextShadow>,
+    /// A bar under each row's baseline (default none). Ink only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub underline: Option<TextDecoration>,
+    /// A bar through the middle of each row's lowercase letters (default none). Ink only, drawn over
+    /// `underline`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strike: Option<TextDecoration>,
     /// Rotation about the centre of the glyph bounds, degrees, clockwise on screen (default `0`).
     #[serde(default, skip_serializing_if = "is_zero_f32")]
     pub rotation: f32,
@@ -5874,6 +5881,8 @@ impl Default for UiText {
             group: None,
             outline: None,
             shadow: None,
+            underline: None,
+            strike: None,
             rotation: 0.0,
             key: None,
             args: std::collections::BTreeMap::new(),
@@ -5884,7 +5893,7 @@ impl Default for UiText {
 
 impl SemanticValidate for UiText {
     /// Rejects a `size` that is not a strictly positive, finite number (`L1118`), pointer `/size`,
-    /// and a bad `outline` (`L1618`). Defensive: runs on a schema-clean value; an absent `size`
+    /// a bad `outline` (`L1618`) and a bad `underline`/`strike` (`L1639`). Defensive: runs on a schema-clean value; an absent `size`
     /// (default `24.0` is valid) adds nothing.
     fn validate_semantics(value: &Value) -> Vec<Diagnostic> {
         let mut out = Vec::new();
@@ -5893,6 +5902,7 @@ impl SemanticValidate for UiText {
         }
         ui::validate_text_outline(value, &mut out);
         ui::validate_text_shadow(value, &mut out);
+        ui::validate_text_decorations(value, &mut out);
         ui::validate_rotation(value, &mut out);
         out
     }
@@ -10605,6 +10615,8 @@ mod tests {
                 color: [0.0, 0.0, 0.0, 1.0],
             }),
             shadow: None,
+            underline: None,
+            strike: None,
             rotation: -15.0,
             key: Some("hud.over".to_string()),
             args: [("score".to_string(), "12".to_string())].into(),
@@ -13257,6 +13269,72 @@ entities:
         ] {
             assert_eq!(pointers(UiText::validate_semantics(&value)), [pointer]);
             assert_eq!(pointers(UiList::validate_semantics(&value)), [pointer]);
+        }
+    }
+
+    /// `underline` and `strike` round-trip through JSON; absent ones and absent sub-fields are not
+    /// serialized.
+    #[test]
+    fn text_decorations_round_trip_and_stay_absent() {
+        for decoration in [
+            TextDecoration::default(),
+            TextDecoration {
+                color: Some([1.0, 0.0, 0.0, 0.5]),
+                thickness: None,
+            },
+            TextDecoration {
+                color: None,
+                thickness: Some(3.0),
+            },
+        ] {
+            let text = UiText {
+                underline: Some(decoration),
+                strike: Some(decoration),
+                ..Default::default()
+            };
+            let json = serde_json::to_value(&text).unwrap();
+            for name in ["underline", "strike"] {
+                assert_eq!(
+                    json[name].get("color").is_some(),
+                    decoration.color.is_some()
+                );
+                assert_eq!(
+                    json[name].get("thickness").is_some(),
+                    decoration.thickness.is_some()
+                );
+            }
+            assert_eq!(serde_json::from_value::<UiText>(json).unwrap(), text);
+        }
+        let plain = serde_json::to_value(UiText::default()).unwrap();
+        assert!(plain.get("underline").is_none() && plain.get("strike").is_none());
+    }
+
+    /// A bad `underline` or `strike` is `L1639` at its pointer.
+    #[test]
+    fn text_decoration_validates() {
+        let pointers = |out: Vec<Diagnostic>| -> Vec<String> {
+            out.iter()
+                .filter(|d| d.code == code::UI_TEXT_DECORATION_INVALID)
+                .filter_map(|d| d.path.clone())
+                .collect()
+        };
+        let ok = serde_json::json!({
+            "underline": {"color": [0, 0, 0, 1], "thickness": 2.0},
+            "strike": {"thickness": 0},
+        });
+        assert!(UiText::validate_semantics(&ok).is_empty());
+        for name in ["underline", "strike"] {
+            for (bad, field) in [
+                (serde_json::json!({"thickness": -1.0}), "thickness"),
+                (serde_json::json!({"thickness": 1e300}), "thickness"),
+                (serde_json::json!({"color": [0, 1e300, 0, 1]}), "color"),
+            ] {
+                let value = serde_json::json!({ name: bad });
+                assert_eq!(
+                    pointers(UiText::validate_semantics(&value)),
+                    [format!("/{name}/{field}")]
+                );
+            }
         }
     }
 

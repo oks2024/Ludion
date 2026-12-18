@@ -318,6 +318,7 @@ mod tests {
             pos: [l, y1, l + 8.0, y1 + 8.0],
             uv: [0.0; 4],
             face: 0,
+            rule: None,
         };
         ns.ui = vec![
             UiInstance::Text {

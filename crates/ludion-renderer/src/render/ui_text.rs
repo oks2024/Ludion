@@ -46,6 +46,11 @@ pub(super) const UI_TEXT_VERTEX_ATTRS: [wgpu::VertexAttribute; 11] = wgpu::verte
 /// shadow's colour (the outline's too when outlined, so the composite is one flat silhouette); then the
 /// fill follows exactly as without one.
 ///
+/// A rule quad ([`GlyphQuad::rule`]) is a solid bar, not a glyph: it grows by its outline reach plus
+/// its height (room for a soft shadow), its `uv` is its local pixel frame, `ol_rect` the bar in that
+/// frame, and `ol_param.w = 1` with `ol_param.y` the outline reach. Its own colour replaces the run's
+/// in the fill pass only.
+///
 /// Returns how many leading vertices (the shadow pass) need `fs_soft_shadow`: all of them when the
 /// shadow is soft (an SDF face with `softness > 0`), else 0.
 #[allow(clippy::too_many_arguments)]
@@ -81,20 +86,22 @@ pub(super) fn push_ui_text_verts(
             (o.color, [1.0, edge, 0.0, 0.0])
         }
     };
-    let mut pass = |offset: [f32; 2], color: [f32; 4], ol_color: [f32; 4], ol_param: [f32; 4]| {
-        push_pass(
-            verts,
-            quads,
-            sdf_spread,
-            outline,
-            &place,
-            offset,
-            color,
-            ol_color,
-            ol_param,
-            [clip_a, clip_b, clip_r, clip_t],
-        );
-    };
+    let mut pass =
+        |fill: bool, offset: [f32; 2], color: [f32; 4], ol_color: [f32; 4], ol_param: [f32; 4]| {
+            push_pass(
+                verts,
+                fill,
+                quads,
+                sdf_spread,
+                outline,
+                &place,
+                offset,
+                color,
+                ol_color,
+                ol_param,
+                [clip_a, clip_b, clip_r, clip_t],
+            );
+        };
     let mut soft_verts = 0;
     if let Some(s) = shadow {
         let softness = if sdf { s.softness } else { 0.0 };
@@ -103,20 +110,21 @@ pub(super) fn push_ui_text_verts(
             None if softness > 0.0 => ([0.0; 4], [1.0, 0.5, softness, 0.0]),
             None => ([0.0; 4], [0.0; 4]),
         };
-        pass(s.offset_px, s.color, ol_color, ol_param);
+        pass(false, s.offset_px, s.color, ol_color, ol_param);
         if softness > 0.0 {
             soft_verts = quads.len() * 6;
         }
     }
-    pass([0.0; 2], color, ol_color, ol_param);
+    pass(true, [0.0; 2], color, ol_color, ol_param);
     soft_verts
 }
 
-/// One pass over `quads`: every glyph quad as 6 vertices, moved by `offset` (after the outline's
-/// bitmap growth, before `place` turns it).
+/// One pass over `quads`: every quad as 6 vertices, moved by `offset` (after its growth, before
+/// `place` turns it). `fill` is false for the shadow pass.
 #[allow(clippy::too_many_arguments)]
 fn push_pass(
     verts: &mut Vec<UiTextVertexRaw>,
+    fill: bool,
     quads: &[GlyphQuad],
     sdf_spread: f32,
     outline: Option<(&GlyphOutline, u32, [u32; 2])>,
@@ -130,8 +138,24 @@ fn push_pass(
     for q in quads {
         let [mut l, mut t, mut r, mut b] = q.pos;
         let [mut u0, mut v0, mut u1, mut v1] = q.uv;
+        let mut color = color;
+        let mut ol_param = ol_param;
         let mut ol_rect = [0.0; 4];
-        if let Some((o, _, dims)) = outline {
+        if let Some(rule) = q.rule {
+            let [w, h] = [u1, v1];
+            let margin = rule.outline_px + h + 1.0;
+            let (sx, sy) = ((r - l) / w, (b - t) / h);
+            l -= margin * sx;
+            r += margin * sx;
+            t -= margin * sy;
+            b += margin * sy;
+            [u0, v0, u1, v1] = [-margin, -margin, w + margin, h + margin];
+            ol_rect = [0.0, 0.0, w, h];
+            ol_param = [ol_param[0], rule.outline_px, ol_param[2], 1.0];
+            if fill {
+                color = rule.color.unwrap_or(color);
+            }
+        } else if let Some((o, _, dims)) = outline {
             ol_rect = [u0.min(u1), v0.min(v1), u0.max(u1), v0.max(v1)];
             if sdf_spread <= 0.5 {
                 // Grow one axis outward by `texels`: `d` is the uv step (signed like the span), and
@@ -521,5 +545,70 @@ mod tests {
         assert_eq!(soft_count(false, None, Some(&s)), 0, "bitmap stays hard");
         assert_eq!(soft_count(true, None, Some(&shadow(0.0))), 0);
         assert_eq!(soft_count(true, None, None), 0);
+    }
+
+    fn rule_quad(color: Option<[f32; 4]>) -> GlyphQuad {
+        GlyphQuad {
+            ch: '\0',
+            pos: [10.0, 20.0, 50.0, 22.0],
+            uv: [0.0, 0.0, 40.0, 2.0],
+            face: 0,
+            rule: Some(ludion_font::GlyphRule {
+                color,
+                outline_px: 3.0,
+            }),
+        }
+    }
+
+    /// A rule packs `ol_param.w = 1`, a local uv grown by its margin with the position, and its own
+    /// colour in the fill pass only; the shadow pass moves it and a turn carries its corners.
+    #[test]
+    fn ui_text_verts_pack_a_rule() {
+        let color = [0.0, 1.0, 0.0, 1.0];
+        let quads = [rule_quad(Some(color))];
+        let s = shadow(0.0);
+        let verts = pack(&quads, false, &UiRotation::NONE, None, Some(&s));
+        assert_eq!(verts.len(), 12);
+        let (under, over) = verts.split_at(6);
+        // margin = outline 3 + height 2 + 1
+        let tl = &over[0];
+        assert_eq!(tl.position, [4.0, 14.0]);
+        assert_eq!(tl.uv, [-6.0, -6.0]);
+        assert_eq!(over[2].position, [56.0, 28.0]);
+        assert_eq!(over[2].uv, [46.0, 8.0]);
+        assert_eq!(tl.ol_rect, [0.0, 0.0, 40.0, 2.0]);
+        assert_eq!(tl.ol_param, [0.0, 3.0, 0.0, 1.0]);
+        assert_eq!(tl.color, color);
+        assert_eq!(under[0].position, [7.0, 19.0]);
+        assert_eq!(under[0].color, s.color);
+        assert_eq!(under[0].ol_param[3], 1.0);
+
+        let plain = pack(&[rule_quad(None)], false, &UiRotation::NONE, None, None);
+        assert_eq!(plain[0].color, [1.0; 4], "the run's colour");
+
+        let turn = UiRotation {
+            radians: std::f32::consts::FRAC_PI_2,
+            pivot_px: [0.0, 0.0],
+        };
+        let turned = pack(&quads, false, &turn, None, None);
+        assert!((turned[0].position[0] + 14.0).abs() < 1e-4);
+        assert!((turned[0].position[1] - 4.0).abs() < 1e-4);
+    }
+
+    /// A rule in a run leaves the glyph quads' bytes as they were.
+    #[test]
+    fn ui_text_verts_leave_glyphs_alone_beside_a_rule() {
+        let glyphs = test_quads("HI", 8.0);
+        let mut with_rule = glyphs.clone();
+        with_rule.push(rule_quad(None));
+        let outline = GlyphOutline {
+            color: [1.0, 0.0, 0.0, 1.0],
+            texels: 2.0,
+        };
+        let outline = Some((&outline, 0, [128, 64]));
+        let alone = pack(&glyphs, false, &UiRotation::NONE, outline, None);
+        let mixed = pack(&with_rule, false, &UiRotation::NONE, outline, None);
+        assert_eq!(bytes(&mixed[..alone.len()]), bytes(&alone));
+        assert_eq!(mixed[alone.len()].ol_param, [1.0, 3.0, 0.0, 1.0]);
     }
 }

@@ -40,7 +40,9 @@ use std::sync::OnceLock;
 use ludion_core::diagnostics::Diagnostic;
 use ludion_scene::{FontDocument, FontGlyph};
 
-pub use layout::{GlyphQuad, LaidGlyph, LayoutLine, TextLayout, YAxis, fold_line_breaks, layout};
+pub use layout::{
+    GlyphQuad, GlyphRule, LaidGlyph, LayoutLine, TextLayout, YAxis, fold_line_breaks, layout,
+};
 pub use stamp::{LABEL_CELL, LABEL_PITCH, stamp_label};
 
 /// The embedded 8×8 face's document text.

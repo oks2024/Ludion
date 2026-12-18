@@ -17,13 +17,14 @@ use ludion_core::time::{FrameIndex, GameClock};
 use ludion_ecs::{Registry, SystemCtx, World};
 use ludion_engine::diagnostics::Diagnostics;
 use ludion_engine::{
-    CheckpointConfig, Checkpoints, Engine, EngineBuilder, Profile, ProjectileConfig, ResidueStore,
-    RestoreOutcome, RunSave, SceneSwitch, Transform, TransformHierarchy, projectiles_step,
-    replay_hashes_with, spawn_projectile,
+    CheckpointConfig, Checkpoints, Engine, EngineBuilder, Profile, ProjectileConfig, RefusalKind,
+    ResidueStore, RestoreOutcome, RunSave, SceneSwitch, Transform, TransformHierarchy,
+    projectiles_step, replay_hashes_with, spawn_projectile,
 };
 use ludion_projectiles::ProjectileDesc;
 use ludion_protocol::command::{EngineRestoreParams, InputInjectParams};
 use ludion_protocol::replay::{ReplayReader, ReplayRecord};
+use ludion_protocol::response::{CheckpointRefusal, CheckpointRestore};
 use ludion_protocol::{Command, ResponseBody};
 use ludion_sim::{InputState, Key, WorldHash};
 use ludion_spatial::spatial3d;
@@ -646,7 +647,7 @@ fn refusals_leave_the_world_untouched() {
     );
     assert!(matches!(
         checkpoints(&engine).last_restore(),
-        Some(RestoreOutcome::Refused { name, .. }) if name == "three"
+        Some(RestoreOutcome::Refused { name, kind: RefusalKind::Other, .. }) if name == "three"
     ));
 }
 
@@ -834,7 +835,7 @@ fn a_restore_requested_with_a_run_resume_is_refused() {
     assert!(
         matches!(
             checkpoints(&engine).last_restore(),
-            Some(RestoreOutcome::Refused { name, reason })
+            Some(RestoreOutcome::Refused { name, kind: RefusalKind::Other, reason })
                 if name == "b" && reason.contains("replaced the world")
         ),
         "{:?}",
@@ -957,6 +958,13 @@ fn backups(dir: &Path) -> Vec<String> {
         .collect()
 }
 
+fn refused_kind(engine: &Engine) -> RefusalKind {
+    match checkpoints(engine).last_restore() {
+        Some(RestoreOutcome::Refused { kind, .. }) => *kind,
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+}
+
 fn refused_reason(engine: &Engine) -> String {
     match checkpoints(engine).last_restore() {
         Some(RestoreOutcome::Refused { reason, .. }) => reason.clone(),
@@ -973,6 +981,9 @@ fn a_persisted_slot_continues_after_a_relaunch_and_the_file_stays() {
     let acts = script(&[(3, Act::LoadDisk), (40, Act::Restore("a"))]);
     let mut engine = boot(persisting(&dir, acts));
     let info = checkpoints(&engine).disk().cloned().expect("read at boot");
+    assert!(checkpoints(&engine).disk_error().is_none());
+    assert!(checkpoints(&engine).disk_refusal().is_none());
+    assert!(backups(&dir).is_empty());
     assert_eq!((info.name.as_str(), info.frame.as_u64()), ("a", 11));
     assert!(
         checkpoints(&engine).slots().is_empty(),
@@ -1032,12 +1043,14 @@ fn discard_disk_removes_the_file() {
     assert!(checkpoints(&engine).disk().is_none());
 }
 
-fn refused_load_leaves_the_world_alone(label: &str, spoil: impl Fn(&Path)) {
+fn refused_load_leaves_the_world_alone(label: &str, kind: RefusalKind, spoil: impl Fn(&Path)) {
     let dir = fresh_dir(label);
     persist_a(&dir);
-    spoil(&checkpoint_file(&dir));
 
+    // Spoiled after the boot, so it is the load that refuses it.
     let mut engine = boot(persisting(&dir, script(&[(3, Act::LoadDisk)])));
+    assert!(checkpoints(&engine).disk().is_some(), "{label}");
+    spoil(&checkpoint_file(&dir));
     let control_dir = fresh_dir(&format!("{label}-control"));
     let mut control = boot(game(&control_dir, 4, script(&[])));
     assert_eq!(
@@ -1048,32 +1061,188 @@ fn refused_load_leaves_the_world_alone(label: &str, spoil: impl Fn(&Path)) {
 
     let reason = refused_reason(&engine);
     assert!(!reason.is_empty());
+    assert_eq!(refused_kind(&engine), kind, "{label}");
     assert_eq!(
         checkpoints(&engine).disk_error().map(|d| d.code),
         Some(code::CHECKPOINT_DISK_LOAD_REFUSED),
         "{label}"
     );
+    assert_eq!(checkpoints(&engine).disk_refusal(), Some(kind), "{label}");
     assert!(checkpoints(&engine).disk().is_none(), "{label}");
     assert!(checkpoints(&engine).slots().is_empty(), "{label}");
     assert!(!checkpoint_file(&dir).exists(), "{label}: renamed away");
     assert_eq!(backups(&dir).len(), 1, "{label}");
 }
 
-#[test]
-fn a_foreign_build_is_refused_and_backed_up() {
-    refused_load_leaves_the_world_alone("disk-build", |path| {
-        let mut file: Value =
-            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+fn edit_file(path: &Path, edit: impl FnOnce(&mut Value)) {
+    let mut file: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    edit(&mut file);
+    std::fs::write(path, serde_json::to_string(&file).unwrap()).unwrap();
+}
+
+fn foreign_build(path: &Path) {
+    edit_file(path, |file| {
         file["build"]["engine_version"] = json!("0.0.0-old");
-        std::fs::write(path, serde_json::to_string(&file).unwrap()).unwrap();
+    });
+}
+
+fn not_json(path: &Path) {
+    std::fs::write(path, "{ not json").unwrap();
+}
+
+fn newer_format(path: &Path) {
+    edit_file(path, |file| file["format"] = json!(99));
+}
+
+#[test]
+fn a_disk_slot_that_no_longer_restores_is_unreadable() {
+    // The envelope still reads; only the restore looks at the slot document's own format.
+    refused_load_leaves_the_world_alone("disk-unrestorable", RefusalKind::Unreadable, |path| {
+        edit_file(path, |file| file["slot"]["format"] = json!(99));
     });
 }
 
 #[test]
+fn a_foreign_build_is_refused_and_backed_up() {
+    refused_load_leaves_the_world_alone("disk-build", RefusalKind::OtherBuild, foreign_build);
+}
+
+#[test]
 fn a_garbled_file_is_refused_and_backed_up() {
-    refused_load_leaves_the_world_alone("disk-garbled", |path| {
-        std::fs::write(path, "{ not json").unwrap();
-    });
+    refused_load_leaves_the_world_alone("disk-garbled", RefusalKind::Unreadable, not_json);
+}
+
+#[test]
+fn a_newer_format_file_is_refused_as_another_build() {
+    refused_load_leaves_the_world_alone("disk-newer", RefusalKind::OtherBuild, newer_format);
+}
+
+fn boot_refuses(label: &str, kind: RefusalKind, fragment: &str, spoil: impl Fn(&Path)) {
+    let dir = fresh_dir(label);
+    persist_a(&dir);
+    spoil(&checkpoint_file(&dir));
+
+    let mut engine = boot(persisting(&dir, script(&[])));
+    let held = checkpoints(&engine);
+    assert!(held.disk().is_none(), "{label}");
+    let error = held.disk_error().expect("refused at boot");
+    assert_eq!(error.code, code::CHECKPOINT_DISK_LOAD_REFUSED, "{label}");
+    assert!(
+        error.message.contains(fragment),
+        "{label}: {}",
+        error.message
+    );
+    assert_eq!(held.disk_refusal(), Some(kind), "{label}");
+    assert!(
+        held.last_restore().is_none(),
+        "{label}: nothing was restored"
+    );
+    assert!(!checkpoint_file(&dir).exists(), "{label}: renamed away");
+    assert_eq!(backups(&dir).len(), 1, "{label}");
+
+    let control_dir = fresh_dir(&format!("{label}-control"));
+    let mut control = boot(game(&control_dir, 4, script(&[])));
+    assert_eq!(
+        trace(&mut engine, 3),
+        trace(&mut control, 3),
+        "{label}: the world is untouched"
+    );
+}
+
+#[test]
+fn a_truncated_file_is_refused_at_boot() {
+    boot_refuses(
+        "boot-truncated",
+        RefusalKind::Unreadable,
+        "unreadable",
+        |path| {
+            let bytes = std::fs::read(path).unwrap();
+            std::fs::write(path, &bytes[..bytes.len() / 2]).unwrap();
+        },
+    );
+}
+
+#[test]
+fn a_non_json_file_is_refused_at_boot() {
+    boot_refuses(
+        "boot-garbled",
+        RefusalKind::Unreadable,
+        "unreadable",
+        not_json,
+    );
+}
+
+#[test]
+fn a_newer_format_file_is_refused_at_boot() {
+    boot_refuses(
+        "boot-newer",
+        RefusalKind::OtherBuild,
+        "newer version",
+        newer_format,
+    );
+}
+
+#[test]
+fn a_foreign_build_is_refused_at_boot() {
+    boot_refuses(
+        "boot-build",
+        RefusalKind::OtherBuild,
+        "saved by engine",
+        foreign_build,
+    );
+}
+
+#[test]
+fn a_missing_disk_file_is_silent_at_boot() {
+    let dir = fresh_dir("boot-missing");
+    let engine = boot(persisting(&dir, script(&[])));
+    assert!(checkpoints(&engine).disk().is_none());
+    assert!(checkpoints(&engine).disk_error().is_none());
+    assert!(checkpoints(&engine).disk_refusal().is_none());
+    assert!(!checkpoint_file(&dir).exists());
+    assert!(!dir.join("save").exists() || backups(&dir).is_empty());
+}
+
+#[test]
+fn a_missing_disk_file_is_refused_as_unreadable() {
+    let dir = fresh_dir("disk-missing");
+    let mut engine = boot(persisting(&dir, script(&[(3, Act::LoadDisk)])));
+    trace(&mut engine, 6);
+    assert_eq!(refused_kind(&engine), RefusalKind::Unreadable);
+}
+
+/// A snapshot written before `kind` existed still loads.
+#[test]
+fn a_snapshot_refusal_without_a_kind_loads_as_other() {
+    let dir = fresh_dir("kindless");
+    let acts = script(&[(2, Act::Restore("nothing"))]);
+    let mut engine = boot(game(&dir, 4, acts.clone()));
+    trace(&mut engine, 5);
+    let mut snapshot = snapshot_of(&mut engine);
+    let last = &mut snapshot["checkpoints"]["last_restore"];
+    assert_eq!(last["kind"], "other");
+    last.as_object_mut().unwrap().remove("kind");
+
+    let mut other = boot(game(&dir, 4, acts));
+    other
+        .execute(Command::EngineRestore(EngineRestoreParams { snapshot }))
+        .unwrap();
+    assert_eq!(refused_kind(&other), RefusalKind::Other);
+}
+
+#[test]
+fn a_snapshot_keeps_the_refusal_kind() {
+    let dir = fresh_dir("kind-kept");
+    let acts = script(&[(2, Act::LoadDisk)]);
+    let mut engine = boot(game(&dir, 4, acts.clone()));
+    trace(&mut engine, 5);
+    let snapshot = snapshot_of(&mut engine);
+
+    let mut other = boot(game(&dir, 4, acts));
+    other
+        .execute(Command::EngineRestore(EngineRestoreParams { snapshot }))
+        .unwrap();
+    assert_eq!(refused_kind(&other), RefusalKind::NoHost);
 }
 
 #[test]
@@ -1084,6 +1253,11 @@ fn a_load_while_recording_is_refused_and_the_file_is_kept() {
     engine.set_recording(SharedSink::default()).unwrap();
     trace(&mut engine, 6);
     assert!(refused_reason(&engine).contains("recording"));
+    assert_eq!(refused_kind(&engine), RefusalKind::Recording);
+    assert_eq!(
+        checkpoints(&engine).disk_refusal(),
+        Some(RefusalKind::Recording)
+    );
     assert_eq!(
         checkpoints(&engine).disk_error().map(|d| d.code),
         Some(code::CHECKPOINT_DISK_LOAD_REFUSED)
@@ -1111,6 +1285,7 @@ fn a_host_that_keeps_no_saves_updates_disk_and_writes_nothing() {
     assert!(!checkpoint_file(&dir).exists());
     trace(&mut engine, 3);
     assert!(refused_reason(&engine).contains("keeps no saves"));
+    assert_eq!(refused_kind(&engine), RefusalKind::NoHost);
 }
 
 #[test]
@@ -1315,9 +1490,12 @@ fn the_wire_verbs_refuse_with_the_drain_diagnostics() {
     );
     match engine.execute(Command::CheckpointList).unwrap().body {
         ResponseBody::Checkpoints {
-            last_restore: Some(ludion_protocol::response::CheckpointRestore::Refused { name, .. }),
+            last_restore: Some(CheckpointRestore::Refused { name, kind, .. }),
             ..
-        } => assert_eq!(name, "nothing"),
+        } => {
+            assert_eq!(name, "nothing");
+            assert_eq!(kind, CheckpointRefusal::Other);
+        }
         other => panic!("expected a refused outcome, got {other:?}"),
     }
 }

@@ -1,0 +1,353 @@
+# Feature: `underline` and `strike` on UiText (Plan/ui-hud.md W9): bars drawn with the text, the same set on a
+# light panel (left) and a dark panel (right).
+# - Wrapped left-anchored text with both bars (red underline), and a centre-anchored wrapped text with a coloured underline.
+# - Text turned 12 degrees with a strike; outlined and soft-shadowed text with both bars.
+# - SDF `body` at 24 and at 10 units, and the embedded 8x8 face, each with both bars.
+# Staged: no golden until a pinned machine blesses the image.
+format: 1
+name: "ui-text-decorations - underline and strike on SDF, bitmap, wrapped and turned text"
+entities:
+  - name: camera
+    components:
+      Transform:
+        translation:
+          - 0.0
+          - 0.0
+          - 5.0
+      Camera: {}
+  - name: panel-light
+    components:
+      UiRect:
+        offset:
+          - 0.0
+          - 0.0
+        size:
+          - 960.0
+          - 1080.0
+        color:
+          - 0.92
+          - 0.92
+          - 0.9
+          - 1.0
+        order: 0
+  - name: panel-dark
+    components:
+      UiRect:
+        offset:
+          - 960.0
+          - 0.0
+        size:
+          - 960.0
+          - 1080.0
+        color:
+          - 0.02
+          - 0.025
+          - 0.04
+          - 1.0
+        order: 0
+  - name: light-wrapped
+    components:
+      UiText:
+        text: "Sale price for the season: 120 credits, only today"
+        size: 44.0
+        offset:
+          - 60.0
+          - 40.0
+        color:
+          - 0.02
+          - 0.02
+          - 0.03
+          - 1.0
+        font: body
+        wrap_width: 520.0
+        underline:
+          color:
+            - 0.8
+            - 0.03
+            - 0.02
+            - 1.0
+          thickness: 4.0
+        strike: {}
+        order: 1
+  - name: light-centred
+    components:
+      UiText:
+        text: A centred quest log entry wraps into uneven rows
+        anchor: center
+        offset:
+          - -480.0
+          - -240.0
+        size: 36.0
+        color:
+          - 0.02
+          - 0.02
+          - 0.03
+          - 1.0
+        font: body
+        wrap_width: 460.0
+        underline:
+          color:
+            - 0.02
+            - 0.2
+            - 0.8
+            - 1.0
+        order: 1
+  - name: light-turned
+    components:
+      UiText:
+        text: Turned and struck
+        size: 48.0
+        offset:
+          - 240.0
+          - 430.0
+        color:
+          - 0.02
+          - 0.02
+          - 0.03
+          - 1.0
+        font: body
+        rotation: 12.0
+        strike:
+          color:
+            - 0.8
+            - 0.03
+            - 0.02
+            - 1.0
+        order: 1
+  - name: light-inked
+    components:
+      UiText:
+        text: Outline and shadow
+        size: 64.0
+        offset:
+          - 60.0
+          - 580.0
+        color:
+          - 1.0
+          - 1.0
+          - 1.0
+          - 1.0
+        font: body
+        outline:
+          width: 3.0
+          color:
+            - 0.0
+            - 0.0
+            - 0.0
+            - 1.0
+        shadow:
+          offset:
+            - 10.0
+            - 10.0
+          color:
+            - 1.0
+            - 0.75
+            - 0.1
+            - 1.0
+          softness: 0.5
+        underline: {}
+        strike: {}
+        order: 1
+  - name: light-body-24
+    components:
+      UiText:
+        text: "Inter at 24 units, underlined and struck"
+        size: 24.0
+        offset:
+          - 60.0
+          - 720.0
+        color:
+          - 0.02
+          - 0.02
+          - 0.03
+          - 1.0
+        font: body
+        underline: {}
+        strike: {}
+        order: 1
+  - name: light-body-10
+    components:
+      UiText:
+        text: "Inter at 10 units, underlined and struck"
+        size: 10.0
+        offset:
+          - 60.0
+          - 790.0
+        color:
+          - 0.02
+          - 0.02
+          - 0.03
+          - 1.0
+        font: body
+        underline: {}
+        strike: {}
+        order: 1
+  - name: light-embedded
+    components:
+      UiText:
+        text: EMBEDDED Quest log
+        size: 40.0
+        offset:
+          - 60.0
+          - 850.0
+        color:
+          - 0.02
+          - 0.02
+          - 0.03
+          - 1.0
+        underline: {}
+        strike: {}
+        order: 1
+  - name: dark-wrapped
+    components:
+      UiText:
+        text: "Sale price for the season: 120 credits, only today"
+        size: 44.0
+        offset:
+          - 1020.0
+          - 40.0
+        color:
+          - 0.9
+          - 0.9
+          - 0.92
+          - 1.0
+        font: body
+        wrap_width: 520.0
+        underline:
+          color:
+            - 1.0
+            - 0.2
+            - 0.15
+            - 1.0
+          thickness: 4.0
+        strike: {}
+        order: 1
+  - name: dark-centred
+    components:
+      UiText:
+        text: A centred quest log entry wraps into uneven rows
+        anchor: center
+        offset:
+          - 480.0
+          - -240.0
+        size: 36.0
+        color:
+          - 0.9
+          - 0.9
+          - 0.92
+          - 1.0
+        font: body
+        wrap_width: 460.0
+        underline:
+          color:
+            - 0.2
+            - 0.7
+            - 1.0
+            - 1.0
+        order: 1
+  - name: dark-turned
+    components:
+      UiText:
+        text: Turned and struck
+        size: 48.0
+        offset:
+          - 1200.0
+          - 430.0
+        color:
+          - 0.9
+          - 0.9
+          - 0.92
+          - 1.0
+        font: body
+        rotation: 12.0
+        strike:
+          color:
+            - 1.0
+            - 0.2
+            - 0.15
+            - 1.0
+        order: 1
+  - name: dark-inked
+    components:
+      UiText:
+        text: Outline and shadow
+        size: 64.0
+        offset:
+          - 1020.0
+          - 580.0
+        color:
+          - 1.0
+          - 1.0
+          - 1.0
+          - 1.0
+        font: body
+        outline:
+          width: 3.0
+          color:
+            - 0.0
+            - 0.0
+            - 0.0
+            - 1.0
+        shadow:
+          offset:
+            - 10.0
+            - 10.0
+          color:
+            - 0.05
+            - 0.3
+            - 0.7
+            - 1.0
+          softness: 0.5
+        underline: {}
+        strike: {}
+        order: 1
+  - name: dark-body-24
+    components:
+      UiText:
+        text: "Inter at 24 units, underlined and struck"
+        size: 24.0
+        offset:
+          - 1020.0
+          - 720.0
+        color:
+          - 0.9
+          - 0.9
+          - 0.92
+          - 1.0
+        font: body
+        underline: {}
+        strike: {}
+        order: 1
+  - name: dark-body-10
+    components:
+      UiText:
+        text: "Inter at 10 units, underlined and struck"
+        size: 10.0
+        offset:
+          - 1020.0
+          - 790.0
+        color:
+          - 0.9
+          - 0.9
+          - 0.92
+          - 1.0
+        font: body
+        underline: {}
+        strike: {}
+        order: 1
+  - name: dark-embedded
+    components:
+      UiText:
+        text: EMBEDDED Quest log
+        size: 40.0
+        offset:
+          - 1020.0
+          - 850.0
+        color:
+          - 0.9
+          - 0.9
+          - 0.92
+          - 1.0
+        underline: {}
+        strike: {}
+        order: 1

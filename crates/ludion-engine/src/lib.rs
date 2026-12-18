@@ -232,7 +232,7 @@ pub use character::{
     CharacterClipData, CharacterData, CharacterIkChain, CharacterMaskData, ClipContact,
     JointHeight, contact_heights, load as load_character,
 };
-pub use checkpoints::{CheckpointConfig, CheckpointInfo, Checkpoints, RestoreOutcome};
+pub use checkpoints::{CheckpointConfig, CheckpointInfo, Checkpoints, RefusalKind, RestoreOutcome};
 pub use commands::sim::step_in_batches;
 pub use components::PairedAction;
 pub use components::SubtitleView;
@@ -247,9 +247,9 @@ pub use components::{
     NavRouteStatus, NavSteering, PARTICLE_MAX_LIVE_PER_EMITTER, ParentJoint, ParticleBlend,
     ParticleEmitter, ParticleFlipbook, ParticleFlipbookMode, Perceiver, PointLight, PostProcess,
     ProbeShape, Projection, ReflectionProbe, Require, Residue, SightPoint, SightTarget, SightZone,
-    SkinBone, SpotLight, Sprite, SpriteBlend, Static, Text, TextOutline, TextShadow,
-    TileAppearance, Tilemap, Transform, UiAnchorBehind, UiAnchorShow, UiClipShape, UiClock,
-    UiDraggable, UiDropTarget, UiEase, UiFocus, UiFocusDir, UiFocusGroup, UiFocusState,
+    SkinBone, SpotLight, Sprite, SpriteBlend, Static, Text, TextDecoration, TextOutline,
+    TextShadow, TileAppearance, Tilemap, Transform, UiAnchorBehind, UiAnchorShow, UiClipShape,
+    UiClock, UiDraggable, UiDropTarget, UiEase, UiFocus, UiFocusDir, UiFocusGroup, UiFocusState,
     UiFocusable, UiGroup, UiLayout, UiLayoutDirection, UiLayoutFit, UiList, UiListItem,
     UiPointerState, UiRect, UiScrollBar, UiSlider, UiSliderDirection, UiSlot, UiSpan, UiText,
     UiTooltip, UiTooltipInterrupt, UiTooltipSide, UiTooltipState, UiTooltipView, UiTween,

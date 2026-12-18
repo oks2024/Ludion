@@ -271,6 +271,7 @@ mod ui_slice;
 mod ui_slider;
 mod ui_soft_draw;
 mod ui_span_grow;
+mod ui_text_decorations;
 mod ui_tooltip;
 mod ui_tooltip_draw;
 mod ui_tooltip_step;

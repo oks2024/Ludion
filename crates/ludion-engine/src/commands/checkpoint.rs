@@ -6,9 +6,9 @@
 use ludion_core::diagnostics::Diagnostic;
 use ludion_protocol::ResponseBody;
 use ludion_protocol::command::CheckpointNameParams;
-use ludion_protocol::response::{CheckpointRestore, CheckpointSlot};
+use ludion_protocol::response::{CheckpointRefusal, CheckpointRestore, CheckpointSlot};
 
-use crate::checkpoints::{CheckpointInfo, RestoreOutcome};
+use crate::checkpoints::{CheckpointInfo, RefusalKind, RestoreOutcome};
 use crate::engine::Engine;
 
 /// `checkpoint.list` — the store as it stands.
@@ -52,6 +52,16 @@ fn slot(info: CheckpointInfo) -> CheckpointSlot {
     }
 }
 
+fn refusal(kind: RefusalKind) -> CheckpointRefusal {
+    match kind {
+        RefusalKind::OtherBuild => CheckpointRefusal::OtherBuild,
+        RefusalKind::Unreadable => CheckpointRefusal::Unreadable,
+        RefusalKind::NoHost => CheckpointRefusal::NoHost,
+        RefusalKind::Recording => CheckpointRefusal::Recording,
+        RefusalKind::Other => CheckpointRefusal::Other,
+    }
+}
+
 fn store(engine: &Engine) -> Result<ResponseBody, Diagnostic> {
     let (slots, disk, last_restore) = engine.checkpoint_view()?;
     Ok(ResponseBody::Checkpoints {
@@ -62,7 +72,11 @@ fn store(engine: &Engine) -> Result<ResponseBody, Diagnostic> {
                 name,
                 frame: frame.as_u64(),
             },
-            RestoreOutcome::Refused { name, reason } => CheckpointRestore::Refused { name, reason },
+            RestoreOutcome::Refused { name, kind, reason } => CheckpointRestore::Refused {
+                name,
+                kind: refusal(kind),
+                reason,
+            },
         }),
     })
 }

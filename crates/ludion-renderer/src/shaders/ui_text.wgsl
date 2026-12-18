@@ -24,7 +24,9 @@ struct VsIn {
     @location(4) clip_a: vec4<f32>,
     @location(5) clip_b: vec4<f32>,
     @location(6) clip_r: vec4<f32>,
-    // The outline: colour, the glyph's original uv rect, and (on, sdf edge or bitmap radius, 0, 0).
+    // The outline: colour, the glyph's original uv rect, and (on, sdf edge or bitmap radius,
+    // softness, rule). A rule is a solid bar: its uv is a local pixel frame, `ol_rect` the bar in it
+    // and `ol_param.y` the outline reach.
     @location(7) ol_color: vec4<f32>,
     @location(8) ol_rect: vec4<f32>,
     @location(9) ol_param: vec4<f32>,
@@ -97,6 +99,15 @@ fn masked_alpha(uv: vec2<f32>, rect: vec4<f32>) -> f32 {
     return select(0.0, textureSampleLevel(atlas_tex, atlas_sampler, uv, 0.0).a, inside);
 }
 
+// The fill over its outline, as one straight-alpha colour.
+fn outlined(color: vec4<f32>, ol_color: vec4<f32>, fill_cov: f32, out_cov: f32, clip: f32) -> vec4<f32> {
+    let af = color.a * fill_cov;
+    let ao = ol_color.a * out_cov;
+    let a = af + ao * (1.0 - af);
+    let rgb = (color.rgb * af + ol_color.rgb * ao * (1.0 - af)) / max(a, 1e-6);
+    return vec4<f32>(rgb, a * clip);
+}
+
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let coverage = glyph_coverage(in.uv, in.sdf);
@@ -104,6 +115,14 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     // Uniform-flow samples for the SDF path, before the outline branch.
     let raw = textureSample(atlas_tex, atlas_sampler, in.uv).a;
     let w = sdf_half_px(in.uv, in.sdf);
+    let rule_d = rounded_box_sdf(in.uv, in.ol_rect, 0.0);
+    let rule_aa = max(fwidth(rule_d), 1e-4);
+    if in.ol_param.w > 0.5 {
+        let fill_cov = clamp(0.5 - rule_d / rule_aa, 0.0, 1.0);
+        let ring_cov = clamp(0.5 - (rule_d - in.ol_param.y) / rule_aa, 0.0, 1.0);
+        let out_cov = select(fill_cov, ring_cov, in.ol_param.x > 0.5);
+        return outlined(in.color, in.ol_color, fill_cov, out_cov, clip);
+    }
     if in.ol_param.x < 0.5 {
         return vec4<f32>(in.color.rgb, in.color.a * coverage * clip);
     }
@@ -123,11 +142,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
             }
         }
     }
-    let af = in.color.a * fill_cov;
-    let ao = in.ol_color.a * out_cov;
-    let a = af + ao * (1.0 - af);
-    let rgb = (in.color.rgb * af + in.ol_color.rgb * ao * (1.0 - af)) / max(a, 1e-6);
-    return vec4<f32>(rgb, a * clip);
+    return outlined(in.color, in.ol_color, fill_cov, out_cov, clip);
 }
 
 // Soft-shadow quads only (SDF, `ol_param.z > 0`): drawn by the twin pipeline so `fs_main` stays branch-free of it.
@@ -136,15 +151,20 @@ fn fs_soft_shadow(in: VsOut) -> @location(0) vec4<f32> {
     let clip = clip_cov(in.clip.xy, in.cl_a, in.cl_b, in.cl_r, in.cl_t);
     let raw = textureSample(atlas_tex, atlas_sampler, in.uv).a;
     let w = sdf_half_px(in.uv, in.sdf);
+    let rule_d = rounded_box_sdf(in.uv, in.ol_rect, 0.0);
+    let rule_aa = max(fwidth(rule_d), 1e-4);
+    if in.ol_param.w > 0.5 {
+        let ramp = rule_aa + 2.0 * in.ol_param.z * in.ol_rect.w;
+        let fill_cov = clamp(0.5 - rule_d / ramp, 0.0, 1.0);
+        let ring_cov = clamp(0.5 - (rule_d - in.ol_param.y) / ramp, 0.0, 1.0);
+        let out_cov = select(fill_cov, ring_cov, in.ol_param.x > 0.5);
+        return outlined(in.color, in.ol_color, fill_cov, out_cov, clip);
+    }
     // A soft shadow widens each edge by a fraction of the field band below it; the lower
     // bound stays above 0, so coverage is 0 at the quad's padded edge.
     let hf = in.ol_param.z * max(0.5 - 2.0 * w, 0.0);
     let ho = in.ol_param.z * max(in.ol_param.y - 2.0 * w, 0.0);
     let fill_cov = sdf_ramp(raw, 0.5, w + hf);
     let out_cov = sdf_ramp(raw, in.ol_param.y, w + ho);
-    let af = in.color.a * fill_cov;
-    let ao = in.ol_color.a * out_cov;
-    let a = af + ao * (1.0 - af);
-    let rgb = (in.color.rgb * af + in.ol_color.rgb * ao * (1.0 - af)) / max(a, 1e-6);
-    return vec4<f32>(rgb, a * clip);
+    return outlined(in.color, in.ol_color, fill_cov, out_cov, clip);
 }

@@ -480,6 +480,23 @@ pub struct CheckpointSlot {
     pub scene: Option<String>,
 }
 
+/// Why a checkpoint restore was refused.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckpointRefusal {
+    /// The save was made by another build, or by a newer format.
+    OtherBuild,
+    /// The save is missing, garbled or unreadable.
+    Unreadable,
+    /// This host keeps no saves.
+    NoHost,
+    /// A replay recording is open.
+    Recording,
+    /// Any other refusal.
+    #[default]
+    Other,
+}
+
 /// The outcome of the latest checkpoint restore attempt.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
@@ -495,6 +512,10 @@ pub enum CheckpointRestore {
     Refused {
         /// The slot asked for.
         name: String,
+        /// What kind of refusal.
+        #[serde(default)]
+        #[schemars(skip)]
+        kind: CheckpointRefusal,
         /// Why it was refused.
         reason: String,
     },

@@ -1284,7 +1284,7 @@ fn extract_inner(
             let text_motion = ui::hud::pre_text(&hud, id, text, degraded);
             let text = &*text_motion;
             let face = fonts.face(text.font.as_deref(), locale);
-            let quads = ui::ui_text_draw(face, text, viewport);
+            let mut quads = ui::ui_text_ink(face, text, viewport);
             let key = crate::diagnostics::offender_key(world, id);
             let draws = resolve_faces(
                 FaceSite {
@@ -1305,6 +1305,13 @@ fn extract_inner(
                 &mut errors,
                 degraded,
             );
+            // A bar's outline reaches as far as face 0's glyph outline does.
+            let outline_px = draws[0].1.map_or(0.0, |o| {
+                o.texels * ui::pixels_per_texel(face, text.size, viewport)
+            });
+            for rule in quads.iter_mut().filter_map(|q| q.rule.as_mut()) {
+                rule.outline_px = outline_px;
+            }
             let shadow = ui::resolve_shadow(text.shadow.as_ref(), viewport);
             for (quads, font, outline) in ui::text_runs(quads, &draws) {
                 let shadow = ui::run_shadow(

@@ -90,6 +90,24 @@ pub struct CheckpointInfo {
     pub scene: Option<String>,
 }
 
+/// Why a restore was refused.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RefusalKind {
+    /// The save was made by another build, or by a newer format.
+    OtherBuild,
+    /// The save is missing, garbled or unreadable.
+    Unreadable,
+    /// This host keeps no saves.
+    NoHost,
+    /// A replay recording is open.
+    Recording,
+    /// Any other refusal, such as an unknown slot or full slots.
+    #[default]
+    Other,
+}
+
 /// What the last [`Checkpoints::restore`] did.
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -105,6 +123,8 @@ pub enum RestoreOutcome {
     Refused {
         /// The slot asked for.
         name: String,
+        /// What kind of refusal, for a game's own words; `reason` is prose for diagnostics.
+        kind: RefusalKind,
         /// Why nothing was restored.
         reason: String,
     },
@@ -151,6 +171,8 @@ pub(crate) struct CheckpointState {
     pub(crate) disk: Option<CheckpointInfo>,
     /// The last disk write or load failure.
     pub(crate) disk_error: Option<Diagnostic>,
+    /// The kind of the `L4209` in `disk_error`.
+    pub(crate) disk_refusal: Option<RefusalKind>,
     pub(crate) stamp: BuildStamp,
     /// Timed boundary captures and in-memory restores while an offline profiler is armed; `None`
     /// is disarmed, one `Option` test per operation. Host state, never hashed or snapshotted. Disk
@@ -202,6 +224,7 @@ pub struct Checkpoints {
     pub(crate) restore: Option<RestoreRequest>,
     disk: Option<CheckpointInfo>,
     disk_error: Option<Diagnostic>,
+    disk_refusal: Option<RefusalKind>,
     pub(crate) persist: Option<String>,
     pub(crate) discard_disk: bool,
     /// The `WorldHash` term of the held slots' metadata, `None` for an empty store.
@@ -267,6 +290,12 @@ impl Checkpoints {
         self.disk_error.as_ref()
     }
 
+    /// The kind of the `L4209` that [`disk_error`](Checkpoints::disk_error) holds; `None` with no
+    /// error or a write failure (`L4208`).
+    pub fn disk_refusal(&self) -> Option<RefusalKind> {
+        self.disk_refusal
+    }
+
     /// Requests that slot `name` be dropped at the frame boundary, before any capture. An unknown
     /// name is ignored.
     pub fn discard(&mut self, name: impl Into<String>) {
@@ -299,6 +328,7 @@ impl Checkpoints {
             restore: None,
             disk: state.disk.clone().filter(|_| !replayed),
             disk_error: state.disk_error.clone().filter(|_| !replayed),
+            disk_refusal: state.disk_refusal.filter(|_| !replayed),
             persist: None,
             discard_disk: false,
             digest: slots_digest(&state.slots),
@@ -418,40 +448,34 @@ pub(crate) fn remove_file(path: &Path) -> Result<(), String> {
     }
 }
 
-/// Reads the disk slot's metadata at a boot. A missing, unreadable or unparsable file, or one
-/// written by a newer format, reads as `None` and is left in place.
-pub(crate) fn read_info(path: &Path) -> Option<CheckpointInfo> {
-    let text = std::fs::read_to_string(path).ok()?;
-    let file: CheckpointFile<Value> = serde_json::from_str(&text).ok()?;
-    if file.format > CHECKPOINT_FORMAT {
-        return None;
-    }
-    Some(CheckpointInfo {
-        name: file.name,
-        frame: FrameIndex::new(file.frame),
-        game_frame: FrameIndex::new(file.game_frame),
-        scene: file.scene,
-    })
-}
-
-/// Reads the disk slot for a load. `Ok(None)` when there is no file; the `Err` is the
-/// player-readable refusal reason (unreadable, garbled, newer format, another build, bad name).
-pub(crate) fn read_slot(path: &Path, current: &BuildStamp) -> Result<Option<Slot>, String> {
+/// Reads the disk slot, for a boot or a load. `Ok(None)` when there is no file; the `Err` is the refusal's
+/// kind and player-readable reason (unreadable, garbled, newer format, another build, bad name).
+pub(crate) fn read_slot(
+    path: &Path,
+    current: &BuildStamp,
+) -> Result<Option<Slot>, (RefusalKind, String)> {
+    let unreadable = |reason: String| (RefusalKind::Unreadable, reason);
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(format!("the disk checkpoint is unreadable: {e}")),
+        Err(e) => {
+            return Err(unreadable(format!(
+                "the disk checkpoint is unreadable: {e}"
+            )));
+        }
     };
     let file: CheckpointFile<Value> = serde_json::from_str(&text)
-        .map_err(|e| format!("the disk checkpoint is unreadable: {e}"))?;
+        .map_err(|e| unreadable(format!("the disk checkpoint is unreadable: {e}")))?;
     if file.format > CHECKPOINT_FORMAT {
-        return Err("the disk checkpoint was written by a newer version".to_string());
+        let reason = "the disk checkpoint was written by a newer version".to_string();
+        return Err((RefusalKind::OtherBuild, reason));
     }
     if let Some(reason) = crate::run_save::stamp_mismatch(&file.build, current) {
-        return Err(reason);
+        return Err((RefusalKind::OtherBuild, reason));
     }
-    validate_name(&file.name)
-        .map_err(|reason| format!("the disk checkpoint has an invalid name: {reason}"))?;
+    validate_name(&file.name).map_err(|reason| {
+        unreadable(format!("the disk checkpoint has an invalid name: {reason}"))
+    })?;
     slot_from_parts(SlotParts {
         name: file.name,
         frame: file.frame,
@@ -461,7 +485,7 @@ pub(crate) fn read_slot(path: &Path, current: &BuildStamp) -> Result<Option<Slot
         document: file.slot,
     })
     .map(Some)
-    .map_err(|e| format!("the disk checkpoint is unreadable: {e}"))
+    .map_err(|e| unreadable(format!("the disk checkpoint is unreadable: {e}")))
 }
 
 /// The fields a slot is rebuilt from, whether read off the disk envelope or a snapshot.
@@ -517,8 +541,18 @@ pub(crate) struct SlotDoc {
 #[derive(Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub(crate) enum RestoreOutcomeDoc {
-    Restored { name: String, frame: u64 },
-    Refused { name: String, reason: String },
+    Restored {
+        name: String,
+        frame: u64,
+    },
+    Refused {
+        name: String,
+        // Outside the typed schema, so it moves no replay hash.
+        #[serde(default)]
+        #[schemars(skip)]
+        kind: RefusalKind,
+        reason: String,
+    },
 }
 
 /// The checkpoint store as an engine snapshot carries it: the held slots and what the last restore
@@ -567,7 +601,9 @@ impl CheckpointsDoc {
                 name,
                 frame: FrameIndex::new(frame),
             },
-            RestoreOutcomeDoc::Refused { name, reason } => RestoreOutcome::Refused { name, reason },
+            RestoreOutcomeDoc::Refused { name, kind, reason } => {
+                RestoreOutcome::Refused { name, kind, reason }
+            }
         });
         Ok((slots, last_restore))
     }
@@ -612,23 +648,36 @@ impl Engine {
     /// Installs the checkpoint state; called once at build when
     /// [`checkpoints`](crate::EngineBuilder::checkpoints) is on.
     pub(crate) fn init_checkpoints(&mut self, config: CheckpointConfig) {
-        let mut disk = None;
+        let stamp = self.build_stamp();
+        let mut read = Ok(None);
         if self.persisting() {
-            let path = self.save_root().join(CHECKPOINT_PATH);
+            let path = self.checkpoint_path();
             crate::player_profile::sweep_temps(&path);
-            disk = read_info(&path);
+            read = read_slot(&path, &stamp);
         }
         self.checkpoints = Some(CheckpointState {
             config,
             slots: BTreeMap::new(),
             last_restore: None,
             pending_restore: None,
-            disk,
+            disk: None,
             disk_error: None,
-            stamp: self.build_stamp(),
+            disk_refusal: None,
+            stamp,
             timing: None,
             physics_spare: Vec::new(),
         });
+        match read {
+            Ok(Some(slot)) => {
+                if let Some(state) = self.checkpoints.as_mut() {
+                    state.disk = Some(slot.info);
+                }
+            }
+            Ok(None) => {}
+            Err((kind, reason)) => {
+                self.reject_disk_file(kind, reason, true);
+            }
+        }
         self.install_checkpoints(StoreRow::Keep);
     }
 
@@ -663,7 +712,7 @@ impl Engine {
                 RestoreRequest::Disk => self.disk_refusal_name(),
             };
             let reason = "a run resume or engine restore replaced the world the same frame";
-            self.refuse_restore(name.clone(), reason.to_string());
+            self.refuse_restore(name.clone(), RefusalKind::Other, reason.to_string());
             let frame = self.frame();
             let diagnostic = Diagnostic::new(
                 code::CHECKPOINT_RESTORE_FAILED,
@@ -704,8 +753,9 @@ impl Engine {
                 name: name.clone(),
                 frame: frame.as_u64(),
             },
-            RestoreOutcome::Refused { name, reason } => RestoreOutcomeDoc::Refused {
+            RestoreOutcome::Refused { name, kind, reason } => RestoreOutcomeDoc::Refused {
                 name: name.clone(),
+                kind: *kind,
                 reason: reason.clone(),
             },
         });
@@ -728,6 +778,7 @@ impl Engine {
             resource.last_restore = fresh.last_restore;
             resource.disk = fresh.disk;
             resource.disk_error = fresh.disk_error;
+            resource.disk_refusal = fresh.disk_refusal;
             resource.digest = fresh.digest;
         }
     }
@@ -808,11 +859,12 @@ impl Engine {
 
     /// Reports an `L4208`/`L4209` on both sinks (stderr and the `log` channel) and keeps it as the
     /// last disk error.
-    fn report_disk(&mut self, diagnostic: Diagnostic) {
+    fn report_disk(&mut self, diagnostic: Diagnostic, refusal: Option<RefusalKind>) {
         eprintln!("{diagnostic}");
         self.push_event(Event::Log(LogEvent::from_diagnostic(diagnostic.clone())));
         if let Some(state) = self.checkpoints.as_mut() {
             state.disk_error = Some(diagnostic);
+            state.disk_refusal = refusal;
         }
     }
 
@@ -821,7 +873,7 @@ impl Engine {
             "the previous whole `checkpoint.json` stays on disk and the next request retries; \
              check the save location is writable",
         );
-        self.report_disk(diagnostic);
+        self.report_disk(diagnostic, None);
     }
 
     /// Deletes the disk slot (a persisting host only) and clears `disk`.
@@ -835,6 +887,7 @@ impl Engine {
         if let Some(state) = self.checkpoints.as_mut() {
             state.disk = None;
             state.disk_error = None;
+            state.disk_refusal = None;
         }
     }
 
@@ -872,6 +925,7 @@ impl Engine {
         if let Some(state) = self.checkpoints.as_mut() {
             state.disk = Some(slot.info);
             state.disk_error = None;
+            state.disk_refusal = None;
         }
     }
 
@@ -1070,7 +1124,7 @@ impl Engine {
             )
             .with_help("capture it first; a scene load, `engine.restore` or run-save resume clears every slot");
             let reason = format!("no slot named `{name}`");
-            self.refuse_restore(name, reason);
+            self.refuse_restore(name, RefusalKind::Other, reason);
             self.report_checkpoint(key, diagnostic.clone());
             return Err(diagnostic);
         };
@@ -1094,7 +1148,7 @@ impl Engine {
                 ),
             )
             .with_help("the world is untouched");
-            self.refuse_restore(name, error.message);
+            self.refuse_restore(name, RefusalKind::Other, error.message);
             self.report_checkpoint(key, diagnostic.clone());
             return Err(diagnostic);
         }
@@ -1122,12 +1176,14 @@ impl Engine {
         if !self.persisting() {
             self.refuse_restore(
                 self.disk_refusal_name(),
+                RefusalKind::NoHost,
                 "this host keeps no saves".to_string(),
             );
             return false;
         }
         if self.is_recording() {
             self.refuse_disk(
+                RefusalKind::Recording,
                 "a recording is open: stop it before load_disk()".to_string(),
                 false,
             );
@@ -1144,12 +1200,13 @@ impl Engine {
                 }
                 self.refuse_restore(
                     DISK_REFUSAL_NAME.to_string(),
+                    RefusalKind::Unreadable,
                     "there is no disk checkpoint".to_string(),
                 );
                 return false;
             }
-            Err(reason) => {
-                self.refuse_disk(reason, true);
+            Err((kind, reason)) => {
+                self.refuse_disk(kind, reason, true);
                 return false;
             }
         };
@@ -1167,7 +1224,8 @@ impl Engine {
             .with_help(
                 "`discard` a slot first, or raise `CheckpointConfig::max_slots`; the file is kept",
             );
-            self.refuse_restore(name.clone(), format!("all {max} slots are held"));
+            let reason = format!("all {max} slots are held");
+            self.refuse_restore(name.clone(), RefusalKind::Other, reason);
             self.report_checkpoint(format!("{name}@{}", frame.as_u64()), diagnostic);
             return false;
         }
@@ -1177,6 +1235,7 @@ impl Engine {
             if let Some(state) = self.checkpoints.as_mut() {
                 state.disk = Some(info);
                 state.disk_error = None;
+                state.disk_refusal = None;
             }
             self.refresh_checkpoints_mirror();
             return true;
@@ -1196,7 +1255,8 @@ impl Engine {
             Some(RestoreOutcome::Refused { reason, .. }) => reason.clone(),
             _ => "the checkpoint could not be restored".to_string(),
         };
-        self.refuse_disk(reason, true);
+        // A file that reads but no longer restores is damaged, unlike an in-memory slot.
+        self.refuse_disk(RefusalKind::Unreadable, reason, true);
         false
     }
 
@@ -1208,11 +1268,20 @@ impl Engine {
             .map_or_else(|| DISK_REFUSAL_NAME.to_string(), |info| info.name.clone())
     }
 
-    /// Refuses a disk load with an `L4209` on both sinks. With `backup` the file is renamed to
-    /// `checkpoint.json.bak.<hash>` and `disk()` becomes `None`; without it the file is kept.
-    fn refuse_disk(&mut self, reason: String, backup: bool) {
-        let mut reason = reason;
+    /// Refuses a `load_disk`: the file's [`reject_disk_file`](Engine::reject_disk_file) plus the
+    /// refused restore it answers.
+    fn refuse_disk(&mut self, kind: RefusalKind, reason: String, backup: bool) {
+        // Read first: a backup clears `disk`, which names the refusal.
         let name = self.disk_refusal_name();
+        let reason = self.reject_disk_file(kind, reason, backup);
+        self.refuse_restore(name, kind, reason);
+    }
+
+    /// Reports a disk file that cannot be used as an `L4209` on both sinks. With `backup` it is
+    /// renamed to `checkpoint.json.bak.<hash>` and `disk()` becomes `None`; without it the file is
+    /// kept. Returns the reason, which says so when the backup failed.
+    fn reject_disk_file(&mut self, kind: RefusalKind, reason: String, backup: bool) -> String {
+        let mut reason = reason;
         if backup {
             if let Err(error) = crate::player_profile::backup_file(&self.checkpoint_path()) {
                 reason = format!(
@@ -1232,14 +1301,14 @@ impl Engine {
         } else {
             "the file is kept; stop the recording, then `load_disk()` again"
         });
-        self.report_disk(diagnostic);
-        self.refuse_restore(name, reason);
+        self.report_disk(diagnostic, Some(kind));
+        reason
     }
 
     /// Records a refused restore and re-syncs the resource.
-    fn refuse_restore(&mut self, name: String, reason: String) {
+    fn refuse_restore(&mut self, name: String, kind: RefusalKind, reason: String) {
         if let Some(state) = self.checkpoints.as_mut() {
-            state.last_restore = Some(RestoreOutcome::Refused { name, reason });
+            state.last_restore = Some(RestoreOutcome::Refused { name, kind, reason });
         }
         self.refresh_checkpoints_mirror();
     }
@@ -1417,7 +1486,6 @@ mod tests {
         let path = temp_file("round");
         let held = slot();
         write(&path, &held, &document(&held), &stamp("0.1.0")).unwrap();
-        assert_eq!(read_info(&path), Some(held.info.clone()));
         let read = read_slot(&path, &stamp("0.1.0")).unwrap().unwrap();
         assert_eq!(read.info, held.info);
         assert_eq!(document(&read), document(&held));
@@ -1435,17 +1503,13 @@ mod tests {
     }
 
     #[test]
-    fn a_garbled_file_reads_as_none_and_is_left_in_place() {
+    fn a_garbled_file_is_unreadable() {
         let path = temp_file("garbled");
-        assert!(read_info(&path).is_none());
+        assert!(read_slot(&path, &stamp("0.1.0")).unwrap().is_none());
         std::fs::write(&path, "not json").unwrap();
-        assert!(read_info(&path).is_none());
-        assert!(path.exists());
-        assert!(
-            read_slot(&path, &stamp("0.1.0"))
-                .unwrap_err()
-                .contains("unreadable")
-        );
+        let (kind, err) = read_slot(&path, &stamp("0.1.0")).unwrap_err();
+        assert_eq!(kind, RefusalKind::Unreadable);
+        assert!(err.contains("unreadable"), "{err}");
     }
 
     #[test]
@@ -1454,12 +1518,13 @@ mod tests {
         let text = encode(&slot(), &document(&slot()), &stamp("0.1.0"));
         let newer = text.replacen("\"format\":1", "\"format\":2", 1);
         std::fs::write(&path, newer).unwrap();
-        assert!(read_info(&path).is_none());
-        let err = read_slot(&path, &stamp("0.1.0")).unwrap_err();
+        let (kind, err) = read_slot(&path, &stamp("0.1.0")).unwrap_err();
+        assert_eq!(kind, RefusalKind::OtherBuild);
         assert!(err.contains("newer version"), "{err}");
 
         std::fs::write(&path, text).unwrap();
-        let err = read_slot(&path, &stamp("0.2.0")).unwrap_err();
+        let (kind, err) = read_slot(&path, &stamp("0.2.0")).unwrap_err();
+        assert_eq!(kind, RefusalKind::OtherBuild);
         assert!(err.contains("saved by engine"), "{err}");
     }
 

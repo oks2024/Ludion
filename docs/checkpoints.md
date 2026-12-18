@@ -29,7 +29,7 @@ fn checkpoint_logic(world: &mut World, _ctx: &SystemCtx) {
 
 Requests are drained at the frame boundary, never mid-tick, so no system sees a half-restored world. Issue them from **hashed state** (a component, the frame): the same input then reproduces the same requests on the same frames, which is how a replay regenerates the slots. A request made from unhashed state (a resource, wall time) diverges on replay.
 
-`discard(name)` drops a slot. `slots()` lists `CheckpointInfo { name, frame, game_frame, scene }` sorted by name; `last_restore()` is `Restored { name, frame }` (the slot's capture frame) or `Refused { name, reason }`. A restore keeps its slot, so the same checkpoint restores ten deaths in a row.
+`discard(name)` drops a slot. `slots()` lists `CheckpointInfo { name, frame, game_frame, scene }` sorted by name; `last_restore()` is `Restored { name, frame }` (the slot's capture frame) or `Refused { name, kind, reason }`. A restore keeps its slot, so the same checkpoint restores ten deaths in a row.
 
 ## What a restore rewinds and keeps
 
@@ -69,7 +69,7 @@ The `WorldHash` folds in the slot **metadata** (name, frames, scene, clock) whil
 
 ## Over the wire
 
-An engine built with `.checkpoints(..)` answers four verbs; each applies at the boundary it is dispatched at, through the code the `Checkpoints` requests drain into, and replies `{"kind":"checkpoints","slots":[{name,frame,game_frame,scene}],"disk"?,"last_restore"?}` (the store after the verb; `last_restore` is `{outcome:"restored",name,frame}` or `{outcome:"refused",name,reason}`).
+An engine built with `.checkpoints(..)` answers four verbs; each applies at the boundary it is dispatched at, through the code the `Checkpoints` requests drain into, and replies `{"kind":"checkpoints","slots":[{name,frame,game_frame,scene}],"disk"?,"last_restore"?}` (the store after the verb; `last_restore` is `{outcome:"restored",name,frame}` or `{outcome:"refused",name,kind,reason}`, with `kind` one of `other_build|unreadable|no_host|recording|other`). Until the next replay re-record round, `kind` is outside the typed schema: the generated TS types do not declare it, so a wire client reads it as an untyped string and treats a missing or unknown value as `other`.
 
 - `checkpoint.list` — read; recorded nowhere.
 - `checkpoint.capture {name}`, `checkpoint.restore {name}`, `checkpoint.discard {name}` — recorded as commands, so a replay re-dispatches them (a live command during playback is refused). A refused capture or restore is an error carrying the diagnostic below (`L4200`-`L4204`); discarding an unknown name is not an error.
@@ -81,6 +81,14 @@ An engine built with `.checkpoints(..)` answers four verbs; each applies at the 
 
 Every refusal is a warning on both sinks and leaves the world untouched.
 
+A refused restore carries a `kind`. Pick player-facing words from `kind`, never from `reason`, which is prose for diagnostics:
+
+- `RefusalKind::OtherBuild` — the save was made by another build, or by a newer format.
+- `RefusalKind::Unreadable` — the save is missing, garbled or unreadable, or no longer restores (at `load_disk`).
+- `RefusalKind::NoHost` — this host keeps no saves.
+- `RefusalKind::Recording` — a replay recording is open.
+- `RefusalKind::Other` — any other refusal, such as an unknown slot or full slots.
+
 | code | case |
 |---|---|
 | `L1560` | `max_slots` is 0 or above 64 (a build error) |
@@ -90,7 +98,7 @@ Every refusal is a warning on both sinks and leaves the world untouched.
 | `L4203` | the capture failed (the solver or projectile pool could not be encoded); the old slot is kept |
 | `L4204` | the slot could not be restored |
 | `L4208` | the disk slot could not be written or removed (an error; the previous file stays) |
-| `L4209` | a disk load was refused (see Disk slot) |
+| `L4209` | a disk read was refused, at boot or `load_disk` (see Disk slot) |
 | `L4210` | a `checkpoint.*` command on an engine built without `.checkpoints(..)` (an error) |
 
 ## Disk slot
@@ -115,11 +123,11 @@ fn continue_logic(world: &mut World, _ctx: &SystemCtx) {
 ```
 
 - `persist(name)` writes held slot `name` after this frame's captures (the last call wins; an unknown name is `L4200` and writes nothing). `discard_disk()` deletes the file and runs before any `persist`. `load_disk()` is a restore request, so the last `restore`/`load_disk` in a frame wins.
-- `disk()` is the file read at boot or last written, as the slot's `CheckpointInfo`; `disk_error()` is the last `L4208`/`L4209`.
+- `disk()` is the file read at boot or last written, as the slot's `CheckpointInfo`. The boot read is strict too: a present file that would be refused at load is refused at boot, with the same `L4209` and backup, and `disk()` is `None`; a missing file is silent. `disk_error()` is the last `L4208`/`L4209`, and `disk_refusal()` is the `RefusalKind` of that `L4209`.
 - A load is **not consumed**: the file stays, the slot also lands in the store, and `restore(name)` after it works, so dying after a Continue returns to the threshold. The live profile is kept and the clock is rebased as on any restore.
 - **The frame never moves back.** A Continue usually runs at a title-screen frame below the slot's: the frame jumps forward to the slot's, so `game_frame` equals the slot's. Input injected for frames in between is dropped; held input stays.
 - Disk only on a persisting host (`persist_profile`). Elsewhere `persist` only updates `disk()` and `load_disk()` is `Refused` ("this host keeps no saves"); tests and replays never touch disk.
-- **Strict refusal.** A garbled or newer-format file, one written by another build (engine version, component or data schemas, projectile pool), an invalid name, or a slot that no longer restores is `L4209`: the file is renamed to `checkpoint.json.bak.<hash>`, `disk()` becomes `None`, and the world is untouched. While a recording is open the load is refused (`L4209`) with the file **kept** and no backup: stop the recording first.
+- **Strict refusal.** A garbled or newer-format file, one written by another build (engine version, component or data schemas, projectile pool), or an invalid name is `L4209` at boot or at `load_disk`, and so is a slot that no longer restores, at `load_disk` only: the file is renamed to `checkpoint.json.bak.<hash>`, `disk()` becomes `None`, and the world is untouched. While a recording is open the load is refused (`L4209`) with the file **kept** and no backup: stop the recording first.
 - `disk()` is **disk input**, like `RunSave::pending()`: a replay and a playback see `None`. Read it on the title screen, before a recording starts. A continued run cannot be recorded from the loaded state (a recording starts from scene text).
 - A write is crash-durable, so a quit mid-write keeps the previous file. A failed write or delete is `L4208`; the next request retries.
 

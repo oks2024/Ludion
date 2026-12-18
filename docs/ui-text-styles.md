@@ -1,10 +1,10 @@
 ---
-description: UiText outline, shadow and wrapping, and rotation of UiRect, UiText and UiGroup
+description: UiText outline, shadow, underline/strike and wrapping; rotating UiRect/UiText/UiGroup
 ---
 
 # UI text styles
 
-**Scope:** styling a `UiText` or `UiList` (wrapping, outline, shadow) and turning an element (`rotation`). Placement, anchors and draw order are `ludion docs screen-ui`; faces are `ludion docs fonts`.
+**Scope:** styling a `UiText` or `UiList` (wrapping, outline, shadow), decorating a `UiText` (underline, strike) and turning an element (`rotation`). Placement, anchors and draw order are `ludion docs screen-ui`; faces are `ludion docs fonts`.
 
 ## Wrapping
 
@@ -42,6 +42,28 @@ hit tests ignore it, and a group's opacity fades it with the text. A negative or
 - **Not on** `UiRadial`, `SubtitleView` or world `Text`.
 
 `examples/gallery/ui-text-shadow.yaml` shows each case over bright bands; `cargo run -p ludion --example font_text` builds one.
+
+## Decorations
+
+`underline` and `strike` on `UiText` draw bars with the text. Each takes `{ color?, thickness? }`; `{}` turns the bar on.
+
+```yaml
+UiText:
+  text: "Sale price: 120 credits, today only"
+  size: 40.0
+  wrap_width: 320.0
+  underline: { color: [1.0, 0.25, 0.2, 1.0], thickness: 3.0 }
+  strike: {}
+```
+
+- **One bar per wrapped row,** running from the row's first drawn glyph to its last. Leading and trailing spaces are not underlined, and a row with no drawn glyph gets none.
+- **Placement.** The underline's top is `0.08 × size` below the baseline. The strike is centred on half the face's `x` height (on the embedded 8x8 face `x` draws as `X`, so half the cap height).
+- **`thickness`** is canvas units, default `size / 16`, never under 1 px on screen; `0` draws nothing.
+- **`color`** is linear straight RGBA, default the text colour, so it follows a `color` tween. Tween and group opacity fade an explicit colour too.
+- **A negative or non-finite `thickness`, or a non-finite `color` channel,** is `L1639`.
+- **Ink, not layout.** Measuring, wrapping, hit tests and the rotation pivot ignore the bars. The outline rings them, the shadow copies them, and they turn and clip with the text.
+- **Order.** Bars draw over the glyphs; a fallback face's glyphs draw over the bars.
+- SDF and bitmap faces both draw them. `UiList` has no decorations.
 
 ## Rotation
 

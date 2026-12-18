@@ -121,5 +121,33 @@ fn main() -> ExitCode {
     );
     println!("shadowed text keeps its block too");
 
+    // Decorations are ink too: a bar per wrapped row, outlined with the glyphs, never measured.
+    let plain = UiText {
+        text: paragraph.to_string(),
+        wrap_width: 400.0,
+        ..label(Some(TextOutline {
+            width: 2.0,
+            color: [0.0, 0.0, 0.0, 1.0],
+        }))
+    };
+    let decorated = UiText {
+        underline: Some(TextDecoration {
+            color: Some([1.0, 0.0, 0.0, 1.0]),
+            thickness: Some(3.0),
+        }),
+        strike: Some(TextDecoration::default()),
+        ..plain.clone()
+    };
+    assert_eq!(
+        resolve_ui_text(face, &plain, viewport),
+        resolve_ui_text(face, &decorated, viewport)
+    );
+    println!(
+        "underlined and struck text keeps its block, one bar of each on {} rows",
+        wrap_ui_text(face, &decorated.text, decorated.size, decorated.wrap_width)
+            .lines()
+            .count()
+    );
+
     ExitCode::SUCCESS
 }

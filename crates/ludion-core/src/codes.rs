@@ -2217,6 +2217,8 @@ pub mod code {
     pub const UI_DRAG_IGNORED: DiagnosticCode = DiagnosticCode::new("L1629");
     /// `L1638` — a `UiTooltip.panel` the engine cannot show; the tooltip shows nothing.
     pub const UI_TOOLTIP_PANEL_REFUSED: DiagnosticCode = DiagnosticCode::new("L1638");
+    /// `L1639` — a `UiText` `underline` or `strike` has a non-finite or negative thickness, or a non-finite colour channel.
+    pub const UI_TEXT_DECORATION_INVALID: DiagnosticCode = DiagnosticCode::new("L1639");
     /// `L2302` — a UI element's `group` could not be resolved; drawn ungrouped.
     pub const UI_GROUP_UNRESOLVED: DiagnosticCode = DiagnosticCode::new("L2302");
     /// `L2303` — more than two clipping groups in a UI element's chain; the outer ones are dropped.
@@ -6752,7 +6754,7 @@ Fix: choose a `max_slots` from 1 to 64 (the default is 4).",
 A system called `Checkpoints::restore(name)` for a name that holds no slot: it was never captured, was
 discarded, or the store was cleared by a scene load, an `engine.restore` or a run-save resume.
 
-This is a **warning**: the world is untouched and `Checkpoints::last_restore()` is `Refused { reason }`.
+This is a **warning**: the world is untouched and `Checkpoints::last_restore()` is `Refused { kind, reason }`.
 
 Fix: capture the slot first, and check `Checkpoints::slot(name)` before restoring.",
     },
@@ -6802,7 +6804,7 @@ Fix: correct what the underlying diagnostic names.",
         title: "checkpoint restore failed",
         explanation: "\
 Restoring a slot failed while decoding or validating its document. The world is untouched and
-`Checkpoints::last_restore()` is `Refused { reason }`.
+`Checkpoints::last_restore()` is `Refused { kind, reason }`.
 
 This is a **warning**; the message carries the underlying diagnostic.",
     },
@@ -6840,13 +6842,16 @@ Fix: check the save root is writable and has free space.",
         severity: Severity::Warning,
         title: "disk checkpoint not loaded",
         explanation: "\
-`Checkpoints::load_disk` refused `save/checkpoint.json`: the file is garbled, was written by a newer
-format or a different build (engine version, component or data schemas, projectile pool), holds an
-invalid name, or no longer restores cleanly. The file is renamed to `checkpoint.json.bak.<hash>` and
+At boot or at `Checkpoints::load_disk`, `save/checkpoint.json` was refused: the file is garbled, was
+written by a newer format or a different build (engine version, component or data schemas, projectile
+pool), holds an invalid name, or no longer restores cleanly (`load_disk` only). The file is renamed to `checkpoint.json.bak.<hash>` and
 `disk()` reads `None`, so a menu stops offering it; the world is untouched.
 
 While a `RunRecording` is open the load is refused too, with the file kept and no backup: stop the
 recording first (a replay never reads disk).
+
+`Checkpoints::disk_refusal()` is the `kind` (`OtherBuild`, `Unreadable` or `Recording`). After a
+`load_disk`, `Checkpoints::last_restore()` is `Refused` with the same `kind`.
 
 This is a **warning**.
 
@@ -11262,6 +11267,18 @@ A scene with one is refused.
 
 Fix: give `offset` finite canvas units, `color` finite linear straight RGBA, and `softness` a value from
 0 (hard) to 1 (the widest blur the face's field allows).",
+    },
+    CodeEntry {
+        code: code::UI_TEXT_DECORATION_INVALID,
+        severity: Severity::Error,
+        title: "a UI text decoration is invalid",
+        explanation: "\
+A `UiText` `underline` or `strike` has a `thickness` that is not finite or is below 0 (pointer
+`/entities/{i}/components/UiText/underline/thickness`, or `.../strike/thickness`), or a `color` with a
+non-finite channel (`.../color`). A scene with one is refused.
+
+Fix: give `thickness` finite canvas units of 0 or more (0 draws nothing; omit it for `size / 16`), and
+`color` finite linear straight RGBA (omit it for the text colour).",
     },
     CodeEntry {
         code: code::UI_LAYOUT_INVALID,
@@ -16656,6 +16673,7 @@ mod tests {
         code::UI_DRAG_INVALID,
         code::UI_DRAG_IGNORED,
         code::UI_TOOLTIP_PANEL_REFUSED,
+        code::UI_TEXT_DECORATION_INVALID,
         code::UI_GROUP_UNRESOLVED,
         code::UI_CLIP_NESTING,
         code::UI_TEXT_OUTLINE_CLAMPED,
