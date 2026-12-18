@@ -17632,7 +17632,7 @@
             "const": "size"
           },
           {
-            "description": "Replaces the element's linear RGBA colour (4). `UiRect` and `UiText`.",
+            "description": "Replaces the element's linear RGBA colour (4). `UiRect`, `UiText` and a `UiShape` without a\n`gradient`.",
             "type": "string",
             "const": "color"
           },
@@ -17640,6 +17640,16 @@
             "description": "Added to the element's `rotation`, degrees (1). `UiRect`, `UiText` and `UiGroup`.",
             "type": "string",
             "const": "rotation"
+          },
+          {
+            "description": "Replaces a `UiShape`'s `glow.color`, linear RGBA (4). A `UiShape` with a `glow` only.",
+            "type": "string",
+            "const": "glow_color"
+          },
+          {
+            "description": "Replaces a `UiShape`'s `glow.width`, canvas units (1); a sampled value below 0 draws no glow.\nA `UiShape` with a `glow` only.",
+            "type": "string",
+            "const": "glow_width"
           }
         ]
       },

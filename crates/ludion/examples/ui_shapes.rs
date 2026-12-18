@@ -5,7 +5,7 @@
 //! cargo run -p ludion --example ui_shapes
 //! ```
 
-use ludion::math::ui_shape_hit;
+use ludion::math::{ui_shape_hit, ui_tween_sample};
 use ludion::prelude::*;
 
 fn main() {
@@ -122,4 +122,34 @@ fn main() {
     assert!(on_ring && !in_glow);
     assert!(ui_shape_hit(&disc, viewport, [960.0, 540.0 + 10.0]));
     println!("glow: ring band hit {on_ring}, 10 px into the glow hit {in_glow}");
+
+    // A pulsing glow: a `glow_width` track that ping-pongs between 8 and 24 canvas units every half second.
+    // `ui_tween_sample` is the same closed-form sampler the engine runs, so the pulse needs no engine here.
+    let pulse = UiTween {
+        tracks: vec![UiTweenTrack {
+            field: UiTweenField::GlowWidth,
+            from: vec![8.0],
+            to: vec![24.0],
+            start: 0,
+            duration: 0.5,
+            ease: UiEase::Smooth,
+            repeat: UiTweenRepeat::PingPong,
+            clock: UiClock::Real,
+        }],
+    };
+    let width_at = |frame| {
+        ui_tween_sample(
+            &pulse,
+            UiTweenField::GlowWidth,
+            frame,
+            frame,
+            TickRate::DEFAULT,
+        )
+        .expect("the track is live")[0]
+    };
+    for frame in [0, 15, 30, 45] {
+        println!("glow width at frame {frame}: {}", width_at(frame));
+    }
+    assert_eq!(width_at(0), 8.0);
+    assert_eq!(width_at(30), 24.0);
 }

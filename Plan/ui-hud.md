@@ -20,7 +20,9 @@
 > golden is blessed on the RTX 3090 and its macOS twin on the M4, r2455); W3c-2: polygon strokes and `polyline` (decisions 74–80, `UiLineJoin`,
 > `push_ui_stroke_verts` on the polygon pipeline; the `ui-strokes` golden is blessed on the RTX 3090 and its macOS twin on the M4, r2455). W3c-3: `dash` (decisions 81–87; the `ui-dashes` golden is owed on the RTX 3090 and its macOS twin on the M4). W5b: `shadow` on `UiText`/`UiList` (decisions 88–94; the `ui-text-shadow` golden is owed on the RTX 3090 and its macOS twin on the M4). W7a (`rotate_toward`, `distance_scale`, `camera`; decisions 95–101) and W7b (anchor blend keys; decisions 102–106) are mechanized. Owed: the
 > `ui-nine-slice` gallery golden on a pinned box. Human look owed: a live sitting on a world-anchored
-> marker (lead or jitter under `present_interpolation`, decisions 8 and 102–106).
+> marker (lead or jitter under `present_interpolation`, decisions 8 and 102–106). W8 (an external game's request 0011): `feather`, `glow`,
+> `gradient` on `UiShape`, all kinds (`ui_shape.wgsl` soft rows, the polygon vertex soft rows), glow tweens `glow_color`/`glow_width`
+> (decisions 107–112); mechanized; the staged `ui-soft-shapes` golden is owed on the RTX 3090 and its macOS twin on the M4, and an owner look is owed.
 
 An external game's request 0020 asks for rotation, shapes, clipping, tweens and world-anchored HUD
 elements. This plan is the design of record. The fired triggers it answers: UI animation
@@ -486,6 +488,20 @@ component schema snapshot moves. The `ui-world-anchor` gallery scene's golden is
 golden or replay moved. Live look owed: a windowed `present_interpolation(true)` run at a low tick rate, a marker on a moving
 target under a panning camera and an edge-clamped `rotate_toward` arrow, no lead or jitter against the 3D scene.
 
+### W8 — soft shapes (request 0011)
+
+107. **Growth.** The shape instance grows 176→224 B and the polygon vertex 88→120 B, one pipeline each; a shape that names none of
+    `feather`, `glow`, `gradient` extracts and draws as before.
+108. **Composition.** The glow composes under the shape; the gradient mixes premultiplied; `feather` is a linear coverage ramp over
+    `1 + feather` px (on polygons by moving the inner rail). Group and tween scale scale all three.
+109. **Hit and bounds ignore glow and feather** (a cursor in the halo misses), as layout does.
+110. **A dashed stroke glows along its solid path**, a filled dashed shape from the fill's edge; per-dash glow was rejected (double glow
+    at every gap).
+111. **Limit.** The glow is drawn denser where non-adjacent outline parts come within twice its reach or an inner join folds
+    (`(half + width)·tan(turn/2)` slide longer than the segment); documented, not fixed.
+112. **Glow tweens** replace the glow's own `color`/`width` first, then `opacity` fades them; a sampled width below 0 is 0; on a shape
+    without a `glow` they are `L2300`.
+
 **Accepted by the owner (2026-11-30) (W5b):** the shadow turning and scaling with the text (decision 90); `softness` as a 0–1 fraction of
 the field band, ignored with `L2307` on bitmap faces; the shadow as the union of fill and outline; the cross-run overlap
 (decision 91); no shadow on `UiRadial`, `SubtitleView` or world `Text`; an unrounded offset on bitmap faces. Request differences:
@@ -526,6 +542,8 @@ meaning open.
   `ui-radial` gallery golden. CPU only, no renderer change. A rotated wheel is a rotated `UiGroup` (W3a).
 - **W7a — `rotate_toward`, `distance_scale`, `camera`** (decisions 95–101, `L2308`, the `ui-world-anchor` golden).
 - **W7b — anchor blend keys** (decisions 102–106): `BlendData.ui`/`ui_anchors`, placement in `ludion-renderer`; live look owed.
+- **W8 — soft shapes** (decisions 107–112): `feather`, `glow`, radial `gradient` on every `UiShape` kind, glow tweens; the staged
+  `ui-soft-shapes` scene, `docs/ui-shapes.md`, example `ui_shapes`. The component schema snapshot moved; no protocol hash, `WorldHash` or replay.
 
 ## Owner rulings (2026-11-19)
 

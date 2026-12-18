@@ -352,8 +352,8 @@ impl SemanticValidate for UiShape {
     /// negative `size` or `corner_radius`; a stroke `width` not above 0; and a `fill` on, or no `stroke`
     /// for, a `line`, `arc` or `polyline`. A `polygon` or `polyline` with a non-finite point or over 256
     /// points is rejected too (too few points is not an error). A negative `feather` or glow `width`, a
-    /// gradient `radius` not above 0, a `gradient` on a `line`, `arc` or `polyline`, any soft field on a
-    /// `polygon` or `polyline`, and a `glow` or non-zero `feather` with a `dash` are rejected as well. A non-finite `rotation` is `L1620`.
+    /// gradient `radius` not above 0, and a `gradient` on a `line`, `arc` or `polyline` are rejected as well.
+    /// A non-finite `rotation` is `L1620`.
     fn validate_semantics(value: &Value) -> Vec<Diagnostic> {
         let mut out = Vec::new();
         crate::ui::validate_rotation(value, &mut out);
@@ -598,40 +598,6 @@ impl SemanticValidate for UiShape {
                 format!("a `{kind}` draws only its stroke; a `gradient` needs a fill-able shape"),
             );
         }
-        if matches!(kind, "polygon" | "polyline") {
-            for field in ["feather", "glow", "gradient"] {
-                let set = if field == "feather" {
-                    number(Some(value), field, 0.0) != 0.0
-                } else {
-                    present(field)
-                };
-                if set {
-                    reject(
-                        format!("/{field}"),
-                        format!(
-                            "`{field}` on a `{kind}` is not supported yet; use a circle, ring, arc, wedge, rounded_rect or line"
-                        ),
-                    );
-                }
-            }
-        }
-        if value.get("dash").is_some_and(|d| !d.is_null()) {
-            for field in ["glow", "feather"] {
-                let set = if field == "feather" {
-                    number(Some(value), field, 0.0) != 0.0
-                } else {
-                    present(field)
-                };
-                if set {
-                    reject(
-                        format!("/{field}"),
-                        format!(
-                            "`{field}` with a `dash` is not supported yet; drop the `dash` or the `{field}`"
-                        ),
-                    );
-                }
-            }
-        }
         if let Some(dash) = value.get("dash").filter(|d| !d.is_null()) {
             if stroke.is_none() {
                 reject(
@@ -697,7 +663,7 @@ mod tests {
     }
 
     #[test]
-    fn a_dash_rejects_glow_and_feather_but_takes_a_gradient() {
+    fn a_dash_takes_glow_feather_and_a_gradient() {
         let dashed = |extra: Value| {
             let mut v = json!({
                 "shape": { "type": "circle", "radius": 20.0 },
@@ -713,11 +679,8 @@ mod tests {
             json!({ "gradient": { "inner": [1.0, 1.0, 1.0, 1.0], "outer": [0.0, 0.0, 0.0, 0.0] } });
         assert!(dashed(gradient).is_empty());
         let glow = json!({ "glow": { "color": [1.0, 1.0, 1.0, 1.0], "width": 4.0 } });
-        assert_eq!(dashed(glow), [("L1621".to_string(), "/glow".to_string())]);
-        assert_eq!(
-            dashed(json!({ "feather": 2.0 })),
-            [("L1621".to_string(), "/feather".to_string())]
-        );
+        assert!(dashed(glow).is_empty());
+        assert!(dashed(json!({ "feather": 2.0 })).is_empty());
         assert!(dashed(json!({ "feather": 0.0 })).is_empty());
     }
 
@@ -787,7 +750,6 @@ entities:
         };
         let stroke = json!({ "width": 2, "color": [1, 1, 1, 1] });
         let line = json!({ "type": "line", "from": [0, 0], "to": [4, 0] });
-        let poly = json!({ "type": "polygon", "points": [[0, 0], [4, 0], [0, 4]] });
         for (value, at) in [
             (with(&|v| v["feather"] = json!(-1.0)), "/feather"),
             (with(&|v| v["feather"] = json!(1e300)), "/feather"),
@@ -825,25 +787,11 @@ entities:
             ),
             (
                 with(&|v| {
-                    v["shape"] = poly.clone();
+                    v["shape"] = json!({ "type": "polyline", "points": [[0, 0], [4, 0], [0, 4]] });
+                    v.as_object_mut().unwrap().remove("fill");
+                    v.as_object_mut().unwrap().remove("feather");
                     v.as_object_mut().unwrap().remove("glow");
-                    v.as_object_mut().unwrap().remove("gradient");
-                }),
-                "/feather",
-            ),
-            (
-                with(&|v| {
-                    v["shape"] = poly.clone();
-                    v.as_object_mut().unwrap().remove("gradient");
-                    v["feather"] = json!(0.0);
-                }),
-                "/glow",
-            ),
-            (
-                with(&|v| {
-                    v["shape"] = poly.clone();
-                    v.as_object_mut().unwrap().remove("glow");
-                    v["feather"] = json!(0.0);
+                    v["stroke"] = stroke.clone();
                 }),
                 "/gradient",
             ),
@@ -872,6 +820,25 @@ entities:
             "fill": [1, 1, 1, 1], "feather": 0.0, "glow": null, "gradient": null
         }));
         assert!(got.is_empty(), "{got:?}");
+        let glow = json!({ "color": [1, 1, 1, 1], "width": 4.0 });
+        let gradient = json!({ "inner": [1, 1, 1, 1], "outer": [0, 0, 0, 0], "radius": 9.0 });
+        for (shape, extra) in [
+            (
+                json!({ "type": "polygon", "points": [[0, 0], [4, 0], [0, 4]] }),
+                json!({ "fill": [1, 1, 1, 1], "stroke": stroke, "feather": 2.0, "glow": glow, "gradient": gradient }),
+            ),
+            (
+                json!({ "type": "polyline", "points": [[0, 0], [4, 0], [0, 4]] }),
+                json!({ "stroke": stroke, "feather": 2.0, "glow": glow, "dash": { "on": 4.0, "off": 2.0 } }),
+            ),
+        ] {
+            let mut v = json!({ "shape": shape });
+            v.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            let got = codes_at(v.clone());
+            assert!(got.is_empty(), "{v}: {got:?}");
+        }
     }
 
     #[test]

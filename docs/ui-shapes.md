@@ -1,12 +1,12 @@
 ---
-description: UiShape: line, circle, ring, arc, wedge, rounded_rect, polygon, polyline; fill, glow, gradient
+description: UiShape: line, circle, ring, arc, wedge, rounded_rect, polygon, polyline; feather, glow, gradient
 ---
 
 # Screen shapes: `UiShape`
 
 **Scope:** `UiShape`, one SDF-drawn primitive in screen space. It shares `UiRect`'s canvas, anchors, `order`,
 `group`, `UiTween` and `UiWorldAnchor` (`ludion docs screen-ui`, `ludion docs ui-groups`,
-`ludion docs ui-tweens`). Soft edges: `feather`, `glow` and a radial `gradient` on the analytic kinds.
+`ludion docs ui-tweens`). Soft edges: `feather`, `glow` and a radial `gradient` on every kind.
 
 ## The loop
 
@@ -54,7 +54,8 @@ draws nothing; so does `sweep_deg: 0` and a zero-length butt line.
   `inner_radius` outside `[0, radius)`, `sweep_deg` outside `[0, 360]`, a negative `size` or `corner_radius`,
   a stroke `width <= 0`, and a bad `dash` (non-finite, `on <= 0`, `off < 0`, or a `dash` with no `stroke`).
 - **Tweens:** `opacity`, `offset`, `scale`, `rotation` and `color` (it replaces `fill`, or the stroke colour
-  when there is no fill, and always on `line`/`arc`); `size` is `L2300`. There is no `sweep_deg` track.
+  when there is no fill, and always on `line`/`arc`), plus `glow_color` and `glow_width` on a shape with a
+  `glow`; `size` is `L2300`. There is no `sweep_deg` track.
 - **Hit:** `ludion::math::ui_shape_hit(&shape, viewport, cursor)` tests the fill (`d < 0`) or the stroke band
   for the ungrouped, untweened shape with its own `rotation` turned back. `ui_hit` adds group, tween, anchor
   and clip. Both agree with the draw to the 1 px anti-aliasing band. They ignore `glow` and `feather`, and
@@ -84,11 +85,22 @@ draws nothing; so does `sweep_deg: 0` and a zero-length butt line.
   with only `glow` (no fill, gradient or stroke) draws nothing, without a warning.
 - `gradient: {inner, outer, radius}`: a radial ramp from the origin, `inner` there and `outer` at `radius`
   and beyond, replacing `fill` (with both, the gradient wins). `radius` defaults to the shape's `radius` for a
-  circle, ring or wedge and to the half-diagonal for a `rounded_rect`. Not on `line`, `arc` or `polyline`.
-- Not yet on `polygon` or `polyline`, nor `glow`/`feather` with a `dash`: `L1621`. A negative `feather` or glow
-  `width`, or a gradient `radius <= 0`, is `L1621` too. Absent fields draw exactly as before.
+  circle, ring or wedge, to the half-diagonal for a `rounded_rect` and to the farthest point for a `polygon`.
+  A gradient-only polygon still fills and hits. `polyline`, `line` and `arc` take no `gradient` (`L1621`).
+- `polygon` takes all three; `polyline` takes `feather` and `glow`. A `dash` takes them too. A negative
+  `feather` or glow `width`, or a gradient `radius <= 0`, is `L1621`. Absent fields draw exactly as before.
+- **Paths.** A dashed stroke glows along its solid path, not per dash (a gap would glow twice); a filled and
+  dashed shape glows from the fill's edge. A path's glow turns corners with the stroke's own join (sharp at a
+  miter) and a butt end has a square glow cap. A feathered polygon thinner than `2 * (0.5 + feather)` px never
+  reaches full coverage, as an SDF shape doesn't.
+- **Limit.** A glow is drawn twice (denser) where non-adjacent parts of the outline come within twice its
+  reach (half the stroke width + `width`). Inside a turn the band's edge slides `(half + width) * tan(turn / 2)`
+  along each segment and is cut where that passes half the shorter one, so a sharp inner corner with short
+  arms, or a glow wider than the radius inside a curve, ends short there.
 - **Tweens:** `opacity` multiplies the glow and both gradient stops; `scale` scales `feather`, the glow
-  `width` and `gradient.radius`; a `color` track on a gradient shape is skipped (`L2300`).
+  `width` and `gradient.radius`; a `color` track on a gradient shape is skipped (`L2300`). `glow_color` and
+  `glow_width` (canvas units; below 0 reads as 0, so no glow) replace the glow's own fields first, then
+  `opacity` fades them; on a shape with no `glow` they are `L2300`.
 
 ## Polygons
 
@@ -115,7 +127,7 @@ cross itself. `closed: true` joins the last point back to the first, with no cap
 - A stroke under 1 unit wide draws 1 px wide with its alpha scaled by the width, so it fades rather than aliases.
 - A translucent polyline darkens where it crosses itself: each part is drawn over the last.
 - Tweens: `scale` multiplies the points and the stroke width, `opacity` the fill and stroke alpha, and
-  `color` replaces the fill (the stroke on a polyline). Hit: the stroke band, joins and round caps.
+  `color` replaces the fill (the stroke on a polyline); `glow_color` and `glow_width` as on any shape. Hit: the stroke band, joins and round caps.
 
 ## Dashes
 

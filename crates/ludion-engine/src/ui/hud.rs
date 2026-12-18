@@ -165,9 +165,11 @@ pub(crate) enum HudElement {
     List,
     Radial,
     Group,
-    /// `gradient`: the shape's colour is its gradient, which a `color` track cannot replace.
+    /// `gradient`: the shape's colour is its gradient, which a `color` track cannot replace. `glow`: the
+    /// shape has a glow, which the glow tracks animate.
     Shape {
         gradient: bool,
+        glow: bool,
     },
 }
 
@@ -188,10 +190,13 @@ impl HudElement {
             ),
             UiTweenField::Color => match self {
                 HudElement::Rect { .. } | HudElement::Text => true,
-                HudElement::Shape { gradient } => !gradient,
+                HudElement::Shape { gradient, .. } => !gradient,
                 _ => false,
             },
             UiTweenField::Size => matches!(self, HudElement::Rect { .. } | HudElement::Group),
+            UiTweenField::GlowColor | UiTweenField::GlowWidth => {
+                matches!(self, HudElement::Shape { glow: true, .. })
+            }
         }
     }
 }
@@ -205,6 +210,8 @@ struct Samples {
     color: Option<[f32; 4]>,
     scale: Option<f32>,
     rotation: Option<f32>,
+    glow_color: Option<[f32; 4]>,
+    glow_width: Option<f32>,
 }
 
 fn field_name(field: UiTweenField) -> &'static str {
@@ -215,6 +222,8 @@ fn field_name(field: UiTweenField) -> &'static str {
         UiTweenField::Scale => "scale",
         UiTweenField::Size => "size",
         UiTweenField::Color => "color",
+        UiTweenField::GlowColor => "glow_color",
+        UiTweenField::GlowWidth => "glow_width",
     }
 }
 
@@ -301,7 +310,7 @@ fn sample(
                     element_name(element),
                 ),
             )
-            .with_help("`color` needs a `UiRect`, `UiText` or a `UiShape` without a `gradient`, `scale` and `rotation` a `UiRect`, `UiText` or `UiGroup`, `size` a `UiRect` or `UiGroup`, and a `UiRadial` takes none (tween its group); `ludion explain L2300`"),
+            .with_help("`color` needs a `UiRect`, `UiText` or a `UiShape` without a `gradient`, `scale` and `rotation` a `UiRect`, `UiText` or `UiGroup`, `size` a `UiRect` or `UiGroup`, `glow_color` and `glow_width` a `UiShape` with a `glow`, and a `UiRadial` takes none (tween its group); `ludion explain L2300`"),
         ));
     }
     let at = |field: UiTweenField| {
@@ -316,6 +325,8 @@ fn sample(
     out.color = at(UiTweenField::Color);
     out.scale = at(UiTweenField::Scale).map(|v| v[0]);
     out.rotation = at(UiTweenField::Rotation).map(|v| v[0]);
+    out.glow_color = at(UiTweenField::GlowColor);
+    out.glow_width = at(UiTweenField::GlowWidth).map(|v| v[0]);
     out
 }
 
@@ -360,9 +371,15 @@ pub(crate) fn pre_shape<'a>(
 ) -> Cow<'a, UiShape> {
     let element = HudElement::Shape {
         gradient: shape.gradient.is_some(),
+        glow: shape.glow.is_some(),
     };
     let s = sample(frame, id, element, degraded);
-    if s.opacity.is_none() && s.offset.is_none() && s.color.is_none() {
+    if s.opacity.is_none()
+        && s.offset.is_none()
+        && s.color.is_none()
+        && s.glow_color.is_none()
+        && s.glow_width.is_none()
+    {
         return Cow::Borrowed(shape);
     }
     let mut out = shape.clone();
@@ -378,6 +395,14 @@ pub(crate) fn pre_shape<'a>(
             (fill @ Some(_), _) if !stroke_only => *fill = Some(color),
             (_, Some(stroke)) => stroke.color = color,
             _ => {}
+        }
+    }
+    if let Some(glow) = &mut out.glow {
+        if let Some(color) = s.glow_color {
+            glow.color = color;
+        }
+        if let Some(width) = s.glow_width {
+            glow.width = width.max(0.0);
         }
     }
     if let Some(opacity) = s.opacity {
@@ -597,6 +622,7 @@ pub(crate) fn transform_instances(
                 origin_px,
                 points,
                 stroke,
+                soft,
                 rotation,
                 ..
             } => {
@@ -606,6 +632,7 @@ pub(crate) fn transform_instances(
                     stroke.width_px *= scale;
                     scale_dash(&mut stroke.dash, scale);
                 }
+                scale_soft(soft, scale);
                 turn(rotation);
             }
         }
@@ -624,6 +651,17 @@ fn scale_dash(dash: &mut Option<[f32; 2]>, k: f32) {
 fn scale_points(points: &mut [[f32; 2]], k: f32) {
     for p in points {
         *p = [p[0] * k, p[1] * k];
+    }
+}
+
+/// Multiplies the alpha of a shape's glow and both gradient stops by `opacity`.
+fn fade_soft(soft: &mut ludion_renderer::UiShapeSoft, opacity: f32) {
+    if let Some(glow) = &mut soft.glow {
+        glow.color[3] *= opacity;
+    }
+    if let Some(gradient) = &mut soft.gradient {
+        gradient.inner[3] *= opacity;
+        gradient.outer[3] *= opacity;
     }
 }
 
@@ -665,21 +703,18 @@ fn multiply_alpha(instances: &mut [UiEntry], opacity: f32) {
                 if let Some(stroke) = stroke {
                     stroke.color[3] *= opacity;
                 }
-                if let Some(glow) = &mut soft.glow {
-                    glow.color[3] *= opacity;
-                }
-                if let Some(gradient) = &mut soft.gradient {
-                    gradient.inner[3] *= opacity;
-                    gradient.outer[3] *= opacity;
-                }
+                fade_soft(soft, opacity);
             }
-            UiInstance::Polygon { fill, stroke, .. } => {
+            UiInstance::Polygon {
+                fill, stroke, soft, ..
+            } => {
                 if let Some(fill) = fill {
                     fill[3] *= opacity;
                 }
                 if let Some(stroke) = stroke {
                     stroke.color[3] *= opacity;
                 }
+                fade_soft(soft, opacity);
             }
         }
     }
@@ -1002,6 +1037,7 @@ fn rotate_into_group(instances: &mut [UiEntry], xf: &GroupXf) {
                 origin_px,
                 points,
                 stroke,
+                soft,
                 ..
             } => {
                 *origin_px = moved;
@@ -1010,6 +1046,7 @@ fn rotate_into_group(instances: &mut [UiEntry], xf: &GroupXf) {
                     stroke.width_px *= xf.scale;
                     scale_dash(&mut stroke.dash, xf.scale);
                 }
+                scale_soft(soft, xf.scale);
             }
         }
     }
@@ -1631,6 +1668,7 @@ mod tests {
                     round_cap: false,
                     dash: Some([6.0, 4.0]),
                 }),
+                soft: ludion_renderer::UiShapeSoft::NONE,
                 clip: UiClip::NONE,
                 rotation: UiRotation::NONE,
             },
@@ -1686,7 +1724,10 @@ mod tests {
             &frame,
             &mut WorldAffines::new(),
             EntityId::new(0, 0),
-            HudElement::Shape { gradient: false },
+            HudElement::Shape {
+                gradient: false,
+                glow: false,
+            },
             Anchor::TopLeft,
             &mut rows,
             0,
@@ -1706,10 +1747,59 @@ mod tests {
 
     #[test]
     fn element_support_matrix() {
-        assert!(HudElement::Shape { gradient: false }.supports(UiTweenField::Scale));
-        assert!(HudElement::Shape { gradient: false }.supports(UiTweenField::Rotation));
-        assert!(HudElement::Shape { gradient: false }.supports(UiTweenField::Color));
-        assert!(!HudElement::Shape { gradient: false }.supports(UiTweenField::Size));
+        assert!(
+            HudElement::Shape {
+                gradient: false,
+                glow: false
+            }
+            .supports(UiTweenField::Scale)
+        );
+        assert!(
+            HudElement::Shape {
+                gradient: false,
+                glow: false
+            }
+            .supports(UiTweenField::Rotation)
+        );
+        assert!(
+            HudElement::Shape {
+                gradient: false,
+                glow: false
+            }
+            .supports(UiTweenField::Color)
+        );
+        assert!(
+            !HudElement::Shape {
+                gradient: false,
+                glow: false
+            }
+            .supports(UiTweenField::Size)
+        );
+        for field in [UiTweenField::GlowColor, UiTweenField::GlowWidth] {
+            assert!(
+                !HudElement::Shape {
+                    gradient: false,
+                    glow: false
+                }
+                .supports(field)
+            );
+            assert!(
+                HudElement::Shape {
+                    gradient: false,
+                    glow: true
+                }
+                .supports(field)
+            );
+            assert!(
+                HudElement::Shape {
+                    gradient: true,
+                    glow: true
+                }
+                .supports(field)
+            );
+            assert!(!HudElement::Rect { fill: false }.supports(field));
+            assert!(!HudElement::Text.supports(field));
+        }
         let rect = HudElement::Rect { fill: false };
         assert!(rect.supports(UiTweenField::Size));
         assert!(!HudElement::Text.supports(UiTweenField::Size));

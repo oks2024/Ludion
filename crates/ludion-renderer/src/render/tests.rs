@@ -3,7 +3,7 @@ use std::sync::Arc;
 use ludion_core::math::glam::{Mat3, Mat4, Vec4};
 
 use super::*;
-use crate::scene::{MeshInstance, RenderScene, UiShapeGradient};
+use crate::scene::{MeshInstance, RenderScene, UiShapeGlow, UiShapeGradient};
 
 mod atmosphere;
 mod blended;

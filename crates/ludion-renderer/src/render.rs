@@ -73,8 +73,8 @@ use crate::scene::{
     DebugSegment, DecalMaps, DropShadowInstance, FontDraw, GroundMarkerInstance, MapImage,
     MeshData, MeshShape, MeshTexture, MeshTextures, ParticleInstance, PostData, RenderScene,
     SpriteInstance, TERRAIN_RECEIVER, TextureImage, TextureWrap, TonemapOperator, TrailStrip,
-    UiClip, UiClipBox, UiGlowCurve, UiInstance, UiRotation, UiShapeGeometry, UiShapeGlow,
-    UiShapeSoft, UiShapeStroke,
+    UiClip, UiClipBox, UiGlowCurve, UiInstance, UiRotation, UiShapeGeometry, UiShapeSoft,
+    UiShapeStroke,
 };
 use crate::screen_effect::{ScreenEffectData, effect_params, ui_segments};
 use crate::shader_reload::{
@@ -104,7 +104,8 @@ use mesh_pipeline::{
 use static_batch::StaticGpu;
 pub(crate) use static_batch::{StaticCopy, StaticSlice, StaticUpdate};
 use ui_polygon::{
-    UI_POLYGON_VERTEX_ATTRS, UiPolygonVertexRaw, push_ui_polygon_verts, push_ui_stroke_verts,
+    UI_POLYGON_VERTEX_ATTRS, UiPolygonVertexRaw, push_ui_fill_glow, push_ui_polygon_verts,
+    push_ui_stroke_glow, push_ui_stroke_verts,
 };
 use ui_text::{UI_TEXT_VERTEX_ATTRS, UiTextVertexRaw, push_ui_text_verts};
 pub use views::{dump_scene_frame_graph_json, view_scene};
@@ -366,11 +367,6 @@ fn ui_shape_raw(
     };
     let [clip_a, clip_b, clip_r, clip_t] = ui_clip_raw(clip);
     let pad = 1.0 + soft.glow.map_or(0.0, |g| g.width_px);
-    let curve = |g: &UiShapeGlow| match g.curve {
-        UiGlowCurve::Linear => 0.0,
-        UiGlowCurve::Smooth => 1.0,
-        UiGlowCurve::Exp => 2.0,
-    };
     UiShapeInstanceRaw {
         rect: [
             origin_px[0] + l - pad,
@@ -391,11 +387,20 @@ fn ui_shape_raw(
         soft: [
             soft.feather_px,
             soft.glow.map_or(0.0, |g| g.width_px),
-            soft.glow.as_ref().map_or(0.0, curve),
+            soft.glow.map_or(0.0, |g| glow_curve_code(g.curve)),
             soft.gradient.map_or(0.0, |g| g.radius_px),
         ],
         glow_color: soft.glow.map_or([0.0; 4], |g| g.color),
         gradient_outer: soft.gradient.map_or([0.0; 4], |g| g.outer),
+    }
+}
+
+/// The fade curve as the shaders read it: 0 linear, 1 smooth, 2 exp.
+fn glow_curve_code(curve: UiGlowCurve) -> f32 {
+    match curve {
+        UiGlowCurve::Linear => 0.0,
+        UiGlowCurve::Smooth => 1.0,
+        UiGlowCurve::Exp => 2.0,
     }
 }
 
@@ -3873,18 +3878,48 @@ impl Renderer {
                         triangles,
                         fill,
                         stroke,
+                        soft,
                         clip,
                         rotation,
                     }) = ui.get(i)
                     {
-                        if let Some(fill) = fill {
+                        let filled = fill.is_some() || soft.gradient.is_some();
+                        // The halo goes first: the shape composes over it.
+                        if let Some(glow) = &soft.glow {
+                            match (filled, stroke) {
+                                (true, _) => {
+                                    let solid = stroke
+                                        .filter(|s| s.dash.is_none())
+                                        .map_or(0.0, |s| s.width_px.max(1.0) * 0.5);
+                                    push_ui_fill_glow(
+                                        &mut verts, *origin_px, points, triangles, soft, glow,
+                                        solid, clip, rotation,
+                                    );
+                                }
+                                (false, Some(stroke)) => push_ui_stroke_glow(
+                                    &mut verts, *origin_px, points, *closed, stroke, glow, clip,
+                                    rotation,
+                                ),
+                                (false, None) => {}
+                            }
+                        }
+                        if filled {
                             push_ui_polygon_verts(
-                                &mut verts, *origin_px, points, triangles, *fill, clip, rotation,
+                                &mut verts,
+                                *origin_px,
+                                points,
+                                triangles,
+                                fill.unwrap_or([0.0; 4]),
+                                soft,
+                                clip,
+                                rotation,
                             );
                         }
-                        if let Some(stroke) = stroke {
+                        // A transparent stroke is only there to glow.
+                        if let Some(stroke) = stroke.as_ref().filter(|s| s.color[3] > 0.0) {
                             push_ui_stroke_verts(
-                                &mut verts, *origin_px, points, *closed, stroke, clip, rotation,
+                                &mut verts, *origin_px, points, *closed, stroke, soft, clip,
+                                rotation,
                             );
                         }
                         i += 1;

@@ -391,6 +391,7 @@ impl<'w> HitScene<'w> {
                         entity,
                         HudElement::Shape {
                             gradient: shape.gradient.is_some(),
+                            glow: shape.glow.is_some(),
                         },
                         (shape.anchor, shape.group, false, shape.rotation),
                         row,
@@ -764,6 +765,7 @@ fn contains(entries: &[UiEntry], cursor: [f32; 2]) -> bool {
         closed,
         fill,
         stroke,
+        soft,
         clip,
         rotation,
         ..
@@ -773,7 +775,7 @@ fn contains(entries: &[UiEntry], cursor: [f32; 2]) -> bool {
         return path_contains(
             points,
             *closed,
-            fill.is_some(),
+            fill.is_some() || soft.gradient.is_some(),
             stroke.as_ref(),
             [x - origin_px[0], y - origin_px[1]],
         ) && clip_contains(clip, cursor);

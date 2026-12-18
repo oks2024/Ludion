@@ -2159,7 +2159,7 @@ pub mod code {
     pub const UI_TWEEN_INVALID: DiagnosticCode = DiagnosticCode::new("L1610");
     /// `L1611` — a `UiWorldAnchor` has a non-finite number, a negative `margin`, or a bad `fade` or `distance_scale`.
     pub const UI_WORLD_ANCHOR_INVALID: DiagnosticCode = DiagnosticCode::new("L1611");
-    /// `L2300` — a `UiTween` or `UiWorldAnchor` names something its element cannot take (a `color` track on a `UiShape` with a `gradient`, for one); skipped.
+    /// `L2300` — a `UiTween` or `UiWorldAnchor` names something its element cannot take (a `color` track on a `UiShape` with a `gradient`, a `glow_width` track on one without a `glow`, for two); skipped.
     pub const UI_MOTION_UNSUPPORTED: DiagnosticCode = DiagnosticCode::new("L2300");
     /// `L1640` — a `Tween` track has the wrong `from`/`to` arity, a non-finite value, a negative
     /// `duration`, or shares its `field` and `start` with another track.
@@ -2191,7 +2191,7 @@ pub mod code {
     pub const UI_RADIAL_INVALID: DiagnosticCode = DiagnosticCode::new("L1619");
     /// `L1620` — a `UiRect`, `UiText` or `UiGroup` `rotation` is not finite.
     pub const UI_ROTATION_INVALID: DiagnosticCode = DiagnosticCode::new("L1620");
-    /// `L1621` — a `UiShape` has a non-finite number, a bad radius, thickness, sweep, size or stroke width, a fill or missing stroke on a stroke-only kind, a bad polygon (non-finite or over 256 points, or a stroke), a bad `dash`, a bad `feather`, `glow` or `gradient`, or any of those three on a polygon or polyline, or a `glow` or non-zero `feather` on a shape with a `dash`.
+    /// `L1621` — a `UiShape` has a non-finite number, a bad radius, thickness, sweep, size or stroke width, a fill or missing stroke on a stroke-only kind, a bad polygon (non-finite or over 256 points, or a stroke), a bad `dash`, or a bad `feather`, `glow` or `gradient` (a `gradient` on a stroke-only kind included).
     pub const UI_SHAPE_INVALID: DiagnosticCode = DiagnosticCode::new("L1621");
     /// `L1622` — a `UiText` or `UiList` `shadow` has a non-finite offset or colour, or a softness that is non-finite or outside `[0, 1]`.
     pub const UI_TEXT_SHADOW_INVALID: DiagnosticCode = DiagnosticCode::new("L1622");
@@ -11042,7 +11042,7 @@ Fix: write finite numbers, a `margin` of zero or more canvas units, a `fade` or 
         explanation: "\
 A `UiTween` track names a field its element cannot take (`scale` needs a `UiRect`, `UiText`, `UiShape` or
 `UiGroup`; `color` needs a `UiRect`, a `UiText` or a `UiShape` without a `gradient`; `size` needs a
-`UiRect` or `UiGroup`), or a `UiWorldAnchor` sits on a `fill: true` rect, which ignores its
+`UiRect` or `UiGroup`; `glow_color` and `glow_width` need a `UiShape` with a `glow`), or a `UiWorldAnchor` sits on a `fill: true` rect, which ignores its
 anchor. The track or anchor is skipped and the element draws as if it were absent. Reported once per
 entity and field, as a degraded warning at render time.
 

@@ -131,7 +131,9 @@ fn path_instance(
 ) -> Result<Option<UiInstance>, PolygonFault> {
     let closed = polyline.unwrap_or(true);
     let fill = shape.fill.filter(|_| polyline.is_none());
-    if !shape.visible || (fill.is_none() && shape.stroke.is_none()) {
+    // A gradient fills in place of `fill`; a polyline has no interior to fill.
+    let filled = fill.is_some() || (polyline.is_none() && shape.gradient.is_some());
+    if !shape.visible || (!filled && shape.stroke.is_none()) {
         return Ok(None);
     }
     let ps = pixel_scale(viewport);
@@ -155,11 +157,7 @@ fn path_instance(
         Vec::new()
     } else {
         let triangles = triangulate(&points)?;
-        if fill.is_some() {
-            triangles
-        } else {
-            Vec::new()
-        }
+        if filled { triangles } else { Vec::new() }
     };
     let dash = dash_px(shape, ps).filter(|&dash| {
         *dash_overflow = too_dense(path_length(&points, closed), dash);
@@ -176,6 +174,11 @@ fn path_instance(
         round_cap: cap == UiLineCap::Round && !closed,
         dash,
     });
+    let reach = points.iter().map(|p| hypot(p[0], p[1])).fold(0.0, f32::max);
+    let mut soft = soft_px(shape, reach, ps);
+    if polyline.is_some() {
+        soft.gradient = None;
+    }
     Ok(Some(UiInstance::Polygon {
         origin_px: [
             anchor[0] + shape.offset[0] * ps,
@@ -186,13 +189,15 @@ fn path_instance(
         triangles,
         fill,
         stroke,
+        soft,
         clip: UiClip::NONE,
         rotation: UiRotation::NONE,
     }))
 }
 
 /// The analytic kinds' rows: today's single [`analytic_instance`] row, or when dashed its fill and one
-/// stroke-only path row per outline (decision 85).
+/// stroke-only path row per outline (decision 85). Dashes that glow (no fill row to carry the halo)
+/// emit a glow row per outline first, so no outline's halo covers another's dashes.
 fn analytic_rows(shape: &UiShape, viewport: (u32, u32), out: &mut ShapeRows) {
     let Some(base) = analytic_instance(shape, viewport) else {
         return;
@@ -227,11 +232,11 @@ fn analytic_rows(shape: &UiShape, viewport: (u32, u32), out: &mut ShapeRows) {
         return;
     };
     // `line` and `arc` carry their stroke band as the fill; dashed, only the outline draws.
-    if !matches!(
+    let fill_row = !matches!(
         shape.shape,
         UiShapeType::Line { .. } | UiShapeType::Arc { .. }
-    ) && (fill.is_some() || soft.gradient.is_some())
-    {
+    ) && (fill.is_some() || soft.gradient.is_some());
+    if fill_row {
         out.rows.push(UiInstance::Shape {
             origin_px,
             geometry,
@@ -242,6 +247,12 @@ fn analytic_rows(shape: &UiShape, viewport: (u32, u32), out: &mut ShapeRows) {
             rotation,
         });
     }
+    // The fill row carries the glow when there is one; else the dashes glow along their solid path.
+    let dash_soft = UiShapeSoft {
+        feather_px: soft.feather_px,
+        glow: soft.glow.filter(|_| !fill_row),
+        gradient: None,
+    };
     let round_cap = matches!(
         shape.shape,
         UiShapeType::Line {
@@ -249,23 +260,39 @@ fn analytic_rows(shape: &UiShape, viewport: (u32, u32), out: &mut ShapeRows) {
             ..
         }
     );
+    let row = |points: Vec<[f32; 2]>, closed: bool, color, soft| UiInstance::Polygon {
+        origin_px,
+        points,
+        closed,
+        triangles: Vec::new(),
+        fill: None,
+        stroke: Some(UiPathStroke {
+            width_px: stroke.width * ps,
+            color,
+            join: UiPathJoin::Round,
+            round_cap: round_cap && !closed,
+            dash: Some(dash),
+        }),
+        soft,
+        clip: UiClip::NONE,
+        rotation: UiRotation::NONE,
+    };
+    if dash_soft.glow.is_some() {
+        // A transparent stroke draws nothing but still glows; its geometry is the stroke row's, so
+        // hit and bounds see the same bands.
+        let [r, g, b, _] = stroke.color;
+        for (points, closed) in &loops {
+            out.rows
+                .push(row(points.clone(), *closed, [r, g, b, 0.0], dash_soft));
+        }
+    }
+    let stroke_soft = UiShapeSoft {
+        glow: None,
+        ..dash_soft
+    };
     for (points, closed) in loops {
-        out.rows.push(UiInstance::Polygon {
-            origin_px,
-            points,
-            closed,
-            triangles: Vec::new(),
-            fill: None,
-            stroke: Some(UiPathStroke {
-                width_px: stroke.width * ps,
-                color: stroke.color,
-                join: UiPathJoin::Round,
-                round_cap: round_cap && !closed,
-                dash: Some(dash),
-            }),
-            clip: UiClip::NONE,
-            rotation: UiRotation::NONE,
-        });
+        out.rows
+            .push(row(points, closed, stroke.color, stroke_soft));
     }
 }
 
@@ -404,15 +431,26 @@ fn analytic_instance(shape: &UiShape, viewport: (u32, u32)) -> Option<UiInstance
         geometry,
         fill,
         stroke,
-        soft: soft_px(shape, &geometry, ps),
+        soft: soft_px(shape, gradient_radius_px(&geometry), ps),
         clip: UiClip::NONE,
         rotation: UiRotation::NONE,
     })
 }
 
-/// The feather, glow and gradient of `shape` in pixels. A gradient without a `radius` reaches its outer
-/// stop at the geometry's outer extent.
-fn soft_px(shape: &UiShape, geometry: &UiShapeGeometry, ps: f32) -> UiShapeSoft {
+/// The gradient radius a shape without one reaches: its outer extent from the origin.
+fn gradient_radius_px(geometry: &UiShapeGeometry) -> f32 {
+    match *geometry {
+        UiShapeGeometry::Sector { radius_outer, .. } => radius_outer,
+        UiShapeGeometry::RoundedBox { half_size, .. } => hypot(half_size[0], half_size[1]),
+        UiShapeGeometry::Segment {
+            a, b, half_width, ..
+        } => hypot(a[0], a[1]).max(hypot(b[0], b[1])) + half_width,
+    }
+}
+
+/// The feather, glow and gradient of `shape` in pixels; `default_radius_px` is the gradient radius when
+/// the shape names none.
+fn soft_px(shape: &UiShape, default_radius_px: f32, ps: f32) -> UiShapeSoft {
     let glow = shape.glow.filter(|g| g.width > 0.0).map(|g| UiShapeGlow {
         width_px: g.width * ps,
         color: g.color,
@@ -425,16 +463,7 @@ fn soft_px(shape: &UiShape, geometry: &UiShapeGeometry, ps: f32) -> UiShapeSoft 
     let gradient = shape.gradient.map(|g| UiShapeGradient {
         inner: g.inner,
         outer: g.outer,
-        radius_px: g.radius.map_or_else(
-            || match *geometry {
-                UiShapeGeometry::Sector { radius_outer, .. } => radius_outer,
-                UiShapeGeometry::RoundedBox { half_size, .. } => hypot(half_size[0], half_size[1]),
-                UiShapeGeometry::Segment {
-                    a, b, half_width, ..
-                } => hypot(a[0], a[1]).max(hypot(b[0], b[1])) + half_width,
-            },
-            |r| r * ps,
-        ),
+        radius_px: g.radius.map_or(default_radius_px, |r| r * ps),
     });
     UiShapeSoft {
         feather_px: shape.feather * ps,
@@ -646,8 +675,15 @@ pub fn ui_shape_hit(shape: &UiShape, viewport: (u32, u32), cursor: [f32; 2]) -> 
                 closed,
                 fill,
                 stroke,
+                soft,
                 ..
-            } => path_contains(points, *closed, fill.is_some(), stroke.as_ref(), local),
+            } => path_contains(
+                points,
+                *closed,
+                fill.is_some() || soft.gradient.is_some(),
+                stroke.as_ref(),
+                local,
+            ),
             _ => false,
         }
     })

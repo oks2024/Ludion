@@ -1635,6 +1635,7 @@ fn extract_inner(
                 id,
                 ui::hud::HudElement::Shape {
                     gradient: shape.gradient.is_some(),
+                    glow: shape.glow.is_some(),
                 },
                 shape.anchor,
                 &mut ui_entries,

@@ -460,19 +460,28 @@ pub enum UiTweenField {
     Scale,
     /// Replaces a `UiRect`'s `size`, canvas units (2). `UiRect` only.
     Size,
-    /// Replaces the element's linear RGBA colour (4). `UiRect` and `UiText`.
+    /// Replaces the element's linear RGBA colour (4). `UiRect`, `UiText` and a `UiShape` without a
+    /// `gradient`.
     Color,
     /// Added to the element's `rotation`, degrees (1). `UiRect`, `UiText` and `UiGroup`.
     Rotation,
+    /// Replaces a `UiShape`'s `glow.color`, linear RGBA (4). A `UiShape` with a `glow` only.
+    GlowColor,
+    /// Replaces a `UiShape`'s `glow.width`, canvas units (1); a sampled value below 0 draws no glow.
+    /// A `UiShape` with a `glow` only.
+    GlowWidth,
 }
 
 impl UiTweenField {
     /// How many numbers `from` and `to` hold for this field.
     pub fn arity(self) -> usize {
         match self {
-            UiTweenField::Opacity | UiTweenField::Scale | UiTweenField::Rotation => 1,
+            UiTweenField::Opacity
+            | UiTweenField::Scale
+            | UiTweenField::Rotation
+            | UiTweenField::GlowWidth => 1,
             UiTweenField::Offset | UiTweenField::Size => 2,
-            UiTweenField::Color => 4,
+            UiTweenField::Color | UiTweenField::GlowColor => 4,
         }
     }
 }
@@ -1986,9 +1995,9 @@ fn non_finite(value: &Value) -> bool {
 
 fn arity_of(field: &str) -> Option<usize> {
     match field {
-        "opacity" | "scale" | "rotation" => Some(1),
+        "opacity" | "scale" | "rotation" | "glow_width" => Some(1),
         "offset" | "size" => Some(2),
-        "color" => Some(4),
+        "color" | "glow_color" => Some(4),
         _ => None,
     }
 }
@@ -2996,6 +3005,19 @@ mod tests {
         ));
         assert_eq!(out.len(), 2);
         assert_eq!(out[0].path.as_deref(), Some("/tracks/0/from"));
+    }
+
+    #[test]
+    fn a_glow_width_track_parses_with_arity_one() {
+        let value = tween(json!({ "field": "glow_width", "from": [0.0], "to": [12.0] }));
+        let parsed: UiTween = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(parsed.tracks[0].field, UiTweenField::GlowWidth);
+        assert_eq!(parsed.tracks[0].field.arity(), 1);
+        assert_eq!(UiTweenField::GlowColor.arity(), 4);
+        assert_eq!(serde_json::to_value(&parsed).unwrap(), value);
+        assert!(UiTween::validate_semantics(&value).is_empty());
+        let bad = tween(json!({ "field": "glow_width", "from": [0.0, 1.0], "to": [12.0] }));
+        assert_eq!(UiTween::validate_semantics(&bad).len(), 1);
     }
 
     #[test]

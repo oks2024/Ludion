@@ -1390,6 +1390,8 @@ pub enum UiInstance {
         fill: Option<[f32; 4]>,
         /// The path outline, drawn over the fill, or `None`.
         stroke: Option<UiPathStroke>,
+        /// Feather, glow and gradient; the gradient draws in place of `fill`.
+        soft: UiShapeSoft,
         /// The fragment clip from the element's `UiGroup` chain.
         clip: UiClip,
         /// The element's rotation; when rotated `pivot_px == origin_px`.

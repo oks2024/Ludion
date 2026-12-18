@@ -13,7 +13,7 @@ use ludion_engine::components::{
     Anchor, UiDash, UiGlow, UiGlowFalloff, UiGradient, UiLineCap, UiLineJoin, UiRect, UiShape,
     UiShapeType, UiStroke,
 };
-use ludion_engine::ui::{ui_hit, ui_tween_sample};
+use ludion_engine::ui::{ui_hit, ui_shape_hit, ui_tween_sample};
 use ludion_protocol::Command;
 use ludion_protocol::command::SimStepParams;
 use ludion_renderer::{
@@ -1029,4 +1029,543 @@ fn a_gradient_only_shape_hits_inside_and_misses_in_its_glow() {
         viewport,
         [viewport.0 as f32 * 0.5 + 50.0 * ps, viewport.1 as f32 * 0.5]
     ));
+}
+
+// --- soft fields on paths and dashes ---
+
+const SQUARE: [[f32; 2]; 4] = [[0.0, 0.0], [100.0, 0.0], [100.0, 100.0], [0.0, 100.0]];
+
+fn glow_of(width: f32) -> Option<UiGlow> {
+    Some(UiGlow {
+        color: [1.0, 0.5, 0.0, 0.5],
+        width,
+        falloff: UiGlowFalloff::Smooth,
+    })
+}
+
+#[test]
+fn a_polygon_row_carries_its_soft_fields_and_a_default_gradient_radius() {
+    let mut engine = engine();
+    let mut shape = polygon(&SQUARE, 0);
+    shape.feather = 4.0;
+    shape.glow = glow_of(20.0);
+    shape.gradient = Some(UiGradient {
+        inner: [1.0; 4],
+        outer: [0.0; 4],
+        radius: None,
+    });
+    spawn(&mut engine, shape);
+    let scene = extract(&mut engine);
+    let ps = engine.render_size().1 as f32 / 1080.0;
+    let [
+        UiInstance::Polygon {
+            soft, triangles, ..
+        },
+    ] = polygons(&scene)[..]
+    else {
+        panic!("one polygon");
+    };
+    assert!(!triangles.is_empty());
+    assert!((soft.feather_px - 4.0 * ps).abs() < 1e-4);
+    assert!((soft.glow.expect("a glow").width_px - 20.0 * ps).abs() < 1e-4);
+    // The farthest corner from the origin, in pixels.
+    let reach = soft.gradient.expect("a gradient").radius_px;
+    assert!((reach - 100.0 * ps * 2f32.sqrt()).abs() < 1e-2, "{reach}");
+}
+
+#[test]
+fn a_gradient_only_polygon_still_draws_and_a_polyline_drops_its_gradient() {
+    let mut engine = engine();
+    let mut shape = polygon(&SQUARE, 0);
+    shape.fill = None;
+    shape.gradient = Some(UiGradient {
+        inner: [1.0; 4],
+        outer: [0.0; 4],
+        radius: Some(50.0),
+    });
+    let id = spawn(&mut engine, shape.clone());
+    let scene = extract(&mut engine);
+    let [
+        UiInstance::Polygon {
+            triangles, fill, ..
+        },
+    ] = polygons(&scene)[..]
+    else {
+        panic!("a gradient polygon draws");
+    };
+    assert!(fill.is_none() && !triangles.is_empty());
+    let ps = engine.render_size().1 as f32 / 1080.0;
+    let now = SimTime::from_ticks(0, TickRate::DEFAULT);
+    let hit = |x: f32, y: f32| {
+        ui_hit(
+            engine.world(),
+            id,
+            engine.render_size(),
+            [(100.0 + x) * ps, (100.0 + y) * ps],
+            now,
+        )
+    };
+    assert!(hit(50.0, 50.0) && !hit(150.0, 50.0));
+}
+
+#[test]
+fn ui_hit_ignores_glow_and_feather_on_a_polygon() {
+    let mut engine = engine();
+    let plain = spawn(&mut engine, polygon(&SQUARE, 0));
+    let mut soft = polygon(&SQUARE, 1);
+    soft.feather = 12.0;
+    soft.glow = glow_of(30.0);
+    let soft = spawn(&mut engine, soft);
+    let ps = engine.render_size().1 as f32 / 1080.0;
+    let now = SimTime::from_ticks(0, TickRate::DEFAULT);
+    for (x, y) in [
+        (50.0, 50.0),
+        (99.0, 50.0),
+        (101.0, 50.0),
+        (-1.0, 50.0),
+        (115.0, 50.0),
+        (50.0, 125.0),
+    ] {
+        let at = [(100.0 + x) * ps, (100.0 + y) * ps];
+        let hit = |id| ui_hit(engine.world(), id, engine.render_size(), at, now);
+        assert_eq!(hit(soft), hit(plain), "at ({x}, {y})");
+    }
+}
+
+#[test]
+fn a_dashed_filled_circle_puts_its_glow_on_the_fill_row_only() {
+    let mut engine = engine();
+    let mut shape = disc(60.0, 0);
+    shape.stroke = Some(UiStroke {
+        width: 6.0,
+        color: [1.0; 4],
+    });
+    shape.dash = Some(UiDash {
+        on: 20.0,
+        off: 10.0,
+    });
+    shape.feather = 3.0;
+    shape.glow = glow_of(20.0);
+    spawn(&mut engine, shape);
+    let scene = extract(&mut engine);
+    let [UiInstance::Shape { soft: fill, .. }, rest @ ..] = &scene.ui[..] else {
+        panic!("the fill row leads");
+    };
+    assert!(fill.glow.is_some() && fill.feather_px > 0.0);
+    assert!(!rest.is_empty());
+    for row in rest {
+        let UiInstance::Polygon { soft, .. } = row else {
+            panic!("dash rows are paths");
+        };
+        assert!(soft.glow.is_none() && soft.gradient.is_none());
+        assert_eq!(soft.feather_px, fill.feather_px);
+    }
+}
+
+#[test]
+fn a_dashed_line_carries_its_glow_on_the_dash_row() {
+    let mut engine = engine();
+    let mut shape = polyline(&[[0.0, 0.0], [200.0, 0.0]], 8.0);
+    shape.dash = Some(UiDash {
+        on: 20.0,
+        off: 10.0,
+    });
+    shape.glow = glow_of(20.0);
+    spawn(&mut engine, shape);
+    let scene = extract(&mut engine);
+    let [UiInstance::Polygon { soft, stroke, .. }] = &scene.ui[..] else {
+        panic!("one dashed path");
+    };
+    assert!(soft.glow.is_some() && stroke.is_some_and(|s| s.dash.is_some()));
+}
+
+/// Outlines at 100 and 60 canvas units, dashed, with a 4-unit stroke.
+fn dashed_ring(glow: Option<UiGlow>) -> UiShape {
+    let mut shape = ring();
+    shape.stroke = Some(UiStroke {
+        width: 4.0,
+        color: [1.0; 4],
+    });
+    shape.dash = Some(UiDash {
+        on: 30.0,
+        off: 20.0,
+    });
+    shape.feather = 1.0;
+    shape.glow = glow;
+    shape
+}
+
+#[test]
+fn a_dashed_rings_glow_rows_come_before_its_stroke_rows() {
+    let mut engine = engine();
+    spawn(&mut engine, dashed_ring(glow_of(20.0)));
+    let glowing = extract(&mut engine);
+    let rows: Vec<(f32, bool, f32, &[[f32; 2]])> = glowing
+        .ui
+        .iter()
+        .map(|row| {
+            let UiInstance::Polygon {
+                stroke: Some(stroke),
+                soft,
+                points,
+                ..
+            } = row
+            else {
+                panic!("dash rows are stroked paths");
+            };
+            (
+                stroke.color[3],
+                soft.glow.is_some(),
+                soft.feather_px,
+                points.as_slice(),
+            )
+        })
+        .collect();
+    let [outer_glow, inner_glow, outer, inner] = rows[..] else {
+        panic!("two glow rows then two stroke rows: {}", rows.len());
+    };
+    for (glow, stroke) in [(outer_glow, outer), (inner_glow, inner)] {
+        assert_eq!((glow.0, glow.1), (0.0, true));
+        assert_eq!((stroke.0, stroke.1), (1.0, false));
+        assert!(glow.2 > 0.0 && glow.2 == stroke.2);
+        assert_eq!(glow.3, stroke.3);
+    }
+    assert_ne!(outer.3, inner.3);
+
+    let mut plain = self::engine();
+    spawn(&mut plain, dashed_ring(None));
+    assert_eq!(extract(&mut plain).ui.len(), 2);
+}
+
+#[test]
+fn a_dashed_rings_glow_rows_never_change_the_hit() {
+    let mut engine = engine();
+    let plain = dashed_ring(None);
+    let glowing = dashed_ring(glow_of(20.0));
+    let plain_id = spawn(&mut engine, plain.clone());
+    let glowing_id = spawn(&mut engine, glowing.clone());
+    let viewport = engine.render_size();
+    let ps = viewport.1 as f32 / 1080.0;
+    let centre = [viewport.0 as f32 * 0.5, viewport.1 as f32 * 0.5];
+    let now = SimTime::from_ticks(0, TickRate::DEFAULT);
+    let mut hits = 0;
+    // Each outline's centreline and edges, the gap between them, and the glow-lit bands outside.
+    for radius in [
+        50.0f32, 58.0, 60.0, 62.0, 80.0, 90.0, 98.0, 100.0, 102.0, 110.0,
+    ] {
+        for edge in [-1.0f32, 0.0, 1.0] {
+            for deg in 0..360 {
+                let (sin, cos) = ludion_core::math::sin_cos((deg as f32).to_radians());
+                let r = radius * ps + edge;
+                let at = [centre[0] + r * cos, centre[1] + r * sin];
+                let expected = ui_shape_hit(&plain, viewport, at);
+                assert_eq!(ui_shape_hit(&glowing, viewport, at), expected, "{at:?}");
+                assert_eq!(
+                    ui_hit(engine.world(), glowing_id, viewport, at, now),
+                    ui_hit(engine.world(), plain_id, viewport, at, now),
+                    "{at:?}"
+                );
+                hits += usize::from(expected);
+            }
+        }
+    }
+    assert!(hits > 0);
+}
+
+// --- glow tweens (`Plan/ui-hud.md` decision 112) ---
+
+fn glow_track(
+    field: UiTweenField,
+    from: &[f32],
+    to: &[f32],
+    ease: UiEase,
+    repeat: UiTweenRepeat,
+    duration: f32,
+) -> UiTweenTrack {
+    UiTweenTrack {
+        field,
+        from: from.to_vec(),
+        to: to.to_vec(),
+        start: 0,
+        duration,
+        ease,
+        repeat,
+        clock: UiClock::Real,
+    }
+}
+
+fn tracks(tracks: Vec<UiTweenTrack>) -> UiTween {
+    UiTween { tracks }
+}
+
+fn width_ramp() -> UiTween {
+    track(UiTweenField::GlowWidth, &[0.0], &[20.0])
+}
+
+fn reported_unsupported(engine: &Engine) -> Vec<String> {
+    engine
+        .world()
+        .resource::<ludion_engine::Diagnostics>()
+        .map_or_else(Vec::new, |d| {
+            d.reported(ludion_core::codes::code::UI_MOTION_UNSUPPORTED)
+                .map(str::to_string)
+                .collect()
+        })
+}
+
+#[test]
+fn a_glow_width_track_animates_the_width_on_a_circle_and_a_polygon() {
+    let mut engine = engine();
+    let circle = spawn(
+        &mut engine,
+        UiShape {
+            glow: glow_of(4.0),
+            ..disc(40.0, 0)
+        },
+    );
+    let mut square = polygon(&SQUARE, 1);
+    square.glow = glow_of(4.0);
+    let square = spawn(&mut engine, square);
+    for id in [circle, square] {
+        engine.world_mut().insert(id, width_ramp()).unwrap();
+    }
+    step(&mut engine, 30);
+    let ps = engine.render_size().1 as f32 / 1080.0;
+    let scene = extract(&mut engine);
+    let (soft, _) = soft_of(&scene);
+    let [UiInstance::Polygon { soft: poly, .. }] = polygons(&scene)[..] else {
+        panic!("one polygon");
+    };
+    for soft in [soft, *poly] {
+        let width = soft.glow.expect("a glow").width_px;
+        assert!((width - 10.0 * ps).abs() < 1e-3, "{width}");
+    }
+}
+
+#[test]
+fn a_glow_colour_track_replaces_the_colour_and_opacity_then_halves_its_alpha() {
+    let mut engine = engine();
+    let id = spawn(
+        &mut engine,
+        UiShape {
+            glow: glow_of(30.0),
+            ..disc(40.0, 0)
+        },
+    );
+    let to = [0.0, 1.0, 0.0, 0.8];
+    engine
+        .world_mut()
+        .insert(
+            id,
+            tracks(vec![
+                glow_track(
+                    UiTweenField::GlowColor,
+                    &to,
+                    &to,
+                    UiEase::Linear,
+                    UiTweenRepeat::Once,
+                    1.0,
+                ),
+                glow_track(
+                    UiTweenField::Opacity,
+                    &[0.5],
+                    &[0.5],
+                    UiEase::Linear,
+                    UiTweenRepeat::Once,
+                    1.0,
+                ),
+            ]),
+        )
+        .unwrap();
+    step(&mut engine, 30);
+    let glow = soft_of(&extract(&mut engine)).0.glow.expect("a glow");
+    assert_eq!(glow.color, [0.0, 1.0, 0.0, 0.4]);
+}
+
+#[test]
+fn a_glow_width_track_without_a_glow_is_one_l2300_and_a_colour_track_still_applies() {
+    let mut engine = engine();
+    let id = spawn(&mut engine, disc(40.0, 0));
+    let to = [0.0, 1.0, 0.0, 1.0];
+    engine
+        .world_mut()
+        .insert(
+            id,
+            tracks(vec![
+                glow_track(
+                    UiTweenField::GlowWidth,
+                    &[0.0],
+                    &[20.0],
+                    UiEase::Linear,
+                    UiTweenRepeat::Once,
+                    1.0,
+                ),
+                glow_track(
+                    UiTweenField::Color,
+                    &to,
+                    &to,
+                    UiEase::Linear,
+                    UiTweenRepeat::Once,
+                    1.0,
+                ),
+            ]),
+        )
+        .unwrap();
+    step(&mut engine, 30);
+    let (soft, fill) = soft_of(&extract(&mut engine));
+    assert!(soft.glow.is_none());
+    assert_eq!(fill, Some(to));
+    extract(&mut engine);
+    let reported = reported_unsupported(&engine);
+    assert_eq!(reported.len(), 1, "{reported:?}");
+    assert!(reported[0].ends_with("/ui-tween-field"), "{}", reported[0]);
+}
+
+#[test]
+fn a_negative_sampled_glow_width_draws_no_glow() {
+    let mut engine = engine();
+    let id = spawn(
+        &mut engine,
+        UiShape {
+            glow: glow_of(4.0),
+            ..disc(40.0, 0)
+        },
+    );
+    let tween = tracks(vec![glow_track(
+        UiTweenField::GlowWidth,
+        &[20.0],
+        &[0.0],
+        UiEase::OutBack,
+        UiTweenRepeat::Once,
+        1.0,
+    )]);
+    engine.world_mut().insert(id, tween.clone()).unwrap();
+    step(&mut engine, 45);
+    let frame = engine.frame().as_u64();
+    let sampled = ui_tween_sample(
+        &tween,
+        UiTweenField::GlowWidth,
+        frame,
+        frame,
+        TickRate::DEFAULT,
+    )
+    .expect("the track is live")[0];
+    assert!(sampled < 0.0, "the ease overshoots: {sampled}");
+    assert!(soft_of(&extract(&mut engine)).0.glow.is_none());
+}
+
+#[test]
+fn a_scale_tween_and_a_group_scale_double_a_tweened_glow_width() {
+    let ps_of = |engine: &Engine| engine.render_size().1 as f32 / 1080.0;
+    let tweened = |scale: Option<f32>, group_scale: Option<f32>| {
+        let mut engine = engine();
+        let mut shape = UiShape {
+            glow: glow_of(4.0),
+            ..disc(40.0, 0)
+        };
+        if let Some(k) = group_scale {
+            let group = engine.world_mut().spawn_presentation();
+            engine
+                .world_mut()
+                .insert(
+                    group,
+                    UiGroup {
+                        size: [400.0, 400.0],
+                        scale: k,
+                        ..UiGroup::default()
+                    },
+                )
+                .unwrap();
+            shape.group = Some(group);
+        }
+        let id = spawn(&mut engine, shape);
+        let mut list = vec![glow_track(
+            UiTweenField::GlowWidth,
+            &[10.0],
+            &[10.0],
+            UiEase::Linear,
+            UiTweenRepeat::Once,
+            1.0,
+        )];
+        if let Some(k) = scale {
+            list.push(glow_track(
+                UiTweenField::Scale,
+                &[k],
+                &[k],
+                UiEase::Linear,
+                UiTweenRepeat::Once,
+                1.0,
+            ));
+        }
+        engine.world_mut().insert(id, tracks(list)).unwrap();
+        step(&mut engine, 10);
+        let width = soft_of(&extract(&mut engine)).0.glow.unwrap().width_px;
+        (width, ps_of(&engine))
+    };
+    let (base, ps) = tweened(None, None);
+    assert!((base - 10.0 * ps).abs() < 1e-3, "{base}");
+    let (by_tween, _) = tweened(Some(2.0), None);
+    assert!((by_tween - 2.0 * base).abs() < 1e-3, "{by_tween}");
+    let (by_group, _) = tweened(None, Some(2.0));
+    assert!((by_group - 2.0 * base).abs() < 1e-3, "{by_group}");
+}
+
+#[test]
+fn glow_tweens_extract_bit_identically_across_independent_engines_mid_ping_pong() {
+    let build = || {
+        let mut engine = engine();
+        let id = spawn(
+            &mut engine,
+            UiShape {
+                glow: glow_of(4.0),
+                ..disc(40.0, 0)
+            },
+        );
+        let mut square = polygon(&SQUARE, 1);
+        square.glow = glow_of(4.0);
+        let square = spawn(&mut engine, square);
+        for id in [id, square] {
+            engine
+                .world_mut()
+                .insert(
+                    id,
+                    tracks(vec![
+                        glow_track(
+                            UiTweenField::GlowWidth,
+                            &[2.0],
+                            &[30.0],
+                            UiEase::OutBack,
+                            UiTweenRepeat::PingPong,
+                            0.4,
+                        ),
+                        glow_track(
+                            UiTweenField::GlowColor,
+                            &[1.0, 0.0, 0.0, 1.0],
+                            &[0.0, 0.0, 1.0, 0.25],
+                            UiEase::Smooth,
+                            UiTweenRepeat::PingPong,
+                            0.4,
+                        ),
+                        glow_track(
+                            UiTweenField::Opacity,
+                            &[1.0],
+                            &[0.3],
+                            UiEase::Linear,
+                            UiTweenRepeat::Loop,
+                            0.7,
+                        ),
+                    ]),
+                )
+                .unwrap();
+        }
+        engine
+    };
+    let (mut a, mut b) = (build(), build());
+    for _ in 0..4 {
+        step(&mut a, 13);
+        step(&mut b, 13);
+        let (sa, sb) = (extract(&mut a), extract(&mut b));
+        assert!(!sa.ui.is_empty());
+        assert_eq!(sa.ui, sb.ui);
+    }
 }
