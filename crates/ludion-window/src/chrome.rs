@@ -270,16 +270,26 @@ impl PointerGrab {
     }
 }
 
-/// The pointer position of a soft confine, for where the OS cannot confine: the host keeps the OS
-/// pointer disassociated from the mouse, feeds raw motion here and warps the pointer to the result.
+/// The pointer position of a soft confine, for where the OS cannot confine: the mouse stays
+/// associated and the OS moves the pointer, and the host warps it back only at the window's edges.
 /// All in physical pixels.
 #[derive(Debug)]
 pub struct SoftConfine {
     pos: [f64; 2],
     size: (u32, u32),
-    warped: Option<[i32; 2]>,
-    /// Neither an OS cursor position nor device motion has arrived since the start.
-    seed_unproven: bool,
+    /// The OS pointer may be outside the window: set until the OS reports it inside.
+    warp: bool,
+    /// Pointer news since the last warp. Without it an armed warp stays put: the OS may have moved
+    /// the pointer since, and warping again would undo that.
+    news: bool,
+    /// The unclamped spot the next delta is measured from, outside the window: macOS counts the
+    /// first delta after a warp from where the pointer was, not from where the warp put it.
+    from: Option<[f64; 2]>,
+}
+
+/// A pointer delta in logical points (macOS `MouseMotion`) as window-surface physical pixels.
+pub fn pointer_delta_to_physical(delta: (f64, f64), scale_factor: f64) -> [f64; 2] {
+    [delta.0 * scale_factor, delta.1 * scale_factor]
 }
 
 impl SoftConfine {
@@ -296,11 +306,11 @@ impl SoftConfine {
         let mut confine = Self {
             pos: seed,
             size,
-            warped: None,
-            seed_unproven: true,
+            warp: false,
+            news: false,
+            from: None,
         };
         confine.clamp();
-        confine.warped = Some(confine.position());
         confine
     }
 
@@ -309,46 +319,66 @@ impl SoftConfine {
         self.pos.map(|v| v.round() as i32)
     }
 
-    /// Moves by raw device motion, stopping at the window's edges.
-    pub fn motion(&mut self, dx: f64, dy: f64) {
-        self.seed_unproven = false;
-        self.pos[0] += dx;
-        self.pos[1] += dy;
-        self.clamp();
+    /// Predicts the pointer from a physical-pixel delta, ahead of the OS's report: reaching past an
+    /// edge asks for a warp, a move that stays inside never does.
+    pub fn motion(&mut self, d: [f64; 2]) {
+        let from = self.from.take().unwrap_or(self.pos);
+        let next = [from[0] + d[0], from[1] + d[1]];
+        self.pos = next;
+        let crossed = self.clamp();
+        self.warp |= crossed;
+        self.news = true;
+        self.from = crossed.then_some(next);
     }
 
-    /// The OS reported the pointer at `spot`. The seed may be stale (an unfocused window hears no
-    /// moves), so the first report before any device motion restarts the confine there and returns
-    /// where to place the pointer, which the seed may have moved away. Every other report is stale.
-    pub fn os_moved(&mut self, spot: [f64; 2]) -> Option<[i32; 2]> {
-        if !std::mem::take(&mut self.seed_unproven) {
-            return None;
-        }
+    /// The OS reported the pointer at `spot`, which is authoritative. Inside the window, returns the
+    /// position to report, unclamped, and no warp is wanted. Outside (a held button drags past the edge; a
+    /// spot at the width or height is already outside), returns `None`: the warp reports it.
+    pub fn os_moved(&mut self, spot: [f64; 2]) -> Option<[f64; 2]> {
+        let (width, height) = (f64::from(self.size.0), f64::from(self.size.1));
+        self.warp = spot[0] < 0.0 || spot[1] < 0.0 || spot[0] >= width || spot[1] >= height;
+        self.news |= self.warp;
+        self.from = self.warp.then_some(spot);
         self.pos = spot;
         self.clamp();
-        self.warped = Some(self.position());
-        self.warped
+        (!self.warp).then_some(spot)
+    }
+
+    /// The pointer left the view.
+    pub fn left(&mut self) {
+        self.warp = true;
+        self.news = true;
     }
 
     /// The window changed size.
     pub fn resize(&mut self, size: (u32, u32)) {
+        let (spot, before) = (self.pos, self.position());
         self.size = size;
         self.clamp();
+        if self.position() != before {
+            self.warp = true;
+            self.news = true;
+            self.from.get_or_insert(spot);
+        }
     }
 
-    /// Where to warp the pointer: `Some` only when the pixel differs from the last one returned (or
-    /// seeded), so a pointer pressed against an edge is never warped again.
+    /// Where to warp the pointer. A wanted warp stays wanted until [`os_moved`](Self::os_moved)
+    /// reports a spot inside (a warp alone proves nothing, since the OS may measure the next delta
+    /// from a spot it never reported), but is returned only once per piece of pointer news: a
+    /// [`motion`](Self::motion), a [`left`](Self::left), an outside report or a resize that moved
+    /// the position.
     pub fn take_warp(&mut self) -> Option<[i32; 2]> {
-        let next = self.position();
-        (self.warped.replace(next) != Some(next)).then_some(next)
+        (self.warp && std::mem::take(&mut self.news)).then(|| self.position())
     }
 
-    fn clamp(&mut self) {
+    /// Clamps into the window; whether that moved the position.
+    fn clamp(&mut self) -> bool {
         let max = [self.size.0, self.size.1].map(|side| f64::from(side.saturating_sub(1)));
-        self.pos = [
+        let clamped = [
             self.pos[0].clamp(0.0, max[0]),
             self.pos[1].clamp(0.0, max[1]),
         ];
+        std::mem::replace(&mut self.pos, clamped) != clamped
     }
 }
 
@@ -595,36 +625,120 @@ mod tests {
     }
 
     #[test]
-    fn a_soft_confine_clamps_at_every_edge_without_rewarping() {
-        for (push, at) in [
-            ([-500.0, 0.0], [0, 50]),
-            ([500.0, 0.0], [99, 50]),
-            ([0.0, -500.0], [50, 0]),
-            ([0.0, 500.0], [50, 79]),
+    fn a_point_of_pointer_motion_is_scale_pixels() {
+        assert_eq!(pointer_delta_to_physical((1.0, 0.0), 1.0), [1.0, 0.0]);
+        assert_eq!(pointer_delta_to_physical((1.0, -1.0), 2.0), [2.0, -2.0]);
+        assert_eq!(pointer_delta_to_physical((0.5, 0.0), 2.0), [1.0, 0.0]);
+    }
+
+    #[test]
+    fn a_soft_confine_never_warps_inside_the_window() {
+        let mut confine = SoftConfine::new([50.0, 40.0], (100, 80));
+        confine.motion([10.3, -5.0]);
+        assert_eq!(confine.take_warp(), None);
+        assert_eq!(confine.os_moved([20.6, 30.0]), Some([20.6, 30.0]));
+        assert_eq!(confine.take_warp(), None);
+        // A predicted crossing the OS does not confirm is dropped.
+        confine.motion([500.0, 0.0]);
+        assert_eq!(confine.os_moved([98.0, 30.0]), Some([98.0, 30.0]));
+        assert_eq!(confine.take_warp(), None);
+    }
+
+    #[test]
+    fn a_soft_confine_warps_at_every_edge() {
+        for (push, at, inside) in [
+            ((-250.0, 0.0), [0, 50], [1.0, 50.0]),
+            ((250.0, 0.0), [99, 50], [98.0, 50.0]),
+            ((0.0, -250.0), [50, 0], [50.0, 1.0]),
+            ((0.0, 250.0), [50, 79], [50.0, 78.0]),
         ] {
             let mut confine = SoftConfine::new([50.0, 50.0], (100, 80));
             assert_eq!(confine.take_warp(), None);
-            confine.motion(push[0], push[1]);
+            confine.motion(pointer_delta_to_physical(push, 2.0));
             assert_eq!(confine.take_warp(), Some(at));
-            confine.motion(push[0], push[1]);
+            // Without new evidence there is no second warp.
+            assert_eq!(confine.take_warp(), None);
+            confine.motion(pointer_delta_to_physical(push, 2.0));
+            assert_eq!(confine.take_warp(), Some(at));
+            assert!(confine.os_moved(inside).is_some());
             assert_eq!(confine.take_warp(), None);
         }
     }
 
     #[test]
-    fn sub_pixel_motion_warps_only_once_it_crosses_a_pixel() {
-        let mut confine = SoftConfine::new([10.0, 10.0], (100, 80));
-        confine.motion(0.3, 0.0);
+    fn an_outside_report_or_a_leave_warps_back() {
+        let mut confine = SoftConfine::new([50.0, 40.0], (100, 80));
+        assert_eq!(confine.os_moved([130.0, 10.0]), None);
+        assert_eq!(confine.take_warp(), Some([99, 10]));
+        assert!(confine.os_moved([98.0, 10.0]).is_some());
         assert_eq!(confine.take_warp(), None);
-        confine.motion(0.3, 0.0);
-        assert_eq!(confine.take_warp(), Some([11, 10]));
+        confine.left();
+        assert_eq!(confine.take_warp(), Some([98, 10]));
+        assert!(confine.os_moved([98.0, 10.0]).is_some());
+        assert_eq!(confine.take_warp(), None);
     }
 
     #[test]
-    fn a_shrink_reclamps_with_one_warp() {
+    fn an_armed_warp_fires_once_per_new_evidence() {
+        let mut confine = SoftConfine::new([50.0, 40.0], (100, 80));
+        confine.motion([80.0, 0.0]);
+        assert_eq!(confine.take_warp(), Some([99, 40]));
+        for _ in 0..3 {
+            assert_eq!(confine.take_warp(), None);
+        }
+        confine.motion([1.0, 0.0]);
+        assert_eq!(confine.take_warp(), Some([99, 40]));
+        assert_eq!(confine.take_warp(), None);
+    }
+
+    #[test]
+    fn a_slow_push_past_a_missed_prediction_keeps_warping() {
+        let mut confine = SoftConfine::new([98.0, 40.0], (100, 80));
+        // The prediction stays inside while the OS pointer has left the view.
+        confine.motion([0.6, 0.0]);
+        assert_eq!(confine.take_warp(), None);
+        confine.left();
+        assert_eq!(confine.take_warp(), Some([99, 40]));
+        confine.motion([0.2, 0.0]);
+        assert_eq!(confine.take_warp(), Some([99, 40]));
+        assert!(confine.os_moved([99.2, 40.0]).is_some());
+        assert_eq!(confine.take_warp(), None);
+    }
+
+    #[test]
+    fn the_first_delta_after_an_edge_warp_is_measured_from_the_unclamped_spot() {
+        let mut confine = SoftConfine::new([50.0, 40.0], (100, 80));
+        confine.motion([80.0, 0.0]);
+        assert_eq!(confine.take_warp(), Some([99, 40]));
+        // The OS moved to 104 and reports it as a delta from 130.
+        confine.motion([-26.0, 0.0]);
+        assert_eq!(confine.take_warp(), Some([99, 40]));
+        confine.motion([-54.0, 0.0]);
+        assert_eq!(confine.position(), [50, 40]);
+        confine.motion([10.0, 0.0]);
+        assert_eq!(confine.position(), [60, 40]);
+    }
+
+    #[test]
+    fn the_window_is_half_open_at_the_far_edges() {
+        let mut confine = SoftConfine::new([50.0, 40.0], (100, 80));
+        for spot in [[99.5, 40.0], [50.0, 79.5]] {
+            assert_eq!(confine.os_moved(spot), Some(spot));
+            assert_eq!(confine.take_warp(), None);
+        }
+        for (spot, at) in [([100.0, 40.0], [99, 40]), ([50.0, 80.0], [50, 79])] {
+            assert_eq!(confine.os_moved(spot), None);
+            assert_eq!(confine.take_warp(), Some(at));
+        }
+    }
+
+    #[test]
+    fn a_shrink_reclamps_with_a_warp_and_a_grow_makes_none() {
         let mut confine = SoftConfine::new([90.0, 70.0], (100, 80));
         confine.resize((60, 40));
         assert_eq!(confine.take_warp(), Some([59, 39]));
+        assert!(confine.os_moved([59.0, 39.0]).is_some());
+        confine.resize((200, 160));
         assert_eq!(confine.take_warp(), None);
     }
 

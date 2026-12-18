@@ -64,8 +64,8 @@ left and right are one key, held while either is down; Cmd/Super is not mapped),
 - One request: `lock()`, `confine()`, `release()`, last call wins.
 - The pointer stays visible and inside the window; `position()` keeps tracking. Focus loss frees it
   and focus regain confines it again, as with a lock.
-- Windows uses the OS confine. macOS uses a soft confine: the pointer is locked in place and the host
-  moves it from device motion, clamped to the window.
+- Windows uses the OS confine. macOS uses a soft confine: the pointer moves as the system pointer
+  does, and the host puts it back inside when it reaches an edge.
 - Headless: a no-op.
 - `cargo run -p ludion --example cursor_confine` runs a view that scrolls while the pointer rests at
   a window edge.

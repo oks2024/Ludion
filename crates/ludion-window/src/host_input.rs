@@ -57,8 +57,10 @@ pub struct HostInput {
     positioned: bool,
     /// The host places the pointer itself, so the OS's cursor positions are stale.
     soft: bool,
+    /// The last enter or leave swallowed under a soft confine was a leave.
+    soft_left: bool,
     /// A host-chosen position that had nowhere to land yet.
-    pending: Option<[i32; 2]>,
+    pending: Option<[f64; 2]>,
 }
 
 impl HostInput {
@@ -118,11 +120,14 @@ impl HostInput {
         out
     }
 
-    /// While `active`, [`route`](Self::route) ignores the OS's `CursorMoved` and only
-    /// [`host_cursor`](Self::host_cursor) places the cursor.
+    /// While `active`, [`route`](Self::route) ignores the OS's `CursorMoved`, `CursorEntered` and
+    /// `CursorLeft`: a confined pointer is inside by definition, and only
+    /// [`host_cursor`](Self::host_cursor) places it.
     pub fn soft_cursor(&mut self, active: bool) {
         self.soft = active;
-        if !active {
+        if active {
+            self.soft_left = false;
+        } else {
             self.pending = None;
         }
     }
@@ -132,7 +137,7 @@ impl HostInput {
     /// kept for [`retry_host_cursor`](Self::retry_host_cursor); a newer one replaces it.
     pub fn host_cursor(
         &mut self,
-        position: [i32; 2],
+        position: [f64; 2],
         at: Option<Instant>,
         map_cursor: impl FnOnce(f32, f32) -> Option<[f32; 2]>,
         emit: impl FnMut(Value, HostStamp),
@@ -201,6 +206,19 @@ impl HostInput {
             return;
         }
         self.flush_motion(&mut emit);
+        if self.soft {
+            match event {
+                WindowEvent::CursorEntered { .. } => {
+                    self.soft_left = false;
+                    return;
+                }
+                WindowEvent::CursorLeft { .. } => {
+                    self.soft_left = true;
+                    return;
+                }
+                _ => {}
+            }
+        }
         let stamp = HostStamp::arrived(at);
         // The position cannot be queried, so the cursor is outside until something places it.
         match event {
@@ -250,7 +268,8 @@ impl HostInput {
     /// The host applied `grab`: reports the cursor inside, after any pending motion, like
     /// [`route`](Self::route), when the grab says where it is. A lock centres it and a
     /// [soft](Self::soft_cursor) confine places it. An OS confine does neither, so it says nothing
-    /// until a position has arrived.
+    /// until a position has arrived. A release straight from a soft confine reports the cursor
+    /// outside if it had left.
     pub fn grabbed(
         &mut self,
         grab: CursorGrab,
@@ -266,6 +285,10 @@ impl HostInput {
             self.flush_motion(&mut emit);
             self.confirmed = true;
             self.report(true, HostStamp::arrived(at), &mut emit);
+        }
+        // Any other grab places the cursor, so a leave from before it is stale.
+        if std::mem::take(&mut self.soft_left) && grab == CursorGrab::Released {
+            self.report(false, HostStamp::arrived(at), &mut emit);
         }
     }
 
@@ -555,31 +578,49 @@ mod tests {
     #[test]
     fn a_soft_confined_flick_ends_where_the_pointer_does() {
         let mut input = HostInput::default();
-        let mut soft = SoftConfine::new([50.0, 40.0], (100, 80));
         let mut out = Vec::new();
+        let mut soft = soft_confined(&mut input, &mut out);
+        out.clear();
         let map = |x, y| Some([x, y]);
-        input.soft_cursor(true);
-        input.host_cursor(soft.position(), None, map, |v, _| out.push(v));
-        for dx in [20.0, 45.0, 60.0] {
-            let before = out.len();
-            // The OS still reports the spot before the warp.
-            input.route(&moved(), None, map, |v, _| out.push(v));
-            assert_eq!(out.len(), before);
-            input.motion(dx, 0.0, None);
-            soft.motion(dx, 0.0);
-            input.flush_motion(|v, _| out.push(v));
-            if let Some(at) = soft.take_warp() {
-                input.host_cursor(at, None, map, |v, _| out.push(v));
-            }
+        os_move(&mut input, &mut soft, [70.0, 40.0], &mut out);
+        os_move(&mut input, &mut soft, [90.0, 40.0], &mut out);
+        // The pointer leaves the view, so only device motion reports the rest of the flick.
+        input.motion(60.0, 0.0, None);
+        soft.motion([60.0, 0.0]);
+        input.flush_motion(|v, _| out.push(v));
+        if let Some(at) = soft.take_warp() {
+            input.host_cursor(at.map(f64::from), None, map, |v, _| out.push(v));
         }
         let moves: Vec<&Value> = out.iter().filter(|v| v["kind"] == "mouse_move").collect();
         assert_eq!(
             moves,
-            [[50.0, 40.0], [70.0, 40.0], [99.0, 40.0]]
+            [[70.0, 40.0], [90.0, 40.0], [99.0, 40.0]]
                 .map(mouse::mouse_move_event)
                 .iter()
                 .collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn an_armed_soft_confine_adds_no_move_on_other_events() {
+        let mut input = HostInput::default();
+        let mut out = Vec::new();
+        let mut soft = soft_confined(&mut input, &mut out);
+        out.clear();
+        soft.motion([80.0, 0.0]);
+        for _ in 0..3 {
+            if let Some(at) = soft.take_warp() {
+                input.host_cursor(
+                    at.map(f64::from),
+                    None,
+                    |x, y| Some([x, y]),
+                    |v, _| out.push(v),
+                );
+            }
+            input.route(&pressed(), None, |_, _| None, |v, _| out.push(v));
+        }
+        let moves = out.iter().filter(|v| v["kind"] == "mouse_move").count();
+        assert_eq!(moves, 1);
     }
 
     #[test]
@@ -588,7 +629,7 @@ mod tests {
         let now = Instant::now();
         let mut out = Vec::new();
         input.soft_cursor(true);
-        input.host_cursor([50, 40], None, |_, _| None, |v, _| out.push(v));
+        input.host_cursor([50.0, 40.0], None, |_, _| None, |v, _| out.push(v));
         input.grabbed(CursorGrab::Confined, None, |v, _| out.push(v));
         input.retry_host_cursor(None, |_, _| None, |v, _| out.push(v));
         assert_eq!(out, vec![cursor_inside_event(true)]);
@@ -607,7 +648,7 @@ mod tests {
         let soft = SoftConfine::seeded(None, (100, 80));
         input.soft_cursor(true);
         input.host_cursor(
-            soft.position(),
+            soft.position().map(f64::from),
             None,
             |x, y| Some([x, y]),
             |v, _| out.push(v),
@@ -651,23 +692,69 @@ mod tests {
         );
         assert_eq!(soft.position(), [10, 20]);
         assert_eq!(soft.take_warp(), None);
-
-        out.clear();
-        os_move(&mut input, &mut soft, [30.0, 30.0], &mut out);
-        assert!(out.is_empty());
-        assert_eq!(soft.position(), [10, 20]);
     }
 
     #[test]
-    fn device_motion_before_any_os_move_keeps_the_seed() {
+    fn device_motion_inside_leaves_the_position_to_the_os() {
         let mut input = HostInput::default();
         let mut out = Vec::new();
         let mut soft = soft_confined(&mut input, &mut out);
-        soft.motion(1.0, 0.0);
+        soft.motion([1.0, 0.0]);
+        assert_eq!(soft.take_warp(), None);
         out.clear();
         os_move(&mut input, &mut soft, [10.0, 20.0], &mut out);
+        assert_eq!(out, vec![mouse::mouse_move_event([10.0, 20.0])]);
+    }
+
+    #[test]
+    fn a_soft_confined_cursor_never_leaves() {
+        let mut input = HostInput::default();
+        let mut out = Vec::new();
+        soft_confined(&mut input, &mut out);
+        assert!(routed(&mut input, left()).is_empty());
+        assert!(routed(&mut input, entered()).is_empty());
+    }
+
+    #[test]
+    fn releasing_a_soft_confine_reports_a_pointer_that_had_left() {
+        let mut input = HostInput::default();
+        let mut out = Vec::new();
+        for (events, expected) in [
+            (vec![left()], vec![cursor_inside_event(false)]),
+            (vec![left(), entered()], vec![]),
+        ] {
+            soft_confined(&mut input, &mut out);
+            for event in events {
+                assert!(routed(&mut input, event).is_empty());
+            }
+            input.soft_cursor(false);
+            out.clear();
+            input.grabbed(CursorGrab::Released, None, |v, _| out.push(v));
+            assert_eq!(out, expected);
+        }
+    }
+
+    #[test]
+    fn a_leave_under_a_soft_confine_does_not_outlive_a_lock() {
+        let mut input = HostInput::default();
+        let mut out = Vec::new();
+        soft_confined(&mut input, &mut out);
+        assert!(routed(&mut input, left()).is_empty());
+        input.soft_cursor(false);
+        input.grabbed(CursorGrab::Locked, None, |v, _| out.push(v));
+        out.clear();
+        input.grabbed(CursorGrab::Released, None, |v, _| out.push(v));
         assert!(out.is_empty());
-        assert_eq!(soft.position(), [51, 40]);
+    }
+
+    #[test]
+    fn a_soft_confined_position_stays_fractional() {
+        let mut input = HostInput::default();
+        let mut out = Vec::new();
+        let mut soft = soft_confined(&mut input, &mut out);
+        out.clear();
+        os_move(&mut input, &mut soft, [10.25, 20.5], &mut out);
+        assert_eq!(out, vec![mouse::mouse_move_event([10.25, 20.5])]);
     }
 
     #[test]
@@ -723,7 +810,7 @@ mod tests {
     fn releasing_the_soft_cursor_drops_a_waiting_position() {
         let mut input = HostInput::default();
         input.soft_cursor(true);
-        input.host_cursor([50, 40], None, |_, _| None, |_, _| {});
+        input.host_cursor([50.0, 40.0], None, |_, _| None, |_, _| {});
         input.soft_cursor(false);
         assert_eq!(input.retry_deadline(Instant::now()), None);
     }
@@ -733,7 +820,7 @@ mod tests {
         let (mut os, mut host) = (HostInput::default(), HostInput::default());
         let mut placed = Vec::new();
         host.host_cursor(
-            [10, 20],
+            [10.0, 20.0],
             None,
             |_, _| Some([1.0, 2.0]),
             |v, _| placed.push(v),

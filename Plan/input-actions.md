@@ -335,6 +335,9 @@ press, release, tap, hold, binding order and axes, and a 1/2/8-thread hash trace
 - Accepted. **`locked: true`** is parsed now and enforced by W2's rebinder.
 - Accepted. **Axis combination: first non-zero binding in binding order.** Summing or taking the largest
   magnitude are the alternatives.
+- Shipped. **The macOS soft confine moves at the system pointer's speed** (an external game's request):
+  the mouse stays associated, the OS moves the pointer, the host warps it back only at an edge; device
+  motion only predicts a crossing. Windows keeps the OS confine.
 
 ## Explicitly out of scope (triggers recorded)
 

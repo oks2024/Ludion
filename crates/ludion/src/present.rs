@@ -52,7 +52,7 @@ use ludion_engine::live::SIM_STOP_GRACE;
 use ludion_engine::{CursorGrab, CursorMode};
 use ludion_window::chrome::{
     self, CursorAutoHide, ExtentDebounce, FullscreenChord, GrabAction, HostOp, HostPlatform,
-    KeyRoute, PointerGrab, SoftConfine, dev_title, game_title,
+    KeyRoute, PointerGrab, SoftConfine, dev_title, game_title, pointer_delta_to_physical,
 };
 use ludion_window::host_input::{HostInput, HostStamp};
 use ludion_window::mouse;
@@ -336,7 +336,8 @@ struct App {
     cursor: Option<CursorAutoHide>,
     /// The pointer grab in force (game request and window focus).
     grab: PointerGrab,
-    /// Set while a confine is soft: the OS cannot confine, so the host moves the pointer.
+    /// Set while a confine is soft, where the OS cannot confine: the mouse stays associated, the OS
+    /// moves the pointer, and the host warps it back at the edges.
     soft: Option<SoftConfine>,
     /// The pointer's last known position in physical pixels, a soft confine's start.
     last_cursor: Option<[f64; 2]>,
@@ -463,10 +464,10 @@ impl App {
     }
 
     /// Runs the grab actions in order. Locked on macOS and Windows (relative mode / a 1×1 clip at
-    /// the centre); recentre first, see `GrabAction::ops`. Where `Locked` is unsupported the pointer
-    /// is only hidden. A confine the OS cannot do (macOS) is a soft one: the pointer is locked in
-    /// place, visible, and the host moves it from device motion. A grab also reports the pointer
-    /// inside the window once its position is known. Every call is best-effort.
+    /// the centre); recentre first, see `GrabAction::ops`. Where `Locked` is unsupported the
+    /// pointer is only hidden. A confine the OS cannot do (macOS) is a soft one: the mouse stays
+    /// associated, the OS moves the pointer, and the host warps it back at the edges. A grab also
+    /// reports the pointer inside the window once its position is known. Every call is best-effort.
     // The window host owns the wall clock; the cursor timer never touches the sim.
     #[allow(clippy::disallowed_methods)]
     fn apply_grab(&mut self, actions: &[GrabAction]) {
@@ -522,14 +523,14 @@ impl App {
 
     /// Warps a soft-confined pointer and tells the sim where it now is.
     fn place_soft(&mut self, window: &Window, at: [i32; 2]) {
-        warp_and_hold(window, at);
-        self.route_cursor(at);
+        warp_soft(window, at);
+        self.route_cursor(at.map(f64::from));
     }
 
     /// Tells the sim of a pointer position the host chose.
     // The arrival instant is host-side only: it never reaches the sim, a hash or a replay.
     #[allow(clippy::disallowed_methods)]
-    fn route_cursor(&mut self, at: [i32; 2]) {
+    fn route_cursor(&mut self, at: [f64; 2]) {
         let (embedded, surface_size) = (self.embedded.as_ref(), self.surface_size);
         let input_tx = &self.input_tx;
         self.input.host_cursor(
@@ -620,10 +621,9 @@ impl App {
     }
 }
 
-/// Places a soft-confined pointer and locks it there again: macOS re-associates the mouse on a warp.
-fn warp_and_hold(window: &Window, [x, y]: [i32; 2]) {
+/// Places a soft-confined pointer; the mouse stays associated, so the OS goes on moving it.
+fn warp_soft(window: &Window, [x, y]: [i32; 2]) {
     let _ = window.set_cursor_position(PhysicalPosition::new(x, y));
-    let _ = window.set_cursor_grab(CursorGrabMode::Locked);
 }
 
 /// Maps a cursor position in window-surface physical pixels to render-target pixels, against the
@@ -667,10 +667,8 @@ impl ApplicationHandler<HostEvent> for App {
             self.input.motion(delta.0, delta.1, Some(now));
             self.look_motion.store(self.input.motion_total(), Some(now));
             if let (Some(soft), Some(window)) = (&mut self.soft, &self.window) {
-                // Device deltas are taken as logical points, which holds on macOS, the only
-                // platform that soft-confines: Windows has the OS confine.
-                let scale = window.scale_factor();
-                soft.motion(delta.0 * scale, delta.1 * scale);
+                // Device motion only predicts an edge crossing between OS reports.
+                soft.motion(pointer_delta_to_physical(delta, window.scale_factor()));
             }
         }
     }
@@ -816,7 +814,7 @@ impl ApplicationHandler<HostEvent> for App {
             }
             // Locked: the cursor position is frozen, so nothing is forwarded and the auto-hide idles.
             // A confined pointer moves and routes like a free one, except under a soft confine,
-            // where the router drops these stale positions; `os_moved` picks out the one that is not.
+            // where the router ignores the position: `SoftConfine` clamps it and the host routes it.
             WindowEvent::CursorMoved { position, .. } if self.grab.is_locked() => {
                 self.last_cursor = Some([position.x, position.y]);
             }
@@ -830,9 +828,14 @@ impl ApplicationHandler<HostEvent> for App {
                 }
                 if let Some(soft) = &mut self.soft
                     && let Some(at) = soft.os_moved([position.x, position.y])
-                    && let Some(window) = self.window.clone()
                 {
-                    self.place_soft(&window, at);
+                    self.route_cursor(at);
+                }
+                self.route_input(&event);
+            }
+            WindowEvent::CursorLeft { .. } => {
+                if let Some(soft) = &mut self.soft {
+                    soft.left();
                 }
                 self.route_input(&event);
             }
