@@ -1,11 +1,13 @@
 //! A top-down view over a ground plane: arrow keys or WASD, the cursor at the window's edge, a right
-//! drag, the wheel toward the cursor, and a glide that brings a point into the clear part of the view.
+//! drag, the wheel toward the cursor, a glide that brings a point into the clear part of the view,
+//! and `H` cutting home.
 //!
 //! The camera carries a `CameraRig` in `pan` mode. Nothing here moves it by hand: the `camera_input`
-//! system writes this tick's intents (`add_pan`, `drag_pan`, `add_zoom`, `glide_pan`) and the rig owns
+//! system writes this tick's intents (`add_pan`, `drag_pan`, `add_zoom`, `glide_pan`, `place_pan`) and the rig owns
 //! the math, so the headless run below is the same code a real game's `main` hosts with
 //! `ludion::run(game())`. `edge_pan_stick` and `wheel_zoom_pan` turn the cursor and the wheel into
 //! those intents; the edge stick is zero until the cursor has moved, so the opening ticks are still.
+//! `T` adds trauma, which the cut home keeps.
 //!
 //! The headless `main` drives a scripted run over the engine's real input route and prints the
 //! focus, distance and glide state after each step.
@@ -28,13 +30,17 @@ pub const SAFE: ViewRect = ViewRect {
     min: [0.25, 0.1],
     max: [1.0, 0.9],
 };
+/// Where `H` cuts the view to, `[x, z]`.
+pub const HOME: [f32; 2] = [-10.0, 10.0];
+/// The distance `H` cuts the view to.
+pub const HOME_DISTANCE: f32 = 30.0;
 
 pub fn game() -> EngineBuilder {
     Engine::builder().system("camera_input", camera_input)
 }
 
 /// Writes this tick's pan intents on the rig: keys plus the screen edge, a right drag, the wheel,
-/// and a glide on `G`.
+/// a glide on `G`, a cut home on `H` and a jolt of trauma on `T`.
 fn camera_input(world: &mut World, _ctx: &SystemCtx) {
     // The rig is a component of the same world, so the input is read out of it first.
     let Some(input) = world.resource::<InputState>().cloned() else {
@@ -65,6 +71,12 @@ fn camera_input(world: &mut World, _ctx: &SystemCtx) {
     wheel_zoom_pan(rig, &input, false);
     if input.was_pressed(Key::G) {
         glide_pan(rig, POINT, SAFE);
+    }
+    if input.was_pressed(Key::H) {
+        place_pan(rig, HOME, Some(HOME_DISTANCE));
+    }
+    if input.was_pressed(Key::T) {
+        add_trauma(rig, 0.5);
     }
 }
 
@@ -214,6 +226,13 @@ pub fn script() -> Vec<(&'static str, Tick)> {
     ));
     script.push(("press G", tap(Key::G)));
     script.extend(run_of("glide", 120, idle()));
+    script.push(("press H", tap(Key::H)));
+    script.extend(run_of("home", 5, idle()));
+    script.push(("press T", tap(Key::T)));
+    script.push(("press G again", tap(Key::G)));
+    script.extend(run_of("glide again", 10, idle()));
+    script.push(("press H mid-glide", tap(Key::H)));
+    script.extend(run_of("after home", 10, idle()));
     script.extend(run_of("hold D past the bound", 300, key_down(Key::D)));
     script
 }
@@ -225,6 +244,7 @@ pub struct Sample {
     pub focus: [f32; 2],
     pub distance: f32,
     pub gliding: bool,
+    pub trauma: f32,
     pub hash: u64,
 }
 
@@ -265,6 +285,7 @@ pub fn run(script: &[(&'static str, Tick)]) -> Result<Vec<Sample>, String> {
             focus: rig.state.pan_focus.unwrap_or([0.0, 0.0]),
             distance: rig.state.pan_distance.unwrap_or(0.0),
             gliding: rig.state.pan_glide.is_some(),
+            trauma: rig.trauma,
             hash,
         });
     }
@@ -281,8 +302,8 @@ fn main() -> ExitCode {
     };
     for (tick, s) in samples.iter().enumerate() {
         println!(
-            "tick {tick:3}: {:<26} focus [{:7.2}, {:7.2}]  distance {:6.2}  gliding {}",
-            s.label, s.focus[0], s.focus[1], s.distance, s.gliding
+            "tick {tick:3}: {:<26} focus [{:7.2}, {:7.2}]  distance {:6.2}  gliding {:<5}  trauma {:4.2}",
+            s.label, s.focus[0], s.focus[1], s.distance, s.gliding, s.trauma
         );
     }
     ExitCode::SUCCESS

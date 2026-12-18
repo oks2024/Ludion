@@ -4,7 +4,8 @@
 //! back: the track projection end to end, blends and snaps, the held gameplay clock, determinism,
 //! snapshot/restore, always-installed and the diagnostics of spec §6.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crossbeam_channel::{bounded, unbounded};
@@ -15,15 +16,17 @@ use ludion_ecs::{SystemCtx, World};
 use ludion_engine::live::{StampedCommand, run_live, shutdown_channel};
 use ludion_engine::{
     Camera, CameraOffset, CameraRig, ChaseRig, DebugCategories, Egress, EgressChannels, Engine,
-    Name, RigConfig, RigMode, Transform, ViewRect, add_kick, add_look, add_pan, add_trauma,
-    add_zoom, drag_pan, glide_pan, orbit_eye, set_look, set_pan_cursor, snap_rig,
+    EngineBuilder, Name, RigConfig, RigMode, Transform, ViewRect, add_kick, add_look, add_pan,
+    add_trauma, add_zoom, drag_pan, glide_pan, orbit_eye, place_pan, replay_hashes_with, set_look,
+    set_pan_cursor, snap_rig,
 };
 use ludion_protocol::command::{
-    EngineRestoreParams, SimStepParams, StreamSubscribeParams, SubscribeMode,
+    EngineRestoreParams, InputInjectParams, SimStepParams, StreamSubscribeParams, SubscribeMode,
 };
 use ludion_protocol::event::{Event, LogEvent};
 use ludion_protocol::frame::FrameFormat;
 use ludion_protocol::{Channel, Command, ResponseBody};
+use ludion_sim::{InputState, Key};
 
 type Systems<'a> = &'a [(&'static str, fn(&mut World, &SystemCtx))];
 
@@ -131,12 +134,18 @@ fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
         .sqrt()
 }
 
-fn build(tag: &str, files: &[(&str, String)], systems: Systems) -> Engine {
-    let mut builder = Engine::builder().project_root(fixture_root(tag, files));
+fn builder_at(root: &Path, systems: Systems) -> EngineBuilder {
+    let mut builder = Engine::builder().project_root(root);
     for &(name, system) in systems {
         builder = builder.system(name, system);
     }
-    builder.build().expect("the game builds")
+    builder
+}
+
+fn build(tag: &str, files: &[(&str, String)], systems: Systems) -> Engine {
+    builder_at(&fixture_root(tag, files), systems)
+        .build()
+        .expect("the game builds")
 }
 
 fn engine_for(tag: &str, files: &[(&str, String)], scene: &str, systems: Systems) -> Engine {
@@ -2420,6 +2429,159 @@ fn a_snapshot_restore_mid_glide_resumes_the_same_hashes() {
     }
 }
 
+/// A glide, a place mid-glide with a distance, then a place keeping it.
+fn place_steer(world: &mut World, ctx: &SystemCtx) {
+    let cam = named(world, "cam");
+    let rig = world.get_mut::<CameraRig>(cam).unwrap().unwrap();
+    let rect = ViewRect {
+        min: [0.2, 0.1],
+        max: [0.8, 0.7],
+    };
+    match ctx.frame.as_u64() {
+        5 => glide_pan(rig, [30.0, 5.0], rect),
+        PLACE_AT => place_pan(rig, [-8.0, 6.0], Some(15.0)),
+        30 => place_pan(rig, [3.0, -2.0], None),
+        _ => {}
+    }
+}
+
+const PLACE_AT: u64 = 12;
+
+fn place_engine(tag: &str) -> Engine {
+    engine_for(tag, &[], &pan_scene(""), &[("steer", place_steer)])
+}
+
+fn place_hashes(tag: &str) -> Vec<u64> {
+    let mut engine = place_engine(tag);
+    (0..60)
+        .map(|_| {
+            engine.advance_live();
+            engine.world_hash().unwrap().as_u64()
+        })
+        .collect()
+}
+
+#[test]
+fn a_place_run_hashes_the_same_twice_and_at_one_and_eight_threads() {
+    let first = place_hashes("place-hash-a");
+    assert_eq!(first, place_hashes("place-hash-b"));
+    #[allow(clippy::disallowed_methods)]
+    let [one, eight] = std::thread::scope(|scope| {
+        [(1, "place-hash-t1"), (8, "place-hash-t8")]
+            .map(|(n, tag)| scope.spawn(move || par::with_threads(n, || place_hashes(tag))))
+            .map(|handle| {
+                handle
+                    .join()
+                    .unwrap_or_else(|payload| std::panic::resume_unwind(payload))
+            })
+    });
+    assert_eq!(one, eight);
+    assert_eq!(one, first);
+}
+
+#[test]
+fn a_snapshot_restore_before_a_place_resumes_the_same_hashes() {
+    const AT: usize = 10;
+    let reference = place_hashes("place-restore-ref");
+    let mut before = place_engine("place-restore-a");
+    advance(&mut before, AT);
+    let snapshot = match before.execute(Command::EngineSnapshot).unwrap().body {
+        ResponseBody::Snapshot { snapshot } => snapshot,
+        other => panic!("expected a snapshot, got {other:?}"),
+    };
+    let mut resumed = place_engine("place-restore-b");
+    match resumed
+        .execute(Command::EngineRestore(EngineRestoreParams { snapshot }))
+        .unwrap()
+        .body
+    {
+        ResponseBody::Restored { .. } => {}
+        other => panic!("expected a restore, got {other:?}"),
+    }
+    assert!(rig_of(&resumed).state.pan_glide.is_some(), "mid-glide");
+    for (tick, expected) in reference.iter().enumerate().skip(AT) {
+        resumed.advance_live();
+        assert_eq!(
+            resumed.world_hash().unwrap().as_u64(),
+            *expected,
+            "tick {tick}"
+        );
+    }
+}
+
+#[test]
+fn a_place_marks_the_camera_cut_for_the_presenter() {
+    let mut engine = place_engine("place-cut");
+    let cam = named(engine.world(), "cam");
+    advance(&mut engine, PLACE_AT as usize);
+    let (_, before) = engine.extract_present_scene().unwrap();
+    assert!(!before.snaps.contains(&cam), "a gliding rig is not a cut");
+    engine.advance_live();
+    let (_, after) = engine.extract_present_scene().unwrap();
+    assert!(after.snaps.contains(&cam), "a place cuts the camera");
+}
+
+/// Places the view when the recorded input presses P.
+fn place_on_p(world: &mut World, _: &SystemCtx) {
+    let pressed = world
+        .resource::<InputState>()
+        .is_some_and(|input| input.was_pressed(Key::P));
+    if pressed {
+        let cam = named(world, "cam");
+        let rig = world.get_mut::<CameraRig>(cam).unwrap().unwrap();
+        place_pan(rig, [-8.0, 6.0], Some(15.0));
+    }
+}
+
+#[derive(Clone, Default)]
+struct SharedSink(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for SharedSink {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_place_from_recorded_input_replays_to_the_same_hash() {
+    let root = fixture_root("place-replay", &[]);
+    let systems: Systems = &[("place", place_on_p)];
+    let mut engine = builder_at(&root, systems).build().expect("the game builds");
+    engine
+        .load_inline_scene(&pan_scene(""))
+        .expect("the scene loads");
+    let sink = SharedSink::default();
+    engine.set_recording(sink.clone()).unwrap();
+    let step = |engine: &mut Engine| {
+        engine
+            .execute(Command::SimStep(SimStepParams {
+                ticks: 5,
+                hash: false,
+            }))
+            .unwrap();
+    };
+    step(&mut engine);
+    engine
+        .execute(Command::InputInject(InputInjectParams {
+            frame: None,
+            event: serde_json::json!({ "kind": "key_down", "key": "P" }),
+        }))
+        .unwrap();
+    step(&mut engine);
+    engine.stop_recording().unwrap();
+    assert_eq!(rig_of(&engine).state.pan_focus, Some([-8.0, 6.0]));
+    assert_eq!(rig_of(&engine).state.pan_distance, Some(15.0));
+    let live = (engine.frame(), engine.world_hash().unwrap());
+    let bytes = sink.0.lock().unwrap().clone();
+    let replayed = replay_hashes_with(builder_at(&root, systems), &bytes, &root)
+        .expect("the recording replays");
+    assert_eq!(replayed.last(), Some(&live));
+}
+
 /// Writes every pan intent to both rigs.
 fn steer_both(world: &mut World, _: &SystemCtx) {
     for name in ["cam", "other"] {
@@ -2436,6 +2598,7 @@ fn steer_both(world: &mut World, _: &SystemCtx) {
                 max: [1.0; 2],
             },
         );
+        place_pan(rig, [1.0, 1.0], None);
     }
 }
 
@@ -2452,8 +2615,15 @@ fn an_extra_rig_never_keeps_its_pan_intents() {
             .unwrap()
             .unwrap();
         assert_eq!(
-            (rig.pan, rig.zoom_notches, rig.cursor, rig.drag, rig.glide),
-            ([0.0; 2], 0.0, None, false, None),
+            (
+                rig.pan,
+                rig.zoom_notches,
+                rig.cursor,
+                rig.drag,
+                rig.glide,
+                rig.place
+            ),
+            ([0.0; 2], 0.0, None, false, None, None),
             "tick {tick}"
         );
     }

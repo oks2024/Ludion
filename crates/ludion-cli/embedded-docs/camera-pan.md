@@ -31,16 +31,20 @@ CameraRig:
   cursor: [640.0, 360.0]         # render-target pixels, game-written, consumed each tick; omitted when none
   drag: false                    # the grab is held this tick, game-written, consumed each tick
   glide: { point: [12.0, -3.0], rect: { min: [0.2, 0.1], max: [0.8, 0.7] } }  # one-shot request, consumed each tick
+  place: { focus: [0.0, 0.0], distance: 30.0 }  # one-shot cut to a view, consumed each tick; distance optional
 ```
 
 - **Turning the view** is rewriting `yaw_deg`: a config write, so it blends over `blend_in` (`seconds: 0` turns at once).
 - **Where it starts:** a rig already panning (a config edit, `snap_rig`) keeps its focus and distance, so editing `focus` or `distance` moves nothing. A fresh load takes the authored `focus` and `distance`. A switch from another mode takes the ground point under the old aim (the authored `focus` if the aim never meets the ground, or only farther than `distance_max / sin(pitch_deg)` from the eye) at the authored `distance`, then blends.
+  - **To put the view somewhere now** (game start, a staged shot, back from another screen or a config swap) call `place_pan`: it cuts with no blend and keeps trauma, shake and the rest of the state. Replacing `state` with `RigState::default()` also restarts on the authored values but discards every runtime field, so keep it for a rig that must forget everything.
 - `bounds` clamps the **focus**, not the visible area.
 
 ## Intents and helpers
 
 - `add_pan(rig, x, y)` and `add_zoom(rig, notches)` accumulate and drop non-finite values. Write the **raw** stick each tick: a full stick (magnitude 1, not clamped) moves the focus `pan_speed × current distance` metres per second of **sim** time, mapped through the posed yaw, so `[0, 1]` is up the screen. Positive notches zoom **in**.
-- Every mode zeroes `pan`, `zoom_notches`, `cursor`, `drag` and `glide` every tick, a held pose included, and only `pan` reads them, so input written elsewhere never pops on the switch.
+- `place_pan(rig, [x, z], distance)` cuts to a view on the next `pan` tick: focus clamped to `bounds`, distance to `distance_min`/`distance_max`, `None` keeps the current one. Glide, drag grab and any running blend (a same-tick config write's too) are dropped, and pose and presenter cut with no smear.
+  It beats that tick's stick, notches, drag and glide request, and leaves trauma, shake, kicks and all other state alone. The last valid call in a tick wins; a non-finite number is ignored, and one written to `place` directly is `L1304` at `/place/focus/0`, `/place/focus/1` or `/place/distance`.
+- Every mode zeroes `pan`, `zoom_notches`, `cursor`, `drag`, `glide` and `place` every tick, a held pose included, and only `pan` reads them, so input written elsewhere never pops on the switch.
 - Pan and zoom apply on every tick, **held gameplay clock included**. Trauma, kicks and the shake clock stay on gameplay time. `springs`, `look_ahead`, `vertical_anchor`, `focus_offset` and `look_deg` are ignored; `fov_y_deg`, `blend_in`, shake, kick and roll apply.
 
 ## Drag and cursor zoom
@@ -56,7 +60,7 @@ CameraRig:
 
 - **Glide:** `glide_pan(rig, [x, z], ViewRect { min, max })` asks for the ground point `[x, z]` (at `ground_y`; give a point above the ground its xz) to be inside `rect`, fractions of the view with origin top-left, +Y down. One-shot, the last write in a tick wins. The rig finds the **nearest** focus, at the current distance and yaw, that does it, clamps it to `bounds`, and springs the focus there (critically damped, `glide_half_life`) on **sim** time: a game holding its gameplay clock still sees the view finish moving. Arrival is exact; `state.pan_glide` (`goal`, `velocity`; hashed, snapshotted) then clears.
   - **The latest valid request wins:** a new request replaces the running one and keeps its velocity; a point already inside the rect moves nothing and ends a running glide (the latest target is met).
-  - **The hand wins:** a stick, zoom notches or a drag cancels a glide, and a request written on the same tick is ignored.
+  - **The hand wins:** a stick, zoom notches or a drag cancels a glide, and a request written on the same tick is ignored; a `place_pan` on the same tick wins over both.
   - **A rect reaching the horizon is dropped** (no motion, no state): a corner of `rect` whose view ray descends less than 1°, typical with a shallow pitch and a rect touching the top of the view, meets no ground. Lower the rect's top or raise `pitch_deg`. A missing `RenderExtent` or lens drops it too. A dropped request is ignored: a running glide continues.
   - The glide's goal depends on the view's aspect (`RenderExtent`), so a replay at another extent glides differently.
   - A non-finite number is ignored by `glide_pan`; a rect outside `[0, 1]` or with `min` above `max`, or a negative `glide_half_life`, is `L1304`.
@@ -72,7 +76,7 @@ CameraRig:
 
 ## Runnable example
 
-- **Example:** `cargo run -p ludion --example pan_camera` — keys, edge pan, drag, wheel toward the cursor and glide, headless.
+- **Example:** `cargo run -p ludion --example pan_camera` — keys, edge pan, drag, wheel toward the cursor, glide and place, headless.
 
 ## Next
 

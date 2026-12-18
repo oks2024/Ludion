@@ -1,8 +1,8 @@
 //! Behavioral proof for the copyable pan-camera example (`crates/ludion/examples/pan_camera.rs`):
 //! edge pan is still until a cursor position exists and while the cursor is outside or the window
 //! unfocused, keys and the edge move the focus, the wheel zooms toward the cursor, a drag moves the
-//! focus, a glide runs and ends, the focus stays inside its bounds, and the
-//! run's hash trace is identical at 1, 2 and 8 threads.
+//! focus, a glide runs and ends, a press of `H` cuts home, also mid-glide with the trauma kept,
+//! the focus stays inside its bounds, and the run's hash trace is identical at 1, 2 and 8 threads.
 //!
 //! The test compiles the example itself, so it proves the code a game copies.
 
@@ -10,7 +10,7 @@
 #[allow(dead_code)]
 mod example;
 
-use example::{POINT, Sample, run, script};
+use example::{HOME, HOME_DISTANCE, POINT, Sample, run, script};
 use ludion_core::par;
 
 const THREAD_COUNTS: [usize; 3] = [1, 2, 8];
@@ -107,6 +107,47 @@ fn a_glide_runs_and_ends_toward_the_point() {
         start,
         end.focus
     );
+}
+
+#[test]
+fn a_press_of_h_cuts_home_at_once() {
+    let samples = samples();
+    let press = with_label(&samples, "press H")[0];
+    assert_ne!(before(&samples, press).focus, HOME);
+    assert_eq!(press.focus, HOME);
+    assert_eq!(press.distance, HOME_DISTANCE);
+    assert!(!press.gliding);
+}
+
+#[test]
+fn a_cut_home_mid_glide_clears_the_glide_and_keeps_the_trauma() {
+    let samples = samples();
+    assert!(
+        with_label(&samples, "glide again")
+            .iter()
+            .all(|s| s.gliding)
+    );
+    let press = with_label(&samples, "press H mid-glide")[0];
+    let last = before(&samples, press);
+    assert_eq!(press.focus, HOME);
+    assert_eq!(press.distance, HOME_DISTANCE);
+    assert!(!press.gliding);
+    assert!(
+        0.0 < press.trauma && press.trauma < last.trauma,
+        "{} then {}",
+        last.trauma,
+        press.trauma
+    );
+    let mut trauma = press.trauma;
+    for s in with_label(&samples, "after home") {
+        assert_eq!(s.focus, HOME);
+        assert!(
+            s.trauma < trauma || s.trauma == 0.0,
+            "{trauma} then {}",
+            s.trauma
+        );
+        trauma = s.trauma;
+    }
 }
 
 #[test]

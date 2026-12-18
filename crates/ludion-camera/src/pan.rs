@@ -8,7 +8,7 @@ use ludion_core::math::{powf, sin_cos, sqrt, tan};
 
 use crate::orbit::orbit_eye;
 use crate::relative::camera_relative_yaw;
-use crate::rig::{Aim, PanGlide, PanGlideRequest, PanRig, RigState};
+use crate::rig::{Aim, PanGlide, PanGlideRequest, PanPlace, PanRig, RigState};
 use crate::spring::{spring_step, wrap180};
 
 const DEG_TO_RAD: f32 = core::f32::consts::PI / 180.0;
@@ -25,6 +25,7 @@ pub(crate) struct PanIntents {
     pub(crate) cursor: Option<[f32; 2]>,
     pub(crate) drag: bool,
     pub(crate) glide: Option<PanGlideRequest>,
+    pub(crate) place: Option<PanPlace>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -249,7 +250,8 @@ pub(crate) fn rest(state: &mut RigState, pan: &PanRig, aim: Option<Aim>) {
 /// held drag overrides both to keep the grabbed point under the cursor. A glide request, ignored on
 /// a tick the hand (stick, notches, drag) is on, starts a spring to the nearest focus that shows
 /// its point inside its rectangle; the hand also cancels a running glide. The glide spring runs on
-/// sim `dt`. The bounds clamp last and never move the grab.
+/// sim `dt`. The bounds clamp last and never move the grab. A place wins the tick: it cuts to its
+/// focus and distance, dropping the glide, the grab and any blend.
 pub(crate) fn drive(
     state: &mut RigState,
     pan: &PanRig,
@@ -259,6 +261,13 @@ pub(crate) fn drive(
     dt: f32,
 ) {
     let d0 = state.pan_distance.unwrap_or(pan.distance);
+    if let Some(at) = intents.place {
+        state.pan_glide = None;
+        state.pan_grab = None;
+        state.blend = None;
+        place(state, pan, at.focus, at.distance.unwrap_or(d0));
+        return;
+    }
     let hand = intents.stick != [0.0; 2] || intents.notches != 0.0 || intents.drag;
     if hand {
         state.pan_glide = None;

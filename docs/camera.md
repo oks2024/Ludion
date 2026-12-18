@@ -140,7 +140,7 @@ Runnable: `crates/ludion/examples/chase_camera.rs`.
 
 ## Pan
 
-A camera that looks down at a free **focus** point on a horizontal ground plane (`mode: {pan: {..}}`), at an authored yaw and pitch and a game-controlled distance, with no target. The game writes a stick, zoom notches, a cursor, a drag and glide requests; the rig owns the math and keeps `state.pan_focus` / `state.pan_distance` (hashed, snapshotted). Fields, drag, cursor zoom, glide, edge pan: `ludion docs camera-pan`.
+A camera that looks down at a free **focus** point on a horizontal ground plane (`mode: {pan: {..}}`), at an authored yaw and pitch and a game-controlled distance, with no target. The game writes a stick, zoom notches, a cursor, a drag, glide requests and a `place_pan` cut; the rig owns the math and keeps `state.pan_focus` / `state.pan_distance` (hashed, snapshotted). Fields, drag, cursor zoom, glide, edge pan: `ludion docs camera-pan`.
 
 ## Collision
 

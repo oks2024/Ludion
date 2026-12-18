@@ -239,9 +239,11 @@ pub fn camera_rig(world: &mut World, ctx: &SystemCtx) {
     {
         crate::camera_zone::apply(world, entity, &mut rig, id, position);
     }
-    let cut = rig.state.snap || rig.state.last_applied.is_none();
     let own = crate::sequences::entity_clock(world, entity, ctx);
     // Read after the zones, which may have swapped the mode.
+    let cut = rig.state.snap
+        || rig.state.last_applied.is_none()
+        || (rig.place.is_some() && matches!(rig.rig.mode, RigMode::Pan(_)));
     let collides = rig.rig.collision.enabled && !matches!(rig.rig.mode, RigMode::Pan(_));
     let physics = world.resource::<PhysicsWorld>();
     let no_physics = collides && physics.is_none();
@@ -319,6 +321,7 @@ fn drop_intents(world: &mut World, entity: EntityId) {
         rig.cursor = None;
         rig.drag = false;
         rig.glide = None;
+        rig.place = None;
         // A held rig reads no drag, so a grab kept across the hold would pull the next press.
         rig.state.pan_grab = None;
     }

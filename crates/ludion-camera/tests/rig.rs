@@ -2,11 +2,11 @@
 
 use ludion_camera::{
     Blend, BlendCurve, BlendIn, CameraRig, ChaseRig, FirstPersonRig, FollowRig, Framing,
-    KickConfig, LookAhead, PanBounds, PanRig, Recenter, RigCollision, RigCollisionConfig,
+    KickConfig, LookAhead, PanBounds, PanPlace, PanRig, Recenter, RigCollision, RigCollisionConfig,
     RigConfig, RigInput, RigMode, RigOutput, Springs, TrackRig, ViewRect, add_fov_kick, add_kick,
     add_look, add_look_counts, add_pan, add_trauma, add_zoom, camera_relative, camera_relative_yaw,
-    drag_pan, glide_pan, look_from_counts, orbit_eye, resolved_camera, set_look, set_pan_cursor,
-    snap_rig, step_rig,
+    drag_pan, glide_pan, look_from_counts, orbit_eye, place_pan, resolved_camera, set_look,
+    set_pan_cursor, snap_rig, step_rig,
 };
 use ludion_core::math::{euler_xyz_degrees_to_quat, quat_rotate};
 use ludion_core::time::FrameIndex;
@@ -2334,6 +2334,7 @@ fn an_empty_document_has_no_pan_keys_and_a_pan_document_round_trips() {
         "/state/pan_grab",
         "/glide",
         "/state/pan_glide",
+        "/place",
     ] {
         assert_eq!(empty.pointer(pointer), None, "{pointer}");
     }
@@ -2357,6 +2358,12 @@ fn an_empty_document_has_no_pan_keys_and_a_pan_document_round_trips() {
     });
     let again: CameraRig = serde_json::from_value(serde_json::to_value(&bounded).unwrap()).unwrap();
     assert_eq!(again, bounded);
+    let mut placed = bounded;
+    place_pan(&mut placed, [1.0, 0.0], None);
+    let written = serde_json::to_value(&placed).unwrap();
+    assert_eq!(written.pointer("/place/distance"), None);
+    let again: CameraRig = serde_json::from_value(written).unwrap();
+    assert_eq!(again, placed);
 }
 
 // ── pan: cursor drag and zoom ────────────────────────────────────────────────────────────────────
@@ -2814,4 +2821,133 @@ fn the_glide_intent_is_consumed_in_every_mode() {
     glide_pan(&mut rig, [30.0, 0.0], SHOWN);
     fp_tick(&mut rig, [0.0; 3], 0);
     assert_eq!(rig.glide, None);
+}
+
+#[test]
+fn a_place_mid_glide_cuts_to_the_placed_view_and_keeps_the_rest() {
+    let pan = PanRig::default();
+    let mut rig = posed_pan(pan.clone());
+    glide_tick(&mut rig, 1, [30.0, 0.0], SHOWN);
+    for k in 2..6 {
+        pan_cursor_tick(&mut rig, k, DT, None);
+    }
+    add_trauma(&mut rig, 0.6);
+    assert!(rig.state.pan_glide.is_some());
+    let mut twin = rig.clone();
+    place_pan(&mut rig, [7.0, -3.0], Some(12.0));
+    pan_cursor_tick(&mut rig, 6, DT, None);
+    pan_cursor_tick(&mut twin, 6, DT, None);
+    assert_eq!(rig.state.pan_focus, Some([7.0, -3.0]));
+    assert_eq!(rig.state.pan_distance, Some(12.0));
+    assert_eq!(rig.state.pan_glide, None);
+    assert_eq!(rig.state.blend, None);
+    assert_eq!(rig.aim().unwrap().eye, focus_eye(&pan, [7.0, -3.0], 12.0));
+    assert_eq!(rig.place, None);
+    assert_eq!(rig.trauma, twin.trauma);
+    assert_eq!(rig.state.shake_time, twin.state.shake_time);
+    assert_eq!(rig.state.last_applied, twin.state.last_applied);
+}
+
+#[test]
+fn a_place_clamps_to_the_bounds_and_the_limits_and_none_keeps_the_distance() {
+    let mut rig = posed_pan(PanRig {
+        bounds: Some(PanBounds {
+            min: [-10.0, -10.0],
+            max: [10.0, 10.0],
+        }),
+        ..PanRig::default()
+    });
+    place_pan(&mut rig, [50.0, -50.0], Some(1000.0));
+    pan_cursor_tick(&mut rig, 1, DT, None);
+    assert_eq!(rig.state.pan_focus, Some([10.0, -10.0]));
+    assert_eq!(rig.state.pan_distance, Some(60.0));
+    add_zoom(&mut rig, 3.0);
+    pan_cursor_tick(&mut rig, 2, DT, None);
+    let zoomed = rig.state.pan_distance;
+    assert_ne!(zoomed, Some(60.0));
+    place_pan(&mut rig, [0.0, 0.0], None);
+    pan_cursor_tick(&mut rig, 3, DT, None);
+    assert_eq!(rig.state.pan_focus, Some([0.0, 0.0]));
+    assert_eq!(rig.state.pan_distance, zoomed);
+}
+
+#[test]
+fn a_place_beats_a_glide_drag_and_stick_on_its_tick() {
+    let mut rig = posed_pan(PanRig::default());
+    drag_tick(&mut rig, 1, [900.0, 500.0]);
+    glide_pan(&mut rig, [30.0, 0.0], SHOWN);
+    drag_pan(&mut rig, [700.0, 400.0]);
+    add_pan(&mut rig, 1.0, 1.0);
+    add_zoom(&mut rig, 2.0);
+    place_pan(&mut rig, [4.0, 5.0], Some(25.0));
+    pan_cursor_tick(&mut rig, 2, DT, None);
+    assert_eq!(rig.state.pan_focus, Some([4.0, 5.0]));
+    assert_eq!(rig.state.pan_distance, Some(25.0));
+    assert_eq!(rig.state.pan_glide, None);
+    assert_eq!(rig.state.pan_grab, None);
+    drag_tick(&mut rig, 3, [700.0, 400.0]);
+    assert!(rig.state.pan_grab.is_some());
+    assert_eq!(rig.state.pan_focus, Some([4.0, 5.0]));
+}
+
+#[test]
+fn a_place_drops_a_running_blend() {
+    let mut rig = posed_pan(PanRig::default());
+    let turned = PanRig {
+        yaw_deg: 90.0,
+        ..PanRig::default()
+    };
+    rig.rig = boom_cfg(RigMode::Pan(turned), 1.0);
+    pan_cursor_tick(&mut rig, 1, DT, None);
+    assert!(rig.state.blend.is_some());
+    place_pan(&mut rig, [2.0, 2.0], None);
+    pan_cursor_tick(&mut rig, 2, DT, None);
+    assert_eq!(rig.state.blend, None);
+    assert_eq!(rig.aim().unwrap().yaw_deg, 90.0);
+}
+
+#[test]
+fn every_mode_consumes_a_place_and_only_pan_reads_it() {
+    let mut rig = rig_with(boom_cfg(RigMode::Follow(FollowRig::default()), 0.0));
+    let mut twin = rig.clone();
+    place_pan(&mut rig, [30.0, 0.0], Some(12.0));
+    fp_tick(&mut rig, [0.0; 3], 0);
+    fp_tick(&mut twin, [0.0; 3], 0);
+    assert_eq!(rig.place, None);
+    assert_eq!(rig, twin);
+}
+
+#[test]
+fn a_non_finite_place_is_ignored() {
+    let mut rig = CameraRig::default();
+    place_pan(&mut rig, [f32::NAN, 0.0], None);
+    place_pan(&mut rig, [0.0, 0.0], Some(f32::INFINITY));
+    assert_eq!(rig.place, None);
+    place_pan(&mut rig, [1.0, 2.0], None);
+    place_pan(&mut rig, [0.0, f32::NAN], None);
+    assert_eq!(
+        rig.place,
+        Some(PanPlace {
+            focus: [1.0, 2.0],
+            distance: None,
+        })
+    );
+}
+
+#[test]
+fn a_restored_pan_rig_resumes_bit_exact_across_a_place() {
+    let mut rig = posed_pan(PanRig::default());
+    glide_tick(&mut rig, 1, [30.0, 0.0], SHOWN);
+    place_pan(&mut rig, [-6.0, 8.0], Some(14.0));
+    let mut restored: CameraRig =
+        serde_json::from_value(serde_json::to_value(&rig).unwrap()).unwrap();
+    assert_eq!(restored, rig);
+    for k in 2..30 {
+        assert_eq!(
+            pan_cursor_tick(&mut rig, k, DT, None),
+            pan_cursor_tick(&mut restored, k, DT, None),
+            "tick {k}"
+        );
+    }
+    assert_eq!(restored, rig);
 }

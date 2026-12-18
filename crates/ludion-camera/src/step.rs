@@ -72,7 +72,7 @@ pub struct RigOutput {
 /// `follow` rig springs only a pivot toward the focus (`position_half_life`) and hangs the eye on a
 /// boom from it at unsprung angles: `chase` applies and zeroes `look_deg` like `first_person`,
 /// `follow` zeroes it unread and holds its authored yaw and pitch. Every call zeroes `pan`,
-/// `zoom_notches`, `cursor`, `drag` and `glide`; `pan` alone reads them, on every tick it poses: the
+/// `zoom_notches`, `cursor`, `drag`, `glide` and `place`; `pan` alone reads them, on every tick it poses: the
 /// stick moves its focus and a glide springs it by sim `dt`, the cursor anchors drag and zoom with
 /// no `dt`.
 ///
@@ -111,6 +111,7 @@ pub fn step_rig(rig: &mut CameraRig, input: &RigInput) -> Option<RigOutput> {
         cursor: rig.cursor.take(),
         drag: std::mem::take(&mut rig.drag),
         glide: rig.glide.take(),
+        place: rig.place.take(),
     };
     let target = match (&rig.rig.mode, input.target) {
         (_, Some(target)) => target,

@@ -44,7 +44,7 @@ fn is_default_sensitivity(v: &f32) -> bool {
 
 /// The rig on the camera entity. `rig` is the authored configuration (writing a different value
 /// starts a timed blend), `shake` survives switches, `trauma`, `grounded`, `look_deg`, `pan`,
-/// `zoom_notches`, `cursor`, `drag` and `glide` are game-written inputs, `state` is engine-written. The kick, roll and FOV channels are game-written
+/// `zoom_notches`, `cursor`, `drag`, `glide` and `place` are game-written inputs, `state` is engine-written. The kick, roll and FOV channels are game-written
 /// too (the engine decays only the two kicks) and apply after aim. Every field defaults, so older documents keep loading.
 ///
 /// # Example
@@ -105,6 +105,10 @@ pub struct CameraRig {
     /// [`glide_pan`]; consumed like `pan`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub glide: Option<PanGlideRequest>,
+    /// A one-shot request for `pan`: put the view at a focus and distance at once. The game writes
+    /// it, usually through [`place_pan`]; consumed like `pan`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub place: Option<PanPlace>,
     /// Degrees of look per raw mouse count: the one sensitivity the sim ([`add_look_counts`]) and a
     /// late-latching presenter share.
     #[serde(skip_serializing_if = "is_default_sensitivity")]
@@ -150,6 +154,7 @@ impl Default for CameraRig {
             cursor: None,
             drag: false,
             glide: None,
+            place: None,
             look_deg_per_count: Self::DEFAULT_LOOK_DEG_PER_COUNT,
             kick: KickConfig::default(),
             kick_deg: [0.0; 3],
@@ -343,6 +348,29 @@ pub fn glide_pan(rig: &mut CameraRig, point: [f32; 2], rect: ViewRect) {
         .all(|v| v.is_finite());
     if finite {
         rig.glide = Some(PanGlideRequest { point, rect });
+    }
+}
+
+/// Puts `pan`'s view at the ground point `focus` (`[x, z]` on its `ground_y`) and `distance`
+/// (`None` keeps the current one) on the next `pan` tick: writes [`CameraRig::place`], and the
+/// last write in a tick wins. Both are clamped, the pose cuts with no blend, and a glide and a drag
+/// grab are cleared; the tick's stick, notches, drag and glide request are ignored, and the rest of
+/// the state is untouched. A call with a non-finite number is ignored.
+///
+/// # Example
+///
+/// ```
+/// use ludion_camera::{CameraRig, place_pan};
+///
+/// let mut rig = CameraRig::default();
+/// place_pan(&mut rig, [12.0, -3.0], None);
+/// assert_eq!(rig.place.map(|p| p.focus), Some([12.0, -3.0]));
+/// place_pan(&mut rig, [f32::NAN, 0.0], None);
+/// assert_eq!(rig.place.map(|p| p.focus), Some([12.0, -3.0]));
+/// ```
+pub fn place_pan(rig: &mut CameraRig, focus: [f32; 2], distance: Option<f32>) {
+    if focus.iter().chain(&distance).all(|v| v.is_finite()) {
+        rig.place = Some(PanPlace { focus, distance });
     }
 }
 
@@ -739,6 +767,16 @@ pub struct PanGlideRequest {
     pub point: [f32; 2],
     /// Where in the view the point must end up.
     pub rect: ViewRect,
+}
+
+/// A one-shot `pan` request: put the view at `focus` and `distance` at once.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq)]
+pub struct PanPlace {
+    /// The `[x, z]` focus on the pan's `ground_y`, clamped to its `bounds`.
+    pub focus: [f32; 2],
+    /// The distance, clamped to the zoom limits; `None` keeps the current one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub distance: Option<f32>,
 }
 
 /// A running `pan` glide: the focus eases to `goal` on a critically damped spring.

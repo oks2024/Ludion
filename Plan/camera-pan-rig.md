@@ -6,6 +6,7 @@
 
 - **Pan core** (Lore 2753): `RigMode::Pan`, `PanRig`, `add_pan`, `add_zoom`, `PanBounds`.
 - **Drag, zoom to the cursor and glide** (Lore 2754): `drag_pan`, `set_pan_cursor`, `glide_pan`, `ViewRect`, `state.pan_grab`, `state.pan_glide`.
+- **Place**: `place_pan`, `PanPlace`, `CameraRig::place` — a one-shot cut to a focus and distance that keeps trauma, shake and the rest of the state; the example's `H` key.
 - **Cursor presence**: `MouseState::position_seen`, so a headless or not-yet-moved cursor is not at `[0, 0]`; the `.lrp` corpus was re-recorded with identical traces.
 - **Helpers and example**: `edge_pan_stick`, `wheel_zoom_pan`, `cargo run -p ludion --example pan_camera` with its behaviour and thread-count test.
 - **Docs**: `ludion docs camera-pan`.

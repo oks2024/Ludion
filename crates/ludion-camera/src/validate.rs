@@ -276,6 +276,16 @@ fn violations(rig: &CameraRig) -> Vec<(String, &'static str)> {
             found.push((format!("/cursor/{axis}"), FINITE));
         }
     }
+    if let Some(at) = &rig.place {
+        for (axis, value) in at.focus.into_iter().enumerate() {
+            if !value.is_finite() {
+                found.push((format!("/place/focus/{axis}"), FINITE));
+            }
+        }
+        if at.distance.is_some_and(|d| !d.is_finite()) {
+            found.push(("/place/distance".to_string(), FINITE));
+        }
+    }
     if let Some(glide) = &rig.glide {
         for (axis, value) in glide.point.into_iter().enumerate() {
             if !value.is_finite() {
@@ -380,7 +390,8 @@ fn diagnostic(what: &str, pointer: &str, rule: &str) -> Diagnostic {
          `pan`, `pitch_deg` inside (0, 90), `distance` and `distance_min` above 0, `distance_max` \
          at least `distance_min`, `pan_speed` non-negative, `zoom_step` in [0, 1), `glide_half_life` non-negative, `bounds.min` <= \
          `bounds.max`, a `glide` rect inside [0, 1] with `min` <= `max`, and `yaw_deg`, `focus`, \
-         `ground_y`, `bounds`, `pan`, `zoom_notches`, `cursor` and the `glide` point finite",
+         `ground_y`, `bounds`, `pan`, `zoom_notches`, `cursor`, the `glide` point and the `place` focus and \
+         distance finite",
     )
 }
 
@@ -412,7 +423,8 @@ impl SemanticValidate for CameraRig {
     /// negative or not finite; `framing.weight` and its offsets not finite; `pan` `pitch_deg` outside
     /// `(0, 90)`, `distance` or `distance_min` not positive, `distance_max` below `distance_min`,
     /// `pan_speed` negative, `zoom_step` outside `[0, 1)`, `glide_half_life` negative, `bounds.min` above `bounds.max`, its
-    /// other fields, `pan`, `zoom_notches`, `cursor` and the `glide` point not finite; a `glide` rect
+    /// other fields, `pan`, `zoom_notches`, `cursor`, the `glide` point and the `place` focus and
+    /// distance not finite; a `glide` rect
     /// outside `[0, 1]` or with `min` above `max`. A value that does not deserialize is left to
     /// the schema.
     fn validate_semantics(value: &Value) -> Vec<Diagnostic> {
@@ -842,6 +854,26 @@ mod tests {
                     ..CameraRig::default()
                 },
                 "/glide/rect/max/1",
+            ),
+            (
+                CameraRig {
+                    place: Some(crate::PanPlace {
+                        focus: [f32::NAN, 0.0],
+                        distance: None,
+                    }),
+                    ..CameraRig::default()
+                },
+                "/place/focus/0",
+            ),
+            (
+                CameraRig {
+                    place: Some(crate::PanPlace {
+                        focus: [0.0, 0.0],
+                        distance: Some(f32::INFINITY),
+                    }),
+                    ..CameraRig::default()
+                },
+                "/place/distance",
             ),
         ] {
             assert_eq!(
