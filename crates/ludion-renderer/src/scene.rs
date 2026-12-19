@@ -239,21 +239,23 @@ impl ParticleInstance {
     pub const FULL_UV: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
 }
 
-/// One sample of a weapon trail's band: the two socket points and their age.
+/// One sample of a trail: its two socket points and their age.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TrailPoint {
     /// The tip socket's world point.
     pub tip: [f32; 3],
-    /// The base socket's world point.
+    /// The base socket's world point; equal to `tip` on a [`ribbon`](TrailStrip::ribbon) strip,
+    /// whose two edges the renderer spreads around that point.
     pub base: [f32; 3],
     /// Seconds of gameplay time since the sample, at the strip's [`time`](TrailStrip::time).
     pub age: f32,
 }
 
-/// One weapon trail: its samples, newest first, through the first one at least `life` old. The
-/// renderer fades each point's alpha from `color[3]` at age 0 to 0 at `life`, clips the band to a
-/// pair lerped to exactly `age == life`, and expands consecutive pairs into two triangles each; a
-/// strip with fewer than two drawable points draws nothing.
+/// One trail: its samples, newest first, through the first one at least `life` old. The renderer
+/// takes each point's colour from `color` at age 0 to [`end_color`](TrailStrip::end_color) at
+/// `life` (with none, only the alpha fades, to 0), clips the band to a pair lerped to exactly
+/// `age == life`, and expands consecutive pairs into two triangles each; a strip with fewer than
+/// two drawable points draws nothing.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TrailStrip {
     /// The samples, newest first, ages ascending.
@@ -270,6 +272,20 @@ pub struct TrailStrip {
     /// Scale in `[0, 1]` on the medium's optical depth to this ribbon's pixels; `1.0` renders
     /// today's frame.
     pub medium: f32,
+    /// Linear RGBA at `age == life`; `None` fades `color`'s alpha to 0.
+    pub end_color: Option<[f32; 4]>,
+    /// A camera-facing ribbon centred on each point's `tip`; `None` is the band from `tip` to
+    /// `base`.
+    pub ribbon: Option<TrailRibbon>,
+}
+
+/// The full widths of a camera-facing ribbon, in metres.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TrailRibbon {
+    /// The width at age 0.
+    pub width: f32,
+    /// The width at `age == life`.
+    pub end_width: f32,
 }
 
 /// The world-space Y offset every ground marker is lifted by, so a marker lying on a floor never

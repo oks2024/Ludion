@@ -7521,6 +7521,8 @@ mod tests {
             color: [1.0; 4],
             additive: true,
             medium: 1.0,
+            end_color: None,
+            ribbon: None,
         }];
         let chain = PostChain::for_scene(&scene);
         assert!(chain.transparent_cover);

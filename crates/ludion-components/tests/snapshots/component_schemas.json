@@ -14044,11 +14044,11 @@
   "Trail": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Trail",
-    "description": "A ribbon swept between two socket entities, `tip` and `base` — a weapon trail. Usually each is\na socket parented to the weapon's joint with `Parent` + `ParentJoint`; any entity with a\n`Transform` works. Optional fields show their defaults:\n\n```yaml\nTrail:\n  tip:\n    index: 3\n    generation: 0\n  base:\n    index: 4\n    generation: 0\n  life: 0.15     # seconds of gameplay time a sample stays visible, (0, 2]\n  color:         # linear HDR RGBA; alpha fades to 0 over `life`\n    - 1.0\n    - 1.0\n    - 1.0\n    - 1.0\n  blend: additive\n  medium: 1.0    # scale on the medium's optical depth to the ribbon, [0, 1]\n```\n\nDrawn only: the engine samples the two sockets once per tick into a history that is no\n`WorldHash` term and is never snapshotted, so the trail is empty after a scene load or\n`engine.restore`. Samples are stamped with gameplay time, so slow motion stretches the trail\nand a held clock freezes it. The socket pose is the melee socket's (the clip-posed joint): a\n`hold` or a `SkinBone` follower is not applied.",
+    "description": "A ribbon trailing behind moving entities, in one of two modes. A **band** sweeps between two\nsocket entities, `tip` and `base`. A **ribbon** follows `tip` alone: it is `width` metres wide,\ncentred on the point and turned to face the camera. Exactly one of `base` and `width` is set.\nA socket is any entity with a `Transform`, often one parented with `Parent` + `ParentJoint`.\n\n```yaml\n# A band. Optional fields show their defaults.\nTrail:\n  tip:\n    index: 3\n    generation: 0\n  base:\n    index: 4\n    generation: 0\n  life: 0.15     # seconds of gameplay time a sample stays visible, (0, 8]\n  color:         # linear HDR RGBA at the head; alpha fades to 0 over `life`\n    - 1.0\n    - 1.0\n    - 1.0\n    - 1.0\n  blend: additive\n  medium: 1.0    # scale on the medium's optical depth to the ribbon, [0, 1]\n```\n\n```yaml\n# A ribbon, narrowing and changing colour along its length.\nTrail:\n  tip:\n    index: 3\n    generation: 0\n  width: 0.4     # metres at the head\n  end_width: 0.0 # metres at `life` (default: `width`)\n  life: 2.0\n  color:\n    - 4.0\n    - 2.0\n    - 0.5\n    - 1.0\n  end_color:     # linear HDR RGBA at `life` (default: `color` at alpha 0)\n    - 0.2\n    - 0.2\n    - 0.2\n    - 0.0\n```\n\nDrawn only: the engine samples the sockets once per tick into a history that is no\n`WorldHash` term and is never snapshotted, so the trail is empty after a scene load or\n`engine.restore`. Samples are stamped with gameplay time, so slow motion stretches the trail\nand a held clock freezes it. The socket pose is the melee socket's (the clip-posed joint): a\n`hold` or a `SkinBone` follower is not applied.",
     "type": "object",
     "properties": {
       "tip": {
-        "description": "The socket at the blade's tip.",
+        "description": "The leading socket: one edge of a band, or the centre line of a ribbon.",
         "type": "object",
         "properties": {
           "index": {
@@ -14069,8 +14069,11 @@
         }
       },
       "base": {
-        "description": "The socket at the blade's base.",
-        "type": "object",
+        "description": "The socket at a band's other edge; absent for a ribbon.",
+        "type": [
+          "object",
+          "null"
+        ],
         "properties": {
           "index": {
             "type": "integer",
@@ -14089,6 +14092,24 @@
           "allow_self": false
         }
       },
+      "width": {
+        "description": "A ribbon's full width in metres at the head, above 0; absent for a band.",
+        "type": [
+          "number",
+          "null"
+        ],
+        "format": "float",
+        "exclusiveMinimum": 0.0
+      },
+      "end_width": {
+        "description": "A ribbon's width in metres at `age == life`, 0 or more (default `width`).",
+        "type": [
+          "number",
+          "null"
+        ],
+        "format": "float",
+        "minimum": 0.0
+      },
       "life": {
         "description": "Seconds of gameplay time a sample stays visible (default `0.15`, above 0, at most\n[`TRAIL_MAX_LIFE`]).",
         "type": "number",
@@ -14097,6 +14118,19 @@
       "color": {
         "description": "Linear HDR RGBA at the head (default opaque white); channels may exceed 1 for bloom, alpha\nis at most 1.",
         "type": "array",
+        "items": {
+          "type": "number",
+          "format": "float"
+        },
+        "minItems": 4,
+        "maxItems": 4
+      },
+      "end_color": {
+        "description": "Linear HDR RGBA at `age == life`, with the rules of `color` (default: the head colour with\nalpha 0, a fade out).",
+        "type": [
+          "array",
+          "null"
+        ],
         "items": {
           "type": "number",
           "format": "float"
@@ -14121,8 +14155,7 @@
     },
     "additionalProperties": false,
     "required": [
-      "tip",
-      "base"
+      "tip"
     ],
     "$defs": {
       "ParticleBlend": {

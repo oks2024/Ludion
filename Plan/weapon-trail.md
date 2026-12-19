@@ -1,7 +1,8 @@
 # Plan: Weapon trail
 
-> **S1–S3 shipped; the gallery goldens are owed.** Driven by an external game's request 0021: a blade swing needs the
-> fading ribbon it sweeps, drawn where the melee sweep hits.
+> **S1–S4 shipped; the gallery goldens are owed.** Driven by an external game's request 0021: a blade swing needs the
+> fading ribbon it sweeps, drawn where the melee sweep hits. Its request 0009 adds the one-point
+> ribbon.
 
 ## Problem
 
@@ -9,6 +10,9 @@ A fast swing reads as a few disconnected poses at 60 Hz. Particles cannot draw i
 spawned from one transform, and their emitter space is local (`no space: world` stands), so they
 neither connect into a band nor stay where the blade was. The game needs a ribbon between two points
 on the weapon, each tick's band kept for a short life and fading out.
+
+A second request (an external game's 0009) needs a fading ribbon behind one moving point, staying
+where it was emitted. A band needs two sockets, and a particle cannot do it for the reasons above.
 
 ## Design decisions
 
@@ -52,11 +56,12 @@ on the weapon, each tick's band kept for a short life and fading out.
    to exactly `age == life` against the next older point, so the tail slides off without a pop.
    Alpha is `color.a × (1 − age / life)`. f32 arithmetic only, no transcendentals. Raw points, not
    finished vertices, so present interpolation can re-age and re-clip them (decision 12).
-8. **Caps, decimation.** `life` in `(0, 2]` seconds (`L2114` otherwise, with a negative or
+8. **Caps, decimation.** `life` in `(0, 8]` seconds (`L2114` otherwise, with a negative or
    non-finite colour channel, an alpha above 1, or `tip == base`). A ring holds at most 256 samples:
-   a full ring drops every other sample of its older half, keeping its oldest, so a long `life` at a
-   high tick rate or in slow motion keeps its whole span at a coarser resolution instead of popping
-   its tail. A ring keeps samples a tick past `life`, so a present instant a tick early still reaches
+   a full ring drops a quarter of its samples from its older half, one at a time, the one whose
+   neighbours are closest in time first (the oldest of equals), and never the two oldest. A long
+   `life` at a high tick rate or in slow motion keeps its whole span at a coarser resolution instead
+   of popping its tail. A ring keeps samples a tick past `life`, so a present instant a tick early still reaches
    its tail.
 9. **Extracted at the tick instant.** `RenderScene::trails` holds one `TrailStrip` per visible
    trail with at least two samples, ascending-`EntityId` order, built inside extract's particles
@@ -83,6 +88,26 @@ on the weapon, each tick's band kept for a short life and fading out.
 13. **Per-trail medium.** `Trail.medium` (`[0, 1]`, default none meaning `1.0`) scales the medium's
     optical depth to the ribbon, as `Sprite`, `Mesh` and `ParticleEmitter` do; it rides each vertex
     into `transparent_layer`. Out of range is the schema's `L1014`, as for those fields.
+14. **One-point mode.** `Trail.base` is optional beside `width`; exactly one of the two is set
+    (`L2114` otherwise). `base` sweeps the two-point band; `width` makes a ribbon centred on `tip`
+    and facing the camera. One component for both, so sampling, cuts, blend and draw are shared.
+15. **Tail colour and width.** `end_color` (absent: the head colour fading to alpha 0) and
+    `end_width` (one-point only, default `width`, `0` tapers; `L2114` beside `base`) are linear in
+    `age / life`. The tail vertex takes `end_color` exactly.
+16. **The `life` cap is 8 s, in both modes.** The ring stays at 256 samples and a full one thins its
+    older half (decision 8), keeping its span: 8 s at 60 Hz is 480 ticks, and the older part keeps a
+    sample every 3 to 6 ticks.
+17. **A jump is cut by `NoInterpolate` only** (the engine's teleport rule, decision 5). No distance
+    heuristic guesses it: a fast point and a jump look alike.
+18. **Camera-relative CPU expansion.** A point's side is a continuous weighted sum of its own and
+    its neighbours' tangent × view products, re-projected to face the eye, so an ill-conditioned
+    direction is outweighed rather than switched off. A point borrows a neighbour's side only when
+    its sum is nearly zero; a ribbon with none takes the camera's right; each side agrees in sign
+    with the one before, so a reversal folds instead of twisting. The expansion uses differences
+    only and adds no error of its own. Accepted limit: samples are world f32 (about 1 mm at 10 km,
+    4 mm at 50 km), so a sharp HDR edge can shift a few pixels far out.
+19. **A one-point sample stores `base = tip`**, so a cut and present interpolation need no second
+    code path.
 
 ## Phasing
 
@@ -92,6 +117,8 @@ on the weapon, each tick's band kept for a short life and fading out.
   renderer pass and shaders for both blends.
 - **S3 — Example, docs, gallery:** a runnable example, a `ludion docs` topic, a gallery scene and its
   goldens.
+- **S4 — One-point trail:** `width`, `end_width`, `end_color`, the 8 s cap, the camera-facing
+  expansion, its example, docs and gallery scene.
 
 ## Status
 
@@ -128,3 +155,13 @@ on the weapon, each tick's band kept for a short life and fading out.
   directory discovery (whose built-in registry refuses `Trail` with `L1013`) and its goldens have
   their own root, `examples/gallery/trails/goldens/<os>/`, which skips loudly until blessed; the
   RTX 3090 and M4 blesses are owed. No replay, protocol schema or budget moved.
+- **S4 shipped; goldens owed** — `Trail.base` is optional; `width`, `end_width` and `end_color`;
+  `life` up to 8 s; `L2114` for neither or both of `base`/`width`, a bad `width` or `end_width`,
+  `end_width` beside `base` and a bad `end_color`; `TrailRibbon` on `TrailStrip`, expanded in the
+  renderer. Tests cover the band bit-identical against a legacy copy, 50 km, thread counts, rerun,
+  hash neutrality, the cut and the large-world ribbon. The `ribbon_trail` example and its test, the
+  `ludion docs weapon-trails` topic covering both modes, and the gallery scene
+  `examples/gallery/trails/ribbon-trail.yaml`. No replay, protocol schema or budget moved;
+  component schema re-blessed (`Trail` only).
+  Review fixes: densest-first ring thinning (decision 8), the end-on and reversal handling
+  (decision 18), one `L2114` per field pointer, and `exclusiveMinimum` on `width`.

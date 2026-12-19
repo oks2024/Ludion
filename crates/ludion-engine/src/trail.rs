@@ -1,4 +1,4 @@
-//! Weapon trails: `sample_trails` records each [`Trail`]'s two sockets once per tick into the
+//! Trails: `sample_trails` records each [`Trail`]'s one or two sockets once per tick into the
 //! [`TrailHistory`] resource, and [`trail_points`] hands that history to the renderer as a
 //! [`TrailStrip`], which fades and clips it.
 //!
@@ -24,7 +24,7 @@ use ludion_core::ids::EntityId;
 use ludion_core::math::glam::Vec3;
 use ludion_core::time::{GameClock, GameTime, Q16_PER_TICK, SimTime, TickRate};
 use ludion_ecs::{Registry, World};
-use ludion_renderer::{TrailPoint, TrailStrip};
+use ludion_renderer::{TrailPoint, TrailRibbon, TrailStrip};
 
 use crate::components::{ParticleBlend, TRAIL_MAX_SAMPLES, Trail, register_trail_components};
 use crate::diagnostics::{is_latched, report};
@@ -44,31 +44,32 @@ pub fn register(registry: &mut Registry) -> Result<(), Diagnostic> {
     register_trail_components(registry)
 }
 
-/// One sample of a trail's band: the two socket points at gameplay instant `at_q16`.
+/// One sample of a trail: its socket points at gameplay instant `at_q16`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TrailSample {
     /// Gameplay time in Q16 ticks.
     pub at_q16: u64,
     /// The tip socket's world point.
     pub tip: [f32; 3],
-    /// The base socket's world point.
+    /// The base socket's world point; equal to `tip` for a trail with no `base`.
     pub base: [f32; 3],
 }
 
 /// A trail's sample history, oldest first, at most [`TRAIL_MAX_SAMPLES`] long.
 ///
-/// A full ring is decimated rather than truncated: it keeps its time span at a coarser
-/// resolution in its older half, so a long `life` at a high tick rate or in slow motion still
-/// reaches its tail.
+/// A full ring is thinned rather than truncated: its older half loses the samples where they are
+/// densest, so it keeps its time span at an even, coarser resolution and a long `life` at a high
+/// tick rate or in slow motion still reaches its tail.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TrailRing {
     samples: VecDeque<TrailSample>,
 }
 
 impl TrailRing {
-    /// Appends `sample`. A full ring first drops every other sample of its older half, keeping
-    /// the oldest (the one the renderer clips the tail against). A sample not newer than the newest
-    /// is ignored, so a held clock freezes the trail.
+    /// Appends `sample`. A full ring first drops a quarter of its samples from its older half, one
+    /// at a time: the one whose neighbours are closest in time, the oldest of equals. It never
+    /// drops the two oldest, so the gap to the one the renderer clips the tail against does not
+    /// widen. A sample not newer than the newest is ignored, so a held clock freezes the trail.
     pub fn push(&mut self, sample: TrailSample) {
         if self
             .samples
@@ -78,15 +79,18 @@ impl TrailRing {
             return;
         }
         if self.samples.len() == TRAIL_MAX_SAMPLES {
-            let older = TRAIL_MAX_SAMPLES / 2;
-            let mut index = 0;
-            self.samples.retain(|_| {
-                let keep = index >= older || index % 2 == 0;
-                index += 1;
-                keep
-            });
+            for _ in 0..TRAIL_MAX_SAMPLES / 4 {
+                self.drop_densest();
+            }
         }
         self.samples.push_back(sample);
+    }
+
+    fn drop_densest(&mut self) {
+        let span = |i: &usize| self.samples[i + 1].at_q16 - self.samples[i - 1].at_q16;
+        if let Some(index) = (2..self.samples.len() / 2).min_by_key(span) {
+            self.samples.remove(index);
+        }
     }
 
     /// Drops every sample at least `keep_q16` old at `now_q16` except the newest of them, which
@@ -189,6 +193,11 @@ pub(crate) fn extract_trails(
             color: trail.color,
             additive: trail.blend == ParticleBlend::Additive,
             medium: trail.medium.unwrap_or(1.0),
+            end_color: trail.end_color,
+            ribbon: trail.width.map(|width| TrailRibbon {
+                width,
+                end_width: trail.end_width.unwrap_or(width),
+            }),
         });
         keys.push(id);
     }
@@ -216,30 +225,28 @@ pub(crate) fn sample_trails(world: &mut World, sim_now: SimTime) {
         let Some(trail) = world.get::<Trail>(*id).ok().flatten() else {
             continue;
         };
-        if !crate::interpolation::snap_set(world, [*id, trail.tip, trail.base].into_iter())
-            .is_empty()
-        {
+        let sockets = [*id, trail.tip].into_iter().chain(trail.base);
+        if !crate::interpolation::snap_set(world, sockets).is_empty() {
             cut.push(*id);
         }
         let point = |socket| crate::parent_joint::posed_point(world, socket, instant);
-        match (point(trail.tip), point(trail.base)) {
-            (Some(tip), Some(base)) => pushes.push((
+        let base = trail.base.map(|socket| (socket, point(socket)));
+        match (point(trail.tip), base) {
+            (Some(tip), None | Some((_, Some(_)))) => pushes.push((
                 *id,
                 TrailSample {
                     at_q16: instant.as_q16(),
                     tip,
-                    base,
+                    base: base.and_then(|(_, at)| at).unwrap_or(tip),
                 },
                 keep_q16(trail.life, instant.rate()),
             )),
             (tip, base) => {
-                for (missing, name, socket) in [
-                    (tip.is_none(), "tip", trail.tip),
-                    (base.is_none(), "base", trail.base),
-                ] {
-                    if missing {
-                        misses.push((*id, name, socket));
-                    }
+                if tip.is_none() {
+                    misses.push((*id, "tip", trail.tip));
+                }
+                if let Some((socket, None)) = base {
+                    misses.push((*id, "base", socket));
                 }
             }
         }
@@ -378,6 +385,23 @@ mod tests {
         let (ring, now) = run(720, Q16_PER_TICK, life, TickRate::hz_of(240));
         assert!(ring.len() <= TRAIL_MAX_SAMPLES);
         assert_reaches_life(&ring, now, life);
+    }
+
+    #[test]
+    fn a_thinned_ring_leaves_no_ancient_sample_behind() {
+        let (life, rate) = (8.0, TickRate::hz_of(120));
+        let keep = keep_q16(life, rate);
+        // The coarsest spacing 256 samples need over 961 ticks is 4; thinning stays near it.
+        let spacing = 16 * Q16_PER_TICK;
+        for ticks in [5_000, 10_000] {
+            let (ring, _) = run(ticks, Q16_PER_TICK, life, rate);
+            let now = (ticks - 1) * Q16_PER_TICK;
+            let at: Vec<u64> = ring.samples().map(|s| s.at_q16).collect();
+            assert!(now - at[1] < keep);
+            assert!(now - at[0] < keep + (at[1] - at[0]));
+            assert!(now - at[0] <= keep + spacing, "{}", now - at[0]);
+            assert!(at.windows(2).all(|w| w[1] - w[0] <= spacing), "{at:?}");
+        }
     }
 
     #[test]

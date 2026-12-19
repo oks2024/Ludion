@@ -216,6 +216,20 @@ fn add(scene: &mut Scene, extra: Extra) {
                     ],
                 ));
             }
+            // On the base socket. The history holds world-space f32 points (about 1 mm apart at
+            // 10 km), and on the tip's path that rounding flips a few HDR pixels on the ribbon's
+            // head edge, enough to fail that tile against the near frame.
+            scene.entities.push(scene_entity(
+                "ribbon",
+                vec![(
+                    "Trail",
+                    json!({
+                        "tip": entity_ref(next + 3), "width": 0.25, "end_width": 0.0,
+                        "life": 1.0, "color": [0.25, 1.5, 4.0, 1.0],
+                        "end_color": [0.25, 0.25, 1.0, 0.0],
+                    }),
+                )],
+            ));
         }
     }
 }

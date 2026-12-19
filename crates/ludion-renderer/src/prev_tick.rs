@@ -215,6 +215,8 @@ mod tests {
             color: [1.0; 4],
             additive: false,
             medium: 1.0,
+            end_color: None,
+            ribbon: None,
         });
         let camera = CameraBlend {
             key: E,

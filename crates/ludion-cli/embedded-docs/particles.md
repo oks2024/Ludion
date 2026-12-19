@@ -95,12 +95,9 @@ axis-aligned box of half-extents `extent`; `disc` releases uniformly across a di
   orients the emission cone (axis local **+Y**); `gravity` always pulls world −Y regardless of
   rotation. The uniform `Transform.scale.x` multiplies `extent`, both `speed` bounds, and both size
   fields — the `Sprite`/`GroundMarker` "authored × entity scale" convention.
-- **The trail idiom: one short-life burst emitter spawned where the thing was.** There is no
-  `space: world` option and none is coming (world-anchored weather is `Rain`, `ludion docs weather`) — a trail behind a moving object is a fresh burst emitter
-  (or a re-stamped `started` on a small `duration`) placed at the object's position each time a
-  segment is due, left to finish its own `life`, then reaped by a countdown-`f32` despawn like a
-  `GroundMarker` warmup. A band swept between two points of a weapon is `Trail`, not particles
-  (`ludion docs weapon-trails`).
+- **A trail behind a moving object is a one-point `Trail`** (`ludion docs weapon-trails`), not
+  particles: there is no `space: world` option and none is coming (world-anchored weather is `Rain`,
+  `ludion docs weather`). A band swept between two points is a `Trail` too.
 - **A sheet instead of the disc:** `texture`, `flipbook` and `soft` — layout, frame rules and limits
   in `ludion docs particle-textures`.
 - **`started` is a stamp, not a trigger — write it once, when the choice happens.** A burst releases
@@ -211,5 +208,5 @@ outside needs `Environment.ambient` low (ambient lights every mote equally). See
 - `ludion docs post-processing` — the bloom chain an HDR particle colour feeds.
 - `ludion devdocs profiling` — where `extract_ms` and a profile capture come from.
 - `ludion docs game-clock` — `GameClock`, and freezing an emitter's live window on demand.
-- `ludion docs weapon-trails` — `Trail`, the ribbon a blade sweeps between two sockets.
+- `ludion docs weapon-trails` — `Trail`, a band between two sockets or a ribbon behind one point.
 - `ludion docs particle-textures` — `texture`, `flipbook` and `soft`: sheet particles.

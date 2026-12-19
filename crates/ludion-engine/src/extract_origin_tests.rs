@@ -889,6 +889,8 @@ fn classify(scene: &RenderScene, seen: &mut BTreeSet<&'static str>) {
         color: _,
         additive: _,
         medium: _,
+        end_color: _,
+        ribbon: _,
     } in trails
     {
         for TrailPoint {

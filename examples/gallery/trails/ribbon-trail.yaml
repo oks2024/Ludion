@@ -1,0 +1,95 @@
+# Feature: a one-point trail. The entity named `mover` circles at 1 rev/s with a gentle bob (the
+# golden test's builder places it by name), and the `Trail` on the still entity `trail` draws the
+# ribbon it leaves: 0.35 m wide at the head, tapering to a point over 1 s, fading from HDR blue to a
+# dim violet. Rendered at tick 75 the ribbon goes once round, its whole taper in view
+# (`ludion docs weapon-trails`). `Trail` is opt-in: this scene validates only against a registry that
+# ran `ludion::trail::register`.
+format: 1
+name: ribbon-trail - a tapering ribbon behind a circling point
+seed: 1
+entities:
+  - name: camera
+    components:
+      Transform:
+        translation:
+          - 0.0
+          - 5.0
+          - 4.5
+        rotation:
+          - -38.0
+          - 0.0
+          - 0.0
+      Camera:
+        projection:
+          type: perspective
+          fov_y_deg: 50.0
+  - name: key-light
+    components:
+      Transform:
+        translation:
+          - 1.5
+          - 4.0
+          - 2.0
+      PointLight:
+        color:
+          - 1.0
+          - 0.96
+          - 0.9
+        intensity: 1.0
+        range: 20.0
+  - name: floor
+    components:
+      Transform:
+        translation:
+          - 0.0
+          - -0.5
+          - 0.0
+        scale:
+          - 8.0
+          - 1.0
+          - 8.0
+      Mesh:
+        shape: cube
+        color:
+          - 0.08
+          - 0.09
+          - 0.11
+          - 1.0
+  - name: trail
+    components:
+      Transform: {}
+      Trail:
+        tip:
+          index: 4
+          generation: 0
+        width: 0.35
+        end_width: 0.0
+        life: 1.0
+        color:
+          - 0.1
+          - 0.6
+          - 3.0
+          - 1.0
+        end_color:
+          - 0.5
+          - 0.0
+          - 0.6
+          - 0.0
+  - name: mover
+    components:
+      Transform:
+        translation:
+          - 2.0
+          - 1.0
+          - 0.0
+        scale:
+          - 0.15
+          - 0.15
+          - 0.15
+      Mesh:
+        shape: cube
+        color:
+          - 0.9
+          - 0.9
+          - 1.0
+          - 1.0

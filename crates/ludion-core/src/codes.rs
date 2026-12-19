@@ -2429,8 +2429,10 @@ pub mod code {
     pub const GROUND_MARKER_WEDGE_INVALID: DiagnosticCode = DiagnosticCode::new("L2113");
 
     /// `L2114` — a `Trail` is not drawable as authored: `life` non-finite, not above 0 or above
-    /// 2 s, a `color` channel non-finite or negative or an alpha above 1, or `tip` and `base`
-    /// naming the same entity. Raised by `ludion-components`' validator; the scene is refused.
+    /// 8 s; a `color` or `end_color` channel non-finite or negative or an alpha above 1; neither or
+    /// both of `base` and `width`; a `width` not above 0; an `end_width` below 0 or set without
+    /// `width`; or `tip` and `base` naming the same entity. Raised by `ludion-components`'
+    /// validator; the scene is refused.
     pub const TRAIL_INVALID: DiagnosticCode = DiagnosticCode::new("L2114");
 
     /// `L2115` — a `Trail`'s `tip` or `base` entity is dead or has no `Transform`; the trail skips
@@ -12311,22 +12313,23 @@ shape on a `DropShadow`.
         severity: Severity::Error,
         title: "a Trail is not drawable as authored",
         explanation: "\
-A `Trail` component, the ribbon swept between two socket entities, has a field it cannot draw.
-Each case names the field with a JSON Pointer: `life` must be finite, above 0 and at most 2
-seconds; every `color` channel must be finite and 0 or more (linear HDR, so above 1 is allowed
-for bloom), with alpha at most 1; `tip` and `base` must be two different entities, since one
+A `Trail` component, the ribbon trailing behind one or two socket entities, has a field it cannot
+draw. Each case names the field with a JSON Pointer: `life` must be finite, above 0 and at most 8
+seconds; every `color` and `end_color` channel must be finite and 0 or more (linear HDR, so above
+1 is allowed for bloom), with alpha at most 1; exactly one of `base` (a two-point band) and
+`width` (a one-point ribbon) is set; `width` must be finite and above 0; `end_width` must be
+finite, 0 or more, and needs `width`; `tip` and `base` must be two different entities, since one
 point sweeps no band. The scene is refused.
 
-Fix: correct the named field, or omit `life`, `color` or `blend` to take its default.
+Fix: correct the named field, or omit `life`, `color`, `end_color`, `end_width` or `blend` to take
+its default.
 
     Trail:
       tip:
         index: 3
         generation: 0
-      base:
-        index: 4
-        generation: 0
-      life: 0.15",
+      width: 0.4
+      life: 2.0",
     },
     CodeEntry {
         code: code::TRAIL_SOCKET_MISSING,

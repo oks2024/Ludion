@@ -4877,7 +4877,7 @@ struct TrailDraw {
 /// The trail draw, or `None` for a scene with no strip — the pass then records exactly the
 /// pre-trail command stream.
 fn build_trail_draw(scene: &RenderScene, device: &wgpu::Device) -> Option<TrailDraw> {
-    let raws = trail_raws(&scene.camera.view, &scene.trails);
+    let raws = trail_raws(&scene.camera.view, scene.camera.position, &scene.trails);
     if raws.is_empty() {
         return None;
     }
@@ -4891,16 +4891,17 @@ fn build_trail_draw(scene: &RenderScene, device: &wgpu::Device) -> Option<TrailD
     })
 }
 
-/// Expands each strip's band ([`crate::trail::strip_vertices`]), sorts the bands back-to-front by
-/// the view depth of each head pair's midpoint (ties by scene order, `total_cmp` as
-/// [`particle_order`]) and writes each as a triangle list: points `k` and `k + 1` give
-/// `(tip_k, base_k, tip_k1)` and `(base_k, base_k1, tip_k1)`.
-fn trail_raws(view: &Mat4, strips: &[TrailStrip]) -> Vec<TrailVertexRaw> {
+/// Expands each strip's band ([`crate::trail::strip_vertices`], a ribbon facing `eye`), sorts the
+/// bands back-to-front by the view depth of each head pair's midpoint (ties by scene order,
+/// `total_cmp` as [`particle_order`]) and writes each as a triangle list: points `k` and `k + 1`
+/// give `(tip_k, base_k, tip_k1)` and `(base_k, base_k1, tip_k1)`.
+fn trail_raws(view: &Mat4, eye: Vec3, strips: &[TrailStrip]) -> Vec<TrailVertexRaw> {
+    let right = Vec3::new(view.x_axis.x, view.y_axis.x, view.z_axis.x);
     let bands: Vec<Vec<crate::trail::TrailVertex>> = strips
         .iter()
         .map(|strip| {
             let mut band = Vec::new();
-            crate::trail::strip_vertices(strip, &mut band);
+            crate::trail::strip_vertices(strip, eye, right, &mut band);
             band
         })
         .collect();

@@ -2290,6 +2290,80 @@ fn needs_gpu_weapon_trail_matches_its_golden_once_blessed() {
     weapon_trail_test().check(&scratch_dir("weapon_trail_out"));
 }
 
+/// Places the entity named `mover` on its circle at this tick's gameplay instant: radius 2 m at one
+/// turn a second, at a height of 1.0 ± 0.3 m bobbing twice a turn (the `ribbon_trail` example's
+/// path, centred 0.5 m lower).
+fn move_mover(world: &mut ludion_ecs::World, ctx: &ludion_ecs::SystemCtx) {
+    let turn = ctx.game_time.seconds() * std::f64::consts::TAU;
+    let position = [
+        2.0 * ludion_core::math::cos(turn as f32),
+        1.0 + 0.3 * ludion_core::math::sin((2.0 * turn) as f32),
+        2.0 * ludion_core::math::sin(turn as f32),
+    ];
+    let mover = world.entities().find(|&id| {
+        world
+            .get::<ludion_engine::Name>(id)
+            .ok()
+            .flatten()
+            .is_some_and(|n| n.0 == "mover")
+    });
+    if let Some(transform) =
+        mover.and_then(|id| world.component_mut::<ludion_engine::Transform>(id))
+    {
+        transform.translation = position;
+    }
+}
+
+/// The ribbon-trail scene's engine: `Trail` registered, so its frame-boundary sampler runs, and the
+/// point moved by [`move_mover`].
+fn ribbon_trail_builder() -> ludion_engine::EngineBuilder {
+    ludion_engine::Engine::builder()
+        .components(ludion_engine::trail::register)
+        .system("move_mover", move_mover)
+        .query::<(&ludion_engine::Name,)>()
+        .query::<(&mut ludion_engine::Transform,)>()
+}
+
+/// `trails/ribbon-trail.yaml` at tick 75 through [`ribbon_trail_builder`], in the weapon-trail
+/// golden set: a loud skip until the first bless.
+fn ribbon_trail_test() -> GoldenTest {
+    let trails = gallery_dir().join("trails");
+    let mut test = GoldenTest::in_set(
+        trails.join("ribbon-trail.yaml"),
+        trails.join("goldens"),
+        "ribbon-trail",
+    )
+    .with_registry(trail_registry)
+    .with_builder(ribbon_trail_builder)
+    .with_frames(75);
+    test.ssim_threshold = 1.0;
+    test
+}
+
+/// The ribbon-trail scene validates against the trail registry and is refused by the built-in one
+/// (`L1013`).
+#[test]
+fn ribbon_trail_scene_needs_the_opt_in_registry() {
+    let source =
+        std::fs::read_to_string(gallery_dir().join("trails").join("ribbon-trail.yaml")).unwrap();
+    ludion_scene::check(&source, &trail_registry()).expect("validates with Trail registered");
+    let refused = ludion_scene::check(&source, &ludion_engine::builtin_registry())
+        .expect_err("the built-in registry has no Trail");
+    assert!(
+        refused
+            .iter()
+            .any(|d| d.code == ludion_core::codes::code::SCENE_UNKNOWN_COMPONENT),
+        "{refused:?}"
+    );
+}
+
+/// The ribbon-trail golden: compared at exactly SSIM 1.0 on the pinned tier once blessed
+/// (`LUDION_BLESS`); a loud skip while it is not.
+#[test]
+fn needs_gpu_ribbon_trail_matches_its_golden_once_blessed() {
+    ribbon_trail_test().check(&scratch_dir("ribbon_trail_out"));
+}
+
 /// `particles-textured/particles-textured.yaml` at frame 30. The scene lives outside top-level
 /// discovery with its own goldens root, the weapon-trail precedent: until the first bless that set
 /// is empty, so [`GoldenTest::check`] skips loudly instead of failing `L2201` on a pinned box.

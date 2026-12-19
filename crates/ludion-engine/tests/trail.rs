@@ -14,6 +14,7 @@ use ludion_engine::{
 };
 use ludion_protocol::command::EngineRestoreParams;
 use ludion_protocol::{Command, ResponseBody};
+use ludion_renderer::TrailRibbon;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -488,6 +489,217 @@ fn needs_gpu_the_same_tick_sequence_renders_identical_trail_bytes() {
         let bare = shot_after(0).expect("the adapter is still there");
         assert_ne!(first, bare, "{blend:?}: the trail is drawn");
     }
+}
+
+// ---- A one-point trail ----
+
+/// [`PLAIN`] with `width` in place of `base`; the base entity stays, unreferenced.
+const ONE_POINT: &str = "format: 1
+entities:
+  - name: wielder
+    components:
+      Transform: {}
+      Trail:
+        tip:
+          index: 1
+          generation: 0
+        width: 0.5
+        end_color:
+          - 1.0
+          - 0.5
+          - 0.0
+          - 0.0
+  - name: tip
+    components:
+      Transform:
+        translation:
+          - 0.0
+          - 1.0
+          - 0.0
+      Slide: {}
+  - name: base
+    components:
+      Transform: {}
+";
+
+#[test]
+fn a_one_point_trail_samples_the_tip_as_its_base() {
+    let mut engine = boot(ONE_POINT);
+    for tick in 1..=5u64 {
+        engine.advance_live();
+        let samples = ring(&engine);
+        assert_eq!(samples.len(), tick as usize);
+        let newest = samples.last().unwrap();
+        assert_eq!(newest.tip, [(tick - 1) as f32, 1.0, 0.0]);
+        assert_eq!(newest.base, newest.tip);
+    }
+}
+
+#[test]
+fn a_cut_on_the_tip_restarts_a_one_point_ring() {
+    let mut engine = game(true)
+        .system("cut", teleport_tip)
+        .query::<(&mut Transform,)>()
+        .build()
+        .expect("boots");
+    engine.load_inline_scene(ONE_POINT).unwrap();
+    let mut before = 0;
+    loop {
+        engine.advance_live();
+        let samples = ring(&engine);
+        if samples.last().is_some_and(|s| s.tip[0] == 100.0) {
+            assert!(before > 1, "{before}");
+            assert_eq!(samples.len(), 1, "{samples:?}");
+            break;
+        }
+        before = samples.len();
+        assert!(before <= CUT_TICK as usize + 1, "the cut never came");
+    }
+}
+
+#[test]
+fn a_one_point_history_is_no_world_hash_term() {
+    let mut engine = boot(ONE_POINT);
+    run(&mut engine, 6);
+    let with = engine.world_hash().unwrap();
+    assert!(engine.world().resource::<TrailHistory>().is_some());
+    engine.world_mut().remove_resource::<TrailHistory>();
+    assert_eq!(engine.world_hash().unwrap(), with);
+}
+
+#[test]
+fn one_point_rings_are_identical_at_1_and_8_threads() {
+    let rings: Vec<Vec<TrailSample>> = [1, 8]
+        .into_iter()
+        .map(|n| {
+            ludion_core::par::with_threads(n, || {
+                let mut engine = boot(ONE_POINT);
+                run(&mut engine, 8);
+                ring(&engine)
+            })
+        })
+        .collect();
+    assert_eq!(rings[0], rings[1]);
+    assert_eq!(rings[0].len(), 8);
+}
+
+#[test]
+fn a_rerun_gives_the_same_one_point_rings_and_strips() {
+    let [first, second] = [(); 2].map(|()| {
+        let mut engine = boot(ONE_POINT);
+        run(&mut engine, 20);
+        (ring(&engine), strips(&mut engine))
+    });
+    assert_eq!(first, second);
+    assert!(!first.0.is_empty());
+}
+
+#[test]
+fn extract_carries_the_ribbon_and_end_color() {
+    let mut engine = boot(ONE_POINT);
+    run(&mut engine, 5);
+    let strip = &strips(&mut engine)[0];
+    assert_eq!(
+        strip.ribbon,
+        Some(TrailRibbon {
+            width: 0.5,
+            end_width: 0.5
+        })
+    );
+    assert_eq!(strip.end_color, Some([1.0, 0.5, 0.0, 0.0]));
+
+    let mut engine = boot(PLAIN);
+    run(&mut engine, 5);
+    let strip = &strips(&mut engine)[0];
+    assert_eq!((strip.ribbon, strip.end_color), (None, None));
+}
+
+/// [`ONE_POINT`] with a camera near the tip, every translation shifted `shift` along x.
+fn far_scene(shift: f32) -> String {
+    let at = |x: f32| format!("{x:.1}");
+    let scene = ONE_POINT
+        .replace(
+            "      Transform: {}\n      Trail:",
+            &format!(
+                "      Transform:\n        translation:\n          - {}\n          - 0.0\n          - 0.0\n      Trail:",
+                at(shift)
+            ),
+        )
+        .replace(
+            "          - 0.0\n          - 1.0\n          - 0.0\n      Slide",
+            &format!(
+                "          - {}\n          - 1.0\n          - 0.0\n      Slide",
+                at(shift)
+            ),
+        );
+    format!(
+        "{scene}  - name: camera
+    components:
+      Transform:
+        translation:
+          - {}
+          - 1.0
+          - 8.0
+      Camera:
+        near: 0.1
+        far: 100.0
+",
+        at(shift)
+    )
+}
+
+/// Moves its entity to `x = shift + tick`, keeping [`slide`]'s path around any `shift`.
+fn far_engine(shift: f32) -> Engine {
+    let mut engine = game(true)
+        .system("carry", move |world: &mut World, ctx: &SystemCtx| {
+            let id = named(world, "tip");
+            world.component_mut::<Transform>(id).unwrap().translation[0] =
+                shift + ctx.game_time.ticks() as f32;
+        })
+        .query::<(&mut Transform,)>()
+        .build()
+        .expect("boots");
+    engine.load_inline_scene(&far_scene(shift)).unwrap();
+    engine
+}
+
+#[test]
+fn a_one_point_strip_50_km_out_matches_its_near_twin() {
+    let points = |shift: f32| {
+        let mut engine = far_engine(shift);
+        run(&mut engine, 5);
+        strips(&mut engine)[0].points.clone()
+    };
+    let near = points(0.0);
+    for shift in [50_000.0, -50_000.0] {
+        let far = points(shift);
+        assert_eq!(far.len(), near.len());
+        // Both strips are relative to their own origin, so compare them from the head.
+        for (f, n) in far.iter().zip(&near) {
+            for i in 0..3 {
+                let (df, dn) = (f.tip[i] - far[0].tip[i], n.tip[i] - near[0].tip[i]);
+                assert!((df - dn).abs() < 4e-3, "{shift}: {df} vs {dn}");
+                assert!(f.tip[i].abs() < 1024.0, "{shift}: {:?}", f.tip);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_trail_with_both_base_and_width_refuses_the_scene() {
+    let scene = PLAIN.replace(
+        "          generation: 0\n  - name: tip",
+        "          generation: 0\n        width: 0.5\n  - name: tip",
+    );
+    let mut engine = game(true).build().expect("boots");
+    let errors = engine.load_inline_scene(&scene).unwrap_err();
+    assert!(
+        errors.iter().any(|d| d.code == code::TRAIL_INVALID
+            && d.path
+                .as_deref()
+                .is_some_and(|p| p.ends_with("/Trail/width"))),
+        "{errors:?}"
+    );
 }
 
 #[test]

@@ -10,11 +10,13 @@ use serde_json::Value;
 
 use crate::ParticleBlend;
 
-/// A ribbon swept between two socket entities, `tip` and `base` — a weapon trail. Usually each is
-/// a socket parented to the weapon's joint with `Parent` + `ParentJoint`; any entity with a
-/// `Transform` works. Optional fields show their defaults:
+/// A ribbon trailing behind moving entities, in one of two modes. A **band** sweeps between two
+/// socket entities, `tip` and `base`. A **ribbon** follows `tip` alone: it is `width` metres wide,
+/// centred on the point and turned to face the camera. Exactly one of `base` and `width` is set.
+/// A socket is any entity with a `Transform`, often one parented with `Parent` + `ParentJoint`.
 ///
 /// ```yaml
+/// # A band. Optional fields show their defaults.
 /// Trail:
 ///   tip:
 ///     index: 3
@@ -22,8 +24,8 @@ use crate::ParticleBlend;
 ///   base:
 ///     index: 4
 ///     generation: 0
-///   life: 0.15     # seconds of gameplay time a sample stays visible, (0, 2]
-///   color:         # linear HDR RGBA; alpha fades to 0 over `life`
+///   life: 0.15     # seconds of gameplay time a sample stays visible, (0, 8]
+///   color:         # linear HDR RGBA at the head; alpha fades to 0 over `life`
 ///     - 1.0
 ///     - 1.0
 ///     - 1.0
@@ -32,7 +34,28 @@ use crate::ParticleBlend;
 ///   medium: 1.0    # scale on the medium's optical depth to the ribbon, [0, 1]
 /// ```
 ///
-/// Drawn only: the engine samples the two sockets once per tick into a history that is no
+/// ```yaml
+/// # A ribbon, narrowing and changing colour along its length.
+/// Trail:
+///   tip:
+///     index: 3
+///     generation: 0
+///   width: 0.4     # metres at the head
+///   end_width: 0.0 # metres at `life` (default: `width`)
+///   life: 2.0
+///   color:
+///     - 4.0
+///     - 2.0
+///     - 0.5
+///     - 1.0
+///   end_color:     # linear HDR RGBA at `life` (default: `color` at alpha 0)
+///     - 0.2
+///     - 0.2
+///     - 0.2
+///     - 0.0
+/// ```
+///
+/// Drawn only: the engine samples the sockets once per tick into a history that is no
 /// `WorldHash` term and is never snapshotted, so the trail is empty after a scene load or
 /// `engine.restore`. Samples are stamped with gameplay time, so slow motion stretches the trail
 /// and a held clock freezes it. The socket pose is the melee socket's (the clip-posed joint): a
@@ -40,12 +63,21 @@ use crate::ParticleBlend;
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Trail {
-    /// The socket at the blade's tip.
+    /// The leading socket: one edge of a band, or the centre line of a ribbon.
     #[schemars(with = "ludion_ecs::EntityRefSchema")]
     pub tip: EntityId,
-    /// The socket at the blade's base.
-    #[schemars(with = "ludion_ecs::EntityRefSchema")]
-    pub base: EntityId,
+    /// The socket at a band's other edge; absent for a ribbon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<ludion_ecs::EntityRefSchema>")]
+    pub base: Option<EntityId>,
+    /// A ribbon's full width in metres at the head, above 0; absent for a band.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("exclusiveMinimum" = 0.0))]
+    pub width: Option<f32>,
+    /// A ribbon's width in metres at `age == life`, 0 or more (default `width`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 0.0))]
+    pub end_width: Option<f32>,
     /// Seconds of gameplay time a sample stays visible (default `0.15`, above 0, at most
     /// [`TRAIL_MAX_LIFE`]).
     #[serde(default = "default_life", skip_serializing_if = "is_default_life")]
@@ -54,6 +86,10 @@ pub struct Trail {
     /// is at most 1.
     #[serde(default = "default_color", skip_serializing_if = "is_default_color")]
     pub color: [f32; 4],
+    /// Linear HDR RGBA at `age == life`, with the rules of `color` (default: the head colour with
+    /// alpha 0, a fade out).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_color: Option<[f32; 4]>,
     /// How the ribbon reaches the frame buffer (default `additive`).
     #[serde(default = "default_blend", skip_serializing_if = "is_default_blend")]
     pub blend: ParticleBlend,
@@ -65,7 +101,7 @@ pub struct Trail {
 }
 
 /// The longest `life` accepted, in seconds.
-pub const TRAIL_MAX_LIFE: f32 = 2.0;
+pub const TRAIL_MAX_LIFE: f32 = 8.0;
 
 /// The most samples one trail's history holds; a full history thins its older half, keeping its
 /// time span.
@@ -97,8 +133,11 @@ fn is_default_blend(v: &ParticleBlend) -> bool {
 
 impl SemanticValidate for Trail {
     /// `L2114` at each field's JSON Pointer for a `life` non-finite, not above 0 or above
-    /// [`TRAIL_MAX_LIFE`], a `color` channel non-finite or negative or an alpha above 1, and `tip`
-    /// equal to `base` (pointer `/base`).
+    /// [`TRAIL_MAX_LIFE`]; a `color` or `end_color` channel non-finite or negative or an alpha
+    /// above 1; neither or both of `base` and `width` (pointer `/width`); a `width` non-finite or
+    /// not above 0; an `end_width` non-finite, negative or set beside `base`; and `tip` equal to
+    /// `base` (pointer `/base`). A pointer gets one diagnostic: a value out of range wins over a
+    /// field that does not go with another.
     fn validate_semantics(value: &Value) -> Vec<Diagnostic> {
         let mut out = Vec::new();
         if let Some(life) = value.get("life").and_then(crate::as_stored_f32)
@@ -110,38 +149,70 @@ impl SemanticValidate for Trail {
                 &format!("a finite value above 0 and at most {TRAIL_MAX_LIFE}"),
             ));
         }
-        if let Some(color) = value.get("color").and_then(Value::as_array) {
-            for (i, channel) in color.iter().enumerate() {
-                let Some(c) = crate::as_stored_f32(channel) else {
-                    continue;
-                };
-                let alpha = i == 3;
-                if !(c.is_finite() && c >= 0.0 && (!alpha || c <= 1.0)) {
-                    let want = if alpha {
-                        "a finite alpha in [0, 1]"
-                    } else {
-                        "a finite channel of 0 or more (linear HDR)"
-                    };
-                    out.push(invalid(&format!("/color/{i}"), c, want));
-                }
+        check_color(value, "color", &mut out);
+        check_color(value, "end_color", &mut out);
+        let set = |field: &str| value.get(field).is_some_and(|v| !v.is_null());
+        let width = value.get("width").and_then(crate::as_stored_f32);
+        if let Some(width) = width.filter(|w| !(w.is_finite() && *w > 0.0)) {
+            out.push(invalid("/width", width, "a finite value above 0"));
+        } else {
+            match (set("base"), set("width")) {
+                (false, false) => out.push(mode_invalid(
+                    "/width",
+                    "Trail sets neither `base` nor `width`",
+                    "give `base` (a two-point band) or `width` (a one-point ribbon)",
+                )),
+                (true, true) => out.push(mode_invalid(
+                    "/width",
+                    "Trail sets both `base` and `width`",
+                    "set one of the two: `base` for a two-point band, `width` for a one-point \
+                     ribbon",
+                )),
+                _ => {}
             }
+        }
+        let end_width = value.get("end_width").and_then(crate::as_stored_f32);
+        if let Some(end) = end_width.filter(|w| !(w.is_finite() && *w >= 0.0)) {
+            out.push(invalid("/end_width", end, "a finite value of 0 or more"));
+        } else if set("end_width") && set("base") {
+            out.push(mode_invalid(
+                "/end_width",
+                "Trail sets `end_width` beside `base`",
+                "`end_width` needs `width`: drop it, or replace `base` with `width`",
+            ));
         }
         if let (Some(tip), Some(base)) = (value.get("tip"), value.get("base"))
             && tip.get("index") == base.get("index")
             && tip.get("generation") == base.get("generation")
         {
-            out.push(
-                Diagnostic::new(
-                    code::TRAIL_INVALID,
-                    "Trail `tip` and `base` name the same entity",
-                )
-                .with_path("/base".to_string())
-                .with_help(
-                    "point `tip` and `base` at two different sockets; one point sweeps no band",
-                ),
-            );
+            out.push(mode_invalid(
+                "/base",
+                "Trail `tip` and `base` name the same entity",
+                "point `tip` and `base` at two different sockets; one point sweeps no band",
+            ));
         }
         out
+    }
+}
+
+/// The colour rules on the RGBA array at `field`.
+fn check_color(value: &Value, field: &str, out: &mut Vec<Diagnostic>) {
+    let Some(color) = value.get(field).and_then(Value::as_array) else {
+        return;
+    };
+    for (i, channel) in color.iter().enumerate() {
+        let Some(c) = crate::as_stored_f32(channel) else {
+            continue;
+        };
+        let alpha = i == 3;
+        if !(c.is_finite() && c >= 0.0 && (!alpha || c <= 1.0)) {
+            let want = if alpha {
+                "a finite alpha in [0, 1]"
+            } else {
+                "a finite channel of 0 or more (linear HDR)"
+            };
+            out.push(invalid(&format!("/{field}/{i}"), c, want));
+        }
     }
 }
 
@@ -154,6 +225,13 @@ fn invalid(path: &str, value: impl std::fmt::Display, want: &str) -> Diagnostic 
     )
     .with_path(path.to_string())
     .with_help(format!("give `{field}` {want}"))
+}
+
+/// `L2114` — `Trail` fields that do not go together.
+fn mode_invalid(path: &str, message: &str, help: &str) -> Diagnostic {
+    Diagnostic::new(code::TRAIL_INVALID, message.to_string())
+        .with_path(path.to_string())
+        .with_help(help.to_string())
 }
 
 /// Registers [`Trail`]. Not sim-only: a viewmodel weapon on a presentation entity is a valid host.
@@ -214,12 +292,97 @@ mod tests {
         assert!(paths(&value).is_empty());
     }
 
+    fn one_point() -> Value {
+        json!({"tip": {"index": 3, "generation": 0}, "width": 0.5})
+    }
+
+    fn one_point_with(field: &str, v: Value) -> Value {
+        let mut value = one_point();
+        value[field] = v;
+        value
+    }
+
+    #[test]
+    fn a_one_point_trail_round_trips() {
+        for value in [
+            one_point(),
+            json!({
+                "tip": {"index": 3, "generation": 0},
+                "width": 0.5,
+                "end_width": 0.0,
+                "life": 4.0,
+                "color": [4.0, 2.0, 0.5, 0.75],
+                "end_color": [0.25, 0.25, 0.25, 0.0],
+                "blend": "alpha",
+                "medium": 0.25,
+            }),
+        ] {
+            let trail: Trail = serde_json::from_value(value.clone()).unwrap();
+            assert_eq!(trail.base, None);
+            assert_eq!(serde_json::to_value(&trail).unwrap(), value);
+            assert!(paths(&value).is_empty(), "{value}");
+        }
+    }
+
+    #[test]
+    fn neither_base_nor_width_is_refused() {
+        let value = json!({"tip": {"index": 3, "generation": 0}});
+        assert_eq!(paths(&value), ["/width"]);
+    }
+
+    #[test]
+    fn both_base_and_width_are_refused() {
+        assert_eq!(paths(&with("width", json!(0.5))), ["/width"]);
+    }
+
+    #[test]
+    fn a_width_not_above_zero_is_refused() {
+        for width in [0.0, -1.0, 1e39] {
+            assert_eq!(paths(&one_point_with("width", json!(width))), ["/width"]);
+        }
+    }
+
+    #[test]
+    fn a_negative_end_width_is_refused_and_zero_tapers() {
+        for end in [-0.5, 1e39] {
+            assert_eq!(
+                paths(&one_point_with("end_width", json!(end))),
+                ["/end_width"]
+            );
+        }
+        assert!(paths(&one_point_with("end_width", json!(0.0))).is_empty());
+    }
+
+    #[test]
+    fn end_width_beside_base_is_refused() {
+        assert_eq!(paths(&with("end_width", json!(0.5))), ["/end_width"]);
+    }
+
+    #[test]
+    fn a_bad_value_beside_base_raises_one_diagnostic() {
+        assert_eq!(paths(&with("width", json!(-1.0))), ["/width"]);
+        assert_eq!(paths(&with("end_width", json!(-1.0))), ["/end_width"]);
+    }
+
+    #[test]
+    fn end_color_follows_the_color_rules() {
+        assert_eq!(
+            paths(&with("end_color", json!([1.0, -0.1, 1.0, 1.0]))),
+            ["/end_color/1"]
+        );
+        assert_eq!(
+            paths(&with("end_color", json!([1.0, 1.0, 1.0, 1.5]))),
+            ["/end_color/3"]
+        );
+        assert!(paths(&with("end_color", json!([8.0, 1.0, 1.0, 0.0]))).is_empty());
+    }
+
     #[test]
     fn each_invalid_field_raises_one_diagnostic_at_its_pointer() {
-        for life in [0.0, -1.0, 2.5] {
+        for life in [0.0, -1.0, 8.5] {
             assert_eq!(paths(&with("life", json!(life))), ["/life"]);
         }
-        assert_eq!(paths(&with("life", json!(2.0))), Vec::<String>::new());
+        assert_eq!(paths(&with("life", json!(8.0))), Vec::<String>::new());
         assert_eq!(
             paths(&with("color", json!([-0.1, 1.0, 1.0, 1.0]))),
             ["/color/0"]
@@ -238,7 +401,7 @@ mod tests {
 
     #[test]
     fn an_unknown_field_is_rejected() {
-        assert!(serde_json::from_value::<Trail>(with("width", json!(1.0))).is_err());
+        assert!(serde_json::from_value::<Trail>(with("girth", json!(1.0))).is_err());
     }
 
     #[test]

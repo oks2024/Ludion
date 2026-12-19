@@ -14294,6 +14294,8 @@ fn trail_strip(z: f32, points: usize, additive: bool) -> TrailStrip {
         color: [1.0; 4],
         additive,
         medium: 1.0,
+        end_color: None,
+        ribbon: None,
     }
 }
 
@@ -14306,7 +14308,7 @@ fn trail_strips_pack_farthest_first() {
         trail_strip(-9.0, 2, true),
         trail_strip(-1.0, 2, true),
     ];
-    let raws = trail_raws(&view, &strips);
+    let raws = trail_raws(&view, Vec3::ZERO, &strips);
     assert_eq!(raws.len(), 3 * 6);
     let order: Vec<(f32, f32)> = raws
         .chunks(6)
@@ -14324,10 +14326,10 @@ fn a_trail_strip_expands_to_a_triangle_list() {
         medium: 0.25,
         ..trail_strip(-2.0, 3, false)
     };
-    let raws = trail_raws(&view, std::slice::from_ref(&strip));
+    let raws = trail_raws(&view, Vec3::ZERO, std::slice::from_ref(&strip));
     assert_eq!(raws.len(), 12);
     let mut band = Vec::new();
-    crate::trail::strip_vertices(&strip, &mut band);
+    crate::trail::strip_vertices(&strip, Vec3::ZERO, Vec3::X, &mut band);
     let at = |i: usize| band[i].position;
     let expected = [
         at(0),
@@ -14348,8 +14350,9 @@ fn a_trail_strip_expands_to_a_triangle_list() {
     assert_eq!(raws[0].color, [1.0; 4]);
     assert!(raws.iter().all(|r| r.additive == 0.0));
     assert!(raws.iter().all(|r| r.medium == 0.25));
-    assert!(trail_raws(&view, &[]).is_empty());
-    assert!(trail_raws(&view, &RenderScene::empty((320, 200)).trails).is_empty());
+    assert!(trail_raws(&view, Vec3::ZERO, &[]).is_empty());
+    let empty = RenderScene::empty((320, 200));
+    assert!(trail_raws(&view, Vec3::ZERO, &empty.trails).is_empty());
 }
 
 /// **A particle-free scene packs no instances**, which is what `build_particle_draw` turns into
