@@ -277,16 +277,16 @@ fn pcg(v: u32) -> u32 {
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     // Derivatives sit outside the branch so they stay in uniform control flow.
     let wpp = max(length(fwidth(in.local)), 1e-6); // world units per pixel
+    let d = sd_rounded_box(in.local, in.shape.xy, in.shape.z);
+    // Analytic anti-aliasing: one screen-space texel of the distance field, centred on the outline,
+    // so the edge is one pixel wide at any distance and any marker size.
+    let aa = max(fwidth(d), 1e-6);
     var color: vec4<f32>;
     if (in.shape.w > 1.5) {
         color = ring_color(in, wpp);
     } else if (in.shape.w > 0.5) {
         color = wedge_color(in, wpp);
     } else {
-        let d = sd_rounded_box(in.local, in.shape.xy, in.shape.z);
-        // Analytic anti-aliasing: one screen-space texel of the distance field, centred on the outline,
-        // so the edge is one pixel wide at any distance and any marker size.
-        let aa = max(fwidth(d), 1e-6);
         let coverage = 1.0 - smoothstep(-aa, aa, d);
         color = vec4<f32>(in.color.rgb, in.color.a * coverage);
     }
