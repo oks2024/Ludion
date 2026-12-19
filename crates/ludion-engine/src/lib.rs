@@ -216,8 +216,8 @@ pub use assembly_mesh::{
 pub use attack_places::attack_places_step;
 pub use audio::{
     AudioCategory, AudioDistance, AudioEvent, AudioLogEntry, AudioMessage, AudioPan, AudioQueue,
-    Bus, CategoryGains, DUCK_FLOOR_DB, DuckRule, LoopId, MixLayer, VoiceFilter, VoiceId,
-    VoiceSpatial, play_sound,
+    Bus, CategoryGains, DUCK_FLOOR_DB, DuckRule, LoopId, MixLayer, PLAYBACK_RATE_MAX,
+    PLAYBACK_RATE_MIN, VoiceFilter, VoiceId, VoiceSpatial, play_sound,
 };
 pub use audio_occlusion::AudioOcclusion;
 pub use bisect::{

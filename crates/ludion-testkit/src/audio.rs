@@ -95,6 +95,8 @@ pub struct LoopMix {
     pub category: AudioCategory,
     /// The target filter and send.
     pub spatial: VoiceSpatial,
+    /// The playback rate multiplier, `1.0` unless `LoopRate` set it.
+    pub rate: f32,
 }
 
 /// The mix the audio stream asks for at a frame: bus layers, the reverb, and every loop and
@@ -165,6 +167,26 @@ pub fn audio_mix_at(engine: &Engine, frame: u64) -> MixState {
 /// assert_eq!(mix_state(&messages, 2).bus(Bus::Ambient).zone, 1.0);
 /// assert_eq!(mix_state(&messages, 3).bus(Bus::Ambient).zone, 0.9);
 /// ```
+///
+/// A loop's rate holds across a later sync:
+///
+/// ```
+/// use ludion_core::audio::{AudioCategory, AudioMessage, LoopId, VoiceSpatial};
+/// use ludion_testkit::audio::mix_state;
+///
+/// let id = LoopId::Sound("hum.wav".to_string());
+/// let sync = AudioMessage::LoopSync {
+///     id: id.clone(),
+///     sound: "hum.wav".to_string(),
+///     gain: 0.5,
+///     pan: 0.0,
+///     category: AudioCategory::Ambient,
+///     spatial: VoiceSpatial::default(),
+/// };
+/// let rate = AudioMessage::LoopRate { id: id.clone(), rate: 1.5 };
+/// let messages = vec![(0, sync.clone()), (1, rate), (2, sync)];
+/// assert_eq!(mix_state(&messages, 2).loops[&id].rate, 1.5);
+/// ```
 pub fn mix_state(messages: &[(u64, AudioMessage)], frame: u64) -> MixState {
     let mut mix = MixState::default();
     for (at, message) in messages {
@@ -180,6 +202,7 @@ pub fn mix_state(messages: &[(u64, AudioMessage)], frame: u64) -> MixState {
                 category,
                 spatial,
             } => {
+                let rate = mix.loops.get(id).map_or(1.0, |running| running.rate);
                 mix.loops.insert(
                     id.clone(),
                     LoopMix {
@@ -188,8 +211,14 @@ pub fn mix_state(messages: &[(u64, AudioMessage)], frame: u64) -> MixState {
                         pan: *pan,
                         category: *category,
                         spatial: *spatial,
+                        rate,
                     },
                 );
+            }
+            AudioMessage::LoopRate { id, rate } => {
+                if let Some(running) = mix.loops.get_mut(id) {
+                    running.rate = *rate;
+                }
             }
             AudioMessage::LoopStop { id } => {
                 mix.loops.remove(id);
@@ -211,6 +240,7 @@ pub fn mix_state(messages: &[(u64, AudioMessage)], frame: u64) -> MixState {
                         pan: *pan,
                         category: *category,
                         spatial: *spatial,
+                        rate: 1.0,
                     },
                 );
             }

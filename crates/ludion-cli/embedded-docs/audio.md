@@ -76,14 +76,20 @@ by their sound path, so one path is one bed however many systems ask for it.
 
 ```rust,ignore
 let queue = world.resource_mut::<AudioQueue>().expect("installed on every world");
-queue.loop_start("sounds/wind.wav", 0.4);   // start it, or update it if it is already playing
-queue.loop_set_gain("sounds/wind.wav", 0.7); // the same message, spelled for an update site
-queue.loop_stop("sounds/wind.wav");          // fades out over 10 ms
+queue.loop_start("sounds/wind.wav", 0.4);     // start it, or update it if it is already playing
+queue.loop_set_gain("sounds/wind.wav", 0.7);  // the same message, spelled for an update site
+queue.loop_set_rate("sounds/wind.wav", 1.25); // play faster and higher; 0.5–2.0
+queue.loop_stop("sounds/wind.wav");           // fades out over 10 ms
 ```
 
 - **`loop_start` is idempotent**, so "recompute a gain and resend it every tick" is the intended
   calling convention: the running voice slews to the new gain over ~10 ms in place, without
   restarting.
+- **`loop_set_rate` multiplies the playback speed** (loops only), clamped to `0.5..=2.0`; NaN
+  plays at `1.0` (`L5005`). A running loop keeps it across gain updates; stopping resets it. Samples
+  are linearly interpolated, and a loop at `1.0` is untouched (`cargo run -p ludion --example
+  loop_rate`). It reaches only loops started with `loop_start`: positional loops (`AudioEmitter`,
+  zone beds) have no rate yet; the future shape is a `rate` field on `AudioEmitter`.
 - **A loop plays until you stop it.** There is no liveness diff — a forgotten `loop_stop` sounds for
   the rest of the scene.
 - **A world rebuild stops every loop.** A `scene.load`, a district switch, and a restore each emit a

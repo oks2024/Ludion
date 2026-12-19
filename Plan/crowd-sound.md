@@ -4,6 +4,12 @@
 > game's request 0020 (painful, needed by its first battle): about 2,000 soldiers fight at once and
 > need crowd sound. Every cost below is an estimate from reading the code on an unpinned machine,
 > not a measurement; the measurements this plan owes are listed under Phasing.
+>
+> 2026-12-19: loop playback rate shipped as `AudioQueue::loop_set_rate` / `AudioMessage::LoopRate`
+> (`rate`, clamped 0.5–2.0, fractional sink cursor, bit-identical at 1.0), asked for by an external
+> game; §B should adopt the name `rate` when built. Positional loops (`AudioEmitter`, zone beds) have
+> no rate yet (`loop_set_rate` addresses only `loop_start` loops); the future shape is a `rate` field
+> on `AudioEmitter`.
 
 ## Problem
 

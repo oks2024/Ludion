@@ -25,7 +25,7 @@
 use ludion_core::audio::LOW_PASS_OPEN_HZ;
 pub use ludion_core::audio::{
     AudioCategory, AudioEvent, AudioMessage, Bus, CategoryGains, DUCK_FLOOR_DB, LoopId, MixLayer,
-    VoiceFilter, VoiceId, VoiceSpatial,
+    PLAYBACK_RATE_MAX, PLAYBACK_RATE_MIN, VoiceFilter, VoiceId, VoiceSpatial,
 };
 use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
@@ -44,6 +44,8 @@ pub struct AudioQueue {
     pending: Vec<Queued>,
     /// Sounds queued with a NaN or infinite gain since the last drain, played at gain 0 (`L5005`).
     non_finite: Vec<String>,
+    /// Sounds queued with a NaN or infinite loop rate since the last drain, played at rate 1.
+    non_finite_rate: Vec<String>,
     /// The next [`VoiceId`] [`play_on`](AudioQueue::play_on) hands out.
     next_voice: u64,
 }
@@ -323,6 +325,28 @@ impl AudioQueue {
         self.loop_start(sound, gain);
     }
 
+    /// Sets the playback rate of the loop playing `sound`: a multiplier, so `2.0` is an octave up
+    /// and twice as fast. It is clamped to `0.5..=2.0`; NaN or infinity plays at `1.0` (`L5005`).
+    ///
+    /// A loop never started ignores it, so start it first (the same tick is fine). The rate holds
+    /// across gain updates, resets when the loop stops and takes effect at once, so a sweep is a
+    /// resend each tick.
+    ///
+    /// ```
+    /// # use ludion_engine::AudioQueue;
+    /// let mut queue = AudioQueue::default();
+    /// queue.loop_start("sounds/hum.wav", 0.5);
+    /// queue.loop_set_rate("sounds/hum.wav", 1.25);
+    /// ```
+    pub fn loop_set_rate(&mut self, sound: impl Into<String>, rate: f32) {
+        let sound = sound.into();
+        let rate = self.finite_rate(&sound, rate);
+        self.pending.push(Queued::Message(AudioMessage::LoopRate {
+            id: LoopId::Sound(sound),
+            rate,
+        }));
+    }
+
     /// Stops the loop playing `sound`, if any; the sink fades it out over about 10 ms.
     pub fn loop_stop(&mut self, sound: impl Into<String>) {
         self.pending.push(Queued::Message(AudioMessage::LoopStop {
@@ -561,6 +585,16 @@ impl AudioQueue {
         0.0
     }
 
+    /// `rate` clamped to the playable range, or `1.0` after recording `sound` when it is NaN or
+    /// infinite.
+    fn finite_rate(&mut self, sound: &str, rate: f32) -> f32 {
+        if rate.is_finite() {
+            return rate.clamp(PLAYBACK_RATE_MIN, PLAYBACK_RATE_MAX);
+        }
+        self.non_finite_rate.push(sound.to_string());
+        1.0
+    }
+
     /// Whether no messages are currently queued.
     pub fn is_empty(&self) -> bool {
         self.pending.is_empty()
@@ -575,6 +609,11 @@ impl AudioQueue {
     /// engine's drain path reports each once).
     pub(crate) fn take_non_finite(&mut self) -> Vec<String> {
         std::mem::take(&mut self.non_finite)
+    }
+
+    /// [`take_non_finite`](Self::take_non_finite) for loop rates.
+    pub(crate) fn take_non_finite_rate(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.non_finite_rate)
     }
 }
 
@@ -932,6 +971,7 @@ impl AudioLogEntry {
             AudioMessage::MusicStemGain { stem, .. } => Some(stem),
             AudioMessage::VoiceStart { sound, .. } => Some(sound),
             AudioMessage::LoopStop { .. }
+            | AudioMessage::LoopRate { .. }
             | AudioMessage::StopAllLoops
             | AudioMessage::MusicStop { .. }
             | AudioMessage::BusGain { .. }
@@ -957,6 +997,7 @@ impl AudioLogEntry {
             | AudioMessage::VoiceStart { gain, .. }
             | AudioMessage::VoiceSync { gain, .. } => Some(*gain),
             AudioMessage::LoopStop { .. }
+            | AudioMessage::LoopRate { .. }
             | AudioMessage::StopAllLoops
             | AudioMessage::VoiceStop { .. }
             | AudioMessage::BusPause { .. }
@@ -971,6 +1012,26 @@ impl AudioLogEntry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A rate is clamped at both ends; a non-finite one is queued as 1 and recorded.
+    #[test]
+    fn a_loop_rate_is_clamped_and_a_non_finite_one_is_queued_as_one() {
+        let mut queue = AudioQueue::default();
+        for rate in [0.1, 1.25, 9.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            queue.loop_set_rate("a.wav", rate);
+        }
+        let rates: Vec<f32> = queue
+            .take()
+            .into_iter()
+            .map(|item| match item {
+                Queued::Message(AudioMessage::LoopRate { rate, .. }) => rate,
+                other => panic!("no rate: {other:?}"),
+            })
+            .collect();
+        assert_eq!(rates, [0.5, 1.25, 2.0, 1.0, 1.0, 1.0]);
+        assert_eq!(queue.take_non_finite_rate(), ["a.wav"; 3]);
+        assert!(queue.take_non_finite().is_empty());
+    }
 
     /// The gain every queued message carries, in order.
     fn queued_gains(queue: &mut AudioQueue) -> Vec<f32> {

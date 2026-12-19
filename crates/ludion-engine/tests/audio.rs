@@ -184,6 +184,67 @@ fn a_loop_script_regenerates_an_identical_audio_log() {
     assert_eq!(live, run());
 }
 
+/// A loop's rate is one frame-stamped message, clamped on the way in, and a re-driven script logs
+/// the same stream.
+#[test]
+fn a_loop_rate_is_logged_clamped_and_replays_identically() {
+    fn run() -> Vec<AudioLogEntry> {
+        let mut engine = engine();
+        for frame in 0..6 {
+            let queue = engine.world_mut().resource_mut::<AudioQueue>().unwrap();
+            match frame {
+                0 => queue.loop_start("hum.wav", 0.5),
+                2 => queue.loop_set_rate("hum.wav", 1.5),
+                3 => queue.loop_set_rate("hum.wav", 3.0),
+                4 => queue.loop_set_gain("hum.wav", 0.7),
+                _ => {}
+            }
+            engine.advance_live();
+        }
+        engine.audio_log().iter().cloned().collect()
+    }
+    let live = run();
+    let rate = |rate| AudioMessage::LoopRate {
+        id: LoopId::Sound("hum.wav".to_string()),
+        rate,
+    };
+    let stamped: Vec<(u64, &AudioMessage)> = live
+        .iter()
+        .filter(|entry| matches!(entry.message, AudioMessage::LoopRate { .. }))
+        .map(|entry| (entry.frame.as_u64(), &entry.message))
+        .collect();
+    assert_eq!(stamped, [(2, &rate(1.5)), (3, &rate(2.0))]);
+    assert_eq!(live.len(), 4, "start, two rates, one gain");
+    assert_eq!(live, run());
+}
+
+/// A NaN rate plays at 1 and is reported once, apart from the same sound's gain report.
+#[test]
+fn a_non_finite_loop_rate_is_logged_as_one_and_reported_once() {
+    let mut engine = engine();
+    for _ in 0..3 {
+        let queue = engine.world_mut().resource_mut::<AudioQueue>().unwrap();
+        queue.loop_start("hum.wav", f32::NAN);
+        queue.loop_set_rate("hum.wav", f32::NAN);
+        engine.advance_live();
+    }
+    assert!(engine.audio_log().iter().all(|entry| !matches!(
+        entry.message,
+        AudioMessage::LoopRate { rate, .. } if rate != 1.0
+    )));
+    let diagnostics = engine
+        .world()
+        .resource::<ludion_engine::Diagnostics>()
+        .expect("Diagnostics installed");
+    assert_eq!(
+        diagnostics
+            .reported(ludion_core::codes::code::AUDIO_GAIN_NON_FINITE)
+            .count(),
+        2,
+        "one for the gain, one for the rate"
+    );
+}
+
 // --- The declarative half: `AudioEmitter` ---
 
 /// A listener at the origin and one bell 4 units east of it, in a `range: 10.0` field — so the bell

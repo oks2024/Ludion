@@ -2558,10 +2558,29 @@ impl Engine {
     /// A positional one-shot ([`AudioQueue::play_at`]) is resolved here against the listener and
     /// logged as a plain one-shot at its attenuated gain, or dropped when inaudible or with no camera.
     fn drain_audio(&mut self, frame: FrameIndex) {
-        let (queued, non_finite) = match self.driver.world_mut().resource_mut::<AudioQueue>() {
-            Some(queue) if !queue.is_empty() => (queue.take(), queue.take_non_finite()),
-            _ => return,
-        };
+        let (queued, non_finite, non_finite_rate) =
+            match self.driver.world_mut().resource_mut::<AudioQueue>() {
+                Some(queue) if !queue.is_empty() => (
+                    queue.take(),
+                    queue.take_non_finite(),
+                    queue.take_non_finite_rate(),
+                ),
+                _ => return,
+            };
+        if !non_finite_rate.is_empty()
+            && let Some(sink) = self.driver.world_mut().resource_mut::<crate::Diagnostics>()
+        {
+            for sound in non_finite_rate {
+                let message = format!(
+                    "`{sound}` was queued with a loop rate that is NaN or infinite; it plays at rate 1"
+                );
+                sink.report(
+                    code::AUDIO_GAIN_NON_FINITE,
+                    format!("rate {sound}"),
+                    message,
+                );
+            }
+        }
         if !non_finite.is_empty()
             && let Some(sink) = self.driver.world_mut().resource_mut::<crate::Diagnostics>()
         {

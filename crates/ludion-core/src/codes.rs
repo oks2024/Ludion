@@ -3359,9 +3359,10 @@ pub mod code {
     /// `ludion_engine::manifest`.
     pub const AUDIO_VOICE_CAPS_INVALID: DiagnosticCode = DiagnosticCode::new("L5004");
 
-    /// `L5005` — a game asked for an audio gain that is NaN or infinite (a one-shot, a loop sync or
-    /// the music). A **warning**: the queue plays that sound at gain 0 instead, so one bad volume
-    /// never poisons the mix. Raised by `ludion-engine`, once per sound per session.
+    /// `L5005` — an audio gain or loop rate that is NaN or infinite (a one-shot, a loop sync, the
+    /// music or a loop rate). A **warning**: the queue plays a bad gain at 0 and a bad rate at 1,
+    /// so one bad number never poisons the mix. Raised by `ludion-engine`, once per sound per
+    /// session.
     pub const AUDIO_GAIN_NON_FINITE: DiagnosticCode = DiagnosticCode::new("L5005");
 
     /// `L5006` — a stem of a music set cannot share the set's playhead: its sample rate or length
@@ -15000,7 +15001,7 @@ Fix: write the table with integers in range, e.g.
     CodeEntry {
         code: code::AUDIO_GAIN_NON_FINITE,
         severity: Severity::Warning,
-        title: "an audio gain is not a finite number",
+        title: "an audio gain or loop rate is not a finite number",
         explanation: "A game queued a sound, a loop or the music with a gain that is NaN or infinite, so it plays at gain 0.
 
 A non-finite gain would poison everything the mixer sums it with: one NaN voice makes the whole
@@ -15011,9 +15012,12 @@ left alone: it does not poison a mix. This is a warning
 for the same reason as the rest of L5xxx: audio sits outside every determinism gate. It is reported
 once per sound per session.
 
+A NaN or infinite `AudioQueue::loop_set_rate` plays the loop at rate 1. It is reported once per
+sound, keyed apart from that sound's gain report.
+
 Fix: look for a division by zero in a computed volume, such as `hp / max_hp` with `max_hp` 0, or a
-distance falloff that divides by a zero radius, and clamp or guard it before it reaches the audio
-verb.",
+distance falloff that divides by a zero radius, or in a computed rate, such as a speed divided by a
+zero maximum, and clamp or guard it before it reaches the audio verb.",
     },
     CodeEntry {
         code: code::MUSIC_STEM_MISMATCHED,

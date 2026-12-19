@@ -463,6 +463,16 @@ pub enum AudioMessage {
         /// Which loop to silence.
         id: LoopId,
     },
+    /// Set the playback rate of the loop running under `id` (a multiplier in
+    /// [`PLAYBACK_RATE_MIN`]`..=`[`PLAYBACK_RATE_MAX`], `1.0` as recorded); a loop never
+    /// started ignores it; the rate holds across [`LoopSync`](AudioMessage::LoopSync)s and resets
+    /// when the loop stops.
+    LoopRate {
+        /// Which loop to re-rate.
+        id: LoopId,
+        /// The playback speed multiplier.
+        rate: f32,
+    },
     /// Silence every running loop and the music; each fades out over about 10 ms. A loop's playback
     /// state lives only in the sink, so a rebuilt world has nothing to diff against — the blanket
     /// stop is what keeps a loop or a track from outliving the scene that started it. It also resets
@@ -780,3 +790,9 @@ pub const MUSIC_STEMS_MAX: usize = 8;
 
 /// The deepest a bus's combined duck goes, in dB: stacked ducks multiply but never pass it.
 pub const DUCK_FLOOR_DB: f32 = -24.0;
+
+/// The slowest a loop plays: an octave down, at half speed.
+pub const PLAYBACK_RATE_MIN: f32 = 0.5;
+
+/// The fastest a loop plays: an octave up, at twice the speed.
+pub const PLAYBACK_RATE_MAX: f32 = 2.0;

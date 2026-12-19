@@ -62,8 +62,8 @@ use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, TrySendError};
 use dsp::VoiceDsp;
 use ludion_assets::{AudioPcm, load_wav};
 use ludion_core::audio::{
-    AudioCategory, AudioEvent, AudioMessage, Bus, LoopId, MUSIC_STEMS_MAX, MixLayer, ReverbParams,
-    VoiceFilter, VoiceSpatial,
+    AudioCategory, AudioEvent, AudioMessage, Bus, LoopId, MUSIC_STEMS_MAX, MixLayer,
+    PLAYBACK_RATE_MAX, PLAYBACK_RATE_MIN, ReverbParams, VoiceFilter, VoiceSpatial,
 };
 // The mixdown the sink applies. It lives in the shared core because the game authors it on the
 // engine builder and this crate consumes it; re-exported so a host names one type, not two.
@@ -361,6 +361,10 @@ struct Voice {
     dsp: VoiceDsp,
     /// The post-fader level sent to the reverb bus, stepped per frame while the reverb is active.
     send: Envelope,
+    /// The playback speed multiplier; at `1.0` the cursor moves a whole frame at a time.
+    rate: f32,
+    /// How far the read position is past `pos`'s frame toward the next, in `[0, 1)`.
+    frac: f32,
 }
 
 impl Voice {
@@ -410,7 +414,7 @@ impl Voice {
             if pan != 0.0
                 && let [left, right] = frame
             {
-                let (Some(a), Some(b)) = (self.next_sample(), self.next_sample()) else {
+                let (Some(a), Some(b)) = (self.frame_sample(0, 2), self.frame_sample(1, 2)) else {
                     return false;
                 };
                 let (a, b) = if filtering {
@@ -434,7 +438,7 @@ impl Voice {
                 continue;
             }
             for (channel, slot) in frame.iter_mut().enumerate() {
-                let Some(sample) = self.next_sample() else {
+                let Some(sample) = self.frame_sample(channel, channels.max(1)) else {
                     return false;
                 };
                 let sample = if filtering {
@@ -465,6 +469,52 @@ impl Voice {
         self.pos += 1;
         Some(sample)
     }
+
+    /// The sample of `channel` in the frame being mixed; the caller reads every channel in order.
+    /// At rate `1.0` this is [`next_sample`](Self::next_sample). Otherwise it interpolates linearly
+    /// between the frame at `pos` and the next (a loop's last frame toward its first), and the last
+    /// channel moves the read position on by `rate` frames.
+    fn frame_sample(&mut self, channel: usize, channels: usize) -> Option<f32> {
+        if self.rate == 1.0 {
+            return self.next_sample();
+        }
+        let len = self.samples.len();
+        if self.pos >= len {
+            if !self.looping {
+                return None;
+            }
+            self.pos %= len;
+        }
+        let a = self.samples[self.pos + channel];
+        let next = self.pos + channels;
+        let b = if next + channel < len {
+            self.samples[next + channel]
+        } else if self.looping {
+            self.samples[channel]
+        } else {
+            a
+        };
+        let out = a + (b - a) * self.frac;
+        if channel + 1 == channels {
+            self.frac += self.rate;
+            let step = self.frac as usize;
+            self.frac -= step as f32;
+            self.pos += step * channels;
+            if self.looping && self.pos >= len {
+                self.pos %= len;
+            }
+        }
+        Some(out)
+    }
+
+    /// Changes the playback speed. Back at `1.0` the fraction is dropped, so the cursor resumes on
+    /// a frame boundary.
+    fn set_rate(&mut self, rate: f32) {
+        self.rate = rate;
+        if rate == 1.0 {
+            self.frac = 0.0;
+        }
+    }
 }
 
 /// A loop's identity on the callback side: `Copy`, so the callback never frees a `String`. The sink
@@ -489,6 +539,8 @@ enum VoiceCommand {
     LoopSync { id: LoopKey, voice: Voice },
     /// Fade out and drop the loop under this id, if any.
     LoopStop(LoopKey),
+    /// Set the playback rate of the loop under this id, if any.
+    LoopRate { id: LoopKey, rate: f32 },
     /// Start a one-shot under a keyed id so it can be synced and stopped while it plays.
     VoiceStart { id: LoopKey, voice: Voice },
     /// Slew the keyed voice to a new gain, pan and filter, if it is still playing.
@@ -1010,6 +1062,8 @@ struct Declared {
     pan: f32,
     category: AudioCategory,
     spatial: VoiceSpatial,
+    /// The playback rate the last `LoopRate` set, `1.0` until one does.
+    rate: f32,
     /// The order the loop's key was first declared in, which decides who starts first.
     seq: u64,
     /// The callback holds a voice under this key.
@@ -1036,6 +1090,8 @@ fn looping_voice(
         looping: true,
         dsp,
         send: Envelope::at(send),
+        rate: 1.0,
+        frac: 0.0,
     }
 }
 
@@ -1056,6 +1112,15 @@ fn sane_pan(pan: f32) -> f32 {
         pan.clamp(-1.0, 1.0)
     } else {
         0.0
+    }
+}
+
+/// A loop rate the mixer can use: non-finite is `1.0`, anything else clamps to the playable range.
+fn sane_rate(rate: f32) -> f32 {
+    if rate.is_finite() {
+        rate.clamp(PLAYBACK_RATE_MIN, PLAYBACK_RATE_MAX)
+    } else {
+        1.0
     }
 }
 
@@ -1150,7 +1215,7 @@ impl Router {
             self.out_rate,
             ramp_frames(self.out_rate),
         );
-        Some(looping_voice(
+        let mut voice = looping_voice(
             samples,
             declared.gain,
             declared.pan,
@@ -1158,7 +1223,9 @@ impl Router {
             fade_in,
             dsp,
             send_level(declared.category, declared.spatial.send),
-        ))
+        );
+        voice.rate = declared.rate;
+        Some(voice)
     }
 
     /// Starts the waiting loops, oldest declaration first, while the total has room; each fades in,
@@ -1238,6 +1305,8 @@ impl Router {
                         ramp_frames(self.out_rate),
                     ),
                     send: Envelope::at(send_level(event.category, event.spatial.send)),
+                    rate: 1.0,
+                    frac: 0.0,
                 })
             }
             AudioMessage::LoopSync {
@@ -1250,11 +1319,11 @@ impl Router {
             } => {
                 let pan = sane_pan(pan);
                 let key = self.key(id);
-                let (seq, playing) = match self.declared.get(&key) {
-                    Some(declared) => (declared.seq, declared.playing),
+                let (seq, playing, rate) = match self.declared.get(&key) {
+                    Some(declared) => (declared.seq, declared.playing, declared.rate),
                     None => {
                         self.next_seq += 1;
-                        (self.next_seq - 1, false)
+                        (self.next_seq - 1, false, 1.0)
                     }
                 };
                 // Declared before the resolve: a broken sound plays at a replay once it is fixed,
@@ -1267,6 +1336,7 @@ impl Router {
                         pan,
                         category,
                         spatial,
+                        rate,
                         seq,
                         playing,
                     },
@@ -1318,6 +1388,8 @@ impl Router {
                             ramp_frames(self.out_rate),
                         ),
                         send: Envelope::at(send_level(category, spatial.send)),
+                        rate: 1.0,
+                        frac: 0.0,
                     },
                 }
             }
@@ -1343,6 +1415,18 @@ impl Router {
                     self.playing -= 1;
                 }
                 VoiceCommand::LoopStop(key)
+            }
+            AudioMessage::LoopRate { id, rate } => {
+                let key = self.key(id);
+                let declared = self.declared.get_mut(&key)?;
+                declared.rate = sane_rate(rate);
+                if !declared.playing {
+                    return None;
+                }
+                VoiceCommand::LoopRate {
+                    id: key,
+                    rate: declared.rate,
+                }
             }
             AudioMessage::StopAllLoops => {
                 self.declared.clear();
@@ -1896,6 +1980,11 @@ impl Mixer {
                     self.retire(voice);
                 }
             }
+            VoiceCommand::LoopRate { id, rate } => {
+                if let Some(voice) = self.loops.get_mut(&id) {
+                    voice.set_rate(rate);
+                }
+            }
             VoiceCommand::VoiceStart { id, voice } => {
                 if !self.loops.contains_key(&id)
                     && self.live() >= self.limits.total
@@ -2062,6 +2151,7 @@ impl Mixer {
                 let filter = voice.dsp.filter();
                 let send = voice.send.target;
                 if running.category == voice.category {
+                    running.set_rate(voice.rate);
                     running.envelope.slew_to(target, self.ramp_frames);
                     running.send.slew_to(send, self.ramp_frames);
                     running.pan.envelope.slew_to(pan_target, self.ramp_frames);
@@ -2077,8 +2167,11 @@ impl Mixer {
                     looping: true,
                     dsp: running.dsp,
                     send: running.send,
+                    rate: running.rate,
+                    frac: running.frac,
                 };
                 running.category = voice.category;
+                running.set_rate(voice.rate);
                 running.send.slew_to(send, self.ramp_frames);
                 running.envelope = Envelope::rising(target, self.ramp_frames);
                 running.pan.envelope.slew_to(pan_target, self.ramp_frames);
@@ -2478,6 +2571,8 @@ mod tests {
             looping: false,
             dsp: open_dsp(),
             send: Envelope::at(0.0),
+            rate: 1.0,
+            frac: 0.0,
         }
     }
 
@@ -2788,6 +2883,122 @@ mod tests {
         assert_eq!(scratch, vec![0.5, 0.25, 0.5, 0.25, 0.5]);
         assert_eq!(loops.len(), 1, "a loop is never retired by the mixer");
         assert_eq!(loops.values().next().unwrap().pos, 1);
+    }
+
+    fn mono_loop(samples: &[f32]) -> Mixer {
+        let mut mixer = test_mixer(1, CategoryGains::default(), default_limits());
+        mixer.apply(loop_command(bed(), &Arc::new(samples.to_vec()), 1.0));
+        mixer
+    }
+
+    fn rate_command(rate: f32) -> VoiceCommand {
+        VoiceCommand::LoopRate { id: bed(), rate }
+    }
+
+    #[test]
+    fn a_loop_rated_at_one_is_bit_identical_to_an_unrated_one() {
+        let samples = [0.1, 0.7, 0.3, -0.2, 0.9, 0.05];
+        for channels in [1u16, 2] {
+            let render_loop = |rated: bool| {
+                let mut mixer = test_mixer(channels, CategoryGains::default(), default_limits());
+                mixer.apply(loop_command(bed(), &Arc::new(samples.to_vec()), 1.0));
+                if rated {
+                    mixer.apply(rate_command(1.0));
+                }
+                let out = render(&mut mixer, 16);
+                out.iter().map(|s| s.to_bits()).collect::<Vec<_>>()
+            };
+            assert_eq!(render_loop(true), render_loop(false), "{channels} channels");
+        }
+    }
+
+    #[test]
+    fn a_rated_loop_interpolates_and_wraps_toward_its_first_frame() {
+        let ramp = [0.0, 0.1, 0.2, 0.3];
+        let mut mixer = mono_loop(&ramp);
+        mixer.apply(rate_command(0.5));
+        let out = render(&mut mixer, 9);
+        let want = [0.0, 0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.15, 0.0];
+        for (got, want) in out.iter().zip(want) {
+            assert!((got - want).abs() < 1e-6, "{out:?}");
+        }
+
+        let mut mixer = mono_loop(&ramp);
+        mixer.apply(rate_command(2.0));
+        assert_eq!(render(&mut mixer, 4), [0.0, 0.2, 0.0, 0.2]);
+
+        // Each channel interpolates from its own channel.
+        let stereo = Arc::new(vec![0.0, 0.4, 0.2, 0.2]);
+        let mut mixer = test_mixer(2, CategoryGains::default(), default_limits());
+        mixer.apply(loop_command(bed(), &stereo, 1.0));
+        mixer.apply(rate_command(0.5));
+        let out = render(&mut mixer, 8);
+        let want = [0.0, 0.4, 0.1, 0.3, 0.2, 0.2, 0.1, 0.3];
+        for (got, want) in out.iter().zip(want) {
+            assert!((got - want).abs() < 1e-6, "{out:?}");
+        }
+    }
+
+    #[test]
+    fn a_rate_back_at_one_resumes_on_a_frame_boundary() {
+        let mut mixer = mono_loop(&[0.0, 0.1, 0.2, 0.3]);
+        mixer.apply(rate_command(0.5));
+        render(&mut mixer, 1);
+        mixer.apply(rate_command(1.0));
+        assert_eq!(render(&mut mixer, 3), [0.0, 0.1, 0.2]);
+    }
+
+    #[test]
+    fn a_loop_rate_that_is_not_sane_is_clamped_or_one() {
+        assert_eq!(sane_rate(f32::NAN), 1.0);
+        assert_eq!(sane_rate(f32::INFINITY), 1.0);
+        assert_eq!(sane_rate(f32::NEG_INFINITY), 1.0);
+        assert_eq!(sane_rate(9.0), 2.0);
+        assert_eq!(sane_rate(-1.0), 0.5);
+        assert_eq!(sane_rate(1.25), 1.25);
+    }
+
+    #[test]
+    fn a_declared_loop_keeps_its_rate_across_syncs_and_a_late_start() {
+        let root = scratch_root("declared-rate");
+        std::fs::write(root.join("bed.wav"), wav_bytes(&[8192, 16384])).unwrap();
+        let mut rig = rig(root);
+        let id = LoopId::Sound("bed.wav".to_string());
+        let rate = |rate| AudioMessage::LoopRate {
+            id: id.clone(),
+            rate,
+        };
+        let sync = AudioMessage::LoopSync {
+            id: id.clone(),
+            sound: "bed.wav".to_string(),
+            gain: 1.0,
+            pan: 0.0,
+            category: AudioCategory::Ambient,
+            spatial: VoiceSpatial::default(),
+        };
+        assert!(rig.router.route(rate(1.5)).is_none(), "not declared");
+        let Some(VoiceCommand::LoopSync { voice, .. }) = rig.router.route(sync.clone()) else {
+            panic!("a loop sync");
+        };
+        assert_eq!(voice.rate, 1.0);
+        assert!(matches!(
+            rig.router.route(rate(1.5)),
+            Some(VoiceCommand::LoopRate { rate: 1.5, .. })
+        ));
+        let Some(VoiceCommand::LoopSync { id: key, voice }) = rig.router.route(sync.clone()) else {
+            panic!("a loop sync");
+        };
+        assert_eq!(voice.rate, 1.5);
+        assert_eq!(rig.router.declared[&key].rate, 1.5);
+
+        // A loop waiting past the total takes its rate with it when it starts.
+        rig.router.voice_total = 0;
+        rig.router.declared.clear();
+        rig.router.playing = 0;
+        assert!(rig.router.route(sync).is_none(), "waiting");
+        assert!(rig.router.route(rate(0.5)).is_none(), "still waiting");
+        let voice = rig.router.declared_voice(key, 0).expect("the sound loads");
+        assert_eq!(voice.rate, 0.5);
     }
 
     /// An empty buffer is the one loop that does not play — the guard against spinning on nothing.
