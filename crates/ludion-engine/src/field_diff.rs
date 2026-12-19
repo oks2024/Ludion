@@ -21,6 +21,24 @@ pub(crate) fn diff_fields(before: &Value, after: &Value) -> (Vec<String>, Vec<St
     (filled, dropped)
 }
 
+/// Whether `after` still holds everything `before` does: extra object keys are allowed at any depth,
+/// arrays must have the same length and hold each element, and scalars must be equal.
+pub(crate) fn contains(after: &Value, before: &Value) -> bool {
+    match (before, after) {
+        (Value::Object(before), Value::Object(after)) => before
+            .iter()
+            .all(|(key, before)| after.get(key).is_some_and(|after| contains(after, before))),
+        (Value::Array(before), Value::Array(after)) => {
+            before.len() == after.len()
+                && before
+                    .iter()
+                    .zip(after)
+                    .all(|(before, after)| contains(after, before))
+        }
+        _ => before == after,
+    }
+}
+
 fn collect(
     before: &Value,
     after: &Value,
@@ -97,6 +115,22 @@ mod tests {
         let value = json!({"a": {"b": 1}, "c": 2});
         let (filled, dropped) = diff(value.clone(), value);
         assert!(filled.is_empty() && dropped.is_empty());
+    }
+
+    #[test]
+    fn containment_allows_added_keys_alone() {
+        let before = json!({"a": {"b": 1}, "list": [{"x": 1}]});
+        let grown = json!({"a": {"b": 1, "c": 2}, "list": [{"x": 1, "y": 2}], "d": 3});
+        assert!(contains(&grown, &before));
+        assert!(!contains(&before, &grown));
+        for changed in [
+            json!({"a": {"b": 2}, "list": [{"x": 1}]}),
+            json!({"a": {"b": 1}, "list": []}),
+            json!({"a": {"b": 1}, "list": [{"x": 1}, {"x": 1}]}),
+            json!({"a": {"b": 1}, "list": [{}]}),
+        ] {
+            assert!(!contains(&changed, &before), "{changed}");
+        }
     }
 
     #[test]

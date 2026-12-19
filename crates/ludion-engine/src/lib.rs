@@ -235,7 +235,7 @@ pub use character::{
 };
 pub use checkpoints::{
     CheckpointConfig, CheckpointFileHeader, CheckpointFileInfo, CheckpointInfo, Checkpoints,
-    RefusalKind, RestoreOutcome,
+    DiskDrift, RefusalKind, RestoreOutcome,
 };
 pub use commands::sim::step_in_batches;
 pub use components::PairedAction;
@@ -341,6 +341,7 @@ pub use ludion_components::{ScreenEffect, ScreenEffectPreset, ScreenEffectTarget
 pub use ludion_core::cursor::CursorGrab;
 pub use ludion_nav::PathStatus;
 pub use ludion_protocol::replay::GameIdentity;
+pub use ludion_protocol::restore::RestoreEntry;
 pub use ludion_scene::Mirror;
 pub use ludion_scene::{
     PathDocument, PathFrame, PathInterpolation, PathMetric, PathSampler, check_path,

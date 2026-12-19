@@ -405,8 +405,8 @@ pub mod code {
     /// `L1402` — an in-game run recording could not start, be written or be finalized.
     pub const RUN_RECORDING_FAILED: DiagnosticCode = DiagnosticCode::new("L1402");
 
-    /// `L1560` — an `EngineBuilder::checkpoints` config is invalid: `max_slots` is 0 or above 64. An
-    /// **error** at `build`.
+    /// `L1560` — an `EngineBuilder::checkpoints` config is invalid: `max_slots` is 0 or above 64, or
+    /// `checkpoint_disk_drift` was called without `checkpoints`. An **error** at `build`.
     pub const CHECKPOINT_CONFIG_INVALID: DiagnosticCode = DiagnosticCode::new("L1560");
     /// `L4200` — a checkpoint restore named a slot that does not exist; the world is untouched and
     /// `Checkpoints::last_restore()` is `Refused`. A warning.
@@ -6750,9 +6750,11 @@ writable with free space.",
         severity: Severity::Error,
         title: "checkpoint config is invalid",
         explanation: "\
-`EngineBuilder::checkpoints` was given a `CheckpointConfig` whose `max_slots` is 0 or above 64.
+`EngineBuilder::checkpoints` was given a `CheckpointConfig` whose `max_slots` is 0 or above 64, or
+`EngineBuilder::checkpoint_disk_drift` was called on a builder without `checkpoints`.
 
-Fix: choose a `max_slots` from 1 to 64 (the default is 4).",
+Fix: choose a `max_slots` from 1 to 64 (the default is 4). For the drift call, add
+`.checkpoints(CheckpointConfig::default())`, or drop the call.",
     },
     CodeEntry {
         code: code::CHECKPOINT_NO_SLOT,

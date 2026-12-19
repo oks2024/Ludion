@@ -40,6 +40,7 @@ mod character_animation;
 mod character_motor;
 mod character_motor_state;
 mod checkpoint_bench;
+mod checkpoint_drift;
 mod checkpoint_files;
 mod checkpoints;
 mod collision_plane;

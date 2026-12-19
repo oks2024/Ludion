@@ -1057,6 +1057,27 @@ pub(crate) enum DriftPolicy {
     Migrate,
     /// Refuse a snapshot that would restore only with drift (a resumed run).
     Refuse,
+    /// Migrate, but refuse any drift that loses state (a checkpoint from another game build): a
+    /// component must restore value for value, apart from the fields it gained.
+    Lossless,
+}
+
+/// Whether `policy` refuses a restore that would drop state outside the components: solver state
+/// without settings, or the projectiles in flight.
+fn refuses_loss(policy: DriftPolicy) -> bool {
+    matches!(policy, DriftPolicy::Refuse | DriftPolicy::Lossless)
+}
+
+/// Whether `entry` reports snapshot state the restored world does not hold.
+fn is_lossy(entry: &RestoreEntry) -> bool {
+    match entry {
+        RestoreEntry::ComponentUnregistered { .. }
+        | RestoreEntry::ComponentUndeserializable { .. } => true,
+        RestoreEntry::ComponentMigrated { removed, .. } => !removed.is_empty(),
+        RestoreEntry::EngineVersionDiffers { .. } | RestoreEntry::SnapshotFieldUnknown { .. } => {
+            false
+        }
+    }
 }
 
 /// A fresh world holding exactly the entities `doc` lists, in both id ranges: the allocator state
@@ -1147,7 +1168,9 @@ fn rebuild_ids(doc: &SnapshotDoc) -> Result<ludion_ecs::World, Diagnostic> {
 ///   `Diagnostics` with a path under `/entities/<i>/components/<Name>` (or `/presentation/<i>/…`).
 ///
 /// An empty report means a clean, lossless restore. Under [`DriftPolicy::Refuse`] any report entry
-/// is instead an `L1401` error, raised before the engine is touched.
+/// is instead an `L1401` error, raised before the engine is touched; under
+/// [`DriftPolicy::Lossless`] only a dropped component or field is, or a component that would not
+/// restore value for value apart from the fields it gained.
 ///
 /// # Errors
 /// `L3008` for a genuinely malformed snapshot document — a wrong envelope shape, an unparseable
@@ -1183,22 +1206,23 @@ enum RestoreMode<'a> {
     Resume,
     /// A checkpoint slot inside the live session: the driver is built at the engine's own frame, run
     /// state and speed, and the world goes in through [`Engine::install_checkpoint`]. The slot's
-    /// frame, input, gesture state, input overrides, settings, profile and render extent are never read. Strict, like a run-save resume.
-    Checkpoint(&'a crate::checkpoints::Slot),
+    /// frame, input, gesture state, input overrides, settings, profile and render extent are never read.
+    /// The policy is strict except for a disk file from another game build.
+    Checkpoint(&'a crate::checkpoints::Slot, DriftPolicy),
 }
 
 /// Restores a checkpoint `slot` into the live session; the engine is untouched on `Err`.
 ///
 /// # Errors
-/// The same document errors as [`restore_into`], plus `L1401` for drift (a slot is this build's own
-/// capture, so none is expected).
+/// The same document errors as [`restore_into`], plus `L1401` for drift `policy` refuses.
 pub(crate) fn restore_checkpoint(
     engine: &mut Engine,
     slot: &crate::checkpoints::Slot,
-) -> Result<(), Diagnostic> {
+    policy: DriftPolicy,
+) -> Result<RestoreReport, Diagnostic> {
     match &slot.body {
         crate::checkpoints::SlotBody::Document(value) => {
-            restore_with(engine, value, RestoreMode::Checkpoint(slot)).map(|_| ())
+            restore_with(engine, value, RestoreMode::Checkpoint(slot, policy))
         }
         crate::checkpoints::SlotBody::Structured(s) => {
             engine.restore_begin(RestorePhase::DocClone);
@@ -1209,9 +1233,8 @@ pub(crate) fn restore_checkpoint(
                 doc,
                 Some(&s.columns),
                 s.physics.as_deref(),
-                RestoreMode::Checkpoint(slot),
+                RestoreMode::Checkpoint(slot, policy),
             )
-            .map(|_| ())
         }
     }
 }
@@ -1244,8 +1267,8 @@ fn restore_decoded(
 ) -> Result<RestoreReport, Diagnostic> {
     engine.restore_begin(RestorePhase::Decode);
     let policy = match &mode {
-        RestoreMode::Session(policy) => *policy,
-        RestoreMode::Resume | RestoreMode::Checkpoint(_) => DriftPolicy::Refuse,
+        RestoreMode::Session(policy) | RestoreMode::Checkpoint(_, policy) => *policy,
+        RestoreMode::Resume => DriftPolicy::Refuse,
     };
 
     if doc.format != SNAPSHOT_FORMAT {
@@ -1345,7 +1368,7 @@ fn restore_decoded(
     // to install the write/step/mirror triple from means physics silently stops stepping.
     let missing_settings =
         (physics_bytes.is_some() || doc.physics.is_some()) && scene_physics.is_none();
-    if missing_settings && policy == DriftPolicy::Refuse {
+    if missing_settings && refuses_loss(policy) {
         return Err(Diagnostic::new(
             code::RUN_SAVE_RESUME_REFUSED,
             "restoring would lose physics: the snapshot carries solver state but no scene physics \
@@ -1396,11 +1419,11 @@ fn restore_decoded(
             input_bindings: engine.live_input_overrides(),
             settings: None,
         },
-        RestoreMode::Checkpoint(_) => crate::engine::Preferences::default(),
+        RestoreMode::Checkpoint(..) => crate::engine::Preferences::default(),
     };
     let actions = match &mode {
         RestoreMode::Session(_) => std::mem::take(&mut doc.actions),
-        RestoreMode::Resume | RestoreMode::Checkpoint(_) => ActionState::default(),
+        RestoreMode::Resume | RestoreMode::Checkpoint(..) => ActionState::default(),
     };
     let listed = doc
         .entities
@@ -1413,6 +1436,8 @@ fn restore_decoded(
                 .enumerate()
                 .map(|(i, entity)| (entity, format!("/presentation/{i}"))),
         );
+    let lossless = policy == DriftPolicy::Lossless;
+    let mut lost = Vec::new();
     for (entity, doc_path) in listed {
         let id = EntityId::new(entity.index, entity.generation);
         for (name, snapshot_value) in &entity.components {
@@ -1425,6 +1450,8 @@ fn restore_decoded(
                 &doc_path,
                 &mut entries,
                 &mut invalid,
+                lossless,
+                &mut lost,
             );
         }
     }
@@ -1434,14 +1461,26 @@ fn restore_decoded(
         install_columns(engine.registry(), &mut world, columns)?;
     }
     engine.restore_end(RestorePhase::Columns);
-    if policy == DriftPolicy::Refuse
-        && let Some(first) = entries.first()
-    {
+    let mut blocking = entries.iter().filter(|entry| match policy {
+        DriftPolicy::Migrate => false,
+        DriftPolicy::Refuse => true,
+        DriftPolicy::Lossless => is_lossy(entry),
+    });
+    if let Some(first) = blocking.next() {
         return Err(Diagnostic::new(
             code::RUN_SAVE_RESUME_REFUSED,
             format!(
                 "restoring would change the run: {} schema drift(s), first: {first:?}",
-                entries.len()
+                1 + blocking.count()
+            ),
+        ));
+    }
+    if let Some(first) = lost.first() {
+        return Err(Diagnostic::new(
+            code::RUN_SAVE_RESUME_REFUSED,
+            format!(
+                "restoring would lose state: {} component value(s) changed, first: {first}",
+                lost.len()
             ),
         ));
     }
@@ -1485,7 +1524,7 @@ fn restore_decoded(
             RestoredPool::Pool(pool) => {
                 world.insert_resource(*pool);
             }
-            RestoredPool::Dropped if policy == DriftPolicy::Refuse => {
+            RestoredPool::Dropped if refuses_loss(policy) => {
                 return Err(Diagnostic::new(
                     code::RUN_SAVE_RESUME_REFUSED,
                     "restoring would lose the projectiles in flight: this build configures no \
@@ -1493,7 +1532,7 @@ fn restore_decoded(
                 ));
             }
             RestoredPool::Dropped => {}
-            RestoredPool::Refused(warning) if policy == DriftPolicy::Refuse => {
+            RestoredPool::Refused(warning) if refuses_loss(policy) => {
                 return Err(Diagnostic::new(
                     code::RUN_SAVE_RESUME_REFUSED,
                     format!(
@@ -1525,7 +1564,7 @@ fn restore_decoded(
             (FrameIndex::new(doc.frame), doc.run_state, speed)
         }
         // A disk slot can be ahead of a fresh boot; the frame never moves back.
-        RestoreMode::Checkpoint(slot) => (
+        RestoreMode::Checkpoint(slot, _) => (
             engine.frame().max(slot.info.frame),
             engine.run_state(),
             engine.speed(),
@@ -1635,7 +1674,7 @@ fn restore_decoded(
     engine.restore_end(RestorePhase::Schedule);
     match mode {
         RestoreMode::Session(_) | RestoreMode::Resume => engine.install_restored(restored),
-        RestoreMode::Checkpoint(slot) => engine.install_checkpoint(restored, slot),
+        RestoreMode::Checkpoint(slot, _) => engine.install_checkpoint(restored, slot),
     }
     .map_err(crate::commands::collapse)?;
 
@@ -1666,7 +1705,8 @@ fn restore_decoded(
 ///
 /// The three outcomes (drop-unregistered / drop-undeserializable / kept-with-field-diff) are exactly
 /// the migration policy documented on [`restore_into`]. A component that restores byte-identically
-/// pushes nothing. A kept component whose value fails its schema or semantic check also lands in
+/// pushes nothing. Under `lossless`, a kept component whose restored value no longer contains the
+/// snapshot's is named in `lost`. A kept component whose value fails its schema or semantic check also lands in
 /// `invalid`, each diagnostic's path prefixed with `doc_path/components/<name>`.
 #[allow(clippy::too_many_arguments)]
 fn migrate_component(
@@ -1678,6 +1718,8 @@ fn migrate_component(
     doc_path: &str,
     entries: &mut Vec<RestoreEntry>,
     invalid: &mut Vec<Diagnostic>,
+    lossless: bool,
+    lost: &mut Vec<String>,
 ) {
     // 1. A component this build no longer registers is dropped (L3015).
     if registry.get(name).is_none() {
@@ -1723,6 +1765,14 @@ fn migrate_component(
     //    defaults; keys only the snapshot had were dropped from the type. Report only a real change.
     if let Ok(Some(reserialized)) = registry.serialize(name, world, entity) {
         let (filled, removed) = crate::field_diff::diff_fields(snapshot_value, &reserialized);
+        // The key diff misses a change inside a list, an enum value or a number.
+        if lossless && !crate::field_diff::contains(&reserialized, snapshot_value) {
+            lost.push(format!(
+                "{name} on entity {}v{}",
+                entity.index(),
+                entity.generation()
+            ));
+        }
         if !filled.is_empty() || !removed.is_empty() {
             entries.push(RestoreEntry::ComponentMigrated {
                 entity,

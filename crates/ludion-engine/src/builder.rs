@@ -114,6 +114,7 @@ pub struct EngineBuilder {
     profile_off_disk: bool,
     run_save: bool,
     checkpoints: Option<crate::CheckpointConfig>,
+    checkpoint_disk_drift: Option<crate::DiskDrift>,
     run_recordings: Option<crate::RunRecordingConfig>,
     replay_playback: Option<crate::ReplayPlaybackConfig>,
     playback_controls: Option<crate::replay_playback::PlaybackHook>,
@@ -175,6 +176,7 @@ impl EngineBuilder {
             profile_off_disk: false,
             run_save: false,
             checkpoints: None,
+            checkpoint_disk_drift: None,
             run_recordings: None,
             replay_playback: None,
             playback_controls: None,
@@ -332,6 +334,17 @@ impl EngineBuilder {
     #[must_use]
     pub fn checkpoints(mut self, config: crate::CheckpointConfig) -> Self {
         self.checkpoints = Some(config);
+        self
+    }
+
+    /// Says what a disk load does with a file another game build wrote, for the Continue file and
+    /// named files alike; [`DiskDrift::Refuse`](crate::DiskDrift::Refuse) without this call. See
+    /// `ludion docs checkpoints`.
+    ///
+    /// `build` fails with `L1560` without [`checkpoints`](EngineBuilder::checkpoints).
+    #[must_use]
+    pub fn checkpoint_disk_drift(mut self, drift: crate::DiskDrift) -> Self {
+        self.checkpoint_disk_drift = Some(drift);
         self
     }
 
@@ -1725,9 +1738,16 @@ impl EngineBuilder {
         if self.run_save {
             engine.init_run_save();
         }
+        if self.checkpoint_disk_drift.is_some() && self.checkpoints.is_none() {
+            return Err(Diagnostic::new(
+                code::CHECKPOINT_CONFIG_INVALID,
+                "`checkpoint_disk_drift` needs `.checkpoints(..)`",
+            )
+            .with_help("add `.checkpoints(CheckpointConfig::default())`, or drop the call"));
+        }
         if let Some(config) = self.checkpoints {
             config.validate()?;
-            engine.init_checkpoints(config);
+            engine.init_checkpoints(config, self.checkpoint_disk_drift.unwrap_or_default());
         }
         if let Some(config) = self.run_recordings.clone() {
             if config.keyframe_every == 0 {

@@ -593,3 +593,70 @@ fn load_and_discard_resolve_a_name_in_any_case() {
     assert!(listing(&dir).is_empty());
     assert!(names(&engine).is_empty());
 }
+
+#[test]
+fn a_recording_refusal_names_the_requested_spelling_as_its_replay_does() {
+    let dir = fresh_dir("file-spelling");
+    let mut first = boot(persisting(
+        &dir,
+        script(&[(10, Act::PersistFile("file-1"))]),
+    ));
+    trace(&mut first, 12);
+    drop(first);
+
+    let acts = || script(&[(3, Act::LoadFile("File-1"))]);
+    let sink = SharedSink::default();
+    let mut engine = boot(persisting(&dir, acts()));
+    engine.set_recording(sink.clone()).unwrap();
+    let refusals = |engine: &Engine| match checkpoints(engine).last_restore() {
+        Some(RestoreOutcome::Refused { name, kind, .. }) => Some((name.clone(), *kind)),
+        _ => None,
+    };
+    let mut live = vec![(engine.frame(), None)];
+    for _ in 0..6 {
+        engine.advance_live();
+        live.push((engine.frame(), refusals(&engine).map(|(name, _)| name)));
+    }
+    engine.stop_recording().unwrap();
+    assert_eq!(
+        refusals(&engine),
+        Some(("File-1".to_string(), RefusalKind::Recording))
+    );
+
+    let replay_dir = fresh_dir("file-spelling-replay");
+    let bytes = sink.0.lock().unwrap().clone();
+    let mut replayed = Vec::new();
+    replay_with(
+        persisting(&replay_dir, acts()),
+        &bytes,
+        &replay_dir,
+        |engine, frame| {
+            replayed.push((frame, refusals(engine).map(|(name, _)| name)));
+            Ok(ControlFlow::Continue(()))
+        },
+    )
+    .unwrap();
+    assert_eq!(replayed, live, "the same names at the same frames");
+}
+
+#[test]
+fn two_listed_names_differing_by_case_do_not_collide() {
+    let dir = fresh_dir("file-case-twins");
+    write_one(&dir);
+    let bytes = std::fs::read(file_path(&dir, "one")).unwrap();
+    std::fs::remove_file(file_path(&dir, "one")).unwrap();
+    std::fs::write(file_path(&dir, "Save"), &bytes).unwrap();
+    std::fs::write(file_path(&dir, "save"), &bytes).unwrap();
+    // A case-insensitive disk keeps one file, and the two names cannot both be listed there.
+    if listing(&dir).len() < 2 {
+        return;
+    }
+    let mut engine = boot(persisting(&dir, script(&[(2, Act::PersistFile("save"))])));
+    assert_eq!(names(&engine), ["Save", "save"]);
+    trace(&mut engine, 5);
+    assert!(checkpoints(&engine).disk_error().is_none());
+    assert_eq!(
+        row(&engine, "save").header.as_ref().unwrap().frame.as_u64(),
+        3
+    );
+}

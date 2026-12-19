@@ -270,6 +270,27 @@ scene text, and held slots refuse arming, `L4207`).
 - **C1-10** `load_file` and `discard_file` resolve a case-only twin to the listed name; the write-side case
   refusal depends on the host's list, so it goes to the host sinks (`disk_error()`), not `Diagnostics`.
 
+## Loads across a game update
+
+- **C2-1** The switch is a builder call, `EngineBuilder::checkpoint_disk_drift`, since a new `CheckpointConfig` field
+  would break every struct literal (Pillar 6, no source break). It takes an enum (`Refuse` default, `Migrate`) so a
+  game states which it takes and a third rule has a place; without `checkpoints` it is `L1560`. It covers disk files
+  only; in-memory restores, `run_save` and `engine.restore` keep their policies.
+- **C2-2** `DriftPolicy::Lossless` migrates and refuses only what drops state: an unregistered or undeserializable
+  component, a removed field, solver state without physics settings, a lost projectile pool. The engine version and
+  the format are refused before it, by `accept_build`.
+- **C2-3** A migrated file that fails to restore is `OtherBuild` with a backup; a same-stamp one stays `Unreadable`.
+- **C2-4** The boot reads follow the switch. The header-only scan cannot see a loss, so a lossy file is found at load.
+- **C2-5** `last_migration()` reports the last successful disk load in the `RestoreEntry` shape `engine.restore` uses.
+  It is disk input, empty in a replay, and cleared with `last_restore`.
+- **C2-6** A migrated load rewrites the changed components of the filed slot's document from the restored world, leaving
+  frame, clock, physics, scene and the digest inputs alone. The old shapes would fail the strict in-memory restore, and
+  a persist would write them under this build's stamp, which the next load refuses and backs up.
+- **C2-7** `Lossless` also compares each restored component with the file's value, filled fields aside: the key diff
+  and serde miss a loss inside a list, an enum value or a narrowed number. No new `RestoreEntry` variant (wire type).
+  The test is containment, so gained fields pass at any depth; one inside a list fills silently, since `filled` lists no
+  paths inside arrays.
+
 ## Out of scope
 
 - Disk persistence, the snapshot field, the digest, structured slots and wire commands: Waves 2–4.
@@ -315,3 +336,4 @@ scene text, and held slots refuse arming, `L4207`).
 - 2026-12-06 crowd restore cost (external game request 0010): a clock-free `RestoreObserver` attributes a restore's phases (bench-only); a restore now carries the font table and the navigation grid when their inputs are unchanged. On the pinned RTX 3090 (release, 8 threads, 2,000 fighting soldiers) the restore median fell from 28.8 to about 8.2 ms and the post-restore tick delta from 81.5 to about 2.4-3.2 ms. `budgets/checkpoints-windows.toml` gains a provisional `[crowd]` tripwire (capture 6, restore 17, post-restore 7 ms), gated by the bench. The M4 figure and a quiet-box re-measure are owed.
 - 2026-12-18 refusal kinds and a strict boot read (an external game's requests 0009 and 0014): `RestoreOutcome::Refused.kind` (`RefusalKind`, five kinds) rides the snapshot and the wire, outside the typed schema (`#[schemars(skip)]`), with the fold-in owed for the next re-record round. The boot read is now strict (`read_info` removed): a present, unusable `checkpoint.json` is backed up and reported as `L4209`, with `Checkpoints::disk_refusal()` giving the kind. No hash moved. Consequences of the boot backup: backing up a foreign-build file at boot is a rename and never destroys it, the same as `load_disk`; two builds sharing one save root now move each other's save aside at boot; the run-save boot read stays lenient.
 - 2026-12-19 named checkpoint files (an external game's request; C1-1..10, review fixes included): `persist_file`, `persist_slot_file`, `load_file`, `discard_file`, `files` on `Checkpoints`, `save/checkpoints/<name>.json`, the `checkpoint_files` example and tests. The snapshot, the wire and the `WorldHash` do not move.
+- 2026-12-19 lenient disk loads across a game update (C2-1..7): `EngineBuilder::checkpoint_disk_drift` (`DiskDrift`), `DriftPolicy::Lossless`, `Checkpoints::last_migration`, `tests/checkpoint_drift.rs`, `docs/checkpoints.md` § Across a game update. The default is strict; no hash, snapshot schema or wire change.
