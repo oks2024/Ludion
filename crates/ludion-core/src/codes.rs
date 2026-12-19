@@ -2085,7 +2085,8 @@ pub mod code {
     /// `cost`, or an empty `classes` entry.
     pub const NAV_BLOCKER_INVALID: DiagnosticCode = DiagnosticCode::new("L1527");
     /// `L1528` — a nav avoidance value is invalid: a `NavAgent.avoidance` with a non-finite or non-positive
-    /// `radius` or `horizon_s`, a `max_neighbors` outside 1..=16, or `avoidance` on a flying agent.
+    /// `radius` or `horizon_s`, a `max_neighbors` outside 1..=16, or `avoidance` on a flying agent with no
+    /// `radius`.
     pub const NAV_AVOIDANCE_INVALID: DiagnosticCode = DiagnosticCode::new("L1528");
     /// `L1529` — a walking `NavAgent` has a flyer-only setting: a `behaviour` other than `seek`, a
     /// `target_entity` or a `turn_rate_deg`.
@@ -10581,11 +10582,11 @@ Fix: write finite half-extents above 0, a `cost` of 0 or more metres and a named
         severity: Severity::Error,
         title: "nav avoidance values are invalid",
         explanation: "A `NavAgent.avoidance` has a non-finite or non-positive `radius` or `horizon_s`, a
-`max_neighbors` of 0 or above 16, or sits on a flying agent (pointers
-`/entities/{i}/components/NavAgent/avoidance/{field}`, `/avoidance`). A scene with one is refused.
+`max_neighbors` of 0 or above 16, or sits on a flying agent without a `radius` (pointers
+`/entities/{i}/components/NavAgent/avoidance/{field}`). A scene with one is refused.
 
-Fix: write a `radius` and `horizon_s` above 0, a `max_neighbors` from 1 to 16, and drop `avoidance` from flying agents
-(avoidance steers walkers only).",
+Fix: write a `radius` and `horizon_s` above 0 and a `max_neighbors` from 1 to 16. A flyer has no nav class, so its
+`avoidance.radius` is required.",
     },
     CodeEntry {
         code: code::NAV_FLYER_ONLY,

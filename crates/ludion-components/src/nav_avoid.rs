@@ -15,11 +15,13 @@ pub const NAV_AVOIDANCE_MAX_NEIGHBORS: u32 = 16;
 const DEFAULT_HORIZON_S: f32 = 1.5;
 const DEFAULT_MAX_NEIGHBORS: u32 = 6;
 
-/// Velocity-obstacle avoidance for a walking `NavAgent`. When present it replaces the agent's separation
-/// push with an ORCA velocity computed from its `Index3d` neighbours (other walking agents), capped at the
-/// agent's `speed`. Absent, the agent steers exactly as before. A flyer cannot have it.
+/// Velocity-obstacle avoidance for a `NavAgent`. When present it replaces the agent's separation push with
+/// an ORCA velocity computed from its `Index3d` neighbours of its own kind (walkers avoid walkers, flyers
+/// avoid flyers), capped at the agent's `speed`. A flyer also keeps off static colliders. Absent, the agent
+/// steers exactly as before.
 ///
-/// `radius` is the agent's body radius for avoidance; absent, it is its nav class radius. `horizon_s` is how
+/// `radius` is the agent's body radius for avoidance; absent, it is a walker's nav class radius, and a flyer
+/// must write it. `horizon_s` is how
 /// far ahead, in seconds, a predicted collision is avoided. `max_neighbors` (1 to 16) bounds the neighbours
 /// considered. Between two avoiding agents the one with the higher `priority` keeps its course and the other
 /// takes all the avoidance; equal priorities share it. An agent without `avoidance` is dodged fully. An
@@ -34,7 +36,7 @@ const DEFAULT_MAX_NEIGHBORS: u32 = 6;
 /// ```
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq)]
 pub struct NavAvoidance {
-    /// Avoidance radius, metres; absent is the class radius.
+    /// Avoidance radius, metres; absent is a walker's class radius. Required on a flyer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub radius: Option<f32>,
     /// Look-ahead, seconds (default `1.5`).
@@ -82,7 +84,8 @@ fn is_zero_u32(value: &u32) -> bool {
 }
 
 /// Validates a `NavAgent`'s `avoidance` member (`L1528`, pointers `/avoidance/radius`, `/avoidance/horizon_s`,
-/// `/avoidance/max_neighbors`, `/avoidance` for a flyer). `agent` is the `NavAgent` JSON value.
+/// `/avoidance/max_neighbors`; a flyer with no `radius` is `/avoidance/radius`). `agent` is the `NavAgent`
+/// JSON value.
 pub(crate) fn validate_avoidance(agent: &Value) -> Vec<Diagnostic> {
     let mut out = Vec::new();
     let Some(avoidance) = agent.get("avoidance").filter(|v| !v.is_null()) else {
@@ -120,11 +123,13 @@ pub(crate) fn validate_avoidance(agent: &Value) -> Vec<Diagnostic> {
             "write a count from 1 to 16",
         );
     }
-    if agent.get("flying").and_then(Value::as_bool) == Some(true) {
+    if agent.get("flying").and_then(Value::as_bool) == Some(true)
+        && avoidance.get("radius").is_none_or(Value::is_null)
+    {
         reject(
-            "/avoidance",
-            "a flying `NavAgent` cannot have `avoidance`".into(),
-            "avoidance steers walkers only; remove it or set `flying: false`",
+            "/avoidance/radius",
+            "a flying `NavAgent` with `avoidance` needs `avoidance.radius`".into(),
+            "a flyer has no nav class; write its body radius in metres",
         );
     }
     out
@@ -254,12 +259,16 @@ mod tests {
             [
                 "/avoidance/radius",
                 "/avoidance/horizon_s",
-                "/avoidance/max_neighbors",
-                "/avoidance"
+                "/avoidance/max_neighbors"
             ]
         );
         assert!(found.iter().all(|d| d.code == code::NAV_AVOIDANCE_INVALID));
         assert!(validate_avoidance(&json!({ "avoidance": {} })).is_empty());
+        let flyer = validate_avoidance(&json!({ "flying": true, "avoidance": {} }));
+        assert_eq!(flyer.len(), 1);
+        assert_eq!(flyer[0].path.as_deref(), Some("/avoidance/radius"));
+        let sized = json!({ "flying": true, "avoidance": { "radius": 0.5 } });
+        assert!(validate_avoidance(&sized).is_empty());
         assert_eq!(
             validate_avoidance(&json!({ "avoidance": { "max_neighbors": 0 } })).len(),
             1

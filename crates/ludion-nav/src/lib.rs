@@ -52,6 +52,7 @@
 #![warn(missing_docs)]
 
 mod avoid;
+mod avoid3d;
 mod cache;
 mod choke;
 mod clearance;
@@ -64,7 +65,8 @@ mod path;
 mod sector;
 mod window;
 
-pub use avoid::{AvoidAgent, AvoidNeighbor, OrcaLine, avoid_velocity};
+pub use avoid::{AvoidAgent, AvoidNeighbor, OrcaLine, avoid_velocity, avoid_velocity_with};
+pub use avoid3d::{AvoidAgent3, AvoidNeighbor3, OrcaPlane, avoid_velocity_3d};
 pub use cache::FlowCache;
 pub use choke::{Chokepoint, Chokepoints};
 pub use clearance::Clearance;

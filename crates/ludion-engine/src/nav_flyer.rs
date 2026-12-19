@@ -1,14 +1,25 @@
-//! The pure arithmetic of flying `NavAgent`s: each behaviour's velocity, the planar projection and
-//! the turn cap. No world access, so `nav_steer` runs it in its parallel phase.
+//! The pure arithmetic of flying `NavAgent`s: each behaviour's velocity, the planar projection, the
+//! static-collider look-ahead and the turn cap. It only reads, so `nav_steer` runs it in its
+//! parallel phase.
 //!
 //! A `plane` is the plane a flyer is confined to; `None` is free 3D.
 
 use ludion_components::{NavAgent, NavBehaviour, NavOrbitSense};
+use ludion_core::ids::EntityId;
 use ludion_core::math::{acos, cos, sin, sqrt};
-use ludion_spatial::Plane;
+use ludion_nav::{OrcaLine, OrcaPlane};
+use ludion_physics::{PhysicsWorld, QueryFilter, ShapeQueries};
+use ludion_spatial::{Plane, Shape};
 
 /// Below this length a vector has no usable direction.
 const EPSILON: f32 = 1e-6;
+
+/// A wall whose projected normal is shorter than this is a floor or ceiling to a planar flyer.
+const WALL_NORMAL_MIN: f32 = 0.5;
+
+/// A blocked flyer tries turns of this many degrees, [`TURN_STEPS`] of them to either side.
+const TURN_STEP_DEG: f32 = 15.0;
+const TURN_STEPS: u32 = 7;
 
 /// The index of the axis a plane has no motion along.
 fn normal_axis(plane: Plane) -> usize {
@@ -207,6 +218,161 @@ pub(crate) fn limit_turn(
     onto_plane(scale(turned, to), plane)
 }
 
+/// A plane's `(a, b)` components of `v`.
+pub(crate) fn in_plane(v: [f32; 3], plane: Plane) -> [f32; 2] {
+    plane.axes().map(|axis| v[axis])
+}
+
+/// The inverse of [`in_plane`], with nothing along the plane normal.
+pub(crate) fn from_plane(v: [f32; 2], plane: Plane) -> [f32; 3] {
+    let mut out = [0.0; 3];
+    for (axis, c) in plane.axes().into_iter().zip(v) {
+        out[axis] = c;
+    }
+    out
+}
+
+/// A constraint as the planar solver takes it.
+pub(crate) fn line_in(constraint: &OrcaPlane, plane: Plane) -> OrcaLine {
+    OrcaLine {
+        point: in_plane(constraint.point, plane),
+        normal: in_plane(constraint.normal, plane),
+    }
+}
+
+/// What a flyer's static look-ahead reads.
+pub(crate) struct LookAhead {
+    pub(crate) entity: EntityId,
+    pub(crate) pos: [f32; 3],
+    pub(crate) radius: f32,
+    pub(crate) speed: f32,
+    pub(crate) horizon_s: f32,
+    pub(crate) plane: Option<Plane>,
+}
+
+/// The casts of one flyer's look-ahead: its sphere against the static colliders in its reach.
+/// `None` when the query is refused, which leaves the flyer without static constraints.
+fn prepare<'w>(physics: &'w PhysicsWorld, look: &LookAhead) -> Option<ShapeQueries<'w>> {
+    let filter = QueryFilter::new().only_fixed().exclude(look.entity);
+    let reach = look.speed * look.horizon_s + look.radius;
+    physics
+        .shape_queries(
+            &Shape::Sphere {
+                radius: look.radius,
+            },
+            &filter,
+            look.pos.map(|c| c - reach),
+            look.pos.map(|c| c + reach),
+        )
+        .ok()
+}
+
+/// The first static collider a sphere of the flyer's radius meets within `speed * horizon_s`
+/// along `direction`, as `(distance, unit normal)`. A planar flyer's normal is taken in its plane.
+fn first_face(
+    queries: &ShapeQueries,
+    look: &LookAhead,
+    direction: [f32; 3],
+) -> Option<(f32, [f32; 3])> {
+    let hits = queries
+        .shape_cast(
+            look.pos,
+            [0.0, 0.0, 0.0, 1.0],
+            direction,
+            look.speed * look.horizon_s,
+        )
+        .ok()?;
+    hits.iter().find_map(|hit| {
+        let normal = onto_plane(hit.normal, look.plane);
+        let n = length(normal);
+        let least = if look.plane.is_some() {
+            WALL_NORMAL_MIN
+        } else {
+            EPSILON
+        };
+        (n >= least).then(|| (hit.distance, scale(normal, 1.0 / n)))
+    })
+}
+
+/// The velocities that reach a face no sooner than the horizon. `distance` is travelled along the
+/// unit `direction`, so the gap to the face is its share along the normal.
+fn constraint(distance: f32, direction: [f32; 3], normal: [f32; 3], horizon_s: f32) -> OrcaPlane {
+    let gap = distance * (-dot(normal, direction)).max(0.0);
+    OrcaPlane {
+        point: scale(normal, -gap / horizon_s),
+        normal,
+    }
+}
+
+/// `preferred` turned by the smallest step that looks clear, at its own length; `None` when every
+/// turn meets a face. Each angle tries the side `velocity` leans to first, else `cross(axis, v)`,
+/// the 2D solver's side.
+fn clear_turn(
+    queries: &ShapeQueries,
+    look: &LookAhead,
+    preferred: [f32; 3],
+    velocity: [f32; 3],
+) -> Option<[f32; 3]> {
+    let speed = length(preferred);
+    let ahead = direction(preferred, [0.0; 3]);
+    let axis = match look.plane {
+        Some(Plane::Xy) => [0.0, 0.0, 1.0],
+        _ => [0.0, 1.0, 0.0],
+    };
+    // Only a free flyer can head along the axis.
+    let side = direction(
+        cross(axis, ahead),
+        direction(cross([1.0, 0.0, 0.0], ahead), [0.0; 3]),
+    );
+    let side = if dot(side, velocity) < -EPSILON {
+        scale(side, -1.0)
+    } else {
+        side
+    };
+    (1..=TURN_STEPS).find_map(|step| {
+        let angle = (TURN_STEP_DEG * step as f32).to_radians();
+        [1.0, -1.0].into_iter().find_map(|sign| {
+            let turned = add(scale(ahead, cos(angle)), scale(side, sign * sin(angle)));
+            first_face(queries, look, turned)
+                .is_none()
+                .then(|| scale(turned, speed))
+        })
+    })
+}
+
+/// Looks ahead along `preferred`, and along `velocity` when it heads more than a degree elsewhere,
+/// and pushes each face met onto `fixed`. Returns `preferred`, turned clear of a face it heads into.
+pub(crate) fn look_ahead(
+    physics: &PhysicsWorld,
+    look: &LookAhead,
+    preferred: [f32; 3],
+    velocity: [f32; 3],
+    fixed: &mut Vec<OrcaPlane>,
+) -> [f32; 3] {
+    let ahead = direction(preferred, [0.0; 3]);
+    let moving = direction(onto_plane(velocity, look.plane), [0.0; 3]);
+    let mut wanted = preferred;
+    if ahead == [0.0; 3] && moving == [0.0; 3] {
+        return wanted;
+    }
+    let Some(queries) = prepare(physics, look) else {
+        return wanted;
+    };
+    if ahead != [0.0; 3]
+        && let Some((distance, normal)) = first_face(&queries, look, ahead)
+    {
+        fixed.push(constraint(distance, ahead, normal, look.horizon_s));
+        wanted = clear_turn(&queries, look, preferred, velocity).unwrap_or(preferred);
+    }
+    if moving != [0.0; 3]
+        && (ahead == [0.0; 3] || dot(ahead, moving) < cos(1.0f32.to_radians()))
+        && let Some((distance, normal)) = first_face(&queries, look, moving)
+    {
+        fixed.push(constraint(distance, moving, normal, look.horizon_s));
+    }
+    wanted
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -235,6 +401,14 @@ mod tests {
 
     fn angle(a: [f32; 3], b: [f32; 3]) -> f32 {
         acos((dot(a, b) / (length(a) * length(b))).clamp(-1.0, 1.0))
+    }
+
+    #[test]
+    fn an_oblique_face_is_as_near_as_its_normal_gap() {
+        // 60 degrees off the inward normal: 2 along the cast is 1 from the face.
+        let into = [0.5, 0.0, sqrt(0.75)];
+        let face = constraint(2.0, into, [-1.0, 0.0, 0.0], 1.0);
+        assert!(close(face.point, [1.0, 0.0, 0.0]), "{:?}", face.point);
     }
 
     #[test]

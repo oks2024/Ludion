@@ -4733,7 +4733,8 @@ impl SemanticValidate for ViewmodelLens {
 /// `separation_neighbors` is at most 16. A field out of range is `L1340`. `neighbor_layers`
 /// is the `Index3d` layer mask the neighbours are read from; `0` turns separation off. `class` names
 /// the `NavConfig.classes` entry whose grid the agent walks (empty is the first class). `avoidance`
-/// (walkers only, `L1528`) swaps the separation push for ORCA avoidance; see [`NavAvoidance`].
+/// swaps the separation push for ORCA avoidance (a flyer must give its `radius`, `L1528`); see
+/// [`NavAvoidance`].
 ///
 /// ```yaml
 /// components:

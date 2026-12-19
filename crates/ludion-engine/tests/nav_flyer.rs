@@ -1,4 +1,5 @@
-//! Flyer steering behaviours: arrive, pursue, flee, evade, orbit, the turn cap and the planar rule.
+//! Flyer steering behaviours: arrive, pursue, flee, evade, orbit, the turn cap and the planar rule; and
+//! flyer avoidance of other flyers, obstacles and static colliders.
 
 use ludion_ai::{AiLevel, AiRate};
 use ludion_core::codes::code;
@@ -8,7 +9,8 @@ use ludion_core::par;
 use ludion_ecs::World;
 use ludion_engine::diagnostics::Diagnostics;
 use ludion_engine::{
-    Engine, NavAgent, NavBehaviour, NavSteering, Transform, TransformHierarchy, nav_steer,
+    Engine, NavAgent, NavBehaviour, NavObstacle, NavSteering, Transform, TransformHierarchy,
+    nav_steer,
 };
 use ludion_physics::{ThrustMotor, ThrustPlane};
 use ludion_protocol::Command;
@@ -16,7 +18,7 @@ use ludion_protocol::command::EngineRestoreParams;
 use ludion_spatial::{Plane, spatial3d};
 
 use crate::nav::{
-    agent, ground, run, scene, seq, snapshot_of, steering_builder, target_yaml, trace,
+    Block, agent, block, ground, run, scene, seq, snapshot_of, steering_builder, target_yaml, trace,
 };
 
 /// Applies a flyer's steering in 3D: `pos += velocity * dt`.
@@ -495,4 +497,263 @@ fn a_walker_given_a_behaviour_from_code_reports_once_and_seeks() {
     let (flee_at, flee, one) = walk(NavBehaviour::Flee);
     assert_eq!((flee_at, flee), (seek_at, seek));
     assert_eq!((none, one), (0, 1));
+}
+
+/// The body radius of every avoiding flyer here.
+const RADIUS: f32 = 0.5;
+
+/// A flyer seeking `goal`, avoiding with [`RADIUS`].
+fn avoider(n: usize, at: [f32; 3], goal: [f32; 3]) -> String {
+    let fields = format!(
+        "        flying: true\n        neighbor_layers: 2\n        avoidance:\n          radius: {RADIUS:?}\n{}",
+        target_yaml(goal)
+    );
+    agent(n, at, &fields)
+}
+
+/// The test's static collision for flyers: a step that would put the sphere of [`RADIUS`] inside
+/// the block along an axis is dropped on that axis, so a flyer presses against a face and slides.
+fn blocked_mover(solid: Block) -> impl Fn(&mut World, &ludion_ecs::SystemCtx) + Send + Sync {
+    move |world, ctx| {
+        let moves: Vec<_> = world
+            .query_ids::<(&Transform, &NavSteering, &NavAgent)>()
+            .map(|(id, (t, s, _))| (id, t.translation, s.velocity))
+            .collect();
+        for (id, mut at, v) in moves {
+            for axis in 0..3 {
+                let mut next = at;
+                next[axis] += v[axis] * ctx.dt;
+                let inside = (0..3).all(|i| (next[i] - solid.at[i]).abs() < solid.half[i] + RADIUS);
+                if !inside {
+                    at = next;
+                }
+            }
+            world.get_mut::<Transform>(id).unwrap().unwrap().translation = at;
+        }
+    }
+}
+
+/// Metres per second a [`NavObstacle`] drifts along +z.
+const DRIFT: f32 = 1.5;
+
+fn drift(world: &mut World, ctx: &ludion_ecs::SystemCtx) {
+    let ids: Vec<_> = world
+        .query_ids::<(&NavObstacle,)>()
+        .map(|(id, _)| id)
+        .collect();
+    for id in ids {
+        world.get_mut::<Transform>(id).unwrap().unwrap().translation[2] += DRIFT * ctx.dt;
+    }
+}
+
+fn obstacle(at: [f32; 3]) -> String {
+    format!(
+        "  - name: o\n    components:\n      Transform:\n        translation:\n{}      NavObstacle:\n        radius: 1.0\n",
+        seq(at, 10)
+    )
+}
+
+/// Flyers among the blocks, moved by [`blocked_mover`] against `solid`.
+fn airspace(blocks: &[Block], solid: Block, entities: &str) -> Engine {
+    let mut engine = steering_builder()
+        .system("mover", blocked_mover(solid))
+        .system("drift", drift)
+        .build()
+        .expect("boots");
+    engine
+        .load_inline_scene(&(scene(blocks) + entities))
+        .unwrap();
+    engine
+}
+
+/// A block no flyer here ever reaches.
+fn nowhere() -> Block {
+    block([0.0, -500.0, 0.0], [1.0; 3])
+}
+
+/// Runs `ticks`, returning the smallest distance between the first two agents.
+fn closest(engine: &mut Engine, ticks: usize) -> f32 {
+    let ids = agents(engine);
+    let mut min = f32::MAX;
+    for _ in 0..ticks {
+        engine.advance_live();
+        min = min.min(distance(position(engine, ids[0]), position(engine, ids[1])));
+    }
+    min
+}
+
+#[test]
+fn two_flyers_pass_head_on_and_arrive() {
+    let (left, right) = ([0.0, 5.0, 0.0], [16.0, 5.0, 0.0]);
+    let entities = avoider(0, left, right) + &avoider(1, right, left);
+    let mut engine = airspace(&[], nowhere(), &entities);
+    let min = closest(&mut engine, 480);
+    assert!(min >= 0.95 * 2.0 * RADIUS, "{min}");
+    let ids = agents(&mut engine);
+    assert!(distance(position(&engine, ids[0]), right) < 1.0);
+    assert!(distance(position(&engine, ids[1]), left) < 1.0);
+}
+
+#[test]
+fn coincident_flyers_part_by_entity_order() {
+    let (at, goal) = ([0.0, 5.0, 0.0], [16.0, 5.0, 0.0]);
+    let entities = avoider(0, at, goal) + &avoider(1, at, goal);
+    let pair = || airspace(&[], nowhere(), &entities);
+    let mut engine = pair();
+    let ids = agents(&mut engine);
+    let parted = (0..120).any(|_| {
+        engine.advance_live();
+        distance(position(&engine, ids[0]), position(&engine, ids[1])) >= 0.9 * 2.0 * RADIUS
+    });
+    assert!(parted);
+    let one = par::with_threads(1, || trace(&mut pair(), 120));
+    let many = par::with_threads(8, || trace(&mut pair(), 120));
+    assert_eq!(one, many);
+}
+
+#[test]
+fn a_planar_pair_stays_in_its_plane_and_apart() {
+    let (left, right) = ([0.0, 5.0, 0.0], [16.0, 5.0, 0.0]);
+    let entities = avoider(0, left, right) + &avoider(1, right, left);
+    let mut engine = airspace(&[], nowhere(), &entities);
+    let ids = agents(&mut engine);
+    for &id in &ids {
+        add_motor(&mut engine, id, Plane::Xz);
+    }
+    for _ in 0..480 {
+        engine.advance_live();
+        for &id in &ids {
+            assert_eq!(steering(&engine, id).velocity[1], 0.0);
+        }
+        let apart = distance(position(&engine, ids[0]), position(&engine, ids[1]));
+        assert!(apart >= 0.95 * 2.0 * RADIUS, "{apart}");
+    }
+    assert!(distance(position(&engine, ids[0]), right) < 1.0);
+}
+
+#[test]
+fn a_flyer_yields_to_a_moving_obstacle() {
+    let goal = [20.0, 0.0, 0.0];
+    let entities = avoider(0, [0.0; 3], goal) + &obstacle([10.0, 0.0, -3.75]);
+    let mut engine = airspace(&[], nowhere(), &entities);
+    let a = agents(&mut engine)[0];
+    let o = mark_id_of_obstacle(&mut engine);
+    let mut min = f32::MAX;
+    for _ in 0..480 {
+        engine.advance_live();
+        min = min.min(distance(position(&engine, a), position(&engine, o)));
+    }
+    assert!(min >= RADIUS + 1.0 - 0.05, "{min}");
+    assert!(distance(position(&engine, a), goal) < 1.0);
+}
+
+fn mark_id_of_obstacle(engine: &mut Engine) -> EntityId {
+    engine
+        .world_mut()
+        .query_ids::<(&NavObstacle,)>()
+        .map(|(id, _)| id)
+        .next()
+        .unwrap()
+}
+
+#[test]
+fn a_pursuer_goes_round_a_static_block() {
+    let wall = || block([10.0, 0.0, 0.0], [1.0, 3.0, 4.0]);
+    // Both goals are straight behind the face, dead centre and just off it.
+    for goal in [[20.0, 0.0, 0.0], [20.0, 0.0, 0.5]] {
+        let run_with = |avoidance: &str| {
+            let fields = flyer("pursue", &format!("{avoidance}{}", target_yaml(goal)));
+            let mut engine = airspace(&[wall()], wall(), &agent(0, [0.0; 3], &fields));
+            let a = agents(&mut engine)[0];
+            run(&mut engine, 600);
+            position(&engine, a)
+        };
+        let round = run_with(&format!(
+            "        avoidance:\n          radius: {RADIUS:?}\n"
+        ));
+        assert!(distance(round, goal) <= 1.5, "{goal:?}: {round:?}");
+        let pressed = run_with("");
+        assert!(pressed[0] < 9.0 - RADIUS + 0.1, "{goal:?}: {pressed:?}");
+    }
+}
+
+#[test]
+fn a_planar_flyer_ignores_the_floor_under_it() {
+    let floor = || ground();
+    let (start, goal) = ([3.0, 0.4, 12.0], [18.0, 0.4, 12.0]);
+    let mut engine = airspace(&[floor()], nowhere(), &avoider(0, start, goal));
+    let a = agents(&mut engine)[0];
+    add_motor(&mut engine, a, Plane::Xz);
+    for _ in 0..300 {
+        engine.advance_live();
+        let at = position(&engine, a);
+        assert_eq!((at[1], at[2]), (start[1], start[2]));
+    }
+    assert!(distance(position(&engine, a), goal) < 1.0);
+}
+
+#[test]
+fn a_flyer_without_avoidance_does_not_notice_an_avoider() {
+    let plain = flyer("seek", &target_yaml([16.0, 5.0, 0.0]));
+    let alone = agent(0, [0.0, 5.0, 0.0], &plain);
+    let beside = alone.clone() + &avoider(1, [16.0, 5.0, 0.0], [0.0, 5.0, 0.0]);
+    let trail = |entities: &str| {
+        let mut engine = airspace(&[], nowhere(), entities);
+        let a = agents(&mut engine)[0];
+        let trail: Vec<_> = (0..300)
+            .map(|_| {
+                engine.advance_live();
+                position(&engine, a)
+            })
+            .collect();
+        trail
+    };
+    assert_eq!(trail(&alone), trail(&beside));
+}
+
+/// Flyers, one planar, around an obstacle and a static block.
+fn traffic() -> Engine {
+    let wall = || block([8.0, 0.0, 0.0], [1.0, 3.0, 3.0]);
+    let mut entities = String::new();
+    for n in 0..6 {
+        let (from, to) = if n % 2 == 0 { (0.0, 16.0) } else { (16.0, 0.0) };
+        let z = 0.6 * n as f32 - 1.5;
+        entities += &avoider(n, [from, 0.3 * n as f32, z], [to, 0.0, z + 4.0]);
+    }
+    entities += &obstacle([4.0, 0.0, -3.0]);
+    let mut engine = airspace(&[wall()], wall(), &entities);
+    let ids = agents(&mut engine);
+    add_motor(&mut engine, ids[5], Plane::Xz);
+    engine
+}
+
+#[test]
+fn flyer_avoidance_repeats_at_any_thread_count_and_after_a_restore() {
+    let whole = trace(&mut traffic(), 160);
+    assert_eq!(trace(&mut traffic(), 160), whole);
+    let one = par::with_threads(1, || trace(&mut traffic(), 160));
+    let many = par::with_threads(8, || trace(&mut traffic(), 160));
+    assert_eq!((&one, &many), (&whole, &whole));
+    assert_ne!(whole[0], whole[159], "the traffic moved");
+
+    let mut first = traffic();
+    trace(&mut first, 70);
+    let snapshot = snapshot_of(&mut first);
+    let mut resumed = traffic();
+    resumed
+        .execute(Command::EngineRestore(EngineRestoreParams { snapshot }))
+        .unwrap();
+    assert_eq!(trace(&mut resumed, 90), whole[70..]);
+}
+
+#[test]
+fn an_avoiding_flyer_without_a_radius_is_refused() {
+    let mut engine = steering_builder().build().expect("boots");
+    let entities = agent(0, [0.0; 3], &flyer("seek", "        avoidance: {}\n"));
+    let error = engine
+        .load_inline_scene(&(scene(&[]) + &entities))
+        .unwrap_err();
+    let error = format!("{error:?}");
+    assert!(error.contains("L1528"), "{error}");
+    assert!(error.contains("/avoidance/radius"), "{error}");
 }

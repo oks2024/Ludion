@@ -1877,6 +1877,35 @@ fn mirror_reverses_a_flyers_orbit_sense() {
 }
 
 #[test]
+fn mirroring_a_flyer_twice_keeps_its_orbit_sense() {
+    let flyer = VECTOR_MAP.replace(
+        "      NavAgent: {}\n",
+        "      NavAgent:\n        flying: true\n        orbit_sense: cw\n",
+    );
+    for mirror in [Mirror::X, Mirror::Z] {
+        let mut map = parse_map(&flyer).expect("the map parses");
+        MapOverrides {
+            mirror,
+            ..MapOverrides::default()
+        }
+        .apply(&mut map);
+        let scene = generate(&map, &kit(), &[], &Registry::new()).expect("generates");
+        let mut twice = scene.clone();
+        for entity in &mut twice.entities {
+            mirror_entity(entity, mirror, 4.0);
+        }
+        let sense = |scene: &Scene| {
+            component(entity(scene, "walker"), "NavAgent")
+                .get("orbit_sense")
+                .and_then(|v| v.as_str())
+                .map(str::to_owned)
+        };
+        assert_eq!(sense(&scene).as_deref(), Some("ccw"), "once");
+        assert_eq!(sense(&twice).as_deref(), Some("cw"), "twice");
+    }
+}
+
+#[test]
 fn mirror_of_world_vectors_is_an_involution() {
     for (mirror, line_sum) in [(Mirror::X, 4.0), (Mirror::Z, 4.0)] {
         let mut scene = mirrored_vectors(mirror);

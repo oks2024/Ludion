@@ -116,15 +116,20 @@
 24. **Opt-in ORCA for walkers** (an external game's request 0004 §6; owner ruling 2026-11-19, brings "Avoidance beyond
     separation" into scope and subsumes an external game's draft 0029). `NavAgent.avoidance` swaps the separation push
     for an ORCA velocity in the xz plane (a 2D linear program, no sampling, no iteration count to tune), capped at
-    `speed`. An agent without it steers exactly as before. Walkers only; a flyer with `avoidance` is rejected
-    (`L1528`). A route `at_link`/`at_blocker` stands still with no avoidance, as it does with separation.
+    `speed`. An agent without it steers exactly as before. Flyers have it too (an external game's request, under
+    the approved run amendment): `radius` is required (`L1528`), ORCA is 3D, or 2D in the `ThrustMotor` plane,
+    and sphere casts add hard static constraints, a blocked flyer taking the smallest clear turn (15° steps to 105°); the turn cap wins over avoidance, and
+    walkers and flyers never avoid each other. A route `at_link`/`at_blocker` stands still with no avoidance, as it does with separation.
 25. **Inputs are start-of-tick hashed state.** Neighbour agents: the `k_nearest` neighbours on `neighbor_layers` (at
     most `max_neighbors`, in `(distance², handle)` order) that are walking `NavAgent`s, each with its previous
     `NavSteering.velocity` and its radius (`avoidance.radius`, else its class radius). Obstacles: every enabled
     `NavObstacle` within range, in ascending entity order after the agents, each with its `NavObstacleState.velocity`.
     Other index items are ignored; a neighbour whose `|dy|` exceeds the agent's class height is ignored. The query
     radius is `radius + max_body_radius + speed · horizon_s`. Each agent is a pure function of this state, computed
-    in the existing parallel phase, so results do not depend on the thread count.
+    in the existing parallel phase, so results do not depend on the thread count. Flyers: neighbours are the flying
+    agents (radius `avoidance.radius`, else 0, with the 3D `NavSteering.velocity`), the same obstacles in 3D, and
+    for static constraints sphere casts on the last completed physics step (`only_fixed`, own entity excluded). A
+    planar flyer drops what is off its plane by more than the summed radii.
 26. **Responsibility and priority.** A neighbour with avoidance and equal `priority` shares the avoidance (½ each).
     A higher-priority neighbour, an agent without avoidance, or an obstacle leaves the agent the whole avoidance (1).
     The agent takes none toward a lower-priority neighbour with avoidance. Equal priority is symmetric, so no entity
@@ -268,8 +273,7 @@ with wave 2b.
 
 - **Tracing `nav_path` queries** — trigger: a game debugging its own queries asks.
 - **A 3D flying field** — trigger: flyers stuck behind geometry in play.
-- **3D avoidance for flyers** — trigger: flyers colliding in play.
-- **Static-edge ORCA lines (walls as constraints)** — trigger: avoiding agents clip corners in corridors.
+- **Static-edge ORCA lines for walkers (walls as constraints)** — trigger: avoiding walkers clip corners in corridors.
 - **Links in flow fields** — trigger: a chasing crowd that must climb.
 - **Voxel-derived walkability** — trigger: a voxel room the collider sampler misreads.
 - **A door that one class may open and others not** (per-class `mode` on one blocker) — trigger: a game asks.

@@ -262,8 +262,8 @@ interact beats cost.
 
 ## Avoidance
 
-`NavAgent.avoidance` (walkers only) replaces the separation push with an ORCA velocity (reciprocal velocity
-obstacles in the xz plane), capped at `speed`:
+`NavAgent.avoidance` replaces the separation push with an ORCA velocity (reciprocal velocity obstacles; in the
+xz plane for walkers), capped at `speed`:
 
 ```yaml
 NavAgent:
@@ -280,7 +280,17 @@ NavAgent:
   `block` blocker included); otherwise the agent takes its seek. An agent `at_link` or `at_blocker` stands still.
 - **Right-hand bias:** with neighbours in range the preferred velocity is nudged 1% to the agent's right, so an
   exactly head-on pair (guards walking the same cell-centre line) parts to opposite sides instead of deadlocking.
-- **Limits:** no wall constraints (a crowd can graze a corner) and no flyers (`flying` with `avoidance` is `L1528`).
+- **Limits:** no wall constraints for walkers (a crowd can graze a corner).
+- **Flyers** must write `radius` (no class to default from, `L1528`). They avoid other flyers in free 3D, or in
+  the plane of their own `ThrustMotor` when it has one (ignoring what passes over or under), and yield to
+  obstacles. A flyer without `avoidance` is a point that others dodge fully. Walkers and flyers do not avoid
+  each other.
+- **Static colliders** (flyers only): sphere casts `speed × horizon_s` ahead, along the wanted and the current
+  velocity, stop the flyer reaching a face early. A blocked flyer turns up to 105° to find a clear line, else it
+  stops at the face; concave pockets are not guaranteed. A planar flyer ignores floors and ceilings. An
+  avoiding flyer costs one or two casts per tick, up to 14 more while it is blocked.
+- **A free flyer turns about +Y only,** and only when blocked: going over or under an obstacle is not tried.
+- **`turn_rate_deg` wins over avoidance:** a flyer with a slow turn can clip what it would otherwise miss.
 - A `radius` or `horizon_s` not above 0, or `max_neighbors` outside 1 to 16, is `L1528`. An agent without the field
   steers, and hashes, as before.
 

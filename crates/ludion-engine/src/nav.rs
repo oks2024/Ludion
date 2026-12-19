@@ -31,9 +31,9 @@ use std::cell::RefCell;
 use ludion_ai::{AiLevel, AiRate, GroupMember, rate_due};
 use ludion_components::nav_route::{NavGoal, NavReplan, NavRoute, NavRouteStatus};
 use ludion_components::{
-    Formation, FormationSlot, GroupRouteStatus, NavAgent, NavBehaviour, NavBlocker, NavBlockerMode,
-    NavBlockerShape, NavGroup, NavGroupRoute, NavLink, NavObstacle, NavObstacleState, NavSteering,
-    RejoinStall, SlotStatus,
+    Formation, FormationSlot, GroupRouteStatus, NavAgent, NavAvoidance, NavBehaviour, NavBlocker,
+    NavBlockerMode, NavBlockerShape, NavGroup, NavGroupRoute, NavLink, NavObstacle,
+    NavObstacleState, NavSteering, RejoinStall, SlotStatus,
 };
 use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
@@ -43,10 +43,11 @@ use ludion_core::par;
 use ludion_core::rng::DeterministicRng;
 use ludion_ecs::{SystemCtx, World};
 use ludion_nav::{
-    AvoidAgent, AvoidNeighbor, CellRect, Chokepoints, Clearance, CoarseScratch, ColumnSource,
-    FloorSample, FlowCache, GridParams, NavGrid, NavLinks, NodeId, NodeMark, OffMeshLink, OrcaLine,
-    PathOptions, PathScratch, PathStatus, RouteScratch, SectorGraph, WindowQuery, WindowScratch,
-    avoid_velocity, find_path_linked_with, find_path_window, line_exit, nearest_node,
+    AvoidAgent, AvoidAgent3, AvoidNeighbor, AvoidNeighbor3, CellRect, Chokepoints, Clearance,
+    CoarseScratch, ColumnSource, FloorSample, FlowCache, GridParams, NavGrid, NavLinks, NodeId,
+    NodeMark, OffMeshLink, OrcaLine, OrcaPlane, PathOptions, PathScratch, PathStatus, RouteScratch,
+    SectorGraph, WindowQuery, WindowScratch, avoid_velocity, avoid_velocity_3d,
+    avoid_velocity_with, find_path_linked_with, find_path_window, line_exit, nearest_node,
     reachable_within, string_pull_marked, string_pull_window, walkable_line,
 };
 use ludion_physics::{LayerSet, PhysicsError, PhysicsWorld, QueryFilter, StaticBody, ThrustMotor};
@@ -59,7 +60,10 @@ use serde::{Deserialize, Serialize};
 use crate::diagnostics::{offender_key, report_full};
 use crate::hierarchy::world_transform;
 use crate::nav_blockers::{BlockerTable, build_blockers};
-use crate::nav_flyer::{behaviour_velocity, limit_turn, onto_plane};
+use crate::nav_flyer::{
+    LookAhead, behaviour_velocity, from_plane, in_plane, limit_turn, line_in, look_ahead,
+    onto_plane,
+};
 use crate::terrain::TerrainWater;
 
 /// Agents per parallel steering chunk.
@@ -73,6 +77,10 @@ const MAX_COLUMN_LAYERS: usize = 32;
 const SAMPLE_CHUNK: usize = 64;
 /// Most columns a grid may have.
 const MAX_COLUMNS: u64 = 1 << 22;
+/// Centres this close are coincident to an avoiding flyer, which then takes the other to be
+/// [`COINCIDENT_NUDGE`] away.
+const COINCIDENT: f32 = 1e-4;
+const COINCIDENT_NUDGE: f32 = 1e-3;
 
 /// One agent size: the grid built for it drops floors it cannot stand on, fit under or wade.
 ///
@@ -1969,13 +1977,26 @@ enum MateRole {
     Unassigned,
 }
 
+/// What decides who gives way to an agent.
+#[derive(Clone, Copy)]
+struct Peer {
+    has_avoidance: bool,
+    priority: u32,
+    mate: Option<Mate>,
+}
+
 /// One walking agent as its neighbours' avoidance sees it: start-of-tick state only.
 struct AvoidBody {
     radius: f32,
     velocity: [f32; 2],
-    has_avoidance: bool,
-    priority: u32,
-    mate: Option<Mate>,
+    peer: Peer,
+}
+
+/// One flying agent as other flyers' avoidance sees it; without `avoidance` it is a point.
+struct FlyerBody {
+    radius: f32,
+    velocity: [f32; 3],
+    peer: Peer,
 }
 
 /// One enabled [`NavObstacle`] as avoiding agents see it: its pose and last-step motion.
@@ -1985,11 +2006,16 @@ struct ObstacleBody {
     radius: f32,
 }
 
-/// The walking agents and enabled obstacles by ascending entity, built only when some agent has `avoidance`.
-struct AvoidTable {
+/// The walking agents, flying agents and enabled obstacles by ascending entity, built only when some agent has
+/// `avoidance`. Walkers and flyers are apart: neither avoids the other.
+struct AvoidTable<'a> {
     bodies: Vec<(EntityId, AvoidBody)>,
+    flyers: Vec<(EntityId, FlyerBody)>,
     obstacles: Vec<ObstacleBody>,
     max_body_radius: f32,
+    max_flyer_radius: f32,
+    /// What flyers cast against for static colliders.
+    physics: Option<&'a PhysicsWorld>,
     dt: f32,
 }
 
@@ -1998,6 +2024,12 @@ struct AvoidTable {
 struct AvoidScratch {
     lines: Vec<OrcaLine>,
     neighbors: Vec<AvoidNeighbor>,
+    /// A flyer's static constraints, and the planar solver's copy of them.
+    fixed: Vec<OrcaPlane>,
+    fixed_lines: Vec<OrcaLine>,
+    neighbors3: Vec<AvoidNeighbor3>,
+    planes: Vec<OrcaPlane>,
+    relaxed: Vec<OrcaPlane>,
 }
 
 /// What the serial write-back does to an agent's [`NavRoute`] before applying the steering result.
@@ -2823,7 +2855,10 @@ fn trail_rejoin(
 ///
 /// A flying agent's velocity comes from its `behaviour` toward its aim (see [`NavAgent`]), in the
 /// plane of its own `ThrustMotor` when that has one, then separation, then the `turn_rate_deg` cap
-/// on the change of direction. A target entity's velocity is read from its motion between steers. A
+/// on the change of direction. With `NavAgent.avoidance`, ORCA replaces separation
+/// (`ludion_nav::avoid_velocity_3d`, or the 2D solver in the motor's plane) among the other flyers and
+/// the obstacles, and sphere casts along its way keep it off static colliders and turn it toward a
+/// clear line. Flyers and walkers do not avoid each other, and the turn cap wins over avoidance. A target entity's velocity is read from its motion between steers. A
 /// walker with a flyer-only setting walks as plain `seek` and reports `L1529` once.
 ///
 /// An agent whose `AiRate` is `reduced` or `group_only` is planned and steered only on its cadence
@@ -3110,37 +3145,53 @@ pub fn nav_steer(world: &mut World, ctx: &SystemCtx) {
             })
             .collect()
     });
-    let avoid_table = steers
-        .iter()
-        .any(|s| s.agent.avoidance.is_some() && !s.agent.flying)
-        .then(|| {
-            let bodies: Vec<(EntityId, AvoidBody)> = steers
-                .iter()
-                .filter(|s| !s.agent.flying && s.class.is_some())
-                .map(|s| {
-                    (
-                        s.entity,
-                        AvoidBody {
-                            radius: s.radius,
-                            velocity: [s.velocity[0], s.velocity[2]],
-                            has_avoidance: s.agent.avoidance.is_some(),
-                            priority: s.agent.avoidance.map_or(0, |a| a.priority),
-                            mate: s.mate,
-                        },
-                    )
-                })
-                .collect();
-            let max_body_radius = obstacles.iter().map(|o| o.radius).fold(
-                bodies.iter().fold(0.0f32, |m, (_, b)| m.max(b.radius)),
-                f32::max,
-            );
-            AvoidTable {
-                bodies,
-                obstacles,
-                max_body_radius,
-                dt: ctx.dt.max(1e-4),
-            }
-        });
+    let avoid_table = steers.iter().any(|s| s.agent.avoidance.is_some()).then(|| {
+        let peer = |s: &Steer| Peer {
+            has_avoidance: s.agent.avoidance.is_some(),
+            priority: s.agent.avoidance.map_or(0, |a| a.priority),
+            mate: s.mate,
+        };
+        let bodies: Vec<(EntityId, AvoidBody)> = steers
+            .iter()
+            .filter(|s| !s.agent.flying && s.class.is_some())
+            .map(|s| {
+                (
+                    s.entity,
+                    AvoidBody {
+                        radius: s.radius,
+                        velocity: [s.velocity[0], s.velocity[2]],
+                        peer: peer(s),
+                    },
+                )
+            })
+            .collect();
+        let flyers: Vec<(EntityId, FlyerBody)> = steers
+            .iter()
+            .filter(|s| s.agent.flying)
+            .map(|s| {
+                (
+                    s.entity,
+                    FlyerBody {
+                        radius: s.agent.avoidance.and_then(|a| a.radius).unwrap_or(0.0),
+                        velocity: s.velocity,
+                        peer: peer(s),
+                    },
+                )
+            })
+            .collect();
+        let widest = |agents: f32| obstacles.iter().map(|o| o.radius).fold(agents, f32::max);
+        let max_body_radius = widest(bodies.iter().fold(0.0f32, |m, (_, b)| m.max(b.radius)));
+        let max_flyer_radius = widest(flyers.iter().fold(0.0f32, |m, (_, b)| m.max(b.radius)));
+        AvoidTable {
+            bodies,
+            flyers,
+            obstacles,
+            max_body_radius,
+            max_flyer_radius,
+            physics: world.resource::<PhysicsWorld>(),
+            dt: ctx.dt.max(1e-4),
+        }
+    });
     let due_ix: Vec<usize> = (0..steers.len()).filter(|&i| steers[i].due).collect();
     let chunks = par::par_map_chunks(&due_ix, STEER_CHUNK, |_, chunk| {
         let mut scratch: Vec<Neighbor> = Vec::new();
@@ -3493,7 +3544,7 @@ fn update_obstacles(world: &mut World, ctx: &SystemCtx) -> Vec<ObstacleBody> {
     out
 }
 
-/// The share of the avoidance `me` takes toward `body`: a member of a queued unit gives way fully to
+/// The share of the avoidance `me` takes toward the agent `other`: a member of a queued unit gives way fully to
 /// a member of a unit holding a span it waits for (`yields`, from [`yield_pairs`]), whatever either
 /// member's role, unassigned included, and is ignored by it; within one unit, an unassigned member
 /// gives way fully to a slotted mate and a settled member to a transiting mate (each ignored by the
@@ -3501,33 +3552,33 @@ fn update_obstacles(world: &mut World, ctx: &SystemCtx) -> Vec<ObstacleBody> {
 fn responsibility(
     me: Option<Mate>,
     priority: u32,
-    body: &AvoidBody,
+    other: &Peer,
     yields: &[(EntityId, EntityId)],
 ) -> f32 {
-    if let (Some(me), Some(other)) = (me, body.mate)
-        && me.unit != other.unit
+    if let (Some(me), Some(mate)) = (me, other.mate)
+        && me.unit != mate.unit
     {
-        if yields.binary_search(&(me.unit, other.unit)).is_ok() {
+        if yields.binary_search(&(me.unit, mate.unit)).is_ok() {
             return 1.0;
         }
-        if yields.binary_search(&(other.unit, me.unit)).is_ok() {
+        if yields.binary_search(&(mate.unit, me.unit)).is_ok() {
             return 0.0;
         }
     }
-    if let (Some(me), Some(other)) = (me, body.mate)
-        && me.unit == other.unit
+    if let (Some(me), Some(mate)) = (me, other.mate)
+        && me.unit == mate.unit
     {
         use MateRole::{Settled, Transit, Unassigned};
-        match (me.role, other.role) {
+        match (me.role, mate.role) {
             (Unassigned, Unassigned) => {}
             (Unassigned, _) | (Settled, Transit) => return 1.0,
             (_, Unassigned) | (Transit, Settled) => return 0.0,
             _ => {}
         }
     }
-    if !body.has_avoidance || body.priority > priority {
+    if !other.has_avoidance || other.priority > priority {
         1.0
-    } else if body.priority == priority {
+    } else if other.priority == priority {
         0.5
     } else {
         0.0
@@ -3586,7 +3637,18 @@ fn steer_one(
         Some(a) => waiting(a.status),
         None => steer.route.as_ref().is_some_and(|r| waiting(r.status)),
     };
-    if let (Some(avoidance), Some(table), false, false) =
+    if let (Some(avoidance), Some(table), true) = (agent.avoidance, avoid, agent.flying) {
+        velocity = avoid_flyer(
+            steer,
+            &avoidance,
+            table,
+            index,
+            yields,
+            velocity,
+            scratch,
+            avoid_scratch,
+        );
+    } else if let (Some(avoidance), Some(table), false, false) =
         (agent.avoidance, avoid, agent.flying, at_link)
     {
         let height = view.map_or(0.0, |v| v.height);
@@ -3610,7 +3672,7 @@ fn steer_one(
             if (n.center[1] - pos[1]).abs() > height {
                 continue;
             }
-            let responsibility = responsibility(steer.mate, avoidance.priority, body, yields);
+            let responsibility = responsibility(steer.mate, avoidance.priority, &body.peer, yields);
             avoid_scratch.neighbors.push(AvoidNeighbor {
                 position: [n.center[0], n.center[2]],
                 velocity: body.velocity,
@@ -3694,6 +3756,162 @@ fn steer_one(
         advance,
         rejoin_index,
     }
+}
+
+/// An avoiding flyer's velocity for `preferred`, its behaviour's velocity: ORCA among the flyers in its
+/// index neighbourhood and the obstacles, under the static faces it looks ahead to. A planar flyer
+/// solves in its plane, ignoring what passes over or under it.
+#[allow(clippy::too_many_arguments)]
+fn avoid_flyer(
+    steer: &Steer,
+    avoidance: &NavAvoidance,
+    table: &AvoidTable,
+    index: &Index3d,
+    yields: &[(EntityId, EntityId)],
+    preferred: [f32; 3],
+    scratch: &mut Vec<Neighbor>,
+    avoid_scratch: &mut AvoidScratch,
+) -> [f32; 3] {
+    let Steer {
+        entity, agent, pos, ..
+    } = steer;
+    let plane = steer.flight.plane;
+    let radius = avoidance.radius.unwrap_or(0.0);
+    let reach = radius + table.max_flyer_radius + agent.speed * avoidance.horizon_s;
+    let preferred = onto_plane(preferred, plane);
+    let level = |at: [f32; 3], other: f32| {
+        plane.is_none_or(|plane| {
+            let off = sub3(
+                sub3(at, *pos),
+                from_plane(in_plane(sub3(at, *pos), plane), plane),
+            );
+            off.iter().all(|c| c.abs() <= radius + other)
+        })
+    };
+
+    // Coincident centres give a solver no way out, so the pair is told apart by entity order along X,
+    // which lies in both planes. An obstacle counts as the greater.
+    let apart = |at: [f32; 3], greater: bool| {
+        let off = sub3(at, *pos);
+        if off[0] * off[0] + off[1] * off[1] + off[2] * off[2] > COINCIDENT * COINCIDENT {
+            return at;
+        }
+        let side = if greater { 1.0 } else { -1.0 };
+        [pos[0] + side * COINCIDENT_NUDGE, pos[1], pos[2]]
+    };
+
+    let neighbors = &mut avoid_scratch.neighbors3;
+    neighbors.clear();
+    let filter = Filter::new(agent.neighbor_layers).excluding(Handle::entity(*entity));
+    index.k_nearest(
+        *pos,
+        avoidance.max_neighbors as usize,
+        reach,
+        &filter,
+        scratch,
+    );
+    for n in scratch.iter() {
+        let Some(other) = n.handle.as_entity() else {
+            continue;
+        };
+        let Ok(found) = table.flyers.binary_search_by_key(&other, |(e, _)| *e) else {
+            continue;
+        };
+        let body = &table.flyers[found].1;
+        if level(n.center, body.radius) {
+            neighbors.push(AvoidNeighbor3 {
+                position: apart(n.center, other > *entity),
+                velocity: body.velocity,
+                radius: body.radius,
+                responsibility: responsibility(steer.mate, avoidance.priority, &body.peer, yields),
+            });
+        }
+    }
+    for obstacle in &table.obstacles {
+        let away = onto_plane(sub3(obstacle.position, *pos), plane);
+        let far = away[0] * away[0] + away[1] * away[1] + away[2] * away[2] > reach * reach;
+        if !far && level(obstacle.position, obstacle.radius) {
+            neighbors.push(AvoidNeighbor3 {
+                position: apart(obstacle.position, true),
+                velocity: obstacle.velocity,
+                radius: obstacle.radius,
+                responsibility: 1.0,
+            });
+        }
+    }
+
+    avoid_scratch.fixed.clear();
+    let preferred = match table.physics {
+        Some(physics) => look_ahead(
+            physics,
+            &LookAhead {
+                entity: *entity,
+                pos: *pos,
+                radius,
+                speed: agent.speed,
+                horizon_s: avoidance.horizon_s,
+                plane,
+            },
+            preferred,
+            steer.velocity,
+            &mut avoid_scratch.fixed,
+        ),
+        None => preferred,
+    };
+
+    let Some(plane) = plane else {
+        let me = AvoidAgent3 {
+            position: *pos,
+            velocity: steer.velocity,
+            preferred,
+            radius,
+            max_speed: agent.speed,
+            horizon_s: avoidance.horizon_s,
+            dt: table.dt,
+        };
+        return avoid_velocity_3d(
+            &me,
+            &avoid_scratch.fixed,
+            neighbors,
+            &mut avoid_scratch.planes,
+            &mut avoid_scratch.relaxed,
+        );
+    };
+    avoid_scratch.neighbors.clear();
+    avoid_scratch
+        .neighbors
+        .extend(neighbors.iter().map(|n| AvoidNeighbor {
+            position: in_plane(n.position, plane),
+            velocity: in_plane(n.velocity, plane),
+            radius: n.radius,
+            responsibility: n.responsibility,
+        }));
+    avoid_scratch.fixed_lines.clear();
+    avoid_scratch
+        .fixed_lines
+        .extend(avoid_scratch.fixed.iter().map(|c| line_in(c, plane)));
+    let me = AvoidAgent {
+        position: in_plane(*pos, plane),
+        velocity: in_plane(steer.velocity, plane),
+        preferred: in_plane(preferred, plane),
+        radius,
+        max_speed: agent.speed,
+        horizon_s: avoidance.horizon_s,
+        dt: table.dt,
+    };
+    from_plane(
+        avoid_velocity_with(
+            &me,
+            &avoid_scratch.fixed_lines,
+            &avoid_scratch.neighbors,
+            &mut avoid_scratch.lines,
+        ),
+        plane,
+    )
+}
+
+fn sub3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
 
 /// A walking formation member's seek under its [`MemberMode`], checked by a one-cell walk on the grid (a
@@ -4410,8 +4628,8 @@ pub(crate) fn debug_present(world: &World) -> Vec<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::{
-        AvoidBody, Coarse, Mate, MateRole, NavAgent, NavClass, NavConfig, SystemCtx, World,
-        pairs_from, responsibility,
+        Coarse, Mate, MateRole, NavAgent, NavClass, NavConfig, Peer, SystemCtx, World, pairs_from,
+        responsibility,
     };
     use crate::Transform;
     use ludion_core::ids::EntityId;
@@ -4744,10 +4962,8 @@ mod tests {
         })
     }
 
-    fn body(mate: Option<Mate>, priority: u32) -> AvoidBody {
-        AvoidBody {
-            radius: 0.4,
-            velocity: [0.0; 2],
+    fn body(mate: Option<Mate>, priority: u32) -> Peer {
+        Peer {
             has_avoidance: true,
             priority,
             mate,

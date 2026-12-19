@@ -3,7 +3,8 @@
 //!
 //! One half-plane of permitted velocities per neighbour, then a 2D linear program picks the permitted
 //! velocity closest to the preferred one. When the half-planes are jointly infeasible, a second program
-//! minimises the worst violation instead. Pure and allocation-free given the caller's `lines` scratch, so a
+//! minimises the worst violation instead. [`avoid_velocity_with`] also takes fixed lines, which that second
+//! program never relaxes. Pure and allocation-free given the caller's `lines` scratch, so a
 //! parallel phase can call it per agent.
 //!
 //! ```
@@ -22,10 +23,10 @@ use ludion_core::math::sqrt;
 
 /// The sideways share of the preferred velocity added when there are neighbours: it breaks the exact
 /// head-on symmetry, and each agent steers to its own right, so a pair part to opposite sides.
-const RIGHT_BIAS: f32 = 0.01;
+pub(crate) const RIGHT_BIAS: f32 = 0.01;
 
 /// Below this a length, determinant or denominator counts as zero.
-const EPSILON: f32 = 1e-6;
+pub(crate) const EPSILON: f32 = 1e-6;
 
 /// A neighbour as the avoiding agent sees it.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -110,7 +111,22 @@ pub fn avoid_velocity(
     neighbors: &[AvoidNeighbor],
     lines: &mut Vec<OrcaLine>,
 ) -> [f32; 2] {
+    avoid_velocity_with(agent, &[], neighbors, lines)
+}
+
+/// [`avoid_velocity`] under `fixed` half-planes that are never relaxed for a neighbour's sake: when the
+/// neighbour lines are infeasible, only their violation is traded off. When the fixed lines are infeasible on
+/// their own, the neighbours are ignored and the result satisfies the fixed lines that came before the first
+/// impossible one. `lines` is scratch, cleared on entry.
+pub fn avoid_velocity_with(
+    agent: &AvoidAgent,
+    fixed: &[OrcaLine],
+    neighbors: &[AvoidNeighbor],
+    lines: &mut Vec<OrcaLine>,
+) -> [f32; 2] {
     lines.clear();
+    lines.extend_from_slice(fixed);
+    let hard = fixed.len();
     for n in neighbors {
         if n.responsibility <= 0.0 {
             continue;
@@ -118,7 +134,7 @@ pub fn avoid_velocity(
         lines.push(neighbor_line(agent, n));
     }
     let count = lines.len();
-    let preferred = if count > 0 {
+    let preferred = if count > hard {
         [
             agent.preferred[0] + agent.preferred[1] * RIGHT_BIAS,
             agent.preferred[1] - agent.preferred[0] * RIGHT_BIAS,
@@ -127,14 +143,13 @@ pub fn avoid_velocity(
         agent.preferred
     };
     let mut result = [0.0; 2];
-    let failed = linear_program_2(
-        lines,
-        agent.max_speed,
-        Objective::Closest(preferred),
-        &mut result,
-    );
+    let objective = Objective::Closest(preferred);
+    if linear_program_2(&lines[..hard], agent.max_speed, objective, &mut result) < hard {
+        return result;
+    }
+    let failed = linear_program_2(lines, agent.max_speed, objective, &mut result);
     if failed < count {
-        linear_program_3(lines, failed, agent.max_speed, &mut result);
+        linear_program_3(lines, hard, failed, agent.max_speed, &mut result);
     }
     result
 }
@@ -274,23 +289,25 @@ fn linear_program_1(
     true
 }
 
-/// The lines are jointly infeasible from `begin` on: minimise the worst violation. Projected lines are pushed
-/// after the originals and truncated again.
+/// The lines are jointly infeasible from `begin` on: minimise the worst violation of those past the first
+/// `hard`, which stay constraints. Projected lines are pushed after the originals and truncated again.
 fn linear_program_3(
     lines: &mut Vec<OrcaLine>,
+    hard: usize,
     begin: usize,
     max_speed: f32,
     result: &mut [f32; 2],
 ) {
     let count = lines.len();
     let mut worst = 0.0f32;
-    for i in begin..count {
+    for i in begin.max(hard)..count {
         let line = lines[i];
         if -dot(line.normal, sub(*result, line.point)) <= worst {
             continue;
         }
         lines.truncate(count);
-        for k in 0..i {
+        lines.extend_from_within(..hard);
+        for k in hard..i {
             let other = lines[k];
             let diff = sub(other.normal, line.normal);
             let len = sqrt(dot(diff, diff));
@@ -318,5 +335,134 @@ fn linear_program_3(
         }
         lines.truncate(count);
         worst = (-dot(line.normal, sub(*result, line.point))).max(0.0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn agent(preferred: [f32; 2], max_speed: f32) -> AvoidAgent {
+        AvoidAgent {
+            position: [0.0, 0.0],
+            velocity: [1.0, 0.0],
+            preferred,
+            radius: 0.5,
+            max_speed,
+            horizon_s: 1.5,
+            dt: 0.02,
+        }
+    }
+
+    fn neighbor(position: [f32; 2], velocity: [f32; 2], responsibility: f32) -> AvoidNeighbor {
+        AvoidNeighbor {
+            position,
+            velocity,
+            radius: 0.5,
+            responsibility,
+        }
+    }
+
+    fn ring() -> Vec<AvoidNeighbor> {
+        [
+            [1.1, 0.0],
+            [0.55, 0.95],
+            [-0.55, 0.95],
+            [-1.1, 0.0],
+            [-0.55, -0.95],
+            [0.55, -0.95],
+        ]
+        .iter()
+        .map(|&p| neighbor(p, [-p[0], -p[1]], 0.5))
+        .collect()
+    }
+
+    fn pinned_cases() -> Vec<[u32; 2]> {
+        let cases = [
+            (
+                agent([2.0, 0.0], 3.0),
+                vec![neighbor([3.0, 0.0], [-1.0, 0.0], 0.5)],
+            ),
+            (
+                agent([2.0, 0.3], 3.0),
+                vec![neighbor([2.0, 2.0], [0.0, -1.0], 0.5)],
+            ),
+            (agent([1.0, 0.7], 2.0), ring()),
+            (
+                agent([1.5, 0.2], 3.0),
+                vec![neighbor([0.4, 0.3], [0.0, 0.0], 0.5)],
+            ),
+            (
+                agent([2.0, 0.1], 3.0),
+                vec![
+                    neighbor([2.0, 0.2], [-1.0, 0.0], 1.0),
+                    neighbor([1.5, -1.0], [0.0, 0.5], 0.0),
+                    neighbor([2.5, 1.0], [-0.5, -0.5], 0.5),
+                ],
+            ),
+            (
+                agent([4.0, 3.0], 2.0),
+                vec![neighbor([2.5, 1.5], [-1.0, -0.5], 0.5)],
+            ),
+        ];
+        let mut lines = Vec::new();
+        cases
+            .iter()
+            .map(|(a, n)| avoid_velocity(a, n, &mut lines).map(f32::to_bits))
+            .collect()
+    }
+
+    fn fixed_line(point: [f32; 2], normal: [f32; 2]) -> OrcaLine {
+        OrcaLine { point, normal }
+    }
+
+    fn violation(line: &OrcaLine, v: [f32; 2]) -> f32 {
+        -dot(line.normal, sub(v, line.point))
+    }
+
+    #[test]
+    fn a_fixed_line_holds_when_the_neighbors_are_infeasible() {
+        let (a, n) = (agent([1.0, 0.7], 2.0), ring());
+        let line = fixed_line([0.0, 0.0], [-1.0, 0.0]);
+        let mut lines = Vec::new();
+        assert!(violation(&line, avoid_velocity(&a, &n, &mut lines)) > 0.1);
+        let v = avoid_velocity_with(&a, &[line], &n, &mut lines);
+        assert!(violation(&line, v) <= 1e-5, "{v:?}");
+    }
+
+    #[test]
+    fn fixed_lines_hold_with_no_neighbors() {
+        let fixed = [
+            fixed_line([0.5, 0.0], [-1.0, 0.0]),
+            fixed_line([0.0, 0.25], [0.0, -1.0]),
+        ];
+        let v = avoid_velocity_with(&agent([2.0, 1.0], 3.0), &fixed, &[], &mut Vec::new());
+        assert_eq!(v, [0.5, 0.25]);
+    }
+
+    #[test]
+    fn no_fixed_lines_is_avoid_velocity() {
+        let (a, n) = (agent([1.0, 0.7], 2.0), ring());
+        let mut lines = Vec::new();
+        assert_eq!(
+            avoid_velocity_with(&a, &[], &n, &mut lines).map(f32::to_bits),
+            avoid_velocity(&a, &n, &mut lines).map(f32::to_bits)
+        );
+    }
+
+    #[test]
+    fn avoid_velocity_bits_are_pinned() {
+        // Head-on, crossing, infeasible ring, overlapping, responsibilities 1 / 0 / 0.5, over max speed.
+        assert_eq!(
+            pinned_cases(),
+            [
+                [1071930413, 3206642071],
+                [1067806585, 3202117419],
+                [1057132030, 3149629952],
+                [3222712974, 3220042115],
+                [1069294168, 3213726954],
+                [1073703890, 1040819499],
+            ]
+        );
     }
 }
