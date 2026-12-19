@@ -4,7 +4,7 @@ description: Checkpoints — capture the world into a named slot, restore after 
 
 # Checkpoints
 
-**Scope:** Capturing the whole world into a named in-memory slot and restoring it from a system — `Checkpoints`, what a restore rewinds and keeps, how it records and replays, and the one disk slot that survives a quit. Suspending the exact run to disk is `ludion docs player-profiles`; rebuilding the scene from text is `ludion docs scene-transitions`; the gameplay clock a restore rebases is `ludion docs game-clock`.
+**Scope:** Capturing the whole world into a named in-memory slot and restoring it from a system — `Checkpoints`, what a restore rewinds and keeps, how it records and replays, and the disk files that survive a quit (the Continue slot and named files). Suspending the exact run to disk is `ludion docs player-profiles`; rebuilding the scene from text is `ludion docs scene-transitions`; the gameplay clock a restore rebases is `ludion docs game-clock`.
 
 A checkpoint is a **sim event inside the session**. A system captures at a threshold, and after a death restores the slot: the world is as it was, while the frame, the held input, the live profile and an open run recording carry on. A run with deaths stays one linear, replayable recording.
 
@@ -75,7 +75,7 @@ An engine built with `.checkpoints(..)` answers four verbs; each applies at the 
 - `checkpoint.capture {name}`, `checkpoint.restore {name}`, `checkpoint.discard {name}` — recorded as commands, so a replay re-dispatches them (a live command during playback is refused). A refused capture or restore is an error carrying the diagnostic below (`L4200`-`L4204`); discarding an unknown name is not an error.
 - Without `.checkpoints(..)` every verb, `list` included, is `L4210`.
 - A restore emits `scene.changed` with kind `checkpoint_restore` (a game's `Checkpoints::restore` and `load_disk` do too); `engine.restore` still emits `restore`.
-- `persist` and `load_disk` have no wire verb.
+- `persist`, `load_disk` and the checkpoint files have no wire verb.
 
 ## Refusals
 
@@ -94,16 +94,16 @@ A refused restore carries a `kind`. Pick player-facing words from `kind`, never 
 | `L1560` | `max_slots` is 0 or above 64 (a build error) |
 | `L4200` | restore of a name with no slot |
 | `L4201` | capture of a new name past `max_slots`; nothing is evicted, recapturing a held name is fine |
-| `L4202` | a name that is empty, over 64 characters or outside `[A-Za-z0-9_.-]` |
+| `L4202` | a name that is empty, over 64 characters or outside `[A-Za-z0-9_.-]`; more rules for Checkpoint files |
 | `L4203` | the capture failed (the solver or projectile pool could not be encoded); the old slot is kept |
 | `L4204` | the slot could not be restored |
-| `L4208` | the disk slot could not be written or removed (an error; the previous file stays) |
-| `L4209` | a disk read was refused, at boot or `load_disk` (see Disk slot) |
+| `L4208` | the disk slot or a checkpoint file could not be written or removed (an error; the previous file stays) |
+| `L4209` | a disk read was refused, at boot, `load_disk` or `load_file` (see Disk slot, Checkpoint files) |
 | `L4210` | a `checkpoint.*` command on an engine built without `.checkpoints(..)` (an error) |
 
 ## Disk slot
 
-One held slot can be written to `save/checkpoint.json`, so a Continue survives a quit. The path is fixed; a game that never calls `persist` never writes.
+One held slot can be written to `save/checkpoint.json`, so a Continue survives a quit. This is the Continue slot: its path is fixed, and a game that never calls `persist` never writes it. Several saved worlds are § Checkpoint files.
 
 ```rust
 use ludion::prelude::*;
@@ -133,6 +133,32 @@ fn continue_logic(world: &mut World, _ctx: &SystemCtx) {
 
 **Continue policy:** offer `RunSave::pending()` first (the exact quit moment); fall back to `disk()` (the last threshold). Quit versus suspend: a quit that wants the exact moment suspends; a game that only wants a threshold persists at the capture and needs nothing at quit.
 
+## Checkpoint files
+
+A game can keep several whole worlds on disk, one per `save/checkpoints/<name>.json`. A name follows the slot-name rule, may not be a Windows device name before the first `.` (`nul`, `com3.x`), and may not differ only by case from a listed file; `summary` holds at most 256 UTF-8 bytes. Breaking a rule is `L4202` and writes nothing. The case rule depends on the host's file list, so it shows only in `disk_error()` and the log, and a replay does not report it; `load_file` and `discard_file` accept any casing of a listed name. Each file uses the Continue slot's envelope, durable write, backup and strict refusal. Writing over a refused file backs it up first.
+
+```rust
+use ludion::prelude::*;
+
+fn save_menu_logic(world: &mut World, _ctx: &SystemCtx) {
+    let checkpoints = world.resource_mut::<Checkpoints>().unwrap();
+    checkpoints.persist_file("file-1", "Frame 1200"); // the live world
+    checkpoints.persist_slot_file("file-2", "b_to_c", "Frame 900"); // a held slot
+    let loadable = checkpoints.file("file-1").is_some_and(|f| f.refusal.is_none());
+    if loadable {
+        checkpoints.load_file("file-1");
+    }
+    checkpoints.discard_file("old"); // an unknown name is not an error
+}
+```
+
+- `files()` lists `CheckpointFileInfo { name, refusal, header }` sorted by name: every file read at boot or written since. `refusal: None` means the file passed the strict read; a load can still refuse. `header` is `CheckpointFileHeader { frame, game_frame, scene, slot, summary, build }`, `None` when the file is unreadable; `summary` is the game's own text.
+- **Live or slot.** `persist_file` writes the world at the boundary; it holds no slot and `max_slots` does not apply. `load_file` of it leaves the store alone (`slot` is `None`). A `persist_slot_file` file lands in the store under that slot's name, so `restore(name)` works after it; a full store is `L4201` and the file is kept.
+- **Boot.** A persisting host reads every file's envelope, not its world. A refused one is reported (`L4209`) and **kept**, listed with its `refusal`, so a menu can show "made by another build". It does not set `disk_error()`.
+- **Load.** `load_file` refuses like `load_disk`, with the same `kind`s: a garbled, newer, other-build or unrestorable file is renamed to `<name>.json.bak.<hash>` and leaves the list; while recording the file is kept (`Recording`); a missing file is `Unreadable`. `last_restore()` names the file.
+- **Drain order.** After every capture: `discard_disk`, each `discard_file`, `persist`, then each `persist_file`/`persist_slot_file` in call order, then the last restore. A live write therefore holds the world from before a same-frame restore.
+- A host that keeps no saves writes nothing and only updates `files()`. A replay or playback sees an empty list, so read it in a menu, not in the simulation of a recorded run. Files never enter the `WorldHash` or the snapshot.
+
 ## Suspend, checkpoint or restart
 
 | you want | use | the file | frame, profile, recording |
@@ -140,13 +166,14 @@ fn continue_logic(world: &mut World, _ctx: &SystemCtx) {
 | "Continue" after a quit, the exact moment | `RunSave::suspend` | `save/suspend.json`, consumed on resume | resume is refused while recording |
 | back to the last threshold after a death | `Checkpoints::restore` | memory only | all continue |
 | "Continue" after a quit, the last threshold | `Checkpoints::persist` / `load_disk` | `save/checkpoint.json`, kept on load | load is refused while recording |
+| several saved worlds to choose from | `Checkpoints::persist_file` / `load_file` | `save/checkpoints/<name>.json`, kept on load | load is refused while recording |
 | a clean level, every change lost | `SceneSwitch::restart` | none | frame and RNG continue; only `Residue` and carried entities survive |
 
 A slot lives and dies with the process unless it was persisted.
 
 ## How a slot is held
 
-A held slot is structured, not JSON: a capture clones each registered component's column plus a typed copy of the resources and entity ids, and a restore installs those columns in bulk. Every registered component must therefore derive `Clone` (`Registry::register` requires it). Only the disk slot is JSON: `persist` renders the slot as the snapshot document, byte-identical to `engine.snapshot` at the capture frame, and `load_disk` restores a document.
+A held slot is structured, not JSON: a capture clones each registered component's column plus a typed copy of the resources and entity ids, and a restore installs those columns in bulk. Every registered component must therefore derive `Clone` (`Registry::register` requires it). Only disk files are JSON: `persist` renders the slot as the snapshot document, byte-identical to `engine.snapshot` at the capture frame, and `load_disk` restores a document.
 
 Because a capture reads no component value, a NaN or infinite float does not fail it. It fails the `persist`: `L4208` carrying the `L0007` message, nothing written, the slot kept and restorable in memory. A restore still costs a world rebuild, so budget it for a fade, not for a frame.
 

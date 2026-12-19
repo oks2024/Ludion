@@ -10,8 +10,8 @@
 //! in the slot stays valid. Requests come from hashed state, so a replay regenerates the slots and
 //! needs no record kind of its own (`Plan/checkpoints.md`).
 
-use std::collections::BTreeMap;
-use std::path::Path;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use ludion_core::codes::code;
@@ -33,6 +33,9 @@ use crate::snapshot::StructuredSnapshot;
 /// The disk slot's path under the save root.
 pub(crate) const CHECKPOINT_PATH: &str = "save/checkpoint.json";
 
+/// The directory of the named checkpoint files under the save root.
+const CHECKPOINT_DIR: &str = "save/checkpoints";
+
 /// The envelope's `format`; a file with a larger one is refused on a load and reads as no disk slot.
 const CHECKPOINT_FORMAT: u32 = 1;
 
@@ -44,6 +47,9 @@ const MAX_SLOTS_LIMIT: u32 = 64;
 
 /// The longest checkpoint name.
 const MAX_NAME_LEN: usize = 64;
+
+/// The most UTF-8 bytes a named file's summary may hold: the boot scan keeps every one in memory.
+const MAX_SUMMARY_BYTES: usize = 256;
 
 /// What [`EngineBuilder::checkpoints`](crate::EngineBuilder::checkpoints) configures.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,6 +94,36 @@ pub struct CheckpointInfo {
     pub game_frame: FrameIndex,
     /// The captured scene's `name:`, when it has one.
     pub scene: Option<String>,
+}
+
+/// What a game can read about one named checkpoint file.
+#[non_exhaustive]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CheckpointFileInfo {
+    /// The file's name, without directory or `.json`.
+    pub name: String,
+    /// Why the file is refused, or `None` when it passed the strict read; a load can still refuse.
+    pub refusal: Option<RefusalKind>,
+    /// What the file says about itself; `None` when it could not be read.
+    pub header: Option<CheckpointFileHeader>,
+}
+
+/// The descriptive part of a named checkpoint file.
+#[non_exhaustive]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CheckpointFileHeader {
+    /// The sim frame the world was captured at.
+    pub frame: FrameIndex,
+    /// The same frame in gameplay time.
+    pub game_frame: FrameIndex,
+    /// The captured scene's `name:`, when it has one.
+    pub scene: Option<String>,
+    /// The held slot the file was written from, `None` for a write of the live world.
+    pub slot: Option<String>,
+    /// The game's own text, as passed to the write.
+    pub summary: String,
+    /// The build that wrote the file.
+    pub build: BuildStamp,
 }
 
 /// Why a restore was refused.
@@ -149,6 +185,15 @@ pub(crate) struct Slot {
     pub(crate) authored_names: StableSet<String>,
 }
 
+/// How filing a disk file's slot went.
+enum Filed {
+    Restored,
+    /// Every slot is held; already reported, the file is kept.
+    Full,
+    /// The restore refused, with its reason.
+    Failed(String),
+}
+
 /// What a world rebuild does to the checkpoint store.
 pub(crate) enum StoreRow {
     /// A scene load starts a fresh session with no slots.
@@ -173,6 +218,8 @@ pub(crate) struct CheckpointState {
     pub(crate) disk_error: Option<Diagnostic>,
     /// The kind of the `L4209` in `disk_error`.
     pub(crate) disk_refusal: Option<RefusalKind>,
+    /// The named files read at a persisting boot or since, by name.
+    files: BTreeMap<String, CheckpointFileInfo>,
     pub(crate) stamp: BuildStamp,
     /// Timed boundary captures and in-memory restores while an offline profiler is armed; `None`
     /// is disarmed, one `Option` test per operation. Host state, never hashed or snapshotted. Disk
@@ -189,6 +236,39 @@ pub(crate) enum RestoreRequest {
     Slot(String),
     /// [`Checkpoints::load_disk`].
     Disk,
+    /// [`Checkpoints::load_file`].
+    File(String),
+}
+
+/// One requested write of a named file.
+pub(crate) struct FileWrite {
+    file: String,
+    /// The held slot to write, `None` for the live world.
+    slot: Option<String>,
+    summary: String,
+}
+
+/// Which disk file an operation is about: the Continue slot or a named file.
+enum DiskTarget {
+    Continue,
+    File(String),
+}
+
+impl DiskTarget {
+    fn path(&self, save_root: &Path) -> PathBuf {
+        match self {
+            DiskTarget::Continue => save_root.join(CHECKPOINT_PATH),
+            DiskTarget::File(name) => save_root.join(CHECKPOINT_DIR).join(format!("{name}.json")),
+        }
+    }
+
+    /// The file's name in a message.
+    fn label(&self) -> String {
+        match self {
+            DiskTarget::Continue => "the disk checkpoint".to_string(),
+            DiskTarget::File(name) => format!("the checkpoint file `{name}`"),
+        }
+    }
 }
 
 /// The capture/restore/discard handle a game system holds, installed by
@@ -200,8 +280,12 @@ pub(crate) enum RestoreRequest {
 /// just captured. A restore wins over a scene switch requested the same frame (`L4205`). The disk
 /// slot rides the same boundary: `discard_disk` runs before `persist`, and `persist` after the
 /// captures, so it writes this frame's capture. `load_disk` is a restore request and shares the
-/// last-wins rule. While a slot is held the `WorldHash` folds in the store's slot metadata (names,
-/// frames, scene, clock; never the bodies), an empty store adds nothing.
+/// last-wins rule. Named files (`save/checkpoints/<name>.json`, one whole world each) follow the
+/// same boundary: every `discard_file` runs after `discard_disk`, and every `persist_file` and
+/// `persist_slot_file` after `persist`, in call order; `load_file` is a restore request too. A live
+/// write therefore writes the world before a same-frame restore. While a slot is held the
+/// `WorldHash` folds in the store's slot metadata (names, frames, scene, clock; never the bodies),
+/// an empty store adds nothing.
 ///
 /// # Example
 /// ```
@@ -215,6 +299,8 @@ pub(crate) enum RestoreRequest {
 /// let checkpoints = engine.world().resource::<Checkpoints>().unwrap();
 /// assert!(checkpoints.slots().is_empty());
 /// assert!(checkpoints.last_restore().is_none());
+/// // Named files are read at a persisting boot; this host keeps none.
+/// assert!(checkpoints.files().is_empty());
 /// ```
 pub struct Checkpoints {
     slots: Vec<CheckpointInfo>,
@@ -227,6 +313,9 @@ pub struct Checkpoints {
     disk_refusal: Option<RefusalKind>,
     pub(crate) persist: Option<String>,
     pub(crate) discard_disk: bool,
+    pub(crate) file_writes: Vec<FileWrite>,
+    pub(crate) file_discards: Vec<String>,
+    files: Vec<CheckpointFileInfo>,
     /// The `WorldHash` term of the held slots' metadata, `None` for an empty store.
     pub(crate) digest: Option<u64>,
 }
@@ -270,8 +359,8 @@ impl Checkpoints {
     /// the world untouched: a host that keeps no saves, a missing file, a store full of other
     /// names (`L4201`), and while a recording is open (`L4209`, the file kept). A garbled or newer
     /// file, one from another build, or one that no longer restores cleanly is `L4209` too, and the
-    /// file is renamed to `checkpoint.json.bak.<hash>`. The last `restore`/`load_disk` in a frame
-    /// wins.
+    /// file is renamed to `checkpoint.json.bak.<hash>`. The last `restore`/`load_disk`/`load_file`
+    /// in a frame wins.
     pub fn load_disk(&mut self) {
         self.restore = Some(RestoreRequest::Disk);
     }
@@ -285,15 +374,78 @@ impl Checkpoints {
         self.disk.as_ref()
     }
 
-    /// The last disk write or load failure (`L4208`, `L4209`), until a request succeeds.
+    /// The last write or load failure of any disk file, the disk slot or a named one (`L4208`,
+    /// `L4209`), until a request succeeds. A named file refused at boot is not one: see
+    /// [`files`](Checkpoints::files).
     pub fn disk_error(&self) -> Option<&Diagnostic> {
         self.disk_error.as_ref()
     }
 
-    /// The kind of the `L4209` that [`disk_error`](Checkpoints::disk_error) holds; `None` with no
-    /// error or a write failure (`L4208`).
+    /// The kind of the `L4209` that [`disk_error`](Checkpoints::disk_error) holds, for any disk
+    /// file; `None` with no error or a write failure (`L4208`).
     pub fn disk_refusal(&self) -> Option<RefusalKind> {
         self.disk_refusal
+    }
+
+    /// Requests that the **live world** be written to `save/checkpoints/<file>.json` at the frame
+    /// boundary, with the game's own `summary` text. No held slot is involved and `max_slots` does
+    /// not apply. Refused with `L4202`: an invalid `file` name (the slot-name rule, and no Windows
+    /// device name such as `nul` or `com1`), one that differs only by case from a listed file, and
+    /// a `summary` over 256 bytes. A persisting host writes crash-durably (a failure is `L4208`,
+    /// the previous file stays) and backs up a refused file of that name first; any other host only
+    /// updates [`files`](Checkpoints::files). Writing is output, so it is safe under a recording.
+    pub fn persist_file(&mut self, file: impl Into<String>, summary: impl Into<String>) {
+        self.file_writes.push(FileWrite {
+            file: file.into(),
+            slot: None,
+            summary: summary.into(),
+        });
+    }
+
+    /// Requests that held slot `slot` be written to `save/checkpoints/<file>.json`, after this
+    /// frame's captures. An unknown slot is refused (`L4200`); otherwise the rules of
+    /// [`persist_file`](Checkpoints::persist_file).
+    pub fn persist_slot_file(
+        &mut self,
+        file: impl Into<String>,
+        slot: impl Into<String>,
+        summary: impl Into<String>,
+    ) {
+        self.file_writes.push(FileWrite {
+            file: file.into(),
+            slot: Some(slot.into()),
+            summary: summary.into(),
+        });
+    }
+
+    /// Requests that the world become the named file's at the frame boundary; the file is kept and
+    /// the frame never moves back. A file written from a held slot also lands in the store under
+    /// that slot's name (`L4201` when full); a file of the live world leaves the store alone.
+    /// Refusals follow [`load_disk`](Checkpoints::load_disk), with a backup named
+    /// `<file>.json.bak.<hash>`, and [`last_restore`](Checkpoints::last_restore) names the file.
+    /// The last `restore`/`load_disk`/`load_file` in a frame wins.
+    pub fn load_file(&mut self, file: impl Into<String>) {
+        self.restore = Some(RestoreRequest::File(file.into()));
+    }
+
+    /// Requests that the named file be deleted at the frame boundary, before any write. An unknown
+    /// name is not an error.
+    pub fn discard_file(&mut self, file: impl Into<String>) {
+        self.file_discards.push(file.into());
+    }
+
+    /// Every named file read at a persisting boot or written since, sorted by name, refused ones
+    /// included. Empty in a replay or playback.
+    ///
+    /// Like [`disk`](Checkpoints::disk) this is disk input a replay never sees: read it in a menu,
+    /// not in the simulation of a recorded run.
+    pub fn files(&self) -> &[CheckpointFileInfo] {
+        &self.files
+    }
+
+    /// The named file `name`'s row, if listed.
+    pub fn file(&self, name: &str) -> Option<&CheckpointFileInfo> {
+        self.files.iter().find(|info| info.name == name)
     }
 
     /// Requests that slot `name` be dropped at the frame boundary, before any capture. An unknown
@@ -318,8 +470,9 @@ impl Checkpoints {
         self.last_restore.as_ref()
     }
 
-    /// `replayed`: the world a replay runs in sees no disk state.
-    pub(crate) fn mirror(state: &CheckpointState, replayed: bool) -> Self {
+    /// `replayed`: the world a replay runs in sees no disk state. `off_disk`: a replay or playback,
+    /// which sees no named files.
+    pub(crate) fn mirror(state: &CheckpointState, replayed: bool, off_disk: bool) -> Self {
         Checkpoints {
             slots: state.slots.values().map(|slot| slot.info.clone()).collect(),
             last_restore: state.last_restore.clone(),
@@ -331,6 +484,13 @@ impl Checkpoints {
             disk_refusal: state.disk_refusal.filter(|_| !replayed),
             persist: None,
             discard_disk: false,
+            file_writes: Vec::new(),
+            file_discards: Vec::new(),
+            files: if replayed || off_disk {
+                Vec::new()
+            } else {
+                state.files.values().cloned().collect()
+            },
             digest: slots_digest(&state.slots),
         }
     }
@@ -389,7 +549,7 @@ fn update_opt_str(hasher: &mut Xxh3, text: Option<&str>) {
 
 /// The on-disk envelope; `slot` is the untouched capture document.
 #[derive(Serialize, Deserialize)]
-struct CheckpointFile<S> {
+struct Envelope<S> {
     format: u32,
     build: BuildStamp,
     name: String,
@@ -400,12 +560,17 @@ struct CheckpointFile<S> {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     scene_path: Option<String>,
     authored_names: Vec<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    summary: String,
+    /// The live world, not a held slot: loading it files nothing in the store.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    live: bool,
     slot: S,
 }
 
 /// The envelope text for `slot`, whose snapshot document is `doc` (trailing newline).
-pub(crate) fn encode(slot: &Slot, doc: &Value, build: &BuildStamp) -> String {
-    let file = CheckpointFile {
+fn encode(slot: &Slot, doc: &Value, build: &BuildStamp, summary: &str, live: bool) -> String {
+    let file = Envelope {
         format: CHECKPOINT_FORMAT,
         build: build.clone(),
         name: slot.info.name.clone(),
@@ -414,6 +579,8 @@ pub(crate) fn encode(slot: &Slot, doc: &Value, build: &BuildStamp) -> String {
         scene: slot.info.scene.clone(),
         scene_path: slot.scene_path.clone(),
         authored_names: slot.authored_names.iter().cloned().collect(),
+        summary: summary.to_string(),
+        live,
         slot: doc,
     };
     let mut text = serde_json::to_string(&file).expect("a JSON value always serializes");
@@ -421,71 +588,158 @@ pub(crate) fn encode(slot: &Slot, doc: &Value, build: &BuildStamp) -> String {
     text
 }
 
-/// Writes the envelope crash-durably; the error is the `L4208` message.
-pub(crate) fn write(
-    path: &Path,
-    slot: &Slot,
-    doc: &Value,
-    build: &BuildStamp,
-) -> Result<(), String> {
-    ludion_core::atomic::write_durable(path, encode(slot, doc, build)).map_err(|e| {
+/// Writes the envelope text crash-durably; the error is the `L4208` message.
+fn write(save_root: &Path, target: &DiskTarget, slot: &str, text: String) -> Result<(), String> {
+    let path = target.path(save_root);
+    ludion_core::atomic::write_durable(&path, text).map_err(|e| {
+        let subject = match target {
+            DiskTarget::Continue => format!("checkpoint `{slot}`"),
+            DiskTarget::File(_) => target.label(),
+        };
         format!(
-            "checkpoint `{}` could not be written to `{}`: {e}",
-            slot.info.name,
+            "{subject} could not be written to `{}`: {e}",
             path.display()
         )
     })
 }
 
-/// Deletes the disk slot; a missing file is success, any other error is the `L4208` message.
-pub(crate) fn remove_file(path: &Path) -> Result<(), String> {
-    match std::fs::remove_file(path) {
+/// Deletes a disk file; a missing one is success, any other error is the `L4208` message.
+fn remove_file(save_root: &Path, target: &DiskTarget) -> Result<(), String> {
+    let path = target.path(save_root);
+    match std::fs::remove_file(&path) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!(
-            "the disk checkpoint `{}` could not be removed: {e}",
+            "{} `{}` could not be removed: {e}",
+            target.label(),
             path.display()
         )),
         _ => Ok(()),
     }
 }
 
-/// Reads the disk slot, for a boot or a load. `Ok(None)` when there is no file; the `Err` is the refusal's
-/// kind and player-readable reason (unreadable, garbled, newer format, another build, bad name).
-pub(crate) fn read_slot(
-    path: &Path,
-    current: &BuildStamp,
-) -> Result<Option<Slot>, (RefusalKind, String)> {
-    let unreadable = |reason: String| (RefusalKind::Unreadable, reason);
-    let text = match std::fs::read_to_string(path) {
+/// Whether `current` takes a file written by `file`'s build. The one place a leniency rule belongs.
+fn accept_build(file: &BuildStamp, current: &BuildStamp) -> Result<(), (RefusalKind, String)> {
+    match crate::run_save::stamp_mismatch(file, current) {
+        Some(reason) => Err((RefusalKind::OtherBuild, reason)),
+        None => Ok(()),
+    }
+}
+
+/// A disk file that reads and would restore.
+struct DiskSlot {
+    slot: Slot,
+    header: CheckpointFileHeader,
+    live: bool,
+}
+
+/// Why a disk file was not taken; `header` is set when its envelope parsed.
+struct DiskRefusal {
+    kind: RefusalKind,
+    reason: String,
+    header: Option<CheckpointFileHeader>,
+}
+
+fn unreadable(reason: String) -> Box<DiskRefusal> {
+    Box::new(DiskRefusal {
+        kind: RefusalKind::Unreadable,
+        reason,
+        header: None,
+    })
+}
+
+/// A disk file's envelope, `None` when there is no file. `S` is how much of the world is parsed.
+fn read_envelope<S: serde::de::DeserializeOwned>(
+    save_root: &Path,
+    target: &DiskTarget,
+) -> Result<Option<Envelope<S>>, Box<DiskRefusal>> {
+    let label = target.label();
+    let text = match std::fs::read_to_string(target.path(save_root)) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => {
-            return Err(unreadable(format!(
-                "the disk checkpoint is unreadable: {e}"
-            )));
-        }
+        Err(e) => return Err(unreadable(format!("{label} is unreadable: {e}"))),
     };
-    let file: CheckpointFile<Value> = serde_json::from_str(&text)
-        .map_err(|e| unreadable(format!("the disk checkpoint is unreadable: {e}")))?;
-    if file.format > CHECKPOINT_FORMAT {
-        let reason = "the disk checkpoint was written by a newer version".to_string();
-        return Err((RefusalKind::OtherBuild, reason));
+    serde_json::from_str(&text)
+        .map(Some)
+        .map_err(|e| unreadable(format!("{label} is unreadable: {e}")))
+}
+
+/// The checks every read makes on the envelope (format, build, name), with the header it describes.
+fn check_envelope<S>(
+    file: &Envelope<S>,
+    target: &DiskTarget,
+    current: &BuildStamp,
+) -> Result<CheckpointFileHeader, Box<DiskRefusal>> {
+    let label = target.label();
+    let header = CheckpointFileHeader {
+        frame: FrameIndex::new(file.frame),
+        game_frame: FrameIndex::new(file.game_frame),
+        scene: file.scene.clone(),
+        slot: (!file.live).then(|| file.name.clone()),
+        summary: file.summary.clone(),
+        build: file.build.clone(),
+    };
+    let refusal = if file.format > CHECKPOINT_FORMAT {
+        let reason = format!("{label} was written by a newer version");
+        Err((RefusalKind::OtherBuild, reason))
+    } else {
+        accept_build(&file.build, current).and_then(|()| {
+            validate_name(&file.name).map_err(|reason| {
+                let reason = format!("{label} has an invalid name: {reason}");
+                (RefusalKind::Unreadable, reason)
+            })
+        })
+    };
+    match refusal {
+        Ok(()) => Ok(header),
+        Err((kind, reason)) => Err(Box::new(DiskRefusal {
+            kind,
+            reason,
+            header: Some(header),
+        })),
     }
-    if let Some(reason) = crate::run_save::stamp_mismatch(&file.build, current) {
-        return Err((RefusalKind::OtherBuild, reason));
-    }
-    validate_name(&file.name).map_err(|reason| {
-        unreadable(format!("the disk checkpoint has an invalid name: {reason}"))
-    })?;
-    slot_from_parts(SlotParts {
+}
+
+/// Reads a named file's envelope for the boot scan, leaving the world unparsed.
+fn read_header(
+    save_root: &Path,
+    target: &DiskTarget,
+    current: &BuildStamp,
+) -> Result<Option<CheckpointFileHeader>, Box<DiskRefusal>> {
+    read_envelope::<serde::de::IgnoredAny>(save_root, target)?
+        .map(|file| check_envelope(&file, target, current))
+        .transpose()
+}
+
+/// Reads a disk file strictly, for a Continue boot or a load. `Ok(None)` when there is no file; the
+/// `Err` carries the refusal's kind and player-readable reason (unreadable, garbled, newer format,
+/// another build, bad name).
+fn read_slot(
+    save_root: &Path,
+    target: &DiskTarget,
+    current: &BuildStamp,
+) -> Result<Option<DiskSlot>, Box<DiskRefusal>> {
+    let Some(file) = read_envelope::<Value>(save_root, target)? else {
+        return Ok(None);
+    };
+    let mut header = check_envelope(&file, target, current)?;
+    let live = file.live;
+    match slot_from_parts(SlotParts {
         name: file.name,
         frame: file.frame,
         scene: file.scene,
         scene_path: file.scene_path,
         authored_names: file.authored_names,
         document: file.slot,
-    })
-    .map(Some)
-    .map_err(|e| unreadable(format!("the disk checkpoint is unreadable: {e}")))
+    }) {
+        Ok(slot) => {
+            header.game_frame = slot.info.game_frame;
+            Ok(Some(DiskSlot { slot, header, live }))
+        }
+        Err(e) => Err(Box::new(DiskRefusal {
+            kind: RefusalKind::Unreadable,
+            reason: format!("{} is unreadable: {e}", target.label()),
+            header: Some(header),
+        })),
+    }
 }
 
 /// The fields a slot is rebuilt from, whether read off the disk envelope or a snapshot.
@@ -626,6 +880,14 @@ fn not_enabled() -> Diagnostic {
 }
 
 /// `Ok` for a usable checkpoint name, else the reason.
+fn invalid_name_diagnostic(name: &str, reason: &str) -> Diagnostic {
+    Diagnostic::new(
+        code::CHECKPOINT_NAME_INVALID,
+        format!("checkpoint name {name:?} is invalid: {reason}"),
+    )
+    .with_help("use a short name such as `b_to_c`: 1 to 64 of letters, digits, `_`, `.`, `-`")
+}
+
 fn validate_name(name: &str) -> Result<(), String> {
     if name.is_empty() {
         return Err("the name is empty".to_string());
@@ -644,6 +906,27 @@ fn validate_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// [`validate_name`] plus what a file name must also avoid: a Windows device name, which the
+/// platform opens as the device whatever extension follows.
+fn validate_file_name(name: &str) -> Result<(), String> {
+    validate_name(name)?;
+    let stem = name.split('.').next().unwrap_or(name).to_ascii_uppercase();
+    let numbered = stem
+        .strip_prefix("COM")
+        .or_else(|| stem.strip_prefix("LPT"))
+        .is_some_and(|n| matches!(n.as_bytes(), [b'1'..=b'9']));
+    if numbered || matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL") {
+        return Err(format!("`{stem}` is a Windows device name"));
+    }
+    Ok(())
+}
+
+/// Whether `name` is an atomic-write temp (`.{stem}.{pid}.{n}.tmp`) some other process left.
+fn is_foreign_temp(name: &str) -> bool {
+    ludion_core::atomic::is_temp_name(name)
+        && name.rsplit('.').nth(2) != Some(std::process::id().to_string().as_str())
+}
+
 impl Engine {
     /// Installs the checkpoint state; called once at build when
     /// [`checkpoints`](crate::EngineBuilder::checkpoints) is on.
@@ -651,9 +934,8 @@ impl Engine {
         let stamp = self.build_stamp();
         let mut read = Ok(None);
         if self.persisting() {
-            let path = self.checkpoint_path();
-            crate::player_profile::sweep_temps(&path);
-            read = read_slot(&path, &stamp);
+            crate::player_profile::sweep_temps(&DiskTarget::Continue.path(self.save_root()));
+            read = read_slot(self.save_root(), &DiskTarget::Continue, &stamp);
         }
         self.checkpoints = Some(CheckpointState {
             config,
@@ -663,22 +945,79 @@ impl Engine {
             disk: None,
             disk_error: None,
             disk_refusal: None,
+            files: BTreeMap::new(),
             stamp,
             timing: None,
             physics_spare: Vec::new(),
         });
         match read {
-            Ok(Some(slot)) => {
+            Ok(Some(found)) => {
                 if let Some(state) = self.checkpoints.as_mut() {
-                    state.disk = Some(slot.info);
+                    state.disk = Some(found.slot.info);
                 }
             }
             Ok(None) => {}
-            Err((kind, reason)) => {
-                self.reject_disk_file(kind, reason, true);
+            Err(refusal) => {
+                self.reject_disk_file(&DiskTarget::Continue, refusal.kind, refusal.reason, true);
             }
         }
+        if self.persisting() {
+            self.scan_checkpoint_files();
+        }
         self.install_checkpoints(StoreRow::Keep);
+    }
+
+    /// Lists every named file at boot. A refused one stays on disk and listed with its refusal, so
+    /// a game can show it.
+    fn scan_checkpoint_files(&mut self) {
+        let Some(stamp) = self.checkpoints.as_ref().map(|state| state.stamp.clone()) else {
+            return;
+        };
+        let Ok(entries) = std::fs::read_dir(self.save_root().join(CHECKPOINT_DIR)) else {
+            return;
+        };
+        // `read_dir` order is the platform's; the reports below follow name order.
+        let mut names = BTreeSet::new();
+        for entry in entries.flatten() {
+            let Ok(file) = entry.file_name().into_string() else {
+                continue;
+            };
+            // A crashed first write leaves a temp with no file beside it, so sweep by shape.
+            if is_foreign_temp(&file) {
+                let _ = std::fs::remove_file(entry.path());
+            } else if let Some(name) = file.strip_suffix(".json")
+                && validate_file_name(name).is_ok()
+            {
+                names.insert(name.to_string());
+            }
+        }
+        for name in names {
+            let target = DiskTarget::File(name.clone());
+            let (refusal, header) = match read_header(self.save_root(), &target, &stamp) {
+                Ok(Some(header)) => (None, Some(header)),
+                Ok(None) => continue,
+                Err(refused) => {
+                    let diagnostic = Diagnostic::new(
+                        code::CHECKPOINT_DISK_LOAD_REFUSED,
+                        format!("{} was not loaded: {}", target.label(), refused.reason),
+                    )
+                    .with_help(
+                        "the file is kept; `discard_file` removes it, and `load_file` backs it up",
+                    );
+                    eprintln!("{diagnostic}");
+                    self.push_event(Event::Log(LogEvent::from_diagnostic(diagnostic)));
+                    (Some(refused.kind), refused.header)
+                }
+            };
+            if let Some(state) = self.checkpoints.as_mut() {
+                let info = CheckpointFileInfo {
+                    name: name.clone(),
+                    refusal,
+                    header,
+                };
+                state.files.insert(name, info);
+            }
+        }
     }
 
     /// (Re)installs the [`Checkpoints`] resource from the engine's state; a no-op without
@@ -686,6 +1025,7 @@ impl Engine {
     /// says what happens to the store first.
     pub(crate) fn install_checkpoints(&mut self, row: StoreRow) {
         let replayed = self.is_playback();
+        let off_disk = self.profile_off_disk;
         let Some(state) = self.checkpoints.as_mut() else {
             return;
         };
@@ -702,13 +1042,13 @@ impl Engine {
                 stashed = state.pending_restore.take();
             }
         }
-        let mirror = Checkpoints::mirror(state, replayed);
+        let mirror = Checkpoints::mirror(state, replayed, off_disk);
         self.world_mut().insert_resource(mirror);
         // A restore stashed this boundary asked for a world that is gone: it happened first, so
         // its refusal is the later outcome and replaces the installed `last_restore`.
         if let Some(request) = stashed {
             let name = match request {
-                RestoreRequest::Slot(name) => name,
+                RestoreRequest::Slot(name) | RestoreRequest::File(name) => name,
                 RestoreRequest::Disk => self.disk_refusal_name(),
             };
             let reason = "a run resume or engine restore replaced the world the same frame";
@@ -769,16 +1109,18 @@ impl Engine {
     /// requests.
     fn refresh_checkpoints_mirror(&mut self) {
         let replayed = self.is_playback();
+        let off_disk = self.profile_off_disk;
         let Some(state) = self.checkpoints.as_ref() else {
             return;
         };
-        let fresh = Checkpoints::mirror(state, replayed);
+        let fresh = Checkpoints::mirror(state, replayed, off_disk);
         if let Some(resource) = self.world_mut().resource_mut::<Checkpoints>() {
             resource.slots = fresh.slots;
             resource.last_restore = fresh.last_restore;
             resource.disk = fresh.disk;
             resource.disk_error = fresh.disk_error;
             resource.disk_refusal = fresh.disk_refusal;
+            resource.files = fresh.files;
             resource.digest = fresh.digest;
         }
     }
@@ -805,11 +1147,15 @@ impl Engine {
         let restore = resource.restore.take();
         let persist = resource.persist.take();
         let discard_disk = std::mem::take(&mut resource.discard_disk);
+        let file_discards = std::mem::take(&mut resource.file_discards);
+        let file_writes = std::mem::take(&mut resource.file_writes);
         if discards.is_empty()
             && captures.is_empty()
             && restore.is_none()
             && persist.is_none()
             && !discard_disk
+            && file_discards.is_empty()
+            && file_writes.is_empty()
         {
             return;
         }
@@ -828,8 +1174,14 @@ impl Engine {
         if discard_disk {
             self.discard_disk_slot();
         }
+        for file in file_discards {
+            self.discard_file_slot(&file, frame);
+        }
         if let Some(name) = persist {
             self.persist_slot(&name, frame);
+        }
+        for request in file_writes {
+            self.persist_file_slot(request, frame);
         }
         match restore {
             Some(RestoreRequest::Slot(name)) => match validate_name(&name) {
@@ -847,14 +1199,19 @@ impl Engine {
                     state.pending_restore = Some(RestoreRequest::Disk);
                 }
             }
+            Some(RestoreRequest::File(file)) => match validate_file_name(&file) {
+                Ok(()) => {
+                    if let Some(state) = self.checkpoints.as_mut() {
+                        state.pending_restore = Some(RestoreRequest::File(file));
+                    }
+                }
+                Err(reason) => {
+                    self.invalid_name(&file, &reason, frame);
+                }
+            },
             None => {}
         }
         self.refresh_checkpoints_mirror();
-    }
-
-    /// The disk slot's file under the save root.
-    fn checkpoint_path(&self) -> std::path::PathBuf {
-        self.save_root().join(CHECKPOINT_PATH)
     }
 
     /// Reports an `L4208`/`L4209` on both sinks (stderr and the `log` channel) and keeps it as the
@@ -868,73 +1225,292 @@ impl Engine {
         }
     }
 
-    fn disk_write_failed(&mut self, message: String) {
-        let diagnostic = Diagnostic::new(code::CHECKPOINT_DISK_WRITE_FAILED, message).with_help(
-            "the previous whole `checkpoint.json` stays on disk and the next request retries; \
-             check the save location is writable",
-        );
+    fn disk_write_failed(&mut self, target: &DiskTarget, message: String) {
+        let help = match target {
+            DiskTarget::Continue => {
+                "the previous whole `checkpoint.json` stays on disk and the next request retries; \
+                 check the save location is writable"
+            }
+            DiskTarget::File(_) => {
+                "the previous whole file, if any, stays on disk; check the save location is \
+                 writable"
+            }
+        };
+        self.report_write_failure(message, help.to_string());
+    }
+
+    fn report_write_failure(&mut self, message: String, help: String) {
+        let diagnostic =
+            Diagnostic::new(code::CHECKPOINT_DISK_WRITE_FAILED, message).with_help(help);
         self.report_disk(diagnostic, None);
     }
 
-    /// Deletes the disk slot (a persisting host only) and clears `disk`.
-    fn discard_disk_slot(&mut self) {
-        if self.persisting()
-            && let Err(message) = remove_file(&self.checkpoint_path())
-        {
-            self.disk_write_failed(message);
-            return;
-        }
+    fn clear_disk_error(&mut self) {
         if let Some(state) = self.checkpoints.as_mut() {
-            state.disk = None;
             state.disk_error = None;
             state.disk_refusal = None;
         }
     }
 
-    /// Writes held slot `name` to the disk slot (a persisting host only) and updates `disk`.
-    fn persist_slot(&mut self, name: &str, frame: FrameIndex) {
-        let Some(state) = self.checkpoints.as_ref() else {
+    /// Lists `info` among the named files. A replay or playback leaves the host's list alone.
+    fn set_file_row(&mut self, info: CheckpointFileInfo) {
+        if self.profile_off_disk {
             return;
+        }
+        if let Some(state) = self.checkpoints.as_mut() {
+            state.files.insert(info.name.clone(), info);
+        }
+    }
+
+    fn remove_file_row(&mut self, name: &str) {
+        if self.profile_off_disk {
+            return;
+        }
+        if let Some(state) = self.checkpoints.as_mut() {
+            state.files.remove(name);
+        }
+    }
+
+    /// Deletes the disk slot (a persisting host only) and clears `disk`.
+    fn discard_disk_slot(&mut self) {
+        if self.persisting()
+            && let Err(message) = remove_file(self.save_root(), &DiskTarget::Continue)
+        {
+            self.disk_write_failed(&DiskTarget::Continue, message);
+            return;
+        }
+        if let Some(state) = self.checkpoints.as_mut() {
+            state.disk = None;
+        }
+        self.clear_disk_error();
+    }
+
+    /// Deletes the named file (a persisting host only) and its row.
+    fn discard_file_slot(&mut self, file: &str, frame: FrameIndex) {
+        if let Err(reason) = validate_file_name(file) {
+            self.invalid_name(file, &reason, frame);
+            return;
+        }
+        let file = &self.resolve_file_name(file);
+        let target = DiskTarget::File(file.clone());
+        if self.persisting()
+            && let Err(message) = remove_file(self.save_root(), &target)
+        {
+            self.disk_write_failed(&target, message);
+            return;
+        }
+        self.remove_file_row(file);
+        self.clear_disk_error();
+    }
+
+    /// The listed name `file` refers to: itself, else its case-only twin. On a case-insensitive
+    /// filesystem both spellings are one file.
+    fn resolve_file_name(&self, file: &str) -> String {
+        let Some(state) = self.checkpoints.as_ref() else {
+            return file.to_string();
         };
-        let Some(slot) = state.slots.get(name).cloned() else {
+        if state.files.contains_key(file) {
+            return file.to_string();
+        }
+        state
+            .files
+            .keys()
+            .find(|name| name.eq_ignore_ascii_case(file))
+            .map_or_else(|| file.to_string(), Clone::clone)
+    }
+
+    /// The held slot a persist request names, or `None` after reporting `L4200`.
+    fn slot_to_persist(&mut self, name: &str, frame: FrameIndex) -> Option<Slot> {
+        let slot = self.checkpoints.as_ref()?.slots.get(name).cloned();
+        if slot.is_none() {
             let diagnostic = Diagnostic::new(
                 code::CHECKPOINT_NO_SLOT,
                 format!("checkpoint `{name}` cannot be persisted: no such slot"),
             )
             .with_help("capture it first; nothing was written");
             self.report_checkpoint(format!("persist {name}@{}", frame.as_u64()), diagnostic);
+        }
+        slot
+    }
+
+    /// Writes `slot` to `target` (a persisting host only). With `keep_old` the file already there is
+    /// backed up first. `false` after reporting `L4208`.
+    fn write_slot(
+        &mut self,
+        target: &DiskTarget,
+        slot: &Slot,
+        summary: &str,
+        live: bool,
+        keep_old: bool,
+    ) -> bool {
+        if !self.persisting() {
+            return true;
+        }
+        let Some(stamp) = self.checkpoints.as_ref().map(|state| state.stamp.clone()) else {
+            return false;
+        };
+        let doc = match self.slot_document(slot) {
+            Ok(doc) => doc,
+            Err(error) => {
+                let subject = match target {
+                    DiskTarget::Continue => format!("checkpoint `{}`", slot.info.name),
+                    DiskTarget::File(_) => target.label(),
+                };
+                let message = format!(
+                    "{subject} could not be written ({}): {}",
+                    error.code, error.message
+                );
+                self.disk_write_failed(target, message);
+                return false;
+            }
+        };
+        let text = encode(slot, &doc, &stamp, summary, live);
+        let path = target.path(self.save_root());
+        let backup = if keep_old && path.exists() {
+            match crate::player_profile::backup_file(&path) {
+                Ok(name) => Some(name),
+                Err(error) => {
+                    let message = format!(
+                        "{} could not be written: the refused file could not be backed up: {error}",
+                        target.label()
+                    );
+                    self.disk_write_failed(target, message);
+                    return false;
+                }
+            }
+        } else {
+            None
+        };
+        if let Err(message) = write(self.save_root(), target, &slot.info.name, text) {
+            match (backup, target) {
+                // The refused file has moved to its backup, so its row describes nothing.
+                (Some(backup), DiskTarget::File(name)) => {
+                    self.remove_file_row(name);
+                    let help = format!(
+                        "the previous file was moved to `{backup}`; check the save location is \
+                         writable"
+                    );
+                    self.report_write_failure(message, help);
+                }
+                _ => self.disk_write_failed(target, message),
+            }
+            return false;
+        }
+        true
+    }
+
+    /// Writes held slot `name` to the disk slot (a persisting host only) and updates `disk`.
+    fn persist_slot(&mut self, name: &str, frame: FrameIndex) {
+        let Some(slot) = self.slot_to_persist(name, frame) else {
             return;
         };
-        let stamp = state.stamp.clone();
-        if self.persisting() {
-            let doc = match self.slot_document(&slot) {
-                Ok(doc) => doc,
-                Err(error) => {
-                    self.disk_write_failed(format!(
-                        "checkpoint `{name}` could not be written ({}): {}",
-                        error.code, error.message
-                    ));
-                    return;
-                }
-            };
-            if let Err(message) = write(&self.checkpoint_path(), &slot, &doc, &stamp) {
-                self.disk_write_failed(message);
-                return;
-            }
+        if !self.write_slot(&DiskTarget::Continue, &slot, "", false, false) {
+            return;
         }
         if let Some(state) = self.checkpoints.as_mut() {
             state.disk = Some(slot.info);
-            state.disk_error = None;
-            state.disk_refusal = None;
         }
+        self.clear_disk_error();
+    }
+
+    /// Writes a named file (a persisting host only) and updates its row. A live write builds a
+    /// transient slot that never enters the store.
+    fn persist_file_slot(&mut self, request: FileWrite, frame: FrameIndex) {
+        let FileWrite {
+            file,
+            slot: held,
+            summary,
+        } = request;
+        if let Err(reason) = validate_file_name(&file) {
+            self.invalid_name(&file, &reason, frame);
+            return;
+        }
+        if summary.len() > MAX_SUMMARY_BYTES {
+            self.summary_too_long(&file, summary.len(), frame);
+            return;
+        }
+        let Some(state) = self.checkpoints.as_ref() else {
+            return;
+        };
+        // On a case-insensitive filesystem the two names are one file.
+        if let Some(other) = state
+            .files
+            .keys()
+            .find(|name| **name != file && name.eq_ignore_ascii_case(&file))
+        {
+            let other = other.clone();
+            self.case_collision(&file, &other);
+            return;
+        }
+        let keep_old = state.files.get(&file).is_some_and(|f| f.refusal.is_some());
+        let build = state.stamp.clone();
+        let target = DiskTarget::File(file.clone());
+        let slot = match &held {
+            Some(name) => match self.slot_to_persist(name, frame) {
+                Some(slot) => Some(slot),
+                None => return,
+            },
+            // Only a host that writes the file pays for a capture.
+            None if !self.persisting() => None,
+            None => match self.build_slot(&file, Vec::new()) {
+                Ok(slot) => Some(slot),
+                Err(error) => {
+                    let message = format!(
+                        "{} could not be written ({}): {}",
+                        target.label(),
+                        error.code,
+                        error.message
+                    );
+                    self.disk_write_failed(&target, message);
+                    return;
+                }
+            },
+        };
+        let info = match slot {
+            Some(slot) => {
+                if !self.write_slot(&target, &slot, &summary, held.is_none(), keep_old) {
+                    return;
+                }
+                slot.info
+            }
+            None => self.live_info(&file),
+        };
+        self.set_file_row(CheckpointFileInfo {
+            name: file,
+            refusal: None,
+            header: Some(CheckpointFileHeader {
+                frame: info.frame,
+                game_frame: info.game_frame,
+                scene: info.scene,
+                slot: held,
+                summary,
+                build,
+            }),
+        });
+        self.clear_disk_error();
+    }
+
+    fn summary_too_long(&mut self, file: &str, bytes: usize, frame: FrameIndex) {
+        let diagnostic = Diagnostic::new(
+            code::CHECKPOINT_NAME_INVALID,
+            format!(
+                "checkpoint file `{file}` was not written: the summary is {bytes} bytes, over \
+                 {MAX_SUMMARY_BYTES}"
+            ),
+        )
+        .with_help("shorten the summary; keep anything longer in the world itself");
+        self.report_checkpoint(format!("{file}@{}", frame.as_u64()), diagnostic);
+    }
+
+    /// Depends on the host's file list, which a replay lacks, so it stays off the world's
+    /// `Diagnostics`.
+    fn case_collision(&mut self, file: &str, other: &str) {
+        let reason = format!("it differs only by case from the listed file `{other}`");
+        self.report_disk(invalid_name_diagnostic(file, &reason), None);
     }
 
     fn invalid_name(&mut self, name: &str, reason: &str, frame: FrameIndex) -> Diagnostic {
-        let diagnostic = Diagnostic::new(
-            code::CHECKPOINT_NAME_INVALID,
-            format!("checkpoint name {name:?} is invalid: {reason}"),
-        )
-        .with_help("use a short name such as `b_to_c`: 1 to 64 of letters, digits, `_`, `.`, `-`");
+        let diagnostic = invalid_name_diagnostic(name, reason);
         self.report_checkpoint(format!("{name}@{}", frame.as_u64()), diagnostic.clone());
         diagnostic
     }
@@ -1008,23 +1584,30 @@ impl Engine {
         }
     }
 
-    fn build_slot(&self, name: &str, physics_buffer: Vec<u8>) -> Result<Slot, Diagnostic> {
-        let snapshot = crate::snapshot::capture_structured(self, physics_buffer)?;
-        let frame = self.frame();
-        let clock = self
-            .world()
+    fn live_clock(&self) -> GameClock {
+        self.world()
             .resource::<GameClock>()
             .copied()
-            .unwrap_or_default();
+            .unwrap_or_default()
+    }
+
+    /// What a capture of the live world would say about itself.
+    fn live_info(&self, name: &str) -> CheckpointInfo {
+        let frame = self.frame();
+        CheckpointInfo {
+            name: name.to_string(),
+            frame,
+            game_frame: self.live_clock().game_frame(frame),
+            scene: self.scene_name().map(str::to_string),
+        }
+    }
+
+    fn build_slot(&self, name: &str, physics_buffer: Vec<u8>) -> Result<Slot, Diagnostic> {
+        let snapshot = crate::snapshot::capture_structured(self, physics_buffer)?;
         Ok(Slot {
-            info: CheckpointInfo {
-                name: name.to_string(),
-                frame,
-                game_frame: clock.game_frame(frame),
-                scene: self.scene_name().map(str::to_string),
-            },
+            info: self.live_info(name),
             body: SlotBody::Structured(Arc::new(snapshot)),
-            clock,
+            clock: self.live_clock(),
             scene_path: self.current_scene_path().map(str::to_string),
             authored_names: self.authored_names().into_owned(),
         })
@@ -1101,6 +1684,7 @@ impl Engine {
                 restored
             }
             RestoreRequest::Disk => self.load_disk_slot(frame),
+            RestoreRequest::File(file) => self.load_file_slot(file, frame),
         }
     }
 
@@ -1109,7 +1693,6 @@ impl Engine {
     /// # Errors
     /// The diagnostic already reported for a refusal (`L4200`, `L4204`); the world is untouched.
     fn restore_named(&mut self, name: String, frame: FrameIndex) -> Result<(), Diagnostic> {
-        let key = format!("{name}@{}", frame.as_u64());
         self.restore_begin(RestorePhase::Lookup);
         let slot = self
             .checkpoints
@@ -1124,10 +1707,25 @@ impl Engine {
             )
             .with_help("capture it first; a scene load, `engine.restore` or run-save resume clears every slot");
             let reason = format!("no slot named `{name}`");
+            let key = format!("{name}@{}", frame.as_u64());
             self.refuse_restore(name, RefusalKind::Other, reason);
             self.report_checkpoint(key, diagnostic.clone());
             return Err(diagnostic);
         };
+        self.restore_slot(name, &slot, frame)
+    }
+
+    /// Makes the world `slot`'s, reporting the outcome under `name`.
+    ///
+    /// # Errors
+    /// The diagnostic already reported for a refusal (`L4204`); the world is untouched.
+    fn restore_slot(
+        &mut self,
+        name: String,
+        slot: &Slot,
+        frame: FrameIndex,
+    ) -> Result<(), Diagnostic> {
+        let key = format!("{name}@{}", frame.as_u64());
         let switch_pending = self
             .world()
             .resource::<crate::transition::SceneSwitch>()
@@ -1139,7 +1737,7 @@ impl Engine {
                 frame: slot.info.frame,
             });
         }
-        if let Err(error) = crate::snapshot::restore_checkpoint(self, &slot) {
+        if let Err(error) = crate::snapshot::restore_checkpoint(self, slot) {
             let diagnostic = Diagnostic::new(
                 code::CHECKPOINT_RESTORE_FAILED,
                 format!(
@@ -1192,8 +1790,8 @@ impl Engine {
         let Some(stamp) = self.checkpoints.as_ref().map(|state| state.stamp.clone()) else {
             return false;
         };
-        let slot = match read_slot(&self.checkpoint_path(), &stamp) {
-            Ok(Some(slot)) => slot,
+        let slot = match read_slot(self.save_root(), &DiskTarget::Continue, &stamp) {
+            Ok(Some(found)) => found.slot,
             Ok(None) => {
                 if let Some(state) = self.checkpoints.as_mut() {
                     state.disk = None;
@@ -1205,59 +1803,145 @@ impl Engine {
                 );
                 return false;
             }
-            Err((kind, reason)) => {
-                self.refuse_disk(kind, reason, true);
+            Err(refusal) => {
+                self.refuse_disk(refusal.kind, refusal.reason, true);
                 return false;
             }
         };
         let name = slot.info.name.clone();
-        let Some(state) = self.checkpoints.as_mut() else {
+        let info = slot.info.clone();
+        let subject = format!("the disk checkpoint `{name}`");
+        match self.file_and_restore(&name, &subject, slot, frame) {
+            Filed::Restored => {
+                if let Some(state) = self.checkpoints.as_mut() {
+                    state.disk = Some(info);
+                }
+                self.clear_disk_error();
+                self.refresh_checkpoints_mirror();
+                true
+            }
+            Filed::Full => false,
+            // A file that reads but no longer restores is damaged, unlike an in-memory slot.
+            Filed::Failed(reason) => {
+                self.refuse_disk(RefusalKind::Unreadable, reason, true);
+                false
+            }
+        }
+    }
+
+    /// Loads a named file: [`load_disk_slot`](Engine::load_disk_slot)'s order and refusals, except
+    /// that a file of the live world restores without entering the store.
+    fn load_file_slot(&mut self, file: String, frame: FrameIndex) -> bool {
+        let file = self.resolve_file_name(&file);
+        if !self.persisting() {
+            let reason = "this host keeps no saves".to_string();
+            self.refuse_restore(file, RefusalKind::NoHost, reason);
             return false;
+        }
+        let target = DiskTarget::File(file.clone());
+        if self.is_recording() {
+            let reason = "a recording is open: stop it before load_file()".to_string();
+            self.refuse_file(file, RefusalKind::Recording, reason, false);
+            return false;
+        }
+        let Some(stamp) = self.checkpoints.as_ref().map(|state| state.stamp.clone()) else {
+            return false;
+        };
+        let found = match read_slot(self.save_root(), &target, &stamp) {
+            Ok(Some(found)) => found,
+            Ok(None) => {
+                self.remove_file_row(&file);
+                let reason = format!("there is no checkpoint file `{file}`");
+                self.refuse_restore(file, RefusalKind::Unreadable, reason);
+                return false;
+            }
+            Err(refusal) => {
+                self.refuse_file(file, refusal.kind, refusal.reason, true);
+                return false;
+            }
+        };
+        let outcome = if found.live {
+            match self.restore_slot(file.clone(), &found.slot, frame) {
+                Ok(()) => Filed::Restored,
+                Err(_) => Filed::Failed(self.restore_refusal_reason()),
+            }
+        } else {
+            self.file_and_restore(&file, &target.label(), found.slot, frame)
+        };
+        match outcome {
+            Filed::Restored => {
+                self.set_file_row(CheckpointFileInfo {
+                    name: file,
+                    refusal: None,
+                    header: Some(found.header),
+                });
+                self.clear_disk_error();
+                self.refresh_checkpoints_mirror();
+                true
+            }
+            Filed::Full => false,
+            Filed::Failed(reason) => {
+                self.refuse_file(file, RefusalKind::Unreadable, reason, true);
+                false
+            }
+        }
+    }
+
+    /// Files a disk file's `slot` in the store under its own name and restores it, reporting the
+    /// outcome under `outcome_name`. A failed restore leaves the store as it was.
+    fn file_and_restore(
+        &mut self,
+        outcome_name: &str,
+        subject: &str,
+        slot: Slot,
+        frame: FrameIndex,
+    ) -> Filed {
+        let name = slot.info.name.clone();
+        let Some(state) = self.checkpoints.as_mut() else {
+            return Filed::Full;
         };
         if !state.slots.contains_key(&name) && state.slots.len() >= state.config.max_slots as usize
         {
             let max = state.config.max_slots;
             let diagnostic = Diagnostic::new(
                 code::CHECKPOINT_SLOTS_FULL,
-                format!("the disk checkpoint `{name}` was not loaded: all {max} slots are held"),
+                format!("{subject} was not loaded: all {max} slots are held"),
             )
             .with_help(
                 "`discard` a slot first, or raise `CheckpointConfig::max_slots`; the file is kept",
             );
             let reason = format!("all {max} slots are held");
-            self.refuse_restore(name.clone(), RefusalKind::Other, reason);
-            self.report_checkpoint(format!("{name}@{}", frame.as_u64()), diagnostic);
-            return false;
+            self.refuse_restore(outcome_name.to_string(), RefusalKind::Other, reason);
+            self.report_checkpoint(format!("{outcome_name}@{}", frame.as_u64()), diagnostic);
+            return Filed::Full;
         }
-        let info = slot.info.clone();
-        let replaced = state.slots.insert(name.clone(), slot);
-        if self.restore_named(name.clone(), frame).is_ok() {
-            if let Some(state) = self.checkpoints.as_mut() {
-                state.disk = Some(info);
-                state.disk_error = None;
-                state.disk_refusal = None;
-            }
-            self.refresh_checkpoints_mirror();
-            return true;
+        let replaced = state.slots.insert(name.clone(), slot.clone());
+        if self
+            .restore_slot(outcome_name.to_string(), &slot, frame)
+            .is_ok()
+        {
+            return Filed::Restored;
         }
         // The restore refused (already reported as `L4204`): the store goes back as it was.
         if let Some(state) = self.checkpoints.as_mut() {
             match replaced {
-                Some(previous) => state.slots.insert(name.clone(), previous),
+                Some(previous) => state.slots.insert(name, previous),
                 None => state.slots.remove(&name),
             };
         }
-        let reason = match self
+        Filed::Failed(self.restore_refusal_reason())
+    }
+
+    /// The reason the last restore was refused.
+    fn restore_refusal_reason(&self) -> String {
+        match self
             .checkpoints
             .as_ref()
             .and_then(|s| s.last_restore.as_ref())
         {
             Some(RestoreOutcome::Refused { reason, .. }) => reason.clone(),
             _ => "the checkpoint could not be restored".to_string(),
-        };
-        // A file that reads but no longer restores is damaged, unlike an in-memory slot.
-        self.refuse_disk(RefusalKind::Unreadable, reason, true);
-        false
+        }
     }
 
     /// The name a disk refusal reports: the disk slot's own when known.
@@ -1273,34 +1957,64 @@ impl Engine {
     fn refuse_disk(&mut self, kind: RefusalKind, reason: String, backup: bool) {
         // Read first: a backup clears `disk`, which names the refusal.
         let name = self.disk_refusal_name();
-        let reason = self.reject_disk_file(kind, reason, backup);
+        let reason = self.reject_disk_file(&DiskTarget::Continue, kind, reason, backup);
         self.refuse_restore(name, kind, reason);
     }
 
+    /// [`refuse_disk`](Engine::refuse_disk) for a `load_file`.
+    fn refuse_file(&mut self, file: String, kind: RefusalKind, reason: String, backup: bool) {
+        let target = DiskTarget::File(file.clone());
+        let reason = self.reject_disk_file(&target, kind, reason, backup);
+        self.refuse_restore(file, kind, reason);
+    }
+
     /// Reports a disk file that cannot be used as an `L4209` on both sinks. With `backup` it is
-    /// renamed to `checkpoint.json.bak.<hash>` and `disk()` becomes `None`; without it the file is
+    /// renamed to `<file>.bak.<hash>` and leaves `disk()` or `files()`; without it the file is
     /// kept. Returns the reason, which says so when the backup failed.
-    fn reject_disk_file(&mut self, kind: RefusalKind, reason: String, backup: bool) -> String {
+    fn reject_disk_file(
+        &mut self,
+        target: &DiskTarget,
+        kind: RefusalKind,
+        reason: String,
+        backup: bool,
+    ) -> String {
         let mut reason = reason;
         if backup {
-            if let Err(error) = crate::player_profile::backup_file(&self.checkpoint_path()) {
+            let path = target.path(self.save_root());
+            if let Err(error) = crate::player_profile::backup_file(&path) {
                 reason = format!(
                     "{reason}; the file could not be backed up ({error}), so it was left in place"
                 );
             }
-            if let Some(state) = self.checkpoints.as_mut() {
-                state.disk = None;
+            match target {
+                DiskTarget::Continue => {
+                    if let Some(state) = self.checkpoints.as_mut() {
+                        state.disk = None;
+                    }
+                }
+                DiskTarget::File(name) => self.remove_file_row(name),
             }
         }
+        let help = match (target, backup) {
+            (DiskTarget::Continue, true) => {
+                "start a new game; the original is kept as `checkpoint.json.bak.<hash>` beside it"
+                    .to_string()
+            }
+            (DiskTarget::Continue, false) => {
+                "the file is kept; stop the recording, then `load_disk()` again".to_string()
+            }
+            (DiskTarget::File(name), true) => {
+                format!("the original is kept as `{name}.json.bak.<hash>` beside it")
+            }
+            (DiskTarget::File(_), false) => {
+                "the file is kept; stop the recording, then `load_file()` again".to_string()
+            }
+        };
         let diagnostic = Diagnostic::new(
             code::CHECKPOINT_DISK_LOAD_REFUSED,
-            format!("the disk checkpoint was not loaded: {reason}"),
+            format!("{} was not loaded: {reason}", target.label()),
         )
-        .with_help(if backup {
-            "start a new game; the original is kept as `checkpoint.json.bak.<hash>` beside it"
-        } else {
-            "the file is kept; stop the recording, then `load_disk()` again"
-        });
+        .with_help(help);
         self.report_disk(diagnostic, Some(kind));
         reason
     }
@@ -1439,6 +2153,20 @@ mod tests {
         }
     }
 
+    #[test]
+    fn file_names_also_refuse_windows_devices() {
+        for bad in ["con", "PRN", "aux", "nul", "Com3.x", "LPT1.a"] {
+            assert!(validate_file_name(bad).is_err(), "{bad}");
+            assert!(
+                validate_name(bad).is_ok(),
+                "slot names are unchanged: {bad}"
+            );
+        }
+        for ok in ["com", "com0", "com10", "console", "a.nul"] {
+            assert!(validate_file_name(ok).is_ok(), "{ok}");
+        }
+    }
+
     fn stamp(version: &str) -> BuildStamp {
         BuildStamp {
             engine_version: version.to_string(),
@@ -1473,57 +2201,89 @@ mod tests {
         }
     }
 
-    fn temp_file(label: &str) -> std::path::PathBuf {
+    /// An empty save root and the disk slot's path under it.
+    fn temp_root(label: &str) -> (PathBuf, PathBuf) {
         let dir =
             std::env::temp_dir().join(format!("ludion-checkpoint-{label}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir.join("checkpoint.json")
+        std::fs::create_dir_all(dir.join("save")).unwrap();
+        let path = DiskTarget::Continue.path(&dir);
+        (dir, path)
+    }
+
+    fn read(root: &Path, version: &str) -> Result<Option<DiskSlot>, Box<DiskRefusal>> {
+        read_slot(root, &DiskTarget::Continue, &stamp(version))
+    }
+
+    fn refusal(root: &Path, version: &str) -> (RefusalKind, String) {
+        let refused = read(root, version).err().expect("refused");
+        (refused.kind, refused.reason)
     }
 
     #[test]
     fn the_envelope_round_trips() {
-        let path = temp_file("round");
+        let (root, path) = temp_root("round");
         let held = slot();
-        write(&path, &held, &document(&held), &stamp("0.1.0")).unwrap();
-        let read = read_slot(&path, &stamp("0.1.0")).unwrap().unwrap();
-        assert_eq!(read.info, held.info);
-        assert_eq!(document(&read), document(&held));
-        assert_eq!(read.scene_path, held.scene_path);
-        assert_eq!(read.authored_names, held.authored_names);
+        let text = encode(&held, &document(&held), &stamp("0.1.0"), "", false);
+        write(&root, &DiskTarget::Continue, &held.info.name, text).unwrap();
+        let found = read(&root, "0.1.0").ok().flatten().unwrap().slot;
+        assert_eq!(found.info, held.info);
+        assert_eq!(document(&found), document(&held));
+        assert_eq!(found.scene_path, held.scene_path);
+        assert_eq!(found.authored_names, held.authored_names);
         // Written sorted, so the file is canonical.
         assert!(
             std::fs::read_to_string(&path)
                 .unwrap()
                 .contains("\"authored_names\":[\"a\",\"b\"]")
         );
-        remove_file(&path).unwrap();
-        assert!(read_slot(&path, &stamp("0.1.0")).unwrap().is_none());
-        remove_file(&path).unwrap();
+        remove_file(&root, &DiskTarget::Continue).unwrap();
+        assert!(matches!(read(&root, "0.1.0"), Ok(None)));
+        remove_file(&root, &DiskTarget::Continue).unwrap();
+    }
+
+    /// The Continue file's bytes: no `summary` and no `live` key.
+    #[test]
+    fn the_disk_slot_envelope_is_pinned() {
+        let held = slot();
+        let build = stamp("0.1.0");
+        let expected = format!(
+            concat!(
+                r#"{{"format":1,"build":{{"engine_version":"0.1.0","game_schema":{schema},"#,
+                r#""projectiles":null}},"name":"b_to_c","frame":40,"game_frame":{game_frame},"#,
+                r#""scene":"hub","scene_path":"scenes/hub.yaml","authored_names":["a","b"],"#,
+                r#""slot":{slot}}}"#,
+                "\n"
+            ),
+            schema = serde_json::to_string(&build.game_schema).unwrap(),
+            game_frame = held.info.game_frame.as_u64(),
+            slot = document(&held),
+        );
+        assert_eq!(encode(&held, &document(&held), &build, "", false), expected);
     }
 
     #[test]
     fn a_garbled_file_is_unreadable() {
-        let path = temp_file("garbled");
-        assert!(read_slot(&path, &stamp("0.1.0")).unwrap().is_none());
+        let (root, path) = temp_root("garbled");
+        assert!(matches!(read(&root, "0.1.0"), Ok(None)));
         std::fs::write(&path, "not json").unwrap();
-        let (kind, err) = read_slot(&path, &stamp("0.1.0")).unwrap_err();
+        let (kind, err) = refusal(&root, "0.1.0");
         assert_eq!(kind, RefusalKind::Unreadable);
         assert!(err.contains("unreadable"), "{err}");
     }
 
     #[test]
     fn a_strict_read_refuses_a_newer_format_and_a_foreign_build() {
-        let path = temp_file("strict");
-        let text = encode(&slot(), &document(&slot()), &stamp("0.1.0"));
+        let (root, path) = temp_root("strict");
+        let text = encode(&slot(), &document(&slot()), &stamp("0.1.0"), "", false);
         let newer = text.replacen("\"format\":1", "\"format\":2", 1);
         std::fs::write(&path, newer).unwrap();
-        let (kind, err) = read_slot(&path, &stamp("0.1.0")).unwrap_err();
+        let (kind, err) = refusal(&root, "0.1.0");
         assert_eq!(kind, RefusalKind::OtherBuild);
         assert!(err.contains("newer version"), "{err}");
 
         std::fs::write(&path, text).unwrap();
-        let (kind, err) = read_slot(&path, &stamp("0.2.0")).unwrap_err();
+        let (kind, err) = refusal(&root, "0.2.0");
         assert_eq!(kind, RefusalKind::OtherBuild);
         assert!(err.contains("saved by engine"), "{err}");
     }
@@ -1618,8 +2378,8 @@ entities:
         };
         let doc = engine.slot_document(&slot).unwrap();
         assert_eq!(
-            encode(&slot, &doc, &stamp("0.1.0")),
-            encode(&slot, &captured, &stamp("0.1.0")),
+            encode(&slot, &doc, &stamp("0.1.0"), "", false),
+            encode(&slot, &captured, &stamp("0.1.0"), "", false),
             "the persisted envelope is byte-identical"
         );
     }

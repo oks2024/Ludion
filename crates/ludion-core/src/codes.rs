@@ -414,8 +414,9 @@ pub mod code {
     /// `L4201` — a checkpoint capture of a new name would pass `max_slots`; nothing is captured and no
     /// slot is evicted. A warning.
     pub const CHECKPOINT_SLOTS_FULL: DiagnosticCode = DiagnosticCode::new("L4201");
-    /// `L4202` — a checkpoint name is empty, longer than 64 characters or outside `[A-Za-z0-9_.-]`;
-    /// the request is ignored. A warning.
+    /// `L4202` — a checkpoint name is empty, longer than 64 characters or outside `[A-Za-z0-9_.-]`; a
+    /// checkpoint file name is also a Windows device name or differs only by case from a listed
+    /// file; or a file's summary is over 256 bytes. The request is ignored. A warning.
     pub const CHECKPOINT_NAME_INVALID: DiagnosticCode = DiagnosticCode::new("L4202");
     /// `L4203` — a checkpoint capture failed (the solver or projectile pool could not be encoded, or
     /// the RNG is missing); the previous slot of that name, if any, is kept. A warning.
@@ -426,11 +427,11 @@ pub mod code {
     /// `L4205` — a scene switch requested the same frame as a checkpoint restore was dropped; the
     /// restore wins. A warning.
     pub const CHECKPOINT_SWITCH_DROPPED: DiagnosticCode = DiagnosticCode::new("L4205");
-    /// `L4208` — the checkpoint disk slot could not be written or removed. The previous whole file
-    /// stays and the next request retries. An error.
+    /// `L4208` — the checkpoint disk slot or a checkpoint file could not be written or removed. The
+    /// previous whole file stays and the next request retries. An error.
     pub const CHECKPOINT_DISK_WRITE_FAILED: DiagnosticCode = DiagnosticCode::new("L4208");
-    /// `L4209` — a disk checkpoint was not loaded; the file was backed up (or kept, while a recording
-    /// is open) and the world is untouched. A warning.
+    /// `L4209` — a disk checkpoint or checkpoint file was not loaded; it was backed up (or kept: at
+    /// boot for a named file, or while a recording is open) and the world is untouched. A warning.
     pub const CHECKPOINT_DISK_LOAD_REFUSED: DiagnosticCode = DiagnosticCode::new("L4209");
     /// `L4210` — a `checkpoint.*` command reached an engine that did not opt in with `.checkpoints()`.
     pub const CHECKPOINTS_NOT_ENABLED: DiagnosticCode = DiagnosticCode::new("L4210");
@@ -6782,8 +6783,13 @@ Fix: `discard` a slot you no longer need, or raise `CheckpointConfig::max_slots`
         severity: Severity::Warning,
         title: "checkpoint name is invalid",
         explanation: "\
-A checkpoint request named a slot that is empty, longer than 64 characters or holds a character outside
-`[A-Za-z0-9_.-]`. The request is ignored.
+A checkpoint request named a slot or file that is empty, longer than 64 characters or holds a character
+outside `[A-Za-z0-9_.-]`. The request is ignored.
+
+A checkpoint file has three more rules. Its name may not be a Windows device name before the first `.`
+(`CON`, `PRN`, `AUX`, `NUL`, `COM1`-`COM9`, `LPT1`-`LPT9`, in any case). A write whose name differs only
+by case from a listed file is refused, as the two are one file on some platforms. A summary may hold at
+most 256 UTF-8 bytes.
 
 This is a **warning**.
 
@@ -6830,15 +6836,16 @@ Fix: request one or the other, or request the switch on a later frame.",
     CodeEntry {
         code: code::CHECKPOINT_DISK_WRITE_FAILED,
         severity: Severity::Error,
-        title: "checkpoint disk slot could not be written or removed",
+        title: "checkpoint disk slot or file could not be written or removed",
         explanation: "\
 `Checkpoints::persist` or `Checkpoints::discard_disk` could not write or delete
-`save/checkpoint.json`. The previous whole file stays in place (writes are atomic), the in-memory
-slots are unaffected, and the next request retries.
+`save/checkpoint.json`, or `persist_file`, `persist_slot_file` or `discard_file` a checkpoint file
+under `save/checkpoints/`. The previous whole file stays in place (writes are atomic), the in-memory
+slots are unaffected, and a later request can retry.
 
-`persist` also fails this way when the slot cannot be rendered to JSON: a component holding a NaN or
-infinite number. The message then carries the `L0007` text, nothing is written, and the in-memory
-slot still restores.
+A write also fails this way when the world or slot cannot be rendered to JSON: a component holding a
+NaN or infinite number. The message then carries the `L0007` text, nothing is written, and the
+in-memory slot still restores.
 
 This is an **error**; the sim keeps running.
 
@@ -6847,7 +6854,7 @@ Fix: check the save root is writable and has free space.",
     CodeEntry {
         code: code::CHECKPOINT_DISK_LOAD_REFUSED,
         severity: Severity::Warning,
-        title: "disk checkpoint not loaded",
+        title: "disk checkpoint or checkpoint file not loaded",
         explanation: "\
 At boot or at `Checkpoints::load_disk`, `save/checkpoint.json` was refused: the file is garbled, was
 written by a newer format or a different build (engine version, component or data schemas, projectile
@@ -6859,6 +6866,10 @@ recording first (a replay never reads disk).
 
 `Checkpoints::disk_refusal()` is the `kind` (`OtherBuild`, `Unreadable` or `Recording`). After a
 `load_disk`, `Checkpoints::last_restore()` is `Refused` with the same `kind`.
+
+A checkpoint file (`save/checkpoints/<name>.json`) is refused by the same rules at
+`Checkpoints::load_file`, and renamed to `<name>.json.bak.<hash>`. At boot it is only reported: the
+file is kept and `Checkpoints::files()` lists it with its `refusal`.
 
 This is a **warning**.
 

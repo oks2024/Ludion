@@ -153,13 +153,21 @@ const NEXT: &str = "format: 1\nname: arrival\nentities:\n  - name: gate\n    com
 
 /// One scripted request, played at the frame it is keyed to.
 #[derive(Clone, Debug)]
-enum Act {
+pub(super) enum Act {
     Capture(&'static str),
     Restore(&'static str),
     Discard(&'static str),
     Persist(&'static str),
     LoadDisk,
     DiscardDisk,
+    /// The file's summary is its name.
+    PersistFile(&'static str),
+    /// `(file, slot)`.
+    /// A live file and its summary.
+    PersistSummary(&'static str, &'static str),
+    PersistSlotFile(&'static str, &'static str),
+    LoadFile(&'static str),
+    DiscardFile(&'static str),
     Switch,
     Hold,
     Suspend,
@@ -172,9 +180,9 @@ enum Act {
     Poison,
 }
 
-type Script = Arc<Vec<(u64, Act)>>;
+pub(super) type Script = Arc<Vec<(u64, Act)>>;
 
-fn script(acts: &[(u64, Act)]) -> Script {
+pub(super) fn script(acts: &[(u64, Act)]) -> Script {
     Arc::new(acts.to_vec())
 }
 
@@ -212,6 +220,26 @@ fn director(script: Script) -> impl Fn(&mut World, &SystemCtx) + Send + Sync + '
                 Act::Persist(name) => world.resource_mut::<Checkpoints>().unwrap().persist(*name),
                 Act::LoadDisk => world.resource_mut::<Checkpoints>().unwrap().load_disk(),
                 Act::DiscardDisk => world.resource_mut::<Checkpoints>().unwrap().discard_disk(),
+                Act::PersistFile(file) => world
+                    .resource_mut::<Checkpoints>()
+                    .unwrap()
+                    .persist_file(*file, *file),
+                Act::PersistSummary(file, summary) => world
+                    .resource_mut::<Checkpoints>()
+                    .unwrap()
+                    .persist_file(*file, *summary),
+                Act::PersistSlotFile(file, slot) => world
+                    .resource_mut::<Checkpoints>()
+                    .unwrap()
+                    .persist_slot_file(*file, *slot, *file),
+                Act::LoadFile(file) => world
+                    .resource_mut::<Checkpoints>()
+                    .unwrap()
+                    .load_file(*file),
+                Act::DiscardFile(file) => world
+                    .resource_mut::<Checkpoints>()
+                    .unwrap()
+                    .discard_file(*file),
                 Act::Switch => world.resource_mut::<SceneSwitch>().unwrap().request(
                     "next.yaml".to_string(),
                     "gate".to_string(),
@@ -266,7 +294,7 @@ fn director(script: Script) -> impl Fn(&mut World, &SystemCtx) + Send + Sync + '
     }
 }
 
-fn game(dir: &Path, max_slots: u32, acts: Script) -> EngineBuilder {
+pub(super) fn game(dir: &Path, max_slots: u32, acts: Script) -> EngineBuilder {
     Engine::builder()
         .project_root(dir)
         .checkpoints(CheckpointConfig { max_slots })
@@ -291,13 +319,13 @@ fn game(dir: &Path, max_slots: u32, acts: Script) -> EngineBuilder {
         .system("director", director(acts))
 }
 
-fn boot(builder: EngineBuilder) -> Engine {
+pub(super) fn boot(builder: EngineBuilder) -> Engine {
     let mut engine = builder.build().expect("boots");
     engine.load_inline_scene(HUB).unwrap();
     engine
 }
 
-fn fresh_dir(name: &str) -> PathBuf {
+pub(super) fn fresh_dir(name: &str) -> PathBuf {
     let dir =
         std::env::temp_dir().join(format!("ludion-checkpoints-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -307,7 +335,7 @@ fn fresh_dir(name: &str) -> PathBuf {
 }
 
 /// The engine's `WorldHash`, which also folds in the `GameClock` and the checkpoint store.
-fn full_hash(engine: &mut Engine) -> WorldHash {
+pub(super) fn full_hash(engine: &mut Engine) -> WorldHash {
     engine.world_hash().unwrap()
 }
 
@@ -345,7 +373,7 @@ fn hash(engine: &Engine) -> WorldHash {
 }
 
 /// The content hash after each of `n` more ticks.
-fn trace(engine: &mut Engine, n: usize) -> Vec<WorldHash> {
+pub(super) fn trace(engine: &mut Engine, n: usize) -> Vec<WorldHash> {
     (0..n)
         .map(|_| {
             engine.advance_live();
@@ -354,11 +382,11 @@ fn trace(engine: &mut Engine, n: usize) -> Vec<WorldHash> {
         .collect()
 }
 
-fn checkpoints(engine: &Engine) -> &Checkpoints {
+pub(super) fn checkpoints(engine: &Engine) -> &Checkpoints {
     engine.world().resource::<Checkpoints>().unwrap()
 }
 
-fn reported(engine: &Engine, code: ludion_core::diagnostics::DiagnosticCode) -> usize {
+pub(super) fn reported(engine: &Engine, code: ludion_core::diagnostics::DiagnosticCode) -> usize {
     engine
         .world()
         .resource::<Diagnostics>()
@@ -367,7 +395,7 @@ fn reported(engine: &Engine, code: ludion_core::diagnostics::DiagnosticCode) -> 
         .count()
 }
 
-fn snapshot_of(engine: &mut Engine) -> Value {
+pub(super) fn snapshot_of(engine: &mut Engine) -> Value {
     match engine.execute(Command::EngineSnapshot).unwrap().body {
         ResponseBody::Snapshot { snapshot } => snapshot,
         other => panic!("expected a snapshot, got {other:?}"),
@@ -675,7 +703,7 @@ fn recapturing_a_held_name_and_discarding_work_at_the_limit() {
 }
 
 #[derive(Clone, Default)]
-struct SharedSink(Arc<Mutex<Vec<u8>>>);
+pub(super) struct SharedSink(pub(super) Arc<Mutex<Vec<u8>>>);
 
 impl Write for SharedSink {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
@@ -934,7 +962,7 @@ fn checkpoint_traces_are_thread_count_invariant() {
 
 // --- Wave 2: the disk slot ----------------------------------------------------------------------
 
-fn persisting(dir: &Path, acts: Script) -> EngineBuilder {
+pub(super) fn persisting(dir: &Path, acts: Script) -> EngineBuilder {
     game(dir, 4, acts).persist_profile()
 }
 
@@ -958,7 +986,7 @@ fn backups(dir: &Path) -> Vec<String> {
         .collect()
 }
 
-fn refused_kind(engine: &Engine) -> RefusalKind {
+pub(super) fn refused_kind(engine: &Engine) -> RefusalKind {
     match checkpoints(engine).last_restore() {
         Some(RestoreOutcome::Refused { kind, .. }) => *kind,
         other => panic!("expected a refusal, got {other:?}"),
@@ -1074,23 +1102,23 @@ fn refused_load_leaves_the_world_alone(label: &str, kind: RefusalKind, spoil: im
     assert_eq!(backups(&dir).len(), 1, "{label}");
 }
 
-fn edit_file(path: &Path, edit: impl FnOnce(&mut Value)) {
+pub(super) fn edit_file(path: &Path, edit: impl FnOnce(&mut Value)) {
     let mut file: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
     edit(&mut file);
     std::fs::write(path, serde_json::to_string(&file).unwrap()).unwrap();
 }
 
-fn foreign_build(path: &Path) {
+pub(super) fn foreign_build(path: &Path) {
     edit_file(path, |file| {
         file["build"]["engine_version"] = json!("0.0.0-old");
     });
 }
 
-fn not_json(path: &Path) {
+pub(super) fn not_json(path: &Path) {
     std::fs::write(path, "{ not json").unwrap();
 }
 
-fn newer_format(path: &Path) {
+pub(super) fn newer_format(path: &Path) {
     edit_file(path, |file| file["format"] = json!(99));
 }
 

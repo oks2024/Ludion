@@ -250,12 +250,33 @@ scene text, and held slots refuse arming, `L4207`).
   `docs/scene-transitions.md` line. Wave 1 ships this.
 - Accepted. **(f)** The RNG rewinds on restore.
 
+## Named checkpoint files
+
+- **C1-1** Path `save/checkpoints/<name>.json`, the name under the slot-name rule. The Continue slot is one
+  `DiskTarget` of the same code: one envelope, durable write, `.bak.<hash>` backup, `RefusalKind`, `L4208`/`L4209`.
+- **C1-2** The envelope gains `summary` and `live`, both omitted when empty or false, so `format` stays 1 and the
+  Continue file's bytes do not change.
+- **C1-3** A `live` file (`persist_file`) restores without entering the store, so `max_slots` does not apply. A
+  slot file is filed under its slot name exactly as `load_disk` files one. `last_restore` names the file.
+- **C1-4** The boot read lists every valid-stem `.json` in name order, parsing the envelope only. A refused file is kept and listed with its
+  refusal (the backup happens at a load), and it does not set `disk_error`.
+- **C1-5** `files()` is disk input: empty in a replay or playback, whose requests leave the host's list alone.
+- **C1-6** `accept_build` is the one place an opt-in leniency across builds would go; there is no switch.
+- **C1-7** A write over a listed refused file backs it up first; a failed backup is `L4208` and writes nothing.
+- **C1-8** File names also refuse Windows device stems and, on a write, a case-only twin of a listed file
+  (`L4202`); summaries stop at 256 bytes. Slot names are unchanged.
+- **C1-9** The boot scan sweeps every foreign atomic temp in the directory; a host that keeps no saves
+  lists a live write without capturing the world.
+- **C1-10** `load_file` and `discard_file` resolve a case-only twin to the listed name; the write-side case
+  refusal depends on the host's list, so it goes to the host sinks (`disk_error()`), not `Diagnostics`.
+
 ## Out of scope
 
 - Disk persistence, the snapshot field, the digest, structured slots and wire commands: Waves 2–4.
 - `restore(name, keep: &[EntityId])` — trigger: a game that cannot carry meta state in the profile or a
   carried resource.
-- Multiple named disk slots — trigger: a game with a save-slot screen.
+- Multiple named disk slots: shipped as named checkpoint files (above).
+- Wire verbs for checkpoint files — trigger: a tool that lists or loads saves.
 - Recording a continued run — trigger: a game needing a replay that starts from a loaded checkpoint
   (`RunRecording::start` reloads scene text).
 - Time scale (request 0011), camera zones (0010) and mixer state (0023): the rebase stays correct under
@@ -293,3 +314,4 @@ scene text, and held slots refuse arming, `L4207`).
 - W4b: capture optimized (request 0012, 3090 ≤ 3.0 ms): structured slots hold the raw solver bytes (base64 only when rendered), the solver writes one buffer recycled from the replaced slot; bench 3 runs on the RTX 3090 box, 8 threads, quiet: capture median 1.936 / 1.918 / 1.971 ms, restore 4.881 / 4.683 / 4.785 ms.
 - 2026-12-06 crowd restore cost (external game request 0010): a clock-free `RestoreObserver` attributes a restore's phases (bench-only); a restore now carries the font table and the navigation grid when their inputs are unchanged. On the pinned RTX 3090 (release, 8 threads, 2,000 fighting soldiers) the restore median fell from 28.8 to about 8.2 ms and the post-restore tick delta from 81.5 to about 2.4-3.2 ms. `budgets/checkpoints-windows.toml` gains a provisional `[crowd]` tripwire (capture 6, restore 17, post-restore 7 ms), gated by the bench. The M4 figure and a quiet-box re-measure are owed.
 - 2026-12-18 refusal kinds and a strict boot read (an external game's requests 0009 and 0014): `RestoreOutcome::Refused.kind` (`RefusalKind`, five kinds) rides the snapshot and the wire, outside the typed schema (`#[schemars(skip)]`), with the fold-in owed for the next re-record round. The boot read is now strict (`read_info` removed): a present, unusable `checkpoint.json` is backed up and reported as `L4209`, with `Checkpoints::disk_refusal()` giving the kind. No hash moved. Consequences of the boot backup: backing up a foreign-build file at boot is a rename and never destroys it, the same as `load_disk`; two builds sharing one save root now move each other's save aside at boot; the run-save boot read stays lenient.
+- 2026-12-19 named checkpoint files (an external game's request; C1-1..10, review fixes included): `persist_file`, `persist_slot_file`, `load_file`, `discard_file`, `files` on `Checkpoints`, `save/checkpoints/<name>.json`, the `checkpoint_files` example and tests. The snapshot, the wire and the `WorldHash` do not move.

@@ -181,7 +181,8 @@ Example: `cargo run -p ludion --example run_save`. A run recording across a susp
 ## Non-goals (and their triggers)
 
 - **One slot.** There is a single `save/profile.yaml`, not save slots. Trigger to revisit: a second
-  person plays the same install.
+  person plays the same install. Several saved worlds are a different thing:
+  `ludion docs checkpoints` § Checkpoint files.
 - **No cloud/Steam sync, no encryption/anti-cheat.** Text-is-truth applies to saves — a profile is
   plain canonical YAML you can read and diff. Trigger: none foreseen for the prototype (anti-cheat is a
   whole-engine non-goal).

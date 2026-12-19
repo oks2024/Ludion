@@ -233,7 +233,10 @@ pub use character::{
     CharacterClipData, CharacterData, CharacterIkChain, CharacterMaskData, ClipContact,
     JointHeight, contact_heights, load as load_character,
 };
-pub use checkpoints::{CheckpointConfig, CheckpointInfo, Checkpoints, RefusalKind, RestoreOutcome};
+pub use checkpoints::{
+    CheckpointConfig, CheckpointFileHeader, CheckpointFileInfo, CheckpointInfo, Checkpoints,
+    RefusalKind, RestoreOutcome,
+};
 pub use commands::sim::step_in_batches;
 pub use components::PairedAction;
 pub use components::SubtitleView;

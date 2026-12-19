@@ -1,0 +1,595 @@
+//! Named checkpoint files (`save/checkpoints/<name>.json`): several whole worlds on disk, written
+//! from the live world or a held slot, listed at boot and loaded by name. The scene and the request
+//! script are [`super::checkpoints`]'s.
+
+use super::checkpoints::{
+    Act, SharedSink, boot, checkpoints, edit_file, foreign_build, fresh_dir, full_hash, game,
+    newer_format, not_json, persisting, refused_kind, reported, script, snapshot_of, trace,
+};
+use ludion_core::codes::code;
+use ludion_core::time::{FrameIndex, GameClock};
+use ludion_engine::{CheckpointFileInfo, Engine, RefusalKind, RestoreOutcome, replay_with};
+use ludion_sim::WorldHash;
+use std::ops::ControlFlow;
+use std::path::{Path, PathBuf};
+
+fn file_path(dir: &Path, name: &str) -> PathBuf {
+    dir.join(format!("save/checkpoints/{name}.json"))
+}
+
+/// The file names under `save/checkpoints`, sorted; empty without the directory.
+fn listing(dir: &Path) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(dir.join("save/checkpoints")) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = entries
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .collect();
+    names.sort();
+    names
+}
+
+fn names(engine: &Engine) -> Vec<&str> {
+    checkpoints(engine)
+        .files()
+        .iter()
+        .map(|info| info.name.as_str())
+        .collect()
+}
+
+fn row<'a>(engine: &'a Engine, name: &str) -> &'a CheckpointFileInfo {
+    checkpoints(engine).file(name).expect("listed")
+}
+
+fn slot_names(engine: &Engine) -> Vec<&str> {
+    checkpoints(engine)
+        .slots()
+        .iter()
+        .map(|info| info.name.as_str())
+        .collect()
+}
+
+/// Writes the live world to file `one` at frame 10 and quits.
+fn write_one(dir: &Path) {
+    let mut engine = boot(persisting(dir, script(&[(10, Act::PersistFile("one"))])));
+    trace(&mut engine, 12);
+    assert!(file_path(dir, "one").exists());
+}
+
+#[test]
+fn a_live_file_round_trips_without_touching_the_store() {
+    let dir = fresh_dir("file-round");
+    let mut engine = boot(persisting(
+        &dir,
+        script(&[
+            (5, Act::Capture("held")),
+            (10, Act::PersistFile("one")),
+            (30, Act::Churn),
+            (60, Act::LoadFile("one")),
+        ]),
+    ));
+    let all = trace(&mut engine, 30);
+    let captured = all[10];
+    let store = checkpoints(&engine).slots().to_vec();
+    let moved = trace(&mut engine, 30);
+    assert_ne!(moved[29], captured, "the world moved on");
+    let after = trace(&mut engine, 1);
+    assert_eq!(after[0], captured, "the world is the file's");
+    assert_eq!(engine.frame().as_u64(), 61, "the frame never moves back");
+    assert_eq!(
+        checkpoints(&engine).slots(),
+        store,
+        "the store is unchanged"
+    );
+    assert_eq!(
+        checkpoints(&engine).last_restore(),
+        Some(&RestoreOutcome::Restored {
+            name: "one".to_string(),
+            frame: FrameIndex::new(11),
+        })
+    );
+    let info = row(&engine, "one");
+    assert_eq!(info.refusal, None);
+    let header = info.header.as_ref().unwrap();
+    assert_eq!((header.frame.as_u64(), header.slot.as_deref()), (11, None));
+    assert_eq!(header.summary, "one");
+    assert!(file_path(&dir, "one").exists(), "a load keeps the file");
+}
+
+#[test]
+fn a_slot_file_survives_a_relaunch_and_files_its_slot() {
+    let dir = fresh_dir("file-relaunch");
+    let acts = script(&[
+        (10, Act::Capture("a")),
+        (12, Act::PersistSlotFile("keep", "a")),
+    ]);
+    let mut first = boot(persisting(&dir, acts));
+    let captured = trace(&mut first, 14)[10];
+    let written = row(&first, "keep").clone();
+    drop(first);
+
+    let acts = script(&[(3, Act::LoadFile("keep")), (40, Act::Restore("a"))]);
+    let mut engine = boot(persisting(&dir, acts));
+    assert_eq!(row(&engine, "keep"), &written, "read at boot as written");
+    let header = written.header.as_ref().unwrap();
+    assert_eq!(header.slot.as_deref(), Some("a"));
+    assert_eq!(header.summary, "keep");
+    assert_eq!(header.frame.as_u64(), 11);
+    assert_eq!(header.scene.as_deref(), Some("hub"));
+    assert!(checkpoints(&engine).slots().is_empty());
+
+    let loaded = trace(&mut engine, 4);
+    assert_eq!(loaded[3], captured);
+    assert_eq!(engine.frame().as_u64(), 11, "the frame jumped forward");
+    let clock = *engine.world().resource::<GameClock>().unwrap();
+    assert_eq!(clock.game_frame(engine.frame()), header.game_frame);
+    assert_eq!(slot_names(&engine), ["a"]);
+
+    let after = trace(&mut engine, 30);
+    assert_eq!(after[29], captured, "`restore(\"a\")` works after the load");
+}
+
+#[test]
+fn several_files_sit_side_by_side_outside_the_slot_limit() {
+    let dir = fresh_dir("file-several");
+    let mut engine = boot(
+        game(
+            &dir,
+            1,
+            script(&[
+                (4, Act::Capture("held")),
+                (8, Act::PersistFile("b")),
+                (12, Act::PersistFile("a")),
+                (14, Act::PersistSlotFile("c", "held")),
+            ]),
+        )
+        .persist_profile(),
+    );
+    trace(&mut engine, 16);
+    assert_eq!(names(&engine), ["a", "b", "c"], "sorted by name");
+    assert_eq!(listing(&dir), ["a.json", "b.json", "c.json"]);
+    assert_eq!(slot_names(&engine), ["held"]);
+    assert_eq!(reported(&engine, code::CHECKPOINT_SLOTS_FULL), 0);
+    assert_eq!(row(&engine, "b").header.as_ref().unwrap().frame.as_u64(), 9);
+}
+
+#[test]
+fn a_live_write_takes_the_world_before_a_same_frame_restore() {
+    let dir = fresh_dir("file-order");
+    let mut engine = boot(persisting(
+        &dir,
+        script(&[
+            (5, Act::Capture("a")),
+            (20, Act::PersistFile("now")),
+            (20, Act::Restore("a")),
+            (40, Act::LoadFile("now")),
+        ]),
+    ));
+    let mut control = boot(game(&fresh_dir("file-order-control"), 4, script(&[])));
+    let expected = trace(&mut control, 21)[20];
+    let all = trace(&mut engine, 41);
+    assert_eq!(all[20], all[5], "the restore ran");
+    assert_eq!(all[40], expected, "the file holds the world before it");
+}
+
+/// Writes file `one`, spoils it after the boot and asks for it.
+fn refused_load(label: &str, kind: RefusalKind, spoil: impl Fn(&Path)) {
+    let dir = fresh_dir(label);
+    write_one(&dir);
+    let mut engine = boot(persisting(&dir, script(&[(3, Act::LoadFile("one"))])));
+    assert_eq!(names(&engine), ["one"], "{label}");
+    spoil(&file_path(&dir, "one"));
+    let control_dir = fresh_dir(&format!("{label}-control"));
+    let mut control = boot(game(&control_dir, 4, script(&[])));
+    assert_eq!(
+        trace(&mut engine, 6),
+        trace(&mut control, 6),
+        "{label}: the world is untouched"
+    );
+    assert_eq!(refused_kind(&engine), kind, "{label}");
+    assert!(
+        matches!(
+            checkpoints(&engine).last_restore(),
+            Some(RestoreOutcome::Refused { name, .. }) if name == "one"
+        ),
+        "{label}: names the file"
+    );
+    assert_eq!(checkpoints(&engine).disk_refusal(), Some(kind), "{label}");
+    assert!(names(&engine).is_empty(), "{label}: the row is gone");
+    let left = listing(&dir);
+    assert_eq!(left.len(), 1, "{label}: {left:?}");
+    assert!(left[0].starts_with("one.json.bak."), "{label}: {left:?}");
+}
+
+#[test]
+fn a_file_from_another_build_is_refused_and_backed_up() {
+    refused_load("file-build", RefusalKind::OtherBuild, foreign_build);
+}
+
+#[test]
+fn a_garbled_checkpoint_file_is_refused_and_backed_up() {
+    refused_load("file-garbled", RefusalKind::Unreadable, not_json);
+}
+
+#[test]
+fn a_newer_format_checkpoint_file_is_refused_and_backed_up() {
+    refused_load("file-newer", RefusalKind::OtherBuild, newer_format);
+}
+
+#[test]
+fn a_live_file_that_no_longer_restores_is_refused_and_backed_up() {
+    refused_load("file-unrestorable", RefusalKind::Unreadable, |path| {
+        edit_file(path, |file| file["slot"]["format"] = 99.into());
+    });
+}
+
+#[test]
+fn a_slot_file_that_no_longer_restores_leaves_the_store_alone() {
+    let dir = fresh_dir("file-slot-unrestorable");
+    let acts = script(&[
+        (5, Act::Capture("a")),
+        (6, Act::PersistSlotFile("one", "a")),
+    ]);
+    trace(&mut boot(persisting(&dir, acts)), 8);
+    let mut engine = boot(persisting(&dir, script(&[(3, Act::LoadFile("one"))])));
+    edit_file(&file_path(&dir, "one"), |file| {
+        file["slot"]["format"] = 99.into();
+    });
+    trace(&mut engine, 6);
+    assert_eq!(refused_kind(&engine), RefusalKind::Unreadable);
+    assert!(checkpoints(&engine).slots().is_empty());
+    assert!(names(&engine).is_empty());
+}
+
+#[test]
+fn a_load_of_a_file_while_recording_is_refused_and_keeps_it() {
+    let dir = fresh_dir("file-recording");
+    write_one(&dir);
+    let mut engine = boot(persisting(&dir, script(&[(3, Act::LoadFile("one"))])));
+    engine.set_recording(SharedSink::default()).unwrap();
+    trace(&mut engine, 6);
+    assert_eq!(refused_kind(&engine), RefusalKind::Recording);
+    assert_eq!(names(&engine), ["one"]);
+    assert_eq!(listing(&dir), ["one.json"]);
+}
+
+#[test]
+fn a_host_that_keeps_no_saves_lists_the_write_and_refuses_the_load() {
+    let dir = fresh_dir("file-ephemeral");
+    let acts = script(&[(2, Act::PersistFile("one")), (6, Act::LoadFile("one"))]);
+    let mut engine = boot(game(&dir, 4, acts));
+    trace(&mut engine, 5);
+    assert_eq!(names(&engine), ["one"]);
+    assert!(listing(&dir).is_empty());
+    trace(&mut engine, 3);
+    assert_eq!(refused_kind(&engine), RefusalKind::NoHost);
+}
+
+#[test]
+fn bad_requests_report_their_codes_and_write_nothing() {
+    let dir = fresh_dir("file-bad");
+    let mut engine = boot(persisting(
+        &dir,
+        script(&[
+            (2, Act::PersistFile("no/such")),
+            (3, Act::LoadFile("..\\up")),
+            (4, Act::DiscardFile("")),
+            (5, Act::PersistSlotFile("one", "nothing")),
+            (6, Act::LoadFile("absent")),
+        ]),
+    ));
+    trace(&mut engine, 8);
+    assert_eq!(reported(&engine, code::CHECKPOINT_NAME_INVALID), 3);
+    assert_eq!(reported(&engine, code::CHECKPOINT_NO_SLOT), 1);
+    assert_eq!(refused_kind(&engine), RefusalKind::Unreadable);
+    assert!(listing(&dir).is_empty());
+    assert!(names(&engine).is_empty());
+}
+
+#[test]
+fn a_slot_file_with_a_full_store_is_refused_and_kept() {
+    let dir = fresh_dir("file-full");
+    let acts = script(&[
+        (5, Act::Capture("a")),
+        (6, Act::PersistSlotFile("one", "a")),
+    ]);
+    trace(&mut boot(persisting(&dir, acts)), 8);
+    let acts = script(&[(2, Act::Capture("b")), (3, Act::LoadFile("one"))]);
+    let mut engine = boot(game(&dir, 1, acts).persist_profile());
+    trace(&mut engine, 6);
+    assert_eq!(reported(&engine, code::CHECKPOINT_SLOTS_FULL), 1);
+    assert_eq!(refused_kind(&engine), RefusalKind::Other);
+    assert_eq!(slot_names(&engine), ["b"]);
+    assert_eq!(names(&engine), ["one"]);
+    assert_eq!(listing(&dir), ["one.json"]);
+}
+
+#[test]
+fn a_failed_write_leaves_the_previous_file() {
+    let dir = fresh_dir("file-atomic");
+    write_one(&dir);
+    let before = std::fs::read(file_path(&dir, "one")).unwrap();
+    let mut engine = boot(persisting(
+        &dir,
+        script(&[(2, Act::Poison), (4, Act::PersistFile("one"))]),
+    ));
+    let written = row(&engine, "one").clone();
+    for _ in 0..6 {
+        engine.advance_live();
+    }
+    let error = checkpoints(&engine).disk_error().expect("the write failed");
+    assert_eq!(error.code, code::CHECKPOINT_DISK_WRITE_FAILED);
+    assert!(error.message.contains("`one`"), "{}", error.message);
+    assert_eq!(std::fs::read(file_path(&dir, "one")).unwrap(), before);
+    assert_eq!(listing(&dir), ["one.json"]);
+    assert_eq!(row(&engine, "one"), &written);
+}
+
+#[test]
+fn discard_file_removes_the_file_and_an_unknown_name_is_quiet() {
+    let dir = fresh_dir("file-discard");
+    write_one(&dir);
+    let mut engine = boot(persisting(
+        &dir,
+        script(&[(2, Act::DiscardFile("one")), (3, Act::DiscardFile("never"))]),
+    ));
+    assert_eq!(names(&engine), ["one"]);
+    trace(&mut engine, 5);
+    assert!(listing(&dir).is_empty());
+    assert!(names(&engine).is_empty());
+    assert!(checkpoints(&engine).disk_error().is_none());
+}
+
+#[test]
+fn the_boot_scan_lists_refused_files_and_keeps_them() {
+    let dir = fresh_dir("file-scan");
+    let mut first = boot(persisting(
+        &dir,
+        script(&[
+            (2, Act::PersistFile("good")),
+            (3, Act::PersistFile("old")),
+            (4, Act::PersistFile("broken")),
+        ]),
+    ));
+    trace(&mut first, 6);
+    drop(first);
+    foreign_build(&file_path(&dir, "old"));
+    not_json(&file_path(&dir, "broken"));
+    let others = [
+        "good.json.bak.0123456789abcdef",
+        ".good.json.1.2.tmp",
+        ".gone.json.1.2.tmp",
+        "bad name.json",
+    ];
+    for other in others {
+        std::fs::write(dir.join("save/checkpoints").join(other), "{}").unwrap();
+    }
+
+    let engine = boot(persisting(&dir, script(&[])));
+    assert_eq!(names(&engine), ["broken", "good", "old"]);
+    assert_eq!(row(&engine, "good").refusal, None);
+    assert!(row(&engine, "good").header.is_some());
+    let old = row(&engine, "old");
+    assert_eq!(old.refusal, Some(RefusalKind::OtherBuild));
+    let header = old.header.as_ref().expect("the envelope parsed");
+    assert_eq!(header.summary, "old");
+    assert_eq!(header.build.engine_version, "0.0.0-old");
+    let broken = row(&engine, "broken");
+    assert_eq!(broken.refusal, Some(RefusalKind::Unreadable));
+    assert_eq!(broken.header, None);
+    let left = listing(&dir);
+    assert!(
+        !left.iter().any(|name| name.ends_with(".tmp")),
+        "foreign temps are swept, with or without their file: {left:?}"
+    );
+    assert!(
+        ["broken.json", "good.json", "old.json"]
+            .iter()
+            .all(|file| left.iter().any(|name| name == file)),
+        "{left:?}"
+    );
+    assert_eq!(
+        left.iter().filter(|name| name.contains(".bak.")).count(),
+        1,
+        "no backup is made at boot: {left:?}"
+    );
+    assert!(checkpoints(&engine).disk_error().is_none());
+    assert!(checkpoints(&engine).disk_refusal().is_none());
+}
+
+#[test]
+fn a_recording_with_checkpoint_files_replays_without_them() {
+    let dir = fresh_dir("file-record");
+    let acts = || {
+        script(&[
+            (10, Act::PersistFile("one")),
+            (20, Act::LoadFile("one")),
+            (30, Act::DiscardFile("one")),
+            (40, Act::PersistFile("two")),
+        ])
+    };
+    let sink = SharedSink::default();
+    let mut engine = boot(persisting(&dir, acts()));
+    engine.set_recording(sink.clone()).unwrap();
+    let mut live: Vec<(FrameIndex, WorldHash)> = vec![(engine.frame(), full_hash(&mut engine))];
+    for _ in 0..60 {
+        engine.advance_live();
+        live.push((engine.frame(), full_hash(&mut engine)));
+    }
+    engine.stop_recording().unwrap();
+    assert_eq!(names(&engine), ["two"]);
+
+    let replay_dir = fresh_dir("file-replay");
+    let bytes = sink.0.lock().unwrap().clone();
+    let mut replayed = Vec::new();
+    replay_with(
+        persisting(&replay_dir, acts()),
+        &bytes,
+        &replay_dir,
+        |engine, frame| {
+            assert!(names(engine).is_empty(), "a replay sees no files");
+            replayed.push((frame, engine.world_hash().unwrap()));
+            Ok(ControlFlow::Continue(()))
+        },
+    )
+    .unwrap();
+    assert_eq!(replayed, live);
+    assert!(!replay_dir.join("save/checkpoints").exists());
+}
+
+#[test]
+fn files_never_reach_the_hash_or_the_continue_slot() {
+    let run = |label: &str, extra: bool| {
+        let dir = fresh_dir(label);
+        let mut acts = vec![
+            (10, Act::Capture("a")),
+            (12, Act::Persist("a")),
+            (30, Act::LoadDisk),
+        ];
+        if extra {
+            acts.push((12, Act::PersistFile("x")));
+            acts.push((20, Act::PersistSlotFile("y", "a")));
+        }
+        let mut engine = boot(persisting(&dir, script(&acts)));
+        let hashes: Vec<WorldHash> = (0..40)
+            .map(|_| {
+                engine.advance_live();
+                full_hash(&mut engine)
+            })
+            .collect();
+        let continue_bytes = std::fs::read(dir.join("save/checkpoint.json")).unwrap();
+        let keys: Vec<String> = snapshot_of(&mut engine)["checkpoints"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect();
+        (hashes, continue_bytes, keys, listing(&dir).len())
+    };
+    let without = run("file-pin-without", false);
+    let with = run("file-pin-with", true);
+    assert_eq!(with.0, without.0, "the WorldHash trace");
+    assert_eq!(with.1, without.1, "save/checkpoint.json");
+    assert_eq!(with.2, without.2, "no new snapshot key");
+    assert_eq!((without.3, with.3), (0, 2));
+}
+
+#[test]
+fn a_write_over_a_refused_file_backs_it_up_first() {
+    let dir = fresh_dir("file-overwrite");
+    write_one(&dir);
+    foreign_build(&file_path(&dir, "one"));
+    let old = std::fs::read(file_path(&dir, "one")).unwrap();
+    let mut engine = boot(persisting(
+        &dir,
+        script(&[(2, Act::PersistFile("one")), (6, Act::LoadFile("one"))]),
+    ));
+    assert_eq!(row(&engine, "one").refusal, Some(RefusalKind::OtherBuild));
+    trace(&mut engine, 9);
+    let left = listing(&dir);
+    assert_eq!(left.len(), 2, "{left:?}");
+    assert!(left[1].starts_with("one.json.bak."), "{left:?}");
+    let backup = dir.join("save/checkpoints").join(&left[1]);
+    assert_eq!(std::fs::read(backup).unwrap(), old);
+    assert_eq!(row(&engine, "one").refusal, None);
+    assert!(matches!(
+        checkpoints(&engine).last_restore(),
+        Some(RestoreOutcome::Restored { .. })
+    ));
+}
+
+#[test]
+fn a_summary_holds_at_most_256_bytes() {
+    let dir = fresh_dir("file-summary");
+    let fits: &str = "é".repeat(128).leak();
+    let over: &str = "a".repeat(257).leak();
+    let mut engine = boot(persisting(
+        &dir,
+        script(&[
+            (2, Act::PersistSummary("fits", fits)),
+            (3, Act::PersistSummary("over", over)),
+        ]),
+    ));
+    trace(&mut engine, 5);
+    assert_eq!(listing(&dir), ["fits.json"]);
+    assert_eq!(names(&engine), ["fits"]);
+    assert_eq!(reported(&engine, code::CHECKPOINT_NAME_INVALID), 1);
+}
+
+#[test]
+fn a_windows_device_name_is_not_a_file_name() {
+    let dir = fresh_dir("file-device");
+    let mut engine = boot(persisting(
+        &dir,
+        script(&[
+            (2, Act::PersistFile("nul")),
+            (3, Act::PersistFile("LPT1.a")),
+        ]),
+    ));
+    trace(&mut engine, 5);
+    assert_eq!(reported(&engine, code::CHECKPOINT_NAME_INVALID), 2);
+    assert!(listing(&dir).is_empty());
+    assert!(names(&engine).is_empty());
+}
+
+#[test]
+fn names_differing_only_by_case_are_one_file() {
+    let dir = fresh_dir("file-case");
+    let mut engine = boot(persisting(
+        &dir,
+        script(&[
+            (2, Act::PersistFile("Save")),
+            (3, Act::PersistFile("save")),
+            (4, Act::PersistFile("Save")),
+        ]),
+    ));
+    trace(&mut engine, 6);
+    assert_eq!(
+        checkpoints(&engine).disk_error().map(|error| error.code),
+        None,
+        "the later good write cleared it"
+    );
+    assert_eq!(reported(&engine, code::CHECKPOINT_NAME_INVALID), 0);
+    assert_eq!(listing(&dir), ["Save.json"]);
+    assert_eq!(names(&engine), ["Save"]);
+    assert_eq!(
+        row(&engine, "Save").header.as_ref().unwrap().frame.as_u64(),
+        5
+    );
+}
+
+#[test]
+fn a_case_collision_is_a_host_outcome() {
+    let dir = fresh_dir("file-case-host");
+    let mut engine = boot(persisting(
+        &dir,
+        script(&[(2, Act::PersistFile("Save")), (3, Act::PersistFile("save"))]),
+    ));
+    trace(&mut engine, 5);
+    let error = checkpoints(&engine).disk_error().expect("refused");
+    assert_eq!(error.code, code::CHECKPOINT_NAME_INVALID);
+    assert_eq!(reported(&engine, code::CHECKPOINT_NAME_INVALID), 0);
+    assert_eq!(listing(&dir), ["Save.json"]);
+}
+
+#[test]
+fn load_and_discard_resolve_a_name_in_any_case() {
+    let dir = fresh_dir("file-resolve");
+    let mut engine = boot(persisting(
+        &dir,
+        script(&[
+            (2, Act::PersistFile("file-1")),
+            (5, Act::LoadFile("File-1")),
+            (10, Act::DiscardFile("FILE-1")),
+        ]),
+    ));
+    trace(&mut engine, 8);
+    assert!(matches!(
+        checkpoints(&engine).last_restore(),
+        Some(RestoreOutcome::Restored { name, .. }) if name == "file-1"
+    ));
+    assert_eq!(names(&engine), ["file-1"]);
+    trace(&mut engine, 8);
+    assert!(listing(&dir).is_empty());
+    assert!(names(&engine).is_empty());
+}
