@@ -8144,7 +8144,7 @@
   "NavAgent": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "NavAgent",
-    "description": "A navigating agent. A game writes `target` each tick; `nav_steer` (in `ludion-engine`) writes the\ndesired velocity into [`NavSteering`]. A walking agent follows the shared flow field toward its\ntarget; a flying one seeks it in 3D. Both add separation from their `spatial3d` neighbours. The\ngame's own mover applies the velocity. Every field defaults and is omitted from text at its\ndefault; `NavAgent: {}` is the default agent.\n\n`speed`, `arrive_radius`, `separation_radius` and `separation_strength` are finite and not\nnegative; `separation_neighbors` is at most 16. A field out of range is `L1340`. `neighbor_layers`\nis the `Index3d` layer mask the neighbours are read from; `0` turns separation off. `class` names\nthe `NavConfig.classes` entry whose grid the agent walks (empty is the first class). `avoidance`\n(walkers only, `L1528`) swaps the separation push for ORCA avoidance; see [`NavAvoidance`].\n\n```yaml\ncomponents:\n  NavAgent:\n    speed: 3.5\n    neighbor_layers: 2\n    class: forklift\n    avoidance: { priority: 1 }\n```",
+    "description": "A navigating agent. A game writes `target` each tick; `nav_steer` (in `ludion-engine`) writes the\ndesired velocity into [`NavSteering`]. A walking agent follows the shared flow field toward its\ntarget; a flying one follows its `behaviour`. Both add separation from their `spatial3d`\nneighbours. The game's own mover applies the velocity. Every field defaults and is omitted from\ntext at its default; `NavAgent: {}` is the default agent.\n\nA flyer's aim is `NavGoal.at`, else `FormationSlot.at`, else (for `pursue`, `evade` and `orbit`\nwith a live `target_entity` that has a world pose) that entity's position, else `target`. A lost\ntarget (none, despawned, without a pose, or the agent itself) has no diagnostic: `pursue` seeks\nthe `target` point, `orbit` circles it and `evade` holds still. `seek`, `arrive` and `flee` ignore\n`target_entity`. `flee` and `evade` have no range and never stop on their own. A flyer whose own `ThrustMotor`\nhas a `plane` steers in that plane; any other steers in free 3D. `turn_rate_deg` bounds how fast\nthe requested velocity's direction changes. `behaviour`, `target_entity` and `turn_rate_deg` are\nfor flyers only: on a walker they are `L1529`.\n\n`speed`, `arrive_radius`, `slow_radius`, `orbit_radius`, `separation_radius` and\n`separation_strength` are finite and not negative; `turn_rate_deg` is finite and above 0;\n`separation_neighbors` is at most 16. A field out of range is `L1340`. `neighbor_layers`\nis the `Index3d` layer mask the neighbours are read from; `0` turns separation off. `class` names\nthe `NavConfig.classes` entry whose grid the agent walks (empty is the first class). `avoidance`\n(walkers only, `L1528`) swaps the separation push for ORCA avoidance; see [`NavAvoidance`].\n\n```yaml\ncomponents:\n  NavAgent:\n    speed: 3.5\n    neighbor_layers: 2\n    class: forklift\n    avoidance: { priority: 1 }\n```\n\n```yaml\ncomponents:\n  NavAgent:\n    flying: true\n    behaviour: pursue\n    turn_rate_deg: 180\n```",
     "type": "object",
     "properties": {
       "target": {
@@ -8163,11 +8163,11 @@
         "format": "float"
       },
       "flying": {
-        "description": "A flyer seeks in 3D and never reads the nav grid (default `false`).",
+        "description": "A flyer steers in 3D and never reads the nav grid (default `false`).",
         "type": "boolean"
       },
       "arrive_radius": {
-        "description": "Inside this distance of the target the seek is zero; horizontal for a walker, 3D for a flyer\n(default `0.5`).",
+        "description": "Inside this distance of the aim `seek` and `arrive` are zero; horizontal for a walker, in the\nsteering space for a flyer (default `0.5`).",
         "type": "number",
         "format": "float"
       },
@@ -8207,6 +8207,56 @@
             "type": "null"
           }
         ]
+      },
+      "behaviour": {
+        "description": "What a flyer does with its aim (default `seek`).",
+        "$ref": "#/$defs/NavBehaviour"
+      },
+      "target_entity": {
+        "description": "The entity `pursue`, `evade` and `orbit` aim at (default none). The agent itself is refused at\nload (`L1017`) and counts as lost when set from code.",
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "index": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "generation": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "index",
+          "generation"
+        ],
+        "x-entity-ref": {
+          "allow_self": false
+        }
+      },
+      "slow_radius": {
+        "description": "`arrive` slows inside this distance of the aim (default `4`).",
+        "type": "number",
+        "format": "float"
+      },
+      "orbit_radius": {
+        "description": "The distance `orbit` circles at (default `4`).",
+        "type": "number",
+        "format": "float"
+      },
+      "orbit_sense": {
+        "description": "Which way `orbit` turns (default `ccw`).",
+        "$ref": "#/$defs/NavOrbitSense"
+      },
+      "turn_rate_deg": {
+        "description": "Most degrees per second a flyer's requested velocity turns (default none: no limit).",
+        "type": [
+          "number",
+          "null"
+        ],
+        "format": "float"
       }
     },
     "$defs": {
@@ -8240,6 +8290,56 @@
             "minimum": 0
           }
         }
+      },
+      "NavBehaviour": {
+        "description": "What a flying `NavAgent` does with its aim point. Walkers only [`Seek`](NavBehaviour::Seek).\n\n```yaml\ncomponents:\n  NavAgent:\n    flying: true\n    behaviour: arrive\n```",
+        "oneOf": [
+          {
+            "description": "Head for the aim at full speed, stopping inside `arrive_radius`.",
+            "type": "string",
+            "const": "seek"
+          },
+          {
+            "description": "Seek, slowing from `slow_radius` down to nothing at `arrive_radius`.",
+            "type": "string",
+            "const": "arrive"
+          },
+          {
+            "description": "Head for where a moving target will be, and hold station beside it.",
+            "type": "string",
+            "const": "pursue"
+          },
+          {
+            "description": "Head directly away from the aim.",
+            "type": "string",
+            "const": "flee"
+          },
+          {
+            "description": "Head directly away from where a moving target will be.",
+            "type": "string",
+            "const": "evade"
+          },
+          {
+            "description": "Circle the aim at `orbit_radius`.",
+            "type": "string",
+            "const": "orbit"
+          }
+        ]
+      },
+      "NavOrbitSense": {
+        "description": "Which way an orbiting `NavAgent` turns, seen from the positive end of the orbit axis.\n\n```yaml\ncomponents:\n  NavAgent:\n    flying: true\n    behaviour: orbit\n    orbit_sense: cw\n```",
+        "oneOf": [
+          {
+            "description": "Counter-clockwise.",
+            "type": "string",
+            "const": "ccw"
+          },
+          {
+            "description": "Clockwise.",
+            "type": "string",
+            "const": "cw"
+          }
+        ]
       }
     }
   },
@@ -9109,7 +9209,7 @@
   "NavSteering": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "NavSteering",
-    "description": "The desired velocity `nav_steer` computed for a [`NavAgent`] this tick, in metres per second:\nthe seek toward its target plus separation. The game's mover reads it and moves the entity;\nnothing else applies it. Defaults to zero. An agent with a non-`full` `AiRate` is steered only\non its cadence and coasts at its last velocity between steers.\n\n```yaml\ncomponents:\n  NavSteering: {}\n```",
+    "description": "The desired velocity `nav_steer` computed for a [`NavAgent`] this tick, in metres per second:\nthe seek toward its target (for a flyer, its `behaviour`) plus separation. The game's mover reads\nit and moves the entity; nothing else applies it. Defaults to zero. An agent with a non-`full`\n`AiRate` is steered only on its cadence and coasts at its last velocity between steers.\n\nA flyer chasing a `target_entity` also keeps that entity's last read pose here, from which the\nnext steer takes its velocity (zero on first sight or a new target). Both clear when the target\nis lost.\n\n```yaml\ncomponents:\n  NavSteering: {}\n```",
     "type": "object",
     "properties": {
       "velocity": {
@@ -9130,6 +9230,40 @@
         ],
         "format": "uint64",
         "minimum": 0
+      },
+      "tracked": {
+        "description": "The entity `tracked_at` was read from (default none).",
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "index": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "generation": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "index",
+          "generation"
+        ],
+        "x-entity-ref": {
+          "allow_self": false
+        }
+      },
+      "tracked_at": {
+        "description": "The `tracked` entity's world position at the last steer (default zero).",
+        "type": "array",
+        "items": {
+          "type": "number",
+          "format": "float"
+        },
+        "minItems": 3,
+        "maxItems": 3
       }
     }
   },

@@ -122,6 +122,7 @@ mod nav_blocker;
 mod nav_cadence;
 mod nav_checkpoint;
 mod nav_class;
+mod nav_flyer;
 mod nav_group;
 mod nav_link;
 mod nav_path;

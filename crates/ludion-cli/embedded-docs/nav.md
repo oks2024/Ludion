@@ -62,8 +62,12 @@ A scene may author the same fields as a top-level `nav:` block (every key option
 `NavAgent` fields and defaults: `ludion docs components`. `class` is `""` (the first class), `target` is `[0,0,0]`, `speed` `4`,
 `flying` `false`, `arrive_radius` `0.5`, `separation_radius` `0.75`, `separation_strength` `2`,
 `separation_neighbors` `4` (at most 16), `neighbor_layers` all bits (`0` turns separation off).
-A negative or non-finite field, or too many neighbours, is `L1340`. `NavSteering { velocity }` is
-what `nav_steer` writes each tick.
+Flyer steering: `behaviour` `seek` (`arrive`, `pursue`, `flee`, `evade`, `orbit`), `target_entity`
+none (not the agent itself), `slow_radius` `4`, `orbit_radius` `4`, `orbit_sense` `ccw` (`cw`),
+`turn_rate_deg` none (no cap). A negative or non-finite field, a `turn_rate_deg` of 0, or too many
+neighbours, is `L1340`. `behaviour` other than `seek`, `target_entity` or `turn_rate_deg` on a walker
+is `L1529` (inserted from code: reported once, the walker seeks). `NavSteering { velocity }` is what
+`nav_steer` writes each tick.
 
 ## Rules
 
@@ -84,8 +88,24 @@ what `nav_steer` writes each tick.
 - **One shared field per target cell**: 100 agents chasing one target are one compute, redone only
   when the target changes cell or the grid changes.
 - **Walkers** follow the field gradient; where a cell has no direction they head straight at the
-  target. **Flyers** steer only (3D seek plus separation), never read the grid, and work with no
-  `Nav` at all.
+  target. **Flyers** steer only (their `behaviour`, then separation), never read the grid, and work
+  with no `Nav` at all.
+- **A flyer's aim** is `NavGoal.at`, else `FormationSlot.at`, else for `pursue`/`evade`/`orbit` the
+  world position of a live `target_entity`, else `target`. `seek`, `arrive` and `flee` ignore
+  `target_entity`.
+- **A lost target** (none, despawned) has no diagnostic: `pursue` seeks the `target` point, `orbit`
+  circles it, `evade` holds still. A `target_entity` naming the agent itself is refused at load
+  (`L1017`) and is lost when set at runtime.
+- **`flee` and `evade` have no range and never stop on their own**: the game switches the
+  `behaviour`.
+- **Behaviours**: `seek` full speed, zero inside `arrive_radius`; `arrive` slows from `slow_radius`
+  to zero at `arrive_radius`; `pursue` heads for where the target will be and inside `arrive_radius`
+  matches its velocity; `flee` heads away; `evade` away from where the target will be; `orbit`
+  circles the aim at `orbit_radius` (`ccw` seen from +Y, or +Z in an `xy` plane), moving with it.
+  The target's velocity is read from its motion between steers (zero on first sight).
+- **Planar or 3D**: a flyer whose own `ThrustMotor` has a `plane` steers in that plane (the velocity
+  across it is zero); any other steers in free 3D. `turn_rate_deg` then bounds how fast the
+  requested direction turns.
 - **A `NavGoal` takes precedence over `NavAgent.target`**: a walker with one follows a planned route
   (below), not a flow field. Remove the `NavGoal` and the agent chases `target` again.
 - **Separation** reads the `Index3d`: give agents a `SpatialVolume` whose layer is in

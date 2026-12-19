@@ -105,6 +105,7 @@ mod motor;
 mod motor_lean;
 mod nav;
 mod nav_blockers;
+mod nav_flyer;
 mod nav_group;
 #[cfg(test)]
 mod origin_acceptance_tests;
@@ -242,17 +243,17 @@ pub use components::{
     CoverHoldReason, CoverHoldState, CoverHolder, CoverRest, Decal, DecalBlend, DecalMap,
     DecalReceiverSet, DirectionalLight, DropShadow, EmitShape, Environment, Fade, GiDynamic,
     GiVolume, GroundMarker, GroundMarkerGrid, GroundMarkerShape, GroundMarkerStyle, MapWrap, Mesh,
-    MeshGrid, MeshSource, Name, NavAgent, NavAvoidance, NavBlocker, NavBlockerMode,
-    NavBlockerShape, NavGoal, NavLink, NavObstacle, NavObstacleState, NavReplan, NavRoute,
-    NavRouteStatus, NavSteering, PARTICLE_MAX_LIVE_PER_EMITTER, ParentJoint, ParticleBlend,
-    ParticleEmitter, ParticleFlipbook, ParticleFlipbookMode, Perceiver, PointLight, PostProcess,
-    ProbeShape, Projection, ReflectionProbe, Require, Residue, SightPoint, SightTarget, SightZone,
-    SkinBone, SpotLight, Sprite, SpriteBlend, Static, Text, TextDecoration, TextOutline,
-    TextShadow, TileAppearance, Tilemap, Transform, UiAnchorBehind, UiAnchorShow, UiClipShape,
-    UiClock, UiDraggable, UiDropTarget, UiEase, UiFocus, UiFocusDir, UiFocusGroup, UiFocusState,
-    UiFocusable, UiGroup, UiLayout, UiLayoutDirection, UiLayoutFit, UiList, UiListItem,
-    UiPointerState, UiRect, UiScrollBar, UiSlider, UiSliderDirection, UiSlot, UiSpan, UiText,
-    UiTooltip, UiTooltipInterrupt, UiTooltipSide, UiTooltipState, UiTooltipView, UiTween,
+    MeshGrid, MeshSource, Name, NavAgent, NavAvoidance, NavBehaviour, NavBlocker, NavBlockerMode,
+    NavBlockerShape, NavGoal, NavLink, NavObstacle, NavObstacleState, NavOrbitSense, NavReplan,
+    NavRoute, NavRouteStatus, NavSteering, PARTICLE_MAX_LIVE_PER_EMITTER, ParentJoint,
+    ParticleBlend, ParticleEmitter, ParticleFlipbook, ParticleFlipbookMode, Perceiver, PointLight,
+    PostProcess, ProbeShape, Projection, ReflectionProbe, Require, Residue, SightPoint,
+    SightTarget, SightZone, SkinBone, SpotLight, Sprite, SpriteBlend, Static, Text, TextDecoration,
+    TextOutline, TextShadow, TileAppearance, Tilemap, Transform, UiAnchorBehind, UiAnchorShow,
+    UiClipShape, UiClock, UiDraggable, UiDropTarget, UiEase, UiFocus, UiFocusDir, UiFocusGroup,
+    UiFocusState, UiFocusable, UiGroup, UiLayout, UiLayoutDirection, UiLayoutFit, UiList,
+    UiListItem, UiPointerState, UiRect, UiScrollBar, UiSlider, UiSliderDirection, UiSlot, UiSpan,
+    UiText, UiTooltip, UiTooltipInterrupt, UiTooltipSide, UiTooltipState, UiTooltipView, UiTween,
     UiTweenField, UiTweenRepeat, UiTweenTrack, UiValue, UiValueStep, UiWorldAnchor, Viewmodel,
     ViewmodelLens, Visibility, builtin_registry, crossfade,
 };

@@ -31,7 +31,7 @@ use std::cell::RefCell;
 use ludion_ai::{AiLevel, AiRate, GroupMember, rate_due};
 use ludion_components::nav_route::{NavGoal, NavReplan, NavRoute, NavRouteStatus};
 use ludion_components::{
-    Formation, FormationSlot, GroupRouteStatus, NavAgent, NavBlocker, NavBlockerMode,
+    Formation, FormationSlot, GroupRouteStatus, NavAgent, NavBehaviour, NavBlocker, NavBlockerMode,
     NavBlockerShape, NavGroup, NavGroupRoute, NavLink, NavObstacle, NavObstacleState, NavSteering,
     RejoinStall, SlotStatus,
 };
@@ -49,16 +49,17 @@ use ludion_nav::{
     avoid_velocity, find_path_linked_with, find_path_window, line_exit, nearest_node,
     reachable_within, string_pull_marked, string_pull_window, walkable_line,
 };
-use ludion_physics::{LayerSet, PhysicsError, PhysicsWorld, QueryFilter, StaticBody};
+use ludion_physics::{LayerSet, PhysicsError, PhysicsWorld, QueryFilter, StaticBody, ThrustMotor};
 use ludion_renderer::DebugSegment;
-use ludion_spatial::Shape;
 use ludion_spatial::spatial3d::{Filter, Handle, Index3d, Neighbor};
+use ludion_spatial::{Plane, Shape};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::diagnostics::{offender_key, report_full};
 use crate::hierarchy::world_transform;
 use crate::nav_blockers::{BlockerTable, build_blockers};
+use crate::nav_flyer::{behaviour_velocity, limit_turn, onto_plane};
 use crate::terrain::TerrainWater;
 
 /// Agents per parallel steering chunk.
@@ -1916,6 +1917,9 @@ struct Steer {
     stamp: Option<u64>,
     /// Whether the agent is planned and steered this tick; a gated agent off its phase coasts.
     due: bool,
+    flight: Flight,
+    /// The first flyer-only setting a walker has: it walks as plain `seek` and is reported (`L1529`).
+    flyer_only: Option<&'static str>,
 }
 
 /// How a walking formation member steers this tick.
@@ -2817,6 +2821,11 @@ fn trail_rejoin(
 /// thread count. **Schedule it** `spatial3d_rebuild` → [`nav_update`] → `nav_steer` → the game's
 /// mover. An agent with no world pose is skipped. A no-op for a game with no [`NavAgent`].
 ///
+/// A flying agent's velocity comes from its `behaviour` toward its aim (see [`NavAgent`]), in the
+/// plane of its own `ThrustMotor` when that has one, then separation, then the `turn_rate_deg` cap
+/// on the change of direction. A target entity's velocity is read from its motion between steers. A
+/// walker with a flyer-only setting walks as plain `seek` and reports `L1529` once.
+///
 /// An agent whose `AiRate` is `reduced` or `group_only` is planned and steered only on its cadence
 /// (`ludion_ai::rate_due` over the gameplay tick, the rule `ai_tick` uses), or off-phase when its next
 /// point is within one period's travel; between steers it keeps its `NavSteering.velocity` and the
@@ -2845,6 +2854,7 @@ pub fn nav_steer(world: &mut World, ctx: &SystemCtx) {
         return;
     }
     agents.sort_by_key(|(entity, _)| *entity);
+    let now = ctx.game_time.ticks();
     let mut steers: Vec<Steer> = agents
         .into_iter()
         .filter_map(|(entity, agent)| {
@@ -2874,13 +2884,28 @@ pub fn nav_steer(world: &mut World, ctx: &SystemCtx) {
                 .filter(|rate| rate.level != AiLevel::Full && !steer_exempt(world, entity, &slot))
                 .map(|rate| rate.period_ticks);
             let stored = world.get::<NavSteering>(entity).ok().flatten().copied();
+            let goal = world.get::<NavGoal>(entity).ok().flatten().copied();
+            // Ticks since the last steer: one, unless a gated steer left a stamp.
+            let ticks = stored
+                .and_then(|s| s.steered)
+                .map_or(1, |last| now.saturating_sub(last).max(1));
+            let flight = flight_of(world, entity, &agent, goal, slot.as_ref(), stored, {
+                ctx.dt * ticks as f32
+            });
+            let flyer_only = [
+                ("behaviour", agent.behaviour != NavBehaviour::Seek),
+                ("target_entity", agent.target_entity.is_some()),
+                ("turn_rate_deg", agent.turn_rate_deg.is_some()),
+            ]
+            .into_iter()
+            .find_map(|(field, set)| (set && !agent.flying).then_some(field));
             Some(Steer {
                 entity,
                 agent,
                 class,
                 pos,
                 node: None,
-                goal: world.get::<NavGoal>(entity).ok().flatten().copied(),
+                goal,
                 route: world.get::<NavRoute>(entity).ok().flatten().cloned(),
                 route_write: RouteWrite::Keep,
                 velocity: stored.map_or([0.0; 3], |s| s.velocity),
@@ -2894,6 +2919,8 @@ pub fn nav_steer(world: &mut World, ctx: &SystemCtx) {
                 gate,
                 stamp: stored.and_then(|s| s.steered),
                 due: true,
+                flight,
+                flyer_only,
             })
         })
         .collect();
@@ -2905,7 +2932,6 @@ pub fn nav_steer(world: &mut World, ctx: &SystemCtx) {
         steer.route = None;
         steer.route_write = RouteWrite::Remove;
     }
-    let now = ctx.game_time.ticks();
     let nav_ref = world.resource::<Nav>();
     for steer in &mut steers {
         if let Some(period) = steer.gate {
@@ -3146,15 +3172,16 @@ pub fn nav_steer(world: &mut World, ctx: &SystemCtx) {
             write_route(world, steer, None);
             continue;
         };
-        let velocity = out.velocity;
-        let steered = steer.gate.map(|_| now);
+        let steering = NavSteering {
+            velocity: out.velocity,
+            steered: steer.gate.map(|_| now),
+            tracked: steer.flight.track.map(|(target, _)| target),
+            tracked_at: steer.flight.track.map_or([0.0; 3], |(_, at)| at),
+        };
         match world.get_mut::<NavSteering>(steer.entity) {
-            Ok(Some(out)) => {
-                out.velocity = velocity;
-                out.steered = steered;
-            }
+            Ok(Some(stored)) => *stored = steering,
             _ => {
-                let _ = world.insert(steer.entity, NavSteering { velocity, steered });
+                let _ = world.insert(steer.entity, steering);
             }
         }
         write_route(world, steer, out.advance);
@@ -3211,6 +3238,85 @@ pub fn nav_steer(world: &mut World, ctx: &SystemCtx) {
                 names.as_deref().unwrap_or("none")
             )),
         );
+    }
+    for (steer, field) in steers
+        .iter()
+        .filter_map(|s| s.flyer_only.map(|field| (s, field)))
+    {
+        let key = offender_key(world, steer.entity);
+        report_full(
+            world,
+            key,
+            Diagnostic::new(
+                code::NAV_FLYER_ONLY,
+                format!(
+                    "a walking `NavAgent` sets the flyer-only `{field}`, so it walks as plain `seek`"
+                ),
+            )
+            .with_path(format!("/components/NavAgent/{field}"))
+            .with_help(
+                "set `flying: true`, or write `target` or a `NavGoal`; `ludion explain L1529`",
+            ),
+        );
+    }
+}
+
+/// Where a flying agent is heading this steer, and in what space. Unused by walkers.
+#[derive(Clone, Copy, Default)]
+struct Flight {
+    /// The plane of the agent's own `ThrustMotor`; `None` is free 3D.
+    plane: Option<Plane>,
+    aim: [f32; 3],
+    /// The aim's velocity, zero unless the aim is a target entity seen on the last steer too.
+    aim_velocity: [f32; 3],
+    /// Seconds since the last steer.
+    elapsed: f32,
+    /// An `evade` whose target is lost: there is nothing to run from.
+    held: bool,
+    /// The target entity and pose to store for the next steer's velocity.
+    track: Option<(EntityId, [f32; 3])>,
+}
+
+fn flight_of(
+    world: &World,
+    entity: EntityId,
+    agent: &NavAgent,
+    goal: Option<NavGoal>,
+    slot: Option<&FormationSlot>,
+    stored: Option<NavSteering>,
+    elapsed: f32,
+) -> Flight {
+    if !agent.flying {
+        return Flight::default();
+    }
+    let plane = world
+        .get::<ThrustMotor>(entity)
+        .ok()
+        .flatten()
+        .and_then(|motor| motor.plane)
+        .map(|plane| plane.axes);
+    let fixed = goal.map(|g| g.at).or(slot.map(|s| s.at));
+    let chases = matches!(
+        agent.behaviour,
+        NavBehaviour::Pursue | NavBehaviour::Evade | NavBehaviour::Orbit
+    );
+    let track = agent
+        .target_entity
+        .filter(|&target| fixed.is_none() && chases && target != entity && world.is_alive(target))
+        .and_then(|target| Some((target, world_transform(world, target)?.trs.translation)));
+    let aim_velocity = match (track, stored) {
+        (Some((target, at)), Some(stored)) if stored.tracked == Some(target) && elapsed > 0.0 => {
+            std::array::from_fn(|i| (at[i] - stored.tracked_at[i]) / elapsed)
+        }
+        _ => [0.0; 3],
+    };
+    Flight {
+        plane,
+        aim: fixed.or(track.map(|(_, at)| at)).unwrap_or(agent.target),
+        aim_velocity,
+        elapsed,
+        held: agent.behaviour == NavBehaviour::Evade && fixed.is_none() && track.is_none(),
+        track,
     }
 }
 
@@ -3458,15 +3564,11 @@ fn steer_one(
             .slot
             .as_ref()
             .is_some_and(|s| s.status == SlotStatus::Unassigned);
-    let mut velocity = if unassigned {
+    let flight = &steer.flight;
+    let mut velocity = if unassigned || (agent.flying && flight.held) {
         [0.0; 3]
     } else if agent.flying {
-        let target = steer
-            .goal
-            .map(|g| g.at)
-            .or(steer.slot.as_ref().map(|s| s.at))
-            .unwrap_or(agent.target);
-        seek_flying(agent, target, *pos)
+        behaviour_velocity(agent, *pos, flight.aim, flight.aim_velocity, flight.plane)
     } else if steer.goal.is_some() {
         let (velocity, adv) = seek_routed(steer, grid, table, view.map(|v| v.blockers));
         advance = adv;
@@ -3578,6 +3680,13 @@ fn steer_one(
         }
         for (v, p) in velocity.iter_mut().zip(push) {
             *v += p * agent.separation_strength;
+        }
+    }
+    if agent.flying {
+        velocity = onto_plane(velocity, flight.plane);
+        if let Some(rate) = agent.turn_rate_deg {
+            let max_angle = rate.to_radians() * flight.elapsed;
+            velocity = limit_turn(steer.velocity, velocity, max_angle, flight.plane);
         }
     }
     SteerOut {
@@ -3796,11 +3905,7 @@ fn wake(steer: &Steer, grid: Option<&NavGrid>, period: u32, dt: f32) -> bool {
     let reach = agent.arrive_radius + agent.speed * period.max(1) as f32 * dt;
     let pos = steer.pos;
     let next = if agent.flying {
-        steer
-            .goal
-            .map(|g| g.at)
-            .or(steer.slot.as_ref().map(|s| s.at))
-            .unwrap_or(agent.target)
+        steer.flight.aim
     } else if let Some(goal) = &steer.goal {
         let Some(route) = &steer.route else {
             return true;
@@ -3819,19 +3924,15 @@ fn wake(steer: &Steer, grid: Option<&NavGrid>, period: u32, dt: f32) -> bool {
     } else {
         agent.target
     };
-    let dx = next[0] - pos[0];
-    let dy = if agent.flying { next[1] - pos[1] } else { 0.0 };
-    let dz = next[2] - pos[2];
+    let [dx, dy, dz] = onto_plane(
+        [
+            next[0] - pos[0],
+            if agent.flying { next[1] - pos[1] } else { 0.0 },
+            next[2] - pos[2],
+        ],
+        steer.flight.plane,
+    );
     dx * dx + dy * dy + dz * dz <= reach * reach
-}
-
-fn seek_flying(agent: &NavAgent, target: [f32; 3], pos: [f32; 3]) -> [f32; 3] {
-    let to = [target[0] - pos[0], target[1] - pos[1], target[2] - pos[2]];
-    let d = sqrt(to[0] * to[0] + to[1] * to[1] + to[2] * to[2]);
-    if d <= agent.arrive_radius || d <= 0.0 {
-        return [0.0; 3];
-    }
-    to.map(|c| c / d * agent.speed)
 }
 
 fn seek_walking(steer: &Steer, grid: Option<&NavGrid>, cache: Option<&FlowCache>) -> [f32; 3] {
@@ -4309,8 +4410,10 @@ pub(crate) fn debug_present(world: &World) -> Vec<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::{
-        AvoidBody, Coarse, Mate, MateRole, NavClass, NavConfig, pairs_from, responsibility,
+        AvoidBody, Coarse, Mate, MateRole, NavAgent, NavClass, NavConfig, SystemCtx, World,
+        pairs_from, responsibility,
     };
+    use crate::Transform;
     use ludion_core::ids::EntityId;
     use ludion_nav::{
         Chokepoints, ColumnSource, FloorSample, GridParams, NavGrid, NavOverlay, NodeId,
@@ -4759,6 +4862,43 @@ mod tests {
         assert_eq!(
             responsibility(mate(1, false), 0, &body(mate(1, true), 0), &yields),
             0.0
+        );
+    }
+
+    #[test]
+    fn the_walker_report_points_at_the_offending_field() {
+        #[derive(Default)]
+        struct Paths(Vec<Option<String>>);
+        fn capture(world: &mut World, _: &SystemCtx) {
+            let pending = world.resource::<crate::Diagnostics>().unwrap().pending();
+            let found: Vec<_> = pending
+                .iter()
+                .filter(|d| d.code == ludion_core::codes::code::NAV_FLYER_ONLY)
+                .map(|d| d.path.clone())
+                .collect();
+            world.resource_mut::<Paths>().unwrap().0.extend(found);
+        }
+        let mut engine = crate::Engine::builder()
+            .system("nav_steer", super::nav_steer)
+            .system("capture", capture)
+            .build()
+            .expect("boots");
+        engine.world_mut().insert_resource(Paths::default());
+        let entity = engine.world_mut().spawn();
+        engine
+            .world_mut()
+            .insert(entity, Transform::default())
+            .unwrap();
+        let walker = NavAgent {
+            turn_rate_deg: Some(90.0),
+            ..NavAgent::default()
+        };
+        engine.world_mut().insert(entity, walker).unwrap();
+        engine.advance_live();
+        engine.advance_live();
+        assert_eq!(
+            engine.world().resource::<Paths>().unwrap().0,
+            [Some("/components/NavAgent/turn_rate_deg".to_string())]
         );
     }
 }

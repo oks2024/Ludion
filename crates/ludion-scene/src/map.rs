@@ -2464,10 +2464,15 @@ enum MirrorKind {
     Axial,
     /// A world point: reflected across the grid line like a translation.
     Point,
+    /// A turn sense, `ccw` or `cw`: swapped when the reflection reverses the turn.
+    Sense,
 }
 
 /// Built-in components whose fields hold world-space vectors or points. Game components are copied
 /// verbatim.
+///
+/// `NavSteering.tracked_at` is deliberately not mirrored. It is engine-written; a mirrored layout
+/// reads one stale pose, giving one steer's velocity spike that heals on the next steer.
 const MIRRORED_FIELDS: &[(&str, &str, MirrorKind)] = &[
     ("SpotLight", "direction", MirrorKind::Vector),
     ("DirectionalLight", "direction", MirrorKind::Vector),
@@ -2475,6 +2480,7 @@ const MIRRORED_FIELDS: &[(&str, &str, MirrorKind)] = &[
     ("Velocity", "linear", MirrorKind::Vector),
     ("Velocity", "angular", MirrorKind::Axial),
     ("NavAgent", "target", MirrorKind::Point),
+    ("NavAgent", "orbit_sense", MirrorKind::Sense),
 ];
 
 /// Negates `v`, keeping zero as `+0.0`.
@@ -2526,6 +2532,11 @@ fn mirror_entity(entity: &mut SceneEntity, mirror: Mirror, line_sum: f64) {
             });
         }
     }
+    // An `xy` flyer orbits about Z, so a Z reflection keeps its sense.
+    let keeps_sense = mirror == Mirror::Z
+        && entity.components.iter().any(|(n, v)| {
+            n == "ThrustMotor" && v.pointer("/plane/axes").and_then(Value::as_str) == Some("xy")
+        });
     for &(component, field, kind) in MIRRORED_FIELDS {
         let Some((_, value)) = entity.components.iter_mut().find(|(n, _)| n == component) else {
             continue;
@@ -2533,6 +2544,13 @@ fn mirror_entity(entity: &mut SceneEntity, mirror: Mirror, line_sum: f64) {
         let Some(obj) = value.as_object_mut() else {
             continue;
         };
+        if matches!(kind, MirrorKind::Sense) {
+            if !keeps_sense && obj.get("flying").and_then(Value::as_bool) == Some(true) {
+                let cw = obj.get(field).and_then(Value::as_str) == Some("cw");
+                obj.insert(field.to_string(), json!(if cw { "ccw" } else { "cw" }));
+            }
+            continue;
+        }
         if matches!(kind, MirrorKind::Point) && !obj.contains_key(field) {
             obj.insert(field.to_string(), json!([0.0, 0.0, 0.0]));
         }

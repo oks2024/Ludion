@@ -54,6 +54,7 @@ pub mod melee;
 pub mod mesh_blend;
 pub mod nav_avoid;
 pub mod nav_blocker;
+pub mod nav_flyer;
 pub mod nav_group;
 pub mod nav_link;
 pub mod nav_route;
@@ -110,6 +111,7 @@ pub use melee::{MeleeArc, MeleeHit, MeleePose, MeleeSwing, MeleeSwingState};
 pub use mesh_blend::{BlendDepth, MeshBlend};
 pub use nav_avoid::{NAV_AVOIDANCE_MAX_NEIGHBORS, NavAvoidance, NavObstacle, NavObstacleState};
 pub use nav_blocker::{NavBlocker, NavBlockerMode, NavBlockerShape};
+pub use nav_flyer::{NavBehaviour, NavOrbitSense};
 pub use nav_group::{
     ChokepointPhase, GroupRouteStatus, NarrowMode, NavGroup, NavGroupGoal, NavGroupRoute,
     RouteChokepoint,
@@ -4713,12 +4715,22 @@ impl SemanticValidate for ViewmodelLens {
 
 /// A navigating agent. A game writes `target` each tick; `nav_steer` (in `ludion-engine`) writes the
 /// desired velocity into [`NavSteering`]. A walking agent follows the shared flow field toward its
-/// target; a flying one seeks it in 3D. Both add separation from their `spatial3d` neighbours. The
-/// game's own mover applies the velocity. Every field defaults and is omitted from text at its
-/// default; `NavAgent: {}` is the default agent.
+/// target; a flying one follows its `behaviour`. Both add separation from their `spatial3d`
+/// neighbours. The game's own mover applies the velocity. Every field defaults and is omitted from
+/// text at its default; `NavAgent: {}` is the default agent.
 ///
-/// `speed`, `arrive_radius`, `separation_radius` and `separation_strength` are finite and not
-/// negative; `separation_neighbors` is at most 16. A field out of range is `L1340`. `neighbor_layers`
+/// A flyer's aim is `NavGoal.at`, else `FormationSlot.at`, else (for `pursue`, `evade` and `orbit`
+/// with a live `target_entity` that has a world pose) that entity's position, else `target`. A lost
+/// target (none, despawned, without a pose, or the agent itself) has no diagnostic: `pursue` seeks
+/// the `target` point, `orbit` circles it and `evade` holds still. `seek`, `arrive` and `flee` ignore
+/// `target_entity`. `flee` and `evade` have no range and never stop on their own. A flyer whose own `ThrustMotor`
+/// has a `plane` steers in that plane; any other steers in free 3D. `turn_rate_deg` bounds how fast
+/// the requested velocity's direction changes. `behaviour`, `target_entity` and `turn_rate_deg` are
+/// for flyers only: on a walker they are `L1529`.
+///
+/// `speed`, `arrive_radius`, `slow_radius`, `orbit_radius`, `separation_radius` and
+/// `separation_strength` are finite and not negative; `turn_rate_deg` is finite and above 0;
+/// `separation_neighbors` is at most 16. A field out of range is `L1340`. `neighbor_layers`
 /// is the `Index3d` layer mask the neighbours are read from; `0` turns separation off. `class` names
 /// the `NavConfig.classes` entry whose grid the agent walks (empty is the first class). `avoidance`
 /// (walkers only, `L1528`) swaps the separation push for ORCA avoidance; see [`NavAvoidance`].
@@ -4731,6 +4743,14 @@ impl SemanticValidate for ViewmodelLens {
 ///     class: forklift
 ///     avoidance: { priority: 1 }
 /// ```
+///
+/// ```yaml
+/// components:
+///   NavAgent:
+///     flying: true
+///     behaviour: pursue
+///     turn_rate_deg: 180
+/// ```
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
 pub struct NavAgent {
     /// World position the agent heads for (default the origin).
@@ -4742,11 +4762,11 @@ pub struct NavAgent {
         skip_serializing_if = "is_nav_speed_default"
     )]
     pub speed: f32,
-    /// A flyer seeks in 3D and never reads the nav grid (default `false`).
+    /// A flyer steers in 3D and never reads the nav grid (default `false`).
     #[serde(default, skip_serializing_if = "is_false")]
     pub flying: bool,
-    /// Inside this distance of the target the seek is zero; horizontal for a walker, 3D for a flyer
-    /// (default `0.5`).
+    /// Inside this distance of the aim `seek` and `arrive` are zero; horizontal for a walker, in the
+    /// steering space for a flyer (default `0.5`).
     #[serde(
         default = "nav_arrive_default",
         skip_serializing_if = "is_nav_arrive_default"
@@ -4782,6 +4802,32 @@ pub struct NavAgent {
     /// Opt-in ORCA avoidance for walkers, replacing the separation push (default absent).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub avoidance: Option<NavAvoidance>,
+    /// What a flyer does with its aim (default `seek`).
+    #[serde(default, skip_serializing_if = "is_default_behaviour")]
+    pub behaviour: NavBehaviour,
+    /// The entity `pursue`, `evade` and `orbit` aim at (default none). The agent itself is refused at
+    /// load (`L1017`) and counts as lost when set from code.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<ludion_ecs::EntityRefSchema>")]
+    pub target_entity: Option<EntityId>,
+    /// `arrive` slows inside this distance of the aim (default `4`).
+    #[serde(
+        default = "nav_slow_radius_default",
+        skip_serializing_if = "is_nav_slow_radius_default"
+    )]
+    pub slow_radius: f32,
+    /// The distance `orbit` circles at (default `4`).
+    #[serde(
+        default = "nav_orbit_radius_default",
+        skip_serializing_if = "is_nav_orbit_radius_default"
+    )]
+    pub orbit_radius: f32,
+    /// Which way `orbit` turns (default `ccw`).
+    #[serde(default, skip_serializing_if = "is_default_orbit_sense")]
+    pub orbit_sense: NavOrbitSense,
+    /// Most degrees per second a flyer's requested velocity turns (default none: no limit).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_rate_deg: Option<f32>,
 }
 
 /// Most separation neighbours a [`NavAgent`] may ask for.
@@ -4800,8 +4846,33 @@ impl Default for NavAgent {
             neighbor_layers: nav_neighbor_layers_default(),
             class: String::new(),
             avoidance: None,
+            behaviour: NavBehaviour::Seek,
+            target_entity: None,
+            slow_radius: nav_slow_radius_default(),
+            orbit_radius: nav_orbit_radius_default(),
+            orbit_sense: NavOrbitSense::Ccw,
+            turn_rate_deg: None,
         }
     }
+}
+
+fn is_default_behaviour(value: &NavBehaviour) -> bool {
+    *value == NavBehaviour::Seek
+}
+fn is_default_orbit_sense(value: &NavOrbitSense) -> bool {
+    *value == NavOrbitSense::Ccw
+}
+fn nav_slow_radius_default() -> f32 {
+    4.0
+}
+fn nav_orbit_radius_default() -> f32 {
+    4.0
+}
+fn is_nav_slow_radius_default(value: &f32) -> bool {
+    value.to_bits() == nav_slow_radius_default().to_bits()
+}
+fn is_nav_orbit_radius_default(value: &f32) -> bool {
+    value.to_bits() == nav_orbit_radius_default().to_bits()
 }
 
 fn is_zero_vec3(value: &[f32; 3]) -> bool {
@@ -4846,8 +4917,10 @@ fn is_nav_neighbor_layers_default(value: &u32) -> bool {
 
 impl SemanticValidate for NavAgent {
     /// Rejects a non-finite `target` component (`/target/{i}`), a `speed`, `arrive_radius`,
-    /// `separation_radius` or `separation_strength` that is negative or non-finite, and
-    /// `separation_neighbors` above 16 (`L1340`). An absent field is its default and adds nothing.
+    /// `slow_radius`, `orbit_radius`, `separation_radius` or `separation_strength` that is negative
+    /// or non-finite, a `turn_rate_deg` that is not finite and above 0, and `separation_neighbors`
+    /// above 16 (`L1340`); a flyer-only setting on a walker is `L1529`. An absent field is its
+    /// default and adds nothing.
     fn validate_semantics(value: &Value) -> Vec<Diagnostic> {
         let mut out = Vec::new();
         let mut reject = |pointer: String, what: String| {
@@ -4874,6 +4947,8 @@ impl SemanticValidate for NavAgent {
             "arrive_radius",
             "separation_radius",
             "separation_strength",
+            "slow_radius",
+            "orbit_radius",
         ] {
             if let Some(n) = value.get(field).and_then(as_stored_f32)
                 && (!n.is_finite() || n < 0.0)
@@ -4883,6 +4958,14 @@ impl SemanticValidate for NavAgent {
                     format!("the `NavAgent` field `/{field}` must be finite and not negative"),
                 );
             }
+        }
+        if let Some(n) = value.get("turn_rate_deg").and_then(as_stored_f32)
+            && !(n.is_finite() && n > 0.0)
+        {
+            reject(
+                "/turn_rate_deg".to_string(),
+                "the `NavAgent` field `/turn_rate_deg` must be finite and above 0".to_string(),
+            );
         }
         if let Some(n) = value.get("separation_neighbors").and_then(Value::as_u64)
             && n > u64::from(NAV_AGENT_MAX_NEIGHBORS)
@@ -4895,14 +4978,19 @@ impl SemanticValidate for NavAgent {
             );
         }
         out.extend(nav_avoid::validate_avoidance(value));
+        out.extend(nav_flyer::validate_flyer_fields(value));
         out
     }
 }
 
 /// The desired velocity `nav_steer` computed for a [`NavAgent`] this tick, in metres per second:
-/// the seek toward its target plus separation. The game's mover reads it and moves the entity;
-/// nothing else applies it. Defaults to zero. An agent with a non-`full` `AiRate` is steered only
-/// on its cadence and coasts at its last velocity between steers.
+/// the seek toward its target (for a flyer, its `behaviour`) plus separation. The game's mover reads
+/// it and moves the entity; nothing else applies it. Defaults to zero. An agent with a non-`full`
+/// `AiRate` is steered only on its cadence and coasts at its last velocity between steers.
+///
+/// A flyer chasing a `target_entity` also keeps that entity's last read pose here, from which the
+/// next steer takes its velocity (zero on first sight or a new target). Both clear when the target
+/// is lost.
 ///
 /// ```yaml
 /// components:
@@ -4917,6 +5005,13 @@ pub struct NavSteering {
     /// otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub steered: Option<u64>,
+    /// The entity `tracked_at` was read from (default none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<ludion_ecs::EntityRefSchema>")]
+    pub tracked: Option<EntityId>,
+    /// The `tracked` entity's world position at the last steer (default zero).
+    #[serde(default, skip_serializing_if = "is_zero_vec3")]
+    pub tracked_at: [f32; 3],
 }
 
 impl SemanticValidate for Text {
@@ -13539,6 +13634,8 @@ entities:
                 vec![("/a", true, false, false), ("/b", true, false, false)],
             ),
             ("PatternPlayer", vec![("/target", false, true, true)]),
+            ("NavAgent", vec![("/target_entity", false, true, true)]),
+            ("NavSteering", vec![("/tracked", false, true, true)]),
             ("Volley", vec![("/source", true, true, true)]),
             (
                 "UiWorldAnchor",

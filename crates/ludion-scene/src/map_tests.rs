@@ -1853,6 +1853,30 @@ fn mirror_reflects_builtin_world_vectors() {
 }
 
 #[test]
+fn mirror_reverses_a_flyers_orbit_sense() {
+    let flyers = VECTOR_MAP.replace(
+        "      NavAgent: {}\n",
+        "      NavAgent:\n        flying: true\n  - name: side\n    kind: gate\n    x: 1.0\n    z: 1.0\n    \
+         components:\n      ThrustMotor:\n        plane:\n          axes: xy\n      NavAgent:\n        \
+         flying: true\n        orbit_sense: cw\n",
+    );
+    for (mirror, side) in [(Mirror::X, "ccw"), (Mirror::Z, "cw")] {
+        let mut map = parse_map(&flyers).expect("the map parses");
+        MapOverrides {
+            mirror,
+            ..MapOverrides::default()
+        }
+        .apply(&mut map);
+        let scene = generate(&map, &kit(), &[], &Registry::new()).expect("generates");
+        let sense = |name| component(entity(&scene, name), "NavAgent").get("orbit_sense");
+        assert_eq!(sense("walker").and_then(|v| v.as_str()), Some("cw"));
+        assert_eq!(sense("side").and_then(|v| v.as_str()), Some(side));
+        // A walker's sense is not written.
+        assert_eq!(sense("lamp"), None);
+    }
+}
+
+#[test]
 fn mirror_of_world_vectors_is_an_involution() {
     for (mirror, line_sum) in [(Mirror::X, 4.0), (Mirror::Z, 4.0)] {
         let mut scene = mirrored_vectors(mirror);

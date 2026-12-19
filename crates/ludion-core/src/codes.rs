@@ -2087,6 +2087,9 @@ pub mod code {
     /// `L1528` — a nav avoidance value is invalid: a `NavAgent.avoidance` with a non-finite or non-positive
     /// `radius` or `horizon_s`, a `max_neighbors` outside 1..=16, or `avoidance` on a flying agent.
     pub const NAV_AVOIDANCE_INVALID: DiagnosticCode = DiagnosticCode::new("L1528");
+    /// `L1529` — a walking `NavAgent` has a flyer-only setting: a `behaviour` other than `seek`, a
+    /// `target_entity` or a `turn_rate_deg`.
+    pub const NAV_FLYER_ONLY: DiagnosticCode = DiagnosticCode::new("L1529");
     /// `L1570` — a `Perceiver` field is invalid: no or too many sight zones, a bad range or angle, a
     /// duplicate zone name, a bad sweep or a bad visibility clamp.
     pub const PERCEIVER_INVALID: DiagnosticCode = DiagnosticCode::new("L1570");
@@ -10585,6 +10588,19 @@ Fix: write a `radius` and `horizon_s` above 0, a `max_neighbors` from 1 to 16, a
 (avoidance steers walkers only).",
     },
     CodeEntry {
+        code: code::NAV_FLYER_ONLY,
+        severity: Severity::Error,
+        title: "a walking agent has a flyer-only setting",
+        explanation: "A `NavAgent` without `flying: true` has a `behaviour` other than `seek`, a `target_entity` or a
+`turn_rate_deg` (pointers `/entities/{i}/components/NavAgent/{field}`). A scene with one is refused; one
+inserted from code is reported once and walks as plain `seek`.
+
+Walkers follow flow fields shared per target cell, so a predicted or moving aim would recompute a field
+every few ticks.
+
+Fix: set `flying: true`, or have the game write `target` or a `NavGoal` for the walker.",
+    },
+    CodeEntry {
         code: code::PERCEIVER_INVALID,
         severity: Severity::Error,
         title: "a perceiver is invalid",
@@ -16617,6 +16633,7 @@ mod tests {
         code::NAV_LINK_INVALID,
         code::NAV_BLOCKER_INVALID,
         code::NAV_AVOIDANCE_INVALID,
+        code::NAV_FLYER_ONLY,
         code::PERCEIVER_INVALID,
         code::SIGHT_TARGET_INVALID,
         code::PERCEPTION_NAME_UNKNOWN,

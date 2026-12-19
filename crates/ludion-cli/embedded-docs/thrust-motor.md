@@ -136,6 +136,7 @@ Every number is finite (L1790). Tunables are live: write the component for a boo
 ## Intents, axes and speed
 
 Forward is local `-Z`, right `+X`, up `+Y`. `ThrustIntent::default()` coasts and holds the heading.
+A `plane` on the motor also makes a flying `NavAgent`'s steering planar (`ludion docs nav`).
 
 - `ThrustLinear::Axes { forward, right, up }`: throttle per body axis, clamped to -1..1.
 - `ThrustLinear::Velocity(v)`: a world velocity to reach and hold (`NavSteering.velocity` fits as is). An axis with no thrust cannot reach it.
