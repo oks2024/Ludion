@@ -96,6 +96,32 @@ fn two_walkers_pass_head_on_and_arrive() {
 }
 
 #[test]
+fn flyers_on_a_walkers_layer_take_none_of_its_neighbour_slots() {
+    let one_slot = "          radius: 0.5\n          max_neighbors: 1\n";
+    let mut agents =
+        avoider(0, LEFT, RIGHT, 6.0, one_slot) + &avoider(1, RIGHT, LEFT, 6.0, one_slot);
+    // Parked flyers just beside the lane, always nearer a walker than the other one is.
+    for i in 0..37 {
+        let at = [LEFT[0] + 0.5 * i as f32, 0.0, LEFT[2] + 0.3];
+        agents += &agent(
+            2 + i,
+            at,
+            "        flying: true\n        speed: 0.0\n        neighbor_layers: 0\n",
+        );
+    }
+    let mut engine = build_with(config(), &open_room(&agents));
+    let parked = positions(&mut engine).split_off(2);
+    let (min, _) = cross(&mut engine, 400);
+    assert!(min >= 1.0 - 0.05, "minimum centre distance {min}");
+    let end = positions(&mut engine);
+    assert!(
+        dist_xz(end[0], RIGHT) < 1.5 && dist_xz(end[1], LEFT) < 1.5,
+        "{end:?}"
+    );
+    assert_eq!(end[2..], parked[..]);
+}
+
+#[test]
 fn the_higher_priority_agent_deviates_less() {
     let radius = "          radius: 0.5\n";
     let high = format!("{radius}          priority: 1\n");

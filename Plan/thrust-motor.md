@@ -8,6 +8,7 @@
 - **Plane spring and lean** (Lore 2723): `ThrustPlane.spring`, `MotorLean`, the `thrust` debug-draw category and trace channel, codes L1794–L1796.
 - **Seams** (Lore 2727): flat-sided bodies no longer catch between abutting boxes, cylinders and convex shapes.
 - **Example and record**: `cargo run -p ludion-testkit --example thrust_motor` (the scene stays in `examples/gallery/staged/` until a pinned machine blesses it), the driven tests, a thread-count test, towed-load tests, an ignored cost bench, `ludion docs thrust-motor`, `thrust-motor-pivot` and `thrust-motor-recipes`.
+- **Flying agents on it**: a flying `NavAgent` on the motor steers in its plane and is fed by `ThrustLinear::Velocity`; `ludion docs nav-flyers`, example `nav_flyers`.
 
 ## Decisions
 

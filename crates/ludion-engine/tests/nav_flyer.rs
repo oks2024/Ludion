@@ -595,6 +595,61 @@ fn two_flyers_pass_head_on_and_arrive() {
 }
 
 #[test]
+fn walkers_on_a_flyers_layer_take_none_of_its_neighbour_slots() {
+    let (left, right) = ([0.0, 5.0, 0.0], [16.0, 5.0, 0.0]);
+    let one_slot = |n, at, goal| {
+        let fields = format!(
+            "        flying: true\n        neighbor_layers: 2\n        avoidance:\n          radius: {RADIUS:?}\n          max_neighbors: 1\n{}",
+            target_yaml(goal)
+        );
+        agent(n, at, &fields)
+    };
+    let mut entities = one_slot(0, left, right) + &one_slot(1, right, left);
+    // Standing walkers just beside the flight line, always nearer a flyer than the other one is.
+    for i in 0..33 {
+        let at = [0.5 * i as f32, 5.0, 0.3];
+        entities += &agent(2 + i, at, "        neighbor_layers: 0\n");
+    }
+    let mut engine = airspace(&[], nowhere(), &entities);
+    let min = closest(&mut engine, 480);
+    assert!(min >= 0.95 * 2.0 * RADIUS, "{min}");
+    let ids = agents(&mut engine);
+    assert!(distance(position(&engine, ids[0]), right) < 1.0);
+    assert!(distance(position(&engine, ids[1]), left) < 1.0);
+}
+
+#[test]
+fn off_plane_flyers_take_none_of_a_planar_flyers_neighbour_slots() {
+    let (left, right) = ([0.0, 5.0, 0.0], [16.0, 5.0, 0.0]);
+    let one_slot = |n, at, goal| {
+        avoider(n, at, goal).replace(
+            "        target:",
+            "          max_neighbors: 1\n        target:",
+        )
+    };
+    let mut entities = one_slot(0, left, right) + &one_slot(1, right, left);
+    // Parked flyers above the line, clear of the plane and always nearer than the other flyer is.
+    for i in 0..33 {
+        let at = [0.5 * i as f32, 5.8, 0.0];
+        entities += &agent(
+            2 + i,
+            at,
+            "        flying: true\n        speed: 0.0\n        neighbor_layers: 0\n",
+        );
+    }
+    let mut engine = airspace(&[], nowhere(), &entities);
+    let ids = agents(&mut engine);
+    for &id in &ids[..2] {
+        add_motor(&mut engine, id, Plane::Xz);
+    }
+    let min = closest(&mut engine, 480);
+    assert!(min >= 0.95 * 2.0 * RADIUS, "{min}");
+    assert!(distance(position(&engine, ids[0]), right) < 1.0);
+    assert!(distance(position(&engine, ids[1]), left) < 1.0);
+    assert_eq!(position(&engine, ids[2]), [0.0, 5.8, 0.0]);
+}
+
+#[test]
 fn coincident_flyers_part_by_entity_order() {
     let (at, goal) = ([0.0, 5.0, 0.0], [16.0, 5.0, 0.0]);
     let entities = avoider(0, at, goal) + &avoider(1, at, goal);

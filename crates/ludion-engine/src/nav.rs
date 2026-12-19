@@ -3653,11 +3653,18 @@ fn steer_one(
     {
         let height = view.map_or(0.0, |v| v.height);
         let filter = Filter::new(agent.neighbor_layers).excluding(Handle::entity(*entity));
-        index.k_nearest(
+        // Flyers are dropped inside the query, so one never takes a `max_neighbors` slot.
+        index.k_nearest_where(
             *pos,
             avoidance.max_neighbors as usize,
             steer.radius + table.max_body_radius + agent.speed * avoidance.horizon_s,
             &filter,
+            |h, _| {
+                !h.as_entity().is_some_and(|e| {
+                    let found = table.flyers.binary_search_by_key(&e, |(id, _)| *id);
+                    found.is_ok()
+                })
+            },
             scratch,
         );
         avoid_scratch.neighbors.clear();
@@ -3803,29 +3810,32 @@ fn avoid_flyer(
     let neighbors = &mut avoid_scratch.neighbors3;
     neighbors.clear();
     let filter = Filter::new(agent.neighbor_layers).excluding(Handle::entity(*entity));
-    index.k_nearest(
+    let find = |id: EntityId| table.flyers.binary_search_by_key(&id, |(e, _)| *e);
+    index.k_nearest_where(
         *pos,
         avoidance.max_neighbors as usize,
         reach,
         &filter,
+        |h, center| {
+            let flyer = h.as_entity().and_then(|e| find(e).ok());
+            flyer.is_some_and(|i| level(center, table.flyers[i].1.radius))
+        },
         scratch,
     );
     for n in scratch.iter() {
         let Some(other) = n.handle.as_entity() else {
             continue;
         };
-        let Ok(found) = table.flyers.binary_search_by_key(&other, |(e, _)| *e) else {
+        let Ok(found) = find(other) else {
             continue;
         };
         let body = &table.flyers[found].1;
-        if level(n.center, body.radius) {
-            neighbors.push(AvoidNeighbor3 {
-                position: apart(n.center, other > *entity),
-                velocity: body.velocity,
-                radius: body.radius,
-                responsibility: responsibility(steer.mate, avoidance.priority, &body.peer, yields),
-            });
-        }
+        neighbors.push(AvoidNeighbor3 {
+            position: apart(n.center, other > *entity),
+            velocity: body.velocity,
+            radius: body.radius,
+            responsibility: responsibility(steer.mate, avoidance.priority, &body.peer, yields),
+        });
     }
     for obstacle in &table.obstacles {
         let away = onto_plane(sub3(obstacle.position, *pos), plane);

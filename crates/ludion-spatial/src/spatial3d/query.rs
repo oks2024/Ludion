@@ -138,6 +138,21 @@ impl Index3d {
         filter: &Filter,
         out: &mut Vec<Neighbor>,
     ) {
+        self.k_nearest_where(point, k, max_radius, filter, |_, _| true, out);
+    }
+
+    /// [`k_nearest`](Self::k_nearest) among only the items `keep` accepts, given each one's handle
+    /// and [`Volume::center`]. It filters before the `k` cut, so a rejected item never uses up a
+    /// slot.
+    pub fn k_nearest_where(
+        &self,
+        point: [f32; 3],
+        k: usize,
+        max_radius: f32,
+        filter: &Filter,
+        keep: impl Fn(Handle, [f32; 3]) -> bool,
+        out: &mut Vec<Neighbor>,
+    ) {
         out.clear();
         if k == 0
             || self.nodes.is_empty()
@@ -168,7 +183,7 @@ impl Index3d {
             if node.count > 0 {
                 let range = node.first as usize..(node.first + node.count) as usize;
                 for item in &self.items[range] {
-                    if !filter.passes(item) {
+                    if !filter.passes(item) || !keep(item.handle, item.volume.center()) {
                         continue;
                     }
                     let d2 = narrow::center_distance_sq(point, &item.volume);

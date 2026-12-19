@@ -320,6 +320,33 @@ fn equal_distance_neighbors_resolve_by_handle_regardless_of_push_order() {
 }
 
 #[test]
+fn a_rejected_item_takes_no_neighbor_slot() {
+    let index = built(&[
+        sphere(1, [1.0, 0.0, 0.0], 0.1, 1),
+        sphere(2, [5.0, 0.0, 0.0], 0.1, 1),
+    ]);
+    let f = Filter::new(1);
+    let mut out = Vec::new();
+    index.k_nearest_where([0.0; 3], 1, 100.0, &f, |n, _| n != h(1), &mut out);
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0].handle, h(2));
+    // The predicate sees the item's centre.
+    index.k_nearest_where(
+        [0.0; 3],
+        1,
+        100.0,
+        &f,
+        |_, c| c == [5.0, 0.0, 0.0],
+        &mut out,
+    );
+    assert_eq!(out[0].handle, h(2));
+    let mut all = Vec::new();
+    index.k_nearest([0.0; 3], 2, 100.0, &f, &mut all);
+    index.k_nearest_where([0.0; 3], 2, 100.0, &f, |_, _| true, &mut out);
+    assert_eq!(knn_bits(&out), knn_bits(&all));
+}
+
+#[test]
 fn identical_boxes_hit_at_one_t_resolve_to_the_lower_handle() {
     let lo = aabb(4, [5.0, -1.0, -1.0], [6.0, 1.0, 1.0], 1);
     let hi = aabb(9, [5.0, -1.0, -1.0], [6.0, 1.0, 1.0], 1);

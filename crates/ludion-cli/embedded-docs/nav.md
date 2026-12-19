@@ -7,7 +7,7 @@ description: Navigation — walkability grid, agent classes, flow fields, paths,
 **Scope:** `NavConfig`, `Engine::nav`, `nav_update`, `NavAgent`, `NavSteering`, `nav_steer`, `NavGoal`, `NavRoute`,
 `NavLink`, `NavBlocker`, `nav_link_done`, `nav_path` and its queries, `NavClass`. The
 engine writes a desired velocity; moving the body is yours — `ludion docs motor` for a capsule,
-`ludion docs components` for the rows. Static colliders come from `ludion docs physics` and
+`ludion docs components` for the rows. Flyers are `ludion docs nav-flyers`. Static colliders come from `ludion docs physics` and
 `ludion docs collision-layers`; the neighbour index is `ludion docs spatial-3d`.
 
 ## The loop
@@ -62,11 +62,8 @@ A scene may author the same fields as a top-level `nav:` block (every key option
 `NavAgent` fields and defaults: `ludion docs components`. `class` is `""` (the first class), `target` is `[0,0,0]`, `speed` `4`,
 `flying` `false`, `arrive_radius` `0.5`, `separation_radius` `0.75`, `separation_strength` `2`,
 `separation_neighbors` `4` (at most 16), `neighbor_layers` all bits (`0` turns separation off).
-Flyer steering: `behaviour` `seek` (`arrive`, `pursue`, `flee`, `evade`, `orbit`), `target_entity`
-none (not the agent itself), `slow_radius` `4`, `orbit_radius` `4`, `orbit_sense` `ccw` (`cw`),
-`turn_rate_deg` none (no cap). A negative or non-finite field, a `turn_rate_deg` of 0, or too many
-neighbours, is `L1340`. `behaviour` other than `seek`, `target_entity` or `turn_rate_deg` on a walker
-is `L1529` (inserted from code: reported once, the walker seeks). `NavSteering { velocity }` is what
+A negative or non-finite field, or too many neighbours, is `L1340`. The flyer fields (`behaviour` and
+the rest, `L1529` on a walker) are `ludion docs nav-flyers`. `NavSteering { velocity }` is what
 `nav_steer` writes each tick.
 
 ## Rules
@@ -88,24 +85,9 @@ is `L1529` (inserted from code: reported once, the walker seeks). `NavSteering {
 - **One shared field per target cell**: 100 agents chasing one target are one compute, redone only
   when the target changes cell or the grid changes.
 - **Walkers** follow the field gradient; where a cell has no direction they head straight at the
-  target. **Flyers** steer only (their `behaviour`, then separation), never read the grid, and work
-  with no `Nav` at all.
-- **A flyer's aim** is `NavGoal.at`, else `FormationSlot.at`, else for `pursue`/`evade`/`orbit` the
-  world position of a live `target_entity`, else `target`. `seek`, `arrive` and `flee` ignore
-  `target_entity`.
-- **A lost target** (none, despawned) has no diagnostic: `pursue` seeks the `target` point, `orbit`
-  circles it, `evade` holds still. A `target_entity` naming the agent itself is refused at load
-  (`L1017`) and is lost when set at runtime.
-- **`flee` and `evade` have no range and never stop on their own**: the game switches the
-  `behaviour`.
-- **Behaviours**: `seek` full speed, zero inside `arrive_radius`; `arrive` slows from `slow_radius`
-  to zero at `arrive_radius`; `pursue` heads for where the target will be and inside `arrive_radius`
-  matches its velocity; `flee` heads away; `evade` away from where the target will be; `orbit`
-  circles the aim at `orbit_radius` (`ccw` seen from +Y, or +Z in an `xy` plane), moving with it.
-  The target's velocity is read from its motion between steers (zero on first sight).
-- **Planar or 3D**: a flyer whose own `ThrustMotor` has a `plane` steers in that plane (the velocity
-  across it is zero); any other steers in free 3D. `turn_rate_deg` then bounds how fast the
-  requested direction turns.
+  target.
+- **Flyers** never read the grid, work with no `Nav`, and steer by their `behaviour`:
+  `ludion docs nav-flyers`.
 - **A `NavGoal` takes precedence over `NavAgent.target`**: a walker with one follows a planned route
   (below), not a flow field. Remove the `NavGoal` and the agent chases `target` again.
 - **Separation** reads the `Index3d`: give agents a `SpatialVolume` whose layer is in
@@ -158,7 +140,7 @@ let config = NavConfig {
   built from `agent_radius`, `agent_height`, `max_step` and `max_slope_deg`; a config without `classes` builds the
   same grid it always did.
 - An unknown name is `L4147`: a query returns it as an error, `nav_steer` leaves that walker standing still (zero
-  velocity) and reports it once. Flyers ignore `class`.
+  velocity) and reports it once.
 - `NavLink.classes: [walker]` limits a link to those classes (empty is all). A link is in a class's table only when
   both ends snap on that class's grid; `L4145` fires only when an end snaps on no permitted class. A `classes`
   entry naming no class is `L4147` once per link.
@@ -189,8 +171,7 @@ and steers along it; a game reads `NavRoute.status`: `planning` (waiting for the
   rest stand in `planning` until the next tick.
 - **`NavRoute` is hashed state, written by `nav_steer`; never insert one.** A restore resumes the route
   instead of planning again. An agent with no `NavGoal` has none, so such scenes hash as before.
-- A flyer with a `NavGoal` seeks `at` in 3D and gets no route. Routed agents skip the flow field, and
-  separation is added as for any agent.
+- Routed agents skip the flow field, and separation is added as for any agent.
 
 ## Links
 
@@ -271,7 +252,7 @@ NavAgent:
   avoidance: { horizon_s: 1.5, max_neighbors: 6, priority: 0 }   # radius: absent = the class radius
 ```
 
-- **Inputs** are start-of-tick state: the `max_neighbors` nearest walking agents on `neighbor_layers`, each at its
+- **Inputs** are start-of-tick state: the `max_neighbors` nearest walking agents on `neighbor_layers` (flyers never count among them), each at its
   previous `NavSteering.velocity`. An agent with no `avoidance` is dodged fully; separation still applies to it.
 - **Priority:** equal `priority` shares the avoidance (half each); the higher one keeps its course and the lower
   takes it all. `radius` defaults to the agent's class radius, so a forklift keeps its larger berth.
@@ -281,16 +262,7 @@ NavAgent:
 - **Right-hand bias:** with neighbours in range the preferred velocity is nudged 1% to the agent's right, so an
   exactly head-on pair (guards walking the same cell-centre line) parts to opposite sides instead of deadlocking.
 - **Limits:** no wall constraints for walkers (a crowd can graze a corner).
-- **Flyers** must write `radius` (no class to default from, `L1528`). They avoid other flyers in free 3D, or in
-  the plane of their own `ThrustMotor` when it has one (ignoring what passes over or under), and yield to
-  obstacles. A flyer without `avoidance` is a point that others dodge fully. Walkers and flyers do not avoid
-  each other.
-- **Static colliders** (flyers only): sphere casts `speed × horizon_s` ahead, along the wanted and the current
-  velocity, stop the flyer reaching a face early. A blocked flyer turns up to 105° to find a clear line, else it
-  stops at the face; concave pockets are not guaranteed. A planar flyer ignores floors and ceilings. An
-  avoiding flyer costs one or two casts per tick, up to 14 more while it is blocked.
-- **A free flyer turns about +Y only,** and only when blocked: going over or under an obstacle is not tried.
-- **`turn_rate_deg` wins over avoidance:** a flyer with a slow turn can clip what it would otherwise miss.
+- **Flyers** avoid other flyers and static colliders, and must write `radius`: `ludion docs nav-flyers`.
 - A `radius` or `horizon_s` not above 0, or `max_neighbors` outside 1 to 16, is `L1528`. An agent without the field
   steers, and hashes, as before.
 
@@ -385,6 +357,7 @@ is gated.
 ## Next
 
 - `ludion docs motor` — the capsule that applies a steering velocity.
+- `ludion docs nav-flyers` — flying agents: behaviours, 3D avoidance, the thrust motor.
 - `ludion docs cover-places` — where a body can stand protected, to walk to.
 - `--debug-draw nav` (`nav:grid`, `nav:routes`, `nav:flow`, `nav:links`, `nav:blockers`) draws the class grids, routes, flow arrows, link arcs and blocker boxes: `ludion docs debug-draw`.
 - `ludion docs spatial-3d` — the index separation reads.

@@ -14,7 +14,9 @@
 2. **Walkability is sampled per column**: a downward ray walk finds every floor, an upward ray
    measures headroom, and a capsule overlap of the agent's radius drops floors an agent cannot
    stand on. Columns are spread over `par`.
-3. **Flying is steering only**: flyers seek in 3D and add separation, never read the grid.
+3. **Flying is steering only**: flyers never read the grid. A `NavAgent.behaviour` (seek, arrive, pursue, flee,
+   evade, orbit) picks the velocity, planar when the flyer's `ThrustMotor` has a plane and free 3D otherwise, with
+   separation or the avoidance of decision 24.
 4. **One shared bounded Dijkstra flow field per target node**, recomputed when the target changes
    cell or the grid's generation changes — 100 agents on one target cost one compute.
 5. **A deterministic static diff, in entity order, drives a region rebuild**: an added, moved or
@@ -124,12 +126,15 @@
     most `max_neighbors`, in `(distance², handle)` order) that are walking `NavAgent`s, each with its previous
     `NavSteering.velocity` and its radius (`avoidance.radius`, else its class radius). Obstacles: every enabled
     `NavObstacle` within range, in ascending entity order after the agents, each with its `NavObstacleState.velocity`.
-    Other index items are ignored; a neighbour whose `|dy|` exceeds the agent's class height is ignored. The query
+    Other index items are ignored; a neighbour whose `|dy|` exceeds the agent's class height is ignored. Flyers are
+    dropped inside the query, before the `k` cut, so they never take a walker's slot; non-agent items and too-tall
+    walkers are dropped after it and still take slots, kept so walker-only worlds hash as before. The query
     radius is `radius + max_body_radius + speed · horizon_s`. Each agent is a pure function of this state, computed
     in the existing parallel phase, so results do not depend on the thread count. Flyers: neighbours are the flying
     agents (radius `avoidance.radius`, else 0, with the 3D `NavSteering.velocity`), the same obstacles in 3D, and
     for static constraints sphere casts on the last completed physics step (`only_fixed`, own entity excluded). A
-    planar flyer drops what is off its plane by more than the summed radii.
+    planar flyer drops what is off its plane by more than the summed radii. A flyer's query keeps only flyers on its
+    plane, so walkers, other items and off-plane flyers never take its slots.
 26. **Responsibility and priority.** A neighbour with avoidance and equal `priority` shares the avoidance (½ each).
     A higher-priority neighbour, an agent without avoidance, or an obstacle leaves the agent the whole avoidance (1).
     The agent takes none toward a lower-priority neighbour with avoidance. Equal priority is symmetric, so no entity
@@ -240,6 +245,15 @@ modes, a nav-free world printing nothing, `WorldHash` identity and byte-identica
 An external game's request 0028: `patrol_route` reads the loaded `PatrolDocument` that `patrol_update` walks, and the
 `ludion` prelude re-exports it with `PatrolDocument`, `PatrolPoint`, `PatrolMode` and `PatrolLook`.
 
+An external game's flyer-steering request, by commit subject: flyers steer by behaviour — `NavAgent.behaviour`,
+`target_entity`, `slow_radius`, `orbit_radius`, `orbit_sense` (swapped by a map mirror) and `turn_rate_deg`, planar
+from the `ThrustMotor` plane; `L1529`. Flyers avoid each other, moving obstacles and static geometry — 3D ORCA
+(`ludion_nav::avoid_velocity_3d`), the 2D solver with hard fixed lines in a plane, sphere casts and the turn fan
+(decisions 24, 25); `L1528` covers a flyer with no `radius`. `ludion docs nav-flyers` and example `nav_flyers`, a
+pursuer rounding a pillar on `ThrustMotor`. Tests pin each behaviour, the lost-target fallbacks, the plane, the turn
+cap, the head-on, obstacle and static-block cases, walkers and non-avoiding flyers unchanged, 1- and 8-thread
+traces and a restore. Only the component schema snapshot moved.
+
 ## Waves (an external game's request 0004)
 
 The request asks for paths, patrols, off-mesh links, dynamic blockers and avoidance. Each wave is
@@ -273,6 +287,7 @@ with wave 2b.
 
 - **Tracing `nav_path` queries** — trigger: a game debugging its own queries asks.
 - **A 3D flying field** — trigger: flyers stuck behind geometry in play.
+- **A `wander` behaviour** — trigger: a game asks for idle roaming flyers.
 - **Static-edge ORCA lines for walkers (walls as constraints)** — trigger: avoiding walkers clip corners in corridors.
 - **Links in flow fields** — trigger: a chasing crowd that must climb.
 - **Voxel-derived walkability** — trigger: a voxel room the collider sampler misreads.
