@@ -3,6 +3,7 @@
 //! A presentation sprite slides one tile per beat (a beat is 60 ticks) and flashes on the third.
 //! Its tracks read a [`Playhead`], so the game replays them at any tempo: a presentation system
 //! advances `at` by the [`Transport`]'s rate, and a step is a direct write. Nothing reaches the sim.
+//! A dust burst and a flipbook [`Animation`] on the same playhead play, pause and rewind with it.
 //! The headless `main` runs each transport control and prints where the unit is drawn
 //! (`ludion::math::tween_sample`, the function `extract` draws with).
 //!
@@ -75,6 +76,24 @@ fn spawn_unit(world: &mut World) {
     world.insert(unit, Sprite::default()).unwrap();
     let clock = PlaybackClock::Playhead(clock);
     world.insert(unit, Tween { clock, tracks }).unwrap();
+
+    // Effects name the same clock and are read at its position: a rewind draws the burst gathering
+    // back in and the flipbook running backwards, and before `started` the burst draws nothing.
+    let dust = ParticleEmitter {
+        rate: 0.0,
+        burst: 24,
+        started: FrameIndex::new(2 * BEAT),
+        clock,
+        ..ParticleEmitter::default()
+    };
+    world.insert(unit, dust).unwrap();
+    // On a sprite drawn from an atlas, `clip` names one of the atlas's flipbooks.
+    let walk = Animation {
+        clip: "walk".into(),
+        clock,
+        ..Animation::default()
+    };
+    world.insert(unit, walk).unwrap();
 }
 
 // --- Headless demo `main` ------------------------------------------------------------------------

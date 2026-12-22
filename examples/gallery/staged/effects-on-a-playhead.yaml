@@ -1,0 +1,194 @@
+# Feature: `ParticleEmitter.clock` and `Animation.clock` on a `Playhead` (`ludion docs particles`,
+# `ludion docs sprite-animation`, `ludion docs voxel-animation`). Every effect here is read at the
+# one position the playhead holds, 150.25 ticks: move it either way and all four follow; tick the
+# sim and none of them moves. Staged, outside the golden suite, until a pinned machine blesses its
+# image.
+#
+# - burst: orange sparks, released at tick 132 and still in flight.
+# - plume: an endless column of pale smoke.
+# - flipbook: the atlas explosion, on its third frame of four.
+# - walker: the humanoid assembly part way through a stride of its run clip.
+format: 1
+name: "effects-on-a-playhead - particles, a flipbook and an assembly clip on a playhead"
+entities:
+  - name: camera
+    components:
+      Transform:
+        translation:
+          - 0.0
+          - 3.0
+          - 9.0
+        rotation:
+          - -14.0
+          - 0.0
+          - 0.0
+      Camera:
+        projection:
+          type: perspective
+          fov_y_deg: 45.0
+  - name: ground
+    components:
+      Transform:
+        scale:
+          - 14.0
+          - 1.0
+          - 14.0
+      Mesh:
+        shape: plane
+        color:
+          - 0.16
+          - 0.18
+          - 0.22
+          - 1.0
+  - name: key-light
+    components:
+      Transform:
+        translation:
+          - 1.0
+          - 5.0
+          - 4.0
+      PointLight:
+        color:
+          - 1.0
+          - 0.96
+          - 0.9
+        intensity: 2.0
+        range: 22.0
+  - name: clock
+    presentation: true
+    components:
+      Playhead:
+        at: 150.25
+  - name: burst
+    presentation: true
+    components:
+      Transform:
+        translation:
+          - -4.0
+          - 1.6
+          - 0.0
+      ParticleEmitter:
+        shape: sphere
+        extent:
+          - 0.1
+          - 0.1
+          - 0.1
+        rate: 0.0
+        burst: 160
+        started: 132
+        life:
+          - 0.9
+          - 1.4
+        speed:
+          - 1.5
+          - 3.0
+        spread_deg: 180.0
+        gravity: 2.0
+        drag: 1.2
+        start_size: 0.16
+        end_size: 0.03
+        start_color:
+          - 4.0
+          - 1.8
+          - 0.4
+          - 1.0
+        end_color:
+          - 1.2
+          - 0.2
+          - 0.0
+          - 0.0
+        blend: additive
+        seed: 7
+        clock:
+          playhead:
+            index: 3
+            generation: 0
+  - name: plume
+    presentation: true
+    components:
+      Transform:
+        translation:
+          - -1.4
+          - 0.1
+          - 0.0
+      ParticleEmitter:
+        shape: disc
+        extent:
+          - 0.25
+          - 0.0
+          - 0.0
+        rate: 45.0
+        life:
+          - 1.6
+          - 2.4
+        speed:
+          - 0.8
+          - 1.3
+        spread_deg: 14.0
+        gravity: -0.3
+        start_size: 0.3
+        end_size: 0.7
+        start_color:
+          - 0.75
+          - 0.78
+          - 0.85
+          - 0.55
+        end_color:
+          - 0.5
+          - 0.52
+          - 0.6
+          - 0.0
+        softness: 0.8
+        seed: 21
+        clock:
+          playhead:
+            index: 3
+            generation: 0
+  - name: flipbook
+    presentation: true
+    components:
+      Transform:
+        translation:
+          - 1.4
+          - 1.4
+          - 0.0
+        scale:
+          - 2.2
+          - 2.2
+          - 2.2
+      Sprite:
+        atlas: sprites/gallery.atlas.yaml
+        frame: explosion/f0
+      Animation:
+        clip: explosion/burst
+        started: 140
+        clock:
+          playhead:
+            index: 3
+            generation: 0
+  - name: walker
+    presentation: true
+    components:
+      Transform:
+        translation:
+          - 4.0
+          - 0.0
+          - 0.0
+        rotation:
+          - 0.0
+          - -70.0
+          - 0.0
+        scale:
+          - 0.2
+          - 0.2
+          - 0.2
+      Mesh:
+        shape:
+          assembly: voxels/humanoid.assembly.yaml
+      Animation:
+        clip: run
+        started: 137
+        clock:
+          playhead:
+            index: 3
+            generation: 0
