@@ -102,6 +102,8 @@ pub struct StampedCommand {
     /// Host-side cumulative raw mouse total, including this event, for the late latch only: never
     /// serialized, hashed or recorded.
     pub motion_total: Option<[f64; 2]>,
+    /// Whether a host file watcher sent this: no one reads the reply, so a refused reload is logged.
+    pub watched: bool,
 }
 
 impl StampedCommand {
@@ -127,6 +129,7 @@ impl StampedCommand {
                 request: None,
                 arrived: None,
                 motion_total: None,
+                watched: false,
             },
             receiver,
         )
@@ -147,6 +150,23 @@ impl StampedCommand {
     pub fn for_request(command: Command, id: RequestId) -> (StampedCommand, ReplyReceiver) {
         let (mut stamped, receiver) = StampedCommand::new(command);
         stamped.request = Some(id);
+        (stamped, receiver)
+    }
+
+    /// A command from a host file watcher (an `asset.reload` of a changed path): the sim thread
+    /// logs a refusal, since nothing reads the reply.
+    ///
+    /// # Example
+    /// ```
+    /// use ludion_engine::live::StampedCommand;
+    /// use ludion_protocol::Command;
+    ///
+    /// let (stamped, _reply) = StampedCommand::watched(Command::SimHash);
+    /// assert!(stamped.watched);
+    /// ```
+    pub fn watched(command: Command) -> (StampedCommand, ReplyReceiver) {
+        let (mut stamped, receiver) = StampedCommand::new(command);
+        stamped.watched = true;
         (stamped, receiver)
     }
 
@@ -594,6 +614,18 @@ pub fn sim_thread_stuck(activity: Activity, grace: Duration) -> Diagnostic {
     .with_help(help)
 }
 
+/// [`Engine::execute`], answering a handler that panics with `L4016`.
+fn execute_guarded(engine: &mut Engine, command: Command) -> CommandResult {
+    let method = command.method();
+    // `AssertUnwindSafe` is a real claim: a handler may have half-applied its edit before it
+    // panicked. It is sound because `command_panicked` pauses the sim, so no tick runs on the
+    // wreckage, and the world is left as the panic left it — that shape is the evidence.
+    match panic::catch_unwind(AssertUnwindSafe(|| engine.execute(command))) {
+        Ok(result) => result,
+        Err(payload) => Err(engine.command_panicked(method, &panic_payload_text(payload.as_ref()))),
+    }
+}
+
 /// Runs one command through the recording-aware entry point and sends its result back.
 ///
 /// A handler that panics does not take the loop down: the unwind is caught here and the request is
@@ -618,14 +650,15 @@ fn reply(
     };
     let method = stamped.command.method();
     activity.store(Activity::command_code(method), Ordering::Relaxed);
-    // `AssertUnwindSafe` is a real claim: a handler may have half-applied its edit before it
-    // panicked. It is sound because `command_panicked` pauses the sim, so no tick runs on the
-    // wreckage, and the world is left as the panic left it — that shape is the evidence.
-    engine.set_current_request(stamped.request);
-    let result = match panic::catch_unwind(AssertUnwindSafe(|| engine.execute(stamped.command))) {
-        Ok(result) => result,
-        Err(payload) => Err(engine.command_panicked(method, &panic_payload_text(payload.as_ref()))),
+    let watched = match &stamped.command {
+        Command::AssetReload(params) if stamped.watched => params.path.clone(),
+        _ => None,
     };
+    engine.set_current_request(stamped.request);
+    let result = execute_guarded(engine, stamped.command);
+    if let Some(path) = watched {
+        engine.report_watched_reload(&path, &result, execute_guarded);
+    }
     engine.set_current_request(None);
     activity.store(ACTIVITY_IDLE, Ordering::Relaxed);
     if let (Some(include_samples), Ok(_)) = (capture, &result) {

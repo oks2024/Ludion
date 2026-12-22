@@ -83,7 +83,7 @@ ludion-sculpt          → core, scene
     dev: assets
 ludion-server          → assets{watch}, core, engine, protocol  [crossbeam-channel, futures-util,
       lz4_flex, qoi, serde_json, socket2, tokio, tokio-tungstenite]
-    dev: client, testkit  [png, tungstenite]
+    dev: client, testkit  [png, schemars, serde, tungstenite]
 ludion-shader-bindgen  → core  [naga]
 ludion-sim             → core, ecs  [erased-serde, schemars, serde, serde_json, xxhash-rust]
     dev: protocol  [proptest]

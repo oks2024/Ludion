@@ -64,7 +64,7 @@ pub use command::{Channel, Command, SubscribeMode};
 pub use envelope::{EventMessage, Request, RequestId, Response, Seq, SubId, WireResult};
 pub use event::Event;
 pub use hash::WireHash;
-pub use response::ResponseBody;
+pub use response::{RefusedReload, ResponseBody};
 
 /// The one wire-protocol version this engine build speaks.
 ///

@@ -1134,6 +1134,7 @@ impl Engine {
         engine.install_cursor_lock();
         engine.install_rumble();
         engine.install_settings();
+        engine.install_reload_refusals();
         engine.install_debug_draw();
         engine.install_game_clock(GameClock::default());
         engine.install_diagnostics(crate::Diagnostics::default());
@@ -5976,11 +5977,23 @@ impl Engine {
         {
             return Ok(None);
         }
-        let peeked = crate::docs::peek_reload_kind(&key, &source)?;
-        let kind = match peeked {
-            Some(kind) if self.doc_kinds.iter().any(|dk| dk.kind == kind) => kind,
-            // No `kind` (a scene), an engine/asset kind, or an unregistered kind: not our path.
-            _ => return Ok(None),
+        let world = self.driver.world();
+        let held = self.doc_kinds.iter().find(|dk| dk.holds(world, &key));
+        let peeked = match crate::docs::peek_reload_kind(&key, &source) {
+            Ok(peeked) => peeked,
+            Err(diagnostic) if self.is_data_doc(&key, Some(&source)) => return Err(diagnostic),
+            // Not a doc: the prefab, font or terrain branch reports its own error.
+            Err(_) => return Ok(None),
+        };
+        let kind = match (peeked, held) {
+            (Some(kind), _) if self.doc_kinds.iter().any(|dk| dk.kind == kind) => kind,
+            (Some(kind), Some(_)) => {
+                return Err(crate::docs::unregistered_kind(&key, &kind, &self.doc_kinds));
+            }
+            // A held doc that lost its `kind:` is checked as what it was, and says so.
+            (None, Some(held)) => held.kind.clone(),
+            // A scene, an engine asset or a file no kind claims: not our path.
+            (_, None) => return Ok(None),
         };
         // Disjoint field borrows (the install_docs pattern): the doc-kind list is read while the world
         // is borrowed mutably to receive the upsert.
@@ -6031,6 +6044,20 @@ impl Engine {
         Ok(Some(hash))
     }
 
+    /// Whether the file at `key` is a game data doc: a kind's store holds it, or its text names a
+    /// registered kind.
+    pub(crate) fn is_data_doc(&self, key: &str, source: Option<&str>) -> bool {
+        let world = self.driver.world();
+        self.doc_kinds.iter().any(|dk| dk.holds(world, key))
+            || source.is_some_and(|source| {
+                matches!(
+                    ludion_scene::sniff_kind(source),
+                    ludion_scene::KindSniff::Kind(kind)
+                        if self.doc_kinds.iter().any(|dk| dk.kind == kind)
+                )
+            })
+    }
+
     /// Refreshes a prefab the world's [`PrefabLibrary`](crate::prefab::PrefabLibrary) already holds —
     /// the `asset.reload` handler's prefab branch. `Ok(None)` if `path` is outside the content root or
     /// no spawn has loaded it (the engine only reloads what it holds); otherwise the file is re-read
@@ -6072,13 +6099,14 @@ impl Engine {
     }
 
     /// Reloads the font table when `path` is `fonts.yaml` or a face document it lists: the library
-    /// is rebuilt from disk and replaces the world's resource, returning the file's content hash.
+    /// is rebuilt from disk and replaces the world's resource, returning the file's content hash. A
+    /// rebuild with a new fault is refused and the held library stays.
     /// `None` when `path` is not a font file the library holds. A re-bake rewrites the atlas PNG too,
     /// which reloads through the asset cache.
     ///
     /// # Errors
     /// `L1255` while a recording is armed: fonts are sim-visible through measurement, so a swap
-    /// would desynchronize the replay.
+    /// would desynchronize the replay. The fault of a table or face that no longer loads.
     pub(crate) fn reload_fonts(&mut self, path: &str) -> Result<Option<u64>, Diagnostic> {
         let Some((key, source)) = crate::docs::resolve_doc_path(&self.project_root, path)? else {
             return Ok(None);
@@ -6099,7 +6127,16 @@ impl Engine {
             .with_path(key)
             .with_help("stop recording first; a committed replay re-reads fonts from disk"));
         }
-        self.install_font_library();
+        let loaded = crate::FontLibrary::load(AssetRoot::content(&self.project_root));
+        // A fault the held library does not have refuses the reload, and the held one stays.
+        let introduced = loaded
+            .faults()
+            .find(|fault| !library.faults().any(|held| held == *fault))
+            .map(|(_, diagnostic)| diagnostic.clone());
+        if let Some(diagnostic) = introduced {
+            return Err(diagnostic);
+        }
+        self.driver.world_mut().insert_resource(loaded);
         Ok(Some(ludion_assets::content_hash(source.as_bytes())))
     }
 
@@ -6613,7 +6650,10 @@ impl Engine {
         let Some(held) = self.base_provenance() else {
             return Ok(None);
         };
-        let key = ludion_scene::normalize_prefab_path(path);
+        // The watcher reports absolute paths, and layers are content-relative.
+        let root = self.project_root.as_path();
+        let key = crate::docs::doc_key(root, &root.join(ludion_core::paths::normalize(path)))
+            .unwrap_or_else(|| ludion_scene::normalize_prefab_path(path));
         if !held.layers.contains(&key) {
             return Ok(None);
         }
@@ -6794,6 +6834,22 @@ impl Engine {
     /// # Errors
     /// Whatever the command's handler reports (see [`dispatch`](crate::dispatch)).
     pub fn execute(&mut self, command: ludion_protocol::Command) -> Result<Dispatched, Diagnostic> {
+        let reloaded = match &command {
+            ludion_protocol::Command::AssetReload(params) => params.path.clone(),
+            _ => None,
+        };
+        let result = self.execute_recorded(command);
+        if let Some(path) = reloaded {
+            self.note_reload(&path, result.as_ref().err());
+        }
+        result
+    }
+
+    /// [`execute`](Engine::execute) without the note of a reload's outcome.
+    fn execute_recorded(
+        &mut self,
+        command: ludion_protocol::Command,
+    ) -> Result<Dispatched, Diagnostic> {
         if self.playback.is_some()
             && let Some(answer) = self.gate_live_command(&command)
         {
@@ -9862,6 +9918,8 @@ impl Engine {
             self.settings = settings;
         }
         self.install_settings();
+        self.install_reload_refusals();
+        self.asset_cache.forget_refused();
         self.install_debug_draw();
         // A restore resumes the gameplay time it captured, not a clock level with the frame counter.
         self.install_game_clock(match &kind {

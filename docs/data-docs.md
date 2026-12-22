@@ -127,7 +127,8 @@ attached viewer), saving a `weapons/*.yaml` forwards an `asset.reload` for that 
 re-validates the file, upserts it into the `DocStore` (a malformed edit is a diagnosed `L1119`/`L1120`
 that leaves the store **untouched** — a bad save mid-tune never wipes your state), and bumps the
 store's `generation`. The reload applies at a frame boundary, so the next tick's systems see the new
-numbers. The loop is: edit a number → save → watch it land, no restart, no recompile.
+numbers. The loop is: edit a number → save → watch it land, no restart, no recompile. A refused save
+is logged and readable in game: `ludion docs dev-loop`, "When a save is refused".
 
 Because a data-doc is *sim-visible* state (its numbers flow into hashed components), a doc reload is
 **deterministic and replay-recorded** — unlike a texture or mesh reload, which is render-only and

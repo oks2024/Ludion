@@ -178,7 +178,7 @@ fn reload(engine: &mut Engine, path: &str) -> Result<Vec<String>, Diagnostic> {
         }))?
         .body
     {
-        ResponseBody::AssetsReloaded { paths } => Ok(paths),
+        ResponseBody::AssetsReloaded { paths, .. } => Ok(paths),
         other => panic!("expected AssetsReloaded, got {other:?}"),
     }
 }

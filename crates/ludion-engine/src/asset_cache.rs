@@ -53,6 +53,9 @@
 //!
 //! # Remembered failures
 //!
+//! An entry that failed to **reload** is also remembered under the file that moved (`refused`), so the
+//! next `asset.reload` of that file re-reads it. Only a world rebuild clears those.
+//!
 //! A remembered failure is a short-lived memo for the live frame stream, never a verdict. A failed
 //! load cannot name every file it would have read (a missing part of an assembly leaves no
 //! dependency edge), so the memo is never matched to a changed file; the whole memo clears on:
@@ -338,6 +341,9 @@ pub(crate) struct AssetCache {
     /// to such a file reloadable: the watcher reports the file that changed, and only the cache knows
     /// which entries were read out of it.
     dependents: BTreeMap<String, Vec<(AssetKind, String)>>,
+    /// The entries a [`reload`](AssetCache::reload) of a file failed to re-read, by that file: the
+    /// drop took their edges, and without these the next save of the file would name nothing.
+    refused: BTreeMap<String, Vec<(AssetKind, String)>>,
     /// The content hash of each source file in [`dependents`](AssetCache::dependents) as of the
     /// decode that last read it: what [`retain_referenced`](AssetCache::retain_referenced) compares
     /// the file on disk against to find the entries that went stale between two worlds.
@@ -400,6 +406,7 @@ impl AssetCache {
             atlases: BTreeMap::new(),
             luts: BTreeMap::new(),
             dependents: BTreeMap::new(),
+            refused: BTreeMap::new(),
             source_hashes: BTreeMap::new(),
             voxelization: None,
             terrain: None,
@@ -528,6 +535,11 @@ impl AssetCache {
             any = true;
         }
         any
+    }
+
+    /// Forgets the entries that failed to reload: a rebuilt world reads its files itself.
+    pub(crate) fn forget_refused(&mut self) {
+        self.refused.clear();
     }
 
     /// Forgets every remembered load failure.
@@ -1552,7 +1564,7 @@ impl AssetCache {
         incoming: &str,
     ) -> Option<String> {
         let direct = normalize_key(incoming);
-        if self.dependents.contains_key(&direct) {
+        if self.dependents.contains_key(&direct) || self.refused.contains_key(&direct) {
             return Some(direct);
         }
         // Cold path: match by canonical filesystem identity, which handles a host-forwarded absolute
@@ -1560,6 +1572,7 @@ impl AssetCache {
         let target = std::fs::canonicalize(project_root.dir().join(incoming)).ok()?;
         self.dependents
             .keys()
+            .chain(self.refused.keys())
             .find(|rel| {
                 std::fs::canonicalize(project_root.dir().join(rel.as_str()))
                     .ok()
@@ -1586,8 +1599,9 @@ impl AssetCache {
     /// `L1101`/`L1113`/`L1114` (voxel, or a sculpt's voxel part), `L1101`/`L1156`/`L1157`/`L1160`
     /// (sculpt), `L1101`/`L1137`–`L1142` (assembly), or `L1101`/`L1102`/`L1153` (atlas) if a dependent
     /// entry can no longer be read, decoded, or validated. Every dependent is re-read; the first
-    /// failure is returned and each failed entry is left dropped, so a later reload, a one-shot
-    /// extract, or a live pass once the failure is forgotten reinstates it.
+    /// failure is returned and each failed entry is left dropped and remembered under `key`, so a
+    /// later reload of that file re-reads it; a one-shot extract, or a live pass once the failure is
+    /// forgotten, reinstates it too.
     pub(crate) fn reload(
         &mut self,
         project_root: AssetRoot<'_>,
@@ -1597,16 +1611,32 @@ impl AssetCache {
         // (a character built on a mesh that just changed) holding the stale copy.
         self.forget_failures();
         let dependents = self.drop_dependents(key);
+        let mut work: Vec<(AssetKind, String)> = dependents.clone();
+        for held in self.refused.remove(key).unwrap_or_default() {
+            if !work.contains(&held) {
+                // An extract since the refusal may have reinstated it from other bytes.
+                self.remove_entry(held.0, &held.1);
+                self.drop_sources(held.0, &held.1);
+                work.push(held);
+            }
+        }
         let mut first_error = None;
-        for (kind, entry) in &dependents {
+        let mut failed = Vec::new();
+        for (kind, entry) in &work {
             // A mesh re-read above may already have brought a shared map back. A dropped terrain draw
             // is rebuilt by the next extract.
-            if *kind == AssetKind::TerrainDraw || self.holds(*kind, entry) {
+            if *kind == AssetKind::TerrainDraw
+                || (dependents.contains(&(*kind, entry.clone())) && self.holds(*kind, entry))
+            {
                 continue;
             }
             if let Err(diagnostics) = self.load_entry(project_root, *kind, entry) {
                 first_error.get_or_insert_with(|| first_diagnostic(diagnostics));
+                failed.push((*kind, entry.clone()));
             }
+        }
+        if !failed.is_empty() {
+            self.refused.insert(key.to_owned(), failed);
         }
         if let Some(error) = first_error {
             return Err(error);
@@ -2841,6 +2871,29 @@ slices:
             .unwrap();
         assert!(Arc::ptr_eq(&first, second), "a hit reuses the cached Arc");
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A refused reload keeps the file's name, so the next save of it is read again.
+    #[test]
+    fn a_failed_reload_is_retried_by_the_next_one() {
+        let dir = std::env::temp_dir().join(format!("ludion-refused-png-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = ludion_assets::AssetRoot::content(&dir);
+        std::fs::write(dir.join("t.png"), png_bytes(10)).unwrap();
+        let mut cache = AssetCache::new();
+        cache.load(root, "t.png").unwrap();
+
+        for _ in 0..2 {
+            std::fs::write(dir.join("t.png"), b"not a png").unwrap();
+            let key = cache.resolve_key(root, "t.png").expect("still named");
+            assert!(cache.reload(root, &key).is_err());
+        }
+        std::fs::write(dir.join("t.png"), png_bytes(200)).unwrap();
+        let key = cache.resolve_key(root, "t.png").expect("still named");
+        cache.reload(root, &key).unwrap();
+        assert!(cache.contains("t.png"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

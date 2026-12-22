@@ -29,9 +29,9 @@
 use ludion_assets::AssetRoot;
 use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
-use ludion_protocol::ResponseBody;
 use ludion_protocol::command::AssetReloadParams;
-use ludion_protocol::event::{AssetReloadedData, Event, LogEvent};
+use ludion_protocol::event::{AssetReloadedData, Event};
+use ludion_protocol::{RefusedReload, ResponseBody};
 
 use crate::engine::Engine;
 
@@ -41,8 +41,17 @@ pub(crate) fn reload(
     params: AssetReloadParams,
 ) -> Result<ResponseBody, Diagnostic> {
     let Some(path) = params.path else {
-        // No path given: nothing to reload (kept for wire compatibility with the empty-reply shape).
-        return Ok(ResponseBody::AssetsReloaded { paths: Vec::new() });
+        // No path: nothing to reload, and the reply lists what stands refused.
+        let refused = crate::reload_refusals(engine.world()).iter();
+        return Ok(ResponseBody::AssetsReloaded {
+            paths: Vec::new(),
+            refused: refused
+                .map(|r| RefusedReload {
+                    path: r.path().to_owned(),
+                    error: r.diagnostic().clone(),
+                })
+                .collect(),
+        });
     };
 
     // Any reload retries remembered load failures, whatever the path and whether or not it is cached.
@@ -51,7 +60,7 @@ pub(crate) fn reload(
     // cook fallbacks, so a whole sync's batch collapses into one retry.
     if crate::cooked_maps::is_store_path(&path) {
         engine.cook_store_moved();
-        return Ok(ResponseBody::AssetsReloaded { paths: Vec::new() });
+        return Ok(reloaded(Vec::new()));
     }
 
     // A renderer shader (`.wgsl`) is a dev-only reloadable asset (Plan/shader-bindgen.md decisions
@@ -78,29 +87,19 @@ pub(crate) fn reload(
             path: path.clone(),
             hash: format!("{hash:016x}"),
         }));
-        return Ok(ResponseBody::AssetsReloaded { paths: vec![path] });
+        return Ok(reloaded(vec![path]));
     }
 
     // A file of the loaded scene's `base:` chain reloads the scene itself, from disk. Before the cache
     // and prefab branches: a base is a scene, which neither of them may parse as a prefab.
-    let target = match engine.base_reload_target(&path) {
-        Ok(target) => target,
-        Err(d) => {
-            if d.code == code::SCENE_BASE_RELOAD_UNSAVED {
-                // The host watcher drops the reply, so the log channel is what a client sees.
-                engine.push_event(Event::Log(LogEvent::from_diagnostic(d.clone())));
-            }
-            return Err(d);
-        }
-    };
-    if let Some(scene) = target {
+    if let Some(scene) = engine.base_reload_target(&path)? {
         crate::commands::scene::load_path(engine, scene)?;
         let bytes = std::fs::read(engine.project_root().join(&path)).unwrap_or_default();
         engine.push_event(Event::AssetReloaded(AssetReloadedData {
             path: path.clone(),
             hash: format!("{:016x}", ludion_assets::content_hash(&bytes)),
         }));
-        return Ok(ResponseBody::AssetsReloaded { paths: vec![path] });
+        return Ok(reloaded(vec![path]));
     }
 
     let root = engine.project_root().to_path_buf();
@@ -122,7 +121,7 @@ pub(crate) fn reload(
             path: path.clone(),
             hash: format!("{hash:016x}"),
         }));
-        return Ok(ResponseBody::AssetsReloaded { paths: vec![path] });
+        return Ok(reloaded(vec![path]));
     }
 
     // Not a cached asset — maybe a registered game data-doc. This is sim-visible state (systems derive
@@ -136,7 +135,7 @@ pub(crate) fn reload(
             path: path.clone(),
             hash: format!("{hash:016x}"),
         }));
-        return Ok(ResponseBody::AssetsReloaded { paths: vec![path] });
+        return Ok(reloaded(vec![path]));
     }
 
     // A prefab a spawn already loaded: refreshed eagerly, a bad edit refused with the old entry kept.
@@ -146,7 +145,7 @@ pub(crate) fn reload(
             path: path.clone(),
             hash: format!("{hash:016x}"),
         }));
-        return Ok(ResponseBody::AssetsReloaded { paths: vec![path] });
+        return Ok(reloaded(vec![path]));
     }
 
     // A font table or face the library holds: rebuilt eagerly. Refused while recording (`L1255`).
@@ -155,7 +154,7 @@ pub(crate) fn reload(
             path: path.clone(),
             hash: format!("{hash:016x}"),
         }));
-        return Ok(ResponseBody::AssetsReloaded { paths: vec![path] });
+        return Ok(reloaded(vec![path]));
     }
 
     // The scene's terrain document or a file it reads: rebuilt eagerly (physics, nav, water, draw).
@@ -166,9 +165,17 @@ pub(crate) fn reload(
             path: path.clone(),
             hash: format!("{key:016x}"),
         }));
-        return Ok(ResponseBody::AssetsReloaded { paths: vec![path] });
+        return Ok(reloaded(vec![path]));
     }
 
     // Neither a cached asset nor a registered doc nor a held prefab, font or terrain — ignore it (no event, no error).
-    Ok(ResponseBody::AssetsReloaded { paths: Vec::new() })
+    Ok(reloaded(Vec::new()))
+}
+
+/// The reply to a reload of a path: what was reloaded.
+fn reloaded(paths: Vec<String>) -> ResponseBody {
+    ResponseBody::AssetsReloaded {
+        paths,
+        refused: Vec::new(),
+    }
 }

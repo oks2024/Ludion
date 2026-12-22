@@ -150,6 +150,10 @@ const LONGBOW: &str = "format: 1\nkind: weapon\nname: longbow\ndamage: 20.0\ncoo
 /// The retuned crossbow the demo hot-reloads mid-run — the same doc, one number changed.
 const CROSSBOW_V2: &str = "format: 1\nkind: weapon\nname: crossbow\ndamage: 30.0\ncooldown: 0.5\n";
 
+/// A half-finished edit: `damage` is not a number.
+const CROSSBOW_BROKEN: &str =
+    "format: 1\nkind: weapon\nname: crossbow\ndamage: lots\ncooldown: 0.8\n";
+
 // --- Headless demo `main` ------------------------------------------------------------------------
 
 /// Boots on the committed weapon docs, prints the equipped fighter's derived stats, then edits the
@@ -185,6 +189,20 @@ fn main() -> ExitCode {
         store_generation(&engine)
     );
 
+    // A save that does not validate is refused: the boot numbers stay, and the game can say why.
+    if let Err(error) = std::fs::write(root.join("weapons/crossbow.yaml"), CROSSBOW_BROKEN) {
+        eprintln!("could not break the crossbow doc: {error}");
+        return ExitCode::FAILURE;
+    }
+    let _refused = reload(&mut engine, "weapons/crossbow.yaml");
+    for refusal in reload_refusals(engine.world()) {
+        println!(
+            "refused     {} [{}]",
+            refusal.path(),
+            refusal.diagnostic().code
+        );
+    }
+
     // Tune the crossbow on disk and reload it, exactly as `ludion dev`'s watcher would on a save.
     if let Err(error) = std::fs::write(root.join("weapons/crossbow.yaml"), CROSSBOW_V2) {
         eprintln!("could not retune the crossbow doc: {error}");
@@ -201,6 +219,11 @@ fn main() -> ExitCode {
     println!(
         "hot reload  crossbow -> damage {damage:5.1} cooldown {cooldown:4.2}  (store gen {})",
         store_generation(&engine)
+    );
+
+    println!(
+        "refused after the good save: {}",
+        reload_refusals(engine.world()).len()
     );
 
     ExitCode::SUCCESS

@@ -63,7 +63,8 @@ never back), `diagnostics` (the `L3xxx` codes this crate speaks).
   what let this crate plug in. Nothing in the engine tree may name this crate.
 - **`watch_assets` is `ludion_assets::watch`**, so this crate enables that crate's opt-in `watch`
   feature (`notify`) — with `ludion-cli`'s `dev`, the only two that do. A facade built without
-  `wire` has no server and therefore no OS file watcher in its tree.
+  `wire` has no server and therefore no OS file watcher in its tree. Its commands go through
+  `CommandSink::submit_watched`: no one reads the reply, so the sim thread logs a refusal.
 - **tokio is confined to this crate**: a 2-worker runtime running the accept loop, one task per
   connection, the event and frame routers, and one `frame_forwarder` task per open `frames`
   subscription.
@@ -156,7 +157,8 @@ clean teardown — a hang or leaked thread here is itself a test failure.
   semantics: `SIM_REPLY_TIMEOUT` is measured from when the reader *accepted* it, so sitting behind a
   marathon `sim.step` eats that budget.
 - This crate has no direct `serde` dependency by design: call sites serialize concrete wire types
-  with `serde_json::to_string` (the `Serialize` bound stays inside `serde_json`). Don't add one.
+  with `serde_json::to_string` (the `Serialize` bound stays inside `serde_json`). Don't add one; the
+  dev-dependency is only for the doc types its tests register.
 - An accept error is reported as `L3022` (once per error class), retried after a 100 ms backoff,
   and after 64 consecutive failures the loop queues `engine.shutdown` (a vanishing client
   mid-handshake is a connection error, not an accept error).

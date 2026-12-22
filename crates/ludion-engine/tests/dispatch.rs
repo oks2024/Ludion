@@ -2639,7 +2639,7 @@ fn asset_reload_ignores_uncached_paths() {
                 path: Some(path.into()),
             }),
         ) {
-            ResponseBody::AssetsReloaded { paths } => {
+            ResponseBody::AssetsReloaded { paths, .. } => {
                 assert!(paths.is_empty(), "uncached `{path}` must be ignored");
             }
             other => panic!("{other:?}"),
@@ -2650,7 +2650,7 @@ fn asset_reload_ignores_uncached_paths() {
         &mut engine,
         Command::AssetReload(AssetReloadParams { path: None }),
     ) {
-        ResponseBody::AssetsReloaded { paths } => assert!(paths.is_empty()),
+        ResponseBody::AssetsReloaded { paths, .. } => assert!(paths.is_empty()),
         other => panic!("{other:?}"),
     }
 }

@@ -445,7 +445,7 @@ fn a_failed_room_read_retries_only_through_a_reload_and_replays() {
                 }))
                 .unwrap();
             assert!(
-                matches!(reloaded.body, ResponseBody::AssetsReloaded { ref paths } if !paths.is_empty()),
+                matches!(reloaded.body, ResponseBody::AssetsReloaded { ref paths, .. } if !paths.is_empty()),
                 "the failed kit reloads: {reloaded:?}"
             );
         }
@@ -636,7 +636,7 @@ entities:
         }))
         .unwrap();
     assert!(
-        matches!(reloaded.body, ResponseBody::AssetsReloaded { ref paths } if !paths.is_empty()),
+        matches!(reloaded.body, ResponseBody::AssetsReloaded { ref paths, .. } if !paths.is_empty()),
         "the nested prefab reloads: {reloaded:?}"
     );
 
@@ -846,7 +846,7 @@ fn save_and_prefab_edits_on_a_named_map_instance() {
         }))
         .unwrap();
     assert!(
-        matches!(reloaded.body, ResponseBody::AssetsReloaded { ref paths } if !paths.is_empty()),
+        matches!(reloaded.body, ResponseBody::AssetsReloaded { ref paths, .. } if !paths.is_empty()),
         "the map reloads: {reloaded:?}"
     );
     std::fs::write(root.join("kit.kit.yaml"), kit2()).unwrap();

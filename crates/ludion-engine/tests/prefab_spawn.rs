@@ -145,7 +145,7 @@ fn reload(engine: &mut Engine, path: &str) -> Result<Vec<String>, String> {
         path: Some(path.to_owned()),
     })) {
         Ok(response) => match response.body {
-            ResponseBody::AssetsReloaded { paths } => Ok(paths),
+            ResponseBody::AssetsReloaded { paths, .. } => Ok(paths),
             other => panic!("expected AssetsReloaded, got {other:?}"),
         },
         Err(error) => Err(error.code.as_str().to_owned()),

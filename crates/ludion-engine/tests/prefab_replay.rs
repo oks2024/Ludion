@@ -505,7 +505,7 @@ fn a_reload_through_a_dotted_path_refreshes_the_held_prefab() {
         }))
         .unwrap();
     match reply.body {
-        ResponseBody::AssetsReloaded { paths } => assert!(!paths.is_empty()),
+        ResponseBody::AssetsReloaded { paths, .. } => assert!(!paths.is_empty()),
         other => panic!("unexpected reply {other:?}"),
     }
     assert_eq!(wire_spawn(&mut engine, PATH, "b").len(), 3);

@@ -506,7 +506,7 @@ fn reload(
             path: Some(path.to_owned()),
         }))
         .map(|response| match response.body {
-            ResponseBody::AssetsReloaded { paths } => paths,
+            ResponseBody::AssetsReloaded { paths, .. } => paths,
             other => panic!("{other:?}"),
         })
 }
@@ -861,5 +861,24 @@ fn a_session_with_a_save_replays_without_the_base_and_without_provenance() {
     .unwrap();
     assert_eq!(seen, live);
     assert!(describe(&mut replayed).get("scene_base").is_none());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The host watcher reports absolute paths; a base's layers are content-relative.
+#[test]
+fn a_base_reload_by_absolute_path_reloads_the_scene() {
+    let root = save_root("reload-absolute");
+    let mut engine = plain(&root).build().unwrap();
+    load(&mut engine, "svariant.yaml").unwrap();
+
+    let edited = SBASE.replace(
+        "  - name: hud\n",
+        "  - name: extra\n    components:\n      Transform: {}\n  - name: hud\n",
+    );
+    std::fs::write(root.join("sbase.yaml"), &edited).unwrap();
+    let absolute = std::fs::canonicalize(root.join("sbase.yaml")).unwrap();
+    let absolute = absolute.to_str().unwrap();
+    assert_eq!(reload(&mut engine, absolute).unwrap(), [absolute]);
+    assert!(names(&mut engine).contains(&"extra".to_owned()));
     let _ = std::fs::remove_dir_all(&root);
 }

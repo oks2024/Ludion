@@ -10,6 +10,11 @@
 > Amendment A1 (2026-11-01, an external game's request 0021): typed `parse_doc::<T>` added (decision 3).
 > Amendment B (2026-11-01, an external game's request 0021): singleton kinds (decision 6).
 > Amendment A2 (2026-11-01, an external game's request 0021): builder doc_text (decision 4).
+> Amendment C (2026-12-22, an external game's request): a refused `asset.reload` stands until that
+> path loads or the world is rebuilt, readable by presentation (`reload_refusals`, `L0028` in sim)
+> and over the pathless `asset.reload`; a watched one is logged once per diagnostic and file content,
+> and an accepted watched reload retries the refused data docs. Policy refusals (recording, playback,
+> unsaved edits) are shown the same way.
 >
 > Originally: authored 2026-07-16, ready to start. This is the wave-level plan for wave **E4** of
 > the first-game arc; its brief is `Plan/engine-first-game.md` §"E4 — Game data-doc facility" plus

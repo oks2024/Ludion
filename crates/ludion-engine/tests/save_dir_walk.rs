@@ -126,7 +126,7 @@ fn a_doc_reload_ignores_the_save_dir() {
     assert!(
         matches!(
             result.as_ref().map(|d| &d.body),
-            Ok(ResponseBody::AssetsReloaded { paths }) if paths.is_empty()
+            Ok(ResponseBody::AssetsReloaded { paths, .. }) if paths.is_empty()
         ),
         "{result:?}"
     );

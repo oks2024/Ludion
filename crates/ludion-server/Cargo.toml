@@ -33,3 +33,5 @@ ludion-client = { path = "../ludion-client" }
 ludion-testkit = { path = "../ludion-testkit" }
 tungstenite.workspace = true
 png.workspace = true
+schemars.workspace = true
+serde.workspace = true

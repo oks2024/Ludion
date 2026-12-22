@@ -448,6 +448,11 @@ pub(crate) struct DocKind {
 }
 
 impl DocKind {
+    /// Whether this kind's store holds the doc at `key`.
+    pub(crate) fn holds(&self, world: &World, key: &str) -> bool {
+        (self.keys)(world).iter().any(|held| held == key)
+    }
+
     /// Captures a kind's `(name, schema, monomorphized loader/reloader)` — the value
     /// [`EngineBuilder::doc_kind`](crate::EngineBuilder::doc_kind) (or `doc_singleton`, with
     /// `singleton` set) pushes onto the registration list.
@@ -691,11 +696,15 @@ pub(crate) fn resolve_doc_path(
 /// A lexical strip first (the common case); a canonical-identity strip second, so a host-forwarded
 /// absolute path whose textual form differs from the root's (e.g. macOS `/var`→`/private/var`) still
 /// resolves to the same key the boot walk produced.
-fn doc_key(root: &Path, abs: &Path) -> Option<String> {
+pub(crate) fn doc_key(root: &Path, abs: &Path) -> Option<String> {
     if let Ok(rel) = abs.strip_prefix(root) {
         return Some(rel.to_string_lossy().replace('\\', "/"));
     }
-    let canon_target = std::fs::canonicalize(abs).ok()?;
+    // A file that is gone is named through its folder.
+    let canon_target = std::fs::canonicalize(abs).ok().or_else(|| {
+        let parent = std::fs::canonicalize(abs.parent()?).ok()?;
+        Some(parent.join(abs.file_name()?))
+    })?;
     let canon_root = std::fs::canonicalize(root).ok()?;
     let rel = canon_target.strip_prefix(&canon_root).ok()?;
     Some(rel.to_string_lossy().replace('\\', "/"))
@@ -1014,7 +1023,7 @@ fn skipped_kinds_summary(skipped_per_kind: &BTreeMap<String, usize>) -> Option<D
 /// never walks, so this only bites a game that opted in — a typo'd `kind:` fails the boot loudly
 /// rather than tuning content blind (the fail-fast posture, decision 4). An engine carrying only
 /// engine-owned kinds takes [`skipped_kind`] instead.
-fn unregistered_kind(key: &str, kind: &str, doc_kinds: &[DocKind]) -> Diagnostic {
+pub(crate) fn unregistered_kind(key: &str, kind: &str, doc_kinds: &[DocKind]) -> Diagnostic {
     let registered: Vec<&str> = doc_kinds.iter().map(|dk| dk.kind.as_str()).collect();
     let diagnostic = Diagnostic::new(
         code::DOC_ENVELOPE_INVALID,

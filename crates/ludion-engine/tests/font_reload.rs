@@ -80,7 +80,7 @@ fn reloading_a_face_document_refreshes_measurement() {
     std::fs::write(&doc_path, edited).unwrap();
 
     let reply = reload(&mut engine, "fonts/inter.font.yaml").expect("the reload applies");
-    assert!(matches!(reply, ResponseBody::AssetsReloaded { paths } if paths.len() == 1));
+    assert!(matches!(reply, ResponseBody::AssetsReloaded { paths, .. } if paths.len() == 1));
     assert!(
         advance_of(&engine, 'H') > before,
         "measurement sees the new advance"
@@ -88,7 +88,7 @@ fn reloading_a_face_document_refreshes_measurement() {
 
     // A path the library does not hold changes nothing.
     let reply = reload(&mut engine, "fonts/unrelated.yaml").expect("an unrelated path is ignored");
-    assert!(matches!(reply, ResponseBody::AssetsReloaded { paths } if paths.is_empty()));
+    assert!(matches!(reply, ResponseBody::AssetsReloaded { paths, .. } if paths.is_empty()));
 }
 
 #[test]
@@ -106,4 +106,22 @@ fn reloading_a_face_while_recording_is_refused() {
     let error = reload(&mut engine, "fonts/inter.font.yaml").expect_err("refused while recording");
     assert_eq!(error.code.as_str(), "L1255");
     assert_eq!(advance_of(&engine, 'H'), before, "the library is unchanged");
+}
+
+#[test]
+fn a_broken_face_is_refused_and_the_old_advance_stays() {
+    let dir = root("reload-broken");
+    let mut engine = engine(&dir);
+    let before = advance_of(&engine, 'H');
+    std::fs::write(
+        dir.join("fonts/inter.font.yaml"),
+        "format: 1\nkind: font\nglyphs: [\n",
+    )
+    .unwrap();
+
+    let error = reload(&mut engine, "fonts/inter.font.yaml").expect_err("a broken face");
+    assert_eq!(error.code.as_str(), "L1255", "{error}");
+    assert_eq!(advance_of(&engine, 'H'), before, "the library is unchanged");
+    let refused = ludion_engine::reload_refusals(engine.world());
+    assert_eq!(refused[0].path(), "fonts/inter.font.yaml");
 }

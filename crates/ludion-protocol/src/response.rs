@@ -17,6 +17,34 @@ use serde_json::Value;
 use crate::WireHash;
 use crate::envelope::SubId;
 
+/// A file the engine refused to load, and why.
+///
+/// # Example
+/// ```
+/// use ludion_protocol::ResponseBody;
+///
+/// let reply: ResponseBody = serde_json::from_value(serde_json::json!({
+///     "kind": "assets_reloaded",
+///     "paths": [],
+///     "refused": [{
+///         "path": "weapons/crossbow.yaml",
+///         "error": { "code": "L1120", "message": "`damage` is not a number" },
+///     }],
+/// }))
+/// .unwrap();
+/// let ResponseBody::AssetsReloaded { refused, .. } = reply else {
+///     panic!()
+/// };
+/// assert_eq!(refused[0].path, "weapons/crossbow.yaml");
+/// ```
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RefusedReload {
+    /// The file, relative to the content root.
+    pub path: String,
+    /// Why it was refused.
+    pub error: ludion_core::diagnostics::Diagnostic,
+}
+
 /// The success payload of a command response, tagged by `kind`.
 ///
 /// # Example
@@ -284,6 +312,11 @@ pub enum ResponseBody {
     AssetsReloaded {
         /// The asset paths that were reloaded.
         paths: Vec<String>,
+        // Outside the typed schema, so neither the schema hash nor the TS types move.
+        /// The files the engine refused to load, in the reply to a reload that names no path.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[schemars(skip)]
+        refused: Vec<RefusedReload>,
     },
 
     /// Result of `engine.describe` — the full machine-readable engine surface.

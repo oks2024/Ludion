@@ -116,6 +116,40 @@ PNGs it reads reload the same way: the drawn ground, physics heightfield, surfac
 rebuild, and the result equals a cold load. A bad edit keeps the last good terrain and reports `L1781`;
 a reload that would change the terrain is refused while recording (`L1784`).
 
+## When a save is refused
+
+A doc, prefab, font table or face, or terrain the engine cannot load leaves what was loaded in force.
+A cached asset (texture, mesh, …) is dropped instead: what used it draws without it until the file
+loads. Either way the host logs it once per change — a
+`log` event and a console line with the code, pointer and file (`... was saved but not loaded`) —
+and it **stands** until a reload of that file is accepted. Doc A refused for naming something in
+doc B loads when B is saved.
+
+To show it in game, read it from a `presentation_system` (a sim system panics, `L0028`: what one
+machine's disk holds is not sim state):
+
+```rust
+// The scene holds `name: save-errors`, `presentation: true`, with a `Text`.
+fn save_errors(world: &mut World, _: &SystemCtx) {
+    let lines: Vec<String> = reload_refusals(world)
+        .iter()
+        .map(|r| format!("{}: {}", r.path(), r.diagnostic().message))
+        .collect();
+    let label = world.presentation_entities().find(|&e| {
+        matches!(world.get::<Name>(e), Ok(Some(name)) if name.0 == "save-errors")
+    });
+    if let Some(label) = label && let Ok(Some(text)) = world.get_mut::<Text>(label) {
+        text.text = lines.join("\n");
+    }
+}
+```
+
+Over the wire, `asset.reload` with no `path` answers `refused: [{path, error}]`. It also clears when
+the world is rebuilt (scene load or switch, restore). Deleting or renaming a data doc leaves it
+loaded and clears its refusal; `asset.reload` of a deleted texture or mesh by its content-relative
+path is `L1101`. After a scene
+change, a texture still broken on disk is reported by the render log, not here.
+
 What survives a reload is the **world state** — component values, the RNG, the frame counter, the
 run-state — carried across by `engine.snapshot`/`engine.restore`. Game resources (session latches,
 caches — everything but `GameClock`) and held input do not: they restart from their defaults (`ludion

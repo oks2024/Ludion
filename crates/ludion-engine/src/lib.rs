@@ -154,6 +154,7 @@ pub mod ragdoll;
 mod ragdoll_recover;
 mod rain;
 mod recording;
+mod reload_refusals;
 mod render;
 pub mod render_extent;
 mod render_layers;
@@ -443,6 +444,7 @@ pub use query_drift::{QueryDriftReport, check_query_drift_replay, check_query_dr
 pub use ragdoll::{LimitsFrom, RagdollSwitch, switch_to_ragdoll, switch_to_ragdoll_with};
 pub use ragdoll_recover::{RagdollToAssembly, ragdoll_landing, switch_ragdoll_to_assembly};
 pub use rain::scene_rain_diagnostics;
+pub use reload_refusals::{ReloadRefusal, reload_refusals};
 pub use render::{
     BuilderRenderOutcome, RenderOutcome, SequencePreviewOutcome, SequencePreviewWorld,
     ViewsOutcome, dump_scene_graph_json, engine_at_frame, engine_at_output_extent, find_view,

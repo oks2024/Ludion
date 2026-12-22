@@ -96,6 +96,11 @@ impl Diagnostics {
         self.pending.push(diagnostic);
     }
 
+    /// Queues `diagnostic` past the latch, for a reporter that keeps its own once-only state.
+    pub(crate) fn push_unlatched(&mut self, diagnostic: Diagnostic) {
+        self.pending.push(diagnostic);
+    }
+
     /// Latches `(code, key)`; `false` when it already was.
     fn latch(&mut self, code: DiagnosticCode, key: String) -> bool {
         self.latched.entry(code).or_default().insert(key)

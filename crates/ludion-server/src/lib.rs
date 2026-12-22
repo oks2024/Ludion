@@ -322,10 +322,11 @@ impl Server {
     /// Spawns a filesystem watcher over `root` that forwards every changed path into the intake queue
     /// as an ordinary `asset.reload` command — so a texture edited on disk reloads live, even while the
     /// engine is paused. The engine ignores a forwarded path it does not cache, so the watch can be
-    /// broad; the reply is discarded (the reload's effect is the fired `asset.reloaded` event and the
-    /// re-rendered frame). Returns the [`AssetWatch`] whose drop stops the watch **and** joins its
-    /// forwarding thread; keep it alive for as long as the watch should run, and drop it before
-    /// [`shutdown`](Server::shutdown).
+    /// broad. No reply is read: an applied reload shows as the fired `asset.reloaded` event and the
+    /// re-rendered frame, a refused one as a `log` event and a stderr line, and it stands in the
+    /// pathless `asset.reload` reply until the file loads. Returns the [`AssetWatch`] whose drop
+    /// stops the watch **and** joins its forwarding thread; keep it alive for as long as the watch
+    /// should run, and drop it before [`shutdown`](Server::shutdown).
     ///
     /// # Errors
     /// `L1103` if the OS watcher cannot start (or the forwarder thread cannot be spawned) — a host
@@ -340,7 +341,9 @@ impl Server {
                 // Ends when the watcher's handle is dropped: `changes` disconnects and the loop stops.
                 for batch in changes {
                     for path in batch {
-                        sink.submit(Command::AssetReload(AssetReloadParams { path: Some(path) }));
+                        sink.submit_watched(Command::AssetReload(AssetReloadParams {
+                            path: Some(path),
+                        }));
                     }
                 }
             })
@@ -482,6 +485,12 @@ impl CommandSink {
     /// already gone (teardown) — the send simply fails.
     pub fn submit(&self, command: Command) {
         let (stamped, _reply) = StampedCommand::new(command);
+        let _ = self.intake.send(stamped);
+    }
+
+    /// [`submit`](CommandSink::submit) for a file watcher: the sim thread logs a refused reload.
+    pub fn submit_watched(&self, command: Command) {
+        let (stamped, _reply) = StampedCommand::watched(command);
         let _ = self.intake.send(stamped);
     }
 

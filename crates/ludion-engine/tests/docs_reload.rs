@@ -8,7 +8,10 @@
 //! records nothing; a non-doc reload (a scene, a voxel asset) never takes the doc path.
 
 use ludion_core::time::FrameIndex;
-use ludion_engine::{DocStore, Engine, EngineBuilder, replay_hashes_with};
+use ludion_ecs::{SystemCtx, World};
+use ludion_engine::{
+    DocStore, Engine, EngineBuilder, Name, Text, reload_refusals, replay_hashes_with,
+};
 use ludion_protocol::command::{AssetReloadParams, SimStepParams};
 use ludion_protocol::replay::{ReplayReader, ReplayRecord};
 use ludion_protocol::{Command, ResponseBody};
@@ -387,7 +390,7 @@ fn a_non_doc_yaml_reload_is_ignored_and_not_recorded() {
             .unwrap()
             .body;
         assert!(
-            matches!(body, ResponseBody::AssetsReloaded { paths } if paths.is_empty()),
+            matches!(body, ResponseBody::AssetsReloaded { paths, .. } if paths.is_empty()),
             "reloading `{path}` (a non-doc yaml) is a silent no-op"
         );
     }
@@ -439,6 +442,199 @@ fn a_reload_path_that_climbs_out_of_the_root_is_refused_and_never_read() {
         !has_doc_reload(&sink.bytes()),
         "a refused reload records nothing"
     );
+}
+
+// --- Refused reloads --------------------------------------------------------------------------
+
+/// What the presentation system below last saw: each refusal's path and code.
+type Seen = std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>;
+
+fn watching(root: &Path, seen: &Seen) -> EngineBuilder {
+    let seen = seen.clone();
+    game(root).presentation_system("save-errors", move |world, _| {
+        *seen.lock().unwrap() = ludion_engine::reload_refusals(world)
+            .iter()
+            .map(|r| (r.path().to_owned(), r.diagnostic().code.as_str().to_owned()))
+            .collect();
+    })
+}
+
+fn reload(engine: &mut Engine, path: &str) -> Result<(), ludion_core::diagnostics::Diagnostic> {
+    engine
+        .execute(Command::AssetReload(AssetReloadParams {
+            path: Some(path.to_owned()),
+        }))
+        .map(drop)
+}
+
+fn step(engine: &mut Engine) -> Result<(), ludion_core::diagnostics::Diagnostic> {
+    let params = SimStepParams {
+        ticks: 1,
+        hash: false,
+    };
+    engine.execute(Command::SimStep(params)).map(drop)
+}
+
+fn refused(engine: &Engine) -> Vec<String> {
+    ludion_engine::reload_refusals(engine.world())
+        .iter()
+        .map(|r| r.path().to_owned())
+        .collect()
+}
+
+#[test]
+fn a_refused_reload_leaves_the_hash_trace_as_it_was() {
+    let trace = |name: &str, broken: bool| {
+        let dir = fresh_dir(name);
+        write(&dir, KEY, DOC_V1);
+        let mut engine = game(&dir).build().unwrap();
+        engine.load_inline_scene(SCENE).unwrap();
+        let mut trace = run(&mut engine, &dir, &[Act::Step]);
+        if broken {
+            write(&dir, KEY, DOC_BAD);
+            assert!(reload(&mut engine, KEY).is_err());
+        }
+        trace.extend(run(&mut engine, &dir, &[Act::Step, Act::Step]));
+        trace
+    };
+    assert_eq!(trace("trace-clean", false), trace("trace-broken", true));
+}
+
+#[test]
+fn presentation_sees_a_refusal_and_then_its_clearing() {
+    let dir = fresh_dir("seen");
+    write(&dir, KEY, DOC_V1);
+    let seen = Seen::default();
+    let mut engine = watching(&dir, &seen).build().unwrap();
+    engine.load_inline_scene(SCENE).unwrap();
+
+    write(&dir, KEY, DOC_BAD);
+    assert!(reload(&mut engine, KEY).is_err());
+    step(&mut engine).unwrap();
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [(KEY.to_owned(), "L1120".to_owned())]
+    );
+
+    write(&dir, KEY, DOC_V2);
+    reload(&mut engine, KEY).unwrap();
+    step(&mut engine).unwrap();
+    assert!(seen.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_sim_system_reading_the_refusals_is_stopped() {
+    let dir = fresh_dir("sim-read");
+    let mut engine = Engine::builder()
+        .project_root(&dir)
+        .system("peek", |world, _| {
+            let _ = ludion_engine::reload_refusals(world);
+        })
+        .build()
+        .unwrap();
+    let error = step(&mut engine).unwrap_err();
+    assert!(format!("{error:?}").contains("L0028"), "{error:?}");
+}
+
+#[test]
+fn only_a_data_doc_is_claimed_by_its_broken_text() {
+    let dir = fresh_dir("claim");
+    write(&dir, KEY, DOC_V1);
+    let mut engine = game(&dir).build().unwrap();
+    engine.load_inline_scene(SCENE).unwrap();
+
+    // A broken scene nothing holds is nobody's.
+    write(&dir, "other.yaml", "format: 1\nentities: [oops\n");
+    reload(&mut engine, "other.yaml").unwrap();
+    assert!(refused(&engine).is_empty());
+
+    write(&dir, KEY, "format: 1\nkind: wepon\ndamage: 1.0\n");
+    let error = reload(&mut engine, KEY).unwrap_err();
+    assert_eq!(error.code.as_str(), "L1119", "{error}");
+    assert_eq!(refused(&engine), [KEY]);
+
+    // Deleting the doc leaves it loaded and drops the refusal.
+    std::fs::remove_file(dir.join(KEY)).unwrap();
+    reload(&mut engine, KEY).unwrap();
+    assert!(refused(&engine).is_empty());
+    assert_eq!(damage(&engine), 12.0);
+}
+
+#[test]
+fn a_scene_load_starts_with_no_refusals() {
+    let dir = fresh_dir("load-clears");
+    write(&dir, KEY, DOC_V1);
+    let mut engine = game(&dir).build().unwrap();
+    engine.load_inline_scene(SCENE).unwrap();
+    write(&dir, KEY, DOC_BAD);
+    assert!(reload(&mut engine, KEY).is_err());
+    assert!(!refused(&engine).is_empty());
+
+    write(&dir, KEY, DOC_V1);
+    engine.load_inline_scene(SCENE).unwrap();
+    assert!(refused(&engine).is_empty());
+}
+
+#[test]
+fn a_refusal_while_recording_records_no_doc_reload() {
+    let dir = fresh_dir("refused-record");
+    write(&dir, KEY, DOC_V1);
+    let sink = SharedSink::default();
+    let mut engine = game(&dir).build().unwrap();
+    engine.load_inline_scene(SCENE).unwrap();
+    engine.set_recording(sink.clone()).unwrap();
+    write(&dir, KEY, DOC_BAD);
+    assert!(reload(&mut engine, KEY).is_err());
+    engine.stop_recording().unwrap();
+    assert!(!has_doc_reload(&sink.bytes()));
+}
+
+/// The scene holds `name: save-errors`, `presentation: true`, with a `Text`. The system of
+/// `docs/dev-loop.md`, "When a save is refused".
+fn save_errors(world: &mut World, _: &SystemCtx) {
+    let lines: Vec<String> = reload_refusals(world)
+        .iter()
+        .map(|r| format!("{}: {}", r.path(), r.diagnostic().message))
+        .collect();
+    let label = world
+        .presentation_entities()
+        .find(|&e| matches!(world.get::<Name>(e), Ok(Some(name)) if name.0 == "save-errors"));
+    if let Some(label) = label
+        && let Ok(Some(text)) = world.get_mut::<Text>(label)
+    {
+        text.text = lines.join("\n");
+    }
+}
+
+#[test]
+fn the_documented_text_entity_names_the_broken_file_until_it_loads() {
+    let dir = fresh_dir("doc-sample");
+    write(&dir, KEY, DOC_V1);
+    let mut engine = game(&dir)
+        .presentation_system("save-errors", save_errors)
+        .build()
+        .unwrap();
+    engine
+        .load_inline_scene(
+            "format: 1\nentities:\n  - name: save-errors\n    presentation: true\n    \
+             components:\n      Text: {}\n",
+        )
+        .unwrap();
+    let shown = |engine: &Engine| {
+        let world = engine.world();
+        let label = world.presentation_entities().next().unwrap();
+        world.get::<Text>(label).unwrap().unwrap().text.clone()
+    };
+
+    write(&dir, KEY, DOC_BAD);
+    assert!(reload(&mut engine, KEY).is_err());
+    step(&mut engine).unwrap();
+    assert!(shown(&engine).starts_with(KEY), "{}", shown(&engine));
+
+    write(&dir, KEY, DOC_V2);
+    reload(&mut engine, KEY).unwrap();
+    step(&mut engine).unwrap();
+    assert_eq!(shown(&engine), "");
 }
 
 /// Whether a recorded session contains any `DocReload` record.
