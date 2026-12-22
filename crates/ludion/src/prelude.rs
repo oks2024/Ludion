@@ -216,10 +216,14 @@
 //!   in its [`TrackRig`] mode, sits rigidly on it with game-written look in [`FirstPersonRig`] mode,
 //!   orbits it on a boom in [`ChaseRig`] (look-driven) or [`FollowRig`] (fixed angles) mode
 //!   ([`add_look`], [`set_look`], [`CameraRig::aim`]), looks down at a free focus on a ground plane
-//!   in [`PanRig`] mode ([`add_pan`], [`add_zoom`], [`drag_pan`],
-//!   [`set_pan_cursor`], [`glide_pan`], [`place_pan`], [`edge_pan_stick`], [`wheel_zoom_pan`], [`PanBounds`]), and has post-aim recoil, roll and FOV channels
-//!   ([`add_kick`], [`add_fov_kick`]); a game writes its `trauma` with [`add_trauma`]
-//!   and cuts to the desired pose with [`snap_rig`] (`ludion docs camera`; pan: `ludion docs camera-pan`).
+//!   in [`PanRig`] mode or on an XY plane for a 2D scene in [`PanXyRig`] mode ([`add_pan`],
+//!   [`add_zoom`], [`drag_pan`], [`set_pan_cursor`], [`glide_pan`], [`place_pan`],
+//!   [`edge_pan_stick`], [`wheel_zoom_pan`], [`PanBounds`]). A pan rig can also zoom by the
+//!   visible height ([`PanHeight`]), in chosen heights or whole pixel scales ([`PanSteps`]), keep
+//!   what it shows inside a rectangle ([`PanLimits`]) and show a rectangle ([`show_pan`]). Every
+//!   rig has post-aim recoil, roll and FOV channels ([`add_kick`], [`add_fov_kick`]); a game
+//!   writes its `trauma` with [`add_trauma`] and cuts to the desired pose with [`snap_rig`]
+//!   (`ludion docs camera`; pan: `ludion docs camera-pan` and `ludion docs camera-pan-xy`).
 //! - **Paths** — [`PathFollower`] moves an entity along a `kind: path` document, [`path_follow`] is the
 //!   system that does it, and [`PathSampler`] is the arc-length access to a path's positions and
 //!   directions (`ludion docs path`).

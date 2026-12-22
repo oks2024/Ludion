@@ -13,16 +13,33 @@ description: CameraRig pan_xy and view_height: a 2D focus on an XY plane, zoom b
 ```yaml
 mode:
   pan_xy:
-    focus: [0.0, 0.0]          # [x, y]
-    view_height: { start: 12.0, min: 4.0, max: 40.0 }   # world units; each > 0, max >= min
-    # view_height.steps: heights or pixels_per_unit, one step a notch (Zoom steps, below)
+    focus:                     # [x, y]
+      - 0.0
+      - 0.0
+    view_height:               # world units; each > 0, max >= min
+      start: 12.0
+      min: 4.0
+      max: 40.0
+      # steps:                 # one a notch: heights or pixels_per_unit (Zoom steps, below)
     plane_z: 0.0
     eye_distance: 10.0         # eye at plane_z + this; > 0
     pan_speed: 0.75            # visible heights per second
     zoom_step: 0.1
     glide_half_life: 0.25
-    # bounds: { min: [-50.0, -50.0], max: [50.0, 50.0] }  # [x, y] clamp of the focus
-    # limits: { min: [-50.0, -50.0], max: [50.0, 50.0] }  # [x, y] rectangle the view stays inside
+    # bounds:                  # [x, y] clamp of the focus
+    #   min:
+    #     - -50.0
+    #     - -50.0
+    #   max:
+    #     - 50.0
+    #     - 50.0
+    # limits:                  # [x, y] rectangle the view stays inside
+    #   min:
+    #     - -50.0
+    #     - -50.0
+    #   max:
+    #     - 50.0
+    #     - 50.0
 ```
 
 ## Rules
@@ -70,7 +87,21 @@ show_pan(rig, [x0, y0], [x1, y1], ViewRect { min: [0.25, 0.0], max: [1.0, 1.0] }
 ```
 
 ```yaml
-show: { min: [0.0, 0.0], max: [40.0, 20.0], rect: { min: [0.25, 0.0], max: [1.0, 1.0] }, travel: glide }  # one-shot, on CameraRig
+show:                  # one-shot, on CameraRig
+  min:
+    - 0.0
+    - 0.0
+  max:
+    - 40.0
+    - 20.0
+  rect:
+    min:
+      - 0.25
+      - 0.0
+    max:
+      - 1.0
+      - 1.0
+  travel: glide
 ```
 
 - **Fit:** the rectangle is axis-aligned on the focus plane (`[x, z]` or `[x, y]`). The screen box of its four corners fits `rect` (fractions of the view, origin top-left), and the height is then clamped to `view_height`. In a tilted or turned `pan` the rectangle is seen as a parallelogram and its box is what fits.
@@ -83,6 +114,10 @@ show: { min: [0.0, 0.0], max: [40.0, 20.0], rect: { min: [0.25, 0.0], max: [1.0,
 - **Distance zoom is refused** (`L1558`, once): the request is ignored and a running glide goes on. Other modes drop `show` unread.
 - With no viewport, or a `pitch_deg` under 1°, the request is dropped.
 - **HUDs:** give `rect` and `limits.margin` the same free area; in `pan_xy` a rectangle inside the limits that fits then stays in it, even at a map edge.
+
+## Runnable example
+
+- **Example:** `cargo run -p ludion --example pan_2d` — a pixel-art tilemap panned, dragged, zoomed in whole scales, kept on the map under a HUD margin, with `show_pan` and `glide_pan`, headless.
 
 ## Next
 
