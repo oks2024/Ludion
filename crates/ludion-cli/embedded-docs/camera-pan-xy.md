@@ -15,6 +15,7 @@ mode:
   pan_xy:
     focus: [0.0, 0.0]          # [x, y]
     view_height: { start: 12.0, min: 4.0, max: 40.0 }   # world units; each > 0, max >= min
+    # view_height.steps: heights or pixels_per_unit, one step a notch (Zoom steps, below)
     plane_z: 0.0
     eye_distance: 10.0         # eye at plane_z + this; > 0
     pan_speed: 0.75            # visible heights per second
@@ -26,11 +27,39 @@ mode:
 
 ## Rules
 
-- **Differs from `pan`:** every pair is `[x, y]`, a stick `[right, up]` moves the focus along it directly, there is no horizon, and the zoom (`state.pan_height`, the third argument of `place_pan`) is the visible height. A switch between `pan` and `pan_xy` does not carry the focus.
+- **Differs from `pan`:** every pair is `[x, y]`, a stick `[right, up]` moves the focus along it directly, there is no horizon, and the zoom (`state.pan_height`, the third argument of `place_pan`) is the visible height; with pixel-scale steps the rig always rests on a whole scale, so `place_pan` gives the nearest one, while chosen heights keep the exact height. A switch between `pan` and `pan_xy` does not carry the focus.
 - **The rig writes the `Camera`'s `height`** each tick it poses, so the authored height is overwritten and `state.pan_height` is its owner. `pan` with `view_height` does the same over the ground, the eye staying at `distance`.
 - **The `Camera` must be orthographic:** a perspective one is `L1556`, from `check-scene` (a `CameraZone` that switches to such a rig included) and once at runtime, and the camera holds.
 - **A switch from another mode** takes the point where the old aim meets the plane, unless it is farther sideways from the eye than `view_height.max`; the height blends from the camera's.
-- **`pixel_snap`** rounds the drawn height to a whole texel scale, so the cursor anchor is exact only at whole texel scales.
+- **`pixel_snap`** rounds the drawn height to a whole texel scale, so the cursor anchor is exact only at whole texel scales: for pixel art, zoom in pixel-scale steps with `pixels_per_unit` equal to the atlas's.
+
+## Zoom steps
+
+A rig that zooms by height (`pan_xy`, or `pan` with `view_height`) can zoom in steps: chosen heights, or the whole pixel scales of a `pixels_per_unit`. In a scene file, in block style:
+
+```yaml
+view_height:
+  start: 12.0
+  min: 4.0
+  max: 40.0
+  steps:
+    pixels_per_unit: 16.0      # the atlas's own value
+    # heights:                 # or chosen heights: ascending, inside min..max
+    #   - 4.0
+    #   - 8.0
+    #   - 16.0
+```
+
+At scale `k` one texel covers `k` screen pixels and the visible height is `render height / (k * pixels_per_unit)`.
+
+- **A notch moves one step,** at once; `zoom_step` is not used. The cursor anchor, limits and priorities stay as they are.
+- **Partial notches** add up in `state.pan_notches` until a whole one; a change of direction drops the remainder first, and one event of several notches crosses several steps. A partial notch is still the hand: it cancels a glide. A place, a new show and a config write drop the remainder.
+- **At the last step** a notch moves nothing.
+- **A show** takes the first step whose height contains the rectangle, or the greatest step, centred. A glide passes through the heights between and ends on the step.
+- **Chosen heights:** the height may rest between steps (`start`, `place_pan`, a cancelled show, steps added while running). The next notch goes to the nearest step in its direction; with none that way it stays.
+- **Pixel scales:** the rig is always on a whole scale (`state.pan_scale`) except during a gliding show. `start`, `place_pan`, a cancelled show and a config write take the scale `pixel_snap` would draw at that height, so the drawn frame does not change. The steps are every whole `k` whose height is in `min..max` at the current render height.
+- **A resize keeps `k`.** If it falls outside the range the nearest scale inside is used, and `k` is remembered until the next notch, place, show or config write, so resizing back restores the view. A resize during a show ends it on the first scale that contains the goal height; with no viewport the height stays put.
+- **No whole scale fits** (a narrow range, a small window): the rig takes the greatest scale that still shows `min`, at least 1, outside the range, and reports `L1559` once.
 
 ## Show a rectangle
 

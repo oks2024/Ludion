@@ -1583,7 +1583,7 @@
             "default": 0.75
           },
           "zoom_step": {
-            "description": "One zoom notch in multiplies the distance by `1 - zoom_step`; in `[0, 1)`.",
+            "description": "One zoom notch in multiplies the distance by `1 - zoom_step`; in `[0, 1)`. Not used when\n`view_height` has `steps`.",
             "type": "number",
             "format": "float",
             "default": 0.10000000149011612
@@ -1683,12 +1683,59 @@
             "description": "The farthest zoom; at least `min`.",
             "type": "number",
             "format": "float"
+          },
+          "steps": {
+            "description": "Zoom in steps, one a notch; `None` zooms smoothly by `zoom_step`.",
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PanSteps"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
           "start",
           "min",
           "max"
+        ]
+      },
+      "PanSteps": {
+        "description": "The stops of a stepped zoom. Externally tagged: a `heights` or a `pixels_per_unit` key under\n`steps`.\n\n# Example\n\n```\nuse ludion_camera::{PanHeight, PanSteps};\n\nlet height: PanHeight = serde_json::from_value(serde_json::json!({\n    \"start\": 8.0, \"min\": 4.0, \"max\": 16.0, \"steps\": { \"heights\": [4.0, 8.0, 16.0] },\n}))\n.unwrap();\nassert_eq!(height.steps, Some(PanSteps::Heights(vec![4.0, 8.0, 16.0])));\n```",
+        "oneOf": [
+          {
+            "description": "Chosen visible heights, ascending, each inside `min..max`.",
+            "type": "object",
+            "properties": {
+              "heights": {
+                "type": "array",
+                "items": {
+                  "type": "number",
+                  "format": "float"
+                }
+              }
+            },
+            "required": [
+              "heights"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "description": "The whole pixel scales of art with this many texels a world unit (the atlas's\n`pixels_per_unit`): at scale `k` a texel covers `k` screen pixels, and the visible height is\nthe render height over `k` times this. Every `k` whose height is inside `min..max` is a step.",
+            "type": "object",
+            "properties": {
+              "pixels_per_unit": {
+                "type": "number",
+                "format": "float"
+              }
+            },
+            "required": [
+              "pixels_per_unit"
+            ],
+            "additionalProperties": false
+          }
         ]
       },
       "PanLimits": {
@@ -1801,7 +1848,7 @@
             "default": 0.75
           },
           "zoom_step": {
-            "description": "One zoom notch in multiplies the visible height by `1 - zoom_step`; in `[0, 1)`.",
+            "description": "One zoom notch in multiplies the visible height by `1 - zoom_step`; in `[0, 1)`. Not used\nwhen `view_height` has `steps`.",
             "type": "number",
             "format": "float",
             "default": 0.10000000149011612
@@ -2338,6 +2385,20 @@
               "number",
               "null"
             ],
+            "format": "float"
+          },
+          "pan_scale": {
+            "description": "The whole pixel scale of a rig stepping by [`PanSteps::PixelsPerUnit`], as last chosen: a\nrender height that cannot hold it uses the nearest scale in range. `None` while a shown\nrectangle glides, and in every other rig.",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "minimum": 0
+          },
+          "pan_notches": {
+            "description": "The part of a zoom notch a stepped rig has added up toward its next step.",
+            "type": "number",
             "format": "float"
           },
           "pan_grab": {
@@ -3136,7 +3197,7 @@
             "default": 0.75
           },
           "zoom_step": {
-            "description": "One zoom notch in multiplies the distance by `1 - zoom_step`; in `[0, 1)`.",
+            "description": "One zoom notch in multiplies the distance by `1 - zoom_step`; in `[0, 1)`. Not used when\n`view_height` has `steps`.",
             "type": "number",
             "format": "float",
             "default": 0.10000000149011612
@@ -3236,12 +3297,59 @@
             "description": "The farthest zoom; at least `min`.",
             "type": "number",
             "format": "float"
+          },
+          "steps": {
+            "description": "Zoom in steps, one a notch; `None` zooms smoothly by `zoom_step`.",
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PanSteps"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
           "start",
           "min",
           "max"
+        ]
+      },
+      "PanSteps": {
+        "description": "The stops of a stepped zoom. Externally tagged: a `heights` or a `pixels_per_unit` key under\n`steps`.\n\n# Example\n\n```\nuse ludion_camera::{PanHeight, PanSteps};\n\nlet height: PanHeight = serde_json::from_value(serde_json::json!({\n    \"start\": 8.0, \"min\": 4.0, \"max\": 16.0, \"steps\": { \"heights\": [4.0, 8.0, 16.0] },\n}))\n.unwrap();\nassert_eq!(height.steps, Some(PanSteps::Heights(vec![4.0, 8.0, 16.0])));\n```",
+        "oneOf": [
+          {
+            "description": "Chosen visible heights, ascending, each inside `min..max`.",
+            "type": "object",
+            "properties": {
+              "heights": {
+                "type": "array",
+                "items": {
+                  "type": "number",
+                  "format": "float"
+                }
+              }
+            },
+            "required": [
+              "heights"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "description": "The whole pixel scales of art with this many texels a world unit (the atlas's\n`pixels_per_unit`): at scale `k` a texel covers `k` screen pixels, and the visible height is\nthe render height over `k` times this. Every `k` whose height is inside `min..max` is a step.",
+            "type": "object",
+            "properties": {
+              "pixels_per_unit": {
+                "type": "number",
+                "format": "float"
+              }
+            },
+            "required": [
+              "pixels_per_unit"
+            ],
+            "additionalProperties": false
+          }
         ]
       },
       "PanLimits": {
@@ -3354,7 +3462,7 @@
             "default": 0.75
           },
           "zoom_step": {
-            "description": "One zoom notch in multiplies the visible height by `1 - zoom_step`; in `[0, 1)`.",
+            "description": "One zoom notch in multiplies the visible height by `1 - zoom_step`; in `[0, 1)`. Not used\nwhen `view_height` has `steps`.",
             "type": "number",
             "format": "float",
             "default": 0.10000000149011612

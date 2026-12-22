@@ -10,9 +10,10 @@ use crate::orbit::orbit_eye;
 use crate::relative::camera_relative_yaw;
 use crate::rig::{
     Aim, PanBounds, PanGlide, PanGlideRequest, PanGlideZoom, PanHeight, PanLimits, PanMargin,
-    PanPlace, PanRig, PanShowRequest, PanTravel, PanXyRig, RigMode, RigState,
+    PanPlace, PanRig, PanShowRequest, PanSteps, PanTravel, PanXyRig, RigMode, RigState,
 };
 use crate::spring::{spring_step, wrap180};
+use crate::steps::{Scales, containing_height, count_notches, step_height};
 
 const DEG_TO_RAD: f32 = core::f32::consts::PI / 180.0;
 /// `sin(1°)`: a ray descending less than this meets the ground too far out to anchor on.
@@ -38,7 +39,7 @@ enum Plane {
 
 /// What a notch scales.
 #[derive(Clone, Copy, Debug)]
-enum Zoom {
+enum Zoom<'a> {
     Distance {
         start: f32,
         min: f32,
@@ -46,16 +47,16 @@ enum Zoom {
     },
     /// The visible height, with the eye at a fixed `distance`.
     Height {
-        range: PanHeight,
+        range: &'a PanHeight,
         distance: f32,
     },
 }
 
 /// What either pan mode says, as the one shape the math reads.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct PanView {
+pub(crate) struct PanView<'a> {
     plane: Plane,
-    zoom: Zoom,
+    zoom: Zoom<'a>,
     focus: [f32; 2],
     pan_speed: f32,
     zoom_step: f32,
@@ -64,8 +65,8 @@ pub(crate) struct PanView {
     limits: Option<PanLimits>,
 }
 
-impl From<&PanRig> for PanView {
-    fn from(pan: &PanRig) -> Self {
+impl<'a> From<&'a PanRig> for PanView<'a> {
+    fn from(pan: &'a PanRig) -> Self {
         Self {
             plane: Plane::Ground {
                 yaw_deg: pan.yaw_deg,
@@ -73,7 +74,7 @@ impl From<&PanRig> for PanView {
                 ground_y: pan.ground_y,
                 distance_max: pan.distance_max,
             },
-            zoom: pan.view_height.map_or(
+            zoom: pan.view_height.as_ref().map_or(
                 Zoom::Distance {
                     start: pan.distance,
                     min: pan.distance_min,
@@ -94,14 +95,14 @@ impl From<&PanRig> for PanView {
     }
 }
 
-impl From<&PanXyRig> for PanView {
-    fn from(xy: &PanXyRig) -> Self {
+impl<'a> From<&'a PanXyRig> for PanView<'a> {
+    fn from(xy: &'a PanXyRig) -> Self {
         Self {
             plane: Plane::Facing {
                 plane_z: xy.plane_z,
             },
             zoom: Zoom::Height {
-                range: xy.view_height,
+                range: &xy.view_height,
                 distance: xy.eye_distance,
             },
             focus: xy.focus,
@@ -114,8 +115,8 @@ impl From<&PanXyRig> for PanView {
     }
 }
 
-impl PanView {
-    pub(crate) fn of(mode: &RigMode) -> Option<Self> {
+impl<'a> PanView<'a> {
+    pub(crate) fn of(mode: &'a RigMode) -> Option<Self> {
         match mode {
             RigMode::Pan(pan) => Some(pan.into()),
             RigMode::PanXy(xy) => Some(xy.into()),
@@ -142,14 +143,65 @@ impl PanView {
         }
     }
 
-    /// `zoom` inside its limits (`min` wins over a reversed range, which validation rejects).
-    fn clamp_zoom(&self, zoom: f32) -> f32 {
-        let (min, max) = match self.zoom {
+    /// The steps of a rig that zooms by height in steps.
+    fn steps(&self) -> Option<&'a PanSteps> {
+        match self.zoom {
+            Zoom::Distance { .. } => None,
+            Zoom::Height { range, .. } => range.steps.as_ref(),
+        }
+    }
+
+    /// Whether the steps are whole pixel scales.
+    fn steps_by_scale(&self) -> bool {
+        matches!(self.steps(), Some(PanSteps::PixelsPerUnit(_)))
+    }
+
+    /// The whole scales at the view's render height, for a rig stepping by them.
+    fn scales(&self, view: Option<CursorView>) -> Option<Scales> {
+        match (self.zoom, view) {
+            (Zoom::Height { range, .. }, Some(view)) => match range.steps {
+                Some(PanSteps::PixelsPerUnit(ppu)) => {
+                    Some(Scales::new(view.height as u32, ppu, range.min, range.max))
+                }
+                Some(PanSteps::Heights(_)) | None => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// `zoom` inside its limits (`min` wins over a reversed range, which validation rejects). The
+    /// heights of the end scales count as inside, so a scale is never clipped.
+    fn clamp_zoom(&self, view: Option<CursorView>, zoom: f32) -> f32 {
+        let (mut min, mut max) = match self.zoom {
             Zoom::Distance { min, max, .. } => (min, max),
             Zoom::Height { range, .. } => (range.min, range.max),
         };
+        if let Some(scales) = self.scales(view) {
+            let (farthest, closest) = scales.ends();
+            (min, max) = (
+                min.min(scales.height(closest)),
+                max.max(scales.height(farthest)),
+            );
+        }
         zoom.min(max).max(min)
     }
+}
+
+/// Where the zoom is with no shown rectangle gliding, and the whole scale that goes with it: a rig
+/// stepping by scales rests on the one it holds, else on the one drawn at its height. A held scale
+/// out of range is returned as held and shows the nearest one.
+fn rested(pan: &PanView, state: &RigState, view: Option<CursorView>) -> (f32, Option<u32>) {
+    let height = pan.zoom_of(state);
+    let Some(scales) = pan.scales(view) else {
+        // Without a view no scale can be chosen, and a held one is kept.
+        return (height, state.pan_scale.filter(|_| pan.steps_by_scale()));
+    };
+    let shown = state.pan_glide.is_some_and(|glide| glide.zoom.is_some());
+    let scale = state
+        .pan_scale
+        .filter(|_| !shown)
+        .map_or_else(|| scales.drawn(height), |held| held as f32);
+    (scales.height(scales.fit(scale)), Some(scale as u32))
 }
 
 /// The game's intents for one pan tick.
@@ -353,7 +405,8 @@ fn glide_goal(
 
 /// The smallest height in the range `..=max` at which the screen box of the request's four corners
 /// fits its `rect`. A side of zero length asks for nothing on its axis; a `rect` side of zero length
-/// holds no longer side, which gives the greatest height.
+/// holds no longer side, which gives the greatest height. A rig with steps takes the first step that
+/// holds that height, else the greatest.
 fn show_height(pan: &PanView, view: CursorView, request: PanShowRequest, max: f32) -> Option<f32> {
     // An orthographic offset is linear in the pixel and in the height, so the offsets of one
     // half-view right and up at any one height describe it; the greatest keeps precision.
@@ -373,7 +426,14 @@ fn show_height(pan: &PanView, view: CursorView, request: PanShowRequest, max: f3
             0.0
         }
     });
-    Some(pan.clamp_zoom(need[0].max(need[1])))
+    let need = need[0].max(need[1]);
+    Some(match (pan.steps(), pan.scales(Some(view))) {
+        (Some(PanSteps::Heights(heights)), _) => {
+            pan.clamp_zoom(Some(view), containing_height(heights, need))
+        }
+        (_, Some(scales)) => scales.height(scales.containing(need)),
+        (_, None) => pan.clamp_zoom(Some(view), need),
+    })
 }
 
 /// The focus and visible height that show the request's rectangle: [`show_height`], with the
@@ -492,18 +552,21 @@ fn clamp_focus(pan: &PanView, view: Option<CursorView>, focus: [f32; 2], zoom: f
     })
 }
 
-/// Clamps `zoom` and `focus` and puts the state's eye, yaw and pitch on them. Returns whether the
-/// limits had to be skipped because a corner of the view meets no ground.
+/// Clamps `zoom` and `focus`, puts the state's eye, yaw and pitch on them and stores the whole
+/// `scale` that goes with the zoom. Returns whether the limits had to be skipped because a corner
+/// of the view meets no ground.
 fn place(
     state: &mut RigState,
     pan: &PanView,
     view: Option<CursorView>,
     focus: [f32; 2],
     zoom: f32,
+    scale: Option<u32>,
 ) -> bool {
-    let zoom = pan.clamp_zoom(zoom);
+    let zoom = pan.clamp_zoom(view, zoom);
     let focus = clamp_focus(pan, view, focus, zoom);
     state.pan_focus = Some(focus);
+    state.pan_scale = scale;
     let distance = match pan.zoom {
         Zoom::Distance { .. } => {
             state.pan_distance = Some(zoom);
@@ -548,8 +611,9 @@ fn place(
 pub(crate) fn rest(state: &mut RigState, pan: &PanView, aim: Option<Aim>) {
     let focus = state.pan_focus.unwrap_or_else(|| entering_focus(pan, aim));
     let zoom = pan.zoom_of(state);
-    // No viewport here: `drive` applies the limits before the pose is taken.
-    place(state, pan, None, focus, zoom);
+    // No viewport here: `drive` applies the limits before the pose is taken, and picks the scale.
+    place(state, pan, None, focus, zoom, None);
+    state.pan_notches = 0.0;
     state.eye_velocity = [0.0; 3];
     state.yaw_velocity = 0.0;
     state.pitch_velocity = 0.0;
@@ -557,15 +621,27 @@ pub(crate) fn rest(state: &mut RigState, pan: &PanView, aim: Option<Aim>) {
     state.pivot_velocity = [0.0; 3];
 }
 
+/// What one tick of [`drive`] has to tell the engine.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Driven {
+    /// The limits had to be skipped because a corner of the view meets no ground.
+    pub(crate) limits_skipped: bool,
+    /// A rig stepping by whole scales has none inside its range.
+    pub(crate) no_whole_scale: bool,
+    /// A place or a cutting show was carried out.
+    pub(crate) cut: bool,
+}
+
 /// One tick of the game's intents: the notches zoom (toward the cursor, when it meets the plane),
 /// the stick moves the focus at `pan_speed` zooms a second (mapped through `yaw_deg` on the ground,
 /// directly onto `[x, y]` on an XY plane), and a held drag overrides both to keep the grabbed point
-/// under the cursor. A glide request, ignored on a tick the hand (stick, notches, drag) is on,
-/// starts a spring to the nearest focus that shows its point inside its rectangle; the hand also
-/// cancels a running glide. A gliding show request goes before it and springs focus and height
-/// together. The glide springs run on sim `dt`. The bounds, then the limits at the tick's new zoom,
-/// clamp last and never move the grab. A place wins the tick, then a show that cuts: each cuts to
-/// its focus and zoom, dropping the glide, the grab and any blend. Returns what [`place`] does.
+/// under the cursor. With `steps` a whole notch moves one step and partial ones add up. A glide
+/// request, ignored on a tick the hand (stick, notches, drag) is on, starts a spring to the nearest
+/// focus that shows its point inside its rectangle; the hand also cancels a running glide. A gliding
+/// show request goes before it and springs focus and height together. The glide springs run on sim
+/// `dt`. The bounds, then the limits at the tick's new zoom, clamp last and never move the grab. A
+/// place wins the tick, then a show that cuts: each cuts to its focus and zoom, dropping the glide,
+/// the grab and any blend.
 pub(crate) fn drive(
     state: &mut RigState,
     pan: &PanView,
@@ -573,21 +649,34 @@ pub(crate) fn drive(
     view: Option<CursorView>,
     yaw_deg: f32,
     dt: f32,
-) -> bool {
-    let d0 = pan.zoom_of(state);
+) -> Driven {
+    let scales = pan.scales(view);
+    let mut driven = Driven {
+        no_whole_scale: scales.is_some_and(|scales| !scales.any()),
+        ..Driven::default()
+    };
+    let (resting, _) = rested(pan, state, view);
     let shown = intents
         .show
         .and_then(|request| Some((request.travel, show_goal(pan, view, request)?)));
     let cut = match (intents.place, shown) {
-        (Some(at), _) => Some((at.focus, at.distance.unwrap_or(d0))),
+        (Some(at), _) => Some((at.focus, at.distance.unwrap_or(resting))),
         (None, Some((PanTravel::Cut, goal))) => Some(goal),
         _ => None,
     };
-    if let Some((focus, zoom)) = cut {
+    if let Some((focus, mut zoom)) = cut {
         state.pan_glide = None;
         state.pan_grab = None;
+        state.pan_notches = 0.0;
         state.blend = None;
-        return place(state, pan, view, focus, zoom);
+        let scale = scales.map(|scales| {
+            let scale = scales.fit(scales.drawn(pan.clamp_zoom(view, zoom)));
+            zoom = scales.height(scale);
+            scale as u32
+        });
+        driven.limits_skipped = place(state, pan, view, focus, zoom, scale);
+        driven.cut = true;
+        return driven;
     }
     // A height glide outlives a config write that leaves nothing to glide.
     if matches!(pan.zoom, Zoom::Distance { .. })
@@ -601,7 +690,13 @@ pub(crate) fn drive(
     } else if let Some((PanTravel::Glide, (goal, height))) = shown {
         let focus = state.pan_focus.unwrap_or(pan.focus);
         let running = state.pan_glide;
-        state.pan_glide = (goal != focus || height != d0).then(|| PanGlide {
+        let now = if running.is_some_and(|glide| glide.zoom.is_some()) {
+            pan.zoom_of(state)
+        } else {
+            resting
+        };
+        state.pan_notches = 0.0;
+        state.pan_glide = (goal != focus || height != now).then(|| PanGlide {
             goal,
             velocity: running.map_or([0.0; 2], |glide| glide.velocity),
             zoom: Some(PanGlideZoom {
@@ -611,9 +706,14 @@ pub(crate) fn drive(
                     .map_or(0.0, |zoom| zoom.velocity),
             }),
         });
+        // A met show starts no glide and leaves the held scale, which a resize on this tick needs.
+        if state.pan_glide.is_some() {
+            state.pan_scale = None;
+        }
     } else if let Some(request) = intents.glide {
         let focus = state.pan_focus.unwrap_or(pan.focus);
-        let goal = glide_goal(pan, view, request, focus, pan.clamp_zoom(d0));
+        let at = pan.clamp_zoom(view, resting);
+        let goal = glide_goal(pan, view, request, focus, at);
         // The latest valid request wins: one already met ends the glide, a dropped one is ignored.
         if let Some(goal) = goal {
             state.pan_glide = (goal != focus).then(|| PanGlide {
@@ -623,13 +723,45 @@ pub(crate) fn drive(
             });
         }
     }
-    let mut zoom = pan.clamp_zoom(d0 * powf(1.0 - pan.zoom_step, intents.notches));
-    // A shown rectangle's glide moves the height first: all that follows is at the new one.
+    // A shown rectangle's glide owns the height; with none it rests.
     let mut height_glide = state.pan_glide.and_then(|glide| glide.zoom);
-    if let Some(glide) = &mut height_glide {
-        let goal = pan.clamp_zoom(glide.goal);
+    let (d0, mut scale) = if height_glide.is_some() {
+        (pan.zoom_of(state), None)
+    } else {
+        rested(pan, state, view)
+    };
+    let mut zoom = match pan.steps() {
+        None => pan.clamp_zoom(view, d0 * powf(1.0 - pan.zoom_step, intents.notches)),
+        Some(steps) => {
+            let (whole, rest) = count_notches(state.pan_notches, intents.notches);
+            state.pan_notches = rest;
+            let from = pan.clamp_zoom(view, d0);
+            match (steps, scales) {
+                (PanSteps::Heights(heights), _) => {
+                    pan.clamp_zoom(view, step_height(heights, from, whole))
+                }
+                (PanSteps::PixelsPerUnit(_), Some(scales)) if whole != 0.0 => {
+                    let held = scale.map_or_else(|| scales.drawn(from), |held| held as f32);
+                    let next = scales.fit(scales.fit(held) + whole);
+                    scale = Some(next as u32);
+                    scales.height(next)
+                }
+                (PanSteps::PixelsPerUnit(_), _) => from,
+            }
+        }
+    };
+    // A shown rectangle's glide moves the height first: all that follows is at the new one.
+    let height_goal = height_glide.map(|height| match scales {
+        Some(scales) => scales.height(scales.containing(height.goal)),
+        None => pan.clamp_zoom(view, height.goal),
+    });
+    // Without a view a scale cannot be chosen, so the height waits.
+    let waiting = pan.steps_by_scale() && scales.is_none();
+    if let Some((glide, goal)) = height_glide.as_mut().zip(height_goal)
+        && !waiting
+    {
         let (next, velocity) = spring_step(zoom, glide.velocity, goal, pan.glide_half_life, dt);
-        zoom = pan.clamp_zoom(next);
+        zoom = pan.clamp_zoom(view, next);
         glide.velocity = velocity;
     }
     let offset = |at: f32| {
@@ -675,9 +807,8 @@ pub(crate) fn drive(
             (next[i], velocity[i]) =
                 spring_step(focus[i], velocity[i], goal[i], pan.glide_half_life, dt);
         }
-        let height_goal = height_glide.map(|height| pan.clamp_zoom(height.goal));
         let arrived = (0..2).all(|i| (goal[i] - next[i]).abs() < GLIDE_REST)
-            && height_goal.is_none_or(|height| (height - zoom).abs() < GLIDE_REST);
+            && height_goal.is_none_or(|height| !waiting && (height - zoom).abs() < GLIDE_REST);
         // While the height glides the requested goal is kept: clamped at a wider view it would be
         // lost to the limits.
         state.pan_glide = (!arrived).then_some(PanGlide {
@@ -693,12 +824,14 @@ pub(crate) fn drive(
             next
         } else if let Some(height) = height_goal {
             zoom = height;
+            scale = scales.map(|scales| scales.drawn(height) as u32);
             clamp_focus(pan, view, glide.goal, height)
         } else {
             goal
         };
     }
-    place(state, pan, view, focus, zoom)
+    driven.limits_skipped = place(state, pan, view, focus, zoom, scale);
+    driven
 }
 
 #[cfg(test)]
@@ -775,7 +908,8 @@ mod tests {
 
     #[test]
     fn an_orthographic_offset_ignores_the_distance() {
-        let pan = PanView::from(&PanRig::default());
+        let rig = PanRig::default();
+        let pan = PanView::from(&rig);
         let [_, ortho] = lenses();
         let at = |distance| cursor_offset(&pan, ortho, [100.0, 650.0], distance);
         assert!(at(8.0).is_some());
@@ -803,7 +937,8 @@ mod tests {
 
     #[test]
     fn a_point_at_the_centre_of_the_full_view_needs_no_move() {
-        let pan = PanView::from(&PanRig::default());
+        let rig = PanRig::default();
+        let pan = PanView::from(&rig);
         for view in lenses() {
             let goal = glide_goal(
                 &pan,

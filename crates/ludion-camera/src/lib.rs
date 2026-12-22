@@ -33,7 +33,8 @@
 //! [`place_pan`] puts the view at a focus and distance at once. [`show_pan`] fits a world rectangle
 //! inside a part of the screen, gliding or cutting, on a rig that zooms by height. `pan_xy` ([`PanXyRig`]) does the
 //! same on an XY plane seen along -Z, and zooms the orthographic camera's visible height
-//! ([`PanHeight`]), as `pan` does when it sets `view_height`.
+//! ([`PanHeight`]), as `pan` does when it sets `view_height`. That height can zoom in steps
+//! ([`PanSteps`]): chosen heights, or the whole pixel scales of a `pixels_per_unit`.
 //!
 //! The crate owns the types and the maths. The engine registers the component, resolves the target
 //! and the path (a [`ludion_scene::PathSampler`]), calls [`step_rig`] and writes the result to the
@@ -55,6 +56,7 @@ mod rig;
 mod shake;
 mod spring;
 mod step;
+mod steps;
 mod track;
 mod validate;
 mod zone;
@@ -66,13 +68,14 @@ pub use relative::{camera_relative, camera_relative_yaw};
 pub use rig::{
     Aim, Blend, BlendCurve, BlendIn, CameraRig, ChaseRig, FirstPersonRig, FollowRig, Framing,
     KickConfig, LookAhead, PanBounds, PanGlide, PanGlideRequest, PanGlideZoom, PanHeight,
-    PanLimits, PanMargin, PanPlace, PanRig, PanShowRequest, PanTravel, PanXyRig, Pose, Recenter,
-    RigCollisionConfig, RigConfig, RigMode, RigState, ShakeConfig, Springs, TrackRig,
+    PanLimits, PanMargin, PanPlace, PanRig, PanShowRequest, PanSteps, PanTravel, PanXyRig, Pose,
+    Recenter, RigCollisionConfig, RigConfig, RigMode, RigState, ShakeConfig, Springs, TrackRig,
     VerticalAnchor, ViewRect, add_fov_kick, add_kick, add_look, add_look_counts, add_pan,
     add_trauma, add_zoom, drag_pan, glide_pan, look_from_counts, place_pan, set_look,
     set_pan_cursor, show_pan, snap_rig,
 };
 pub use step::{ResolvedCamera, RigInput, RigOutput, resolved_camera, step_rig};
+pub use steps::{scale_height, whole_scale};
 pub use track::{rig_focus, track_eye};
 pub use validate::{invalid_config, invalid_field};
 pub use zone::{CameraZone, resolve_zone};

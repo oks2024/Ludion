@@ -2939,3 +2939,199 @@ fn a_show_on_a_distance_zoom_reports_l1558_once_and_the_rig_still_pans() {
     let lines = log_lines(logged, 20);
     assert_eq!(reported(&lines, "L1558").len(), 1, "once: {lines:?}");
 }
+
+// ---- zoom steps ----
+
+fn stepped_scene(min: f32, max: f32) -> String {
+    let mode = format!(
+        "            pan_xy:\n              pan_speed: 8.0\n              view_height:\n                start: 27.0\n                min: {min:?}\n                max: {max:?}\n                steps:\n                  pixels_per_unit: 16.0\n"
+    );
+    height_scene(true, &mode)
+}
+
+/// Partial notches in, leaving a part over at frame 10; a gliding show at frame 12; then partial
+/// notches out, past a reversal, with the cursor off centre.
+fn partial_steer(world: &mut World, ctx: &SystemCtx) {
+    let frame = ctx.frame.as_u64();
+    let cam = named(world, "cam");
+    let rig = world.get_mut::<CameraRig>(cam).unwrap().unwrap();
+    match frame {
+        3..=7 => {
+            set_pan_cursor(rig, [200.0, 500.0]);
+            add_zoom(rig, 0.3);
+        }
+        12 => {
+            let full = ViewRect {
+                min: [0.0; 2],
+                max: [1.0; 2],
+            };
+            show_pan(rig, [3.0, 2.0], [43.0, 20.0], full, PanTravel::Glide);
+        }
+        40..=90 => {
+            set_pan_cursor(rig, [900.0, 100.0]);
+            add_zoom(rig, if frame < 65 { -0.4 } else { 0.7 });
+        }
+        _ => {}
+    }
+}
+
+fn stepped_engine(tag: &str) -> Engine {
+    let mut engine = engine_for(
+        tag,
+        &[],
+        &stepped_scene(4.0, 40.0),
+        &[("steer", partial_steer)],
+    );
+    engine.set_render_size(1280, 720);
+    engine
+}
+
+fn resize(width: u32, height: u32) -> Command {
+    Command::RenderSize(RenderSizeParams {
+        width: Some(width),
+        height: Some(height),
+    })
+}
+
+/// Resizes mid-show and while notching.
+fn resized_run() -> Vec<Command> {
+    let steps = |ticks| Command::SimStep(SimStepParams { ticks, hash: false });
+    vec![
+        steps(16),
+        resize(720, 1280),
+        steps(40),
+        resize(1280, 720),
+        steps(40),
+    ]
+}
+
+fn stepped_hashes(tag: &str) -> Vec<(u64, u64)> {
+    let mut engine = stepped_engine(tag);
+    let hashes = drive_hashes(&mut engine, resized_run()).unwrap();
+    hashes
+        .into_iter()
+        .map(|(frame, hash)| (frame.as_u64(), hash.as_u64()))
+        .collect()
+}
+
+#[test]
+fn a_stepped_run_with_partial_notches_hashes_the_same_at_one_and_eight_threads() {
+    let first = stepped_hashes("steps-hash-a");
+    let distinct: std::collections::BTreeSet<u64> = first.iter().map(|&(_, h)| h).collect();
+    assert!(distinct.len() > 20, "a flat trace proves nothing");
+    #[allow(clippy::disallowed_methods)]
+    let [one, eight] = std::thread::scope(|scope| {
+        [(1, "steps-hash-t1"), (8, "steps-hash-t8")]
+            .map(|(n, tag)| scope.spawn(move || par::with_threads(n, || stepped_hashes(tag))))
+            .map(|handle| {
+                handle
+                    .join()
+                    .unwrap_or_else(|payload| std::panic::resume_unwind(payload))
+            })
+    });
+    assert_eq!(one, eight);
+    assert_eq!(one, first);
+}
+
+#[test]
+fn a_snapshot_restore_with_a_notch_part_or_mid_show_resumes_the_same_hashes() {
+    const TICKS: usize = 100;
+    let hash = |engine: &mut Engine| {
+        engine.advance_live();
+        engine.world_hash().unwrap().as_u64()
+    };
+    let mut whole = stepped_engine("steps-restore-ref");
+    let reference: Vec<u64> = (0..TICKS).map(|_| hash(&mut whole)).collect();
+    for (at, tag) in [(10, "part"), (18, "show")] {
+        let mut before = stepped_engine(&format!("steps-restore-{tag}-a"));
+        advance(&mut before, at);
+        let snapshot = match before.execute(Command::EngineSnapshot).unwrap().body {
+            ResponseBody::Snapshot { snapshot } => snapshot,
+            other => panic!("expected a snapshot, got {other:?}"),
+        };
+        let mut resumed = stepped_engine(&format!("steps-restore-{tag}-b"));
+        match resumed
+            .execute(Command::EngineRestore(EngineRestoreParams { snapshot }))
+            .unwrap()
+            .body
+        {
+            ResponseBody::Restored { .. } => {}
+            other => panic!("expected a restore, got {other:?}"),
+        }
+        let state = rig_of(&resumed).state;
+        if tag == "part" {
+            assert!(state.pan_notches > 0.0, "{}", state.pan_notches);
+        } else {
+            assert!(state.pan_glide.is_some_and(|glide| glide.zoom.is_some()));
+        }
+        for (tick, expected) in reference.iter().enumerate().skip(at) {
+            assert_eq!(hash(&mut resumed), *expected, "{tag}: tick {tick}");
+        }
+    }
+}
+
+#[test]
+fn a_recorded_resize_of_a_stepped_rig_replays_to_the_same_hashes() {
+    let scene = stepped_scene(4.0, 40.0);
+    let systems: Systems = &[("steer", partial_steer)];
+    let root = fixture_root("steps-replay", &[]);
+    let mut engine = builder_at(&root, systems).build().expect("the game builds");
+    engine.set_render_size(1280, 720);
+    engine.load_inline_scene(&scene).expect("the scene loads");
+    let sink = Recorded::default();
+    engine.set_recording(sink.clone()).unwrap();
+    let live = drive_hashes(&mut engine, resized_run()).unwrap();
+    engine.stop_recording().unwrap();
+    let bytes = sink.0.lock().unwrap().clone();
+    let replayed = replay_hashes_with(builder_at(&root, systems), &bytes, &root).unwrap();
+    assert_eq!(replayed, live);
+}
+
+#[test]
+fn a_range_with_no_whole_scale_reports_l1559_once_and_the_rig_still_pans() {
+    let systems: Systems = &[("push", push_right)];
+    let scene = stepped_scene(24.0, 30.0);
+    let mut engine = engine_for("l1559", &[], &scene, systems);
+    engine.set_render_size(1280, 720);
+    advance(&mut engine, 2);
+    let before = rig_of(&engine).state.pan_focus;
+    advance(&mut engine, 10);
+    assert_ne!(rig_of(&engine).state.pan_focus, before);
+    assert_eq!(
+        camera_height(&engine),
+        Some(45.0),
+        "scale 1, outside the range"
+    );
+    let mut logged = engine_for("l1559-log", &[], &scene, systems);
+    logged.set_render_size(1280, 720);
+    let lines = log_lines(logged, 20);
+    assert_eq!(reported(&lines, "L1559").len(), 1, "once: {lines:?}");
+}
+
+/// A ground rig at under 1° of pitch casts no ray, so a show cannot be fitted.
+fn level_cut_show(world: &mut World, ctx: &SystemCtx) {
+    if ctx.frame.as_u64() != SHOW_AT {
+        return;
+    }
+    let cam = named(world, "cam");
+    let rig = world.get_mut::<CameraRig>(cam).unwrap().unwrap();
+    let full = ViewRect {
+        min: [0.0; 2],
+        max: [1.0; 2],
+    };
+    show_pan(rig, [0.0; 2], [8.0; 2], full, PanTravel::Cut);
+}
+
+#[test]
+fn a_dropped_cut_show_does_not_cut_the_camera_for_the_presenter() {
+    let scene = height_scene(
+        true,
+        "            pan:\n              pitch_deg: 0.5\n              view_height:\n                start: 12.0\n                min: 4.0\n                max: 40.0\n",
+    );
+    let mut engine = engine_for("show-dropped", &[], &scene, &[("steer", level_cut_show)]);
+    let cam = named(engine.world(), "cam");
+    advance(&mut engine, SHOW_AT as usize + 1);
+    assert_eq!(rig_of(&engine).state.pan_height, Some(12.0), "dropped");
+    let (_, blend) = engine.extract_present_scene().unwrap();
+    assert!(!blend.snaps.contains(&cam));
+}

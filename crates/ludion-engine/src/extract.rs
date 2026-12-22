@@ -6982,9 +6982,8 @@ fn snap_view_height(height: f32, viewport_h: u32, ppu: f32) -> f32 {
     if height <= 0.0 || ppu <= 0.0 {
         return height;
     }
-    let vh = viewport_h as f32;
-    let px_per_texel = (vh / (height * ppu)).round().max(1.0);
-    vh / (px_per_texel * ppu)
+    let px_per_texel = ludion_camera::whole_scale(height, viewport_h, ppu);
+    ludion_camera::scale_height(px_per_texel, viewport_h, ppu)
 }
 
 /// The rendered camera pose and projection: the rig's `rotation` and `translation` with the active
@@ -9168,6 +9167,84 @@ mod tests {
     /// for `now`, and exactly what the three-argument [`extract`] passes.
     fn tick_zero() -> SimTime {
         SimTime::from_ticks(0, TickRate::DEFAULT)
+    }
+
+    /// A rig stepping by whole scales rests on exactly the height `pixel_snap` draws, at every
+    /// stop of its range.
+    #[test]
+    fn every_stop_of_a_scaled_rig_is_the_drawn_height_bit_for_bit() {
+        use ludion_camera::{CameraRig, PanSteps, PanXyRig, RigInput, RigMode, add_zoom, step_rig};
+        use ludion_core::time::FrameIndex;
+
+        for extent in [1080u32, 720, 1440, 1079, 853, 601] {
+            for ppu in [16.0f32, 32.0, 10.0] {
+                let mut xy = PanXyRig::default();
+                xy.view_height.steps = Some(PanSteps::PixelsPerUnit(ppu));
+                let mut rig = CameraRig::default();
+                rig.rig.mode = RigMode::PanXy(xy);
+                let mut frame = 0;
+                let mut tick = |rig: &mut CameraRig, notches: f32| {
+                    add_zoom(rig, notches);
+                    frame += 1;
+                    let input = RigInput {
+                        target: None,
+                        path: None,
+                        game_dt: 1.0 / 60.0,
+                        dt: 1.0 / 60.0,
+                        game_frame: FrameIndex::new(frame),
+                        camera_fov_y_deg: None,
+                        viewport: Some((1280, extent)),
+                        camera_ortho_height: None,
+                        collision: None,
+                    };
+                    step_rig(rig, &input).expect("a pan rig needs no target");
+                    rig.state.pan_height.expect("zoomed by height")
+                };
+                let mut height = tick(&mut rig, -1000.0);
+                let mut stops = 1;
+                loop {
+                    assert_eq!(
+                        snap_view_height(height, extent, ppu).to_bits(),
+                        height.to_bits(),
+                        "{extent} lines, ppu {ppu}, height {height}"
+                    );
+                    let next = tick(&mut rig, 1.0);
+                    if next == height {
+                        break;
+                    }
+                    assert!(next < height, "a notch in is closer");
+                    (height, stops) = (next, stops + 1);
+                }
+                // Every whole scale whose height is in the default 4..40.
+                let at = |h: f32| extent as f32 / (h * ppu);
+                let expected = at(4.0).floor() - at(40.0).ceil() + 1.0;
+                assert_eq!(stops, expected as u32, "{extent} lines, ppu {ppu}");
+            }
+        }
+    }
+
+    #[test]
+    fn snap_view_height_draws_what_it_always_drew() {
+        let before = |height: f32, viewport_h: u32, ppu: f32| {
+            if height <= 0.0 || ppu <= 0.0 {
+                return height;
+            }
+            let vh = viewport_h as f32;
+            vh / ((vh / (height * ppu)).round().max(1.0) * ppu)
+        };
+        let ordinary = (0..4000).map(|i| i as f32 * 0.037);
+        let odd = [-3.0, f32::MIN_POSITIVE, 1e9, f32::INFINITY];
+        for height in ordinary.chain(odd) {
+            for extent in [1u32, 601, 720, 1079, 2160] {
+                for ppu in [-1.0f32, 0.0, 1.0, 10.0, 16.0, 100.0] {
+                    assert_eq!(
+                        snap_view_height(height, extent, ppu).to_bits(),
+                        before(height, extent, ppu).to_bits(),
+                        "height {height}, {extent} lines, ppu {ppu}"
+                    );
+                }
+            }
+        }
     }
 
     /// The prefetch and retention set names a prefab's clips for a root that poses its parts, by

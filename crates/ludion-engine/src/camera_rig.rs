@@ -22,7 +22,8 @@
 //! `pan_xy` is `pan` on an XY plane. A rig that drives the visible height (`pan_xy`, or `pan` with
 //! `view_height`) holds and reports `L1556` on a perspective `Camera`. A pan rig with `limits` whose
 //! view meets the horizon runs without them and reports `L1557` once. A request to show a rectangle
-//! on a pan rig that zooms by distance is ignored and reports `L1558` once.
+//! on a pan rig that zooms by distance is ignored and reports `L1558` once. A rig that steps by whole
+//! pixel scales with none inside its height range at this render height reports `L1559` once.
 //!
 //! A `pan` rig needs no target and no path: its `target` only places it in [`ludion_camera::CameraZone`]s,
 //! so without a live one zones are skipped and nothing reports `L1305`. It never casts for collision
@@ -48,8 +49,8 @@ use std::sync::Arc;
 use std::cell::Cell;
 
 use ludion_camera::{
-    CameraRig, PanTravel, RigCollision, RigCollisionConfig, RigInput, RigMode, invalid_field,
-    rig_focus, step_rig, track_eye,
+    CameraRig, RigCollision, RigCollisionConfig, RigInput, RigMode, invalid_field, rig_focus,
+    step_rig, track_eye,
 };
 use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
@@ -286,11 +287,7 @@ pub fn camera_rig(world: &mut World, ctx: &SystemCtx) {
     }
     let own = crate::sequences::entity_clock(world, entity, ctx);
     // Read after the zones, which may have swapped the mode.
-    let cut = rig.state.snap
-        || rig.state.last_applied.is_none()
-        || (rig.place.is_some() && rig.rig.mode.is_pan())
-        || (rig.show.is_some_and(|show| show.travel == PanTravel::Cut)
-            && rig.rig.mode.view_height().is_some());
+    let snaps = rig.state.snap || rig.state.last_applied.is_none();
     let collides = rig.rig.collision.enabled && !rig.rig.mode.is_pan();
     let physics = world.resource::<PhysicsWorld>();
     let no_physics = collides && physics.is_none();
@@ -336,6 +333,21 @@ pub fn camera_rig(world: &mut World, ctx: &SystemCtx) {
             ),
         );
     }
+    if output.as_ref().is_some_and(|out| out.no_whole_scale) {
+        let key = crate::diagnostics::offender_key(world, entity);
+        crate::diagnostics::report(
+            world,
+            code::CAMERA_RIG_NO_WHOLE_SCALE,
+            key,
+            format!(
+                "the `CameraRig` on {entity} steps by whole pixel scales \
+                 (`view_height.steps.pixels_per_unit`), but at this render height no whole scale \
+                 shows a height between `view_height.min` and `max`; the nearest one is used, \
+                 outside that range, and notches do nothing: widen the range (each scale `k` shows \
+                 `render height / (k * pixels_per_unit)`)"
+            ),
+        );
+    }
     if let Some(output) = &output {
         let eye = output.translation;
         match (target, &sampler) {
@@ -356,7 +368,7 @@ pub fn camera_rig(world: &mut World, ctx: &SystemCtx) {
     let Some(output) = output else {
         return;
     };
-    if cut {
+    if snaps || output.cut {
         crate::interpolation::cut_presentation(world, entity);
     }
     if let Ok(Some(transform)) = world.get_mut::<Transform>(entity) {

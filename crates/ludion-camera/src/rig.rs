@@ -634,10 +634,10 @@ impl RigMode {
     }
 
     /// The visible-height range when the rig drives the `Camera`'s orthographic height.
-    pub fn view_height(&self) -> Option<PanHeight> {
+    pub fn view_height(&self) -> Option<&PanHeight> {
         match self {
-            Self::Pan(pan) => pan.view_height,
-            Self::PanXy(xy) => Some(xy.view_height),
+            Self::Pan(pan) => pan.view_height.as_ref(),
+            Self::PanXy(xy) => Some(&xy.view_height),
             Self::Track(_) | Self::FirstPerson(_) | Self::Chase(_) | Self::Follow(_) => None,
         }
     }
@@ -777,7 +777,8 @@ pub struct PanRig {
     /// Pan speed in distances per second: a full stick moves the focus `pan_speed × distance` metres
     /// a second.
     pub pan_speed: f32,
-    /// One zoom notch in multiplies the distance by `1 - zoom_step`; in `[0, 1)`.
+    /// One zoom notch in multiplies the distance by `1 - zoom_step`; in `[0, 1)`. Not used when
+    /// `view_height` has `steps`.
     pub zoom_step: f32,
     /// Seconds for a glide ([`CameraRig::glide`]) to halve its remaining distance, on sim time; `0`
     /// arrives on the request's tick.
@@ -845,7 +846,8 @@ pub struct PanXyRig {
     pub eye_distance: f32,
     /// Pan speed in visible heights per second.
     pub pan_speed: f32,
-    /// One zoom notch in multiplies the visible height by `1 - zoom_step`; in `[0, 1)`.
+    /// One zoom notch in multiplies the visible height by `1 - zoom_step`; in `[0, 1)`. Not used
+    /// when `view_height` has `steps`.
     pub zoom_step: f32,
     /// Seconds for a glide ([`CameraRig::glide`]) to halve its remaining distance, on sim time; `0`
     /// arrives on the request's tick.
@@ -866,6 +868,7 @@ impl Default for PanXyRig {
                 start: 12.0,
                 min: 4.0,
                 max: 40.0,
+                steps: None,
             },
             plane_z: 0.0,
             eye_distance: 10.0,
@@ -879,7 +882,7 @@ impl Default for PanXyRig {
 }
 
 /// The visible height of a pan view that zooms by height, in world units.
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
 pub struct PanHeight {
     /// The visible height a fresh state snaps to; above 0.
     pub start: f32,
@@ -887,6 +890,34 @@ pub struct PanHeight {
     pub min: f32,
     /// The farthest zoom; at least `min`.
     pub max: f32,
+    /// Zoom in steps, one a notch; `None` zooms smoothly by `zoom_step`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steps: Option<PanSteps>,
+}
+
+/// The stops of a stepped zoom. Externally tagged: a `heights` or a `pixels_per_unit` key under
+/// `steps`.
+///
+/// # Example
+///
+/// ```
+/// use ludion_camera::{PanHeight, PanSteps};
+///
+/// let height: PanHeight = serde_json::from_value(serde_json::json!({
+///     "start": 8.0, "min": 4.0, "max": 16.0, "steps": { "heights": [4.0, 8.0, 16.0] },
+/// }))
+/// .unwrap();
+/// assert_eq!(height.steps, Some(PanSteps::Heights(vec![4.0, 8.0, 16.0])));
+/// ```
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum PanSteps {
+    /// Chosen visible heights, ascending, each inside `min..max`.
+    Heights(Vec<f32>),
+    /// The whole pixel scales of art with this many texels a world unit (the atlas's
+    /// `pixels_per_unit`): at scale `k` a texel covers `k` screen pixels, and the visible height is
+    /// the render height over `k` times this. Every `k` whose height is inside `min..max` is a step.
+    PixelsPerUnit(f32),
 }
 
 /// A rectangle on the focus plane: `[x, z]` in `pan`, `[x, y]` in `pan_xy`.
@@ -1215,6 +1246,14 @@ pub struct RigState {
     /// The visible height of a pan rig that drives it; `None` otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pan_height: Option<f32>,
+    /// The whole pixel scale of a rig stepping by [`PanSteps::PixelsPerUnit`], as last chosen: a
+    /// render height that cannot hold it uses the nearest scale in range. `None` while a shown
+    /// rectangle glides, and in every other rig.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pan_scale: Option<u32>,
+    /// The part of a zoom notch a stepped rig has added up toward its next step.
+    #[serde(default, skip_serializing_if = "zero")]
+    pub pan_notches: f32,
     /// The point of the focus plane a held pan drag grabbed; `None` without one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pan_grab: Option<[f32; 2]>,

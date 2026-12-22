@@ -2,12 +2,12 @@
 
 use ludion_camera::{
     Blend, BlendCurve, BlendIn, CameraRig, ChaseRig, FirstPersonRig, FollowRig, Framing,
-    KickConfig, LookAhead, PanBounds, PanHeight, PanLimits, PanMargin, PanPlace, PanRig, PanTravel,
-    PanXyRig, Recenter, RigCollision, RigCollisionConfig, RigConfig, RigInput, RigMode, RigOutput,
-    Springs, TrackRig, ViewRect, add_fov_kick, add_kick, add_look, add_look_counts, add_pan,
-    add_trauma, add_zoom, camera_relative, camera_relative_yaw, drag_pan, glide_pan,
-    look_from_counts, orbit_eye, place_pan, resolved_camera, set_look, set_pan_cursor, show_pan,
-    snap_rig, step_rig,
+    KickConfig, LookAhead, PanBounds, PanHeight, PanLimits, PanMargin, PanPlace, PanRig, PanSteps,
+    PanTravel, PanXyRig, Recenter, RigCollision, RigCollisionConfig, RigConfig, RigInput, RigMode,
+    RigOutput, Springs, TrackRig, ViewRect, add_fov_kick, add_kick, add_look, add_look_counts,
+    add_pan, add_trauma, add_zoom, camera_relative, camera_relative_yaw, drag_pan, glide_pan,
+    look_from_counts, orbit_eye, place_pan, resolved_camera, scale_height, set_look,
+    set_pan_cursor, show_pan, snap_rig, step_rig, whole_scale,
 };
 use ludion_core::math::{euler_xyz_degrees_to_quat, quat_rotate};
 use ludion_core::time::FrameIndex;
@@ -2398,6 +2398,7 @@ fn a_pan_xy_stick_moves_the_focus_by_x_and_y_at_a_speed_scaled_by_the_height() {
                 start,
                 min: 1.0,
                 max: 100.0,
+                steps: None,
             },
             ..PanXyRig::default()
         });
@@ -2475,6 +2476,7 @@ fn toggling_view_height_on_pan_keeps_the_focus() {
         start: 9.0,
         min: 1.0,
         max: 20.0,
+        steps: None,
     };
     rig.rig = boom_cfg(
         RigMode::Pan(PanRig {
@@ -3672,6 +3674,7 @@ fn a_narrower_range_or_bounds_mid_show_still_ends() {
                 start: 12.0,
                 min: 4.0,
                 max: 14.0,
+                steps: None,
             },
             bounds: Some(PanBounds {
                 min: [-5.0, -5.0],
@@ -3693,6 +3696,7 @@ fn zoomed_pan(pitch_deg: f32) -> PanRig {
             start: 12.0,
             min: 4.0,
             max: 40.0,
+            steps: None,
         }),
         ..PanRig::default()
     }
@@ -3813,4 +3817,435 @@ fn a_cut_show_drops_a_running_blend() {
     show_pan(&mut rig, [0.0, 0.0], [32.0, 9.0], FULL, PanTravel::Cut);
     pan_cursor_tick(&mut rig, 2, DT, None);
     assert_eq!(rig.state.blend, None);
+}
+
+/// Steps at 4, 8, 16 and 32.
+fn chosen() -> PanSteps {
+    PanSteps::Heights(vec![4.0, 8.0, 16.0, 32.0])
+}
+
+/// The whole scales of 16 texels a unit: at 720 lines `k` in `2..=11` shows `45 / k`.
+const SCALED: PanSteps = PanSteps::PixelsPerUnit(16.0);
+
+fn stepped_xy(steps: Option<PanSteps>, start: f32, min: f32, max: f32) -> PanXyRig {
+    PanXyRig {
+        view_height: PanHeight {
+            start,
+            min,
+            max,
+            steps,
+        },
+        ..PanXyRig::default()
+    }
+}
+
+/// A `pan_xy` rig in `4..=40`, posed at frame 0 on 1280x720.
+fn stepped(steps: PanSteps, start: f32) -> CameraRig {
+    showing(stepped_xy(Some(steps), start, 4.0, 40.0))
+}
+
+fn notch(rig: &mut CameraRig, frame: u64, notches: f32) -> RigOutput {
+    add_zoom(rig, notches);
+    sized_tick(rig, frame, Some(VIEWPORT))
+}
+
+/// The height of scale `k` at 720 lines.
+fn at_scale(k: f32) -> f32 {
+    scale_height(k, 720, 16.0)
+}
+
+fn assert_on_scale(rig: &CameraRig, k: u32) {
+    assert_eq!(rig.state.pan_scale, Some(k));
+    assert_eq!(height(rig).to_bits(), at_scale(k as f32).to_bits());
+}
+
+#[test]
+fn a_notch_is_one_step_and_partial_notches_add_up_in_both_forms() {
+    for (steps, start, ladder) in [
+        (chosen(), 16.0, [32.0, 16.0, 8.0, 4.0]),
+        (
+            SCALED,
+            at_scale(4.0),
+            [at_scale(2.0), at_scale(4.0), at_scale(5.0), at_scale(11.0)],
+        ),
+    ] {
+        let [farthest, second, third, closest] = ladder;
+        let mut rig = stepped(steps, start);
+        assert_eq!(height(&rig), second);
+        for k in 1..10 {
+            notch(&mut rig, k, 0.1);
+            assert_eq!(height(&rig), second, "tick {k}");
+        }
+        notch(&mut rig, 10, 0.1);
+        assert_eq!(height(&rig), third);
+        assert_eq!(rig.state.pan_notches, 0.0);
+        // A reversal drops what was held.
+        notch(&mut rig, 11, 0.6);
+        notch(&mut rig, 12, -0.5);
+        assert_eq!((height(&rig), rig.state.pan_notches), (third, -0.5));
+        notch(&mut rig, 13, -0.5);
+        assert_eq!(height(&rig), second);
+        // So does a place.
+        notch(&mut rig, 14, 0.9);
+        place_pan(&mut rig, [0.0; 2], None);
+        sized_tick(&mut rig, 15, Some(VIEWPORT));
+        assert_eq!(rig.state.pan_notches, 0.0);
+        notch(&mut rig, 16, 0.5);
+        assert_eq!(height(&rig), second);
+        // Several notches in one event cross several steps; the last step holds.
+        notch(&mut rig, 17, -0.5);
+        notch(&mut rig, 18, -20.0);
+        assert_eq!(height(&rig), farthest);
+        notch(&mut rig, 19, 20.0);
+        assert_eq!(height(&rig), closest);
+        set_pan_cursor(&mut rig, [100.0, 100.0]);
+        let held = (focus_bits(&rig), height(&rig).to_bits());
+        notch(&mut rig, 20, 1.0);
+        assert_eq!((focus_bits(&rig), height(&rig).to_bits()), held);
+    }
+    let mut rig = stepped(SCALED, at_scale(4.0));
+    notch(&mut rig, 1, 3.0);
+    assert_on_scale(&rig, 7);
+}
+
+#[test]
+fn a_height_between_chosen_steps_goes_to_the_next_one_in_the_notch_direction() {
+    let from = |start: f32, notches: f32| {
+        let mut rig = stepped(chosen(), start);
+        assert_eq!(height(&rig), start);
+        notch(&mut rig, 1, notches);
+        height(&rig)
+    };
+    assert_eq!(from(12.0, 1.0), 8.0);
+    assert_eq!(from(12.0, -1.0), 16.0);
+    // No step that way: it stays.
+    assert_eq!(from(36.0, -1.0), 36.0);
+    assert_eq!(from(36.0, 1.0), 32.0);
+    assert_eq!(from(5.0, -1.0), 8.0);
+    let mut rig = showing(stepped_xy(
+        Some(PanSteps::Heights(vec![8.0, 16.0])),
+        5.0,
+        4.0,
+        40.0,
+    ));
+    notch(&mut rig, 1, 1.0);
+    assert_eq!(height(&rig), 5.0);
+}
+
+#[test]
+fn a_start_and_a_place_take_the_drawn_scale() {
+    // `pixel_snap` draws 12 at scale 4.
+    let mut rig = stepped(SCALED, 12.0);
+    assert_on_scale(&rig, 4);
+    place_pan(&mut rig, [1.0, 2.0], Some(10.0));
+    sized_tick(&mut rig, 1, Some(VIEWPORT));
+    assert_on_scale(&rig, whole_scale(10.0, 720, 16.0) as u32);
+    // Chosen heights keep the exact one.
+    let mut rig = stepped(chosen(), 12.0);
+    assert_eq!(height(&rig), 12.0);
+    place_pan(&mut rig, [1.0, 2.0], Some(10.0));
+    sized_tick(&mut rig, 1, Some(VIEWPORT));
+    assert_eq!((height(&rig), rig.state.pan_scale), (10.0, None));
+}
+
+/// A scaled rig three ticks into a glide from scale 4 toward scale 2.
+fn mid_scaled_show() -> CameraRig {
+    let mut rig = stepped(SCALED, 12.0);
+    show_tick(&mut rig, 1);
+    for k in 2..5 {
+        pan_cursor_tick(&mut rig, k, DT, None);
+    }
+    assert!(rig.state.pan_glide.and_then(|g| g.zoom).is_some());
+    assert_eq!(rig.state.pan_scale, None);
+    let h = height(&rig);
+    assert!(h > at_scale(4.0) && h < at_scale(2.0), "{h}");
+    rig
+}
+
+#[test]
+fn a_cancelled_show_takes_the_drawn_scale() {
+    type Cancel = fn(&mut CameraRig);
+    let hands: [(&str, Cancel); 4] = [
+        ("stick", |rig| add_pan(rig, 1.0, 0.0)),
+        ("partial notch", |rig| add_zoom(rig, 0.25)),
+        ("drag", |rig| drag_pan(rig, CENTRE)),
+        ("glide", |rig| glide_pan(rig, [0.0, 0.0], FULL)),
+    ];
+    for (name, cancel) in hands {
+        let mut rig = mid_scaled_show();
+        let drawn = whole_scale(height(&rig), 720, 16.0) as u32;
+        cancel(&mut rig);
+        sized_tick(&mut rig, 5, Some(VIEWPORT));
+        assert_eq!(rig.state.pan_glide.and_then(|g| g.zoom), None, "{name}");
+        assert_on_scale(&rig, drawn);
+    }
+}
+
+#[test]
+fn a_resize_keeps_the_scale_and_a_range_that_cannot_hold_it_remembers_it() {
+    let small = Some((640, 360));
+    let mut rig = stepped(SCALED, 12.0);
+    // In range at both sizes.
+    sized_tick(&mut rig, 1, small);
+    assert_eq!(rig.state.pan_scale, Some(4));
+    assert_eq!(height(&rig), scale_height(4.0, 360, 16.0));
+    notch(&mut rig, 2, 20.0);
+    assert_on_scale(&rig, 11);
+    // At 360 lines 5 is the closest scale.
+    sized_tick(&mut rig, 3, small);
+    assert_eq!(rig.state.pan_scale, Some(11));
+    assert_eq!(height(&rig), scale_height(5.0, 360, 16.0));
+    sized_tick(&mut rig, 4, Some(VIEWPORT));
+    assert_on_scale(&rig, 11);
+    // A notch at the small size forgets it.
+    sized_tick(&mut rig, 5, small);
+    add_zoom(&mut rig, -1.0);
+    sized_tick(&mut rig, 6, small);
+    assert_eq!(rig.state.pan_scale, Some(4));
+    sized_tick(&mut rig, 7, Some(VIEWPORT));
+    assert_on_scale(&rig, 4);
+}
+
+#[test]
+fn a_range_with_no_whole_scale_takes_the_greatest_that_shows_min() {
+    // At 720 lines only scales 1.5 to 1.875 fit 24..30.
+    let mut rig = showing(stepped_xy(Some(SCALED), 27.0, 24.0, 30.0));
+    let out = notch(&mut rig, 1, 1.0);
+    assert!(out.no_whole_scale);
+    assert_on_scale(&rig, 1);
+    for (frame, notches) in [(2, -3.0), (3, 3.0)] {
+        notch(&mut rig, frame, notches);
+        assert_on_scale(&rig, 1);
+    }
+    let out = sized_tick(&mut rig, 4, Some((1280, 1)));
+    assert!(out.no_whole_scale);
+    assert_eq!(height(&rig), scale_height(1.0, 1, 16.0));
+    assert!(out.translation.iter().all(|v| v.is_finite()));
+    assert!(focus(&rig).iter().all(|v| v.is_finite()));
+    let mut rig = stepped(SCALED, 12.0);
+    assert!(!notch(&mut rig, 1, 1.0).no_whole_scale);
+}
+
+#[test]
+fn a_resize_mid_show_ends_on_the_first_scale_that_contains_the_goal() {
+    // The shown height is 18, and the step holding it at 720 lines is 22.5.
+    let mut rig = mid_scaled_show();
+    assert_eq!(
+        rig.state.pan_glide.and_then(|g| g.zoom).map(|z| z.goal),
+        Some(at_scale(2.0))
+    );
+    let short = Some((1280, 600));
+    let mut frame = 5;
+    while rig.state.pan_glide.is_some() {
+        sized_tick(&mut rig, frame, short);
+        frame += 1;
+        assert!(frame < 600, "the glide never ended");
+    }
+    assert_eq!(rig.state.pan_scale, Some(1));
+    assert_eq!(height(&rig), scale_height(1.0, 600, 16.0));
+    // Without a viewport the height stays put.
+    let mut rig = mid_scaled_show();
+    let held = height(&rig);
+    for k in 5..60 {
+        sized_tick(&mut rig, k, None);
+        assert_eq!(height(&rig), held);
+    }
+    assert!(rig.state.pan_glide.is_some());
+}
+
+#[test]
+fn a_show_takes_the_first_step_that_holds_the_rectangle() {
+    let shown = |steps: PanSteps, min: [f32; 2], max: [f32; 2], travel: PanTravel| {
+        let mut rig = stepped(steps, 12.0);
+        show_pan(&mut rig, min, max, FULL, travel);
+        sized_tick(&mut rig, 1, Some(VIEWPORT));
+        let mut frame = 2;
+        while rig.state.pan_glide.is_some() {
+            sized_tick(&mut rig, frame, Some(VIEWPORT));
+            frame += 1;
+            assert!(frame < 600, "the glide never ended");
+        }
+        (height(&rig), focus(&rig), rig.state.pan_scale)
+    };
+    for travel in [PanTravel::Cut, PanTravel::Glide] {
+        // 32 by 18 needs 18: 16 and scale 3 (15) are too close.
+        let (min, max) = ([24.0, 11.0], [56.0, 29.0]);
+        let (h, at, scale) = shown(chosen(), min, max, travel);
+        assert_eq!((h.to_bits(), scale), (32.0f32.to_bits(), None));
+        assert!((at[0] - 40.0).abs() < 1e-3 && (at[1] - 20.0).abs() < 1e-3);
+        let (h, _, scale) = shown(SCALED, min, max, travel);
+        assert_eq!((h.to_bits(), scale), (at_scale(2.0).to_bits(), Some(2)));
+        // Nothing holds it: the greatest step, centred.
+        let (min, max) = ([0.0, 0.0], [200.0, 100.0]);
+        let (h, at, _) = shown(chosen(), min, max, travel);
+        assert_eq!(h, 32.0);
+        assert!((at[0] - 100.0).abs() < 1e-3 && (at[1] - 50.0).abs() < 1e-3);
+        let (h, _, scale) = shown(SCALED, min, max, travel);
+        assert_eq!((h, scale), (at_scale(2.0), Some(2)));
+        // A point takes the closest step.
+        assert_eq!(shown(chosen(), [3.0; 2], [3.0; 2], travel).0, 4.0);
+        assert_eq!(shown(SCALED, [3.0; 2], [3.0; 2], travel).2, Some(11));
+    }
+}
+
+#[test]
+fn limits_hold_on_the_tick_of_a_step_out_and_of_a_resize_at_an_edge() {
+    for steps in [chosen(), SCALED] {
+        let mut xy = stepped_xy(Some(steps), 8.0, 4.0, 40.0);
+        xy.limits = limits(MAP[0], MAP[1], PanMargin::default());
+        let mut rig = showing(xy);
+        place_pan(&mut rig, MAP[1], None);
+        sized_tick(&mut rig, 1, Some(VIEWPORT));
+        let inside = |rig: &CameraRig, viewport| {
+            let [lo, hi] = clear(rig, PanMargin::default(), viewport);
+            assert!(
+                lo[0] >= -1e-3 && lo[1] >= -1e-3 && hi[0] <= 100.001 && hi[1] <= 60.001,
+                "{lo:?} {hi:?}"
+            );
+        };
+        inside(&rig, VIEWPORT);
+        notch(&mut rig, 2, -1.0);
+        inside(&rig, VIEWPORT);
+        sized_tick(&mut rig, 3, Some((1600, 700)));
+        inside(&rig, (1600, 700));
+    }
+}
+
+/// Runs a show to its end from `frame`.
+fn run_show(rig: &mut CameraRig, mut frame: u64) {
+    while rig.state.pan_glide.is_some() {
+        sized_tick(rig, frame, Some(VIEWPORT));
+        frame += 1;
+        assert!(frame < 600, "the glide never ended");
+    }
+}
+
+#[test]
+fn a_config_write_changes_steps_at_rest() {
+    let write = |rig: &mut CameraRig, frame: u64, steps: Option<PanSteps>| {
+        let RigMode::PanXy(xy) = &mut rig.rig.mode else {
+            unreachable!("a pan_xy rig")
+        };
+        xy.view_height.steps = steps;
+        sized_tick(rig, frame, Some(VIEWPORT));
+    };
+    let mut rig = showing(stepped_xy(None, 12.0, 4.0, 40.0));
+    write(&mut rig, 1, Some(chosen()));
+    assert_eq!((height(&rig), rig.state.pan_scale), (12.0, None));
+    write(&mut rig, 2, Some(SCALED));
+    assert_on_scale(&rig, 4);
+    write(&mut rig, 3, Some(PanSteps::PixelsPerUnit(10.0)));
+    assert_eq!(rig.state.pan_scale, Some(6));
+    assert_eq!(height(&rig), scale_height(6.0, 720, 10.0));
+    write(&mut rig, 4, None);
+    assert_eq!(rig.state.pan_scale, None);
+    assert_eq!(height(&rig), scale_height(6.0, 720, 10.0));
+    // The remainder goes with the write.
+    write(&mut rig, 5, Some(SCALED));
+    notch(&mut rig, 6, 0.5);
+    write(&mut rig, 7, Some(chosen()));
+    assert_eq!(rig.state.pan_notches, 0.0);
+    notch(&mut rig, 8, 0.5);
+    write(&mut rig, 9, None);
+    assert_eq!(rig.state.pan_notches, 0.0);
+}
+
+#[test]
+fn a_config_write_changes_steps_mid_show() {
+    let rewrite = |rig: &mut CameraRig, steps: Option<PanSteps>| {
+        let RigMode::PanXy(xy) = &mut rig.rig.mode else {
+            unreachable!("a pan_xy rig")
+        };
+        xy.view_height.steps = steps;
+    };
+    // Smooth to scales: it ends on the step holding the fitted height.
+    let mut rig = mid_show();
+    rewrite(&mut rig, Some(SCALED));
+    run_show(&mut rig, 5);
+    assert_on_scale(&rig, 2);
+    // Smooth to chosen heights: the goal stays, between steps.
+    let mut rig = mid_show();
+    let goal = rig
+        .state
+        .pan_glide
+        .and_then(|g| g.zoom)
+        .expect("a height")
+        .goal;
+    rewrite(&mut rig, Some(chosen()));
+    run_show(&mut rig, 5);
+    assert_eq!(height(&rig), goal);
+    // Scales to another `pixels_per_unit`, to none and to chosen heights.
+    let mut rig = mid_scaled_show();
+    rewrite(&mut rig, Some(PanSteps::PixelsPerUnit(10.0)));
+    run_show(&mut rig, 5);
+    assert_eq!(height(&rig), scale_height(3.0, 720, 10.0));
+    assert_eq!(rig.state.pan_scale, Some(3));
+    for steps in [None, Some(chosen())] {
+        let mut rig = mid_scaled_show();
+        rewrite(&mut rig, steps);
+        run_show(&mut rig, 5);
+        assert_eq!((height(&rig), rig.state.pan_scale), (at_scale(2.0), None));
+    }
+}
+
+#[test]
+fn only_a_stepped_rig_serializes_step_keys() {
+    let keys = |rig: &CameraRig| serde_json::to_string(rig).expect("a rig serializes");
+    let mut rig = showing(PanXyRig::default());
+    notch(&mut rig, 1, 0.5);
+    let text = keys(&rig);
+    for key in ["steps", "pan_scale", "pan_notches"] {
+        assert!(!text.contains(key), "{key} in {text}");
+    }
+    let mut rig = stepped(SCALED, 12.0);
+    notch(&mut rig, 1, 0.5);
+    let text = keys(&rig);
+    for key in [
+        r#""steps":{"pixels_per_unit":16.0}"#,
+        r#""pan_scale":4"#,
+        r#""pan_notches":0.5"#,
+    ] {
+        assert!(text.contains(key), "{key} not in {text}");
+    }
+    assert_eq!(
+        serde_json::from_str::<CameraRig>(&text).expect("it reads back"),
+        rig
+    );
+}
+
+#[test]
+fn a_show_on_the_tick_of_a_resize_ends_on_the_scale_that_holds_it() {
+    let tall = Some((1920, 1080));
+    // Met at once: scale 4 shows 11.25 at 720 lines and 16.875 at 1080, which holds 16 by 16.
+    let mut rig = stepped(SCALED, 12.0);
+    assert_on_scale(&rig, 4);
+    show_pan(&mut rig, [-8.0; 2], [8.0; 2], FULL, PanTravel::Glide);
+    sized_tick(&mut rig, 1, tall);
+    assert_eq!(rig.state.pan_glide, None);
+    assert_eq!(rig.state.pan_scale, Some(4));
+    assert_eq!(
+        height(&rig).to_bits(),
+        scale_height(4.0, 1080, 16.0).to_bits()
+    );
+    let held = (focus_bits(&rig), height(&rig).to_bits(), rig.state.eye);
+    sized_tick(&mut rig, 2, tall);
+    assert_eq!(
+        (focus_bits(&rig), height(&rig).to_bits(), rig.state.eye),
+        held
+    );
+    // Not met: it glides to the scale that holds the rectangle at the new render height.
+    let mut rig = stepped(SCALED, 12.0);
+    show_pan(&mut rig, [24.0, 11.0], [56.0, 29.0], FULL, PanTravel::Glide);
+    sized_tick(&mut rig, 1, tall);
+    let mut frame = 2;
+    while rig.state.pan_glide.is_some() {
+        sized_tick(&mut rig, frame, tall);
+        frame += 1;
+        assert!(frame < 600, "the glide never ended");
+    }
+    assert_eq!(rig.state.pan_scale, Some(3));
+    assert_eq!(
+        height(&rig).to_bits(),
+        scale_height(3.0, 1080, 16.0).to_bits()
+    );
 }

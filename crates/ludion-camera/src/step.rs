@@ -62,6 +62,11 @@ pub struct RigOutput {
     pub stuck: bool,
     /// A pan rig's `limits` were skipped this tick: a corner of the view meets no ground.
     pub limits_skipped: bool,
+    /// A pan rig stepping by whole pixel scales has none inside `view_height.min..max` at this
+    /// render height.
+    pub no_whole_scale: bool,
+    /// A pan rig carried out a `place` or a cutting `show` this tick.
+    pub cut: bool,
 }
 
 /// Advances `rig` one tick and returns the camera pose, or `None` (touching nothing but the pan
@@ -180,7 +185,7 @@ pub fn step_rig(rig: &mut CameraRig, input: &RigInput) -> Option<RigOutput> {
     if let RigMode::FirstPerson(fp) = &rig.rig.mode {
         rig.state.eye = first_person_eye(fp, target, rig.state.yaw_deg);
     }
-    let mut limits_skipped = false;
+    let mut driven = pan::Driven::default();
     if let Some(pan) = pan::PanView::of(&rig.rig.mode) {
         // The posed yaw, as `camera_relative` reads it; the authored one before any pose.
         let yaw = rig.state.pose.as_ref().map_or(pan.yaw_deg(), |p| p.yaw_deg);
@@ -193,7 +198,7 @@ pub fn step_rig(rig: &mut CameraRig, input: &RigInput) -> Option<RigOutput> {
                 rig.rig.fov_y_deg.or(input.camera_fov_y_deg),
             )
         };
-        limits_skipped = pan::drive(&mut rig.state, &pan, intents, view, yaw, input.dt);
+        driven = pan::drive(&mut rig.state, &pan, intents, view, yaw, input.dt);
     }
     let mut live = Pose {
         eye: rig.state.eye,
@@ -236,7 +241,9 @@ pub fn step_rig(rig: &mut CameraRig, input: &RigInput) -> Option<RigOutput> {
     rig.state.pose = Some(pose);
     resolved_camera(rig, target, [0.0; 2]).map(|resolved| RigOutput {
         stuck,
-        limits_skipped,
+        limits_skipped: driven.limits_skipped,
+        no_whole_scale: driven.no_whole_scale,
+        cut: driven.cut,
         ..resolved.view
     })
 }
@@ -430,6 +437,8 @@ fn forget_pan(state: &mut RigState) {
     state.pan_focus = None;
     state.pan_distance = None;
     state.pan_height = None;
+    state.pan_scale = None;
+    state.pan_notches = 0.0;
     state.pan_grab = None;
     state.pan_glide = None;
 }
@@ -771,5 +780,7 @@ fn post_aim(rig: &CameraRig, pose: &Pose) -> RigOutput {
         ortho_height: pose.ortho_height,
         stuck: false,
         limits_skipped: false,
+        no_whole_scale: false,
+        cut: false,
     }
 }

@@ -6,7 +6,8 @@ use ludion_ecs::SemanticValidate;
 use serde_json::Value;
 
 use crate::rig::{
-    CameraRig, PanHeight, PanLimits, PanMargin, PanRig, PanXyRig, RigConfig, RigMode, ViewRect,
+    CameraRig, PanHeight, PanLimits, PanMargin, PanRig, PanSteps, PanXyRig, RigConfig, RigMode,
+    ViewRect,
 };
 
 const NOT_NEGATIVE: &str = "must be a finite number, not negative";
@@ -223,6 +224,8 @@ fn pan_violations(pan: &PanRig, found: &mut Vec<(&'static str, &'static str)>) {
                 "/mode/pan/view_height/start",
                 "/mode/pan/view_height/min",
                 "/mode/pan/view_height/max",
+                "/mode/pan/view_height/steps/heights",
+                "/mode/pan/view_height/steps/pixels_per_unit",
             ],
             found,
         );
@@ -264,6 +267,8 @@ fn pan_xy_violations(xy: &PanXyRig, found: &mut Vec<(&'static str, &'static str)
             "/mode/pan_xy/view_height/start",
             "/mode/pan_xy/view_height/min",
             "/mode/pan_xy/view_height/max",
+            "/mode/pan_xy/view_height/steps/heights",
+            "/mode/pan_xy/view_height/steps/pixels_per_unit",
         ],
         found,
     );
@@ -299,10 +304,11 @@ fn pan_xy_violations(xy: &PanXyRig, found: &mut Vec<(&'static str, &'static str)
     );
 }
 
-/// The rules of a visible-height range, at the pointers of `start`, `min` and `max`.
+/// The rules of a visible-height range, at the pointers of `start`, `min`, `max` and the two forms
+/// of `steps`.
 fn height_violations(
     height: &PanHeight,
-    [start_at, min_at, max_at]: [&'static str; 3],
+    [start_at, min_at, max_at, heights_at, ppu_at]: [&'static str; 5],
     found: &mut Vec<(&'static str, &'static str)>,
 ) {
     for (pointer, value) in [(start_at, height.start), (min_at, height.min)] {
@@ -314,6 +320,27 @@ fn height_violations(
         found.push((max_at, FINITE));
     } else if height.max < height.min {
         found.push((max_at, "must be at least `min`"));
+    }
+    match &height.steps {
+        Some(PanSteps::Heights(steps)) => {
+            let outside = |h: &f32| !(h.is_finite() && *h >= height.min && *h <= height.max);
+            let rule = if steps.is_empty() {
+                Some("must hold at least one height")
+            } else if steps.iter().any(outside) {
+                Some("must hold only finite heights inside `min`..`max`")
+            } else if steps.windows(2).any(|pair| pair[1] <= pair[0]) {
+                Some("must be in ascending order, each height above the one before")
+            } else {
+                None
+            };
+            found.extend(rule.map(|rule| (heights_at, rule)));
+        }
+        Some(PanSteps::PixelsPerUnit(ppu)) => {
+            if !(ppu.is_finite() && *ppu > 0.0) {
+                found.push((ppu_at, POSITIVE));
+            }
+        }
+        None => {}
     }
 }
 
@@ -564,7 +591,9 @@ fn diagnostic(what: &str, pointer: &str, rule: &str) -> Diagnostic {
          `glide` or `show` rect inside [0, 1] with `min` <= `max`, `show.min` <= `show.max`, and `yaw_deg`, `focus`, `ground_y`, \
          `bounds`, `limits`, `pan`, `zoom_notches`, `cursor`, the `glide` point, the `show` \
          corners and the `place` focus and distance finite; for `pan_xy` and `pan.view_height`, `view_height.start`, \
-         `view_height.min` and `eye_distance` above 0, `view_height.max` at least `view_height.min`, `focus` and \
+         `view_height.min` and `eye_distance` above 0, `view_height.max` at least `view_height.min`, \
+         `view_height.steps.heights` at least one height, each inside `min`..`max` and above the one before, \
+         `view_height.steps.pixels_per_unit` above 0, `focus` and \
          `plane_z` finite, and the rest as for `pan`",
     )
 }
@@ -966,6 +995,53 @@ mod tests {
             max,
             rect: crate::ViewRect { min: lo, max: hi },
             travel: crate::PanTravel::Glide,
+        }
+    }
+
+    #[test]
+    fn zoom_steps_are_checked_in_both_modes() {
+        let height = |steps: Value| json!({"start": 12.0, "min": 4.0, "max": 40.0, "steps": steps});
+        for mode in ["pan", "pan_xy"] {
+            let found = |steps: Value| {
+                let value = json!({"rig": {"mode": {mode: {"view_height": height(steps)}}}});
+                pointers(value)
+                    .into_iter()
+                    .map(|(_, path)| path.expect("a pointer"))
+                    .collect::<Vec<_>>()
+            };
+            for steps in [
+                json!({"heights": [4.0, 8.0, 40.0]}),
+                json!({"heights": [10.0]}),
+                json!({"pixels_per_unit": 16.0}),
+            ] {
+                assert!(found(steps.clone()).is_empty(), "{mode} {steps}");
+            }
+            for (steps, form) in [
+                (json!({"heights": []}), "heights"),
+                (json!({"heights": [3.0, 8.0]}), "heights"),
+                (json!({"heights": [8.0, 41.0]}), "heights"),
+                (json!({"heights": [8.0, 8.0]}), "heights"),
+                (json!({"heights": [16.0, 8.0]}), "heights"),
+                (json!({"pixels_per_unit": 0.0}), "pixels_per_unit"),
+                (json!({"pixels_per_unit": -16.0}), "pixels_per_unit"),
+            ] {
+                let at = format!("/rig/mode/{mode}/view_height/steps/{form}");
+                assert_eq!(found(steps.clone()), [at], "{steps}");
+            }
+        }
+        // JSON has no NaN or infinity: a rig built in Rust does.
+        for (steps, form) in [
+            (PanSteps::Heights(vec![8.0, f32::NAN]), "heights"),
+            (PanSteps::PixelsPerUnit(f32::INFINITY), "pixels_per_unit"),
+        ] {
+            let mut xy = PanXyRig::default();
+            xy.view_height.steps = Some(steps);
+            let mut rig = CameraRig::default();
+            rig.rig.mode = RigMode::PanXy(xy);
+            assert_eq!(
+                invalid_field(&rig).map(|(pointer, _)| pointer),
+                Some(format!("/rig/mode/pan_xy/view_height/steps/{form}"))
+            );
         }
     }
 

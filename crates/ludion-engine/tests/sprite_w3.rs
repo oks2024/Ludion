@@ -16,8 +16,13 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use ludion_core::math::glam::Vec3;
+use ludion_core::math::{hypot, mat4_inverse};
 use ludion_core::time::{SimTime, TickRate};
-use ludion_engine::{Engine, QualityParams, drive_hashes, extract_at};
+use ludion_ecs::{SystemCtx, World};
+use ludion_engine::{
+    CameraRig, Engine, QualityParams, add_zoom, drive_hashes, extract_at, set_pan_cursor,
+};
 use ludion_protocol::{Command, command};
 use ludion_renderer::SpriteInstance;
 use ludion_scene::{AtlasDocument, AtlasFilter, AtlasRegion};
@@ -369,5 +374,66 @@ fn a_flip_keeps_the_pivot_texel_at_the_translation() {
             );
         }
         let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+/// Off the centre of the 1280x720 view.
+const CURSOR: [f32; 2] = [970.0, 190.0];
+/// One notch from the authored height, which is between scales; then from a stop; then several
+/// steps in one event, out and in.
+const NOTCHES: [(u64, f32); 4] = [(3, 1.0), (6, 1.0), (9, -3.0), (12, 5.0)];
+
+fn notch_at_cursor(world: &mut World, ctx: &SystemCtx) {
+    let frame = ctx.frame.as_u64();
+    let Some(&(_, notches)) = NOTCHES.iter().find(|(at, _)| *at == frame) else {
+        return;
+    };
+    let cam = world
+        .entities()
+        .find(|&id| world.has::<CameraRig>(id))
+        .expect("the scene has a camera");
+    let rig = world.get_mut::<CameraRig>(cam).unwrap().unwrap();
+    set_pan_cursor(rig, CURSOR);
+    add_zoom(rig, notches);
+}
+
+/// A rig stepping by whole pixel scales keeps the drawn point under the cursor: the frame
+/// `pixel_snap` draws is at the rig's own height.
+#[test]
+fn a_scaled_zoom_keeps_the_drawn_point_under_the_cursor() {
+    let root = fixture_project("zoom-steps", [0.0, 0.0], AtlasFilter::Nearest);
+    let rig = "      CameraRig:\n        rig:\n          mode:\n            pan_xy:\n              \
+               view_height:\n                start: 8.3\n                min: 4.0\n                \
+               max: 60.0\n                steps:\n                  pixels_per_unit: 4.0\n  - name: sprite";
+    let scene = CAMERA_SCENE.replace("  - name: sprite", rig);
+    let mut engine = Engine::builder()
+        .project_root(&root)
+        .system("notch", notch_at_cursor)
+        .build()
+        .expect("the game builds");
+    engine.set_render_size(1280, 720);
+    engine.load_inline_scene(&scene).expect("the scene loads");
+    let ndc = Vec3::new(CURSOR[0] / 640.0 - 1.0, 1.0 - CURSOR[1] / 360.0, 0.5);
+    let mut ticks = 0;
+    for (frame, _) in NOTCHES {
+        while ticks < frame {
+            engine.advance_live();
+            ticks += 1;
+        }
+        let (before, _) = engine.extract_present_scene().expect("the scene extracts");
+        let view_proj = before.camera.projection * before.camera.view;
+        let under = mat4_inverse(view_proj).project_point3(ndc);
+        engine.advance_live();
+        ticks += 1;
+        let (after, _) = engine.extract_present_scene().expect("the scene extracts");
+        assert_ne!(
+            after.camera.projection, before.camera.projection,
+            "the notch at {frame} zooms"
+        );
+        // The camera looks along -Z, so any depth of the sprite's plane lands on one pixel.
+        let at = (after.camera.projection * after.camera.view).project_point3(under);
+        let pixel = [(at.x + 1.0) * 640.0, (1.0 - at.y) * 360.0];
+        let off = hypot(pixel[0] - CURSOR[0], pixel[1] - CURSOR[1]);
+        assert!(off < 0.05, "notch at {frame}: {off} px ({pixel:?})");
     }
 }

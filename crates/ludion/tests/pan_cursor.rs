@@ -919,3 +919,73 @@ fn a_rectangle_in_a_map_corner_is_shown_off_the_centre_of_the_clear_part() {
         assert!(off[0] > 1.0 || off[1] < -1.0, "{extent:?}: {off:?}");
     }
 }
+
+// ── the stepped height zoom ──────────────────────────────────────────────────────────────────────
+
+fn stepped_engine(flat: Flat, extent: (u32, u32), steps: &str) -> Engine {
+    let height = format!(
+        "              view_height:\n                start: 12.0\n                min: 4.0\n                max: 40.0\n                steps:\n{steps}"
+    );
+    let mode = match flat {
+        Flat::Facing => format!("            pan_xy:\n              plane_z: 0.5\n{height}"),
+        Flat::Ground => format!(
+            "            pan:\n              pitch_deg: 65.0\n              yaw_deg: 40.0\n              distance: 25.0\n              ground_y: 0.5\n{height}"
+        ),
+    };
+    let mut engine = Engine::builder()
+        .system("cursor", zoom_at_stepped_cursor)
+        .build()
+        .expect("the game builds");
+    engine.set_render_size(extent.0, extent.1);
+    engine
+        .load_inline_scene(&format!(
+            "format: 1\nseed: 1\nentities:\n  - name: cam\n    components:\n      Transform: {{}}\n      Camera:\n        projection:\n          type: orthographic\n          height: 24.0\n      CameraRig:\n        rig:\n          mode:\n{mode}"
+        ))
+        .expect("the scene loads");
+    engine
+}
+
+/// One notch in from the start, one out from a stop, then several steps in one event both ways.
+const STEPPED_NOTCHES: [(u64, f32); 4] = [(10, 1.0), (20, -1.0), (30, 3.0), (40, -2.0)];
+
+fn zoom_at_stepped_cursor(world: &mut World, ctx: &SystemCtx) {
+    let frame = ctx.frame.as_u64();
+    if let Some(&(_, notches)) = STEPPED_NOTCHES.iter().find(|(at, _)| *at == frame) {
+        with_rig(world, |rig| {
+            set_pan_cursor(rig, FLAT_CURSOR);
+            add_zoom(rig, notches);
+        });
+    }
+}
+
+#[test]
+fn a_stepped_zoom_keeps_the_point_under_the_cursor_fixed() {
+    for steps in [
+        "                  heights:\n                    - 4.0\n                    - 8.0\n                    - 16.0\n                    - 32.0\n",
+        "                  pixels_per_unit: 16.0\n",
+    ] {
+        for flat in [Flat::Facing, Flat::Ground] {
+            for extent in EXTENTS {
+                let mut engine = stepped_engine(flat, extent, steps);
+                for _ in 0..10 {
+                    engine.advance_live();
+                }
+                for (frame, _) in STEPPED_NOTCHES {
+                    let before = flat.under(&engine, FLAT_CURSOR);
+                    let height = height_of(&engine);
+                    engine.advance_live();
+                    assert_ne!(height_of(&engine), height, "{steps} zoom at {frame}");
+                    let at = pixel_of(&engine, before);
+                    let error = off_by(at, FLAT_CURSOR);
+                    assert!(
+                        error < ERROR_PX,
+                        "{steps} {flat:?} {extent:?} zoom at {frame}: {error} px ({at:?})"
+                    );
+                    for _ in 0..9 {
+                        engine.advance_live();
+                    }
+                }
+            }
+        }
+    }
+}

@@ -339,7 +339,7 @@ pub use ludion_engine::{
     NavOrbitSense, NavPath, NavReplan, NavRoute, NavRouteStatus, NavSteering, NoInterpolate, Noise,
     NoiseId, NoiseRecord, NoiseZone, NoiseZoneShape, PARTICLE_MAX_LIVE_PER_EMITTER, PanBounds,
     PanGlide, PanGlideRequest, PanGlideZoom, PanHeight, PanLimits, PanMargin, PanPlace, PanRig,
-    PanShowRequest, PanTravel, PanXyRig, ParentJoint, ParticleBlend, ParticleEmitter,
+    PanShowRequest, PanSteps, PanTravel, PanXyRig, ParentJoint, ParticleBlend, ParticleEmitter,
     ParticleFlipbook, ParticleFlipbookMode, PathDocument, PathFollower, PathFrame,
     PathInterpolation, PathMetric, PathMode, PathOrient, PathRequest, PathSampler, PathStatus,
     PatternDoc, PatternPlayer, PendingNoise, Perceiver, PerceiverMemory, PerceiverStatus,

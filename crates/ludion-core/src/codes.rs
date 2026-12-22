@@ -1913,7 +1913,9 @@ pub mod code {
     /// the `place` focus or distance is not finite. In `pan_xy`, and in `pan`'s `view_height`,
     /// `view_height.start`, `view_height.min` or `eye_distance` is not positive,
     /// `view_height.max` is below `view_height.min`, or `focus` or `plane_z` is not finite; the
-    /// other `pan_xy` fields are ruled as in `pan`. Raised by the
+    /// other `pan_xy` fields are ruled as in `pan`. `view_height.steps.heights` is empty, holds a
+    /// height that is not finite or is outside `min..max`, or one not above the one before, and
+    /// `view_height.steps.pixels_per_unit` is not a positive finite number. Raised by the
     /// component's validator and, for a rig built in Rust, once per entity at runtime.
     pub const CAMERA_RIG_INVALID: DiagnosticCode = DiagnosticCode::new("L1304");
 
@@ -1975,6 +1977,11 @@ pub mod code {
     /// `L1558` — a `pan` `CameraRig` that zooms by distance was asked to show a rectangle (`show`,
     /// `show_pan`). Raised once per entity at runtime; the request is ignored.
     pub const CAMERA_RIG_SHOW_NEEDS_HEIGHT: DiagnosticCode = DiagnosticCode::new("L1558");
+
+    /// `L1559` — a warning: a pan `CameraRig` steps by whole pixel scales
+    /// (`view_height.steps.pixels_per_unit`), but at this render height none shows a height inside
+    /// `view_height.min..max`. Raised once per entity at runtime.
+    pub const CAMERA_RIG_NO_WHOLE_SCALE: DiagnosticCode = DiagnosticCode::new("L1559");
 
     /// `L1311` — an asset path inside a `kind: prefab` document, or a nested `prefab:` entry, is not
     /// a relative path (absolute, drive or scheme prefix, NUL, or a malformed `..` segment). Raised
@@ -10102,7 +10109,10 @@ leave no visible area); a `glide` or `show` rect is outside [0, 1] or has `min` 
 `zoom_notches`, `cursor`, the `glide` point, a `show` corner or the `place` focus or distance is not
 finite. In `pan_xy`,
 and in `pan`'s `view_height`, `view_height.start`, `view_height.min` or `eye_distance` is not a positive finite
-number, `view_height.max` is below `view_height.min`, or `focus` or `plane_z` is not finite. The pointer
+number, `view_height.max` is below `view_height.min`, or `focus` or `plane_z` is not finite;
+`view_height.steps.heights` is empty, holds a height that is not finite or is outside `min..max`, or
+is not in ascending order, or `view_height.steps.pixels_per_unit` is not a positive finite number.
+The pointer
 names the field. A rig built in Rust with such a value is reported once per entity at runtime and
 holds, so the camera stays where it was.
 
@@ -10257,6 +10267,20 @@ reported once per entity.
 
 Fix: give `pan` a `view_height` and the `Camera` an orthographic projection, or use `glide_pan` or
 `place_pan`.",
+    },
+    CodeEntry {
+        code: code::CAMERA_RIG_NO_WHOLE_SCALE,
+        severity: Severity::Warning,
+        title: "a camera rig has no whole pixel scale inside its height range",
+        explanation: "A pan `CameraRig` steps by whole pixel scales (`view_height.steps.pixels_per_unit`). At scale `k`
+one texel covers `k` screen pixels and the visible height is `render height / (k * pixels_per_unit)`,
+and at this render height no whole `k` puts that height inside `view_height.min..max`: the range is
+narrow, or the window small. The rig takes the greatest scale that still shows `min` (at least 1),
+so its height is outside the range, notches do nothing and it keeps running. It is reported once per
+entity.
+
+Fix: widen `view_height.min..max` so it holds `render height / (k * pixels_per_unit)` for at least
+one whole `k` at the smallest render height the game runs at.",
     },
     CodeEntry {
         code: code::PREFAB_ASSET_PATH,
@@ -16706,6 +16730,7 @@ mod tests {
         code::CAMERA_RIG_NEEDS_ORTHOGRAPHIC,
         code::CAMERA_RIG_LIMITS_HORIZON,
         code::CAMERA_RIG_SHOW_NEEDS_HEIGHT,
+        code::CAMERA_RIG_NO_WHOLE_SCALE,
         code::PREFAB_ASSET_PATH,
         code::LOCAL_LIGHT_INVALID_SHADOW,
         code::DIRECTIONAL_LIGHT_EXTENT_UNUSED,
@@ -17301,6 +17326,7 @@ mod tests {
             code::CAMERA_ZONE_NO_PHYSICS,
             code::CAMERA_ZONE_EQUAL_PRIORITY,
             code::CAMERA_RIG_LIMITS_HORIZON,
+            code::CAMERA_RIG_NO_WHOLE_SCALE,
             code::DIRECTIONAL_LIGHT_EXTENT_UNUSED,
             code::UI_RECT_FILL_IGNORES_PLACEMENT,
             code::LOCAL_LIGHT_SHADOW_FADE_UNUSED,
