@@ -30,7 +30,8 @@
 //! ([`set_pan_cursor`], [`drag_pan`]) zoom keeps the ground point under it fixed, and a held drag
 //! keeps the grabbed point there. [`glide_pan`] asks for a ground point inside a screen rectangle
 //! ([`ViewRect`]) and the focus glides to the nearest one that does it; the hand cancels the glide.
-//! [`place_pan`] puts the view at a focus and distance at once. `pan_xy` ([`PanXyRig`]) does the
+//! [`place_pan`] puts the view at a focus and distance at once. [`show_pan`] fits a world rectangle
+//! inside a part of the screen, gliding or cutting, on a rig that zooms by height. `pan_xy` ([`PanXyRig`]) does the
 //! same on an XY plane seen along -Z, and zooms the orthographic camera's visible height
 //! ([`PanHeight`]), as `pan` does when it sets `view_height`.
 //!
@@ -64,11 +65,12 @@ pub use orbit::orbit_eye;
 pub use relative::{camera_relative, camera_relative_yaw};
 pub use rig::{
     Aim, Blend, BlendCurve, BlendIn, CameraRig, ChaseRig, FirstPersonRig, FollowRig, Framing,
-    KickConfig, LookAhead, PanBounds, PanGlide, PanGlideRequest, PanHeight, PanLimits, PanMargin,
-    PanPlace, PanRig, PanXyRig, Pose, Recenter, RigCollisionConfig, RigConfig, RigMode, RigState,
-    ShakeConfig, Springs, TrackRig, VerticalAnchor, ViewRect, add_fov_kick, add_kick, add_look,
-    add_look_counts, add_pan, add_trauma, add_zoom, drag_pan, glide_pan, look_from_counts,
-    place_pan, set_look, set_pan_cursor, snap_rig,
+    KickConfig, LookAhead, PanBounds, PanGlide, PanGlideRequest, PanGlideZoom, PanHeight,
+    PanLimits, PanMargin, PanPlace, PanRig, PanShowRequest, PanTravel, PanXyRig, Pose, Recenter,
+    RigCollisionConfig, RigConfig, RigMode, RigState, ShakeConfig, Springs, TrackRig,
+    VerticalAnchor, ViewRect, add_fov_kick, add_kick, add_look, add_look_counts, add_pan,
+    add_trauma, add_zoom, drag_pan, glide_pan, look_from_counts, place_pan, set_look,
+    set_pan_cursor, show_pan, snap_rig,
 };
 pub use step::{ResolvedCamera, RigInput, RigOutput, resolved_camera, step_rig};
 pub use track::{rig_focus, track_eye};

@@ -726,3 +726,196 @@ fn the_view_less_its_margins_never_leaves_the_limits() {
         }
     }
 }
+
+// ── show a rectangle ─────────────────────────────────────────────────────────────────────────────
+
+const SHOW_EXTENTS: [(u32, u32); 3] = [(1280, 720), (720, 1280), (900, 900)];
+
+/// The pixels of the four corners of the world rectangle `min..max`.
+fn corner_pixels(flat: Flat, engine: &Engine, [min, max]: [[f32; 2]; 2]) -> [[f32; 2]; 4] {
+    [
+        [min[0], min[1]],
+        [max[0], min[1]],
+        [max[0], max[1]],
+        [min[0], max[1]],
+    ]
+    .map(|corner| pixel_of(engine, flat.world(corner)))
+}
+
+fn finish_glide(engine: &mut Engine) {
+    let mut ticks = 0;
+    while rig_of(engine).state.pan_glide.is_some() {
+        engine.advance_live();
+        ticks += 1;
+        assert!(ticks < 400, "the glide never arrived");
+    }
+}
+
+/// The least and greatest of each coordinate.
+fn extent_of(points: &[[f32; 2]; 4]) -> ([f32; 2], [f32; 2]) {
+    let least = [0, 1].map(|i| points.iter().fold(f32::MAX, |m, p| m.min(p[i])));
+    let most = [0, 1].map(|i| points.iter().fold(f32::MIN, |m, p| m.max(p[i])));
+    (least, most)
+}
+
+fn check_show(flat: Flat, extent: (u32, u32), shown: [[f32; 2]; 2], rect: ViewRect, cut: bool) {
+    let mut engine = flat_engine(flat, extent, idle);
+    engine.advance_live();
+    let travel = if cut {
+        PanTravel::Cut
+    } else {
+        PanTravel::Glide
+    };
+    with_rig(engine.world_mut(), |rig| {
+        show_pan(rig, shown[0], shown[1], rect, travel);
+    });
+    engine.advance_live();
+    assert_eq!(rig_of(&engine).state.pan_glide.is_none(), cut);
+    finish_glide(&mut engine);
+    let at = corner_pixels(flat, &engine, shown);
+    let (lo, hi) = rect_px(&engine, rect);
+    let label =
+        format!("{flat:?} {extent:?} {shown:?} {rect:?} {travel:?}: {at:?} in {lo:?}..{hi:?}");
+    let (least, most) = extent_of(&at);
+    for i in 0..2 {
+        assert!(
+            least[i] >= lo[i] - ERROR_PX && most[i] <= hi[i] + ERROR_PX,
+            "{label}"
+        );
+        assert!(
+            (least[i] + most[i] - lo[i] - hi[i]).abs() < 2.0 * ERROR_PX,
+            "off centre: {label}"
+        );
+    }
+    assert!(
+        (0..2).any(|i| (least[i] - lo[i]).abs() < ERROR_PX && (most[i] - hi[i]).abs() < ERROR_PX),
+        "too far out: {label}"
+    );
+}
+
+#[test]
+fn a_shown_rectangle_fills_the_rect_and_is_centred_in_it() {
+    let wide = [[6.0, -5.0], [16.0, -1.0]];
+    let tall = [[-9.0, 3.0], [-5.0, 13.0]];
+    let full = ViewRect {
+        min: [0.0; 2],
+        max: [1.0; 2],
+    };
+    let off_centre = ViewRect {
+        min: [0.25, 0.1],
+        max: [0.9, 0.8],
+    };
+    for flat in [Flat::Facing, Flat::Ground] {
+        for extent in SHOW_EXTENTS {
+            for shown in [wide, tall] {
+                for rect in [full, off_centre] {
+                    for cut in [true, false] {
+                        check_show(flat, extent, shown, rect, cut);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The part of the view [`MARGIN`] leaves clear.
+fn clear_rect() -> ViewRect {
+    let [left, top, right, bottom] = MARGIN;
+    ViewRect {
+        min: [left, top],
+        max: [1.0 - right, 1.0 - bottom],
+    }
+}
+
+/// Every 90 frames: the widest view, then a close one past a corner of the limits.
+fn show_corners(world: &mut World, ctx: &SystemCtx) {
+    let frame = ctx.frame.as_u64();
+    if frame % 45 != 1 {
+        return;
+    }
+    let toward = [[1.0, 1.0], [-1.0, 1.0], [-1.0, -1.0], [1.0, -1.0]][(frame / 90 % 4) as usize];
+    let (min, max) = if frame % 90 == 1 {
+        ([-LIMIT; 2], [LIMIT; 2])
+    } else {
+        let centre = toward.map(|side: f32| side * (LIMIT + 6.0));
+        (centre.map(|c| c - 3.0), centre.map(|c| c + 3.0))
+    };
+    with_rig(world, |rig| {
+        show_pan(rig, min, max, clear_rect(), PanTravel::Glide);
+    });
+}
+
+#[test]
+fn a_show_toward_each_corner_never_leaves_the_limits() {
+    for case in [Limited::Facing, Limited::Height] {
+        for extent in EXTENTS {
+            let mut engine = Engine::builder()
+                .system("cursor", show_corners)
+                .build()
+                .expect("the game builds");
+            engine.set_render_size(extent.0, extent.1);
+            engine
+                .load_inline_scene(&case.scene())
+                .expect("the scene loads");
+            let (mut widest, mut closest) = (0.0_f32, f32::INFINITY);
+            for frame in 0..360 {
+                engine.advance_live();
+                widest = widest.max(height_of(&engine));
+                closest = closest.min(height_of(&engine));
+                let (lo, hi) = rect_px(&engine, clear_rect());
+                let at = [
+                    [lo[0], lo[1]],
+                    [hi[0], lo[1]],
+                    [hi[0], hi[1]],
+                    [lo[0], hi[1]],
+                ]
+                .map(|pixel| case.under(&engine, pixel));
+                let (least, most) = extent_of(&at);
+                for i in 0..2 {
+                    let held = if most[i] - least[i] > 2.0 * LIMIT {
+                        (least[i] + most[i]).abs() < 2e-3
+                    } else {
+                        least[i] >= -LIMIT - 1e-3 && most[i] <= LIMIT + 1e-3
+                    };
+                    assert!(
+                        held,
+                        "{case:?} {extent:?} frame {frame}: {least:?}..{most:?}"
+                    );
+                }
+            }
+            assert!(widest > 38.0 && closest < 20.0, "{closest}..{widest}");
+        }
+    }
+}
+
+#[test]
+fn a_rectangle_in_a_map_corner_is_shown_off_the_centre_of_the_clear_part() {
+    let shown = [[LIMIT - 8.0; 2], [LIMIT; 2]];
+    for extent in EXTENTS {
+        let mut engine = Engine::builder()
+            .system("cursor", idle)
+            .build()
+            .expect("the game builds");
+        engine.set_render_size(extent.0, extent.1);
+        engine
+            .load_inline_scene(&Limited::Facing.scene())
+            .expect("the scene loads");
+        engine.advance_live();
+        with_rig(engine.world_mut(), |rig| {
+            show_pan(rig, shown[0], shown[1], clear_rect(), PanTravel::Cut);
+        });
+        engine.advance_live();
+        let at = corner_pixels(Flat::Facing, &engine, shown);
+        let (least, most) = extent_of(&at);
+        let (lo, hi) = rect_px(&engine, clear_rect());
+        for i in 0..2 {
+            assert!(
+                least[i] >= lo[i] - ERROR_PX && most[i] <= hi[i] + ERROR_PX,
+                "{extent:?}: {at:?} in {lo:?}..{hi:?}"
+            );
+        }
+        // Toward the corner: right of the centre, and above it.
+        let off = [0, 1].map(|i| 0.5 * (least[i] + most[i]) - 0.5 * (lo[i] + hi[i]));
+        assert!(off[0] > 1.0 || off[1] < -1.0, "{extent:?}: {off:?}");
+    }
+}

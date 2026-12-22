@@ -6,7 +6,7 @@ use ludion_ecs::SemanticValidate;
 use serde_json::Value;
 
 use crate::rig::{
-    CameraRig, PanHeight, PanLimits, PanMargin, PanRig, PanXyRig, RigConfig, RigMode,
+    CameraRig, PanHeight, PanLimits, PanMargin, PanRig, PanXyRig, RigConfig, RigMode, ViewRect,
 };
 
 const NOT_NEGATIVE: &str = "must be a finite number, not negative";
@@ -377,6 +377,27 @@ fn limits_violations(
     }
 }
 
+/// The rules of the `rect` of the request at `/{request}`.
+fn view_rect_violations(request: &str, rect: &ViewRect, found: &mut Vec<(String, &'static str)>) {
+    let (min, max) = (rect.min, rect.max);
+    for axis in 0..2 {
+        for (name, value) in [("min", min[axis]), ("max", max[axis])] {
+            if !(0.0..=1.0).contains(&value) {
+                found.push((
+                    format!("/{request}/rect/{name}/{axis}"),
+                    "must be between 0 and 1",
+                ));
+            }
+        }
+        if min[axis] > max[axis] {
+            found.push((
+                format!("/{request}/rect/max/{axis}"),
+                "must be at least `min`",
+            ));
+        }
+    }
+}
+
 /// Every field of `rig` that breaks a range rule, as `(JSON Pointer, rule)` in declaration order.
 fn violations(rig: &CameraRig) -> Vec<(String, &'static str)> {
     let mut found: Vec<(String, &'static str)> = config_violations(&rig.rig)
@@ -440,20 +461,21 @@ fn violations(rig: &CameraRig) -> Vec<(String, &'static str)> {
                 found.push((format!("/glide/point/{axis}"), FINITE));
             }
         }
-        let (min, max) = (glide.rect.min, glide.rect.max);
+        view_rect_violations("glide", &glide.rect, &mut found);
+    }
+    if let Some(show) = &rig.show {
         for axis in 0..2 {
-            for (name, value) in [("min", min[axis]), ("max", max[axis])] {
-                if !(0.0..=1.0).contains(&value) {
-                    found.push((
-                        format!("/glide/rect/{name}/{axis}"),
-                        "must be between 0 and 1",
-                    ));
-                }
+            let (min, max) = (show.min[axis], show.max[axis]);
+            if !min.is_finite() {
+                found.push((format!("/show/min/{axis}"), FINITE));
             }
-            if min[axis] > max[axis] {
-                found.push((format!("/glide/rect/max/{axis}"), "must be at least `min`"));
+            if !max.is_finite() {
+                found.push((format!("/show/max/{axis}"), FINITE));
+            } else if max < min {
+                found.push((format!("/show/max/{axis}"), "must be at least `min`"));
             }
         }
+        view_rect_violations("show", &show.rect, &mut found);
     }
     for (pointer, value) in [
         ("/kick/half_life", rig.kick.half_life),
@@ -539,9 +561,9 @@ fn diagnostic(what: &str, pointer: &str, rule: &str) -> Diagnostic {
          at least `distance_min`, `pan_speed` non-negative, `zoom_step` in [0, 1), `glide_half_life` \
          non-negative, `bounds.min` <= `bounds.max`, `limits.min` <= `limits.max`, each \
          `limits.margin` side in [0, 1) with `left` + `right` and `top` + `bottom` below 1, a \
-         `glide` rect inside [0, 1] with `min` <= `max`, and `yaw_deg`, `focus`, `ground_y`, \
-         `bounds`, `limits`, `pan`, `zoom_notches`, `cursor`, the `glide` point and the `place` \
-         focus and distance finite; for `pan_xy` and `pan.view_height`, `view_height.start`, \
+         `glide` or `show` rect inside [0, 1] with `min` <= `max`, `show.min` <= `show.max`, and `yaw_deg`, `focus`, `ground_y`, \
+         `bounds`, `limits`, `pan`, `zoom_notches`, `cursor`, the `glide` point, the `show` \
+         corners and the `place` focus and distance finite; for `pan_xy` and `pan.view_height`, `view_height.start`, \
          `view_height.min` and `eye_distance` above 0, `view_height.max` at least `view_height.min`, `focus` and \
          `plane_z` finite, and the rest as for `pan`",
     )
@@ -577,8 +599,9 @@ impl SemanticValidate for CameraRig {
     /// `pan_speed` negative, `zoom_step` outside `[0, 1)`, `glide_half_life` negative, `bounds.min`
     /// above `bounds.max`, `limits.min` above `limits.max`, a `limits.margin` side outside `[0, 1)`
     /// or two opposite ones adding up to 1 or more, its other fields, `pan`, `zoom_notches`,
-    /// `cursor`, the `glide` point and the `place` focus and distance not finite; a `glide` rect
-    /// outside `[0, 1]` or with `min` above `max`. A value that does not deserialize is left to
+    /// `cursor`, the `glide` point, the `show` corners and the `place` focus and distance not finite;
+    /// `show.min` above `show.max`; a `glide` or `show` rect outside `[0, 1]` or with `min` above
+    /// `max`. A value that does not deserialize is left to
     /// the schema.
     fn validate_semantics(value: &Value) -> Vec<Diagnostic> {
         let Ok(rig) = serde_json::from_value::<CameraRig>(value.clone()) else {
@@ -937,6 +960,15 @@ mod tests {
         }
     }
 
+    fn show(min: [f32; 2], max: [f32; 2], lo: [f32; 2], hi: [f32; 2]) -> crate::PanShowRequest {
+        crate::PanShowRequest {
+            min,
+            max,
+            rect: crate::ViewRect { min: lo, max: hi },
+            travel: crate::PanTravel::Glide,
+        }
+    }
+
     #[test]
     fn pan_fields_are_checked() {
         for (pan, pointer) in [
@@ -1089,6 +1121,46 @@ mod tests {
                     ..CameraRig::default()
                 },
                 "/place/distance",
+            ),
+            (
+                CameraRig {
+                    show: Some(show([f32::NAN, 0.0], [1.0, 1.0], [0.0, 0.0], [1.0, 1.0])),
+                    ..CameraRig::default()
+                },
+                "/show/min/0",
+            ),
+            (
+                CameraRig {
+                    show: Some(show(
+                        [0.0, 0.0],
+                        [1.0, f32::INFINITY],
+                        [0.0, 0.0],
+                        [1.0, 1.0],
+                    )),
+                    ..CameraRig::default()
+                },
+                "/show/max/1",
+            ),
+            (
+                CameraRig {
+                    show: Some(show([2.0, 0.0], [1.0, 1.0], [0.0, 0.0], [1.0, 1.0])),
+                    ..CameraRig::default()
+                },
+                "/show/max/0",
+            ),
+            (
+                CameraRig {
+                    show: Some(show([0.0, 0.0], [1.0, 1.0], [-0.1, 0.0], [1.0, 1.0])),
+                    ..CameraRig::default()
+                },
+                "/show/rect/min/0",
+            ),
+            (
+                CameraRig {
+                    show: Some(show([0.0, 0.0], [1.0, 1.0], [0.0, 0.8], [1.0, 0.2])),
+                    ..CameraRig::default()
+                },
+                "/show/rect/max/1",
             ),
         ] {
             assert_eq!(

@@ -21,7 +21,8 @@
 //!
 //! `pan_xy` is `pan` on an XY plane. A rig that drives the visible height (`pan_xy`, or `pan` with
 //! `view_height`) holds and reports `L1556` on a perspective `Camera`. A pan rig with `limits` whose
-//! view meets the horizon runs without them and reports `L1557` once.
+//! view meets the horizon runs without them and reports `L1557` once. A request to show a rectangle
+//! on a pan rig that zooms by distance is ignored and reports `L1558` once.
 //!
 //! A `pan` rig needs no target and no path: its `target` only places it in [`ludion_camera::CameraZone`]s,
 //! so without a live one zones are skipped and nothing reports `L1305`. It never casts for collision
@@ -47,8 +48,8 @@ use std::sync::Arc;
 use std::cell::Cell;
 
 use ludion_camera::{
-    CameraRig, RigCollision, RigCollisionConfig, RigInput, RigMode, invalid_field, rig_focus,
-    step_rig, track_eye,
+    CameraRig, PanTravel, RigCollision, RigCollisionConfig, RigInput, RigMode, invalid_field,
+    rig_focus, step_rig, track_eye,
 };
 use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
@@ -269,11 +270,27 @@ pub fn camera_rig(world: &mut World, ctx: &SystemCtx) {
         drop_intents(world, entity);
         return;
     }
+    if rig.show.is_some() && rig.rig.mode.is_pan() && rig.rig.mode.view_height().is_none() {
+        let key = crate::diagnostics::offender_key(world, entity);
+        crate::diagnostics::report(
+            world,
+            code::CAMERA_RIG_SHOW_NEEDS_HEIGHT,
+            key,
+            format!(
+                "the `CameraRig` on {entity} was asked to show a rectangle (`show`, `show_pan`), \
+                 but it zooms by distance, so no visible height can be fitted; the request is \
+                 ignored: give `pan` a `view_height` and the `Camera` an orthographic projection, \
+                 or use `glide_pan` or `place_pan`"
+            ),
+        );
+    }
     let own = crate::sequences::entity_clock(world, entity, ctx);
     // Read after the zones, which may have swapped the mode.
     let cut = rig.state.snap
         || rig.state.last_applied.is_none()
-        || (rig.place.is_some() && rig.rig.mode.is_pan());
+        || (rig.place.is_some() && rig.rig.mode.is_pan())
+        || (rig.show.is_some_and(|show| show.travel == PanTravel::Cut)
+            && rig.rig.mode.view_height().is_some());
     let collides = rig.rig.collision.enabled && !rig.rig.mode.is_pan();
     let physics = world.resource::<PhysicsWorld>();
     let no_physics = collides && physics.is_none();
@@ -374,6 +391,7 @@ fn drop_intents(world: &mut World, entity: EntityId) {
         rig.drag = false;
         rig.glide = None;
         rig.place = None;
+        rig.show = None;
         // A held rig reads no drag, so a grab kept across the hold would pull the next press.
         rig.state.pan_grab = None;
     }

@@ -44,7 +44,7 @@ fn is_default_sensitivity(v: &f32) -> bool {
 
 /// The rig on the camera entity. `rig` is the authored configuration (writing a different value
 /// starts a timed blend), `shake` survives switches, `trauma`, `grounded`, `look_deg`, `pan`,
-/// `zoom_notches`, `cursor`, `drag`, `glide` and `place` are game-written inputs, `state` is engine-written. The kick, roll and FOV channels are game-written
+/// `zoom_notches`, `cursor`, `drag`, `glide`, `place` and `show` are game-written inputs, `state` is engine-written. The kick, roll and FOV channels are game-written
 /// too (the engine decays only the two kicks) and apply after aim. Every field defaults, so older documents keep loading.
 ///
 /// # Example
@@ -109,6 +109,11 @@ pub struct CameraRig {
     /// it, usually through [`place_pan`]; consumed like `pan`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub place: Option<PanPlace>,
+    /// A one-shot request for a pan rig that zooms by height: show a rectangle of the focus plane
+    /// inside a part of the screen. The game writes it, usually through [`show_pan`]; consumed like
+    /// `pan`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub show: Option<PanShowRequest>,
     /// Degrees of look per raw mouse count: the one sensitivity the sim ([`add_look_counts`]) and a
     /// late-latching presenter share.
     #[serde(skip_serializing_if = "is_default_sensitivity")]
@@ -155,6 +160,7 @@ impl Default for CameraRig {
             drag: false,
             glide: None,
             place: None,
+            show: None,
             look_deg_per_count: Self::DEFAULT_LOOK_DEG_PER_COUNT,
             kick: KickConfig::default(),
             kick_deg: [0.0; 3],
@@ -372,6 +378,46 @@ pub fn glide_pan(rig: &mut CameraRig, point: [f32; 2], rect: ViewRect) {
 pub fn place_pan(rig: &mut CameraRig, focus: [f32; 2], distance: Option<f32>) {
     if focus.iter().chain(&distance).all(|v| v.is_finite()) {
         rig.place = Some(PanPlace { focus, distance });
+    }
+}
+
+/// Asks a pan rig that zooms by height (`pan_xy`, or `pan` with `view_height`) to show the rectangle
+/// `min`..`max` of its focus plane (`[x, z]` or `[x, y]`) inside `rect`, at the smallest visible
+/// height that fits it, clamped to `view_height`: writes [`CameraRig::show`], and the last write in
+/// a tick wins. [`PanTravel::Glide`] eases there on the mode's `glide_half_life` unless the hand is
+/// on; [`PanTravel::Cut`] jumps and ignores the tick's other pan intents, but loses to
+/// [`place_pan`]. A call with a non-finite number is ignored.
+///
+/// # Example
+///
+/// ```
+/// use ludion_camera::{CameraRig, PanTravel, ViewRect, show_pan};
+///
+/// let mut rig = CameraRig::default();
+/// let rect = ViewRect { min: [0.25, 0.0], max: [1.0, 1.0] };
+/// show_pan(&mut rig, [0.0, 0.0], [40.0, 20.0], rect, PanTravel::Glide);
+/// assert_eq!(rig.show.map(|s| s.max), Some([40.0, 20.0]));
+/// ```
+pub fn show_pan(
+    rig: &mut CameraRig,
+    min: [f32; 2],
+    max: [f32; 2],
+    rect: ViewRect,
+    travel: PanTravel,
+) {
+    let finite = min
+        .iter()
+        .chain(&max)
+        .chain(&rect.min)
+        .chain(&rect.max)
+        .all(|v| v.is_finite());
+    if finite {
+        rig.show = Some(PanShowRequest {
+            min,
+            max,
+            rect,
+            travel,
+        });
     }
 }
 
@@ -912,6 +958,40 @@ pub struct PanPlace {
     pub distance: Option<f32>,
 }
 
+/// How a [`PanShowRequest`] gets there.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PanTravel {
+    /// Height and focus ease together on `glide_half_life`.
+    #[default]
+    Glide,
+    /// At once, like [`PanPlace`].
+    Cut,
+}
+
+/// A one-shot pan request: show the rectangle `min`..`max` of the focus plane inside `rect`.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq)]
+pub struct PanShowRequest {
+    /// The lowest corner, `[x, z]` on `pan`'s `ground_y` or `[x, y]` on `pan_xy`'s `plane_z`.
+    pub min: [f32; 2],
+    /// The highest corner; at least `min` on both axes.
+    pub max: [f32; 2],
+    /// Where in the view the rectangle must fit.
+    pub rect: ViewRect,
+    /// Glided to, or cut to.
+    #[serde(default)]
+    pub travel: PanTravel,
+}
+
+/// The visible height a running pan glide eases to.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq)]
+pub struct PanGlideZoom {
+    /// The height the glide arrives on.
+    pub goal: f32,
+    /// The height spring's velocity.
+    pub velocity: f32,
+}
+
 /// A running pan glide: the focus eases to `goal` on a critically damped spring.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq)]
 pub struct PanGlide {
@@ -919,6 +999,10 @@ pub struct PanGlide {
     pub goal: [f32; 2],
     /// The focus spring's velocity, per axis.
     pub velocity: [f32; 2],
+    /// The height gliding with the focus, for a shown rectangle; `None` for a glide that keeps the
+    /// zoom.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zoom: Option<PanGlideZoom>,
 }
 
 /// Critically damped spring half-lives, in gameplay seconds (`0` is rigid).

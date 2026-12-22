@@ -4,7 +4,7 @@ description: CameraRig (rail, boom, first-person, ground-plane pan) and CameraOf
 
 # Camera rigs
 
-**Scope:** the `CameraRig` component on a scene's camera entity: the `track` mode (the camera rides a `kind: path` rail after a target), the `first_person` mode (a rigid eye, game-written look), the `chase` and `follow` boom modes, the `pan` and `pan_xy` modes (a free focus over a ground or XY plane, no target), timed blends between configurations, `snap_rig`, trauma shake, `camera_relative` for a stick, the `camera` debug draw, `L1304`–`L1309`, `L1556`, `L1557`, `CameraZone` (rig switching by volume, `L1553`–`L1555`), `camera_occluders`, and the presentation `CameraOffset` (`L1332`–`L1334`). The path document is `ludion docs path`; the gameplay clock is `ludion docs game-clock`; the character the camera follows is `ludion docs motor`.
+**Scope:** the `CameraRig` component on a scene's camera entity: the `track` mode (the camera rides a `kind: path` rail after a target), the `first_person` mode (a rigid eye, game-written look), the `chase` and `follow` boom modes, the `pan` and `pan_xy` modes (a free focus over a ground or XY plane, no target), timed blends between configurations, `snap_rig`, trauma shake, `camera_relative` for a stick, the `camera` debug draw, `L1304`–`L1309`, `L1556`–`L1558`, `CameraZone` (rig switching by volume, `L1553`–`L1555`), `camera_occluders`, and the presentation `CameraOffset` (`L1332`–`L1334`). The path document is `ludion docs path`; the gameplay clock is `ludion docs game-clock`; the character the camera follows is `ludion docs motor`.
 
 A rig is **sim**: it writes the camera's `Transform` (and the perspective `fov_y_deg`) from a system, so the pose is hashed, replayed and safe to unproject through. That is why a `CameraRig` camera is not presentation (`ludion docs presentation`).
 
@@ -140,7 +140,7 @@ Runnable: `crates/ludion/examples/chase_camera.rs`.
 
 ## Pan
 
-A camera that looks down at a free **focus** point on a horizontal ground plane (`mode: {pan: {..}}`), at an authored yaw and pitch and a game-controlled distance, with no target. The game writes a stick, zoom notches, a cursor, a drag, glide requests and a `place_pan` cut; the rig owns the math and keeps `state.pan_focus` / `state.pan_distance` (hashed, snapshotted). `pan_xy` does the same on an XY plane seen along -Z; it, and `pan` with `view_height`, zoom the orthographic `Camera`'s height (`state.pan_height`) and need one (`L1556`). Fields, drag, cursor zoom, visible limits, glide, edge pan: `ludion docs camera-pan`; the XY plane and `view_height`: `ludion docs camera-pan-xy`.
+A camera that looks down at a free **focus** point on a horizontal ground plane (`mode: {pan: {..}}`), at an authored yaw and pitch and a game-controlled distance, with no target. The game writes a stick, zoom notches, a cursor, a drag, glide requests, `show_pan` rectangles and a `place_pan` cut; the rig owns the math and keeps `state.pan_focus` / `state.pan_distance` (hashed, snapshotted). `pan_xy` does the same on an XY plane seen along -Z; it, and `pan` with `view_height`, zoom the orthographic `Camera`'s height (`state.pan_height`) and need one (`L1556`). Fields, drag, cursor zoom, visible limits, glide, edge pan: `ludion docs camera-pan`; the XY plane and `view_height`: `ludion docs camera-pan-xy`.
 
 ## Collision
 
@@ -289,6 +289,7 @@ On `L1304`–`L1307` and `L1309` the rig **holds its pose**; on `L1308` the lowe
 | L1555 | the target is in two top-priority zones; the lower id wins (warning, once per pair) |
 | L1556 | `pan_xy`, or `pan` with `view_height`, on a perspective `Camera`, or a `CameraZone` switching to one (`check-scene`) |
 | L1557 | `pan` `limits` with a view corner at the horizon; the limits are skipped (warning, once) |
+| L1558 | `show` (`show_pan`) on a `pan` rig that zooms by distance; the request is ignored (once) |
 | L1308 | more than one `CameraRig`; only the lowest entity id runs |
 | L1309 | the camera entity has a `Parent` (the rig writes a world-space pose) |
 | L1332 | a `CameraOffset` field is non-finite |

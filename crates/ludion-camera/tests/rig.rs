@@ -2,11 +2,12 @@
 
 use ludion_camera::{
     Blend, BlendCurve, BlendIn, CameraRig, ChaseRig, FirstPersonRig, FollowRig, Framing,
-    KickConfig, LookAhead, PanBounds, PanHeight, PanLimits, PanMargin, PanPlace, PanRig, PanXyRig,
-    Recenter, RigCollision, RigCollisionConfig, RigConfig, RigInput, RigMode, RigOutput, Springs,
-    TrackRig, ViewRect, add_fov_kick, add_kick, add_look, add_look_counts, add_pan, add_trauma,
-    add_zoom, camera_relative, camera_relative_yaw, drag_pan, glide_pan, look_from_counts,
-    orbit_eye, place_pan, resolved_camera, set_look, set_pan_cursor, snap_rig, step_rig,
+    KickConfig, LookAhead, PanBounds, PanHeight, PanLimits, PanMargin, PanPlace, PanRig, PanTravel,
+    PanXyRig, Recenter, RigCollision, RigCollisionConfig, RigConfig, RigInput, RigMode, RigOutput,
+    Springs, TrackRig, ViewRect, add_fov_kick, add_kick, add_look, add_look_counts, add_pan,
+    add_trauma, add_zoom, camera_relative, camera_relative_yaw, drag_pan, glide_pan,
+    look_from_counts, orbit_eye, place_pan, resolved_camera, set_look, set_pan_cursor, show_pan,
+    snap_rig, step_rig,
 };
 use ludion_core::math::{euler_xyz_degrees_to_quat, quat_rotate};
 use ludion_core::time::FrameIndex;
@@ -3429,4 +3430,387 @@ fn an_idle_rig_at_an_edge_moves_no_bit() {
             );
         }
     }
+}
+
+// ── show a rectangle ─────────────────────────────────────────────────────────────────────────────
+
+const FULL: ViewRect = ViewRect {
+    min: [0.0; 2],
+    max: [1.0; 2],
+};
+
+/// A `pan_xy` rig at the origin, height 12 in `4..=40`, posed at frame 0 on a 1280x720 view.
+fn showing(xy: PanXyRig) -> CameraRig {
+    let mut rig = xy_rig(xy);
+    pan_cursor_tick(&mut rig, 0, DT, None);
+    rig
+}
+
+fn height(rig: &CameraRig) -> f32 {
+    rig.state.pan_height.expect("zoomed by height")
+}
+
+fn focus(rig: &CameraRig) -> [f32; 2] {
+    rig.state.pan_focus.expect("in a pan mode")
+}
+
+/// Cuts to the rectangle and returns the height and focus.
+fn cut_to(min: [f32; 2], max: [f32; 2], rect: ViewRect) -> (f32, [f32; 2]) {
+    let mut rig = showing(PanXyRig::default());
+    show_pan(&mut rig, min, max, rect, PanTravel::Cut);
+    pan_cursor_tick(&mut rig, 1, DT, None);
+    assert_eq!(rig.state.pan_glide, None);
+    (height(&rig), focus(&rig))
+}
+
+/// Starts a glide to a rectangle 32 by 18 around `[40, 20]`, whose height is 18.
+fn show_tick(rig: &mut CameraRig, frame: u64) {
+    show_pan(rig, [24.0, 11.0], [56.0, 29.0], FULL, PanTravel::Glide);
+    pan_cursor_tick(rig, frame, DT, None);
+}
+
+/// A rig four ticks into [`show_tick`]'s glide.
+fn mid_show() -> CameraRig {
+    let mut rig = showing(PanXyRig::default());
+    show_tick(&mut rig, 1);
+    for k in 2..5 {
+        pan_cursor_tick(&mut rig, k, DT, None);
+    }
+    assert!(rig.state.pan_glide.and_then(|g| g.zoom).is_some());
+    rig
+}
+
+#[test]
+fn a_show_takes_the_smallest_height_that_holds_both_sides() {
+    let (h, at) = cut_to([0.0, 0.0], [32.0, 9.0], FULL);
+    assert!((h - 18.0).abs() < 1e-4, "the width decides: {h}");
+    assert!((at[0] - 16.0).abs() < 1e-4 && (at[1] - 4.5).abs() < 1e-4);
+    let (h, _) = cut_to([0.0, 0.0], [8.0, 9.0], FULL);
+    assert!((h - 9.0).abs() < 1e-4, "the height decides: {h}");
+}
+
+#[test]
+fn a_side_of_zero_length_asks_for_nothing_on_its_axis() {
+    let (h, _) = cut_to([0.0, 2.0], [32.0, 2.0], FULL);
+    assert!((h - 18.0).abs() < 1e-4, "{h}");
+    let (h, _) = cut_to([3.0, 0.0], [3.0, 9.0], FULL);
+    assert!((h - 9.0).abs() < 1e-4, "{h}");
+    // A point is shown at the closest height.
+    assert_eq!(cut_to([3.0, 2.0], [3.0, 2.0], FULL), (4.0, [3.0, 2.0]));
+    // A `rect` side of zero length holds no longer side.
+    let flat = ViewRect {
+        min: [0.0, 0.5],
+        max: [1.0, 0.5],
+    };
+    assert_eq!(cut_to([0.0, 0.0], [8.0, 9.0], flat).0, 40.0);
+    // Both zero on one axis: that axis asks for nothing.
+    let (h, _) = cut_to([0.0, 2.0], [32.0, 2.0], flat);
+    assert!((h - 18.0).abs() < 1e-4, "{h}");
+    let dot = ViewRect {
+        min: [0.5, 0.5],
+        max: [0.5, 0.5],
+    };
+    assert_eq!(cut_to([3.0, 2.0], [3.0, 2.0], dot), (4.0, [3.0, 2.0]));
+}
+
+#[test]
+fn a_rectangle_too_big_for_the_range_is_centred_at_the_greatest_height() {
+    let (h, at) = cut_to([-400.0, -100.0], [600.0, 500.0], FULL);
+    assert_eq!(h, 40.0);
+    assert_eq!(at, [100.0, 200.0]);
+}
+
+#[test]
+fn a_show_springs_height_and_focus_and_arrives_on_both_at_once() {
+    let mut rig = showing(PanXyRig::default());
+    show_tick(&mut rig, 1);
+    let glide = rig.state.pan_glide.expect("a glide runs");
+    let goal_height = glide.zoom.expect("with the height").goal;
+    let (mut last_height, mut last_focus) = (12.0, [0.0_f32; 2]);
+    let mut k = 2;
+    while rig.state.pan_glide.is_some() {
+        let (h, at) = (height(&rig), focus(&rig));
+        assert!(h >= last_height && h <= goal_height, "tick {k}: {h}");
+        for i in 0..2 {
+            assert!(at[i] >= last_focus[i] && at[i] <= glide.goal[i], "tick {k}");
+        }
+        (last_height, last_focus) = (h, at);
+        pan_cursor_tick(&mut rig, k, DT, None);
+        k += 1;
+        assert!(k < 240, "arrives within 4 s");
+    }
+    assert_eq!(height(&rig), goal_height);
+    assert_eq!(focus(&rig), glide.goal);
+}
+
+#[test]
+fn a_show_with_no_half_life_arrives_on_its_tick() {
+    let mut rig = showing(PanXyRig {
+        glide_half_life: 0.0,
+        ..PanXyRig::default()
+    });
+    show_tick(&mut rig, 1);
+    assert_eq!(rig.state.pan_glide, None);
+    assert!((height(&rig) - 18.0).abs() < 1e-4);
+    assert_eq!(focus(&rig), [40.0, 20.0]);
+}
+
+#[test]
+fn a_show_already_met_moves_no_bit() {
+    let mut rig = showing(PanXyRig::default());
+    show_pan(&mut rig, [24.0, 11.0], [56.0, 29.0], FULL, PanTravel::Cut);
+    pan_cursor_tick(&mut rig, 1, DT, None);
+    let before = (height(&rig).to_bits(), focus_bits(&rig));
+    for k in 2..6 {
+        show_tick(&mut rig, k);
+        assert_eq!(rig.state.pan_glide, None);
+        assert_eq!((height(&rig).to_bits(), focus_bits(&rig)), before);
+    }
+}
+
+#[test]
+fn the_fit_is_not_redone_for_a_new_viewport() {
+    let mut rig = mid_show();
+    let goal = rig.state.pan_glide.expect("running");
+    sized_tick(&mut rig, 5, Some((720, 1280)));
+    let after = rig.state.pan_glide.expect("running");
+    assert_eq!(after.goal, goal.goal);
+    assert_eq!(after.zoom.map(|z| z.goal), goal.zoom.map(|z| z.goal));
+}
+
+#[test]
+fn the_hand_cancels_a_show_where_it_is_and_beats_a_new_one() {
+    let hands: [fn(&mut CameraRig); 3] = [
+        |rig| add_pan(rig, 1.0, 0.0),
+        |rig| add_zoom(rig, 1.0),
+        |rig| drag_pan(rig, [700.0, 400.0]),
+    ];
+    for hand in hands {
+        let mut rig = mid_show();
+        let before = height(&rig);
+        hand(&mut rig);
+        show_pan(&mut rig, [0.0, 0.0], [8.0, 8.0], FULL, PanTravel::Glide);
+        pan_cursor_tick(&mut rig, 5, DT, None);
+        assert_eq!(rig.state.pan_glide, None);
+        assert!(height(&rig) <= before, "the height stopped");
+    }
+}
+
+#[test]
+fn a_place_beats_a_cut_show_and_a_cut_show_beats_the_hand() {
+    let mut rig = mid_show();
+    show_pan(&mut rig, [0.0, 0.0], [32.0, 9.0], FULL, PanTravel::Cut);
+    place_pan(&mut rig, [-7.0, 3.0], Some(20.0));
+    pan_cursor_tick(&mut rig, 5, DT, None);
+    assert_eq!((height(&rig), focus(&rig)), (20.0, [-7.0, 3.0]));
+    assert_eq!(rig.state.pan_glide, None);
+
+    let mut rig = mid_show();
+    add_pan(&mut rig, 1.0, 1.0);
+    add_zoom(&mut rig, 3.0);
+    drag_pan(&mut rig, [700.0, 400.0]);
+    show_pan(&mut rig, [3.0, 2.0], [3.0, 2.0], FULL, PanTravel::Cut);
+    pan_cursor_tick(&mut rig, 5, DT, None);
+    assert_eq!((height(&rig), focus(&rig)), (4.0, [3.0, 2.0]));
+    assert_eq!((rig.state.pan_glide, rig.state.pan_grab), (None, None));
+}
+
+#[test]
+fn a_gliding_show_beats_a_glide_request_and_replaces_a_running_glide() {
+    let mut rig = showing(PanXyRig::default());
+    glide_pan(&mut rig, [-90.0, 0.0], SHOWN);
+    show_tick(&mut rig, 1);
+    let glide = rig.state.pan_glide.expect("running");
+    assert_eq!(glide.goal, [40.0, 20.0]);
+    assert!(glide.zoom.is_some());
+
+    let mut rig = showing(PanXyRig::default());
+    glide_tick(&mut rig, 1, [-90.0, 0.0], SHOWN);
+    assert!(rig.state.pan_glide.is_some_and(|g| g.zoom.is_none()));
+    show_tick(&mut rig, 2);
+    assert_eq!(rig.state.pan_glide.map(|g| g.goal), Some([40.0, 20.0]));
+}
+
+#[test]
+fn a_second_show_keeps_both_velocities() {
+    let mut rig = mid_show();
+    let old = rig.state.pan_glide.expect("running");
+    let old_zoom = old.zoom.expect("with the height");
+    assert!(old.velocity[0] > 0.0 && old_zoom.velocity > 0.0);
+    let mut at_rest = rig.clone();
+    let glide = at_rest.state.pan_glide.as_mut().unwrap();
+    glide.velocity = [0.0; 2];
+    glide.zoom.as_mut().unwrap().velocity = 0.0;
+    for rig in [&mut rig, &mut at_rest] {
+        show_pan(rig, [-60.0, -40.0], [-59.0, -39.0], FULL, PanTravel::Glide);
+        pan_cursor_tick(rig, 5, DT, None);
+    }
+    assert!(height(&rig) > height(&at_rest));
+    assert!(focus(&rig)[0] > focus(&at_rest)[0]);
+}
+
+#[test]
+fn a_glide_that_replaces_a_show_keeps_the_focus_velocity_and_stops_the_height() {
+    let mut rig = mid_show();
+    let (h, velocity) = (height(&rig), rig.state.pan_glide.unwrap().velocity);
+    let mut at_rest = rig.clone();
+    at_rest.state.pan_glide.as_mut().unwrap().velocity = [0.0; 2];
+    assert!(velocity[0] > 0.0);
+    glide_tick(&mut rig, 5, [-90.0, 0.0], SHOWN);
+    glide_tick(&mut at_rest, 5, [-90.0, 0.0], SHOWN);
+    assert_eq!(height(&rig), h);
+    assert_eq!(rig.state.pan_glide.and_then(|g| g.zoom), None);
+    assert!(focus(&rig)[0] > focus(&at_rest)[0]);
+}
+
+#[test]
+fn a_narrower_range_or_bounds_mid_show_still_ends() {
+    let mut rig = mid_show();
+    rig.rig = boom_cfg(
+        RigMode::PanXy(PanXyRig {
+            view_height: PanHeight {
+                start: 12.0,
+                min: 4.0,
+                max: 14.0,
+            },
+            bounds: Some(PanBounds {
+                min: [-5.0, -5.0],
+                max: [5.0, 5.0],
+            }),
+            ..PanXyRig::default()
+        }),
+        0.0,
+    );
+    settle(&mut rig, 5);
+    assert_eq!((height(&rig), focus(&rig)), (14.0, [5.0, 5.0]));
+}
+
+/// `pan` with a `view_height`, at `pitch_deg`.
+fn zoomed_pan(pitch_deg: f32) -> PanRig {
+    PanRig {
+        pitch_deg,
+        view_height: Some(PanHeight {
+            start: 12.0,
+            min: 4.0,
+            max: 40.0,
+        }),
+        ..PanRig::default()
+    }
+}
+
+#[test]
+fn a_config_that_drops_view_height_mid_show_ends_it() {
+    let mut rig = posed_pan(zoomed_pan(65.0));
+    show_tick(&mut rig, 1);
+    assert!(rig.state.pan_glide.and_then(|g| g.zoom).is_some());
+    let pan = PanRig::default();
+    let distance = pan.distance;
+    rig.rig = boom_cfg(RigMode::Pan(pan), 0.0);
+    pan_cursor_tick(&mut rig, 2, DT, None);
+    assert_eq!(rig.state.pan_glide, None);
+    assert_eq!(rig.state.pan_height, None);
+    assert_eq!(rig.state.pan_distance, Some(distance));
+}
+
+#[test]
+fn a_show_on_a_rig_that_zooms_by_distance_changes_nothing() {
+    for travel in [PanTravel::Glide, PanTravel::Cut] {
+        let mut rig = posed_pan(PanRig::default());
+        glide_tick(&mut rig, 1, [30.0, 0.0], SHOWN);
+        assert!(rig.state.pan_glide.is_some());
+        let mut twin = rig.clone();
+        show_pan(&mut rig, [0.0, 0.0], [8.0, 8.0], FULL, travel);
+        pan_cursor_tick(&mut rig, 2, DT, None);
+        pan_cursor_tick(&mut twin, 2, DT, None);
+        assert_eq!(rig, twin);
+    }
+}
+
+#[test]
+fn a_show_without_a_view_or_a_steep_enough_pitch_is_dropped() {
+    for travel in [PanTravel::Glide, PanTravel::Cut] {
+        let mut rig = showing(PanXyRig::default());
+        show_pan(&mut rig, [0.0, 0.0], [32.0, 9.0], FULL, travel);
+        sized_tick(&mut rig, 1, None);
+        assert_eq!((rig.state.pan_glide, rig.show), (None, None));
+        assert_eq!((height(&rig), focus(&rig)), (12.0, [0.0; 2]));
+
+        let mut rig = posed_pan(zoomed_pan(0.5));
+        show_pan(&mut rig, [0.0, 0.0], [32.0, 9.0], FULL, travel);
+        pan_cursor_tick(&mut rig, 1, DT, None);
+        assert_eq!((rig.state.pan_glide, height(&rig)), (None, 12.0));
+    }
+}
+
+#[test]
+fn a_show_call_with_a_non_finite_number_is_ignored() {
+    let mut rig = CameraRig::default();
+    show_pan(&mut rig, [f32::NAN, 0.0], [1.0, 1.0], FULL, PanTravel::Cut);
+    show_pan(
+        &mut rig,
+        [0.0; 2],
+        [1.0, f32::INFINITY],
+        FULL,
+        PanTravel::Cut,
+    );
+    assert_eq!(rig.show, None);
+}
+
+#[test]
+fn another_mode_drops_a_show_unread() {
+    let mut rig = follow_rig();
+    show_pan(&mut rig, [0.0; 2], [8.0, 8.0], FULL, PanTravel::Cut);
+    fp_tick(&mut rig, [0.0; 3], 0);
+    assert_eq!(rig.show, None);
+}
+
+#[test]
+fn no_show_or_zoom_key_is_serialized_without_the_feature() {
+    let mut rig = posed_pan(PanRig::default());
+    glide_tick(&mut rig, 1, [30.0, 0.0], SHOWN);
+    let value = serde_json::to_value(&rig).unwrap();
+    assert!(value.get("show").is_none());
+    let glide = &value["state"]["pan_glide"];
+    assert!(glide.is_object() && glide.get("zoom").is_none());
+}
+
+#[test]
+fn a_glide_from_a_view_the_limits_centre_still_reaches_its_corner() {
+    let xy = || PanXyRig {
+        limits: limits(MAP[0], MAP[1], PanMargin::default()),
+        ..PanXyRig::default()
+    };
+    let corner = |rig: &mut CameraRig, travel| {
+        show_pan(rig, [90.0, 50.0], [98.0, 58.0], FULL, travel);
+    };
+    let mut direct = showing(xy());
+    corner(&mut direct, PanTravel::Cut);
+    pan_cursor_tick(&mut direct, 1, DT, None);
+
+    // The widest view is centred on the map, where the goal clamped at this height would stay.
+    let mut rig = showing(xy());
+    show_pan(&mut rig, MAP[0], MAP[1], FULL, PanTravel::Cut);
+    pan_cursor_tick(&mut rig, 1, DT, None);
+    corner(&mut rig, PanTravel::Glide);
+    pan_cursor_tick(&mut rig, 2, DT, None);
+    settle(&mut rig, 3);
+    assert_eq!(height(&rig), height(&direct));
+    assert_eq!(focus(&rig), focus(&direct));
+}
+
+#[test]
+fn a_cut_show_drops_a_running_blend() {
+    let mut rig = showing(PanXyRig::default());
+    rig.rig = boom_cfg(
+        RigMode::PanXy(PanXyRig {
+            plane_z: 3.0,
+            ..PanXyRig::default()
+        }),
+        1.0,
+    );
+    pan_cursor_tick(&mut rig, 1, DT, None);
+    assert!(rig.state.blend.is_some());
+    show_pan(&mut rig, [0.0, 0.0], [32.0, 9.0], FULL, PanTravel::Cut);
+    pan_cursor_tick(&mut rig, 2, DT, None);
+    assert_eq!(rig.state.blend, None);
 }

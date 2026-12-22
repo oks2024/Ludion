@@ -48,7 +48,7 @@ CameraRig:
 - `add_pan(rig, x, y)` and `add_zoom(rig, notches)` accumulate and drop non-finite values. Write the **raw** stick each tick: a full stick (magnitude 1, not clamped) moves the focus `pan_speed × current zoom` (the distance, or the visible height) metres per second of **sim** time, mapped through the posed yaw, so `[0, 1]` is up the screen. Positive notches zoom **in**.
 - `place_pan(rig, [x, z], zoom)` cuts to a view on the next pan tick: focus clamped to `bounds`, zoom (the visible height where the rig zooms by height, else the distance) to its limits, `None` keeps the current one. Glide, drag grab and any running blend (a same-tick config write's too) are dropped, and pose and presenter cut with no smear.
   It beats that tick's stick, notches, drag and glide request, and leaves trauma, shake, kicks and all other state alone. The last valid call in a tick wins; a non-finite number is ignored, and one written to `place` directly is `L1304` at `/place/focus/0`, `/place/focus/1` or `/place/distance`.
-- Every mode zeroes `pan`, `zoom_notches`, `cursor`, `drag`, `glide` and `place` every tick, a held pose included, and only the pan modes read them, so input written elsewhere never pops on the switch.
+- Every mode zeroes `pan`, `zoom_notches`, `cursor`, `drag`, `glide`, `place` and `show` every tick, a held pose included, and only the pan modes read them, so input written elsewhere never pops on the switch.
 - Pan and zoom apply on every tick, **held gameplay clock included**. Trauma, kicks and the shake clock stay on gameplay time. `springs`, `look_ahead`, `vertical_anchor`, `focus_offset` and `look_deg` are ignored; `fov_y_deg`, `blend_in`, shake, kick and roll apply.
 
 ## Drag and cursor zoom

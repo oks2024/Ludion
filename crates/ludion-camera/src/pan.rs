@@ -9,15 +9,15 @@ use ludion_core::math::{powf, sin_cos, sqrt, tan};
 use crate::orbit::orbit_eye;
 use crate::relative::camera_relative_yaw;
 use crate::rig::{
-    Aim, PanBounds, PanGlide, PanGlideRequest, PanHeight, PanLimits, PanMargin, PanPlace, PanRig,
-    PanXyRig, RigMode, RigState,
+    Aim, PanBounds, PanGlide, PanGlideRequest, PanGlideZoom, PanHeight, PanLimits, PanMargin,
+    PanPlace, PanRig, PanShowRequest, PanTravel, PanXyRig, RigMode, RigState,
 };
 use crate::spring::{spring_step, wrap180};
 
 const DEG_TO_RAD: f32 = core::f32::consts::PI / 180.0;
 /// `sin(1°)`: a ray descending less than this meets the ground too far out to anchor on.
 const MIN_DESCENT: f32 = 0.017_452_406;
-/// A glide this close (metres, per axis) to its goal arrives on it exactly.
+/// A glide this close (metres, per axis and in height) to its goal arrives on it exactly.
 const GLIDE_REST: f32 = 1e-3;
 
 /// Where the focus lives and how the camera looks at it.
@@ -161,6 +161,7 @@ pub(crate) struct PanIntents {
     pub(crate) drag: bool,
     pub(crate) glide: Option<PanGlideRequest>,
     pub(crate) place: Option<PanPlace>,
+    pub(crate) show: Option<PanShowRequest>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -350,6 +351,55 @@ fn glide_goal(
         .then(|| clamp_focus(pan, Some(view), goal, zoom))
 }
 
+/// The smallest height in the range `..=max` at which the screen box of the request's four corners
+/// fits its `rect`. A side of zero length asks for nothing on its axis; a `rect` side of zero length
+/// holds no longer side, which gives the greatest height.
+fn show_height(pan: &PanView, view: CursorView, request: PanShowRequest, max: f32) -> Option<f32> {
+    // An orthographic offset is linear in the pixel and in the height, so the offsets of one
+    // half-view right and up at any one height describe it; the greatest keeps precision.
+    let a = cursor_offset(pan, view, [view.width, 0.5 * view.height], max)?;
+    let b = cursor_offset(pan, view, [0.5 * view.width, 0.0], max)?;
+    let det = (a[0] * b[1] - a[1] * b[0]).abs();
+    let e = [0, 1].map(|i| 0.5 * request.max[i] - 0.5 * request.min[i]);
+    // The corner box's sides as fractions of the view at `max`.
+    let sides = [
+        (b[1].abs() * e[0] + b[0].abs() * e[1]) / det,
+        (a[1].abs() * e[0] + a[0].abs() * e[1]) / det,
+    ];
+    let need = [0, 1].map(|i| {
+        if sides[i] > 0.0 {
+            max * sides[i] / (request.rect.max[i] - request.rect.min[i])
+        } else {
+            0.0
+        }
+    });
+    Some(pan.clamp_zoom(need[0].max(need[1])))
+}
+
+/// The focus and visible height that show the request's rectangle: [`show_height`], with the
+/// rectangle's centre on the centre of `rect` as far as the bounds and limits let it. `None` for a
+/// rig that zooms by distance, without a view, or for a ground ray descending under 1°.
+fn show_goal(
+    pan: &PanView,
+    view: Option<CursorView>,
+    request: PanShowRequest,
+) -> Option<([f32; 2], f32)> {
+    let Zoom::Height { range, .. } = pan.zoom else {
+        return None;
+    };
+    let view = view?;
+    let height = show_height(pan, view, request, range.max)?;
+    let rect = request.rect;
+    let pixel = [
+        view.width * (0.5 * rect.min[0] + 0.5 * rect.max[0]),
+        view.height * (0.5 * rect.min[1] + 0.5 * rect.max[1]),
+    ];
+    let offset = cursor_offset(pan, view, pixel, height)?;
+    let focus = [0, 1].map(|i| 0.5 * request.min[i] + 0.5 * request.max[i] - offset[i]);
+    let focus = clamp_focus(pan, Some(view), focus, height);
+    (height.is_finite() && focus.iter().all(|v| v.is_finite())).then_some((focus, height))
+}
+
 /// The focus a rig entering a pan mode without pan state starts on: the point of its plane under
 /// `aim`, else the authored focus. On the ground, a hit farther from the eye than a fully
 /// zoomed-out pan eye is from its focus height (`distance_max / sin(pitch_deg)`) counts as none: a
@@ -512,9 +562,10 @@ pub(crate) fn rest(state: &mut RigState, pan: &PanView, aim: Option<Aim>) {
 /// directly onto `[x, y]` on an XY plane), and a held drag overrides both to keep the grabbed point
 /// under the cursor. A glide request, ignored on a tick the hand (stick, notches, drag) is on,
 /// starts a spring to the nearest focus that shows its point inside its rectangle; the hand also
-/// cancels a running glide. The glide spring runs on sim `dt`. The bounds, then the limits at the
-/// tick's new zoom, clamp last and never move the grab. A place wins the tick: it cuts to its focus
-/// and zoom, dropping the glide, the grab and any blend. Returns what [`place`] does.
+/// cancels a running glide. A gliding show request goes before it and springs focus and height
+/// together. The glide springs run on sim `dt`. The bounds, then the limits at the tick's new zoom,
+/// clamp last and never move the grab. A place wins the tick, then a show that cuts: each cuts to
+/// its focus and zoom, dropping the glide, the grab and any blend. Returns what [`place`] does.
 pub(crate) fn drive(
     state: &mut RigState,
     pan: &PanView,
@@ -524,15 +575,42 @@ pub(crate) fn drive(
     dt: f32,
 ) -> bool {
     let d0 = pan.zoom_of(state);
-    if let Some(at) = intents.place {
+    let shown = intents
+        .show
+        .and_then(|request| Some((request.travel, show_goal(pan, view, request)?)));
+    let cut = match (intents.place, shown) {
+        (Some(at), _) => Some((at.focus, at.distance.unwrap_or(d0))),
+        (None, Some((PanTravel::Cut, goal))) => Some(goal),
+        _ => None,
+    };
+    if let Some((focus, zoom)) = cut {
         state.pan_glide = None;
         state.pan_grab = None;
         state.blend = None;
-        return place(state, pan, view, at.focus, at.distance.unwrap_or(d0));
+        return place(state, pan, view, focus, zoom);
+    }
+    // A height glide outlives a config write that leaves nothing to glide.
+    if matches!(pan.zoom, Zoom::Distance { .. })
+        && state.pan_glide.is_some_and(|glide| glide.zoom.is_some())
+    {
+        state.pan_glide = None;
     }
     let hand = intents.stick != [0.0; 2] || intents.notches != 0.0 || intents.drag;
     if hand {
         state.pan_glide = None;
+    } else if let Some((PanTravel::Glide, (goal, height))) = shown {
+        let focus = state.pan_focus.unwrap_or(pan.focus);
+        let running = state.pan_glide;
+        state.pan_glide = (goal != focus || height != d0).then(|| PanGlide {
+            goal,
+            velocity: running.map_or([0.0; 2], |glide| glide.velocity),
+            zoom: Some(PanGlideZoom {
+                goal: height,
+                velocity: running
+                    .and_then(|glide| glide.zoom)
+                    .map_or(0.0, |zoom| zoom.velocity),
+            }),
+        });
     } else if let Some(request) = intents.glide {
         let focus = state.pan_focus.unwrap_or(pan.focus);
         let goal = glide_goal(pan, view, request, focus, pan.clamp_zoom(d0));
@@ -541,10 +619,19 @@ pub(crate) fn drive(
             state.pan_glide = (goal != focus).then(|| PanGlide {
                 goal,
                 velocity: state.pan_glide.map_or([0.0; 2], |glide| glide.velocity),
+                zoom: None,
             });
         }
     }
-    let zoom = pan.clamp_zoom(d0 * powf(1.0 - pan.zoom_step, intents.notches));
+    let mut zoom = pan.clamp_zoom(d0 * powf(1.0 - pan.zoom_step, intents.notches));
+    // A shown rectangle's glide moves the height first: all that follows is at the new one.
+    let mut height_glide = state.pan_glide.and_then(|glide| glide.zoom);
+    if let Some(glide) = &mut height_glide {
+        let goal = pan.clamp_zoom(glide.goal);
+        let (next, velocity) = spring_step(zoom, glide.velocity, goal, pan.glide_half_life, dt);
+        zoom = pan.clamp_zoom(next);
+        glide.velocity = velocity;
+    }
     let offset = |at: f32| {
         view.zip(intents.cursor)
             .and_then(|(view, cursor)| cursor_offset(pan, view, cursor, at))
@@ -588,9 +675,28 @@ pub(crate) fn drive(
             (next[i], velocity[i]) =
                 spring_step(focus[i], velocity[i], goal[i], pan.glide_half_life, dt);
         }
-        let arrived = (0..2).all(|i| (goal[i] - next[i]).abs() < GLIDE_REST);
-        state.pan_glide = (!arrived).then_some(PanGlide { goal, velocity });
-        focus = if arrived { goal } else { next };
+        let height_goal = height_glide.map(|height| pan.clamp_zoom(height.goal));
+        let arrived = (0..2).all(|i| (goal[i] - next[i]).abs() < GLIDE_REST)
+            && height_goal.is_none_or(|height| (height - zoom).abs() < GLIDE_REST);
+        // While the height glides the requested goal is kept: clamped at a wider view it would be
+        // lost to the limits.
+        state.pan_glide = (!arrived).then_some(PanGlide {
+            goal: if height_glide.is_some() {
+                glide.goal
+            } else {
+                goal
+            },
+            velocity,
+            zoom: height_glide,
+        });
+        focus = if !arrived {
+            next
+        } else if let Some(height) = height_goal {
+            zoom = height;
+            clamp_focus(pan, view, glide.goal, height)
+        } else {
+            goal
+        };
     }
     place(state, pan, view, focus, zoom)
 }

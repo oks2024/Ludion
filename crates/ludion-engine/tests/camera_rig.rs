@@ -16,9 +16,9 @@ use ludion_ecs::{SystemCtx, World};
 use ludion_engine::live::{StampedCommand, run_live, shutdown_channel};
 use ludion_engine::{
     Camera, CameraOffset, CameraRig, ChaseRig, DebugCategories, Egress, EgressChannels, Engine,
-    EngineBuilder, Name, RigConfig, RigMode, Transform, ViewRect, add_kick, add_look, add_pan,
-    add_trauma, add_zoom, drag_pan, drive_hashes, glide_pan, orbit_eye, place_pan,
-    replay_hashes_with, set_look, set_pan_cursor, snap_rig,
+    EngineBuilder, Name, PanTravel, RigConfig, RigMode, Transform, ViewRect, add_kick, add_look,
+    add_pan, add_trauma, add_zoom, drag_pan, drive_hashes, glide_pan, orbit_eye, place_pan,
+    replay_hashes_with, set_look, set_pan_cursor, show_pan, snap_rig,
 };
 use ludion_protocol::command::{
     EngineRestoreParams, InputInjectParams, RenderSizeParams, SimStepParams, StreamSubscribeParams,
@@ -2693,6 +2693,11 @@ fn steer_both(world: &mut World, _: &SystemCtx) {
             },
         );
         place_pan(rig, [1.0, 1.0], None);
+        let full = ViewRect {
+            min: [0.0; 2],
+            max: [1.0; 2],
+        };
+        show_pan(rig, [0.0; 2], [8.0; 2], full, PanTravel::Cut);
     }
 }
 
@@ -2715,9 +2720,10 @@ fn an_extra_rig_never_keeps_its_pan_intents() {
                 rig.cursor,
                 rig.drag,
                 rig.glide,
-                rig.place
+                rig.place,
+                rig.show
             ),
-            ([0.0; 2], 0.0, None, false, None, None),
+            ([0.0; 2], 0.0, None, false, None, None, None),
             "tick {tick}"
         );
     }
@@ -2805,4 +2811,131 @@ fn a_hand_written_camera_height_survives_a_plain_pan() {
     advance(&mut engine, 60);
     assert_eq!(camera_height(&engine), Some(24.0));
     assert_eq!(rig_of(&engine).state.pan_height, None);
+}
+
+// ---- show a rectangle ----
+
+const SHOW_AT: u64 = 6;
+const CUT_AT: u64 = 60;
+
+/// Glides to a rectangle at [`SHOW_AT`], then cuts to another at [`CUT_AT`].
+fn show_steer(world: &mut World, ctx: &SystemCtx) {
+    let (min, max, travel) = match ctx.frame.as_u64() {
+        SHOW_AT => ([10.0, 4.0], [34.0, 20.0], PanTravel::Glide),
+        CUT_AT => ([-9.0, -9.0], [-1.0, -1.0], PanTravel::Cut),
+        _ => return,
+    };
+    let cam = named(world, "cam");
+    let rig = world.get_mut::<CameraRig>(cam).unwrap().unwrap();
+    let rect = ViewRect {
+        min: [0.25, 0.0],
+        max: [1.0, 1.0],
+    };
+    show_pan(rig, min, max, rect, travel);
+}
+
+fn show_engine(tag: &str) -> Engine {
+    let scene = height_scene(true, XY_MODE);
+    engine_for(tag, &[], &scene, &[("steer", show_steer)])
+}
+
+fn show_hashes(tag: &str) -> Vec<u64> {
+    let mut engine = show_engine(tag);
+    (0..90)
+        .map(|_| {
+            engine.advance_live();
+            engine.world_hash().unwrap().as_u64()
+        })
+        .collect()
+}
+
+#[test]
+fn a_show_run_hashes_the_same_at_one_and_eight_threads() {
+    let first = show_hashes("show-hash-a");
+    let distinct: std::collections::BTreeSet<u64> = first.iter().copied().collect();
+    assert!(distinct.len() > 20, "a flat trace proves nothing");
+    #[allow(clippy::disallowed_methods)]
+    let [one, eight] = std::thread::scope(|scope| {
+        [(1, "show-hash-t1"), (8, "show-hash-t8")]
+            .map(|(n, tag)| scope.spawn(move || par::with_threads(n, || show_hashes(tag))))
+            .map(|handle| {
+                handle
+                    .join()
+                    .unwrap_or_else(|payload| std::panic::resume_unwind(payload))
+            })
+    });
+    assert_eq!(one, eight);
+    assert_eq!(one, first);
+}
+
+#[test]
+fn a_snapshot_restore_mid_show_resumes_the_same_hashes() {
+    const AT: usize = 12;
+    let reference = show_hashes("show-restore-ref");
+    let mut before = show_engine("show-restore-a");
+    advance(&mut before, AT);
+    let snapshot = match before.execute(Command::EngineSnapshot).unwrap().body {
+        ResponseBody::Snapshot { snapshot } => snapshot,
+        other => panic!("expected a snapshot, got {other:?}"),
+    };
+    let mut resumed = show_engine("show-restore-b");
+    match resumed
+        .execute(Command::EngineRestore(EngineRestoreParams { snapshot }))
+        .unwrap()
+        .body
+    {
+        ResponseBody::Restored { .. } => {}
+        other => panic!("expected a restore, got {other:?}"),
+    }
+    let glide = rig_of(&resumed).state.pan_glide.expect("mid-show");
+    assert!(glide.zoom.is_some());
+    for (tick, expected) in reference.iter().enumerate().skip(AT) {
+        resumed.advance_live();
+        assert_eq!(
+            resumed.world_hash().unwrap().as_u64(),
+            *expected,
+            "tick {tick}"
+        );
+    }
+}
+
+#[test]
+fn a_cut_show_marks_the_camera_cut_for_the_presenter_and_a_glide_does_not() {
+    let mut engine = show_engine("show-cut");
+    let cam = named(engine.world(), "cam");
+    advance(&mut engine, SHOW_AT as usize + 1);
+    assert!(rig_of(&engine).state.pan_glide.is_some(), "gliding");
+    let (_, gliding) = engine.extract_present_scene().unwrap();
+    assert!(!gliding.snaps.contains(&cam), "a gliding show is not a cut");
+    advance(&mut engine, (CUT_AT - SHOW_AT) as usize);
+    assert_eq!(rig_of(&engine).state.pan_glide, None);
+    let (_, cut) = engine.extract_present_scene().unwrap();
+    assert!(cut.snaps.contains(&cam), "a cut show cuts the camera");
+}
+
+/// Pans right while asking a rig to show a rectangle.
+fn pan_and_show(world: &mut World, _: &SystemCtx) {
+    let cam = named(world, "cam");
+    let rig = world.get_mut::<CameraRig>(cam).unwrap().unwrap();
+    add_pan(rig, 1.0, 0.0);
+    let full = ViewRect {
+        min: [0.0; 2],
+        max: [1.0; 2],
+    };
+    show_pan(rig, [0.0; 2], [8.0; 2], full, PanTravel::Cut);
+}
+
+#[test]
+fn a_show_on_a_distance_zoom_reports_l1558_once_and_the_rig_still_pans() {
+    let systems: Systems = &[("ask", pan_and_show)];
+    let mut engine = engine_for("show-distance", &[], &pan_scene(""), systems);
+    advance(&mut engine, 2);
+    let before = rig_of(&engine).state.pan_focus;
+    advance(&mut engine, 10);
+    let rig = rig_of(&engine);
+    assert_ne!(rig.state.pan_focus, before);
+    assert_eq!(rig.state.pan_height, None);
+    let logged = engine_for("show-distance-log", &[], &pan_scene(""), systems);
+    let lines = log_lines(logged, 20);
+    assert_eq!(reported(&lines, "L1558").len(), 1, "once: {lines:?}");
 }

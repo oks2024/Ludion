@@ -951,7 +951,7 @@
   "CameraRig": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "CameraRig",
-    "description": "The rig on the camera entity. `rig` is the authored configuration (writing a different value\nstarts a timed blend), `shake` survives switches, `trauma`, `grounded`, `look_deg`, `pan`,\n`zoom_notches`, `cursor`, `drag`, `glide` and `place` are game-written inputs, `state` is engine-written. The kick, roll and FOV channels are game-written\ntoo (the engine decays only the two kicks) and apply after aim. Every field defaults, so older documents keep loading.\n\n# Example\n\n```\nuse ludion_camera::{CameraRig, RigMode};\n\nlet rig: CameraRig = serde_json::from_value(serde_json::json!({\n    \"rig\": { \"mode\": { \"track\": { \"path\": \"paths/behind-1.path.yaml\", \"offset\": [0.0, 2.2, 4.5] } } },\n    \"trauma\": 0.25,\n}))\n.unwrap();\nlet RigMode::Track(track) = &rig.rig.mode else { unreachable!() };\nassert_eq!(track.offset, [0.0, 2.2, 4.5]);\nassert_eq!(rig.rig.springs.position_half_life, 0.15);\n```",
+    "description": "The rig on the camera entity. `rig` is the authored configuration (writing a different value\nstarts a timed blend), `shake` survives switches, `trauma`, `grounded`, `look_deg`, `pan`,\n`zoom_notches`, `cursor`, `drag`, `glide`, `place` and `show` are game-written inputs, `state` is engine-written. The kick, roll and FOV channels are game-written\ntoo (the engine decays only the two kicks) and apply after aim. Every field defaults, so older documents keep loading.\n\n# Example\n\n```\nuse ludion_camera::{CameraRig, RigMode};\n\nlet rig: CameraRig = serde_json::from_value(serde_json::json!({\n    \"rig\": { \"mode\": { \"track\": { \"path\": \"paths/behind-1.path.yaml\", \"offset\": [0.0, 2.2, 4.5] } } },\n    \"trauma\": 0.25,\n}))\n.unwrap();\nlet RigMode::Track(track) = &rig.rig.mode else { unreachable!() };\nassert_eq!(track.offset, [0.0, 2.2, 4.5]);\nassert_eq!(rig.rig.springs.position_half_life, 0.15);\n```",
     "type": "object",
     "properties": {
       "target": {
@@ -1109,6 +1109,17 @@
         "anyOf": [
           {
             "$ref": "#/$defs/PanPlace"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "show": {
+        "description": "A one-shot request for a pan rig that zooms by height: show a rectangle of the focus plane\ninside a part of the screen. The game writes it, usually through [`show_pan`]; consumed like\n`pan`.",
+        "anyOf": [
+          {
+            "$ref": "#/$defs/PanShowRequest"
           },
           {
             "type": "null"
@@ -2122,6 +2133,61 @@
           "focus"
         ]
       },
+      "PanShowRequest": {
+        "description": "A one-shot pan request: show the rectangle `min`..`max` of the focus plane inside `rect`.",
+        "type": "object",
+        "properties": {
+          "min": {
+            "description": "The lowest corner, `[x, z]` on `pan`'s `ground_y` or `[x, y]` on `pan_xy`'s `plane_z`.",
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "float"
+            },
+            "minItems": 2,
+            "maxItems": 2
+          },
+          "max": {
+            "description": "The highest corner; at least `min` on both axes.",
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "float"
+            },
+            "minItems": 2,
+            "maxItems": 2
+          },
+          "rect": {
+            "description": "Where in the view the rectangle must fit.",
+            "$ref": "#/$defs/ViewRect"
+          },
+          "travel": {
+            "description": "Glided to, or cut to.",
+            "$ref": "#/$defs/PanTravel",
+            "default": "glide"
+          }
+        },
+        "required": [
+          "min",
+          "max",
+          "rect"
+        ]
+      },
+      "PanTravel": {
+        "description": "How a [`PanShowRequest`] gets there.",
+        "oneOf": [
+          {
+            "description": "Height and focus ease together on `glide_half_life`.",
+            "type": "string",
+            "const": "glide"
+          },
+          {
+            "description": "At once, like [`PanPlace`].",
+            "type": "string",
+            "const": "cut"
+          }
+        ]
+      },
       "KickConfig": {
         "description": "How fast the kicks return to centre, in gameplay seconds (`0` is an instant return).",
         "type": "object",
@@ -2496,6 +2562,37 @@
             },
             "minItems": 2,
             "maxItems": 2
+          },
+          "zoom": {
+            "description": "The height gliding with the focus, for a shown rectangle; `None` for a glide that keeps the\nzoom.",
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PanGlideZoom"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "goal",
+          "velocity"
+        ]
+      },
+      "PanGlideZoom": {
+        "description": "The visible height a running pan glide eases to.",
+        "type": "object",
+        "properties": {
+          "goal": {
+            "description": "The height the glide arrives on.",
+            "type": "number",
+            "format": "float"
+          },
+          "velocity": {
+            "description": "The height spring's velocity.",
+            "type": "number",
+            "format": "float"
           }
         },
         "required": [

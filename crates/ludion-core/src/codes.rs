@@ -1908,7 +1908,8 @@ pub mod code {
     /// `distance_min`, `pan_speed` is negative, `zoom_step` is outside [0, 1), `glide_half_life` is
     /// negative, `bounds.min` is above `bounds.max` or `limits.min` above `limits.max`, a
     /// `limits.margin` side is outside [0, 1) or two opposite sides add up to 1 or more, a `glide`
-    /// rect is outside [0, 1] or has `min` above `max`, or another of its fields, `pan`, `zoom_notches`, `cursor`, the `glide` point or
+    /// or `show` rect is outside [0, 1] or has `min` above `max`, `show.min` is above `show.max`, or
+    /// another of its fields, `pan`, `zoom_notches`, `cursor`, the `glide` point, a `show` corner or
     /// the `place` focus or distance is not finite. In `pan_xy`, and in `pan`'s `view_height`,
     /// `view_height.start`, `view_height.min` or `eye_distance` is not positive,
     /// `view_height.max` is below `view_height.min`, or `focus` or `plane_z` is not finite; the
@@ -1970,6 +1971,10 @@ pub mod code {
     /// margins, meets no ground, so the limits are skipped while it does. `bounds` still clamp.
     /// Raised once per entity at runtime.
     pub const CAMERA_RIG_LIMITS_HORIZON: DiagnosticCode = DiagnosticCode::new("L1557");
+
+    /// `L1558` — a `pan` `CameraRig` that zooms by distance was asked to show a rectangle (`show`,
+    /// `show_pan`). Raised once per entity at runtime; the request is ignored.
+    pub const CAMERA_RIG_SHOW_NEEDS_HEIGHT: DiagnosticCode = DiagnosticCode::new("L1558");
 
     /// `L1311` — an asset path inside a `kind: prefab` document, or a nested `prefab:` entry, is not
     /// a relative path (absolute, drive or scheme prefix, NUL, or a malformed `..` segment). Raised
@@ -10092,9 +10097,10 @@ not finite; `framing.weight` or a framing offset is not finite. In `pan`, `pitch
 `distance_min`; `pan_speed` is negative; `zoom_step` is outside [0, 1); `glide_half_life` is
 negative; `bounds.min` is above `bounds.max`; `limits.min` is above `limits.max`; a `limits.margin`
 side is outside [0, 1), or `left` and `right`, or `top` and `bottom`, add up to 1 or more (they would
-leave no visible area); a `glide` rect is outside [0, 1] or has `min` above `max`; `yaw_deg`,
-`focus`, `ground_y`, a bound, a limit, `pan`, `zoom_notches`, `cursor`, the `glide` point or the
-`place` focus or distance is not finite. In `pan_xy`,
+leave no visible area); a `glide` or `show` rect is outside [0, 1] or has `min` above `max`;
+`show.min` is above `show.max`; `yaw_deg`, `focus`, `ground_y`, a bound, a limit, `pan`,
+`zoom_notches`, `cursor`, the `glide` point, a `show` corner or the `place` focus or distance is not
+finite. In `pan_xy`,
 and in `pan`'s `view_height`, `view_height.start`, `view_height.min` or `eye_distance` is not a positive finite
 number, `view_height.max` is below `view_height.min`, or `focus` or `plane_z` is not finite. The pointer
 names the field. A rig built in Rust with such a value is reported once per entity at runtime and
@@ -10239,6 +10245,18 @@ reported once per entity.
 
 Fix: give `limits.margin.top` a larger value, so the corners below the sky are the ones that count, or
 pitch the camera down (`pitch_deg`); a narrower field of view or an orthographic `Camera` also helps.",
+    },
+    CodeEntry {
+        code: code::CAMERA_RIG_SHOW_NEEDS_HEIGHT,
+        severity: Severity::Error,
+        title: "a camera rig that zooms by distance cannot show a rectangle",
+        explanation: "A `CameraRig` in `pan` without `view_height` was asked to show a rectangle (`show`, `show_pan`).
+It zooms by distance, so no visible height can be fitted: under perspective the fit is not linear in
+the distance. The request is ignored, a running glide goes on and the rig keeps running. It is
+reported once per entity.
+
+Fix: give `pan` a `view_height` and the `Camera` an orthographic projection, or use `glide_pan` or
+`place_pan`.",
     },
     CodeEntry {
         code: code::PREFAB_ASSET_PATH,
@@ -16687,6 +16705,7 @@ mod tests {
         code::CAMERA_ZONE_EQUAL_PRIORITY,
         code::CAMERA_RIG_NEEDS_ORTHOGRAPHIC,
         code::CAMERA_RIG_LIMITS_HORIZON,
+        code::CAMERA_RIG_SHOW_NEEDS_HEIGHT,
         code::PREFAB_ASSET_PATH,
         code::LOCAL_LIGHT_INVALID_SHADOW,
         code::DIRECTIONAL_LIGHT_EXTENT_UNUSED,
