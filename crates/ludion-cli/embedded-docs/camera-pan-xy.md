@@ -45,7 +45,8 @@ mode:
 ## Rules
 
 - **Differs from `pan`:** every pair is `[x, y]`, a stick `[right, up]` moves the focus along it directly, there is no horizon, and the zoom (`state.pan_height`, the third argument of `place_pan`) is the visible height; with pixel-scale steps the rig always rests on a whole scale, so `place_pan` gives the nearest one, while chosen heights keep the exact height. A switch between `pan` and `pan_xy` does not carry the focus.
-- **The rig writes the `Camera`'s `height`** each tick it poses, so the authored height is overwritten and `state.pan_height` is its owner. `pan` with `view_height` does the same over the ground, the eye staying at `distance`.
+- **The rig writes the `Camera`'s `height`** each tick it poses, so the authored height is overwritten and `state.pan_height` is its owner. `pan` with `view_height` does the same over the ground, the eye staying at `distance`, which must be above `(view_height.max / 2) / tan(pitch_deg) + near` (`L1800`) or the bottom of the zoomed-out view is behind the camera.
+- **Leaving a height zoom:** another rig mode on the same orthographic camera keeps the last zoomed `height`; the authored one does not come back. Write `Camera.projection.height` yourself at the switch.
 - **The `Camera` must be orthographic:** a perspective one is `L1556`, from `check-scene` (a `CameraZone` that switches to such a rig included) and once at runtime, and the camera holds.
 - **A switch from another mode** takes the point where the old aim meets the plane, unless it is farther sideways from the eye than `view_height.max`; the height blends from the camera's.
 - **`pixel_snap`** rounds the drawn height to a whole texel scale, so the cursor anchor is exact only at whole texel scales: for pixel art, zoom in pixel-scale steps with `pixels_per_unit` equal to the atlas's.

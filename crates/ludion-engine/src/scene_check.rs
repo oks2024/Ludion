@@ -9,12 +9,14 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use ludion_camera::{CameraRig, CameraZone};
+use ludion_camera::{CameraRig, CameraZone, RigMode};
+use ludion_components::Camera;
 use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
 use ludion_core::suggest;
 use ludion_ecs::Registry;
 use ludion_scene::{BasedScene, ExpandedScene, Scene};
+use serde::Deserialize;
 
 use crate::prefab::{prefab_key, read_prefab_text};
 use ludion_components::validators::PREFAB_SINGLETONS;
@@ -1026,8 +1028,40 @@ fn thrust_no_collider(fault: &str, pointer: String) -> Diagnostic {
     .with_help("give it a `Collider` with `body: kinematic` and `sensor: false`; remove any `CharacterMotor`")
 }
 
-/// Every `L1307`/`L1308`/`L1309`/`L1554`/`L1556` a checked scene's camera rigs report: a
-/// `CameraRig` that drives the visible height on a perspective `Camera`, a `CameraRig` on an
+/// `L1800` for a `pan` rig with `view_height` whose eye is so near that, zoomed out, the ground at
+/// the bottom of the view is behind the near plane.
+fn pan_eye_too_near(mode: &RigMode, near: f32, at: &str) -> Option<Diagnostic> {
+    let RigMode::Pan(pan) = mode else {
+        return None;
+    };
+    let max = pan.view_height.as_ref()?.max;
+    let least = 0.5 * max / ludion_core::math::tan(pan.pitch_deg.to_radians()) + near;
+    // A pitch outside (0, 90) is `L1304`'s to report.
+    let valid = pan.pitch_deg > 0.0 && pan.pitch_deg < 90.0 && least.is_finite();
+    if !valid || pan.distance > least {
+        return None;
+    }
+    let enough = (least * 100.0).floor() / 100.0 + 0.01;
+    Some(
+        Diagnostic::new(
+            code::CAMERA_RIG_EYE_TOO_NEAR,
+            format!(
+                "this `pan` rig's eye, at `distance` {}, is too near for `view_height.max` {max}: \
+                 zoomed out, the ground at the bottom of the view is behind the camera and shows \
+                 the background; `distance` must be at least {enough:.2}",
+                pan.distance
+            ),
+        )
+        .with_path(format!("{at}/pan/distance"))
+        .with_help(
+            "raise `distance`: under an orthographic camera the picture does not change with it",
+        ),
+    )
+}
+
+/// Every `L1307`/`L1308`/`L1309`/`L1554`/`L1556`/`L1800` a checked scene's camera rigs report: a
+/// `pan` rig whose eye is too near for its `view_height`,
+/// a `CameraRig` that drives the visible height on a perspective `Camera`, a `CameraRig` on an
 /// entity with no `Camera`, a second rig (the pointer is at the second, the message names both
 /// entities), a rig on an entity with a `Parent`, a `CameraZone` with no sensor collider and one
 /// whose `rig` zooms the visible height while the first rig's `Camera` is perspective. The field
@@ -1037,6 +1071,8 @@ pub fn scene_camera_rig_diagnostics(scene: &Scene) -> Vec<Diagnostic> {
     let mut first: Option<usize> = None;
     // The first rig's entity, when its camera cannot zoom by height: the rig a zone switches.
     let mut perspective_camera: Option<String> = None;
+    // Else that camera's near plane.
+    let mut zoomed_near: Option<f32> = None;
     for (index, entity) in scene.entities.iter().enumerate() {
         let has = |wanted: &str| entity.components.iter().any(|(name, _)| name == wanted);
         if !has("CameraRig") {
@@ -1057,9 +1093,20 @@ pub fn scene_camera_rig_diagnostics(scene: &Scene) -> Vec<Diagnostic> {
                 .and_then(serde_json::Value::as_str)
                 != Some("orthographic")
         });
-        let zooms_height = component("CameraRig")
-            .and_then(|rig| serde_json::from_value::<CameraRig>(rig.clone()).ok())
+        let rig = component("CameraRig").and_then(|rig| CameraRig::deserialize(rig).ok());
+        let zooms_height = rig
+            .as_ref()
             .is_some_and(|rig| rig.rig.mode.view_height().is_some());
+        let near = component("Camera")
+            .filter(|_| !perspective)
+            .map(|camera| Camera::deserialize(camera).map_or(0.1, |camera| camera.near));
+        if let Some((rig, near)) = rig.as_ref().zip(near) {
+            let mode = format!("{at}/CameraRig/rig/mode");
+            diagnostics.extend(pan_eye_too_near(&rig.rig.mode, near, &mode));
+        }
+        if first.is_none() {
+            zoomed_near = near;
+        }
         if perspective && zooms_height {
             diagnostics.push(
                 Diagnostic::new(
@@ -1139,12 +1186,18 @@ pub fn scene_camera_rig_diagnostics(scene: &Scene) -> Vec<Diagnostic> {
                 .with_help("add a `Collider` with `sensor: true` and the zone's shape"),
             );
         }
-        let zooms_height = entity
+        let zone = entity
             .components
             .iter()
             .find(|(name, _)| name == "CameraZone")
-            .and_then(|(_, value)| serde_json::from_value::<CameraZone>(value.clone()).ok())
+            .and_then(|(_, value)| CameraZone::deserialize(value).ok());
+        let zooms_height = zone
+            .as_ref()
             .is_some_and(|zone| zone.rig.mode.view_height().is_some());
+        if let Some((zone, near)) = zone.as_ref().zip(zoomed_near) {
+            let mode = format!("/entities/{index}/components/CameraZone/rig/mode");
+            diagnostics.extend(pan_eye_too_near(&zone.rig.mode, near, &mode));
+        }
         if let Some(camera) = &perspective_camera
             && zooms_height
         {
@@ -3530,6 +3583,76 @@ entities:
         );
         assert!(found(ortho, xy).is_empty());
         assert!(found(" {}", "            pan: {}\n").is_empty());
+    }
+
+    #[test]
+    fn a_pan_eye_too_near_for_its_zoom_is_l1800() {
+        let pan = |distance: f32| {
+            format!(
+                "            pan:
+              pitch_deg: 30.0
+              distance: {distance:?}
+              view_height:
+                start: 12.0
+                min: 4.0
+                max: 40.0
+"
+            )
+        };
+        let found = |rig: &str, zone: &str| {
+            let scene = rig_scene(&format!(
+                "  - name: cam
+    components:
+      Camera:
+        projection:
+          type: orthographic
+          height: 8.0
+      CameraRig:
+        rig:
+          mode:
+{rig}{zone}"
+            ));
+            scene_camera_rig_diagnostics(&scene)
+        };
+        let diagnostics = found(&pan(20.0), "");
+        assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+        assert_eq!(diagnostics[0].code, code::CAMERA_RIG_EYE_TOO_NEAR);
+        assert_eq!(
+            diagnostics[0].path.as_deref(),
+            Some("/entities/0/components/CameraRig/rig/mode/pan/distance")
+        );
+        assert!(
+            diagnostics[0].message.contains("at least 34.75"),
+            "{}",
+            diagnostics[0].message
+        );
+        assert!(found(&pan(34.75), "").is_empty());
+        assert!(found(&pan(60.0), "").is_empty());
+        assert!(found("            pan_xy: {}\n", "").is_empty());
+        let zone = format!(
+            "  - name: room
+    components:
+      CameraZone:
+        rig:
+          mode:
+{}      Collider:
+        shape:
+          box:
+            half_extents:
+              - 1.0
+              - 1.0
+              - 1.0
+        sensor: true
+",
+            pan(20.0)
+        );
+        let diagnostics = found(&pan(60.0), &zone);
+        assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+        assert_eq!(diagnostics[0].code, code::CAMERA_RIG_EYE_TOO_NEAR);
+        assert_eq!(
+            diagnostics[0].path.as_deref(),
+            Some("/entities/1/components/CameraZone/rig/mode/pan/distance")
+        );
     }
 
     #[test]

@@ -12,7 +12,7 @@ use crate::rig::{
     Aim, PanBounds, PanGlide, PanGlideRequest, PanGlideZoom, PanHeight, PanLimits, PanMargin,
     PanPlace, PanRig, PanShowRequest, PanSteps, PanTravel, PanXyRig, RigMode, RigState,
 };
-use crate::spring::{spring_step, wrap180};
+use crate::spring::{HALF_LIFE_U, spring_step, wrap180};
 use crate::steps::{Scales, containing_height, count_notches, step_height};
 
 const DEG_TO_RAD: f32 = core::f32::consts::PI / 180.0;
@@ -20,6 +20,12 @@ const DEG_TO_RAD: f32 = core::f32::consts::PI / 180.0;
 const MIN_DESCENT: f32 = 0.017_452_406;
 /// A glide this close (metres, per axis and in height) to its goal arrives on it exactly.
 const GLIDE_REST: f32 = 1e-3;
+/// A gap under this fraction of the zoom is about a tenth of a pixel on 1080 lines.
+const GLIDE_UNSEEN: f32 = 1e-4;
+/// A stalled glide farther from its goal than this fraction of the zoom is left running, not jumped.
+const GLIDE_STALL_CAP: f32 = 2e-2;
+/// Show offsets are computed no higher than this: their determinant overflows near `f32::MAX`.
+const SHOW_REFERENCE_HEIGHT: f32 = 1e4;
 
 /// Where the focus lives and how the camera looks at it.
 #[derive(Clone, Copy, Debug)]
@@ -403,25 +409,34 @@ fn glide_goal(
         .then(|| clamp_focus(pan, Some(view), goal, zoom))
 }
 
+/// How near its goal a glide that no longer moves counts as arrived. Far from the origin the spring's
+/// step rounds away short of [`GLIDE_REST`]: within `ulp(goal) / (y * dt)` of the goal, `y` its rate.
+fn stalled_reach(goal: f32, zoom: f32, half_life: f32, dt: f32) -> f32 {
+    let ulp = goal.abs().next_up() - goal.abs();
+    let stall = ulp * half_life / (HALF_LIFE_U * dt);
+    (GLIDE_UNSEEN * zoom).max(stall.min(GLIDE_STALL_CAP * zoom))
+}
+
 /// The smallest height in the range `..=max` at which the screen box of the request's four corners
 /// fits its `rect`. A side of zero length asks for nothing on its axis; a `rect` side of zero length
 /// holds no longer side, which gives the greatest height. A rig with steps takes the first step that
 /// holds that height, else the greatest.
 fn show_height(pan: &PanView, view: CursorView, request: PanShowRequest, max: f32) -> Option<f32> {
     // An orthographic offset is linear in the pixel and in the height, so the offsets of one
-    // half-view right and up at any one height describe it; the greatest keeps precision.
-    let a = cursor_offset(pan, view, [view.width, 0.5 * view.height], max)?;
-    let b = cursor_offset(pan, view, [0.5 * view.width, 0.0], max)?;
+    // half-view right and up at any one height describe it; a great one keeps precision.
+    let at = max.min(SHOW_REFERENCE_HEIGHT);
+    let a = cursor_offset(pan, view, [view.width, 0.5 * view.height], at)?;
+    let b = cursor_offset(pan, view, [0.5 * view.width, 0.0], at)?;
     let det = (a[0] * b[1] - a[1] * b[0]).abs();
     let e = [0, 1].map(|i| 0.5 * request.max[i] - 0.5 * request.min[i]);
-    // The corner box's sides as fractions of the view at `max`.
+    // The corner box's sides as fractions of the view at `at`.
     let sides = [
         (b[1].abs() * e[0] + b[0].abs() * e[1]) / det,
         (a[1].abs() * e[0] + a[0].abs() * e[1]) / det,
     ];
     let need = [0, 1].map(|i| {
         if sides[i] > 0.0 {
-            max * sides[i] / (request.rect.max[i] - request.rect.min[i])
+            at * sides[i] / (request.rect.max[i] - request.rect.min[i])
         } else {
             0.0
         }
@@ -757,6 +772,7 @@ pub(crate) fn drive(
     });
     // Without a view a scale cannot be chosen, so the height waits.
     let waiting = pan.steps_by_scale() && scales.is_none();
+    let height_before = zoom;
     if let Some((glide, goal)) = height_glide.as_mut().zip(height_goal)
         && !waiting
     {
@@ -807,8 +823,13 @@ pub(crate) fn drive(
             (next[i], velocity[i]) =
                 spring_step(focus[i], velocity[i], goal[i], pan.glide_half_life, dt);
         }
-        let arrived = (0..2).all(|i| (goal[i] - next[i]).abs() < GLIDE_REST)
-            && height_goal.is_none_or(|height| !waiting && (height - zoom).abs() < GLIDE_REST);
+        let still = next == focus && zoom == height_before;
+        let rests = |goal: f32, at: f32| {
+            let gap = (goal - at).abs();
+            gap < GLIDE_REST || still && gap <= stalled_reach(goal, zoom, pan.glide_half_life, dt)
+        };
+        let arrived = (0..2).all(|i| rests(goal[i], next[i]))
+            && height_goal.is_none_or(|height| !waiting && rests(height, zoom));
         // While the height glides the requested goal is kept: clamped at a wider view it would be
         // lost to the limits.
         state.pan_glide = (!arrived).then_some(PanGlide {

@@ -3105,7 +3105,12 @@ fn a_range_with_no_whole_scale_reports_l1559_once_and_the_rig_still_pans() {
     let mut logged = engine_for("l1559-log", &[], &scene, systems);
     logged.set_render_size(1280, 720);
     let lines = log_lines(logged, 20);
-    assert_eq!(reported(&lines, "L1559").len(), 1, "once: {lines:?}");
+    let found = reported(&lines, "L1559");
+    assert_eq!(found.len(), 1, "once: {lines:?}");
+    assert!(
+        format!("{found:?}").contains("the greatest scale that still"),
+        "{found:?}"
+    );
 }
 
 /// A ground rig at under 1° of pitch casts no ray, so a show cannot be fitted.

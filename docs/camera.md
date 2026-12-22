@@ -4,7 +4,7 @@ description: CameraRig (rail, boom, first-person, ground-plane pan) and CameraOf
 
 # Camera rigs
 
-**Scope:** the `CameraRig` component on a scene's camera entity: the `track` mode (the camera rides a `kind: path` rail after a target), the `first_person` mode (a rigid eye, game-written look), the `chase` and `follow` boom modes, the `pan` and `pan_xy` modes (a free focus over a ground or XY plane, no target), timed blends between configurations, `snap_rig`, trauma shake, `camera_relative` for a stick, the `camera` debug draw, `L1304`–`L1309`, `L1556`–`L1559`, `CameraZone` (rig switching by volume, `L1553`–`L1555`), `camera_occluders`, and the presentation `CameraOffset` (`L1332`–`L1334`). The path document is `ludion docs path`; the gameplay clock is `ludion docs game-clock`; the character the camera follows is `ludion docs motor`.
+**Scope:** the `CameraRig` component on a scene's camera entity: the `track` mode (the camera rides a `kind: path` rail after a target), the `first_person` mode (a rigid eye, game-written look), the `chase` and `follow` boom modes, the `pan` and `pan_xy` modes (a free focus over a ground or XY plane, no target), timed blends between configurations, `snap_rig`, trauma shake, `camera_relative` for a stick, the `camera` debug draw, `L1304`–`L1309`, `L1556`–`L1559`, `L1800`, `CameraZone` (rig switching by volume, `L1553`–`L1555`), `camera_occluders`, and the presentation `CameraOffset` (`L1332`–`L1334`). The path document is `ludion docs path`; the gameplay clock is `ludion docs game-clock`; the character the camera follows is `ludion docs motor`.
 
 A rig is **sim**: it writes the camera's `Transform` (and the perspective `fov_y_deg`) from a system, so the pose is hashed, replayed and safe to unproject through. That is why a `CameraRig` camera is not presentation (`ludion docs presentation`).
 
@@ -269,7 +269,7 @@ The system is installed on every schedule and returns at once in a world without
 
 ## Debug draw
 
-Category `camera` (`--debug-draw camera`), hash-neutral: the rail polyline, the search window around the projection, the projected point, the desired and actual eye (and the line between), the focus and eye-to-focus line, the anchored height, the look-ahead ray and, while a blend runs, its source eye. `first_person` draws the target, its line to the eye, the eye, a 2 m aim ray and a running blend's source eye; `chase` and `follow` draw the focus, the pivot, the boom to the eye, the eye and a running blend's source eye; `pan` and `pan_xy` draw the focus on their plane, its line to the eye, the eye, the `bounds` rectangle and a running blend's source eye. While a collision pull-in is active, a red cross at the collided eye and a line to the uncollided eye. A held rig draws nothing.
+Category `camera` (`--debug-draw camera`), hash-neutral: the rail polyline, the search window around the projection, the projected point, the desired and actual eye (and the line between), the focus and eye-to-focus line, the anchored height, the look-ahead ray and, while a blend runs, its source eye. `first_person` draws the target, its line to the eye, the eye, a 2 m aim ray and a running blend's source eye; `chase` and `follow` draw the focus, the pivot, the boom to the eye, the eye and a running blend's source eye; `pan` and `pan_xy` draw the focus on their plane, its line to the eye, the eye, the `bounds` and `limits` rectangles, the line from the focus to a running glide's goal and a running blend's source eye. While a collision pull-in is active, a red cross at the collided eye and a line to the uncollided eye. A held rig draws nothing.
 
 ## Diagnostics
 
@@ -290,7 +290,8 @@ On `L1304`–`L1307` and `L1309` the rig **holds its pose**; on `L1308` the lowe
 | L1556 | `pan_xy`, or `pan` with `view_height`, on a perspective `Camera`, or a `CameraZone` switching to one (`check-scene`) |
 | L1557 | `pan` `limits` with a view corner at the horizon; the limits are skipped (warning, once) |
 | L1558 | `show` (`show_pan`) on a `pan` rig that zooms by distance; the request is ignored (once) |
-| L1559 | `view_height.steps.pixels_per_unit` with no whole scale inside `min..max` at this render height; the nearest one is used (warning, once) |
+| L1559 | `view_height.steps.pixels_per_unit` with no whole scale inside `min..max` at this render height; the greatest scale that still shows `min` (at least 1) is used (warning, once) |
+| L1800 | `pan` with `view_height` whose `distance` leaves the bottom of the zoomed-out view behind the camera (warning, `check-scene`) |
 | L1308 | more than one `CameraRig`; only the lowest entity id runs |
 | L1309 | the camera entity has a `Parent` (the rig writes a world-space pose) |
 | L1332 | a `CameraOffset` field is non-finite |

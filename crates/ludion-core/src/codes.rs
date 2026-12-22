@@ -1983,6 +1983,11 @@ pub mod code {
     /// `view_height.min..max`. Raised once per entity at runtime.
     pub const CAMERA_RIG_NO_WHOLE_SCALE: DiagnosticCode = DiagnosticCode::new("L1559");
 
+    /// `L1800` — a warning: a `pan` `CameraRig` with `view_height` whose `distance` is too small at
+    /// `view_height.max`, so the ground at the bottom of the view is behind the camera. Raised by
+    /// `check-scene`.
+    pub const CAMERA_RIG_EYE_TOO_NEAR: DiagnosticCode = DiagnosticCode::new("L1800");
+
     /// `L1311` — an asset path inside a `kind: prefab` document, or a nested `prefab:` entry, is not
     /// a relative path (absolute, drive or scheme prefix, NUL, or a malformed `..` segment). Raised
     /// by prefab validation.
@@ -10283,6 +10288,18 @@ Fix: widen `view_height.min..max` so it holds `render height / (k * pixels_per_u
 one whole `k` at the smallest render height the game runs at.",
     },
     CodeEntry {
+        code: code::CAMERA_RIG_EYE_TOO_NEAR,
+        severity: Severity::Warning,
+        title: "a pan camera's eye is too near for its farthest zoom",
+        explanation: "A `CameraRig` in `pan` with `view_height` zooms the orthographic height while the eye stays at
+`distance` along the pitched boom. The ground at the bottom edge of the view is in front of the near
+plane only while `distance > (view_height.max / 2) / tan(pitch_deg) + near`, `near` the `Camera`'s. With
+a smaller `distance`, zoomed out, the lower part of the frame shows the background.
+
+Fix: raise `distance` to at least the number in the message. Under an orthographic camera the picture
+does not change with `distance`.",
+    },
+    CodeEntry {
         code: code::PREFAB_ASSET_PATH,
         severity: Severity::Error,
         title: "a path in a prefab is not a relative path",
@@ -16731,6 +16748,7 @@ mod tests {
         code::CAMERA_RIG_LIMITS_HORIZON,
         code::CAMERA_RIG_SHOW_NEEDS_HEIGHT,
         code::CAMERA_RIG_NO_WHOLE_SCALE,
+        code::CAMERA_RIG_EYE_TOO_NEAR,
         code::PREFAB_ASSET_PATH,
         code::LOCAL_LIGHT_INVALID_SHADOW,
         code::DIRECTIONAL_LIGHT_EXTENT_UNUSED,
@@ -17327,6 +17345,7 @@ mod tests {
             code::CAMERA_ZONE_EQUAL_PRIORITY,
             code::CAMERA_RIG_LIMITS_HORIZON,
             code::CAMERA_RIG_NO_WHOLE_SCALE,
+            code::CAMERA_RIG_EYE_TOO_NEAR,
             code::DIRECTIONAL_LIGHT_EXTENT_UNUSED,
             code::UI_RECT_FILL_IGNORES_PLACEMENT,
             code::LOCAL_LIGHT_SHADOW_FADE_UNUSED,

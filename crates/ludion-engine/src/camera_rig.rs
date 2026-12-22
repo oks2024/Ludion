@@ -342,9 +342,9 @@ pub fn camera_rig(world: &mut World, ctx: &SystemCtx) {
             format!(
                 "the `CameraRig` on {entity} steps by whole pixel scales \
                  (`view_height.steps.pixels_per_unit`), but at this render height no whole scale \
-                 shows a height between `view_height.min` and `max`; the nearest one is used, \
-                 outside that range, and notches do nothing: widen the range (each scale `k` shows \
-                 `render height / (k * pixels_per_unit)`)"
+                 shows a height between `view_height.min` and `max`; the greatest scale that still \
+                 shows `min` is used (at least 1), outside that range, and notches do nothing: \
+                 widen the range (each scale `k` shows `render height / (k * pixels_per_unit)`)"
             ),
         );
     }
