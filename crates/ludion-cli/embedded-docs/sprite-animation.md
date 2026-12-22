@@ -34,6 +34,7 @@ the hub over the sprite layer is `ludion docs sprites`.
      frame: ship/idle          # the rest frame — shown until an Animation names a bound clip
    Animation:
      clip: ship/bank
+     # clock: real             # default game; or a playhead (block form, `ludion docs world-tweens`)
    ```
 4. **Drive `clip`/`started` from a game system, only when the choice changes** — the same discipline
    `ludion docs voxel-animation` states for a `Mesh`: re-stamping `started` every frame restarts the
@@ -106,10 +107,13 @@ Sprite:
 - **Size derives from the frame currently showing**, not the authored one, unless `size:` is
   authored: a flipbook whose regions differ in extent changes the drawn quad's size as it plays, the
   same as its UV rect.
-- **Playback is visual-only**, exactly as for a `Mesh` clip: the pose is a pure function of `(clip,
-  gameplay time)` evaluated at extract, written back nowhere — the evaluator reads the world's
-  `GameClock`, so a held game's animation freezes too (`ludion docs game-clock`). An animated run's
+- **Playback is visual-only**, exactly as for a `Mesh` clip: the frame is a pure function of the
+  component and its clock, evaluated at extract and written back nowhere. An animated run's
   `WorldHash` trace and its recorded replay are byte-identical to a run that never extracts a frame.
+- **`Animation.clock` picks the time** (`started` is a tick on it): `game` (default; a held game
+  freezes it, `ludion docs game-clock`), `real` (the sim tick) or `{ playhead: <entity> }` (the frame
+  follows that `Playhead.at` alone, either direction; `ludion docs world-tweens`; unresolved shows
+  `frame`, `L2310`).
 
 ## Gotchas
 

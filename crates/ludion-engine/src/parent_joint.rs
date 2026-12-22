@@ -25,11 +25,12 @@ use ludion_scene::{MeshJoint, Scene, SceneEntity};
 use crate::assembly_body::{AssemblyBody, body_of};
 use crate::assembly_mesh::AssemblyData;
 use crate::character::CharacterData;
-use crate::components::{Mesh, MeshSource, ParentJoint, SkinBone};
+use crate::components::{Mesh, MeshSource, ParentJoint, PlaybackClock, SkinBone};
 use crate::extract::{
     LayerPose, PoseFade, PoseSide, character_pose, layer_poses_into, sampled_joint_channels,
 };
 use crate::hierarchy::{WorldPose, world_affine};
+use crate::playback_clock::{Clocks, clip_clock};
 use crate::sequences::bound::rebased_instant;
 use crate::skin_bone::{load_mesh_joints, named, skinned_mesh_path};
 
@@ -455,9 +456,7 @@ pub fn posed_joint_world(
     if !data.joints.iter().any(|j| j.name == joint) {
         return Ok(None);
     }
-    let now = world
-        .resource::<GameClock>()
-        .map_or_else(|| GameTime::from(now), |clock| clock.game_instant(now));
+    let clocks = Clocks::at(world, now);
     let skin_model = affine_mat4(&skin_affine);
 
     let mut parts: Vec<(&str, Mat4)> = Vec::new();
@@ -483,7 +482,7 @@ pub fn posed_joint_world(
         data.character.as_deref(),
         skin_model,
         Some(parts.as_slice()),
-        now,
+        clocks,
         joint,
     );
     let affine = match posed {
@@ -615,7 +614,8 @@ pub(crate) fn socket_rig(
 /// `AnimationLayers` sampled at the exact instant (rebased to the skin's sequence binding; `hold`
 /// is presentation-only and not applied), each joint the pose does not sample at its rest. A skin
 /// with no `Animation` returns the rest pose. `SkinBone` followers are presentation-driven and
-/// ignored. `clock_at` is the rebased instant the skin's `BlendClock` phases stand at: this tick's
+/// ignored. A clip off the `game` clock is visual-only, so such a skin also returns the rest pose.
+/// `clock_at` is the rebased instant the skin's `BlendClock` phases stand at: this tick's
 /// instant once `blend_clocks` has run. `layers` is scratch, reused across samples.
 ///
 /// The chain composes in scalar `f64` (`DMat4`) and narrows only at the end, the cross-arch-safe
@@ -631,7 +631,8 @@ pub(crate) fn pose_chain<'a>(
 ) -> Trs {
     let joints = &rig.data.joints;
     let now = rebased_instant(world, skin, instant);
-    let (pose, fade) = match rig.data.character.as_deref() {
+    let posed = clip_clock(world, skin) == PlaybackClock::Game;
+    let (pose, fade) = match rig.data.character.as_deref().filter(|_| posed) {
         Some(character) => {
             layer_poses_into(world, skin, character, joints.len(), now, clock_at, layers);
             character_pose(world, skin, character, now, clock_at)
@@ -790,15 +791,13 @@ fn posed_assembly_part(
     let data = rests.assembly_data(rel)?;
     let index = data.parts.iter().position(|p| p.name == part)?;
     let entity_affine = world_affine(world, entity)?;
-    let now = world
-        .resource::<GameClock>()
-        .map_or_else(|| GameTime::from(now), |clock| clock.game_instant(now));
+    let clocks = Clocks::at(world, now);
     let placed = crate::extract::assembly_part_models(
         world,
         entity,
         &data,
         affine_mat4(&entity_affine),
-        now,
+        clocks,
         Vec3::ZERO,
     );
     let level = placed[index].0 * Mat4::from_translation(Vec3::from(data.parts[index].pivot));

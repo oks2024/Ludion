@@ -19,6 +19,7 @@ use ludion_ecs::{SystemCtx, World};
 
 use crate::animation_events::{AnimationLibrary, Model};
 use crate::blend_space::BlendSpaceData;
+use crate::components::PlaybackClock;
 use crate::components::{
     Animation, AnimationLayer, AnimationLayers, BlendClock, LayerPhase, Mesh, MeshSource,
 };
@@ -117,7 +118,12 @@ pub fn blend_clocks(world: &mut World, ctx: &SystemCtx) {
         let own = entity_clock(world, id, ctx);
         let ticks = own.frame.as_u64();
         let seconds = f64::from(own.dt);
-        let blends = library.blends(&model);
+        // Off `game` a clip has no blends here: its pose is stateless, so no phase is kept.
+        let blends: &[BlendSpaceData] = if animation.clock == PlaybackClock::Game {
+            library.blends(&model)
+        } else {
+            &[]
+        };
         let blend_named = |name: &str| blends.iter().find(|blend| blend.name == name);
         let incoming = (!animation.clip.is_empty())
             .then(|| blend_named(&animation.clip))

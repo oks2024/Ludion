@@ -18,6 +18,8 @@ stepped playback (`hold`). The skinned assembly document, clips and `crossfade` 
   Only the incoming clip of a crossfade emits.
 - A `t: 0` event fires once per clip start, never lost or doubled: on the start tick for a clip stamped by a system
   registered before `animation_events`, on the next tick (with its first clip time) for a later one (a reaction to `end`).
+- **None off `game`.** A clip on `Animation.clock` `real` or a playhead fires nothing (`end`
+  included); one that authored events warns `L2312` once, a presentation entity never.
 - **Consuming events makes clip timing sim input.** A retimed or re-imported clip moves the
   `WorldHash` and a replay's recorded run, and a replay root must hold the model files (`clips/`,
   `characters/`, the mesh) — a root without them plays no clip.

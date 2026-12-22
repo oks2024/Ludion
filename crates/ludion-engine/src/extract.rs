@@ -28,7 +28,7 @@ use ludion_core::ids::EntityId;
 use ludion_core::math::glam::{Mat3, Mat4, Quat, Vec3};
 use ludion_core::math::{Affine3, Trs, euler_xyz_degrees_to_quat, quat_to_euler_xyz_degrees};
 use ludion_core::par;
-use ludion_core::time::{FrameIndex, GameClock, GameTime, Q16_PER_TICK, SimTime, TickRate};
+use ludion_core::time::{FrameIndex, GameTime, Q16_PER_TICK, SimTime, TickRate};
 use ludion_ecs::{ReadColumn, World};
 use ludion_physics::Terrain;
 use ludion_protocol::command::ViewPose;
@@ -51,6 +51,7 @@ use crate::assembly_mesh::{AssemblyClipData, AssemblyData, AssemblyMaskData};
 use crate::asset_cache::{AssetCache, AssetRefs, SourceFiles};
 use crate::blend_space::BlendSpaceData;
 use crate::character::CharacterData;
+use crate::components::PlaybackClock;
 use crate::components::PoseSnapshot;
 use crate::components::SubtitleView;
 use crate::components::{
@@ -73,7 +74,7 @@ use crate::hierarchy::{FrameVisibility, WorldAffines, level_trs};
 use crate::load_observer::LoadPhase;
 use crate::particles::{self, CameraBasis};
 use crate::patterns::{self, BulletKind, PatternDoc, Volley};
-use crate::playback_clock::Clocks;
+use crate::playback_clock::{Clocks, clip_clock};
 use crate::prefab::PrefabInstance;
 use crate::prefab_clips::{PartRests, PrefabClipData};
 use crate::projectile_draw::ProjectileDraw;
@@ -855,18 +856,14 @@ fn extract_inner(
     // here is what freezes the picture while a game is held. A world with no clock (a one-shot
     // render, a game that never freezes) reads sim time unchanged.
     let sim_now = now;
-    let now = world
-        .resource::<GameClock>()
-        .map_or_else(|| GameTime::from(now), |clock| clock.game_instant(now));
-    let clocks = Clocks {
-        real: GameTime::from(sim_now),
-        game: now,
-    };
+    let clocks = Clocks::at(world, now);
+    let now = clocks.game;
     let ids = EntityList::of(world);
     let mut camera = resolve_camera(world, &ids, viewport, view, origin).map_err(|d| vec![d])?;
     crate::camera_offset::report(world, &ids, degraded);
     crate::tween::report(world, &ids, degraded);
     particles::report(world, &ids, degraded);
+    crate::playback_clock::report_clips(world, &ids, degraded);
     let viewmodel_frame = crate::viewmodel::FrameViewmodel::of(world, &ids);
     crate::viewmodel::report(world, &ids, &viewmodel_frame, view.is_some(), degraded);
     let fonts = font_library(world, project_root);
@@ -884,8 +881,7 @@ fn extract_inner(
     let mut poses = WorldAffines::at(origin);
     assets.extract_end(ExtractPhase::Place);
     assets.extract_begin(ExtractPhase::Poses);
-    let (skin_followers, socket_palettes) =
-        place_poses(world, &ids, assets, &mut poses, now, clocks);
+    let (skin_followers, socket_palettes) = place_poses(world, &ids, assets, &mut poses, clocks);
     // What GI and the probes bake is read in world space. At the world origin `poses` is that
     // table, so a second one is built only off it.
     let gi_volume = extract_gi_volume(world, &ids);
@@ -897,7 +893,7 @@ fn extract_inner(
     {
         // IK solved around `origin` rounds differently than around zero, where GI reads it.
         world_poses.clear_posed_joints();
-        pose_sockets(world, &ids, assets, world_poses, now);
+        pose_sockets(world, &ids, assets, world_poses, clocks);
     }
     assets.extract_end(ExtractPhase::Poses);
     assets.extract_begin(ExtractPhase::Place);
@@ -944,7 +940,6 @@ fn extract_inner(
         assets,
         &mut atlases,
         &mut poses,
-        now,
         clocks,
         skin_followers,
         statics.held_ids(),
@@ -1968,7 +1963,7 @@ fn extract_inner(
                     mesh.id,
                     &data,
                     mesh.model,
-                    now,
+                    clocks,
                     origin,
                     &mut assembly_counts,
                 );
@@ -2139,7 +2134,7 @@ fn extract_inner(
         world,
         &skin_jobs,
         &mesh_assets,
-        now,
+        clocks,
         origin,
         &socket_palettes,
     );
@@ -4642,7 +4637,6 @@ pub(crate) fn place_uncached<'w>(
         &mut assets,
         &mut atlases,
         &mut poses,
-        GameTime::from(now),
         Clocks {
             real: GameTime::from(now),
             game: GameTime::from(now),
@@ -4748,7 +4742,6 @@ pub(crate) fn asset_refs(world: &World, project_root: AssetRoot<'_>) -> AssetRef
         &mut RefLoader,
         &mut atlases,
         &mut poses,
-        GameTime::from_ticks(0, TickRate::DEFAULT),
         Clocks {
             real: GameTime::from_ticks(0, TickRate::DEFAULT),
             game: GameTime::from_ticks(0, TickRate::DEFAULT),
@@ -4825,7 +4818,7 @@ pub(crate) fn asset_refs(world: &World, project_root: AssetRoot<'_>) -> AssetRef
 ///
 /// `assets` and `atlases` serve two inputs placement cannot read out of the world: the pixel size of
 /// an atlas region a `Sprite` names without authoring a `size`, and — for a `Sprite` whose
-/// [`Animation`] names one of that atlas's flipbooks — which region it is showing at `now`. `atlases`
+/// [`Animation`] names one of that atlas's flipbooks — which region it is showing on its clock. `atlases`
 /// is handed in rather than made here so [`extract`] resolves each atlas once for both the size and
 /// the UV rect.
 #[allow(clippy::too_many_arguments)]
@@ -4837,10 +4830,9 @@ pub(crate) fn place<'w>(
     assets: &mut dyn SceneAssets,
     atlases: &mut AtlasCache,
     poses: &mut WorldAffines,
-    now: GameTime,
     clocks: Clocks,
 ) -> Placed<'w> {
-    let (skin_followers, _) = place_poses(world, ids, assets, poses, now, clocks);
+    let (skin_followers, _) = place_poses(world, ids, assets, poses, clocks);
     place_with(
         world,
         ids,
@@ -4849,7 +4841,6 @@ pub(crate) fn place<'w>(
         assets,
         atlases,
         poses,
-        now,
         clocks,
         skin_followers,
         &[],
@@ -4872,13 +4863,12 @@ pub(crate) fn place_poses<'w>(
     ids: &EntityList,
     assets: &mut dyn SceneAssets,
     poses: &mut WorldAffines,
-    now: GameTime,
     clocks: Clocks,
 ) -> (SkinFollowers<'w>, SocketPalettes) {
     // First: no lookup has memoized yet, and a clip posing the same part overrides its tween.
     crate::tween::pose(world, ids, clocks, false, poses);
-    prefab_part_poses(world, ids, assets, now, poses);
-    pose_sockets(world, ids, assets, poses, now)
+    prefab_part_poses(world, ids, assets, clocks, poses);
+    pose_sockets(world, ids, assets, poses, clocks)
 }
 
 /// The component columns [`place_with`] reads per entity, each resolved once per call.
@@ -5037,7 +5027,6 @@ pub(crate) fn place_with<'w>(
     assets: &mut dyn SceneAssets,
     atlases: &mut AtlasCache,
     poses: &mut WorldAffines,
-    now: GameTime,
     clocks: Clocks,
     skin_followers: StableMap<EntityId, Vec<(&'w str, Mat4)>>,
     skip: &[EntityId],
@@ -5114,7 +5103,7 @@ pub(crate) fn place_with<'w>(
             // A flipbook this entity's `Animation` selects on the atlas replaces the authored frame
             // name, for the derived size here and the UV rect at `extract` alike — one name, so a
             // quad's pixels and its extent can never come from different regions.
-            let frame = match flipbook_frame_name(world, id, sprite, assets, atlases, now) {
+            let frame = match flipbook_frame_name(world, id, sprite, assets, atlases, clocks) {
                 Some(name) => Some(Cow::Owned(name)),
                 None => sprite.frame.as_deref().map(Cow::Borrowed),
             };
@@ -5433,22 +5422,24 @@ pub(crate) fn skin_palette(
     character: Option<&CharacterData>,
     skin_model: Mat4,
     followed: Option<&[(&str, Mat4)]>,
-    now: GameTime,
+    clocks: Clocks,
     origin: Vec3,
     scratch: &mut Vec<Mat4>,
     out: &mut Vec<Mat4>,
 ) -> PalettePath {
-    let held_now = held_for(world, skin, now);
-    let clock_at = floor_instant(held_now);
-    let (pose, crossfade) = character.map_or((PoseSide::EMPTY, None), |data| {
-        character_pose(world, skin, data, held_now, clock_at)
+    // `None`: an unresolved playhead, which poses nothing.
+    let held_now = held_for(world, skin, clocks);
+    let posing = character.zip(held_now);
+    let (pose, crossfade) = posing.map_or((PoseSide::EMPTY, None), |(data, held_now)| {
+        character_pose(world, skin, data, held_now, floor_instant(held_now))
     });
-    let layers = character.map_or_else(Vec::new, |data| {
+    let layers = posing.map_or_else(Vec::new, |(data, held_now)| {
+        let clock_at = floor_instant(held_now);
         layer_poses(world, skin, data, joints.len(), held_now, clock_at)
     });
     let followed_skin = followed.is_some_and(|f| !f.is_empty());
-    let ik_goals = match character {
-        Some(data) if !followed_skin => {
+    let ik_goals = match posing {
+        Some((data, held_now)) if !followed_skin => {
             crate::skin_ik::skin_ik_goals(world, skin, &data.ik, skin_model, held_now, origin)
         }
         _ => Vec::new(),
@@ -5560,7 +5551,7 @@ fn pose_skins(
     world: &World,
     jobs: &[SkinJob],
     mesh_assets: &[Arc<MeshData>],
-    now: GameTime,
+    clocks: Clocks,
     origin: Vec3,
     socketed: &SocketPalettes,
 ) -> (Vec<Mat4>, SkinCounts) {
@@ -5591,7 +5582,7 @@ fn pose_skins(
                         job.character.as_deref(),
                         job.model,
                         job.followed,
-                        now,
+                        clocks,
                         origin,
                         &mut scratch,
                         &mut out,
@@ -5646,7 +5637,7 @@ pub(crate) fn posed_joint_model(
     character: Option<&CharacterData>,
     skin_model: Mat4,
     followed: Option<&[(&str, Mat4)]>,
-    now: GameTime,
+    clocks: Clocks,
     joint: &str,
 ) -> Option<Mat4> {
     let index = joints.iter().position(|j| j.name == joint)?;
@@ -5658,7 +5649,7 @@ pub(crate) fn posed_joint_model(
         character,
         skin_model,
         followed,
-        now,
+        clocks,
         Vec3::ZERO,
         &mut scratch,
         &mut out,
@@ -5715,7 +5706,7 @@ fn pose_sockets<'w>(
     ids: &EntityList,
     assets: &mut dyn SceneAssets,
     poses: &mut WorldAffines,
-    now: GameTime,
+    clocks: Clocks,
 ) -> (SkinFollowers<'w>, SocketPalettes) {
     let mut sockets: Vec<(usize, EntityId, EntityId)> = Vec::new();
     for (_, id) in ids.with::<ParentJoint>(world) {
@@ -5742,7 +5733,9 @@ fn pose_sockets<'w>(
     let mut store = SocketPalettes::default();
     for pass in 0..=sockets.len() {
         let followers = skin_followers(world, ids, poses);
-        let stale = pose_each(world, &sockets, assets, poses, &followers, now, &mut store);
+        let stale = pose_each(
+            world, &sockets, assets, poses, &followers, clocks, &mut store,
+        );
         if !stale || pass == sockets.len() {
             return (followers, store);
         }
@@ -5834,7 +5827,7 @@ fn pose_each(
     assets: &mut dyn SceneAssets,
     poses: &mut WorldAffines,
     followers: &StableMap<EntityId, Vec<(&str, Mat4)>>,
-    now: GameTime,
+    clocks: Clocks,
     store: &mut SocketPalettes,
 ) -> bool {
     let origin = poses.origin();
@@ -5881,7 +5874,7 @@ fn pose_each(
                 };
                 let placed = placements.entry(skin).or_insert_with(|| {
                     let model = render_pose(world, poses, skin).model();
-                    assembly_part_models(world, skin, &data, model, now, origin)
+                    assembly_part_models(world, skin, &data, model, clocks, origin)
                 });
                 let pivot = Vec3::from(data.parts[part].pivot);
                 assembly_levels.push((id, placed[part].0 * Mat4::from_translation(pivot)));
@@ -5943,7 +5936,7 @@ fn pose_each(
                         job.character.as_deref(),
                         job.model,
                         followers.get(&job.skin).map(Vec::as_slice),
-                        now,
+                        clocks,
                         origin,
                         &mut scratch,
                         &mut out,
@@ -6352,7 +6345,8 @@ pub(crate) fn layer_poses_into<'a>(
     };
     // A layer blend's phase reads its `BlendClock.layers` entry, advanced by the signed time `now`
     // is past `clock_at`, else the stateless `elapsed * rate`.
-    let clock = get::<BlendClock>(world, id);
+    let clock =
+        get::<BlendClock>(world, id).filter(|_| clip_clock(world, id) == PlaybackClock::Game);
     let fraction = blend_fraction(now, clock_at);
     out.extend(
         stack
@@ -7640,7 +7634,11 @@ pub(crate) fn animation_pose_at<'a>(
     // A blend's phase reads the entity's `BlendClock` (advanced by the fraction of a tick `now` is
     // past the clock's tick), else the stateless `elapsed * rate`. Unrecorded: the ragdoll switch
     // calls this from a sim command.
-    let clock = world.get_unrecorded::<BlendClock>(id).ok().flatten();
+    let clock = world
+        .get_unrecorded::<BlendClock>(id)
+        .ok()
+        .flatten()
+        .filter(|_| animation.clock == PlaybackClock::Game);
     let fraction =
         now.ticks_since(FrameIndex::new(now.ticks_floor())) * now.rate().seconds_per_tick();
     let side = |name: &str, elapsed: f64, phase: Option<(f64, f32)>| {
@@ -7738,7 +7736,7 @@ pub(crate) fn character_pose<'a>(
     };
     // A blend's phase reads the entity's `BlendClock` (advanced by the signed time `now` is past
     // `clock_at`), else the stateless `elapsed * rate`.
-    let clock = get::<BlendClock>(world, id);
+    let clock = get::<BlendClock>(world, id).filter(|_| animation.clock == PlaybackClock::Game);
     let fraction = blend_fraction(now, clock_at);
     let side = |name: &str, elapsed: f64, phase: Option<(f64, f32)>| {
         if let Some(binding) = data.clip(name) {
@@ -7917,7 +7915,7 @@ fn prefab_part_poses(
     world: &World,
     ids: &EntityList,
     assets: &mut dyn SceneAssets,
-    now: GameTime,
+    clocks: Clocks,
     poses: &mut WorldAffines,
 ) {
     let mut plays: BTreeMap<EntityId, PrefabPlay> = BTreeMap::new();
@@ -7932,11 +7930,13 @@ fn prefab_part_poses(
         if animation.is_none() && stack.is_none() {
             continue;
         }
-        let rebased = rebased_instant(world, id, now);
-        let now = animation.map_or(rebased, |animation| held(animation, rebased));
         let Some(instance) =
             get::<PrefabInstance>(world, id).filter(|i| is_prefab_player(world, id, i))
         else {
+            continue;
+        };
+        // An unresolved playhead leaves the instance at rest.
+        let Some(now) = held_for(world, id, clocks) else {
             continue;
         };
         let Ok(data) = assets.prefab_clips(&instance.source) else {
@@ -7955,7 +7955,11 @@ fn prefab_part_poses(
                     .clone()
             });
         // Unrecorded: an optional component must not demand a game's query declaration.
-        let clock = world.get_unrecorded::<BlendClock>(id).ok().flatten();
+        let clock = world
+            .get_unrecorded::<BlendClock>(id)
+            .ok()
+            .flatten()
+            .filter(|_| clip_clock(world, id) == PlaybackClock::Game);
         let fraction =
             now.ticks_since(FrameIndex::new(now.ticks_floor())) * now.rate().seconds_per_tick();
         let (pose, fade) = animation.map_or((None, None), |animation| {
@@ -8023,7 +8027,11 @@ fn prefab_part_poses(
         .iter()
         .map(|(&root, play)| {
             let rig = RigClips::of_prefab(&play.data);
-            let clock = world.get_unrecorded::<BlendClock>(root).ok().flatten();
+            let clock = world
+                .get_unrecorded::<BlendClock>(root)
+                .ok()
+                .flatten()
+                .filter(|_| clip_clock(world, root) == PlaybackClock::Game);
             let now = play.now;
             let fraction =
                 now.ticks_since(FrameIndex::new(now.ticks_floor())) * now.rate().seconds_per_tick();
@@ -8163,7 +8171,7 @@ fn flipbook_frame_name(
     sprite: &Sprite,
     assets: &mut dyn SceneAssets,
     atlases: &mut AtlasCache,
-    now: GameTime,
+    clocks: Clocks,
 ) -> Option<String> {
     let atlas = sprite.atlas.as_deref()?;
     sprite.frame.as_deref()?;
@@ -8171,7 +8179,7 @@ fn flipbook_frame_name(
     if animation.clip.is_empty() {
         return None;
     }
-    let now = held(animation, rebased_instant(world, id, now));
+    let now = held_for(world, id, clocks)?;
     let asset = atlases.resolve(assets, atlas).ok()?;
     let flipbook = asset.doc.flipbook(&animation.clip)?;
     let frame = ludion_scene::flipbook_frame(
@@ -8237,10 +8245,16 @@ pub(crate) fn held_ticks(hold: u32, ticks: u64) -> u64 {
     ticks - ticks % hold
 }
 
-/// [`held`] for an entity's own `Animation`; `now` unchanged when it has none.
-fn held_for(world: &World, id: EntityId, now: GameTime) -> GameTime {
-    let now = rebased_instant(world, id, now);
-    get::<Animation>(world, id).map_or(now, |animation| held(animation, now))
+/// The instant `id`'s clip, layers and IK are posed at: its `Animation.clock` (`game`, rebased for a
+/// sequence binding, without one), then its `hold`. `None` when the clock's playhead does not
+/// resolve.
+fn held_for(world: &World, id: EntityId, clocks: Clocks) -> Option<GameTime> {
+    let animation = get::<Animation>(world, id);
+    let now = match animation.map_or(PlaybackClock::Game, |animation| animation.clock) {
+        PlaybackClock::Game => rebased_instant(world, id, clocks.game),
+        clock => clocks.instant(world, clock)?.to_game_time(),
+    };
+    Some(animation.map_or(now, |animation| held(animation, now)))
 }
 
 /// [`clock_ticks`] as a pose reads it at a held `now`: before the frame of an anchor written between two
@@ -8407,7 +8421,7 @@ pub(crate) fn assembly_part_models(
     id: EntityId,
     data: &AssemblyData,
     model: Mat4,
-    now: GameTime,
+    clocks: Clocks,
     origin: Vec3,
 ) -> Vec<(Mat4, Mat3)> {
     assembly_part_models_counted(
@@ -8415,7 +8429,7 @@ pub(crate) fn assembly_part_models(
         id,
         data,
         model,
-        now,
+        clocks,
         origin,
         &mut AssemblyCounts::default(),
     )
@@ -8428,15 +8442,22 @@ pub(crate) fn assembly_part_models_counted(
     id: EntityId,
     data: &AssemblyData,
     model: Mat4,
-    now: GameTime,
+    clocks: Clocks,
     origin: Vec3,
     counts: &mut AssemblyCounts,
 ) -> Vec<(Mat4, Mat3)> {
-    let held_now = held_for(world, id, now);
-    let (pose, crossfade) = animation_pose(world, id, data, held_now);
-    let layers = assembly_layer_poses(world, id, data, held_now);
+    // `None`: an unresolved playhead, which poses nothing.
+    let held_now = held_for(world, id, clocks);
+    let (pose, crossfade) = held_now.map_or((AssemblySide::EMPTY, None), |held_now| {
+        animation_pose(world, id, data, held_now)
+    });
+    let layers = held_now.map_or_else(Vec::new, |held_now| {
+        assembly_layer_poses(world, id, data, held_now)
+    });
     let mut placed = part_placements_layered(data, pose, crossfade, &layers);
-    let ik_goals = crate::assembly_ik::assembly_ik_goals(world, id, data, model, held_now, origin);
+    let ik_goals = held_now.map_or_else(Default::default, |held_now| {
+        crate::assembly_ik::assembly_ik_goals(world, id, data, model, held_now, origin)
+    });
     counts.instances += 1;
     counts.parts_posed += placed.len() as u32;
     counts.layers_sampled += layers.len() as u32;
@@ -8661,7 +8682,11 @@ pub(crate) fn assembly_layer_poses_at<'a>(
     let Some(stack) = get::<AnimationLayers>(world, id) else {
         return Vec::new();
     };
-    let clock = world.get_unrecorded::<BlendClock>(id).ok().flatten();
+    let clock = world
+        .get_unrecorded::<BlendClock>(id)
+        .ok()
+        .flatten()
+        .filter(|_| clip_clock(world, id) == PlaybackClock::Game);
     let fraction =
         now.ticks_since(FrameIndex::new(now.ticks_floor())) * now.rate().seconds_per_tick();
     stack
@@ -10671,6 +10696,7 @@ mod tests {
     #[test]
     fn grain_tick_follows_the_game_clock() {
         use crate::components::PostProcess;
+        use ludion_core::time::GameClock;
         use ludion_ecs::World;
 
         let mut world = World::new();

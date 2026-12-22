@@ -3,10 +3,11 @@
 use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
 use ludion_core::ids::EntityId;
-use ludion_core::time::{FrameIndex, GameTime, SimTime, TickRate};
+use ludion_core::time::{FrameIndex, GameClock, GameTime, SimTime, TickRate};
 use ludion_ecs::World;
 
-use crate::components::{PlaybackClock, Playhead};
+use crate::components::{Animation, PlaybackClock, Playhead};
+use crate::entity_list::EntityList;
 
 /// An instant on a [`PlaybackClock`]: a gameplay or sim [`GameTime`], or a playhead position.
 ///
@@ -88,6 +89,19 @@ impl ClockInstant {
     }
 }
 
+impl ClockInstant {
+    /// The instant as a [`GameTime`], for closed forms whose stamps are all `>= 0`: a position
+    /// before zero reads as zero, then truncates to Q16.
+    pub(crate) fn to_game_time(self) -> GameTime {
+        match self.0 {
+            Repr::Exact(time) => time,
+            Repr::Position { ticks, rate } => {
+                GameTime::from_q16((ticks.max(0.0) * 65536.0) as u64, rate)
+            }
+        }
+    }
+}
+
 impl From<GameTime> for ClockInstant {
     fn from(time: GameTime) -> Self {
         ClockInstant(Repr::Exact(time))
@@ -110,6 +124,16 @@ pub(crate) struct Clocks {
 }
 
 impl Clocks {
+    /// The clocks of the world at sim time `now`; with no `GameClock`, gameplay time is sim time.
+    pub(crate) fn at(world: &World, now: SimTime) -> Self {
+        Clocks {
+            real: GameTime::from(now),
+            game: world
+                .resource::<GameClock>()
+                .map_or_else(|| GameTime::from(now), |clock| clock.game_instant(now)),
+        }
+    }
+
     /// Where `clock` stands; `None` when its playhead does not resolve.
     pub(crate) fn instant(&self, world: &World, clock: PlaybackClock) -> Option<ClockInstant> {
         match clock {
@@ -120,6 +144,16 @@ impl Clocks {
             }
         }
     }
+}
+
+/// The clock of `id`'s `Animation`, which its layers and IK follow; `game` without one. Leaves
+/// the read unrecorded, so a sim system needs no query declaration for it.
+pub(crate) fn clip_clock(world: &World, id: EntityId) -> PlaybackClock {
+    world
+        .get_unrecorded::<Animation>(id)
+        .ok()
+        .flatten()
+        .map_or(PlaybackClock::Game, |animation| animation.clock)
 }
 
 fn playhead_at(world: &World, id: EntityId) -> Option<f64> {
@@ -156,4 +190,29 @@ pub(crate) fn report_unresolved(
         )
         .with_help("point the clock at a live entity with a `Playhead`; `ludion explain L2310`"),
     ));
+}
+
+/// Latches `L2310` for every `Animation` whose playhead does not resolve.
+pub(crate) fn report_clips(
+    world: &World,
+    ids: &EntityList,
+    degraded: &mut Vec<(String, Diagnostic)>,
+) {
+    if world.component_count::<Animation>() == 0 {
+        return;
+    }
+    for (_, id) in ids.with::<Animation>(world) {
+        let Ok(Some(animation)) = world.get::<Animation>(id) else {
+            continue;
+        };
+        report_unresolved(
+            world,
+            id,
+            animation.clock,
+            "Animation",
+            "animation-playhead",
+            "its rest pose or authored frame is drawn",
+            degraded,
+        );
+    }
 }

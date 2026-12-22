@@ -79,6 +79,9 @@ Layers evaluate in list order over the base pose; at most four (`L1670`).
 - With `reference: idle` an additive layer measures its change from the `idle` clip's first frame
   instead; an unknown reference skips the layer.
 - The weight ramp and the layer clock follow the base `Animation.hold` grid.
+- **Clock.** Layers and IK follow the same entity's `Animation.clock` (`game` without one); for
+  layers alone on a playhead add an `Animation` with `clip: ""` and the `clock`. Off `game` a blend
+  is stateless (`elapsed * rate(params)`, so new `params` move the phase) and keeps no `BlendClock`.
 - **Layer blends.** A layer `clip` that is not a clip may name a blend of the assembly, driven by the
   layer's own `params` (never `Animation.params`) and `set_layer_params(&mut layers, "lean", [x, 0.0])`,
   which writes only on change. Its phase lives in `BlendClock.layers`, one entry per such layer,
@@ -199,9 +202,10 @@ static GRAPH: AnimGraph<Pose, Inputs> = AnimGraph {
   it) and rewrites `AnimGraphState`. Each `(layer, clip, weight)` it lists is played and faded to its
   weight over the edge's `fade`; a layer the old state listed and the new one does not fades to `0`.
   `step` returns `Ok(Some(new))`, or `Ok(None)` having written nothing.
-- **Errors write nothing.** `L4290`: no `AnimGraphState` or `Animation`, an unknown state name (the
-  help names the nearest), or a layer the entity's `AnimationLayers` lacks. `L4291`: duplicate state
-  names or ids, or an edge naming an undeclared state. `describe()` prints the table as text.
+- **Errors write nothing.** `L4290`: no `AnimGraphState` or `Animation` on `clock: game`, an unknown
+  state name (the help names the nearest), or a layer the entity's `AnimationLayers` lacks. `L4291`:
+  duplicate state names or ids, or an edge naming an undeclared state. `describe()` prints the table
+  as text.
 - `current(world, entity)` reads the id of the state the entity is in.
 
 ## What it does not do

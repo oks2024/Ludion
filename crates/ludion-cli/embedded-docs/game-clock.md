@@ -97,9 +97,9 @@ fn slow_while_aiming(world: &mut World, _ctx: &SystemCtx) {
   the game's own spawn at `bullet_position(…, ctx.game_instant, …)` — the loop is under Rules in
   `ludion docs patterns`.
 
-- Animation playback — flipbooks and assembly clips alike — follows the gameplay clock too: one
-  clock; the only opt-out is engine-owned: the entities bound to a `holds_gameplay` sequence read their
-  own instant (`ludion docs sequences`).
+- Animation playback — flipbooks and assembly clips alike — follows the gameplay clock too, unless
+  `Animation.clock` names `real` or a playhead. On `game`, the entities bound to a `holds_gameplay`
+  sequence read their own instant (`ludion docs sequences`).
 - `GameClock` is a resource with a `WorldHash` term written only while it has excluded time (a
   clock that never holds or scales hashes as it always did), so a diverging hold shows in the hash
   directly as well as in diverging entity data (volleys reaped or not, timelines fired or not). It

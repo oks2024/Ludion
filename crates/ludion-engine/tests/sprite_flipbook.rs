@@ -55,7 +55,7 @@ const STILL: usize = 4;
 /// nothing to, the looping clip frozen at `speed: 0`, and a sprite with no `Animation` at all. None
 /// authors a `size`, so each quad's extent is its region's own — which is how a wrong region is
 /// visible in the geometry as well as the UVs.
-const SCENE: &str = "\
+pub(crate) const SCENE: &str = "\
 format: 1
 seed: 1
 entities:
@@ -182,7 +182,7 @@ fn doc() -> AtlasDocument {
 }
 
 /// A fresh project directory unique to this process + `label`, carrying the fixture atlas pair.
-fn fixture_project(label: &str) -> PathBuf {
+pub(crate) fn fixture_project(label: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
         "ludion-sprite-flipbook-{label}-{}",
         std::process::id()

@@ -52,11 +52,13 @@ use ludion_scene::AssemblyJointKind;
 use ludion_spatial::{Body, Collider, Joint, JointKind, RigidBody, Shape, Velocity};
 
 use crate::assembly_mesh::AssemblyData;
+use crate::components::PlaybackClock;
 use crate::components::{Animation, Mesh, MeshSource, Name, PoseSnapshot, Transform};
 use crate::extract::{
-    animation_pose, animation_pose_at, assembly_layer_poses, assembly_layer_poses_at,
+    AssemblySide, animation_pose, animation_pose_at, assembly_layer_poses, assembly_layer_poses_at,
     part_placements_sides, rotation_quat,
 };
+use crate::playback_clock::clip_clock;
 
 /// Where a posed switch measures its joints' zeros from.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -222,8 +224,18 @@ pub fn switch_to_ragdoll_with(
     // --- Validated: every step below mutates the world. ---
 
     let now = game_time.into();
-    let (pose, fade) = animation_pose(world, entity, assembly, now);
-    let layers = assembly_layer_poses(world, entity, assembly, now);
+    // Off `game` a clip is visual-only, so the switch starts from the rest pose.
+    let animated = clip_clock(world, entity) == PlaybackClock::Game;
+    let (pose, fade) = if animated {
+        animation_pose(world, entity, assembly, now)
+    } else {
+        (AssemblySide::EMPTY, None)
+    };
+    let layers = if animated {
+        assembly_layer_poses(world, entity, assembly, now)
+    } else {
+        Vec::new()
+    };
     let placements = part_placements_sides(assembly, pose, fade, false, &layers);
     // Each part's sampled translation, read before the world mutates: the joint anchors below fold
     // it in, and `pose` borrows the world.
@@ -247,8 +259,16 @@ pub fn switch_to_ragdoll_with(
         let step = Q16_PER_TICK.min(now.as_q16());
         let then = GameTime::from_q16(now.as_q16() - step, now.rate());
         let back = step as f64 / Q16_PER_TICK as f64 * now.rate().seconds_per_tick();
-        let (pose, fade) = animation_pose_at(world, entity, assembly, now, then, back);
-        let layers = assembly_layer_poses_at(world, entity, assembly, now, then, back);
+        let (pose, fade) = if animated {
+            animation_pose_at(world, entity, assembly, now, then, back)
+        } else {
+            (AssemblySide::EMPTY, None)
+        };
+        let layers = if animated {
+            assembly_layer_poses_at(world, entity, assembly, now, then, back)
+        } else {
+            Vec::new()
+        };
         (
             part_placements_sides(assembly, pose, fade, false, &layers),
             back,

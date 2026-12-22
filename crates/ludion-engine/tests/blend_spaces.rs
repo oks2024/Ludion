@@ -28,7 +28,7 @@ const JOINTS: usize = 11;
 
 /// The mannequin with `walk` (speed 0.6) and `run` (speed 1.2) on the one run clip, plus `idle`,
 /// each with `foot_l`/`foot_r` overlay events half a stride apart, and two blends.
-const CHARACTER: &str = "\
+pub(crate) const CHARACTER: &str = "\
 format: 1
 kind: assembly
 name: blended
@@ -97,7 +97,7 @@ fn character_with(blends: &str) -> String {
     format!("{head}blends:\n{blends}")
 }
 
-fn scene(animation: &str) -> String {
+pub(crate) fn scene(animation: &str) -> String {
     format!(
         "format: 1
 seed: 1
@@ -116,7 +116,7 @@ fn gallery() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/gallery")
 }
 
-fn fixture_project(name: &str, character: &str) -> PathBuf {
+pub(crate) fn fixture_project(name: &str, character: &str) -> PathBuf {
     let dir =
         std::env::temp_dir().join(format!("ludion-blend-spaces-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

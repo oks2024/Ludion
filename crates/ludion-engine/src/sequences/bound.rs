@@ -13,7 +13,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{SequenceBinding, SequencePlayer, find_doc};
+use crate::components::PlaybackClock;
 use crate::hierarchy::parent_of;
+use crate::playback_clock::clip_clock;
 
 /// Marks an entity that runs on its own gameplay instant while a `holds_gameplay` sequence holds the
 /// game clock. Engine-written when the beat starts, removed the tick after it ends; hashed and
@@ -259,14 +261,16 @@ pub(crate) fn shift_stamps(world: &mut World, id: EntityId, lead: u64) {
     if lead == 0 {
         return;
     }
-    if let Ok(Some(animation)) = world.get_mut::<Animation>(id) {
+    // A clip off `game` stamps ticks of its own clock, not gameplay ticks.
+    let on_game = clip_clock(world, id) == PlaybackClock::Game;
+    if on_game && let Ok(Some(animation)) = world.get_mut::<Animation>(id) {
         animation.started = back(animation.started, lead);
         animation.from_started = back(animation.from_started, lead);
         animation.fade_started = back(animation.fade_started, lead);
         back_anchor(&mut animation.anchor, lead);
         back_anchor(&mut animation.from_anchor, lead);
     }
-    if let Ok(Some(stack)) = world.get_mut::<AnimationLayers>(id) {
+    if on_game && let Ok(Some(stack)) = world.get_mut::<AnimationLayers>(id) {
         for layer in &mut stack.layers {
             layer.started = back(layer.started, lead);
             layer.changed = back(layer.changed, lead);
@@ -396,6 +400,21 @@ mod tests {
         }
         shift_stamps(&mut world, e, 100);
         assert_eq!(world.get::<Animation>(e).unwrap().unwrap().started, f(0));
+    }
+
+    #[test]
+    fn shift_stamps_leaves_a_clip_off_the_game_clock_alone() {
+        let mut world = World::new();
+        let e = world.spawn();
+        let animation = Animation {
+            started: FrameIndex::new(20),
+            fade_started: FrameIndex::new(22),
+            clock: PlaybackClock::Real,
+            ..Animation::default()
+        };
+        world.insert(e, animation.clone()).unwrap();
+        shift_stamps(&mut world, e, 5);
+        assert_eq!(world.get::<Animation>(e).unwrap(), Some(&animation));
     }
 
     #[test]

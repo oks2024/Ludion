@@ -21,6 +21,7 @@ use ludion_core::time::FrameIndex;
 use ludion_ecs::{SystemCtx, World};
 
 use crate::animation_events::AnimationEvents;
+use crate::components::PlaybackClock;
 use crate::components::{
     AnimGraphState, Animation, AnimationLayers, crossfade, fade_layer, play_layer,
 };
@@ -110,7 +111,8 @@ impl<S: Copy + Eq + std::fmt::Debug, I> AnimGraph<S, I> {
     ///
     /// # Errors
     /// `L4291` for a malformed table; `L4290` when the entity has no `AnimGraphState` or `Animation`,
-    /// its state names no declared state, or a transition lists a layer its `AnimationLayers` lacks.
+    /// its `Animation.clock` is not `game` (a graph stamps gameplay ticks), its state names no
+    /// declared state, or a transition lists a layer its `AnimationLayers` lacks.
     /// An error writes nothing.
     pub fn step(
         &self,
@@ -127,6 +129,17 @@ impl<S: Copy + Eq + std::fmt::Debug, I> AnimGraph<S, I> {
                 current.name
             ))
             .with_help("spawn an `Animation` playing the state's clip beside `AnimGraphState`"));
+        }
+        if world
+            .component::<Animation>(entity)
+            .is_some_and(|animation| animation.clock != PlaybackClock::Game)
+        {
+            return Err(invalid(format!(
+                "entity {entity}'s `Animation` is off the `game` clock, so graph state `{}` cannot \
+                 stamp it",
+                current.name
+            ))
+            .with_help("set `Animation.clock` to `game`"));
         }
         let elapsed = ctx.game_frame.as_u64().saturating_sub(entered.as_u64());
         let events = world.resource::<AnimationEvents>();
@@ -525,6 +538,17 @@ mod tests {
         };
         assert_eq!(step(&mut world, entity, &both, 10), Some(S::Wave));
         assert_eq!(GRAPH.current(&world, entity).unwrap(), S::Wave);
+    }
+
+    #[test]
+    fn a_clip_off_the_game_clock_is_refused_and_nothing_is_written() {
+        let (mut world, entity) = spawn("idle", 0, false);
+        world.get_mut::<Animation>(entity).unwrap().unwrap().clock =
+            crate::components::PlaybackClock::Real;
+        let before = json(&world, entity);
+        let refused = GRAPH.step(&mut world, entity, &WAVE, &ctx(10)).unwrap_err();
+        assert_eq!(refused.code, code::ANIM_GRAPH_STATE_INVALID);
+        assert_eq!(json(&world, entity), before);
     }
 
     #[test]

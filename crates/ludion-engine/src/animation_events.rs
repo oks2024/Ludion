@@ -90,6 +90,7 @@ use serde::{Deserialize, Serialize};
 use crate::assembly_body::{AssemblyBody, body_of};
 use crate::blend_clock::blend_crossings;
 use crate::blend_space::BlendSpaceData;
+use crate::components::PlaybackClock;
 use crate::components::{
     Animation, AnimationLayers, BlendClock, Mesh, MeshSource, Sprite, layer_weight_at,
 };
@@ -476,6 +477,8 @@ fn walk(world: &mut World, ctx: &SystemCtx, fired: &mut Vec<ClipEvent>) {
     // The record's tick is the world's gameplay tick; each entity walks on its own clock.
     let record_tick = ctx.game_instant.ticks_floor();
     let mut failures = Vec::new();
+    // Entities whose clip is off `game` and loses something by it, with their report keys.
+    let mut dropped = Vec::new();
     let mut walked = Vec::new();
     // Entities in ascending id order: a mesh model, else the instance's prefab for a root part.
     let mut playing: BTreeMap<EntityId, (Animation, Model)> = BTreeMap::new();
@@ -519,6 +522,19 @@ fn walk(world: &mut World, ctx: &SystemCtx, fired: &mut Vec<ClipEvent>) {
         }
     }
     for (id, (animation, model)) in playing {
+        // Off `game` a clip is visual-only: it fires nothing and keeps no walk record.
+        if animation.clock != PlaybackClock::Game {
+            let key = format!(
+                "{}/Animation/clock",
+                crate::diagnostics::offender_key(world, id)
+            );
+            if !crate::diagnostics::is_latched(world, code::ANIMATION_CLOCK_VISUAL_ONLY, &key)
+                && drops_something(world, &mut library, id, &model, &animation.clip)
+            {
+                dropped.push((id, animation.clip.clone(), key));
+            }
+            continue;
+        }
         let own = entity_clock(world, id, ctx);
         if !own.advanced {
             // Not walked this tick: its record stays where it stopped.
@@ -644,6 +660,69 @@ fn walk(world: &mut World, ctx: &SystemCtx, fired: &mut Vec<ClipEvent>) {
         );
         crate::diagnostics::report_full(world, key, diagnostic);
     }
+    for (id, clip, key) in dropped {
+        let diagnostic = Diagnostic::new(
+            code::ANIMATION_CLOCK_VISUAL_ONLY,
+            format!(
+                "{id} plays `{clip}` off the `game` clock, so the clip is visual-only: its events \
+                 and root motion are dropped"
+            ),
+        )
+        .with_help(
+            "set `Animation.clock` to `game`, or use a presentation entity if the clip is only for \
+             show",
+        );
+        crate::diagnostics::report_full(world, key, diagnostic);
+    }
+}
+
+/// Whether playing `clip` off `game` loses something its author wrote: authored events, an
+/// `events: true` layer or a `$root` track, on the clip or on a point of the blend it names.
+fn drops_something(
+    world: &World,
+    library: &mut AnimationLibrary,
+    id: EntityId,
+    model: &Model,
+    clip: &str,
+) -> bool {
+    // Unrecorded, as in the baseless scan.
+    let layered = world
+        .get_unrecorded::<AnimationLayers>(id)
+        .ok()
+        .flatten()
+        .is_some_and(|stack| {
+            stack
+                .layers
+                .iter()
+                .take(MAX_ANIMATION_LAYERS)
+                .any(|layer| layer.events)
+        });
+    if layered {
+        return true;
+    }
+    if clip.is_empty() {
+        return false;
+    }
+    let timed = library.timings(model).is_ok_and(|timings| {
+        timings
+            .get(clip)
+            .is_some_and(|timing| !timing.events.is_empty())
+    });
+    let eventful = timed
+        || library.blends(model).iter().any(|blend| {
+            blend.name == clip && blend.points.iter().any(|point| !point.events.is_empty())
+        });
+    // A prefab's `RootModel` lists no blends: they give no root motion on any clock.
+    let root = library.root_model(model);
+    eventful
+        || root.clips.contains_key(clip)
+        || root.blends.iter().any(|blend| {
+            blend.name == clip
+                && blend
+                    .points
+                    .iter()
+                    .any(|point| root.clips.contains_key(&point.name))
+        })
 }
 
 /// Appends the events of `id`'s event-firing `AnimationLayers` layers, in list order (the module

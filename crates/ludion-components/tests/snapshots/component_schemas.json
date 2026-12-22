@@ -83,7 +83,7 @@
   "Animation": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Animation",
-    "description": "Which clip this entity is playing, and since when (`Plan/voxel-animation.md` decisions 6 and 8).\n\nOne component, resolved against whatever the entity renders: on a [`Mesh`] whose `shape` is an\nassembly or a character, `clip` names an entry of that assembly's `clips:` map and poses its parts; on a\n[`Sprite`] drawn from an atlas, it names one of that atlas's `flipbooks:` and chooses the region\nthe quad shows. An entity carrying both reads the same name on each. On the **root part of a\nprefab instance** it names an entry of the prefab's `clips:` map and poses every part of the\ninstance the clip has a track for, each relative to its authored rest, so the instance's placement\nand overrides ride on top; a part with no track keeps its exact stored pose.\n\n**The pose is visual-only.** It is a pure function of `(clip, sim time)` evaluated at\n`extract()`; no system writes it back, and the entity keeps its one `Transform` and one\ncollision footprint however its limbs move. Pausing freezes the pose for free, and a replay\nreproduces it because the only inputs are this component and the tick count. Once a game\nregisters `animation_events`, clip timing is sim input (`ludion docs animation-events`).\n\n**Clip selection is game code.** There is no state machine: a movement system writes\n`clip: \"walk\"`, a combat system writes `clip: \"attack\"`, and a transition is a hard cut unless\nthe game calls [`crossfade`], which blends the outgoing clip into the new one over `fade`\nseconds (rotation slerps, translation and scale lerp; a sprite flipbook always hard-cuts). Write\nthe component only when the *choice* changes — re-stamping `started` every frame restarts the\nclip every frame (and churns the world hash for a `String` that did not change).\n\nThe component is ordinary hashed sim state: it snapshots, rides a scene switch, and shows in a\n`WorldHash`. That is why `started` is a [`FrameIndex`] and not accumulated seconds — an exact\ninteger, with elapsed clip seconds derived on demand as `(now − started) × seconds_per_tick ×\nspeed`. `set_clip_speed` changes the rate mid-clip by writing an [`anchor`](Animation::anchor): the\nclip ticks consumed at the frame it was called, after which the new `speed` covers the ticks\nsince.\n\n`hold` steps the pose cadence (\"on twos\"): the pose changes only every `hold` ticks.\n\nOn an entity that binds nothing under `clip` — a `Mesh.shape` that is not an assembly or a character, an\nassembly or atlas with no such clip, a `Sprite` drawn from a loose `texture:` — this component is\ninert: the model renders at its rest pose and the sprite shows its authored `frame`. An unknown\nclip name is a silent degrade, never a diagnostic, because a clip is chosen at runtime by game\nlogic that no document-time check can see.",
+    "description": "Which clip this entity is playing, and since when (`Plan/voxel-animation.md` decisions 6 and 8).\n\nOne component, resolved against whatever the entity renders: on a [`Mesh`] whose `shape` is an\nassembly or a character, `clip` names an entry of that assembly's `clips:` map and poses its parts; on a\n[`Sprite`] drawn from an atlas, it names one of that atlas's `flipbooks:` and chooses the region\nthe quad shows. An entity carrying both reads the same name on each. On the **root part of a\nprefab instance** it names an entry of the prefab's `clips:` map and poses every part of the\ninstance the clip has a track for, each relative to its authored rest, so the instance's placement\nand overrides ride on top; a part with no track keeps its exact stored pose.\n\n**The pose is visual-only.** It is a pure function of `(clip, its clock)` evaluated at\n`extract()`; no system writes it back, and the entity keeps its one `Transform` and one\ncollision footprint however its limbs move. Pausing freezes the pose for free, and a replay\nreproduces it because the only inputs are this component and the tick count. Once a game\nregisters `animation_events`, the timing of a clip on the `game` clock is sim input\n(`ludion docs animation-events`).\n\n**Clip selection is game code.** There is no state machine: a movement system writes\n`clip: \"walk\"`, a combat system writes `clip: \"attack\"`, and a transition is a hard cut unless\nthe game calls [`crossfade`], which blends the outgoing clip into the new one over `fade`\nseconds (rotation slerps, translation and scale lerp; a sprite flipbook always hard-cuts). Write\nthe component only when the *choice* changes — re-stamping `started` every frame restarts the\nclip every frame (and churns the world hash for a `String` that did not change).\n\nThe component is ordinary hashed sim state: it snapshots, rides a scene switch, and shows in a\n`WorldHash`. That is why `started` is a [`FrameIndex`] and not accumulated seconds — an exact\ninteger on the clip's [`clock`](Animation::clock), with elapsed clip seconds derived on demand\nas `(now − started) × seconds_per_tick × speed`. `set_clip_speed` changes the rate mid-clip by\nwriting an [`anchor`](Animation::anchor): the clip ticks consumed at the frame it was called,\nafter which the new `speed` covers the ticks since.\n\n`hold` steps the pose cadence (\"on twos\"): the pose changes only every `hold` ticks.\n\nOn an entity that binds nothing under `clip` — a `Mesh.shape` that is not an assembly or a character, an\nassembly or atlas with no such clip, a `Sprite` drawn from a loose `texture:` — this component is\ninert: the model renders at its rest pose and the sprite shows its authored `frame`. An unknown\nclip name is a silent degrade, never a diagnostic, because a clip is chosen at runtime by game\nlogic that no document-time check can see.",
     "type": "object",
     "properties": {
       "clip": {
@@ -170,6 +170,10 @@
         },
         "minItems": 2,
         "maxItems": 2
+      },
+      "clock": {
+        "description": "The clock the clip plays on (default `game`, omitted from the text). `game` is the gameplay\nclock, `real` the sim clock, and `{ playhead: <entity> }` makes the pose or frame a function\nof that entity's `Playhead` position alone: it may run backward or jump. Every stamp\n(`started`, `fade_started`, the anchors) is a tick on this clock. Off `game` the clip is\nvisual-only: no animation events, no root motion, no `BlendClock`, and sim reads see the\nrest pose; a clip that loses something its author wrote warns `L2312`. An unresolved\nplayhead shows the rest pose or authored frame (`L2310`).",
+        "$ref": "#/$defs/PlaybackClock"
       }
     },
     "$defs": {
@@ -209,13 +213,59 @@
           "frame",
           "ticks"
         ]
+      },
+      "PlaybackClock": {
+        "description": "The clock a component plays on, in ticks. Each component states its own default.\n\n```\nuse ludion_components::playback_clock::PlaybackClock;\nuse ludion_core::ids::EntityId;\n\nlet clock: PlaybackClock = serde_json::from_value(serde_json::json!({\n    \"playhead\": { \"index\": 4, \"generation\": 0 }\n})).unwrap();\nassert_eq!(clock, PlaybackClock::Playhead(EntityId::new(4, 0)));\n```",
+        "oneOf": [
+          {
+            "description": "The sim tick: keeps running while a `GameClock` holds the game.",
+            "type": "string",
+            "const": "real"
+          },
+          {
+            "description": "The gameplay instant, fractions of a tick included: stands still while a `GameClock` holds the\ngame and runs smoothly under slow motion.",
+            "type": "string",
+            "const": "game"
+          },
+          {
+            "description": "The `at` of the [`Playhead`] on this entity, which may be the playing entity itself.",
+            "type": "object",
+            "properties": {
+              "playhead": {
+                "description": "A reference to an entity, possibly the carrier itself, by its generational EntityId.",
+                "type": "object",
+                "properties": {
+                  "index": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "generation": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                },
+                "required": [
+                  "index",
+                  "generation"
+                ],
+                "x-entity-ref": {
+                  "allow_self": true
+                }
+              }
+            },
+            "required": [
+              "playhead"
+            ],
+            "additionalProperties": false
+          }
+        ]
       }
     }
   },
   "AnimationLayers": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "AnimationLayers",
-    "description": "Override and additive clip layers over the base `Animation` of a `kind: assembly` (skinned or\nvoxel) or of a prefab instance's root, where they pose the parts.\n\nLayers are evaluated in list order over the base pose (at most four, `L1670`). An override layer\nblends toward its clip by `weight` × the mask's weight for each joint or part; one the clip has no\ntrack for stays as it was. An additive layer adds its clip's change from its `reference` clip's\nfirst frame; without one, from its own first frame, or on a prefab from the part's authored rest.\nEach layer has its own clock (`started`, `speed`) and its weight ramps from `from_weight` over\n`fade` seconds from `changed`; both use the base `Animation.hold` grid.\n\n**The pose is presentation only.** The layered pose is never hashed (a ragdoll switch starts from\nit), and a scene without the component poses exactly as before. The component is ordinary hashed\nsim state, so write it only when a choice changes. A `SkinBone`-driven skin refuses it (`L1672`).\nA layer raises no events unless it sets `events: true`. A layer's `clip` may name a blend of the\nassembly or prefab, evaluated at the layer's `params`.\n\n```yaml\ncomponents:\n  Animation:\n    clip: run\n  AnimationLayers:\n    layers:\n      - name: upper\n        clip: aim\n        mask: upper_body\n        weight: 1.0\n```\n\n```\nuse ludion_components::{AnimationLayers, AnimationLayer, fade_layer, layer_weight};\nuse ludion_core::time::{SimTime, TickRate};\n\nlet mut layers = AnimationLayers {\n    layers: vec![AnimationLayer { name: \"upper\".into(), clip: \"aim\".into(), ..Default::default() }],\n};\nlet now = SimTime::from_ticks(60, TickRate::DEFAULT);\nassert!(fade_layer(&mut layers, \"upper\", 1.0, 0.5, now));\n// Half the fade later the layer is half on.\nlet later = SimTime::from_ticks(75, TickRate::DEFAULT);\nassert_eq!(layer_weight(&layers.layers[0], later), 0.5);\n```",
+    "description": "Override and additive clip layers over the base `Animation` of a `kind: assembly` (skinned or\nvoxel) or of a prefab instance's root, where they pose the parts.\n\nLayers are evaluated in list order over the base pose (at most four, `L1670`). An override layer\nblends toward its clip by `weight` × the mask's weight for each joint or part; one the clip has no\ntrack for stays as it was. An additive layer adds its clip's change from its `reference` clip's\nfirst frame; without one, from its own first frame, or on a prefab from the part's authored rest.\nEach layer has its own clock (`started`, `speed`) and its weight ramps from `from_weight` over\n`fade` seconds from `changed`; both use the base `Animation.hold` grid.\n\nLayers follow the [`clock`](crate::Animation::clock) of the same entity's `Animation` (`game`\nwithout one): their stamps are ticks on it. For layers alone on a playhead, add an `Animation`\nwith an empty `clip` and the `clock`.\n\n**The pose is presentation only.** The layered pose is never hashed (a ragdoll switch starts from\nit), and a scene without the component poses exactly as before. The component is ordinary hashed\nsim state, so write it only when a choice changes. A `SkinBone`-driven skin refuses it (`L1672`).\nA layer raises no events unless it sets `events: true`. A layer's `clip` may name a blend of the\nassembly or prefab, evaluated at the layer's `params`.\n\n```yaml\ncomponents:\n  Animation:\n    clip: run\n  AnimationLayers:\n    layers:\n      - name: upper\n        clip: aim\n        mask: upper_body\n        weight: 1.0\n```\n\n```\nuse ludion_components::{AnimationLayers, AnimationLayer, fade_layer, layer_weight};\nuse ludion_core::time::{SimTime, TickRate};\n\nlet mut layers = AnimationLayers {\n    layers: vec![AnimationLayer { name: \"upper\".into(), clip: \"aim\".into(), ..Default::default() }],\n};\nlet now = SimTime::from_ticks(60, TickRate::DEFAULT);\nassert!(fade_layer(&mut layers, \"upper\", 1.0, 0.5, now));\n// Half the fade later the layer is half on.\nlet later = SimTime::from_ticks(75, TickRate::DEFAULT);\nassert_eq!(layer_weight(&layers.layers[0], later), 0.5);\n```",
     "type": "object",
     "properties": {
       "layers": {
@@ -6040,7 +6090,7 @@
   "IkTargets": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "IkTargets",
-    "description": "Targets for a voxel assembly's `ik:` entries, keyed by the entry's name.\n\nA chain reaches its target with its effector; a look-at turns its aim parts so `forward` faces\nit. Each target sets at most one of `point`, `entity` (with an `offset` in its frame) or\n`direction` (`L1673`); `weight` blends from the animated pose to the solved one and ramps over\n`fade` seconds from `changed`. The map is an entity-reference collection, so a despawned `entity`\nis nulled on save and carry.\n\n**Presentation only.** Extract solves the IK after the clip and its layers; no system reads\nthe component, and a scene without it poses exactly as before. It is ordinary hashed sim state,\nso write it only when a choice changes (an `entity` target follows with no write). An entry with\nno target, or at weight `0`, is not solved. An assembly without `ik:` ignores the component.\n\n```yaml\ncomponents:\n  IkTargets:\n    targets:\n      look:\n        direction: { yaw_deg: 30.0 }\n        weight: 1.0\n      hand_r:\n        point: [2.0, 1.0, -3.0]\n        weight: 1.0\n      hand_l:\n        entity: { index: 42, generation: 0 }\n        offset: [0.0, 0.1, 0.0]\n        weight: 1.0\n```\n\n```\nuse ludion_components::{IkTarget, IkTargets, fade_ik_target, ik_target_weight};\nuse ludion_core::time::{SimTime, TickRate};\n\nlet mut ik = IkTargets::default();\nik.targets.insert(\"look\".into(), IkTarget { point: Some([0.0, 1.0, -3.0]), ..Default::default() });\nlet now = SimTime::from_ticks(60, TickRate::DEFAULT);\nassert!(fade_ik_target(&mut ik, \"look\", 1.0, 0.5, now));\n// Half the fade later the target is half on.\nlet later = SimTime::from_ticks(75, TickRate::DEFAULT);\nassert_eq!(ik_target_weight(&ik.targets[\"look\"], later), 0.5);\n```",
+    "description": "Targets for a voxel assembly's `ik:` entries, keyed by the entry's name.\n\nA chain reaches its target with its effector; a look-at turns its aim parts so `forward` faces\nit. Each target sets at most one of `point`, `entity` (with an `offset` in its frame) or\n`direction` (`L1673`); `weight` blends from the animated pose to the solved one and ramps over\n`fade` seconds from `changed`. The map is an entity-reference collection, so a despawned `entity`\nis nulled on save and carry.\n\nThe fade stamps are ticks on the [`clock`](crate::Animation::clock) of the same entity's\n`Animation` (`game` without one).\n\n**Presentation only.** Extract solves the IK after the clip and its layers; no system reads\nthe component, and a scene without it poses exactly as before. It is ordinary hashed sim state,\nso write it only when a choice changes (an `entity` target follows with no write). An entry with\nno target, or at weight `0`, is not solved. An assembly without `ik:` ignores the component.\n\n```yaml\ncomponents:\n  IkTargets:\n    targets:\n      look:\n        direction: { yaw_deg: 30.0 }\n        weight: 1.0\n      hand_r:\n        point: [2.0, 1.0, -3.0]\n        weight: 1.0\n      hand_l:\n        entity: { index: 42, generation: 0 }\n        offset: [0.0, 0.1, 0.0]\n        weight: 1.0\n```\n\n```\nuse ludion_components::{IkTarget, IkTargets, fade_ik_target, ik_target_weight};\nuse ludion_core::time::{SimTime, TickRate};\n\nlet mut ik = IkTargets::default();\nik.targets.insert(\"look\".into(), IkTarget { point: Some([0.0, 1.0, -3.0]), ..Default::default() });\nlet now = SimTime::from_ticks(60, TickRate::DEFAULT);\nassert!(fade_ik_target(&mut ik, \"look\", 1.0, 0.5, now));\n// Half the fade later the target is half on.\nlet later = SimTime::from_ticks(75, TickRate::DEFAULT);\nassert_eq!(ik_target_weight(&ik.targets[\"look\"], later), 0.5);\n```",
     "type": "object",
     "properties": {
       "targets": {

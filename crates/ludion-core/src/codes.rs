@@ -748,8 +748,8 @@ pub mod code {
     /// `L4373` — a paired document has more roles than a motor has partners to look through (more
     /// than five).
     pub const PAIRED_UNSUPPORTED: DiagnosticCode = DiagnosticCode::new("L4373");
-    /// `L4374` — warning: a game write to a playing paired role's `Animation` (`clip`, `started` or
-    /// `speed`) broke lockstep, so the whole action was aborted.
+    /// `L4374` — warning: a game write to a playing paired role's `Animation` (`clip`, `started`,
+    /// `speed` or `clock`) broke lockstep, so the whole action was aborted.
     pub const PAIRED_LOCKSTEP_BROKEN: DiagnosticCode = DiagnosticCode::new("L4374");
     /// `L4375` — `abort_paired` was given an entity that is not in a paired action.
     pub const PAIRED_NOT_PLAYING: DiagnosticCode = DiagnosticCode::new("L4375");
@@ -2171,12 +2171,16 @@ pub mod code {
     pub const TWEEN_INVALID: DiagnosticCode = DiagnosticCode::new("L1640");
     /// `L1641` — a `Playhead` `at` is not finite.
     pub const PLAYHEAD_INVALID: DiagnosticCode = DiagnosticCode::new("L1641");
-    /// `L2310` — a `Tween` or `ParticleEmitter` playhead clock names no usable `Playhead`; a tween
-    /// draws its stored values, an emitter draws nothing.
+    /// `L2310` — a `Tween`, `ParticleEmitter` or `Animation` playhead clock names no usable
+    /// `Playhead`; a tween draws its stored values, an emitter draws nothing, a clip its rest pose
+    /// or authored frame.
     pub const PLAYHEAD_UNRESOLVED: DiagnosticCode = DiagnosticCode::new("L2310");
     /// `L2311` — a `Tween` `color`, `flash` or `emissive` track that does not apply to its entity;
     /// skipped.
     pub const TWEEN_FIELD_UNSUPPORTED: DiagnosticCode = DiagnosticCode::new("L2311");
+    /// `L2312` — an `Animation` off the `game` clock is visual-only, so its events or root motion
+    /// are dropped.
+    pub const ANIMATION_CLOCK_VISUAL_ONLY: DiagnosticCode = DiagnosticCode::new("L2312");
     /// `L1612` — a `UiRect` `uv_rect` or `slice` holds a bad number.
     pub const UI_RECT_SAMPLING_INVALID: DiagnosticCode = DiagnosticCode::new("L1612");
     /// `L1613` — a `UiRect` `uv_rect` or `slice` is ignored.
@@ -11116,10 +11120,11 @@ Fix: write a finite `at`, `0` for the start.",
         severity: Severity::Warning,
         title: "a playhead clock resolves to no position",
         explanation: "\
-A `Tween` or `ParticleEmitter` `clock: { playhead: ... }` names an entity that is dead, has no
-`Playhead`, or whose `Playhead` `at` is not finite. A tween is skipped whole and the entity draws its
-stored values; an emitter draws nothing. Reported once per entity and component, as a degraded
-warning at render time.
+A `Tween`, `ParticleEmitter` or `Animation` `clock: { playhead: ... }` names an entity that is dead,
+has no `Playhead`, or whose `Playhead` `at` is not finite. A tween is skipped whole and the entity
+draws its stored values; an emitter draws nothing; a clip is not posed, so the rest pose or the
+authored frame is drawn. Reported once per entity and component, as a degraded warning at render
+time.
 
 Fix: point the clock at a live entity with a `Playhead`, and advance it with a finite rate.",
     },
@@ -11137,6 +11142,20 @@ as a degraded warning at render time.
 
 Fix: move the track to an entity with a `Sprite` or a `Mesh`; for `emissive` on a mesh with its own
 material, drop the document's material fields or animate `color` or `flash` instead.",
+    },
+    CodeEntry {
+        code: code::ANIMATION_CLOCK_VISUAL_ONLY,
+        severity: Severity::Warning,
+        title: "a clip off the game clock drops what it authored",
+        explanation: "\
+An `Animation` with `clock: real` or `clock: { playhead: ... }` is visual-only: no sim code reads its
+pose or time. This entity's clip authors something the sim would have used and now does not get:
+authored animation events, a layer with `events: true`, or a `$root` track (on the clip or on a point
+of the blend it names). No event of the clip fires, `end` included, and its root motion is not read.
+A presentation entity never reports this. Reported once per entity, as a warning from
+`animation_events`.
+
+Fix: set `clock: game`, or make it a presentation entity if the clip is only for show.",
     },
     CodeEntry {
         code: code::UI_RECT_SAMPLING_INVALID,
@@ -15551,7 +15570,8 @@ name; see `ludion docs paired-actions`.",
 The cast given to `paired_fit` does not match the document: a role name the document lacks (the message
 names the nearest), a role cast twice or not at all, or an entity that is dead, has no `Transform`, is
 `Parent`ed, or whose `Mesh` is not the voxel assembly the role names. A cast entity whose motor cannot be
-tested at its target (an unknown `posture`) is refused here too. The pointer is `/roles/<role>`.
+tested at its target (an unknown `posture`) is refused here too, and `start_paired` refuses a role with a
+clip whose entity's `Animation.clock` is not `game`. The pointer is `/roles/<role>`.
 
 Fix: cast exactly the document's roles, each with a live, unparented entity that draws the role's assembly;
 see `ludion docs paired-actions`.",
@@ -15584,8 +15604,8 @@ Fix: split the action into smaller ones; see `ludion docs paired-actions`.",
         severity: Severity::Warning,
         title: "a game write broke a paired action's lockstep",
         explanation: "A playing paired action keeps its clip roles in lockstep: each role's `Animation` has the clip, `started`
-and speed `1` that `start_paired` wrote. `paired_update` found one changed (a `crossfade`, a clip cut or a
-speed write by a game system), so it ended the whole action on that tick and warned once per entity. The
+and speed `1` that `start_paired` wrote, on `clock: game`. `paired_update` found one changed (a
+`crossfade`, a clip cut, or a speed or clock write by a game system), so it ended the whole action on that tick and warned once per entity. The
 guard does not name the writer.
 
 Fix: end the action with `abort_paired` before writing the participant's `Animation`, or stop the system
@@ -15606,8 +15626,8 @@ Fix: check for `PairedAction` before aborting; see `ludion docs paired-actions`.
         title: "an animation graph cannot step this entity",
         explanation: "\
 `AnimGraph::step` could not read the entity's state: it has no `AnimGraphState`, the state's name is not
-one the graph declares, it has no `Animation`, or a transition names a layer its `AnimationLayers` lacks.
-Nothing was written.
+one the graph declares, it has no `Animation`, that `Animation`'s `clock` is not `game`, or a transition
+names a layer its `AnimationLayers` lacks. Nothing was written.
 
 Fix: spawn `AnimGraphState { state: \"<a declared name>\", .. }` beside an `Animation` already playing
 that state's clip, and give the entity every layer the graph's states list.",
@@ -16690,6 +16710,7 @@ mod tests {
         code::PLAYHEAD_INVALID,
         code::PLAYHEAD_UNRESOLVED,
         code::TWEEN_FIELD_UNSUPPORTED,
+        code::ANIMATION_CLOCK_VISUAL_ONLY,
         code::UI_RECT_SAMPLING_INVALID,
         code::UI_RECT_SAMPLING_IGNORED,
         code::UI_SLICE_CLAMPED,
@@ -17243,6 +17264,7 @@ mod tests {
             code::UI_MOTION_UNSUPPORTED,
             code::PLAYHEAD_UNRESOLVED,
             code::TWEEN_FIELD_UNSUPPORTED,
+            code::ANIMATION_CLOCK_VISUAL_ONLY,
             code::UI_RECT_SAMPLING_IGNORED,
             code::UI_SLICE_CLAMPED,
             code::UI_GROUP_IGNORED,

@@ -4,6 +4,7 @@
 use ludion_core::codes::code;
 use ludion_core::ids::EntityId;
 use ludion_ecs::{SystemCtx, World};
+use ludion_engine::PlaybackClock;
 use ludion_engine::dialogue::DialogueEvent;
 use ludion_engine::sequences::{self, SequenceEnd, SequenceEvent, SequenceHandle, SequenceTrack};
 use ludion_engine::{
@@ -1082,6 +1083,22 @@ fn a_missing_role_and_a_degraded_key_each_warn_once() {
     )
     .unwrap();
     ticks(&mut beat.engine, 45);
+    assert_eq!(reported(&beat.engine, code::SEQUENCE_KEY_DEGRADED).len(), 1);
+}
+
+#[test]
+fn an_animation_key_on_a_clip_off_the_game_clock_is_skipped() {
+    let mut beat = boot("off-clock");
+    let actor = beat.actor;
+    beat.engine
+        .world_mut()
+        .get_mut::<Animation>(actor)
+        .unwrap()
+        .unwrap()
+        .clock = PlaybackClock::Real;
+    play(&mut beat, BEAT);
+    ticks(&mut beat.engine, 45);
+    assert_eq!(clip(&beat), "idle");
     assert_eq!(reported(&beat.engine, code::SEQUENCE_KEY_DEGRADED).len(), 1);
 }
 

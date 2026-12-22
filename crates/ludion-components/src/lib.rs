@@ -6348,11 +6348,12 @@ fn ui_element_non_positive_size(value: f64, pointer: &str) -> Diagnostic {
 /// instance the clip has a track for, each relative to its authored rest, so the instance's placement
 /// and overrides ride on top; a part with no track keeps its exact stored pose.
 ///
-/// **The pose is visual-only.** It is a pure function of `(clip, sim time)` evaluated at
+/// **The pose is visual-only.** It is a pure function of `(clip, its clock)` evaluated at
 /// `extract()`; no system writes it back, and the entity keeps its one `Transform` and one
 /// collision footprint however its limbs move. Pausing freezes the pose for free, and a replay
 /// reproduces it because the only inputs are this component and the tick count. Once a game
-/// registers `animation_events`, clip timing is sim input (`ludion docs animation-events`).
+/// registers `animation_events`, the timing of a clip on the `game` clock is sim input
+/// (`ludion docs animation-events`).
 ///
 /// **Clip selection is game code.** There is no state machine: a movement system writes
 /// `clip: "walk"`, a combat system writes `clip: "attack"`, and a transition is a hard cut unless
@@ -6363,10 +6364,10 @@ fn ui_element_non_positive_size(value: f64, pointer: &str) -> Diagnostic {
 ///
 /// The component is ordinary hashed sim state: it snapshots, rides a scene switch, and shows in a
 /// `WorldHash`. That is why `started` is a [`FrameIndex`] and not accumulated seconds — an exact
-/// integer, with elapsed clip seconds derived on demand as `(now − started) × seconds_per_tick ×
-/// speed`. `set_clip_speed` changes the rate mid-clip by writing an [`anchor`](Animation::anchor): the
-/// clip ticks consumed at the frame it was called, after which the new `speed` covers the ticks
-/// since.
+/// integer on the clip's [`clock`](Animation::clock), with elapsed clip seconds derived on demand
+/// as `(now − started) × seconds_per_tick × speed`. `set_clip_speed` changes the rate mid-clip by
+/// writing an [`anchor`](Animation::anchor): the clip ticks consumed at the frame it was called,
+/// after which the new `speed` covers the ticks since.
 ///
 /// `hold` steps the pose cadence ("on twos"): the pose changes only every `hold` ticks.
 ///
@@ -6433,6 +6434,18 @@ pub struct Animation {
     /// tick the value changes: the weights follow it at once and the phase keeps its place.
     #[serde(default, skip_serializing_if = "is_zero_params")]
     pub params: [f32; 2],
+    /// The clock the clip plays on (default `game`, omitted from the text). `game` is the gameplay
+    /// clock, `real` the sim clock, and `{ playhead: <entity> }` makes the pose or frame a function
+    /// of that entity's `Playhead` position alone: it may run backward or jump. Every stamp
+    /// (`started`, `fade_started`, the anchors) is a tick on this clock. Off `game` the clip is
+    /// visual-only: no animation events, no root motion, no `BlendClock`, and sim reads see the
+    /// rest pose; a clip that loses something its author wrote warns `L2312`. An unresolved
+    /// playhead shows the rest pose or authored frame (`L2310`).
+    #[serde(
+        default = "playback_clock::game_clock",
+        skip_serializing_if = "playback_clock::is_game_clock"
+    )]
+    pub clock: PlaybackClock,
 }
 
 impl Default for Animation {
@@ -6450,6 +6463,7 @@ impl Default for Animation {
             fade: 0.0,
             hold: 1,
             params: [0.0; 2],
+            clock: PlaybackClock::Game,
         }
     }
 }
@@ -8175,6 +8189,7 @@ mod tests {
             fade: 0.25,
             hold: 3,
             params: [2.5, -1.0],
+            ..Animation::default()
         };
         let json = serde_json::to_value(&animation).unwrap();
         assert_eq!(
@@ -8850,6 +8865,34 @@ mod tests {
             !serde_json::from_value::<ParticleEmitter>(serde_json::json!({}))
                 .unwrap()
                 .lit
+        );
+    }
+
+    /// `clock` is `game` unless authored, writes no key then, and names its playhead as a marked
+    /// entity reference.
+    #[test]
+    fn animation_clock_is_omitted_at_game_and_round_trips() {
+        let empty: Animation = serde_json::from_value(serde_json::json!({})).unwrap();
+        assert_eq!(empty.clock, PlaybackClock::Game);
+        assert!(serde_json::to_value(&empty).unwrap().get("clock").is_none());
+        let playhead = PlaybackClock::Playhead(ludion_core::ids::EntityId::new(4, 0));
+        for clock in [PlaybackClock::Real, playhead] {
+            let animation = Animation {
+                clock,
+                ..Animation::default()
+            };
+            let json = serde_json::to_value(&animation).unwrap();
+            assert!(json.get("clock").is_some());
+            assert_eq!(
+                serde_json::from_value::<Animation>(json).unwrap(),
+                animation
+            );
+        }
+        let registry = crate::builtin_registry();
+        let refs = registry.get("Animation").expect("registered").entity_refs();
+        assert_eq!(
+            refs.iter().map(|r| r.suffix.as_str()).collect::<Vec<_>>(),
+            ["/clock/playhead"]
         );
     }
 

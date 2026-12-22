@@ -189,6 +189,7 @@ fn fixtures(name: &str) -> Vec<Value> {
             json!({ "splashes": 0.5 }),
             json!({ "shadowed": false, "backlight": 0.3 }),
         ],
+        "Animation" => vec![json!({}), json!({ "clock": { "playhead": entity_ref() } })],
         "ParticleEmitter" => vec![
             json!({}),
             json!({ "lit": true, "shadowed": true, "stretch": 1.5 }),

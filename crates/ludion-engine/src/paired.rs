@@ -40,9 +40,10 @@ use ludion_physics::{
 use ludion_scene::{PairedDocument, PairedMoves};
 
 use crate::animation_events::{AnimationEvents, ClipEvent, Model};
-use crate::components::{Animation, Mesh, MeshSource, Transform};
+use crate::components::{Animation, Mesh, MeshSource, PlaybackClock, Transform};
 use crate::motor::set_character_posture;
 use crate::paired_doc::{PairedReport, check_paired_files};
+use crate::playback_clock::clip_clock;
 use crate::root_motion::{RootMotion, root_motion_of};
 
 type Loaded = Result<Arc<PairedReport>, Vec<Diagnostic>>;
@@ -702,8 +703,8 @@ pub(crate) fn end_role(world: &mut World, entity: EntityId) {
 ///
 /// # Errors
 /// What [`paired_fit`] refuses (`L4370`–`L4373`), and `L4371` for an entity that already ignores
-/// another entity's collider, or a role `posture` that is blocked or refused. Nothing is mutated
-/// then.
+/// another entity's collider, a role `posture` that is blocked or refused, or a clip role whose
+/// entity's `Animation.clock` is not `game`. Nothing is mutated then.
 ///
 /// # Example
 /// ```no_run
@@ -735,6 +736,13 @@ pub fn start_paired(
 
     let mut errors = Vec::new();
     for (name, entity, _) in &resolved.entities {
+        if role_of(name).clip.is_some() && clip_clock(world, *entity) != PlaybackClock::Game {
+            errors.push(invalid(
+                name,
+                format!("role `{name}`: {entity:?}'s `Animation` is off the `game` clock"),
+                "set the entity's `Animation.clock` to `game` before pairing it",
+            ));
+        }
         let Some(ignore) = world
             .get_unrecorded::<IgnoreCollisions>(*entity)
             .ok()
@@ -1075,7 +1083,8 @@ fn root_motion(
 /// ends (or `align.ticks` for a document of `align_only` roles), the remaining events and an implicit
 /// `end` fire and every participant's `PairedAction` and `IgnoreCollisions` go on that tick. A
 /// participant whose `Animation` or assembly `Mesh` is gone (a ragdoll switch, a despawn) ends its
-/// own role only. A changed `clip`, `started` or `speed` aborts the whole action and warns `L4374`.
+/// own role only. A changed `clip`, `started`, `speed` or `clock` aborts the whole action and warns
+/// `L4374`.
 /// With no `PairedAction` in the world, or on a held frame, nothing is touched.
 ///
 /// # Example
@@ -1223,7 +1232,11 @@ fn play_group(
         let Some(animation) = world.get_unrecorded::<Animation>(*id).ok().flatten() else {
             continue;
         };
-        if animation.clip != clip || animation.started != started || animation.speed != 1.0 {
+        if animation.clip != clip
+            || animation.started != started
+            || animation.speed != 1.0
+            || animation.clock != PlaybackClock::Game
+        {
             broken = true;
             let key = format!(
                 "{}/PairedAction",

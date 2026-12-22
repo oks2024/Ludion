@@ -23,7 +23,7 @@ use std::collections::BTreeMap;
 
 use ludion_camera::{CameraRig, snap_rig};
 use ludion_components::ui::{UiClock, UiTween, UiTweenRepeat};
-use ludion_components::{Animation, Transform, crossfade};
+use ludion_components::{Animation, PlaybackClock, Transform, crossfade};
 use ludion_core::codes::code;
 use ludion_core::ids::EntityId;
 use ludion_core::math::{
@@ -492,6 +492,16 @@ impl Beat<'_> {
             );
             return;
         };
+        if animation.clock != PlaybackClock::Game {
+            self.degrade(
+                &format!("animation-clock:{role}"),
+                format!(
+                    "role `{role}`'s `Animation` is off the `game` clock; its animation keys are \
+                     skipped"
+                ),
+            );
+            return;
+        }
         crossfade(animation, clip, fade, now);
     }
 

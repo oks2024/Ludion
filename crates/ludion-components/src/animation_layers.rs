@@ -109,6 +109,10 @@ impl Default for AnimationLayer {
 /// Each layer has its own clock (`started`, `speed`) and its weight ramps from `from_weight` over
 /// `fade` seconds from `changed`; both use the base `Animation.hold` grid.
 ///
+/// Layers follow the [`clock`](crate::Animation::clock) of the same entity's `Animation` (`game`
+/// without one): their stamps are ticks on it. For layers alone on a playhead, add an `Animation`
+/// with an empty `clip` and the `clock`.
+///
 /// **The pose is presentation only.** The layered pose is never hashed (a ragdoll switch starts from
 /// it), and a scene without the component poses exactly as before. The component is ordinary hashed
 /// sim state, so write it only when a choice changes. A `SkinBone`-driven skin refuses it (`L1672`).

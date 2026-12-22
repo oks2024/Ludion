@@ -142,8 +142,8 @@ Engine::builder()
   `(role, entity)`. `to` is a list of `(role, clip)`: those roles crossfade to the clip over `fade` seconds in the
   same call (an empty list leaves the clips alone). An unknown or repeated role in `to` is `L4371` and nothing
   is mutated. `L4375` for an entity not in an action.
-- **Lockstep.** A game write that changes a clip role's `clip`, `started` or `speed` aborts the whole
-  action and warns `L4374` once per entity. End the action with `abort_paired` before writing.
+- **Lockstep.** A game write that changes a clip role's `clip`, `started`, `speed` or `clock` aborts
+  the whole action and warns `L4374` once per entity. End the action with `abort_paired` before writing.
 - **Ragdoll.** A participant whose `Animation` or assembly `Mesh` is gone (`switch_to_ragdoll`, a
   despawn) ends only its own role; the other roles play on to `end` and stop ignoring it. A despawned participant is pruned from the others' lists on the next tick.
 - **Chaining.** Starting an action with an entity already in one ends that entity's role in the old

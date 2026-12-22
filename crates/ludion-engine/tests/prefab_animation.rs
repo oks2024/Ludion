@@ -100,7 +100,7 @@ entities:
 
 /// A fresh project directory unique to this process and `name`, carrying the hinge prefab under
 /// `hinge/`.
-fn fixture_project(name: &str) -> PathBuf {
+pub(crate) fn fixture_project(name: &str) -> PathBuf {
     let dir =
         std::env::temp_dir().join(format!("ludion-prefab-anim-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

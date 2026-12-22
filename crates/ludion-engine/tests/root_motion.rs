@@ -82,7 +82,7 @@ const STEP_X: Keys = &[(0.0, [0.0; 3]), (1.0, [4.0, 0.0, 0.0])];
 /// The assembly with a clip per behaviour under test and three 1D blends: `stride` over two looped
 /// `$root` clips (points at 0 and 2), `mixed` over a `$root` clip and one without (0 and 2), and
 /// `still` over two without.
-fn project(name: &str, with_root: bool) -> PathBuf {
+pub(crate) fn project(name: &str, with_root: bool) -> PathBuf {
     let dir =
         std::env::temp_dir().join(format!("ludion-root-motion-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -191,11 +191,11 @@ blends:
     dir
 }
 
-fn scene(entities: &str) -> String {
+pub(crate) fn scene(entities: &str) -> String {
     format!("format: 1\nseed: 1\nentities:\n{entities}")
 }
 
-fn runner(name: &str, animation: &str, transform: &str) -> String {
+pub(crate) fn runner(name: &str, animation: &str, transform: &str) -> String {
     let origin = "        translation:
           - 0.0
           - 0.0

@@ -17,7 +17,9 @@ use ludion_scene::sample_channel;
 use crate::animation_events::{AnimationLibrary, Model, RootClip, RootClips};
 use crate::blend_clock::blend_rate;
 use crate::blend_space::BlendSpaceData;
-use crate::components::{Animation, BlendClock, ClipAnchor, Mesh, MeshSource, Transform};
+use crate::components::{
+    Animation, BlendClock, ClipAnchor, Mesh, MeshSource, PlaybackClock, Transform,
+};
 use crate::extract::{clock_elapsed, fade_weight};
 use crate::prefab::PrefabInstance;
 use crate::sequences::entity_clock;
@@ -143,6 +145,10 @@ pub(crate) fn root_motion_of(
     transform: &Transform,
     ctx: &SystemCtx,
 ) -> Option<RootMotion> {
+    // Off `game` a clip is visual-only.
+    if animation.clock != PlaybackClock::Game {
+        return None;
+    }
     let model = world.resource::<AnimationLibrary>()?.root_model(model);
 
     let own = entity_clock(world, entity, ctx);

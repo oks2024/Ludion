@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use ludion_core::diagnostics::Diagnostic;
 use ludion_core::ids::EntityId;
 use ludion_core::math::glam::{Mat4, Vec3};
-use ludion_core::time::{GameClock, GameTime, SimTime, TickRate};
+use ludion_core::time::{SimTime, TickRate};
 use ludion_ecs::World;
 use ludion_renderer::{SpriteInstance, UiClip, UiInstance, UiRotation};
 
@@ -237,17 +237,12 @@ impl<'w> HitScene<'w> {
                 .ok()
                 .flatten()
                 .is_none();
-        let game_now = world
-            .resource::<GameClock>()
-            .map_or_else(|| GameTime::from(now), |clock| clock.game_instant(now));
+        let clocks = Clocks::at(world, now);
+        let game_now = clocks.game;
         let fonts = world.resource::<FontLibrary>();
         let locale = fonts
             .filter(|library| library.has_locale_overrides())
             .map(|_| crate::localization::active_locale(world));
-        let clocks = Clocks {
-            real: GameTime::from(now),
-            game: game_now,
-        };
         let mut poses = WorldAffines::new();
         crate::tween::pose(world, &ids, clocks, kind == Some(false), &mut poses);
         Some(HitScene {

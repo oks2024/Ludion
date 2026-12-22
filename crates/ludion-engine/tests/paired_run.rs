@@ -14,6 +14,7 @@ use ludion_core::codes::code;
 use ludion_core::ids::EntityId;
 use ludion_core::time::{GameClock, SimTime, TickRate};
 use ludion_ecs::{SystemCtx, World};
+use ludion_engine::PlaybackClock;
 use ludion_engine::components::{Mesh, Transform};
 use ludion_engine::{
     ClipEvent, Engine, abort_paired, animation_events, load_assembly, move_character,
@@ -453,6 +454,38 @@ fn a_posture_is_set_at_start_and_a_blocked_one_rolls_back() {
     .unwrap_err();
     assert_eq!(errors[0].code, code::PAIRED_CAST_INVALID, "{errors:?}");
     assert!(r.action(i).is_none() && !r.ignores(i), "nothing started");
+    r.done();
+}
+
+#[test]
+fn a_clip_off_the_game_clock_is_refused_and_leaving_it_mid_action_aborts() {
+    let mut r = run("clock", "", &scene(""), u64::MAX);
+    let (i, t) = (r.instigator, r.target);
+    r.tick(3);
+    let f = r.engine.frame().as_u64();
+    let cast = [("instigator", i), ("target", t)];
+    let set = |r: &mut Run, clock: PlaybackClock| {
+        let world = r.engine.world_mut();
+        if !world.has::<Animation>(t) {
+            world.insert(t, Animation::default()).unwrap();
+        }
+        world.get_mut::<Animation>(t).unwrap().unwrap().clock = clock;
+    };
+    set(&mut r, PlaybackClock::Real);
+    let before = r.engine.world().get::<Animation>(t).unwrap().cloned();
+    let errors = start_paired(r.engine.world_mut(), RUN, &cast, 0.0, at(f)).unwrap_err();
+    assert_eq!(errors[0].code, code::PAIRED_CAST_INVALID, "{errors:?}");
+    assert!(r.action(i).is_none() && r.action(t).is_none() && !r.ignores(i));
+    assert_eq!(
+        r.engine.world().get::<Animation>(t).unwrap(),
+        before.as_ref()
+    );
+
+    set(&mut r, PlaybackClock::Game);
+    start_paired(r.engine.world_mut(), RUN, &cast, 0.0, at(f)).expect("starts on `game`");
+    set(&mut r, PlaybackClock::Real);
+    r.tick(3);
+    assert!(r.action(i).is_none() && r.action(t).is_none());
     r.done();
 }
 

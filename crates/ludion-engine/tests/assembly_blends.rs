@@ -21,11 +21,13 @@ use ludion_core::codes::code;
 use ludion_core::math::glam::Mat4;
 use ludion_core::time::{SimTime, TickRate};
 use ludion_engine::{
-    Animation, AnimationEvents, BlendClock, ClipEvent, Engine, Mesh, QualityParams,
+    Animation, AnimationEvents, BlendClock, ClipEvent, Engine, Mesh, QualityParams, RagdollSwitch,
     animation_events, blend_clocks, extract_at, load_assembly, switch_to_ragdoll,
+    switch_to_ragdoll_with,
 };
 use ludion_protocol::command::{EngineRestoreParams, SimStepParams};
 use ludion_protocol::{Command, ResponseBody};
+use ludion_spatial::Velocity;
 
 const LEG: usize = 0;
 const TORSO: usize = 1;
@@ -39,7 +41,7 @@ const ASSEMBLY_REL: &str = "models/humanoid.assembly.yaml";
 /// The humanoid with `idle` (2 s), `walk` (1 s) and `run` (0.5 s) looping clips, each with `foot_l`
 /// and `foot_r` events half a stride apart, a 1D `locomotion` blend and a 2D `cross` blend. The leg
 /// is authored before its parent torso.
-fn assembly(blends: &str) -> String {
+pub(crate) fn assembly(blends: &str) -> String {
     format!(
         "format: 1
 kind: assembly
@@ -102,7 +104,7 @@ masks:
     )
 }
 
-const BLENDS: &str = "blends:
+pub(crate) const BLENDS: &str = "blends:
   cross:
     sync: foot_l
     points:
@@ -191,7 +193,7 @@ fn write(root: &Path, rel: &str, contents: &str) {
     std::fs::write(path, contents).unwrap();
 }
 
-fn project(name: &str, assembly: &str, events: bool) -> PathBuf {
+pub(crate) fn project(name: &str, assembly: &str, events: bool) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
         "ludion-assembly-blends-{}-{name}",
         std::process::id()
@@ -210,7 +212,7 @@ fn project(name: &str, assembly: &str, events: bool) -> PathBuf {
 }
 
 /// One `runner` entity with `animation` (indented 8) and optional `layers` (list items indented 10).
-fn scene_with(animation: &str, layers: &str) -> String {
+pub(crate) fn scene_with(animation: &str, layers: &str) -> String {
     let layered = if layers.is_empty() {
         String::new()
     } else {
@@ -235,7 +237,7 @@ entities:
     )
 }
 
-fn scene(animation: &str) -> String {
+pub(crate) fn scene(animation: &str) -> String {
     scene_with(animation, "")
 }
 
@@ -259,7 +261,7 @@ fn record(world: &mut ludion_ecs::World, ctx: &ludion_ecs::SystemCtx) {
 type Driver = fn(&mut ludion_ecs::World, &ludion_ecs::SystemCtx);
 
 /// The game: an optional driver before `blend_clocks`, then the two systems and the event log.
-fn game(root: &Path, driver: Option<Driver>) -> ludion_engine::EngineBuilder {
+pub(crate) fn game(root: &Path, driver: Option<Driver>) -> ludion_engine::EngineBuilder {
     let mut builder = Engine::builder().project_root(root);
     if let Some(driver) = driver {
         builder = builder
@@ -634,6 +636,48 @@ fn a_ragdoll_switch_from_a_blended_base_spawns_at_the_blended_pose() {
         }
     }
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_ragdoll_switch_off_the_game_clock_spawns_at_rest_without_clip_velocity() {
+    let switch = |name: &str, animation: &str| {
+        let (mut engine, root) = engine_for(name, &scene(animation), None);
+        step(&mut engine, 20);
+        let data = load_assembly(ludion_assets::AssetRoot::content(&root), ASSEMBLY_REL)
+            .expect("the assembly loads");
+        let figure = engine
+            .world()
+            .entities()
+            .find(|&id| engine.world().component::<Mesh>(id).is_some())
+            .expect("the runner");
+        let drawn = matrices_at(&engine, 20);
+        let mut opts = RagdollSwitch::default();
+        opts.part_velocity = true;
+        let now = SimTime::from_ticks(20, TickRate::DEFAULT);
+        let parts = switch_to_ragdoll_with(engine.world_mut(), figure, &data, now, opts)
+            .expect("a valid switch");
+        let moving = parts.iter().any(|&part| {
+            let velocity = engine.world().component::<Velocity>(part);
+            velocity.is_some_and(|v| *v != Velocity::default())
+        });
+        let spawned = matrices_at(&engine, 20);
+        let _ = std::fs::remove_dir_all(&root);
+        (drawn, spawned, moving)
+    };
+    let walk = "        clip: walk\n";
+    let (rest, _, _) = switch("ragdoll-rest", "        clip: \"\"\n");
+    let (posed, _, moving) = switch("ragdoll-game", walk);
+    assert!(moving && posed != rest, "the `game` clip moves its parts");
+    let off = format!("{walk}        clock: real\n");
+    let (_, spawned, moving) = switch("ragdoll-real", &off);
+    assert!(!moving, "no clip velocity");
+    assert_eq!(spawned.len(), PARTS);
+    for (index, (rest, spawned)) in rest.iter().zip(&spawned).enumerate() {
+        assert!(
+            rest.abs_diff_eq(*spawned, 1e-4),
+            "part {index}: {rest:?} vs {spawned:?}"
+        );
+    }
 }
 
 fn load_errors(name: &str, blends: &str) -> Vec<ludion_core::diagnostics::Diagnostic> {

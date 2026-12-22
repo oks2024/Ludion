@@ -152,10 +152,15 @@ events:
 `FrameIndex` playback is measured from, default `0`), `speed` (default `1.0`, `>= 0`), `hold` (ticks
 each pose is shown, default `1`, `>= 1`).
 
-- **The pose is visual-only, a hard line.** The pose is a pure function of `(clip, sim time)`
+- **The pose is visual-only, a hard line.** The pose is a pure function of `(clip, its clock)`
   derived at the render boundary and written back nowhere. The entity keeps its one `Transform` and
   collision footprint; pausing freezes the pose. No limb hitboxes. Once a game registers
   `animation_events`, clip timing is sim input (`ludion docs animation-events`).
+- **`clock`** (`started` is a tick on it): `game` (default; a held game freezes it), `real` (the sim
+  tick) or `{ playhead: <entity> }` (the pose follows that `Playhead.at` alone, either direction;
+  `ludion docs world-tweens`; unresolved is the rest pose, `L2310`). Off `game` a clip is
+  visual-only: no events, root motion or `BlendClock`, and sim reads see the rest pose (`L2312`).
+  `set_clip_speed` stores only the last change: before it the pose holds the pose at the change.
 - **`hold: N` steps the pose** every `N` ticks ("on twos"); assemblies, prefab clips and flipbooks all
   honour it. See `ludion docs animation-events` §Stepped playback.
 - **Write the component only when the choice changes.** Re-stamping `started` every frame restarts

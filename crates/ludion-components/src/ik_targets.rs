@@ -79,6 +79,9 @@ impl Default for IkTarget {
 /// `fade` seconds from `changed`. The map is an entity-reference collection, so a despawned `entity`
 /// is nulled on save and carry.
 ///
+/// The fade stamps are ticks on the [`clock`](crate::Animation::clock) of the same entity's
+/// `Animation` (`game` without one).
+///
 /// **Presentation only.** Extract solves the IK after the clip and its layers; no system reads
 /// the component, and a scene without it poses exactly as before. It is ordinary hashed sim state,
 /// so write it only when a choice changes (an `entity` target follows with no write). An entry with

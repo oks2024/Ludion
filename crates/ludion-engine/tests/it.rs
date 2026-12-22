@@ -11,6 +11,7 @@ mod allocator_restore;
 mod anim_graph;
 mod animation_events;
 mod animation_layers;
+mod animation_playhead;
 mod anti_aliasing_host;
 mod applied_recording;
 mod assembly_anim_bench;
