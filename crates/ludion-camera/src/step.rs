@@ -55,26 +55,28 @@ pub struct RigOutput {
     pub rotation_deg: [f32; 3],
     /// The field of view to write, when the rig sets one.
     pub fov_y_deg: Option<f32>,
+    /// The orthographic view height to write, when the rig drives it.
+    pub ortho_height: Option<f32>,
     /// The collision stage found both the cast origin and the target inside geometry and holds the
     /// boom at `min_distance`.
     pub stuck: bool,
 }
 
 /// Advances `rig` one tick and returns the camera pose, or `None` (touching nothing but the pan
-/// intents, so the engine holds the last pose) when there is no target or, in `track` mode, no path. A `pan` rig needs
-/// neither.
+/// intents, so the engine holds the last pose) when there is no target or, in `track` mode, no
+/// path. A pan rig (`pan` or `pan_xy`) needs neither.
 ///
 /// A rig without `state.last_applied`, or flagged by [`snap_rig`](crate::snap_rig), snaps; a `rig`
 /// that differs from `last_applied` starts a blend from the current pose. Springs, look-ahead, the
-/// anchor, trauma, the kick decay and the shake clock advance only while `game_dt > 0`; a held tick re-poses from
-/// the frozen state. A `first_person` rig has no springs: it applies and zeroes `look_deg` on every
-/// tick it poses, held clock included, and places the eye rigidly on the target. A `chase` or
-/// `follow` rig springs only a pivot toward the focus (`position_half_life`) and hangs the eye on a
-/// boom from it at unsprung angles: `chase` applies and zeroes `look_deg` like `first_person`,
-/// `follow` zeroes it unread and holds its authored yaw and pitch. Every call zeroes `pan`,
-/// `zoom_notches`, `cursor`, `drag`, `glide` and `place`; `pan` alone reads them, on every tick it poses: the
-/// stick moves its focus and a glide springs it by sim `dt`, the cursor anchors drag and zoom with
-/// no `dt`.
+/// anchor, trauma, the kick decay and the shake clock advance only while `game_dt > 0`; a held tick
+/// re-poses from the frozen state. A `first_person` rig has no springs: it applies and zeroes
+/// `look_deg` on every tick it poses, held clock included, and places the eye rigidly on the
+/// target. A `chase` or `follow` rig springs only a pivot toward the focus (`position_half_life`)
+/// and hangs the eye on a boom from it at unsprung angles: `chase` applies and zeroes `look_deg`
+/// like `first_person`, `follow` zeroes it unread and holds its authored yaw and pitch. Every call
+/// zeroes `pan`, `zoom_notches`, `cursor`, `drag`, `glide` and `place`; the pan modes alone read
+/// them, on every tick it poses: the stick moves its focus and a glide springs it by sim `dt`, the
+/// cursor anchors drag and zoom with no `dt`.
 ///
 /// # Example
 ///
@@ -115,8 +117,9 @@ pub fn step_rig(rig: &mut CameraRig, input: &RigInput) -> Option<RigOutput> {
     };
     let target = match (&rig.rig.mode, input.target) {
         (_, Some(target)) => target,
-        // A stand-in no `pan` stage reads.
+        // A stand-in no pan stage reads.
         (RigMode::Pan(pan), None) => [pan.focus[0], pan.ground_y, pan.focus[1]],
+        (RigMode::PanXy(xy), None) => [xy.focus[0], xy.focus[1], xy.plane_z],
         (_, None) => {
             rig.state.pan_grab = None;
             return None;
@@ -130,7 +133,11 @@ pub fn step_rig(rig: &mut CameraRig, input: &RigInput) -> Option<RigOutput> {
                 return None;
             }
         },
-        RigMode::FirstPerson(_) | RigMode::Chase(_) | RigMode::Follow(_) | RigMode::Pan(_) => None,
+        RigMode::FirstPerson(_)
+        | RigMode::Chase(_)
+        | RigMode::Follow(_)
+        | RigMode::Pan(_)
+        | RigMode::PanXy(_) => None,
     };
     match &rig.rig.mode {
         RigMode::FirstPerson(fp) => {
@@ -149,7 +156,7 @@ pub fn step_rig(rig: &mut CameraRig, input: &RigInput) -> Option<RigOutput> {
             rig.state.yaw_deg = wrap180(follow.yaw_deg);
             rig.state.pitch_deg = follow.pitch_deg;
         }
-        RigMode::Pan(_) => rig.look_deg = [0.0; 2],
+        RigMode::Pan(_) | RigMode::PanXy(_) => rig.look_deg = [0.0; 2],
         RigMode::Track(_) => {}
     }
 
@@ -170,21 +177,26 @@ pub fn step_rig(rig: &mut CameraRig, input: &RigInput) -> Option<RigOutput> {
     if let RigMode::FirstPerson(fp) = &rig.rig.mode {
         rig.state.eye = first_person_eye(fp, target, rig.state.yaw_deg);
     }
-    if let RigMode::Pan(pan) = &rig.rig.mode {
+    if let Some(pan) = pan::PanView::of(&rig.rig.mode) {
         // The posed yaw, as `camera_relative` reads it; the authored one before any pose.
-        let yaw = rig.state.pose.as_ref().map_or(pan.yaw_deg, |p| p.yaw_deg);
-        let view = pan::CursorView::new(
-            input.viewport,
-            input.camera_ortho_height,
-            rig.rig.fov_y_deg.or(input.camera_fov_y_deg),
-        );
-        pan::drive(&mut rig.state, pan, intents, view, yaw, input.dt);
+        let yaw = rig.state.pose.as_ref().map_or(pan.yaw_deg(), |p| p.yaw_deg);
+        let view = if rig.rig.mode.view_height().is_some() {
+            pan::CursorView::zoomed(input.viewport)
+        } else {
+            pan::CursorView::new(
+                input.viewport,
+                input.camera_ortho_height,
+                rig.rig.fov_y_deg.or(input.camera_fov_y_deg),
+            )
+        };
+        pan::drive(&mut rig.state, &pan, intents, view, yaw, input.dt);
     }
     let mut live = Pose {
         eye: rig.state.eye,
         yaw_deg: rig.state.yaw_deg,
         pitch_deg: rig.state.pitch_deg,
         fov_y_deg: rig.rig.fov_y_deg,
+        ortho_height: rig.state.pan_height,
     };
     let mut origin = None;
     if let Some(boom) = boom(rig, rig.state.yaw_deg, rig.state.pitch_deg) {
@@ -297,7 +309,7 @@ pub fn resolved_camera(
                     (pose.yaw_deg, pose.pitch_deg) = (yaw, pitch);
                 }
             }
-            RigMode::Track(_) | RigMode::Follow(_) | RigMode::Pan(_) => {}
+            RigMode::Track(_) | RigMode::Follow(_) | RigMode::Pan(_) | RigMode::PanXy(_) => {}
         }
     }
     Some(ResolvedCamera {
@@ -319,20 +331,26 @@ fn unusable_blend(blend: &Blend, frame: FrameIndex) -> bool {
         || !from.yaw_deg.is_finite()
         || !from.pitch_deg.is_finite()
         || from.fov_y_deg.is_some_and(|v| !v.is_finite())
+        || from.ortho_height.is_some_and(|v| !v.is_finite())
         || blend.yaw_span.is_some_and(|v| !v.is_finite())
 }
 
 /// Re-initialises the projection and the springs at rest on the desired pose of the current config.
 fn rest_on_desired(rig: &mut CameraRig, target: [f32; 3], sampler: Option<&PathSampler>) {
     let aim = rig.aim();
-    if let RigMode::Pan(pan) = &rig.rig.mode {
-        pan::rest(&mut rig.state, pan, aim);
+    if let Some(pan) = pan::PanView::of(&rig.rig.mode) {
+        // The other pan mode's focus is on another plane.
+        let replanes = rig.state.last_applied.as_ref().is_some_and(|last| {
+            last.mode.is_pan()
+                && std::mem::discriminant(&last.mode) != std::mem::discriminant(&rig.rig.mode)
+        });
+        if replanes {
+            forget_pan(&mut rig.state);
+        }
+        pan::rest(&mut rig.state, &pan, aim);
         return;
     }
-    rig.state.pan_focus = None;
-    rig.state.pan_distance = None;
-    rig.state.pan_grab = None;
-    rig.state.pan_glide = None;
+    forget_pan(&mut rig.state);
     let state = &rig.state;
     let sampler = match (&rig.rig.mode, sampler) {
         (RigMode::FirstPerson(fp), _) => {
@@ -374,7 +392,7 @@ fn rest_on_desired(rig: &mut CameraRig, target: [f32; 3], sampler: Option<&PathS
         }
         (RigMode::Track(_), Some(sampler)) => sampler,
         (RigMode::Track(_), None) => return,
-        (RigMode::Pan(_), _) => unreachable!("handled above"),
+        (RigMode::Pan(_) | RigMode::PanXy(_), _) => unreachable!("handled above"),
     };
     let last = (state.yaw_deg, state.pitch_deg);
     let Desired {
@@ -403,6 +421,14 @@ fn rest_on_desired(rig: &mut CameraRig, target: [f32; 3], sampler: Option<&PathS
     state.pivot_velocity = [0.0; 3];
 }
 
+fn forget_pan(state: &mut RigState) {
+    state.pan_focus = None;
+    state.pan_distance = None;
+    state.pan_height = None;
+    state.pan_grab = None;
+    state.pan_glide = None;
+}
+
 /// A `chase` or `follow` boom: where it starts, the eye and the framed angles.
 struct Boom {
     origin: [f32; 3],
@@ -419,7 +445,9 @@ fn boom(rig: &CameraRig, yaw_deg: f32, pitch_deg: f32) -> Option<Boom> {
     let (distance, chase) = match &rig.rig.mode {
         RigMode::Chase(chase) => (chase.distance, Some(chase)),
         RigMode::Follow(follow) => (follow.distance, None),
-        RigMode::Track(_) | RigMode::FirstPerson(_) | RigMode::Pan(_) => return None,
+        RigMode::Track(_) | RigMode::FirstPerson(_) | RigMode::Pan(_) | RigMode::PanXy(_) => {
+            return None;
+        }
     };
     let pivot = state.pivot?;
     let w = state.framing_weight;
@@ -491,14 +519,14 @@ fn recenter(state: &mut RigState, cfg: &Recenter, velocity: [f32; 2], speed: f32
     }
 }
 
-/// `seen` is the live target, `None` for a `pan` rig without one.
+/// `seen` is the live target, `None` for a pan rig without one.
 fn snap(
     rig: &mut CameraRig,
     target: [f32; 3],
     seen: Option<[f32; 3]>,
     sampler: Option<&PathSampler>,
 ) {
-    if !matches!(rig.rig.mode, RigMode::Pan(_)) {
+    if !rig.rig.mode.is_pan() {
         rig.state.anchor_y = target[1];
         rig.state.look_ahead = [0.0; 2];
     } else if let Some(seen) = seen {
@@ -526,8 +554,15 @@ fn switch(rig: &mut CameraRig, target: [f32; 3], sampler: Option<&PathSampler>, 
         yaw_deg: rig.state.yaw_deg,
         pitch_deg: rig.state.pitch_deg,
         fov_y_deg: old_fov,
+        ortho_height: None,
     });
     from.fov_y_deg = from.fov_y_deg.or(input.camera_fov_y_deg);
+    // `None` unless the new config drives the height, so no other rig's blend serializes it.
+    from.ortho_height = rig
+        .rig
+        .mode
+        .view_height()
+        .and(from.ortho_height.or(input.camera_ortho_height));
     rest_on_desired(rig, target, sampler);
     let blend_in = &rig.rig.blend_in;
     let yaw_span = Some(wrap180(rig.state.yaw_deg - from.yaw_deg));
@@ -553,7 +588,7 @@ fn advance(
     let kick = &rig.kick;
     rig.kick_deg = rig.kick_deg.map(|x| decay(x, kick.half_life, dt));
     rig.fov_kick_deg = decay(rig.fov_kick_deg, kick.fov_half_life, dt);
-    if matches!(rig.rig.mode, RigMode::FirstPerson(_) | RigMode::Pan(_)) {
+    if matches!(rig.rig.mode, RigMode::FirstPerson(_)) || rig.rig.mode.is_pan() {
         if let Some(seen) = seen {
             rig.state.anchor_y = seen[1];
         }
@@ -728,6 +763,7 @@ fn post_aim(rig: &CameraRig, pose: &Pose) -> RigOutput {
         translation,
         rotation_deg,
         fov_y_deg,
+        ortho_height: pose.ortho_height,
         stuck: false,
     }
 }

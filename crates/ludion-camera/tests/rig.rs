@@ -2,11 +2,11 @@
 
 use ludion_camera::{
     Blend, BlendCurve, BlendIn, CameraRig, ChaseRig, FirstPersonRig, FollowRig, Framing,
-    KickConfig, LookAhead, PanBounds, PanPlace, PanRig, Recenter, RigCollision, RigCollisionConfig,
-    RigConfig, RigInput, RigMode, RigOutput, Springs, TrackRig, ViewRect, add_fov_kick, add_kick,
-    add_look, add_look_counts, add_pan, add_trauma, add_zoom, camera_relative, camera_relative_yaw,
-    drag_pan, glide_pan, look_from_counts, orbit_eye, place_pan, resolved_camera, set_look,
-    set_pan_cursor, snap_rig, step_rig,
+    KickConfig, LookAhead, PanBounds, PanHeight, PanPlace, PanRig, PanXyRig, Recenter,
+    RigCollision, RigCollisionConfig, RigConfig, RigInput, RigMode, RigOutput, Springs, TrackRig,
+    ViewRect, add_fov_kick, add_kick, add_look, add_look_counts, add_pan, add_trauma, add_zoom,
+    camera_relative, camera_relative_yaw, drag_pan, glide_pan, look_from_counts, orbit_eye,
+    place_pan, resolved_camera, set_look, set_pan_cursor, snap_rig, step_rig,
 };
 use ludion_core::math::{euler_xyz_degrees_to_quat, quat_rotate};
 use ludion_core::time::FrameIndex;
@@ -2364,6 +2364,199 @@ fn an_empty_document_has_no_pan_keys_and_a_pan_document_round_trips() {
     assert_eq!(written.pointer("/place/distance"), None);
     let again: CameraRig = serde_json::from_value(written).unwrap();
     assert_eq!(again, placed);
+}
+
+// ── pan_xy ───────────────────────────────────────────────────────────────────────────────────────
+
+fn xy_rig(xy: PanXyRig) -> CameraRig {
+    rig_with(boom_cfg(RigMode::PanXy(xy), 0.0))
+}
+
+#[test]
+fn pan_xy_poses_facing_minus_z_at_the_authored_focus_and_height_on_the_first_tick() {
+    let mut rig = xy_rig(PanXyRig {
+        focus: [3.0, -4.0],
+        plane_z: 2.0,
+        eye_distance: 7.0,
+        ..PanXyRig::default()
+    });
+    let out = pan_tick(&mut rig, 0, DT);
+    assert_eq!(out.translation, [3.0, -4.0, 9.0]);
+    assert_eq!(out.rotation_deg, [0.0; 3]);
+    assert_eq!(out.ortho_height, Some(12.0));
+    assert_eq!(rig.state.pan_focus, Some([3.0, -4.0]));
+    assert_eq!(rig.state.pan_height, Some(12.0));
+    assert_eq!(rig.state.pan_distance, None);
+}
+
+#[test]
+fn a_pan_xy_stick_moves_the_focus_by_x_and_y_at_a_speed_scaled_by_the_height() {
+    let moved = |start: f32, stick: [f32; 2]| {
+        let mut rig = xy_rig(PanXyRig {
+            view_height: PanHeight {
+                start,
+                min: 1.0,
+                max: 100.0,
+            },
+            ..PanXyRig::default()
+        });
+        for k in 0..30 {
+            add_pan(&mut rig, stick[0], stick[1]);
+            pan_tick(&mut rig, k, DT);
+        }
+        rig.state.pan_focus.expect("in pan_xy")
+    };
+    let up = moved(12.0, [0.0, 1.0]);
+    assert!(up[0] == 0.0 && up[1] > 1.0, "{up:?}");
+    let right = moved(12.0, [1.0, 0.0]);
+    assert!(right[0] > 1.0 && right[1] == 0.0, "{right:?}");
+    let tall = moved(24.0, [0.0, 1.0]);
+    assert!((tall[1] - 2.0 * up[1]).abs() < 1e-4, "{tall:?} {up:?}");
+}
+
+#[test]
+fn pan_xy_notches_stop_on_both_limits_and_a_clamped_zoom_moves_nothing() {
+    let mut rig = xy_rig(PanXyRig::default());
+    let zoom = |rig: &mut CameraRig, notches: f32, frame: u64| {
+        set_pan_cursor(rig, [900.0, 500.0]);
+        add_zoom(rig, notches);
+        pan_cursor_tick(rig, frame, DT, Some(12.0))
+    };
+    zoom(&mut rig, 0.0, 0);
+    zoom(&mut rig, 100.0, 1);
+    assert_eq!(rig.state.pan_height, Some(4.0));
+    let held = rig.state.pan_focus;
+    zoom(&mut rig, 1.0, 2);
+    assert_eq!(rig.state.pan_focus, held);
+    zoom(&mut rig, -100.0, 3);
+    assert_eq!(rig.state.pan_height, Some(40.0));
+    let held = rig.state.pan_focus;
+    zoom(&mut rig, -1.0, 4);
+    assert_eq!(rig.state.pan_focus, held);
+}
+
+#[test]
+fn a_switch_between_the_pan_planes_does_not_carry_the_focus() {
+    let mut rig = pan_rig(PanRig::default());
+    add_pan(&mut rig, 1.0, 1.0);
+    pan_tick(&mut rig, 0, DT);
+    add_pan(&mut rig, 1.0, 1.0);
+    pan_tick(&mut rig, 1, DT);
+    assert_ne!(rig.state.pan_focus, Some([0.0, 0.0]));
+    // A plane behind the old eye: the aim cannot reach it, so only a carried focus could differ from
+    // the authored one.
+    rig.rig = boom_cfg(
+        RigMode::PanXy(PanXyRig {
+            focus: [5.0, 6.0],
+            plane_z: 100.0,
+            ..PanXyRig::default()
+        }),
+        0.0,
+    );
+    pan_tick(&mut rig, 2, DT);
+    assert_eq!(rig.state.pan_focus, Some([5.0, 6.0]));
+    assert_eq!(rig.state.pan_distance, None);
+    assert_eq!(rig.state.pan_height, Some(12.0));
+    rig.rig = boom_cfg(RigMode::Pan(PanRig::default()), 0.0);
+    pan_tick(&mut rig, 3, DT);
+    assert_eq!(rig.state.pan_focus, Some([0.0, 0.0]));
+    assert_eq!(rig.state.pan_height, None);
+}
+
+#[test]
+fn toggling_view_height_on_pan_keeps_the_focus() {
+    let mut rig = pan_rig(PanRig {
+        focus: [2.0, 3.0],
+        ..PanRig::default()
+    });
+    pan_tick(&mut rig, 0, DT);
+    let range = PanHeight {
+        start: 9.0,
+        min: 1.0,
+        max: 20.0,
+    };
+    rig.rig = boom_cfg(
+        RigMode::Pan(PanRig {
+            view_height: Some(range),
+            ..PanRig::default()
+        }),
+        0.0,
+    );
+    pan_tick(&mut rig, 1, DT);
+    assert_eq!(rig.state.pan_focus, Some([2.0, 3.0]));
+    assert_eq!(rig.state.pan_height, Some(9.0));
+    assert_eq!(rig.state.pan_distance, None);
+}
+
+#[test]
+fn a_follow_rig_switched_to_pan_xy_blends_the_height_from_the_cameras() {
+    let mut rig = rig_with(boom_cfg(RigMode::Follow(FollowRig::default()), 0.0));
+    let tick = |rig: &mut CameraRig, frame: u64| {
+        let input = RigInput {
+            target: Some([0.0; 3]),
+            path: None,
+            game_dt: DT,
+            dt: DT,
+            game_frame: FrameIndex::new(frame),
+            camera_fov_y_deg: None,
+            viewport: None,
+            camera_ortho_height: Some(20.0),
+            collision: None,
+        };
+        step_rig(rig, &input).expect("a target")
+    };
+    assert_eq!(tick(&mut rig, 0).ortho_height, None);
+    rig.rig = boom_cfg(RigMode::PanXy(PanXyRig::default()), 1.0);
+    assert_eq!(tick(&mut rig, 1).ortho_height, Some(20.0));
+    let mid = tick(&mut rig, 31).ortho_height.expect("blending");
+    assert!((mid - 16.0).abs() < 1e-3, "{mid}");
+    assert_eq!(tick(&mut rig, 100).ortho_height, Some(12.0));
+}
+
+#[test]
+fn a_restored_pan_xy_rig_resumes_bit_exact_mid_drag() {
+    let mut rig = xy_rig(PanXyRig::default());
+    let drive = |rig: &mut CameraRig, k: u64| {
+        let at = [700.0 + k as f32 * 3.0, 300.0];
+        drag_pan(rig, at);
+        add_zoom(rig, if k.is_multiple_of(5) { 1.0 } else { 0.0 });
+        pan_cursor_tick(rig, k, DT, Some(12.0))
+    };
+    for k in 0..25 {
+        drive(&mut rig, k);
+    }
+    assert!(rig.state.pan_grab.is_some());
+    let mut restored: CameraRig =
+        serde_json::from_value(serde_json::to_value(&rig).unwrap()).unwrap();
+    assert_eq!(restored, rig);
+    for k in 25..60 {
+        assert_eq!(drive(&mut rig, k), drive(&mut restored, k), "tick {k}");
+    }
+    assert_eq!(restored, rig);
+}
+
+#[test]
+fn a_pan_rig_without_view_height_serializes_no_height_key() {
+    let mut rig = pan_rig(PanRig::default());
+    pan_cursor_tick(&mut rig, 0, DT, Some(12.0));
+    let turned = PanRig {
+        yaw_deg: 90.0,
+        ..PanRig::default()
+    };
+    rig.rig = boom_cfg(RigMode::Pan(turned), 1.0);
+    pan_cursor_tick(&mut rig, 1, DT, Some(12.0));
+    assert!(rig.state.blend.is_some());
+    let written = serde_json::to_value(&rig).unwrap();
+    for pointer in [
+        "/rig/mode/pan/view_height",
+        "/state/pan_height",
+        "/state/pose/ortho_height",
+        "/state/blend/from/ortho_height",
+        "/state/last_applied/mode/pan/view_height",
+    ] {
+        assert_eq!(written.pointer(pointer), None, "{pointer}");
+    }
+    assert!(written.pointer("/state/blend/from").is_some());
 }
 
 // ── pan: cursor drag and zoom ────────────────────────────────────────────────────────────────────

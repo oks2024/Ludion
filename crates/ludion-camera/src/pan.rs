@@ -1,5 +1,5 @@
-//! The `pan` pose: the eye on a boom from a free focus point on a ground plane, at a fixed authored
-//! yaw and pitch.
+//! The pan poses: the eye on a boom from a free focus point on a plane, at a fixed authored yaw and
+//! pitch (`pan`, a ground plane) or facing -Z (`pan_xy`, an XY plane).
 //!
 //! The cursor features cast a ray through the live pan pose (the eye [`place`] builds, authored yaw
 //! and pitch), so kick, roll, the FOV channels, shake and a running blend are not part of it.
@@ -8,7 +8,10 @@ use ludion_core::math::{powf, sin_cos, sqrt, tan};
 
 use crate::orbit::orbit_eye;
 use crate::relative::camera_relative_yaw;
-use crate::rig::{Aim, PanGlide, PanGlideRequest, PanPlace, PanRig, RigState};
+use crate::rig::{
+    Aim, PanBounds, PanGlide, PanGlideRequest, PanHeight, PanPlace, PanRig, PanXyRig, RigMode,
+    RigState,
+};
 use crate::spring::{spring_step, wrap180};
 
 const DEG_TO_RAD: f32 = core::f32::consts::PI / 180.0;
@@ -16,6 +19,135 @@ const DEG_TO_RAD: f32 = core::f32::consts::PI / 180.0;
 const MIN_DESCENT: f32 = 0.017_452_406;
 /// A glide this close (metres, per axis) to its goal arrives on it exactly.
 const GLIDE_REST: f32 = 1e-3;
+
+/// Where the focus lives and how the camera looks at it.
+#[derive(Clone, Copy, Debug)]
+enum Plane {
+    Ground {
+        yaw_deg: f32,
+        pitch_deg: f32,
+        ground_y: f32,
+        /// The authored farthest distance, which bounds the aim an entering rig takes its focus
+        /// from.
+        distance_max: f32,
+    },
+    Facing {
+        plane_z: f32,
+    },
+}
+
+/// What a notch scales.
+#[derive(Clone, Copy, Debug)]
+enum Zoom {
+    Distance {
+        start: f32,
+        min: f32,
+        max: f32,
+    },
+    /// The visible height, with the eye at a fixed `distance`.
+    Height {
+        range: PanHeight,
+        distance: f32,
+    },
+}
+
+/// What either pan mode says, as the one shape the math reads.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PanView {
+    plane: Plane,
+    zoom: Zoom,
+    focus: [f32; 2],
+    pan_speed: f32,
+    zoom_step: f32,
+    glide_half_life: f32,
+    bounds: Option<PanBounds>,
+}
+
+impl From<&PanRig> for PanView {
+    fn from(pan: &PanRig) -> Self {
+        Self {
+            plane: Plane::Ground {
+                yaw_deg: pan.yaw_deg,
+                pitch_deg: pan.pitch_deg,
+                ground_y: pan.ground_y,
+                distance_max: pan.distance_max,
+            },
+            zoom: pan.view_height.map_or(
+                Zoom::Distance {
+                    start: pan.distance,
+                    min: pan.distance_min,
+                    max: pan.distance_max,
+                },
+                |range| Zoom::Height {
+                    range,
+                    distance: pan.distance,
+                },
+            ),
+            focus: pan.focus,
+            pan_speed: pan.pan_speed,
+            zoom_step: pan.zoom_step,
+            glide_half_life: pan.glide_half_life,
+            bounds: pan.bounds,
+        }
+    }
+}
+
+impl From<&PanXyRig> for PanView {
+    fn from(xy: &PanXyRig) -> Self {
+        Self {
+            plane: Plane::Facing {
+                plane_z: xy.plane_z,
+            },
+            zoom: Zoom::Height {
+                range: xy.view_height,
+                distance: xy.eye_distance,
+            },
+            focus: xy.focus,
+            pan_speed: xy.pan_speed,
+            zoom_step: xy.zoom_step,
+            glide_half_life: xy.glide_half_life,
+            bounds: xy.bounds,
+        }
+    }
+}
+
+impl PanView {
+    pub(crate) fn of(mode: &RigMode) -> Option<Self> {
+        match mode {
+            RigMode::Pan(pan) => Some(pan.into()),
+            RigMode::PanXy(xy) => Some(xy.into()),
+            RigMode::Track(_)
+            | RigMode::FirstPerson(_)
+            | RigMode::Chase(_)
+            | RigMode::Follow(_) => None,
+        }
+    }
+
+    /// The authored yaw a pose is built at.
+    pub(crate) fn yaw_deg(&self) -> f32 {
+        match self.plane {
+            Plane::Ground { yaw_deg, .. } => yaw_deg,
+            Plane::Facing { .. } => 0.0,
+        }
+    }
+
+    /// The zoom in force: the state's, else the authored one.
+    fn zoom_of(&self, state: &RigState) -> f32 {
+        match self.zoom {
+            Zoom::Distance { start, .. } => state.pan_distance.unwrap_or(start),
+            Zoom::Height { range, .. } => state.pan_height.unwrap_or(range.start),
+        }
+    }
+
+    /// `zoom` inside its limits (`min` wins over a reversed range, which validation rejects).
+    fn clamp_zoom(&self, zoom: f32) -> f32 {
+        let (min, max) = match self.zoom {
+            Zoom::Distance { min, max, .. } => (min, max),
+            Zoom::Height { range, .. } => (range.min, range.max),
+        };
+        zoom.min(max).max(min)
+    }
+}
 
 /// The game's intents for one pan tick.
 #[derive(Clone, Copy, Debug)]
@@ -30,8 +162,14 @@ pub(crate) struct PanIntents {
 
 #[derive(Clone, Copy, Debug)]
 enum Lens {
-    Perspective { tan_half_fov: f32 },
-    Orthographic { half_height: f32 },
+    Perspective {
+        tan_half_fov: f32,
+    },
+    Orthographic {
+        half_height: f32,
+    },
+    /// Orthographic at half the zoom in force, for a rig that drives the visible height.
+    Zoomed,
 }
 
 /// The lens and render extent a cursor ray is cast through.
@@ -70,61 +208,86 @@ impl CursorView {
             height: height as f32,
         })
     }
+
+    /// The view of a rig that drives the visible height, which needs only the `viewport`.
+    pub(crate) fn zoomed(viewport: Option<(u32, u32)>) -> Option<Self> {
+        let (width, height) = viewport.filter(|&(w, h)| w > 0 && h > 0)?;
+        Some(Self {
+            lens: Lens::Zoomed,
+            width: width as f32,
+            height: height as f32,
+        })
+    }
 }
 
-/// Where the ray through `cursor` meets the ground, as `[x, z]` from the focus of a pan eye
-/// `distance` out; it does not depend on where the focus is. `None` for a ray descending under 1°.
-fn cursor_offset(
-    pan: &PanRig,
-    view: CursorView,
-    cursor: [f32; 2],
-    distance: f32,
-) -> Option<[f32; 2]> {
+/// Where the ray through `cursor` meets the focus plane, as an offset from the focus of a pan view
+/// at `zoom`; it does not depend on where the focus is. `None` for a ray descending under 1° onto a
+/// ground plane.
+fn cursor_offset(pan: &PanView, view: CursorView, cursor: [f32; 2], zoom: f32) -> Option<[f32; 2]> {
     let nx = 2.0 * cursor[0] / view.width - 1.0;
     let ny = 1.0 - 2.0 * cursor[1] / view.height;
     let aspect = view.width / view.height;
-    let yaw = wrap180(pan.yaw_deg);
+    let (yaw_deg, pitch_deg, ground_y) = match pan.plane {
+        Plane::Ground {
+            yaw_deg,
+            pitch_deg,
+            ground_y,
+            ..
+        } => (yaw_deg, pitch_deg, ground_y),
+        Plane::Facing { .. } => {
+            let half = match view.lens {
+                Lens::Zoomed => zoom * 0.5,
+                Lens::Orthographic { half_height } => half_height,
+                Lens::Perspective { .. } => return None,
+            };
+            let hit = [nx * half * aspect, ny * half];
+            return hit.iter().all(|v| v.is_finite()).then_some(hit);
+        }
+    };
+    let yaw = wrap180(yaw_deg);
     let (sy, cy) = sin_cos(yaw * DEG_TO_RAD);
-    let (sp, cp) = sin_cos(pan.pitch_deg * DEG_TO_RAD);
+    let (sp, cp) = sin_cos(pitch_deg * DEG_TO_RAD);
     let forward = [-sy * cp, -sp, -cy * cp];
     let right = [cy, 0.0, -sy];
     let up = [-sy * sp, cp, -cy * sp];
     let across = |base: [f32; 3], x: f32, y: f32| -> [f32; 3] {
         std::array::from_fn(|i| base[i] + x * right[i] + y * up[i])
     };
-    let pivot = [0.0, pan.ground_y, 0.0];
+    let pivot = [0.0, ground_y, 0.0];
+    // Every parallel ray along the boom is the same line, so an orthographic origin stays at the
+    // focus and the hit is exactly the same at any distance.
+    let parallel = |h: f32| (across(pivot, nx * h * aspect, ny * h), forward);
     let (origin, dir) = match view.lens {
         Lens::Perspective { tan_half_fov: t } => (
-            orbit_eye(pivot, yaw, pan.pitch_deg, distance),
+            orbit_eye(pivot, yaw, pitch_deg, zoom),
             across(forward, nx * t * aspect, ny * t),
         ),
-        // Every parallel ray along the boom is the same line, so the origin stays at the focus and
-        // the hit is exactly the same at any distance.
-        Lens::Orthographic { half_height: h } => (across(pivot, nx * h * aspect, ny * h), forward),
+        Lens::Orthographic { half_height } => parallel(half_height),
+        Lens::Zoomed => parallel(zoom * 0.5),
     };
     let length = sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
     let descent = dir[1] / length;
     if descent >= -MIN_DESCENT || descent.is_nan() {
         return None;
     }
-    let s = (pan.ground_y - origin[1]) / dir[1];
+    let s = (ground_y - origin[1]) / dir[1];
     let hit = [origin[0] + s * dir[0], origin[2] + s * dir[2]];
     hit.iter().all(|v| v.is_finite()).then_some(hit)
 }
 
-/// The nearest focus, at `distance`, that puts the request's point inside its rectangle, clamped to
+/// The nearest focus, at `zoom`, that puts the request's point inside its rectangle, clamped to
 /// the bounds; `focus` itself when it already does. `None` when a corner of the rectangle meets no
 /// ground (no view, or a ray descending under 1°).
 ///
-/// The rectangle's corners, as ground offsets from the focus, form a quad `Q0`; the point is inside
+/// The rectangle's corners, as plane offsets from the focus, form a quad `Q0`; the point is inside
 /// iff `point - focus` is in it, so the focus must lie in `T = point - Q0`: it stays when inside `T`
 /// and otherwise moves to the closest point on `T`'s edges.
 fn glide_goal(
-    pan: &PanRig,
+    pan: &PanView,
     view: Option<CursorView>,
     request: PanGlideRequest,
     focus: [f32; 2],
-    distance: f32,
+    zoom: f32,
 ) -> Option<[f32; 2]> {
     let view = view?;
     let (min, max) = (request.rect.min, request.rect.max);
@@ -137,7 +300,7 @@ fn glide_goal(
     let mut quad = [[0.0; 2]; 4];
     for (slot, corner) in quad.iter_mut().zip(corners) {
         let px = [corner[0] * view.width, corner[1] * view.height];
-        let offset = cursor_offset(pan, view, px, distance)?;
+        let offset = cursor_offset(pan, view, px, zoom)?;
         *slot = [request.point[0] - offset[0], request.point[1] - offset[1]];
     }
     let edge = |i: usize| (quad[i], quad[(i + 1) % 4]);
@@ -184,60 +347,102 @@ fn glide_goal(
         .then(|| clamp_focus(pan, goal))
 }
 
-/// The focus a rig entering `pan` without pan state starts on: the ground point under `aim`, else
-/// the authored focus. A hit farther from the eye than a fully zoomed-out pan eye is from its focus
-/// height (`distance_max / sin(pitch_deg)`) counts as none: a nearly level aim meets the ground
-/// kilometres away.
-pub(crate) fn entering_focus(pan: &PanRig, aim: Option<Aim>) -> [f32; 2] {
+/// The focus a rig entering a pan mode without pan state starts on: the point of its plane under
+/// `aim`, else the authored focus. On the ground, a hit farther from the eye than a fully
+/// zoomed-out pan eye is from its focus height (`distance_max / sin(pitch_deg)`) counts as none: a
+/// nearly level aim meets the ground kilometres away. On an XY plane, so does one farther sideways
+/// from the eye than the farthest visible height.
+pub(crate) fn entering_focus(pan: &PanView, aim: Option<Aim>) -> [f32; 2] {
     aim.and_then(|aim| {
         let forward = aim.forward();
-        let reach = pan.distance_max / sin_cos(pan.pitch_deg * DEG_TO_RAD).0;
-        let along = (pan.ground_y - aim.eye[1]) / forward[1];
-        (forward[1] < 0.0 && (0.0..=reach).contains(&along)).then(|| {
-            [
-                aim.eye[0] + forward[0] * along,
-                aim.eye[2] + forward[2] * along,
-            ]
-        })
+        match pan.plane {
+            Plane::Ground {
+                pitch_deg,
+                ground_y,
+                distance_max,
+                ..
+            } => {
+                let reach = distance_max / sin_cos(pitch_deg * DEG_TO_RAD).0;
+                let along = (ground_y - aim.eye[1]) / forward[1];
+                (forward[1] < 0.0 && (0.0..=reach).contains(&along)).then(|| {
+                    [
+                        aim.eye[0] + forward[0] * along,
+                        aim.eye[2] + forward[2] * along,
+                    ]
+                })
+            }
+            Plane::Facing { plane_z } => {
+                let along = (plane_z - aim.eye[2]) / forward[2];
+                if !(forward[2] < 0.0 && along >= 0.0) {
+                    return None;
+                }
+                let [dx, dy] = [forward[0] * along, forward[1] * along];
+                let reach = match pan.zoom {
+                    Zoom::Height { range, .. } => range.max,
+                    Zoom::Distance { max, .. } => max,
+                };
+                (sqrt(dx * dx + dy * dy) <= reach).then(|| [aim.eye[0] + dx, aim.eye[1] + dy])
+            }
+        }
     })
     .filter(|hit| hit.iter().all(|v| v.is_finite()))
     .unwrap_or(pan.focus)
 }
 
-/// `distance` inside the zoom limits (`min` wins over a reversed range, which validation rejects).
-fn clamp_distance(pan: &PanRig, distance: f32) -> f32 {
-    distance.min(pan.distance_max).max(pan.distance_min)
-}
-
 /// `focus` inside the bounds rectangle, when there is one.
-fn clamp_focus(pan: &PanRig, focus: [f32; 2]) -> [f32; 2] {
+fn clamp_focus(pan: &PanView, focus: [f32; 2]) -> [f32; 2] {
     pan.bounds.map_or(focus, |bounds| {
         [0, 1].map(|i| focus[i].min(bounds.max[i]).max(bounds.min[i]))
     })
 }
 
-/// Clamps `focus` and `distance` and puts the state's eye, yaw and pitch on them.
-fn place(state: &mut RigState, pan: &PanRig, focus: [f32; 2], distance: f32) {
+/// Clamps `focus` and `zoom` and puts the state's eye, yaw and pitch on them.
+fn place(state: &mut RigState, pan: &PanView, focus: [f32; 2], zoom: f32) {
     let focus = clamp_focus(pan, focus);
-    let distance = clamp_distance(pan, distance);
+    let zoom = pan.clamp_zoom(zoom);
     state.pan_focus = Some(focus);
-    state.pan_distance = Some(distance);
-    state.yaw_deg = wrap180(pan.yaw_deg);
-    state.pitch_deg = pan.pitch_deg;
-    state.eye = orbit_eye(
-        [focus[0], pan.ground_y, focus[1]],
-        state.yaw_deg,
-        state.pitch_deg,
-        distance,
-    );
+    let distance = match pan.zoom {
+        Zoom::Distance { .. } => {
+            state.pan_distance = Some(zoom);
+            state.pan_height = None;
+            zoom
+        }
+        Zoom::Height { distance, .. } => {
+            state.pan_distance = None;
+            state.pan_height = Some(zoom);
+            distance
+        }
+    };
+    match pan.plane {
+        Plane::Ground {
+            yaw_deg,
+            pitch_deg,
+            ground_y,
+            ..
+        } => {
+            state.yaw_deg = wrap180(yaw_deg);
+            state.pitch_deg = pitch_deg;
+            state.eye = orbit_eye(
+                [focus[0], ground_y, focus[1]],
+                state.yaw_deg,
+                state.pitch_deg,
+                distance,
+            );
+        }
+        Plane::Facing { plane_z } => {
+            state.yaw_deg = 0.0;
+            state.pitch_deg = 0.0;
+            state.eye = [focus[0], focus[1], plane_z + distance];
+        }
+    }
 }
 
-/// The snap or switch into `pan`: a state already panning carries its focus and distance, any other
-/// starts on the ground under `aim` at the authored distance.
-pub(crate) fn rest(state: &mut RigState, pan: &PanRig, aim: Option<Aim>) {
+/// The snap or switch into a pan mode: a state already panning carries its focus and zoom, any other
+/// starts on the plane under `aim` at the authored zoom.
+pub(crate) fn rest(state: &mut RigState, pan: &PanView, aim: Option<Aim>) {
     let focus = state.pan_focus.unwrap_or_else(|| entering_focus(pan, aim));
-    let distance = state.pan_distance.unwrap_or(pan.distance);
-    place(state, pan, focus, distance);
+    let zoom = pan.zoom_of(state);
+    place(state, pan, focus, zoom);
     state.eye_velocity = [0.0; 3];
     state.yaw_velocity = 0.0;
     state.pitch_velocity = 0.0;
@@ -245,22 +450,23 @@ pub(crate) fn rest(state: &mut RigState, pan: &PanRig, aim: Option<Aim>) {
     state.pivot_velocity = [0.0; 3];
 }
 
-/// One tick of the game's intents: the notches zoom (toward the cursor, when it meets the ground),
-/// the stick, mapped through `yaw_deg`, moves the focus at `pan_speed` distances a second, and a
-/// held drag overrides both to keep the grabbed point under the cursor. A glide request, ignored on
-/// a tick the hand (stick, notches, drag) is on, starts a spring to the nearest focus that shows
-/// its point inside its rectangle; the hand also cancels a running glide. The glide spring runs on
-/// sim `dt`. The bounds clamp last and never move the grab. A place wins the tick: it cuts to its
-/// focus and distance, dropping the glide, the grab and any blend.
+/// One tick of the game's intents: the notches zoom (toward the cursor, when it meets the plane),
+/// the stick moves the focus at `pan_speed` zooms a second (mapped through `yaw_deg` on the ground,
+/// directly onto `[x, y]` on an XY plane), and a held drag overrides both to keep the grabbed point
+/// under the cursor. A glide request, ignored on a tick the hand (stick, notches, drag) is on,
+/// starts a spring to the nearest focus that shows its point inside its rectangle; the hand also
+/// cancels a running glide. The glide spring runs on sim `dt`. The bounds clamp last and never move
+/// the grab. A place wins the tick: it cuts to its focus and zoom, dropping the glide, the grab and
+/// any blend.
 pub(crate) fn drive(
     state: &mut RigState,
-    pan: &PanRig,
+    pan: &PanView,
     intents: PanIntents,
     view: Option<CursorView>,
     yaw_deg: f32,
     dt: f32,
 ) {
-    let d0 = state.pan_distance.unwrap_or(pan.distance);
+    let d0 = pan.zoom_of(state);
     if let Some(at) = intents.place {
         state.pan_glide = None;
         state.pan_grab = None;
@@ -273,7 +479,7 @@ pub(crate) fn drive(
         state.pan_glide = None;
     } else if let Some(request) = intents.glide {
         let focus = state.pan_focus.unwrap_or(pan.focus);
-        let goal = glide_goal(pan, view, request, focus, clamp_distance(pan, d0));
+        let goal = glide_goal(pan, view, request, focus, pan.clamp_zoom(d0));
         // The latest valid request wins: one already met ends the glide, a dropped one is ignored.
         if let Some(goal) = goal {
             state.pan_glide = (goal != focus).then(|| PanGlide {
@@ -282,7 +488,7 @@ pub(crate) fn drive(
             });
         }
     }
-    let distance = clamp_distance(pan, d0 * powf(1.0 - pan.zoom_step, intents.notches));
+    let zoom = pan.clamp_zoom(d0 * powf(1.0 - pan.zoom_step, intents.notches));
     let offset = |at: f32| {
         view.zip(intents.cursor)
             .and_then(|(view, cursor)| cursor_offset(pan, view, cursor, at))
@@ -290,16 +496,22 @@ pub(crate) fn drive(
     let start = state.pan_focus.unwrap_or(pan.focus);
     let mut focus = start;
     if intents.notches != 0.0
-        && let (Some(before), Some(after)) = (offset(d0), offset(distance))
+        && let (Some(before), Some(after)) = (offset(d0), offset(zoom))
     {
         focus = [0, 1].map(|i| focus[i] + (before[i] - after[i]));
     }
-    let [x, _, z] = camera_relative_yaw(intents.stick, yaw_deg);
-    let reach = pan.pan_speed * distance * dt;
+    let [x, z] = match pan.plane {
+        Plane::Ground { .. } => {
+            let [x, _, z] = camera_relative_yaw(intents.stick, yaw_deg);
+            [x, z]
+        }
+        Plane::Facing { .. } => intents.stick,
+    };
+    let reach = pan.pan_speed * zoom * dt;
     focus = [focus[0] + x * reach, focus[1] + z * reach];
 
     if intents.drag && intents.cursor.is_some() {
-        let under = offset(distance);
+        let under = offset(zoom);
         let grab = state.pan_grab.or_else(|| {
             let at = clamp_focus(pan, focus);
             under.map(|off| [0, 1].map(|i| at[i] + off[i]))
@@ -324,7 +536,7 @@ pub(crate) fn drive(
         state.pan_glide = (!arrived).then_some(PanGlide { goal, velocity });
         focus = if arrived { goal } else { next };
     }
-    place(state, pan, focus, distance);
+    place(state, pan, focus, zoom);
 }
 
 #[cfg(test)]
@@ -347,6 +559,7 @@ mod tests {
             ground_y: 1.0,
             ..PanRig::default()
         };
+        let pan = PanView::from(&pan);
         let hit = entering_focus(&pan, aim([2.0, 11.0, 5.0], 45.0));
         assert!(
             (hit[0] - 2.0).abs() < 1e-4 && (hit[1] + 5.0).abs() < 1e-4,
@@ -371,6 +584,7 @@ mod tests {
             ground_y: 1.5,
             ..PanRig::default()
         };
+        let pan = PanView::from(&pan);
         for view in lenses() {
             let off = cursor_offset(&pan, view, [640.0, 360.0], 20.0).expect("looking down");
             assert!(off.iter().all(|v| v.abs() < 1e-4), "{off:?}");
@@ -383,6 +597,7 @@ mod tests {
             pitch_deg: 10.0,
             ..PanRig::default()
         };
+        let pan = PanView::from(&pan);
         let [perspective, _] = lenses();
         assert_eq!(cursor_offset(&pan, perspective, [640.0, 0.0], 20.0), None);
         // Orthographic rays are parallel: only the pitch decides.
@@ -390,6 +605,7 @@ mod tests {
             pitch_deg: 0.5,
             ..PanRig::default()
         };
+        let level = PanView::from(&level);
         for view in lenses() {
             assert_eq!(cursor_offset(&level, view, [640.0, 360.0], 20.0), None);
         }
@@ -397,7 +613,7 @@ mod tests {
 
     #[test]
     fn an_orthographic_offset_ignores_the_distance() {
-        let pan = PanRig::default();
+        let pan = PanView::from(&PanRig::default());
         let [_, ortho] = lenses();
         let at = |distance| cursor_offset(&pan, ortho, [100.0, 650.0], distance);
         assert!(at(8.0).is_some());
@@ -425,7 +641,7 @@ mod tests {
 
     #[test]
     fn a_point_at_the_centre_of_the_full_view_needs_no_move() {
-        let pan = PanRig::default();
+        let pan = PanView::from(&PanRig::default());
         for view in lenses() {
             let goal = glide_goal(
                 &pan,
@@ -444,6 +660,7 @@ mod tests {
             yaw_deg: 137.0,
             ..PanRig::default()
         };
+        let pan = PanView::from(&pan);
         for view in lenses() {
             let centre = request([20.0, -8.0], [0.5, 0.5], [0.5, 0.5]);
             let goal = glide_goal(&pan, Some(view), centre, [0.0, 0.0], 20.0).expect("a goal");
@@ -462,6 +679,7 @@ mod tests {
             pitch_deg: 30.0,
             ..PanRig::default()
         };
+        let pan = PanView::from(&pan);
         let [perspective, _] = lenses();
         let top = request([0.0, 0.0], [0.2, 0.0], [0.8, 0.7]);
         assert_eq!(
@@ -483,6 +701,7 @@ mod tests {
             }),
             ..PanRig::default()
         };
+        let pan = PanView::from(&pan);
         let mut state = RigState::default();
         // 1 degree down from 10 m meets the ground some 570 m out.
         rest(&mut state, &pan, aim([0.0, 10.0, 0.0], 1.0));

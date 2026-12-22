@@ -1908,7 +1908,10 @@ pub mod code {
     /// `distance_min`, `pan_speed` is negative, `zoom_step` is outside [0, 1), `glide_half_life` is
     /// negative, `bounds.min` is above `bounds.max`, a `glide` rect is outside [0, 1] or has `min`
     /// above `max`, or another of its fields, `pan`, `zoom_notches`, `cursor`, the `glide` point or
-    /// the `place` focus or distance is not finite. Raised by the
+    /// the `place` focus or distance is not finite. In `pan_xy`, and in `pan`'s `view_height`,
+    /// `view_height.start`, `view_height.min` or `eye_distance` is not positive,
+    /// `view_height.max` is below `view_height.min`, or `focus` or `plane_z` is not finite; the
+    /// other `pan_xy` fields are ruled as in `pan`. Raised by the
     /// component's validator and, for a rig built in Rust, once per entity at runtime.
     pub const CAMERA_RIG_INVALID: DiagnosticCode = DiagnosticCode::new("L1304");
 
@@ -1956,6 +1959,11 @@ pub mod code {
     /// `L1555` — the target stands in two `CameraZone`s of the same top priority; the lower entity
     /// id wins. A warning raised once per pair.
     pub const CAMERA_ZONE_EQUAL_PRIORITY: DiagnosticCode = DiagnosticCode::new("L1555");
+
+    /// `L1556` — a `CameraRig` that drives the visible height (`pan_xy`, or `pan` with
+    /// `view_height`) sits on a perspective `Camera`. Raised by `check-scene` and once per entity at
+    /// runtime, where the camera holds its pose.
+    pub const CAMERA_RIG_NEEDS_ORTHOGRAPHIC: DiagnosticCode = DiagnosticCode::new("L1556");
 
     /// `L1311` — an asset path inside a `kind: prefab` document, or a nested `prefab:` entry, is not
     /// a relative path (absolute, drive or scheme prefix, NUL, or a malformed `..` segment). Raised
@@ -10077,7 +10085,9 @@ not finite; `framing.weight` or a framing offset is not finite. In `pan`, `pitch
 (0, 90); `distance` or `distance_min` is not a positive finite number; `distance_max` is below
 `distance_min`; `pan_speed` is negative; `zoom_step` is outside [0, 1); `glide_half_life` is
 negative; `bounds.min` is above `bounds.max`; a `glide` rect is outside [0, 1] or has `min` above
-`max`; `yaw_deg`, `focus`, `ground_y`, a bound, `pan`, `zoom_notches`, `cursor`, the `glide` point or the `place` focus or distance is not finite. The pointer
+`max`; `yaw_deg`, `focus`, `ground_y`, a bound, `pan`, `zoom_notches`, `cursor`, the `glide` point or the `place` focus or distance is not finite. In `pan_xy`,
+and in `pan`'s `view_height`, `view_height.start`, `view_height.min` or `eye_distance` is not a positive finite
+number, `view_height.max` is below `view_height.min`, or `focus` or `plane_z` is not finite. The pointer
 names the field. A rig built in Rust with such a value is reported once per entity at runtime and
 holds, so the camera stays where it was.
 
@@ -10196,6 +10206,17 @@ the lower entity id wins, which is deterministic but easy to get wrong when a zo
 is reported once per pair.
 
 Fix: give the zones distinct `priority` values, or stop them overlapping.",
+    },
+    CodeEntry {
+        code: code::CAMERA_RIG_NEEDS_ORTHOGRAPHIC,
+        severity: Severity::Error,
+        title: "a camera rig that zooms by height needs an orthographic camera",
+        explanation: "A `CameraRig` in `pan_xy`, or in `pan` with `view_height`, zooms by writing the visible height
+of the `Camera`'s orthographic projection. The `Camera` beside it is perspective (an absent
+`projection` is perspective), which has no such height, so the camera holds its pose.
+
+Fix: give the `Camera` `projection: {type: orthographic, height: 12.0}` (the rig overwrites the
+height), or, in `pan`, drop `view_height` to zoom the distance instead.",
     },
     CodeEntry {
         code: code::PREFAB_ASSET_PATH,
@@ -16642,6 +16663,7 @@ mod tests {
         code::CAMERA_ZONE_NO_PHYSICS,
         code::CAMERA_ZONE_WITHOUT_SENSOR,
         code::CAMERA_ZONE_EQUAL_PRIORITY,
+        code::CAMERA_RIG_NEEDS_ORTHOGRAPHIC,
         code::PREFAB_ASSET_PATH,
         code::LOCAL_LIGHT_INVALID_SHADOW,
         code::DIRECTIONAL_LIGHT_EXTENT_UNUSED,

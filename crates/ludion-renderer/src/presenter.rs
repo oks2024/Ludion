@@ -1308,6 +1308,7 @@ mod tests {
                 key: KEY,
                 model: Mat4::from_translation(Vec3::new(extra[0], 0.0, 0.0)),
                 fov_y_deg: None,
+                ortho_height: None,
                 near: 0.1,
                 far: 100.0,
                 aspect: 1.0,

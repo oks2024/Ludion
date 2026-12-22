@@ -1,5 +1,6 @@
 //! The `camera_rig` system: advances the scene's [`CameraRig`] each tick and writes the result to
-//! the camera entity's `Transform` (and the perspective `fov_y_deg`).
+//! the camera entity's `Transform` (and the perspective `fov_y_deg`, or the orthographic `height` of
+//! a rig that drives it).
 //!
 //! The system is installed on every schedule and returns at once in a world without a rig. It runs
 //! after the physics triple and before the presentation systems, so the camera reads this tick's
@@ -18,6 +19,9 @@
 //! A `first_person`, `chase` or `follow` rig needs only a live target: no path, no `L1306`. Look is
 //! applied on every tick the rig poses, a held clock included.
 //!
+//! `pan_xy` is `pan` on an XY plane. A rig that drives the visible height (`pan_xy`, or `pan` with
+//! `view_height`) holds and reports `L1556` on a perspective `Camera`.
+//!
 //! A `pan` rig needs no target and no path: its `target` only places it in [`ludion_camera::CameraZone`]s,
 //! so without a live one zones are skipped and nothing reports `L1305`. It never casts for collision
 //! (no `L1550` to `L1552`). Its cursor drag and zoom cast through the [`RenderExtent`] and the
@@ -27,7 +31,7 @@
 //! the desired and actual eye, the focus, the anchor, the look-ahead and a running blend; for
 //! `first_person`, the target, its line to the eye, the eye, a 2 m aim ray and a running blend; for
 //! `chase` and `follow`, the focus, the sprung pivot, the boom from the pivot to the eye, the eye and
-//! a running blend; for `pan`, the focus on the ground, its line to the eye, the eye, a running
+//! a running blend; for `pan` and `pan_xy`, the focus on its plane, its line to the eye, the eye, a running
 //! glide's line to its goal, the bounds rectangle and a running blend. While a collision pull-in holds the boom short, the collided eye
 //! and its line to the uncollided eye draw too. A held rig draws nothing.
 //!
@@ -188,13 +192,17 @@ pub fn camera_rig(world: &mut World, ctx: &SystemCtx) {
             return;
         }
         RigMode::Track(track) => Some(track.path.clone()),
-        RigMode::FirstPerson(_) | RigMode::Chase(_) | RigMode::Follow(_) | RigMode::Pan(_) => None,
+        RigMode::FirstPerson(_)
+        | RigMode::Chase(_)
+        | RigMode::Follow(_)
+        | RigMode::Pan(_)
+        | RigMode::PanXy(_) => None,
     };
     // The live target and its position.
     let target = rig.target.and_then(|id| {
         crate::hierarchy::world_transform(world, id).map(|pose| (id, pose.trs.translation))
     });
-    if target.is_none() && !matches!(rig.rig.mode, RigMode::Pan(_)) {
+    if target.is_none() && !rig.rig.mode.is_pan() {
         if let Some(missing) = rig.target {
             let key = crate::diagnostics::offender_key(world, entity);
             crate::diagnostics::report(
@@ -239,12 +247,33 @@ pub fn camera_rig(world: &mut World, ctx: &SystemCtx) {
     {
         crate::camera_zone::apply(world, entity, &mut rig, id, position);
     }
+    // Read after the zones, which may have swapped the mode.
+    if rig.rig.mode.view_height().is_some() && camera_ortho_height.is_none() {
+        let mode = if matches!(rig.rig.mode, RigMode::PanXy(_)) {
+            "pan_xy"
+        } else {
+            "pan` with `view_height"
+        };
+        let key = crate::diagnostics::offender_key(world, entity);
+        crate::diagnostics::report(
+            world,
+            code::CAMERA_RIG_NEEDS_ORTHOGRAPHIC,
+            key,
+            format!(
+                "the `CameraRig` on {entity} is in `{mode}`, which zooms the visible height, but \
+                 its `Camera` is perspective; the camera holds its pose: give the `Camera` \
+                 `projection: {{type: orthographic, height: ..}}`, or drop `view_height` in `pan`"
+            ),
+        );
+        drop_intents(world, entity);
+        return;
+    }
     let own = crate::sequences::entity_clock(world, entity, ctx);
     // Read after the zones, which may have swapped the mode.
     let cut = rig.state.snap
         || rig.state.last_applied.is_none()
-        || (rig.place.is_some() && matches!(rig.rig.mode, RigMode::Pan(_)));
-    let collides = rig.rig.collision.enabled && !matches!(rig.rig.mode, RigMode::Pan(_));
+        || (rig.place.is_some() && rig.rig.mode.is_pan());
+    let collides = rig.rig.collision.enabled && !rig.rig.mode.is_pan();
     let physics = world.resource::<PhysicsWorld>();
     let no_physics = collides && physics.is_none();
     let cast = target
@@ -278,7 +307,7 @@ pub fn camera_rig(world: &mut World, ctx: &SystemCtx) {
     if let Some(output) = &output {
         let eye = output.translation;
         match (target, &sampler) {
-            _ if matches!(rig.rig.mode, RigMode::Pan(_)) => draw_pan(world, &rig, eye),
+            _ if rig.rig.mode.is_pan() => draw_pan(world, &rig, eye),
             (Some((_, at)), Some(sampler)) => draw(world, &rig, sampler, at, eye),
             (Some((_, at)), None)
                 if matches!(rig.rig.mode, RigMode::Chase(_) | RigMode::Follow(_)) =>
@@ -309,6 +338,14 @@ pub fn camera_rig(world: &mut World, ctx: &SystemCtx) {
         })) = world.get_mut::<Camera>(entity)
     {
         *fov_y_deg = fov;
+    }
+    if let Some(view_height) = output.ortho_height
+        && let Ok(Some(Camera {
+            projection: Projection::Orthographic { height, .. },
+            ..
+        })) = world.get_mut::<Camera>(entity)
+    {
+        *height = view_height;
     }
 }
 
@@ -556,32 +593,36 @@ fn draw_orbit(world: &mut World, rig: &CameraRig, target: [f32; 3], eye: [f32; 3
     }
 }
 
-/// Draws a `pan` rig's `camera` primitives: the focus on the ground, its line to the eye, the eye,
-/// the bounds rectangle and, while one runs, the blend's source eye.
+/// Draws a pan rig's `camera` primitives: the focus on its plane, its line to the eye, the eye, the
+/// bounds rectangle and, while one runs, the blend's source eye.
 fn draw_pan(world: &mut World, rig: &CameraRig, eye: [f32; 3]) {
-    let RigMode::Pan(pan) = &rig.rig.mode else {
-        return;
+    let (depth, ground, bounds) = match &rig.rig.mode {
+        RigMode::Pan(pan) => (pan.ground_y, true, pan.bounds),
+        RigMode::PanXy(xy) => (xy.plane_z, false, xy.bounds),
+        _ => return,
+    };
+    let at = |[a, b]: [f32; 2]| {
+        if ground { [a, depth, b] } else { [a, b, depth] }
     };
     let state = &rig.state;
-    let Some([x, z]) = state.pan_focus else {
+    let Some(focus) = state.pan_focus.map(at) else {
         return;
     };
-    let focus = [x, pan.ground_y, z];
     let mut pen = debug_draw(world, CATEGORY);
     pen.cross(focus, CROSS, FOCUS)
         .line(focus, eye, FOCUS)
         .cross(eye, CROSS, EYE);
     if let Some(glide) = &state.pan_glide {
-        let goal = [glide.goal[0], pan.ground_y, glide.goal[1]];
+        let goal = at(glide.goal);
         pen.line(focus, goal, DESIRED).cross(goal, CROSS, DESIRED);
     }
-    if let Some(bounds) = &pan.bounds {
-        let ([x0, z0], [x1, z1]) = (bounds.min, bounds.max);
-        let corner = |x, z| [x, pan.ground_y, z];
-        pen.line(corner(x0, z0), corner(x1, z0), TRACK)
-            .line(corner(x1, z0), corner(x1, z1), TRACK)
-            .line(corner(x1, z1), corner(x0, z1), TRACK)
-            .line(corner(x0, z1), corner(x0, z0), TRACK);
+    if let Some(bounds) = &bounds {
+        let ([x0, y0], [x1, y1]) = (bounds.min, bounds.max);
+        let corner = |x, y| at([x, y]);
+        pen.line(corner(x0, y0), corner(x1, y0), TRACK)
+            .line(corner(x1, y0), corner(x1, y1), TRACK)
+            .line(corner(x1, y1), corner(x0, y1), TRACK)
+            .line(corner(x0, y1), corner(x0, y0), TRACK);
     }
     if let Some(blend) = &state.blend {
         pen.cross(blend.from.eye, CROSS, BLEND)

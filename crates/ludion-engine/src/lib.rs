@@ -323,12 +323,12 @@ pub use light_exposure::{
 };
 pub use ludion_camera::{
     Aim, BlendCurve, BlendIn, CameraRig, CameraZone, ChaseRig, FirstPersonRig, FollowRig, Framing,
-    KickConfig, LookAhead, PanBounds, PanGlide, PanGlideRequest, PanPlace, PanRig, Recenter,
-    RigCollision, RigCollisionConfig, RigConfig, RigMode, RigState, ShakeConfig, Springs, TrackRig,
-    VerticalAnchor, ViewRect, add_fov_kick, add_kick, add_look, add_look_counts, add_pan,
-    add_trauma, add_zoom, camera_relative, camera_relative_yaw, drag_pan, first_person_eye,
-    glide_pan, look_from_counts, orbit_eye, place_pan, resolve_zone, set_look, set_pan_cursor,
-    snap_rig,
+    KickConfig, LookAhead, PanBounds, PanGlide, PanGlideRequest, PanHeight, PanPlace, PanRig,
+    PanXyRig, Recenter, RigCollision, RigCollisionConfig, RigConfig, RigMode, RigState,
+    ShakeConfig, Springs, TrackRig, VerticalAnchor, ViewRect, add_fov_kick, add_kick, add_look,
+    add_look_counts, add_pan, add_trauma, add_zoom, camera_relative, camera_relative_yaw, drag_pan,
+    first_person_eye, glide_pan, look_from_counts, orbit_eye, place_pan, resolve_zone, set_look,
+    set_pan_cursor, snap_rig,
 };
 pub use ludion_components::Rain;
 pub use ludion_components::RainOccluder;

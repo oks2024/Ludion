@@ -5,7 +5,7 @@ use ludion_core::diagnostics::Diagnostic;
 use ludion_ecs::SemanticValidate;
 use serde_json::Value;
 
-use crate::rig::{CameraRig, PanRig, RigConfig, RigMode};
+use crate::rig::{CameraRig, PanBounds, PanHeight, PanRig, PanXyRig, RigConfig, RigMode};
 
 const NOT_NEGATIVE: &str = "must be a finite number, not negative";
 const POSITIVE: &str = "must be a finite number above 0";
@@ -80,7 +80,7 @@ fn config_violations(config: &RigConfig) -> Vec<(&'static str, &'static str)> {
                 );
             }
         }
-        RigMode::Chase(_) | RigMode::Follow(_) | RigMode::Pan(_) => {}
+        RigMode::Chase(_) | RigMode::Follow(_) | RigMode::Pan(_) | RigMode::PanXy(_) => {}
     }
     for (axis, value) in config.focus_offset.into_iter().enumerate() {
         finite(
@@ -135,6 +135,7 @@ fn config_violations(config: &RigConfig) -> Vec<(&'static str, &'static str)> {
             }
         }
         RigMode::Pan(pan) => pan_violations(pan, &mut found),
+        RigMode::PanXy(xy) => pan_xy_violations(xy, &mut found),
         RigMode::Track(_) | RigMode::FirstPerson(_) => {}
     }
     if let Some(fov) = config.fov_y_deg
@@ -211,11 +212,92 @@ fn pan_violations(pan: &PanRig, found: &mut Vec<(&'static str, &'static str)>) {
     if !(pan.glide_half_life.is_finite() && pan.glide_half_life >= 0.0) {
         found.push(("/mode/pan/glide_half_life", NOT_NEGATIVE));
     }
-    let Some(bounds) = &pan.bounds else {
+    if let Some(height) = &pan.view_height {
+        height_violations(
+            height,
+            [
+                "/mode/pan/view_height/start",
+                "/mode/pan/view_height/min",
+                "/mode/pan/view_height/max",
+            ],
+            found,
+        );
+    }
+    bounds_violations(
+        pan.bounds.as_ref(),
+        ["/mode/pan/bounds/min/0", "/mode/pan/bounds/min/1"],
+        ["/mode/pan/bounds/max/0", "/mode/pan/bounds/max/1"],
+        found,
+    );
+}
+
+/// The `pan_xy` mode's range rules, appended to `found`.
+fn pan_xy_violations(xy: &PanXyRig, found: &mut Vec<(&'static str, &'static str)>) {
+    for (pointer, value) in [
+        ("/mode/pan_xy/focus/0", xy.focus[0]),
+        ("/mode/pan_xy/focus/1", xy.focus[1]),
+        ("/mode/pan_xy/plane_z", xy.plane_z),
+    ] {
+        if !value.is_finite() {
+            found.push((pointer, FINITE));
+        }
+    }
+    height_violations(
+        &xy.view_height,
+        [
+            "/mode/pan_xy/view_height/start",
+            "/mode/pan_xy/view_height/min",
+            "/mode/pan_xy/view_height/max",
+        ],
+        found,
+    );
+    if !(xy.eye_distance.is_finite() && xy.eye_distance > 0.0) {
+        found.push(("/mode/pan_xy/eye_distance", POSITIVE));
+    }
+    if !(xy.pan_speed.is_finite() && xy.pan_speed >= 0.0) {
+        found.push(("/mode/pan_xy/pan_speed", NOT_NEGATIVE));
+    }
+    if !(xy.zoom_step >= 0.0 && xy.zoom_step < 1.0) {
+        found.push(("/mode/pan_xy/zoom_step", "must be at least 0 and below 1"));
+    }
+    if !(xy.glide_half_life.is_finite() && xy.glide_half_life >= 0.0) {
+        found.push(("/mode/pan_xy/glide_half_life", NOT_NEGATIVE));
+    }
+    bounds_violations(
+        xy.bounds.as_ref(),
+        ["/mode/pan_xy/bounds/min/0", "/mode/pan_xy/bounds/min/1"],
+        ["/mode/pan_xy/bounds/max/0", "/mode/pan_xy/bounds/max/1"],
+        found,
+    );
+}
+
+/// The rules of a visible-height range, at the pointers of `start`, `min` and `max`.
+fn height_violations(
+    height: &PanHeight,
+    [start_at, min_at, max_at]: [&'static str; 3],
+    found: &mut Vec<(&'static str, &'static str)>,
+) {
+    for (pointer, value) in [(start_at, height.start), (min_at, height.min)] {
+        if !(value.is_finite() && value > 0.0) {
+            found.push((pointer, POSITIVE));
+        }
+    }
+    if !height.max.is_finite() {
+        found.push((max_at, FINITE));
+    } else if height.max < height.min {
+        found.push((max_at, "must be at least `min`"));
+    }
+}
+
+fn bounds_violations(
+    bounds: Option<&PanBounds>,
+    min_at: [&'static str; 2],
+    max_at: [&'static str; 2],
+    found: &mut Vec<(&'static str, &'static str)>,
+) {
+    let Some(bounds) = bounds else {
         return;
     };
-    let min_at = ["/mode/pan/bounds/min/0", "/mode/pan/bounds/min/1"];
-    let max_at = ["/mode/pan/bounds/max/0", "/mode/pan/bounds/max/1"];
     for axis in 0..2 {
         let (min, max) = (bounds.min[axis], bounds.max[axis]);
         if !min.is_finite() {
@@ -391,7 +473,9 @@ fn diagnostic(what: &str, pointer: &str, rule: &str) -> Diagnostic {
          at least `distance_min`, `pan_speed` non-negative, `zoom_step` in [0, 1), `glide_half_life` non-negative, `bounds.min` <= \
          `bounds.max`, a `glide` rect inside [0, 1] with `min` <= `max`, and `yaw_deg`, `focus`, \
          `ground_y`, `bounds`, `pan`, `zoom_notches`, `cursor`, the `glide` point and the `place` focus and \
-         distance finite",
+         distance finite; for `pan_xy` and `pan.view_height`, `view_height.start`, `view_height.min` \
+         and `eye_distance` above 0, `view_height.max` at least `view_height.min`, `focus` and \
+         `plane_z` finite, and the rest as for `pan`",
     )
 }
 
@@ -812,6 +896,68 @@ mod tests {
             assert_eq!(found[0].1.as_deref(), Some(pointer), "{value}");
         }
         assert!(pointers(json!({"rig": {"mode": {"pan": {}}}})).is_empty());
+        assert!(pointers(json!({"rig": {"mode": {"pan_xy": {}}}})).is_empty());
+        let height =
+            |start: f32, min: f32, max: f32| json!({"start": start, "min": min, "max": max});
+        for (mode, xy, pointer) in [
+            (
+                "pan",
+                json!({"view_height": height(0.0, 4.0, 40.0)}),
+                "view_height/start",
+            ),
+            (
+                "pan",
+                json!({"view_height": height(12.0, 4.0, 3.0)}),
+                "view_height/max",
+            ),
+            (
+                "pan_xy",
+                json!({"view_height": height(12.0, -1.0, 40.0)}),
+                "view_height/min",
+            ),
+            ("pan_xy", json!({"eye_distance": 0.0}), "eye_distance"),
+            ("pan_xy", json!({"pan_speed": -0.5}), "pan_speed"),
+            ("pan_xy", json!({"zoom_step": 1.0}), "zoom_step"),
+            (
+                "pan_xy",
+                json!({"glide_half_life": -0.1}),
+                "glide_half_life",
+            ),
+            (
+                "pan_xy",
+                json!({"bounds": {"min": [2.0, 0.0], "max": [1.0, 1.0]}}),
+                "bounds/max/0",
+            ),
+        ] {
+            let value = json!({"rig": {"mode": {mode: xy}}});
+            let found = pointers(value.clone());
+            assert_eq!(found.len(), 1, "{value}");
+            let at = format!("/rig/mode/{mode}/{pointer}");
+            assert_eq!(found[0].1.as_deref(), Some(at.as_str()), "{value}");
+        }
+        for (xy, pointer) in [
+            (
+                PanXyRig {
+                    focus: [0.0, f32::NAN],
+                    ..PanXyRig::default()
+                },
+                "/rig/mode/pan_xy/focus/1",
+            ),
+            (
+                PanXyRig {
+                    plane_z: f32::INFINITY,
+                    ..PanXyRig::default()
+                },
+                "/rig/mode/pan_xy/plane_z",
+            ),
+        ] {
+            let mut rig = CameraRig::default();
+            rig.rig.mode = RigMode::PanXy(xy);
+            assert_eq!(
+                invalid_field(&rig).map(|(pointer, _)| pointer).as_deref(),
+                Some(pointer)
+            );
+        }
         for (rig, pointer) in [
             (
                 CameraRig {

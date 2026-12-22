@@ -139,6 +139,8 @@ pub struct CameraBlend {
     pub model: Mat4,
     /// Vertical field of view in degrees; `None` for a projection that is not blended.
     pub fov_y_deg: Option<f32>,
+    /// World height of an orthographic projection; `None` for a perspective one.
+    pub ortho_height: Option<f32>,
     /// Near plane distance.
     pub near: f32,
     /// Far plane distance.
@@ -150,17 +152,17 @@ pub struct CameraBlend {
 /// The scene to draw at `alpha` between the previous tick (`prev`) and the newer one (`next`,
 /// described by `next_data`).
 ///
-/// Returns `next.clone()` bit-exactly when `alpha >= 1`, when the epochs differ, or when `prev` holds
-/// no poses and no instance keys. Each keyed item moves by the delta that takes its entity's newer
-/// pose to the pose interpolated (scale and translation lerped, rotation slerped) between the two
-/// ticks; a snapped, newly spawned, unmoved or degenerate key gets no delta. A particle or bullet
-/// found in both ticks by [`InstanceKey`] is lerped between its two samples; a birth or death takes
-/// the newer tick. A trail strip found in both ticks by its key has its head pair lerped between the
-/// two ticks' newest samples and its older samples aged back to the blended instant. Everything not
-/// pose-driven comes from `next`. A keyed list whose length differs from its scene list is treated
-/// as unkeyed. Each secondary view's camera blends like the main camera when the previous tick
-/// holds the same key (a perspective field of view lerps, an orthographic projection takes the
-/// newer tick); a layered frame's source scene blends when both ticks are layered.
+/// Returns `next.clone()` bit-exactly when `alpha >= 1`, when the epochs differ, or when `prev`
+/// holds no poses and no instance keys. Each keyed item moves by the delta that takes its entity's
+/// newer pose to the pose interpolated (scale and translation lerped, rotation slerped) between the
+/// two ticks; a snapped, newly spawned, unmoved or degenerate key gets no delta. A particle or
+/// bullet found in both ticks by [`InstanceKey`] is lerped between its two samples; a birth or
+/// death takes the newer tick. A trail strip found in both ticks by its key has its head pair
+/// lerped between the two ticks' newest samples and its older samples aged back to the blended
+/// instant. Everything not pose-driven comes from `next`. A keyed list whose length differs from
+/// its scene list is treated as unkeyed. Each secondary view's camera blends like the main camera
+/// when the previous tick holds the same key (a perspective field of view lerps, as does an
+/// orthographic view height); a layered frame's source scene blends when both ticks are layered.
 ///
 /// The two scenes may have different [`RenderScene::origin`]s: the previous tick is converted where
 /// it is read, and the result has the newer one's.
@@ -246,9 +248,9 @@ pub fn blend(
 }
 
 /// Moves `camera` (the newer tick's) to its pose at `alpha` between `p` and `n`: the model lerped
-/// (scale and translation) and slerped (rotation), a perspective field of view lerped. Returns the
-/// blended model, or `None` when the camera took the newer tick (another entity, snapped, unmoved,
-/// or a degenerate blend).
+/// (scale and translation) and slerped (rotation), a perspective field of view or an orthographic
+/// view height lerped. Returns the blended model, or `None` when the camera took the newer tick
+/// (another entity, snapped, unmoved, or a degenerate blend).
 fn blend_camera(
     p: &CameraBlend,
     n: &CameraBlend,
@@ -258,7 +260,7 @@ fn blend_camera(
 ) -> Option<Mat4> {
     if p.key != n.key
         || snaps.binary_search(&n.key).is_ok()
-        || (p.model == n.model && p.fov_y_deg == n.fov_y_deg)
+        || (p.model == n.model && p.fov_y_deg == n.fov_y_deg && p.ortho_height == n.ortho_height)
     {
         return None;
     }
@@ -271,6 +273,14 @@ fn blend_camera(
     if let (Some(a), Some(b)) = (p.fov_y_deg, n.fov_y_deg) {
         let fov = a + (b - a) * alpha;
         camera.projection = Mat4::perspective_rh(fov.to_radians(), n.aspect, n.near, n.far);
+    }
+    // Equal heights keep the newer tick's matrix, bit for bit.
+    if let (Some(a), Some(b)) = (p.ortho_height, n.ortho_height)
+        && a != b
+    {
+        let half_h = (a + (b - a) * alpha) * 0.5;
+        let half_w = half_h * n.aspect;
+        camera.projection = Mat4::orthographic_rh(-half_w, half_w, -half_h, half_h, n.near, n.far);
     }
     Some(model)
 }
@@ -999,6 +1009,7 @@ mod tests {
                 key,
                 model: at(x),
                 fov_y_deg: Some(fov),
+                ortho_height: None,
                 near: 0.1,
                 far: 100.0,
                 aspect: 1.0,
@@ -1225,6 +1236,71 @@ mod tests {
         assert_eq!(out.sprites[0], ns.sprites[0]);
     }
 
+    /// An orthographic camera over the focus `(x, y)`, one unit of depth out, and its drawn scene.
+    fn ortho_tick(x: f32, y: f32, height: f32) -> (RenderScene, BlendData) {
+        let model = Mat4::from_translation(Vec3::new(x, y, 10.0));
+        let half = height * 0.5;
+        let mut scene = RenderScene::empty((64, 64));
+        scene.camera = RenderCamera {
+            view: model.inverse(),
+            projection: Mat4::orthographic_rh(-half, half, -half, half, 0.1, 100.0),
+            position: Vec3::new(x, y, 10.0),
+        };
+        let data = BlendData {
+            epoch: 1,
+            poses: vec![(E1, model)],
+            camera: Some(CameraBlend {
+                key: E1,
+                model,
+                fov_y_deg: None,
+                ortho_height: Some(height),
+                near: 0.1,
+                far: 100.0,
+                aspect: 1.0,
+            }),
+            ..BlendData::default()
+        };
+        (scene, data)
+    }
+
+    #[test]
+    fn camera_midpoint_orthographic_height() {
+        let (ps, pd) = ortho_tick(0.0, 0.0, 12.0);
+        let (ns, nd) = ortho_tick(0.0, 0.0, 8.0);
+        let out = blend(&ps, &pd, &ns, &nd, 0.5);
+        let want = Mat4::orthographic_rh(-5.0, 5.0, -5.0, 5.0, 0.1, 100.0);
+        assert_eq!(out.camera.projection, want);
+    }
+
+    #[test]
+    fn equal_orthographic_heights_keep_the_newer_projection() {
+        let (ps, pd) = ortho_tick(0.0, 0.0, 12.0);
+        let (mut ns, nd) = ortho_tick(2.0, 0.0, 12.0);
+        // Not what the blend would rebuild, so a rebuild would show.
+        ns.camera.projection.x_axis.x *= 1.5;
+        let out = blend(&ps, &pd, &ns, &nd, 0.5);
+        assert_eq!(out.camera.position, Vec3::new(1.0, 0.0, 10.0));
+        assert_eq!(out.camera.projection, ns.camera.projection);
+    }
+
+    #[test]
+    fn a_point_under_a_pixel_stays_there_while_focus_and_height_change() {
+        let ndc = [0.5, -0.4];
+        let (h0, h1) = (12.0, 8.0);
+        let (x1, y1) = (ndc[0] * (h0 - h1) * 0.5, ndc[1] * (h0 - h1) * 0.5);
+        let point = Vec3::new(ndc[0] * h0 * 0.5, ndc[1] * h0 * 0.5, 0.0);
+        let (ps, pd) = ortho_tick(0.0, 0.0, h0);
+        let (ns, nd) = ortho_tick(x1, y1, h1);
+        for alpha in [0.25, 0.5, 0.75] {
+            let camera = blend(&ps, &pd, &ns, &nd, alpha).camera;
+            let drawn = (camera.projection * camera.view).project_point3(point);
+            assert!(
+                (drawn.x - ndc[0]).abs() < 1e-5 && (drawn.y - ndc[1]).abs() < 1e-5,
+                "alpha {alpha}: {drawn}"
+            );
+        }
+    }
+
     fn view_data(name: &str, camera: RenderCamera) -> crate::scene::RenderViewData {
         crate::scene::RenderViewData {
             name: name.into(),
@@ -1246,6 +1322,7 @@ mod tests {
             key,
             model: at(x),
             fov_y_deg: fov,
+            ortho_height: None,
             near: 0.1,
             far: 100.0,
             aspect: 1.0,

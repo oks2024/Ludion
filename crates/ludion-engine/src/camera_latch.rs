@@ -54,6 +54,10 @@ impl CameraLatch for RigLatch {
                 Projection::Perspective { fov_y_deg } => Some(fov_y_deg),
                 Projection::Orthographic { .. } => None,
             },
+            ortho_height: match projection {
+                Projection::Orthographic { height, .. } => Some(height),
+                Projection::Perspective { .. } => None,
+            },
             near,
             far,
             aspect: self.aspect,

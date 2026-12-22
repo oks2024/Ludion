@@ -406,3 +406,197 @@ fn a_single_point_rect_lands_the_point_on_it() {
         assert!(off_by(at, lo) < ERROR_PX, "{at:?} vs {lo:?}");
     }
 }
+
+// ── the height zoom: `pan_xy`, and `pan` with `view_height` ──────────────────────────────────────
+
+#[derive(Clone, Copy, Debug)]
+enum Flat {
+    /// `pan_xy` over the plane `z = 0.5`.
+    Facing,
+    /// `pan` with `view_height` over the ground `y = 0.5`.
+    Ground,
+}
+
+impl Flat {
+    fn mode(self) -> &'static str {
+        match self {
+            Self::Facing => "            pan_xy:\n              plane_z: 0.5\n",
+            Self::Ground => {
+                "            pan:\n              pitch_deg: 65.0\n              yaw_deg: 40.0\n              distance: 25.0\n              ground_y: 0.5\n              view_height:\n                start: 12.0\n                min: 4.0\n                max: 40.0\n"
+            }
+        }
+    }
+
+    fn world(self, [a, b]: [f32; 2]) -> [f32; 3] {
+        match self {
+            Self::Facing => [a, b, 0.5],
+            Self::Ground => [a, 0.5, b],
+        }
+    }
+
+    fn under(self, engine: &Engine, pixel: [f32; 2]) -> [f32; 3] {
+        let world = engine.world();
+        let id = cam(world);
+        let (camera, transform) = (
+            world.get::<Camera>(id).unwrap().unwrap(),
+            world.get::<Transform>(id).unwrap().unwrap(),
+        );
+        let size = world.resource::<RenderExtent>().unwrap().size();
+        let ray = math::camera_ray(
+            transform.translation,
+            transform.rotation,
+            lens(camera),
+            camera.near,
+            camera.far,
+            pixel,
+            size,
+        )
+        .expect("a valid camera");
+        let plane = match self {
+            Self::Facing => Plane::Xy,
+            Self::Ground => Plane::Xz,
+        };
+        math::ray_plane(&ray, plane, 0.5).expect("the pixel sees the plane")
+    }
+}
+
+const EXTENTS: [(u32, u32); 2] = [(1280, 720), (720, 1280)];
+
+fn flat_engine(flat: Flat, extent: (u32, u32), system: fn(&mut World, &SystemCtx)) -> Engine {
+    let mut engine = Engine::builder()
+        .system("cursor", system)
+        .build()
+        .expect("the game builds");
+    engine.set_render_size(extent.0, extent.1);
+    engine
+        .load_inline_scene(&format!(
+            "format: 1\nseed: 1\nentities:\n  - name: cam\n    components:\n      Transform: {{}}\n      Camera:\n        projection:\n          type: orthographic\n          height: 24.0\n      CameraRig:\n        rig:\n          mode:\n{}",
+            flat.mode()
+        ))
+        .expect("the scene loads");
+    engine
+}
+
+fn height_of(engine: &Engine) -> f32 {
+    let world = engine.world();
+    match world.get::<Camera>(cam(world)).unwrap().unwrap().projection {
+        Projection::Orthographic { height, .. } => height,
+        Projection::Perspective { .. } => panic!("an orthographic camera"),
+    }
+}
+
+/// Inside both extents.
+fn flat_curve(frame: u64) -> Option<[f32; 2]> {
+    let t = (frame as f32 - 1.0) * 0.1;
+    (1..=31)
+        .contains(&frame)
+        .then(|| [360.0 + 200.0 * math::cos(t), 520.0 + 140.0 * math::sin(t)])
+}
+
+fn drag_flat_curve(world: &mut World, ctx: &SystemCtx) {
+    if let Some(pixel) = flat_curve(ctx.frame.as_u64()) {
+        with_rig(world, |rig| drag_pan(rig, pixel));
+    }
+}
+
+#[test]
+fn a_drag_keeps_the_grabbed_point_under_the_cursor_when_the_rig_owns_the_height() {
+    for flat in [Flat::Facing, Flat::Ground] {
+        for extent in EXTENTS {
+            let mut engine = flat_engine(flat, extent, drag_flat_curve);
+            engine.advance_live();
+            for frame in 1..=31u64 {
+                engine.advance_live();
+                let grab = rig_of(&engine).state.pan_grab.expect("a held grab");
+                let cursor = flat_curve(frame).unwrap();
+                let at = pixel_of(&engine, flat.world(grab));
+                let error = off_by(at, cursor);
+                assert!(
+                    error < ERROR_PX,
+                    "{flat:?} {extent:?}: frame {frame} {error} px ({at:?} vs {cursor:?})"
+                );
+            }
+            assert_eq!(height_of(&engine), 12.0, "the rig writes the height");
+        }
+    }
+}
+
+const FLAT_CURSOR: [f32; 2] = [600.0, 500.0];
+
+fn zoom_at_flat_cursor(world: &mut World, ctx: &SystemCtx) {
+    let notches = match ctx.frame.as_u64() {
+        10 => 3.0,
+        20 => -4.0,
+        _ => return,
+    };
+    with_rig(world, |rig| {
+        set_pan_cursor(rig, FLAT_CURSOR);
+        add_zoom(rig, notches);
+    });
+}
+
+#[test]
+fn a_height_zoom_keeps_the_point_under_the_cursor_fixed_in_and_out() {
+    for flat in [Flat::Facing, Flat::Ground] {
+        for extent in EXTENTS {
+            let mut engine = flat_engine(flat, extent, zoom_at_flat_cursor);
+            for _ in 0..10 {
+                engine.advance_live();
+            }
+            for zoom_frame in [10, 20] {
+                let before = flat.under(&engine, FLAT_CURSOR);
+                let height = height_of(&engine);
+                engine.advance_live();
+                assert_ne!(height_of(&engine), height, "zoom at {zoom_frame}");
+                let at = pixel_of(&engine, before);
+                let error = off_by(at, FLAT_CURSOR);
+                assert!(
+                    error < ERROR_PX,
+                    "{flat:?} {extent:?} zoom at {zoom_frame}: {error} px ({at:?})"
+                );
+                for _ in 0..9 {
+                    engine.advance_live();
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_glide_on_an_xy_plane_ends_with_the_point_on_the_rect_edge() {
+    for extent in EXTENTS {
+        for start in [[40.0, 300.0], [700.0, 300.0], [300.0, 30.0], [690.0, 700.0]] {
+            let mut engine = flat_engine(Flat::Facing, extent, idle);
+            engine.advance_live();
+            let point = Flat::Facing.under(&engine, start);
+            let (lo, hi) = rect_px(&engine, SHOWN);
+            let outside = (0..2).any(|i| start[i] < lo[i] || start[i] > hi[i]);
+            with_rig(engine.world_mut(), |rig| {
+                glide_pan(rig, [point[0], point[1]], SHOWN);
+            });
+            engine.advance_live();
+            assert_eq!(rig_of(&engine).state.pan_glide.is_some(), outside);
+            let mut ticks = 0;
+            while rig_of(&engine).state.pan_glide.is_some() {
+                engine.advance_live();
+                ticks += 1;
+                assert!(ticks < 400, "the glide never arrived");
+            }
+            engine.advance_live();
+            let at = pixel_of(&engine, point);
+            let label = format!("{extent:?} from {start:?}: ended at {at:?} in {lo:?}..{hi:?}");
+            for i in 0..2 {
+                assert!(
+                    at[i] >= lo[i] - ERROR_PX && at[i] <= hi[i] + ERROR_PX,
+                    "{label}"
+                );
+            }
+            if outside {
+                let edge = (0..2)
+                    .flat_map(|i| [(at[i] - lo[i]).abs(), (at[i] - hi[i]).abs()])
+                    .fold(f32::INFINITY, f32::min);
+                assert!(edge < ERROR_PX, "{label}: {edge} px from the nearest edge");
+            }
+        }
+    }
+}

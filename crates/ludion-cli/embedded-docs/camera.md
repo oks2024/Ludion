@@ -4,7 +4,7 @@ description: CameraRig (rail, boom, first-person, ground-plane pan) and CameraOf
 
 # Camera rigs
 
-**Scope:** the `CameraRig` component on a scene's camera entity: the `track` mode (the camera rides a `kind: path` rail after a target), the `first_person` mode (a rigid eye, game-written look), the `chase` and `follow` boom modes, the `pan` mode (a free focus over a ground plane, no target), timed blends between configurations, `snap_rig`, trauma shake, `camera_relative` for a stick, the `camera` debug draw, `L1304`–`L1309`, `CameraZone` (rig switching by volume, `L1553`–`L1555`), `camera_occluders`, and the presentation `CameraOffset` (`L1332`–`L1334`). The path document is `ludion docs path`; the gameplay clock is `ludion docs game-clock`; the character the camera follows is `ludion docs motor`.
+**Scope:** the `CameraRig` component on a scene's camera entity: the `track` mode (the camera rides a `kind: path` rail after a target), the `first_person` mode (a rigid eye, game-written look), the `chase` and `follow` boom modes, the `pan` and `pan_xy` modes (a free focus over a ground or XY plane, no target), timed blends between configurations, `snap_rig`, trauma shake, `camera_relative` for a stick, the `camera` debug draw, `L1304`–`L1309`, `L1556`, `CameraZone` (rig switching by volume, `L1553`–`L1555`), `camera_occluders`, and the presentation `CameraOffset` (`L1332`–`L1334`). The path document is `ludion docs path`; the gameplay clock is `ludion docs game-clock`; the character the camera follows is `ludion docs motor`.
 
 A rig is **sim**: it writes the camera's `Transform` (and the perspective `fov_y_deg`) from a system, so the pose is hashed, replayed and safe to unproject through. That is why a `CameraRig` camera is not presentation (`ludion docs presentation`).
 
@@ -68,7 +68,7 @@ CameraRig:
   # state: ...                        # runtime, engine-written; hashed and snapshotted
 ```
 
-Every field defaults, and every half-life, slack, distance, time and decay is a finite number not below 0 (`L1304`). Modes are externally tagged (`mode: {track: {..}}`, `mode: {first_person: {..}}`, `mode: {chase: {..}}`, `mode: {follow: {..}}`, `mode: {pan: {..}}`).
+Every field defaults, and every half-life, slack, distance, time and decay is a finite number not below 0 (`L1304`). Modes are externally tagged (`mode: {track: {..}}`, `mode: {first_person: {..}}`, `mode: {chase: {..}}`, `mode: {follow: {..}}`, `mode: {pan: {..}}`, `mode: {pan_xy: {..}}`).
 
 ## First person
 
@@ -134,17 +134,17 @@ CameraRig:
 - A snap or switch into `chase` starts the yaw at `yaw_deg`, or carries the current one (from `track`, `first_person`, or 0 on a fresh load), starts the pitch at `pitch_deg`, and rests the pivot on the focus. A spawn facing is `set_look` (its yaw carries). Into `follow`: the authored angles.
 - **Recenter:** with `recenter.enabled`, once `delay` gameplay seconds pass with no nonzero look and the target moves at `min_speed` or faster, the yaw damps along the shortest arc toward the heading behind the motion. Any nonzero look restarts the wait; a stopped target never turns the camera. Disabled, it costs nothing and adds nothing to the state.
 - Scale a stick by the real `dt` before `add_look` (a stick is a rate, a mouse count is a delta). A late-latching presenter covers `chase` (`ludion docs presentation`).
-- A `first_person` or `pan` rig keeps the vertical anchor at the target's live height, so a switch to `chase`, `follow` or `track`, and `camera_occluders`, start from the target's current height.
+- A `first_person`, `pan` or `pan_xy` rig keeps the vertical anchor at the target's live height, so a switch to `chase`, `follow` or `track`, and `camera_occluders`, start from the target's current height.
 
 Runnable: `crates/ludion/examples/chase_camera.rs`.
 
 ## Pan
 
-A camera that looks down at a free **focus** point on a horizontal ground plane (`mode: {pan: {..}}`), at an authored yaw and pitch and a game-controlled distance, with no target. The game writes a stick, zoom notches, a cursor, a drag, glide requests and a `place_pan` cut; the rig owns the math and keeps `state.pan_focus` / `state.pan_distance` (hashed, snapshotted). Fields, drag, cursor zoom, glide, edge pan: `ludion docs camera-pan`.
+A camera that looks down at a free **focus** point on a horizontal ground plane (`mode: {pan: {..}}`), at an authored yaw and pitch and a game-controlled distance, with no target. The game writes a stick, zoom notches, a cursor, a drag, glide requests and a `place_pan` cut; the rig owns the math and keeps `state.pan_focus` / `state.pan_distance` (hashed, snapshotted). `pan_xy` does the same on an XY plane seen along -Z; it, and `pan` with `view_height`, zoom the orthographic `Camera`'s height (`state.pan_height`) and need one (`L1556`). Fields, drag, cursor zoom, glide, edge pan: `ludion docs camera-pan`.
 
 ## Collision
 
-`rig.collision` keeps the eye out of geometry in `chase`, `follow` and `track` (never `first_person` or `pan`). It casts a sphere from the pivot (the focus, on `track`) to the eye of the blended pose, so a blend out of first person never cuts through the wall the player peered past.
+`rig.collision` keeps the eye out of geometry in `chase`, `follow` and `track` (never `first_person`, `pan` or `pan_xy`). It casts a sphere from the pivot (the focus, on `track`) to the eye of the blended pose, so a blend out of first person never cuts through the wall the player peered past.
 
 ```yaml
 rig:
@@ -167,7 +167,7 @@ rig:
 
 ## Framing
 
-`CameraRig.framing` is game-written, like `roll_deg`: corner peek, wall-hug, a shoulder offset. It moves the `chase` or `follow` eye **before** collision (track, first person and pan ignore it).
+`CameraRig.framing` is game-written, like `roll_deg`: corner peek, wall-hug, a shoulder offset. It moves the `chase` or `follow` eye **before** collision (track, first person and the pan modes ignore it).
 
 ```yaml
 framing:
@@ -269,7 +269,7 @@ The system is installed on every schedule and returns at once in a world without
 
 ## Debug draw
 
-Category `camera` (`--debug-draw camera`), hash-neutral: the rail polyline, the search window around the projection, the projected point, the desired and actual eye (and the line between), the focus and eye-to-focus line, the anchored height, the look-ahead ray and, while a blend runs, its source eye. `first_person` draws the target, its line to the eye, the eye, a 2 m aim ray and a running blend's source eye; `chase` and `follow` draw the focus, the pivot, the boom to the eye, the eye and a running blend's source eye; `pan` draws the focus on the ground, its line to the eye, the eye, the `bounds` rectangle and a running blend's source eye. While a collision pull-in is active, a red cross at the collided eye and a line to the uncollided eye. A held rig draws nothing.
+Category `camera` (`--debug-draw camera`), hash-neutral: the rail polyline, the search window around the projection, the projected point, the desired and actual eye (and the line between), the focus and eye-to-focus line, the anchored height, the look-ahead ray and, while a blend runs, its source eye. `first_person` draws the target, its line to the eye, the eye, a 2 m aim ray and a running blend's source eye; `chase` and `follow` draw the focus, the pivot, the boom to the eye, the eye and a running blend's source eye; `pan` and `pan_xy` draw the focus on their plane, its line to the eye, the eye, the `bounds` rectangle and a running blend's source eye. While a collision pull-in is active, a red cross at the collided eye and a line to the uncollided eye. A held rig draws nothing.
 
 ## Diagnostics
 
@@ -287,6 +287,7 @@ On `L1304`–`L1307` and `L1309` the rig **holds its pose**; on `L1308` the lowe
 | L1553 | `CameraZone` entities in a world with no physics (warning, once) |
 | L1554 | a `CameraZone` without a `Collider` with `sensor: true` (`check-scene`) |
 | L1555 | the target is in two top-priority zones; the lower id wins (warning, once per pair) |
+| L1556 | `pan_xy`, or `pan` with `view_height`, on a perspective `Camera` |
 | L1308 | more than one `CameraRig`; only the lowest entity id runs |
 | L1309 | the camera entity has a `Parent` (the rig writes a world-space pose) |
 | L1332 | a `CameraOffset` field is non-finite |

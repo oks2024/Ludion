@@ -2750,6 +2750,10 @@ fn fill_blend(
                 Projection::Perspective { fov_y_deg } => Some(fov_y_deg),
                 Projection::Orthographic { .. } => None,
             },
+            ortho_height: match projection {
+                Projection::Orthographic { height, .. } => Some(height),
+                Projection::Perspective { .. } => None,
+            },
             near,
             far,
             aspect: aspect_ratio(viewport),
@@ -2771,6 +2775,10 @@ fn fill_blend(
                 fov_y_deg: match projection {
                     Projection::Perspective { fov_y_deg } => Some(fov_y_deg),
                     Projection::Orthographic { .. } => None,
+                },
+                ortho_height: match projection {
+                    Projection::Orthographic { height, .. } => Some(height),
+                    Projection::Perspective { .. } => None,
                 },
                 near,
                 far,

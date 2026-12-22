@@ -326,9 +326,9 @@ pub fn drag_pan(rig: &mut CameraRig, pixel: [f32; 2]) {
     }
 }
 
-/// Asks `pan` to bring the ground point `point` (`[x, z]` on its `ground_y`) inside `rect` for the
-/// ticks to come: writes [`CameraRig::glide`], and the last write in a tick wins. A request with a
-/// non-finite number is ignored.
+/// Asks a pan rig to bring the point `point` of its focus plane (`[x, z]` on `pan`'s `ground_y`,
+/// `[x, y]` in `pan_xy`) inside `rect` for the ticks to come: writes [`CameraRig::glide`], and the
+/// last write in a tick wins. A request with a non-finite number is ignored.
 ///
 /// # Example
 ///
@@ -351,11 +351,12 @@ pub fn glide_pan(rig: &mut CameraRig, point: [f32; 2], rect: ViewRect) {
     }
 }
 
-/// Puts `pan`'s view at the ground point `focus` (`[x, z]` on its `ground_y`) and `distance`
-/// (`None` keeps the current one) on the next `pan` tick: writes [`CameraRig::place`], and the
-/// last write in a tick wins. Both are clamped, the pose cuts with no blend, and a glide and a drag
-/// grab are cleared; the tick's stick, notches, drag and glide request are ignored, and the rest of
-/// the state is untouched. A call with a non-finite number is ignored.
+/// Puts a pan rig's view at `focus` (`[x, z]` on `pan`'s `ground_y`, `[x, y]` in `pan_xy`) and the
+/// zoom `distance` (the visible height when the rig drives it; `None` keeps the current one) on the
+/// next pan tick: writes [`CameraRig::place`], and the last write in a tick wins. Both are clamped,
+/// the pose cuts with no blend, and a glide and a drag grab are cleared; the tick's stick, notches,
+/// drag and glide request are ignored, and the rest of the state is untouched. A call with a
+/// non-finite number is ignored.
 ///
 /// # Example
 ///
@@ -575,6 +576,25 @@ pub enum RigMode {
     /// The camera looks down at a free focus point on a ground plane, moved by
     /// [`CameraRig::pan`] and zoomed by [`CameraRig::zoom_notches`]; no target.
     Pan(PanRig),
+    /// An orthographic camera looks along -Z at a free focus point on an XY plane, moved and
+    /// zoomed like [`Pan`](Self::Pan) with the zoom as the visible height; no target.
+    PanXy(PanXyRig),
+}
+
+impl RigMode {
+    /// Whether this is a pan mode, [`Pan`](Self::Pan) or [`PanXy`](Self::PanXy).
+    pub fn is_pan(&self) -> bool {
+        matches!(self, Self::Pan(_) | Self::PanXy(_))
+    }
+
+    /// The visible-height range when the rig drives the `Camera`'s orthographic height.
+    pub fn view_height(&self) -> Option<PanHeight> {
+        match self {
+            Self::Pan(pan) => pan.view_height,
+            Self::PanXy(xy) => Some(xy.view_height),
+            Self::Track(_) | Self::FirstPerson(_) | Self::Chase(_) | Self::Follow(_) => None,
+        }
+    }
 }
 
 impl Default for RigMode {
@@ -721,6 +741,10 @@ pub struct PanRig {
     /// The rectangle the focus is clamped to; `None` is unbounded.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bounds: Option<PanBounds>,
+    /// Zoom the orthographic `Camera`'s visible height instead of the distance, which then stays at
+    /// `distance`; `None` zooms the distance and leaves the `Camera` alone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub view_height: Option<PanHeight>,
 }
 
 impl Default for PanRig {
@@ -737,16 +761,86 @@ impl Default for PanRig {
             glide_half_life: 0.25,
             ground_y: 0.0,
             bounds: None,
+            view_height: None,
         }
     }
 }
 
-/// An `[x, z]` rectangle on the ground plane.
+/// The `pan_xy` mode: an orthographic camera looking along -Z at a focus point on the plane
+/// `z = plane_z`, zoomed by its visible height.
+///
+/// # Example
+///
+/// ```
+/// use ludion_camera::{PanXyRig, RigMode};
+///
+/// let mode: RigMode = serde_json::from_value(serde_json::json!({
+///     "pan_xy": { "view_height": { "start": 8.0, "min": 2.0, "max": 16.0 } },
+/// }))
+/// .unwrap();
+/// assert!(mode.is_pan());
+/// assert_eq!(mode.view_height().map(|h| h.start), Some(8.0));
+/// assert_eq!(PanXyRig::default().view_height.start, 12.0);
+/// ```
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct PanXyRig {
+    /// The `[x, y]` focus a fresh state snaps to.
+    pub focus: [f32; 2],
+    /// The visible height in world units and its zoom limits.
+    pub view_height: PanHeight,
+    /// The `z` of the plane the focus sits on.
+    pub plane_z: f32,
+    /// The eye sits at `z = plane_z + eye_distance`, in metres; above 0.
+    pub eye_distance: f32,
+    /// Pan speed in visible heights per second.
+    pub pan_speed: f32,
+    /// One zoom notch in multiplies the visible height by `1 - zoom_step`; in `[0, 1)`.
+    pub zoom_step: f32,
+    /// Seconds for a glide ([`CameraRig::glide`]) to halve its remaining distance, on sim time; `0`
+    /// arrives on the request's tick.
+    pub glide_half_life: f32,
+    /// The rectangle the focus is clamped to; `None` is unbounded.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bounds: Option<PanBounds>,
+}
+
+impl Default for PanXyRig {
+    fn default() -> Self {
+        Self {
+            focus: [0.0; 2],
+            view_height: PanHeight {
+                start: 12.0,
+                min: 4.0,
+                max: 40.0,
+            },
+            plane_z: 0.0,
+            eye_distance: 10.0,
+            pan_speed: 0.75,
+            zoom_step: 0.1,
+            glide_half_life: 0.25,
+            bounds: None,
+        }
+    }
+}
+
+/// The visible height of a pan view that zooms by height, in world units.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq)]
+pub struct PanHeight {
+    /// The visible height a fresh state snaps to; above 0.
+    pub start: f32,
+    /// The closest zoom; above 0.
+    pub min: f32,
+    /// The farthest zoom; at least `min`.
+    pub max: f32,
+}
+
+/// A rectangle on the focus plane: `[x, z]` in `pan`, `[x, y]` in `pan_xy`.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq)]
 pub struct PanBounds {
-    /// The lowest `[x, z]` of the focus.
+    /// The lowest focus.
     pub min: [f32; 2],
-    /// The highest `[x, z]` of the focus; at least `min` on both axes.
+    /// The highest focus; at least `min` on both axes.
     pub max: [f32; 2],
 }
 
@@ -760,29 +854,31 @@ pub struct ViewRect {
     pub max: [f32; 2],
 }
 
-/// A one-shot `pan` request: bring the ground point `point` inside `rect` by the nearest focus.
+/// A one-shot pan request: bring the point `point` of the focus plane inside `rect` by the nearest
+/// focus.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq)]
 pub struct PanGlideRequest {
-    /// The `[x, z]` of a point on the pan's `ground_y`.
+    /// `[x, z]` on `pan`'s `ground_y`, or `[x, y]` on `pan_xy`'s `plane_z`.
     pub point: [f32; 2],
     /// Where in the view the point must end up.
     pub rect: ViewRect,
 }
 
-/// A one-shot `pan` request: put the view at `focus` and `distance` at once.
+/// A one-shot pan request: put the view at `focus` and zoom `distance` at once.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq)]
 pub struct PanPlace {
-    /// The `[x, z]` focus on the pan's `ground_y`, clamped to its `bounds`.
+    /// The focus, `[x, z]` in `pan` or `[x, y]` in `pan_xy`, clamped to the `bounds`.
     pub focus: [f32; 2],
-    /// The distance, clamped to the zoom limits; `None` keeps the current one.
+    /// The zoom (the visible height when the rig drives it, else the distance), clamped to its
+    /// limits; `None` keeps the current one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub distance: Option<f32>,
 }
 
-/// A running `pan` glide: the focus eases to `goal` on a critically damped spring.
+/// A running pan glide: the focus eases to `goal` on a critically damped spring.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq)]
 pub struct PanGlide {
-    /// The `[x, z]` focus the glide arrives on.
+    /// The focus the glide arrives on, `[x, z]` in `pan` or `[x, y]` in `pan_xy`.
     pub goal: [f32; 2],
     /// The focus spring's velocity, per axis.
     pub velocity: [f32; 2],
@@ -946,6 +1042,9 @@ pub struct Pose {
     pub pitch_deg: f32,
     /// Vertical field of view in degrees, when the rig sets one.
     pub fov_y_deg: Option<f32>,
+    /// Orthographic view height, when the rig drives it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ortho_height: Option<f32>,
 }
 
 /// A running blend: the frozen source pose and the clock it plays against.
@@ -986,16 +1085,19 @@ pub struct RigState {
     /// The pivot spring's velocity, per axis.
     #[serde(skip_serializing_if = "zero3")]
     pub pivot_velocity: [f32; 3],
-    /// The `[x, z]` focus of a `pan` rig; `None` in other modes.
+    /// The focus of a pan rig, `[x, z]` in `pan` or `[x, y]` in `pan_xy`; `None` in other modes.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pan_focus: Option<[f32; 2]>,
-    /// The focus-to-eye distance of a `pan` rig; `None` in other modes.
+    /// The focus-to-eye distance of a `pan` rig that zooms by distance; `None` otherwise.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pan_distance: Option<f32>,
-    /// The `[x, z]` of the ground point a held `pan` drag grabbed; `None` without one.
+    /// The visible height of a pan rig that drives it; `None` otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pan_height: Option<f32>,
+    /// The point of the focus plane a held pan drag grabbed; `None` without one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pan_grab: Option<[f32; 2]>,
-    /// The glide a `pan` rig is running toward a requested view; `None` at rest.
+    /// The glide a pan rig is running toward a requested view; `None` at rest.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pan_glide: Option<PanGlide>,
     /// The sprung eye position (the orbit eye in `chase` and `follow`).

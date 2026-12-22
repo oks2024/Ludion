@@ -1,10 +1,10 @@
 ---
-description: CameraRig pan mode: a free focus over a ground plane, drag, cursor zoom, glide, edge pan
+description: CameraRig pan modes: a free focus over a ground or XY plane, drag, cursor zoom, glide, edge pan
 ---
 
 # Camera pan
 
-**Scope:** the `pan` mode of `CameraRig`: a free focus point over a horizontal ground plane, no target. Stick, zoom, drag, glide, edge pan and wheel zoom. The other modes, blends, shake, zones and `L1304` are `ludion docs camera`; the cursor and wheel come from `ludion docs input`.
+**Scope:** the `pan` and `pan_xy` modes of `CameraRig`: a free focus point over a horizontal ground plane or an XY plane, no target. Stick, zoom, drag, glide, edge pan and wheel zoom. The other modes, blends, shake, zones and `L1304` are `ludion docs camera`; the cursor and wheel come from `ludion docs input`.
 
 ## Format
 
@@ -25,6 +25,7 @@ CameraRig:
         zoom_step: 0.1           # one notch in multiplies the distance by 1 - zoom_step; in [0, 1)
         glide_half_life: 0.25    # seconds a glide takes to halve its distance, sim time; 0 arrives at once
         ground_y: 0.0            # height of the ground plane
+        # view_height: { start: 12.0, min: 4.0, max: 40.0 }  # zoom the orthographic height instead
         bounds: { min: [-50.0, -50.0], max: [50.0, 50.0] }  # [x, z] clamp of the focus; omit for none
   pan: [0.0, 0.0]                # [right, forward] stick, game-written, consumed each tick
   zoom_notches: 0.0              # positive is in (closer), game-written, consumed each tick
@@ -39,21 +40,44 @@ CameraRig:
   - **To put the view somewhere now** (game start, a staged shot, back from another screen or a config swap) call `place_pan`: it cuts with no blend and keeps trauma, shake and the rest of the state. Replacing `state` with `RigState::default()` also restarts on the authored values but discards every runtime field, so keep it for a rig that must forget everything.
 - `bounds` clamps the **focus**, not the visible area.
 
+## The XY plane
+
+`pan_xy` is `pan` for a 2D scene: an orthographic camera looking along -Z at a focus on the plane `z = plane_z`, zoomed by its visible height.
+
+```yaml
+mode:
+  pan_xy:
+    focus: [0.0, 0.0]          # [x, y]
+    view_height: { start: 12.0, min: 4.0, max: 40.0 }   # world units; each > 0, max >= min
+    plane_z: 0.0
+    eye_distance: 10.0         # eye at plane_z + this; > 0
+    pan_speed: 0.75            # visible heights per second
+    zoom_step: 0.1
+    glide_half_life: 0.25
+    # bounds: { min: [-50.0, -50.0], max: [50.0, 50.0] }  # [x, y] clamp of the focus
+```
+
+- **Differs from `pan`:** every pair is `[x, y]`, a stick `[right, up]` moves the focus along it directly, there is no horizon, and the zoom (`state.pan_height`, the third argument of `place_pan`) is the visible height. A switch between `pan` and `pan_xy` does not carry the focus.
+- **The rig writes the `Camera`'s `height`** each tick it poses, so the authored height is overwritten and `state.pan_height` is its owner. `pan` with `view_height` does the same over the ground, the eye staying at `distance`.
+- **The `Camera` must be orthographic:** a perspective one is `L1556`, from `check-scene` and once at runtime, and the camera holds.
+- **A switch from another mode** takes the point where the old aim meets the plane, unless it is farther sideways from the eye than `view_height.max`; the height blends from the camera's.
+- **`pixel_snap`** rounds the drawn height to a whole texel scale, so the cursor anchor is exact only at whole texel scales.
+
 ## Intents and helpers
 
-- `add_pan(rig, x, y)` and `add_zoom(rig, notches)` accumulate and drop non-finite values. Write the **raw** stick each tick: a full stick (magnitude 1, not clamped) moves the focus `pan_speed × current distance` metres per second of **sim** time, mapped through the posed yaw, so `[0, 1]` is up the screen. Positive notches zoom **in**.
-- `place_pan(rig, [x, z], distance)` cuts to a view on the next `pan` tick: focus clamped to `bounds`, distance to `distance_min`/`distance_max`, `None` keeps the current one. Glide, drag grab and any running blend (a same-tick config write's too) are dropped, and pose and presenter cut with no smear.
+- `add_pan(rig, x, y)` and `add_zoom(rig, notches)` accumulate and drop non-finite values. Write the **raw** stick each tick: a full stick (magnitude 1, not clamped) moves the focus `pan_speed × current zoom` (the distance, or the visible height) metres per second of **sim** time, mapped through the posed yaw, so `[0, 1]` is up the screen. Positive notches zoom **in**.
+- `place_pan(rig, [x, z], zoom)` cuts to a view on the next pan tick: focus clamped to `bounds`, zoom (the visible height where the rig zooms by height, else the distance) to its limits, `None` keeps the current one. Glide, drag grab and any running blend (a same-tick config write's too) are dropped, and pose and presenter cut with no smear.
   It beats that tick's stick, notches, drag and glide request, and leaves trauma, shake, kicks and all other state alone. The last valid call in a tick wins; a non-finite number is ignored, and one written to `place` directly is `L1304` at `/place/focus/0`, `/place/focus/1` or `/place/distance`.
-- Every mode zeroes `pan`, `zoom_notches`, `cursor`, `drag`, `glide` and `place` every tick, a held pose included, and only `pan` reads them, so input written elsewhere never pops on the switch.
+- Every mode zeroes `pan`, `zoom_notches`, `cursor`, `drag`, `glide` and `place` every tick, a held pose included, and only the pan modes read them, so input written elsewhere never pops on the switch.
 - Pan and zoom apply on every tick, **held gameplay clock included**. Trauma, kicks and the shake clock stay on gameplay time. `springs`, `look_ahead`, `vertical_anchor`, `focus_offset` and `look_deg` are ignored; `fov_y_deg`, `blend_in`, shake, kick and roll apply.
 
 ## Drag and cursor zoom
 
 - **Cursor:** call `drag_pan(rig, pixel)` on **every tick** the button is held, else `set_pan_cursor(rig, pixel)` (zoom only). The pixel is in render-target pixels, origin top-left, +Y down: `MouseState::position`. A pixel with a non-finite component is ignored; one written to the rig directly is `L1304` at `/cursor/0` or `/cursor/1`.
 - **Drag:** the first tick with `drag` and a cursor on the ground grabs the ground point (at `ground_y`) under the cursor into `state.pan_grab` (hashed, snapshotted); while held the focus follows so that point stays under the cursor, and the stick is ignored. A tick without `drag` releases it, and so does a tick the rig holds. A cursor above the horizon grabs nothing yet; a held grab keeps the focus there.
-- **Zoom toward the cursor:** notches written with a cursor keep the ground point under it fixed while the distance changes; with no cursor, or none on the ground, zoom stays centred. A zoom clamped by `distance_min` or `distance_max` moves nothing. With an orthographic `Camera`, zoom changes the distance only; the view scale is the `Camera`'s `height`.
+- **Zoom toward the cursor:** notches written with a cursor keep the ground point under it fixed while the distance changes; with no cursor, or none on the ground, zoom stays centred. A zoom clamped by `distance_min` or `distance_max` moves nothing. With an orthographic `Camera` and no `view_height`, zoom changes the distance only and the view scale is the `Camera`'s `height`; with `view_height` or `pan_xy` zoom scales that height.
 - **Clamp:** `bounds` clamp the focus after the solve and the grab is never re-anchored. Past an edge the cursor slides off the grabbed point, and the map moves again only once the cursor is back where that point would be.
-- **Exactness:** the ray is cast through the posed, un-blended aim (authored yaw and pitch) with the engine's `RenderExtent` and the `Camera` lens (`rig.fov_y_deg` first, orthographic `height` if the camera is orthographic). The grabbed point holds within 0.05 px of the cursor when no blend runs; kick, roll, the FOV channels, shake and `pixel_snap` are not part of the cast. A ray descending less than 1° meets no ground, so a cursor at the horizon never flings the focus.
+- **Exactness:** the ray is cast through the posed, un-blended aim (authored yaw and pitch) with the engine's `RenderExtent` and the `Camera` lens (`rig.fov_y_deg` first, orthographic `height` if the camera is orthographic, or the zoom where the rig drives the height). The grabbed point holds within 0.05 px of the cursor when no blend runs; kick, roll, the FOV channels, shake and `pixel_snap` are not part of the cast. A ray descending less than 1° meets no ground, so a cursor at the horizon never flings the focus.
 - Drag and zoom apply on every tick, held gameplay clock included (positional, no `dt`).
 
 ## Glide

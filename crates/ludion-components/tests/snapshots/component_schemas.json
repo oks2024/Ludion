@@ -1332,6 +1332,19 @@
               "pan"
             ],
             "additionalProperties": false
+          },
+          {
+            "description": "An orthographic camera looks along -Z at a free focus point on an XY plane, moved and\nzoomed like [`Pan`](Self::Pan) with the zoom as the visible height; no target.",
+            "type": "object",
+            "properties": {
+              "pan_xy": {
+                "$ref": "#/$defs/PanXyRig"
+              }
+            },
+            "required": [
+              "pan_xy"
+            ],
+            "additionalProperties": false
           }
         ]
       },
@@ -1586,15 +1599,26 @@
                 "type": "null"
               }
             ]
+          },
+          "view_height": {
+            "description": "Zoom the orthographic `Camera`'s visible height instead of the distance, which then stays at\n`distance`; `None` zooms the distance and leaves the `Camera` alone.",
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PanHeight"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
       "PanBounds": {
-        "description": "An `[x, z]` rectangle on the ground plane.",
+        "description": "A rectangle on the focus plane: `[x, z]` in `pan`, `[x, y]` in `pan_xy`.",
         "type": "object",
         "properties": {
           "min": {
-            "description": "The lowest `[x, z]` of the focus.",
+            "description": "The lowest focus.",
             "type": "array",
             "items": {
               "type": "number",
@@ -1604,7 +1628,7 @@
             "maxItems": 2
           },
           "max": {
-            "description": "The highest `[x, z]` of the focus; at least `min` on both axes.",
+            "description": "The highest focus; at least `min` on both axes.",
             "type": "array",
             "items": {
               "type": "number",
@@ -1618,6 +1642,102 @@
           "min",
           "max"
         ]
+      },
+      "PanHeight": {
+        "description": "The visible height of a pan view that zooms by height, in world units.",
+        "type": "object",
+        "properties": {
+          "start": {
+            "description": "The visible height a fresh state snaps to; above 0.",
+            "type": "number",
+            "format": "float"
+          },
+          "min": {
+            "description": "The closest zoom; above 0.",
+            "type": "number",
+            "format": "float"
+          },
+          "max": {
+            "description": "The farthest zoom; at least `min`.",
+            "type": "number",
+            "format": "float"
+          }
+        },
+        "required": [
+          "start",
+          "min",
+          "max"
+        ]
+      },
+      "PanXyRig": {
+        "description": "The `pan_xy` mode: an orthographic camera looking along -Z at a focus point on the plane\n`z = plane_z`, zoomed by its visible height.\n\n# Example\n\n```\nuse ludion_camera::{PanXyRig, RigMode};\n\nlet mode: RigMode = serde_json::from_value(serde_json::json!({\n    \"pan_xy\": { \"view_height\": { \"start\": 8.0, \"min\": 2.0, \"max\": 16.0 } },\n}))\n.unwrap();\nassert!(mode.is_pan());\nassert_eq!(mode.view_height().map(|h| h.start), Some(8.0));\nassert_eq!(PanXyRig::default().view_height.start, 12.0);\n```",
+        "type": "object",
+        "properties": {
+          "focus": {
+            "description": "The `[x, y]` focus a fresh state snaps to.",
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "float"
+            },
+            "minItems": 2,
+            "maxItems": 2,
+            "default": [
+              0.0,
+              0.0
+            ]
+          },
+          "view_height": {
+            "description": "The visible height in world units and its zoom limits.",
+            "$ref": "#/$defs/PanHeight",
+            "default": {
+              "start": 12.0,
+              "min": 4.0,
+              "max": 40.0
+            }
+          },
+          "plane_z": {
+            "description": "The `z` of the plane the focus sits on.",
+            "type": "number",
+            "format": "float",
+            "default": 0.0
+          },
+          "eye_distance": {
+            "description": "The eye sits at `z = plane_z + eye_distance`, in metres; above 0.",
+            "type": "number",
+            "format": "float",
+            "default": 10.0
+          },
+          "pan_speed": {
+            "description": "Pan speed in visible heights per second.",
+            "type": "number",
+            "format": "float",
+            "default": 0.75
+          },
+          "zoom_step": {
+            "description": "One zoom notch in multiplies the visible height by `1 - zoom_step`; in `[0, 1)`.",
+            "type": "number",
+            "format": "float",
+            "default": 0.10000000149011612
+          },
+          "glide_half_life": {
+            "description": "Seconds for a glide ([`CameraRig::glide`]) to halve its remaining distance, on sim time; `0`\narrives on the request's tick.",
+            "type": "number",
+            "format": "float",
+            "default": 0.25
+          },
+          "bounds": {
+            "description": "The rectangle the focus is clamped to; `None` is unbounded.",
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PanBounds"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
       },
       "Springs": {
         "description": "Critically damped spring half-lives, in gameplay seconds (`0` is rigid).",
@@ -1836,11 +1956,11 @@
         }
       },
       "PanGlideRequest": {
-        "description": "A one-shot `pan` request: bring the ground point `point` inside `rect` by the nearest focus.",
+        "description": "A one-shot pan request: bring the point `point` of the focus plane inside `rect` by the nearest\nfocus.",
         "type": "object",
         "properties": {
           "point": {
-            "description": "The `[x, z]` of a point on the pan's `ground_y`.",
+            "description": "`[x, z]` on `pan`'s `ground_y`, or `[x, y]` on `pan_xy`'s `plane_z`.",
             "type": "array",
             "items": {
               "type": "number",
@@ -1890,11 +2010,11 @@
         ]
       },
       "PanPlace": {
-        "description": "A one-shot `pan` request: put the view at `focus` and `distance` at once.",
+        "description": "A one-shot pan request: put the view at `focus` and zoom `distance` at once.",
         "type": "object",
         "properties": {
           "focus": {
-            "description": "The `[x, z]` focus on the pan's `ground_y`, clamped to its `bounds`.",
+            "description": "The focus, `[x, z]` in `pan` or `[x, y]` in `pan_xy`, clamped to the `bounds`.",
             "type": "array",
             "items": {
               "type": "number",
@@ -1904,7 +2024,7 @@
             "maxItems": 2
           },
           "distance": {
-            "description": "The distance, clamped to the zoom limits; `None` keeps the current one.",
+            "description": "The zoom (the visible height when the rig drives it, else the distance), clamped to its\nlimits; `None` keeps the current one.",
             "type": [
               "number",
               "null"
@@ -2040,7 +2160,7 @@
             "maxItems": 3
           },
           "pan_focus": {
-            "description": "The `[x, z]` focus of a `pan` rig; `None` in other modes.",
+            "description": "The focus of a pan rig, `[x, z]` in `pan` or `[x, y]` in `pan_xy`; `None` in other modes.",
             "type": [
               "array",
               "null"
@@ -2053,7 +2173,15 @@
             "maxItems": 2
           },
           "pan_distance": {
-            "description": "The focus-to-eye distance of a `pan` rig; `None` in other modes.",
+            "description": "The focus-to-eye distance of a `pan` rig that zooms by distance; `None` otherwise.",
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "float"
+          },
+          "pan_height": {
+            "description": "The visible height of a pan rig that drives it; `None` otherwise.",
             "type": [
               "number",
               "null"
@@ -2061,7 +2189,7 @@
             "format": "float"
           },
           "pan_grab": {
-            "description": "The `[x, z]` of the ground point a held `pan` drag grabbed; `None` without one.",
+            "description": "The point of the focus plane a held pan drag grabbed; `None` without one.",
             "type": [
               "array",
               "null"
@@ -2074,7 +2202,7 @@
             "maxItems": 2
           },
           "pan_glide": {
-            "description": "The glide a `pan` rig is running toward a requested view; `None` at rest.",
+            "description": "The glide a pan rig is running toward a requested view; `None` at rest.",
             "anyOf": [
               {
                 "$ref": "#/$defs/PanGlide"
@@ -2260,11 +2388,11 @@
         }
       },
       "PanGlide": {
-        "description": "A running `pan` glide: the focus eases to `goal` on a critically damped spring.",
+        "description": "A running pan glide: the focus eases to `goal` on a critically damped spring.",
         "type": "object",
         "properties": {
           "goal": {
-            "description": "The `[x, z]` focus the glide arrives on.",
+            "description": "The focus the glide arrives on, `[x, z]` in `pan` or `[x, y]` in `pan_xy`.",
             "type": "array",
             "items": {
               "type": "number",
@@ -2367,6 +2495,14 @@
             ],
             "format": "float",
             "default": null
+          },
+          "ortho_height": {
+            "description": "Orthographic view height, when the rig drives it.",
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "float"
           }
         }
       }
@@ -2575,6 +2711,19 @@
             },
             "required": [
               "pan"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "description": "An orthographic camera looks along -Z at a free focus point on an XY plane, moved and\nzoomed like [`Pan`](Self::Pan) with the zoom as the visible height; no target.",
+            "type": "object",
+            "properties": {
+              "pan_xy": {
+                "$ref": "#/$defs/PanXyRig"
+              }
+            },
+            "required": [
+              "pan_xy"
             ],
             "additionalProperties": false
           }
@@ -2831,15 +2980,26 @@
                 "type": "null"
               }
             ]
+          },
+          "view_height": {
+            "description": "Zoom the orthographic `Camera`'s visible height instead of the distance, which then stays at\n`distance`; `None` zooms the distance and leaves the `Camera` alone.",
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PanHeight"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
       "PanBounds": {
-        "description": "An `[x, z]` rectangle on the ground plane.",
+        "description": "A rectangle on the focus plane: `[x, z]` in `pan`, `[x, y]` in `pan_xy`.",
         "type": "object",
         "properties": {
           "min": {
-            "description": "The lowest `[x, z]` of the focus.",
+            "description": "The lowest focus.",
             "type": "array",
             "items": {
               "type": "number",
@@ -2849,7 +3009,7 @@
             "maxItems": 2
           },
           "max": {
-            "description": "The highest `[x, z]` of the focus; at least `min` on both axes.",
+            "description": "The highest focus; at least `min` on both axes.",
             "type": "array",
             "items": {
               "type": "number",
@@ -2863,6 +3023,102 @@
           "min",
           "max"
         ]
+      },
+      "PanHeight": {
+        "description": "The visible height of a pan view that zooms by height, in world units.",
+        "type": "object",
+        "properties": {
+          "start": {
+            "description": "The visible height a fresh state snaps to; above 0.",
+            "type": "number",
+            "format": "float"
+          },
+          "min": {
+            "description": "The closest zoom; above 0.",
+            "type": "number",
+            "format": "float"
+          },
+          "max": {
+            "description": "The farthest zoom; at least `min`.",
+            "type": "number",
+            "format": "float"
+          }
+        },
+        "required": [
+          "start",
+          "min",
+          "max"
+        ]
+      },
+      "PanXyRig": {
+        "description": "The `pan_xy` mode: an orthographic camera looking along -Z at a focus point on the plane\n`z = plane_z`, zoomed by its visible height.\n\n# Example\n\n```\nuse ludion_camera::{PanXyRig, RigMode};\n\nlet mode: RigMode = serde_json::from_value(serde_json::json!({\n    \"pan_xy\": { \"view_height\": { \"start\": 8.0, \"min\": 2.0, \"max\": 16.0 } },\n}))\n.unwrap();\nassert!(mode.is_pan());\nassert_eq!(mode.view_height().map(|h| h.start), Some(8.0));\nassert_eq!(PanXyRig::default().view_height.start, 12.0);\n```",
+        "type": "object",
+        "properties": {
+          "focus": {
+            "description": "The `[x, y]` focus a fresh state snaps to.",
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "float"
+            },
+            "minItems": 2,
+            "maxItems": 2,
+            "default": [
+              0.0,
+              0.0
+            ]
+          },
+          "view_height": {
+            "description": "The visible height in world units and its zoom limits.",
+            "$ref": "#/$defs/PanHeight",
+            "default": {
+              "start": 12.0,
+              "min": 4.0,
+              "max": 40.0
+            }
+          },
+          "plane_z": {
+            "description": "The `z` of the plane the focus sits on.",
+            "type": "number",
+            "format": "float",
+            "default": 0.0
+          },
+          "eye_distance": {
+            "description": "The eye sits at `z = plane_z + eye_distance`, in metres; above 0.",
+            "type": "number",
+            "format": "float",
+            "default": 10.0
+          },
+          "pan_speed": {
+            "description": "Pan speed in visible heights per second.",
+            "type": "number",
+            "format": "float",
+            "default": 0.75
+          },
+          "zoom_step": {
+            "description": "One zoom notch in multiplies the visible height by `1 - zoom_step`; in `[0, 1)`.",
+            "type": "number",
+            "format": "float",
+            "default": 0.10000000149011612
+          },
+          "glide_half_life": {
+            "description": "Seconds for a glide ([`CameraRig::glide`]) to halve its remaining distance, on sim time; `0`\narrives on the request's tick.",
+            "type": "number",
+            "format": "float",
+            "default": 0.25
+          },
+          "bounds": {
+            "description": "The rectangle the focus is clamped to; `None` is unbounded.",
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PanBounds"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
       },
       "Springs": {
         "description": "Critically damped spring half-lives, in gameplay seconds (`0` is rigid).",

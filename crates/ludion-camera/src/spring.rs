@@ -75,8 +75,8 @@ pub(crate) fn ease(curve: BlendCurve, t: f32) -> f32 {
 
 /// `from` at `w = 0`, `to` at `w = 1`: the eye by lerp, the yaw along the arc chosen at blend start
 /// (`span`, degrees; the shortest arc to `to` when `None`), the field of view by lerp when both set
-/// one (else `to`'s). The live yaw is unwrapped to the turn nearest `from + span`, so a live yaw
-/// drifting across the ±180° seam never flips the arc.
+/// one (else `to`'s), the orthographic height likewise. The live yaw is unwrapped to the turn
+/// nearest `from + span`, so a live yaw drifting across the ±180° seam never flips the arc.
 pub(crate) fn lerp_pose(from: &Pose, to: &Pose, span: Option<f32>, w: f32) -> Pose {
     let lerp = |a: f32, b: f32| a + (b - a) * w;
     let chosen = from.yaw_deg + span.unwrap_or_else(|| wrap180(to.yaw_deg - from.yaw_deg));
@@ -90,6 +90,10 @@ pub(crate) fn lerp_pose(from: &Pose, to: &Pose, span: Option<f32>, w: f32) -> Po
         yaw_deg: wrap180(from.yaw_deg + (end - from.yaw_deg) * w),
         pitch_deg: lerp(from.pitch_deg, to.pitch_deg),
         fov_y_deg: match (from.fov_y_deg, to.fov_y_deg) {
+            (Some(a), Some(b)) => Some(lerp(a, b)),
+            (_, b) => b,
+        },
+        ortho_height: match (from.ortho_height, to.ortho_height) {
             (Some(a), Some(b)) => Some(lerp(a, b)),
             (_, b) => b,
         },

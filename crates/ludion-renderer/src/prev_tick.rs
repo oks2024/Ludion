@@ -222,6 +222,7 @@ mod tests {
             key: E,
             model,
             fov_y_deg: Some(60.0),
+            ortho_height: None,
             near: 0.1,
             far: 100.0,
             aspect: 1.0,

@@ -29,7 +29,9 @@
 //! ([`set_pan_cursor`], [`drag_pan`]) zoom keeps the ground point under it fixed, and a held drag
 //! keeps the grabbed point there. [`glide_pan`] asks for a ground point inside a screen rectangle
 //! ([`ViewRect`]) and the focus glides to the nearest one that does it; the hand cancels the glide.
-//! [`place_pan`] puts the view at a focus and distance at once.
+//! [`place_pan`] puts the view at a focus and distance at once. `pan_xy` ([`PanXyRig`]) does the
+//! same on an XY plane seen along -Z, and zooms the orthographic camera's visible height
+//! ([`PanHeight`]), as `pan` does when it sets `view_height`.
 //!
 //! The crate owns the types and the maths. The engine registers the component, resolves the target
 //! and the path (a [`ludion_scene::PathSampler`]), calls [`step_rig`] and writes the result to the
@@ -61,10 +63,10 @@ pub use orbit::orbit_eye;
 pub use relative::{camera_relative, camera_relative_yaw};
 pub use rig::{
     Aim, Blend, BlendCurve, BlendIn, CameraRig, ChaseRig, FirstPersonRig, FollowRig, Framing,
-    KickConfig, LookAhead, PanBounds, PanGlide, PanGlideRequest, PanPlace, PanRig, Pose, Recenter,
-    RigCollisionConfig, RigConfig, RigMode, RigState, ShakeConfig, Springs, TrackRig,
-    VerticalAnchor, ViewRect, add_fov_kick, add_kick, add_look, add_look_counts, add_pan,
-    add_trauma, add_zoom, drag_pan, glide_pan, look_from_counts, place_pan, set_look,
+    KickConfig, LookAhead, PanBounds, PanGlide, PanGlideRequest, PanHeight, PanPlace, PanRig,
+    PanXyRig, Pose, Recenter, RigCollisionConfig, RigConfig, RigMode, RigState, ShakeConfig,
+    Springs, TrackRig, VerticalAnchor, ViewRect, add_fov_kick, add_kick, add_look, add_look_counts,
+    add_pan, add_trauma, add_zoom, drag_pan, glide_pan, look_from_counts, place_pan, set_look,
     set_pan_cursor, snap_rig,
 };
 pub use step::{ResolvedCamera, RigInput, RigOutput, resolved_camera, step_rig};

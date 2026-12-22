@@ -2628,3 +2628,87 @@ fn an_extra_rig_never_keeps_its_pan_intents() {
         );
     }
 }
+
+// ---- pan_xy and the height zoom ----
+
+/// A camera with no other entity: `projection` under `Camera`, `mode` under `rig.mode`.
+fn height_scene(orthographic: bool, mode: &str) -> String {
+    let camera = if orthographic {
+        " \n        projection:\n          type: orthographic\n          height: 24.0"
+    } else {
+        " {}"
+    };
+    format!(
+        "format: 1\nseed: 3\nentities:\n  - name: cam\n    components:\n      Transform: {{}}\n      Camera:{camera}\n      CameraRig:\n        rig:\n          mode:\n{mode}"
+    )
+}
+
+const XY_MODE: &str =
+    "            pan_xy:\n              focus:\n                - 4.0\n                - -2.0\n";
+
+fn camera_height(engine: &Engine) -> Option<f32> {
+    let world = engine.world();
+    match world
+        .get::<Camera>(named(world, "cam"))
+        .unwrap()
+        .unwrap()
+        .projection
+    {
+        ludion_engine::Projection::Orthographic { height, .. } => Some(height),
+        ludion_engine::Projection::Perspective { .. } => None,
+    }
+}
+
+#[test]
+fn a_height_zoom_on_a_perspective_camera_reports_l1556_once_and_holds() {
+    let scene = height_scene(false, XY_MODE);
+    let engine = engine_for("l1556", &[], &scene, &[("steer", drag_steer)]);
+    let lines = log_lines(engine, 30);
+    assert_eq!(reported(&lines, "L1556").len(), 1, "once: {lines:?}");
+    let mut engine = engine_for("l1556-hold", &[], &scene, &[("steer", drag_steer)]);
+    assert!(holds_from(&mut engine, 5));
+    assert_eq!(eye_of(&engine), [0.0; 3]);
+    let rig = rig_of(&engine);
+    assert_eq!((rig.cursor, rig.drag, rig.state.pose), (None, false, None));
+}
+
+fn xy_hashes(tag: &str) -> Vec<u64> {
+    let scene = height_scene(true, XY_MODE);
+    let mut engine = engine_for(tag, &[], &scene, &[("steer", drag_steer), ("zoom", steer)]);
+    let hashes = (0..120)
+        .map(|_| {
+            engine.advance_live();
+            engine.world_hash().unwrap().as_u64()
+        })
+        .collect();
+    let height = rig_of(&engine).state.pan_height;
+    assert_ne!(height, Some(12.0), "the run zooms");
+    assert_eq!(camera_height(&engine), height);
+    hashes
+}
+
+#[test]
+fn a_pan_xy_run_hashes_the_same_at_one_and_eight_threads() {
+    let first = xy_hashes("xy-hash-a");
+    #[allow(clippy::disallowed_methods)]
+    let [one, eight] = std::thread::scope(|scope| {
+        [(1, "xy-hash-t1"), (8, "xy-hash-t8")]
+            .map(|(n, tag)| scope.spawn(move || par::with_threads(n, || xy_hashes(tag))))
+            .map(|handle| {
+                handle
+                    .join()
+                    .unwrap_or_else(|payload| std::panic::resume_unwind(payload))
+            })
+    });
+    assert_eq!(one, eight);
+    assert_eq!(one, first);
+}
+
+#[test]
+fn a_hand_written_camera_height_survives_a_plain_pan() {
+    let scene = height_scene(true, "            pan: {}\n");
+    let mut engine = engine_for("plain-height", &[], &scene, &[("steer", steer)]);
+    advance(&mut engine, 60);
+    assert_eq!(camera_height(&engine), Some(24.0));
+    assert_eq!(rig_of(&engine).state.pan_height, None);
+}

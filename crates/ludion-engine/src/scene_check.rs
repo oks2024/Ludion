@@ -9,6 +9,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use ludion_camera::CameraRig;
 use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
 use ludion_core::suggest;
@@ -1025,7 +1026,8 @@ fn thrust_no_collider(fault: &str, pointer: String) -> Diagnostic {
     .with_help("give it a `Collider` with `body: kinematic` and `sensor: false`; remove any `CharacterMotor`")
 }
 
-/// Every `L1307`/`L1308`/`L1309`/`L1554` a checked scene's camera rigs report: a `CameraRig` on an
+/// Every `L1307`/`L1308`/`L1309`/`L1554`/`L1556` a checked scene's camera rigs report: a
+/// `CameraRig` that drives the visible height on a perspective `Camera`, a `CameraRig` on an
 /// entity with no `Camera`, a second rig (the pointer is at the second, the message names both
 /// entities), a rig on an entity with a `Parent` and a `CameraZone` with no sensor collider. The field rules (`L1304`) are reported
 /// elsewhere.
@@ -1038,6 +1040,37 @@ pub fn scene_camera_rig_diagnostics(scene: &Scene) -> Vec<Diagnostic> {
             continue;
         }
         let at = format!("/entities/{index}/components");
+        let component = |wanted: &str| {
+            entity
+                .components
+                .iter()
+                .find(|(name, _)| name == wanted)
+                .map(|(_, value)| value)
+        };
+        // An absent `projection` is perspective.
+        let perspective = component("Camera").is_some_and(|camera| {
+            camera
+                .pointer("/projection/type")
+                .and_then(serde_json::Value::as_str)
+                != Some("orthographic")
+        });
+        let zooms_height = component("CameraRig")
+            .and_then(|rig| serde_json::from_value::<CameraRig>(rig.clone()).ok())
+            .is_some_and(|rig| rig.rig.mode.view_height().is_some());
+        if perspective && zooms_height {
+            diagnostics.push(
+                Diagnostic::new(
+                    code::CAMERA_RIG_NEEDS_ORTHOGRAPHIC,
+                    "this `CameraRig` zooms the visible height (`pan_xy`, or `pan` with \
+                     `view_height`), but the `Camera` is perspective",
+                )
+                .with_path(format!("{at}/Camera"))
+                .with_help(
+                    "give the `Camera` `projection: {type: orthographic, height: ..}`, or drop \
+                     `view_height` in `pan`",
+                ),
+            );
+        }
         if !has("Camera") {
             diagnostics.push(
                 Diagnostic::new(
@@ -3376,6 +3409,45 @@ entities:
 ",
         );
         assert!(scene_camera_rig_diagnostics(&scene).is_empty());
+    }
+
+    #[test]
+    fn a_height_zoom_on_a_perspective_camera_is_l1556() {
+        let found = |camera: &str, mode: &str| {
+            let scene = rig_scene(&format!(
+                "  - name: cam
+    components:
+      Camera:{camera}
+      CameraRig:
+        rig:
+          mode:
+{mode}"
+            ));
+            scene_camera_rig_diagnostics(&scene)
+        };
+        let perspective = " {}";
+        let ortho = "
+        projection:
+          type: orthographic
+          height: 8.0";
+        let xy = "            pan_xy: {}\n";
+        let height = "            pan:
+              view_height:
+                start: 8.0
+                min: 2.0
+                max: 16.0
+";
+        for mode in [xy, height] {
+            let diagnostics = found(perspective, mode);
+            assert_eq!(diagnostics.len(), 1, "{mode}");
+            assert_eq!(diagnostics[0].code, code::CAMERA_RIG_NEEDS_ORTHOGRAPHIC);
+            assert_eq!(
+                diagnostics[0].path.as_deref(),
+                Some("/entities/0/components/Camera")
+            );
+            assert!(found(ortho, mode).is_empty(), "{mode}");
+        }
+        assert!(found(perspective, "            pan: {}\n").is_empty());
     }
 
     #[test]
