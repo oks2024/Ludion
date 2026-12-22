@@ -124,7 +124,8 @@ overlap hit has the shape's centre as `point` and a zero `normal`).
   instant (the skin's clip or blend, crossfade and `AnimationLayers`, in bit-exact `f64`), so
   retiming or re-importing a clip a socket follows moves the hits, the `WorldHash` and every replay;
   a replay root must hold the model files (as for `ludion docs animation-events`). The
-  `Animation.hold` grid is presentation-only and ignored; `SkinBone` followers are ignored; the
+  `Animation.hold` grid is presentation-only and ignored; a skin whose clip is off the `game` clock
+  is read at its rest pose; `SkinBone` followers are ignored; the
   skin is taken as rigid on the attacker within one tick.
 - **`L4394`** (warning, once per start of a swing): an `include`/`ignore` layer not in `physics.layers`, or
   a shape physics refuses; for a socket, a dead or untransformed skin, a skin with no skinned mesh,

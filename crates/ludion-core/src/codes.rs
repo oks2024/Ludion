@@ -741,7 +741,8 @@ pub mod code {
     /// has no project, or the document fails to load (the loader's diagnostics follow).
     pub const PAIRED_UNKNOWN: DiagnosticCode = DiagnosticCode::new("L4370");
     /// `L4371` — a paired cast names an unknown, repeated or missing role, or an entity that cannot
-    /// play its role: dead, no `Transform`, parented, or not the role's assembly.
+    /// play its role: dead, no `Transform`, parented, not the role's assembly, or with a clip to play
+    /// and an `Animation` off the `game` clock.
     pub const PAIRED_CAST_INVALID: DiagnosticCode = DiagnosticCode::new("L4371");
     /// `L4372` — a cast entity's scale is not uniform or differs from its role's `scale`.
     pub const PAIRED_SCALE_MISMATCH: DiagnosticCode = DiagnosticCode::new("L4372");

@@ -109,6 +109,7 @@ Every field **replaces** the stored value it names: `translation`, `rotation` an
 ## Gotchas
 
 - Move a playhead from a presentation system, on a presentation entity: such a system cannot write a resource (`L0028`).
+- A playhead must live as long as what names it: a dead reference refuses the save (`L1018`), and a scene switch without the playhead drops the whole component (`L3043`).
 - A `Camera` or the sun on, or parented under, a tweened entity ignores the tween and uses the stored pose.
 - A clip-posed prefab part ignores its tween's transform tracks.
 - A `Static` entity's kept meshes do not follow a tween.

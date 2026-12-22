@@ -859,8 +859,8 @@ fn in_action_with(world: &World, entity: EntityId, other: EntityId) -> bool {
 /// `to` only ends the action and leaves the animation to the game.
 ///
 /// # Errors
-/// `L4375` when `entity` is not in an action; `L4371` for a `to` role the action does not have, or
-/// one listed twice. Nothing is mutated then.
+/// `L4375` when `entity` is not in an action; `L4371` for a `to` role the action does not have, one
+/// listed twice, or one whose entity's `Animation.clock` is not `game`. Nothing is mutated then.
 ///
 /// # Example
 /// ```no_run
@@ -927,6 +927,17 @@ pub fn abort_paired(
             ));
         }
         named.push(role);
+        let off_game = cast
+            .iter()
+            .find(|(name, _)| name == role)
+            .filter(|(_, member)| clip_clock(world, *member) != PlaybackClock::Game);
+        if let Some((_, member)) = off_game {
+            return Err(invalid(
+                role,
+                format!("role `{role}`: {member:?}'s `Animation` is off the `game` clock"),
+                "set the entity's `Animation.clock` to `game` before naming it in `to`",
+            ));
+        }
     }
     for id in members {
         end_role(world, id);

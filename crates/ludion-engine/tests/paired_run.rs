@@ -490,6 +490,30 @@ fn a_clip_off_the_game_clock_is_refused_and_leaving_it_mid_action_aborts() {
 }
 
 #[test]
+fn abort_to_a_role_off_the_game_clock_is_refused_and_mutates_nothing() {
+    let mut r = run("abort-clock", "", &scene(""), u64::MAX);
+    let (i, t) = (r.instigator, r.target);
+    let align_only = doc("").replace("clip: idle", "align_only: true");
+    std::fs::write(r.root.join(RUN), align_only).unwrap();
+    r.tick(3);
+    let f = r.engine.frame().as_u64();
+    let off_game = Animation {
+        clock: PlaybackClock::Real,
+        ..Animation::default()
+    };
+    r.engine.world_mut().insert(t, off_game).unwrap();
+    let cast = [("instigator", i), ("target", t)];
+    start_paired(r.engine.world_mut(), RUN, &cast, 0.0, at(f)).expect("`align_only` needs no clip");
+    let before = r.engine.world_hash().unwrap();
+    let refused =
+        abort_paired(r.engine.world_mut(), i, &[("target", "idle")], 0.1, at(f)).unwrap_err();
+    assert_eq!(refused.code, code::PAIRED_CAST_INVALID, "{refused:?}");
+    assert_eq!(r.engine.world_hash().unwrap(), before);
+    assert!(r.action(i).is_some() && r.action(t).is_some());
+    r.done();
+}
+
+#[test]
 fn a_held_frame_fires_nothing_and_steps_nothing() {
     let mut r = run("held", "", &scene(""), START);
     r.until(START);

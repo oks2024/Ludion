@@ -99,7 +99,8 @@ to 0 at exactly `life`; the tail slides off without a pop. Defaults are omitted 
   sample is skipped and the trail keeps its older samples.
 - **The socket pose is the melee socket's:** each point is the socket's world pose with every
   `ParentJoint` at its clip pose (rest on a miss), so the band runs exactly where a `MeleePose::Socket`
-  sweep hits. A `hold` override or a `SkinBone` follower is not applied.
+  sweep hits. A skin whose clip is off the `game` clock is read at its rest pose. A `hold` override
+  or a `SkinBone` follower is not applied.
 - **Gameplay time, not sim time.** Samples are stamped with `GameClock` time: under
   `GameClock::scale(0.5)` the blade moves half as far per tick and twice as many samples fit in
   `life`, so the band keeps its length and gains points; a held clock freezes it in place.

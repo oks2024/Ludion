@@ -36,11 +36,11 @@ draws exactly as before.
 
 ## Rules
 
-- **The frame is chosen at draw time from the particle's age on the gameplay clock, never stored.**
+- **The frame is chosen at draw time from the particle's age on the emitter's clock, never stored.**
   `loop`: frame = floor(age × fps) mod (columns × rows), from each particle's release. `life`: the
   sheet plays once across each particle's own life — first frame at release, last before death;
-  `fps` is ignored. Slow motion and a held `GameClock` follow with no code; nothing is stepped,
-  saved or hashed, so `WorldHash` and replays do not move.
+  `fps` is ignored. Slow motion and a held `GameClock` follow with no code on `clock: game` (the
+  default), and only there; nothing is stepped, saved or hashed, so `WorldHash` and replays do not move.
 - **Sheet layout.** Equal cells, row-major from the top-left, **no gutter**: frame 0 is the top-left
   cell, frame `columns` starts the second row. Any PNG size works as long as it divides into the
   grid. Keep each frame's content at least 1 px inside its cell — linear filtering samples half a

@@ -5,9 +5,12 @@
 
 use std::path::{Path, PathBuf};
 
+use ludion_components::{Animation, ParticleEmitter};
 use ludion_core::ids::EntityId;
 use ludion_ecs::{Parent, SystemCtx, World};
-use ludion_engine::{Engine, EngineBuilder, Name, PrefabInstance, Transform, spawn_prefab};
+use ludion_engine::{
+    Engine, EngineBuilder, Name, PlaybackClock, PrefabInstance, Transform, spawn_prefab,
+};
 use ludion_protocol::command::{AssetReloadParams, EngineRestoreParams, SimStepParams};
 use ludion_protocol::{Command, ResponseBody};
 use ludion_spatial::Joint;
@@ -53,6 +56,32 @@ entities:
   - name: camera
     components:
       Transform: {}
+";
+
+/// Effects that run on a playhead the prefab holds itself.
+const EFFECTS: &str = "\
+format: 1
+kind: prefab
+name: effects
+entities:
+  - name: timeline
+    components:
+      Transform: {}
+      Playhead: {}
+  - name: puff
+    components:
+      Transform: {}
+      ParticleEmitter:
+        clock:
+          playhead:
+            index: 0
+            generation: 0
+      Animation:
+        clip: open
+        clock:
+          playhead:
+            index: 0
+            generation: 0
 ";
 
 /// The ids each spawn returned, in spawn order.
@@ -166,6 +195,30 @@ fn a_system_spawns_two_copies_that_each_own_their_references() {
                 }
             );
         }
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn each_instances_effects_run_on_its_own_playhead() {
+    let root = fixture_root("playhead");
+    std::fs::write(root.join("effects.prefab.yaml"), EFFECTS).unwrap();
+    let mut engine = engine(&root, false);
+    for name in ["a", "b"] {
+        let ids = spawn_prefab(
+            engine.world_mut(),
+            "effects.prefab.yaml",
+            None,
+            Some(name),
+            false,
+        )
+        .expect("spawns");
+        let world = engine.world();
+        let own = PlaybackClock::Playhead(ids[0]);
+        let emitter = world.get::<ParticleEmitter>(ids[1]).unwrap().unwrap();
+        assert_eq!(emitter.clock, own);
+        let animation = world.get::<Animation>(ids[1]).unwrap().unwrap();
+        assert_eq!(animation.clock, own);
     }
     let _ = std::fs::remove_dir_all(&root);
 }

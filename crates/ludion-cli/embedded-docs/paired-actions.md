@@ -140,8 +140,8 @@ Engine::builder()
   `IgnoreCollisions` go on that tick. `end` is not an authorable event name.
 - **Abort.** `abort_paired(world, entity, to, fade, game_time)` ends every participant now and returns the cast as
   `(role, entity)`. `to` is a list of `(role, clip)`: those roles crossfade to the clip over `fade` seconds in the
-  same call (an empty list leaves the clips alone). An unknown or repeated role in `to` is `L4371` and nothing
-  is mutated. `L4375` for an entity not in an action.
+  same call (an empty list leaves the clips alone). A role in `to` that is unknown, repeated or whose `Animation`
+  is off the `game` clock is `L4371` and nothing is mutated. `L4375` for an entity not in an action.
 - **Lockstep.** A game write that changes a clip role's `clip`, `started`, `speed` or `clock` aborts
   the whole action and warns `L4374` once per entity. End the action with `abort_paired` before writing.
 - **Ragdoll.** A participant whose `Animation` or assembly `Mesh` is gone (`switch_to_ragdoll`, a
@@ -197,7 +197,7 @@ started and warped, the guard ragdolls on `quiet` (`LimitsFrom::Rest`) and gets 
 | `L1755` | warning: a contact's gap exceeds its `max_gap` |
 | `L1756` | `render --paired`: a `--strip` outside 2 to 16, a `--time` that is not finite, is negative or is past `end`, or both flags |
 | `L4370` | `paired_fit`: no `kind: paired` document loads at the path (the loader's diagnostics follow); an engine without a project |
-| `L4371` | `paired_fit`, `start_paired`: an unknown, repeated or missing cast role, or an entity that is dead, has no `Transform`, is parented, draws another assembly, or whose motor cannot be tested (unknown `posture`) |
+| `L4371` | `paired_fit`, `start_paired`: an unknown, repeated or missing cast role, or an entity that is dead, has no `Transform`, is parented, draws another assembly, or whose motor cannot be tested (unknown `posture`); `start_paired`, `abort_paired`: a clip for an `Animation` off the `game` clock |
 | `L4372` | `paired_fit`: a cast entity's scale is non-uniform or not the role's `scale` |
 | `L1759` | `IgnoreCollisions` lists more than 4 entities (a motor looks through at most 4) |
 | `L4373` | `paired_fit`: more than five roles (a motor looks through at most four partners) |
