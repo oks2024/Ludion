@@ -18,7 +18,8 @@ the minimal-diff pillar at its best. (A grid of 3D meshes, such as a cobble grou
   Unicode scalar value (one `char`).
 - `rows` — a list of **equal-length** strings, one glyph per cell, top row first.
 - `layer` — the `i16` sort key every cell shares (default `0`), the `Sprite.layer` meaning for the
-  whole grid: a stage is one background plane, so it sorts as one.
+  whole grid: a stage is one background plane, so it sorts as one. A `GroundMarker` draws over it
+  by naming a higher `layer` (`ludion docs ground-telegraphs`).
 
 ```yaml
   - name: room

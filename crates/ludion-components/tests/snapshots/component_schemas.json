@@ -5644,7 +5644,7 @@
   "GroundMarker": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "GroundMarker",
-    "description": "A flat, ground-anchored telegraph marker: an analytic disc, capsule or wedge lying in the entity's local\nXZ plane, alpha-blended over the scene after the opaque meshes and before the sprites.\n\nThe marker's placement is the entity's [`Transform`]: translation positions it, rotation orients\nit (local +X is a [`GroundMarkerShape::Segment`]'s length axis), and the **uniform**\n`Transform.scale.x` multiplies its authored dimensions. `Transform.scale.x` scales the footprint\nuniformly; the other two axes are ignored — animate a shape field (`radius`, `length`, `width`),\nnever the scale, to change one dimension without distorting the other. Extract lifts it by a\nfixed world-space Y offset (`ludion_renderer::GROUND_MARKER_LIFT`) so a marker lying on a floor\nnever z-fights the geometry it marks; no scene picks that offset.\n\nPlain, static data: the component carries a shape, a color and an optional look\n([`GroundMarkerStyle`], plus a wedge's `inner_color`) and nothing else. Animation — a\nwarmup filling in, an urgency ramp — is a game system writing the shape field (a disc's `radius`,\na segment's `length`) and `color` each frame, the same shape as the hit-flash pattern that writes\n`Mesh.color`; `cargo run -p ludion --example ground_marker` is the copyable form.",
+    "description": "A flat, ground-anchored telegraph marker: an analytic disc, capsule or wedge lying in the entity's local\nXZ plane, alpha-blended over the scene after the opaque meshes, and before the sprites unless it\nnames a [`layer`](GroundMarker::layer).\n\nThe marker's placement is the entity's [`Transform`]: translation positions it, rotation orients\nit (local +X is a [`GroundMarkerShape::Segment`]'s length axis), and the **uniform**\n`Transform.scale.x` multiplies its authored dimensions. `Transform.scale.x` scales the footprint\nuniformly; the other two axes are ignored — animate a shape field (`radius`, `length`, `width`),\nnever the scale, to change one dimension without distorting the other. Extract lifts it by a\nfixed world-space Y offset (`ludion_renderer::GROUND_MARKER_LIFT`) so a marker lying on a floor\nnever z-fights the geometry it marks; no scene picks that offset.\n\nPlain, static data: the component carries a shape, a color and an optional look\n([`GroundMarkerStyle`], plus a wedge's `inner_color`) and nothing else. Animation — a\nwarmup filling in, an urgency ramp — is a game system writing the shape field (a disc's `radius`,\na segment's `length`) and `color` each frame, the same shape as the hit-flash pattern that writes\n`Mesh.color`; `cargo run -p ludion --example ground_marker` is the copyable form.",
     "type": "object",
     "properties": {
       "shape": {
@@ -5694,6 +5694,16 @@
             "type": "null"
           }
         ]
+      },
+      "layer": {
+        "description": "The marker's place in the sprite order, with the meaning of [`Sprite::layer`] (default: none).\nAbsent, the marker draws under every sprite, before blended meshes and rain. Present, it draws\nafter those, among the sprites and tilemap cells: layers ascend, and within one layer the\nmarker draws first, under what stands on it. So to show above a floor, go one layer above it.\nA pure ordering: it never moves the marker.",
+        "type": [
+          "integer",
+          "null"
+        ],
+        "format": "int16",
+        "minimum": -32768,
+        "maximum": 32767
       }
     },
     "$defs": {

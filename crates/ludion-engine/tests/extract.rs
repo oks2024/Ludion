@@ -2219,6 +2219,34 @@ fn a_marked_spot_carries_the_dynamic_flag_and_the_spot_list_is_unperturbed() {
 
 // --- Telegraphs Wave 1: GroundMarker through extract ---
 
+/// A marker's `layer` reaches the renderer as authored, absent staying absent.
+#[test]
+fn a_ground_marker_layer_reaches_the_instance() {
+    let mut world = World::new();
+    for layer in [None, Some(-3)] {
+        let id = world.spawn();
+        world.insert(id, Transform::default()).unwrap();
+        world
+            .insert(
+                id,
+                GroundMarker {
+                    layer,
+                    ..GroundMarker::default()
+                },
+            )
+            .unwrap();
+    }
+
+    let scene = extract(
+        &world,
+        (320, 180),
+        ludion_assets::AssetRoot::content(Path::new(".")),
+    )
+    .unwrap();
+    let layers: Vec<_> = scene.ground_markers.iter().map(|m| m.layer).collect();
+    assert_eq!(layers, [None, Some(-3)]);
+}
+
 /// A marker's authored dimensions are its **maximum** extent: the entity's uniform
 /// `Transform.scale.x` multiplies them into the final world-space size the renderer draws, for both
 /// shapes. The model matrix stays rigid, so the size travels as a length and never as a matrix the
@@ -2423,6 +2451,7 @@ fn ground_marker_zone_style_and_flicker_seed_extract() {
                     flicker: 0.5,
                     ..Default::default()
                 }),
+                layer: None,
             },
         )
         .unwrap();

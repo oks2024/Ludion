@@ -1,0 +1,79 @@
+# Feature: `GroundMarker.layer` — a marker takes a place in the sprite order, here in an XY world.
+# Three rising layers: the floor `Tilemap` at 0, the vision wedge at 1, the ship at 2. The wedge lies
+# over the floor and under the ship. `rotation: [90, 30, 0]` turns it onto the XY plane, facing 30
+# degrees counter-clockwise from +X. Without `layer` the floor would paint over it. Staged, outside the
+# golden suite, until a pinned machine blesses its image.
+format: 1
+name: "ground-marker-layers - GroundMarker.layer: over the floor, under the ship"
+entities:
+  - name: camera
+    components:
+      Transform:
+        translation:
+          - 0.0
+          - 0.0
+          - 10.0
+      Camera:
+        projection:
+          type: orthographic
+          height: 5.0
+  - name: floor
+    components:
+      Transform:
+        translation:
+          - -3.75
+          - 2.25
+          - 0.0
+      Tilemap:
+        cell_size: 0.5
+        legend:
+          ".":
+            atlas: sprites/gallery.atlas.yaml
+            frame: tiles/floor
+          "#":
+            atlas: sprites/gallery.atlas.yaml
+            frame: tiles/wall
+        rows:
+          - "################"
+          - "#..............#"
+          - "#..............#"
+          - "#..............#"
+          - "#..............#"
+          - "#..............#"
+          - "#..............#"
+          - "#..............#"
+          - "#..............#"
+          - "################"
+  - name: vision
+    components:
+      Transform:
+        translation:
+          - -1.0
+          - -0.5
+          - 0.0
+        rotation:
+          - 90.0
+          - 30.0
+          - 0.0
+      GroundMarker:
+        layer: 1
+        shape:
+          type: wedge
+          half_angle_deg: 35.0
+          outer_radius: 3.2
+        color:
+          - 1.0
+          - 0.75
+          - 0.1
+          - 0.9
+  - name: ship
+    components:
+      Transform:
+        translation:
+          - -0.6
+          - -0.27
+          - 0.0
+      Sprite:
+        atlas: sprites/gallery.atlas.yaml
+        frame: ship/idle
+        layer: 2

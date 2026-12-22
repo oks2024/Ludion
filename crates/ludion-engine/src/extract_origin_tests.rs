@@ -823,6 +823,7 @@ fn classify(scene: &RenderScene, seen: &mut BTreeSet<&'static str>) {
         style: _,
         flicker_seed: _,
         clip: _,
+        layer: _,
     } in ground_markers
     {}
     see(!drop_shadows.is_empty(), "drop shadows");

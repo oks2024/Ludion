@@ -3017,6 +3017,7 @@ fn needs_gpu_a_ground_marker_draws_bounded_and_occluded() {
             style: crate::scene::GroundMarkerStyle::default(),
             flicker_seed: 0,
             clip: None,
+            layer: None,
         });
     let marked = renderer.render(&scene, size).expect("marked render");
 
@@ -3075,6 +3076,7 @@ fn needs_gpu_a_ground_marker_draws_bounded_and_occluded() {
             style: crate::scene::GroundMarkerStyle::default(),
             flicker_seed: 0,
             clip: None,
+            layer: None,
         });
     let once = renderer.render(&scene, size).expect("segment render");
     let twice = renderer.render(&scene, size).expect("segment render again");
@@ -14001,6 +14003,7 @@ fn ground_markers_pack_both_shapes_onto_one_sdf() {
             style: GroundMarkerStyle::default(),
             flicker_seed: 0,
             clip: None,
+            layer: None,
         },
         GroundMarkerInstance {
             shape: GroundMarkerShape::Segment {
@@ -14013,6 +14016,7 @@ fn ground_markers_pack_both_shapes_onto_one_sdf() {
             style: GroundMarkerStyle::default(),
             flicker_seed: 0,
             clip: None,
+            layer: None,
         },
     ];
     let raws = ground_marker_raws(&markers);
@@ -14051,6 +14055,7 @@ fn a_ground_marker_ring_packs_its_lane() {
         style: GroundMarkerStyle::default(),
         flicker_seed: 0,
         clip: None,
+        layer: None,
     }]);
     assert_eq!(raws[0].shape, [0.0, 0.0, 4.0, 2.0]);
     assert_eq!(raws[0].wedge, [0.0; 4]);
@@ -14071,6 +14076,7 @@ fn a_ground_marker_clip_packs_its_profile_offset() {
         style: GroundMarkerStyle::default(),
         flicker_seed: 0,
         clip,
+        layer: None,
     };
     let raws = ground_marker_raws(&[marker(Some(0)), marker(Some(200)), marker(None)]);
     assert_eq!(raws[0].clip, [0.0, -1.0, 0.0, 0.0]);
@@ -14104,6 +14110,7 @@ fn a_ground_marker_packs_zones_grid_and_flicker() {
         },
         flicker_seed: 0xABCD_EF12,
         clip: None,
+        layer: None,
     }]);
     assert_eq!(raws[0].extra, [0.3, 0.0, 0.0, 0.0]);
     assert_eq!(raws[0].inner_color, [1.0, 0.0, 0.0, 1.0]);
@@ -14134,6 +14141,7 @@ fn a_ground_marker_wedge_packs_its_lane() {
         style: GroundMarkerStyle::default(),
         flicker_seed: 0,
         clip,
+        layer: None,
     };
     let raws = ground_marker_raws(&[
         marker(None, None),
@@ -14832,4 +14840,162 @@ fn the_raised_sky_matrix_keeps_every_direction() {
             }
         }
     }
+}
+
+fn marker_runs_for(layers: &[Option<i16>]) -> Vec<GroundMarkerRun> {
+    ground_marker_runs(
+        &layers
+            .iter()
+            .map(|&layer| flat_marker(Vec3::ZERO, 1.0, [1.0; 4], layer))
+            .collect::<Vec<_>>(),
+    )
+    .1
+}
+
+/// A disc lying on the XZ plane at the lift height above `at`.
+fn flat_marker(
+    at: Vec3,
+    radius: f32,
+    color: [f32; 4],
+    layer: Option<i16>,
+) -> crate::scene::GroundMarkerInstance {
+    crate::scene::GroundMarkerInstance {
+        shape: crate::scene::GroundMarkerShape::Disc { radius },
+        model: Mat4::from_translation(at + Vec3::Y * crate::GROUND_MARKER_LIFT),
+        color,
+        inner_color: color,
+        style: crate::scene::GroundMarkerStyle::default(),
+        flicker_seed: 0,
+        clip: None,
+        layer,
+    }
+}
+
+#[test]
+fn ground_markers_sort_into_one_run_per_layer_keeping_order_within_it() {
+    let at = |x: f32, layer| flat_marker(Vec3::X * x, 1.0, [1.0; 4], layer);
+    let (sorted, runs) = ground_marker_runs(&[
+        at(0.0, Some(2)),
+        at(1.0, None),
+        at(2.0, Some(-1)),
+        at(3.0, Some(2)),
+        at(4.0, None),
+    ]);
+    let order: Vec<f32> = sorted.iter().map(|m| m.model.w_axis.x).collect();
+    assert_eq!(order, [1.0, 4.0, 2.0, 0.0, 3.0]);
+    let run = |layer, range| GroundMarkerRun { layer, range };
+    assert_eq!(
+        runs,
+        [run(None, 0..2), run(Some(-1), 2..3), run(Some(2), 3..5)]
+    );
+}
+
+#[test]
+fn layer_order_places_marker_runs_among_the_sprite_batches() {
+    use LayerStep::{Marker, Sprite};
+
+    // Unlayered markers are drawn before this order begins.
+    assert_eq!(
+        layer_order(&marker_runs_for(&[None]), [0, 4]),
+        [Sprite(0), Sprite(1)]
+    );
+    // Between two layers, after the unlayered run.
+    assert_eq!(
+        layer_order(&marker_runs_for(&[None, Some(1)]), [0, 4]),
+        [Sprite(0), Marker(1), Sprite(1)]
+    );
+    // A tie draws below every batch of that layer.
+    assert_eq!(
+        layer_order(&marker_runs_for(&[Some(4)]), [0, 4, 4]),
+        [Sprite(0), Marker(0), Sprite(1), Sprite(2)]
+    );
+    // Above every sprite.
+    assert_eq!(
+        layer_order(&marker_runs_for(&[Some(5), Some(9)]), [0, 4]),
+        [Sprite(0), Sprite(1), Marker(0), Marker(1)]
+    );
+    // No sprites at all.
+    assert_eq!(layer_order(&marker_runs_for(&[Some(1)]), []), [Marker(0)]);
+    // A negative layer.
+    assert_eq!(
+        layer_order(&marker_runs_for(&[Some(-2)]), [-3, 0]),
+        [Sprite(0), Marker(0), Sprite(1)]
+    );
+}
+
+/// A layered marker draws over a lower sprite layer and under a higher one, from a straight-down
+/// camera over flat sprites; without a layer the same floor paints over it. Reordering the
+/// instances by layer keeps each marker's clip.
+#[test]
+fn needs_gpu_a_layered_ground_marker_sits_between_sprite_layers() {
+    let Some(renderer) = skip_or_renderer("a_layered_ground_marker_sits_between_sprite_layers")
+    else {
+        return;
+    };
+    let (w, h) = (64u32, 64u32);
+    let size = FrameSize::native(w, h);
+    let eye = Vec3::new(0.0, 12.0, 0.0);
+    let mut scene = RenderScene::empty((w, h));
+    scene.camera = crate::scene::RenderCamera {
+        view: Mat4::look_at_rh(eye, Vec3::ZERO, Vec3::Z),
+        projection: Mat4::perspective_rh(60.0_f32.to_radians(), w as f32 / h as f32, 0.1, 100.0),
+        position: eye,
+    };
+    let flat = |edge: f32, color: [f32; 4], layer: i16| {
+        let mut sprite = layer_sprite(Vec3::ZERO, color, false);
+        sprite.right = Vec3::X * edge;
+        sprite.up = Vec3::Z * edge;
+        sprite.layer = layer;
+        sprite
+    };
+    let floor = flat(10.0, [0.1, 0.6, 0.1, 1.0], 0);
+    let character = flat(2.0, [0.1, 0.1, 0.8, 1.0], 4);
+    let red = [0.8, 0.1, 0.1, 1.0];
+    let render = |scene: &RenderScene| renderer.render(scene, size).expect("render");
+
+    scene.sprites = vec![floor, character];
+    let bare = render(&scene);
+    scene.ground_markers = vec![flat_marker(Vec3::ZERO, 3.0, red, None)];
+    assert_eq!(
+        render(&scene).rgba,
+        bare.rgba,
+        "a marker without a layer is painted over by the floor",
+    );
+
+    scene.ground_markers[0].layer = Some(1);
+    let marked = render(&scene);
+    let ring = pixel_of(&scene, Vec3::new(2.0, 0.0, 0.0), w, h);
+    let center = (w / 2, h / 2);
+    let [r, g, ..] = pixel(&marked, ring.0, ring.1);
+    assert!(r > g, "the marker draws over the floor: r={r} g={g}");
+    assert_eq!(
+        pixel(&marked, center.0, center.1),
+        pixel(&bare, center.0, center.1),
+        "the character draws over the marker",
+    );
+
+    // A clipped marker listed first but layered higher, so the sort moves it behind the other.
+    scene.sprites.clear();
+    let mut clipped = flat_marker(Vec3::new(-2.5, 0.0, 0.0), 2.0, red, None);
+    clipped.clip = Some(0);
+    let open = flat_marker(Vec3::new(2.5, 0.0, 0.0), 2.0, red, None);
+    let mut profiles = vec![-std::f32::consts::PI, std::f32::consts::TAU, 1.0, 4.0];
+    profiles.extend([1.0; 4]);
+    profiles.extend([1.0e6; 4]);
+    scene.ground_marker_profiles = profiles;
+    scene.ground_markers = vec![clipped, open];
+    let unlayered = render(&scene);
+    scene.ground_markers[0].layer = Some(2);
+    scene.ground_markers[1].layer = Some(1);
+    let layered = render(&scene);
+    assert_eq!(
+        layered.rgba, unlayered.rgba,
+        "disjoint markers look the same whatever order they draw in",
+    );
+    let cut = pixel_of(&scene, Vec3::new(-2.5, 0.0, 1.5), w, h);
+    let kept = pixel_of(&scene, Vec3::new(2.5, 0.0, 1.5), w, h);
+    assert!(
+        luma(&layered, cut.0, cut.1) < luma(&layered, kept.0, kept.1),
+        "the clip still cuts its own marker",
+    );
 }

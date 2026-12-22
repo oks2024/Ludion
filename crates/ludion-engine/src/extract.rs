@@ -3151,6 +3151,7 @@ fn extract_ground_markers(
                     style,
                     flicker_seed: flicker_seed(id, now),
                     clip,
+                    layer: marker.layer,
                 },
                 id,
             ))

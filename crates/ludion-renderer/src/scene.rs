@@ -477,6 +477,9 @@ pub struct GroundMarkerInstance {
     /// Float offset of this marker's visibility profile in [`RenderScene::ground_marker_profiles`]
     /// (below 2^24, so it rides a float lane exactly); `None` draws the marker unclipped.
     pub clip: Option<u32>,
+    /// The marker's place in the sprite order: after the sprites of every lower layer, before those
+    /// of this one. `None` draws it with the other unlayered markers, ahead of all the transparents.
+    pub layer: Option<i16>,
 }
 
 /// How far above a drop shadow's anchor the renderer starts looking for a receiving surface, in

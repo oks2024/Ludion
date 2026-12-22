@@ -46,15 +46,39 @@ white — an empty `GroundMarker: {}` draws something rather than nothing, the s
   tuned by `style` (below). A wedge is clipped by walls only with a `GroundMarkerClip` (below).
 - **The marker's lift off the ground is a fixed engine constant, not an authored field** — no scene
   picks an offset, so a marker lying flush on a floor never z-fights the geometry it marks.
-- **Draw order is fixed: after opaque meshes, before sprites and text.** A marker sits on the ground
-  and never occludes a sprite standing on it, but an opaque mesh standing on the marker occludes the
-  marker where it stands.
+- **Draw order without `layer`: after opaque meshes, before sprites and text.** A marker sits on the
+  ground and never occludes a sprite standing on it, but an opaque mesh standing on the marker
+  occludes the marker where it stands. `layer` moves it among the sprites (below).
 - **Color is linear RGBA; a value above `1.0` rides the bloom chain** exactly like an emissive
   mesh — how urgency reads at a glance. Alpha multiplies the marker's analytic coverage, so it is the
   marker's overall opacity.
 - **A `GroundMarker` is always the analytic SDF primitive**, never voxel- or mesh-doc-backed, so
   `Mesh.emissive`'s inertness on palette/mesh-doc materials (`ludion docs materials`) does not apply
   to it.
+
+## Over a tilemap: `layer`
+
+`layer: 1` gives a marker a place in the sprite order, with `Sprite.layer`'s meaning (`i16`, default
+absent): tactics ranges, selection rings, telegraphs, vision cones over a 2D floor.
+
+- **Absent:** drawn after opaque meshes and sky, before blended meshes, rain and every sprite.
+- **Present:** layers ascend, and **within one layer a marker draws below that layer's sprites and
+  tilemap cells**. A marker on `layer: 0` is under a default-layer `Tilemap`: go one above the floor,
+  and keep what stands on it higher than the marker or on the marker's own layer.
+- A layered marker draws after blended meshes and rain, even at a negative layer; still before
+  particles, trails and text, depth-tested against opaque meshes and writing no depth.
+- Markers sharing a layer keep ascending `EntityId` order. The marker never moves.
+
+**In an XY world** (floor and sprites on XY, camera looking down -Z) turn the marker onto the plane
+with `rotation: [90.0, bearing, 0.0]`: local +X then points `bearing` degrees counter-clockwise from
+world +X, and local +Z points down (-Y) at bearing 0. The fixed 0.01 lift is along world +Y, so here
+it is an in-plane shift.
+
+```yaml
+GroundMarker:
+  layer: 1        # above a Tilemap at 0, below sprites at 4
+  shape: { type: wedge, half_angle_deg: 45.0, outer_radius: 10.0 }
+```
 
 ## Two-zone cones
 

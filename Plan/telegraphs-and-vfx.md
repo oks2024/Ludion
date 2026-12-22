@@ -26,6 +26,8 @@
 > Decision 6's `[USER CALL]` values shipped as recommended (`GROUND_MARKER_LIFT 0.01`, `fwidth` AA,
 > `QUAD_PAD 1.05`). `ground-markers.png` provenance re-blessed on the RTX 3090 2026-09-07 (the laptop
 > bytes read SSIM 0.9998 there); macOS bless owed.
+> **`GroundMarker.layer` shipped** (an external game's request): markers can draw above a `Tilemap`
+> and below sprites; without it, unchanged. `ground-marker-layers` golden owed on both pinned machines.
 > **Wave 2's charge line LANDED in the reference game (vigil, 2026-08-20)**: a
 > marker-tagged `GroundMarker` `Segment` per winding charger, spawned and reaped by
 > a game system with no engine change — decisions 3 and 4 used exactly as designed
@@ -113,6 +115,8 @@ occludes nothing) — no new frame-graph machinery, one more pipeline in the exi
   documented default. No scene author picks an offset.
 - **Draw order**: meshes (opaque) → **ground_marker** (alpha, depth-tested, not written) → sprites →
   text. Telegraphs sit on the ground and under characters, never occluding a sprite standing on them.
+  Amended: a marker keeps this place unless it names a `layer`, which puts it in the sprite order
+  (below the sprites and tilemap cells of that layer, after blended meshes and rain).
 - **Second-consumer story**: any top-down/third-person action game with ranged or AoE combat needs
   ground indicators — melee ARPGs, tower-defense/RTS range rings, any twin-stick beyond the reference game.
 

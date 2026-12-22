@@ -3298,7 +3298,8 @@ impl Default for GroundMarkerShape {
 }
 
 /// A flat, ground-anchored telegraph marker: an analytic disc, capsule or wedge lying in the entity's local
-/// XZ plane, alpha-blended over the scene after the opaque meshes and before the sprites.
+/// XZ plane, alpha-blended over the scene after the opaque meshes, and before the sprites unless it
+/// names a [`layer`](GroundMarker::layer).
 ///
 /// The marker's placement is the entity's [`Transform`]: translation positions it, rotation orients
 /// it (local +X is a [`GroundMarkerShape::Segment`]'s length axis), and the **uniform**
@@ -3330,6 +3331,13 @@ pub struct GroundMarker {
     /// The marker's look, per field defaulted (absent: today's look). See [`GroundMarkerStyle`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub style: Option<GroundMarkerStyle>,
+    /// The marker's place in the sprite order, with the meaning of [`Sprite::layer`] (default: none).
+    /// Absent, the marker draws under every sprite, before blended meshes and rain. Present, it draws
+    /// after those, among the sprites and tilemap cells: layers ascend, and within one layer the
+    /// marker draws first, under what stands on it. So to show above a floor, go one layer above it.
+    /// A pure ordering: it never moves the marker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layer: Option<i16>,
 }
 
 impl Default for GroundMarker {
@@ -3339,6 +3347,7 @@ impl Default for GroundMarker {
             color: [1.0; 4],
             inner_color: None,
             style: None,
+            layer: None,
         }
     }
 }
@@ -12239,6 +12248,7 @@ entities:
             color: [1.6, 0.2, 0.1, 0.55],
             inner_color: None,
             style: None,
+            layer: None,
         };
         let json = serde_json::to_value(disc).unwrap();
         assert_eq!(
@@ -12273,6 +12283,25 @@ entities:
         assert_eq!(marker, GroundMarker::default());
         assert_eq!(marker.shape, GroundMarkerShape::Disc { radius: 1.0 });
         assert_eq!(marker.color, [1.0; 4]);
+    }
+
+    /// An unlayered marker serializes no `layer` key, so existing documents and payloads keep their
+    /// bytes; a named one round-trips.
+    #[test]
+    fn a_ground_marker_layer_is_omitted_when_absent_and_round_trips() {
+        let absent = serde_json::to_value(GroundMarker::default()).unwrap();
+        assert!(absent.get("layer").is_none());
+
+        let layered = GroundMarker {
+            layer: Some(1),
+            ..GroundMarker::default()
+        };
+        let json = serde_json::to_value(layered).unwrap();
+        assert_eq!(json["layer"], 1);
+        assert_eq!(
+            serde_json::from_value::<GroundMarker>(json).unwrap(),
+            layered
+        );
     }
 
     /// A well-formed marker of either shape validates through the real scene checker and survives
@@ -12384,6 +12413,7 @@ entities:
             color: [0.25, 1.6, 0.6, 0.9],
             inner_color: None,
             style: None,
+            layer: None,
         };
         let json = serde_json::to_value(wedge).unwrap();
         assert_eq!(
@@ -12433,6 +12463,7 @@ entities:
                 flicker: 0.5,
                 ..GroundMarkerStyle::default()
             }),
+            layer: None,
         };
         let json = serde_json::to_value(two_zone).unwrap();
         assert_eq!(json["shape"]["inner_half_angle_deg"], 15.0);

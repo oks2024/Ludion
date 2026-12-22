@@ -808,6 +808,7 @@ mod tests {
             style: crate::scene::GroundMarkerStyle::default(),
             flicker_seed: 0,
             clip: None,
+            layer: None,
         }
     }
 

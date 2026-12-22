@@ -3493,7 +3493,7 @@ impl Renderer {
                 });
                 i += 1;
             }
-            batches.push((tex, first..raws.len()));
+            batches.push((layer, tex, first..raws.len()));
         }
         if raws.is_empty() {
             return Vec::new();
@@ -3506,7 +3506,7 @@ impl Renderer {
         let stride = size_of::<SpriteInstanceRaw>() as wgpu::BufferAddress;
         batches
             .into_iter()
-            .map(|(tex, range)| {
+            .map(|(layer, tex, range)| {
                 let tex_bg = match groups.iter().find(|(key, _)| *key == tex) {
                     Some((_, group)) => group.clone(),
                     None => {
@@ -3526,6 +3526,7 @@ impl Renderer {
                     }
                 };
                 SpriteDraw {
+                    layer,
                     tex_bg,
                     instances: buffer.clone(),
                     range: range.start as wgpu::BufferAddress * stride
@@ -3542,18 +3543,20 @@ impl Renderer {
     /// issued, so a marker-free scene's recorded command stream is exactly the pre-marker one — the
     /// same structural inversion the sky triangle rests on.
     ///
-    /// No sorting: markers are coplanar with the ground and blend over each other commutatively
-    /// enough that a depth sort would only add an ordering to get wrong. They stay in the extract's
-    /// ascending-`EntityId` order, which is deterministic by construction.
+    /// No depth sorting: markers are coplanar with the ground and blend over each other commutatively
+    /// enough that a depth sort would only add an ordering to get wrong. Within a layer they stay in
+    /// the extract's ascending-`EntityId` order, which is deterministic by construction.
     fn build_ground_marker_draw(
         &self,
         scene: &RenderScene,
         device: &wgpu::Device,
     ) -> Option<GroundMarkerDraw> {
-        let raws = ground_marker_raws(&scene.ground_markers);
-        if raws.is_empty() {
+        let (markers, runs) = ground_marker_runs(&scene.ground_markers);
+        if markers.is_empty() {
             return None;
         }
+        // Every offset into the profiles rides in its instance, so reordering instances is safe.
+        let raws = ground_marker_raws(&markers);
         let dummy = [0.0_f32; 4];
         let profiles = if scene.ground_marker_profiles.is_empty() {
             &dummy[..]
@@ -3579,7 +3582,7 @@ impl Renderer {
                 wgpu::BufferUsages::VERTEX,
                 bytemuck::cast_slice(&raws),
             ),
-            count: raws.len() as u32,
+            runs,
             profiles_bg,
         })
     }
@@ -4587,6 +4590,7 @@ struct DecalDraw {
 }
 
 struct SpriteDraw {
+    layer: i16,
     tex_bg: wgpu::BindGroup,
     /// The frame's one sprite buffer; this batch is `range` of it.
     instances: wgpu::Buffer,
@@ -4600,14 +4604,71 @@ struct TextDraw {
     count: u32,
 }
 
-/// The scene's ground markers as one instanced draw — one buffer, one `draw`, because they share a
-/// pipeline and carry no texture to batch by.
+/// The scene's ground markers: one instance buffer, as they share a pipeline and carry no texture
+/// to batch by, drawn as one range per layer.
 struct GroundMarkerDraw {
     instances: wgpu::Buffer,
-    count: u32,
+    /// Never empty; ascending by layer, the unlayered run first.
+    runs: Vec<GroundMarkerRun>,
     /// Group 1: the visibility profiles of the clipped markers, or a 16-byte dummy when none is
     /// clipped (wgpu forbids a zero-size binding).
     profiles_bg: wgpu::BindGroup,
+}
+
+/// The instances of one layer within the marker buffer.
+#[derive(Clone, Debug, PartialEq)]
+struct GroundMarkerRun {
+    layer: Option<i16>,
+    range: std::ops::Range<u32>,
+}
+
+/// Stably sorts markers by layer, unlayered first, and splits them into one run per layer.
+fn ground_marker_runs(
+    markers: &[GroundMarkerInstance],
+) -> (Vec<GroundMarkerInstance>, Vec<GroundMarkerRun>) {
+    let mut sorted = markers.to_vec();
+    sorted.sort_by_key(|marker| marker.layer);
+    let mut runs: Vec<GroundMarkerRun> = Vec::new();
+    for (i, marker) in (0u32..).zip(&sorted) {
+        match runs.last_mut() {
+            Some(run) if run.layer == marker.layer => run.range.end = i + 1,
+            _ => runs.push(GroundMarkerRun {
+                layer: marker.layer,
+                range: i..i + 1,
+            }),
+        }
+    }
+    (sorted, runs)
+}
+
+/// One step of the sprite pass once markers take a place in it, each indexing its own list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LayerStep {
+    Marker(usize),
+    Sprite(usize),
+}
+
+/// Interleaves the layered marker runs with the sprite batches, both ascending by layer: a run goes
+/// before the first batch at or above its layer, and what is left goes last. Unlayered runs are not
+/// part of this order.
+fn layer_order(
+    runs: &[GroundMarkerRun],
+    sprite_layers: impl IntoIterator<Item = i16>,
+) -> Vec<LayerStep> {
+    let mut steps = Vec::new();
+    let mut pending = runs
+        .iter()
+        .enumerate()
+        .filter_map(|(i, run)| run.layer.map(|layer| (i, layer)))
+        .peekable();
+    for (sprite, sprite_layer) in sprite_layers.into_iter().enumerate() {
+        while let Some((run, _)) = pending.next_if(|&(_, layer)| layer <= sprite_layer) {
+            steps.push(LayerStep::Marker(run));
+        }
+        steps.push(LayerStep::Sprite(sprite));
+    }
+    steps.extend(pending.map(|(run, _)| LayerStep::Marker(run)));
+    steps
 }
 
 /// The scene's debug lines as one `LineList` draw: two vertices per segment.
@@ -7413,29 +7474,50 @@ impl FrameRecorder<'_> {
             rp.draw(0..3, 0..1);
         }
 
-        // Ground markers: after the opaque meshes and the sky, before the sprites. Telegraphs lie on
-        // the ground and read *under* whatever stands on them — a sprite is alpha-blended and writes
-        // no depth, so only the draw order keeps a marker from painting over a character's feet.
-        if let Some(markers) = &self.ground_marker_draw {
-            rp.set_pipeline(self.r.pipeline(ShaderId::GroundMarker));
-            rp.set_bind_group(CAMERA_GROUP, &self.camera_bg, &[]);
-            rp.set_bind_group(PROFILES_GROUP, &markers.profiles_bg, &[]);
-            rp.set_vertex_buffer(0, markers.instances.slice(..));
-            rp.draw(0..6, 0..markers.count);
+        // Unlayered ground markers: after the opaque meshes and the sky, before the sprites.
+        // Telegraphs lie on the ground and read *under* whatever stands on them — a sprite is
+        // alpha-blended and writes no depth, so only the draw order keeps a marker from painting over
+        // a character's feet.
+        let marker_runs = self
+            .ground_marker_draw
+            .as_ref()
+            .map_or(&[][..], |markers| &markers.runs);
+        if let Some(run) = marker_runs.first().filter(|run| run.layer.is_none()) {
+            self.record_ground_markers(&mut rp, run.range.clone());
         }
 
         let mut rp = self.record_blended(pass, rp, &main, None);
         // Rain reaches farthest of the transparents, so it draws under the sprites and particles.
         self.record_rain(&mut rp, pass.device, pass.inputs, None);
 
-        // Sprites/billboards.
-        rp.set_pipeline(self.r.pipeline(ShaderId::Sprite));
-        rp.set_bind_group(CAMERA_GROUP, &self.camera_bg, &[]);
-        rp.set_bind_group(LIGHTS_GROUP, &self.lights_bg, &[]);
-        for draw in &self.sprite_draws {
-            rp.set_bind_group(SPRITE_TEX_GROUP, &draw.tex_bg, &[]);
-            rp.set_vertex_buffer(0, draw.instances.slice(draw.range.clone()));
-            rp.draw(0..6, 0..draw.count);
+        // Sprites/billboards, with the layered markers in their places among them.
+        let mut sprites_bound = false;
+        let bind_sprites = |rp: &mut wgpu::RenderPass<'_>| {
+            rp.set_pipeline(self.r.pipeline(ShaderId::Sprite));
+            rp.set_bind_group(CAMERA_GROUP, &self.camera_bg, &[]);
+            rp.set_bind_group(LIGHTS_GROUP, &self.lights_bg, &[]);
+        };
+        if marker_runs.iter().all(|run| run.layer.is_none()) {
+            bind_sprites(&mut rp);
+            sprites_bound = true;
+        }
+        for step in layer_order(marker_runs, self.sprite_draws.iter().map(|draw| draw.layer)) {
+            match step {
+                LayerStep::Marker(run) => {
+                    self.record_ground_markers(&mut rp, marker_runs[run].range.clone());
+                    sprites_bound = false;
+                }
+                LayerStep::Sprite(batch) => {
+                    if !sprites_bound {
+                        bind_sprites(&mut rp);
+                        sprites_bound = true;
+                    }
+                    let draw = &self.sprite_draws[batch];
+                    rp.set_bind_group(SPRITE_TEX_GROUP, &draw.tex_bg, &[]);
+                    rp.set_vertex_buffer(0, draw.instances.slice(draw.range.clone()));
+                    rp.draw(0..6, 0..draw.count);
+                }
+            }
         }
 
         // Particles: after the sprites, before the text. They are emitted *by* the characters the
@@ -7493,6 +7575,17 @@ impl FrameRecorder<'_> {
             rp.set_bind_group(ATLAS_TEX_GROUP, &text.tex_bg, &[]);
             rp.set_vertex_buffer(0, text.verts.slice(..));
             rp.draw(0..text.count, 0..1);
+        }
+    }
+
+    /// Draws `range` of the frame's marker instances, binding all a marker draw needs.
+    fn record_ground_markers(&self, rp: &mut wgpu::RenderPass<'_>, range: std::ops::Range<u32>) {
+        if let Some(markers) = &self.ground_marker_draw {
+            rp.set_pipeline(self.r.pipeline(ShaderId::GroundMarker));
+            rp.set_bind_group(CAMERA_GROUP, &self.camera_bg, &[]);
+            rp.set_bind_group(PROFILES_GROUP, &markers.profiles_bg, &[]);
+            rp.set_vertex_buffer(0, markers.instances.slice(..));
+            rp.draw(0..6, range);
         }
     }
 
