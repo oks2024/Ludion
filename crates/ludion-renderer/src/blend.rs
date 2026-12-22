@@ -250,7 +250,7 @@ pub fn blend(
 /// Moves `camera` (the newer tick's) to its pose at `alpha` between `p` and `n`: the model lerped
 /// (scale and translation) and slerped (rotation), a perspective field of view or an orthographic
 /// view height lerped. Returns the blended model, or `None` when the camera took the newer tick
-/// (another entity, snapped, unmoved, or a degenerate blend).
+/// (another entity, snapped, another aspect, unmoved, or a degenerate blend).
 fn blend_camera(
     p: &CameraBlend,
     n: &CameraBlend,
@@ -260,6 +260,8 @@ fn blend_camera(
 ) -> Option<Mat4> {
     if p.key != n.key
         || snaps.binary_search(&n.key).is_ok()
+        // A resize moves a camera held by its limits, so the older pose fits no frame of the new shape.
+        || p.aspect != n.aspect
         || (p.model == n.model && p.fov_y_deg == n.fov_y_deg && p.ortho_height == n.ortho_height)
     {
         return None;
@@ -1299,6 +1301,27 @@ mod tests {
                 "alpha {alpha}: {drawn}"
             );
         }
+    }
+
+    #[test]
+    fn frames_between_two_ticks_inside_the_limits_stay_inside() {
+        // Zooming out on the right edge of a map that ends at x = 20: both ticks touch it.
+        let (ps, pd) = ortho_tick(16.0, 0.0, 8.0);
+        let (ns, nd) = ortho_tick(14.0, 0.0, 12.0);
+        for alpha in [0.25, 0.5, 0.75] {
+            let camera = blend(&ps, &pd, &ns, &nd, alpha).camera;
+            let right = camera.position.x + 1.0 / camera.projection.x_axis.x;
+            assert!(right <= 20.0 + 1e-4, "alpha {alpha}: {right}");
+        }
+    }
+
+    #[test]
+    fn a_change_of_aspect_takes_the_newer_tick() {
+        let (ps, pd) = ortho_tick(16.0, 0.0, 8.0);
+        let (ns, mut nd) = ortho_tick(14.0, 0.0, 12.0);
+        nd.camera.as_mut().expect("a camera").aspect = 2.0;
+        let out = blend(&ps, &pd, &ns, &nd, 0.5);
+        assert_eq!(out.camera, ns.camera);
     }
 
     fn view_data(name: &str, camera: RenderCamera) -> crate::scene::RenderViewData {

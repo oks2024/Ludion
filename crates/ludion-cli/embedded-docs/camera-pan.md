@@ -4,7 +4,7 @@ description: CameraRig pan modes: a free focus over a ground or XY plane, drag, 
 
 # Camera pan
 
-**Scope:** the `pan` and `pan_xy` modes of `CameraRig`: a free focus point over a horizontal ground plane or an XY plane, no target. Stick, zoom, drag, glide, edge pan and wheel zoom. The other modes, blends, shake, zones and `L1304` are `ludion docs camera`; the cursor and wheel come from `ludion docs input`.
+**Scope:** the `pan` mode of `CameraRig`, and what `pan_xy` shares with it: a free focus point, no target. Stick, zoom, drag, visible limits, glide, edge pan and wheel zoom. The XY plane and zoom by visible height are `ludion docs camera-pan-xy`. The other modes, blends, shake, zones and `L1304` are `ludion docs camera`; the cursor and wheel come from `ludion docs input`.
 
 ## Format
 
@@ -27,6 +27,7 @@ CameraRig:
         ground_y: 0.0            # height of the ground plane
         # view_height: { start: 12.0, min: 4.0, max: 40.0 }  # zoom the orthographic height instead
         bounds: { min: [-50.0, -50.0], max: [50.0, 50.0] }  # [x, z] clamp of the focus; omit for none
+        # limits: { min: [-60.0, -60.0], max: [60.0, 60.0] }  # [x, z] rectangle the view stays inside
   pan: [0.0, 0.0]                # [right, forward] stick, game-written, consumed each tick
   zoom_notches: 0.0              # positive is in (closer), game-written, consumed each tick
   cursor: [640.0, 360.0]         # render-target pixels, game-written, consumed each tick; omitted when none
@@ -38,30 +39,9 @@ CameraRig:
 - **Turning the view** is rewriting `yaw_deg`: a config write, so it blends over `blend_in` (`seconds: 0` turns at once).
 - **Where it starts:** a rig already panning (a config edit, `snap_rig`) keeps its focus and distance, so editing `focus` or `distance` moves nothing. A fresh load takes the authored `focus` and `distance`. A switch from another mode takes the ground point under the old aim (the authored `focus` if the aim never meets the ground, or only farther than `distance_max / sin(pitch_deg)` from the eye) at the authored `distance`, then blends.
   - **To put the view somewhere now** (game start, a staged shot, back from another screen or a config swap) call `place_pan`: it cuts with no blend and keeps trauma, shake and the rest of the state. Replacing `state` with `RigState::default()` also restarts on the authored values but discards every runtime field, so keep it for a rig that must forget everything.
-- `bounds` clamps the **focus**, not the visible area.
+- `bounds` clamps the **focus**; to keep what the camera shows inside a map use `limits` (below). `limits` apply last, so where the two disagree they can move the focus outside `bounds`.
 
-## The XY plane
-
-`pan_xy` is `pan` for a 2D scene: an orthographic camera looking along -Z at a focus on the plane `z = plane_z`, zoomed by its visible height.
-
-```yaml
-mode:
-  pan_xy:
-    focus: [0.0, 0.0]          # [x, y]
-    view_height: { start: 12.0, min: 4.0, max: 40.0 }   # world units; each > 0, max >= min
-    plane_z: 0.0
-    eye_distance: 10.0         # eye at plane_z + this; > 0
-    pan_speed: 0.75            # visible heights per second
-    zoom_step: 0.1
-    glide_half_life: 0.25
-    # bounds: { min: [-50.0, -50.0], max: [50.0, 50.0] }  # [x, y] clamp of the focus
-```
-
-- **Differs from `pan`:** every pair is `[x, y]`, a stick `[right, up]` moves the focus along it directly, there is no horizon, and the zoom (`state.pan_height`, the third argument of `place_pan`) is the visible height. A switch between `pan` and `pan_xy` does not carry the focus.
-- **The rig writes the `Camera`'s `height`** each tick it poses, so the authored height is overwritten and `state.pan_height` is its owner. `pan` with `view_height` does the same over the ground, the eye staying at `distance`.
-- **The `Camera` must be orthographic:** a perspective one is `L1556`, from `check-scene` and once at runtime, and the camera holds.
-- **A switch from another mode** takes the point where the old aim meets the plane, unless it is farther sideways from the eye than `view_height.max`; the height blends from the camera's.
-- **`pixel_snap`** rounds the drawn height to a whole texel scale, so the cursor anchor is exact only at whole texel scales.
+`pan_xy` does the same on an XY plane for a 2D scene, and `view_height` zooms the orthographic height: `ludion docs camera-pan-xy`.
 
 ## Intents and helpers
 
@@ -80,6 +60,25 @@ mode:
 - **Exactness:** the ray is cast through the posed, un-blended aim (authored yaw and pitch) with the engine's `RenderExtent` and the `Camera` lens (`rig.fov_y_deg` first, orthographic `height` if the camera is orthographic, or the zoom where the rig drives the height). The grabbed point holds within 0.05 px of the cursor when no blend runs; kick, roll, the FOV channels, shake and `pixel_snap` are not part of the cast. A ray descending less than 1° meets no ground, so a cursor at the horizon never flings the focus.
 - Drag and zoom apply on every tick, held gameplay clock included (positional, no `dt`).
 
+## Visible limits
+
+`limits`, in `pan` and `pan_xy`, keeps what the camera **shows** inside a world rectangle. Omit it for none.
+
+```yaml
+limits:
+  min: [0.0, 0.0]              # [x, z] in pan, [x, y] in pan_xy
+  max: [200.0, 120.0]          # at least min
+  margin: { left: 0.25, top: 0.0, right: 0.0, bottom: 0.1 }  # fractions of the view; each optional, default 0
+```
+
+- **Margins** mark what a HUD covers. The view less its margins is the *clear part*: it stays inside `limits`, and the area under a margin may show the outside. Each side is in `[0, 1)` and two opposite sides add up to less than 1 (`L1304`).
+- **Too big to fit:** on each axis where the clear part spans more than the limits, the limits are centred in it. This is normal: `view_height.max` (or `distance_max`) may exceed what the limits allow, and zooming out ends on a centred map.
+- **Every zoom:** the clamp uses the tick's new zoom, so zooming out at an edge moves the focus inward on that tick.
+- **Priority:** the clamp runs last, after `bounds`, and beats the cursor anchor, a drag, a glide and `place_pan`. It never moves the grab: past an edge the cursor slides off the grabbed point.
+- **Resize:** the current `RenderExtent` is read every tick, so a resize at an edge is corrected on the next tick with no input, and a replay does the same. Under present interpolation an aspect change cuts.
+- **Horizon (`pan`):** a corner of the clear part that meets no ground cannot be limited. The limits are skipped that tick, `bounds` still apply, and `L1557` is reported once: raise `margin.top` or `pitch_deg`. With no viewport the limits are skipped silently.
+- **Not covered:** a running `blend_in`, kick, roll, the FOV channels, shake, `CameraOffset`, and the rounding of `pixel_snap` between whole texel scales.
+
 ## Glide
 
 - **Glide:** `glide_pan(rig, [x, z], ViewRect { min, max })` asks for the ground point `[x, z]` (at `ground_y`; give a point above the ground its xz) to be inside `rect`, fractions of the view with origin top-left, +Y down. One-shot, the last write in a tick wins. The rig finds the **nearest** focus, at the current distance and yaw, that does it, clamps it to `bounds`, and springs the focus there (critically damped, `glide_half_life`) on **sim** time: a game holding its gameplay clock still sees the view finish moving. Arrival is exact; `state.pan_glide` (`goal`, `velocity`; hashed, snapshotted) then clears.
@@ -94,7 +93,7 @@ mode:
 - **Edge pan:** `edge_pan_stick(input, extent, margin)` returns the `[right, forward]` stick for `add_pan` when the cursor is within `margin` canvas units (the UI's 1080-tall canvas) of an edge, ramping 0 to 1 at the edge; a corner is capped at length 1, so scale it for a speed. It is zero until a cursor position has been recorded (`position_seen`, so a headless run is still), outside the window, unfocused, and for a `margin` not above 0. It does not see UI: skip it while the pointer is over a panel (`ui_pointer_step`'s result, `ludion docs ui-scroll`).
 - **Wheel:** `wheel_zoom_pan(rig, input, wheel_consumed)` writes the wheel as zoom toward the cursor; pass `ui_pointer_step`'s `wheel_consumed` (`ludion docs ui-scroll`), `false` without UI. The zoom is centre-anchored until a cursor position has been recorded.
 
-## Limits
+## Targets and collision
 
 - **No target:** `target` only places the rig in zones (`ludion docs camera`); without a live one zones are skipped and nothing is reported. There is no collision and no late latch.
 
@@ -104,6 +103,7 @@ mode:
 
 ## Next
 
+- `ludion docs camera-pan-xy` — the XY plane and zoom by visible height.
 - `ludion docs camera` — the other rig modes, blends, zones, diagnostics.
 - `ludion docs input` — `MouseState`, the cursor position.
 - `ludion docs ui-scroll` — `wheel_consumed`.

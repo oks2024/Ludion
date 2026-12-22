@@ -20,7 +20,8 @@
 //! applied on every tick the rig poses, a held clock included.
 //!
 //! `pan_xy` is `pan` on an XY plane. A rig that drives the visible height (`pan_xy`, or `pan` with
-//! `view_height`) holds and reports `L1556` on a perspective `Camera`.
+//! `view_height`) holds and reports `L1556` on a perspective `Camera`. A pan rig with `limits` whose
+//! view meets the horizon runs without them and reports `L1557` once.
 //!
 //! A `pan` rig needs no target and no path: its `target` only places it in [`ludion_camera::CameraZone`]s,
 //! so without a live one zones are skipped and nothing reports `L1305`. It never casts for collision
@@ -32,7 +33,7 @@
 //! `first_person`, the target, its line to the eye, the eye, a 2 m aim ray and a running blend; for
 //! `chase` and `follow`, the focus, the sprung pivot, the boom from the pivot to the eye, the eye and
 //! a running blend; for `pan` and `pan_xy`, the focus on its plane, its line to the eye, the eye, a running
-//! glide's line to its goal, the bounds rectangle and a running blend. While a collision pull-in holds the boom short, the collided eye
+//! glide's line to its goal, the bounds and limits rectangles and a running blend. While a collision pull-in holds the boom short, the collided eye
 //! and its line to the uncollided eye draw too. A held rig draws nothing.
 //!
 //! With `collision.enabled` the stage casts a sphere through [`PhysicsWorld::shape_cast`], excluding
@@ -302,6 +303,20 @@ pub fn camera_rig(world: &mut World, ctx: &SystemCtx) {
             no_physics,
             rejected,
             output.is_some_and(|o| o.stuck),
+        );
+    }
+    if output.as_ref().is_some_and(|out| out.limits_skipped) {
+        let key = crate::diagnostics::offender_key(world, entity);
+        crate::diagnostics::report(
+            world,
+            code::CAMERA_RIG_LIMITS_HORIZON,
+            key,
+            format!(
+                "the `CameraRig` on {entity} has `limits`, but a corner of its view, less the \
+                 margins, meets no ground (it looks at or over the horizon), so the limits are \
+                 skipped while it does; `bounds` still apply: raise `limits.margin.top` or pitch \
+                 the camera further down (`pitch_deg`)"
+            ),
         );
     }
     if let Some(output) = &output {
@@ -594,11 +609,11 @@ fn draw_orbit(world: &mut World, rig: &CameraRig, target: [f32; 3], eye: [f32; 3
 }
 
 /// Draws a pan rig's `camera` primitives: the focus on its plane, its line to the eye, the eye, the
-/// bounds rectangle and, while one runs, the blend's source eye.
+/// bounds and limits rectangles and, while one runs, the blend's source eye.
 fn draw_pan(world: &mut World, rig: &CameraRig, eye: [f32; 3]) {
-    let (depth, ground, bounds) = match &rig.rig.mode {
-        RigMode::Pan(pan) => (pan.ground_y, true, pan.bounds),
-        RigMode::PanXy(xy) => (xy.plane_z, false, xy.bounds),
+    let (depth, ground, bounds, limits) = match &rig.rig.mode {
+        RigMode::Pan(pan) => (pan.ground_y, true, pan.bounds, pan.limits),
+        RigMode::PanXy(xy) => (xy.plane_z, false, xy.bounds, xy.limits),
         _ => return,
     };
     let at = |[a, b]: [f32; 2]| {
@@ -616,13 +631,19 @@ fn draw_pan(world: &mut World, rig: &CameraRig, eye: [f32; 3]) {
         let goal = at(glide.goal);
         pen.line(focus, goal, DESIRED).cross(goal, CROSS, DESIRED);
     }
-    if let Some(bounds) = &bounds {
-        let ([x0, y0], [x1, y1]) = (bounds.min, bounds.max);
+    let rectangles = [
+        (bounds.map(|b| (b.min, b.max)), TRACK),
+        (limits.map(|l| (l.min, l.max)), WINDOW),
+    ];
+    for (rectangle, color) in rectangles {
+        let Some(([x0, y0], [x1, y1])) = rectangle else {
+            continue;
+        };
         let corner = |x, y| at([x, y]);
-        pen.line(corner(x0, y0), corner(x1, y0), TRACK)
-            .line(corner(x1, y0), corner(x1, y1), TRACK)
-            .line(corner(x1, y1), corner(x0, y1), TRACK)
-            .line(corner(x0, y1), corner(x0, y0), TRACK);
+        pen.line(corner(x0, y0), corner(x1, y0), color)
+            .line(corner(x1, y0), corner(x1, y1), color)
+            .line(corner(x1, y1), corner(x0, y1), color)
+            .line(corner(x0, y1), corner(x0, y0), color);
     }
     if let Some(blend) = &state.blend {
         pen.cross(blend.from.eye, CROSS, BLEND)

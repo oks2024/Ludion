@@ -60,6 +60,8 @@ pub struct RigOutput {
     /// The collision stage found both the cast origin and the target inside geometry and holds the
     /// boom at `min_distance`.
     pub stuck: bool,
+    /// A pan rig's `limits` were skipped this tick: a corner of the view meets no ground.
+    pub limits_skipped: bool,
 }
 
 /// Advances `rig` one tick and returns the camera pose, or `None` (touching nothing but the pan
@@ -177,6 +179,7 @@ pub fn step_rig(rig: &mut CameraRig, input: &RigInput) -> Option<RigOutput> {
     if let RigMode::FirstPerson(fp) = &rig.rig.mode {
         rig.state.eye = first_person_eye(fp, target, rig.state.yaw_deg);
     }
+    let mut limits_skipped = false;
     if let Some(pan) = pan::PanView::of(&rig.rig.mode) {
         // The posed yaw, as `camera_relative` reads it; the authored one before any pose.
         let yaw = rig.state.pose.as_ref().map_or(pan.yaw_deg(), |p| p.yaw_deg);
@@ -189,7 +192,7 @@ pub fn step_rig(rig: &mut CameraRig, input: &RigInput) -> Option<RigOutput> {
                 rig.rig.fov_y_deg.or(input.camera_fov_y_deg),
             )
         };
-        pan::drive(&mut rig.state, &pan, intents, view, yaw, input.dt);
+        limits_skipped = pan::drive(&mut rig.state, &pan, intents, view, yaw, input.dt);
     }
     let mut live = Pose {
         eye: rig.state.eye,
@@ -232,6 +235,7 @@ pub fn step_rig(rig: &mut CameraRig, input: &RigInput) -> Option<RigOutput> {
     rig.state.pose = Some(pose);
     resolved_camera(rig, target, [0.0; 2]).map(|resolved| RigOutput {
         stuck,
+        limits_skipped,
         ..resolved.view
     })
 }
@@ -765,5 +769,6 @@ fn post_aim(rig: &CameraRig, pose: &Pose) -> RigOutput {
         fov_y_deg,
         ortho_height: pose.ortho_height,
         stuck: false,
+        limits_skipped: false,
     }
 }

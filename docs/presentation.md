@@ -112,7 +112,7 @@ A window draws from a presenter thread at the display's refresh rate; the sim ne
 - **Blends:** the pose of meshes, sprites, lights, text, ground markers, drop-shadow anchors, decals, and the camera's pose, field of view and orthographic height (the rig's pose with a `CameraOffset` composed on, blended after the composition); particles (position, size, colour) and volley bullets (position), matched across ticks by a stable per-instance key. Births and deaths still appear at a tick. The camera blend lerps the two composed poses, so between ticks it is not exactly the rig's pose times the offset; the tick endpoints are exact.
 - **World-anchored UI** (`UiWorldAnchor`) follows the blended camera and target point; other UI takes the newer tick (below). Under `late_latch` an anchor follows the blended, not the latched, camera.
 - **Takes the newer tick:** fade, visibility, materials, other UI, animation (clips and skinned poses stay stepped). Billboards (sprites, particles, text) face the newer tick's camera while the camera itself blends.
-- **Snaps:** a spawn, `teleport_character`, `snap_rig`, a scene load, switch or restore, and a re-based or skipped tick. `NoInterpolate` on the `CameraOffset` entity cuts the camera for that tick.
+- **Snaps:** a spawn, `teleport_character`, `snap_rig`, a scene load, switch or restore, a re-based or skipped tick, and a change of aspect (the camera only). `NoInterpolate` on the `CameraOffset` entity cuts the camera for that tick.
 - **A hand-written teleport** (writing `Transform` far from last tick) slides unless you `world.insert(id, NoInterpolate)` in the tick that writes it. Children follow; the marker lasts one tick and is never hashed.
 
 ## Late latch

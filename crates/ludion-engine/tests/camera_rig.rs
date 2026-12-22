@@ -17,11 +17,12 @@ use ludion_engine::live::{StampedCommand, run_live, shutdown_channel};
 use ludion_engine::{
     Camera, CameraOffset, CameraRig, ChaseRig, DebugCategories, Egress, EgressChannels, Engine,
     EngineBuilder, Name, RigConfig, RigMode, Transform, ViewRect, add_kick, add_look, add_pan,
-    add_trauma, add_zoom, drag_pan, glide_pan, orbit_eye, place_pan, replay_hashes_with, set_look,
-    set_pan_cursor, snap_rig,
+    add_trauma, add_zoom, drag_pan, drive_hashes, glide_pan, orbit_eye, place_pan,
+    replay_hashes_with, set_look, set_pan_cursor, snap_rig,
 };
 use ludion_protocol::command::{
-    EngineRestoreParams, InputInjectParams, SimStepParams, StreamSubscribeParams, SubscribeMode,
+    EngineRestoreParams, InputInjectParams, RenderSizeParams, SimStepParams, StreamSubscribeParams,
+    SubscribeMode,
 };
 use ludion_protocol::event::{Event, LogEvent};
 use ludion_protocol::frame::FrameFormat;
@@ -2181,6 +2182,99 @@ fn the_camera_category_draws_a_pan_rig_without_perturbing_the_hash() {
         .collect();
     assert!(engine.debug_draw_drawn().contains(&"camera"));
     assert_eq!(drawn, pan_hashes("pan-draw-off"));
+}
+
+/// [`pan_scene`] with limits on the visible ground.
+fn limited_pan_scene() -> String {
+    format!(
+        "{}              limits:\n                min:\n                  - -30.0\n                  - -30.0\n                max:\n                  - 30.0\n                  - 30.0\n",
+        pan_scene("")
+    )
+}
+
+fn limited_pan_hashes(tag: &str) -> Vec<u64> {
+    let mut engine = engine_for(tag, &[], &limited_pan_scene(), &[("steer", steer)]);
+    (0..120)
+        .map(|_| {
+            engine.advance_live();
+            engine.world_hash().unwrap().as_u64()
+        })
+        .collect()
+}
+
+#[test]
+fn a_limited_pan_run_hashes_the_same_at_one_and_eight_threads() {
+    #[allow(clippy::disallowed_methods)]
+    let [one, eight] = std::thread::scope(|scope| {
+        [(1, "limits-hash-t1"), (8, "limits-hash-t8")]
+            .map(|(n, tag)| scope.spawn(move || par::with_threads(n, || limited_pan_hashes(tag))))
+            .map(|handle| {
+                handle
+                    .join()
+                    .unwrap_or_else(|payload| std::panic::resume_unwind(payload))
+            })
+    });
+    assert_eq!(one, eight);
+    assert_ne!(one, pan_hashes("limits-hash-free"), "the limits bite");
+}
+
+#[test]
+fn a_view_at_the_horizon_reports_l1557_once_and_keeps_panning() {
+    let scene = limited_pan_scene().replace(
+        "              yaw_deg: 30.0\n",
+        "              yaw_deg: 30.0\n              pitch_deg: 20.0\n",
+    );
+    let systems: Systems = &[("steer", steer)];
+    let mut engine = engine_for("l1557", &[], &scene, systems);
+    advance(&mut engine, 2);
+    let before = eye_of(&engine);
+    advance(&mut engine, 20);
+    assert!(distance(eye_of(&engine), before) > 0.5, "still panning");
+    let lines = log_lines(engine_for("l1557-log", &[], &scene, systems), 40);
+    assert_eq!(reported(&lines, "L1557").len(), 1, "once: {lines:?}");
+}
+
+fn push_right(world: &mut World, _: &SystemCtx) {
+    let cam = named(world, "cam");
+    add_pan(world.get_mut::<CameraRig>(cam).unwrap().unwrap(), 1.0, 0.0);
+}
+
+#[derive(Clone, Default)]
+struct Recorded(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Recorded {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_resize_at_a_limit_replays_to_the_same_hashes() {
+    let scene = "format: 1\nseed: 3\nentities:\n  - name: cam\n    components:\n      Transform: {}\n      Camera:\n        projection:\n          type: orthographic\n          height: 12.0\n      CameraRig:\n        rig:\n          mode:\n            pan_xy:\n              pan_speed: 8.0\n              limits:\n                min:\n                  - -20.0\n                  - -20.0\n                max:\n                  - 20.0\n                  - 20.0\n";
+    let systems: Systems = &[("push", push_right)];
+    let root = fixture_root("limits-replay", &[]);
+    let mut engine = builder_at(&root, systems).build().expect("the game builds");
+    engine.set_render_size(1280, 720);
+    engine.load_inline_scene(scene).expect("the scene loads");
+    let sink = Recorded::default();
+    engine.set_recording(sink.clone()).unwrap();
+    let steps = |ticks| Command::SimStep(SimStepParams { ticks, hash: false });
+    let resize = Command::RenderSize(RenderSizeParams {
+        width: Some(720),
+        height: Some(1280),
+    });
+    let live = drive_hashes(&mut engine, vec![steps(60), resize, steps(5)]).unwrap();
+    engine.stop_recording().unwrap();
+    // At the right edge of the new, narrower view.
+    let x = rig_of(&engine).state.pan_focus.expect("in pan_xy")[0];
+    assert!((x - (20.0 - 6.0 * 720.0 / 1280.0)).abs() < 1e-4, "{x}");
+    let bytes = sink.0.lock().unwrap().clone();
+    let replayed = replay_hashes_with(builder_at(&root, systems), &bytes, &root).unwrap();
+    assert_eq!(replayed, live);
 }
 
 #[test]

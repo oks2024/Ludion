@@ -745,6 +745,9 @@ pub struct PanRig {
     /// `distance`; `None` zooms the distance and leaves the `Camera` alone.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub view_height: Option<PanHeight>,
+    /// A rectangle on the ground that the visible area stays inside; `None` leaves the view free.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limits: Option<PanLimits>,
 }
 
 impl Default for PanRig {
@@ -762,6 +765,7 @@ impl Default for PanRig {
             ground_y: 0.0,
             bounds: None,
             view_height: None,
+            limits: None,
         }
     }
 }
@@ -803,6 +807,9 @@ pub struct PanXyRig {
     /// The rectangle the focus is clamped to; `None` is unbounded.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bounds: Option<PanBounds>,
+    /// A rectangle on the XY plane that the visible area stays inside; `None` leaves the view free.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limits: Option<PanLimits>,
 }
 
 impl Default for PanXyRig {
@@ -820,6 +827,7 @@ impl Default for PanXyRig {
             zoom_step: 0.1,
             glide_half_life: 0.25,
             bounds: None,
+            limits: None,
         }
     }
 }
@@ -842,6 +850,35 @@ pub struct PanBounds {
     pub min: [f32; 2],
     /// The highest focus; at least `min` on both axes.
     pub max: [f32; 2],
+}
+
+/// Limits on the visible area: the view, less its margins, stays inside this rectangle of the focus
+/// plane (`[x, z]` in `pan`, `[x, y]` in `pan_xy`). Where the view is larger than the rectangle on
+/// an axis, the rectangle is centred in it.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq)]
+pub struct PanLimits {
+    /// The lowest corner of the rectangle.
+    pub min: [f32; 2],
+    /// The highest corner; at least `min` on both axes.
+    pub max: [f32; 2],
+    /// The parts of the view, under a HUD say, that may show what is outside the rectangle.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub margin: PanMargin,
+}
+
+/// Fractions of the view left out of [`PanLimits`] at each edge: each in `[0, 1)`, and two opposite
+/// ones add up to less than 1.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct PanMargin {
+    /// Fraction of the view's width.
+    pub left: f32,
+    /// Fraction of the view's height.
+    pub top: f32,
+    /// Fraction of the view's width.
+    pub right: f32,
+    /// Fraction of the view's height.
+    pub bottom: f32,
 }
 
 /// A rectangle of the view as fractions of its width and height (not pixels; compare

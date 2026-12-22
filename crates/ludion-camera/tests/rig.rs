@@ -2,11 +2,11 @@
 
 use ludion_camera::{
     Blend, BlendCurve, BlendIn, CameraRig, ChaseRig, FirstPersonRig, FollowRig, Framing,
-    KickConfig, LookAhead, PanBounds, PanHeight, PanPlace, PanRig, PanXyRig, Recenter,
-    RigCollision, RigCollisionConfig, RigConfig, RigInput, RigMode, RigOutput, Springs, TrackRig,
-    ViewRect, add_fov_kick, add_kick, add_look, add_look_counts, add_pan, add_trauma, add_zoom,
-    camera_relative, camera_relative_yaw, drag_pan, glide_pan, look_from_counts, orbit_eye,
-    place_pan, resolved_camera, set_look, set_pan_cursor, snap_rig, step_rig,
+    KickConfig, LookAhead, PanBounds, PanHeight, PanLimits, PanMargin, PanPlace, PanRig, PanXyRig,
+    Recenter, RigCollision, RigCollisionConfig, RigConfig, RigInput, RigMode, RigOutput, Springs,
+    TrackRig, ViewRect, add_fov_kick, add_kick, add_look, add_look_counts, add_pan, add_trauma,
+    add_zoom, camera_relative, camera_relative_yaw, drag_pan, glide_pan, look_from_counts,
+    orbit_eye, place_pan, resolved_camera, set_look, set_pan_cursor, snap_rig, step_rig,
 };
 use ludion_core::math::{euler_xyz_degrees_to_quat, quat_rotate};
 use ludion_core::time::FrameIndex;
@@ -3143,4 +3143,290 @@ fn a_restored_pan_rig_resumes_bit_exact_across_a_place() {
         );
     }
     assert_eq!(restored, rig);
+}
+
+// ── pan: limits on the visible area ──────────────────────────────────────────────────────────────
+
+const MAP: [[f32; 2]; 2] = [[0.0, 0.0], [100.0, 60.0]];
+const HUD: PanMargin = PanMargin {
+    left: 0.25,
+    top: 0.0,
+    right: 0.1,
+    bottom: 0.2,
+};
+
+fn limits(min: [f32; 2], max: [f32; 2], margin: PanMargin) -> Option<PanLimits> {
+    Some(PanLimits { min, max, margin })
+}
+
+/// A `pan_xy` rig at `focus` inside [`MAP`], posed at frame 0 on a 1280x720 view.
+fn limited(focus: [f32; 2], margin: PanMargin) -> CameraRig {
+    let mut rig = xy_rig(PanXyRig {
+        focus,
+        limits: limits(MAP[0], MAP[1], margin),
+        ..PanXyRig::default()
+    });
+    pan_cursor_tick(&mut rig, 0, DT, None);
+    rig
+}
+
+fn sized_tick(rig: &mut CameraRig, frame: u64, viewport: Option<(u32, u32)>) -> RigOutput {
+    let input = RigInput {
+        target: None,
+        path: None,
+        game_dt: DT,
+        dt: DT,
+        game_frame: FrameIndex::new(frame),
+        camera_fov_y_deg: Some(60.0),
+        viewport,
+        camera_ortho_height: None,
+        collision: None,
+    };
+    step_rig(rig, &input).expect("a pan rig needs no target")
+}
+
+/// The least and greatest `[x, y]` the clear part of a `pan_xy` view shows.
+fn clear(rig: &CameraRig, margin: PanMargin, (w, h): (u32, u32)) -> [[f32; 2]; 2] {
+    let [x, y] = rig.state.pan_focus.expect("in pan_xy");
+    let half_y = rig.state.pan_height.expect("zoomed by height") * 0.5;
+    let half_x = half_y * w as f32 / h as f32;
+    [
+        [
+            x - half_x + 2.0 * half_x * margin.left,
+            y - half_y + 2.0 * half_y * margin.bottom,
+        ],
+        [
+            x + half_x - 2.0 * half_x * margin.right,
+            y + half_y - 2.0 * half_y * margin.top,
+        ],
+    ]
+}
+
+fn assert_inside(rig: &CameraRig, margin: PanMargin) {
+    let [lo, hi] = clear(rig, margin, VIEWPORT);
+    for i in 0..2 {
+        assert!(
+            lo[i] >= MAP[0][i] - 1e-3 && hi[i] <= MAP[1][i] + 1e-3,
+            "{lo:?}..{hi:?}"
+        );
+    }
+}
+
+#[test]
+fn a_push_past_each_edge_stops_with_the_clear_part_on_the_limit() {
+    for margin in [PanMargin::default(), HUD] {
+        for (stick, axis, side) in [
+            ([-1.0, 0.0], 0, 0),
+            ([1.0, 0.0], 0, 1),
+            ([0.0, -1.0], 1, 0),
+            ([0.0, 1.0], 1, 1),
+        ] {
+            let mut rig = limited([50.0, 30.0], margin);
+            for k in 1..=900 {
+                add_pan(&mut rig, stick[0], stick[1]);
+                pan_cursor_tick(&mut rig, k, DT, None);
+                assert_inside(&rig, margin);
+            }
+            let edge = clear(&rig, margin, VIEWPORT)[side][axis];
+            assert!((edge - MAP[side][axis]).abs() < 1e-3, "{stick:?}: {edge}");
+        }
+    }
+}
+
+#[test]
+fn zooming_out_at_an_edge_is_inside_on_the_same_tick() {
+    let mut rig = limited([100.0, 30.0], HUD);
+    for k in 1..6 {
+        add_zoom(&mut rig, -2.0);
+        pan_cursor_tick(&mut rig, k, DT, None);
+        assert_inside(&rig, HUD);
+        let right = clear(&rig, HUD, VIEWPORT)[1][0];
+        assert!((right - 100.0).abs() < 1e-3, "tick {k}: {right}");
+    }
+}
+
+#[test]
+fn a_view_too_big_for_the_limits_centres_them_on_each_axis_on_its_own() {
+    let mut rig = xy_rig(PanXyRig {
+        focus: [70.0, 0.0],
+        limits: limits([0.0, 0.0], [100.0, 8.0], HUD),
+        ..PanXyRig::default()
+    });
+    pan_cursor_tick(&mut rig, 0, DT, None);
+    // A clear height of 9.6 does not fit 8, while the width still does.
+    let [lo, hi] = clear(&rig, HUD, VIEWPORT);
+    assert!((0.5 * (lo[1] + hi[1]) - 4.0).abs() < 1e-4, "{lo:?} {hi:?}");
+    assert_eq!(rig.state.pan_focus.map(|f| f[0]), Some(70.0));
+    add_zoom(&mut rig, -100.0);
+    pan_cursor_tick(&mut rig, 1, DT, None);
+    add_pan(&mut rig, 1.0, 1.0);
+    pan_cursor_tick(&mut rig, 2, DT, None);
+    let [lo, hi] = clear(&rig, HUD, VIEWPORT);
+    assert!((0.5 * (lo[1] + hi[1]) - 4.0).abs() < 1e-4, "{lo:?} {hi:?}");
+    assert!(lo[0] >= -1e-3 && hi[0] <= 100.0 + 1e-3, "{lo:?} {hi:?}");
+    rig.rig = boom_cfg(
+        RigMode::PanXy(PanXyRig {
+            limits: limits([0.0, 0.0], [10.0, 10.0], HUD),
+            ..PanXyRig::default()
+        }),
+        0.0,
+    );
+    pan_cursor_tick(&mut rig, 3, DT, None);
+    let [lo, hi] = clear(&rig, HUD, VIEWPORT);
+    for i in 0..2 {
+        assert!((0.5 * (lo[i] + hi[i]) - 5.0).abs() < 1e-4, "{lo:?} {hi:?}");
+    }
+}
+
+#[test]
+fn zooming_toward_a_cursor_at_an_edge_obeys_the_limits() {
+    let mut rig = limited([100.0, 0.0], HUD);
+    for k in 1..8 {
+        set_pan_cursor(&mut rig, [1280.0, 720.0]);
+        add_zoom(&mut rig, if k < 4 { 2.0 } else { -3.0 });
+        pan_cursor_tick(&mut rig, k, DT, None);
+        assert_inside(&rig, HUD);
+    }
+}
+
+#[test]
+fn a_drag_past_the_edge_keeps_the_grab_and_picks_it_up_on_return() {
+    let mut rig = limited([80.0, 30.0], PanMargin::default());
+    drag_tick(&mut rig, 1, CENTRE);
+    let (grab, pressed) = (rig.state.pan_grab, rig.state.pan_focus);
+    drag_tick(&mut rig, 2, [0.0, 360.0]);
+    assert_eq!(rig.state.pan_grab, grab);
+    assert_inside(&rig, PanMargin::default());
+    let right = clear(&rig, PanMargin::default(), VIEWPORT)[1][0];
+    assert!((right - 100.0).abs() < 1e-3, "{right}");
+    drag_tick(&mut rig, 3, CENTRE);
+    assert_eq!(rig.state.pan_grab, grab);
+    assert_eq!(rig.state.pan_focus, pressed);
+}
+
+#[test]
+fn a_glide_and_a_place_aimed_outside_end_inside() {
+    let mut rig = limited([50.0, 30.0], HUD);
+    glide_tick(&mut rig, 1, [400.0, -90.0], SHOWN);
+    assert!(rig.state.pan_glide.is_some());
+    settle(&mut rig, 2);
+    assert_inside(&rig, HUD);
+    place_pan(&mut rig, [-50.0, 500.0], Some(30.0));
+    pan_cursor_tick(&mut rig, 300, DT, None);
+    assert_inside(&rig, HUD);
+    let [lo, hi] = clear(&rig, HUD, VIEWPORT);
+    assert!(lo[0].abs() < 1e-3 && (hi[1] - 60.0).abs() < 1e-3);
+}
+
+#[test]
+fn a_new_viewport_is_corrected_on_the_next_tick_with_no_input() {
+    let mut rig = limited([100.0, 60.0], HUD);
+    for (frame, size) in [(1, (720, 1280)), (2, (2560, 720)), (3, VIEWPORT)] {
+        sized_tick(&mut rig, frame, Some(size));
+        let [lo, hi] = clear(&rig, HUD, size);
+        assert!(lo[0] >= -1e-3 && lo[1] >= -1e-3, "{size:?}: {lo:?}");
+        assert!(
+            hi[0] <= 100.0 + 1e-3 && hi[1] <= 60.0 + 1e-3,
+            "{size:?}: {hi:?}"
+        );
+    }
+}
+
+#[test]
+fn without_a_viewport_the_limits_are_skipped_silently() {
+    let mut rig = xy_rig(PanXyRig {
+        focus: [-30.0, 90.0],
+        limits: limits(MAP[0], MAP[1], HUD),
+        ..PanXyRig::default()
+    });
+    let out = sized_tick(&mut rig, 0, None);
+    assert!(!out.limits_skipped);
+    assert_eq!(rig.state.pan_focus, Some([-30.0, 90.0]));
+}
+
+#[test]
+fn limits_apply_after_bounds() {
+    let mut rig = xy_rig(PanXyRig {
+        bounds: Some(PanBounds {
+            min: [0.0, 0.0],
+            max: [2.0, 2.0],
+        }),
+        limits: limits(MAP[0], MAP[1], HUD),
+        ..PanXyRig::default()
+    });
+    pan_cursor_tick(&mut rig, 0, DT, None);
+    let [x, y] = rig.state.pan_focus.expect("in pan_xy");
+    assert!(x > 2.0 && y > 2.0, "{x} {y}");
+    assert_inside(&rig, HUD);
+}
+
+#[test]
+fn a_view_that_meets_the_horizon_skips_the_limits_and_keeps_the_bounds() {
+    let level = |margin: PanMargin| {
+        let mut rig = pan_rig(PanRig {
+            pitch_deg: 30.0,
+            focus: [500.0, 0.0],
+            bounds: Some(PanBounds {
+                min: [-200.0, -200.0],
+                max: [200.0, 200.0],
+            }),
+            limits: limits([-100.0, -100.0], [100.0, 100.0], margin),
+            ..PanRig::default()
+        });
+        let out = sized_tick(&mut rig, 0, Some(VIEWPORT));
+        (out.limits_skipped, rig.state.pan_focus.expect("in pan"))
+    };
+    // The top of a 60 degree view at 30 degrees of pitch is level.
+    let (skipped, [x, _]) = level(PanMargin::default());
+    assert!(skipped);
+    assert_eq!(x, 200.0);
+    let (skipped, [x, _]) = level(PanMargin {
+        top: 0.25,
+        ..PanMargin::default()
+    });
+    assert!(!skipped);
+    assert!(x < 100.0, "{x}");
+}
+
+#[test]
+fn a_rig_without_limits_serializes_no_new_key() {
+    for mode in [
+        RigMode::Pan(PanRig::default()),
+        RigMode::PanXy(PanXyRig::default()),
+    ] {
+        let text = serde_json::to_string(&boom_cfg(mode, 0.0)).unwrap();
+        assert!(!text.contains("limits"), "{text}");
+    }
+    let bare = PanLimits {
+        min: [0.0; 2],
+        max: [1.0; 2],
+        margin: PanMargin::default(),
+    };
+    let text = serde_json::to_string(&bare).unwrap();
+    assert!(!text.contains("margin"), "{text}");
+}
+
+#[test]
+fn an_idle_rig_at_an_edge_moves_no_bit() {
+    let perspective = || {
+        let mut rig = posed_pan(PanRig {
+            focus: [900.0, -900.0],
+            yaw_deg: 137.0,
+            limits: limits([-40.0, -40.0], [40.0, 40.0], HUD),
+            ..PanRig::default()
+        });
+        pan_cursor_tick(&mut rig, 1, DT, None);
+        rig
+    };
+    for mut rig in [limited([100.0, 60.0], HUD), perspective()] {
+        let held = (focus_bits(&rig), rig.state.eye.map(f32::to_bits));
+        for k in 2..22 {
+            pan_cursor_tick(&mut rig, k, DT, None);
+            assert_eq!(
+                (focus_bits(&rig), rig.state.eye.map(f32::to_bits)),
+                held,
+                "tick {k}"
+            );
+        }
+    }
 }

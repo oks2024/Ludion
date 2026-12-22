@@ -9,8 +9,8 @@ use ludion_core::math::{powf, sin_cos, sqrt, tan};
 use crate::orbit::orbit_eye;
 use crate::relative::camera_relative_yaw;
 use crate::rig::{
-    Aim, PanBounds, PanGlide, PanGlideRequest, PanHeight, PanPlace, PanRig, PanXyRig, RigMode,
-    RigState,
+    Aim, PanBounds, PanGlide, PanGlideRequest, PanHeight, PanLimits, PanMargin, PanPlace, PanRig,
+    PanXyRig, RigMode, RigState,
 };
 use crate::spring::{spring_step, wrap180};
 
@@ -61,6 +61,7 @@ pub(crate) struct PanView {
     zoom_step: f32,
     glide_half_life: f32,
     bounds: Option<PanBounds>,
+    limits: Option<PanLimits>,
 }
 
 impl From<&PanRig> for PanView {
@@ -88,6 +89,7 @@ impl From<&PanRig> for PanView {
             zoom_step: pan.zoom_step,
             glide_half_life: pan.glide_half_life,
             bounds: pan.bounds,
+            limits: pan.limits,
         }
     }
 }
@@ -107,6 +109,7 @@ impl From<&PanXyRig> for PanView {
             zoom_step: xy.zoom_step,
             glide_half_life: xy.glide_half_life,
             bounds: xy.bounds,
+            limits: xy.limits,
         }
     }
 }
@@ -344,7 +347,7 @@ fn glide_goal(
     };
     goal.iter()
         .all(|v| v.is_finite())
-        .then(|| clamp_focus(pan, goal))
+        .then(|| clamp_focus(pan, Some(view), goal, zoom))
 }
 
 /// The focus a rig entering a pan mode without pan state starts on: the point of its plane under
@@ -389,17 +392,67 @@ pub(crate) fn entering_focus(pan: &PanView, aim: Option<Aim>) -> [f32; 2] {
     .unwrap_or(pan.focus)
 }
 
-/// `focus` inside the bounds rectangle, when there is one.
-fn clamp_focus(pan: &PanView, focus: [f32; 2]) -> [f32; 2] {
-    pan.bounds.map_or(focus, |bounds| {
+/// The least and greatest plane offsets from the focus over the view less its `margin`, at `zoom`;
+/// `None` when a corner of it meets no ground. The offsets do not depend on the focus, so this box
+/// is all a clamp of the focus needs, at any yaw and lens.
+fn clear_box(
+    pan: &PanView,
+    view: CursorView,
+    margin: PanMargin,
+    zoom: f32,
+) -> Option<([f32; 2], [f32; 2])> {
+    let across = [margin.left * view.width, (1.0 - margin.right) * view.width];
+    let down = [
+        margin.top * view.height,
+        (1.0 - margin.bottom) * view.height,
+    ];
+    let mut lo = [f32::INFINITY; 2];
+    let mut hi = [f32::NEG_INFINITY; 2];
+    for x in across {
+        for y in down {
+            let offset = cursor_offset(pan, view, [x, y], zoom)?;
+            lo = [0, 1].map(|i| lo[i].min(offset[i]));
+            hi = [0, 1].map(|i| hi[i].max(offset[i]));
+        }
+    }
+    Some((lo, hi))
+}
+
+/// `focus` inside the bounds rectangle, then moved so that the view at `zoom` stays inside the
+/// limits, which win over the bounds. An axis on which the view does not fit the limits centres
+/// them in it. The limits are skipped without a `view`, or when its [`clear_box`] does not exist.
+fn clamp_focus(pan: &PanView, view: Option<CursorView>, focus: [f32; 2], zoom: f32) -> [f32; 2] {
+    let focus = pan.bounds.map_or(focus, |bounds| {
         [0, 1].map(|i| focus[i].min(bounds.max[i]).max(bounds.min[i]))
+    });
+    let clear = pan
+        .limits
+        .zip(view)
+        .and_then(|(limits, view)| Some((limits, clear_box(pan, view, limits.margin, zoom)?)));
+    let Some((limits, (lo, hi))) = clear else {
+        return focus;
+    };
+    [0, 1].map(|i| {
+        let (from, to) = (limits.min[i] - lo[i], limits.max[i] - hi[i]);
+        if from > to {
+            0.5 * (from + to)
+        } else {
+            focus[i].min(to).max(from)
+        }
     })
 }
 
-/// Clamps `focus` and `zoom` and puts the state's eye, yaw and pitch on them.
-fn place(state: &mut RigState, pan: &PanView, focus: [f32; 2], zoom: f32) {
-    let focus = clamp_focus(pan, focus);
+/// Clamps `zoom` and `focus` and puts the state's eye, yaw and pitch on them. Returns whether the
+/// limits had to be skipped because a corner of the view meets no ground.
+fn place(
+    state: &mut RigState,
+    pan: &PanView,
+    view: Option<CursorView>,
+    focus: [f32; 2],
+    zoom: f32,
+) -> bool {
     let zoom = pan.clamp_zoom(zoom);
+    let focus = clamp_focus(pan, view, focus, zoom);
     state.pan_focus = Some(focus);
     let distance = match pan.zoom {
         Zoom::Distance { .. } => {
@@ -435,6 +488,9 @@ fn place(state: &mut RigState, pan: &PanView, focus: [f32; 2], zoom: f32) {
             state.eye = [focus[0], focus[1], plane_z + distance];
         }
     }
+    pan.limits
+        .zip(view)
+        .is_some_and(|(limits, view)| clear_box(pan, view, limits.margin, zoom).is_none())
 }
 
 /// The snap or switch into a pan mode: a state already panning carries its focus and zoom, any other
@@ -442,7 +498,8 @@ fn place(state: &mut RigState, pan: &PanView, focus: [f32; 2], zoom: f32) {
 pub(crate) fn rest(state: &mut RigState, pan: &PanView, aim: Option<Aim>) {
     let focus = state.pan_focus.unwrap_or_else(|| entering_focus(pan, aim));
     let zoom = pan.zoom_of(state);
-    place(state, pan, focus, zoom);
+    // No viewport here: `drive` applies the limits before the pose is taken.
+    place(state, pan, None, focus, zoom);
     state.eye_velocity = [0.0; 3];
     state.yaw_velocity = 0.0;
     state.pitch_velocity = 0.0;
@@ -455,9 +512,9 @@ pub(crate) fn rest(state: &mut RigState, pan: &PanView, aim: Option<Aim>) {
 /// directly onto `[x, y]` on an XY plane), and a held drag overrides both to keep the grabbed point
 /// under the cursor. A glide request, ignored on a tick the hand (stick, notches, drag) is on,
 /// starts a spring to the nearest focus that shows its point inside its rectangle; the hand also
-/// cancels a running glide. The glide spring runs on sim `dt`. The bounds clamp last and never move
-/// the grab. A place wins the tick: it cuts to its focus and zoom, dropping the glide, the grab and
-/// any blend.
+/// cancels a running glide. The glide spring runs on sim `dt`. The bounds, then the limits at the
+/// tick's new zoom, clamp last and never move the grab. A place wins the tick: it cuts to its focus
+/// and zoom, dropping the glide, the grab and any blend. Returns what [`place`] does.
 pub(crate) fn drive(
     state: &mut RigState,
     pan: &PanView,
@@ -465,14 +522,13 @@ pub(crate) fn drive(
     view: Option<CursorView>,
     yaw_deg: f32,
     dt: f32,
-) {
+) -> bool {
     let d0 = pan.zoom_of(state);
     if let Some(at) = intents.place {
         state.pan_glide = None;
         state.pan_grab = None;
         state.blend = None;
-        place(state, pan, at.focus, at.distance.unwrap_or(d0));
-        return;
+        return place(state, pan, view, at.focus, at.distance.unwrap_or(d0));
     }
     let hand = intents.stick != [0.0; 2] || intents.notches != 0.0 || intents.drag;
     if hand {
@@ -513,7 +569,7 @@ pub(crate) fn drive(
     if intents.drag && intents.cursor.is_some() {
         let under = offset(zoom);
         let grab = state.pan_grab.or_else(|| {
-            let at = clamp_focus(pan, focus);
+            let at = clamp_focus(pan, view, focus, zoom);
             under.map(|off| [0, 1].map(|i| at[i] + off[i]))
         });
         if let Some(grab) = grab {
@@ -525,7 +581,7 @@ pub(crate) fn drive(
         state.pan_grab = None;
     }
     if let Some(glide) = state.pan_glide {
-        let goal = clamp_focus(pan, glide.goal);
+        let goal = clamp_focus(pan, view, glide.goal, zoom);
         let mut next = focus;
         let mut velocity = glide.velocity;
         for i in 0..2 {
@@ -536,7 +592,7 @@ pub(crate) fn drive(
         state.pan_glide = (!arrived).then_some(PanGlide { goal, velocity });
         focus = if arrived { goal } else { next };
     }
-    place(state, pan, focus, zoom);
+    place(state, pan, view, focus, zoom)
 }
 
 #[cfg(test)]

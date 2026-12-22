@@ -1610,6 +1610,17 @@
                 "type": "null"
               }
             ]
+          },
+          "limits": {
+            "description": "A rectangle on the ground that the visible area stays inside; `None` leaves the view free.",
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PanLimits"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
@@ -1668,6 +1679,70 @@
           "min",
           "max"
         ]
+      },
+      "PanLimits": {
+        "description": "Limits on the visible area: the view, less its margins, stays inside this rectangle of the focus\nplane (`[x, z]` in `pan`, `[x, y]` in `pan_xy`). Where the view is larger than the rectangle on\nan axis, the rectangle is centred in it.",
+        "type": "object",
+        "properties": {
+          "min": {
+            "description": "The lowest corner of the rectangle.",
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "float"
+            },
+            "minItems": 2,
+            "maxItems": 2
+          },
+          "max": {
+            "description": "The highest corner; at least `min` on both axes.",
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "float"
+            },
+            "minItems": 2,
+            "maxItems": 2
+          },
+          "margin": {
+            "description": "The parts of the view, under a HUD say, that may show what is outside the rectangle.",
+            "$ref": "#/$defs/PanMargin"
+          }
+        },
+        "required": [
+          "min",
+          "max"
+        ]
+      },
+      "PanMargin": {
+        "description": "Fractions of the view left out of [`PanLimits`] at each edge: each in `[0, 1)`, and two opposite\nones add up to less than 1.",
+        "type": "object",
+        "properties": {
+          "left": {
+            "description": "Fraction of the view's width.",
+            "type": "number",
+            "format": "float",
+            "default": 0.0
+          },
+          "top": {
+            "description": "Fraction of the view's height.",
+            "type": "number",
+            "format": "float",
+            "default": 0.0
+          },
+          "right": {
+            "description": "Fraction of the view's width.",
+            "type": "number",
+            "format": "float",
+            "default": 0.0
+          },
+          "bottom": {
+            "description": "Fraction of the view's height.",
+            "type": "number",
+            "format": "float",
+            "default": 0.0
+          }
+        }
       },
       "PanXyRig": {
         "description": "The `pan_xy` mode: an orthographic camera looking along -Z at a focus point on the plane\n`z = plane_z`, zoomed by its visible height.\n\n# Example\n\n```\nuse ludion_camera::{PanXyRig, RigMode};\n\nlet mode: RigMode = serde_json::from_value(serde_json::json!({\n    \"pan_xy\": { \"view_height\": { \"start\": 8.0, \"min\": 2.0, \"max\": 16.0 } },\n}))\n.unwrap();\nassert!(mode.is_pan());\nassert_eq!(mode.view_height().map(|h| h.start), Some(8.0));\nassert_eq!(PanXyRig::default().view_height.start, 12.0);\n```",
@@ -1731,6 +1806,17 @@
             "anyOf": [
               {
                 "$ref": "#/$defs/PanBounds"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "limits": {
+            "description": "A rectangle on the XY plane that the visible area stays inside; `None` leaves the view free.",
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PanLimits"
               },
               {
                 "type": "null"
@@ -2991,6 +3077,17 @@
                 "type": "null"
               }
             ]
+          },
+          "limits": {
+            "description": "A rectangle on the ground that the visible area stays inside; `None` leaves the view free.",
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PanLimits"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
@@ -3049,6 +3146,70 @@
           "min",
           "max"
         ]
+      },
+      "PanLimits": {
+        "description": "Limits on the visible area: the view, less its margins, stays inside this rectangle of the focus\nplane (`[x, z]` in `pan`, `[x, y]` in `pan_xy`). Where the view is larger than the rectangle on\nan axis, the rectangle is centred in it.",
+        "type": "object",
+        "properties": {
+          "min": {
+            "description": "The lowest corner of the rectangle.",
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "float"
+            },
+            "minItems": 2,
+            "maxItems": 2
+          },
+          "max": {
+            "description": "The highest corner; at least `min` on both axes.",
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "float"
+            },
+            "minItems": 2,
+            "maxItems": 2
+          },
+          "margin": {
+            "description": "The parts of the view, under a HUD say, that may show what is outside the rectangle.",
+            "$ref": "#/$defs/PanMargin"
+          }
+        },
+        "required": [
+          "min",
+          "max"
+        ]
+      },
+      "PanMargin": {
+        "description": "Fractions of the view left out of [`PanLimits`] at each edge: each in `[0, 1)`, and two opposite\nones add up to less than 1.",
+        "type": "object",
+        "properties": {
+          "left": {
+            "description": "Fraction of the view's width.",
+            "type": "number",
+            "format": "float",
+            "default": 0.0
+          },
+          "top": {
+            "description": "Fraction of the view's height.",
+            "type": "number",
+            "format": "float",
+            "default": 0.0
+          },
+          "right": {
+            "description": "Fraction of the view's width.",
+            "type": "number",
+            "format": "float",
+            "default": 0.0
+          },
+          "bottom": {
+            "description": "Fraction of the view's height.",
+            "type": "number",
+            "format": "float",
+            "default": 0.0
+          }
+        }
       },
       "PanXyRig": {
         "description": "The `pan_xy` mode: an orthographic camera looking along -Z at a focus point on the plane\n`z = plane_z`, zoomed by its visible height.\n\n# Example\n\n```\nuse ludion_camera::{PanXyRig, RigMode};\n\nlet mode: RigMode = serde_json::from_value(serde_json::json!({\n    \"pan_xy\": { \"view_height\": { \"start\": 8.0, \"min\": 2.0, \"max\": 16.0 } },\n}))\n.unwrap();\nassert!(mode.is_pan());\nassert_eq!(mode.view_height().map(|h| h.start), Some(8.0));\nassert_eq!(PanXyRig::default().view_height.start, 12.0);\n```",
@@ -3112,6 +3273,17 @@
             "anyOf": [
               {
                 "$ref": "#/$defs/PanBounds"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "limits": {
+            "description": "A rectangle on the XY plane that the visible area stays inside; `None` leaves the view free.",
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PanLimits"
               },
               {
                 "type": "null"

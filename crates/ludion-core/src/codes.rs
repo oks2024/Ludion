@@ -1906,8 +1906,9 @@ pub mod code {
     /// `collision`, `recenter` or `framing` field is negative or not finite. In `pan`, `pitch_deg`
     /// is outside (0, 90), `distance` or `distance_min` is not positive, `distance_max` is below
     /// `distance_min`, `pan_speed` is negative, `zoom_step` is outside [0, 1), `glide_half_life` is
-    /// negative, `bounds.min` is above `bounds.max`, a `glide` rect is outside [0, 1] or has `min`
-    /// above `max`, or another of its fields, `pan`, `zoom_notches`, `cursor`, the `glide` point or
+    /// negative, `bounds.min` is above `bounds.max` or `limits.min` above `limits.max`, a
+    /// `limits.margin` side is outside [0, 1) or two opposite sides add up to 1 or more, a `glide`
+    /// rect is outside [0, 1] or has `min` above `max`, or another of its fields, `pan`, `zoom_notches`, `cursor`, the `glide` point or
     /// the `place` focus or distance is not finite. In `pan_xy`, and in `pan`'s `view_height`,
     /// `view_height.start`, `view_height.min` or `eye_distance` is not positive,
     /// `view_height.max` is below `view_height.min`, or `focus` or `plane_z` is not finite; the
@@ -1964,6 +1965,11 @@ pub mod code {
     /// `view_height`) sits on a perspective `Camera`. Raised by `check-scene` and once per entity at
     /// runtime, where the camera holds its pose.
     pub const CAMERA_RIG_NEEDS_ORTHOGRAPHIC: DiagnosticCode = DiagnosticCode::new("L1556");
+
+    /// `L1557` — a warning: a `pan` `CameraRig` has `limits`, but a corner of the view, less its
+    /// margins, meets no ground, so the limits are skipped while it does. `bounds` still clamp.
+    /// Raised once per entity at runtime.
+    pub const CAMERA_RIG_LIMITS_HORIZON: DiagnosticCode = DiagnosticCode::new("L1557");
 
     /// `L1311` — an asset path inside a `kind: prefab` document, or a nested `prefab:` entry, is not
     /// a relative path (absolute, drive or scheme prefix, NUL, or a malformed `..` segment). Raised
@@ -10084,8 +10090,11 @@ half-life is negative or not finite; `fov_y_deg` is outside (0, 180); `trauma` i
 not finite; `framing.weight` or a framing offset is not finite. In `pan`, `pitch_deg` is outside
 (0, 90); `distance` or `distance_min` is not a positive finite number; `distance_max` is below
 `distance_min`; `pan_speed` is negative; `zoom_step` is outside [0, 1); `glide_half_life` is
-negative; `bounds.min` is above `bounds.max`; a `glide` rect is outside [0, 1] or has `min` above
-`max`; `yaw_deg`, `focus`, `ground_y`, a bound, `pan`, `zoom_notches`, `cursor`, the `glide` point or the `place` focus or distance is not finite. In `pan_xy`,
+negative; `bounds.min` is above `bounds.max`; `limits.min` is above `limits.max`; a `limits.margin`
+side is outside [0, 1), or `left` and `right`, or `top` and `bottom`, add up to 1 or more (they would
+leave no visible area); a `glide` rect is outside [0, 1] or has `min` above `max`; `yaw_deg`,
+`focus`, `ground_y`, a bound, a limit, `pan`, `zoom_notches`, `cursor`, the `glide` point or the
+`place` focus or distance is not finite. In `pan_xy`,
 and in `pan`'s `view_height`, `view_height.start`, `view_height.min` or `eye_distance` is not a positive finite
 number, `view_height.max` is below `view_height.min`, or `focus` or `plane_z` is not finite. The pointer
 names the field. A rig built in Rust with such a value is reported once per entity at runtime and
@@ -10217,6 +10226,19 @@ of the `Camera`'s orthographic projection. The `Camera` beside it is perspective
 
 Fix: give the `Camera` `projection: {type: orthographic, height: 12.0}` (the rig overwrites the
 height), or, in `pan`, drop `view_height` to zoom the distance instead.",
+    },
+    CodeEntry {
+        code: code::CAMERA_RIG_LIMITS_HORIZON,
+        severity: Severity::Warning,
+        title: "a camera rig cannot limit a view that reaches the horizon",
+        explanation: "A `CameraRig` in `pan` has `limits`, which keep the visible ground inside a rectangle, but a
+corner of the view (less `limits.margin`) looks at or over the horizon, or so nearly level that it
+meets the ground too far out to use. No focus can keep such a view inside a rectangle, so the limits
+are skipped on every tick this lasts; `bounds` still clamp the focus and the rig keeps running. It is
+reported once per entity.
+
+Fix: give `limits.margin.top` a larger value, so the corners below the sky are the ones that count, or
+pitch the camera down (`pitch_deg`); a narrower field of view or an orthographic `Camera` also helps.",
     },
     CodeEntry {
         code: code::PREFAB_ASSET_PATH,
@@ -16664,6 +16686,7 @@ mod tests {
         code::CAMERA_ZONE_WITHOUT_SENSOR,
         code::CAMERA_ZONE_EQUAL_PRIORITY,
         code::CAMERA_RIG_NEEDS_ORTHOGRAPHIC,
+        code::CAMERA_RIG_LIMITS_HORIZON,
         code::PREFAB_ASSET_PATH,
         code::LOCAL_LIGHT_INVALID_SHADOW,
         code::DIRECTIONAL_LIGHT_EXTENT_UNUSED,
@@ -17258,6 +17281,7 @@ mod tests {
             code::CAMERA_RIG_COLLISION_STUCK,
             code::CAMERA_ZONE_NO_PHYSICS,
             code::CAMERA_ZONE_EQUAL_PRIORITY,
+            code::CAMERA_RIG_LIMITS_HORIZON,
             code::DIRECTIONAL_LIGHT_EXTENT_UNUSED,
             code::UI_RECT_FILL_IGNORES_PLACEMENT,
             code::LOCAL_LIGHT_SHADOW_FADE_UNUSED,

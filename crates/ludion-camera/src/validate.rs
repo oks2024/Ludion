@@ -5,11 +5,15 @@ use ludion_core::diagnostics::Diagnostic;
 use ludion_ecs::SemanticValidate;
 use serde_json::Value;
 
-use crate::rig::{CameraRig, PanBounds, PanHeight, PanRig, PanXyRig, RigConfig, RigMode};
+use crate::rig::{
+    CameraRig, PanHeight, PanLimits, PanMargin, PanRig, PanXyRig, RigConfig, RigMode,
+};
 
 const NOT_NEGATIVE: &str = "must be a finite number, not negative";
 const POSITIVE: &str = "must be a finite number above 0";
 const FINITE: &str = "must be a finite number";
+const FRACTION: &str = "must be at least 0 and below 1";
+const NO_AREA: &str = "leaves no visible area: the two margins must add up to less than 1";
 const INSIDE_PITCH: &str = "must be between -90 and 90 degrees, exclusive";
 
 /// Every field of `config` that breaks a range rule, as `(JSON Pointer relative to the config, rule)`
@@ -224,9 +228,21 @@ fn pan_violations(pan: &PanRig, found: &mut Vec<(&'static str, &'static str)>) {
         );
     }
     bounds_violations(
-        pan.bounds.as_ref(),
+        pan.bounds.map(|b| (b.min, b.max)),
         ["/mode/pan/bounds/min/0", "/mode/pan/bounds/min/1"],
         ["/mode/pan/bounds/max/0", "/mode/pan/bounds/max/1"],
+        found,
+    );
+    limits_violations(
+        pan.limits.as_ref(),
+        ["/mode/pan/limits/min/0", "/mode/pan/limits/min/1"],
+        ["/mode/pan/limits/max/0", "/mode/pan/limits/max/1"],
+        [
+            "/mode/pan/limits/margin/left",
+            "/mode/pan/limits/margin/top",
+            "/mode/pan/limits/margin/right",
+            "/mode/pan/limits/margin/bottom",
+        ],
         found,
     );
 }
@@ -264,9 +280,21 @@ fn pan_xy_violations(xy: &PanXyRig, found: &mut Vec<(&'static str, &'static str)
         found.push(("/mode/pan_xy/glide_half_life", NOT_NEGATIVE));
     }
     bounds_violations(
-        xy.bounds.as_ref(),
+        xy.bounds.map(|b| (b.min, b.max)),
         ["/mode/pan_xy/bounds/min/0", "/mode/pan_xy/bounds/min/1"],
         ["/mode/pan_xy/bounds/max/0", "/mode/pan_xy/bounds/max/1"],
+        found,
+    );
+    limits_violations(
+        xy.limits.as_ref(),
+        ["/mode/pan_xy/limits/min/0", "/mode/pan_xy/limits/min/1"],
+        ["/mode/pan_xy/limits/max/0", "/mode/pan_xy/limits/max/1"],
+        [
+            "/mode/pan_xy/limits/margin/left",
+            "/mode/pan_xy/limits/margin/top",
+            "/mode/pan_xy/limits/margin/right",
+            "/mode/pan_xy/limits/margin/bottom",
+        ],
         found,
     );
 }
@@ -289,17 +317,18 @@ fn height_violations(
     }
 }
 
+/// The rules of a rectangle of the focus plane, given as its `(min, max)`.
 fn bounds_violations(
-    bounds: Option<&PanBounds>,
+    rectangle: Option<([f32; 2], [f32; 2])>,
     min_at: [&'static str; 2],
     max_at: [&'static str; 2],
     found: &mut Vec<(&'static str, &'static str)>,
 ) {
-    let Some(bounds) = bounds else {
+    let Some((lowest, highest)) = rectangle else {
         return;
     };
     for axis in 0..2 {
-        let (min, max) = (bounds.min[axis], bounds.max[axis]);
+        let (min, max) = (lowest[axis], highest[axis]);
         if !min.is_finite() {
             found.push((min_at[axis], FINITE));
         }
@@ -307,6 +336,43 @@ fn bounds_violations(
             found.push((max_at[axis], FINITE));
         } else if max < min {
             found.push((max_at[axis], "must be at least `min`"));
+        }
+    }
+}
+
+/// The rules of the visible-area limits, the margins at the pointers of `left`, `top`, `right` and
+/// `bottom`.
+fn limits_violations(
+    limits: Option<&PanLimits>,
+    min_at: [&'static str; 2],
+    max_at: [&'static str; 2],
+    [left_at, top_at, right_at, bottom_at]: [&'static str; 4],
+    found: &mut Vec<(&'static str, &'static str)>,
+) {
+    let Some(limits) = limits else {
+        return;
+    };
+    bounds_violations(Some((limits.min, limits.max)), min_at, max_at, found);
+    let PanMargin {
+        left,
+        top,
+        right,
+        bottom,
+    } = limits.margin;
+    let fraction = |value: f32| (0.0..1.0).contains(&value);
+    for (pointer, value) in [
+        (left_at, left),
+        (top_at, top),
+        (right_at, right),
+        (bottom_at, bottom),
+    ] {
+        if !fraction(value) {
+            found.push((pointer, FRACTION));
+        }
+    }
+    for (pointer, near, far) in [(right_at, left, right), (bottom_at, top, bottom)] {
+        if fraction(near) && fraction(far) && near + far >= 1.0 {
+            found.push((pointer, NO_AREA));
         }
     }
 }
@@ -470,11 +536,13 @@ fn diagnostic(what: &str, pointer: &str, rule: &str) -> Diagnostic {
          `collision.radius` and `framing.distance` above 0, the other `collision`, `recenter` and \
          `framing.half_life` fields non-negative, and `framing.weight` and its offsets finite; for \
          `pan`, `pitch_deg` inside (0, 90), `distance` and `distance_min` above 0, `distance_max` \
-         at least `distance_min`, `pan_speed` non-negative, `zoom_step` in [0, 1), `glide_half_life` non-negative, `bounds.min` <= \
-         `bounds.max`, a `glide` rect inside [0, 1] with `min` <= `max`, and `yaw_deg`, `focus`, \
-         `ground_y`, `bounds`, `pan`, `zoom_notches`, `cursor`, the `glide` point and the `place` focus and \
-         distance finite; for `pan_xy` and `pan.view_height`, `view_height.start`, `view_height.min` \
-         and `eye_distance` above 0, `view_height.max` at least `view_height.min`, `focus` and \
+         at least `distance_min`, `pan_speed` non-negative, `zoom_step` in [0, 1), `glide_half_life` \
+         non-negative, `bounds.min` <= `bounds.max`, `limits.min` <= `limits.max`, each \
+         `limits.margin` side in [0, 1) with `left` + `right` and `top` + `bottom` below 1, a \
+         `glide` rect inside [0, 1] with `min` <= `max`, and `yaw_deg`, `focus`, `ground_y`, \
+         `bounds`, `limits`, `pan`, `zoom_notches`, `cursor`, the `glide` point and the `place` \
+         focus and distance finite; for `pan_xy` and `pan.view_height`, `view_height.start`, \
+         `view_height.min` and `eye_distance` above 0, `view_height.max` at least `view_height.min`, `focus` and \
          `plane_z` finite, and the rest as for `pan`",
     )
 }
@@ -506,9 +574,10 @@ impl SemanticValidate for CameraRig {
     /// positive; the other `collision` fields, the `recenter` fields and `framing.half_life`
     /// negative or not finite; `framing.weight` and its offsets not finite; `pan` `pitch_deg` outside
     /// `(0, 90)`, `distance` or `distance_min` not positive, `distance_max` below `distance_min`,
-    /// `pan_speed` negative, `zoom_step` outside `[0, 1)`, `glide_half_life` negative, `bounds.min` above `bounds.max`, its
-    /// other fields, `pan`, `zoom_notches`, `cursor`, the `glide` point and the `place` focus and
-    /// distance not finite; a `glide` rect
+    /// `pan_speed` negative, `zoom_step` outside `[0, 1)`, `glide_half_life` negative, `bounds.min`
+    /// above `bounds.max`, `limits.min` above `limits.max`, a `limits.margin` side outside `[0, 1)`
+    /// or two opposite ones adding up to 1 or more, its other fields, `pan`, `zoom_notches`,
+    /// `cursor`, the `glide` point and the `place` focus and distance not finite; a `glide` rect
     /// outside `[0, 1]` or with `min` above `max`. A value that does not deserialize is left to
     /// the schema.
     fn validate_semantics(value: &Value) -> Vec<Diagnostic> {
@@ -1036,6 +1105,74 @@ mod tests {
             invalid_field(&rig).map(|(pointer, _)| pointer).as_deref(),
             Some("/rig/mode/pan/yaw_deg")
         );
+    }
+
+    #[test]
+    fn limits_are_ruled_in_both_pan_modes() {
+        for mode in ["pan", "pan_xy"] {
+            let found = |limits: Value| {
+                pointers(json!({"rig": {"mode": {mode: {"limits": limits}}}}))
+                    .into_iter()
+                    .map(|(code, path)| {
+                        assert_eq!(code, "L1304");
+                        path.expect("a pointer")
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let at = |field: &str| format!("/rig/mode/{mode}/limits/{field}");
+            let area = |margin: Value| {
+                found(json!({"min": [0.0, 0.0], "max": [10.0, 10.0], "margin": margin}))
+            };
+            assert!(found(json!({"min": [0.0, 0.0], "max": [0.0, 0.0]})).is_empty());
+            assert_eq!(
+                found(json!({"min": [2.0, 3.0], "max": [1.0, 2.0]})),
+                [at("max/0"), at("max/1")]
+            );
+            assert!(area(json!({"left": 0.5, "right": 0.49, "top": 0.99})).is_empty());
+            for side in ["left", "top", "right", "bottom"] {
+                for value in [-0.1, 1.0] {
+                    assert_eq!(area(json!({side: value})), [at(&format!("margin/{side}"))]);
+                }
+            }
+            assert_eq!(
+                area(json!({"left": 0.5, "right": 0.5})),
+                [at("margin/right")]
+            );
+            assert_eq!(
+                area(json!({"top": 0.75, "bottom": 0.25})),
+                [at("margin/bottom")]
+            );
+        }
+        for value in [f32::NAN, f32::INFINITY] {
+            let mut rig = CameraRig::default();
+            rig.rig.mode = RigMode::PanXy(PanXyRig {
+                limits: Some(PanLimits {
+                    min: [value, 0.0],
+                    max: [1.0, 1.0],
+                    margin: PanMargin::default(),
+                }),
+                ..PanXyRig::default()
+            });
+            assert_eq!(
+                invalid_field(&rig).map(|(pointer, _)| pointer).as_deref(),
+                Some("/rig/mode/pan_xy/limits/min/0")
+            );
+            rig.rig.mode = RigMode::Pan(PanRig {
+                limits: Some(PanLimits {
+                    min: [0.0, 0.0],
+                    max: [1.0, 1.0],
+                    margin: PanMargin {
+                        left: value,
+                        ..PanMargin::default()
+                    },
+                }),
+                ..PanRig::default()
+            });
+            assert_eq!(
+                invalid_field(&rig).map(|(pointer, _)| pointer).as_deref(),
+                Some("/rig/mode/pan/limits/margin/left")
+            );
+        }
     }
 
     #[test]

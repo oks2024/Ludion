@@ -600,3 +600,129 @@ fn a_glide_on_an_xy_plane_ends_with_the_point_on_the_rect_edge() {
         }
     }
 }
+
+// ── limits on the visible area ───────────────────────────────────────────────────────────────────
+
+const MARGIN: [f32; 4] = [0.2, 0.05, 0.1, 0.15];
+const LIMIT: f32 = 60.0;
+
+#[derive(Clone, Copy, Debug)]
+enum Limited {
+    /// `pan_xy` over the plane `z = 0.5`.
+    Facing,
+    /// A perspective `pan` with distance zoom, at this yaw.
+    Perspective(f32),
+    /// `pan` with `view_height`, orthographic.
+    Height,
+}
+
+impl Limited {
+    /// A near plane of 1: unprojecting through the default 0.1 loses millimetres at these ranges.
+    fn scene(self) -> String {
+        let [left, top, right, bottom] = MARGIN;
+        let limits = format!(
+            "              limits:\n                min:\n                  - -{LIMIT:?}\n                  - -{LIMIT:?}\n                max:\n                  - {LIMIT:?}\n                  - {LIMIT:?}\n                margin:\n                  left: {left:?}\n                  top: {top:?}\n                  right: {right:?}\n                  bottom: {bottom:?}\n"
+        );
+        let ortho = "type: orthographic\n          height: 24.0";
+        let (projection, mode) = match self {
+            Self::Facing => (
+                ortho,
+                "            pan_xy:\n              plane_z: 0.5\n              pan_speed: 4.0\n".to_string(),
+            ),
+            Self::Perspective(yaw) => (
+                "type: perspective\n          fov_y_deg: 60.0",
+                format!("            pan:\n              pitch_deg: 65.0\n              yaw_deg: {yaw:?}\n              distance_max: 30.0\n              ground_y: 0.5\n              pan_speed: 4.0\n"),
+            ),
+            Self::Height => (
+                ortho,
+                "            pan:\n              pitch_deg: 65.0\n              yaw_deg: 40.0\n              distance: 25.0\n              ground_y: 0.5\n              pan_speed: 4.0\n              view_height:\n                start: 12.0\n                min: 4.0\n                max: 40.0\n".to_string(),
+            ),
+        };
+        format!(
+            "format: 1\nseed: 1\nentities:\n  - name: cam\n    components:\n      Transform: {{}}\n      Camera:\n        projection:\n          {projection}\n        near: 1.0\n        far: 100.0\n      CameraRig:\n        rig:\n          mode:\n{mode}{limits}"
+        )
+    }
+
+    /// The plane coordinates under `pixel` through the camera as it stands.
+    fn under(self, engine: &Engine, pixel: [f32; 2]) -> [f32; 2] {
+        match self {
+            Self::Facing => {
+                let [x, y, _] = Flat::Facing.under(engine, pixel);
+                [x, y]
+            }
+            Self::Perspective(_) | Self::Height => {
+                let [x, _, z] = ground_under(engine, pixel, 0.5);
+                [x, z]
+            }
+        }
+    }
+}
+
+/// Four pushes, one against each side, with zooms toward a corner; then two cuts far outside.
+fn batter(world: &mut World, ctx: &SystemCtx) {
+    let frame = ctx.frame.as_u64();
+    let stick = match frame / 80 {
+        0 => [1.0, 0.0],
+        1 => [0.0, 1.0],
+        2 => [-1.0, 0.0],
+        3 => [0.0, -1.0],
+        _ => [1.0, 1.0],
+    };
+    with_rig(world, |rig| {
+        add_pan(rig, stick[0], stick[1]);
+        if frame % 16 == 8 {
+            set_pan_cursor(rig, [700.0, 700.0]);
+            add_zoom(rig, if frame % 80 < 40 { -3.0 } else { 3.0 });
+        }
+        match frame {
+            420 => place_pan(rig, [-900.0, 900.0], None),
+            430 => place_pan(rig, [900.0, -900.0], None),
+            _ => {}
+        }
+    });
+}
+
+#[test]
+fn the_view_less_its_margins_never_leaves_the_limits() {
+    let [left, top, right, bottom] = MARGIN;
+    for case in [
+        Limited::Facing,
+        Limited::Perspective(0.0),
+        Limited::Perspective(137.0),
+        Limited::Height,
+    ] {
+        for extent in EXTENTS {
+            let mut engine = Engine::builder()
+                .system("cursor", batter)
+                .build()
+                .expect("the game builds");
+            engine.set_render_size(extent.0, extent.1);
+            engine
+                .load_inline_scene(&case.scene())
+                .expect("the scene loads");
+            let (w, h) = (extent.0 as f32, extent.1 as f32);
+            // The closest the clear part came to each side of the limits.
+            let mut gap = [f32::INFINITY; 4];
+            for frame in 0..440 {
+                engine.advance_live();
+                for x in [left * w, (1.0 - right) * w] {
+                    for y in [top * h, (1.0 - bottom) * h] {
+                        let at = case.under(&engine, [x, y]);
+                        for i in 0..2 {
+                            gap[i] = gap[i].min(at[i] + LIMIT);
+                            gap[2 + i] = gap[2 + i].min(LIMIT - at[i]);
+                        }
+                        assert!(
+                            at.iter().all(|v| v.abs() <= LIMIT + 1e-3),
+                            "{case:?} {extent:?} frame {frame}: {at:?}"
+                        );
+                    }
+                }
+            }
+            assert!(
+                gap.iter().all(|&g| g < 1e-2),
+                "{case:?} {extent:?}: not every side was reached, {gap:?}"
+            );
+        }
+    }
+}
