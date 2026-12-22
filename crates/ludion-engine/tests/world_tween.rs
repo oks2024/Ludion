@@ -9,7 +9,7 @@ use ludion_core::time::TickRate;
 use ludion_ecs::{Parent, SystemCtx, World};
 use ludion_engine::tween::tween_sample;
 use ludion_engine::{
-    Diagnostics, Engine, Mesh, MeshSource, Name, Playhead, Sprite, Transform, Tween, TweenClock,
+    Diagnostics, Engine, Mesh, MeshSource, Name, PlaybackClock, Playhead, Sprite, Transform, Tween,
     TweenField,
 };
 use ludion_protocol::Command;
@@ -59,7 +59,7 @@ fn sprites(engine: &mut Engine) -> Vec<SpriteInstance> {
     engine.extract_present_scene().expect("extracts").0.sprites
 }
 
-fn tween(clock: TweenClock) -> Tween {
+fn tween(clock: PlaybackClock) -> Tween {
     let mut tween: Tween = serde_json::from_value(json!({ "tracks": [
         { "field": "translation", "from": [-3.0, 0.0, 0.0], "to": [3.0, 1.0, 0.0],
           "duration": 5.0, "ease": "in_out_cubic" },
@@ -89,7 +89,7 @@ fn spawn_tweened(engine: &mut Engine, at: f64) -> EntityId {
     world.insert(sprite, Transform::default()).unwrap();
     world.insert(sprite, flat_sprite()).unwrap();
     world
-        .insert(sprite, tween(TweenClock::Playhead(playhead)))
+        .insert(sprite, tween(PlaybackClock::Playhead(playhead)))
         .unwrap();
     playhead
 }
@@ -162,12 +162,14 @@ fn an_unusable_playhead_or_field_draws_the_stored_values_and_reports() {
         world.insert(sprite, stored).unwrap();
         world.insert(sprite, flat_sprite()).unwrap();
         world
-            .insert(sprite, tween(TweenClock::Playhead(clock)))
+            .insert(sprite, tween(PlaybackClock::Playhead(clock)))
             .unwrap();
     }
     let spriteless = world.spawn_presentation();
     world.insert(spriteless, Transform::default()).unwrap();
-    world.insert(spriteless, tween(TweenClock::Real)).unwrap();
+    world
+        .insert(spriteless, tween(PlaybackClock::Real))
+        .unwrap();
 
     let drawn = sprites(&mut engine);
     assert_eq!(drawn.len(), 2);
@@ -177,7 +179,7 @@ fn an_unusable_playhead_or_field_draws_the_stored_values_and_reports() {
         assert_eq!(sprite.flash, 0.0);
     }
     sprites(&mut engine);
-    assert_eq!(reported(&engine, code::TWEEN_PLAYHEAD_UNRESOLVED), 2);
+    assert_eq!(reported(&engine, code::PLAYHEAD_UNRESOLVED), 2);
     assert_eq!(reported(&engine, code::TWEEN_FIELD_UNSUPPORTED), 1);
 }
 
@@ -294,7 +296,7 @@ fn the_gallery_scene_draws_the_same_sprites_reached_by_scrubbing_back() {
     });
 
     assert_eq!(drawn(&mut engine), direct);
-    assert_eq!(reported(&engine, code::TWEEN_PLAYHEAD_UNRESOLVED), 0);
+    assert_eq!(reported(&engine, code::PLAYHEAD_UNRESOLVED), 0);
     assert_eq!(reported(&engine, code::TWEEN_FIELD_UNSUPPORTED), 0);
 }
 
@@ -307,7 +309,7 @@ fn meshes(engine: &mut Engine) -> Vec<MeshInstance> {
         .to_vec()
 }
 
-fn mesh_tween(clock: TweenClock) -> Tween {
+fn mesh_tween(clock: PlaybackClock) -> Tween {
     let mut tween: Tween = serde_json::from_value(json!({ "tracks": [
         { "field": "color", "from": [1.0, 0.0, 0.0, 1.0], "to": [0.0, 0.0, 1.0, 0.5],
           "duration": 3.0, "ease": "smooth" },
@@ -334,7 +336,7 @@ fn spawn_mesh(engine: &mut Engine, shape: MeshSource, at: f64, mut tween: Tween)
     let mesh = world.spawn_presentation();
     world.insert(mesh, Transform::default()).unwrap();
     world.insert(mesh, cube(shape)).unwrap();
-    tween.clock = TweenClock::Playhead(playhead);
+    tween.clock = PlaybackClock::Playhead(playhead);
     world.insert(mesh, tween).unwrap();
     playhead
 }
@@ -370,14 +372,14 @@ fn a_mesh_draws_its_tweened_color_flash_and_emissive_in_closed_form() {
             &mut engine,
             MeshSource::Cube,
             start,
-            mesh_tween(TweenClock::Real),
+            mesh_tween(PlaybackClock::Real),
         );
         step(&mut engine, ticks);
         let meshes = meshes(&mut engine);
         assert_eq!(meshes.len(), 1);
         mesh_bits(&meshes[0])
     };
-    let tween = mesh_tween(TweenClock::Real);
+    let tween = mesh_tween(PlaybackClock::Real);
     assert_eq!(drawn(0.0, 30.0, 1), sampled_bits(&tween, 30.0));
     let forward = drawn(0.25, 0.0, 601);
     assert_eq!(forward, sampled_bits(&tween, 150.25));
@@ -388,7 +390,7 @@ fn a_mesh_draws_its_tweened_color_flash_and_emissive_in_closed_form() {
 #[test]
 fn a_sprite_keeps_color_and_flash_when_both_are_present() {
     let mut engine = engine(0.0);
-    let tween = mesh_tween(TweenClock::Real);
+    let tween = mesh_tween(PlaybackClock::Real);
     spawn_mesh(&mut engine, MeshSource::Cube, 30.0, tween.clone());
     let world = engine.world_mut();
     let id = world
@@ -415,7 +417,7 @@ fn a_mesh_tween_does_not_move_the_sim_hash() {
         &mut with,
         MeshSource::Cube,
         0.0,
-        mesh_tween(TweenClock::Real),
+        mesh_tween(PlaybackClock::Real),
     );
     step(&mut with, 8);
     step(&mut without, 8);
@@ -433,7 +435,7 @@ fn a_mesh_tween_draws_the_same_at_1_2_8_threads() {
                     &mut engine,
                     MeshSource::Cube,
                     at,
-                    mesh_tween(TweenClock::Real),
+                    mesh_tween(PlaybackClock::Real),
                 );
             }
             step(&mut engine, 40);
@@ -536,7 +538,7 @@ fn emissive_on_a_mesh_with_its_own_material_reports() {
             ("sculpts/ball.sculpt.yaml", SCULPT),
         ],
     );
-    let tween = mesh_tween(TweenClock::Real);
+    let tween = mesh_tween(PlaybackClock::Real);
     let sample = tween_sample(&tween, TweenField::Emissive, 30.0, TickRate::DEFAULT).unwrap();
     let voxel = |file: &str| MeshSource::Voxel(file.to_string());
     for (shape, authored) in [
@@ -576,7 +578,7 @@ fn a_color_track_tints_every_part_of_an_assembly() {
             ("models/parts/arm.part.yaml", &part(1, "A")),
         ],
     );
-    let tween = mesh_tween(TweenClock::Real);
+    let tween = mesh_tween(PlaybackClock::Real);
     let shape = MeshSource::Assembly("models/fixture.assembly.yaml".to_string());
     let mut engine = project(&dir, shape, tween.clone());
     let drawn = meshes(&mut engine);
@@ -643,7 +645,7 @@ fn the_staged_mesh_scene_draws_its_tweened_meshes() {
     }
 
     meshes(&mut engine);
-    assert_eq!(reported(&engine, code::TWEEN_PLAYHEAD_UNRESOLVED), 0);
+    assert_eq!(reported(&engine, code::PLAYHEAD_UNRESOLVED), 0);
     assert_eq!(reported(&engine, code::TWEEN_FIELD_UNSUPPORTED), 0);
 
     let playhead = engine

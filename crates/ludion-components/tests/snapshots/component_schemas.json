@@ -9616,7 +9616,7 @@
   "ParticleEmitter": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "ParticleEmitter",
-    "description": "A visual effect described by numbers rather than by entities: a plume, a burst, a spill of\nsparks (`Plan/particles-engine-and-editor.md` decisions 1–4).\n\n**Particles are a pure function of `(this component, sim time)`.** `extract()` computes the live\nset analytically every frame — particle *i* of the continuous stream is released at\n`started + i / rate`, a burst's *j* at `started`, and each one's position, size and colour follow\nin closed form from its age. Nothing is spawned, pooled, or stepped, so a particle is never a\n`WorldHash` term, never a replay record and never an inspector row; a paused engine renders the\nsame frame twice, and a restored snapshot renders what the recorded session rendered.\n\n**Particles live in the emitter's frame.** Every offset is anchored at the entity's *current*\n[`Transform`] translation, so a moving emitter carries its plume with it; `Transform.rotation`\norients the emission cone (whose axis is the emitter's local **+Y**) while `gravity` stays world\n−Y; and the uniform `Transform.scale.x` multiplies the spawn extent, the speeds and both sizes —\nthe [`Sprite`]/[`GroundMarker`] \"authored × entity scale\" convention. A trail left behind by a\nmoving thing is therefore one short burst emitter spawned where the thing was, not a `space:`\noption this design does not have.\n\n**An endless emitter is in steady state at every instant, including frame 0.** With\n`duration: 0` the live window admits negative indices — the emitter has \"always been running\" —\nso an authored ambient plume is full in a gallery golden and in the editor's first frame with no\nwarm-up. `started` therefore matters only to bursts and to finite emitters: game code stamps it\nwhen the *choice* happens, and re-stamping it every frame restarts the effect every frame\n([`Animation`]'s own warning).",
+    "description": "A visual effect described by numbers rather than by entities: a plume, a burst, a spill of\nsparks (`Plan/particles-engine-and-editor.md` decisions 1–4).\n\n**Particles are a pure function of `(this component, its clock)`.** `extract()` computes the live\nset analytically every frame — particle *i* of the continuous stream is released at\n`started + i / rate`, a burst's *j* at `started`, and each one's position, size and colour follow\nin closed form from its age. Nothing is spawned, pooled, or stepped, so a particle is never a\n`WorldHash` term, never a replay record and never an inspector row; a paused engine renders the\nsame frame twice, and a restored snapshot renders what the recorded session rendered.\n\n**Particles live in the emitter's frame.** Every offset is anchored at the entity's *current*\n[`Transform`] translation, so a moving emitter carries its plume with it; `Transform.rotation`\norients the emission cone (whose axis is the emitter's local **+Y**) while `gravity` stays world\n−Y; and the uniform `Transform.scale.x` multiplies the spawn extent, the speeds and both sizes —\nthe [`Sprite`]/[`GroundMarker`] \"authored × entity scale\" convention. A trail left behind by a\nmoving thing is therefore one short burst emitter spawned where the thing was, not a `space:`\noption this design does not have.\n\n**An endless emitter is in steady state at every instant, including frame 0.** With\n`duration: 0` the live window admits negative indices — the emitter has \"always been running\" —\nso an authored ambient plume is full in a gallery golden and in the editor's first frame with no\nwarm-up. `started`, a tick on its clock, therefore matters only to bursts and to finite emitters:\ngame code stamps it when the *choice* happens, and re-stamping it every frame restarts the effect every frame\n([`Animation`]'s own warning).",
     "type": "object",
     "properties": {
       "shape": {
@@ -9898,6 +9898,10 @@
           0.0,
           2.0
         ]
+      },
+      "clock": {
+        "description": "The clock the emitter plays on (default `game`, omitted from the text). `game` is the gameplay\ninstant, which a `GameClock` hold freezes; `real` is the sim tick, which keeps running through\none; `{ playhead: <entity> }` is that entity's [`Playhead::at`], so the particles drawn are a\nfunction of the position alone: it may run backward or jump. `started` is a tick on this clock.\nA playhead that does not resolve draws nothing (`L2310`).",
+        "$ref": "#/$defs/PlaybackClock"
       }
     },
     "$defs": {
@@ -9990,6 +9994,52 @@
             "description": "Plays the sheet once over each particle's own life: first frame at release, last before death.",
             "type": "string",
             "const": "life"
+          }
+        ]
+      },
+      "PlaybackClock": {
+        "description": "The clock a component plays on, in ticks. Each component states its own default.\n\n```\nuse ludion_components::playback_clock::PlaybackClock;\nuse ludion_core::ids::EntityId;\n\nlet clock: PlaybackClock = serde_json::from_value(serde_json::json!({\n    \"playhead\": { \"index\": 4, \"generation\": 0 }\n})).unwrap();\nassert_eq!(clock, PlaybackClock::Playhead(EntityId::new(4, 0)));\n```",
+        "oneOf": [
+          {
+            "description": "The sim tick: keeps running while a `GameClock` holds the game.",
+            "type": "string",
+            "const": "real"
+          },
+          {
+            "description": "The gameplay instant, fractions of a tick included: stands still while a `GameClock` holds the\ngame and runs smoothly under slow motion.",
+            "type": "string",
+            "const": "game"
+          },
+          {
+            "description": "The `at` of the [`Playhead`] on this entity, which may be the playing entity itself.",
+            "type": "object",
+            "properties": {
+              "playhead": {
+                "description": "A reference to an entity, possibly the carrier itself, by its generational EntityId.",
+                "type": "object",
+                "properties": {
+                  "index": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "generation": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                },
+                "required": [
+                  "index",
+                  "generation"
+                ],
+                "x-entity-ref": {
+                  "allow_self": true
+                }
+              }
+            },
+            "required": [
+              "playhead"
+            ],
+            "additionalProperties": false
           }
         ]
       }
@@ -10636,7 +10686,7 @@
   "Playhead": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Playhead",
-    "description": "A clock position the game writes, in ticks. A [`Tween`] on `clock: { playhead: ... }` draws the\nvalue at `at`, so `at` may run at any rate, stand still, run backward or jump.\n\n```yaml\ncomponents:\n  Playhead: { at: 0.0 }\n```\n\n```\nuse ludion_components::tween::Playhead;\n\nlet playhead: Playhead = serde_json::from_value(serde_json::json!({})).unwrap();\nassert_eq!(playhead.at, 0.0);\n```",
+    "description": "A clock position the game writes, in ticks. A component on `clock: { playhead: ... }` draws the\nstate at `at`, so `at` may run at any rate, stand still, run backward or jump.\n\n```yaml\ncomponents:\n  Playhead: { at: 0.0 }\n```\n\n```\nuse ludion_components::playback_clock::Playhead;\n\nlet playhead: Playhead = serde_json::from_value(serde_json::json!({})).unwrap();\nassert_eq!(playhead.at, 0.0);\n```",
     "type": "object",
     "properties": {
       "at": {
@@ -14241,12 +14291,12 @@
   "Tween": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Tween",
-    "description": "Animates a world entity's `Transform`, `Sprite` and `Mesh` closed-form from a clock position.\nNothing is written back: `extract` samples the tracks when it draws, so the stored components,\nand the world hash, are what they would be without it.\n\nAmong the tracks on one field, the one with the latest `start` not after the clock position plays;\nbefore the first `start` the first track's `from` holds, and after a `once` track ends its `to`\nholds until the next one starts. Two tracks on one field with the same `start`, a wrong arity, a\nnon-finite value, a negative `emissive` or a negative `duration` are `L1640`. `color`/`flash`\nwith neither a `Sprite` nor a `Mesh`, or `emissive` without a `Mesh` or on a mesh that authors\nits own material, is skipped with `L2311`.\n\n```yaml\ncomponents:\n  Transform: { translation: [0.0, 1.0, 0.0] }\n  Sprite: { size: [1.0, 1.0] }\n  Tween:\n    clock: game\n    tracks:\n      - { field: translation, from: [0.0, 1.0, 0.0], to: [4.0, 1.0, 0.0], duration: 0.5, ease: out_quad }\n      - { field: flash, from: [1.0], to: [0.0], start: 30, duration: 0.25 }\n```\n\n```\nuse ludion_components::tween::{Tween, TweenClock};\n\nlet tween: Tween = serde_json::from_value(serde_json::json!({\n    \"tracks\": [{ \"field\": \"scale\", \"from\": [1.0, 1.0, 1.0], \"to\": [2.0, 2.0, 2.0] }]\n})).unwrap();\nassert_eq!(tween.clock, TweenClock::Real);\nassert_eq!(tween.tracks.len(), 1);\n```",
+    "description": "Animates a world entity's `Transform`, `Sprite` and `Mesh` closed-form from a clock position.\nNothing is written back: `extract` samples the tracks when it draws, so the stored components,\nand the world hash, are what they would be without it.\n\nAmong the tracks on one field, the one with the latest `start` not after the clock position plays;\nbefore the first `start` the first track's `from` holds, and after a `once` track ends its `to`\nholds until the next one starts. Two tracks on one field with the same `start`, a wrong arity, a\nnon-finite value, a negative `emissive` or a negative `duration` are `L1640`. `color`/`flash`\nwith neither a `Sprite` nor a `Mesh`, or `emissive` without a `Mesh` or on a mesh that authors\nits own material, is skipped with `L2311`.\n\n```yaml\ncomponents:\n  Transform: { translation: [0.0, 1.0, 0.0] }\n  Sprite: { size: [1.0, 1.0] }\n  Tween:\n    clock: game\n    tracks:\n      - { field: translation, from: [0.0, 1.0, 0.0], to: [4.0, 1.0, 0.0], duration: 0.5, ease: out_quad }\n      - { field: flash, from: [1.0], to: [0.0], start: 30, duration: 0.25 }\n```\n\n```\nuse ludion_components::playback_clock::PlaybackClock;\nuse ludion_components::tween::Tween;\n\nlet tween: Tween = serde_json::from_value(serde_json::json!({\n    \"tracks\": [{ \"field\": \"scale\", \"from\": [1.0, 1.0, 1.0], \"to\": [2.0, 2.0, 2.0] }]\n})).unwrap();\nassert_eq!(tween.clock, PlaybackClock::Real);\nassert_eq!(tween.tracks.len(), 1);\n```",
     "type": "object",
     "properties": {
       "clock": {
         "description": "The clock every track is measured on (default `real`).",
-        "$ref": "#/$defs/TweenClock"
+        "$ref": "#/$defs/PlaybackClock"
       },
       "tracks": {
         "description": "The animated fields (default none).",
@@ -14258,11 +14308,11 @@
       }
     },
     "$defs": {
-      "TweenClock": {
-        "description": "The clock a [`Tween`] measures its tracks on, in ticks.\n\n```\nuse ludion_components::tween::TweenClock;\nuse ludion_core::ids::EntityId;\n\nlet clock: TweenClock = serde_json::from_value(serde_json::json!({\n    \"playhead\": { \"index\": 4, \"generation\": 0 }\n})).unwrap();\nassert_eq!(clock, TweenClock::Playhead(EntityId::new(4, 0)));\nassert_eq!(TweenClock::default(), TweenClock::Real);\n```",
+      "PlaybackClock": {
+        "description": "The clock a component plays on, in ticks. Each component states its own default.\n\n```\nuse ludion_components::playback_clock::PlaybackClock;\nuse ludion_core::ids::EntityId;\n\nlet clock: PlaybackClock = serde_json::from_value(serde_json::json!({\n    \"playhead\": { \"index\": 4, \"generation\": 0 }\n})).unwrap();\nassert_eq!(clock, PlaybackClock::Playhead(EntityId::new(4, 0)));\n```",
         "oneOf": [
           {
-            "description": "The sim tick: keeps running while a `GameClock` holds the game. The default.",
+            "description": "The sim tick: keeps running while a `GameClock` holds the game.",
             "type": "string",
             "const": "real"
           },
@@ -14272,7 +14322,7 @@
             "const": "game"
           },
           {
-            "description": "The `at` of the [`Playhead`] on this entity, which may be the tweened entity itself.",
+            "description": "The `at` of the [`Playhead`] on this entity, which may be the playing entity itself.",
             "type": "object",
             "properties": {
               "playhead": {

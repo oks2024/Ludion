@@ -197,6 +197,7 @@ fn fixtures(name: &str) -> Vec<Value> {
                 "flipbook": { "columns": 4, "rows": 2, "fps": 12.0 },
                 "soft": 0.5
             }),
+            json!({ "clock": { "playhead": entity_ref() } }),
         ],
         "Decal" => vec![json!({}), json!({ "blend": "coat", "ripples": 0.5 })],
         "RainOccluder" => vec![json!({}), json!({ "occludes": false })],

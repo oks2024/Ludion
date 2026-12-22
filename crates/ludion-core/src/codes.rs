@@ -2171,8 +2171,9 @@ pub mod code {
     pub const TWEEN_INVALID: DiagnosticCode = DiagnosticCode::new("L1640");
     /// `L1641` — a `Playhead` `at` is not finite.
     pub const PLAYHEAD_INVALID: DiagnosticCode = DiagnosticCode::new("L1641");
-    /// `L2310` — a `Tween` playhead clock names no usable `Playhead`; the stored values are drawn.
-    pub const TWEEN_PLAYHEAD_UNRESOLVED: DiagnosticCode = DiagnosticCode::new("L2310");
+    /// `L2310` — a `Tween` or `ParticleEmitter` playhead clock names no usable `Playhead`; a tween
+    /// draws its stored values, an emitter draws nothing.
+    pub const PLAYHEAD_UNRESOLVED: DiagnosticCode = DiagnosticCode::new("L2310");
     /// `L2311` — a `Tween` `color`, `flash` or `emissive` track that does not apply to its entity;
     /// skipped.
     pub const TWEEN_FIELD_UNSUPPORTED: DiagnosticCode = DiagnosticCode::new("L2311");
@@ -11111,13 +11112,14 @@ in ticks, so it must be a finite number. A scene with one is refused.
 Fix: write a finite `at`, `0` for the start.",
     },
     CodeEntry {
-        code: code::TWEEN_PLAYHEAD_UNRESOLVED,
+        code: code::PLAYHEAD_UNRESOLVED,
         severity: Severity::Warning,
-        title: "a tween playhead resolves to no position",
+        title: "a playhead clock resolves to no position",
         explanation: "\
-A `Tween` `clock: { playhead: ... }` names an entity that is dead, has no `Playhead`, or whose
-`Playhead` `at` is not finite. The whole tween is skipped and the entity draws its stored values.
-Reported once per entity, as a degraded warning at render time.
+A `Tween` or `ParticleEmitter` `clock: { playhead: ... }` names an entity that is dead, has no
+`Playhead`, or whose `Playhead` `at` is not finite. A tween is skipped whole and the entity draws its
+stored values; an emitter draws nothing. Reported once per entity and component, as a degraded
+warning at render time.
 
 Fix: point the clock at a live entity with a `Playhead`, and advance it with a finite rate.",
     },
@@ -16686,7 +16688,7 @@ mod tests {
         code::UI_MOTION_UNSUPPORTED,
         code::TWEEN_INVALID,
         code::PLAYHEAD_INVALID,
-        code::TWEEN_PLAYHEAD_UNRESOLVED,
+        code::PLAYHEAD_UNRESOLVED,
         code::TWEEN_FIELD_UNSUPPORTED,
         code::UI_RECT_SAMPLING_INVALID,
         code::UI_RECT_SAMPLING_IGNORED,
@@ -17239,7 +17241,7 @@ mod tests {
             code::INPUT_BINDINGS_SAVE_FAILED,
             code::RUMBLE_EFFECT_INVALID,
             code::UI_MOTION_UNSUPPORTED,
-            code::TWEEN_PLAYHEAD_UNRESOLVED,
+            code::PLAYHEAD_UNRESOLVED,
             code::TWEEN_FIELD_UNSUPPORTED,
             code::UI_RECT_SAMPLING_IGNORED,
             code::UI_SLICE_CLAMPED,

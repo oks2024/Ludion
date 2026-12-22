@@ -8,7 +8,7 @@
 //!   "where is this thing after `t` seconds" in the engine. That matters because a second consumer
 //!   is coming that runs the same function *sim-side* (a projectile pattern's hit test): two
 //!   implementations of the same trajectory would drift, and the visual one would be the lie.
-//! - **[`evaluate`]** — a [`ParticleEmitter`] plus a [`Transform`] plus a [`SimTime`](ludion_core::time::SimTime) in, a stream
+//! - **[`evaluate`]** — a [`ParticleEmitter`] plus a [`Transform`] plus a [`ClockInstant`] in, a stream
 //!   of [`ParticleInstance`]s out. It reads *nothing else*: no world, no resource, no accumulated
 //!   state, no clock. The same three arguments therefore give the same particles in any process, on
 //!   any thread count, at any point of a replay, and after any `engine.restore`.
@@ -31,7 +31,7 @@ use ludion_core::ids::EntityId;
 use ludion_core::math::glam::{Mat4, Quat, Vec3};
 use ludion_core::math::{cos, exp_m1 as expm1, powf, sin, sqrt};
 use ludion_core::rng::DeterministicRng;
-use ludion_core::time::{FrameIndex, GameTime};
+use ludion_core::time::FrameIndex;
 use ludion_ecs::World;
 use ludion_renderer::{ParticleInstance, TextureImage};
 
@@ -42,6 +42,7 @@ use crate::components::{
 use crate::entity_list::EntityList;
 use crate::extract::{SceneAssets, TextureSite, resolve_texture, rotation_quat};
 use crate::hierarchy::FrameVisibility;
+use crate::playback_clock::{ClockInstant, report_unresolved};
 
 /// How many phases one [`Motion`] may hold.
 ///
@@ -488,7 +489,7 @@ pub(crate) enum Stream {
 /// and the burst gets only what room is left. The semantic validator already rejects an over-cap
 /// emitter at check time (`L2107`), but a component built in Rust never passes through a
 /// validator, and a render loop must not be freezable from game code.
-pub fn live_window(emitter: &ParticleEmitter, now: impl Into<GameTime>) -> (Range<i64>, u32) {
+pub fn live_window(emitter: &ParticleEmitter, now: impl Into<ClockInstant>) -> (Range<i64>, u32) {
     let now = now.into();
     let (continuous, burst) = unclamped_burst_window(emitter, now);
     let room = i64::from(PARTICLE_MAX_LIVE_PER_EMITTER) - (continuous.end - continuous.start);
@@ -496,7 +497,7 @@ pub fn live_window(emitter: &ParticleEmitter, now: impl Into<GameTime>) -> (Rang
 }
 
 /// [`live_window`] with the continuous range capped but the burst count as authored.
-fn unclamped_burst_window(emitter: &ParticleEmitter, now: GameTime) -> (Range<i64>, u32) {
+fn unclamped_burst_window(emitter: &ParticleEmitter, now: ClockInstant) -> (Range<i64>, u32) {
     let ticks = ticks_since(now, emitter.started);
     let hz = f64::from(now.rate().hz());
     let life_max = f64::from(emitter.life[0].max(emitter.life[1]).max(0.0));
@@ -548,7 +549,7 @@ fn unclamped_burst_window(emitter: &ParticleEmitter, now: GameTime) -> (Range<i6
 pub fn evaluate(
     emitter: &ParticleEmitter,
     transform: &Transform,
-    now: impl Into<GameTime>,
+    now: impl Into<ClockInstant>,
     density: f32,
     basis: CameraBasis,
 ) -> impl Iterator<Item = ParticleInstance> {
@@ -559,7 +560,7 @@ pub fn evaluate(
 pub(crate) fn evaluate_keyed(
     emitter: &ParticleEmitter,
     transform: &Transform,
-    now: GameTime,
+    now: ClockInstant,
     density: f32,
     basis: CameraBasis,
 ) -> impl Iterator<Item = (Stream, ParticleInstance)> {
@@ -596,7 +597,7 @@ pub(crate) fn instance_key(
 /// after the window, so the bound is exact only for an emitter that drops none.
 pub(crate) fn live_bound(
     emitter: &ParticleEmitter,
-    now: impl Into<GameTime>,
+    now: impl Into<ClockInstant>,
     density: f32,
 ) -> usize {
     let now = now.into();
@@ -630,7 +631,7 @@ impl EmitterContext {
     fn new(
         emitter: ParticleEmitter,
         transform: &Transform,
-        now: GameTime,
+        now: ClockInstant,
         basis: CameraBasis,
     ) -> Self {
         let cone = 1.0 - cos(emitter.spread_deg.clamp(0.0, 180.0).to_radians());
@@ -763,6 +764,27 @@ impl EmitterContext {
             uv,
             soft: self.emitter.soft.unwrap_or(0.0),
         })
+    }
+}
+
+/// Latches `L2310` for every emitter whose playhead does not resolve: it draws nothing.
+pub(crate) fn report(world: &World, ids: &EntityList, degraded: &mut Vec<(String, Diagnostic)>) {
+    if world.component_count::<ParticleEmitter>() == 0 {
+        return;
+    }
+    for (_, id) in ids.with::<ParticleEmitter>(world) {
+        let Some(emitter) = world.get::<ParticleEmitter>(id).ok().flatten() else {
+            continue;
+        };
+        report_unresolved(
+            world,
+            id,
+            emitter.clock,
+            "ParticleEmitter",
+            "emitter-playhead",
+            "no particles are drawn",
+            degraded,
+        );
     }
 }
 
@@ -914,17 +936,17 @@ fn thinned(emitter: &ParticleEmitter, density: f32) -> ParticleEmitter {
 /// Seconds from `started` to `now`, **signed** — a `started` in the future is a negative elapsed,
 /// which is what lets an endless emitter's window run below index zero.
 ///
-/// Derived from the exact Q16 count on every call and never accumulated (`clock_ticks`'s discipline
-/// in `extract`); a whole-tick `now` gives the same bits as the integer difference.
-fn seconds_since(now: GameTime, started: FrameIndex) -> f64 {
+/// Derived from the instant on every call and never accumulated (`clock_ticks`'s discipline in
+/// `extract`); a whole-tick `now` gives the same bits as the integer difference.
+fn seconds_since(now: ClockInstant, started: FrameIndex) -> f64 {
     now.ticks_since(started) * now.rate().seconds_per_tick()
 }
 
-/// Ticks from `started` to `now`, **signed** and fractional under a gameplay-time scale. The
+/// Ticks from `started` to `now`, **signed** and fractional between ticks. The
 /// live/dead decisions multiply by this exact count and divide last (see `flipbook_frame`), so the
 /// tick count itself never carries a rounded second. A lifetime that is not exact in `f32` (0.1 s
 /// at 60 Hz) can still keep a particle one tick longer than its ideal boundary.
-fn ticks_since(now: GameTime, started: FrameIndex) -> f64 {
+fn ticks_since(now: ClockInstant, started: FrameIndex) -> f64 {
     now.ticks_since(started)
 }
 
@@ -948,7 +970,7 @@ mod tests {
 
     use super::*;
     use ludion_core::math::f64 as math64;
-    use ludion_core::time::{SimTime, TickRate};
+    use ludion_core::time::{GameTime, SimTime, TickRate};
 
     const BASIS: CameraBasis = CameraBasis {
         right: Vec3::X,
@@ -2044,7 +2066,7 @@ mod tests {
         let spt = TickRate::DEFAULT.seconds_per_tick();
         for now in (0u64..400).chain([100_000, 9_999_999]) {
             for started in [0u64, 1, 59, 60, 200, 399, 400, 10_000_000] {
-                let t = GameTime::from(at(now));
+                let t = ClockInstant::from(at(now));
                 let (old_ticks, old_seconds) = if now >= started {
                     ((now - started) as f64, (now - started) as f64 * spt)
                 } else {
@@ -2093,7 +2115,105 @@ mod tests {
         assert_eq!(before, just_before);
         assert!(at_six > just_before);
         // Elapsed seconds sit strictly between the neighbouring ticks.
-        let t = |q| seconds_since(GameTime::from_q16(q, TickRate::DEFAULT), FrameIndex::new(0));
+        let t = |q| {
+            seconds_since(
+                GameTime::from_q16(q, TickRate::DEFAULT).into(),
+                FrameIndex::new(0),
+            )
+        };
         assert!(t(5 * Q) < t(5 * Q + Q / 4) && t(5 * Q + Q / 4) < t(6 * Q));
+    }
+
+    /// An endless, a finite and a burst emitter, each with a looping flipbook, starting at tick 90.
+    fn three_emitters() -> [ParticleEmitter; 3] {
+        let base = ParticleEmitter {
+            started: FrameIndex::new(90),
+            texture: Some("fx/sheet.png".into()),
+            flipbook: Some(ParticleFlipbook {
+                columns: 4,
+                rows: 2,
+                fps: Some(12.0),
+                mode: ParticleFlipbookMode::Loop,
+            }),
+            ..ParticleEmitter::default()
+        };
+        [
+            base.clone(),
+            ParticleEmitter {
+                duration: 1.0,
+                ..base.clone()
+            },
+            ParticleEmitter {
+                rate: 0.0,
+                burst: 16,
+                ..base
+            },
+        ]
+    }
+
+    fn drawn(emitter: &ParticleEmitter, now: impl Into<ClockInstant>) -> Vec<[u32; 12]> {
+        evaluate(emitter, &Transform::default(), now, 1.0, BASIS)
+            .map(|p| {
+                let mut bits = [0; 12];
+                let values = p
+                    .center
+                    .to_array()
+                    .into_iter()
+                    .chain([p.size])
+                    .chain(p.color)
+                    .chain(p.uv);
+                for (slot, value) in bits.iter_mut().zip(values) {
+                    *slot = value.to_bits();
+                }
+                bits
+            })
+            .collect()
+    }
+
+    /// A playhead position draws the same bits as the gameplay instant of the same value, fractions
+    /// and instants before `started` included.
+    #[test]
+    fn a_playhead_position_draws_what_the_same_game_instant_does() {
+        const Q: u64 = ludion_core::time::Q16_PER_TICK;
+        let rate = TickRate::DEFAULT;
+        for emitter in three_emitters() {
+            for q in [
+                0,
+                30 * Q,
+                90 * Q,
+                90 * Q + 1,
+                120 * Q + Q / 3,
+                150 * Q + Q / 4,
+                600 * Q,
+            ] {
+                assert_eq!(
+                    drawn(&emitter, ClockInstant::at(q as f64 / 65536.0, rate)),
+                    drawn(&emitter, GameTime::from_q16(q, rate)),
+                    "q = {q}"
+                );
+            }
+        }
+    }
+
+    /// Before zero an endless emitter is in steady state and the others draw nothing; an extreme
+    /// position stays within the live cap.
+    #[test]
+    fn a_negative_or_extreme_position_is_safe() {
+        let [endless, finite, burst] = three_emitters();
+        let before = ClockInstant::at(-1000.25, TickRate::DEFAULT);
+        assert!(!drawn(&endless, before).is_empty());
+        assert!(drawn(&finite, before).is_empty());
+        assert!(drawn(&burst, before).is_empty());
+        for ticks in [1e300, -1e300] {
+            for emitter in three_emitters() {
+                let now = ClockInstant::at(ticks, TickRate::DEFAULT);
+                let (continuous, burst) = live_window(&emitter, now);
+                assert!(
+                    span(&continuous) + i64::from(burst)
+                        <= i64::from(PARTICLE_MAX_LIVE_PER_EMITTER)
+                );
+                let _ = drawn(&emitter, now);
+            }
+        }
     }
 }

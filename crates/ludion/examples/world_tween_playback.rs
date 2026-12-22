@@ -73,7 +73,7 @@ fn spawn_unit(world: &mut World) {
     let unit = world.spawn_presentation();
     world.insert(unit, Transform::default()).unwrap();
     world.insert(unit, Sprite::default()).unwrap();
-    let clock = TweenClock::Playhead(clock);
+    let clock = PlaybackClock::Playhead(clock);
     world.insert(unit, Tween { clock, tracks }).unwrap();
 }
 

@@ -32,7 +32,7 @@ use crate::components::{
 use crate::entity_list::EntityList;
 use crate::fonts::FontLibrary;
 use crate::hierarchy::WorldAffines;
-use crate::tween::TweenClocks;
+use crate::playback_clock::Clocks;
 use ludion_font::FontFace;
 
 /// Whether `cursor` (render-target pixels, top-left origin, `+Y` down) is over the UI element on
@@ -244,10 +244,9 @@ impl<'w> HitScene<'w> {
         let locale = fonts
             .filter(|library| library.has_locale_overrides())
             .map(|_| crate::localization::active_locale(world));
-        let clocks = TweenClocks {
-            real: now.ticks() as f64,
-            game: game_now.as_q16() as f64 / 65536.0,
-            rate: now.rate(),
+        let clocks = Clocks {
+            real: GameTime::from(now),
+            game: game_now,
         };
         let mut poses = WorldAffines::new();
         crate::tween::pose(world, &ids, clocks, kind == Some(false), &mut poses);

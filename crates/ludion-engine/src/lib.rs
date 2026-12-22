@@ -134,6 +134,7 @@ mod perception;
 mod perception_check;
 mod perception_debug;
 pub mod perf_live;
+mod playback_clock;
 mod player_profile;
 mod pose_blend;
 mod post_lut;
@@ -274,7 +275,7 @@ pub use components::{
     PerceptionState, Sense, SightSampleRecord, StimulusRecord, SweepShape, ZoneSweep,
 };
 pub use components::{IkTarget, IkTargets, fade_ik_target, ik_target_weight, ik_target_weight_at};
-pub use components::{Playhead, Tween, TweenClock, TweenField, TweenTrack};
+pub use components::{PlaybackClock, Playhead, Tween, TweenField, TweenTrack};
 pub use components::{
     UiDash, UiGlow, UiGlowFalloff, UiGradient, UiLineCap, UiLineJoin, UiShape, UiShapeType,
     UiStroke,
@@ -408,6 +409,7 @@ pub use perf_live::{
     FrameSample, LIVE_SEQUENTIAL_NAMES, LiveGpuProfile, LivePerf, PROFILE_WINDOW_FRAMES,
     ProfileSamples, ProfileWindowData,
 };
+pub use playback_clock::ClockInstant;
 pub use player_profile::{Profile, ProfileSaveEntry};
 pub use post_lut::scene_lut_diagnostics;
 pub use prefab::{

@@ -70,6 +70,7 @@ ParticleEmitter:
   # texture: fx/smoke.png           # a PNG drawn instead of the disc (default none; `ludion docs particle-textures`)
   # flipbook: ...                    # read the texture as a frame grid (default none; `ludion docs particle-textures`)
   # soft: 0.5                        # fade near opaque geometry, metres (default none; `ludion docs particle-textures`)
+  # clock: real                      # real | game | { playhead: <entity> } (default game; see Rules)
 ```
 
 An empty `ParticleEmitter: {}` is a live, endless white plume — every field defaults to something
@@ -81,7 +82,7 @@ axis-aligned box of half-extents `extent`; `disc` releases uniformly across a di
 
 ## Rules
 
-- **A particle is a pure function of `(emitter, gameplay time)` — never an entity, a pool, or a GPU
+- **A particle is a pure function of `(emitter, its clock)` — never an entity, a pool, or a GPU
   sim.** Every frame recomputes the live set analytically: continuous particle *i* releases at
   `started + i / rate`, burst particle *j* at `started`, and each one's position/size/colour follow
   in closed form from its age. Nothing is spawned or stepped, so a particle is never a `WorldHash`
@@ -90,6 +91,11 @@ axis-aligned box of half-extents `extent`; `disc` releases uniformly across a di
   world's `GameClock` like every other closed-form evaluator, so a held game's particles freeze too
   (`ludion docs game-clock`). The evaluation cost rides inside the existing `extract_ms` measurement
   (`ludion devdocs profiling`); adding an emitter costs no new profile-report section.
+- **`clock` picks what the emitter plays on:** `game` (default), `real` (runs through a hold) or
+  `{ playhead: <entity> }`, where the particles follow that `Playhead`'s `at` alone, forward, back or
+  jumped (`ludion docs world-tweens`). `started` counts on the same clock; before it a burst or finite
+  emitter draws nothing. An unresolved playhead draws nothing (`L2310`), and a sim emitter needs a sim
+  playhead (`L1036`).
 - **Particles live in the emitter's `Transform`, not world space.** Every offset anchors at the
   entity's *current* translation, so a moving emitter carries its plume with it. `Transform.rotation`
   orients the emission cone (axis local **+Y**); `gravity` always pulls world −Y regardless of
@@ -186,6 +192,7 @@ outside needs `Environment.ambient` low (ambient lights every mote equally). See
   under a near-level camera shows a dim lane there: give the field depth or the camera some pitch.
 - A lit particle reads the light cell at its centre. A centre off-screen reads the nearest edge tile's
   lights, so a large disc close to the camera can shade slightly differently from its visible part.
+- With display-paced present, a playhead jump blends the old and new particles for one tick.
 - Re-stamping `started` every frame (a per-frame write with no edge check) freezes the effect at age
   zero forever — see the `started`-is-a-stamp rule above.
 - An emitter placed on a scaled model entity inherits that scale on `extent`, both `speed` bounds and

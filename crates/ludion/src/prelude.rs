@@ -380,7 +380,7 @@ pub use ludion_engine::{
     volley_hits, water_depth_at, wheel_zoom_pan, world_transform,
 };
 pub use ludion_engine::{AnimEdge, AnimGate, AnimGraph, AnimGraphState, AnimState};
-pub use ludion_engine::{Playhead, Tween, TweenClock, TweenField, TweenTrack};
+pub use ludion_engine::{PlaybackClock, Playhead, Tween, TweenField, TweenTrack};
 pub use ludion_engine::{RootMotion, root_motion_delta};
 
 pub use ludion_engine::AudioOcclusion;

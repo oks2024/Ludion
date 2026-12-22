@@ -6,7 +6,7 @@ use ludion_core::time::{SimTime, TickRate};
 use ludion_ecs::Parent;
 use ludion_engine::components::{Anchor, UiRect};
 use ludion_engine::ui::{UiPointer, ui_hit, ui_pick, ui_pointer_step};
-use ludion_engine::{Engine, Playhead, Transform, Tween, TweenClock};
+use ludion_engine::{Engine, PlaybackClock, Playhead, Transform, Tween};
 use ludion_renderer::UiInstance;
 use serde_json::json;
 
@@ -93,7 +93,7 @@ fn drawn_centre(engine: &mut Engine) -> [f32; 2] {
 }
 
 /// Holds `id` at x = -3 on `clock`.
-fn hold(engine: &mut Engine, id: EntityId, clock: TweenClock) {
+fn hold(engine: &mut Engine, id: EntityId, clock: PlaybackClock) {
     let mut tween: Tween = serde_json::from_value(json!({ "tracks": [
         { "field": "translation", "from": [-3.0, 0.0, 0.0], "to": [-3.0, 0.0, 0.0],
           "duration": 0.0 },
@@ -104,7 +104,11 @@ fn hold(engine: &mut Engine, id: EntityId, clock: TweenClock) {
 }
 
 /// The rect's drawn centre before and after `target` is tweened.
-fn stored_and_tweened(engine: &mut Engine, target: EntityId, clock: TweenClock) -> [[f32; 2]; 2] {
+fn stored_and_tweened(
+    engine: &mut Engine,
+    target: EntityId,
+    clock: PlaybackClock,
+) -> [[f32; 2]; 2] {
     let stored = drawn_centre(engine);
     hold(engine, target, clock);
     let tweened = drawn_centre(engine);
@@ -129,7 +133,7 @@ fn a_presentation_pick_follows_the_tween() {
     let (mut engine, target) = engine();
     let rect = engine.world_mut().spawn_presentation();
     anchor_rect(&mut engine, rect, target);
-    let [stored, tweened] = stored_and_tweened(&mut engine, target, TweenClock::Real);
+    let [stored, tweened] = stored_and_tweened(&mut engine, target, PlaybackClock::Real);
     let viewport = engine.render_size();
 
     assert!(ui_hit(engine.world(), rect, viewport, tweened, now()));
@@ -142,7 +146,7 @@ fn a_presentation_pick_follows_the_tween() {
 
 #[test]
 fn a_sim_cursor_follows_real_and_game_tweens() {
-    for clock in [TweenClock::Real, TweenClock::Game] {
+    for clock in [PlaybackClock::Real, PlaybackClock::Game] {
         let (mut engine, target) = engine();
         let rect = engine.world_mut().spawn();
         anchor_rect(&mut engine, rect, target);
@@ -165,7 +169,8 @@ fn a_sim_cursor_ignores_a_presentation_playhead() {
         .world_mut()
         .insert(playhead, Playhead { at: 0.0 })
         .unwrap();
-    let [stored, tweened] = stored_and_tweened(&mut engine, target, TweenClock::Playhead(playhead));
+    let [stored, tweened] =
+        stored_and_tweened(&mut engine, target, PlaybackClock::Playhead(playhead));
     let viewport = engine.render_size();
 
     assert_eq!(hovered(&mut engine, cursor, stored), Some(rect));
@@ -187,7 +192,7 @@ fn a_child_of_a_tweened_entity_is_picked_where_it_is_drawn() {
     engine.world_mut().insert(child, Parent(target)).unwrap();
     let rect = engine.world_mut().spawn_presentation();
     anchor_rect(&mut engine, rect, child);
-    let [stored, tweened] = stored_and_tweened(&mut engine, target, TweenClock::Real);
+    let [stored, tweened] = stored_and_tweened(&mut engine, target, PlaybackClock::Real);
     let viewport = engine.render_size();
 
     assert!(ui_hit(engine.world(), rect, viewport, tweened, now()));

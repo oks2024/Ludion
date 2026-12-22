@@ -73,6 +73,7 @@ use crate::hierarchy::{FrameVisibility, WorldAffines, level_trs};
 use crate::load_observer::LoadPhase;
 use crate::particles::{self, CameraBasis};
 use crate::patterns::{self, BulletKind, PatternDoc, Volley};
+use crate::playback_clock::Clocks;
 use crate::prefab::PrefabInstance;
 use crate::prefab_clips::{PartRests, PrefabClipData};
 use crate::projectile_draw::ProjectileDraw;
@@ -80,7 +81,6 @@ use crate::sequences::bound::rebased_instant;
 use crate::static_scene::{self, Feed, StaticScene};
 use crate::terrain::LoadedTerrain;
 use crate::terrain_draw::TerrainAsset;
-use crate::tween::TweenClocks;
 use crate::ui;
 use crate::voxel_mesh::VoxelStaticGrid;
 
@@ -858,15 +858,15 @@ fn extract_inner(
     let now = world
         .resource::<GameClock>()
         .map_or_else(|| GameTime::from(now), |clock| clock.game_instant(now));
-    let clocks = TweenClocks {
-        real: sim_now.ticks() as f64,
-        game: now.as_q16() as f64 / 65536.0,
-        rate: sim_now.rate(),
+    let clocks = Clocks {
+        real: GameTime::from(sim_now),
+        game: now,
     };
     let ids = EntityList::of(world);
     let mut camera = resolve_camera(world, &ids, viewport, view, origin).map_err(|d| vec![d])?;
     crate::camera_offset::report(world, &ids, degraded);
     crate::tween::report(world, &ids, degraded);
+    particles::report(world, &ids, degraded);
     let viewmodel_frame = crate::viewmodel::FrameViewmodel::of(world, &ids);
     crate::viewmodel::report(world, &ids, &viewmodel_frame, view.is_some(), degraded);
     let fonts = font_library(world, project_root);
@@ -2274,7 +2274,7 @@ fn extract_inner(
         &visibility,
         &mut poses,
         &particle_textures,
-        now,
+        clocks,
         particle_density,
         CameraBasis::from_view(camera.view),
         viewmodel_camera.map(|cam| {
@@ -3551,12 +3551,13 @@ fn decal_map(
     }
 }
 
-/// Every particle of every [`ParticleEmitter`] in the world at `now`, in
+/// Every particle of every [`ParticleEmitter`] in the world, each at the instant its clock stands
+/// at, in
 /// `(ascending EntityId, particle index)` order — the order [`ParticleInstance`] documents, and the
 /// only order in the frame, since the renderer sorts a copy of its own.
 ///
 /// This is a **pure read**, and pure in the strong sense: [`particles::evaluate`] is a closed-form
-/// function of the emitter, its transform and `now`, so nothing is spawned, stepped or written back.
+/// function of the emitter, its transform and that instant, so nothing is spawned, stepped or written back.
 /// A world holding emitters therefore hashes and records exactly as one without them, and pausing an
 /// engine freezes the plume rather than reshuffling it.
 ///
@@ -3567,7 +3568,7 @@ fn decal_map(
 ///
 /// `particle_density` is the machine's [`QualityParams::particle_density`], spent here and nowhere
 /// else: it scales every emitter's `rate` and `burst` before the live window is computed, so this is
-/// the whole of that axis. The purity above survives it — the density is an argument like `now`, not
+/// the whole of that axis. The purity above survives it — the density is an argument like the instant, not
 /// a read of any ambient state — so a thinned plume is still the same pure function of the world,
 /// evaluated with a different constant.
 ///
@@ -3580,7 +3581,7 @@ fn extract_particles(
     visibility: &FrameVisibility,
     poses: &mut WorldAffines,
     textures: &StableMap<EntityId, usize>,
-    now: GameTime,
+    clocks: Clocks,
     particle_density: f32,
     basis: CameraBasis,
     viewmodel: Option<(&crate::viewmodel::FrameViewmodel, Mat4)>,
@@ -3595,6 +3596,9 @@ fn extract_particles(
             continue;
         }
         let Some(emitter) = get::<ParticleEmitter>(world, id) else {
+            continue;
+        };
+        let Some(now) = clocks.instant(world, emitter.clock) else {
             continue;
         };
         let pose = render_pose(world, poses, id);
@@ -3614,6 +3618,7 @@ fn extract_particles(
                 local_basis,
                 true,
                 texture,
+                now,
             )),
             None => {
                 // The floor is a height, so off the world origin the emitter is a lowered copy.
@@ -3624,7 +3629,7 @@ fn extract_particles(
                         ..emitter.clone()
                     }),
                 };
-                emitters.push((id, lowered, pose.transform(), basis, false, texture));
+                emitters.push((id, lowered, pose.transform(), basis, false, texture, now));
             }
         }
     }
@@ -3635,14 +3640,20 @@ fn extract_particles(
             par::par_map_chunks(&emitters, PARTICLE_PAR_CHUNK, |_, chunk| {
                 chunk
                     .iter()
-                    .flat_map(|(id, emitter, transform, basis, gun, texture)| {
-                        particles::evaluate_keyed(emitter, transform, now, particle_density, *basis)
-                            .map(|(stream, mut p)| {
-                                p.viewmodel = *gun;
-                                p.texture = *texture;
-                                p.shadowed &= !*gun;
-                                (particles::instance_key(*id, emitter.started, stream), p)
-                            })
+                    .flat_map(|(id, emitter, transform, basis, gun, texture, now)| {
+                        particles::evaluate_keyed(
+                            emitter,
+                            transform,
+                            *now,
+                            particle_density,
+                            *basis,
+                        )
+                        .map(|(stream, mut p)| {
+                            p.viewmodel = *gun;
+                            p.texture = *texture;
+                            p.shadowed &= !*gun;
+                            (particles::instance_key(*id, emitter.started, stream), p)
+                        })
                     })
                     .collect::<Vec<_>>()
             })
@@ -3664,8 +3675,8 @@ fn extract_particles(
         par::par_map_chunks(&emitters, PARTICLE_PAR_CHUNK, |_, chunk| {
             chunk
                 .iter()
-                .flat_map(|(_, emitter, transform, basis, gun, texture)| {
-                    particles::evaluate(emitter, transform, now, particle_density, *basis).map(
+                .flat_map(|(_, emitter, transform, basis, gun, texture, now)| {
+                    particles::evaluate(emitter, transform, *now, particle_density, *basis).map(
                         |mut p| {
                             p.viewmodel = *gun;
                             p.texture = *texture;
@@ -4632,10 +4643,9 @@ pub(crate) fn place_uncached<'w>(
         &mut atlases,
         &mut poses,
         GameTime::from(now),
-        TweenClocks {
-            real: now.ticks() as f64,
-            game: now.ticks() as f64,
-            rate: now.rate(),
+        Clocks {
+            real: GameTime::from(now),
+            game: GameTime::from(now),
         },
     )
 }
@@ -4739,10 +4749,9 @@ pub(crate) fn asset_refs(world: &World, project_root: AssetRoot<'_>) -> AssetRef
         &mut atlases,
         &mut poses,
         GameTime::from_ticks(0, TickRate::DEFAULT),
-        TweenClocks {
-            real: 0.0,
-            game: 0.0,
-            rate: TickRate::DEFAULT,
+        Clocks {
+            real: GameTime::from_ticks(0, TickRate::DEFAULT),
+            game: GameTime::from_ticks(0, TickRate::DEFAULT),
         },
     );
     let mut refs = AssetRefs::default();
@@ -4829,7 +4838,7 @@ pub(crate) fn place<'w>(
     atlases: &mut AtlasCache,
     poses: &mut WorldAffines,
     now: GameTime,
-    clocks: TweenClocks,
+    clocks: Clocks,
 ) -> Placed<'w> {
     let (skin_followers, _) = place_poses(world, ids, assets, poses, now, clocks);
     place_with(
@@ -4864,7 +4873,7 @@ pub(crate) fn place_poses<'w>(
     assets: &mut dyn SceneAssets,
     poses: &mut WorldAffines,
     now: GameTime,
-    clocks: TweenClocks,
+    clocks: Clocks,
 ) -> (SkinFollowers<'w>, SocketPalettes) {
     // First: no lookup has memoized yet, and a clip posing the same part overrides its tween.
     crate::tween::pose(world, ids, clocks, false, poses);
@@ -5029,7 +5038,7 @@ pub(crate) fn place_with<'w>(
     atlases: &mut AtlasCache,
     poses: &mut WorldAffines,
     now: GameTime,
-    clocks: TweenClocks,
+    clocks: Clocks,
     skin_followers: StableMap<EntityId, Vec<(&'w str, Mat4)>>,
     skip: &[EntityId],
 ) -> Placed<'w> {

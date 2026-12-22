@@ -81,7 +81,8 @@ fn slow_while_aiming(world: &mut World, _ctx: &SystemCtx) {
   parameter — pass `ctx.game_instant`, never `ctx.time`. `PatternPlayer.started`,
   `ParticleEmitter.started` and `Animation.started` all want `ctx.game_frame`, never `ctx.frame`:
   on an unheld run the two are equal, so an existing stamp is unaffected; on a held run a
-  `ctx.frame` stamp lands in the future and the effect starts late.
+  `ctx.frame` stamp lands in the future and the effect starts late. `ParticleEmitter.clock` can opt
+  out (`real` or a playhead; `ludion docs particles`); its `started` counts on that clock.
 - **The exception: `UiTween` stamps default to `clock: real`**, the sim `ctx.frame`, so a pause menu animates over a held game; set `clock: game` for a tween that should freeze with it (`ludion docs ui-tweens`).
 - **Input edges are per sim tick, not per gameplay frame.** `was_pressed` is true on one tick,
   including a held one, so a system that returns on `!ctx.game_advanced()` loses a press made

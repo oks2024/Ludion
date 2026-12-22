@@ -64,6 +64,7 @@ pub mod path_follow;
 pub mod patrol;
 pub mod patterns;
 pub mod perception;
+pub mod playback_clock;
 pub mod pose_snapshot;
 pub mod prefab;
 pub mod radial;
@@ -131,6 +132,7 @@ pub use perception::{
     PendingNoise, Perceiver, PerceiverMemory, PerceiverStatus, PerceptionState, Require, Sense,
     SightPoint, SightSampleRecord, SightTarget, SightZone, StimulusRecord, SweepShape, ZoneSweep,
 };
+pub use playback_clock::{PlaybackClock, Playhead};
 pub use pose_snapshot::{PoseSnapshot, SnapshotPart};
 pub use prefab::PrefabInstance;
 pub use radial::{AimKind, MAX_RADIAL_ITEMS, RadialEvent, UiRadial, UiRadialItem, UiRadialNav};
@@ -149,7 +151,7 @@ pub use target_assist::{
     register_target_assist_components,
 };
 pub use trail::{TRAIL_MAX_LIFE, TRAIL_MAX_SAMPLES, Trail, register_trail_components};
-pub use tween::{Playhead, Tween, TweenClock, TweenField, TweenTrack};
+pub use tween::{Tween, TweenField, TweenTrack};
 pub use ui::{
     TextDecoration, TextOutline, TextShadow, UiAnchorBehind, UiAnchorShow, UiClipShape, UiClock,
     UiDraggable, UiDropTarget, UiEase, UiFocus, UiFocusDir, UiFocusGroup, UiFocusNav, UiFocusState,
@@ -6781,7 +6783,7 @@ pub const PARTICLE_MAX_LIVE_PER_EMITTER: u32 = 4096;
 /// A visual effect described by numbers rather than by entities: a plume, a burst, a spill of
 /// sparks (`Plan/particles-engine-and-editor.md` decisions 1–4).
 ///
-/// **Particles are a pure function of `(this component, sim time)`.** `extract()` computes the live
+/// **Particles are a pure function of `(this component, its clock)`.** `extract()` computes the live
 /// set analytically every frame — particle *i* of the continuous stream is released at
 /// `started + i / rate`, a burst's *j* at `started`, and each one's position, size and colour follow
 /// in closed form from its age. Nothing is spawned, pooled, or stepped, so a particle is never a
@@ -6799,8 +6801,8 @@ pub const PARTICLE_MAX_LIVE_PER_EMITTER: u32 = 4096;
 /// **An endless emitter is in steady state at every instant, including frame 0.** With
 /// `duration: 0` the live window admits negative indices — the emitter has "always been running" —
 /// so an authored ambient plume is full in a gallery golden and in the editor's first frame with no
-/// warm-up. `started` therefore matters only to bursts and to finite emitters: game code stamps it
-/// when the *choice* happens, and re-stamping it every frame restarts the effect every frame
+/// warm-up. `started`, a tick on its clock, therefore matters only to bursts and to finite emitters:
+/// game code stamps it when the *choice* happens, and re-stamping it every frame restarts the effect every frame
 /// ([`Animation`]'s own warning).
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
 pub struct ParticleEmitter {
@@ -6936,6 +6938,16 @@ pub struct ParticleEmitter {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("x-ui-range" = [0.0, 2.0]))]
     pub soft: Option<f32>,
+    /// The clock the emitter plays on (default `game`, omitted from the text). `game` is the gameplay
+    /// instant, which a `GameClock` hold freezes; `real` is the sim tick, which keeps running through
+    /// one; `{ playhead: <entity> }` is that entity's [`Playhead::at`], so the particles drawn are a
+    /// function of the position alone: it may run backward or jump. `started` is a tick on this clock.
+    /// A playhead that does not resolve draws nothing (`L2310`).
+    #[serde(
+        default = "playback_clock::game_clock",
+        skip_serializing_if = "playback_clock::is_game_clock"
+    )]
+    pub clock: PlaybackClock,
 }
 
 impl Default for ParticleEmitter {
@@ -6967,6 +6979,7 @@ impl Default for ParticleEmitter {
             texture: None,
             flipbook: None,
             soft: None,
+            clock: PlaybackClock::Game,
         }
     }
 }
@@ -8838,6 +8851,38 @@ mod tests {
                 .unwrap()
                 .lit
         );
+    }
+
+    /// `clock` is `game` unless authored, writes no key then, and names its playhead as a marked
+    /// entity reference.
+    #[test]
+    fn particle_clock_is_omitted_at_game_and_round_trips() {
+        let empty: ParticleEmitter = serde_json::from_value(serde_json::json!({})).unwrap();
+        assert_eq!(empty.clock, PlaybackClock::Game);
+        assert!(serde_json::to_value(&empty).unwrap().get("clock").is_none());
+        let playhead = PlaybackClock::Playhead(ludion_core::ids::EntityId::new(4, 0));
+        for clock in [PlaybackClock::Real, playhead] {
+            let emitter = ParticleEmitter {
+                clock,
+                ..ParticleEmitter::default()
+            };
+            let json = serde_json::to_value(&emitter).unwrap();
+            assert!(json.get("clock").is_some());
+            assert_eq!(
+                serde_json::from_value::<ParticleEmitter>(json).unwrap(),
+                emitter
+            );
+        }
+        let registry = crate::builtin_registry();
+        let refs = registry
+            .get("ParticleEmitter")
+            .expect("registered")
+            .entity_refs();
+        assert_eq!(
+            refs.iter().map(|r| r.suffix.as_str()).collect::<Vec<_>>(),
+            ["/clock/playhead"]
+        );
+        assert_eq!(Tween::default().clock, PlaybackClock::Real);
     }
 
     /// `shadowed` and `stretch` default to off and write no key at their defaults, so the canonical

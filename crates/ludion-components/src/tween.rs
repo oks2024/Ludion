@@ -1,15 +1,15 @@
-//! The world motion components: [`Tween`], closed-form tracks over a `Transform`, a `Sprite` and a
-//! `Mesh`, and [`Playhead`], a clock the game writes.
+//! The world motion component: [`Tween`], closed-form tracks over a `Transform`, a `Sprite` and a
+//! `Mesh`.
 
 use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
-use ludion_core::ids::EntityId;
 use ludion_core::number::engine_number;
 use ludion_ecs::SemanticValidate;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::playback_clock::{PlaybackClock, is_real_clock, non_finite, real_clock};
 use crate::ui::{
     UiEase, UiTweenRepeat, is_default_ease, is_default_repeat, is_one_f32, is_zero_u64, one_f32,
 };
@@ -54,31 +54,6 @@ impl TweenField {
             TweenField::Flash | TweenField::Emissive => 1,
         }
     }
-}
-
-/// The clock a [`Tween`] measures its tracks on, in ticks.
-///
-/// ```
-/// use ludion_components::tween::TweenClock;
-/// use ludion_core::ids::EntityId;
-///
-/// let clock: TweenClock = serde_json::from_value(serde_json::json!({
-///     "playhead": { "index": 4, "generation": 0 }
-/// })).unwrap();
-/// assert_eq!(clock, TweenClock::Playhead(EntityId::new(4, 0)));
-/// assert_eq!(TweenClock::default(), TweenClock::Real);
-/// ```
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum TweenClock {
-    /// The sim tick: keeps running while a `GameClock` holds the game. The default.
-    #[default]
-    Real,
-    /// The gameplay instant, fractions of a tick included: stands still while a `GameClock` holds the
-    /// game and runs smoothly under slow motion.
-    Game,
-    /// The `at` of the [`Playhead`] on this entity, which may be the tweened entity itself.
-    Playhead(#[schemars(with = "ludion_ecs::EntityRefSelfSchema")] EntityId),
 }
 
 /// One animated field of a [`Tween`].
@@ -138,74 +113,32 @@ pub struct TweenTrack {
 /// ```
 ///
 /// ```
-/// use ludion_components::tween::{Tween, TweenClock};
+/// use ludion_components::playback_clock::PlaybackClock;
+/// use ludion_components::tween::Tween;
 ///
 /// let tween: Tween = serde_json::from_value(serde_json::json!({
 ///     "tracks": [{ "field": "scale", "from": [1.0, 1.0, 1.0], "to": [2.0, 2.0, 2.0] }]
 /// })).unwrap();
-/// assert_eq!(tween.clock, TweenClock::Real);
+/// assert_eq!(tween.clock, PlaybackClock::Real);
 /// assert_eq!(tween.tracks.len(), 1);
 /// ```
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Default)]
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
 pub struct Tween {
     /// The clock every track is measured on (default `real`).
-    #[serde(default, skip_serializing_if = "is_default_clock")]
-    pub clock: TweenClock,
+    #[serde(default = "real_clock", skip_serializing_if = "is_real_clock")]
+    pub clock: PlaybackClock,
     /// The animated fields (default none).
     #[serde(default)]
     pub tracks: Vec<TweenTrack>,
 }
 
-/// A clock position the game writes, in ticks. A [`Tween`] on `clock: { playhead: ... }` draws the
-/// value at `at`, so `at` may run at any rate, stand still, run backward or jump.
-///
-/// ```yaml
-/// components:
-///   Playhead: { at: 0.0 }
-/// ```
-///
-/// ```
-/// use ludion_components::tween::Playhead;
-///
-/// let playhead: Playhead = serde_json::from_value(serde_json::json!({})).unwrap();
-/// assert_eq!(playhead.at, 0.0);
-/// ```
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Default)]
-pub struct Playhead {
-    /// The position, in ticks; fractions are meaningful (default `0`).
-    #[serde(default)]
-    pub at: f64,
-}
-
-impl Playhead {
-    /// Moves the position by `rate` ticks per tick over `ticks` ticks. Any rate is allowed: a
-    /// per-tick system passes its tempo and `1.0`.
-    ///
-    /// ```
-    /// use ludion_components::tween::Playhead;
-    ///
-    /// let mut playhead = Playhead { at: 10.0 };
-    /// playhead.advance(2.0, 1.0);
-    /// assert_eq!(playhead.at, 12.0);
-    /// playhead.advance(0.0, 1.0);
-    /// assert_eq!(playhead.at, 12.0);
-    /// playhead.advance(-1.0, 4.0);
-    /// assert_eq!(playhead.at, 8.0);
-    /// ```
-    pub fn advance(&mut self, rate: f64, ticks: f64) {
-        self.at += rate * ticks;
+impl Default for Tween {
+    fn default() -> Self {
+        Tween {
+            clock: PlaybackClock::Real,
+            tracks: Vec::new(),
+        }
     }
-}
-
-fn is_default_clock(value: &TweenClock) -> bool {
-    *value == TweenClock::default()
-}
-
-fn non_finite(value: &Value) -> bool {
-    value
-        .as_f64()
-        .map(engine_number)
-        .is_some_and(|n| !n.is_finite())
 }
 
 impl SemanticValidate for Tween {
@@ -292,22 +225,6 @@ impl SemanticValidate for Tween {
     }
 }
 
-impl SemanticValidate for Playhead {
-    /// Rejects a non-finite `at` (`L1641`, pointer `/at`).
-    fn validate_semantics(value: &Value) -> Vec<Diagnostic> {
-        value
-            .get("at")
-            .filter(|at| non_finite(at))
-            .map(|_| {
-                Diagnostic::new(code::PLAYHEAD_INVALID, "the `Playhead` `at` must be finite")
-                    .with_path("/at")
-                    .with_help("write a finite tick count; `ludion explain L1641`")
-            })
-            .into_iter()
-            .collect()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -366,13 +283,6 @@ mod tests {
             paths(&Tween::validate_semantics(&value), "L1640"),
             ["/tracks/2/start"]
         );
-    }
-
-    #[test]
-    fn a_non_finite_playhead_is_l1641() {
-        let diagnostics = Playhead::validate_semantics(&json!({ "at": 1e39 }));
-        assert_eq!(paths(&diagnostics, "L1641"), ["/at"]);
-        assert!(Playhead::validate_semantics(&json!({ "at": -12.5 })).is_empty());
     }
 
     #[test]

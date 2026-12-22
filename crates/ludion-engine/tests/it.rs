@@ -134,6 +134,7 @@ mod paired_doc;
 mod paired_fit;
 mod paired_run;
 mod parent_joint;
+mod particle_playhead;
 mod particles;
 mod path_follow;
 mod patrol;

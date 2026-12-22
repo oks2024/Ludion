@@ -8,12 +8,13 @@ use ludion_core::time::TickRate;
 use ludion_ecs::{World, is_presentation};
 
 use crate::components::{
-    Mesh, MeshSource, Playhead, Sprite, Transform, Tween, TweenClock, TweenField, TweenTrack,
-    UiEase, UiTweenRepeat,
+    Mesh, MeshSource, PlaybackClock, Sprite, Transform, Tween, TweenField, TweenTrack, UiEase,
+    UiTweenRepeat,
 };
 use crate::diagnostics::Diagnostics;
 use crate::entity_list::EntityList;
 use crate::hierarchy::{WorldAffines, level_trs};
+use crate::playback_clock::{ClockInstant, Clocks, report_unresolved};
 
 /// How far through its curve a track is `elapsed_ticks` (`>= 0`) after its `start`: `0..=1`, before
 /// easing. Arithmetic only, no transcendentals.
@@ -114,30 +115,9 @@ pub fn tween_sample(
     ))
 }
 
-/// The instants a frame's tweens are sampled at, in ticks.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct TweenClocks {
-    /// The sim tick.
-    pub(crate) real: f64,
-    /// The gameplay instant, fractions included.
-    pub(crate) game: f64,
-    pub(crate) rate: TickRate,
-}
-
-impl TweenClocks {
-    /// The position `tween` is sampled at; `None` when its playhead does not resolve.
-    fn position(&self, world: &World, tween: &Tween) -> Option<f64> {
-        match tween.clock {
-            TweenClock::Real => Some(self.real),
-            TweenClock::Game => Some(self.game),
-            TweenClock::Playhead(id) => playhead_at(world, id),
-        }
-    }
-}
-
-fn playhead_at(world: &World, id: EntityId) -> Option<f64> {
-    let playhead = world.get::<Playhead>(id).ok().flatten()?;
-    Some(playhead.at).filter(|at| at.is_finite())
+/// The position `tween` is sampled at, in ticks; `None` when its playhead does not resolve.
+fn position(world: &World, tween: &Tween, clocks: Clocks) -> Option<f64> {
+    clocks.instant(world, tween.clock).map(ClockInstant::ticks)
 }
 
 /// Poses every entity whose [`Tween`] animates its transform, so what hangs below it follows. Runs
@@ -146,7 +126,7 @@ fn playhead_at(world: &World, id: EntityId) -> Option<f64> {
 pub(crate) fn pose(
     world: &World,
     ids: &EntityList,
-    clocks: TweenClocks,
+    clocks: Clocks,
     sim_only: bool,
     poses: &mut WorldAffines,
 ) {
@@ -157,14 +137,15 @@ pub(crate) fn pose(
         let Some(tween) = world.get::<Tween>(id).ok().flatten() else {
             continue;
         };
-        if sim_only && matches!(tween.clock, TweenClock::Playhead(p) if is_presentation(p)) {
+        if sim_only && matches!(tween.clock, PlaybackClock::Playhead(p) if is_presentation(p)) {
             continue;
         }
-        let Some(at) = clocks.position(world, tween) else {
+        let Some(at) = position(world, tween, clocks) else {
             continue;
         };
-        let sample =
-            |field| tween_sample(tween, field, at, clocks.rate).map(|[x, y, z, _]| [x, y, z]);
+        let sample = |field| {
+            tween_sample(tween, field, at, clocks.game.rate()).map(|[x, y, z, _]| [x, y, z])
+        };
         let translation = sample(TweenField::Translation);
         let rotation = sample(TweenField::Rotation);
         let scale = sample(TweenField::Scale);
@@ -188,17 +169,17 @@ pub(crate) fn pose(
 pub(crate) fn sprite(
     world: &World,
     id: EntityId,
-    clocks: TweenClocks,
+    clocks: Clocks,
 ) -> (Option<[f32; 4]>, Option<f32>) {
     let Some(tween) = world.get::<Tween>(id).ok().flatten() else {
         return (None, None);
     };
-    let Some(at) = clocks.position(world, tween) else {
+    let Some(at) = position(world, tween, clocks) else {
         return (None, None);
     };
     (
-        tween_sample(tween, TweenField::Color, at, clocks.rate),
-        tween_sample(tween, TweenField::Flash, at, clocks.rate).map(|v| v[0]),
+        tween_sample(tween, TweenField::Color, at, clocks.game.rate()),
+        tween_sample(tween, TweenField::Flash, at, clocks.game.rate()).map(|v| v[0]),
     )
 }
 
@@ -211,17 +192,17 @@ pub(crate) struct MeshTween {
 }
 
 /// The [`MeshTween`] of `id`. A `Sprite` on the entity keeps `color` and `flash`.
-pub(crate) fn mesh(world: &World, id: EntityId, clocks: TweenClocks) -> MeshTween {
+pub(crate) fn mesh(world: &World, id: EntityId, clocks: Clocks) -> MeshTween {
     if world.component_count::<Tween>() == 0 {
         return MeshTween::default();
     }
     let Some(tween) = world.get::<Tween>(id).ok().flatten() else {
         return MeshTween::default();
     };
-    let Some(at) = clocks.position(world, tween) else {
+    let Some(at) = position(world, tween, clocks) else {
         return MeshTween::default();
     };
-    let sample = |field| tween_sample(tween, field, at, clocks.rate);
+    let sample = |field| tween_sample(tween, field, at, clocks.game.rate());
     let sprite = world.get::<Sprite>(id).ok().flatten().is_some();
     MeshTween {
         color: sample(TweenField::Color).filter(|_| !sprite),
@@ -307,24 +288,15 @@ pub(crate) fn report(world: &World, ids: &EntityList, degraded: &mut Vec<(String
         let Some(tween) = world.get::<Tween>(id).ok().flatten() else {
             continue;
         };
-        if let TweenClock::Playhead(playhead) = tween.clock
-            && playhead_at(world, playhead).is_none()
-        {
-            let key = crate::diagnostics::offender_key(world, id);
-            degraded.push((
-                format!("{key}/tween-playhead"),
-                Diagnostic::new(
-                    code::TWEEN_PLAYHEAD_UNRESOLVED,
-                    format!(
-                        "{id}'s `Tween` clock names {playhead}, which has no finite `Playhead`; \
-                         the stored values are drawn"
-                    ),
-                )
-                .with_help(
-                    "point the clock at a live entity with a `Playhead`; `ludion explain L2310`",
-                ),
-            ));
-        }
+        report_unresolved(
+            world,
+            id,
+            tween.clock,
+            "Tween",
+            "tween-playhead",
+            "the stored values are drawn",
+            degraded,
+        );
         let has = |field| tween.tracks.iter().any(|track| track.field == field);
         let has_sprite = world.get::<Sprite>(id).ok().flatten().is_some();
         let has_mesh = world.get::<Mesh>(id).ok().flatten().is_some();
