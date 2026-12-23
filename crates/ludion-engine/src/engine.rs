@@ -2250,8 +2250,10 @@ impl Engine {
             // write no keyframe of the half-written world. The batch is flushed here with the
             // `system_panic` marker, so it ends at the panicking tick — the sim is paused.
             if was_running && let Some(mut recorder) = self.recorder.take() {
-                recorder.pending_ticks += 1;
-                match crate::recording::write_system_panic(&mut recorder, frame) {
+                let batched = recorder
+                    .batch_tick(self.frame())
+                    .and_then(|()| crate::recording::write_system_panic(&mut recorder, frame));
+                match batched {
                     Ok(()) => self.recorder = Some(recorder),
                     Err(e) => self.stop_recording_on_failure(&io_to_diagnostic(e)),
                 }
@@ -2416,8 +2418,8 @@ impl Engine {
         let Some(mut recorder) = self.recorder.take() else {
             return;
         };
-        recorder.pending_ticks += 1;
-        match self.free_run_keyframe(&mut recorder) {
+        let batched = recorder.batch_tick(self.frame()).map_err(io_to_diagnostic);
+        match batched.and_then(|()| self.free_run_keyframe(&mut recorder)) {
             Ok(skipped) => {
                 self.recorder = Some(recorder);
                 self.report_keyframe_skip(skipped);
@@ -3237,9 +3239,9 @@ impl Engine {
     /// render the profile to canonical text and write it crash-durably to the resolved save path.
     ///
     /// Like the audio drain, the log is a pure function of the sim, so a replay regenerates the
-    /// identical stream and it is never recorded. The disk write is out-of-sim and gated: a
-    /// replay/CI/test run leaves persistence off (the log still fills), so it never clobbers the
-    /// developer's real save. A write failure is a non-fatal `L1122` stored on the engine
+    /// identical stream and it is never recorded. The disk write is out-of-sim and gated on
+    /// [`persisting`](Engine::persisting): a test run, a replay and an in-place playback write nothing
+    /// (the log still fills), so none clobbers the player's save. A write failure is a non-fatal `L1122` stored on the engine
     /// ([`profile_save_error`](Engine::profile_save_error)) and printed on the `log` channel and
     /// stderr, so a save that silently stops persisting is visible; it never panics or stops the sim, the
     /// whole save stays on disk, and the next save request retries (a `scene.load` before that retry
@@ -3257,7 +3259,7 @@ impl Engine {
         self.session
             .profile_save_log
             .push_back(ProfileSaveEntry { frame });
-        if !self.profile_persistence {
+        if !self.persisting() {
             return;
         }
         let Some(text) = kind.emit(self.driver.world()) else {
@@ -3313,7 +3315,7 @@ impl Engine {
             return;
         }
         let stamp = state.stamp.clone();
-        let persisting = self.profile_persistence && !self.profile_off_disk;
+        let persisting = self.persisting();
         let path = self.save_root().join(crate::run_save::RUN_SAVE_PATH);
         let mut pending = state.pending.clone();
         let mut suspended = false;
@@ -3583,7 +3585,7 @@ impl Engine {
     pub(crate) fn init_run_save(&mut self) {
         let stamp = self.build_stamp();
         let mut pending = None;
-        if self.profile_persistence && !self.profile_off_disk {
+        if self.persisting() {
             let path = self.save_root().join(crate::run_save::RUN_SAVE_PATH);
             crate::player_profile::sweep_temps(&path);
             crate::run_save::backup_stale_resuming(&path);
@@ -3713,7 +3715,7 @@ impl Engine {
         let stop = std::mem::take(&mut state.stop);
         let start = state.start.take();
         state.suspended = false;
-        let persisting = self.profile_persistence && !self.profile_off_disk;
+        let persisting = self.persisting();
         let died = self
             .run_recording
             .as_ref()
@@ -3972,7 +3974,7 @@ impl Engine {
         if play.is_none() && !refresh && deletes.is_empty() {
             return;
         }
-        if self.profile_persistence && !self.profile_off_disk {
+        if self.persisting() {
             let deleted = !deletes.is_empty();
             for name in deletes {
                 self.delete_replay(&name);
@@ -5869,7 +5871,7 @@ impl Engine {
     /// Removes the temps of saves that earlier processes died inside. Boot only, and only in a host
     /// that persists: a replay or a test never touches the save directory.
     pub(crate) fn sweep_profile_debris(&self) {
-        if self.profile_kind.is_some() && self.profile_persistence && !self.profile_off_disk {
+        if self.profile_kind.is_some() && self.persisting() {
             crate::player_profile::sweep_temps(&self.save_root().join(&self.profile_rel_path));
         }
     }

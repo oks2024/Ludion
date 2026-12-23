@@ -1,16 +1,22 @@
 //! In-window replay playback: `EngineBuilder::replay_playback` installs a `ReplayPlayback` resource; a
 //! persisting host turns its own live engine into the replay of a recording and back.
 
+use ludion_core::ids::EntityId;
 use ludion_core::rng::DeterministicRng;
 use ludion_core::time::FrameIndex;
 use ludion_ecs::{SystemCtx, World};
 use ludion_engine::{
     Engine, EngineBuilder, PlaybackInput, PlaybackOutcome, PlaybackSpeed, Profile, ReplayPlayback,
     ReplayPlaybackConfig, RunRecording, RunRecordingConfig, Shutdown, replay_hashes_with,
+    replay_with,
 };
 use ludion_protocol::{
     Command, ResponseBody,
-    command::{InputInjectParams, RenderSizeParams},
+    command::{
+        ComponentSetParams, InputInjectParams, PrefabApplyParams, PrefabCreateParams,
+        PrefabSpawnParams, RenderSizeParams, SceneSaveParams,
+    },
+    replay::{ReplayReader, ReplayWriter},
 };
 use ludion_sim::{Device, DeviceFacts, GamepadFamily, InputState, Key, WorldHash};
 use schemars::JsonSchema;
@@ -895,4 +901,234 @@ fn playback_runs_on_the_recordings_devices_and_returns_to_the_machines() {
             }
         );
     }
+}
+
+/// Every file below `dir` with its bytes.
+fn folder(dir: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    let mut files = std::collections::BTreeMap::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            files.extend(folder(&path));
+        } else {
+            let bytes = std::fs::read(&path).unwrap();
+            files.insert(path, bytes);
+        }
+    }
+    files
+}
+
+/// Appends `command` to the recording `name`, as a file no recorder wrote, and returns its bytes.
+fn plant(dir: &Path, name: &str, command: &Command) -> Vec<u8> {
+    let path = dir.join(format!("save/replays/{name}.lrp"));
+    let bytes = std::fs::read(&path).unwrap();
+    let reader = ReplayReader::new(&bytes).unwrap();
+    let records = reader.records().unwrap();
+    let end = records.last().unwrap().frame();
+    let mut writer = ReplayWriter::new(Vec::new(), reader.header()).unwrap();
+    for record in &records {
+        writer.write_record(record).unwrap();
+    }
+    writer.write_command(end, command).unwrap();
+    let planted = writer.into_inner().unwrap();
+    std::fs::write(&path, &planted).unwrap();
+    planted
+}
+
+const CRATE: &str = "format: 1\nkind: prefab\nname: crate\nentities:\n  - name: base\n    components:\n      Transform:\n        translation:\n          - 1.0\n          - 0.0\n          - 0.0\n  - name: lid\n    components:\n      Transform: {}\n      Parent:\n        index: 0\n        generation: 0\n";
+
+/// Records a run that spawns a prefab and moves it, then plants `command(tally, instance)`, a
+/// write that the replayed world would carry out.
+fn planted(dir: &Path, command: impl Fn(EntityId, EntityId) -> Command) -> Vec<u8> {
+    std::fs::write(dir.join("crate.prefab.yaml"), CRATE).unwrap();
+    let mut engine = boot(game(dir, true, None));
+    engine
+        .world_mut()
+        .resource_mut::<RunRecording>()
+        .unwrap()
+        .start("run");
+    engine.advance_live();
+    let reply = engine
+        .execute(Command::PrefabSpawn(PrefabSpawnParams {
+            path: "crate.prefab.yaml".into(),
+            transform: None,
+            name: Some("box".into()),
+            presentation: false,
+        }))
+        .unwrap();
+    let ResponseBody::PrefabSpawned { entities } = reply.body else {
+        panic!("{:?}", reply.body);
+    };
+    let instance = entities[0];
+    engine
+        .execute(Command::ComponentSet(ComponentSetParams {
+            entity: entities[1],
+            component: "Transform".into(),
+            value: json!({"translation": [0.0, 7.0, 0.0]}),
+        }))
+        .unwrap();
+    let world = engine.world();
+    let tally = world
+        .entities()
+        .find(|&id| world.get::<Tally>(id).is_ok())
+        .unwrap();
+    for _ in 0..3 {
+        engine.advance_live();
+    }
+    engine
+        .world_mut()
+        .resource_mut::<RunRecording>()
+        .unwrap()
+        .stop();
+    engine.advance_live();
+    drop(engine);
+    plant(dir, "run", &command(tally, instance))
+}
+
+/// Builds a command from the tally's entity and the spawned instance.
+type Plant = fn(EntityId, EntityId) -> Command;
+
+/// The three commands that write the replayed world to disk, each aimed where it would succeed.
+fn file_writes() -> [(&'static str, Plant); 3] {
+    [
+        ("save", |_, _| {
+            Command::SceneSave(SceneSaveParams {
+                path: "hub.yaml".into(),
+                force: true,
+            })
+        }),
+        ("create", |tally, _| {
+            Command::PrefabCreate(PrefabCreateParams {
+                entities: vec![tally],
+                path: "made.prefab.yaml".into(),
+            })
+        }),
+        ("apply", |_, instance| {
+            Command::PrefabApply(PrefabApplyParams {
+                instance,
+                parts: None,
+            })
+        }),
+    ]
+}
+
+#[test]
+fn a_replay_holding_a_file_write_is_refused_by_a_plain_replay() {
+    for (tag, command) in file_writes() {
+        let dir = fresh_dir(&format!("planted-replay-{tag}"));
+        let bytes = planted(&dir, command);
+        let before = folder(&dir);
+        let result = replay_hashes_with(game(&dir, false, None), &bytes, &dir);
+        assert_eq!(folder(&dir), before, "{tag} changed the folder");
+        assert_eq!(result.expect_err(tag).code.as_str(), "L3010", "{tag}");
+    }
+}
+
+#[test]
+fn a_replay_holding_a_file_write_is_refused_by_playback() {
+    for (tag, command) in file_writes() {
+        let dir = fresh_dir(&format!("planted-playback-{tag}"));
+        planted(&dir, command);
+        let mut engine = boot(game(&dir, true, None));
+        let before = folder(&dir);
+        playback(&mut engine).play("run", "hub.yaml");
+        engine.advance_live();
+        let played = engine.playing().map(str::to_owned);
+        while engine.playing().is_some() {
+            engine.advance_live();
+        }
+        assert_eq!(folder(&dir), before, "{tag} changed the folder");
+        assert_eq!(played, None, "{tag} started playing");
+        match outcome(&engine) {
+            Some(PlaybackOutcome::Refused { diagnostic, .. }) => {
+                assert_eq!(diagnostic.code.as_str(), "L3010", "{tag}");
+            }
+            other => panic!("{tag}: {other:?}"),
+        }
+        assert_eq!(engine.frame().as_u64(), 1, "the live world is untouched");
+    }
+}
+
+/// A game that saves its profile on tick 2, so a replay of its run saves too.
+fn saving_game(dir: &Path) -> EngineBuilder {
+    probe_game(dir).system("save_on_tick", |world: &mut World, ctx: &SystemCtx| {
+        if ctx.frame.as_u64() == 2
+            && let Some(profile) = world.resource_mut::<Profile<Save>>()
+        {
+            profile.save();
+        }
+    })
+}
+
+/// Records a run `name` that saves a profile holding 42, then replaces the file with one holding
+/// 99, the player's own. Returns the file and its text.
+fn record_saving_run(dir: &Path) -> (PathBuf, String) {
+    std::fs::write(dir.join("probe.yaml"), PROBE_HUB).unwrap();
+    let mut engine = saving_game(dir).build().unwrap();
+    engine.load_inline_scene(PROBE_HUB).unwrap();
+    set_pending(&mut engine, 42);
+    engine
+        .world_mut()
+        .resource_mut::<RunRecording>()
+        .unwrap()
+        .start("run");
+    for _ in 0..6 {
+        engine.advance_live();
+    }
+    engine
+        .world_mut()
+        .resource_mut::<RunRecording>()
+        .unwrap()
+        .stop();
+    engine.advance_live();
+    let file = dir.join("save/profile.yaml");
+    let mine = "format: 1\nkind: profile\npending_run: 99\n".to_string();
+    std::fs::write(&file, &mine).unwrap();
+    (file, mine)
+}
+
+#[test]
+fn a_playback_never_writes_the_players_profile() {
+    let dir = fresh_dir("profile-playback");
+    let (file, mine) = record_saving_run(&dir);
+    let mut engine = saving_game(&dir).build().unwrap();
+    engine.load_inline_scene(PROBE_HUB).unwrap();
+    playback(&mut engine).play("run", "probe.yaml");
+    engine.advance_live();
+    assert_eq!(engine.playing(), Some("run"));
+    let mut saves = 0;
+    while engine.playing().is_some() {
+        saves = saves.max(engine.profile_save_log().len());
+        engine.advance_live();
+    }
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), mine);
+    assert!(saves > 0, "the replayed world still asks for its save");
+
+    set_pending(&mut engine, 7);
+    engine
+        .world_mut()
+        .resource_mut::<Profile<Save>>()
+        .unwrap()
+        .save();
+    engine.advance_live();
+    let written = std::fs::read_to_string(&file).unwrap();
+    assert!(written.contains("pending_run: 7"), "{written}");
+}
+
+#[test]
+fn a_replay_by_a_persisting_builder_never_writes_the_players_profile() {
+    let dir = fresh_dir("profile-replay");
+    let (file, mine) = record_saving_run(&dir);
+    let bytes = std::fs::read(dir.join("save/replays/run.lrp")).unwrap();
+    replay_hashes_with(saving_game(&dir), &bytes, &dir).unwrap();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), mine);
+
+    let engine = replay_with(saving_game(&dir), &bytes, &dir, |_, _| {
+        Ok(std::ops::ControlFlow::Continue(()))
+    })
+    .unwrap();
+    assert!(
+        !engine.profile_save_log().is_empty(),
+        "the replayed world still asks for its save"
+    );
 }

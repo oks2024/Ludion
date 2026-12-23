@@ -20,7 +20,9 @@ use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
 use ludion_core::time::FrameIndex;
 use ludion_protocol::Command;
-use ludion_protocol::command::{InputInjectParams, RenderSizeParams, SimStepParams};
+use ludion_protocol::command::{
+    InputInjectParams, MAX_STEP_TICKS, RenderSizeParams, SimStepParams,
+};
 use ludion_protocol::replay::{ReplayHeader, ReplayReader, ReplayRecord, SceneRef};
 use ludion_sim::{DeviceFacts, WorldHash};
 use serde_json::Value;
@@ -28,6 +30,7 @@ use serde_json::Value;
 use crate::builder::EngineBuilder;
 use crate::commands::{collapse, render};
 use crate::engine::Engine;
+use crate::recording::replayable_command;
 
 /// Applies `commands` to `engine` in order, returning the per-frame `WorldHash` trace.
 ///
@@ -686,6 +689,35 @@ fn tick_overflow(message: String) -> Diagnostic {
     )
 }
 
+/// The refusal of a command record a recorder never writes, such as a file write.
+fn unrecorded_command(frame: FrameIndex, command: &Command) -> Diagnostic {
+    Diagnostic::new(
+        code::REPLAY_FORMAT,
+        format!(
+            "replay command record at frame {} holds `{}`, which no recorder writes as a command",
+            frame.as_u64(),
+            command.method()
+        ),
+    )
+    .with_help(
+        "nothing was replayed; the file was not written by the engine's recorder, so re-record the \
+         session",
+    )
+}
+
+/// The refusal of a `sim.step` record longer than a recorder writes, which would replay without end.
+fn oversized_step(frame: FrameIndex, ticks: u64) -> Diagnostic {
+    Diagnostic::new(
+        code::REPLAY_FORMAT,
+        format!(
+            "replay sim.step record at frame {} asks for {ticks} ticks; the most one step may run \
+             is {MAX_STEP_TICKS}",
+            frame.as_u64()
+        ),
+    )
+    .with_help("the file was not written by the engine's recorder; re-record the session")
+}
+
 /// Refuses a replay whose drive actions reset or jump the sim frame, which makes a frame window or a
 /// divergence frame ambiguous: a `scene.load` after any tick (a load before the first tick resets
 /// 0 → 0), or an `engine.restore` anywhere. `label` names the mode in the `L3021` message.
@@ -852,6 +884,9 @@ pub(crate) fn scan_replay(
         let prior_step_end = step_end.take();
         match record {
             ReplayRecord::Command { frame, command } => {
+                if !replayable_command(&command) {
+                    return Err(unrecorded_command(frame, &command));
+                }
                 if let Command::SimStep(params) = &command
                     && params.ticks > 0
                 {
@@ -866,6 +901,9 @@ pub(crate) fn scan_replay(
                             ))
                         })?;
                     step_end = Some(FrameIndex::new(last));
+                    if params.ticks > MAX_STEP_TICKS {
+                        return Err(oversized_step(frame, params.ticks));
+                    }
                 }
                 actions.push(command_action(frame, command));
             }
@@ -1563,6 +1601,157 @@ mod recorded_extent_tests {
             error.message.contains("render.size record at frame 3"),
             "{}",
             error.message
+        );
+    }
+}
+
+#[cfg(test)]
+mod scan_refusal_tests {
+    //! What a replay file may ask an engine to do, checked before one exists.
+
+    use super::*;
+    use crate::recording::{RecordKind, record_kind};
+    use ludion_protocol::replay::{ReplayWriter, SceneRef};
+    use serde_json::json;
+
+    /// A file holding `command` as a plain command record at frame 3.
+    fn scan(command: &Command) -> Result<ReplayScan, Diagnostic> {
+        let header = ReplayHeader {
+            format_version: ludion_protocol::replay::REPLAY_FORMAT_VERSION,
+            engine_version: "0.0.0".into(),
+            protocol_version: ludion_protocol::PROTOCOL_VERSION,
+            schema_hash: ludion_protocol::schema::schema_hash(),
+            scene: SceneRef::Inline {
+                document: "format: 1\n".into(),
+            },
+            seed: 0,
+            profile: None,
+            render_extent: None,
+            replay_content_hash: None,
+            game: None,
+            save_docs: Default::default(),
+        };
+        let mut writer = ReplayWriter::new(Vec::new(), &header).unwrap();
+        writer.write_command(FrameIndex::new(3), command).unwrap();
+        let bytes = writer.into_inner().unwrap();
+        scan_replay(&ReplayReader::new(&bytes).unwrap(), Keyframes::Skip)
+    }
+
+    /// One command per method, and both forms of `render.size`.
+    fn samples() -> Vec<Command> {
+        let id = json!({"index": 1, "generation": 0});
+        let path = json!({"path": "a.yaml"});
+        let name = json!({"name": "slot"});
+        let component = json!({"entity": id, "component": "Transform"});
+        let none = serde_json::Value::Null;
+        [
+            ("scene.load", path.clone()),
+            ("scene.save", path.clone()),
+            ("scene.check", path.clone()),
+            ("entity.spawn", json!({})),
+            ("entity.destroy", json!({"entity": id})),
+            (
+                "entity.reparent",
+                json!({"entity": id, "parent": null, "keep": "world"}),
+            ),
+            ("prefab.spawn", path.clone()),
+            ("prefab.create", json!({"entities": [id], "path": "a.yaml"})),
+            ("prefab.apply", json!({"instance": id})),
+            ("prefab.revert", json!({"instance": id})),
+            ("prefab.unpack", json!({"instance": id})),
+            ("prefab.overrides", json!({})),
+            ("map.spawn", json!({"map": "a.yaml"})),
+            ("prefab.despawn", json!({"root": id})),
+            (
+                "component.set",
+                json!({"entity": id, "component": "Transform", "value": {}}),
+            ),
+            ("component.get", component.clone()),
+            ("component.remove", component),
+            ("query.entities", json!({})),
+            ("sim.pause", none.clone()),
+            ("sim.resume", none.clone()),
+            ("sim.step", json!({"ticks": 1})),
+            ("sim.set_speed", json!({"speed": 2.0})),
+            ("sim.hash", none.clone()),
+            ("input.inject", json!({"event": {}})),
+            ("render.screenshot", json!({})),
+            ("render.dump_graph", none.clone()),
+            ("render.dump_timings", none.clone()),
+            ("render.bounds", json!({})),
+            ("render.gi_rebake", json!({})),
+            ("render.size", json!({})),
+            ("render.size", json!({"width": 640, "height": 360})),
+            ("render.view", json!({})),
+            ("render.debug", json!({})),
+            ("stream.subscribe", json!({"channel": "log"})),
+            ("stream.unsubscribe", json!({"sub": 1})),
+            ("asset.reload", json!({})),
+            ("engine.describe", none.clone()),
+            ("engine.snapshot", none.clone()),
+            ("engine.restore", json!({"snapshot": {}})),
+            ("engine.shutdown", none.clone()),
+            ("profile.capture", json!({"frames": 1})),
+            ("ai.describe", none.clone()),
+            ("checkpoint.list", none.clone()),
+            ("checkpoint.capture", name.clone()),
+            ("checkpoint.restore", name.clone()),
+            ("checkpoint.discard", name),
+            ("sequence.play", json!({"sequence": "a.yaml"})),
+            ("sequence.seek", json!({"player": id, "tick": 1})),
+            ("sequence.skip", json!({"player": id})),
+            ("terrain.sample", json!({"x": 0.0, "z": 0.0})),
+        ]
+        .into_iter()
+        .map(|(method, params)| {
+            let mut value = json!({"method": method});
+            if !params.is_null() {
+                value["params"] = params;
+            }
+            serde_json::from_value(value)
+                .unwrap_or_else(|error| panic!("the {method} sample: {error}"))
+        })
+        .collect()
+    }
+
+    #[test]
+    fn only_what_a_recorder_writes_as_a_command_is_accepted() {
+        let samples = samples();
+        for method in Command::METHODS {
+            assert!(
+                samples.iter().any(|command| command.method() == *method),
+                "no sample for {method}"
+            );
+        }
+        for command in samples {
+            let method = command.method();
+            let recorded = record_kind(&command) == Some(RecordKind::Command);
+            match scan(&command) {
+                Ok(_) => assert!(recorded || method == "scene.load", "{method} was accepted"),
+                Err(error) => {
+                    assert!(!recorded && method != "scene.load", "{method}: {error}");
+                    assert_eq!(error.code, code::REPLAY_FORMAT);
+                    assert!(
+                        error.message.contains(method) && error.message.contains("frame 3"),
+                        "{error}"
+                    );
+                    assert!(error.help.is_some(), "{error}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_step_over_the_cap_is_refused() {
+        let step = |ticks| Command::SimStep(SimStepParams { ticks, hash: false });
+        assert!(scan(&step(MAX_STEP_TICKS)).is_ok());
+        let error = scan(&step(MAX_STEP_TICKS + 1))
+            .map(|_| ())
+            .expect_err("over the cap");
+        assert_eq!(error.code, code::REPLAY_FORMAT);
+        assert!(
+            error.message.contains("sim.step") && error.message.contains("frame 3"),
+            "{error}"
         );
     }
 }

@@ -27,7 +27,7 @@ use std::io::{self, Write};
 
 use ludion_core::time::FrameIndex;
 use ludion_protocol::Command;
-use ludion_protocol::command::{RenderSizeParams, SimStepParams};
+use ludion_protocol::command::{MAX_STEP_TICKS, RenderSizeParams, SimStepParams};
 use ludion_protocol::replay::ReplayWriter;
 use serde_json::Value;
 
@@ -148,6 +148,16 @@ pub(crate) fn record_kind(command: &Command) -> Option<RecordKind> {
     }
 }
 
+/// Whether a replay file may hold `command` as a command record: what [`record_kind`] has the
+/// recorder write as one, and `scene.load`, which recordings older than their `SceneLoad` record hold.
+pub(crate) fn replayable_command(command: &Command) -> bool {
+    match record_kind(command) {
+        Some(RecordKind::Command) => true,
+        Some(RecordKind::SceneLoad) => matches!(command, Command::SceneLoad(_)),
+        Some(RecordKind::Input) | None => false,
+    }
+}
+
 /// An active recording sink plus its keyframe bookkeeping.
 pub(crate) struct Recorder {
     /// The framed replay writer over the caller-supplied sink.
@@ -163,8 +173,8 @@ pub(crate) struct Recorder {
     /// host free-runs through [`advance_live`](crate::Engine::advance_live) — which never dispatches
     /// a `sim.step` — so these ticks have no command record of their own. They are batched here and
     /// flushed as a single `SimStep` command record ([`flush_pending_ticks`]) just before any delta
-    /// (input / command / doc-reload), at each keyframe and at a system panic (with
-    /// its marker), so a replay advances the frame the same way a lockstep recording's explicit `sim.step` records do — without emitting one
+    /// (input / command / doc-reload), at each keyframe, at [`MAX_STEP_TICKS`] and at a system panic
+    /// (with its marker), so a replay advances the frame the same way a lockstep recording's explicit `sim.step` records do — without emitting one
     /// tiny record per tick. Always `0` for a lockstep session (its ticks arrive as `sim.step`
     /// commands, recorded through [`RecordKind::Command`], so this batching path never fires). A
     /// `SceneSwitch` record is written mid-tick without a flush, so it can precede the `SimStep` that
@@ -186,6 +196,17 @@ impl Recorder {
             records_at_mark: 0,
             pending_ticks: 0,
         }
+    }
+
+    /// Batches one free-run tick that advanced the sim to `batch_end`, flushing a batch that has
+    /// reached [`MAX_STEP_TICKS`]: a replay refuses a longer `sim.step`, and the keyframe interval
+    /// that otherwise bounds a batch is the game's to set.
+    pub(crate) fn batch_tick(&mut self, batch_end: FrameIndex) -> io::Result<()> {
+        self.pending_ticks += 1;
+        if self.pending_ticks >= MAX_STEP_TICKS {
+            flush_pending_ticks(self, batch_end)?;
+        }
+        Ok(())
     }
 }
 
@@ -395,8 +416,45 @@ mod tests {
         ComponentGetParams, ComponentRemoveParams, EntitySpawnParams, InputInjectParams,
         RenderSizeParams, SceneLoadParams,
     };
+    use ludion_protocol::replay::{ReplayReader, ReplayRecord};
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Clone, Default)]
+    struct Sink(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for Sink {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// The `(start frame, ticks)` of every `sim.step` record in `sink`.
+    fn steps(sink: &Sink) -> Vec<(u64, u64)> {
+        let bytes = sink.0.lock().unwrap().clone();
+        ReplayReader::new(&bytes)
+            .unwrap()
+            .records()
+            .unwrap()
+            .into_iter()
+            .filter_map(|record| match record {
+                ReplayRecord::Command {
+                    frame,
+                    command: Command::SimStep(params),
+                } => Some((frame.as_u64(), params.ticks)),
+                _ => None,
+            })
+            .collect()
+    }
 
     fn recorder() -> Recorder {
+        recorder_into(Sink::default())
+    }
+
+    fn recorder_into(sink: Sink) -> Recorder {
         let header = ludion_protocol::replay::ReplayHeader {
             format_version: ludion_protocol::replay::REPLAY_FORMAT_VERSION,
             engine_version: "0.0.0".into(),
@@ -412,7 +470,7 @@ mod tests {
             game: None,
             save_docs: Default::default(),
         };
-        let sink = Box::new(Vec::new()) as Box<dyn Write + Send>;
+        let sink = Box::new(sink) as Box<dyn Write + Send>;
         let writer = ludion_protocol::replay::ReplayWriter::new(sink, &header).unwrap();
         Recorder::new(writer, 60, FrameIndex::ZERO)
     }
@@ -514,5 +572,39 @@ mod tests {
             })),
             Some(RecordKind::Command),
         );
+    }
+
+    /// A free-run batch is cut at the cap, so no `sim.step` record asks for more than a replay runs.
+    #[test]
+    fn a_batch_past_the_step_cap_is_written_as_records_within_it() {
+        let sink = Sink::default();
+        let mut recorder = recorder_into(sink.clone());
+        let start = 10;
+        let end = start + MAX_STEP_TICKS + 1;
+        recorder.pending_ticks = MAX_STEP_TICKS - 1;
+        recorder.batch_tick(FrameIndex::new(end - 1)).unwrap();
+        recorder.batch_tick(FrameIndex::new(end)).unwrap();
+        flush_pending_ticks(&mut recorder, FrameIndex::new(end)).unwrap();
+        assert_eq!(
+            steps(&sink),
+            [(start, MAX_STEP_TICKS), (start + MAX_STEP_TICKS, 1)]
+        );
+    }
+
+    /// A tick that reaches the cap and panics is still followed by its marker.
+    #[test]
+    fn a_panic_on_the_tick_that_fills_the_batch_follows_its_step() {
+        let sink = Sink::default();
+        let mut recorder = recorder_into(sink.clone());
+        recorder.pending_ticks = MAX_STEP_TICKS - 1;
+        recorder
+            .batch_tick(FrameIndex::new(MAX_STEP_TICKS))
+            .unwrap();
+        write_system_panic(&mut recorder, FrameIndex::new(MAX_STEP_TICKS - 1)).unwrap();
+        let bytes = sink.0.lock().unwrap().clone();
+        let records = ReplayReader::new(&bytes).unwrap().records().unwrap();
+        assert_eq!(records.len(), 2);
+        assert!(matches!(records[1], ReplayRecord::SystemPanic { .. }));
+        assert_eq!(steps(&sink), [(0, MAX_STEP_TICKS)]);
     }
 }

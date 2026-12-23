@@ -3185,6 +3185,95 @@ mod replay_root_tests {
         );
     }
 
+    /// Every file below `dir` with its bytes.
+    fn folder(dir: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+        let mut files = std::collections::BTreeMap::new();
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                files.extend(folder(&path));
+            } else {
+                let bytes = std::fs::read(&path).unwrap();
+                files.insert(path, bytes);
+            }
+        }
+        files
+    }
+
+    /// A replay file that asks for a `scene.save` is refused by both offline flags, and the
+    /// content root is left as it was.
+    #[test]
+    fn replay_verify_and_frames_refuse_a_planted_file_write() {
+        use ludion_protocol::replay::{ReplayReader, ReplayWriter};
+        let dir = fresh_dir("planted-write");
+        let content = dir.join("content");
+        let scene = content.join("stage.yaml");
+        write(&content, "stage.yaml", SCENE);
+        write(&content, "weapons/crossbow.yaml", CROSSBOW);
+        let replay = dir.join("planted.lrp");
+
+        // A real recording, so nothing but the planted record can be refused.
+        let mut engine = game(&scene).project_root(&content).build().unwrap();
+        engine.load_inline_scene(SCENE).unwrap();
+        engine
+            .set_recording(std::fs::File::create(&replay).unwrap())
+            .unwrap();
+        engine.stop_recording().unwrap();
+        let recorded = std::fs::read(&replay).unwrap();
+        let reader = ReplayReader::new(&recorded).unwrap();
+        let mut writer = ReplayWriter::new(Vec::new(), reader.header()).unwrap();
+        for record in reader.records().unwrap() {
+            writer.write_record(&record).unwrap();
+        }
+        writer
+            .write_command(
+                ludion_core::time::FrameIndex::ZERO,
+                &ludion_protocol::Command::SceneSave(ludion_protocol::command::SceneSaveParams {
+                    path: "saved.yaml".into(),
+                    force: true,
+                }),
+            )
+            .unwrap();
+        let bytes = writer.into_inner().unwrap();
+        std::fs::write(&replay, &bytes).unwrap();
+        let before = folder(&dir);
+        let frames = dir.join("frames");
+        let root = replay_project_root(None, Some(&scene), &replay);
+
+        let verified = ludion_engine::verify_replay_keyframes(game(&scene), &bytes, &root);
+        let rendered = ludion_engine::replay_render_frames(
+            game(&scene),
+            &bytes,
+            &root,
+            ludion_engine::ReplayFramesRequest {
+                from: 0,
+                to: None,
+                width: 64,
+                height: 36,
+                debug: ludion_engine::DebugCategories::None,
+            },
+            |_, _| Ok(()),
+        );
+        let verify_exit = run_replay_verify(game(&scene), &replay, None);
+        let args = RunArgs::try_parse_from([
+            "game",
+            "--replay-frames",
+            replay.to_str().unwrap(),
+            "--frames-out",
+            frames.to_str().unwrap(),
+        ])
+        .unwrap();
+        let frames_exit = run_replay_frames(game(&scene), &replay, &args, None);
+
+        let mut after = folder(&dir);
+        after.retain(|path, _| !path.starts_with(&frames));
+        assert_eq!(after, before, "the content root changed");
+        assert_eq!(verified.map(|_| ()).unwrap_err().code.as_str(), "L3010");
+        assert_eq!(rendered.map(|_| ()).unwrap_err().code.as_str(), "L3010");
+        assert_eq!(verify_exit, ExitCode::FAILURE);
+        assert_eq!(frames_exit, ExitCode::FAILURE);
+    }
+
     /// The root rule itself, in the shapes a game presents it with. The first is vigil's: the
     /// replay committed at the game root, where a bare file name's parent is the empty path — which
     /// walks nothing at all.

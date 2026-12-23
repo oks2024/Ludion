@@ -13271,6 +13271,8 @@ sequence of `{kind, frame, body}` records — each body an independent zstd fram
 covers the structural failures: the wrong magic, a format version this engine does not read, a file
 truncated inside a header or record, an unknown record kind, or a header/record body that is not
 valid JSON once decompressed. (A zstd frame that fails to *inflate* is reported separately as L3011.)
+It also refuses, before anything is replayed, a record no recorder writes: a command that is not
+recorded, such as a file write, or a `sim.step` over the most ticks one step may run.
 
 The same code refuses a replay recorded against a different protocol version. Its header also
 records a description-stripped wire schema hash and a replay content hash (the record schema, the
