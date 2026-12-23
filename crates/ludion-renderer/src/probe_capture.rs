@@ -15,7 +15,7 @@ use crate::probe::{MAX_PROBES, probe_rank};
 use crate::probe_store;
 use crate::quality::{Quality, QualityParams};
 use crate::render::Renderer;
-use crate::scene::{ProbeWorld, RenderCamera, RenderScene, Silhouettes, SkyMode};
+use crate::scene::{ProbeWorld, RenderCamera, RenderScene, Silhouettes};
 use ludion_core::ids::EntityId;
 
 const CAPTURE_NEAR: f32 = 0.05;
@@ -42,7 +42,8 @@ fn face_camera(position: Vec3, face: u32) -> RenderCamera {
     }
 }
 
-/// `scene` seen from one probe face: the lit world only, the ground included. The overlay content,
+/// `scene` seen from one probe face: the lit world only, the ground included, under its own sky (an
+/// atmosphere at the capture world's sun, so the capture is drawn and lit by the same air). The overlay content,
 /// the screen-space effects and the sun disc (the IBL excludes it, so a probe does too) are
 /// dropped; the tables the caches key on stay. Of the caches, only the three keyed ones that take
 /// `CacheEviction` (`Renderer::resolve_textures`, `resolve_mesh_textures`, `resolve_mesh_assets`)
@@ -86,7 +87,6 @@ pub(crate) fn face_scene(scene: &RenderScene, position: Vec3, face: u32) -> Rend
     out.clouds = None;
     out.stars = None;
     out.nebula = None;
-    out.sky = SkyMode::Gradient;
     out.debug_lines.clear();
     out.probes.clear();
     // A face is lit with the anchored box: a fit to a 90° face camera means nothing.
@@ -585,7 +585,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::ibl::tests::{face_dir, read_rgba16_mips, test_env};
     use crate::probe::{ProbeData, ProbeVolume};
-    use crate::scene::{MeshInstance, MeshShape, SunData};
+    use crate::scene::{MeshInstance, MeshShape, SkyMode, SunData};
     use ludion_core::math::glam::{Mat3, Quat};
 
     #[test]
@@ -623,7 +623,22 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_face_scene_carries_the_gradient_sky_and_no_stars_or_nebula() {
+    fn a_gradient_world_key_keeps_its_value() {
+        let key = probe_store::world_key(
+            &face_scene(&lit_scene(), Vec3::ZERO, 0),
+            &crate::quality::Quality::FULL,
+            &crate::quality::QualityParams::MEDIUM,
+            0,
+            64,
+        );
+        assert_eq!(
+            key, 6_534_099_798_064_371_565,
+            "recorded before the sky entered the key"
+        );
+    }
+
+    #[test]
+    fn a_face_scene_carries_the_sky_and_no_stars_or_nebula() {
         let mut scene = RenderScene::empty((64, 64));
         scene.stars = Some(crate::StarsData {
             seed: 1,
@@ -639,7 +654,7 @@ pub(crate) mod tests {
         });
         scene.sky = SkyMode::Atmosphere { sun: Vec3::ONE };
         let face = face_scene(&scene, Vec3::ZERO, 0);
-        assert_eq!(face.sky, SkyMode::Gradient);
+        assert_eq!(face.sky, scene.sky);
         assert!(face.stars.is_none());
         assert!(face.nebula.is_none());
     }

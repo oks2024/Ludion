@@ -18,7 +18,7 @@ pub const AMBIENT_GRID: u32 = 8;
 
 /// `ATMOSPHERE_STEPS`, hoisted from WGSL `const ATMOSPHERE_STEPS: u32`.
 ///
-/// Declared in `atmosphere_lut.wgsl`, `sky_atmosphere.wgsl`, `sky_cloud_layer.wgsl`, `sky_cloud_march.wgsl`, `sky_volume.wgsl`.
+/// Declared in `atmosphere_lut.wgsl`, `ibl.wgsl`, `sky_atmosphere.wgsl`, `sky_cloud_layer.wgsl`, `sky_cloud_march.wgsl`, `sky_volume.wgsl`.
 pub const ATMOSPHERE_STEPS: u32 = 32;
 
 /// `BINS`, hoisted from WGSL `const BINS: u32`.
@@ -1614,6 +1614,19 @@ const _: () = assert!(core::mem::offset_of!(SkyColors, zenith) == 0);
 const _: () = assert!(core::mem::offset_of!(SkyColors, horizon) == 16);
 const _: () = assert!(core::mem::offset_of!(SkyColors, ground) == 32);
 
+/// WGSL `struct SkySun`.
+///
+/// Declared in `ibl.wgsl`.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub struct SkySun {
+    pub direction: [f32; 4],
+    pub color: [f32; 4],
+}
+const _: () = assert!(core::mem::size_of::<SkySun>() == 32);
+const _: () = assert!(core::mem::offset_of!(SkySun, direction) == 0);
+const _: () = assert!(core::mem::offset_of!(SkySun, color) == 16);
+
 /// WGSL `struct SlabParams`.
 ///
 /// Declared in `sky_cloud_layer.wgsl`, `sky_cloud_march.wgsl`, `sky_volume.wgsl`.
@@ -2757,6 +2770,10 @@ pub const REFL_PROBE_CUBES_BINDING: u32 = 9;
 pub const SILHOUETTE_DEPTH_TEX_GROUP: u32 = 0;
 pub const SILHOUETTE_DEPTH_TEX_BINDING: u32 = 9;
 
+/// `sky_sun` — `@group(0) @binding(9)`, in `ibl.wgsl`.
+pub const SKY_SUN_GROUP: u32 = 0;
+pub const SKY_SUN_BINDING: u32 = 9;
+
 /// `bake_hit_cache` — `@group(0) @binding(10)`, in `gi_bake.wgsl`.
 pub const BAKE_HIT_CACHE_GROUP: u32 = 0;
 pub const BAKE_HIT_CACHE_BINDING: u32 = 10;
@@ -2773,6 +2790,10 @@ pub const LENS_TEX_BINDING: u32 = 10;
 pub const PROBE_LIST_GROUP: u32 = 0;
 pub const PROBE_LIST_BINDING: u32 = 10;
 
+/// `sky_t_lut` — `@group(0) @binding(10)`, in `ibl.wgsl`.
+pub const SKY_T_LUT_GROUP: u32 = 0;
+pub const SKY_T_LUT_BINDING: u32 = 10;
+
 /// `filter_vis_in` — `@group(0) @binding(11)`, in `gi_bake.wgsl`.
 pub const FILTER_VIS_IN_GROUP: u32 = 0;
 pub const FILTER_VIS_IN_BINDING: u32 = 11;
@@ -2784,6 +2805,10 @@ pub const LUT_TEX_BINDING: u32 = 11;
 /// `probe_mask` — `@group(0) @binding(11)`, in `probe_debug.wgsl`, `reflections.wgsl`.
 pub const PROBE_MASK_GROUP: u32 = 0;
 pub const PROBE_MASK_BINDING: u32 = 11;
+
+/// `sky_ms_lut` — `@group(0) @binding(11)`, in `ibl.wgsl`.
+pub const SKY_MS_LUT_GROUP: u32 = 0;
+pub const SKY_MS_LUT_BINDING: u32 = 11;
 
 /// `exposure_tex` — `@group(0) @binding(12)`, in `composite.wgsl`.
 pub const EXPOSURE_TEX_GROUP: u32 = 0;
@@ -2797,6 +2822,10 @@ pub const FILTER_R_IN_BINDING: u32 = 12;
 pub const PROBE_LIVE_GROUP: u32 = 0;
 pub const PROBE_LIVE_BINDING: u32 = 12;
 
+/// `sky_lut_samp` — `@group(0) @binding(12)`, in `ibl.wgsl`.
+pub const SKY_LUT_SAMP_GROUP: u32 = 0;
+pub const SKY_LUT_SAMP_BINDING: u32 = 12;
+
 /// `filter_g_in` — `@group(0) @binding(13)`, in `gi_bake.wgsl`.
 pub const FILTER_G_IN_GROUP: u32 = 0;
 pub const FILTER_G_IN_BINDING: u32 = 13;
@@ -2809,6 +2838,10 @@ pub const REFL_PROBE_EMISSIVE_BINDING: u32 = 13;
 pub const SAMP_GROUP: u32 = 0;
 pub const SAMP_BINDING: u32 = 13;
 
+/// `sky_directions` — `@group(0) @binding(13)`, in `ibl.wgsl`.
+pub const SKY_DIRECTIONS_GROUP: u32 = 0;
+pub const SKY_DIRECTIONS_BINDING: u32 = 13;
+
 /// `composite` — `@group(0) @binding(14)`, in `composite.wgsl`.
 pub const COMPOSITE_GROUP: u32 = 0;
 pub const COMPOSITE_BINDING: u32 = 14;
@@ -2817,9 +2850,17 @@ pub const COMPOSITE_BINDING: u32 = 14;
 pub const FILTER_B_IN_GROUP: u32 = 0;
 pub const FILTER_B_IN_BINDING: u32 = 14;
 
+/// `sky_radiance_out` — `@group(0) @binding(14)`, in `ibl.wgsl`.
+pub const SKY_RADIANCE_OUT_GROUP: u32 = 0;
+pub const SKY_RADIANCE_OUT_BINDING: u32 = 14;
+
 /// `bake_reach` — `@group(0) @binding(15)`, in `gi_bake.wgsl`.
 pub const BAKE_REACH_GROUP: u32 = 0;
 pub const BAKE_REACH_BINDING: u32 = 15;
+
+/// `sky_radiance` — `@group(0) @binding(15)`, in `ibl.wgsl`.
+pub const SKY_RADIANCE_GROUP: u32 = 0;
+pub const SKY_RADIANCE_BINDING: u32 = 15;
 
 /// `atlas_tex` — `@group(1) @binding(0)`, in `text.wgsl`, `ui_text.wgsl`.
 pub const ATLAS_TEX_GROUP: u32 = 1;
@@ -7088,11 +7129,23 @@ pub const IBL_DOWNSAMPLE_WORKGROUP_SIZE: [u32; 3] = [8, 8, 1];
 /// `ibl.wgsl`'s `irradiance` `@workgroup_size`.
 pub const IBL_IRRADIANCE_WORKGROUP_SIZE: [u32; 3] = [8, 8, 1];
 
+/// `ibl.wgsl`'s `irradiance_dirs` `@workgroup_size`.
+pub const IBL_IRRADIANCE_DIRS_WORKGROUP_SIZE: [u32; 3] = [8, 8, 1];
+
 /// `ibl.wgsl`'s `prefilter` `@workgroup_size`.
 pub const IBL_PREFILTER_WORKGROUP_SIZE: [u32; 3] = [8, 8, 1];
 
 /// `ibl.wgsl`'s `prefilter_cube` `@workgroup_size`.
 pub const IBL_PREFILTER_CUBE_WORKGROUP_SIZE: [u32; 3] = [8, 8, 1];
+
+/// `ibl.wgsl`'s `prefilter_dirs` `@workgroup_size`.
+pub const IBL_PREFILTER_DIRS_WORKGROUP_SIZE: [u32; 3] = [8, 8, 1];
+
+/// `ibl.wgsl`'s `sky_dirs` `@workgroup_size`.
+pub const IBL_SKY_DIRS_WORKGROUP_SIZE: [u32; 3] = [64, 1, 1];
+
+/// `ibl.wgsl`'s `sky_source` `@workgroup_size`.
+pub const IBL_SKY_SOURCE_WORKGROUP_SIZE: [u32; 3] = [8, 8, 1];
 
 /// `probe_relight.wgsl`'s `relight_main` `@workgroup_size`.
 pub const PROBE_RELIGHT_RELIGHT_MAIN_WORKGROUP_SIZE: [u32; 3] = [32, 1, 1];

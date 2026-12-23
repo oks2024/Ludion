@@ -100,6 +100,8 @@ onto the volume from there. `Transform.scale` is ignored — size the shape, nev
   shift in hue and brightness a little. A transparent emissive (a glass sign, particles) fades
   with the ambient like lit geometry, and an emissive seen through glass can reflect brighter
   than captured as the ambient dims.
+- **Under `sky: atmosphere` the captured sunlight stays.** A capture is drawn and lit by the air at
+  its own sun; as the sun moves, that sunlight is only scaled by the ambient ratio.
 - **`shape`, `blend` and `priority` never recapture** — they only change how the cube is projected
   and weighted. Moving the probe recaptures it. What it sees (geometry, lights, `Environment`, the
   textures) is the world at the last load or requested refreeze, so an in-session edit waits for one; the quality

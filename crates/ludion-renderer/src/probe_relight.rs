@@ -306,8 +306,8 @@ impl ProbeRelight {
 mod tests {
     use super::*;
     use crate::gi_bake::GiBake;
-    use crate::ibl::Ibl;
     use crate::ibl::tests::{read_rgba16_mips, test_env};
+    use crate::ibl::{Ibl, IblSky};
     use crate::render::Renderer;
 
     fn setup(what: &str) -> Option<(Renderer, Ibl, GiBake)> {
@@ -334,7 +334,7 @@ mod tests {
             return;
         };
         let gpu = r.gpu();
-        let env = ibl.resolve(gpu, None, r.ibl_specular_size());
+        let env = ibl.resolve(gpu, None, IblSky::Gradient, r.ibl_specular_size());
         let gi = gi.resolve(gpu, None);
         let relight = ProbeRelight::new(gpu);
         let ambient = [0.05, 0.1, 0.2];
@@ -352,7 +352,7 @@ mod tests {
         let gpu = r.gpu();
         let mut data = test_env();
         data.ibl_intensity = 0.9;
-        let env = ibl.resolve(gpu, Some(&data), r.ibl_specular_size());
+        let env = ibl.resolve(gpu, Some(&data), IblSky::Gradient, r.ibl_specular_size());
         let gi = gi.resolve(gpu, None);
         let relight = ProbeRelight::new(gpu);
         let ambient = [0.05, 0.1, 0.2];
@@ -390,7 +390,12 @@ mod tests {
             return;
         };
         let gpu = r.gpu();
-        let env = ibl.resolve(gpu, Some(&test_env()), r.ibl_specular_size());
+        let env = ibl.resolve(
+            gpu,
+            Some(&test_env()),
+            IblSky::Gradient,
+            r.ibl_specular_size(),
+        );
         let gi = gi.resolve(gpu, None);
         let relight = ProbeRelight::new(gpu);
         let ambient = [0.01, 0.02, 0.03];

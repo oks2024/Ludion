@@ -53,7 +53,12 @@ impl ComputeShader {
         match self {
             ComputeShader::AtmosphereLut => &[Snippet::Atmosphere],
             ComputeShader::CloudBake => &[Snippet::Clouds],
-            ComputeShader::Ibl => &[Snippet::Math, Snippet::Dfg, Snippet::SkyGradient],
+            ComputeShader::Ibl => &[
+                Snippet::Math,
+                Snippet::Dfg,
+                Snippet::SkyGradient,
+                Snippet::Atmosphere,
+            ],
             ComputeShader::GiBake | ComputeShader::GiInject => &[Snippet::Math, Snippet::GiRays],
             ComputeShader::Cull | ComputeShader::ExposureMeter | ComputeShader::ProbeRelight => &[],
         }

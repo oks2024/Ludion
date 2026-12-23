@@ -17,9 +17,9 @@ const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// The sky pipeline's group 1 over the tables, which the bind group keeps alive, and the ambient table
 /// the marched clouds bind.
 pub(crate) struct Atmosphere {
-    /// Read back by the test that holds [`air`](crate::air) to it.
-    #[cfg(test)]
     transmittance: wgpu::TextureView,
+    multiscatter: wgpu::TextureView,
+    sampler: wgpu::Sampler,
     ambient: wgpu::TextureView,
     bind_group: wgpu::BindGroup,
 }
@@ -137,8 +137,9 @@ impl Atmosphere {
 
         let bind_group = sky_group(device, layout, [&transmittance, &multiscatter], &sampler);
         Atmosphere {
-            #[cfg(test)]
             transmittance,
+            multiscatter,
+            sampler,
             ambient,
             bind_group,
         }
@@ -150,15 +151,12 @@ impl Atmosphere {
         let empty = |label| table(device, label, [1, 1], wgpu::TextureUsages::TEXTURE_BINDING);
         let transmittance = empty("atmosphere transmittance placeholder");
         let multiscatter = empty("atmosphere multiscatter placeholder");
-        let bind_group = sky_group(
-            device,
-            layout,
-            [&transmittance, &multiscatter],
-            &sampler(device),
-        );
+        let sampler = sampler(device);
+        let bind_group = sky_group(device, layout, [&transmittance, &multiscatter], &sampler);
         Atmosphere {
-            #[cfg(test)]
             transmittance,
+            multiscatter,
+            sampler,
             ambient: empty("atmosphere ambient placeholder"),
             bind_group,
         }
@@ -168,6 +166,15 @@ impl Atmosphere {
     #[cfg(test)]
     pub(crate) fn transmittance(&self) -> &wgpu::Texture {
         self.transmittance.texture()
+    }
+
+    /// The transmittance and multi-scatter tables, and the sampler they are read through.
+    pub(crate) fn tables(&self) -> [&wgpu::TextureView; 2] {
+        [&self.transmittance, &self.multiscatter]
+    }
+
+    pub(crate) fn sampler(&self) -> &wgpu::Sampler {
+        &self.sampler
     }
 
     pub(crate) fn bind_group(&self) -> &wgpu::BindGroup {

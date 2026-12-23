@@ -148,7 +148,16 @@ pub(crate) fn pipeline_incompatible(name: &str, error: wgpu::Error) -> Diagnosti
 pub(crate) fn build_ibl(gpu: &Gpu, composed: &str) -> Result<Ibl, Diagnostic> {
     let name = ComputeShader::Ibl.file_name();
     validate_wgsl(name, composed)?;
-    Ibl::from_source(gpu, composed).map_err(|error| pipeline_incompatible(name, error))
+    let ibl =
+        Ibl::from_source(gpu, composed).map_err(|error| pipeline_incompatible(name, error))?;
+    // The atmosphere's pipelines too, though a frame builds them lazily: a bad edit is refused here.
+    let device = gpu.device();
+    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    ibl.sky_bake(device);
+    match pollster::block_on(scope.pop()) {
+        Some(error) => Err(pipeline_incompatible(name, error)),
+        None => Ok(ibl),
+    }
 }
 
 /// Builds a fresh [`MipGen`] from the candidate composition of `blit.wgsl`, as [`build_ibl`].

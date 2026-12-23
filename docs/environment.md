@@ -66,7 +66,7 @@ else:
 
 - **`sky`** — `gradient` (default) or `atmosphere`: what the sky is drawn from. The atmosphere is Earth's
   air lit by the scene's `DirectionalLight`; without one the gradient is drawn. Under it the three
-  colors below are the night sky's floor, and still light the scene:
+  colors below are the night sky's floor:
   [Sky authoring](#sky-authoring-a-gradient-or-the-atmosphere).
 - **`sky_zenith` / `sky_horizon` / `sky_ground`** — linear RGB, HDR-capable (may exceed `1.0`); the
   gradient's color straight up, at the horizon, and straight down (the "ground" hemisphere under the
@@ -108,6 +108,10 @@ intensity: blue at noon, red at sunset, the sun setting behind the horizon. Ther
 to author. As the sun passes below the horizon the three colors come in under the darkening air, and
 from about 6 degrees below they are the night sky. A secondary view without the sun draws the gradient.
 
+Ambient light and reflections come from that drawn sky, baked for the exact sun, so the three colors
+light the scene at night only. A still sun costs nothing per frame. A moving one re-bakes on every
+frame it moves, about 0.64 ms of GPU time on an RTX 3090 (the M4 is not measured).
+
 The `DirectionalLight`'s `color * intensity` is then the sun above the air. What reaches the scene is
 that times the air's transmittance at ground level: near white at noon, orange when low, and none once
 the sun is below the horizon. Direct sunlight goes out over about half a degree around the horizon,
@@ -115,8 +119,8 @@ so a very fast day cycle shows it as a quick fade.
 
 Today's limits under the atmosphere:
 
-- Ambient light, reflections and fog read the three gradient colors at every sun height, not the
-  atmosphere: colors authored for night give a dark ambient at noon.
+- Fog reads the three gradient colors at every sun height, not the atmosphere: colors authored for
+  night give a dark haze at noon.
 - The `light_exposure` query answers with the sun as authored, not as the air leaves it.
 - A reflection probe keeps the sunlight of the moment it was captured.
 - A flat cloud layer's grey band over the horizon keeps the layer's `color` at every sun height.
@@ -130,8 +134,8 @@ unaffected either way (`ludion devdocs ludion-renderer` has the graph detail).
 
 ## Image-based lighting: what the sky feeds
 
-The same sky gradient is GPU-prefiltered — at load, and again on every live edit that changes a sky
-color — into the inputs a lit mesh samples for its ambient term: a diffuse irradiance map and a
+The sky is GPU-prefiltered — a gradient at load and again on every live edit that changes a sky
+color, the atmosphere for every new sun — into the inputs a lit mesh samples for its ambient term: a diffuse irradiance map and a
 roughness-mipped specular map, both combined through the split-sum approximation, plus an
 environment-independent BRDF lookup table. This is what fixes the flat-black metal case
 (`ludion docs materials --section "Metals under ambient-only light"`): a mirror-metal reflects the sky

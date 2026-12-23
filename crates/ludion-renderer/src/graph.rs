@@ -1176,7 +1176,7 @@ impl PostChain {
             shafts: scene
                 .post
                 .is_some_and(|post| post.shafts > 0.0 && post.fog_density > 0.0)
-                && scene.sun.is_some(),
+                && scene.lit_sun().is_some(),
             // The pass runs for either reason; the recorder branches on each.
             medium_scatter: local_scatter || medium_gi,
             local_scatter,

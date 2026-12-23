@@ -6,6 +6,7 @@ use super::*;
 use crate::scene::{MeshInstance, RenderScene, UiShapeGlow, UiShapeGradient};
 
 mod atmosphere;
+mod atmosphere_light;
 mod blended;
 mod cascade_receiver_cull;
 mod cascade_split;

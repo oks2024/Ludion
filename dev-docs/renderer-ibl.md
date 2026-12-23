@@ -38,10 +38,19 @@ same bytes, on a pinned GPU.
 (`Ibl::prefilter_probe`): each mip runs at `lobe::mip_roughness` into six layers of a target, and a
 probe writes slot `s` of a cube array at `base_layer = 6·s`. The sky's `prefilter` entry stays analytic
 (it samples `sky_gradient`), so its bytes are pinned; the probe's `prefilter_cube` entry integrates the
-same lobe, the same Hammersley sequence and `SPEC_SAMPLES` over a captured source cube, reading the
+same lobe and the same Hammersley sequence over a captured source cube (64 samples), reading the
 source mip whose texel solid angle matches each sample's (filtered importance sampling), because a
 captured scene is high-frequency and 64 samples off mip 0 would alias. The `downsample` entry builds
 the source chain. Alpha is filtered with rgb by the same weights.
+
+**The atmosphere sky** (`sky_bake.rs`, `ibl.wgsl`'s `sky_source` and below) fills the same two cube
+slots, so no consumer knows which sky it reads. Mip 0 is marched directly; a marched 64 cube is mipped
+and prefiltered into the 128, 64 and 32 faces; 256 marched directions (`air::sky_direction`) give the
+16² irradiance cube and the 16 and 8 mips. It has its own cache beside the gradient's, so neither
+evicts the other, keyed by the exact bits of the sun's direction and colour, the three colours, every
+`Air` field and the specular size. No bake of another sun is ever served. Every frame, derived ones
+included, refills one set of textures on a key miss: a probe capture or a view is submitted before the
+frame around it resolves its sky. The pipelines are built by the first atmosphere frame.
 
 **Sampling.** `env.params.x > 0.5` (IBL on) makes `mesh.wgsl` sample `irradiance_tex` at the surface
 normal for the diffuse term, times `ibl_intensity` (`env.params.y`). **`mesh.wgsl` does not sample the
@@ -57,7 +66,7 @@ the smooth authored gradient alone, never the disc. The direct sun stays the ana
 `DirectionalLight` term with its own shadow; baking the disc into the cubes too would double-count it
 once through that analytic specular highlight and once through the reflected sky.
 
-**Content-hash cache.** `Ibl` caches one prefiltered `(irradiance_cube, specular_cube)` pair, keyed by
+**Content-hash cache.** For the gradient, `Ibl` caches one prefiltered `(irradiance_cube, specular_cube)` pair, keyed by
 `sky_hash` and the specular size — a content hash (`ludion_assets::content_hash`) of just the three sky colors (36 bytes:
 3 colors × 3 floats × 4 bytes), the mesh/texture-cache precedent. A live edit that changes a sky color or the quality's specular size
 re-keys and misses, triggering a re-prefilter; a live edit that doesn't (a disc tweak, an

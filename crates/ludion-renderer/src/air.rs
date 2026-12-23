@@ -7,7 +7,7 @@
 //! [`light_model`](crate::light_model) does: every transcendental goes through `ludion_core::math`.
 //! It works in `f64`: at the planet's radius an `f32` steps by half a metre.
 
-use ludion_core::math::f64::exp;
+use ludion_core::math::f64::{cos, exp, sin};
 use ludion_core::math::glam::Vec3;
 
 /// The sun's angular half-width in radians, over which it sets.
@@ -15,6 +15,27 @@ pub const SUN_RADIUS: f64 = 0.0047;
 
 /// The midpoint steps of [`transmittance`]'s integral, `atmosphere_lut.wgsl`'s count.
 const TRANSMITTANCE_STEPS: u32 = 40;
+
+/// How many fixed directions the atmosphere's ambient light is summed over.
+pub const SKY_DIRECTIONS: u32 = 256;
+
+/// Direction `i` of [`SKY_DIRECTIONS`], unit length, spread evenly over the sphere (a golden-angle
+/// spiral from `+y` to `-y`). The GPU bake takes its directions from here, so a CPU sum of the
+/// ambient light over them sums the same ones.
+///
+/// ```
+/// use ludion_renderer::air::{SKY_DIRECTIONS, sky_direction};
+///
+/// assert!(sky_direction(0).y > 0.99);
+/// assert!(sky_direction(SKY_DIRECTIONS - 1).y < -0.99);
+/// ```
+#[must_use]
+pub fn sky_direction(i: u32) -> Vec3 {
+    let y = 1.0 - 2.0 * (f64::from(i) + 0.5) / f64::from(SKY_DIRECTIONS);
+    let r = (1.0 - y * y).max(0.0).sqrt();
+    let phi = f64::from(i) * 2.399_963_229_728_653;
+    Vec3::new((r * cos(phi)) as f32, y as f32, (r * sin(phi)) as f32)
+}
 
 /// The air around a planet.
 #[derive(Clone, Copy, PartialEq, Debug)]

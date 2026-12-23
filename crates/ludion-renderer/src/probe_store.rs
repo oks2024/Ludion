@@ -25,10 +25,11 @@ use ludion_core::diagnostics::Diagnostic;
 use ludion_core::math::glam::{Mat4, Vec3};
 use ludion_render_graph::Gpu;
 
+use crate::air::Air;
 use crate::gi_bake::{lights_signature, static_lights, static_spots};
 use crate::probe_capture::{capture_world, face_scene};
 use crate::quality::{Quality, QualityParams};
-use crate::scene::{MeshData, MeshInstance, MeshShape, MeshTexture, RenderScene};
+use crate::scene::{MeshData, MeshInstance, MeshShape, MeshTexture, RenderScene, SkyMode};
 
 /// Bump whenever the capture or the prefilter produces different bytes for the same input; every
 /// stored entry is then orphaned. `ludion-engine`'s `probe_bake_pin` test fails when the capture
@@ -171,8 +172,8 @@ pub(crate) fn world_key(
         // `face_scene` drops the far field: a probe captures neither stars nor nebula.
         stars: _,
         nebula: _,
-        // `face_scene` draws the gradient: a probe captures the authored sky.
-        sky: _,
+        // a capture draws and is lit by the atmosphere at its frozen sun
+        sky,
         // layers filter the main frame and the views; a capture draws the scene it is given
         layered: _,
         // `face_scene` drops the screen effects: they filter the displayed frame, never a capture
@@ -199,6 +200,12 @@ pub(crate) fn world_key(
     sorted_debug(&mut w, spot_lights);
     w.debug(sun);
     w.debug(environment);
+    // Nothing for the gradient, so its keys do not move.
+    if let SkyMode::Atmosphere { sun } = sky {
+        w.u32(2);
+        w.debug(sun);
+        w.debug(&Air::EARTH);
+    }
     match voxel {
         Some(grid) => {
             w.u32(1);

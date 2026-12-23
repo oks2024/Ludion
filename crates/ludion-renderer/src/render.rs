@@ -34,6 +34,7 @@ use terrain_draw::CameraTerrain;
 mod ui_polygon;
 mod ui_text;
 mod views;
+use crate::air::Air;
 use crate::atmosphere::Atmosphere;
 use crate::cache_eviction::CacheEviction;
 use crate::cloud_slab::{CloudMarchKind, CloudSlab, SlabMarch};
@@ -57,7 +58,7 @@ use crate::graph::{
     AntiAliasing, CullShape, FrameSize, PostChain, build_frame_graph, build_probe_capture_graph,
     pass,
 };
-use crate::ibl::{Ibl, ResolvedEnv};
+use crate::ibl::{Ibl, IblSky, ResolvedEnv};
 use crate::local_shadow::{LocalShadowPlan, LocalShadowView, UNSHADOWED, plan_local_shadows};
 use crate::mesh::{self, MeshVertex};
 use crate::mipgen::{MipGen, mip_level_count};
@@ -72,15 +73,16 @@ use crate::reused_buffer::ReusedBuffer;
 use crate::scene::{
     DebugSegment, DecalMaps, DropShadowInstance, FontDraw, GroundMarkerInstance, MapImage,
     MeshData, MeshShape, MeshTexture, MeshTextures, ParticleInstance, PostData, RenderScene,
-    SpriteInstance, TERRAIN_RECEIVER, TextureImage, TextureWrap, TonemapOperator, TrailStrip,
-    UiClip, UiClipBox, UiGlowCurve, UiInstance, UiRotation, UiShapeGeometry, UiShapeSoft,
-    UiShapeStroke,
+    SkyMode, SpriteInstance, TERRAIN_RECEIVER, TextureImage, TextureWrap, TonemapOperator,
+    TrailStrip, UiClip, UiClipBox, UiGlowCurve, UiInstance, UiRotation, UiShapeGeometry,
+    UiShapeSoft, UiShapeStroke,
 };
 use crate::screen_effect::{ScreenEffectData, effect_params, ui_segments};
 use crate::shader_reload::{
     ReloadTarget, build_ibl, build_mipgen, classify, pipeline_incompatible, validate_wgsl,
 };
 use crate::shared_prefix::SharedPrefix;
+use crate::sky_bake::AtmosphereSky;
 use crate::smaa_lut;
 use crate::sun_cascade::{
     SUN_CASCADE_BIAS_TEXEL, SunCascades, fit_sun_cascades, sun_atlas_grid, sun_atlas_tile,
@@ -1150,6 +1152,12 @@ impl Renderer {
         })
     }
 
+    /// The physical atmosphere's tables, built on first use.
+    pub(crate) fn atmosphere_tables(&self) -> &Atmosphere {
+        self.atmosphere
+            .get_or_init(|| Atmosphere::new(&self.gpu, self.layouts.get(LayoutId::AtmosphereLuts)))
+    }
+
     /// Builds what a sky drawn with `march` binds, once: the atmosphere's tables under the atmosphere
     /// sky (`sky_is_atmosphere`), else a march's placeholders for them, and the march's baked textures.
     fn ensure_sky_resources(&self, march: Option<CloudMarchKind>, sky_is_atmosphere: bool) {
@@ -1158,8 +1166,7 @@ impl Renderer {
         }
         let layout = self.layouts.get(LayoutId::AtmosphereLuts);
         let atmosphere = if sky_is_atmosphere {
-            self.atmosphere
-                .get_or_init(|| Atmosphere::new(&self.gpu, layout))
+            self.atmosphere_tables()
         } else {
             self.no_atmosphere
                 .get_or_init(|| Atmosphere::placeholder(&self.gpu, layout))
@@ -2113,7 +2120,7 @@ impl Renderer {
                 occupancy: &voxel.emissive_occupancy,
                 lights: &lights,
                 spots: &spots,
-                sun: scene.sun.as_ref(),
+                sun: scene.lit_sun(),
                 rays,
             },
         )?;
@@ -2133,7 +2140,7 @@ impl Renderer {
                     occupancy: &voxel.emissive_occupancy,
                     lights: &lights,
                     spots: &spots,
-                    sun: scene.sun.as_ref(),
+                    sun: scene.lit_sun(),
                     rays,
                 }),
             );
@@ -2505,9 +2512,21 @@ impl Renderer {
                 // group is built only when present.
                 // An unlit view resolves no IBL (flat ambient) and still draws the sky; a `None` here
                 // returns the fallback without evicting the main frame's cached sky.
+                let ibl_sky = match (scene.sky, &scene.sun) {
+                    (SkyMode::Atmosphere { sun }, Some(light)) => {
+                        IblSky::Atmosphere(AtmosphereSky {
+                            to_sun: -light.direction,
+                            sun,
+                            air: &Air::EARTH,
+                            tables: self.atmosphere_tables(),
+                        })
+                    }
+                    _ => IblSky::Gradient,
+                };
                 let mut resolved_env = self.ibl.resolve(
                     &self.gpu,
                     scene.environment.as_ref().filter(|_| !scene.unlit),
+                    ibl_sky,
                     self.quality_params.ibl_specular_size,
                 );
                 resolved_env.overcast = scene.clouds.map_or([0.0; 4], |c| c.overcast_lane());
@@ -2577,7 +2596,7 @@ impl Renderer {
                         occupancy: &voxel.emissive_occupancy,
                         lights: &bake_lights,
                         spots: &bake_spots,
-                        sun: scene.sun.as_ref(),
+                        sun: scene.lit_sun(),
                         rays: self.quality_params.gi_rays,
                     }),
                     _ => None,
@@ -4282,8 +4301,8 @@ impl Renderer {
         // The atmosphere's shaders apply the air themselves, so they take the sun above it.
         let cloud_sun = scene.sun.map_or([0.0; 4], |s| {
             let above_air = match scene.sky {
-                crate::scene::SkyMode::Atmosphere { sun } => sun,
-                crate::scene::SkyMode::Gradient => s.color,
+                SkyMode::Atmosphere { sun } => sun,
+                SkyMode::Gradient => s.color,
             };
             above_air.extend(1.0).to_array()
         });

@@ -12,7 +12,7 @@
 //! A scene with no `Environment` binds 1×1 fallback cubes and the flag off, so the mesh shader takes
 //! the exact historical flat-ambient path — byte-identical to before.
 
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 
 use ludion_render_graph::Gpu;
 
@@ -20,12 +20,16 @@ use crate::compute_shader::ComputeShader;
 use crate::lobe;
 use crate::scene::EnvironmentData;
 use crate::shader_gen::{self, PrefilterParams, SkyColors};
+use crate::sky_bake::{AtmosphereSky, SkyBake};
 
 /// One cube face's edge length for the diffuse irradiance map. A smooth gradient needs no more — the
 /// map is a low-frequency hemisphere integral.
 const IRRADIANCE_SIZE: u32 = 32;
 /// The split-sum BRDF LUT's edge length (x = NdotV, y = roughness).
 const BRDF_SIZE: u32 = 128;
+
+/// The sample count of a probe capture's prefilter.
+const SPEC_SAMPLES: f32 = 64.0;
 
 /// The IBL working format for the prefiltered cubes and the LUT — HDR, storage-writable, filterable.
 const IBL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
@@ -42,6 +46,14 @@ pub(crate) struct ResolvedEnv {
     /// [`CloudData::overcast_lane`](crate::CloudData::overcast_lane), filled by the frame recorder: the
     /// cloud layer is outside the cache key, so a drifting sky never re-prefilters.
     pub overcast: [f32; 4],
+}
+
+/// What a frame's ambient light and reflections are baked from.
+#[derive(Clone, Copy)]
+pub(crate) enum IblSky<'a> {
+    /// The environment's three colours.
+    Gradient,
+    Atmosphere(AtmosphereSky<'a>),
 }
 
 /// A prefiltered environment, keyed by a content hash of its sky colors.
@@ -71,6 +83,10 @@ pub(crate) struct Ibl {
     /// A 1×1×6 cube bound to both cube slots on an env-less frame (flag off ⇒ never sampled).
     fallback_cube: wgpu::TextureView,
     cache: RefCell<Option<Cached>>,
+    /// The composed shader, for the atmosphere's pipelines.
+    module: wgpu::ShaderModule,
+    /// Built by the first atmosphere frame, so a gradient scene builds nothing.
+    sky_bake: OnceCell<SkyBake>,
 }
 
 impl Ibl {
@@ -130,7 +146,15 @@ impl Ibl {
             brdf_texture,
             fallback_cube,
             cache: RefCell::new(None),
+            module,
+            sky_bake: OnceCell::new(),
         })
+    }
+
+    /// The atmosphere sky's bake, built on first use.
+    pub(crate) fn sky_bake(&self, device: &wgpu::Device) -> &SkyBake {
+        self.sky_bake
+            .get_or_init(|| SkyBake::new(device, &self.module))
     }
 
     /// Resolves the IBL inputs for `env`. `None` ⇒ the fallback cubes and the flag off (the mesh
@@ -141,6 +165,7 @@ impl Ibl {
         &self,
         gpu: &Gpu,
         env: Option<&EnvironmentData>,
+        sky: IblSky<'_>,
         specular_size: u32,
     ) -> ResolvedEnv {
         debug_assert!(specular_size.is_power_of_two());
@@ -154,6 +179,20 @@ impl Ibl {
                 overcast: [0.0; 4],
             };
         };
+
+        // The two skies are cached apart, so a view of one never evicts the other's.
+        if let IblSky::Atmosphere(sky) = sky {
+            let (irradiance, specular) =
+                self.sky_bake(gpu.device())
+                    .resolve(gpu, env, &sky, specular_size);
+            return ResolvedEnv {
+                irradiance,
+                specular,
+                brdf: self.brdf_view.clone(),
+                params: [1.0, env.ibl_intensity, max_lod, 0.0],
+                overcast: [0.0; 4],
+            };
+        }
 
         let hash = sky_hash(env);
         {
@@ -304,7 +343,7 @@ impl Ibl {
             let params_buf = uniform(
                 device,
                 "ibl prefilter params",
-                bytemuck::bytes_of(&prefilter_params(roughness, size as f32, source)),
+                bytemuck::bytes_of(&prefilter_params(roughness, SPEC_SAMPLES, source)),
             );
             let out_view = storage_array_view(target, mip, base_layer);
             let bind = bind(mip, &out_view, &params_buf);
@@ -480,7 +519,7 @@ fn sky_hash(env: &EnvironmentData) -> u64 {
 }
 
 /// The sky's three colors as the `SkyColors` uniform (rgb, `w` pad).
-fn sky_colors(env: &EnvironmentData) -> SkyColors {
+pub(crate) fn sky_colors(env: &EnvironmentData) -> SkyColors {
     let vec4 = |[r, g, b]: [f32; 3]| [r, g, b, 0.0];
     SkyColors {
         zenith: vec4(env.sky_zenith),
@@ -489,15 +528,15 @@ fn sky_colors(env: &EnvironmentData) -> SkyColors {
     }
 }
 
-/// The `PrefilterParams` uniform: `[roughness, size, source_size, source_max_mip]`; `source` is
-/// zeros on the sky path.
-fn prefilter_params(roughness: f32, size: f32, source: [f32; 2]) -> PrefilterParams {
+/// The `PrefilterParams` uniform: `[roughness, samples, source_size, source_max_mip]`; only
+/// `prefilter_cube` reads past the roughness.
+pub(crate) fn prefilter_params(roughness: f32, samples: f32, source: [f32; 2]) -> PrefilterParams {
     PrefilterParams {
-        params: [roughness, size, source[0], source[1]],
+        params: [roughness, samples, source[0], source[1]],
     }
 }
 
-fn uniform(device: &wgpu::Device, label: &str, data: &[u8]) -> wgpu::Buffer {
+pub(crate) fn uniform(device: &wgpu::Device, label: &str, data: &[u8]) -> wgpu::Buffer {
     use wgpu::util::DeviceExt;
     device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some(label),
@@ -508,7 +547,12 @@ fn uniform(device: &wgpu::Device, label: &str, data: &[u8]) -> wgpu::Buffer {
 
 /// A cube texture: 6 layers, `mips` levels, storage-writable, sampleable and copyable (tests read
 /// the prefiltered cubes back).
-fn cube_texture(device: &wgpu::Device, label: &str, size: u32, mips: u32) -> wgpu::Texture {
+pub(crate) fn cube_texture(
+    device: &wgpu::Device,
+    label: &str,
+    size: u32,
+    mips: u32,
+) -> wgpu::Texture {
     device.create_texture(&wgpu::TextureDescriptor {
         label: Some(label),
         size: wgpu::Extent3d {
@@ -529,7 +573,11 @@ fn cube_texture(device: &wgpu::Device, label: &str, size: u32, mips: u32) -> wgp
 
 /// A write storage view of the six layers from `base_layer` at mip `mip` (a `D2Array` the compute
 /// shader stores into).
-fn storage_array_view(texture: &wgpu::Texture, mip: u32, base_layer: u32) -> wgpu::TextureView {
+pub(crate) fn storage_array_view(
+    texture: &wgpu::Texture,
+    mip: u32,
+    base_layer: u32,
+) -> wgpu::TextureView {
     texture.create_view(&wgpu::TextureViewDescriptor {
         label: Some("ibl storage view"),
         dimension: Some(wgpu::TextureViewDimension::D2Array),
@@ -542,7 +590,7 @@ fn storage_array_view(texture: &wgpu::Texture, mip: u32, base_layer: u32) -> wgp
 }
 
 /// A `Cube` sampling view over all mips of a 6-layer texture.
-fn cube_view(texture: &wgpu::Texture) -> wgpu::TextureView {
+pub(crate) fn cube_view(texture: &wgpu::Texture) -> wgpu::TextureView {
     texture.create_view(&wgpu::TextureViewDescriptor {
         label: Some("ibl cube view"),
         dimension: Some(wgpu::TextureViewDimension::Cube),
@@ -648,7 +696,7 @@ pub(crate) mod tests {
             ibl_intensity: 1.0,
         };
         let ibl = Ibl::new(&gpu);
-        let lod = |size| ibl.resolve(&gpu, Some(&env), size).params[2];
+        let lod = |size| ibl.resolve(&gpu, Some(&env), IblSky::Gradient, size).params[2];
         assert_eq!([lod(256), lod(128), lod(256)], [5.0, 4.0, 5.0]);
     }
 
@@ -858,7 +906,7 @@ pub(crate) mod tests {
             return;
         };
         let ibl = Ibl::new(&gpu);
-        ibl.resolve(&gpu, Some(&test_env()), 128);
+        ibl.resolve(&gpu, Some(&test_env()), IblSky::Gradient, 128);
         let texture = ibl
             .cache
             .borrow()
@@ -1398,7 +1446,7 @@ pub(crate) mod tests {
         let target = probe_array(gpu.device(), SIZE, 2);
         ibl.prefilter_probe(&gpu, &source, &target, 1);
 
-        ibl.resolve(&gpu, Some(&env), SIZE);
+        ibl.resolve(&gpu, Some(&env), IblSky::Gradient, SIZE);
         let sky = ibl
             .cache
             .borrow()
@@ -1498,7 +1546,7 @@ pub(crate) mod tests {
             return;
         };
         let env = test_env();
-        r.ibl().resolve(r.gpu(), Some(&env), 128);
+        r.ibl().resolve(r.gpu(), Some(&env), IblSky::Gradient, 128);
         assert!(r.ibl().cache.borrow().is_some());
         let gradient = crate::render::Snippet::SkyGradient.builtin_source();
         r.reload_shader(

@@ -172,7 +172,7 @@ fn atmosphere_sky(
         let r = length(p);
         let mu_sun = dot(p, sun_dir) / r;
         let m = atmosphere_medium(r);
-        let sun = atmosphere_transmittance(t_lut, samp, r, mu_sun);
+        let sun = atmosphere_sunlight(t_lut, samp, r, mu_sun);
         let psi = textureSampleLevel(ms_lut, samp, atmosphere_multiscatter_uv(r, mu_sun, ms_size), 0.0).rgb;
         let source = sun * (m.rayleigh * phase_rayleigh + vec3<f32>(m.mie * phase_mie))
             + psi * (m.rayleigh + vec3<f32>(m.mie));
@@ -183,7 +183,7 @@ fn atmosphere_sky(
     }
     if (atmosphere_hits_ground(r0, dir.y)) {
         let mu_sun = dot(normalize(origin + dir * t_max), sun_dir);
-        let sun = atmosphere_transmittance(t_lut, samp, ATMOSPHERE_BOTTOM, mu_sun);
+        let sun = atmosphere_sunlight(t_lut, samp, ATMOSPHERE_BOTTOM, mu_sun);
         let psi = textureSampleLevel(
             ms_lut, samp, atmosphere_multiscatter_uv(ATMOSPHERE_BOTTOM, mu_sun, ms_size), 0.0).rgb;
         // Lambert: the direct sun over PI, and the isotropic scattered light times the albedo.

@@ -2453,6 +2453,11 @@ pub struct RenderScene {
 }
 
 impl RenderScene {
+    /// The sun if it gives any light: one of zero colour casts no bounce and makes no shafts.
+    pub fn lit_sun(&self) -> Option<&SunData> {
+        self.sun.as_ref().filter(|sun| sun.color != Vec3::ZERO)
+    }
+
     /// Whether the sky is drawn from the atmosphere: it is asked for and there is a sun to light it.
     pub fn atmosphere_sky(&self) -> bool {
         matches!(self.sky, SkyMode::Atmosphere { .. }) && self.sun.is_some()

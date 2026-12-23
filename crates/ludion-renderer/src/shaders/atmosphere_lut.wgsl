@@ -63,7 +63,7 @@ fn multiscatter(@builtin(global_invocation_id) id: vec3<u32>) {
                 let r = length(p);
                 let m = atmosphere_medium(r);
                 let scattering = m.rayleigh + vec3<f32>(m.mie);
-                let sun = atmosphere_transmittance(lut_transmittance_in, lut_samp, r, dot(p, sun_dir) / r);
+                let sun = atmosphere_sunlight(lut_transmittance_in, lut_samp, r, dot(p, sun_dir) / r);
                 let step_t = exp(-m.extinction * dt);
                 let integral = (vec3<f32>(1.0) - step_t) / max(m.extinction, vec3<f32>(1e-9));
                 second += throughput * scattering * integral * sun * isotropic;
@@ -73,7 +73,7 @@ fn multiscatter(@builtin(global_invocation_id) id: vec3<u32>) {
             if (atmosphere_hits_ground(params.x, y)) {
                 let ground = origin + dir * atmosphere_ray_length(params.x, y);
                 let mu_sun = dot(normalize(ground), sun_dir);
-                let sun = atmosphere_transmittance(lut_transmittance_in, lut_samp, ATMOSPHERE_BOTTOM, mu_sun);
+                let sun = atmosphere_sunlight(lut_transmittance_in, lut_samp, ATMOSPHERE_BOTTOM, mu_sun);
                 second += throughput * sun * max(mu_sun, 0.0) * ATMOSPHERE_GROUND_ALBEDO / ATMOSPHERE_PI;
             }
         }

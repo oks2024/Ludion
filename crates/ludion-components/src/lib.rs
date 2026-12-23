@@ -1493,7 +1493,8 @@ pub struct Environment {
     /// What the sky is drawn from (default [`SkyMode::Gradient`]).
     ///
     /// The atmosphere is Earth's air lit by the scene's `DirectionalLight`; without one the gradient
-    /// is drawn. Under it the three sky colours are the night sky's floor, and still light the scene.
+    /// is drawn. Ambient light and reflections follow it; the three sky colours are the night sky's
+    /// floor, and fog reads them.
     #[serde(default, skip_serializing_if = "is_default_sky_mode")]
     pub sky: SkyMode,
 }

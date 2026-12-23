@@ -276,7 +276,15 @@ pub const COMPOSITIONS: &[(&str, &[&str])] = &[
     ),
     ("ui_text.wgsl", &["glyph.wgsl"]),
     ("blit.wgsl", &["fullscreen_vs.wgsl"]),
-    ("ibl.wgsl", &["math.wgsl", "dfg.wgsl", "sky_gradient.wgsl"]),
+    (
+        "ibl.wgsl",
+        &[
+            "math.wgsl",
+            "dfg.wgsl",
+            "sky_gradient.wgsl",
+            "atmosphere.wgsl",
+        ],
+    ),
     ("gi_bake.wgsl", &["math.wgsl", "gi_rays.wgsl"]),
     ("gi_inject.wgsl", &["math.wgsl", "gi_rays.wgsl"]),
     ("bloom_down.wgsl", &["fullscreen_vs.wgsl", "hdr.wgsl"]),

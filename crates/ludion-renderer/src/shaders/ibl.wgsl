@@ -1,12 +1,13 @@
-// IBL prefilter compute — entry points that bake the analytic sky gradient into the mesh
-// pass's IBL inputs, run at environment load/change (keyed by a content hash of the sky colors).
+// IBL prefilter compute — entry points that bake the sky into the mesh pass's IBL inputs. The
+// gradient sky is baked when its colours change; the atmosphere sky (`sky_source` and below) for each
+// new sun.
 //
 // Deterministic: fixed sample counts and a pure Hammersley sequence, no RNG and no atomics — every
 // output texel is an independent function of its direction, so the same environment produces
 // byte-identical textures on a pinned GPU. Each pipeline uses an auto-derived bind group layout;
 // shader-bindgen reflects the uniform PODs, binding indices and workgroup sizes into `shader_gen.rs`.
 //
-// The sun/moon disc is deliberately absent here — the IBL integrates the smooth gradient alone, so
+// The sun/moon disc is deliberately absent here — the IBL integrates the smooth sky alone, so
 // the analytic `DirectionalLight` (and the sky background's disc) are never double-counted.
 
 struct SkyColors {
@@ -14,8 +15,8 @@ struct SkyColors {
     horizon: vec4<f32>,
     ground: vec4<f32>,
 };
-// x = roughness for this specular mip, y = face size (unused, informational). zw: the probe path's
-// source cube — z = its mip-0 face size, w = its last mip index; the sky path leaves them 0.
+// x = roughness for this specular mip, y = the sample count of `prefilter_cube`. zw: its
+// source cube — z = its mip-0 face size, w = its last mip index; `prefilter` leaves them 0.
 struct PrefilterParams {
     params: vec4<f32>,
 };
@@ -127,8 +128,8 @@ fn prefilter(@builtin(global_invocation_id) gid: vec3<u32>) {
     textureStore(specular_out, vec2<i32>(gid.xy), i32(gid.z), vec4<f32>(color, 1.0));
 }
 
-// Probe specular prefilter: the `prefilter` lobe integral over a captured, mipped source cube. A
-// captured scene is high-frequency, so each sample reads the source mip whose texel solid angle
+// Cube specular prefilter: the `prefilter` lobe integral over a mipped source cube (a probe capture
+// or the atmosphere). A captured scene is high-frequency, so each sample reads the source mip whose texel solid angle
 // matches the sample's (filtered importance sampling) instead of aliasing off mip 0. rgba is
 // accumulated with one weight, so alpha (sky visibility) is filtered exactly like colour.
 @compute @workgroup_size(8, 8, 1)
@@ -144,10 +145,11 @@ fn prefilter_cube(@builtin(global_invocation_id) gid: vec3<u32>) {
     let a = roughness * roughness;
     let a2 = a * a;
     let sa_texel = 4.0 * PI / (6.0 * src_size * src_size);
+    let samples = u32(prefilter_params.params.y);
     var color = vec4<f32>(0.0);
     var total = 0.0;
-    for (var i = 0u; i < SPEC_SAMPLES; i = i + 1u) {
-        let xi = hammersley(i, SPEC_SAMPLES);
+    for (var i = 0u; i < samples; i = i + 1u) {
+        let xi = hammersley(i, samples);
         let h = importance_sample_ggx(xi, n, roughness);
         let l = normalize(2.0 * dot(v, h) * h - v);
         let ndl = dot(n, l);
@@ -157,7 +159,7 @@ fn prefilter_cube(@builtin(global_invocation_id) gid: vec3<u32>) {
                 let ndh = dot(n, h);
                 let d_term = ndh * ndh * (a2 - 1.0) + 1.0;
                 let pdf = a2 / (PI * d_term * d_term) / 4.0;
-                let sa_sample = 1.0 / (f32(SPEC_SAMPLES) * pdf + 1e-4);
+                let sa_sample = 1.0 / (f32(samples) * pdf + 1e-4);
                 lod = clamp(0.5 * log2(sa_sample / sa_texel) + 1.0, 0.0, src_max_mip);
             }
             color = color + textureSampleLevel(source_cube, source_sampler, l, lod) * ndl;
@@ -212,4 +214,85 @@ fn brdf(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
     }
     textureStore(brdf_out, vec2<i32>(gid.xy), vec4<f32>(a / f32(BRDF_SAMPLES), b / f32(BRDF_SAMPLES), 0.0, 1.0));
+}
+
+// The atmosphere sky's bake. `colors` is the night sky it fades to.
+struct SkySun {
+    // toward the sun
+    direction: vec4<f32>,
+    // the sun above the air, linear RGB times its intensity
+    color: vec4<f32>,
+};
+
+@group(0) @binding(9) var<uniform> sky_sun: SkySun;
+@group(0) @binding(10) var sky_t_lut: texture_2d<f32>;
+@group(0) @binding(11) var sky_ms_lut: texture_2d<f32>;
+@group(0) @binding(12) var sky_lut_samp: sampler;
+// `air::sky_direction`'s directions, spread evenly over the sphere.
+@group(0) @binding(13) var<storage, read> sky_directions: array<vec4<f32>>;
+@group(0) @binding(14) var<storage, read_write> sky_radiance_out: array<vec4<f32>>;
+@group(0) @binding(15) var<storage, read> sky_radiance: array<vec4<f32>>;
+
+// The drawn sky background along `dir`, without the sun's disc, from 1 m above the ground.
+fn sky_light(dir: vec3<f32>) -> vec3<f32> {
+    let night = sky_gradient(dir, colors.zenith.rgb, colors.horizon.rgb, colors.ground.rgb);
+    return atmosphere_background(dir, 1.0, vec4<f32>(sky_sun.direction.xyz, 1.0), sky_sun.color.rgb,
+            vec2<f32>(0.0), sky_t_lut, sky_ms_lut, sky_lut_samp)
+        + night * atmosphere_night(sky_sun.direction.y);
+}
+
+fn texel_dir(gid: vec3<u32>, size: vec2<u32>) -> vec3<f32> {
+    let uv = (vec2<f32>(f32(gid.x) + 0.5, f32(gid.y) + 0.5) / vec2<f32>(size)) * 2.0 - 1.0;
+    return face_dir(gid.z, uv);
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn sky_source(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let size = textureDimensions(specular_out);
+    if (gid.x >= size.x || gid.y >= size.y) { return; }
+    textureStore(specular_out, vec2<i32>(gid.xy), i32(gid.z),
+        vec4<f32>(sky_light(texel_dir(gid, size)), 1.0));
+}
+
+@compute @workgroup_size(64, 1, 1)
+fn sky_dirs(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if (gid.x >= arrayLength(&sky_directions)) { return; }
+    sky_radiance_out[gid.x] = vec4<f32>(sky_light(sky_directions[gid.x].xyz), 1.0);
+}
+
+// `irradiance` summed over the fixed directions.
+@compute @workgroup_size(8, 8, 1)
+fn irradiance_dirs(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let size = textureDimensions(irradiance_out);
+    if (gid.x >= size.x || gid.y >= size.y) { return; }
+    let n = texel_dir(gid, size);
+    var acc = vec3<f32>(0.0);
+    var total = 0.0;
+    for (var i = 0u; i < arrayLength(&sky_directions); i = i + 1u) {
+        let w = max(dot(n, sky_directions[i].xyz), 0.0);
+        acc = acc + sky_radiance[i].rgb * w;
+        total = total + w;
+    }
+    textureStore(irradiance_out, vec2<i32>(gid.xy), i32(gid.z), vec4<f32>(acc / total, 1.0));
+}
+
+// `prefilter`'s lobe summed over the fixed directions, for the rough mips.
+@compute @workgroup_size(8, 8, 1)
+fn prefilter_dirs(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let size = textureDimensions(specular_out);
+    if (gid.x >= size.x || gid.y >= size.y) { return; }
+    let n = texel_dir(gid, size);
+    let roughness = prefilter_params.params.x;
+    let a2 = roughness * roughness * roughness * roughness;
+    var acc = vec3<f32>(0.0);
+    var total = 0.0;
+    for (var i = 0u; i < arrayLength(&sky_directions); i = i + 1u) {
+        let ndl = dot(n, sky_directions[i].xyz);
+        // N = V = R, so ndh^2 = (1 + ndl) / 2, and the filter's weight is D * ndl
+        let d = (1.0 + ndl) * 0.5 * (a2 - 1.0) + 1.0;
+        let w = select(0.0, ndl * a2 / (d * d), ndl > 0.0);
+        acc = acc + sky_radiance[i].rgb * w;
+        total = total + w;
+    }
+    textureStore(specular_out, vec2<i32>(gid.xy), i32(gid.z), vec4<f32>(acc / total, 1.0));
 }
