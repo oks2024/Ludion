@@ -26,10 +26,12 @@ use ludion_assets::Image;
 use ludion_core::atomic::write_all_atomic;
 use ludion_core::codes::code;
 use ludion_core::diagnostics::{Diagnostic, DiagnosticCode};
+use ludion_core::ownership::{foreign_output, generated_from, same_file, without_missing_dots};
 use ludion_scene::{AtlasSourceDocument, AtlasSourceInput, FontMode};
 use ludion_sprite::{AtlasInput, AtlasInputFrame, FrameImage};
 
 use crate::diagnostic;
+use crate::generate_map::{Standing, standing, unreadable};
 
 /// One baked source: the exact bytes of both committed files, where they go, and the one-line
 /// description `generate` prints.
@@ -47,6 +49,8 @@ struct Baked {
 /// aggregating the exit code (non-zero if any input fails). Unlike `generate-map`'s `--out`, the
 /// destination is a *directory*, so it stays meaningful with several inputs.
 pub fn run(sources: &[PathBuf], out_dir: Option<&Path>, check: bool) -> ExitCode {
+    let out_dir = out_dir.map(without_missing_dots);
+    let out_dir = out_dir.as_deref();
     if let Some(code) = refuse_shared_outputs(sources, out_dir) {
         return code;
     }
@@ -76,8 +80,7 @@ fn refuse_shared_outputs(sources: &[PathBuf], out_dir: Option<&Path>) -> Option<
     let mut refusals = Vec::new();
     for source in sources {
         for output in planned_outputs(source, out_dir) {
-            let output = normalize(&output);
-            if let Some((_, first)) = claimed.iter().find(|(path, _)| *path == output) {
+            if let Some((_, first)) = claimed.iter().find(|(path, _)| same_file(path, &output)) {
                 refusals.push((
                     source.as_path(),
                     Diagnostic::new(
@@ -136,35 +139,15 @@ fn planned_outputs(source_path: &Path, out_dir: Option<&Path>) -> Vec<PathBuf> {
     }
 }
 
-/// A path made absolute with `.`/`..` folded away and its directory resolved through symlinks, so
-/// two spellings of one file compare equal even when the file does not exist yet.
-fn normalize(path: &Path) -> PathBuf {
-    use std::path::Component;
-    let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
-    let mut folded = PathBuf::new();
-    for component in absolute.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                folded.pop();
-            }
-            other => folded.push(other),
-        }
-    }
-    match (folded.parent(), folded.file_name()) {
-        (Some(parent), Some(name)) => parent
-            .canonicalize()
-            .map_or_else(|_| folded.clone(), |parent| parent.join(name)),
-        _ => folded,
-    }
-}
-
 /// Bakes one source and writes both committed files.
 fn generate_one(source_path: &Path, out_dir: Option<&Path>) -> ExitCode {
     let baked = match bake_source(source_path, out_dir) {
         Ok(baked) => baked,
         Err(code) => return code,
     };
+    if let Some(refusal) = foreign_pair(&baked) {
+        return diagnostic::report(source_path, &[refusal]);
+    }
 
     // The document that names the image goes last, so a kill never leaves it naming a missing file.
     if let Err(error) = write_all_atomic(&[
@@ -194,6 +177,36 @@ fn generate_one(source_path: &Path, out_dir: Option<&Path>) -> ExitCode {
         baked.summary,
     );
     ExitCode::SUCCESS
+}
+
+/// The refusal of a target holding a file this source did not make. The document names its source;
+/// the PNG cannot, so it is ours when the document beside it is, or when it already holds the bytes
+/// about to be written (a bake killed before its document).
+fn foreign_pair(baked: &Baked) -> Option<Diagnostic> {
+    let ours = generated_from(&baked.yaml).unwrap_or_default();
+    let (path, reason) = match standing(&baked.yaml_path, |owner| owner, ours) {
+        Standing::Foreign(reason) => (&baked.yaml_path, reason),
+        Standing::Owned => (&baked.png_path, unreadable(&baked.png_path)?),
+        Standing::Free => {
+            let png = (baked.png_path.as_path(), baked.png.as_slice());
+            let reason = match foreign_output([png]) {
+                Ok(None) => return None,
+                Ok(Some(_)) => "exists and no document beside it names this source".to_string(),
+                Err(error) => format!("could not be read ({error})"),
+            };
+            (&baked.png_path, reason)
+        }
+    };
+    Some(
+        Diagnostic::new(
+            code::OUTPUT_IO,
+            format!("`{}` {reason}; neither file was written", path.display()),
+        )
+        .with_help(
+            "give the source another `name:` (or pass --out-dir), or move that file aside first; \
+             keep it if anyone made or edited it by hand",
+        ),
+    )
 }
 
 /// Re-bakes one source in memory and byte-compares **both** committed files against it — the
@@ -299,8 +312,20 @@ fn bake_atlas_source(
         .map_err(|diagnostic| diagnostic::report(source_path, &[diagnostic]))?;
     let png_path = dir.join(format!("{stem}.png"));
     let yaml_path = dir.join(format!("{stem}.atlas.yaml"));
-    refuse_input_overwrite(&doc, source_dir, &[&png_path, &yaml_path])
-        .map_err(|diagnostics| diagnostic::report(source_path, &diagnostics))?;
+    let inputs = doc.inputs.iter().enumerate().map(|(index, entry)| {
+        (
+            Some(format!("/inputs/{index}")),
+            format!("the atlas input `{}`", entry.path),
+            source_dir.join(&entry.path),
+        )
+    });
+    refuse_input_overwrite(
+        code::SPRITE_DOCUMENT_STRUCTURE,
+        source_path,
+        inputs,
+        &[&png_path, &yaml_path],
+    )
+    .map_err(|diagnostics| diagnostic::report(source_path, &diagnostics))?;
     let generated_from = ludion_import::relative_to(&dir, source_path, code::OUTPUT_IO)
         .map_err(|diagnostic| diagnostic::report(source_path, &[diagnostic]))?;
 
@@ -348,6 +373,20 @@ fn bake_font_source(
         .map_err(|diagnostic| diagnostic::report(source_path, &[diagnostic]))?;
 
     let face_path = source_dir.join(&doc.file);
+    let png_path = dir.join(format!("{stem}.png"));
+    let yaml_path = dir.join(format!("{stem}.font.yaml"));
+    let face = (
+        Some("/file".to_string()),
+        format!("the font file `{}`", doc.file),
+        face_path.clone(),
+    );
+    refuse_input_overwrite(
+        code::FONT_DOCUMENT_STRUCTURE,
+        source_path,
+        [face],
+        &[&png_path, &yaml_path],
+    )
+    .map_err(|diagnostics| diagnostic::report(source_path, &diagnostics))?;
     let bytes = std::fs::read(&face_path).map_err(|error| {
         let diagnostic = Diagnostic::new(
             code::FONT_FILE,
@@ -373,8 +412,8 @@ fn bake_font_source(
         FontMode::Bitmap => "bitmap",
     };
     Ok(Baked {
-        yaml_path: dir.join(format!("{stem}.font.yaml")),
-        png_path: dir.join(format!("{stem}.png")),
+        yaml_path,
+        png_path,
         summary: format!(
             "{}x{} {mode}, {} glyphs, {} kern pairs, {} missing",
             bake.image.width,
@@ -681,34 +720,35 @@ fn font_stem(doc: &ludion_scene::FontSourceDocument, source_path: &Path) -> Stri
     }
 }
 
-/// Refuses an atlas whose output PNG or document is one of its own `inputs:` — the bake would
-/// overwrite a source image with the packed atlas.
+/// Refuses a bake whose PNG or document is a file it reads: the source document itself, or one of
+/// `inputs` (the pointer into the source, what it is, where it is).
 fn refuse_input_overwrite(
-    doc: &AtlasSourceDocument,
-    source_dir: &Path,
+    code: DiagnosticCode,
+    source_path: &Path,
+    inputs: impl IntoIterator<Item = (Option<String>, String, PathBuf)>,
     outputs: &[&Path],
 ) -> Result<(), Vec<Diagnostic>> {
-    let outputs: Vec<PathBuf> = outputs.iter().map(|path| normalize(path)).collect();
-    let diagnostics: Vec<Diagnostic> = doc
-        .inputs
-        .iter()
-        .enumerate()
-        .filter_map(|(index, entry)| {
-            let input = normalize(&source_dir.join(&entry.path));
-            outputs.contains(&input).then(|| {
-                Diagnostic::new(
-                    code::SPRITE_DOCUMENT_STRUCTURE,
-                    format!(
-                        "the atlas input `{}` is a file this bake writes; packing would overwrite it",
-                        entry.path
-                    ),
-                )
-                .with_path(format!("/inputs/{index}"))
-                .with_help(
-                    "set `name:` on the atlas source (or `--out-dir`) so the packed files land \
-                     beside the inputs, not over them",
-                )
-            })
+    let source = (
+        None,
+        "the source document".to_string(),
+        source_path.to_path_buf(),
+    );
+    let diagnostics: Vec<Diagnostic> = std::iter::once(source)
+        .chain(inputs)
+        .filter(|(_, _, input)| outputs.iter().any(|output| same_file(input, output)))
+        .map(|(pointer, what, _)| {
+            let mut diagnostic = Diagnostic::new(
+                code,
+                format!("{what} is a file this bake writes; baking would overwrite it"),
+            )
+            .with_help(
+                "set `name:` on the source (or `--out-dir`) so the baked files land beside the \
+                 inputs, not over them",
+            );
+            if let Some(pointer) = pointer {
+                diagnostic = diagnostic.with_path(pointer);
+            }
+            diagnostic
         })
         .collect();
     if diagnostics.is_empty() {

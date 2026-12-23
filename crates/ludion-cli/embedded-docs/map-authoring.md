@@ -219,8 +219,9 @@ A game's CI line: `ludion map-drift --deny-warnings`, from the project root. Sce
   The self-check is structural instead — the emitted text must survive a parse→emit round-trip
   byte-for-byte or nothing is written. Validate the components through your game's own tests.
 - **`--out` defaults to the map with its `.map` suffix dropped** (`district-plaza.map.yaml` →
-  `district-plaza.yaml`); a plain `.yaml` source gets `.scene.yaml`, so a map can never overwrite
-  itself. `--out` is valid only with a single input, and is for scratch output: a committed scene
+  `district-plaza.yaml`); a plain `.yaml` source gets `.scene.yaml`. A map can never overwrite its
+  inputs (itself, its kit, its fragments), and replaces an existing file only if that file's
+  `generated_from:` names this map (`L1038`). `--out` is valid only with a single input, and is for scratch output: a committed scene
   must sit at the default path, or the drift gate flags it as a moved copy.
 - **`kit:` and every `fragments:` entry resolve relative to the map file**, never to your current
   directory — so the loop runs identically from anywhere in the tree.

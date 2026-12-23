@@ -15,7 +15,8 @@ components' other fields are `ludion docs components-ui`; the canvas is `ludion 
 2. Author `fonts/<name>.font-source.yaml`.
 3. `ludion generate-atlas fonts/<name>.font-source.yaml` writes `<name>.font.yaml` (metrics, kerning,
    glyph table) and `<name>.png` (the atlas). Both are generated: never hand-edit them.
-   `generate-atlas --check` byte-compares both and is the drift gate.
+   `generate-atlas --check` byte-compares both and is the drift gate. The bake never replaces the
+   face, the source, or a `<name>.font.yaml`/`.png` this source did not make (`L1038`).
 4. `ludion render --font fonts/<name>.font.yaml --out specimen.png` draws a CPU-only specimen sheet
    (atlas, metric band, kerned vs unkerned lines, charset, pangram); `ludion check-scene` on either
    document prints a one-line summary.

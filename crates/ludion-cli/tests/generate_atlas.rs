@@ -594,3 +594,149 @@ fn an_empty_name_is_refused() {
         "stderr was: {text}"
     );
 }
+
+/// The run fails with `code` and `target` keeps its bytes.
+fn assert_refused(output: &Output, code: &str, target: &Path, before: &[u8]) {
+    let text = stderr(output);
+    assert!(!output.status.success(), "must be refused: {text}");
+    assert!(text.contains(code), "expected {code}: {text}");
+    assert_eq!(
+        std::fs::read(target).unwrap(),
+        before,
+        "{target:?} must keep its bytes"
+    );
+}
+
+/// An input whose name differs from an output only in letter case is that output on some
+/// filesystems, so it is refused on all of them.
+#[test]
+fn an_input_differing_from_an_output_in_case_is_refused() {
+    let source = staged("atlas_case_input");
+    let dir = source.parent().unwrap();
+    std::fs::copy(dir.join("spark.png"), dir.join("Ship.png")).unwrap();
+    let input = dir.join("Ship.png");
+    let before = std::fs::read(&input).unwrap();
+    with_inputs(&source, "  - ship.sprite.yaml\n  - Ship.png\n", "");
+    for output in [generate(&source), check(&source)] {
+        assert_refused(&output, "L1153", &input, &before);
+    }
+    assert!(!dir.join("ship.atlas.yaml").exists());
+}
+
+#[test]
+fn a_source_that_is_its_own_output_is_refused() {
+    let staged_source = staged("atlas_source_output");
+    let source = staged_source.with_file_name("ship.atlas.yaml");
+    std::fs::rename(&staged_source, &source).unwrap();
+    let before = std::fs::read(&source).unwrap();
+    for output in [generate(&source), check(&source)] {
+        assert_refused(&output, "L1153", &source, &before);
+    }
+    assert!(!source.with_file_name("ship.png").exists());
+}
+
+#[test]
+fn a_hand_made_png_without_a_document_is_not_overwritten() {
+    let source = staged("atlas_hand_png");
+    let dir = source.parent().unwrap();
+    let png = dir.join("ship.png");
+    std::fs::copy(dir.join("spark.png"), &png).unwrap();
+    let before = std::fs::read(&png).unwrap();
+    assert_refused(&generate(&source), "L1038", &png, &before);
+    assert!(!dir.join("ship.atlas.yaml").exists());
+
+    std::fs::write(dir.join("ship.atlas.yaml"), "\n").unwrap();
+    assert_refused(&generate(&source), "L1038", &png, &before);
+}
+
+#[test]
+fn a_document_this_source_did_not_write_is_not_overwritten() {
+    let source = staged("atlas_hand_document");
+    let document = source.with_file_name("ship.atlas.yaml");
+    for hand in [
+        "format: 1\nkind: atlas\n",
+        "generated_from: other.atlas-source.yaml\n",
+    ] {
+        std::fs::write(&document, hand).unwrap();
+        assert_refused(&generate(&source), "L1038", &document, hand.as_bytes());
+        assert!(!source.with_file_name("ship.png").exists());
+    }
+}
+
+#[test]
+fn a_folder_or_dangling_link_at_a_target_is_refused() {
+    for target in ["ship.atlas.yaml", "ship.png"] {
+        let source = staged("atlas_folder_target");
+        let target = source.with_file_name(target);
+        std::fs::create_dir(&target).unwrap();
+        let output = generate(&source);
+        assert!(!output.status.success());
+        assert!(stderr(&output).contains("L1038"), "{}", stderr(&output));
+        assert!(target.is_dir());
+
+        #[cfg(unix)]
+        {
+            std::fs::remove_dir(&target).unwrap();
+            std::os::unix::fs::symlink(source.with_file_name("gone"), &target).unwrap();
+            let output = generate(&source);
+            assert!(!output.status.success(), "a dangling link is not missing");
+            assert!(stderr(&output).contains("L1038"), "{}", stderr(&output));
+            assert!(std::fs::symlink_metadata(&target).unwrap().is_symlink());
+        }
+    }
+}
+
+/// The document is written last, so a killed first bake leaves the PNG alone with the bytes the
+/// next run bakes; and a source edit re-bakes its own pair.
+#[test]
+fn an_interrupted_bake_finishes_and_an_own_pair_rebakes() {
+    let source = staged("atlas_interrupted");
+    let dir = source.parent().unwrap();
+    assert!(generate(&source).status.success());
+    std::fs::remove_file(dir.join("ship.atlas.yaml")).unwrap();
+    let output = generate(&source);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(dir.join("ship.atlas.yaml").exists());
+
+    with_inputs(&source, "  - spark.png\n", "");
+    let output = generate(&source);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(check(&source).status.success());
+}
+
+/// Names differing only in case are one pair on some filesystems.
+#[test]
+fn two_sources_differing_only_in_case_write_nothing() {
+    let first = staged("atlas_shared_case");
+    let dir = first.parent().unwrap();
+    let second = dir.join("other.atlas-source.yaml");
+    let text = std::fs::read_to_string(&first).unwrap();
+    std::fs::write(&second, text.replacen("name: ship\n", "name: Ship\n", 1)).unwrap();
+    let output = run_ludion(&[
+        "generate-atlas",
+        first.to_str().unwrap(),
+        second.to_str().unwrap(),
+    ]);
+    assert!(!output.status.success());
+    assert!(stderr(&output).contains("L1153"), "{}", stderr(&output));
+    assert!(!dir.join("ship.png").exists());
+}
+
+#[test]
+fn a_missing_folder_followed_by_dots_does_not_hide_the_pair() {
+    let source = staged("atlas_dots");
+    let dir = source.parent().unwrap();
+    let target = dir.join("out/ship.atlas.yaml");
+    std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+    std::fs::write(&target, "mine").unwrap();
+    let spelled = dir.join("missing").join("..").join("out");
+    let output = run_ludion(&[
+        "generate-atlas",
+        source.to_str().unwrap(),
+        "--out-dir",
+        spelled.to_str().unwrap(),
+    ]);
+    assert_refused(&output, "L1038", &target, b"mine");
+    assert!(!dir.join("out/ship.png").exists());
+    assert!(!dir.join("missing").exists());
+}

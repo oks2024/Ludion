@@ -242,3 +242,75 @@ fn the_font_codes_explain() {
         );
     }
 }
+
+/// The run fails with `code` and `target` keeps its bytes.
+fn assert_refused(output: &Output, code: &str, target: &Path, before: &[u8]) {
+    let text = stderr(output);
+    assert!(!output.status.success(), "must be refused: {text}");
+    assert!(text.contains(code), "expected {code}: {text}");
+    assert_eq!(
+        std::fs::read(target).unwrap(),
+        before,
+        "{target:?} must keep its bytes"
+    );
+}
+
+#[test]
+fn a_font_pair_the_bake_did_not_make_is_not_overwritten() {
+    let source = staged("font_foreign");
+    let png = source.with_file_name("small.png");
+    std::fs::write(&png, b"painted by hand").unwrap();
+    assert_refused(&generate(&source), "L1038", &png, b"painted by hand");
+    assert!(!source.with_file_name("small.font.yaml").exists());
+
+    std::fs::remove_file(&png).unwrap();
+    let document = source.with_file_name("small.font.yaml");
+    std::fs::write(&document, "format: 1\nkind: font\n").unwrap();
+    assert_refused(
+        &generate(&source),
+        "L1038",
+        &document,
+        b"format: 1\nkind: font\n",
+    );
+    assert!(!png.exists());
+}
+
+#[test]
+fn a_face_or_source_that_is_an_output_is_refused() {
+    let source = staged("font_face_output");
+    let face = source.with_file_name("small.png");
+    std::fs::rename(source.with_file_name("Inter-Regular.ttf"), &face).unwrap();
+    let text = std::fs::read_to_string(&source).unwrap();
+    std::fs::write(&source, text.replace("Inter-Regular.ttf", "small.png")).unwrap();
+    let before = std::fs::read(&face).unwrap();
+    for output in [generate(&source), check(&source)] {
+        assert_refused(&output, "L1250", &face, &before);
+    }
+
+    let staged_source = staged("font_source_output");
+    let source = staged_source.with_file_name("small.font.yaml");
+    std::fs::rename(&staged_source, &source).unwrap();
+    let text = std::fs::read_to_string(&source).unwrap();
+    if !text.contains("name:") {
+        std::fs::write(
+            &source,
+            text.replacen("kind: font-source\n", "kind: font-source\nname: small\n", 1),
+        )
+        .unwrap();
+    }
+    let before = std::fs::read(&source).unwrap();
+    for output in [generate(&source), check(&source)] {
+        assert_refused(&output, "L1250", &source, &before);
+    }
+}
+
+#[test]
+fn a_font_pair_rebakes_and_an_interrupted_bake_finishes() {
+    let source = staged("font_rebake");
+    assert!(generate(&source).status.success());
+    std::fs::remove_file(source.with_file_name("small.font.yaml")).unwrap();
+    let output = generate(&source);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let output = generate(&source);
+    assert!(output.status.success(), "{}", stderr(&output));
+}

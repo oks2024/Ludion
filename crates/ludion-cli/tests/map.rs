@@ -1621,3 +1621,194 @@ fn map_check_mirrored_door_on_foreign_box_collider_is_still_l1029() {
         "{stderr}"
     );
 }
+
+// --- generate-map: what it may write --------------------------------------------------------------
+
+fn generate(args: &[&std::path::Path]) -> Output {
+    let mut all = vec!["generate-map"];
+    all.extend(args.iter().map(|arg| arg.to_str().unwrap()));
+    run_ludion(&all)
+}
+
+/// The run fails with `L1038` and `target` keeps its bytes.
+fn assert_refused(output: &Output, target: &std::path::Path, before: &[u8]) {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "must be refused: {stderr}");
+    assert!(stderr.contains("L1038"), "expected L1038: {stderr}");
+    assert_eq!(
+        std::fs::read(target).unwrap(),
+        before,
+        "{target:?} must keep its bytes"
+    );
+}
+
+fn assert_ok(output: &Output) {
+    assert!(
+        output.status.success(),
+        "generate-map failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// The default output of `district.map.yaml` is `district.yaml`; a fragment of that name is an input,
+/// under `--check` as when writing.
+#[test]
+fn an_output_that_is_a_fragment_is_refused() {
+    let dir = scratch("own_fragment");
+    let map = stage_maps(&dir, &["district"]).remove(0);
+    let text = std::fs::read_to_string(&map).unwrap();
+    std::fs::write(&map, text.replace("singletons.yaml", "district.yaml")).unwrap();
+    let fragment = dir.join("district.yaml");
+    std::fs::copy(dir.join("singletons.yaml"), &fragment).unwrap();
+    let before = std::fs::read(&fragment).unwrap();
+
+    assert_refused(&generate(&[&map]), &fragment, &before);
+    let check = run_ludion(&["generate-map", map.to_str().unwrap(), "--check"]);
+    assert_refused(&check, &fragment, &before);
+}
+
+#[test]
+fn an_output_that_is_the_kit_is_refused() {
+    let dir = scratch("own_kit");
+    let map = stage_maps(&dir, &["district"]).remove(0);
+    let kit = dir.join("kit.yaml");
+    let before = std::fs::read(&kit).unwrap();
+    for out in [kit.clone(), dir.join("KIT.yaml")] {
+        assert_refused(&generate(&[&map, "--out".as_ref(), &out]), &kit, &before);
+    }
+}
+
+#[test]
+fn a_hand_written_scene_is_not_overwritten() {
+    let dir = scratch("own_hand_written");
+    let map = stage_maps(&dir, &["district"]).remove(0);
+    let out = dir.join("district.yaml");
+    for hand in [
+        "format: 1\nentities: []\n",
+        "a:\n  generated_from: district.map.yaml\n",
+    ] {
+        std::fs::write(&out, hand).unwrap();
+        assert_refused(&generate(&[&map]), &out, hand.as_bytes());
+        assert_refused(
+            &generate(&[&map, "--out".as_ref(), &out]),
+            &out,
+            hand.as_bytes(),
+        );
+    }
+    let binary = [0xff_u8, 0xfe, 0x00];
+    std::fs::write(&out, binary).unwrap();
+    assert_refused(&generate(&[&map]), &out, &binary);
+}
+
+#[test]
+fn another_maps_output_is_not_overwritten() {
+    let dir = scratch("own_other_map");
+    let maps = stage_maps(&dir, &["one", "two"]);
+    assert_ok(&generate(&[&maps[0]]));
+    let out = dir.join("one.yaml");
+    let before = std::fs::read(&out).unwrap();
+    assert_refused(
+        &generate(&[&maps[1], "--out".as_ref(), &out]),
+        &out,
+        &before,
+    );
+}
+
+#[test]
+fn a_folder_or_dangling_link_at_the_output_is_refused() {
+    let dir = scratch("own_folder");
+    let map = stage_maps(&dir, &["district"]).remove(0);
+    let out = dir.join("district.yaml");
+    std::fs::create_dir(&out).unwrap();
+    let output = generate(&[&map]);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("L1038"));
+    assert!(out.is_dir());
+
+    #[cfg(unix)]
+    {
+        std::fs::remove_dir(&out).unwrap();
+        std::os::unix::fs::symlink(dir.join("gone.yaml"), &out).unwrap();
+        let output = generate(&[&map]);
+        assert!(!output.status.success(), "a dangling link is not missing");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("L1038"));
+        assert!(std::fs::symlink_metadata(&out).unwrap().is_symlink());
+    }
+}
+
+#[test]
+fn two_seeds_to_one_out_both_write() {
+    let dir = scratch("own_two_seeds");
+    let map = stage_maps(&dir, &["district"]).remove(0);
+    let out = dir.join("room.yaml");
+    for seed in ["1", "2"] {
+        assert_ok(&generate(&[
+            &map,
+            "--seed".as_ref(),
+            seed.as_ref(),
+            "--out".as_ref(),
+            &out,
+        ]));
+    }
+    assert_ok(&generate(&[&map, "--out".as_ref(), &out]));
+}
+
+/// A map's own output is its to regenerate: again, over a hand edit or a half-merged copy, over a
+/// blank file, and under another spelling of the map's name.
+#[test]
+fn a_maps_own_output_is_regenerated() {
+    let dir = scratch("own_regenerate");
+    let map = stage_maps(&dir, &["district"]).remove(0);
+    let out = dir.join("district.yaml");
+    assert_ok(&generate(&[&map]));
+    let generated = std::fs::read_to_string(&out).unwrap();
+    for standing in [
+        generated.clone(),
+        format!("{generated}# edited by hand\n"),
+        format!("<<<<<<< ours\n{generated}=======\n>>>>>>> theirs\n"),
+        generated.replace("district.map.yaml", "District.map.yaml"),
+        "\n".to_string(),
+    ] {
+        std::fs::write(&out, standing).unwrap();
+        assert_ok(&generate(&[&map]));
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), generated);
+    }
+}
+
+#[test]
+fn a_map_prefab_is_regenerated() {
+    let dir = scratch("own_prefab");
+    let map = stage_maps(&dir, &["district"]).remove(0);
+    let text = std::fs::read_to_string(&map).unwrap();
+    std::fs::write(&map, text.replace("fragments:\n  - singletons.yaml\n", "")).unwrap();
+    let out = dir.join("room.prefab.yaml");
+    for _ in 0..2 {
+        assert_ok(&generate(&[
+            &map,
+            "--out".as_ref(),
+            &out,
+            "--prefab".as_ref(),
+        ]));
+    }
+}
+
+#[test]
+fn a_missing_folder_followed_by_dots_does_not_hide_the_output() {
+    let dir = scratch("generate_dots");
+    std::fs::write(dir.join("a.yaml"), "mine").unwrap();
+    let map = fixtures().join("district.map.yaml");
+    let out = dir.join("missing").join("..").join("a.yaml");
+    let output = run_ludion(&[
+        "generate-map",
+        map.to_str().unwrap(),
+        "--out",
+        out.to_str().unwrap(),
+    ]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success() && stderr.contains("L1038"),
+        "{stderr}"
+    );
+    assert_eq!(std::fs::read_to_string(dir.join("a.yaml")).unwrap(), "mine");
+    assert!(!dir.join("missing").exists());
+}

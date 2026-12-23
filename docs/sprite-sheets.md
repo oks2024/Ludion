@@ -44,7 +44,9 @@ is **write-only for authors** — edit the source and re-bake.
    ludion check-scene examples/gallery/sprite-atlas.yaml
    ludion render --scene examples/gallery/sprite-atlas.yaml --out target/sprite-atlas.png
    ```
-6. **Re-bake after every edit** to a source or one of its inputs. `generate-atlas --check` is the
+6. **Re-bake after every edit** to a source or one of its inputs. A bake never replaces a file it
+   reads, or one it did not make (`L1038`: a document naming another source, or a PNG with no
+   document naming this one). `generate-atlas --check` is the
    gate, below.
 
 ## `kind: atlas-source` — what you write

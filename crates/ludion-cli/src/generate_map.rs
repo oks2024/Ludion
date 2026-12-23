@@ -21,6 +21,7 @@ use crate::diagnostic::report;
 use ludion_core::atomic::write_atomic;
 use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
+use ludion_core::ownership::{generated_from, same_file, without_missing_dots};
 use ludion_ecs::Registry;
 use ludion_scene::{MapDoc, MapKit, MapOverrides, Mirror, PrefabDocument, Scene};
 
@@ -193,27 +194,31 @@ fn generate_one(
     prefab: bool,
 ) -> ExitCode {
     let out_path = out
-        .map(PathBuf::from)
+        .map(without_missing_dots)
         .unwrap_or_else(|| default_out(map_path));
-    if same_path(map_path, &out_path) {
-        eprintln!(
-            "{}",
-            Diagnostic::new(
-                code::OUTPUT_IO,
-                format!(
-                    "--out `{}` is the map source itself; writing there would replace the map \
-                     with its generated scene",
-                    out_path.display()
-                ),
-            )
-            .with_help("name a different --out, or drop --out to write beside the map")
-        );
+    if let Some(refusal) = input_clash(map_path, &out_path, overrides) {
+        eprintln!("{refusal}");
         return ExitCode::FAILURE;
     }
     let (count, yaml) = match generate_yaml(map_path, &out_path, overrides, prefab) {
         Ok(pair) => pair,
         Err(error) => return print_compile_error(map_path, error),
     };
+    let ours = generated_from(&yaml).map_or("", map_token);
+    if let Standing::Foreign(reason) = standing(&out_path, map_token, ours) {
+        eprintln!(
+            "{}",
+            Diagnostic::new(
+                code::OUTPUT_IO,
+                format!("`{}` {reason}; nothing was written", out_path.display()),
+            )
+            .with_help(
+                "name a different --out, or move that file aside first; keep it if anyone \
+                 wrote or edited it by hand"
+            )
+        );
+        return ExitCode::FAILURE;
+    }
     if let Err(error) = write_atomic(&out_path, &yaml) {
         eprintln!(
             "{}",
@@ -245,8 +250,12 @@ fn check_one(
     prefab: bool,
 ) -> ExitCode {
     let out_path = out
-        .map(PathBuf::from)
+        .map(without_missing_dots)
         .unwrap_or_else(|| default_out(map_path));
+    if let Some(refusal) = input_clash(map_path, &out_path, overrides) {
+        eprintln!("{refusal}");
+        return ExitCode::FAILURE;
+    }
     let (_count, yaml) = match generate_yaml(map_path, &out_path, overrides, prefab) {
         Ok(pair) => pair,
         Err(error) => return print_compile_error(map_path, error),
@@ -578,29 +587,90 @@ fn self_check_idempotent(
     Ok(())
 }
 
-/// Whether two paths name the same file: by identity when both exist, else by lexical spelling.
-fn same_path(a: &Path, b: &Path) -> bool {
-    if let (Ok(a), Ok(b)) = (a.canonicalize(), b.canonicalize()) {
-        return a == b;
-    }
-    lexical(a) == lexical(b)
-}
-
-fn lexical(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for part in std::path::absolute(path)
-        .unwrap_or_else(|_| path.to_path_buf())
-        .components()
+/// The refusal of an output that is one of the files the compile reads: the map, its kit or a
+/// fragment. A map that does not parse is left to the compile to report.
+fn input_clash(map_path: &Path, out_path: &Path, overrides: &MapOverrides) -> Option<Diagnostic> {
+    let mut inputs = vec![("the map source", map_path.to_path_buf())];
+    if let Ok(mut doc) = std::fs::read_to_string(map_path)
+        .map_err(drop)
+        .and_then(|text| ludion_scene::parse_map(&text).map_err(drop))
     {
-        match part {
-            std::path::Component::ParentDir => {
-                out.pop();
-            }
-            std::path::Component::CurDir => {}
-            other => out.push(other),
+        overrides.apply(&mut doc);
+        let dir = map_path.parent().unwrap_or_else(|| Path::new("."));
+        inputs.push(("the map's kit", dir.join(&doc.kit)));
+        for fragment in &doc.fragments {
+            inputs.push(("one of the map's fragments", dir.join(fragment)));
         }
     }
-    out
+    let (role, _) = inputs
+        .iter()
+        .find(|(_, input)| same_file(input, out_path))?;
+    Some(
+        Diagnostic::new(
+            code::OUTPUT_IO,
+            format!(
+                "the output `{}` is {role}; writing there would replace it with the generated \
+                 file",
+                out_path.display()
+            ),
+        )
+        .with_help("name a different --out, or rename that input so the default output is free"),
+    )
+}
+
+/// What stands where an output goes.
+pub(crate) enum Standing {
+    /// Nothing, or a blank file.
+    Free,
+    /// A file that names this source.
+    Owned,
+    /// Anything else, with the words that follow its path in a refusal.
+    Foreign(String),
+}
+
+/// Who holds `path`: `owner_of` cuts the part of `generated_from` that identifies the source, and
+/// `ours` is that part as the output about to be written records it.
+pub(crate) fn standing(path: &Path, owner_of: fn(&str) -> &str, ours: &str) -> Standing {
+    if let Some(reason) = unreadable(path) {
+        return Standing::Foreign(reason);
+    }
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Standing::Free,
+        Err(error) => return Standing::Foreign(format!("could not be read ({error})")),
+    };
+    if text.trim().is_empty() {
+        return Standing::Free;
+    }
+    match generated_from(&text).map(owner_of) {
+        Some(owner) if owner.eq_ignore_ascii_case(ours) => Standing::Owned,
+        Some(owner) => Standing::Foreign(format!("was generated from `{owner}`, not `{ours}`")),
+        None => Standing::Foreign(
+            "exists and has no `generated_from:` line, so this command did not write it"
+                .to_string(),
+        ),
+    }
+}
+
+/// Why what stands at `path` cannot be looked at, or `None` for a readable file or nothing at all.
+/// A folder, a locked file and a dangling link are not "nothing".
+pub(crate) fn unreadable(path: &Path) -> Option<String> {
+    let error = std::fs::File::open(path)
+        .and_then(|mut file| std::io::Read::read(&mut file, &mut [0]))
+        .err()?;
+    if error.kind() != std::io::ErrorKind::NotFound {
+        return Some(format!("could not be read ({error})"));
+    }
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => Some("is a link that leads nowhere".to_string()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => Some(format!("could not be read ({error})")),
+    }
+}
+
+/// The map path in a map's `generated_from`, without the override flags that follow it.
+fn map_token(value: &str) -> &str {
+    value.split_whitespace().next().unwrap_or_default()
 }
 
 /// The default output path: the map file with the `.map` component of its `.map.yaml` extension
