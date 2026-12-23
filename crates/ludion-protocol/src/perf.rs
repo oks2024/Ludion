@@ -707,6 +707,12 @@ pub struct QualityProfile {
     #[serde(default = "default_true")]
     #[schemars(skip)]
     pub cloud_slab: bool,
+    /// Whether this machine draws the atmosphere of a `sky: atmosphere` scene (`false`: a gradient
+    /// computed from it). Outside the typed schema like `paint_scale`; a report without it was drawn
+    /// with the atmosphere.
+    #[serde(default = "default_true")]
+    #[schemars(skip)]
+    pub atmosphere: bool,
     /// The slab cloud march's extent as a fraction of the **render** extent. Outside the typed
     /// schema; a report without it was drawn at `1.0`.
     #[serde(default = "default_paint_scale")]
@@ -1742,6 +1748,7 @@ mod tests {
             ssr_scale: 0.5,
             paint_scale: 0.5,
             cloud_slab: true,
+            atmosphere: true,
             cloud_scale: 0.5,
             cloud_steps: 32,
             cloud_light_steps: 4,
@@ -1766,6 +1773,7 @@ mod tests {
         let mut older = serde_json::to_value(&full).unwrap();
         for key in [
             "cloud_slab",
+            "atmosphere",
             "cloud_scale",
             "cloud_steps",
             "cloud_light_steps",
@@ -1774,6 +1782,7 @@ mod tests {
         }
         let parsed: QualityProfile = serde_json::from_value(older).unwrap();
         assert!(parsed.cloud_slab);
+        assert!(parsed.atmosphere);
         assert_eq!(
             (
                 parsed.cloud_scale,

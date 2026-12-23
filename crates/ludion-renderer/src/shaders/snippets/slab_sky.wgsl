@@ -16,8 +16,9 @@ struct Sky {
     ground: vec4<f32>,
     // xyz = normalized direction toward the sun/moon (−sun travel direction); w = cos(disc half-angle).
     sun_dir: vec4<f32>,
-    // x = disc intensity, y = has-disc flag (1 = draw), z = 1 when the atmosphere is the sky,
-    // w = the horizon's angle from the camera's altitude, the sky-view table's (0 without one).
+    // x = disc intensity, y = has-disc flag (1 = draw), z = 1 when the atmosphere is the sky and -1
+    // when the gradient is computed from it, w = the horizon's angle from the camera's altitude, the
+    // sky-view table's (0 without one).
     disc: vec4<f32>,
     // xyz = unit world-space camera forward, w = 1 under an orthographic projection (zero otherwise).
     view_forward: vec4<f32>,
@@ -256,7 +257,12 @@ fn slab_background(
         let edge = sky.sun_dir.w;
         let soft = edge + (1.0 - edge) * 0.15 + 1e-5;
         let d = smoothstep(edge, soft, cos_ang);
-        color = color + vec3<f32>(sky.disc.x) * d;
+        var light = vec3<f32>(sky.disc.x) * d;
+        // Under the gradient computed from the air the disc is the transmitted sun's, and it sets.
+        if (sky.disc.z < -0.5) {
+            light *= sky.cloud_sun.rgb * smoothstep(-0.002, 0.002, dir.y);
+        }
+        color = color + light;
     }
     return color;
 }

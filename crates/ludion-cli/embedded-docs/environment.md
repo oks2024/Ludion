@@ -129,6 +129,21 @@ that times the air's transmittance at ground level: near white at noon, orange w
 the sun is below the horizon. Direct sunlight goes out over about half a degree around the horizon,
 so a very fast day cycle shows it as a quick fade.
 
+A machine whose quality turns the atmosphere off (the `low` preset, or `atmosphere = false` under
+`[effects]`; `ludion docs quality`) draws the same scene as a gradient whose three colors follow this
+frame's sun: computed from the same air, plus your three colors as the night comes in. The sky, the
+ambient light, the reflections, the haze and the clouds all read them. Direct sunlight stays what the
+air leaves of it, the disc takes that color and sets at the horizon, and stars and nebula are drawn
+as with the atmosphere. Three colors have no heading, so this sky has no glow around the sun and no
+thin orange band on the horizon: at noon it is close, at a low sun it reads flat and muted (at 6
+degrees an olive gray where the atmosphere is gold), and under the horizon it stays bright where the
+atmosphere shows the planet's ground. It builds no atmosphere table and runs no sky bake. The first
+such frame computes the CPU's tables, about 22 ms on a Ryzen 9 5950X; a moving sun then costs about
+0.05 ms of CPU a frame for the colors. On an RTX 3090 a moving sun's ambient bake takes about
+0.16 ms of GPU time instead of 0.43 at the reflection cube size `low` uses (128), and under a still
+sun the two cost about the same. A frame limited by its CPU shows no difference. The M4 is not
+measured. A `gradient` scene is unaffected.
+
 Today's limits under the atmosphere:
 
 - Haze takes the clear sky, not the cloud layer: where clouds reach the horizon, distant geometry

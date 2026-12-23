@@ -188,7 +188,22 @@ pub(crate) fn world_key(
     w.u32(PROBE_BAKE_VERSION);
     w.u32(face);
     w.u64(code);
-    w.debug(quality);
+    // The seven toggles as `Debug` prints them, so a toggle that moves only atmosphere captures
+    // is keyed in their arm below and moves no other key.
+    let Quality {
+        ssao,
+        shafts,
+        dof,
+        gi_dynamic,
+        shadows,
+        ssr,
+        cloud_slab,
+        atmosphere,
+    } = *quality;
+    w.str(&format!(
+        "Quality {{ ssao: {ssao}, shafts: {shafts}, dof: {dof}, gi_dynamic: {gi_dynamic}, \
+         shadows: {shadows}, ssr: {ssr}, cloud_slab: {cloud_slab} }}"
+    ));
     w.debug(params);
     w.debug(ambient);
     let mut instances: Vec<u64> = meshes
@@ -209,6 +224,10 @@ pub(crate) fn world_key(
         w.u32(3);
         w.debug(sun);
         w.debug(&Air::EARTH);
+        // The capture is under the computed gradient.
+        if !atmosphere {
+            w.u32(4);
+        }
     }
     match voxel {
         Some(grid) => {

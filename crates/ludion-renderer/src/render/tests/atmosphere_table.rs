@@ -209,7 +209,7 @@ const FAR_FIELD_OVER_THE_MARCH: [(f32, [[i16; 3]; 64]); 2] = [
 ];
 
 /// The direction toward a sun `degrees` above the horizon on the `-Z` side.
-fn to_sun(degrees: f32) -> Vec3 {
+pub(super) fn to_sun(degrees: f32) -> Vec3 {
     let (sin, cos) = degrees.to_radians().sin_cos();
     Vec3::new(0.0, sin, -cos)
 }
@@ -299,12 +299,12 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
 }
 "#;
 
-struct March {
+pub(super) struct March {
     pipeline: wgpu::ComputePipeline,
 }
 
 impl March {
-    fn new(device: &wgpu::Device) -> March {
+    pub(super) fn new(device: &wgpu::Device) -> March {
         let source = [
             include_str!("../../shaders/snippets/atmosphere.wgsl"),
             include_str!("../../shaders/snippets/sky_view.wgsl"),
@@ -327,7 +327,7 @@ impl March {
     }
 
     /// `(march, table)` rgb for each direction, under a sun toward `sun` seen from `altitude`.
-    fn read(
+    pub(super) fn read(
         &self,
         renderer: &Renderer,
         sun: Vec3,
@@ -414,7 +414,7 @@ impl March {
 }
 
 /// The sphere, with more directions about the horizon from `altitude` and about the sun.
-fn directions(to_sun: Vec3, altitude: f32) -> Vec<Vec3> {
+pub(super) fn directions(to_sun: Vec3, altitude: f32) -> Vec<Vec3> {
     const GOLDEN: f32 = 2.399_963;
     let unit = |y: f32, azimuth: f32| {
         let flat = (1.0 - y * y).max(0.0).sqrt();
@@ -446,7 +446,7 @@ fn directions(to_sun: Vec3, altitude: f32) -> Vec<Vec3> {
 
 /// `radiance` of a white sun as the frame shows it: a sun of 2.5 at exposure 0.75 under ACES, in
 /// sRGB levels.
-fn shown(radiance: f32) -> f32 {
+pub(super) fn shown(radiance: f32) -> f32 {
     let x = radiance * 2.5 * 0.75;
     let toned = (x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14);
     srgb8_from_linear(toned.clamp(0.0, 1.0))

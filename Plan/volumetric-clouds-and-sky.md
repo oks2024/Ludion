@@ -130,8 +130,9 @@ then loses its atmosphere path and lights from the gradient.
   Without it, row 2's orange horizon sits over noon-coloured ground. This is most of the work.
 - **A tier**, chosen as the cloud tier is (`--quality`, with the shadow axes as the precedent): the per-pixel march at
   `full`; a 192×108 sky-view LUT at 16 steps and a smaller multi-scatter LUT below.
-  As built there is no tier: one sky-view table (192×162, 32 steps, with a ground block) is drawn at every preset,
-  because it stays within a level of the march and costs about 0.01 ms over the gradient on the 3090.
+  As built the table has no tier: one sky-view table (192×162, 32 steps, with a ground block) is drawn wherever the
+  atmosphere is, because it stays within a level of the march and costs about 0.01 ms over the gradient on the 3090.
+  The one tier is `Quality::atmosphere`, off at `low`: a gradient computed from the air (`ludion docs environment`).
 - **iOS:** the gradient. The scene still authors the three gradient colours, as that fallback.
 - **Proof:** a gallery golden at a low sun and a budget on both pinned boxes; existing goldens do not move.
   `ludion docs environment` (which states there is no physical mode), `lighting`, `clouds` and `quality`.

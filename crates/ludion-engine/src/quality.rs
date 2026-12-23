@@ -31,6 +31,7 @@
 //! shadows = true
 //! ssr = false
 //! cloud_slab = true
+//! atmosphere = true
 //!
 //! [params]
 //! ssao_samples = 8
@@ -198,6 +199,7 @@ impl QualitySetting {
             shadows: self.quality.shadows,
             ssr: self.quality.ssr,
             cloud_slab: self.quality.cloud_slab,
+            atmosphere: self.quality.atmosphere,
             ssao_samples: params.ssao_samples,
             shaft_steps: params.shaft_steps,
             dof_taps: params.dof_taps,
@@ -414,6 +416,8 @@ struct Effects {
     ssr: Option<bool>,
     #[serde(default)]
     cloud_slab: Option<bool>,
+    #[serde(default)]
+    atmosphere: Option<bool>,
 }
 
 /// The `[params]` table: every axis a preset modulates. Each overrides the base preset's, and an
@@ -506,6 +510,7 @@ fn parse_override_file(text: &str, path: &Path) -> Result<(Quality, QualityParam
         quality.shadows = effects.shadows.unwrap_or(quality.shadows);
         quality.ssr = effects.ssr.unwrap_or(quality.ssr);
         quality.cloud_slab = effects.cloud_slab.unwrap_or(quality.cloud_slab);
+        quality.atmosphere = effects.atmosphere.unwrap_or(quality.atmosphere);
     }
     if let Some(overrides) = document.params {
         for (key, value, axis, ceiling) in [
@@ -771,7 +776,7 @@ fn invalid(message: String) -> Diagnostic {
     Diagnostic::new(code::QUALITY_SETTING_INVALID, message).with_help(format!(
         "use one of the presets ({}), or the path to a TOML override file (an optional `preset = \
          \"...\"` base, an optional `[effects]` table of \
-         `ssao`/`shafts`/`dof`/`gi_dynamic`/`shadows`/`ssr`/`cloud_slab` booleans, and an optional `[params]` table of \
+         `ssao`/`shafts`/`dof`/`gi_dynamic`/`shadows`/`ssr`/`cloud_slab`/`atmosphere` booleans, and an optional `[params]` table of \
          `ssao_samples`/`shaft_steps`/`dof_taps`/`shadow_map_size`/`sun_cascades`/`local_shadow_atlas_size`/`ibl_specular_size`/`pcf`/`gi_rays`/`cloud_steps`/`cloud_light_steps` \
          counts plus the `gi_probe_scale`, `render_scale`, `particle_density`, `rain_density`, `ssr_scale`, `paint_scale` and `cloud_scale` multipliers); a host's `--quality` \
          flag beats {QUALITY_ENV} either way",
@@ -944,6 +949,10 @@ mod tests {
             full.cloud_slab && !low.cloud_slab,
             "the toggle is read from the resolved Quality"
         );
+        assert!(
+            full.atmosphere && !low.atmosphere,
+            "the toggle is read from the resolved Quality"
+        );
         assert_eq!(full.ibl_specular_size, params.ibl_specular_size);
         assert!(
             full.ssr && !low.ssr,
@@ -1075,9 +1084,13 @@ mod tests {
         assert_eq!(
             effects_of(
                 "preset = \"full\"\n[effects]\nssao = false\nshafts = false\ndof = false\n\
-                 gi_dynamic = false\nshadows = false\nssr = false\ncloud_slab = false\n",
+                 gi_dynamic = false\nshadows = false\nssr = false\ncloud_slab = false\n\
+                 atmosphere = false\n",
             ),
-            Quality::LOW,
+            Quality {
+                atmosphere: false,
+                ..Quality::LOW
+            },
         );
     }
 
@@ -1337,6 +1350,8 @@ mod tests {
         );
         assert!(!effects_of("[effects]\ncloud_slab = false\n").cloud_slab);
         assert!(effects_of("preset = \"low\"\n[effects]\ncloud_slab = true\n").cloud_slab);
+        assert!(!effects_of("[effects]\natmosphere = false\n").atmosphere);
+        assert!(effects_of("preset = \"low\"\n[effects]\natmosphere = true\n").atmosphere);
     }
 
     /// **`render_scale` is the other multiplier, and it reads the ordinary way round.** It names the

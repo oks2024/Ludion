@@ -34,7 +34,7 @@ use terrain_draw::CameraTerrain;
 mod ui_polygon;
 mod ui_text;
 mod views;
-use crate::air::Air;
+use crate::air::{self, Air, AirSky, SkyColours};
 use crate::atmosphere::Atmosphere;
 use crate::cache_eviction::CacheEviction;
 use crate::cloud_slab::{CloudMarchKind, CloudSlab, SlabMarch};
@@ -71,11 +71,11 @@ use crate::projector::{
 use crate::quality::{Quality, QualityParams};
 use crate::reused_buffer::ReusedBuffer;
 use crate::scene::{
-    DebugSegment, DecalMaps, DropShadowInstance, FontDraw, GroundMarkerInstance, MapImage,
-    MeshData, MeshShape, MeshTexture, MeshTextures, ParticleInstance, PostData, RenderScene,
-    SkyMode, SpriteInstance, TERRAIN_RECEIVER, TextureImage, TextureWrap, TonemapOperator,
-    TrailStrip, UiClip, UiClipBox, UiGlowCurve, UiInstance, UiRotation, UiShapeGeometry,
-    UiShapeSoft, UiShapeStroke,
+    DebugSegment, DecalMaps, DropShadowInstance, EnvironmentData, FontDraw, GroundMarkerInstance,
+    MapImage, MeshData, MeshShape, MeshTexture, MeshTextures, ParticleInstance, PostData,
+    RenderScene, SkyMode, SpriteInstance, TERRAIN_RECEIVER, TextureImage, TextureWrap,
+    TonemapOperator, TrailStrip, UiClip, UiClipBox, UiGlowCurve, UiInstance, UiRotation,
+    UiShapeGeometry, UiShapeSoft, UiShapeStroke,
 };
 use crate::screen_effect::{ScreenEffectData, effect_params, ui_segments};
 use crate::shader_reload::{
@@ -741,6 +741,10 @@ pub struct Renderer {
     atmosphere: std::cell::OnceCell<Atmosphere>,
     /// What a march binds in the tables' place under the gradient sky.
     no_atmosphere: std::cell::OnceCell<Atmosphere>,
+    /// The CPU sky behind the computed gradient, built the first frame that needs one.
+    air_sky: std::cell::OnceCell<AirSky>,
+    /// The last [`Renderer::air_colours`], with the bits of the sun height they are for.
+    air_colours: Cell<Option<(u32, SkyColours)>>,
     /// The marched clouds' baked textures and group 2, built the first frame a scene asks for a march
     /// and kept.
     cloud_march: std::cell::OnceCell<CloudSlab>,
@@ -1066,6 +1070,8 @@ impl Renderer {
             ibl,
             atmosphere: std::cell::OnceCell::new(),
             no_atmosphere: std::cell::OnceCell::new(),
+            air_sky: std::cell::OnceCell::new(),
+            air_colours: Cell::new(None),
             cloud_march: std::cell::OnceCell::new(),
             volume_march: None,
             cloud_skip: true,
@@ -1159,13 +1165,60 @@ impl Renderer {
             .get_or_init(|| Atmosphere::new(&self.gpu, self.layouts.get(LayoutId::AtmosphereLuts)))
     }
 
+    /// The sky a frame of `scene` draws. Under `Quality::atmosphere` off an atmosphere scene is
+    /// drawn as the gradient whose colours follow its sun, and everything that reads the sky reads
+    /// those.
+    fn frame_sky(&self, scene: &RenderScene) -> FrameSky {
+        if !self.quality.atmosphere
+            && let (SkyMode::Atmosphere { sun }, Some(light), Some(env)) =
+                (scene.sky, &scene.sun, scene.environment)
+        {
+            let to_sun_y = -light.direction.y;
+            let colours = self.air_colours(to_sun_y);
+            let night = air::night(to_sun_y);
+            let lit = |air: [f32; 3], authored: [f32; 3]| {
+                std::array::from_fn(|c| air[c] * sun[c] + authored[c] * night)
+            };
+            return FrameSky {
+                mode: SkyMode::Gradient,
+                environment: Some(EnvironmentData {
+                    sky_zenith: lit(colours.zenith, env.sky_zenith),
+                    sky_horizon: lit(colours.horizon, env.sky_horizon),
+                    sky_ground: lit(colours.ground, env.sky_ground),
+                    ..env
+                }),
+                from_air: true,
+            };
+        }
+        FrameSky {
+            mode: scene.sky,
+            environment: scene.environment,
+            from_air: false,
+        }
+    }
+
+    /// The gradient of the air's sky for a sun of colour 1 at height `to_sun_y`, computed once per
+    /// height.
+    fn air_colours(&self, to_sun_y: f32) -> SkyColours {
+        let key = to_sun_y.to_bits();
+        if let Some((held, colours)) = self.air_colours.get()
+            && held == key
+        {
+            return colours;
+        }
+        let sky = self.air_sky.get_or_init(|| AirSky::new(&Air::EARTH));
+        let colours = sky.gradient(to_sun_y);
+        self.air_colours.set(Some((key, colours)));
+        colours
+    }
+
     /// The sky-view table for this frame's sun and altitude, filled when the atmosphere's sky is drawn
     /// or has a share of a fog, and `None` otherwise.
-    fn resolve_sky_view(&self, scene: &RenderScene) -> Option<Haze> {
-        let (SkyMode::Atmosphere { sun }, Some(light)) = (scene.sky, &scene.sun) else {
+    fn resolve_sky_view(&self, scene: &RenderScene, sky: &FrameSky) -> Option<Haze> {
+        let (SkyMode::Atmosphere { sun }, Some(light)) = (sky.mode, &scene.sun) else {
             return None;
         };
-        if scene.environment.is_none() || (scene.background.is_some() && !sky_shares_fog(scene)) {
+        if sky.environment.is_none() || (scene.background.is_some() && !sky_shares_fog(scene)) {
             return None;
         }
         let table = self.atmosphere_tables().sky_view()?;
@@ -2380,6 +2433,8 @@ impl Renderer {
         direct_sun: bool,
     ) -> Result<FrameRecorder<'_>, Diagnostic> {
         let device = self.gpu.device();
+        // Every read of the sky below takes this, never the scene's.
+        let sky = self.frame_sky(scene);
         begin_phase(&mut observer, FramePhase::Views);
         let views = self
             .probes
@@ -2527,7 +2582,7 @@ impl Renderer {
 
         // Resolve each unique texture the scene references through the content-hash cache: upload on a
         // miss, reuse the cached GPU texture on a hit (see [`Renderer::texture_cache`]).
-        let atmosphere_sky = scene.atmosphere_sky();
+        let atmosphere_sky = matches!(sky.mode, SkyMode::Atmosphere { .. }) && scene.sun.is_some();
         let (textures, mesh_assets, cull_bounds_buf, resolved_env, sky_bg, sky_march, haze) = self
             .observed_phase(&mut observer, FramePhase::Upload, || {
                 let textures = self.resolve_textures(scene, eviction);
@@ -2548,7 +2603,7 @@ impl Renderer {
                 // group is built only when present.
                 // An unlit view resolves no IBL (flat ambient) and still draws the sky; a `None` here
                 // returns the fallback without evicting the main frame's cached sky.
-                let ibl_sky = match (scene.sky, &scene.sun) {
+                let ibl_sky = match (sky.mode, &scene.sun) {
                     (SkyMode::Atmosphere { sun }, Some(light)) => {
                         IblSky::Atmosphere(AtmosphereSky {
                             to_sun: -light.direction,
@@ -2561,20 +2616,20 @@ impl Renderer {
                 };
                 let mut resolved_env = self.ibl.resolve(
                     &self.gpu,
-                    scene.environment.as_ref().filter(|_| !scene.unlit),
+                    sky.environment.as_ref().filter(|_| !scene.unlit),
                     ibl_sky,
                     self.quality_params.ibl_specular_size,
                 );
                 resolved_env.overcast = scene.clouds.map_or([0.0; 4], |c| c.overcast_lane());
                 // Ahead of the sky's bind group, which takes the table's horizon.
-                let table = self.resolve_sky_view(scene);
+                let table = self.resolve_sky_view(scene, &sky);
                 let horizon = table.as_ref().map_or(0.0, |t| t.horizon);
                 let haze = table.filter(|_| sky_shares_fog(scene));
-                let sky_bg = scene
+                let sky_bg = sky
                     .environment
                     .as_ref()
                     .filter(|_| scene.background.is_none())
-                    .map(|env| self.sky_bind_group(device, scene, env, horizon));
+                    .map(|env| self.sky_bind_group(device, scene, &sky, env, horizon));
                 let sky_march = sky_bg.as_ref().and_then(|_| self.sky_march(scene));
                 if sky_bg.is_some() {
                     self.ensure_sky_resources(sky_march, atmosphere_sky);
@@ -3079,7 +3134,7 @@ impl Renderer {
             atmosphere_sky,
             haze,
             background: scene.background,
-            environment: scene.environment,
+            environment: sky.environment,
             post: scene.post.unwrap_or_default(),
             view_proj,
             inv_view_proj: view_proj.inverse(),
@@ -4332,7 +4387,8 @@ impl Renderer {
         &self,
         device: &wgpu::Device,
         scene: &RenderScene,
-        env: &crate::scene::EnvironmentData,
+        sky: &FrameSky,
+        env: &EnvironmentData,
         horizon: f32,
     ) -> wgpu::BindGroup {
         let mut inv_view_proj = scene.depth_view_proj().inverse();
@@ -4352,7 +4408,7 @@ impl Renderer {
         let cloud_color = scene.clouds.map_or([0.0; 3], |c| c.color);
         // The atmosphere's shaders apply the air themselves, so they take the sun above it.
         let cloud_sun = scene.sun.map_or([0.0; 4], |s| {
-            let above_air = match scene.sky {
+            let above_air = match sky.mode {
                 SkyMode::Atmosphere { sun } => sun,
                 SkyMode::Gradient => s.color,
             };
@@ -4375,7 +4431,14 @@ impl Renderer {
             disc: [
                 env.sun_disc_intensity,
                 has_disc,
-                f32::from(u8::from(scene.atmosphere_sky())),
+                // 0 the authored gradient, 1 the atmosphere, -1 the gradient computed from it
+                if sky.from_air {
+                    -1.0
+                } else {
+                    f32::from(u8::from(
+                        matches!(sky.mode, SkyMode::Atmosphere { .. }) && scene.sun.is_some(),
+                    ))
+                },
                 horizon,
             ],
             view_forward: scene.camera.view_forward_lane(),
@@ -4396,6 +4459,14 @@ impl Renderer {
         );
         uniform_bind_group(device, self.layouts.get(LayoutId::Sky), &sky_buf)
     }
+}
+
+/// The sky one frame draws ([`Renderer::frame_sky`]).
+struct FrameSky {
+    mode: SkyMode,
+    environment: Option<EnvironmentData>,
+    /// The gradient's colours are the atmosphere's for this sun, not the authored ones.
+    from_air: bool,
 }
 
 /// Whether the sky's light has a share of the fog.

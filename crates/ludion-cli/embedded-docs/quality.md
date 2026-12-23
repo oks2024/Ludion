@@ -35,12 +35,12 @@ visibly *leaves the graph* without rendering.
 A setting's value is either a preset name or **the path to a TOML override file**. There is no third
 form — anything that is not a preset name is read as a path.
 
-| preset | `ssao` | `shafts` | `dof` | `gi_dynamic` | `shadows` | `ssr` | `cloud_slab` |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| `low` | off | off | off | off | off | off | off |
-| `medium` | on | on | on | on | on | on | on |
-| `high` | on | on | on | on | on | on | on |
-| `full` (default) | on | on | on | on | on | on | on |
+| preset | `ssao` | `shafts` | `dof` | `gi_dynamic` | `shadows` | `ssr` | `cloud_slab` | `atmosphere` |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `low` | off | off | off | off | off | off | off | off |
+| `medium` | on | on | on | on | on | on | on | on |
+| `high` | on | on | on | on | on | on | on | on |
+| `full` (default) | on | on | on | on | on | on | on | on |
 
 Names are case-insensitive. Only `low` changes *which* effects are drawn; `medium` and `high` keep
 every effect and make each work less hard:
@@ -82,6 +82,9 @@ chain is untouched. The profile's `quality` descriptor carries it.
 **`paint_scale`** is the fraction of the render extent the painterly filter (`PostProcess.paint`) runs
 at before being blended back; only `low` lowers it, since a half-extent stroke is softer and blockier.
 No preset turns the filter off.
+
+**`atmosphere`** off draws a `sky: atmosphere` scene as a gradient whose colors are computed from the air for the frame's
+sun, with no atmosphere table and no sky bake; a `gradient` scene is unaffected (`ludion docs environment`).
 
 **The cloud axes** tune `Clouds.mode: slab` (`ludion docs clouds`). `cloud_slab` off draws every slab layer as the flat
 layer, byte for byte as if the scene authored `mode: flat`, and a machine that never draws a slab bakes none of its
@@ -137,6 +140,7 @@ optional; an absent one keeps the base's, and an absent `preset` means `full`.
 | `params.ssr_scale` | float, `0.25..=0.5` | fraction of the output extent the reflection trace runs at (`0.5` at every preset) |
 | `params.paint_scale` | float, `0.5..=1.0` | fraction of the render extent the painterly filter runs at (`0.5` at `low`, `1.0` otherwise) |
 | `effects.cloud_slab` | bool | draw `Clouds.mode: slab` as a slab (off ⇒ the flat layer) |
+| `effects.atmosphere` | bool | draw the atmosphere of a `sky: atmosphere` scene (off ⇒ a gradient computed from it) |
 | `params.cloud_scale` | float, `0.25..=1.0` | fraction of the render extent the slab march runs at (a `cloud_march` pass at this size) |
 | `params.cloud_steps` | int, `1..=64` | view steps of the slab march |
 | `params.cloud_light_steps` | int, `1..=6` | steps toward the sun per lit sample |

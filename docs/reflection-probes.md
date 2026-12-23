@@ -107,7 +107,8 @@ onto the volume from there. `Transform.scale` is ignored — size the shape, nev
   it. Where any probe of a scene sees sunlight, every probe of the scene costs 4.0 MiB more at
   face 256 and 1.0 MiB at 128 (32 probes: 128 MiB, 32 MiB), and the stored entry of each sunlit
   probe grows by as much. Under the gradient sky nothing of this applies: direct light stays
-  frozen.
+  frozen. With the atmosphere turned off by the quality, a capture's sky is the computed gradient
+  and has its own store key; the sunlight follows the sun the same way.
 - **`shape`, `blend` and `priority` never recapture** — they only change how the cube is projected
   and weighted. Moving the probe recaptures it. What it sees (geometry, lights, `Environment`, the
   textures) is the world at the last load or requested refreeze, so an in-session edit waits for one; the quality

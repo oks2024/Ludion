@@ -6,12 +6,11 @@
 
 use ludion_render_graph::Gpu;
 
+use crate::air::{MULTISCATTER_SIZE, TRANSMITTANCE_SIZE};
 use crate::compute_shader::ComputeShader;
 use crate::shader_gen;
 use crate::sky_view::SkyView;
 
-const TRANSMITTANCE_SIZE: [u32; 2] = [256, 64];
-const MULTISCATTER_SIZE: [u32; 2] = [32, 32];
 const AMBIENT_SIZE: [u32; 2] = [32, 32];
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 

@@ -79,6 +79,11 @@ pub struct Quality {
     /// what the same scene renders authored with `mode: flat`: no slab bake and no
     /// `cloud_march` pass.
     pub cloud_slab: bool,
+    /// Draw the physical atmosphere of the scenes whose sky is one. False draws a gradient whose
+    /// three colours are computed from that atmosphere for the frame's sun, plus the authored
+    /// colours at night: the sky, ambient, reflections, haze and clouds all read them, and no
+    /// atmosphere table is built.
+    pub atmosphere: bool,
 }
 
 impl Quality {
@@ -92,6 +97,7 @@ impl Quality {
         shadows: true,
         ssr: true,
         cloud_slab: true,
+        atmosphere: true,
     };
 
     /// Equal to [`FULL`](Quality::FULL): every effect a scene authors still runs at this preset, and
@@ -105,7 +111,8 @@ impl Quality {
 
     /// None of the optional effects: a machine at this preset renders every scene as if it authored
     /// no ambient occlusion, no light shafts, nothing out of focus, and no light marked dynamic for
-    /// global illumination, no screen-space reflections — and its suns light without casting.
+    /// global illumination, no screen-space reflections — its suns light without casting, and an
+    /// atmosphere sky is drawn as a gradient computed from the air.
     pub const LOW: Quality = Quality {
         ssao: false,
         shafts: false,
@@ -114,6 +121,7 @@ impl Quality {
         shadows: false,
         ssr: false,
         cloud_slab: false,
+        atmosphere: false,
     };
 
     /// Every name [`preset`](Quality::preset) accepts, cheapest first — the list a host prints when
@@ -1062,6 +1070,7 @@ mod tests {
                 shadows: true,
                 ssr: true,
                 cloud_slab: true,
+                atmosphere: true,
             },
         );
         assert_eq!(
@@ -1074,6 +1083,7 @@ mod tests {
                 shadows: false,
                 ssr: false,
                 cloud_slab: false,
+                atmosphere: false,
             },
         );
     }

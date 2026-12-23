@@ -151,6 +151,15 @@ impl Ibl {
         })
     }
 
+    /// The cube of the last gradient sky prefiltered, `None` before any.
+    #[cfg(test)]
+    pub(crate) fn gradient_cube(&self) -> Option<wgpu::Texture> {
+        self.cache
+            .borrow()
+            .as_ref()
+            .map(|c| c.specular_texture.clone())
+    }
+
     /// The atmosphere sky's bake, built on first use.
     pub(crate) fn sky_bake(&self, device: &wgpu::Device) -> &SkyBake {
         self.sky_bake

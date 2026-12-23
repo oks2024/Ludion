@@ -749,6 +749,29 @@ pub(crate) mod tests {
         );
     }
 
+    /// The atmosphere toggle keys an atmosphere scene's capture, whose sky it changes, and no other.
+    #[test]
+    fn the_atmosphere_toggle_moves_only_an_atmosphere_key() {
+        use crate::quality::Quality;
+        let key = |scene: &RenderScene, quality: Quality| {
+            probe_store::world_key(
+                &face_scene(scene, Vec3::ZERO, 0),
+                &quality,
+                &crate::quality::QualityParams::MEDIUM,
+                0,
+                64,
+            )
+        };
+        let off = Quality {
+            atmosphere: false,
+            ..Quality::FULL
+        };
+        let mut scene = lit_scene();
+        assert_eq!(key(&scene, off), key(&scene, Quality::FULL));
+        scene.sky = SkyMode::Atmosphere { sun: Vec3::ONE };
+        assert_ne!(key(&scene, off), key(&scene, Quality::FULL));
+    }
+
     #[test]
     fn a_face_scene_carries_the_sky_and_no_stars_or_nebula() {
         let mut scene = RenderScene::empty((64, 64));
