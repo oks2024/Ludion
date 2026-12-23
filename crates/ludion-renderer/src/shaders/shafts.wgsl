@@ -272,9 +272,10 @@ struct ShaftCloud {
     s_b: f32,
 };
 
-// Whether the layer shades the march at all: clouds are on and the sun is above the horizon.
+// Whether the layer shades the march at all: clouds are on and the sun is above the horizon, or the
+// layer is under the atmosphere (`cloud_look.z` = 2), which shades a sun on the horizon too.
 fn shaft_cloudy() -> bool {
-    return shafts.cloud_look.z > 0.5 && -shafts.sun_dir.y > 0.0;
+    return shafts.cloud_look.z > 0.5 && (-shafts.sun_dir.y > 0.0 || shafts.cloud_look.z > 1.5);
 }
 
 fn shaft_cloud_share(origin: vec3<f32>, ray: vec3<f32>, t: f32, footprint: f32) -> f32 {

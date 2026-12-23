@@ -61,7 +61,7 @@ Every field written out:
 | `softness` | `0.5` | `[0, 1]` | Edge softness: `0` is hard-edged, `1` is wispy. |
 | `drift` | `[3.0, 1.0]` | m/s on world `x`, `z` | The wind. |
 | `offset` | `[0.0, 0.0]` | metres on world `x`, `z` | Added to `drift · t`. A game integrates it for wind that changes, wrapped to `Clouds::period_metres()` (see Weather that changes). |
-| `color` | `[0.45, 0.46, 0.48]` | linear HDR, `>= 0` (`L1263`) | Radiance of an overcast's shaded side: the more the sky is covered, the more the clouds, the horizon and the ambient light take it; the sun adds to it. In `slab` mode, broken clouds are shaded by the sky's own colours instead (see Slab mode). |
+| `color` | `[0.45, 0.46, 0.48]` | linear HDR, `>= 0` (`L1263`) | Radiance of an overcast's shaded side: the more the sky is covered, the more the clouds, the horizon and the ambient light take it; the sun adds to it. Under `sky: atmosphere` it is that radiance with the sun overhead and follows the sun from there (see Day and night). In `slab` mode, broken clouds are shaded by the sky's own colours instead (see Slab mode). |
 | `shadow` | `1.0` | `[0, 1]` | How much the layer shades the sun, shafts and ambient; `0` leaves lighting as without clouds. |
 | `altitude` | `1000.0` | `> 0`, metres | World `y` of the layer. |
 | `seed` | `0` | `u32` | Picks the cloud field. |
@@ -78,10 +78,10 @@ the sky's share of the screen.
 - **Broken cloud toward the horizon** is cut back a little so gaps stay: a ray there crosses far more
   cloud than one overhead. Cover from 0.75 up stays closed.
 - **`color` and the sky.** Broken clouds are shaded by the sky's own colours, easing into `color` between
-  `cover` 0.5 and 0.9. So in `slab`, `color` does not change the clouds at `cover` 0.5 or below:
-  darken the sky colours too (see Day and night). Under `sky: atmosphere` the atmosphere
-  lights them at every cover, and the sun's scatter in a layer, flat or slab, reddens and sets with
-  the sun.
+  `cover` 0.5 and 0.9, under either sky. So in `slab`, `color` does not change the clouds at `cover`
+  0.5 or below: in a gradient scene darken the sky colours too (see Day and night). Under
+  `sky: atmosphere` the air lights broken clouds, and the sun's scatter in a layer, flat or slab,
+  reddens and sets with the sun.
 - **The first slab frame** of a run builds the slab's bake pipelines and noise textures (51 MiB, kept for the
   renderer's life); a scene that never asks builds nothing. That frame takes about 8 ms longer than a steady one,
   and about 100 ms longer when the driver has not cached the shaders (a first launch, or the first after a driver
@@ -103,11 +103,16 @@ One density function of world `x`/`z`, the drift, `offset` and the seed is read 
 agree about where a cloud is.
 
 - **The sky** draws it over the gradient and the sun disc, brighter toward the sun, fades the cloud
-  masses out low over the horizon and blends that band toward `color` by `cover`.
+  masses out low over the horizon and blends that band toward `color` by `cover`. Under
+  `sky: atmosphere` the band and the masses each stand over the clear sky, so none of it leaks between
+  them and a closed layer hides the stars and the disc; the planet's ground under the horizon is lit
+  by the cloud; and the haze takes the same colour by the cover.
 - **The sun on meshes, lit decals and terrain** is dimmed by the cloud found where the ray from the
   surface toward the sun meets the layer. The point is the one drawn: terrain's shadow rise lifts the
   shadow-map lookup only and does not move the cloud shadow. A sun with no shadow map is dimmed too. A
-  viewmodel takes the share at the camera. `shadow` scales the dimming.
+  viewmodel takes the share at the camera. `shadow` scales the dimming. A sun at or below the horizon
+  is not dimmed, except under `sky: atmosphere`, where the layer also shades a sun that lights from
+  just under it.
 - **Lit billboards** take the same dimming on the sun. A tilemap cell takes it per pixel; a lit sprite
   once, at the midpoint of its bottom edge, so a standing sprite matches the ground under it; lit
   particles and rain once per particle, streak or splash. Unlit billboards and world text never do.
@@ -138,9 +143,16 @@ it, turning the sky from clear to storm and back.
 
 ## Day and night
 
-`color` is an absolute radiance, not a tint of the sun: left alone, the clouds glow at night. The
-system that moves the `DirectionalLight` scales it with a floor for the night sky. In `slab` mode it
-scales the sky colours the same way, since they shade broken clouds:
+Under `sky: atmosphere` nothing is scripted. `color` is the clouds' colour with the sun overhead. From
+there it follows the sun: about 0.9 of it at 45 degrees, warm and near 0.6 in red at 6, red and 0.25
+at 1, then down to a night floor, your sky's horizon and zenith mixed, which comes in as the sun sets.
+The horizon band, a slab's overcast, the haze, the ambient light and the reflections take that one
+colour, and `low` does the same. `color` stays an absolute radiance for the scene's own sun, so a game
+that changes the light's `intensity` scales it too.
+
+In a gradient scene `color` is an absolute radiance, not a tint of the sun: left alone, the clouds
+glow at night. The system that moves the `DirectionalLight` scales it with a floor for the night sky.
+In `slab` mode it scales the sky colours the same way, since they shade broken clouds:
 
 ```rust
 let light = (sun_intensity / NOON_INTENSITY).max(NIGHT_FLOOR);
@@ -172,12 +184,18 @@ Set these per scene, not per frame; the clouds jump when one changes.
 - **A camera at or above `altitude` sees no clouds.**
 - **Slab limits:** geometry that reaches into the slab is not handled (clouds draw only where no
   geometry was written), and the clouds take no haze or aerial perspective.
-- **These keep the clear-sky sun:** the GI bake and its injected sun, the composite's haze colour, and
-  point and spot light scatter.
+- **These keep the clear-sky sun:** the GI bake and its injected sun, point and spot light scatter,
+  and in a gradient scene the composite's haze colour.
 - **No sim-side query** answers how much sun reaches a point.
 - **The cloud masses thin toward the horizon:** they fade out below about 9 degrees of elevation and
-  are gone below 2, and the band under them takes `color` by `cover`. The ground below the horizon and
-  the haze keep the gradient, so a high `cover` shows a step at the horizon where nothing hides it.
+  are gone below 2, and the band under them takes `color` by `cover`. In a gradient scene the ground
+  below the horizon and the haze keep the gradient, so a high `cover` shows a step at the horizon
+  where nothing hides it.
+- **A closed slab is not fully opaque far away:** at night a few stars can show faintly about 2 degrees
+  above the horizon.
+- **A very low sun stripes walls:** within about a degree of the horizon, broken cloud shades a wall in
+  thin horizontal bands. The ray toward the sun meets the layer very far off, so 1 m of height moves
+  that point by 60 m at 1 degree and by up to 1 km at the horizon.
 - **Distant clouds in the sky are smoother than their shadows:** the sky drops detail finer than a
   pixel, so it does not shimmer, and the shafts drop detail finer than their sampling; the ground
   shadows keep the full field.

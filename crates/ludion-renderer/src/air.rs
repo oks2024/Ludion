@@ -1,6 +1,7 @@
 //! The CPU twin of the physical atmosphere (`snippets/atmosphere.wgsl`): the planet's air, what of
 //! the sun gets through it and the light of the sky. Extract dims the scene's sun with [`sunlight`];
-//! [`AirSky`] is the sky a machine that draws no atmosphere makes its gradient from.
+//! [`AirSky`] is the sky a machine that draws no atmosphere makes its gradient from, and, under
+//! either quality, what an atmosphere scene's clouds take their colour from and its stars fade by.
 //! `air_matches_the_wgsl` pins the values to the shader. Edit this file and the WGSL together.
 //! Lengths are in km and `r` is the distance from the planet's centre.
 //!
@@ -8,7 +9,7 @@
 //! [`light_model`](crate::light_model) does: every transcendental goes through `ludion_core::math`.
 //! It works in `f64`: at the planet's radius an `f32` steps by half a metre.
 
-use ludion_core::math::f64::{cos, exp, sin};
+use ludion_core::math::f64::{cos, exp, log2, sin};
 use ludion_core::math::glam::Vec3;
 
 /// The sun's angular half-width in radians, over which it sets.
@@ -389,6 +390,36 @@ pub fn night(to_sun_y: f32) -> f32 {
     (1.0 - smoothstep(-0.1, 0.0, f64::from(to_sun_y))) as f32
 }
 
+/// What one sun height gives the sky: its gradient and how bright the clouds are under it.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct AirLight {
+    /// The gradient of [`AirSky::gradient`].
+    pub sky: SkyColours,
+    /// Per channel, the light arriving from all sides for a sun at this height over the light for a
+    /// sun overhead, both for a sun of colour 1: what a cloud's colour is scaled by.
+    pub clouds: [f32; 3],
+}
+
+/// The share of a star layer's brightness that shows against a sky whose zenith is `sky`, with the
+/// sun's colour applied, when the layer's brightest channel is `brightest`: 1 in the dark, 0 once
+/// the sky is within 500 times of the layer, smooth over the logarithm of their ratio between.
+///
+/// ```
+/// use ludion_renderer::air::far_share;
+///
+/// assert_eq!(far_share([0.5; 3], 4.0), 0.0);
+/// assert_eq!(far_share([0.0; 3], 4.0), 1.0);
+/// ```
+#[must_use]
+pub fn far_share(sky: [f32; 3], brightest: f32) -> f32 {
+    let luminance = 0.2126 * sky[0] + 0.7152 * sky[1] + 0.0722 * sky[2];
+    let x = f64::from(luminance / brightest);
+    if !x.is_finite() || x <= 0.0 {
+        return 1.0;
+    }
+    (1.0 - smoothstep(log2(1e-4), log2(2e-3), log2(x))) as f32
+}
+
 /// The light of the sky over an [`Air`], seen from 1 m up, for a sun of colour 1: without the sun's
 /// disc and without the night. Its sums over [`sky_direction`] give the ambient light. Building it
 /// fills the two look-up tables, tens of milliseconds, so keep it.
@@ -407,6 +438,8 @@ pub struct AirSky {
     air: Air,
     transmittance: Vec<[f64; 3]>,
     multiscatter: Vec<[f64; 3]>,
+    /// The light arriving from all sides for a sun overhead.
+    overhead: [f32; 3],
 }
 
 impl AirSky {
@@ -415,11 +448,52 @@ impl AirSky {
     pub fn new(air: &Air) -> AirSky {
         let transmittance = transmittance_table(air);
         let multiscatter = multiscatter_table(air, &transmittance);
-        AirSky {
+        let mut sky = AirSky {
             air: *air,
             transmittance,
             multiscatter,
+            overhead: [0.0; 3],
+        };
+        sky.overhead = sky.level(1.0, &sky.gradient(1.0));
+        sky
+    }
+
+    /// The light arriving from all sides, as a scattering cloud sees it, for a sun of colour 1 at
+    /// height `y` whose gradient is `sky`: the sun through the air, and the gradient over the upper
+    /// hemisphere.
+    fn level(&self, y: f32, sky: &SkyColours) -> [f32; 3] {
+        let sun = sunlight(&self.air, y).to_array();
+        std::array::from_fn(|c| sun[c] + 2.0 * (sky.horizon[c] / 3.0 + 2.0 * sky.zenith[c] / 3.0))
+    }
+
+    /// The gradient and the clouds' share of their overhead light for a sun at height `to_sun_y`.
+    /// All zero for a non-finite input.
+    ///
+    /// ```
+    /// use ludion_renderer::air::{Air, AirSky};
+    ///
+    /// let sky = AirSky::new(&Air::EARTH);
+    /// let dusk = sky.light(0.1);
+    /// assert!(dusk.clouds[0] < 0.7 && dusk.clouds[0] > dusk.clouds[2]);
+    /// ```
+    #[must_use]
+    pub fn light(&self, to_sun_y: f32) -> AirLight {
+        let sky = self.gradient(to_sun_y);
+        if !to_sun_y.is_finite() {
+            return AirLight {
+                sky,
+                clouds: [0.0; 3],
+            };
         }
+        let level = self.level(to_sun_y.clamp(-1.0, 1.0), &sky);
+        let clouds = std::array::from_fn(|c| {
+            if self.overhead[c] > 1e-9 {
+                level[c] / self.overhead[c]
+            } else {
+                0.0
+            }
+        });
+        AirLight { sky, clouds }
     }
 
     /// The sky's radiance along `dir` with the sun toward `to_sun`, both unit vectors, linear RGB.
@@ -643,6 +717,11 @@ mod tests {
         ] {
             assert_eq!(constant(lut, name), f64::from(value), "{name}");
         }
+        let gradient = include_str!("shaders/sky.wgsl");
+        assert_eq!(
+            constant(gradient, "PLANET_GROUND_ALBEDO"),
+            air.ground_albedo
+        );
     }
 
     #[test]
@@ -888,6 +967,105 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn clouds_dim_with_the_sun_and_redden() {
+        let sky = AirSky::new(&Air::EARTH);
+        assert_eq!(sky.light(1.0).clouds, [1.0; 3]);
+        let mut above = sky.light(toward(90.0).y).clouds;
+        for step in 1..=408 {
+            let degrees = 90.0 - f64::from(step) * 0.25;
+            let here = sky.light(toward(degrees).y).clouds;
+            for c in 0..3 {
+                assert!(here[c] <= above[c], "{degrees}: {here:?} over {above:?}");
+            }
+            above = here;
+        }
+        for degrees in [45.0, 6.0, 1.0, 0.0, -3.0, -8.0, -10.0] {
+            println!(
+                "clouds at {degrees}: {:?}",
+                sky.light(toward(degrees).y).clouds
+            );
+        }
+        let dark = sky.light(toward(-8.0).y).clouds;
+        assert!(dark.iter().all(|&c| c < 1e-4), "{dark:?}");
+        let warmth = |degrees| {
+            let [r, _, b] = sky.light(toward(degrees).y).clouds;
+            r / b
+        };
+        println!(
+            "red over blue: {} at 6, {} at 60",
+            warmth(6.0),
+            warmth(60.0)
+        );
+        assert!(warmth(6.0) > warmth(60.0));
+        assert_eq!(sky.light(f32::NAN).clouds, [0.0; 3]);
+        assert_eq!(sky.light(f32::INFINITY).clouds, [0.0; 3]);
+    }
+
+    #[test]
+    fn an_air_with_red_and_blue_exchanged_gives_the_cloud_light_exchanged() {
+        let swap = |[r, g, b]: [f64; 3]| [b, g, r];
+        let other = Air {
+            rayleigh_scattering: swap(Air::EARTH.rayleigh_scattering),
+            ozone_absorption: swap(Air::EARTH.ozone_absorption),
+            ..Air::EARTH
+        };
+        let (earth, mirrored) = (AirSky::new(&Air::EARTH), AirSky::new(&other));
+        for degrees in [45.0, 1.0] {
+            let y = toward(degrees).y;
+            let (a, b) = (earth.light(y).clouds, mirrored.light(y).clouds);
+            for c in 0..3 {
+                assert!(
+                    (a[c] - b[2 - c]).abs() <= a[c].abs() * 1e-5,
+                    "{degrees}: {a:?} {b:?}"
+                );
+            }
+        }
+    }
+
+    /// The zenith under a sun of colour 2.5.
+    fn zenith(sky: &AirSky, degrees: f64) -> [f32; 3] {
+        sky.gradient(toward(degrees).y).zenith.map(|c| c * 2.5)
+    }
+
+    #[test]
+    fn stars_fade_in_as_the_sky_darkens() {
+        let sky = AirSky::new(&Air::EARTH);
+        let share = |degrees| far_share(zenith(&sky, degrees), 4.0);
+        for degrees in [45.0, 6.0, 1.0, 0.0, -3.0, -5.0, -10.0] {
+            println!("stars' share at {degrees}: {}", share(degrees));
+        }
+        for degrees in [45.0, 6.0, 1.0] {
+            assert_eq!(share(degrees), 0.0, "{degrees}");
+        }
+        assert_eq!(share(-10.0), 1.0);
+        let mut before = share(45.0);
+        for step in 1..=220 {
+            let degrees = 45.0 - f64::from(step) * 0.25;
+            let here = share(degrees);
+            assert!(here >= before, "{degrees}: {here} under {before}");
+            before = here;
+        }
+        assert_eq!(far_share([0.0; 3], 4.0), 1.0);
+    }
+
+    /// The light's values are the same bits on every machine.
+    #[test]
+    fn the_cloud_light_keeps_its_bits() {
+        let sky = AirSky::new(&Air::EARTH);
+        let got: Vec<u32> = [45.0, 1.0, -8.0]
+            .into_iter()
+            .flat_map(|degrees| sky.light(toward(degrees).y).clouds)
+            .map(f32::to_bits)
+            .collect();
+        assert_eq!(got, LIGHT_BITS, "{got:#x?}");
+    }
+
+    const LIGHT_BITS: [u32; 9] = [
+        0x3f6d1a0b, 0x3f660025, 0x3f5b8d86, 0x3e7d71ab, 0x3d88ed56, 0x3ce5febe, 0x384524ff,
+        0x37f85552, 0x38622dc2,
+    ];
 
     #[test]
     fn a_non_finite_input_gives_no_light() {

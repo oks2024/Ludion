@@ -6,6 +6,7 @@ use super::*;
 use crate::scene::{MeshInstance, RenderScene, UiShapeGlow, UiShapeGradient};
 
 mod atmosphere;
+mod atmosphere_clouds;
 mod atmosphere_gradient;
 mod atmosphere_haze;
 mod atmosphere_light;

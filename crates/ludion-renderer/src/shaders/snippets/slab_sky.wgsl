@@ -80,7 +80,8 @@ const SLAB_GROUND_ALBEDO: f32 = 0.25;
 // (the radiance of an overcast's shaded side) as the authored cover closes over
 // SLAB_COLOR_FROM..SLAB_COLOR_TO. A thin or broken cloud takes the sky's colour and lit rims; an
 // overcast takes `color`, so the sky, the horizon band and the ground's ambient follow one number
-// and a dark storm does not sit over pale ground. The atmosphere keeps its own ambient at every cover.
+// and a dark storm does not sit over pale ground. Under the atmosphere the frame's `color` has
+// already followed the sun.
 const SLAB_COLOR_FROM: f32 = 0.5;
 const SLAB_COLOR_TO: f32 = 0.9;
 // `color` scaled at the base and the top of the slab: a thick medium lit from all sides has radiance
@@ -189,11 +190,9 @@ fn march_slab(
         }
         let h = (p.y - bottom) / (top - bottom);
         var source = above * mix(0.15, 1.0, h) + below * (1.0 - h) * 0.5;
-        if (!physical) {
-            let lit = sky.cloud_color.rgb * mix(SLAB_COLOR_BASE, SLAB_COLOR_TOP, h);
-            // The authored cover, not the cut one: the sky around the layer follows what the scene says.
-            source = mix(source, lit, smoothstep(SLAB_COLOR_FROM, SLAB_COLOR_TO, sky.cloud_shape.w));
-        }
+        let lit = sky.cloud_color.rgb * mix(SLAB_COLOR_BASE, SLAB_COLOR_TOP, h);
+        // The authored cover, not the cut one: the sky around the layer follows what the scene says.
+        source = mix(source, lit, smoothstep(SLAB_COLOR_FROM, SLAB_COLOR_TO, sky.cloud_shape.w));
         if (has_sun) {
             var sun = irradiance;
             if (physical) {
@@ -295,12 +294,20 @@ fn slab_band(color: vec3<f32>, fade: f32) -> vec3<f32> {
     return color;
 }
 
-// Under the atmosphere the band runs on under the horizon, giving way as the planet's ground takes
-// over.
+// The atmosphere's blend (`sky_atmosphere.wgsl`): the band and the masses (`color * a + rgb`) each
+// stand over the clear sky, and `fade` passes from one to the other.
+fn slab_over_band(color: vec3<f32>, cloud: vec4<f32>, fade: f32) -> vec3<f32> {
+    let band = mix(color, sky.cloud_color.rgb, sky.cloud_shape.w);
+    return mix(band, color * cloud.a + cloud.rgb, fade);
+}
+
+// Under the atmosphere the band runs on under the horizon. The planet's ground that takes over there
+// is under the layer, so the cloud lights it.
 fn slab_band_below(color: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
     if (sky.cloud_look.z > 0.5 && sky.cam_pos.y < sky.cloud_look.y && dir.y <= 1e-5) {
         let ground = atmosphere_ground_share(dir.y, atmosphere_radius(sky.cam_pos.y));
-        return mix(color, sky.cloud_color.rgb, sky.cloud_shape.w * (1.0 - ground));
+        return mix(color, sky.cloud_color.rgb * mix(1.0, ATMOSPHERE_GROUND_ALBEDO, ground),
+            sky.cloud_shape.w * mix(1.0, sky.cloud_look.w, ground));
     }
     return color;
 }

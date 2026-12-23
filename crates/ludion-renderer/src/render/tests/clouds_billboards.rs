@@ -65,7 +65,7 @@ fn needs_gpu_a_sprite_shades_as_the_ground_under_it() {
     let data = small_clouds(0.5);
     let mut scene = sun_only();
     let to_sun = (-scene.sun.as_ref().expect("a sun").direction).to_array();
-    let share = |p: Vec3| cloud_sun_share(p.to_array(), to_sun, &data);
+    let share = |p: Vec3| cloud_sun_share(p.to_array(), to_sun, &data, false);
     // An anchor whose whole footing reads `wanted`.
     let footing = |p: Vec3, wanted: &dyn Fn(f32) -> bool| {
         [-1.2, 0.0, 1.2].iter().all(|&x| {
@@ -150,7 +150,7 @@ fn needs_gpu_a_tilemap_takes_the_cloud_shadow_per_pixel() {
             }
             let around: Vec<f32> = (y - 1..=y + 1)
                 .flat_map(|j| (x - 1..=x + 1).map(move |i| (i, j)))
-                .map(|(i, j)| cloud_sun_share(hit(i, j).to_array(), to_sun, &data))
+                .map(|(i, j)| cloud_sun_share(hit(i, j).to_array(), to_sun, &data, false))
                 .collect();
             if around.iter().all(|&s| s > 0.98) {
                 clear += 1;

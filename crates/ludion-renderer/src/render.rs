@@ -34,10 +34,11 @@ use terrain_draw::CameraTerrain;
 mod ui_polygon;
 mod ui_text;
 mod views;
-use crate::air::{self, Air, AirSky, SkyColours};
+use crate::air::{self, Air, AirLight, AirSky};
 use crate::atmosphere::Atmosphere;
 use crate::cache_eviction::CacheEviction;
 use crate::cloud_slab::{CloudMarchKind, CloudSlab, SlabMarch};
+use crate::clouds::CloudData;
 use crate::compressed::{self, CompressedUploadError};
 use crate::compute_shader::ComputeShader;
 use crate::cull::{
@@ -85,6 +86,7 @@ use crate::shared_prefix::SharedPrefix;
 use crate::sky_bake::AtmosphereSky;
 use crate::sky_view::Haze;
 use crate::smaa_lut;
+use crate::star_field::{NebulaData, StarsData};
 use crate::sun_cascade::{
     SUN_CASCADE_BIAS_TEXEL, SunCascades, fit_sun_cascades, sun_atlas_grid, sun_atlas_tile,
 };
@@ -741,10 +743,11 @@ pub struct Renderer {
     atmosphere: std::cell::OnceCell<Atmosphere>,
     /// What a march binds in the tables' place under the gradient sky.
     no_atmosphere: std::cell::OnceCell<Atmosphere>,
-    /// The CPU sky behind the computed gradient, built the first frame that needs one.
+    /// The CPU sky behind the computed gradient, the clouds' colour and the stars' fade, built the
+    /// first frame that needs one.
     air_sky: std::cell::OnceCell<AirSky>,
     /// The last [`Renderer::air_colours`], with the bits of the sun height they are for.
-    air_colours: Cell<Option<(u32, SkyColours)>>,
+    air_colours: Cell<Option<(u32, AirLight)>>,
     /// The marched clouds' baked textures and group 2, built the first frame a scene asks for a march
     /// and kept.
     cloud_march: std::cell::OnceCell<CloudSlab>,
@@ -1167,49 +1170,70 @@ impl Renderer {
 
     /// The sky a frame of `scene` draws. Under `Quality::atmosphere` off an atmosphere scene is
     /// drawn as the gradient whose colours follow its sun, and everything that reads the sky reads
-    /// those.
+    /// those. Under an atmosphere sky of either quality the clouds, the haze under them, the stars
+    /// and the nebula follow the sun.
     fn frame_sky(&self, scene: &RenderScene) -> FrameSky {
-        if !self.quality.atmosphere
-            && let (SkyMode::Atmosphere { sun }, Some(light), Some(env)) =
-                (scene.sky, &scene.sun, scene.environment)
-        {
-            let to_sun_y = -light.direction.y;
-            let colours = self.air_colours(to_sun_y);
-            let night = air::night(to_sun_y);
-            let lit = |air: [f32; 3], authored: [f32; 3]| {
-                std::array::from_fn(|c| air[c] * sun[c] + authored[c] * night)
-            };
-            return FrameSky {
-                mode: SkyMode::Gradient,
-                environment: Some(EnvironmentData {
-                    sky_zenith: lit(colours.zenith, env.sky_zenith),
-                    sky_horizon: lit(colours.horizon, env.sky_horizon),
-                    sky_ground: lit(colours.ground, env.sky_ground),
-                    ..env
-                }),
-                from_air: true,
-            };
-        }
-        FrameSky {
+        let mut frame = FrameSky {
             mode: scene.sky,
             environment: scene.environment,
             from_air: false,
+            clouds: scene.clouds,
+            stars: scene.stars,
+            nebula: scene.nebula,
+            post: scene.post.unwrap_or_default(),
+        };
+        let (SkyMode::Atmosphere { sun }, Some(light), Some(env)) =
+            (scene.sky, &scene.sun, scene.environment)
+        else {
+            return frame;
+        };
+        let clouds = scene.clouds.filter(|c| c.cover > 0.0);
+        let layers = clouds.is_some() || scene.stars.is_some() || scene.nebula.is_some();
+        if self.quality.atmosphere && !layers {
+            return frame;
         }
+        let to_sun_y = -light.direction.y;
+        let air = self.air_colours(to_sun_y);
+        let night = air::night(to_sun_y);
+        if !self.quality.atmosphere {
+            let lit = |air: [f32; 3], authored: [f32; 3]| {
+                std::array::from_fn(|c| air[c] * sun[c] + authored[c] * night)
+            };
+            frame.mode = SkyMode::Gradient;
+            frame.environment = Some(EnvironmentData {
+                sky_zenith: lit(air.sky.zenith, env.sky_zenith),
+                sky_horizon: lit(air.sky.horizon, env.sky_horizon),
+                sky_ground: lit(air.sky.ground, env.sky_ground),
+                ..env
+            });
+            frame.from_air = true;
+        }
+        if let Some(clouds) = clouds {
+            let color = live_cloud_colour(clouds.color, air.clouds, &env, night);
+            frame.clouds = Some(CloudData { color, ..clouds });
+            // The sky draws the layer only from under it.
+            if scene.camera.position.y < clouds.altitude {
+                frame.post = haze_under_clouds(frame.post, clouds.cover, color);
+            }
+        }
+        let zenith = std::array::from_fn(|c| air.sky.zenith[c] * sun[c]);
+        frame.stars = scene.stars.and_then(|s| faded_stars(s, zenith));
+        frame.nebula = scene.nebula.and_then(|n| faded_nebula(n, zenith));
+        frame
     }
 
-    /// The gradient of the air's sky for a sun of colour 1 at height `to_sun_y`, computed once per
-    /// height.
-    fn air_colours(&self, to_sun_y: f32) -> SkyColours {
+    /// The air's light for a sun of colour 1 at height `to_sun_y`, computed once per height.
+    fn air_colours(&self, to_sun_y: f32) -> AirLight {
         let key = to_sun_y.to_bits();
-        if let Some((held, colours)) = self.air_colours.get()
+        if let Some((held, light)) = self.air_colours.get()
             && held == key
         {
-            return colours;
+            return light;
         }
         let sky = self.air_sky.get_or_init(|| AirSky::new(&Air::EARTH));
-        let colours = sky.gradient(to_sun_y);
-        self.air_colours.set(Some((key, colours)));
-        colours
+        let light = sky.light(to_sun_y);
+        self.air_colours.set(Some((key, light)));
+        light
     }
 
     /// The sky-view table for this frame's sun and altitude, filled when the atmosphere's sky is drawn
@@ -2620,7 +2644,7 @@ impl Renderer {
                     ibl_sky,
                     self.quality_params.ibl_specular_size,
                 );
-                resolved_env.overcast = scene.clouds.map_or([0.0; 4], |c| c.overcast_lane());
+                resolved_env.overcast = sky.clouds.map_or([0.0; 4], |c| c.overcast_lane());
                 // Ahead of the sky's bind group, which takes the table's horizon.
                 let table = self.resolve_sky_view(scene, &sky);
                 let horizon = table.as_ref().map_or(0.0, |t| t.horizon);
@@ -3135,7 +3159,7 @@ impl Renderer {
             haze,
             background: scene.background,
             environment: sky.environment,
-            post: scene.post.unwrap_or_default(),
+            post: sky.post,
             view_proj,
             inv_view_proj: view_proj.inverse(),
             reflection_space: crate::ssr_trace::ReflectionSpace::of(scene, chain.ssr.is_some()),
@@ -3158,7 +3182,7 @@ impl Renderer {
             sun_cascades,
             sun_cascade_view,
             irradiance_view: scene.debug_view == Some(crate::DebugView::Irradiance),
-            clouds: scene.clouds,
+            cloud_lanes: scene.cloud_lanes(),
             sun_lanes,
             local_cull_base,
             sun_tile: chain.shadow_map.unwrap_or_default(),
@@ -4393,7 +4417,7 @@ impl Renderer {
     ) -> wgpu::BindGroup {
         let mut inv_view_proj = scene.depth_view_proj().inverse();
         let mut cam_pos = scene.camera.position;
-        let [cloud_shape, mut cloud_look] = scene.clouds.map_or([[0.0; 4]; 2], |c| c.lanes());
+        let [cloud_shape, mut cloud_look] = scene.cloud_lanes();
         // The sky reads its eye and layer heights as altitudes, so they are raised to world height.
         if scene.origin.y != 0.0 {
             cam_pos.y += scene.origin.y;
@@ -4409,7 +4433,7 @@ impl Renderer {
             ),
             None => (Vec3::Z, 0.0),
         };
-        let cloud_color = scene.clouds.map_or([0.0; 3], |c| c.color);
+        let cloud_color = sky.clouds.map_or([0.0; 3], |c| c.color);
         // The atmosphere's shaders apply the air themselves, so they take the sun above it.
         let cloud_sun = scene.sun.map_or([0.0; 4], |s| {
             let above_air = match sky.mode {
@@ -4419,7 +4443,7 @@ impl Renderer {
             above_air.extend(1.0).to_array()
         });
         let cos_half = (env.sun_disc_size * 0.5).to_radians().cos();
-        let mut far = crate::star_field_lanes(scene.stars.as_ref(), scene.nebula.as_ref());
+        let mut far = crate::star_field_lanes(sky.stars.as_ref(), sky.nebula.as_ref());
         far.seeds[2] = scene.sky_bodies.len().min(crate::MAX_SKY_BODIES) as u32;
         // Bodies take the sun above the air, which the gradient fallback finds in the scene's sky.
         let above = scene.sun.map(|s| match scene.sky {
@@ -4487,6 +4511,67 @@ struct FrameSky {
     environment: Option<EnvironmentData>,
     /// The gradient's colours are the atmosphere's for this sun, not the authored ones.
     from_air: bool,
+    /// The cloud layer with the colour it has under this sun.
+    clouds: Option<CloudData>,
+    /// The stars and the nebula as bright as they show against this sky.
+    stars: Option<StarsData>,
+    nebula: Option<NebulaData>,
+    /// The post settings, with the haze taking the clouds drawn over the sky.
+    post: PostData,
+}
+
+/// The height between the horizon (0) and the zenith (1) at which the authored gradient stands for
+/// the whole night sky, the slab march's.
+const NIGHT_MEAN_HEIGHT: f32 = 0.45;
+
+/// A cloud layer's colour under the atmosphere: `color` is its colour with the sun overhead, `share`
+/// ([`AirLight::clouds`]) takes it down with the sun, and the authored night sky is its floor.
+fn live_cloud_colour(
+    color: [f32; 3],
+    share: [f32; 3],
+    env: &EnvironmentData,
+    night: f32,
+) -> [f32; 3] {
+    let t = NIGHT_MEAN_HEIGHT.sqrt();
+    std::array::from_fn(|c| {
+        let floor = env.sky_horizon[c] + (env.sky_zenith[c] - env.sky_horizon[c]) * t;
+        color[c] * share[c] + floor * night
+    })
+}
+
+/// `post` with the sky's share of the haze mixed toward the clouds' colour by their `cover`, as the
+/// drawn sky is at the horizon:
+/// `mix(fog_color', sky, fog_sky') = mix(fog_color, mix(sky, colour, cover), fog_sky)`.
+fn haze_under_clouds(post: PostData, cover: f32, colour: [f32; 3]) -> PostData {
+    let (s, w) = (post.fog_sky, cover);
+    if s * w <= 0.0 {
+        return post;
+    }
+    let k = 1.0 - s * (1.0 - w);
+    PostData {
+        fog_color: std::array::from_fn(|c| (post.fog_color[c] * (1.0 - s) + colour[c] * s * w) / k),
+        fog_sky: s * (1.0 - w),
+        ..post
+    }
+}
+
+/// The stars as they show against a sky whose zenith is `zenith`; `None` once they do not.
+fn faded_stars(stars: StarsData, zenith: [f32; 3]) -> Option<StarsData> {
+    let share = air::far_share(zenith, stars.brightness);
+    (share > 0.0).then_some(StarsData {
+        brightness: stars.brightness * share,
+        ..stars
+    })
+}
+
+/// [`faded_stars`] for the nebula, by the brightest channel of its two colours.
+fn faded_nebula(nebula: NebulaData, zenith: [f32; 3]) -> Option<NebulaData> {
+    let brightest = nebula.colors.iter().flatten().copied().fold(0.0, f32::max);
+    let share = air::far_share(zenith, brightest);
+    (share > 0.0).then(|| NebulaData {
+        colors: nebula.colors.map(|colour| colour.map(|c| c * share)),
+        ..nebula
+    })
 }
 
 /// Whether the sky's light has a share of the fog.
@@ -4542,7 +4627,7 @@ fn build_sun(
     params: &QualityParams,
     lanes: &SunCascadeLanes,
 ) -> Sun {
-    let [cloud_shape, cloud_look] = scene.clouds.map_or([[0.0; 4]; 2], |c| c.lanes());
+    let [cloud_shape, cloud_look] = scene.cloud_lanes();
     match &scene.sun {
         Some(s) => {
             let mut lanes = if shadowed {
@@ -5450,8 +5535,8 @@ struct FrameRecorder<'a> {
     camera_position: Vec3,
     /// [`RenderCamera::view_forward_lane`]: the one view direction of an orthographic camera.
     view_forward: [f32; 4],
-    /// The cloud layer the shaft march reads.
-    clouds: Option<crate::clouds::CloudData>,
+    /// The cloud layer's lanes the shaft march reads.
+    cloud_lanes: [[f32; 4]; 2],
     /// The camera projection's `[1][1]` (focal length over half the frame height), which the SSR trace
     /// turns into pixels per world unit at a hit.
     proj_y: f32,

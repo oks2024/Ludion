@@ -7,7 +7,8 @@
 // A snippet cannot read a per-shader uniform struct, so the layer arrives as two lanes, packed once on
 // the CPU (`CloudData::lanes`):
 //   shape = (drift offset x, drift offset z, 1 / scale, cover)
-//   look  = (softness, altitude, 1 = on, shadow)
+//   look  = (softness, altitude, z, shadow)
+// with z = 0 for no layer, 1 for a layer and 2 for a layer under the atmosphere sky.
 //
 // The lattice repeats every CLOUD_PERIOD cells on the base octave: every octave frequency is an
 // integer multiple of it and every offset is a whole number of cells, with no rotation. The CPU wraps
@@ -127,12 +128,20 @@ fn cloud_plane_xz(origin: vec3<f32>, dir: vec3<f32>, altitude: f32) -> vec4<f32>
     return vec4<f32>(origin.x + dir.x * t, origin.z + dir.z * t, t, 1.0);
 }
 
+// The lowest sun the layer shades from, so it still shades a sun that lights from the horizon.
+const CLOUD_MIN_SUN_Y: f32 = 1e-3;
+
 // The share of the sun that reaches `p` through the layer, `to_sun` pointing at the sun. Exactly 1
 // when the ray misses the plane (`p` is above the layer, or the sun is at or below the horizon) or
-// the layer's `shadow` is 0.
+// the layer's `shadow` is 0. Under the atmosphere the sun's height is lifted to CLOUD_MIN_SUN_Y, so
+// the layer also shades a sun that lights from just under the horizon.
 fn cloud_sun_share(p: vec3<f32>, to_sun: vec3<f32>, shape: vec4<f32>, look: vec4<f32>) -> f32 {
-    let hit = cloud_plane_xz(p, to_sun, look.y);
-    if (!(to_sun.y > 0.0) || hit.w == 0.0) {
+    var ray = to_sun;
+    if (look.z > 1.5) {
+        ray.y = max(to_sun.y, CLOUD_MIN_SUN_Y);
+    }
+    let hit = cloud_plane_xz(p, ray, look.y);
+    if (!(ray.y > 0.0) || hit.w == 0.0) {
         return 1.0;
     }
     return 1.0 - look.w * cloud_density(hit.xy, shape, look);
@@ -147,8 +156,12 @@ fn cloud_sun_share_lod(
     look: vec4<f32>,
     footprint: f32,
 ) -> f32 {
-    let hit = cloud_plane_xz(p, to_sun, look.y);
-    if (!(to_sun.y > 0.0) || hit.w == 0.0) {
+    var ray = to_sun;
+    if (look.z > 1.5) {
+        ray.y = max(to_sun.y, CLOUD_MIN_SUN_Y);
+    }
+    let hit = cloud_plane_xz(p, ray, look.y);
+    if (!(ray.y > 0.0) || hit.w == 0.0) {
         return 1.0;
     }
     return 1.0 - look.w * cloud_density_lod(hit.xy, shape, look, footprint);

@@ -101,7 +101,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         let footprint = max(fwidth(hit.x), fwidth(hit.y)) * sky.cloud_shape.z;
         if (hit.w > 0.5) {
             let fade = smoothstep(0.03, 0.15, dir.y);
-            let d = cloud_density_lod(hit.xy, sky.cloud_shape, sky.cloud_look, footprint) * fade;
+            let d = cloud_density_lod(hit.xy, sky.cloud_shape, sky.cloud_look, footprint);
             var lit = sky.cloud_color.rgb;
             if (sky.cloud_sun.w > 0.5) {
                 // A second tap a quarter of a cloud mass toward the sun: less cloud there, more light.
@@ -118,17 +118,19 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
                 lit += sky.cloud_sun.rgb * through * CLOUD_SUN_SCATTER
                     * cloud_hg(dot(dir, sky.sun_dir.xyz), CLOUD_G) * (1.0 - d_sun);
             }
-            // Overcast reaches the horizon: under the fade the sky takes the cloud colour by the cover.
-            if (sky.cloud_shape.w > 0.0) {
-                color = mix(color, sky.cloud_color.rgb, sky.cloud_shape.w * (1.0 - fade));
-            }
-            color = mix(color, lit, d);
+            // Overcast reaches the horizon: the band takes the cloud colour by the cover, and the
+            // masses take its place with height. Both stand over the clear sky, so none of it
+            // leaks between them.
+            let band = mix(color, sky.cloud_color.rgb, sky.cloud_shape.w);
+            color = mix(band, mix(color, lit, d), fade);
         }
     }
-    // An overcast's band runs on under the horizon, giving way as the planet's ground takes over.
+    // An overcast's band runs on under the horizon. The planet's ground that takes over there is
+    // under the layer, so the cloud lights it.
     if (sky.cloud_look.z > 0.5 && sky.cam_pos.y < sky.cloud_look.y && dir.y <= 1e-5) {
         let ground = atmosphere_ground_share(dir.y, atmosphere_radius(sky.cam_pos.y));
-        color = mix(color, sky.cloud_color.rgb, sky.cloud_shape.w * (1.0 - ground));
+        color = mix(color, sky.cloud_color.rgb * mix(1.0, ATMOSPHERE_GROUND_ALBEDO, ground),
+            sky.cloud_shape.w * mix(1.0, sky.cloud_look.w, ground));
     }
 
     return vec4<f32>(color, 1.0);

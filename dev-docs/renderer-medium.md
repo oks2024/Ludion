@@ -35,7 +35,9 @@ L = T(d)·surface + ∫₀ᵈ σ_s·T(t)·[ L_ambient + p(θ)·V(t)·L_sun + Σ 
   the same `snippets/sky_gradient.wgsl` `sky.wgsl` draws the background with — three authored colours
   and a direction, exact, with no cube to bind and no new binding. The view ray makes it the
   aerial-perspective approximation rather than the isotropic integral. `fog_albedo` scales the term;
-  `Environment.ibl_intensity` does not.
+  `Environment.ibl_intensity` does not. Under an atmosphere sky with clouds, and the camera under
+  them, the drawn horizon is `mix(sky, cloud colour, cover)`; the CPU folds that mix into
+  `fog_color` and `fog_sky` for the frame (`haze_under_clouds`), so the composite needs no edit.
 - **Under the atmosphere sky the drawn sky and the composite read one sky-view table** (`sky_view.rs`;
   composite binding 13, sky group 1 binding 1): 192×162 `Rgba16Float`, the air's light for a sun of
   colour 1 by azimuth from the sun and elevation from the horizon (`snippets/sky_view.wgsl`, shared

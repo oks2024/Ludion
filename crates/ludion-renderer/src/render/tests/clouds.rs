@@ -378,7 +378,7 @@ fn needs_gpu_the_cloud_shadow_matches_the_cpu_twin() {
         let far = inverse * DVec3::new(ndc(x), -ndc(y), 1.0).extend(1.0);
         let dir = far.truncate() / far.w - eye;
         let hit = (eye - dir * (eye.y / dir.y)).as_vec3();
-        cloud_sun_share([hit.x, 0.0, hit.z], to_sun, &data)
+        cloud_sun_share([hit.x, 0.0, hit.z], to_sun, &data, false)
     };
     let (mut clear, mut cloud) = (0, 0);
     let (mut soft, mut worst) = (0, 0);
@@ -665,7 +665,7 @@ fn shafts_resolve_the_cloud_gaps(at_sun: bool) {
             } else {
                 t
             };
-            let share = cloud_sun_share((position + ray * t).to_array(), to_sun, &data);
+            let share = cloud_sun_share((position + ray * t).to_array(), to_sun, &data, false);
             kept += weight * f64::from(share);
             total += weight;
         }

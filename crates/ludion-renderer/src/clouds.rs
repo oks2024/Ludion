@@ -55,7 +55,8 @@ pub enum CloudMode {
 
 impl CloudData {
     /// The two uniform lanes every shader reading the layer takes:
-    /// `(offset.x, offset.y, 1/scale, cover)` and `(softness, altitude, 1 = on, shadow)`.
+    /// `(offset.x, offset.y, 1/scale, cover)` and `(softness, altitude, 1 = on, shadow)`. A frame
+    /// under the atmosphere sky packs 2 in place of the 1.
     pub fn lanes(&self) -> [[f32; 4]; 2] {
         [
             [self.offset[0], self.offset[1], self.inv_scale, self.cover],
@@ -224,8 +225,21 @@ pub fn cloud_density_lod(xz: [f32; 2], data: &CloudData, footprint: f32) -> f32 
     smoothstep(c - w, c + w, n)
 }
 
+/// The lowest sun the layer shades from, so it still shades a sun that lights from the horizon.
+const MIN_SUN_Y: f32 = 1e-3;
+
+/// The sun's height as the layer shades from it.
+fn shade_height(to_sun_y: f32, under_air: bool) -> f32 {
+    if under_air {
+        to_sun_y.max(MIN_SUN_Y)
+    } else {
+        to_sun_y
+    }
+}
+
 /// The share of the sun that reaches `p` through the layer, `to_sun` pointing at the sun: the CPU
-/// twin of the shader's `cloud_sun_share`.
+/// twin of the shader's `cloud_sun_share`. A sun at or below the horizon is not shaded, unless it is
+/// `under_air` (the atmosphere sky), where its height is lifted to just above the horizon.
 ///
 /// ```
 /// use ludion_renderer::{CloudData, cloud_sun_share};
@@ -240,14 +254,18 @@ pub fn cloud_density_lod(xz: [f32; 2], data: &CloudData, footprint: f32) -> f32 
 ///     shadow: 1.0,
 ///     mode: ludion_renderer::CloudMode::Flat,
 /// };
-/// assert_eq!(cloud_sun_share([0.0; 3], [0.0, 1.0, 0.0], &overcast), 0.0);
-/// assert_eq!(cloud_sun_share([0.0, 2000.0, 0.0], [0.0, 1.0, 0.0], &overcast), 1.0);
+/// assert_eq!(cloud_sun_share([0.0; 3], [0.0, 1.0, 0.0], &overcast, false), 0.0);
+/// assert_eq!(cloud_sun_share([0.0, 2000.0, 0.0], [0.0, 1.0, 0.0], &overcast, false), 1.0);
+/// // A sun on the horizon.
+/// assert_eq!(cloud_sun_share([0.0; 3], [1.0, 0.0, 0.0], &overcast, false), 1.0);
+/// assert_eq!(cloud_sun_share([0.0; 3], [1.0, 0.0, 0.0], &overcast, true), 0.0);
 /// ```
-pub fn cloud_sun_share(p: [f32; 3], to_sun: [f32; 3], data: &CloudData) -> f32 {
-    if to_sun[1] < 1e-5 {
+pub fn cloud_sun_share(p: [f32; 3], to_sun: [f32; 3], data: &CloudData, under_air: bool) -> f32 {
+    let y = shade_height(to_sun[1], under_air);
+    if y < 1e-5 {
         return 1.0;
     }
-    let t = (data.altitude - p[1]) / to_sun[1];
+    let t = (data.altitude - p[1]) / y;
     if t <= 0.0 {
         return 1.0;
     }
@@ -272,15 +290,22 @@ pub fn cloud_sun_share(p: [f32; 3], to_sun: [f32; 3], data: &CloudData) -> f32 {
 /// };
 /// let (at, up) = ([120.0, 0.0, -35.0], [0.0, 1.0, 0.0]);
 /// assert_eq!(
-///     cloud_sun_share_lod(at, up, &clouds, 0.0),
-///     cloud_sun_share(at, up, &clouds)
+///     cloud_sun_share_lod(at, up, &clouds, 0.0, false),
+///     cloud_sun_share(at, up, &clouds, false)
 /// );
 /// ```
-pub fn cloud_sun_share_lod(p: [f32; 3], to_sun: [f32; 3], data: &CloudData, footprint: f32) -> f32 {
-    if to_sun[1] < 1e-5 {
+pub fn cloud_sun_share_lod(
+    p: [f32; 3],
+    to_sun: [f32; 3],
+    data: &CloudData,
+    footprint: f32,
+    under_air: bool,
+) -> f32 {
+    let y = shade_height(to_sun[1], under_air);
+    if y < 1e-5 {
         return 1.0;
     }
-    let t = (data.altitude - p[1]) / to_sun[1];
+    let t = (data.altitude - p[1]) / y;
     if t <= 0.0 {
         return 1.0;
     }
@@ -316,8 +341,8 @@ mod tests {
         let to_sun = [0.3, 0.8, 0.2];
         for xz in grid() {
             let p = [xz[0], 3.0, xz[1]];
-            let full = cloud_sun_share(p, to_sun, &data(0.5));
-            let lod = cloud_sun_share_lod(p, to_sun, &data(0.5), 0.0);
+            let full = cloud_sun_share(p, to_sun, &data(0.5), false);
+            let lod = cloud_sun_share_lod(p, to_sun, &data(0.5), 0.0, false);
             assert_eq!(lod.to_bits(), full.to_bits(), "{xz:?}");
         }
     }
@@ -336,13 +361,13 @@ mod tests {
         for xz in grid() {
             let under = [xz[0], 0.0, xz[1]];
             let above = [xz[0], 1500.0, xz[1]];
-            assert_eq!(cloud_sun_share(above, up, &data(1.0)), 1.0);
+            assert_eq!(cloud_sun_share(above, up, &data(1.0), false), 1.0);
             for to_sun in [[1.0, 0.0, 0.0], [0.3, -0.8, 0.2]] {
-                assert_eq!(cloud_sun_share(under, to_sun, &data(1.0)), 1.0);
-                assert_eq!(cloud_sun_share(above, to_sun, &data(1.0)), 1.0);
+                assert_eq!(cloud_sun_share(under, to_sun, &data(1.0), false), 1.0);
+                assert_eq!(cloud_sun_share(above, to_sun, &data(1.0), false), 1.0);
             }
-            assert_eq!(cloud_sun_share(under, up, &data(0.0)), 1.0);
-            assert_eq!(cloud_sun_share(under, up, &data(1.0)), 0.0);
+            assert_eq!(cloud_sun_share(under, up, &data(0.0), false), 1.0);
+            assert_eq!(cloud_sun_share(under, up, &data(1.0), false), 0.0);
         }
     }
 
@@ -403,6 +428,23 @@ mod tests {
     }
 
     #[test]
+    fn only_under_the_air_is_a_sun_on_the_horizon_shaded() {
+        for degrees in [1.0_f32, 0.0, -0.2] {
+            let (sin, cos) = ludion_core::math::sin_cos(degrees.to_radians());
+            let to_sun = [0.0, sin, -cos];
+            for xz in grid() {
+                let p = [xz[0], 0.0, xz[1]];
+                let gradient = if degrees > 0.0 { 0.0 } else { 1.0 };
+                for (under_air, want) in [(false, gradient), (true, 0.0)] {
+                    let share = cloud_sun_share(p, to_sun, &data(1.0), under_air);
+                    let lod = cloud_sun_share_lod(p, to_sun, &data(1.0), 0.0, under_air);
+                    assert_eq!([share, lod], [want; 2], "{degrees} {under_air} {xz:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn shadow_scales_the_share() {
         let to_sun = [0.3, 0.8, 0.2];
         let full = data(0.5);
@@ -410,10 +452,10 @@ mod tests {
             let p = [xz[0], 3.0, xz[1]];
             let t = (full.altitude - p[1]) / to_sun[1];
             let hit = [p[0] + to_sun[0] * t, p[2] + to_sun[2] * t];
-            let whole = cloud_sun_share(p, to_sun, &full);
+            let whole = cloud_sun_share(p, to_sun, &full, false);
             assert_eq!(whole.to_bits(), (1.0 - cloud_density(hit, &full)).to_bits());
             for shadow in [0.0, 0.25, 0.7] {
-                let share = cloud_sun_share(p, to_sun, &CloudData { shadow, ..full });
+                let share = cloud_sun_share(p, to_sun, &CloudData { shadow, ..full }, false);
                 let want = 1.0 - shadow * (1.0 - whole);
                 assert!((share - want).abs() < 1e-6, "{xz:?} {shadow}: {share}");
                 if shadow == 0.0 {
@@ -504,8 +546,11 @@ mod tests {
             "let c = mix(1.0 + w, -w, shape.w);",
             "return smoothstep(c - w, c + w, n);",
             "let t = (altitude - origin.y) / dir.y;",
-            "let hit = cloud_plane_xz(p, to_sun, look.y);",
-            "if (!(to_sun.y > 0.0) || hit.w == 0.0) {",
+            "const CLOUD_MIN_SUN_Y: f32 = 1e-3;",
+            "if (look.z > 1.5) {",
+            "ray.y = max(to_sun.y, CLOUD_MIN_SUN_Y);",
+            "let hit = cloud_plane_xz(p, ray, look.y);",
+            "if (!(ray.y > 0.0) || hit.w == 0.0) {",
             "return 1.0 - look.w * cloud_density(hit.xy, shape, look);",
             "var n = 0.5;",
             "if (keep > 0.0) {",

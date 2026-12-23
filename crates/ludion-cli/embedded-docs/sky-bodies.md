@@ -79,6 +79,7 @@ one, the follower excepted: a moon cannot cross in front of a planet that looks 
 So a moon crosses the sun only when the sun is a `follows_light` body: the authored
 `sun_disc_size` disc is drawn over every body. An eclipse is a picture only and **does not dim the
 scene's light**; a game that wants that lowers `DirectionalLight.intensity` itself.
+Bodies do not fade by day, as stars and nebula do under `sky: atmosphere`.
 
 ## `lit` and phases
 

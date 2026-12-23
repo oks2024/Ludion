@@ -2466,6 +2466,17 @@ impl RenderScene {
         matches!(self.sky, SkyMode::Atmosphere { .. }) && self.sun.is_some()
     }
 
+    /// The layer's two shader lanes ([`CloudData::lanes`]), all zero without one. Under the
+    /// atmosphere sky the third of the second lane is 2: the layer then also shades a sun that lights
+    /// from just under the horizon.
+    pub(crate) fn cloud_lanes(&self) -> [[f32; 4]; 2] {
+        let mut lanes = self.clouds.map_or([[0.0; 4]; 2], |c| c.lanes());
+        if self.clouds.is_some() && self.atmosphere_sky() {
+            lanes[1][2] = 2.0;
+        }
+        lanes
+    }
+
     /// An empty scene with the documented default camera framing for `viewport` (width, height).
     ///
     /// Used when a scene declares no camera: the view looks at the origin from `(0, 2.5, 7)` down

@@ -24,12 +24,17 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     var color = slab_background(dir, far_dir, pixel_angle, physical);
     if (slab_drawn(dir)) {
         let fade = slab_fade(dir);
-        color = slab_band(color, fade);
+        var cloud = vec4<f32>(0.0, 0.0, 0.0, 1.0);
         if (fade > 0.0) {
             let uv = vec2<f32>(in.ndc.x * 0.5 + 0.5, 0.5 - in.ndc.y * 0.5);
-            color = slab_composite(color, cloud_layer_at(uv), fade);
+            cloud = cloud_layer_at(uv);
         }
-    } else if (physical) {
+        if (physical || sky.disc.z < -0.5) {
+            color = slab_over_band(color, cloud, fade);
+        } else {
+            color = slab_composite(slab_band(color, fade), cloud, fade);
+        }
+    } else if (physical || sky.disc.z < -0.5) {
         color = slab_band_below(color, dir);
     }
     return vec4<f32>(color, 1.0);

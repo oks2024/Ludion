@@ -169,7 +169,7 @@ pub(crate) fn build_lights(
 
     let (scale, bias) = shell_ladder();
     let sun = scene.sun.as_ref();
-    let [cloud_shape, cloud_look] = scene.clouds.map_or([[0.0; 4]; 2], |c| c.lanes());
+    let [cloud_shape, cloud_look] = scene.cloud_lanes();
     let header = LightHeader {
         ambient: [scene.ambient[0], scene.ambient[1], scene.ambient[2], 1.0],
         grid: [

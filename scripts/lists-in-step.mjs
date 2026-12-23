@@ -178,6 +178,7 @@ const GPU_FILE_EXEMPT = new Map([
   ['crates/ludion-renderer/src/render/tests/atmosphere_haze.rs', 'skip_or_renderer in render.rs puts the device up'],
   ['crates/ludion-renderer/src/render/tests/atmosphere_gradient.rs', 'skip_or_renderer in render.rs puts the device up'],
   ['crates/ludion-renderer/src/render/tests/atmosphere_table.rs', 'skip_or_renderer in render.rs puts the device up'],
+  ['crates/ludion-renderer/src/render/tests/atmosphere_clouds.rs', 'skip_or_renderer in render.rs puts the device up'],
   ['crates/ludion-renderer/src/render/tests/sky_bodies.rs', 'skip_or_renderer in render.rs puts the device up'],
   ['crates/ludion-renderer/src/sky_bake.rs', 'renderer_or_skip in probe_capture.rs puts the device up'],
   ['crates/ludion-renderer/src/sky_view.rs', 'renderer_or_skip in probe_capture.rs puts the device up'],

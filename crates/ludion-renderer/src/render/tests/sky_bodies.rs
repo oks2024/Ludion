@@ -405,7 +405,8 @@ fn needs_gpu_sky_body_has_the_air_in_front_of_it() {
     let Some(renderer) = skip_or_renderer("sky_body_has_the_air_in_front") else {
         return;
     };
-    let mut bare = atmosphere(toward(30.0), toward(50.0), 20.0);
+    // The sun is far down, so that the stars show.
+    let mut bare = atmosphere(toward(-30.0), toward(50.0), 20.0);
     let mut black = bare.clone();
     black.stars = Some(stars(7));
     black.sky_bodies = vec![body(toward(50.0), 10.0, BLACK)];

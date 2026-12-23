@@ -12,9 +12,9 @@
 //
 // The cloud layer (`shaders/snippets/clouds.wgsl`, composed likewise) is drawn over the gradient and
 // the disc when the scene has one. The masses fade out toward the horizon, and the band under them
-// takes the cloud colour by the cover. The haze does not read the layer, so fogged ground shows a step
-// at the horizon line (`Plan/cloud-sky.md` decision 6). The layer is background only: it is not part
-// of the IBL prefilter.
+// takes the cloud colour by the cover. In a gradient scene the haze does not read the layer, so fogged
+// ground shows a step at the horizon line (`Plan/cloud-sky.md` decision 6). The layer is background
+// only: it is not part of the IBL prefilter.
 
 struct Sky {
     // Inverse view-projection, to turn an NDC point back into a world-space view ray.
@@ -59,6 +59,8 @@ struct Sky {
 // The share of the sun's radiance the clouds scatter, and the forward lobe's asymmetry.
 const CLOUD_SUN_SCATTER: f32 = 0.15;
 const CLOUD_G: f32 = 0.6;
+// The atmosphere's `ATMOSPHERE_GROUND_ALBEDO`: the planet's ground under a layer is lit by it.
+const PLANET_GROUND_ALBEDO: f32 = 0.3;
 
 // Henyey-Greenstein scaled by 4*pi, so isotropic scattering is 1.
 fn cloud_hg(c: f32, g: f32) -> f32 {
@@ -121,7 +123,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         let footprint = max(fwidth(hit.x), fwidth(hit.y)) * sky.cloud_shape.z;
         if (hit.w > 0.5) {
             let fade = smoothstep(0.03, 0.15, dir.y);
-            let d = cloud_density_lod(hit.xy, sky.cloud_shape, sky.cloud_look, footprint) * fade;
+            let density = cloud_density_lod(hit.xy, sky.cloud_shape, sky.cloud_look, footprint);
+            let d = density * fade;
             var lit = sky.cloud_color.rgb;
             if (sky.cloud_sun.w > 0.5) {
                 // A second tap a quarter of a cloud mass toward the sun: less cloud there, more light.
@@ -135,13 +138,27 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
                 lit += sky.cloud_sun.rgb * CLOUD_SUN_SCATTER
                     * cloud_hg(dot(dir, sky.sun_dir.xyz), CLOUD_G) * (1.0 - d_sun);
             }
-            // Overcast reaches the horizon: under the fade the gradient takes the cloud colour by the
-            // cover.
-            if (sky.cloud_shape.w > 0.0) {
-                color = mix(color, sky.cloud_color.rgb, sky.cloud_shape.w * (1.0 - fade));
+            if (sky.disc.z < -0.5) {
+                // Computed from the air: the atmosphere's blend (`sky_atmosphere.wgsl`).
+                let band = mix(color, sky.cloud_color.rgb, sky.cloud_shape.w);
+                color = mix(band, mix(color, lit, density), fade);
+            } else {
+                // Overcast reaches the horizon: under the fade the gradient takes the cloud colour
+                // by the cover.
+                if (sky.cloud_shape.w > 0.0) {
+                    color = mix(color, sky.cloud_color.rgb, sky.cloud_shape.w * (1.0 - fade));
+                }
+                color = mix(color, lit, d);
             }
-            color = mix(color, lit, d);
         }
+    }
+
+    // Under the gradient computed from the air the band runs on under the horizon, as the
+    // atmosphere's does.
+    if (sky.disc.z < -0.5 && sky.cloud_look.z > 0.5 && sky.cam_pos.y < sky.cloud_look.y && dir.y <= 1e-5) {
+        let ground = smoothstep(0.0, 0.15, -dir.y);
+        color = mix(color, sky.cloud_color.rgb * mix(1.0, PLANET_GROUND_ALBEDO, ground),
+            sky.cloud_shape.w * mix(1.0, sky.cloud_look.w, ground));
     }
 
     return vec4<f32>(color, 1.0);

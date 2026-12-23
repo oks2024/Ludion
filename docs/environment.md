@@ -146,14 +146,15 @@ sun the two cost about the same. A frame limited by its CPU shows no difference.
 measured. A `gradient` scene is unaffected. An exported iOS app draws this gradient unless `[ios] atmosphere = true`
 (`ludion docs export`).
 
+Under either quality the clouds, the haze under them, the stars and the nebula follow the sun
+(`ludion docs clouds`). A scene with any of those layers computes the CPU's tables once, about 22 ms
+on a Ryzen 9 5950X, then about 0.05 ms of CPU a frame while the sun moves; a clear sky computes none.
+
 Today's limits under the atmosphere:
 
-- Haze takes the clear sky, not the cloud layer: where clouds reach the horizon, distant geometry
-  differs from the sky behind it.
 - The `light_exposure` query answers with the sun as authored, not as the air leaves it.
 - A reflection probe's captured sunlight follows the sun's colour and strength, but keeps the
   direction and shadows it was captured with (`ludion docs reflection-probes`).
-- A flat cloud layer's grey band over the horizon keeps the layer's `color` at every sun height.
 
 Mechanically, the gradient eases from the horizon color toward the zenith above the horizon and
 toward the ground color under it, and it is drawn as a fullscreen triangle at the far depth plane
@@ -263,7 +264,10 @@ Two seeded layers the sky draws from the view direction alone:
 - **Under `sky: atmosphere` the air lies in front of them.** It dims and reddens both along each
   view direction, and they stop at the horizon. The computed gradient of a machine without the
   atmosphere only cuts them at the horizon.
-- **No daytime fade.** A game that moves to day lowers `brightness` and `coverage` itself.
+- **Day fade.** Under `sky: atmosphere` they fade out by themselves as the sky brightens: with a sun
+  of intensity 2.5 and `brightness` 4, stars are gone from about 0 degrees up, half there at -3 and
+  whole at -5, and a faint nebula follows a few degrees later. A dimmer sun fades them less. In a
+  gradient scene the game lowers `brightness` and the nebula's colours itself.
 
 ## What's not here
 

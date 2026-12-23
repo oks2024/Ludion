@@ -35,10 +35,10 @@ that has to agree with it.
    blend it). Nothing is hashed into `WorldHash` and the sim reads nothing.
 6. **The sky draw.** Over the gradient and the disc, the masses faded out from `dir.y = 0.15` down to `0.03`. Under that
    fade the gradient blends toward `color` by `cover` (not `shadow`: it is what the sky looks like), so an overcast sky
-   has no clear strip at the horizon. The weight is full down to the horizon, so at high cover the line steps to
+   has no clear strip at the horizon. In a gradient scene the weight is full down to the horizon, so at high cover the line steps to
    `sky_ground` below it and to the haze's gradient colour on fogged ground. Geometry normally hides the ground side;
-   trigger to revisit: the haze reading the layer (decision 12), since fogged ground seen from ground level is the
-   visible case. Grazing hits would alias and shimmer as the clouds drift, so the sky draws `cloud_density_lod`: each
+   trigger to revisit: the haze reading the layer in a gradient scene (decision 12; the atmosphere's does, decision 21),
+   since fogged ground seen from ground level is the visible case. Grazing hits would alias and shimmer as the clouds drift, so the sky draws `cloud_density_lod`: each
    octave fades to its mean as the pixel's footprint on the layer (`fwidth`) grows from half its cell to all of it, and
    a footprint of 0 is `cloud_density` bit for bit. The sky and the shafts (decision 9) take it; the ground keeps the
    full field (decision 14). The domain warp and a hard `softness` still leave a few faint pixel-high lines low in the
@@ -114,8 +114,8 @@ that has to agree with it.
     is lit by the sky's own colours for broken cloud and eases into `color` as the authored cover closes (smoothstep 0.5
     to 0.9; `color` scaled 0.75 at the base to 1.6 at the top, so a sunless overcast seen from below lands within 10 % of
     the flat layer's, 2 % measured). So `color` is the radiance of an overcast's shaded side in both modes, and in `slab`
-    it does not change broken clouds: darken the sky colours too. The physical atmosphere (dev switch) keeps its own
-    ambient at every cover.
+    it does not change broken clouds: darken the sky colours too. Under the atmosphere the overcast eases into `color`
+    the same way, the frame's colour having followed the sun (decision 21).
 
 20. **A quality tier for the slab.** `Quality::cloud_slab` (off only at `low`: the sky draws the layer flat, byte for byte
     as the scene authored `mode: flat`, with no bake) and `QualityParams::{cloud_scale, cloud_steps, cloud_light_steps}`.
@@ -149,6 +149,21 @@ that has to agree with it.
     **Golden:** `cloud-slab` was re-blessed for the new draw. Its one failing tile, a small blue gap in the low bank,
     reads the same at `cloud_scale` 1.0 (mean difference 0.65 against 2.2 to the old golden), so the fainter gap is the
     footprint cap bringing back cloud the old draw missed, not the half resolution.
+
+21. **Under the atmosphere the clouds, the haze and the far field follow the sun.** Decided on the CPU once a frame
+    (`Renderer::frame_sky`); gradient scenes keep every byte.
+    - **Colour.** A cloud scatters light from every side, so `live = color * level(y) / level(1) + floor * night(y)`
+      with `level(y) = sunlight(y) + 2 * (horizon / 3 + 2 * zenith / 3)` of the air's gradient and `floor` the authored
+      gradient at height 0.45. The light on level ground was tried first: overcast went black at 6 degrees.
+    - **Horizon.** The band `mix(sky, color, cover)` and the masses each stand over the clear sky and `fade` passes from
+      one to the other: blending one over the other leaked up to a quarter of the sky, stars and disc included. The
+      planet's ground under the horizon is lit by the cloud, or its sunlit ground drew a line under an overcast.
+    - **Haze.** The sky's share of the haze takes the band's mix, folded into `fog_color` and `fog_sky`.
+    - **Shade of a setting sun.** The share lifts the sun's height to 1e-3 (`cloud_look.z` = 2): the sun still lights
+      from just under the horizon, and unshaded it popped through a closed layer.
+    - **Stars and nebula** fade by their contrast with the zenith; sky bodies do not.
+    - **Left.** Far slab rays are not opaque at cover 1 (up to 4 levels of stars at 2 degrees); grazing suns stripe walls
+      under broken cloud; the fallback's slab loses its sun within a quarter degree.
 
 ## Waves
 
@@ -199,6 +214,11 @@ that has to agree with it.
   `budgets/pinned-rtx3090-cloud-slab.toml` (`full`) and `-cloud-slab-medium.toml`. The 150 ms first slab frame was
   the driver compiling the slab's compute pipelines inside it (`Plan/volumetric-clouds-and-sky.md`); the atmosphere's
   tables are now built only under the atmosphere sky, and `ludion docs clouds` says how to hide what is left.
+- **Clouds, haze and stars follow the sun (decision 21; mechanized, the owner's look, the gallery-wide run and the
+  macOS goldens and timings are owed).** GPU time of the sky on an RTX 3090 at 1080p (`needs_gpu_bench_atmosphere_layers`,
+  median of three runs, sun at -8 | 30 degrees): atmosphere alone 0.24 | 0.24 ms, stars and nebula 0.98 | 0.24, eight
+  bodies 0.33 | 0.33, flat clouds 0.64 | 0.64, slab 0.83 | 0.85, all with flat clouds 1.44 | 0.71, all with slab
+  1.66 | 0.94.
 
 ### Owed to the M4
 

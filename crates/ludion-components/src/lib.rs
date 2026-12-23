@@ -1516,7 +1516,8 @@ pub enum SkyMode {
 /// A procedural star field on an [`Environment`]: a pure function of the view direction and `seed`,
 /// drawn over the sky gradient and under the sun/moon disc and the clouds. Each star is a soft spot
 /// about two pixels across; a view too wide or too coarse to separate them shows their even glow.
-/// Drawing only: stars light nothing and appear in no reflection probe.
+/// Drawing only: stars light nothing and appear in no reflection probe. Under the atmosphere sky they
+/// fade out by day.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq)]
 pub struct Stars {
     /// Picks the field (default `0`).
@@ -1540,7 +1541,8 @@ pub struct Stars {
 
 /// A procedural nebula on an [`Environment`]: soft coloured clouds of light, a pure function of the
 /// view direction and `seed`, drawn with the [`Stars`] under the sun/moon disc and the clouds.
-/// Drawing only: it lights nothing and appears in no reflection probe.
+/// Drawing only: it lights nothing and appears in no reflection probe. Under the atmosphere sky it
+/// fades out by day.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq)]
 pub struct Nebula {
     /// Picks the field (default `0`).
@@ -1633,6 +1635,8 @@ pub struct Clouds {
     /// The linear HDR radiance of an overcast's shaded side (default `[0.45, 0.46, 0.48]`): the more
     /// the sky is covered, the more the clouds, the horizon and the ambient light take it; the sun
     /// adds to it. In [`CloudMode::Slab`], broken clouds are shaded by the sky's own colours instead.
+    /// Under the atmosphere sky it is that radiance with the sun overhead and follows the sun from
+    /// there.
     #[serde(default = "clouds_color_default")]
     pub color: [f32; 3],
     /// How much the layer shades the sun, light shafts and ambient, `[0, 1]` (default `1.0`): `0`
@@ -1663,6 +1667,7 @@ pub enum CloudMode {
     /// A ray-marched slab one cloud scale thick above `altitude`: masses with height, lit rims and
     /// darker undersides. Costs more GPU time, in a `cloud_march` pass of its own, and a one-time
     /// bake of its noise textures the first frame a scene uses it.
+    /// Under the atmosphere sky its overcast takes `color` as the flat layer's does.
     Slab,
 }
 

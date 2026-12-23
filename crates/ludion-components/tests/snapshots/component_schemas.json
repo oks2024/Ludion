@@ -5627,7 +5627,7 @@
             ]
           },
           "color": {
-            "description": "The linear HDR radiance of an overcast's shaded side (default `[0.45, 0.46, 0.48]`): the more\nthe sky is covered, the more the clouds, the horizon and the ambient light take it; the sun\nadds to it. In [`CloudMode::Slab`], broken clouds are shaded by the sky's own colours instead.",
+            "description": "The linear HDR radiance of an overcast's shaded side (default `[0.45, 0.46, 0.48]`): the more\nthe sky is covered, the more the clouds, the horizon and the ambient light take it; the sun\nadds to it. In [`CloudMode::Slab`], broken clouds are shaded by the sky's own colours instead.\nUnder the atmosphere sky it is that radiance with the sun overhead and follows the sun from\nthere.",
             "type": "array",
             "items": {
               "type": "number",
@@ -5678,14 +5678,14 @@
             "const": "flat"
           },
           {
-            "description": "A ray-marched slab one cloud scale thick above `altitude`: masses with height, lit rims and\ndarker undersides. Costs more GPU time, in a `cloud_march` pass of its own, and a one-time\nbake of its noise textures the first frame a scene uses it.",
+            "description": "A ray-marched slab one cloud scale thick above `altitude`: masses with height, lit rims and\ndarker undersides. Costs more GPU time, in a `cloud_march` pass of its own, and a one-time\nbake of its noise textures the first frame a scene uses it.\nUnder the atmosphere sky its overcast takes `color` as the flat layer's does.",
             "type": "string",
             "const": "slab"
           }
         ]
       },
       "Stars": {
-        "description": "A procedural star field on an [`Environment`]: a pure function of the view direction and `seed`,\ndrawn over the sky gradient and under the sun/moon disc and the clouds. Each star is a soft spot\nabout two pixels across; a view too wide or too coarse to separate them shows their even glow.\nDrawing only: stars light nothing and appear in no reflection probe.",
+        "description": "A procedural star field on an [`Environment`]: a pure function of the view direction and `seed`,\ndrawn over the sky gradient and under the sun/moon disc and the clouds. Each star is a soft spot\nabout two pixels across; a view too wide or too coarse to separate them shows their even glow.\nDrawing only: stars light nothing and appear in no reflection probe. Under the atmosphere sky they\nfade out by day.",
         "type": "object",
         "properties": {
           "seed": {
@@ -5725,7 +5725,7 @@
         }
       },
       "Nebula": {
-        "description": "A procedural nebula on an [`Environment`]: soft coloured clouds of light, a pure function of the\nview direction and `seed`, drawn with the [`Stars`] under the sun/moon disc and the clouds.\nDrawing only: it lights nothing and appears in no reflection probe.",
+        "description": "A procedural nebula on an [`Environment`]: soft coloured clouds of light, a pure function of the\nview direction and `seed`, drawn with the [`Stars`] under the sun/moon disc and the clouds.\nDrawing only: it lights nothing and appears in no reflection probe. Under the atmosphere sky it\nfades out by day.",
         "type": "object",
         "properties": {
           "seed": {

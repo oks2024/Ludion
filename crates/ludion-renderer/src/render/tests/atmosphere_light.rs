@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use super::*;
-use crate::air::Air;
+use crate::air::{self, Air, AirSky};
 use crate::ibl::IblSky;
 use crate::ibl::tests::read_rgba16_mips;
 use crate::probe::{ProbeData, ProbeVolume};
@@ -498,7 +498,8 @@ fn needs_gpu_the_shade_toward_a_sunset_is_redder() {
     assert!(low[0] / low[2] > high[0] / high[2]);
 }
 
-/// Overcast clouds take the ambient light and the reflections toward their colour under both skies.
+/// Overcast clouds take the ambient light and the reflections toward their colour under both skies,
+/// the one the frame's sun gives them under the atmosphere.
 #[test]
 fn needs_gpu_overcast_blends_toward_the_cloud_colour() {
     let Some(renderer) = skip_or_renderer("overcast_blends") else {
@@ -515,12 +516,23 @@ fn needs_gpu_overcast_blends_toward_the_cloud_colour() {
         shadow: 1.0,
         mode: CloudMode::Flat,
     };
-    let away =
-        |pixel: [f32; 3]| -> f32 { pixel.iter().zip(color).map(|(p, c)| (p - c).abs()).sum() };
+    let authored = [[0.1, 0.2, 0.6], [0.4, 0.5, 0.7], [0.2; 3]];
+    let air_sky = AirSky::new(&Air::EARTH);
     for degrees in [60.0, 3.0] {
+        let y = to_sun(degrees).y;
+        let live = live_cloud_colour(
+            color,
+            air_sky.light(y).clouds,
+            &environment(authored),
+            air::night(y),
+        );
         for (name, sky) in [("atmosphere", None), ("gradient", Some(SkyMode::Gradient))] {
             let drawn =
                 [0.0, 0.5, 1.0].map(|cover| shaded(&renderer, degrees, sky, Some(layer(cover))));
+            let target = if sky.is_none() { live } else { color };
+            let away = |pixel: [f32; 3]| -> f32 {
+                pixel.iter().zip(target).map(|(p, c)| (p - c).abs()).sum()
+            };
             for (at, what) in ["box", "mirror"].into_iter().enumerate() {
                 let values = drawn.map(|frame| frame[at]);
                 println!("{name} at {degrees}, {what}, cover 0 / 0.5 / 1: {values:.4?}");
