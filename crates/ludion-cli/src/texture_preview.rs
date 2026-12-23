@@ -7,12 +7,13 @@
 //! the maps by relative path and load through the same path a game's do.
 
 use std::f64::consts::PI;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use ludion_core::atomic::write_atomic;
 use ludion_core::diagnostics::Diagnostic;
 use ludion_core::math::f64::{cos, sin};
 use ludion_engine::{DebugCategories, FrameSize, QualitySetting, RenderScale};
+use ludion_renderer::RenderedImage;
 use ludion_scene::{MeshDocument, MeshTextures, TextureRef, emit_mesh};
 
 const WIDTH: u32 = 1536;
@@ -20,6 +21,14 @@ const HEIGHT: u32 = 640;
 const SPHERE_SEGMENTS: (usize, usize) = (48, 24);
 const CUBE_GRID: usize = 12;
 const CUBE_BEVEL: f64 = 0.15;
+/// The names [`write_scene`] writes for the shapes; [`SCENE`] refers to the meshes by them.
+pub const MESH_FILES: [&str; 3] = [
+    "sphere.mesh.yaml",
+    "rounded_cube.mesh.yaml",
+    "panel.mesh.yaml",
+];
+pub const SCENE_FILE: &str = "preview.yaml";
+pub const IMAGE_FILE: &str = "preview.png";
 
 /// A day sky over a neutral ground, one key light, and a fixed three-quarter camera that frames
 /// the row of shapes: sphere, rounded cube (turned so two faces read) and a panel facing the camera.
@@ -307,40 +316,50 @@ fn document(name: &str, g: Geometry, refs: &MapRefs, recipe: &str) -> MeshDocume
 }
 
 /// What a render attempt produced.
-pub enum Outcome {
-    Rendered(PathBuf),
+pub enum Rendered {
+    Image(RenderedImage),
     /// No GPU adapter on this machine; the reason is reportable and not a failure.
     NoAdapter(String),
 }
 
-/// Writes the three shape meshes and `preview.yaml` into `dir` and renders `preview.png` there.
+fn unwritten(what: &Path, e: &dyn std::fmt::Display) -> Vec<Diagnostic> {
+    vec![Diagnostic::new(
+        ludion_core::codes::code::SCENE_IO,
+        format!("could not write `{}`: {e}", what.display()),
+    )]
+}
+
+/// Writes the three shape meshes and `preview.yaml` into `dir`.
 ///
 /// `recipe` is the recipe path relative to `dir`; `refs` spell the maps relative to `dir`.
 ///
 /// # Errors
-/// A write failure, or the renderer's diagnostics other than a missing adapter.
-pub fn render(dir: &Path, recipe: &str, refs: &MapRefs) -> Result<Outcome, Vec<Diagnostic>> {
-    let io = |what: &Path, e: &dyn std::fmt::Display| {
-        vec![Diagnostic::new(
-            ludion_core::codes::code::SCENE_IO,
-            format!("could not write `{}`: {e}", what.display()),
-        )]
-    };
-    for (name, geometry) in [
+/// A write failure.
+pub fn write_scene(dir: &Path, recipe: &str, refs: &MapRefs) -> Result<(), Vec<Diagnostic>> {
+    for ((name, geometry), file) in [
         ("sphere", sphere()),
         ("rounded_cube", rounded_cube()),
         ("panel", panel()),
-    ] {
-        let path = dir.join(format!("{name}.mesh.yaml"));
+    ]
+    .into_iter()
+    .zip(MESH_FILES)
+    {
+        let path = dir.join(file);
         let text = emit_mesh(&document(name, geometry, refs, recipe));
-        write_atomic(&path, text.as_bytes()).map_err(|e| io(&path, &e))?;
+        write_atomic(&path, text.as_bytes()).map_err(|e| unwritten(&path, &e))?;
     }
-    let scene = dir.join("preview.yaml");
-    write_atomic(&scene, scene_text(refs).as_bytes()).map_err(|e| io(&scene, &e))?;
+    let scene = dir.join(SCENE_FILE);
+    write_atomic(&scene, scene_text(refs).as_bytes()).map_err(|e| unwritten(&scene, &e))
+}
 
+/// Renders the scene [`write_scene`] left in `dir`, writing nothing.
+///
+/// # Errors
+/// The renderer's diagnostics other than a missing adapter.
+pub fn render(dir: &Path) -> Result<Rendered, Vec<Diagnostic>> {
     let rendered = ludion_engine::render_scene_with_registry(
         &crate::check_scene::builtin_registry(),
-        &scene,
+        &dir.join(SCENE_FILE),
         FrameSize::scaled(WIDTH, HEIGHT, RenderScale::NATIVE),
         &QualitySetting::default(),
         false,
@@ -352,13 +371,9 @@ pub fn render(dir: &Path, recipe: &str, refs: &MapRefs) -> Result<Outcome, Vec<D
         None,
     );
     match rendered {
-        Ok(outcome) => {
-            let out = dir.join("preview.png");
-            outcome.image.write_png(&out).map_err(|d| vec![d])?;
-            Ok(Outcome::Rendered(out))
-        }
+        Ok(outcome) => Ok(Rendered::Image(outcome.image)),
         Err(diagnostics) if ludion_core::require_gpu::is_no_adapter(&diagnostics) => {
-            Ok(Outcome::NoAdapter("no GPU adapter".to_string()))
+            Ok(Rendered::NoAdapter("no GPU adapter".to_string()))
         }
         Err(diagnostics) => Err(diagnostics),
     }

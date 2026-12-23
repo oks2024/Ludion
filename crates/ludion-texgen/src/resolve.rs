@@ -1,6 +1,6 @@
 //! Resolving sub-recipes: the [`Resolver`] seam, the filesystem resolver, and [`load`].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use ludion_core::codes::code;
@@ -109,6 +109,9 @@ pub struct Loaded {
     pub children: BTreeMap<usize, Child>,
     /// Decoded files by the index of the `image` step.
     pub pictures: BTreeMap<usize, Picture>,
+    /// Every file this recipe and its sub-recipes read, images and sub-recipes, as ids relative to
+    /// the root recipe's folder. `std:` recipes are embedded and not listed.
+    pub files: BTreeSet<String>,
 }
 
 fn tag(id: Option<&str>, mut d: Diagnostic) -> Diagnostic {
@@ -173,6 +176,7 @@ fn node(
     let mut diags = Vec::new();
     let mut children = BTreeMap::new();
     let mut pictures = BTreeMap::new();
+    let mut files = BTreeSet::new();
     for &i in &instance.order {
         let step = &instance.steps[i];
         if let Op::Image { path, srgb } = &step.op {
@@ -194,6 +198,7 @@ fn node(
                 )),
                 Ok((file, bytes)) => match decode(&bytes, *srgb) {
                     Ok(picture) => {
+                        files.insert(file);
                         pictures.insert(i, picture);
                     }
                     Err(reason) => diags.push(tag(
@@ -343,6 +348,10 @@ fn node(
         };
         match loaded.instance.steps.iter().position(|s| s.name == *output) {
             Some(index) => {
+                if !stdlib::is_std(&src.id) {
+                    files.insert(src.id.clone());
+                }
+                files.extend(loaded.files.iter().cloned());
                 children.insert(
                     i,
                     Child {
@@ -390,6 +399,7 @@ fn node(
         channels,
         children,
         pictures,
+        files,
     })
 }
 

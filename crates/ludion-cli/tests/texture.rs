@@ -362,7 +362,11 @@ fn seed_override_refuses_the_committed_folder() {
     std::fs::copy(example(), &recipe).unwrap();
     std::fs::create_dir_all(dir.join("sub")).unwrap();
     let committed = dir.join("t");
-    for out in [committed.clone(), dir.join("sub").join("..").join("t")] {
+    for out in [
+        committed.clone(),
+        dir.join("sub").join("..").join("t"),
+        dir.join("missing").join("..").join("t"),
+    ] {
         let output = run_ludion(&[
             "texture",
             "build",
@@ -430,4 +434,557 @@ fn seeds_with_no_clean_seed_warn_l1287_and_exit_zero() {
             .iter()
             .all(|e| e["clean"] == false)
     );
+}
+
+// --- what `build` may write over ----------------------------------------------------------------
+
+const MAPS: [&str; 5] = [
+    "base_color.png",
+    "metallic_roughness.png",
+    "normal.png",
+    "occlusion.png",
+    "height.png",
+];
+
+/// A two-valued recipe small enough to rebuild many times; `level` tells two recipes apart.
+fn flat_recipe(level: &str, emissive: bool) -> String {
+    let glow = if emissive { "  emissive: tone\n" } else { "" };
+    format!(
+        "format: 1\nkind: texture\nsteps:\n  tone:\n    op: constant\n    value: {level}\n\
+         outputs:\n  base_color: tone\n  roughness: tone\n  height: tone\n{glow}"
+    )
+}
+
+/// Every file under `dir` with its bytes.
+fn snapshot(dir: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    let mut files = std::collections::BTreeMap::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            files.extend(snapshot(&path));
+        } else {
+            let bytes = std::fs::read(&path).unwrap_or_default();
+            files.insert(path, bytes);
+        }
+    }
+    files
+}
+
+fn build_at(recipe: &Path, size: &str) -> Output {
+    run_ludion(&["texture", "build", text(recipe), "--size", size])
+}
+
+fn assert_builds(recipe: &Path) {
+    let output = build_at(recipe, "16");
+    assert!(output.status.success(), "{}", stderr(&output));
+    let check = run_ludion(&["texture", "check", text(recipe)]);
+    assert!(check.status.success(), "{}", stderr(&check));
+}
+
+/// The build fails with `code`, names `file`, and every byte under `dir` is as before.
+fn assert_refused(dir: &Path, recipe: &Path, code: &str, file: &str) {
+    let before = snapshot(dir);
+    let output = build_at(recipe, "16");
+    let message = stderr(&output);
+    assert!(!output.status.success(), "built: {message}");
+    assert!(
+        message.contains(code) && message.contains(file),
+        "{message}"
+    );
+    assert_eq!(snapshot(dir), before, "something was written");
+}
+
+/// A scratch folder holding `t.texture.yaml`, with its default output folder not yet made.
+fn flat(name: &str, emissive: bool) -> (PathBuf, PathBuf, PathBuf) {
+    let dir = scratch(name);
+    let recipe = dir.join("t.texture.yaml");
+    std::fs::write(&recipe, flat_recipe("0.5", emissive)).unwrap();
+    let out = dir.join("t");
+    (dir, recipe, out)
+}
+
+#[test]
+fn hand_made_maps_are_not_built_over() {
+    let (dir, recipe, out) = flat("hand-made", false);
+    std::fs::create_dir_all(&out).unwrap();
+    std::fs::write(out.join("normal.png"), "mine").unwrap();
+    assert_refused(&dir, &recipe, "L0030", "normal.png");
+
+    let (dir, recipe, out) = flat("hand-made-emissive", false);
+    std::fs::create_dir_all(&out).unwrap();
+    std::fs::write(out.join("emissive.png"), "mine").unwrap();
+    assert_refused(&dir, &recipe, "L0030", "emissive.png");
+
+    // Beside a set of our own that never had one.
+    let (dir, recipe, out) = flat("emissive-beside", false);
+    assert_builds(&recipe);
+    std::fs::write(out.join("emissive.png"), "mine").unwrap();
+    assert_refused(&dir, &recipe, "L0030", "emissive.png");
+    std::fs::write(&recipe, flat_recipe("0.5", true)).unwrap();
+    assert_refused(&dir, &recipe, "L0030", "emissive.png");
+}
+
+#[test]
+fn another_recipes_folder_is_refused() {
+    let (dir, recipe, _) = flat("other-recipe", false);
+    assert_builds(&recipe);
+    let other = dir.join("u.texture.yaml");
+    std::fs::write(&other, flat_recipe("0.25", false)).unwrap();
+    let before = snapshot(&dir);
+    let output = run_ludion(&[
+        "texture",
+        "build",
+        text(&other),
+        "--size",
+        "16",
+        "--out",
+        text(&dir.join("t")),
+    ]);
+    let message = stderr(&output);
+    assert!(!output.status.success(), "built: {message}");
+    assert!(
+        message.contains("L0030") && message.contains("generated.json"),
+        "{message}"
+    );
+    assert_eq!(snapshot(&dir), before);
+
+    // A sidecar that names no recipe says nothing about whose maps these are.
+    std::fs::write(dir.join("t/generated.json"), "{}\n").unwrap();
+    assert_refused(&dir, &recipe, "L0030", "generated.json");
+}
+
+#[test]
+fn a_recipe_is_never_built_onto_a_file_it_reads() {
+    let (dir, recipe, out) = flat("reads-target", false);
+    assert_builds(&recipe);
+    std::fs::write(
+        &recipe,
+        "format: 1\nkind: texture\nsteps:\n  src:\n    op: image\n    path: t/height.png\n\
+         outputs:\n  base_color: src\n  roughness: src\n  height: src\n",
+    )
+    .unwrap();
+    assert_refused(&dir, &recipe, "L1038", "height.png");
+
+    std::fs::create_dir_all(dir.join("sub")).unwrap();
+    std::fs::write(
+        dir.join("sub/s.texture.yaml"),
+        "format: 1\nkind: texture\nsteps:\n  src:\n    op: image\n    path: ../t/height.png\n\
+         outputs:\n  base_color: src\n  roughness: src\n  height: src\n",
+    )
+    .unwrap();
+    std::fs::write(
+        &recipe,
+        "format: 1\nkind: texture\nsteps:\n  src:\n    op: recipe\n    path: sub/s.texture.yaml\n    \
+         output: src\noutputs:\n  base_color: src\n  roughness: src\n  height: src\n",
+    )
+    .unwrap();
+    assert_refused(&dir, &recipe, "L1038", "height.png");
+
+    // `emissive.png` counts even when this recipe makes none.
+    std::fs::copy(out.join("height.png"), out.join("emissive.png")).unwrap();
+    std::fs::write(
+        &recipe,
+        "format: 1\nkind: texture\nsteps:\n  src:\n    op: image\n    path: t/emissive.png\n\
+         outputs:\n  base_color: src\n  roughness: src\n  height: src\n",
+    )
+    .unwrap();
+    assert_refused(&dir, &recipe, "L1038", "emissive.png");
+}
+
+#[test]
+fn our_own_set_rebuilds() {
+    let (_, recipe, out) = flat("rebuild", true);
+    assert_builds(&recipe);
+    assert_builds(&recipe);
+    std::fs::write(out.join("normal.png"), "painted over").unwrap();
+    assert_builds(&recipe);
+    std::fs::write(&recipe, flat_recipe("0.25", true)).unwrap();
+    assert_builds(&recipe);
+    let output = build_at(&recipe, "32");
+    assert!(output.status.success(), "{}", stderr(&output));
+
+    std::fs::write(&recipe, flat_recipe("0.25", false)).unwrap();
+    assert_builds(&recipe);
+    assert!(
+        !out.join("emissive.png").exists(),
+        "the stale emissive stays"
+    );
+}
+
+#[test]
+fn an_interrupted_build_is_finished_by_the_next() {
+    // Killed after the sidecar: it lists maps that are old or missing.
+    let (_, recipe, out) = flat("killed-after-sidecar", true);
+    assert_builds(&recipe);
+    for name in MAPS {
+        std::fs::remove_file(out.join(name)).unwrap();
+    }
+    assert_builds(&recipe);
+
+    // Killed after the stale emissive went: the old sidecar still lists it.
+    let (_, recipe, out) = flat("killed-after-removal", true);
+    assert_builds(&recipe);
+    std::fs::remove_file(out.join("emissive.png")).unwrap();
+    std::fs::write(&recipe, flat_recipe("0.5", false)).unwrap();
+    assert_builds(&recipe);
+
+    // No sidecar, and only maps holding the bytes this build writes.
+    let (_, recipe, out) = flat("no-sidecar", false);
+    assert_builds(&recipe);
+    std::fs::remove_file(out.join("generated.json")).unwrap();
+    std::fs::remove_file(out.join("normal.png")).unwrap();
+    assert_builds(&recipe);
+}
+
+#[test]
+fn a_conflicted_sidecar_still_names_its_recipe() {
+    let (dir, recipe, out) = flat("conflicted", false);
+    assert_builds(&recipe);
+    let conflicted = "{\n  \"recipe\": \"../t.texture.yaml\",\n<<<<<<< ours\n  \"size\": 16,\n\
+                      =======\n  \"size\": 32,\n>>>>>>> theirs\n}\n";
+    std::fs::write(out.join("generated.json"), conflicted).unwrap();
+    std::fs::write(out.join("normal.png"), "the other side").unwrap();
+    assert_builds(&recipe);
+
+    // It lists no `emissive.png`, so the one standing there is not ours to remove.
+    std::fs::write(out.join("generated.json"), conflicted).unwrap();
+    std::fs::write(out.join("emissive.png"), "mine").unwrap();
+    assert_refused(&dir, &recipe, "L0030", "emissive.png");
+}
+
+#[test]
+fn what_cannot_be_read_at_a_target_is_refused() {
+    let (dir, recipe, out) = flat("folder-sidecar", false);
+    std::fs::create_dir_all(out.join("generated.json")).unwrap();
+    assert_refused(&dir, &recipe, "L1038", "generated.json");
+
+    let (dir, recipe, out) = flat("folder-map", false);
+    assert_builds(&recipe);
+    std::fs::remove_file(out.join("height.png")).unwrap();
+    std::fs::create_dir_all(out.join("height.png")).unwrap();
+    std::fs::write(out.join("normal.png"), "old").unwrap();
+    assert_refused(&dir, &recipe, "L1038", "height.png");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_at_a_target_is_not_written_through() {
+    let (dir, recipe, out) = flat("link-out", false);
+    std::fs::create_dir_all(&out).unwrap();
+    std::fs::write(dir.join("elsewhere.png"), "theirs").unwrap();
+    std::os::unix::fs::symlink(dir.join("elsewhere.png"), out.join("normal.png")).unwrap();
+    assert_refused(&dir, &recipe, "L0030", "normal.png");
+
+    std::fs::remove_file(out.join("normal.png")).unwrap();
+    std::os::unix::fs::symlink(dir.join("gone"), out.join("normal.png")).unwrap();
+    assert_refused(&dir, &recipe, "L1038", "normal.png");
+}
+
+// --- what a preview may write over --------------------------------------------------------------
+
+fn preview_at(recipe: &Path, dir: &Path, extra: &[&str]) -> Output {
+    let mut args = vec![
+        "texture",
+        "build",
+        text(recipe),
+        "--size",
+        "16",
+        "--preview",
+        "--preview-out",
+        text(dir),
+    ];
+    args.extend_from_slice(extra);
+    run_ludion(&args)
+}
+
+fn assert_previews(recipe: &Path, dir: &Path) {
+    let output = preview_at(recipe, dir, &["--no-render"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(dir.join("maps.png").is_file());
+}
+
+/// The preview fails with `code`, names `file`, and neither it nor the map set wrote a byte.
+fn assert_preview_refused(
+    root: &Path,
+    recipe: &Path,
+    dir: &Path,
+    extra: &[&str],
+    code: &str,
+    file: &str,
+) {
+    let before = snapshot(root);
+    let output = preview_at(recipe, dir, extra);
+    let message = stderr(&output);
+    assert!(!output.status.success(), "built: {message}");
+    assert!(
+        message.contains(code) && message.contains(file),
+        "{message}"
+    );
+    assert_eq!(snapshot(root), before, "something was written");
+}
+
+fn hand_file(path: &Path) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, "mine").unwrap();
+}
+
+#[test]
+fn a_preview_is_not_written_onto_a_file_the_recipe_reads() {
+    let (root, recipe, _) = flat("preview-input", false);
+    assert_builds(&recipe);
+    let art = root.join("art");
+    std::fs::create_dir_all(&art).unwrap();
+    std::fs::copy(root.join("t/height.png"), art.join("maps.png")).unwrap();
+    std::fs::remove_dir_all(root.join("t")).unwrap();
+    std::fs::write(
+        &recipe,
+        "format: 1\nkind: texture\nsteps:\n  src:\n    op: image\n    path: art/maps.png\n\
+         outputs:\n  base_color: src\n  roughness: src\n  height: src\n",
+    )
+    .unwrap();
+    assert_preview_refused(&root, &recipe, &art, &["--no-render"], "L1038", "maps.png");
+}
+
+#[test]
+fn a_preview_does_not_replace_hand_made_files() {
+    let (root, recipe, _) = flat("preview-hand-sheet", false);
+    let art = root.join("art");
+    hand_file(&art.join("maps.png"));
+    assert_preview_refused(&root, &recipe, &art, &["--no-render"], "L0030", "maps.png");
+
+    let (root, recipe, _) = flat("preview-hand-map", false);
+    let art = root.join("art");
+    hand_file(&art.join("normal.png"));
+    assert_preview_refused(&root, &recipe, &art, &[], "L0030", "normal.png");
+
+    // Beside a preview of our own, a file it never listed.
+    let (root, recipe, _) = flat("preview-hand-beside", false);
+    let art = root.join("art");
+    assert_previews(&recipe, &art);
+    hand_file(&art.join("preview.png"));
+    assert_preview_refused(&root, &recipe, &art, &[], "L0030", "preview.png");
+}
+
+#[test]
+fn another_recipes_map_set_is_not_a_preview_folder() {
+    let (root, recipe, _) = flat("preview-other-set", false);
+    assert_builds(&recipe);
+    let other = root.join("u.texture.yaml");
+    std::fs::write(&other, flat_recipe("0.25", false)).unwrap();
+    let set = root.join("t");
+    assert_preview_refused(&root, &other, &set, &[], "L0030", "generated.json");
+    assert_preview_refused(
+        &root,
+        &other,
+        &set,
+        &["--no-render"],
+        "L0030",
+        "generated.json",
+    );
+}
+
+#[test]
+fn a_preview_folder_is_reused_by_any_recipe() {
+    let (root, recipe, _) = flat("preview-reuse", false);
+    let art = root.join("art");
+    assert_previews(&recipe, &art);
+    assert_previews(&recipe, &art);
+    let other = root.join("u.texture.yaml");
+    std::fs::write(&other, flat_recipe("0.25", true)).unwrap();
+    assert_previews(&other, &art);
+    assert_previews(&recipe, &art);
+
+    // Killed after the marker: it lists files that are missing.
+    for name in ["maps.png", "steps.png", "tiling_height.png"] {
+        std::fs::remove_file(art.join(name)).unwrap();
+    }
+    assert_previews(&recipe, &art);
+}
+
+#[test]
+fn needs_gpu_a_rendered_preview_runs_twice_into_one_folder() {
+    let (root, recipe, _) = flat("preview-rendered", true);
+    let art = root.join("art");
+    for _ in 0..2 {
+        let output = preview_at(&recipe, &art, &[]);
+        assert!(output.status.success(), "{}", stderr(&output));
+    }
+    let output = preview_at(&recipe, &art, &["--no-render"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+}
+
+#[test]
+fn needs_gpu_the_output_folder_can_hold_the_preview() {
+    let (root, recipe, out) = flat("preview-in-out", false);
+    let spelled = root.join(".").join("x").join("..").join("t");
+    for extra in [&["--no-render"][..], &["--no-render"], &[]] {
+        let output = preview_at(&recipe, &spelled, extra);
+        assert!(output.status.success(), "{}", stderr(&output));
+    }
+    assert!(out.join("maps.png").is_file() && out.join("generated.json").is_file());
+    assert!(!root.join("x").exists());
+
+    let (root, recipe, out) = flat("preview-in-out-hand", false);
+    hand_file(&out.join("maps.png"));
+    let spelled = root.join("x").join("..").join("t");
+    assert_preview_refused(
+        &root,
+        &recipe,
+        &spelled,
+        &["--no-render"],
+        "L0030",
+        "maps.png",
+    );
+}
+
+#[test]
+fn a_missing_folder_followed_by_dots_hides_nothing() {
+    let (root, recipe, _) = flat("preview-dots", false);
+    hand_file(&root.join("art/maps.png"));
+    let spelled = root.join("x").join("..").join("art");
+    assert_preview_refused(
+        &root,
+        &recipe,
+        &spelled,
+        &["--no-render"],
+        "L0030",
+        "maps.png",
+    );
+
+    let (root, recipe, out) = flat("out-dots", false);
+    hand_file(&out.join("normal.png"));
+    let spelled = root.join("x").join("..").join("t");
+    let before = snapshot(&root);
+    let output = run_ludion(&[
+        "texture",
+        "build",
+        text(&recipe),
+        "--size",
+        "16",
+        "--out",
+        text(&spelled),
+    ]);
+    assert!(!output.status.success() && stderr(&output).contains("L0030"));
+    assert_eq!(snapshot(&root), before);
+}
+
+#[test]
+fn needs_gpu_the_default_preview_folder_needs_no_marker() {
+    let (root, recipe, _) = flat("preview-default", false);
+    let default = root.join(".ludion/texture/t");
+    hand_file(&default.join("maps.png"));
+    hand_file(&default.join("normal.png"));
+    let build = |extra: &[&str]| {
+        let mut args = vec![
+            "texture",
+            "build",
+            text(&recipe),
+            "--size",
+            "16",
+            "--preview",
+        ];
+        args.extend_from_slice(extra);
+        run_ludion(&args)
+    };
+    for extra in [&["--no-render"][..], &[]] {
+        let output = build(extra);
+        assert!(output.status.success(), "{}", stderr(&output));
+    }
+    // Named explicitly, it is still the tool's folder.
+    assert_previews(&recipe, &default);
+}
+
+#[test]
+fn a_broken_marker_or_an_unreadable_target_is_refused() {
+    let (root, recipe, _) = flat("preview-conflicted", false);
+    let art = root.join("art");
+    assert_previews(&recipe, &art);
+    std::fs::write(
+        art.join(".ludion-preview.json"),
+        "<<<<<<< ours\n{}\n=======\n>>>>>>> theirs\n",
+    )
+    .unwrap();
+    assert_preview_refused(
+        &root,
+        &recipe,
+        &art,
+        &["--no-render"],
+        "L0030",
+        ".ludion-preview.json",
+    );
+
+    let (root, recipe, _) = flat("preview-folder-target", false);
+    let art = root.join("art");
+    std::fs::create_dir_all(art.join("steps.png")).unwrap();
+    assert_preview_refused(&root, &recipe, &art, &["--no-render"], "L1038", "steps.png");
+
+    let (root, recipe, _) = flat("preview-file-as-folder", false);
+    let art = root.join("art");
+    hand_file(&art);
+    assert_preview_refused(&root, &recipe, &art, &["--no-render"], "L1038", "art");
+}
+
+fn listed(dir: &Path) -> Vec<String> {
+    let list = std::fs::read(dir.join(".ludion-preview.json")).unwrap();
+    serde_json::from_slice::<Value>(&list).unwrap()["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|name| name.as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn a_listed_file_that_is_gone_no_longer_claims_its_name() {
+    let (root, recipe, _) = flat("preview-gone", false);
+    let art = root.join("art");
+    assert_previews(&recipe, &art);
+    let mut files = listed(&art);
+    assert!(!files.iter().any(|name| name == "preview.png"), "{files:?}");
+    // As after a render whose picture was since deleted.
+    files.push("preview.png".to_string());
+    let list = serde_json::json!({
+        "generated_by": "ludion texture build --preview",
+        "files": files,
+    });
+    std::fs::write(art.join(".ludion-preview.json"), list.to_string()).unwrap();
+
+    assert_previews(&recipe, &art);
+    assert!(!listed(&art).iter().any(|name| name == "preview.png"));
+    hand_file(&art.join("preview.png"));
+    assert_preview_refused(&root, &recipe, &art, &[], "L0030", "preview.png");
+}
+
+#[test]
+fn a_folder_without_a_list_is_refused_once_naming_what_is_in_the_way() {
+    let (root, recipe, _) = flat("preview-old-folder", false);
+    let art = root.join("art");
+    for name in [
+        "maps.png",
+        "steps.png",
+        "tiling_base_color.png",
+        "tiling_height.png",
+        "preview.yaml",
+    ] {
+        hand_file(&art.join(name));
+    }
+    let before = snapshot(&root);
+    let output = preview_at(&recipe, &art, &[]);
+    let message = stderr(&output);
+    assert!(!output.status.success(), "{message}");
+    assert_eq!(message.matches("L0030").count(), 1, "{message}");
+    for part in [
+        text(&art),
+        "maps.png",
+        "steps.png",
+        "tiling_base_color.png",
+        "and 2 more",
+        "no preview list",
+        "older versions kept none",
+        "--preview-out",
+    ] {
+        assert!(message.contains(part), "no `{part}`: {message}");
+    }
+    assert!(!message.contains("no preview made"), "{message}");
+    assert_eq!(snapshot(&root), before);
 }

@@ -20,7 +20,10 @@ maps to a mesh is `ludion docs materials`.
    `seed:` in the recipe.
 4. To judge the material without a human, add `--preview`: it writes a feedback folder,
    `<recipe dir>/.ludion/texture/<stem>/` (ignored by both VCSs; `--preview-out <dir>` moves it,
-   `--no-render` skips the GPU render). Read it in this order:
+   `--no-render` skips the GPU render). A moved folder lists what previews wrote there in
+   `.ludion-preview.json`; a preview overwrites only those and never writes into another map set. A
+   folder with no list that already holds a file of a preview's name is refused whole (`L0030`),
+   including one an older version filled: move it aside or pick another. Read it in this order:
    `maps.png` (every map in one sheet), `steps.png` (a thumbnail per named step, to find the step
    that went wrong), `tiling_base_color.png` and `tiling_height.png` (2×2 tiling, where seams and
    repetition show) and `preview.png` (a sphere, a rounded cube and a panel wearing the built set
@@ -115,6 +118,17 @@ the sub-recipe>: <step of this recipe>`) and `seed:`. The sub-recipe declares wh
 | `occlusion.png` | linear gray |
 | `emissive.png` | 8-bit sRGB, only when authored |
 | `height.png` | 16-bit linear gray; not a mesh map |
+
+`build` writes over only its own set, and only files the recipe does not read:
+
+- A folder whose `generated.json` records another recipe, or none, is refused (`L0030`). So is a
+  recipe that was renamed or moved away from its set.
+- Without a `generated.json`, any map already there that differs from the one being built is
+  refused, as is an `emissive.png` no sidecar lists (`L0030`): move it aside, or pass `--out`.
+- A map or `generated.json` that is also an input of the recipe (an `image` file, a sub-recipe),
+  or that cannot be read, is refused (`L1038`).
+- A hand-edited map of the recipe's own set is rebuilt. An interrupted build, or a merge conflict
+  in `generated.json` that leaves its `recipe` line readable, is finished by building again.
 
 A `.mesh.yaml` references the five PNGs through its `*_texture` fields (`ludion docs materials`).
 

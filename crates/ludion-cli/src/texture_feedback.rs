@@ -21,6 +21,13 @@ const TILING_SIDE: u32 = 512;
 /// Glyphs are 8 px at scale 1 and advance 9 px, so a 128 px cell holds 14.
 const STEP_LABEL_CHARS: usize = 14;
 
+const MAPS_SHEET: &str = "maps.png";
+const STEPS_SHEET: &str = "steps.png";
+const TILING_BASE_COLOR: &str = "tiling_base_color.png";
+const TILING_HEIGHT: &str = "tiling_height.png";
+/// The names [`write_sheets`] writes.
+pub const SHEET_FILES: [&str; 4] = [MAPS_SHEET, STEPS_SHEET, TILING_BASE_COLOR, TILING_HEIGHT];
+
 /// The four sheets a `--preview` build writes.
 pub struct Sheets {
     pub maps: PathBuf,
@@ -132,7 +139,7 @@ pub fn write_sheets(dir: &Path, maps: &Maps, steps: &[(String, Image)]) -> Resul
     }
     cells.push(cell("height", &maps.height, false));
     let (w, h, rgba) = sheet(&cells, cells.len() as u32);
-    let maps_path = dir.join("maps.png");
+    let maps_path = dir.join(MAPS_SHEET);
     write_png(&maps_path, w, h, &rgba)?;
 
     let cells: Vec<Cell> = steps
@@ -144,14 +151,14 @@ pub fn write_sheets(dir: &Path, maps: &Maps, steps: &[(String, Image)]) -> Resul
         .collect();
     let cols = (cells.len() as f64).sqrt().ceil().max(1.0) as u32;
     let (w, h, rgba) = sheet(&cells, cols);
-    let steps_path = dir.join("steps.png");
+    let steps_path = dir.join(STEPS_SHEET);
     write_png(&steps_path, w, h, &rgba)?;
 
     let (side, rgba) = tiled(&maps.base_color, TILING_SIDE, true);
-    let tiling_base_color = dir.join("tiling_base_color.png");
+    let tiling_base_color = dir.join(TILING_BASE_COLOR);
     write_png(&tiling_base_color, side, side, &rgba)?;
     let (side, rgba) = tiled(&maps.height, TILING_SIDE, false);
-    let tiling_height = dir.join("tiling_height.png");
+    let tiling_height = dir.join(TILING_HEIGHT);
     write_png(&tiling_height, side, side, &rgba)?;
 
     Ok(Sheets {

@@ -1,26 +1,29 @@
 //! Implementation of `ludion texture build | check | seeds | vendor`.
 //!
 //! `build` evaluates a `kind: texture` recipe (`ludion-texgen`) into its committed, write-only map
-//! set plus a `generated.json` provenance sidecar; `check` rebuilds at the recorded size and
-//! byte-compares (the drift gate `mesh apply --check` established); `vendor` copies an embedded
-//! `std:` recipe next to the project so it can be edited; `seeds` evaluates a recipe once per seed
-//! and reports each seed's validators and the first clean one, writing nothing. `build`, `check` and
-//! `seeds` run the engine's PBR plausibility validators, with bounds a rules TOML may override.
+//! set plus a `generated.json` provenance sidecar, writing over only a set of its own; `check`
+//! rebuilds at the recorded size and byte-compares (the drift gate `mesh apply --check`
+//! established); `vendor` copies an embedded `std:` recipe next to the project so it can be edited;
+//! `seeds` evaluates a recipe once per seed and reports each seed's validators and the first clean
+//! one, writing nothing. `build`, `check` and `seeds` run the engine's PBR plausibility validators,
+//! with bounds a rules TOML may override.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
 use ludion_core::atomic::{create_new_atomic, write_atomic};
 use ludion_core::codes::code;
-use ludion_core::diagnostics::{Diagnostic, Severity};
+use ludion_core::diagnostics::{Diagnostic, DiagnosticCode, Severity};
+use ludion_core::ownership::{foreign_output, same_file, without_missing_dots};
 use ludion_texgen::validate::{self, Level, Rule};
 use ludion_texgen::{FsResolver, Image, MapSet, Maps};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::diagnostic;
+use crate::generate_map::unreadable;
 use crate::texture_feedback;
 use crate::texture_preview;
 
@@ -28,6 +31,14 @@ use crate::texture_preview;
 pub const DEFAULT_SIZE: u32 = 1024;
 
 const SIDECAR: &str = "generated.json";
+const BASE_COLOR: &str = "base_color.png";
+const METALLIC_ROUGHNESS: &str = "metallic_roughness.png";
+const NORMAL: &str = "normal.png";
+const OCCLUSION: &str = "occlusion.png";
+const EMISSIVE: &str = "emissive.png";
+/// Lists what previews wrote into a `--preview-out` folder.
+const MARKER: &str = ".ludion-preview.json";
+const MARKER_OWNER: &str = "ludion texture build --preview";
 const RECIPE_SUFFIX: &str = ".texture.yaml";
 
 // --- rules --------------------------------------------------------------------------------------
@@ -241,6 +252,8 @@ struct Built {
     maps: Maps,
     set: MapSet,
     steps: Vec<StepTime>,
+    /// The files the recipe read besides itself, relative to its folder.
+    sources: BTreeSet<String>,
     /// Top-level step images downsampled for the contact sheet; empty unless asked for.
     thumbs: Vec<(String, Image)>,
     thumbnail_ms: f64,
@@ -268,6 +281,14 @@ fn recipe_file(recipe: &Path) -> String {
     recipe
         .file_name()
         .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
+}
+
+/// The folder a recipe's references are relative to.
+fn recipe_dir(recipe: &Path) -> &Path {
+    recipe
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
 }
 
 fn default_out(recipe: &Path) -> PathBuf {
@@ -311,11 +332,7 @@ fn load_recipe(recipe: &Path, seed: Option<u64>) -> Result<ludion_texgen::Loaded
             recipe.display()
         ))]
     })?;
-    let base = recipe
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    let resolver = FsResolver::new(base);
+    let resolver = FsResolver::new(recipe_dir(recipe));
     match seed {
         None => ludion_texgen::load(&text, &resolver),
         Some(seed) => ludion_texgen::load_with_seed(&text, &resolver, seed),
@@ -354,6 +371,7 @@ fn evaluate_recipe(
         maps,
         set,
         steps,
+        sources: loaded.files,
         thumbs: collected,
         thumbnail_ms: thumbnail_time.as_secs_f64() * 1000.0,
         total_ms: start.elapsed().as_secs_f64() * 1000.0,
@@ -363,13 +381,13 @@ fn evaluate_recipe(
 /// Every file a set holds, in write order.
 fn set_files(set: &MapSet) -> Vec<(&'static str, &[u8])> {
     let mut files = vec![
-        ("base_color.png", set.base_color.as_slice()),
-        ("metallic_roughness.png", set.metallic_roughness.as_slice()),
-        ("normal.png", set.normal.as_slice()),
-        ("occlusion.png", set.occlusion.as_slice()),
+        (BASE_COLOR, set.base_color.as_slice()),
+        (METALLIC_ROUGHNESS, set.metallic_roughness.as_slice()),
+        (NORMAL, set.normal.as_slice()),
+        (OCCLUSION, set.occlusion.as_slice()),
     ];
     if let Some(emissive) = &set.emissive {
-        files.push(("emissive.png", emissive));
+        files.push((EMISSIVE, emissive));
     }
     files.push(("height.png", set.height.as_slice()));
     files
@@ -482,22 +500,28 @@ fn write_feedback(
     out_dir: &Path,
     built: &Built,
     preview: Preview<'_>,
+    mut folder: PreviewFolder,
+    render: Renderer,
 ) -> Result<Feedback, Vec<Diagnostic>> {
-    let dir = preview.dir.map_or_else(
-        || {
-            let stem = default_out(recipe)
-                .file_name()
-                .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-            recipe
-                .parent()
-                .filter(|p| !p.as_os_str().is_empty())
-                .unwrap_or_else(|| Path::new("."))
-                .join(".ludion/texture")
-                .join(stem)
-        },
-        Path::to_path_buf,
-    );
+    let written = preview_into(recipe, out_dir, built, preview, &mut folder, render);
+    let settled = folder.settle();
+    let feedback = written?;
+    settled?;
+    Ok(feedback)
+}
+
+/// Writes the preview's files, each group announced to the folder's list just before it.
+fn preview_into(
+    recipe: &Path,
+    out_dir: &Path,
+    built: &Built,
+    preview: Preview<'_>,
+    folder: &mut PreviewFolder,
+    render: Renderer,
+) -> Result<Feedback, Vec<Diagnostic>> {
+    let dir = folder.dir.clone();
     let timer = Stopwatch::start();
+    folder.announce(&texture_feedback::SHEET_FILES)?;
     let sheets = texture_feedback::write_sheets(&dir, &built.maps, &built.thumbs)
         .map_err(|e| vec![io_error(e)])?;
     let sheets_ms = timer.elapsed().as_secs_f64() * 1000.0;
@@ -506,33 +530,40 @@ fn write_feedback(
     if preview.render {
         // The preview scene is rooted at `dir`, and a content path cannot climb out of its root: the
         // maps are copied beside it and named bare.
-        let at = |name: &str| -> Result<String, Vec<Diagnostic>> {
-            if std::path::absolute(&dir).ok() != std::path::absolute(out_dir).ok() {
+        let mut maps = vec![BASE_COLOR, METALLIC_ROUGHNESS, NORMAL, OCCLUSION];
+        if built.set.emissive.is_some() {
+            maps.push(EMISSIVE);
+        }
+        if !folder.is_out {
+            folder.announce(&maps)?;
+            for name in maps {
                 ludion_core::atomic::copy_atomic(&out_dir.join(name), &dir.join(name))
                     .map_err(|e| vec![io_error(e.to_string())])?;
             }
-            Ok(name.to_string())
-        };
+        }
         let refs = texture_preview::MapRefs {
-            base_color: at("base_color.png")?,
-            metallic_roughness: at("metallic_roughness.png")?,
-            normal: at("normal.png")?,
-            occlusion: at("occlusion.png")?,
-            emissive: built
-                .set
-                .emissive
-                .as_ref()
-                .map(|_| at("emissive.png"))
-                .transpose()?,
+            base_color: BASE_COLOR.to_string(),
+            metallic_roughness: METALLIC_ROUGHNESS.to_string(),
+            normal: NORMAL.to_string(),
+            occlusion: OCCLUSION.to_string(),
+            emissive: built.set.emissive.as_ref().map(|_| EMISSIVE.to_string()),
         };
         let timer = Stopwatch::start();
-        match texture_preview::render(
+        let [sphere, cube, panel] = texture_preview::MESH_FILES;
+        folder.announce(&[sphere, cube, panel, texture_preview::SCENE_FILE])?;
+        texture_preview::write_scene(
             &dir,
             &ludion_import::relative_to(&dir, recipe, code::OUTPUT_IO).map_err(|d| vec![d])?,
             &refs,
-        )? {
-            texture_preview::Outcome::Rendered(path) => rendered = Some(path),
-            texture_preview::Outcome::NoAdapter(reason) => skipped = Some(reason),
+        )?;
+        match render(&dir)? {
+            texture_preview::Rendered::Image(image) => {
+                folder.announce(&[texture_preview::IMAGE_FILE])?;
+                let path = dir.join(texture_preview::IMAGE_FILE);
+                image.write_png(&path).map_err(|d| vec![d])?;
+                rendered = Some(path);
+            }
+            texture_preview::Rendered::NoAdapter(reason) => skipped = Some(reason),
         }
         render_ms = timer.elapsed().as_secs_f64() * 1000.0;
     } else {
@@ -577,6 +608,8 @@ pub fn run_build(
     seed: Option<u64>,
     json: bool,
 ) -> ExitCode {
+    let out = out.map(without_missing_dots);
+    let out = out.as_deref();
     let rules = match load_rules(rules) {
         Ok(rules) => rules,
         Err(diagnostics) => return fail(recipe, &diagnostics, json),
@@ -606,11 +639,25 @@ pub fn run_build(
         Ok(bytes) => bytes,
         Err(diagnostic) => return fail(recipe, &[diagnostic], json),
     };
+    let owned = match claim(recipe, &built, &out_dir, &sidecar) {
+        Ok(owned) => owned,
+        Err(diagnostic) => return fail(recipe, &[diagnostic], json),
+    };
+    let folder = match preview
+        .map(|p| claim_preview(recipe, &built, &out_dir, p))
+        .transpose()
+    {
+        Ok(folder) => folder,
+        Err(diagnostic) => return fail(recipe, &[diagnostic], json),
+    };
     let mut written = Vec::new();
-    if let Err(error) = write_set(&out_dir, &built.set, &sidecar, &mut written) {
+    if let Err(error) = write_set(&out_dir, &built.set, &sidecar, &owned, &mut written) {
         return fail(recipe, &[io_error(error)], json);
     }
-    let feedback = match preview.map(|p| write_feedback(recipe, &out_dir, &built, p)) {
+    let wanted = preview.zip(folder);
+    let feedback = match wanted
+        .map(|(p, f)| write_feedback(recipe, &out_dir, &built, p, f, texture_preview::render))
+    {
         Some(Ok(feedback)) => Some(feedback),
         Some(Err(diagnostics)) => return fail(recipe, &diagnostics, json),
         None => None,
@@ -683,28 +730,388 @@ pub fn run_build(
     diagnostic::report(recipe, &diagnostics)
 }
 
+// --- what a build may write over ----------------------------------------------------------------
+
+fn refusal(code: DiagnosticCode, message: String, help: &str) -> Diagnostic {
+    Diagnostic::new(code, format!("{message}; nothing was written")).with_help(help)
+}
+
+fn unreadable_target(path: &Path, why: &str) -> Diagnostic {
+    refusal(
+        code::OUTPUT_IO,
+        format!("`{}` {why}", path_text(path)),
+        "fix its permissions or move it aside, or pass another `--out DIR`",
+    )
+}
+
+/// The maps of a set the sidecar text shows this recipe wrote, `None` when it names another recipe
+/// or none. A text that does not parse (a merge conflict) is read line by line.
+fn own_maps(text: &str, recipe: &str) -> Option<Vec<String>> {
+    if let Ok(sidecar) = serde_json::from_str::<Sidecar>(text) {
+        return sidecar
+            .recipe
+            .eq_ignore_ascii_case(recipe)
+            .then_some(sidecar.maps);
+    }
+    let mut named = text
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("\"recipe\""))
+        .map(|rest| {
+            let value = rest.trim_start().strip_prefix(':')?.trim();
+            serde_json::from_str::<String>(value.trim_end_matches(',')).ok()
+        })
+        .peekable();
+    named.peek()?;
+    if !named.all(|name| name.is_some_and(|name| name.eq_ignore_ascii_case(recipe))) {
+        return None;
+    }
+    // Every map counts as this recipe's, but `emissive.png` only where the text lists it: most
+    // sets have none, so one standing beside them was made by hand.
+    let mut maps: Vec<String> = [
+        "base_color.png",
+        "metallic_roughness.png",
+        "normal.png",
+        "occlusion.png",
+        "height.png",
+    ]
+    .map(String::from)
+    .to_vec();
+    if text.contains(&format!("\"{EMISSIVE}\"")) {
+        maps.push(EMISSIVE.to_string());
+    }
+    Some(maps)
+}
+
+/// Refuses a build that would write onto a file the recipe reads, or over maps it did not make,
+/// before anything is written. Returns the maps in `out_dir` that are this recipe's.
+fn claim(
+    recipe: &Path,
+    built: &Built,
+    out_dir: &Path,
+    sidecar: &[u8],
+) -> Result<Vec<String>, Diagnostic> {
+    let made = set_files(&built.set);
+    let mut targets: Vec<(&str, Option<&[u8]>)> = made
+        .iter()
+        .map(|&(name, bytes)| (name, Some(bytes)))
+        .collect();
+    if built.set.emissive.is_none() {
+        targets.push((EMISSIVE, None));
+    }
+
+    let inputs = inputs_of(recipe, built);
+    for name in targets.iter().map(|&(name, _)| name).chain([SIDECAR]) {
+        let path = out_dir.join(name);
+        if inputs.iter().any(|input| same_file(input, &path)) {
+            return Err(refusal(
+                code::OUTPUT_IO,
+                format!(
+                    "`{}` is a file this recipe reads; building would overwrite it",
+                    path_text(&path)
+                ),
+                "move that input out of the output folder, or pass another `--out DIR`",
+            ));
+        }
+        if let Some(why) = unreadable(&path) {
+            return Err(unreadable_target(&path, &why));
+        }
+    }
+
+    let sidecar_path = out_dir.join(SIDECAR);
+    let owned = match std::fs::read(&sidecar_path) {
+        Ok(found) => {
+            let ours: Sidecar = serde_json::from_slice(sidecar).expect("our sidecar parses");
+            own_maps(&String::from_utf8_lossy(&found), &ours.recipe).ok_or_else(|| {
+                refusal(
+                    code::CREATE_TARGET_EXISTS,
+                    format!(
+                        "`{}` does not record `{}`: the folder holds a set this recipe did not \
+                         build",
+                        path_text(&sidecar_path),
+                        ours.recipe
+                    ),
+                    "pass another `--out DIR`; if the recipe was renamed or moved, move the old \
+                     set aside (hand-made files in it are not rebuilt)",
+                )
+            })?
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(error) => {
+            let why = format!("could not be read ({error})");
+            return Err(unreadable_target(&sidecar_path, &why));
+        }
+    };
+
+    for (name, bytes) in targets {
+        if owned.iter().any(|map| map == name) {
+            continue;
+        }
+        let path = out_dir.join(name);
+        let foreign = match bytes {
+            Some(bytes) => foreign_output([(path.as_path(), bytes)])
+                .map_err(|e| unreadable_target(&path, &format!("could not be read ({e})")))?
+                .is_some(),
+            None => path.symlink_metadata().is_ok(),
+        };
+        if foreign {
+            return Err(refusal(
+                code::CREATE_TARGET_EXISTS,
+                format!(
+                    "`{}` exists and was not built by this recipe",
+                    path_text(&path)
+                ),
+                "move that file aside, or pass another `--out DIR`",
+            ));
+        }
+    }
+    Ok(owned)
+}
+
+/// The recipe and every file it reads.
+fn inputs_of(recipe: &Path, built: &Built) -> Vec<PathBuf> {
+    let base = recipe_dir(recipe);
+    std::iter::once(recipe.to_path_buf())
+        .chain(built.sources.iter().map(|id| base.join(id)))
+        .collect()
+}
+
+#[derive(Serialize, Deserialize)]
+struct Marker {
+    generated_by: String,
+    files: BTreeSet<String>,
+}
+
+/// Where a preview goes, checked before anything is written.
+struct PreviewFolder {
+    dir: PathBuf,
+    /// The folder is the output folder, so the maps are already there.
+    is_out: bool,
+    /// The names previews have written here; the default folder belongs to the tool and keeps none.
+    listed: Option<BTreeSet<String>>,
+}
+
+impl PreviewFolder {
+    /// Adds `names` to the list on disk, directly before the files are written, so that a run that
+    /// dies halfway is finished by the next one.
+    fn announce(&mut self, names: &[&str]) -> Result<(), Vec<Diagnostic>> {
+        if let Some(listed) = &mut self.listed {
+            listed.extend(names.iter().map(|&name| name.to_string()));
+        }
+        self.save()
+    }
+
+    /// Takes the names with no file back off the list: a later file there is someone else's.
+    fn settle(&mut self) -> Result<(), Vec<Diagnostic>> {
+        if let Some(listed) = &mut self.listed {
+            drop_gone(&self.dir, listed);
+        }
+        self.save()
+    }
+
+    fn save(&self) -> Result<(), Vec<Diagnostic>> {
+        let Some(listed) = &self.listed else {
+            return Ok(());
+        };
+        let marker = Marker {
+            generated_by: MARKER_OWNER.to_string(),
+            files: listed.clone(),
+        };
+        let mut text = serde_json::to_string_pretty(&marker).expect("a marker serializes");
+        text.push('\n');
+        let path = self.dir.join(MARKER);
+        write_atomic(&path, text).map_err(|e| {
+            vec![io_error(format!(
+                "could not write `{}`: {e}",
+                path.display()
+            ))]
+        })
+    }
+}
+
+/// Drops the names nothing stands at. A name that cannot be looked up is kept.
+fn drop_gone(dir: &Path, listed: &mut BTreeSet<String>) {
+    listed.retain(|name| {
+        !matches!(
+            dir.join(name).symlink_metadata(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound
+        )
+    });
+}
+
+/// Renders the preview scene in a folder; a parameter so that a skipped render can be tested.
+type Renderer = fn(&Path) -> Result<texture_preview::Rendered, Vec<Diagnostic>>;
+
+/// Every file a preview writes into its folder, the marker aside.
+fn preview_files(render: bool, emissive: bool, is_out: bool) -> Vec<&'static str> {
+    let mut files = texture_feedback::SHEET_FILES.to_vec();
+    if render {
+        if !is_out {
+            files.extend([BASE_COLOR, METALLIC_ROUGHNESS, NORMAL, OCCLUSION]);
+            if emissive {
+                files.push(EMISSIVE);
+            }
+        }
+        files.extend(texture_preview::MESH_FILES);
+        files.extend([texture_preview::SCENE_FILE, texture_preview::IMAGE_FILE]);
+    }
+    files
+}
+
+/// Refuses a preview that would write onto a file the recipe reads, or over one no preview made.
+fn claim_preview(
+    recipe: &Path,
+    built: &Built,
+    out_dir: &Path,
+    preview: Preview<'_>,
+) -> Result<PreviewFolder, Diagnostic> {
+    let stem = default_out(recipe)
+        .file_name()
+        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    let default = recipe_dir(recipe).join(".ludion/texture").join(stem);
+    let dir = preview
+        .dir
+        .map_or_else(|| default.clone(), without_missing_dots);
+    let is_default = preview.dir.is_none() || same_file(&dir, &default);
+    let is_out = same_file(&dir, out_dir);
+    if dir.symlink_metadata().is_ok() && !dir.is_dir() {
+        return Err(unwritable_preview(&dir, "is not a folder"));
+    }
+
+    let files = preview_files(preview.render, built.set.emissive.is_some(), is_out);
+    let inputs = inputs_of(recipe, built);
+    for name in files.iter().copied().chain([MARKER]) {
+        let path = dir.join(name);
+        if inputs.iter().any(|input| same_file(input, &path)) {
+            return Err(refusal(
+                code::OUTPUT_IO,
+                format!(
+                    "`{}` is a file this recipe reads; the preview would overwrite it",
+                    path_text(&path)
+                ),
+                "move that input out of the preview folder, or pass another `--preview-out DIR`",
+            ));
+        }
+        if (name != MARKER || !is_default)
+            && let Some(why) = unreadable(&path)
+        {
+            return Err(unwritable_preview(&path, &why));
+        }
+    }
+    if is_default {
+        return Ok(PreviewFolder {
+            dir,
+            is_out,
+            listed: None,
+        });
+    }
+
+    let foreign = |path: &Path, why: &str| {
+        refusal(
+            code::CREATE_TARGET_EXISTS,
+            format!("`{}` {why}", path_text(path)),
+            "pass another `--preview-out DIR`, or move it aside; delete it only if nothing in it \
+             was made by hand",
+        )
+    };
+    let set = dir.join(SIDECAR);
+    if !is_out && set.symlink_metadata().is_ok() {
+        return Err(foreign(&set, "marks the folder as a built map set"));
+    }
+    let marker_path = dir.join(MARKER);
+    let found = match std::fs::read(&marker_path) {
+        Ok(found) => Some(
+            serde_json::from_slice::<Marker>(&found)
+                .ok()
+                .filter(|marker| marker.generated_by == MARKER_OWNER)
+                .ok_or_else(|| foreign(&marker_path, "is not a preview's list of its files"))?
+                .files,
+        ),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => {
+            let why = format!("could not be read ({e})");
+            return Err(unwritable_preview(&marker_path, &why));
+        }
+    };
+    let has_list = found.is_some();
+    let mut listed = found.unwrap_or_default();
+    drop_gone(&dir, &mut listed);
+    let in_the_way: Vec<&str> = files
+        .iter()
+        .copied()
+        .filter(|&name| !listed.contains(name) && dir.join(name).symlink_metadata().is_ok())
+        .collect();
+    if let Some(&first) = in_the_way.first() {
+        return Err(if has_list {
+            foreign(&dir.join(first), "exists and no preview made it")
+        } else {
+            unlisted(&dir, &in_the_way)
+        });
+    }
+    Ok(PreviewFolder {
+        dir,
+        is_out,
+        listed: Some(listed),
+    })
+}
+
+/// One refusal for a folder without a list, whose files may or may not be an earlier preview's.
+fn unlisted(dir: &Path, in_the_way: &[&str]) -> Diagnostic {
+    let mut names: Vec<String> = in_the_way
+        .iter()
+        .take(3)
+        .map(|name| format!("`{name}`"))
+        .collect();
+    if in_the_way.len() > 3 {
+        names.push(format!("and {} more", in_the_way.len() - 3));
+    }
+    refusal(
+        code::CREATE_TARGET_EXISTS,
+        format!(
+            "`{}` holds files a preview would write ({}) and has no preview list (`{MARKER}`; \
+             older versions kept none)",
+            path_text(dir),
+            names.join(", ")
+        ),
+        "move the folder aside, or pass another `--preview-out DIR`",
+    )
+}
+
+fn unwritable_preview(path: &Path, why: &str) -> Diagnostic {
+    refusal(
+        code::OUTPUT_IO,
+        format!("`{}` {why}", path_text(path)),
+        "fix its permissions or move it aside, or pass another `--preview-out DIR`",
+    )
+}
+
+/// Writes the set so that a kill at any point leaves a folder the next build recognises as its own:
+/// the stale emissive goes while the old sidecar still lists it, and the new sidecar lands before
+/// the maps it lists.
 fn write_set(
     out_dir: &Path,
     set: &MapSet,
     sidecar: &[u8],
+    owned: &[String],
     written: &mut Vec<PathBuf>,
 ) -> Result<(), String> {
     std::fs::create_dir_all(out_dir)
         .map_err(|e| format!("could not create `{}`: {e}", out_dir.display()))?;
-    let mut files = set_files(set);
-    files.push((SIDECAR, sidecar));
+    if set.emissive.is_none() && owned.iter().any(|map| map == EMISSIVE) {
+        let stale = out_dir.join(EMISSIVE);
+        match std::fs::remove_file(&stale) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(format!("could not remove `{}`: {e}", stale.display()));
+            }
+            _ => {}
+        }
+    }
+    let mut files = vec![(SIDECAR, sidecar)];
+    files.extend(set_files(set));
     for (name, bytes) in files {
         let path = out_dir.join(name);
         write_atomic(&path, bytes)
             .map_err(|e| format!("could not write `{}`: {e}", path.display()))?;
         written.push(path);
-    }
-    if set.emissive.is_none() {
-        let stale = out_dir.join("emissive.png");
-        if stale.exists() {
-            std::fs::remove_file(&stale)
-                .map_err(|e| format!("could not remove `{}`: {e}", stale.display()))?;
-        }
     }
     Ok(())
 }
@@ -1076,6 +1483,61 @@ mod tests {
     fn a_misspelled_rule_field_or_level_does_not_parse() {
         assert!(toml::from_str::<Rules>("seam_height = { mx = 1.0 }").is_err());
         assert!(toml::from_str::<Rules>("seam_height = { level = \"fatal\" }").is_err());
+    }
+
+    const FLAT: &str = "format: 1\nkind: texture\nsteps:\n  src:\n    op: constant\n    \
+                        value: 0.5\noutputs:\n  base_color: src\n  roughness: src\n  height: src\n";
+
+    fn no_adapter(_: &Path) -> Result<texture_preview::Rendered, Vec<Diagnostic>> {
+        Ok(texture_preview::Rendered::NoAdapter("none".to_string()))
+    }
+
+    fn failing(_: &Path) -> Result<texture_preview::Rendered, Vec<Diagnostic>> {
+        Err(vec![io_error("the renderer failed".to_string())])
+    }
+
+    #[test]
+    fn a_render_that_makes_no_picture_does_not_list_one() {
+        for (name, render) in [
+            ("skipped", no_adapter as Renderer),
+            ("failed", failing as Renderer),
+        ] {
+            let root =
+                std::env::temp_dir().join(format!("ludion-preview-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(&root).unwrap();
+            let recipe = root.join("t.texture.yaml");
+            std::fs::write(&recipe, FLAT).unwrap();
+            let art = root.join("art");
+            let preview = Preview {
+                dir: Some(&art),
+                render: true,
+            };
+            let built = evaluate_recipe(&recipe, 16, None, true).unwrap();
+            let out = default_out(&recipe);
+            let sidecar = sidecar_bytes(&recipe, &out, 16, &built.set).unwrap();
+            write_set(&out, &built.set, &sidecar, &[], &mut Vec::new()).unwrap();
+
+            let folder = claim_preview(&recipe, &built, &out, preview).unwrap();
+            let result = write_feedback(&recipe, &out, &built, preview, folder, render);
+            assert_eq!(result.is_ok(), name == "skipped", "{name}");
+
+            let text = std::fs::read(art.join(MARKER)).unwrap();
+            let marker: Marker = serde_json::from_slice(&text).unwrap();
+            assert!(marker.files.contains(texture_preview::SCENE_FILE), "{name}");
+            assert!(marker.files.iter().all(|f| art.join(f).is_file()), "{name}");
+            assert!(
+                !marker.files.contains(texture_preview::IMAGE_FILE),
+                "{name}"
+            );
+
+            std::fs::write(art.join(texture_preview::IMAGE_FILE), "mine").unwrap();
+            let refused = claim_preview(&recipe, &built, &out, preview)
+                .err()
+                .expect("a hand-made picture is not replaced");
+            assert_eq!(refused.code, code::CREATE_TARGET_EXISTS, "{name}");
+            let _ = std::fs::remove_dir_all(&root);
+        }
     }
 
     #[test]
