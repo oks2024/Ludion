@@ -1,0 +1,247 @@
+# Feature: `SkyBody`, discs at infinity in the sky (ludion docs sky-bodies), over stars and a faint
+# nebula and under a flat cloud layer. What to read in the image: upper right, the sun, a
+# `follows_light` body, with a dark moon covering part of it so that a crescent of sun remains; on
+# the left a large `lit` planet showing the phase the sun gives it, a soft rim on its lit side, and
+# cloud passing over it; a smaller `lit` body behind the planet's edge, partly hidden by it; a small
+# glowing body high in the middle; stars hidden behind every disc; and the ground and three solids
+# standing in front of the sky. The bodies are pure functions of the view direction:
+#   ludion render --scene examples/gallery/sky-bodies.yaml --width 1920 --height 1080 --out sky.png
+format: 1
+name: sky-bodies - an eclipsed sun, a lit planet and moons behind broken cloud
+entities:
+  - name: camera
+    components:
+      Transform:
+        translation:
+          - 0.0
+          - 1.6
+          - 10.0
+        rotation:
+          - 15.0
+          - 0.0
+          - 0.0
+      Camera:
+        projection:
+          type: perspective
+          fov_y_deg: 55.0
+        far: 4000.0
+  - name: environment
+    components:
+      Environment:
+        sky_zenith:
+          - 0.004
+          - 0.006
+          - 0.016
+        sky_horizon:
+          - 0.016
+          - 0.022
+          - 0.045
+        sky_ground:
+          - 0.003
+          - 0.004
+          - 0.006
+        ambient:
+          - 0.06
+          - 0.08
+          - 0.14
+        ibl_intensity: 1.0
+        clouds:
+          cover: 0.3
+          scale: 350.0
+          softness: 0.4
+          color:
+            - 0.02
+            - 0.024
+            - 0.038
+          seed: 4
+        stars:
+          seed: 7
+          density: 0.6
+          brightness: 4.0
+          tint_variation: 0.5
+        nebula:
+          seed: 3
+          colors:
+            - - 0.05
+              - 0.01
+              - 0.08
+            - - 0.01
+              - 0.04
+              - 0.07
+          coverage: 0.4
+          scale: 50.0
+  - name: post
+    components:
+      PostProcess:
+        bloom_strength: 0.12
+        exposure: 0.45
+        tonemap: aces
+  - name: light
+    components:
+      DirectionalLight:
+        direction:
+          - -0.47
+          - -0.5
+          - 0.73
+        color:
+          - 1.0
+          - 0.93
+          - 0.82
+        intensity: 1.1
+        angular_radius: 3.0
+  - name: sun
+    components:
+      SkyBody:
+        angular_size_deg: 6.0
+        colors:
+          - - 5.0
+            - 4.0
+            - 2.4
+          - - 3.0
+            - 1.8
+            - 0.8
+        follows_light: true
+  - name: eclipsing-moon
+    components:
+      SkyBody:
+        direction:
+          - 0.502
+          - 0.512
+          - -0.697
+        angular_size_deg: 5.6
+        shading: lit
+        colors:
+          - - 0.3
+            - 0.3
+            - 0.32
+          - - 0.003
+            - 0.003
+            - 0.005
+  - name: planet
+    components:
+      SkyBody:
+        direction:
+          - -0.321
+          - 0.342
+          - -0.883
+        angular_size_deg: 22.0
+        shading: lit
+        colors:
+          - - 0.85
+            - 0.48
+            - 0.28
+          - - 0.004
+            - 0.006
+            - 0.012
+        rim:
+          color:
+            - 0.25
+            - 0.4
+            - 0.75
+          width: 0.08
+  - name: far-moon
+    components:
+      SkyBody:
+        direction:
+          - -0.169
+          - 0.469
+          - -0.867
+        angular_size_deg: 7.0
+        shading: lit
+        colors:
+          - - 0.55
+            - 0.56
+            - 0.6
+          - - 0.006
+            - 0.008
+            - 0.014
+  - name: beacon
+    components:
+      SkyBody:
+        direction:
+          - 0.07
+          - 0.588
+          - -0.806
+        angular_size_deg: 2.6
+        colors:
+          - - 1.0
+            - 2.2
+            - 2.6
+          - - 0.3
+            - 0.9
+            - 1.4
+  - name: ground
+    components:
+      Transform:
+        scale:
+          - 400.0
+          - 1.0
+          - 400.0
+      Mesh:
+        shape: plane
+        color:
+          - 0.08
+          - 0.09
+          - 0.12
+          - 1.0
+        roughness: 0.9
+  - name: block
+    components:
+      Transform:
+        translation:
+          - -4.0
+          - 2.0
+          - -2.0
+        rotation:
+          - 0.0
+          - 25.0
+          - 0.0
+        scale:
+          - 1.6
+          - 4.0
+          - 1.6
+      Mesh:
+        color:
+          - 0.12
+          - 0.12
+          - 0.14
+          - 1.0
+        roughness: 0.8
+  - name: orb
+    components:
+      Transform:
+        translation:
+          - 1.2
+          - 0.9
+          - 0.0
+        scale:
+          - 1.8
+          - 1.8
+          - 1.8
+      Mesh:
+        shape: sphere
+        color:
+          - 0.2
+          - 0.18
+          - 0.16
+          - 1.0
+        roughness: 0.35
+        metallic: 1.0
+  - name: post-tall
+    components:
+      Transform:
+        translation:
+          - 4.5
+          - 2.5
+          - -4.0
+        scale:
+          - 0.5
+          - 5.0
+          - 0.5
+      Mesh:
+        color:
+          - 0.1
+          - 0.1
+          - 0.12
+          - 1.0
+        roughness: 0.8

@@ -78,6 +78,7 @@ else:
   `DirectionalLight` at render time, so it sits exactly where the sun/moon light comes from. A size
   authored with no `DirectionalLight` in the scene simply draws no disc. Set it to
   `2 × DirectionalLight.angular_radius` so the disc and the sun's specular highlight match (the same angle also softens the sun's shadow).
+  A `SkyBody` with `follows_light` replaces this disc (`ludion docs sky-bodies`).
   An orthographic camera sees the sky along one direction, so the gradient is a single colour and a disc fills the
   frame or none of it.
 - **`sun_disc_intensity`** — the disc's brightness, linear HDR, `>= 0` (default `1.0`); only relevant
@@ -251,8 +252,8 @@ Two seeded layers the sky draws from the view direction alone:
 | `nebula.coverage` | `0.4` | `[0, 1]`, how much of the sky; `0` draws none |
 | `nebula.scale` | `60.0` | `[1, 180]` degrees, the angular size of the largest structures |
 
-- **Draw order:** gradient, then stars and nebula, then the sun/moon disc, then clouds. Both layers
-  add light; the disc and the clouds hide them.
+- **Draw order:** gradient, then stars and nebula, then sky bodies (`ludion docs sky-bodies`), then
+  the sun/moon disc, then clouds. Both layers add light; bodies, the disc and the clouds hide them.
 - **They light nothing.** Neither reaches the IBL or a reflection probe.
 - **They hold still as the camera turns or moves**, being functions of direction only. A star is a
   soft spot about two pixels across at half brightness, at any resolution, and a view too wide or
