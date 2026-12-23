@@ -30,7 +30,9 @@
 //                                    refuses it, untouched); built on a freshly fetched origin/main and
 //                                    pushed, rebuilt on the new tip when the push is rejected
 //                                    (3 attempts). A mirror that did not reach the remote is loud
-//                                    (exit 1); its commit stays local and the next run carries it
+//                                    (exit 1); its commit stays local and the next run carries it.
+//                                    Its message is published only when the commit itself changes
+//                                    a public path; else a mirror commit it writes has a fixed title
 //
 // `--import` (decision 6): the same Lore preflight; refuses unless every path the contributions
 // touched is byte-identical in the working tree to the newest mirror commit's version (or already
@@ -195,8 +197,10 @@ if (!values.import && !paths.length && !values.all) {
 // ── runner ──────────────────────────────────────────────────────────────────
 // No shell: the message is arbitrary text and must reach lore/git as one argv token.
 // Output is echoed (unless quiet) AND captured (the Lore revision/signature are parsed from it).
+// Every path handed to git is a file name: `[id]` in one must not match other files.
 function run(cmd, args, { quiet = false, input } = {}) {
-  const r = spawnSync(cmd, args, { cwd: REPO_ROOT, encoding: 'utf8', input, maxBuffer: MAX_BUFFER });
+  const env = { ...process.env, GIT_LITERAL_PATHSPECS: '1' };
+  const r = spawnSync(cmd, args, { cwd: REPO_ROOT, encoding: 'utf8', input, maxBuffer: MAX_BUFFER, env });
   if (r.error) {
     console.error(`commit: failed to spawn ${cmd}: ${r.error.message}`);
     process.exit(2);
@@ -590,7 +594,14 @@ function readOptional(rel) {
 // from their own trees, unless the remote holds a later Lore revision of the path. Without one the
 // commit lands on the local HEAD. Returns { sha } for a new commit, { summary } when the tree
 // already matches, { failed } after restoring the branch and index.
-function buildMirrorCommit(tip, { message, sig, paths, built = new Map(), announce = true, allowEmpty = false, guard }) {
+// The commit's text is `message`, then `trailer`. An author's message is published only when this
+// commit's Lore staged list holds a public path (`ownPublic`) AND the mirror tree changes; a commit
+// written otherwise takes a fixed title. Either alone leaks a message about private changes, never
+// scanned: the tree also changes by catching up public files of other Lore revisions. Callers whose
+// `message` is this script's own text, or --mirror-only's, leave `ownPublic` set. `built` lives for
+// the whole run, so it also remembers an earlier attempt's changes, which a retry finds already
+// overlaid from HEAD.
+function buildMirrorCommit(tip, { message, trailer, sig, paths, ownPublic = true, built = new Map(), announce = true, allowEmpty = false, guard }) {
   const head = revParse('HEAD');
   // Staging this commit did not make would be committed (no tip) or discarded by read-tree (tip).
   // Refuse before anything moves — restore() itself would wipe it.
@@ -612,7 +623,9 @@ function buildMirrorCommit(tip, { message, sig, paths, built = new Map(), announ
   };
   const carried = [];
   const overlaid = new Map();
-  if (tip && tip !== head) {
+  const writeTree = () => git(['write-tree']).stdout.trim();
+  const moved = Boolean(tip) && tip !== head;
+  if (moved) {
     const ours = head ? commitsIn(`${tip}..${head}`) : [];
     const fork = ours.length ? git(['merge-base', head, tip]).stdout.trim() : '';
     const theirs = fork ? commitsIn(`${fork}..${tip}`) : [];
@@ -639,6 +652,9 @@ function buildMirrorCommit(tip, { message, sig, paths, built = new Map(), announ
       }
     }
   }
+  // The tree before this commit's staging. An unmoved index may already hold that staging, left
+  // over, so HEAD's tree stands in for it.
+  const baseline = moved ? writeTree() : head && git(['rev-parse', `${head}^{tree}`]).stdout.trim();
   const staged = stageWorkingTree(paths, announce);
   if (staged === 'failed') return restore();
   if (guard && !guard()) return restore();
@@ -646,7 +662,15 @@ function buildMirrorCommit(tip, { message, sig, paths, built = new Map(), announ
   if (!allowEmpty && git(['diff', '--cached', '--quiet', ...(base ? [base] : [])]).code === 0) {
     return { summary: staged === 'private' ? 'skipped — every path is private (Lore-only)' : 'skipped — git tree already matches' };
   }
-  const full = carried.length ? `${message}\n${carried.map((t) => `Also carries: ${t}`).join('\n')}` : message;
+  // Outside --mirror-only a private path that differs is the index going back to what is published,
+  // after a held commit untracked it: nothing this commit adds.
+  built.addedPublic ||=
+    !baseline ||
+    git(['diff-tree', '-r', '-z', '--name-only', '--no-renames', baseline, writeTree()])
+      .stdout.split('\0')
+      .some((p) => p && (values['mirror-only'] || !isPrivate(p, PRIVATE)));
+  const body = allowEmpty || (ownPublic && built.addedPublic) ? message : 'Mirror catch-up: earlier changes that had not reached the remote';
+  const full = [`${body}\n\n${trailer}`, ...carried.map((t) => `Also carries: ${t}`)].join('\n');
   if (run('git', ['commit', ...(allowEmpty ? ['--allow-empty'] : []), '-m', full]).code !== 0) return restore();
   const sha = revParse('HEAD');
   built.set(sha, overlaid);
@@ -662,9 +686,9 @@ function pushMirror() {
 
 // Returns { summary, problem? }. A problem means the mirror did not reach the remote, which the
 // caller reports loudly; the local commit it leaves is collapsed into the next run's.
-function mirrorCommit({ message, sig, paths, online, push, guard }) {
+function mirrorCommit({ message, trailer, sig, paths, ownPublic, online, push, guard }) {
   const local = () => {
-    const build = buildMirrorCommit(null, { message, sig, paths, guard });
+    const build = buildMirrorCommit(null, { message, trailer, sig, paths, ownPublic, guard });
     return build.failed ? 'FAILED' : build.summary ?? `${short(build.sha)} (local)`;
   };
   // A failed build leaves no local commit, so it carries no held-locally problem: callers print the repair.
@@ -680,7 +704,7 @@ function mirrorCommit({ message, sig, paths, online, push, guard }) {
     // A PR merged while this run was committing to Lore: the mirror commit waits locally, and the
     // import marker carries it onto the remote.
     if (state.contributions.length) return held('contributions', { contributions: state.contributions });
-    const build = buildMirrorCommit(state.tip, { message, sig, paths, built, announce: attempt === 1, guard });
+    const build = buildMirrorCommit(state.tip, { message, trailer, sig, paths, ownPublic, built, announce: attempt === 1, guard });
     if (build.failed) return { summary: 'FAILED' };
     if (!build.sha) return { summary: build.summary };
     if (!push) return { summary: `${short(build.sha)} (not pushed, --no-push)` };
@@ -714,6 +738,18 @@ function reportMirrorProblem({ problem, contributions }) {
   return true;
 }
 
+// How to mirror what Lore holds and the mirror does not. --mirror-only refuses private paths.
+function printMirrorRepair() {
+  if (!paths.length) {
+    console.error('commit:   node scripts/mirror-gap.mjs --paths-file <file>');
+    console.error('commit:   node scripts/commit.mjs --mirror-only "<message>" --paths-file <file>');
+    return;
+  }
+  const published = paths.filter((p) => !isPrivate(p, PRIVATE));
+  if (!published.length) console.error('commit:   nothing: every path is private, so the mirror takes none of it.');
+  else console.error(`commit:   node scripts/commit.mjs --mirror-only "<message>" ${published.map((p) => JSON.stringify(p)).join(' ')}`);
+}
+
 // Nothing new for Lore, but manual lore commits may have left the git mirror behind: catch it
 // up to the current revision with one snapshot commit (the given message is not used).
 function catchUpMirror(online, paths) {
@@ -725,21 +761,16 @@ function catchUpMirror(online, paths) {
   const catchUp =
     `Mirror catch-up: snapshot at Lore revision ${curRev}\n\n` +
     'Collapses Lore-native commits made since the last mirror (Lore is the\n' +
-    'source of truth); see `lore history` for the individual revisions.\n\n' +
-    `[lore ${curRev} | ${curSig}]`;
-  const result = mirrorCommit({ message: catchUp, sig: curSig, paths: paths.length ? paths : null, online, push: !values['no-push'], guard: mirrorGuard() });
+    'source of truth); see `lore history` for the individual revisions.';
+  const result = mirrorCommit({ message: catchUp, trailer: `[lore ${curRev} | ${curSig}]`, sig: curSig, paths: paths.length ? paths : null, online, push: !values['no-push'], guard: mirrorGuard() });
   if (result.summary.startsWith('skipped')) {
     console.log(`commit: nothing to commit — tree and git mirror both match Lore revision ${curRev}`);
     reportMirrorProblem(result);
     process.exit(1);
   }
   if (result.summary === 'FAILED' && !result.problem) {
-    console.error('commit: git catch-up commit failed — repair it with');
-    console.error(
-      paths.length
-        ? `commit:   node scripts/commit.mjs --mirror-only "<message>" ${paths.map((p) => JSON.stringify(p)).join(' ')}`
-        : 'commit:   node scripts/mirror-gap.mjs --paths-file <file>, then commit.mjs --mirror-only "<message>" --paths-file <file>',
-    );
+    console.error('commit: git catch-up commit failed — repair it with:');
+    printMirrorRepair();
     process.exit(1);
   }
   console.log(`\nLore revision ${curRev} (unchanged) · git mirror caught up: ${result.summary}`);
@@ -748,7 +779,8 @@ function catchUpMirror(online, paths) {
 
 // ── a commit ────────────────────────────────────────────────────────────────
 function commitFlow() {
-  // A commit whose every path is private is never mirrored, so its message is never published.
+  // A commit whose every path is private needs no scan: its message is never published
+  // (buildMirrorCommit).
   if (!(paths.length && paths.every((p) => isPrivate(p, PRIVATE)))) canaryOverMessage(message);
 
   let online = false;
@@ -802,8 +834,12 @@ function commitFlow() {
     process.exit(2);
   }
 
+  const staged = loreState().staged;
   // Private paths never reach the mirror, so their bytes are not tracked.
-  const stagedHashes = hashWorking(loreState().staged.filter((e) => !isPrivate(e.path, PRIVATE)));
+  const stagedHashes = hashWorking(staged.filter((e) => !isPrivate(e.path, PRIVATE)));
+  // A directory entry is not a change of its own: `ci/` is public though all it holds may be
+  // private. A move counts both ends, so one out of the public tree is a public change.
+  const ownPublic = staged.some((e) => !e.path.endsWith('/') && [e.path, e.from ?? e.path].some((p) => !isPrivate(p, PRIVATE)));
   const commit = lore(['commit', message]);
   if (commit.code !== 0) {
     if (commit.output.includes('Nothing staged for commit')) catchUpMirror(online, paths); // exits
@@ -813,8 +849,9 @@ function commitFlow() {
   const { rev, sig } = parseLoreCommit(commit.output);
   if (!rev || !sig) {
     console.error('commit: Lore committed, but its revision/signature could not be parsed from the');
-    console.error('commit: output above — mirror by hand: git add -A && git commit with the message');
-    console.error('commit: plus a "[lore <rev#> | <signature>]" trailer (values via `lore branch info`).');
+    const mirrorable = !paths.length || paths.some((p) => !isPrivate(p, PRIVATE));
+    console.error(`commit: output above, so nothing was pushed or mirrored. Run \`lore push\`${mirrorable ? ', then:' : '.'}`);
+    if (mirrorable) printMirrorRepair();
     process.exit(1);
   }
 
@@ -830,21 +867,13 @@ function commitFlow() {
     pushFailed = !pushed;
   }
 
-  const mirrorMessage =
-    `${message.trimEnd()}\n\n` +
-    'Mirror of the Lore-native commit (Lore is the source of truth).\n\n' +
-    `[lore ${rev} | ${sig}]`;
-  const mirror = mirrorCommit({ message: mirrorMessage, sig, paths: paths.length ? paths : null, online, push: !values['no-push'], guard: mirrorGuard(stagedHashes) });
+  const mirrorMessage = `${message.trimEnd()}\n\nMirror of the Lore-native commit (Lore is the source of truth).`;
+  const mirror = mirrorCommit({ message: mirrorMessage, trailer: `[lore ${rev} | ${sig}]`, sig, paths: paths.length ? paths : null, ownPublic, online, push: !values['no-push'], guard: mirrorGuard(stagedHashes) });
   const mirrorFailed = mirror.summary === 'FAILED' && !mirror.problem;
   if (mirrorFailed) {
     console.error('commit: git mirror commit failed — Lore is committed and authoritative, but the mirror');
     console.error('commit: holds none of this commit. Repair it with:');
-    if (paths.length) {
-      console.error(`commit:   node scripts/commit.mjs --mirror-only "<message>" ${paths.map((p) => JSON.stringify(p)).join(' ')}`);
-    } else {
-      console.error('commit:   node scripts/mirror-gap.mjs --paths-file <file>');
-      console.error('commit:   node scripts/commit.mjs --mirror-only "<message>" --paths-file <file>');
-    }
+    printMirrorRepair();
   }
 
   console.log(`\nLore revision ${rev}${pushed ? ' (pushed)' : ' (LOCAL ONLY)'} · git mirror: ${mirror.summary}`);
@@ -905,11 +934,8 @@ function mirrorOnlyFlow() {
     }
   }
 
-  const mirrorMessage =
-    `${message.trimEnd()}\n\n` +
-    'Mirror of Lore-tracked content (Lore is the source of truth).\n\n' +
-    `[lore ${state.rev} | ${state.local}]`;
-  const mirror = mirrorCommit({ message: mirrorMessage, sig: state.local, paths, online, push: !values['no-push'], guard: mirrorGuard() });
+  const mirrorMessage = `${message.trimEnd()}\n\nMirror of Lore-tracked content (Lore is the source of truth).`;
+  const mirror = mirrorCommit({ message: mirrorMessage, trailer: `[lore ${state.rev} | ${state.local}]`, sig: state.local, paths, online, push: !values['no-push'], guard: mirrorGuard() });
   console.log(`\nLore revision ${state.rev} (unchanged) · git mirror: ${mirror.summary}`);
   const problem = reportMirrorProblem(mirror);
   if (problem || (mirror.summary === 'FAILED' && !mirror.problem)) process.exit(1);
@@ -1033,7 +1059,8 @@ function importFlow() {
   // The marker keeps the contribution rule a plain "commits after the newest trailer". It is built
   // on the imported tip, so it also carries any local mirror commit that never reached the remote.
   const marker = buildMirrorCommit(tip, {
-    message: `Imported into Lore as revision ${rev}\n\n[lore ${rev} | ${sig}]`,
+    message: `Imported into Lore as revision ${rev}`,
+    trailer: `[lore ${rev} | ${sig}]`,
     sig,
     paths: [],
     allowEmpty: true,
