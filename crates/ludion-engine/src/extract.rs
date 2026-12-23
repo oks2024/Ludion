@@ -2307,6 +2307,8 @@ fn extract_inner(
     }
     let probes = extract_probes(world, &ids, &mut poses, world_poses.as_mut());
     let (sun, sky) = through_air(extract_sun(world, &ids, origin), extract_sky(world, &ids));
+    let sky_bodies =
+        crate::sky_body::extract_sky_bodies(world, &ids, &visibility, sun.as_ref(), degraded);
     let post = extract_post(world, &ids, now, origin);
     let lut = extract_lut(world, &ids, project_root, assets)?;
     crate::secondary_view::resolve_view_posts(
@@ -2384,6 +2386,7 @@ fn extract_inner(
         clouds: extract_clouds(world, &ids, now, origin),
         stars: extract_stars(world, &ids),
         nebula: extract_nebula(world, &ids),
+        sky_bodies,
         sky,
         layered: None,
         screen_effects: screen_effects.frame,
@@ -4209,7 +4212,7 @@ pub(crate) fn probe_debug_lines(world: &World) -> Vec<DebugSegment> {
 /// deterministic (bit-exact CPU, unit-tested with pinned values). Mirrors [`build_camera`]'s glam
 /// calls — `look_to_rh` + `orthographic_rh`, the wgpu 0..1 depth convention — so the light-space
 /// matrix uses the one NDC convention the renderer already assumes.
-fn build_sun(sun: &DirectionalLight, center: Vec3) -> SunData {
+pub(crate) fn build_sun(sun: &DirectionalLight, center: Vec3) -> SunData {
     // A zero-length or non-finite direction, a non-positive extent or an empty depth range is
     // rejected upstream by the component's semantic validator (`L1123`); a game that constructs the
     // component in Rust bypasses that, so extract stays panic-free by falling back to the default

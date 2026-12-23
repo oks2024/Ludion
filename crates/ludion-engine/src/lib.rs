@@ -186,6 +186,7 @@ mod silhouette;
 mod skin_bone;
 mod skin_ik;
 mod skin_ragdoll;
+mod sky_body;
 mod snapshot;
 mod sprite_sheet;
 mod static_check;
@@ -342,6 +343,7 @@ pub use ludion_components::{
 };
 pub use ludion_components::{PostProfile, ViewBackground, ViewShading};
 pub use ludion_components::{ScreenEffect, ScreenEffectPreset, ScreenEffectTarget, ScreenMaskKind};
+pub use ludion_components::{SkyBody, SkyBodyRim, SkyBodyShading};
 pub use ludion_core::cursor::CursorGrab;
 pub use ludion_nav::PathStatus;
 pub use ludion_protocol::replay::GameIdentity;
@@ -497,6 +499,7 @@ pub use settings::{
 pub use shutdown::Shutdown;
 pub use skin_bone::scene_skin_bone_diagnostics;
 pub use skin_ragdoll::switch_skin_to_ragdoll;
+pub use sky_body::scene_sky_body_diagnostics;
 pub use sprite_sheet::{
     AtlasClipOutcome, AtlasClipRequest, SpriteSheetOutcome, SpriteSheetRequest, SpriteSteps,
     check_atlas_clip_flags, render_atlas_clip, render_atlas_sheet, render_sprite_sheet,

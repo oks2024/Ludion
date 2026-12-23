@@ -4402,7 +4402,11 @@ impl Renderer {
         }
         // Disc only when a sun is present AND a size is authored; direction points toward the sun.
         let (sun_dir, has_disc) = match &scene.sun {
-            Some(s) => (-s.direction, f32::from(env.sun_disc_size > 0.0)),
+            Some(s) => (
+                -s.direction,
+                // A body on the sun takes the disc's place.
+                f32::from(env.sun_disc_size > 0.0 && !scene.sky_bodies.iter().any(|b| b.on_sun)),
+            ),
             None => (Vec3::Z, 0.0),
         };
         let cloud_color = scene.clouds.map_or([0.0; 3], |c| c.color);
@@ -4415,7 +4419,22 @@ impl Renderer {
             above_air.extend(1.0).to_array()
         });
         let cos_half = (env.sun_disc_size * 0.5).to_radians().cos();
-        let far = crate::star_field_lanes(scene.stars.as_ref(), scene.nebula.as_ref());
+        let mut far = crate::star_field_lanes(scene.stars.as_ref(), scene.nebula.as_ref());
+        far.seeds[2] = scene.sky_bodies.len().min(crate::MAX_SKY_BODIES) as u32;
+        // Bodies take the sun above the air, which the gradient fallback finds in the scene's sky.
+        let above = scene.sun.map(|s| match scene.sky {
+            SkyMode::Atmosphere { sun } => sun,
+            SkyMode::Gradient => s.color,
+        });
+        // Without the sun the gradient is drawn, whatever the scene's sky.
+        let under_air = matches!(scene.sky, SkyMode::Atmosphere { .. }) && scene.sun.is_some();
+        let bodies = crate::sky_body_lanes(&scene.sky_bodies, above, under_air, |to_body_y| {
+            if sky.from_air {
+                air::body_light(&Air::EARTH, to_body_y)
+            } else {
+                Vec3::ONE
+            }
+        });
         let rgb = |c: [f32; 3]| [c[0], c[1], c[2], 0.0];
         // The view without its translation, so the far field's ray never sees the camera's position.
         let mut view_rotation = scene.camera.view;
@@ -4451,6 +4470,7 @@ impl Renderer {
             nebula_b: far.nebula_b,
             far_seed: far.seeds,
             far_inv_view_proj: far_inv_view_proj.to_cols_array_2d(),
+            bodies,
         };
         let sky_buf = init_buffer(
             device,
@@ -9915,6 +9935,7 @@ const SHADERS: [ShaderDesc; SHADER_COUNT] = [
             Snippet::SkyGradient,
             Snippet::Clouds,
             Snippet::StarField,
+            Snippet::SkyBody,
         ],
         layouts: &[Some(LayoutId::Sky)],
     },
@@ -9928,6 +9949,7 @@ const SHADERS: [ShaderDesc; SHADER_COUNT] = [
             Snippet::SkyGradient,
             Snippet::Clouds,
             Snippet::StarField,
+            Snippet::SkyBody,
             Snippet::Atmosphere,
             Snippet::SkyView,
         ],
@@ -9943,6 +9965,7 @@ const SHADERS: [ShaderDesc; SHADER_COUNT] = [
             Snippet::SkyGradient,
             Snippet::Clouds,
             Snippet::StarField,
+            Snippet::SkyBody,
             Snippet::Atmosphere,
             Snippet::SkyView,
             Snippet::CloudMarch,
@@ -9963,6 +9986,7 @@ const SHADERS: [ShaderDesc; SHADER_COUNT] = [
             Snippet::SkyGradient,
             Snippet::Clouds,
             Snippet::StarField,
+            Snippet::SkyBody,
             Snippet::Atmosphere,
             Snippet::SkyView,
             Snippet::CloudMarch,
@@ -9985,6 +10009,7 @@ const SHADERS: [ShaderDesc; SHADER_COUNT] = [
             Snippet::SkyGradient,
             Snippet::Clouds,
             Snippet::StarField,
+            Snippet::SkyBody,
             Snippet::Atmosphere,
             Snippet::SkyView,
             Snippet::CloudMarch,
@@ -10790,6 +10815,9 @@ pub(crate) enum Snippet {
     /// The star field and the nebula as functions of the view direction, binding-free; composed
     /// after `Clouds`, for its hash (the sky shaders).
     StarField,
+    /// The far field of a sky: the stars and nebula under the sky bodies. Reads the `sky` uniform of
+    /// the shader it is composed into (the sky shaders).
+    SkyBody,
     /// The sky-view table's mapping and the sky and haze read from it, binding-free (composite, the
     /// sky shaders, the `atmosphere_lut.wgsl` compute).
     SkyView,
@@ -10797,7 +10825,7 @@ pub(crate) enum Snippet {
 
 impl Snippet {
     /// Every snippet.
-    pub(crate) const ALL: [Snippet; 47] = [
+    pub(crate) const ALL: [Snippet; 48] = [
         Snippet::Camera,
         Snippet::ClusterGrid,
         Snippet::Probes,
@@ -10844,6 +10872,7 @@ impl Snippet {
         Snippet::SlabSky,
         Snippet::Depth,
         Snippet::StarField,
+        Snippet::SkyBody,
         Snippet::SkyView,
     ];
 
@@ -10896,6 +10925,7 @@ impl Snippet {
             Snippet::SlabSky => "slab_sky.wgsl",
             Snippet::Depth => "depth.wgsl",
             Snippet::StarField => "star_field.wgsl",
+            Snippet::SkyBody => "sky_body.wgsl",
             Snippet::SkyView => "sky_view.wgsl",
         }
     }
@@ -10951,6 +10981,7 @@ impl Snippet {
             Snippet::SlabSky => include_str!("shaders/snippets/slab_sky.wgsl"),
             Snippet::Depth => include_str!("shaders/snippets/depth.wgsl"),
             Snippet::StarField => include_str!("shaders/snippets/star_field.wgsl"),
+            Snippet::SkyBody => include_str!("shaders/snippets/sky_body.wgsl"),
             Snippet::SkyView => include_str!("shaders/snippets/sky_view.wgsl"),
         }
     }

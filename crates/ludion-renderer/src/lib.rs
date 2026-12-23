@@ -91,6 +91,7 @@ mod screen_effect;
 mod shader_reload;
 mod shared_prefix;
 mod sky_bake;
+mod sky_body;
 mod sky_view;
 mod ssr_pyramid;
 mod ssr_trace;
@@ -178,6 +179,7 @@ pub use scene::{UiPathJoin, UiPathStroke};
 pub use screen_effect::{MAX_SCREEN_EFFECTS, ScreenEffectData, ScreenMask};
 pub use shader_reload::{check_shader_reload, is_renderer_shader};
 pub use shared_prefix::SharedPrefix;
+pub use sky_body::{MAX_SKY_BODIES, SkyBodyData, sky_body_lanes};
 pub use star_field::{NebulaData, StarFieldLanes, StarsData, star_field_lanes};
 pub use sun_cascade::{
     SUN_CASCADE_BIAS_TEXEL, SUN_CASCADE_LAMBDA, SUN_CASCADE_MIN_TILE, SunCascade, SunCascadeStat,

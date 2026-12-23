@@ -202,6 +202,10 @@ fn fixtures(name: &str) -> Vec<Value> {
         ],
         "Decal" => vec![json!({}), json!({ "blend": "coat", "ripples": 0.5 })],
         "RainOccluder" => vec![json!({}), json!({ "occludes": false })],
+        "SkyBody" => vec![
+            json!({}),
+            json!({ "rim": { "color": [1.0, 0.5, 0.25], "width": 0.5 } }),
+        ],
         "ScreenEffect" => vec![
             json!({}),
             json!({ "preset": "crt", "order": 2, "scanlines": 0.5, "seed": 4 }),

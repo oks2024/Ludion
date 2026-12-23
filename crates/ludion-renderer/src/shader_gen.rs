@@ -156,6 +156,11 @@ pub const MAX_RELIGHT_POINTS: u32 = 32;
 /// Declared in `mesh.wgsl`, `probe_debug.wgsl`, `reflections.wgsl`, `terrain.wgsl`.
 pub const MAX_SHADE_PROBES: u32 = 32;
 
+/// `MAX_SKY_BODIES`, hoisted from WGSL `const MAX_SKY_BODIES: u32`.
+///
+/// Declared in `sky.wgsl`, `sky_atmosphere.wgsl`, `sky_cloud_layer.wgsl`, `sky_cloud_march.wgsl`, `sky_volume.wgsl`.
+pub const MAX_SKY_BODIES: u32 = 8;
+
 /// `MULTISCATTER_GRID`, hoisted from WGSL `const MULTISCATTER_GRID: u32`.
 ///
 /// Declared in `atmosphere_lut.wgsl`.
@@ -1585,8 +1590,9 @@ pub struct Sky {
     pub nebula_b: [f32; 4],
     pub far_seed: [u32; 4],
     pub far_inv_view_proj: [[f32; 4]; 4],
+    pub bodies: [[f32; 4]; 32],
 }
-const _: () = assert!(core::mem::size_of::<Sky>() == 368);
+const _: () = assert!(core::mem::size_of::<Sky>() == 880);
 const _: () = assert!(core::mem::offset_of!(Sky, inv_view_proj) == 0);
 const _: () = assert!(core::mem::offset_of!(Sky, cam_pos) == 64);
 const _: () = assert!(core::mem::offset_of!(Sky, zenith) == 80);
@@ -1604,6 +1610,7 @@ const _: () = assert!(core::mem::offset_of!(Sky, nebula_a) == 256);
 const _: () = assert!(core::mem::offset_of!(Sky, nebula_b) == 272);
 const _: () = assert!(core::mem::offset_of!(Sky, far_seed) == 288);
 const _: () = assert!(core::mem::offset_of!(Sky, far_inv_view_proj) == 304);
+const _: () = assert!(core::mem::offset_of!(Sky, bodies) == 368);
 
 /// WGSL `struct SkyColors`.
 ///
@@ -5954,7 +5961,7 @@ pub fn create_sky_bgl(device: &wgpu::Device) -> wgpu::BindGroupLayout {
             ty: wgpu::BindingType::Buffer {
                 ty: wgpu::BufferBindingType::Uniform,
                 has_dynamic_offset: false,
-                min_binding_size: wgpu::BufferSize::new(368),
+                min_binding_size: wgpu::BufferSize::new(880),
             },
             count: None,
         }],

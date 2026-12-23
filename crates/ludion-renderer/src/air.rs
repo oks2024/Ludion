@@ -186,6 +186,29 @@ pub fn sunlight(air: &Air, to_sun_y: f32) -> Vec3 {
     Vec3::new(x, y, z)
 }
 
+/// The share of a sky body's light that reaches the ground, linear RGB, for a direction toward its
+/// centre whose `y` is `to_body_y`; zero for a non-finite input. Unlike [`sunlight`] it does not
+/// fade out below the horizon, where it holds the horizon's value: a wide body's upper half still
+/// shows after its centre has set.
+///
+/// ```
+/// use ludion_renderer::air::{Air, body_light};
+///
+/// let high = body_light(&Air::EARTH, 0.9);
+/// let low = body_light(&Air::EARTH, 0.05);
+/// assert!(low.x / low.z > high.x / high.z);
+/// ```
+#[must_use]
+pub fn body_light(air: &Air, to_body_y: f32) -> Vec3 {
+    if !to_body_y.is_finite() {
+        return Vec3::ZERO;
+    }
+    let r = air.bottom + 0.001;
+    let mu = f64::from(to_body_y).max(horizon(air, r) + 1e-4);
+    let [x, y, z] = transmittance(air, r, mu).map(|t| t as f32);
+    Vec3::new(x, y, z)
+}
+
 fn hits_ground(air: &Air, r: f64, mu: f64) -> bool {
     mu < 0.0 && r * r * mu * mu - (r - air.bottom) * (r + air.bottom) >= 0.0
 }
@@ -653,6 +676,30 @@ mod tests {
         }
         assert_eq!(sunlight(&Air::EARTH, f32::NAN), Vec3::ZERO);
         assert_eq!(sunlight(&Air::EARTH, f32::INFINITY), Vec3::ZERO);
+    }
+
+    #[test]
+    fn a_body_takes_the_air_and_holds_it_below_the_horizon() {
+        let y = |degrees: f64| {
+            ludion_core::math::f64::sin(degrees * std::f64::consts::PI / 180.0) as f32
+        };
+        for degrees in [3.0, 10.0, 60.0] {
+            assert_eq!(
+                body_light(&Air::EARTH, y(degrees)),
+                at(degrees),
+                "{degrees}"
+            );
+        }
+        let horizon = body_light(&Air::EARTH, y(-1.0));
+        assert!(horizon.max_element() > 0.0);
+        assert_eq!(body_light(&Air::EARTH, y(-30.0)), horizon);
+        let (low, high) = (
+            body_light(&Air::EARTH, y(3.0)),
+            body_light(&Air::EARTH, 1.0),
+        );
+        assert!(low.x / low.z > high.x / high.z, "{low} {high}");
+        assert_eq!(body_light(&Air::EARTH, f32::NAN), Vec3::ZERO);
+        assert_eq!(body_light(&Air::EARTH, f32::INFINITY), Vec3::ZERO);
     }
 
     #[test]

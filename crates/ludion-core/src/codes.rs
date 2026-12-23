@@ -2095,6 +2095,14 @@ pub mod code {
     pub const TARGET_ASSIST_INVALID: DiagnosticCode = DiagnosticCode::new("L1345");
     /// `L1346` — `target_assist_step` ran but the world has no `Index3d` resource.
     pub const TARGET_ASSIST_NO_INDEX: DiagnosticCode = DiagnosticCode::new("L1346");
+    /// `L1347` — a `SkyBody` has a zero or non-finite direction, or a non-finite size.
+    pub const SKY_BODY_INVALID: DiagnosticCode = DiagnosticCode::new("L1347");
+    /// `L1348` — more than 8 `SkyBody` components.
+    pub const SKY_BODY_CAP: DiagnosticCode = DiagnosticCode::new("L1348");
+    /// `L1349` — more than one `SkyBody` has `follows_light`.
+    pub const SKY_BODY_FOLLOWS_LIGHT_DUPLICATE: DiagnosticCode = DiagnosticCode::new("L1349");
+    /// `L1350` — a `follows_light` `SkyBody` together with `Environment.sun_disc_size`.
+    pub const SKY_BODY_REPLACES_SUN_DISC: DiagnosticCode = DiagnosticCode::new("L1350");
     /// `L1340` — a `NavAgent` has a non-finite or negative field, or too many separation neighbours.
     pub const NAV_AGENT_INVALID: DiagnosticCode = DiagnosticCode::new("L1340");
 
@@ -10518,6 +10526,48 @@ disc in the sky and the specular highlight on glossy surfaces differ in size.
 Fix: set `sun_disc_size` to twice `angular_radius`, or drop one of the two.",
     },
     CodeEntry {
+        code: code::SKY_BODY_INVALID,
+        severity: Severity::Error,
+        title: "a sky body is invalid",
+        explanation: "\
+A `SkyBody` (pointer `/entities/{i}/components/SkyBody/direction`) has a `direction` that is
+zero-length or non-finite, so it names no point in the sky. At runtime a body whose direction or
+`angular_size_deg` a game made unusable is not drawn.
+
+Fix: give `direction` a non-zero, finite `[x, y, z]` toward the body, and a finite size.",
+    },
+    CodeEntry {
+        code: code::SKY_BODY_CAP,
+        severity: Severity::Error,
+        title: "too many sky bodies",
+        explanation: "\
+A scene has more than 8 `SkyBody` components (pointer `/entities/{i}/components/SkyBody` at each one
+past the cap). At runtime the 8 lowest entity ids are drawn.
+
+Fix: remove bodies, or hide the ones not needed with `Visibility`.",
+    },
+    CodeEntry {
+        code: code::SKY_BODY_FOLLOWS_LIGHT_DUPLICATE,
+        severity: Severity::Error,
+        title: "two sky bodies follow the light",
+        explanation: "\
+Only one `SkyBody` can sit on the `DirectionalLight` (pointer
+`/entities/{i}/components/SkyBody/follows_light` at each later one). At runtime the first takes the
+light's place and a later one is drawn at its own `direction`.
+
+Fix: keep `follows_light` on one body.",
+    },
+    CodeEntry {
+        code: code::SKY_BODY_REPLACES_SUN_DISC,
+        severity: Severity::Warning,
+        title: "a sky body replaces the authored sun disc",
+        explanation: "\
+A `SkyBody` with `follows_light` and `Environment.sun_disc_size` above 0 both draw the sun (pointer
+`/entities/{i}/components/Environment/sun_disc_size`). The body wins and the disc is not drawn.
+
+Fix: drop `sun_disc_size`.",
+    },
+    CodeEntry {
         code: code::CAMERA_OFFSET_INVALID,
         severity: Severity::Error,
         title: "camera offset field is not finite",
@@ -16800,6 +16850,10 @@ mod tests {
         code::SPATIAL_VOLUME_INVALID,
         code::TARGET_ASSIST_INVALID,
         code::TARGET_ASSIST_NO_INDEX,
+        code::SKY_BODY_INVALID,
+        code::SKY_BODY_CAP,
+        code::SKY_BODY_FOLLOWS_LIGHT_DUPLICATE,
+        code::SKY_BODY_REPLACES_SUN_DISC,
         code::NAV_AGENT_INVALID,
         code::NAV_ROUTE_INVALID,
         code::NAV_GOAL_INVALID,
@@ -17377,6 +17431,7 @@ mod tests {
             code::LOCAL_LIGHT_SHADOW_FADE_UNUSED,
             code::CAMERA_DOF_FOCUS_ZERO,
             code::SUN_DISC_SIZE_MISMATCH,
+            code::SKY_BODY_REPLACES_SUN_DISC,
             code::CAMERA_OFFSET_FOV_CLAMPED,
             code::VIEWMODEL_NO_CAMERA,
             code::VIEWMODEL_LENS_NOT_ON_CAMERA,

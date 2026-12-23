@@ -34,6 +34,7 @@ mod sdf_coverage;
 mod shaft_layer;
 mod silhouette;
 mod skin_bounds;
+mod sky_bodies;
 mod ssr_origin;
 mod stars;
 mod static_batch;

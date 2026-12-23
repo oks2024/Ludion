@@ -5,7 +5,7 @@ use super::atmosphere_light::probe;
 use super::*;
 use crate::air::Air;
 use crate::scene::{EnvironmentData, ProbeWorld, RenderCamera, RenderViewData, SkyMode, ViewPost};
-use crate::{CloudData, CloudMode, NebulaData, StarsData};
+use crate::{CloudData, CloudMode};
 
 const PX: u32 = 128;
 
@@ -65,148 +65,6 @@ const DISC_OVER_THE_MARCH: [(f32, [[i16; 3]; 12]); 3] = [
     ),
 ];
 const DISC_COLUMNS: std::ops::RangeInclusive<u32> = 42..=86;
-
-/// What the stars and the nebula added over the marched sky, in levels, at an 8 by 8 grid of pixels.
-const FAR_FIELD_OVER_THE_MARCH: [(f32, [[i16; 3]; 64]); 2] = [
-    (
-        -8.0,
-        [
-            [108, 97, 99],
-            [114, 104, 104],
-            [115, 112, 107],
-            [117, 115, 109],
-            [121, 112, 110],
-            [121, 106, 108],
-            [117, 101, 104],
-            [111, 93, 99],
-            [113, 103, 104],
-            [120, 112, 110],
-            [123, 119, 114],
-            [126, 122, 117],
-            [129, 120, 117],
-            [129, 114, 115],
-            [123, 108, 110],
-            [114, 101, 104],
-            [117, 106, 109],
-            [123, 118, 115],
-            [129, 124, 120],
-            [132, 128, 123],
-            [133, 127, 123],
-            [132, 121, 120],
-            [125, 114, 115],
-            [114, 106, 107],
-            [117, 108, 111],
-            [124, 118, 118],
-            [131, 127, 123],
-            [134, 131, 127],
-            [135, 130, 127],
-            [133, 125, 123],
-            [125, 116, 117],
-            [114, 106, 106],
-            [114, 108, 111],
-            [121, 118, 118],
-            [129, 125, 123],
-            [131, 130, 126],
-            [134, 128, 127],
-            [130, 123, 123],
-            [123, 114, 118],
-            [113, 107, 110],
-            [107, 104, 108],
-            [115, 113, 115],
-            [120, 120, 120],
-            [125, 123, 124],
-            [125, 123, 123],
-            [121, 118, 120],
-            [116, 111, 115],
-            [107, 103, 108],
-            [98, 97, 107],
-            [104, 104, 112],
-            [111, 108, 117],
-            [114, 111, 120],
-            [113, 112, 120],
-            [111, 108, 117],
-            [104, 102, 112],
-            [97, 95, 106],
-            [96, 96, 108],
-            [102, 102, 113],
-            [107, 106, 116],
-            [111, 107, 119],
-            [111, 107, 119],
-            [108, 104, 117],
-            [103, 100, 112],
-            [96, 95, 107],
-        ],
-    ),
-    (
-        -3.0,
-        [
-            [117, 107, 113],
-            [123, 114, 118],
-            [125, 123, 121],
-            [126, 127, 123],
-            [130, 123, 124],
-            [131, 117, 122],
-            [125, 111, 118],
-            [119, 104, 112],
-            [122, 113, 118],
-            [129, 122, 124],
-            [133, 130, 129],
-            [135, 134, 130],
-            [138, 131, 131],
-            [138, 125, 130],
-            [132, 118, 124],
-            [122, 111, 118],
-            [126, 117, 121],
-            [132, 128, 128],
-            [138, 135, 133],
-            [141, 138, 136],
-            [143, 137, 137],
-            [141, 131, 134],
-            [133, 124, 128],
-            [123, 116, 120],
-            [124, 118, 123],
-            [133, 129, 131],
-            [139, 138, 136],
-            [143, 141, 140],
-            [144, 140, 140],
-            [141, 135, 137],
-            [134, 127, 130],
-            [122, 116, 119],
-            [120, 117, 123],
-            [128, 127, 131],
-            [136, 134, 137],
-            [138, 139, 140],
-            [141, 137, 140],
-            [137, 133, 136],
-            [130, 123, 130],
-            [120, 116, 122],
-            [110, 113, 120],
-            [119, 121, 127],
-            [124, 128, 133],
-            [129, 131, 136],
-            [129, 131, 136],
-            [125, 127, 133],
-            [120, 119, 127],
-            [110, 111, 120],
-            [102, 108, 120],
-            [107, 115, 126],
-            [113, 120, 131],
-            [114, 123, 134],
-            [113, 123, 134],
-            [113, 119, 131],
-            [107, 114, 126],
-            [101, 107, 120],
-            [106, 106, 120],
-            [112, 113, 126],
-            [117, 117, 130],
-            [121, 118, 133],
-            [121, 118, 133],
-            [118, 115, 130],
-            [113, 111, 126],
-            [105, 106, 120],
-        ],
-    ),
-];
 
 /// The direction toward a sun `degrees` above the horizon on the `-Z` side.
 pub(super) fn to_sun(degrees: f32) -> Vec3 {
@@ -598,38 +456,6 @@ fn needs_gpu_the_disc_is_what_it_was_over_the_march() {
             .collect();
         let worst = worst_of(&row, &before);
         println!("disc, sun {sun}: {worst} levels from the march's, {row:?}");
-        assert!(worst <= 1, "sun {sun}: {worst}");
-    }
-}
-
-/// The stars and the nebula add what they added over the marched sky.
-#[test]
-fn needs_gpu_the_far_field_is_what_it_was_over_the_march() {
-    let Some(renderer) = skip_or_renderer("far_field_over_the_table") else {
-        return;
-    };
-    for (sun, before) in FAR_FIELD_OVER_THE_MARCH {
-        let bare = scene(sun, 20.0, 60.0);
-        let mut starry = bare.clone();
-        starry.stars = Some(StarsData {
-            seed: 7,
-            density: 1.0,
-            brightness: 2.0,
-            tint_variation: 0.5,
-        });
-        starry.nebula = Some(NebulaData {
-            seed: 3,
-            colors: [[0.1, 0.02, 0.16], [0.02, 0.08, 0.14]],
-            coverage: 0.6,
-            scale: 50.0,
-        });
-        let (with, without) = (draw(&renderer, &starry), draw(&renderer, &bare));
-        let row: Vec<[i16; 3]> = (0..8)
-            .flat_map(|j| (0..8).map(move |i| (8 + 16 * i, 8 + 16 * j)))
-            .map(|(x, y)| added(&with, &without, x, y))
-            .collect();
-        let worst = worst_of(&row, &before);
-        println!("far field, sun {sun}: {worst} levels from the march's");
         assert!(worst <= 1, "sun {sun}: {worst}");
     }
 }

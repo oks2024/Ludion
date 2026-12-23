@@ -88,6 +88,7 @@ pub(crate) fn face_scene(scene: &RenderScene, position: Vec3, face: u32) -> Rend
     out.clouds = None;
     out.stars = None;
     out.nebula = None;
+    out.sky_bodies.clear();
     out.debug_lines.clear();
     out.probes.clear();
     // A face is lit with the anchored box: a fit to a 90° face camera means nothing.
@@ -773,7 +774,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_face_scene_carries_the_sky_and_no_stars_or_nebula() {
+    fn a_face_scene_carries_the_sky_and_no_far_field() {
         let mut scene = RenderScene::empty((64, 64));
         scene.stars = Some(crate::StarsData {
             seed: 1,
@@ -787,11 +788,21 @@ pub(crate) mod tests {
             coverage: 0.5,
             scale: 60.0,
         });
+        scene.sky_bodies = vec![crate::SkyBodyData {
+            direction: Vec3::Y,
+            half_angle: 0.1,
+            lit: false,
+            colors: [[1.0; 3]; 2],
+            rim_color: [0.0; 3],
+            rim_width: 0.0,
+            on_sun: false,
+        }];
         scene.sky = SkyMode::Atmosphere { sun: Vec3::ONE };
         let face = face_scene(&scene, Vec3::ZERO, 0);
         assert_eq!(face.sky, scene.sky);
         assert!(face.stars.is_none());
         assert!(face.nebula.is_none());
+        assert!(face.sky_bodies.is_empty());
     }
 
     /// Every face's camera maps the cube direction `face_dir` gives to the mirrored NDC point

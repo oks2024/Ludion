@@ -10,7 +10,7 @@ fn size() -> FrameSize {
     FrameSize::native(PX, PX)
 }
 
-fn stars(seed: u32) -> StarsData {
+pub(super) fn stars(seed: u32) -> StarsData {
     StarsData {
         seed,
         density: 1.0,
@@ -19,7 +19,7 @@ fn stars(seed: u32) -> StarsData {
     }
 }
 
-fn nebula(coverage: f32) -> NebulaData {
+pub(super) fn nebula(coverage: f32) -> NebulaData {
     NebulaData {
         seed: 3,
         colors: [[0.4, 0.05, 0.6], [0.05, 0.3, 0.5]],
@@ -30,7 +30,7 @@ fn nebula(coverage: f32) -> NebulaData {
 
 /// A sky of one flat `gradient`, `fov` degrees tall, turned `yaw` radians to the right and `pitch`
 /// up.
-fn sky(gradient: [f32; 3], fov: f32, yaw: f32, pitch: f32) -> RenderScene {
+pub(super) fn sky(gradient: [f32; 3], fov: f32, yaw: f32, pitch: f32) -> RenderScene {
     let mut scene = RenderScene::empty((PX, PX));
     let forward = Vec3::new(
         pitch.cos() * yaw.sin(),
@@ -336,7 +336,7 @@ fn needs_gpu_nebula_follows_coverage() {
     assert!(sums.windows(2).all(|w| w[1] > w[0] * 1.02), "{sums:?}");
 }
 
-fn layer(cover: f32, mode: CloudMode) -> CloudData {
+pub(super) fn layer(cover: f32, mode: CloudMode) -> CloudData {
     CloudData {
         offset: drift_offset([20.0, 5.0], [0.0; 2], 1, 200.0, 3.0, [0.0; 2]),
         inv_scale: 1.0 / 200.0,

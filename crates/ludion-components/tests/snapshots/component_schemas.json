@@ -13484,6 +13484,133 @@
       "bone"
     ]
   },
+  "SkyBody": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "SkyBody",
+    "description": "A disc at infinity in the sky, on any entity: a moon, a planet, a second sun. It is drawn over\nthe stars and nebula and under the clouds; a larger body draws over a smaller one, except that the\n`follows_light` body draws under all others. At most 8 are drawn, the lowest entity ids first\n(`L1348`). Drawing only: it lights nothing and appears in no reflection probe. A scene without an\n`Environment` has no sky, so its bodies draw nothing.\n\n```\nuse ludion_components::{SkyBody, SkyBodyShading};\n\nlet moon: SkyBody = serde_json::from_value(serde_json::json!({\n    \"direction\": [0.4, 0.5, -1.0],\n    \"angular_size_deg\": 6.0,\n    \"shading\": \"lit\",\n}))\n.unwrap();\nassert_eq!(moon.shading, SkyBodyShading::Lit);\nassert_eq!(moon.colors[0], [1.0, 1.0, 1.0]);\n```",
+    "type": "object",
+    "properties": {
+      "direction": {
+        "description": "World-space direction toward the body, any non-zero length (default `[0, 0.3, -1]`).",
+        "type": "array",
+        "items": {
+          "type": "number",
+          "format": "float"
+        },
+        "minItems": 3,
+        "maxItems": 3,
+        "default": [
+          0.0,
+          0.30000001192092896,
+          -1.0
+        ]
+      },
+      "angular_size_deg": {
+        "description": "The full angle the disc covers, in degrees, `(0, 90]` (default `2.0`).",
+        "type": "number",
+        "format": "float",
+        "maximum": 90.0,
+        "default": 2.0,
+        "exclusiveMinimum": 0.0
+      },
+      "shading": {
+        "description": "How the disc is coloured (default `emissive`).",
+        "$ref": "#/$defs/SkyBodyShading",
+        "default": "emissive"
+      },
+      "colors": {
+        "description": "Two linear HDR colours (default `[[1, 1, 1], [0.25, 0.25, 0.25]]`). `emissive`: the centre's\nand the limb's radiance. `lit`: the albedo and the unlit side's radiance.",
+        "type": "array",
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "float"
+          },
+          "minItems": 3,
+          "maxItems": 3
+        },
+        "minItems": 2,
+        "maxItems": 2,
+        "default": [
+          [
+            1.0,
+            1.0,
+            1.0
+          ],
+          [
+            0.25,
+            0.25,
+            0.25
+          ]
+        ]
+      },
+      "rim": {
+        "description": "A glow outside the edge (default none). On a `lit` body it takes the light's colour, is\nbrightest toward the light, and is absent without a light.",
+        "anyOf": [
+          {
+            "$ref": "#/$defs/SkyBodyRim"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "follows_light": {
+        "description": "The body sits on the `DirectionalLight` and replaces the sky's authored sun disc; `direction`\nis then used only without a light. Under `Environment.sky: atmosphere` its colours are\nmultiplied by the light's colour and intensity. One body per scene (`L1349`).",
+        "type": "boolean",
+        "default": false
+      }
+    },
+    "additionalProperties": false,
+    "$defs": {
+      "SkyBodyShading": {
+        "description": "How a [`SkyBody`]'s disc is coloured.",
+        "oneOf": [
+          {
+            "description": "It glows by itself: `colors` are the centre's and the limb's radiance.",
+            "type": "string",
+            "const": "emissive"
+          },
+          {
+            "description": "A sphere lit by the `DirectionalLight`, so it shows a phase: `colors` are its albedo and the\nunlit side's radiance.",
+            "type": "string",
+            "const": "lit"
+          }
+        ]
+      },
+      "SkyBodyRim": {
+        "description": "A soft glow outside a [`SkyBody`]'s edge.",
+        "type": "object",
+        "properties": {
+          "color": {
+            "description": "Linear HDR radiance at the edge (default white).",
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "float"
+            },
+            "minItems": 3,
+            "maxItems": 3,
+            "default": [
+              1.0,
+              1.0,
+              1.0
+            ]
+          },
+          "width": {
+            "description": "How far the glow reaches, in body radii, `(0, 4]` (default `0.1`).",
+            "type": "number",
+            "format": "float",
+            "maximum": 4.0,
+            "default": 0.10000000149011612,
+            "exclusiveMinimum": 0.0
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
   "SpatialVolume": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "SpatialVolume",

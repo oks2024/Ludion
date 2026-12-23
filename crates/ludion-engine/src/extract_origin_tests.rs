@@ -649,9 +649,10 @@ fn classify(scene: &RenderScene, seen: &mut BTreeSet<&'static str>) {
         views,
         rain,
         clouds,
-        stars: _,  // directions only
-        nebula: _, // directions only
-        sky: _,    // a mode
+        stars: _,      // directions only
+        nebula: _,     // directions only
+        sky_bodies: _, // directions only
+        sky: _,        // a mode
         layered,
         screen_effects,
     } = scene;

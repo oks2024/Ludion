@@ -133,8 +133,8 @@ A machine whose quality turns the atmosphere off (the `low` preset, or `atmosphe
 `[effects]`; `ludion docs quality`) draws the same scene as a gradient whose three colors follow this
 frame's sun: computed from the same air, plus your three colors as the night comes in. The sky, the
 ambient light, the reflections, the haze and the clouds all read them. Direct sunlight stays what the
-air leaves of it, the disc takes that color and sets at the horizon, and stars and nebula are drawn
-as with the atmosphere. Three colors have no heading, so this sky has no glow around the sun and no
+air leaves of it, the disc takes that color and sets at the horizon, and stars and nebula are cut
+there but not dimmed. Three colors have no heading, so this sky has no glow around the sun and no
 thin orange band on the horizon: at noon it is close, at a low sun it reads flat and muted (at 6
 degrees an olive gray where the atmosphere is gold), and under the horizon it stays bright where the
 atmosphere shows the planet's ground. It builds no atmosphere table and runs no sky bake. The first
@@ -259,6 +259,9 @@ Two seeded layers the sky draws from the view direction alone:
   too coarse to separate stars sees their smooth glow instead.
 - **An orthographic camera sees one direction**, so the whole background takes one flat nebula
   colour and practically never a star.
+- **Under `sky: atmosphere` the air lies in front of them.** It dims and reddens both along each
+  view direction, and they stop at the horizon. The computed gradient of a machine without the
+  atmosphere only cuts them at the horizon.
 - **No daytime fade.** A game that moves to day lowers `brightness` and `coverage` itself.
 
 ## What's not here

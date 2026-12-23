@@ -433,6 +433,7 @@ pub use ludion_engine::{
 };
 pub use ludion_engine::{PostProfile, ViewBackground, ViewShading};
 pub use ludion_engine::{ScreenEffect, ScreenEffectPreset, ScreenEffectTarget, ScreenMaskKind};
+pub use ludion_engine::{SkyBody, SkyBodyRim, SkyBodyShading};
 pub use ludion_engine::{
     UiDash, UiGlow, UiGlowFalloff, UiGradient, UiLineCap, UiLineJoin, UiShape, UiShapeType,
     UiStroke,

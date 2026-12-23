@@ -2441,6 +2441,9 @@ pub struct RenderScene {
     pub stars: Option<crate::StarsData>,
     /// The environment's nebula, drawn with the stars. `None` draws none, likewise.
     pub nebula: Option<crate::NebulaData>,
+    /// The discs at infinity drawn over the stars and nebula, later over earlier, at most
+    /// [`crate::MAX_SKY_BODIES`].
+    pub sky_bodies: Vec<crate::SkyBodyData>,
     /// What the environment's sky is drawn from. [`RenderScene::atmosphere_sky`] is what the frame
     /// draws.
     pub sky: SkyMode,
@@ -2513,6 +2516,7 @@ impl RenderScene {
             clouds: None,
             stars: None,
             nebula: None,
+            sky_bodies: Vec::new(),
             sky: SkyMode::Gradient,
             layered: None,
             screen_effects: Vec::new(),

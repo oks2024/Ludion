@@ -72,6 +72,7 @@ pub mod rain;
 pub mod render_layers;
 pub mod render_view;
 pub mod screen_effect;
+pub mod sky_body;
 pub mod subtitle;
 pub mod target_assist;
 pub mod trail;
@@ -145,6 +146,7 @@ pub use screen_effect::{
     ScreenEffect, ScreenEffectPreset, ScreenEffectStages, ScreenEffectTarget, ScreenMaskKind,
     screen_effect_target_problems,
 };
+pub use sky_body::{SkyBody, SkyBodyRim, SkyBodyShading};
 pub use subtitle::{Channel, SubtitleView};
 pub use target_assist::{
     TargetAssist, TargetAssistInput, TargetAssistState, TargetSwitch,
@@ -8144,6 +8146,10 @@ pub fn builtin_registry() -> Registry {
     registry
         .register_validated::<UiSpan>("UiSpan")
         .expect("unique");
+    // A disc at infinity in the sky, appended after `UiSpan`: read by extract.
+    registry
+        .register_validated::<SkyBody>("SkyBody")
+        .expect("unique");
     // Read only by a sim system: physics, path_follow, camera_rig, pose_blend, motor_lean.
     for name in SIM_ONLY_COMPONENTS {
         registry.mark_sim_only(name).expect("registered above");
@@ -8771,12 +8777,13 @@ mod tests {
                 "CoverRest",
                 "CoverHolder",
                 "UiSpan",
+                "SkyBody",
             ]
         );
         assert_eq!(
             registry.len(),
-            125,
-            "appending the UI span grows the registry to 125"
+            126,
+            "appending the sky body grows the registry to 126"
         );
     }
 

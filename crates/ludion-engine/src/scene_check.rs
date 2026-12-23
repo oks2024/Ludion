@@ -2195,6 +2195,7 @@ pub fn scene_engine_diagnostics(project_root: &Path, scene: &Scene) -> Vec<Diagn
     diagnostics.extend(crate::screen_effect::scene_screen_effect_diagnostics(scene));
     diagnostics.extend(scene_ground_marker_clip_diagnostics(scene));
     diagnostics.extend(scene_lens_and_sun_disc_diagnostics(scene));
+    diagnostics.extend(crate::sky_body::scene_sky_body_diagnostics(scene));
     diagnostics.extend(crate::ui::group::scene_ui_group_diagnostics(scene));
     diagnostics.extend(crate::ui::layout::scene_ui_layout_diagnostics(scene));
     diagnostics.extend(crate::ui::focus::scene_ui_focus_diagnostics(scene));

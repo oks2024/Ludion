@@ -35,11 +35,13 @@ struct Sky {
     nebula_a: vec4<f32>,
     // rgb = the second colour, w = angular frequency, 1 / scale in radians.
     nebula_b: vec4<f32>,
-    // x = the stars' seed, y = the nebula's seed, zw = pad.
+    // x = the stars' seed, y = the nebula's seed, z = the number of sky bodies, w = pad.
     far_seed: vec4<u32>,
     // The inverse of projection times the view's rotation: the far field's ray, free of the eye's
     // position.
     far_inv_view_proj: mat4x4<f32>,
+    // Four lanes per sky body (`sky_body_lanes`).
+    bodies: array<vec4<f32>, 32>,
 };
 @group(0) @binding(0) var<uniform> sky: Sky;
 
@@ -346,10 +348,17 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     } else {
         color = sky_gradient(dir, sky.zenith.rgb, sky.horizon.rgb, sky.ground.rgb);
     }
-    if (sky.stars.x > 0.0 || sky.nebula_a.w > 0.0) {
-        color += sky_far_light(
-            far_dir, far_pixel_angle, sky.stars, sky.nebula_a, sky.nebula_b, sky.far_seed)
-            * sky_disc_clear(dir, sky.sun_dir, sky.disc.xy);
+    if (sky_has_far()) {
+        var far = sky_far(dir, far_dir, far_pixel_angle);
+        // The air lies in front of the far field; under the gradient computed from it the planet's
+        // ground still hides it.
+        if (physical) {
+            far *= atmosphere_transmittance(atmosphere_t_lut, atmosphere_samp,
+                atmosphere_radius(sky.cam_pos.y), far_dir.y);
+        } else if (sky.disc.z < -0.5) {
+            far *= smoothstep(-0.002, 0.002, far_dir.y);
+        }
+        color += far;
     }
     if (!physical && sky.disc.y > 0.5) {
         let cos_ang = dot(dir, sky.sun_dir.xyz);
