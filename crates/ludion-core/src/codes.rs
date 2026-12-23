@@ -4082,13 +4082,18 @@ Fix: report it with the command that triggered it.",
 `ludion new <name>` scaffolds `./<name>`; `ludion voxel new`, `ludion voxel upscale` and
 `ludion sculpt new` write a new model file; `ludion import <png>` writes the `kind: sprite`
 document beside the image. The path they were given already exists. A glTF `ludion import` raises it
-too when its `--out` holds `meshes/`, `clips/` or `textures/` files the new import would not write.
+too when its `--out` holds `meshes/`, `clips/` or `textures/` files the new import would not write,
+a `model.prefab.yaml` not generated from this input, or, with no prefab, a file differing from the one
+it would write there. `ludion texture build` raises it when its output folder holds another recipe's
+set, or a map it did not build, and when a `--preview-out` folder holds a file a preview would write
+and its `.ludion-preview.json` does not list, or has no such list.
 
 These verbs never overwrite: merging a template into a project someone already has, or replacing a
 hand-edited model, would destroy work silently, and a half-scaffolded tree is harder to recover from
 than a refusal.
 
-Fix: choose a path that does not exist yet, or remove the existing file or directory first.",
+Fix: choose a path that does not exist yet, or remove the existing file or directory first, after
+moving out anything made by hand.",
     },
     CodeEntry {
         code: code::KIND_CHECKED_ELSEWHERE,
@@ -5036,6 +5041,11 @@ relative to the content root. Where the writer is atomic (`write_atomic`: write 
 then rename) nothing is half-written and the previous file is intact. A generated file's
 `generated_from` is a relative path; an output on a different drive from its source cannot have
 one, and is refused before anything is written.
+
+`ludion generate-map`, `ludion generate-atlas` and `ludion texture build` also refuse a target before
+writing to it: one that cannot be read, or that holds a file the command did not generate (`texture
+build` reports that as L0030). `generate-map` and `texture build` raise this code for a target that
+is one of their inputs too. The message names the file and the remedy.
 
 Fix: check the destination path, its directory and its permissions, and close whatever holds the
 file. A failure reading an input file is L1015.",
@@ -8923,16 +8933,21 @@ primitives.",
 `to`, the derived tree) and refused one before writing anything: `from` matches no file (usually a
 typo), two matched files share a stem (each lands in `<to>/<stem>/`; stems that differ only in case
 count as shared, being one directory on Windows and macOS), or `to` already holds files
-the sync did not write, or its `.ludion-sync.json` record does not parse, or a source directory holds
-a symbolic link or junction, which the sync neither follows nor hashes. A tree is the sync's own
-only when it carries that record; the sync never deletes a directory it does not own.
+the sync did not write, or its `.ludion-sync.json` record does not parse or names a folder outside
+`to`, or a source directory holds a symbolic link or junction, which the sync neither follows nor
+hashes, or a link stands on the way to `to` or to `.ludion/cooked/<target>`, or a source's name
+cannot name a folder (a Windows device name, a `:`, a trailing dot or space), or a link stands in
+place of a kit's folder. A tree is the sync's own only when it carries that record; the sync never
+deletes a directory it does not own. One kit alone is refused, and the others still sync, when
+something stands at `<to>/<stem>` that the sync did not make.
 
 The diagnostic names the table, the sources, the directory or the link. A second sync of the same
 root waits for the first, and a sync killed midway recovers on the next run: neither is a refusal.
 
-Fix: correct `from`, rename one of the colliding sources, or delete `to` by hand if it is derived
-(or point `to` somewhere else); a corrupt record is fixed the same way, then `ludion sync` again.
-For a link, replace it with the files, or move it out of the glTF's directory.",
+Fix: correct `from`, rename one of the colliding sources, or point `to` somewhere else. Delete a
+folder by hand only if everything in it is derived: files made by hand in it would go too, so move
+them out first. For a refused kit, move what stands there or rename the source. For a link, replace
+it with the files or the real directory, or move it out of the glTF's directory.",
     },
     CodeEntry {
         code: code::CHARACTER_MERGED,

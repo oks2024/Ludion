@@ -1,7 +1,9 @@
-use std::path::Path;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
 
 use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
+use ludion_core::ownership;
 
 use crate::Import;
 
@@ -37,6 +39,7 @@ pub fn import_gltf(
     out: &Path,
     options: &crate::ImportOptions,
 ) -> Result<GltfImported, Vec<Diagnostic>> {
+    let out = &ownership::without_missing_dots(out);
     let clips_dir = out.join(crate::CLIP_DIR);
     let bytes = std::fs::read(input).map_err(|error| {
         vec![
@@ -92,12 +95,15 @@ pub fn import_gltf(
                 ),
             )
             .with_help(format!(
-                "a re-import must not leave stale files beside the new tree: delete `{}` and \
-                 import again (an `[[import]]` table under `ludion sync` does this for you)",
+                "a re-import must not leave stale files beside the new tree: pass another `--out`, \
+                 or delete `{}` and import again (anything made by hand in it goes too; an \
+                 `[[import]]` table under `ludion sync` keeps a tree current for you)",
                 out.display()
             )),
         ]);
     }
+
+    refuse_foreign_tree(&import, out, &prefab_yaml).map_err(|diagnostic| vec![diagnostic])?;
 
     import
         .write(out, &prefab_yaml)
@@ -110,6 +116,74 @@ pub fn import_gltf(
         clips: import.clips.len(),
         warnings: std::mem::take(&mut import.warnings),
     })
+}
+
+/// Refuses (`L0030`) to write over a tree this input did not make. A prefab at `out` names its
+/// source; without one, as in a first import killed before writing it, every planned file must be
+/// absent or already hold its bytes.
+fn refuse_foreign_tree(import: &Import, out: &Path, prefab_yaml: &str) -> Result<(), Diagnostic> {
+    let refused = |why: String| {
+        Diagnostic::new(code::CREATE_TARGET_EXISTS, why).with_help(format!(
+            "pass another `--out`, or move the file away; delete `{}` only if nothing in it was \
+             made by hand",
+            out.display()
+        ))
+    };
+    let prefab = out.join(crate::PREFAB_FILE);
+    let unreadable = |path: &Path, error: std::io::Error| {
+        refused(format!("could not read `{}`: {error}", path.display()))
+    };
+    let ours = ownership::generated_from(prefab_yaml);
+    match std::fs::read_to_string(&prefab) {
+        Ok(existing) => {
+            let theirs = ownership::generated_from(&existing);
+            if theirs
+                .zip(ours)
+                .is_some_and(|(theirs, ours)| theirs.eq_ignore_ascii_case(ours))
+            {
+                return Ok(());
+            }
+            let owner = theirs.map_or("no source".to_string(), |source| format!("`{source}`"));
+            return Err(refused(format!(
+                "`{}` was not imported from this input (its `generated_from:` names {owner})",
+                prefab.display()
+            )));
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            match std::fs::symlink_metadata(&prefab) {
+                Err(error) if error.kind() == ErrorKind::NotFound => {}
+                Ok(_) => return Err(unreadable(&prefab, error)),
+                Err(stat) => return Err(unreadable(&prefab, stat)),
+            }
+        }
+        Err(error) => return Err(unreadable(&prefab, error)),
+    }
+    let mut planned: Vec<(PathBuf, Vec<u8>)> = Vec::new();
+    for mesh in &import.meshes {
+        let bytes = ludion_scene::emit_mesh(&mesh.doc).into_bytes();
+        planned.push((out.join(&mesh.rel_path), bytes));
+    }
+    for clip in &import.clips {
+        let bytes = ludion_scene::emit_animation(&clip.doc).into_bytes();
+        planned.push((out.join(&clip.rel_path), bytes));
+    }
+    for texture in &import.textures {
+        planned.push((out.join(&texture.rel_path), texture.png.clone()));
+    }
+    let outputs = planned
+        .iter()
+        .map(|(path, bytes)| (path.as_path(), bytes.as_slice()));
+    match ownership::foreign_output(outputs) {
+        Ok(None) => Ok(()),
+        Ok(Some(path)) => Err(refused(format!(
+            "`{}` exists and is not what this import writes",
+            path.display()
+        ))),
+        Err(error) => Err(refused(format!(
+            "could not read what stands under `{}`: {error}",
+            out.display()
+        ))),
+    }
 }
 
 /// Re-validates every emitted clip document, `generated_from` included.

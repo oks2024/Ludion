@@ -1536,3 +1536,104 @@ fn an_imported_prefab_placed_in_a_subdirectory_finds_its_assets() {
         "{found:?}"
     );
 }
+
+/// Runs `ludion import <input> --out <out>`, expecting the refusal to overwrite.
+#[track_caller]
+fn assert_import_refused(input: &Path, out: &Path) {
+    let output = run_ludion(&[
+        "import",
+        input.to_str().unwrap(),
+        "--out",
+        out.to_str().unwrap(),
+    ]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{stderr}");
+    assert!(stderr.contains("L0030"), "{stderr}");
+}
+
+#[test]
+fn an_import_never_replaces_a_hand_written_prefab_or_mesh() {
+    let dir = scratch("import_foreign");
+    let input = dir.join("scene.gltf");
+    std::fs::copy(textured_root().join("scene.gltf"), &input).unwrap();
+    for rel in ["model.prefab.yaml", "meshes/tangent-cube.mesh.yaml"] {
+        let out = dir.join(rel.replace('/', "_"));
+        let file = out.join(rel);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "mine").unwrap();
+        assert_import_refused(&input, &out);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "mine");
+        assert_eq!(collect_files(&out).len(), 1, "{rel}: something was written");
+    }
+}
+
+#[test]
+fn an_interrupted_or_conflicted_import_tree_is_repaired_by_importing_again() {
+    let (out, first) =
+        import_beside_copy("import_repair", &textured_root().join("scene.gltf"), &[]);
+    assert!(first.status.success());
+    let input = out.parent().unwrap().join("scene.gltf");
+    let prefab = out.join("model.prefab.yaml");
+    let again = || {
+        let output = run_ludion(&[
+            "import",
+            input.to_str().unwrap(),
+            "--out",
+            out.to_str().unwrap(),
+        ]);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_trees_identical(&textured_root().join("expected"), &out);
+    };
+
+    std::fs::remove_file(&prefab).unwrap();
+    again();
+
+    let text = std::fs::read_to_string(&prefab).unwrap();
+    std::fs::write(
+        &prefab,
+        format!("<<<<<<< ours\n{text}=======\n>>>>>>> theirs\n"),
+    )
+    .unwrap();
+    again();
+}
+
+#[test]
+fn an_import_never_replaces_another_sources_tree() {
+    let (out, first) = import_beside_copy(
+        "import_other_source",
+        &textured_root().join("scene.gltf"),
+        &[],
+    );
+    assert!(first.status.success());
+    let other = out.parent().unwrap().join("other.gltf");
+    std::fs::copy(textured_root().join("scene.gltf"), &other).unwrap();
+    assert_import_refused(&other, &out);
+    assert_trees_identical(&textured_root().join("expected"), &out);
+}
+
+#[test]
+fn a_missing_folder_followed_by_dots_does_not_hide_the_tree() {
+    let dir = scratch("import_dots");
+    let target = dir.join("out/model.prefab.yaml");
+    std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+    std::fs::write(&target, "mine").unwrap();
+    let spelled = dir.join("missing").join("..").join("out");
+    let output = run_ludion(&[
+        "import",
+        textured_root().join("scene.gltf").to_str().unwrap(),
+        "--out",
+        spelled.to_str().unwrap(),
+    ]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success() && stderr.contains("L0030"),
+        "{stderr}"
+    );
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "mine");
+    assert_eq!(std::fs::read_dir(dir.join("out")).unwrap().count(), 1);
+    assert!(!dir.join("missing").exists());
+}

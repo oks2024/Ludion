@@ -20,6 +20,10 @@ ludion render --model scenes/meshes/<asset>/meshes/<part>.mesh.yaml    # six-vie
 ludion render --scene scenes/meshes/<asset>/scene-lit.yaml --out target/tmp/<asset>-stage.png
 ```
 
+`--out` is that asset's own tree: importing the same input into it again replaces it. `L0030` refuses
+a tree made from another input, a hand-written `model.prefab.yaml`, a file the import would not write
+in `meshes/`, `clips/` or `textures/`, and, with no prefab, a file differing from the one it would.
+
 To cook the imported tree's maps, name its directory in `[cook] roots` (`ludion sync` does the cook;
 see Derived imports).
 
@@ -40,8 +44,12 @@ the kits whose files and the importer are unchanged. Freshness compares each sou
 and modification time (ns) with the record first and reads content only on a mismatch, so an edit
 that keeps the size and restores the old mtime reads as fresh; deleting the `to` tree
 forces a full import. The `to` tree is derived: add its root to `.gitignore` and `.loreignore`, and
-never hand-edit it; `scripts/check.mjs` and CI run the sync before the tests. A `to` holding files the
-sync did not write is refused (`L1245`), as is a symbolic link or junction under a source directory, or two stems that differ only in case. A
+never hand-edit it; `scripts/check.mjs` and CI run the sync before the tests. The sync replaces and
+removes only the `<to>/<stem>/` folders its record names, each whole, so keep nothing of your own inside
+one. Refused (`L1245`): a `to` holding files the sync did not write; a folder or link at a new kit's
+`<to>/<stem>` (that kit alone); a link on the way to `to` or `.ludion/cooked/`; a symbolic link or
+junction under a source directory; two stems that differ only in case; a stem such as `aux` that
+cannot name a folder everywhere. A
 `to` inside a `from` directory (the glob's part before its first `*`) is refused (`L0023`): the sync
 would rewrite files the next one hashes.
 After the import, `ludion sync` also cooks every PNG map the imported meshes reference into compressed

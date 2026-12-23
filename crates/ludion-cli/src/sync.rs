@@ -7,9 +7,13 @@
 //! the content hash does) and the importer's source fingerprint
 //! (`ludion_import::IMPORTER_FINGERPRINT`, its dependency closure hashed at build time) are
 //! unchanged since the last sync and every file it wrote is still there, recorded in
-//! `<to>/.ludion-sync.json`. The record is also ownership: a `to` holding files without it, or a
-//! record that does not parse, is refused (`L1245`) and the sync deletes only the stems its record
-//! names, plus its own `.sync-`/`.old-` staging debris. An import compiles into `<to>/.sync-<stem>`
+//! `<to>/.ludion-sync.json`. The record is also ownership. Refused (`L1245`): a `to` holding files
+//! without it, a record that does not parse or names a folder outside `to`, a link on the way to
+//! `to` or to the cooked store, and, per entry, anything standing at `<to>/<stem>` that the sync
+//! did not make. A record entry proves it made a folder when it lists outputs; one without outputs
+//! only when the folder is empty or its prefab's `generated_from` names `<stem>`. The sync deletes
+//! only folders it made, plus its own `.sync-`/`.old-` staging debris; a failed import is recorded
+//! only if it left a tree, and a removal that failed stays recorded until it succeeds. An import compiles into `<to>/.sync-<stem>`
 //! and is swapped in whole: never a partially written tree, though for an instant during the swap
 //! none at all. The sync holds
 //! `<to>/.ludion-sync.lock`; a second sync waits for it (saying so on stderr), then re-reads the
@@ -22,8 +26,9 @@
 //! table lock.
 
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::fs::{File, TryLockError};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -34,13 +39,17 @@ use ludion_assets::import_sync::{
 use ludion_core::atomic::write_atomic;
 use ludion_core::codes::code::{IMPORT_OUTPUT_IO, IMPORT_SYNC_REFUSED};
 use ludion_core::diagnostics::Diagnostic;
+use ludion_core::ownership;
+use ludion_core::paths::{PathRefusal, stem_refusal};
 
-use crate::cook::{CookOutcome, CookRequest, CookTree, check_roots, cook_project};
+use crate::cook::{
+    CookOutcome, CookRequest, CookTree, Walked, check_roots, cook_project, store_dir, walk_links,
+};
 use crate::diagnostic;
 use ludion_assets::cooked::CookTarget;
 use ludion_engine::manifest::{self, ImportSection};
 use ludion_engine::{ProbePrune, QualitySetting};
-use ludion_import::import_gltf;
+use ludion_import::{PREFAB_FILE, import_gltf};
 
 use crate::bake_probes::{self, Warmed};
 
@@ -166,8 +175,21 @@ fn sync_project(project: &Path, cook: &CookRequest) -> Result<Outcome, Vec<Diagn
             Err(diagnostic) => refusals.push(diagnostic),
         }
     }
+    // The sweep deletes what the store holds, so every target's store is checked, as each `to` is.
+    let mut targets = manifest.cook_targets();
+    for extra in &cook.extra_targets {
+        if !targets.contains(extra) {
+            targets.push(*extra);
+        }
+    }
+    targets.sort_by_key(|target| matches!(target, CookTarget::Ios));
     if cook_runs {
         refusals.extend(check_roots(&root, &cook_roots));
+        refusals.extend(
+            targets
+                .iter()
+                .find_map(|&target| refuse_link(&root, &store_dir(&root, target)).err()),
+        );
     }
     if !refusals.is_empty() {
         return Err(refusals);
@@ -204,13 +226,6 @@ fn sync_project(project: &Path, cook: &CookRequest) -> Result<Outcome, Vec<Diagn
         sync_table(&root, table, importer, &mut outcome);
     }
     if cook_runs {
-        let mut targets = manifest.cook_targets();
-        for extra in &cook.extra_targets {
-            if !targets.contains(extra) {
-                targets.push(*extra);
-            }
-        }
-        targets.sort_by_key(|target| matches!(target, CookTarget::Ios));
         let trees: Vec<CookTree> = tables
             .iter()
             .zip(&manifest.imports)
@@ -290,7 +305,8 @@ fn unowned(to: &Path) -> Diagnostic {
             "`{}` exists and holds files the sync did not write (no `{RECORD_FILE}`)",
             to.display()
         ),
-        "delete it by hand if it is derived, or point `[[import]] to` somewhere else",
+        "point `[[import]] to` somewhere else, or delete it by hand only if everything in it is \
+         derived: files made by hand in it would go too",
     )
 }
 
@@ -307,6 +323,136 @@ fn claim(to: &Path) -> Result<Option<Record>, Diagnostic> {
     }
 }
 
+/// Refuses a link on the way from the project to `dir`: the sync writes and deletes below it.
+fn refuse_link(root: &Path, dir: &Path) -> Result<(), Diagnostic> {
+    match walk_links(root, dir) {
+        Ok(Walked::Link(link)) => Err(refused(
+            format!(
+                "`{}` is a symbolic link or junction, on the way to `{}`",
+                link.display(),
+                dir.display()
+            ),
+            "replace the link with a real directory; the sync writes only inside the project",
+        )),
+        Ok(_) => Ok(()),
+        Err((part, error)) => Err(io_failure("read", &part, &error)),
+    }
+}
+
+/// Whether two paths are one folder, as when names differ in case and the disk ignores it.
+fn same_folder(a: &Path, b: &Path) -> bool {
+    matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
+}
+
+/// Whose is what stands at `<to>/<stem>`.
+enum Owner {
+    /// The sync's, or nothing stands there.
+    Ours,
+    Foreign,
+    /// It could not be read: left alone this run, and the record keeps what it says.
+    Unknown(Diagnostic),
+}
+
+/// An entry names the folder by its stem or, in another case, by being the same folder. One with
+/// outputs records a tree the sync made. One without records only an intent, so what stands there
+/// must show it: see [`holds_our_tree`].
+fn owner(to: &Path, previous: Option<&Record>, stem: &str) -> Owner {
+    let dest = to.join(stem);
+    match std::fs::symlink_metadata(&dest) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Owner::Ours,
+        // The sync swaps in real folders, so a link was put there by someone else.
+        Ok(found) if found.is_symlink() => return Owner::Foreign,
+        _ => {}
+    }
+    let mut unread = None;
+    for (owned, entry) in previous.iter().flat_map(|record| &record.entries) {
+        let named = owned == stem
+            || (owned.eq_ignore_ascii_case(stem) && same_folder(&to.join(owned), &dest));
+        if !named {
+            continue;
+        }
+        if !entry.outputs.is_empty() {
+            return Owner::Ours;
+        }
+        match holds_our_tree(&dest, owned) {
+            Ok(true) => return Owner::Ours,
+            Ok(false) => {}
+            Err(error) => unread = Some(error),
+        }
+    }
+    match unread {
+        Some(error) => Owner::Unknown(refused(
+            format!("could not read `{}`: {error}", dest.display()),
+            "check its permissions and that nothing holds it open, then run `ludion sync` again",
+        )),
+        None => Owner::Foreign,
+    }
+}
+
+/// Whether `dir` is an empty folder, or holds the prefab of an import of `<stem>.gltf`: trees are
+/// swapped in whole, so the sync's always has one.
+fn holds_our_tree(dir: &Path, stem: &str) -> std::io::Result<bool> {
+    if !std::fs::symlink_metadata(dir)?.is_dir() {
+        return Ok(false);
+    }
+    if dir.read_dir()?.next().is_none() {
+        return Ok(true);
+    }
+    match std::fs::read_to_string(dir.join(PREFAB_FILE)) {
+        Ok(text) => Ok(ownership::generated_from(&text)
+            .and_then(|source| Path::new(source).file_stem())
+            .is_some_and(|source| source.eq_ignore_ascii_case(stem))),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+/// Whether a failed import of `stem` left something to own: its tree, or the previous one where a
+/// failed swap set it aside.
+fn leaves_a_tree(to: &Path, stem: &str) -> bool {
+    [stem.to_string(), format!(".old-{stem}")]
+        .iter()
+        .any(|name| std::fs::symlink_metadata(to.join(name)).is_ok())
+}
+
+/// Windows drops a trailing dot or space, so `crate.` would name the folder `crate`.
+fn trailing_dot_or_space(name: &str) -> bool {
+    name.ends_with(['.', ' '])
+}
+
+/// Whether a record key names a folder of its own inside `to`. A reserved or `:` name passes when
+/// it is one plain component here: a tree synced elsewhere may hold one, and renaming the source
+/// removes it. A trailing dot or space passes only where the disk keeps it.
+fn key_stays_inside(to: &Path, key: &str) -> bool {
+    let plain = || {
+        let mut parts = Path::new(key).components();
+        matches!(parts.next(), Some(Component::Normal(part)) if part == key)
+            && parts.next().is_none()
+    };
+    let allowed = match stem_refusal(key) {
+        None => true,
+        Some(PathRefusal::Reserved | PathRefusal::Prefixed) => plain(),
+        Some(_) => false,
+    };
+    if !allowed || !trailing_dot_or_space(key) {
+        return allowed;
+    }
+    let stands = !matches!(
+        std::fs::symlink_metadata(to.join(key)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound
+    );
+    let listing: std::io::Result<Vec<OsString>> = to
+        .read_dir()
+        .and_then(|entries| entries.map(|entry| Ok(entry?.file_name())).collect());
+    plain() && is_own_folder(key, stands, &listing.unwrap_or_default())
+}
+
+/// Whether what `key` resolves to, if anything, is listed under that very name (ASCII case aside)
+/// and not reached by dropping its trailing dot or space.
+fn is_own_folder(key: &str, stands: bool, listing: &[OsString]) -> bool {
+    !stands || listing.iter().any(|name| name.eq_ignore_ascii_case(key))
+}
+
 fn write_record(to: &Path, record: &Record) -> std::io::Result<()> {
     let text = serde_json::to_string_pretty(record).expect("a record serializes");
     write_atomic(&to.join(RECORD_FILE), text + "\n")
@@ -321,23 +467,52 @@ fn is_sync_artifact(name: &std::ffi::OsStr) -> bool {
         || ludion_core::atomic::is_temp_name_for(&name, RECORD_FILE)
 }
 
-/// The table's record: `None` when absent, an `L1245` refusal when it does not parse.
+/// The table's record: `None` when absent, an `L1245` refusal when it cannot be read, does not
+/// parse or names a folder outside `to`.
 fn read_record(to: &Path) -> Result<Option<Record>, Diagnostic> {
     let path = to.join(RECORD_FILE);
-    let Ok(text) = std::fs::read_to_string(&path) else {
-        return Ok(None);
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(refused(
+                format!("could not read `{}`: {error}", path.display()),
+                "check its permissions and that nothing holds it open, then run `ludion sync` again",
+            ));
+        }
     };
-    serde_json::from_str::<Record>(&text)
-        .map(Some)
-        .map_err(|error| {
-            refused(
-                format!("`{}` is not a sync record ({error})", path.display()),
-                &format!(
-                    "it is derived: delete `{}` and run `ludion sync` again",
-                    to.display()
-                ),
-            )
-        })
+    let help = format!(
+        "delete `{}` if every folder in `{}` is derived, then delete those folders and run \
+         `ludion sync` again; keep what was made by hand by moving it out first",
+        path.display(),
+        to.display()
+    );
+    let record = serde_json::from_str::<Record>(&text).map_err(|error| {
+        refused(
+            format!("`{}` is not a sync record ({error})", path.display()),
+            &help,
+        )
+    })?;
+    if let Some(key) = record.entries.keys().find(|key| !key_stays_inside(to, key)) {
+        let by_hand = format!(
+            "remove the `{key}` entry from `{}` by hand and run `ludion sync` again; this disk \
+             reads that name as another folder, which stays as it is",
+            path.display()
+        );
+        return Err(refused(
+            format!(
+                "`{}` names `{key}`, which is not a folder of its own inside `{}`",
+                path.display(),
+                to.display()
+            ),
+            if trailing_dot_or_space(key) {
+                &by_hand
+            } else {
+                &help
+            },
+        ));
+    }
+    Ok(Some(record))
 }
 
 /// What `ensure_fresh` did, for a caller's one-line report.
@@ -649,6 +824,21 @@ fn discover(root: &Path, section: &ImportSection) -> Result<Table, Diagnostic> {
             .file_stem()
             .map(|stem| stem.to_string_lossy().into_owned())
             .unwrap_or_default();
+        if let Some(refusal) = stem_refusal(&stem) {
+            return Err(refused(
+                format!(
+                    "`{source}` cannot import as `{stem}`: the name {}",
+                    refusal.describe()
+                ),
+                "rename the source",
+            ));
+        }
+        if trailing_dot_or_space(&stem) {
+            return Err(refused(
+                format!("`{source}` cannot import as `{stem}`: the name ends in a dot or a space"),
+                "rename the source",
+            ));
+        }
         if let Some(first) = found
             .iter()
             .find(|entry| entry.stem.eq_ignore_ascii_case(&stem))
@@ -676,6 +866,7 @@ fn discover(root: &Path, section: &ImportSection) -> Result<Table, Diagnostic> {
     found.sort_by(|a, b| a.stem.cmp(&b.stem));
 
     let to = root.join(&section.to);
+    refuse_link(root, &to)?;
     // A root that has never seen a sync (no record, no lock) is refused before it gets a lock
     // file; once a lock exists the decision is `claim`'s, under the lock.
     if !to.join(RECORD_FILE).is_file()
@@ -719,7 +910,7 @@ fn table_importer(importer: &str, lods: &[ludion_import::LodSpec]) -> String {
 fn sync_table(root: &Path, table: &Table, importer: &str, outcome: &mut Outcome) {
     // The record's importer also names the table's import options, so changing `lod` re-imports.
     let importer = &table_importer(importer, &table.lods);
-    let plan = plan(
+    let mut plan = plan(
         &table.found,
         table.previous.as_ref(),
         importer,
@@ -729,6 +920,29 @@ fn sync_table(root: &Path, table: &Table, importer: &str, outcome: &mut Outcome)
                 .all(|file| table.to.join(stem).join(file).is_file())
         },
     );
+    // Refused here, before the intent record: a stem it names counts as meant for the sync.
+    let mut refused_kits: Vec<String> = Vec::new();
+    let mut disowned: Vec<String> = Vec::new();
+    for stem in &plan.import {
+        let failure = match owner(&table.to, table.previous.as_ref(), stem) {
+            Owner::Ours => continue,
+            Owner::Unknown(failure) => failure,
+            Owner::Foreign => {
+                disowned.push(stem.clone());
+                refused(
+                    format!(
+                        "`{}` exists and the sync did not make it",
+                        table.to.join(stem).display()
+                    ),
+                    "move it elsewhere or rename the source; delete it only if nothing in it was \
+                     made by hand",
+                )
+            }
+        };
+        refused_kits.push(stem.clone());
+        outcome.failed.push((stem.clone(), vec![failure]));
+    }
+    plan.import.retain(|stem| !refused_kits.contains(stem));
     let mut removed: Vec<String> = plan.remove.clone();
     // Ownership is the record's: a directory goes only when a record entry names it. What a
     // killed run leaves is covered because the intent record below names every stem before its
@@ -759,6 +973,9 @@ fn sync_table(root: &Path, table: &Table, importer: &str, outcome: &mut Outcome)
             .map(|previous| previous.entries.clone())
             .unwrap_or_default(),
     };
+    for stem in &disowned {
+        intent.entries.remove(stem);
+    }
     for entry in table
         .found
         .iter()
@@ -779,10 +996,20 @@ fn sync_table(root: &Path, table: &Table, importer: &str, outcome: &mut Outcome)
         let _ = remove_dir(&table.to.join(name));
     }
     let mut gone = Vec::new();
+    let mut stuck = Vec::new();
     for stem in removed {
-        match remove_dir(&table.to.join(&stem)) {
+        let removal = match owner(&table.to, table.previous.as_ref(), &stem) {
+            Owner::Ours => remove_dir(&table.to.join(&stem)),
+            // Left where it is; its entry leaves the record.
+            Owner::Foreign => continue,
+            Owner::Unknown(failure) => Err(failure),
+        };
+        match removal {
             Ok(()) => gone.push(stem),
-            Err(failure) => outcome.failed.push((stem, vec![failure])),
+            Err(failure) => {
+                stuck.push(stem.clone());
+                outcome.failed.push((stem, vec![failure]));
+            }
         }
     }
     let removed = gone;
@@ -835,9 +1062,12 @@ fn sync_table(root: &Path, table: &Table, importer: &str, outcome: &mut Outcome)
                 imported_ok.push(&entry.stem);
             }
             Err(diagnostics) => {
-                record
-                    .entries
-                    .insert(entry.stem.clone(), record_entry(entry, Vec::new()));
+                // With no tree there is nothing to own: one made later is someone else's.
+                if leaves_a_tree(&table.to, &entry.stem) {
+                    record
+                        .entries
+                        .insert(entry.stem.clone(), record_entry(entry, Vec::new()));
+                }
                 outcome.failed.push((entry.stem.clone(), diagnostics));
             }
         }
@@ -853,6 +1083,29 @@ fn sync_table(root: &Path, table: &Table, importer: &str, outcome: &mut Outcome)
             record
                 .entries
                 .insert(entry.stem.clone(), record_entry(entry, outputs));
+        }
+    }
+    // A removal that failed stays owned and is retried, unless the folder is now an accepted
+    // kit's under another case: the retry would delete that kit. A kit refused this run keeps its
+    // entry too.
+    for stem in stuck.into_iter().chain(
+        refused_kits
+            .iter()
+            .filter(|stem| !disowned.contains(stem))
+            .cloned(),
+    ) {
+        let taken = table.found.iter().any(|entry| {
+            entry.stem != stem
+                && !refused_kits.contains(&entry.stem)
+                && entry.stem.eq_ignore_ascii_case(&stem)
+                && same_folder(&table.to.join(&entry.stem), &table.to.join(&stem))
+        });
+        let old = table
+            .previous
+            .as_ref()
+            .and_then(|previous| previous.entries.get(&stem));
+        if !taken && let Some(old) = old {
+            record.entries.insert(stem, old.clone());
         }
     }
     // Report in sorted stem order, whatever order the workers finished in.
@@ -995,6 +1248,17 @@ fn rename_retry(from: &Path, to: &Path) -> std::io::Result<()> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_tree_set_aside_by_a_failed_swap_is_still_recorded() {
+        let to = std::env::temp_dir().join(format!("ludion-sync-aside-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&to);
+        std::fs::create_dir_all(&to).unwrap();
+        assert!(!leaves_a_tree(&to, "a"));
+        std::fs::create_dir(to.join(".old-a")).unwrap();
+        assert!(leaves_a_tree(&to, "a"));
+        std::fs::remove_dir_all(&to).unwrap();
+    }
+
     fn entry(stem: &str, hash: &str) -> Entry {
         Entry {
             stem: stem.into(),
@@ -1022,6 +1286,25 @@ mod tests {
                     )
                 })
                 .collect(),
+        }
+    }
+
+    #[test]
+    fn a_trailing_dot_key_needs_a_folder_listed_under_that_name() {
+        let listing = |names: &[&str]| names.iter().map(OsString::from).collect::<Vec<_>>();
+        // Where the dot is dropped, `crate.` resolves to the listed `crate`.
+        assert!(!is_own_folder("crate.", true, &listing(&["crate", "b"])));
+        assert!(!is_own_folder("crate ", true, &listing(&["crate"])));
+        assert!(!is_own_folder("crate.", true, &[]));
+        assert!(is_own_folder(
+            "crate.",
+            true,
+            &listing(&["crate", "Crate."])
+        ));
+        assert!(is_own_folder("crate.", false, &listing(&["b"])));
+        let nowhere = Path::new("no-such-root");
+        for key in [".", "..", "...", "a/.", "../x.", "/x."] {
+            assert!(!key_stays_inside(nowhere, key), "{key}");
         }
     }
 

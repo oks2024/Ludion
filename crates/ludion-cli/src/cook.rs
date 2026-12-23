@@ -303,10 +303,37 @@ fn collect_documents(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> 
     Ok(())
 }
 
+/// What stands at `path`, reached from `root` without following a link.
+pub(crate) enum Walked {
+    /// The first link on the way, `path` itself included.
+    Link(PathBuf),
+    /// Some part does not exist.
+    Missing,
+    Present(std::fs::Metadata),
+}
+
+/// Walks the parts of `path` below `root`, stopping at the first link or missing part. `Err` names
+/// the part that could not be read.
+pub(crate) fn walk_links(root: &Path, path: &Path) -> Result<Walked, (PathBuf, std::io::Error)> {
+    let mut walked = root.to_path_buf();
+    let mut found = None;
+    for part in path.strip_prefix(root).unwrap_or(path).components() {
+        walked.push(part);
+        match std::fs::symlink_metadata(&walked) {
+            Ok(meta) if meta.file_type().is_symlink() => return Ok(Walked::Link(walked)),
+            Ok(meta) => found = Some(meta),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Walked::Missing);
+            }
+            Err(error) => return Err((walked, error)),
+        }
+    }
+    Ok(found.map_or(Walked::Missing, Walked::Present))
+}
+
 /// Refuses `[cook] roots` the walk cannot trust: absent, not a directory, or behind a symbolic link
-/// or junction. `roots` are absolute and below `root`; each component below `root` is checked
-/// without following links. An absent root is never read as an empty one, which would sweep its
-/// maps.
+/// or junction. `roots` are absolute and below `root`. An absent root is never read as an empty
+/// one, which would sweep its maps.
 pub(crate) fn check_roots(root: &Path, roots: &[PathBuf]) -> Vec<Diagnostic> {
     let invalid = |root_path: &Path, why: &str, help: &str| {
         Diagnostic::new(
@@ -317,41 +344,25 @@ pub(crate) fn check_roots(root: &Path, roots: &[PathBuf]) -> Vec<Diagnostic> {
     };
     let mut found = Vec::new();
     for path in roots {
-        let below = path.strip_prefix(root).unwrap_or(path);
-        let mut walked = root.to_path_buf();
-        let mut problem = None;
-        for part in below.components() {
-            walked.push(part);
-            match std::fs::symlink_metadata(&walked) {
-                Ok(meta) if meta.file_type().is_symlink() => {
-                    problem = Some(invalid(
-                        path,
-                        &format!("passes through the link `{}`", display(root, &walked)),
-                        "replace the link with the real directory",
-                    ));
-                }
-                Ok(meta) if walked == *path && !meta.is_dir() => {
-                    problem = Some(invalid(
-                        path,
-                        "is not a directory",
-                        "point the root at a directory, or drop it from `[cook] roots`",
-                    ));
-                }
-                Ok(_) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    problem = Some(invalid(
-                        path,
-                        "does not exist",
-                        "run the import that writes it, or drop the root from `[cook] roots`",
-                    ));
-                }
-                Err(error) => problem = Some(io_failure("read", &walked, &error)),
-            }
-            if problem.is_some() {
-                break;
-            }
+        match walk_links(root, path) {
+            Ok(Walked::Link(link)) => found.push(invalid(
+                path,
+                &format!("passes through the link `{}`", display(root, &link)),
+                "replace the link with the real directory",
+            )),
+            Ok(Walked::Present(meta)) if !meta.is_dir() => found.push(invalid(
+                path,
+                "is not a directory",
+                "point the root at a directory, or drop it from `[cook] roots`",
+            )),
+            Ok(Walked::Present(_)) => {}
+            Ok(Walked::Missing) => found.push(invalid(
+                path,
+                "does not exist",
+                "run the import that writes it, or drop the root from `[cook] roots`",
+            )),
+            Err((part, error)) => found.push(io_failure("read", &part, &error)),
         }
-        found.extend(problem);
     }
     found
 }
