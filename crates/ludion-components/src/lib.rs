@@ -1489,6 +1489,24 @@ pub struct Environment {
     /// A procedural nebula the sky draws over the gradient (default none): see [`Nebula`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nebula: Option<Nebula>,
+    /// What the sky is drawn from (default [`SkyMode::Gradient`]).
+    ///
+    /// The atmosphere is Earth's air lit by the scene's `DirectionalLight`; without one the gradient
+    /// is drawn. Under it the three sky colours are the night sky's floor, and still light the scene.
+    #[serde(default, skip_serializing_if = "is_default_sky_mode")]
+    pub sky: SkyMode,
+}
+
+/// What an [`Environment`]'s sky is drawn from.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SkyMode {
+    /// The three authored colours, blended from the horizon up and down.
+    #[default]
+    Gradient,
+    /// A physical model of Earth's air lit by the scene's sun: blue at noon, red at sunset, and the
+    /// three colours once the air is dark.
+    Atmosphere,
 }
 
 /// A procedural star field on an [`Environment`]: a pure function of the view direction and `seed`,
@@ -1710,6 +1728,7 @@ impl Default for Environment {
             clouds: None,
             stars: None,
             nebula: None,
+            sky: SkyMode::Gradient,
         }
     }
 }
@@ -7497,6 +7516,9 @@ fn exposure_range_default() -> [f32; 2] {
 fn is_default_cloud_mode(value: &CloudMode) -> bool {
     *value == CloudMode::Flat
 }
+fn is_default_sky_mode(value: &SkyMode) -> bool {
+    *value == SkyMode::Gradient
+}
 fn is_default_exposure_mode(value: &ExposureMode) -> bool {
     *value == ExposureMode::Manual
 }
@@ -11291,6 +11313,7 @@ mod tests {
                 coverage: 0.7,
                 ..Nebula::default()
             }),
+            sky: SkyMode::Atmosphere,
         };
         let json = serde_json::to_value(env).unwrap();
         assert_eq!(serde_json::from_value::<Environment>(json).unwrap(), env);
@@ -11377,6 +11400,34 @@ mod tests {
     fn an_unknown_cloud_mode_is_a_schema_error() {
         let registry = builtin_registry();
         let bad = "format: 1\nentities:\n  - components:\n      Environment:\n        clouds:\n          mode: volume\n";
+        let diagnostics = ludion_scene::check(bad, &registry).unwrap_err();
+        assert!(
+            diagnostics.iter().any(|d| d.code.as_str() == "L1014"),
+            "{diagnostics:?}"
+        );
+    }
+
+    #[test]
+    fn sky_mode_is_skipped_at_the_default_and_round_trips() {
+        let gradient = serde_json::to_value(Environment::default()).unwrap();
+        assert!(gradient.get("sky").is_none(), "{gradient}");
+        let atmosphere = Environment {
+            sky: SkyMode::Atmosphere,
+            ..Environment::default()
+        };
+        let json = serde_json::to_value(atmosphere).unwrap();
+        assert_eq!(json["sky"], "atmosphere");
+        assert_eq!(
+            serde_json::from_value::<Environment>(json).unwrap(),
+            atmosphere
+        );
+    }
+
+    #[test]
+    fn an_unknown_sky_mode_is_a_schema_error() {
+        let registry = builtin_registry();
+        let bad =
+            "format: 1\nentities:\n  - components:\n      Environment:\n        sky: physical\n";
         let diagnostics = ludion_scene::check(bad, &registry).unwrap_err();
         assert!(
             diagnostics.iter().any(|d| d.code.as_str() == "L1014"),

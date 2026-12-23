@@ -186,8 +186,32 @@ fn atmosphere_radius(world_y: f32) -> f32 {
     return ATMOSPHERE_BOTTOM + max(world_y, 1.0) * 1e-3;
 }
 
+// How far below the horizon the planet's own ground has fully taken over, in dir.y.
+const ATMOSPHERE_GROUND_BLEND: f32 = 0.15;
+
+// The zenith cosine of the geometric horizon seen from radius `r`.
+fn atmosphere_horizon(r: f32) -> f32 {
+    return -sqrt(max((r - ATMOSPHERE_BOTTOM) * (r + ATMOSPHERE_BOTTOM), 0.0)) / r;
+}
+
+// How far the planet's own ground has taken over along `dir_y`, seen from radius `r`: 0 at and above
+// the horizon, 1 from ATMOSPHERE_GROUND_BLEND below it.
+fn atmosphere_ground_share(dir_y: f32, r: f32) -> f32 {
+    return smoothstep(0.0, ATMOSPHERE_GROUND_BLEND, atmosphere_horizon(r) - dir_y);
+}
+
+// How much of the authored sky shows under the air, for a sun whose direction has this `y`: none with
+// the sun up, all of it from about 6 degrees below the horizon.
+fn atmosphere_night(sun_y: f32) -> f32 {
+    return 1.0 - smoothstep(-0.1, 0.0, sun_y);
+}
+
 // The drawn sky background: the air under a sun of colour `sun_rgb`, and the sun's disc. `sun` is
 // (direction toward it, cos of the disc's half-angle) and `disc` is (intensity, 1 = draw).
+//
+// Just under the horizon a ray meets the planet within a few km, and bare lit ground would show between
+// the last geometry and the sky. Those rays take the light of the horizon itself and give way to the
+// ground over ATMOSPHERE_GROUND_BLEND.
 fn atmosphere_background(
     dir: vec3<f32>,
     cam_y: f32,
@@ -199,7 +223,23 @@ fn atmosphere_background(
     samp: sampler,
 ) -> vec3<f32> {
     let cam_r = atmosphere_radius(cam_y);
-    var color = sun_rgb * SKY_GAIN * atmosphere_sky(dir, cam_r, sun.xyz, t_lut, ms_lut, samp);
+    let ground = atmosphere_ground_share(dir.y, cam_r);
+    var air = vec3<f32>(0.0);
+    if (ground < 1.0) {
+        var lifted = dir;
+        // Raised to just over the horizon with its heading kept. The margin also takes the grazing
+        // rays, which rounding would otherwise stop on the ground within a few km.
+        let y = atmosphere_horizon(cam_r) + 1e-4;
+        if (dir.y < y) {
+            let xz = dir.xz * sqrt((1.0 - y * y) / max(dot(dir.xz, dir.xz), 1e-12));
+            lifted = vec3<f32>(xz.x, y, xz.y);
+        }
+        air = atmosphere_sky(lifted, cam_r, sun.xyz, t_lut, ms_lut, samp);
+    }
+    if (ground > 0.0) {
+        air = mix(air, atmosphere_sky(dir, cam_r, sun.xyz, t_lut, ms_lut, samp), ground);
+    }
+    var color = sun_rgb * SKY_GAIN * air;
 
     if (disc.y > 0.5) {
         let cos_ang = dot(dir, sun.xyz);

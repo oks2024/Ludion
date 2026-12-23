@@ -2259,6 +2259,16 @@ pub struct RenderViewData {
     pub screen_effects: Vec<crate::screen_effect::ScreenEffectData>,
 }
 
+/// What the environment's sky is drawn from.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum SkyMode {
+    /// The environment's three colours.
+    #[default]
+    Gradient,
+    /// The physical atmosphere lit by the sun.
+    Atmosphere,
+}
+
 /// Everything the renderer needs to draw one frame — plain data, no ECS, no paths.
 #[derive(Clone, PartialEq, Debug)]
 pub struct RenderScene {
@@ -2427,6 +2437,9 @@ pub struct RenderScene {
     pub stars: Option<crate::StarsData>,
     /// The environment's nebula, drawn with the stars. `None` draws none, likewise.
     pub nebula: Option<crate::NebulaData>,
+    /// What the environment's sky is drawn from. [`RenderScene::atmosphere_sky`] is what the frame
+    /// draws.
+    pub sky: SkyMode,
     /// `None` for an unlayered frame. A layered frame's main scene holds only the items its camera's
     /// layers draw; this is the full scene and every item's mask, which each secondary view filters.
     pub layered: Option<Box<crate::layers::LayeredSource>>,
@@ -2436,6 +2449,11 @@ pub struct RenderScene {
 }
 
 impl RenderScene {
+    /// Whether the sky is drawn from the atmosphere: it is asked for and there is a sun to light it.
+    pub fn atmosphere_sky(&self) -> bool {
+        self.sky == SkyMode::Atmosphere && self.sun.is_some()
+    }
+
     /// An empty scene with the documented default camera framing for `viewport` (width, height).
     ///
     /// Used when a scene declares no camera: the view looks at the origin from `(0, 2.5, 7)` down
@@ -2486,6 +2504,7 @@ impl RenderScene {
             clouds: None,
             stars: None,
             nebula: None,
+            sky: SkyMode::Gradient,
             layered: None,
             screen_effects: Vec::new(),
         }

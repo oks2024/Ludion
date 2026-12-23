@@ -27,7 +27,8 @@ struct Sky {
     ground: vec4<f32>,
     // xyz = normalized direction toward the sun/moon (−sun travel direction); w = cos(disc half-angle).
     sun_dir: vec4<f32>,
-    // x = disc intensity, y = has-disc flag (1 = draw), zw = pad.
+    // x = disc intensity, y = has-disc flag (1 = draw), z = 1 when the atmosphere is the sky,
+    // w = pad.
     disc: vec4<f32>,
     // xyz = unit world-space camera forward, w = 1 under an orthographic projection (zero otherwise).
     view_forward: vec4<f32>,

@@ -3,6 +3,8 @@
 //! Both textures depend only on constants, so they are baked once, the first frame a scene asks, and
 //! never touched again.
 
+use std::cell::OnceCell;
+
 use ludion_render_graph::Gpu;
 
 use crate::clouds::CLOUD_PERIOD;
@@ -52,24 +54,22 @@ impl SlabMarch {
     }
 }
 
-/// The sky pipeline's group 2 over the baked noise textures, which the bind group keeps alive.
+/// The sky pipeline's group 2 over the baked noise textures.
 pub(crate) struct CloudSlab {
-    bind_group: wgpu::BindGroup,
+    coverage: wgpu::TextureView,
+    detail: wgpu::TextureView,
+    sampler: wgpu::Sampler,
     /// The parameters in group 2: rewritten when the quality tier changes the step counts, so the
     /// textures are never baked twice.
     params: wgpu::Buffer,
-    atmosphere_sky: bool,
+    /// Group 2 under each sky, indexed by whether it is the atmosphere; they differ in the ambient
+    /// table they bind.
+    groups: [OnceCell<wgpu::BindGroup>; 2],
 }
 
 impl CloudSlab {
-    /// Bakes the textures and binds them to `layout` with the atmosphere's `ambient` table.
-    pub(crate) fn new(
-        gpu: &Gpu,
-        layout: &wgpu::BindGroupLayout,
-        ambient: &wgpu::TextureView,
-        march: SlabMarch,
-        atmosphere_sky: bool,
-    ) -> CloudSlab {
+    /// Bakes the textures and writes `march`'s parameters.
+    pub(crate) fn new(gpu: &Gpu, march: SlabMarch) -> CloudSlab {
         let (coverage, detail) = bake(gpu);
         let sampler = gpu.device().create_sampler(&wgpu::SamplerDescriptor {
             label: Some("cloud slab"),
@@ -81,84 +81,80 @@ impl CloudSlab {
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
-        let (bind_group, params) = group(
-            gpu,
-            layout,
-            [&coverage, &detail, ambient],
-            &sampler,
-            march,
-            atmosphere_sky,
-        );
+        let flags = flags(march);
+        let params = gpu.device().create_buffer(&wgpu::BufferDescriptor {
+            label: Some("cloud slab params"),
+            size: std::mem::size_of_val(&flags) as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        gpu.queue()
+            .write_buffer(&params, 0, bytemuck::cast_slice(&flags));
         CloudSlab {
-            bind_group,
+            coverage,
+            detail,
+            sampler,
             params,
-            atmosphere_sky,
+            groups: [OnceCell::new(), OnceCell::new()],
         }
     }
 
     /// Writes new step counts into the parameters.
     pub(crate) fn set_march(&self, gpu: &Gpu, march: SlabMarch) {
-        gpu.queue().write_buffer(
-            &self.params,
-            0,
-            bytemuck::cast_slice(&flags(march, self.atmosphere_sky)),
-        );
+        gpu.queue()
+            .write_buffer(&self.params, 0, bytemuck::cast_slice(&flags(march)));
     }
 
-    pub(crate) fn bind_group(&self) -> &wgpu::BindGroup {
-        &self.bind_group
+    /// Group 2 for this sky, built over `layout` with the atmosphere's `ambient` table (or its
+    /// placeholder) the first time.
+    pub(crate) fn bind_group(
+        &self,
+        gpu: &Gpu,
+        layout: &wgpu::BindGroupLayout,
+        ambient: &wgpu::TextureView,
+        atmosphere: bool,
+    ) -> &wgpu::BindGroup {
+        self.groups[usize::from(atmosphere)].get_or_init(|| self.group(gpu, layout, ambient))
+    }
+
+    fn group(
+        &self,
+        gpu: &Gpu,
+        layout: &wgpu::BindGroupLayout,
+        ambient: &wgpu::TextureView,
+    ) -> wgpu::BindGroup {
+        let view = |binding, view| wgpu::BindGroupEntry {
+            binding,
+            resource: wgpu::BindingResource::TextureView(view),
+        };
+        gpu.device().create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("cloud slab"),
+            layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: shader_gen::SLAB_BINDING,
+                    resource: self.params.as_entire_binding(),
+                },
+                view(shader_gen::SLAB_COVERAGE_BINDING, &self.coverage),
+                view(shader_gen::SLAB_DETAIL_BINDING, &self.detail),
+                view(shader_gen::SLAB_AMBIENT_BINDING, ambient),
+                wgpu::BindGroupEntry {
+                    binding: shader_gen::SLAB_SAMP_BINDING,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+            ],
+        })
     }
 }
 
-fn flags(march: SlabMarch, atmosphere_sky: bool) -> [f32; 4] {
+/// The `SlabParams.flags` lane.
+fn flags(march: SlabMarch) -> [f32; 4] {
     [
-        f32::from(u8::from(atmosphere_sky)),
+        0.0,
         f32::from(u8::from(march.jitter) + 2 * u8::from(march.skip)),
         march.steps.max(1) as f32,
         march.light_steps.max(1) as f32,
     ]
-}
-
-fn group(
-    gpu: &Gpu,
-    layout: &wgpu::BindGroupLayout,
-    [coverage, detail, ambient]: [&wgpu::TextureView; 3],
-    sampler: &wgpu::Sampler,
-    march: SlabMarch,
-    atmosphere_sky: bool,
-) -> (wgpu::BindGroup, wgpu::Buffer) {
-    let device = gpu.device();
-    let flags = flags(march, atmosphere_sky);
-    let params = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("cloud slab params"),
-        size: std::mem::size_of_val(&flags) as u64,
-        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    });
-    gpu.queue()
-        .write_buffer(&params, 0, bytemuck::cast_slice(&flags));
-    let view = |binding, view| wgpu::BindGroupEntry {
-        binding,
-        resource: wgpu::BindingResource::TextureView(view),
-    };
-    let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("cloud slab"),
-        layout,
-        entries: &[
-            wgpu::BindGroupEntry {
-                binding: shader_gen::SLAB_BINDING,
-                resource: params.as_entire_binding(),
-            },
-            view(shader_gen::SLAB_COVERAGE_BINDING, coverage),
-            view(shader_gen::SLAB_DETAIL_BINDING, detail),
-            view(shader_gen::SLAB_AMBIENT_BINDING, ambient),
-            wgpu::BindGroupEntry {
-                binding: shader_gen::SLAB_SAMP_BINDING,
-                resource: wgpu::BindingResource::Sampler(sampler),
-            },
-        ],
-    });
-    (bind_group, params)
 }
 
 /// The coverage field (every mip computed at its own footprint) and the detail noise.

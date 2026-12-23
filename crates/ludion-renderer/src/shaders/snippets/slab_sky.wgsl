@@ -16,7 +16,8 @@ struct Sky {
     ground: vec4<f32>,
     // xyz = normalized direction toward the sun/moon (−sun travel direction); w = cos(disc half-angle).
     sun_dir: vec4<f32>,
-    // x = disc intensity, y = has-disc flag (1 = draw), zw = pad.
+    // x = disc intensity, y = has-disc flag (1 = draw), z = 1 when the atmosphere is the sky,
+    // w = pad.
     disc: vec4<f32>,
     // xyz = unit world-space camera forward, w = 1 under an orthographic projection (zero otherwise).
     view_forward: vec4<f32>,
@@ -47,8 +48,8 @@ struct Sky {
 @group(1) @binding(2) var atmosphere_samp: sampler;
 
 struct SlabParams {
-    // x = 1 when the atmosphere is the sky, y = bit 0 jitters the march's start and bit 1 skips empty
-    // sky (the volume only), z = primary steps, w = steps toward the sun.
+    // x = pad, y = bit 0 jitters the march's start and bit 1 skips empty sky (the volume only),
+    // z = primary steps, w = steps toward the sun.
     flags: vec4<f32>,
 };
 @group(2) @binding(0) var<uniform> slab: SlabParams;
@@ -154,16 +155,18 @@ fn march_slab(
     if (has_sun) {
         ground_sun = sky.cloud_sun.rgb * max(sun_dir.y, 0.0);
     }
+    // About the gradient's mean over the upper hemisphere: two thirds of the way from horizon to zenith.
+    let gradient = sky_gradient(
+        vec3<f32>(0.0, 0.45, 0.0), sky.zenith.rgb, sky.horizon.rgb, sky.ground.rgb);
     if (physical) {
         let uv = atmosphere_multiscatter_uv(
             atmosphere_radius(middle), sun_dir.y, vec2<f32>(textureDimensions(slab_ambient)));
-        above = irradiance * textureSampleLevel(slab_ambient, slab_samp, uv, 0.0).rgb;
+        above = irradiance * textureSampleLevel(slab_ambient, slab_samp, uv, 0.0).rgb
+            + gradient * atmosphere_night(sun_dir.y);
         ground_sun *= atmosphere_transmittance(
             atmosphere_t_lut, atmosphere_samp, atmosphere_radius(0.0), sun_dir.y);
     } else {
-        // About the gradient's mean over the upper hemisphere: two thirds of the way from horizon to zenith.
-        above = sky_gradient(
-            vec3<f32>(0.0, 0.45, 0.0), sky.zenith.rgb, sky.horizon.rgb, sky.ground.rgb);
+        above = gradient;
     }
     // The layer's own shade keeps most of the sun off the ground under a heavy cover.
     ground_sun *= 1.0 - 0.9 * sky.cloud_shape.w;
@@ -220,7 +223,7 @@ fn slab_view_dir(ndc: vec2<f32>) -> vec3<f32> {
 
 // Whether the atmosphere is the sky.
 fn slab_physical() -> bool {
-    return slab.flags.x > 0.5 && sky.cloud_sun.w > 0.5;
+    return sky.disc.z > 0.5;
 }
 
 // The sky behind the clouds along `dir`: the authored gradient, the far field and the sun's disc, or
@@ -236,6 +239,8 @@ fn slab_background(
         color = atmosphere_background(
             dir, sky.cam_pos.y, sky.sun_dir, sky.cloud_sun.rgb, sky.disc.xy,
             atmosphere_t_lut, atmosphere_ms_lut, atmosphere_samp);
+        color += sky_gradient(dir, sky.zenith.rgb, sky.horizon.rgb, sky.ground.rgb)
+            * atmosphere_night(sky.sun_dir.y);
     } else {
         color = sky_gradient(dir, sky.zenith.rgb, sky.horizon.rgb, sky.ground.rgb);
     }
@@ -269,6 +274,16 @@ fn slab_fade(dir: vec3<f32>) -> f32 {
 fn slab_band(color: vec3<f32>, fade: f32) -> vec3<f32> {
     if (sky.cloud_shape.w > 0.0) {
         return mix(color, sky.cloud_color.rgb, sky.cloud_shape.w * (1.0 - fade));
+    }
+    return color;
+}
+
+// Under the atmosphere the band runs on under the horizon, giving way as the planet's ground takes
+// over.
+fn slab_band_below(color: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
+    if (sky.cloud_look.z > 0.5 && sky.cam_pos.y < sky.cloud_look.y && dir.y <= 1e-5) {
+        let ground = atmosphere_ground_share(dir.y, atmosphere_radius(sky.cam_pos.y));
+        return mix(color, sky.cloud_color.rgb, sky.cloud_shape.w * (1.0 - ground));
     }
     return color;
 }

@@ -651,6 +651,7 @@ fn classify(scene: &RenderScene, seen: &mut BTreeSet<&'static str>) {
         clouds,
         stars: _,  // directions only
         nebula: _, // directions only
+        sky: _,    // a mode
         layered,
         screen_effects,
     } = scene;
@@ -1133,6 +1134,7 @@ pub(crate) fn differing(a: &RenderScene, b: &RenderScene) -> Vec<&'static str> {
         clouds,
         stars,
         nebula,
+        sky,
         layered,
         screen_effects
     )

@@ -348,7 +348,6 @@ fn needs_gpu_marched_clouds_clear_is_the_background_and_overcast_is_grey() {
         return;
     };
     for atmosphere in [false, true] {
-        renderer.set_atmosphere_spike(atmosphere);
         // The slab through the layer's mode, the volume through the switch over a flat layer.
         renderer.set_cloud_volume(None);
         check_clear_and_overcast(&renderer, CloudMode::Slab, "slab", atmosphere);
@@ -360,6 +359,13 @@ fn needs_gpu_marched_clouds_clear_is_the_background_and_overcast_is_grey() {
 fn check_clear_and_overcast(renderer: &Renderer, mode: CloudMode, kind: &str, atmosphere: bool) {
     let size = FrameSize::native(PX, PX);
     let layer = |cover| Some(clouds(cover, mode));
+    let sky = |look, up, clouds| {
+        let mut scene = sky(look, up, clouds);
+        if atmosphere {
+            scene.sky = crate::scene::SkyMode::Atmosphere;
+        }
+        scene
+    };
     // Low enough to take in the horizon band as well as the marched sky.
     let look = Vec3::new(0.0, 0.4, -1.0);
     let none = renderer

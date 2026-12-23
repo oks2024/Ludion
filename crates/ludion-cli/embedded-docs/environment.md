@@ -4,7 +4,7 @@ description: The Environment sky and image-based lighting, plus the per-instance
 
 # Environment & sky
 
-**Scope:** The opt-in `Environment` singleton — a procedural gradient sky, an optional sun/moon disc,
+**Scope:** The opt-in `Environment` singleton — a procedural sky (gradient or atmosphere), an optional sun/moon disc,
 the flat ambient term and image-based lighting — and the independent per-instance `Fade` occlusion
 dither. The sun that lights the scene is `ludion docs lighting`; imaging is
 `ludion docs post-processing`; the surfaces being lit are `ludion docs materials`.
@@ -64,6 +64,10 @@ under this sky: the metals reflect the gradient instead of going flat-black, see
 Every field is optional with a behavior-preserving default, so authoring only a sky changes nothing
 else:
 
+- **`sky`** — `gradient` (default) or `atmosphere`: what the sky is drawn from. The atmosphere is Earth's
+  air lit by the scene's `DirectionalLight`; without one the gradient is drawn. Under it the three
+  colors below are the night sky's floor, and still light the scene:
+  [Sky authoring](#sky-authoring-a-gradient-or-the-atmosphere).
 - **`sky_zenith` / `sky_horizon` / `sky_ground`** — linear RGB, HDR-capable (may exceed `1.0`); the
   gradient's color straight up, at the horizon, and straight down (the "ground" hemisphere under the
   horizon). Defaults are already a plausible night sky: a dim night blue (`[0.02, 0.03, 0.06]`), a
@@ -90,16 +94,27 @@ else:
 - **`stars`** / **`nebula`** — procedural far-field layers of the sky (default none):
   [Stars and nebula](#stars-and-nebula).
 
-## Sky authoring: a gradient, not a physical model
+## Sky authoring: a gradient, or the atmosphere
 
-There is no time-of-day, turbidity, or physically-based atmosphere here — you author three colors,
-the same discipline as palette authoring elsewhere in the engine. This is deliberate: turbidity-style
-physical parameters are opaque to an agent choosing a look, and the sky is never an image (an HDRI
-was considered and rejected as a binary asset smuggled in through the back door). The gradient is
-night-capable by construction — a torch-and-moon-lit night district is the intended case, and the
-defaults are already a plausible night sky — so a daytime scene is the same three fields with
-brighter, warmer colors and a bigger, brighter disc; there is no separate "physical" mode alongside
-the authored one.
+By default you author three colors, the same discipline as palette authoring elsewhere in the engine:
+they say exactly what the sky looks like. The gradient is night-capable by construction — a
+torch-and-moon-lit night district is the intended case, and the defaults are already a plausible night
+sky — so a daytime scene is the same three fields with brighter, warmer colors and a bigger, brighter
+disc. The sky is never an image (an HDRI was considered and rejected as a binary asset smuggled in
+through the back door).
+
+`sky: atmosphere` draws a physical model of Earth's air instead, lit by the sun's direction, color and
+intensity: blue at noon, red at sunset, the sun setting behind the horizon. There are no air settings
+to author. As the sun passes below the horizon the three colors come in under the darkening air, and
+from about 6 degrees below they are the night sky. A secondary view without the sun draws the gradient.
+
+Today's limits under the atmosphere:
+
+- Ambient light, reflections and fog read the three gradient colors at every sun height, not the
+  atmosphere: colors authored for night give a dark ambient at noon.
+- The direct sun keeps its authored color and intensity, also low on the horizon and below it: it does
+  not redden or fade by itself, so surfaces and the flat cloud layer stay lit after sunset.
+- A flat cloud layer's grey band over the horizon keeps the layer's `color` at every sun height.
 
 Mechanically, the gradient eases from the horizon color toward the zenith above the horizon and
 toward the ground color under it, and it is drawn as a fullscreen triangle at the far depth plane
@@ -210,10 +225,10 @@ Two seeded layers the sky draws from the view direction alone:
 
 ## What's not here
 
-- **No texture maps or HDRI.** The sky is these authored colors and the procedural layers; an image-based sky
+- **No texture maps or HDRI.** The sky is the authored colors or the atmosphere, with the procedural layers; an image-based sky
   stays behind the textured-PBR trigger (`Plan/phase-11-pbr.md`).
-- **No physical daylight model.** No time-of-day, no turbidity, no sun-angle-from-latitude — author
-  the colors you want, like a palette.
+- **No time of day.** No clock drives the sun, and no turbidity or latitude settings: a game moves the
+  `DirectionalLight` itself.
 - **No occlusion policy.** `Fade` is plumbing; deciding which entities fade, when, and with what
   hysteresis is the game's job — the engine only guarantees the dither is deterministic once you write
   the numbers.

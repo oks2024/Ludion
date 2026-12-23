@@ -1,6 +1,6 @@
 //! Patterns anchored to the world (cloud field, rain, splashes, ripples, terrain maps, shadow and
 //! sprite texel grids) look the same from another render origin. The sky's altitude is
-//! `render::tests::atmosphere`'s: the atmosphere sky is the renderer's dev switch.
+//! `render::tests::atmosphere`'s.
 
 use std::path::{Path, PathBuf};
 

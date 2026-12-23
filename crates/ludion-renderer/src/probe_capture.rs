@@ -15,7 +15,7 @@ use crate::probe::{MAX_PROBES, probe_rank};
 use crate::probe_store;
 use crate::quality::{Quality, QualityParams};
 use crate::render::Renderer;
-use crate::scene::{ProbeWorld, RenderCamera, RenderScene, Silhouettes};
+use crate::scene::{ProbeWorld, RenderCamera, RenderScene, Silhouettes, SkyMode};
 use ludion_core::ids::EntityId;
 
 const CAPTURE_NEAR: f32 = 0.05;
@@ -86,6 +86,7 @@ pub(crate) fn face_scene(scene: &RenderScene, position: Vec3, face: u32) -> Rend
     out.clouds = None;
     out.stars = None;
     out.nebula = None;
+    out.sky = SkyMode::Gradient;
     out.debug_lines.clear();
     out.probes.clear();
     // A face is lit with the anchored box: a fit to a 90° face camera means nothing.
@@ -622,7 +623,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_face_scene_carries_no_stars_or_nebula() {
+    fn a_face_scene_carries_the_gradient_sky_and_no_stars_or_nebula() {
         let mut scene = RenderScene::empty((64, 64));
         scene.stars = Some(crate::StarsData {
             seed: 1,
@@ -636,7 +637,9 @@ pub(crate) mod tests {
             coverage: 0.5,
             scale: 60.0,
         });
+        scene.sky = SkyMode::Atmosphere;
         let face = face_scene(&scene, Vec3::ZERO, 0);
+        assert_eq!(face.sky, SkyMode::Gradient);
         assert!(face.stars.is_none());
         assert!(face.nebula.is_none());
     }

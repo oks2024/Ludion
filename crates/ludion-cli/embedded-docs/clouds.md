@@ -79,7 +79,7 @@ the sky's share of the screen.
   cloud than one overhead. Cover from 0.75 up stays closed.
 - **`color` and the sky.** Broken clouds are shaded by the sky's own colours, easing into `color` between
   `cover` 0.5 and 0.9. So in `slab`, `color` does not change the clouds at `cover` 0.5 or below:
-  darken the sky colours too (see Day and night). Under the physical sky (dev switch) the atmosphere
+  darken the sky colours too (see Day and night). Under `sky: atmosphere` the atmosphere
   lights them at every cover.
 - **The first slab frame** of a run builds the slab's bake pipelines and noise textures (51 MiB, kept for the
   renderer's life); a scene that never asks builds nothing. That frame takes about 8 ms longer than a steady one,

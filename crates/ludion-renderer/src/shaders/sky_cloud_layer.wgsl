@@ -29,6 +29,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
             let uv = vec2<f32>(in.ndc.x * 0.5 + 0.5, 0.5 - in.ndc.y * 0.5);
             color = slab_composite(color, cloud_layer_at(uv), fade);
         }
+    } else if (physical) {
+        color = slab_band_below(color, dir);
     }
     return vec4<f32>(color, 1.0);
 }

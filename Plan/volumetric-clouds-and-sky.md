@@ -2,7 +2,7 @@
 
 > Status: **evaluation complete; verdicts in 2026-12-11** ([Verdicts](#verdicts)). The slab ships as `Clouds.mode: slab`
 > (`Plan/cloud-sky.md` decision 19; shipped in wave 08a); the volume stays dormant behind `LUDION_SPIKE_CLOUDS=volume`; the
-> atmosphere stays behind `LUDION_SPIKE_ATMOSPHERE=1`, an opt-in to come, not started.
+> atmosphere is the opt-in `Environment.sky: atmosphere`.
 
 ## Why
 
@@ -118,7 +118,7 @@ redden with it). Row 4: 21° without clouds. Row 5: away from the sun at 21°, `
 
 **What shipping takes**
 
-*Gradient only:* delete the atmosphere shaders, `atmosphere.rs` and `LUDION_SPIKE_ATMOSPHERE`. A marched cloud mode
+*Gradient only:* delete the atmosphere shaders and `atmosphere.rs`. A marched cloud mode
 then loses its atmosphere path and lights from the gradient.
 
 *The atmosphere:*
@@ -176,10 +176,9 @@ radiance is the authored `sun_disc_intensity`.
 ### Running it
 
 Code: `shaders/snippets/atmosphere.wgsl`, `shaders/atmosphere_lut.wgsl`, `shaders/sky_atmosphere.wgsl` and
-`atmosphere.rs`, all in `ludion-renderer`. The switch is read once, when the renderer is built.
+`atmosphere.rs`, all in `ludion-renderer`. A scene opts in with `sky: atmosphere` on its `Environment`.
 
 ```sh
-export LUDION_SPIKE_ATMOSPHERE=1
 cargo run --release -p ludion-cli -- render --scene examples/gallery/cloud-sky.yaml --width 1920 --height 1080 --out sky.png
 cargo run --release -p ludion-cli -- profile --scene examples/gallery/cloud-sky.yaml --frames 120
 ```
@@ -254,7 +253,7 @@ pass; the jitter is a function of the screen pixel alone.
 - **Horizon**: the march fades out as the flat layer does, and the band under it takes `color` by the cover.
 - **Ambient (owner decision 2026-12-11)**: the light on the shaded side is the sky's, mixed toward `color` (0.75 at the
   base to 1.6 at the top) by `smoothstep(0.5, 0.9, cover)`. A sunless cover-1 zenith then reads 2 % under the flat
-  layer's. Under the atmosphere switch the LUT ambient stays at every cover.
+  layer's. Under the atmosphere sky the LUT ambient stays at every cover.
 - A camera at or above the altitude draws no clouds, like the flat layer. An orthographic camera sees one direction, so
   the march does not jitter.
 
@@ -264,8 +263,8 @@ Code: `shaders/sky_cloud_march.wgsl`, `shaders/sky_cloud_layer.wgsl`, `shaders/s
 
 A scene opts in with `mode: slab` on its `clouds`; the march is 64 steps with 6 toward the sun and a jitter. The dev
 switches that remain: `LUDION_SPIKE_CLOUDS=volume` draws every layer as the volume (with `_STEPS`, `_JITTER`,
-`_LIGHT_STEPS` and `_SKIP` for the volume only), and `LUDION_SPIKE_ATMOSPHERE=1` draws the sky from the atmosphere under
-flat, slab and volume. The look kit (`.exarch/spikes/cloud-look/`) selects the slab through `<scene>-slab.yaml`.
+`_LIGHT_STEPS` and `_SKIP` for the volume only). `sky: atmosphere` draws the sky from the atmosphere under flat, slab
+and volume. The look kit (`.exarch/spikes/cloud-look/`) selects the slab through `<scene>-slab.yaml`.
 
 ```sh
 cargo run --release -p ludion-cli -- render --scene examples/gallery/cloud-sky.yaml --width 1920 --height 1080 --out sky.png
@@ -411,7 +410,7 @@ the screen pixel alone.
 Code: `shaders/sky_volume.wgsl`, `shaders/snippets/cloud_march.wgsl`, `shaders/cloud_bake.wgsl` and `cloud_slab.rs`.
 
 ```sh
-export LUDION_SPIKE_CLOUDS=volume         # with or without LUDION_SPIKE_ATMOSPHERE=1
+export LUDION_SPIKE_CLOUDS=volume         # under either Environment.sky
 export LUDION_SPIKE_CLOUDS_STEPS=128      # primary steps (default 128)
 export LUDION_SPIKE_CLOUDS_JITTER=1       # 0 turns the start offset off
 export LUDION_SPIKE_CLOUDS_LIGHT_STEPS=8  # steps toward the sun (default 8)

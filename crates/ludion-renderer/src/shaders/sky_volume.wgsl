@@ -1,7 +1,7 @@
 // The sky with the cloud layer marched as a deep volume in place of the flat plane. Drawn only under
 // the dev-only `LUDION_SPIKE_CLOUDS=volume` switch
-// (`Plan/volumetric-clouds-and-sky.md`). The background is the physical atmosphere when its switch is
-// on too, else the authored gradient. It holds no state: the march depends on the frame data and the
+// (`Plan/volumetric-clouds-and-sky.md`). The background is the physical atmosphere when it is the sky,
+// else the authored gradient. It holds no state: the march depends on the frame data and the
 // pixel alone.
 
 struct Sky {
@@ -15,7 +15,8 @@ struct Sky {
     ground: vec4<f32>,
     // xyz = normalized direction toward the sun/moon (−sun travel direction); w = cos(disc half-angle).
     sun_dir: vec4<f32>,
-    // x = disc intensity, y = has-disc flag (1 = draw), zw = pad.
+    // x = disc intensity, y = has-disc flag (1 = draw), z = 1 when the atmosphere is the sky,
+    // w = pad.
     disc: vec4<f32>,
     // xyz = unit world-space camera forward, w = 1 under an orthographic projection (zero otherwise).
     view_forward: vec4<f32>,
@@ -46,8 +47,8 @@ struct Sky {
 @group(1) @binding(2) var atmosphere_samp: sampler;
 
 struct SlabParams {
-    // x = 1 when the atmosphere is the sky, y = bit 0 jitters the march's start and bit 1 skips empty
-    // sky (the volume only), z = primary steps, w = light steps (the volume only).
+    // x = pad, y = bit 0 jitters the march's start and bit 1 skips empty sky (the volume only),
+    // z = primary steps, w = light steps (the volume only).
     flags: vec4<f32>,
 };
 @group(2) @binding(0) var<uniform> slab: SlabParams;
@@ -331,12 +332,14 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let far_dir = sky_far_dir(in.ndc, sky.far_inv_view_proj, sky.view_forward);
     let far_pixel_angle = sky_pixel_angle(far_dir);
 
-    let physical = slab.flags.x > 0.5 && sky.cloud_sun.w > 0.5;
+    let physical = sky.disc.z > 0.5;
     var color: vec3<f32>;
     if (physical) {
         color = atmosphere_background(
             dir, sky.cam_pos.y, sky.sun_dir, sky.cloud_sun.rgb, sky.disc.xy,
             atmosphere_t_lut, atmosphere_ms_lut, atmosphere_samp);
+        color += sky_gradient(dir, sky.zenith.rgb, sky.horizon.rgb, sky.ground.rgb)
+            * atmosphere_night(sky.sun_dir.y);
     } else {
         color = sky_gradient(dir, sky.zenith.rgb, sky.horizon.rgb, sky.ground.rgb);
     }
@@ -369,6 +372,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
                 // `color * a + rgb`, faded by `fade`, in the form that adds exactly 0 for a clear ray.
                 color += (cloud.rgb - color * (1.0 - cloud.a)) * fade;
             }
+        } else if (physical && sky.cam_pos.y < bottom && dir.y <= 1e-5) {
+            // Under the atmosphere the band runs on under the horizon, giving way to the ground.
+            let ground = atmosphere_ground_share(dir.y, atmosphere_radius(sky.cam_pos.y));
+            color = mix(color, sky.cloud_color.rgb, sky.cloud_shape.w * (1.0 - ground));
         }
     }
 

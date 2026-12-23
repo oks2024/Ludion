@@ -43,7 +43,7 @@ use ludion_renderer::{
     aspect_ratio,
 };
 use ludion_renderer::{
-    CloudData, DEFAULT_POROSITY, LodSettings, NebulaData, StarsData, drift_offset, lattice,
+    CloudData, DEFAULT_POROSITY, LodSettings, NebulaData, SkyMode, StarsData, drift_offset, lattice,
 };
 use ludion_renderer::{UiClip, UiRotation};
 use ludion_scene::{AtlasDocument, AtlasFilter, ClipSampler, FontMode};
@@ -2383,6 +2383,7 @@ fn extract_inner(
         clouds: extract_clouds(world, &ids, now, origin),
         stars: extract_stars(world, &ids),
         nebula: extract_nebula(world, &ids),
+        sky: extract_sky(world, &ids),
         layered: None,
         screen_effects: screen_effects.frame,
     };
@@ -2924,6 +2925,18 @@ fn extract_nebula(world: &World, ids: &EntityList) -> Option<NebulaData> {
         coverage: nebula.coverage,
         scale: nebula.scale,
     })
+}
+
+/// What the sky of the [`Environment`] that [`extract_environment`] takes is drawn from.
+fn extract_sky(world: &World, ids: &EntityList) -> SkyMode {
+    let sky = ids
+        .with::<Environment>(world)
+        .find_map(|(_, id)| get::<Environment>(world, id))
+        .map(|environment| environment.sky);
+    match sky.unwrap_or_default() {
+        crate::components::SkyMode::Gradient => SkyMode::Gradient,
+        crate::components::SkyMode::Atmosphere => SkyMode::Atmosphere,
+    }
 }
 
 // A game wraps `Clouds::offset` by the component's period, which must be the shader's.
@@ -10842,6 +10855,30 @@ mod tests {
             extracted(&mut world, Some(Stars::default()), Some(Nebula::default()));
         assert_eq!(stars.expect("stars").density, 0.5);
         assert_eq!(nebula.expect("nebula").scale, 60.0);
+    }
+
+    #[test]
+    fn extract_sky_reads_the_environment_mode() {
+        use crate::components::{Environment, SkyMode as Authored};
+        use ludion_ecs::World;
+
+        let mut world = World::new();
+        let sky = world.spawn();
+        assert_eq!(
+            extract_sky(&world, &EntityList::of(&world)),
+            SkyMode::Gradient
+        );
+        for (authored, drawn) in [
+            (Authored::Gradient, SkyMode::Gradient),
+            (Authored::Atmosphere, SkyMode::Atmosphere),
+        ] {
+            let environment = Environment {
+                sky: authored,
+                ..Environment::default()
+            };
+            world.insert(sky, environment).unwrap();
+            assert_eq!(extract_sky(&world, &EntityList::of(&world)), drawn);
+        }
     }
 
     fn game_tick(ticks: u64) -> GameTime {

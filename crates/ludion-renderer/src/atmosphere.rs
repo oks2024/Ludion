@@ -1,4 +1,4 @@
-//! The physical atmosphere's look-up tables, behind the dev-only `LUDION_SPIKE_ATMOSPHERE=1` switch
+//! The physical atmosphere's look-up tables, for a scene whose sky is the atmosphere
 //! (`Plan/volumetric-clouds-and-sky.md`). They depend only on the planet's constants
 //! (`shaders/snippets/atmosphere.wgsl`), so they are baked once, the first frame the atmosphere sky is
 //! drawn, and never touched again. A marched cloud layer under the gradient sky binds 1x1

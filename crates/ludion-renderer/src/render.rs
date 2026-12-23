@@ -738,9 +738,6 @@ pub struct Renderer {
     atmosphere: std::cell::OnceCell<Atmosphere>,
     /// What a march binds in the tables' place under the gradient sky.
     no_atmosphere: std::cell::OnceCell<Atmosphere>,
-    /// The sky is drawn from the atmosphere (the dev switch `LUDION_SPIKE_ATMOSPHERE`), else from the
-    /// authored gradient.
-    atmosphere_sky: bool,
     /// The marched clouds' baked textures and group 2, built the first frame a scene asks for a march
     /// and kept.
     cloud_march: std::cell::OnceCell<CloudSlab>,
@@ -1066,7 +1063,6 @@ impl Renderer {
             ibl,
             atmosphere: std::cell::OnceCell::new(),
             no_atmosphere: std::cell::OnceCell::new(),
-            atmosphere_sky: false,
             cloud_march: std::cell::OnceCell::new(),
             volume_march: None,
             cloud_skip: true,
@@ -1098,7 +1094,6 @@ impl Renderer {
         };
         // Dev-only switches (`Plan/volumetric-clouds-and-sky.md`), read here and nowhere else.
         let var = |name| std::env::var(name).ok();
-        renderer.set_atmosphere_spike(var("LUDION_SPIKE_ATMOSPHERE").is_some_and(|v| v == "1"));
         if var("LUDION_SPIKE_CLOUDS").is_some_and(|v| v == "volume") {
             let default = SlabMarch::default_for(CloudMarchKind::Volume);
             let count = |name, or| var(name).and_then(|v| v.parse().ok()).unwrap_or(or);
@@ -1112,14 +1107,6 @@ impl Renderer {
         Ok(renderer)
     }
 
-    /// Draws the sky from the physical atmosphere, or from the authored gradient. Drops the baked
-    /// tables, which the next frame that needs them rebuilds.
-    pub(crate) fn set_atmosphere_spike(&mut self, on: bool) {
-        self.atmosphere_sky = on;
-        self.atmosphere = std::cell::OnceCell::new();
-        self.cloud_march = std::cell::OnceCell::new();
-    }
-
     /// Draws every cloud layer as the volume with these march parameters, or each as its own mode.
     pub(crate) fn set_cloud_volume(&mut self, march: Option<SlabMarch>) {
         self.volume_march = march;
@@ -1128,8 +1115,8 @@ impl Renderer {
 
     /// What the sky and the march bind for the atmosphere: its tables, or without the atmosphere sky
     /// the placeholders.
-    fn atmosphere_binding(&self) -> Option<&Atmosphere> {
-        if self.atmosphere_sky {
+    fn atmosphere_binding(&self, atmosphere: bool) -> Option<&Atmosphere> {
+        if atmosphere {
             self.atmosphere.get()
         } else {
             self.no_atmosphere.get()
@@ -1164,13 +1151,13 @@ impl Renderer {
     }
 
     /// Builds what a sky drawn with `march` binds, once: the atmosphere's tables under the atmosphere
-    /// sky, else a march's placeholders for them, and the march's baked textures.
-    fn ensure_sky_resources(&self, march: Option<CloudMarchKind>) {
-        if march.is_none() && !self.atmosphere_sky {
+    /// sky (`sky_is_atmosphere`), else a march's placeholders for them, and the march's baked textures.
+    fn ensure_sky_resources(&self, march: Option<CloudMarchKind>, sky_is_atmosphere: bool) {
+        if march.is_none() && !sky_is_atmosphere {
             return;
         }
         let layout = self.layouts.get(LayoutId::AtmosphereLuts);
-        let atmosphere = if self.atmosphere_sky {
+        let atmosphere = if sky_is_atmosphere {
             self.atmosphere
                 .get_or_init(|| Atmosphere::new(&self.gpu, layout))
         } else {
@@ -1178,15 +1165,11 @@ impl Renderer {
                 .get_or_init(|| Atmosphere::placeholder(&self.gpu, layout))
         };
         if march.is_some() {
-            self.cloud_march.get_or_init(|| {
-                CloudSlab::new(
-                    &self.gpu,
-                    self.layouts.get(LayoutId::CloudSlab),
-                    atmosphere.ambient(),
-                    self.slab_march(),
-                    self.atmosphere_sky,
-                )
-            });
+            let layout = self.layouts.get(LayoutId::CloudSlab);
+            let slab = self
+                .cloud_march
+                .get_or_init(|| CloudSlab::new(&self.gpu, self.slab_march()));
+            slab.bind_group(&self.gpu, layout, atmosphere.ambient(), sky_is_atmosphere);
         }
     }
 
@@ -2501,6 +2484,7 @@ impl Renderer {
 
         // Resolve each unique texture the scene references through the content-hash cache: upload on a
         // miss, reuse the cached GPU texture on a hit (see [`Renderer::texture_cache`]).
+        let atmosphere_sky = scene.atmosphere_sky();
         let (textures, mesh_assets, cull_bounds_buf, resolved_env, sky_bg, sky_march) = self
             .observed_phase(&mut observer, FramePhase::Upload, || {
                 let textures = self.resolve_textures(scene, eviction);
@@ -2534,7 +2518,7 @@ impl Renderer {
                     .map(|env| self.sky_bind_group(device, scene, env));
                 let sky_march = sky_bg.as_ref().and_then(|_| self.sky_march(scene));
                 if sky_bg.is_some() {
-                    self.ensure_sky_resources(sky_march);
+                    self.ensure_sky_resources(sky_march, atmosphere_sky);
                 }
                 (
                     textures,
@@ -3027,6 +3011,7 @@ impl Renderer {
             gi_strengths,
             sky_bg,
             sky_march,
+            atmosphere_sky,
             background: scene.background,
             environment: scene.environment,
             post: scene.post.unwrap_or_default(),
@@ -4311,7 +4296,12 @@ impl Renderer {
             horizon: rgb(env.sky_horizon),
             ground: rgb(env.sky_ground),
             sun_dir: [sun_dir.x, sun_dir.y, sun_dir.z, cos_half],
-            disc: [env.sun_disc_intensity, has_disc, 0.0, 0.0],
+            disc: [
+                env.sun_disc_intensity,
+                has_disc,
+                f32::from(u8::from(scene.atmosphere_sky())),
+                0.0,
+            ],
             view_forward: scene.camera.view_forward_lane(),
             cloud_shape,
             cloud_look,
@@ -5255,6 +5245,8 @@ struct FrameRecorder<'a> {
     sky_bg: Option<wgpu::BindGroup>,
     /// The march that draws the sky's cloud layer, `None` for the gradient or the flat layer.
     sky_march: Option<CloudMarchKind>,
+    /// The sky is drawn from the atmosphere ([`RenderScene::atmosphere_sky`]).
+    atmosphere_sky: bool,
     /// A flat linear colour the scene pass clears to in place of the default clear; a secondary view's.
     background: Option<[f32; 3]>,
     /// The scene's `Environment` as plain data, or `None`. The composite reads the sky gradient out of
@@ -7460,7 +7452,7 @@ impl FrameRecorder<'_> {
         if let Some(sky_bg) = &self.sky_bg {
             match (
                 self.sky_march,
-                self.r.atmosphere_binding(),
+                self.r.atmosphere_binding(self.atmosphere_sky),
                 self.r.cloud_march.get(),
             ) {
                 (Some(kind), Some(atmosphere), Some(march)) => {
@@ -7469,12 +7461,18 @@ impl FrameRecorder<'_> {
                         CloudMarchKind::Volume => ShaderId::SkyVolume,
                     }));
                     rp.set_bind_group(ATMOSPHERE_T_LUT_GROUP, atmosphere.bind_group(), &[]);
-                    rp.set_bind_group(SLAB_GROUP, march.bind_group(), &[]);
+                    let slab = march.bind_group(
+                        &self.r.gpu,
+                        self.r.layouts.get(LayoutId::CloudSlab),
+                        atmosphere.ambient(),
+                        self.atmosphere_sky,
+                    );
+                    rp.set_bind_group(SLAB_GROUP, slab, &[]);
                     if let Some(layer) = &cloud_layer {
                         rp.set_bind_group(shader_gen::CLOUD_LAYER_GROUP, layer, &[]);
                     }
                 }
-                (None, Some(atmosphere), _) if self.r.atmosphere_sky => {
+                (None, Some(atmosphere), _) if self.atmosphere_sky => {
                     rp.set_pipeline(self.r.pipeline(ShaderId::SkyAtmosphere));
                     rp.set_bind_group(ATMOSPHERE_T_LUT_GROUP, atmosphere.bind_group(), &[]);
                 }
@@ -8198,7 +8196,7 @@ impl FrameRecorder<'_> {
         };
         let (Some(sky_bg), Some(atmosphere), Some(march)) = (
             &self.sky_bg,
-            self.r.atmosphere_binding(),
+            self.r.atmosphere_binding(self.atmosphere_sky),
             self.r.cloud_march.get(),
         ) else {
             drop(pass.begin_clear(clear));
@@ -8237,7 +8235,13 @@ impl FrameRecorder<'_> {
         rp.set_pipeline(self.r.pipelines[ShaderId::SkyCloudMarch as usize].for_target(format));
         rp.set_bind_group(SKY_GROUP, sky_bg, &[]);
         rp.set_bind_group(ATMOSPHERE_T_LUT_GROUP, atmosphere.bind_group(), &[]);
-        rp.set_bind_group(SLAB_GROUP, march.bind_group(), &[]);
+        let slab = march.bind_group(
+            &self.r.gpu,
+            self.r.layouts.get(LayoutId::CloudSlab),
+            atmosphere.ambient(),
+            self.atmosphere_sky,
+        );
+        rp.set_bind_group(SLAB_GROUP, slab, &[]);
         rp.set_bind_group(shader_gen::CLOUD_DEPTH_GROUP, &depth_bg, &[]);
         rp.draw(0..3, 0..1);
     }

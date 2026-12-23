@@ -165,11 +165,11 @@ pub use scene::{
     MAX_RENDER_VIEWS, MAX_SILHOUETTE_STYLES, MapImage, MeshData, MeshInstance, MeshLod, MeshShape,
     MeshTexture, MeshTextures, MeterData, MeterWeighting, ParticleInstance, PointLightData,
     PostData, ProbeWorld, RenderCamera, RenderScene, RenderViewData, SilhouetteMesh,
-    SilhouettePattern, SilhouetteStyle, Silhouettes, SkinJoint, SpotLightData, SpriteInstance,
-    StaticRange, SunCascadeConfig, SunData, TERRAIN_RECEIVER, TextRun, TextureImage, TextureWrap,
-    TonemapOperator, TrailPoint, TrailRibbon, TrailStrip, UiClip, UiClipBox, UiGlowCurve,
-    UiInstance, UiRotation, UiShapeGeometry, UiShapeGlow, UiShapeGradient, UiShapeSoft,
-    UiShapeStroke, ViewPost, WorldVoxelGrid, aspect_ratio, drop_shadow_fade,
+    SilhouettePattern, SilhouetteStyle, Silhouettes, SkinJoint, SkyMode, SpotLightData,
+    SpriteInstance, StaticRange, SunCascadeConfig, SunData, TERRAIN_RECEIVER, TextRun,
+    TextureImage, TextureWrap, TonemapOperator, TrailPoint, TrailRibbon, TrailStrip, UiClip,
+    UiClipBox, UiGlowCurve, UiInstance, UiRotation, UiShapeGeometry, UiShapeGlow, UiShapeGradient,
+    UiShapeSoft, UiShapeStroke, ViewPost, WorldVoxelGrid, aspect_ratio, drop_shadow_fade,
 };
 pub use scene::{UiPathJoin, UiPathStroke};
 pub use screen_effect::{MAX_SCREEN_EFFECTS, ScreenEffectData, ScreenMask};

@@ -1,7 +1,6 @@
 // The sky background from the physical atmosphere (`snippets/atmosphere.wgsl`): `sky.wgsl`'s
-// fullscreen triangle with the authored gradient and disc replaced. Drawn only under the dev-only
-// `LUDION_SPIKE_ATMOSPHERE=1` switch (`Plan/volumetric-clouds-and-sky.md`). A scene without a sun
-// keeps the gradient.
+// fullscreen triangle with the authored gradient and disc replaced. Drawn when the atmosphere is the
+// sky, which takes a sun (`Plan/volumetric-clouds-and-sky.md`). The gradient is its night floor.
 
 struct Sky {
     // Inverse view-projection, to turn an NDC point back into a world-space view ray.
@@ -14,7 +13,8 @@ struct Sky {
     ground: vec4<f32>,
     // xyz = normalized direction toward the sun/moon (−sun travel direction); w = cos(disc half-angle).
     sun_dir: vec4<f32>,
-    // x = disc intensity, y = has-disc flag (1 = draw), zw = pad.
+    // x = disc intensity, y = has-disc flag (1 = draw), z = 1 when the atmosphere is the sky,
+    // w = pad.
     disc: vec4<f32>,
     // xyz = unit world-space camera forward, w = 1 under an orthographic projection (zero otherwise).
     view_forward: vec4<f32>,
@@ -75,14 +75,11 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let far_dir = sky_far_dir(in.ndc, sky.far_inv_view_proj, sky.view_forward);
     let pixel_angle = sky_pixel_angle(far_dir);
 
-    var color: vec3<f32>;
-    if (sky.cloud_sun.w > 0.5) {
-        color = atmosphere_background(
-            dir, sky.cam_pos.y, sky.sun_dir, sky.cloud_sun.rgb, sky.disc.xy,
-            atmosphere_t_lut, atmosphere_ms_lut, atmosphere_samp);
-    } else {
-        color = sky_gradient(dir, sky.zenith.rgb, sky.horizon.rgb, sky.ground.rgb);
-    }
+    var color = atmosphere_background(
+        dir, sky.cam_pos.y, sky.sun_dir, sky.cloud_sun.rgb, sky.disc.xy,
+        atmosphere_t_lut, atmosphere_ms_lut, atmosphere_samp);
+    color += sky_gradient(dir, sky.zenith.rgb, sky.horizon.rgb, sky.ground.rgb)
+        * atmosphere_night(sky.sun_dir.y);
 
     if (sky.stars.x > 0.0 || sky.nebula_a.w > 0.0) {
         color += sky_far_light(
@@ -117,6 +114,11 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
             }
             color = mix(color, lit, d);
         }
+    }
+    // An overcast's band runs on under the horizon, giving way as the planet's ground takes over.
+    if (sky.cloud_look.z > 0.5 && sky.cam_pos.y < sky.cloud_look.y && dir.y <= 1e-5) {
+        let ground = atmosphere_ground_share(dir.y, atmosphere_radius(sky.cam_pos.y));
+        color = mix(color, sky.cloud_color.rgb, sky.cloud_shape.w * (1.0 - ground));
     }
 
     return vec4<f32>(color, 1.0);

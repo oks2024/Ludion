@@ -171,6 +171,8 @@ pub(crate) fn world_key(
         // `face_scene` drops the far field: a probe captures neither stars nor nebula.
         stars: _,
         nebula: _,
+        // `face_scene` draws the gradient: a probe captures the authored sky.
+        sky: _,
         // layers filter the main frame and the views; a capture draws the scene it is given
         layered: _,
         // `face_scene` drops the screen effects: they filter the displayed frame, never a capture

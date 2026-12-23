@@ -5560,6 +5560,10 @@
             "type": "null"
           }
         ]
+      },
+      "sky": {
+        "description": "What the sky is drawn from (default [`SkyMode::Gradient`]).\n\nThe atmosphere is Earth's air lit by the scene's `DirectionalLight`; without one the gradient\nis drawn. Under it the three sky colours are the night sky's floor, and still light the scene.",
+        "$ref": "#/$defs/SkyMode"
       }
     },
     "$defs": {
@@ -5775,6 +5779,21 @@
             "default": 60.0
           }
         }
+      },
+      "SkyMode": {
+        "description": "What an [`Environment`]'s sky is drawn from.",
+        "oneOf": [
+          {
+            "description": "The three authored colours, blended from the horizon up and down.",
+            "type": "string",
+            "const": "gradient"
+          },
+          {
+            "description": "A physical model of Earth's air lit by the scene's sun: blue at noon, red at sunset, and the\nthree colours once the air is dark.",
+            "type": "string",
+            "const": "atmosphere"
+          }
+        ]
       }
     }
   },
