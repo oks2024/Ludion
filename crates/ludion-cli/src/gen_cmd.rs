@@ -817,9 +817,8 @@ fn latest_runs(project_root: &Path) -> Vec<LatestRun> {
     out
 }
 
-/// The nearest ancestor of the current directory holding a `generation/` folder, or the current
-/// directory itself when none does — the same root a recipe's own `Resolved::project_root` walks
-/// up to, but starting from `cwd` rather than a recipe path.
+/// The nearest folder, from the current one upward, holding `generation/`, or the current one when
+/// none does. Used only to list runs.
 fn find_project_root() -> PathBuf {
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let mut dir = cwd.as_path();

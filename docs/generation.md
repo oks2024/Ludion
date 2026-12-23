@@ -111,10 +111,10 @@ inputs:
 | `format` | yes | `1`, as in every Ludion document. |
 | `kind` | yes | `generation`. |
 | `name` | no | Defaults to the file stem. Names the run folder; must be a plain file stem (`L1162`). |
-| `workflow` | yes | Relative path to the API-format graph, resolved against **this document's own directory** — so a recipe folder moves as a unit. |
+| `workflow` | yes | Relative path to the API-format graph, resolved against **this document's own directory** — so a recipe folder moves as a unit. Must stay inside the project (walking up from the recipe: the first folder holding `ludion.toml`, or the parent of a `generation/` folder, whichever comes first; with neither, the recipe's own), links followed. |
 | `seed` | no | Base seed, integer `>= 0`, default `0`. |
 | `count` | no | Candidates per run, `>= 1`, default `1`. |
-| `images` | no | Name → relative path to a **committed** image, uploaded before submit. |
+| `images` | no | Name → relative path to a **committed** image, uploaded before submit. Same project rule as `workflow`; PNG, JPEG, WebP, GIF, BMP or TIFF by its first bytes. `--image <file>` is exempt. |
 | `inputs` | no | Node title → input name → value. |
 
 **Values are leaf inputs, never edges.** A scalar (string, integer, number, boolean) is passed

@@ -1082,6 +1082,61 @@ fn ludion_in(cwd: &Path, args: &[&str]) -> Output {
         .expect("failed to run the ludion binary")
 }
 
+/// The project root is found from a recipe path relative to the working directory, whether that is
+/// the project or the recipes folder itself.
+#[test]
+fn a_relative_recipe_path_keeps_its_images_inside_the_project() {
+    let mock = Mock::start(MockConfig::default());
+    let root = mock_image_project("relative");
+    for (cwd, recipe) in [
+        (root.clone(), "generation/recipes/idol.gen.yaml"),
+        (root.join("generation/recipes"), "idol.gen.yaml"),
+    ] {
+        let output = ludion_in(&cwd, &["gen", "run", recipe, "--url", &mock.url, "--json"]);
+        let value = one_object(&output);
+        assert!(output.status.success(), "{}", stderr(&output));
+        assert_eq!(
+            value["images"][0]["path"],
+            "generation/references/subject.png"
+        );
+    }
+}
+
+/// Under a folder named `generation`, a recipe outside the project's own still stops at
+/// `ludion.toml`, however its path is spelled.
+#[test]
+fn a_relative_recipe_path_stops_at_the_project_manifest() {
+    let base = std::env::temp_dir().join(format!(
+        "ludion-cli-gen-manifest-root-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&base);
+    let root = base.join("generation/proj");
+    std::fs::create_dir_all(root.join("art")).expect("the art folder");
+    std::fs::write(root.join("ludion.toml"), "name = \"proj\"\n").expect("the manifest");
+    std::fs::copy(fixture("subject.png"), base.join("secret.png")).expect("an outside picture");
+    std::fs::copy(fixture("txt2img.json"), root.join("art/graph.json")).expect("a graph");
+    std::fs::write(
+        root.join("art/x.gen.yaml"),
+        "format: 1\nkind: generation\nworkflow: \"graph.json\"\n\
+         images:\n  subject: \"../../../secret.png\"\n",
+    )
+    .expect("the recipe");
+
+    for (cwd, recipe) in [
+        (root.clone(), "art/x.gen.yaml"),
+        (root.join("art"), "x.gen.yaml"),
+    ] {
+        let output = ludion_in(
+            &cwd,
+            &["gen", "check", recipe, "--url", UNREACHABLE_URL, "--json"],
+        );
+        let value = one_object(&output);
+        assert_eq!(codes_of(&value), vec!["L1162"], "{value:#}");
+        assert_eq!(value["diagnostics"][0]["path"], "/images/subject");
+    }
+}
+
 fn recipe_of(root: &Path) -> String {
     root.join("generation/recipes/idol.gen.yaml")
         .to_str()

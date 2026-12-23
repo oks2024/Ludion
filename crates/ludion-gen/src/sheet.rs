@@ -178,7 +178,9 @@ pub fn compose(
     let mut images = Vec::with_capacity(report.outputs.len());
     for output in &report.outputs {
         let path = report.dir.join(&output.file);
-        let bytes = std::fs::read(&path).map_err(|error| {
+        let file =
+            run::candidate_file(&report.dir, &path).map_err(|diagnostic| vec![diagnostic])?;
+        let bytes = std::fs::read(&file).map_err(|error| {
             vec![
                 Diagnostic::new(
                     code::GENERATION_ACCEPT_REFUSED,

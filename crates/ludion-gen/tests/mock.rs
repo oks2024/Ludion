@@ -19,6 +19,7 @@
 
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use ludion_core::diagnostics::Diagnostic;
@@ -1760,6 +1761,307 @@ fn a_pinned_seed_is_recorded_and_linted() {
         TXT2IMG_RECIPE,
     ));
     assert!(ludion_gen::run::identical_candidates(&varied, 2).is_none());
+}
+
+// --- Paths a recipe or a report names -------------------------------------------------------
+
+/// A folder beside the projects, holding what a recipe must not reach.
+fn outside(name: &str) -> PathBuf {
+    let dir =
+        std::env::temp_dir().join(format!("ludion-gen-outside-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("the outside folder");
+    std::fs::write(dir.join("secret.png"), read_fixture("candidate.png")).expect("a picture");
+    std::fs::write(dir.join("secret.txt"), "a private line").expect("a text file");
+    dir
+}
+
+/// `outside`'s path as a recipe in `generation/recipes` climbs to it.
+fn climb_to(outside: &Path) -> String {
+    format!(
+        "../../../{}",
+        outside.file_name().unwrap().to_string_lossy()
+    )
+}
+
+fn image_project(name: &str, image: &str) -> Project {
+    project(
+        name,
+        "img2img.json",
+        &format!(
+            "format: 1\nkind: generation\nname: portrait\nworkflow: \"{{workflow}}\"\nseed: 3\n\
+             images:\n  subject: \"{image}\"\n\
+             inputs:\n  Load Subject:\n    image:\n      image: subject\n"
+        ),
+    )
+}
+
+/// Resolves and runs the recipe, expecting a refusal at `pointer` that reached no server.
+fn assert_recipe_refused(project: &Project, pointer: &str) {
+    let mock = Mock::start(MockConfig::default());
+    let outcome = ludion_gen::recipe::resolve(&project.recipe).and_then(|resolved| {
+        ludion_gen::run::run(&resolved, &options(&mock.url)).map_err(|e| e.diagnostics)
+    });
+    let uploads = mock.state.uploads.lock().unwrap().clone();
+    assert!(uploads.is_empty(), "uploaded {uploads:?}");
+    let diagnostics = outcome.expect_err("the recipe is refused");
+    assert_eq!(
+        codes(&diagnostics),
+        vec!["L1162"],
+        "{}",
+        joined(&diagnostics)
+    );
+    assert_eq!(diagnostics[0].path.as_deref(), Some(pointer));
+    assert_eq!(mock.state.requests.load(Ordering::SeqCst), 0);
+    assert!(
+        !joined(&diagnostics).contains("a private line"),
+        "no file content in a message"
+    );
+}
+
+#[test]
+fn an_image_climbing_above_the_root_is_refused() {
+    let dir = outside("climb");
+    let project = image_project("image-climb", &format!("{}/secret.png", climb_to(&dir)));
+    assert_recipe_refused(&project, "/images/subject");
+}
+
+#[test]
+fn an_image_at_an_absolute_path_is_refused() {
+    let dir = outside("absolute");
+    let path = dir
+        .join("secret.png")
+        .display()
+        .to_string()
+        .replace('\\', "/");
+    let project = image_project("image-absolute", &path);
+    assert_recipe_refused(&project, "/images/subject");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_image_linking_to_an_outside_file_is_refused() {
+    let dir = outside("file-link");
+    let project = image_project("image-file-link", "link.png");
+    std::os::unix::fs::symlink(
+        dir.join("secret.png"),
+        project.root.join("generation/recipes/link.png"),
+    )
+    .expect("the link");
+    assert_recipe_refused(&project, "/images/subject");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_image_in_a_linked_outside_folder_is_refused() {
+    let dir = outside("folder-link");
+    let project = image_project("image-folder-link", "linked/secret.png");
+    std::os::unix::fs::symlink(&dir, project.root.join("generation/recipes/linked"))
+        .expect("the link");
+    assert_recipe_refused(&project, "/images/subject");
+}
+
+#[test]
+fn a_text_file_as_an_image_is_refused() {
+    let project = image_project("image-text", "notes.txt");
+    std::fs::write(
+        project.root.join("generation/recipes/notes.txt"),
+        "a private line",
+    )
+    .expect("the notes");
+    assert_recipe_refused(&project, "/images/subject");
+}
+
+#[test]
+fn a_text_file_named_png_is_refused() {
+    let project = image_project("image-fake-png", "notes.png");
+    std::fs::write(
+        project.root.join("generation/recipes/notes.png"),
+        "a private line",
+    )
+    .expect("the notes");
+    assert_recipe_refused(&project, "/images/subject");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_workflow_linking_to_an_outside_file_is_refused() {
+    let dir = outside("workflow-link");
+    std::fs::copy(fixtures().join("txt2img.json"), dir.join("txt2img.json")).expect("a graph");
+    let project = project("workflow-link", "txt2img.json", TXT2IMG_RECIPE);
+    let workflow = project.root.join("generation/workflows/txt2img.json");
+    std::fs::remove_file(&workflow).expect("the committed workflow");
+    std::os::unix::fs::symlink(dir.join("txt2img.json"), &workflow).expect("the link");
+    assert_recipe_refused(&project, "/workflow");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_inside_the_project_is_followed_and_recorded_as_spelled() {
+    let mock = Mock::start(MockConfig::default());
+    let project = image_project("image-inner-link", "../recipes/link.png");
+    let references = project.root.join("generation/references");
+    std::fs::create_dir_all(&references).expect("the references folder");
+    std::fs::write(
+        references.join("subject.png"),
+        read_fixture("candidate.png"),
+    )
+    .expect("the reference");
+    std::os::unix::fs::symlink(
+        "../references/subject.png",
+        project.root.join("generation/recipes/link.png"),
+    )
+    .expect("the link");
+
+    let report = ludion_gen::run::run(&resolved(&project), &options(&mock.url))
+        .unwrap_or_else(|d| panic!("the run succeeds:\n{}", joined(&d.diagnostics)));
+    assert_eq!(report.images[0].path, "generation/recipes/link.png");
+    assert_eq!(
+        report.images[0].hash,
+        ludion_gen::recipe::content_hash(&read_fixture("candidate.png"))
+    );
+}
+
+#[test]
+fn an_image_override_is_taken_as_given() {
+    let mock = Mock::start(MockConfig::default());
+    let dir = outside("override");
+    let project = image_project("image-override", "subject.png");
+    std::fs::write(
+        project.root.join("generation/recipes/subject.png"),
+        read_fixture("candidate.png"),
+    )
+    .expect("the committed source");
+    ludion_gen::run::run(
+        &resolved(&project),
+        &RunOptions {
+            image: Some(dir.join("secret.txt")),
+            ..options(&mock.url)
+        },
+    )
+    .unwrap_or_else(|d| panic!("the run succeeds:\n{}", joined(&d.diagnostics)));
+}
+
+/// A clone that sits under a folder named `generation` is still its own project.
+#[test]
+fn a_recipe_outside_the_generation_folder_stays_inside_its_manifest_s_project() {
+    let dir = outside("manifest-root");
+    let root = dir.join("generation/proj");
+    let art = root.join("art");
+    std::fs::create_dir_all(&art).expect("the art folder");
+    std::fs::write(root.join("ludion.toml"), "name = \"proj\"\n").expect("the manifest");
+    std::fs::copy(fixtures().join("img2img.json"), art.join("img2img.json")).expect("a graph");
+    let recipe = art.join("portrait.gen.yaml");
+    std::fs::write(
+        &recipe,
+        "format: 1\nkind: generation\nworkflow: \"img2img.json\"\nimages:\n  \
+         subject: \"../../../secret.png\"\n\
+         inputs:\n  Load Subject:\n    image:\n      image: subject\n",
+    )
+    .expect("the recipe");
+    assert_recipe_refused(&Project { root, recipe }, "/images/subject");
+}
+
+/// A finished run of [`TXT2IMG_RECIPE`], its `run.json` rewritten by `edit`.
+fn edited_run(name: &str, edit: impl FnOnce(&mut Value)) -> (Mock, Project, PathBuf) {
+    let mock = Mock::start(MockConfig::default());
+    let project = project(name, "txt2img.json", TXT2IMG_RECIPE);
+    let report = ludion_gen::run::run(&resolved(&project), &options(&mock.url))
+        .unwrap_or_else(|d| panic!("the run succeeds:\n{}", joined(&d.diagnostics)));
+    let path = report.dir.join("run.json");
+    let mut json: Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).expect("run.json")).expect("JSON");
+    edit(&mut json);
+    std::fs::write(&path, json.to_string()).expect("run.json is rewritten");
+    (mock, project, report.dir)
+}
+
+fn accept_first(project: &Project, dir: &Path) -> Vec<Diagnostic> {
+    let out = project.root.join("assets/one.png");
+    let outcome = ludion_gen::accept(dir, 0, &out, &ludion_ecs::Registry::new(), false);
+    assert!(!out.exists(), "nothing is written at the destination");
+    outcome.expect_err("the accept is refused")
+}
+
+fn assert_candidate_file_refused(name: &str, file: String) {
+    let (mock, project, dir) = edited_run(name, |json| json["outputs"][0]["file"] = file.into());
+    for diagnostics in [
+        accept_first(&project, &dir),
+        ludion_gen::run::fetch(&dir, &mock.url).expect_err("the fetch is refused"),
+    ] {
+        assert_eq!(
+            codes(&diagnostics),
+            vec!["L1172"],
+            "{}",
+            joined(&diagnostics)
+        );
+        assert_eq!(diagnostics[0].path.as_deref(), Some("/outputs/0/file"));
+    }
+}
+
+#[test]
+fn a_report_with_an_absolute_candidate_file_is_refused() {
+    let picture = outside("report-absolute").join("secret.png");
+    assert_candidate_file_refused("report-absolute", picture.display().to_string());
+}
+
+#[test]
+fn a_report_with_a_climbing_candidate_file_is_refused() {
+    assert_candidate_file_refused("report-climbing", "..".to_string());
+}
+
+#[test]
+fn a_report_with_a_separator_in_a_candidate_file_is_refused() {
+    assert_candidate_file_refused("report-separator", "inputs/0000.png".to_string());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_candidate_linking_out_of_the_run_folder_is_refused() {
+    let picture = outside("candidate-link").join("secret.png");
+    let (_mock, project, dir) = edited_run("candidate-link", |_| {});
+    std::fs::remove_file(dir.join("0000.png")).expect("the candidate");
+    std::os::unix::fs::symlink(&picture, dir.join("0000.png")).expect("the link");
+
+    let diagnostics = accept_first(&project, &dir);
+    assert_eq!(
+        codes(&diagnostics),
+        vec!["L1172"],
+        "{}",
+        joined(&diagnostics)
+    );
+    let diagnostics = ludion_gen::sheet::compose(&dir, None, None).expect_err("no sheet");
+    assert_eq!(
+        codes(&diagnostics),
+        vec!["L1172"],
+        "{}",
+        joined(&diagnostics)
+    );
+}
+
+#[test]
+fn a_report_naming_a_recipe_outside_the_project_is_not_reread() {
+    let dir_outside = outside("report-recipe");
+    let climb = format!(
+        "../{}/secret.txt",
+        dir_outside.file_name().unwrap().to_string_lossy()
+    );
+    let (_mock, project, dir) = edited_run("report-recipe", |json| {
+        json["recipe"] = climb.into();
+        json["prompt"] = Value::Null;
+    });
+    let diagnostics = accept_first(&project, &dir);
+    assert_eq!(
+        codes(&diagnostics),
+        vec!["L1172"],
+        "{}",
+        joined(&diagnostics)
+    );
+    assert!(
+        joined(&diagnostics).contains("outside the project"),
+        "{}",
+        joined(&diagnostics)
+    );
 }
 
 // --- The manual lane ------------------------------------------------------------------------

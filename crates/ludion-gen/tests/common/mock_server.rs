@@ -109,6 +109,8 @@ pub struct State {
     /// The server's input directory: stored name to bytes.
     pub files: Mutex<BTreeMap<String, Vec<u8>>>,
     pub next_id: AtomicU32,
+    /// Every connection that sent a request line, whatever it asked for.
+    pub requests: AtomicUsize,
     /// How many `/queue` requests have arrived, for `queue_failures`.
     pub queue_calls: AtomicUsize,
     /// Set by [`Mock::release_submits`]; a held `/prompt` waits on it.
@@ -145,6 +147,7 @@ impl Mock {
             uploads: Mutex::new(Vec::new()),
             files: Mutex::new(BTreeMap::new()),
             next_id: AtomicU32::new(0),
+            requests: AtomicUsize::new(0),
             queue_calls: AtomicUsize::new(0),
             released: Mutex::new(false),
             release_signal: Condvar::new(),
@@ -189,6 +192,7 @@ fn serve(stream: TcpStream, state: Arc<State>) {
     let Some(request_line) = peek_request_line(&stream) else {
         return;
     };
+    state.requests.fetch_add(1, Ordering::SeqCst);
     if request_line.starts_with("GET /ws") {
         serve_websocket(stream, &state, &request_line);
         return;

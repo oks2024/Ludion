@@ -128,10 +128,12 @@ pub fn accept(
             ),
         ]);
     }
+    let file = run::candidate_file(&report.dir, &source).map_err(|diagnostic| vec![diagnostic])?;
     if report.kind == OutputKind::Mesh.as_str() {
+        // The importer is given the spelled path: it names what it reads after it, and prints it.
         return accept_mesh(&report, output, &source, out, registry, allow_lossy);
     }
-    accept_image(&report, output, &source, out)
+    accept_image(&report, output, &source, &file, out)
 }
 
 /// Freezes an image candidate: the PNG through the workspace's one encode path, its provenance in a
@@ -140,6 +142,7 @@ fn accept_image(
     report: &RunReport,
     output: &RunOutput,
     source: &Path,
+    file: &Path,
     out: &Path,
 ) -> Result<Accepted, Vec<Diagnostic>> {
     let sidecar = with_suffix(out, ORIGIN_SUFFIX);
@@ -151,7 +154,7 @@ fn accept_image(
 
     let origin = provenance(report, output)?;
 
-    let bytes = std::fs::read(source).map_err(|error| {
+    let bytes = std::fs::read(file).map_err(|error| {
         vec![refused(format!(
             "could not read `{}`: {error}",
             source.display()
@@ -483,6 +486,18 @@ fn recorded_images(report: &RunReport) -> Vec<OriginImage> {
 fn reread_recipe(report: &RunReport) -> Result<Rereads, Vec<Diagnostic>> {
     let root = recipe::project_root(&report.dir);
     let recipe_path = normalize(&root.join(&report.recipe));
+    // A missing recipe is left to `resolve`, which says so.
+    if recipe::relative_to(&root, &recipe_path).is_none()
+        || matches!(recipe::real_path_within(&root, &recipe_path), Ok(None))
+    {
+        return Err(vec![
+            refused(format!(
+                "run `{}`'s `run.json` names the recipe `{}`, which is outside the project",
+                report.run_id, report.recipe
+            ))
+            .with_help("run the recipe again and accept from the new run"),
+        ]);
+    }
     let resolved = recipe::resolve(&recipe_path).map_err(|causes| {
         vec![
             refused(format!(
@@ -572,7 +587,8 @@ fn legacy_images(
     resolved
         .images
         .iter()
-        .map(|(name, path)| {
+        .zip(&resolved.image_real_paths)
+        .map(|((name, path), image)| {
             let file = path
                 .file_name()
                 .map(|file| file.to_string_lossy().to_string())
@@ -589,7 +605,7 @@ fn legacy_images(
                 ]
             })?;
             // The run may have fed a `--image` scratch of the same file name instead.
-            if std::fs::read(path).ok().as_deref() != Some(bytes.as_slice()) {
+            if std::fs::read(image).ok().as_deref() != Some(bytes.as_slice()) {
                 return Err(vec![
                     refused(format!(
                         "run `{}` predates the image record, and its copy of the image `{name}` \
@@ -909,6 +925,9 @@ inputs:
       image: subject
 ";
 
+    /// The declared reference: a PNG's opening bytes are all `resolve` reads of it.
+    const REFERENCE: &[u8] = b"\x89PNG\r\n\x1a\nreference";
+
     /// A run from before the `images` record: the recipe declares an image and the run folder holds
     /// its byte copy under `inputs/`, but `run.json` has no snapshot of the prompt, inputs or images.
     fn legacy_image_run(name: &str) -> Fixture {
@@ -924,15 +943,12 @@ inputs:
         std::fs::create_dir_all(root.join("generation/references")).expect("the references folder");
         std::fs::write(
             root.join("generation/references/idol-reference.png"),
-            b"reference",
+            REFERENCE,
         )
         .expect("the reference");
         std::fs::create_dir_all(fixture.run_dir.join("inputs")).expect("the inputs folder");
-        std::fs::write(
-            fixture.run_dir.join("inputs/idol-reference.png"),
-            b"reference",
-        )
-        .expect("the copy");
+        std::fs::write(fixture.run_dir.join("inputs/idol-reference.png"), REFERENCE)
+            .expect("the copy");
 
         let resolved = recipe::resolve(&root.join("generation/recipes/idol.gen.yaml"))
             .expect("the recipe resolves");
@@ -959,7 +975,7 @@ inputs:
         let image = &accepted.origin.images[0];
         assert_eq!(image.name, "subject");
         assert_eq!(image.path, "generation/references/idol-reference.png");
-        assert_eq!(image.hash, recipe::content_hash(b"reference"));
+        assert_eq!(image.hash, recipe::content_hash(REFERENCE));
     }
 
     #[test]

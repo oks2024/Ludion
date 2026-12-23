@@ -17,12 +17,13 @@ use std::time::{Duration, Instant};
 use ludion_core::atomic::write_atomic;
 use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
+use ludion_core::paths::stem_refusal;
 use ludion_scene::{GENERATION_MAX_COUNT, GenerationDocument, InputValue, ScalarValue};
 use serde::{Deserialize, Serialize};
 
 use crate::client::{Client, JobState, OutputFile, upload_name};
 use crate::clock::Stamp;
-use crate::recipe::{Resolved, content_hash, relative_to, workflow_outside_root};
+use crate::recipe::{Resolved, content_hash, real_path_within, relative_to, workflow_outside_root};
 use crate::workflow::{Graph, OutputKind, SeedUse, apply, graph_hash, with_seed};
 
 /// The `--timeout` a run takes when none is given. A diffusion candidate is seconds; a mesh chain
@@ -425,8 +426,8 @@ pub fn run(resolved: &Resolved, opts: &RunOptions) -> Result<RunReport, RunError
     let mut uploaded = BTreeMap::new();
     let mut image_records = Vec::with_capacity(images.len());
     let mut kept = Vec::with_capacity(images.len());
-    for (name, path) in &images {
-        let bytes = std::fs::read(path).map_err(|error| vec![unreadable_image(path, &error)])?;
+    for (name, path, file) in &images {
+        let bytes = std::fs::read(file).map_err(|error| vec![unreadable_image(path, &error)])?;
         image_records.push(image_record(&root, &resolved.doc, name, path, &bytes));
         let upload = upload_name(path, &bytes);
         uploaded.insert(
@@ -660,11 +661,11 @@ pub fn fetch(run_dir: &Path, url: &str) -> Result<RunReport, Vec<Diagnostic>> {
     Ok(report)
 }
 
-/// Reads a run folder's `run.json`.
+/// Reads a run folder's `run.json`. Every `outputs[].file` is a bare file name of that folder.
 ///
 /// # Errors
 /// [`code::GENERATION_ACCEPT_REFUSED`] when the folder is missing, holds no report, or holds one
-/// that will not parse.
+/// that will not parse or names a candidate by anything but a file name.
 pub fn read_report(run_dir: &Path) -> Result<RunReport, Vec<Diagnostic>> {
     let path = run_dir.join(REPORT_FILE);
     let source = std::fs::read_to_string(&path).map_err(|e| {
@@ -688,6 +689,25 @@ pub fn read_report(run_dir: &Path) -> Result<RunReport, Vec<Diagnostic>> {
             .with_help("delete the run folder and submit the recipe again"),
         ]
     })?;
+    for (index, output) in report.outputs.iter().enumerate() {
+        if let Some(refusal) = stem_refusal(&output.file) {
+            return Err(vec![
+                Diagnostic::new(
+                    code::GENERATION_ACCEPT_REFUSED,
+                    format!(
+                        "`{}`: `outputs[{index}].file` is `{}`, which {}",
+                        path.display(),
+                        output.file,
+                        refusal.describe()
+                    ),
+                )
+                .with_path(format!("/outputs/{index}/file"))
+                .with_help(
+                    "a run names each candidate by its file in the run folder; run the recipe again",
+                ),
+            ]);
+        }
+    }
     report.dir = run_dir.to_path_buf();
     Ok(report)
 }
@@ -1083,12 +1103,37 @@ pub(crate) fn project_relative(root: &Path, path: &Path) -> String {
     })
 }
 
-/// The declared `images:` entries, with `--image` replacing the first one.
+/// The file to open for the candidate at `source`, refused when it is a link leading out of the
+/// run folder.
+pub(crate) fn candidate_file(run_dir: &Path, source: &Path) -> Result<PathBuf, Diagnostic> {
+    let refused = |message| Diagnostic::new(code::GENERATION_ACCEPT_REFUSED, message);
+    match real_path_within(run_dir, source) {
+        Ok(Some(file)) => Ok(file),
+        Ok(None) => Err(refused(format!(
+            "candidate `{}` is a link leading out of its run folder",
+            source.display()
+        ))
+        .with_help("run the recipe again to produce the candidate")),
+        Err(error) => Err(refused(format!(
+            "could not read candidate `{}`: {error}",
+            source.display()
+        ))
+        .with_help("the run folder is scratch and may have been cleaned; run the recipe again")),
+    }
+}
+
+/// The declared `images:` entries as `(name, path as spelled, file to open)`, with `--image`
+/// replacing the first one.
 fn image_sources(
     resolved: &Resolved,
     override_path: Option<&Path>,
-) -> Result<Vec<(String, PathBuf)>, Vec<Diagnostic>> {
-    let mut images = resolved.images.clone();
+) -> Result<Vec<(String, PathBuf, PathBuf)>, Vec<Diagnostic>> {
+    let mut images: Vec<_> = resolved
+        .images
+        .iter()
+        .zip(&resolved.image_real_paths)
+        .map(|((name, path), file)| (name.clone(), path.clone(), file.clone()))
+        .collect();
     let Some(path) = override_path else {
         return Ok(images);
     };
@@ -1117,6 +1162,7 @@ fn image_sources(
         ]);
     }
     images[0].1 = path.to_path_buf();
+    images[0].2 = path.to_path_buf();
     Ok(images)
 }
 

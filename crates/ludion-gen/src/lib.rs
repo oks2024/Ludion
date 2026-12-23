@@ -28,7 +28,7 @@
 //! |---|---|---|
 //! | `L1038` | [`run`](mod@run), [`accept`](mod@accept), [`sheet`] | a run folder, candidate, `run.json`, contact sheet or accepted file could not be written or encoded |
 //! | `L1161` | [`recipe`] | the recipe's structure is wrong (a missing key, a wrong type, an unknown key) |
-//! | `L1162` | [`recipe`], [`run`](mod@run) | a path the recipe names does not resolve, or lies outside the project root |
+//! | `L1162` | [`recipe`], [`run`](mod@run) | a path the recipe names does not resolve, or lies outside the project root once links are followed, or an image is not a picture |
 //! | `L1163` | [`workflow`] | the workflow file is not an API-format graph (a UI export) |
 //! | `L1164` | [`workflow`] | a node class the server does not have |
 //! | `L1165` | [`workflow`] | a required input unset, or an override the input's type refuses |
@@ -38,7 +38,7 @@
 //! | `L1169` | [`run`](mod@run) | a job failed on the server, is lost, or finished and wrote no file |
 //! | `L1170` | [`client`], [`run`](mod@run) | the follow outlived its budget, or a fetch found a job still queued; `gen status` / `gen fetch` recover |
 //! | `L1171` | [`workflow`], [`sheet`] | no output node (or only a preview), both kinds in one graph, or a sheet of a mesh run or a run with no candidate |
-//! | `L1172` | [`accept`](mod@accept) | an accept was refused: a failed or unfinished run, an index outside it, a destination that exists, or an old report that cannot be re-read faithfully |
+//! | `L1172` | [`accept`](mod@accept) | an accept was refused: a failed or unfinished run, an index outside it, a destination that exists, a `run.json` or candidate that leads out of its folder, or an old report that cannot be re-read faithfully |
 //! | `L1217` | [`workflow`] | an `images:` entry no `inputs:` override binds |
 //! | `L1266` | [`run`](mod@run) | a warning: `count` above 1 and no seed input takes the run's seed, so the candidates are identical |
 //!
