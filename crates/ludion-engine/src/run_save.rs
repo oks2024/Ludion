@@ -303,7 +303,8 @@ pub(crate) fn consume(path: &Path) -> Result<Option<PathBuf>, String> {
 pub(crate) fn backup_stale_resuming(path: &Path) {
     let parked = resuming_path(path);
     if parked.exists() {
-        let _ = crate::player_profile::backup_file(&parked);
+        use crate::player_profile::{BackupAt, BackupMode, backup_file};
+        let _ = backup_file(&parked, BackupMode::Move, BackupAt::Load);
     }
 }
 
@@ -322,34 +323,60 @@ pub(crate) fn read_pending(path: &Path) -> Option<SuspendInfo> {
     })
 }
 
+/// Why a suspended run is not resumed.
+#[derive(Debug)]
+pub(crate) struct ResumeRefusal {
+    /// Player-readable.
+    pub reason: String,
+    /// The bytes could not be read, so nothing is known to be wrong with the file.
+    pub unread: bool,
+}
+
+impl From<String> for ResumeRefusal {
+    fn from(reason: String) -> Self {
+        ResumeRefusal {
+            reason,
+            unread: false,
+        }
+    }
+}
+
 /// Reads the suspended run for a resume: the snapshot to restore (with held and pending input
-/// removed, so the restore installs an idle input) and its frame. The `Err` is the player-readable
-/// refusal reason.
+/// removed, so the restore installs an idle input) and its frame.
 pub(crate) fn read_resume(
     path: &Path,
     current: &BuildStamp,
-) -> Result<(FrameIndex, Value), String> {
+) -> Result<(FrameIndex, Value), ResumeRefusal> {
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Err("there is no suspended run".to_string());
+            return Err("there is no suspended run".to_string().into());
         }
-        Err(e) => return Err(format!("the suspended run file is unreadable: {e}")),
+        Err(e) => {
+            return Err(ResumeRefusal {
+                reason: format!("the suspended run file is unreadable: {e}"),
+                unread: e.kind() != std::io::ErrorKind::InvalidData,
+            });
+        }
     };
     let file: RunSaveFile = serde_json::from_str(&text)
         .map_err(|e| format!("the suspended run file is unreadable: {e}"))?;
     if file.format > RUN_SAVE_FORMAT {
-        return Err("the suspended run was written by a newer version".to_string());
+        return Err("the suspended run was written by a newer version"
+            .to_string()
+            .into());
     }
     if let Some(reason) = stamp_mismatch(&file.build, current) {
-        return Err(reason);
+        return Err(reason.into());
     }
     let mut snapshot = file.snapshot;
     let frame = snapshot
         .get("frame")
         .and_then(Value::as_u64)
         .ok_or_else(|| {
-            "the suspended run file is unreadable: its snapshot has no frame".to_string()
+            ResumeRefusal::from(
+                "the suspended run file is unreadable: its snapshot has no frame".to_string(),
+            )
         })?;
     if let Some(object) = snapshot.as_object_mut() {
         object.remove("input");
@@ -485,11 +512,11 @@ mod tests {
         let path = dir.join("suspend.json");
         let _ = std::fs::remove_file(&path);
         let here = stamp("0.1.0", 1);
-        let err = read_resume(&path, &here).unwrap_err();
+        let err = read_resume(&path, &here).unwrap_err().reason;
         assert!(err.contains("no suspended run"), "{err}");
 
         std::fs::write(&path, "not json").unwrap();
-        let err = read_resume(&path, &here).unwrap_err();
+        let err = read_resume(&path, &here).unwrap_err().reason;
         assert!(err.contains("unreadable"), "{err}");
 
         let info = SuspendInfo {
@@ -503,15 +530,20 @@ mod tests {
         assert_eq!(frame, FrameIndex::new(8));
         assert_eq!(value, json!({ "frame": 8, "rng": 3 }));
 
-        let err = read_resume(&path, &stamp("0.2.0", 1)).unwrap_err();
+        let err = read_resume(&path, &stamp("0.2.0", 1)).unwrap_err().reason;
         assert!(err.contains("saved by engine"), "{err}");
 
         std::fs::write(&path, encode(&info, json!({ "rng": 3 }))).unwrap();
-        assert!(read_resume(&path, &here).unwrap_err().contains("no frame"));
+        assert!(
+            read_resume(&path, &here)
+                .unwrap_err()
+                .reason
+                .contains("no frame")
+        );
 
         let newer = encode(&info, snapshot).replacen("\"format\":1", "\"format\":2", 1);
         std::fs::write(&path, newer).unwrap();
-        let err = read_resume(&path, &here).unwrap_err();
+        let err = read_resume(&path, &here).unwrap_err().reason;
         assert!(err.contains("newer version"), "{err}");
         let _ = std::fs::remove_dir_all(&dir);
     }

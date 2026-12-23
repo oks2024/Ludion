@@ -1,14 +1,15 @@
 //! In-window replay playback: `EngineBuilder::replay_playback` installs a `ReplayPlayback` resource; a
 //! persisting host turns its own live engine into the replay of a recording and back.
 
+use super::player_profile::block_backup;
 use ludion_core::ids::EntityId;
 use ludion_core::rng::DeterministicRng;
 use ludion_core::time::FrameIndex;
 use ludion_ecs::{SystemCtx, World};
 use ludion_engine::{
-    Engine, EngineBuilder, PlaybackInput, PlaybackOutcome, PlaybackSpeed, Profile, ReplayPlayback,
-    ReplayPlaybackConfig, RunRecording, RunRecordingConfig, Shutdown, replay_hashes_with,
-    replay_with,
+    CheckpointConfig, Checkpoints, Engine, EngineBuilder, PlaybackInput, PlaybackOutcome,
+    PlaybackSpeed, Profile, ReplayPlayback, ReplayPlaybackConfig, RunRecording, RunRecordingConfig,
+    Shutdown, replay_hashes_with, replay_with,
 };
 use ludion_protocol::{
     Command, ResponseBody,
@@ -1131,4 +1132,91 @@ fn a_replay_by_a_persisting_builder_never_writes_the_players_profile() {
         !engine.profile_save_log().is_empty(),
         "the replayed world still asks for its save"
     );
+}
+
+/// [`saving_game`] that also captures on tick 2, persists on tick 3 and discards the disk slot on
+/// tick 4.
+fn checkpointing_game(dir: &Path) -> EngineBuilder {
+    saving_game(dir)
+        .checkpoints(CheckpointConfig { max_slots: 4 })
+        .system("disk_on_tick", |world: &mut World, ctx: &SystemCtx| {
+            let Some(checkpoints) = world.resource_mut::<Checkpoints>() else {
+                return;
+            };
+            match ctx.frame.as_u64() {
+                2 => checkpoints.capture("a"),
+                3 => checkpoints.persist("a"),
+                4 => checkpoints.discard_disk(),
+                _ => {}
+            }
+        })
+}
+
+#[test]
+fn a_playback_neither_writes_nor_backs_up_a_refused_save() {
+    let dir = fresh_dir("refused-playback");
+    std::fs::write(dir.join("probe.yaml"), PROBE_HUB).unwrap();
+    let mut engine = checkpointing_game(&dir).build().unwrap();
+    engine.load_inline_scene(PROBE_HUB).unwrap();
+    engine
+        .world_mut()
+        .resource_mut::<RunRecording>()
+        .unwrap()
+        .start("run");
+    for _ in 0..6 {
+        engine.advance_live();
+    }
+    engine
+        .world_mut()
+        .resource_mut::<RunRecording>()
+        .unwrap()
+        .stop();
+    engine.advance_live();
+    drop(engine);
+
+    let profile = dir.join("save/profile.yaml");
+    let checkpoint = dir.join("save/checkpoint.json");
+    let old_profile: &[u8] = b"format: 1\n\xff\xfe";
+    let old_checkpoint: &[u8] = b"{ not json";
+    std::fs::write(&profile, old_profile).unwrap();
+    std::fs::write(&checkpoint, old_checkpoint).unwrap();
+    let profile_backup = block_backup(&profile);
+    let checkpoint_backup = block_backup(&checkpoint);
+
+    let mut engine = checkpointing_game(&dir).build().unwrap();
+    engine.load_inline_scene(PROBE_HUB).unwrap();
+    std::fs::remove_dir(&profile_backup).unwrap();
+    std::fs::remove_dir(&checkpoint_backup).unwrap();
+
+    playback(&mut engine).play("run", "probe.yaml");
+    engine.advance_live();
+    assert_eq!(engine.playing(), Some("run"));
+    while engine.playing().is_some() {
+        engine.advance_live();
+    }
+    assert_eq!(std::fs::read(&profile).unwrap(), old_profile);
+    assert_eq!(std::fs::read(&checkpoint).unwrap(), old_checkpoint);
+    assert!(!profile_backup.exists() && !checkpoint_backup.exists());
+
+    engine
+        .world_mut()
+        .resource_mut::<Profile<Save>>()
+        .unwrap()
+        .save();
+    engine
+        .world_mut()
+        .resource_mut::<Checkpoints>()
+        .unwrap()
+        .capture("b");
+    engine.advance_live();
+    engine
+        .world_mut()
+        .resource_mut::<Checkpoints>()
+        .unwrap()
+        .persist("b");
+    engine.advance_live();
+    assert_eq!(std::fs::read(&profile_backup).unwrap(), old_profile);
+    assert_eq!(std::fs::read(&checkpoint_backup).unwrap(), old_checkpoint);
+    assert_ne!(std::fs::read(&profile).unwrap(), old_profile);
+    assert_ne!(std::fs::read(&checkpoint).unwrap(), old_checkpoint);
 }

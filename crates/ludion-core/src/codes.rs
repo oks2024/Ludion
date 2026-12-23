@@ -428,10 +428,11 @@ pub mod code {
     /// restore wins. A warning.
     pub const CHECKPOINT_SWITCH_DROPPED: DiagnosticCode = DiagnosticCode::new("L4205");
     /// `L4208` — the checkpoint disk slot or a checkpoint file could not be written or removed. The
-    /// previous whole file stays and the next request retries. An error.
+    /// previous file stays (or is in its backup) and the next request retries. An error.
     pub const CHECKPOINT_DISK_WRITE_FAILED: DiagnosticCode = DiagnosticCode::new("L4208");
     /// `L4209` — a disk checkpoint or checkpoint file was not loaded; it was backed up (or kept: at
-    /// boot for a named file, or while a recording is open) and the world is untouched. A warning.
+    /// boot for a named file, while a recording is open, or when the backup fails) and the world is
+    /// untouched. A warning.
     pub const CHECKPOINT_DISK_LOAD_REFUSED: DiagnosticCode = DiagnosticCode::new("L4209");
     /// `L4210` — a `checkpoint.*` command reached an engine that did not opt in with `.checkpoints()`.
     pub const CHECKPOINTS_NOT_ENABLED: DiagnosticCode = DiagnosticCode::new("L4210");
@@ -6652,8 +6653,11 @@ backup and copy them across; a minimal file is:
         explanation: "\
 The player settings file (`save/settings.yaml`) could not be honored at all: it is not parseable,
 its envelope is malformed (`L1700`), a value has the wrong shape, or its `format` is newer than this
-engine reads. The engine renamed it aside as `settings.yaml.bak.<hash>` and started from defaults. The
-game still boots and the player's bytes are kept.
+engine reads. The engine renamed it aside as `settings.yaml.bak.<hash>` and started from defaults.
+A file that cannot be read is left where it is, and the next `save()` moves it aside before writing
+(`.bak.unread-<n>` if it still cannot be read). The game still boots and the player's bytes are kept:
+if the rename fails, the file is left in place and nothing is written over it until a later `save()`
+has backed it up (`L4343` meanwhile).
 
 Fix: nothing is required. To recover the old values, reconcile the backup with the new file by hand.",
     },
@@ -6700,6 +6704,8 @@ A saved player profile (`save/profile.yaml`, the persistent save state a game re
 `profile::<P>`) could not be loaded as it was written on disk, so the engine started a fresh profile from
 `P::default()`. A persisting host first renames the file aside as a backup
 (`profile.yaml.bak.<content-hash>`); any other engine, or a failed rename, leaves the file in place.
+A file that cannot be read also stays in place, and the next save moves it aside before writing
+(`profile.yaml.bak.unread-<n>` if it still cannot be read).
 The game still boots — this is a warning, never a hard failure — and the player's original bytes are
 never destroyed.
 
@@ -6714,9 +6720,11 @@ triggers this code. The default-profile path is only taken when the file cannot 
   - the file's `format` version is newer than this engine reads — an older build must not silently
     downgrade a save a newer build wrote.
 
-Fix: nothing is required — the game runs on a fresh default profile and the next save overwrites it.
-To recover the old values, open the `profile.yaml.bak.<hash>` sibling (or, when no backup was made,
-the untouched `profile.yaml`) and reconcile it by hand.",
+Fix: nothing is required — the game runs on a fresh default profile. A save replaces a file only after
+it is backed up; while the backup fails, nothing is written (`L1122`, whose help names the path to
+move away). To recover the old values, open
+the `profile.yaml.bak.<hash>` sibling (or, when no backup was made, the untouched `profile.yaml`) and
+reconcile it by hand.",
     },
     CodeEntry {
         code: code::RUN_SAVE_WRITE_FAILED,
@@ -6753,7 +6761,8 @@ A game system called `RunSave::resume()` and the engine refused the suspended ru
   - a run recording is open.
 
 This is a **warning**: nothing is restored, the file is renamed to `suspend.json.bak.<hash>` (left in
-place if the rename fails), `RunSave::last_resume()` is `Refused { reason }`, and the run continues.
+place if it cannot be read or the rename fails), `RunSave::last_resume()` is `Refused { reason }`, and
+the run continues.
 The open-recording cause is the exception: the file is kept, no backup is made, and `pending()` is
 unchanged.
 
@@ -6879,8 +6888,11 @@ Fix: request one or the other, or request the switch on a later frame.",
         explanation: "\
 `Checkpoints::persist` or `Checkpoints::discard_disk` could not write or delete
 `save/checkpoint.json`, or `persist_file`, `persist_slot_file` or `discard_file` a checkpoint file
-under `save/checkpoints/`. The previous whole file stays in place (writes are atomic), the in-memory
-slots are unaffected, and a later request can retry.
+under `save/checkpoints/`. The previous file stays in place (writes are atomic) or, if it was a
+refused one, in its `.bak.` sibling; the in-memory slots are unaffected, and a later request can
+retry. A write over a refused file, or over a checkpoint file the list does not hold, that cannot be
+backed up fails this way and writes nothing; so does `discard_disk` of a refused file, which then
+deletes nothing. The help names the path to move away.
 
 A write also fails this way when the world or slot cannot be rendered to JSON: a component holding a
 NaN or infinite number. The message then carries the `L0007` text, nothing is written, and the
@@ -6897,8 +6909,11 @@ Fix: check the save root is writable and has free space.",
         explanation: "\
 At boot or at `Checkpoints::load_disk`, `save/checkpoint.json` was refused: the file is garbled, was
 written by a newer format or a different build (engine version, component or data schemas, projectile
-pool), holds an invalid name, or no longer restores cleanly (`load_disk` only). The file is renamed to `checkpoint.json.bak.<hash>` and
-`disk()` reads `None`, so a menu stops offering it; the world is untouched.
+pool), holds an invalid name, or no longer restores cleanly (`load_disk` only). The file is renamed to
+`checkpoint.json.bak.<hash>` and `disk()` reads `None`, so a menu stops offering it; the world is
+untouched. A file that cannot be read is left where it is, and the next write or discard moves it
+aside first (`.bak.unread-<n>` if it still cannot be read). If a backup fails, the file is left in
+place, and the next write retries it and writes nothing until it succeeds.
 
 While a `RunRecording` is open the load is refused too, with the file kept and no backup: stop the
 recording first (a replay never reads disk).
@@ -6907,7 +6922,8 @@ recording first (a replay never reads disk).
 `load_disk`, `Checkpoints::last_restore()` is `Refused` with the same `kind`.
 
 A checkpoint file (`save/checkpoints/<name>.json`) is refused by the same rules at
-`Checkpoints::load_file`, and renamed to `<name>.json.bak.<hash>`. At boot it is only reported: the
+`Checkpoints::load_file`, and renamed to `<name>.json.bak.<hash>` (if that fails, or the file cannot
+be read, it stays listed with its `refusal`). At boot it is only reported: the
 file is kept and `Checkpoints::files()` lists it with its `refusal`.
 
 This is a **warning**.
@@ -7010,6 +7026,9 @@ fail:
     directory);
   - the directory or file is not writable (a permissions error, a read-only volume);
   - the disk is full, or the underlying filesystem rejected the write or rename.
+
+A save that was refused at load and could not be backed up raises this too: the backup is retried
+first, and nothing is written until it succeeds.
 
 This is a **warning**, never a hard failure — the simulation keeps running, a whole save stays on
 disk (the failure lands on the temp, never on the real file; a directory sync can fail after the
@@ -11101,6 +11120,7 @@ Fix: capture a button action with a valid slot; resolve with Swap (when we repla
         title: "no binding capture or conflict is pending",
         explanation: "\
 `resolve_conflict` was called while no capture was waiting on a conflict.
+bindings cancels an open one.
 
 Fix: call it only when `capture_result()` is `Conflict`.",
     },
@@ -11128,8 +11148,11 @@ bindings, open the backup and copy them across; a minimal file is:
 The player's input bindings file (`save/input-bindings.yaml`) could not be honored at all: it is not
 parseable, its envelope is malformed (`L1636`), a value has the wrong shape, or its `format` is newer
 than this engine reads. The engine renamed it aside as `input-bindings.yaml.bak.<hash>` and started
-from the default bindings. The game still boots and the player's bytes are kept. A single bad action
-never resets the file: it is dropped with `L4273` or `L4274` and the rest applies.
+from the default bindings. A file that cannot be read is left where it is, and the next `save()`
+moves it aside before writing (`.bak.unread-<n>` if it still cannot be read). The game still boots
+and the player's bytes are kept: if the rename fails, the file is left in place and nothing is written
+over it until a later `save()` has backed it up (`L4278` meanwhile). A single bad action never resets
+the file: it is dropped with `L4273` or `L4274` and the rest applies.
 
 Fix: nothing is required. To recover the old bindings, reconcile the backup with the new file by hand.",
     },

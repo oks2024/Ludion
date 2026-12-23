@@ -2,17 +2,23 @@
 //! `persist_settings()`, survive rebuilds and never move a `WorldHash` (`Plan/settings.md`).
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
+use crossbeam_channel::{bounded, unbounded};
 use ludion_core::audio::{AudioMessage, Bus, MixLayer};
 use ludion_core::time::FrameIndex;
 use ludion_ecs::{SystemCtx, World};
+use ludion_engine::live::{StampedCommand, run_live, shutdown_channel};
 use ludion_engine::{
-    AntiAliasing, Engine, EngineBuilder, PlaybackOutcome, QualityPreset, QualitySetting,
-    ReplayPlayback, ReplayPlaybackConfig, RunRecording, RunRecordingConfig, Settings, SettingsView,
-    WindowMode, replay_hashes_with,
+    AntiAliasing, Egress, EgressChannels, Engine, EngineBuilder, PlaybackOutcome, QualityPreset,
+    QualitySetting, ReplayPlayback, ReplayPlaybackConfig, RunRecording, RunRecordingConfig,
+    Settings, SettingsView, WindowMode, replay_hashes_with,
 };
+use ludion_protocol::command::{SimStepParams, StreamSubscribeParams, SubscribeMode};
+use ludion_protocol::event::Event;
+use ludion_protocol::frame::FrameFormat;
 use ludion_protocol::replay::ReplayReader;
-use ludion_protocol::{Command, ResponseBody};
+use ludion_protocol::{Channel, Command, ResponseBody};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -1070,4 +1076,263 @@ fn a_replay_seek_keyframe_carries_the_view_after_a_mid_session_request() {
         &live_view,
         "identical SettingsView at the keyframe"
     );
+}
+
+// --- A refused file is backed up before anything replaces it ----------------------------------
+
+/// Bytes no text loader can read, on any platform.
+const UNREADABLE: &[u8] = b"format: 1\n\xff\xfe";
+
+/// An unreadable settings file under a fresh root, with the path it takes and its backup's.
+fn unreadable(name: &str) -> (PathBuf, PathBuf, PathBuf) {
+    let root = scratch(name);
+    let path = file(&root);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, UNREADABLE).unwrap();
+    let hash = ludion_assets::content_hash(UNREADABLE);
+    let backup = path.with_file_name(format!("settings.yaml.bak.{hash:016x}"));
+    (root, path, backup)
+}
+
+fn warning_codes(engine: &Engine) -> Vec<&str> {
+    engine
+        .boot_warnings()
+        .iter()
+        .map(|d| d.code.as_str())
+        .collect()
+}
+
+fn save_now(engine: &mut Engine) {
+    engine
+        .world_mut()
+        .resource_mut::<Settings>()
+        .unwrap()
+        .save();
+    engine.advance_live();
+}
+
+/// Saves on tick 1 and on tick 4.
+fn save_twice(world: &mut World, ctx: &SystemCtx) {
+    if matches!(ctx.frame, FrameIndex(1 | 4))
+        && let Some(settings) = world.resource_mut::<Settings>()
+    {
+        settings.save();
+    }
+}
+
+#[test]
+fn an_unreadable_settings_file_is_backed_up_before_a_save_replaces_it() {
+    let (root, path, backup) = unreadable("unreadable");
+    let mut engine = Engine::builder()
+        .save_root(&root)
+        .persist_settings()
+        .build()
+        .unwrap();
+    assert_eq!(warning_codes(&engine), ["L4340"]);
+
+    save_now(&mut engine);
+    assert_eq!(std::fs::read(&backup).unwrap(), UNREADABLE);
+    assert!(
+        std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("kind: settings")
+    );
+}
+
+#[test]
+fn a_save_over_a_refused_settings_file_waits_for_its_backup() {
+    let (root, path, backup) = unreadable("blocked");
+    std::fs::create_dir(&backup).unwrap();
+    let mut engine = Engine::builder()
+        .save_root(&root)
+        .system("save_twice", save_twice)
+        .persist_settings()
+        .build()
+        .unwrap();
+    assert_eq!(warning_codes(&engine), ["L4340"]);
+    engine
+        .load_inline_scene("format: 1\nentities: []\n")
+        .unwrap();
+
+    // The save failure is only on the `log` channel, so the engine runs under its live loop.
+    engine.execute(Command::SimPause).unwrap();
+    let (intake, intake_rx) = unbounded();
+    let (shutdown, shutdown_rx) = shutdown_channel();
+    let (frames, _frames_rx) = bounded::<Egress>(1);
+    let (events, events_rx) = unbounded::<Egress>();
+    let handle = std::thread::spawn(move || {
+        run_live(
+            engine,
+            intake_rx,
+            shutdown_rx,
+            Some(EgressChannels { frames, events }),
+        )
+    });
+    let send = |command: Command| {
+        let (stamped, reply) = StampedCommand::new(command);
+        intake.send(stamped).unwrap();
+        reply
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the sim thread replies")
+            .expect("the command succeeds");
+    };
+    let step = |ticks| {
+        send(Command::SimStep(SimStepParams { ticks, hash: false }));
+        let mut codes = Vec::new();
+        let mut wait = Duration::from_secs(5);
+        while let Ok(Egress::Event(event)) = events_rx.recv_timeout(wait) {
+            if let Event::Log(log) = event.message.event {
+                codes.extend(log.diagnostic.map(|d| d.code.as_str().to_string()));
+            }
+            wait = Duration::from_millis(300);
+        }
+        codes
+    };
+    send(Command::StreamSubscribe(StreamSubscribeParams {
+        channel: Channel::Log,
+        mode: SubscribeMode::LatestWins { max_fps: None },
+        format: FrameFormat::Qoi,
+    }));
+
+    let codes = step(3);
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        UNREADABLE,
+        "no backup, no write"
+    );
+    assert!(codes.iter().any(|code| code == "L4343"), "{codes:?}");
+
+    std::fs::remove_dir(&backup).unwrap();
+    step(3);
+    assert_eq!(std::fs::read(&backup).unwrap(), UNREADABLE);
+    assert!(
+        std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("kind: settings")
+    );
+
+    shutdown.signal();
+    let _ = handle.join();
+}
+
+/// A game that saves its settings on tick 2, so a replay of its run saves too.
+fn saving_game(dir: &Path) -> EngineBuilder {
+    Engine::builder()
+        .project_root(dir)
+        .save_root(dir)
+        .persist_profile()
+        .persist_settings()
+        .run_recordings(RunRecordingConfig::default())
+        .replay_playback(ReplayPlaybackConfig::default())
+        .system("save_on_tick", |world: &mut World, ctx: &SystemCtx| {
+            if ctx.frame == FrameIndex(2)
+                && let Some(settings) = world.resource_mut::<Settings>()
+            {
+                settings.save();
+            }
+        })
+}
+
+#[test]
+fn a_playback_neither_writes_nor_backs_up_a_refused_settings_file() {
+    let dir = scratch("refused-playback");
+    let hub = "format: 1\nname: hub\nseed: 5\nentities: []\n";
+    std::fs::write(dir.join("hub.yaml"), hub).unwrap();
+    let mut engine = saving_game(&dir).build().unwrap();
+    engine.load_inline_scene(hub).unwrap();
+    engine
+        .world_mut()
+        .resource_mut::<RunRecording>()
+        .unwrap()
+        .start("p");
+    for _ in 0..6 {
+        engine.advance_live();
+    }
+    engine
+        .world_mut()
+        .resource_mut::<RunRecording>()
+        .unwrap()
+        .stop();
+    engine.advance_live();
+    drop(engine);
+
+    let path = file(&dir);
+    std::fs::write(&path, UNREADABLE).unwrap();
+    let hash = ludion_assets::content_hash(UNREADABLE);
+    let backup = path.with_file_name(format!("settings.yaml.bak.{hash:016x}"));
+    std::fs::create_dir(&backup).unwrap();
+    let mut engine = saving_game(&dir).build().unwrap();
+    engine.load_inline_scene(hub).unwrap();
+    std::fs::remove_dir(&backup).unwrap();
+
+    engine
+        .world_mut()
+        .resource_mut::<ReplayPlayback>()
+        .unwrap()
+        .play("p", "hub.yaml");
+    engine.advance_live();
+    assert_eq!(engine.playing(), Some("p"));
+    while engine.playing().is_some() {
+        engine.advance_live();
+    }
+    assert_eq!(std::fs::read(&path).unwrap(), UNREADABLE);
+    assert!(!backup.exists());
+
+    save_now(&mut engine);
+    assert_eq!(std::fs::read(&backup).unwrap(), UNREADABLE);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_settings_file_that_cannot_be_read_is_moved_aside_and_saving_goes_on() {
+    use super::player_profile::{assert_backed_up, write_locked};
+    let root = root("locked");
+    let old = music_file(0.25);
+    write_locked(&file(&root), old.as_bytes());
+    let mut engine = Engine::builder()
+        .save_root(&root)
+        .persist_settings()
+        .system("save_every_tick", save_every_tick)
+        .build()
+        .unwrap();
+    engine.advance_live();
+
+    assert_backed_up(&file(&root), old.as_bytes());
+    let written = std::fs::read_to_string(file(&root)).unwrap();
+    assert!(written.contains("kind: settings"), "{written}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_settings_file_that_cannot_be_read_stays_where_it_is_at_boot() {
+    use super::player_profile::{backups_of, unlock, write_locked};
+    let root = root("locked-load");
+    write_locked(&file(&root), music_file(0.25).as_bytes());
+    if std::fs::read(file(&root)).is_ok() {
+        return; // root reads it all the same
+    }
+    let build = || {
+        Engine::builder()
+            .save_root(&root)
+            .persist_settings()
+            .build()
+            .unwrap()
+    };
+    let engine = build();
+    assert_eq!(warning_codes(&engine), ["L4340"]);
+    assert!(file(&root).exists(), "nothing moves at load");
+    assert_eq!(backups_of(&file(&root)), Vec::<String>::new());
+    let text = engine.boot_warnings()[0].to_string();
+    assert!(text.contains("left in place"), "{text}");
+    assert!(!text.contains("move `"), "{text}");
+    drop(engine);
+
+    unlock(&file(&root));
+    let mut engine = build();
+    engine
+        .load_inline_scene("format: 1\nentities: []\n")
+        .unwrap();
+    let view = engine.world().resource::<SettingsView>().unwrap();
+    assert_eq!(view.volume(Bus::Music), 0.25);
+    assert_eq!(backups_of(&file(&root)), Vec::<String>::new());
 }

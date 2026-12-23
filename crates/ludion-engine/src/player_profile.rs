@@ -20,7 +20,9 @@
 //!
 //! [`EngineBuilder::profile`]: crate::EngineBuilder::profile
 
+use std::io;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 use ludion_core::time::FrameIndex;
 use ludion_ecs::World;
@@ -40,8 +42,27 @@ const PROFILE_FORMAT: u64 = 1;
 /// [`EngineBuilder::profile_path`](crate::EngineBuilder::profile_path).
 const DEFAULT_PROFILE_PATH: &str = "save/profile.yaml";
 
-/// Removes the temps of other processes' interrupted saves beside `path`; not recursive. A failure
-/// only leaves debris, so it reports nothing.
+/// A younger temp may belong to a process that is still writing it.
+const STALE_TEMP_AGE: Duration = Duration::from_secs(60 * 60);
+
+/// Removes another process's temp once it is older than [`STALE_TEMP_AGE`]; an unreadable or future
+/// modification time counts as fresh. A failure only leaves debris, so it reports nothing.
+pub(crate) fn remove_stale_temp(temp: &Path) {
+    // The age of debris beside a save; never reaches the sim or a hash.
+    #[allow(clippy::disallowed_methods)]
+    let now = SystemTime::now();
+    let stale = std::fs::metadata(temp)
+        .and_then(|metadata| metadata.modified())
+        .is_ok_and(|modified| {
+            now.duration_since(modified)
+                .is_ok_and(|age| age > STALE_TEMP_AGE)
+        });
+    if stale {
+        let _ = std::fs::remove_file(temp);
+    }
+}
+
+/// Removes the stale temps of other processes' interrupted saves beside `path`; not recursive.
 pub(crate) fn sweep_temps(path: &Path) {
     let (Some(file_name), Some(parent)) = (path.file_name(), path.parent()) else {
         return;
@@ -53,7 +74,7 @@ pub(crate) fn sweep_temps(path: &Path) {
     for entry in entries.flatten() {
         let name = entry.file_name();
         if ludion_core::atomic::is_foreign_temp_name_for(&name.to_string_lossy(), &file_name) {
-            let _ = std::fs::remove_file(entry.path());
+            remove_stale_temp(&entry.path());
         }
     }
 }
@@ -160,15 +181,20 @@ enum ProfileSource {
     /// installer's own backup.
     Fields(Value),
     /// The file could not be honored at all (a bad envelope, an unreadable file, or a newer-than-
-    /// engine `format`) and has already been backed up (or, on a non-persisting engine, left in
-    /// place with an empty `backup`) — load `P::default()` and report the reset.
-    Reset { backup: String, reason: String },
+    /// engine `format`) and has already been backed up (or left in place with an empty `backup`) —
+    /// load `P::default()` and report the reset.
+    Reset {
+        backup: String,
+        reason: String,
+        pending: Option<BackupMode>,
+    },
 }
 
 /// A profile kind's monomorphized installer: build a `Profile<P>` from the resolved source (or
-/// `P::default()`), insert it into the world, and return the migration report. The `bool` is
-/// whether an unloadable file may be backed up (a persisting engine).
-type ProfileInstaller = fn(&mut World, &Path, ProfileSource, bool) -> ProfileMigration;
+/// `P::default()`), insert it into the world, and return the migration report and the backup the
+/// file still needs. The `bool` is whether an unloadable file may be backed up (a persisting engine).
+type ProfileInstaller =
+    fn(&mut World, &Path, ProfileSource, bool) -> (ProfileMigration, Option<BackupMode>);
 
 /// A profile kind's monomorphized install-from-text path: parse engine-emitted canonical profile
 /// `text` and build a `Profile<P>` from it (or `P::default()` on any failure), never touching disk —
@@ -228,7 +254,15 @@ impl ProfileKind {
     /// `L1121` [`Reset`](ProfileMigrationEntry::Reset) entry). A *persisting* engine (`backup`) also
     /// renames the file aside; any other engine leaves it in place and reports an empty `backup`, so
     /// a test or replay never moves the developer's save. Never panics on file contents.
-    pub(crate) fn load(&self, path: &Path, world: &mut World, backup: bool) -> ProfileMigration {
+    ///
+    /// The [`BackupMode`] is `Some` when a backup was due and failed: nothing may replace the file
+    /// until [`settle_backup`] succeeds.
+    pub(crate) fn load(
+        &self,
+        path: &Path,
+        world: &mut World,
+        backup: bool,
+    ) -> (ProfileMigration, Option<BackupMode>) {
         let source = resolve_profile_source(path, backup);
         (self.install)(world, path, source, backup)
     }
@@ -236,7 +270,7 @@ impl ProfileKind {
     /// Installs the clean first-boot default at `path`, never reading disk: what a replay gets when
     /// its recording carries no profile text.
     pub(crate) fn load_default(&self, path: &Path, world: &mut World) -> ProfileMigration {
-        (self.install)(world, path, ProfileSource::Default, false)
+        (self.install)(world, path, ProfileSource::Default, false).0
     }
 
     /// Installs the profile directly from engine-emitted canonical `text` (a replay header's or a
@@ -268,23 +302,20 @@ impl ProfileKind {
 /// reported as a [`Reset`](ProfileSource::Reset); a well-formed envelope hands its stripped fields to
 /// the installer.
 fn resolve_profile_source(path: &Path, backup: bool) -> ProfileSource {
-    let text = match std::fs::read_to_string(path) {
-        Ok(text) => text,
+    let text = match read_player_file(path) {
+        PlayerFile::Text(text) => text,
         // A missing file is the common first-boot case: load-or-default silently, no reset.
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return ProfileSource::Default;
+        PlayerFile::Missing => return ProfileSource::Default,
+        // Invalid UTF-8 is bytes that can be kept; a failed read leaves the file alone.
+        PlayerFile::NotText(error) => {
+            return reset_by_backup(path, unreadable_profile(&error), backup, None);
         }
-        // Present but unreadable (permissions, invalid UTF-8): back it up and default.
-        Err(error) => {
-            return reset_by_backup(
-                path,
-                format!("the profile file could not be read: {error}"),
-                backup,
-            );
+        PlayerFile::Unread(error) => {
+            return reset_by_backup(path, unreadable_profile(&error), backup, Some(error));
         }
     };
     match ludion_scene::open_profile(&text) {
-        Err(diagnostics) => reset_by_backup(path, join_reasons(&diagnostics), backup),
+        Err(diagnostics) => reset_by_backup(path, join_reasons(&diagnostics), backup, None),
         Ok(envelope) if envelope.format > PROFILE_FORMAT => reset_by_backup(
             path,
             format!(
@@ -293,57 +324,306 @@ fn resolve_profile_source(path: &Path, backup: bool) -> ProfileSource {
                 envelope.format
             ),
             backup,
+            None,
         ),
         Ok(envelope) => ProfileSource::Fields(envelope.fields),
     }
 }
 
-/// The [`Reset`](ProfileSource::Reset) source for an unloadable file at `path`: see [`back_up_or_keep`].
-fn reset_by_backup(path: &Path, reason: String, backup: bool) -> ProfileSource {
-    let (backup, reason) = back_up_or_keep(path, reason, backup);
-    ProfileSource::Reset { backup, reason }
+fn unreadable_profile(error: &io::Error) -> String {
+    format!("the profile file could not be read: {error}")
 }
 
-/// Backs up the file at `path` when `backup` is set, returning the `(backup name, reason)` pair a
-/// [`Reset`](ProfileMigrationEntry::Reset) carries. Without `backup` (an engine that does not persist)
-/// the file is left in place with an empty backup name. If the rename itself fails the original is
-/// also left in place (the rename never happened) and the failure is folded into the reason — the game
-/// still boots on a default profile, and the player's bytes are untouched.
-fn back_up_or_keep(path: &Path, reason: String, backup: bool) -> (String, String) {
+/// The [`Reset`](ProfileSource::Reset) source for an unloadable file at `path`: see [`back_up_or_keep`].
+fn reset_by_backup(
+    path: &Path,
+    reason: String,
+    backup: bool,
+    unread: Option<io::Error>,
+) -> ProfileSource {
+    let (backup, reason, pending) = back_up_or_keep(path, reason, backup, unread);
+    ProfileSource::Reset {
+        backup,
+        reason,
+        pending,
+    }
+}
+
+/// Backs up the file at `path` when `backup` is set, returning the name and reason a
+/// [`Reset`](ProfileMigrationEntry::Reset) carries, plus the backup still pending. Without `backup`
+/// (an engine that does not persist) the file is left in place with an empty name. A failed backup
+/// also leaves it in place: the game boots on a default profile and the next save retries.
+/// `unread` is the error of a load that could not read the file.
+fn back_up_or_keep(
+    path: &Path,
+    reason: String,
+    backup: bool,
+    unread: Option<io::Error>,
+) -> (String, String, Option<BackupMode>) {
     if !backup {
         return (
             String::new(),
             format!("{reason}; profile persistence is off, so the file was left in place"),
+            None,
         );
     }
-    match backup_file(path) {
-        Ok(name) => (name, reason),
+    let mut pending = Some(BackupMode::Move);
+    match backup_at_load(path, &mut pending, unread) {
+        Ok(name) => (name.unwrap_or_default(), reason, pending),
+        Err(error) if error.deferred => (
+            String::new(),
+            format!(
+                "{reason}; it was left in place, and the next `profile.save()` moves it aside \
+                 before writing"
+            ),
+            pending,
+        ),
         Err(error) => (
             String::new(),
             format!(
-                "{reason}; the original could not be backed up ({error}), so it was left in place"
+                "{reason}; the original could not be backed up ({error}), so it was left in place; \
+                 move `{}` away and the next `profile.save()` retries the backup; check the save \
+                 location is writable",
+                error.blocked.display()
             ),
+            pending,
         ),
     }
 }
 
-/// Renames `path` to a content-hashed sibling `<name>.bak.<hash>` (e.g.
-/// `profile.yaml.bak.3f9a…`) and returns the backup file name. The hash is
-/// [`ludion_assets::content_hash`] (xxh3) of the file's bytes, so the same corrupt save always backs
-/// up to the same name (no timestamp non-determinism) and two distinct corrupt saves never collide.
-///
-/// Never overwrites or deletes the player's bytes: it is a pure rename. `std::fs::rename` replaces
-/// atomically on both Windows and POSIX.
-pub(crate) fn backup_file(path: &Path) -> std::io::Result<String> {
-    let bytes = std::fs::read(path)?;
-    let hash = ludion_assets::content_hash(&bytes);
+/// How [`backup_file`] keeps a player file that the next save would destroy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BackupMode {
+    /// The file is unusable: move it aside.
+    Move,
+    /// The file is usable but a save would drop part of it: leave it and copy it.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "every refused file is unusable, so it is moved")
+    )]
+    Copy,
+}
+
+/// When a backup is made. It matters for a file that cannot be read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BackupAt {
+    /// While loading: the file stays where it is, so a passing error costs nothing.
+    Load,
+    /// Before the file is replaced or deleted: the last chance to keep it.
+    Write,
+}
+
+/// Keeps the bytes at `path` in a content-hashed sibling `<name>.bak.<hash>` (e.g.
+/// `profile.yaml.bak.3f9a…`) and returns the backup file name, or `Ok(None)` when there is no file
+/// at `path`. The hash is [`ludion_assets::content_hash`] (xxh3) of the file's bytes, so the same
+/// corrupt save always backs up to the same name (no timestamp non-determinism) and two distinct
+/// corrupt saves never collide. A file that cannot be read has no hash: [`BackupMode::Move`] at
+/// [`BackupAt::Write`] moves it to the first free `<name>.bak.unread-<n>`, and every other request
+/// fails.
+pub(crate) fn backup_file(
+    path: &Path,
+    mode: BackupMode,
+    at: BackupAt,
+) -> Result<Option<String>, BackupError> {
     let file_name = path
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("save");
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return match (mode, at) {
+                (BackupMode::Move, BackupAt::Write) => move_unread(path, file_name).map(Some),
+                (BackupMode::Move, BackupAt::Load) => Err(BackupError::unread(path, error)),
+                (BackupMode::Copy, _) => Err(BackupError::new(path, None, error)),
+            };
+        }
+    };
+    let hash = ludion_assets::content_hash(&bytes);
     let backup_name = format!("{file_name}.bak.{hash:016x}");
-    std::fs::rename(path, path.with_file_name(&backup_name))?;
-    Ok(backup_name)
+    let backup = path.with_file_name(&backup_name);
+    let made = match mode {
+        BackupMode::Move => std::fs::rename(path, &backup),
+        BackupMode::Copy if std::fs::read(&backup).is_ok_and(|held| held == bytes) => Ok(()),
+        BackupMode::Copy => ludion_core::atomic::write_durable(&backup, &bytes),
+    };
+    made.map_err(|error| BackupError::new(path, Some(&backup), error))?;
+    Ok(Some(backup_name))
+}
+
+/// Renames the file at `path` to the first `<file_name>.bak.unread-<n>` nothing stands at. A folder
+/// is refused: it is not a player file.
+fn move_unread(path: &Path, file_name: &str) -> Result<String, BackupError> {
+    if is_folder(path) {
+        let error = io::Error::from(io::ErrorKind::IsADirectory);
+        return Err(BackupError::new(path, None, error));
+    }
+    let mut n = 1u32;
+    loop {
+        let name = format!("{file_name}.bak.unread-{n}");
+        let backup = path.with_file_name(&name);
+        match std::fs::symlink_metadata(&backup) {
+            Ok(_) => n += 1,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return match std::fs::rename(path, &backup) {
+                    Ok(()) => Ok(name),
+                    Err(error) => Err(BackupError::new(path, Some(&backup), error)),
+                };
+            }
+            Err(error) => return Err(BackupError::new(path, None, error)),
+        }
+    }
+}
+
+/// A backup that failed. It displays as the IO error.
+#[derive(Debug)]
+pub(crate) struct BackupError {
+    /// What to move away so that a retry can succeed: the backup path when something stands there,
+    /// else the player's file.
+    pub blocked: PathBuf,
+    /// Nothing was tried: a load could not read the file, and the next write moves it aside.
+    pub deferred: bool,
+    error: io::Error,
+}
+
+impl BackupError {
+    fn new(file: &Path, backup: Option<&Path>, error: io::Error) -> Self {
+        let blocked = backup
+            .filter(|path| std::fs::symlink_metadata(path).is_ok())
+            .unwrap_or(file)
+            .to_path_buf();
+        BackupError {
+            blocked,
+            deferred: false,
+            error,
+        }
+    }
+
+    /// The load-time answer for a file that cannot be read. A folder is in the way of the next
+    /// write too, so nothing is put off.
+    fn unread(file: &Path, error: io::Error) -> Self {
+        BackupError {
+            deferred: !is_folder(file),
+            ..Self::new(file, None, error)
+        }
+    }
+}
+
+fn is_folder(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|found| found.is_dir())
+}
+
+impl std::fmt::Display for BackupError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.error.fmt(f)
+    }
+}
+
+/// Makes the backup `pending` asks for and clears it, returning the name of the backup made. `Err`:
+/// nothing may be written to `path`, and `pending` stays for the next write to retry.
+pub(crate) fn settle_backup(
+    path: &Path,
+    pending: &mut Option<BackupMode>,
+    at: BackupAt,
+) -> Result<Option<String>, BackupError> {
+    let Some(mode) = *pending else {
+        return Ok(None);
+    };
+    let name = backup_file(path, mode, at)?;
+    *pending = None;
+    Ok(name)
+}
+
+/// [`settle_backup`] for a file being loaded. `unread` is the load's own read error: the file is
+/// then not read again, since a second read that succeeded would move a good save aside.
+pub(crate) fn backup_at_load(
+    path: &Path,
+    pending: &mut Option<BackupMode>,
+    unread: Option<io::Error>,
+) -> Result<Option<String>, BackupError> {
+    match unread {
+        Some(error) => Err(BackupError::unread(path, error)),
+        None => settle_backup(path, pending, BackupAt::Load),
+    }
+}
+
+/// The words that differ between the player files in a failed write's message and help.
+pub(crate) struct SaveWording<'a> {
+    /// The file, e.g. `player settings`.
+    pub what: &'a str,
+    /// Its subject and verb, `it was` or `they were`.
+    pub was: &'a str,
+    /// The help when the backup failed, after the path to move away.
+    pub retry_backup: &'a str,
+    /// What stays on disk when the write failed and no backup was made.
+    pub untouched: &'a str,
+    /// What follows the kept file in a failed write's help.
+    pub retry_write: &'a str,
+}
+
+/// [`settle_backup`] at [`BackupAt::Write`], then writes `bytes` over `path` crash-durably. A
+/// failure is returned as its diagnostic's message and help.
+pub(crate) fn write_player_file(
+    path: &Path,
+    pending: &mut Option<BackupMode>,
+    bytes: impl AsRef<[u8]>,
+    wording: &SaveWording<'_>,
+) -> Option<(String, String)> {
+    let SaveWording {
+        what,
+        was,
+        retry_backup,
+        untouched,
+        retry_write,
+    } = wording;
+    match settle_backup(path, pending, BackupAt::Write) {
+        Err(error) => Some((
+            format!(
+                "the {what} at `{}` could not be backed up before being replaced, so {was} left \
+                 in place: {error}",
+                path.display()
+            ),
+            format!(
+                "nothing was written; move `{}` away, then {retry_backup}",
+                error.blocked.display()
+            ),
+        )),
+        Ok(backup) => ludion_core::atomic::write_durable(path, bytes.as_ref())
+            .err()
+            .map(|error| {
+                let previous = match backup {
+                    Some(backup) => format!("the previous file is kept as `{backup}`"),
+                    None => (*untouched).to_string(),
+                };
+                (
+                    format!(
+                        "the {what} could not be written to `{}`: {error}",
+                        path.display()
+                    ),
+                    format!("{previous}{retry_write}"),
+                )
+            }),
+    }
+}
+
+/// What is at a player file's path.
+pub(crate) enum PlayerFile {
+    Missing,
+    Text(String),
+    /// Read, and not UTF-8.
+    NotText(io::Error),
+    /// Present, or not provably absent, and the read failed.
+    Unread(io::Error),
+}
+
+pub(crate) fn read_player_file(path: &Path) -> PlayerFile {
+    match std::fs::read_to_string(path) {
+        Ok(text) => PlayerFile::Text(text),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => PlayerFile::Missing,
+        Err(error) if error.kind() == io::ErrorKind::InvalidData => PlayerFile::NotText(error),
+        Err(error) => PlayerFile::Unread(error),
+    }
 }
 
 /// Collapses a `Vec<Diagnostic>` (an `open_profile` envelope failure) into one reason string for a
@@ -365,18 +645,22 @@ fn install_profile_resource<P>(
     path: &Path,
     source: ProfileSource,
     backup: bool,
-) -> ProfileMigration
+) -> (ProfileMigration, Option<BackupMode>)
 where
     P: Serialize + DeserializeOwned + Default + Send + Sync + 'static,
 {
     match source {
         ProfileSource::Default => {
             world.insert_resource(Profile::new(P::default()));
-            ProfileMigration::default()
+            (ProfileMigration::default(), None)
         }
-        ProfileSource::Reset { backup, reason } => {
+        ProfileSource::Reset {
+            backup,
+            reason,
+            pending,
+        } => {
             world.insert_resource(Profile::new(P::default()));
-            reset_report(backup, reason)
+            (reset_report(backup, reason), pending)
         }
         ProfileSource::Fields(fields) => match serde_json::from_value::<P>(fields.clone()) {
             Ok(value) => {
@@ -386,20 +670,21 @@ where
                 let reserialized = serde_json::to_value(&value).unwrap_or(Value::Null);
                 let report = field_drift_report(&fields, &reserialized);
                 world.insert_resource(Profile::new(value));
-                report
+                (report, None)
             }
             // A retyped field: serde is all-or-nothing on a struct, so the whole value is unloadable.
             // Back it up (preserving the player's bytes) and start a fresh default.
             Err(error) => {
                 world.insert_resource(Profile::new(P::default()));
-                let (backup, reason) = back_up_or_keep(
+                let (backup, reason, pending) = back_up_or_keep(
                     path,
                     format!(
                         "the saved profile no longer deserializes into the profile type: {error}"
                     ),
                     backup,
+                    None,
                 );
-                reset_report(backup, reason)
+                (reset_report(backup, reason), pending)
             }
         },
     }
@@ -515,6 +800,112 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// A file holding `OLD` and the path its backup takes.
+    fn old_save(name: &str) -> (PathBuf, PathBuf) {
+        let dir = scratch(name);
+        let file = dir.join("profile.yaml");
+        std::fs::write(&file, "OLD").unwrap();
+        let hash = ludion_assets::content_hash(b"OLD");
+        (file, dir.join(format!("profile.yaml.bak.{hash:016x}")))
+    }
+
+    #[test]
+    fn a_copy_backup_leaves_the_original_and_repeats_as_a_no_op() {
+        let (file, backup) = old_save("copy");
+        for _ in 0..2 {
+            let mut pending = Some(BackupMode::Copy);
+            let name = settle_backup(&file, &mut pending, BackupAt::Write)
+                .unwrap()
+                .unwrap();
+            assert_eq!(pending, None);
+            assert_eq!(backup.file_name().unwrap(), name.as_str());
+            assert_eq!(std::fs::read(&file).unwrap(), b"OLD");
+            assert_eq!(std::fs::read(&backup).unwrap(), b"OLD");
+        }
+    }
+
+    #[test]
+    fn a_blocked_backup_stays_pending_and_keeps_the_original() {
+        for mode in [BackupMode::Copy, BackupMode::Move] {
+            let (file, backup) = old_save("blocked-backup");
+            std::fs::create_dir(&backup).unwrap();
+            let mut pending = Some(mode);
+            assert!(
+                settle_backup(&file, &mut pending, BackupAt::Write).is_err(),
+                "{mode:?}"
+            );
+            assert_eq!(pending, Some(mode));
+            assert_eq!(std::fs::read(&file).unwrap(), b"OLD", "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn a_move_backup_takes_the_original_away_and_a_missing_file_needs_none() {
+        let (file, backup) = old_save("move");
+        let mut pending = Some(BackupMode::Move);
+        assert!(
+            settle_backup(&file, &mut pending, BackupAt::Write)
+                .unwrap()
+                .is_some()
+        );
+        assert!(!file.exists());
+        assert_eq!(std::fs::read(&backup).unwrap(), b"OLD");
+
+        for mode in [BackupMode::Move, BackupMode::Copy] {
+            assert_eq!(
+                backup_file(&file, mode, BackupAt::Write).unwrap(),
+                None,
+                "{mode:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unread_file_takes_the_next_free_name() {
+        let (file, _) = old_save("unread");
+        let taken = file.with_file_name("profile.yaml.bak.unread-1");
+        std::fs::write(&taken, "EARLIER").unwrap();
+
+        let name = move_unread(&file, "profile.yaml").unwrap();
+
+        assert_eq!(name, "profile.yaml.bak.unread-2");
+        assert_eq!(std::fs::read(file.with_file_name(name)).unwrap(), b"OLD");
+        assert_eq!(std::fs::read(&taken).unwrap(), b"EARLIER");
+        assert!(!file.exists());
+    }
+
+    #[test]
+    fn a_folder_is_never_renamed() {
+        let folder = scratch("folder").join("profile.yaml");
+        std::fs::create_dir(&folder).unwrap();
+        for at in [BackupAt::Load, BackupAt::Write] {
+            let error = backup_file(&folder, BackupMode::Move, at).unwrap_err();
+            assert_eq!(error.blocked, folder, "{at:?}");
+            assert!(!error.deferred, "{at:?}");
+            assert!(folder.is_dir(), "{at:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_load_leaves_a_file_it_cannot_read_until_the_write() {
+        use std::os::unix::fs::PermissionsExt;
+        let (file, _) = old_save("unread-at-load");
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read(&file).is_ok() {
+            return; // root reads it all the same
+        }
+        let mut pending = Some(BackupMode::Move);
+        let error = settle_backup(&file, &mut pending, BackupAt::Load).unwrap_err();
+        assert!(error.deferred);
+        assert_eq!(pending, Some(BackupMode::Move));
+        assert!(file.exists());
+
+        let name = settle_backup(&file, &mut pending, BackupAt::Write).unwrap();
+        assert_eq!(name.as_deref(), Some("profile.yaml.bak.unread-1"));
+        assert!(!file.exists());
     }
 
     #[test]

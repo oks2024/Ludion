@@ -27,6 +27,7 @@ use xxhash_rust::xxh3::Xxh3;
 
 use crate::engine::{Engine, PreparedWorld, Rebuild, RestoredWorld};
 use crate::perf_live::{CheckpointKey, CheckpointSample, Span};
+use crate::player_profile::{BackupAt, BackupMode, backup_at_load, settle_backup};
 use crate::restore_observer::RestorePhase;
 use crate::run_save::BuildStamp;
 use crate::snapshot::{DriftPolicy, StructuredSnapshot};
@@ -236,6 +237,9 @@ pub(crate) struct CheckpointState {
     pub(crate) disk_error: Option<Diagnostic>,
     /// The kind of the `L4209` in `disk_error`.
     pub(crate) disk_refusal: Option<RefusalKind>,
+    /// `Some` while the refused bytes of the disk slot are not backed up: a write backs them up
+    /// first. A named file's row says the same through its `refusal`.
+    disk_backup: Option<BackupMode>,
     /// What the last disk load migrated.
     last_migration: Vec<RestoreEntry>,
     /// What a disk load does with another build's file.
@@ -268,6 +272,15 @@ pub(crate) struct FileWrite {
     /// The held slot to write, `None` for the live world.
     slot: Option<String>,
     summary: String,
+}
+
+/// The help when a disk file's backup failed; `blocked` is what stands in its way.
+fn left_in_place(blocked: &Path) -> String {
+    format!(
+        "the file was left in place; move `{}` away, then the next write to it retries the backup \
+         and writes nothing until that succeeds; check the save location is writable",
+        blocked.display()
+    )
 }
 
 /// Which disk file an operation is about: the Continue slot or a named file.
@@ -363,7 +376,7 @@ impl Checkpoints {
     /// Requests that held slot `name` be written to `save/checkpoint.json` at the frame boundary,
     /// after this frame's captures; the last call in a frame wins. An unknown name is refused
     /// (`L4200`) and nothing is written. A persisting host writes the file crash-durably (a failure
-    /// is `L4208`, the previous file stays); any other host only updates [`disk`](Checkpoints::disk).
+    /// is `L4208`, the previous file stays or is in its backup); any other host only updates [`disk`](Checkpoints::disk).
     /// Persisting is output, so it is safe under a recording.
     pub fn persist(&mut self, name: impl Into<String>) {
         self.persist = Some(name.into());
@@ -382,7 +395,8 @@ impl Checkpoints {
     /// the world untouched: a host that keeps no saves, a missing file, a store full of other
     /// names (`L4201`), and while a recording is open (`L4209`, the file kept). A garbled or newer
     /// file, one from another build, or one that no longer restores cleanly is `L4209` too, and the
-    /// file is renamed to `checkpoint.json.bak.<hash>`. The last `restore`/`load_disk`/`load_file`
+    /// file is renamed to `checkpoint.json.bak.<hash>`, or left in place until a later write can
+    /// back it up. The last `restore`/`load_disk`/`load_file`
     /// in a frame wins.
     pub fn load_disk(&mut self) {
         self.restore = Some(RestoreRequest::Disk);
@@ -689,6 +703,24 @@ struct DiskRefusal {
     kind: RefusalKind,
     reason: String,
     header: Option<CheckpointFileHeader>,
+    /// The error of a read that gave no bytes.
+    unread: Option<std::io::Error>,
+}
+
+impl DiskRefusal {
+    /// What a load does with the refused file.
+    fn backup(self) -> DiskBackup {
+        self.unread.map_or(DiskBackup::Make, DiskBackup::Unread)
+    }
+}
+
+/// What [`reject_disk_file`](Engine::reject_disk_file) does with the refused file.
+enum DiskBackup {
+    /// Nothing: the file is not at fault.
+    Keep,
+    Make,
+    /// The file could not be read: the next write to it backs it up.
+    Unread(std::io::Error),
 }
 
 fn unreadable(reason: String) -> Box<DiskRefusal> {
@@ -696,6 +728,7 @@ fn unreadable(reason: String) -> Box<DiskRefusal> {
         kind: RefusalKind::Unreadable,
         reason,
         header: None,
+        unread: None,
     })
 }
 
@@ -708,7 +741,13 @@ fn read_envelope<S: serde::de::DeserializeOwned>(
     let text = match std::fs::read_to_string(target.path(save_root)) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(unreadable(format!("{label} is unreadable: {e}"))),
+        Err(e) => {
+            let mut refusal = unreadable(format!("{label} is unreadable: {e}"));
+            if e.kind() != std::io::ErrorKind::InvalidData {
+                refusal.unread = Some(e);
+            }
+            return Err(refusal);
+        }
     };
     serde_json::from_str(&text)
         .map(Some)
@@ -751,6 +790,7 @@ fn check_envelope<S>(
             kind,
             reason,
             header: Some(header),
+            unread: None,
         })),
     }
 }
@@ -802,6 +842,7 @@ fn read_slot(
             kind: RefusalKind::Unreadable,
             reason: format!("{} is unreadable: {e}", target.label()),
             header: Some(header),
+            unread: None,
         })),
     }
 }
@@ -1009,6 +1050,7 @@ impl Engine {
             disk: None,
             disk_error: None,
             disk_refusal: None,
+            disk_backup: None,
             last_migration: Vec::new(),
             disk_drift: drift,
             files: BTreeMap::new(),
@@ -1024,7 +1066,8 @@ impl Engine {
             }
             Ok(None) => {}
             Err(refusal) => {
-                self.reject_disk_file(&DiskTarget::Continue, refusal.kind, refusal.reason, true);
+                let (kind, reason) = (refusal.kind, refusal.reason.clone());
+                self.reject_disk_file(&DiskTarget::Continue, kind, reason, refusal.backup());
             }
         }
         if self.persisting() {
@@ -1051,7 +1094,7 @@ impl Engine {
             };
             // A crashed first write leaves a temp with no file beside it, so sweep by shape.
             if is_foreign_temp(&file) {
-                let _ = std::fs::remove_file(entry.path());
+                crate::player_profile::remove_stale_temp(&entry.path());
             } else if let Some(name) = file.strip_suffix(".json")
                 && validate_file_name(name).is_ok()
             {
@@ -1343,14 +1386,30 @@ impl Engine {
 
     /// Deletes the disk slot (a persisting host only) and clears `disk`.
     fn discard_disk_slot(&mut self) {
-        if self.persisting()
-            && let Err(message) = remove_file(self.save_root(), &DiskTarget::Continue)
-        {
-            self.disk_write_failed(&DiskTarget::Continue, message);
-            return;
+        let persisting = self.persisting();
+        if persisting {
+            // Refused bytes are the only copy until their backup is made.
+            let path = DiskTarget::Continue.path(self.save_root());
+            let mut pending = self.checkpoints.as_ref().and_then(|s| s.disk_backup);
+            if let Err(error) = settle_backup(&path, &mut pending, BackupAt::Write) {
+                let message = format!(
+                    "the disk checkpoint was not discarded: the refused file could not be backed \
+                     up: {error}"
+                );
+                self.report_write_failure(message, left_in_place(&error.blocked));
+                return;
+            }
+            if let Err(message) = remove_file(self.save_root(), &DiskTarget::Continue) {
+                self.disk_write_failed(&DiskTarget::Continue, message);
+                return;
+            }
         }
         if let Some(state) = self.checkpoints.as_mut() {
             state.disk = None;
+            // A host that deletes nothing still holds the bytes to back up.
+            if persisting {
+                state.disk_backup = None;
+            }
         }
         self.clear_disk_error();
     }
@@ -1403,16 +1462,10 @@ impl Engine {
         slot
     }
 
-    /// Writes `slot` to `target` (a persisting host only). With `keep_old` the file already there is
-    /// backed up first. `false` after reporting `L4208`.
-    fn write_slot(
-        &mut self,
-        target: &DiskTarget,
-        slot: &Slot,
-        summary: &str,
-        live: bool,
-        keep_old: bool,
-    ) -> bool {
+    /// Writes `slot` to `target` (a persisting host only). A refused file there that is not backed
+    /// up yet, or a named file the list does not hold, is backed up first. `false` after reporting
+    /// `L4208`.
+    fn write_slot(&mut self, target: &DiskTarget, slot: &Slot, summary: &str, live: bool) -> bool {
         if !self.persisting() {
             return true;
         }
@@ -1436,33 +1489,43 @@ impl Engine {
         };
         let text = encode(slot, &doc, &stamp, summary, live);
         let path = target.path(self.save_root());
-        let backup = if keep_old && path.exists() {
-            match crate::player_profile::backup_file(&path) {
-                Ok(name) => Some(name),
-                Err(error) => {
-                    let message = format!(
-                        "{} could not be written: the refused file could not be backed up: {error}",
-                        target.label()
-                    );
-                    self.disk_write_failed(target, message);
-                    return false;
-                }
+        let mut pending = self.checkpoints.as_ref().and_then(|state| match target {
+            DiskTarget::Continue => state.disk_backup,
+            DiskTarget::File(name) => state
+                .files
+                .get(name)
+                .is_none_or(|row| row.refusal.is_some())
+                .then_some(BackupMode::Move),
+        });
+        let backup = match settle_backup(&path, &mut pending, BackupAt::Write) {
+            Ok(backup) => backup,
+            Err(error) => {
+                let message = format!(
+                    "{} could not be written: the file already there could not be backed up: \
+                     {error}",
+                    target.label()
+                );
+                self.report_write_failure(message, left_in_place(&error.blocked));
+                return false;
             }
-        } else {
-            None
         };
+        if let (DiskTarget::Continue, Some(state)) = (target, self.checkpoints.as_mut()) {
+            state.disk_backup = pending;
+        }
         if let Err(message) = write(self.save_root(), target, &slot.info.name, text) {
-            match (backup, target) {
+            match backup {
                 // The refused file has moved to its backup, so its row describes nothing.
-                (Some(backup), DiskTarget::File(name)) => {
-                    self.remove_file_row(name);
+                Some(backup) => {
+                    if let DiskTarget::File(name) = target {
+                        self.remove_file_row(name);
+                    }
                     let help = format!(
                         "the previous file was moved to `{backup}`; check the save location is \
                          writable"
                     );
                     self.report_write_failure(message, help);
                 }
-                _ => self.disk_write_failed(target, message),
+                None => self.disk_write_failed(target, message),
             }
             return false;
         }
@@ -1474,7 +1537,7 @@ impl Engine {
         let Some(slot) = self.slot_to_persist(name, frame) else {
             return;
         };
-        if !self.write_slot(&DiskTarget::Continue, &slot, "", false, false) {
+        if !self.write_slot(&DiskTarget::Continue, &slot, "", false) {
             return;
         }
         if let Some(state) = self.checkpoints.as_mut() {
@@ -1514,7 +1577,6 @@ impl Engine {
             self.case_collision(&file, &other);
             return;
         }
-        let keep_old = state.files.get(&file).is_some_and(|f| f.refusal.is_some());
         let build = state.stamp.clone();
         let target = DiskTarget::File(file.clone());
         let slot = match &held {
@@ -1540,7 +1602,7 @@ impl Engine {
         };
         let info = match slot {
             Some(slot) => {
-                if !self.write_slot(&target, &slot, &summary, held.is_none(), keep_old) {
+                if !self.write_slot(&target, &slot, &summary, held.is_none()) {
                     return;
                 }
                 slot.info
@@ -1864,7 +1926,7 @@ impl Engine {
             self.refuse_disk(
                 RefusalKind::Recording,
                 "a recording is open: stop it before load_disk()".to_string(),
-                false,
+                DiskBackup::Keep,
             );
             return false;
         }
@@ -1877,6 +1939,7 @@ impl Engine {
             Ok(None) => {
                 if let Some(state) = self.checkpoints.as_mut() {
                     state.disk = None;
+                    state.disk_backup = None;
                 }
                 self.refuse_restore(
                     DISK_REFUSAL_NAME.to_string(),
@@ -1886,7 +1949,8 @@ impl Engine {
                 return false;
             }
             Err(refusal) => {
-                self.refuse_disk(refusal.kind, refusal.reason, true);
+                let (kind, reason) = (refusal.kind, refusal.reason.clone());
+                self.refuse_disk(kind, reason, refusal.backup());
                 return false;
             }
         };
@@ -1899,6 +1963,7 @@ impl Engine {
             Filed::Restored(migration) => {
                 if let Some(state) = self.checkpoints.as_mut() {
                     state.disk = Some(info);
+                    state.disk_backup = None;
                     state.last_migration = migration;
                 }
                 self.clear_disk_error();
@@ -1908,7 +1973,7 @@ impl Engine {
             Filed::Full => false,
             // A file that reads but no longer restores is damaged, unlike an in-memory slot.
             Filed::Failed(reason) => {
-                self.refuse_disk(failed_kind, reason, true);
+                self.refuse_disk(failed_kind, reason, DiskBackup::Make);
                 false
             }
         }
@@ -1924,7 +1989,7 @@ impl Engine {
         }
         if self.is_recording() {
             let reason = "a recording is open: stop it before load_file()".to_string();
-            self.refuse_file(file, RefusalKind::Recording, reason, false);
+            self.refuse_file(file, RefusalKind::Recording, reason, DiskBackup::Keep);
             return false;
         }
         // Below the refusals above: a replay has no file list, so they must name what was asked.
@@ -1943,7 +2008,8 @@ impl Engine {
                 return false;
             }
             Err(refusal) => {
-                self.refuse_file(file, refusal.kind, refusal.reason, true);
+                let (kind, reason) = (refusal.kind, refusal.reason.clone());
+                self.refuse_file(file, kind, reason, refusal.backup());
                 return false;
             }
         };
@@ -1972,7 +2038,7 @@ impl Engine {
             }
             Filed::Full => false,
             Filed::Failed(reason) => {
-                self.refuse_file(file, failed_kind, reason, true);
+                self.refuse_file(file, failed_kind, reason, DiskBackup::Make);
                 false
             }
         }
@@ -2091,7 +2157,7 @@ impl Engine {
 
     /// Refuses a `load_disk`: the file's [`reject_disk_file`](Engine::reject_disk_file) plus the
     /// refused restore it answers.
-    fn refuse_disk(&mut self, kind: RefusalKind, reason: String, backup: bool) {
+    fn refuse_disk(&mut self, kind: RefusalKind, reason: String, backup: DiskBackup) {
         // Read first: a backup clears `disk`, which names the refusal.
         let name = self.disk_refusal_name();
         let reason = self.reject_disk_file(&DiskTarget::Continue, kind, reason, backup);
@@ -2099,51 +2165,92 @@ impl Engine {
     }
 
     /// [`refuse_disk`](Engine::refuse_disk) for a `load_file`.
-    fn refuse_file(&mut self, file: String, kind: RefusalKind, reason: String, backup: bool) {
+    fn refuse_file(&mut self, file: String, kind: RefusalKind, reason: String, backup: DiskBackup) {
         let target = DiskTarget::File(file.clone());
         let reason = self.reject_disk_file(&target, kind, reason, backup);
         self.refuse_restore(file, kind, reason);
     }
 
-    /// Reports a disk file that cannot be used as an `L4209` on both sinks. With `backup` it is
-    /// renamed to `<file>.bak.<hash>` and leaves `disk()` or `files()`; without it the file is
-    /// kept. Returns the reason, which says so when the backup failed.
+    /// Reports a disk file that cannot be used as an `L4209` on both sinks. With
+    /// [`DiskBackup::Make`] it is renamed to `<file>.bak.<hash>` and leaves `disk()` or `files()`;
+    /// when that fails, or the file could not be read, it is left in place, a named file stays
+    /// listed with its refusal, and the next write backs it up. [`DiskBackup::Keep`] keeps the
+    /// file. Returns the reason, which says so when the file was left unbacked.
     fn reject_disk_file(
         &mut self,
         target: &DiskTarget,
         kind: RefusalKind,
         reason: String,
-        backup: bool,
+        backup: DiskBackup,
     ) -> String {
         let mut reason = reason;
-        if backup {
+        let (mut pending, unread) = match backup {
+            DiskBackup::Keep => (None, None),
+            DiskBackup::Make => (Some(BackupMode::Move), None),
+            DiskBackup::Unread(error) => (Some(BackupMode::Move), Some(error)),
+        };
+        let wanted = pending.is_some();
+        let mut kept = None;
+        let mut blocked = None;
+        let mut deferred = false;
+        if wanted {
             let path = target.path(self.save_root());
-            if let Err(error) = crate::player_profile::backup_file(&path) {
-                reason = format!(
-                    "{reason}; the file could not be backed up ({error}), so it was left in place"
-                );
+            match backup_at_load(&path, &mut pending, unread) {
+                Ok(name) => kept = name,
+                Err(error) if error.deferred => {
+                    deferred = true;
+                    reason = format!(
+                        "{reason}; it was left in place, and the next write to it moves it aside \
+                         before writing"
+                    );
+                }
+                Err(error) => {
+                    reason = format!(
+                        "{reason}; the file could not be backed up ({error}), so it was left in \
+                         place"
+                    );
+                    blocked = Some(error.blocked);
+                }
             }
             match target {
                 DiskTarget::Continue => {
                     if let Some(state) = self.checkpoints.as_mut() {
                         state.disk = None;
+                        state.disk_backup = pending;
                     }
                 }
-                DiskTarget::File(name) => self.remove_file_row(name),
+                DiskTarget::File(name) if pending.is_none() => self.remove_file_row(name),
+                DiskTarget::File(name) => {
+                    let mut row = self
+                        .checkpoints
+                        .as_ref()
+                        .and_then(|state| state.files.get(name).cloned())
+                        .unwrap_or_else(|| CheckpointFileInfo {
+                            name: name.clone(),
+                            refusal: None,
+                            header: None,
+                        });
+                    row.refusal = Some(kind);
+                    self.set_file_row(row);
+                }
             }
         }
-        let help = match (target, backup) {
-            (DiskTarget::Continue, true) => {
-                "start a new game; the original is kept as `checkpoint.json.bak.<hash>` beside it"
+        let kept = kept.map_or_else(
+            || "there was no file left to keep".to_string(),
+            |name| format!("the original is kept as `{name}` beside it"),
+        );
+        let help = match (blocked, target, wanted) {
+            (Some(blocked), ..) => left_in_place(&blocked),
+            (None, ..) if deferred => {
+                "nothing is required: the next write to it moves it aside before writing"
                     .to_string()
             }
-            (DiskTarget::Continue, false) => {
+            (None, DiskTarget::Continue, true) => format!("start a new game; {kept}"),
+            (None, DiskTarget::Continue, false) => {
                 "the file is kept; stop the recording, then `load_disk()` again".to_string()
             }
-            (DiskTarget::File(name), true) => {
-                format!("the original is kept as `{name}.json.bak.<hash>` beside it")
-            }
-            (DiskTarget::File(_), false) => {
+            (None, DiskTarget::File(_), true) => kept,
+            (None, DiskTarget::File(_), false) => {
                 "the file is kept; stop the recording, then `load_file()` again".to_string()
             }
         };

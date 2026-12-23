@@ -16,6 +16,8 @@ use ludion_ecs::World;
 use ludion_sim::actions::{Actions, InputBindingsDoc};
 use serde_json::Value;
 
+use crate::player_profile::{BackupMode, PlayerFile, backup_at_load, read_player_file};
+
 /// The document `format:` this build reads and writes; a newer file is backed up and defaulted, so
 /// an older build never silently downgrades it.
 const INPUT_BINDINGS_FORMAT: u64 = 1;
@@ -29,27 +31,26 @@ pub(crate) const INPUT_BINDINGS_PATH: &str = "save/input-bindings.yaml";
 /// Reads `path` leniently. A missing file is no overrides and no warning; a file that cannot be
 /// honored is renamed aside (`input-bindings.yaml.bak.<hash>`) and the defaults start with one
 /// `L4277`.
-pub(crate) fn load(path: &Path) -> (InputBindingsDoc, Vec<Diagnostic>) {
-    let text = match std::fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return (InputBindingsDoc::default(), Vec::new());
-        }
-        Err(error) => {
-            let reason = format!("it could not be read: {error}");
-            return (
-                InputBindingsDoc::default(),
-                vec![reset(path, &reason, false)],
-            );
+///
+/// The [`BackupMode`] is `Some` when the backup failed: nothing may replace the file until
+/// `settle_backup` succeeds.
+pub(crate) fn load(path: &Path) -> (InputBindingsDoc, Vec<Diagnostic>, Option<BackupMode>) {
+    let mut unread = None;
+    let refused = match read_player_file(path) {
+        PlayerFile::Missing => return (InputBindingsDoc::default(), Vec::new(), None),
+        PlayerFile::Text(text) => match parse(&text) {
+            Ok(doc) => return (doc, Vec::new(), None),
+            Err(reason) => reason,
+        },
+        PlayerFile::NotText(error) => unreadable(&error),
+        PlayerFile::Unread(error) => {
+            let reason = unreadable(&error);
+            unread = Some(error);
+            reason
         }
     };
-    match parse(&text) {
-        Ok(doc) => (doc, Vec::new()),
-        Err(reason) => (
-            InputBindingsDoc::default(),
-            vec![reset(path, &reason, true)],
-        ),
-    }
+    let (diagnostic, pending) = reset(path, &refused, unread);
+    (InputBindingsDoc::default(), vec![diagnostic], pending)
 }
 
 /// Parses embedded text (a replay header's `save_docs` entry) the way [`load`] parses the file, but
@@ -62,6 +63,7 @@ pub(crate) fn parse_text(text: &str) -> (InputBindingsDoc, Vec<Diagnostic>) {
             vec![reset_diagnostic(
                 &reason,
                 "the recorded bindings were not installed",
+                FRESH_FILE_HELP,
             )],
         ),
     }
@@ -105,22 +107,49 @@ fn parse(text: &str) -> Result<InputBindingsDoc, String> {
         .map_err(|error| format!("a value has the wrong shape: {error}"))
 }
 
-/// Backs the file up (when asked) and builds the one `L4277`.
-fn reset(path: &Path, reason: &str, backup: bool) -> Diagnostic {
-    let kept = if backup {
-        match crate::player_profile::backup_file(path) {
-            Ok(name) => format!("the old file was kept as `{name}`"),
-            Err(error) => {
-                format!("the old file could not be backed up ({error}) and stays in place")
-            }
-        }
-    } else {
-        "the file is untouched".to_string()
-    };
-    reset_diagnostic(reason, &kept)
+fn unreadable(error: &std::io::Error) -> String {
+    format!("it could not be read: {error}")
 }
 
-fn reset_diagnostic(reason: &str, kept: &str) -> Diagnostic {
+/// Backs the file up and builds the one `L4277`, returning the backup still pending.
+fn reset(
+    path: &Path,
+    reason: &str,
+    unread: Option<std::io::Error>,
+) -> (Diagnostic, Option<BackupMode>) {
+    let mut pending = Some(BackupMode::Move);
+    let (kept, help) = match backup_at_load(path, &mut pending, unread) {
+        Ok(Some(name)) => (
+            format!("the old file was kept as `{name}`"),
+            "nothing is required: the next `Actions::save()` writes a fresh file; to recover old \
+             bindings, reconcile the backup by hand"
+                .to_string(),
+        ),
+        Ok(None) => (
+            "there was no file left to keep".to_string(),
+            FRESH_FILE_HELP.to_string(),
+        ),
+        Err(error) if error.deferred => (
+            "the old file was left in place".to_string(),
+            "nothing is required: the next `Actions::save()` moves it aside before writing"
+                .to_string(),
+        ),
+        Err(error) => (
+            format!("the old file could not be backed up ({error}) and stays in place"),
+            format!(
+                "the file was left in place; move `{}` away, then the next `Actions::save()` retries \
+                 the backup and writes nothing until that succeeds; check the save location is \
+                 writable",
+                error.blocked.display()
+            ),
+        ),
+    };
+    (reset_diagnostic(reason, &kept, &help), pending)
+}
+
+const FRESH_FILE_HELP: &str = "nothing is required: the next `Actions::save()` writes a fresh file";
+
+fn reset_diagnostic(reason: &str, kept: &str, help: &str) -> Diagnostic {
     Diagnostic::new(
         code::INPUT_BINDINGS_RESET,
         format!(
@@ -128,10 +157,7 @@ fn reset_diagnostic(reason: &str, kept: &str) -> Diagnostic {
         ),
     )
     .with_path("input-bindings.yaml")
-    .with_help(
-        "nothing is required: the next `Actions::save()` writes a fresh file; to recover old \
-         bindings, reconcile the backup by hand",
-    )
+    .with_help(help)
 }
 
 #[cfg(test)]
@@ -160,7 +186,7 @@ mod tests {
 
     #[test]
     fn a_missing_file_is_no_overrides_without_a_warning() {
-        let (loaded, diagnostics) = load(&scratch("missing"));
+        let (loaded, diagnostics, _) = load(&scratch("missing"));
         assert_eq!(loaded, InputBindingsDoc::default());
         assert!(diagnostics.is_empty());
     }
@@ -174,7 +200,7 @@ mod tests {
         );
         let path = scratch("round-trip");
         std::fs::write(&path, &text).unwrap();
-        let (back, diagnostics) = load(&path);
+        let (back, diagnostics, _) = load(&path);
         assert!(diagnostics.is_empty(), "{diagnostics:?}");
         assert_eq!(back, sample());
         assert_eq!(emit(&back), text, "emit is idempotent");
@@ -199,7 +225,7 @@ mod tests {
         ] {
             let path = scratch(name);
             std::fs::write(&path, text).unwrap();
-            let (loaded, diagnostics) = load(&path);
+            let (loaded, diagnostics, _) = load(&path);
             assert_eq!(loaded, InputBindingsDoc::default(), "{name}");
             let codes: Vec<_> = diagnostics.iter().map(|d| d.code.as_str()).collect();
             assert_eq!(codes, ["L4277"], "{name}");

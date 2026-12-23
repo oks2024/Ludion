@@ -724,6 +724,7 @@ fn a_persisting_boot_sweeps_foreign_temps_only() {
     }
     let foreign = format!("save/.profile.yaml.{other}.0.tmp");
     write(&dir, &foreign, "debris");
+    age(&dir.join(&foreign));
 
     boot_for_sweep(&dir, true);
 
@@ -754,6 +755,7 @@ fn the_sweep_follows_a_custom_profile_path() {
     let dir = fresh_dir("sweep-custom");
     let foreign = format!("slots/.one.yaml.{}.0.tmp", other_pid());
     write(&dir, &foreign, "debris");
+    age(&dir.join(&foreign));
 
     Engine::builder()
         .profile::<SaveV1>()
@@ -892,4 +894,276 @@ fn the_profile_save_log_drops_the_oldest_entries_beyond_its_capacity() {
         "the earliest surviving entry is the (extra+1)-th request"
     );
     assert_eq!(log.back().unwrap().frame.as_u64(), (ticks - 1) as u64);
+}
+
+// --- A refused save is backed up before anything replaces it ----------------------------------
+
+/// Bytes no text loader can read, on any platform.
+const UNREADABLE: &[u8] = b"format: 1\n\xff\xfe";
+
+/// Makes the file at `path` old enough for a boot to treat it as debris.
+#[allow(clippy::disallowed_methods)] // a file's modification time, never reaches the sim
+pub(super) fn age(path: &Path) {
+    std::fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 3600))
+        .unwrap();
+}
+
+/// Puts a directory where the backup of `path`'s present bytes goes, so making that backup fails on
+/// every platform. Removing the directory makes it possible again. Returns the backup's path.
+pub(super) fn block_backup(path: &Path) -> PathBuf {
+    let bytes = std::fs::read(path).unwrap();
+    let name = path.file_name().unwrap().to_string_lossy();
+    let hash = ludion_assets::content_hash(&bytes);
+    let backup = path.with_file_name(format!("{name}.bak.{hash:016x}"));
+    std::fs::create_dir(&backup).unwrap();
+    backup
+}
+
+/// Requests a save and ticks once, so the frame boundary drains it.
+fn save_now(engine: &mut Engine) {
+    engine
+        .world_mut()
+        .resource_mut::<Profile<SaveV1>>()
+        .unwrap()
+        .save();
+    engine.advance_live();
+}
+
+/// A persisting boot over an unreadable save whose backup is blocked. Returns the engine, the save
+/// and the backup's path.
+fn boot_blocked(dir: &Path) -> (Engine, PathBuf, PathBuf) {
+    let file = dir.join("save/profile.yaml");
+    std::fs::create_dir_all(dir.join("save")).unwrap();
+    std::fs::write(&file, UNREADABLE).unwrap();
+    let backup = block_backup(&file);
+    let mut engine = Engine::builder()
+        .profile::<SaveV1>()
+        .project_root(dir)
+        .persist_profile()
+        .build()
+        .expect("an unreadable save never fails the boot");
+    engine.load_inline_scene(EMPTY_SCENE).unwrap();
+    (engine, file, backup)
+}
+
+#[test]
+fn a_save_over_a_refused_profile_waits_for_its_backup() {
+    let dir = fresh_dir("refused-blocked");
+    let (mut engine, file, backup) = boot_blocked(&dir);
+
+    save_now(&mut engine);
+    assert_eq!(
+        std::fs::read(&file).unwrap(),
+        UNREADABLE,
+        "nothing replaces a save that has no backup"
+    );
+    let error = engine.profile_save_error().expect("the refusal to write");
+    assert_eq!(error.code.as_str(), "L1122");
+
+    std::fs::remove_dir(&backup).unwrap();
+    save_now(&mut engine);
+    assert_eq!(std::fs::read(&backup).unwrap(), UNREADABLE);
+    let written = std::fs::read_to_string(&file).unwrap();
+    assert!(
+        written.starts_with("format: 1\nkind: profile\n"),
+        "{written}"
+    );
+    assert!(engine.profile_save_error().is_none());
+}
+
+#[test]
+fn a_reload_of_a_good_profile_drops_the_pending_backup() {
+    let dir = fresh_dir("refused-then-good");
+    let (mut engine, file, backup) = boot_blocked(&dir);
+
+    std::fs::write(&file, UNLOCKED_V1).unwrap();
+    engine.load_inline_scene(EMPTY_SCENE).expect("later load");
+    std::fs::remove_dir(&backup).unwrap();
+    save_now(&mut engine);
+
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), UNLOCKED_V1);
+    assert!(engine.profile_save_error().is_none());
+    let names: Vec<_> = std::fs::read_dir(dir.join("save"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(names, ["profile.yaml"], "no backup of a good save");
+}
+
+#[test]
+fn a_fresh_foreign_temp_survives_a_persisting_boot() {
+    let dir = fresh_dir("fresh-temp");
+    write(&dir, "save/profile.yaml", UNLOCKED_V1);
+    write(
+        &dir,
+        "save/.profile.yaml.1.2.tmp",
+        "another process, mid-save",
+    );
+
+    Engine::builder()
+        .profile::<SaveV1>()
+        .project_root(&dir)
+        .persist_profile()
+        .build()
+        .expect("boots");
+
+    assert!(dir.join("save/.profile.yaml.1.2.tmp").exists());
+}
+
+/// Writes `bytes` to `path` and takes every permission away, so no read of it succeeds (root reads
+/// it all the same).
+#[cfg(unix)]
+pub(super) fn write_locked(path: &Path, bytes: &[u8]) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, bytes).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o000)).unwrap();
+}
+
+/// Asserts that one `<name>.bak.*` sibling of `path` holds `bytes`.
+#[cfg(unix)]
+pub(super) fn assert_backed_up(path: &Path, bytes: &[u8]) {
+    use std::os::unix::fs::PermissionsExt;
+    let prefix = format!("{}.bak.", path.file_name().unwrap().to_string_lossy());
+    let backups: Vec<PathBuf> = std::fs::read_dir(path.parent().unwrap())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|found| {
+            let name = found.file_name().unwrap().to_string_lossy();
+            name.starts_with(&prefix)
+        })
+        .collect();
+    assert_eq!(backups.len(), 1, "one backup of {prefix}: {backups:?}");
+    std::fs::set_permissions(&backups[0], std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(std::fs::read(&backups[0]).unwrap(), bytes);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_profile_that_cannot_be_read_is_moved_aside_and_saving_goes_on() {
+    let dir = fresh_dir("locked");
+    let file = dir.join("save/profile.yaml");
+    write_locked(&file, UNLOCKED_V1.as_bytes());
+    let mut engine = Engine::builder()
+        .profile::<SaveV1>()
+        .project_root(&dir)
+        .persist_profile()
+        .build()
+        .expect("an unreadable save never fails the boot");
+    engine.load_inline_scene(EMPTY_SCENE).unwrap();
+
+    save_now(&mut engine);
+    assert!(engine.profile_save_error().is_none());
+    assert_backed_up(&file, UNLOCKED_V1.as_bytes());
+    let written = std::fs::read_to_string(&file).unwrap();
+    assert!(
+        written.starts_with("format: 1\nkind: profile\n"),
+        "{written}"
+    );
+}
+
+#[test]
+fn a_blocked_backup_names_the_path_in_the_way() {
+    let dir = fresh_dir("blocked-help");
+    let (mut engine, _file, backup) = boot_blocked(&dir);
+
+    save_now(&mut engine);
+    let error = engine.profile_save_error().expect("the refusal to write");
+    let help = error.help.as_deref().unwrap();
+    assert!(help.contains(&backup.display().to_string()), "{help}");
+}
+
+/// Gives a [`write_locked`] file its permissions back.
+#[cfg(unix)]
+pub(super) fn unlock(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644)).unwrap();
+}
+
+/// The names beside `path` that are backups of it.
+pub(super) fn backups_of(path: &Path) -> Vec<String> {
+    let prefix = format!("{}.bak.", path.file_name().unwrap().to_string_lossy());
+    std::fs::read_dir(path.parent().unwrap())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with(&prefix))
+        .collect()
+}
+
+#[cfg(unix)]
+fn boot_locked(dir: &Path) -> Option<(Engine, PathBuf)> {
+    let file = dir.join("save/profile.yaml");
+    write_locked(&file, UNLOCKED_V1.as_bytes());
+    if std::fs::read(&file).is_ok() {
+        return None; // root reads it all the same
+    }
+    let mut engine = Engine::builder()
+        .profile::<SaveV1>()
+        .project_root(dir)
+        .persist_profile()
+        .build()
+        .expect("an unreadable save never fails the boot");
+    engine.load_inline_scene(EMPTY_SCENE).unwrap();
+    Some((engine, file))
+}
+
+#[cfg(unix)]
+#[test]
+fn a_profile_that_cannot_be_read_stays_where_it_is_at_boot() {
+    let dir = fresh_dir("locked-load");
+    let Some((mut engine, file)) = boot_locked(&dir) else {
+        return;
+    };
+    assert!(file.exists(), "nothing moves at load");
+    assert_eq!(backups_of(&file), Vec::<String>::new());
+    let report = format!("{:?}", engine.profile_migration());
+    assert!(report.contains("left in place"), "{report}");
+    assert!(!report.contains("move `"), "{report}");
+
+    unlock(&file);
+    engine.load_inline_scene(EMPTY_SCENE).expect("later load");
+    let profile = engine.world().resource::<Profile<SaveV1>>().unwrap();
+    assert_eq!(profile.get().runs, 7);
+    assert_eq!(backups_of(&file), Vec::<String>::new());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_profile_readable_again_at_the_save_is_backed_up_by_hash() {
+    let dir = fresh_dir("locked-then-open");
+    let Some((mut engine, file)) = boot_locked(&dir) else {
+        return;
+    };
+    unlock(&file);
+    save_now(&mut engine);
+    let hash = ludion_assets::content_hash(UNLOCKED_V1.as_bytes());
+    assert_eq!(backups_of(&file), [format!("profile.yaml.bak.{hash:016x}")]);
+    assert_backed_up(&file, UNLOCKED_V1.as_bytes());
+}
+
+#[test]
+fn a_profile_path_that_names_a_folder_is_never_renamed() {
+    let dir = fresh_dir("folder");
+    write(&dir, "save/slot/held", "OLD");
+    let folder = dir.join("save/slot");
+    let mut engine = Engine::builder()
+        .profile::<SaveV1>()
+        .profile_path("save/slot")
+        .project_root(&dir)
+        .persist_profile()
+        .build()
+        .expect("an unreadable save never fails the boot");
+    engine.load_inline_scene(EMPTY_SCENE).unwrap();
+    save_now(&mut engine);
+
+    assert_eq!(std::fs::read(folder.join("held")).unwrap(), b"OLD");
+    assert_eq!(backups_of(&folder), Vec::<String>::new());
+    let error = engine.profile_save_error().expect("the refusal to write");
+    assert_eq!(error.code.as_str(), "L1122");
+    let help = error.help.as_deref().unwrap();
+    assert!(help.contains(&folder.display().to_string()), "{help}");
 }

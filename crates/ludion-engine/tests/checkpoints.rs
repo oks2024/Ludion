@@ -9,6 +9,7 @@
 //! game system issues them from hashed state: the same script on a replaying engine regenerates the
 //! same requests.
 
+use super::player_profile::block_backup;
 use ludion_core::codes::code;
 use ludion_core::diagnostics::Diagnostic;
 use ludion_core::par;
@@ -1570,4 +1571,151 @@ fn a_wire_capture_and_restore_session_replays_to_the_same_trace() {
     let bytes = sink.0.lock().unwrap().clone();
     let replayed = replay_hashes_with(game(&dir, 2, script(&[])), &bytes, &dir).unwrap();
     assert_eq!(replayed, live);
+}
+
+/// Persists slot `name` onto a disk slot that was refused and not backed up, then again once the
+/// backup can be made. `engine`'s script persists once before `ticks` and once in the 8 after.
+fn persists_only_after_the_backup(dir: &Path, engine: &mut Engine, ticks: usize, backup: &Path) {
+    let file = checkpoint_file(dir);
+    let old = std::fs::read(&file).unwrap();
+    trace(engine, ticks);
+    assert_eq!(std::fs::read(&file).unwrap(), old, "no backup, no write");
+    assert_eq!(
+        checkpoints(engine).disk_error().map(|d| d.code),
+        Some(code::CHECKPOINT_DISK_WRITE_FAILED)
+    );
+
+    std::fs::remove_dir(backup).unwrap();
+    trace(engine, 8);
+    assert_eq!(std::fs::read(backup).unwrap(), old);
+    assert_ne!(std::fs::read(&file).unwrap(), old, "the new save");
+    assert!(checkpoints(engine).disk_error().is_none());
+}
+
+#[test]
+fn a_persist_over_a_disk_slot_refused_at_boot_waits_for_its_backup() {
+    let dir = fresh_dir("disk-boot-blocked");
+    std::fs::create_dir_all(dir.join("save")).unwrap();
+    not_json(&checkpoint_file(&dir));
+    let backup = block_backup(&checkpoint_file(&dir));
+
+    let acts = script(&[
+        (3, Act::Capture("a")),
+        (5, Act::Persist("a")),
+        (12, Act::Persist("a")),
+    ]);
+    let mut engine = boot(persisting(&dir, acts));
+    persists_only_after_the_backup(&dir, &mut engine, 8, &backup);
+}
+
+#[test]
+fn a_persist_over_a_disk_slot_refused_at_load_waits_for_its_backup() {
+    let dir = fresh_dir("disk-load-blocked");
+    persist_a(&dir);
+
+    let acts = script(&[
+        (3, Act::LoadDisk),
+        (5, Act::Capture("b")),
+        (7, Act::Persist("b")),
+        (14, Act::Persist("b")),
+    ]);
+    let mut engine = boot(persisting(&dir, acts));
+    not_json(&checkpoint_file(&dir));
+    let backup = block_backup(&checkpoint_file(&dir));
+    trace(&mut engine, 5);
+    assert_eq!(refused_kind(&engine), RefusalKind::Unreadable);
+    persists_only_after_the_backup(&dir, &mut engine, 5, &backup);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_disk_slot_that_cannot_be_read_is_moved_aside_and_saving_goes_on() {
+    use super::player_profile::{assert_backed_up, write_locked};
+    let dir = fresh_dir("disk-locked");
+    let file = checkpoint_file(&dir);
+    write_locked(&file, b"the old run");
+
+    let acts = script(&[(3, Act::Capture("a")), (5, Act::Persist("a"))]);
+    let mut engine = boot(persisting(&dir, acts));
+    trace(&mut engine, 8);
+
+    assert!(checkpoints(&engine).disk_error().is_none());
+    assert_backed_up(&file, b"the old run");
+    assert!(file.exists(), "the new save");
+}
+
+#[test]
+fn discard_disk_keeps_a_refused_disk_slot_until_it_is_backed_up() {
+    let dir = fresh_dir("disk-discard-blocked");
+    std::fs::create_dir_all(dir.join("save")).unwrap();
+    let file = checkpoint_file(&dir);
+    not_json(&file);
+    let old = std::fs::read(&file).unwrap();
+    let backup = block_backup(&file);
+
+    let acts = script(&[(3, Act::DiscardDisk), (8, Act::DiscardDisk)]);
+    let mut engine = boot(persisting(&dir, acts));
+    trace(&mut engine, 6);
+    assert_eq!(std::fs::read(&file).unwrap(), old, "the only copy");
+    let error = checkpoints(&engine)
+        .disk_error()
+        .expect("the refusal to delete");
+    assert_eq!(error.code, code::CHECKPOINT_DISK_WRITE_FAILED);
+    let help = error.help.as_deref().unwrap();
+    assert!(help.contains(&backup.display().to_string()), "{help}");
+
+    std::fs::remove_dir(&backup).unwrap();
+    trace(&mut engine, 6);
+    assert_eq!(std::fs::read(&backup).unwrap(), old);
+    assert!(!file.exists());
+    assert!(checkpoints(&engine).disk_error().is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_disk_slot_that_cannot_be_read_stays_where_it_is_until_it_can() {
+    use super::player_profile::{backups_of, unlock, write_locked};
+    let dir = fresh_dir("disk-locked-load");
+    persist_a(&dir);
+    let file = checkpoint_file(&dir);
+    let old = std::fs::read(&file).unwrap();
+    write_locked(&file, &old);
+    if std::fs::read(&file).is_ok() {
+        return; // root reads it all the same
+    }
+
+    let acts = script(&[(3, Act::LoadDisk), (8, Act::LoadDisk)]);
+    let mut engine = boot(persisting(&dir, acts));
+    trace(&mut engine, 5);
+    assert!(file.exists(), "nothing moves at boot or at load");
+    assert_eq!(backups_of(&file), Vec::<String>::new());
+    assert_eq!(refused_kind(&engine), RefusalKind::Unreadable);
+    let reason = refused_reason(&engine);
+    assert!(reason.contains("left in place"), "{reason}");
+
+    unlock(&file);
+    trace(&mut engine, 5);
+    assert!(
+        matches!(
+            checkpoints(&engine).last_restore(),
+            Some(RestoreOutcome::Restored { .. })
+        ),
+        "{:?}",
+        checkpoints(&engine).last_restore()
+    );
+    assert_eq!(std::fs::read(&file).unwrap(), old);
+    assert_eq!(backups_of(&file), Vec::<String>::new());
+}
+
+#[test]
+fn a_refused_disk_slot_names_its_backup() {
+    let dir = fresh_dir("disk-named-backup");
+    std::fs::create_dir_all(dir.join("save")).unwrap();
+    not_json(&checkpoint_file(&dir));
+    let engine = boot(persisting(&dir, script(&[])));
+    let kept = backups(&dir);
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    let error = checkpoints(&engine).disk_error().expect("the refusal");
+    let help = error.help.as_deref().unwrap();
+    assert!(help.contains(&kept[0]), "{help}");
 }

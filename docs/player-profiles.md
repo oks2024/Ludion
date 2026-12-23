@@ -101,7 +101,11 @@ Loading a profile always succeeds and never destroys a player's bytes. The migra
   sibling `save/profile.yaml.bak.<hash>` and a fresh `P::default()` starts, with an `L1121` warning. The
   player's bytes are preserved in the backup; the game always boots. (`ludion explain L1121`.) The
   backup happens in a persisting host (`ludion::run`); a test or replay reports the same `L1121` with an
-  empty `backup` and leaves the file in place.
+  empty `backup` and leaves the file in place. A file that cannot be read stays where it is at load; the
+  next `save()` moves it aside before writing (to `.bak.<hash>` if it reads by then, else to
+  `profile.yaml.bak.unread-<n>`). A folder at that path is never moved. If the
+  backup itself fails, the file is left in place and nothing replaces it: each `save()` retries the
+  backup first and reports `L1122`, naming the path to move away, until it succeeds.
 
 This is the one place a profile deliberately diverges from a data-doc: an authored doc that drifts is a
 hard `L1119`/`L1120` an agent must fix, but a *player's* save must migrate, not brick the game.
@@ -160,6 +164,7 @@ or just written, and `last_resume()` the `ResumeOutcome` (`Resumed` or `Refused`
   the snapshot's high-water mark) and solver state without physics settings included. Nothing is
   restored, the file is renamed to `suspend.json.bak.<hash>`, `last_resume()` is `Refused`, and the
   run continues.
+  A suspended run that cannot be read is refused and left in place, with no backup.
 - **A resume restores in place:** the world is rebuilt as on `engine.restore`, held keys and pending
   injected input are cleared (the next key-down is a fresh press edge), the file is deleted and
   `pending()` is `None`: one suspend gives one resume. The file is renamed to

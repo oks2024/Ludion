@@ -250,6 +250,7 @@ fn a_persisting_boot_sweeps_foreign_suspend_temps_only() {
     let own = format!("save/.suspend.json.{}.0.tmp", std::process::id());
     write(&dir, &foreign, "debris");
     write(&dir, &own, "own");
+    super::player_profile::age(&dir.join(&foreign));
     boot(game(&dir, true));
     assert!(!dir.join(&foreign).exists());
     assert!(dir.join(&own).exists());

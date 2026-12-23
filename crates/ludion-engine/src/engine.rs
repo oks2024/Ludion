@@ -80,7 +80,10 @@ use crate::dispatch::Dispatched;
 use crate::docs::{DocKind, DocValidator, PreparedDocs};
 use crate::load_observer::{FrameLoadObserver, LoadObserver, LoadPhase};
 use crate::perf_live::{LivePerf, ProfileWindowData, Span};
-use crate::player_profile::{ProfileKind, ProfileSaveEntry};
+use crate::player_profile::{
+    BackupAt, BackupMode, ProfileKind, ProfileSaveEntry, SaveWording, backup_file,
+    write_player_file,
+};
 use crate::probe_bake::{
     ProbeBake, ProbeBakeReport, ProbeCoverage, ProbeCoverageEntry, ProbeOutcome, ProbeRefreeze,
     ProbeSource,
@@ -280,6 +283,12 @@ pub struct Engine {
     /// (`L1121`). Empty (clean) with no registered profile or a losslessly loaded one. Host/test state,
     /// never in the `WorldHash` or a snapshot. See [`profile_migration`](Engine::profile_migration).
     profile_migration: ProfileMigration,
+    /// `Some` while the refused bytes of the save are not backed up: a save backs them up first.
+    profile_backup: Option<BackupMode>,
+    /// [`profile_backup`](Engine::profile_backup) for the settings file.
+    settings_backup: Option<BackupMode>,
+    /// [`profile_backup`](Engine::profile_backup) for the input bindings file.
+    input_bindings_backup: Option<BackupMode>,
     seed: u64,
     scene: Option<SceneRef>,
     /// `scene`'s inline document: a load seeds it from its checked parse, a restore or switch
@@ -996,6 +1005,9 @@ impl Engine {
             profile_kind,
             profile_rel_path,
             profile_migration: ProfileMigration::default(),
+            profile_backup: None,
+            settings_backup: None,
+            input_bindings_backup: None,
             seed: 0,
             scene: None,
             authored: std::sync::OnceLock::new(),
@@ -3249,8 +3261,10 @@ impl Engine {
     /// (the log still fills), so none clobbers the player's save. A write failure is a non-fatal `L1122` stored on the engine
     /// ([`profile_save_error`](Engine::profile_save_error)) and printed on the `log` channel and
     /// stderr, so a save that silently stops persisting is visible; it never panics or stops the sim, the
-    /// whole save stays on disk, and the next save request retries (a `scene.load` before that retry
-    /// reverts to the disk copy and loses the unsaved value).
+    /// previous file stays on disk or in its backup, and the next save request retries (a
+    /// `scene.load` before that retry reverts to the disk copy and loses the unsaved value). A
+    /// refused save that was never backed up is backed up first; while that fails, nothing is
+    /// written.
     fn drain_profile(&mut self, frame: FrameIndex) {
         let Some(kind) = self.profile_kind.as_ref() else {
             return;
@@ -3271,29 +3285,33 @@ impl Engine {
             return;
         };
         let path = self.save_root().join(&self.profile_rel_path);
-        match ludion_core::atomic::write_durable(&path, &text) {
-            Ok(()) => self.session.profile_save_error = None,
-            Err(error) => {
-                let diagnostic = Diagnostic::new(
-                    ludion_core::codes::code::PROFILE_SAVE_FAILED,
-                    format!(
-                        "the player profile could not be written to `{}`: {error}",
-                        path.display()
-                    ),
-                )
-                .with_help(
-                    "a whole save stays on disk (the new bytes are synced to a hidden `.tmp` sibling \
-                     before they replace it), and the next `profile.save()` retries; a `scene.load` \
-                     before that retry starts a fresh session from that file, so the unsaved value \
-                     is lost; check the save location is writable",
-                );
-                // Both sinks, once per failed save — a save is an explicit game request, so there is
-                // no per-frame flood to latch against (the `drain_diagnostics` pair).
-                eprintln!("{diagnostic}");
-                self.push_event(Event::Log(LogEvent::from_diagnostic(diagnostic.clone())));
-                self.session.profile_save_error = Some(diagnostic);
-            }
-        }
+        let failure = write_player_file(
+            &path,
+            &mut self.profile_backup,
+            &text,
+            &SaveWording {
+                what: "player profile",
+                was: "it was",
+                retry_backup: "the next `profile.save()` retries the backup; check the save \
+                               location is writable",
+                untouched: "a whole save stays on disk",
+                retry_write: " (the new bytes are synced to a hidden `.tmp` sibling before they \
+                              replace the save), and the next `profile.save()` retries; a \
+                              `scene.load` before that retry starts a fresh session from disk, so \
+                              the unsaved value is lost; check the save location is writable",
+            },
+        );
+        let Some((message, help)) = failure else {
+            self.session.profile_save_error = None;
+            return;
+        };
+        let diagnostic =
+            Diagnostic::new(ludion_core::codes::code::PROFILE_SAVE_FAILED, message).with_help(help);
+        // Both sinks, once per failed save — a save is an explicit game request, so there is no
+        // per-frame flood to latch against (the `drain_diagnostics` pair).
+        eprintln!("{diagnostic}");
+        self.push_event(Event::Log(LogEvent::from_diagnostic(diagnostic.clone())));
+        self.session.profile_save_error = Some(diagnostic);
     }
 
     /// Drains the run-save requests at the frame boundary, straight after
@@ -3450,8 +3468,8 @@ impl Engine {
         let read_from = parked.as_deref().unwrap_or(path);
         let (frame, snapshot) = match crate::run_save::read_resume(read_from, stamp) {
             Ok(read) => read,
-            Err(reason) => {
-                self.refuse_consumed(path, parked.as_deref(), reason);
+            Err(refusal) => {
+                self.refuse_consumed(path, parked.as_deref(), refusal.reason, refusal.unread);
                 return;
             }
         };
@@ -3463,7 +3481,7 @@ impl Engine {
             state.last_resume = Some(ResumeOutcome::Resumed { frame });
         }
         if let Err(diagnostic) = crate::snapshot::resume_into(self, &snapshot) {
-            self.refuse_consumed(path, parked.as_deref(), diagnostic.message);
+            self.refuse_consumed(path, parked.as_deref(), diagnostic.message, false);
             return;
         }
         let (run_state, speed) = host_state;
@@ -3498,13 +3516,24 @@ impl Engine {
     }
 
     /// Refuses a resume whose file was parked by [`consume`](crate::run_save::consume): the file
-    /// goes back under its name and is backed up beside it, like any refusal.
-    fn refuse_consumed(&mut self, path: &Path, parked: Option<&Path>, reason: String) {
+    /// goes back under its name and is backed up beside it, like any refusal. A file that was
+    /// `unread` only goes back.
+    fn refuse_consumed(
+        &mut self,
+        path: &Path,
+        parked: Option<&Path>,
+        reason: String,
+        unread: bool,
+    ) {
         let Some(parked) = parked else {
             self.refuse_resume(path, reason, false);
             return;
         };
         match std::fs::rename(parked, path) {
+            Ok(()) if unread => self.report_resume_refusal(
+                reason,
+                "start a new run; the suspended run file was left in place",
+            ),
             Ok(()) => self.refuse_resume(path, reason, true),
             Err(error) => {
                 let reason = format!(
@@ -3520,16 +3549,23 @@ impl Engine {
     /// refusal; the world is untouched.
     fn refuse_resume(&mut self, path: &Path, reason: String, backup: bool) {
         let mut reason = reason;
-        if backup && let Err(error) = crate::player_profile::backup_file(path) {
+        let mut help =
+            "start a new run; the original is kept as `suspend.json.bak.<hash>` beside it";
+        if backup && let Err(error) = backup_file(path, BackupMode::Move, BackupAt::Load) {
             reason = format!(
                 "{reason}; the file could not be backed up ({error}), so it was left in place"
             );
+            help = "start a new run; the suspended run file was left in place";
         }
+        self.report_resume_refusal(reason, help);
+    }
+
+    fn report_resume_refusal(&mut self, reason: String, help: &str) {
         let diagnostic = Diagnostic::new(
             ludion_core::codes::code::RUN_SAVE_RESUME_REFUSED,
             reason.clone(),
         )
-        .with_help("start a new run; the original is kept as `suspend.json.bak.<hash>` beside it");
+        .with_help(help);
         eprintln!("{diagnostic}");
         self.push_event(Event::Log(LogEvent::from_diagnostic(diagnostic.clone())));
         self.session.run_save_error = Some(diagnostic);
@@ -4976,7 +5012,8 @@ impl Engine {
             .save_root()
             .join(crate::input_bindings::INPUT_BINDINGS_PATH);
         crate::player_profile::sweep_temps(&path);
-        let (doc, warnings) = crate::input_bindings::load(&path);
+        let (doc, warnings, pending) = crate::input_bindings::load(&path);
+        self.input_bindings_backup = pending;
         self.boot_warnings.extend(warnings);
         self.input_bindings_at_start = doc;
     }
@@ -5103,25 +5140,28 @@ impl Engine {
         let path = self
             .save_root()
             .join(crate::input_bindings::INPUT_BINDINGS_PATH);
-        match ludion_core::atomic::write_durable(&path, text) {
-            Ok(()) => self.input_bindings_save_error = None,
-            Err(error) => {
-                let diagnostic = Diagnostic::new(
-                    code::INPUT_BINDINGS_SAVE_FAILED,
-                    format!(
-                        "the input bindings could not be written to `{}`: {error}",
-                        path.display()
-                    ),
-                )
-                .with_help(
-                    "the previous whole file stays on disk; check the save location is writable and \
-                     call `Actions::save()` again",
-                );
-                eprintln!("{diagnostic}");
-                self.push_event(Event::Log(LogEvent::from_diagnostic(diagnostic.clone())));
-                self.input_bindings_save_error = Some(diagnostic);
-            }
-        }
+        let failure = write_player_file(
+            &path,
+            &mut self.input_bindings_backup,
+            text,
+            &SaveWording {
+                what: "input bindings",
+                was: "they were",
+                retry_backup: "check the save location is writable and call `Actions::save()` \
+                               again to retry the backup",
+                untouched: "the previous whole file stays on disk",
+                retry_write: "; check the save location is writable and call `Actions::save()` \
+                              again",
+            },
+        );
+        let Some((message, help)) = failure else {
+            self.input_bindings_save_error = None;
+            return;
+        };
+        let diagnostic = Diagnostic::new(code::INPUT_BINDINGS_SAVE_FAILED, message).with_help(help);
+        eprintln!("{diagnostic}");
+        self.push_event(Event::Log(LogEvent::from_diagnostic(diagnostic.clone())));
+        self.input_bindings_save_error = Some(diagnostic);
     }
 
     /// Installs the configured [`PerceptionConfig`](crate::PerceptionConfig) and an empty
@@ -5280,7 +5320,8 @@ impl Engine {
         }
         let path = self.save_root().join(crate::settings::SETTINGS_PATH);
         crate::player_profile::sweep_temps(&path);
-        let (doc, warnings) = crate::settings::load(&path);
+        let (doc, warnings, pending) = crate::settings::load(&path);
+        self.settings_backup = pending;
         self.boot_warnings.extend(warnings);
         self.settings = doc;
         self.anti_aliasing_settings = self.settings.anti_aliasing();
@@ -5383,21 +5424,26 @@ impl Engine {
     /// `drain_profile` pair) and the previous whole file stays.
     fn write_settings(&mut self) {
         let path = self.save_root().join(crate::settings::SETTINGS_PATH);
-        if let Err(error) = ludion_core::atomic::write_durable(&path, self.settings.emit()) {
-            let diagnostic = Diagnostic::new(
-                code::SETTINGS_SAVE_FAILED,
-                format!(
-                    "the player settings could not be written to `{}`: {error}",
-                    path.display()
-                ),
-            )
-            .with_help(
-                "the previous whole file stays on disk; check the save location is writable and call \
-                 `Settings::save()` again",
-            );
-            eprintln!("{diagnostic}");
-            self.push_event(Event::Log(LogEvent::from_diagnostic(diagnostic)));
-        }
+        let failure = write_player_file(
+            &path,
+            &mut self.settings_backup,
+            self.settings.emit(),
+            &SaveWording {
+                what: "player settings",
+                was: "they were",
+                retry_backup: "check the save location is writable and call `Settings::save()` \
+                               again to retry the backup",
+                untouched: "the previous whole file stays on disk",
+                retry_write: "; check the save location is writable and call `Settings::save()` \
+                              again",
+            },
+        );
+        let Some((message, help)) = failure else {
+            return;
+        };
+        let diagnostic = Diagnostic::new(code::SETTINGS_SAVE_FAILED, message).with_help(help);
+        eprintln!("{diagnostic}");
+        self.push_event(Event::Log(LogEvent::from_diagnostic(diagnostic)));
     }
 
     /// Installs a fresh (empty) [`DebugDraw`](crate::DebugDraw) resource into the current world. Called
@@ -5900,7 +5946,10 @@ impl Engine {
         let report = if self.profile_off_disk {
             kind.load_default(&path, self.driver.world_mut())
         } else {
-            kind.load(&path, self.driver.world_mut(), self.profile_persistence)
+            let (report, pending) =
+                kind.load(&path, self.driver.world_mut(), self.profile_persistence);
+            self.profile_backup = pending;
+            report
         };
         self.profile_migration = report;
     }

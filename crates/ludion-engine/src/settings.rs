@@ -26,6 +26,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::player_profile::{BackupMode, PlayerFile, backup_at_load, read_player_file};
+
 /// The settings document `format:` this build reads and writes; a newer file is backed up and
 /// defaulted, so an older build never silently downgrades it.
 const SETTINGS_FORMAT: u64 = 1;
@@ -244,22 +246,27 @@ impl SettingsDoc {
 /// Reads `path` leniently. A missing file is the defaults and no warning; a file that cannot be
 /// honored is renamed aside (`settings.yaml.bak.<hash>`) and defaults start with one `L4340`; every
 /// other problem is repaired field by field with an `L4341`/`L4342` warning each.
-pub(crate) fn load(path: &Path) -> (SettingsDoc, Vec<Diagnostic>) {
-    let text = match std::fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return (SettingsDoc::default(), Vec::new());
-        }
-        Err(error) => {
-            let reason = format!("it could not be read: {error}");
-            return (SettingsDoc::default(), vec![reset(path, &reason, false)]);
+///
+/// The [`BackupMode`] is `Some` when the backup failed: nothing may replace the file until
+/// `settle_backup` succeeds.
+pub(crate) fn load(path: &Path) -> (SettingsDoc, Vec<Diagnostic>, Option<BackupMode>) {
+    let mut diagnostics = Vec::new();
+    let mut unread = None;
+    let refused = match read_player_file(path) {
+        PlayerFile::Missing => return (SettingsDoc::default(), diagnostics, None),
+        PlayerFile::Text(text) => match parse(&text, &mut diagnostics) {
+            Ok(doc) => return (doc, diagnostics, None),
+            Err(reason) => reason,
+        },
+        PlayerFile::NotText(error) => unreadable(&error),
+        PlayerFile::Unread(error) => {
+            let reason = unreadable(&error);
+            unread = Some(error);
+            reason
         }
     };
-    let mut diagnostics = Vec::new();
-    match parse(&text, &mut diagnostics) {
-        Ok(doc) => (doc, diagnostics),
-        Err(reason) => (SettingsDoc::default(), vec![reset(path, &reason, true)]),
-    }
+    let (diagnostic, pending) = reset(path, &refused, unread);
+    (SettingsDoc::default(), vec![diagnostic], pending)
 }
 
 /// Parses embedded text (a replay header's `save_docs` entry) the way [`load`] parses the file, but
@@ -273,6 +280,7 @@ pub(crate) fn parse_text(text: &str) -> (SettingsDoc, Vec<Diagnostic>) {
             vec![reset_diagnostic(
                 &reason,
                 "the recorded settings were not installed",
+                FRESH_FILE_HELP,
             )],
         ),
     }
@@ -285,31 +293,56 @@ pub fn settings_window_mode_at(save_root: &Path) -> Option<WindowMode> {
     parse(&text, &mut Vec::new()).ok()?.display.window
 }
 
-/// Backs the file up (when asked) and builds the one `L4340`.
-fn reset(path: &Path, reason: &str, backup: bool) -> Diagnostic {
-    let kept = if backup {
-        match crate::player_profile::backup_file(path) {
-            Ok(name) => format!("the old file was kept as `{name}`"),
-            Err(error) => {
-                format!("the old file could not be backed up ({error}) and stays in place")
-            }
-        }
-    } else {
-        "the file is untouched".to_string()
-    };
-    reset_diagnostic(reason, &kept)
+fn unreadable(error: &std::io::Error) -> String {
+    format!("it could not be read: {error}")
 }
 
-fn reset_diagnostic(reason: &str, kept: &str) -> Diagnostic {
+/// Backs the file up and builds the one `L4340`, returning the backup still pending.
+fn reset(
+    path: &Path,
+    reason: &str,
+    unread: Option<std::io::Error>,
+) -> (Diagnostic, Option<BackupMode>) {
+    let mut pending = Some(BackupMode::Move);
+    let (kept, help) = match backup_at_load(path, &mut pending, unread) {
+        Ok(Some(name)) => (
+            format!("the old file was kept as `{name}`"),
+            "nothing is required: the next `Settings::save()` writes a fresh file; to recover old \
+             values, reconcile the backup by hand"
+                .to_string(),
+        ),
+        Ok(None) => (
+            "there was no file left to keep".to_string(),
+            FRESH_FILE_HELP.to_string(),
+        ),
+        Err(error) if error.deferred => (
+            "the old file was left in place".to_string(),
+            "nothing is required: the next `Settings::save()` moves it aside before writing"
+                .to_string(),
+        ),
+        Err(error) => (
+            format!("the old file could not be backed up ({error}) and stays in place"),
+            format!(
+                "the file was left in place; move `{}` away, then the next `Settings::save()` retries \
+                 the backup and writes nothing until that succeeds; check the save location is \
+                 writable",
+                error.blocked.display()
+            ),
+        ),
+    };
+    (reset_diagnostic(reason, &kept, &help), pending)
+}
+
+const FRESH_FILE_HELP: &str =
+    "nothing is required: the next `Settings::save()` writes a fresh file";
+
+fn reset_diagnostic(reason: &str, kept: &str, help: &str) -> Diagnostic {
     Diagnostic::new(
         code::SETTINGS_RESET,
         format!("`settings.yaml` was not loaded: {reason}; defaults apply and {kept}"),
     )
     .with_path("settings.yaml")
-    .with_help(
-        "nothing is required: the next `Settings::save()` writes a fresh file; to recover old values, \
-         reconcile the backup by hand",
-    )
+    .with_help(help)
 }
 
 fn parse(text: &str, diagnostics: &mut Vec<Diagnostic>) -> Result<SettingsDoc, String> {
@@ -959,7 +992,7 @@ mod tests {
     fn load_text(name: &str, text: &str) -> (SettingsDoc, Vec<Diagnostic>, std::path::PathBuf) {
         let path = scratch(name);
         std::fs::write(&path, text).unwrap();
-        let (doc, diagnostics) = load(&path);
+        let (doc, diagnostics, _) = load(&path);
         (doc, diagnostics, path)
     }
 
@@ -969,7 +1002,7 @@ mod tests {
 
     #[test]
     fn a_missing_file_is_the_defaults_without_a_warning() {
-        let (doc, diagnostics) = load(&scratch("missing"));
+        let (doc, diagnostics, _) = load(&scratch("missing"));
         assert_eq!(doc, SettingsDoc::default());
         assert!(diagnostics.is_empty());
     }

@@ -6,6 +6,7 @@ use super::checkpoints::{
     Act, SharedSink, boot, checkpoints, edit_file, foreign_build, fresh_dir, full_hash, game,
     newer_format, not_json, persisting, refused_kind, reported, script, snapshot_of, trace,
 };
+use super::player_profile::{age, block_backup};
 use ludion_core::codes::code;
 use ludion_core::time::{FrameIndex, GameClock};
 use ludion_engine::{CheckpointFileInfo, Engine, RefusalKind, RestoreOutcome, replay_with};
@@ -362,7 +363,11 @@ fn the_boot_scan_lists_refused_files_and_keeps_them() {
         "bad name.json",
     ];
     for other in others {
-        std::fs::write(dir.join("save/checkpoints").join(other), "{}").unwrap();
+        let path = dir.join("save/checkpoints").join(other);
+        std::fs::write(&path, "{}").unwrap();
+        if other.ends_with(".tmp") {
+            age(&path);
+        }
     }
 
     let engine = boot(persisting(&dir, script(&[])));
@@ -659,4 +664,122 @@ fn two_listed_names_differing_by_case_do_not_collide() {
         row(&engine, "save").header.as_ref().unwrap().frame.as_u64(),
         3
     );
+}
+
+#[test]
+fn a_write_over_a_file_refused_at_load_waits_for_its_backup() {
+    let dir = fresh_dir("file-load-blocked");
+    write_one(&dir);
+    let mut engine = boot(persisting(
+        &dir,
+        script(&[
+            (3, Act::LoadFile("one")),
+            (6, Act::PersistFile("one")),
+            (12, Act::PersistFile("one")),
+        ]),
+    ));
+    let file = file_path(&dir, "one");
+    not_json(&file);
+    let old = std::fs::read(&file).unwrap();
+    let backup = block_backup(&file);
+
+    trace(&mut engine, 5);
+    assert_eq!(
+        checkpoints(&engine).disk_error().map(|d| d.code),
+        Some(code::CHECKPOINT_DISK_LOAD_REFUSED)
+    );
+    assert_eq!(names(&engine), ["one"], "still on disk, so still listed");
+    assert_eq!(row(&engine, "one").refusal, Some(RefusalKind::Unreadable));
+
+    trace(&mut engine, 4);
+    assert_eq!(std::fs::read(&file).unwrap(), old, "no backup, no write");
+    assert_eq!(
+        checkpoints(&engine).disk_error().map(|d| d.code),
+        Some(code::CHECKPOINT_DISK_WRITE_FAILED)
+    );
+
+    std::fs::remove_dir(&backup).unwrap();
+    trace(&mut engine, 8);
+    assert_eq!(std::fs::read(&backup).unwrap(), old);
+    assert_ne!(std::fs::read(&file).unwrap(), old, "the new save");
+    assert_eq!(row(&engine, "one").refusal, None);
+    assert!(checkpoints(&engine).disk_error().is_none());
+}
+
+#[test]
+fn a_fresh_foreign_temp_survives_the_boot_scan() {
+    let dir = fresh_dir("file-fresh-temp");
+    write_one(&dir);
+    let temp = dir.join("save/checkpoints/.one.json.1.2.tmp");
+    std::fs::write(&temp, "another process, mid-save").unwrap();
+
+    boot(persisting(&dir, script(&[])));
+
+    assert!(temp.exists());
+}
+
+#[test]
+fn a_write_over_an_unlisted_file_backs_it_up_once() {
+    let source = fresh_dir("file-unlisted-source");
+    write_one(&source);
+    let old = std::fs::read(file_path(&source, "one")).unwrap();
+
+    let dir = fresh_dir("file-unlisted");
+    let mut engine = boot(persisting(
+        &dir,
+        script(&[(3, Act::PersistFile("one")), (8, Act::PersistFile("one"))]),
+    ));
+    let file = file_path(&dir, "one");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, &old).unwrap();
+    let hash = ludion_assets::content_hash(&old);
+    let backup = format!("one.json.bak.{hash:016x}");
+
+    trace(&mut engine, 6);
+    assert_eq!(listing(&dir), ["one.json".to_string(), backup.clone()]);
+    assert_eq!(std::fs::read(file.with_file_name(&backup)).unwrap(), old);
+    trace(&mut engine, 5);
+    assert_eq!(listing(&dir), ["one.json".to_string(), backup]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_named_file_that_cannot_be_read_stays_where_it_is_until_it_can() {
+    use super::player_profile::{unlock, write_locked};
+    let dir = fresh_dir("file-locked-load");
+    write_one(&dir);
+    let file = file_path(&dir, "one");
+    let old = std::fs::read(&file).unwrap();
+    write_locked(&file, &old);
+    if std::fs::read(&file).is_ok() {
+        return; // root reads it all the same
+    }
+
+    let mut engine = boot(persisting(
+        &dir,
+        script(&[(3, Act::LoadFile("one")), (8, Act::LoadFile("one"))]),
+    ));
+    trace(&mut engine, 5);
+    assert_eq!(listing(&dir), ["one.json"], "nothing moves at load");
+    assert_eq!(refused_kind(&engine), RefusalKind::Unreadable);
+    assert_eq!(names(&engine), ["one"], "still listed");
+    assert_eq!(row(&engine, "one").refusal, Some(RefusalKind::Unreadable));
+
+    unlock(&file);
+    trace(&mut engine, 5);
+    assert!(
+        matches!(
+            checkpoints(&engine).last_restore(),
+            Some(RestoreOutcome::Restored { .. })
+        ),
+        "{:?}",
+        checkpoints(&engine).last_restore()
+    );
+    assert_eq!(
+        row(&engine, "one").refusal,
+        None,
+        "a loaded file is not refused"
+    );
+    assert_eq!(std::fs::read(&file).unwrap(), old);
+    assert_eq!(listing(&dir), ["one.json"]);
 }

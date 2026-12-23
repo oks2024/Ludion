@@ -5,7 +5,10 @@
 //! at-start overrides.
 
 use ludion_ecs::{SystemCtx, World};
-use ludion_engine::{Engine, EngineBuilder, ResumeOutcome, RunSave, replay_hashes_with};
+use ludion_engine::{
+    Engine, EngineBuilder, ReplayPlayback, ReplayPlaybackConfig, ResumeOutcome, RunRecording,
+    RunRecordingConfig, RunSave, replay_hashes_with,
+};
 use ludion_protocol::command::{EngineRestoreParams, InputInjectParams};
 use ludion_protocol::replay::ReplayReader;
 use ludion_protocol::{Command, ResponseBody};
@@ -582,4 +585,161 @@ fn a_recording_armed_after_a_rebind_carries_the_effective_overrides() {
     .unwrap();
     assert_eq!(scans(&replayed), live_scans, "the replay used the header");
     assert!(!b.join(FILE).exists(), "a replay never writes the file");
+}
+
+// --- A refused file is backed up before anything replaces it ----------------------------------
+
+/// Bytes no text loader can read, on any platform.
+const UNREADABLE: &[u8] = b"format: 1\n\xff\xfe";
+
+/// Writes an unreadable bindings file under `root`, returning its path and its backup's.
+fn write_unreadable(root: &Path) -> (PathBuf, PathBuf) {
+    let path = root.join(FILE);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, UNREADABLE).unwrap();
+    let hash = ludion_assets::content_hash(UNREADABLE);
+    let backup = path.with_file_name(format!("input-bindings.yaml.bak.{hash:016x}"));
+    (path, backup)
+}
+
+fn save_now(engine: &mut Engine) {
+    engine.world_mut().resource_mut::<Actions>().unwrap().save();
+    engine.advance_live();
+}
+
+#[test]
+fn an_unreadable_bindings_file_is_backed_up_before_a_save_replaces_it() {
+    let root = fresh_dir("unreadable");
+    let (path, backup) = write_unreadable(&root);
+    let mut engine = booted(builder(&root, true, false));
+    assert_eq!(codes(&engine), ["L4277"]);
+
+    save_now(&mut engine);
+    assert_eq!(std::fs::read(&backup).unwrap(), UNREADABLE);
+    assert!(file_text(&root).contains("kind: input-bindings"));
+    assert!(path.exists());
+}
+
+#[test]
+fn a_save_over_a_refused_bindings_file_waits_for_its_backup() {
+    let root = fresh_dir("blocked");
+    let (path, backup) = write_unreadable(&root);
+    std::fs::create_dir(&backup).unwrap();
+    let mut engine = booted(builder(&root, true, false));
+
+    save_now(&mut engine);
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        UNREADABLE,
+        "no backup, no write"
+    );
+    let error = engine
+        .input_bindings_save_error()
+        .expect("the refusal to write");
+    assert_eq!(error.code.as_str(), "L4278");
+
+    std::fs::remove_dir(&backup).unwrap();
+    save_now(&mut engine);
+    assert_eq!(std::fs::read(&backup).unwrap(), UNREADABLE);
+    assert!(file_text(&root).contains("kind: input-bindings"));
+    assert!(engine.input_bindings_save_error().is_none());
+}
+
+#[test]
+fn a_playback_neither_writes_nor_backs_up_a_refused_bindings_file() {
+    let root = fresh_dir("refused-playback");
+    std::fs::write(root.join("content/hub.yaml"), SCENE).unwrap();
+    let saving_game = || {
+        builder(&root, true, false)
+            .persist_profile()
+            .run_recordings(RunRecordingConfig::default())
+            .replay_playback(ReplayPlaybackConfig::default())
+            .system("save_on_tick", |world: &mut World, ctx: &SystemCtx| {
+                if ctx.frame.as_u64() == 2
+                    && let Some(actions) = world.resource_mut::<Actions>()
+                {
+                    actions.save();
+                }
+            })
+    };
+    let mut engine = booted(saving_game());
+    engine
+        .world_mut()
+        .resource_mut::<RunRecording>()
+        .unwrap()
+        .start("p");
+    for _ in 0..6 {
+        engine.advance_live();
+    }
+    engine
+        .world_mut()
+        .resource_mut::<RunRecording>()
+        .unwrap()
+        .stop();
+    engine.advance_live();
+    drop(engine);
+
+    let (path, backup) = write_unreadable(&root);
+    std::fs::create_dir(&backup).unwrap();
+    let mut engine = booted(saving_game());
+    std::fs::remove_dir(&backup).unwrap();
+
+    engine
+        .world_mut()
+        .resource_mut::<ReplayPlayback>()
+        .unwrap()
+        .play("p", "hub.yaml");
+    engine.advance_live();
+    assert_eq!(engine.playing(), Some("p"));
+    while engine.playing().is_some() {
+        engine.advance_live();
+    }
+    assert_eq!(std::fs::read(&path).unwrap(), UNREADABLE);
+    assert!(!backup.exists());
+
+    save_now(&mut engine);
+    assert_eq!(std::fs::read(&backup).unwrap(), UNREADABLE);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_bindings_file_that_cannot_be_read_is_moved_aside_and_saving_goes_on() {
+    use super::player_profile::{assert_backed_up, write_locked};
+    let root = fresh_dir("locked");
+    let path = root.join(FILE);
+    let old = overrides_file("");
+    write_locked(&path, old.as_bytes());
+    let mut engine = booted(builder(&root, true, false));
+    assert_eq!(codes(&engine), ["L4277"]);
+
+    save_now(&mut engine);
+    assert!(engine.input_bindings_save_error().is_none());
+    assert_backed_up(&path, old.as_bytes());
+    assert!(file_text(&root).contains("kind: input-bindings"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_bindings_file_that_cannot_be_read_stays_where_it_is_at_boot() {
+    use super::player_profile::{backups_of, unlock, write_locked};
+    let root = fresh_dir("locked-load");
+    let path = root.join(FILE);
+    write_locked(&path, overrides_file("  scan:\n    - key: F\n").as_bytes());
+    if std::fs::read(&path).is_ok() {
+        return; // root reads it all the same
+    }
+    let engine = booted(builder(&root, true, false));
+    assert_eq!(codes(&engine), ["L4277"]);
+    assert!(path.exists(), "nothing moves at load");
+    assert_eq!(backups_of(&path), Vec::<String>::new());
+    let text = engine.boot_warnings()[0].to_string();
+    assert!(text.contains("left in place"), "{text}");
+    assert!(!text.contains("move `"), "{text}");
+    drop(engine);
+
+    unlock(&path);
+    let mut engine = booted(builder(&root, true, false));
+    tap(&mut engine, "F");
+    assert_eq!(scans(&engine), 1, "the saved binding is back");
+    assert_eq!(backups_of(&path), Vec::<String>::new());
 }
