@@ -289,6 +289,8 @@ pub struct Engine {
     settings_backup: Option<BackupMode>,
     /// [`profile_backup`](Engine::profile_backup) for the input bindings file.
     input_bindings_backup: Option<BackupMode>,
+    /// The at-start overrides came from this machine's file and have not been applied yet.
+    input_bindings_file_unapplied: bool,
     seed: u64,
     scene: Option<SceneRef>,
     /// `scene`'s inline document: a load seeds it from its checked parse, a restore or switch
@@ -1008,6 +1010,7 @@ impl Engine {
             profile_backup: None,
             settings_backup: None,
             input_bindings_backup: None,
+            input_bindings_file_unapplied: false,
             seed: 0,
             scene: None,
             authored: std::sync::OnceLock::new(),
@@ -4995,6 +4998,10 @@ impl Engine {
             return;
         };
         let warnings = actions.apply_overrides(&doc);
+        // A save would rewrite the file without what was dropped, so it is copied first.
+        if std::mem::take(&mut self.input_bindings_file_unapplied) && !warnings.is_empty() {
+            self.input_bindings_backup.get_or_insert(BackupMode::Copy);
+        }
         if !std::mem::replace(&mut self.input_bindings_reported, true) {
             self.boot_warnings.extend(warnings);
         }
@@ -5016,6 +5023,7 @@ impl Engine {
         self.input_bindings_backup = pending;
         self.boot_warnings.extend(warnings);
         self.input_bindings_at_start = doc;
+        self.input_bindings_file_unapplied = true;
     }
 
     /// Installs a replay header's at-start input overrides (`None` for none) **without touching
@@ -5032,6 +5040,7 @@ impl Engine {
         };
         self.boot_warnings.extend(warnings);
         self.input_bindings_at_start = doc;
+        self.input_bindings_file_unapplied = false;
         self.input_bindings_reported = false;
         self.driver
             .world_mut()

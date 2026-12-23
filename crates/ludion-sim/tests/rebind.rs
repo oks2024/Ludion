@@ -481,3 +481,137 @@ fn a_scripted_capture_and_swap_replays_identically() {
     assert!(a.iter().any(|t| t.0), "fire fired on its new key");
     assert!(a.iter().any(|t| t.1), "use fired on its swapped key");
 }
+
+fn overrides(value: Value) -> InputBindingsDoc {
+    serde_json::from_value(json!({ "actions": value })).unwrap()
+}
+
+/// A later version of a game's map: `fire`, `crouch` and `use`, plus `extra`.
+fn updated_map(fire: &str, extra: &str, binding: Value) -> ActionMap {
+    let mut actions = serde_json::Map::new();
+    actions.insert("fire".into(), button(json!([{ "key": fire }])));
+    actions.insert("crouch".into(), button(json!([{ "key": "C" }])));
+    actions.insert("use".into(), button(json!([{ "key": "E" }])));
+    actions.insert(extra.into(), button(json!([binding])));
+    compile(Value::Object(actions))
+}
+
+#[test]
+fn a_new_default_drops_only_the_saved_binding_it_clashes_with() {
+    // `aaa` sorts before `fire` and `zoom` after it, so each is blamed differently.
+    for extra in ["aaa", "zoom"] {
+        let mut a = Actions::new(updated_map("G", extra, json!({ "key": "F" })));
+        let warnings = a.apply_overrides(&overrides(json!({
+            "fire": [{ "key": "F" }],
+            "crouch": [{ "key": "X" }],
+            "use": [{ "key": "R" }],
+        })));
+        assert_eq!(codes(&warnings), ["L4274"], "{extra}");
+        assert_eq!(warnings[0].path.as_deref(), Some("/actions/fire"));
+        let message = &warnings[0].message;
+        for part in ["`fire`", &format!("`{extra}`"), "`key: F`"] {
+            assert!(message.contains(part), "{extra}: {message}");
+        }
+        assert_eq!(a.bindings("crouch").unwrap(), [key(Key::X)], "{extra}");
+        assert_eq!(a.bindings("use").unwrap(), [key(Key::R)], "{extra}");
+        assert_eq!(a.bindings("fire").unwrap(), [key(Key::G)], "{extra}");
+    }
+}
+
+#[test]
+fn a_new_default_on_a_swapped_key_keeps_the_unrelated_bindings() {
+    let mut a = Actions::new(updated_map("G", "zoom", json!({ "key": "F" })));
+    let warnings = a.apply_overrides(&overrides(json!({
+        "fire": [{ "key": "E" }],
+        "use": [{ "key": "F" }],
+        "crouch": [{ "key": "X" }],
+    })));
+    assert_eq!(codes(&warnings), ["L4274", "L4274"]);
+    assert_eq!(a.bindings("crouch").unwrap(), [key(Key::X)]);
+    assert_eq!(a.overrides().actions.len(), 1);
+}
+
+#[test]
+fn a_trigger_at_another_level_than_the_blamed_default_is_kept() {
+    let mut a = Actions::new(updated_map("G", "zoom", json!({ "trigger": "right" })));
+    let warnings = a.apply_overrides(&overrides(json!({
+        "fire": [{ "trigger": "right" }],
+        "use": [{ "trigger": "right", "press": 0.9 }],
+    })));
+    assert_eq!(codes(&warnings), ["L4274"]);
+    assert_eq!(warnings[0].path.as_deref(), Some("/actions/fire"));
+    assert_eq!(a.bindings("use").unwrap()[0].press, Some(0.9));
+}
+
+/// A rig with `fire` captured onto `use`'s E, waiting on the conflict.
+fn conflicted() -> Rig {
+    let mut rig = Rig::new();
+    rig.actions
+        .capture("fire", CaptureSlot::Keyboard, CaptureOptions::default())
+        .unwrap();
+    rig.tick(&[down(Key::E)]);
+    assert!(matches!(
+        rig.actions.capture_result(),
+        CaptureResult::Conflict { .. }
+    ));
+    rig
+}
+
+type Edit = fn(&mut Actions);
+
+#[test]
+fn an_edit_cancels_an_open_conflict() {
+    let edits: [(&str, Edit); 5] = [
+        ("rebind", |a| a.rebind("use", 0, key(Key::U)).unwrap()),
+        ("unbind", |a| a.unbind("use", 0).unwrap()),
+        ("reset", |a| a.reset("use").unwrap()),
+        ("reset_all", Actions::reset_all),
+        ("apply_overrides", |a| {
+            a.apply_overrides(&overrides(json!({ "use": [{ "key": "U" }] })));
+        }),
+    ];
+    for (name, edit) in edits {
+        for how in [Resolve::Swap, Resolve::Replace, Resolve::Keep] {
+            let mut rig = conflicted();
+            edit(&mut rig.actions);
+            assert_eq!(
+                *rig.actions.capture_result(),
+                CaptureResult::Cancelled,
+                "{name}"
+            );
+            let err = rig.actions.resolve_conflict(how).unwrap_err();
+            assert_eq!(codes(&err), ["L4276"], "{name} {how:?}");
+        }
+    }
+}
+
+#[test]
+fn a_refused_edit_leaves_the_conflict_open() {
+    let mut rig = conflicted();
+    rig.actions.rebind("menu", 0, key(Key::U)).unwrap_err();
+    rig.actions.unbind("fire", 0).unwrap_err();
+    rig.actions.reset("nope").unwrap_err();
+    rig.actions.resolve_conflict(Resolve::Swap).unwrap();
+    assert_eq!(*rig.actions.capture_result(), CaptureResult::Bound);
+}
+
+#[test]
+fn a_pad_trigger_button_and_a_trigger_are_one_input() {
+    let mut a = Actions::new(compile(json!({
+        "fire": button(json!([{ "key": "F" }])),
+        "use": button(json!([{ "pad": "right_trigger" }])),
+    })));
+    a.capture("fire", CaptureSlot::Pad, CaptureOptions::default())
+        .unwrap();
+    let mut input = InputState::default();
+    input.begin_tick();
+    input.apply(InputEvent::GamepadAxis {
+        axis: GamepadAxis::RightTrigger,
+        value: 1.0,
+    });
+    a.resolve(&input);
+    assert_eq!(
+        *a.capture_result(),
+        CaptureResult::Conflict { with: "use".into() }
+    );
+}

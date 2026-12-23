@@ -55,7 +55,7 @@ use ludion_core::time::TickRate;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::glyphs::{Glyph, binding_device, binding_gesture, binding_glyph_names};
+use crate::glyphs::{Glyph, binding_device, binding_gesture, binding_glyph_names, single_source};
 use crate::input::{
     Device, GamepadButton, GamepadFamily, InputState, Key, MouseButton, STICK_DEADZONE,
     radial_deadzone,
@@ -861,6 +861,15 @@ fn compile_binding(source: Source, binding: &BindingDoc) -> Pending {
             invert,
         }),
         Source::MouseDelta => Pending::Axis2(Axis2Source::MouseDelta { scale, invert }),
+    }
+}
+
+/// What [`ActionMap::compile`] compares to call two button bindings in a context duplicates;
+/// `None` for anything else.
+pub(crate) fn duplicate_key(binding: &BindingDoc) -> Option<(PhysicalInput, Gesture)> {
+    match compile_binding(single_source(binding)?, binding) {
+        Pending::Button { input, gesture } => Some((input, gesture)),
+        Pending::Axis1(_) | Pending::Axis2(_) => None,
     }
 }
 

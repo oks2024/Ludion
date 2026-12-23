@@ -64,7 +64,7 @@ pub fn glyph_name(binding: &BindingDoc, family: GamepadFamily) -> Option<&'stati
     }
 }
 
-fn single_source(binding: &BindingDoc) -> Option<Source> {
+pub(crate) fn single_source(binding: &BindingDoc) -> Option<Source> {
     match sources(binding)[..] {
         [(_, source)] => Some(source),
         _ => None,

@@ -246,13 +246,17 @@ pick the smaller by `Ord` (keys, mouse buttons, pad buttons); a trigger pull bin
 (and `cancel_pad`) cancel; `keep_gesture` (default) gives the new binding the replaced one's gesture.
 A press another action in the same `context` already has is a `Conflict`: `resolve_conflict` with
 `Swap` (the other action takes the replaced binding), `Replace` (it loses its binding) or `Keep`; a
-locked other action allows only `Keep`, and nothing may leave an action empty (`L4275`).
+locked other action allows only `Keep`, and nothing may leave an action empty (`L4275`). A pad trigger
+button and the matching `trigger` are one input for a capture, so binding one while another action has
+the other is a `Conflict`. A successful
+edit of the bindings cancels an open capture.
 **The latch after a binding:** an input newly tracked has no gesture state, so one that is held with no
 fresh press is latched — the key just pressed to capture never fires the action until pressed again.
 
 **Overrides** are an `InputBindingsDoc` (`actions: {name: [bindings]}`). `apply_overrides(&doc)` is
 lenient, per action, and returns warnings at `/actions/<name>`: `L4273` unknown action, `L4272` locked,
-`L4274` does not compile (that action keeps its defaults). `save()` raises a flag and
+`L4274` does not compile (that action keeps its defaults; a saved binding that a default now takes is
+dropped the same way, and the warning names both actions and the input). `save()` raises a flag and
 `take_save_request()` clears it. Codes: `L4272`–`L4276`.
 
 **Saving.** `Engine::builder().persist_input_bindings()` (with `input_actions()`; `ludion::run` sets it)
@@ -265,7 +269,8 @@ cannot be honored (`L1636` envelope, bad YAML, a newer `format`) is renamed to
 file that cannot be read stays where it is at boot; the next `save()` moves it aside before writing (to
 `.bak.<hash>` if it reads by then, else to `.bak.unread-<n>`). If a backup fails the file is left in
 place, and each `save()` retries it first, writing nothing (`L4278`)
-until it succeeds.
+until it succeeds. A boot that drops a saved entry (`L4272`–`L4274`) copies the file to the same
+kind of `.bak` before the first save rewrites it.
 
 The file is read once, at build, as the **overrides at start**; every fresh `Actions` (a build, a load) starts
 from them, a carried one (a scene switch, a checkpoint) keeps its own. A snapshot carries the mid-session

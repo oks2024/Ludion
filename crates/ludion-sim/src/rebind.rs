@@ -29,8 +29,8 @@ use ludion_core::codes::code;
 use ludion_core::diagnostics::{Diagnostic, Severity};
 
 use crate::actions::{
-    ActionDoc, ActionKind, ActionMap, Actions, BindingDoc, Gesture, InputBindingsDoc, Side,
-    unknown_action_diagnostic,
+    ActionDoc, ActionKind, ActionMap, Actions, BindingDoc, Gesture, InputActionsDoc,
+    InputBindingsDoc, PhysicalInput, Side, duplicate_key, unknown_action_diagnostic,
 };
 use crate::input::{GamepadButton, InputState, Key};
 
@@ -105,7 +105,7 @@ pub(crate) struct Conflict {
     candidate: BindingDoc,
     replaced: Option<BindingDoc>,
     other: String,
-    other_index: usize,
+    other_binding: BindingDoc,
 }
 
 /// A capture in progress.
@@ -126,16 +126,79 @@ type SourceKey = (
     Gesture,
 );
 
-/// A button binding's identity for the duplicate rule: its source and gesture.
+/// A button binding's identity: its input and gesture. Trigger levels do not count, and a pad
+/// trigger button is the same input as its `trigger`.
 fn source_key(b: &BindingDoc) -> SourceKey {
+    let (pad, trigger) = match b.pad {
+        Some(GamepadButton::LeftTrigger) => (None, Some(Side::Left)),
+        Some(GamepadButton::RightTrigger) => (None, Some(Side::Right)),
+        pad => (pad, b.trigger),
+    };
     (
         b.key,
         b.mouse,
-        b.pad,
-        b.trigger,
+        pad,
+        trigger,
         b.wheel,
         b.gesture.unwrap_or(Gesture::Press),
     )
+}
+
+/// One input that `compile` found bound twice in a context.
+struct Clash {
+    context: String,
+    input: (PhysicalInput, Gesture),
+    /// The source as written, e.g. `key: F`.
+    source: String,
+    /// Every action of the context that binds it.
+    holders: Vec<String>,
+}
+
+/// The action and binding index a compile error blames.
+fn blamed(error: &Diagnostic) -> Option<(&str, Option<usize>)> {
+    let mut parts = error.path.as_deref()?.strip_prefix("/actions/")?.split('/');
+    let name = parts.next()?;
+    let index = match (parts.next(), parts.next()) {
+        (Some("bindings"), Some(i)) => i.parse().ok(),
+        _ => None,
+    };
+    Some((name, index))
+}
+
+fn clashes(doc: &InputActionsDoc, errors: &[Diagnostic]) -> Vec<Clash> {
+    errors
+        .iter()
+        .filter(|e| e.code == code::INPUT_BINDING_DUPLICATE)
+        .filter_map(|e| {
+            let (name, index) = blamed(e)?;
+            let action = doc.actions.get(&name.to_owned())?;
+            let binding = action.bindings.get(index?)?;
+            let input = duplicate_key(binding)?;
+            let holders = doc
+                .actions
+                .iter()
+                .filter(|(_, a)| {
+                    a.context == action.context
+                        && a.bindings.iter().any(|b| duplicate_key(b) == Some(input))
+                })
+                .map(|(n, _)| n.clone())
+                .collect();
+            Some(Clash {
+                context: action.context.clone(),
+                input,
+                source: source_text(binding),
+                holders,
+            })
+        })
+        .collect()
+}
+
+fn source_text(binding: &BindingDoc) -> String {
+    let value = serde_json::to_value(binding).unwrap_or_default();
+    ["key", "mouse", "pad", "trigger", "wheel"]
+        .into_iter()
+        .find_map(|field| Some(format!("{field}: {}", value.get(field)?.as_str()?)))
+        .unwrap_or_default()
 }
 
 fn locked(name: &str) -> Diagnostic {
@@ -219,6 +282,13 @@ impl Actions {
         self.rebuild(candidate)
     }
 
+    /// A direct edit of one action; an open capture refers to the old bindings, so it ends.
+    fn edit(&mut self, name: &str, bindings: Vec<BindingDoc>) -> Result<(), Vec<Diagnostic>> {
+        self.apply_changes(vec![(name.to_owned(), bindings)])?;
+        self.cancel_capture();
+        Ok(())
+    }
+
     /// Replaces binding `index` of `name`; `index == len` appends.
     ///
     /// # Errors
@@ -245,7 +315,7 @@ impl Actions {
                 )]);
             }
         }
-        self.apply_changes(vec![(name.to_owned(), bindings)])
+        self.edit(name, bindings)
     }
 
     /// Removes binding `index` of `name`.
@@ -265,7 +335,7 @@ impl Actions {
             )]);
         }
         bindings.remove(index);
-        self.apply_changes(vec![(name.to_owned(), bindings)])
+        self.edit(name, bindings)
     }
 
     /// Restores `name`'s default bindings.
@@ -280,13 +350,14 @@ impl Actions {
             .get(&name.to_owned())
             .map(|a| a.bindings.clone())
             .unwrap_or_default();
-        self.apply_changes(vec![(name.to_owned(), default)])
+        self.edit(name, default)
     }
 
     /// Drops every override.
     pub fn reset_all(&mut self) {
         // The defaults compiled when the layer was built, so this cannot fail.
         let _ = self.rebuild(InputBindingsDoc::default());
+        self.cancel_capture();
     }
 
     /// Applies a player's overrides leniently, replacing the current ones: each action is judged on
@@ -296,6 +367,7 @@ impl Actions {
     /// An unknown action is `L4273`, a locked one `L4272`, an entry that does not compile (alone or
     /// against the others) `L4274` and that action keeps its defaults.
     pub fn apply_overrides(&mut self, doc: &InputBindingsDoc) -> Vec<Diagnostic> {
+        self.cancel_capture();
         let mut warnings = Vec::new();
         let warn = |code, message: String, name: &str, help: &str| {
             Diagnostic::new(code, message)
@@ -342,13 +414,29 @@ impl Actions {
                     return warnings;
                 }
                 Err(errors) => {
+                    let clashes = clashes(&effective, &errors);
                     let mut bad: Vec<String> = errors
                         .iter()
-                        .filter_map(|e| e.path.as_deref())
-                        .filter_map(|p| p.strip_prefix("/actions/"))
-                        .map(|rest| rest.split('/').next().unwrap_or_default().to_owned())
+                        .filter_map(|e| blamed(e).map(|(name, _)| name.to_owned()))
                         .filter(|n| accepted.actions.contains_key(n))
                         .collect();
+                    // Only actions without an override are blamed: drop what clashes with them.
+                    if bad.is_empty() {
+                        bad = accepted
+                            .actions
+                            .iter()
+                            .filter(|(n, bindings)| {
+                                let context = effective.actions.get(n).map(|a| &a.context);
+                                clashes.iter().any(|c| {
+                                    Some(&c.context) == context
+                                        && bindings
+                                            .iter()
+                                            .any(|b| duplicate_key(b) == Some(c.input))
+                                })
+                            })
+                            .map(|(n, _)| n.clone())
+                            .collect();
+                    }
                     bad.sort();
                     bad.dedup();
                     if bad.is_empty() {
@@ -356,14 +444,27 @@ impl Actions {
                     }
                     for name in bad {
                         accepted.actions.remove(&name);
-                        warnings.push(warn(
-                            code::INPUT_OVERRIDE_INVALID,
-                            format!(
-                                "the override for `{name}` does not compile, so it keeps its defaults"
+                        let clash = clashes.iter().find_map(|c| {
+                            c.holders.contains(&name).then_some(())?;
+                            let other = c.holders.iter().find(|h| **h != name)?;
+                            Some((other, &c.source))
+                        });
+                        let (message, help) = match clash {
+                            Some((other, source)) => (
+                                format!(
+                                    "the override for `{name}` clashes with `{other}` on `{source}`, \
+                                     so it keeps its defaults"
+                                ),
+                                "bind one of the two actions to another input, or delete the entry",
                             ),
-                            &name,
-                            "correct the bindings (one source each, fitting the action's kind, no duplicate in its context) or delete the entry",
-                        ));
+                            None => (
+                                format!(
+                                    "the override for `{name}` does not compile, so it keeps its defaults"
+                                ),
+                                "correct the bindings (one source each, fitting the action's kind, no duplicate in its context) or delete the entry",
+                            ),
+                        };
+                        warnings.push(warn(code::INPUT_OVERRIDE_INVALID, message, &name, help));
                     }
                 }
             }
@@ -464,10 +565,14 @@ impl Actions {
             ours.push(conflict.candidate.clone());
         }
         let mut theirs = self.action_doc(&conflict.other)?.bindings.clone();
+        let Some(at) = theirs.iter().position(|b| *b == conflict.other_binding) else {
+            self.cancel_capture();
+            return Err(vec![no_conflict()]);
+        };
         match (how, &conflict.replaced) {
-            (Resolve::Swap, Some(replaced)) => theirs[conflict.other_index] = replaced.clone(),
+            (Resolve::Swap, Some(replaced)) => theirs[at] = replaced.clone(),
             _ => {
-                theirs.remove(conflict.other_index);
+                theirs.remove(at);
             }
         }
         if theirs.is_empty() {
@@ -546,10 +651,10 @@ impl Actions {
             }
             a.bindings
                 .iter()
-                .position(|b| source_key(b) == key)
-                .map(|at| (n.clone(), at))
+                .find(|b| source_key(b) == key)
+                .map(|b| (n.clone(), b.clone()))
         });
-        if let Some((other, other_index)) = other {
+        if let Some((other, other_binding)) = other {
             self.capture_result = CaptureResult::Conflict {
                 with: other.clone(),
             };
@@ -559,7 +664,7 @@ impl Actions {
                     candidate,
                     replaced,
                     other,
-                    other_index,
+                    other_binding,
                 });
             }
             return;

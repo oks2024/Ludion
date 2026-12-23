@@ -397,10 +397,6 @@ pub(crate) enum BackupMode {
     /// The file is unusable: move it aside.
     Move,
     /// The file is usable but a save would drop part of it: leave it and copy it.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "every refused file is unusable, so it is moved")
-    )]
     Copy,
 }
 

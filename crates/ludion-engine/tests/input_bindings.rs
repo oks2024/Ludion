@@ -10,7 +10,7 @@ use ludion_engine::{
     RunRecordingConfig, RunSave, replay_hashes_with,
 };
 use ludion_protocol::command::{EngineRestoreParams, InputInjectParams};
-use ludion_protocol::replay::ReplayReader;
+use ludion_protocol::replay::{ReplayReader, ReplayWriter};
 use ludion_protocol::{Command, ResponseBody};
 use ludion_sim::rebind::{CaptureOptions, CaptureResult, CaptureSlot, Resolve};
 use ludion_sim::{ActionName, Actions, Device, DeviceFacts, GamepadFamily, InputState, Key};
@@ -699,6 +699,133 @@ fn a_playback_neither_writes_nor_backs_up_a_refused_bindings_file() {
 
     save_now(&mut engine);
     assert_eq!(std::fs::read(&backup).unwrap(), UNREADABLE);
+}
+
+// --- A save that would drop saved entries copies the file first -------------------------------
+
+/// `ghost` names no action, so a boot drops it (`L4273`).
+const WITH_DROPPED: &str = "  scan:\n    - key: F\n  ghost:\n    - key: G\n";
+
+fn copy_backup(root: &Path, text: &str) -> PathBuf {
+    let hash = ludion_assets::content_hash(text.as_bytes());
+    root.join(FILE)
+        .with_file_name(format!("input-bindings.yaml.bak.{hash:016x}"))
+}
+
+#[test]
+fn a_save_that_drops_saved_entries_copies_the_file_first() {
+    let root = fresh_dir("dropped");
+    let text = overrides_file(WITH_DROPPED);
+    write_file(&root, &text);
+    let mut engine = booted(builder(&root, true, false));
+    assert_eq!(codes(&engine), ["L4273"]);
+    assert_eq!(backups(&root), 0, "nothing is copied before a save");
+
+    save_now(&mut engine);
+    assert_eq!(
+        std::fs::read_to_string(copy_backup(&root, &text)).unwrap(),
+        text
+    );
+    assert!(
+        !file_text(&root).contains("ghost"),
+        "the new file is written"
+    );
+
+    save_now(&mut engine);
+    assert_eq!(backups(&root), 1, "one backup");
+}
+
+#[test]
+fn a_save_that_drops_saved_entries_waits_for_its_backup() {
+    let root = fresh_dir("dropped-blocked");
+    let text = overrides_file(WITH_DROPPED);
+    write_file(&root, &text);
+    std::fs::create_dir(copy_backup(&root, &text)).unwrap();
+    let mut engine = booted(builder(&root, true, false));
+
+    save_now(&mut engine);
+    assert_eq!(file_text(&root), text, "no backup, no write");
+    let error = engine
+        .input_bindings_save_error()
+        .expect("the refusal to write");
+    assert_eq!(error.code.as_str(), "L4278");
+    assert!(!error.message.contains("unreadable"), "{}", error.message);
+}
+
+#[test]
+fn a_save_after_a_clean_boot_makes_no_backup() {
+    let root = fresh_dir("nothing-dropped");
+    write_file(&root, &overrides_file("  scan:\n    - key: F\n"));
+    let mut engine = booted(builder(&root, true, false));
+    assert!(engine.boot_warnings().is_empty());
+    save_now(&mut engine);
+    assert_eq!(backups(&root), 0);
+}
+
+#[test]
+fn a_playback_that_drops_recorded_entries_backs_nothing_up() {
+    let root = fresh_dir("dropped-playback");
+    std::fs::write(root.join("content/hub.yaml"), SCENE).unwrap();
+    let game = || {
+        builder(&root, true, false)
+            .persist_profile()
+            .run_recordings(RunRecordingConfig::default())
+            .replay_playback(ReplayPlaybackConfig::default())
+    };
+    write_file(&root, &overrides_file("  scan:\n    - key: F\n"));
+    let mut engine = booted(game());
+    engine
+        .world_mut()
+        .resource_mut::<RunRecording>()
+        .unwrap()
+        .start("p");
+    for _ in 0..4 {
+        engine.advance_live();
+    }
+    engine
+        .world_mut()
+        .resource_mut::<RunRecording>()
+        .unwrap()
+        .stop();
+    engine.advance_live();
+    drop(engine);
+
+    // The recorded overrides now name an action this map lacks.
+    let recording = root.join("save/replays/p.lrp");
+    let bytes = std::fs::read(&recording).unwrap();
+    let reader = ReplayReader::new(&bytes).unwrap();
+    let mut header = reader.header().clone();
+    let recorded = header.save_docs.get_mut("input-bindings").expect("carried");
+    *recorded = recorded.replace("scan:", "gone:");
+    let mut writer = ReplayWriter::new(Vec::new(), &header).unwrap();
+    for record in reader.records().unwrap() {
+        writer.write_record(&record).unwrap();
+    }
+    std::fs::write(&recording, writer.into_inner().unwrap()).unwrap();
+
+    let text = overrides_file("  scan:\n    - key: G\n");
+    write_file(&root, &text);
+    let mut engine = booted(game());
+    engine
+        .world_mut()
+        .resource_mut::<ReplayPlayback>()
+        .unwrap()
+        .play("p", "hub.yaml");
+    engine.advance_live();
+    assert_eq!(engine.playing(), Some("p"));
+    assert!(codes(&engine).contains(&"L4273"), "{:?}", codes(&engine));
+    save_now(&mut engine);
+    assert_eq!(file_text(&root), text, "no write during playback");
+    while engine.playing().is_some() {
+        engine.advance_live();
+    }
+    assert_eq!(file_text(&root), text);
+    save_now(&mut engine);
+    assert_eq!(
+        backups(&root),
+        0,
+        "the recording's entries are not the file's"
+    );
 }
 
 #[cfg(unix)]

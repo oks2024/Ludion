@@ -11098,8 +11098,9 @@ Fix: nothing for a player's file (the entry is ignored); otherwise correct the a
         title: "an input-binding override does not compile",
         explanation: "\
 An override (pointer `/actions/{name}`) holds a binding that does not fit the action's kind, names no or
-several sources, or duplicates another action's source and gesture in the same context. That action
-keeps its default bindings; the other overrides still apply.
+several sources, or duplicates another action's source and gesture in the same context (also a default
+added since the override was saved; the warning names that action and the input). That action keeps its
+default bindings; the other overrides still apply.
 
 Fix: correct or delete the entry, or call `reset` on the action.",
     },
@@ -11119,7 +11120,7 @@ Fix: capture a button action with a valid slot; resolve with Swap (when we repla
         severity: Severity::Error,
         title: "no binding capture or conflict is pending",
         explanation: "\
-`resolve_conflict` was called while no capture was waiting on a conflict.
+`resolve_conflict` was called while no capture was waiting on a conflict; a successful edit of the
 bindings cancels an open one.
 
 Fix: call it only when `capture_result()` is `Conflict`.",
