@@ -2260,13 +2260,17 @@ pub struct RenderViewData {
 }
 
 /// What the environment's sky is drawn from.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub enum SkyMode {
     /// The environment's three colours.
     #[default]
     Gradient,
     /// The physical atmosphere lit by the sun.
-    Atmosphere,
+    Atmosphere {
+        /// The sun above the air, linear RGB times its intensity. The sky applies the air itself;
+        /// [`SunData::color`] is what gets through it to the ground.
+        sun: Vec3,
+    },
 }
 
 /// Everything the renderer needs to draw one frame — plain data, no ECS, no paths.
@@ -2451,7 +2455,7 @@ pub struct RenderScene {
 impl RenderScene {
     /// Whether the sky is drawn from the atmosphere: it is asked for and there is a sun to light it.
     pub fn atmosphere_sky(&self) -> bool {
-        self.sky == SkyMode::Atmosphere && self.sun.is_some()
+        matches!(self.sky, SkyMode::Atmosphere { .. }) && self.sun.is_some()
     }
 
     /// An empty scene with the documented default camera framing for `viewport` (width, height).

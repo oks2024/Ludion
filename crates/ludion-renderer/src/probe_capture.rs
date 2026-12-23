@@ -637,7 +637,7 @@ pub(crate) mod tests {
             coverage: 0.5,
             scale: 60.0,
         });
-        scene.sky = SkyMode::Atmosphere;
+        scene.sky = SkyMode::Atmosphere { sun: Vec3::ONE };
         let face = face_scene(&scene, Vec3::ZERO, 0);
         assert_eq!(face.sky, SkyMode::Gradient);
         assert!(face.stars.is_none());

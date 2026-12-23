@@ -4279,9 +4279,14 @@ impl Renderer {
             None => (Vec3::Z, 0.0),
         };
         let cloud_color = scene.clouds.map_or([0.0; 3], |c| c.color);
-        let cloud_sun = scene
-            .sun
-            .map_or([0.0; 4], |s| s.color.extend(1.0).to_array());
+        // The atmosphere's shaders apply the air themselves, so they take the sun above it.
+        let cloud_sun = scene.sun.map_or([0.0; 4], |s| {
+            let above_air = match scene.sky {
+                crate::scene::SkyMode::Atmosphere { sun } => sun,
+                crate::scene::SkyMode::Gradient => s.color,
+            };
+            above_air.extend(1.0).to_array()
+        });
         let cos_half = (env.sun_disc_size * 0.5).to_radians().cos();
         let far = crate::star_field_lanes(scene.stars.as_ref(), scene.nebula.as_ref());
         let rgb = |c: [f32; 3]| [c[0], c[1], c[2], 0.0];

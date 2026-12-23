@@ -5126,7 +5126,7 @@
         ]
       },
       "color": {
-        "description": "Linear RGB color (default white).",
+        "description": "Linear RGB color (default white). Under `Environment.sky: atmosphere` it is the sun above the\nair, which reddens and dims it on the way down: white gives a white noon and an orange sunset.",
         "type": "array",
         "items": {
           "type": "number",

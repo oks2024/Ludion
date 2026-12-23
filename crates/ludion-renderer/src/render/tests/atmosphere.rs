@@ -1,6 +1,7 @@
 //! The sky drawn from the physical atmosphere (`SkyMode::Atmosphere`).
 
 use super::*;
+use crate::air::{Air, transmittance};
 use crate::scene::{RenderViewData, SkyMode, ViewPost};
 use crate::{CloudData, CloudMode};
 
@@ -23,7 +24,7 @@ fn sky(look: Vec3, up: Vec3, sun_travel: Vec3) -> RenderScene {
         ambient: [0.0; 3],
         ibl_intensity: 1.0,
     });
-    scene.sky = SkyMode::Atmosphere;
+    scene.sky = SkyMode::Atmosphere { sun: Vec3::ONE };
     scene.sun = Some(test_sun(sun_travel, Vec3::ONE, 0.005));
     scene.post = Some(exact_post());
     scene
@@ -164,7 +165,7 @@ fn needs_gpu_an_atmosphere_without_a_sun_is_the_gradient() {
                 .rgba
         };
         assert!(
-            draw(SkyMode::Atmosphere) == draw(SkyMode::Gradient),
+            draw(SkyMode::Atmosphere { sun: Vec3::ONE }) == draw(SkyMode::Gradient),
             "{mode:?}"
         );
     }
@@ -188,10 +189,10 @@ fn needs_gpu_one_renderer_draws_both_skies() {
             .rgba
     };
     let first = draw(SkyMode::Gradient);
-    let atmosphere = draw(SkyMode::Atmosphere);
+    let atmosphere = draw(SkyMode::Atmosphere { sun: Vec3::ONE });
     assert!(first != atmosphere);
     assert!(draw(SkyMode::Gradient) == first);
-    assert!(draw(SkyMode::Atmosphere) == atmosphere);
+    assert!(draw(SkyMode::Atmosphere { sun: Vec3::ONE }) == atmosphere);
 }
 
 /// A view that drops the sun has nothing to light the air, so it draws the gradient in a frame whose
@@ -225,8 +226,8 @@ fn needs_gpu_a_view_without_the_sun_draws_the_gradient() {
             .expect("view")
             .rgba
     };
-    assert!(draw(SkyMode::Atmosphere, false) == draw(SkyMode::Gradient, false));
-    assert!(draw(SkyMode::Atmosphere, true) != draw(SkyMode::Gradient, true));
+    assert!(draw(SkyMode::Atmosphere { sun: Vec3::ONE }, false) == draw(SkyMode::Gradient, false));
+    assert!(draw(SkyMode::Atmosphere { sun: Vec3::ONE }, true) != draw(SkyMode::Gradient, true));
 }
 
 /// The authored colours play no part while the sun is up, and are the sky once the air is dark.
@@ -244,10 +245,11 @@ fn needs_gpu_the_authored_gradient_is_the_night_floor() {
             .rgba
     };
     assert!(
-        draw(5.0, BRIGHT, SkyMode::Atmosphere) == draw(5.0, [[0.0; 3]; 3], SkyMode::Atmosphere)
+        draw(5.0, BRIGHT, SkyMode::Atmosphere { sun: Vec3::ONE })
+            == draw(5.0, [[0.0; 3]; 3], SkyMode::Atmosphere { sun: Vec3::ONE })
     );
     let night = worst(
-        &draw(-30.0, BRIGHT, SkyMode::Atmosphere),
+        &draw(-30.0, BRIGHT, SkyMode::Atmosphere { sun: Vec3::ONE }),
         &draw(-30.0, BRIGHT, SkyMode::Gradient),
     );
     assert!(night <= 1, "{night} levels from the gradient");
@@ -383,4 +385,195 @@ fn needs_gpu_the_ground_edge_has_no_band_under_clouds() {
         }
     }
     assert!(over.is_empty(), "{over:?}");
+}
+
+/// `atmosphere_transmittance_params`: the radius and zenith cosine at a table coordinate.
+fn table_params(air: &Air, u: f64, v: f64) -> (f64, f64) {
+    let h = ((air.top - air.bottom) * (air.top + air.bottom)).sqrt();
+    let rho = h * v;
+    let r = (rho * rho + air.bottom * air.bottom).sqrt();
+    let d_min = air.top - r;
+    let d = d_min + u * (rho + h - d_min);
+    let mu = if d > 0.0 {
+        ((h * h - rho * rho - d * d) / (2.0 * r * d)).clamp(-1.0, 1.0)
+    } else {
+        1.0
+    };
+    (r, mu)
+}
+
+/// The rows of a 2D `rgba16float` texture, four values a texel.
+fn read_rgba16(gpu: &Gpu, texture: &wgpu::Texture) -> Vec<f32> {
+    let device = gpu.device();
+    let (width, height) = (texture.width(), texture.height());
+    let row = (width * 8).div_ceil(256) * 256;
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("rgba16 readback"),
+        size: u64::from(row * height),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder =
+        device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+    encoder.copy_texture_to_buffer(
+        texture.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buffer,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(row),
+                rows_per_image: Some(height),
+            },
+        },
+        texture.size(),
+    );
+    gpu.queue().submit(Some(encoder.finish()));
+    let (tx, rx) = std::sync::mpsc::channel();
+    buffer.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+        let _ = tx.send(r);
+    });
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .expect("the device polls");
+    rx.recv().unwrap().expect("the buffer maps");
+    let mapped = buffer.slice(..).get_mapped_range().expect("mapped range");
+    mapped
+        .chunks(row as usize)
+        .flat_map(|line| line[..width as usize * 8].chunks(2))
+        .map(|b| crate::gi_bake::f16_to_f32(u16::from_le_bytes([b[0], b[1]])))
+        .collect()
+}
+
+#[test]
+fn needs_gpu_the_cpu_air_is_the_transmittance_table() {
+    let Some(renderer) = skip_or_renderer("cpu_air_is_the_transmittance_table") else {
+        return;
+    };
+    let noon = sky(Vec3::Y, Vec3::Z, Vec3::new(0.0, -1.0, 0.7));
+    renderer
+        .render(&noon, FrameSize::native(PX, PX))
+        .expect("renders");
+    let table = renderer
+        .atmosphere
+        .get()
+        .expect("the tables")
+        .transmittance();
+    let (width, height) = (table.width(), table.height());
+    let texels = read_rgba16(renderer.gpu(), table);
+    let mut error = 0.0_f64;
+    for y in 0..height {
+        for x in 0..width {
+            let u = (f64::from(x) + 0.5) / f64::from(width);
+            let v = (f64::from(y) + 0.5) / f64::from(height);
+            let (r, mu) = table_params(&Air::EARTH, u, v);
+            let cpu = transmittance(&Air::EARTH, r, mu);
+            let at = ((y * width + x) * 4) as usize;
+            for c in 0..3 {
+                error = error.max((cpu[c] - f64::from(texels[at + c])).abs());
+            }
+        }
+    }
+    println!("cpu air against the {width}x{height} table: worst {error:.5}");
+    assert!(error <= 2e-3, "{error}");
+}
+
+/// The flat layer under the atmosphere with no colour of its own: what it shows where it covers the
+/// sky is the sun's light it scatters.
+#[test]
+fn needs_gpu_flat_clouds_scatter_the_sun_the_air_lets_through() {
+    let Some(renderer) = skip_or_renderer("flat_clouds_scatter_the_sun") else {
+        return;
+    };
+    let size = FrameSize::native(PX, PX);
+    // Not an overcast: at cover 1 the sunward tap is as covered as the pixel, and the scatter, which
+    // is what that tap leaves open, is zero everywhere.
+    let clouds = CloudData {
+        cover: 0.6,
+        softness: 0.02,
+        color: [0.0; 3],
+        ..layer(CloudMode::Flat)
+    };
+    // Looking straight up, so no ray is low enough for the layer's horizon fade.
+    let view = |elevation, clouds| {
+        let mut scene = sky(Vec3::Y, Vec3::Z, travel(elevation));
+        scene.clouds = Some(clouds);
+        scene
+    };
+    // Where the layer is whole: a white one over a black gradient, with no sun to add to it.
+    let mask = {
+        let white = CloudData {
+            color: [1.0; 3],
+            ..clouds
+        };
+        let mut scene = under(view(20.0, white), SkyMode::Gradient);
+        scene.sun = None;
+        renderer.render(&scene, size).expect("mask")
+    };
+    let covered: Vec<(u32, u32)> = (0..PX)
+        .flat_map(|y| (0..PX).map(move |x| (x, y)))
+        .filter(|&(x, y)| pixel(&mask, x, y)[0] == 255)
+        .collect();
+    println!("{} of {} pixels under whole cloud", covered.len(), PX * PX);
+    assert!(covered.len() >= (PX * PX / 20) as usize);
+
+    let [high, low, set] = [20.0, 3.0, -8.0].map(|elevation| {
+        renderer
+            .render(&view(elevation, clouds), size)
+            .expect("renders")
+    });
+    let lit: Vec<(u32, u32)> = covered
+        .iter()
+        .copied()
+        .filter(|&(x, y)| pixel(&high, x, y)[..3].iter().any(|&c| c >= 8))
+        .collect();
+    println!("{} of them lit at 20 degrees", lit.len());
+    assert!(lit.len() >= 100);
+    let [high, low] = [high, low].map(|image| {
+        let mut sum = [0_u64; 3];
+        for &(x, y) in &lit {
+            let texel = pixel(&image, x, y);
+            for c in 0..3 {
+                sum[c] += u64::from(texel[c]);
+            }
+        }
+        sum
+    });
+    let redness = |[r, _, b]: [u64; 3]| r as f64 / b.max(1) as f64;
+    println!("sums at 20 {high:?}, at 3 {low:?}");
+    assert!(redness(low) > redness(high), "{low:?} against {high:?}");
+    let brightest = covered
+        .iter()
+        .flat_map(|&(x, y)| pixel(&set, x, y).into_iter().take(3))
+        .max();
+    println!("brightest at -8: {brightest:?}");
+    assert!(brightest <= Some(1), "lit after sunset: {brightest:?}");
+}
+
+/// Marched clouds lose the sun over its own width, as the ground does: no pop as it sets.
+#[test]
+fn needs_gpu_marched_clouds_set_without_a_pop() {
+    let Some(renderer) = skip_or_renderer("marched_clouds_set_without_a_pop") else {
+        return;
+    };
+    let draw = |elevation| {
+        let mut scene = sky(Vec3::Y, Vec3::Z, travel(elevation));
+        scene.clouds = Some(CloudData {
+            cover: 1.0,
+            color: [0.0; 3],
+            ..layer(CloudMode::Slab)
+        });
+        renderer
+            .render(&scene, FrameSize::native(PX, PX))
+            .expect("renders")
+            .rgba
+    };
+    let mut last = draw(1.0);
+    let mut steps = Vec::new();
+    for step in 1..=12 {
+        let next = draw(1.0 - 0.25 * step as f32);
+        steps.push(worst(&last, &next));
+        last = next;
+    }
+    println!("marched clouds, 0.25 degree steps from 1 to -2: {steps:?}");
+    assert!(steps.iter().all(|&moved| moved <= 17), "{steps:?}");
 }

@@ -105,7 +105,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
                     toward += sky.sun_dir.xz / h * (0.25 / sky.cloud_shape.z);
                 }
                 let d_sun = cloud_density_lod(toward, sky.cloud_shape, sky.cloud_look, footprint);
-                lit += sky.cloud_sun.rgb * CLOUD_SUN_SCATTER
+                // At the layer's height, so clouds keep the sun a little longer than the ground.
+                let through = atmosphere_sunlight(atmosphere_t_lut, atmosphere_samp,
+                    atmosphere_radius(sky.cloud_look.y), sky.sun_dir.y);
+                lit += sky.cloud_sun.rgb * through * CLOUD_SUN_SCATTER
                     * cloud_hg(dot(dir, sky.sun_dir.xyz), CLOUD_G) * (1.0 - d_sun);
             }
             // Overcast reaches the horizon: under the fade the sky takes the cloud colour by the cover.

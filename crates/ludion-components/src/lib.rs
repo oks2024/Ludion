@@ -1195,7 +1195,8 @@ pub struct DirectionalLight {
     /// non-finite direction is rejected by the semantic validator (`L1123`).
     #[serde(default = "sun_direction")]
     pub direction: [f32; 3],
-    /// Linear RGB color (default white).
+    /// Linear RGB color (default white). Under `Environment.sky: atmosphere` it is the sun above the
+    /// air, which reddens and dims it on the way down: white gives a white noon and an orange sunset.
     #[serde(default = "white3")]
     pub color: [f32; 3],
     /// Brightness multiplier, premultiplied into `color` at extract, validated `>= 0` (default

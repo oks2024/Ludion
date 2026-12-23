@@ -32,6 +32,7 @@ use ludion_core::time::{FrameIndex, GameTime, Q16_PER_TICK, SimTime, TickRate};
 use ludion_ecs::{ReadColumn, World};
 use ludion_physics::Terrain;
 use ludion_protocol::command::ViewPose;
+use ludion_renderer::air::{Air, sunlight};
 use ludion_renderer::{
     BlendData, BlendMode, BlendedMesh, CameraBlend, DebugSegment, DecalBlend, DecalInstance,
     DecalMaps, DecalReceivers, DropShadowInstance, EnvironmentData, FontDraw, GROUND_MARKER_LIFT,
@@ -2305,7 +2306,7 @@ fn extract_inner(
         gi_lights.spot_directions = spot_lights.iter().map(|spot| spot.direction).collect();
     }
     let probes = extract_probes(world, &ids, &mut poses, world_poses.as_mut());
-    let sun = extract_sun(world, &ids, origin);
+    let (sun, sky) = through_air(extract_sun(world, &ids, origin), extract_sky(world, &ids));
     let post = extract_post(world, &ids, now, origin);
     let lut = extract_lut(world, &ids, project_root, assets)?;
     crate::secondary_view::resolve_view_posts(
@@ -2383,7 +2384,7 @@ fn extract_inner(
         clouds: extract_clouds(world, &ids, now, origin),
         stars: extract_stars(world, &ids),
         nebula: extract_nebula(world, &ids),
-        sky: extract_sky(world, &ids),
+        sky,
         layered: None,
         screen_effects: screen_effects.frame,
     };
@@ -2928,14 +2929,28 @@ fn extract_nebula(world: &World, ids: &EntityList) -> Option<NebulaData> {
 }
 
 /// What the sky of the [`Environment`] that [`extract_environment`] takes is drawn from.
-fn extract_sky(world: &World, ids: &EntityList) -> SkyMode {
-    let sky = ids
-        .with::<Environment>(world)
+fn extract_sky(world: &World, ids: &EntityList) -> crate::components::SkyMode {
+    ids.with::<Environment>(world)
         .find_map(|(_, id)| get::<Environment>(world, id))
-        .map(|environment| environment.sky);
-    match sky.unwrap_or_default() {
-        crate::components::SkyMode::Gradient => SkyMode::Gradient,
-        crate::components::SkyMode::Atmosphere => SkyMode::Atmosphere,
+        .map(|environment| environment.sky)
+        .unwrap_or_default()
+}
+
+/// Under the atmosphere the authored sun is the sun above the air: the returned sun carries what of
+/// it reaches the ground, and the sky the sun it was. Ground level, so that one value lights the
+/// whole scene whatever the view. A sun whose light is all lost stays, for the sky needs its
+/// direction after sunset.
+fn through_air(
+    sun: Option<SunData>,
+    authored: crate::components::SkyMode,
+) -> (Option<SunData>, SkyMode) {
+    match (authored, sun) {
+        (crate::components::SkyMode::Atmosphere, Some(mut sun)) => {
+            let above = sun.color;
+            sun.color *= sunlight(&Air::EARTH, -sun.direction.y);
+            (Some(sun), SkyMode::Atmosphere { sun: above })
+        }
+        (_, sun) => (sun, SkyMode::Gradient),
     }
 }
 
@@ -10866,18 +10881,75 @@ mod tests {
         let sky = world.spawn();
         assert_eq!(
             extract_sky(&world, &EntityList::of(&world)),
-            SkyMode::Gradient
+            Authored::Gradient
         );
-        for (authored, drawn) in [
-            (Authored::Gradient, SkyMode::Gradient),
-            (Authored::Atmosphere, SkyMode::Atmosphere),
-        ] {
+        for authored in [Authored::Gradient, Authored::Atmosphere] {
             let environment = Environment {
                 sky: authored,
                 ..Environment::default()
             };
             world.insert(sky, environment).unwrap();
-            assert_eq!(extract_sky(&world, &EntityList::of(&world)), drawn);
+            assert_eq!(extract_sky(&world, &EntityList::of(&world)), authored);
+        }
+    }
+
+    /// A sun whose centre stands `degrees` above the horizontal.
+    fn sun_at(degrees: f32) -> SunData {
+        let radians = degrees.to_radians();
+        let (sin, cos) = (
+            ludion_core::math::sin(radians),
+            ludion_core::math::cos(radians),
+        );
+        let light = DirectionalLight {
+            direction: [0.0, -sin, cos],
+            intensity: 4.0,
+            ..DirectionalLight::default()
+        };
+        build_sun(&light, Vec3::ZERO)
+    }
+
+    #[test]
+    fn the_gradient_sky_leaves_the_sun_as_authored() {
+        use crate::components::SkyMode as Authored;
+
+        for degrees in [60.0, -8.0] {
+            let authored = sun_at(degrees);
+            let (sun, sky) = through_air(Some(authored), Authored::Gradient);
+            assert_eq!(sun, Some(authored));
+            assert_eq!(sky, SkyMode::Gradient);
+        }
+        assert_eq!(
+            through_air(None, Authored::Atmosphere),
+            (None, SkyMode::Gradient)
+        );
+    }
+
+    #[test]
+    fn the_atmosphere_dims_the_sun_on_its_way_down() {
+        use crate::components::SkyMode as Authored;
+
+        for degrees in [60.0, 3.0, -8.0] {
+            let authored = sun_at(degrees);
+            let (sun, sky) = through_air(Some(authored), Authored::Atmosphere);
+            let sun = sun.expect("the sun stays, lit or not");
+            assert_eq!(
+                sky,
+                SkyMode::Atmosphere {
+                    sun: authored.color
+                }
+            );
+            assert_eq!(
+                sun,
+                SunData {
+                    color: authored.color * sunlight(&Air::EARTH, -authored.direction.y),
+                    ..authored
+                }
+            );
+            if degrees < 0.0 {
+                assert_eq!(sun.color, Vec3::ZERO);
+            } else {
+                assert!(sun.color.cmplt(authored.color).all() && sun.color.z > 0.0);
+            }
         }
     }
 

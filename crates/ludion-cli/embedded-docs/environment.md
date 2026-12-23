@@ -108,12 +108,17 @@ intensity: blue at noon, red at sunset, the sun setting behind the horizon. Ther
 to author. As the sun passes below the horizon the three colors come in under the darkening air, and
 from about 6 degrees below they are the night sky. A secondary view without the sun draws the gradient.
 
+The `DirectionalLight`'s `color * intensity` is then the sun above the air. What reaches the scene is
+that times the air's transmittance at ground level: near white at noon, orange when low, and none once
+the sun is below the horizon. Direct sunlight goes out over about half a degree around the horizon,
+so a very fast day cycle shows it as a quick fade.
+
 Today's limits under the atmosphere:
 
 - Ambient light, reflections and fog read the three gradient colors at every sun height, not the
   atmosphere: colors authored for night give a dark ambient at noon.
-- The direct sun keeps its authored color and intensity, also low on the horizon and below it: it does
-  not redden or fade by itself, so surfaces and the flat cloud layer stay lit after sunset.
+- The `light_exposure` query answers with the sun as authored, not as the air leaves it.
+- A reflection probe keeps the sunlight of the moment it was captured.
 - A flat cloud layer's grey band over the horizon keeps the layer's `color` at every sun height.
 
 Mechanically, the gradient eases from the horizon color toward the zenith above the horizon and

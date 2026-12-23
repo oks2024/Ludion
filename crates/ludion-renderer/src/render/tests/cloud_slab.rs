@@ -362,7 +362,7 @@ fn check_clear_and_overcast(renderer: &Renderer, mode: CloudMode, kind: &str, at
     let sky = |look, up, clouds| {
         let mut scene = sky(look, up, clouds);
         if atmosphere {
-            scene.sky = crate::scene::SkyMode::Atmosphere;
+            scene.sky = crate::scene::SkyMode::Atmosphere { sun: Vec3::ONE };
         }
         scene
     };

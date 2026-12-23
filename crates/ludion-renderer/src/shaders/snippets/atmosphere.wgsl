@@ -17,6 +17,8 @@ const ATMOSPHERE_OZONE_ABSORPTION: vec3<f32> = vec3<f32>(0.650e-3, 1.881e-3, 0.0
 const ATMOSPHERE_OZONE_CENTRE: f32 = 25.0;
 const ATMOSPHERE_OZONE_WIDTH: f32 = 30.0;
 const ATMOSPHERE_GROUND_ALBEDO: f32 = 0.3;
+// The sun's angular half-width in radians, over which it sets.
+const ATMOSPHERE_SUN_RADIUS: f32 = 0.0047;
 const ATMOSPHERE_STEPS: u32 = 32u;
 const ATMOSPHERE_PI: f32 = 3.14159265358979;
 // The engine's lights have no 1/PI on the diffuse lobe (`mesh.wgsl`), so the sun's colour is the
@@ -117,6 +119,16 @@ fn atmosphere_transmittance(lut: texture_2d<f32>, samp: sampler, r: f32, mu: f32
         return vec3<f32>(0.0);
     }
     return textureSampleLevel(lut, samp, atmosphere_transmittance_uv(r, mu), 0.0).rgb;
+}
+
+// The share of the sun's light that reaches radius `r` with the sun's centre at zenith cosine `mu`:
+// `atmosphere_transmittance` for the sun's whole disc, so that it sets over its own width instead of
+// cutting off. `air::sunlight` is its CPU twin.
+fn atmosphere_sunlight(lut: texture_2d<f32>, samp: sampler, r: f32, mu: f32) -> vec3<f32> {
+    let horizon = atmosphere_horizon(r);
+    let lit = smoothstep(-ATMOSPHERE_SUN_RADIUS, ATMOSPHERE_SUN_RADIUS, mu - horizon);
+    let uv = atmosphere_transmittance_uv(r, max(mu, horizon + 1e-4));
+    return textureSampleLevel(lut, samp, uv, 0.0).rgb * lit;
 }
 
 fn atmosphere_rayleigh_phase(c: f32) -> f32 {

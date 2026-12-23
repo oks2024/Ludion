@@ -251,7 +251,7 @@ fn march_volume(
         let uv = atmosphere_multiscatter_uv(
             atmosphere_radius(middle), sun_dir.y, vec2<f32>(textureDimensions(slab_ambient)));
         above = irradiance * textureSampleLevel(slab_ambient, slab_samp, uv, 0.0).rgb;
-        ground_sun *= atmosphere_transmittance(
+        ground_sun *= atmosphere_sunlight(
             atmosphere_t_lut, atmosphere_samp, atmosphere_radius(0.0), sun_dir.y);
     } else {
         // About the gradient's mean over the upper hemisphere: two thirds of the way from horizon to zenith.
@@ -303,7 +303,7 @@ fn march_volume(
         if (has_sun) {
             var sun = irradiance;
             if (physical) {
-                sun *= atmosphere_transmittance(
+                sun *= atmosphere_sunlight(
                     atmosphere_t_lut, atmosphere_samp, atmosphere_radius(p.y), sun_dir.y);
             }
             let depth = volume_light_depth(p, sun_dir, bottom, top);

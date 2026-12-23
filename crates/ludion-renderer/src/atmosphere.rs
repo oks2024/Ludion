@@ -17,6 +17,9 @@ const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// The sky pipeline's group 1 over the tables, which the bind group keeps alive, and the ambient table
 /// the marched clouds bind.
 pub(crate) struct Atmosphere {
+    /// Read back by the test that holds [`air`](crate::air) to it.
+    #[cfg(test)]
+    transmittance: wgpu::TextureView,
     ambient: wgpu::TextureView,
     bind_group: wgpu::BindGroup,
 }
@@ -41,7 +44,13 @@ impl Atmosphere {
         };
         let written = wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING;
         let table = |label, size| table(device, label, size, written);
-        let transmittance = table("atmosphere transmittance", TRANSMITTANCE_SIZE);
+        // Copied out only by a test.
+        let transmittance = self::table(
+            device,
+            "atmosphere transmittance",
+            TRANSMITTANCE_SIZE,
+            written | wgpu::TextureUsages::COPY_SRC,
+        );
         let multiscatter = table("atmosphere multiscatter", MULTISCATTER_SIZE);
         let ambient = table("atmosphere ambient", AMBIENT_SIZE);
         let sampler = sampler(device);
@@ -128,6 +137,8 @@ impl Atmosphere {
 
         let bind_group = sky_group(device, layout, [&transmittance, &multiscatter], &sampler);
         Atmosphere {
+            #[cfg(test)]
+            transmittance,
             ambient,
             bind_group,
         }
@@ -139,15 +150,24 @@ impl Atmosphere {
         let empty = |label| table(device, label, [1, 1], wgpu::TextureUsages::TEXTURE_BINDING);
         let transmittance = empty("atmosphere transmittance placeholder");
         let multiscatter = empty("atmosphere multiscatter placeholder");
+        let bind_group = sky_group(
+            device,
+            layout,
+            [&transmittance, &multiscatter],
+            &sampler(device),
+        );
         Atmosphere {
+            #[cfg(test)]
+            transmittance,
             ambient: empty("atmosphere ambient placeholder"),
-            bind_group: sky_group(
-                device,
-                layout,
-                [&transmittance, &multiscatter],
-                &sampler(device),
-            ),
+            bind_group,
         }
+    }
+
+    /// The transmittance table, over (r, mu) as `atmosphere_transmittance_uv` maps them.
+    #[cfg(test)]
+    pub(crate) fn transmittance(&self) -> &wgpu::Texture {
+        self.transmittance.texture()
     }
 
     pub(crate) fn bind_group(&self) -> &wgpu::BindGroup {

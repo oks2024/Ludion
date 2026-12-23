@@ -42,6 +42,7 @@
 //! # Ok::<(), ludion_core::diagnostics::Diagnostic>(())
 //! ```
 
+pub mod air;
 mod atmosphere;
 mod blend;
 mod cache_eviction;

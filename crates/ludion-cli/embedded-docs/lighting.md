@@ -36,6 +36,10 @@ across the ground — no other setup needed. A scene with **no** `DirectionalLig
 shadow pass, and its frame graph is byte-identical to one with no shadow support at all (the same
 conditional-pass pattern as `ludion docs screen-ui`'s overlay).
 
+**Under `sky: atmosphere`** (`ludion docs environment`) `color * intensity` is the sun above the
+air, and the air takes its share: a white sun gives a near-white noon and an orange sunset, and no
+sunlight once it is below the horizon. A colour already warmed for sunset reddens twice.
+
 **A sun that is a disc, not a point.** `angular_radius` (degrees, default `0` = a point) drives two
 things: the sun's *specular* becomes a soft disc (a mirror puddle shows the moon as a disc, not a
 dot), and the sun's shadow gets a contact-hardening penumbra — sharp where the blocker touches the

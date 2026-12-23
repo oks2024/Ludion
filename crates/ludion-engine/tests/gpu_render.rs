@@ -8,6 +8,8 @@
 use std::path::{Path, PathBuf};
 
 use ludion_core::diagnostics::Diagnostic;
+use ludion_core::math::f64::{cos, powf, sin, tan};
+use ludion_engine::components::DirectionalLight;
 use ludion_engine::{
     Engine, FrameSize, QualitySetting, RenderOutcome, builtin_registry, render_scene,
     render_scene_with_builder, render_scene_with_registry,
@@ -1598,4 +1600,266 @@ fn needs_gpu_a_camera_offset_renders_like_a_hand_moved_camera() {
         with_offset.image, plain.image,
         "and the offset moved the view"
     );
+}
+
+const SUNSET_SIZE: (u32, u32) = (320, 180);
+/// The sunset fixture's camera: its position and its downward pitch in degrees, at 60 degrees of
+/// vertical view. No ray reaches the sky.
+const SUNSET_EYE: ([f64; 3], f64) = ([0.0, 12.0, 9.0], 55.0);
+
+/// One of everything the sun lights, under the atmosphere: ground, a wall facing the sun, a lit
+/// sprite, a lit tilemap, lit particles, fog with shafts and a bouncing `GiVolume`, plus a black
+/// unlit sprite that only the air in front of it can brighten. The sun stands `elevation` degrees
+/// up behind the camera.
+fn sunset_fixture(elevation: f64, intensity: f64) -> String {
+    let radians = elevation.to_radians();
+    let mut y = Yaml::default();
+    y.push(0, "format: 1");
+    y.push(0, "name: \"sunset fixture\"");
+    y.push(0, "entities:");
+
+    y.push(1, "- name: environment");
+    y.push(2, "components:");
+    y.push(3, "Environment:");
+    y.push(4, "sky: atmosphere");
+    for key in ["sky_zenith", "sky_horizon", "sky_ground", "ambient"] {
+        y.vec(4, key, &[0.0, 0.0, 0.0]);
+    }
+    y.push(4, "sun_disc_size: 0.0");
+    y.push(4, "ibl_intensity: 0.0");
+
+    y.push(1, "- name: post");
+    y.push(2, "components:");
+    y.push(3, "PostProcess:");
+    y.push(4, "tonemap: none");
+    y.push(4, "bloom_strength: 0.0");
+    y.vec(4, "fog_color", &[0.0, 0.0, 0.0]);
+    y.push(4, "fog_density: 0.01");
+    y.push(4, "shafts: 1.0");
+
+    y.push(1, "- name: camera");
+    y.push(2, "components:");
+    y.push(3, "Transform:");
+    y.vec(4, "translation", &SUNSET_EYE.0);
+    y.vec(4, "rotation", &[-SUNSET_EYE.1, 0.0, 0.0]);
+    y.push(3, "Camera:");
+    y.push(4, "projection:");
+    y.push(5, "type: perspective");
+    y.push(5, "fov_y_deg: 60.0");
+
+    y.push(1, "- name: sun");
+    y.push(2, "components:");
+    y.push(3, "DirectionalLight:");
+    y.vec(4, "direction", &[0.0, -sin(radians), -cos(radians)]);
+    y.vec(4, "color", &[1.0, 1.0, 1.0]);
+    y.push(4, format!("intensity: {intensity}"));
+    y.push(4, "shadow_extent: 30.0");
+
+    let grey = [0.15, 0.15, 0.15];
+    y.cube("ground", [0.0, -0.25, 0.0], [60.0, 0.5, 60.0], grey, 0.0);
+    y.cube("wall", [0.0, 1.5, -4.0], [4.0, 3.0, 0.5], grey, 0.0);
+
+    let sprite = |y: &mut Yaml, name: &str, at: [f64; 3], size: f64, color: f64, lit: bool| {
+        y.push(1, format!("- name: {name}"));
+        y.push(2, "components:");
+        y.push(3, "Transform:");
+        y.vec(4, "translation", &at);
+        y.push(3, "Sprite:");
+        y.vec(4, "size", &[size, size]);
+        y.vec(4, "color", &[color, color, color, 1.0]);
+        y.push(4, format!("lit: {lit}"));
+    };
+    sprite(&mut y, "figure", [-4.5, 1.0, -1.0], 2.0, 0.15, true);
+    sprite(&mut y, "dark", [-5.0, 1.0, 3.0], 1.6, 0.0, false);
+
+    y.push(1, "- name: tiles");
+    y.push(2, "components:");
+    y.push(3, "Transform:");
+    y.vec(4, "translation", &[3.5, 2.0, -1.0]);
+    y.push(3, "Tilemap:");
+    y.push(4, "cell_size: 1.0");
+    y.push(4, "legend:");
+    y.push(5, "s:");
+    y.vec(6, "color", &[0.15, 0.15, 0.15, 1.0]);
+    y.push(6, "lit: true");
+    y.push(4, "rows:");
+    y.push(5, "- ss");
+    y.push(5, "- ss");
+
+    y.push(1, "- name: motes");
+    y.push(2, "components:");
+    y.push(3, "Transform:");
+    y.vec(4, "translation", &[5.0, 1.0, 3.0]);
+    y.push(3, "ParticleEmitter:");
+    y.push(4, "shape: box");
+    y.vec(4, "extent", &[0.5, 0.5, 0.05]);
+    y.push(4, "rate: 0.0");
+    y.push(4, "burst: 300");
+    y.vec(4, "life", &[100.0, 100.0]);
+    y.vec(4, "speed", &[0.0, 0.0]);
+    y.push(4, "start_size: 0.3");
+    y.push(4, "end_size: 0.3");
+    y.vec(4, "start_color", &[0.15, 0.15, 0.15, 1.0]);
+    y.vec(4, "end_color", &[0.15, 0.15, 0.15, 1.0]);
+    y.push(4, "blend: alpha");
+    y.push(4, "lit: true");
+
+    y.push(1, "- name: gi");
+    y.push(2, "components:");
+    y.push(3, "GiVolume:");
+    y.push(4, "cell_size: 0.5");
+    y.push(4, "probe_spacing: 2.0");
+    y.push(4, "bounce: 1.0");
+    y.0
+}
+
+/// The pixel of [`sunset_fixture`]'s frame that `point` projects to.
+fn sunset_pixel([x, y, z]: [f64; 3]) -> (u32, u32) {
+    let (eye, pitch) = SUNSET_EYE;
+    let (sin, cos) = (sin(pitch.to_radians()), cos(pitch.to_radians()));
+    let (dy, dz) = (y - eye[1], z - eye[2]);
+    let depth = -sin * dy - cos * dz;
+    let up = cos * dy - sin * dz;
+    let half = tan(30.0_f64.to_radians());
+    let (w, h) = (f64::from(SUNSET_SIZE.0), f64::from(SUNSET_SIZE.1));
+    let across = (x - eye[0]) / (depth * half * (w / h));
+    (
+        ((across + 1.0) * 0.5 * w) as u32,
+        ((1.0 - up / (depth * half)) * 0.5 * h) as u32,
+    )
+}
+
+/// The mean sRGB colour of the 3x3 pixels around `point`.
+fn sunset_sample(image: &ludion_renderer::RenderedImage, point: [f64; 3]) -> [f64; 3] {
+    let (x, y) = sunset_pixel(point);
+    let mut sum = [0.0; 3];
+    for v in y - 1..=y + 1 {
+        for u in x - 1..=x + 1 {
+            let at = ((v * image.width + u) * 4) as usize;
+            for (c, total) in sum.iter_mut().enumerate() {
+                *total += f64::from(image.rgba[at + c]) / 9.0;
+            }
+        }
+    }
+    sum
+}
+
+fn decode(png_bytes: &[u8]) -> ludion_renderer::RenderedImage {
+    let mut reader = png::Decoder::new(std::io::Cursor::new(png_bytes))
+        .read_info()
+        .expect("a PNG");
+    let mut rgba = vec![0; reader.output_buffer_size().expect("its size")];
+    let frame = reader.next_frame(&mut rgba).expect("its pixels");
+    ludion_renderer::RenderedImage {
+        width: frame.width,
+        height: frame.height,
+        rgba,
+    }
+}
+
+/// Under the atmosphere nothing gets sunlight once the sun is down, everything does while it is up,
+/// a low sun is redder than a high one, and a wall facing the sun loses it over the sun's own width.
+#[test]
+fn needs_gpu_nothing_is_sunlit_after_sunset() {
+    const GROUND: [f64; 3] = [-1.5, 0.0, 4.0];
+    const WALL: [f64; 3] = [0.0, 1.5, -3.75];
+    const PATHS: [(&str, [f64; 3]); 6] = [
+        ("ground", GROUND),
+        ("wall", WALL),
+        ("sprite", [-4.5, 1.0, -1.0]),
+        ("tilemap", [4.5, 1.0, -1.0]),
+        ("particles", [5.0, 1.0, 3.0]),
+        ("air", [-5.0, 1.0, 3.0]),
+    ];
+    // One engine for every frame, its sun moved between them: a renderer per elevation costs seconds.
+    let scene = TempScene::write("sunset", &sunset_fixture(20.0, 4.0));
+    let mut engine = ludion_engine::engine_at_frame(Engine::builder(), scene.path(), 2)
+        .unwrap_or_else(|errors| panic!("[sunset] load failed: {errors:?}"));
+    let sun = {
+        let world = engine.world();
+        world
+            .entities()
+            .find(|&id| matches!(world.get::<DirectionalLight>(id), Ok(Some(_))))
+            .expect("the fixture has a sun")
+    };
+    let mut render = |elevation: f64, intensity: f32| {
+        let radians = elevation.to_radians();
+        let light = engine
+            .world_mut()
+            .get_mut::<DirectionalLight>(sun)
+            .expect("a live entity")
+            .expect("the sun");
+        light.direction = [0.0, -sin(radians) as f32, -cos(radians) as f32];
+        light.intensity = intensity;
+        match engine.render_png(SUNSET_SIZE.0, SUNSET_SIZE.1) {
+            Ok(png) => Some(decode(&png)),
+            Err(d) if no_adapter(std::slice::from_ref(&d)) => {
+                eprintln!("[sunset] SKIPPED: no GPU adapter available");
+                None
+            }
+            Err(d) => panic!("[sunset] render failed: {d:?}"),
+        }
+    };
+
+    let Some(lit) = render(20.0, 4.0) else {
+        return;
+    };
+    let dark = render(20.0, 0.0).unwrap();
+    for (name, point) in PATHS {
+        let (with, without) = (sunset_sample(&lit, point), sunset_sample(&dark, point));
+        println!("sun at 20, {name}: {with:.1?} lit, {without:.1?} unlit");
+        assert!(with[0] > without[0] + 2.0, "the sun misses the {name}");
+    }
+
+    assert!(
+        render(-8.0, 4.0).unwrap().rgba == render(-8.0, 0.0).unwrap().rgba,
+        "something is sunlit at -8 degrees"
+    );
+
+    let mut redness = |elevation| {
+        let srgb = sunset_sample(&render(elevation, 4.0).unwrap(), GROUND);
+        let linear = |v: f64| powf((v / 255.0 + 0.055) / 1.055, 2.4);
+        println!("ground at {elevation} degrees: {srgb:.1?}");
+        linear(srgb[0]) / linear(srgb[2])
+    };
+    let (noon, low) = (redness(60.0), redness(3.0));
+    println!("ground red/blue: {noon:.2} at 60 degrees, {low:.2} at 3");
+    assert!(low >= 1.5 * noon, "{low} against {noon}");
+
+    // The light goes out over the width of the sun's disc, about half a degree: steps through it are
+    // fine, or they would measure the disc and not a jump.
+    let mut sweep = |from: f64, step: f64, count: u32| {
+        let mut last: Option<[f64; 3]> = None;
+        let mut worst = 0.0_f64;
+        for i in 0..=count {
+            let elevation = from - step * f64::from(i);
+            let wall = sunset_sample(&render(elevation, 4.0).unwrap(), WALL);
+            println!("wall at {elevation} degrees: {wall:.1?}");
+            if let Some(last) = last {
+                for c in 0..3 {
+                    worst = worst.max((wall[c] - last[c]).abs());
+                    let fine = step < 0.25;
+                    assert!(
+                        !fine || wall[c] <= last[c],
+                        "brighter as the sun goes down, at {elevation}"
+                    );
+                }
+            }
+            last = Some(wall);
+            if elevation <= -0.5 {
+                let unlit = sunset_sample(&render(elevation, 0.0).unwrap(), WALL);
+                assert_eq!(wall, unlit, "the wall is sunlit at {elevation} degrees");
+            }
+        }
+        worst
+    };
+    for (range, from, step, count) in [
+        ("2 to 0.5", 2.0, 0.25, 6),
+        ("0.5 to -0.5", 0.5, 1.0 / 32.0, 32),
+        ("-0.5 to -2", -0.5, 0.25, 6),
+    ] {
+        let worst = sweep(from, step, count);
+        println!("worst wall step from {range}: {worst:.1} levels");
+        assert!(worst <= 12.0, "{worst} levels in one step from {range}");
+    }
 }

@@ -80,7 +80,8 @@ the sky's share of the screen.
 - **`color` and the sky.** Broken clouds are shaded by the sky's own colours, easing into `color` between
   `cover` 0.5 and 0.9. So in `slab`, `color` does not change the clouds at `cover` 0.5 or below:
   darken the sky colours too (see Day and night). Under `sky: atmosphere` the atmosphere
-  lights them at every cover.
+  lights them at every cover, and the sun's scatter in a layer, flat or slab, reddens and sets with
+  the sun.
 - **The first slab frame** of a run builds the slab's bake pipelines and noise textures (51 MiB, kept for the
   renderer's life); a scene that never asks builds nothing. That frame takes about 8 ms longer than a steady one,
   and about 100 ms longer when the driver has not cached the shaders (a first launch, or the first after a driver

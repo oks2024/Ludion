@@ -163,7 +163,7 @@ fn march_slab(
             atmosphere_radius(middle), sun_dir.y, vec2<f32>(textureDimensions(slab_ambient)));
         above = irradiance * textureSampleLevel(slab_ambient, slab_samp, uv, 0.0).rgb
             + gradient * atmosphere_night(sun_dir.y);
-        ground_sun *= atmosphere_transmittance(
+        ground_sun *= atmosphere_sunlight(
             atmosphere_t_lut, atmosphere_samp, atmosphere_radius(0.0), sun_dir.y);
     } else {
         above = gradient;
@@ -194,7 +194,7 @@ fn march_slab(
         if (has_sun) {
             var sun = irradiance;
             if (physical) {
-                sun *= atmosphere_transmittance(
+                sun *= atmosphere_sunlight(
                     atmosphere_t_lut, atmosphere_samp, atmosphere_radius(p.y), sun_dir.y);
             }
             let depth = slab_light_depth(
