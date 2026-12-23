@@ -130,6 +130,8 @@ then loses its atmosphere path and lights from the gradient.
   Without it, row 2's orange horizon sits over noon-coloured ground. This is most of the work.
 - **A tier**, chosen as the cloud tier is (`--quality`, with the shadow axes as the precedent): the per-pixel march at
   `full`; a 192×108 sky-view LUT at 16 steps and a smaller multi-scatter LUT below.
+  As built there is no tier: one sky-view table (192×162, 32 steps, with a ground block) is drawn at every preset,
+  because it stays within a level of the march and costs about 0.01 ms over the gradient on the 3090.
 - **iOS:** the gradient. The scene still authors the three gradient colours, as that fallback.
 - **Proof:** a gallery golden at a low sun and a budget on both pinned boxes; existing goldens do not move.
   `ludion docs environment` (which states there is no physical mode), `lighting`, `clouds` and `quality`.
@@ -199,7 +201,9 @@ once and cost nothing per frame.
 ### A reduced tier for the M4
 
 Replace the per-pixel march with a sky-view LUT of about 192×108 recomputed each frame, march it with 16 steps, and
-shrink the multi-scatter LUT. The sky's cost then barely depends on the resolution. None of this is built.
+shrink the multi-scatter LUT. The sky's cost then barely depends on the resolution. The table is built, at 32 steps and
+for every preset (`dev-docs/renderer-medium.md`); it is refilled only when the sun's height or the altitude changes, and
+the multi-scatter LUT keeps its size.
 
 ### Exposed for the cloud spikes
 

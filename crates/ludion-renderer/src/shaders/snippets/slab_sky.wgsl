@@ -17,7 +17,7 @@ struct Sky {
     // xyz = normalized direction toward the sun/moon (−sun travel direction); w = cos(disc half-angle).
     sun_dir: vec4<f32>,
     // x = disc intensity, y = has-disc flag (1 = draw), z = 1 when the atmosphere is the sky,
-    // w = pad.
+    // w = the horizon's angle from the camera's altitude, the sky-view table's (0 without one).
     disc: vec4<f32>,
     // xyz = unit world-space camera forward, w = 1 under an orthographic projection (zero otherwise).
     view_forward: vec4<f32>,
@@ -44,7 +44,7 @@ struct Sky {
 @group(0) @binding(0) var<uniform> sky: Sky;
 
 @group(1) @binding(0) var atmosphere_t_lut: texture_2d<f32>;
-@group(1) @binding(1) var atmosphere_ms_lut: texture_2d<f32>;
+@group(1) @binding(1) var atmosphere_sky_view: texture_2d<f32>;
 @group(1) @binding(2) var atmosphere_samp: sampler;
 
 struct SlabParams {
@@ -236,11 +236,13 @@ fn slab_background(
 ) -> vec3<f32> {
     var color: vec3<f32>;
     if (physical) {
-        color = atmosphere_background(
-            dir, sky.cam_pos.y, sky.sun_dir, sky.cloud_sun.rgb, sky.disc.xy,
-            atmosphere_t_lut, atmosphere_ms_lut, atmosphere_samp);
-        color += sky_gradient(dir, sky.zenith.rgb, sky.horizon.rgb, sky.ground.rgb)
-            * atmosphere_night(sky.sun_dir.y);
+        let cam_r = atmosphere_radius(sky.cam_pos.y);
+        let air = sky_view_sky(atmosphere_sky_view, atmosphere_samp, dir, sky.sun_dir.xyz, sky.disc.w,
+            atmosphere_ground_share(dir.y, cam_r));
+        color = air.rgb * sky.cloud_sun.rgb
+            + sky_gradient(dir, sky.zenith.rgb, sky.horizon.rgb, sky.ground.rgb) * air.a
+            + atmosphere_disc(
+                dir, cam_r, sky.sun_dir, sky.cloud_sun.rgb, sky.disc.xy, atmosphere_t_lut, atmosphere_samp);
     } else {
         color = sky_gradient(dir, sky.zenith.rgb, sky.horizon.rgb, sky.ground.rgb);
     }

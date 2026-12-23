@@ -237,7 +237,7 @@ struct SkySun {
 fn sky_light(dir: vec3<f32>) -> vec3<f32> {
     let night = sky_gradient(dir, colors.zenith.rgb, colors.horizon.rgb, colors.ground.rgb);
     return atmosphere_background(dir, 1.0, vec4<f32>(sky_sun.direction.xyz, 1.0), sky_sun.color.rgb,
-            vec2<f32>(0.0), sky_t_lut, sky_ms_lut, sky_lut_samp)
+            sky_t_lut, sky_ms_lut, sky_lut_samp)
         + night * atmosphere_night(sky_sun.direction.y);
 }
 

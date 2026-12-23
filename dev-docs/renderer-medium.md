@@ -36,12 +36,16 @@ L = T(d)·surface + ∫₀ᵈ σ_s·T(t)·[ L_ambient + p(θ)·V(t)·L_sun + Σ 
   and a direction, exact, with no cube to bind and no new binding. The view ray makes it the
   aerial-perspective approximation rather than the isotropic integral. `fog_albedo` scales the term;
   `Environment.ibl_intensity` does not.
-- **Under the atmosphere sky the composite reads a sky-view table** (`sky_view.rs`, binding 13):
-  192×108 `Rgba16Float`, the air's light for a sun of colour 1 by azimuth from the sun and elevation
-  above the horizon (`snippets/sky_view.wgsl`, shared with the fill), the night weight in alpha, which
-  scales `sky_gradient`. It is refilled in place, keyed on the bits of the sun direction's `y`, the
-  altitude radius and every `Air` field; the sun's heading and colour apply when it is read. Below the
-  horizon it holds nothing: a ray takes the horizon under its heading, giving way to the horizon at a
+- **Under the atmosphere sky the drawn sky and the composite read one sky-view table** (`sky_view.rs`;
+  composite binding 13, sky group 1 binding 1): 192×162 `Rgba16Float`, the air's light for a sun of
+  colour 1 by azimuth from the sun and elevation from the horizon (`snippets/sky_view.wgsl`, shared
+  with the fill), the night weight in alpha, which scales `sky_gradient`. `Atmosphere` owns it. It is
+  refilled in place, keyed on the bits of the sun direction's `y`, the altitude radius and every `Air`
+  field; the sun's heading and colour apply when it is read, and the horizon's angle goes to the sky
+  shaders in `Sky.disc.w`. Rows 0 to 107 are the sky above the horizon; rows 108 to 161 the rays under
+  it, planet's ground included. The sky draw mixes the two by `atmosphere_ground_share`, so under the
+  horizon it starts from the horizon's row; the disc alone is per pixel. The haze reads the upper block
+  only: a ray under the horizon takes the horizon under its heading, giving way to the horizon at a
   right angle to the sun. The sky bake's cube cannot serve: it is baked from 1 m up and the horizon
   falls inside its texels.
 - **The recorder forces `fog_sky` to zero when the scene carries no `Environment`** (the sunless-uniform

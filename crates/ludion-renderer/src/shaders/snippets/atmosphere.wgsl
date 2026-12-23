@@ -1,5 +1,5 @@
 // The physically based atmosphere (Hillaire 2020, with the Bruneton Earth values), binding-free: the
-// textures and the sampler are parameters. `atmosphere_sky` is the sky background's radiance, and
+// textures and the sampler are parameters. `atmosphere_sky` is the air's radiance along a ray, and
 // `atmosphere_transmittance` is the sunlight reaching any point, for whatever else has to be lit by
 // the same sky (a cloud layer). Lengths are in km and `r` is the distance from the planet's centre.
 // `Plan/volumetric-clouds-and-sky.md`.
@@ -218,8 +218,9 @@ fn atmosphere_night(sun_y: f32) -> f32 {
     return 1.0 - smoothstep(-0.1, 0.0, sun_y);
 }
 
-// The drawn sky background: the air under a sun of colour `sun_rgb`, and the sun's disc. `sun` is
-// (direction toward it, cos of the disc's half-angle) and `disc` is (intensity, 1 = draw).
+// The sky background marched along `dir`: the air under a sun of colour `sun_rgb`, without the sun's
+// disc. `sun.xyz` is the direction toward it. The IBL bake's sky; the drawn one reads the sky-view
+// table (`sky_view.wgsl`), whose two blocks hold the two rays mixed here.
 //
 // Just under the horizon a ray meets the planet within a few km, and bare lit ground would show between
 // the last geometry and the sky. Those rays take the light of the horizon itself and give way to the
@@ -229,7 +230,6 @@ fn atmosphere_background(
     cam_y: f32,
     sun: vec4<f32>,
     sun_rgb: vec3<f32>,
-    disc: vec2<f32>,
     t_lut: texture_2d<f32>,
     ms_lut: texture_2d<f32>,
     samp: sampler,
@@ -251,8 +251,20 @@ fn atmosphere_background(
     if (ground > 0.0) {
         air = mix(air, atmosphere_sky(dir, cam_r, sun.xyz, t_lut, ms_lut, samp), ground);
     }
-    var color = sun_rgb * SKY_GAIN * air;
+    return sun_rgb * SKY_GAIN * air;
+}
 
+// What the sun's disc adds along `dir`, with its limb darkening and the air's transmittance. `sun` is
+// (direction toward it, cos of the disc's half-angle) and `disc` is (intensity, 1 = draw).
+fn atmosphere_disc(
+    dir: vec3<f32>,
+    cam_r: f32,
+    sun: vec4<f32>,
+    sun_rgb: vec3<f32>,
+    disc: vec2<f32>,
+    t_lut: texture_2d<f32>,
+    samp: sampler,
+) -> vec3<f32> {
     if (disc.y > 0.5) {
         let cos_ang = dot(dir, sun.xyz);
         let edge = sun.w;
@@ -262,8 +274,8 @@ fn atmosphere_background(
             // (angle from the centre / disc radius) squared, small-angle.
             let r2 = clamp((1.0 - cos_ang) / max(1.0 - edge, 1e-7), 0.0, 1.0);
             let limb = 1.0 - SUN_LIMB_DARKENING * (1.0 - sqrt(1.0 - r2));
-            color += sun_rgb * disc.x * d * limb * atmosphere_transmittance(t_lut, samp, cam_r, dir.y);
+            return sun_rgb * disc.x * d * limb * atmosphere_transmittance(t_lut, samp, cam_r, dir.y);
         }
     }
-    return color;
+    return vec3<f32>(0.0);
 }

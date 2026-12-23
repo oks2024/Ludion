@@ -112,11 +112,17 @@ Ambient light and reflections come from that drawn sky, baked for the exact sun,
 light the scene at night only. A still sun costs nothing per frame. A moving one re-bakes on every
 frame it moves, about 0.64 ms of GPU time on an RTX 3090 (the M4 is not measured).
 
+The sky is drawn from a small table of the air's light, which holds the rays above and under the
+horizon; only the sun's disc is computed for each pixel. Drawing a sky that fills 1080p takes about
+0.034 ms of GPU time on an RTX 3090, against 0.024 ms for the gradient. The table is refilled when
+the sun's height or the camera's altitude changes, with or without fog, at about 0.017 ms (the M4 is
+not measured).
+
 The `PostProcess.fog_sky` share of the haze follows the atmosphere: it is the drawn sky along the view
 ray at this frame's sun, so distant geometry meets the horizon at noon, sunset and dusk, and takes the
 three colors at night. Use `fog_sky: 1`: `fog_color` stays as authored at every sun height. The haze
-reads a small table, refilled when the sun's height or the camera's altitude changes (about 0.016 ms
-of GPU time on an RTX 3090), and reading it adds about 0.014 ms at 1080p (the M4 is not measured).
+reads the same table as the drawn sky, and reading it adds about 0.014 ms at 1080p (the M4 is not
+measured).
 
 The `DirectionalLight`'s `color * intensity` is then the sun above the air. What reaches the scene is
 that times the air's transmittance at ground level: near white at noon, orange when low, and none once

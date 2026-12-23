@@ -338,7 +338,7 @@ fn needs_gpu_a_bake_keeps_no_history() {
     assert!(a.specular == b.specular);
 }
 
-fn probe(position: Vec3, radius: f32) -> ProbeData {
+pub(super) fn probe(position: Vec3, radius: f32) -> ProbeData {
     ProbeData {
         entity: ludion_core::ids::EntityId::new(7, 0),
         position,

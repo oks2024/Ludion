@@ -1,5 +1,5 @@
 //! The haze under the atmosphere sky (`sky_view.rs`): the `fog_sky` share is the drawn sky along the
-//! view ray.
+//! view ray, and which frames fill the table it shares with that sky.
 //!
 //! "Buried" is a density at which geometry is fully extinguished, so a buried pixel is the haze alone.
 
@@ -158,7 +158,7 @@ fn needs_gpu_the_haze_meets_the_drawn_sky_at_the_horizon() {
         );
         overall = overall.max(worst);
     }
-    assert!(overall <= 2, "{overall} levels");
+    assert!(overall <= 1, "{overall} levels");
 }
 
 #[test]
@@ -355,8 +355,15 @@ fn needs_gpu_the_haze_under_a_low_sun_is_warm() {
     assert!(high[2] > high[0], "{high:?}");
 }
 
+fn table(renderer: &Renderer) -> Option<&crate::sky_view::SkyView> {
+    renderer
+        .atmosphere
+        .get()
+        .and_then(|tables| tables.sky_view())
+}
+
 fn fills(renderer: &Renderer) -> u64 {
-    renderer.sky_view.get().map_or(0, |t| t.count())
+    table(renderer).map_or(0, |t| t.count())
 }
 
 #[test]
@@ -392,23 +399,32 @@ fn needs_gpu_a_still_sun_fills_the_table_once() {
 }
 
 #[test]
-fn needs_gpu_a_frame_with_no_atmosphere_haze_builds_no_table() {
-    let Some(renderer) = skip_or_renderer("no_haze_no_table") else {
+fn needs_gpu_only_a_drawn_sky_or_its_haze_fills_the_table() {
+    let Some(renderer) = skip_or_renderer("who_fills_the_table") else {
         return;
     };
     let base = buried(scene(21.0, Vec3::Y * 55.0, 0.0, 0.0));
     let mut gradient = base.clone();
     gradient.sky = SkyMode::Gradient;
-    let mut unshared = base.clone();
+    draw(&renderer, &gradient);
+    assert!(renderer.atmosphere.get().is_none());
+    // A flat background draws no sky, and without a share of the fog nothing else reads the table.
+    let mut covered = base.clone();
+    covered.background = Some([0.1; 3]);
+    let mut unshared = covered.clone();
     unshared.post.as_mut().expect("post").fog_sky = 0.0;
-    let mut clear = base.clone();
+    let mut clear = covered.clone();
     clear.post.as_mut().expect("post").fog_density = 0.0;
-    for frame in [gradient, unshared, clear] {
+    for frame in [unshared, clear] {
         draw(&renderer, &frame);
     }
-    assert!(renderer.sky_view.get().is_none());
-    draw(&renderer, &base);
-    assert_eq!(fills(&renderer), 1);
+    assert_eq!(fills(&renderer), 0);
+    draw(&renderer, &covered);
+    assert_eq!(fills(&renderer), 1, "the haze");
+    let mut drawn = buried(scene(30.0, Vec3::Y * 55.0, 0.0, 0.0));
+    drawn.post.as_mut().expect("post").fog_density = 0.0;
+    draw(&renderer, &drawn);
+    assert_eq!(fills(&renderer), 2, "the drawn sky");
 }
 
 #[test]
@@ -425,10 +441,8 @@ fn needs_gpu_the_table_keeps_no_history() {
     }
     let last = buried(scene(6.0, Vec3::Y * 55.0, 0.0, 0.0));
     assert!(draw(&travelled, &last) == draw(&fresh, &last));
-    let [a, b] = [&travelled, &fresh].map(|r| {
-        let table = r.sky_view.get().expect("a table").texture();
-        read_rgba16(r.gpu(), table)
-    });
+    let [a, b] =
+        [&travelled, &fresh].map(|r| read_rgba16(r.gpu(), table(r).expect("a table").texture()));
     assert!(a.iter().all(|v| v.is_finite()));
     assert!(a == b);
 }

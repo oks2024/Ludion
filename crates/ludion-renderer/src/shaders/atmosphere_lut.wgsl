@@ -120,7 +120,7 @@ fn ambient(@builtin(global_invocation_id) id: vec3<u32>) {
 }
 
 // The air's light for a sun of colour 1 heading +x, over `sky_view_uv`'s mapping, with the night
-// weight in alpha.
+// weight in alpha. The rows from SKY_VIEW_ROWS are the ground block's.
 @compute @workgroup_size(8, 8, 1)
 fn sky_view(@builtin(global_invocation_id) id: vec3<u32>) {
     let size = textureDimensions(sky_view_out);
@@ -130,11 +130,27 @@ fn sky_view(@builtin(global_invocation_id) id: vec3<u32>) {
     let r = sky_view_params.radius;
     let sun_y = sky_view_params.sun_y;
     let sun_dir = vec3<f32>(sqrt(max(1.0 - sun_y * sun_y, 0.0)), sun_y, 0.0);
-    let uv = (vec2<f32>(id.xy) + 0.5) / vec2<f32>(size);
-    var dir = sky_view_dir(uv, sky_view_params.horizon, vec2<f32>(size));
-    // As `atmosphere_background` raises a ray, so row 0 is exactly the light it draws there.
-    let y = atmosphere_horizon(r) + 1e-4;
-    if (dir.y < y) {
+    var block = sky_view_block();
+    var texel = vec2<f32>(id.xy) + 0.5;
+    let ground = f32(id.y) >= SKY_VIEW_ROWS;
+    if (ground) {
+        block.y = SKY_VIEW_SIZE.y - SKY_VIEW_ROWS;
+        texel.y -= SKY_VIEW_ROWS;
+    }
+    var dir: vec3<f32>;
+    // Rows 0 of both blocks are the horizon, held just over and just under it.
+    var y = atmosphere_horizon(r);
+    var crossed: bool;
+    if (ground) {
+        dir = sky_view_ground_dir(texel / block, sky_view_params.horizon, block);
+        y -= 1e-4;
+        crossed = dir.y > y;
+    } else {
+        dir = sky_view_dir(texel / block, sky_view_params.horizon, block);
+        y += 1e-4;
+        crossed = dir.y < y;
+    }
+    if (crossed) {
         let xz = dir.xz * sqrt((1.0 - y * y) / max(dot(dir.xz, dir.xz), 1e-12));
         dir = vec3<f32>(xz.x, y, xz.y);
     }

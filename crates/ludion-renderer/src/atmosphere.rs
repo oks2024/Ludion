@@ -8,24 +8,26 @@ use ludion_render_graph::Gpu;
 
 use crate::compute_shader::ComputeShader;
 use crate::shader_gen;
+use crate::sky_view::SkyView;
 
 const TRANSMITTANCE_SIZE: [u32; 2] = [256, 64];
 const MULTISCATTER_SIZE: [u32; 2] = [32, 32];
 const AMBIENT_SIZE: [u32; 2] = [32, 32];
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
-/// The sky pipeline's group 1 over the tables, which the bind group keeps alive, and the ambient table
-/// the marched clouds bind.
+/// The sky pipeline's group 1 over the tables, which the bind group keeps alive, the sky-view table
+/// the sky is drawn from, and the ambient table the marched clouds bind.
 pub(crate) struct Atmosphere {
     transmittance: wgpu::TextureView,
     multiscatter: wgpu::TextureView,
     sampler: wgpu::Sampler,
     ambient: wgpu::TextureView,
+    sky_view: Option<SkyView>,
     bind_group: wgpu::BindGroup,
 }
 
 impl Atmosphere {
-    /// Computes the tables and binds them to `layout`.
+    /// Computes the tables and binds them, and an unfilled sky-view table, to `layout`.
     pub(crate) fn new(gpu: &Gpu, layout: &wgpu::BindGroupLayout) -> Atmosphere {
         let device = gpu.device();
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -135,12 +137,14 @@ impl Atmosphere {
         }
         gpu.queue().submit(Some(encoder.finish()));
 
-        let bind_group = sky_group(device, layout, [&transmittance, &multiscatter], &sampler);
+        let sky_view = SkyView::new(device, [&transmittance, &multiscatter], &sampler);
+        let bind_group = sky_group(device, layout, [&transmittance, sky_view.view()], &sampler);
         Atmosphere {
             transmittance,
             multiscatter,
             sampler,
             ambient,
+            sky_view: Some(sky_view),
             bind_group,
         }
     }
@@ -152,12 +156,14 @@ impl Atmosphere {
         let transmittance = empty("atmosphere transmittance placeholder");
         let multiscatter = empty("atmosphere multiscatter placeholder");
         let sampler = sampler(device);
-        let bind_group = sky_group(device, layout, [&transmittance, &multiscatter], &sampler);
+        let sky_view = empty("sky view placeholder");
+        let bind_group = sky_group(device, layout, [&transmittance, &sky_view], &sampler);
         Atmosphere {
             transmittance,
             multiscatter,
             sampler,
             ambient: empty("atmosphere ambient placeholder"),
+            sky_view: None,
             bind_group,
         }
     }
@@ -175,6 +181,11 @@ impl Atmosphere {
 
     pub(crate) fn sampler(&self) -> &wgpu::Sampler {
         &self.sampler
+    }
+
+    /// The sky-view table; the placeholders have none.
+    pub(crate) fn sky_view(&self) -> Option<&SkyView> {
+        self.sky_view.as_ref()
     }
 
     pub(crate) fn bind_group(&self) -> &wgpu::BindGroup {
@@ -224,7 +235,7 @@ fn sampler(device: &wgpu::Device) -> wgpu::Sampler {
 fn sky_group(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
-    [transmittance, multiscatter]: [&wgpu::TextureView; 2],
+    [transmittance, sky_view]: [&wgpu::TextureView; 2],
     sampler: &wgpu::Sampler,
 ) -> wgpu::BindGroup {
     let view = |binding, view| wgpu::BindGroupEntry {
@@ -236,7 +247,7 @@ fn sky_group(
         layout,
         entries: &[
             view(shader_gen::ATMOSPHERE_T_LUT_BINDING, transmittance),
-            view(shader_gen::ATMOSPHERE_MS_LUT_BINDING, multiscatter),
+            view(shader_gen::ATMOSPHERE_SKY_VIEW_BINDING, sky_view),
             wgpu::BindGroupEntry {
                 binding: shader_gen::ATMOSPHERE_SAMP_BINDING,
                 resource: wgpu::BindingResource::Sampler(sampler),

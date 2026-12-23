@@ -83,7 +83,7 @@ use crate::shader_reload::{
 };
 use crate::shared_prefix::SharedPrefix;
 use crate::sky_bake::AtmosphereSky;
-use crate::sky_view::{Haze, SkyView};
+use crate::sky_view::Haze;
 use crate::smaa_lut;
 use crate::sun_cascade::{
     SUN_CASCADE_BIAS_TEXEL, SunCascades, fit_sun_cascades, sun_atlas_grid, sun_atlas_tile,
@@ -741,8 +741,6 @@ pub struct Renderer {
     atmosphere: std::cell::OnceCell<Atmosphere>,
     /// What a march binds in the tables' place under the gradient sky.
     no_atmosphere: std::cell::OnceCell<Atmosphere>,
-    /// The table the haze takes the atmosphere's light from, built the first frame that reads it.
-    sky_view: std::cell::OnceCell<SkyView>,
     /// The marched clouds' baked textures and group 2, built the first frame a scene asks for a march
     /// and kept.
     cloud_march: std::cell::OnceCell<CloudSlab>,
@@ -1068,7 +1066,6 @@ impl Renderer {
             ibl,
             atmosphere: std::cell::OnceCell::new(),
             no_atmosphere: std::cell::OnceCell::new(),
-            sky_view: std::cell::OnceCell::new(),
             cloud_march: std::cell::OnceCell::new(),
             volume_march: None,
             cloud_skip: true,
@@ -1162,24 +1159,21 @@ impl Renderer {
             .get_or_init(|| Atmosphere::new(&self.gpu, self.layouts.get(LayoutId::AtmosphereLuts)))
     }
 
-    /// The sky-view table this frame's haze reads, filled for its sun and altitude: `None` unless the
-    /// atmosphere sky's light has a share of a fog.
-    fn resolve_haze(&self, scene: &RenderScene) -> Option<Haze> {
-        let post = scene.post.unwrap_or_default();
+    /// The sky-view table for this frame's sun and altitude, filled when the atmosphere's sky is drawn
+    /// or has a share of a fog, and `None` otherwise.
+    fn resolve_sky_view(&self, scene: &RenderScene) -> Option<Haze> {
         let (SkyMode::Atmosphere { sun }, Some(light)) = (scene.sky, &scene.sun) else {
             return None;
         };
-        if scene.environment.is_none() || post.fog_density <= 0.0 || post.fog_sky <= 0.0 {
+        if scene.environment.is_none() || (scene.background.is_some() && !sky_shares_fog(scene)) {
             return None;
         }
-        let table = self
-            .sky_view
-            .get_or_init(|| SkyView::new(self.gpu.device(), self.atmosphere_tables()));
+        let table = self.atmosphere_tables().sky_view()?;
         let to_sun = -light.direction;
         let altitude = scene.camera.position.y + scene.origin.y;
-        let (view, horizon) = table.resolve(&self.gpu, to_sun.y, altitude, &Air::EARTH);
+        let horizon = table.resolve(&self.gpu, to_sun.y, altitude, &Air::EARTH);
         Some(Haze {
-            view,
+            view: table.view().clone(),
             sun,
             to_sun,
             horizon,
@@ -2572,12 +2566,15 @@ impl Renderer {
                     self.quality_params.ibl_specular_size,
                 );
                 resolved_env.overcast = scene.clouds.map_or([0.0; 4], |c| c.overcast_lane());
-                let haze = self.resolve_haze(scene);
+                // Ahead of the sky's bind group, which takes the table's horizon.
+                let table = self.resolve_sky_view(scene);
+                let horizon = table.as_ref().map_or(0.0, |t| t.horizon);
+                let haze = table.filter(|_| sky_shares_fog(scene));
                 let sky_bg = scene
                     .environment
                     .as_ref()
                     .filter(|_| scene.background.is_none())
-                    .map(|env| self.sky_bind_group(device, scene, env));
+                    .map(|env| self.sky_bind_group(device, scene, env, horizon));
                 let sky_march = sky_bg.as_ref().and_then(|_| self.sky_march(scene));
                 if sky_bg.is_some() {
                     self.ensure_sky_resources(sky_march, atmosphere_sky);
@@ -4336,6 +4333,7 @@ impl Renderer {
         device: &wgpu::Device,
         scene: &RenderScene,
         env: &crate::scene::EnvironmentData,
+        horizon: f32,
     ) -> wgpu::BindGroup {
         let mut inv_view_proj = scene.depth_view_proj().inverse();
         let mut cam_pos = scene.camera.position;
@@ -4378,7 +4376,7 @@ impl Renderer {
                 env.sun_disc_intensity,
                 has_disc,
                 f32::from(u8::from(scene.atmosphere_sky())),
-                0.0,
+                horizon,
             ],
             view_forward: scene.camera.view_forward_lane(),
             cloud_shape,
@@ -4398,6 +4396,12 @@ impl Renderer {
         );
         uniform_bind_group(device, self.layouts.get(LayoutId::Sky), &sky_buf)
     }
+}
+
+/// Whether the sky's light has a share of the fog.
+fn sky_shares_fog(scene: &RenderScene) -> bool {
+    let post = scene.post.unwrap_or_default();
+    post.fog_density > 0.0 && post.fog_sky > 0.0
 }
 
 /// The matrix a sky shader unprojects its far plane through when its eye is at `eye` and `inv` was
@@ -9854,6 +9858,7 @@ const SHADERS: [ShaderDesc; SHADER_COUNT] = [
             Snippet::Clouds,
             Snippet::StarField,
             Snippet::Atmosphere,
+            Snippet::SkyView,
         ],
         layouts: &[Some(LayoutId::Sky), Some(LayoutId::AtmosphereLuts)],
     },
@@ -9868,6 +9873,7 @@ const SHADERS: [ShaderDesc; SHADER_COUNT] = [
             Snippet::Clouds,
             Snippet::StarField,
             Snippet::Atmosphere,
+            Snippet::SkyView,
             Snippet::CloudMarch,
         ],
         layouts: &[
@@ -9887,6 +9893,7 @@ const SHADERS: [ShaderDesc; SHADER_COUNT] = [
             Snippet::Clouds,
             Snippet::StarField,
             Snippet::Atmosphere,
+            Snippet::SkyView,
             Snippet::CloudMarch,
             Snippet::SlabSky,
         ],
@@ -9908,6 +9915,7 @@ const SHADERS: [ShaderDesc; SHADER_COUNT] = [
             Snippet::Clouds,
             Snippet::StarField,
             Snippet::Atmosphere,
+            Snippet::SkyView,
             Snippet::CloudMarch,
             Snippet::SlabSky,
         ],
@@ -10711,8 +10719,8 @@ pub(crate) enum Snippet {
     /// The star field and the nebula as functions of the view direction, binding-free; composed
     /// after `Clouds`, for its hash (the sky shaders).
     StarField,
-    /// The sky-view table's mapping and the haze read from it, binding-free (composite, the
-    /// `atmosphere_lut.wgsl` compute).
+    /// The sky-view table's mapping and the sky and haze read from it, binding-free (composite, the
+    /// sky shaders, the `atmosphere_lut.wgsl` compute).
     SkyView,
 }
 
@@ -11251,7 +11259,7 @@ const LAYOUTS: [LayoutDesc; LAYOUT_COUNT] = [
     },
     LayoutDesc {
         id: LayoutId::AtmosphereLuts,
-        create: shader_gen::create_atmosphere_t_lut_atmosphere_ms_lut_atmosphere_samp_bgl,
+        create: shader_gen::create_atmosphere_t_lut_atmosphere_sky_view_atmosphere_samp_bgl,
     },
     LayoutDesc {
         id: LayoutId::CloudSlab,

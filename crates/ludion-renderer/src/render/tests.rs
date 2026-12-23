@@ -8,6 +8,7 @@ use crate::scene::{MeshInstance, RenderScene, UiShapeGlow, UiShapeGradient};
 mod atmosphere;
 mod atmosphere_haze;
 mod atmosphere_light;
+mod atmosphere_table;
 mod blended;
 mod cascade_receiver_cull;
 mod cascade_split;

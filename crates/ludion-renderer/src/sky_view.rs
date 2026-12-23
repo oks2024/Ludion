@@ -1,7 +1,8 @@
 //! The sky-view table (`atmosphere_lut.wgsl`'s `sky_view`): the air's light by azimuth from the sun
-//! and elevation above the horizon, at the camera's altitude, which the haze reads under the
-//! atmosphere sky. The sun's heading and colour are applied when it is read, so the key is the sun's
-//! height, the altitude's radius and the air, bit for bit, and no table of another key is served.
+//! and elevation from the horizon, at the camera's altitude. The atmosphere sky is drawn from it and
+//! the haze reads it. The sun's heading and colour are applied when it is read, so the key is the
+//! sun's height, the altitude's radius and the air, bit for bit, and no table of another key is
+//! served.
 
 use std::cell::Cell;
 
@@ -9,12 +10,12 @@ use ludion_core::math::glam::Vec3;
 use ludion_render_graph::Gpu;
 
 use crate::air::Air;
-use crate::atmosphere::Atmosphere;
 use crate::compute_shader::ComputeShader;
 use crate::shader_gen::{self, SkyViewParams};
 use crate::sky_bake::air_bytes;
 
-const SIZE: [u32; 2] = [192, 108];
+/// `SKY_VIEW_SIZE` of `sky_view.wgsl`: the sky's rows over the ground block's.
+const SIZE: [u32; 2] = [192, 162];
 
 /// What the composite binds to read the table this frame.
 pub(crate) struct Haze {
@@ -31,13 +32,18 @@ pub(crate) struct SkyView {
     pipeline: wgpu::ComputePipeline,
     bind: wgpu::BindGroup,
     params: wgpu::Buffer,
-    texture: wgpu::Texture,
+    view: wgpu::TextureView,
     key: Cell<Option<u64>>,
     count: Cell<u64>,
 }
 
 impl SkyView {
-    pub(crate) fn new(device: &wgpu::Device, tables: &Atmosphere) -> SkyView {
+    /// A table filled from the air's transmittance and multi-scatter tables, read through `sampler`.
+    pub(crate) fn new(
+        device: &wgpu::Device,
+        [transmittance, multiscatter]: [&wgpu::TextureView; 2],
+        sampler: &wgpu::Sampler,
+    ) -> SkyView {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("sky view"),
             source: wgpu::ShaderSource::Wgsl(ComputeShader::AtmosphereLut.composed().into()),
@@ -74,7 +80,6 @@ impl SkyView {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let [transmittance, multiscatter] = tables.tables();
         let out = texture.create_view(&wgpu::TextureViewDescriptor::default());
         let entry = |binding, resource| wgpu::BindGroupEntry { binding, resource };
         let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -99,7 +104,7 @@ impl SkyView {
                 ),
                 entry(
                     shader_gen::LUT_SAMP_BINDING,
-                    wgpu::BindingResource::Sampler(tables.sampler()),
+                    wgpu::BindingResource::Sampler(sampler),
                 ),
             ],
         });
@@ -107,22 +112,20 @@ impl SkyView {
             pipeline,
             bind,
             params,
-            texture,
+            view: out,
             key: Cell::new(None),
             count: Cell::new(0),
         }
     }
 
+    pub(crate) fn view(&self) -> &wgpu::TextureView {
+        &self.view
+    }
+
     /// The table for a sun of height `to_sun_y` seen from `altitude` metres above the planet's
     /// surface, refilled when an input changed, with the horizon's angle there. Every frame shares
     /// the one table: a secondary view is submitted before the frame around it resolves its own.
-    pub(crate) fn resolve(
-        &self,
-        gpu: &Gpu,
-        to_sun_y: f32,
-        altitude: f32,
-        air: &Air,
-    ) -> (wgpu::TextureView, f32) {
+    pub(crate) fn resolve(&self, gpu: &Gpu, to_sun_y: f32, altitude: f32, air: &Air) -> f32 {
         // `atmosphere_radius` and `atmosphere_horizon` in the shader's own precision, so the haze
         // uses the same rounded radius as the drawn sky.
         let bottom = air.bottom as f32;
@@ -145,10 +148,7 @@ impl SkyView {
             );
             self.key.set(Some(key));
         }
-        let view = self
-            .texture
-            .create_view(&wgpu::TextureViewDescriptor::default());
-        (view, horizon)
+        horizon
     }
 
     fn fill(&self, gpu: &Gpu, params: &SkyViewParams) {
@@ -187,7 +187,7 @@ impl SkyView {
 
     #[cfg(test)]
     pub(crate) fn texture(&self) -> &wgpu::Texture {
-        &self.texture
+        self.view.texture()
     }
 }
 
@@ -195,6 +195,20 @@ impl SkyView {
 mod tests {
     use super::*;
     use crate::probe_capture::tests::renderer_or_skip;
+
+    #[test]
+    fn the_size_is_the_shaders() {
+        let wgsl = include_str!("shaders/snippets/sky_view.wgsl");
+        for line in [
+            format!(
+                "const SKY_VIEW_SIZE: vec2<f32> = vec2<f32>({}.0, {}.0);",
+                SIZE[0], SIZE[1]
+            ),
+            "const SKY_VIEW_ROWS: f32 = 108.0;".to_string(),
+        ] {
+            assert!(wgsl.contains(&line), "{line}");
+        }
+    }
 
     /// The fill's GPU time over many suns. Untimed fills precede each timed one so that the clocks
     /// stay up.
@@ -213,7 +227,8 @@ mod tests {
             println!("SKIPPED: this GPU has no timestamp queries");
             return;
         }
-        let table = SkyView::new(device, r.atmosphere_tables());
+        let tables = r.atmosphere_tables();
+        let table = SkyView::new(device, tables.tables(), tables.sampler());
         let queries = device.create_query_set(&wgpu::QuerySetDescriptor {
             label: None,
             ty: wgpu::QueryType::Timestamp,

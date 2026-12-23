@@ -2945,9 +2945,9 @@ pub const SCATTER_GI_BINDING: u32 = 0;
 pub const ATLAS_SAMPLER_GROUP: u32 = 1;
 pub const ATLAS_SAMPLER_BINDING: u32 = 1;
 
-/// `atmosphere_ms_lut` — `@group(1) @binding(1)`, in `sky_atmosphere.wgsl`, `sky_cloud_layer.wgsl`, `sky_cloud_march.wgsl`, `sky_volume.wgsl`.
-pub const ATMOSPHERE_MS_LUT_GROUP: u32 = 1;
-pub const ATMOSPHERE_MS_LUT_BINDING: u32 = 1;
+/// `atmosphere_sky_view` — `@group(1) @binding(1)`, in `sky_atmosphere.wgsl`, `sky_cloud_layer.wgsl`, `sky_cloud_march.wgsl`, `sky_volume.wgsl`.
+pub const ATMOSPHERE_SKY_VIEW_GROUP: u32 = 1;
+pub const ATMOSPHERE_SKY_VIEW_BINDING: u32 = 1;
 
 /// `cull_out` — `@group(1) @binding(1)`, in `cull.wgsl`.
 pub const CULL_OUT_GROUP: u32 = 1;
@@ -3338,12 +3338,12 @@ pub fn create_atlas_tex_atlas_sampler_bgl(device: &wgpu::Device) -> wgpu::BindGr
     })
 }
 
-/// Bind group layout `atmosphere_t_lut_atmosphere_ms_lut_atmosphere_samp` (@group 1), from `sky_atmosphere.wgsl`, `sky_cloud_layer.wgsl`, `sky_cloud_march.wgsl`, `sky_volume.wgsl`.
-pub fn create_atmosphere_t_lut_atmosphere_ms_lut_atmosphere_samp_bgl(
+/// Bind group layout `atmosphere_t_lut_atmosphere_sky_view_atmosphere_samp` (@group 1), from `sky_atmosphere.wgsl`, `sky_cloud_layer.wgsl`, `sky_cloud_march.wgsl`, `sky_volume.wgsl`.
+pub fn create_atmosphere_t_lut_atmosphere_sky_view_atmosphere_samp_bgl(
     device: &wgpu::Device,
 ) -> wgpu::BindGroupLayout {
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: Some("atmosphere_t_lut_atmosphere_ms_lut_atmosphere_samp"),
+        label: Some("atmosphere_t_lut_atmosphere_sky_view_atmosphere_samp"),
         entries: &[
             wgpu::BindGroupLayoutEntry {
                 binding: ATMOSPHERE_T_LUT_BINDING,
@@ -3356,7 +3356,7 @@ pub fn create_atmosphere_t_lut_atmosphere_ms_lut_atmosphere_samp_bgl(
                 count: None,
             },
             wgpu::BindGroupLayoutEntry {
-                binding: ATMOSPHERE_MS_LUT_BINDING,
+                binding: ATMOSPHERE_SKY_VIEW_BINDING,
                 visibility: wgpu::ShaderStages::FRAGMENT,
                 ty: wgpu::BindingType::Texture {
                     sample_type: wgpu::TextureSampleType::Float { filterable: true },
