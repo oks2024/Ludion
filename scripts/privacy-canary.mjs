@@ -5,13 +5,13 @@
 // of either file), but the leak class actually found in the tree was PROSE: a server address in
 // a notebook, a personal path in a plan, a CI URL in a commit message. This gate greps for those.
 //
-// Token list: `ci/teamcity/privacy-tokens.txt` (a private path, so a public clone has none) —
-// one token per line, `#` comments and blank lines ignored, case-insensitive plain substring
-// matching, no regex. Absent list with no `ci/teamcity/` ⇒ "skipped", exit 0: a public clone cannot
-// leak what it was never given, and the gate must not turn red there. Absent list with
-// `ci/teamcity/` present (a Lore checkout) ⇒ exit 3: the private paths are here, so a skip would
-// pass a scan that never ran (distinct from exit 1, a hit, so a caller never tells the user to
-// reword). An explicit `--tokens` path that does not exist ⇒ exit 2.
+// Token list: `ci/teamcity/privacy-tokens.txt` (a private path, so a public clone has none) — one
+// token per line (a token's number is its line in the list), `#` comments and blank lines ignored,
+// case-insensitive plain substring matching, no regex. Absent list with no `ci/teamcity/` ⇒
+// "skipped", exit 0: a public clone cannot leak what it was never given, and the gate must not
+// turn red there. Absent list with `ci/teamcity/` present (a Lore checkout) ⇒ exit 3: the private
+// paths are here, so a skip would pass a scan that never ran (distinct from exit 1, a hit, so a
+// caller never tells the user to reword). A missing explicit `--tokens` path ⇒ exit 2.
 //
 // Tree mode (default): the public set is `git ls-files -co --exclude-standard` minus everything
 // `git check-ignore` reports — tracked or untracked, and not ignored — which is everything a
@@ -23,18 +23,29 @@
 // Message mode: `--message <text>` / `--message-file <path>` scans one commit message the same
 // way; `scripts/commit.mjs` runs it before staging.
 //
+// History mode: `--history` scans what is already published — every commit of `origin/main` as
+// last fetched: the message, and the author and committer (name and address), for tokens; on a
+// mirror commit (one with a Lore trailer) also an author or committer address that is not
+// `@users.noreply.github.com`. A commit without a trailer is a contribution: tokens only. One line
+// per commit, `<sha>: <field> <what>, …`, naming token numbers, never a token, name, address or
+// subject. Commits listed in `ci/teamcity/privacy-known-commits.txt` (one full sha per line, `#`
+// comments; optional) are marked `(known)` and do not fail the run.
+//
 // Usage:  node scripts/privacy-canary.mjs [--tokens <path>]
 //         node scripts/privacy-canary.mjs --message <text> | --message-file <path>
 //         node scripts/privacy-canary.mjs --staged
+//         node scripts/privacy-canary.mjs --history
 //
 //   --tokens <path>         token list to use instead of ci/teamcity/privacy-tokens.txt
 //   --message <text>        scan this text instead of the tree
 //   --message-file <path>   scan this file's content instead of the tree
 //   --staged                scan only the files staged in git's index (what `commit.mjs --mirror-only`
 //                           is about to publish) instead of the tree
+//   --history               scan the published commits instead of the tree; takes no other mode
 //
-// Exit 0 clean or skipped (public clone), 1 on any hit, 2 on a usage error, 3 on a missing list on
-// a private checkout. Output is sorted by path.
+// Exit 0 clean or skipped (public clone), 1 on any hit (`--history`: any hit in a commit that is
+// not known), 2 on a usage error or a missing `origin/main`, 3 on a missing list on a private
+// checkout. Tree output is sorted by path, history output newest first.
 // Zero npm dependencies — Node built-ins only. Runs unchanged on Windows and macOS.
 
 import { spawnSync } from 'node:child_process';
@@ -43,9 +54,12 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
+import { TRAILER, isNoreply } from './commit-lib.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DEFAULT_TOKENS = 'ci/teamcity/privacy-tokens.txt';
+const KNOWN_COMMITS = 'ci/teamcity/privacy-known-commits.txt';
+const PUBLISHED = 'refs/remotes/origin/main';
 const PRIVATE_DIR = 'ci/teamcity';
 const BINARY_EXTENSIONS = new Set([
   '.png', '.qoi', '.lz4', '.rgba', '.lrp', '.wav', '.mp4', '.ico', '.icns', '.zst', '.gz', '.woff', '.woff2',
@@ -62,6 +76,7 @@ try {
       message: { type: 'string' },
       'message-file': { type: 'string' },
       staged: { type: 'boolean', default: false },
+      history: { type: 'boolean', default: false },
       help: { type: 'boolean', short: 'h', default: false },
     },
   }));
@@ -84,6 +99,10 @@ if (values.message !== undefined && values['message-file'] !== undefined) {
   console.error('privacy-canary: --message and --message-file are mutually exclusive');
   process.exit(2);
 }
+if (values.history && (values.message !== undefined || values['message-file'] !== undefined || values.staged)) {
+  console.error('privacy-canary: --history takes no --message, --message-file or --staged');
+  process.exit(2);
+}
 
 // ── token list ──────────────────────────────────────────────────────────────
 const tokensRel = values.tokens ?? DEFAULT_TOKENS;
@@ -102,9 +121,9 @@ if (!existsSync(tokensPath)) {
 }
 const tokens = readFileSync(tokensPath, 'utf8')
   .split('\n')
-  .map((l) => l.trim())
-  .filter((l) => l && !l.startsWith('#'))
-  .map((token) => ({ token, lower: token.toLowerCase() }));
+  .map((l, i) => ({ token: l.trim(), number: i + 1 }))
+  .filter(({ token }) => token && !token.startsWith('#'))
+  .map((t) => ({ ...t, lower: t.token.toLowerCase() }));
 if (!tokens.length) {
   console.log(`privacy-canary: token list ${tokensRel} is empty — nothing to scan for`);
   process.exit(0);
@@ -188,6 +207,56 @@ async function scanTree() {
   return { hits, scanned };
 }
 
+// The findings of one published commit, as `<field> <what>` strings.
+function commitFindings({ message, author, authorEmail, committer, committerEmail }) {
+  const mirror = message.match(TRAILER) !== null;
+  const findings = [];
+  for (const [field, text] of [
+    ['message', message],
+    ['author name', author],
+    ['author address', authorEmail],
+    ['committer name', committer],
+    ['committer address', committerEmail],
+  ]) {
+    const lower = text.toLowerCase();
+    const numbers = tokens.filter((t) => lower.includes(t.lower)).map((t) => `#${t.number}`);
+    if (numbers.length) findings.push(`${field} token ${numbers.join(' ')}`);
+    if (mirror && field.endsWith('address') && !isNoreply(text)) findings.push(`${field} not noreply`);
+  }
+  return findings;
+}
+
+function scanHistory() {
+  if (git(['rev-parse', '--verify', '--quiet', `${PUBLISHED}^{commit}`]).status !== 0) {
+    console.error('privacy-canary: no origin/main here, so there is no published history to scan — fetch it first');
+    process.exit(2);
+  }
+  const log = git(['log', '-z', '--format=%H%x00%an%x00%ae%x00%cn%x00%ce%x00%B', PUBLISHED, '--']);
+  if (log.status !== 0) {
+    console.error(`privacy-canary: git log failed:\n${log.stderr ?? log.error}`);
+    process.exit(2);
+  }
+  const knownPath = path.join(REPO_ROOT, KNOWN_COMMITS);
+  const known = new Set(
+    existsSync(knownPath) ? readFileSync(knownPath, 'utf8').split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#')) : [],
+  );
+  const fields = log.stdout.toString('utf8').split('\0');
+  let commits = 0;
+  let hits = 0;
+  let fresh = 0;
+  for (let i = 0; i + 6 <= fields.length; i += 6) {
+    const [sha, author, authorEmail, committer, committerEmail, message] = fields.slice(i, i + 6);
+    commits++;
+    const findings = commitFindings({ message, author, authorEmail, committer, committerEmail });
+    if (!findings.length) continue;
+    hits++;
+    if (!known.has(sha)) fresh++;
+    console.log(`${sha}: ${findings.join(', ')}${known.has(sha) ? ' (known)' : ''}`);
+  }
+  console.log(`privacy-canary: ${commits} commits of origin/main scanned, ${hits} with hits (${hits - fresh} known, ${fresh} new)`);
+  process.exit(fresh ? 1 : 0);
+}
+
 function report(hits, label) {
   for (const h of hits) console.log(`${h.file}:${h.line}: token <${h.token}>`);
   console.log(`privacy-canary: ${hits.length} hit(s) in ${label} — private tokens must not reach the public mirror`);
@@ -201,6 +270,8 @@ if (values.message !== undefined || values['message-file'] !== undefined) {
   console.log('privacy-canary: message clean');
   process.exit(0);
 }
+
+if (values.history) scanHistory();
 
 const { hits, scanned } = await scanTree();
 if (hits.length) report(hits, `${scanned} scanned files`);

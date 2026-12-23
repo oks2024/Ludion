@@ -673,7 +673,9 @@ test('atomic-writes passes on the tree', () => {
 function canaryIn(root, args = []) {
   mkdirSync(path.join(root, 'scripts'), { recursive: true });
   const script = path.join(root, 'scripts', 'privacy-canary.mjs');
-  writeFileSync(script, readFileSync(path.join(ROOT, 'scripts', 'privacy-canary.mjs')));
+  for (const file of ['privacy-canary.mjs', 'commit-lib.mjs', 'mirror-lib.mjs']) {
+    writeFileSync(path.join(root, 'scripts', file), readFileSync(path.join(ROOT, 'scripts', file)));
+  }
   return spawnSync('node', [script, ...args], { cwd: root, encoding: 'utf8' });
 }
 

@@ -15,6 +15,14 @@
 //   1. contribution check — fetch origin/main; while it holds contributions the commit is refused
 //      (exit 2, nothing staged), so a snapshot never lands over a PR Lore has not seen. An
 //      unreachable remote warns and proceeds: Lore is never blocked by the public host
+//      An `origin` with no `main` while HEAD has commits is refused too (exit 2), unless every
+//      path is private: the push would publish that history unchecked
+//      identity check — the author and committer addresses git would write must end in
+//      `@users.noreply.github.com` (exit 2, nothing staged). Skipped when the mirror cannot be
+//      written: every path private and no mirror commit held locally. A held one counts while the
+//      remote is unreachable too, so a private-only commit can then be refused. `--mirror-only`
+//      checks before writing anything; `--import` before writing any file, but its Lore preflight
+//      may already have synced
 //   2. `lore status` preflight — refuses to touch an unresolved merge, refuses a staged set this
 //      commit did not make (another instance's staging, or a failed run's leftovers: exit 2,
 //      nothing touched), and syncs first when the remote has moved, so a commit is never
@@ -103,7 +111,7 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { writeFileAtomic } from './atomic-write.mjs';
-import { foreignIndexPaths, foreignStaged, ownUnstageTargets, parseStagedCount, parseStagedSet } from './commit-lib.mjs';
+import { TRAILER, foreignIndexPaths, foreignStaged, isNoreply, ownUnstageTargets, parseStagedCount, parseStagedSet } from './commit-lib.mjs';
 import { isPrivate, overlaps, parseLoreStatus, privatePaths } from './mirror-lib.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -112,9 +120,7 @@ const MIRROR_BRANCH = 'main';
 const REMOTE_MAIN = `refs/remotes/${REMOTE}/${MIRROR_BRANCH}`;
 const PUSH_ATTEMPTS = 3;
 const MAX_BUFFER = 1024 * 1024 * 1024;
-// Every trailer in a message, a collapsed commit's `Also carries:` lines included.
-const TRAILER = /\[lore (\d+) \| ([0-9a-f]{64})\]/g;
-// The same pattern as a POSIX ERE for `git log --grep` (bracket expressions instead of escapes).
+// commit-lib's TRAILER as a POSIX ERE for `git log --grep` (bracket expressions instead of escapes).
 const TRAILER_ERE = '[[]lore [0-9]+ [|] [0-9a-f]{64}[]]';
 
 // ── args ────────────────────────────────────────────────────────────────────
@@ -279,6 +285,43 @@ function canaryOverMessage(text) {
 function reportCanaryFailure(code, hitLines) {
   if (code === 1) for (const l of hitLines) console.error(`commit: ${l}`);
   else console.error(`commit: the privacy canary could not run (exit ${code}, see above) — fix that, then commit again.`);
+}
+
+// ── mirror identity ─────────────────────────────────────────────────────────
+// A mirror commit publishes its author and committer addresses. Every flow that may write one
+// calls this first. The address is never printed: output lands in shared logs.
+function requireNoreplyIdentity() {
+  const wrong = [['author', 'GIT_AUTHOR_IDENT'], ['committer', 'GIT_COMMITTER_IDENT']]
+    .filter(([, variable]) => {
+      const r = git(['var', variable]);
+      return r.code !== 0 || !isNoreply(r.stdout.match(/<([^<>]*)>[^<>]*$/)?.[1] ?? '');
+    })
+    .map(([who]) => who);
+  if (!wrong.length) return;
+  const which = wrong.length > 1 ? `${wrong.join(' and ')} addresses are` : `${wrong[0]} address is`;
+  console.error(`commit: the ${which} not a @users.noreply.github.com address — the git mirror would`);
+  console.error('commit: publish it. Nothing was committed. Set GitHub\'s private address:');
+  console.error('commit:   git config user.email "<id>+<login>@users.noreply.github.com"');
+  console.error('commit: GIT_AUTHOR_EMAIL / GIT_COMMITTER_EMAIL override it when set.');
+  process.exit(2);
+}
+
+// Whether HEAD has mirror commits `origin/main`, as last fetched, lacks: the next one written
+// carries them. Without an `origin` nothing is carried.
+function holdsMirrorCommits() {
+  if (!hasOrigin || !revParse('HEAD')) return false;
+  if (!revParse(REMOTE_MAIN)) return true;
+  return git(['rev-list', '--count', `${REMOTE_MAIN}..HEAD`]).stdout.trim() !== '0';
+}
+
+// An `origin` without `main` under a HEAD with commits: the next push would publish that whole
+// history, which nothing has checked.
+function refuseUnpublishedHistory(tip) {
+  if (tip || !revParse('HEAD')) return;
+  console.error(`commit: refusing — ${REMOTE} has no ${MIRROR_BRANCH}, while HEAD already has commits: a push would publish`);
+  console.error('commit: that whole local history, unchecked. Nothing was committed. Before a first');
+  console.error('commit: publication, a person must review those commits.');
+  process.exit(2);
 }
 
 // ── mirror content guard ────────────────────────────────────────────────────
@@ -781,7 +824,8 @@ function catchUpMirror(online, paths) {
 function commitFlow() {
   // A commit whose every path is private needs no scan: its message is never published
   // (buildMirrorCommit).
-  if (!(paths.length && paths.every((p) => isPrivate(p, PRIVATE)))) canaryOverMessage(message);
+  const allPrivate = paths.length > 0 && paths.every((p) => isPrivate(p, PRIVATE));
+  if (!allPrivate) canaryOverMessage(message);
 
   let online = false;
   if (hasOrigin) {
@@ -790,7 +834,8 @@ function commitFlow() {
       console.error(`commit: WARNING: ${REMOTE} is unreachable — committing to Lore anyway; the mirror commit`);
       console.error('commit: stays local and the next run carries it.');
     } else {
-      const { contributions } = remoteState();
+      const { tip, contributions } = remoteState();
+      if (!allPrivate) refuseUnpublishedHistory(tip);
       if (contributions.length) {
         console.error(`commit: refusing to commit — ${REMOTE}/${MIRROR_BRANCH} holds contributions Lore has not imported:`);
         printContributions(contributions);
@@ -799,6 +844,8 @@ function commitFlow() {
       }
     }
   }
+
+  if (!allPrivate || holdsMirrorCommits()) requireNoreplyIdentity();
 
   const named = paths.length ? paths : null;
   lorePreflight(named);
@@ -898,6 +945,7 @@ function mirrorOnlyFlow() {
     for (const p of inPrivate) console.error(`commit:   ${p}`);
     process.exit(2);
   }
+  requireNoreplyIdentity();
   canaryOverMessage(message);
 
   const state = loreState();
@@ -924,7 +972,8 @@ function mirrorOnlyFlow() {
   if (hasOrigin) {
     online = fetchRemote();
     if (online) {
-      const { contributions } = remoteState();
+      const { tip, contributions } = remoteState();
+      refuseUnpublishedHistory(tip);
       if (contributions.length) {
         console.error(`commit: refusing — ${REMOTE}/${MIRROR_BRANCH} holds contributions Lore has not imported:`);
         printContributions(contributions);
@@ -963,6 +1012,7 @@ function importFlow() {
     console.error('commit: to import against — its root must be one.');
     process.exit(2);
   }
+  requireNoreplyIdentity();
 
   // Clean means each touched path still holds what the newest mirror commit published, so writing
   // the contribution overwrites nothing Lore or a local edit holds that the mirror does not. Already

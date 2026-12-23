@@ -1,8 +1,14 @@
-// Pure helpers for commit.mjs's shared-checkout safety: which staged entries a commit owns, which
-// are foreign, and how many files `lore stage` reported. No I/O, so scripts/commit.test.mjs drives
-// them with fixture strings.
+// Pure helpers for commit.mjs's shared-checkout safety (which staged entries a commit owns, which
+// are foreign, how many files `lore stage` reported) and for what a mirror commit may carry, which
+// privacy-canary.mjs checks too. No I/O: scripts/commit.test.mjs drives them with fixtures.
 
 import { isPrivate, overlaps } from './mirror-lib.mjs';
+
+// Every trailer in a mirror commit's message, a collapsed commit's `Also carries:` lines included.
+export const TRAILER = /\[lore (\d+) \| ([0-9a-f]{64})\]/g;
+
+// The only addresses this project's own mirror commits may carry: GitHub's private ones.
+export const isNoreply = (email) => email.toLowerCase().endsWith('@users.noreply.github.com');
 
 // `.`, `./` and the empty string all name the whole tree: `''`.
 const norm = (p) => p.replaceAll('\\', '/').replace(/^\.(?:\/|$)/, '').replace(/\/+$/, '');

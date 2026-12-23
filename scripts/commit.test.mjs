@@ -17,7 +17,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { foreignIndexPaths, foreignStaged, ownUnstageTargets, parseStagedCount, parseStagedSet } from './commit-lib.mjs';
+import { foreignIndexPaths, foreignStaged, isNoreply, ownUnstageTargets, parseStagedCount, parseStagedSet } from './commit-lib.mjs';
 
 const SCRIPTS = path.dirname(fileURLToPath(import.meta.url));
 const UNRELATED = 'wip-other-instance.txt';
@@ -152,8 +152,10 @@ function git(cwd, args, input) {
 
 const hex = (c) => c.repeat(64);
 
-function configure(dir, name) {
-  for (const [k, v] of [['user.name', name], ['user.email', `${name}@example.test`], ['commit.gpgsign', 'false'], ['core.autocrlf', 'false']]) {
+const noreply = (name) => `${name}@users.noreply.github.com`;
+
+function configure(dir, name, email = noreply(name)) {
+  for (const [k, v] of [['user.name', name], ['user.email', email], ['commit.gpgsign', 'false'], ['core.autocrlf', 'false']]) {
     git(dir, ['config', k, v]);
   }
 }
@@ -266,7 +268,8 @@ function assertNeverPublished(world, file) {
 function pushContribution(world, file, content, subject = `Merge pull request #1: add ${file}`) {
   const dir = path.join(world.root, `contributor-${file}`);
   git(world.root, ['clone', '-q', '-c', 'core.autocrlf=false', world.bare, dir]);
-  configure(dir, 'contributor');
+  // A contributor's address is their own business: only this project's identity is checked.
+  configure(dir, 'contributor', 'contributor@example.test');
   writeFileSync(path.join(dir, file), content);
   git(dir, ['add', file]);
   git(dir, ['commit', '-q', '-m', subject]);
@@ -942,6 +945,183 @@ describe('commit.mjs', { concurrency: true }, () => {
     assertNeverPublished(w, 'ri.txt');
   });
 
+  const FOREIGN = 'someone@host.example.test';
+  const CONFIG_LINE = /git config user\.email "<id>\+<login>@users\.noreply\.github\.com"/;
+
+  test('31. an address outside users.noreply.github.com refuses a commit before Lore is touched', (t) => {
+    const w = makeWorld(t);
+    const a = w.workspace('a');
+    a.write('x.txt', 'X\n');
+    for (const [key, wrong, right] of [
+      ['user.email', /author and committer/, noreply('a')],
+      ['author.email', /the author address/, noreply('a')],
+      ['committer.email', /the committer address/, noreply('a')],
+    ]) {
+      a.git('config', key, FOREIGN);
+      const r = a.commit('add x', 'x.txt');
+      expectCode(r, 2);
+      assert.match(r.out, wrong);
+      assert.match(r.out, CONFIG_LINE);
+      assert.match(r.out, /GIT_AUTHOR_EMAIL.*GIT_COMMITTER_EMAIL/);
+      assert.ok(!r.out.includes(FOREIGN), `the address was printed:\n${r.out}`);
+      assert.equal(w.server().rev, 1);
+      assert.deepEqual(a.lore().staged, {});
+      a.git('config', key, right);
+    }
+    a.git('config', 'user.email', 'A@Users.NoReply.GitHub.com');
+    expectCode(a.commit('add x', 'x.txt'), 0);
+  });
+
+  test('32. --mirror-only and --import refuse the same address and write nothing', (t) => {
+    const w = makeWorld(t);
+    const a = w.workspace('a');
+    pushContribution(w, 'f.txt', 'F\n');
+    a.git('config', 'user.email', FOREIGN);
+    const head = a.git('rev-parse', 'HEAD');
+    for (const args of [['--mirror-only', 'm', 'README.md'], ['--import']]) {
+      const r = a.commit(...args);
+      expectCode(r, 2);
+      assert.match(r.out, CONFIG_LINE);
+    }
+    assert.ok(!existsSync(path.join(a.dir, 'f.txt')));
+    assert.equal(a.git('rev-parse', 'HEAD'), head);
+    assert.equal(w.server().rev, 1);
+  });
+
+  test('33. a private-only commit needs the address only when it would carry a held mirror commit', (t) => {
+    const w = makeWorld(t);
+    const a = w.workspace('a');
+    a.write('.gitignore', '.lore/\n/ci/private/\n');
+    expectCode(a.commit('declare private', '.gitignore'), 0);
+    a.git('config', 'user.email', FOREIGN);
+    a.write('ci/private/n.md', 'one\n');
+    expectCode(a.commit('private one', 'ci/private/n.md'), 0);
+
+    a.git('config', 'user.email', noreply('a'));
+    a.write('c.txt', 'C\n');
+    expectCode(a.commit('add c', 'c.txt', '--no-push'), 0);
+    a.git('config', 'user.email', FOREIGN);
+    const rev = w.server().rev;
+    a.write('ci/private/n.md', 'two\n');
+    const r = a.commit('private two', 'ci/private/n.md');
+    expectCode(r, 2);
+    assert.match(r.out, CONFIG_LINE);
+    assert.equal(w.server().rev, rev);
+    assert.deepEqual(a.lore().staged, {});
+  });
+
+  test('34. without origin a private-only commit needs no address', (t) => {
+    const { a } = trackedPrivateWorld(t);
+    a.git('config', 'user.email', FOREIGN);
+    a.write('ci/private/n.md', 'edit1\n');
+    expectCode(a.commit('edit private', 'ci/private/n.md'), 0);
+  });
+
+  test('40. an origin without main refuses to publish an unchecked local history', (t) => {
+    const w = makeWorld(t);
+    const a = w.workspace('a');
+    a.write('.gitignore', '.lore/\n/ci/private/\n');
+    expectCode(a.commit('declare private', '.gitignore'), 0);
+    w.remote('update-ref', '-d', 'refs/heads/main');
+    const rev = w.server().rev;
+    const head = a.git('rev-parse', 'HEAD');
+    a.write('x.txt', 'X\n');
+    for (const args of [['add x', 'x.txt'], ['add x', 'x.txt', '--no-push'], ['--mirror-only', 'm', 'README.md']]) {
+      const r = a.commit(...args);
+      expectCode(r, 2);
+      assert.match(r.out, /has no main/);
+      assert.match(r.out, /a person must review/);
+    }
+    assert.equal(w.server().rev, rev);
+    assert.deepEqual(a.lore().staged, {});
+    assert.equal(a.git('rev-parse', 'HEAD'), head);
+    assert.equal(w.remote('for-each-ref'), '');
+
+    a.write('ci/private/n.md', 'notes\n');
+    expectCode(a.commit('edit private', 'ci/private/n.md'), 0);
+    assert.equal(w.remote('for-each-ref'), '');
+  });
+
+  test('41. an empty origin and an unborn HEAD publish the first mirror commit', (t) => {
+    const w = makeWorld(t);
+    w.remote('update-ref', '-d', 'refs/heads/main');
+    const a = w.workspace('a', { init: 'main' });
+    a.git('remote', 'add', 'origin', w.bare);
+    a.write('x.txt', 'X\n');
+    expectCode(a.commit('add x', 'x.txt'), 0);
+    assert.equal(remoteFile(w, 'x.txt'), 'X');
+    assert.equal(assertLinearMirror(w), 1);
+  });
+
+  describe('privacy-canary --history', () => {
+    const TOKEN = 'zzsecretzz';
+    const KNOWN = 'ci/teamcity/privacy-known-commits.txt';
+    const trailer = `[lore 9 | ${hex('9')}]`;
+
+    function historyWorld(t) {
+      const w = makeWorld(t);
+      const author = w.workspace('author');
+      const commit = (message, ...args) => {
+        author.git('commit', '-q', '--allow-empty', '-m', message, ...args);
+        return author.git('rev-parse', 'HEAD');
+      };
+      const scan = (...args) => {
+        author.git('push', '-q', 'origin', 'HEAD:main');
+        author.git('fetch', '-q', 'origin');
+        return author.script('privacy-canary.mjs', '--history', ...args);
+      };
+      author.write('ci/teamcity/privacy-tokens.txt', `# comment\n\nunused\n${TOKEN}\n`);
+      return { author, commit, scan };
+    }
+
+    test('35. reports commits and token numbers, never the text, and passes the known ones', (t) => {
+      const { author, commit, scan } = historyWorld(t);
+      const inMessage = commit(`subject words\n\nabout ${TOKEN.toUpperCase()}\n\n${trailer}`);
+      const inName = commit(`named\n\n${trailer}`, `--author=Some ${TOKEN} <${noreply('x')}>`);
+      const foreign = commit(`foreign\n\n${trailer}`, `--author=Somebody <${FOREIGN}>`);
+      author.git('config', 'user.email', FOREIGN);
+      const contribution = commit('a contribution');
+      author.git('config', 'user.email', noreply('author'));
+      commit(`clean\n\n${trailer}`);
+
+      const r = scan();
+      expectCode(r, 1);
+      const lines = r.out.split('\n');
+      const line = (sha) => lines.find((l) => l.startsWith(sha));
+      assert.equal(line(inMessage), `${inMessage}: message token #4`);
+      assert.equal(line(inName), `${inName}: author name token #4`);
+      assert.equal(line(foreign), `${foreign}: author address not noreply`);
+      assert.equal(line(contribution), undefined);
+      assert.match(r.out, /3 with hits \(0 known, 3 new\)/);
+      for (const secret of [TOKEN, TOKEN.toUpperCase(), FOREIGN, 'Somebody', 'subject words']) {
+        assert.ok(!r.out.includes(secret), `printed ${secret}:\n${r.out}`);
+      }
+
+      author.write(KNOWN, `# known hits\n\n${[inMessage, inName, foreign].join('\n')}\n`);
+      const known = scan();
+      expectCode(known, 0);
+      assert.ok(known.out.includes(`${inMessage}: message token #4 (known)`));
+      assert.match(known.out, /3 with hits \(3 known, 0 new\)/);
+
+      const fresh = commit(`again ${TOKEN}`);
+      const again = scan();
+      expectCode(again, 1);
+      assert.ok(again.out.split('\n').includes(`${fresh}: message token #4`));
+      assert.match(again.out, /4 with hits \(3 known, 1 new\)/);
+    });
+
+    test('36. needs origin/main and no other mode', (t) => {
+      const { author } = historyWorld(t);
+      for (const args of [['--staged'], ['--message', 'm'], ['--message-file', 'README.md']]) {
+        expectCode(author.script('privacy-canary.mjs', '--history', ...args), 2);
+      }
+      author.git('update-ref', '-d', 'refs/remotes/origin/main');
+      const r = author.script('privacy-canary.mjs', '--history');
+      expectCode(r, 2);
+      assert.match(r.out, /origin\/main/);
+    });
+  });
+
   describe('the message scan follows the mirror', () => {
     const TOKEN = 'zzsecretzz';
     function tokenWorld(t) {
@@ -1007,6 +1187,14 @@ describe('commit.mjs', { concurrency: true }, () => {
 });
 
 describe('commit-lib', () => {
+  test('isNoreply takes the whole domain, any case', () => {
+    assert.ok(isNoreply('1+a@users.noreply.github.com'));
+    assert.ok(isNoreply('A@USERS.NOREPLY.GITHUB.COM'));
+    for (const bad of ['a@notusers.noreply.github.com', 'users.noreply.github.com', 'a@users.noreply.github.com.test', '']) {
+      assert.ok(!isNoreply(bad), bad);
+    }
+  });
+
   // Verbatim `lore status` output from Lore 0.8.6: staged lines carry a trailing space.
   const STATUS = [
     `On branch main revision 1 -> ${'a'.repeat(64)}`,
