@@ -461,11 +461,40 @@ pub(crate) enum BackupAt {
 /// corrupt save always backs up to the same name (no timestamp non-determinism) and two distinct
 /// corrupt saves never collide. A file that cannot be read has no hash: [`BackupMode::Move`] at
 /// [`BackupAt::Write`] moves it to the first free `<name>.bak.unread-<n>`, and every other request
-/// fails.
+/// fails. A file another process takes before it is moved is no failure: `path` is looked at again,
+/// up to [`BACKUP_ROUNDS`] times.
 pub(crate) fn backup_file(
     path: &Path,
     mode: BackupMode,
     at: BackupAt,
+) -> Result<Option<String>, BackupError> {
+    backup_file_with(path, mode, at, |from, to| std::fs::rename(from, to))
+}
+
+/// [`backup_file`] with the rename that moves the file aside: a test takes or replaces the file
+/// there, as another process can.
+fn backup_file_with(
+    path: &Path,
+    mode: BackupMode,
+    at: BackupAt,
+    mut rename: impl FnMut(&Path, &Path) -> io::Result<()>,
+) -> Result<Option<String>, BackupError> {
+    let mut round = 1;
+    loop {
+        match back_up_once(path, mode, at, &mut rename) {
+            Err(error) if error.taken && round < BACKUP_ROUNDS => round += 1,
+            made => return made,
+        }
+    }
+}
+
+const BACKUP_ROUNDS: u32 = 4;
+
+fn back_up_once(
+    path: &Path,
+    mode: BackupMode,
+    at: BackupAt,
+    rename: &mut impl FnMut(&Path, &Path) -> io::Result<()>,
 ) -> Result<Option<String>, BackupError> {
     let file_name = path
         .file_name()
@@ -476,7 +505,9 @@ pub(crate) fn backup_file(
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => {
             return match (mode, at) {
-                (BackupMode::Move, BackupAt::Write) => move_unread(path, file_name).map(Some),
+                (BackupMode::Move, BackupAt::Write) => {
+                    move_unread(path, file_name, rename).map(Some)
+                }
                 (BackupMode::Move, BackupAt::Load) => Err(BackupError::unread(path, error)),
                 (BackupMode::Copy, _) => Err(BackupError::new(path, None, error)),
             };
@@ -486,17 +517,24 @@ pub(crate) fn backup_file(
     let backup_name = format!("{file_name}.bak.{hash:016x}");
     let backup = path.with_file_name(&backup_name);
     let made = match mode {
-        BackupMode::Move => std::fs::rename(path, &backup),
+        BackupMode::Move => rename(path, &backup),
         BackupMode::Copy if std::fs::read(&backup).is_ok_and(|held| held == bytes) => Ok(()),
         BackupMode::Copy => ludion_core::atomic::write_durable(&backup, &bytes),
     };
-    made.map_err(|error| BackupError::new(path, Some(&backup), error))?;
+    made.map_err(|error| match mode {
+        BackupMode::Move => BackupError::rename(path, &backup, error),
+        BackupMode::Copy => BackupError::new(path, Some(&backup), error),
+    })?;
     Ok(Some(backup_name))
 }
 
 /// Renames the file at `path` to the first `<file_name>.bak.unread-<n>` nothing stands at. A folder
 /// is refused: it is not a player file.
-fn move_unread(path: &Path, file_name: &str) -> Result<String, BackupError> {
+fn move_unread(
+    path: &Path,
+    file_name: &str,
+    rename: &mut impl FnMut(&Path, &Path) -> io::Result<()>,
+) -> Result<String, BackupError> {
     if is_folder(path) {
         let error = io::Error::from(io::ErrorKind::IsADirectory);
         return Err(BackupError::new(path, None, error));
@@ -508,9 +546,9 @@ fn move_unread(path: &Path, file_name: &str) -> Result<String, BackupError> {
         match std::fs::symlink_metadata(&backup) {
             Ok(_) => n += 1,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                return match std::fs::rename(path, &backup) {
+                return match rename(path, &backup) {
                     Ok(()) => Ok(name),
-                    Err(error) => Err(BackupError::new(path, Some(&backup), error)),
+                    Err(error) => Err(BackupError::rename(path, &backup, error)),
                 };
             }
             Err(error) => return Err(BackupError::new(path, None, error)),
@@ -526,6 +564,8 @@ pub(crate) struct BackupError {
     pub blocked: PathBuf,
     /// Nothing was tried: a load could not read the file, and the next write moves it aside.
     pub deferred: bool,
+    /// The rename found no file, so another process may have taken it.
+    taken: bool,
     error: io::Error,
 }
 
@@ -538,7 +578,15 @@ impl BackupError {
         BackupError {
             blocked,
             deferred: false,
+            taken: false,
             error,
+        }
+    }
+
+    fn rename(file: &Path, backup: &Path, error: io::Error) -> Self {
+        BackupError {
+            taken: error.kind() == io::ErrorKind::NotFound,
+            ..Self::new(file, Some(backup), error)
         }
     }
 
@@ -914,12 +962,108 @@ mod tests {
         let taken = file.with_file_name("profile.yaml.bak.unread-1");
         std::fs::write(&taken, "EARLIER").unwrap();
 
-        let name = move_unread(&file, "profile.yaml").unwrap();
+        let mut rename = |from: &Path, to: &Path| std::fs::rename(from, to);
+        let name = move_unread(&file, "profile.yaml", &mut rename).unwrap();
 
         assert_eq!(name, "profile.yaml.bak.unread-2");
         assert_eq!(std::fs::read(file.with_file_name(name)).unwrap(), b"OLD");
         assert_eq!(std::fs::read(&taken).unwrap(), b"EARLIER");
         assert!(!file.exists());
+    }
+
+    /// What another process does: the file is gone before the rename reaches it.
+    fn taken(from: &Path, to: &Path) -> io::Result<()> {
+        std::fs::remove_file(from).unwrap();
+        std::fs::rename(from, to)
+    }
+
+    #[test]
+    fn a_file_taken_before_the_rename_is_no_failed_backup() {
+        let (file, backup) = old_save("taken");
+        let made = backup_file_with(&file, BackupMode::Move, BackupAt::Load, taken);
+        assert_eq!(made.map_err(|error| error.to_string()), Ok(None));
+        assert!(!file.exists() && !backup.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unread_file_taken_before_the_rename_is_no_failed_backup() {
+        use std::os::unix::fs::PermissionsExt;
+        let (file, _) = old_save("taken-unread");
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read(&file).is_ok() {
+            return; // root reads it all the same
+        }
+        let made = backup_file_with(&file, BackupMode::Move, BackupAt::Write, taken);
+        assert_eq!(made.map_err(|error| error.to_string()), Ok(None));
+        assert!(!file.exists());
+    }
+
+    #[test]
+    fn a_file_replaced_before_the_rename_ends_in_the_backup() {
+        let (file, _) = old_save("replaced-before");
+        let replaced = |from: &Path, to: &Path| {
+            std::fs::write(from, "NEW").unwrap();
+            std::fs::rename(from, to)
+        };
+        let name = backup_file_with(&file, BackupMode::Move, BackupAt::Write, replaced)
+            .unwrap()
+            .unwrap();
+        assert_eq!(std::fs::read(file.with_file_name(name)).unwrap(), b"NEW");
+        assert!(!file.exists());
+    }
+
+    #[test]
+    fn a_file_that_arrives_after_the_one_read_was_taken_is_backed_up_too() {
+        let (file, _) = old_save("arrived");
+        let mut calls = 0;
+        let name = backup_file_with(&file, BackupMode::Move, BackupAt::Write, |from, to| {
+            calls += 1;
+            if calls > 1 {
+                return std::fs::rename(from, to);
+            }
+            let gone = taken(from, to);
+            std::fs::write(from, "NEW").unwrap();
+            gone
+        })
+        .unwrap()
+        .unwrap();
+        let hash = ludion_assets::content_hash(b"NEW");
+        assert_eq!(name, format!("profile.yaml.bak.{hash:016x}"));
+        assert_eq!(std::fs::read(file.with_file_name(name)).unwrap(), b"NEW");
+        assert!(!file.exists());
+    }
+
+    #[test]
+    fn a_file_taken_in_every_round_is_an_error_and_nothing_is_lost() {
+        let (file, backup) = old_save("every-round");
+        let mut calls = 0;
+        let mut pending = Some(BackupMode::Move);
+        let error = backup_file_with(&file, BackupMode::Move, BackupAt::Write, |_, _| {
+            calls += 1;
+            Err(io::ErrorKind::NotFound.into())
+        })
+        .unwrap_err();
+        assert!(calls > 1 && calls < 10, "{calls}");
+        assert_eq!(error.blocked, file);
+        assert_eq!(std::fs::read(&file).unwrap(), b"OLD");
+        assert!(!backup.exists());
+        assert!(settle_backup(&file, &mut pending, BackupAt::Write).is_ok());
+    }
+
+    #[test]
+    fn a_rename_that_fails_for_another_reason_is_not_retried() {
+        let (file, backup) = old_save("denied");
+        let mut calls = 0;
+        let error = backup_file_with(&file, BackupMode::Move, BackupAt::Write, |_, _| {
+            calls += 1;
+            Err(io::ErrorKind::PermissionDenied.into())
+        })
+        .unwrap_err();
+        assert_eq!(calls, 1);
+        assert_eq!(error.blocked, file);
+        assert_eq!(std::fs::read(&file).unwrap(), b"OLD");
+        assert!(!backup.exists());
     }
 
     #[test]

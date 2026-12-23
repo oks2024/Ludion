@@ -735,15 +735,116 @@ fn a_resume_consumes_the_file_and_a_crashed_resume_is_backed_up_at_boot() {
     let c = boot_tally(tally_game(&dir, true));
     assert!(pending(&c).is_none());
     assert!(!dir.join("save/suspend.json.resuming").exists());
-    let kept = std::fs::read_dir(dir.join("save"))
-        .unwrap()
-        .filter(|entry| {
-            let name = entry.as_ref().unwrap().file_name();
-            name.to_string_lossy()
-                .starts_with("suspend.json.resuming.bak.")
-        })
-        .count();
-    assert_eq!(kept, 1);
+    assert_kept(&dir.join("save/suspend.json.resuming"), b"parked");
+}
+
+#[test]
+fn a_boot_reports_the_run_a_crashed_resume_left_behind() {
+    for refused_too in [false, true] {
+        let dir = fresh_dir(&format!("crashed-resume-{refused_too}"));
+        suspended_run(&dir, false);
+        let file = suspend_file(&dir);
+        let parked = dir.join("save/suspend.json.resuming");
+        std::fs::rename(&file, &parked).unwrap();
+        let bytes = std::fs::read(&parked).unwrap();
+        if refused_too {
+            write(&dir, "save/suspend.json", "{ not json");
+        }
+
+        let built = tally_game(&dir, true).build().unwrap();
+        assert_kept(&parked, &bytes);
+        let error = built.run_save_error().expect("the boot reports it");
+        assert_eq!(error.code.as_str(), "L1401");
+        let name = &backups_of(&parked)[0];
+        assert!(
+            error.message.contains("a `.resuming` file was there"),
+            "{error}"
+        );
+        assert!(error.message.contains(name.as_str()), "{error}");
+        assert_eq!(error.message.contains("unreadable"), refused_too, "{error}");
+        if refused_too {
+            assert_eq!(std::fs::read(&file).unwrap(), b"{ not json");
+        }
+    }
+}
+
+/// What a boot can say for certain about where a `.resuming` file came from.
+const EITHER: &str = "an earlier resume left it, or another copy of the game is resuming now";
+
+#[test]
+fn a_boot_does_not_blame_a_crash_for_the_file_a_finished_resume_left() {
+    for blocked in [false, true] {
+        let dir = fresh_dir(&format!("undeleted-parked-{blocked}"));
+        suspended_run(&dir, false);
+        let bytes = std::fs::read(suspend_file(&dir)).unwrap();
+        let mut b = boot_on(&dir);
+        resumed(&mut b);
+        // What a delete that failed after the resume leaves.
+        let parked = dir.join("save/suspend.json.resuming");
+        std::fs::write(&parked, &bytes).unwrap();
+        if blocked {
+            block_backup(&parked);
+        }
+
+        let built = tally_game(&dir, true).build().unwrap();
+        let message = &built.run_save_error().expect("the boot reports it").message;
+        assert!(
+            message.contains("a `.resuming` file was there") && message.contains(EITHER),
+            "{message}"
+        );
+    }
+}
+
+#[test]
+fn a_boot_that_cannot_back_up_a_crashed_resume_names_what_is_in_the_way() {
+    let dir = fresh_dir("crashed-resume-blocked");
+    let parked = dir.join("save/suspend.json.resuming");
+    write(&dir, "save/suspend.json.resuming", "parked");
+    let backup = block_backup(&parked);
+
+    let built = tally_game(&dir, true).build().unwrap();
+    let (code, help) = run_error(&built);
+    assert_eq!(code, "L1401");
+    let message = &built.run_save_error().unwrap().message;
+    assert!(
+        message.contains("a `.resuming` file was there") && message.contains(EITHER),
+        "{message}"
+    );
+    assert!(help.contains(&backup.display().to_string()), "{help}");
+    assert_eq!(std::fs::read(&parked).unwrap(), b"parked");
+}
+
+#[test]
+fn a_resume_in_the_tick_of_a_failed_suspend_is_refused() {
+    let dir = fresh_dir("suspend-failed-resume");
+    suspended_run(&dir, false);
+    let file = suspend_file(&dir);
+    let bytes = std::fs::read(&file).unwrap();
+    let mut b = boot_on(&dir);
+    for _ in 0..3 {
+        b.advance_live();
+    }
+    // Every temp name this process can use for the next writes is taken by a folder.
+    for n in 0..4096 {
+        std::fs::create_dir(dir.join(format!("save/.suspend.json.{}.{n}.tmp", std::process::id())))
+            .unwrap();
+    }
+    b.world_mut().resource_mut::<RunSave>().unwrap().suspend();
+    let frame = b.frame();
+    let reason = resume_refused(&mut b, RefusalKind::Other);
+    let cause = format!(
+        "the suspended run could not be written to `{}`",
+        file.display()
+    );
+    assert!(reason.contains(&cause), "{reason}");
+    let (_, help) = run_error(&b);
+    assert!(help.contains("the next `suspend()` retries"), "{help}");
+    assert_eq!(b.frame().as_u64(), frame.as_u64() + 1, "the world goes on");
+    assert_eq!(std::fs::read(&file).unwrap(), bytes);
+    assert!(pending(&b).is_some());
+
+    // The failure is not remembered past its tick.
+    resumed(&mut b);
 }
 
 // --- refused, unreadable and damaged files ----------------------------------------------------

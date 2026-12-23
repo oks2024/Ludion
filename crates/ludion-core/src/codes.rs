@@ -6786,17 +6786,25 @@ The engine refused the suspended run (`save/suspend.json`), at boot or when a ga
   - restoring it would only work with drift (dropped or migrated components, an unknown field);
   - there is no suspended run (`resume()`);
   - a `.resuming` file is in the way or the file cannot be renamed (`resume()`);
-  - a run recording is open (`resume()`).
+  - the file changed, or could not be read again, while it was being resumed (`resume()`);
+  - a `suspend()` of the same frame failed, so the file is older than the run (`resume()`); the
+    message carries that failure's cause;
+  - a run recording is open (`resume()`);
+  - at boot, `suspend.json.resuming` was there: a resume did not finish, its file could not be
+    deleted afterwards, the run changed while it was being resumed and could not be put back, or
+    another copy of the game is resuming now. It is renamed to
+    `suspend.json.resuming.bak.<hash>`, or stays when that fails.
 
-This is a **warning**: nothing is restored and the run continues. At boot the file stays where it is
-and `RunSave::pending()` carries the refusal. After a `resume()`, `RunSave::last_resume()` is
+This is a **warning**: nothing is restored and the run continues. At boot a refused file stays where
+it is and `RunSave::pending()` carries the refusal. After a `resume()`, `RunSave::last_resume()` is
 `Refused { kind, reason }`; a file from another build, garbled or damaged is renamed to
 `suspend.json.bak.<hash>`, while a newer format or a file that cannot be read stays. A file left in
 place is backed up before the next `suspend()` or `discard()` replaces or deletes it. The help says
 where the file is.
 
 Fix: start a new run. The backup can be inspected by hand; a file edited by hand loads after
-removing `body_hash`. For an open recording, call `RunRecording::stop()`, then `resume()` again.",
+removing `body_hash`. For a changed file, `resume()` again. For an open recording, call
+`RunRecording::stop()`, then `resume()` again.",
     },
     CodeEntry {
         code: code::RUN_RECORDING_FAILED,

@@ -3355,6 +3355,7 @@ impl Engine {
         let mut mark = state.unsaved_backup;
         let mut known = state.known;
         let mut suspended = false;
+        let mut suspend_failed = false;
         for (wanted, request) in [
             (discard, RunSaveRequest::Discard),
             (suspend, RunSaveRequest::Suspend),
@@ -3398,6 +3399,7 @@ impl Engine {
                 self.session.run_save_error = None;
                 suspended = suspended || request == RunSaveRequest::Suspend;
             }
+            suspend_failed |= !done && request == RunSaveRequest::Suspend;
         }
         // The recorder is still mid-batch here; `drain_run_recording` finalizes it after the tick.
         if suspended
@@ -3420,12 +3422,17 @@ impl Engine {
                 .run_recording
                 .as_ref()
                 .is_some_and(|state| state.active.is_some());
-            if recording {
+            if suspend_failed {
+                // The file is older than the run the game just asked to keep.
+                self.refuse_resume_after_failed_suspend();
+            } else if recording {
                 self.refuse_resume_kept(
+                    RefusalKind::Recording,
                     "a run recording is open: stop() it before resume()".to_string(),
+                    "the suspended run is kept; call `RunRecording::stop()`, then `resume()` again",
                 );
             } else {
-                self.resume_run(&path, &stamp, frame);
+                self.resume_run(&path, &stamp, frame, || {});
             }
         }
     }
@@ -3540,18 +3547,25 @@ impl Engine {
         true
     }
 
+    /// This refusal's `L1401` takes the place of the suspend's `L1400`, so it carries that one's
+    /// cause and help.
+    fn refuse_resume_after_failed_suspend(&mut self) {
+        let mut reason =
+            "the run could not be suspended, so it was not replaced by an older one".to_string();
+        let mut help = String::new();
+        if let Some(cause) = &self.session.run_save_error {
+            reason = format!("{reason}: {}", cause.message);
+            help = cause.help.clone().unwrap_or_default();
+        }
+        self.refuse_resume_kept(RefusalKind::Other, reason, &help);
+    }
+
     /// Refuses a resume without touching anything: `pending` and the file stay as they are.
-    fn refuse_resume_kept(&mut self, reason: String) {
+    fn refuse_resume_kept(&mut self, kind: RefusalKind, reason: String, help: &str) {
         let Some((pending, mark)) = self.run_save_kept() else {
             return;
         };
-        self.report_resume_refusal(
-            RefusalKind::Recording,
-            reason,
-            "the suspended run is kept; call `RunRecording::stop()`, then `resume()` again",
-            pending,
-            mark,
-        );
+        self.report_resume_refusal(kind, reason, help, pending, mark);
     }
 
     /// The pending run and backup mark as they stand.
@@ -3563,33 +3577,50 @@ impl Engine {
     /// Restores the suspended run at `path` in place, or refuses it. Runs last in
     /// [`drain_run_save`](Engine::drain_run_save) because a restore replaces the world. Held and
     /// pending input are cleared; on success the file is deleted and `pending` is `None`.
-    fn resume_run(
+    /// `between` is [`claim`](crate::run_save::claim)'s.
+    pub(crate) fn resume_run(
         &mut self,
         path: &Path,
         stamp: &crate::run_save::BuildStamp,
         request_frame: FrameIndex,
+        between: impl FnOnce(),
     ) {
-        // Read and checked first, so a file that is not resumed is not moved to find that out.
-        let saved = match crate::run_save::read(path, stamp) {
-            Ok(Some(saved)) => saved,
+        use crate::run_save::ClaimError;
+
+        let (saved, parked) = match crate::run_save::claim(path, stamp, between) {
+            Ok(Some(claimed)) => claimed,
             Ok(None) => return self.refuse_resume_gone(),
-            Err(refusal) => return self.refuse_resume_read(path, *refusal),
-        };
-        self.set_known_run(Some(saved.hash));
-        // Consumed before the restore: a failed delete after it cannot then give a second resume.
-        if let Err(error) = crate::run_save::backup_stale_resuming(path) {
-            return self.refuse_resume_parking(
-                format!(
-                    "the suspended run was not resumed: the `.resuming` file an earlier resume \
-                     left could not be backed up: {error}"
-                ),
-                &error.blocked,
-            );
-        }
-        let parked = match crate::run_save::consume(path) {
-            Ok(Some(parked)) => parked,
-            Ok(None) => return self.refuse_resume_gone(),
-            Err(reason) => return self.refuse_resume_parking(reason, path),
+            Err(ClaimError::Read(refusal)) => return self.refuse_resume_read(path, *refusal),
+            Err(ClaimError::Park {
+                reason,
+                blocked,
+                hash,
+            }) => {
+                self.set_known_run(Some(hash));
+                let help = format!(
+                    "the suspended run was left in place; move `{}` away or check the save \
+                     location is writable, then `resume()` again",
+                    blocked.display()
+                );
+                return self.refuse_resume_parking(reason, &help);
+            }
+            Err(ClaimError::Changed(changed)) => {
+                // Nobody has read what is there now, so a write or discard backs it up first.
+                self.set_known_run(None);
+                let help = match changed.left {
+                    Some(left) => format!(
+                        "both files are kept: the next persisting boot or `resume()` backs up \
+                         `{}` before using its name",
+                        left.display()
+                    ),
+                    None => format!(
+                        "`resume()` again loads the file now at `{}`; a `suspend()` or \
+                         `discard()` backs it up first",
+                        path.display()
+                    ),
+                };
+                return self.refuse_resume_parking(changed.reason, &help);
+            }
         };
         self.set_known_run(None);
         // The host's pacing outlives the resume: a paused or stepping host stays so.
@@ -3669,31 +3700,43 @@ impl Engine {
         );
     }
 
-    /// Refuses a resume whose file could not be set aside; `blocked` is the path in the way.
-    fn refuse_resume_parking(&mut self, reason: String, blocked: &Path) {
+    /// Refuses a resume whose file could not be set aside, or was not the one read.
+    fn refuse_resume_parking(&mut self, reason: String, help: &str) {
         let known = self.run_save_kept().and_then(|(pending, _)| pending);
         self.report_resume_refusal(
             RefusalKind::Other,
             reason,
-            &format!(
-                "the suspended run was left in place; move `{}` away or check the save location \
-                 is writable, then `resume()` again",
-                blocked.display()
-            ),
+            help,
             known,
             Some(BackupMode::Move),
         );
     }
 
     /// Puts the parked file of a failed restore back under its name and backs it up.
-    fn refuse_restored_run(
+    pub(crate) fn refuse_restored_run(
         &mut self,
         path: &Path,
         parked: &Path,
         reason: String,
         info: SuspendInfo,
     ) {
-        if let Err(error) = std::fs::rename(parked, path) {
+        if let Err(error) = crate::run_save::put_back(parked, path) {
+            if std::fs::symlink_metadata(parked)
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+            {
+                self.report_resume_refusal(
+                    RefusalKind::Unreadable,
+                    format!(
+                        "{reason}; `{}` is no longer there, so nothing was put back (another copy \
+                         of the game may have kept it)",
+                        parked.display()
+                    ),
+                    "start a new run; look for `suspend.json.resuming.bak.*` in the save folder",
+                    None,
+                    None,
+                );
+                return;
+            }
             self.report_resume_refusal(
                 RefusalKind::Unreadable,
                 format!(
@@ -3843,8 +3886,27 @@ impl Engine {
         if self.persisting() {
             let path = self.save_root().join(crate::run_save::RUN_SAVE_PATH);
             crate::player_profile::sweep_temps(&path);
+            const EITHER: &str = "an earlier resume left it, or another copy of the game is \
+                                  resuming now";
             // A file that cannot be backed up stays; a resume tries again before using its name.
-            let _ = crate::run_save::backup_stale_resuming(&path);
+            let crashed = match crate::run_save::backup_stale_resuming(&path) {
+                Ok(None) => None,
+                Ok(Some(name)) => Some((
+                    format!("a `.resuming` file was there and is kept as `{name}`: {EITHER}"),
+                    "the backup is beside `suspend.json` and can be inspected by hand".to_string(),
+                )),
+                Err(error) => Some((
+                    format!(
+                        "a `.resuming` file was there and could not be backed up: {error}; {EITHER}"
+                    ),
+                    format!(
+                        "move `{}` away or check the save location is writable; the next \
+                         persisting boot or `resume()` retries",
+                        error.blocked.display()
+                    ),
+                )),
+            };
+            let mut refused = None;
             match crate::run_save::read(&path, &stamp) {
                 Ok(saved) => {
                     known = saved.as_ref().map(|saved| saved.hash);
@@ -3853,13 +3915,28 @@ impl Engine {
                 Err(refusal) => {
                     unsaved_backup = Some(BackupMode::Move);
                     pending = refusal.info;
-                    self.report_run_save(
-                        ludion_core::codes::code::RUN_SAVE_RESUME_REFUSED,
+                    refused = Some((
                         refusal.reason,
                         "the file was left in place; the next `suspend()` or `discard()` moves it \
-                         aside first",
-                    );
+                         aside first"
+                            .to_string(),
+                    ));
                 }
+            }
+            // One diagnostic for both: only the last one is kept.
+            let found =
+                crashed
+                    .into_iter()
+                    .chain(refused)
+                    .reduce(|(message, help), (also, more)| {
+                        (format!("{message}; {also}"), format!("{help}; {more}"))
+                    });
+            if let Some((message, help)) = found {
+                self.report_run_save(
+                    ludion_core::codes::code::RUN_SAVE_RESUME_REFUSED,
+                    message,
+                    &help,
+                );
             }
         }
         self.run_save = Some(RunSaveState {

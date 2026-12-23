@@ -509,6 +509,13 @@ pub(crate) fn resuming_path(path: &Path) -> PathBuf {
 /// cannot give a second resume. `Ok(None)` when there is no file; the `Err` is a refusal reason.
 pub(crate) fn consume(path: &Path) -> Result<Option<PathBuf>, String> {
     let parked = resuming_path(path);
+    // A link to nothing reads as missing to the backup before this, and a rename would replace it.
+    if std::fs::symlink_metadata(&parked).is_ok() && std::fs::symlink_metadata(path).is_ok() {
+        return Err(format!(
+            "the suspended run could not be set aside for the resume: `{}` is in the way",
+            parked.display()
+        ));
+    }
     match std::fs::rename(path, &parked) {
         Ok(()) => Ok(Some(parked)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -522,6 +529,109 @@ pub(crate) fn consume(path: &Path) -> Result<Option<PathBuf>, String> {
 /// may still want is never deleted or renamed over.
 pub(crate) fn backup_stale_resuming(path: &Path) -> Result<Option<String>, BackupError> {
     backup_file(&resuming_path(path), BackupMode::Move, BackupAt::Write)
+}
+
+/// Why [`claim`] did not take the run.
+#[derive(Debug)]
+pub(crate) enum ClaimError {
+    Read(Box<Refusal>),
+    /// The file, holding `hash`, could not be set aside; `blocked` is the path in the way.
+    Park {
+        reason: String,
+        blocked: PathBuf,
+        hash: u64,
+    },
+    Changed(Changed),
+}
+
+/// What was set aside is not the run that was read.
+#[derive(Debug)]
+pub(crate) struct Changed {
+    pub reason: String,
+    /// Where it was left when it could not go back under its name.
+    pub left: Option<PathBuf>,
+}
+
+/// Reads the run at `path` for a resume and sets it aside, returning it with where it is parked.
+/// `Ok(None)` when there is no file. `between` runs after the read and before the rename: a test
+/// replaces the file there, as a sync program can.
+pub(crate) fn claim(
+    path: &Path,
+    stamp: &BuildStamp,
+    between: impl FnOnce(),
+) -> Result<Option<(SavedRun, PathBuf)>, ClaimError> {
+    // Read and checked first, so a file that is not resumed is not moved to find that out.
+    let Some(saved) = read(path, stamp).map_err(ClaimError::Read)? else {
+        return Ok(None);
+    };
+    // Consumed before the restore: a failed delete after it cannot then give a second resume.
+    backup_stale_resuming(path).map_err(|error| ClaimError::Park {
+        reason: format!(
+            "the suspended run was not resumed: the `.resuming` file an earlier resume left could \
+             not be backed up: {error}"
+        ),
+        blocked: error.blocked,
+        hash: saved.hash,
+    })?;
+    between();
+    let parked = consume(path).map_err(|reason| {
+        let parked = resuming_path(path);
+        ClaimError::Park {
+            reason,
+            blocked: match std::fs::symlink_metadata(&parked) {
+                Ok(_) => parked,
+                Err(_) => path.to_path_buf(),
+            },
+            hash: saved.hash,
+        }
+    })?;
+    let Some(parked) = parked else {
+        return Ok(None);
+    };
+    check_parked(path, &parked, saved.hash).map_err(ClaimError::Changed)?;
+    Ok(Some((saved, parked)))
+}
+
+/// Checks that `parked` holds the bytes hashed `expected`; anything else goes back to `path`.
+pub(crate) fn check_parked(path: &Path, parked: &Path, expected: u64) -> Result<(), Changed> {
+    let mut reason = "the suspended run changed while it was being resumed".to_string();
+    match std::fs::read(parked) {
+        Ok(bytes) if ludion_assets::content_hash(&bytes) == expected => return Ok(()),
+        Ok(_) => {}
+        Err(e) => reason.push_str(&format!(" (it could not be read again: {e})")),
+    }
+    let left = match put_back(parked, path) {
+        Err(e) if std::fs::symlink_metadata(parked).is_ok() => {
+            reason.push_str(&format!(
+                "; the file set aside could not be put back ({e}), so it was left as `{}`",
+                parked.display()
+            ));
+            Some(parked.to_path_buf())
+        }
+        _ => None,
+    };
+    Err(Changed { reason, left })
+}
+
+/// Moves `parked` back to `path`, never replacing what stands there: a hard link fails on an
+/// existing name, where a rename would not.
+pub(crate) fn put_back(parked: &Path, path: &Path) -> std::io::Result<()> {
+    match std::fs::hard_link(parked, path) {
+        Ok(()) => {
+            // A name left behind is a copy, which the next boot or resume backs up.
+            let _ = std::fs::remove_file(parked);
+            Ok(())
+        }
+        // Not every file system has links, and they do not agree on the error.
+        Err(e)
+            if e.kind() != std::io::ErrorKind::AlreadyExists
+                && std::fs::symlink_metadata(path)
+                    .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
+        {
+            std::fs::rename(parked, path)
+        }
+        Err(e) => Err(e),
+    }
 }
 
 /// A suspended run that passed every check.
@@ -1076,5 +1186,312 @@ mod tests {
 
         let report = restore_into(&mut target, &snapshot, DriftPolicy::Migrate).unwrap();
         assert_eq!(report.entries.len(), 1);
+    }
+
+    const RUN: &str = "format: 1\nname: hub\nseed: 5\n";
+
+    fn save_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "ludion-runsave-claim-{}-{name}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("save")).unwrap();
+        dir
+    }
+
+    fn live(dir: &Path) -> crate::Engine {
+        let mut engine = crate::Engine::builder()
+            .run_save()
+            .project_root(dir)
+            .persist_profile()
+            .build()
+            .unwrap();
+        engine.load_inline_scene(RUN).unwrap();
+        engine
+    }
+
+    /// Suspends a run `ticks` frames in and returns the file's bytes.
+    fn suspend(engine: &mut crate::Engine, dir: &Path, ticks: u64) -> Vec<u8> {
+        for _ in 0..ticks {
+            engine.advance_live();
+        }
+        engine
+            .world_mut()
+            .resource_mut::<RunSave>()
+            .unwrap()
+            .suspend();
+        engine.advance_live();
+        std::fs::read(dir.join(RUN_SAVE_PATH)).unwrap()
+    }
+
+    /// Two runs of one game: one suspended at `dir`, and a later one not yet written anywhere.
+    fn two_runs(dir: &Path, name: &str) -> (Vec<u8>, Vec<u8>) {
+        let first = suspend(&mut live(dir), dir, 1);
+        let other = save_dir(&format!("{name}-other"));
+        let second = suspend(&mut live(&other), &other, 6);
+        assert_ne!(first, second);
+        let _ = std::fs::remove_dir_all(&other);
+        (first, second)
+    }
+
+    fn resume(engine: &mut crate::Engine) -> ResumeOutcome {
+        engine
+            .world_mut()
+            .resource_mut::<RunSave>()
+            .unwrap()
+            .resume();
+        engine.advance_live();
+        last(engine)
+    }
+
+    fn last(engine: &crate::Engine) -> ResumeOutcome {
+        let save = engine.world().resource::<RunSave>().unwrap();
+        save.last_resume().cloned().expect("a resume was asked")
+    }
+
+    /// Resumes with `between` run after the read, and checks the refusal leaves the world alone.
+    fn resume_refused_with(engine: &mut crate::Engine, dir: &Path, between: impl FnOnce()) {
+        let path = dir.join(RUN_SAVE_PATH);
+        let stamp = engine.build_stamp();
+        let (hash, frame) = (engine.world_hash().unwrap(), engine.frame());
+        engine.resume_run(&path, &stamp, frame, between);
+        let ResumeOutcome::Refused { kind, reason } = last(engine) else {
+            panic!("expected a refusal, got {:?}", last(engine));
+        };
+        assert_eq!(kind, RefusalKind::Other, "{reason}");
+        assert!(
+            reason.contains("changed while it was being resumed"),
+            "{reason}"
+        );
+        assert_eq!(engine.run_save_error().unwrap().code.as_str(), "L1401");
+        assert_eq!(engine.world_hash().unwrap(), hash);
+        assert_eq!(engine.frame(), frame);
+    }
+
+    fn backups(dir: &Path) -> Vec<Vec<u8>> {
+        std::fs::read_dir(dir.join("save"))
+            .unwrap()
+            .map(Result::unwrap)
+            .filter(|entry| entry.file_name().to_string_lossy().contains(".bak."))
+            .map(|entry| std::fs::read(entry.path()).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn a_run_replaced_during_a_resume_is_left_for_the_next_one() {
+        let dir = save_dir("replaced");
+        let (_, second) = two_runs(&dir, "replaced");
+        let path = dir.join(RUN_SAVE_PATH);
+        let mut engine = live(&dir);
+
+        resume_refused_with(&mut engine, &dir, || {
+            std::fs::write(&path, &second).unwrap()
+        });
+        assert_eq!(std::fs::read(&path).unwrap(), second);
+        assert!(!resuming_path(&path).exists());
+        assert!(backups(&dir).is_empty());
+
+        assert!(matches!(resume(&mut engine), ResumeOutcome::Resumed { .. }));
+        assert_eq!(engine.frame().as_u64(), 7);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_run_replaced_during_a_resume_is_backed_up_before_a_suspend_or_discard() {
+        for discard in [false, true] {
+            let name = format!("replaced-then-{discard}");
+            let dir = save_dir(&name);
+            let (_, second) = two_runs(&dir, &name);
+            let path = dir.join(RUN_SAVE_PATH);
+            let mut engine = live(&dir);
+            resume_refused_with(&mut engine, &dir, || {
+                std::fs::write(&path, &second).unwrap()
+            });
+
+            let save = engine.world_mut().resource_mut::<RunSave>().unwrap();
+            if discard {
+                save.discard();
+            } else {
+                save.suspend();
+            }
+            engine.advance_live();
+            assert!(
+                engine.run_save_error().is_none(),
+                "{:?}",
+                engine.run_save_error()
+            );
+            assert_eq!(backups(&dir), [second]);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn putting_a_run_back_never_replaces_a_newer_file() {
+        let dir = save_dir("put-back");
+        let path = dir.join(RUN_SAVE_PATH);
+        let parked = resuming_path(&path);
+        std::fs::write(&parked, "second").unwrap();
+        std::fs::write(&path, "third").unwrap();
+
+        let changed = check_parked(&path, &parked, ludion_assets::content_hash(b"first"))
+            .expect_err("not the run that was read");
+        assert_eq!(changed.left.as_deref(), Some(parked.as_path()));
+        assert!(
+            changed.reason.contains(&parked.display().to_string()),
+            "{}",
+            changed.reason
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"third");
+        assert_eq!(std::fs::read(&parked).unwrap(), b"second");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_parked_run_that_cannot_be_read_goes_back_and_resumes_later() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |path: &Path, bits| {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(bits)).unwrap();
+        };
+        let dir = save_dir("parked-locked");
+        let first = suspend(&mut live(&dir), &dir, 1);
+        let path = dir.join(RUN_SAVE_PATH);
+        let mut probe = live(&dir);
+        mode(&path, 0o000);
+        let readable = std::fs::read(&path).is_ok();
+        mode(&path, 0o600);
+        if readable {
+            return; // root reads it all the same
+        }
+
+        resume_refused_with(&mut probe, &dir, || mode(&path, 0o000));
+        mode(&path, 0o600);
+        assert_eq!(std::fs::read(&path).unwrap(), first);
+        assert!(!resuming_path(&path).exists());
+        assert!(matches!(resume(&mut probe), ResumeOutcome::Resumed { .. }));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_failed_restore_never_replaces_a_newer_file() {
+        let dir = save_dir("restore-newer");
+        let first = suspend(&mut live(&dir), &dir, 1);
+        let path = dir.join(RUN_SAVE_PATH);
+        let mut engine = live(&dir);
+        let stamp = engine.build_stamp();
+        let saved = read(&path, &stamp).unwrap().unwrap();
+        let parked = consume(&path).unwrap().unwrap();
+        std::fs::write(&path, "newer").unwrap();
+
+        engine.refuse_restored_run(&path, &parked, "it would not restore".into(), saved.info);
+        assert_eq!(std::fs::read(&path).unwrap(), b"newer");
+        assert_eq!(std::fs::read(&parked).unwrap(), first);
+        assert!(backups(&dir).is_empty());
+        let error = engine.run_save_error().unwrap();
+        assert_eq!(error.code.as_str(), "L1401");
+        assert!(
+            error.message.contains(&parked.display().to_string()),
+            "{}",
+            error.message
+        );
+
+        engine
+            .world_mut()
+            .resource_mut::<RunSave>()
+            .unwrap()
+            .discard();
+        engine.advance_live();
+        assert_eq!(backups(&dir), [b"newer".to_vec()]);
+        assert_eq!(std::fs::read(&parked).unwrap(), first);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A second window booting during the resume: it keeps the parked file as a backup.
+    struct SecondBoot(PathBuf);
+
+    impl crate::restore_observer::RestoreObserver for SecondBoot {
+        fn begin(&mut self, phase: crate::restore_observer::RestorePhase) {
+            if phase == crate::restore_observer::RestorePhase::Swap {
+                backup_stale_resuming(&self.0).unwrap().unwrap();
+            }
+        }
+
+        fn end(&mut self, _: crate::restore_observer::RestorePhase) {}
+    }
+
+    #[test]
+    fn a_resume_whose_parked_file_was_taken_reports_nothing() {
+        let dir = save_dir("parked-taken");
+        let first = suspend(&mut live(&dir), &dir, 1);
+        let path = dir.join(RUN_SAVE_PATH);
+        let mut engine = live(&dir);
+        engine.set_restore_observer(Some(Box::new(SecondBoot(path.clone()))));
+
+        assert!(matches!(resume(&mut engine), ResumeOutcome::Resumed { .. }));
+        assert!(engine.run_save_error().is_none());
+        assert!(!path.exists() && !resuming_path(&path).exists());
+        assert_eq!(backups(&dir), [first]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_failed_restore_of_a_taken_file_does_not_say_where_it_went() {
+        let dir = save_dir("restore-taken");
+        let first = suspend(&mut live(&dir), &dir, 1);
+        let path = dir.join(RUN_SAVE_PATH);
+        let mut engine = live(&dir);
+        let stamp = engine.build_stamp();
+        let saved = read(&path, &stamp).unwrap().unwrap();
+        let parked = consume(&path).unwrap().unwrap();
+        backup_stale_resuming(&path).unwrap().unwrap();
+
+        engine.refuse_restored_run(&path, &parked, "it would not restore".into(), saved.info);
+        let error = engine.run_save_error().unwrap();
+        assert_eq!(error.code.as_str(), "L1401");
+        let said = format!("{} {}", error.message, error.help.clone().unwrap());
+        assert!(said.contains("it would not restore"), "{said}");
+        assert!(said.contains("is no longer there"), "{said}");
+        assert!(!said.contains("left as"), "{said}");
+        assert!(said.contains("suspend.json.resuming.bak."), "{said}");
+        assert!(!path.exists() && !parked.exists());
+        assert_eq!(backups(&dir), [first]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_resume_names_what_is_in_the_way_at_the_parked_name() {
+        let dir = save_dir("parked-link-resume");
+        let first = suspend(&mut live(&dir), &dir, 1);
+        let path = dir.join(RUN_SAVE_PATH);
+        let parked = resuming_path(&path);
+        let mut engine = live(&dir);
+        std::os::unix::fs::symlink(dir.join("nowhere"), &parked).unwrap();
+
+        assert!(matches!(resume(&mut engine), ResumeOutcome::Refused { .. }));
+        let help = engine.run_save_error().unwrap().help.clone().unwrap();
+        assert!(
+            help.contains(&format!("move `{}` away", parked.display())),
+            "{help}"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), first);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_nothing_at_the_parked_name_is_not_renamed_over() {
+        let dir = save_dir("parked-link");
+        let path = dir.join(RUN_SAVE_PATH);
+        let parked = resuming_path(&path);
+        std::fs::write(&path, "run").unwrap();
+        std::os::unix::fs::symlink(dir.join("nowhere"), &parked).unwrap();
+
+        let reason = consume(&path).unwrap_err();
+        assert!(reason.contains(&parked.display().to_string()), "{reason}");
+        assert_eq!(std::fs::read(&path).unwrap(), b"run");
+        assert_eq!(std::fs::read_link(&parked).unwrap(), dir.join("nowhere"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

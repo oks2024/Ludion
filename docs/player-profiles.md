@@ -184,7 +184,8 @@ or just written, and `last_resume()` the `ResumeOutcome` (`Resumed` or `Refused`
 
 - **Drain order:** at the frame boundary, after the profile save and before a shutdown or scene
   switch: discard, then suspend, then resume. A suspend in a quit or switch frame captures the
-  departing world.
+  departing world. When the suspend fails, a resume of the same frame is refused (`Other`), with the
+  suspend's cause in the reason.
 - **The file:** `save/suspend.json`, written crash-durably, an envelope (format, build stamp,
   request frame, scene name) around the untouched `engine.snapshot` document. The stamp is the
   engine *version*, a prose-stripped hash of the registered component and data-doc schemas (the
@@ -201,7 +202,7 @@ or just written, and `last_resume()` the `ResumeOutcome` (`Resumed` or `Refused`
   capacity below the snapshot's high-water mark) and solver state without physics settings
   included. Nothing is restored, the run continues, and `last_resume()` is `Refused { kind, reason }`.
   `kind` is `OtherBuild` (another build or a newer format), `Unreadable`, `Recording` or `Other`
-  (the file could not be set aside).
+  (the file could not be set aside, changed while it was being resumed, or a suspend just failed).
 - **What happens to a refused file:** another build's, a garbled or a damaged one is renamed to
   `suspend.json.bak.<hash>`. A newer format or a file that cannot be read stays under its name. The
   boot reads it too: `L1401`, nothing moved, and `pending().refusal` says why (`pending()` is `None`
@@ -214,10 +215,13 @@ or just written, and `last_resume()` the `ResumeOutcome` (`Resumed` or `Refused`
 - **A resume restores in place:** the world is rebuilt as on `engine.restore`, held keys and pending
   injected input are cleared (the next key-down is a fresh press edge), the file is deleted and
   `pending()` is `None`: one suspend gives one resume. The file is renamed to
-  `suspend.json.resuming` before the restore, so a failed delete cannot give a second resume; a
-  `.resuming` left by a crash is kept as `suspend.json.resuming.bak.<hash>` at the next persisting
-  boot. The host's run state (paused, stepping) and speed are kept, so a resume inside `sim.step`
-  still ends after its ticks. A shutdown or scene switch requested in the same frame as a resume is
+  `suspend.json.resuming` before the restore, so a failed delete cannot give a second resume. If
+  what was renamed is not what was read (a synced folder replaced it), it goes back, never over
+  another file, and the resume is refused; `resume()` again loads it. A `.resuming` found at a
+  persisting boot is kept as `suspend.json.resuming.bak.<hash>`, with an `L1401`: a resume did not
+  finish, its file could not be deleted afterwards, a run that changed mid-resume could not go back, or
+  another copy of the game is resuming now. The host's run state (paused, stepping) and speed are kept, so a
+  resume inside `sim.step` still ends after its ticks. A shutdown or scene switch requested in the same frame as a resume is
   dropped with the title world. Music and loops stop as on any rebuild; the game restarts them.
 - **Persistence:** only a live host (`persist_profile`) reads, writes or deletes; a test or replay
   logs each request in `Engine::run_save_log` and a non-persisting resume changes nothing. A failed
