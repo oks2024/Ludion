@@ -489,7 +489,10 @@ fn a_resume_while_recording_is_refused_and_keeps_the_save() {
     let resource = engine.world().resource::<RunSave>().unwrap();
     assert!(matches!(
         resource.last_resume(),
-        Some(ResumeOutcome::Refused { .. })
+        Some(ResumeOutcome::Refused {
+            kind: ludion_engine::RefusalKind::Recording,
+            ..
+        })
     ));
     assert!(resource.pending().is_some(), "the suspended run is kept");
     assert_eq!(std::fs::read(&save).unwrap(), before);

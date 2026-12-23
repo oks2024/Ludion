@@ -247,15 +247,18 @@ impl SettingsDoc {
 /// honored is renamed aside (`settings.yaml.bak.<hash>`) and defaults start with one `L4340`; every
 /// other problem is repaired field by field with an `L4341`/`L4342` warning each.
 ///
-/// The [`BackupMode`] is `Some` when the backup failed: nothing may replace the file until
-/// `settle_backup` succeeds.
+/// The [`BackupMode`] is `Some` when nothing may replace the file until `settle_backup` succeeds:
+/// the backup failed, or an unknown key was dropped, which a write would lose, so the file is
+/// copied first.
 pub(crate) fn load(path: &Path) -> (SettingsDoc, Vec<Diagnostic>, Option<BackupMode>) {
     let mut diagnostics = Vec::new();
     let mut unread = None;
     let refused = match read_player_file(path) {
         PlayerFile::Missing => return (SettingsDoc::default(), diagnostics, None),
         PlayerFile::Text(text) => match parse(&text, &mut diagnostics) {
-            Ok(doc) => return (doc, diagnostics, None),
+            Ok((doc, dropped_key)) => {
+                return (doc, diagnostics, dropped_key.then_some(BackupMode::Copy));
+            }
             Err(reason) => reason,
         },
         PlayerFile::NotText(error) => unreadable(&error),
@@ -274,7 +277,7 @@ pub(crate) fn load(path: &Path) -> (SettingsDoc, Vec<Diagnostic>, Option<BackupM
 pub(crate) fn parse_text(text: &str) -> (SettingsDoc, Vec<Diagnostic>) {
     let mut diagnostics = Vec::new();
     match parse(text, &mut diagnostics) {
-        Ok(doc) => (doc, diagnostics),
+        Ok((doc, _)) => (doc, diagnostics),
         Err(reason) => (
             SettingsDoc::default(),
             vec![reset_diagnostic(
@@ -290,7 +293,7 @@ pub(crate) fn parse_text(text: &str) -> (SettingsDoc, Vec<Diagnostic>) {
 /// `None`: this peek never backs up and never warns (the engine's own build reports once).
 pub fn settings_window_mode_at(save_root: &Path) -> Option<WindowMode> {
     let text = std::fs::read_to_string(save_root.join(SETTINGS_PATH)).ok()?;
-    parse(&text, &mut Vec::new()).ok()?.display.window
+    parse(&text, &mut Vec::new()).ok()?.0.display.window
 }
 
 fn unreadable(error: &std::io::Error) -> String {
@@ -345,7 +348,8 @@ fn reset_diagnostic(reason: &str, kept: &str, help: &str) -> Diagnostic {
     .with_help(help)
 }
 
-fn parse(text: &str, diagnostics: &mut Vec<Diagnostic>) -> Result<SettingsDoc, String> {
+/// The document, and whether a key of `text` was dropped from it.
+fn parse(text: &str, diagnostics: &mut Vec<Diagnostic>) -> Result<(SettingsDoc, bool), String> {
     let envelope = ludion_scene::open_settings(text).map_err(|errors| {
         errors
             .iter()
@@ -363,8 +367,30 @@ fn parse(text: &str, diagnostics: &mut Vec<Diagnostic>) -> Result<SettingsDoc, S
         return Err("it is not a mapping".to_string());
     };
     let cleaned = sanitize(fields, diagnostics);
+    let dropped_key = drops_a_key(&cleaned, diagnostics);
     serde_json::from_value(Value::Object(cleaned))
+        .map(|doc| (doc, dropped_key))
         .map_err(|error| format!("a value has the wrong shape: {error}"))
+}
+
+/// Whether `sanitize` removed a key it did not know. A game's own bus warns under the same code and
+/// is kept, one warning each.
+fn drops_a_key(cleaned: &Map<String, Value>, diagnostics: &[Diagnostic]) -> bool {
+    let warned = diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.code == code::SETTINGS_KEY_DROPPED)
+        .count();
+    let kept = cleaned
+        .get("audio")
+        .and_then(|audio| audio.get("buses"))
+        .and_then(Value::as_object)
+        .map_or(0, |buses| {
+            buses
+                .keys()
+                .filter(|name| bus_names().all(|known| known != name.as_str()))
+                .count()
+        });
+    warned > kept
 }
 
 fn warn(

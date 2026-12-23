@@ -3,8 +3,9 @@
 //! script are [`super::checkpoints`]'s.
 
 use super::checkpoints::{
-    Act, SharedSink, boot, checkpoints, edit_file, foreign_build, fresh_dir, full_hash, game,
-    newer_format, not_json, persisting, refused_kind, reported, script, snapshot_of, trace,
+    Act, SharedSink, boot, change_a_digit, checkpoints, edit_file, edit_slot, foreign_build,
+    fresh_dir, full_hash, game, newer_format, not_json, persisting, refused_kind, reported, script,
+    snapshot_of, trace, unknown_newer_format,
 };
 use super::player_profile::{age, block_backup};
 use ludion_core::codes::code;
@@ -94,6 +95,7 @@ fn a_live_file_round_trips_without_touching_the_store() {
     let header = info.header.as_ref().unwrap();
     assert_eq!((header.frame.as_u64(), header.slot.as_deref()), (11, None));
     assert_eq!(header.summary, "one");
+    assert_eq!(header.build.components, None);
     assert!(file_path(&dir, "one").exists(), "a load keeps the file");
 }
 
@@ -218,9 +220,18 @@ fn a_newer_format_checkpoint_file_is_refused_and_backed_up() {
 }
 
 #[test]
+fn a_reshaped_newer_checkpoint_file_is_refused_as_newer() {
+    refused_load(
+        "file-reshaped",
+        RefusalKind::OtherBuild,
+        unknown_newer_format,
+    );
+}
+
+#[test]
 fn a_live_file_that_no_longer_restores_is_refused_and_backed_up() {
     refused_load("file-unrestorable", RefusalKind::Unreadable, |path| {
-        edit_file(path, |file| file["slot"]["format"] = 99.into());
+        edit_slot(path, |slot| slot["format"] = 99.into());
     });
 }
 
@@ -233,8 +244,8 @@ fn a_slot_file_that_no_longer_restores_leaves_the_store_alone() {
     ]);
     trace(&mut boot(persisting(&dir, acts)), 8);
     let mut engine = boot(persisting(&dir, script(&[(3, Act::LoadFile("one"))])));
-    edit_file(&file_path(&dir, "one"), |file| {
-        file["slot"]["format"] = 99.into();
+    edit_slot(&file_path(&dir, "one"), |slot| {
+        slot["format"] = 99.into();
     });
     trace(&mut engine, 6);
     assert_eq!(refused_kind(&engine), RefusalKind::Unreadable);
@@ -782,4 +793,48 @@ fn a_named_file_that_cannot_be_read_stays_where_it_is_until_it_can() {
     );
     assert_eq!(std::fs::read(&file).unwrap(), old);
     assert_eq!(listing(&dir), ["one.json"]);
+}
+
+#[test]
+fn a_damaged_checkpoint_file_is_refused_and_backed_up() {
+    refused_load("file-damaged", RefusalKind::Unreadable, change_a_digit);
+}
+
+#[test]
+fn the_boot_scan_lists_a_damaged_file_as_unreadable() {
+    let dir = fresh_dir("file-damaged-scan");
+    write_one(&dir);
+    change_a_digit(&file_path(&dir, "one"));
+    let engine = boot(persisting(&dir, script(&[])));
+    assert_eq!(row(&engine, "one").refusal, Some(RefusalKind::Unreadable));
+    assert_eq!(listing(&dir), ["one.json"]);
+}
+
+#[test]
+fn a_checkpoint_file_without_a_body_hash_still_loads() {
+    let dir = fresh_dir("file-no-hash");
+    write_one(&dir);
+    edit_file(&file_path(&dir, "one"), |file| {
+        assert!(file.as_object_mut().unwrap().remove("body_hash").is_some());
+    });
+    let mut engine = boot(persisting(&dir, script(&[(3, Act::LoadFile("one"))])));
+    trace(&mut engine, 6);
+    assert!(matches!(
+        checkpoints(&engine).last_restore(),
+        Some(RestoreOutcome::Restored { .. })
+    ));
+}
+
+#[test]
+fn a_listed_file_header_carries_no_component_hashes() {
+    let dir = fresh_dir("file-header-build");
+    let mut engine = boot(persisting(&dir, script(&[(10, Act::PersistFile("one"))])));
+    trace(&mut engine, 12);
+    let written = row(&engine, "one").header.as_ref().expect("listed");
+    assert_eq!(written.build.components, None);
+    let booted = boot(persisting(&dir, script(&[])));
+    let read = row(&booted, "one").header.as_ref().expect("listed");
+    assert_eq!(read.build.components, None);
+    let text = std::fs::read_to_string(file_path(&dir, "one")).unwrap();
+    assert!(text.contains("\"components\":{"), "the file keeps them");
 }

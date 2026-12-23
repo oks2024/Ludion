@@ -37,7 +37,7 @@ use std::sync::Arc;
 
 use ludion_core::codes::code;
 use ludion_core::collections::{StableMap, StableSet};
-use ludion_core::diagnostics::Diagnostic;
+use ludion_core::diagnostics::{Diagnostic, DiagnosticCode};
 use ludion_core::ids::EntityId;
 use ludion_core::rng::{DeterministicRng, WorldSeed};
 use ludion_core::time::{FrameIndex, GameClock, TickRate};
@@ -72,6 +72,7 @@ use crate::audio::{
 use crate::audio_occlusion::{AudioOcclusion, Measure, OccluderKey, OcclusionState};
 use crate::audio_zones::ZoneState;
 use crate::builtin_registry;
+use crate::checkpoints::RefusalKind;
 use crate::components::{
     AudioEmitter, AudioListener, Camera, ListenerOrientation, Name, ReflectionProbe, Transform,
 };
@@ -81,8 +82,8 @@ use crate::docs::{DocKind, DocValidator, PreparedDocs};
 use crate::load_observer::{FrameLoadObserver, LoadObserver, LoadPhase};
 use crate::perf_live::{LivePerf, ProfileWindowData, Span};
 use crate::player_profile::{
-    BackupAt, BackupMode, ProfileKind, ProfileSaveEntry, SaveWording, backup_file,
-    write_player_file,
+    BackupAt, BackupMode, ProfileKind, ProfileLoad, ProfileSaveEntry, SaveWording, backup_file,
+    settle_backup, write_player_file,
 };
 use crate::probe_bake::{
     ProbeBake, ProbeBakeReport, ProbeCoverage, ProbeCoverageEntry, ProbeOutcome, ProbeRefreeze,
@@ -283,7 +284,9 @@ pub struct Engine {
     /// (`L1121`). Empty (clean) with no registered profile or a losslessly loaded one. Host/test state,
     /// never in the `WorldHash` or a snapshot. See [`profile_migration`](Engine::profile_migration).
     profile_migration: ProfileMigration,
-    /// `Some` while the refused bytes of the save are not backed up: a save backs them up first.
+    /// The report of the last profile load that read disk, mirrored by [`ProfileLoad`](crate::ProfileLoad).
+    profile_disk_report: ProfileMigration,
+    /// `Some` while bytes a save would destroy are not backed up: a save backs them up first.
     profile_backup: Option<BackupMode>,
     /// [`profile_backup`](Engine::profile_backup) for the settings file.
     settings_backup: Option<BackupMode>,
@@ -1007,6 +1010,7 @@ impl Engine {
             profile_kind,
             profile_rel_path,
             profile_migration: ProfileMigration::default(),
+            profile_disk_report: ProfileMigration::default(),
             profile_backup: None,
             settings_backup: None,
             input_bindings_backup: None,
@@ -3266,8 +3270,8 @@ impl Engine {
     /// stderr, so a save that silently stops persisting is visible; it never panics or stops the sim, the
     /// previous file stays on disk or in its backup, and the next save request retries (a
     /// `scene.load` before that retry reverts to the disk copy and loses the unsaved value). A
-    /// refused save that was never backed up is backed up first; while that fails, nothing is
-    /// written.
+    /// refused save that was never backed up, or one that loaded with fields dropped, is backed up
+    /// first; while that fails, nothing is written.
     fn drain_profile(&mut self, frame: FrameIndex) {
         let Some(kind) = self.profile_kind.as_ref() else {
             return;
@@ -3322,12 +3326,15 @@ impl Engine {
     /// [`RunSave::suspend`], then a [`RunSave::resume`], each pushing a frame-stamped
     /// [`RunSaveEntry`]. Only a persisting live host touches disk: a suspend writes the snapshot
     /// envelope crash-durably, a discard removes the file, a resume restores it in place (strictly:
-    /// any refusal is an `L1401`, a backup and [`ResumeOutcome::Refused`], with the world untouched);
-    /// elsewhere only `pending` changes and a resume is only logged. A write failure is a non-fatal
-    /// `L1400` on both sinks, the previous whole file stays, and the next request retries. Runs before
-    /// the shutdown and switch drains, so a suspend in a quit or switch frame captures the departing
-    /// world.
+    /// any refusal is an `L1401` and [`ResumeOutcome::Refused`], with the world untouched);
+    /// elsewhere only `pending` changes and a resume is only logged. A file that is refused,
+    /// unread or unknown is backed up before it is replaced or deleted. A write failure is a
+    /// non-fatal `L1400` on both sinks and the next request retries. Runs before the shutdown and
+    /// switch drains, so a suspend in a quit or switch frame captures the departing world.
     fn drain_run_save(&mut self, frame: FrameIndex) {
+        // A playback drives the replayed world's own resource: the live run is not its to read or
+        // change.
+        let playback = self.is_playback();
         let Some(state) = self.run_save.as_ref() else {
             return;
         };
@@ -3337,13 +3344,16 @@ impl Engine {
         let discard = std::mem::take(&mut resource.discard);
         let suspend = std::mem::take(&mut resource.suspend);
         let resume = std::mem::take(&mut resource.resume);
+        let replayed = playback.then(|| resource.pending().cloned());
         if !discard && !suspend && !resume {
             return;
         }
         let stamp = state.stamp.clone();
         let persisting = self.persisting();
         let path = self.save_root().join(crate::run_save::RUN_SAVE_PATH);
-        let mut pending = state.pending.clone();
+        let mut pending = replayed.unwrap_or_else(|| state.pending.clone());
+        let mut mark = state.unsaved_backup;
+        let mut known = state.known;
         let mut suspended = false;
         for (wanted, request) in [
             (discard, RunSaveRequest::Discard),
@@ -3359,47 +3369,34 @@ impl Engine {
             self.session
                 .run_save_log
                 .push_back(RunSaveEntry { frame, request });
-            let outcome = match request {
+            let done = match request {
                 // Runs after the loop: it rebuilds the world.
                 RunSaveRequest::Resume => continue,
+                RunSaveRequest::Discard if persisting => {
+                    self.delete_suspended_run(&path, &mut pending, &mut mark, &mut known)
+                }
                 RunSaveRequest::Discard => {
-                    let removed = if persisting {
-                        crate::run_save::remove_file(&path)
-                    } else {
-                        Ok(())
-                    };
-                    removed.map(|()| None)
+                    pending = None;
+                    true
                 }
                 RunSaveRequest::Suspend => {
                     let info = SuspendInfo {
                         frame,
                         scene: self.scene_name().map(str::to_string),
                         saved_at_build: stamp.clone(),
+                        refusal: None,
                     };
-                    let written = if persisting {
-                        crate::snapshot::capture(self)
-                            .map_err(|error| {
-                                format!(
-                                    "the run could not be captured for `{}`: {error}",
-                                    path.display()
-                                )
-                            })
-                            .and_then(|snapshot| crate::run_save::write(&path, &info, snapshot))
-                    } else {
-                        Ok(())
-                    };
-                    written.map(|()| Some(info))
-                }
-            };
-            match outcome {
-                Ok(new_pending) => {
-                    pending = new_pending;
                     if persisting {
-                        self.session.run_save_error = None;
-                        suspended = suspended || request == RunSaveRequest::Suspend;
+                        self.write_suspended_run(&path, info, &mut pending, &mut mark, &mut known)
+                    } else {
+                        pending = Some(info);
+                        true
                     }
                 }
-                Err(message) => self.run_save_failed(message),
+            };
+            if done && persisting {
+                self.session.run_save_error = None;
+                suspended = suspended || request == RunSaveRequest::Suspend;
             }
         }
         // The recorder is still mid-batch here; `drain_run_recording` finalizes it after the tick.
@@ -3410,8 +3407,10 @@ impl Engine {
             state.stop = true;
             state.suspended = true;
         }
-        if let Some(state) = self.run_save.as_mut() {
+        if !playback && let Some(state) = self.run_save.as_mut() {
             state.pending.clone_from(&pending);
+            state.unsaved_backup = mark;
+            state.known = known;
         }
         if let Some(resource) = self.driver.world_mut().resource_mut::<RunSave>() {
             resource.set_pending(pending);
@@ -3431,24 +3430,134 @@ impl Engine {
         }
     }
 
-    /// Refuses a resume without consuming anything: an `L1401` on both sinks and
-    /// [`ResumeOutcome::Refused`], with `pending` and the file untouched and no backup.
+    /// Writes the running world to `path`, first backing up a file there that is refused, unread or
+    /// changed since this session read or wrote it. `false` after reporting the `L1400`.
+    fn write_suspended_run(
+        &mut self,
+        path: &Path,
+        info: SuspendInfo,
+        pending: &mut Option<SuspendInfo>,
+        mark: &mut Option<BackupMode>,
+        known: &mut Option<u64>,
+    ) -> bool {
+        let snapshot = match crate::snapshot::capture(self) {
+            Ok(snapshot) => snapshot,
+            Err(error) => {
+                self.run_save_failed(format!(
+                    "the run could not be captured for `{}`: {error}",
+                    path.display()
+                ));
+                return false;
+            }
+        };
+        let mut wanted = crate::run_save::backup_due(path, *mark, *known);
+        let backup = match settle_backup(path, &mut wanted, BackupAt::Write) {
+            Ok(backup) => backup,
+            Err(error) => {
+                *mark = wanted;
+                self.report_run_save_failure(
+                    format!(
+                        "the run was not suspended: the file at `{}` could not be backed up: \
+                         {error}",
+                        path.display()
+                    ),
+                    &format!(
+                        "nothing was written; move `{}` away or check the save location is \
+                         writable, and the next `suspend()` retries the backup",
+                        error.blocked.display()
+                    ),
+                );
+                return false;
+            }
+        };
+        *mark = None;
+        if backup.is_some() {
+            *known = None;
+        }
+        let message = match crate::run_save::write(path, &info, snapshot) {
+            Ok(hash) => {
+                *pending = Some(info);
+                *known = Some(hash);
+                return true;
+            }
+            Err(message) => message,
+        };
+        match backup {
+            Some(backup) => {
+                *pending = None;
+                self.report_run_save_failure(
+                    message,
+                    &format!(
+                        "the run continues and the previous file is kept as `{backup}` beside \
+                         it; the next `suspend()` retries; check the save location is writable"
+                    ),
+                );
+            }
+            None => self.run_save_failed(message),
+        }
+        false
+    }
+
+    /// Deletes the suspended run; a file that is refused, unread or changed is backed up instead.
+    /// `false` after reporting the `L1400`.
+    fn delete_suspended_run(
+        &mut self,
+        path: &Path,
+        pending: &mut Option<SuspendInfo>,
+        mark: &mut Option<BackupMode>,
+        known: &mut Option<u64>,
+    ) -> bool {
+        let mut wanted = crate::run_save::backup_due(path, *mark, *known);
+        if wanted.is_some() {
+            // A move: nothing is left at `path` to delete.
+            if let Err(error) = settle_backup(path, &mut wanted, BackupAt::Write) {
+                *mark = wanted;
+                self.report_run_save_failure(
+                    format!(
+                        "the suspended run was not discarded: the file at `{}` could not be \
+                         backed up: {error}",
+                        path.display()
+                    ),
+                    &format!(
+                        "nothing was deleted; move `{}` away or check the save location is \
+                         writable, then call `discard()` again",
+                        error.blocked.display()
+                    ),
+                );
+                return false;
+            }
+        } else if let Err(message) = crate::run_save::remove_file(path) {
+            self.report_run_save_failure(
+                message,
+                "the suspended run stays on disk; call `discard()` again; check the save location \
+                 is writable",
+            );
+            return false;
+        }
+        *pending = None;
+        *mark = None;
+        *known = None;
+        true
+    }
+
+    /// Refuses a resume without touching anything: `pending` and the file stay as they are.
     fn refuse_resume_kept(&mut self, reason: String) {
-        let diagnostic = Diagnostic::new(
-            ludion_core::codes::code::RUN_SAVE_RESUME_REFUSED,
-            reason.clone(),
-        )
-        .with_help("the suspended run is kept; call `RunRecording::stop()`, then `resume()` again");
-        eprintln!("{diagnostic}");
-        self.push_event(Event::Log(LogEvent::from_diagnostic(diagnostic.clone())));
-        self.session.run_save_error = Some(diagnostic);
-        let outcome = ResumeOutcome::Refused { reason };
-        if let Some(state) = self.run_save.as_mut() {
-            state.last_resume = Some(outcome.clone());
-        }
-        if let Some(resource) = self.driver.world_mut().resource_mut::<RunSave>() {
-            resource.set_last_resume(Some(outcome));
-        }
+        let Some((pending, mark)) = self.run_save_kept() else {
+            return;
+        };
+        self.report_resume_refusal(
+            RefusalKind::Recording,
+            reason,
+            "the suspended run is kept; call `RunRecording::stop()`, then `resume()` again",
+            pending,
+            mark,
+        );
+    }
+
+    /// The pending run and backup mark as they stand.
+    fn run_save_kept(&self) -> Option<(Option<SuspendInfo>, Option<BackupMode>)> {
+        let state = self.run_save.as_ref()?;
+        Some((state.pending.clone(), state.unsaved_backup))
     }
 
     /// Restores the suspended run at `path` in place, or refuses it. Runs last in
@@ -3460,32 +3569,42 @@ impl Engine {
         stamp: &crate::run_save::BuildStamp,
         request_frame: FrameIndex,
     ) {
-        // Consumed first: a failed delete after the restore cannot then give a second resume.
+        // Read and checked first, so a file that is not resumed is not moved to find that out.
+        let saved = match crate::run_save::read(path, stamp) {
+            Ok(Some(saved)) => saved,
+            Ok(None) => return self.refuse_resume_gone(),
+            Err(refusal) => return self.refuse_resume_read(path, *refusal),
+        };
+        self.set_known_run(Some(saved.hash));
+        // Consumed before the restore: a failed delete after it cannot then give a second resume.
+        if let Err(error) = crate::run_save::backup_stale_resuming(path) {
+            return self.refuse_resume_parking(
+                format!(
+                    "the suspended run was not resumed: the `.resuming` file an earlier resume \
+                     left could not be backed up: {error}"
+                ),
+                &error.blocked,
+            );
+        }
         let parked = match crate::run_save::consume(path) {
-            Ok(parked) => parked,
-            Err(reason) => {
-                self.refuse_resume(path, reason, false);
-                return;
-            }
+            Ok(Some(parked)) => parked,
+            Ok(None) => return self.refuse_resume_gone(),
+            Err(reason) => return self.refuse_resume_parking(reason, path),
         };
-        let read_from = parked.as_deref().unwrap_or(path);
-        let (frame, snapshot) = match crate::run_save::read_resume(read_from, stamp) {
-            Ok(read) => read,
-            Err(refusal) => {
-                self.refuse_consumed(path, parked.as_deref(), refusal.reason, refusal.unread);
-                return;
-            }
-        };
+        self.set_known_run(None);
         // The host's pacing outlives the resume: a paused or stepping host stays so.
         let host_state = (self.driver.run_state(), self.driver.speed());
         // Before the restore: `install_restored` mirrors this state into the fresh world.
         if let Some(state) = self.run_save.as_mut() {
             state.pending = None;
-            state.last_resume = Some(ResumeOutcome::Resumed { frame });
+            state.last_resume = Some(ResumeOutcome::Resumed { frame: saved.frame });
         }
-        if let Err(diagnostic) = crate::snapshot::resume_into(self, &snapshot) {
-            self.refuse_consumed(path, parked.as_deref(), diagnostic.message, false);
+        if let Err(diagnostic) = crate::snapshot::resume_into(self, &saved.snapshot) {
+            self.refuse_restored_run(path, &parked, diagnostic.message, saved.info);
             return;
+        }
+        if let Some(state) = self.run_save.as_mut() {
+            state.unsaved_backup = None;
         }
         let (run_state, speed) = host_state;
         match run_state {
@@ -3505,101 +3624,190 @@ impl Engine {
             frame: request_frame,
             request: RunSaveRequest::Resume,
         });
-        // Nothing was parked when the file was missing, and that read already refused above.
-        if let Some(parked) = parked {
-            match crate::run_save::remove_file(&parked) {
-                Ok(()) => self.session.run_save_error = None,
-                Err(message) => self.report_run_save_failure(
-                    message,
-                    "the run resumed; a stale `suspend.json.resuming` remains and the next \
-                     persisting boot backs it up",
-                ),
-            }
+        match crate::run_save::remove_file(&parked) {
+            Ok(()) => self.session.run_save_error = None,
+            Err(message) => self.report_run_save_failure(
+                message,
+                "the run resumed; a stale `suspend.json.resuming` remains and the next \
+                 persisting boot backs it up",
+            ),
         }
     }
 
-    /// Refuses a resume whose file was parked by [`consume`](crate::run_save::consume): the file
-    /// goes back under its name and is backed up beside it, like any refusal. A file that was
-    /// `unread` only goes back.
-    fn refuse_consumed(
+    fn set_known_run(&mut self, known: Option<u64>) {
+        if let Some(state) = self.run_save.as_mut() {
+            state.known = known;
+        }
+    }
+
+    fn refuse_resume_gone(&mut self) {
+        self.set_known_run(None);
+        self.report_resume_refusal(
+            RefusalKind::Unreadable,
+            "there is no suspended run".to_string(),
+            "start a new run; there is no suspended run on disk",
+            None,
+            None,
+        );
+    }
+
+    /// Refuses a resume the read refused: a file worth keeping under its name stays there, any
+    /// other is backed up.
+    fn refuse_resume_read(&mut self, path: &Path, refusal: crate::run_save::Refusal) {
+        if !refusal.keep_in_place {
+            self.back_up_refused_run(path, refusal.kind, refusal.reason, refusal.info);
+            return;
+        }
+        let known = self.run_save_kept().and_then(|(pending, _)| pending);
+        self.report_resume_refusal(
+            refusal.kind,
+            refusal.reason,
+            "start a new run; the suspended run file was left in place, and the next `suspend()` \
+             or `discard()` moves it aside first",
+            refusal.info.or(known),
+            Some(BackupMode::Move),
+        );
+    }
+
+    /// Refuses a resume whose file could not be set aside; `blocked` is the path in the way.
+    fn refuse_resume_parking(&mut self, reason: String, blocked: &Path) {
+        let known = self.run_save_kept().and_then(|(pending, _)| pending);
+        self.report_resume_refusal(
+            RefusalKind::Other,
+            reason,
+            &format!(
+                "the suspended run was left in place; move `{}` away or check the save location \
+                 is writable, then `resume()` again",
+                blocked.display()
+            ),
+            known,
+            Some(BackupMode::Move),
+        );
+    }
+
+    /// Puts the parked file of a failed restore back under its name and backs it up.
+    fn refuse_restored_run(
         &mut self,
         path: &Path,
-        parked: Option<&Path>,
+        parked: &Path,
         reason: String,
-        unread: bool,
+        info: SuspendInfo,
     ) {
-        let Some(parked) = parked else {
-            self.refuse_resume(path, reason, false);
-            return;
-        };
-        match std::fs::rename(parked, path) {
-            Ok(()) if unread => self.report_resume_refusal(
-                reason,
-                "start a new run; the suspended run file was left in place",
-            ),
-            Ok(()) => self.refuse_resume(path, reason, true),
-            Err(error) => {
-                let reason = format!(
-                    "{reason}; the file could not be restored for a backup ({error}), so it was left as `{}`",
+        if let Err(error) = std::fs::rename(parked, path) {
+            self.report_resume_refusal(
+                RefusalKind::Unreadable,
+                format!(
+                    "{reason}; the file could not be put back ({error}), so it was left as `{}`",
                     parked.display()
+                ),
+                "start a new run; the next persisting boot backs that file up",
+                None,
+                None,
+            );
+            return;
+        }
+        let info = SuspendInfo {
+            refusal: Some(RefusalKind::Unreadable),
+            ..info
+        };
+        self.back_up_refused_run(path, RefusalKind::Unreadable, reason, Some(info));
+    }
+
+    /// Backs up a refused run and reports it; a run whose backup fails stays, still pending.
+    fn back_up_refused_run(
+        &mut self,
+        path: &Path,
+        kind: RefusalKind,
+        reason: String,
+        info: Option<SuspendInfo>,
+    ) {
+        match backup_file(path, BackupMode::Move, BackupAt::Load) {
+            Ok(backup) => {
+                self.set_known_run(None);
+                let help = match backup {
+                    Some(name) => {
+                        format!("start a new run; the original is kept as `{name}` beside it")
+                    }
+                    None => "start a new run; there is no suspended run on disk".to_string(),
+                };
+                self.report_resume_refusal(kind, reason, &help, None, None);
+            }
+            Err(error) => {
+                let known = self.run_save_kept().and_then(|(pending, _)| pending);
+                let pending = info.or(known).map(|info| SuspendInfo {
+                    refusal: Some(kind),
+                    ..info
+                });
+                self.report_resume_refusal(
+                    kind,
+                    format!(
+                        "{reason}; the file could not be backed up ({error}), so it was left in \
+                         place"
+                    ),
+                    &format!(
+                        "move `{}` away or check the save location is writable; the next \
+                         `suspend()` or `discard()` retries the backup first",
+                        error.blocked.display()
+                    ),
+                    pending,
+                    Some(BackupMode::Move),
                 );
-                self.refuse_resume(path, reason, false);
             }
         }
     }
 
-    /// Reports an `L1401` on both sinks, optionally backs the file up beside itself, and records the
-    /// refusal; the world is untouched.
-    fn refuse_resume(&mut self, path: &Path, reason: String, backup: bool) {
-        let mut reason = reason;
-        let mut help =
-            "start a new run; the original is kept as `suspend.json.bak.<hash>` beside it";
-        if backup && let Err(error) = backup_file(path, BackupMode::Move, BackupAt::Load) {
-            reason = format!(
-                "{reason}; the file could not be backed up ({error}), so it was left in place"
-            );
-            help = "start a new run; the suspended run file was left in place";
-        }
-        self.report_resume_refusal(reason, help);
-    }
-
-    fn report_resume_refusal(&mut self, reason: String, help: &str) {
-        let diagnostic = Diagnostic::new(
+    /// Reports an `L1401` on both sinks and records the refusal with what `pending` and the backup
+    /// mark become; the world is untouched.
+    fn report_resume_refusal(
+        &mut self,
+        kind: RefusalKind,
+        reason: String,
+        help: &str,
+        pending: Option<SuspendInfo>,
+        mark: Option<BackupMode>,
+    ) {
+        self.report_run_save(
             ludion_core::codes::code::RUN_SAVE_RESUME_REFUSED,
             reason.clone(),
-        )
-        .with_help(help);
-        eprintln!("{diagnostic}");
-        self.push_event(Event::Log(LogEvent::from_diagnostic(diagnostic.clone())));
-        self.session.run_save_error = Some(diagnostic);
-        let outcome = ResumeOutcome::Refused { reason };
+            help,
+        );
+        let outcome = ResumeOutcome::Refused { kind, reason };
         if let Some(state) = self.run_save.as_mut() {
-            state.pending = None;
+            state.pending.clone_from(&pending);
+            state.unsaved_backup = mark;
             state.last_resume = Some(outcome.clone());
         }
         if let Some(resource) = self.driver.world_mut().resource_mut::<RunSave>() {
-            resource.set_pending(None);
+            resource.set_pending(pending);
             resource.set_last_resume(Some(outcome));
         }
     }
 
-    /// Reports an `L1400` on both sinks (stderr and the `log` channel) and keeps it as the last
-    /// run-save error.
+    /// Reports a run-save diagnostic on both sinks (stderr and the `log` channel) and keeps it as
+    /// the last run-save error.
+    fn report_run_save(&mut self, code: DiagnosticCode, message: String, help: &str) {
+        let diagnostic = Diagnostic::new(code, message).with_help(help);
+        eprintln!("{diagnostic}");
+        self.push_event(Event::Log(LogEvent::from_diagnostic(diagnostic.clone())));
+        self.session.run_save_error = Some(diagnostic);
+    }
+
+    /// Reports an `L1400` for a suspend that wrote nothing over the previous file.
     fn run_save_failed(&mut self, message: String) {
         self.report_run_save_failure(
             message,
-            "the run continues and a previous whole `suspend.json` stays on disk; \
+            "the run continues and a previous whole `suspend.json`, if any, stays on disk; \
              the next `suspend()` retries; check the save location is writable",
         );
     }
 
     /// [`run_save_failed`](Engine::run_save_failed) with its own help text.
     fn report_run_save_failure(&mut self, message: String, help: &str) {
-        let diagnostic = Diagnostic::new(ludion_core::codes::code::RUN_SAVE_WRITE_FAILED, message)
-            .with_help(help);
-        eprintln!("{diagnostic}");
-        self.push_event(Event::Log(LogEvent::from_diagnostic(diagnostic.clone())));
-        self.session.run_save_error = Some(diagnostic);
+        self.report_run_save(
+            ludion_core::codes::code::RUN_SAVE_WRITE_FAILED,
+            message,
+            help,
+        );
     }
 
     /// What built this engine: the stamp a saved run or checkpoint is only offered back to.
@@ -3611,6 +3819,7 @@ impl Engine {
                 .projectile_config
                 .as_ref()
                 .map(crate::run_save::projectile_config_hash),
+            components: Some(crate::run_save::component_hashes(&self.registry)),
         }
     }
 
@@ -3629,16 +3838,36 @@ impl Engine {
     pub(crate) fn init_run_save(&mut self) {
         let stamp = self.build_stamp();
         let mut pending = None;
+        let mut unsaved_backup = None;
+        let mut known = None;
         if self.persisting() {
             let path = self.save_root().join(crate::run_save::RUN_SAVE_PATH);
             crate::player_profile::sweep_temps(&path);
-            crate::run_save::backup_stale_resuming(&path);
-            pending = crate::run_save::read_pending(&path);
+            // A file that cannot be backed up stays; a resume tries again before using its name.
+            let _ = crate::run_save::backup_stale_resuming(&path);
+            match crate::run_save::read(&path, &stamp) {
+                Ok(saved) => {
+                    known = saved.as_ref().map(|saved| saved.hash);
+                    pending = saved.map(|saved| saved.info);
+                }
+                Err(refusal) => {
+                    unsaved_backup = Some(BackupMode::Move);
+                    pending = refusal.info;
+                    self.report_run_save(
+                        ludion_core::codes::code::RUN_SAVE_RESUME_REFUSED,
+                        refusal.reason,
+                        "the file was left in place; the next `suspend()` or `discard()` moves it \
+                         aside first",
+                    );
+                }
+            }
         }
         self.run_save = Some(RunSaveState {
             stamp,
             pending,
             last_resume: None,
+            unsaved_backup,
+            known,
         });
         self.install_run_save();
     }
@@ -5958,9 +6187,19 @@ impl Engine {
             let (report, pending) =
                 kind.load(&path, self.driver.world_mut(), self.profile_persistence);
             self.profile_backup = pending;
+            self.profile_disk_report = report.clone();
             report
         };
         self.profile_migration = report;
+        self.install_profile_load();
+    }
+
+    /// (Re)installs [`ProfileLoad`](crate::ProfileLoad); a no-op with no registered profile.
+    fn install_profile_load(&mut self) {
+        if self.profile_kind.is_some() {
+            let load = ProfileLoad::mirror(&self.profile_disk_report, self.playback_name.is_some());
+            self.driver.world_mut().insert_resource(load);
+        }
     }
 
     /// The live player profile rendered to its canonical `kind: profile` text, or `None` when no
@@ -10177,6 +10416,7 @@ impl Engine {
                 profile_text: None, ..
             } => {}
         }
+        self.install_profile_load();
         self.restore_end(RestorePhase::Session);
         self.restore_begin(RestorePhase::Finish);
         // The decoded assets stay: the first extract keeps what the new world names and re-hashes its

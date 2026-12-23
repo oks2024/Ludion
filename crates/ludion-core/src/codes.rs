@@ -6675,7 +6675,8 @@ Fix: nothing is required. To recover the old values, reconcile the backup with t
         title: "settings file has an unknown key",
         explanation: "\
 The settings file has a key the engine does not know (pointer `/audio/volume`, say): a typo or a key a
-newer build wrote. It is dropped on load. An unknown *bus name* under `/audio/buses` is kept and
+newer build wrote. It is dropped on load, and a persisting engine copies the file to
+`settings.yaml.bak.<hash>` before the next write. An unknown *bus name* under `/audio/buses` is kept and
 written back, so a game's own buses survive, but it is reported once.
 
 Fix: correct the key (the message lists the known keys) or delete the line.",
@@ -6745,11 +6746,13 @@ out at the frame boundary. Causes:
   - the run could not be captured as a snapshot (a component that does not serialize, such as a NaN
     float, reports `L0007`);
   - the save location is not writable, or the disk is full (`suspend`);
-  - the suspended file could not be deleted (`discard`).
+  - the suspended file could not be deleted (`discard`);
+  - a refused, unread or changed file at that path could not be backed up first, so nothing was
+    written or deleted.
 
-This is a **warning**: the run continues, a previous whole `save/suspend.json` stays on disk (the
-write is staged to a hidden `.tmp` sibling and renamed over it), and the next `suspend()` retries.
-The message names the path and the underlying error.
+This is a **warning**: the run continues. The write is staged to a hidden `.tmp` sibling and
+renamed over the file, so a previous whole `save/suspend.json` stays on disk, or its backup when one
+was just made; the help says which. The message names the path and the underlying error.
 
 Fix: make sure the save location is writable and has free space.",
     },
@@ -6758,24 +6761,26 @@ Fix: make sure the save location is writable and has free space.",
         severity: Severity::Warning,
         title: "suspended run was refused",
         explanation: "\
-A game system called `RunSave::resume()` and the engine refused the suspended run
-(`save/suspend.json`). Causes:
+The engine refused the suspended run (`save/suspend.json`), at boot or when a game system called
+`RunSave::resume()`. Causes:
 
   - it was written by another engine build or a changed game schema (the build stamp differs);
   - its envelope `format` is newer than this build reads;
-  - the file or its snapshot is unreadable or unparsable;
+  - the file is unreadable or unparsable, or its contents do not match its `body_hash` checksum;
   - restoring it would only work with drift (dropped or migrated components, an unknown field);
-  - there is no suspended run;
-  - a run recording is open.
+  - there is no suspended run (`resume()`);
+  - a `.resuming` file is in the way or the file cannot be renamed (`resume()`);
+  - a run recording is open (`resume()`).
 
-This is a **warning**: nothing is restored, the file is renamed to `suspend.json.bak.<hash>` (left in
-place if it cannot be read or the rename fails), `RunSave::last_resume()` is `Refused { reason }`, and
-the run continues.
-The open-recording cause is the exception: the file is kept, no backup is made, and `pending()` is
-unchanged.
+This is a **warning**: nothing is restored and the run continues. At boot the file stays where it is
+and `RunSave::pending()` carries the refusal. After a `resume()`, `RunSave::last_resume()` is
+`Refused { kind, reason }`; a file from another build, garbled or damaged is renamed to
+`suspend.json.bak.<hash>`, while a newer format or a file that cannot be read stays. A file left in
+place is backed up before the next `suspend()` or `discard()` replaces or deletes it. The help says
+where the file is.
 
-Fix: start a new run. The backup can be inspected by hand. For an open recording, call
-`RunRecording::stop()`, then `resume()` again.",
+Fix: start a new run. The backup can be inspected by hand; a file edited by hand loads after
+removing `body_hash`. For an open recording, call `RunRecording::stop()`, then `resume()` again.",
     },
     CodeEntry {
         code: code::RUN_RECORDING_FAILED,
@@ -6917,7 +6922,8 @@ Fix: check the save root is writable and has free space.",
         explanation: "\
 At boot or at `Checkpoints::load_disk`, `save/checkpoint.json` was refused: the file is garbled, was
 written by a newer format or a different build (engine version, component or data schemas, projectile
-pool), holds an invalid name, or no longer restores cleanly (`load_disk` only). The file is renamed to
+pool), does not match its `body_hash` checksum, holds an invalid name, or no longer restores
+cleanly (`load_disk` only). The file is renamed to
 `checkpoint.json.bak.<hash>` and `disk()` reads `None`, so a menu stops offering it; the world is
 untouched. A file that cannot be read is left where it is, and the next write or discard moves it
 aside first (`.bak.unread-<n>` if it still cannot be read). If a backup fails, the file is left in
@@ -7036,7 +7042,8 @@ fail:
   - the disk is full, or the underlying filesystem rejected the write or rename.
 
 A save that was refused at load and could not be backed up raises this too: the backup is retried
-first, and nothing is written until it succeeds.
+first, and nothing is written until it succeeds. So does a profile that loaded with fields dropped,
+when the file cannot be copied aside before the write.
 
 This is a **warning**, never a hard failure — the simulation keeps running, a whole save stays on
 disk (the failure lands on the temp, never on the real file; a directory sync can fail after the

@@ -5,8 +5,13 @@
 //! never destroying a player's bytes. The resource survives `scene.load` and reaches the `WorldHash`
 //! only through the components a game derives from it.
 
-use ludion_engine::{Engine, EngineBuilder, Profile};
+use ludion_engine::{
+    Engine, EngineBuilder, Profile, ProfileLoad, ReplayPlayback, ReplayPlaybackConfig,
+    RunRecording, RunRecordingConfig, SceneSwitch, replay_hashes_with,
+};
+use ludion_protocol::command::EngineRestoreParams;
 use ludion_protocol::profile::ProfileMigrationEntry;
+use ludion_protocol::{Command, ResponseBody};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -1166,4 +1171,307 @@ fn a_profile_path_that_names_a_folder_is_never_renamed() {
     assert_eq!(error.code.as_str(), "L1122");
     let help = error.help.as_deref().unwrap();
     assert!(help.contains(&folder.display().to_string()), "{help}");
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Default)]
+#[serde(default)]
+struct WeaponRank {
+    name: String,
+    rank: u32,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Default)]
+#[serde(default)]
+struct ArsenalRank {
+    weapons: Vec<WeaponRank>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Default)]
+#[serde(default)]
+struct SaveRenamed {
+    unlocked_crossbow: bool,
+    run_count: u32,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Default)]
+#[serde(default)]
+struct SaveAliased {
+    unlocked_crossbow: bool,
+    #[serde(alias = "runs")]
+    run_count: u32,
+}
+
+const ARSENAL: &str = "format: 1\nkind: profile\nweapons:\n  - name: bow\n    level: 1\n  - name: axe\n    level: 2\n  - name: sling\n    level: 3\n";
+
+/// A persisting boot of `P` over `text`, with the scene loaded.
+fn boot_saved<P>(name: &str, text: &str) -> (Engine, PathBuf)
+where
+    P: Serialize + serde::de::DeserializeOwned + JsonSchema + Default + Send + Sync + 'static,
+{
+    let dir = fresh_dir(name);
+    write(&dir, "save/profile.yaml", text);
+    let mut engine = Engine::builder()
+        .profile::<P>()
+        .project_root(&dir)
+        .persist_profile()
+        .build()
+        .unwrap();
+    engine.load_inline_scene(EMPTY_SCENE).unwrap();
+    (engine, dir.join("save/profile.yaml"))
+}
+
+fn request_save<P: Send + Sync + 'static>(engine: &mut Engine) {
+    engine
+        .world_mut()
+        .resource_mut::<Profile<P>>()
+        .unwrap()
+        .save();
+    engine.advance_live();
+}
+
+/// The bytes of every backup beside `file`.
+fn kept_copies(file: &Path) -> Vec<String> {
+    std::fs::read_dir(file.parent().unwrap())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.to_string_lossy().contains(".bak."))
+        .map(|path| std::fs::read_to_string(path).unwrap())
+        .collect()
+}
+
+#[test]
+fn a_renamed_field_inside_a_list_is_reported_once_per_path() {
+    let (engine, _) = boot_saved::<ArsenalRank>("list-rename", ARSENAL);
+    assert_eq!(
+        engine.profile_migration().entries,
+        [
+            ProfileMigrationEntry::FieldsDefaulted {
+                fields: vec!["weapons[].rank".to_string()],
+            },
+            ProfileMigrationEntry::FieldsDropped {
+                fields: vec!["weapons[].level".to_string()],
+            },
+        ]
+    );
+}
+
+fn copies_before_the_first_save<P>(name: &str, text: &str)
+where
+    P: Serialize + serde::de::DeserializeOwned + JsonSchema + Default + Send + Sync + 'static,
+{
+    let (mut engine, file) = boot_saved::<P>(name, text);
+    assert!(kept_copies(&file).is_empty(), "the load copies nothing");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+
+    request_save::<P>(&mut engine);
+    assert_eq!(kept_copies(&file), [text]);
+    assert_ne!(std::fs::read_to_string(&file).unwrap(), text);
+    assert!(engine.profile_save_error().is_none());
+
+    request_save::<P>(&mut engine);
+    assert_eq!(kept_copies(&file), [text], "one backup");
+}
+
+#[test]
+fn a_save_after_a_dropped_field_copies_the_file_first() {
+    copies_before_the_first_save::<SaveRenamed>("copy-top", UNLOCKED_V1);
+    copies_before_the_first_save::<ArsenalRank>("copy-list", ARSENAL);
+}
+
+#[test]
+fn a_blocked_copy_writes_nothing_until_it_is_unblocked() {
+    let (mut engine, file) = boot_saved::<SaveRenamed>("copy-blocked", UNLOCKED_V1);
+    let backup = block_backup(&file);
+
+    request_save::<SaveRenamed>(&mut engine);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), UNLOCKED_V1);
+    let error = engine.profile_save_error().expect("the refusal to write");
+    assert_eq!(error.code.as_str(), "L1122");
+    assert!(
+        format!("{error}").contains(&backup.display().to_string()),
+        "{error}"
+    );
+
+    std::fs::remove_dir(&backup).unwrap();
+    request_save::<SaveRenamed>(&mut engine);
+    assert_eq!(std::fs::read_to_string(&backup).unwrap(), UNLOCKED_V1);
+    assert_ne!(std::fs::read_to_string(&file).unwrap(), UNLOCKED_V1);
+    assert!(engine.profile_save_error().is_none());
+}
+
+#[test]
+fn an_aliased_rename_keeps_the_value_and_still_copies() {
+    let (mut engine, file) = boot_saved::<SaveAliased>("alias", UNLOCKED_V1);
+    let profile = engine.world().resource::<Profile<SaveAliased>>().unwrap();
+    assert_eq!(profile.get().run_count, 7);
+    request_save::<SaveAliased>(&mut engine);
+    assert_eq!(kept_copies(&file), [UNLOCKED_V1]);
+    assert!(
+        std::fs::read_to_string(&file)
+            .unwrap()
+            .contains("run_count: 7")
+    );
+}
+
+fn snapshot(engine: &mut Engine) -> serde_json::Value {
+    match engine.execute(Command::EngineSnapshot).unwrap().body {
+        ResponseBody::Snapshot { snapshot } => snapshot,
+        other => panic!("expected a snapshot, got {other:?}"),
+    }
+}
+
+fn restore(engine: &mut Engine, snapshot: serde_json::Value) {
+    engine
+        .execute(Command::EngineRestore(EngineRestoreParams { snapshot }))
+        .unwrap();
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Default)]
+enum Difficulty {
+    #[default]
+    Easy,
+    Hard,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Default)]
+#[serde(default)]
+struct SaveDifficulty {
+    difficulty: Difficulty,
+}
+
+/// What a system saw through `ProfileLoad`, one entry count per tick.
+type Seen = std::sync::Arc<std::sync::Mutex<Vec<usize>>>;
+
+fn watching(dir: &Path, seen: &Seen) -> EngineBuilder {
+    let seen = seen.clone();
+    Engine::builder()
+        .profile::<SaveDifficulty>()
+        .project_root(dir)
+        .save_root(dir)
+        .system(
+            "watch",
+            move |world: &mut ludion_ecs::World, _: &ludion_ecs::SystemCtx| {
+                let load = world.resource::<ProfileLoad>().expect("installed");
+                seen.lock().unwrap().push(load.migration().entries.len());
+            },
+        )
+}
+
+/// A save naming a variant the type no longer has.
+fn old_variant(name: &str) -> PathBuf {
+    let dir = fresh_dir(name);
+    write(
+        &dir,
+        "save/profile.yaml",
+        "format: 1\nkind: profile\ndifficulty: Normal\n",
+    );
+    dir
+}
+
+fn last(seen: &Seen) -> usize {
+    *seen.lock().unwrap().last().expect("a tick ran")
+}
+
+fn disk_report(engine: &Engine) -> Vec<ProfileMigrationEntry> {
+    engine
+        .world()
+        .resource::<ProfileLoad>()
+        .unwrap()
+        .migration()
+        .entries
+        .clone()
+}
+
+#[test]
+fn a_system_reads_the_reset_and_a_switch_or_restore_keeps_it() {
+    let dir = old_variant("load-report");
+    std::fs::write(dir.join("next.yaml"), "format: 1\nseed: 1\nentities: []\n").unwrap();
+    let seen = Seen::default();
+    let mut engine = watching(&dir, &seen).build().unwrap();
+    engine.load_inline_scene(EMPTY_SCENE).unwrap();
+    engine.advance_live();
+    assert_eq!(last(&seen), 1);
+    let report = disk_report(&engine);
+    assert!(matches!(report[..], [ProfileMigrationEntry::Reset { .. }]));
+
+    let snapshot = snapshot(&mut engine);
+    engine
+        .world_mut()
+        .resource_mut::<SceneSwitch>()
+        .unwrap()
+        .request("next.yaml".to_string(), String::new(), Vec::new());
+    engine.advance_live();
+    engine.advance_live();
+    assert_eq!(disk_report(&engine), report, "after a switch");
+
+    restore(&mut engine, snapshot);
+    assert_eq!(disk_report(&engine), report, "after a restore");
+}
+
+#[test]
+fn a_replay_sees_an_empty_profile_load() {
+    let dir = old_variant("load-report-replay");
+    let seen = Seen::default();
+    let mut engine = watching(&dir, &seen).build().unwrap();
+    engine.load_inline_scene(EMPTY_SCENE).unwrap();
+    let path = dir.join("session.lrp");
+    engine
+        .set_recording(std::fs::File::create(&path).unwrap())
+        .unwrap();
+    for _ in 0..3 {
+        engine.advance_live();
+    }
+    engine.stop_recording().unwrap();
+    assert_eq!(last(&seen), 1);
+
+    seen.lock().unwrap().clear();
+    let bytes = std::fs::read(&path).unwrap();
+    replay_hashes_with(watching(&dir, &seen), &bytes, &dir).unwrap();
+    assert_eq!(last(&seen), 0);
+    assert!(seen.lock().unwrap().iter().all(|entries| *entries == 0));
+}
+
+#[test]
+fn in_place_playback_sees_an_empty_profile_load() {
+    let dir = old_variant("load-report-playback");
+    let hub = "format: 1\nname: hub\nseed: 5\nentities: []\n";
+    std::fs::write(dir.join("hub.yaml"), hub).unwrap();
+    let seen = Seen::default();
+    let mut engine = watching(&dir, &seen)
+        .persist_profile()
+        .run_recordings(RunRecordingConfig::default())
+        .replay_playback(ReplayPlaybackConfig::default())
+        .build()
+        .unwrap();
+    engine.load_inline_scene(hub).unwrap();
+    engine.advance_live();
+    engine
+        .world_mut()
+        .resource_mut::<RunRecording>()
+        .unwrap()
+        .start("p");
+    for _ in 0..10 {
+        engine.advance_live();
+    }
+    engine
+        .world_mut()
+        .resource_mut::<RunRecording>()
+        .unwrap()
+        .stop();
+    engine.advance_live();
+
+    engine
+        .world_mut()
+        .resource_mut::<ReplayPlayback>()
+        .unwrap()
+        .play("p", "hub.yaml");
+    for _ in 0..4 {
+        engine.advance_live();
+    }
+    assert_eq!(engine.playing(), Some("p"));
+    assert_eq!(last(&seen), 0);
+    assert!(disk_report(&engine).is_empty());
+
+    engine.stop_playback();
+    assert_eq!(disk_report(&engine).len(), 1, "back after the playback");
 }

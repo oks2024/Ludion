@@ -273,6 +273,20 @@ fn a_strict_load_refuses_another_game_build() {
 }
 
 #[test]
+fn a_refused_load_names_the_games_component() {
+    let written = write_saves("drift-names", V1);
+    let dir = fresh_dir("drift-names-load");
+    let mut engine = boot(&dir, V2, DiskDrift::Refuse, &[(3, Act::LoadFile("one"))]);
+    std::fs::create_dir_all(dir.join("save/checkpoints")).unwrap();
+    std::fs::copy(written.join(NAMED), dir.join(NAMED)).unwrap();
+    run(&mut engine, 4);
+    let Some(RestoreOutcome::Refused { reason, .. }) = checkpoints(&engine).last_restore() else {
+        panic!("{:?}", checkpoints(&engine).last_restore());
+    };
+    assert_eq!(reason, "the game's `Gear` changed since this run was saved");
+}
+
+#[test]
 fn a_lenient_load_fills_an_added_field_and_reports_it() {
     let dir = write_saves("drift-migrate", V1);
     let mut file: Value =
@@ -387,6 +401,21 @@ fn a_lenient_load_refuses_another_engine_version() {
             });
         },
     );
+}
+
+#[test]
+fn a_lenient_load_refuses_a_damaged_file() {
+    let written = write_saves("drift-damaged", V1);
+    let dir = fresh_dir("drift-damaged-load");
+    std::fs::create_dir_all(dir.join("save/checkpoints")).unwrap();
+    std::fs::copy(written.join(NAMED), dir.join(NAMED)).unwrap();
+    let text = std::fs::read_to_string(dir.join(NAMED)).unwrap();
+    let damaged = text.replacen("\"hp\":7", "\"hp\":6", 1);
+    assert_ne!(damaged, text);
+    std::fs::write(dir.join(NAMED), damaged).unwrap();
+    let engine = boot(&dir, V2, DiskDrift::Migrate, &[]);
+    let row = checkpoints(&engine).file("one").expect("listed");
+    assert_eq!(row.refusal, Some(RefusalKind::Unreadable));
 }
 
 #[test]
@@ -557,7 +586,11 @@ fn a_lenient_load_refuses_a_field_dropped_inside_a_list() {
         "items:\n  - id: 1\n    insured: true",
         "items: []",
     );
-    assert!(reason.contains("Shape on entity"), "{reason}");
+    assert!(reason.contains(r#"component: "Shape""#), "{reason}");
+    assert!(
+        reason.contains(r#"removed: ["items[].insured"]"#),
+        "{reason}"
+    );
 }
 
 #[test]
@@ -583,8 +616,49 @@ fn a_lenient_load_fills_a_field_gained_inside_a_list() {
         snapshot_of(&mut engine)["entities"][0]["components"]["Shape"],
         json!({ "items": [{ "id": 4, "insured": false }, { "id": 9, "insured": false }] })
     );
-    assert!(checkpoints(&engine).last_migration().is_empty(), "silent");
+    let report = checkpoints(&engine).last_migration();
+    assert!(
+        matches!(
+            report,
+            [RestoreEntry::ComponentMigrated { filled, removed, .. }]
+                if *filled == ["items[].insured"] && removed.is_empty()
+        ),
+        "{report:?}"
+    );
     assert_eq!(backups(&dir), 0);
+}
+
+#[test]
+fn a_slot_migrated_inside_a_list_is_rewritten_restores_and_persists() {
+    let written = fresh_dir("drift-list-slot");
+    let acts = [
+        (3, Act::Capture("s")),
+        (5, Act::PersistSlotFile("one", "s")),
+    ];
+    let value = "items:\n  - id: 4\n  - id: 9";
+    run(
+        &mut boot_shape::<CargoV2>(&written, value, DiskDrift::Refuse, &acts),
+        7,
+    );
+
+    let dir = fresh_dir("drift-list-slot-load");
+    let acts = [
+        (3, Act::LoadFile("one")),
+        (8, Act::Restore("s")),
+        (12, Act::PersistSlotFile("two", "s")),
+    ];
+    let mut engine = boot_shape::<CargoV1>(&dir, "items: []", DiskDrift::Migrate, &acts);
+    std::fs::create_dir_all(dir.join("save/checkpoints")).unwrap();
+    std::fs::copy(written.join(NAMED), dir.join(NAMED)).unwrap();
+    run(&mut engine, 9);
+    assert_restored(&engine, "s");
+    assert!(
+        checkpoints(&engine).last_migration().is_empty(),
+        "the slot is in this build's shape"
+    );
+    run(&mut engine, 5);
+    let persisted = std::fs::read_to_string(dir.join("save/checkpoints/two.json")).unwrap();
+    assert!(persisted.contains("insured"), "{persisted}");
 }
 
 #[test]

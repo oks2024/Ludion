@@ -1220,3 +1220,113 @@ fn a_playback_neither_writes_nor_backs_up_a_refused_save() {
     assert_ne!(std::fs::read(&profile).unwrap(), old_profile);
     assert_ne!(std::fs::read(&checkpoint).unwrap(), old_checkpoint);
 }
+
+fn discard_on_five(world: &mut World, ctx: &SystemCtx) {
+    if ctx.frame.as_u64() == 5
+        && let Some(run) = world.resource_mut::<ludion_engine::RunSave>()
+    {
+        run.discard();
+    }
+}
+
+fn suspend_on_five(world: &mut World, ctx: &SystemCtx) {
+    if ctx.frame.as_u64() == 5
+        && let Some(run) = world.resource_mut::<ludion_engine::RunSave>()
+    {
+        run.suspend();
+    }
+}
+
+/// Counts the ticks on which the world is offered a suspended run.
+fn count_offers(world: &mut World, _ctx: &SystemCtx) {
+    let offered = world
+        .resource::<ludion_engine::RunSave>()
+        .is_some_and(|run| run.pending().is_some());
+    for (t,) in world.query::<(&mut Tally,)>() {
+        t.held += u32::from(offered);
+    }
+}
+
+#[test]
+fn a_replayed_run_save_request_leaves_the_live_run_alone() {
+    type Act = fn(&mut World, &SystemCtx);
+    for (label, act) in [
+        ("discard", discard_on_five as Act),
+        ("suspend", suspend_on_five),
+    ] {
+        let dir = fresh_dir(&format!("run-save-{label}"));
+        let build = |persist| {
+            game(&dir, persist, None)
+                .run_save()
+                .system("act", act)
+                .system("offers", count_offers)
+        };
+        // Recorded with no run on disk, so the recording's own requests touch none.
+        let mut recorder = boot(build(true));
+        recorder
+            .world_mut()
+            .resource_mut::<RunRecording>()
+            .unwrap()
+            .start("run");
+        for _ in 0..12 {
+            recorder.advance_live();
+        }
+        recorder
+            .world_mut()
+            .resource_mut::<RunRecording>()
+            .unwrap()
+            .stop();
+        recorder.advance_live();
+        drop(recorder);
+        let file = dir.join("save/suspend.json");
+        let _ = std::fs::remove_file(&file);
+        let bytes = std::fs::read(dir.join("save/replays/run.lrp")).unwrap();
+        let expected: Trace = replay_hashes_with(build(false), &bytes, &dir).unwrap();
+
+        let mut engine = boot(build(true));
+        engine
+            .world_mut()
+            .resource_mut::<ludion_engine::RunSave>()
+            .unwrap()
+            .suspend();
+        engine.advance_live();
+        let run = |engine: &Engine| {
+            engine
+                .world()
+                .resource::<ludion_engine::RunSave>()
+                .unwrap()
+                .pending()
+                .cloned()
+        };
+        let offered = run(&engine).expect("a good run is pending");
+        let on_disk = std::fs::read(&file).unwrap();
+
+        playback(&mut engine).play("run", "hub.yaml");
+        engine.advance_live();
+        assert_eq!(engine.playing(), Some("run"));
+        let mut played: Trace = vec![sample(&mut engine)];
+        while engine.advance_live() {
+            played.push(sample(&mut engine));
+        }
+        assert_eq!(played, expected, "{label}: the replay sees no live run");
+        assert_eq!(run(&engine), Some(offered), "{label}");
+        assert_eq!(std::fs::read(&file).unwrap(), on_disk, "{label}");
+
+        engine
+            .world_mut()
+            .resource_mut::<ludion_engine::RunSave>()
+            .unwrap()
+            .resume();
+        engine.advance_live();
+        let outcome = engine
+            .world()
+            .resource::<ludion_engine::RunSave>()
+            .unwrap()
+            .last_resume()
+            .cloned();
+        assert!(
+            matches!(outcome, Some(ludion_engine::ResumeOutcome::Resumed { .. })),
+            "{label}: {outcome:?}"
+        );
+    }
+}

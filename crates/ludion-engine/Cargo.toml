@@ -46,7 +46,7 @@ base64.workspace = true
 crossbeam-channel.workspace = true
 schemars.workspace = true
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 toml.workspace = true
 # The checkpoint store's and the `GameClock`'s `WorldHash` digests.
 xxhash-rust.workspace = true

@@ -90,7 +90,7 @@ Unset optional fields are omitted. The writer is canonical (stable order, shorte
   `save()` moves it aside before writing (to `.bak.<hash>` if it reads by then, else to
   `settings.yaml.bak.unread-<n>`). If a backup fails the file is left in place, and each `save()`
   retries it first, writing nothing (`L4343`) until it succeeds. An unknown key is dropped
-  (`L4341`); an unknown bus name is kept and written back (`L4341`). A volume outside `0..=1` is
+  (`L4341`), and the next `save()` copies the file to `.bak.<hash>` before writing; an unknown bus name is kept and written back (`L4341`). A volume outside `0..=1` is
   clamped, a non-number becomes `1.0`, and an unknown quality or AA name is ignored (`L4342`). Rumble,
   brightness and subtitle scale clamp the same way, a non-number becoming `1.0`, `0.0` and `1.0`; a
   `subtitles` that is not a boolean, or a `language` that is not a non-empty trimmed string, is

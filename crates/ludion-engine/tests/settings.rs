@@ -1336,3 +1336,45 @@ fn a_settings_file_that_cannot_be_read_stays_where_it_is_at_boot() {
     assert_eq!(view.volume(Bus::Music), 0.25);
     assert_eq!(backups_of(&file(&root)), Vec::<String>::new());
 }
+
+#[test]
+fn a_settings_file_with_an_unknown_key_is_copied_before_the_next_write() {
+    let dir = root("unknown-key-copy");
+    let text = "format: 1\nkind: settings\naudio:\n  master: 0.5\n  treble: 0.3\n";
+    write_settings(&dir, text);
+    let mut engine = Engine::builder()
+        .save_root(&dir)
+        .persist_settings()
+        .build()
+        .unwrap();
+    assert_eq!(warning_codes(&engine), ["L4341"]);
+    assert_eq!(backups(&dir), 0, "the load copies nothing");
+
+    save_now(&mut engine);
+    let hash = ludion_assets::content_hash(text.as_bytes());
+    let backup = file(&dir).with_file_name(format!("settings.yaml.bak.{hash:016x}"));
+    assert_eq!(std::fs::read_to_string(backup).unwrap(), text);
+    assert!(
+        !std::fs::read_to_string(file(&dir))
+            .unwrap()
+            .contains("treble")
+    );
+    save_now(&mut engine);
+    assert_eq!(backups(&dir), 1);
+}
+
+#[test]
+fn a_clamped_value_or_a_game_bus_makes_no_copy() {
+    let dir = root("clamped-no-copy");
+    write_settings(
+        &dir,
+        "format: 1\nkind: settings\naudio:\n  master: 3\n  buses:\n    crowd: 0.5\n",
+    );
+    let mut engine = Engine::builder()
+        .save_root(&dir)
+        .persist_settings()
+        .build()
+        .unwrap();
+    save_now(&mut engine);
+    assert_eq!(backups(&dir), 0);
+}

@@ -346,6 +346,7 @@ pub use ludion_components::{ScreenEffect, ScreenEffectPreset, ScreenEffectTarget
 pub use ludion_components::{SkyBody, SkyBodyRim, SkyBodyShading};
 pub use ludion_core::cursor::CursorGrab;
 pub use ludion_nav::PathStatus;
+pub use ludion_protocol::profile::{ProfileMigration, ProfileMigrationEntry};
 pub use ludion_protocol::replay::GameIdentity;
 pub use ludion_protocol::restore::RestoreEntry;
 pub use ludion_scene::Mirror;
@@ -415,7 +416,7 @@ pub use perf_live::{
     ProfileSamples, ProfileWindowData,
 };
 pub use playback_clock::ClockInstant;
-pub use player_profile::{Profile, ProfileSaveEntry};
+pub use player_profile::{Profile, ProfileLoad, ProfileSaveEntry};
 pub use post_lut::scene_lut_diagnostics;
 pub use prefab::{
     MapSpawn, PrefabInstance, despawn_instance, prepare_map, prepare_prefab, spawn_map,
@@ -475,7 +476,9 @@ pub use residue_store::ResidueStore;
 pub use root_motion::{RootMotion, root_motion_delta};
 pub use rumble::{Rumble, RumbleEffect};
 pub use run_recording::{RunRecording, RunRecordingConfig, RunRecordingEntry, RunRecordingRequest};
-pub use run_save::{BuildStamp, ResumeOutcome, RunSave, RunSaveEntry, RunSaveRequest, SuspendInfo};
+pub use run_save::{
+    BuildStamp, ComponentHashes, ResumeOutcome, RunSave, RunSaveEntry, RunSaveRequest, SuspendInfo,
+};
 pub use scene_check::{
     expand_scene, flatten_scene, font_table_faults, prefab_singleton_diagnostics,
     scene_atlas_diagnostics, scene_audio_diagnostics, scene_camera_offset_diagnostics,

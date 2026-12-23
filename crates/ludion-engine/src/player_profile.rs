@@ -157,6 +157,51 @@ impl<P> Profile<P> {
     }
 }
 
+/// What the last load of the profile from disk did to it, so a game can tell the player. A
+/// resource, installed beside [`Profile`] by every world build; never hashed or snapshotted. A
+/// restore or a scene switch keeps the last disk report.
+///
+/// A replay and an in-place playback see an empty report, so read it before a recording starts: a
+/// system that acts on it during one makes a replay that diverges.
+///
+/// # Example
+/// ```
+/// use ludion_ecs::World;
+/// use ludion_engine::{ProfileLoad, ProfileMigrationEntry};
+///
+/// /// Whether the save could not be honored and the game started fresh.
+/// fn was_reset(world: &World) -> bool {
+///     world.resource::<ProfileLoad>().is_some_and(|load| {
+///         load.migration()
+///             .entries
+///             .iter()
+///             .any(|entry| matches!(entry, ProfileMigrationEntry::Reset { .. }))
+///     })
+/// }
+/// ```
+pub struct ProfileLoad {
+    migration: ProfileMigration,
+}
+
+impl ProfileLoad {
+    /// `replayed`: the world a replay runs in sees no disk state.
+    pub(crate) fn mirror(disk: &ProfileMigration, replayed: bool) -> Self {
+        ProfileLoad {
+            migration: if replayed {
+                ProfileMigration::default()
+            } else {
+                disk.clone()
+            },
+        }
+    }
+
+    /// The fields filled or dropped, or the reset, of the last load from disk. Empty for a first
+    /// boot or a lossless load.
+    pub fn migration(&self) -> &ProfileMigration {
+        &self.migration
+    }
+}
+
 /// One drained profile-save request, stamped with the frame during which a game system called
 /// [`Profile::save`].
 ///
@@ -192,7 +237,7 @@ enum ProfileSource {
 
 /// A profile kind's monomorphized installer: build a `Profile<P>` from the resolved source (or
 /// `P::default()`), insert it into the world, and return the migration report and the backup the
-/// file still needs. The `bool` is whether an unloadable file may be backed up (a persisting engine).
+/// file still needs. The `bool` is whether the file may be backed up (a persisting engine).
 type ProfileInstaller =
     fn(&mut World, &Path, ProfileSource, bool) -> (ProfileMigration, Option<BackupMode>);
 
@@ -255,8 +300,9 @@ impl ProfileKind {
     /// renames the file aside; any other engine leaves it in place and reports an empty `backup`, so
     /// a test or replay never moves the developer's save. Never panics on file contents.
     ///
-    /// The [`BackupMode`] is `Some` when a backup was due and failed: nothing may replace the file
-    /// until [`settle_backup`] succeeds.
+    /// The [`BackupMode`] is `Some` when nothing may replace the file until [`settle_backup`]
+    /// succeeds: a backup was due and failed, or (persisting only) fields were dropped, which a
+    /// save would rewrite without, so the file is copied first.
     pub(crate) fn load(
         &self,
         path: &Path,
@@ -666,7 +712,11 @@ where
                 let reserialized = serde_json::to_value(&value).unwrap_or(Value::Null);
                 let report = field_drift_report(&fields, &reserialized);
                 world.insert_resource(Profile::new(value));
-                (report, None)
+                let loses = report
+                    .entries
+                    .iter()
+                    .any(|entry| matches!(entry, ProfileMigrationEntry::FieldsDropped { .. }));
+                (report, (backup && loses).then_some(BackupMode::Copy))
             }
             // A retyped field: serde is all-or-nothing on a struct, so the whole value is unloadable.
             // Back it up (preserving the player's bytes) and start a fresh default.

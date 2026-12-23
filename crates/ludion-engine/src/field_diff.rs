@@ -3,21 +3,27 @@
 //! ([`player_profile`](crate::player_profile)). Both compare a snapshot/file value against its
 //! reserialized-from-the-live-type form to report which fields serde filled from defaults (the type
 //! grew) and which it dropped (the type shrank) — the same "compare before/after keys" technique, one
-//! owner. Nested objects are walked and reported as dotted paths (`inner.b`).
+//! owner. Nested objects and list elements are walked and reported as paths (`inner.b`, `items[].b`).
 
 use serde_json::Value;
 
-/// Diffs the object keys of `before` against `after`, recursing into keys both sides hold as objects,
-/// and returns `(filled, dropped)` as dotted paths — present only in `after` (filled from serde
-/// defaults) and present only in `before` (dropped from the type). Both sorted. Arrays and scalars are
-/// leaves: an array of objects is not descended, and a non-object root (e.g. a newtype that serializes
-/// to a scalar) has no fields, so both lists come back empty.
+/// Diffs the object keys of `before` against `after` and returns `(filled, dropped)` as paths —
+/// present only in `after` (filled from serde defaults) and present only in `before` (dropped from
+/// the type). A nested key is `inner.b`; a key of a list element is `items[].b`, listed once however
+/// many elements have it. Lists of one length are compared element by element; a list that lost
+/// elements is itself dropped, and one that gained some is not reported. Both sorted. A non-object
+/// root (e.g. a newtype that serializes to a scalar or a list) has no fields, so both lists come back
+/// empty.
 pub(crate) fn diff_fields(before: &Value, after: &Value) -> (Vec<String>, Vec<String>) {
     let mut filled = Vec::new();
     let mut dropped = Vec::new();
-    collect(before, after, "", &mut filled, &mut dropped);
-    filled.sort();
-    dropped.sort();
+    if before.is_object() {
+        collect(before, after, "", &mut filled, &mut dropped);
+    }
+    for paths in [&mut filled, &mut dropped] {
+        paths.sort();
+        paths.dedup();
+    }
     (filled, dropped)
 }
 
@@ -39,32 +45,46 @@ pub(crate) fn contains(after: &Value, before: &Value) -> bool {
     }
 }
 
+/// `path` is where `before` and `after` sit, empty at the root.
 fn collect(
     before: &Value,
     after: &Value,
-    prefix: &str,
+    path: &str,
     filled: &mut Vec<String>,
     dropped: &mut Vec<String>,
 ) {
-    let (Some(before), Some(after)) = (before.as_object(), after.as_object()) else {
-        return;
+    let (before, after) = match (before, after) {
+        (Value::Object(before), Value::Object(after)) => (before, after),
+        (Value::Array(before), Value::Array(after)) => {
+            if before.len() == after.len() {
+                let elements = format!("{path}[]");
+                for (before, after) in before.iter().zip(after) {
+                    collect(before, after, &elements, filled, dropped);
+                }
+            } else if after.len() < before.len() {
+                dropped.push(path.to_string());
+            }
+            return;
+        }
+        _ => return,
+    };
+    let key_path = |key: &str| {
+        if path.is_empty() {
+            key.to_string()
+        } else {
+            format!("{path}.{key}")
+        }
     };
     for (key, after_value) in after {
         match before.get(key) {
-            None => filled.push(format!("{prefix}{key}")),
+            None => filled.push(key_path(key)),
             Some(before_value) => {
-                collect(
-                    before_value,
-                    after_value,
-                    &format!("{prefix}{key}."),
-                    filled,
-                    dropped,
-                );
+                collect(before_value, after_value, &key_path(key), filled, dropped);
             }
         }
     }
     for key in before.keys().filter(|key| !after.contains_key(*key)) {
-        dropped.push(format!("{prefix}{key}"));
+        dropped.push(key_path(key));
     }
 }
 
@@ -105,9 +125,24 @@ mod tests {
     }
 
     #[test]
-    fn arrays_of_objects_are_leaves() {
-        let (filled, dropped) = diff(json!({"v": [{"x": 1}]}), json!({"v": [{"x": 1, "y": 2}]}));
-        assert!(filled.is_empty() && dropped.is_empty());
+    fn lists_of_equal_length_are_compared_element_by_element_and_report_once() {
+        let (filled, dropped) = diff(
+            json!({"v": [{"x": 1, "old": 2}, {"x": 3, "old": 4}], "n": [[{"a": 1}]]}),
+            json!({"v": [{"x": 1, "y": 2}, {"x": 3, "y": 2}], "n": [[{"a": 1, "b": 2}]]}),
+        );
+        assert_eq!(filled, ["n[][].b", "v[].y"]);
+        assert_eq!(dropped, ["v[].old"]);
+    }
+
+    #[test]
+    fn a_shorter_list_is_dropped_and_a_longer_one_is_not_reported() {
+        let short = json!({"v": [{"x": 1}]});
+        let long = json!({"v": [{"x": 1}, {"x": 2}]});
+        assert_eq!(
+            diff(long.clone(), short.clone()),
+            (vec![], vec!["v".to_string()])
+        );
+        assert_eq!(diff(short, long), (vec![], vec![]));
     }
 
     #[test]

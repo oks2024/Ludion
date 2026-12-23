@@ -84,6 +84,18 @@ const RUN_LENGTH: u64 = 3;
 /// (`runs += 1`, unlock earned) and call [`Profile::save`] once; the engine drains the request at the
 /// frame boundary and persists it when a host enabled persistence.
 fn play_run(world: &mut World, ctx: &SystemCtx) {
+    // What the load did to the save, for a game to tell the player: read it here, before any
+    // recording starts, since a replay sees an empty report.
+    if ctx.frame.as_u64() == 0
+        && let Some(load) = world.resource::<ProfileLoad>()
+    {
+        for entry in &load.migration().entries {
+            if let ProfileMigrationEntry::Reset { reason, .. } = entry {
+                println!("the save could not be read, so this is a fresh start: {reason}");
+            }
+        }
+    }
+
     // (a) Derive each fighter's starting weapon from the profile-at-start, on the first tick only.
     if ctx.frame.as_u64() == 0 {
         let unlocked = world

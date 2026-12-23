@@ -1001,6 +1001,20 @@ fn refused_reason(engine: &Engine) -> String {
     }
 }
 
+/// A later format may reshape the whole envelope, not just bump the number.
+pub(super) fn unknown_newer_format(path: &Path) {
+    std::fs::write(path, r#"{"format":99,"worlds":[]}"#).unwrap();
+}
+
+#[test]
+fn a_reshaped_newer_disk_slot_is_refused_as_newer() {
+    refused_load_leaves_the_world_alone(
+        "disk-reshaped",
+        RefusalKind::OtherBuild,
+        unknown_newer_format,
+    );
+}
+
 #[test]
 fn a_persisted_slot_continues_after_a_relaunch_and_the_file_stays() {
     let dir = fresh_dir("disk-continue");
@@ -1109,6 +1123,27 @@ pub(super) fn edit_file(path: &Path, edit: impl FnOnce(&mut Value)) {
     std::fs::write(path, serde_json::to_string(&file).unwrap()).unwrap();
 }
 
+/// Changes one digit of the `Tally` sum a save holds, as a flipped bit would.
+pub(super) fn change_a_digit(path: &Path) {
+    let mut bytes = std::fs::read(path).unwrap();
+    let key = b"\"sum\":";
+    let at = bytes.windows(key.len()).position(|w| w == key).unwrap() + key.len();
+    bytes[at] = if bytes[at] == b'9' {
+        b'8'
+    } else {
+        bytes[at] + 1
+    };
+    std::fs::write(path, bytes).unwrap();
+}
+
+/// Edits the slot document and drops the checksum, so only the restore can refuse it.
+pub(super) fn edit_slot(path: &Path, edit: impl FnOnce(&mut Value)) {
+    edit_file(path, |file| {
+        edit(&mut file["slot"]);
+        file.as_object_mut().unwrap().remove("body_hash");
+    });
+}
+
 pub(super) fn foreign_build(path: &Path) {
     edit_file(path, |file| {
         file["build"]["engine_version"] = json!("0.0.0-old");
@@ -1127,8 +1162,30 @@ pub(super) fn newer_format(path: &Path) {
 fn a_disk_slot_that_no_longer_restores_is_unreadable() {
     // The envelope still reads; only the restore looks at the slot document's own format.
     refused_load_leaves_the_world_alone("disk-unrestorable", RefusalKind::Unreadable, |path| {
-        edit_file(path, |file| file["slot"]["format"] = json!(99));
+        edit_slot(path, |slot| slot["format"] = json!(99));
     });
+}
+
+#[test]
+fn a_disk_slot_with_a_changed_value_is_damaged() {
+    refused_load_leaves_the_world_alone("disk-damaged", RefusalKind::Unreadable, change_a_digit);
+    boot_refuses(
+        "boot-damaged",
+        RefusalKind::Unreadable,
+        "checksum",
+        change_a_digit,
+    );
+}
+
+#[test]
+fn a_disk_slot_without_a_body_hash_still_loads() {
+    let dir = fresh_dir("disk-no-hash");
+    let captured = persist_a(&dir);
+    edit_file(&checkpoint_file(&dir), |file| {
+        assert!(file.as_object_mut().unwrap().remove("body_hash").is_some());
+    });
+    let mut engine = boot(persisting(&dir, script(&[(3, Act::LoadDisk)])));
+    assert_eq!(trace(&mut engine, 4)[3], captured);
 }
 
 #[test]

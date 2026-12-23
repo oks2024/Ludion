@@ -513,7 +513,10 @@ fn one_suspend_gives_one_resume() {
     b.advance_live();
     assert!(matches!(
         last_resume(&b),
-        Some(ResumeOutcome::Refused { .. })
+        Some(ResumeOutcome::Refused {
+            kind: ludion_engine::RefusalKind::Unreadable,
+            ..
+        })
     ));
     assert_eq!(b.run_save_error().unwrap().code.as_str(), "L1401");
     assert_eq!(backups(&dir), 0, "there was no file to back up");
@@ -559,7 +562,7 @@ fn assert_refused(dir: &Path, reason_has: &str, mut b: Engine) {
     b.advance_live();
     twin.advance_live();
 
-    let Some(ResumeOutcome::Refused { reason }) = last_resume(&b) else {
+    let Some(ResumeOutcome::Refused { reason, .. }) = last_resume(&b) else {
         panic!("expected a refusal, got {:?}", last_resume(&b));
     };
     assert!(reason.contains(reason_has), "{reason}");
@@ -601,7 +604,29 @@ fn a_changed_component_schema_refuses_with_l1401_and_a_backup() {
         registry.register::<WiderGear>("Gear")?;
         Ok(())
     }));
-    assert_refused(&dir, "schemas changed", b);
+    assert_refused(&dir, "the game's `Gear` changed since", b);
+}
+
+#[test]
+fn a_suspend_file_without_component_hashes_resumes() {
+    let dir = fresh_dir("resume-no-components");
+    let mut a = boot_tally(tally_game(&dir, true).system("suspend", suspend_at_five));
+    for _ in 0..=SUSPEND_FRAME {
+        a.advance_live();
+    }
+    let mut envelope = read_envelope(&dir);
+    let build = envelope["build"].as_object_mut().unwrap();
+    assert!(build.remove("components").is_some());
+    write(&dir, "save/suspend.json", &envelope.to_string());
+
+    let mut b = boot_tally(tally_game(&dir, true));
+    request_resume(&mut b);
+    b.advance_live();
+    assert!(
+        matches!(last_resume(&b), Some(ResumeOutcome::Resumed { .. })),
+        "{:?}",
+        last_resume(&b)
+    );
 }
 
 #[test]
@@ -719,4 +744,576 @@ fn a_resume_consumes_the_file_and_a_crashed_resume_is_backed_up_at_boot() {
         })
         .count();
     assert_eq!(kept, 1);
+}
+
+// --- refused, unreadable and damaged files ----------------------------------------------------
+
+use super::checkpoints::change_a_digit;
+use super::player_profile::{backups_of, block_backup};
+use ludion_engine::RefusalKind;
+
+fn suspend_file(dir: &Path) -> PathBuf {
+    dir.join("save/suspend.json")
+}
+
+fn request_suspend(engine: &mut Engine) {
+    engine
+        .world_mut()
+        .resource_mut::<RunSave>()
+        .unwrap()
+        .suspend();
+    engine.advance_live();
+}
+
+fn request_discard(engine: &mut Engine) {
+    engine
+        .world_mut()
+        .resource_mut::<RunSave>()
+        .unwrap()
+        .discard();
+    engine.advance_live();
+}
+
+fn boot_on(dir: &Path) -> Engine {
+    boot_tally(tally_game(dir, true))
+}
+
+/// The last run-save error's code and help.
+fn run_error(engine: &Engine) -> (String, String) {
+    let error = engine.run_save_error().expect("a run-save error");
+    (
+        error.code.as_str().to_string(),
+        error.help.clone().unwrap_or_default(),
+    )
+}
+
+/// Asks for a resume and checks the refusal's kind and `L1401`, and that the world did not move.
+fn resume_refused(engine: &mut Engine, kind: RefusalKind) -> String {
+    let mut twin = boot_tally(tally_game(&fresh_dir("refused-twin"), false));
+    while twin.frame() < engine.frame() {
+        twin.advance_live();
+    }
+    let same = engine.world_hash().unwrap() == twin.world_hash().unwrap();
+    request_resume(engine);
+    engine.advance_live();
+    twin.advance_live();
+    if same {
+        assert_eq!(engine.world_hash().unwrap(), twin.world_hash().unwrap());
+    }
+    assert_eq!(engine.run_save_error().unwrap().code.as_str(), "L1401");
+    match last_resume(engine) {
+        Some(ResumeOutcome::Refused { kind: got, reason }) => {
+            assert_eq!(got, kind, "{reason}");
+            reason
+        }
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+}
+
+fn resumed(engine: &mut Engine) {
+    request_resume(engine);
+    engine.advance_live();
+    assert!(
+        matches!(last_resume(engine), Some(ResumeOutcome::Resumed { .. })),
+        "{:?}",
+        last_resume(engine)
+    );
+}
+
+fn made_newer(path: &Path) -> Vec<u8> {
+    let text = std::fs::read_to_string(path).unwrap();
+    let newer = text.replacen("\"format\":1,", "\"format\":2,", 1);
+    assert_ne!(text, newer);
+    std::fs::write(path, &newer).unwrap();
+    newer.into_bytes()
+}
+
+/// The one backup of `path` holds `bytes`.
+fn assert_kept(path: &Path, bytes: &[u8]) {
+    let kept = backups_of(path);
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(std::fs::read(path.with_file_name(&kept[0])).unwrap(), bytes);
+}
+
+#[test]
+fn a_changed_component_value_is_refused_as_damaged_and_backed_up() {
+    let dir = fresh_dir("damaged");
+    suspended_run(&dir, false);
+    let file = suspend_file(&dir);
+    change_a_digit(&file);
+    let bytes = std::fs::read(&file).unwrap();
+
+    let built = tally_game(&dir, true).build().unwrap();
+    assert_eq!(run_error(&built).0, "L1401");
+    let mut b = boot_on(&dir);
+    let info = pending(&b).expect("the envelope still reads");
+    assert_eq!(info.refusal, Some(RefusalKind::Unreadable));
+    assert_eq!(std::fs::read(&file).unwrap(), bytes, "boot moves nothing");
+
+    let reason = resume_refused(&mut b, RefusalKind::Unreadable);
+    assert!(reason.contains("checksum"), "{reason}");
+    assert!(!file.exists());
+    assert_kept(&file, &bytes);
+    assert!(pending(&b).is_none());
+}
+
+#[test]
+fn a_file_without_a_body_hash_still_resumes() {
+    let dir = fresh_dir("no-hash");
+    suspended_run(&dir, false);
+    let file = suspend_file(&dir);
+    assert!(read_envelope(&dir).get("body_hash").is_some());
+    let mut value = read_envelope(&dir);
+    value.as_object_mut().unwrap().remove("body_hash");
+    std::fs::write(&file, serde_json::to_string(&value).unwrap()).unwrap();
+
+    let mut b = boot_on(&dir);
+    assert_eq!(pending(&b).unwrap().refusal, None);
+    resumed(&mut b);
+}
+
+#[test]
+fn a_garbled_file_is_reported_at_boot_and_left_in_place() {
+    let dir = fresh_dir("garbled-boot");
+    write(&dir, "save/suspend.json", "{ not json");
+    let b = boot_on(&dir);
+    assert!(pending(&b).is_none());
+    assert_eq!(std::fs::read(suspend_file(&dir)).unwrap(), b"{ not json");
+    assert!(backups_of(&suspend_file(&dir)).is_empty());
+
+    let built = tally_game(&dir, true).build().unwrap();
+    assert_eq!(run_error(&built).0, "L1401");
+}
+
+#[test]
+fn a_newer_format_run_stays_in_place_until_a_write_backs_it_up() {
+    for act in ["suspend", "discard"] {
+        let dir = fresh_dir(&format!("newer-{act}"));
+        suspended_run(&dir, false);
+        let file = suspend_file(&dir);
+        let bytes = made_newer(&file);
+
+        let built = tally_game(&dir, true).build().unwrap();
+        assert_eq!(run_error(&built).0, "L1401");
+        let mut b = boot_on(&dir);
+        assert_eq!(
+            pending(&b).unwrap().refusal,
+            Some(RefusalKind::OtherBuild),
+            "{act}"
+        );
+        let reason = resume_refused(&mut b, RefusalKind::OtherBuild);
+        assert!(reason.contains("newer version"), "{reason}");
+        assert_eq!(std::fs::read(&file).unwrap(), bytes);
+        assert!(backups_of(&file).is_empty());
+        assert_eq!(pending(&b).unwrap().refusal, Some(RefusalKind::OtherBuild));
+
+        if act == "suspend" {
+            request_suspend(&mut b);
+            assert_eq!(pending(&b).unwrap().refusal, None);
+            assert_eq!(read_envelope(&dir)["format"], 1);
+        } else {
+            request_discard(&mut b);
+            assert!(pending(&b).is_none());
+            assert!(!file.exists());
+        }
+        assert!(b.run_save_error().is_none(), "{:?}", b.run_save_error());
+        assert_kept(&file, &bytes);
+    }
+}
+
+#[test]
+fn a_newer_format_with_unknown_fields_is_another_build_and_stays() {
+    let dir = fresh_dir("newer-unknown");
+    write(&dir, "save/suspend.json", "{\"format\":2,\"worlds\":[]}");
+    let mut b = boot_on(&dir);
+    assert!(pending(&b).is_none());
+    let reason = resume_refused(&mut b, RefusalKind::OtherBuild);
+    assert!(reason.contains("newer version"), "{reason}");
+    assert_eq!(
+        std::fs::read(suspend_file(&dir)).unwrap(),
+        b"{\"format\":2,\"worlds\":[]}"
+    );
+    assert!(backups_of(&suspend_file(&dir)).is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_run_that_cannot_be_read_stays_until_it_can_or_a_write_keeps_it() {
+    use super::player_profile::unlock;
+    use std::os::unix::fs::PermissionsExt;
+    let lock = |path: &Path| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o000)).unwrap();
+    };
+
+    let dir = fresh_dir("locked");
+    suspended_run(&dir, false);
+    let file = suspend_file(&dir);
+    let bytes = std::fs::read(&file).unwrap();
+    lock(&file);
+    if std::fs::read(&file).is_ok() {
+        return; // root reads it all the same
+    }
+
+    let mut b = boot_on(&dir);
+    assert!(pending(&b).is_none());
+    resume_refused(&mut b, RefusalKind::Unreadable);
+    assert!(file.exists());
+    assert!(backups_of(&file).is_empty());
+
+    unlock(&file);
+    let mut c = boot_on(&dir);
+    resumed(&mut c);
+
+    std::fs::write(&file, &bytes).unwrap();
+    lock(&file);
+    let mut d = boot_on(&dir);
+    request_suspend(&mut d);
+    assert!(d.run_save_error().is_none(), "{:?}", d.run_save_error());
+    let kept = file.with_file_name("suspend.json.bak.unread-1");
+    unlock(&kept);
+    assert_eq!(std::fs::read(&kept).unwrap(), bytes);
+    assert_eq!(read_envelope(&dir)["format"], 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_save_folder_that_cannot_be_written_keeps_the_run() {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |path: &Path, bits| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(bits)).unwrap();
+    };
+
+    let dir = fresh_dir("read-only");
+    suspended_run(&dir, false);
+    let file = suspend_file(&dir);
+    let bytes = std::fs::read(&file).unwrap();
+    let mut b = boot_on(&dir);
+    let save = dir.join("save");
+    mode(&save, 0o500);
+    if std::fs::write(save.join("probe"), "").is_ok() {
+        mode(&save, 0o700);
+        return; // root writes all the same
+    }
+
+    resume_refused(&mut b, RefusalKind::Other);
+    let (_, help) = run_error(&b);
+    assert!(!help.contains(".bak"), "{help}");
+    assert!(pending(&b).is_some());
+
+    // A resume that could not park the file marks it, so the discard backs it up and cannot.
+    request_discard(&mut b);
+    assert_eq!(run_error(&b).0, "L1400");
+    assert!(pending(&b).is_some());
+
+    // A fresh engine knows the file is good, so its discard is a plain delete.
+    let mut c = boot_on(&dir);
+    request_discard(&mut c);
+    let (code, help) = run_error(&c);
+    assert_eq!(code, "L1400");
+    assert!(help.contains("discard()"), "{help}");
+    assert!(pending(&c).is_some());
+    assert_eq!(std::fs::read(&file).unwrap(), bytes);
+
+    mode(&save, 0o700);
+    resumed(&mut b);
+}
+
+#[test]
+fn a_blocked_backup_stops_the_write_and_the_discard() {
+    let dir = fresh_dir("blocked");
+    suspended_run(&dir, false);
+    let file = suspend_file(&dir);
+    let bytes = made_newer(&file);
+    let backup = block_backup(&file);
+    let mut b = boot_on(&dir);
+
+    for request in [request_suspend as fn(&mut Engine), request_discard] {
+        request(&mut b);
+        let (code, help) = run_error(&b);
+        assert_eq!(code, "L1400");
+        assert!(help.contains(&backup.display().to_string()), "{help}");
+        assert_eq!(std::fs::read(&file).unwrap(), bytes);
+        assert_eq!(pending(&b).unwrap().refusal, Some(RefusalKind::OtherBuild));
+    }
+
+    std::fs::remove_dir(&backup).unwrap();
+    request_suspend(&mut b);
+    assert!(b.run_save_error().is_none());
+    assert_kept(&file, &bytes);
+    assert_eq!(read_envelope(&dir)["format"], 1);
+    request_discard(&mut b);
+    assert!(!file.exists());
+    assert!(b.run_save_error().is_none());
+}
+
+#[test]
+fn a_refused_resume_whose_backup_is_blocked_keeps_the_run() {
+    let dir = fresh_dir("resume-blocked");
+    write(&dir, "save/suspend.json", "{ not json");
+    let file = suspend_file(&dir);
+    let backup = block_backup(&file);
+    let mut b = boot_on(&dir);
+    let reason = resume_refused(&mut b, RefusalKind::Unreadable);
+    assert!(reason.contains("left in place"), "{reason}");
+    let (_, help) = run_error(&b);
+    assert!(help.contains(&backup.display().to_string()), "{help}");
+    assert_eq!(std::fs::read(&file).unwrap(), b"{ not json");
+}
+
+/// Passes every check of the envelope and fails in the restore itself.
+fn unrestorable(dir: &Path) -> Vec<u8> {
+    let mut value = read_envelope(dir);
+    value["snapshot"]["format"] = json!(99);
+    value.as_object_mut().unwrap().remove("body_hash");
+    let text = serde_json::to_string(&value).unwrap();
+    std::fs::write(suspend_file(dir), &text).unwrap();
+    text.into_bytes()
+}
+
+#[test]
+fn a_run_the_restore_refuses_goes_back_and_is_backed_up() {
+    for blocked in [false, true] {
+        let dir = fresh_dir(&format!("unrestorable-{blocked}"));
+        suspended_run(&dir, false);
+        let bytes = unrestorable(&dir);
+        let file = suspend_file(&dir);
+        let backup = blocked.then(|| block_backup(&file));
+        let mut b = boot_on(&dir);
+        resume_refused(&mut b, RefusalKind::Unreadable);
+        assert!(!dir.join("save/suspend.json.resuming").exists());
+        match backup {
+            Some(_) => {
+                assert_eq!(std::fs::read(&file).unwrap(), bytes);
+                assert_eq!(pending(&b).unwrap().refusal, Some(RefusalKind::Unreadable));
+            }
+            None => {
+                assert!(!file.exists());
+                assert_kept(&file, &bytes);
+                assert!(pending(&b).is_none());
+            }
+        }
+    }
+}
+
+#[test]
+fn an_old_parked_file_is_backed_up_before_a_resume_takes_its_name() {
+    let dir = fresh_dir("old-parked");
+    suspended_run(&dir, false);
+    let mut b = boot_on(&dir);
+    let parked = dir.join("save/suspend.json.resuming");
+    std::fs::write(&parked, "older run").unwrap();
+    resumed(&mut b);
+    assert!(!parked.exists());
+    assert_kept(&parked, b"older run");
+}
+
+#[test]
+fn a_parked_file_that_cannot_be_backed_up_stops_the_resume() {
+    let dir = fresh_dir("parked-blocked");
+    suspended_run(&dir, false);
+    let file = suspend_file(&dir);
+    let bytes = std::fs::read(&file).unwrap();
+    let parked = dir.join("save/suspend.json.resuming");
+    std::fs::write(&parked, "older run").unwrap();
+    let backup = block_backup(&parked);
+
+    let mut b = boot_on(&dir);
+    assert_eq!(std::fs::read(&parked).unwrap(), b"older run");
+    resume_refused(&mut b, RefusalKind::Other);
+    let (_, help) = run_error(&b);
+    assert!(help.contains(&backup.display().to_string()), "{help}");
+    assert_eq!(std::fs::read(&file).unwrap(), bytes);
+    assert_eq!(std::fs::read(&parked).unwrap(), b"older run");
+    assert!(pending(&b).is_some());
+}
+
+#[test]
+fn a_write_that_fails_after_the_backup_leaves_no_pending_run() {
+    let dir = fresh_dir("write-after-backup");
+    suspended_run(&dir, false);
+    let file = suspend_file(&dir);
+    let bytes = made_newer(&file);
+    let mut b = boot_on(&dir);
+    // Every temp name this process can use for the next writes is taken by a folder.
+    for n in 0..4096 {
+        std::fs::create_dir(dir.join(format!("save/.suspend.json.{}.{n}.tmp", std::process::id())))
+            .unwrap();
+    }
+    request_suspend(&mut b);
+    let (code, help) = run_error(&b);
+    assert_eq!(code, "L1400");
+    let kept = backups_of(&file);
+    assert_eq!(kept.len(), 1);
+    assert!(help.contains(&kept[0]), "{help}");
+    assert!(!file.exists());
+    assert_kept(&file, &bytes);
+    assert!(pending(&b).is_none());
+}
+
+#[test]
+fn a_scene_load_does_not_forget_that_the_file_needs_a_backup() {
+    let dir = fresh_dir("mark-kept");
+    write(&dir, "save/suspend.json", "{ not json");
+    let mut b = boot_on(&dir);
+    b.load_inline_scene(TALLY_HUB).unwrap();
+    request_suspend(&mut b);
+    assert!(b.run_save_error().is_none());
+    assert_kept(&suspend_file(&dir), b"{ not json");
+}
+
+#[test]
+fn a_file_this_engine_does_not_know_is_backed_up_before_a_write_or_a_discard() {
+    for act in [request_suspend as fn(&mut Engine), request_discard] {
+        let dir = fresh_dir("unknown-file");
+        let mut b = boot_on(&dir);
+        // Another process wrote it after this one booted.
+        write(&dir, "save/suspend.json", "someone else's");
+        act(&mut b);
+        assert!(b.run_save_error().is_none(), "{:?}", b.run_save_error());
+        assert_kept(&suspend_file(&dir), b"someone else's");
+    }
+}
+
+#[test]
+fn the_engines_own_suspends_make_no_backup() {
+    let dir = fresh_dir("own-suspends");
+    let mut b = boot_on(&dir);
+    request_suspend(&mut b);
+    request_suspend(&mut b);
+    assert!(backups_of(&suspend_file(&dir)).is_empty());
+    assert_eq!(read_envelope(&dir)["frame"], 1);
+}
+
+#[test]
+fn a_run_that_cannot_be_captured_changes_nothing() {
+    #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+    struct Wobble(f32);
+
+    let dir = fresh_dir("capture-fails");
+    suspended_run(&dir, false);
+    let file = suspend_file(&dir);
+    let bytes = std::fs::read(&file).unwrap();
+    let mut b = boot_tally(
+        tally_game(&dir, true)
+            .components(|registry| {
+                registry.register::<Wobble>("Wobble")?;
+                Ok(())
+            })
+            .system("poison", |world: &mut World, _: &SystemCtx| {
+                let ids: Vec<_> = world.entities().collect();
+                for id in ids {
+                    world.insert(id, Wobble(f32::NAN)).unwrap();
+                }
+            }),
+    );
+    request_suspend(&mut b);
+    assert_eq!(run_error(&b).0, "L1400");
+    assert_eq!(std::fs::read(&file).unwrap(), bytes);
+    assert!(backups_of(&file).is_empty());
+    assert!(pending(&b).is_some());
+}
+
+// --- a file replaced after boot ----------------------------------------------------------------
+
+/// A valid run of the same game, further on than `suspended_run`'s, as another machine writes it.
+fn run_from_elsewhere(label: &str) -> Vec<u8> {
+    let dir = fresh_dir(label);
+    let mut engine = boot_on(&dir);
+    for _ in 0..9 {
+        engine.advance_live();
+    }
+    request_suspend(&mut engine);
+    std::fs::read(suspend_file(&dir)).unwrap()
+}
+
+#[test]
+fn a_run_that_replaced_the_known_one_is_backed_up_first() {
+    for (act, label) in [
+        (request_suspend as fn(&mut Engine), "suspend"),
+        (request_discard, "discard"),
+    ] {
+        let dir = fresh_dir(&format!("replaced-{label}"));
+        suspended_run(&dir, false);
+        let file = suspend_file(&dir);
+        let mut b = boot_on(&dir);
+        let other = run_from_elsewhere(&format!("elsewhere-{label}"));
+        assert_ne!(std::fs::read(&file).unwrap(), other);
+        std::fs::write(&file, &other).unwrap();
+
+        act(&mut b);
+        assert!(b.run_save_error().is_none(), "{:?}", b.run_save_error());
+        assert_kept(&file, &other);
+    }
+}
+
+#[test]
+fn a_replaced_run_whose_backup_is_blocked_is_left_alone() {
+    for (act, label) in [
+        (request_suspend as fn(&mut Engine), "suspend"),
+        (request_discard, "discard"),
+    ] {
+        let dir = fresh_dir(&format!("replaced-blocked-{label}"));
+        suspended_run(&dir, false);
+        let file = suspend_file(&dir);
+        let mut b = boot_on(&dir);
+        let other = run_from_elsewhere(&format!("elsewhere-blocked-{label}"));
+        std::fs::write(&file, &other).unwrap();
+        let backup = block_backup(&file);
+
+        act(&mut b);
+        let (code, help) = run_error(&b);
+        assert_eq!(code, "L1400");
+        assert!(help.contains(&backup.display().to_string()), "{help}");
+        assert_eq!(std::fs::read(&file).unwrap(), other);
+        assert!(pending(&b).is_some());
+
+        std::fs::remove_dir(&backup).unwrap();
+        act(&mut b);
+        assert!(b.run_save_error().is_none());
+        assert_kept(&file, &other);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_known_run_that_can_no_longer_be_read_is_moved_aside_first() {
+    use super::player_profile::unlock;
+    use std::os::unix::fs::PermissionsExt;
+
+    for (act, label) in [
+        (request_suspend as fn(&mut Engine), "suspend"),
+        (request_discard, "discard"),
+    ] {
+        let dir = fresh_dir(&format!("known-locked-{label}"));
+        suspended_run(&dir, false);
+        let file = suspend_file(&dir);
+        let bytes = std::fs::read(&file).unwrap();
+        let mut b = boot_on(&dir);
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read(&file).is_ok() {
+            return; // root reads it all the same
+        }
+        act(&mut b);
+        assert!(b.run_save_error().is_none(), "{:?}", b.run_save_error());
+        let kept = file.with_file_name("suspend.json.bak.unread-1");
+        unlock(&kept);
+        assert_eq!(std::fs::read(&kept).unwrap(), bytes);
+    }
+}
+
+#[test]
+fn the_known_run_is_replaced_and_deleted_without_a_backup() {
+    let dir = fresh_dir("known-own");
+    let mut b = boot_on(&dir);
+    request_suspend(&mut b);
+    request_suspend(&mut b);
+    request_discard(&mut b);
+    assert!(backups_of(&suspend_file(&dir)).is_empty());
+    assert!(!suspend_file(&dir).exists());
+
+    suspended_run(&dir, false);
+    let mut c = boot_on(&dir);
+    request_discard(&mut c);
+    assert!(backups_of(&suspend_file(&dir)).is_empty());
+    assert!(!suspend_file(&dir).exists());
 }

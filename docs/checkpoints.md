@@ -127,7 +127,7 @@ fn continue_logic(world: &mut World, _ctx: &SystemCtx) {
 - A load is **not consumed**: the file stays, the slot also lands in the store, and `restore(name)` after it works, so dying after a Continue returns to the threshold. The live profile is kept and the clock is rebased as on any restore.
 - **The frame never moves back.** A Continue usually runs at a title-screen frame below the slot's: the frame jumps forward to the slot's, so `game_frame` equals the slot's. Input injected for frames in between is dropped; held input stays.
 - Disk only on a persisting host (`persist_profile`). Elsewhere `persist` only updates `disk()` and `load_disk()` is `Refused` ("this host keeps no saves"); tests and replays never touch disk.
-- **Strict refusal.** A garbled or newer-format file, one written by another build (engine version, component or data schemas, projectile pool), or an invalid name is `L4209` at boot or at `load_disk`, and so is a slot that no longer restores, at `load_disk` only: the file is renamed to `checkpoint.json.bak.<hash>`, `disk()` becomes `None`, and the world is untouched. A file that cannot be read is left where it is (`L4209`); the next `persist` or `discard_disk` moves it aside first (to `.bak.<hash>` if it reads by then, else to `checkpoint.json.bak.unread-<n>`). If a backup fails, the file is left in place and each `persist` or `discard_disk` retries it first, writing and deleting nothing (`L4208`, naming the path to move away) until it succeeds. While a recording is open the load is refused (`L4209`) with the file **kept** and no backup: stop the recording first. A game can let a file from an older build of itself load: § Across a game update.
+- **Strict refusal.** A garbled or newer-format file, one written by another build (engine version, component or data schemas, projectile pool), or an invalid name is `L4209` at boot or at `load_disk`, and so is a slot that no longer restores, at `load_disk` only: the file is renamed to `checkpoint.json.bak.<hash>`, `disk()` becomes `None`, and the world is untouched. A file that cannot be read is left where it is (`L4209`); the next `persist` or `discard_disk` moves it aside first (to `.bak.<hash>` if it reads by then, else to `checkpoint.json.bak.unread-<n>`). If a backup fails, the file is left in place and each `persist` or `discard_disk` retries it first, writing and deleting nothing (`L4208`, naming the path to move away) until it succeeds. While a recording is open the load is refused (`L4209`) with the file **kept** and no backup: stop the recording first. The file carries `body_hash` over the bytes of its world (`slot`); a mismatch is refused as damaged (`Unreadable`), under `DiskDrift::Migrate` too, and for a named file at boot. To load a file edited by hand, remove `body_hash`. A game can let a file from an older build of itself load: § Across a game update.
 - `disk()` is **disk input**, like `RunSave::pending()`: a replay and a playback see `None`. Read it on the title screen, before a recording starts. A continued run cannot be recorded from the loaded state (a recording starts from scene text).
 - A write is crash-durable, so a quit mid-write keeps the previous file. A failed write or delete is `L4208`; the next request retries.
 
@@ -152,9 +152,9 @@ fn save_menu_logic(world: &mut World, _ctx: &SystemCtx) {
 }
 ```
 
-- `files()` lists `CheckpointFileInfo { name, refusal, header }` sorted by name: every file read at boot or written since. `refusal: None` means the file passed the strict read; a load can still refuse. `header` is `CheckpointFileHeader { frame, game_frame, scene, slot, summary, build }`, `None` when the file is unreadable; `summary` is the game's own text.
+- `files()` lists `CheckpointFileInfo { name, refusal, header }` sorted by name: every file read at boot or written since. `refusal: None` means the file passed the strict read; a load can still refuse. `header` is `CheckpointFileHeader { frame, game_frame, scene, slot, summary, build }`, `None` when its envelope does not parse; `summary` is the game's own text.
 - **Live or slot.** `persist_file` writes the world at the boundary; it holds no slot and `max_slots` does not apply. `load_file` of it leaves the store alone (`slot` is `None`). A `persist_slot_file` file lands in the store under that slot's name, so `restore(name)` works after it; a full store is `L4201` and the file is kept.
-- **Boot.** A persisting host reads every file's envelope, not its world. A refused one is reported (`L4209`) and **kept**, listed with its `refusal`, so a menu can show "made by another build". It does not set `disk_error()`.
+- **Boot.** A persisting host parses every file's envelope, not its world, though it hashes each world to check it. A refused one is reported (`L4209`) and **kept**, listed with its `refusal`, so a menu can show "made by another build". It does not set `disk_error()`.
 - **Load.** `load_file` refuses like `load_disk`, with the same `kind`s: a garbled, newer, other-build or unrestorable file is renamed to `<name>.json.bak.<hash>` and leaves the list (if the rename fails, or the file cannot be read, it stays where it is and listed with its `refusal`, and the next write to it backs it up first); while recording the file is kept (`Recording`); a missing file is `Unreadable`. `last_restore()` names the file.
 - **Drain order.** After every capture: `discard_disk`, each `discard_file`, `persist`, then each `persist_file`/`persist_slot_file` in call order, then the last restore. A live write therefore holds the world from before a same-frame restore.
 - A host that keeps no saves writes nothing and only updates `files()`. A replay or playback sees an empty list, so read it in a menu, not in the simulation of a recorded run. Files never enter the `WorldHash` or the snapshot.
@@ -162,6 +162,12 @@ fn save_menu_logic(world: &mut World, _ctx: &SystemCtx) {
 ### Across a game update
 
 `EngineBuilder::checkpoint_disk_drift` says what a disk load does with a file whose **game schema** or **projectile config** differs from this build's, for the Continue file and named files alike.
+
+An engine update alone can change the game schema, which holds the engine's built-in components too:
+by default it can refuse checkpoint files (and run saves) your game did not change. The `reason`
+names the components that changed, as the engine's or the game's (engine components only one build
+uses are listed without blame); a menu picks its words from `kind`
+(`CheckpointFileInfo::refusal`, `RestoreOutcome::Refused`, `SuspendInfo::refusal`).
 
 ```rust
 use ludion::prelude::*;
@@ -173,7 +179,7 @@ fn configure() -> EngineBuilder {
 }
 ```
 
-- **Migrates:** the file goes through the migration `engine.restore` uses. A field added since (give it `#[serde(default)]`) fills from its default; a component added since is simply absent; a bigger projectile pool is taken. A component must restore value for value, apart from fields it gained; a list entry, enum value or number that would change is a loss. A field gained by a struct inside a list fills too, but silently: `filled` names no path inside a list.
+- **Migrates:** the file goes through the migration `engine.restore` uses. A field added since (give it `#[serde(default)]`) fills from its default; a component added since is simply absent; a bigger projectile pool is taken. A component must restore value for value, apart from fields it gained; a list entry, enum value or number that would change is a loss. A field gained by a struct inside a list fills too, and `filled` names it `items[].field`.
 - **Still refused**, as `OtherBuild` with a backup: a component or field that is gone or no longer deserializes, solver state without physics settings, a projectile pool that is gone or too small, another engine version, a newer format. A renamed field counts as gone.
 - A number that changed between integer and float (`1` ↔ `1.0`) counts as changed.
 - A newly added `skip_serializing_if`, or a `null` that now serializes as absent, refuses the files that hold that value.

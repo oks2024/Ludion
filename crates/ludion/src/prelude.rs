@@ -11,7 +11,8 @@
 //!   [`code`] names the `L####` diagnostic codes.
 //! - **Player profile** — [`Profile`], the persistent save-state resource a game registers with
 //!   `EngineBuilder::profile::<P>` and mutates via `world.resource_mut::<Profile<P>>()`; call
-//!   `profile.save()` to request persistence.
+//!   `profile.save()` to request persistence. [`ProfileLoad`] says what the last load from disk
+//!   filled, dropped or reset ([`ProfileMigration`], [`ProfileMigrationEntry`]).
 //! - **Checkpoints** — [`Checkpoints`] (`EngineBuilder::checkpoints`): `capture`/`restore`/`discard`
 //!   a named in-memory slot at the frame boundary; the frame, input, profile and recording continue.
 //!   `persist_file`/`load_file` keep several named worlds on disk, listed as
@@ -19,8 +20,8 @@
 //!   [`RestoreEntry`] rows.
 //! - **Suspended run** — [`RunSave`] (`EngineBuilder::run_save`): `suspend()` writes the running
 //!   game to `save/suspend.json`; `pending()` reports [`SuspendInfo`] read at boot, stamped with a
-//!   [`BuildStamp`]; `resume()` restores it in place (strict, held input cleared) and
-//!   [`ResumeOutcome`] reports the result.
+//!   [`BuildStamp`] and carrying the [`RefusalKind`] of a refused file; `resume()` restores it in
+//!   place (strict, held input cleared) and [`ResumeOutcome`] reports the result.
 //! - **Run recording** — [`RunRecording`] (`EngineBuilder::run_recordings`): `start(name)` restarts
 //!   the run from the scene's text and records it to `<dir>/<name>.lrp`; `stop()` publishes it.
 //! - **Replay playback** — [`ReplayPlayback`] (`EngineBuilder::replay_playback`): `play(name, return_to)`
@@ -325,12 +326,12 @@ pub use ludion_engine::{
     AudioZoneReverb, AudioZoneShape, BlendClock, BlendCurve, BlendIn, BuildStamp, BulletKind, Bus,
     Camera, CameraOffset, CameraRig, CameraZone, CategoryGains, ChaseRig, CheckpointConfig,
     CheckpointFileHeader, CheckpointFileInfo, CheckpointInfo, Checkpoints, ClipAnchor, ClipEvent,
-    CloudMode, Clouds, Cover, CoverCandidate, CoverConfig, CoverEvents, CoverExposure,
-    CoverHoldReason, CoverHoldState, CoverHolder, CoverLevel, CoverLost, CoverNeighbour,
-    CoverRequest, CoverRest, CoverSpot, CoverThreat, CursorGrab, CursorLock, CursorMode,
-    DebugCategories, DebugPen, Decal, DecalBlend, DecalMap, DecalReceiverSet, Diagnostics,
-    DialogueConfig, DialogueEvents, DirectionalLight, DiskDrift, DocStore, DropShadow, EmitShape,
-    Engine, EngineBuilder, Environment, Fade, FirstPersonRig, FollowRig, FollowerMotion,
+    CloudMode, Clouds, ComponentHashes, Cover, CoverCandidate, CoverConfig, CoverEvents,
+    CoverExposure, CoverHoldReason, CoverHoldState, CoverHolder, CoverLevel, CoverLost,
+    CoverNeighbour, CoverRequest, CoverRest, CoverSpot, CoverThreat, CursorGrab, CursorLock,
+    CursorMode, DebugCategories, DebugPen, Decal, DecalBlend, DecalMap, DecalReceiverSet,
+    Diagnostics, DialogueConfig, DialogueEvents, DirectionalLight, DiskDrift, DocStore, DropShadow,
+    EmitShape, Engine, EngineBuilder, Environment, Fade, FirstPersonRig, FollowRig, FollowerMotion,
     FontLibrary, Framing, GameIdentity, GiDynamic, GroundMarker, GroundMarkerGrid,
     GroundMarkerShape, GroundMarkerStyle, HeardNoise, Hearing, IkTarget, IkTargets, Keep,
     KickConfig, LANE_ANCHOR, LANE_ERROR_FULL, LANE_FORWARD, LANE_LATERAL, LANE_OFF, LANE_ON,
@@ -350,42 +351,43 @@ pub use ludion_engine::{
     PerceptionConfig, PerceptionResults, PerceptionState, PlaybackControls, PlaybackInput,
     PlaybackOutcome, PlaybackSpeed, PointLight, PostProcess, PrefabApplied, PrefabInstance,
     PrefabPrewarm, PrefabReverted, ProbeCoverage, ProbeCoverageEntry, ProbeRefreeze, ProbeShape,
-    Profile, ProjectileConfig, ProjectileLook, ProjectileVisual, ProjectileVisuals, Projectiles,
-    Projection, QualityPreset, RampSpec, Recenter, ReflectionProbe, RefusalKind, ReloadRefusal,
-    RenderExtent, ReplayEntry, ReplayPlayback, ReplayPlaybackConfig, Require, Residue,
-    ResidueStore, RestoreEntry, RestoreOutcome, ResumeOutcome, ReverbPreset, RigCollision,
-    RigCollisionConfig, RigConfig, RigMode, RigState, Rumble, RumbleEffect, RunRecording,
-    RunRecordingConfig, RunSave, SceneSwitch, Sense, SequenceEvents, Settings, SettingsView,
-    ShakeConfig, Shutdown, SightPoint, SightSample, SightSampleRecord, SightTarget, SightZone,
-    SkinBone, SkyMode, SpotLight, Springs, Sprite, SpriteBlend, Static, Stimulus, StimulusRecord,
-    Subtitles, SurfaceNoise, SuspendInfo, SweepShape, SwitchTo, THRUST_CONTACT, THRUST_FORWARD,
-    THRUST_FREE, THRUST_LIMIT, THRUST_NORMAL, THRUST_PLANE, THRUST_STUCK, THRUST_VELOCITY, Text,
-    TextDecoration, TextOutline, TextShadow, TileAppearance, Tilemap, TimelineEntry, TrackRig,
-    Transform, TransformHierarchy, TurnSpec, UiAnchorBehind, UiAnchorShow, UiClipShape, UiClock,
-    UiEase, UiFocus, UiFocusDir, UiFocusGroup, UiFocusState, UiFocusable, UiGroup, UiLayout,
-    UiLayoutDirection, UiLayoutFit, UiList, UiListItem, UiPointerState, UiRect, UiScrollBar,
-    UiSlider, UiSliderDirection, UiSlot, UiSpan, UiText, UiTooltip, UiTooltipInterrupt,
-    UiTooltipSide, UiTooltipState, UiTooltipView, UiTween, UiTweenField, UiTweenRepeat,
-    UiTweenTrack, UiValue, UiValueStep, UiWorldAnchor, VOLLEY_MAX_BULLETS, VOLLEY_SALT,
-    VerticalAnchor, ViewRect, Viewmodel, ViewmodelLens, Visibility, Volley, VolleyCenter,
-    VolleyShape, WindowMode, WorldPose, ZoneSweep, add_fov_kick, add_kick, add_look,
-    add_look_counts, add_pan, add_trauma, add_zoom, advance_volleys, animation_events,
-    blend_clocks, builtin_registry, bullet_age, bullet_is_alive, bullet_position, camera_occluders,
-    camera_relative, camera_relative_yaw, character_fit, character_fit_ignoring, check_path,
-    cover_candidates, cover_neighbours, cover_update, crossfade, debug_draw, despawn_instance,
-    dialogue_update, drag_pan, edge_pan_stick, emit_noise, fade_ik_target, fade_layer,
-    first_person_eye, fits_character, forget, forget_all, glide_pan, lane_error_colour, lane_frame,
-    lane_relative, load_assembly, melee_step, move_character, move_character_with, move_characters,
-    move_thrust, nav_distance, nav_link_done, nav_path, nav_project, nav_random_point, nav_raycast,
-    nav_reachable, nav_steer, nav_update, orbit_eye, path_follow, path_follower_motion,
-    pending_push_displacement, perception_update, place_pan, play_layer, play_patterns, play_sound,
-    posed_joint_world, prepare_map, prepare_prefab, prewarm_prefab, probe_character_ground,
-    projectiles_step, push_character, reload_refusals, reparent, report_diagnostic,
-    report_full_diagnostic, report_stimulus, resize_character, resume_character, revert_prefab,
-    set_character_posture, set_clip_speed, set_layer_params, set_look, set_pan_cursor, show_pan,
-    snap_rig, spawn_map, spawn_prefab, spawn_projectile, stimuli, suspend_character,
-    switch_skin_to_ragdoll, switch_to_ragdoll, teleport_character, turn_character, unpack_prefab,
-    validate_pattern_docs, volley_hits, water_depth_at, wheel_zoom_pan, world_transform,
+    Profile, ProfileLoad, ProfileMigration, ProfileMigrationEntry, ProjectileConfig,
+    ProjectileLook, ProjectileVisual, ProjectileVisuals, Projectiles, Projection, QualityPreset,
+    RampSpec, Recenter, ReflectionProbe, RefusalKind, ReloadRefusal, RenderExtent, ReplayEntry,
+    ReplayPlayback, ReplayPlaybackConfig, Require, Residue, ResidueStore, RestoreEntry,
+    RestoreOutcome, ResumeOutcome, ReverbPreset, RigCollision, RigCollisionConfig, RigConfig,
+    RigMode, RigState, Rumble, RumbleEffect, RunRecording, RunRecordingConfig, RunSave,
+    SceneSwitch, Sense, SequenceEvents, Settings, SettingsView, ShakeConfig, Shutdown, SightPoint,
+    SightSample, SightSampleRecord, SightTarget, SightZone, SkinBone, SkyMode, SpotLight, Springs,
+    Sprite, SpriteBlend, Static, Stimulus, StimulusRecord, Subtitles, SurfaceNoise, SuspendInfo,
+    SweepShape, SwitchTo, THRUST_CONTACT, THRUST_FORWARD, THRUST_FREE, THRUST_LIMIT, THRUST_NORMAL,
+    THRUST_PLANE, THRUST_STUCK, THRUST_VELOCITY, Text, TextDecoration, TextOutline, TextShadow,
+    TileAppearance, Tilemap, TimelineEntry, TrackRig, Transform, TransformHierarchy, TurnSpec,
+    UiAnchorBehind, UiAnchorShow, UiClipShape, UiClock, UiEase, UiFocus, UiFocusDir, UiFocusGroup,
+    UiFocusState, UiFocusable, UiGroup, UiLayout, UiLayoutDirection, UiLayoutFit, UiList,
+    UiListItem, UiPointerState, UiRect, UiScrollBar, UiSlider, UiSliderDirection, UiSlot, UiSpan,
+    UiText, UiTooltip, UiTooltipInterrupt, UiTooltipSide, UiTooltipState, UiTooltipView, UiTween,
+    UiTweenField, UiTweenRepeat, UiTweenTrack, UiValue, UiValueStep, UiWorldAnchor,
+    VOLLEY_MAX_BULLETS, VOLLEY_SALT, VerticalAnchor, ViewRect, Viewmodel, ViewmodelLens,
+    Visibility, Volley, VolleyCenter, VolleyShape, WindowMode, WorldPose, ZoneSweep, add_fov_kick,
+    add_kick, add_look, add_look_counts, add_pan, add_trauma, add_zoom, advance_volleys,
+    animation_events, blend_clocks, builtin_registry, bullet_age, bullet_is_alive, bullet_position,
+    camera_occluders, camera_relative, camera_relative_yaw, character_fit, character_fit_ignoring,
+    check_path, cover_candidates, cover_neighbours, cover_update, crossfade, debug_draw,
+    despawn_instance, dialogue_update, drag_pan, edge_pan_stick, emit_noise, fade_ik_target,
+    fade_layer, first_person_eye, fits_character, forget, forget_all, glide_pan, lane_error_colour,
+    lane_frame, lane_relative, load_assembly, melee_step, move_character, move_character_with,
+    move_characters, move_thrust, nav_distance, nav_link_done, nav_path, nav_project,
+    nav_random_point, nav_raycast, nav_reachable, nav_steer, nav_update, orbit_eye, path_follow,
+    path_follower_motion, pending_push_displacement, perception_update, place_pan, play_layer,
+    play_patterns, play_sound, posed_joint_world, prepare_map, prepare_prefab, prewarm_prefab,
+    probe_character_ground, projectiles_step, push_character, reload_refusals, reparent,
+    report_diagnostic, report_full_diagnostic, report_stimulus, resize_character, resume_character,
+    revert_prefab, set_character_posture, set_clip_speed, set_layer_params, set_look,
+    set_pan_cursor, show_pan, snap_rig, spawn_map, spawn_prefab, spawn_projectile, stimuli,
+    suspend_character, switch_skin_to_ragdoll, switch_to_ragdoll, teleport_character,
+    turn_character, unpack_prefab, validate_pattern_docs, volley_hits, water_depth_at,
+    wheel_zoom_pan, world_transform,
 };
 pub use ludion_engine::{AnimEdge, AnimGate, AnimGraph, AnimGraphState, AnimState};
 pub use ludion_engine::{PlaybackClock, Playhead, Tween, TweenField, TweenTrack};

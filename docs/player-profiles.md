@@ -89,13 +89,19 @@ pattern — two runs on one save directory, the second booting on what the first
 
 ## Lenient migration: never rejects, never destroys
 
-Loading a profile always succeeds and never destroys a player's bytes. The migration report
-(`Engine::profile_migration()`, printed to stderr by `ludion::run` at boot) tells you what it did:
+Loading a profile always succeeds and changes nothing on disk that is not first kept: a persisting
+host backs a file up before a `save()` replaces bytes it could not load or fields it dropped. A value
+serde accepts but changes (a narrowed number, a catch-all enum variant) is not detected. The
+migration report (`Engine::profile_migration()`, printed to stderr by `ludion::run` at boot) tells
+you what the load did:
 
 - **Fields the type gained** (the file lacked them) are filled from their defaults — reported, not an
   error.
-- **Fields the type lost** (the file still had them) are dropped — reported, not an error.
-- Both lists name a nested field by its dotted path (`inner.b`).
+- **Fields the type lost** (the file still had them) are dropped — reported, not an error. The load
+  writes nothing; the next `save()` first copies the file to `save/profile.yaml.bak.<hash>`. If the
+  copy fails, nothing is written and `L1122` names the path.
+- Both lists name a nested field by its dotted path (`inner.b`), and a field of a list element as
+  `weapons[].level`. A list that lost elements is dropped as a whole.
 - **A file that cannot be honored at all** — a malformed envelope, a field whose *type* changed so it no
   longer deserializes, or a `format:` newer than this build reads — is **backed up** to a content-hashed
   sibling `save/profile.yaml.bak.<hash>` and a fresh `P::default()` starts, with an `L1121` warning. The
@@ -107,8 +113,34 @@ Loading a profile always succeeds and never destroys a player's bytes. The migra
   backup itself fails, the file is left in place and nothing replaces it: each `save()` retries the
   backup first and reports `L1122`, naming the path to move away, until it succeeds.
 
+`format:` is the engine's envelope version: it protects a save from an older **engine**, not from an
+older build of your game, which loads a newer save by dropping what it does not know (and copying
+the file before it saves).
+
 This is the one place a profile deliberately diverges from a data-doc: an authored doc that drifts is a
 hard `L1119`/`L1120` an agent must fix, but a *player's* save must migrate, not brick the game.
+
+### Renaming a field or a variant
+
+Keep the old name readable with `#[serde(alias = "…")]`:
+
+```rust,ignore
+#[derive(Serialize, Deserialize, JsonSchema, Default)]
+#[serde(default)]
+struct SaveState {
+    #[serde(alias = "coins")]
+    gold: u32,
+}
+```
+
+The value is kept and written back as `gold`. The report still lists `coins` as dropped and `gold`
+as filled, so the file is copied before the first save.
+
+### Telling the player
+
+`world.resource::<ProfileLoad>()` holds the report of the last load from disk, as
+`migration().entries`. A restore or a scene switch keeps it. A replay sees an empty report, so read
+it before a recording starts.
 
 ## Location and the save envelope
 
@@ -155,16 +187,30 @@ or just written, and `last_resume()` the `ResumeOutcome` (`Resumed` or `Refused`
   departing world.
 - **The file:** `save/suspend.json`, written crash-durably, an envelope (format, build stamp,
   request frame, scene name) around the untouched `engine.snapshot` document. The stamp is the
-  engine *version*, a prose-stripped hash of the game's component and data-doc schemas, and a hash
-  of the builder's `ProjectileConfig` (none without a pool). Two engine revisions with the same
-  version and schema are not told apart.
-- **Strict resume:** a stamp mismatch, a newer envelope format, an unreadable file, a snapshot that
-  would restore only with drift (dropped or migrated components), or no file refuses with `L1401`.
-  Every loss refuses: a projectile pool the build cannot hold (none configured, or capacity below
-  the snapshot's high-water mark) and solver state without physics settings included. Nothing is
-  restored, the file is renamed to `suspend.json.bak.<hash>`, `last_resume()` is `Refused`, and the
-  run continues.
-  A suspended run that cannot be read is refused and left in place, with no backup.
+  engine *version*, a prose-stripped hash of the registered component and data-doc schemas (the
+  engine's built-ins included), and a hash of the builder's `ProjectileConfig` (none without a
+  pool). Two engine revisions with the same version and schema are not told apart.
+- **An engine update alone can refuse a run save:** a built-in component it changes is part of the
+  stamp. `reason` names the components that changed, as the engine's or the game's, and lists the
+  engine components only one build uses (a feature switched on or off) without blaming either (a
+  file that holds no component hashes, or a change to a data doc or a default value, names none). A menu picks
+  its words from `SuspendInfo::refusal` or `ResumeOutcome::Refused { kind, .. }`, not from `reason`.
+- **Strict resume:** a stamp mismatch, a newer envelope format, a damaged or unreadable file, a
+  snapshot that would restore only with drift (dropped or migrated components), or no file refuses
+  with `L1401`. Every loss refuses: a projectile pool the build cannot hold (none configured, or
+  capacity below the snapshot's high-water mark) and solver state without physics settings
+  included. Nothing is restored, the run continues, and `last_resume()` is `Refused { kind, reason }`.
+  `kind` is `OtherBuild` (another build or a newer format), `Unreadable`, `Recording` or `Other`
+  (the file could not be set aside).
+- **What happens to a refused file:** another build's, a garbled or a damaged one is renamed to
+  `suspend.json.bak.<hash>`. A newer format or a file that cannot be read stays under its name. The
+  boot reads it too: `L1401`, nothing moved, and `pending().refusal` says why (`pending()` is `None`
+  when the envelope does not parse), so a menu can tell the player before offering to resume.
+- **Never written over unkept:** `suspend()` and `discard()` first back up a file that is refused,
+  unread, or changed since this session read or wrote it (a synced folder can bring one in). If the backup
+  fails, nothing is written or deleted (`L1400`, naming the path to move away).
+- **Checksum:** the file carries `body_hash` over the bytes of `snapshot`; any edit to them reads
+  as damaged. To load a file edited by hand, remove `body_hash`.
 - **A resume restores in place:** the world is rebuilt as on `engine.restore`, held keys and pending
   injected input are cleared (the next key-down is a fresh press edge), the file is deleted and
   `pending()` is `None`: one suspend gives one resume. The file is renamed to
@@ -175,7 +221,8 @@ or just written, and `last_resume()` the `ResumeOutcome` (`Resumed` or `Refused`
   dropped with the title world. Music and loops stop as on any rebuild; the game restarts them.
 - **Persistence:** only a live host (`persist_profile`) reads, writes or deletes; a test or replay
   logs each request in `Engine::run_save_log` and a non-persisting resume changes nothing. A failed
-  write or delete is `L1400` and the run continues.
+  write or delete is `L1400` and the run continues; when the write fails after a backup, the
+  previous file is only in the backup and `pending()` is `None`.
 - **Profile:** the resume installs the snapshot's profile (the restore rule), so do not write the
   profile between a suspend and its resume; `discard()` when a new run starts.
 

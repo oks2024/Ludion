@@ -19,17 +19,19 @@ use ludion_core::collections::StableSet;
 use ludion_core::diagnostics::Diagnostic;
 use ludion_core::time::{FrameIndex, GameClock};
 use ludion_protocol::event::{Event, LogEvent, SceneChangeKind, SceneChangedData};
+use ludion_protocol::hash::WireHash;
 use ludion_protocol::restore::RestoreEntry;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use serde_json::value::{RawValue, to_raw_value};
 use xxhash_rust::xxh3::Xxh3;
 
 use crate::engine::{Engine, PreparedWorld, Rebuild, RestoredWorld};
 use crate::perf_live::{CheckpointKey, CheckpointSample, Span};
 use crate::player_profile::{BackupAt, BackupMode, backup_at_load, settle_backup};
 use crate::restore_observer::RestorePhase;
-use crate::run_save::BuildStamp;
+use crate::run_save::{BuildStamp, FormatProbe};
 use crate::snapshot::{DriftPolicy, StructuredSnapshot};
 
 /// The disk slot's path under the save root.
@@ -123,7 +125,7 @@ pub struct CheckpointFileInfo {
     pub name: String,
     /// Why the file is refused, or `None` when it passed the strict read; a load can still refuse.
     pub refusal: Option<RefusalKind>,
-    /// What the file says about itself; `None` when it could not be read.
+    /// What the file says about itself; `None` when its envelope did not parse.
     pub header: Option<CheckpointFileHeader>,
 }
 
@@ -141,7 +143,8 @@ pub struct CheckpointFileHeader {
     pub slot: Option<String>,
     /// The game's own text, as passed to the write.
     pub summary: String,
-    /// The build that wrote the file.
+    /// The build that wrote the file, without the per-component hashes (`components` is `None`):
+    /// the header is held for every listed file.
     pub build: BuildStamp,
 }
 
@@ -613,11 +616,15 @@ struct Envelope<S> {
     /// The live world, not a held slot: loading it files nothing in the store.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     live: bool,
+    /// The hash of the bytes of `slot` as they are on disk; a file without it is not checked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    body_hash: Option<WireHash>,
     slot: S,
 }
 
 /// The envelope text for `slot`, whose snapshot document is `doc` (trailing newline).
 fn encode(slot: &Slot, doc: &Value, build: &BuildStamp, summary: &str, live: bool) -> String {
+    let doc = to_raw_value(doc).expect("a JSON value always serializes");
     let file = Envelope {
         format: CHECKPOINT_FORMAT,
         build: build.clone(),
@@ -629,6 +636,7 @@ fn encode(slot: &Slot, doc: &Value, build: &BuildStamp, summary: &str, live: boo
         authored_names: slot.authored_names.iter().cloned().collect(),
         summary: summary.to_string(),
         live,
+        body_hash: Some(WireHash::of_bytes(doc.get().as_bytes())),
         slot: doc,
     };
     let mut text = serde_json::to_string(&file).expect("a JSON value always serializes");
@@ -732,11 +740,11 @@ fn unreadable(reason: String) -> Box<DiskRefusal> {
     })
 }
 
-/// A disk file's envelope, `None` when there is no file. `S` is how much of the world is parsed.
-fn read_envelope<S: serde::de::DeserializeOwned>(
+/// A disk file's envelope, `None` when there is no file. The world stays unparsed.
+fn read_envelope(
     save_root: &Path,
     target: &DiskTarget,
-) -> Result<Option<Envelope<S>>, Box<DiskRefusal>> {
+) -> Result<Option<Envelope<Box<RawValue>>>, Box<DiskRefusal>> {
     let label = target.label();
     let text = match std::fs::read_to_string(target.path(save_root)) {
         Ok(text) => text,
@@ -749,15 +757,36 @@ fn read_envelope<S: serde::de::DeserializeOwned>(
             return Err(refusal);
         }
     };
-    serde_json::from_str(&text)
-        .map(Some)
-        .map_err(|e| unreadable(format!("{label} is unreadable: {e}")))
+    serde_json::from_str(&text).map(Some).map_err(|e| {
+        match serde_json::from_str::<FormatProbe>(&text) {
+            Ok(probe) if probe.format > u64::from(CHECKPOINT_FORMAT) => Box::new(DiskRefusal {
+                kind: RefusalKind::OtherBuild,
+                reason: newer(&label),
+                header: None,
+                unread: None,
+            }),
+            _ => unreadable(format!("{label} is unreadable: {e}")),
+        }
+    })
 }
 
-/// The checks every read makes on the envelope (format, build, name), with the header it describes
-/// and whether the file's build differs.
-fn check_envelope<S>(
-    file: &Envelope<S>,
+fn newer(label: &str) -> String {
+    format!("{label} was written by a newer version")
+}
+
+/// The stamp a [`CheckpointFileHeader`] holds: component hashes are large, and the store is cloned
+/// at every world build.
+fn header_build(build: &BuildStamp) -> BuildStamp {
+    BuildStamp {
+        components: None,
+        ..build.clone()
+    }
+}
+
+/// The checks every read makes on the envelope (format, build, name, checksum), with the header it
+/// describes and whether the file's build differs.
+fn check_envelope(
+    file: &Envelope<Box<RawValue>>,
     target: &DiskTarget,
     current: &BuildStamp,
     drift: DiskDrift,
@@ -769,19 +798,24 @@ fn check_envelope<S>(
         scene: file.scene.clone(),
         slot: (!file.live).then(|| file.name.clone()),
         summary: file.summary.clone(),
-        build: file.build.clone(),
+        build: header_build(&file.build),
     };
     let refusal = if file.format > CHECKPOINT_FORMAT {
-        let reason = format!("{label} was written by a newer version");
-        Err((RefusalKind::OtherBuild, reason))
+        Err((RefusalKind::OtherBuild, newer(&label)))
     } else {
         accept_build(&file.build, current, drift).and_then(|differs| {
-            validate_name(&file.name)
-                .map(|()| differs)
-                .map_err(|reason| {
-                    let reason = format!("{label} has an invalid name: {reason}");
-                    (RefusalKind::Unreadable, reason)
-                })
+            validate_name(&file.name).map_err(|reason| {
+                let reason = format!("{label} has an invalid name: {reason}");
+                (RefusalKind::Unreadable, reason)
+            })?;
+            let damaged = file
+                .body_hash
+                .is_some_and(|hash| hash != WireHash::of_bytes(file.slot.get().as_bytes()));
+            if damaged {
+                let reason = format!("{label} is damaged: its contents do not match its checksum");
+                return Err((RefusalKind::Unreadable, reason));
+            }
+            Ok(differs)
         })
     };
     match refusal {
@@ -802,7 +836,7 @@ fn read_header(
     current: &BuildStamp,
     drift: DiskDrift,
 ) -> Result<Option<CheckpointFileHeader>, Box<DiskRefusal>> {
-    read_envelope::<serde::de::IgnoredAny>(save_root, target)?
+    read_envelope(save_root, target)?
         .map(|file| check_envelope(&file, target, current, drift).map(|(header, _)| header))
         .transpose()
 }
@@ -816,19 +850,25 @@ fn read_slot(
     current: &BuildStamp,
     drift: DiskDrift,
 ) -> Result<Option<DiskSlot>, Box<DiskRefusal>> {
-    let Some(file) = read_envelope::<Value>(save_root, target)? else {
+    let Some(file) = read_envelope(save_root, target)? else {
         return Ok(None);
     };
     let (mut header, migrates) = check_envelope(&file, target, current, drift)?;
     let live = file.live;
-    match slot_from_parts(SlotParts {
-        name: file.name,
-        frame: file.frame,
-        scene: file.scene,
-        scene_path: file.scene_path,
-        authored_names: file.authored_names,
-        document: file.slot,
-    }) {
+    let parsed = serde_json::from_str(file.slot.get())
+        .map_err(|e| e.to_string())
+        .and_then(|document| {
+            slot_from_parts(SlotParts {
+                name: file.name,
+                frame: file.frame,
+                scene: file.scene,
+                scene_path: file.scene_path,
+                authored_names: file.authored_names,
+                document,
+            })
+            .map_err(|e| e.to_string())
+        });
+    match parsed {
         Ok(slot) => {
             header.game_frame = slot.info.game_frame;
             Ok(Some(DiskSlot {
@@ -1577,7 +1617,7 @@ impl Engine {
             self.case_collision(&file, &other);
             return;
         }
-        let build = state.stamp.clone();
+        let build = header_build(&state.stamp);
         let target = DiskTarget::File(file.clone());
         let slot = match &held {
             Some(name) => match self.slot_to_persist(name, frame) {
@@ -2092,9 +2132,8 @@ impl Engine {
     /// restored from it. The old shapes would fail a strict in-memory restore, and a persist would
     /// write them under this build's stamp, which the next load refuses.
     ///
-    /// An accepted component holds everything the file's value does. One that gained a field has a
-    /// `ComponentMigrated` entry and is rewritten; a field gained inside a list has no entry and
-    /// stays out of the document, where every read fills the same default.
+    /// An accepted component holds everything the file's value does. One that gained a field, inside
+    /// a list too, has a `ComponentMigrated` entry and is rewritten.
     fn rewrite_migrated_slot(&mut self, name: &str, slot: &Slot, migration: &[RestoreEntry]) {
         let SlotBody::Document(document) = &slot.body else {
             return;
@@ -2416,6 +2455,7 @@ mod tests {
             engine_version: version.to_string(),
             game_schema: ludion_protocol::hash::WireHash::of_bytes(b"schema"),
             projectiles: None,
+            components: None,
         }
     }
 
@@ -2501,11 +2541,14 @@ mod tests {
                 r#"{{"format":1,"build":{{"engine_version":"0.1.0","game_schema":{schema},"#,
                 r#""projectiles":null}},"name":"b_to_c","frame":40,"game_frame":{game_frame},"#,
                 r#""scene":"hub","scene_path":"scenes/hub.yaml","authored_names":["a","b"],"#,
-                r#""slot":{slot}}}"#,
+                r#""body_hash":{body_hash},"slot":{slot}}}"#,
                 "\n"
             ),
             schema = serde_json::to_string(&build.game_schema).unwrap(),
             game_frame = held.info.game_frame.as_u64(),
+            body_hash =
+                serde_json::to_string(&WireHash::of_bytes(document(&held).to_string().as_bytes()))
+                    .unwrap(),
             slot = document(&held),
         );
         assert_eq!(encode(&held, &document(&held), &build, "", false), expected);
