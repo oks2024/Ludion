@@ -14,8 +14,13 @@ struct ProbeList {
     header: vec4<f32>,
     // The frame's `LightHeader.grid`, the cluster cell lookup's input.
     grid: vec4<f32>,
+    // rgb = the live sun's colour, zero without a sun; w unused.
+    sun: vec4<f32>,
     // The ranked probes; bit `k` of a cell's mask is `probes[k]`.
     probes: array<ShadeProbe, 32>,
 }
 @group(3) @binding(16) var<uniform> blend_probe_list: ProbeList;
 @group(3) @binding(17) var<storage, read> blend_probe_mask: array<u32>;
+// The direct sunlight of each flagged probe's capture under a white sun (the cube array above as a
+// fallback when no probe has one; a probe sets `params.w` to sample it).
+@group(3) @binding(19) var blend_probe_sunlight: texture_cube_array<f32>;

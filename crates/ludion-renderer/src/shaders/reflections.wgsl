@@ -36,6 +36,8 @@ struct ProbeList {
     header: vec4<f32>,
     // The frame's `LightHeader.grid`, the cluster cell lookup's input.
     grid: vec4<f32>,
+    // rgb = the live sun's colour, zero without a sun; w unused.
+    sun: vec4<f32>,
     // The ranked probes; bit `k` of a cell's mask is `probes[k]`.
     probes: array<ShadeProbe, 32>,
 }
@@ -48,6 +50,9 @@ struct ProbeList {
 // The emissive part of each flagged probe's capture, prefiltered into the same slots (the cube array
 // above as a fallback when no probe sees emissive; a probe sets `params.z` to sample it).
 @group(0) @binding(13) var refl_probe_emissive: texture_cube_array<f32>;
+// The direct sunlight of each flagged probe's capture under a white sun (the cube array above as a
+// fallback when no probe has one; a probe sets `params.w` to sample it).
+@group(0) @binding(14) var refl_probe_sunlight: texture_cube_array<f32>;
 
 struct Reflections {
     inv_view_proj: mat4x4<f32>,
@@ -145,6 +150,11 @@ fn reflection_fill(pos: vec4<f32>) -> vec3<f32> {
             if (probe.params.z > 0.5) {
                 em = textureSampleLevel(refl_probe_emissive, refl_samp, dir, i32(probe.center.w), lod).rgb;
             }
+            var sunlight = vec3<f32>(0.0);
+            if (probe.params.w > 0.5) {
+                sunlight = textureSampleLevel(refl_probe_sunlight, refl_samp, dir, i32(probe.center.w), lod).rgb
+                    * probe_list.sun.rgb;
+            }
             // The surface the lookup hits roughly faces back toward the capture point.
             let facing = select(vec3<f32>(0.0, 1.0, 0.0), -normalize(dir), dot(dir, dir) > 1e-12);
             let rows = probe_axis_rows(facing);
@@ -156,7 +166,7 @@ fn reflection_fill(pos: vec4<f32>) -> vec3<f32> {
                 facing * facing,
             );
             let sky = overcast_sky(textureSampleLevel(refl_sky_cube, refl_samp, rd, sky_lod).rgb, reflections.overcast);
-            radiance = radiance + contribution * probe_relit(sampled, em, ratio, sky, sky_k);
+            radiance = radiance + contribution * probe_relit(sampled, em, ratio, sky, sky_k, sunlight);
             coverage = coverage + contribution;
             taken = taken + 1u;
         }

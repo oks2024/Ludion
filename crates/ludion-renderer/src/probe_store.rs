@@ -40,6 +40,10 @@ use crate::scene::{MeshData, MeshInstance, MeshShape, MeshTexture, RenderScene, 
 /// unmarked `SpotLight` bakes into the GI bounce, so the pin fixture's spot reaches its captures.
 /// 9: the GI bake rotates its ray set per probe and filters its volumes; the injection carries an
 /// L1 term.
+///
+/// A change that moves only atmosphere captures bumps the atmosphere's tag in [`world_key`] instead,
+/// so that no other stored entry and no pin moves: the tag is 3 since their direct sunlight is
+/// captured apart.
 pub const PROBE_BAKE_VERSION: u32 = 9;
 
 const TEXEL_BYTES: u32 = 8;
@@ -202,7 +206,7 @@ pub(crate) fn world_key(
     w.debug(environment);
     // Nothing for the gradient, so its keys do not move.
     if let SkyMode::Atmosphere { sun } = sky {
-        w.u32(2);
+        w.u32(3);
         w.debug(sun);
         w.debug(&Air::EARTH);
     }
@@ -413,19 +417,12 @@ pub(crate) fn read_entry(dir: &Path, key: u64, face: u32, level_count: u32) -> O
 
 /// Writes the entry atomically (a temp file, then a rename). A failure is dropped: the store is a
 /// cache and the slot is already correct.
-pub(crate) fn write_entry(
-    dir: &Path,
-    key: u64,
-    face: u32,
-    levels: &[Vec<u8>],
-    emissive: Option<&[Vec<u8>]>,
-    irradiance: [[f32; 3]; 6],
-) {
+pub(crate) fn write_entry(dir: &Path, key: u64, face: u32, cube: &ProbeCube) {
     let path = entry_path(dir, key);
     let temp = path.with_extension(format!("{}.tmp", std::process::id()));
     let write = || -> std::io::Result<()> {
         std::fs::create_dir_all(dir)?;
-        std::fs::write(&temp, write_probe_cube(face, levels, emissive, irradiance))?;
+        std::fs::write(&temp, write_probe_cube(face, cube))?;
         std::fs::rename(&temp, &path)
     };
     if write().is_err() {

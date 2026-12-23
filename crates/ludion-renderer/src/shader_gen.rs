@@ -1143,10 +1143,10 @@ const _: () = assert!(core::mem::offset_of!(ProbeDebug, palette) == 80);
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub struct ProbeFace {
-    pub pad: [f32; 4],
+    pub params: [f32; 4],
 }
 const _: () = assert!(core::mem::size_of::<ProbeFace>() == 16);
-const _: () = assert!(core::mem::offset_of!(ProbeFace, pad) == 0);
+const _: () = assert!(core::mem::offset_of!(ProbeFace, params) == 0);
 
 /// WGSL `struct ProbeList`.
 ///
@@ -1156,12 +1156,14 @@ const _: () = assert!(core::mem::offset_of!(ProbeFace, pad) == 0);
 pub struct ProbeList {
     pub header: [f32; 4],
     pub grid: [f32; 4],
+    pub sun: [f32; 4],
     pub probes: [ShadeProbe; 32],
 }
-const _: () = assert!(core::mem::size_of::<ProbeList>() == 6176);
+const _: () = assert!(core::mem::size_of::<ProbeList>() == 6192);
 const _: () = assert!(core::mem::offset_of!(ProbeList, header) == 0);
 const _: () = assert!(core::mem::offset_of!(ProbeList, grid) == 16);
-const _: () = assert!(core::mem::offset_of!(ProbeList, probes) == 32);
+const _: () = assert!(core::mem::offset_of!(ProbeList, sun) == 32);
+const _: () = assert!(core::mem::offset_of!(ProbeList, probes) == 48);
 
 /// WGSL `struct Projector`.
 ///
@@ -2850,6 +2852,10 @@ pub const COMPOSITE_BINDING: u32 = 14;
 pub const FILTER_B_IN_GROUP: u32 = 0;
 pub const FILTER_B_IN_BINDING: u32 = 14;
 
+/// `refl_probe_sunlight` — `@group(0) @binding(14)`, in `reflections.wgsl`.
+pub const REFL_PROBE_SUNLIGHT_GROUP: u32 = 0;
+pub const REFL_PROBE_SUNLIGHT_BINDING: u32 = 14;
+
 /// `sky_radiance_out` — `@group(0) @binding(14)`, in `ibl.wgsl`.
 pub const SKY_RADIANCE_OUT_GROUP: u32 = 0;
 pub const SKY_RADIANCE_OUT_BINDING: u32 = 14;
@@ -3133,6 +3139,10 @@ pub const BLEND_PROBE_MASK_BINDING: u32 = 17;
 /// `gi_dyn_l1_tex` — `@group(3) @binding(18)`, in `decal_lit.wgsl`, `mesh.wgsl`, `terrain.wgsl`.
 pub const GI_DYN_L1_TEX_GROUP: u32 = 3;
 pub const GI_DYN_L1_TEX_BINDING: u32 = 18;
+
+/// `blend_probe_sunlight` — `@group(3) @binding(19)`, in `mesh.wgsl`, `terrain.wgsl`.
+pub const BLEND_PROBE_SUNLIGHT_GROUP: u32 = 3;
+pub const BLEND_PROBE_SUNLIGHT_BINDING: u32 = 19;
 
 /// `base_color_tex` — `@group(4) @binding(0)`, in `decal_receiver.wgsl`, `mesh.wgsl`, `prepass.wgsl`, `shadow_cutout.wgsl`, `silhouette_mask.wgsl`.
 pub const BASE_COLOR_TEX_GROUP: u32 = 4;
@@ -4022,7 +4032,7 @@ pub fn create_face_scene_face_depth_face_emissive_face_samp_face_params_bgl(
             },
             wgpu::BindGroupLayoutEntry {
                 binding: FACE_PARAMS_BINDING,
-                visibility: wgpu::ShaderStages::empty(),
+                visibility: wgpu::ShaderStages::FRAGMENT,
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
                     has_dynamic_offset: false,
@@ -4221,12 +4231,12 @@ pub fn create_irradiance_tex_env_brdf_lut_env_samp_env_ao_tex_gi_tex_gi_bounce_r
     })
 }
 
-/// Bind group layout `irradiance_tex_env_brdf_lut_env_samp_env_ao_tex_gi_tex_gi_bounce_r_gi_bounce_g_gi_bounce_b_gi_dyn_tex_wet_map_blend_sky_cube_blend_probe_cubes_blend_probe_emissive_blend_probe_live_blend_probe_list_blend_probe_mask_gi_dyn_l1_tex` (@group 3), from `mesh.wgsl`, `terrain.wgsl`.
-pub fn create_irradiance_tex_env_brdf_lut_env_samp_env_ao_tex_gi_tex_gi_bounce_r_gi_bounce_g_gi_bounce_b_gi_dyn_tex_wet_map_blend_sky_cube_blend_probe_cubes_blend_probe_emissive_blend_probe_live_blend_probe_list_blend_probe_mask_gi_dyn_l1_tex_bgl(
+/// Bind group layout `irradiance_tex_env_brdf_lut_env_samp_env_ao_tex_gi_tex_gi_bounce_r_gi_bounce_g_gi_bounce_b_gi_dyn_tex_wet_map_blend_sky_cube_blend_probe_cubes_blend_probe_emissive_blend_probe_live_blend_probe_list_blend_probe_mask_gi_dyn_l1_tex_blend_probe_sunlight` (@group 3), from `mesh.wgsl`, `terrain.wgsl`.
+pub fn create_irradiance_tex_env_brdf_lut_env_samp_env_ao_tex_gi_tex_gi_bounce_r_gi_bounce_g_gi_bounce_b_gi_dyn_tex_wet_map_blend_sky_cube_blend_probe_cubes_blend_probe_emissive_blend_probe_live_blend_probe_list_blend_probe_mask_gi_dyn_l1_tex_blend_probe_sunlight_bgl(
     device: &wgpu::Device,
 ) -> wgpu::BindGroupLayout {
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: Some("irradiance_tex_env_brdf_lut_env_samp_env_ao_tex_gi_tex_gi_bounce_r_gi_bounce_g_gi_bounce_b_gi_dyn_tex_wet_map_blend_sky_cube_blend_probe_cubes_blend_probe_emissive_blend_probe_live_blend_probe_list_blend_probe_mask_gi_dyn_l1_tex"),
+        label: Some("irradiance_tex_env_brdf_lut_env_samp_env_ao_tex_gi_tex_gi_bounce_r_gi_bounce_g_gi_bounce_b_gi_dyn_tex_wet_map_blend_sky_cube_blend_probe_cubes_blend_probe_emissive_blend_probe_live_blend_probe_list_blend_probe_mask_gi_dyn_l1_tex_blend_probe_sunlight"),
         entries: &[
             wgpu::BindGroupLayoutEntry {
                 binding: IRRADIANCE_TEX_BINDING,
@@ -4380,7 +4390,7 @@ pub fn create_irradiance_tex_env_brdf_lut_env_samp_env_ao_tex_gi_tex_gi_bounce_r
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
                     has_dynamic_offset: false,
-                    min_binding_size: wgpu::BufferSize::new(6176),
+                    min_binding_size: wgpu::BufferSize::new(6192),
                 },
                 count: None,
             },
@@ -4400,6 +4410,16 @@ pub fn create_irradiance_tex_env_brdf_lut_env_samp_env_ao_tex_gi_tex_gi_bounce_r
                 ty: wgpu::BindingType::Texture {
                     sample_type: wgpu::TextureSampleType::Float { filterable: true },
                     view_dimension: wgpu::TextureViewDimension::D3,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: BLEND_PROBE_SUNLIGHT_BINDING,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::CubeArray,
                     multisampled: false,
                 },
                 count: None,
@@ -4979,7 +4999,7 @@ pub fn create_pdbg_normal_pdbg_depth_pdbg_probe_list_probe_mask_bgl(
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
                     has_dynamic_offset: false,
-                    min_binding_size: wgpu::BufferSize::new(6176),
+                    min_binding_size: wgpu::BufferSize::new(6192),
                 },
                 count: None,
             },
@@ -5262,12 +5282,12 @@ pub fn create_recv_depth_recv_ids_recv_draw_recv_instances_bgl(
     })
 }
 
-/// Bind group layout `refl_normal_refl_specular_refl_depth_refl_sky_cube_refl_brdf_lut_refl_gi_refl_samp_reflections_refl_probe_cubes_probe_list_probe_mask_probe_live_refl_probe_emissive` (@group 0), from `reflections.wgsl`.
-pub fn create_refl_normal_refl_specular_refl_depth_refl_sky_cube_refl_brdf_lut_refl_gi_refl_samp_reflections_refl_probe_cubes_probe_list_probe_mask_probe_live_refl_probe_emissive_bgl(
+/// Bind group layout `refl_normal_refl_specular_refl_depth_refl_sky_cube_refl_brdf_lut_refl_gi_refl_samp_reflections_refl_probe_cubes_probe_list_probe_mask_probe_live_refl_probe_emissive_refl_probe_sunlight` (@group 0), from `reflections.wgsl`.
+pub fn create_refl_normal_refl_specular_refl_depth_refl_sky_cube_refl_brdf_lut_refl_gi_refl_samp_reflections_refl_probe_cubes_probe_list_probe_mask_probe_live_refl_probe_emissive_refl_probe_sunlight_bgl(
     device: &wgpu::Device,
 ) -> wgpu::BindGroupLayout {
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: Some("refl_normal_refl_specular_refl_depth_refl_sky_cube_refl_brdf_lut_refl_gi_refl_samp_reflections_refl_probe_cubes_probe_list_probe_mask_probe_live_refl_probe_emissive"),
+        label: Some("refl_normal_refl_specular_refl_depth_refl_sky_cube_refl_brdf_lut_refl_gi_refl_samp_reflections_refl_probe_cubes_probe_list_probe_mask_probe_live_refl_probe_emissive_refl_probe_sunlight"),
         entries: &[
             wgpu::BindGroupLayoutEntry {
                 binding: REFL_NORMAL_BINDING,
@@ -5361,7 +5381,7 @@ pub fn create_refl_normal_refl_specular_refl_depth_refl_sky_cube_refl_brdf_lut_r
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
                     has_dynamic_offset: false,
-                    min_binding_size: wgpu::BufferSize::new(6176),
+                    min_binding_size: wgpu::BufferSize::new(6192),
                 },
                 count: None,
             },
@@ -5387,6 +5407,16 @@ pub fn create_refl_normal_refl_specular_refl_depth_refl_sky_cube_refl_brdf_lut_r
             },
             wgpu::BindGroupLayoutEntry {
                 binding: REFL_PROBE_EMISSIVE_BINDING,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::CubeArray,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: REFL_PROBE_SUNLIGHT_BINDING,
                 visibility: wgpu::ShaderStages::FRAGMENT,
                 ty: wgpu::BindingType::Texture {
                     sample_type: wgpu::TextureSampleType::Float { filterable: true },

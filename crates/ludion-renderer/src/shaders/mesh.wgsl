@@ -255,6 +255,11 @@ fn blend_fill(world: vec3<f32>, pos: vec4<f32>, nr: vec4<f32>, spec: vec4<f32>) 
             if (probe.params.z > 0.5) {
                 em = textureSampleLevel(blend_probe_emissive, env_samp, dir, i32(probe.center.w), lod).rgb;
             }
+            var sunlight = vec3<f32>(0.0);
+            if (probe.params.w > 0.5) {
+                sunlight = textureSampleLevel(blend_probe_sunlight, env_samp, dir, i32(probe.center.w), lod).rgb
+                    * blend_probe_list.sun.rgb;
+            }
             let facing = select(vec3<f32>(0.0, 1.0, 0.0), -normalize(dir), dot(dir, dir) > 1e-12);
             let rows = probe_axis_rows(facing);
             let ratio = probe_axis_ratio(
@@ -265,7 +270,7 @@ fn blend_fill(world: vec3<f32>, pos: vec4<f32>, nr: vec4<f32>, spec: vec4<f32>) 
                 facing * facing,
             );
             let sky = overcast_sky(textureSampleLevel(blend_sky_cube, env_samp, rd, sky_lod).rgb, env.clouds);
-            radiance = radiance + contribution * probe_relit(sampled, em, ratio, sky, sky_k);
+            radiance = radiance + contribution * probe_relit(sampled, em, ratio, sky, sky_k, sunlight);
             coverage = coverage + contribution;
             taken = taken + 1u;
         }

@@ -122,7 +122,8 @@ Today's limits under the atmosphere:
 - Fog reads the three gradient colors at every sun height, not the atmosphere: colors authored for
   night give a dark haze at noon.
 - The `light_exposure` query answers with the sun as authored, not as the air leaves it.
-- A reflection probe keeps the sunlight of the moment it was captured.
+- A reflection probe's captured sunlight follows the sun's colour and strength, but keeps the
+  direction and shadows it was captured with (`ludion docs reflection-probes`).
 - A flat cloud layer's grey band over the horizon keeps the layer's `color` at every sun height.
 
 Mechanically, the gradient eases from the horizon color toward the zenith above the horizon and

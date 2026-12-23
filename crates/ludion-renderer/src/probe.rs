@@ -191,10 +191,13 @@ pub fn axis_ratio(baked: [Vec3; 6], live: [Vec3; 6], n: Vec3) -> Vec3 {
 
 #[cfg(test)]
 /// A prefiltered probe sample relit: the geometry radiance (rgb) scaled by `ratio` except its
-/// emissive part `em`, the sky fraction (alpha) replaced by the live sky `sky` times `k`. The WGSL
+/// emissive part `em`, the sky fraction (alpha) replaced by the live sky `sky` times `k`, plus the
+/// captured direct sunlight `sunlight` at the live sun's colour, which no ratio scales. The WGSL
 /// twin is `probe_relit`.
-pub fn relit(sample: Vec4, em: Vec3, ratio: Vec3, sky: Vec3, k: f32) -> Vec3 {
-    (sample.truncate() * ratio + em * (Vec3::ONE - ratio)).max(Vec3::ZERO) + sample.w * sky * k
+pub fn relit(sample: Vec4, em: Vec3, ratio: Vec3, sky: Vec3, k: f32, sunlight: Vec3) -> Vec3 {
+    (sample.truncate() * ratio + em * (Vec3::ONE - ratio)).max(Vec3::ZERO)
+        + sample.w * sky * k
+        + sunlight
 }
 
 #[cfg(test)]
@@ -416,7 +419,14 @@ mod tests {
         let sky = Vec3::new(0.1, 0.2, 0.4);
         // Geometry only: the ratio scales it, the sky and k do not matter.
         assert_eq!(
-            relit(rgb.extend(0.0), Vec3::ZERO, Vec3::splat(2.0), sky, 0.9),
+            relit(
+                rgb.extend(0.0),
+                Vec3::ZERO,
+                Vec3::splat(2.0),
+                sky,
+                0.9,
+                Vec3::ZERO
+            ),
             rgb * 2.0
         );
         // Sky only (captured rgb is 0): the live sky times k.
@@ -426,13 +436,17 @@ mod tests {
             Vec3::splat(5.0),
             sky,
             0.9,
+            Vec3::ZERO,
         );
         assert!((at - sky * 0.9).length() < 1e-6);
         // A mix adds the two parts; with no Environment (k = 0) only the geometry remains.
-        let mixed = relit(rgb.extend(0.5), Vec3::ZERO, Vec3::ONE, sky, 0.0);
+        let mixed = relit(rgb.extend(0.5), Vec3::ZERO, Vec3::ONE, sky, 0.0, Vec3::ZERO);
         assert_eq!(mixed, rgb);
-        let mixed = relit(rgb.extend(0.5), Vec3::ZERO, Vec3::ONE, sky, 1.0);
+        let mixed = relit(rgb.extend(0.5), Vec3::ZERO, Vec3::ONE, sky, 1.0, Vec3::ZERO);
         assert!((mixed - (rgb + sky * 0.5)).length() < 1e-6);
+        // The captured sunlight adds on top, whatever the ratio.
+        let sunlit = relit(rgb.extend(0.0), Vec3::ZERO, Vec3::ZERO, sky, 0.9, sky);
+        assert_eq!(sunlit, sky);
     }
 
     #[test]

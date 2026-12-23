@@ -100,8 +100,14 @@ onto the volume from there. `Transform.scale` is ignored — size the shape, nev
   shift in hue and brightness a little. A transparent emissive (a glass sign, particles) fades
   with the ambient like lit geometry, and an emissive seen through glass can reflect brighter
   than captured as the ambient dims.
-- **Under `sky: atmosphere` the captured sunlight stays.** A capture is drawn and lit by the air at
-  its own sun; as the sun moves, that sunlight is only scaled by the ambient ratio.
+- **Under `sky: atmosphere` the captured sunlight follows the sun.** The direct sunlight is captured
+  apart and takes the live sun's colour and strength, so it goes out at sunset. Its direction and
+  shadows stay as captured, so capture with the sun at a middle height. A probe captured while the
+  sun gave no light shows none until a rebake: its surfaces look as if in shade. Clouds do not dim
+  it. Where any probe of a scene sees sunlight, every probe of the scene costs 4.0 MiB more at
+  face 256 and 1.0 MiB at 128 (32 probes: 128 MiB, 32 MiB), and the stored entry of each sunlit
+  probe grows by as much. Under the gradient sky nothing of this applies: direct light stays
+  frozen.
 - **`shape`, `blend` and `priority` never recapture** — they only change how the cube is projected
   and weighted. Moving the probe recaptures it. What it sees (geometry, lights, `Environment`, the
   textures) is the world at the last load or requested refreeze, so an in-session edit waits for one; the quality

@@ -14,7 +14,7 @@ struct ShadeProbe {
     // A box: xyz = half-extents. A sphere: x = radius.
     extent: vec4<f32>,
     // x = 0 for a box, 1 for a sphere; y = the outward blend distance; z = 1 when the probe has an
-    // emissive cube to sample, else 0.
+    // emissive cube to sample, else 0; w = 1 when it has a sunlight cube, else 0.
     params: vec4<f32>,
     // xyz = the irradiance baked with the capture per cube axis (+X -X +Y -Y +Z -Z), the relight's
     // denominator.
@@ -107,8 +107,9 @@ fn probe_axis_ratio(
 // A prefiltered probe sample relit: its geometry radiance (rgb) is the capture `T` with the emissive
 // part `em` taken out of the irradiance `ratio` (`T·ratio + em·(1 - ratio)`, so only the lit part
 // follows the ambient); its sky fraction (alpha) is the live sky `sky` (the sky cube along the same
-// ray) scaled by `k`. At ratio 1 the em term is exactly 0. The sum is clamped because `T` and `em`
-// are rounded to fp16 independently.
-fn probe_relit(sample: vec4<f32>, em: vec3<f32>, ratio: vec3<f32>, sky: vec3<f32>, k: f32) -> vec3<f32> {
-    return max(sample.rgb * ratio + em * (vec3<f32>(1.0) - ratio), vec3<f32>(0.0)) + sample.a * sky * k;
+// ray) scaled by `k`; `sunlight` is the direct sunlight captured apart, already at the live sun's
+// colour, which no ratio scales. At ratio 1 the em term is exactly 0. The sum is clamped because `T`
+// and `em` are rounded to fp16 independently.
+fn probe_relit(sample: vec4<f32>, em: vec3<f32>, ratio: vec3<f32>, sky: vec3<f32>, k: f32, sunlight: vec3<f32>) -> vec3<f32> {
+    return max(sample.rgb * ratio + em * (vec3<f32>(1.0) - ratio), vec3<f32>(0.0)) + sample.a * sky * k + sunlight;
 }

@@ -15,7 +15,8 @@ use crate::probe::{MAX_PROBES, probe_rank};
 use crate::probe_store;
 use crate::quality::{Quality, QualityParams};
 use crate::render::Renderer;
-use crate::scene::{ProbeWorld, RenderCamera, RenderScene, Silhouettes};
+use crate::scene::{ProbeWorld, RenderCamera, RenderScene, Silhouettes, SkyMode};
+use ludion_assets::cooked::ProbeCube;
 use ludion_core::ids::EntityId;
 
 const CAPTURE_NEAR: f32 = 0.05;
@@ -109,6 +110,34 @@ pub(crate) fn face_scene(scene: &RenderScene, position: Vec3, face: u32) -> Rend
     out
 }
 
+/// What of a face's light the capture keeps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FaceLight {
+    /// Everything, as the frame would light it.
+    Whole,
+    /// Everything but the direct sun, which the probe's sunlight cube holds.
+    WithoutDirectSun,
+    /// The direct sun alone, of a [`sunlight_scene`].
+    Sunlight,
+}
+
+/// `face` (a [`face_scene`]) lit by nothing but a white sun of colour 1: no sky, GI, ambient or
+/// local lights, so that no sky or GI bake runs for it.
+fn sunlight_scene(face: &RenderScene) -> RenderScene {
+    let mut out = face.clone();
+    out.environment = None;
+    out.gi = None;
+    out.voxel = None;
+    out.ambient = [0.0; 3];
+    out.lights.clear();
+    out.spot_lights.clear();
+    out.sky = SkyMode::Gradient;
+    if let Some(sun) = &mut out.sun {
+        sun.color = Vec3::ONE;
+    }
+    out
+}
+
 /// The scene a capture reads its world from: the frozen probe world when the scene carries one.
 pub(crate) fn capture_world(scene: &RenderScene) -> &RenderScene {
     scene.probe_world.as_ref().map_or(scene, ProbeWorld::scene)
@@ -129,6 +158,12 @@ pub(crate) struct ProbeCubes {
     pub(crate) emissive: Option<(wgpu::Texture, wgpu::TextureView)>,
     /// Probe index → whether its slot of `emissive` holds an emissive cube.
     pub(crate) emissive_slots: Vec<bool>,
+    /// The direct sunlight of each flagged probe's capture under a white sun of colour 1, the size
+    /// of the lit cube: allocated only when an atmosphere capture sees some. The frame scales it by
+    /// its own sun.
+    pub(crate) sunlight: Option<(wgpu::Texture, wgpu::TextureView)>,
+    /// Probe index → whether its slot of `sunlight` holds a cube.
+    pub(crate) sunlight_slots: Vec<bool>,
     pub(crate) face_size: u32,
     pub(crate) max_lod: u32,
 }
@@ -158,6 +193,15 @@ pub struct ResolvedProbe {
 /// shader code key and the face size.
 type WorldMemo = (u64, Quality, QualityParams, u64, u32);
 
+/// The capture targets of one face size.
+struct SourceCubes {
+    face_size: u32,
+    lit: wgpu::Texture,
+    emissive: wgpu::Texture,
+    /// Built by the first capture that renders sunlight faces.
+    sunlight: Option<wgpu::Texture>,
+}
+
 /// The renderer's probe captures.
 pub(crate) struct Probes {
     /// Keyed by the probes' store keys (see [`Probes::resident_key`]): anything that can change a
@@ -165,15 +209,18 @@ pub(crate) struct Probes {
     cache: RefCell<Option<(u64, ProbeCubes)>>,
     /// The world key of the last probe world, so a live frame pays a compare, not a hash of every mesh.
     world_memo: RefCell<Option<(WorldMemo, u64)>>,
-    /// The capture targets the faces are copied into (lit, emissive), kept for the face size they
-    /// were built for.
-    source: RefCell<Option<(u32, wgpu::Texture, wgpu::Texture)>>,
+    /// The capture targets the faces are copied into, kept for the face size they were built for.
+    source: RefCell<Option<SourceCubes>>,
     /// The probe store directory, when the host set one.
     store: RefCell<Option<PathBuf>>,
     report: RefCell<ProbeResolve>,
     /// Set while a readback runs: each captured probe's raw faces are kept before the shared
     /// source cube is overwritten by the next one.
     retain: Cell<bool>,
+    /// Captures an atmosphere probe in one render with the sunlight in it: the picture the split
+    /// capture is measured against.
+    #[cfg(test)]
+    pub(crate) unsplit: Cell<bool>,
     /// One entry per slot of the retained resolve; `None` for a slot the store supplied.
     captured: RefCell<Vec<Option<Vec<u8>>>>,
     /// The last store-hit stamp thread (`probe_store::stamp_used`); production never joins it.
@@ -313,6 +360,8 @@ impl Probes {
             store: RefCell::new(None),
             report: RefCell::new(ProbeResolve::default()),
             retain: Cell::new(false),
+            #[cfg(test)]
+            unsplit: Cell::new(false),
             captured: RefCell::new(Vec::new()),
             stamping: RefCell::new(None),
         }
@@ -411,20 +460,36 @@ impl Probes {
         let array = ibl::probe_array(gpu.device(), face_size, probes.len() as u32);
         let (source, emissive_source) = {
             let mut held = self.source.borrow_mut();
-            if held.as_ref().is_none_or(|(size, ..)| *size != face_size) {
-                *held = Some((
+            if held.as_ref().is_none_or(|held| held.face_size != face_size) {
+                *held = Some(SourceCubes {
                     face_size,
-                    ibl::source_cube(gpu.device(), face_size),
-                    ibl::source_cube(gpu.device(), face_size),
-                ));
+                    lit: ibl::source_cube(gpu.device(), face_size),
+                    emissive: ibl::source_cube(gpu.device(), face_size),
+                    sunlight: None,
+                });
             }
-            let (_, lit, emissive) = held.as_ref().expect("just filled");
-            (lit.clone(), emissive.clone())
+            let held = held.as_ref().expect("just filled");
+            (held.lit.clone(), held.emissive.clone())
+        };
+        let sunlight_source = || {
+            let mut held = self.source.borrow_mut();
+            let held = held.as_mut().expect("filled above");
+            held.sunlight
+                .get_or_insert_with(|| ibl::source_cube(gpu.device(), face_size))
+                .clone()
         };
         // Allocated by the first probe that sees emissive; a probe set without any costs nothing.
         let mut emissive_array: Option<wgpu::Texture> = None;
         let mut emissive_slots = Vec::with_capacity(probes.len());
         let emissive_slot = |array: &Option<wgpu::Texture>| -> wgpu::Texture {
+            array
+                .clone()
+                .unwrap_or_else(|| ibl::probe_array(gpu.device(), face_size, probes.len() as u32))
+        };
+        // Likewise by the first atmosphere capture that sees direct sunlight.
+        let mut sunlight_array: Option<wgpu::Texture> = None;
+        let mut sunlight_slots = Vec::with_capacity(probes.len());
+        let sunlight_slot = |array: &Option<wgpu::Texture>| -> wgpu::Texture {
             array
                 .clone()
                 .unwrap_or_else(|| ibl::probe_array(gpu.device(), face_size, probes.len() as u32))
@@ -455,7 +520,13 @@ impl Probes {
                     probe_store::write_slot(gpu, &target, slot, levels);
                     emissive_array = Some(target);
                 }
+                if let Some(levels) = &cube.sunlight {
+                    let target = sunlight_slot(&sunlight_array);
+                    probe_store::write_slot(gpu, &target, slot, levels);
+                    sunlight_array = Some(target);
+                }
                 emissive_slots.push(cube.emissive.is_some());
+                sunlight_slots.push(cube.sunlight.is_some());
                 irradiance.push(cube.irradiance);
                 if retain {
                     self.captured.borrow_mut().push(None);
@@ -469,19 +540,44 @@ impl Probes {
             }
             let mut baked = [[0.0; 3]; 6];
             let captured = r.observed_phase(observer, FramePhase::ProbeBake, || {
+                let world = capture_world(scene);
+                let point = probe.world_position - world.origin;
+                // Under the atmosphere the sun moves after the capture, so its direct light is
+                // captured apart and scaled by the live sun.
+                let split = world.atmosphere_sky();
+                #[cfg(test)]
+                let split = split && !self.unsplit.get();
+                let light = match split {
+                    true => FaceLight::WithoutDirectSun,
+                    false => FaceLight::Whole,
+                };
                 for face in 0..6 {
-                    let world = capture_world(scene);
-                    let derived = face_scene(world, probe.world_position - world.origin, face);
+                    let derived = face_scene(world, point, face);
                     // The irradiance is a property of the capture point, not of a face: face 0 reads it.
                     let measured = r.capture_probe_face(
                         &derived,
                         face_size,
+                        light,
                         face == 0,
                         face_layer(&source, face),
-                        face_layer(&emissive_source, face),
+                        Some(face_layer(&emissive_source, face)),
                     )?;
                     if let Some(e) = measured {
                         baked = e;
+                    }
+                }
+                let sunlit = (split && world.lit_sun().is_some()).then(sunlight_source);
+                if let Some(sunlight) = &sunlit {
+                    for face in 0..6 {
+                        let derived = sunlight_scene(&face_scene(world, point, face));
+                        r.capture_probe_face(
+                            &derived,
+                            face_size,
+                            FaceLight::Sunlight,
+                            false,
+                            face_layer(sunlight, face),
+                            None,
+                        )?;
                     }
                 }
                 if retain {
@@ -498,32 +594,44 @@ impl Probes {
                         .prefilter_probe(gpu, &emissive_source, &target, slot);
                     emissive_array = Some(target);
                 }
+                let mut sees_sunlight = false;
+                if let Some(sunlight) = &sunlit
+                    && probe_store::read_slot(gpu, sunlight, 0)?[0]
+                        .iter()
+                        .any(|&b| b != 0)
+                {
+                    let target = sunlight_slot(&sunlight_array);
+                    r.ibl().prefilter_probe(gpu, sunlight, &target, slot);
+                    sunlight_array = Some(target);
+                    sees_sunlight = true;
+                }
                 // The prefilter has no error return of its own: a validation fault it raised is
                 // pending here, and must not reach the resident cache or the store.
                 if let Some(fault) = gpu.take_fault() {
                     return Err(fault);
                 }
                 emissive_slots.push(sees_emissive);
+                sunlight_slots.push(sees_sunlight);
                 if let Some((dir, key)) = entry {
-                    let levels = probe_store::read_slot(gpu, &array, slot)?;
-                    let emissive = emissive_array
-                        .as_ref()
-                        .filter(|_| sees_emissive)
-                        .map(|target| probe_store::read_slot(gpu, target, slot))
-                        .transpose()?;
-                    // The emissive prefilter and these readbacks may have faulted since the check
-                    // above; nothing bad reaches the content-addressed store.
+                    let read = |array: &Option<wgpu::Texture>, sees: bool| {
+                        array
+                            .as_ref()
+                            .filter(|_| sees)
+                            .map(|target| probe_store::read_slot(gpu, target, slot))
+                            .transpose()
+                    };
+                    let cube = ProbeCube {
+                        levels: probe_store::read_slot(gpu, &array, slot)?,
+                        emissive: read(&emissive_array, sees_emissive)?,
+                        sunlight: read(&sunlight_array, sees_sunlight)?,
+                        irradiance: baked,
+                    };
+                    // The prefilters and these readbacks may have faulted since the check above;
+                    // nothing bad reaches the content-addressed store.
                     if let Some(fault) = gpu.take_fault() {
                         return Err(fault);
                     }
-                    probe_store::write_entry(
-                        dir,
-                        key,
-                        face_size,
-                        &levels,
-                        emissive.as_deref(),
-                        baked,
-                    );
+                    probe_store::write_entry(dir, key, face_size, &cube);
                 }
                 Ok::<(), Diagnostic>(())
             });
@@ -552,18 +660,22 @@ impl Probes {
             dimension: Some(wgpu::TextureViewDimension::CubeArray),
             ..Default::default()
         });
-        let emissive = emissive_array.map(|texture| {
+        let viewed = |texture: wgpu::Texture, label| {
             let view = texture.create_view(&wgpu::TextureViewDescriptor {
-                label: Some("probe emissive cube array"),
+                label: Some(label),
                 dimension: Some(wgpu::TextureViewDimension::CubeArray),
                 ..Default::default()
             });
             (texture, view)
-        });
+        };
+        let emissive = emissive_array.map(|t| viewed(t, "probe emissive cube array"));
+        let sunlight = sunlight_array.map(|t| viewed(t, "probe sunlight cube array"));
         let cubes = ProbeCubes {
             max_lod: array.mip_level_count() - 1,
             emissive,
             emissive_slots,
+            sunlight,
+            sunlight_slots,
             texture: array,
             view,
             slots: (0..probes.len() as u32).collect(),
@@ -952,9 +1064,10 @@ pub(crate) mod tests {
             .capture_probe_face(
                 &derived,
                 face_size,
+                FaceLight::Whole,
                 true,
                 face_layer(&small, 0),
-                face_layer(&small, 0),
+                Some(face_layer(&small, 0)),
             )
             .expect_err("the copy overruns the destination");
         assert_eq!(err.code.as_str(), "L2010", "{err:?}");

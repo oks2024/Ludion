@@ -182,7 +182,8 @@ pub(super) fn render_views(
         };
         let (graph, output) = build_frame_graph(size, chain);
         let scheduled = schedule(&graph)?;
-        let recorder = r.prepare_frame_with(&derived, size, None, CacheEviction::Keep, chain)?;
+        let recorder =
+            r.prepare_frame_with(&derived, size, None, CacheEviction::Keep, chain, true)?;
         let (width, height) = size.output;
         let texture = r.gpu().device().create_texture(&wgpu::TextureDescriptor {
             label: Some("ludion secondary view"),
@@ -302,7 +303,8 @@ impl Renderer {
             aa: AntiAliasing::Off,
             ..self.frame_chain(&derived)
         };
-        let recorder = self.prepare_frame_with(&derived, size, None, CacheEviction::Keep, chain)?;
+        let recorder =
+            self.prepare_frame_with(&derived, size, None, CacheEviction::Keep, chain, true)?;
         let (mut graph, output) = build_frame_graph(size, chain);
         if let Some(terrain) = &recorder.terrain {
             terrain.set_counters(&mut graph);
@@ -358,7 +360,8 @@ impl Renderer {
         };
         let (graph, output) = build_frame_graph(size, chain);
         let scheduled = schedule(&graph)?;
-        let recorder = self.prepare_frame_with(&derived, size, None, CacheEviction::Keep, chain)?;
+        let recorder =
+            self.prepare_frame_with(&derived, size, None, CacheEviction::Keep, chain, true)?;
         self.gpu().execute(&scheduled, output, &recorder)
     }
 }

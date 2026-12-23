@@ -7,11 +7,14 @@
 // holds geometry only. The second target is the emissive part of the same face (the scene pass's
 // fourth target), mirrored and sky-masked identically with alpha 0.
 //
+// A sunlight face (a white sun and no other light) keeps the direct sunlight alone: the colour
+// minus the emissive part, with alpha 0, so that what is stored holds no emission and no sky.
+//
 // `VsOut` + `vs_main` come from `snippets/fullscreen_vs.wgsl`; `hdr_safe` from `snippets/hdr.wgsl`.
 
 struct ProbeFace {
-    // Unused: every fullscreen effect binds a uniform.
-    pad: vec4<f32>,
+    // x = 1 on a sunlight face; yzw unused.
+    params: vec4<f32>,
 }
 
 @group(0) @binding(0) var face_scene: texture_2d<f32>;
@@ -34,8 +37,10 @@ fn fs_main(in: VsOut) -> FaceOut {
     let sky = textureLoad(face_depth, texel, 0) >= 1.0;
     let color = hdr_safe(textureLoad(face_scene, texel, 0).rgb);
     let emissive = hdr_safe(textureLoad(face_emissive, texel, 0).rgb);
+    let sunlight = face_params.params.x > 0.5;
+    let kept = select(color, max(color - emissive, vec3<f32>(0.0)), sunlight);
     return FaceOut(
-        vec4<f32>(select(color, vec3<f32>(0.0), sky), select(0.0, 1.0, sky)),
+        vec4<f32>(select(kept, vec3<f32>(0.0), sky), select(0.0, 1.0, sky && !sunlight)),
         vec4<f32>(select(emissive, vec3<f32>(0.0), sky), 0.0),
     );
 }

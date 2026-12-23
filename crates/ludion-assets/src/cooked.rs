@@ -422,6 +422,8 @@ const PROBE_TEXEL_BYTES: u64 = 8;
 const PROBE_ALIGN: usize = 16;
 /// The key/value entry that carries a probe's baked irradiance, one `[f32; 3]` per cube axis (+X −X +Y −Y +Z −Z): 18 little-endian `f32`.
 const PROBE_IRRADIANCE_KEY: &[u8] = b"LudionProbeIrradiance\0";
+/// The key/value entry that carries a probe's sunlight cube: its levels back to back, largest first.
+const PROBE_SUNLIGHT_KEY: &[u8] = b"LudionProbeSunlight\0";
 
 fn probe_level_bytes(face: u32, level: u32) -> u64 {
     let edge = u64::from((face >> level).max(1));
@@ -435,34 +437,36 @@ pub struct ProbeCube {
     pub levels: Vec<Vec<u8>>,
     /// The emissive part of the same cube, same layout; `None` for a probe that sees no emissive.
     pub emissive: Option<Vec<Vec<u8>>>,
+    /// The direct sunlight of the capture under a white sun, same layout as `levels`; `None` for a
+    /// probe that has none.
+    pub sunlight: Option<Vec<Vec<u8>>>,
     /// The probe's baked diffuse irradiance, per cube axis (+X −X +Y −Y +Z −Z).
     pub irradiance: [[f32; 3]; 6],
 }
 
 /// Serialises a prefiltered probe cube as a KTX2 file: `R16G16B16A16_SFLOAT`, six faces,
-/// no supercompression. `levels[l]` holds mip `l`'s six faces back to back (+X, −X, +Y, −Y, +Z, −Z),
-/// each `edge × edge` texels with tight rows, `edge = max(face >> l, 1)`. With `emissive` (same
+/// no supercompression. `cube.levels[l]` holds mip `l`'s six faces back to back (+X, −X, +Y, −Y, +Z, −Z),
+/// each `edge × edge` texels with tight rows, `edge = max(face >> l, 1)`. With `cube.emissive` (same
 /// layout) the file is a two-layer cube array, each level holding the lit layer's faces then the
-/// emissive layer's; without it, no layers. `irradiance` is the probe's baked diffuse irradiance per cube
-/// axis, stored as one key/value entry.
+/// emissive layer's; without it, no layers. `cube.irradiance` is stored as one key/value entry, and
+/// `cube.sunlight`, when present, as a second.
 ///
 /// # Example
 /// ```
 /// use ludion_assets::cooked::{ProbeCube, read_probe_cube, write_probe_cube};
 /// let levels = vec![vec![7u8; 6 * 2 * 2 * 8], vec![9u8; 6 * 8]];
-/// let bytes = write_probe_cube(2, &levels, None, [[0.5, 1.0, 2.0]; 6]);
-/// assert_eq!(
-///     read_probe_cube(&bytes, 2, 2)?,
-///     ProbeCube { levels, emissive: None, irradiance: [[0.5, 1.0, 2.0]; 6] }
-/// );
+/// let cube = ProbeCube { levels, emissive: None, sunlight: None, irradiance: [[0.5, 1.0, 2.0]; 6] };
+/// let bytes = write_probe_cube(2, &cube);
+/// assert_eq!(read_probe_cube(&bytes, 2, 2)?, cube);
 /// # Ok::<(), ludion_assets::cooked::Ktx2Error>(())
 /// ```
-pub fn write_probe_cube(
-    face: u32,
-    levels: &[Vec<u8>],
-    emissive: Option<&[Vec<u8>]>,
-    irradiance: [[f32; 3]; 6],
-) -> Vec<u8> {
+pub fn write_probe_cube(face: u32, cube: &ProbeCube) -> Vec<u8> {
+    let ProbeCube {
+        levels,
+        emissive,
+        sunlight,
+        irradiance,
+    } = cube;
     let joined: Vec<Vec<u8>> = match emissive {
         Some(emissive) => levels
             .iter()
@@ -485,6 +489,16 @@ pub fn write_probe_cube(
         kvd.extend_from_slice(&c.to_le_bytes());
     }
     kvd.resize(kvd.len().next_multiple_of(4), 0);
+    // Keys are in code point order, as KTX2 asks.
+    if let Some(sunlight) = sunlight {
+        let value: usize = sunlight.iter().map(Vec::len).sum();
+        kvd.extend_from_slice(&((PROBE_SUNLIGHT_KEY.len() + value) as u32).to_le_bytes());
+        kvd.extend_from_slice(PROBE_SUNLIGHT_KEY);
+        for level in sunlight {
+            kvd.extend_from_slice(level);
+        }
+        kvd.resize(kvd.len().next_multiple_of(4), 0);
+    }
     let kvd_offset = dfd_offset + region.len();
 
     // Smallest level first: offsets run from the last level back to level 0.
@@ -540,8 +554,8 @@ pub fn write_probe_cube(
 ///
 /// # Errors
 /// [`Ktx2Error`] for a malformed or truncated container, another format, supercompression, a layout
-/// that is not a six-face cube (one or two layers) of the requested extent, a level of the wrong length, or a missing
-/// irradiance entry. Never panics on file data.
+/// that is not a six-face cube (one or two layers) of the requested extent, a level of the wrong length, a missing
+/// irradiance entry or a sunlight entry of the wrong length. Never panics on file data.
 ///
 /// # Example
 /// ```
@@ -603,13 +617,13 @@ pub fn read_probe_cube(bytes: &[u8], face: u32, level_count: u32) -> Result<Prob
             max: level_count,
         });
     }
-    let irradiance = field(56)
-        .zip(field(60))
-        .and_then(|(offset, length)| {
-            bytes.get(offset as usize..(offset as usize).checked_add(length as usize)?)
-        })
+    let kvd = field(56).zip(field(60)).and_then(|(offset, length)| {
+        bytes.get(offset as usize..(offset as usize).checked_add(length as usize)?)
+    });
+    let irradiance = kvd
         .and_then(probe_irradiance)
         .ok_or_else(|| Ktx2Error::Parse("the probe irradiance entry is missing".to_string()))?;
+    let sunlight = probe_sunlight(kvd.unwrap_or_default(), face, level_count)?;
     let mut levels = Vec::with_capacity(level_count as usize);
     let mut emissive = Vec::new();
     for (index, level) in reader.levels().enumerate() {
@@ -638,6 +652,7 @@ pub fn read_probe_cube(bytes: &[u8], face: u32, level_count: u32) -> Result<Prob
     Ok(ProbeCube {
         levels,
         emissive: (layers == 2).then_some(emissive),
+        sunlight,
         irradiance,
     })
 }
@@ -671,9 +686,54 @@ fn probe_irradiance(kvd: &[u8]) -> Option<[[f32; 3]; 6]> {
     }))
 }
 
+/// The sunlight levels of the entry that follows the irradiance in `kvd`; `None` when the
+/// irradiance is the only entry.
+fn probe_sunlight(
+    kvd: &[u8],
+    face: u32,
+    level_count: u32,
+) -> Result<Option<Vec<Vec<u8>>>, Ktx2Error> {
+    let entry = |at: usize| {
+        let length = u32::from_le_bytes(kvd.get(at..at.checked_add(4)?)?.try_into().ok()?) as usize;
+        kvd.get(at + 4..(at + 4).checked_add(length)?)
+    };
+    let first = entry(0).map_or(0, |first| (4 + first.len()).next_multiple_of(4));
+    if first >= kvd.len() {
+        return Ok(None);
+    }
+    let bad = || Ktx2Error::Parse("the probe sunlight entry is malformed".to_string());
+    let mut rest = entry(first)
+        .and_then(|entry| entry.strip_prefix(PROBE_SUNLIGHT_KEY))
+        .ok_or_else(bad)?;
+    let levels = (0..level_count)
+        .map(|level| {
+            let bytes = usize::try_from(probe_level_bytes(face, level)).ok()?;
+            let (level, tail) = rest.split_at_checked(bytes)?;
+            rest = tail;
+            Some(level.to_vec())
+        })
+        .collect::<Option<Vec<_>>>()
+        .filter(|_| rest.is_empty())
+        .ok_or_else(bad)?;
+    Ok(Some(levels))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn probe_cube(
+        levels: Vec<Vec<u8>>,
+        emissive: Option<Vec<Vec<u8>>>,
+        irradiance: [[f32; 3]; 6],
+    ) -> ProbeCube {
+        ProbeCube {
+            levels,
+            emissive,
+            sunlight: None,
+            irradiance,
+        }
+    }
 
     fn mean_block(mean: [f32; 4]) -> Vec<u8> {
         let mut entry = SRGB_MEAN_KEY.to_vec();
@@ -828,14 +888,58 @@ mod tests {
     }
 
     #[test]
+    fn a_probe_cube_without_sunlight_keeps_its_bytes() {
+        let levels = probe_levels(8, 4);
+        let emissive: Vec<Vec<u8>> = levels.iter().map(|l| vec![200; l.len()]).collect();
+        let plain = probe_cube(levels.clone(), None, [[0.25, 3.0, 1e-7]; 6]);
+        let layered = probe_cube(levels, Some(emissive), [[1.0, 2.0, 3.0]; 6]);
+        assert_eq!(
+            [plain, layered].map(|cube| crate::content_hash(&write_probe_cube(8, &cube))),
+            [2_733_457_388_003_032_706, 1_043_401_388_560_944_323],
+        );
+    }
+
+    #[test]
+    fn a_probe_cube_round_trips_its_sunlight_alone_and_beside_emissive() {
+        let levels = probe_levels(64, 4);
+        let emissive: Vec<Vec<u8>> = levels.iter().map(|l| vec![200; l.len()]).collect();
+        for emissive in [None, Some(emissive)] {
+            let cube = ProbeCube {
+                sunlight: Some(probe_levels(64, 4)),
+                ..probe_cube(levels.clone(), emissive, [[1.0, 2.0, 3.0]; 6])
+            };
+            let bytes = write_probe_cube(64, &cube);
+            assert_eq!(read_probe_cube(&bytes, 64, 4).unwrap(), cube);
+            for cut in (0..bytes.len()).step_by(997) {
+                assert!(
+                    read_probe_cube(&bytes[..cut], 64, 4).is_err(),
+                    "cut at {cut}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_probe_cube_with_sunlight_of_the_wrong_length_is_refused() {
+        for sunlight in [probe_levels(32, 4), probe_levels(64, 3)] {
+            let cube = ProbeCube {
+                sunlight: Some(sunlight),
+                ..probe_cube(probe_levels(64, 4), None, [[1.0; 3]; 6])
+            };
+            assert!(read_probe_cube(&write_probe_cube(64, &cube), 64, 4).is_err());
+        }
+    }
+
+    #[test]
     fn a_probe_cube_round_trips() {
         let levels = probe_levels(8, 4);
-        let bytes = write_probe_cube(8, &levels, None, [[0.25, 3.0, 1e-7]; 6]);
+        let bytes = write_probe_cube(8, &probe_cube(levels.clone(), None, [[0.25, 3.0, 1e-7]; 6]));
         assert_eq!(
             read_probe_cube(&bytes, 8, 4).unwrap(),
             ProbeCube {
                 levels,
                 emissive: None,
+                sunlight: None,
                 irradiance: [[0.25, 3.0, 1e-7]; 6]
             }
         );
@@ -845,12 +949,16 @@ mod tests {
     fn a_two_layer_probe_cube_round_trips_its_emissive_layer() {
         let levels = probe_levels(8, 4);
         let emissive: Vec<Vec<u8>> = levels.iter().map(|l| vec![200; l.len()]).collect();
-        let bytes = write_probe_cube(8, &levels, Some(&emissive), [[1.0, 2.0, 3.0]; 6]);
+        let bytes = write_probe_cube(
+            8,
+            &probe_cube(levels.clone(), Some(emissive.clone()), [[1.0, 2.0, 3.0]; 6]),
+        );
         assert_eq!(
             read_probe_cube(&bytes, 8, 4).unwrap(),
             ProbeCube {
                 levels,
                 emissive: Some(emissive),
+                sunlight: None,
                 irradiance: [[1.0, 2.0, 3.0]; 6]
             }
         );
@@ -858,7 +966,7 @@ mod tests {
 
     #[test]
     fn a_probe_cube_with_three_layers_is_refused() {
-        let mut bytes = write_probe_cube(8, &probe_levels(8, 4), None, [[1.0; 3]; 6]);
+        let mut bytes = write_probe_cube(8, &probe_cube(probe_levels(8, 4), None, [[1.0; 3]; 6]));
         // Header: layerCount at byte 32.
         bytes[32..36].copy_from_slice(&3u32.to_le_bytes());
         assert!(matches!(
@@ -869,7 +977,7 @@ mod tests {
 
     #[test]
     fn a_probe_cube_without_its_irradiance_is_an_error() {
-        let mut bytes = write_probe_cube(8, &probe_levels(8, 4), None, [[1.0; 3]; 6]);
+        let mut bytes = write_probe_cube(8, &probe_cube(probe_levels(8, 4), None, [[1.0; 3]; 6]));
         // Header index: kvd offset at byte 56, kvd length at 60.
         bytes[60..64].copy_from_slice(&0u32.to_le_bytes());
         assert!(read_probe_cube(&bytes, 8, 4).is_err());
@@ -881,7 +989,7 @@ mod tests {
 
     #[test]
     fn a_truncated_probe_cube_is_an_error_not_a_panic() {
-        let bytes = write_probe_cube(8, &probe_levels(8, 4), None, [[1.0; 3]; 6]);
+        let bytes = write_probe_cube(8, &probe_cube(probe_levels(8, 4), None, [[1.0; 3]; 6]));
         for cut in [0, 5, 12, 16, 60, 100, 200, bytes.len() / 2, bytes.len() - 1] {
             assert!(
                 read_probe_cube(&bytes[..cut], 8, 4).is_err(),
@@ -892,7 +1000,7 @@ mod tests {
 
     #[test]
     fn a_probe_cube_of_another_shape_is_refused() {
-        let bytes = write_probe_cube(8, &probe_levels(8, 4), None, [[1.0; 3]; 6]);
+        let bytes = write_probe_cube(8, &probe_cube(probe_levels(8, 4), None, [[1.0; 3]; 6]));
         assert!(read_probe_cube(&bytes, 16, 4).is_err());
         assert!(read_probe_cube(&bytes, 8, 3).is_err());
         assert!(read_probe_cube(&bytes, 8, 5).is_err());

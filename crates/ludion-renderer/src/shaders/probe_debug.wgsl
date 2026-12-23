@@ -26,6 +26,8 @@ struct ProbeList {
     header: vec4<f32>,
     // The frame's `LightHeader.grid`, the cluster cell lookup's input.
     grid: vec4<f32>,
+    // rgb = the live sun's colour, zero without a sun; w unused.
+    sun: vec4<f32>,
     // The ranked probes; bit `k` of a cell's mask is `probes[k]`.
     probes: array<ShadeProbe, 32>,
 }

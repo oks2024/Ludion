@@ -13,7 +13,7 @@ use crate::scene::{BlendMode, MeshShape, RenderScene};
 use ludion_core::math::glam::Vec3;
 use ludion_render_graph::RecordedPass;
 
-/// The reflection resources at the mesh pipelines' group-3 slots 12–17, which only a blended draw reads
+/// The reflection resources at the mesh pipelines' group-3 slots 12–17 and 19, which only a blended draw reads
 /// (`blend_fill` in `mesh.wgsl`). Every other mesh draw binds the renderer's fallbacks, so an opaque frame
 /// never reads a live probe texture, nor one a probe capture is rendering into.
 #[derive(Clone, Copy)]
@@ -21,6 +21,7 @@ pub(super) struct BlendReflections<'a> {
     pub(super) sky: &'a wgpu::TextureView,
     pub(super) probe_cubes: &'a wgpu::TextureView,
     pub(super) probe_emissive: &'a wgpu::TextureView,
+    pub(super) probe_sunlight: &'a wgpu::TextureView,
     pub(super) probe_live: &'a wgpu::TextureView,
     pub(super) probe_list: &'a wgpu::Buffer,
     pub(super) probe_mask: &'a wgpu::Buffer,

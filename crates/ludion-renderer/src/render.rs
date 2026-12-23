@@ -63,7 +63,7 @@ use crate::local_shadow::{LocalShadowPlan, LocalShadowView, UNSHADOWED, plan_loc
 use crate::mesh::{self, MeshVertex};
 use crate::mipgen::{MipGen, mip_level_count};
 use crate::probe::{MAX_PROBES, probe_rank};
-use crate::probe_capture::{AxisIrradiance, ProbeIrradiance, Probes};
+use crate::probe_capture::{AxisIrradiance, FaceLight, ProbeIrradiance, Probes};
 use crate::projector::{
     DecalBatch, DecalPass, MapKey, OcclusionAtlas, ProjectorBlend, kept_ranges, occlusion_atlas,
     occlusion_view, only_ranges, pack_decals, projector_instance, receiver_union,
@@ -2220,8 +2220,9 @@ impl Renderer {
     }
 
     /// Renders one derived probe-face scene through the capture graph and copies the result into
-    /// `dest` and its emissive part into `emissive_dest`. With `measure`, also returns the irradiance at the face's camera, composed from the
-    /// face scene's own environment, GI volumes and ambient (`probe_relight.wgsl`).
+    /// `dest` and, when given, its emissive part into `emissive_dest`; `light` names what of the
+    /// face's light is kept. With `measure`, also returns the irradiance at the face's camera,
+    /// composed from the face scene's own environment, GI volumes and ambient (`probe_relight.wgsl`).
     ///
     /// # Errors
     /// `L2010` / `L2011` if the GPU rejected the work or the device was lost.
@@ -2229,9 +2230,10 @@ impl Renderer {
         &self,
         face_scene: &RenderScene,
         face_size: u32,
+        light: FaceLight,
         measure: bool,
         dest: wgpu::TexelCopyTextureInfo<'_>,
-        emissive_dest: wgpu::TexelCopyTextureInfo<'_>,
+        emissive_dest: Option<wgpu::TexelCopyTextureInfo<'_>>,
     ) -> Result<Option<AxisIrradiance>, Diagnostic> {
         let size = FrameSize::native(face_size, face_size);
         let chain = PostChain::for_scene(face_scene)
@@ -2244,13 +2246,18 @@ impl Renderer {
             cull: None,
             ..self.frame_chain(face_scene)
         };
-        let recorder =
-            self.prepare_frame_with(face_scene, size, None, CacheEviction::Keep, chain)?;
-        self.gpu.execute_into(
-            &schedule,
-            &recorder,
-            &[(output, dest), (emissive, emissive_dest)],
+        let mut recorder = self.prepare_frame_with(
+            face_scene,
+            size,
+            None,
+            CacheEviction::Keep,
+            chain,
+            light != FaceLight::WithoutDirectSun,
         )?;
+        recorder.face_sunlight = light == FaceLight::Sunlight;
+        let mut copies = vec![(output, dest)];
+        copies.extend(emissive_dest.map(|dest| (emissive, dest)));
+        self.gpu.execute_into(&schedule, &recorder, &copies)?;
         if !measure {
             return Ok(None);
         }
@@ -2332,12 +2339,15 @@ impl Renderer {
             observer,
             CacheEviction::Evict,
             self.frame_chain(scene),
+            true,
         )
     }
 
     /// [`prepare_frame`](Self::prepare_frame) with the cache policy and the chain named: a probe
     /// capture passes [`CacheEviction::Keep`] so its derived scene, which leaves out decals and reads a
-    /// frozen world, cannot evict what the main frame holds, and a chain without a cull.
+    /// frozen world, cannot evict what the main frame holds, and a chain without a cull. Without
+    /// `direct_sun` the mesh passes' sun gives no light; everything else that reads the scene's sun
+    /// (the sky, the GI bake) keeps it.
     fn prepare_frame_with(
         &self,
         scene: &RenderScene,
@@ -2345,6 +2355,7 @@ impl Renderer {
         mut observer: Option<&mut dyn FrameObserver>,
         eviction: CacheEviction,
         chain: PostChain,
+        direct_sun: bool,
     ) -> Result<FrameRecorder<'_>, Diagnostic> {
         let device = self.gpu.device();
         begin_phase(&mut observer, FramePhase::Views);
@@ -2476,12 +2487,15 @@ impl Renderer {
                 sun_cascade_lanes(sun_cascades.as_ref(), sun, scene.camera.view)
             });
         let sun_cascade_view = sun_cascade_view(scene, chain.shadow_map.is_some(), &sun_lanes);
-        let sun_raw = build_sun(
+        let mut sun_raw = build_sun(
             scene,
             chain.shadow_map.is_some(),
             &self.quality_params,
             &sun_lanes,
         );
+        if !direct_sun {
+            sun_raw.color = [0.0; 4];
+        }
         let sun_buf = init_buffer(
             device,
             wgpu::BufferUsages::UNIFORM,
@@ -2752,6 +2766,9 @@ impl Renderer {
         let probe_emissive_view = probe_cubes
             .as_ref()
             .and_then(|c| c.emissive.as_ref().map(|(_, view)| view.clone()));
+        let probe_sunlight_view = probe_cubes
+            .as_ref()
+            .and_then(|c| c.sunlight.as_ref().map(|(_, view)| view.clone()));
         let probe_cube_view = probe_cubes.map(|c| c.view);
 
         let occlusion_atlas = chain
@@ -2981,6 +2998,7 @@ impl Renderer {
         let terrain = self.prepare_terrain(scene, &sun_maps, reuse_frame_buffers)?;
 
         let recorder = FrameRecorder {
+            face_sunlight: false,
             r: self,
             size,
             camera_bg,
@@ -2996,6 +3014,7 @@ impl Renderer {
             exposure_meter,
             probe_cube_view,
             probe_emissive_view,
+            probe_sunlight_view,
             sun_buf,
             local_views_buf,
             light_shadow_buf,
@@ -4251,6 +4270,10 @@ impl Renderer {
                     resource: wgpu::BindingResource::TextureView(reflections.probe_emissive),
                 },
                 wgpu::BindGroupEntry {
+                    binding: shader_gen::BLEND_PROBE_SUNLIGHT_BINDING,
+                    resource: wgpu::BindingResource::TextureView(reflections.probe_sunlight),
+                },
+                wgpu::BindGroupEntry {
                     binding: shader_gen::BLEND_PROBE_LIVE_BINDING,
                     resource: wgpu::BindingResource::TextureView(reflections.probe_live),
                 },
@@ -5159,6 +5182,8 @@ struct FrameRecorder<'a> {
     /// array (`None`: the renderer's fallback is bound and the uniform's count is 0).
     probe_list_buf: wgpu::Buffer,
     probe_mask_buf: wgpu::Buffer,
+    /// Set on a probe face that keeps the direct sunlight alone ([`FaceLight::Sunlight`]).
+    face_sunlight: bool,
     /// The `probe_relight` pass's upload (`probe_relight.rs`); `Some` exactly when the graph
     /// declares the pass.
     probe_relight: Option<crate::probe_relight::RelightFrame>,
@@ -5168,6 +5193,8 @@ struct FrameRecorder<'a> {
     probe_cube_view: Option<wgpu::TextureView>,
     /// The probes' emissive cube array; absent when no probe sees emissive.
     probe_emissive_view: Option<wgpu::TextureView>,
+    /// The probes' sunlight cube array; absent when no probe holds direct sunlight.
+    probe_sunlight_view: Option<wgpu::TextureView>,
     /// The mesh group-2 sun uniform (real when the scene has a sun, zeroed otherwise). Also bound to
     /// the shadow pass's `ShadowView` layout — its first 64 bytes are `light_space`.
     sun_buf: wgpu::Buffer,
@@ -6189,6 +6216,7 @@ impl FrameRecorder<'_> {
                 sky: &self.resolved_env.specular,
                 probe_cubes: self.probe_cube_view.as_ref().unwrap_or(fallback_cubes),
                 probe_emissive: self.probe_emissive_view.as_ref().unwrap_or(fallback_cubes),
+                probe_sunlight: self.probe_sunlight_view.as_ref().unwrap_or(fallback_cubes),
                 probe_live: live,
                 probe_list: &self.probe_list_buf,
                 probe_mask: &self.probe_mask_buf,
@@ -6197,6 +6225,7 @@ impl FrameRecorder<'_> {
                 sky: &self.resolved_env.specular,
                 probe_cubes: fallback_cubes,
                 probe_emissive: fallback_cubes,
+                probe_sunlight: fallback_cubes,
                 probe_live: self.r.probe_relight.fallback(),
                 probe_list: &self.r.fallback_probe_list,
                 probe_mask: &self.r.fallback_probe_mask,
@@ -6485,6 +6514,14 @@ impl FrameRecorder<'_> {
                     binding: shader_gen::REFL_PROBE_EMISSIVE_BINDING,
                     resource: wgpu::BindingResource::TextureView(
                         self.probe_emissive_view
+                            .as_ref()
+                            .unwrap_or(&self.r.fallback_probe_cubes),
+                    ),
+                },
+                wgpu::BindGroupEntry {
+                    binding: shader_gen::REFL_PROBE_SUNLIGHT_BINDING,
+                    resource: wgpu::BindingResource::TextureView(
+                        self.probe_sunlight_view
                             .as_ref()
                             .unwrap_or(&self.r.fallback_probe_cubes),
                     ),
@@ -8080,7 +8117,9 @@ impl FrameRecorder<'_> {
 
     /// A probe face: the lit scene and sky visibility, mirrored for the cube convention.
     fn record_probe_face(&self, pass: &mut RecordedPass<'_>) {
-        let params = shader_gen::ProbeFace { pad: [0.0; 4] };
+        let params = shader_gen::ProbeFace {
+            params: [f32::from(u8::from(self.face_sunlight)), 0.0, 0.0, 0.0],
+        };
         self.fullscreen_effect(pass, ShaderId::ProbeFace, &[], bytemuck::bytes_of(&params));
     }
 
@@ -11038,7 +11077,7 @@ const LAYOUTS: [LayoutDesc; LAYOUT_COUNT] = [
     },
     LayoutDesc {
         id: LayoutId::Reflections,
-        create: shader_gen::create_refl_normal_refl_specular_refl_depth_refl_sky_cube_refl_brdf_lut_refl_gi_refl_samp_reflections_refl_probe_cubes_probe_list_probe_mask_probe_live_refl_probe_emissive_bgl,
+        create: shader_gen::create_refl_normal_refl_specular_refl_depth_refl_sky_cube_refl_brdf_lut_refl_gi_refl_samp_reflections_refl_probe_cubes_probe_list_probe_mask_probe_live_refl_probe_emissive_refl_probe_sunlight_bgl,
     },
     LayoutDesc {
         id: LayoutId::SsrBlend,
@@ -11138,7 +11177,7 @@ const LAYOUTS: [LayoutDesc; LAYOUT_COUNT] = [
     },
     LayoutDesc {
         id: LayoutId::EnvWet,
-        create: shader_gen::create_irradiance_tex_env_brdf_lut_env_samp_env_ao_tex_gi_tex_gi_bounce_r_gi_bounce_g_gi_bounce_b_gi_dyn_tex_wet_map_blend_sky_cube_blend_probe_cubes_blend_probe_emissive_blend_probe_live_blend_probe_list_blend_probe_mask_gi_dyn_l1_tex_bgl,
+        create: shader_gen::create_irradiance_tex_env_brdf_lut_env_samp_env_ao_tex_gi_tex_gi_bounce_r_gi_bounce_g_gi_bounce_b_gi_dyn_tex_wet_map_blend_sky_cube_blend_probe_cubes_blend_probe_emissive_blend_probe_live_blend_probe_list_blend_probe_mask_gi_dyn_l1_tex_blend_probe_sunlight_bgl,
     },
     LayoutDesc {
         id: LayoutId::ScreenEffect,

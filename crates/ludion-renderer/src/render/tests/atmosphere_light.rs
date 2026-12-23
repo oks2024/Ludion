@@ -651,3 +651,352 @@ fn needs_gpu_a_dark_sun_costs_nothing() {
     }
     assert_eq!(counts[0], counts[1]);
 }
+
+/// The sun's strength above the air in the probe-sunlight room.
+const ROOM_SUN: f32 = 3.0;
+
+/// The wall points the room's mirror floor is read at: the back wall and the left wall face the sun,
+/// the right wall is turned from it.
+const WALLS: [(&str, Vec3); 3] = [
+    ("back", Vec3::new(-2.5, 1.5, -4.0)),
+    ("left", Vec3::new(-3.0, 1.0, -2.0)),
+    ("right", Vec3::new(3.0, 1.0, -1.0)),
+];
+
+/// An open-topped room of grey walls on a mirror floor inside one box probe, under the atmosphere
+/// with the sun `degrees` up over the camera's right shoulder, coloured as the air leaves it.
+fn room(degrees: f32) -> RenderScene {
+    let mut scene = scene(degrees, NIGHT);
+    let (sin, cos) = ludion_core::math::sin_cos(degrees.to_radians());
+    let to_sun = Vec3::new(0.5 * cos, sin, 0.866_025_4 * cos).normalize();
+    let color = crate::air::sunlight(&Air::EARTH, to_sun.y) * ROOM_SUN;
+    scene.sky = SkyMode::Atmosphere {
+        sun: Vec3::splat(ROOM_SUN),
+    };
+    scene.sun = Some(test_sun(-to_sun, color, 0.005));
+    let eye = Vec3::new(0.0, 2.5, 5.0);
+    scene.camera = RenderCamera {
+        view: Mat4::look_at_rh(eye, Vec3::new(0.0, 0.3, -1.5), Vec3::Y),
+        position: eye,
+        ..origin_camera(PX, PX)
+    };
+    let mut floor = ground(30.0);
+    floor.color = [1.0; 4];
+    floor.material = [0.0, 1.0, 0.0];
+    let wall = |at, size| cube(at, size, [0.6, 0.6, 0.6, 1.0]);
+    scene.meshes = vec![
+        floor,
+        wall(Vec3::new(0.0, 2.0, -4.1), Vec3::new(6.4, 4.0, 0.2)),
+        wall(Vec3::new(-3.1, 2.0, 0.0), Vec3::new(0.2, 4.0, 8.0)),
+        wall(Vec3::new(3.1, 2.0, 0.0), Vec3::new(0.2, 4.0, 8.0)),
+    ]
+    .into();
+    let mut held = probe(Vec3::new(0.0, 2.0, 0.0), 1.0);
+    held.volume = ProbeVolume::Box {
+        extent: Vec3::new(3.0, 2.0, 4.0),
+    };
+    scene.probes = vec![held];
+    scene.post = Some(PostData {
+        exposure: 0.5,
+        ..exact_post()
+    });
+    scene
+}
+
+/// `live` with its probes capturing `world`.
+fn captured_from(mut live: RenderScene, world: RenderScene) -> RenderScene {
+    live.probe_world = Some(ProbeWorld::new(world));
+    live
+}
+
+/// `scene` with a sun that gives no light.
+fn without_sunlight(mut scene: RenderScene) -> RenderScene {
+    scene.sun.as_mut().expect("sun").color = Vec3::ZERO;
+    scene
+}
+
+/// The floor pixels that mirror the wall points.
+fn mirrored(renderer: &Renderer, scene: &RenderScene) -> [[u8; 3]; 3] {
+    let image = renderer
+        .render(scene, FrameSize::native(PX, PX))
+        .expect("renders");
+    WALLS.map(|(_, at)| {
+        let (x, y) = pixel_of(scene, Vec3::new(at.x, -at.y, at.z), PX, PX);
+        let [r, g, b, _] = pixel(&image, x, y);
+        assert!(r < 255 && g < 255 && b < 255, "clipped at {x}, {y}");
+        [r, g, b]
+    })
+}
+
+fn assert_within(got: [[u8; 3]; 3], want: [[u8; 3]; 3], levels: u8, what: &str) {
+    for ((name, _), (got, want)) in WALLS.iter().zip(got.iter().zip(want)) {
+        let close = got.iter().zip(want).all(|(g, w)| g.abs_diff(w) <= levels);
+        assert!(close, "{what}, {name} wall: {got:?} against {want:?}");
+    }
+}
+
+/// `live`'s floor made a blended pane of the same mirror.
+fn blended_floor(mut live: RenderScene) -> RenderScene {
+    let mut meshes: Vec<_> = live.meshes.iter().copied().collect();
+    let floor = meshes.remove(0);
+    live.meshes = meshes.into();
+    live.blended = vec![crate::scene::BlendedMesh {
+        instance: floor,
+        mode: crate::scene::BlendMode::Alpha,
+        lit: true,
+        nearest: false,
+        group: 0,
+    }];
+    live
+}
+
+/// Under the sun it was captured at, the whole picture is within 3 levels of the one a capture with
+/// the sunlight in it draws, shadow edges included.
+#[test]
+fn needs_gpu_probe_sunlight_under_a_still_sun_keeps_its_picture() {
+    const SIZE: u32 = 512;
+    let renderers = [(); 2].map(|()| skip_or_renderer("probe_sunlight_still"));
+    let [Some(split), Some(whole)] = renderers else {
+        return;
+    };
+    whole.probes.unsplit.set(true);
+    let scene = captured_from(room(40.0), room(40.0));
+    let [got, want] = [&split, &whole].map(|renderer| {
+        renderer
+            .render(&scene, FrameSize::native(SIZE, SIZE))
+            .expect("renders")
+            .rgba
+    });
+    assert!(split.probes.cubes().expect("captured").sunlight.is_some());
+    assert!(whole.probes.cubes().expect("captured").sunlight.is_none());
+    let apart: Vec<u8> = got.iter().zip(&want).map(|(g, w)| g.abs_diff(*w)).collect();
+    let worst = apart.iter().copied().max().unwrap_or(0);
+    let over = apart.iter().filter(|&&d| d > 3).count();
+    println!("still sun, whole picture: worst {worst} levels, {over} channels over 3");
+    assert!(worst <= 3, "{worst} levels, {over} channels over 3");
+}
+
+/// A capture by day shows no sunlit surfaces after sunset, on the opaque floor and on a blended one.
+#[test]
+fn needs_gpu_probe_sunlight_goes_out_at_sunset() {
+    let Some(renderer) = skip_or_renderer("probe_sunlight_sunset") else {
+        return;
+    };
+    let floors = [
+        ("opaque", (|scene| scene) as fn(RenderScene) -> RenderScene),
+        ("blended", blended_floor),
+    ]
+    .map(|(floor, as_floor)| {
+        let [sunlit, unlit] = [room(40.0), without_sunlight(room(40.0))]
+            .map(|world| mirrored(&renderer, &captured_from(as_floor(room(-8.0)), world)));
+        println!("{floor} floor after sunset: captured with sun {sunlit:?}, without {unlit:?}");
+        (floor, sunlit, unlit)
+    });
+    for (floor, sunlit, unlit) in floors {
+        assert_within(sunlit, unlit, 2, floor);
+    }
+}
+
+#[test]
+fn needs_gpu_probe_sunlight_adds_no_gi_bake() {
+    let Some(renderer) = skip_or_renderer("probe_sunlight_gi") else {
+        return;
+    };
+    let grid = crate::scene::WorldVoxelGrid {
+        origin: Vec3::ZERO,
+        cell_size: 1.0,
+        extent: [2, 2, 2],
+        occupancy: vec![true; 8],
+        albedo: vec![[1.0; 4]; 8],
+        emissive: vec![0.0; 8],
+        hash: 0,
+    }
+    .sealed();
+    let mut scene = room(40.0);
+    scene.voxel = Some(Arc::new(grid));
+    scene.gi = Some(crate::scene::GiData {
+        probe_spacing: 2.0,
+        normal_bias: 0.25,
+        sky_visibility: 1.0,
+        bounce: 0.5,
+        count: [2; 3],
+        origin: Vec3::ZERO,
+        span: Vec3::splat(2.0),
+    });
+    draw(&renderer, &scene);
+    let bakes = renderer.gi_bake.bake_count();
+    println!("GI bakes for one capture and one frame: {bakes}");
+    assert_eq!(bakes, GI_BAKES);
+}
+
+/// What the same scene ran before the capture was split.
+const GI_BAKES: u32 = 1;
+
+/// Every level of the resident sunlight cubes, `None` when the probes hold no sunlight.
+fn sunlight_texels(renderer: &Renderer) -> Option<Vec<f32>> {
+    let cubes = renderer.probes.cubes().expect("captured");
+    assert_eq!(cubes.sunlight_slots, [cubes.sunlight.is_some()]);
+    cubes.sunlight.map(|(texture, _)| {
+        read_rgba16_mips(renderer.gpu(), &texture)
+            .into_iter()
+            .flatten()
+            .collect()
+    })
+}
+
+fn exposed(mut scene: RenderScene, exposure: f32) -> RenderScene {
+    scene.post.as_mut().expect("post").exposure = exposure;
+    scene
+}
+
+/// The mean linear colour of the 25 floor pixels around each mirrored wall point, dithered so that
+/// the mean resolves well under one level.
+fn mirrored_means(renderer: &Renderer, mut scene: RenderScene) -> [[f32; 3]; 3] {
+    scene.post.as_mut().expect("post").dither = true;
+    let image = renderer
+        .render(&scene, FrameSize::native(PX, PX))
+        .expect("renders");
+    WALLS.map(|(_, at)| {
+        let (x, y) = pixel_of(&scene, Vec3::new(at.x, -at.y, at.z), PX, PX);
+        let mut mean = [0.0; 3];
+        for y in y - 2..=y + 2 {
+            for x in x - 2..=x + 2 {
+                let [r, g, b, _] = pixel(&image, x, y);
+                assert!(r < 255 && g < 255 && b < 255, "clipped at {x}, {y}");
+                for (mean, byte) in mean.iter_mut().zip([r, g, b]) {
+                    *mean += linear(byte) / 25.0;
+                }
+            }
+        }
+        mean
+    })
+}
+
+/// What the live sun adds to the reflections of a capture taken at another sun height has the live
+/// sun's colour: neither the captured sun's colour nor anything divided by it.
+#[test]
+fn needs_gpu_probe_sunlight_takes_the_live_suns_colour() {
+    let Some(renderer) = skip_or_renderer("probe_sunlight_colour") else {
+        return;
+    };
+    for (captured, live, exposure) in [(3.0, 40.0, 0.5), (40.0, 3.0, 1.0)] {
+        let lit = exposed(room(live), exposure);
+        let color = lit.sun.expect("sun").color;
+        let [with, without] = [lit.clone(), without_sunlight(lit)]
+            .map(|scene| mirrored_means(&renderer, captured_from(scene, room(captured))));
+        for (at, (name, _)) in WALLS.iter().enumerate().take(2) {
+            let added = |c: usize| with[at][c] - without[at][c];
+            let (got, want) = (added(0) / added(2), color.x / color.z);
+            println!(
+                "captured {captured}, live {live}, {name} wall, linear: {:.4?} against {:.4?} \
+                 without the live sun; added red/blue {got:.4}, the sun's {want:.4}",
+                with[at], without[at]
+            );
+            assert!(
+                (got / want - 1.0).abs() <= 0.05,
+                "{name} wall: {got} {want}"
+            );
+        }
+    }
+}
+
+/// A capture whose sun gives no light holds no sunlight, whatever the live sun does.
+#[test]
+fn needs_gpu_probe_sunlight_needs_light_at_the_capture() {
+    let Some(renderer) = skip_or_renderer("probe_sunlight_no_light") else {
+        return;
+    };
+    let [lit, dark] = [room(60.0), without_sunlight(room(60.0))]
+        .map(|live| mirrored(&renderer, &captured_from(live, room(-8.0))));
+    println!("captured -8, live 60: {lit:?}, with no live sunlight {dark:?}");
+    assert_eq!(lit, dark);
+    assert!(sunlight_texels(&renderer).is_none());
+    let cubes = renderer.probes.cubes().expect("captured");
+    let levels = read_rgba16_mips(renderer.gpu(), &cubes.texture);
+    assert!(levels.iter().flatten().all(|v| v.is_finite()));
+}
+
+/// The back wall of the room given an emission of 0.5 on a metal of colour 0.01, which reflects
+/// next to nothing of its own.
+fn glowing(mut scene: RenderScene) -> RenderScene {
+    let mut meshes: Vec<_> = scene.meshes.iter().copied().collect();
+    meshes[1].color = [0.01, 0.01, 0.01, 1.0];
+    meshes[1].material = [1.0, 1.0, 50.0];
+    scene.meshes = meshes.into();
+    scene
+}
+
+#[test]
+fn needs_gpu_probe_sunlight_holds_no_emission() {
+    let Some(renderer) = skip_or_renderer("probe_sunlight_emission") else {
+        return;
+    };
+    let [day, night] = [40.0, -8.0]
+        .map(|live| mirrored(&renderer, &captured_from(room(live), glowing(room(40.0)))));
+    println!(
+        "emissive back wall, captured 40: live 40 {:?}, live -8 {:?}",
+        day[0], night[0]
+    );
+    assert!(night[0][0] > 100, "the wall still glows: {:?}", night[0]);
+    assert!(day[0].iter().zip(night[0]).all(|(d, n)| d.abs_diff(n) <= 3));
+
+    let mut dull = glowing(room(40.0));
+    let mut meshes: Vec<_> = dull.meshes.iter().copied().collect();
+    meshes[1].material = [1.0, 1.0, 0.0];
+    dull.meshes = meshes.into();
+    let [with, without] = [glowing(room(40.0)), dull].map(|world| {
+        mirrored(&renderer, &captured_from(room(40.0), world));
+        sunlight_texels(&renderer).expect("sunlit walls")
+    });
+    let worst = with
+        .iter()
+        .zip(&without)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0, f32::max);
+    let brightest = with.iter().copied().fold(0.0, f32::max);
+    println!("sunlight cube with and without the emission: worst {worst}, brightest {brightest}");
+    assert!(worst <= 0.001, "{worst}");
+}
+
+/// A probe loaded from the store draws as a captured one, with its sunlight alone and beside an
+/// emissive cube.
+#[test]
+fn needs_gpu_probe_sunlight_survives_the_store() {
+    let dir = std::env::temp_dir().join(format!("ludion-probe-sunlight-{}", std::process::id()));
+    for (name, emissive) in [("sunlight", false), ("sunlight and emissive", true)] {
+        let _ = std::fs::remove_dir_all(&dir);
+        let renderers = [(); 3].map(|()| skip_or_renderer("probe_sunlight_store"));
+        let [Some(mut bare), Some(mut miss), Some(mut hit)] = renderers else {
+            return;
+        };
+        let mut world = room(40.0);
+        if emissive {
+            world = glowing(world);
+        }
+        let live = captured_from(room(10.0), world);
+        miss.set_probe_store(Some(dir.clone()));
+        hit.set_probe_store(Some(dir.clone()));
+        let [a, b, c] = [&mut bare, &mut miss, &mut hit].map(|r| draw(r, &live));
+        assert!(!miss.probe_resolve().probes[0].loaded, "{name}");
+        assert!(hit.probe_resolve().probes[0].loaded, "{name}");
+        assert_eq!(
+            hit.probes.cubes().expect("loaded").emissive.is_some(),
+            emissive
+        );
+        assert!(sunlight_texels(&hit) == sunlight_texels(&bare), "{name}");
+        assert!(sunlight_texels(&hit).is_some(), "{name}");
+        assert!(a == b && b == c, "{name}: the pictures differ");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn needs_gpu_a_gradient_probe_holds_no_sunlight() {
+    let Some(renderer) = skip_or_renderer("gradient_probe_sunlight") else {
+        return;
+    };
+    let mut scene = room(40.0);
+    scene.sky = SkyMode::Gradient;
+    draw(&renderer, &scene);
+    assert!(sunlight_texels(&renderer).is_none());
+}

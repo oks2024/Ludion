@@ -34,15 +34,24 @@ pub(crate) fn build_probe_list(
             cubes.slots[i],
             &cubes.irradiance[i],
             cubes.emissive_slots[i],
+            cubes.sunlight_slots[i],
         );
     }
     list.header[0] = ranked.len() as f32;
     list.header[1] = cubes.max_lod as f32;
+    let [r, g, b] = scene.sun.map_or(Vec3::ZERO, |sun| sun.color).to_array();
+    list.sun = [r, g, b, 0.0];
     let masks = probe_masks(&ranked, &scene.camera, render_extent);
     (list, masks)
 }
 
-fn shade_probe(probe: &ProbeData, slot: u32, baked: &AxisIrradiance, emissive: bool) -> ShadeProbe {
+fn shade_probe(
+    probe: &ProbeData,
+    slot: u32,
+    baked: &AxisIrradiance,
+    emissive: bool,
+    sunlight: bool,
+) -> ShadeProbe {
     let column = |axis: Vec3| {
         let v = probe.rotation * axis;
         [v.x, v.y, v.z, 0.0]
@@ -62,7 +71,7 @@ fn shade_probe(probe: &ProbeData, slot: u32, baked: &AxisIrradiance, emissive: b
         axis_y: column(Vec3::Y),
         axis_z: column(Vec3::Z),
         extent,
-        params: [kind, probe.blend, f32::from(emissive), 0.0],
+        params: [kind, probe.blend, f32::from(emissive), f32::from(sunlight)],
         baked: baked.map(|e| [e[0], e[1], e[2], 0.0]),
     }
 }

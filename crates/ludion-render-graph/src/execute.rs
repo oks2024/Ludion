@@ -83,9 +83,9 @@ pub fn engine_limits() -> wgpu::Limits {
         max_vertex_attributes: 22,
         // The mesh fragment stage samples 17 textures (`@group(2)` 2, `@group(3)` 10 — the injected
         // L1 volume `gi_dyn_l1_tex` is the 10th —, `@group(4)` 5 — the floor) plus the blended
-        // meshes' reflection resources: the sky specular cube, the probe cube and emissive arrays
-        // and the relight table. Metal's floor is 31.
-        max_sampled_textures_per_shader_stage: 21,
+        // meshes' reflection resources: the sky specular cube, the probe cube, emissive and
+        // sunlight arrays and the relight table. Metal's floor is 31.
+        max_sampled_textures_per_shader_stage: 22,
         ..wgpu::Limits::default()
     }
 }
@@ -1663,7 +1663,7 @@ mod tests {
         assert_eq!(limits.max_texture_dimension_2d, MAX_TEXTURE_DIMENSION_2D);
         assert_eq!(limits.max_bind_groups, 5);
         assert_eq!(limits.max_vertex_attributes, 22);
-        assert_eq!(limits.max_sampled_textures_per_shader_stage, 21);
+        assert_eq!(limits.max_sampled_textures_per_shader_stage, 22);
         assert_eq!(
             wgpu::Limits {
                 max_bind_groups: floor.max_bind_groups,
