@@ -799,6 +799,43 @@ fn flat_clouds_hold_under_every_unpinned_quality() {
     }
 }
 
+/// A host that defaults to the gradient sky keeps the atmosphere off under a saved, resolved or
+/// requested preset; only a pinned quality keeps it.
+#[test]
+fn the_gradient_sky_holds_under_every_unpinned_quality() {
+    for named in [false, true] {
+        for file_preset in [None, Some("high")] {
+            let root = scratch("gradient-sky");
+            if let Some(preset) = file_preset {
+                write_settings(
+                    &root,
+                    &format!("format: 1\nkind: settings\ngraphics:\n  quality: {preset}\n"),
+                );
+            }
+            let mut engine = Engine::builder()
+                .save_root(&root)
+                .persist_settings()
+                .build()
+                .unwrap();
+            engine.apply_startup_quality(QualitySetting::preset("high").unwrap(), named);
+            engine.default_to_gradient_sky();
+            assert_eq!(
+                engine.quality().quality.atmosphere,
+                named,
+                "named={named} file={file_preset:?}"
+            );
+            let settings = engine.world_mut().resource_mut::<Settings>().unwrap();
+            settings.request_quality(QualityPreset::Full);
+            engine.advance_live();
+            assert_eq!(
+                engine.quality().quality.atmosphere,
+                named,
+                "after a request: named={named} file={file_preset:?}"
+            );
+        }
+    }
+}
+
 // --- Anti-aliasing: the game's runtime request is `Settings::request_anti_aliasing` -------------------
 
 fn aa_twice(world: &mut World, _ctx: &SystemCtx) {

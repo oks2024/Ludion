@@ -103,6 +103,9 @@ pub struct IosSection {
     /// Whether the app draws `slab` clouds as the slab; absent is `false`, the flat layer.
     /// `LUDION_QUALITY` overrides it at launch.
     pub cloud_slab: Option<bool>,
+    /// Whether the app draws a `sky: atmosphere` scene as the atmosphere; absent is `false`, the
+    /// computed gradient. `LUDION_QUALITY` overrides it at launch.
+    pub atmosphere: Option<bool>,
 }
 
 /// The `[windows]` table.
@@ -546,6 +549,14 @@ impl Manifest {
             .and_then(|ios| ios.cloud_slab)
             .unwrap_or(false)
     }
+
+    /// `[ios] atmosphere`, `false` when the manifest does not say.
+    pub fn ios_atmosphere(&self) -> bool {
+        self.ios
+            .as_ref()
+            .and_then(|ios| ios.atmosphere)
+            .unwrap_or(false)
+    }
 }
 
 #[cfg(test)]
@@ -602,6 +613,19 @@ mod tests {
         assert!(!with("").ios_cloud_slab());
         assert!(!with("cloud_slab = false\n").ios_cloud_slab());
         assert!(with("cloud_slab = true\n").ios_cloud_slab());
+    }
+
+    #[test]
+    fn the_ios_atmosphere_is_off_unless_named() {
+        let with = |line: &str| {
+            parse(&format!(
+                "name = \"a\"\ndefault_scene = \"s/a.yaml\"\n[ios]\nbundle_id = \"a.b\"\n{line}"
+            ))
+            .unwrap()
+        };
+        assert!(!with("").ios_atmosphere());
+        assert!(!with("atmosphere = false\n").ios_atmosphere());
+        assert!(with("atmosphere = true\n").ios_atmosphere());
     }
 
     #[test]

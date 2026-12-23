@@ -444,6 +444,9 @@ pub struct Engine {
     /// Whether an unpinned quality draws slab clouds as the flat layer
     /// ([`default_to_flat_clouds`](Engine::default_to_flat_clouds)).
     flat_clouds: bool,
+    /// Whether an unpinned quality draws the physical sky as the computed gradient
+    /// ([`default_to_gradient_sky`](Engine::default_to_gradient_sky)).
+    gradient_sky: bool,
     /// The window host's channel for window-mode changes
     /// ([`set_window_mode_sender`](Engine::set_window_mode_sender)); unset headless.
     window_mode_sender: Option<crossbeam_channel::Sender<crate::WindowMode>>,
@@ -1045,6 +1048,7 @@ impl Engine {
             brightness_settings: 0.0,
             quality_pinned: false,
             flat_clouds: false,
+            gradient_sky: false,
             window_mode_sender: None,
             window_mode_reports: None,
             live_window_mode: None,
@@ -1427,8 +1431,9 @@ impl Engine {
     /// already in use as well as to one this engine has yet to create.
     pub fn set_quality(&mut self, setting: QualitySetting) {
         self.quality = setting;
-        if self.flat_clouds && !self.quality_pinned {
-            self.quality.quality.cloud_slab = false;
+        if !self.quality_pinned {
+            self.quality.quality.cloud_slab &= !self.flat_clouds;
+            self.quality.quality.atmosphere &= !self.gradient_sky;
         }
         if let Some(renderer) = self.renderer.as_mut() {
             renderer.set_quality(self.quality.quality, self.quality.params);
@@ -6402,6 +6407,25 @@ impl Engine {
     /// ```
     pub fn default_to_flat_clouds(&mut self) {
         self.flat_clouds = true;
+        self.set_quality(self.quality.clone());
+    }
+
+    /// Makes this host draw a `sky: atmosphere` scene as the gradient computed from the air, under
+    /// the current quality and any later unpinned one, so neither a saved preset nor a settings
+    /// request turns the atmosphere on. A pinned quality keeps its own `atmosphere`, so call this
+    /// after [`apply_startup_quality`](Engine::apply_startup_quality).
+    ///
+    /// # Example
+    /// ```
+    /// use ludion_engine::{Engine, QualitySetting};
+    ///
+    /// let mut engine = Engine::new();
+    /// engine.default_to_gradient_sky();
+    /// engine.set_quality(QualitySetting::full());
+    /// assert!(!engine.quality().quality.atmosphere);
+    /// ```
+    pub fn default_to_gradient_sky(&mut self) {
+        self.gradient_sky = true;
         self.set_quality(self.quality.clone());
     }
 

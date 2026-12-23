@@ -133,7 +133,8 @@ then loses its atmosphere path and lights from the gradient.
   As built the table has no tier: one sky-view table (192×162, 32 steps, with a ground block) is drawn wherever the
   atmosphere is, because it stays within a level of the march and costs about 0.01 ms over the gradient on the 3090.
   The one tier is `Quality::atmosphere`, off at `low`: a gradient computed from the air (`ludion docs environment`).
-- **iOS:** the gradient. The scene still authors the three gradient colours, as that fallback.
+- **iOS:** the gradient, unless the app's `ludion.toml` says `[ios] atmosphere = true`. Its three colours are computed
+  from the air, and the authored ones are the night.
 - **Proof:** a gallery golden at a low sun and a budget on both pinned boxes; existing goldens do not move.
   `ludion docs environment` (which states there is no physical mode), `lighting`, `clouds` and `quality`.
 

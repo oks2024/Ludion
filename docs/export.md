@@ -53,6 +53,7 @@ attaches): `xcrun simctl io <udid> screenshot m.png` writes the portrait framebu
 | `[ios] bundle_id` | The app's identifier, `A-Z a-z 0-9 . -` only (`_` is refused). |
 | `[ios] quality` | Optional: the render quality preset the app ships with (`low`, `medium`, `high`, `full`; absent is `full`). A preset name only — no override file. |
 | `[ios] cloud_slab` | Optional: `true` draws `Clouds.mode: slab` as the slab; absent or `false` draws the flat layer, whichever preset the player picks (`ludion docs clouds`). |
+| `[ios] atmosphere` | Optional: `true` draws a `sky: atmosphere` scene as the atmosphere; absent or `false` draws the gradient computed from the air, whichever preset the player picks (`ludion docs environment`). |
 | `[windows] icon` | Optional: a project-relative `.ico`, the Windows player's app icon. |
 
 The export folder (`--out`; new, empty, or holding a previous export's `.ludion-export` marker,
@@ -88,10 +89,11 @@ everything else, including `build/` and Xcode's user data inside the project:
   or the export fails naming the recipe.
 - **The shipped quality is a default, not a lock.** `LUDION_QUALITY` in the Xcode scheme or a
   `devicectl … --environment-variables` launch still outranks `[ios] quality`, so a device test
-  needs no re-export (`ludion docs quality`). The flat cloud layer is a default in the same way:
-  `[ios] cloud_slab = false` holds against a saved or requested preset, and `LUDION_QUALITY` lifts it.
-  A `--profile` launch applies neither shipped default: to measure what players see, name the preset
-  in `LUDION_QUALITY`, and profile a flat-cloud scene (or a quality file with `cloud_slab` off).
+  needs no re-export (`ludion docs quality`). The flat cloud layer and the gradient sky are defaults in
+  the same way: an app without `[ios] cloud_slab = true` or `atmosphere = true` holds them against a saved
+  or requested preset, and `LUDION_QUALITY` lifts both. A `--profile` launch applies none of the shipped
+  defaults: to measure what players see, name in `LUDION_QUALITY` a quality file with the shipped preset and,
+  for each the manifest does not take, `cloud_slab` or `atmosphere` off.
 - **Pick your own `bundle_id` before the first device install and keep it.** A free Apple team
   registers only a few app IDs a week; `ludion new` writes `com.example.<name>` as a placeholder.
 - **Refusals come before the build.** `L0024` for a flag combination or two `--replay` files of the same name, `L0023` for the manifest, an overlapping or occupied `--out`,

@@ -100,6 +100,9 @@ pub struct StartOptions {
     /// Draw `slab` clouds flat unless the quality is named
     /// ([`Engine::default_to_flat_clouds`](ludion_engine::Engine::default_to_flat_clouds)).
     pub flat_clouds: bool,
+    /// Draw the physical sky as the computed gradient unless the quality is named
+    /// ([`Engine::default_to_gradient_sky`](ludion_engine::Engine::default_to_gradient_sky)).
+    pub gradient_sky: bool,
     /// The host's anti-aliasing mode, in place of the builder default. A game's runtime request still
     /// beats it.
     pub anti_aliasing: Option<ludion_engine::AntiAliasing>,
@@ -916,6 +919,9 @@ pub(crate) fn apply_host_settings(engine: &mut ludion_engine::Engine, options: &
     // After the startup quality, which pins a named one past this default.
     if options.flat_clouds {
         engine.default_to_flat_clouds();
+    }
+    if options.gradient_sky {
+        engine.default_to_gradient_sky();
     }
 }
 

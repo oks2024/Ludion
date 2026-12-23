@@ -313,8 +313,8 @@ fn export_ios(
         &archive,
         options.replays,
     )?;
-    let quality = manifest.ios_quality()?.unwrap_or("full");
-    let probes = bake_bundle_probes(&project, &manifest, &out.join("content"), quality)?;
+    let quality = bake_quality(&manifest)?;
+    let probes = bake_bundle_probes(&project, &manifest, &out.join("content"), quality.arg())?;
 
     println!("{}", shipped_line(&shipped, &probes, CookTarget::Ios));
     println!(
@@ -576,6 +576,46 @@ fn check_probe_entries(
             diagnostic.with_related(Diagnostic::new(REFLECTION_PROBE_NOT_BUNDLED, message));
     }
     Err(diagnostic)
+}
+
+/// The override file the iOS export passes to the bake's `--quality`, removed on drop.
+struct BakeQuality {
+    path: PathBuf,
+    arg: String,
+}
+
+impl BakeQuality {
+    fn arg(&self) -> &str {
+        &self.arg
+    }
+}
+
+impl Drop for BakeQuality {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// The quality the app resolves: its preset with each effect the manifest does not take turned
+/// off, as the engine's iOS defaults leave it. The probe keys hash it.
+fn bake_quality(manifest: &manifest::Manifest) -> Result<BakeQuality, Diagnostic> {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let preset = manifest.ios_quality()?.unwrap_or("full");
+    let mut body = format!("preset = \"{preset}\"\n[effects]\n");
+    if !manifest.ios_cloud_slab() {
+        body.push_str("cloud_slab = false\n");
+    }
+    if !manifest.ios_atmosphere() {
+        body.push_str("atmosphere = false\n");
+    }
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let path = std::env::temp_dir().join(format!(
+        "ludion-export-quality-{}-{n}.toml",
+        std::process::id()
+    ));
+    write_file(&path, &body)?;
+    let arg = path.to_string_lossy().into_owned();
+    Ok(BakeQuality { path, arg })
 }
 
 /// Bakes every probe of the bundle's scenes into the bundle's store through the game binary
@@ -1183,6 +1223,8 @@ struct Substitutions<'a> {
     quality: &'a str,
     /// `{{flat_clouds}}`: `true` unless `[ios] cloud_slab = true`.
     flat_clouds: bool,
+    /// `{{gradient_sky}}`: `true` unless `[ios] atmosphere = true`.
+    gradient_sky: bool,
 }
 
 impl<'a> Substitutions<'a> {
@@ -1192,6 +1234,7 @@ impl<'a> Substitutions<'a> {
             bundle_id: manifest.ios_bundle_id()?,
             quality: manifest.ios_quality()?.unwrap_or_default(),
             flat_clouds: !manifest.ios_cloud_slab(),
+            gradient_sky: !manifest.ios_atmosphere(),
         })
     }
 
@@ -1201,6 +1244,7 @@ impl<'a> Substitutions<'a> {
             .replace("{{bundle_id}}", self.bundle_id)
             .replace("{{quality}}", self.quality)
             .replace("{{flat_clouds}}", &self.flat_clouds.to_string())
+            .replace("{{gradient_sky}}", &self.gradient_sky.to_string())
     }
 }
 
@@ -1504,6 +1548,85 @@ mod tests {
         assert_eq!(executable_from_messages("not json\n"), None);
     }
 
+    /// The keys `engine` looks its scene's probes up by; `None` with no GPU adapter.
+    fn keys_of(engine: &mut ludion_engine::Engine) -> Option<Vec<u64>> {
+        match engine.probe_coverage() {
+            Ok(coverage) => Some(coverage.probes.iter().map(|probe| probe.key).collect()),
+            Err(diagnostic) => {
+                let no_adapter = diagnostic.code == ludion_core::codes::code::RENDER_NO_ADAPTER;
+                assert!(
+                    ludion_core::require_gpu::skip_no_adapter(no_adapter),
+                    "{diagnostic}"
+                );
+                None
+            }
+        }
+    }
+
+    #[test]
+    fn needs_gpu_the_bundled_probe_keys_are_the_ones_the_app_looks_up() {
+        use ludion_engine::{Engine, QualitySetting};
+
+        let (root, project) = bare_project("probe-keys");
+        let scene = project.join("scenes/main.yaml");
+        let authored = include_str!("../tests/fixtures/probes/scene.yaml")
+            .replace("ibl_intensity: 1.0", "sky: atmosphere");
+        std::fs::write(&scene, authored).unwrap();
+        let mut bake = Engine::builder().load_scene_file(&scene).unwrap();
+        for line in [
+            "",
+            "cloud_slab = true\n",
+            "atmosphere = true\n",
+            "cloud_slab = true\natmosphere = true\n",
+            "quality = \"low\"\n",
+        ] {
+            std::fs::write(
+                project.join("ludion.toml"),
+                format!(
+                    "name = \"probe\"\ndefault_scene = \"scenes/main.yaml\"\n[ios]\nbundle_id = \"a.b\"\n{line}"
+                ),
+            )
+            .unwrap();
+            let manifest = manifest::load(&project).unwrap();
+            let substitutions = Substitutions::from_manifest(&manifest).unwrap();
+
+            let quality = bake_quality(&manifest).unwrap();
+            bake.set_quality(
+                ludion_engine::resolve_startup_quality(Some(quality.arg()), None).unwrap(),
+            );
+
+            let mut device = Engine::builder().load_scene_file(&scene).unwrap();
+            let packaged = manifest.ios_quality().unwrap().unwrap_or("full");
+            device.apply_startup_quality(QualitySetting::preset(packaged).unwrap(), false);
+            if substitutions.flat_clouds {
+                device.default_to_flat_clouds();
+            }
+            if substitutions.gradient_sky {
+                device.default_to_gradient_sky();
+            }
+
+            let (Some(bundled), Some(looked_up)) = (keys_of(&mut bake), keys_of(&mut device))
+            else {
+                break;
+            };
+            assert_eq!(bundled.len(), 2);
+            assert_eq!(bundled, looked_up, "{line:?}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_bake_quality_file_is_removed_after_use() {
+        let (root, project) = bare_project("bake-quality");
+        let manifest = manifest::load(&project).unwrap();
+        let quality = bake_quality(&manifest).unwrap();
+        let path = quality.path.clone();
+        assert!(path.is_file());
+        drop(quality);
+        assert!(!path.exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn a_probe_less_bundle_builds_no_host_binary() {
         let root =
@@ -1561,6 +1684,7 @@ mod tests {
             bundle_id: "dev.ludion.probe",
             quality: "",
             flat_clouds: true,
+            gradient_sky: true,
         };
 
         write_ios_export(&out, &project, &manifest, &substitutions, &archive, &[]).unwrap();
@@ -1606,6 +1730,7 @@ mod tests {
             bundle_id: "dev.ludion.probe",
             quality: "",
             flat_clouds: true,
+            gradient_sky: true,
         };
         write_ios_export(
             &root.join("out"),
@@ -1650,6 +1775,40 @@ mod tests {
                 .unwrap();
             assert!(
                 body.contains(&format!(".flat_clouds = {flat},")),
+                "{line:?}: {body}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_app_asks_for_the_gradient_sky_unless_the_manifest_takes_the_atmosphere() {
+        let (root, project) = bare_project("sky");
+        let out = root.join("out");
+        for (line, gradient) in [
+            ("", true),
+            ("atmosphere = false\n", true),
+            ("atmosphere = true\n", false),
+        ] {
+            std::fs::write(
+                project.join("ludion.toml"),
+                format!(
+                    "name = \"probe\"\ndefault_scene = \"scenes/main.yaml\"\n[ios]\nbundle_id = \"a.b\"\n{line}"
+                ),
+            )
+            .unwrap();
+            let manifest = manifest::load(&project).unwrap();
+            let substitutions = Substitutions::from_manifest(&manifest).unwrap();
+            let archive = root.join("libgame.a");
+            write_ios_export(&out, &project, &manifest, &substitutions, &archive, &[]).unwrap();
+            let controller = TEMPLATES
+                .iter()
+                .find(|t| t.rel_path.ends_with("LudionViewController.m"))
+                .unwrap();
+            let body = std::fs::read_to_string(out.join(substitutions.apply(controller.rel_path)))
+                .unwrap();
+            assert!(
+                body.contains(&format!(".gradient_sky = {gradient},")),
                 "{line:?}: {body}"
             );
         }
@@ -1868,6 +2027,7 @@ mod tests {
             bundle_id: "dev.ludion.probe",
             quality: "",
             flat_clouds: true,
+            gradient_sky: true,
         };
         let mut expected: Vec<String> = TEMPLATES
             .iter()
@@ -1965,6 +2125,7 @@ mod tests {
             bundle_id: "dev.ludion.probe",
             quality: "",
             flat_clouds: true,
+            gradient_sky: true,
         };
         write_ios_export(
             &root.join("out"),
@@ -2076,6 +2237,7 @@ roots = [\"assets/derived\"]
             bundle_id: "dev.ludion.probe",
             quality: "",
             flat_clouds: true,
+            gradient_sky: true,
         };
 
         let held = crate::sync::lock_imports(&project, &manifest.imports).unwrap();
@@ -2128,6 +2290,7 @@ roots = [\"assets/derived\"]
                     bundle_id: "dev.ludion.vigil",
                     quality: "medium",
                     flat_clouds: false,
+                    gradient_sky: false,
                 }
                 .apply(text);
                 assert!(!out.contains("{{"), "{}: {out}", template.rel_path);

@@ -158,6 +158,9 @@ pub struct LudionStartParams {
     /// Draw a `slab` cloud layer as the flat one, whatever preset the player picks; a quality
     /// `LUDION_QUALITY` names keeps its own.
     pub flat_clouds: bool,
+    /// Draw a `sky: atmosphere` scene as the gradient computed from the air, whatever preset the
+    /// player picks; a quality `LUDION_QUALITY` names keeps its own.
+    pub gradient_sky: bool,
 }
 
 /// Every `GamepadButton`, by the index C names it with.
@@ -286,6 +289,7 @@ fn start_options(
         ),
         packaged_quality: quality,
         flat_clouds: params.flat_clouds,
+        gradient_sky: params.gradient_sky,
         #[cfg(feature = "wire")]
         listen,
         #[cfg(feature = "wire")]
@@ -654,6 +658,7 @@ mod tests {
             safe_height: 0,
             quality: std::ptr::null(),
             flat_clouds: false,
+            gradient_sky: false,
         }
     }
 
@@ -683,6 +688,35 @@ mod tests {
             .unwrap_or_else(|_| panic!("the engine boots"));
             crate::embed::apply_host_settings(&mut engine, &options);
             assert_eq!(engine.quality().quality.cloud_slab, !flat_clouds);
+        }
+    }
+
+    /// The C `gradient_sky` field turns the built engine's atmosphere off, and only when set.
+    #[test]
+    fn gradient_sky_in_the_start_params_reaches_the_engine() {
+        let content = content_root("ffi-gradient-sky");
+        let content_c = CString::new(content.to_str().unwrap()).unwrap();
+        let save_c = CString::new(content.join("save-root").to_str().unwrap()).unwrap();
+        for gradient_sky in [false, true] {
+            let params = LudionStartParams {
+                gradient_sky,
+                ..params(&content_c, &save_c)
+            };
+            let options = start_options(&params, None, None);
+            let mut engine = crate::prepare_game_engine(
+                builder(),
+                &content.join("scenes/main.yaml"),
+                None,
+                None,
+                QualitySetting::full(),
+                false,
+                options.live_textures(),
+                options.live_probes(),
+                None,
+            )
+            .unwrap_or_else(|_| panic!("the engine boots"));
+            crate::embed::apply_host_settings(&mut engine, &options);
+            assert_eq!(engine.quality().quality.atmosphere, !gradient_sky);
         }
     }
 

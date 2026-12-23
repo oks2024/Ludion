@@ -142,7 +142,8 @@ such frame computes the CPU's tables, about 22 ms on a Ryzen 9 5950X; a moving s
 0.05 ms of CPU a frame for the colors. On an RTX 3090 a moving sun's ambient bake takes about
 0.16 ms of GPU time instead of 0.43 at the reflection cube size `low` uses (128), and under a still
 sun the two cost about the same. A frame limited by its CPU shows no difference. The M4 is not
-measured. A `gradient` scene is unaffected.
+measured. A `gradient` scene is unaffected. An exported iOS app draws this gradient unless `[ios] atmosphere = true`
+(`ludion docs export`).
 
 Today's limits under the atmosphere:
 

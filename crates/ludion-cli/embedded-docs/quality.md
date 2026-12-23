@@ -85,6 +85,7 @@ No preset turns the filter off.
 
 **`atmosphere`** off draws a `sky: atmosphere` scene as a gradient whose colors are computed from the air for the frame's
 sun, with no atmosphere table and no sky bake; a `gradient` scene is unaffected (`ludion docs environment`).
+An exported iOS app has `atmosphere` off under every preset unless `[ios] atmosphere = true` or `LUDION_QUALITY` names one.
 
 **The cloud axes** tune `Clouds.mode: slab` (`ludion docs clouds`). `cloud_slab` off draws every slab layer as the flat
 layer, byte for byte as if the scene authored `mode: flat`, and a machine that never draws a slab bakes none of its
