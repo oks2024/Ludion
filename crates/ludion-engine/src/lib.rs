@@ -276,6 +276,7 @@ pub use components::{
     PerceptionState, Sense, SightSampleRecord, StimulusRecord, SweepShape, ZoneSweep,
 };
 pub use components::{IkTarget, IkTargets, fade_ik_target, ik_target_weight, ik_target_weight_at};
+pub use components::{Nebula, Stars};
 pub use components::{PlaybackClock, Playhead, Tween, TweenField, TweenTrack};
 pub use components::{
     UiDash, UiGlow, UiGlowFalloff, UiGradient, UiLineCap, UiLineJoin, UiShape, UiShapeType,

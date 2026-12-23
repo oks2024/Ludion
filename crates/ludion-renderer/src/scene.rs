@@ -2422,6 +2422,11 @@ pub struct RenderScene {
     /// The environment's cloud layer, drawn by the sky pass. `None` draws none, and the frame is then
     /// identical to a frame without the field.
     pub clouds: Option<crate::CloudData>,
+    /// The environment's star field, drawn by the sky pass under the disc and the clouds. `None`
+    /// draws none, and the frame is then identical to a frame without the field.
+    pub stars: Option<crate::StarsData>,
+    /// The environment's nebula, drawn with the stars. `None` draws none, likewise.
+    pub nebula: Option<crate::NebulaData>,
     /// `None` for an unlayered frame. A layered frame's main scene holds only the items its camera's
     /// layers draw; this is the full scene and every item's mask, which each secondary view filters.
     pub layered: Option<Box<crate::layers::LayeredSource>>,
@@ -2479,6 +2484,8 @@ impl RenderScene {
             views: Vec::new(),
             rain: None,
             clouds: None,
+            stars: None,
+            nebula: None,
             layered: None,
             screen_effects: Vec::new(),
         }

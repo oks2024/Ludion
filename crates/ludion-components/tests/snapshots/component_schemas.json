@@ -5538,6 +5538,28 @@
             "type": "null"
           }
         ]
+      },
+      "stars": {
+        "description": "Procedural stars the sky draws over the gradient (default none): see [`Stars`].",
+        "anyOf": [
+          {
+            "$ref": "#/$defs/Stars"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "nebula": {
+        "description": "A procedural nebula the sky draws over the gradient (default none): see [`Nebula`].",
+        "anyOf": [
+          {
+            "$ref": "#/$defs/Nebula"
+          },
+          {
+            "type": "null"
+          }
+        ]
       }
     },
     "$defs": {
@@ -5657,6 +5679,102 @@
             "const": "slab"
           }
         ]
+      },
+      "Stars": {
+        "description": "A procedural star field on an [`Environment`]: a pure function of the view direction and `seed`,\ndrawn over the sky gradient and under the sun/moon disc and the clouds. Each star is a soft spot\nabout two pixels across; a view too wide or too coarse to separate them shows their even glow.\nDrawing only: stars light nothing and appear in no reflection probe.",
+        "type": "object",
+        "properties": {
+          "seed": {
+            "description": "Picks the field (default `0`).",
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0,
+            "default": 0
+          },
+          "density": {
+            "description": "How many stars there are, `[0, 1]` (default `0.5`): `0` draws none.",
+            "type": "number",
+            "format": "float",
+            "minimum": 0.0,
+            "maximum": 1.0,
+            "default": 0.5
+          },
+          "brightness": {
+            "description": "Linear HDR peak of the brightest star, validated `>= 0` (default `1.0`): `0` draws none.",
+            "type": "number",
+            "format": "float",
+            "minimum": 0.0,
+            "default": 1.0,
+            "x-ui-range": [
+              0.0,
+              10.0
+            ]
+          },
+          "tint_variation": {
+            "description": "How far star colours spread from white, `[0, 1]` (default `0.5`): `0` is all white, `1` the\nfull warm-to-cool ramp.",
+            "type": "number",
+            "format": "float",
+            "minimum": 0.0,
+            "maximum": 1.0,
+            "default": 0.5
+          }
+        }
+      },
+      "Nebula": {
+        "description": "A procedural nebula on an [`Environment`]: soft coloured clouds of light, a pure function of the\nview direction and `seed`, drawn with the [`Stars`] under the sun/moon disc and the clouds.\nDrawing only: it lights nothing and appears in no reflection probe.",
+        "type": "object",
+        "properties": {
+          "seed": {
+            "description": "Picks the field (default `0`).",
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0,
+            "default": 0
+          },
+          "colors": {
+            "description": "The two linear HDR colours the field blends between\n(default `[[0.10, 0.02, 0.16], [0.02, 0.08, 0.14]]`).",
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "number",
+                "format": "float"
+              },
+              "minItems": 3,
+              "maxItems": 3
+            },
+            "minItems": 2,
+            "maxItems": 2,
+            "default": [
+              [
+                0.10000000149011612,
+                0.019999999552965164,
+                0.1599999964237213
+              ],
+              [
+                0.019999999552965164,
+                0.07999999821186066,
+                0.14000000059604645
+              ]
+            ]
+          },
+          "coverage": {
+            "description": "How much of the sky it covers, `[0, 1]` (default `0.4`): `0` draws none.",
+            "type": "number",
+            "format": "float",
+            "minimum": 0.0,
+            "maximum": 1.0,
+            "default": 0.4000000059604645
+          },
+          "scale": {
+            "description": "Angular size of the largest structures in degrees, `[1, 180]` (default `60.0`).",
+            "type": "number",
+            "format": "float",
+            "minimum": 1.0,
+            "maximum": 180.0,
+            "default": 60.0
+          }
+        }
       }
     }
   },

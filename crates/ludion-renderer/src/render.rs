@@ -4298,7 +4298,12 @@ impl Renderer {
             .sun
             .map_or([0.0; 4], |s| s.color.extend(1.0).to_array());
         let cos_half = (env.sun_disc_size * 0.5).to_radians().cos();
+        let far = crate::star_field_lanes(scene.stars.as_ref(), scene.nebula.as_ref());
         let rgb = |c: [f32; 3]| [c[0], c[1], c[2], 0.0];
+        // The view without its translation, so the far field's ray never sees the camera's position.
+        let mut view_rotation = scene.camera.view;
+        view_rotation.w_axis = Vec4::W;
+        let far_inv_view_proj = (scene.camera.projection * view_rotation).inverse();
         let sky = Sky {
             inv_view_proj: inv_view_proj.to_cols_array_2d(),
             cam_pos: cam_pos.extend(1.0).to_array(),
@@ -4312,6 +4317,11 @@ impl Renderer {
             cloud_look,
             cloud_color: rgb(cloud_color),
             cloud_sun,
+            stars: far.stars,
+            nebula_a: far.nebula_a,
+            nebula_b: far.nebula_b,
+            far_seed: far.seeds,
+            far_inv_view_proj: far_inv_view_proj.to_cols_array_2d(),
         };
         let sky_buf = init_buffer(
             device,
@@ -9710,7 +9720,13 @@ const SHADERS: [ShaderDesc; SHADER_COUNT] = [
         id: ShaderId::Sky,
         file_name: "sky.wgsl",
         body: include_str!("shaders/sky.wgsl"),
-        snippets: &[Snippet::ViewRay, Snippet::SkyGradient, Snippet::Clouds],
+        snippets: &[
+            Snippet::Depth,
+            Snippet::ViewRay,
+            Snippet::SkyGradient,
+            Snippet::Clouds,
+            Snippet::StarField,
+        ],
         layouts: &[Some(LayoutId::Sky)],
     },
     ShaderDesc {
@@ -9718,9 +9734,11 @@ const SHADERS: [ShaderDesc; SHADER_COUNT] = [
         file_name: "sky_atmosphere.wgsl",
         body: include_str!("shaders/sky_atmosphere.wgsl"),
         snippets: &[
+            Snippet::Depth,
             Snippet::ViewRay,
             Snippet::SkyGradient,
             Snippet::Clouds,
+            Snippet::StarField,
             Snippet::Atmosphere,
         ],
         layouts: &[Some(LayoutId::Sky), Some(LayoutId::AtmosphereLuts)],
@@ -9730,9 +9748,11 @@ const SHADERS: [ShaderDesc; SHADER_COUNT] = [
         file_name: "sky_volume.wgsl",
         body: include_str!("shaders/sky_volume.wgsl"),
         snippets: &[
+            Snippet::Depth,
             Snippet::ViewRay,
             Snippet::SkyGradient,
             Snippet::Clouds,
+            Snippet::StarField,
             Snippet::Atmosphere,
             Snippet::CloudMarch,
         ],
@@ -9747,9 +9767,11 @@ const SHADERS: [ShaderDesc; SHADER_COUNT] = [
         file_name: "sky_cloud_march.wgsl",
         body: include_str!("shaders/sky_cloud_march.wgsl"),
         snippets: &[
+            Snippet::Depth,
             Snippet::ViewRay,
             Snippet::SkyGradient,
             Snippet::Clouds,
+            Snippet::StarField,
             Snippet::Atmosphere,
             Snippet::CloudMarch,
             Snippet::SlabSky,
@@ -9766,9 +9788,11 @@ const SHADERS: [ShaderDesc; SHADER_COUNT] = [
         file_name: "sky_cloud_layer.wgsl",
         body: include_str!("shaders/sky_cloud_layer.wgsl"),
         snippets: &[
+            Snippet::Depth,
             Snippet::ViewRay,
             Snippet::SkyGradient,
             Snippet::Clouds,
+            Snippet::StarField,
             Snippet::Atmosphere,
             Snippet::CloudMarch,
             Snippet::SlabSky,
@@ -10567,11 +10591,16 @@ pub(crate) enum Snippet {
     /// The slab sky's `@group(0..2)` bindings, march and the pieces around it (sky_cloud_march,
     /// sky_cloud_layer).
     SlabSky,
+    /// The depth buffer's far end and order, binding-free (the sky shaders).
+    Depth,
+    /// The star field and the nebula as functions of the view direction, binding-free; composed
+    /// after `Clouds`, for its hash (the sky shaders).
+    StarField,
 }
 
 impl Snippet {
     /// Every snippet.
-    pub(crate) const ALL: [Snippet; 44] = [
+    pub(crate) const ALL: [Snippet; 46] = [
         Snippet::Camera,
         Snippet::ClusterGrid,
         Snippet::Probes,
@@ -10616,6 +10645,8 @@ impl Snippet {
         Snippet::Atmosphere,
         Snippet::CloudMarch,
         Snippet::SlabSky,
+        Snippet::Depth,
+        Snippet::StarField,
     ];
 
     /// The snippet's file name under `shaders/snippets/`; its reload key is `snippets/<file name>`.
@@ -10665,6 +10696,8 @@ impl Snippet {
             Snippet::Atmosphere => "atmosphere.wgsl",
             Snippet::CloudMarch => "cloud_march.wgsl",
             Snippet::SlabSky => "slab_sky.wgsl",
+            Snippet::Depth => "depth.wgsl",
+            Snippet::StarField => "star_field.wgsl",
         }
     }
 
@@ -10717,6 +10750,8 @@ impl Snippet {
             Snippet::Atmosphere => include_str!("shaders/snippets/atmosphere.wgsl"),
             Snippet::CloudMarch => include_str!("shaders/snippets/cloud_march.wgsl"),
             Snippet::SlabSky => include_str!("shaders/snippets/slab_sky.wgsl"),
+            Snippet::Depth => include_str!("shaders/snippets/depth.wgsl"),
+            Snippet::StarField => include_str!("shaders/snippets/star_field.wgsl"),
         }
     }
 }

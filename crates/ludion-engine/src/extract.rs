@@ -42,7 +42,9 @@ use ludion_renderer::{
     TERRAIN_RECEIVER, TerrainDraw, TextRun, TextureImage, TextureWrap, UiInstance, WorldVoxelGrid,
     aspect_ratio,
 };
-use ludion_renderer::{CloudData, DEFAULT_POROSITY, LodSettings, drift_offset, lattice};
+use ludion_renderer::{
+    CloudData, DEFAULT_POROSITY, LodSettings, NebulaData, StarsData, drift_offset, lattice,
+};
 use ludion_renderer::{UiClip, UiRotation};
 use ludion_scene::{AtlasDocument, AtlasFilter, ClipSampler, FontMode};
 
@@ -2379,6 +2381,8 @@ fn extract_inner(
         views,
         rain: crate::rain::extract_rain(world, &ids, now, degraded),
         clouds: extract_clouds(world, &ids, now, origin),
+        stars: extract_stars(world, &ids),
+        nebula: extract_nebula(world, &ids),
         layered: None,
         screen_effects: screen_effects.frame,
     };
@@ -2889,6 +2893,36 @@ fn extract_environment(world: &World, ids: &EntityList) -> Option<EnvironmentDat
         sun_disc_intensity: env.sun_disc_intensity,
         ambient: env.ambient,
         ibl_intensity: env.ibl_intensity,
+    })
+}
+
+/// The star field of the [`Environment`] that [`extract_environment`] takes; `None` when it would
+/// draw nothing.
+fn extract_stars(world: &World, ids: &EntityList) -> Option<StarsData> {
+    let stars = ids
+        .with::<Environment>(world)
+        .find_map(|(_, id)| get::<Environment>(world, id))?
+        .stars?;
+    (stars.density > 0.0 && stars.brightness > 0.0).then_some(StarsData {
+        seed: stars.seed,
+        density: stars.density,
+        brightness: stars.brightness,
+        tint_variation: stars.tint_variation,
+    })
+}
+
+/// The nebula of the [`Environment`] that [`extract_environment`] takes; `None` when it would draw
+/// nothing.
+fn extract_nebula(world: &World, ids: &EntityList) -> Option<NebulaData> {
+    let nebula = ids
+        .with::<Environment>(world)
+        .find_map(|(_, id)| get::<Environment>(world, id))?
+        .nebula?;
+    (nebula.coverage > 0.0).then_some(NebulaData {
+        seed: nebula.seed,
+        colors: nebula.colors,
+        coverage: nebula.coverage,
+        scale: nebula.scale,
     })
 }
 
@@ -10770,6 +10804,44 @@ mod tests {
             extract_clouds(&world, &EntityList::of(&world), at(0), Vec3::ZERO).expect("a layer");
         assert_eq!(held.offset, later.offset);
         assert_eq!(held.shadow, 0.25);
+    }
+
+    #[test]
+    fn extract_stars_and_nebula_are_none_when_they_would_draw_nothing() {
+        use crate::components::{Environment, Nebula, Stars};
+        use ludion_ecs::World;
+
+        let mut world = World::new();
+        let sky = world.spawn();
+        let extracted = |world: &mut World, stars, nebula| {
+            let env = Environment {
+                stars,
+                nebula,
+                ..Environment::default()
+            };
+            world.insert(sky, env).unwrap();
+            let ids = EntityList::of(world);
+            (extract_stars(world, &ids), extract_nebula(world, &ids))
+        };
+        assert_eq!(extracted(&mut world, None, None), (None, None));
+        let dark = Stars {
+            brightness: 0.0,
+            ..Stars::default()
+        };
+        let empty = Stars {
+            density: 0.0,
+            ..Stars::default()
+        };
+        let clear = Nebula {
+            coverage: 0.0,
+            ..Nebula::default()
+        };
+        assert_eq!(extracted(&mut world, Some(dark), Some(clear)), (None, None));
+        assert_eq!(extracted(&mut world, Some(empty), None), (None, None));
+        let (stars, nebula) =
+            extracted(&mut world, Some(Stars::default()), Some(Nebula::default()));
+        assert_eq!(stars.expect("stars").density, 0.5);
+        assert_eq!(nebula.expect("nebula").scale, 60.0);
     }
 
     fn game_tick(ticks: u64) -> GameTime {

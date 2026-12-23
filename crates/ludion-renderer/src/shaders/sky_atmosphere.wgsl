@@ -25,6 +25,17 @@ struct Sky {
     cloud_color: vec4<f32>,
     // rgb = the sun's radiance, w = 1 when the scene has a sun.
     cloud_sun: vec4<f32>,
+    // x = density, y = brightness, z = tint_variation, w = pad. Zero density draws no stars.
+    stars: vec4<f32>,
+    // rgb = the nebula's first colour, w = coverage. Zero coverage draws none.
+    nebula_a: vec4<f32>,
+    // rgb = the second colour, w = angular frequency, 1 / scale in radians.
+    nebula_b: vec4<f32>,
+    // x = the stars' seed, y = the nebula's seed, zw = pad.
+    far_seed: vec4<u32>,
+    // The inverse of projection times the view's rotation: the far field's ray, free of the eye's
+    // position.
+    far_inv_view_proj: mat4x4<f32>,
 };
 @group(0) @binding(0) var<uniform> sky: Sky;
 
@@ -52,15 +63,17 @@ fn vs_main(@builtin(vertex_index) vi: u32) -> VsOut {
     let uv = vec2<f32>(f32((vi << 1u) & 2u), f32(vi & 2u));
     let ndc = uv * 2.0 - 1.0;
     var out: VsOut;
-    out.clip = vec4<f32>(ndc.x, ndc.y, 1.0, 1.0);
+    out.clip = vec4<f32>(ndc.x, ndc.y, DEPTH_FAR, 1.0);
     out.ndc = ndc;
     return out;
 }
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
-    let world_h = sky.inv_view_proj * vec4<f32>(in.ndc, 1.0, 1.0);
+    let world_h = sky.inv_view_proj * vec4<f32>(in.ndc, DEPTH_FAR, 1.0);
     let dir = normalize(view_from_eye(world_h.xyz / world_h.w - sky.cam_pos.xyz, sky.view_forward));
+    let far_dir = sky_far_dir(in.ndc, sky.far_inv_view_proj, sky.view_forward);
+    let pixel_angle = sky_pixel_angle(far_dir);
 
     var color: vec3<f32>;
     if (sky.cloud_sun.w > 0.5) {
@@ -69,6 +82,12 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
             atmosphere_t_lut, atmosphere_ms_lut, atmosphere_samp);
     } else {
         color = sky_gradient(dir, sky.zenith.rgb, sky.horizon.rgb, sky.ground.rgb);
+    }
+
+    if (sky.stars.x > 0.0 || sky.nebula_a.w > 0.0) {
+        color += sky_far_light(
+            far_dir, pixel_angle, sky.stars, sky.nebula_a, sky.nebula_b, sky.far_seed)
+            * sky_disc_clear(dir, sky.sun_dir, sky.disc.xy);
     }
 
     // The cloud block is copied from `sky.wgsl`.

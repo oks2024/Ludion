@@ -476,14 +476,22 @@ pub const COMPOSITIONS: &[(&str, &[&str])] = &[
     ),
     (
         "sky.wgsl",
-        &["view_ray.wgsl", "sky_gradient.wgsl", "clouds.wgsl"],
+        &[
+            "depth.wgsl",
+            "view_ray.wgsl",
+            "sky_gradient.wgsl",
+            "clouds.wgsl",
+            "star_field.wgsl",
+        ],
     ),
     (
         "sky_atmosphere.wgsl",
         &[
+            "depth.wgsl",
             "view_ray.wgsl",
             "sky_gradient.wgsl",
             "clouds.wgsl",
+            "star_field.wgsl",
             "atmosphere.wgsl",
         ],
     ),
@@ -491,9 +499,11 @@ pub const COMPOSITIONS: &[(&str, &[&str])] = &[
     (
         "sky_cloud_layer.wgsl",
         &[
+            "depth.wgsl",
             "view_ray.wgsl",
             "sky_gradient.wgsl",
             "clouds.wgsl",
+            "star_field.wgsl",
             "atmosphere.wgsl",
             "cloud_march.wgsl",
             "slab_sky.wgsl",
@@ -502,9 +512,11 @@ pub const COMPOSITIONS: &[(&str, &[&str])] = &[
     (
         "sky_cloud_march.wgsl",
         &[
+            "depth.wgsl",
             "view_ray.wgsl",
             "sky_gradient.wgsl",
             "clouds.wgsl",
+            "star_field.wgsl",
             "atmosphere.wgsl",
             "cloud_march.wgsl",
             "slab_sky.wgsl",
@@ -513,9 +525,11 @@ pub const COMPOSITIONS: &[(&str, &[&str])] = &[
     (
         "sky_volume.wgsl",
         &[
+            "depth.wgsl",
             "view_ray.wgsl",
             "sky_gradient.wgsl",
             "clouds.wgsl",
+            "star_field.wgsl",
             "atmosphere.wgsl",
             "cloud_march.wgsl",
         ],

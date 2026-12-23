@@ -1,0 +1,163 @@
+# Feature: the two procedural far-field layers of the sky, `Environment.stars` and
+# `Environment.nebula` (ludion docs environment), under a flat cloud layer and a moon disc. What to
+# read in the image: pixel-sized stars of uneven brightness and tint over a dark gradient; soft
+# two-colour patches behind them; broken cloud that hides both; the moon disc over them; and the
+# ground and three solids standing in front of the sky. The layers are pure functions of the view
+# direction:
+#   ludion render --scene examples/gallery/star-field.yaml --width 1920 --height 1080 --out sky.png
+format: 1
+name: star-field - procedural stars and nebula behind broken cloud
+entities:
+  - name: camera
+    components:
+      Transform:
+        translation:
+          - 0.0
+          - 1.6
+          - 10.0
+        rotation:
+          - 15.0
+          - 0.0
+          - 0.0
+      Camera:
+        projection:
+          type: perspective
+          fov_y_deg: 55.0
+        far: 4000.0
+  - name: environment
+    components:
+      Environment:
+        sky_zenith:
+          - 0.004
+          - 0.006
+          - 0.016
+        sky_horizon:
+          - 0.016
+          - 0.022
+          - 0.045
+        sky_ground:
+          - 0.003
+          - 0.004
+          - 0.006
+        sun_disc_size: 2.0
+        sun_disc_intensity: 8.0
+        ibl_intensity: 1.0
+        clouds:
+          cover: 0.35
+          scale: 350.0
+          softness: 0.4
+          color:
+            - 0.02
+            - 0.024
+            - 0.038
+          seed: 4
+        stars:
+          seed: 7
+          density: 0.6
+          brightness: 4.0
+          tint_variation: 0.5
+        nebula:
+          seed: 3
+          colors:
+            - - 0.1
+              - 0.02
+              - 0.16
+            - - 0.02
+              - 0.08
+              - 0.14
+          coverage: 0.4
+          scale: 50.0
+  - name: post
+    components:
+      PostProcess:
+        bloom_strength: 0.12
+        exposure: 0.45
+        tonemap: aces
+  - name: moon
+    components:
+      DirectionalLight:
+        direction:
+          - 0.34
+          - -0.42
+          - 0.84
+        color:
+          - 0.55
+          - 0.65
+          - 0.9
+        intensity: 0.6
+        angular_radius: 1.0
+  - name: ground
+    components:
+      Transform:
+        scale:
+          - 400.0
+          - 1.0
+          - 400.0
+      Mesh:
+        shape: plane
+        color:
+          - 0.08
+          - 0.09
+          - 0.12
+          - 1.0
+        roughness: 0.9
+  - name: block
+    components:
+      Transform:
+        translation:
+          - -4.0
+          - 1.5
+          - -2.0
+        rotation:
+          - 0.0
+          - 25.0
+          - 0.0
+        scale:
+          - 1.6
+          - 3.0
+          - 1.6
+      Mesh:
+        color:
+          - 0.12
+          - 0.12
+          - 0.14
+          - 1.0
+        roughness: 0.8
+  - name: orb
+    components:
+      Transform:
+        translation:
+          - 1.2
+          - 0.9
+          - 0.0
+        scale:
+          - 1.8
+          - 1.8
+          - 1.8
+      Mesh:
+        shape: sphere
+        color:
+          - 0.2
+          - 0.18
+          - 0.16
+          - 1.0
+        roughness: 0.35
+        metallic: 1.0
+  - name: post-tall
+    components:
+      Transform:
+        translation:
+          - 4.5
+          - 2.5
+          - -4.0
+        scale:
+          - 0.5
+          - 5.0
+          - 0.5
+      Mesh:
+        color:
+          - 0.1
+          - 0.1
+          - 0.12
+          - 1.0
+        roughness: 0.8

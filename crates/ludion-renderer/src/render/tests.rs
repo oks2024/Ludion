@@ -31,6 +31,7 @@ mod shaft_layer;
 mod silhouette;
 mod skin_bounds;
 mod ssr_origin;
+mod stars;
 mod static_batch;
 mod terrain;
 mod textured_particles;

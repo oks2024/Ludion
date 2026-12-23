@@ -416,6 +416,7 @@ pub use ludion_engine::{
     GroundMarkerClip, ProfileQuery, VisibilityProfile, ground_marker_profile, visibility_profile,
 };
 pub use ludion_engine::{LimitsFrom, RagdollSwitch, switch_to_ragdoll_with};
+pub use ludion_engine::{Nebula, Stars};
 pub use ludion_engine::{
     OccludedSilhouette, SilhouetteOutline, SilhouettePattern, SilhouettePatternKind, SilhouetteWhen,
 };

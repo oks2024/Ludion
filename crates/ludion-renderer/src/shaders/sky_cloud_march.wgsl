@@ -21,7 +21,7 @@ fn cloud_texel_covered(texel: vec2<f32>) -> bool {
     let hi = vec2<i32>(min(ceil(centre + reach), full) - vec2<f32>(1.0));
     for (var y = lo.y; y <= hi.y; y++) {
         for (var x = lo.x; x <= hi.x; x++) {
-            if (textureLoad(cloud_depth, vec2<i32>(x, y), 0) >= 1.0) {
+            if (depth_order(textureLoad(cloud_depth, vec2<i32>(x, y), 0)) >= DEPTH_ORDER_FAR) {
                 return false;
             }
         }

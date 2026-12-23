@@ -1483,6 +1483,101 @@ pub struct Environment {
     /// One procedural cloud layer the sky draws and the lighting reads (default none): see [`Clouds`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clouds: Option<Clouds>,
+    /// Procedural stars the sky draws over the gradient (default none): see [`Stars`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stars: Option<Stars>,
+    /// A procedural nebula the sky draws over the gradient (default none): see [`Nebula`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nebula: Option<Nebula>,
+}
+
+/// A procedural star field on an [`Environment`]: a pure function of the view direction and `seed`,
+/// drawn over the sky gradient and under the sun/moon disc and the clouds. Each star is a soft spot
+/// about two pixels across; a view too wide or too coarse to separate them shows their even glow.
+/// Drawing only: stars light nothing and appear in no reflection probe.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq)]
+pub struct Stars {
+    /// Picks the field (default `0`).
+    #[serde(default)]
+    pub seed: u32,
+    /// How many stars there are, `[0, 1]` (default `0.5`): `0` draws none.
+    #[serde(default = "stars_density_default")]
+    #[schemars(range(min = 0.0, max = 1.0))]
+    pub density: f32,
+    /// Linear HDR peak of the brightest star, validated `>= 0` (default `1.0`): `0` draws none.
+    #[serde(default = "one")]
+    #[schemars(range(min = 0.0))]
+    #[schemars(extend("x-ui-range" = [0.0, 10.0]))]
+    pub brightness: f32,
+    /// How far star colours spread from white, `[0, 1]` (default `0.5`): `0` is all white, `1` the
+    /// full warm-to-cool ramp.
+    #[serde(default = "stars_tint_variation_default")]
+    #[schemars(range(min = 0.0, max = 1.0))]
+    pub tint_variation: f32,
+}
+
+/// A procedural nebula on an [`Environment`]: soft coloured clouds of light, a pure function of the
+/// view direction and `seed`, drawn with the [`Stars`] under the sun/moon disc and the clouds.
+/// Drawing only: it lights nothing and appears in no reflection probe.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq)]
+pub struct Nebula {
+    /// Picks the field (default `0`).
+    #[serde(default)]
+    pub seed: u32,
+    /// The two linear HDR colours the field blends between
+    /// (default `[[0.10, 0.02, 0.16], [0.02, 0.08, 0.14]]`).
+    #[serde(default = "nebula_colors_default")]
+    pub colors: [[f32; 3]; 2],
+    /// How much of the sky it covers, `[0, 1]` (default `0.4`): `0` draws none.
+    #[serde(default = "nebula_coverage_default")]
+    #[schemars(range(min = 0.0, max = 1.0))]
+    pub coverage: f32,
+    /// Angular size of the largest structures in degrees, `[1, 180]` (default `60.0`).
+    #[serde(default = "nebula_scale_default")]
+    #[schemars(range(min = 1.0, max = 180.0))]
+    pub scale: f32,
+}
+
+fn stars_density_default() -> f32 {
+    0.5
+}
+
+fn stars_tint_variation_default() -> f32 {
+    0.5
+}
+
+fn nebula_colors_default() -> [[f32; 3]; 2] {
+    [[0.10, 0.02, 0.16], [0.02, 0.08, 0.14]]
+}
+
+fn nebula_coverage_default() -> f32 {
+    0.4
+}
+
+fn nebula_scale_default() -> f32 {
+    60.0
+}
+
+impl Default for Stars {
+    fn default() -> Self {
+        Stars {
+            seed: 0,
+            density: stars_density_default(),
+            brightness: one(),
+            tint_variation: stars_tint_variation_default(),
+        }
+    }
+}
+
+impl Default for Nebula {
+    fn default() -> Self {
+        Nebula {
+            seed: 0,
+            colors: nebula_colors_default(),
+            coverage: nebula_coverage_default(),
+            scale: nebula_scale_default(),
+        }
+    }
 }
 
 /// A procedural cloud layer on an [`Environment`]: a horizontal plane at `altitude` whose density is a
@@ -1613,6 +1708,8 @@ impl Default for Environment {
             ambient: ambient_default(),
             ibl_intensity: 1.0,
             clouds: None,
+            stars: None,
+            nebula: None,
         }
     }
 }
@@ -1623,7 +1720,8 @@ impl SemanticValidate for Environment {
     /// array elements), so it lives here (the `Collider.half_extents` precedent). The scalar fields
     /// carry their own schemars `range(min = 0)`, so a negative scalar is the schema's `L1014` and is
     /// not re-checked here. Defensive: runs on a schema-clean value; an absent field (its default is
-    /// valid) or a wrong *shape* adds nothing. `clouds.color` follows the shared colour rule (`L1263`).
+    /// valid) or a wrong *shape* adds nothing. `clouds.color` and `nebula.colors` follow the shared
+    /// colour rule (`L1263`).
     fn validate_semantics(value: &Value) -> Vec<Diagnostic> {
         let mut out = Vec::new();
         if let Some(color) = value
@@ -1633,6 +1731,23 @@ impl SemanticValidate for Environment {
         {
             let elements: Vec<f64> = color.iter().filter_map(Value::as_f64).collect();
             out.extend(color_diagnostics("Environment", "/clouds/color", &elements));
+        }
+        if let Some(colors) = value
+            .get("nebula")
+            .and_then(|nebula| nebula.get("colors"))
+            .and_then(Value::as_array)
+        {
+            for (index, color) in colors.iter().enumerate() {
+                let Some(color) = color.as_array() else {
+                    continue;
+                };
+                let elements: Vec<f64> = color.iter().filter_map(Value::as_f64).collect();
+                out.extend(color_diagnostics(
+                    "Environment",
+                    &format!("/nebula/colors/{index}"),
+                    &elements,
+                ));
+            }
         }
         for field in ["sky_zenith", "sky_horizon", "sky_ground", "ambient"] {
             let Some(color) = value.get(field).and_then(Value::as_array) else {
@@ -11168,6 +11283,14 @@ mod tests {
                 seed: 7,
                 ..Clouds::default()
             }),
+            stars: Some(Stars {
+                seed: 7,
+                ..Stars::default()
+            }),
+            nebula: Some(Nebula {
+                coverage: 0.7,
+                ..Nebula::default()
+            }),
         };
         let json = serde_json::to_value(env).unwrap();
         assert_eq!(serde_json::from_value::<Environment>(json).unwrap(), env);
@@ -11183,6 +11306,58 @@ mod tests {
         assert!(!out.contains("clouds"), "{out}");
         let again: Environment = serde_json::from_str(&out).unwrap();
         assert_eq!(serde_json::to_string(&again).unwrap(), out);
+    }
+
+    #[test]
+    fn absent_stars_and_nebula_are_not_serialized() {
+        let json = r#"{"sky_zenith":[0.5,0.25,1.0]}"#;
+        let env: Environment = serde_json::from_str(json).unwrap();
+        assert_eq!((env.stars, env.nebula), (None, None));
+        let out = serde_json::to_string(&env).unwrap();
+        assert!(!out.contains("stars") && !out.contains("nebula"), "{out}");
+        let again: Environment = serde_json::from_str(&out).unwrap();
+        assert_eq!(serde_json::to_string(&again).unwrap(), out);
+    }
+
+    #[test]
+    fn empty_stars_and_nebula_take_the_defaults() {
+        let env: Environment =
+            serde_json::from_value(serde_json::json!({ "stars": {}, "nebula": {} })).unwrap();
+        assert_eq!(env.stars, Some(Stars::default()));
+        assert_eq!(env.nebula, Some(Nebula::default()));
+    }
+
+    #[test]
+    fn negative_nebula_color_is_l1263() {
+        let bad = serde_json::json!({
+            "nebula": { "colors": [[0.1, 0.1, 0.1], [-0.1, 0.1, 0.1]] }
+        });
+        let out = Environment::validate_semantics(&bad);
+        assert_eq!(out.len(), 1, "{out:?}");
+        assert_eq!(out[0].code.as_str(), "L1263");
+        assert_eq!(out[0].path.as_deref(), Some("/nebula/colors/1/0"));
+    }
+
+    #[test]
+    fn out_of_range_stars_and_nebula_scalars_are_schema_errors() {
+        let registry = builtin_registry();
+        for (layer, field) in [
+            ("stars", "density: 1.5"),
+            ("stars", "brightness: -1.0"),
+            ("stars", "tint_variation: 1.5"),
+            ("nebula", "coverage: 1.5"),
+            ("nebula", "scale: 0.5"),
+            ("nebula", "scale: 181.0"),
+        ] {
+            let bad = format!(
+                "format: 1\nentities:\n  - components:\n      Environment:\n        {layer}:\n          {field}\n"
+            );
+            let diagnostics = ludion_scene::check(&bad, &registry).unwrap_err();
+            assert!(
+                diagnostics.iter().any(|d| d.code.as_str() == "L1014"),
+                "{layer}.{field}: {diagnostics:?}"
+            );
+        }
     }
 
     #[test]

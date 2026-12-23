@@ -18,8 +18,10 @@ fn cloud_layer_at(uv: vec2<f32>) -> vec4<f32> {
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let dir = slab_view_dir(in.ndc);
+    let far_dir = sky_far_dir(in.ndc, sky.far_inv_view_proj, sky.view_forward);
+    let pixel_angle = sky_pixel_angle(far_dir);
     let physical = slab_physical();
-    var color = slab_background(dir, physical);
+    var color = slab_background(dir, far_dir, pixel_angle, physical);
     if (slab_drawn(dir)) {
         let fade = slab_fade(dir);
         color = slab_band(color, fade);

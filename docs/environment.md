@@ -87,6 +87,8 @@ else:
 - **`ibl_intensity`** — an overall multiplier on the prefiltered sky's contribution to every lit
   surface, `>= 0` (default `1.0`).
 - **`clouds`** — one procedural cloud layer with its shadows (default none): `ludion docs clouds`.
+- **`stars`** / **`nebula`** — procedural far-field layers of the sky (default none):
+  [Stars and nebula](#stars-and-nebula).
 
 ## Sky authoring: a gradient, not a physical model
 
@@ -175,9 +177,40 @@ occlusion_fade`). A real game's occlusion *test* (which walls, with what hystere
 a `ludion_spatial` raycast from the camera to the player; the `Fade` values it writes are exactly the
 table above.
 
+## Stars and nebula
+
+Two seeded layers the sky draws from the view direction alone:
+
+```yaml
+      Environment:
+        stars:  { seed: 7, density: 0.6, brightness: 4.0, tint_variation: 0.5 }
+        nebula: { seed: 3, colors: [[0.10, 0.02, 0.16], [0.02, 0.08, 0.14]], coverage: 0.4, scale: 50.0 }
+```
+
+| Field | Default | Meaning |
+|---|---|---|
+| `stars.seed` | `0` | picks the field |
+| `stars.density` | `0.5` | `[0, 1]`, how many stars; `0` draws none |
+| `stars.brightness` | `1.0` | `>= 0`, linear HDR peak of the brightest star; most are far fainter |
+| `stars.tint_variation` | `0.5` | `[0, 1]`: `0` all white, `1` the full warm-to-cool ramp |
+| `nebula.seed` | `0` | picks the field |
+| `nebula.colors` | `[[0.10, 0.02, 0.16], [0.02, 0.08, 0.14]]` | two linear HDR colours it blends between; a negative component is `L1263` |
+| `nebula.coverage` | `0.4` | `[0, 1]`, how much of the sky; `0` draws none |
+| `nebula.scale` | `60.0` | `[1, 180]` degrees, the angular size of the largest structures |
+
+- **Draw order:** gradient, then stars and nebula, then the sun/moon disc, then clouds. Both layers
+  add light; the disc and the clouds hide them.
+- **They light nothing.** Neither reaches the IBL or a reflection probe.
+- **They hold still as the camera turns or moves**, being functions of direction only. A star is a
+  soft spot about two pixels across at half brightness, at any resolution, and a view too wide or
+  too coarse to separate stars sees their smooth glow instead.
+- **An orthographic camera sees one direction**, so the whole background takes one flat nebula
+  colour and practically never a star.
+- **No daytime fade.** A game that moves to day lowers `brightness` and `coverage` itself.
+
 ## What's not here
 
-- **No texture maps or HDRI.** The sky is always these three authored colors; an image-based sky
+- **No texture maps or HDRI.** The sky is these authored colors and the procedural layers; an image-based sky
   stays behind the textured-PBR trigger (`Plan/phase-11-pbr.md`).
 - **No physical daylight model.** No time-of-day, no turbidity, no sun-angle-from-latitude — author
   the colors you want, like a palette.
