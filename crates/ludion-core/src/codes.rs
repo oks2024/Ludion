@@ -4148,7 +4148,13 @@ When the staticlib build failed, cargo printed its own errors above this one. No
 written that a rerun does not overwrite.
 
 Fix: read the message for the step that failed and fix its cause; a failed staticlib build is fixed
-in the game's code, then rerun `ludion export`.",
+in the game's code, then rerun `ludion export`.
+
+A Windows export also refuses cargo flags it cannot place or a cargo config it cannot read (move
+`build.rustflags` under `[target.<triple>]`, fix the file, or set `RUSTFLAGS`), and a player that
+still imports the Visual C++ runtime (replace the dependency that brings `VCRUNTIME*`, `MSVCP*`
+or `CONCRT140`, or build it against the static runtime). `VCOMP140`, OpenMP, has no static library
+and alone is a warning, not a refusal.",
     },
     CodeEntry {
         code: code::NEW_NAME_INVALID,

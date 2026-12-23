@@ -13,16 +13,21 @@ use ludion_core::codes::code::{
 };
 use ludion_core::diagnostics::Diagnostic;
 use ludion_core::paths;
-use ludion_engine::manifest;
+use ludion_engine::manifest::{self, Manifest};
 use serde_json::Value;
 
+use self::pe::{imported_dlls, is_openmp, is_vc_runtime};
+use self::rustflags::{Flags, player_flags};
 use super::icon::load_icon;
 use super::zip::{bundle_files, write_zip};
 use super::{
-    Failure, MARKER, bake_bundle_probes, canonical_project, check_boot_scene, create_parent,
-    executable_from_messages, export_failed, output_io, resolve_out, shipped_line, write_export,
-    write_file,
+    Failure, MARKER, Shipped, bake_bundle_probes, canonical_project, check_boot_scene,
+    create_parent, executable_from_messages, export_failed, output_io, resolve_out, shipped_line,
+    write_export, write_file,
 };
+
+mod pe;
+mod rustflags;
 
 const CARGO_TEMPLATE: &str = include_str!("../../templates/windows/Cargo.toml.tpl");
 const MAIN_TEMPLATE: &str = include_str!("../../templates/windows/main.rs");
@@ -43,7 +48,13 @@ pub(super) fn export(out: &Path, project: &Path, zip: bool) -> Result<(), Failur
         .transpose()?;
     let out = plain(&resolve_out(out, &canonical)?);
     let zip_path = zip.then(|| zip_target(&out)).transpose()?;
-    host_check(&project)?;
+    let host = host_check(&project)?;
+    let flags = player_flags(
+        &|name| std::env::var(name).ok(),
+        &project,
+        cargo_home(&project).as_deref(),
+        &host,
+    )?;
     let cook = crate::cook::CookRequest {
         enabled: true,
         extra_targets: vec![CookTarget::Desktop],
@@ -55,25 +66,10 @@ pub(super) fn export(out: &Path, project: &Path, zip: bool) -> Result<(), Failur
     if let Some(wire) = game.wire {
         eprintln!("{}", wire_note(wire, &project.join("Cargo.toml")));
     }
-    let built = build_player(&project, &manifest.name, &game, icon.as_deref())?;
+    let built = build_player(&project, &manifest.name, &game, icon.as_deref(), &flags)?;
 
     let exe = format!("{}.exe", manifest.name);
-    let write_owned = |out: &Path| {
-        let dst = out.join(&exe);
-        create_parent(&dst)?;
-        ludion_core::atomic::copy_atomic(&built, &dst)
-            .map(|_| ())
-            .map_err(|err| output_io(format!("could not copy `{}`: {err}", built.display())))
-    };
-    let shipped = write_export(
-        &out,
-        &project,
-        &manifest,
-        std::slice::from_ref(&exe),
-        write_owned,
-        CookTarget::Desktop,
-        &[],
-    )?;
+    let shipped = ship_player(&out, &project, &manifest, &exe, &built)?;
     let probes = bake_bundle_probes(&project, &manifest, &out.join("content"), "full")?;
 
     let bytes = std::fs::metadata(out.join(&exe))
@@ -96,6 +92,98 @@ pub(super) fn export(out: &Path, project: &Path, zip: bool) -> Result<(), Failur
         );
     }
     Ok(())
+}
+
+/// Writes the export around the built player, refusing one that needs the Visual C++ runtime
+/// before `out` is touched.
+fn ship_player(
+    out: &Path,
+    project: &Path,
+    manifest: &Manifest,
+    exe: &String,
+    built: &Path,
+) -> Result<Shipped, Failure> {
+    if let Some(warning) = check_runtime(built)? {
+        eprintln!("{warning}");
+    }
+    let write_owned = |out: &Path| {
+        let dst = out.join(exe);
+        create_parent(&dst)?;
+        ludion_core::atomic::copy_atomic(built, &dst)
+            .map(|_| ())
+            .map_err(|err| output_io(format!("could not copy `{}`: {err}", built.display())))
+    };
+    write_export(
+        out,
+        project,
+        manifest,
+        std::slice::from_ref(exe),
+        write_owned,
+        CookTarget::Desktop,
+        &[],
+    )
+}
+
+/// Refuses a player that imports a DLL of the Visual C++ runtime, which Windows does not include.
+/// OpenMP has no static library, so an import of it alone is only a warning, returned to print.
+fn check_runtime(exe: &Path) -> Result<Option<String>, Diagnostic> {
+    let unread = |why: String| {
+        export_failed(
+            format!(
+                "could not check the built player `{}` for the Visual C++ runtime: {why}",
+                exe.display()
+            ),
+            "rerun the export; an antivirus may still have held the file",
+        )
+    };
+    let image = std::fs::read(exe).map_err(|err| unread(err.to_string()))?;
+    let imports = imported_dlls(&image).map_err(|why| unread(why.to_string()))?;
+    let openmp: Vec<&str> = imports
+        .iter()
+        .filter(|name| is_openmp(name))
+        .map(String::as_str)
+        .collect();
+    if !imports.iter().any(|name| is_vc_runtime(name)) {
+        return Ok((!openmp.is_empty()).then(|| {
+            format!(
+                "note: the player imports `{}` (OpenMP), so a PC needs the Visual C++ runtime \
+                 to start it; building the dependency without OpenMP avoids this",
+                openmp.join("`, `")
+            )
+        }));
+    }
+    let runtime: Vec<&str> = imports
+        .iter()
+        .filter(|name| is_vc_runtime(name) || is_openmp(name))
+        .map(String::as_str)
+        .collect();
+    let mut help = vec![
+        "the export links the C runtime statically, so a dependency of the game brings its own \
+         build of it (a prebuilt library): replace it, or build it against the static runtime; a \
+         `target-feature=-crt-static` under `[target.'cfg(...)']` in the cargo config does this too",
+    ];
+    if !openmp.is_empty() {
+        help.push(
+            "`VCOMP140` is OpenMP, which has no static library: build the dependency that uses it \
+             without OpenMP",
+        );
+    }
+    Err(export_failed(
+        format!(
+            "the built player imports `{}`, part of the Visual C++ runtime, which a PC may not have",
+            runtime.join("`, `")
+        ),
+        &help.join("; "),
+    ))
+}
+
+/// Where cargo keeps its own config.
+fn cargo_home(project: &Path) -> Option<PathBuf> {
+    match std::env::var_os("CARGO_HOME") {
+        // Cargo reads a relative one from where it runs.
+        Some(home) if !home.is_empty() => Some(project.join(home)),
+        _ => std::env::home_dir().map(|home| home.join(".cargo")),
+    }
 }
 
 /// Refuses a manifest name Win32 reads as a device. `manifest::load` already limits the name to
@@ -142,8 +230,8 @@ fn plain(path: &Path) -> PathBuf {
         .map_or_else(|| path.to_path_buf(), PathBuf::from)
 }
 
-/// Refuses a host whose Rust toolchain does not link Windows MSVC binaries.
-fn host_check(project: &Path) -> Result<(), Diagnostic> {
+/// The host's triple, refusing a toolchain that does not link Windows MSVC binaries.
+fn host_check(project: &Path) -> Result<String, Diagnostic> {
     let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
     let output = Command::new(&rustc)
         .arg("-vV")
@@ -160,13 +248,13 @@ fn host_check(project: &Path) -> Result<(), Diagnostic> {
     check_host(&String::from_utf8_lossy(&output.stdout))
 }
 
-fn check_host(version: &str) -> Result<(), Diagnostic> {
+fn check_host(version: &str) -> Result<String, Diagnostic> {
     let host = version
         .lines()
         .find_map(|line| line.strip_prefix("host: "))
         .map(str::trim);
-    if host.is_some_and(|host| host.ends_with("-pc-windows-msvc")) {
-        return Ok(());
+    if let Some(host) = host.filter(|host| host.ends_with("-pc-windows-msvc")) {
+        return Ok(host.to_string());
     }
     Err(Diagnostic::new(
         EXPORT_TOOLCHAIN_UNAVAILABLE,
@@ -386,6 +474,7 @@ fn build_player(
     name: &str,
     game: &GameCrate,
     icon: Option<&[u8]>,
+    flags: &[Flags],
 ) -> Result<PathBuf, Diagnostic> {
     const HELP: &str = "the game's library must export `pub fn game() -> EngineBuilder` \
                         (`ludion new` writes it); cargo's errors are above";
@@ -404,6 +493,7 @@ fn build_player(
         .arg(&game.target_directory)
         .arg("--message-format=json-render-diagnostics")
         .current_dir(project)
+        .envs(flags.iter().map(|flags| (&flags.var, &flags.value)))
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
         .output()
@@ -428,6 +518,7 @@ mod tests {
     use ludion_core::codes::code::EXPORT_FAILED;
     use serde_json::json;
 
+    use super::pe::tests::image;
     use super::*;
 
     fn dependency(extra: Value) -> Value {
@@ -593,6 +684,121 @@ mod tests {
             assert!(err.message.contains(host), "{}", err.message);
         }
         assert!(check_host("").is_err());
+    }
+
+    #[test]
+    fn a_player_that_needs_the_runtime_is_refused_and_out_stays_as_it_was() {
+        let root =
+            std::env::temp_dir().join(format!("ludion-export-runtime-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let project = root.join("project");
+        std::fs::create_dir_all(project.join("scenes")).unwrap();
+        std::fs::write(project.join("scenes/main.yaml"), "entities: []\n").unwrap();
+        std::fs::write(
+            project.join("ludion.toml"),
+            "name = \"probe\"\ndefault_scene = \"scenes/main.yaml\"\n",
+        )
+        .unwrap();
+        let manifest = manifest::load(&project).unwrap();
+        let exe = "probe.exe".to_string();
+        let built = root.join("built.exe");
+        let out = root.join("out");
+        let ship = || ship_player(&out, &project, &manifest, &exe, &built);
+        let refused = |needle: &str| {
+            let Err(Failure::Diagnostic(err)) = ship() else {
+                panic!("shipped a player that must be refused");
+            };
+            assert_eq!(err.code, EXPORT_FAILED);
+            assert!(err.message.contains(needle), "{}", err.message);
+        };
+
+        for name in [
+            "VCRUNTIME140.dll",
+            "vcruntime140_1.dll",
+            "MSVCP140.dll",
+            "CONCRT140.dll",
+        ] {
+            std::fs::write(&built, image(true, &["KERNEL32.dll", name], &[])).unwrap();
+            refused(name);
+            std::fs::write(&built, image(true, &["KERNEL32.dll"], &[name])).unwrap();
+            refused(name);
+        }
+        assert!(!out.exists(), "a refusal created --out");
+
+        // OpenMP beside the runtime changes nothing; alone, the player ships.
+        std::fs::write(
+            &built,
+            image(true, &["vcomp140.dll", "VCRUNTIME140.dll"], &[]),
+        )
+        .unwrap();
+        refused("VCRUNTIME140.dll");
+        assert!(!out.exists(), "a refusal created --out");
+        std::fs::write(&built, image(true, &["KERNEL32.dll", "vcomp140.DLL"], &[])).unwrap();
+        ship().unwrap();
+        assert_eq!(
+            std::fs::read(out.join(&exe)).unwrap(),
+            std::fs::read(&built).unwrap()
+        );
+
+        std::fs::write(&built, image(true, &["KERNEL32.dll"], &[])).unwrap();
+        ship().unwrap();
+        // A hand edit of the earlier export survives a refusal too.
+        std::fs::write(out.join("content/ludion.toml"), "edited").unwrap();
+        let before = tree(&out);
+        std::fs::write(&built, image(true, &["msvcp140.DLL"], &[])).unwrap();
+        refused("msvcp140.DLL");
+        std::fs::write(&built, b"MZ, then nothing a reader can follow").unwrap();
+        refused("built.exe");
+        std::fs::remove_file(&built).unwrap();
+        refused("built.exe");
+        assert_eq!(tree(&out), before);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_refusal_and_the_warning_say_what_to_do_about_each_library() {
+        let check = |names: &[&str]| {
+            let root = std::env::temp_dir().join(format!(
+                "ludion-export-help-{}-{}",
+                names.join("-"),
+                std::process::id()
+            ));
+            std::fs::create_dir_all(&root).unwrap();
+            let exe = root.join("built.exe");
+            std::fs::write(&exe, image(true, names, &[])).unwrap();
+            let checked = check_runtime(&exe);
+            let _ = std::fs::remove_dir_all(&root);
+            checked
+        };
+        let openmp = check(&["VCOMP140.dll"]).unwrap().expect("a warning");
+        for part in ["VCOMP140.dll", "Visual C++ runtime", "without OpenMP"] {
+            assert!(openmp.contains(part), "no `{part}`: {openmp}");
+        }
+        assert_eq!(check(&["KERNEL32.dll"]).unwrap(), None);
+        let help = |names: &[&str]| check(names).unwrap_err().help.unwrap();
+        let crt = help(&["CONCRT140.dll"]);
+        assert!(crt.contains("static runtime"), "{crt}");
+        assert!(!crt.contains("OpenMP"), "{crt}");
+        let both = help(&["vcomp140.dll", "MSVCP140.dll"]);
+        assert!(
+            both.contains("without OpenMP") && both.contains("static runtime"),
+            "{both}"
+        );
+    }
+
+    /// Every file under `dir` with its bytes.
+    fn tree(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+        let mut files = Vec::new();
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                files.extend(tree(&path));
+            } else {
+                files.push((path.clone(), std::fs::read(path).unwrap()));
+            }
+        }
+        files.sort();
+        files
     }
 
     #[test]

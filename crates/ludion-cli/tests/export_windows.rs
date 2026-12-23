@@ -3,6 +3,8 @@
 //! `node scripts/check.mjs --full` runs it.
 
 mod common;
+#[path = "../src/export/windows/pe.rs"]
+mod pe;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -154,6 +156,15 @@ fn needs_gpu_windows_export_launches_from_another_directory() {
         bytes.windows(image.len()).any(|window| window == image),
         "the icon's first image is not in the player"
     );
+    let imports = pe::imported_dlls(&bytes).expect("read the player's imports");
+    assert!(
+        !imports.is_empty()
+            && !imports
+                .iter()
+                .any(|name| pe::is_vc_runtime(name) || pe::is_openmp(name)),
+        "{imports:?}"
+    );
+    println!("imports: {imports:?}");
     let zip = fs::read(base.join("out.zip")).expect("read the zip");
     let names = zip_names(&zip);
     for name in [

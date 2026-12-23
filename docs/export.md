@@ -114,10 +114,23 @@ ludion export --target windows --out ../mygame-windows   # from the project dir
 | `<name>.exe` | The release player, `ludion::launch` with the `window` feature and no console. |
 | `content/` | The same content as iOS's, with the cooked `desktop` maps; probes are baked at `full`. |
 
+- **The player needs only Windows 10 or 11.** The C runtime is linked in, so no Visual C++
+  redistributable. An exe that would still import `VCRUNTIME*`, `MSVCP*` or `CONCRT140*` (a
+  dependency bringing its own runtime: replace it, or build it against the static one) is refused
+  (`L0034`) before `--out` is touched. `VCOMP140*` (OpenMP, which has no static library) only
+  warns: the export ships and the PC needs the Visual C++ runtime; building the dependency without
+  OpenMP avoids that.
+- **Your compiler flags are kept**, from `RUSTFLAGS` or the cargo config, and
+  `-C target-feature=+crt-static` is added to them. The triple is the one cargo builds for:
+  `CARGO_BUILD_TARGET`, `[build] target`, else the host. Refused (`L0034`): `[build] rustflags`
+  beside `[target.'cfg(...)']` rustflags, with none for the triple, and several targets where only
+  some have their own flags beside `[build] rustflags`. Put the `[build]` flags under
+  `[target.<triple>]`, as the message says.
 - **Roots:** content is `content/` beside the exe, whatever the working directory. Saves go under
   `%LOCALAPPDATA%\<name>` (the temp directory when unset).
 - **The log:** the player's stdout, stderr and panics go to `%LOCALAPPDATA%\<name>\player.log`,
-  rewritten each launch. A player that closes at once says why there.
+  rewritten each launch. A player that closes at once says why there; a failure before `main` (a
+  missing DLL) shows a Windows message instead and writes no log.
 - **The game's library exports `pub fn game() -> EngineBuilder`** (`ludion new` writes it) and
   depends on `ludion` by path or version.
 - **The listener follows the game's dependency.** One that enables `wire` (default features, or
