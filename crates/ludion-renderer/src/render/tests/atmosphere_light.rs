@@ -750,6 +750,19 @@ fn blended_floor(mut live: RenderScene) -> RenderScene {
     live
 }
 
+/// `scene` with a roof that keeps the live sun off the mirror floor, so only the reflections can show
+/// it.
+fn roofed(mut scene: RenderScene) -> RenderScene {
+    let mut meshes: Vec<_> = scene.meshes.iter().copied().collect();
+    meshes.push(cube(
+        Vec3::new(0.0, 8.0, 0.0),
+        Vec3::new(30.0, 0.2, 30.0),
+        [1.0; 4],
+    ));
+    scene.meshes = meshes.into();
+    scene
+}
+
 /// Under the sun it was captured at, the whole picture is within 3 levels of the one a capture with
 /// the sunlight in it draws, shadow edges included.
 #[test]
@@ -906,14 +919,19 @@ fn needs_gpu_probe_sunlight_needs_light_at_the_capture() {
     let Some(renderer) = skip_or_renderer("probe_sunlight_no_light") else {
         return;
     };
-    let [lit, dark] = [room(60.0), without_sunlight(room(60.0))]
-        .map(|live| mirrored(&renderer, &captured_from(live, room(-8.0))));
-    println!("captured -8, live 60: {lit:?}, with no live sunlight {dark:?}");
-    assert_eq!(lit, dark);
+    let frames = |captured| {
+        [room(60.0), without_sunlight(room(60.0))]
+            .map(|live| draw(&renderer, &captured_from(roofed(live), room(captured))))
+    };
+    let [lit, dark] = frames(-8.0);
+    assert!(lit == dark, "the live sun shows in the reflections");
     assert!(sunlight_texels(&renderer).is_none());
     let cubes = renderer.probes.cubes().expect("captured");
     let levels = read_rgba16_mips(renderer.gpu(), &cubes.texture);
     assert!(levels.iter().flatten().all(|v| v.is_finite()));
+
+    let [lit, dark] = frames(40.0);
+    assert!(lit != dark, "the roof hides the probe's sunlight");
 }
 
 /// The back wall of the room given an emission of 0.5 on a metal of colour 0.01, which reflects

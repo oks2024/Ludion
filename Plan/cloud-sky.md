@@ -222,6 +222,5 @@ cargo run --release -p ludion-cli -- profile --scene <scene> --frames 120 --thre
    budget twin naming that preset.
 6. Bless the macOS `cloud-slab` and `cloud-sky` goldens:
    `cargo run --release -p ludion-cli -- test --dir examples/gallery --filter cloud- --bless`.
-7. `cargo nextest run -p ludion-renderer needs_gpu_the_cloud_shadow_matches_the_cpu_twin`. It failed once on an M5
-   (not a pinned machine: 8 soft-edge pixels, the worst 9 levels off). Record the M4's result and figures; do not
-   loosen the tolerance there.
+7. `cargo nextest run -p ludion-renderer needs_gpu_the_cloud_shadow_matches_the_cpu_twin`. The earlier M5 failure was
+   the test's own `f32` ground point, now `f64`; record the M4's result.

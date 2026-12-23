@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::clouds::{CloudData, CloudMode, cloud_density_lod, cloud_sun_share, drift_offset};
-use ludion_core::math::glam::Quat;
+use ludion_core::math::glam::{DVec3, Quat};
 
 pub(super) const PX: u32 = 128;
 const SCALE: f32 = 200.0;
@@ -353,9 +353,8 @@ fn needs_gpu_overcast_reaches_the_horizon() {
 /// The ground agrees with the CPU twin: lit as without clouds where the share is 1, as with no sun
 /// where it is 0 (both away from cloud edges), and on a soft edge that share of the way between them.
 ///
-/// On the RTX 3090, 5 of the 2148 soft-edge pixels are more than 2 levels off, the worst by 7, all at
-/// a share between 0.1 and 0.9: the softness-0.05 ramp is steep enough there for the `f32` rounding
-/// of the hit position to show.
+/// The ground point is found in `f64`: an `f32` unprojection is up to 1 cm off here, which this steep
+/// edge shows as 9 levels.
 #[test]
 fn needs_gpu_the_cloud_shadow_matches_the_cpu_twin() {
     let Some(renderer) = skip_or_renderer("the_cloud_shadow_matches_the_cpu_twin") else {
@@ -370,18 +369,19 @@ fn needs_gpu_the_cloud_shadow_matches_the_cpu_twin() {
     scene.clouds = Some(data);
     let shaded = renderer.render(&scene, size()).expect("shaded");
 
-    let inverse = scene.depth_view_proj().inverse();
+    let camera = &scene.camera;
+    let inverse = (camera.projection.as_dmat4() * camera.view.as_dmat4()).inverse();
+    let eye = camera.position.as_dvec3();
     let to_sun = (-scene.sun.as_ref().expect("a sun").direction).to_array();
     let share = |x: u32, y: u32| {
-        let ndc = |p: u32| (p as f32 + 0.5) / PX as f32 * 2.0 - 1.0;
-        let far = inverse * Vec3::new(ndc(x), -ndc(y), 1.0).extend(1.0);
-        let eye = scene.camera.position;
+        let ndc = |p: u32| (f64::from(p) + 0.5) / f64::from(PX) * 2.0 - 1.0;
+        let far = inverse * DVec3::new(ndc(x), -ndc(y), 1.0).extend(1.0);
         let dir = far.truncate() / far.w - eye;
-        let hit = eye - dir * (eye.y / dir.y);
+        let hit = (eye - dir * (eye.y / dir.y)).as_vec3();
         cloud_sun_share([hit.x, 0.0, hit.z], to_sun, &data)
     };
     let (mut clear, mut cloud) = (0, 0);
-    let (mut soft, mut off, mut worst) = (0, 0, 0);
+    let (mut soft, mut worst) = (0, 0);
     for y in 1..PX - 1 {
         for x in 1..PX - 1 {
             let centre = share(x, y);
@@ -400,7 +400,6 @@ fn needs_gpu_the_cloud_shadow_matches_the_cpu_twin() {
                     let want = srgb8_round((dark + (lit - dark) * f64::from(centre)) as f32);
                     step = step.max((i32::from(is) - want).abs());
                 }
-                off += u32::from(step > 2);
                 worst = worst.max(step);
             }
             let around: Vec<f32> = (y - 1..=y + 1)
@@ -421,12 +420,9 @@ fn needs_gpu_the_cloud_shadow_matches_the_cpu_twin() {
         }
     }
     assert!(clear > 500 && cloud > 500, "clear {clear}, cloud {cloud}");
-    println!("soft cloud edge: {soft} pixels, {off} over 2 levels, worst {worst}");
+    println!("soft cloud edge: {soft} pixels, worst {worst}");
     assert!(soft > 200, "{soft} pixels on a soft edge");
-    assert!(
-        off <= 10 && worst <= 8,
-        "soft edges off the twin: {off} pixels over 2 levels, worst {worst}"
-    );
+    assert!(worst <= 2, "soft edges off the twin: worst {worst} levels");
     assert_ne!(lit.rgba, dark.rgba, "the sun lights the ground");
 }
 
