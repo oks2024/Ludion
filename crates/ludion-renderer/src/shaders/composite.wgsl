@@ -58,13 +58,13 @@
 // The order follows from the terms — the extinction acts on the surface, the in-scatter is what the
 // medium puts back — and the shared σ_t is what makes thicker fog dim its own beams.
 //
-// **`L_ambient` is `mix(fog_color, sky_gradient(view_dir), fog_sky)`.** A real haze in-scatters the
+// **`L_ambient` is `mix(fog_color, sky(view_dir), fog_sky)`.** A real haze in-scatters the
 // sky it sits under, so `fog_sky: 1` makes the medium blue toward the zenith and warm in the horizon
-// band, and makes it *meet* the sky at the horizon instead of stopping at a seam. Evaluating the
-// gradient here rather than sampling a prefiltered cube is available only because this engine's sky is
-// procedural and will never be an image asset: it is three authored colours and a direction, so
+// band, and makes it *meet* the sky at the horizon instead of stopping at a seam. Under the gradient
+// sky that is `sky_gradient(view_dir)`, evaluated here: three authored colours and a direction, so
 // `shaders/snippets/sky_gradient.wgsl` gives the exact radiance for less arithmetic than an SH
-// approximation of it, with no new binding and no truncation error.
+// approximation of it, with no truncation error. Under the atmosphere sky it is the air's light from
+// the sky-view table (`snippets/sky_view.wgsl`) plus the gradient at the night floor's weight.
 //
 // The direction is the **view ray**, which makes this the aerial-perspective approximation and not the
 // isotropic integral: for a homogeneous medium under a fixed sky the true isotropic in-scatter is
@@ -110,7 +110,8 @@
 //
 // `VsOut` + `vs_main` come from `shaders/snippets/fullscreen_vs.wgsl`, `BAYER4` from
 // `shaders/snippets/bayer.wgsl`, and the medium's geometry and the sky's gradient from
-// `snippets/medium.wgsl` and `snippets/sky_gradient.wgsl` — all composed ahead of this body
+// `snippets/medium.wgsl`, `snippets/sky_gradient.wgsl` and `snippets/sky_view.wgsl` — all composed
+// ahead of this body
 // (Plan/shader-bindgen.md dec. 16).
 
 @group(0) @binding(0) var scene_tex: texture_2d<f32>;
@@ -169,7 +170,11 @@
 // It exists for `exposure_mode: metered`; otherwise the recorder binds a 1x1 stand-in and
 // `composite.metered` is zero, so step 5 never reads it. Texel 64's `.w` is the gain.
 @group(0) @binding(12) var exposure_tex: texture_2d<f32>;
-@group(0) @binding(13) var samp: sampler;
+// The sky-view table (`sky_view.rs`): the air's light under the atmosphere sky, by azimuth from the sun
+// and elevation. It exists when the haze takes a share of that sky; otherwise the recorder binds a 1x1
+// stand-in and `composite.medium_gi.w` is zero, so the fog block never reads it.
+@group(0) @binding(13) var sky_view_tex: texture_2d<f32>;
+@group(0) @binding(14) var samp: sampler;
 
 // The selector values `Composite.tonemap` carries, one per `PostProcess.tonemap` variant. The
 // shader-bindgen hoists integer consts into `shader_gen`, so the recorder maps its `TonemapOperator`
@@ -295,7 +300,8 @@ struct Composite {
     view_forward: vec4<f32>,
     // `.x` is nonzero when the local-light pass also carries the GI-scaled ambient in its alpha
     // (`medium_scatter.wgsl`); `.y` nonzero when `scene_medium_tex` is real; `.z` nonzero when the
-    // transparent layer carries a coverage-weighted medium scale in B; `.w` is pad.
+    // transparent layer carries a coverage-weighted medium scale in B; `.w` nonzero when `sky_view_tex`
+    // is real.
     medium_gi: vec4<u32>,
     // `.x` nonzero when the silhouette mask is real; `.y` nonzero when any style has an outline; `.z`
     // the widest outline radius in render pixels; `.w` the style count.
@@ -329,8 +335,12 @@ struct Composite {
     grain_tick: u32,
     // Nonzero when a later pass owns the grain: the film weight rides the LDR alpha to it.
     film_carry: u32,
+    // The sun above the air (`.w` pad), and toward it with the horizon's angle in `.w`: what
+    // `sky_view_haze` reads the table with. Zero when the table is not real.
+    haze_sun: vec4<f32>,
+    haze_dir: vec4<f32>,
 };
-@group(0) @binding(14) var<uniform> composite: Composite;
+@group(0) @binding(15) var<uniform> composite: Composite;
 
 // The extinguished fraction of the same ray with its optical depth scaled by `m`: T^m = exp(-m·τ).
 fn medium_scaled(extinguished: f32, m: f32) -> f32 {
@@ -938,16 +948,24 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
                 world_from_depth(in.uv, 1.0) - composite.cam_pos,
                 composite.view_forward,
             ));
-            ambient = mix(
-                ambient,
-                sky_gradient(
-                    view_dir,
-                    composite.sky_zenith,
-                    composite.sky_horizon,
-                    composite.sky_ground,
-                ),
-                composite.fog_sky,
+            var sky = sky_gradient(
+                view_dir,
+                composite.sky_zenith,
+                composite.sky_horizon,
+                composite.sky_ground,
             );
+            if (composite.medium_gi.w != 0u) {
+                let haze = sky_view_haze(
+                    sky_view_tex,
+                    samp,
+                    view_dir,
+                    composite.haze_dir.xyz,
+                    composite.haze_dir.w,
+                    composite.haze_sun.rgb,
+                );
+                sky = haze.rgb + sky * haze.a;
+            }
+            ambient = mix(ambient, sky, composite.fog_sky);
         }
         // The GI-weighted mean of the ambient along this ray (`medium_scatter.wgsl`'s alpha), 1 where the
         // volume lets the sky through. Beside the ambient it scales, outside the depth branch below.

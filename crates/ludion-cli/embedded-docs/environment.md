@@ -112,6 +112,12 @@ Ambient light and reflections come from that drawn sky, baked for the exact sun,
 light the scene at night only. A still sun costs nothing per frame. A moving one re-bakes on every
 frame it moves, about 0.64 ms of GPU time on an RTX 3090 (the M4 is not measured).
 
+The `PostProcess.fog_sky` share of the haze follows the atmosphere: it is the drawn sky along the view
+ray at this frame's sun, so distant geometry meets the horizon at noon, sunset and dusk, and takes the
+three colors at night. Use `fog_sky: 1`: `fog_color` stays as authored at every sun height. The haze
+reads a small table, refilled when the sun's height or the camera's altitude changes (about 0.016 ms
+of GPU time on an RTX 3090), and reading it adds about 0.014 ms at 1080p (the M4 is not measured).
+
 The `DirectionalLight`'s `color * intensity` is then the sun above the air. What reaches the scene is
 that times the air's transmittance at ground level: near white at noon, orange when low, and none once
 the sun is below the horizon. Direct sunlight goes out over about half a degree around the horizon,
@@ -119,8 +125,8 @@ so a very fast day cycle shows it as a quick fade.
 
 Today's limits under the atmosphere:
 
-- Fog reads the three gradient colors at every sun height, not the atmosphere: colors authored for
-  night give a dark haze at noon.
+- Haze takes the clear sky, not the cloud layer: where clouds reach the horizon, distant geometry
+  differs from the sky behind it.
 - The `light_exposure` query answers with the sun as authored, not as the air leaves it.
 - A reflection probe's captured sunlight follows the sun's colour and strength, but keeps the
   direction and shadows it was captured with (`ludion docs reflection-probes`).

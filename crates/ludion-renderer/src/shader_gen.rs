@@ -463,8 +463,10 @@ pub struct Composite {
     pub grain_animated: u32,
     pub grain_tick: u32,
     pub film_carry: u32,
+    pub haze_sun: [f32; 4],
+    pub haze_dir: [f32; 4],
 }
-const _: () = assert!(core::mem::size_of::<Composite>() == 928);
+const _: () = assert!(core::mem::size_of::<Composite>() == 960);
 const _: () = assert!(core::mem::offset_of!(Composite, strength) == 0);
 const _: () = assert!(core::mem::offset_of!(Composite, exposure) == 4);
 const _: () = assert!(core::mem::offset_of!(Composite, tonemap) == 8);
@@ -517,6 +519,8 @@ const _: () = assert!(core::mem::offset_of!(Composite, metered) == 912);
 const _: () = assert!(core::mem::offset_of!(Composite, grain_animated) == 916);
 const _: () = assert!(core::mem::offset_of!(Composite, grain_tick) == 920);
 const _: () = assert!(core::mem::offset_of!(Composite, film_carry) == 924);
+const _: () = assert!(core::mem::offset_of!(Composite, haze_sun) == 928);
+const _: () = assert!(core::mem::offset_of!(Composite, haze_dir) == 944);
 
 /// WGSL `struct CullBox`.
 ///
@@ -1629,6 +1633,23 @@ const _: () = assert!(core::mem::size_of::<SkySun>() == 32);
 const _: () = assert!(core::mem::offset_of!(SkySun, direction) == 0);
 const _: () = assert!(core::mem::offset_of!(SkySun, color) == 16);
 
+/// WGSL `struct SkyViewParams`.
+///
+/// Declared in `atmosphere_lut.wgsl`.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub struct SkyViewParams {
+    pub sun_y: f32,
+    pub radius: f32,
+    pub horizon: f32,
+    pub pad: f32,
+}
+const _: () = assert!(core::mem::size_of::<SkyViewParams>() == 16);
+const _: () = assert!(core::mem::offset_of!(SkyViewParams, sun_y) == 0);
+const _: () = assert!(core::mem::offset_of!(SkyViewParams, radius) == 4);
+const _: () = assert!(core::mem::offset_of!(SkyViewParams, horizon) == 8);
+const _: () = assert!(core::mem::offset_of!(SkyViewParams, pad) == 12);
+
 /// WGSL `struct SlabParams`.
 ///
 /// Declared in `sky_cloud_layer.wgsl`, `sky_cloud_march.wgsl`, `sky_volume.wgsl`.
@@ -2700,6 +2721,10 @@ pub const REFL_SAMP_BINDING: u32 = 6;
 pub const RELIGHT_BOUNCE_B_GROUP: u32 = 0;
 pub const RELIGHT_BOUNCE_B_BINDING: u32 = 6;
 
+/// `sky_view_out` — `@group(0) @binding(6)`, in `atmosphere_lut.wgsl`.
+pub const SKY_VIEW_OUT_GROUP: u32 = 0;
+pub const SKY_VIEW_OUT_BINDING: u32 = 6;
+
 /// `source_sampler` — `@group(0) @binding(6)`, in `ibl.wgsl`.
 pub const SOURCE_SAMPLER_GROUP: u32 = 0;
 pub const SOURCE_SAMPLER_BINDING: u32 = 6;
@@ -2735,6 +2760,10 @@ pub const RELIGHT_OUT_BINDING: u32 = 7;
 /// `scene_medium_tex` — `@group(0) @binding(7)`, in `composite.wgsl`.
 pub const SCENE_MEDIUM_TEX_GROUP: u32 = 0;
 pub const SCENE_MEDIUM_TEX_BINDING: u32 = 7;
+
+/// `sky_view_params` — `@group(0) @binding(7)`, in `atmosphere_lut.wgsl`.
+pub const SKY_VIEW_PARAMS_GROUP: u32 = 0;
+pub const SKY_VIEW_PARAMS_BINDING: u32 = 7;
 
 /// `bake_bin_table` — `@group(0) @binding(8)`, in `gi_bake.wgsl`.
 pub const BAKE_BIN_TABLE_GROUP: u32 = 0;
@@ -2836,17 +2865,13 @@ pub const FILTER_G_IN_BINDING: u32 = 13;
 pub const REFL_PROBE_EMISSIVE_GROUP: u32 = 0;
 pub const REFL_PROBE_EMISSIVE_BINDING: u32 = 13;
 
-/// `samp` — `@group(0) @binding(13)`, in `composite.wgsl`.
-pub const SAMP_GROUP: u32 = 0;
-pub const SAMP_BINDING: u32 = 13;
-
 /// `sky_directions` — `@group(0) @binding(13)`, in `ibl.wgsl`.
 pub const SKY_DIRECTIONS_GROUP: u32 = 0;
 pub const SKY_DIRECTIONS_BINDING: u32 = 13;
 
-/// `composite` — `@group(0) @binding(14)`, in `composite.wgsl`.
-pub const COMPOSITE_GROUP: u32 = 0;
-pub const COMPOSITE_BINDING: u32 = 14;
+/// `sky_view_tex` — `@group(0) @binding(13)`, in `composite.wgsl`.
+pub const SKY_VIEW_TEX_GROUP: u32 = 0;
+pub const SKY_VIEW_TEX_BINDING: u32 = 13;
 
 /// `filter_b_in` — `@group(0) @binding(14)`, in `gi_bake.wgsl`.
 pub const FILTER_B_IN_GROUP: u32 = 0;
@@ -2856,6 +2881,10 @@ pub const FILTER_B_IN_BINDING: u32 = 14;
 pub const REFL_PROBE_SUNLIGHT_GROUP: u32 = 0;
 pub const REFL_PROBE_SUNLIGHT_BINDING: u32 = 14;
 
+/// `samp` — `@group(0) @binding(14)`, in `composite.wgsl`.
+pub const SAMP_GROUP: u32 = 0;
+pub const SAMP_BINDING: u32 = 14;
+
 /// `sky_radiance_out` — `@group(0) @binding(14)`, in `ibl.wgsl`.
 pub const SKY_RADIANCE_OUT_GROUP: u32 = 0;
 pub const SKY_RADIANCE_OUT_BINDING: u32 = 14;
@@ -2863,6 +2892,10 @@ pub const SKY_RADIANCE_OUT_BINDING: u32 = 14;
 /// `bake_reach` — `@group(0) @binding(15)`, in `gi_bake.wgsl`.
 pub const BAKE_REACH_GROUP: u32 = 0;
 pub const BAKE_REACH_BINDING: u32 = 15;
+
+/// `composite` — `@group(0) @binding(15)`, in `composite.wgsl`.
+pub const COMPOSITE_GROUP: u32 = 0;
+pub const COMPOSITE_BINDING: u32 = 15;
 
 /// `sky_radiance` — `@group(0) @binding(15)`, in `ibl.wgsl`.
 pub const SKY_RADIANCE_GROUP: u32 = 0;
@@ -5621,12 +5654,12 @@ pub fn create_scatter_gi_scatter_gi_r_scatter_gi_g_scatter_gi_b_bgl(
     })
 }
 
-/// Bind group layout `scene_tex_bloom_tex_scene_depth_tex_shafts_tex_dof_tex_transparent_depth_tex_medium_scatter_tex_scene_medium_tex_silhouette_mask_tex_silhouette_depth_tex_lens_tex_lut_tex_exposure_tex_samp_composite` (@group 0), from `composite.wgsl`.
-pub fn create_scene_tex_bloom_tex_scene_depth_tex_shafts_tex_dof_tex_transparent_depth_tex_medium_scatter_tex_scene_medium_tex_silhouette_mask_tex_silhouette_depth_tex_lens_tex_lut_tex_exposure_tex_samp_composite_bgl(
+/// Bind group layout `scene_tex_bloom_tex_scene_depth_tex_shafts_tex_dof_tex_transparent_depth_tex_medium_scatter_tex_scene_medium_tex_silhouette_mask_tex_silhouette_depth_tex_lens_tex_lut_tex_exposure_tex_sky_view_tex_samp_composite` (@group 0), from `composite.wgsl`.
+pub fn create_scene_tex_bloom_tex_scene_depth_tex_shafts_tex_dof_tex_transparent_depth_tex_medium_scatter_tex_scene_medium_tex_silhouette_mask_tex_silhouette_depth_tex_lens_tex_lut_tex_exposure_tex_sky_view_tex_samp_composite_bgl(
     device: &wgpu::Device,
 ) -> wgpu::BindGroupLayout {
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: Some("scene_tex_bloom_tex_scene_depth_tex_shafts_tex_dof_tex_transparent_depth_tex_medium_scatter_tex_scene_medium_tex_silhouette_mask_tex_silhouette_depth_tex_lens_tex_lut_tex_exposure_tex_samp_composite"),
+        label: Some("scene_tex_bloom_tex_scene_depth_tex_shafts_tex_dof_tex_transparent_depth_tex_medium_scatter_tex_scene_medium_tex_silhouette_mask_tex_silhouette_depth_tex_lens_tex_lut_tex_exposure_tex_sky_view_tex_samp_composite"),
         entries: &[
             wgpu::BindGroupLayoutEntry {
                 binding: SCENE_TEX_BINDING,
@@ -5759,6 +5792,16 @@ pub fn create_scene_tex_bloom_tex_scene_depth_tex_shafts_tex_dof_tex_transparent
                 count: None,
             },
             wgpu::BindGroupLayoutEntry {
+                binding: SKY_VIEW_TEX_BINDING,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
                 binding: SAMP_BINDING,
                 visibility: wgpu::ShaderStages::FRAGMENT,
                 ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
@@ -5770,7 +5813,7 @@ pub fn create_scene_tex_bloom_tex_scene_depth_tex_shafts_tex_dof_tex_transparent
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
                     has_dynamic_offset: false,
-                    min_binding_size: wgpu::BufferSize::new(928),
+                    min_binding_size: wgpu::BufferSize::new(960),
                 },
                 count: None,
             },
@@ -7107,6 +7150,9 @@ pub const ATMOSPHERE_LUT_AMBIENT_WORKGROUP_SIZE: [u32; 3] = [8, 8, 1];
 
 /// `atmosphere_lut.wgsl`'s `multiscatter` `@workgroup_size`.
 pub const ATMOSPHERE_LUT_MULTISCATTER_WORKGROUP_SIZE: [u32; 3] = [8, 8, 1];
+
+/// `atmosphere_lut.wgsl`'s `sky_view` `@workgroup_size`.
+pub const ATMOSPHERE_LUT_SKY_VIEW_WORKGROUP_SIZE: [u32; 3] = [8, 8, 1];
 
 /// `atmosphere_lut.wgsl`'s `transmittance` `@workgroup_size`.
 pub const ATMOSPHERE_LUT_TRANSMITTANCE_WORKGROUP_SIZE: [u32; 3] = [8, 8, 1];

@@ -51,7 +51,7 @@ impl ComputeShader {
     /// The snippets composed ahead of the body, in order.
     pub(crate) fn snippets(self) -> &'static [Snippet] {
         match self {
-            ComputeShader::AtmosphereLut => &[Snippet::Atmosphere],
+            ComputeShader::AtmosphereLut => &[Snippet::Atmosphere, Snippet::SkyView],
             ComputeShader::CloudBake => &[Snippet::Clouds],
             ComputeShader::Ibl => &[
                 Snippet::Math,

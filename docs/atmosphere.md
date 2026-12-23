@@ -55,7 +55,10 @@ visibility. `L_ambient` carries the `GiVolume` sky visibility and bounce when th
   height half is a skip rather than a special case, and `fog_height` is inert.
 - **`fog_color` and `fog_sky` decide the ambient radiance:** `L_ambient = mix(fog_color,
   sky(view_ray), fog_sky)`. At `fog_sky: 0` the haze is one authored slab; at `1.0` it is the
-  `Environment` sky along that ray, blue toward the zenith and warm in the horizon band.
+  `Environment` sky along that ray, blue toward the zenith and warm in the horizon band. Under
+  `Environment.sky: atmosphere` it is the drawn air at this frame's sun (`ludion docs environment`),
+  so use `fog_sky: 1` there: `fog_color` stays as authored at every sun height. A ray below the
+  horizon takes the horizon's light, never the planet's ground.
 
 - **Local in-scatter is opt-in per light.** `scatter` on a `PointLight` or `SpotLight` (default `0`,
   absent is byte-identical; `1.0` is the physical amount for this medium) lets the light scatter into

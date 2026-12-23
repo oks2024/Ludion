@@ -46,20 +46,8 @@ pub(crate) struct AtmosphereSky<'a> {
     pub tables: &'a Atmosphere,
 }
 
-/// The bits of everything a bake reads.
-fn bake_key(env: &EnvironmentData, sky: &AtmosphereSky<'_>, specular_size: u32) -> u64 {
-    let mut bytes = Vec::with_capacity(192);
-    let floats = sky
-        .to_sun
-        .to_array()
-        .into_iter()
-        .chain(sky.sun.to_array())
-        .chain(env.sky_zenith)
-        .chain(env.sky_horizon)
-        .chain(env.sky_ground);
-    for v in floats {
-        bytes.extend_from_slice(&v.to_bits().to_le_bytes());
-    }
+/// Appends the bits of every field of `air` to a cache key.
+pub(crate) fn air_bytes(air: &Air, bytes: &mut Vec<u8>) {
     // Every field by name, so a new one is a compile error until it enters the key.
     let Air {
         bottom,
@@ -74,8 +62,8 @@ fn bake_key(env: &EnvironmentData, sky: &AtmosphereSky<'_>, specular_size: u32) 
         ozone_centre,
         ozone_width,
         ground_albedo,
-    } = *sky.air;
-    let air = [
+    } = *air;
+    let fields = [
         bottom,
         top,
         rayleigh_height,
@@ -90,9 +78,26 @@ fn bake_key(env: &EnvironmentData, sky: &AtmosphereSky<'_>, specular_size: u32) 
     .into_iter()
     .chain(rayleigh_scattering)
     .chain(ozone_absorption);
-    for v in air {
+    for v in fields {
         bytes.extend_from_slice(&v.to_bits().to_le_bytes());
     }
+}
+
+/// The bits of everything a bake reads.
+fn bake_key(env: &EnvironmentData, sky: &AtmosphereSky<'_>, specular_size: u32) -> u64 {
+    let mut bytes = Vec::with_capacity(192);
+    let floats = sky
+        .to_sun
+        .to_array()
+        .into_iter()
+        .chain(sky.sun.to_array())
+        .chain(env.sky_zenith)
+        .chain(env.sky_horizon)
+        .chain(env.sky_ground);
+    for v in floats {
+        bytes.extend_from_slice(&v.to_bits().to_le_bytes());
+    }
+    air_bytes(sky.air, &mut bytes);
     bytes.extend_from_slice(&specular_size.to_le_bytes());
     ludion_assets::content_hash(&bytes)
 }

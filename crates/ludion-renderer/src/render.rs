@@ -83,6 +83,7 @@ use crate::shader_reload::{
 };
 use crate::shared_prefix::SharedPrefix;
 use crate::sky_bake::AtmosphereSky;
+use crate::sky_view::{Haze, SkyView};
 use crate::smaa_lut;
 use crate::sun_cascade::{
     SUN_CASCADE_BIAS_TEXEL, SunCascades, fit_sun_cascades, sun_atlas_grid, sun_atlas_tile,
@@ -740,6 +741,8 @@ pub struct Renderer {
     atmosphere: std::cell::OnceCell<Atmosphere>,
     /// What a march binds in the tables' place under the gradient sky.
     no_atmosphere: std::cell::OnceCell<Atmosphere>,
+    /// The table the haze takes the atmosphere's light from, built the first frame that reads it.
+    sky_view: std::cell::OnceCell<SkyView>,
     /// The marched clouds' baked textures and group 2, built the first frame a scene asks for a march
     /// and kept.
     cloud_march: std::cell::OnceCell<CloudSlab>,
@@ -1065,6 +1068,7 @@ impl Renderer {
             ibl,
             atmosphere: std::cell::OnceCell::new(),
             no_atmosphere: std::cell::OnceCell::new(),
+            sky_view: std::cell::OnceCell::new(),
             cloud_march: std::cell::OnceCell::new(),
             volume_march: None,
             cloud_skip: true,
@@ -1156,6 +1160,30 @@ impl Renderer {
     pub(crate) fn atmosphere_tables(&self) -> &Atmosphere {
         self.atmosphere
             .get_or_init(|| Atmosphere::new(&self.gpu, self.layouts.get(LayoutId::AtmosphereLuts)))
+    }
+
+    /// The sky-view table this frame's haze reads, filled for its sun and altitude: `None` unless the
+    /// atmosphere sky's light has a share of a fog.
+    fn resolve_haze(&self, scene: &RenderScene) -> Option<Haze> {
+        let post = scene.post.unwrap_or_default();
+        let (SkyMode::Atmosphere { sun }, Some(light)) = (scene.sky, &scene.sun) else {
+            return None;
+        };
+        if scene.environment.is_none() || post.fog_density <= 0.0 || post.fog_sky <= 0.0 {
+            return None;
+        }
+        let table = self
+            .sky_view
+            .get_or_init(|| SkyView::new(self.gpu.device(), self.atmosphere_tables()));
+        let to_sun = -light.direction;
+        let altitude = scene.camera.position.y + scene.origin.y;
+        let (view, horizon) = table.resolve(&self.gpu, to_sun.y, altitude, &Air::EARTH);
+        Some(Haze {
+            view,
+            sun,
+            to_sun,
+            horizon,
+        })
     }
 
     /// Builds what a sky drawn with `march` binds, once: the atmosphere's tables under the atmosphere
@@ -2506,7 +2534,7 @@ impl Renderer {
         // Resolve each unique texture the scene references through the content-hash cache: upload on a
         // miss, reuse the cached GPU texture on a hit (see [`Renderer::texture_cache`]).
         let atmosphere_sky = scene.atmosphere_sky();
-        let (textures, mesh_assets, cull_bounds_buf, resolved_env, sky_bg, sky_march) = self
+        let (textures, mesh_assets, cull_bounds_buf, resolved_env, sky_bg, sky_march, haze) = self
             .observed_phase(&mut observer, FramePhase::Upload, || {
                 let textures = self.resolve_textures(scene, eviction);
 
@@ -2544,6 +2572,7 @@ impl Renderer {
                     self.quality_params.ibl_specular_size,
                 );
                 resolved_env.overcast = scene.clouds.map_or([0.0; 4], |c| c.overcast_lane());
+                let haze = self.resolve_haze(scene);
                 let sky_bg = scene
                     .environment
                     .as_ref()
@@ -2560,6 +2589,7 @@ impl Renderer {
                     resolved_env,
                     sky_bg,
                     sky_march,
+                    haze,
                 )
             });
 
@@ -3050,6 +3080,7 @@ impl Renderer {
             sky_bg,
             sky_march,
             atmosphere_sky,
+            haze,
             background: scene.background,
             environment: scene.environment,
             post: scene.post.unwrap_or_default(),
@@ -5298,6 +5329,8 @@ struct FrameRecorder<'a> {
     sky_march: Option<CloudMarchKind>,
     /// The sky is drawn from the atmosphere ([`RenderScene::atmosphere_sky`]).
     atmosphere_sky: bool,
+    /// The sky-view table and its lanes for the composite's haze; `None` leaves the gradient.
+    haze: Option<Haze>,
     /// A flat linear colour the scene pass clears to in place of the default clear; a secondary view's.
     background: Option<[f32; 3]>,
     /// The scene's `Environment` as plain data, or `None`. The composite reads the sky gradient out of
@@ -5513,7 +5546,7 @@ impl PassRecorder for FrameRecorder<'_> {
                         u32::from(self.has_medium_gi),
                         u32::from(self.has_mesh_medium),
                         u32::from(self.has_transparent_medium),
-                        0,
+                        u32::from(self.haze.is_some()),
                     ],
                     silhouette: self.silhouette_lanes.header,
                     silhouette_forward: self.silhouette_lanes.forward,
@@ -5540,6 +5573,14 @@ impl PassRecorder for FrameRecorder<'_> {
                     grain_animated: u32::from(self.post.grain_tick.is_some()),
                     grain_tick: self.post.grain_tick.unwrap_or(0),
                     film_carry: u32::from(self.later_pass_owns_film()),
+                    haze_sun: self
+                        .haze
+                        .as_ref()
+                        .map_or([0.0; 4], |h| h.sun.extend(0.0).to_array()),
+                    haze_dir: self
+                        .haze
+                        .as_ref()
+                        .map_or([0.0; 4], |h| h.to_sun.extend(h.horizon).to_array()),
                 };
                 // The composite's three optional inputs, each at the binding the WGSL itself declares,
                 // so neither can move the other and turning one off cannot shift the one behind it.
@@ -5593,6 +5634,12 @@ impl PassRecorder for FrameRecorder<'_> {
                         present: self.exposure_meter.is_some(),
                         fallback: self.r.exposure_meter.fallback(),
                     },
+                    OptionalInput::fixed(
+                        shader_gen::SKY_VIEW_TEX_BINDING,
+                        self.haze
+                            .as_ref()
+                            .map_or(&self.r.fallback_hdr.view, |h| &h.view),
+                    ),
                 ];
                 self.fullscreen_effect(
                     pass,
@@ -10045,6 +10092,7 @@ const SHADERS: [ShaderDesc; SHADER_COUNT] = [
             Snippet::Bayer,
             Snippet::Medium,
             Snippet::SkyGradient,
+            Snippet::SkyView,
             Snippet::ViewRay,
             Snippet::Hdr,
             Snippet::Srgb,
@@ -10663,11 +10711,14 @@ pub(crate) enum Snippet {
     /// The star field and the nebula as functions of the view direction, binding-free; composed
     /// after `Clouds`, for its hash (the sky shaders).
     StarField,
+    /// The sky-view table's mapping and the haze read from it, binding-free (composite, the
+    /// `atmosphere_lut.wgsl` compute).
+    SkyView,
 }
 
 impl Snippet {
     /// Every snippet.
-    pub(crate) const ALL: [Snippet; 46] = [
+    pub(crate) const ALL: [Snippet; 47] = [
         Snippet::Camera,
         Snippet::ClusterGrid,
         Snippet::Probes,
@@ -10714,6 +10765,7 @@ impl Snippet {
         Snippet::SlabSky,
         Snippet::Depth,
         Snippet::StarField,
+        Snippet::SkyView,
     ];
 
     /// The snippet's file name under `shaders/snippets/`; its reload key is `snippets/<file name>`.
@@ -10765,6 +10817,7 @@ impl Snippet {
             Snippet::SlabSky => "slab_sky.wgsl",
             Snippet::Depth => "depth.wgsl",
             Snippet::StarField => "star_field.wgsl",
+            Snippet::SkyView => "sky_view.wgsl",
         }
     }
 
@@ -10819,6 +10872,7 @@ impl Snippet {
             Snippet::SlabSky => include_str!("shaders/snippets/slab_sky.wgsl"),
             Snippet::Depth => include_str!("shaders/snippets/depth.wgsl"),
             Snippet::StarField => include_str!("shaders/snippets/star_field.wgsl"),
+            Snippet::SkyView => include_str!("shaders/snippets/sky_view.wgsl"),
         }
     }
 }
@@ -11029,7 +11083,7 @@ const LAYOUTS: [LayoutDesc; LAYOUT_COUNT] = [
     LayoutDesc {
         id: LayoutId::Composite,
         create:
-            shader_gen::create_scene_tex_bloom_tex_scene_depth_tex_shafts_tex_dof_tex_transparent_depth_tex_medium_scatter_tex_scene_medium_tex_silhouette_mask_tex_silhouette_depth_tex_lens_tex_lut_tex_exposure_tex_samp_composite_bgl,
+            shader_gen::create_scene_tex_bloom_tex_scene_depth_tex_shafts_tex_dof_tex_transparent_depth_tex_medium_scatter_tex_scene_medium_tex_silhouette_mask_tex_silhouette_depth_tex_lens_tex_lut_tex_exposure_tex_sky_view_tex_samp_composite_bgl,
     },
     LayoutDesc {
         id: LayoutId::Resolve,

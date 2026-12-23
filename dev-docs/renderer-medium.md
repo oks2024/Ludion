@@ -36,6 +36,14 @@ L = T(d)·surface + ∫₀ᵈ σ_s·T(t)·[ L_ambient + p(θ)·V(t)·L_sun + Σ 
   and a direction, exact, with no cube to bind and no new binding. The view ray makes it the
   aerial-perspective approximation rather than the isotropic integral. `fog_albedo` scales the term;
   `Environment.ibl_intensity` does not.
+- **Under the atmosphere sky the composite reads a sky-view table** (`sky_view.rs`, binding 13):
+  192×108 `Rgba16Float`, the air's light for a sun of colour 1 by azimuth from the sun and elevation
+  above the horizon (`snippets/sky_view.wgsl`, shared with the fill), the night weight in alpha, which
+  scales `sky_gradient`. It is refilled in place, keyed on the bits of the sun direction's `y`, the
+  altitude radius and every `Air` field; the sun's heading and colour apply when it is read. Below the
+  horizon it holds nothing: a ray takes the horizon under its heading, giving way to the horizon at a
+  right angle to the sun. The sky bake's cube cannot serve: it is baked from 1 m up and the horizon
+  falls inside its texels.
 - **The recorder forces `fog_sky` to zero when the scene carries no `Environment`** (the sunless-uniform
   precedent), rather than adding a flag or a pipeline permutation — so a scene authoring `fog_sky` with
   no sky renders byte-identically to one that omits it.

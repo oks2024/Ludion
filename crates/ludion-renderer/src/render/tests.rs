@@ -6,6 +6,7 @@ use super::*;
 use crate::scene::{MeshInstance, RenderScene, UiShapeGlow, UiShapeGradient};
 
 mod atmosphere;
+mod atmosphere_haze;
 mod atmosphere_light;
 mod blended;
 mod cascade_receiver_cull;
@@ -145,10 +146,10 @@ fn fullscreen_layouts_follow_the_binding_convention() {
         ],
         [0, 1, 2],
     );
-    // Thirteen input textures: composite mixes scene + bloom, loads the scene depth for fog, samples
+    // Fourteen input textures: composite mixes scene + bloom, loads the scene depth for fog, samples
     // the blurred shaft term, blends the depth-of-field gather, loads the transparent layer, adds the
     // local-light term, loads the mesh medium mask and the silhouette mask with its depth —
-    // the anamorphic streak field, the 3D `.cube` LUT, the exposure meter's table — the first three in the graph pass's declared read order, and the last ten the arc's
+    // the anamorphic streak field, the 3D `.cube` LUT, the exposure meter's table, the sky-view table — the first three in the graph pass's declared read order, and the last eleven the arc's
     // *optional* slots, whose bindings are fixed whether or not the scene enables them (see
     // `optional_inputs_hold_their_binding`).
     assert_eq!(
@@ -166,10 +167,11 @@ fn fullscreen_layouts_follow_the_binding_convention() {
             shader_gen::LENS_TEX_BINDING,
             shader_gen::LUT_TEX_BINDING,
             shader_gen::EXPOSURE_TEX_BINDING,
+            shader_gen::SKY_VIEW_TEX_BINDING,
             shader_gen::SAMP_BINDING,
             shader_gen::COMPOSITE_BINDING,
         ],
-        [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14],
+        [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
     );
     // Three input textures: the depth-of-field prefilter samples the scene, loads its depth, in
     // the graph pass's declared read order, and loads the transparent layer in the *optional* slot

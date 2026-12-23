@@ -304,6 +304,7 @@ pub const COMPOSITIONS: &[(&str, &[&str])] = &[
             "bayer.wgsl",
             "medium.wgsl",
             "sky_gradient.wgsl",
+            "sky_view.wgsl",
             "view_ray.wgsl",
             "hdr.wgsl",
             "srgb.wgsl",
@@ -503,7 +504,7 @@ pub const COMPOSITIONS: &[(&str, &[&str])] = &[
             "atmosphere.wgsl",
         ],
     ),
-    ("atmosphere_lut.wgsl", &["atmosphere.wgsl"]),
+    ("atmosphere_lut.wgsl", &["atmosphere.wgsl", "sky_view.wgsl"]),
     (
         "sky_cloud_layer.wgsl",
         &[

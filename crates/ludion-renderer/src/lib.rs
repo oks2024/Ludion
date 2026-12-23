@@ -91,6 +91,7 @@ mod screen_effect;
 mod shader_reload;
 mod shared_prefix;
 mod sky_bake;
+mod sky_view;
 mod ssr_pyramid;
 mod ssr_trace;
 mod star_field;

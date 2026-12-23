@@ -403,7 +403,7 @@ fn table_params(air: &Air, u: f64, v: f64) -> (f64, f64) {
 }
 
 /// The rows of a 2D `rgba16float` texture, four values a texel.
-fn read_rgba16(gpu: &Gpu, texture: &wgpu::Texture) -> Vec<f32> {
+pub(super) fn read_rgba16(gpu: &Gpu, texture: &wgpu::Texture) -> Vec<f32> {
     let device = gpu.device();
     let (width, height) = (texture.width(), texture.height());
     let row = (width * 8).div_ceil(256) * 256;

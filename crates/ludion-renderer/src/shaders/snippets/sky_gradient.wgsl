@@ -2,7 +2,8 @@
 // pass that *draws* the sky (`sky.wgsl`), the pass that *in-scatters* it — `composite.wgsl`'s
 // ambient haze term (Plan/volumetric-medium.md) — so the haze and the background it meets at the
 // horizon cannot disagree about what colour the sky is, and the compute bake that integrates it into
-// the diffuse and specular IBL cubes (`ibl.wgsl`).
+// the diffuse and specular IBL cubes (`ibl.wgsl`). Under the atmosphere sky it is the night floor of
+// the drawn sky and of the haze, which takes the air from `sky_view.wgsl`.
 //
 // This is closed form only because the engine's sky is procedural by decision and will never be an
 // image asset: three authored colours and a direction, evaluated exactly, for less arithmetic than a

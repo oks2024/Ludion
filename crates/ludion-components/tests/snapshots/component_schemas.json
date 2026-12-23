@@ -5562,7 +5562,7 @@
         ]
       },
       "sky": {
-        "description": "What the sky is drawn from (default [`SkyMode::Gradient`]).\n\nThe atmosphere is Earth's air lit by the scene's `DirectionalLight`; without one the gradient\nis drawn. Ambient light and reflections follow it; the three sky colours are the night sky's\nfloor, and fog reads them.",
+        "description": "What the sky is drawn from (default [`SkyMode::Gradient`]).\n\nThe atmosphere is Earth's air lit by the scene's `DirectionalLight`; without one the gradient\nis drawn. Ambient light and reflections follow it; the three sky colours are the night sky's\nfloor. Fog follows the atmosphere through `PostProcess.fog_sky`, so set that to 1.",
         "$ref": "#/$defs/SkyMode"
       }
     },

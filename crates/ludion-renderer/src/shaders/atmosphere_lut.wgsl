@@ -1,6 +1,7 @@
 // The atmosphere's look-up tables (`snippets/atmosphere.wgsl`). They depend only on the planet's
 // constants, so they are computed once: `transmittance` first, then `multiscatter`, which reads it,
-// then `ambient`, which reads both.
+// then `ambient`, which reads both. `sky_view` also depends on the sun's height and the altitude
+// (`sky_view.rs`).
 
 @group(0) @binding(0) var lut_transmittance_out: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(1) var lut_multiscatter_out: texture_storage_2d<rgba16float, write>;
@@ -8,6 +9,16 @@
 @group(0) @binding(3) var lut_samp: sampler;
 @group(0) @binding(4) var lut_multiscatter_in: texture_2d<f32>;
 @group(0) @binding(5) var lut_ambient_out: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(6) var sky_view_out: texture_storage_2d<rgba16float, write>;
+
+struct SkyViewParams {
+    sun_y: f32,
+    // The camera's distance from the planet's centre, and the horizon's angle seen from there.
+    radius: f32,
+    horizon: f32,
+    pad: f32,
+};
+@group(0) @binding(7) var<uniform> sky_view_params: SkyViewParams;
 
 const TRANSMITTANCE_STEPS: u32 = 40u;
 const MULTISCATTER_STEPS: u32 = 20u;
@@ -106,4 +117,28 @@ fn ambient(@builtin(global_invocation_id) id: vec3<u32>) {
         }
     }
     textureStore(lut_ambient_out, id.xy, vec4<f32>(sum / f32(AMBIENT_GRID * AMBIENT_GRID), 1.0));
+}
+
+// The air's light for a sun of colour 1 heading +x, over `sky_view_uv`'s mapping, with the night
+// weight in alpha.
+@compute @workgroup_size(8, 8, 1)
+fn sky_view(@builtin(global_invocation_id) id: vec3<u32>) {
+    let size = textureDimensions(sky_view_out);
+    if (any(id.xy >= size)) {
+        return;
+    }
+    let r = sky_view_params.radius;
+    let sun_y = sky_view_params.sun_y;
+    let sun_dir = vec3<f32>(sqrt(max(1.0 - sun_y * sun_y, 0.0)), sun_y, 0.0);
+    let uv = (vec2<f32>(id.xy) + 0.5) / vec2<f32>(size);
+    var dir = sky_view_dir(uv, sky_view_params.horizon, vec2<f32>(size));
+    // As `atmosphere_background` raises a ray, so row 0 is exactly the light it draws there.
+    let y = atmosphere_horizon(r) + 1e-4;
+    if (dir.y < y) {
+        let xz = dir.xz * sqrt((1.0 - y * y) / max(dot(dir.xz, dir.xz), 1e-12));
+        dir = vec3<f32>(xz.x, y, xz.y);
+    }
+    let light = SKY_GAIN
+        * atmosphere_sky(dir, r, sun_dir, lut_transmittance_in, lut_multiscatter_in, lut_samp);
+    textureStore(sky_view_out, id.xy, vec4<f32>(light, atmosphere_night(sun_y)));
 }
