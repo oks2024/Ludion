@@ -72,7 +72,7 @@ bright sky, and the field values below.
 | Field | Default | Bound | Meaning |
 |---|---|---|---|
 | `cell_size` | `0.5` | `> 0` (`L1014`) | world units per voxel-grid cell — the voxelizer's resolution |
-| `probe_spacing` | `1.0` | `> 0` (`L1014`) | world units between irradiance probes |
+| `probe_spacing` | `1.0` | `> 0` (`L1014`), at most 2048 x `cell_size` (`L2105`) | world units between irradiance probes |
 | `normal_bias` | `0.25` | `>= 0` (`L1014`) | world-space offset along the surface normal, applied at sample time, before the probe lookup |
 | `sky_visibility` | `1.0` | `[0, 1]` (`L1014`) | strength: `mix(1.0, visibility, sky_visibility)` |
 | `bounce` | `0.0` | `>= 0` (`L1014`), UI travel `[0, 2]` | strength: baked one-bounce irradiance is **added** to the ambient term, scaled by this value |
@@ -181,8 +181,10 @@ screen: watch for it in `ludion profile` (`ludion docs running`), not in the ren
   transforms, sculpts, assemblies, empty meshes and `mask` meshes, reason `cutout`) and the help points at the first entity of each;
   with none skipped, the scene places no mesh. Place static geometry, or drop `GiDynamic` from a mesh
   that should occlude.
-- **`L2105`** — `probe_spacing` lays more probes over the grid's world box than the bake can bind
-  (about 2.1M probes, derived from the GPU's storage-buffer limit, or too many along one axis). Same shape as `L2103`; raise `probe_spacing`, or `cell_size` to shrink the grid.
+- **`L2105`** — `probe_spacing` is more than 2048 times `cell_size` (`check-scene` reports it; lower
+  it), or it lays more probes over the grid's world box than the bake can bind (about 2.1M probes,
+  or too many along one axis; raise `probe_spacing`, or `cell_size` to shrink the grid). The checks
+  that need the size of the scene, `L2103` and too many probes, appear at the first frame.
 - **`--dump-gi` requires a GPU adapter; `--dump-voxels` does not.** The voxel grid is CPU data, so
   `--dump-voxels` alone (no `--out`) never touches a GPU. The probe volume exists only as a baked GPU
   texture, so `--dump-gi` bakes it (or hits the renderer's cache) and reads it back — `L2003`/`L2004`

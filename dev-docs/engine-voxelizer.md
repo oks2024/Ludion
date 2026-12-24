@@ -25,6 +25,8 @@ global-illumination`.
 - `probe_lattice` — sizes the irradiance lattice; its `L2105` ceiling is `ludion_renderer::max_gi_probes()`,
   derived, not chosen: the bake's hit cache (64 B/probe, one storage binding) is the largest per-probe
   buffer, so the engine's 128 MiB binding admits about 2.1M probes. The cell cap (`MAX_GI_CELLS`) is separate.
+  A spacing of more than 2048 cells is `L2105` too (`probe_spacing_past_cell_limit`, shared with the
+  scene check): the bake walks the cells between neighbouring probes.
 - `SkipReport` — `voxelize`'s second product: counts (dynamic, skinned, non-finite, unsupported) and
   the first entity index of each, built in `resolve` so a hit and a miss agree. The voxel-sheet dumps
   read it (`skip_report`) to explain an empty grid as `L2111`.

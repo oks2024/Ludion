@@ -1509,6 +1509,29 @@ pub fn scene_sun_diagnostics(scene: &Scene) -> Vec<Diagnostic> {
     diagnostics
 }
 
+/// `L2105` at the `probe_spacing` of the scene's first `GiVolume`, the one the engine reads, when it
+/// spans too many grid cells. A value the schema already refuses is left to its `L1014`.
+fn scene_gi_spacing_diagnostics(scene: &Scene) -> Option<Diagnostic> {
+    let (index, value) = scene
+        .entities
+        .iter()
+        .enumerate()
+        .find_map(|(index, entity)| {
+            let (_, value) = entity.components.iter().find(|(n, _)| n == "GiVolume")?;
+            Some((index, value))
+        })?;
+    let volume = ludion_components::GiVolume::deserialize(value).ok()?;
+    let usable = |v: f32| v.is_finite() && v > 0.0;
+    if !usable(volume.probe_spacing) || !usable(volume.cell_size) {
+        return None;
+    }
+    let diagnostic =
+        crate::voxelizer::probe_spacing_past_cell_limit(volume.probe_spacing, volume.cell_size)?;
+    Some(diagnostic.with_path(format!(
+        "/entities/{index}/components/GiVolume/probe_spacing"
+    )))
+}
+
 /// Degrees `sun_disc_size` may differ from twice `angular_radius` before `L1331` fires.
 const SUN_DISC_TOLERANCE_DEGREES: f64 = 0.05;
 
@@ -2184,6 +2207,7 @@ pub fn scene_engine_diagnostics(project_root: &Path, scene: &Scene) -> Vec<Diagn
     diagnostics.extend(scene_terrain_diagnostics(project_root, scene));
     diagnostics.extend(scene_camera_offset_diagnostics(scene));
     diagnostics.extend(scene_sun_diagnostics(scene));
+    diagnostics.extend(scene_gi_spacing_diagnostics(scene));
     diagnostics.extend(scene_local_light_diagnostics(scene));
     diagnostics.extend(scene_light_exposure_diagnostics(scene));
     diagnostics.extend(crate::perception_check::scene_perception_diagnostics(scene));
@@ -2434,6 +2458,38 @@ mod tests {
             unknown_font_help(Some("format: 1\nkind: fonts\nfonts: {}\n"))
                 .contains("defines no faces")
         );
+    }
+
+    fn gi_findings(volumes: &[&str]) -> Vec<Diagnostic> {
+        let mut source = String::from("format: 1\nentities:\n");
+        for (index, fields) in volumes.iter().enumerate() {
+            source.push_str(&format!(
+                "  - name: gi{index}\n    components:\n      GiVolume:{fields}\n"
+            ));
+        }
+        let scene = ludion_scene::check(&source, &crate::builtin_registry())
+            .unwrap_or_else(|errors| panic!("fixture scene invalid: {errors:?}"));
+        scene_engine_diagnostics(Path::new("."), &scene)
+    }
+
+    #[test]
+    fn a_probe_spacing_past_2048_cells_is_l2105_at_the_field() {
+        for spacing in ["10000000000.0", "1.0e+19", "3.4e+38"] {
+            let field = format!("\n        probe_spacing: {spacing}");
+            let found = gi_findings(&[&field]);
+            assert_eq!(found.len(), 1, "{spacing}: {found:?}");
+            assert_eq!(found[0].code, code::GI_VOLUME_PROBE_BUDGET_EXCEEDED);
+            assert_eq!(
+                found[0].path.as_deref(),
+                Some("/entities/0/components/GiVolume/probe_spacing")
+            );
+        }
+        // The default `cell_size` is 0.5, so 1024 is the ratio 2048.
+        assert!(gi_findings(&["\n        probe_spacing: 1024.0"]).is_empty());
+        assert!(gi_findings(&[" {}"]).is_empty());
+        // Only the first volume is the one the engine reads.
+        let huge = "\n        probe_spacing: 10000000000.0";
+        assert!(gi_findings(&[" {}", huge]).is_empty());
     }
 
     const LAYERS: &str = concat!(

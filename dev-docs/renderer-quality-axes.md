@@ -36,7 +36,9 @@ description: Quality axes: uniform sample counts, gi_rays, gi_probe_scale, and w
   which is what lets a scene-free `masked` size the injected volume while `render.rs` builds the
   matching `GiData` through `scaled_lattice`. At `1.0` it is the exact identity, field for field
   (`scaling_the_probe_spacing_is_the_identity_at_full_and_only_ever_coarsens`), and it only ever
-  *removes* probes, so it cannot breach the `L2103`/`L2105` budgets the engine already enforced.
+  *removes* probes, so it cannot breach the probe-count budgets the engine already enforced. The
+  spacing does grow past `L2105`'s 2048 cells (up to 8192), where `probe_reachable`'s step limit
+  bounds the walk.
 - **"Has a sun" and "draws a shadow map" are two facts, and only the second is maskable.** The sun's
   light rides the `Sun` uniform every frame uploads; `PostChain` carries only the map. `build_sun`
   zeroes `light_space` exactly when there is no map, sending `sun_shadow` down its fully-lit

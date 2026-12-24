@@ -2420,8 +2420,9 @@ pub mod code {
     pub const GI_VOLUME_MISSING: DiagnosticCode = DiagnosticCode::new("L2104");
 
     /// `L2105` — a scene's `GiVolume.probe_spacing` lays more irradiance probes over the
-    /// global-illumination grid's world box than the bake will allocate. Raised by `ludion-engine`'s
-    /// voxelizer during extract, before any probe volume is allocated.
+    /// global-illumination grid's world box than the bake will allocate, spans more than 2048
+    /// `cell_size` cells, or is not a positive, finite length. Raised by `ludion-engine`'s voxelizer
+    /// during extract, before any probe volume is allocated; the cell limit by the scene check too.
     pub const GI_VOLUME_PROBE_BUDGET_EXCEEDED: DiagnosticCode = DiagnosticCode::new("L2105");
 
     /// `L2106` — a `GroundMarker` or `DropShadow` shape dimension (`radius`, `length`, `width`), or
@@ -12348,10 +12349,10 @@ tunes the resolution of a `GiVolume` the scene already has.",
         severity: Severity::Error,
         title: "GiVolume probe spacing implies an unbuildable volume",
         explanation: "\
-A scene authors a `GiVolume`, and the `probe_spacing` it asks for lays an irradiance probe lattice
-over the global-illumination grid's world box that the sky-visibility bake will not allocate. The
-lattice becomes a 3D texture, so it is under two separate limits and the message says which one was
-hit.
+A scene authors a `GiVolume`, and the `probe_spacing` it asks for gives an irradiance probe lattice
+that the sky-visibility bake will not build. There are three separate limits and the message says
+which one was hit: the total number of probes and the number along one axis, because the lattice
+becomes a 3D texture, and the number of grid cells between two probes.
 
 Probes are a lattice aligned to the grid's own origin, one probe every `probe_spacing` world units
 along each axis plus a closing probe on the far face, so `probe_spacing` alone decides the count.
@@ -12371,16 +12372,23 @@ against the spec floor bakes on every conformant adapter, where a volume checked
 machine's larger limit would only bake on that machine. Without this check the lattice would reach
 texture creation and fail wgpu's own validation mid-frame, which is a panic rather than a diagnostic.
 
-Both checks run on the computed lattice, before a single probe is allocated, so hitting either costs
-nothing but the error.
+The two probe counts are checked on the computed lattice, before a single probe is allocated, so
+hitting either costs nothing but the error.
+
+**Too many cells between probes.** `probe_spacing` may be at most 2048 times `cell_size`, however few
+probes that lays: the bake walks the cells between neighbouring probes on the GPU. The message names
+the ratio and the help the largest spacing that fits. This limit needs only the component's two
+fields, so `check-scene` reports it; the other limits need the size of the scene.
 
 The same code also covers a `probe_spacing` that is not a positive, finite length — there is no
 lattice to lay at all.
 
-Fix: raise `GiVolume.probe_spacing` (the message suggests a value that fits), raise `cell_size` (the
-grid's box is what the lattice covers), or shrink the scene's world bounds — one stray entity placed
-thousands of units from the rest stretches the bounds, and therefore the volume, around empty space.
-Removing the `GiVolume` component entirely turns global illumination off.",
+Fix: when the spacing spans too many cells, lower `probe_spacing` (the help gives the largest that
+fits). When it lays too many probes, raise `GiVolume.probe_spacing` (the message suggests a value
+that fits), raise `cell_size` (the grid's box is what the lattice covers), or shrink the scene's world
+bounds: one stray entity placed thousands of units from the rest stretches the bounds, and therefore
+the volume, around empty space. Removing the `GiVolume` component entirely turns global illumination
+off.",
     },
     CodeEntry {
         code: code::GROUND_MARKER_NON_POSITIVE_DIMENSION,

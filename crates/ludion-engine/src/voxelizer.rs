@@ -968,7 +968,9 @@ pub(crate) struct ProbeLattice {
 /// has eight probes around it.
 ///
 /// # Errors
-/// `L2105` when the lattice would carry more than [`max_gi_probes`] probes in total, or more than
+/// `L2105` when one spacing spans more than [`MAX_PROBE_SPACING_CELLS`] cells
+/// ([`probe_spacing_past_cell_limit`]), or when the lattice would carry more than [`max_gi_probes`]
+/// probes in total, or more than
 /// [`MAX_GI_TEXTURE_AXIS`] on any one axis (the two constraints the probe volume's 3D texture is
 /// under). Both checked on the computed counts, before anything is allocated from them.
 pub(crate) fn probe_lattice(
@@ -979,6 +981,9 @@ pub(crate) fn probe_lattice(
     // in Rust bypasses that, and a zero or non-finite spacing places no lattice at all.
     if !probe_spacing.is_finite() || probe_spacing <= 0.0 {
         return Err(degenerate_probe_spacing(probe_spacing));
+    }
+    if let Some(diagnostic) = probe_spacing_past_cell_limit(probe_spacing, grid.cell_size) {
+        return Err(diagnostic);
     }
 
     let box_span: [f64; 3] =
@@ -1007,6 +1012,37 @@ pub(crate) fn probe_lattice(
             (count[2] - 1) as f32 * probe_spacing,
         ),
     })
+}
+
+/// The most grid cells one `probe_spacing` may span. The bake walks the line between neighbouring
+/// probes through those cells, on the GPU.
+const MAX_PROBE_SPACING_CELLS: f64 = 2048.0;
+
+/// The `L2105` for a `probe_spacing` of more than [`MAX_PROBE_SPACING_CELLS`] cells of `cell_size`,
+/// or `None`. The one statement of the rule, for [`probe_lattice`] and the scene check.
+pub(crate) fn probe_spacing_past_cell_limit(
+    probe_spacing: f32,
+    cell_size: f32,
+) -> Option<Diagnostic> {
+    let ratio = probe_spacing as f64 / cell_size as f64;
+    if ratio <= MAX_PROBE_SPACING_CELLS {
+        return None;
+    }
+    // A power of two times an `f32` is exact, so the printed number reads back as itself.
+    let largest = MAX_PROBE_SPACING_CELLS as f32 * cell_size;
+    Some(
+        Diagnostic::new(
+            code::GI_VOLUME_PROBE_BUDGET_EXCEEDED,
+            format!(
+                "`GiVolume.probe_spacing` {probe_spacing:?} is {ratio:?} times `cell_size` \
+                 {cell_size:?}, past the limit of {MAX_PROBE_SPACING_CELLS} cells between probes"
+            ),
+        )
+        .with_help(format!(
+            "lower `probe_spacing`: the largest that fits this scene is `{largest}` \
+             ({MAX_PROBE_SPACING_CELLS} x its `cell_size`)"
+        )),
+    )
 }
 
 /// How many probes `axis` carries over a world box `box_span` units long: one probe per whole
@@ -1889,6 +1925,27 @@ mod tests {
         let grid = empty_grid([4, 4, 4], 1.0);
         let error = probe_lattice(&grid, 0.0).expect_err("a zero spacing places no lattice");
         assert_eq!(error.code.as_str(), "L2105");
+    }
+
+    /// A spacing past 2048 cells is `L2105` however few probes it lays, and the spacing the help
+    /// names is accepted.
+    #[test]
+    fn a_probe_spacing_past_2048_cells_is_l2105() {
+        for cell_size in [0.3, 0.5, 1.0] {
+            let grid = empty_grid([4, 4, 4], cell_size);
+            for spacing in [2049.0 * cell_size, 1e10, 1e19, 3.4e38] {
+                let error = probe_lattice(&grid, spacing).expect_err("past the ratio limit");
+                assert_eq!(error.code.as_str(), "L2105");
+                assert!(error.message.contains("2048"), "{}", error.message);
+                let help = error.help.expect("a help");
+                let largest: f32 = help
+                    .split('`')
+                    .find_map(|part| part.parse().ok())
+                    .unwrap_or_else(|| panic!("no spacing in the help: {help}"));
+                probe_lattice(&grid, largest).expect("the named spacing fits");
+            }
+            probe_lattice(&grid, 2048.0 * cell_size).expect("the limit itself fits");
+        }
     }
 
     /// A long, thin grid: 4001 x 5 x 5 probes is 100_025, comfortably inside [`max_gi_probes`], so
