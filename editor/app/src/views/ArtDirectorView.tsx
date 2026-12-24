@@ -103,7 +103,7 @@ import {
   targetValue,
   type MaterializationTarget,
 } from '../editor/art/target';
-import { beginCompare, endCompare, type CompareSession } from '../editor/compare';
+import { beginCompare, endCompare, type CompareHolds, type CompareSession } from '../editor/compare';
 import { ChainPanel, type ChainRowId } from '../editor/art/ChainPanel';
 import { VerticalSplit } from './VerticalSplit';
 
@@ -119,6 +119,8 @@ export interface ArtDirectorViewProps {
   // --- viewport plumbing (shared with the Level and Game Designer views) ---
   readonly onEditEntry: (entry: UndoEntry) => void;
   readonly onDirty: () => void;
+  /** Where a held comparison is registered, so a save can restore it first. */
+  readonly holds: CompareHolds;
   readonly connection: 'live' | 'reconnecting' | 'failed';
   readonly onFrameStatus: (status: FrameStatus) => void;
   /** The view camera, for `.ludion/editor-context.json` so a persona knows there is a "here". */
@@ -187,7 +189,7 @@ function sameEntity(a: EntityId, b: EntityId): boolean {
 }
 
 export function ArtDirectorView(props: ArtDirectorViewProps) {
-  const { client, sceneName, onMutation, onArtContext } = props;
+  const { client, sceneName, onMutation, onArtContext, holds } = props;
 
   const [schema, setSchema] = useState<unknown>(null);
   const [target, setTarget] = useState<MaterializationTarget | null>(null);
@@ -376,8 +378,9 @@ export function ArtDirectorView(props: ArtDirectorViewProps) {
     }
     compareRef.current = null;
     setHolding(null);
-    void client.call(endCompare(session).command).catch((err: unknown) => setError(toDiagnostic(err)));
-  }, [client]);
+    void holds.restore(session, () => client.call(endCompare(session).command)).catch((err: unknown) => setError(toDiagnostic(err)));
+  }, [client, holds]);
+  useEffect(() => holds.register(release), [holds, release]);
 
   const press = useCallback(
     (effect: EffectId): void => {
@@ -397,13 +400,16 @@ export function ArtDirectorView(props: ArtDirectorViewProps) {
       resetBase();
       compareRef.current = start.session;
       setHolding(effect);
-      void client.call(start.patch.command).catch((err: unknown) => {
-        compareRef.current = null;
-        setHolding(null);
-        setError(toDiagnostic(err));
-      });
+      void client.call(start.patch.command).then(
+        () => holds.pressed(start.session, (command) => client.callFull(command)),
+        (err: unknown) => {
+          compareRef.current = null;
+          setHolding(null);
+          setError(toDiagnostic(err));
+        },
+      );
     },
-    [client, target, authored, live, release, resetBase],
+    [client, target, authored, live, release, resetBase, holds],
   );
 
   /** The chain's one write path, at either cadence, refused while a comparison holds the component

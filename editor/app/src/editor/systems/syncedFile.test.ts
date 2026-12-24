@@ -6,6 +6,8 @@ import {
   type SyncedFileSnapshot,
   type Timers,
 } from './syncedFile';
+import { OpenFiles } from './openFiles';
+import { UnsavedList } from '../../shell/unsaved';
 
 /** An in-memory disk: text plus a monotonically increasing mtime, a write log, and an optional gate
  *  that holds `write` open until the test releases it. */
@@ -267,6 +269,39 @@ describe('SyncedFileSession', () => {
     expect(replaced).toBe(1);
   });
 
+  it('reads again when the file is written between its text and its stamp', async () => {
+    const { disk, session: s } = rig();
+    await s.load();
+    disk.put('a.yaml', 'a: 2');
+    const read = disk.read.bind(disk);
+    let raced = false;
+    disk.read = async (path) => {
+      const text = await read(path);
+      if (!raced) {
+        raced = true;
+        disk.put(path, 'a: 3');
+      }
+      return text;
+    };
+    await s.poll();
+    expect(s.current()).toBe('a: 3');
+  });
+
+  it('adopts nothing from a file that never holds still', async () => {
+    const { disk, session: s } = rig();
+    await s.load();
+    const read = disk.read.bind(disk);
+    disk.read = async (path) => {
+      const text = await read(path);
+      disk.put(path, `${text}!`);
+      return text;
+    };
+    disk.put('a.yaml', 'a: 2');
+    await s.poll();
+    expect(s.current()).toBe('a: 1');
+    expect(s.snapshot().phase).toBe('clean');
+  });
+
   describe('a disk text that does not parse', () => {
     const strict = { parse: (text: string) => { if (text.startsWith('!')) throw new Error('bad yaml'); return text; } };
 
@@ -321,5 +356,201 @@ describe('SyncedFileSession', () => {
       await s.dispose();
       expect(disk.writes).toEqual([]);
     });
+  });
+});
+
+describe('SyncedFileSession, an edit that did not reach the disk', () => {
+  function ledger() {
+    const unsaved = new UnsavedList();
+    let expire = () => {};
+    const files = new OpenFiles(unsaved, () => new Promise((resolve) => (expire = resolve)));
+    return { unsaved, files, expire: () => expire() };
+  }
+  type Ledger = ReturnType<typeof ledger>;
+  const strict = {
+    parse: (text: string) => {
+      if (text.startsWith('!')) throw new Error('bad yaml');
+      return text;
+    },
+  };
+
+  function open(disk: FakeDisk, { files }: Ledger, extra: Partial<SyncedFileOptions<string>> = {}) {
+    const timers = new ManualTimers();
+    const made = new SyncedFileSession('a.yaml', disk, timers, { ...options, ...extra }, () => {}, files);
+    return { session: made, timers };
+  }
+
+  async function rigged(extra: Partial<SyncedFileOptions<string>> = {}) {
+    const disk = new FakeDisk();
+    disk.put('a.yaml', 'a: 1');
+    const book = ledger();
+    const made = open(disk, book, extra);
+    await made.session.load();
+    return { disk, book, ...made };
+  }
+
+  const names = (book: Ledger) => book.unsaved.entries().map((entry) => entry.key);
+
+  function breakWrites(disk: FakeDisk): () => void {
+    const write = disk.write;
+    disk.write = async () => {
+      throw new Error('read-only');
+    };
+    return () => {
+      disk.write = write;
+    };
+  }
+
+  it('lists the file from a failed write until a write lands', async () => {
+    const { disk, book, session: s } = await rigged();
+    const mend = breakWrites(disk);
+    s.edit('a: 3', 'commit');
+    await settle();
+    expect(names(book)).toEqual(['file:a.yaml']);
+    mend();
+    s.request('commit');
+    await settle();
+    expect(names(book)).toEqual([]);
+  });
+
+  it('lists an edit made while the disk text does not parse, until a reload', async () => {
+    const { disk, book, session: s } = await rigged(strict);
+    disk.put('a.yaml', '!broken');
+    await s.poll();
+    expect(names(book)).toEqual([]);
+    s.edit('a: 9', 'commit');
+    await settle();
+    expect(names(book)).toEqual(['file:a.yaml']);
+    disk.put('a.yaml', 'a: 2');
+    await s.poll();
+    s.reload();
+    expect(names(book)).toEqual([]);
+  });
+
+  it('does not list a conflict alone, but keeps one that follows a failed write', async () => {
+    const { disk, book, session: s } = await rigged();
+    disk.put('a.yaml', 'a: 2');
+    s.edit('a: 9', 'commit');
+    await settle();
+    expect(s.snapshot().phase).toBe('conflict');
+    expect(names(book)).toEqual([]);
+
+    s.keepMine();
+    await settle();
+    breakWrites(disk);
+    s.edit('a: 10', 'commit');
+    await settle();
+    disk.put('a.yaml', 'a: 3');
+    await s.poll();
+    expect(s.snapshot().phase).toBe('conflict');
+    expect(names(book)).toEqual(['file:a.yaml']);
+  });
+
+  it('keeps the text a closed session could not write, and shows it again', async () => {
+    const { disk, book, session: s } = await rigged();
+    const mend = breakWrites(disk);
+    s.edit('a: 3', 'commit');
+    await settle();
+    expect(await s.dispose()).toBe(false);
+    expect(names(book)).toEqual(['file:a.yaml']);
+    expect(book.files.kept().map((k) => k.path)).toEqual(['a.yaml']);
+
+    mend();
+    const { session: again } = open(disk, book);
+    await again.load();
+    await settle();
+    expect(again.current()).toBe('a: 3');
+    expect(again.snapshot().phase).toBe('dirty');
+    expect(again.snapshot().writeError).toContain('read-only');
+    expect(book.files.kept()).toEqual([]);
+    expect(names(book)).toEqual(['file:a.yaml']);
+    expect(disk.text('a.yaml')).toBe('a: 1');
+    expect(await again.dispose()).toBe(true);
+    expect(disk.text('a.yaml')).toBe('a: 3');
+    expect(names(book)).toEqual([]);
+  });
+
+  it('raises the banner over a kept text when the disk moved', async () => {
+    const { disk, book, session: s } = await rigged();
+    const mend = breakWrites(disk);
+    s.edit('a: 3', 'commit');
+    await s.dispose();
+    mend();
+    disk.put('a.yaml', 'a: 2');
+    const { session: again } = open(disk, book);
+    await again.load();
+    expect(again.current()).toBe('a: 3');
+    expect(again.snapshot().phase).toBe('conflict');
+    expect(names(book)).toEqual(['file:a.yaml']);
+  });
+
+  it('waits for the close of the same path before opening it', async () => {
+    const { disk, book, session: s } = await rigged();
+    let fail = () => {};
+    disk.write = () => new Promise((_, reject) => (fail = () => reject(new Error('read-only'))));
+    s.edit('a: 3', 'commit');
+    await settle();
+    const closing = s.dispose();
+    const { session: again } = open(disk, book);
+    const loading = again.load();
+    await settle();
+    fail();
+    await settle();
+    fail();
+    await Promise.all([closing, loading]);
+    expect(again.current()).toBe('a: 3');
+  });
+
+  it('writes a pending throttled edit on flushAll', async () => {
+    const { disk, book, session: s } = await rigged();
+    s.edit('a: 3', 'commit');
+    await settle();
+    s.edit('a: 4', 'throttle');
+    await book.files.flushAll();
+    expect(disk.text('a.yaml')).toBe('a: 4');
+    expect(names(book)).toEqual([]);
+  });
+
+  it('lists a write that outlasts flushAll, until it lands', async () => {
+    const { disk, book, session: s } = await rigged();
+    disk.hold();
+    s.edit('a: 3', 'commit');
+    const flushed = book.files.flushAll();
+    await settle();
+    book.expire();
+    await flushed;
+    expect(names(book)).toEqual(['file:a.yaml']);
+    disk.open();
+    await settle();
+    expect(names(book)).toEqual([]);
+  });
+
+  it('writes nothing once discarded, though the disk recovered', async () => {
+    let discarded = 0;
+    const { disk, book, session: s } = await rigged({ onDiscarded: () => (discarded += 1) });
+    const mend = breakWrites(disk);
+    s.edit('a: 3', 'commit');
+    await settle();
+    mend();
+    await book.unsaved.entries()[0].discard();
+    await book.files.flushAll();
+    await s.dispose();
+    expect(disk.text('a.yaml')).toBe('a: 1');
+    expect(names(book)).toEqual([]);
+    expect(book.files.kept()).toEqual([]);
+    expect(discarded).toBe(1);
+  });
+
+  it('drops a kept text that is discarded', async () => {
+    const { disk, book, session: s } = await rigged();
+    const mend = breakWrites(disk);
+    s.edit('a: 3', 'commit');
+    await s.dispose();
+    mend();
+    await book.unsaved.entries()[0].discard();
+    const { session: again } = open(disk, book);
+    await again.load();
+    expect(again.current()).toBe('a: 1');
+    expect(names(book)).toEqual([]);
   });
 });

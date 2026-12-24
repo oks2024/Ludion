@@ -42,6 +42,7 @@ import {
 } from '../editor/generation/inflight';
 import { RecipeInspector } from '../editor/generation/RecipeInspector';
 import { useRecipeEdit } from '../editor/generation/useRecipeEdit';
+import { useDocumentGate } from '../shell/documentGate';
 import {
   acceptModel,
   checkModel,
@@ -413,14 +414,18 @@ export function GenerationView({ projectDir, onStatusNote }: GenerationViewProps
     };
   }, [projectDir, name, runId]);
 
-  const handleSelect = useCallback((relPath: string): void => {
+  const confirmDocument = useDocumentGate();
+  const handleSelect = useCallback(async (relPath: string): Promise<void> => {
+    if (relPath !== selected && !(await confirmDocument())) {
+      return;
+    }
     setSelected(relPath);
     try {
       localStorage.setItem(RECIPE_KEY, relPath);
     } catch {
       // Private-mode / storage-disabled: keep it for this session only.
     }
-  }, []);
+  }, [selected, confirmDocument]);
 
   useEffect(() => {
     onStatusNote(selected === null ? null : recipeProjectPath(selected));

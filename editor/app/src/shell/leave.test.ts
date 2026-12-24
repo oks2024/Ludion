@@ -1,0 +1,323 @@
+import { describe, expect, it, vi } from 'vitest';
+import { DraftStore } from '../editor/systems/drafts';
+import type { ChoiceRequest } from './choice';
+import { createCloseHandler, createLeave, type Exit, type LeaveDeps } from './leave';
+import { INITIAL_SESSION, reduceSession, type SessionEvent } from './session';
+import { pickScene } from './sceneList';
+import type { SaveResult } from './sceneSave';
+import { UnsavedList, type UnsavedEntry } from './unsaved';
+
+const EXITS: readonly Exit[] = ['close', 'switch', 'restart', 'scene', 'disconnect'];
+const SAVED = { kind: 'saved', body: { kind: 'ok' }, frame: 1 } as unknown as SaveResult;
+
+function rig(answers: (string | null)[] = []) {
+  let state = INITIAL_SESSION;
+  const dispatch = (event: SessionEvent) => {
+    state = reduceSession(state, event);
+  };
+  dispatch({ type: 'attached', url: 'ws://a' });
+  dispatch({ type: 'changed', outcome: { resetEditState: true, clearDirty: true, savePath: 'level.yaml', ownSaveId: null } });
+  const unsaved = new UnsavedList();
+  const drafts = new DraftStore(unsaved);
+  const asked: ChoiceRequest[] = [];
+  const reported: string[] = [];
+  const deps = {
+    flush: async (): Promise<void> => {},
+    session: () => state,
+    entries: () => unsaved.entries(),
+    closes: (entry: UnsavedEntry) => entry.key.startsWith('file:open'),
+    terminals: () => ['claude 1'],
+    canSave: (): boolean => true,
+    scene: (): number => 0,
+    probePlayed: async (): Promise<boolean> => false,
+    choose: async (request: ChoiceRequest): Promise<string | null> => {
+      asked.push(request);
+      return answers.shift() ?? 'cancel';
+    },
+    save: vi.fn(async (_playedAccepted: boolean): Promise<SaveResult> => {
+      dispatch({ type: 'sent', id: 1, path: 'level.yaml' });
+      dispatch({ type: 'saved', id: 1 });
+      return SAVED;
+    }),
+    report: (message: string) => reported.push(message),
+  } satisfies LeaveDeps;
+  return { deps, asked, reported, dispatch, unsaved, drafts };
+}
+
+const ids = (request: ChoiceRequest) => request.buttons.map((b) => b.id);
+
+describe('confirmLeave', () => {
+  it('a clean session that has run asks nothing on any exit', async () => {
+    const { deps, asked, dispatch } = rig();
+    dispatch({ type: 'frame', frame: 900 });
+    const leave = createLeave(deps);
+    for (const exit of EXITS) {
+      expect(await leave(exit)).toBe(true);
+    }
+    expect(asked).toEqual([]);
+  });
+
+  it('draft, switch, Discard, close: no second question', async () => {
+    const { deps, asked, drafts } = rig(['discard']);
+    drafts.edit('C:/game/src/lib.rs', 'x', null);
+    const leave = createLeave(deps);
+    expect(await leave('switch')).toBe(true);
+    expect(await leave('close')).toBe(true);
+    expect(asked).toHaveLength(1);
+    expect(asked[0].message).toContain('C:/game/src/lib.rs');
+  });
+
+  it('Discard in the scene picker leaves a code draft alone and does not name it', async () => {
+    const { deps, asked, dispatch, drafts } = rig(['discard']);
+    drafts.edit('C:/game/src/lib.rs', 'x', null);
+    dispatch({ type: 'edit' });
+    const load = vi.fn(async () => {});
+    const leave = createLeave(deps);
+    expect(await pickScene('other.yaml', { confirm: () => leave('scene'), load })).toBe('loaded');
+    expect(asked[0].message).not.toContain('lib.rs');
+    expect(drafts.list()).toHaveLength(1);
+  });
+
+  it('a played world: one dialog that says so, and Cancel saves nothing', async () => {
+    const { deps, asked, dispatch } = rig(['cancel', 'save']);
+    deps.probePlayed = async () => true;
+    dispatch({ type: 'edit' });
+    const leave = createLeave(deps);
+    expect(await leave('close')).toBe(false);
+    expect(deps.save).not.toHaveBeenCalled();
+    expect(asked[0].message).toContain('has run');
+    expect(asked[0].buttons.find((b) => b.id === 'save')?.label).toBe('Save anyway');
+    expect(await leave('close')).toBe(true);
+    expect(deps.save).toHaveBeenCalledWith(true);
+    expect(asked).toHaveLength(2);
+  });
+
+  it('a save that does not land stays', async () => {
+    for (const kind of ['failed', 'conflict', 'refused', 'cancelled'] as const) {
+      const { deps, dispatch } = rig(['save']);
+      deps.save = vi.fn(async () => ({ kind }) as SaveResult);
+      dispatch({ type: 'edit' });
+      expect(await createLeave(deps)('close')).toBe(false);
+    }
+  });
+
+  it('an edit that lands during the save is asked about again', async () => {
+    const { deps, asked, dispatch } = rig(['save', 'cancel']);
+    deps.save = vi.fn(async () => {
+      dispatch({ type: 'sent', id: 1, path: 'level.yaml' });
+      dispatch({ type: 'edit' });
+      dispatch({ type: 'saved', id: 1 });
+      return SAVED;
+    });
+    dispatch({ type: 'edit' });
+    expect(await createLeave(deps)('close')).toBe(false);
+    expect(asked).toHaveLength(2);
+  });
+
+  it('offers Save only when the scene is the one unsaved thing and can be written', async () => {
+    const generated = rig();
+    generated.deps.canSave = () => false;
+    generated.dispatch({ type: 'edit' });
+    await createLeave(generated.deps)('close');
+    expect(ids(generated.asked[0])).toEqual(['discard', 'cancel']);
+
+    const both = rig();
+    both.dispatch({ type: 'edit' });
+    both.drafts.edit('a.rs', 'x', null);
+    await createLeave(both.deps)('close');
+    expect(ids(both.asked[0])).toEqual(['discard', 'cancel']);
+  });
+
+  it('names running terminals only when closing asks anyway', async () => {
+    const { deps, asked, dispatch } = rig();
+    dispatch({ type: 'edit' });
+    const leave = createLeave(deps);
+    await leave('close');
+    await leave('switch');
+    expect(asked[0].message).toContain('claude 1');
+    expect(asked[1].message).not.toContain('claude 1');
+  });
+
+  it('disconnect and restart neither name nor discard an unwritten file', async () => {
+    for (const exit of ['disconnect', 'restart'] as const) {
+      const { deps, asked, dispatch, unsaved, drafts } = rig(['discard']);
+      const discard = vi.fn(() => unsaved.delete('file:a'));
+      unsaved.set({ key: 'file:a', label: 'a.yaml', discard });
+      drafts.edit('b.rs', 'x', null);
+      dispatch({ type: 'edit' });
+      expect(await createLeave(deps)(exit)).toBe(true);
+      expect(discard).not.toHaveBeenCalled();
+      expect(unsaved.entries().map((e) => e.key)).toContain('file:a');
+      expect(drafts.list()).toHaveLength(1);
+      expect(asked).toHaveLength(1);
+      expect(asked[0].message).not.toMatch(/a\.yaml|b\.rs/);
+    }
+  });
+
+  it('disconnect says the game keeps the scene', async () => {
+    const { deps, asked, dispatch } = rig(['discard']);
+    dispatch({ type: 'edit' });
+    await createLeave(deps)('disconnect');
+    expect(asked[0].message).toContain('keeps');
+    expect(asked[0].message).toContain('undo');
+  });
+
+  it('a Save answered after the scene was replaced saves nothing, stays and says so', async () => {
+    for (const played of [true, false]) {
+      const { deps, reported, dispatch } = rig();
+      let epoch = 1;
+      deps.scene = () => epoch;
+      deps.probePlayed = async () => played;
+      deps.choose = async () => {
+        epoch = 2;
+        return 'save';
+      };
+      dispatch({ type: 'edit' });
+      expect(await createLeave(deps)('close')).toBe(false);
+      expect(deps.save).not.toHaveBeenCalled();
+      expect(reported[0]).toContain('Nothing was written');
+    }
+  });
+
+  it('a change of view asks only about the documents it closes, and Cancel keeps them', async () => {
+    const { deps, asked, unsaved, drafts, dispatch } = rig(['cancel', 'discard']);
+    const discard = vi.fn(() => unsaved.delete('file:open'));
+    unsaved.set({ key: 'file:open', label: 'open.yaml', discard });
+    unsaved.set({ key: 'file:kept', label: 'kept.yaml', discard: () => {} });
+    drafts.edit('b.rs', 'x', null);
+    dispatch({ type: 'edit' });
+    const leave = createLeave(deps);
+    expect(await leave('view')).toBe(false);
+    expect(discard).not.toHaveBeenCalled();
+    expect(asked[0].message).toContain('open.yaml');
+    expect(asked[0].message).not.toMatch(/kept\.yaml|b\.rs|level\.yaml/);
+    expect(ids(asked[0])).toEqual(['discard', 'cancel']);
+    expect(await leave('view')).toBe(true);
+    expect(discard).toHaveBeenCalledOnce();
+  });
+
+  it('a change of view with nothing to lose leaves a close in progress standing', async () => {
+    const { deps, dispatch } = rig(['save']);
+    let finish!: () => void;
+    deps.save = vi.fn(
+      () =>
+        new Promise<SaveResult>((resolve) => {
+          finish = () => {
+            dispatch({ type: 'sent', id: 1, path: 'level.yaml' });
+            dispatch({ type: 'saved', id: 1 });
+            resolve(SAVED);
+          };
+        }),
+    );
+    dispatch({ type: 'edit' });
+    const leave = createLeave(deps);
+    const closing = leave('close');
+    await vi.waitFor(() => expect(deps.save).toHaveBeenCalled());
+    expect(await leave('view')).toBe(true);
+    finish();
+    expect(await closing).toBe(true);
+  });
+
+  it('a kept mark still asks when closing or switching, and not on a scene change', async () => {
+    const { deps, asked, dispatch } = rig();
+    dispatch({ type: 'edit' });
+    dispatch({ type: 'detached', frame: 4 });
+    const leave = createLeave(deps);
+    expect(await leave('scene')).toBe(true);
+    expect(await leave('close')).toBe(false);
+    expect(await leave('switch')).toBe(false);
+    expect(asked).toHaveLength(2);
+    expect(ids(asked[0])).toEqual(['discard', 'cancel']);
+  });
+
+  it('a discard that throws stays and says so', async () => {
+    const { deps, reported, unsaved } = rig(['discard']);
+    unsaved.set({
+      key: 'draft:a',
+      label: 'a.rs',
+      discard: () => {
+        throw new Error('locked');
+      },
+    });
+    expect(await createLeave(deps)('close')).toBe(false);
+    expect(reported[0]).toContain('a.rs');
+  });
+
+  it('flushes before it builds the list', async () => {
+    const { deps, asked, unsaved } = rig();
+    unsaved.set({ key: 'file:a', label: 'a.yaml', discard: () => {} });
+    deps.flush = async () => unsaved.delete('file:a');
+    expect(await createLeave(deps)('close')).toBe(true);
+    expect(asked).toEqual([]);
+  });
+
+  it('ignores a second request while the question is open', async () => {
+    const { deps, dispatch } = rig();
+    let answer!: (id: string) => void;
+    let asked = 0;
+    deps.choose = () => {
+      asked += 1;
+      return new Promise<string>((resolve) => {
+        answer = resolve;
+      });
+    };
+    dispatch({ type: 'edit' });
+    const leave = createLeave(deps);
+    const first = leave('close');
+    await vi.waitFor(() => expect(asked).toBe(1));
+    expect(await leave('close')).toBe(false);
+    expect(asked).toBe(1);
+    answer('discard');
+    expect(await first).toBe(true);
+  });
+
+  it('a save that never answers does not take the way out away', async () => {
+    const { deps, dispatch } = rig(['save', 'discard']);
+    deps.save = vi.fn(() => new Promise<SaveResult>(() => {}));
+    dispatch({ type: 'edit' });
+    const leave = createLeave(deps);
+    void leave('close');
+    await vi.waitFor(() => expect(deps.save).toHaveBeenCalled());
+    expect(await leave('close')).toBe(true);
+  });
+
+  it('a probe that never answers counts as played', async () => {
+    vi.useFakeTimers();
+    const { deps, asked, dispatch } = rig();
+    deps.probePlayed = () => new Promise<boolean>(() => {});
+    dispatch({ type: 'edit' });
+    const left = createLeave(deps)('close');
+    await vi.runAllTimersAsync();
+    expect(await left).toBe(false);
+    expect(asked[0].message).toContain('has run');
+    vi.useRealTimers();
+  });
+});
+
+describe('the window close request', () => {
+  const event = () => ({ preventDefault: vi.fn() });
+
+  it('keeps the window only when the answer is to stay', async () => {
+    const stay = event();
+    await createCloseHandler({ confirmLeave: async () => false, ask: async () => true })(stay);
+    expect(stay.preventDefault).toHaveBeenCalled();
+    const go = event();
+    await createCloseHandler({ confirmLeave: async () => true, ask: async () => false })(go);
+    expect(go.preventDefault).not.toHaveBeenCalled();
+  });
+
+  it('a failing check shows the error and asks; if that fails too, the window closes', async () => {
+    const boom = async (): Promise<boolean> => {
+      throw new Error('boom');
+    };
+    const ask = vi.fn(async (_message: string) => false);
+    const stay = event();
+    await createCloseHandler({ confirmLeave: boom, ask })(stay);
+    expect(ask.mock.calls[0][0]).toContain('boom');
+    expect(stay.preventDefault).toHaveBeenCalled();
+
+    const go = event();
+    await expect(createCloseHandler({ confirmLeave: boom, ask: boom })(go)).resolves.toBeUndefined();
+    expect(go.preventDefault).not.toHaveBeenCalled();
+  });
+});

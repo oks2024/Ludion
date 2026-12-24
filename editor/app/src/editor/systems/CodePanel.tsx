@@ -1,21 +1,25 @@
 // The Game Designer view's code pane: a CodeMirror 6 editor over a resolved system source, wired to
-// the `ludion dev` edit loop. It owns the save/watch state machine (fileSync.ts) and the dev-status
-// integration (devStatus.ts) around the pure editor (RustEditor.tsx). Editing, Ctrl+F search, Ctrl+S
+// the `ludion dev` edit loop. It wires the open file's session (codeSession.ts; unsaved text in
+// drafts.ts) and the dev-status integration (devStatus.ts) around the pure editor (RustEditor.tsx). Editing, Ctrl+F search, Ctrl+S
 // save, a dirty dot, and a Save button; a build chip and inline rustc diagnostics from `ludion dev`;
 // a non-blocking conflict banner when the file changes on disk under unsaved edits. A maximize toggle
 // collapses the viewport above to a thumbnail strip. Host-backed (Tauri only) — the plain browser dev
 // page shows the source read-only-ish (no file watch/save, since there is no host to serve them).
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { ResolvedSource } from './locate';
 import { isAbsolutePath, joinPath } from './locate';
 import { RustEditor, type EditorDiag, type RustEditorHandle } from './RustEditor';
-import { initialSyncState, reduce, type SyncEvent, type SyncState } from './fileSync';
+import { CodeSession, LOADING, type CodeSnapshot } from './codeSession';
+import { draftKey, drafts } from './drafts';
+import type { FileIo } from './syncedFile';
 import { diagnosticsForFile, isNewer, parseDevStatus, type DevStatus } from './devStatus';
 import { readEditorFile, statEditorFile, writeEditorFile } from '../../terminal/pty';
 import { isTauri } from '../../shell/tauri';
 
 export type CodePanelStatus = 'idle' | 'loading' | 'ready' | 'error';
+
+const HOST_FILES: FileIo = { read: readEditorFile, stat: statEditorFile, write: (path, text) => writeEditorFile(path, text) };
 
 interface CodePanelProps {
   /** The selected system's name (panel header), or null when nothing is selected. */
@@ -46,89 +50,47 @@ export function CodePanel({
   const path = source?.path ?? null;
   const editorRef = useRef<RustEditorHandle>(null);
 
-  // --- save/watch state machine (pure reduce in fileSync.ts) ---
-  const [sync, setSyncState] = useState<SyncState>(initialSyncState);
-  const syncRef = useRef<SyncState>(initialSyncState);
-  const [saveError, setSaveError] = useState<string | null>(null);
+  // --- the open file (pure CodeSession; unsaved text lives in drafts.ts) ---
+  const key = path === null ? null : draftKey(path);
+  const sessionRef = useRef<CodeSession | null>(null);
+  const [opened, setOpened] = useState<{ readonly key: string; readonly file: CodeSnapshot } | null>(null);
+  // Read when a file is opened; a re-resolved source for the same file changes nothing.
+  const sourceRef = useRef(source);
+  sourceRef.current = source;
 
-  const setSync = useCallback((next: SyncState) => {
-    syncRef.current = next;
-    setSyncState(next);
-  }, []);
-  const applyEvent = useCallback(
-    (event: SyncEvent) => {
-      const { state, effect } = reduce(syncRef.current, event);
-      if (effect.type === 'setContent') {
-        editorRef.current?.replaceDoc(effect.content);
-      }
-      setSync(state);
-    },
-    [setSync],
-  );
-
-  // A new file resets the machine, then adopts its on-disk mtime as the baseline.
   useEffect(() => {
-    setSync(initialSyncState);
-    setSaveError(null);
-    if (!isTauri() || path === null) {
+    const at = sourceRef.current;
+    if (key === null || at === null) {
       return;
     }
-    let cancelled = false;
-    void (async () => {
-      try {
-        const st = await statEditorFile(path);
-        if (!cancelled) {
-          applyEvent({ type: 'loaded', mtime: st.mtimeMs });
-        }
-      } catch {
-        // No baseline mtime — the first external change will reload rather than false-conflict.
-      }
-    })();
+    const session = new CodeSession(
+      at.path,
+      HOST_FILES,
+      drafts,
+      (text) => editorRef.current?.replaceDoc(text),
+      (file) => setOpened({ key, file }),
+    );
+    sessionRef.current = session;
+    if (!isTauri()) {
+      setOpened({ key, file: { ...LOADING, loaded: true } });
+      return;
+    }
+    void session.load(at.text);
+    // Watch for external changes (~1s).
+    const id = window.setInterval(() => void session.poll(), 1000);
     return () => {
-      cancelled = true;
+      window.clearInterval(id);
+      session.dispose();
+      sessionRef.current = null;
+      setOpened(null);
     };
-  }, [path, applyEvent, setSync]);
+  }, [key]);
 
-  // Watch the open file for external mtime changes (~1s). The reducer decides: silent reload when
-  // clean, conflict banner when dirty. Our own saves adopt the returned mtime, so they don't re-fire.
-  useEffect(() => {
-    if (!isTauri() || path === null) {
-      return;
-    }
-    const id = window.setInterval(() => {
-      void (async () => {
-        try {
-          const st = await statEditorFile(path);
-          if (st.mtimeMs === syncRef.current.baselineMtime) {
-            return;
-          }
-          const content = await readEditorFile(path);
-          applyEvent({ type: 'externalChange', mtime: st.mtimeMs, content });
-        } catch {
-          // File vanished mid-edit (e.g. a checkout) — ignore; a later poll recovers.
-        }
-      })();
-    }, 1000);
-    return () => window.clearInterval(id);
-  }, [path, applyEvent]);
+  const file = opened !== null && opened.key === key ? opened.file : LOADING;
+  const unsaved = useSyncExternalStore(drafts.subscribe, drafts.list);
 
-  const save = useCallback(() => {
-    if (!isTauri() || path === null) {
-      return;
-    }
-    const text = editorRef.current?.currentDoc() ?? '';
-    void (async () => {
-      try {
-        const st = await writeEditorFile(path, text);
-        applyEvent({ type: 'save', mtime: st.mtimeMs });
-        setSaveError(null);
-      } catch (e) {
-        setSaveError(String(e));
-      }
-    })();
-  }, [path, applyEvent]);
-
-  const onEdit = useCallback(() => applyEvent({ type: 'edit' }), [applyEvent]);
+  const save = useCallback(() => void sessionRef.current?.save(), []);
+  const onEdit = useCallback((text: string) => sessionRef.current?.edit(text), []);
 
   // --- dev-status integration (parse/seq-gate in devStatus.ts) ---
   const [devStatus, setDevStatus] = useState<DevStatus | null>(null);
@@ -178,7 +140,7 @@ export function CodePanel({
       }));
   }, [failedDiags, path]);
 
-  const dirty = sync.phase !== 'clean';
+  const dirty = file.phase !== 'clean';
   const ready = status === 'ready' && source !== null;
 
   return (
@@ -190,12 +152,24 @@ export function CodePanel({
           {source !== null && <span className="code-path num">{source.path}</span>}
         </span>
         <div className="head-actions">
+          {unsaved.length > 0 && <span className="code-path">Unsaved:</span>}
+          {unsaved.map((draft) => (
+            <button
+              type="button"
+              key={draft.path}
+              className="icon-btn code-draft"
+              onClick={() => onOpenPath(draft.path, 0)}
+              title={draft.path}
+            >
+              {shortFile(draft.path)}
+            </button>
+          ))}
           {devStatus !== null && <BuildChip status={devStatus} />}
           <button
             type="button"
             className="icon-btn"
             onClick={save}
-            disabled={!ready || !dirty || !isTauri()}
+            disabled={!ready || !dirty || file.phase === 'conflict' || !isTauri()}
             title="Save (Ctrl+S) — ludion dev rebuilds"
           >
             Save
@@ -211,31 +185,33 @@ export function CodePanel({
         </div>
       </div>
 
-      {sync.phase === 'conflict' && (
+      {file.phase === 'conflict' && (
         <div className="code-banner" role="alert">
           <span className="code-banner-text">This file changed on disk while you have unsaved edits.</span>
-          <button type="button" className="icon-btn" onClick={() => applyEvent({ type: 'reload' })}>
+          <button type="button" className="icon-btn" onClick={() => sessionRef.current?.reload()}>
             Reload
           </button>
-          <button type="button" className="icon-btn" onClick={() => applyEvent({ type: 'keepMine' })}>
+          <button type="button" className="icon-btn" onClick={() => sessionRef.current?.keepMine()}>
             Keep mine
           </button>
         </div>
       )}
-      {saveError !== null && <div className="code-banner danger">Save failed: {saveError}</div>}
+      {file.saveError !== null && <div className="code-banner danger">Save failed: {file.saveError}</div>}
 
       {ready ? (
         <>
           <div className="code-editor">
-            <RustEditor
-              key={source.path}
-              initialDoc={source.text}
-              targetLine={source.line}
-              diagnostics={fileDiags}
-              onChange={onEdit}
-              onSave={save}
-              handleRef={editorRef}
-            />
+            {file.loaded && (
+              <RustEditor
+                key={key}
+                initialDoc={sessionRef.current?.text() ?? source.text}
+                targetLine={source.line}
+                diagnostics={fileDiags}
+                onChange={onEdit}
+                onSave={save}
+                handleRef={editorRef}
+              />
+            )}
           </div>
           {failedDiags.length > 0 && (
             <div className="code-diags">

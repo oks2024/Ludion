@@ -81,3 +81,10 @@ describe('fileSync.reduce', () => {
     expect(effect.type).toBe('setContent');
   });
 });
+
+describe('fileSync.reduce, a save the text moved past', () => {
+  it('adopts the written mtime and stays dirty', () => {
+    const { state } = reduce(dirty(100), { type: 'save', mtime: 999, changedSince: true });
+    expect(state).toEqual(dirty(999));
+  });
+});

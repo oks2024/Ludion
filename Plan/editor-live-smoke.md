@@ -272,3 +272,21 @@ Walk: `Plan/walks/scene-base-editor.md`. Serve a project whose default scene has
 - [ ] Edit the base on disk with an own edit pending: no reload, the banner shows `L1859`.
 - [ ] Lighter view: the inherited sun card is read-only with the note and **Open base**; the rebake lever still works.
 - [ ] **Open base** with unsaved edits asks to discard; accepted, the base loads untagged and editable.
+
+## Leaving with unsaved work
+Run each on Windows and macOS, once with a clean session (ran, never edited: nothing is asked) and once with an unsaved scene edit (one question):
+- [ ] Title bar close button. Cancel keeps the window and the edit; Discard closes; Save closes with the file written.
+- [ ] Alt+F4 (Windows) and Cmd+Q (macOS): the same question. Pressed again while it is open: still one question.
+- [ ] A running terminal is named in the close question, and only there.
+- [ ] Project switch: Cancel leaves the game, the session and the project as they were.
+- [ ] Scene picker and **Open base**: Cancel loads nothing. A code draft is not named and survives Discard.
+- [ ] Disconnect: the question says the game keeps the edits. Attach again: the scene still shows unsaved.
+- [ ] Disconnect, then close: asks again.
+- [ ] Stop the game process with the unsaved edit: a message names the scene and says the edits are lost; it stays until dismissed.
+- [ ] Press Play after an edit, then close and choose **Save anyway**: one dialog, no second one.
+- [ ] A code draft alone: switch project, Discard, close: no second question.
+- [ ] Make a `.sculpt.yaml` read-only, drag a slider, then pick another sculpt and another view: each asks and names the file; Cancel keeps the value. Close names it too; Disconnect and Restart game neither name it nor drop it.
+- [ ] Same file, game process stopped: the view stays and the document stays open with its edit, and close still names it. Make it writable and nudge the slider: it is written.
+- [ ] Drag a slider and close the window at once: no question, and the file holds the last value.
+
+Known limits: quitting from the macOS Dock and logging out do not ask; a host write slower than the 3 s flush limit can still land after Discard.

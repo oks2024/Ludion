@@ -75,6 +75,7 @@ import {
 } from '../editor/sculpt/stage';
 import { SculptInspector } from '../editor/sculpt/SculptInspector';
 import { useSculptEdit } from '../editor/sculpt/useSculptEdit';
+import { useDocumentGate } from '../shell/documentGate';
 import {
   MESH_EXT,
   meshAssetRef,
@@ -457,8 +458,13 @@ export function ModelsView(props: ModelsViewProps) {
   // The selection. A click is an instruction to look at something, so it also switches to the view
   // camera — the same reasoning `useViewCamera`'s own `frameSelection` applies (decision 1's stages
   // have no bounds to frame from here, so the switch happens at the click instead).
+  const confirmDocument = useDocumentGate();
   const select = useCallback(
-    (next: StageModel): void => {
+    async (next: StageModel): Promise<void> => {
+      const same = next.kind === model?.kind && next.relPath === model.relPath;
+      if (!same && !(await confirmDocument())) {
+        return;
+      }
       setModel(next);
       setCameraMode('view');
       try {
@@ -467,16 +473,16 @@ export function ModelsView(props: ModelsViewProps) {
         // Private-mode / storage-disabled: keep it for this session only.
       }
     },
-    [setCameraMode],
+    [model, confirmDocument, setCameraMode],
   );
 
   const handleSelectSculpt = useCallback(
-    (relPath: string): void => select({ kind: 'sculpt', relPath }),
+    (relPath: string) => void select({ kind: 'sculpt', relPath }),
     [select],
   );
-  const handleSelectMesh = useCallback((relPath: string): void => select({ kind: 'mesh', relPath }), [select]);
+  const handleSelectMesh = useCallback((relPath: string) => void select({ kind: 'mesh', relPath }), [select]);
   const handleSelectCharacter = useCallback(
-    (relPath: string): void => select({ kind: 'character', relPath }),
+    (relPath: string) => void select({ kind: 'character', relPath }),
     [select],
   );
 

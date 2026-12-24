@@ -24,9 +24,10 @@ Launch: `node scripts/editor.mjs <project-dir>` (`--help`).
   second from `crates/ludion-engine/tests/snapshots/pattern_schema.json`, the third the XXH3 of the
   protocol snapshot the editor compares at connect) — never hand-edit them;
   `npm run generate` in `editor/protocol`. The `schema-drift` gate rejects a stale one.
-- **No frontend gate renders React.** `check.mjs --frontend-only` (oxlint, `tsc -b`, vitest) proves
-  pure modules only, so put logic in pure modules with tests, and treat a view as *unverified in the
-  GUI* until a human sitting passes. A wave that ships a view adds its falsifiable click-path
+- **Put logic in pure modules with tests.** A `*.test.tsx` renders React under jsdom (its first
+  line is `// @vitest-environment jsdom`; pure tests stay on node) for what only mounting shows, such
+  as state lost on unmount. jsdom has no layout, no host and no engine, so treat a view as
+  *unverified in the GUI* until a human sitting passes. A wave that ships a view adds its falsifiable click-path
   checklist to `Plan/editor-live-smoke.md` and one line to the owed ledger — "mechanized-complete",
   never "done".
 
@@ -54,4 +55,5 @@ Launch: `node scripts/editor.mjs <project-dir>` (`--help`).
 ```
 node scripts/check.mjs --frontend-only   # oxlint + tsc -b + vitest, ~10 s
 node scripts/check.mjs                   # adds the Tauri host's Rust gates and schema-drift
+LUDION_BIN=<ludion binary> npx vitest run live.test   # in editor/app: real-engine suites, no gate runs them
 ```

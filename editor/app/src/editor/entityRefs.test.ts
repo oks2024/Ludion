@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { entityRefIndex, entityRefSuffixes, loadEntityRefs, remapRefsAt } from './entityRefs';
+import { entityRefIndex, entityRefSuffixes, loadEntityRefs, remapRefsAt, repairLiveRefs } from './entityRefs';
 import type { CallFn, EntityId } from './undo';
 
 const MARK = { 'x-entity-ref': {} };
@@ -130,5 +130,58 @@ describe('loadEntityRefs', () => {
   it('names an unexpected reply', async () => {
     const call: CallFn = async () => ({ kind: 'ack' }) as never;
     await expect(loadEntityRefs(call)).rejects.toThrow(/ack/);
+  });
+});
+
+describe('repairLiveRefs', () => {
+  const remaps = [
+    { from: E(1, 0), to: E(5, 0) },
+    { from: E(5, 0), to: E(9, 0) },
+  ];
+  const refs = new Map([['Leash', ['/holder']]]);
+  const result = (entities: unknown[]) => ({ kind: 'query_result', entities }) as never;
+
+  it('applies every remap in order and sets only what changed', async () => {
+    const sent: unknown[] = [];
+    const call: CallFn = async (cmd) => {
+      if (cmd.method !== 'query.entities') {
+        sent.push(cmd);
+        return { kind: 'ack' } as never;
+      }
+      return result([
+        { entity: E(2, 0) },
+        { entity: E(3, 0), components: { Leash: { holder: ref(E(4, 0)) } } },
+        { entity: E(6, 0), components: { Leash: { holder: ref(E(1, 0)), slack: 2 } } },
+      ]);
+    };
+    expect(await repairLiveRefs(remaps, refs, call)).toEqual([]);
+    expect(sent).toEqual([
+      {
+        method: 'component.set',
+        params: { entity: E(6, 0), component: 'Leash', value: { holder: ref(E(9, 0)), slack: 2 } },
+      },
+    ]);
+  });
+
+  it('gets past one failed read and one failed write', async () => {
+    const failed = new Set<string>();
+    const call: CallFn = async (cmd) => {
+      if (!failed.has(cmd.method)) {
+        failed.add(cmd.method);
+        throw new Error('once');
+      }
+      return cmd.method === 'query.entities'
+        ? result([{ entity: E(6, 0), components: { Leash: { holder: ref(E(1, 0)) } } }])
+        : ({ kind: 'ack' } as never);
+    };
+    expect(await repairLiveRefs(remaps, refs, call)).toEqual([]);
+    expect([...failed]).toEqual(['query.entities', 'component.set']);
+  });
+
+  it('reports a world that cannot be read instead of throwing', async () => {
+    const call: CallFn = async () => {
+      throw new Error('gone');
+    };
+    expect(await repairLiveRefs(remaps, refs, call)).toMatchObject([{ entity: null }]);
   });
 });

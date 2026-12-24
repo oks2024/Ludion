@@ -6,12 +6,13 @@
 // for the four editors that own a parsed document (voxel, sculpt, recipe, pattern); the code panel's
 // document lives in CodeMirror and keeps using the reducer on its own.
 //
-// FOUR RULES, each of which was once a bug in a hand-copied hook:
+// THE RULES, the first four of which were once bugs in a hand-copied hook:
 //
 //   1. THE PATH IS BOUND AT CONSTRUCTION. A document switch disposes this session and builds another,
 //      so a pending write can only ever reach the file it was edited for.
 //   2. DISPOSE FLUSHES. A view switch or a document switch writes a pending dirty edit instead of
-//      stranding it on a timer that is about to be cleared.
+//      stranding it on a timer that is about to be cleared. An exit runs no cleanup, so it flushes
+//      every session first (`openFiles.ts`). Only `abandon` ends a session without writing.
 //   3. A WRITE STATS FIRST. The poll runs once a second; a human can nudge a field in between an
 //      agent's terminal edit and the next poll. When the disk's mtime is not the acknowledged baseline
 //      the write is not made: the disk text is read and fed to the reducer as an external change,
@@ -22,12 +23,20 @@
 //      So does a disk text that fails to parse (`loadError`). Accepted edge: a conflict first
 //      detected by the dispose flush is dropped silently, as the session is already disposed and
 //      has no one to notify.
+//   5. A FAILED WRITE IS NEVER DROPPED. Unsaved text with a write or load error is listed in
+//      `unsavedList` until it lands, is reloaded over or is discarded. A session that ends in that
+//      state leaves the text with `openFiles`, and the next session of the path opens with it. A
+//      conflict with no such error is not listed. A host write slower than an exit's flush limit can
+//      still land after its text was discarded.
 //
 // Writes are serialised: a flush waits for the one in flight, then re-checks the phase. An edit that
 // lands while a write is in flight keeps the document dirty once the write's `save` is applied.
 
 import { initialSyncState, reduce, type SyncEvent, type SyncPhase, type SyncState } from './fileSync';
 import { writeAction } from '../voxel/save';
+import type { UnsavedEntry } from '../../shell/unsaved';
+import { draftKey } from './drafts';
+import type { KeptText, OpenFiles } from './openFiles';
 
 /** How a caller wants its edit to reach the disk. See `voxel/save.ts` for why the painter and the
  *  sliders answer this differently. */
@@ -44,6 +53,28 @@ export interface FileIo {
   stat(path: string): Promise<{ readonly mtimeMs: number }>;
   /** Resolves with the written file's mtime — adopted as the new baseline, never stat-ed after. */
   write(path: string, text: string): Promise<{ readonly mtimeMs: number }>;
+}
+
+export interface Stamped {
+  readonly text: string;
+  readonly mtimeMs: number;
+}
+
+const STAMP_ATTEMPTS = 3;
+
+/** The text with the time stamp it was written at: read between two equal stamps, so a write that
+ *  lands mid-read cannot pair old text with a new stamp. Rejects for a file that will not hold still. */
+export async function readStamped(io: Pick<FileIo, 'read' | 'stat'>, path: string): Promise<Stamped> {
+  let before = (await io.stat(path)).mtimeMs;
+  for (let attempt = 0; attempt < STAMP_ATTEMPTS; attempt += 1) {
+    const text = await io.read(path);
+    const after = (await io.stat(path)).mtimeMs;
+    if (after === before) {
+      return { text, mtimeMs: after };
+    }
+    before = after;
+  }
+  throw new Error(`${path} kept changing while it was read`);
 }
 
 /** The clock and timers, injected so the session never touches `window` or `performance`. */
@@ -65,6 +96,8 @@ export interface SyncedFileOptions<D> {
   /** The working document was replaced from the disk (a load is not one): the caller's undo history
    *  and gesture state no longer describe it. */
   onReplaced?(): void;
+  /** The edit was discarded and this session is over: the owner opens the file afresh. */
+  onDiscarded?(): void;
 }
 
 export interface SyncedFileSnapshot<D> {
@@ -96,6 +129,12 @@ export class SyncedFileSession<D> {
   private tail: Promise<void> = Promise.resolve();
   private editRevision = 0;
   private disposed = false;
+  private abandoned = false;
+  private listed = false;
+  /** The text this session left with `files` when it ended. */
+  private left: KeptText | null = null;
+  private readonly entry: UnsavedEntry;
+  private readonly files: OpenFiles | null;
 
   private readonly path: string;
   private readonly io: FileIo;
@@ -109,12 +148,23 @@ export class SyncedFileSession<D> {
     timers: Timers,
     options: SyncedFileOptions<D>,
     onChange: (snapshot: SyncedFileSnapshot<D>) => void,
+    files: OpenFiles | null = null,
   ) {
     this.path = path;
     this.io = io;
     this.timers = timers;
     this.options = options;
     this.onChange = onChange;
+    this.files = files;
+    this.entry = {
+      key: `file:${draftKey(path)}`,
+      label: path,
+      discard: () => {
+        this.abandon();
+        this.options.onDiscarded?.();
+      },
+    };
+    files?.add(this);
   }
 
   /** The working document, synchronously — several pointer events can arrive before a re-render, and
@@ -133,15 +183,24 @@ export class SyncedFileSession<D> {
     };
   }
 
-  /** Reads the file and adopts its mtime as the baseline. */
+  /** Reads the file and adopts its mtime as the baseline, or opens the text kept for this path. */
   async load(): Promise<void> {
+    await this.files?.closing(this.path);
+    if (this.disposed) {
+      return;
+    }
+    const kept = this.files?.keptFor(this.path);
+    if (kept !== undefined) {
+      await this.reopen(kept);
+      return;
+    }
     try {
-      const [text, stat] = await Promise.all([this.io.read(this.path), this.io.stat(this.path)]);
+      const { text, mtimeMs } = await readStamped(this.io, this.path);
       if (this.disposed) {
         return;
       }
       this.doc = this.options.parse(text);
-      this.apply({ type: 'loaded', mtime: stat.mtimeMs });
+      this.apply({ type: 'loaded', mtime: mtimeMs });
       this.savedRevision += 1;
     } catch (err) {
       if (this.disposed) {
@@ -195,11 +254,11 @@ export class SyncedFileSession<D> {
       if (stat.mtimeMs === this.sync.baselineMtime) {
         return;
       }
-      const content = await this.io.read(this.path);
+      const disk = await readStamped(this.io, this.path);
       if (!this.pollable()) {
         return;
       }
-      if (this.apply({ type: 'externalChange', mtime: stat.mtimeMs, content })) {
+      if (this.apply({ type: 'externalChange', mtime: disk.mtimeMs, content: disk.text })) {
         this.notify();
       }
     } catch {
@@ -223,10 +282,109 @@ export class SyncedFileSession<D> {
   }
 
   /** Ends the session: no further `onChange`, late results ignored — but a pending dirty edit is
-   *  still written, to this session's own path. */
-  dispose(): Promise<void> {
+   *  still written, to this session's own path. Resolves to whether the last text reached the disk;
+   *  one that failed to is kept. */
+  dispose(): Promise<boolean> {
     this.disposed = true;
-    return this.flush();
+    const closed = this.flush().then(() => {
+      if (this.abandoned) {
+        return true;
+      }
+      this.keepUnsettled();
+      return this.sync.phase === 'clean';
+    });
+    this.files?.close(this, this.path, closed);
+    return closed;
+  }
+
+  /** Ends the session without writing, and forgets its edit. */
+  abandon(): void {
+    this.abandoned = true;
+    this.disposed = true;
+    this.cancelTrailing();
+    this.unlist();
+    if (this.left !== null) {
+      this.files?.forget(this.left);
+    }
+  }
+
+  /** An exit stopped waiting for this write: until it lands, the edit counts as not written. */
+  stalled(): void {
+    if (this.sync.phase !== 'clean' && this.writeError === null) {
+      this.writeError = `could not write ${this.path}: the write did not finish`;
+      this.notify();
+    }
+  }
+
+  lists(entry: UnsavedEntry): boolean {
+    return !this.disposed && entry === this.entry;
+  }
+
+  private async reopen(kept: KeptText): Promise<void> {
+    let disk: Stamped | null = null;
+    try {
+      disk = await readStamped(this.io, this.path);
+    } catch {
+      // The kept text is shown either way; a later poll compares the disk.
+    }
+    if (this.disposed) {
+      return;
+    }
+    try {
+      this.doc = this.options.parse(kept.text);
+    } catch (err) {
+      this.loadError = `could not parse the unsaved text of ${this.path}: ${String(err)}`;
+      this.notify();
+      return;
+    }
+    this.sync = { phase: 'dirty', baselineMtime: kept.baseMtime, incoming: null };
+    this.writeError = kept.error;
+    this.savedRevision += 1;
+    if (disk !== null) {
+      this.apply({ type: 'externalChange', mtime: disk.mtimeMs, content: disk.text });
+    }
+    // Listed by this session before the kept record goes, so the file never drops off the list.
+    this.files?.release(kept);
+    this.notify();
+  }
+
+  private unsettled(): boolean {
+    return this.sync.phase !== 'clean' && (this.writeError !== null || this.loadError !== null);
+  }
+
+  private publish(): void {
+    if (this.abandoned || this.files === null) {
+      return;
+    }
+    if (this.unsettled()) {
+      this.listed = true;
+      this.files.unsaved.set(this.entry);
+    } else {
+      this.unlist();
+    }
+  }
+
+  /** Only an entry this session set: another of the same path may be listed by someone else. */
+  private unlist(): void {
+    if (this.listed) {
+      this.listed = false;
+      this.files?.unsaved.delete(this.entry.key);
+    }
+  }
+
+  private keepUnsettled(): void {
+    if (this.files === null || this.doc === null || !this.unsettled()) {
+      this.unlist();
+      return;
+    }
+    this.left = {
+      path: this.path,
+      text: this.options.source(this.doc),
+      baseMtime: this.sync.baselineMtime,
+      error: this.writeError ?? this.loadError ?? '',
+    };
+    this.listed = false;
+    this.files.keep(this.left);
   }
 
   private pollable(): boolean {
@@ -251,6 +409,7 @@ export class SyncedFileSession<D> {
       this.sync = state;
       this.doc = parsed;
       this.loadError = null;
+      this.writeError = null;
       this.savedRevision += 1;
       this.options.onReplaced?.();
       return true;
@@ -284,13 +443,14 @@ export class SyncedFileSession<D> {
   }
 
   private notify(): void {
+    this.publish();
     if (!this.disposed) {
       this.onChange(this.snapshot());
     }
   }
 
   private async writeOnce(): Promise<void> {
-    if (this.doc === null || this.sync.phase !== 'dirty' || this.loadError !== null) {
+    if (this.abandoned || this.doc === null || this.sync.phase !== 'dirty' || this.loadError !== null) {
       return;
     }
     const path = this.path;
@@ -298,24 +458,20 @@ export class SyncedFileSession<D> {
       const disk = await this.io.stat(path);
       if (disk.mtimeMs !== this.sync.baselineMtime) {
         // Somebody wrote the file since we last saw it: hold the write behind the banner.
-        const content = await this.io.read(path);
-        this.apply({ type: 'externalChange', mtime: disk.mtimeMs, content });
+        const moved = await readStamped(this.io, path);
+        this.apply({ type: 'externalChange', mtime: moved.mtimeMs, content: moved.text });
         this.notify();
         return;
       }
       // Re-read after the awaits: an edit may have landed while the stat was in flight.
       const doc = this.doc;
-      if (doc === null || this.sync.phase !== 'dirty') {
+      if (this.abandoned || doc === null || this.sync.phase !== 'dirty') {
         return;
       }
       const revision = this.editRevision;
       this.lastWrite = this.timers.now();
       const written = await this.io.write(path, this.options.source(doc));
-      this.apply({ type: 'save', mtime: written.mtimeMs });
-      if (this.editRevision !== revision) {
-        // An edit landed during the write: the disk is already behind it.
-        this.apply({ type: 'edit' });
-      }
+      this.apply({ type: 'save', mtime: written.mtimeMs, changedSince: this.editRevision !== revision });
       this.savedRevision += 1;
       this.writeError = null;
     } catch (err) {

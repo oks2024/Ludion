@@ -74,7 +74,7 @@ import {
   targetValue,
   type MaterializationTarget,
 } from '../editor/art/target';
-import { beginCompare, endCompare, type CompareSession } from '../editor/compare';
+import { beginCompare, endCompare, type CompareHolds, type CompareSession } from '../editor/compare';
 import { LighterPanel, type GiHold } from '../editor/light/LighterPanel';
 import { canHold, lighterLocks } from '../editor/light/locks';
 import type { SceneBase } from '../editor/scene-base';
@@ -109,6 +109,8 @@ export interface LighterViewProps {
   // --- viewport plumbing (shared with the Level and Game Designer views) ---
   readonly onEditEntry: (entry: UndoEntry) => void;
   readonly onDirty: () => void;
+  /** Where a held comparison is registered, so a save can restore it first. */
+  readonly holds: CompareHolds;
   readonly connection: 'live' | 'reconnecting' | 'failed';
   readonly onFrameStatus: (status: FrameStatus) => void;
   /** The view camera, for `.ludion/editor-context.json` so a persona knows there is a "here". */
@@ -173,7 +175,7 @@ function tag(entity: EntityId, value: Record<string, unknown> | null): Polled | 
 }
 
 export function LighterView(props: LighterViewProps) {
-  const { client, sceneName, onMutation, onLighterContext, selection } = props;
+  const { client, sceneName, onMutation, onLighterContext, selection, holds } = props;
 
   const [schemas, setSchemas] = useState<Record<string, unknown> | null>(null);
   const [target, setTarget] = useState<MaterializationTarget | null>(null);
@@ -434,8 +436,9 @@ export function LighterView(props: LighterViewProps) {
     }
     compareRef.current = null;
     setHolding(null);
-    void client.call(endCompare(session).command).catch((err: unknown) => setError(toDiagnostic(err)));
-  }, [client]);
+    void holds.restore(session, () => client.call(endCompare(session).command)).catch((err: unknown) => setError(toDiagnostic(err)));
+  }, [client, holds]);
+  useEffect(() => holds.register(release), [holds, release]);
 
   const press = useCallback(
     (hold: GiHold): void => {
@@ -458,13 +461,16 @@ export function LighterView(props: LighterViewProps) {
       resetBase();
       compareRef.current = start.session;
       setHolding(hold);
-      void client.call(start.patch.command).catch((err: unknown) => {
-        compareRef.current = null;
-        setHolding(null);
-        setError(toDiagnostic(err));
-      });
+      void client.call(start.patch.command).then(
+        () => holds.pressed(start.session, (command) => client.callFull(command)),
+        (err: unknown) => {
+          compareRef.current = null;
+          setHolding(null);
+          setError(toDiagnostic(err));
+        },
+      );
     },
-    [client, target, locks, authored, live, release, resetBase],
+    [client, target, locks, authored, live, release, resetBase, holds],
   );
 
   /** The card's one write path, at either cadence, refused while a comparison holds the component.

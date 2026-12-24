@@ -21,6 +21,7 @@ function fakeDeps(phases: Partial<Record<StageSlot, StagePhase>>): SwitchDeps & 
     stageStop: async (slot) => {
       calls.push(`stop:${slot}`);
     },
+    confirmLeave: async () => true,
     dropSession: () => calls.push('dropSession'),
     commit: (dir) => calls.push(`commit:${dir}`),
   };
@@ -70,6 +71,7 @@ describe('switchProject', () => {
         await gate.promise;
         order.push(`stop-done:${slot}`);
       },
+      confirmLeave: async () => true,
       dropSession: () => {},
       commit: (dir) => order.push(`commit:${dir}`),
     };
@@ -96,6 +98,7 @@ describe('switchProject', () => {
       stageStop: async () => {
         throw new Error('boom');
       },
+      confirmLeave: async () => true,
       dropSession: () => {},
       commit: (dir) => calls.push(`commit:${dir}`),
     };
@@ -103,5 +106,28 @@ describe('switchProject', () => {
     expect(calls).toEqual(['commit:games/other']);
     expect(warn).toHaveBeenCalled();
     warn.mockRestore();
+  });
+
+  it('neither drops nor stops anything until the leave is confirmed', async () => {
+    const answer = deferred<boolean>();
+    const deps = fakeDeps({ game: 'listening' });
+    const done = switchProject('games/other', 'games/vigil', { ...deps, confirmLeave: () => answer.promise });
+    await Promise.resolve();
+    expect(deps.calls).toEqual([]);
+    answer.resolve(true);
+    await done;
+    expect(deps.calls).toContain('stop:game');
+  });
+
+  it('a refused leave changes nothing at all', async () => {
+    const deps = fakeDeps({ game: 'listening' });
+    await switchProject('games/other', 'games/vigil', { ...deps, confirmLeave: async () => false });
+    expect(deps.calls).toEqual([]);
+  });
+
+  it('choosing the current project again asks nothing', async () => {
+    const confirmLeave = vi.fn(async () => false);
+    await switchProject('games/vigil', 'games/vigil', { ...fakeDeps({}), confirmLeave });
+    expect(confirmLeave).not.toHaveBeenCalled();
   });
 });

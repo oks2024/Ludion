@@ -8,6 +8,8 @@ import { sameProjectPath } from './projectDir';
 import { GAME_SLOT, STAGE_SLOTS, type StagePhase, type StageSlot } from './host';
 
 export interface SwitchDeps {
+  /** Asks about unsaved work; false means nothing at all happens. */
+  readonly confirmLeave: () => Promise<boolean>;
   readonly stageStatus: (slot: StageSlot) => Promise<{ phase: StagePhase }>;
   readonly stageStop: (slot: StageSlot) => Promise<void>;
   /** Drops the main session unconditionally, whatever it is attached to — our own game, a
@@ -27,7 +29,8 @@ const SWITCH_SLOTS: readonly StageSlot[] = [GAME_SLOT, ...STAGE_SLOTS];
 
 /** Switch the project the editor works in to `dir`. A switch onto the SAME project (by
  *  `sameProjectPath`) skips the drop and the stops entirely but still commits, so re-choosing the
- *  current project refreshes its place in the recents list. Otherwise `dropSession` runs once,
+ *  current project refreshes its place in the recents list. Otherwise, once `confirmLeave` allows it,
+ *  `dropSession` runs once,
  *  unconditionally — the main session may be attached to a slot that never ran here at all (a
  *  Busy→Attach or an Attach-to-URL session), so nothing short of "always" keeps it from outliving
  *  the switch — then every slot still running is stopped, in order, before `commit` runs. A
@@ -35,6 +38,9 @@ const SWITCH_SLOTS: readonly StageSlot[] = [GAME_SLOT, ...STAGE_SLOTS];
  *  can no longer reach is not a reason to refuse the new project. */
 export async function switchProject(dir: string, current: string, deps: SwitchDeps): Promise<void> {
   if (!sameProjectPath(dir, current)) {
+    if (!(await deps.confirmLeave())) {
+      return;
+    }
     deps.dropSession();
     for (const slot of SWITCH_SLOTS) {
       try {

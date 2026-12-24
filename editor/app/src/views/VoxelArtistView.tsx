@@ -71,6 +71,7 @@ import { EMPTY_GLYPH, parseVoxelDoc, type VoxelDoc } from '../editor/voxel/doc';
 import { setPaletteColor, setPaletteMaterial, type MaterialField } from '../editor/voxel/edit';
 import { useClipPlayback } from '../editor/voxel/useClipPlayback';
 import { useVoxelEdit } from '../editor/voxel/useVoxelEdit';
+import { useDocumentGate } from '../shell/documentGate';
 import { useWatchedFile } from '../editor/voxel/useWatchedFile';
 import {
   parseAssemblyDoc,
@@ -642,8 +643,12 @@ export function VoxelArtistView(props: VoxelArtistViewProps) {
   // same reasoning `frameSelection` applies internally, applied here because the model's bounds
   // aren't known yet at click time (the readout arrives later, and reframes without switching mode —
   // see the effect above).
+  const confirmDocument = useDocumentGate();
   const handleSelect = useCallback(
-    (relPath: string): void => {
+    async (relPath: string): Promise<void> => {
+      if (relPath !== selected && !(await confirmDocument())) {
+        return;
+      }
       setSelected(relPath);
       // A part name means nothing in another rig, and a stale one would frame the camera on a box
       // that is no longer on the stage.
@@ -655,7 +660,7 @@ export function VoxelArtistView(props: VoxelArtistViewProps) {
         // Private-mode / storage-disabled: keep it for this session only.
       }
     },
-    [setCameraMode],
+    [selected, confirmDocument, setCameraMode],
   );
 
   // The engine's verdict, re-run whenever the DISK changed — a save of ours, or an edit by the

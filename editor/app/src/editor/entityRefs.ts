@@ -5,7 +5,9 @@
 // component's schema, so the editor needs no list of component names. The engine refuses a marked
 // reference inside a list, map or tuple at registration (L1392), so none reaches this walk.
 
-import type { CallFn, EntityId } from './undo';
+import type { Command } from '@ludion/protocol';
+import { componentSet } from '../protocol/commands';
+import type { CallFn, EntityId, Remap } from './undo';
 
 /** Component name → JSON Pointer suffixes of its entity-ref fields (`""` is the value itself). */
 export type EntityRefIndex = ReadonlyMap<string, readonly string[]>;
@@ -104,6 +106,67 @@ export function remapRefsAt(value: unknown, suffixes: readonly string[], from: E
     out = remapAt(out, suffix.split('/').slice(1).map(unescapeSegment), from, to);
   }
   return out;
+}
+
+/** A live reference left pointing at a dead id; `entity` is null when the world could not be read. */
+export type Unrestored =
+  | { entity: EntityId; name: string | null; component: string; error: unknown }
+  | { entity: null; name: null; component: null; error: unknown };
+
+type Match = { entity: EntityId; components?: Record<string, unknown> };
+
+/** One more try: both calls are idempotent, and a reference lost here is lost for good once saved. */
+async function twice(call: CallFn, cmd: Command): ReturnType<CallFn> {
+  try {
+    return await call(cmd);
+  } catch {
+    return call(cmd);
+  }
+}
+
+async function liveHolders(call: CallFn, include: string[]): Promise<Match[]> {
+  const body = await twice(call, { method: 'query.entities', params: { filter: [], include } });
+  const b = body as { kind?: unknown; entities?: unknown };
+  if (b.kind !== 'query_result' || !Array.isArray(b.entities)) {
+    throw new Error(`query.entities answered ${String(b.kind)}, not query_result`);
+  }
+  return b.entities as Match[];
+}
+
+/**
+ * Rewrites the references that live entities still hold to respawned entities' old ids: one
+ * `query.entities` (unpaged), then a `component.set` per component value that `remaps` changed.
+ * Never throws; what could not be restored is returned.
+ */
+export async function repairLiveRefs(
+  remaps: readonly Remap[],
+  refs: EntityRefIndex,
+  call: CallFn,
+): Promise<Unrestored[]> {
+  if (remaps.length === 0 || refs.size === 0) return [];
+  let holders: Match[];
+  try {
+    holders = await liveHolders(call, [...refs.keys(), 'Name']);
+  } catch (error) {
+    return [{ entity: null, name: null, component: null, error }];
+  }
+  const unrestored: Unrestored[] = [];
+  for (const { entity, components = {} } of holders) {
+    for (const [component, suffixes] of refs) {
+      const before = components[component];
+      if (before === undefined) continue;
+      let value: unknown = before;
+      for (const { from, to } of remaps) value = remapRefsAt(value, suffixes, from, to);
+      if (value === before) continue;
+      try {
+        await twice(call, componentSet(entity, component, value as object));
+      } catch (error) {
+        const name = typeof components.Name === 'string' ? components.Name : null;
+        unrestored.push({ entity, name, component, error });
+      }
+    }
+  }
+  return unrestored;
 }
 
 /** Fetches the entity-ref index from the connected engine (`engine.describe`). */

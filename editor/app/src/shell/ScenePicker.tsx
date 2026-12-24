@@ -11,8 +11,6 @@
 // GAME SLOT's own content root, whatever the attached session actually is.
 
 import { useEffect, useRef, useState } from 'react';
-import { ask } from '@tauri-apps/plugin-dialog';
-import type { ProtocolClient } from '../protocol/client';
 import { toDiagnostic, type DiagnosticView } from '../viewer/diagnostic';
 import { listEditorDir, type DirEntry } from './host';
 import { readEditorFile } from '../terminal/pty';
@@ -22,17 +20,19 @@ import { isTauri } from './tauri';
 import { listScenes, pickScene, sameScenePath, type SceneEntry } from './sceneList';
 
 export interface ScenePickerProps {
-  readonly client: ProtocolClient;
+  /** Sends `scene.load` (`sceneLoad.ts`); rejects when it is refused. */
+  readonly load: (path: string) => Promise<unknown>;
   /** The booted scene's directory — the root `scene.load` resolves paths against. `''` renders
    *  nothing: no validated project has answered yet. */
   readonly sceneRoot: string;
-  readonly dirty: boolean;
   readonly savePath: string;
+  /** Asks about unsaved scene edits before the load. */
+  readonly confirmLeave: () => Promise<boolean>;
   /** Surfaces a load failure in App's banner row (latest-wins; null clears). */
   readonly onError: (diagnostic: DiagnosticView | null) => void;
 }
 
-export function ScenePicker({ client, sceneRoot, dirty, savePath, onError }: ScenePickerProps) {
+export function ScenePicker({ load, sceneRoot, savePath, confirmLeave, onError }: ScenePickerProps) {
   const [open, setOpen] = useState(false);
   const [scenes, setScenes] = useState<readonly SceneEntry[] | null>(null);
   const [listError, setListError] = useState<string | null>(null);
@@ -89,15 +89,7 @@ export function ScenePicker({ client, sceneRoot, dirty, savePath, onError }: Sce
 
   const choose = async (relPath: string): Promise<void> => {
     try {
-      const outcome = await pickScene(relPath, {
-        dirty,
-        savePath,
-        confirm: (message) => ask(message, { title: 'Discard changes?', kind: 'warning' }),
-        load: (path) => client.call({ method: 'scene.load', params: { path } }),
-      });
-      if (outcome === 'loaded') {
-        onError(null);
-      }
+      await pickScene(relPath, { confirm: confirmLeave, load });
     } catch (err) {
       onError(toDiagnostic(err));
     } finally {

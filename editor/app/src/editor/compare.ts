@@ -32,12 +32,15 @@
 // empty patch means the caller had nothing to neutralize, and the press is refused rather than
 // writing the value back to itself.
 //
-// Pure: no React, no wire — the reducer returns the commands, the caller sends them (see
-// compare.test.ts).
+// Pure: no React — the reducer returns the commands and the caller sends them (see compare.test.ts);
+// `CompareHolds` sends a retry over the link it is handed.
 
-import type { Command } from '@ludion/protocol';
-import { componentSet } from '../protocol/commands';
-import type { EntityId } from './undo';
+import type { Command, ResponseBody } from '@ludion/protocol';
+import { ProtocolError } from '../protocol/client';
+import { componentSet, entityRef } from '../protocol/commands';
+import { isNewEngine } from '../shell/session';
+import { type EntityRefIndex, remapRefsAt } from './entityRefs';
+import type { EntityId, Remap } from './undo';
 
 /** A JSON value as the compared components carry them: scalars, a closed enum's string, and the
  *  fixed triples. */
@@ -72,6 +75,10 @@ export interface CompareSession {
   readonly label: string;
   readonly entity: EntityId;
   readonly captured: Readonly<Record<string, unknown>> | null;
+  /** The fields the press wrote. */
+  readonly neutral: Readonly<Record<string, unknown>>;
+  /** The component as the press created it, when it was absent and could be read back. */
+  created?: unknown;
 }
 
 /**
@@ -136,7 +143,8 @@ export function beginCompare(
   for (const [name, off] of Object.entries(neutral)) {
     value[name] = cloneJson(off);
   }
-  return { session: { component, label, entity, captured }, patch: setPatch(component, entity, value) };
+  const written = cloneJson(neutral) as Record<string, unknown>;
+  return { session: { component, label, entity, captured, neutral: written }, patch: setPatch(component, entity, value) };
 }
 
 /**
@@ -157,4 +165,236 @@ export function endCompare(session: CompareSession): ComparePatch {
  *  it, or to assert the round trip. `null` means the release removes the component. */
 export function restoredValue(session: CompareSession): Record<string, unknown> | null {
   return session.captured === null ? null : (cloneJson(session.captured) as Record<string, unknown>);
+}
+
+/** The connection a retry is sent over. */
+export interface EngineLink {
+  readonly url: string | null;
+  readonly callFull: (command: Command) => Promise<{ readonly body: ResponseBody; readonly frame: number | null }>;
+}
+
+const UNKNOWN_ENTITY = 'L0002';
+const COMPONENT_ABSENT = 'L3006';
+
+function sameJson(a: unknown, b: unknown): boolean {
+  if (Array.isArray(a)) {
+    return Array.isArray(b) && a.length === b.length && a.every((element, i) => sameJson(element, b[i]));
+  }
+  if (isRecord(a)) {
+    return (
+      isRecord(b) &&
+      Object.keys(a).length === Object.keys(b).length &&
+      Object.keys(a).every((key) => sameJson(a[key], b[key]))
+    );
+  }
+  return a === b;
+}
+
+async function readComponent(call: EngineLink['callFull'], session: CompareSession): Promise<Record<string, unknown>> {
+  const { entity, component } = session;
+  const { body } = await call({ method: 'component.get', params: { entity: entityRef(entity), component } });
+  const value = (body as { value?: unknown }).value;
+  if (!isRecord(value)) {
+    throw new Error(`component.get answered no value for ${component}`);
+  }
+  return value;
+}
+
+/** Puts back the compared fields that still hold the neutral value, leaving any other edit. */
+async function putBack(session: CompareSession, call: EngineLink['callFull'], wanted: () => boolean): Promise<void> {
+  const { entity, component, captured, neutral, created } = session;
+  try {
+    const live = await readComponent(call, session);
+    const held = Object.keys(neutral).filter((name) => sameJson(live[name], neutral[name]));
+    if (held.length === 0 || !wanted()) {
+      return;
+    }
+    if (captured === null && sameJson(live, created)) {
+      await call(removePatch(component, entity).command);
+      return;
+    }
+    // A field left out takes the engine's default, which is what an absent component ran with.
+    const value = { ...live };
+    for (const name of held) {
+      if (captured !== null && name in captured) {
+        value[name] = cloneJson(captured[name]);
+      } else {
+        delete value[name];
+      }
+    }
+    await call(setPatch(component, entity, value).command);
+  } catch (error) {
+    // The entity or the component is gone: there is nothing to put back.
+    if (error instanceof ProtocolError && (error.code === UNKNOWN_ENTITY || error.code === COMPONENT_ABSENT)) {
+      return;
+    }
+    throw error;
+  }
+}
+
+/**
+ * The comparisons the views are holding, for a caller that must see the authored values back first.
+ *
+ * A failed restore leaves the neutral value in the engine, so its record is kept until it has been
+ * put back, the entity is gone or the world is replaced; until then `settle` rejects. After a change
+ * of client nothing is sent before the engine has answered that it is the same one.
+ */
+export class CompareHolds {
+  private readonly releasers = new Set<() => void>();
+  private readonly running = new Set<Promise<unknown>>();
+  private failed: CompareSession[] = [];
+  private link: EngineLink | null = null;
+  private url: string | null = null;
+  /** Set while the engine behind `link` may not be the one holding the neutral values. */
+  private doubt: { readonly since: number | null } | null = null;
+  /** Respawns of this world, which a kept record follows before it is sent. */
+  private remaps: (Remap & { readonly refs: EntityRefIndex })[] = [];
+  /** Counts clears, so that a restore from before one records nothing. */
+  private cleared = 0;
+  private draining: Promise<void> = Promise.resolve();
+
+  /** A view's release of whatever it holds; it must send its restore through `restore`. */
+  register(release: () => void): () => void {
+    this.releasers.add(release);
+    return () => this.releasers.delete(release);
+  }
+
+  /** An undo or redo brought entities back under new ids. */
+  remap(remaps: readonly Remap[], refs: EntityRefIndex): void {
+    this.remaps.push(...remaps.map((r) => ({ ...r, refs })));
+  }
+
+  private follow(session: CompareSession): CompareSession {
+    return this.remaps.reduce((record, { from, to, refs }) => {
+      const same = record.entity.index === from.index && record.entity.generation === from.generation;
+      const suffixes = refs.get(record.component) ?? [];
+      const moved = (value: unknown): unknown => remapRefsAt(value, suffixes, from, to);
+      return {
+        ...record,
+        entity: same ? to : record.entity,
+        captured: record.captured === null ? null : (moved(record.captured) as Record<string, unknown>),
+        created: record.created === undefined ? undefined : moved(record.created),
+      };
+    }, session);
+  }
+
+  connect(link: EngineLink | null, lastFrame: number | null): void {
+    if (link !== null) {
+      if (this.url !== null && link.url !== this.url) {
+        this.clear();
+      }
+      this.url = link.url;
+    }
+    this.link = link;
+    const held = this.failed.length + this.running.size > 0;
+    if (!held) {
+      // With no record to follow them, they may be a game's that has since restarted.
+      this.remaps = [];
+    }
+    this.doubt = held ? { since: this.doubt?.since ?? lastFrame } : null;
+  }
+
+  /** Reads back a component the press created, so that a retry can tell whether it was edited. */
+  async pressed(session: CompareSession, call: (command: Command) => ReturnType<EngineLink['callFull']>): Promise<void> {
+    if (session.captured !== null) {
+      return;
+    }
+    try {
+      session.created = await readComponent(call, session);
+    } catch {
+      // Unread: a retry then keeps the component and puts back its fields only.
+    }
+  }
+
+  restore(session: CompareSession, send: () => Promise<unknown>): Promise<unknown> {
+    if (this.doubt !== null) {
+      this.failed.push(session);
+      this.retry().catch(() => {});
+      return Promise.resolve();
+    }
+    const epoch = this.cleared;
+    const sent = send();
+    const tracked: Promise<unknown> = sent
+      .catch(() => {
+        if (epoch === this.cleared) {
+          this.failed.push(session);
+        }
+      })
+      .finally(() => this.running.delete(tracked));
+    this.running.add(tracked);
+    return sent;
+  }
+
+  /** Sends the failed restores again, one drain at a time. */
+  retry(): Promise<void> {
+    const next = this.draining.catch(() => {}).then(() => this.drain());
+    this.draining = next;
+    return next;
+  }
+
+  private async drain(): Promise<void> {
+    await Promise.all(this.running);
+    const first = this.failed.at(-1);
+    if (first === undefined) {
+      return;
+    }
+    const link = this.link;
+    // Whatever is pending belongs to this world; a replacement ends the drain.
+    const world = this.cleared;
+    // Set while a put-back is what can fail, which a hand edit gets round.
+    let sending: CompareSession | null = null;
+    try {
+      if (link === null) {
+        throw new Error('the game is not connected');
+      }
+      const doubt = this.doubt;
+      if (doubt !== null) {
+        const { frame } = await link.callFull({ method: 'sim.hash' });
+        if (frame === null || this.link !== link) {
+          throw new Error('the game has not answered yet');
+        }
+        this.doubt = null;
+        if (isNewEngine(doubt.since, frame)) {
+          this.clear();
+          return;
+        }
+      }
+      // Newest first: a later press captured what an earlier one had left.
+      for (const session of [...this.failed].reverse()) {
+        if (world !== this.cleared) {
+          return;
+        }
+        sending = session;
+        await putBack(this.follow(session), link.callFull, () => world === this.cleared);
+        this.failed = this.failed.filter((other) => other !== session);
+      }
+    } catch (error) {
+      if (world !== this.cleared) {
+        return;
+      }
+      const name = (sending ?? first).component;
+      const why = error instanceof Error ? error.message : String(error);
+      const byHand =
+        sending === null
+          ? ''
+          : `Setting ${name} ${Object.keys(sending.neutral).join(' and ')} by hand to another value frees the save. `;
+      throw new Error(
+        `Could not put ${name} back after a comparison: ${why}. Nothing was saved. ${byHand}Reloading the scene gives it up.`,
+      );
+    }
+  }
+
+  async settle(): Promise<void> {
+    for (const release of this.releasers) {
+      release();
+    }
+    await this.retry();
+  }
+
+  /** The world was replaced: there is nothing left to restore into. */
+  clear(): void {
+    this.cleared += 1;
+    this.failed = [];
+    this.remaps = [];
+  }
 }

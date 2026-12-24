@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type FormEvent } from 'react';
 import type { Command, ServerHello } from '@ludion/protocol';
 import { ProtocolClient } from './protocol/client';
 import { schemaMismatch } from './protocol/schemaCheck';
@@ -11,8 +11,9 @@ import { Inspector } from './viewer/Inspector';
 import type { MutationReport } from './viewer/useComponentCommit';
 import { DiagnosticBanner } from './viewer/DiagnosticBanner';
 import { logEventToDiagnostic, toDiagnostic, type DiagnosticView } from './viewer/diagnostic';
-import { loadEntityRefs } from './editor/entityRefs';
+import { gateClient, gateFor } from './editor/editGate';
 import { UndoHistory, executeRedo, executeUndo, type UndoEntry } from './editor/undo';
+import { runUndoStep } from './editor/undoStep';
 import { mutationToEntries, mutationToEntry } from './editor/mutations';
 import { PalettePanel } from './editor/PalettePanel';
 import { HierarchyPanel } from './editor/HierarchyPanel';
@@ -38,6 +39,14 @@ import { isTauri } from './shell/tauri';
 import { PROJECT_DIR_KEY, pickProjectDir, resolveProjectDir, toStoredProjectDir } from './shell/projectDir';
 import { RECENT_PROJECTS_KEY, parseRecents, pushRecent } from './shell/recents';
 import { switchProject } from './shell/projectSwitch';
+import { createCloseHandler, createLeave, type Exit, type LeaveDeps } from './shell/leave';
+import { INITIAL_SESSION, isDirty, noticeText, reduceSession, type SessionEvent } from './shell/session';
+import { unsavedList } from './shell/unsaved';
+import { DocumentGate } from './shell/documentGate';
+import { openFiles, type KeptText } from './editor/systems/openFiles';
+import { listSessions } from './terminal/sessions';
+import { VIEWS } from './shell/views';
+import { getCurrentWindow } from '@tauri-apps/api/window';
 import { GAME_SLOT, onStageStatus, stageStart, stageStatus, stageStop, type StagePhase, type StageStatus } from './shell/host';
 import { autoAttachUrl, dropsSession, gameCard, gameOpts, type ConnectionState, type GameAction } from './shell/gameSession';
 import { sceneChangeOutcome } from './shell/sceneChange';
@@ -56,6 +65,16 @@ import { docParts } from './shell/docpath';
 import { canEditSelection, inheritedFrom, parseSceneBase, type SceneBase } from './editor/scene-base';
 import { pickScene } from './shell/sceneList';
 import { ask } from '@tauri-apps/plugin-dialog';
+import { readEditorFile } from './terminal/pty';
+import { CompareHolds } from './editor/compare';
+import { clientChanged } from './shell/clientChange';
+import { ChoiceDialog } from './shell/ChoiceDialog';
+import { createChoiceBroker, type ChoiceRequest } from './shell/choice';
+import { nextStart, type StartFrame } from './shell/playedWorld';
+import { loadScene } from './shell/sceneLoad';
+import { createSceneSaver, probePlayed, type SaveOptions, type SaveResult } from './shell/sceneSave';
+import { generatorOf, saveGate, type GeneratorState } from './shell/sceneList';
+import { saveFindings } from './shell/saveResult';
 
 /** The editor's play/edit toggle (Plan/phase-6-editing.md design decision #6). Edit mode pausing the
  *  sim is an editor convention enforced here, not by the engine -- a running world stays editable
@@ -231,12 +250,43 @@ export default function App() {
   const [activeView, setActiveView] = useState('level-designer');
 
   const [mode, setMode] = useState<EditorMode>('play');
+  // What a reply handler reads; written with the state, ahead of the render.
+  const modeRef = useRef<EditorMode>(mode);
+  const changeMode = useCallback((next: EditorMode): void => {
+    modeRef.current = next;
+    setMode(next);
+  }, []);
   const [selection, setSelection] = useState<EntityId | null>(null);
   // The human's placed 3D pointer (a virtual "here" marker, world coords) — an editor concept, not a
   // scene entity. The viewport places/refines it; App persists it for the status bar + context bridge.
   const [pointer, setPointer] = useState<readonly [number, number, number] | null>(null);
-  const [dirty, setDirty] = useState(false);
-  const [savePath, setSavePath] = useState('');
+  // The unsaved mark and the save path (`shell/session.ts`). The ref is what async callbacks read;
+  // the state is its mirror for the render.
+  const workRef = useRef(INITIAL_SESSION);
+  const [work, setWork] = useState(INITIAL_SESSION);
+  const dispatchWork = useCallback((event: SessionEvent): void => {
+    workRef.current = reduceSession(workRef.current, event);
+    setWork(workRef.current);
+  }, []);
+  const dirty = isDirty(work);
+  const savePath = work.savePath;
+  // The newest sim frame the live client has delivered, to tell a new engine from the old one.
+  const seenFrameRef = useRef<number | null>(null);
+  // Late-bound: the question needs `saveScene`, defined further down.
+  const leaveRef = useRef<(exit: Exit) => Promise<boolean>>(async () => false);
+  const confirmLeave = useCallback((exit: Exit) => leaveRef.current(exit), []);
+  const confirmDocument = useCallback(() => confirmLeave('view'), [confirmLeave]);
+  const selectView = useCallback(
+    async (id: string): Promise<void> => {
+      if (id !== activeView && (await confirmLeave('view'))) {
+        setActiveView(id);
+      }
+    },
+    [activeView, confirmLeave],
+  );
+  // Texts a closed view could not write; dismissing hides the banner, never the text.
+  const keptTexts = useSyncExternalStore(openFiles.subscribe, openFiles.kept);
+  const [dismissedTexts, setDismissedTexts] = useState<ReadonlySet<KeptText>>(new Set());
 
   // The host's checkout root — the anchor a checkout-relative project dir resolves against. `null`
   // until `editor_paths` answers, and forever in the browser dev page, which has no host.
@@ -314,15 +364,20 @@ export default function App() {
   // The editor's ONE project switch point (`shell/projectSwitch.ts`, decision 4): every
   // host-spawned, project-bound process is stopped here before the new project is committed. The
   // browser dev page has no stage host at all, so its deps report everything already stopped.
-  const switchProjectDir = useCallback(
-    (dir: string): Promise<void> =>
+  const switchWith = useCallback(
+    (dir: string, confirm: () => Promise<boolean>): Promise<void> =>
       switchProject(dir, projectDir, {
+        confirmLeave: confirm,
         stageStatus: isTauri() ? stageStatus : async () => ({ phase: 'stopped' as StagePhase }),
         stageStop: isTauri() ? stageStop : async () => {},
         dropSession: () => dropSessionRef.current(),
         commit,
       }),
     [projectDir, commit],
+  );
+  const switchProjectDir = useCallback(
+    (dir: string) => switchWith(dir, () => confirmLeave('switch')),
+    [switchWith, confirmLeave],
   );
   // One boot-time pass, once the root is known: a `--project` launch argument wins over whatever is
   // stored, persisted the same way any project directory is (`pickProjectDir`); otherwise the
@@ -342,13 +397,14 @@ export default function App() {
     projectDirProbedRef.current = true;
     const picked = pickProjectDir(storedProjectDir, launchProjectRef.current, repoRoot);
     if (picked !== storedProjectDir) {
-      void switchProjectDir(resolveProjectDir(picked, repoRoot)).finally(() => setBootProbed(true));
+      // Nothing was opened yet, so there is nothing to ask about.
+      void switchWith(resolveProjectDir(picked, repoRoot), async () => true).finally(() => setBootProbed(true));
     } else {
       // No launch argument and nothing stored: there is no project, so a bare launch lands on the picker.
       if (picked === '') setSwitcherOpen(true);
       setBootProbed(true);
     }
-  }, [repoRoot, storedProjectDir, switchProjectDir]);
+  }, [repoRoot, storedProjectDir, switchWith]);
 
   // The current project, validated through `project_info` on every change — a switcher choice
   // included, so correcting a bad path re-validates rather than trusting the new string blindly.
@@ -411,11 +467,21 @@ export default function App() {
   // (e.g. a missing texture, L1101), which otherwise leaves the viewport silently stuck at "waiting
   // for frames…". Surfacing it as a banner makes the stall self-explaining. Latest-wins, dismissible.
   const [logDiagnostic, setLogDiagnostic] = useState<DiagnosticView | null>(null);
-  // Request ids of *our own* in-flight `scene.save`s, registered before each is sent, so the resulting
-  // `scene.changed` is recognized as ours (clear dirty, keep the stack). See the effect below.
-  const ownSaveIdsRef = useRef(new Map<number, string>());
-  // Mirrors `savePath` for the `scene.changed` handler, whose effect deps are `[client]`.
-  const savePathRef = useRef('');
+  // What `sceneSave.ts` needs from the session: where the world last equalled the file, a counter
+  // that moves when the world or the connection is replaced, and the comparisons held on it.
+  const startFrameRef = useRef<StartFrame>(null);
+  const sceneEpochRef = useRef(0);
+  const [compareHolds] = useState(() => new CompareHolds());
+  const [saver] = useState(createSceneSaver);
+  // The frame an exit's dialog probed, confirmed by its "Save anyway".
+  const exitFrameRef = useRef<number | null>(null);
+  // A refused save (the file changed on disk since this session loaded or saved it) waits here for
+  // the human's choice; nothing was written.
+  const [saveConflict, setSaveConflict] = useState(false);
+  useEffect(() => setSaveConflict(false), [savePath]);
+  const [question, setQuestion] = useState<ChoiceRequest | null>(null);
+  const [choices] = useState(() => createChoiceBroker(setQuestion));
+  const choose = choices.choose;
 
   // Gates every dial: Disconnect, a project switch and the unmount invalidate it, so a handshake
   // that finishes afterwards is closed, never promoted.
@@ -429,6 +495,7 @@ export default function App() {
   }, []);
 
   const teardown = useCallback(() => {
+    dispatchWork({ type: 'detached', frame: seenFrameRef.current });
     dialGateRef.current.invalidate();
     clearReconnectTimer();
     reconnectRef.current = CONNECTED;
@@ -438,24 +505,63 @@ export default function App() {
     clientRef.current = null;
     setClient(null);
     setHello(null);
-    // A fresh connection starts from a clean slate: play mode, nothing selected, nothing dirty. The
-    // save path is deliberately kept -- it's tied to a scene path on disk, not to the connection.
-    setMode('play');
+    // A fresh connection starts from a clean slate: play mode, nothing selected. The save path is
+    // deliberately kept -- it's tied to a scene path on disk, not to the connection.
+    changeMode('play');
     setSelection(null);
     setPointer(null);
-    setDirty(false);
     setUndoError(null);
     setLogDiagnostic(null);
     setSessionError(null);
     setFrameStatus(NO_FRAMES);
     setEntityCount(0);
     setSceneBase(null);
-  }, [clearReconnectTimer]);
+  }, [clearReconnectTimer, dispatchWork, changeMode]);
 
   // The project's own game, host-spawned at the game slot (decision 5, `Plan/editor-open-project.md`).
   // `validProject` narrows out the `{ error }` arm so callers never start a game on a project
   // that failed to validate.
   const validProject = project !== null && !('error' in project) ? project : null;
+  // The content root the booted scene resolves paths against — the scene's own directory
+  // (`builder.rs`'s `load_scene_file`), not a hardcoded `<project>/scenes`. `validProject.dir ===
+  // projectDir` guards the same lag `gameStartedForRef` guards against: a switch's `project_info`
+  // answer for the OLD directory must not compute a root under the NEW one. `''` (never rendered by
+  // `ScenePicker`) until a validated project answers.
+  const sceneRoot =
+    validProject !== null && validProject.dir === projectDir
+      ? join(validProject.dir, dirname(validProject.defaultScene))
+      : '';
+  // The loaded scene's generator, read from its file through the host (no protocol call): a scene
+  // bearing `generated_from:` is never saved. Save stays off while the read is pending or failed
+  // (`GeneratorState`); a new connection reads again. Off the host there is no file to read, so the
+  // scene counts as hand-authored.
+  const [generator, setGenerator] = useState<GeneratorState>({ kind: 'unknown' });
+  useEffect(() => {
+    if (!isTauri()) {
+      setGenerator({ kind: 'none' });
+      return;
+    }
+    setGenerator({ kind: 'unknown' });
+    if (sceneRoot === '' || savePath.trim() === '') {
+      return;
+    }
+    let cancelled = false;
+    readEditorFile(`${sceneRoot}/${savePath}`)
+      .then((text) => {
+        if (!cancelled) {
+          const script = generatorOf(text);
+          setGenerator(script === null ? { kind: 'none' } : { kind: 'generated', script });
+        }
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) {
+          setGenerator({ kind: 'error', message: err instanceof Error ? err.message : String(err) });
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [sceneRoot, savePath, client]);
   const [gameStatus, setGameStatus] = useState<StageStatus>(GAME_STOPPED);
   // A `stageStart` rejection (missing manifest, no cargo) — the host never reports these as a status
   // event, same as the stages' own `stageError`.
@@ -494,14 +600,20 @@ export default function App() {
       if (!isTauri() || validProject === null) {
         return;
       }
-      setGameError(null);
       try {
+        if (replace && !(await confirmLeave('restart'))) {
+          return;
+        }
+        setGameError(null);
         setGameStatus(await stageStart(GAME_SLOT, gameOpts(validProject.dir, validProject.defaultScene), replace));
+        if (replace) {
+          dispatchWork({ type: 'forget' });
+        }
       } catch (e: unknown) {
         setGameError(String(e));
       }
     },
-    [validProject],
+    [validProject, confirmLeave, dispatchWork],
   );
 
   // Runs the game once per `projectDir`, the moment `project_info` validates it — never a second
@@ -524,12 +636,21 @@ export default function App() {
   // The switch point's `dropSession` hook (wired through `dropSessionRef` above): a real switch
   // drops the main session unconditionally, whatever it is attached to (decision 4).
   const dropSession = useCallback((): void => {
+    // The switch was confirmed, and it stops the game that held any edits.
+    dispatchWork({ type: 'forget' });
+    compareHolds.clear();
     teardown();
     setState('idle');
-  }, [teardown]);
+  }, [teardown, dispatchWork, compareHolds]);
   useEffect(() => {
     dropSessionRef.current = dropSession;
   }, [dropSession]);
+
+  // Our own load replaced the world the history describes; `scene.changed` may come later.
+  const forgetHistory = useCallback((): void => {
+    historyRef.current.clear();
+    bumpHistory();
+  }, []);
 
   // The undo stack is meaningless across a connection boundary: a new engine (or a reconnect) hands
   // out its own entity ids, so drop the history whenever the client changes or goes away. Runs on
@@ -537,10 +658,18 @@ export default function App() {
   useEffect(() => {
     historyRef.current.clear();
     bumpHistory();
-    ownSaveIdsRef.current.clear();
+    const next = clientChanged(
+      { start: startFrameRef.current, epoch: sceneEpochRef.current },
+      compareHolds,
+      client,
+      workRef.current.frame,
+    );
+    startFrameRef.current = next.start;
+    sceneEpochRef.current = next.epoch;
+    setSaveConflict(false);
     contextComponentNamesRef.current = null;
     historyRef.current.setEntityRefs(null);
-  }, [client]);
+  }, [client, compareHolds]);
 
   // Context bridge (Plan/editor-views.md Slice #1, step 4): keep `<projectDir>/.ludion/editor-
   // context.json` current so a persona resolves "here/this" against the human's live selection. It
@@ -698,11 +827,17 @@ export default function App() {
       void refreshSceneBase(client);
       // Another client may reuse one of our request ids, so an own save matches by id and the path
       // it sent. See `sceneChangeOutcome`.
-      const outcome = sceneChangeOutcome(event.data, ownSaveIdsRef.current, savePathRef.current);
-      if (outcome.ownSaveId !== null) {
-        ownSaveIdsRef.current.delete(outcome.ownSaveId);
-      }
+      const ownSaves = new Map([...workRef.current.sent].map(([id, save]) => [id, save.path]));
+      const outcome = sceneChangeOutcome(event.data, ownSaves, workRef.current.savePath);
+      startFrameRef.current = nextStart(startFrameRef.current, {
+        type: 'changed',
+        kind: event.data.kind,
+        frame: typeof event.frame === 'number' ? event.frame : null,
+      });
       if (outcome.resetEditState) {
+        sceneEpochRef.current += 1;
+        compareHolds.clear();
+        setSaveConflict(false);
         historyRef.current.clear();
         bumpHistory();
         setSelection(null);
@@ -710,13 +845,7 @@ export default function App() {
         setPointer(null);
         setUndoError(null);
       }
-      if (outcome.clearDirty) {
-        setDirty(false);
-      }
-      if (outcome.savePath !== null) {
-        savePathRef.current = outcome.savePath;
-        setSavePath(outcome.savePath);
-      }
+      dispatchWork({ type: 'changed', outcome });
     });
 
     // A failed subscribe here just means dirty-tracking degrades to save-triggered clears only;
@@ -727,30 +856,42 @@ export default function App() {
       offEvent();
       sub.close();
     };
-  }, [client, refreshSceneBase]);
+  }, [client, refreshSceneBase, compareHolds, dispatchWork]);
 
-  // Opens a base layer through the scene picker's discard-confirm path.
-  const handleOpenBase = useCallback(
+  // The one scene load: the picker, Open base and both Reload buttons.
+  const loadMainScene = useCallback(
     async (path: string): Promise<void> => {
       const active = clientRef.current;
       if (active === null) {
         return;
       }
-      try {
-        const outcome = await pickScene(path, {
-          dirty,
-          savePath,
-          confirm: (message) => ask(message, { title: 'Discard changes?', kind: 'warning' }),
-          load: (p) => active.call({ method: 'scene.load', params: { path: p } }),
-        });
-        if (outcome === 'loaded') {
+      await loadScene({
+        load: async () => {
+          await active.call({ method: 'scene.load', params: { path } });
           setSessionError(null);
-        }
+        },
+        mode: () => modeRef.current,
+        pause: () => active.call({ method: 'sim.pause' }),
+        resume: () => active.call({ method: 'sim.resume' }),
+        pauseFailed: (error) => {
+          changeMode('play');
+          setSessionError(toDiagnostic(error));
+        },
+      });
+    },
+    [changeMode],
+  );
+
+  // Opens a base layer through the scene picker's own path.
+  const handleOpenBase = useCallback(
+    async (path: string): Promise<void> => {
+      try {
+        await pickScene(path, { confirm: () => confirmLeave('scene'), load: loadMainScene });
       } catch (err) {
         setSessionError(toDiagnostic(err));
       }
     },
-    [dirty, savePath],
+    [confirmLeave, loadMainScene],
   );
 
   // Subscribe to the engine's `log` channel and surface warn/error entries as a banner. Its whole
@@ -785,6 +926,14 @@ export default function App() {
     };
   }, [client]);
 
+  // A write reported after an undo or redo may still name the ids that step replaced.
+  const followRemaps = useCallback((): void => {
+    const active = clientRef.current;
+    for (const { from, to } of active === null ? [] : gateFor(active).remaps()) {
+      historyRef.current.remap(from, to);
+    }
+  }, []);
+
   // Every successful mutation the inspector reports becomes an undo entry (when its shape is one we
   // record) and marks the scene dirty. `mutationToEntry` returns null for anything unrecognized; the
   // scene still changed, so dirty is set regardless.
@@ -792,10 +941,11 @@ export default function App() {
     const entry = mutationToEntry(report);
     if (entry !== null) {
       historyRef.current.push(entry);
+      followRemaps();
       bumpHistory();
     }
-    setDirty(true);
-  }, []);
+    dispatchWork({ type: 'edit' });
+  }, [dispatchWork, followRemaps]);
 
   // A destroy records its cascaded subtree (one `entity.destroy` whose response lists the
   // descendants) as ONE undoable group, so a single Ctrl+Z restores the entire subtree.
@@ -807,10 +957,11 @@ export default function App() {
     }
     if (entries.length > 0) {
       historyRef.current.pushGroup(entries);
+      followRemaps();
       bumpHistory();
     }
-    setDirty(true);
-  }, []);
+    dispatchWork({ type: 'edit' });
+  }, [dispatchWork, followRemaps]);
 
   // Shared tail for spawn and duplicate: record the (single) spawn as an undo entry, then either
   // surface the failure or select the fresh entity. Both ops return the same `EntityOpResult` shape.
@@ -876,57 +1027,50 @@ export default function App() {
   // only this collapsed value-at-mousedown → value-at-release pair is recorded.
   const handleEditEntry = useCallback((entry: UndoEntry): void => {
     historyRef.current.push(entry);
+    followRemaps();
     bumpHistory();
-    setDirty(true);
-  }, []);
+    dispatchWork({ type: 'edit' });
+  }, [dispatchWork, followRemaps]);
 
   // A hierarchy reparent reports its whole undo group (reparent + exact local Transform) as ONE step.
   const handleEditGroup = useCallback((entries: UndoEntry[]): void => {
     historyRef.current.pushGroup(entries);
+    followRemaps();
     bumpHistory();
-    setDirty(true);
-  }, []);
+    dispatchWork({ type: 'edit' });
+  }, [dispatchWork, followRemaps]);
 
   // The first preview set of a drag marks the scene dirty on its own — a later cancel restores the
   // values but the engine did record real sets, so keeping dirty is the honest state.
-  const handleDirty = useCallback((): void => setDirty(true), []);
+  const handleDirty = useCallback((): void => dispatchWork({ type: 'edit' }), [dispatchWork]);
 
-  // Undo/redo run the executor against the live client. These deliberately do NOT flow through
-  // `handleMutation` -- the executor's own inverse/redo commands must not be re-pushed as new edits
-  // (and the inspector never sees them anyway). On success: mark dirty, and if a respawn remapped an
-  // id, follow the selection onto the new handle. On failure: surface the diagnostic. On null (empty
-  // stack): nothing.
+  // Undo/redo run the executor inside the client's edit gate. These deliberately do NOT flow through
+  // `handleMutation` -- the executor's own inverse/redo commands must not be re-pushed as new edits.
+  // The report is applied before the gate lets held writes go, so a held save counts after it.
   const runStep = useCallback(
     async (step: typeof executeUndo): Promise<void> => {
       const active = clientRef.current;
       if (active === null) {
         return;
       }
-      if (historyRef.current.entityRefs === null) {
-        try {
-          historyRef.current.setEntityRefs(await loadEntityRefs((cmd) => active.call(cmd)));
-        } catch (err) {
-          setUndoError(toDiagnostic(err));
-          return;
+      await gateFor(active).step(async (raw) => {
+        const report = await runUndoStep(historyRef.current, step, raw);
+        bumpHistory();
+        if (report.stepped) {
+          setUndoError(report.diagnostic);
+          if (report.edited) {
+            dispatchWork({ type: 'edit' });
+          }
+          compareHolds.remap(report.remaps, report.refs);
+          // A group step can respawn several entities; follow the selection through each substitution.
+          for (const { from, to } of report.remaps) {
+            setSelection((current) => (current !== null && sameEntity(current, from) ? to : current));
+          }
         }
-      }
-      const result = await step(historyRef.current, (cmd) => active.call(cmd));
-      bumpHistory();
-      if (result === null) {
-        return;
-      }
-      if (result.ok) {
-        setDirty(true);
-        setUndoError(null);
-        // A group step can respawn several entities; follow the selection through each substitution.
-        for (const { from, to } of result.remaps) {
-          setSelection((current) => (current !== null && sameEntity(current, from) ? to : current));
-        }
-      } else {
-        setUndoError(toDiagnostic(result.error));
-      }
+        return report;
+      });
     },
-    [],
+    [dispatchWork, compareHolds],
   );
 
   const handleUndo = useCallback(() => runStep(executeUndo), [runStep]);
@@ -959,14 +1103,162 @@ export default function App() {
     [mode, handleEditGroup],
   );
 
-  // Registers our own `scene.save` request id before it is sent so the resulting `scene.changed` is
-  // recognized as ours. Returns a cancel fn the save path calls if the command is rejected.
-  const handleSaveStarted = useCallback((requestId: number, path: string): (() => void) => {
-    ownSaveIdsRef.current.set(requestId, path);
+  // The one save, shared by every way of asking for it.
+  const saveScene = useCallback(
+    async (options: SaveOptions = {}): Promise<SaveResult> => {
+      const active = clientRef.current;
+      if (active === null) {
+        return { kind: 'refused', reason: null };
+      }
+      const epoch = sceneEpochRef.current;
+      let sentId: number | null = null;
+      const result = await saver(
+        {
+          path: savePath,
+          generator,
+          dirty,
+          startFrame: () => startFrameRef.current,
+          scene: () => sceneEpochRef.current,
+          onPlayedConfirmed: (frame) => {
+            startFrameRef.current = nextStart(startFrameRef.current, { type: 'confirmed', frame });
+          },
+          settleCompare: () => compareHolds.settle(),
+          load: loadMainScene,
+          call: (command, onRequestId) => active.callFull(command, onRequestId),
+          choose,
+          // Registered before the send, so the resulting `scene.changed` is recognized as ours.
+          onSaveStarted: (id, path) => {
+            sentId = id;
+            dispatchWork({ type: 'sent', id, path });
+            return () => dispatchWork({ type: 'rejected', id });
+          },
+        },
+        options,
+      );
+      switch (result.kind) {
+        case 'saved':
+          if (sceneEpochRef.current === epoch) {
+            startFrameRef.current = nextStart(startFrameRef.current, { type: 'saved', frame: result.frame });
+          }
+          setSaveConflict(false);
+          setSessionError(saveFindings(result.body));
+          if (sentId !== null) {
+            dispatchWork({ type: 'saved', id: sentId });
+          }
+          break;
+        case 'conflict':
+          setSessionError(null);
+          setSaveConflict(true);
+          break;
+        case 'failed':
+          setSessionError(toDiagnostic(result.error));
+          break;
+        case 'refused':
+          if (result.reason !== null) {
+            setSessionError({ code: null, message: result.reason, help: null });
+          }
+          break;
+        case 'cancelled':
+          break;
+      }
+      return result;
+    },
+    [saver, savePath, generator, dirty, compareHolds, choose, dispatchWork, loadMainScene],
+  );
+
+  // The question every way out asks (`shell/leave.ts`), rebuilt each render so that it reads the
+  // present scene, path and client.
+  const leaveDeps: LeaveDeps = {
+    flush: () => openFiles.flushAll(),
+    session: () => workRef.current,
+    entries: () => unsavedList.entries(),
+    closes: openFiles.isOpen,
+    terminals: () =>
+      VIEWS.flatMap((view) => listSessions(view.id))
+        .filter((terminal) => !terminal.exited)
+        .map((terminal) => terminal.label),
+    canSave: () => clientRef.current?.isConnected === true && saveGate(savePath, generator).canSave,
+    scene: () => sceneEpochRef.current,
+    probePlayed: async () => {
+      exitFrameRef.current = null;
+      const active = clientRef.current;
+      if (active === null) {
+        return true;
+      }
+      const world = await probePlayed({
+        call: (command) => active.callFull(command),
+        startFrame: () => startFrameRef.current,
+      });
+      exitFrameRef.current = world.frame;
+      return world.played;
+    },
+    choose,
+    save: (playedAccepted) => saveScene({ playedAccepted, playedFrame: exitFrameRef.current }),
+    report: (message) => setSessionError({ code: null, message, help: null }),
+  };
+  const leaveDepsRef = useRef(leaveDeps);
+  leaveDepsRef.current = leaveDeps;
+  // One for the app's life: it remembers whether a question is open.
+  const [leave] = useState(() =>
+    createLeave({
+      flush: () => leaveDepsRef.current.flush(),
+      session: () => leaveDepsRef.current.session(),
+      entries: () => leaveDepsRef.current.entries(),
+      closes: (entry) => leaveDepsRef.current.closes(entry),
+      terminals: () => leaveDepsRef.current.terminals(),
+      canSave: () => leaveDepsRef.current.canSave(),
+      scene: () => leaveDepsRef.current.scene(),
+      probePlayed: () => leaveDepsRef.current.probePlayed(),
+      choose: (request) => leaveDepsRef.current.choose(request),
+      save: (playedAccepted) => leaveDepsRef.current.save(playedAccepted),
+      report: (message) => leaveDepsRef.current.report(message),
+    }),
+  );
+  leaveRef.current = leave;
+
+  // The window's close request: the title bar button, Alt+F4 and Cmd+Q all arrive here.
+  useEffect(() => {
+    if (!isTauri()) {
+      return;
+    }
+    let cancelled = false;
+    let unlisten: (() => void) | null = null;
+    const handle = createCloseHandler({
+      confirmLeave: () => leaveRef.current('close'),
+      ask: (message) => ask(message, { title: 'Close the editor?', kind: 'warning' }),
+    });
+    getCurrentWindow()
+      .onCloseRequested(async (event) => {
+        // A listener on its way out must not let the window go: the live one decides.
+        if (cancelled) {
+          event.preventDefault();
+          return;
+        }
+        await handle(event);
+      })
+      .then((off) => {
+        if (cancelled) {
+          off();
+        } else {
+          unlisten = off;
+        }
+      })
+      // Without a listener the window closes without asking.
+      .catch((e: unknown) => console.error(`onCloseRequested failed: ${String(e)}`));
     return () => {
-      ownSaveIdsRef.current.delete(requestId);
+      cancelled = true;
+      unlisten?.();
     };
   }, []);
+
+  const reloadScene = useCallback(async (): Promise<void> => {
+    try {
+      await loadMainScene(savePath);
+      setSaveConflict(false);
+    } catch (err) {
+      setSessionError(toDiagnostic(err));
+    }
+  }, [savePath, loadMainScene]);
 
   // Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z, edit mode only, and never when focus is in a text field (native
   // text-editing undo must keep working in the inspector's drafts).
@@ -1004,21 +1296,45 @@ export default function App() {
   // dispatches `lost` only while it is still the active client, so a superseded socket closing is inert.
   const promoteClient = useCallback((next: ProtocolClient, nextHello: ServerHello) => {
     clientRef.current = next;
+    seenFrameRef.current = null;
+    next.onFrame((frame) => {
+      seenFrameRef.current = frame.header.frameIndex;
+    });
+    next.onEvent((event) => {
+      if (typeof event.frame === 'number') {
+        seenFrameRef.current = event.frame;
+      }
+    });
     next.onClose(() => {
       if (clientRef.current === next) {
+        dispatchWork({ type: 'frame', frame: seenFrameRef.current });
         dispatchRef.current({ type: 'lost' });
       }
     });
+    const target = next.url ?? '';
+    dispatchWork({ type: 'attached', url: target });
+    // Unsaved edits: ask the engine its frame, to know whether it is still the one that holds them.
+    if (isDirty(workRef.current)) {
+      next.callFull({ method: 'sim.hash' }).then(
+        ({ frame }) => {
+          if (frame !== null && clientRef.current === next) {
+            dispatchWork({ type: 'probed', url: target, frame });
+          }
+        },
+        // Unknown is not lost: the mark stays.
+        (e: unknown) => console.warn(`sim.hash failed: ${String(e)}`),
+      );
+    }
     setClient(next);
     setHello(nextHello);
     setSchemaDrift(schemaMismatch(SCHEMA_HASH, nextHello.schema_hash));
-  }, []);
+  }, [dispatchWork]);
 
   // One reconnect attempt (a `connect` effect): open a fresh socket, run the handshake, and classify
   // the outcome for the machine: a failure is an ordinary retry; success promotes the client. Kept
   // off `clientRef`/`reconnectRef` reads directly so the machine stays the single driver.
   const attemptReconnect = useCallback(async () => {
-    const next = new ProtocolClient();
+    const next = gateClient(new ProtocolClient(), () => sceneEpochRef.current, forgetHistory);
     const outcome = await dial(next, url, dialGateRef.current);
     if (outcome.kind === 'superseded') {
       return;
@@ -1030,7 +1346,7 @@ export default function App() {
     clientRef.current?.close(); // drop the dead client we're replacing (no-op if already closed)
     promoteClient(next, outcome.hello);
     dispatchRef.current({ type: 'succeeded' });
-  }, [url, promoteClient]);
+  }, [url, promoteClient, forgetHistory]);
 
   // The driver: fold an event through the pure machine, mirror the phase for the render, and run each
   // effect (arm the backoff timer / start a connect attempt). All timer + socket I/O lives here; the
@@ -1040,6 +1356,9 @@ export default function App() {
       const { phase, effects } = reduce(reconnectRef.current, event, DEFAULT_BACKOFF, Date.now());
       reconnectRef.current = phase;
       setReconnectPhase(phase);
+      if (phase.kind === 'failed') {
+        dispatchWork({ type: 'retriesEnded' });
+      }
       for (const effect of effects) {
         if (effect.type === 'schedule') {
           clearReconnectTimer();
@@ -1049,7 +1368,7 @@ export default function App() {
         }
       }
     },
-    [attemptReconnect, clearReconnectTimer],
+    [attemptReconnect, clearReconnectTimer, dispatchWork],
   );
   // Keep the late-bound dispatch pointing at the live closure so async timer/socket callbacks use it.
   useEffect(() => {
@@ -1070,7 +1389,7 @@ export default function App() {
       reconnectRef.current = CONNECTED;
       setReconnectPhase(CONNECTED);
 
-      const next = new ProtocolClient();
+      const next = gateClient(new ProtocolClient(), () => sceneEpochRef.current, forgetHistory);
       void dial(next, target, dialGateRef.current).then((outcome) => {
         if (outcome.kind === 'superseded') {
           return;
@@ -1085,7 +1404,7 @@ export default function App() {
         setState('connected');
       });
     },
-    [clearReconnectTimer, promoteClient],
+    [clearReconnectTimer, promoteClient, forgetHistory],
   );
 
   const handleConnect = useCallback(
@@ -1096,10 +1415,18 @@ export default function App() {
     [url, connectTo],
   );
 
-  const handleDisconnect = useCallback(() => {
+  const handleDisconnect = useCallback(async () => {
+    try {
+      if (!(await confirmLeave('disconnect'))) {
+        return;
+      }
+    } catch (err) {
+      setSessionError(toDiagnostic(err));
+      return;
+    }
     teardown();
     setState('idle');
-  }, [teardown]);
+  }, [confirmLeave, teardown]);
 
   // Clear any armed backoff timer if the whole app unmounts mid-reconnect.
   useEffect(
@@ -1119,6 +1446,13 @@ export default function App() {
   // ref an attach would retry forever on the same listening status — or undo the very Disconnect the
   // human just asked for. Set before `connectTo`, so a second run before it resolves is a no-op too.
   const lastAutoAttachedRef = useRef<StageStatus | null>(null);
+  // A game that died took its unsaved edits with it. Keyed on the status alone, so a stale `exited`
+  // cannot take the mark of whatever answers at that url later.
+  useEffect(() => {
+    if ((gameStatus.phase === 'exited' || gameStatus.phase === 'failed') && gameStatus.url !== null) {
+      dispatchWork({ type: 'gameExited', url: gameStatus.url });
+    }
+  }, [gameStatus, dispatchWork]);
   useEffect(() => {
     if (!isTauri()) {
       return;
@@ -1146,303 +1480,325 @@ export default function App() {
   const sceneName = docParts(savePath).scene;
   const projectName = project !== null && 'name' in project ? project.name : null;
   const openProjectSwitcher = useCallback(() => setSwitcherOpen(true), []);
-  // The content root the booted scene resolves paths against — the scene's own directory
-  // (`builder.rs`'s `load_scene_file`), not a hardcoded `<project>/scenes`. `validProject.dir ===
-  // projectDir` guards the same lag `gameStartedForRef` guards against: a switch's `project_info`
-  // answer for the OLD directory must not compute a root under the NEW one. `''` (never rendered by
-  // `ScenePicker`) until a validated project answers.
-  const sceneRoot =
-    validProject !== null && validProject.dir === projectDir
-      ? join(validProject.dir, dirname(validProject.defaultScene))
-      : '';
+  const { canSave, title: saveTitle } = saveGate(savePath, generator);
   // The connect panel's run-game card. Outside Tauri there is no host to spawn a game with, so the
   // panel gets no `game` prop at all rather than a card with no working actions.
   const gameCardResult = gameCard({ projectName, status: gameStatus, error: gameError, connection: state });
 
   return (
-    <div className="app">
-      <Titlebar
-        scenePath={savePath}
-        project={project}
-        projectDir={projectDir}
-        repoRoot={repoRoot ?? ''}
-        recents={recents}
-        open={switcherOpen}
-        onOpenChange={setSwitcherOpen}
-        onSwitch={switchProjectDir}
-      />
-      <ViewSwitcher active={activeView} onSelect={setActiveView} />
-      {/* The session strip is the live session's own controls (mode, save, undo, disconnect), so
-          it has nothing to show — and nothing to act on — without one. */}
-      {session !== null && (
-        <SessionStrip
-          client={session.client}
-          hello={session.hello}
-          url={url}
-          sceneRoot={sceneRoot}
-          onDisconnect={handleDisconnect}
+    <DocumentGate.Provider value={confirmDocument}>
+      <div className="app">
+        <Titlebar
+          scenePath={savePath}
+          project={project}
+          projectDir={projectDir}
+          repoRoot={repoRoot ?? ''}
+          recents={recents}
+          open={switcherOpen}
+          onOpenChange={setSwitcherOpen}
+          onSwitch={switchProjectDir}
+        />
+        <ViewSwitcher active={activeView} onSelect={(id) => void selectView(id)} />
+        {/* The session strip is the live session's own controls (mode, save, undo, disconnect), so
+            it has nothing to show — and nothing to act on — without one. */}
+        {session !== null && (
+          <SessionStrip
+            client={session.client}
+            hello={session.hello}
+            url={url}
+            sceneRoot={sceneRoot}
+            onLoadScene={loadMainScene}
+            onDisconnect={() => void handleDisconnect()}
+            onLeaveScene={() => confirmLeave('scene')}
+            mode={mode}
+            onModeChange={changeMode}
+            dirty={dirty}
+            savePath={savePath}
+            canSave={canSave}
+            saveTitle={saveTitle}
+            conflict={saveConflict}
+            onSave={(force) => void saveScene({ force })}
+            onReload={() => void reloadScene()}
+            canUndo={historyRef.current.canUndo}
+            canRedo={historyRef.current.canRedo}
+            onUndo={handleUndo}
+            onRedo={handleRedo}
+            onError={setSessionError}
+          />
+        )}
+        {/* A dedicated strip (collapses when empty) so a visible banner never steals the main row's
+            flex space. */}
+        <div className="app-banner">
+          <DiagnosticBanner diagnostic={schemaDrift} />
+          {connection === 'reconnecting' && (
+            <div className="reconnect-banner" role="status" aria-live="polite">
+              <span className="reconnect-spinner" aria-hidden="true" />
+              Reconnecting to the engine…
+            </div>
+          )}
+          {connection === 'failed' && (
+            <div className="reconnect-banner reconnect-failed" role="alert">
+              <span>Lost the connection to the engine and gave up reconnecting.</span>
+              <button type="button" className="reconnect-retry" onClick={handleRetry}>
+                Retry
+              </button>
+            </div>
+          )}
+          <DiagnosticBanner diagnostic={sessionError} onDismiss={() => setSessionError(null)} />
+          {work.notices.map((notice, index) => (
+            <DiagnosticBanner
+              key={`${notice.kind}:${notice.url}:${index}`}
+              diagnostic={{ code: null, message: noticeText(notice), help: null }}
+              onDismiss={() => dispatchWork({ type: 'dismiss', index })}
+            />
+          ))}
+          {keptTexts
+            .filter((kept) => !dismissedTexts.has(kept))
+            .map((kept) => (
+              <DiagnosticBanner
+                key={kept.path}
+                diagnostic={{
+                  code: null,
+                  message: `${kept.path} was not saved (${kept.error}). The editor keeps the text: open the file to see it.`,
+                  help: null,
+                }}
+                onDismiss={() => setDismissedTexts((seen) => new Set(seen).add(kept))}
+              />
+            ))}
+          <DiagnosticBanner diagnostic={undoError} onDismiss={() => setUndoError(null)} />
+          <DiagnosticBanner diagnostic={logDiagnostic} onDismiss={() => setLogDiagnostic(null)} />
+        </div>
+
+        {activeView === 'voxel-artist' ? (
+          /* The Voxel Artist owns its own engine (the host-spawned model stage), so it renders
+             whether or not a game session exists — and never reads `session`. */
+          <VoxelArtistView
+            projectDir={projectDir}
+            projectName={projectName}
+            onOpenProjectSwitcher={openProjectSwitcher}
+            viewId={activeView}
+            onVoxelContext={setVoxelContext}
+            onFrameStatus={setFrameStatus}
+            onStatusNote={setStatusNote}
+          />
+        ) : activeView === 'models' ? (
+          /* The Models view stands on the very same host-spawned model stage, so it too renders
+             whether or not a game session exists — and never reads `session`. */
+          <ModelsView
+            projectDir={projectDir}
+            projectName={projectName}
+            onOpenProjectSwitcher={openProjectSwitcher}
+            viewId={activeView}
+            onFrameStatus={setFrameStatus}
+            onStatusNote={setStatusNote}
+          />
+        ) : activeView === 'generation' ? (
+          /* The Generation view drives `ludion gen` as a subprocess (the host spawns it, exactly as
+             it spawns a stage engine), so it has no engine session at all — no `session`, no stage,
+             no frame stream. */
+          <GenerationView projectDir={projectDir} onStatusNote={setStatusNote} />
+        ) : activeView === 'effects-artist' ? (
+          /* The Effects view owns its own engine too (the host-spawned effects stage), so it renders
+             whether or not a game session exists — and never reads `session`. */
+          <EffectsView
+            projectDir={projectDir}
+            projectName={projectName}
+            onOpenProjectSwitcher={openProjectSwitcher}
+            viewId={activeView}
+            onFrameStatus={setFrameStatus}
+            onStatusNote={setStatusNote}
+          />
+        ) : session === null ? (
+          /* No game session: the shell still stands. The connect card takes the viewport slot and
+             the terminal drawer keeps its column, so a persona can be spawned (and can start the
+             very server this card is waiting for) before anything is connected. */
+          <div className="main-row">
+            <div className="col-center">
+              <ConnectPanel
+                url={url}
+                state={state}
+                error={error}
+                onUrlChange={setUrl}
+                onSubmit={handleConnect}
+                game={isTauri() ? gameCardResult : undefined}
+                onRunGame={() => void startGame(false)}
+                onAttachGame={() => connectTo(gameStatus.url ?? DEFAULT_URL)}
+                onReplace={() => void startGame(true)}
+              />
+            </div>
+            <div className="col col-term">
+              <TerminalDrawer
+                url={url}
+                viewId={activeView}
+                scenePath={sceneName ?? ''}
+                projectDir={projectDir}
+                projectName={projectName}
+                onOpenProjectSwitcher={openProjectSwitcher}
+              />
+            </div>
+          </div>
+        ) : activeView === 'game-designer' ? (
+          <GameDesignerView
+            client={session.client}
+            mode={mode}
+            selection={selection}
+            onSelect={setSelection}
+            onMutation={handleMutation}
+            onEntityCount={setEntityCount}
+            sceneName={sceneName}
+            selectionComponents={selectionComponents}
+            onEditEntry={handleEditEntry}
+            onEditGroup={handleEditGroup}
+            onDirty={handleDirty}
+            connection={connection}
+            onFrameStatus={setFrameStatus}
+            onCamera={setCameraContext}
+            pointer={pointer}
+            onPointerChange={setPointer}
+            url={url}
+            viewId={activeView}
+            projectDir={projectDir}
+            projectName={projectName}
+            onOpenProjectSwitcher={openProjectSwitcher}
+          />
+        ) : activeView === 'performance' ? (
+          /* The Performance view is the `profile` channel, which arms the engine's profiler by being
+             subscribed to, plus a small preview of the running game. No selection, no gizmo, no mutation
+             path — so none of that is threaded through it; `mode` is, because the preview forwards input
+             on the same play-mode gate every other frame surface uses. */
+          <PerformanceView
+            client={session.client}
+            mode={mode}
+            url={url}
+            sceneName={sceneName}
+            projectDir={projectDir}
+            onFrameStatus={setFrameStatus}
+          />
+        ) : activeView === 'lighter' ? (
+          <LighterView
+            client={session.client}
+            mode={mode}
+            selection={selection}
+            onSelect={setSelection}
+            onMutation={handleMutation}
+            sceneName={sceneName}
+            onLighterContext={setLighterContext}
+            sceneBase={sceneBase}
+            onOpenBase={(path) => void handleOpenBase(path)}
+            onEditEntry={handleEditEntry}
+            onDirty={handleDirty}
+            holds={compareHolds}
+            connection={connection}
+            onFrameStatus={setFrameStatus}
+            onCamera={setCameraContext}
+            pointer={pointer}
+            onPointerChange={setPointer}
+            url={url}
+            viewId={activeView}
+            projectDir={projectDir}
+            projectName={projectName}
+            onOpenProjectSwitcher={openProjectSwitcher}
+          />
+        ) : activeView === 'art-director' ? (
+          <ArtDirectorView
+            client={session.client}
+            mode={mode}
+            selection={selection}
+            onSelect={setSelection}
+            onMutation={handleMutation}
+            sceneName={sceneName}
+            onArtContext={setArtContext}
+            onEditEntry={handleEditEntry}
+            onDirty={handleDirty}
+            holds={compareHolds}
+            connection={connection}
+            onFrameStatus={setFrameStatus}
+            onCamera={setCameraContext}
+            pointer={pointer}
+            onPointerChange={setPointer}
+            url={url}
+            viewId={activeView}
+            projectDir={projectDir}
+            projectName={projectName}
+            onOpenProjectSwitcher={openProjectSwitcher}
+          />
+        ) : (
+          <div className="main-row">
+            {/* Left column: hierarchy over inspector. */}
+            <div className="col col-side col-side-level">
+              <HierarchyPanel
+                client={session.client}
+                mode={mode}
+                selection={selection}
+                onSelect={setSelection}
+                onEditGroup={handleEditGroup}
+                onEntityCount={setEntityCount}
+                sceneName={sceneName}
+                sceneBase={sceneBase}
+                onOpenBase={(path) => void handleOpenBase(path)}
+              />
+              <PrefabBrowser root={sceneRoot} mode={mode} onPlace={(rel, x, y) => void handlePlacePrefab(rel, x, y)} />
+              <Inspector
+                client={session.client}
+                selection={selection}
+                onMutation={handleMutation}
+                mode={mode}
+                sceneBase={sceneBase}
+                onOpenBase={(path) => void handleOpenBase(path)}
+              />
+            </div>
+
+            {/* Center column: viewport (+ relocated editor controls) over the kit shelf. */}
+            <div className="col-center">
+              <Viewport
+                client={session.client}
+                mode={mode}
+                selection={selection}
+                onSelect={setSelection}
+                onEditEntry={handleEditEntry}
+                onDirty={handleDirty}
+                connection={connection}
+                scenePath={sceneName}
+                onFrameStatus={setFrameStatus}
+                onCamera={setCameraContext}
+                pointer={pointer}
+                onPointerChange={setPointer}
+                placeResolverRef={placeResolverRef}
+                selectionLocked={inheritedFrom(sceneBase, selection) !== null}
+              />
+              <PalettePanel
+                mode={mode}
+                selection={selection}
+                onSpawn={(command) => void handleSpawn(command)}
+                onDuplicate={() => void handleDuplicate()}
+                onDestroy={() => void handleDestroy()}
+                selectionLocked={selection !== null && !canEditSelection(sceneBase, [selection])}
+              />
+            </div>
+
+            {/* Right column: the persona terminal drawer (peer-client `claude` instances). */}
+            <div className="col col-term">
+              <TerminalDrawer
+                url={url}
+                viewId="level-designer"
+                scenePath={sceneName ?? ''}
+                projectDir={projectDir}
+                projectName={projectName}
+                onOpenProjectSwitcher={openProjectSwitcher}
+              />
+            </div>
+          </div>
+        )}
+
+        <StatusBar
           mode={mode}
-          onModeChange={setMode}
           dirty={dirty}
-          savePath={savePath}
-          onSaved={() => setDirty(false)}
-          onSaveStarted={handleSaveStarted}
-          canUndo={historyRef.current.canUndo}
-          canRedo={historyRef.current.canRedo}
-          onUndo={handleUndo}
-          onRedo={handleRedo}
-          onError={setSessionError}
+          entityCount={entityCount}
+          pointer={pointer}
+          note={statusNote}
         />
-      )}
-      {/* A dedicated strip (collapses when empty) so a visible banner never steals the main row's
-          flex space. */}
-      <div className="app-banner">
-        <DiagnosticBanner diagnostic={schemaDrift} />
-        {connection === 'reconnecting' && (
-          <div className="reconnect-banner" role="status" aria-live="polite">
-            <span className="reconnect-spinner" aria-hidden="true" />
-            Reconnecting to the engine…
-          </div>
-        )}
-        {connection === 'failed' && (
-          <div className="reconnect-banner reconnect-failed" role="alert">
-            <span>Lost the connection to the engine and gave up reconnecting.</span>
-            <button type="button" className="reconnect-retry" onClick={handleRetry}>
-              Retry
-            </button>
-          </div>
-        )}
-        <DiagnosticBanner diagnostic={sessionError} onDismiss={() => setSessionError(null)} />
-        <DiagnosticBanner diagnostic={undoError} onDismiss={() => setUndoError(null)} />
-        <DiagnosticBanner diagnostic={logDiagnostic} onDismiss={() => setLogDiagnostic(null)} />
+        {question !== null && <ChoiceDialog request={question} onAnswer={choices.answer} />}
       </div>
-
-      {activeView === 'voxel-artist' ? (
-        /* The Voxel Artist owns its own engine (the host-spawned model stage), so it renders
-           whether or not a game session exists — and never reads `session`. */
-        <VoxelArtistView
-          projectDir={projectDir}
-          projectName={projectName}
-          onOpenProjectSwitcher={openProjectSwitcher}
-          viewId={activeView}
-          onVoxelContext={setVoxelContext}
-          onFrameStatus={setFrameStatus}
-          onStatusNote={setStatusNote}
-        />
-      ) : activeView === 'models' ? (
-        /* The Models view stands on the very same host-spawned model stage, so it too renders
-           whether or not a game session exists — and never reads `session`. */
-        <ModelsView
-          projectDir={projectDir}
-          projectName={projectName}
-          onOpenProjectSwitcher={openProjectSwitcher}
-          viewId={activeView}
-          onFrameStatus={setFrameStatus}
-          onStatusNote={setStatusNote}
-        />
-      ) : activeView === 'generation' ? (
-        /* The Generation view drives `ludion gen` as a subprocess (the host spawns it, exactly as
-           it spawns a stage engine), so it has no engine session at all — no `session`, no stage,
-           no frame stream. */
-        <GenerationView projectDir={projectDir} onStatusNote={setStatusNote} />
-      ) : activeView === 'effects-artist' ? (
-        /* The Effects view owns its own engine too (the host-spawned effects stage), so it renders
-           whether or not a game session exists — and never reads `session`. */
-        <EffectsView
-          projectDir={projectDir}
-          projectName={projectName}
-          onOpenProjectSwitcher={openProjectSwitcher}
-          viewId={activeView}
-          onFrameStatus={setFrameStatus}
-          onStatusNote={setStatusNote}
-        />
-      ) : session === null ? (
-        /* No game session: the shell still stands. The connect card takes the viewport slot and
-           the terminal drawer keeps its column, so a persona can be spawned (and can start the
-           very server this card is waiting for) before anything is connected. */
-        <div className="main-row">
-          <div className="col-center">
-            <ConnectPanel
-              url={url}
-              state={state}
-              error={error}
-              onUrlChange={setUrl}
-              onSubmit={handleConnect}
-              game={isTauri() ? gameCardResult : undefined}
-              onRunGame={() => void startGame(false)}
-              onAttachGame={() => connectTo(gameStatus.url ?? DEFAULT_URL)}
-              onReplace={() => void startGame(true)}
-            />
-          </div>
-          <div className="col col-term">
-            <TerminalDrawer
-              url={url}
-              viewId={activeView}
-              scenePath={sceneName ?? ''}
-              projectDir={projectDir}
-              projectName={projectName}
-              onOpenProjectSwitcher={openProjectSwitcher}
-            />
-          </div>
-        </div>
-      ) : activeView === 'game-designer' ? (
-        <GameDesignerView
-          client={session.client}
-          mode={mode}
-          selection={selection}
-          onSelect={setSelection}
-          onMutation={handleMutation}
-          onEntityCount={setEntityCount}
-          sceneName={sceneName}
-          selectionComponents={selectionComponents}
-          onEditEntry={handleEditEntry}
-          onEditGroup={handleEditGroup}
-          onDirty={handleDirty}
-          connection={connection}
-          onFrameStatus={setFrameStatus}
-          onCamera={setCameraContext}
-          pointer={pointer}
-          onPointerChange={setPointer}
-          url={url}
-          viewId={activeView}
-          projectDir={projectDir}
-          projectName={projectName}
-          onOpenProjectSwitcher={openProjectSwitcher}
-        />
-      ) : activeView === 'performance' ? (
-        /* The Performance view is the `profile` channel, which arms the engine's profiler by being
-           subscribed to, plus a small preview of the running game. No selection, no gizmo, no mutation
-           path — so none of that is threaded through it; `mode` is, because the preview forwards input
-           on the same play-mode gate every other frame surface uses. */
-        <PerformanceView
-          client={session.client}
-          mode={mode}
-          url={url}
-          sceneName={sceneName}
-          projectDir={projectDir}
-          onFrameStatus={setFrameStatus}
-        />
-      ) : activeView === 'lighter' ? (
-        <LighterView
-          client={session.client}
-          mode={mode}
-          selection={selection}
-          onSelect={setSelection}
-          onMutation={handleMutation}
-          sceneName={sceneName}
-          onLighterContext={setLighterContext}
-          sceneBase={sceneBase}
-          onOpenBase={(path) => void handleOpenBase(path)}
-          onEditEntry={handleEditEntry}
-          onDirty={handleDirty}
-          connection={connection}
-          onFrameStatus={setFrameStatus}
-          onCamera={setCameraContext}
-          pointer={pointer}
-          onPointerChange={setPointer}
-          url={url}
-          viewId={activeView}
-          projectDir={projectDir}
-          projectName={projectName}
-          onOpenProjectSwitcher={openProjectSwitcher}
-        />
-      ) : activeView === 'art-director' ? (
-        <ArtDirectorView
-          client={session.client}
-          mode={mode}
-          selection={selection}
-          onSelect={setSelection}
-          onMutation={handleMutation}
-          sceneName={sceneName}
-          onArtContext={setArtContext}
-          onEditEntry={handleEditEntry}
-          onDirty={handleDirty}
-          connection={connection}
-          onFrameStatus={setFrameStatus}
-          onCamera={setCameraContext}
-          pointer={pointer}
-          onPointerChange={setPointer}
-          url={url}
-          viewId={activeView}
-          projectDir={projectDir}
-          projectName={projectName}
-          onOpenProjectSwitcher={openProjectSwitcher}
-        />
-      ) : (
-        <div className="main-row">
-          {/* Left column: hierarchy over inspector. */}
-          <div className="col col-side col-side-level">
-            <HierarchyPanel
-              client={session.client}
-              mode={mode}
-              selection={selection}
-              onSelect={setSelection}
-              onEditGroup={handleEditGroup}
-              onEntityCount={setEntityCount}
-              sceneName={sceneName}
-              sceneBase={sceneBase}
-              onOpenBase={(path) => void handleOpenBase(path)}
-            />
-            <PrefabBrowser root={sceneRoot} mode={mode} onPlace={(rel, x, y) => void handlePlacePrefab(rel, x, y)} />
-            <Inspector
-              client={session.client}
-              selection={selection}
-              onMutation={handleMutation}
-              mode={mode}
-              sceneBase={sceneBase}
-              onOpenBase={(path) => void handleOpenBase(path)}
-            />
-          </div>
-
-          {/* Center column: viewport (+ relocated editor controls) over the kit shelf. */}
-          <div className="col-center">
-            <Viewport
-              client={session.client}
-              mode={mode}
-              selection={selection}
-              onSelect={setSelection}
-              onEditEntry={handleEditEntry}
-              onDirty={handleDirty}
-              connection={connection}
-              scenePath={sceneName}
-              onFrameStatus={setFrameStatus}
-              onCamera={setCameraContext}
-              pointer={pointer}
-              onPointerChange={setPointer}
-              placeResolverRef={placeResolverRef}
-              selectionLocked={inheritedFrom(sceneBase, selection) !== null}
-            />
-            <PalettePanel
-              mode={mode}
-              selection={selection}
-              onSpawn={(command) => void handleSpawn(command)}
-              onDuplicate={() => void handleDuplicate()}
-              onDestroy={() => void handleDestroy()}
-              selectionLocked={selection !== null && !canEditSelection(sceneBase, [selection])}
-            />
-          </div>
-
-          {/* Right column: the persona terminal drawer (peer-client `claude` instances). */}
-          <div className="col col-term">
-            <TerminalDrawer
-              url={url}
-              viewId="level-designer"
-              scenePath={sceneName ?? ''}
-              projectDir={projectDir}
-              projectName={projectName}
-              onOpenProjectSwitcher={openProjectSwitcher}
-            />
-          </div>
-        </div>
-      )}
-
-      <StatusBar
-        mode={mode}
-        dirty={dirty}
-        entityCount={entityCount}
-        pointer={pointer}
-        note={statusNote}
-      />
-    </div>
+    </DocumentGate.Provider>
   );
 }

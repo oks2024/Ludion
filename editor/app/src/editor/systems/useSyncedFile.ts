@@ -1,5 +1,6 @@
 // The React wrapper over `syncedFile.ts`: one session per path, the host's file calls, a 1 s change
-// poll, and a dispose that flushes a pending edit when the path changes or the view unmounts. All
+// poll, a dispose that flushes a pending edit when the path changes or the view unmounts, and a fresh
+// session after a discard. All
 // policy lives in the session; this adds only the lifecycle. The one place an open document is written
 // (`fileWrite-sites.test.ts`).
 
@@ -16,6 +17,7 @@ import {
   type Timers,
   type WriteMode,
 } from './syncedFile';
+import { openFiles } from './openFiles';
 
 const HOST_IO: FileIo = {
   read: readEditorFile,
@@ -50,6 +52,8 @@ export function useSyncedFile<D>(path: string | null, options: SyncedFileOptions
   // every switch, and a new session counts from zero.
   const revisionBase = useRef(0);
   const lastRevision = useRef(0);
+  // Counts discards: each one replaces the session of the open path.
+  const [discards, setDiscards] = useState(0);
 
   useEffect(() => {
     revisionBase.current += lastRevision.current;
@@ -67,11 +71,17 @@ export function useSyncedFile<D>(path: string | null, options: SyncedFileOptions
         source: (doc) => optionsRef.current.source(doc),
         afterWrite: (written) => optionsRef.current.afterWrite?.(written),
         onReplaced: () => optionsRef.current.onReplaced?.(),
+        onDiscarded: () => {
+          // The caller's history describes the dropped text.
+          optionsRef.current.onReplaced?.();
+          setDiscards((n) => n + 1);
+        },
       },
       (next) => {
         lastRevision.current = next.savedRevision;
         setSnapshot(next);
       },
+      openFiles,
     );
     sessionRef.current = session;
     void session.load();
@@ -81,7 +91,7 @@ export function useSyncedFile<D>(path: string | null, options: SyncedFileOptions
       void session.dispose();
       sessionRef.current = null;
     };
-  }, [path]);
+  }, [path, discards]);
 
   const current = useCallback(() => sessionRef.current?.current() ?? null, []);
   const edit = useCallback((next: D, mode: WriteMode) => sessionRef.current?.edit(next, mode), []);

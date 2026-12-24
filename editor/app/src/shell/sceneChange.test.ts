@@ -125,8 +125,6 @@ describe('sceneChangeOutcome', () => {
 
   it('a picker load carries no own id, so it resets', async () => {
     await pickScene('main.yaml', {
-      dirty: false,
-      savePath: '',
       confirm: () => Promise.resolve(true),
       load: () => Promise.resolve(undefined),
     });

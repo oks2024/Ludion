@@ -5246,3 +5246,41 @@ input.fx-entry-name {
   color: var(--accent);
   font-size: 9px;
 }
+
+/* === choice dialog ============================================================================ */
+
+.choice-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: color-mix(in srgb, var(--base) 70%, transparent);
+}
+
+.choice-dialog {
+  width: min(440px, calc(100vw - 32px));
+  padding: 16px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  color: var(--text);
+}
+
+.choice-dialog h2 {
+  margin: 0 0 8px;
+  font-size: 13px;
+}
+
+.choice-dialog p {
+  margin: 0 0 16px;
+  color: var(--text-2);
+}
+
+.choice-buttons {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+}

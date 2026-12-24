@@ -12,6 +12,7 @@ import {
   inverseCommand,
   redoCommand,
   respawnCommand,
+  stepDiagnostic,
 } from './undo';
 import { mutationToEntries } from './mutations';
 import { spawnEntries } from './prefab-place';
@@ -23,15 +24,20 @@ const CORE_REFS = new Map([
 
 // --- test helpers ------------------------------------------------------------------------------
 
-/** A recording `CallFn`: remembers every command sent and returns whatever `respond` yields. */
+/**
+ * A recording `CallFn`: remembers every edit sent and returns whatever `respond` yields. The repair's
+ * read is not an edit: it is not recorded, and finds no entity unless `respond` answers it.
+ */
 function recordingCaller(respond: (cmd: Command) => ResponseBody | Promise<ResponseBody>): {
   call: CallFn;
   calls: Command[];
 } {
   const calls: Command[] = [];
   const call: CallFn = async (cmd) => {
-    calls.push(cmd);
-    return respond(cmd);
+    const read = methodOf(cmd) === 'query.entities';
+    if (!read) calls.push(cmd);
+    const body = await respond(cmd);
+    return read && body === ACK ? ({ kind: 'query_result', entities: [] } as unknown as ResponseBody) : body;
   };
   return { call, calls };
 }
@@ -680,7 +686,7 @@ describe('a failure mid-group aborts the rest and drops the group from history',
     });
 
     const failed = await executeUndo(h, call);
-    expect(failed).toEqual({ ok: false, entry: expect.objectContaining({ entity: E(1, 0) }), error: boom });
+    expect(failed).toEqual({ ok: false, entry: expect.objectContaining({ entity: E(1, 0) }), error: boom, landed: true });
     expect(calls).toHaveLength(2); // B ran (and stays applied), A attempted and failed
     expect(h.canUndo).toBe(false);
     expect(h.canRedo).toBe(false);
@@ -933,5 +939,95 @@ describe('presentation entities respawn flagged', () => {
     expect(flagOf(inverseCommand(entry))).toBe(true);
     expect(flagOf(redoCommand({ kind: 'spawn', entity: P(1), components: {} }))).toBe(true);
     expect('presentation' in paramsOf(inverseCommand({ kind: 'destroy', entity: E(1, 0), components: {} }))).toBe(false);
+  });
+});
+
+// --- references held by live entities ----------------------------------------------------------
+
+/** A world that hands back fresh ids on spawn and keeps what `component.set` writes. */
+function fakeWorld(refuse: (cmd: Command) => boolean = () => false) {
+  const live = new Map<number, { entity: EntityId; components: Record<string, unknown> }>();
+  let next = 100;
+  const { call, calls } = recordingCaller((cmd) => {
+    if (refuse(cmd)) throw new Error('refused');
+    const p = paramsOf(cmd);
+    switch (methodOf(cmd)) {
+      case 'entity.spawn': {
+        const entity = E(next++, 0);
+        live.set(entity.index, { entity, components: p.components! });
+        return spawned(entity);
+      }
+      case 'entity.destroy':
+        live.delete(p.entity!.index);
+        return ACK;
+      case 'component.set':
+        live.get(p.entity!.index)!.components[p.component!] = p.value;
+        return ACK;
+      case 'query.entities':
+        return { kind: 'query_result', entities: [...live.values()] } as unknown as ResponseBody;
+      default:
+        return ACK;
+    }
+  });
+  const add = (entity: EntityId, components: Record<string, unknown>) => live.set(entity.index, { entity, components });
+  const get = (entity: EntityId, component: string) => live.get(entity.index)?.components[component];
+  return { call, calls, add, get };
+}
+
+const RIG_REFS = new Map([['CameraRig', ['/target']]]);
+const HERO = E(1, 0);
+const CAMERA = E(2, 0);
+
+function rigHistory(): UndoHistory {
+  const h = new UndoHistory();
+  h.setEntityRefs(RIG_REFS);
+  return h;
+}
+
+describe('references held by live entities', () => {
+  it('points them at the respawned entity after undoing a destroy', async () => {
+    const world = fakeWorld();
+    world.add(CAMERA, { CameraRig: { target: HERO, distance: 5 } });
+    const h = rigHistory();
+    h.push({ kind: 'destroy', entity: HERO, components: {} });
+    const result = await executeUndo(h, world.call);
+    expect(result).toMatchObject({ ok: true });
+    expect(world.get(CAMERA, 'CameraRig')).toEqual({ target: E(100, 0), distance: 5 });
+  });
+
+  it('points them at the respawned entity after redoing an undone spawn', async () => {
+    const world = fakeWorld();
+    world.add(HERO, {});
+    world.add(CAMERA, { CameraRig: { target: HERO } });
+    const h = rigHistory();
+    h.push({ kind: 'spawn', entity: HERO, components: {} });
+    await executeUndo(h, world.call);
+    await executeRedo(h, world.call);
+    expect(world.get(CAMERA, 'CameraRig')).toEqual({ target: E(100, 0) });
+  });
+
+  it('repairs references to what came back when a later part of the group is refused', async () => {
+    let spawns = 0;
+    const world = fakeWorld((cmd) => methodOf(cmd) === 'entity.spawn' && ++spawns === 2);
+    world.add(CAMERA, { CameraRig: { target: HERO } });
+    const h = rigHistory();
+    h.pushGroup([
+      { kind: 'destroy', entity: E(3, 0), components: {} },
+      { kind: 'destroy', entity: HERO, components: {} },
+    ]);
+    const result = await executeUndo(h, world.call);
+    expect(result).toMatchObject({ ok: false });
+    expect(world.get(CAMERA, 'CameraRig')).toEqual({ target: E(100, 0) });
+  });
+
+  it('counts the step as done and names the entity when a repair write fails', async () => {
+    const world = fakeWorld((cmd) => methodOf(cmd) === 'component.set');
+    world.add(CAMERA, { Name: 'camera', CameraRig: { target: HERO } });
+    const h = rigHistory();
+    h.push({ kind: 'destroy', entity: HERO, components: {} });
+    const result = await executeUndo(h, world.call);
+    expect(result).toMatchObject({ ok: true, unrestored: [{ entity: CAMERA, name: 'camera', component: 'CameraRig' }] });
+    expect(h.canRedo).toBe(true);
+    expect(stepDiagnostic(result!)?.message).toContain('CameraRig of camera: refused');
   });
 });

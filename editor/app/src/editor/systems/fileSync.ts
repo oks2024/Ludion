@@ -33,8 +33,9 @@ export type SyncEvent =
   | { readonly type: 'edit' }
   /** The change poll saw the file's mtime differ from the baseline, carrying the fresh disk text. */
   | { readonly type: 'externalChange'; readonly mtime: number; readonly content: string }
-  /** A save succeeded; adopt the write's returned mtime as the new baseline. */
-  | { readonly type: 'save'; readonly mtime: number }
+  /** A save succeeded; adopt the write's returned mtime as the new baseline. `changedSince`: the
+   *  caller's edit counter moved while the write was in flight, so the disk is already behind. */
+  | { readonly type: 'save'; readonly mtime: number; readonly changedSince?: boolean }
   /** Banner "Reload": discard local edits, adopt the pending disk content. */
   | { readonly type: 'reload' }
   /** Banner "Keep mine": dismiss the banner, keep local edits, acknowledge the disk mtime so the
@@ -90,7 +91,10 @@ export function reduce(state: SyncState, event: SyncEvent): { state: SyncState; 
     }
 
     case 'save':
-      return { state: { phase: 'clean', baselineMtime: event.mtime, incoming: null }, effect: NONE };
+      return {
+        state: { phase: event.changedSince ? 'dirty' : 'clean', baselineMtime: event.mtime, incoming: null },
+        effect: NONE,
+      };
 
     case 'reload':
       if (state.incoming === null) {

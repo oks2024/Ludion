@@ -146,7 +146,7 @@ describe('a session is plain data', () => {
     expect(session.component).toBe('PostProcess');
     expect(session.label).toBe('vignette');
     expect(session.entity).toEqual(ENTITY);
-    expect(Object.keys(session).sort()).toEqual(['captured', 'component', 'entity', 'label']);
+    expect(Object.keys(session).sort()).toEqual(['captured', 'component', 'entity', 'label', 'neutral']);
   });
 });
 

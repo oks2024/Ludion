@@ -87,7 +87,8 @@ export function GameDesignerView(props: GameDesignerViewProps) {
       return;
     }
     let cancelled = false;
-    setCodeStatus('loading');
+    // A panel already showing a source keeps its editor while the next one resolves.
+    setCodeStatus((status) => (status === 'ready' ? status : 'loading'));
     setCodeError(null);
     void (async () => {
       try {

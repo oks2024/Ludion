@@ -19,7 +19,8 @@
 import type { Command, ResponseBody } from '@ludion/protocol';
 import { componentSet } from '../protocol/commands';
 import { stringifyWire } from '../protocol/wireJson';
-import { type EntityRefIndex, remapRefsAt } from './entityRefs';
+import { type DiagnosticView, diagnosticText, toDiagnostic } from '../viewer/diagnostic';
+import { type EntityRefIndex, type Unrestored, remapRefsAt, repairLiveRefs } from './entityRefs';
 
 const NO_SUFFIXES: readonly string[] = [];
 const NO_REFS: EntityRefIndex = new Map();
@@ -55,12 +56,30 @@ export type Remap = { from: EntityId; to: EntityId };
  * On success `entries` is the retargeted group as it was moved to the opposite stack (applied order),
  * and `remaps` lists every respawn substitution the step performed, in the order they happened — the
  * caller follows its selection through them. On failure the offending `entry` and `error` are
- * reported and the whole group is dropped from history.
+ * reported and the whole group is dropped from history; `landed` says that some command took effect
+ * before it, and `remaps` what respawned.
  */
 export type StepResult =
   | null // nothing to undo/redo
-  | { ok: true; entries: UndoEntry[]; remaps: Remap[] }
-  | { ok: false; entry: UndoEntry; error: unknown };
+  | { ok: true; entries: UndoEntry[]; remaps: Remap[]; unrestored?: Unrestored[] }
+  | { ok: false; entry: UndoEntry; error: unknown; landed?: true; remaps?: Remap[]; unrestored?: Unrestored[] };
+
+/** What a step's banner says: its failure, the references it could not restore, or nothing. */
+export function stepDiagnostic(result: NonNullable<StepResult>): DiagnosticView | null {
+  const failure = result.ok ? null : toDiagnostic(result.error);
+  if (result.unrestored === undefined) return failure;
+  const lost = result.unrestored.map(({ entity, name, component, error }) => {
+    const holder =
+      entity === null
+        ? 'references to the restored entity (the world could not be read)'
+        : `the reference in ${component} of ${name ?? `entity ${entity.index}v${entity.generation}`}`;
+    return `${holder}: ${diagnosticText(toDiagnostic(error))}`;
+  });
+  const message = `Not restored, set again before saving: ${lost.join('; ')}`;
+  return failure === null
+    ? { code: null, message, help: null }
+    : { ...failure, message: `${failure.message}. ${message}` };
+}
 
 /** True when two ids name the same live handle (index *and* generation must match). */
 function sameEntity(a: EntityId, b: EntityId): boolean {
@@ -358,6 +377,9 @@ function spawnedEntity(body: ResponseBody): EntityId | null {
  * A rejected call DROPS the whole group (already popped, never re-stacked, no partial group on the
  * opposite stack) so a stale member — e.g. its entity was destroyed by a running sim — can't wedge
  * the history. Members executed before the failure stay executed; that is accepted (never-wedge > all-or-nothing).
+ *
+ * History holds only what the editor edited, so a step that respawned anything, failed or not, ends by
+ * rewriting the references other live entities hold ({@link repairLiveRefs}); those writes are not recorded.
  */
 async function runGroup(
   history: UndoHistory,
@@ -373,6 +395,18 @@ async function runGroup(
   const sentRefs = new Map<number, Map<string, string>>();
   const forward = [...wg.keys()];
   const indices = execOrder === 'reverse' ? forward.reverse() : forward;
+  let landed = false;
+  const failed = (entry: UndoEntry, error: unknown): NonNullable<StepResult> => ({
+    ok: false,
+    entry,
+    error,
+    ...(landed ? { landed: true as const } : {}),
+    ...(remaps.length > 0 ? { remaps } : {}),
+  });
+  const finish = async (result: NonNullable<StepResult>): Promise<StepResult> => {
+    const unrestored = await repairLiveRefs(remaps, refs, call);
+    return unrestored.length === 0 ? result : { ...result, unrestored };
+  };
 
   for (const i of indices) {
     const entry = wg[i]!;
@@ -380,8 +414,9 @@ async function runGroup(
     try {
       body = await call(toCommand(entry));
     } catch (error) {
-      return { ok: false, entry, error };
+      return finish(failed(entry, error));
     }
+    landed = true;
     const newId = spawnedEntity(body);
     if (newId !== null) {
       const from = entry.entity;
@@ -408,13 +443,13 @@ async function runGroup(
       try {
         await call(componentSet(entry.entity, name, value as object));
       } catch (error) {
-        return { ok: false, entry, error };
+        return finish(failed(entry, error));
       }
     }
   }
 
   pushBack(wg);
-  return { ok: true, entries: wg, remaps };
+  return finish({ ok: true, entries: wg, remaps });
 }
 
 /**

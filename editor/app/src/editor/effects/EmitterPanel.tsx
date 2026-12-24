@@ -42,6 +42,7 @@ import { deriveFields, valueAtPath } from '../../viewer/inspect-fields';
 import { entityKey, FieldRow } from '../../viewer/Inspector';
 import type { EntityId } from '../undo';
 import { afterPauseToggle, afterStep, SPEEDS, withSpeed, type SimRun } from './time';
+import { useDocumentGate } from '../../shell/documentGate';
 
 /** Which surface the column is showing. */
 export type FxTab = 'emitter' | 'pattern';
@@ -79,6 +80,13 @@ export interface EmitterPanelProps {
 export function EmitterPanel(props: EmitterPanelProps) {
   const { client, entity, schema, value, run, onRun, onError } = props;
   const [tab, setTab] = useState<FxTab>('emitter');
+  const confirmDocument = useDocumentGate();
+  // Leaving the pattern tab closes its document.
+  const openEmitterTab = async (): Promise<void> => {
+    if (await confirmDocument()) {
+      setTab('emitter');
+    }
+  };
 
   const fields = useMemo(
     () => (schema === null || value === null ? [] : deriveFields(schema, value)),
@@ -130,7 +138,7 @@ export function EmitterPanel(props: EmitterPanelProps) {
           role="tab"
           aria-selected={tab === 'emitter'}
           className={tab === 'emitter' ? 'fx-tab fx-tab-on' : 'fx-tab'}
-          onClick={() => setTab('emitter')}
+          onClick={() => void openEmitterTab()}
         >
           Emitter
         </button>

@@ -1,6 +1,6 @@
 // The scene picker's pure logic (`Plan/editor-open-project.md` decision 7): classifying a scene
-// document from its text, listing the scenes under a project, and the discard-confirmation flow
-// around loading one. No Tauri, no React — `ScenePicker.tsx` supplies the host calls and dialog.
+// document from its text, listing the scenes under a project, and loading one once leaving the
+// current one is confirmed. No Tauri, no React — `ScenePicker.tsx` supplies the host calls and dialog.
 
 import type { DirEntry } from './host';
 
@@ -118,25 +118,18 @@ export function sameScenePath(a: string, b: string): boolean {
   return norm(a) === norm(b);
 }
 
-/** What loading a picked scene needs from its caller: the current dirty/save state, a discard
- *  confirmation, and the load call itself. */
+/** What loading a picked scene needs from its caller: the leave question for a scene change, and
+ *  the load call itself. */
 export interface PickSceneDeps {
-  readonly dirty: boolean;
-  readonly savePath: string;
-  readonly confirm: (message: string) => Promise<boolean>;
+  readonly confirm: () => Promise<boolean>;
   readonly load: (path: string) => Promise<unknown>;
 }
 
-/** Loads `relPath`, confirming discard first when `dirty`. Returns `'cancelled'` on a declined
- *  confirmation without loading; otherwise awaits `load` and lets a rejection propagate to the
- *  caller, which turns it into a diagnostic. */
+/** Loads `relPath` once `confirm` allows it. Returns `'cancelled'` without loading otherwise; a
+ *  rejected `load` propagates to the caller, which turns it into a diagnostic. */
 export async function pickScene(relPath: string, deps: PickSceneDeps): Promise<'loaded' | 'cancelled'> {
-  if (deps.dirty) {
-    const message = deps.savePath === '' ? 'Discard unsaved changes?' : `Discard unsaved changes to ${deps.savePath}?`;
-    const proceed = await deps.confirm(message);
-    if (!proceed) {
-      return 'cancelled';
-    }
+  if (!(await deps.confirm())) {
+    return 'cancelled';
   }
   await deps.load(relPath);
   return 'loaded';

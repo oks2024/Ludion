@@ -41,6 +41,7 @@ import { diagnosticText, toDiagnostic, type DiagnosticView } from '../../viewer/
 import type { FieldPath } from '../../viewer/inspect-fields';
 import type { EntityId } from '../undo';
 import { useSyncedFile } from '../systems/useSyncedFile';
+import { useDocumentGate } from '../../shell/documentGate';
 import { DocForm } from './DocForm';
 import { deriveDocForm, markFloats, subschemaAt, type DocEdit } from './docFields';
 import {
@@ -211,13 +212,17 @@ export function PatternEditor(props: PatternEditorProps) {
     [client, subject, target],
   );
 
+  const confirmDocument = useDocumentGate();
   const open = useCallback(
-    (key: string): void => {
+    async (key: string): Promise<void> => {
+      if (key !== openKey && !(await confirmDocument())) {
+        return;
+      }
       keyByPath.current.set(docPath(root, key), key);
       setOpenKey(key);
       setNote(null);
     },
-    [root],
+    [root, openKey, confirmDocument],
   );
 
   // The session loads the file; once it has, the stage subject plays it. A file that cannot be read
@@ -339,7 +344,7 @@ export function PatternEditor(props: PatternEditorProps) {
       try {
         await writeEditorFile(docPath(root, key), newPatternText(fresh), { createNew: true });
         await relist();
-        open(key);
+        await open(key);
       } catch (err) {
         onError(toDiagnostic(err));
       }
@@ -355,7 +360,7 @@ export function PatternEditor(props: PatternEditorProps) {
           onChange={(event) => {
             const key = event.target.value;
             if (key !== '') {
-              open(key);
+              void open(key);
             }
           }}
         >

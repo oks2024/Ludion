@@ -131,59 +131,24 @@ describe('sameScenePath', () => {
 });
 
 describe('pickScene', () => {
-  it('loads directly when not dirty, without confirming', async () => {
-    const confirm = () => Promise.resolve(false);
-    let loadedPath: string | null = null;
-    const load = (path: string) => {
-      loadedPath = path;
-      return Promise.resolve(undefined);
+  it('loads once leaving is confirmed', async () => {
+    const loads: string[] = [];
+    const load = async (path: string) => void loads.push(path);
+    expect(await pickScene('main.yaml', { confirm: async () => true, load })).toBe('loaded');
+    expect(loads).toEqual(['main.yaml']);
+  });
+
+  it('cancels without loading when leaving is declined', async () => {
+    const loads: string[] = [];
+    const load = async (path: string) => void loads.push(path);
+    expect(await pickScene('main.yaml', { confirm: async () => false, load })).toBe('cancelled');
+    expect(loads).toEqual([]);
+  });
+
+  it('propagates a rejecting load', async () => {
+    const load = async () => {
+      throw new Error('refused');
     };
-    const outcome = await pickScene('main.yaml', { dirty: false, savePath: 'other.yaml', confirm, load });
-    expect(outcome).toBe('loaded');
-    expect(loadedPath).toBe('main.yaml');
-  });
-
-  it('cancels without loading when dirty and the confirmation is declined', async () => {
-    let loadCalled = false;
-    const outcome = await pickScene('main.yaml', {
-      dirty: true,
-      savePath: 'other.yaml',
-      confirm: () => Promise.resolve(false),
-      load: () => {
-        loadCalled = true;
-        return Promise.resolve(undefined);
-      },
-    });
-    expect(outcome).toBe('cancelled');
-    expect(loadCalled).toBe(false);
-  });
-
-  it('names savePath in the confirmation message, then loads when accepted', async () => {
-    let message: string | null = null;
-    const outcome = await pickScene('main.yaml', {
-      dirty: true,
-      savePath: 'other.yaml',
-      confirm: (m) => {
-        message = m;
-        return Promise.resolve(true);
-      },
-      load: () => Promise.resolve(undefined),
-    });
-    expect(message).toBe('Discard unsaved changes to other.yaml?');
-    expect(outcome).toBe('loaded');
-  });
-
-  it('uses a path-free message when savePath is empty', async () => {
-    let message: string | null = null;
-    await pickScene('main.yaml', {
-      dirty: true,
-      savePath: '',
-      confirm: (m) => {
-        message = m;
-        return Promise.resolve(true);
-      },
-      load: () => Promise.resolve(undefined),
-    });
-    expect(message).toBe('Discard unsaved changes?');
+    await expect(pickScene('main.yaml', { confirm: async () => true, load })).rejects.toThrow('refused');
   });
 });
